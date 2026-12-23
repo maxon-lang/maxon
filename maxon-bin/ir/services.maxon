@@ -374,7 +374,7 @@ function noteServiceRuns(p ast.Project, mutates ms ast.ModuleState, module diag.
 	let stateTy = holderOf(p, ms: ms, t: acted)
 	let source = TypeSource.value(written)
 	if info.kind == ast.CallKind.callSend 'send'
-		notePolicies(p, ms: ms, module: module, site: site, handler: info.fn, stateTy: stateTy, found: found, errs: errs)
+		noteSendRuns(p, ms: ms, module: module, site: site, handler: info.fn, stateTy: stateTy, source: source, found: found, errs: errs)
 		if ast.whereTurnsOnModule(p, ms: ms, kind: info.fn) and ast.mentionsTypeParam(ms.types, reads: p.types, t: written) then requireSentLinears(p, ms: ms, module: module, site: site, kind: info.fn, stateTy: stateTy, errs: errs)
 	end 'send'
 	if info.intrinsic == ast.Intrinsic.intrServicePost then notePostedHandlers(p, ms: ms, module: module, site: site, info: info, stateTy: stateTy, source: source, found: found, errs: errs)
@@ -385,7 +385,7 @@ end 'noteServiceRuns'
 function requireSentLinears(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, kind ast.FuncID, stateTy ast.TypeID, mutates errs diag.ErrorList)
 	let sent = ast.SpawnedKind.make(kind, args: ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: stateTy).typeArgs), isFactory: false)
 	var search = ast.CapSearch.new()
-	for refusal in ast.instanceKindRefusals(p, ms: ms, search: search, state: stateTy, spawned: sent, tellsStops: true) 'refusals'
+	for refusal in ast.instanceKindRefusals(p, ms: ms, search: search, state: stateTy, spawned: sent) 'refusals'
 		pushInstanceError(p, module: module, site: site, code: refusal.code.clone(), message: refusal.message.clone(), errs: errs)
 	end 'refusals'
 end 'requireSentLinears'
@@ -417,6 +417,21 @@ function noteStateCall(p ast.Project, mutates ms ast.ModuleState, module diag.Mo
 	noteUnboundCall(p, ms: ms, module: module, site: site, info: info, source: source, found: found, errs: errs)
 end 'noteStateCall'
 
+// noteSendRuns notes what a send of the message handler, to the service of stateTy, runs besides the message: the hooks of
+// its generic policies (notePolicies), and at a generic service the instance of its unrun body, which the behaviour the send
+// queues calls where the service's end drops the message (dropUnhandled).
+function noteSendRuns(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, handler ast.FuncID, stateTy ast.TypeID, source TypeSource, mutates found InstanceSet, mutates errs diag.ErrorList)
+	notePolicies(p, ms: ms, module: module, site: site, handler: handler, stateTy: stateTy, found: found, errs: errs)
+	if ast.typeEntry(ms.types, reads: p.types, t: stateTy).typeArgs.count() == 0 then return
+	noteUnrunCall(p, ms: ms, module: module, site: site, handler: handler, stateTy: stateTy, source: source, found: found, errs: errs)
+end 'noteSendRuns'
+
+// noteUnrunCall notes the unrun body of the message handler, where it has one, as the call that a drop of the message makes.
+function noteUnrunCall(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, handler ast.FuncID, stateTy ast.TypeID, source TypeSource, mutates found InstanceSet, mutates errs diag.ErrorList)
+	let unrun = ast.unrunOf(ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, kind: handler)
+	if unrun.isSome() then noteStateCall(p, ms: ms, module: module, site: site, method: unrun.unwrap(), stateTy: stateTy, source: source, found: found, errs: errs)
+end 'noteUnrunCall'
+
 // notePostedHandlers notes the handlers that the behaviour of a message posted to the service of stateTy may call, which is
 // made where the post is (lowerPostedBody): those of the kinds the post info at site may name. Each is held to E3968 at the
 // instance, which the check left to it where the instance names a type parameter.
@@ -429,6 +444,7 @@ function notePostedHandlers(p ast.Project, mutates ms ast.ModuleState, module di
 	for posted in postedCases(p, ms: ms, module: module, message: info.orderedAt(0), decl: decl, messages: messages) 'cases'
 		let method = postedMethod(p, ms: ms, decl: decl, kind: posted.kind)
 		noteStateCall(p, ms: ms, module: module, site: site, method: method, stateTy: stateTy, source: source, found: found, errs: errs)
+		noteUnrunCall(p, ms: ms, module: module, site: site, handler: method, stateTy: stateTy, source: source, found: found, errs: errs)
 		if lost then continue 'cases'
 		let linear = ast.firstLost(p, ms: ms, search: search, kind: method, question: question)
 		if not linear.isSome() then continue 'cases'
@@ -451,6 +467,18 @@ type PostedCase
 end 'PostedCase'
 
 typealias PostedCases = Array with PostedCase
+
+// PostedUnrun is the unrun body of the message of a posted case.
+type PostedUnrun
+	var index as Count
+	var body as ast.FuncID
+
+	static function make(index Count, body ast.FuncID) returns Self
+		return Self{index: index, body: body}
+	end 'make'
+end 'PostedUnrun'
+
+typealias PostedUnruns = Array with PostedUnrun
 
 // postedCases are the cases of messages, the message union of the service type decl, that the post whose message is the node
 // message of module may name, of the kinds a post can name (postedKind). No post there makes any other: its kind may be none
@@ -612,9 +640,11 @@ function lowerServiceBody(mutates l Lowerer, p ast.Project, mutates ms ast.Modul
 	var inner = nestedLowerer(l, p: p, ms: ms, fn: c.info.body, name: behaviourBodyName(l, p: p, ms: ms))
 	inner.b.f.paramCount = cellIndex + (1 if cell else 0)
 	inner.b.f.borrowsReply = cell
+	inner.b.f.runsUnrun = not factory and ast.unrunOf(ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, kind: c.info.fn).isSome()
 	let state = paramReg(inner, index: 0 as Count, kind: IrKind.kindScalar)
 	var args = RegList.create(0)
 	let ends = endsState(l, p: p, ms: ms, handleTy: handleTy, factory: factory)
+	let from = ArgumentSource.make(first, pendingBoxTy: boxTy)
 	let unhandled = Unhandled.make(first, pendingSlot: pendingSlot, cellIndex: cellIndex, cell: cell, stateTy: ast.serviceState(ms.types, reads: p.types, t: handleTy), ends: ends)
 	if sheds 'shedding'
 		startShedding(inner, l: l, p: p, ms: ms, c: c, state: state, unhandled: unhandled, stops: stops)
@@ -636,14 +666,11 @@ function lowerServiceBody(mutates l Lowerer, p ast.Project, mutates ms ast.Modul
 		let ty = applyType(l, p: p, ms: ms, t: fn.paramTypeAt(i))
 		let kind = holderKind(l, p: p, ms: ms, t: ty)
 		let param = i + first
-		var v = noReg
-		if pending 'field'
-			v = takeField(inner, box: box, offset: recordFieldOffset(ms.types, reads: p.types, owner: boxTy, index: i + 1), kind: kind)
-		end 'field' else 'param'
+		if not pending 'param'
 			if kind == IrKind.kindString then strings = table.withArg(strings, place: param, places: places, wide: inner.b.f.wideArgs)
 			if owning(kind) then given = table.withArg(given, place: param, places: places, wide: inner.b.f.wideArgs)
-			v = paramReg(inner, index: param, kind: kind)
 		end 'param'
+		let v = argumentOf(inner, p: p, ms: ms, from: from, box: box, index: i, kind: kind)
 		args.push(v)
 		owned.push(v)
 	end 'params'
@@ -680,10 +707,29 @@ function lowerServiceBody(mutates l Lowerer, p ast.Project, mutates ms ast.Modul
 	if pending then dropOuter(inner, l: l, p: p, ms: ms, v: box, t: boxTy)
 	dropStateIfLast(inner, l: l, p: p, ms: ms, site: siteOf(l, p: p, node: c.node), state: state, stateTy: ends)
 	if shot != ast.noFunc 'shot'
-		stopOwn(inner, p: p, ms: ms, site: siteOf(l, p: p, node: c.node), body: shot, handleTy: handleTy, symbol: Rt.rtServiceStopSelf)
+		let symbol = stopEntry(p, ms: ms, stateTy: ast.serviceState(ms.types, reads: p.types, t: handleTy), stop: HandleStop.stopDeclared, running: true)
+		stopOwn(inner, p: p, ms: ms, site: siteOf(l, p: p, node: c.node), body: shot, handleTy: handleTy, symbol: symbol)
 	end 'shot'
 	return closeBehaviour(l, inner: inner, serviceType: handleTy, strings: strings, owned: given, start: GreenStart.running(target), endsState: false)
 end 'lowerServiceBody'
+
+// ArgumentSource is where a behaviour's body finds the arguments of its message: in its parameters from the parameter
+// first, or in the box of the type pendingBoxTy that its pending word holds, which a coalescing kind's is, and else noType.
+type ArgumentSource
+	var first as Count
+	var pendingBoxTy as ast.TypeID
+
+	static function make(first Count, pendingBoxTy ast.TypeID) returns Self
+		return Self{first: first, pendingBoxTy: pendingBoxTy}
+	end 'make'
+end 'ArgumentSource'
+
+// argumentOf is the argument at index of a message, of the kind kind, which the body takes over: a parameter of the body,
+// or the field it moves out of box.
+function argumentOf(mutates inner Lowerer, p ast.Project, mutates ms ast.ModuleState, from ArgumentSource, box Reg, index Count, kind IrKind) returns Reg
+	if from.pendingBoxTy != ast.noType then return takeField(inner, box: box, offset: recordFieldOffset(ms.types, reads: p.types, owner: from.pendingBoxTy, index: table.successor(index)), kind: kind)
+	return paramReg(inner, index: try index + from.first otherwise panic("ir: more parameters than a word"), kind: kind)
+end 'argumentOf'
 
 // giveReply finishes the cell of a handler's reply with the value in dst and the error in err, noReg for a handler that
 // cannot fail. A handler that failed wrote no words of a value held in place, so their box is made on the path where it
@@ -822,69 +868,91 @@ function lowerServiceShutdown(mutates l Lowerer, p ast.Project, mutates ms ast.M
 	return lowerStop(l, p: p, ms: ms, c: c, recv: recv, stop: HandleStop.stopShutdown)
 end 'lowerServiceShutdown'
 
-function lowerServiceStopNow(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	return lowerStop(l, p: p, ms: ms, c: c, recv: recv, stop: HandleStop.stopAtOnce)
-end 'lowerServiceStopNow'
+function lowerServiceRequestStop(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return lowerStop(l, p: p, ms: ms, c: c, recv: recv, stop: HandleStop.stopDeclared)
+end 'lowerServiceRequestStop'
 
-// stopHandle stops the service of handle, of the service's own type, by the entry symbol, which says whether it closed the
-// mailbox, and queues the behaviour of the function body of c that ends the state where it did (endStateIf).
-function stopHandle(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, handle Reg, symbol Rt) returns Reg
+// stopHandle makes the stop of the service of handle, of the service's own type, and queues the behaviour of the function body
+// of c that ends the state where the stop closed the mailbox (endStateIf).
+function stopHandle(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, handle Reg, stop HandleStop) returns Reg
 	// A stop's stub has no receiver written, and stops a handle of the type the call records.
 	let written = c.info.receiverTy if c.receiver == 0 else exprType(p, module: l.module, node: c.receiver)
 	let handleTy = applyType(l, p: p, ms: ms, t: written)
-	stopByEntry(l, p: p, ms: ms, site: siteOf(l, p: p, node: c.node), body: c.info.body, handle: handle, handleTy: handleTy, symbol: symbol)
+	stopByEntry(l, p: p, ms: ms, site: siteOf(l, p: p, node: c.node), body: c.info.body, handle: handle, handleTy: handleTy, stop: stop)
 	return konst(l, value: 0 as Word)
 end 'stopHandle'
 
-// stopByEntry stops the service of handle, of the type handleTy, by the entry symbol, and queues the behaviour of the function
-// body that ends its state where the stop closed the mailbox.
-function stopByEntry(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, site diag.Site, body ast.FuncID, handle Reg, handleTy ast.TypeID, symbol Rt)
+// stopByEntry makes the stop of the service of handle, of the type handleTy, and queues the behaviour of the function body that
+// ends its state where the stop closed the mailbox.
+function stopByEntry(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, site diag.Site, body ast.FuncID, handle Reg, handleTy ast.TypeID, stop HandleStop)
+	let symbol = stopEntry(p, ms: ms, stateTy: ast.serviceState(ms.types, reads: p.types, t: handleTy), stop: stop, running: false)
 	let closed = entry(l, p: p, site: site, symbol: symbol, kind: IrKind.kindScalar, args: argsOf1(handle))
 	endStateIf(l, p: p, ms: ms, site: site, body: body, closed: closed, handle: handle, handleTy: handleTy)
 end 'stopByEntry'
 
 // The ends of an owner of a service, each of which consumes it. The owner is a word that holds nothing, so an end lets go of
-// nothing: shutdown and stopNow stop the service, a child of the service whose code runs them, if any (rt.service.adopt),
-// and wait watches it end.
+// nothing. stop and shutdown stop the service, a child of the service whose code runs them, if any (adoptService); stop
+// waits for its end where no service took it, and wait watches it end.
 
-// lowerServiceOwnerWait waits until the service has ended: it watches the service's stop and awaits the watch.
-function lowerServiceOwnerWait(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	let site = siteOf(l, p: p, node: c.node)
-	let watch = entry(l, p: p, site: site, symbol: Rt.rtServiceStopped, kind: IrKind.kindManaged, args: argsOf1(recv))
+// awaitEnd waits until the service of the handle has ended: it watches the service's stop and awaits the watch, which no cancel
+// ends.
+function awaitEnd(mutates l Lowerer, p ast.Project, site diag.Site, handle Reg)
+	let watch = entry(l, p: p, site: site, symbol: Rt.rtServiceStopped, kind: IrKind.kindManaged, args: argsOf1(handle))
 	emitEntry(l, p: p, site: site, dst: noReg, symbol: Rt.rtAsyncAwait, args: argsOf1(watch), routine: ast.noFunc)
+end 'awaitEnd'
+
+// awaitEndUnless is awaitEnd where adopted, the answer of adoptService, is false: in a task.
+function awaitEndUnless(mutates l Lowerer, p ast.Project, site diag.Site, handle Reg, adopted Reg)
+	let waits = l.b.newBlock()
+	let done = l.b.newBlock()
+	branch(l, cond: adopted, ifTrue: done, ifFalse: waits, next: waits)
+	awaitEnd(l, p: p, site: site, handle: handle)
+	l.b.terminate(l.cur, t: newJump(done))
+	l.cur = done
+end 'awaitEndUnless'
+
+function lowerServiceOwnerWait(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	awaitEnd(l, p: p, site: siteOf(l, p: p, node: c.node), handle: recv)
 	return konst(l, value: 0 as Word)
 end 'lowerServiceOwnerWait'
 
+// lowerServiceOwnerStop is `o.stop()`: the stop the service declares, returning once the service has ended, except in a
+// service's own code, which adopts it and goes on.
+function lowerServiceOwnerStop(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	let site = siteOf(l, p: p, node: c.node)
+	let adopted = adoptService(l, p: p, site: site, handle: recv)
+	_ = lowerStop(l, p: p, ms: ms, c: c, recv: recv, stop: HandleStop.stopDeclared)
+	awaitEndUnless(l, p: p, site: site, handle: recv, adopted: adopted)
+	return konst(l, value: 0 as Word)
+end 'lowerServiceOwnerStop'
+
 function lowerServiceOwnerShutdown(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	adoptService(l, p: p, site: siteOf(l, p: p, node: c.node), handle: recv)
+	_ = adoptService(l, p: p, site: siteOf(l, p: p, node: c.node), handle: recv)
 	return lowerServiceShutdown(l, p: p, ms: ms, c: c, recv: recv, args: args)
 end 'lowerServiceOwnerShutdown'
 
-function lowerServiceOwnerStopNow(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	adoptService(l, p: p, site: siteOf(l, p: p, node: c.node), handle: recv)
-	return lowerServiceStopNow(l, p: p, ms: ms, c: c, recv: recv, args: args)
-end 'lowerServiceOwnerStopNow'
-
 // adoptService makes the service whose message, factory or finish runs, if any, the parent of the service of the handle, which
-// an owner's end stops: its completion then waits for that one's (runtime/servicetable.maxon). Code that runs no message of a
-// service, a task, records none, and waits for the service with its owner's wait.
-function adoptService(mutates l Lowerer, p ast.Project, site diag.Site, handle Reg)
-	entryVoid(l, p: p, site: site, symbol: Rt.rtServiceAdopt, args: argsOf1(handle))
+// an owner's end stops: its completion then waits for that one's (runtime/servicetable.maxon). It gives whether a service took
+// it: none does in code that runs no message of a service, a task.
+function adoptService(mutates l Lowerer, p ast.Project, site diag.Site, handle Reg) returns Reg
+	return entry(l, p: p, site: site, symbol: Rt.rtServiceAdopt, kind: IrKind.kindScalar, args: argsOf1(handle))
 end 'adoptService'
 
-// lowerOneShot is the one-shot `_ = spawn W.f()`: the spawn, and the service shut down once it has run what it was sent, as
-// a child of the service whose code makes it, if any. A factory that runs on the service stops it as it ends (its body's
-// stop, lowerServiceBody), so the messages the factory sent run; one that ran where the spawn is has sent nothing to the
-// service, which is shut down here.
+// lowerOneShot is the one-shot `_ = spawn W.f()`: the spawn, and the stop its service declares, as a child of the service whose
+// code makes it, or else waited for. A factory that runs on the service stops it as it ends (its body's stop,
+// lowerServiceBody), so what the factory sent itself is queued at the stop; one that ran where the spawn is has sent nothing to
+// the service, which is stopped here.
 function lowerOneShot(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID)
 	let shot = callSite(l, p: p, node: e)
 	let handle = spawnService(l, p: p, ms: ms, e: e, shot: shot.info.body)
-	adoptService(l, p: p, site: siteOf(l, p: p, node: e), handle: handle)
+	let site = siteOf(l, p: p, node: e)
+	let adopted = adoptService(l, p: p, site: site, handle: handle)
 	let call = callSite(l, p: p, node: ast.spawnExprCall(p.moduleAt(l.mi).tree, id: e))
 	if call.info.body == ast.noFunc 'here'
 		let handleTy = applyType(l, p: p, ms: ms, t: shot.info.receiverTy)
-		stopByEntry(l, p: p, ms: ms, site: siteOf(l, p: p, node: e), body: shot.info.body, handle: handle, handleTy: handleTy, symbol: stopEntry(HandleStop.stopShutdown))
+		stopByEntry(l, p: p, ms: ms, site: site, body: shot.info.body, handle: handle, handleTy: handleTy, stop: HandleStop.stopDeclared)
 	end 'here'
+	awaitEndUnless(l, p: p, site: site, handle: handle, adopted: adopted)
 end 'lowerOneShot'
 
 // stateFinish is the finish of the service state type stateTy where it implements Ends, at its instance, and noFunc where it
@@ -958,8 +1026,8 @@ function endState(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, 
 	end 'shedding'
 	inner.b.f.paramCount = 1 + captures.count()
 	let state = paramReg(inner, index: 0 as Count, kind: IrKind.kindScalar)
-	// It takes the place the close took for it in the gate, as a message's start gives a send's back.
-	entryVoid(inner, p: p, site: site, symbol: Rt.rtServiceStart, args: argsOf1(state))
+	// It gives the place the close took for it in the gate back, as a message's start gives a send's.
+	entryVoid(inner, p: p, site: site, symbol: Rt.rtServiceEndStart, args: argsOf1(state))
 	let ends = endsState(l, p: p, ms: ms, handleTy: handleTy, factory: false)
 	dropStateIfLast(inner, l: l, p: p, ms: ms, site: site, state: state, stateTy: ends)
 	var finish = ast.noFunc
@@ -1020,21 +1088,6 @@ end 'handleEntry'
 function lowerServiceStopped(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
 	return handleEntry(l, p: p, ms: ms, c: c, recv: recv, symbol: Rt.rtServiceStopped, kind: IrKind.kindManaged)
 end 'lowerServiceStopped'
-
-function lowerServiceStopSelf(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	return stopSelf(l, p: p, ms: ms, c: c, symbol: Rt.rtServiceStopSelf)
-end 'lowerServiceStopSelf'
-
-function lowerServiceStopNowSelf(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	return stopSelf(l, p: p, ms: ms, c: c, symbol: Rt.rtServiceStopNowSelf)
-end 'lowerServiceStopNowSelf'
-
-// stopSelf is a stop of the service whose code runs, by the entry symbol, from the call c, which records its handle type.
-function stopSelf(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, symbol Rt) returns Reg
-	let handleTy = applyType(l, p: p, ms: ms, t: c.info.receiverTy)
-	stopOwn(l, p: p, ms: ms, site: siteOf(l, p: p, node: c.node), body: c.info.body, handleTy: handleTy, symbol: symbol)
-	return konst(l, value: 0 as Word)
-end 'stopSelf'
 
 // stopOwn is a stop of the service whose code runs, by the entry symbol, and endStateIf for it, of the handle type handleTy,
 // by the behaviour of the function body.
@@ -1119,8 +1172,8 @@ end 'Unhandled'
 
 // startShedding starts a message of a type with shedding kinds in its behaviour's body: the policies' shed runs where it is
 // due, a message of a kind of a shedding policy that is marked is not handled and answers busy, and one whose service was
-// stopped at once, where its type implements StopsNow, is not handled and answers serviceStopped. The body goes on in the
-// block that runs the handler.
+// stopped at once is not handled and answers serviceStopped (stops says that its type may be). The body goes on in the block
+// that runs the handler.
 function startShedding(mutates inner Lowerer, mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, state Reg, unhandled Unhandled, stops bool)
 	let site = siteOf(l, p: p, node: c.node)
 	let handler = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.info.fn).clone()
@@ -1150,7 +1203,7 @@ function startShedding(mutates inner Lowerer, mutates l Lowerer, p ast.Project, 
 	if mayShed 'shedNow'
 		let marked = entry(inner, p: p, site: site, symbol: Rt.rtServiceShedMarked, kind: IrKind.kindScalar, args: argsOf1(state))
 		branch(inner, cond: marked, ifTrue: dropped, ifFalse: run, next: dropped)
-		dropUnhandled(inner, l: l, p: p, ms: ms, site: site, handler: c.info.fn, state: state, unhandled: unhandled, failure: ast.busyCaseName)
+		dropUnhandled(inner, l: l, p: p, ms: ms, site: site, handler: c.info.fn, state: state, unhandled: unhandled, failure: ast.busyCaseName, unrun: Option.none)
 	end 'shedNow' else 'noShed'
 		inner.b.terminate(inner.cur, t: newJump(run))
 	end 'noShed'
@@ -1160,16 +1213,20 @@ end 'startShedding'
 // The answers of rt.service.stopStart and rt.service.shedStart where the service was stopped at once.
 let stopStoppedWord = 1 as Word
 
+// The answer of rt.service.postedStart where a stop at once dropped the message, which runs its unrun body.
+let postedUnrunWord = 2 as Word
+
 let shedStoppedWord = 3 as Word
 
-// handlerStops is whether the type of the message handler implements StopsNow, so its messages start by asking whether it
-// was stopped at once.
+// handlerStops is whether a stop of the type of the message handler may drop it (ast.dropsQueued), so its messages start by
+// asking whether it was stopped at once.
 function handlerStops(p ast.Project, ms ast.ModuleState, handler ast.FuncID) returns bool
-	return ast.stopsNow(p, tt: ms.types, reads: p.types, nt: serviceDecl(p, ms: ms, handler: handler))
+	return ast.declaredDiscards(ms.types, reads: p.types, nt: serviceDecl(p, ms: ms, handler: handler))
 end 'handlerStops'
 
-// startStopping starts a message of a type that implements StopsNow and has no shedding kinds: one whose service was stopped at
-// once before it started is not handled and answers serviceStopped. The body goes on in the block that runs the handler.
+// startStopping starts a message of a type whose stop may drop it (handlerStops) and that has no shedding kinds: one whose
+// service was stopped at once before it started is not handled and answers serviceStopped. The body goes on in the block that
+// runs the handler.
 function startStopping(mutates inner Lowerer, mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, state Reg, unhandled Unhandled)
 	let site = siteOf(l, p: p, node: c.node)
 	let status = entry(inner, p: p, site: site, symbol: Rt.rtServiceStopStart, kind: IrKind.kindScalar, args: argsOf1(state))
@@ -1183,7 +1240,8 @@ function leaveWhereStopped(mutates inner Lowerer, mutates l Lowerer, p ast.Proje
 	let open = inner.b.newBlock()
 	let isStopped = compareWith(inner, op: CmpOp.cmpEq, a: status, value: stoppedWord, unsigned: false)
 	branch(inner, cond: isStopped, ifTrue: stopped, ifFalse: open, next: stopped)
-	dropUnhandled(inner, l: l, p: p, ms: ms, site: site, handler: handler, state: state, unhandled: unhandled, failure: ast.serviceStoppedCaseName)
+	let unrun = ast.unrunOf(ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, kind: handler)
+	dropUnhandled(inner, l: l, p: p, ms: ms, site: site, handler: handler, state: state, unhandled: unhandled, failure: ast.serviceStoppedCaseName, unrun: unrun)
 	inner.cur = open
 end 'leaveWhereStopped'
 
@@ -1265,28 +1323,14 @@ function fieldReceiver(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 	end 'holding'
 end 'fieldReceiver'
 
-// dropUnhandled ends the body of a message that is not handled, which a view marked or whose service was stopped at once: it
-// drops the arguments or the box its pending word holds, and gives the cell of its reply, where its sender keeps one, the case
-// of the await's error named failure.
-function dropUnhandled(mutates inner Lowerer, mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, site diag.Site, handler ast.FuncID, state Reg, unhandled Unhandled, failure String)
-	let first = unhandled.first
-	let pendingSlot = unhandled.pendingSlot
-	if pendingSlot != ast.noPendingSlot 'pending'
-		let box = pendingBox(inner, p: p, site: site, state: state, slot: pendingSlot)
-		let boxTy = pendingType(p, ms: ms, handler: handler, stateTy: unhandled.stateTy)
-		let drop = dropType(l, p: p, ms: ms, t: boxTy)
-		emitDropReg(inner, p: p, ms: ms, src: box, ty: drop)
-	end 'pending' else 'args'
-		let fn = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: handler).clone()
-		for i in 0 upto fn.paramTypes.count() 'params'
-			let ty = ast.atInstance(ms.types, reads: p.types, instance: unhandled.stateTy, t: fn.paramTypes.get(i))
-			let kind = holderKind(l, p: p, ms: ms, t: ty)
-			if owning(kind) 'owned'
-				let v = paramReg(inner, index: try i + first otherwise panic("ir: more parameters than a word"), kind: kind)
-				dropOuter(inner, l: l, p: p, ms: ms, v: v, t: ty)
-			end 'owned'
-		end 'params'
-	end 'args'
+// dropUnhandled ends the body of a message that is not handled, which a view marked or whose service was stopped at once: its
+// unrun body, where unrun names one, takes its arguments, and else they, or the box its pending word holds, are dropped. It
+// then gives the cell of its reply, where its sender keeps one, the case of the await's error named failure.
+function dropUnhandled(mutates inner Lowerer, mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, site diag.Site, handler ast.FuncID, state Reg, unhandled Unhandled, failure String, unrun Option with ast.FuncID)
+	match unrun 'body'
+		some(body) then runUnrun(inner, l: l, p: p, ms: ms, site: site, handler: handler, unrun: body, state: state, unhandled: unhandled)
+		none then dropArguments(inner, l: l, p: p, ms: ms, site: site, handler: handler, state: state, unhandled: unhandled)
+	end 'body'
 	let zero = konst(inner, value: 0 as Word)
 	if unhandled.cell 'reply'
 		let f = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: handler).clone()
@@ -1301,11 +1345,56 @@ function dropUnhandled(mutates inner Lowerer, mutates l Lowerer, p ast.Project, 
 	inner.b.terminate(inner.cur, t: newRet(zero))
 end 'dropUnhandled'
 
+// dropArguments drops the arguments of the message handler, which is not handled, or the box its pending word holds.
+function dropArguments(mutates inner Lowerer, mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, site diag.Site, handler ast.FuncID, state Reg, unhandled Unhandled)
+	let pendingSlot = unhandled.pendingSlot
+	if pendingSlot != ast.noPendingSlot 'pending'
+		let box = pendingBox(inner, p: p, site: site, state: state, slot: pendingSlot)
+		let boxTy = pendingType(p, ms: ms, handler: handler, stateTy: unhandled.stateTy)
+		dropOuter(inner, l: l, p: p, ms: ms, v: box, t: boxTy)
+		return
+	end 'pending'
+	let fn = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: handler).clone()
+	for i in 0 upto fn.paramTypes.count() 'params'
+		let ty = ast.atInstance(ms.types, reads: p.types, instance: unhandled.stateTy, t: fn.paramTypes.get(i))
+		let kind = holderKind(l, p: p, ms: ms, t: ty)
+		if owning(kind) 'owned'
+			let v = paramReg(inner, index: try i + unhandled.first otherwise panic("ir: more parameters than a word"), kind: kind)
+			dropOuter(inner, l: l, p: p, ms: ms, v: v, t: ty)
+		end 'owned'
+	end 'params'
+end 'dropArguments'
+
+// runUnrun calls unrun, the unrun body of the message handler, which is not handled since its service was stopped at once,
+// with the state and the message's arguments, which it takes over.
+function runUnrun(mutates inner Lowerer, mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, site diag.Site, handler ast.FuncID, unrun ast.FuncID, state Reg, unhandled Unhandled)
+	let target = instanceCallee(inner, p: p, ms: ms, method: unrun, stateTy: unhandled.stateTy)
+	let fn = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).clone()
+	var box = noReg
+	var boxTy = ast.noType
+	if unhandled.pendingSlot != ast.noPendingSlot 'pending'
+		boxTy = pendingType(p, ms: ms, handler: handler, stateTy: unhandled.stateTy)
+		box = pendingBox(inner, p: p, site: site, state: state, slot: unhandled.pendingSlot)
+	end 'pending'
+	let from = ArgumentSource.make(unhandled.first, pendingBoxTy: boxTy)
+	var args = RegList.create(0)
+	for i in 0 upto fn.params.count() 'params'
+		let ty = applyType(l, p: p, ms: ms, t: fn.paramTypeAt(i))
+		let kind = holderKind(l, p: p, ms: ms, t: ty)
+		let v = argumentOf(inner, p: p, ms: ms, from: from, box: box, index: i, kind: kind)
+		args.push(v)
+	end 'params'
+	// The state is lent once the arguments are out of a pending box: one may be a handle to this service, which holds it.
+	callOnState(inner, p: p, ms: ms, target: target, state: state, args: args)
+	if boxTy != ast.noType then dropOuter(inner, l: l, p: p, ms: ms, v: box, t: boxTy)
+end 'runUnrun'
+
 // Posted messages (runtime/service.maxon, "Posted messages"): a registration's message is a behaviour of the watcher's
 // service that no acquire queues, made where the registration is (postedRecord), whose record the runtime queues later. Its
 // body (lowerPostedBody) starts by rt.service.postedStart, which drops the union it holds where the message is not handled,
-// and else moves the arguments of the union's case out of its box and calls the case's handler with the state, as a
-// message's behaviour calls its handler: the checker refuses a kind with a reply (E3955), so nothing is answered.
+// or runs the case's unrun body where a stop at once dropped it, and else moves the arguments of the union's case out of its box
+// and calls the case's handler with the state, as a message's behaviour calls its handler: the checker refuses a kind with a
+// reply (E3955), so nothing is answered.
 
 // The captures of a posted record, after its service: its mark, the words a registration links it by, and the union.
 let postedLinkWords = 4 as Count
@@ -1352,19 +1441,31 @@ function lowerPostedBody(mutates l Lowerer, p ast.Project, mutates ms ast.Module
 	let zero = konst(inner, value: 0 as Word)
 	let isDropped = compare(inner, op: CmpOp.cmpNe, a: status, b: zero, unsigned: false)
 	branch(inner, cond: isDropped, ifTrue: dropped, ifFalse: run, next: dropped)
+	let cases = postedCases(p, ms: ms, module: l.module, message: c.info.orderedAt(0), decl: decl, messages: messages)
+	var unruns = PostedUnruns.create(0)
+	for posted in cases 'bodies'
+		let unrun = ast.unrunOf(ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, kind: postedMethod(p, ms: ms, decl: decl, kind: posted.kind))
+		if unrun.isSome() then unruns.push(PostedUnrun.make(posted.index, body: unrun.unwrap()))
+	end 'bodies'
+	// A message that a stop at once dropped runs its unrun body, where its kind has one, and is dropped as any other is where not.
+	if not unruns.isEmpty() 'unrunBodies'
+		let unrun = inner.b.newBlock()
+		let drop = inner.b.newBlock()
+		let isUnrun = compareWith(inner, op: CmpOp.cmpEq, a: status, value: postedUnrunWord, unsigned: false)
+		branch(inner, cond: isUnrun, ifTrue: unrun, ifFalse: drop, next: unrun)
+		let tag = tagReg(inner, p: p, ms: ms, t: messages, v: box)
+		for each in unruns 'call'
+			postedCaseCall(inner, l: l, p: p, ms: ms, stateTy: state, messages: messages, caseIndex: each.index, method: each.body, tag: tag, state: stateReg, box: box, zero: zero)
+		end 'call'
+		inner.b.terminate(inner.cur, t: newJump(drop))
+		inner.cur = drop
+	end 'unrunBodies'
 	dropOuter(inner, l: l, p: p, ms: ms, v: box, t: messages)
 	inner.b.terminate(inner.cur, t: newRet(zero))
 	inner.cur = run
 	let tag = tagReg(inner, p: p, ms: ms, t: messages, v: box)
-	for posted in postedCases(p, ms: ms, module: l.module, message: c.info.orderedAt(0), decl: decl, messages: messages) 'cases'
-		let handles = inner.b.newBlock()
-		let next = inner.b.newBlock()
-		let tagged = try posted.index as Word otherwise panic("ir: a case of a message union past a word")
-		let isCase = compareWith(inner, op: CmpOp.cmpEq, a: tag, value: tagged, unsigned: false)
-		branch(inner, cond: isCase, ifTrue: handles, ifFalse: next, next: handles)
-		postedHandler(inner, l: l, p: p, ms: ms, stateTy: state, messages: messages, caseIndex: posted.index, kind: posted.kind, state: stateReg, box: box)
-		inner.b.terminate(inner.cur, t: newRet(zero))
-		inner.cur = next
+	for posted in cases 'cases'
+		postedCaseCall(inner, l: l, p: p, ms: ms, stateTy: state, messages: messages, caseIndex: posted.index, method: postedMethod(p, ms: ms, decl: decl, kind: posted.kind), tag: tag, state: stateReg, box: box, zero: zero)
 	end 'cases'
 	// A tag that names none of them is no value the post makes.
 	dropOuter(inner, l: l, p: p, ms: ms, v: box, t: messages)
@@ -1381,12 +1482,24 @@ function postedKind(p ast.Project, ms ast.ModuleState, decl ast.TypeID, kind Str
 	end 'method'
 end 'postedKind'
 
-// postedHandler calls the handler of the case caseIndex of the union, the kind named so of the service of stateTy, with the
-// arguments the case's box holds, which move out of it before it is dropped, and the state.
-function postedHandler(mutates inner Lowerer, mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, stateTy ast.TypeID, messages ast.TypeID, caseIndex Count, kind String, state Reg, box Reg)
-	let decl = ast.typeEntry(ms.types, reads: p.types, t: stateTy).effectiveOrigin()
-	let declared = postedMethod(p, ms: ms, decl: decl, kind: kind)
-	let handler = instanceCallee(inner, p: p, ms: ms, method: declared, stateTy: stateTy)
+// postedCaseCall calls method, the handler or the unrun body of the kind of the case caseIndex of the union, where tag is that
+// case's, and returns from the behaviour; it goes on in a new block for any other tag.
+function postedCaseCall(mutates inner Lowerer, mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, stateTy ast.TypeID, messages ast.TypeID, caseIndex Count, method ast.FuncID, tag Reg, state Reg, box Reg, zero Reg)
+	let calls = inner.b.newBlock()
+	let next = inner.b.newBlock()
+	let tagged = try caseIndex as Word otherwise panic("ir: a case of a message union past a word")
+	let isCase = compareWith(inner, op: CmpOp.cmpEq, a: tag, value: tagged, unsigned: false)
+	branch(inner, cond: isCase, ifTrue: calls, ifFalse: next, next: calls)
+	postedHandler(inner, l: l, p: p, ms: ms, stateTy: stateTy, messages: messages, caseIndex: caseIndex, method: method, state: state, box: box)
+	inner.b.terminate(inner.cur, t: newRet(zero))
+	inner.cur = next
+end 'postedCaseCall'
+
+// postedHandler calls method, the handler or the unrun body of the message of the case caseIndex of the union, of the service of
+// stateTy, with the arguments the case's box holds, which move out of it before it is dropped, and the state. An unrun body owns
+// every argument it is given, so none is dropped after it.
+function postedHandler(mutates inner Lowerer, mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, stateTy ast.TypeID, messages ast.TypeID, caseIndex Count, method ast.FuncID, state Reg, box Reg)
+	let handler = instanceCallee(inner, p: p, ms: ms, method: method, stateTy: stateTy)
 	let fn = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: handler).clone()
 	var args = RegList.create(0)
 	for j in 0 upto fn.params.count() 'params'
@@ -1395,12 +1508,16 @@ function postedHandler(mutates inner Lowerer, mutates l Lowerer, p ast.Project, 
 		args.push(takeField(inner, box: box, offset: payloadOffset(ms.types, reads: p.types, owner: messages, caseIndex: caseIndex, index: j), kind: kindOfParam))
 	end 'params'
 	dropOuter(inner, l: l, p: p, ms: ms, v: box, t: messages)
-	let recv = lentWordAt(inner, addr: state, kind: IrKind.kindManaged)
-	var callArgs = args.clone()
-	callArgs.insert(0, value: recv)
-	emitCall(inner, p: p, ms: ms, dst: noReg, target: handler, args: callArgs, err: noReg)
+	callOnState(inner, p: p, ms: ms, target: handler, state: state, args: args)
 	dropLent(inner, l: l, p: p, ms: ms, fn: fn, values: args)
 end 'postedHandler'
+
+// callOnState calls target, which returns and throws nothing, with the state at state, lent to it, and then args.
+function callOnState(mutates inner Lowerer, p ast.Project, mutates ms ast.ModuleState, target ast.FuncID, state Reg, args RegList)
+	var all = args.clone()
+	all.insert(0, value: lentWordAt(inner, addr: state, kind: IrKind.kindManaged))
+	emitCall(inner, p: p, ms: ms, dst: noReg, target: target, args: all, err: noReg)
+end 'callOnState'
 
 // dropOuter drops v in the body that inner lowers, where l, the lowerer around it, names its type t.
 function dropOuter(mutates inner Lowerer, mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, v Reg, t ast.TypeID)

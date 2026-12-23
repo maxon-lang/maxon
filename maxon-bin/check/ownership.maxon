@@ -49,16 +49,16 @@ type OwnDest
 	var name as String
 	// viaCast is whether the value went on through a cast that only re-brands it, which the move is named by.
 	var viaCast as bool
-	// ownerShutdown is whether the move is an owner's `shutdown()`, which a later use through its handle can be rewritten
-	// around (usedAsHandleAfterShutdown).
-	var ownerShutdown as bool
+	// ownerAsked is whether the move is an owner's `stop()` or `shutdown()`, which a later use through its handle can be
+	// written around (usedAsHandleAfterEnd).
+	var ownerAsked as bool
 
 	static function make(kind OwnDestKind, consumes name String) returns OwnDest
-		return OwnDest{kind: kind, name: name, viaCast: false, ownerShutdown: false}
+		return OwnDest{kind: kind, name: name, viaCast: false, ownerAsked: false}
 	end 'make'
 
 	static function of(kind OwnDestKind) returns OwnDest
-		return OwnDest{kind: kind, name: "", viaCast: false, ownerShutdown: false}
+		return OwnDest{kind: kind, name: "", viaCast: false, ownerAsked: false}
 	end 'of'
 
 	function text() returns String
@@ -569,7 +569,7 @@ function sameState(a OwnState, b OwnState) returns bool
 end 'sameState'
 
 function sameFact(a OwnFact, b OwnFact) returns bool
-	if a.local != b.local or a.kind != b.kind or a.site != b.site or a.dest.kind != b.dest.kind or a.dest.name != b.dest.name or a.dest.ownerShutdown != b.dest.ownerShutdown or a.maybe != b.maybe or a.said != b.said or a.moves.count() != b.moves.count() 'differ'
+	if a.local != b.local or a.kind != b.kind or a.site != b.site or a.dest.kind != b.dest.kind or a.dest.name != b.dest.name or a.dest.ownerAsked != b.dest.ownerAsked or a.maybe != b.maybe or a.said != b.said or a.moves.count() != b.moves.count() 'differ'
 		return false
 	end 'differ'
 	for i in 0 upto a.moves.count() 'each'
@@ -1314,7 +1314,8 @@ function checkIfListed(mutates o Ownership, p ast.Project, mutates ms ast.Module
 	if not isDeclared.has(fid as Count) then return
 	var sites = ast.NodeIDList.create(0)
 	for i in 0 upto f.params.count() 'params'
-		sites.push(f.params.get(i).id)
+		// The parameters of an unrun body are written on its message, so one it leaves unended is told at the body itself.
+		sites.push(f.params.get(i).id if f.unrunLabel == "" else f.id)
 	end 'params'
 	checkParamValues(o, p: p, ms: ms, fid: fid, f: f)
 	checkFunctionOwn(o, p: p, ms: ms, fid: fid, body: f.body, paramSites: sites)
@@ -1513,14 +1514,16 @@ function requirePartDroppable(mutates o Ownership, p ast.Project, mutates ms ast
 			return
 		end 'holder'
 		if lacksOnlyByOwners(o.c, p: p, ms: ms, t: t) 'owner'
-			ownerDropped(o, p: p, site: site, msg: "{d.text()}, but '{nameOfType(p, ms: ms, t: t)}' cannot be dropped ({why}); {endingAdvice(p, ms: ms, from: o.c.modID, t: t, info: l, otherwise: "end the owner with 'wait()', 'shutdown()' or 'stopNow()', or move it on")}")
+			ownerDropped(o, p: p, site: site, msg: "{d.text()}, but '{nameOfType(p, ms: ms, t: t)}' cannot be dropped ({why}); {endingAdvice(p, ms: ms, from: o.c.modID, t: t, info: l, otherwise: "end the owner with 'stop()', or move it on")}")
 			return
 		end 'owner'
-		var change = lackBoundFix(p, ms: ms, fn: o.fn if o.defaultOf == ast.noFunc else o.defaultOf, info: l, capName: "Droppable")
+		let message = boundedMessage(o, p: p, ms: ms)
+		var change = lackBoundFix(p, ms: ms, fn: message if o.defaultOf == ast.noFunc else o.defaultOf, info: l, capName: "Droppable")
 		let bounded = change.isSome()
 		if not change.isSome() then change = endingFixFor(o, p: p, ms: ms, site: site, t: t, d: d)
 		var msg = undroppableText(p, ms: ms, from: o.c.modID, what: d.text(), t: t, info: l)
 		if bounded and o.defaultOf != ast.noFunc then msg = "{msg}; a parameter's default has the bounds of its function and of its type alone, so write the 'where' on {defaultHolders(p, ms: ms, fn: o.defaultOf)}"
+		if bounded and o.defaultOf == ast.noFunc and ast.heldRootOf(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, f: message) == ast.HeldRoot.message then msg = "{msg}; write it after the signature of the message '{ast.funcEntry(ms.funcs, funcReads: p.funcs, f: message).name}', since a bound on the service's own type parameter refuses its spawn"
 		if not change.isSome() and exitsInArm(ms.tree(), site: site) then msg = "{msg}; a match arm holds one statement, so set a result in the arm and leave after the match, or call a function that ends the value"
 		// maxon finds a drop of what cannot be dropped in its semantic check, as it does a dropped promise.
 		var err = diag.CompileError.atSite(undroppableCode(l), message: msg, site: diag.Site.make(o.c.modID, offset: site))
@@ -1529,6 +1532,12 @@ function requirePartDroppable(mutates o Ownership, p ast.Project, mutates ms ast
 		report(o, err: err)
 	end 'lacking'
 end 'requirePartDroppable'
+
+// boundedMessage is the function whose 'where' bounds what the function being checked holds: the message itself for its unrun
+// body, which has no 'where' of its own.
+function boundedMessage(o Ownership, p ast.Project, ms ast.ModuleState) returns ast.FuncID
+	return ast.messageOfUnrun(ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, f: o.fn)
+end 'boundedMessage'
 
 // defaultHolders names the declarations whose 'where' gives the default of a parameter of fn its bounds.
 function defaultHolders(p ast.Project, ms ast.ModuleState, fn ast.FuncID) returns String
@@ -1592,6 +1601,27 @@ function endingCall(name String, ending Ending) returns String
 	if ending.fails then return "try {name}{ending.path} otherwise ignore"
 	return "{name}{ending.path}"
 end 'endingCall'
+
+// EndingCalls are the calls that end values, each where its type has one way to end it (endingOf), and whether each is the
+// only way its value has (sole).
+type EndingCalls
+	export var calls as ast.StringList
+	export var sole as bool
+
+	static function none() returns Self
+		return Self{calls: ast.StringList.create(0), sole: true}
+	end 'none'
+
+	// add notes the call that ends the value written name, of type t, and says whether its type has one way to end it.
+	export function add(mutates self, mutates c Checker, p ast.Project, mutates ms ast.ModuleState, name String, t ast.TypeID, depth Count) returns bool
+		let found = endingOf(c, p: p, ms: ms, t: t, depth: depth)
+		if not found.isSome() then return false
+		let ending = found.clone().unwrap()
+		self.sole = self.sole and ending.sole
+		self.calls.push(endingCall(name, ending: ending))
+		return true
+	end 'add'
+end 'EndingCalls'
 
 // endingParts is how deep endingOf looks through the parts of a value for the one that ends it.
 let endingParts = 4 as Count
@@ -1667,10 +1697,8 @@ end 'endingOf'
 function requireTemporaryDroppable(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, site diag.U32, s OwnState, kind OwnDropKind)
 	let t = ownType(o, node: e)
 	if not s.dead and ast.isManagedType(ms.types, reads: p.types, t: t) and not ast.isStorage(ms.tree(), typing: o.c.typing, node: e) 'fresh'
-		if kind == OwnDropKind.dropDiscard and ms.tree().kindOf(e) == ast.NodeKind.spawnExpr 'oneShot'
-			spawnDiscarded(o, p: p, ms: ms, e: e)
-			return
-		end 'oneShot'
+		// The one-shot's own stop ends the owner of a spawn discarded itself.
+		if kind == OwnDropKind.dropDiscard and ms.tree().kindOf(e) == ast.NodeKind.spawnExpr then return
 		let at = site if ast.hasTypeKind(ms.types, reads: p.types, t: t, kind: ast.TypeKind.builtinPromise) else offsetOfOwn(o, p: p, ms: ms, node: e)
 		requireDroppable(o, p: p, ms: ms, site: at, t: t, d: OwnDrop.make(kind, name: ""))
 	end 'fresh'

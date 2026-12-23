@@ -128,13 +128,17 @@
 // closes, whatever the rule that made the receivers behind. Tasks wait on no one but a receiver. A muted behaviour stays
 // counted among the live ones.
 
-// The gate's flags, above every count of messages: serviceClosed once the service is shut down, serviceBehind while a
-// turn ended at turnBehaviours with messages queued, serviceMuted while a message of the service waits, its release kept,
-// for a service it sent to, and serviceStoppedNow, with serviceClosed, once stopNow ended it. serviceQueued masks the count
-// of places, in the low half; serviceParked, between the two, counts those of them that are the places of slowed tasks that
-// have not queued their messages yet, a serviceParkedUnit each, which a slowed task's own compare-exchange of the gate adds
-// with its place (serviceReserve) and the lock holder that lets it go takes off (entriesLeave). serviceSlowing
-// masks the flags and the count, which is what is compared with turnBehaviours.
+// The gate's flags, above every count of messages: serviceClosed once the service is shut down, serviceBehind while a turn
+// ended at turnBehaviours with messages queued, serviceMuted while a message of the service waits, its release kept, for a
+// service it sent to, and serviceStoppedNow, with serviceClosed, once a stop that drops its queue ended it; and
+// serviceEndStarted, with serviceClosed, for good from the start of the behaviour that ends the service's state on, set in
+// the step that gives that behaviour's place back (serviceEndStart). serviceQueued masks the count of places, in the low
+// half; serviceParked, between the two, counts those of them that are the places of slowed tasks that have not queued their
+// messages yet, a serviceParkedUnit each, which a slowed task's own compare-exchange of the gate adds with its place
+// (serviceReserve) and the lock holder that lets it go takes off (entriesLeave). serviceSlowing masks the flags and the
+// count, which is what is compared with turnBehaviours.
+let serviceEndStarted = 0x8000000000000000 as Count
+
 let serviceClosed = 0x4000000000000000 as Count
 
 let serviceBehind = 0x2000000000000000 as Count
@@ -585,9 +589,17 @@ end 'serviceMostQueued'
 // behaviour is given.
 function serviceStart(state Count)
 	let handle = __Raw.wrappingSub(state, right: serviceStateOffset)
-	startCounted(handle, offset: serviceGateOffset)
+	startCounted(handle, offset: serviceGateOffset, change: stepDown)
 	startOnGreen(handle)
 end 'serviceStart'
+
+// serviceEndStart is serviceStart of the behaviour that ends the service's state, which its close queued: what is queued on the
+// service behind it is told from what was ahead of it by the mark this leaves in the gate (endStarted).
+function serviceEndStart(state Count)
+	let handle = __Raw.wrappingSub(state, right: serviceStateOffset)
+	startCounted(handle, offset: serviceGateOffset, change: serviceEndStarted - 1)
+	startOnGreen(handle)
+end 'serviceEndStart'
 
 // startOnGreen is what the behaviour of a message to a service does on its green thread as it starts, sent or posted, once
 // the start is counted: it names the service as the one the green thread runs a message of, and honours a stop the monitor
@@ -600,15 +612,15 @@ function startOnGreen(handle Count)
 end 'startOnGreen'
 
 // startCounted is what the holder of a service does as one of its messages starts: the count of started messages steps,
-// and then the count the message was among, the gate's for a sent one or servicePostedOffset for a posted one, steps down,
+// and then the count the message was among, the gate's for a sent one or servicePostedOffset for a posted one, steps down (change),
 // so that a mark read from the counts and then the started count is never short (slowedMark). A start that brings the
 // started count to the oldest slowed sender's mark lets go the senders it has passed (takeProgress), unless the service is
 // itself listed on another, whose catching up or its own mute lets them go (the bounds in the header). Only the holder
 // writes the started count, and it lies beside the gate, so a start that passes no mark reads one more word than it did.
-function startCounted(handle Count, offset Count)
+function startCounted(handle Count, offset Count, change Count)
 	let handled = __Raw.wrappingAdd(__Raw.loadWord(handle, offset: serviceHandledOffset), right: 1)
 	__Raw.storeRelease(handle, offset: serviceHandledOffset, value: handled)
-	_ = __Raw.atomicAdd(handle, offset: offset, value: stepDown)
+	_ = __Raw.atomicAdd(handle, offset: offset, value: change)
 	if handled >= __Raw.loadWord(handle, offset: serviceReleaseAtOffset) 'passed'
 		if __Raw.loadAcquire(handle, offset: serviceWaitOffset) == waitNone then takeProgress(handle)
 	end 'passed'
@@ -643,13 +655,13 @@ function shutdownRecord(handle Count) returns bool
 	return false
 end 'shutdownRecord'
 
-// Stops (docs/SUBSET.md, "Stops"). A service whose type implements StopsNow may be ended at once (stopNowCloses): its mailbox closes
-// as at a shutdown and serviceStoppedNow is set with it, and each of its messages starts by serviceStopStart, or
-// serviceShedStart, which answers whether it was stopped, so the behaviours queued still run their thunks, one after another
-// as before, but drop what they hold and fail their replies' awaits with serviceStopped instead of running their handlers.
-// The message that runs as it stops ends as it would. The senders it slows are let go at once, as at a shutdown and as a
-// catching up lets them go, and none is slowed by it again, so no sender waits on a service that will never catch up. A type that does not implement
-// StopsNow holds no such start, and its messages start as they did.
+// Stops (docs/SUBSET.md, "Stops"). A service whose type is declared `discards` is ended at once (stopNowCloses): its mailbox
+// closes as at a shutdown and serviceStoppedNow is set with it, and each of its messages starts by serviceStopStart, or
+// serviceShedStart, which answers whether it was stopped, so the behaviours queued still run their thunks, one after another as
+// before, but drop what they hold and fail their replies' awaits with serviceStopped instead of running their handlers. The
+// message that runs as it stops ends as it would. The senders it slows are let go at once, as at a shutdown and as a catching
+// up lets them go, and none is slowed by it again, so no sender waits on a service that will never catch up. A type that no stop
+// drops messages of holds no such start, and its messages start as they did.
 let stopRun = 0 as Count
 
 let stopStopped = 1 as Count
@@ -728,13 +740,26 @@ function serviceBehaviourStart(state Count)
 	__Raw.storeWord(g, offset: greenServiceOffset, value: __Raw.wrappingSub(state, right: serviceStateOffset))
 end 'serviceBehaviourStart'
 
+// endStarted is whether the behaviour that ends a service's state has started, with every message queued ahead of it, so that what
+// starts from then on was queued behind the end. The gate's places do not say so: a send that reserved before the close may
+// queue its message behind that behaviour, and keeps its place until the message starts.
+function endStarted(svc Count) returns bool
+	return bitsSet(svc, offset: serviceGateOffset, bits: serviceEndStarted)
+end 'endStarted'
+
+// noneToStart is whether a service is closed and no sent message of it is still to start, nor the behaviour that ends its state,
+// whose place the close took (stopReserved): no send is accepted after the close, so it holds for good.
+function noneToStart(svc Count) returns bool
+	let gate = __Raw.loadAcquire(svc, offset: serviceGateOffset)
+	return gate >= serviceClosed and (gate and serviceQueued) == 0
+end 'noneToStart'
+
 // serviceStateEnds is whether the behaviour that runs, holding the service, is its last, which drops the state of a service
 // whose state can hold a Reply: the service is closed and its gate counts no message still to start, so none reads the state
 // after it. The gate counts a message from its send's reservation, before it is queued, so a send that reserved before the
 // stop and queues its message after the behaviour the stop queued keeps the state for that message, whose end drops it.
 function serviceStateEnds(state Count) returns bool
-	let gate = __Raw.loadAcquire(__Raw.wrappingSub(state, right: serviceStateOffset), offset: serviceGateOffset)
-	return gate >= serviceClosed and (gate and serviceQueued) == 0 and serviceStateHeld(state)
+	return noneToStart(__Raw.wrappingSub(state, right: serviceStateOffset)) and serviceStateHeld(state)
 end 'serviceStateEnds'
 
 // serviceCurrent is the service whose message runs, on which its stop queues the behaviour that drops its state.
@@ -752,10 +777,10 @@ function serviceEnding(given Count, ending Count)
 	__Raw.storeWord(handle, offset: serviceEndingOffset, value: ending)
 end 'serviceEnding'
 
-// stopSelfCloses, stopNowSelfCloses and serviceSelfHandle are `self.stop()`, `self.stopNow()` and `self.handle`. They take the
-// service whose code runs for the state's own without a check: the compiler lets a state into no other service's code
-// (docs/SUBSET.md, "Services"). Off any service's code runs a state that a throwing factory made, in the task that spawns it: a stop
-// of it stops nothing.
+// stopSelfCloses and stopNowSelfCloses are a one-shot's stop of its own service, and serviceSelfHandle is `self.handle`. They take
+// the service whose code runs for the state's own without a check: the compiler lets a state into no other service's code
+// (docs/SUBSET.md, "Services"). Off any service's code runs a state that a throwing factory made, in the task that spawns it:
+// a stop of it stops nothing.
 function stopSelfCloses() returns bool
 	let svc = runningService()
 	if svc == noService then return false
@@ -858,6 +883,9 @@ let postedRun = 0 as Count
 
 let postedDropped = 1 as Count
 
+// A stop at once drops the message, which was queued when it did: the unrun body of its kind runs, where it has one.
+let postedUnrun = 2 as Count
+
 // postedTag marks a watch's cell that is a posted record, not a reply's cell: an address is a multiple of a word.
 let postedTag = 1 as Count
 
@@ -919,16 +947,11 @@ end 'servicePostedCancel'
 // servicePostedStart is what the behaviour of a posted message calls as it starts, in place of serviceStart: it takes no place
 // back, counting its start among servicePostedOffset's (startCounted), starts it on its green thread (startOnGreen), clears
 // the shedding horizon where it is this record (horizon is the horizon's word plus 1, or 0 for a type that sheds nothing),
-// and says whether the message runs or is dropped.
-//
-// Nothing runs on a service that has ended: a posted message armed or registered after its service's end (armedEnded,
-// which armedListAdd marks such an arm cancelled by), or one that starts once its state is gone (a state that can hold a
-// Reply is dropped by the service's last behaviour, which a posted message takes no place in the gate behind), is dropped,
-// its captures dropped by its thunk and its handler never run.
+// and says whether the message runs, is dropped, or runs its unrun body (postedStatus).
 function servicePostedStart(state Count, horizon Count) returns Count
 	#if os(Windows) or os(Linux) or os(macOS)
 		let handle = __Raw.wrappingSub(state, right: serviceStateOffset)
-		startCounted(handle, offset: servicePostedOffset)
+		startCounted(handle, offset: servicePostedOffset, change: stepDown)
 		startOnGreen(handle)
 		let context = __Raw.threadContext()
 		let record = runningRecord()
@@ -951,19 +974,22 @@ function servicePostedStart(state Count, horizon Count) returns Count
 		if horizon != 0 and handle != endedServiceRecord() and __Raw.loadWord(pendingBox(handle), offset: pendingOffset(__Raw.wrappingSub(horizon, right: 1))) == record 'horizon'
 			__Raw.storeWord(pendingBox(handle), offset: pendingOffset(__Raw.wrappingSub(horizon, right: 1)), value: noHorizon)
 		end 'horizon'
-		return postedDropped if postedOnlyDropped(record, svc: handle) else postedRun
+		return postedStatus(record, svc: handle)
 	#endif
 	#if os(Wasi)
 		runtimeFatal(noSchedulerReason)
 	#endif
 end 'servicePostedStart'
 
-// postedOnlyDropped is whether the start of a posted message to the service svc drops what it holds and runs no handler. The start marks
-// one whose socket has closed cancelled before it asks (postedSocketStarts).
-function postedOnlyDropped(record Count, svc Count) returns bool
-	if (postedMark(record) and postedCancelled) != 0 or stoppedAtOnce(svc) then return true
-	return bitsSet(svc, offset: serviceArmedOffset, bits: armedEnded) or not serviceStateHeld(__Raw.wrappingAdd(svc, right: serviceStateOffset))
-end 'postedOnlyDropped'
+// postedStatus is what becomes of a posted message to the service svc as it starts, or as it is asked about. One taken back
+// (cancelled, reset, replaced, its socket closed, or armed after the end took its arms back) is dropped, and so is one that
+// comes behind the service's end. Only one queued ahead of the end can be dropped by a stop at once, and that one runs its
+// unrun body. Cancelled is asked first, so a body that cancels the timer of a tick further back means that tick runs none.
+// The start marks one whose socket has closed cancelled before it asks (postedSocketStarts).
+function postedStatus(record Count, svc Count) returns Count
+	if (postedMark(record) and postedCancelled) != 0 or endStarted(svc) then return postedDropped
+	return postedUnrun if stoppedAtOnce(svc) else postedRun
+end 'postedStatus'
 
 // onlyDropped is whether the start of a queued message, the first of its service's queue, runs no handler, by what that start itself asks:
 // servicePostedStart of a posted message, and serviceStopStart or serviceShedStart of a sent one. Each reason holds for good once it does,
@@ -972,7 +998,7 @@ end 'postedOnlyDropped'
 function onlyDropped(record Count) returns bool
 	let svc = __Raw.loadWord(record, offset: recordWordOffset(0))
 	if ownerHas(record, bit: requestPosted) 'posted'
-		let dropped = postedOnlyDropped(record, svc: svc) or postedSocketClosed(record)
+		let dropped = postedStatus(record, svc: svc) != postedRun or postedSocketClosed(record)
 		testMarkOnce(schedulerOfThread(), hold: testHoldDisarm, mark: testDisarmLooked)
 		return dropped
 	end 'posted'
@@ -1073,10 +1099,9 @@ end 'armedListRemove'
 // disarmArmed takes back each arm of a service that has ended: a record still armed, on an event entry or on a timer
 // (timerDisarm), is queued cancelled, so its thunk drops what it holds and gives the service's hold back; one its event or its
 // timer queued already runs, as a message queued before a shutdown does. Each record is taken off under the lock, which its
-// start takes too, and armedEnded is left in the word, so no arm is listed after. It is added before the first record is queued, since
-// another processor may take that record at once and drops it only of a service that has ended (postedOnlyDropped); the list stays in
-// the word beside it until it has been walked, so an end that comes again (a posted record queued on the ended service ends it once more
-// as it goes) waits for the lock where one is under way, and finds none.
+// start takes too, and armedEnded is left in the word, so no arm is listed after. The list stays in the word beside it until it has
+// been walked, so an end that comes again (a posted record queued on the ended service ends it once more as it goes) waits for the
+// lock where one is under way, and finds none.
 function disarmArmed(svc Count)
 	#if os(Windows) or os(Linux) or os(macOS)
 		if __Raw.loadAcquire(svc, offset: serviceArmedOffset) == armedEnded then return
@@ -1150,8 +1175,7 @@ end 'armedDelivered'
 
 // hasEnded is whether a service is closed and holds no message: none queued or being queued, and none that runs.
 function hasEnded(handle Count) returns bool
-	let gate = __Raw.loadAcquire(handle, offset: serviceGateOffset)
-	return gate >= serviceClosed and (gate and serviceQueued) == 0 and __Raw.loadAcquire(handle, offset: serviceTailOffset) == notQueued
+	return noneToStart(handle) and __Raw.loadAcquire(handle, offset: serviceTailOffset) == notQueued
 end 'hasEnded'
 
 // endedIfClosed is what the release that leaves a closed service with no message does: the service has ended itself.
@@ -1226,8 +1250,8 @@ function isWatch(cell Count) returns bool
 	return isCell(cell) and __Raw.loadWord(cell, offset: greenServiceOffset) != noService
 end 'isWatch'
 
-// serviceStopStart is serviceStart of a message of a type that implements StopsNow, and says whether it runs or its service
-// was stopped at once.
+// serviceStopStart is serviceStart of a message of a type whose stop may drop it, and says whether it runs or its service was
+// stopped at once.
 function serviceStopStart(state Count) returns Count
 	serviceStart(state)
 	if stoppedAtOnce(__Raw.wrappingSub(state, right: serviceStateOffset)) then return stopStopped

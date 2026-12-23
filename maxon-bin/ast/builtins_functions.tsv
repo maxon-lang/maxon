@@ -556,9 +556,8 @@ function	Scheduler	quiesce	static	-	Count	-	SchedulerQuiesce	entry=SchedQuiesce	
 # shutdown is maxon's: the service's mailbox closes, so every later send fails with serviceStopped, and the messages
 # queued already run. It always succeeds.
 function	Service	shutdown	-	-	-	-	ServiceShutdown	atCall reaches=ServiceShutdown	-	Closes the mailbox to new messages and lets queued messages run. Later sends fail with serviceStopped.
-# stopNow ends a service whose type implements StopsNow at once: its mailbox closes as at shutdown, and the messages
-# queued are not handled: each drops what it holds, and the await of its reply fails with serviceStopped.
-function	Service	stopNow	-	-	-	-	ServiceStopNow	atCall reaches=ServiceStopNow	-	Closes the mailbox of a StopsNow service and lets the current message finish. Drops queued messages and fails their replies with serviceStopped.
+# requestStop asks for the end that the service declares, `drains` or `discards`, and waits for nothing.
+function	Service	requestStop	-	-	-	-	ServiceRequestStop	atCall reaches=ServiceShutdown	-	Asks the service for the end it declares, drains or discards, and returns without waiting.
 # stopped is a promise of no value that the end of the service completes: once its mailbox is closed and its last message
 # has ended, or once it is freed. The checker gives the call its promise's type, which no row can name.
 function	Service	stopped	-	-	-	-	ServiceStopped	atCall reaches=ServiceStopped	-	Returns a promise that completes when the service ends, or immediately if it has already ended.
@@ -578,11 +577,12 @@ function	Service	isStopRequested	-	-	Bool	-	ServiceIsStopRequested	reaches=Servi
 # passed a turn's worth, so a test holds backpressure to its bound without timing it.
 function	Service	mostQueued	-	-	Count	-	ServiceMostQueued	reaches=ServiceMostQueued	-
 raw	a service's queue length is read	let the runtime's backpressure bound it	-
-# wait, shutdown and stopNow end an owner, which each consumes: wait waits until the service has ended, however it ends,
-# shutdown closes its mailbox as a handle's does, so the messages queued still run, and stopNow ends it at once.
+# stop, wait and shutdown end an owner, which each consumes: stop asks for the end the service declares and, in a
+# task, returns once it has ended; wait waits until the service has ended, however it ends; shutdown closes its mailbox as a
+# handle's does, so the messages queued still run.
+function	ServiceOwner	stop	consumes	-	-	-	ServiceOwnerStop	atCall reaches=ServiceShutdown	-	Consumes the owner and asks the service for the end it declares. In a task, returns once the service has ended.
 function	ServiceOwner	wait	consumes	-	-	-	ServiceOwnerWait	atCall reaches=ServiceStopped	-	Consumes the owner and waits for the service to end without requesting a stop.
 function	ServiceOwner	shutdown	consumes	-	-	-	ServiceOwnerShutdown	atCall reaches=ServiceShutdown	-	Consumes the owner and closes the mailbox to new messages. Queued messages still run.
-function	ServiceOwner	stopNow	consumes	-	-	-	ServiceOwnerStopNow	atCall reaches=ServiceStopNow	-	Consumes the owner and closes the mailbox of a StopsNow service. The current message finishes, but queued messages are dropped and their replies fail with serviceStopped.
 # cancel is maxon's: it consumes the promise; a coroutine that has not started never runs, and one that has runs on with
 # each sleep it is in or makes ending at once, and the cancel waits for it to finish and drops what it gave.
 function	Promise	cancel	consumes	-	-	-	PromiseCancel	bound=T:Droppable bound=E:Droppable reaches=AsyncCancel	-	Consumes the promise, waits for completion and drops the result. Prevents an unstarted coroutine from running and ends a running coroutine's sleeps early.

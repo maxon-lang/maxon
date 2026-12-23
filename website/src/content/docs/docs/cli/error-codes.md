@@ -267,7 +267,7 @@ The compiler reports it as:
 - `Unsupported: '{typeName}' has no method named '{method}': the methods of '{typeName}' are the members that the standard library's and the program's 'extension {typeName}' declare`
 - `Unsupported: a field access through '{fieldName}', which is a struct-typed FIELD of the enclosing type (its box has to be loaded out of the receiver before it can be addressed)`
 - `Unsupported: the value of '{message}' sent as a MESSAGE — it returns nothing and throws nothing, so it carries no reply slot and a send of it delivers no value. Send it as a statement, 'try <handle>.{member}(…) otherwise …', or give it a 'returns' clause or a 'throws' clause and 'try await <handle>.{member}(…)' resolves through a reply cell`
-- `Unsupported: the value of '{typeName}.shutdown()' — 'shutdown' is the HANDLE's own method and not a message of '{typeName}', so no declaration says what it hands back and an expression has nothing to bind. Write '<handle>.shutdown()' as a statement: it closes the mailbox once everything already queued has run, and dropping the last handle does the same`
+- `Unsupported: the value of '{typeName}.shutdown()' — 'shutdown' is the HANDLE's own method and not a message of '{typeName}', so no declaration says what it hands back and an expression has nothing to bind. Write '<handle>.shutdown()' as a statement: it closes the mailbox once everything already queued has run`
 
 ### E2016 — `parserInvalidCharacterLiteral`
 
@@ -1167,7 +1167,7 @@ A frozen value, which every thread may read, holds what cannot cross between thr
 
 ### E3177 — `interfaceHandleImplementersDisagree`
 
-A service's handle becomes an interface handle while one of its messages takes, gives or fails with other than what the interface's requirement declares. A message that takes a value that cannot be dropped where the requirement's send gives nothing back is one, of a generic service at the instance of the handle.
+A service's handle becomes an interface handle while one of its messages takes, gives or fails with other than what the interface's requirement declares. A message that takes a value that cannot be dropped where the requirement's send gives nothing back is one, of a generic service at the instance of the handle. A reply that a stop may drop needs the case `serviceStopped` in the requirement's error.
 
 ### E3178 — `aliasImplementsRangeDoesNotFit`
 
@@ -1326,7 +1326,7 @@ The initializer of a constant calls a function.
 
 ### E3221 — `semanticHolderMayWait`
 
-A message or a factory may wait on another party while it holds its service.
+A message, an unrun body, a factory or a `finish` may wait on another party while it holds its service. A `stop()` is no such wait: there it waits for nothing.
 
 ### E3222 — `semanticReplyDeferralRefused`
 
@@ -1403,7 +1403,7 @@ A value of a type that is not Copyable is copied.
 
 ### E3919 — `notDroppable`
 
-A value of a type that is not Droppable is dropped without a destructor, or a promise whose result or error is not Droppable is dropped or assigned over as a part of a value that holds it, or discarded as a reply: await it and end the value it gives. A parameter's default that makes such a value is dropped by the call that leaves the argument out, unless the parameter is consumes. Such a promise in a local is E3213, and a cancel of one E3017, the bounds of cancel(). A value whose type holds a promise is not put in an interface value either, which crosses between threads with what it holds: keep it at its own type, or in generic code bind the type parameter to a type that holds none. A parallel loop throws the error of one iteration and drops those of the others, so an error of such a type does not leave its body: end it there with a handler of its own, or throw one that can be dropped. In a test's body, a failure that no handler catches, a bare call's, a try's or a throw's, ends the test and may leave such a value. In the body of a parallel loop a failure ends its iteration alone, and what the iteration began is judged as in a function; the iteration drops the error it fails with, so that error too is one that can be dropped.
+A value of a type that is not Droppable is dropped without a destructor (the owner of a service among them, which `o.stop()` ends), or a promise whose result or error is not Droppable is dropped or assigned over as a part of a value that holds it, or discarded as a reply: await it and end the value it gives. A parameter's default that makes such a value is dropped by the call that leaves the argument out, unless the parameter is consumes. Such a promise in a local is E3213, and a cancel of one E3017, the bounds of cancel(). A value whose type holds a promise is not put in an interface value either, which crosses between threads with what it holds: keep it at its own type, or in generic code bind the type parameter to a type that holds none. A parallel loop throws the error of one iteration and drops those of the others, so an error of such a type does not leave its body: end it there with a handler of its own, or throw one that can be dropped. In a test's body, a failure that no handler catches, a bare call's, a try's or a throw's, ends the test and may leave such a value. In the body of a parallel loop a failure ends its iteration alone, and what the iteration began is judged as in a function; the iteration drops the error it fails with, so that error too is one that can be dropped.
 
 ### E3920 — `destructorMisuse`
 
@@ -1489,10 +1489,6 @@ The policy an '@policy' annotation names reads the message union of another type
 
 The policy an '@policy' annotation names is both a CoalescingPolicy and a SheddingPolicy: a message of a coalescing kind waits in its kind's pending word, which a later send replaces, so a view cannot lend it to shed.
 
-### E3952 — `stopNowUndeclared`
-
-A stopNow() stops a service whose type does not implement StopsNow, or goes through the handle of an interface that does not extend it, so the senders' awaits are not told they may fail with serviceStopped.
-
 ### E3953 — `selfHandleOffMessage`
 
 'self.handle', a handler's handle to its own service, is written outside a message of a type: off a message no service runs.
@@ -1507,11 +1503,19 @@ The kind of a message the runtime posts returns or throws, and nobody awaits a p
 
 ### E3956 — `serviceStateNotEnded`
 
-The state of a service holds a value that cannot be dropped, and its type does not implement Ends, whose finish would end it when the service stops.
+The state of a service holds a value that cannot be dropped, and its type does not implement Ends, whose finish would end it when the service stops. The owners of services a state holds are ended there with `stop()`.
 
 ### E3957 — `policyFedFromOutside`
 
 A message kind that the handler of a kind the runtime posts sends, by its body, a function it calls or a default, constant or raw value it reads, names no overload policy: a source that cannot be slowed feeds it.
+
+### E3958 — `missingUnrun`
+
+A service that is declared `discards` has a message kind with a parameter that cannot be dropped and no unrun body: a stop drops the queued messages unhandled, and with them the value. Write the body that runs in the message's place where it is dropped, `end 'write' unrun 'dropped'` ... `end 'dropped'`, which owns the parameters and must end each that cannot be dropped, or declare the service `drains` to run every queued message at a stop. A generic service's is told at the spawn of the instance whose type argument makes it one, or at a send of a message that only the sender's module gives the instance, where `where T implements Droppable` on the message makes it no message of that instance.
+
+### E3959 — `strayUnrun`
+
+A function has an unrun body where nothing would run it: an unrun body runs in place of a message that the end of a `discards` service drops, so only a message of a service declared `discards` has one. A service that drains runs every message queued. Remove the body, or declare the service `discards`.
 
 ### E3960 — `parallelSource`
 
@@ -1549,10 +1553,6 @@ A message kind with a parameter that cannot be dropped names an overload policy 
 
 The kind of a message the runtime posts takes a value that cannot be dropped, at the instance of the handle it is posted to: a posted message that is cancelled, or fires after its service has ended, is dropped unhandled.
 
-### E3969 — `linearStopsNow`
-
-A service that implements StopsNow has a message kind with a parameter that cannot be dropped: stopNow drops the queued messages unhandled, and with them the value. A generic service's is told at the spawn of the instance whose type argument makes it one, or at a send of a message that only the sender's module gives the instance, where `where T implements Droppable` on the message makes it no message of that instance.
-
 ### E3970 — `ambiguousLibraryModule`
 
 A qualified name in the standard library starts with the last name of a module path (`chacha` for `crypto.chacha`) that two modules of the library have: the whole path says which is meant (docs/COMPILER.md, "Modules").
@@ -1567,7 +1567,7 @@ A state of a service, a value of a `service` type, is made by the service's fact
 
 ### E3973 — `serviceReservedName`
 
-A service declares a method named wait, shutdown or stopNow, the ends of its owner, or a message named as another built-in method of every handle: stopped, notifyStopped, isStopRequested, post or mostQueued. A call through the owner or a handle finds the built-in method, never the service's own. Rename the method.
+A service declares a method named stop, wait or shutdown, the ends of its owner, or a message named as another built-in method of every handle: requestStop, stopped, notifyStopped, isStopRequested, post or mostQueued. A call through the owner or a handle finds the built-in method, never the service's own. Rename the method.
 
 ### E3974 — `requiresMisplaced`
 
@@ -1655,7 +1655,7 @@ A `__Raw.callImport` names a function that the target does not import or passes 
 
 ### E3994 — `extensionAddsDeclaredPart`
 
-An `extension` adds what the compiler reads from a type's own declaration alone: to a service, a message (an exported or public instance method with no type parameters of its own), a static factory (a static function that returns the service) or a `finish` (any instance method of that name); to any type, a conformance to an interface of the library's `services` module (Ends, StopsNow, OverloadPolicy, CoalescingPolicy, SheddingPolicy) or to an interface that extends one, or a method that meets a requirement of such an interface that the type's declaration implements (a policy's `admit` or `shed`, a `finish`); and an extension of such an interface, which adds its methods to every type that implements it, may not add a method that meets one of its requirements. A service's messages are a wire format its declaration owns, its factories are the ways it starts and its `finish` is how it ends; whether it stops at once, how it ends and how a policy treats a message are read from the declaration too, and the compiler runs those methods whatever the code that uses the type sees, so every rule that holds them (E3221, E3217, E3956, E3972, E3947 and the rest) reads the declaration alone, and an extension, in the type's module or another, adds none of them: a requirement of such an interface is met by a method of the type's declaration alone, and a type whose declaration lacks it is E3016 whatever its extensions or those of its interfaces add. Declare the message, the factory, the `finish`, the `admit` or the `shed` in the declaration itself (for an extension of an interface, in the declaration of each type that implements it), and write the `implements` there. An extension may add a method that is not exported, a static function that returns another type, a typealias, a method with type parameters of its own, and a conformance to any other interface.
+An `extension` adds what the compiler reads from a type's own declaration alone: to a service, a message (an exported or public instance method with no type parameters of its own), a static factory (a static function that returns the service) or a `finish` (any instance method of that name); to any type, a conformance to an interface of the library's `services` module (Ends, OverloadPolicy, CoalescingPolicy, SheddingPolicy) or to an interface that extends one, or a method that meets a requirement of such an interface that the type's declaration implements (a policy's `admit` or `shed`, a `finish`); and an extension of such an interface, which adds its methods to every type that implements it, may not add a method that meets one of its requirements. A service's messages are a wire format its declaration owns, its factories are the ways it starts and its `finish` is how it ends; how it ends and how a policy treats a message are read from the declaration too, and the compiler runs those methods whatever the code that uses the type sees, so every rule that holds them (E3221, E3217, E3956, E3972, E3947 and the rest) reads the declaration alone, and an extension, in the type's module or another, adds none of them: a requirement of such an interface is met by a method of the type's declaration alone, and a type whose declaration lacks it is E3016 whatever its extensions or those of its interfaces add. Declare the message, the factory, the `finish`, the `admit` or the `shed` in the declaration itself (for an extension of an interface, in the declaration of each type that implements it), and write the `implements` there. An extension may add a method that is not exported, a static function that returns another type, a typealias, a method with type parameters of its own, and a conformance to any other interface.
 
 ### E3995 — `interfaceAtTwoBindings`
 

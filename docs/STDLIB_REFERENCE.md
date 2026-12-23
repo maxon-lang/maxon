@@ -3163,7 +3163,7 @@ parked green thread of the runtime for as long as the process runs. As with a `T
 returns.
 
 ```maxon
-service ExitReporter
+service ExitReporter drains
 	var reports as Count
 
 	static function create() returns Self
@@ -3172,7 +3172,7 @@ service ExitReporter
 
 	export function ended(mutates self)
 		print("the process has ended\n")
-		self.stop()
+		self.handle.requestStop()
 	end 'ended'
 end 'ExitReporter'
 
@@ -3186,8 +3186,7 @@ function main() returns ExitCode
 	let handle = try Process.open(Process.id()) otherwise return 1
 	let reporter = spawn ExitReporter.create()
 	let code = arm(handle, reporter: reporter.handle)
-	reporter.handle.shutdown()
-	reporter.wait()
+	reporter.stop()
 	handle.close()
 	return code
 end 'main'
@@ -3431,7 +3430,7 @@ end 'main'
 ```
 
 ```maxon
-service Shutdown
+service Shutdown drains
 	var signals as Count
 
 	static function create() returns Self
@@ -3449,8 +3448,7 @@ function main() returns ExitCode
 	var watch = try InterruptWatch.notify([Signal.interrupt], message: shutdown.handle.post(Shutdown.Message.signalled)) otherwise panic("interrupt is watched on every host")
 	watch.rearm(shutdown.handle.post(Shutdown.Message.signalled))
 	watch.cancel()
-	shutdown.handle.shutdown()
-	shutdown.wait()
+	shutdown.stop()
 	return 0
 end 'main'
 ```
@@ -3469,7 +3467,7 @@ comes. It costs a service, one posted message per signal and one held reply per 
 | `whenSignalled()` | `Promise with (Signal, ReplyStopped)` | Answered at once with the lowest pending signal, taken, or else with the next signal to come, which answers every request then waiting. |
 | `take()` | `Signals` | Takes the pending signals without waiting. |
 
-The alarm's end, `handle.shutdown()` then `wait()`, cancels the watch, so the signal's default is back, and fails a request still waiting with
+The alarm's end, the owner's `stop()`, cancels the watch, so the signal's default is back, and fails a request still waiting with
 `serviceStopped`. An `awaitAny` array holds promises of one type (`E3098`), so work of another type is joined through a coroutine that awaits the
 reply and gives the work's type.
 
@@ -3503,8 +3501,7 @@ function main() returns ExitCode
 	let first = outcomes.awaitAny() as Count
 	let code = await (try outcomes.remove(first) otherwise panic("awaitAny gives an index of the array"))
 	// The end of the alarm cancels its watch, so that a second Ctrl-C ends the program, and fails the request it holds.
-	alarm.handle.shutdown()
-	alarm.wait()
+	alarm.stop()
 	let other = try outcomes.remove(0) otherwise panic("one promise is left")
 	if first != 0 'signalFirst'
 		// The work lost: it is cancelled where it waits. A graceful stop would await it instead.
@@ -3929,7 +3926,7 @@ which comes after the process has left the job's count. What still runs at the b
 ### RunEnd
 
 `RunEnd` is a service, the end of a run that its caller asks for, as Go's `context` is for `exec.CommandContext`.
-`spawn RunEnd.create()` gives its owner, the cancel, which the scope that holds it ends (`handle.shutdown()` then `wait()`), and its
+`spawn RunEnd.create()` gives its owner, the cancel, which the scope that holds it ends with `stop()`, and its
 `handle`, which a `Configuration` holds in `runEnd`, a `StreamingSubprocess` takes with `setRunEnd`, and `runChildFedAfterLine`
 takes as `runEnd`. `end()`, sent from any green thread, ends the child of every run that holds the handle as its deadline would:
 the child is asked for its dump where it has a `dumpGrace`, its whole process tree is ended, the run's own ends of the child's pipes are closed once the run has read every byte they held at the end (so a process outside the tree that holds them, on macOS one the child started, which leads a group of its own, does not hold the run, and nothing the child wrote before the end is lost), and `run()` throws `timeout` or
@@ -3942,7 +3939,7 @@ for has its child ended by the service as the message arrives; one that takes th
 child itself as it starts; an end asked for after a run has given its result does nothing to it, so it does not reach the child
 that the cancel of a run's coroutine (`p.cancel()`) left running. A message of a task's cancelled coroutine is refused where the
 service is behind, which ends no child: the run then ends by the cancel, and `setRunEnd` throws. Where the caller's own `endTree()`
-ended the tree first, the `wait` gives the exit that end made. The owner's `shutdown()` is the end too, and so is `cancel()`, the
+ended the tree first, the `wait` gives the exit that end made. The owner's `stop()` is the end too, and so is `cancel()`, the
 kind to post when another service's end is the run's end (`stop.notifyStopped(RunEnd.cancelOf(runEnd))`). A test holds a program at a point with it:
 the program says it has reached the point, by a file it writes, and the test asks for the end then, where a deadline counted
 from the spawn would race the program.
@@ -3952,7 +3949,7 @@ from the spawn would race the program.
 | `RunEnd.create()` | `RunEnd` | The state of an end that nothing has asked for, which `spawn` starts. |
 | `end()` | `bool` | A message: ends the child of every run that holds the handle as its deadline would, and every later run's as it arrives, and replies once the trees of the runs that took the handle before it are ended: `true` where this call asked for the end, `false` where it was asked for already. |
 | `endAsked()` | `bool` | A message: whether `end()` has been asked, which tells a run that the `RunEnd` ended from one that its deadline ended, since both throw the same error. |
-| `cancel()` | — | A message that does not reply: ends the service as its owner's `shutdown()` does, which is the end. |
+| `cancel()` | — | A message that does not reply: asks for the service's end, which is the end of its runs. |
 | `RunEnd.cancelOf(runEnd)` | `PostedMessage` | The message that posts `cancel()` to the `RunEnd` of `runEnd`, which only the library's module can make: `stop.notifyStopped(RunEnd.cancelOf(runEnd))`. |
 
 
@@ -8460,18 +8457,18 @@ the busy times over the difference of the sums. The reading is described under [
 
 ### Services: ending, stopping and timers
 
-A service's state implements `Ends` to be given itself when the service has stopped, and a service type implements
-`StopsNow` to let its owner end it without running the queued messages. `Timer` and `Ticker` post a `PostedMessage` to a
-service later, with no green thread waiting for it. An armed one keeps its service and the program alive, and the end of
-the service takes the arm back. The rules for owners and handles are under
+A service says on its declaration whether a stop runs the messages still queued (`drains`) or drops them (`discards`). A
+service's state implements `Ends` to be given itself when the service has stopped. `Timer` and `Ticker` post a
+`PostedMessage` to a
+service later, with no green thread waiting for it. An armed one keeps its service and the program alive, and the end of the service takes the arm back. The rules for owners and handles are under
 [Services](LANGUAGE_REFERENCE.md#services--spawn) in LANGUAGE_REFERENCE.md.
 
 ### Ends
 
 A service type whose state ends with the service: its `finish` is given the state once the service has stopped, after the
-messages queued before the stop have run (a stop is its owner's or handle's `shutdown()` or `stopNow()`, or its own
-`self.stop()`; no drop of a handle ends a service), so the state's linear fields, an open file or a socket, are closed
-rather than dropped. A service type whose state holds a value that cannot be dropped must implement it (E3956), and the
+messages queued before the stop have run, or been dropped where the service discards them (a stop is its owner's `stop()`,
+a `requestStop()` or a one-shot; no drop of a handle ends a service), so the state's linear fields, an open file or a
+socket, are closed rather than dropped. A service type whose state holds a value that cannot be dropped must implement it (E3956), and the
 body of `finish` ends each such field (E3919), with a destructor or by moving it on. What `finish` leaves is dropped where
 it returns: a `Reply` still held fails its sender's await with `serviceStopped` then, after the closes. `finish` is no
 message: it is an instance method that is not exported.
@@ -8479,15 +8476,6 @@ message: it is an instance method that is not exported.
 | Requirement | Returns | Description |
 |-------------|---------|-------------|
 | `finish(consumes self)` | — | Ends the state of the stopped service. |
-
-### StopsNow
-
-`StopsNow` is an interface with no requirements. A service type that implements it may be stopped at once: `stopNow()`, as
-`self.stopNow()` in one of its messages or `h.stopNow()` by the owner of its handle, closes its mailbox and ends it without
-running the messages queued, which drop what they hold, and the await of each of their replies fails with `serviceStopped`.
-So the error of every await of a reply of such a type has `serviceStopped` after the cases its handler throws, which its
-senders handle. A type that does not implement it is stopped only by `shutdown()` or `self.stop()`, which run the queued
-messages first, so its replies always come.
 
 ### PostedMessage
 
@@ -8717,7 +8705,7 @@ typealias TallyReply = Reply with Tally
 
 typealias TallyReplyArray = Array with TallyReply
 
-service Ledger
+service Ledger drains
 	var total as Tally
 	var waiting as TallyReplyArray
 
@@ -8749,7 +8737,7 @@ function main() returns ExitCode
 	try ledger.settle() otherwise panic("a running service with room takes the send")
 	let total = try await asked otherwise panic("the continuation answered")
 	print("{total}\n")
-	ledger.shutdown()
+	ledger.stop()
 	return 0
 end 'main'
 ```

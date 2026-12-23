@@ -19,6 +19,7 @@ function addFunction(mutates prog Program, mutates paths CountLists, p ast.Proje
 	if declared.isSome() then addDeclared(prog, p: p, f: f, fi: fi, decl: declared.unwrap())
 	try prog.fnCaptureOwned.set(fi, value: f.captureOwned.clone()) otherwise panic("Program.fnCaptureOwned: an index past the end")
 	try prog.fnEndsState.set(fi, value: f.endsState) otherwise panic("Program.fnEndsState: an index past the end")
+	try prog.fnRunsUnrun.set(fi, value: f.runsUnrun) otherwise panic("Program.fnRunsUnrun: an index past the end")
 	try prog.fnLendsResult.set(fi, value: f.lendsResult) otherwise panic("Program.fnLendsResult: an index past the end")
 	try prog.fnWaitName.set(fi, value: ir.waitName(p, tt: ast.TypeSlot.none(), reads: p.types, ft: ast.FuncSlot.none(), funcReads: p.funcs, start: ir.startIn(f))) otherwise panic("Program.fnWaitName: an index past the end")
 	noteLetFields(prog, f: f, fi: fi)
@@ -304,6 +305,22 @@ export type Outcome
 		return 0
 	end 'runsOfHook'
 end 'Outcome'
+
+// liveServicesAtMainReturn is a violation where a service has not ended as main returns by itself: an owner's stop() returns
+// only once its service has ended, so nothing that main left goes on behind it. A failed test leaves the owners it held.
+function liveServicesAtMainReturn(mutates vm Vm)
+	if vm.testFailed then return
+	let live = vm.services.live()
+	if live.isEmpty() then return
+	var names = ast.StringList.create(0)
+	for svc in live 'live'
+		if names.count() == ir.maxLeaksReported then break 'live'
+		names.push(typeNameOf(vm, svc: svc))
+	end 'live'
+	let services = "service" if live.count() == 1 else "services"
+	let message = "main returned while {live.count()} {services} had not ended ({names.joined(separator: ", ")}): an owner ends its service with 'stop()', which returns once it has ended"
+	vm.violations.push(Violation.make(leak, fn: 0, block: 0, instr: 0, message: message))
+end 'liveServicesAtMainReturn'
 
 // liveAtMainEnd is the end of a run whose main returned while what it started still had to run: queued messages, and threads that
 // wait. The process ends there, so they never run and what they hold is never freed, which is the program's

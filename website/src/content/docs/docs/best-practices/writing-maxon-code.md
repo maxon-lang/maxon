@@ -1499,12 +1499,13 @@ arguments are not changed or moved until the await (**E3943**, **E3102**). A pro
 
 A `service` is a `type` declared with `service`, whose state only its own messages touch: its exported instance methods are messages, and nothing
 else shares state between threads. `spawn T.create()` starts it with a static factory and gives its owner, which sends
-as a handle does. A message is sent with a call, and a reply is awaited.
+as a handle does. A message is sent with a call, and a reply is awaited. `owner.stop()` ends the service, and the word
+after its name says what becomes of the messages still queued then: `drains` runs them, `discards` drops them.
 
 ```maxon
 typealias Num = int(0 to 1000000)
 
-service Tally
+service Tally drains
 	var sum as Num
 
 	static function create() returns Self
@@ -1527,23 +1528,56 @@ function main() returns ExitCode
 	end 'sends'
 	let total = try await tally.total() otherwise 0
 	print("total {total}\n")
-	tally.handle.shutdown()
-	tally.wait()
+	tally.stop()
 	return 0
 end 'main'
 ```
 
-- The owner is linear: end it on every path with `shutdown()` or `stopNow()` and `wait()` (E3919 otherwise); `o.handle` is a
-  copyable handle that owns nothing, and `spawn W.create()` as a statement `_ =` is the one-shot.
+- The owner is linear: end it on every path with `stop()`, or move it on (E3919 otherwise). `o.handle` is a copyable
+  handle that owns nothing, and `_ = spawn W.create()` is the one-shot, which in `main` returns once the service has ended.
+- **Choose `drains` for work that must happen** (writes, saves, anything a caller sends expecting it done) **and
+  `discards` for work whose only point is its answer**, or that is worthless once the service is stopping (lookups,
+  prefetches, progress). A service that says neither drains. The stopper does not choose. To have the queued work of a
+  `discards` service done, `await` a reply first: it comes after everything the caller sent before it.
+- `stop()` in `main` or a test waits for the service's end. In a message, factory or `finish` it returns at once (a
+  message never waits), so **the next line cannot rely on the child having ended**: write
+  `child.notifyStopped(self.handle.post(Sup.Message.childEnded))` before `child.stop()`, and put what follows the end in
+  `childEnded`.
+- A handle that is not the owner asks with `h.requestStop()`, and a message asks for its own service's end with
+  `self.handle.requestStop()`; both return at once, and the owner still calls `stop()`. To wait for an end someone else
+  asks for, `await x.stopped()` and then `x.stop()`.
+- `stop()` hangs on a service whose message never returns (a loop that does not end, a wait on a socket or on standard
+  input): no cancel ends the wait, and `Process.exit` is the way out.
+- A message of a `discards` service that takes a value that cannot be dropped has a second body, `end 'greet' unrun
+  'dropped'` ... `end 'dropped'`, which runs instead where a stop drops the message and ends the value (E3958 where it
+  is missing, E3959 on a service that drains). A posted message that a stop drops runs none, holding only values that
+  can be dropped:
+
+```maxon
+service Greeter discards
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function greet(consumes client TcpClient)
+		var connection = client
+		try connection.send("hello\n") otherwise ignore
+		try connection.close() otherwise ignore
+	end 'greet' unrun 'dropped'
+		try client.close() otherwise ignore
+	end 'dropped'
+end 'Greeter'
+```
+
 - A service's state is made only in its factory (`return Self{...}`), which a `spawn` alone calls (E3972), and stays with the
   service: it is not copied, passed in a message, replied, frozen, boxed in an interface value or held by another service's
   state. Put what two services share, or what code uses without a service, in a `type`, and send the fields or the handle.
 - A message takes and gives only what crosses: scalars, `String`, enums, handles, owned values moved in with `consumes`, and
   frozen values; a promise, a function value or a closure that captured an owner cannot (E3217, E3140). A service's state
-  holds no promise (E3216), and a message does not wait on another party (E3221). A service may not declare `wait`,
-  `shutdown` or `stopNow`, nor a message named `stopped`, `notifyStopped`, `post`, `mostQueued` or `isStopRequested`
+  holds no promise (E3216), and a message does not wait on another party (E3221). A service may not declare `stop`, `wait`
+  or `shutdown`, nor a message named `requestStop`, `stopped`, `notifyStopped`, `post`, `mostQueued` or `isStopRequested`
   (E3973). An `extension` of a service adds no message, factory or `finish`, and an extension of
-  any type no conformance to `Ends`, `StopsNow` or an overload policy, nor a policy's `admit` or `shed` (E3994): declare
+  any type no conformance to `Ends` or an overload policy, nor a policy's `admit` or `shed` (E3994): declare
   them in the type itself.
 - A long message stops itself by testing `self.handle.isStopRequested()`, which never waits, as Go code tests `ctx.Err()`.
 - A mailbox has no capacity: a message kind may name an overload policy with `@policy` on the line above it.

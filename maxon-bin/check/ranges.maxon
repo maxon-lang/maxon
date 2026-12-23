@@ -1448,6 +1448,12 @@ function fnErrorType(r Ranges, p ast.Project, ms ast.ModuleState) returns ast.Ty
 	return ast.funcEntry(ms.funcs, funcReads: p.funcs, f: r.fn).errTy
 end 'fnErrorType'
 
+// walkedUnrun is the message whose unrun body the function being walked is, or none.
+function walkedUnrun(r Ranges, p ast.Project, ms ast.ModuleState) returns Option with String
+	if r.fn == ast.noFunc then return Option.none
+	return ast.unrunMessageName(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: r.fn).name)
+end 'walkedUnrun'
+
 // rangeRequirePropagates refuses a try with no handler where there is no caller that takes its failure.
 function rangeRequirePropagates(mutates r Ranges, p ast.Project, ms ast.ModuleState, site ast.NodeID)
 	if r.probing then return
@@ -1464,6 +1470,11 @@ function rangeRequirePropagates(mutates r Ranges, p ast.Project, ms ast.ModuleSt
 		rangeStop(r, p: p, ms: ms, node: site, code: diag.errUnexpectedToken, msg: "try without otherwise requires the enclosing function to have 'throws'")
 		return
 	end 'closure'
+	let unrun = walkedUnrun(r, p: p, ms: ms)
+	if unrun.isSome() 'unrun'
+		rangeRaise(r, p: p, ms: ms, node: site, code: diag.errErrorTypeMismatch, msg: "a 'try' without 'otherwise' passes a failure to the caller, and the unrun body of '{unrun.clone().unwrap()}' has none to take it: give 'otherwise' what to do")
+		return
+	end 'unrun'
 	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: r.fn).errTy == ast.noType 'noThrows'
 		let name = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: r.fn).name.clone()
 		rangeStop(r, p: p, ms: ms, node: site, code: diag.errErrorTypeMismatch, msg: "a 'try' without 'otherwise' passes a failure to the caller, but '{name}' does not throw: give 'otherwise' what to do, or declare '{name}' 'throws' the error")
@@ -1494,7 +1505,10 @@ function rangeThrowStmt(mutates r Ranges, p ast.Project, ms ast.ModuleState, s a
 	if r.handlers.count() == 0 'toCaller'
 		let thrown = fnErrorType(r, p: p, ms: ms)
 		if not r.probing 'reported'
-			if r.behaviour 'behaviour'
+			let unrun = walkedUnrun(r, p: p, ms: ms)
+			if unrun.isSome() 'unrun'
+				rangeRaise(r, p: p, ms: ms, node: s, code: diag.errErrorTypeMismatch, msg: "a throw passes its error to the caller, and the unrun body of '{unrun.clone().unwrap()}' has none to take it: handle the failure in the body")
+			end 'unrun' else if r.behaviour 'behaviour'
 				rangeRaise(r, p: p, ms: ms, node: s, code: diag.errErrorTypeMismatch, msg: "a throw passes its error to the caller, and nothing waits for a behaviour: handle the failure in the behaviour")
 			end 'behaviour' else if thrown == ast.noType 'noThrows'
 				rangeRaise(r, p: p, ms: ms, node: s, code: diag.errErrorTypeMismatch, msg: diag.throwNoThrows(writableName(p, ms: ms, name: nameOfType(p, ms: ms, t: e), t: e)))

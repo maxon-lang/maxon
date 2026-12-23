@@ -134,11 +134,8 @@ function requireHandleMessages(mutates c Checker, p ast.Project, mutates ms ast.
 			continue 'requirements'
 		end 'notMessage'
 		if not givesBackAsRequired(c, p: p, ms: ms, off: off, state: state, req: reqs.get(i), method: method, errs: errs) then continue 'requirements'
-		let disagreement = messageDisagreement(p, ms: ms, method: method)
-		if disagreement.isSome() 'disagrees'
-			let why = disagreement.unwrap()
-			checkFail(c.modID, off: off, code: diag.errHandleImplementerDisagrees, msg: "the message '{names.first}.{name}' {why}, and a send through '{names.second}.handle' fails and is awaited only as '{names.second}.{name}' declares for every service behind it: send it through '{names.first}.handle', whose sender handles what it may fail with", errs: errs)
-		end 'disagrees'
+		let disagreement = messageDisagreement(p, ms: ms, method: method, service: names.first, iface: names.second, name: name)
+		if disagreement.isSome() then checkFail(c.modID, off: off, code: diag.errHandleImplementerDisagrees, msg: disagreement.unwrap(), errs: errs)
 	end 'requirements'
 end 'requireHandleMessages'
 
@@ -157,19 +154,26 @@ function givesBackAsRequired(mutates c Checker, p ast.Project, mutates ms ast.Mo
 	return false
 end 'givesBackAsRequired'
 
-// messageDisagreement says how the send of the message method may fail beyond what the requirement it meets declares, which a
-// send through an interface handle passes and awaits, and is none where it may not: the conformance holds its parameters,
-// reply and error to the requirement's, and its send and the await of its reply fail with more where its policy may refuse or
-// shed it (busy) or its type implements StopsNow (serviceStopped).
-function messageDisagreement(p ast.Project, ms ast.ModuleState, method ast.FuncID) returns Option with String
+// messageDisagreement is why the handle of service is no handle of iface for the message method, named name, where its send or
+// the await of its reply may fail beyond what the requirement it meets declares, which a send through the interface handle
+// passes and awaits: the conformance holds its parameters, reply and error to the requirement's, its send fails with busy where
+// its policy may refuse it, and its await with serviceStopped where a stop of its service may drop it and the error it throws
+// lacks that case. A shedding policy may refuse at the send as any other may, so no message here fails busy at its await alone.
+function messageDisagreement(p ast.Project, ms ast.ModuleState, method ast.FuncID, service String, iface String, name String) returns Option with String
 	let handler = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).clone()
 	if ast.answersBusy(handler, voidTy: p.builtins.voidTy) 'refused'
-		return Option.some("replies and names a policy that may refuse it while its service is behind, so its send may fail with busy, which a send through the interface handle cannot")
+		return Option.some("the message '{service}.{name}' replies and names a policy that may refuse it while its service is behind, so its send may fail with busy, which a send through the interface handle cannot, and a send through '{iface}.handle' fails and is awaited only as '{iface}.{name}' declares for every service behind it: send it through '{service}.handle', whose sender handles what it may fail with")
 	end 'refused'
-	if handler.awaitErrTy != ast.noType 'widened'
-		return Option.some("may fail at its sender's await with more than it throws, busy where its policy sheds it or serviceStopped where its type implements StopsNow, which the requirement does not declare")
-	end 'widened'
-	return Option.none
+	if not ast.awaitWidens(ms.types, reads: p.types, f: handler) then return Option.none
+	let thrown = ast.replyErrorOf(handler)
+	let needed = "a case `{ast.serviceStoppedCaseName}`"
+	var remedy = ""
+	if thrown == ast.noType 'silent'
+		remedy = "let '{iface}.{name}' and '{service}.{name}' throw `{replyStoppedName}`, or an error with {needed}"
+	end 'silent' else 'throws'
+		remedy = "give '{nameOfType(p, ms: ms, t: thrown)}' {needed}"
+	end 'throws'
+	return Option.some("the reply of '{service}.{name}' may fail with {ast.serviceStoppedCaseName}, since a stop of '{service}' drops the queued messages, and '{iface}.{name}' does not declare it: {remedy}, or send it through '{service}.handle'")
 end 'messageDisagreement'
 
 // callInterfaceSend types a send through an interface handle of the requirement of its interface named so: its arguments

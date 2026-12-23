@@ -1,6 +1,6 @@
 ---
 title: Cown Runtime
-description: How a service runs as a cown - the service record and table, a message as a behaviour, the request chain, the gate word, the turn, slowed senders, shutdown and stop, and the end of a program.
+description: How a service runs as a cown - the service record and table, a message as a behaviour, the request chain, the gate word, the turn, slowed senders, stops, and the end of a program.
 sidebar:
   order: 9
 ---
@@ -19,10 +19,10 @@ an idle service holds none, and a busy one holds the one that runs its current t
 
 | File | What it holds |
 | --- | --- |
-| `maxon-bin/ir/services.maxon` | What `spawn`, a send, a reply and `shutdown` lower to: the `when body service [%record] captures [...]` instruction, the reserve before it and the failure blocks |
+| `maxon-bin/ir/services.maxon` | What `spawn`, a send, a reply and a stop lower to: the `when body service [%record] captures [...]` instruction, the reserve before it and the failure blocks |
 | `maxon-bin/backend` (`emitWhen`, `emitBehaviourThunk`) | The behaviour's record and its thunk |
 | `runtime/mailbox.maxon` | The queue: `serviceAcquire`, which queues a behaviour, and `releaseService`, which hands the service on |
-| `runtime/service.maxon` | The gate, the start and release of a behaviour, slowed senders, overload policies, shedding, shutdown and stop, watches of a stop, posted messages |
+| `runtime/service.maxon` | The gate, the start and release of a behaviour, slowed senders, overload policies, shedding, stops, watches of a stop, posted messages |
 | `runtime/servicetable.maxon` | The service table: records, handles, the grace period, completion |
 | `runtime/green.maxon`, `runtime/sched.maxon` | The green thread a behaviour runs on (`runTurn`) and the run queues |
 | `runtime/deadlock.maxon`, `runtime/quiesce.maxon` | The scheduler's deadlock and `Scheduler.quiesce` |
@@ -53,7 +53,7 @@ sender reads the record and compares the generation in runtime code with no park
 | `servicePendingOffset` | The pending words of the kinds of a coalescing policy |
 
 A service **completes** once it has ended itself and every service it ended as their owner has completed; then its
-generation steps, the watches of its stop are given and its parent's count steps down. `o.wait()`, `stopped()` and
+generation steps, the watches of its stop are given and its parent's count steps down. An owner's `stop()`, `stopped()` and
 `notifyStopped` come only after that. The record goes back to the table once it has completed and its last drop, which is
 always a behaviour thunk's in compiled code that knows the state's type, has run.
 
@@ -66,7 +66,7 @@ own count off in the step that sets `serviceParented`, completing the child wher
 ## A message is a behaviour
 
 A send lowers to two steps. First it takes a **place** in the mailbox, `rt.service.reserve` (`serviceReserve`), a
-compare-exchange of the gate that fails with `SendError` once the service is shut down, dropping the arguments, and that slows
+compare-exchange of the gate that fails with `SendError` once the service is closed, dropping the arguments, and that slows
 the sender when the service is behind; a task's cancelled coroutine, where it would park, fails with `SendError.cancelled`
 instead, and so does a parked one's at its cancel, which gives its place back. Then the `when` instruction allocates the behaviour's **record**: the run queue's link,
 `run` (the address of the thunk), a request slot `{service, next, owner}`, the service, then the captures, a word each, which
@@ -99,16 +99,17 @@ service's tail.
 
 | Bits | Name | Meaning |
 | --- | --- | --- |
-| 62 | `serviceClosed` | The service is shut down; later sends fail `serviceStopped` |
+| 63 | `serviceEndStarted` | With `serviceClosed`: the behaviour that ends the state has started, so what starts from then on was queued behind the end |
+| 62 | `serviceClosed` | The service has been asked to stop; later sends fail `serviceStopped` |
 | 61 | `serviceBehind` | A turn ended at `turnBehaviours` with messages still queued |
 | 60 | `serviceMuted` | A message of the service waits, its release kept, on a service it sent to |
-| 59 | `serviceStoppedNow` | With `serviceClosed`: the service was stopped at once (`stopNow`) |
+| 59 | `serviceStoppedNow` | With `serviceClosed`: the queued messages are not handled, as a `discards` service's stop has it |
 | 32 to 58 | `serviceParked` | The places of slowed tasks that have not queued their messages yet |
 | 0 to 31 | `serviceQueued` | Places taken and not yet started |
 
 A mailbox has no capacity. A place counts a sent message from its reservation until its behaviour starts
 (`serviceStart`, which gives the place back and steps `serviceHandledOffset`). Posted messages and a factory's behaviour take
-no place; the behaviour that a shutdown queues takes its place in the shutdown's own exchange (below).
+no place; the behaviour that a stop queues takes its place in the stop's own exchange (below).
 
 ## The turn
 
@@ -142,32 +143,45 @@ muting never stops the program; in short:
 - A type's overload policies (`@policy`) decide what a send does while its service is behind: queue, refuse, discard, replace
   the pending message of a coalescing kind, or let a shedding policy drop queued messages as a message starts.
 
-## Shutdown and stop
+## Stops
 
-`shutdown()` sets `serviceClosed` once and, in the same exchange, takes the place of the behaviour that ends the state
-(`stopReserved`): the messages queued before it still run, and the service has not ended until that behaviour has started.
-`stopNow()` closes it the same way and sets `serviceStoppedNow`: each queued behaviour still runs its thunk, in order, but
-drops what it holds and fails its reply's await with `serviceStopped` instead of running the handler, and the senders it
-slows are let go at once. A state type that implements `Ends` has its finish called in place of the state's drop.
+A service ends as its declaration says, `drains` or `discards`, whoever asks (`docs/SUBSET.md`, "How a service ends"), so
+the compiled code picks the entry from the service's type. A stop of a `drains` service sets `serviceClosed` once and, in
+the same exchange, takes the place of the behaviour that ends the state (`stopReserved`): the messages queued before it
+still run, and the service has not ended until that behaviour has started. A stop of a `discards` service closes it the same
+way and sets `serviceStoppedNow`: each queued behaviour still runs its thunk, in order, but instead of the handler it drops
+what it holds, or runs the message's unrun body, and fails its reply's await with `serviceStopped`, and the senders the
+service slows are let go at once. A state type that implements `Ends` has its finish called in place of the state's drop.
 
-`self.stop()`, `self.stopNow()` and `self.handle` act on the service that the running thread works for, with no check that the
-state they are called on is that service's: the compiler refuses every program in which it is not (E3972 and its companions,
+An owner's `stop()` is three steps. `rt.service.adopt` (`serviceAdopt`) makes the service whose code runs, if any, the
+parent of the owner's service, and says whether one did; the stop follows; and where no service took the child, in a task,
+the caller watches the service's end and awaits it, which no cancel ends. A one-shot does the same, and `requestStop()`
+is the stop alone.
+
+`self.handle` names the service that the running thread works for, with no check that the state it is read on is that
+service's: the compiler refuses every program in which it is not (E3972 and its companions,
 "A service's state" in `docs/SUBSET.md`). A state that a throwing factory makes, and may throw, is in the task that spawns it,
-where no service works: `self.handle` panics there and the two stops do nothing.
+where no service works: `self.handle` panics there.
 
 ## Posted messages
 
 A posted message is a behaviour that no send queued and no sender awaits: the runtime queues it once what it waits for comes,
 a timer, a socket's readiness, an interrupt, a process's end or a watched service's end. Its record holds a hold on its
 service, it takes no place in the gate and is never slowed, and the service's armed list lets its end take every arm back. A
-posted message that was cancelled, or whose service was stopped at once or has ended, runs its thunk all the same, which
-drops what it holds without running the handler.
+posted message's start (`servicePostedStart`) gives one of three answers. It is **dropped** where the record was marked
+cancelled (a cancel, a reset, a re-arm, a closed socket, or an arm the service's end took back) or where it comes behind the
+end (`endStarted`: the behaviour that ends the state has started, which its own start marks in the gate, `serviceEndStart`). The
+gate's places do not tell: a send that took its place before the close may queue its message behind the end, and that message
+runs, or runs its unrun body, on the state, which the last of them ends.
+Else it runs its **unrun body** where the service was stopped at once, so that it was queued ahead of the end, and else it
+runs its **handler**. Cancelled is asked first, so a body that cancels the timer of a tick further back means that tick runs
+nothing. A dropped one runs its thunk all the same, which drops what it holds.
 
 ## How a program ends
 
 When `main` returns the process ends on the thread that ran it, as Go's does: every other green thread, behaviour and timer is
-cut off where it is and no service's finish runs. An owner is never dropped (`E3919`), so `main` ends each service it
-started with `shutdown()` and `wait()`, `stopNow()` or `wait()` before it returns. In a build given `--count-allocations`
+cut off where it is and no service's finish runs. An owner is never dropped (`E3919`), so `main` ends each owner it holds
+with `stop()`, which waits for the service's end, before it returns. In a build given `--count-allocations`
 the return of `main` stops the start of any message instead, and the entry goes on once the end of the program is decided: a behaviour
 or green thread still live then (queued, parked or sleeping) is reported with how many and the exit is 99, and otherwise the
 leak check counts the boxes left (docs/COMPILER.md, "Counting allocations").
@@ -181,7 +195,7 @@ deadlock, Go's fatal error and exit code 2 (`runtime/deadlock.maxon`, Go's `chec
 The programs are in `tools/scripts/multicore-stress/`, built with the leak check by its drivers.
 
 - A message handled twice, or never: the gate's count and the start that gives the place back. `cown-close-race-torture`
-  races `shutdown()` against a burst and checks that the victim ran every message a send accepted.
+  races a stop against a burst and checks that the victim ran every message a send accepted.
 - A send delivered out of order: the tail exchange and the `next` link. `cown-handoff-torture` checks each sender's order.
 - One service starving another at one processor: the turn of 64 and the run queue after it.
   `cown-batch-fairness-torture` pins it.

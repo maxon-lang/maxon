@@ -2,13 +2,16 @@
 // "Services"), where maxon's gives a counted handle. So a spawn written where its value is not bound to a local, an argument,
 // an element, a field's value or a return, is bound to a `let` on the line before its statement and its handle written in its
 // place, as E3919's fix writes it; a `let` or a `var` that a program declares `T.handle` and binds to a spawn of T is declared
-// `T.owner`; a `clone()` of a local bound to a spawn is its `.handle`, as E3918's fix writes it; and a `shutdown()` or a
-// `stopNow()` of such a local goes through a handle of it, `x.handle.shutdown()`, where its block names the local again after
-// it, as maxon's handle stays usable after its stop. The conversion writes them.
+// `T.owner`; a `clone()` of a local bound to a spawn is its `.handle`, as E3918's fix writes it; and a `shutdown()` of such
+// a local is its `stop()`, which ends the owner, where the call is a statement of the block that binds it and nothing names
+// the local after it. Every other `shutdown()` asks for the end (writeStopRequests), as maxon's handle stays usable after
+// its stop, and `fix` writes the owner's `stop()` where its scope is left. The conversion writes them.
 
 let handleMember = "handle"
 
 let ownerMember = "owner"
+
+let stopMethod = "stop"
 
 // writeOwners rewrites the spawns, the bindings of spawns and what goes through them in lines.
 function writeOwners(consumes source SourceLines) returns SourceLines
@@ -181,10 +184,12 @@ function bareZeroArgMethodAt(code Tokens, at Count, name String) returns String 
 	return textAt(code, at: at + 2)
 end 'bareZeroArgMethodAt'
 
-// rewriteOwnerCalls rewrites `name.clone()` to `name.handle`, and `name.shutdown()` / `name.stopNow()` to go through
-// `name.handle` when the block still names name afterwards.
+// rewriteOwnerCalls rewrites `name.clone()` to `name.handle`, and a statement `name.shutdown()` of the block that binds name
+// to `name.stop()` where nothing names it afterwards.
 function rewriteOwnerCalls(mutates lines SourceLines, from Count, name String)
-	let stop = scopeEnd(lines, from: from, depth: lineAt(lines, at: from).indent.byteLength())
+	let depth = lineAt(lines, at: from).indent.byteLength()
+	let stop = scopeEnd(lines, from: from, depth: depth)
+	let ends = not declaresShutdown(lines)
 	for j in try from + 1 otherwise panic("out of range") upto stop 'lines'
 		var k = 0 as Count
 		while (k + 4) < lineAt(lines, at: j).code.count() 'tokens'
@@ -196,12 +201,9 @@ function rewriteOwnerCalls(mutates lines SourceLines, from Count, name String)
 				var handle = Tokens.create(0)
 				handle.push(ident(handleMember))
 				setCode(lines, at: j, code: spliceTokens(code, start: at + 2, stop: at + 5, replacement: handle))
-			end 'clone' else if (method == "shutdown" or method == "stopNow") and namedAfter(lines, line: j, at: at + 5, stop: stop, name: name) 'stop'
-				var inserted = Tokens.create(0)
-				inserted.push(punct("."))
-				inserted.push(ident(handleMember))
-				setCode(lines, at: j, code: spliceTokens(code, start: at + 1, stop: at + 1, replacement: inserted))
-			end 'stop'
+			end 'clone' else if ends and method == shutdownMethod and code.count() == 5 and lineAt(lines, at: j).indent.byteLength() == depth and not namedAfter(lines, line: j, at: at + 5, stop: stop, name: name) 'ends'
+				setLineText(lines, line: j, at: at + 2, text: stopMethod)
+			end 'ends'
 		end 'tokens'
 	end 'lines'
 end 'rewriteOwnerCalls'

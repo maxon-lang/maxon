@@ -6,11 +6,12 @@
 // indirect call it costs more. Every module that makes a handle an interface handle makes the stubs it names, as it does an
 // instance, and the link keeps one of each.
 
-// HandleStop is a stop that a call through a handle asks of its service. Through an interface handle it is the stub of its
-// table: the stop queues the end of the service's state, whose type only the service's own handle names.
+// HandleStop is a stop asked of a service: stopShutdown runs the messages queued, and stopDeclared gives the end that the
+// service's type declares, which drops them where it is `discards`. Through an interface handle it is the stub of its table:
+// the stop queues the end of the service's state, whose type only the service's own handle names.
 enum HandleStop
 	stopShutdown
-	stopAtOnce
+	stopDeclared
 end 'HandleStop'
 
 typealias HandleStops = Array with HandleStop
@@ -19,31 +20,32 @@ typealias HandleStops = Array with HandleStop
 function stopName(stop HandleStop) returns String
 	return match stop 'stop'
 		stopShutdown gives "shutdown"
-		stopAtOnce gives "stopNow"
+		stopDeclared gives "requestStop"
 	end 'stop'
 end 'stopName'
 
-// stopEntry is the runtime's entry that makes the stop.
-function stopEntry(stop HandleStop) returns Rt
-	return match stop 'stop'
-		stopShutdown gives Rt.rtServiceShutdown
-		stopAtOnce gives Rt.rtServiceStopNow
-	end 'stop'
+// stopEntry is the runtime's entry that makes the stop of a service of the state type stateTy: through its handle, or, where
+// running, of the service whose code runs.
+function stopEntry(p ast.Project, ms ast.ModuleState, stateTy ast.TypeID, stop HandleStop, running bool) returns Rt
+	if stop == HandleStop.stopDeclared and ast.declaredDiscards(ms.types, reads: p.types, nt: stateTy) 'drops'
+		return Rt.rtServiceStopNowSelf if running else Rt.rtServiceStopNow
+	end 'drops'
+	return Rt.rtServiceStopSelf if running else Rt.rtServiceShutdown
 end 'stopEntry'
 
 // stopAsked is the stop that the handle's method of the intrinsic op asks, or none for a method that asks none.
 function stopAsked(op ast.Intrinsic) returns Option with HandleStop
 	if op == ast.Intrinsic.intrServiceShutdown then return Option.some(HandleStop.stopShutdown)
-	if op == ast.Intrinsic.intrServiceStopNow then return Option.some(HandleStop.stopAtOnce)
+	if op == ast.Intrinsic.intrServiceRequestStop then return Option.some(HandleStop.stopDeclared)
 	return Option.none
 end 'stopAsked'
 
-// tableStops are the stops whose stubs the table of a handle of the interface iface holds, in their order after the stubs that
-// keep a reply: shutdown, and stopNow where iface reaches StopsNow, through whose handle alone E3952 lets a call ask it.
-function tableStops(p ast.Project, ms ast.ModuleState, iface ast.TypeID) returns HandleStops
+// tableStops are the stops whose stubs the table of an interface handle holds, in their order after the stubs that keep a
+// reply.
+function tableStops() returns HandleStops
 	var stops = HandleStops.create(0)
 	stops.push(HandleStop.stopShutdown)
-	if ast.stopsNow(p, tt: ms.types, reads: p.types, nt: iface) then stops.push(HandleStop.stopAtOnce)
+	stops.push(HandleStop.stopDeclared)
 	return stops
 end 'tableStops'
 
@@ -92,7 +94,7 @@ function handleTable(p ast.Project, mutates ms ast.ModuleState, module diag.Modu
 		end 'replies'
 	end 'methods'
 	if errs.count() > mark then return Option.none
-	for stop in tableStops(p, ms: ms, iface: iface) 'stops'
+	for stop in tableStops() 'stops'
 		let name = stopName(stop)
 		let method = match consumes ast.typeEntry(ms.types, reads: p.types, t: p.builtins.serviceOrigin).findMethod(name) 'handleMethod'
 			some(m) gives m
@@ -151,18 +153,18 @@ function interfaceSlot(p ast.Project, ms ast.ModuleState, handleTy ast.TypeID, s
 	let iface = ast.serviceState(ms.types, reads: p.types, t: handleTy)
 	let slot = ast.requirementSlot(ms.funcs, funcReads: p.funcs, tt: ms.types, reads: p.types, iface: iface, sig: sig)
 	if kept then return slot
-	let stops = tableStops(p, ms: ms, iface: iface).count()
+	let stops = tableStops().count()
 	return try ast.requirementCount(ms.types, reads: p.types, iface: iface) + stops + slot otherwise panic("ir: a table past a word")
 end 'interfaceSlot'
 
 // stopSlot is the place in the table of the interface handle handleTy of the stub of the stop.
 function stopSlot(p ast.Project, ms ast.ModuleState, handleTy ast.TypeID, stop HandleStop) returns Count
 	let iface = ast.serviceState(ms.types, reads: p.types, t: handleTy)
-	let stops = tableStops(p, ms: ms, iface: iface)
+	let stops = tableStops()
 	for i in 0 upto stops.count() 'stops'
 		if stops.get(i) == stop then return try ast.requirementCount(ms.types, reads: p.types, iface: iface) + i otherwise panic("ir: a table past a word")
 	end 'stops'
-	panic("ir: '{stopName(stop)}' through a handle of '{ast.typeName(ms.types, reads: p.types, t: iface)}', whose table has no stub for it, after E3952")
+	panic("ir: '{stopName(stop)}' through a handle of '{ast.typeName(ms.types, reads: p.types, t: iface)}', whose table has no stub for it")
 end 'stopSlot'
 
 // lowerInterfaceSend sends the message c through the interface handle box: the arguments move to the stub of the table,
@@ -201,7 +203,7 @@ end 'lowerInterfaceSend'
 // through its own handle does. A stub's own stop has no receiver written and stops a handle of the service's own type.
 function lowerStop(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, stop HandleStop) returns Reg
 	let received = receivedInterface(l, p: p, ms: ms, c: c)
-	if not received.isSome() then return stopHandle(l, p: p, ms: ms, c: c, handle: recv, symbol: stopEntry(stop))
+	if not received.isSome() then return stopHandle(l, p: p, ms: ms, c: c, handle: recv, stop: stop)
 	let slot = stopSlot(p, ms: ms, handleTy: received.unwrap(), stop: stop)
 	let owns = ownershipOf(ast.Convention.convLet, places: 1, wide: l.b.f.wideArgs)
 	let call = l.b.callWitness(noReg, conv: ReceiverConv.receiverLent, slot: slot, recv: recv, args: RegList.create(0), err: noReg, sig: FloatSignature.make(table.noArgs, result: false), owns: owns, lends: false)

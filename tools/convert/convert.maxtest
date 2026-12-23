@@ -67,10 +67,19 @@ end 'the maxon suites are pinned where a program reads the suite'
 
 test 'a spawn gives its owner'
 	let res = programConverted("function main() returns ExitCode\n\tlet a as Store.handle = spawn Store.create()\n\tlet b = spawn Store.create()\n\ta.shutdown()\n\tawait a.stopped()\n\tb.shutdown()\n\treturn 0\nend 'main'\n")
-	expectText(res.text, want: "function main() returns ExitCode\n\tlet a as Store.owner = spawn Store.create()\n\tlet b = spawn Store.create()\n\ta.handle.shutdown()\n\tawait a.stopped()\n\tb.shutdown()\n\treturn 0\nend 'main'\n", what: "the owners")
+	expectText(res.text, want: "function main() returns ExitCode\n\tlet a as Store.owner = spawn Store.create()\n\tlet b = spawn Store.create()\n\ta.requestStop()\n\tawait a.stopped()\n\tb.stop()\n\treturn 0\nend 'main'\n", what: "the owners")
 	let bound = programConverted("function main() returns ExitCode\n\tlet b = spawn Store.create()\n\tkeep(spawn Sink.create(spawn Store.create()), other: b.clone())\n\treturn 0\nend 'main'\n")
 	expectText(bound.text, want: "function main() returns ExitCode\n\tlet b = spawn Store.create()\n\tlet store = spawn Store.create()\n\tlet sink = spawn Sink.create(store.handle)\n\tkeep(sink.handle, other: b.handle)\n\treturn 0\nend 'main'\n", what: "the bound spawns")
 end 'a spawn gives its owner'
+
+test 'a stop asks for the end, but an owner that nothing names afterwards is stopped'
+	let res = programConverted("function end(s Store.handle)\n\ts.shutdown()\nend 'end'\n\nfunction main() returns ExitCode\n\tlet a = spawn Store.create()\n\tfor i in 0 upto 2 'laps'\n\t\ta.shutdown()\n\tend 'laps'\n\tlet b = spawn Store.create()\n\tif done() then b.shutdown()\n\tlet c = spawn Store.create()\n\tc.shutdown()\n\treturn 0\nend 'main'\n\ntype Store\n\tfunction quit()\n\t\tself.shutdown()\n\tend 'quit'\nend 'Store'\n")
+	for part in "\ts.requestStop()\n|\t\ta.requestStop()\n|then b.requestStop()\n|\tc.stop()\n|\t\tself.handle.requestStop()\n".split("|") 'parts'
+		expectHolds(res.text, part: part, what: "the stops")
+	end 'parts'
+	let declared = programConverted("function main() returns ExitCode\n\tlet a = spawn Store.create()\n\ta.shutdown()\n\treturn 0\nend 'main'\n\ntype Store\n\texport function shutdown()\n\t\tprint(\"own\")\n\tend 'shutdown'\nend 'Store'\n")
+	expectHolds(declared.text, part: "\ta.shutdown()\n", what: "a program's own shutdown")
+end 'a stop asks for the end, but an owner that nothing names afterwards is stopped'
 
 test 'a loop that awaits every promise of a local array walks its drain'
 	let fires = "function main() returns ExitCode\n\tlet ps = Ps.create(0)\n\tps.push(async f())\n\tvar sum = 0 as Num\n\tfor p in ps 'each'\n\t\tif sum < 9 'small'\n\t\t\tsum = sum + await p\n\t\tend 'small'\n\tend 'each'\n\treturn sum as ExitCode\nend 'main'\n"
@@ -104,7 +113,7 @@ end 'a resized array that a loop fills from 0 grows by push'
 test 'a spawned type is declared a service'
 	let src = "export type Store implements Ends\n\tvar n as Count\nend 'Store'\n\ntype Lines is noncopyable\n\tvar n as Count\nend 'Lines'\n\ntype Plain\n\tvar n as Count\nend 'Plain'\n\nfunction main() returns ExitCode\n\tlet a = spawn(capacity: 4) Store.create()\n\tlet b = spawn lib.Lines.create()\n\tlet c = Plain\{n: 1\}\n\treturn 0\nend 'main'\n"
 	let res = programConverted(src)
-	for part in "export service Store implements Ends\n|service Lines is noncopyable\n|\ntype Plain\n|let a = spawn Store.create()\n".split("|") 'parts'
+	for part in "export service Store drains implements Ends\n|service Lines drains is noncopyable\n|\ntype Plain\n|let a = spawn Store.create()\n".split("|") 'parts'
 		expectHolds(res.text, part: part, what: "the services")
 	end 'parts'
 end 'a spawned type is declared a service'

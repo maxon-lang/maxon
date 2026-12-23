@@ -1,5 +1,12 @@
 // the old compiler has only `type`: its `spawn` starts an instance of any type. maxon's `spawn` starts a `service` alone (docs/SUBSET.md,
-// "Services"), so a type that a program spawns is declared with `service` in the converted text.
+// "Services"), so a type that a program spawns is declared with `service` in the converted text. The old compiler's stop of one runs
+// what is queued and waits for nothing, so the service is declared `drains` and its `shutdown()` is a `requestStop()`.
+
+let drainsWord = "drains"
+
+let shutdownMethod = "shutdown"
+
+let requestStopMethod = "requestStop"
 
 // spawnedTypesOf are the types that a source file spawns, as spawnedTypesIn reads them.
 function spawnedTypesOf(src String) returns StringArray
@@ -43,13 +50,62 @@ function spawnedTypeAfter(toks Tokens, from Count) returns String throws NotTheF
 end 'spawnedTypeAfter'
 
 // writeSpawnedTypesAsServices writes `service` for the `type` of each declaration of a type in spawned that has no type
-// parameters, which a service has none of yet (docs/SUBSET.md, "Services"). It runs after the conversion's other rules, which read
-// the declaration as a `type`.
+// parameters, which a service has none of yet (docs/SUBSET.md, "Services"), and `drains` after its name. It runs after the
+// conversion's other rules, which read the declaration as a `type`.
 function writeSpawnedTypesAsServices(mutates lines SourceLines, spawned StringArray)
 	for i in 0 upto lines.count() 'lines'
 		let l = try lines.get(i) otherwise panic("out of range")
 		let at = skipModifiers(l.code)
 		if l.removed or (try at + 1 otherwise panic("out of range")) >= l.code.count() or not isWordAt(l.code, at: at, word: "type") then continue 'lines'
-		if spawned.contains(textAt(l.code, at: try at + 1 otherwise panic("out of range"))) and not hasUsesClause(tokensFrom(l.code, start: at)) then setLineText(lines, line: i, at: at, text: "service")
+		if not spawned.contains(textAt(l.code, at: try at + 1 otherwise panic("out of range"))) or hasUsesClause(tokensFrom(l.code, start: at)) then continue 'lines'
+		var word = Tokens.create(0)
+		word.push(ident(drainsWord))
+		let afterName = try at + 2 otherwise panic("out of range")
+		setCode(lines, at: i, code: spliceTokens(l.code, start: afterName, stop: afterName, replacement: word))
+		setLineText(lines, line: i, at: at, text: "service")
 	end 'lines'
 end 'writeSpawnedTypesAsServices'
+
+// declaresShutdown is whether the lines declare a method `shutdown`, which maxon runs in place of the handle's own.
+function declaresShutdown(lines SourceLines) returns bool
+	for l in lines 'lines'
+		if l.removed then continue 'lines'
+		for i in 0 upto l.code.count() 'tokens'
+			if isWordAt(l.code, at: i, word: "function") and textAt(l.code, at: i + 1) == shutdownMethod then return true
+		end 'tokens'
+	end 'lines'
+	return false
+end 'declaresShutdown'
+
+// stopRequestsIn is a line's code with its stops asked for, as writeStopRequests writes them.
+function stopRequestsIn(toks Tokens) returns Tokens
+	var code = toks.clone()
+	var at = 1 as Count
+	while at < code.count() 'tokens'
+		if not readsAt(code, at: at, texts: [".", shutdownMethod, "(", ")"]) 'other'
+			at = at + 1
+			continue 'tokens'
+		end 'other'
+		setText(code, at: at + 1, text: requestStopMethod)
+		if textAt(code, at: at - 1) == "self" and (at == 1 or textAt(code, at: at - 2) != ".") 'self'
+			var through = Tokens.create(0)
+			through.push(punct("."))
+			through.push(ident(handleMember))
+			code = spliceTokens(code, start: at, stop: at, replacement: through)
+		end 'self'
+		at = at + 1
+	end 'tokens'
+	return code
+end 'stopRequestsIn'
+
+// writeStopRequests writes each `shutdown()` of a program that spawns as `requestStop()`, and `self.shutdown()` as
+// `self.handle.requestStop()`, since a service asks for its own end through its handle. It runs after writeOwners, which
+// writes the end of an owner that nothing names afterwards as `stop()`.
+function writeStopRequests(mutates lines SourceLines)
+	if declaresShutdown(lines) then return
+	for i in 0 upto lines.count() 'lines'
+		let l = try lines.get(i) otherwise panic("out of range")
+		if l.removed then continue 'lines'
+		setCode(lines, at: i, code: stopRequestsIn(l.code))
+	end 'lines'
+end 'writeStopRequests'

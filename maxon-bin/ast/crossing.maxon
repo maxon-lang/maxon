@@ -1031,11 +1031,20 @@ export function droppingPolicyText(policyName String, kind String, serviceName S
 	return "'{policyName}' may throw away a message of '{kind}' while '{serviceName}' is behind, and its parameter {linear} cannot be dropped, so a message thrown away would never end it: name '@policy Keep', the one policy that hands every message to its handler, or none{other}"
 end 'droppingPolicyText'
 
-// stopsNowLinearText is E3969 of serviceName, whose message kind has the linear parameter that linear says; other adds what
-// else makes it legal.
-export function stopsNowLinearText(serviceName String, kind String, linear String, other String) returns String
-	return "'{serviceName}' implements StopsNow, so stopNow() drops the messages queued on it unhandled, and its message '{kind}' takes {linear}, which cannot be dropped: a message that never runs never ends it. An ordinary end, shutdown() or self.stop(), runs every message queued, so end the service with one of them, and remove 'implements StopsNow'{other}"
-end 'stopsNowLinearText'
+// unnamedRemedy is what the refusal of a message without an unrun body adds where one of the parameters lost is written '_',
+// which a body cannot end by name, and nothing where each is named.
+export function unnamedRemedy(lost LostParams) returns String
+	for each in lost 'lost'
+		if each.param.name == "_" then return "; name the parameter written '_', so that the body can end its value"
+	end 'lost'
+	return ""
+end 'unnamedRemedy'
+
+// missingUnrunText is E3958 of serviceName, declared discards, whose message kind has the linear parameter that linear says
+// and no unrun body; other adds what else makes it legal.
+export function missingUnrunText(serviceName String, kind String, linear String, other String) returns String
+	return "'{serviceName}' is declared '{discardsWord}', so a stop drops the messages queued on it unhandled, and its message '{kind}' takes {linear}, which cannot be dropped, with nothing to end it: give the message a body that runs in its place where it is dropped, `end '{kind}' {unrunWord} 'dropped'` ... `end 'dropped'`, or declare the service '{drainsWord}', which runs every message queued at a stop{other}"
+end 'missingUnrunText'
 
 // postedKindPhrase names the kind of stateName that a post names, or may name where its message is written as no case.
 export function postedKindPhrase(stateName String, kind String, written bool) returns String
@@ -1139,6 +1148,7 @@ export function spawnedKinds(p Project, mutates ms ModuleState, state TypeID, fa
 		match held.root 'root'
 			message then break
 			factory then isFactory = true
+			unrun or
 			finish then continue 'roots'
 			notRoot then panic("ast: heldMethodsOf gave a function that is no root")
 		end 'root'
@@ -1150,13 +1160,11 @@ end 'spawnedKinds'
 
 // instanceLinearRefusals are the refusals, at state, an instance of a generic service, of kinds, those of spawnedKinds whose
 // own 'where' the instance meets as the spawn's code sees it. The check judges them at a spawn, and finding the instances at
-// a spawn in generic code (ir.requireSpawnCrossing). StopsNow is told once.
+// a spawn in generic code (ir.requireSpawnCrossing).
 export function instanceLinearRefusals(p Project, mutates ms ModuleState, mutates search CapSearch, state TypeID, kinds SpawnedKinds) returns CrossingRefusals
 	var out = CrossingRefusals.create(0)
-	var tellsStops = true
 	for each in kinds 'kinds'
-		for refusal in instanceKindRefusals(p, ms: ms, search: search, state: state, spawned: each, tellsStops: tellsStops) 'refusals'
-			if refusal.code == diag.errLinearStopsNow then tellsStops = false
+		for refusal in instanceKindRefusals(p, ms: ms, search: search, state: state, spawned: each) 'refusals'
 			out.push(refusal.clone())
 		end 'refusals'
 	end 'kinds'
@@ -1165,8 +1173,9 @@ end 'instanceLinearRefusals'
 
 // instanceKindRefusals are the refusals, at state, an instance of a generic service, of the kind spawned for what its
 // declaration left open (LinearQuestion.leftOpen) and the instance makes undroppable: a let parameter (E3966), and of a
-// message a policy that may drop it (E3967) and, where tellsStops, StopsNow (E3969), whose drop of the queue would lose it.
-export function instanceKindRefusals(p Project, mutates ms ModuleState, mutates search CapSearch, state TypeID, spawned SpawnedKind, tellsStops bool) returns CrossingRefusals
+// message a policy that may drop it (E3967) and no unrun body where the service is declared discards (E3958), each of which
+// would lose it.
+export function instanceKindRefusals(p Project, mutates ms ModuleState, mutates search CapSearch, state TypeID, spawned SpawnedKind) returns CrossingRefusals
 	var out = CrossingRefusals.create(0)
 	let question = LinearQuestion.leftOpen(spawned.args.clone())
 	let lost = lostParams(p, ms: ms, search: search, kind: spawned.kind, question: question)
@@ -1195,9 +1204,9 @@ export function instanceKindRefusals(p Project, mutates ms ModuleState, mutates 
 		let policy = atInstance(ms.types, reads: p.types, instance: state, t: entry.policy)
 		out.push(CrossingRefusal.make(diag.errLinearKindPolicy, message: droppingPolicyText(unbrandedName(ms.types, reads: p.types, t: policy), kind: entry.name, serviceName: stateName, linear: linear, other: remedy)))
 	end 'policed'
-	if tellsStops and stopsNow(p, tt: ms.types, reads: p.types, nt: state) 'stopped'
-		out.push(CrossingRefusal.make(diag.errLinearStopsNow, message: stopsNowLinearText(stateName, kind: entry.name, linear: linear, other: remedy)))
-	end 'stopped'
+	if declaredDiscards(ms.types, reads: p.types, nt: state) and not unrunOf(ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, kind: spawned.kind).isSome() 'unended'
+		out.push(CrossingRefusal.make(diag.errMissingUnrun, message: missingUnrunText(stateName, kind: entry.name, linear: linear, other: "{unnamedRemedy(lost)}{remedy}")))
+	end 'unended'
 	return out
 end 'instanceKindRefusals'
 

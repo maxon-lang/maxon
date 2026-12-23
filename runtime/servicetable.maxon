@@ -128,7 +128,7 @@ function newEndedRecord() returns Count
 	let ended = keep(serviceBytes)
 	initServiceRecord(ended, state: 0, pending: 0, name: endedServiceName)
 	__Raw.storeWord(ended, offset: serviceHandleOffset, value: 0)
-	__Raw.storeWord(ended, offset: serviceGateOffset, value: serviceClosed)
+	__Raw.storeWord(ended, offset: serviceGateOffset, value: serviceClosed or serviceEndStarted)
 	__Raw.storeWord(ended, offset: serviceArmedOffset, value: armedEnded)
 	__Raw.storeRelease(ended, offset: serviceChildrenOffset, value: 0)
 	return ended
@@ -329,23 +329,25 @@ function serviceFreed(record Count)
 	end 'done'
 end 'serviceFreed'
 
-// serviceAdopt is what the compiled code calls before an owner's shutdown or stopNow and before a one-shot's stop: the
+// serviceAdopt is what the compiled code calls before an owner's stop or shutdown and before a one-shot's stop: the
 // service whose message, factory or finish runs, itself or in a coroutine or a part of a parallel loop of it
-// (runningService), if any, becomes the parent of the owner's, whose completion its own then waits for. The child may end
-// itself meanwhile (a self.stop), so it is counted unfinished first, by an exchange that fails once it has completed, and
-// nothing of it or of the parent is written before: the count keeps it from completing until its parent is published, and
-// where it was all the child waited for, the adoption completes it, as the last decref of Go's fdMutex destroys what a close
-// found in use. The parent's message waits for the coroutine or the loop, so its own end is still to come and its word cannot
-// reach completion here. Parts of one loop adopt at once on several threads: each steps the parent's count atomically, and no
-// two hold the owner of one child. A service that counted itself would never complete.
-function serviceAdopt(given Count)
+// (runningService), if any, becomes the parent of the owner's, whose completion its own then waits for. It gives whether a
+// service took the child: false in a task, which a stop() and a one-shot then keep waiting for the end, and true for a child
+// that has completed, which leaves nothing to wait for. The child may end itself meanwhile (a `self.handle.requestStop()`), so it is counted
+// unfinished first, by an exchange that fails once it has completed, and nothing of it or of the parent is written before: the
+// count keeps it from completing until its parent is published, and where it was all the child waited for, the adoption
+// completes it, as the last decref of Go's fdMutex destroys what a close found in use. The parent's message waits for the
+// coroutine or the loop, so its own end is still to come and its word cannot reach completion here. Parts of one loop adopt at
+// once on several threads: each steps the parent's count atomically, and no two hold the owner of one child. A service that
+// counted itself would never complete.
+function serviceAdopt(given Count) returns bool
 	let parent = runningService()
-	if parent == noService then return
+	if parent == noService then return false
 	let child = serviceRecord(given)
-	if not serviceLive(child, given: given) then return
+	if not serviceLive(child, given: given) then return true
 	if child == parent then panic("a service adopted by itself: its own code holds no owner of it")
 	endHold(false, hold: testHoldAdoptLooked)
-	if not countedUnless(child, offset: serviceChildrenOffset, bits: serviceUnfinished, over: 0) then return
+	if not countedUnless(child, offset: serviceChildrenOffset, bits: serviceUnfinished, over: 0) then return true
 	if bitsSet(child, offset: serviceChildrenOffset, bits: serviceParented) 'twice'
 		panic("a service adopted by a second parent: an owner is ended once")
 	end 'twice'
@@ -353,6 +355,7 @@ function serviceAdopt(given Count)
 	_ = __Raw.atomicAdd(parent, offset: serviceChildrenOffset, value: 1)
 	__Raw.storeWord(child, offset: serviceParentOffset, value: parent)
 	if finishedBy(child, change: adoptionEnds) then serviceCompleted(child)
+	return true
 end 'serviceAdopt'
 
 // holdProcessor is what tests/runtime/the-service-table-reuses-a-record-only-after-its-grace-period.maxon runs on a green

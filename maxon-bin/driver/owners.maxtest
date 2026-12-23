@@ -1,5 +1,5 @@
-// The owner analysis's findings, as a compile that asks for them reports them (Options.reportsOwners): an array of owners is
-// ended by a walk of its drain that runs to its end, each pass ending its element.
+// The owner analysis's findings: an array of owners is ended by a walk of its drain that runs to its end, each pass ending
+// its element.
 
 // ownerFindings are the errors of a check that reports the owner analysis's findings, of the program in the file at path.
 function ownerFindings(path String) returns diag.ErrorList
@@ -17,14 +17,13 @@ function findingsOfProgram(text String) returns diag.ErrorList
 	let files = fixtureProgramFiles(text)
 	var process = TestProcess.start()
 	var options = process.options(checkoutHome())
-	options.reportsOwners = true
 	let p = compiledFixture(files, options: options, addsFixtureLibrary: false, errs: errs)
 	process.ended()
 	ast.locateAllErrors(p, errs: errs)
 	return errs
 end 'findingsOfProgram'
 
-let workerPrelude = "service Worker implements StopsNow\n\tstatic function create() returns Self\n\t\treturn Self\{\}\n\tend 'create'\nend 'Worker'\n\ntypealias Workers = Array with Worker.owner\n\n"
+let workerPrelude = "service Worker discards\n\tstatic function create() returns Self\n\t\treturn Self\{\}\n\tend 'create'\nend 'Worker'\n\ntypealias Workers = Array with Worker.owner\n\n"
 
 // expectFinding fails unless the one error is code at line:col, the lines counted from the first after workerPrelude's 8.
 function expectFinding(errs diag.ErrorList, code String, line Count, col Count, what String)
@@ -56,20 +55,13 @@ end 'arrays of owners walked out by their drains leave no owner unended'
 
 test 'an array of owners that its scope ends holding is an owner left unended'
 	expectFinding(ownerFindingsOf("function f()\n\tvar workers = Workers.create(0)\n\tworkers.push(spawn Worker.create())\nend 'f'\n"), code: "E3919", line: 2, col: 2, what: "an array never drained")
-	expectFinding(ownerFindingsOf("function f()\n\tvar workers = Workers.create(0)\n\tworkers.push(spawn Worker.create())\n\tfor w in workers.drain() 'each'\n\t\tw.handle.stopNow()\n\t\tw.wait()\n\tend 'each'\n\tworkers.push(spawn Worker.create())\nend 'f'\n"), code: "E3919", line: 2, col: 2, what: "an array pushed to after its drain")
+	expectFinding(ownerFindingsOf("function f()\n\tvar workers = Workers.create(0)\n\tworkers.push(spawn Worker.create())\n\tfor w in workers.drain() 'each'\n\t\tw.handle.requestStop()\n\t\tw.wait()\n\tend 'each'\n\tworkers.push(spawn Worker.create())\nend 'f'\n"), code: "E3919", line: 2, col: 2, what: "an array pushed to after its drain")
 end 'an array of owners that its scope ends holding is an owner left unended'
 
 test 'a walk of a drain of owners may not end early or leave its element unended'
-	expectFinding(ownerFindingsOf("function f()\n\tvar workers = Workers.create(0)\n\tworkers.push(spawn Worker.create())\n\tfor w in workers.drain() 'each'\n\t\tw.handle.stopNow()\n\t\tw.wait()\n\t\tbreak 'each'\n\tend 'each'\nend 'f'\n"), code: "E3919", line: 7, col: 3, what: "a break out of the walk")
+	expectFinding(ownerFindingsOf("function f()\n\tvar workers = Workers.create(0)\n\tworkers.push(spawn Worker.create())\n\tfor w in workers.drain() 'each'\n\t\tw.handle.requestStop()\n\t\tw.wait()\n\t\tbreak 'each'\n\tend 'each'\nend 'f'\n"), code: "E3919", line: 7, col: 3, what: "a break out of the walk")
 	expectFinding(ownerFindingsOf("function f()\n\tvar workers = Workers.create(0)\n\tworkers.push(spawn Worker.create())\n\tfor w in workers.drain() 'each'\n\t\tprint(\"one\\n\")\n\tend 'each'\nend 'f'\n"), code: "E3919", line: 4, col: 2, what: "a pass that leaves its element")
 end 'a walk of a drain of owners may not end early or leave its element unended'
-
-test 'a shutdown ends an owner alone only where a message runs the code'
-	let helper = "function helper()\n\tlet w = spawn Worker.create()\n\tw.shutdown()\nend 'helper'\n\n"
-	let boss = "service Boss\n\tstatic function create() returns Self\n\t\treturn Self\{\}\n\tend 'create'\n\n\texport function run()\n\t\thelper()\n\tend 'run'\nend 'Boss'\n"
-	expectNoFindings(ownerFindingsOf("{helper}{boss}"), what: "a shutdown in a helper that a message calls")
-	expectFinding(ownerFindingsOf(helper), code: "E3919", line: 3, col: 2, what: "the same helper where no message calls it")
-end 'a shutdown ends an owner alone only where a message runs the code'
 
 // The analysis reports the program's own modules, not the library's: what these hold is that a program ends the serving that
 // holds the owner of the server's accept loop, by wait() or stop(), and that a program that forgets it is found.

@@ -359,7 +359,7 @@ end 'unmadeSendError'
 function noErrorOfItsOwn(p ast.Project, mutates ms ast.ModuleState, mutates search ast.CapSearch, kind ast.FuncID, subject String) returns NameRefusal
 	let origin = ast.funcOrigin(ms.funcs, funcReads: p.funcs, f: kind)
 	let open = ast.kindLinearity(p, ms: ms, search: search, kind: origin) == ast.Linearity.open
-	let takes = "takes an argument that can be dropped at some instances alone, and its policy, or StopsNow, lets it run at those alone" if open else "takes nothing that cannot be dropped"
+	let takes = "takes an argument that can be dropped at some instances alone, and its policy lets it run at those alone" if open else "takes nothing that cannot be dropped"
 	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: origin)
 	if entry.sendErrTy != ast.noType then panic("check: a send error refused where its kind's is made")
 	let onlyFor = "the compiler makes an error of its own only for a kind that takes one (a 'TcpClient', a 'Timer', an 'HttpExchange')"
@@ -387,7 +387,7 @@ function unknownAwaitError(p ast.Project, ms ast.ModuleState, nt ast.TypeID, mes
 		handlerAlone then break
 		more(_, _) then return "the error of the await of '{owner}.{message}' was refused where it is declared"
 	end 'failure'
-	let alone = "neither the policy of '{owner}.{message}' sheds it nor does '{owner}' implement StopsNow, so its await"
+	let alone = "neither the policy of '{owner}.{message}' sheds it nor may a stop of '{owner}' drop it, so its await"
 	if thrown == ast.noType then return "{alone} cannot fail, since its handler throws nothing"
 	return "{alone} fails with what its handler throws: write 'throws {sourceOfType(p, ms: ms, t: thrown)}'"
 end 'unknownAwaitError'
@@ -399,14 +399,14 @@ union AwaitFailure
 	// handlerAlone is a reply that fails with what its handler throws alone.
 	handlerAlone
 	// more is a reply that fails with busy too where busy says so, since its policy sheds it, and with serviceStopped where stops
-	// says so, since its type implements StopsNow: the compiler makes its error (declareMessageErrors).
+	// says so, since a stop may drop it (ast.declaredDiscards): the compiler makes its error (declareMessageErrors).
 	more(busy bool, stops bool)
 end 'AwaitFailure'
 
 function awaitFailureOf(p ast.Project, ms ast.ModuleState, nt ast.TypeID, f ast.FuncEntry) returns AwaitFailure
 	if not ast.hasReply(f, voidTy: p.builtins.voidTy) then return AwaitFailure.noReply
 	let busy = f.shedPolicy != ast.noShedPolicy
-	let stops = ast.stopsNow(p, tt: ms.types, reads: p.types, nt: nt)
+	let stops = ast.declaredDiscards(ms.types, reads: p.types, nt: nt)
 	if not (busy or stops) then return AwaitFailure.handlerAlone
 	return AwaitFailure.more(busy, stops: stops)
 end 'awaitFailureOf'

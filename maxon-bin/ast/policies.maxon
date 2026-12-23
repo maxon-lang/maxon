@@ -36,6 +36,45 @@ export function isMessageKind(f FuncDecl) returns bool
 	return not f.isStatic and reachesAsMessage(f.visibility) and f.typeParams.count() == 0
 end 'isMessageKind'
 
+// unrunSuffix ends the name of the method that is the unrun body of a message, which no name written in a source file holds.
+let unrunSuffix = ".unrun"
+
+// unrunName is the name of the unrun body of the message named so.
+export function unrunName(message String) returns String
+	return "{message}{unrunSuffix}"
+end 'unrunName'
+
+// unrunMessageName is the name of the message whose unrun body is named so, or none for any other name.
+export function unrunMessageName(name String) returns Option with String
+	if not name.endsWith(unrunSuffix) then return Option.none
+	let length = try name.byteLength() - unrunSuffix.byteLength() otherwise panic("ast: a name that ends with a suffix is shorter than it")
+	return Option.some(name.sliceBytes(0 as Count, endPos: length).clone())
+end 'unrunMessageName'
+
+// unrunOf is the unrun body of the message kind, a method of its service's type, or none.
+export function unrunOf(tt TypeSlot, reads TypeTable, ft FuncSlot, funcReads FuncTable, kind FuncID) returns Option with FuncID
+	let entry = listedFuncEntry(ft, funcReads: funcReads, f: kind)
+	let owner = typeEntry(tt, reads: reads, t: entry.ownerTy).effectiveOrigin()
+	return typeEntry(tt, reads: reads, t: owner).findMethod(unrunName(entry.name))
+end 'unrunOf'
+
+// messageOfUnrun is the message whose unrun body the function f is, or f itself for any other function.
+export function messageOfUnrun(tt TypeSlot, reads TypeTable, ft FuncSlot, funcReads FuncTable, f FuncID) returns FuncID
+	let entry = listedFuncEntry(ft, funcReads: funcReads, f: f)
+	let named = unrunMessageName(entry.name)
+	if not named.isSome() then return f
+	let owner = typeEntry(tt, reads: reads, t: entry.ownerTy).effectiveOrigin()
+	let message = typeEntry(tt, reads: reads, t: owner).findMethod(named.unwrap())
+	if not message.isSome() then panic("ast: an unrun body with no message of its name")
+	return message.unwrap()
+end 'messageOfUnrun'
+
+// isServiceUnrun is whether the function f is the unrun body of a service's message.
+function isServiceUnrun(tt TypeSlot, reads TypeTable, f FuncEntry) returns bool
+	if f.ownerTy == noType or not unrunMessageName(f.name).isSome() then return false
+	return typeEntry(tt, reads: reads, t: typeEntry(tt, reads: reads, t: f.ownerTy).effectiveOrigin()).isService
+end 'isServiceUnrun'
+
 // isMessageUnion is whether the union named so is the message union of a type, which only the parser declares: no name written
 // in a source file has a dot.
 export function isMessageUnion(name String) returns bool
@@ -413,10 +452,8 @@ export function hasGenericPolicy(tt TypeSlot, reads TypeTable, ft FuncSlot, func
 	return false
 end 'hasGenericPolicy'
 
-// Stops (docs/SUBSET.md, "Stops"): a service type that implements the library's StopsNow may be stopped at once, which fails the
-// awaits of its queued messages' replies with serviceStopped, and a message whose policy sheds it fails its await with busy.
-let stopsNowName = "StopsNow"
-
+// Stops (docs/SUBSET.md, "Stops"): a stop of a service type that is declared `discards` drops its queued messages, which
+// fails the awaits of their replies with serviceStopped, and a message whose policy sheds it fails its await with busy.
 export let busyCaseName = "busy"
 
 export let serviceStoppedCaseName = "serviceStopped"
@@ -433,10 +470,10 @@ export function sendFailureCaseNames() returns StringList
 	return names
 end 'sendFailureCaseNames'
 
-// stopsNow is whether the service type nt implements StopsNow, so stopNow() may end it with messages queued.
-export function stopsNow(p Project, tt TypeSlot, reads TypeTable, nt TypeID) returns bool
-	return reachesLibraryInterface(p, tt: tt, reads: reads, have: nt, want: LibraryInterface.named(stopsNowName.clone()))
-end 'stopsNow'
+// declaredDiscards is whether the service type nt was declared `discards`.
+export function declaredDiscards(tt TypeSlot, reads TypeTable, nt TypeID) returns bool
+	return typeEntry(tt, reads: reads, t: typeEntry(tt, reads: reads, t: nt).effectiveOrigin()).discards
+end 'declaredDiscards'
 
 // Ends (docs/SUBSET.md, "Stops"): a service type that implements the library's Ends is given its state by its finish once it has
 // stopped, or where its last handle goes, so the state's linear fields are closed rather than dropped.
@@ -486,11 +523,12 @@ function isServiceFinish(p Project, tt TypeSlot, reads TypeTable, f FuncEntry) r
 	return typeEntry(tt, reads: reads, t: owner).isService and ends(p, tt: tt, reads: reads, nt: owner)
 end 'isServiceFinish'
 
-// HeldRoot is how a function of a service holds it while it runs: a message, a factory, or the finish of a state that
-// implements Ends. A root is judged to never wait on another party (E3221).
+// HeldRoot is how a function of a service holds it while it runs: a message, the unrun body that runs in a message's place,
+// a factory, or the finish of a state that implements Ends. A root is judged to never wait on another party (E3221).
 export enum HeldRoot
 	notRoot
 	message
+	unrun
 	factory
 	finish
 end 'HeldRoot'
@@ -500,6 +538,7 @@ end 'HeldRoot'
 export function heldRootOf(p Project, tt TypeSlot, reads TypeTable, ft FuncSlot, funcReads FuncTable, f FuncID) returns HeldRoot
 	let entry = funcEntry(ft, funcReads: funcReads, f: f)
 	if isServiceMessage(tt, reads: reads, f: entry) then return HeldRoot.message
+	if isServiceUnrun(tt, reads: reads, f: entry) then return HeldRoot.unrun
 	if isServiceFactory(tt, reads: reads, f: entry) then return HeldRoot.factory
 	if isServiceFinish(p, tt: tt, reads: reads, f: entry) then return HeldRoot.finish
 	return HeldRoot.notRoot
@@ -526,6 +565,7 @@ export function heldMethodsOf(p Project, tt TypeSlot, reads TypeTable, ft FuncSl
 		let root = heldRootOf(p, tt: tt, reads: reads, ft: ft, funcReads: funcReads, f: fn)
 		match root 'root'
 			message or
+			unrun or
 			factory or
 			finish then out.push(HeldMethod.make(fn, root: root))
 			notRoot then continue 'methods'
@@ -547,6 +587,15 @@ export function awaitErrorOf(f FuncEntry) returns TypeID
 	if f.awaitErrTy != noType then return f.awaitErrTy
 	return replyErrorOf(f)
 end 'awaitErrorOf'
+
+// awaitWidens is whether the await of the reply of the message f can fail with a case that the error its handler throws lacks:
+// the compiler's error of that await has the handler's cases and only the ones it adds beside them.
+export function awaitWidens(tt TypeSlot, reads TypeTable, f FuncEntry) returns bool
+	if f.awaitErrTy == noType then return false
+	let thrown = replyErrorOf(f)
+	if thrown == noType then return true
+	return typeEntry(tt, reads: reads, t: f.awaitErrTy).cases.count() > typeEntry(tt, reads: reads, t: originOf(tt, reads: reads, t: thrown)).cases.count()
+end 'awaitWidens'
 
 // awaitFailureCase is the case of the error of the await of the message f's reply named so, which the compiler's error holds.
 export function awaitFailureCase(tt TypeSlot, reads TypeTable, f FuncEntry, name String) returns Count

@@ -193,6 +193,7 @@ function addFunction(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 	// A syntax error refused an abandoned declaration, which stands by its name alone.
 	var refused = ms.tree().isAbandoned(f.id)
 	if not refused 'written'
+		refuseStrayUnrun(c, p: p, ms: ms, f: f, nt: nt, errs: errs)
 		let mark = errs.count()
 		let before = declared.count()
 		// The signature of a method sees its 'where', an extension's part of it included: the bounds are the entry's once its
@@ -372,7 +373,59 @@ function firstRequirement(p ast.Project, ms ast.ModuleState, ifaces ast.TypeIDLi
 	throw ast.MissingMember.noneNamed
 end 'firstRequirement'
 
+// refuseStrayUnrun is E3959 for the unrun body of f, a method of the type nt or of none, where nothing would run it: one runs
+// only in place of a message of a service declared discards.
+function refuseStrayUnrun(c Checker, p ast.Project, ms ast.ModuleState, f ast.FuncDecl, nt ast.TypeID, mutates errs diag.ErrorList)
+	for body in f.unrun 'bodies'
+		var why = "an unrun body runs only in place of a message of a service declared '{ast.discardsWord}' that its end drops, and '{f.name}' is no message: remove it"
+		if nt != ast.noType and ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: nt)).isService and ast.isMessageKind(f) 'message'
+			if ast.declaredDiscards(ms.types, reads: p.types, nt: nt) then continue 'bodies'
+			let serviceName = nameOfType(p, ms: ms, t: nt)
+			why = "the service '{serviceName}' drains, so a stop runs every message queued, and the unrun body of '{f.name}' never runs: remove it, or declare the service '{ast.discardsWord}'"
+		end 'message'
+		checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: body.id), code: diag.errStrayUnrun, msg: why, errs: errs)
+	end 'bodies'
+end 'refuseStrayUnrun'
+
+// newMethodEntry makes the entry of the method m of the type nt, which holds it under its name.
+function newMethodEntry(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, m ast.FuncDecl, nt ast.TypeID) returns ast.FuncID
+	let fid = newFuncEntry(c, p: p, ms: ms, f: m, ownerTy: nt, ref: ast.DeclRef.make(c.modID, ordinal: 0 as ast.DeclOrdinal))
+	ms.types.openEntry(nt).addMethod(ast.MethodRef.make(m.name.clone(), func: fid))
+	return fid
+end 'newMethodEntry'
+
+// addUnrunMethod declares the unrun body m of a message of the type nt: a function with the message's signature, but that it
+// owns every argument, and returns and throws nothing. A message whose declaration was refused has no signature to give.
+function addUnrunMethod(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, m ast.FuncDecl, message String, nt ast.TypeID, mutates declared ast.FuncIDList)
+	let found = ast.typeEntry(ms.types, reads: p.types, t: nt).findMethod(message)
+	if not found.isSome() then return
+	let of = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: found.unwrap()).clone()
+	let fid = newMethodEntry(c, p: p, ms: ms, m: m, nt: nt)
+	var owned = of.params.clone()
+	for i in 0 upto owned.count() 'params'
+		var spec = owned.get(i).clone()
+		spec.conv = ast.Convention.convConsumes
+		owned.set(i, value: spec)
+	end 'params'
+	ms.funcs.openEntry(fid).ownerTy = of.ownerTy
+	ms.funcs.openEntry(fid).selfConv = of.selfConv
+	ms.funcs.openEntry(fid).generics = of.generics.clone()
+	ms.funcs.openEntry(fid).bounds = of.bounds.clone()
+	ms.funcs.openEntry(fid).boundsRefused = of.boundsRefused
+	ms.funcs.openEntry(fid).setParams(owned)
+	ms.funcs.openEntry(fid).paramTypes = of.paramTypes.clone()
+	ms.funcs.openEntry(fid).paramsKnown = of.paramsKnown
+	ms.funcs.openEntry(fid).retTy = p.builtins.voidTy
+	ms.funcs.openEntry(fid).refused = of.refused
+	if not of.refused then declared.push(fid)
+end 'addUnrunMethod'
+
 function addMethod(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, m ast.FuncDecl, nt ast.TypeID, mutates declared ast.FuncIDList, mutates errs diag.ErrorList)
+	let ofMessage = ast.unrunMessageName(m.name)
+	if ofMessage.isSome() 'unrun'
+		addUnrunMethod(c, p: p, ms: ms, m: m, message: ofMessage.clone().unwrap(), nt: nt, declared: declared)
+		return
+	end 'unrun'
 	let off = offsetOf(c, p: p, ms: ms, node: m.id)
 	let kind = methodKind(m.isStatic)
 	if refusesSupplied(c, p: p, ms: ms, t: nt, declared: kind, name: m.name, off: off, errs: errs) then return
@@ -387,8 +440,7 @@ function addMethod(mutates c Checker, p ast.Project, mutates ms ast.ModuleState,
 		// Keep the method for calls. A use of a member the refused type lacks is a consequence.
 		if field then ms.types.openEntry(nt).refused = true
 	end 'data'
-	let fid = newFuncEntry(c, p: p, ms: ms, f: m, ownerTy: nt, ref: ast.DeclRef.make(c.modID, ordinal: 0 as ast.DeclOrdinal))
-	ms.types.openEntry(nt).addMethod(ast.MethodRef.make(m.name.clone(), func: fid))
+	let fid = newMethodEntry(c, p: p, ms: ms, m: m, nt: nt)
 	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).isDestructor then ms.types.openEntry(nt).dropFunc = fid
 	addFunction(c, p: p, ms: ms, f: m, fid: fid, nt: nt, holder: FunctionHolder.body(nt), declared: declared, errs: errs)
 end 'addMethod'
@@ -761,12 +813,12 @@ function isSendRequirement(p ast.Project, ms ast.ModuleState, iface ast.TypeID, 
 end 'isSendRequirement'
 
 // givesBackOnSend is whether a send of kind, of the service or interface nt, gives its arguments back, which it does where one
-// of them cannot be dropped at some instance. A kind left open that names a policy, or whose service stops at once, does not:
-// it is spawned only where its arguments can be dropped (E3967, E3969).
+// of them cannot be dropped at some instance. A kind left open that names a policy
+// does not: it is spawned only where its arguments can be dropped (E3967).
 function givesBackOnSend(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, nt ast.TypeID, kind ast.FuncID, policies ResolvedPolicyList) returns bool
 	return match ast.kindLinearity(p, ms: ms, search: c.caps, kind: kind) 'linearity'
 		certain gives true
-		open gives not namesPolicy(policies, fid: kind) and not ast.stopsNow(p, tt: ms.types, reads: p.types, nt: nt)
+		open gives not namesPolicy(policies, fid: kind)
 		droppable gives false
 	end 'linearity'
 end 'givesBackOnSend'
@@ -843,7 +895,7 @@ end 'requirementParamsNamed'
 
 // declareMessageErrors makes, once the module's policies are declared, the errors of the awaits of the messages of its types,
 // generic or not, whose reply may fail at its sender's await with more than its handler throws (docs/SUBSET.md, "Stops"): the
-// handler's cases, then busy where the message's policy sheds it, then serviceStopped where its type implements StopsNow, so the
+// handler's cases, then busy where the message's policy sheds it, then serviceStopped where a stop may drop it (ast.declaredDiscards), so the
 // cases a sender matched before keep their words. A case of the handler's of either name is the one the stop or the shed gives.
 // A sender in another module reads them with the message, and a message with neither failure keeps the handler's error. A
 // handler may throw the error of another message's await, whose cases it begins with, so the errors are made in passes, each
@@ -873,7 +925,7 @@ function declareMessageErrors(mutates c Checker, p ast.Project, mutates ms ast.M
 end 'declareMessageErrors'
 
 // AwaitErrorSite is a message fid of the type nt whose await fails with more than its handler throws: busy where its policy
-// sheds it, and serviceStopped where stops says nt implements StopsNow.
+// sheds it, and serviceStopped where stops says that a stop of nt may drop it.
 type AwaitErrorSite
 	var nt as ast.TypeID
 	var fid as ast.FuncID
@@ -1090,7 +1142,7 @@ function declareAwaitError(mutates c Checker, p ast.Project, mutates ms ast.Modu
 	let f = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: site.fid).clone()
 	let thrown = ast.replyErrorOf(f)
 	if thrown != ast.noType and ast.typeKind(ms.types, reads: p.types, t: thrown) != ast.TypeKind.enumTy 'union'
-		let why = "its policy sheds it" if site.busy else "'{ast.typeName(ms.types, reads: p.types, t: site.nt)}' implements StopsNow"
+		let why = "its policy sheds it" if site.busy else "a stop of '{ast.typeName(ms.types, reads: p.types, t: site.nt)}' may drop it"
 		checkFail(c.modID, off: ms.tree().startOf(f.nodeID), code: diag.errUnsupportedFeature, msg: "the reply of '{f.name}' may fail at its sender's await with more than it throws, since {why}, and the await's error is the handler's enum with those cases added, which a union cannot take: make the error the handler throws an enum", errs: errs)
 		return
 	end 'union'

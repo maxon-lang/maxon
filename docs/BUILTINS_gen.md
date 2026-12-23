@@ -369,7 +369,7 @@ A colon marks an argument label. Pass arguments without a colon by position.
 
 - `T.handle.shutdown()` Closes the mailbox to new messages and lets queued messages run. Later sends fail with serviceStopped.
 
-- `T.handle.stopNow()` Closes the mailbox of a StopsNow service and lets the current message finish. Drops queued messages and fails their replies with serviceStopped.
+- `T.handle.requestStop()` Asks the service for the end it declares, drains or discards, and returns without waiting.
 
 - `T.handle.stopped() returns Promise with void` Returns a promise that completes when the service ends, or immediately if it has already ended.
 
@@ -381,11 +381,11 @@ A colon marks an argument label. Pass arguments without a colon by position.
 
 ## ServiceOwner
 
+- `consumes T.owner.stop()` Consumes the owner and asks the service for the end it declares. In a task, returns once the service has ended.
+
 - `consumes T.owner.wait()` Consumes the owner and waits for the service to end without requesting a stop.
 
 - `consumes T.owner.shutdown()` Consumes the owner and closes the mailbox to new messages. Queued messages still run.
-
-- `consumes T.owner.stopNow()` Consumes the owner and closes the mailbox of a StopsNow service. The current message finishes, but queued messages are dropped and their replies fail with serviceStopped.
 
 ## Promise
 

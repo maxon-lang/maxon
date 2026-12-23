@@ -1130,7 +1130,7 @@ and with `--behaviours` (then it repeats the runs of each program's behaviours, 
 `N runs of each, F failed runs`, and a failed copy's message is listed as any failure's is. A program that says `// runs: alone`
 is not run beside anything: its copies run one after another, so `--repeat` is there for repetition and not for load. The
 25-copy batch of `tests/runtime/green-preempt-runtime.maxon` is what this was made for: it reproduced in minutes a failure of a
-per-processor timer that the gates had seen once. `--compile-only` compiles every program and runs none, for any target (the gate holds `tests/bench/`, the corpus for the targets the host does not run and the spec tests for one of them, to the compiler with it). `--runner-records` (with `--runner=`, for the corpus) says that the runner only keeps each run for another machine to make and gives no result of it, so a run that fails does not end the runs asked for after it. `--behaviours` runs only those programs, and
+per-processor timer that the gates had seen once. `--compile-only` compiles every program and runs none, for any target (the gate holds `tests/bench/`, the corpus for the targets the host does not run and the spec tests for one of them, to the compiler with it). A spec test whose compile for the target does not go as its blocks say fails such a run. The one that does not is a test that the host runs and whose compile for the host does not go as they say either, which is skipped, as the host's own run fails it: a test that the host does not run has no other verdict here than its target's. `--runner-records` (with `--runner=`, for the corpus) says that the runner only keeps each run for another machine to make and gives no result of it, so a run that fails does not end the runs asked for after it. `--behaviours` runs only those programs, and
 only natively, which is how a program meets other worker counts: the gate runs the corpus with the machine's count,
 which holds every program to the interpreter too, and then `corpus --behaviours --worker-counts=1,2,4`:
 the programs are compiled once and each executable is run under each count in turn (twice each), with its `MAXON_MAX_PROCS` set for it
@@ -3000,7 +3000,7 @@ other:
 | a runtime entry or global | `runtime::alloc` (the link name of the runtime function that defines the entry), `rt.entry` and `g.heap` (what the entry stub and the linker define) |
 
 A link name is a type's identity in the program: the link merges by it the code of a type's methods, its tables, its routines
-and its description in the debug info, and a cast out of an interface value and the check of `self.stop()` tell types apart by it.
+and its description in the debug info, and a cast out of an interface value tells types apart by it.
 So two types have one link name only where they differ in nothing but the modules of integer typealiases of one name, range and
 domain, since a cast retags an instance over one as an instance over the other (`ast.retags`). An integer type is named by its
 alias, its range and its domain (a number or a bit pattern) and by no module, while an interface, a float range and a function
@@ -6178,10 +6178,10 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   | join | what the coroutine or the chunk did | the await, take or drop of the promise; the end of the loop | the exchange of the promise's waiter; the job's count of its parts |
   | message | a send, a spawn's factory, a stop's last behaviour; the making of a posted message and each arm of its timer, socket or watch, a `reset` too | the start of the message, and a shedding policy's view of the queue | the exchange of the service's tail and the link behind it; the timers' lock |
   | turn | the end of a message, a factory or a finish | the start of the service's next | the release's link or tail |
-  | end of a service | its last behaviour, and the end of each service it ended as an owner | the await of `stopped()` and of an owner's wait, a `notifyStopped` message, one asked for after the end too | the step of the handle's generation; the watchers' lock |
+  | end of a service | its last behaviour, and the end of each service it ended as an owner | the await of `stopped()` and of an owner's `stop()`, a `notifyStopped` message, one asked for after the end too | the step of the handle's generation; the watchers' lock |
   | reply | the answer, deferred or not, or the drop of an unanswered `Reply` | the await of the reply | the exchange of the cell's waiter |
   | pending message | the send that puts a message in its kind's pending word | the message's behaviour, or the send whose message replaces it | the exchange of the word |
-  | stop asked | `shutdown()`, `stopNow()`, `self.stop()` | an `isStopRequested()` that says true | the service's gate |
+  | stop asked | an owner's `stop()`, a `requestStop()`, a one-shot | an `isStopRequested()` that says true | the service's gate |
   | log lock | a write of a custom writer | the sink's next write, and `end`, which takes the writer back | the sink's mutex |
 
   The racer that comes second has what the first did up to there, and nothing the first does after. An ordering passes
@@ -6235,6 +6235,9 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   message which awaits its service, a quiesce of a message, of a factory, of a coroutine of
   one and through those doors, and a coroutine that waits on no other party and a main that awaits after its factory
   that throws returned or threw, which pass.
+- **A service still live as `main` returns** is a violation of kind `leak`, which names the services that have not ended
+  (`liveServicesAtMainReturn`, `maxon-bin/interp/program.maxon`), since an owner's `stop()` returns only once its service has
+  ended. A run in which a test failed, which leaves the owners it held, is exempt, and `Process.exit` never returns.
 - **A service's finish.** A count that reaches 0 can happen deep inside freeing a record or an array that holds the reference,
   where a call cannot be made. The interpreter takes the state out of the service's record, frees the record, and appends (finish, state) to
   a list; once the instruction that dropped has finished, the thread that ran it calls the destructors in list order, which is
@@ -6585,12 +6588,15 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   parameter and a function named as its argument, a function value held in a local, a field or a parameter (so named
   nowhere it is passed) that a call through a bound gives to the type argument's method, which calls it or ignores it, and a
   call through a function value bound to a local. Each seed enables half of the doors (swarm testing). A leaf awaits a reply
-  of another service, does pure work, awaits a coroutine of its own that does, or asks a service whether it was asked
-  to stop; every door's code runs on every run but
+  of another service, does pure work, awaits a coroutine of its own that does, asks a service whether it was asked
+  to stop, or starts a one-shot; every door's code runs on every run but
   that of a method that ignores the function it is given, which ends its chain, so whether a chain's held body waits on
-  another party, its truth, is known by construction. Main spawns each service, sends each message once, then shuts each service down and waits for
-  it. Some programs also have a boss, a service whose messages end a child of their own from a coroutine, a coroutine of a
-  coroutine or a dropped coroutine, and main holds that each child ended before the boss did. The policy hooks, which E3221 also judges, start no chain: an `admit` runs only while its service is behind, which no
+  another party, its truth, is known by construction. Each service draws whether it drains or discards what waits at its
+  stop. Main spawns each service, sends each message once, then stops each service, which returns once it has ended. Some
+  programs also have a boss, a service whose messages end children of their own, one by `stop()` and one as a one-shot, from
+  the message itself, a coroutine, a coroutine of a coroutine or a dropped coroutine; main then ends children itself through
+  the same function, and holds that the boss ended after each of its children had and that each stop of its own returned
+  only once its child had ended. The policy hooks, which E3221 also judges, start no chain: an `admit` runs only while its service is behind, which no
   seed can promise. E3221 is reported at the declaration of the held body it refuses, and each chain has a held body of its
   own, so a refusal's line names its chain; an error of any other code or line is the generator's. A refused chain that
   waits is right; one that does not is a false refusal, which fails the run where the check claims to see through every
@@ -6776,36 +6782,45 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   as `seed<N>-variant<K>.maxon`, of which the last failed. 100 seeds take about 10 s. The gate runs 200.
 - **`fuzz --services`** is the brute force of backpressure (`maxon-bin/driver/services.maxon`): every send graph of one to four
   services that service 0 reaches, a service's edge to itself and cycles included, one of each class that renaming the others
-  gives (6,898), runs `maxon-bin/fuzz/services.txt` under the interpreter, which reads the graph from its standard input: main
+  gives (6,898), runs `maxon-bin/fuzz/services.txt` under the interpreter. The program runs in two copies, a run of each in
+  turn: as it is written, where every service under test is declared `discards`, and one that the driver derives, where each
+  of them `drains`, no message has an unrun body and the lines that only a draining service can have are in (a reply behind
+  an interface handle). The program reads the graph from its standard input: main
   starts six walks at service 0, and a service passes a walk with hops left (four) on along each of its edges, from the
-  message, a coroutine, a coroutine of one or a dropped coroutine; a boss, a service outside the graph, ends a child and stops
-  itself from a coroutine, a coroutine of one or a dropped or cancelled one, as the input picks. Each graph runs
-  under the seeds 0 to 3, one for each turn of 1 to 4, and once more with main stopping one service after its first start,
-  so later sends to it fail "stopped"; the interpreter's oracles of backpressure check each run (see "Services" in SUBSET.md). The lane
+  message, a coroutine, a coroutine of one or a dropped coroutine; a boss, a service outside the graph, stops children of its
+  own, one of them in its finish, and asks itself to stop, from a place that the input picks, and main holds that the boss
+  ended after each child had and that a stop it makes itself returns only once its child has ended. Each graph runs under the
+  seeds 0 to 3, one for each turn of 1 to 4, and once more with main asking one service to stop after its first start, by its
+  own handle, an interface handle or a message of it, so later sends to it fail "stopped"; the interpreter's oracles of backpressure check each run (see "Services" in SUBSET.md). The lane
   counts the runs of each policy's `admit` and `shed` (`Outcome.hookRuns`, over every graph it runs) and fails naming the first that never ran, the
   `admit` of any policy but `Keep` and the `shed` of the policies that shed.
 
-  Every run then opens the program's door, which sends values with a destructor to a plain and a generic service that take
-  linear tokens, to a plain and a generic one that implement `StopsNow`, and to two instances of one generic service, the
+  Every run then opens the program's door, which sends values with a destructor to services of six kinds: a plain and a
+  generic one whose messages take linear tokens and have unrun bodies, a plain and a generic one of droppable values that
+  have none, so a stop of a discarding one drops them, and two instances of one generic service, the
   Keeper, at a linear token and at a droppable record, whose values hold theirs behind the type parameter: in a record of
   `T`, a record of a record of `T`, an `Option`, an `Array` and a tuple of `T` (a message that takes `T` itself is refused
   for a linear one, `E3217`). Each value goes through the service's own handle and, where legal, an interface handle (a
   Keeper of tokens has none, `E3177`), from main, a coroutine and a dropped coroutine, and, where its message has no
   reply, from another service's message, which may not wait for one. The Keeper replies with a value or hands it on to a
   service that keeps it until main takes it back, since generic code can do nothing else with a value that holds a `T`.
-  Each run draws a stop (`shutdown()`, `self.stop()` or `self.stopNow()`, which a service that does not implement
-  `StopsNow` answers with `self.stop()`), when it is sent (before every send, where main and the other service alone then
+  Each run draws how a stop is asked (`requestStop()` through the service's own handle, through an interface handle or in
+  one of its messages, or its owner's `stop()`), when it is sent
+  (before every send, where main and the other service alone then
   send, every send being refused; among them from another service; or after all of them), how long that service holds it
   back, by every other such delay with the stopped service slowed first, and which two of the six services it sends to and
-  stops (one that takes tokens and one that implements `StopsNow`, or the two instances of the Keeper), taking each
-  combination in turn. A token that is not made once and ended once is an exit code of its own, since no oracle counts the
+  stops (a plain one with unrun bodies and a generic one without, a generic one with them and a plain one without, or the two
+  instances of the Keeper), taking each combination in turn. Each run's counts must add up: a message is handled, runs its
+  unrun body, is refused or is dropped, and only a discarding service whose message has no unrun body drops one. A token that
+  is not made once and ended once, by its handler, an unrun body or the sender a failed
+  send gives it back to, is an exit code of its own, since no oracle counts the
   calls of a destructor; a droppable value that leaks or is freed twice is the interpreter's to report. For each way a
-  value is held, stop and handle the lane counts the messages handled, the sends refused as stopped and as cancelled, and
-  under `self.stopNow()` the queued messages dropped, and apart, for the runs whose stop is sent among the sends, the
-  messages handled and the sends refused as stopped. It fails naming the first of these that the door can send and that
+  value is held, stop and handle the lane counts, in each copy, the messages handled, the unrun bodies run, the sends refused
+  as stopped and as cancelled, and the queued messages dropped, and apart, for the runs whose stop is sent among the sends,
+  the messages handled and the sends refused as stopped. It fails naming the first of these that the door can send and that
   never happened.
 
-  All of the graphs take about twelve minutes (34,490 runs); the gate runs 200 spread evenly over them (`--count=200`).
+  All of the graphs take over twenty minutes (34,490 runs); the gate runs 200 spread evenly over them (`--count=200`).
 - **`fuzz --scheduler [--seed=N] [--count=M]`** searches the runtime's scheduler on the machine model (see "The machine model"),
   once for each seed from N up, M of them, 20 unless `--count` says (`maxon-bin/driver/fuzzscheduler.maxon`). The gate runs 200 seeds
   and the nightly 20,000 (see "Continuous integration").
@@ -8515,21 +8530,16 @@ differs from Maxon" in the same change. A change to the syntax touches many prog
   project it is in (CLI_REFERENCE.md, "Which project a path is in"); a program that its project file refuses, or that cannot
   be read, has its error printed, and the run goes on with the other programs and exits 1.
 - **`maxon rewrite --owners <path>...`** writes the ends of the owners of services that the programs under the paths
-  (found as `--services` finds them, a directory's files of tests among its program's, and refused as there) leave unended. It is `fix` with the owner analysis's findings reported
-  (`Options.reportsOwners`): the ownership pass holds a `T.owner` as a value that cannot be dropped, as every check does (`CapNeed.droppable`)
+  (found as `--services` finds them, a directory's files of tests among its program's, and refused as there) leave unended. It is `fix` with the owner analysis's fixes applied
+  (`FixProgram.endsOwners`): the ownership pass holds a `T.owner` as a value that cannot be dropped, as every check does (`CapNeed.droppable`)
   and finds every exit of a scope that leaves a local holding one (a block's end, a `return`, a `break` or `continue`, a
-  `throw`, a handler `otherwise return ...`), what it would decide as `E3919`, and the fix of each writes, in the reverse
-  order of binding, `x.shutdown()` in a function that a message, a factory, a finish or a method meeting a requirement of an
-  interface that requires service is or runs (`runsHeld`), and `x.handle.shutdown()` and `x.wait()` in any other, a task's,
-  before the exit; a return that computes its value takes it into a local
+  `throw`, a handler `otherwise return ...`), what it decides as `E3919`, and the fix of each writes, in the reverse
+  order of binding, `x.stop()` before the exit; a return that computes its value takes it into a local
   first. A return or a throw that is a match arm's action, which is one statement, has its ends on lines before the match
   where every arm of the match leaves the function and nothing in it names the owners (`matchLeavingFix`). A local array of
   owners is walked out by its drain, each element ended so, and a call of `Process.exit` ends the paths through it as a
-  panic does. A bare `spawn` statement, or a `try spawn ...` one, becomes `_ = spawn ...` in code that may not wait and a
-  binding in a task, and so does a one-shot `_ = spawn ...` in a task, whose end would not wait for it; the next round ends the
-  binding. That one-shot is the rewrite's preference, not what `E3919` decides: only the findings that are
-  (`reportsOwnerFindings`) are reported by a compile that does not ask for the rewrite's, in every module, the library's
-  included. An owner
+  panic does. A bare `spawn` statement becomes the one-shot `_ = spawn ...`, and a `try spawn ...` one a binding, which the
+  next round ends. An owner
   returned, moved or ended on its own is left alone, and so is one whose handle the scope hands on to be kept (into a
   field, an element, a return, or a built-in such as a collection's `push`): it is meant to live as long as that holder,
   and like an owner held by a field of an owned value or by a service's state (`E3956` without `Ends`) it is listed and not

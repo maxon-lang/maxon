@@ -821,6 +821,15 @@ type ServiceTable
 		return self.generationAt(row) mod 2 == 0
 	end 'hasCompleted'
 
+	// live are the services that have not completed, in the order of their rows.
+	function live() returns project.CountList
+		var services = project.CountList.create(0)
+		for row in 1 upto objects.count() 'rows'
+			if self.objectAt(row) != 0 and not self.hasCompleted(row) then services.push(self.objectAt(row))
+		end 'rows'
+		return services
+	end 'live'
+
 	function giveBack(mutates self, row Count, poisoning bool)
 		if not self.hasCompleted(row) then panic("interp: the row {row} of a service that has not completed is given back")
 		table.setItemAt(objects, at: row, value: 0)
@@ -900,6 +909,7 @@ function endedRecord(mutates vm Vm) returns Count
 		let at = vm.h.oDataAt(o)
 		vm.h.sharedAt(at).gate = serviceClosed
 		vm.h.sharedAt(at).stoppedNow = true
+		vm.h.sharedAt(at).endStarted = true
 		vm.h.sharedAt(at).armedEnded = true
 		vm.h.sharedAt(at).ownEnded = true
 		vm.endedService = o
@@ -1103,6 +1113,12 @@ function entryServiceStart(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Ha
 	let b = try startMessage(vm, svc: svc, posted: false)
 	noteHandled(vm, b: b)
 end 'entryServiceStart'
+
+// entryServiceEndStart is entryServiceStart of the behaviour that ends the service's state, which marks the end started.
+function entryServiceEndStart(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	try entryServiceStart(vm, f: f, x: x)
+	vm.h.sharedAt(vm.h.oDataAt(vm.threadAt(vm.cur).svc)).endStarted = true
+end 'entryServiceEndStart'
 
 // startMessage is the start of a message of a service, sent or posted, on the thread that runs it: the count it was among
 // steps down and the senders whose marks the start passes are let go (startTaken), the service is the one the thread runs a
@@ -1431,11 +1447,15 @@ function completed(mutates vm Vm, svc Count)
 end 'completed'
 
 // entryServiceAdopt makes the service that the thread works for (messageOf), if any, the parent of the service of the handle,
-// which it counts until that one completes. A service that has completed already is not counted.
+// which it counts until that one completes, and gives whether there is one. A service that has completed already is not counted.
 function entryServiceAdopt(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let parent = messageOf(vm, t: vm.cur)
-	if parent == 0 then return
+	if parent == 0 'task'
+		giveFlag(vm, x: x, b: false)
+		return
+	end 'task'
 	let svc = try handleService(vm, f: f, x: x, i: 0, what: "an adoption")
+	giveFlag(vm, x: x, b: true)
 	if isEndedRecord(vm, svc: svc) then return
 	if svc == parent then panic("interp: a service adopted by itself: its own code holds no owner of it")
 	let child = vm.h.oDataAt(svc)
@@ -1487,7 +1507,7 @@ function stopServiceNow(mutates vm Vm, svc Count) returns bool throws Halt
 	return try closeService(vm, svc: svc)
 end 'stopServiceNow'
 
-// entryServiceStopSelf and entryServiceStopNowSelf stop the service whose message the thread runs, and nothing off a message,
+// entryServiceStopSelf and entryServiceStopNowSelf stop the service whose code the thread runs, and nothing off a message,
 // and say whether they closed its mailbox.
 function entryServiceStopSelf(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	try stopRunningService(vm, x: x, atOnce: false)
@@ -1526,11 +1546,12 @@ end 'addOwner'
 function stoppedAtStart(mutates vm Vm, x ir.Instr, at Count, b Count, word ir.Word) returns bool
 	if not vm.h.sharedAt(at).stoppedNow then return false
 	noteStopped(vm, b: b)
+	if vm.prog.fnRunsUnrunAt(vm.curFn) then vm.behaviours.setOwesUnrun(b, owes: true)
 	giveNum(vm, x: x, n: word)
 	return true
 end 'stoppedAtStart'
 
-// entryServiceStopStart is entryServiceStart of a message of a type that implements StopsNow, and says whether its service was
+// entryServiceStopStart is entryServiceStart of a message of a type that is declared `discards`, and says whether its service was
 // stopped at once, so that it is not handled.
 function entryServiceStopStart(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let svc = stateService(vm, f: f, x: x, what: "rt.service.stopStart")

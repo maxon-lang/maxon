@@ -10,7 +10,7 @@ end 'tagOf'
 
 // Peer is the other party: a message that awaits its reply waits on it. Its reply comes only after a sleep, which the
 // interpreter's clock lets pass only once no thread can run, so the await of it always parks.
-service Peer
+service Peer drains
 	var asked as Tag
 
 	static function create() returns Self
@@ -27,7 +27,7 @@ end 'Peer'
 function awaitPeer(n Tag) returns Tag
 	let peer = spawn Peer.create()
 	let got = try await peer.value(n) otherwise 0
-	peer.shutdown()
+	peer.stop()
 	return got
 end 'awaitPeer'
 
@@ -42,13 +42,21 @@ function calmLater(n Tag) returns Tag
 	return await later
 end 'calmLater'
 
-// asksStop is the leaf that asks a service it starts whether it was asked to stop, before and after it shuts it down,
-// which waits on no other party.
+// asksStop is the leaf that asks a service it starts whether it was asked to stop, before and after it asks it to, and after
+// it stops it, which waits on no other party.
 function asksStop(n Tag) returns Tag
 	let peer = spawn Peer.create()
 	let asked = peer.handle
 	let before = asked.isStopRequested()
-	peer.shutdown()
+	asked.requestStop()
+	let requested = asked.isStopRequested()
+	peer.stop()
 	let after = asked.isStopRequested()
-	return tagOf(calm(n) * 4 + (2 if before else 0) + (1 if after else 0))
+	return tagOf(calm(n) * 8 + (4 if before else 0) + (2 if requested else 0) + (1 if after else 0))
 end 'asksStop'
+
+// spawnsOnce is the leaf that starts a service as a one-shot, which waits on no other party: a held body's service adopts it.
+function spawnsOnce(n Tag) returns Tag
+	_ = spawn Peer.create()
+	return calm(n)
+end 'spawnsOnce'

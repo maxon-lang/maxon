@@ -55,7 +55,7 @@ enum AcceptorPhase
 	closing
 end 'AcceptorPhase'
 
-service Acceptor implements services.Ends
+service Acceptor drains implements services.Ends
 	var listener as ListenerHold
 	let handler as frozen with HttpHandler
 	let config as frozen with ServerConfig
@@ -87,13 +87,13 @@ service Acceptor implements services.Ends
 	/// The connection at `slot` has ended.
 	export function ended(mutates self, slot Count)
 		match consumes exchange(try self.slots.get(slot) otherwise panic("slots: index out of range"), value: ConnSlot.free) 'slot'
-			open(conn) then conn.shutdown()
+			open(conn) then conn.stop()
 			free then panic("Acceptor.ended: the slot of a connection that ended was empty")
 		end 'slot'
 		self.freeSlots.push(slot)
 		self.openCount = try self.openCount - 1 otherwise panic("Acceptor.ended: a connection ended that was never counted open")
 		if self.phase != AcceptorPhase.serving 'stopping'
-			if self.openCount == 0 then self.stop()
+			if self.openCount == 0 then self.handle.requestStop()
 			return
 		end 'stopping'
 		if self.listening == Listening.capped then self.acceptWaiting(self.handle)
@@ -114,7 +114,7 @@ service Acceptor implements services.Ends
 			end 'slot'
 		end 'each'
 		if self.openCount == 0 'none'
-			self.stop()
+			self.handle.requestStop()
 			return
 		end 'none'
 		let old = exchange(self.deadline, value: AcceptorTimer.armed(services.Timer.notifyAfter(timerMsOf(deadlineMs), message: self.handle.post(Acceptor.Message.stopDeadline))))
@@ -251,11 +251,11 @@ service Acceptor implements services.Ends
 			armed(timer) then timer.cancel()
 			none then break
 		end 'deadline'
-		// A connection whose end has not come yet is shut down: Conn does not implement StopsNow, and a finish waits for none.
+		// A connection whose end has not come yet is stopped, which waits for nothing in a finish: the acceptor ends after it.
 		var table = self.slots
 		for slot in table.drain() 'slots'
 			match consumes slot 'slot'
-				open(conn) then conn.shutdown()
+				open(conn) then conn.stop()
 				free then continue 'slots'
 			end 'slot'
 		end 'slots'

@@ -2209,13 +2209,14 @@ function stageSpecTest(runtimes RunRuntimes, job SpecJob, file SpecFile, index C
 	return Staged.needsRun(PendingRun.spec(SpecPending.make(index, exe: exe.clone(), test: job.test.clone(), file: job.file, build: build)))
 end 'stageSpecTest'
 
-// compiledOnlyFailure is what a spec test that a compile-only run compiled for another target than the host, and that did not
-// compile as its blocks say (failure), comes to: a failure when the host's compile of it does compile as they say, since a
-// compile for another target may not fail where the host's does not, and else a skip, as the host fails it too. A run for
-// the host has no other compile to hold the test to, so there the failure is the host's. The executable is at exe, which
-// the compile for the target made when built, as the host's may.
-function compiledOnlyFailure(host SharedRuntime, test SpecTest, file SpecFile, exe String, built bool, source String, sections SourceSections, failure TestResult, options CorpusOptions) returns Staged
+// compiledOnlyFailure is what a spec test that a compile-only run compiled, and that did not compile as its blocks say
+// (failure), comes to. A test that the host does not run has no other verdict here, so it fails: a compile for any target
+// needs no host of that target. One that the host runs is left to the host's own run when the host's compile of it does not
+// compile as they say either, and fails when it does, since a compile for another target may not fail where the host's does
+// not. The executable is at exe, which the compile for the target made when built, as the host's may.
+function compiledOnlyFailure(host SharedRuntime, test SpecTest, file SpecFile, exe String, built bool, source String, sections SourceSections, consumes failure TestResult, options CorpusOptions) returns Staged
 	var debugInfo = buildsWithDebugInfo(test, target: options.target)
+	if targetSkip(test, target: hostTarget()).isSome() then return doneBuilt(failure, exe: exe, built: built, debugInfo: debugInfo)
 	if options.target.name() == hostTarget().name() 'host'
 		var skipped = TestResult.unsupported(hostFailsReason)
 		skipped.mint = failure.mint.clone()
@@ -2234,7 +2235,8 @@ function compiledOnlyFailure(host SharedRuntime, test SpecTest, file SpecFile, e
 	return doneBuilt(differs, exe: exe, built: built or hostBuilt, debugInfo: debugInfo)
 end 'compiledOnlyFailure'
 
-// hostFailsReason is the skip of a spec test that a compile-only run found compiling as its blocks say for no target.
+// hostFailsReason is the skip of a spec test that the host runs and that a compile-only run found compiling otherwise than its
+// blocks say for the host too.
 let hostFailsReason = "does not compile as its blocks say for the host either"
 
 // SpecBuild is what a compile of a test's program says of the executable it made: whether its link starts a process of the

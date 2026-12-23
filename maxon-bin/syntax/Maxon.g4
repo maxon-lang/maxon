@@ -144,7 +144,14 @@ funcDecl
           )?
       ')' typeParams=usesClause? ('returns' ({atBorrowedResult}? resultMode=Name)? returns=typeRef)? ('throws' throws=typeRef)? where=whereClause?
       body=funcBody
-      closer=blockEnd end=endLabel?
+      closer=blockEnd end=endLabel? ({atUnrun}? unrun+=unrunDecl)?
+    ;
+
+// The second body of a message of a `discards` service, `end 'write' unrun 'dropped'` ... `end 'dropped'`, which runs in
+// place of the first where the service's end drops the message, with the message's parameters, which it owns. `unrun` is a
+// word only there.
+unrunDecl builds FuncDecl
+    : Name unrunLabel=Label body=funcBody closer=blockEnd end=endLabel?
     ;
 
 @ast::FuncDecl {
@@ -191,10 +198,11 @@ constDecl
 	High I128
 }
 
-// A `service` has the body of a type, and its export and public instance methods are its messages by declaration, where `self.handle`,
-// `self.stop()` and `reply.later()` are written (docs/SUBSET.md, "Services"). It is a reserved word, so no module is named `service`.
+// A `service` has the body of a type, and its export and public instance methods are its messages by declaration, where `self.handle` and
+// `reply.later()` are written (docs/SUBSET.md, "Services"). It is a reserved word, so no module is named `service`.
+// `drains` or `discards` right after a service's name declares the end a stop gives it; each is a word only there.
 typeDecl
-    : visibility=('export' | 'public')? ('type' | isService='service') name=Name{declares} ('is' noncopyable='noncopyable')? typeParams=usesClause? conforms=conformsClause? where=whereClause? Newline{opensMembers}
+    : visibility=('export' | 'public')? ('type' | isService='service') name=Name{declares} ({atServiceEnd}? ending=Name)? ('is' noncopyable='noncopyable')? typeParams=usesClause? conforms=conformsClause? where=whereClause? Newline{opensMembers}
       (Indent{passesMembers} ((aliases+=aliasDecl | fields+=fieldDecl | {atStaticLet}? statics+=staticLetDecl | methods+=funcDecl) Newline{passesMembers})+ Dedent)?
       closer=blockEnd end=endLabel?
     ;

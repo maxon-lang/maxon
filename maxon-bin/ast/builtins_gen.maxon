@@ -434,15 +434,15 @@ export enum Intrinsic
 	intrSchedulerCounters
 	intrSchedulerQuiesce
 	intrServiceShutdown
-	intrServiceStopNow
+	intrServiceRequestStop
 	intrServiceStopped
 	intrServicePost
 	intrServiceNotifyStopped
 	intrServiceIsStopRequested
 	intrServiceMostQueued
+	intrServiceOwnerStop
 	intrServiceOwnerWait
 	intrServiceOwnerShutdown
-	intrServiceOwnerStopNow
 	intrPromiseCancel
 	intrReplyAnswer
 	intrReplyLater
@@ -453,8 +453,6 @@ export enum Intrinsic
 	intrSleep
 	intrSleepUntil
 	intrServiceUnderLoad
-	intrServiceStopSelf
-	intrServiceStopNowSelf
 	intrServiceViewMark
 	intrServiceViewMarked
 	intrServiceViewEnqueuedAt
@@ -1161,13 +1159,13 @@ export function intrinsicJudgedAtCall(op Intrinsic) returns bool
 	if op == Intrinsic.intrShare then return true
 	if op == Intrinsic.intrThaw then return true
 	if op == Intrinsic.intrServiceShutdown then return true
-	if op == Intrinsic.intrServiceStopNow then return true
+	if op == Intrinsic.intrServiceRequestStop then return true
 	if op == Intrinsic.intrServiceStopped then return true
 	if op == Intrinsic.intrServicePost then return true
 	if op == Intrinsic.intrServiceNotifyStopped then return true
+	if op == Intrinsic.intrServiceOwnerStop then return true
 	if op == Intrinsic.intrServiceOwnerWait then return true
 	if op == Intrinsic.intrServiceOwnerShutdown then return true
-	if op == Intrinsic.intrServiceOwnerStopNow then return true
 	if op == Intrinsic.intrBuiltinsAwaitAny then return true
 	if op == Intrinsic.intrFloatToBits then return true
 	if op == Intrinsic.intrUcdByteAt then return true
@@ -1344,23 +1342,21 @@ export function intrinsicEntryName(op Intrinsic) returns Option with String
 	if op == Intrinsic.intrSchedulerCounters then return Option.some("SchedCounter")
 	if op == Intrinsic.intrSchedulerQuiesce then return Option.some("SchedQuiesce")
 	if op == Intrinsic.intrServiceShutdown then return Option.some("ServiceShutdown")
-	if op == Intrinsic.intrServiceStopNow then return Option.some("ServiceStopNow")
+	if op == Intrinsic.intrServiceRequestStop then return Option.some("ServiceShutdown")
 	if op == Intrinsic.intrServiceStopped then return Option.some("ServiceStopped")
 	if op == Intrinsic.intrServicePost then return Option.some("ServicePostedHold")
 	if op == Intrinsic.intrServiceNotifyStopped then return Option.some("ServiceNotifyStopped")
 	if op == Intrinsic.intrServiceIsStopRequested then return Option.some("ServiceIsStopRequested")
 	if op == Intrinsic.intrServiceMostQueued then return Option.some("ServiceMostQueued")
+	if op == Intrinsic.intrServiceOwnerStop then return Option.some("ServiceShutdown")
 	if op == Intrinsic.intrServiceOwnerWait then return Option.some("ServiceStopped")
 	if op == Intrinsic.intrServiceOwnerShutdown then return Option.some("ServiceShutdown")
-	if op == Intrinsic.intrServiceOwnerStopNow then return Option.some("ServiceStopNow")
 	if op == Intrinsic.intrPromiseCancel then return Option.some("AsyncCancel")
 	if op == Intrinsic.intrReplyAnswer then return Option.some("ReplyAnswer")
 	if op == Intrinsic.intrReplyLater then return Option.some("ReplyDefer")
 	if op == Intrinsic.intrPromiseIsComplete then return Option.some("AsyncComplete")
 	if op == Intrinsic.intrPromiseRequestCancel then return Option.some("AsyncRequestCancel")
 	if op == Intrinsic.intrServiceUnderLoad then return Option.some("ServiceUnderLoad")
-	if op == Intrinsic.intrServiceStopSelf then return Option.some("ServiceStopSelf")
-	if op == Intrinsic.intrServiceStopNowSelf then return Option.some("ServiceStopNowSelf")
 	if op == Intrinsic.intrServiceViewMark then return Option.some("ServiceViewMark")
 	if op == Intrinsic.intrServiceViewMarked then return Option.some("ServiceViewMarked")
 	if op == Intrinsic.intrServiceViewEnqueuedAt then return Option.some("ServiceViewEnqueuedAt")
@@ -1666,6 +1662,7 @@ export function entryNamedMissingOn(name String, system TargetSystem) returns bo
 	if name == "ServiceNew" then return system == TargetSystem.wasi
 	if name == "ServiceReserve" then return system == TargetSystem.wasi
 	if name == "ServiceStart" then return system == TargetSystem.wasi
+	if name == "ServiceEndStart" then return system == TargetSystem.wasi
 	if name == "ServiceShutdown" then return system == TargetSystem.wasi
 	if name == "ServiceStopNow" then return system == TargetSystem.wasi
 	if name == "ServiceStopSelf" then return system == TargetSystem.wasi
@@ -2001,6 +1998,7 @@ export function entryNamedSymbol(name String) returns String
 	if name == "ServiceNew" then return "rt.service.new"
 	if name == "ServiceReserve" then return "rt.service.reserve"
 	if name == "ServiceStart" then return "rt.service.start"
+	if name == "ServiceEndStart" then return "rt.service.endStart"
 	if name == "ServiceShutdown" then return "rt.service.shutdown"
 	if name == "ServiceStopNow" then return "rt.service.stopNow"
 	if name == "ServiceStopSelf" then return "rt.service.stopSelf"
@@ -2452,15 +2450,15 @@ export function intrinsicRequires(op Intrinsic) returns Precondition
 		intrSchedulerCounters or
 		intrSchedulerQuiesce or
 		intrServiceShutdown or
-		intrServiceStopNow or
+		intrServiceRequestStop or
 		intrServiceStopped or
 		intrServicePost or
 		intrServiceNotifyStopped or
 		intrServiceIsStopRequested or
 		intrServiceMostQueued or
+		intrServiceOwnerStop or
 		intrServiceOwnerWait or
 		intrServiceOwnerShutdown or
-		intrServiceOwnerStopNow or
 		intrPromiseCancel or
 		intrReplyAnswer or
 		intrReplyLater or
@@ -2471,8 +2469,6 @@ export function intrinsicRequires(op Intrinsic) returns Precondition
 		intrSleep or
 		intrSleepUntil or
 		intrServiceUnderLoad or
-		intrServiceStopSelf or
-		intrServiceStopNowSelf or
 		intrServiceViewMark or
 		intrServiceViewMarked or
 		intrServiceViewEnqueuedAt or
@@ -3180,7 +3176,7 @@ export function intrinsicCountEffect(op Intrinsic) returns CountEffect
 		intrSchedulerCounters or
 		intrSchedulerQuiesce or
 		intrServiceShutdown or
-		intrServiceStopNow or
+		intrServiceRequestStop or
 		intrServiceStopped or
 		intrServicePost or
 		intrServiceNotifyStopped or
@@ -3194,8 +3190,6 @@ export function intrinsicCountEffect(op Intrinsic) returns CountEffect
 		intrSleep or
 		intrSleepUntil or
 		intrServiceUnderLoad or
-		intrServiceStopSelf or
-		intrServiceStopNowSelf or
 		intrServiceViewMark or
 		intrServiceViewMarked or
 		intrServiceViewEnqueuedAt or
@@ -3699,9 +3693,9 @@ export function intrinsicCountEffect(op Intrinsic) returns CountEffect
 		intrByteIteratorAdvance or
 		intrCodepointIteratorAdvance or
 		intrUtf16IteratorAdvance or
+		intrServiceOwnerStop or
 		intrServiceOwnerWait or
 		intrServiceOwnerShutdown or
-		intrServiceOwnerStopNow or
 		intrPromiseCancel or
 		intrReplyAnswer gives CountEffect.countChange
 	end 'op'
@@ -3919,15 +3913,15 @@ export function intrinsicMeasure(op Intrinsic) returns MeasureKind
 		intrSchedulerCounters or
 		intrSchedulerQuiesce or
 		intrServiceShutdown or
-		intrServiceStopNow or
+		intrServiceRequestStop or
 		intrServiceStopped or
 		intrServicePost or
 		intrServiceNotifyStopped or
 		intrServiceIsStopRequested or
 		intrServiceMostQueued or
+		intrServiceOwnerStop or
 		intrServiceOwnerWait or
 		intrServiceOwnerShutdown or
-		intrServiceOwnerStopNow or
 		intrPromiseCancel or
 		intrReplyAnswer or
 		intrReplyLater or
@@ -3938,8 +3932,6 @@ export function intrinsicMeasure(op Intrinsic) returns MeasureKind
 		intrSleep or
 		intrSleepUntil or
 		intrServiceUnderLoad or
-		intrServiceStopSelf or
-		intrServiceStopNowSelf or
 		intrServiceViewMark or
 		intrServiceViewMarked or
 		intrServiceViewEnqueuedAt or
@@ -4613,15 +4605,15 @@ export function intrinsicWidth(op Intrinsic) returns Count
 		intrSchedulerCounters or
 		intrSchedulerQuiesce or
 		intrServiceShutdown or
-		intrServiceStopNow or
+		intrServiceRequestStop or
 		intrServiceStopped or
 		intrServicePost or
 		intrServiceNotifyStopped or
 		intrServiceIsStopRequested or
 		intrServiceMostQueued or
+		intrServiceOwnerStop or
 		intrServiceOwnerWait or
 		intrServiceOwnerShutdown or
-		intrServiceOwnerStopNow or
 		intrPromiseCancel or
 		intrReplyAnswer or
 		intrReplyLater or
@@ -4632,8 +4624,6 @@ export function intrinsicWidth(op Intrinsic) returns Count
 		intrSleep or
 		intrSleepUntil or
 		intrServiceUnderLoad or
-		intrServiceStopSelf or
-		intrServiceStopNowSelf or
 		intrServiceViewMark or
 		intrServiceViewMarked or
 		intrServiceViewEnqueuedAt or
@@ -5322,8 +5312,6 @@ export function rawCallInstead(b Builtins, owner TypeID, name String) returns Op
 		if name == "sleep" then return Option.some("sleep(milliseconds)")
 		if name == "sleepUntil" then return Option.some("SampleTimer.wait()")
 		if name == "serviceUnderLoad" then return Option.some("underLoad()")
-		if name == "serviceStop" then return Option.some("self.stop()")
-		if name == "serviceStopNow" then return Option.some("self.stopNow()")
 		if name == "serviceViewMark" then return Option.some("pending.shed(i) or pending.keep(i)")
 		if name == "serviceViewMarked" then return Option.some("pending.isShed(i)")
 		if name == "serviceViewEnqueuedAt" then return Option.some("pending.age(i)")
@@ -5977,14 +5965,14 @@ function helpForBuiltin(b Builtins, entry FuncEntry, owner TypeID) returns Strin
 	if entry.intrinsic == Intrinsic.intrSchedulerCounters and owner == b.schedulerTy and entry.name == "counters" then return "Returns the scheduler's event counts since program start. Each counter is read separately."
 	if entry.intrinsic == Intrinsic.intrSchedulerQuiesce and owner == b.schedulerTy and entry.name == "quiesce" then return "Waits until no other work can run and returns the number of other live green threads and behaviours. A second simultaneous waiter triggers runtime abort 123."
 	if entry.intrinsic == Intrinsic.intrServiceShutdown and owner == b.serviceOrigin and entry.name == "shutdown" then return "Closes the mailbox to new messages and lets queued messages run. Later sends fail with serviceStopped."
-	if entry.intrinsic == Intrinsic.intrServiceStopNow and owner == b.serviceOrigin and entry.name == "stopNow" then return "Closes the mailbox of a StopsNow service and lets the current message finish. Drops queued messages and fails their replies with serviceStopped."
+	if entry.intrinsic == Intrinsic.intrServiceRequestStop and owner == b.serviceOrigin and entry.name == "requestStop" then return "Asks the service for the end it declares, drains or discards, and returns without waiting."
 	if entry.intrinsic == Intrinsic.intrServiceStopped and owner == b.serviceOrigin and entry.name == "stopped" then return "Returns a promise that completes when the service ends, or immediately if it has already ended."
 	if entry.intrinsic == Intrinsic.intrServicePost and owner == b.serviceOrigin and entry.name == "post" then return "Consumes a message that needs no reply and returns a PostedMessage for later delivery to this service."
 	if entry.intrinsic == Intrinsic.intrServiceNotifyStopped and owner == b.serviceOrigin and entry.name == "notifyStopped" then return "Consumes a PostedMessage and queues it for its destination when this service ends, or immediately if it has already ended."
 	if entry.intrinsic == Intrinsic.intrServiceIsStopRequested and owner == b.serviceOrigin and entry.name == "isStopRequested" then return "Returns true once a stop has been requested or the service has ended. Queued messages may still be running."
+	if entry.intrinsic == Intrinsic.intrServiceOwnerStop and owner == b.serviceOwnerOrigin and entry.name == "stop" then return "Consumes the owner and asks the service for the end it declares. In a task, returns once the service has ended."
 	if entry.intrinsic == Intrinsic.intrServiceOwnerWait and owner == b.serviceOwnerOrigin and entry.name == "wait" then return "Consumes the owner and waits for the service to end without requesting a stop."
 	if entry.intrinsic == Intrinsic.intrServiceOwnerShutdown and owner == b.serviceOwnerOrigin and entry.name == "shutdown" then return "Consumes the owner and closes the mailbox to new messages. Queued messages still run."
-	if entry.intrinsic == Intrinsic.intrServiceOwnerStopNow and owner == b.serviceOwnerOrigin and entry.name == "stopNow" then return "Consumes the owner and closes the mailbox of a StopsNow service. The current message finishes, but queued messages are dropped and their replies fail with serviceStopped."
 	if entry.intrinsic == Intrinsic.intrPromiseCancel and owner == b.promiseOrigin and entry.name == "cancel" then return "Consumes the promise, waits for completion and drops the result. Prevents an unstarted coroutine from running and ends a running coroutine's sleeps early."
 	if entry.intrinsic == Intrinsic.intrReplyAnswer and owner == b.replyOrigin and entry.name == "answer" then return "Consumes the deferred reply and delivers value to the waiting sender without blocking. Drops value if the sender discarded the reply."
 	if entry.intrinsic == Intrinsic.intrArrayAwaitAny and owner == b.arrayOrigin and entry.name == "awaitAny" then return "Waits for a promise to finish and returns the first completed index without consuming any promise. Skips empty slots and panics if the array holds no promise."
@@ -7618,7 +7606,7 @@ end 'declareSchedulerMethods'
 
 function declareServiceMethods(mutates tt TypeSlot, reads TypeTable, mutates ft FuncSlot, funcReads FuncTable, mutates std ParsedModule, mutates b Builtins, mutates funcMap FuncIDMap)
 	_ = registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: b.serviceOrigin, op: Intrinsic.intrServiceShutdown, name: "shutdown", isStatic: false, selfConv: Convention.convLet, ret: b.voidTy, params: ParamSpecList.create(0), listed: true)
-	_ = registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: b.serviceOrigin, op: Intrinsic.intrServiceStopNow, name: "stopNow", isStatic: false, selfConv: Convention.convLet, ret: b.voidTy, params: ParamSpecList.create(0), listed: true)
+	_ = registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: b.serviceOrigin, op: Intrinsic.intrServiceRequestStop, name: "requestStop", isStatic: false, selfConv: Convention.convLet, ret: b.voidTy, params: ParamSpecList.create(0), listed: true)
 	_ = registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: b.serviceOrigin, op: Intrinsic.intrServiceStopped, name: "stopped", isStatic: false, selfConv: Convention.convLet, ret: b.voidTy, params: ParamSpecList.create(0), listed: true)
 	_ = registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: b.serviceOrigin, op: Intrinsic.intrServicePost, name: "post", isStatic: false, selfConv: Convention.convLet, ret: b.voidTy, params: ParamSpecList.create(0), listed: true)
 	_ = registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: b.serviceOrigin, op: Intrinsic.intrServiceNotifyStopped, name: "notifyStopped", isStatic: false, selfConv: Convention.convLet, ret: b.voidTy, params: ParamSpecList.create(0), listed: true)
@@ -7627,9 +7615,9 @@ function declareServiceMethods(mutates tt TypeSlot, reads TypeTable, mutates ft 
 end 'declareServiceMethods'
 
 function declareServiceOwnerMethods(mutates tt TypeSlot, reads TypeTable, mutates ft FuncSlot, funcReads FuncTable, mutates std ParsedModule, mutates b Builtins, mutates funcMap FuncIDMap)
+	_ = registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: b.serviceOwnerOrigin, op: Intrinsic.intrServiceOwnerStop, name: "stop", isStatic: false, selfConv: Convention.convConsumes, ret: b.voidTy, params: ParamSpecList.create(0), listed: true)
 	_ = registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: b.serviceOwnerOrigin, op: Intrinsic.intrServiceOwnerWait, name: "wait", isStatic: false, selfConv: Convention.convConsumes, ret: b.voidTy, params: ParamSpecList.create(0), listed: true)
 	_ = registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: b.serviceOwnerOrigin, op: Intrinsic.intrServiceOwnerShutdown, name: "shutdown", isStatic: false, selfConv: Convention.convConsumes, ret: b.voidTy, params: ParamSpecList.create(0), listed: true)
-	_ = registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: b.serviceOwnerOrigin, op: Intrinsic.intrServiceOwnerStopNow, name: "stopNow", isStatic: false, selfConv: Convention.convConsumes, ret: b.voidTy, params: ParamSpecList.create(0), listed: true)
 end 'declareServiceOwnerMethods'
 
 function declarePromiseMethods(mutates tt TypeSlot, reads TypeTable, mutates ft FuncSlot, funcReads FuncTable, mutates std ParsedModule, mutates b Builtins, mutates funcMap FuncIDMap)
@@ -7676,8 +7664,6 @@ function declareBuiltinsMethodsPart0(mutates tt TypeSlot, reads TypeTable, mutat
 	ps2.push(ParamSpec.make("_", ty: b.instantNanosTy, conv: Convention.convLet))
 	_ = registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: b.builtinsTy, op: Intrinsic.intrSleepUntil, name: "sleepUntil", isStatic: true, selfConv: Convention.convLet, ret: b.voidTy, params: ps2, listed: true)
 	_ = registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: b.builtinsTy, op: Intrinsic.intrServiceUnderLoad, name: "serviceUnderLoad", isStatic: true, selfConv: Convention.convLet, ret: b.boolTy, params: ParamSpecList.create(0), listed: true)
-	_ = registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: b.builtinsTy, op: Intrinsic.intrServiceStopSelf, name: "serviceStop", isStatic: true, selfConv: Convention.convLet, ret: b.voidTy, params: ParamSpecList.create(0), listed: true)
-	_ = registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: b.builtinsTy, op: Intrinsic.intrServiceStopNowSelf, name: "serviceStopNow", isStatic: true, selfConv: Convention.convLet, ret: b.voidTy, params: ParamSpecList.create(0), listed: true)
 	var ps3 = ParamSpecList.create(0)
 	ps3.push(ParamSpec.make("view", ty: b.countTy, conv: Convention.convLet))
 	ps3.push(ParamSpec.make("index", ty: b.countTy, conv: Convention.convLet))
@@ -7827,14 +7813,14 @@ function declareBuiltinsMethodsPart0(mutates tt TypeSlot, reads TypeTable, mutat
 	var ps48 = ParamSpecList.create(0)
 	ps48.push(ParamSpec.make("_", ty: b.countTy, conv: Convention.convLet))
 	_ = registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: b.builtinsTy, op: Intrinsic.intrProcessNotifyEnded, name: "processNotifyEnded", isStatic: true, selfConv: Convention.convLet, ret: b.fullRangeIntTy, params: ps48, listed: true)
-end 'declareBuiltinsMethodsPart0'
-
-// declareBuiltinsMethodsPart1 is part 1 of the rows of declareBuiltinsMethods (partLines).
-function declareBuiltinsMethodsPart1(mutates tt TypeSlot, reads TypeTable, mutates ft FuncSlot, funcReads FuncTable, mutates std ParsedModule, mutates b Builtins, mutates funcMap FuncIDMap)
 	var ps49 = ParamSpecList.create(0)
 	ps49.push(ParamSpec.make("_", ty: b.fullRangeIntTy, conv: Convention.convLet))
 	ps49.push(ParamSpec.make("_", ty: b.countTy, conv: Convention.convLet))
 	_ = registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: b.builtinsTy, op: Intrinsic.intrProcessSignal, name: "processSignal", isStatic: true, selfConv: Convention.convLet, ret: b.fullRangeIntTy, params: ps49, listed: true)
+end 'declareBuiltinsMethodsPart0'
+
+// declareBuiltinsMethodsPart1 is part 1 of the rows of declareBuiltinsMethods (partLines).
+function declareBuiltinsMethodsPart1(mutates tt TypeSlot, reads TypeTable, mutates ft FuncSlot, funcReads FuncTable, mutates std ParsedModule, mutates b Builtins, mutates funcMap FuncIDMap)
 	var ps50 = ParamSpecList.create(0)
 	ps50.push(ParamSpec.make("_", ty: b.fullRangeIntTy, conv: Convention.convLet))
 	_ = registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: b.builtinsTy, op: Intrinsic.intrProcessEndTree, name: "processEndTree", isStatic: true, selfConv: Convention.convLet, ret: b.fullRangeIntTy, params: ps50, listed: true)
@@ -7986,16 +7972,16 @@ function declareBuiltinsMethodsPart1(mutates tt TypeSlot, reads TypeTable, mutat
 	ps86.push(ParamSpec.make("_", ty: b.machineWordTy, conv: Convention.convLet))
 	ps86.push(ParamSpec.make("_", ty: b.machineWordTy, conv: Convention.convLet))
 	_ = registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: b.builtinsTy, op: Intrinsic.intrProfileMachReadMemory, name: "profileMachReadMemory", isStatic: true, selfConv: Convention.convLet, ret: b.fullRangeIntTy, params: ps86, listed: true)
-end 'declareBuiltinsMethodsPart1'
-
-// declareBuiltinsMethodsPart2 is part 2 of the rows of declareBuiltinsMethods (partLines).
-function declareBuiltinsMethodsPart2(mutates tt TypeSlot, reads TypeTable, mutates ft FuncSlot, funcReads FuncTable, mutates std ParsedModule, mutates b Builtins, mutates funcMap FuncIDMap)
 	var ps87 = ParamSpecList.create(0)
 	ps87.push(ParamSpec.make("_", ty: b.machineWordTy, conv: Convention.convLet))
 	ps87.push(ParamSpec.make("_", ty: b.machineWordTy, conv: Convention.convLet))
 	ps87.push(ParamSpec.make("_", ty: b.machineWordTy, conv: Convention.convLet))
 	ps87.push(ParamSpec.make("_", ty: b.machineWordTy, conv: Convention.convLet))
 	_ = registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: b.builtinsTy, op: Intrinsic.intrProfileMachTaskInfo, name: "profileMachTaskInfo", isStatic: true, selfConv: Convention.convLet, ret: b.fullRangeIntTy, params: ps87, listed: true)
+end 'declareBuiltinsMethodsPart1'
+
+// declareBuiltinsMethodsPart2 is part 2 of the rows of declareBuiltinsMethods (partLines).
+function declareBuiltinsMethodsPart2(mutates tt TypeSlot, reads TypeTable, mutates ft FuncSlot, funcReads FuncTable, mutates std ParsedModule, mutates b Builtins, mutates funcMap FuncIDMap)
 	var ps88 = ParamSpecList.create(0)
 	ps88.push(ParamSpec.make("_", ty: b.machineWordTy, conv: Convention.convLet))
 	ps88.push(ParamSpec.make("_", ty: b.machineWordTy, conv: Convention.convLet))
@@ -8146,10 +8132,6 @@ function declareBuiltinsMethodsPart2(mutates tt TypeSlot, reads TypeTable, mutat
 	ps122.push(ParamSpec.make("_", ty: b.machineWordTy, conv: Convention.convLet))
 	ps122.push(ParamSpec.make("_", ty: b.machineWordTy, conv: Convention.convLet))
 	_ = registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: b.builtinsTy, op: Intrinsic.intrTraceAwait, name: "debugAwaitTracee", isStatic: true, selfConv: Convention.convLet, ret: b.fullRangeIntTy, params: ps122, listed: true)
-end 'declareBuiltinsMethodsPart2'
-
-// declareBuiltinsMethodsPart3 is part 3 of the rows of declareBuiltinsMethods (partLines).
-function declareBuiltinsMethodsPart3(mutates tt TypeSlot, reads TypeTable, mutates ft FuncSlot, funcReads FuncTable, mutates std ParsedModule, mutates b Builtins, mutates funcMap FuncIDMap)
 	var ps123 = ParamSpecList.create(0)
 	ps123.push(ParamSpec.make("_", ty: b.machineWordTy, conv: Convention.convLet))
 	ps123.push(ParamSpec.make("_", ty: b.machineWordTy, conv: Convention.convLet))
@@ -8159,6 +8141,10 @@ function declareBuiltinsMethodsPart3(mutates tt TypeSlot, reads TypeTable, mutat
 	ps124.push(ParamSpec.make("_", ty: b.cStringTy, conv: Convention.convLet))
 	ps124.push(ParamSpec.make("_", ty: b.anonU64Ty, conv: Convention.convLet))
 	_ = registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: b.builtinsTy, op: Intrinsic.intrSharedMemoryCreate, name: "sharedMemoryCreate", isStatic: true, selfConv: Convention.convLet, ret: b.fullRangeIntTy, params: ps124, listed: true)
+end 'declareBuiltinsMethodsPart2'
+
+// declareBuiltinsMethodsPart3 is part 3 of the rows of declareBuiltinsMethods (partLines).
+function declareBuiltinsMethodsPart3(mutates tt TypeSlot, reads TypeTable, mutates ft FuncSlot, funcReads FuncTable, mutates std ParsedModule, mutates b Builtins, mutates funcMap FuncIDMap)
 	var ps125 = ParamSpecList.create(0)
 	ps125.push(ParamSpec.make("_", ty: b.cStringTy, conv: Convention.convLet))
 	ps125.push(ParamSpec.make("_", ty: b.anonU64Ty, conv: Convention.convLet))
@@ -8308,10 +8294,6 @@ function declareBuiltinsMethodsPart3(mutates tt TypeSlot, reads TypeTable, mutat
 	var ps164 = ParamSpecList.create(0)
 	ps164.push(ParamSpec.make("_", ty: b.fullRangeIntTy, conv: Convention.convLet))
 	_ = registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: b.builtinsTy, op: Intrinsic.intrSubprocessStdoutState, name: "subprocessStdoutState", isStatic: true, selfConv: Convention.convLet, ret: b.subprocessStreamStateTy, params: ps164, listed: true)
-end 'declareBuiltinsMethodsPart3'
-
-// declareBuiltinsMethodsPart4 is part 4 of the rows of declareBuiltinsMethods (partLines).
-function declareBuiltinsMethodsPart4(mutates tt TypeSlot, reads TypeTable, mutates ft FuncSlot, funcReads FuncTable, mutates std ParsedModule, mutates b Builtins, mutates funcMap FuncIDMap)
 	var ps165 = ParamSpecList.create(0)
 	ps165.push(ParamSpec.make("_", ty: b.fullRangeIntTy, conv: Convention.convLet))
 	_ = registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: b.builtinsTy, op: Intrinsic.intrSubprocessStderrState, name: "subprocessStderrState", isStatic: true, selfConv: Convention.convLet, ret: b.subprocessStreamStateTy, params: ps165, listed: true)
@@ -8319,6 +8301,10 @@ function declareBuiltinsMethodsPart4(mutates tt TypeSlot, reads TypeTable, mutat
 	ps166.push(ParamSpec.make("_", ty: b.fullRangeIntTy, conv: Convention.convLet))
 	ps166.push(ParamSpec.make("_", ty: b.cStringTy, conv: Convention.convLet))
 	_ = registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: b.builtinsTy, op: Intrinsic.intrSubprocessWriteStdinAll, name: "subprocessWriteStdinAll", isStatic: true, selfConv: Convention.convLet, ret: b.fullRangeIntTy, params: ps166, listed: true)
+end 'declareBuiltinsMethodsPart3'
+
+// declareBuiltinsMethodsPart4 is part 4 of the rows of declareBuiltinsMethods (partLines).
+function declareBuiltinsMethodsPart4(mutates tt TypeSlot, reads TypeTable, mutates ft FuncSlot, funcReads FuncTable, mutates std ParsedModule, mutates b Builtins, mutates funcMap FuncIDMap)
 	var ps167 = ParamSpecList.create(0)
 	ps167.push(ParamSpec.make("_", ty: b.fullRangeIntTy, conv: Convention.convLet))
 	ps167.push(ParamSpec.make("_", ty: b.cStringTy, conv: Convention.convLet))

@@ -70,6 +70,7 @@ end 'sigNamed'
 // key ties.
 function declareFunctionPreconditions(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, fid ast.FuncID, byExtension RequirementsByMethod, mutates errs diag.ErrorList)
 	let states = statesOwn(p, ms: ms, fid: fid)
+	if unrunPreconditions(c, p: p, ms: ms, fid: fid, states: states, errs: errs) then return
 	let met = requirementMetBy(c, p: p, ms: ms, fid: fid, byExtension: byExtension)
 	if states or not met.isSome() 'own'
 		var terms = ast.RequireTermList.create(0)
@@ -93,6 +94,26 @@ function declareFunctionPreconditions(mutates c Checker, p ast.Project, mutates 
 	let inherited = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: requirement.sig).preconditions.clone()
 	ms.funcs.openEntry(fid).preconditions = inherited
 end 'declareFunctionPreconditions'
+
+// unrunPreconditions gives fid, where it is the unrun body of a message, its message's preconditions, which every send of
+// the message proves of the arguments the body is given, and refuses lines of its own, which nothing would prove. It is
+// false for any other function.
+function unrunPreconditions(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, fid ast.FuncID, states bool, mutates errs diag.ErrorList) returns bool
+	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid)
+	let ofMessage = ast.unrunMessageName(entry.name)
+	if not ofMessage.isSome() then return false
+	if states 'own'
+		failAtBodyStart(c, p: p, ms: ms, fid: fid, code: diag.errRequiresUse, msg: "the unrun body of '{ofMessage.clone().unwrap()}' states 'requires' lines of its own, which no send proves: it has its message's alone; test the condition in the body", errs: errs)
+		c.refusedPreconditions.push(fid)
+		return true
+	end 'own'
+	let message = ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: entry.ownerTy)).findMethod(ofMessage.clone().unwrap())
+	if message.isSome() 'declared'
+		let inherited = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: message.unwrap()).preconditions.clone()
+		ms.funcs.openEntry(fid).preconditions = inherited
+	end 'declared'
+	return true
+end 'unrunPreconditions'
 
 typealias RequirementsByMethod = table.IntMap with ast.Requirement
 

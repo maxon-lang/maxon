@@ -147,7 +147,8 @@ function checkDiscard(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 	let t = checkExpr(c, p: p, ms: ms, e: value, errs: errs)
 	c.discardedSend = outer
 	if t != ast.noType and not failedSince(errs, mark: mark) and ms.tree().kindOf(value) != ast.NodeKind.spawnExpr and not ast.isStorage(ms.tree(), typing: c.typing, node: value) and ast.holdsOwner(ms.types, reads: p.types, t: t) 'owner'
-		checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: s), code: diag.errNotDroppable, msg: "'_ =' would drop this '{nameOfType(p, ms: ms, t: t)}', which is or holds the owner of a service, and an owner ends its service and is never dropped; only a spawn discarded itself, '_ = spawn W.f()', is ended so, by a shutdown once it has run what it was sent: bind the value and end the owner with 'wait()', 'shutdown()' or 'stopNow()'", errs: errs)
+		let oneShot = "" if isTriedSpawn(ms.tree(), e: value) else "a one-shot discards the spawn itself, '_ = spawn W.f()', which stops the service as soon as it is made: "
+		checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: s), code: diag.errNotDroppable, msg: "'_ =' would drop this '{nameOfType(p, ms: ms, t: t)}', which is or holds the owner of a service, and an owner ends its service and is never dropped; {oneShot}bind the value and end the owner with 'stop()'", errs: errs)
 		return
 	end 'owner'
 	if t != ast.noType and not failedSince(errs, mark: mark) and ms.tree().kindOf(value) == ast.NodeKind.spawnExpr 'oneShot'
@@ -1914,7 +1915,9 @@ function checkReturn(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 			return
 		end 'closure'
 		if value != 0 'given'
-			failAt(c, p: p, ms: ms, node: s, code: diag.errTypeMismatch, msg: diag.returnValueFromVoid(fnName), errs: errs)
+			let ofMessage = ast.unrunMessageName(fnName)
+			let why = "type mismatch: the unrun body of '{ofMessage.clone().unwrap()}' answers no reply, so it cannot return a value" if ofMessage.isSome() else diag.returnValueFromVoid(fnName)
+			failAt(c, p: p, ms: ms, node: s, code: diag.errTypeMismatch, msg: why, errs: errs)
 		end 'given'
 		return
 	end 'void'
@@ -2291,7 +2294,7 @@ end 'failingText'
 // whose reply fails with an enum, and errors are the send's error, SendError or a policy's SendBusyError, and that enum: their
 // merged error, as maxon's, an enum of the await's cases and then serviceStopped, cancelled and busy where it lacks them, whose
 // cases the handler matches by their names. A send through an interface handle merges as one through the type's own handle
-// does. The cases the compiler adds to an await (busy of a shedding policy, serviceStopped of a type that implements StopsNow)
+// does. The cases the compiler adds to an await (busy of a shedding policy, serviceStopped of a type declared `discards`)
 // are the send's cases of those names; a handler's enum with a serviceStopped, a cancelled or a busy of its own is not merged,
 // since maxon refuses the bare name of two cases (E3085). A send the reserve refuses gives the first of its cases
 // (typing.mergedStops) and one a policy refuses gives busy (typing.mergedBusy); the await's failures keep their indexes. It is
@@ -2329,7 +2332,7 @@ function mergedAwaitError(mutates c Checker, p ast.Project, mutates ms ast.Modul
 	var e = ast.TypeEntry.inDeclOf(ast.TypeKind.enumTy, name: "{nameOfType(p, ms: ms, t: sendTy)} or {nameOfType(p, ms: ms, t: reply)}", owner: replyOrigin)
 	e.copyBareCases(replyOrigin)
 	// The send's cases follow one another in the order of the reserve's words, so ir.refusedWord maps each word by one bias from
-	// the first. An await's own serviceStopped, which a StopsNow type adds, is its last case, and is the send's.
+	// the first. An await's own serviceStopped, which a `discards` type adds, is its last case, and is the send's.
 	var stopped = 0 as Count
 	for (i, name) in sendCases.enumerated() 'sendCases'
 		let at = e.addBareCase(name)

@@ -58,7 +58,7 @@ union PendingHead
 	none
 end 'PendingHead'
 
-service Conn implements services.Ends
+service Conn drains implements services.Ends
 	var socket as WireSlot
 	let handler as frozen with HttpHandler
 	let config as frozen with ServerConfig
@@ -110,7 +110,7 @@ service Conn implements services.Ends
 			var me = OwnHandle.held(self.handle)
 			self.readRequest(true, me: me)
 		end 'reading'
-		if self.phase == ConnPhase.closed then self.stop()
+		if self.phase == ConnPhase.closed then self.handle.requestStop()
 	end 'readable'
 
 	// The timer of the phase has fired. Its decision is made on what the socket holds now, whichever message came first: the
@@ -121,12 +121,12 @@ service Conn implements services.Ends
 		// A deferred answer runs on no timer of the connection's: the fire is of the phase before it.
 		if self.phase == ConnPhase.deferred then return
 		if self.phase == ConnPhase.closed 'refused'
-			self.stop()
+			self.handle.requestStop()
 			return
 		end 'refused'
 		var me = OwnHandle.held(self.handle)
 		if self.catchUp(me) 'movedOn'
-			if self.phase == ConnPhase.closed then self.stop()
+			if self.phase == ConnPhase.closed then self.handle.requestStop()
 			return
 		end 'movedOn'
 		// An idle wait past its grace gives the buffer back and goes on for the rest of the wait.
@@ -144,12 +144,12 @@ service Conn implements services.Ends
 		let begun = (self.phase == ConnPhase.readingHead and self.arrived.count() > self.consumed) or self.phase == ConnPhase.readingBody
 		if not begun 'quiet'
 			self.close()
-			self.stop()
+			self.handle.requestStop()
 			return
 		end 'quiet'
 		self.refuse(StatusCode.requestTimeout, me: me)
 		if self.phase != ConnPhase.closed then self.readRequest(false, me: me)
-		if self.phase == ConnPhase.closed then self.stop()
+		if self.phase == ConnPhase.closed then self.handle.requestStop()
 	end 'timedOut'
 
 	/// The server stops: close at once while no request has begun to arrive, and otherwise after its answer.
@@ -161,7 +161,7 @@ service Conn implements services.Ends
 		if self.phase == ConnPhase.idle or (self.phase == ConnPhase.readingHead and self.arrived.count() == self.consumed) 'idle'
 			self.close()
 		end 'idle'
-		if self.phase == ConnPhase.closed then self.stop()
+		if self.phase == ConnPhase.closed then self.handle.requestStop()
 	end 'stopGracefully'
 
 	// catchUp reads what has come, without arming the socket, does what it allows, and gives whether the connection moved on:
@@ -202,7 +202,7 @@ service Conn implements services.Ends
 			none then panic("Conn.deliver: a deferred connection waits for an answer")
 		end 'waiting'
 		if self.phase != ConnPhase.closed then self.readRequest(true, me: me)
-		if self.phase == ConnPhase.closed then self.stop()
+		if self.phase == ConnPhase.closed then self.handle.requestStop()
 	end 'deliver'
 
 	// writeDeferred writes an answer deferred, which is kept only where its request said so and the server is not stopping.
@@ -222,7 +222,7 @@ service Conn implements services.Ends
 	@policy services.Keep
 	export function closeNow(mutates self)
 		self.close()
-		self.stop()
+		self.handle.requestStop()
 	end 'closeNow'
 
 	// readRequest takes what has come until a read would wait, which arms the socket again where `arming` (the socket is armed

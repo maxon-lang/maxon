@@ -216,18 +216,18 @@ the busy times over the difference of the sums. The reading is described under [
 
 ### Services: ending, stopping and timers
 
-A service's state implements `Ends` to be given itself when the service has stopped, and a service type implements
-`StopsNow` to let its owner end it without running the queued messages. `Timer` and `Ticker` post a `PostedMessage` to a
-service later, with no green thread waiting for it. An armed one keeps its service and the program alive, and the end of
-the service takes the arm back. The rules for owners and handles are under
+A service says on its declaration whether a stop runs the messages still queued (`drains`) or drops them (`discards`). A
+service's state implements `Ends` to be given itself when the service has stopped. `Timer` and `Ticker` post a
+`PostedMessage` to a
+service later, with no green thread waiting for it. An armed one keeps its service and the program alive, and the end of the service takes the arm back. The rules for owners and handles are under
 [Services](/docs/language/async/#services--spawn) in LANGUAGE_REFERENCE.md.
 
 ### Ends
 
 A service type whose state ends with the service: its `finish` is given the state once the service has stopped, after the
-messages queued before the stop have run (a stop is its owner's or handle's `shutdown()` or `stopNow()`, or its own
-`self.stop()`; no drop of a handle ends a service), so the state's linear fields, an open file or a socket, are closed
-rather than dropped. A service type whose state holds a value that cannot be dropped must implement it (E3956), and the
+messages queued before the stop have run, or been dropped where the service discards them (a stop is its owner's `stop()`,
+a `requestStop()` or a one-shot; no drop of a handle ends a service), so the state's linear fields, an open file or a
+socket, are closed rather than dropped. A service type whose state holds a value that cannot be dropped must implement it (E3956), and the
 body of `finish` ends each such field (E3919), with a destructor or by moving it on. What `finish` leaves is dropped where
 it returns: a `Reply` still held fails its sender's await with `serviceStopped` then, after the closes. `finish` is no
 message: it is an instance method that is not exported.
@@ -235,15 +235,6 @@ message: it is an instance method that is not exported.
 | Requirement | Returns | Description |
 |-------------|---------|-------------|
 | `finish(consumes self)` | — | Ends the state of the stopped service. |
-
-### StopsNow
-
-`StopsNow` is an interface with no requirements. A service type that implements it may be stopped at once: `stopNow()`, as
-`self.stopNow()` in one of its messages or `h.stopNow()` by the owner of its handle, closes its mailbox and ends it without
-running the messages queued, which drop what they hold, and the await of each of their replies fails with `serviceStopped`.
-So the error of every await of a reply of such a type has `serviceStopped` after the cases its handler throws, which its
-senders handle. A type that does not implement it is stopped only by `shutdown()` or `self.stop()`, which run the queued
-messages first, so its replies always come.
 
 ### PostedMessage
 
@@ -473,7 +464,7 @@ typealias TallyReply = Reply with Tally
 
 typealias TallyReplyArray = Array with TallyReply
 
-service Ledger
+service Ledger drains
 	var total as Tally
 	var waiting as TallyReplyArray
 
@@ -505,7 +496,7 @@ function main() returns ExitCode
 	try ledger.settle() otherwise panic("a running service with room takes the send")
 	let total = try await asked otherwise panic("the continuation answered")
 	print("{total}\n")
-	ledger.shutdown()
+	ledger.stop()
 	return 0
 end 'main'
 ```

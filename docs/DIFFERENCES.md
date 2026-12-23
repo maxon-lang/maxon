@@ -231,33 +231,39 @@
   when the last is dropped, lets `main` return while services run on, and refuses a state that could reach its own handle (`E4014`, by a search of the whole program
   through closures and generic instances). Here `spawn` gives a `T.owner` (see "Services" in SUBSET.md), a linear value as an open file
   is: never copied (`clone()` is `E3918`, naming `o.handle`), never crossing to another thread, never captured by a closure
-  or boxed in an interface value, and never dropped: the scope that holds it ends it by `o.wait()` (until the service ends),
-  `o.shutdown()` (the queued messages run, then `finish`) or `o.stopNow()`, or moves it on, else `E3919` (a failure that
-  ends a test aside), whose fix writes
-  the end; a state that holds owners ends them in its `finish`. A spawn written where a handle is expected is `E3919` too,
+  or boxed in an interface value, and never dropped: the scope that holds it ends it by `o.stop()`, or moves it on, else
+  `E3919` (a failure that ends a test aside), whose fix writes
+  the end; a state that holds owners stops them in its `finish`. A spawn written where a handle is expected is `E3919` too,
   fixed by binding the owner, and so is a bare `spawn W.f()` statement. The one-shot is a discard of the owner,
-  `_ = spawn W.f()`: its service is shut down once it has run what it was sent; a discard of a value that holds an owner is
-  `E3919`. `o.handle` gives handles, a word each, that keep nothing alive: a send through one to an ended service fails
-  `serviceStopped`, and `shutdown()` and `stopNow()` stay on every handle. As in Go, the process exits as soon as `main`
-  returns, so `main` ends its services and waits for them (`x.handle.shutdown()` and `x.wait()`) before it returns; maxon
+  `_ = spawn W.f()`: its service is stopped as its factory ends, and a task waits for that end; a discard of a value that
+  holds an owner is `E3919`. `o.handle` gives handles, a word each, that keep nothing alive: a send through one to an ended
+  service fails `serviceStopped`, and `requestStop()`, which asks for the end and waits for nothing, is on every handle. As
+  in Go, the process exits as soon as `main` returns, and `stop()` waits until the service has ended, so what a service was
+  sent is done with, as its declaration says, before `main` returns; maxon
   drains its services' queues after `main` (its `__gt_drain_at_exit`). A state may hold its own handle anywhere: a handle
   has a value whatever it names, so a cycle through a handle is no `E4014`, and a service's handle does not own
   it. Services that send to one another until
   nothing is left have no order in which they can be ended. The converter declares
-  a `T.handle` that a spawn of `T` is bound to `T.owner` and stops an owner it uses again through `x.handle`, and `fix`
-  writes `.handle` for a clone of one and binds a spawn written where a handle is expected.
+  a `T.handle` that a spawn of `T` is bound to `T.owner`. It writes maxon's `shutdown()` as `requestStop()`, and as the
+  owner's `stop()` where it is the last statement to name the owner in the block that binds it. `fix` writes the `stop()`
+  an owner still lacks and `.handle` for a clone of one, and binds a spawn written where a handle is expected.
+- **A service says what a stop does with the messages still queued**, which maxon has no form for: `service Log drains` runs
+  them and `service Cache discards` drops them, whoever asks for the end; a service that says neither drains, as every maxon
+  service does. The owner's `stop()` waits for the end, except in a service's code, where it returns at once and that
+  service's own end waits for the child's. A message of a `discards` service whose parameter cannot be dropped has a second
+  body, `end 'write' unrun 'dropped'`, which runs in its place where a stop drops it (see "How a service ends" and "The
+  unrun body" in SUBSET.md).
 - **A service may not declare a method that a built-in one hides.** In maxon a type's own `shutdown` message wins over the
-  handle's; here `wait`, `shutdown` and `stopNow` are the ends of the owner, which nothing else ends, so a method of one of
+  handle's; here `stop`, `wait` and `shutdown` are the ends of the owner, so a method of one of
   those names is `E3973` at its declaration and is renamed. So is a message named as another built-in method of every handle,
-  `stopped`, `notifyStopped`, `post`, `mostQueued` or `isStopRequested`; a method that is no message may have those names.
+  `requestStop`, `stopped`, `notifyStopped`, `post`, `mostQueued` or `isStopRequested`; a method that is no message may have those names.
 - **A service's state is the service's alone.** maxon spawns any `type`, and its state is an ordinary value, which code
   makes, copies and passes with no service. Here a static function of a `service` that returns it is its factory, a spawn
   alone calls one, and only its body writes a record literal of the type (`E3972`): what it returns is the state of the service
   its spawn starts, so a factory that throws nothing names that service's handle as `self.handle`. The state is never copied,
   never crosses to another green thread, is owned by no closure and held by no other state (see "A service's state" in
-  SUBSET.md), as an actor's fields in Pony are never a value of their own, since `self.handle`, `self.stop()` and
-  `self.stopNow()`, which maxon does not have, act on the service whose code runs. What a program uses without a service, or
-  two services share, is a `type`.
+  SUBSET.md), as an actor's fields in Pony are never a value of their own, since `self.handle`, which maxon does not have,
+  names the service whose code runs. What a program uses without a service, or two services share, is a `type`.
 - **A type is written from a string literal with no interpolation.** `Type from "text"` takes a literal whose text the
   source states, which the type's `init` answers for, stopping the program where the text is not valid
   (`HttpFieldName from "X-Made-By"`); one with an
@@ -313,11 +319,11 @@
   with a member `Message` of its own and no message that names a policy), which a policy reads its messages as (see "The
   message union" in SUBSET.md). The policies are the library's
   (`stdlib/services`), and maxon's spec tests name none.
-- **A service may be stopped at once**, which maxon has no form for: `self.stopNow()` or `h.stopNow()` ends a service whose
-  type implements the library's `StopsNow`, and its queued messages are not handled, so the awaits of their replies fail
-  with `serviceStopped`, a case the compiler adds to the error of every await of such a type's replies; a shed message's
-  await fails with `busy` so. maxon's `shutdown()` is kept, and `self.stop()` in a message is the same stop of its own service;
-  a task awaits a service's end with `h.stopped()`, and anything, a message among it, asks without waiting whether a service
+- **A stop may drop the queued messages**, which maxon has no form for: those of a `discards` service are not handled, so the
+  awaits of their replies fail with `serviceStopped`, a case the compiler adds to the error of every await of such a
+  service's replies; a shed message's await fails with `busy` so. maxon's `shutdown()` is the owner's `stop()` here, and a
+  handle's `requestStop()`; a message asks for its own service's end with `self.handle.requestStop()`. A task awaits a
+  service's end with `h.stopped()`, and anything, a message among it, asks without waiting whether a service
   was asked to stop with `h.isStopRequested()`, neither of which maxon has a form for (see "Stops" in SUBSET.md). maxon's spec
   tests name none of them.
 - **A function may be compiled for a processor with AVX2, BMI1 and BMI2, and calling it where that is not known is a compile error** (see "CPU levels" in COMPILER.md), where maxon has no VEX
@@ -969,8 +975,8 @@
   `match` takes by the cases' names; a reply enum that has a `serviceStopped`, a `cancelled` or a `busy` of its own is not merged, since maxon refuses
   the bare name of two cases (`E3085`), so it fails with two error types (`E3991`). A send through an interface handle merges as
   one through the type's own handle does, and so does a send of a kind with a policy, whose `SendBusyError` adds `busy` after
-  `cancelled`; the cases the compiler adds to the await (`busy` of a policy that sheds, `serviceStopped` of a type that
-  implements `StopsNow`) are the send's cases of those names. A try block's handler may be maxon's terminal
+  `cancelled`; the cases the compiler adds to the await (`busy` of a policy that sheds, `serviceStopped` of a `discards`
+  service) are the send's cases of those names. A try block's handler may be maxon's terminal
   `end 'work' otherwise panic("...")` or `otherwise throws E.x`, each with or without `(e)`, the one statement of its handler,
   which need not match on the error; there is no block handler `otherwise (e) 'label'` on a `try` expression
   inside brackets and no `default throws` in a match. Maxon's `E3168` (a `throws` that nothing throws) is not raised, so a sharper range analysis never breaks a program, but a `try` that covers nothing that can fail is `E3944` (see "Checked arithmetic" in SUBSET.md). A `try` covers every
@@ -1261,7 +1267,7 @@
   signal that came between the watch and the alarm is posted at once, never lost. Its `public` messages are sent through its handle
   as any service's are: `whenSignalled()` is answered at once with the lowest pending signal, taken, or
   else with the next signal to come, which answers every request then waiting (a signal is a request to stop, which each part of a
-  program that waits for it is to see), and `take()` takes the pending signals without waiting. Its end, `shutdown()` and `wait()`,
+  program that waits for it is to see), and `take()` takes the pending signals without waiting. Its end, the owner's `stop()`,
   cancels the watch in its `finish`, so the signal's default is back, and fails a request still waiting with `serviceStopped`. A
   reply of `whenSignalled()` is a `Promise with (Signal, ReplyStopped)`; an `awaitAny` array holds promises of one type (`E3098`), so
   work of another type is joined through a coroutine that awaits the reply and gives the work's type. It costs a service, one posted
@@ -1297,8 +1303,7 @@
   	let first = outcomes.awaitAny() as Count
   	let code = await (try outcomes.remove(first) otherwise panic("awaitAny gives an index of the array"))
   	// The end of the alarm cancels its watch, so that a second Ctrl-C ends the program, and fails the request it holds.
-  	alarm.handle.shutdown()
-  	alarm.wait()
+  	alarm.stop()
   	let other = try outcomes.remove(0) otherwise panic("one promise is left")
   	if first != 0 'signalFirst'
   		// The work lost: it is cancelled where it waits. A graceful stop would await it instead.
@@ -1816,7 +1821,7 @@
   case `serviceStopped` carries the arguments (see "Services" in SUBSET.md, "A linear kind"), and for every other kind the built-in `SendError`
   (`serviceStopped`), which gives the arguments no way back: they are dropped; where maxon names `<Service>.<message>.sendError` for every kind, here it names the error of a
   kind that gives its arguments back alone, and the name of any other is `E3011` ("Services", "A linear kind"). A message that takes a value that cannot be dropped must take it `consumes`, names no policy
-  but `Keep`, is not posted and is not in a service that implements `StopsNow`, each judged of a generic service at the instance
+  but `Keep`, is not posted and, on a `discards` service, has an unrun body, each judged of a generic service at the instance
   where its declaration cannot tell, where maxon, which drops a value of any type,
   has none of these rules. A `Reply with T` is built in, the cell its sender awaits, where maxon's library declares a record that holds
   it, and the state of a service whose state can hold a Reply is dropped once a stop's queued messages have run, where any
@@ -2820,7 +2825,7 @@
   its port back.
   A service whose state holds a socket implements `Ends` and closes it in its `finish`, which the compiler requires
   (`E3956`, "Stops"), where maxon's drop of the state closes it. `finish` may not wait on another party (`E3221`), so a
-  graceful close that waits on the peer is a message the service handles before its shutdown. There is no 1M-connection benchmark (#438).
+  graceful close that waits on the peer is a message the service handles before it is stopped. There is no 1M-connection benchmark (#438).
 - **`TlsError` is a module of its own, `tlserror` (`stdlib/net/tlserror`), with `TlsAlert`, the type of its cases**,
   where maxon's are files of its library's root and of `helpers/tls`: `StreamError` has maxon's case `secure(error
   TlsError)`, and the stream module is below the tls module, whose streams are its sources. A program names them bare, as any
@@ -2936,8 +2941,8 @@
   closes the listener, closes each connection that holds no request at once, lets one whose request has begun to arrive
   finish its answer, closes those still open at the deadline, and returns once every connection has ended. The accept loop
   is a service on the listener's readiness (`acceptor.maxon`), which keeps each connection's owner in a slot table (a union
-  with an empty case, emptied and filled by an exchange), learns of its end by `conn.notifyStopped(...)` and then shuts the
-  owner down, and shuts down in its `finish` every connection left in the table; at `ServerConfig.maxConnections` it leaves the listener unarmed until a
+  with an empty case, emptied and filled by an exchange), learns of its end by `conn.notifyStopped(...)` and then stops the
+  owner, and stops in its `finish` every connection left in the table; at `ServerConfig.maxConnections` it leaves the listener unarmed until a
   connection ends, so the kernel's backlog holds the rest. Each connection is a service of its own (`conn.maxon`), whose factory arms its socket and its head deadline under
   `self.handle`, so no message starts it, as the acceptor's factory starts accepting; it runs on its
   socket's readiness and one `Timer`, made at its first arm and moved by `reset` from phase to phase, so a phase makes no
@@ -3119,7 +3124,7 @@
   and the connection kept. A handler in this style:
 
   <!-- within:
-  service Tally
+  service Tally drains
   	var seen as Count
 
   	static function create() returns Tally
@@ -3185,8 +3190,8 @@
   A responder may be sent to a service in a message, under the rules of a kind that carries a value that cannot be dropped:
   the kind takes it `consumes` (`E3966`), names no policy or `@policy Keep` (`E3967`), is not posted (`E3968`), and is
   sent through the service's own handle or the handle of an interface whose requirement takes the responder as declared
-  (`E3177`). The service does not implement StopsNow (`E3969`).
-  So a service that receives responders is a Keep service that is never stopped at once. A send to it that fails gives
+  (`E3177`). On a `discards` service the kind has an unrun body, which answers the responder.
+  So a service that receives responders is a Keep service. A send to it that fails gives
   the responder back to the sender in the message's own error (`Auth.check.sendError`, case `serviceStopped`), which
   must answer it, for example with `fail(StatusCode.serviceUnavailable)`.
 - **There is no TEST-NET-1 short-circuit.** this compiler has no TEST-NET-1 short-circuit; a connect dials as Go's does and the OS's timeout applies, where the old compiler's runtime refuses `192.0.2.0/24` without dialling.

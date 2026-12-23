@@ -309,10 +309,12 @@ There is **one count per frozen value**, however many objects it holds: the last
 
 ## Services
 
-State that threads share lives in a service. A service has **one owner**, `spawn` gives a `T.owner`, a linear value that is never copied (`clone()` is `E3918`), never crosses to another thread and never silently dropped: the scope that holds it ends it with `o.wait()`, `o.shutdown()` or `o.stopNow()`, or moves it on, else `E3919`. `o.handle` gives handles, a word each, that keep nothing alive: a send through one to an ended service fails with `serviceStopped`.
+State that threads share lives in a service. A service has **one owner**, `spawn` gives a `T.owner`, a linear value that is never copied (`clone()` is `E3918`), never crosses to another thread and never silently dropped: the scope that holds it ends it with `o.stop()`, or moves it on, else `E3919`. `o.handle` gives handles, a word each, that keep nothing alive: a send through one to an ended service fails with `serviceStopped`.
+
+A service says on its declaration what a stop does with the messages still queued, and so with what they hold: `service Log drains` runs them, `service Cache discards` drops them, and a service that says neither drains. `o.stop()` returns once the service has ended; in a service's code it returns at once, and that service ends only after the child. A queued message owns its arguments. Where a `discards` service's message takes a value that cannot be dropped, the message has a second body, `end 'take' unrun 'dropped'` ... `end 'dropped'`, which runs in place of the first where a stop drops it and ends the value, so no stop loses one (see [The Unrun Body](LANGUAGE_REFERENCE.md#the-unrun-body)).
 
 ```maxon
-service Counter
+service Counter drains
 	var total as Count
 
 	static function create() returns Self
@@ -332,13 +334,12 @@ function main() returns ExitCode
 	let counter = spawn Counter.create()
 	try counter.add(5) otherwise panic("a running service takes the send")
 	try counter.report() otherwise panic("a running service takes the send")
-	counter.handle.shutdown()
-	counter.wait()
+	counter.stop()
 	return 0
 end 'main'
 ```
 
-As in Go, the process exits as soon as `main` returns, so `main` ends its services and waits for them before it returns. A message takes and gives only what crosses between threads: a value that moved in, a frozen value or a scalar. There is no `acquire` and no cown: states that share an invariant are one service whose message changes them together, and an answer comes back as a message or a `Reply`. There is no program-wide registry (`default`); a program creates its services and passes their handles to whatever needs them.
+As in Go, the process exits as soon as `main` returns; `stop()` waits, so the services `main` stops have ended before it returns. A message takes and gives only what crosses between threads: a value that moved in, a frozen value or a scalar. There is no `acquire` and no cown: states that share an invariant are one service whose message changes them together, and an answer comes back as a message or a `Reply`. There is no program-wide registry (`default`); a program creates its services and passes their handles to whatever needs them.
 
 ## Debugging Memory
 
@@ -370,5 +371,5 @@ There is no per-allocation trace: the debug stream carries the log family, and t
 4. A borrow ends at its last use, and the lender is not changed while it lives (`E3186`).
 5. A copy is always written, `clone()`; a frozen value's `clone()` is a `share` of its one count.
 6. A value with a destructor is ended by calling it, never dropped (`E3919`).
-7. A service has one owner that ends it; its handles own nothing.
+7. A service has one owner that stops it, and the stop returns, outside a service's code, once the service has ended; its handles own nothing.
 8. A `--count-allocations` executable exits with 99 when a box is still live after `main`.

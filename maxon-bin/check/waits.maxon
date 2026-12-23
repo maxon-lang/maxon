@@ -18,11 +18,11 @@
 // for the entries it reaches and for the kinds it sends.
 //
 // One walk serves every question (factSuccessors gives what a function runs): its verdict, which stops at the first call the check
-// cannot see, the sends of kinds with no policy it reaches, one of each kind, and the functions it runs, for which it enters the body of each function of
-// the module that it reaches, once (followBody). A call whose type arguments are written too deep for an instance is judged apart
-// (pastdepth.maxon): a held root is refused for a wait that it reaches there as for any other, whether or not it has type parameters. The
-// call itself is the instance finder's to refuse, for its depth (E3906), where a program refused for nothing else builds it. Both take an
-// instance's type arguments as ast.instanceArgs gives them, which leaves out the positions its function does not read.
+// cannot see, and the sends of kinds with no policy it reaches, one of each kind. A call whose type arguments are written too deep for an
+// instance is judged apart (pastdepth.maxon): a held root is refused for a wait that it reaches there as for any other, whether or not it
+// has type parameters. The call itself is the instance finder's to refuse, for its depth (E3906), where a program refused for nothing else
+// builds it. Both take an instance's type arguments as ast.instanceArgs gives them, which leaves out the positions its function does not
+// read.
 //
 // A call through a function value that is a parameter is judged at each call of the function, by the argument it passes
 // there, in the same way: the function's facts keep its calls of its function-valued parameters apart (WaitFact.params,
@@ -118,12 +118,11 @@ export typealias WaitBoundList = Array with WaitBound
 // WalkGoal is what a walk collects: a verdict, which stops at the first call the check cannot see; the sends of kinds that
 // name no policy, one of each kind; the
 // first runtime entry the target's runtime lacks, which a publication keeps and a call of another module is refused for
-// (targetreach.maxon); or every function it runs (functionsRun), which no wait ends.
+// (targetreach.maxon).
 enum WalkGoal
 	verdict
 	sends
 	firstEntry
-	functions
 end 'WalkGoal'
 
 // genericsOf are the type parameters of f, which a walk from f gives it as its type arguments.
@@ -134,8 +133,8 @@ end 'genericsOf'
 // WaitWalk is what the judging of functions keeps while it reads the facts: its goal; the first cause of a wait on another
 // party; each instance it reached (InstanceMemo), with what it may wait for; the parameters a function calls; the calls it leaves (left);
 // the type parameters of the function a publication judges (roots), and the bound calls through them left for the publication; the sends
-// it found; the functions it ran, for the goal functions (run); and for a publication, what it judged so far (judged). The checker lends
-// the cause and the parameters to a walk (takeWalk, giveWalk), so that the walk reads the facts it follows without a copy of each.
+// it found; and for a publication, what it judged so far (judged). The checker lends the cause and the parameters to a walk (takeWalk,
+// giveWalk), so that the walk reads the facts it follows without a copy of each.
 type WaitWalk
 	var goal as WalkGoal
 	// looksPast is whether the walk leaves the calls that nest too deep (left) for what reaches past them, instead of passing them.
@@ -149,7 +148,6 @@ type WaitWalk
 	// unresolvedAfter is of each of unresolved how many calls the walk had left when it met it.
 	var unresolvedAfter as table.Places
 	var found as SendSet
-	var run as BoolIntMap
 	// metEntry is the first runtime entry the target lacks that a walk of the goal firstEntry met, by its symbol; where witnessOnly,
 	// the first met in a function of the library that the walk entered by the witness of a type (witnessDepth, which counts those
 	// the walk is in), since what it met by a call of its own was refused where it was made (targetreach.maxon).
@@ -177,7 +175,7 @@ type WaitWalk
 	var bodies as Count
 
 	static function make(goal WalkGoal, looksPast bool, consumes why ast.PartyWhy, consumes paramUses ParamUses, consumes targets BoundTargets) returns WaitWalk
-		return WaitWalk{goal: goal, looksPast: looksPast, why: why, instances: InstanceMemo.new(), paramUses: paramUses, targets: targets, roots: ast.TypeIDList.create(0), unresolved: BoundSet.new(), unresolvedAfter: table.Places.create(0), found: SendSet.new(), run: BoolIntMap.new(), metEntry: Option.none, witnessOnly: false, witnessDepth: 0, publishes: false, judged: Judged.new(), left: LeftCalls.create(0), causeAfter: 0, unseenAfter: 0, gathers: false, root: ast.noFunc, endsAtWait: false, nestings: TypeNestings.new(), chain: ChainStart.none(), bodies: 0}
+		return WaitWalk{goal: goal, looksPast: looksPast, why: why, instances: InstanceMemo.new(), paramUses: paramUses, targets: targets, roots: ast.TypeIDList.create(0), unresolved: BoundSet.new(), unresolvedAfter: table.Places.create(0), found: SendSet.new(), metEntry: Option.none, witnessOnly: false, witnessDepth: 0, publishes: false, judged: Judged.new(), left: LeftCalls.create(0), causeAfter: 0, unseenAfter: 0, gathers: false, root: ast.noFunc, endsAtWait: false, nestings: TypeNestings.new(), chain: ChainStart.none(), bodies: 0}
 	end 'make'
 
 	// begin starts a walk from one more root, whose type parameters are params: on a new epoch of the memo, with no cause, no bound call
@@ -224,12 +222,6 @@ type WaitWalk
 		if self.why.cause != ast.PartyCause.callUnseen then self.unseenAfter = self.left.count()
 	end 'leaves'
 
-	// followsBodies is whether the walk enters the body of each function of the module that it reaches, for a goal that collects from all
-	// of them.
-	function followsBodies() returns bool
-		return self.goal == WalkGoal.functions
-	end 'followsBodies'
-
 	// noteSends keeps those of sends of a kind that the walk has not met, each made by a call of the walk's root.
 	function noteSends(mutates self, sends UnpolicedSends)
 		for send in sends 'sends'
@@ -265,8 +257,7 @@ type WaitWalk
 	function finds() returns bool
 		return match self.goal 'goal'
 			verdict gives self.why.cause == ast.PartyCause.callUnseen or (self.endsAtWait and self.why.cause != ast.PartyCause.noCause)
-			sends or
-			functions gives false
+			sends gives false
 			firstEntry gives self.metEntry.isSome()
 		end 'goal'
 	end 'finds'
@@ -1317,10 +1308,11 @@ function waitsOnParty(op ast.Intrinsic) returns bool
 	return op == ast.Intrinsic.intrSchedulerQuiesce
 end 'waitsOnParty'
 
-// waitingIntrinsic is whether a built-in parks the green thread that calls it: the sleeps and yield, awaitAny, a promise's cancel, which
-// waits for its coroutine, an owner's wait, which waits for its service to end, and file, directory and process I/O and the wait for a debuggee's event and the waits of the subprocess and socket rows.
+// waitingIntrinsic is whether a built-in parks the green thread that calls it: the sleeps and yield, awaitAny, a promise's cancel,
+// which waits for its coroutine, an owner's wait, which waits for its service to end, an owner's stop, which does in a task, and
+// file, directory and process I/O and the wait for a debuggee's event and the waits of the subprocess and socket rows.
 function waitingIntrinsic(op ast.Intrinsic) returns bool
-	return op == ast.Intrinsic.intrSleep or op == ast.Intrinsic.intrSleepUntil or op == ast.Intrinsic.intrSchedulerYield or op == ast.Intrinsic.intrPromiseCancel or op == ast.Intrinsic.intrArrayAwaitAny or op == ast.Intrinsic.intrBuiltinsAwaitAny or op == ast.Intrinsic.intrServiceOwnerWait or op == ast.Intrinsic.intrFileReadText or op == ast.Intrinsic.intrFileReadBinary or op == ast.Intrinsic.intrFileWriteText or op == ast.Intrinsic.intrFileWriteBinary or op == ast.Intrinsic.intrFileRename or op == ast.Intrinsic.intrFileRenameNew or op == ast.Intrinsic.intrFileDelete or op == ast.Intrinsic.intrFileInfo or op == ast.Intrinsic.intrFileExists or op == ast.Intrinsic.intrDirectoryIsDirectory or op == ast.Intrinsic.intrDirectoryCreate or op == ast.Intrinsic.intrDirectoryDelete or op == ast.Intrinsic.intrDirectoryList or op == ast.Intrinsic.intrSubprocessRun or op == ast.Intrinsic.intrSubprocessRunInDirectory or op == ast.Intrinsic.intrBuiltinsRunProcess or op == ast.Intrinsic.intrPortWaitEvent or waitingSubprocessRow(op) or waitingHandleRow(op) or waitingSocketRow(op)
+	return op == ast.Intrinsic.intrSleep or op == ast.Intrinsic.intrSleepUntil or op == ast.Intrinsic.intrSchedulerYield or op == ast.Intrinsic.intrPromiseCancel or op == ast.Intrinsic.intrArrayAwaitAny or op == ast.Intrinsic.intrBuiltinsAwaitAny or op == ast.Intrinsic.intrServiceOwnerWait or op == ast.Intrinsic.intrServiceOwnerStop or op == ast.Intrinsic.intrFileReadText or op == ast.Intrinsic.intrFileReadBinary or op == ast.Intrinsic.intrFileWriteText or op == ast.Intrinsic.intrFileWriteBinary or op == ast.Intrinsic.intrFileRename or op == ast.Intrinsic.intrFileRenameNew or op == ast.Intrinsic.intrFileDelete or op == ast.Intrinsic.intrFileInfo or op == ast.Intrinsic.intrFileExists or op == ast.Intrinsic.intrDirectoryIsDirectory or op == ast.Intrinsic.intrDirectoryCreate or op == ast.Intrinsic.intrDirectoryDelete or op == ast.Intrinsic.intrDirectoryList or op == ast.Intrinsic.intrSubprocessRun or op == ast.Intrinsic.intrSubprocessRunInDirectory or op == ast.Intrinsic.intrBuiltinsRunProcess or op == ast.Intrinsic.intrPortWaitEvent or waitingSubprocessRow(op) or waitingHandleRow(op) or waitingSocketRow(op)
 end 'waitingIntrinsic'
 
 // waitingHandleRow is whether a row of an open file waits: an open, a read and a write, which park the green thread on a
@@ -1417,8 +1409,7 @@ end 'leavesNoBound'
 
 // follow is reach for fn, which is no instance, at the type arguments keyed. The walk takes fn by what was found of it at its own type
 // parameters (foundOf), whether another module published that or the publication of this one judged it, with the bound calls found
-// judged at keyed. A function of the module that the publication has not judged is left (leftcalls.maxon), and one that a walk which
-// collects from every body reaches is entered (followBody).
+// judged at keyed. A function of the module that the publication has not judged is left (leftcalls.maxon).
 function follow(c Checker, p ast.Project, mutates ms ast.ModuleState, fn ast.FuncID, keyed ast.TypeIDList, at ast.NodeID, mutates walk WaitWalk) returns ast.Waiting
 	let intrinsic = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).intrinsic
 	if intrinsic != ast.Intrinsic.intrNone then return noteBuiltIn(intrinsic, f: fn, walk: walk) if walk.goal == WalkGoal.verdict else ast.Waiting.waitsNever
@@ -1429,7 +1420,6 @@ function follow(c Checker, p ast.Project, mutates ms ast.ModuleState, fn ast.Fun
 		if fn != walk.root or not bindsNothing(walk.roots, given: keyed) then leaveCall(walk, own: true, fn: fn, args: keyed.clone(), at: at, boxed: false)
 		return ast.Waiting.waitsNever
 	end 'open'
-	if module == c.modID and walk.followsBodies() then return followBody(c, p: p, ms: ms, fn: fn, args: keyed, at: at, walk: walk)
 	let bounded = module != diag.stdlibID and publishedFacts(c, p: p, module: module).boundCalls.has(fn as Count)
 	// An instance with no bound call has one verdict wherever it is reached, so a walk for a verdict makes no key of it.
 	let keeps = bounded or walk.goal != WalkGoal.verdict
@@ -1469,7 +1459,6 @@ function foundOf(c Checker, p ast.Project, ms ast.ModuleState, fn ast.FuncID, mu
 	let module = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).module
 	match walk.goal 'goal'
 		verdict then return notedPublished(c, p: p, module: module, f: fn, walk: walk)
-		functions then walk.run.insert(fn as Count, value: true)
 		firstEntry then walk.meets(publishedEntry(c, p: p, ms: ms, f: fn, walk: walk))
 		sends then noteSendsFound(c, p: p, module: module, fn: fn, walk: walk)
 	end 'goal'
@@ -1489,24 +1478,6 @@ function noteSendsFound(c Checker, p ast.Project, module diag.ModuleID, fn ast.F
 	if typingOf(p, module: module).facts.unpoliced.find(key, slot: slot) then walk.noteSent(typingOf(p, module: module).facts.unpoliced.valueAt(slot), place: fn, depth: ast.CallDepth.within)
 end 'noteSendsFound'
 
-// followBody follows a call of fn, a function of the module, for a goal that collects from every body: its body once a walk, at its own
-// type parameters, however many type arguments it is called at, and the calls found of it through its bounds at each of those.
-function followBody(c Checker, p ast.Project, mutates ms ast.ModuleState, fn ast.FuncID, args ast.TypeIDList, at ast.NodeID, mutates walk WaitWalk) returns ast.Waiting
-	let own = genericsOf(p, ms: ms, f: fn)
-	let body = instanceKey(walk.instances, f: fn, args: own)
-	if walk.instances.meets(body) 'body'
-		_ = foundOf(c, p: p, ms: ms, fn: fn, walk: walk)
-		var slot as Count
-		if c.waits.find(fn as Count, slot: slot) then _ = runsBody(c, p: p, ms: ms, fact: c.waits.valueAt(slot), params: own, place: fn, walk: walk)
-	end 'body'
-	if bindsNothing(own, given: args) then return ast.Waiting.waitsNever
-	var bounds as Count
-	if not c.typing.facts.boundCalls.find(fn as Count, slot: bounds) then return ast.Waiting.waitsNever
-	let key = instanceKey(walk.instances, f: fn, args: args)
-	if not walk.instances.meets(key) then return ast.Waiting.waitsNever
-	return publishedBounds(c, p: p, ms: ms, bounds: c.typing.facts.boundCalls.valueAt(bounds), generics: own, place: fn, given: args, at: at, boxed: false, walk: walk)
-end 'followBody'
-
 // runsBody walks the code of place whose facts are fact, once, at its own type parameters params, for the walk's goal, and is what it may
 // wait for: what it does by itself, and what it runs (factSuccessors).
 function runsBody(c Checker, p ast.Project, mutates ms ast.ModuleState, fact WaitFact, params ast.TypeIDList, place ast.FuncID, mutates walk WaitWalk) returns ast.Waiting
@@ -1515,31 +1486,11 @@ function runsBody(c Checker, p ast.Project, mutates ms ast.ModuleState, fact Wai
 	match walk.goal 'goal'
 		verdict then verdict = factWaiting(c, p: p, ms: ms, fact: fact, place: place, walk: walk)
 		sends then walk.noteKinds(fact.sends, place: place, depth: ast.CallDepth.within)
-		firstEntry or
-		functions then break
+		firstEntry then break
 	end 'goal'
 	if walk.stops() then return verdict
 	return mostOf(verdict, b: factSuccessors(c, p: p, ms: ms, fact: fact, params: params, place: place, walk: walk))
 end 'runsBody'
-
-// reachEach follows, for the walk's goal, a call of each of functions, which gives it no type arguments.
-function reachEach(c Checker, p ast.Project, mutates ms ast.ModuleState, functions ast.FuncIDList, mutates walk WaitWalk)
-	for f in functions 'functions'
-		let entered = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).nodeID
-		_ = reach(c, p: p, ms: ms, fn: f, args: ast.TypeIDList.create(0), at: entered, walk: walk)
-	end 'functions'
-end 'reachEach'
-
-// functionsRun is every function that a call of one of roots runs, itself included, by handle: what a walk for a verdict from
-// them would follow if no wait ended it.
-function functionsRun(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, roots ast.FuncIDList) returns BoolIntMap
-	var walk = takeWalk(c, goal: WalkGoal.functions, looksPast: true)
-	reachEach(c, p: p, ms: ms, functions: roots, walk: walk)
-	runPast(c, p: p, ms: ms, walk: walk)
-	let run = exchange(walk.run, value: BoolIntMap.new())
-	giveWalk(c, walk: walk)
-	return run
-end 'functionsRun'
 
 // noteBuiltIn is what the built-in f, op, may wait for, a wait on another party noted at f.
 function noteBuiltIn(op ast.Intrinsic, f ast.FuncID, mutates walk WaitWalk) returns ast.Waiting
@@ -1639,10 +1590,6 @@ function followStoredAt(c Checker, p ast.Project, mutates ms ast.ModuleState, co
 		leaveStored(walk, code: code, args: args, at: at)
 		return ast.Waiting.waitsNever
 	end 'open'
-	if code.module == c.modID and walk.followsBodies() 'bodies'
-		followStoredBody(c, p: p, ms: ms, code: code, args: args, at: at, walk: walk)
-		return ast.Waiting.waitsNever
-	end 'bodies'
 	let key = storedKey(walk.instances, code: code, args: args)
 	var verdict as ast.Waiting
 	if not walk.instances.enters(key, verdict: verdict) then return verdict
@@ -1655,24 +1602,11 @@ function followStoredAt(c Checker, p ast.Project, mutates ms ast.ModuleState, co
 	return verdict
 end 'followStoredAt'
 
-// followStoredBody is followBody for stored code of the module.
-function followStoredBody(c Checker, p ast.Project, mutates ms ast.ModuleState, code ast.StoredCode, args ast.TypeIDList, at ast.NodeID, mutates walk WaitWalk)
-	let body = storedKey(walk.instances, code: code, args: code.params)
-	if walk.instances.meets(body) then _ = runsBody(c, p: p, ms: ms, fact: c.storedWaits.expect(code.node as Count, what: "the facts of stored code"), params: code.params, place: code.declaredBy, walk: walk)
-	if bindsNothing(code.params, given: args) then return
-	var bounds as Count
-	if not c.typing.facts.storedBoundCalls.find(code.node as Count, slot: bounds) then return
-	let key = storedKey(walk.instances, code: code, args: args)
-	if not walk.instances.meets(key) then return
-	_ = publishedBounds(c, p: p, ms: ms, bounds: c.typing.facts.storedBoundCalls.valueAt(bounds), generics: code.params, place: code.declaredBy, given: args, at: at, boxed: false, walk: walk)
-end 'followStoredBody'
-
 // foundOfStored is foundOf for stored code.
 function foundOfStored(c Checker, p ast.Project, code ast.StoredCode, mutates walk WaitWalk) returns ast.Waiting
 	match walk.goal 'goal'
 		verdict then return noteStoredWait(c, p: p, code: code, walk: walk)
 		firstEntry then walk.meets(entryIn(publishedFacts(c, p: p, module: code.module).storedMissingEntry, key: code.node as Count) if code.module != c.modID or walk.publishes else Option.none)
-		functions then break
 		sends then noteStoredSends(c, p: p, code: code, walk: walk)
 	end 'goal'
 	return ast.Waiting.waitsNever
@@ -1942,8 +1876,7 @@ function unseenCall(owner ast.FuncID, start String, mutates walk WaitWalk) retur
 	match walk.goal 'goal'
 		verdict then walk.why.noteUnseen(owner, begun: start, lies: ast.CallDepth.within)
 		sends or
-		firstEntry or
-		functions then return ast.Waiting.waitsNever
+		firstEntry then return ast.Waiting.waitsNever
 	end 'goal'
 	return ast.Waiting.waitsOnParty
 end 'unseenCall'

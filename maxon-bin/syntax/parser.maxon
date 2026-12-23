@@ -463,6 +463,20 @@ type Parser
 		return self.at(TokenKind.name) and self.text(try toks.get(pos) otherwise panic("toks: index out of range")) == testWord and (self.peekIs(TokenKind.label) or self.peekIs(TokenKind.testName))
 	end 'atTestDecl'
 
+	// atServiceEnd is whether the name here is the word that declares a service's end, which stands right after the name of a
+	// `service`: anywhere else it is a name, and after a type's name it is no word the header takes.
+	function atServiceEnd() returns bool
+		if not self.at(TokenKind.name) then return false
+		let word = self.text(self.cur())
+		if word != ast.drainsWord and word != ast.discardsWord then return false
+		return pos > 1 and (try toks.get(table.predecessor(table.predecessor(pos))) otherwise panic("toks: index out of range")).kind == TokenKind.kw_service
+	end 'atServiceEnd'
+
+	// atUnrun is whether the name here, after a function's end, is the word that opens a message's unrun body.
+	function atUnrun() returns bool
+		return self.at(TokenKind.name) and self.text(self.cur()) == ast.unrunWord
+	end 'atUnrun'
+
 	// atTryBlock is whether the `try` here opens a block: a label follows it, and no `.`, which a character literal that the
 	// try calls a method of has after it, as maxon tells the two by the token after the quote.
 	function atTryBlock() returns bool
@@ -1460,11 +1474,51 @@ function pushDecl(mutates decls ast.DeclList, t ast.Tree, consumes d ast.Decl)
 		unionDecl(ud) then unionMemberDecls(ud, t: t, out: nested)
 		aliasDecl(_) then break
 	end 'k'
-	decls.push(d)
+	decls.push(withUnrunMethods(d))
 	for i in 0 upto nested.count() 'each'
 		decls.push(nested.get(i).clone())
 	end 'each'
 end 'pushDecl'
+
+// withUnrunMethods is d, where it is a service with each unrun body of its methods a method of its own, right after the one
+// it stands on: it takes that method's receiver and parameters, which it owns, and is named as no source can name one
+// (ast.unrunName). An unrun body anywhere else stays where it is written, and the checker refuses it there.
+function withUnrunMethods(consumes d ast.Decl) returns ast.Decl
+	match consumes d 'k'
+		typeDecl(written) then return ast.Decl.typeDecl(withUnrunBodies(written))
+		funcDecl(f) then return ast.Decl.funcDecl(f)
+		constDecl(cd) then return ast.Decl.constDecl(cd)
+		enumDecl(ed) then return ast.Decl.enumDecl(ed)
+		unionDecl(ud) then return ast.Decl.unionDecl(ud)
+		aliasDecl(ad) then return ast.Decl.aliasDecl(ad)
+		interfaceDecl(ifd) then return ast.Decl.interfaceDecl(ifd)
+		extensionDecl(xd) then return ast.Decl.extensionDecl(xd)
+	end 'k'
+end 'withUnrunMethods'
+
+function withUnrunBodies(consumes written ast.TypeDecl) returns ast.TypeDecl
+	var td = written
+	if not td.isService then return td
+	var methods = ast.FuncDeclList.create(0)
+	for method in td.methods 'methods'
+		methods.push(method.clone())
+		for body in method.unrun 'bodies'
+			var unrun = body.clone()
+			unrun.name = ast.unrunName(method.name)
+			unrun.receiver = method.receiver.clone()
+			for written in method.params 'params'
+				var owned = written.clone()
+				owned.convention = ast.Convention.convConsumes.keyword()
+				owned.lazy = ""
+				owned.defaultRef = 0 as ast.NodeID
+				unrun.params.push(owned)
+			end 'params'
+			methods.push(unrun)
+		end 'bodies'
+	end 'methods'
+	td.methods = methods
+	return td
+end 'withUnrunBodies'
 
 function nestedMemberDecls(td ast.TypeDecl, mutates out ast.DeclList)
 	nestedAliasDecls(td.aliases, owner: td.name, bound: Option.some(td.visibility.clone()), out: out)

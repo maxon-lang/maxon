@@ -74,6 +74,8 @@ These words are names, with a meaning of their own in one place:
 | `from` | in `Type from literal` |
 | `to` | between the bounds of a range |
 | `spawn` | before a factory call |
+| `drains`, `discards` | after the name of a service |
+| `unrun` | after the end of a message, before a label |
 | `borrowed` | between `returns` and a type |
 | `lazy` | before a parameter's name |
 | `captures` | after `mutates`, at the end of a function type |
@@ -176,7 +178,8 @@ end_label = Label | TestName
 function_decl = [ policy NEWLINE ] [ visibility ] [ 'static' ] 'function' any_name
                 '(' [ parameters ] ')' [ uses_clause ]
                 [ 'returns' [ 'borrowed' ] type ] [ 'throws' type ] [ where_clause ]
-                function_body 'end' [ end_label ]
+                function_body 'end' [ end_label ] [ unrun_body ]
+unrun_body    = 'unrun' Label function_body 'end' [ end_label ]
 any_name      = Name | keyword
 policy        = '@' 'policy' ( type | 'self' '.' Name )
 
@@ -188,7 +191,8 @@ convention    = 'mutates' | 'consumes' | 'sets'
 function_body = NEWLINE [ INDENT { statement NEWLINE }+ DEDENT ]
 ```
 
-`policy` stands above a message of a [service](#services).
+`policy` stands above a message of a [service](#services), and `unrun_body` follows a message of a service that
+`discards`.
 
 A function states its preconditions with `requires` lines, before its other statements:
 
@@ -254,19 +258,22 @@ end 'main'
 ### Services
 
 ```text
-service_decl = [ visibility ] 'service' Name [ 'is' 'noncopyable' ] [ uses_clause ] [ conforms_clause ]
-               [ where_clause ] NEWLINE
+service_decl = [ visibility ] 'service' Name [ service_end ] [ 'is' 'noncopyable' ] [ uses_clause ]
+               [ conforms_clause ] [ where_clause ] NEWLINE
                [ INDENT { type_member NEWLINE }+ DEDENT ]
                'end' [ end_label ]
+service_end  = 'drains' | 'discards'
 ```
 
 The `export` and `public` instance methods of a service are its messages. `spawn` starts one
-(see [spawn, async, await](#spawn-async-await)).
+(see [spawn, async, await](#spawn-async-await)). `service_end` says what a stop does with the messages still queued: a
+service that `drains` runs them, and one that `discards` runs none of them, but the `unrun_body` of each that has one. A
+service that says neither drains.
 
 ```maxon
 typealias Count = int(0 to 1000)
 
-service Tally
+service Tally drains
 	var count as Count
 
 	static function create() returns Self
@@ -287,8 +294,7 @@ function main() returns ExitCode
 	try tally.add(3) otherwise ignore
 	let n = try await tally.total() otherwise 0
 	print("{n}\n")
-	tally.handle.shutdown()
-	tally.wait()
+	tally.stop()
 	return 0
 end 'main'
 ```

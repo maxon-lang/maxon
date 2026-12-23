@@ -193,10 +193,10 @@ type ListStacks
 	var ids_ClosureExpr_Params as ListStack with diag.U32
 	var ids_ClosureExpr_Body as ListStack with diag.U32
 	var ptr_Param as ListStack with ast.Param
+	var ptr_FuncDecl as ListStack with ast.FuncDecl
 	var ptr_AliasDecl as ListStack with ast.AliasDecl
 	var ptr_FieldDecl as ListStack with ast.FieldDecl
 	var ptr_ConstDecl as ListStack with ast.ConstDecl
-	var ptr_FuncDecl as ListStack with ast.FuncDecl
 	var ptr_EnumCaseDecl as ListStack with ast.EnumCaseDecl
 	var ptr_UnionCaseDecl as ListStack with ast.UnionCaseDecl
 	var ptr_TypeParam as ListStack with ast.TypeParam
@@ -204,7 +204,7 @@ type ListStacks
 	var ptr_FuncSig as ListStack with ast.FuncSig
 
 	static function new() returns ListStacks
-		return ListStacks{ids_TypeRef_Qualifier: ListStack.new(), ids_FuncType_Params: ListStack.new(), ids_TypeRef_Elems: ListStack.new(), ids_aliasTypeArgs: ListStack.new(), ids_TypeRef_TypeArgs: ListStack.new(), ids_Constraint_Bounds: ListStack.new(), ids_conformsClause: ListStack.new(), ids_extendsClause: ListStack.new(), ids_FuncSig_Requires: ListStack.new(), ids_block: ListStack.new(), ids_funcBody: ListStack.new(), ids_DestructStmt_Names: ListStack.new(), ids_TupleAssignStmt_Targets: ListStack.new(), ids_IfStmt_Else: ListStack.new(), ids_IfStmt_Then: ListStack.new(), ids_IfTryStmt_Else: ListStack.new(), ids_ForStmt_Settings: ListStack.new(), ids_ForStmt_Vars: ListStack.new(), ids_TryStmt_Handler: ListStack.new(), ids_MatchCore_Arms: ListStack.new(), ids_MatchArm_Patterns: ListStack.new(), ids_Pattern_Bindings: ListStack.new(), ids_CallExpr_Args: ListStack.new(), ids_TupleExpr_Elems: ListStack.new(), ids_StructLitExpr_Fields: ListStack.new(), ids_CollectionLitExpr_Elems: ListStack.new(), ids_CollectionLitExpr_Values: ListStack.new(), ids_ClosureExpr_Params: ListStack.new(), ids_ClosureExpr_Body: ListStack.new(), ptr_Param: ListStack.new(), ptr_AliasDecl: ListStack.new(), ptr_FieldDecl: ListStack.new(), ptr_ConstDecl: ListStack.new(), ptr_FuncDecl: ListStack.new(), ptr_EnumCaseDecl: ListStack.new(), ptr_UnionCaseDecl: ListStack.new(), ptr_TypeParam: ListStack.new(), ptr_Constraint: ListStack.new(), ptr_FuncSig: ListStack.new()}
+		return ListStacks{ids_TypeRef_Qualifier: ListStack.new(), ids_FuncType_Params: ListStack.new(), ids_TypeRef_Elems: ListStack.new(), ids_aliasTypeArgs: ListStack.new(), ids_TypeRef_TypeArgs: ListStack.new(), ids_Constraint_Bounds: ListStack.new(), ids_conformsClause: ListStack.new(), ids_extendsClause: ListStack.new(), ids_FuncSig_Requires: ListStack.new(), ids_block: ListStack.new(), ids_funcBody: ListStack.new(), ids_DestructStmt_Names: ListStack.new(), ids_TupleAssignStmt_Targets: ListStack.new(), ids_IfStmt_Else: ListStack.new(), ids_IfStmt_Then: ListStack.new(), ids_IfTryStmt_Else: ListStack.new(), ids_ForStmt_Settings: ListStack.new(), ids_ForStmt_Vars: ListStack.new(), ids_TryStmt_Handler: ListStack.new(), ids_MatchCore_Arms: ListStack.new(), ids_MatchArm_Patterns: ListStack.new(), ids_Pattern_Bindings: ListStack.new(), ids_CallExpr_Args: ListStack.new(), ids_TupleExpr_Elems: ListStack.new(), ids_StructLitExpr_Fields: ListStack.new(), ids_CollectionLitExpr_Elems: ListStack.new(), ids_CollectionLitExpr_Values: ListStack.new(), ids_ClosureExpr_Params: ListStack.new(), ids_ClosureExpr_Body: ListStack.new(), ptr_Param: ListStack.new(), ptr_FuncDecl: ListStack.new(), ptr_AliasDecl: ListStack.new(), ptr_FieldDecl: ListStack.new(), ptr_ConstDecl: ListStack.new(), ptr_EnumCaseDecl: ListStack.new(), ptr_UnionCaseDecl: ListStack.new(), ptr_TypeParam: ListStack.new(), ptr_Constraint: ListStack.new(), ptr_FuncSig: ListStack.new()}
 	end 'new'
 
 	function reset(mutates self)
@@ -238,10 +238,10 @@ type ListStacks
 		ids_ClosureExpr_Params.reset()
 		ids_ClosureExpr_Body.reset()
 		ptr_Param.reset()
+		ptr_FuncDecl.reset()
 		ptr_AliasDecl.reset()
 		ptr_FieldDecl.reset()
 		ptr_ConstDecl.reset()
-		ptr_FuncDecl.reset()
 		ptr_EnumCaseDecl.reset()
 		ptr_UnionCaseDecl.reset()
 		ptr_TypeParam.reset()
@@ -318,6 +318,7 @@ function parseFuncDecl(mutates p Parser) returns ast.FuncDecl throws SyntaxError
 	let t = p.curStart()
 	var n = ast.newFuncDecl(p.tree, start: t)
 	let mark_n_Params = p.lists.ptr_Param.mark()
+	let mark_n_Unrun = p.lists.ptr_FuncDecl.mark()
 	if p.at(TokenKind.at) 'b1'
 		try p.pass(TokenKind.at, what: "'@'")
 		n.isAnnotated = true
@@ -409,10 +410,33 @@ function parseFuncDecl(mutates p Parser) returns ast.FuncDecl throws SyntaxError
 		let v17 = try parseEndLabel(p)
 		n.endRef = v17
 	end 'b21'
-	let v18 = p.lists.ptr_Param.take(mark_n_Params)
-	n.params = v18
+	if p.at(TokenKind.name) and p.atUnrun() 'b22'
+		let v18 = try parseUnrunDecl(p)
+		p.lists.ptr_FuncDecl.push(v18)
+	end 'b22'
+	let v19 = p.lists.ptr_Param.take(mark_n_Params)
+	n.params = v19
+	let v20 = p.lists.ptr_FuncDecl.take(mark_n_Unrun)
+	n.unrun = v20
 	return n
 end 'parseFuncDecl'
+
+function parseUnrunDecl(mutates p Parser) returns ast.FuncDecl throws SyntaxError
+	let t = p.curStart()
+	var n = ast.newFuncDecl(p.tree, start: t)
+	try p.pass(TokenKind.name, what: "a name")
+	let v1 = try p.expect(TokenKind.label, what: "a label")
+	n.unrunLabel = p.text(v1)
+	let v2 = try parseFuncBody(p)
+	n.body = v2
+	let v3 = try parseBlockEnd(p)
+	n.closer = v3
+	if p.inSet(lookahead6) 'b1'
+		let v4 = try parseEndLabel(p)
+		n.endRef = v4
+	end 'b1'
+	return n
+end 'parseUnrunDecl'
 
 function parseParam(mutates p Parser) returns ast.Param throws SyntaxError
 	let t = p.curStart()
@@ -513,80 +537,84 @@ function parseTypeDecl(mutates p Parser) returns ast.TypeDecl throws SyntaxError
 	let v2 = try p.expect(TokenKind.name, what: "a name")
 	try p.declares(v2)
 	n.name = p.text(v2)
-	if p.at(TokenKind.kw_is) 'b6'
+	if p.at(TokenKind.name) and p.atServiceEnd() 'b6'
+		let v3 = try p.expect(TokenKind.name, what: "a name")
+		n.ending = p.text(v3)
+	end 'b6'
+	if p.at(TokenKind.kw_is) 'b7'
 		try p.pass(TokenKind.kw_is, what: "'is'")
 		try p.pass(TokenKind.kw_noncopyable, what: "'noncopyable'")
 		n.isNoncopyable = true
-	end 'b6'
-	if p.at(TokenKind.kw_uses) 'b7'
-		let v3 = try parseUsesClause(p)
-		n.typeParams = v3
 	end 'b7'
-	if p.at(TokenKind.kw_implements) 'b8'
-		let v4 = try parseConformsClause(p)
-		n.conforms = v4
+	if p.at(TokenKind.kw_uses) 'b8'
+		let v4 = try parseUsesClause(p)
+		n.typeParams = v4
 	end 'b8'
-	if p.at(TokenKind.kw_where) 'b9'
-		let v5 = try parseWhereClause(p)
-		n.whereList = v5
+	if p.at(TokenKind.kw_implements) 'b9'
+		let v5 = try parseConformsClause(p)
+		n.conforms = v5
 	end 'b9'
-	let v6 = try p.expect(TokenKind.newline, what: "the end of the line")
-	try p.opensMembers(v6)
-	if p.at(TokenKind.indent) 'b10'
-		let v7 = try p.expect(TokenKind.indent, what: "an indented line")
-		try p.passesMembers(v7)
-		if p.at(TokenKind.kw_typealias) or (p.at(TokenKind.kw_export) and p.peekIs(TokenKind.kw_typealias)) or (p.at(TokenKind.kw_public) and p.peekIs(TokenKind.kw_typealias)) 'b11'
-			let v8 = try parseAliasDecl(p)
-			p.lists.ptr_AliasDecl.push(v8)
-		end 'b11' else if p.inSet(lookahead18) or (p.at(TokenKind.kw_export) and p.peekIn(lookahead18)) or (p.at(TokenKind.kw_public) and p.peekIn(lookahead18)) 'b12'
-			let v9 = try parseFieldDecl(p)
-			p.lists.ptr_FieldDecl.push(v9)
-		end 'b12' else if ((p.at(TokenKind.kw_export) and p.peekIs(TokenKind.kw_static)) or (p.at(TokenKind.kw_public) and p.peekIs(TokenKind.kw_static)) or (p.at(TokenKind.kw_static) and p.peekIs(TokenKind.kw_let))) and p.atStaticLet() 'b13'
-			let v10 = try parseStaticLetDecl(p)
-			p.lists.ptr_ConstDecl.push(v10)
-		end 'b13' else if p.inSet(lookahead19) 'b14'
-			let v11 = try parseFuncDecl(p)
-			p.lists.ptr_FuncDecl.push(v11)
-		end 'b14' else 'b15'
-			throw p.expected("'@', 'export', 'function', 'let', 'public', 'static', 'typealias' or 'var'")
-		end 'b15'
-		let v12 = try p.expect(TokenKind.newline, what: "the end of the line")
-		try p.passesMembers(v12)
-		while p.inSet(lookahead20) 'b16'
-			if p.at(TokenKind.kw_typealias) or (p.at(TokenKind.kw_export) and p.peekIs(TokenKind.kw_typealias)) or (p.at(TokenKind.kw_public) and p.peekIs(TokenKind.kw_typealias)) 'b17'
-				let v13 = try parseAliasDecl(p)
-				p.lists.ptr_AliasDecl.push(v13)
-			end 'b17' else if p.inSet(lookahead18) or (p.at(TokenKind.kw_export) and p.peekIn(lookahead18)) or (p.at(TokenKind.kw_public) and p.peekIn(lookahead18)) 'b18'
-				let v14 = try parseFieldDecl(p)
-				p.lists.ptr_FieldDecl.push(v14)
-			end 'b18' else if ((p.at(TokenKind.kw_export) and p.peekIs(TokenKind.kw_static)) or (p.at(TokenKind.kw_public) and p.peekIs(TokenKind.kw_static)) or (p.at(TokenKind.kw_static) and p.peekIs(TokenKind.kw_let))) and p.atStaticLet() 'b19'
-				let v15 = try parseStaticLetDecl(p)
-				p.lists.ptr_ConstDecl.push(v15)
-			end 'b19' else if p.inSet(lookahead19) 'b20'
-				let v16 = try parseFuncDecl(p)
-				p.lists.ptr_FuncDecl.push(v16)
-			end 'b20' else 'b21'
-				throw p.expected("'@', 'export', 'function', 'let', 'public', 'static', 'typealias' or 'var'")
-			end 'b21'
-			let v17 = try p.expect(TokenKind.newline, what: "the end of the line")
-			try p.passesMembers(v17)
-		end 'b16'
-		try p.pass(TokenKind.dedent, what: "the end of the indented lines")
+	if p.at(TokenKind.kw_where) 'b10'
+		let v6 = try parseWhereClause(p)
+		n.whereList = v6
 	end 'b10'
-	let v18 = try parseBlockEnd(p)
-	n.closer = v18
-	if p.inSet(lookahead6) 'b22'
-		let v19 = try parseEndLabel(p)
-		n.endRef = v19
-	end 'b22'
-	let v20 = p.lists.ptr_AliasDecl.take(mark_n_Aliases)
-	n.aliases = v20
-	let v21 = p.lists.ptr_FieldDecl.take(mark_n_Fields)
-	n.fields = v21
-	let v22 = p.lists.ptr_ConstDecl.take(mark_n_Statics)
-	n.statics = v22
-	let v23 = p.lists.ptr_FuncDecl.take(mark_n_Methods)
-	n.methods = v23
+	let v7 = try p.expect(TokenKind.newline, what: "the end of the line")
+	try p.opensMembers(v7)
+	if p.at(TokenKind.indent) 'b11'
+		let v8 = try p.expect(TokenKind.indent, what: "an indented line")
+		try p.passesMembers(v8)
+		if p.at(TokenKind.kw_typealias) or (p.at(TokenKind.kw_export) and p.peekIs(TokenKind.kw_typealias)) or (p.at(TokenKind.kw_public) and p.peekIs(TokenKind.kw_typealias)) 'b12'
+			let v9 = try parseAliasDecl(p)
+			p.lists.ptr_AliasDecl.push(v9)
+		end 'b12' else if p.inSet(lookahead18) or (p.at(TokenKind.kw_export) and p.peekIn(lookahead18)) or (p.at(TokenKind.kw_public) and p.peekIn(lookahead18)) 'b13'
+			let v10 = try parseFieldDecl(p)
+			p.lists.ptr_FieldDecl.push(v10)
+		end 'b13' else if ((p.at(TokenKind.kw_export) and p.peekIs(TokenKind.kw_static)) or (p.at(TokenKind.kw_public) and p.peekIs(TokenKind.kw_static)) or (p.at(TokenKind.kw_static) and p.peekIs(TokenKind.kw_let))) and p.atStaticLet() 'b14'
+			let v11 = try parseStaticLetDecl(p)
+			p.lists.ptr_ConstDecl.push(v11)
+		end 'b14' else if p.inSet(lookahead19) 'b15'
+			let v12 = try parseFuncDecl(p)
+			p.lists.ptr_FuncDecl.push(v12)
+		end 'b15' else 'b16'
+			throw p.expected("'@', 'export', 'function', 'let', 'public', 'static', 'typealias' or 'var'")
+		end 'b16'
+		let v13 = try p.expect(TokenKind.newline, what: "the end of the line")
+		try p.passesMembers(v13)
+		while p.inSet(lookahead20) 'b17'
+			if p.at(TokenKind.kw_typealias) or (p.at(TokenKind.kw_export) and p.peekIs(TokenKind.kw_typealias)) or (p.at(TokenKind.kw_public) and p.peekIs(TokenKind.kw_typealias)) 'b18'
+				let v14 = try parseAliasDecl(p)
+				p.lists.ptr_AliasDecl.push(v14)
+			end 'b18' else if p.inSet(lookahead18) or (p.at(TokenKind.kw_export) and p.peekIn(lookahead18)) or (p.at(TokenKind.kw_public) and p.peekIn(lookahead18)) 'b19'
+				let v15 = try parseFieldDecl(p)
+				p.lists.ptr_FieldDecl.push(v15)
+			end 'b19' else if ((p.at(TokenKind.kw_export) and p.peekIs(TokenKind.kw_static)) or (p.at(TokenKind.kw_public) and p.peekIs(TokenKind.kw_static)) or (p.at(TokenKind.kw_static) and p.peekIs(TokenKind.kw_let))) and p.atStaticLet() 'b20'
+				let v16 = try parseStaticLetDecl(p)
+				p.lists.ptr_ConstDecl.push(v16)
+			end 'b20' else if p.inSet(lookahead19) 'b21'
+				let v17 = try parseFuncDecl(p)
+				p.lists.ptr_FuncDecl.push(v17)
+			end 'b21' else 'b22'
+				throw p.expected("'@', 'export', 'function', 'let', 'public', 'static', 'typealias' or 'var'")
+			end 'b22'
+			let v18 = try p.expect(TokenKind.newline, what: "the end of the line")
+			try p.passesMembers(v18)
+		end 'b17'
+		try p.pass(TokenKind.dedent, what: "the end of the indented lines")
+	end 'b11'
+	let v19 = try parseBlockEnd(p)
+	n.closer = v19
+	if p.inSet(lookahead6) 'b23'
+		let v20 = try parseEndLabel(p)
+		n.endRef = v20
+	end 'b23'
+	let v21 = p.lists.ptr_AliasDecl.take(mark_n_Aliases)
+	n.aliases = v21
+	let v22 = p.lists.ptr_FieldDecl.take(mark_n_Fields)
+	n.fields = v22
+	let v23 = p.lists.ptr_ConstDecl.take(mark_n_Statics)
+	n.statics = v23
+	let v24 = p.lists.ptr_FuncDecl.take(mark_n_Methods)
+	n.methods = v24
 	return n
 end 'parseTypeDecl'
 

@@ -171,17 +171,20 @@ function addFunctionBlock(tree ast.Tree, f ast.FuncDecl, span FileTree, topLevel
 	let closer = closerOf(tree, endRef: f.endRef, span: span)
 	let until = untilOf(tree, closerNode: f.closer, endRef: f.endRef, span: span)
 	let (name, at) = listedNameOf(tree, f: f)
-	into.push(Block.make(BlockKind.function, name: name.clone(), opener: span.byteOf(start), nameAt: span.byteOf(at), closer: closer, until: until, topLevel: topLevel))
+	// Nothing but its own end names an unrun body's label.
+	let kind = BlockKind.function if f.unrunLabel.isEmpty() else BlockKind.labelled
+	into.push(Block.make(kind, name: name.clone(), opener: span.byteOf(start), nameAt: span.byteOf(at), closer: closer, until: until, topLevel: topLevel))
 end 'addFunctionBlock'
 
-// listedNameOf is the name a function is listed under, and where it starts: a test's is the text inside the quotes of its header.
+// listedNameOf is the name a function is listed under, and where it starts: a test's and an unrun body's is the text inside the
+// quotes of its header.
 function listedNameOf(tree ast.Tree, f ast.FuncDecl) returns (String, Count)
-	if f.testName.isEmpty() then return (f.name.clone(), declarationNameStart(tree, id: f.id))
+	if f.testName.isEmpty() and f.unrunLabel.isEmpty() then return (f.name.clone(), declarationNameStart(tree, id: f.id))
 	var at = tree.startOf(f.id) as Count
 	while at < tree.text.byteLength() and tree.text.byteAt(at) != QuoteByte 'quote'
 		at = at + 1
 	end 'quote'
-	return (f.testName.clone(), table.successor(at))
+	return (ast.sourceName(f), table.successor(at))
 end 'listedNameOf'
 
 function addNamedBlock(tree ast.Tree, id ast.NodeID, kind BlockKind, closerNode ast.NodeID, endRef ast.NodeID, span FileTree, mutates into Blocks)

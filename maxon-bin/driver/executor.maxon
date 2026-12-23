@@ -108,11 +108,11 @@ service Station
 		if receive(ctx, task: task, arrival: arrival) then runModule(ctx, task: task)
 	end 'arrive'
 
-	// stop records that the compile was asked to stop: every task of the module not yet started is skipped.
+	// skipRest records that the compile was asked to stop: every task of the module not yet started is skipped.
 	@policy Keep
-	export function stop(mutates self)
+	export function skipRest(mutates self)
 		stopped = true
-	end 'stop'
+	end 'skipRest'
 
 	// receive takes in what an input gave task, and gives whether the task may start.
 	function receive(mutates self, ctx frozen with Context, task Count, consumes arrival Arrival) returns bool
@@ -182,7 +182,7 @@ service ProjectStation
 	// ended is what the compile's last task gives the compile's caller (result), and answered whether it has given it.
 	var ended as CompileEnd
 	var answered as bool
-	// stopped is whether the compile was asked to stop (stop).
+	// stopped is whether the compile was asked to stop (stopAsked).
 	var stopped as bool
 	// delivered is the set of files the link placed (linkUnits).
 	var delivered as Option with ast.Delivery
@@ -203,16 +203,16 @@ service ProjectStation
 		if receive(ctx, task: task, arrival: arrival) then runProject(ctx, task: task)
 	end 'arrive'
 
-	// stop is what the runtime posts once the compile's stop request has ended (PreparedCompile.start): the project records it and tells
-	// each module's service, which skips every task not yet started. A compile that has answered has nothing left to stop, and
-	// its modules' services may have ended.
-	export function stop(mutates self, consumes stations Array with Station.handle)
+	// stopAsked is what the runtime posts once the compile's stop request has ended (PreparedCompile.start): the project records it
+	// and tells each module's service, which skips every task not yet started. A compile that has answered has nothing left to stop,
+	// and its modules' services may have ended.
+	export function stopAsked(mutates self, consumes stations Array with Station.handle)
 		stopped = true
 		if answered then return
 		for station in stations 'stations'
-			try station.stop() otherwise panic("driver: a module's service ended before the compile")
+			try station.skipRest() otherwise panic("driver: a module's service ended before the compile")
 		end 'stations'
-	end 'stop'
+	end 'stopAsked'
 
 	// taskEnded keeps what became of task, which a module's service ran.
 	export function taskEnded(mutates self, task Count, state TaskState, consumes found diag.ErrorList, stage Stage, module Count, consumes timing TaskTiming)
@@ -692,7 +692,7 @@ type PreparedCompile
 		let station = spawn ProjectStation.create(p, ready: ready, errs: errs, makesProgram: makesProgram, modules: modules, timings: timings)
 		let signal = spawn Signal.create()
 		match stop 'stop'
-			some(request) then request.notifyStopped(station.handle.post(ProjectStation.Message.stop(handles.clone())))
+			some(request) then request.notifyStopped(station.handle.post(ProjectStation.Message.stopAsked(handles.clone())))
 			none then break 'stop'
 		end 'stop'
 		let ctx = freeze(Context.make(c, graph: graph, memory: freeze(memory), stations: handles, project: station.handle, signal: signal.handle))

@@ -321,10 +321,11 @@ entry	BytesWriteWord	rt.bytes.writeWord	Source	call	write	first	-	-	collection=0
 entry	ServiceNew	rt.service.new	Source	call	change	other	lent	0	-	wasi	(state, name) -> handle: a service, a cown that holds its state and its mailbox's gate, whose state the factory's behaviour stores when it is 0. name is a datum of one String, the service type's name as the wait names of its handlers spell it (ir.waitName)
 entry	ServiceReserve	rt.service.reserve	Source	call	change	other	-	-	-	wasi	(handle) -> the service's record, or the SendError case plus 1, below the least record (sendRecordFloor): takes a place in the service's mailbox for a message, unless the service is shut down, and slows the sender when the service is behind
 entry	ServiceStart	rt.service.start	Source	call	change	other	-	-	-	wasi	(state address): what the behaviour of a message calls as it starts, which gives its place in the mailbox back and makes the service the one its green thread runs a message of
+entry	ServiceEndStart	rt.service.endStart	Source	call	change	other	-	-	-	wasi	(state address): rt.service.start of the behaviour that ends the service's state, which marks the end started, so that a posted message queued behind it is dropped
 entry	ServiceShutdown	rt.service.shutdown	Source	call	change	other	-	-	-	wasi	(handle) -> bool: closes the service's mailbox, so every later send fails with serviceStopped; the messages queued still run. True where this call closed it, with a place in the gate for the behaviour that ends the state, which the compiled code then queues
 entry	ServiceStopNow	rt.service.stopNow	Source	call	change	other	-	-	-	wasi	(handle) -> bool: closes the service's mailbox and ends it at once: the messages queued are not handled, the awaits of their replies fail with serviceStopped, and the senders it slows are let go; true where this call closed it, as rt.service.shutdown
-entry	ServiceStopSelf	rt.service.stopSelf	Source	call	change	other	-	-	-	wasi	() -> bool: rt.service.shutdown of the service whose message runs, which self.stop() calls; false off a message
-entry	ServiceStopNowSelf	rt.service.stopNowSelf	Source	call	change	other	-	-	-	wasi	() -> bool: rt.service.stopNow of the service whose message runs, which self.stopNow() calls; false off a message
+entry	ServiceStopSelf	rt.service.stopSelf	Source	call	change	other	-	-	-	wasi	() -> bool: rt.service.shutdown of the service whose code runs, which a one-shot's stop of a service that drains calls; false off a message
+entry	ServiceStopNowSelf	rt.service.stopNowSelf	Source	call	change	other	-	-	-	wasi	() -> bool: rt.service.stopNow of the service whose code runs, which a one-shot's stop of a service that discards calls; false off a message
 entry	ServiceSelfHandle	rt.service.selfHandle	Source	call	change	other	-	-	-	wasi	() -> handle: the handle of the service whose message runs, which self.handle gives; off a message, where a state that a throwing factory made calls it, it panics
 entry	ServicePostedCancel	rt.service.postedCancel	Source	call	change	other	-	-	-	wasi	(record): queues the record of a posted message that no registration took as cancelled, so its thunk drops what it holds
 entry	TimerNew	rt.timer.new	Source	call	change	other	lent	-	-	wasi	(ms, period, record) -> timer: a timer armed to queue a posted message's record on its service in ms milliseconds, at most about 146 years; period is 0 for one fire, or a Ticker's period in milliseconds
@@ -334,11 +335,11 @@ entry	TimerReset	rt.timer.reset	Source	call	change	other	-	-	-	wasi	(timer, ms) 
 entry	TimerCancel	rt.timer.cancel	Source	call	change	other	-	-	-	wasi	(timer): the end of the timer's handle: its armed record and a fire queued and not started are dropped, and the timer is freed once no record names it
 entry	ServiceNotifyStopped	rt.service.notifyStopped	Source	call	change	other	-	-	-	wasi	(handle, record): registers a posted message's record, which the service's end queues on the service it names, as rt.service.stopped registers a watch
 entry	ServicePostedHold	rt.service.postedHold	Source	call	change	other	lent	-	-	wasi	(record, handle) -> record: gives the record of a posted message, which the compiled code made with no acquire, its hold on the handle's service, or on the table's ended record where that service has ended
-entry	ServicePostedStart	rt.service.postedStart	Source	call	change	other	-	-	-	wasi	(state address, horizon) -> 0 to run the message, 1 to drop what it holds: what the behaviour of a posted message calls as it starts, in place of rt.service.start, which takes no place in the gate; horizon is the shedding horizon's word plus 1, or 0
+entry	ServicePostedStart	rt.service.postedStart	Source	call	change	other	-	-	-	wasi	(state address, horizon) -> 0 to run the message, 1 to drop what it holds, 2 to run its unrun body where its kind has one and else drop it (a stop at once dropped it): what the behaviour of a posted message calls as it starts, in place of rt.service.start, which takes no place in the gate; horizon is the shedding horizon's word plus 1, or 0
 entry	ServiceStopped	rt.service.stopped	Source	call	change	other	lent	result	-	wasi	(handle) -> promise: a watch of the service's end, which its completion gives: its last behaviour has run and every service it ended as their owner has completed; at once for a stale handle
 entry	ServiceFreed	rt.service.freed	Source	call	change	other	-	-	-	wasi	(record): what the drop routine of a service's handle type, which a behaviour's thunk calls with the record's last hold, calls before it ends the state: it frees the record's words and gives the record back to the table once the service has completed
-entry	ServiceAdopt	rt.service.adopt	Source	call	change	other	-	-	-	wasi	(handle): what an owner's shutdown and stopNow and a one-shot call first: the service whose message, factory or finish runs, if any, itself or in a coroutine or a part of a parallel loop of it, waits for the owner's service to complete before it completes itself
-entry	ServiceStopStart	rt.service.stopStart	Source	call	change	other	-	-	-	wasi	(state address) -> 0 to run the message, 1 where its service was stopped at once: rt.service.start of a message of a type that implements StopsNow
+entry	ServiceAdopt	rt.service.adopt	Source	call	change	other	-	-	-	wasi	(handle) -> bool: what an owner's stop and shutdown and a one-shot call first: the service whose message, factory or finish runs, if any, itself or in a coroutine or a part of a parallel loop of it, waits for the owner's service to complete before it completes itself; false where no service does, whose end of an owner by stop() or a one-shot then waits
+entry	ServiceStopStart	rt.service.stopStart	Source	call	change	other	-	-	-	wasi	(state address) -> 0 to run the message, 1 where its service was stopped at once: rt.service.start of a message of a type whose stop may drop it
 entry	ServiceIsStopRequested	rt.service.isStopRequested	Source	call	change	other	-	-	-	wasi	(handle) -> bool: whether the service was shut down or stopped at once, or has ended, a stale handle's included: a read of another thread's writes, which a loop may repeat until it changes
 entry	ServiceMostQueued	rt.service.mostQueued	Source	call	change	other	-	-	-	wasi	(handle) -> count: the most messages a slowed send to the service found queued with its own
 entry	ServiceNewPending	rt.service.newPending	Source	call	change	other	lent	0	-	wasi	(state, words, name) -> handle: rt.service.new of a service whose type has message kinds of a CoalescingPolicy, with a pending word for each after the service's own
@@ -944,6 +945,7 @@ function	BytesWriteWord	bytesWriteWord(array Count, at Count, word Count, width 
 function	ServiceNew	serviceCreate(state Count, name Count) Count
 function	ServiceReserve	serviceReserve(handle Count) Count
 function	ServiceStart	serviceStart(state Count)
+function	ServiceEndStart	serviceEndStart(state Count)
 function	ServiceShutdown	shutdownCloses(handle Count) Bool
 function	ServiceStopNow	stopNowCloses(handle Count) Bool
 function	ServiceStopSelf	stopSelfCloses() Bool
@@ -961,7 +963,7 @@ function	TimerCancel	timerCancel(timer Count)
 function	ServicePostedHold	servicePostedHold(record Count, handle Count) Count
 function	ServicePostedStart	servicePostedStart(state Count, horizon Count) Count
 function	ServiceFreed	serviceFreed(record Count)
-function	ServiceAdopt	serviceAdopt(handle Count)
+function	ServiceAdopt	serviceAdopt(handle Count) Bool
 function	ServiceIsStopRequested	serviceIsStopRequested(handle Count) Bool
 function	ServiceMostQueued	serviceMostQueued(handle Count) Count
 function	ServiceNewPending	serviceCreatePending(state Count, words Count, name Count) Count

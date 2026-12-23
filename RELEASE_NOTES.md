@@ -256,6 +256,24 @@ release's version as its heading when the release is cut.
 
 #### Services
 
+- A service says on its declaration how it ends, in the word after its name, and whoever stops it no longer chooses:
+  `service Log drains` runs the messages still queued, `service Cache discards` drops them. `StopsNow`, `stopNow()`,
+  `self.stop()` and `self.stopNow()` are gone.
+  Fix: write `discards` after the name of a service that was stopped with `stopNow()`, and `drains` after one whose queued
+  messages must run (a service that says neither drains), and remove `implements StopsNow` and `extends StopsNow`. Write
+  `o.stop()` for an owner's `o.stopNow()`, `h.requestStop()` for a handle's, and `self.handle.requestStop()` for
+  `self.stop()` and `self.stopNow()`. A service that was stopped both ways takes one end: of a `discards` one, `await` a
+  reply before the stop whose queued messages must run. Of a service that now drains, an await's error no longer has the
+  `serviceStopped` that `StopsNow` added: remove that arm.
+- A service's method named `stop`, and a message named `requestStop`, are `E3973`, since the owner and every handle have a
+  method of the name.
+  Fix: rename the method, and the interface requirement it meets.
+- A message posted to a service behind its stop is dropped on every service, not only on one that implements `Ends`.
+  Fix: ask for the stop after the last post you need.
+- `_ = spawn W.f()` in `main`, a test, or a coroutine or `parallel` loop of theirs returns once the service has ended,
+  where 0.7.0 went on at once and could return from `main` before the service had run anything.
+  Fix: where the caller must go on while the service works, bind the owner, `let worker = spawn W.f()`, and call
+  `worker.stop()` where its end is needed.
 - A `static let`, `static function` or nested `typealias` named `handle` or `owner` in a service or an extension of it
   conflicts with the type the compiler declares (`E3006`). Fields, instance methods and messages can keep either name.
   Fix: rename the static member or typealias and update its uses.
@@ -265,8 +283,8 @@ release's version as its heading when the release is cut.
   refuses messages may stay in a `let` field.
   Fix: declare the field `var`, as `var sampler as KeepEveryThird`; `maxon fix` does it.
 - A message of a generic service that takes what nothing says is droppable, such as a `Crate with T`, has a send error of
-  its own at every type argument, `Keeper.take.sendError with X`, unless it names a policy other than `Keep` or its service
-  implements `StopsNow`. A function that sends it and says `throws SendError`, a `match` of its error's cases that binds no
+  its own at every type argument, `Keeper.take.sendError with X`, unless it names a policy other than `Keep`. A function
+  that sends it and says `throws SendError`, a `match` of its error's cases that binds no
   payload, `otherwise ignore` in generic code over an unbounded `U`, and a `try await` whose one handler named the errors of
   both the send and the reply (`E3991`) no longer compile.
   Fix: write `throws Keeper.take.sendError with X`; bind each arm's payload and move it on; handle the send and the await
@@ -274,12 +292,13 @@ release's version as its heading when the release is cut.
   generic code.
 - A generic service is held at each instance to what only that instance can tell of a value that cannot be dropped. A spawn
   is refused where a message or its factory takes one as a `let` (`E3966`), a message's policy may drop it (`E3967`) or the
-  service implements `StopsNow` (`E3969`), and so is a send of a message that only the sender's module gives the instance,
-  by a conformance the spawning module does not see; a post of such a message is `E3968`, and its handle becomes no
-  interface handle whose send would drop it (`E3177`). 0.7.0 compiled these and dropped the value without its destructor.
-  Fix: declare the parameter `consumes`, name `@policy Keep`, remove `implements StopsNow`, or add
-  `where T implements Droppable` to the message, which makes it no message of that instance; send the value instead of
-  posting it, and send through the service's own handle.
+  service is declared `discards` and the message has no `unrun` body (`E3958`), and so is a send of a message that only the sender's
+  module gives the instance, by a conformance the spawning module does not see; a post of such a message is `E3968`, and
+  its handle becomes no interface handle whose send would drop it (`E3177`). 0.7.0 compiled these and dropped the value
+  without its destructor.
+  Fix: declare the parameter `consumes`, name `@policy Keep`, give a message of a `discards` service an `unrun` body that
+  ends the value, or add `where T implements Droppable` to the message, which makes it no message of that instance; send
+  the value instead of posting it, and send through the service's own handle.
 - A post of a message whose `where` its service's instance does not meet is `E3017`, as a send of it is; a message posted
   as a variable may be any case, so each kind's `where` must be met.
   Fix: write the case in the post, or meet the bound.
@@ -412,6 +431,14 @@ release's version as its heading when the release is cut.
   file is beside it: `maxon build` leaves it there, `maxon execute` and `maxon test` run their programs with one, and the
   programs of tasks and project files are built with one unless `--no-debug-info`. Without it the program writes offsets
   alone.
+- `service Name drains` and `service Name discards` say what a stop does with the messages still queued. An owner's
+  `stop()` ends the service: in `main` or a test it returns once the service has ended, so what a `drains` service was
+  sent has run before `main` returns; in a message, factory or `finish` it returns at once, and the stopping service ends
+  only after the child.
+- `requestStop()`, on every handle and owner, asks a service to stop and waits for nothing; a message asks for its own
+  service's end with `self.handle.requestStop()`.
+- A message of a `discards` service that takes a value that cannot be dropped, such as a `TcpClient`, has a second body,
+  `end 'greet' unrun 'dropped'` through `end 'dropped'`, which runs where a stop drops the message and ends the value.
 
 ### Changed
 

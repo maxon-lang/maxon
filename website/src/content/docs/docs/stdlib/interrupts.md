@@ -66,7 +66,7 @@ end 'main'
 ```
 
 ```maxon
-service Shutdown
+service Shutdown drains
 	var signals as Count
 
 	static function create() returns Self
@@ -84,8 +84,7 @@ function main() returns ExitCode
 	var watch = try InterruptWatch.notify([Signal.interrupt], message: shutdown.handle.post(Shutdown.Message.signalled)) otherwise panic("interrupt is watched on every host")
 	watch.rearm(shutdown.handle.post(Shutdown.Message.signalled))
 	watch.cancel()
-	shutdown.handle.shutdown()
-	shutdown.wait()
+	shutdown.stop()
 	return 0
 end 'main'
 ```
@@ -104,7 +103,7 @@ comes. It costs a service, one posted message per signal and one held reply per 
 | `whenSignalled()` | `Promise with (Signal, ReplyStopped)` | Answered at once with the lowest pending signal, taken, or else with the next signal to come, which answers every request then waiting. |
 | `take()` | `Signals` | Takes the pending signals without waiting. |
 
-The alarm's end, `handle.shutdown()` then `wait()`, cancels the watch, so the signal's default is back, and fails a request still waiting with
+The alarm's end, the owner's `stop()`, cancels the watch, so the signal's default is back, and fails a request still waiting with
 `serviceStopped`. An `awaitAny` array holds promises of one type (`E3098`), so work of another type is joined through a coroutine that awaits the
 reply and gives the work's type.
 
@@ -138,8 +137,7 @@ function main() returns ExitCode
 	let first = outcomes.awaitAny() as Count
 	let code = await (try outcomes.remove(first) otherwise panic("awaitAny gives an index of the array"))
 	// The end of the alarm cancels its watch, so that a second Ctrl-C ends the program, and fails the request it holds.
-	alarm.handle.shutdown()
-	alarm.wait()
+	alarm.stop()
 	let other = try outcomes.remove(0) otherwise panic("one promise is left")
 	if first != 0 'signalFirst'
 		// The work lost: it is cancelled where it waits. A graceful stop would await it instead.

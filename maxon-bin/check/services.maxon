@@ -83,9 +83,6 @@ function callSend(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 	var own as ast.FuncID
 	if not methodOf(c, p: p, ms: ms, t: handle, name: name, node: call, method: own, errs: errs) then return ast.noType
 	if own != ast.noFunc 'handleMethod'
-		if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: own).intrinsic == ast.Intrinsic.intrServiceStopNow and not requireStopsNow(c, p: p, ms: ms, node: call, state: ast.serviceState(ms.types, reads: p.types, t: handle), errs: errs) 'undeclared'
-			return ast.noType
-		end 'undeclared'
 		if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: own).intrinsic == ast.Intrinsic.intrServiceStopped 'watch'
 			return callStopped(c, p: p, ms: ms, call: call, handle: handle, own: own, errs: errs)
 		end 'watch'
@@ -97,7 +94,7 @@ function callSend(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 		end 'post'
 		let typed = callOnInstance(c, p: p, ms: ms, call: call, kind: ast.CallKind.callMethod, target: own, instance: handle, errs: errs)
 		let op = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: own).intrinsic
-		if typed != ast.noType and (op == ast.Intrinsic.intrServiceShutdown or op == ast.Intrinsic.intrServiceStopNow) 'stop'
+		if typed != ast.noType and (op == ast.Intrinsic.intrServiceShutdown or op == ast.Intrinsic.intrServiceRequestStop) 'stop'
 			noteStateEnd(c, p: p, ms: ms, call: call, state: ast.serviceState(ms.types, reads: p.types, t: handle))
 		end 'stop'
 		return typed
@@ -145,10 +142,10 @@ function callSend(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 	return replyGiven(c, p: p, ms: ms, call: call, reply: reply, thrown: awaited, kept: kept, errs: errs)
 end 'callSend'
 
-// callOwner types a call through the owner of a service: one of its ends, wait, shutdown and stopNow, each of which consumes
-// it, or else a call through it as through a handle, a message or a handle's own call (a service may not declare a method of
-// the name of an end, E3973). wait waits on the service, another party, until it has ended, so a message, a factory or a finish may not
-// (E3221): it ends an owner by shutdown or stopNow.
+// callOwner types a call through the owner of a service: one of its ends, stop, wait and shutdown, each of which consumes
+// it, or else a call through it as through a handle, a message or a handle's own call (a service may not declare a
+// method of the name of an end, E3973). wait waits on the service, another party, until it has ended, so a message, a factory
+// or a finish may not (E3221). stop is no such wait: there it adopts the service and goes on (runtime/servicetable.maxon).
 function callOwner(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, owner ast.TypeID, name String, mutates errs diag.ErrorList) returns ast.TypeID
 	var own as ast.FuncID
 	if not methodOf(c, p: p, ms: ms, t: owner, name: name, node: call, method: own, errs: errs) then return ast.noType
@@ -158,9 +155,6 @@ function callOwner(mutates c Checker, p ast.Project, mutates ms ast.ModuleState,
 		return callSend(c, p: p, ms: ms, call: call, handle: handle, name: name, errs: errs)
 	end 'throughHandle'
 	let op = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: own).intrinsic
-	if op == ast.Intrinsic.intrServiceOwnerStopNow and not requireStopsNow(c, p: p, ms: ms, node: call, state: state, errs: errs) 'undeclared'
-		return ast.noType
-	end 'undeclared'
 	let typed = callOnInstance(c, p: p, ms: ms, call: call, kind: ast.CallKind.callMethod, target: own, instance: owner, errs: errs)
 	if typed == ast.noType then return ast.noType
 	if op == ast.Intrinsic.intrServiceOwnerWait 'wait'
@@ -170,49 +164,6 @@ function callOwner(mutates c Checker, p ast.Project, mutates ms ast.ModuleState,
 	end 'stop'
 	return typed
 end 'callOwner'
-
-// The stops a message asks of its own service (docs/SUBSET.md, "Stops"): `self.stop()` closes its mailbox as a shutdown does, and
-// `self.stopNow()`, for a type that implements StopsNow, ends it at once. A type that declares a method named stop keeps the
-// name for its own; none declares stopNow (E3973). Each is a call of the built-in floor of its name, which stops the service
-// whose message runs.
-let stopMethod = "stop"
-
-let stopNowMethod = "stopNow"
-
-let stopFloor = "serviceStop"
-
-let stopNowFloor = "serviceStopNow"
-
-// isSelfStop is whether a call that names no method of its receiver's type, content, is `self.stop()` or `self.stopNow()` in
-// a message of that type.
-function isSelfStop(c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, content ast.TypeID, name String) returns bool
-	if name != stopMethod and name != stopNowMethod then return false
-	let callee = ast.memberCallee(ms.tree(), call: call)
-	if not callee.isSome() or ms.tree().kindOf(ast.memberExprObj(ms.tree(), id: callee.unwrap())) != ast.NodeKind.selfExpr 'notSelf'
-		return false
-	end 'notSelf'
-	if c.fn == ast.noFunc or not isMessage(p, ms: ms, method: c.fn) then return false
-	let owner = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.fn).ownerTy
-	return owner != ast.noType and ast.typeEntry(ms.types, reads: p.types, t: owner).effectiveOrigin() == ast.typeEntry(ms.types, reads: p.types, t: content).effectiveOrigin()
-end 'isSelfStop'
-
-// callSelfStop types `self.stop()` or `self.stopNow()` in a message of the type content.
-function callSelfStop(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, content ast.TypeID, name String, mutates errs diag.ErrorList) returns ast.TypeID
-	if name == stopNowMethod and not requireStopsNow(c, p: p, ms: ms, node: call, state: content, errs: errs) 'undeclared'
-		return ast.noType
-	end 'undeclared'
-	let floor = methodNamed(p, ms: ms, t: p.builtins.builtinsTy, name: stopFloor if name == stopMethod else stopNowFloor)
-	if floor == ast.noFunc then panic("check: the built-ins have no floor of {name}")
-	let typed = callFunction(c, p: p, ms: ms, call: call, kind: ast.CallKind.callStatic, target: floor, hasGiven: false, given: ast.TypeIDList.create(0), errs: errs)
-	if typed != ast.noType 'stop'
-		noteStateEnd(c, p: p, ms: ms, call: call, state: content)
-		// The behaviour is queued on the service whose message stops it, a handle of the type.
-		var info = (try c.typing.calls.get(call as Count) otherwise panic("check: a stop was typed without a record of what it calls")).clone()
-		info.receiverTy = instantiateOver(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: call), orig: p.builtins.serviceOrigin, arg: content, errs: errs)
-		c.typing.calls.insert(call as Count, value: info)
-	end 'stop'
-	return typed
-end 'callSelfStop'
 
 // noteStateEnd gives a stop of a service the behaviour that its close queues after the queued messages (ir.endState), the
 // service's last: of a state that can hold a Reply, or whose type implements Ends, it ends the state, so its finish closes
@@ -246,15 +197,9 @@ function noteOneShot(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 	info.body = serviceBody(c, p: p, ms: ms, node: spawn)
 	c.typing.calls.insert(spawn as Count, value: info)
 	noteServiceUse(c, p: p, ms: ms, node: spawn, state: ast.serviceState(ms.types, reads: p.types, t: owner))
+	// In a task the one-shot waits for the service's end.
+	c.waitNotes.push(WaitNote.waits)
 end 'noteOneShot'
-
-// writesSelfStop is whether a call of a raw floor is `self.stop()` or `self.stopNow()`, which callSelfStop made a call of its
-// floor: the program writes the stop, never the floor.
-function writesSelfStop(ms ast.ModuleState, call ast.NodeID, target ast.Intrinsic) returns bool
-	if target != ast.Intrinsic.intrServiceStopSelf and target != ast.Intrinsic.intrServiceStopNowSelf then return false
-	let callee = ast.memberCallee(ms.tree(), call: call)
-	return callee.isSome() and ms.tree().kindOf(ast.memberExprObj(ms.tree(), id: callee.unwrap())) == ast.NodeKind.selfExpr
-end 'writesSelfStop'
 
 // callStopped types `h.stopped()`, a promise of no value that the service's end completes, which a task awaits and a message
 // never does, since it waits on another party.
@@ -422,25 +367,23 @@ function recordMethodCall(mutates c Checker, p ast.Project, mutates ms ast.Modul
 	return p.builtins.voidTy
 end 'recordMethodCall'
 
-// requireStopsNow refuses a stopNow() of a service whose type, or through an interface handle whose interface, does not reach
-// StopsNow (E3952): the senders of such a type await its replies as if its queued messages always ran, which stopNow() would
-// drop. Every service behind the handle of an interface that extends StopsNow implements it.
-function requireStopsNow(c Checker, p ast.Project, ms ast.ModuleState, node ast.NodeID, state ast.TypeID, mutates errs diag.ErrorList) returns bool
-	if ast.stopsNow(p, tt: ms.types, reads: p.types, nt: state) then return true
-	let stateName = nameOfType(p, ms: ms, t: state)
-	if ast.typeKind(ms.types, reads: p.types, t: state) == ast.TypeKind.interfaceTy 'interface'
-		failAtUnlessRefused(c, p: p, ms: ms, t: state, wanted: ast.Wanted.conformance("StopsNow"), node: node, code: diag.errStopNowUndeclared, msg: "stopNow() would drop the messages queued on the service behind '{stateName}.handle', whose senders through it await their replies as if they always ran, since '{stateName}' does not extend StopsNow: declare 'interface {writableName(p, ms: ms, name: stateName.clone(), t: state)} extends StopsNow', so that every service behind its handle implements StopsNow, stop it at once through its own handle, whose type implements StopsNow, or stop it with shutdown(), which runs the queued messages first", errs: errs)
-		return false
-	end 'interface'
-	failAtUnlessRefused(c, p: p, ms: ms, t: state, wanted: ast.Wanted.conformance("StopsNow"), node: node, code: diag.errStopNowUndeclared, msg: "stopNow() would drop the messages queued on '{stateName}', whose senders await their replies as if they always ran, since '{stateName}' does not implement StopsNow: declare '{declarationWord(p, ms: ms, t: state)} {writableName(p, ms: ms, name: stateName.clone(), t: state)} implements StopsNow', which tells each await of its replies that it may fail with serviceStopped, or stop it with shutdown() (self.stop() in a message), which runs the queued messages first", errs: errs)
-	return false
-end 'requireStopsNow'
-
 // isMessage is whether a method is a message: an export or public instance method of a service.
 function isMessage(p ast.Project, ms ast.ModuleState, method ast.FuncID) returns bool
 	if method == ast.noFunc then return false
 	return ast.isServiceMessage(ms.types, reads: p.types, f: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method))
 end 'isMessage'
+
+// runsAsMessage is whether the function f runs on a service in a message's turn: a message, or the unrun body that runs in
+// one's place.
+function runsAsMessage(p ast.Project, ms ast.ModuleState, f ast.FuncID) returns bool
+	return match ast.heldRootOf(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, f: f) 'root'
+		message or
+		unrun gives true
+		factory or
+		finish or
+		notRoot gives false
+	end 'root'
+end 'runsAsMessage'
 
 // requireNoFrozenContents refuses an argument that lends the contents of a frozen value to a parameter of the type it
 // holds: a send moves its arguments, and the contents are the frozen value's, never the sender's to give.
@@ -498,7 +441,7 @@ function requireSentLinears(mutates c Checker, p ast.Project, mutates ms ast.Mod
 	// One this code does not see met is E3017 alone.
 	if not meetsOwnWhere(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: call), kind: kind, args: args) then return
 	let sent = ast.SpawnedKind.make(kind, args: args.clone(), isFactory: false)
-	for refusal in ast.instanceKindRefusals(p, ms: ms, search: c.caps, state: state, spawned: sent, tellsStops: true) 'refusals'
+	for refusal in ast.instanceKindRefusals(p, ms: ms, search: c.caps, state: state, spawned: sent) 'refusals'
 		failAt(c, p: p, ms: ms, node: call, code: refusal.code.clone(), msg: refusal.message.clone(), errs: errs)
 	end 'refusals'
 end 'requireSentLinears'
@@ -713,7 +656,7 @@ function checkServiceDecl(mutates c Checker, p ast.Project, mutates ms ast.Modul
 	requireServiceState(c, p: p, ms: ms, td: td, state: tid, errs: errs)
 	requireMessages(c, p: p, ms: ms, state: tid, errs: errs)
 	requireLinearsConsumed(c, p: p, ms: ms, td: td, state: tid, errs: errs)
-	requireNoStopNowOfLinears(c, p: p, ms: ms, td: td, state: tid, errs: errs)
+	requireNoDropOfLinears(c, p: p, ms: ms, td: td, state: tid, errs: errs)
 	requireUnreservedNames(c, p: p, ms: ms, td: td, state: tid, errs: errs)
 end 'checkServiceDecl'
 
@@ -746,6 +689,7 @@ function requireLinearsConsumed(mutates c Checker, p ast.Project, mutates ms ast
 		match held.root 'root'
 			message then isFactory = false
 			factory then isFactory = true
+			unrun or
 			finish then continue 'roots'
 			notRoot then panic("check: ast.heldMethodsOf gave a function that is no root")
 		end 'root'
@@ -782,28 +726,41 @@ function requireLinearsConsumedOf(mutates c Checker, p ast.Project, mutates ms a
 	end 'params'
 end 'requireLinearsConsumedOf'
 
-// requireNoStopNowOfLinears is E3969 for a service that implements StopsNow and has a message kind that takes a value that cannot
-// be dropped, at the service's declaration td: stopNow drops the messages queued unhandled, and a message that never runs never
-// ends its value, where an ordinary end, shutdown() or self.stop(), runs them all.
-function requireNoStopNowOfLinears(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, td ast.TypeDecl, state ast.TypeID, mutates errs diag.ErrorList)
-	if not ast.stopsNow(p, tt: ms.types, reads: p.types, nt: state) then return
+// requireNoDropOfLinears is E3958 for each message of a service declared discards, the one td declares, that takes a value
+// that cannot be dropped and has no unrun body: a message that never runs never ends it.
+function requireNoDropOfLinears(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, td ast.TypeDecl, state ast.TypeID, mutates errs diag.ErrorList)
+	if not ast.declaredDiscards(ms.types, reads: p.types, nt: state) then return
 	let roots = ast.heldMethodsOf(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, state: state)
 	for held in roots 'roots'
-		var linear as Option with ast.ParamSpec
 		match held.root 'root'
-			message then linear = ast.firstLost(p, ms: ms, search: c.caps, kind: held.fn, question: ast.LinearQuestion.declared)
+			message then break
+			unrun or
 			factory or
 			finish then continue 'roots'
 			notRoot then panic("check: ast.heldMethodsOf gave a function that is no root")
 		end 'root'
-		if linear.isSome() 'linear'
-			let stateName = nameOfType(p, ms: ms, t: state)
-			let name = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: held.fn).name.clone()
-			checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: td.id), code: diag.errLinearStopsNow, msg: ast.stopsNowLinearText(stateName, kind: name, linear: ast.linearText(p, ms: ms, param: linear.unwrap()), other: ""), errs: errs)
-			return
-		end 'linear'
+		let linear = ast.firstLost(p, ms: ms, search: c.caps, kind: held.fn, question: ast.LinearQuestion.declared)
+		if not linear.isSome() then continue 'roots'
+		if not ast.unrunOf(ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, kind: held.fn).isSome() then missingUnrun(c, p: p, ms: ms, td: td, state: state, kind: held.fn, linear: linear.unwrap(), errs: errs)
 	end 'roots'
-end 'requireNoStopNowOfLinears'
+end 'requireNoDropOfLinears'
+
+// missingUnrun is E3958 of the message kind of the service state that td declares, at the message, whose parameter linear
+// cannot be dropped, with the fix that writes its unrun body where each such parameter has one way to end it.
+function missingUnrun(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, td ast.TypeDecl, state ast.TypeID, kind ast.FuncID, linear ast.ParamSpec, mutates errs diag.ErrorList)
+	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: kind).clone()
+	let stateName = nameOfType(p, ms: ms, t: state)
+	var endings = EndingCalls.none()
+	var endsEach = true
+	let lostOf = ast.lostParams(p, ms: ms, search: c.caps, kind: kind, question: ast.LinearQuestion.declared)
+	for lost in lostOf 'params'
+		if lost.param.name == "_" or not endings.add(c, p: p, ms: ms, name: lost.param.name, t: lost.param.ty, depth: 0) then endsEach = false
+	end 'params'
+	var fix = diag.Fix.none()
+	if endsEach then fix = unrunBodyFix(ms.tree(), method: declOfMethod(td, node: entry.nodeID), service: td.name, calls: endings.calls, sole: endings.sole)
+	let msg = ast.missingUnrunText(stateName, kind: entry.name, linear: ast.linearText(p, ms: ms, param: linear), other: ast.unnamedRemedy(lostOf))
+	checkFailFixed(c.modID, off: offsetOf(c, p: p, ms: ms, node: entry.nodeID), code: diag.errMissingUnrun, msg: msg, fix: fix, errs: errs)
+end 'missingUnrun'
 
 // requireServiceState refuses a service whose state holds the state of a service (E3972), at the field, or holds a promise
 // (E3216), or cannot be dropped and does not implement Ends (E3956), at its declaration td.
@@ -831,6 +788,7 @@ function requireMessages(mutates c Checker, p ast.Project, mutates ms ast.Module
 		let site = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: held.fn).nodeID
 		match held.root 'root'
 			message then requireMessage(c, p: p, ms: ms, e: site, method: held.fn, errs: errs)
+			unrun or
 			factory or
 			finish then continue 'roots'
 			notRoot then panic("check: ast.heldMethodsOf gave a function that is no root")
@@ -857,15 +815,12 @@ function requireEnds(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 end 'requireEnds'
 
 // stateOwnersUnended is the owner analysis's finding of a service whose state holds owners of services and whose type does
-// not implement Ends: the service would drop them when it stops, and an owner is never dropped. It is reported as the owner
-// analysis's findings are (reportsOwnerFindings), with no fix: the owners are ended in a finish, which
-// the program writes.
+// not implement Ends: the service would drop them when it stops, and an owner is never dropped. It has no fix: the owners are
+// ended in a finish, which the program writes.
 function stateOwnersUnended(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, td ast.TypeDecl, state ast.TypeID, mutates errs diag.ErrorList)
-	if not reportsOwnerFindings(c, p: p, linear: true) or not ast.holdsOwner(ms.types, reads: p.types, t: state) 'unreported'
-		return
-	end 'unreported'
+	if not ast.holdsOwner(ms.types, reads: p.types, t: state) then return
 	let stateName = nameOfType(p, ms: ms, t: state)
-	checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: td.id), code: diag.errServiceStateNotEnded, msg: "the state of the service '{stateName}' holds the owner of a service, which ends it and is never dropped, so the service cannot drop it when it stops: declare '{serviceKeyword} {writableName(p, ms: ms, name: stateName.clone(), t: state)} implements Ends' and its 'function finish(consumes self)', and end each owner there with 'shutdown()'", errs: errs)
+	checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: td.id), code: diag.errServiceStateNotEnded, msg: "the state of the service '{stateName}' holds the owner of a service, which ends it and is never dropped, so the service cannot drop it when it stops: declare '{serviceKeyword} {writableName(p, ms: ms, name: stateName.clone(), t: state)} implements Ends' and its 'function finish(consumes self)', and end each owner there with 'stop()'", errs: errs)
 end 'stateOwnersUnended'
 
 // endsAtDecl is E3956 at the declaration of the state type, with its fix.
@@ -878,21 +833,16 @@ end 'endsAtDecl'
 // where its type has one way to end it that takes nothing (endingOf): `try self.out.close() otherwise ignore` for a
 // FileWriter. A field with no such way is left for the author, whom E3919 then shows the field.
 function endsFix(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, state ast.TypeID, td ast.TypeDecl) returns diag.Fix
-	var calls = ast.StringList.create(0)
-	var sole = true
+	var endings = EndingCalls.none()
 	let orig = ast.originOf(ms.types, reads: p.types, t: state)
 	for f in ast.typeEntry(ms.types, reads: p.types, t: orig).fields.clone() 'fields'
 		let fTy = ast.fieldType(ms.types, reads: p.types, owner: state, index: f.index)
 		if not ast.isManagedType(ms.types, reads: p.types, t: fTy) or not ast.lacksCap(p, ms: ms, search: c.caps, boundedFn: c.boundedFn, need: ast.CapNeed.droppable, t: fTy).missing 'droppable'
 			continue 'fields'
 		end 'droppable'
-		let found = endingOf(c, p: p, ms: ms, t: fTy, depth: 1)
-		if not found.isSome() then continue 'fields'
-		let ending = found.clone().unwrap()
-		sole = sole and ending.sole
-		calls.push(endingCall("self.{f.name}", ending: ending))
+		_ = endings.add(c, p: p, ms: ms, name: "self.{f.name}", t: fTy, depth: 1)
 	end 'fields'
-	return endsDeclFix(ms.tree(), td: td, calls: calls, sole: sole)
+	return endsDeclFix(ms.tree(), td: td, calls: endings.calls, sole: endings.sole)
 end 'endsFix'
 
 // requireMessage checks a message: it takes its state as let or mutates, takes only what can cross, and replies with what
@@ -981,38 +931,26 @@ function verifyHolders(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 	end 'declared'
 end 'verifyHolders'
 
-// heldRoots are the functions E3221 judges, each while it holds a service: the messages, the factories and the finish of
-// each service the module declares (verifyHolders), and the methods that meet a requirement of an interface that requires
-// service (verifyRequirements).
-function heldRoots(c Checker, p ast.Project, ms ast.ModuleState) returns ast.FuncIDList
-	var roots = ast.FuncIDList.create(0)
-	for i in 0 upto c.services.count() 'declared'
-		for root in ast.heldMethodsOf(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, state: c.serviceAt(i)) 'methods'
-			roots.push(root.fn)
-		end 'methods'
-	end 'declared'
-	for requirement in requirementRoots(c, p: p, ms: ms) 'met'
-		roots.push(requirement.method)
-	end 'met'
-	return roots
-end 'heldRoots'
-
-// verifyHoldersOf is E3221 for the messages, the factories and the finish of the service state, each at its own
-// declaration: a finish runs on the service as its last behaviour.
+// verifyHoldersOf is E3221 for the messages, their unrun bodies, the factories and the finish of the service state, each at
+// its own declaration: a finish runs on the service as its last behaviour.
 function verifyHoldersOf(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, state ast.TypeID, mutates errs diag.ErrorList)
 	let roots = ast.heldMethodsOf(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, state: state)
 	for root in roots 'methods'
 		let method = root.fn
 		let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).clone()
+		var named = entry.name.clone()
+		let ofMessage = ast.unrunMessageName(named)
+		if ofMessage.isSome() then named = ofMessage.clone().unwrap()
 		let kind = match root.root 'root'
 			message gives "message"
+			unrun gives "unrun body of the message"
 			factory gives "factory"
 			finish gives "finish"
 			notRoot gives panic("check: ast.heldMethodsOf gave a function that is no root")
 		end 'root'
 		c.partyWhy = ast.PartyWhy.none()
 		if not mayWaitOnParty(c, p: p, ms: ms, f: method) or c.crossingsRefused.contains(method) then continue 'methods'
-		let held = "the {kind} '{entry.name}' may wait on another party while holding its own service"
+		let held = "the {kind} '{named}' may wait on another party while holding its own service"
 		let why = c.partyWhy.clone()
 		let via = why.via
 		if why.cause == ast.PartyCause.callUnseen and via != ast.noType 'interface'

@@ -170,7 +170,7 @@ parked green thread of the runtime for as long as the process runs. As with a `T
 returns.
 
 ```maxon
-service ExitReporter
+service ExitReporter drains
 	var reports as Count
 
 	static function create() returns Self
@@ -179,7 +179,7 @@ service ExitReporter
 
 	export function ended(mutates self)
 		print("the process has ended\n")
-		self.stop()
+		self.handle.requestStop()
 	end 'ended'
 end 'ExitReporter'
 
@@ -193,8 +193,7 @@ function main() returns ExitCode
 	let handle = try Process.open(Process.id()) otherwise return 1
 	let reporter = spawn ExitReporter.create()
 	let code = arm(handle, reporter: reporter.handle)
-	reporter.handle.shutdown()
-	reporter.wait()
+	reporter.stop()
 	handle.close()
 	return code
 end 'main'

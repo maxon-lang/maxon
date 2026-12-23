@@ -526,12 +526,13 @@ nothing. The first spelling, `parallel for`, is gone: `for` after `parallel` is 
 A **service** is declared with `service`, which takes the body of a `type`: fields, static functions and methods.
 Its `export` and `public` instance methods are its **messages**. `spawn T.factory(args)` starts it: the static
 factory builds the state, and each message runs on the service's own green thread, one at a time, in the order the
-sends were made.
+sends were made. The word after its name, `drains` or `discards`, says whether a stop runs the messages still queued
+or drops them ([Stopping a Service](#stopping-a-service)).
 
 ```maxon
 typealias Count = int(0 to 1000000)
 
-service Calc
+service Calc drains
 	var count as Count
 
 	static function create() returns Self
@@ -553,8 +554,7 @@ function main() returns ExitCode
 	try calc.bump(4) otherwise ignore
 	let n = try await calc.total() otherwise 0
 	print("total={n}\n")
-	calc.handle.shutdown()
-	calc.wait()
+	calc.stop()
 	return 0
 end 'main'
 ```
@@ -586,9 +586,10 @@ total=7
   parameter that nothing says is droppable, gives its message a send error of its own, the same union at every instance:
   `Box.take.sendError with Token` gives the crate back, and at a type argument that can be dropped `otherwise ignore` is legal.
   What a message may not do with a value that cannot be dropped is judged at the instance: a `let` parameter (**E3966**), a
-  policy other than `Keep` (**E3967**) and `StopsNow` (**E3969**) at the spawn, a post (**E3968**) and an interface handle
-  (**E3177**) at the instance of the handle. A message whose own `where` the instance does not meet is none of it; where
-  that `where` asks an interface only another module sees the type argument conform to, its send is judged too. A message with a policy or of a service that implements `StopsNow` fails its send
+  policy other than `Keep` (**E3967**) and a missing [unrun body](#the-unrun-body) (**E3958**) at the spawn, a post (**E3968**) and an
+  interface handle (**E3177**) at the instance of the handle. A message whose own `where` the instance does not meet is none
+  of it; where that `where` asks an interface only another module sees the type argument conform to, its send is judged
+  too. A message with a policy other than `Keep` fails its send
   with `SendError` or `SendBusyError`, since it runs only where its arguments can be dropped. `where T implements Droppable`
   on a message keeps it off every instance at a type with a destructor, and its send fails with `SendError`.
 - **A message may take these types too**, of its own service as of another. The request union holds what the messages take, so
@@ -598,17 +599,16 @@ total=7
   is **E4014** too, since each case of that error holds the message's arguments: take the parts of the error, or a union of
   your own with a case that holds none of it. A message of a generic service that takes one of these types over a larger
   type argument than its own, `Array with (Box.request with (Box.handle with T))`, is **E3184**.
-- **Inside a message**, `self.handle` is a handle to the service itself, `self.stop()` stops it after the queued
-  messages, and `reply.later()` defers the reply ([Deferred Replies](#deferred-replies--reply)). A `type` has none of
-  these (**E3222**).
+- **Inside a message**, `self.handle` is a handle to the service itself, through which it asks for its own end
+  (`self.handle.requestStop()`), and `reply.later()` defers the reply ([Deferred Replies](#deferred-replies--reply)). A
+  `type` has neither (**E3222**).
 - **What a message, a factory or a `finish` runs in a coroutine or a parallel loop works for its service**, however
-  deeply the two are nested, as a direct call does: `self.handle` and `self.stop()` there are the service's,
+  deeply the two are nested, as a direct call does: `self.handle` there is the service's,
   `underLoad()` gives its load, a send does not park for backpressure, and the service's own end waits for a service
-  that an owner's `shutdown()` or `stopNow()` or a one-shot ends there.
-- **They act on the service whose state they are called on**, which is the one that runs, since
+  that an owner's `stop()` or a one-shot ends there.
+- **`self.handle` is the handle of the service whose state it is read on**, which is the one that runs, since
   [a state stays with its service](#a-services-state). Only a throwing factory makes a state with no service: in the methods
-  that it calls on one, and in those that its caller calls on one that it threw, `self.handle` panics, and `self.stop()` and
-  `self.stopNow()` do nothing.
+  that it calls on one, and in those that its caller calls on one that it threw, `self.handle` panics.
 
 ### A Service's State
 
@@ -619,7 +619,7 @@ works, which end with it.
 ```maxon
 typealias Count = int(0 to 1000)
 
-service Tally
+service Tally drains
 	var count as Count
 
 	static function create(first Count) returns Self
@@ -641,8 +641,7 @@ function main() returns ExitCode
 	let tally = spawn Tally.create(4)
 	let n = try await tally.total() otherwise 0
 	print("total={n}\n")
-	tally.handle.shutdown()
-	tally.wait()
+	tally.stop()
 	return 0
 end 'main'
 ```
@@ -671,38 +670,36 @@ service, goes in a `type`.
 
 ### Owners and Handles
 
-`spawn` gives the service's **owner**, a `T.owner`, and the owner ends the service. It is linear, like an open file:
+`spawn` gives the service's **owner**, a `T.owner`, and the owner ends the service, with `o.stop()`
+([Stopping a Service](#stopping-a-service)). The owner is linear, like an open file:
 
 - It is never copied: `clone()` of it is **E3918**, whose fix writes `o.handle`.
-- It is never dropped. The scope that holds it ends it on every path out with `o.shutdown()` (the queued messages run,
-  then the service ends), `o.stopNow()`, or `o.wait()` (waits until the service has ended however it ends), or moves it
-  on, else **E3919**. A bare `spawn W.f()` statement leaves its owner unended and is **E3919** too.
-- `o.shutdown()` consumes it, so a send through `o` after it is **E3102**. Send before the shutdown, or, where the
-  code may wait, write `o.handle.shutdown()` and end with `o.wait()`; `maxon fix --choices` writes the `.handle`.
-- `maxon fix` writes a missing end by who runs the function. One that a message, a factory or a `finish` is or runs, or a
-  method meeting a requirement of an interface that `requires service`, may not wait ([Holders Never Wait](#holders-never-wait)),
-  so it gets `o.shutdown()`, even when a task calls it too, which then does not wait for that service. Any other gets
-  `o.handle.shutdown()` and `o.wait()`. A call from another module is not seen: the function has the ends of a task, and
-  the message of the other module that calls it is **E3221**.
-- `_ = spawn W.f()` is a **one-shot**: the service is shut down once it has run what it was sent.
+- It is never dropped. The scope that holds it ends it on every path out with `o.stop()`, or moves it on, else
+  **E3919**, whose fix (`maxon fix`) writes the `stop()` calls, the service bound last stopped first. A bare
+  `spawn W.f()` statement leaves its owner unended and is **E3919** too.
+- `o.stop()` consumes it, so a send through `o` after it is **E3102**. Send before the stop, or ask for the end with
+  `o.requestStop()` and call `o.stop()` afterwards.
+- `_ = spawn W.f()` is a **one-shot**: the service is stopped as soon as its factory has run, and in `main` the statement
+  returns once the service has ended, so the work a `drains` one-shot was given is done before the next line.
 - It does not cross to another thread, and a closure does not capture it. It may be held by a local, a field, an
   element, a union's payload and a service's state, and returned. A state that holds owners implements `Ends` and
-  ends them in its `finish` (below).
+  stops them in its `finish` (below).
 
 `o.handle` gives a **handle**, `T.handle`: one word that holds nothing and keeps nothing alive. Handles are copied
 freely, cross in messages and may be kept anywhere, a service's state included, even its own handle. Where a
 `T.handle` is expected, an owner lends one and stays where it is (`report(counter)` below). A send through a handle
-of a service that has ended fails with `serviceStopped`. `h.stopped()` gives a promise that completes when the service
-has ended, `h.notifyStopped(message)` posts a message to another service then, and `h.isStopRequested()` says whether
-it was asked to stop ([Stopping a Service](#stopping-a-service)).
+of a service that has been asked to stop fails with `serviceStopped`. `h.requestStop()` asks the service to stop,
+`h.stopped()` gives a promise that completes when the service has ended, `h.notifyStopped(message)` posts a message to
+another service then, and `h.isStopRequested()` says whether it was asked to stop.
 
-**The process exits when `main` returns**, as a Go program does. A service still running, a queued message, a timer or
-a green thread is cut off where it is, and its `finish` does not run. A value that cannot be dropped, such as an open
-file, is not ended when one of them holds it, a queued message included: the system closes files and sockets, but no
-destructor runs, so a commit or a flush that one would have done is not done. So `main` ends its services and waits for them,
-`x.handle.shutdown()` then `x.wait()`, and awaits its promises before it returns. A service's own end waits for the
-services it ended as their owner, in a message, a factory or a `finish` or in a coroutine or a parallel loop of one, so
-where one of them never ends, neither does it.
+**The process exits when `main` returns**, as a Go program does. A green thread, a coroutine or a timer still live is cut
+off where it is. A service is not: `main` cannot return without stopping the owners it holds, and each `stop()` waits, so
+the services have ended by then, the queued messages run or dropped as each declaration says. `main` awaits its promises
+before it returns. `Process.exit` and a panic end the process without waiting for anything: a `finish` that has not run
+never does, and a value that cannot be dropped, such as an open file, is not ended when a service or a queued message
+holds it (the system closes files and sockets, but no destructor runs, so a commit or a flush that one would have done is
+not done). A service's own end waits for the services it stopped as their owner, in a message, a factory or a `finish` or
+in a coroutine or a parallel loop of one, so where one of them never ends, neither does it.
 
 ### Messages and Replies
 
@@ -723,7 +720,7 @@ where one of them never ends, neither does it.
   throws), awaited later. A reply's promise is never tied. A replying message sent as a statement is **E3190**: await
   it, keep it, or drop it on purpose with `_ = try h.total() ...`.
 - **The error of an await.** An await fails with what the message's handler throws, unless the reply may fail with more:
-  a message whose policy sheds it fails `busy`, and one of a service that implements `StopsNow` fails `serviceStopped`.
+  a message whose policy sheds it fails `busy`, and one of a `discards` service fails `serviceStopped`.
   Its await then fails with an enum the compiler makes, `Worker.work.awaitError` (`lib.Worker.work.awaitError` from
   another module): the handler's cases, then `busy`, then `serviceStopped`. It is named wherever a type is written,
   `Array with Promise with (Count, Worker.work.awaitError)`, and its cases are values, `Worker.work.awaitError.busy`.
@@ -732,13 +729,13 @@ where one of them never ends, neither does it.
   handlers throw, is **E3091**.
 - **Only messages are sent.** A call through a handle of a method that is not `export` or `public`, or of a static,
   is **E3136**. A message is as visible as its service and no more (**E3167**).
-- **A service may not declare a method that a built-in one hides** (**E3973**): `wait`, `shutdown` or `stopNow`, the
-  ends of its owner, or a message named `stopped`, `notifyStopped`, `post`, `mostQueued` or `isStopRequested`, a method
-  of every handle. A method that is no message may have those last five names.
+- **A service may not declare a method that a built-in one hides** (**E3973**): `stop`, `wait` or `shutdown`, the
+  ends of its owner, or a message named `requestStop`, `stopped`, `notifyStopped`, `post`, `mostQueued` or
+  `isStopRequested`, a method of every handle. A method that is no message may have those last six names.
 - **An extension adds no message, factory or `finish` of a service, and no service or policy interface.** An `extension` of a `service` may not declare an
   `export` or `public` instance method with no type parameters of its own (a message), a static function that returns the
   service (a factory) or a method named `finish`; and no extension of any type says it implements an interface of the
-  library's `services` module (`Ends`, `StopsNow`, `OverloadPolicy`, `CoalescingPolicy`, `SheddingPolicy`) or one that
+  library's `services` module (`Ends`, `OverloadPolicy`, `CoalescingPolicy`, `SheddingPolicy`) or one that
   extends one, or adds a method that meets a requirement of one its declaration implements, as a policy's `admit` or
   `shed`; nor does an extension of such an interface add a method that meets one of its requirements, as
   `extension Ends` with a `finish` (**E3994**): declare them in the type itself, in each type that implements the
@@ -748,7 +745,7 @@ where one of them never ends, neither does it.
   task (`main`, and the coroutines and parallel loops it runs) parks at the send, and a sending service is held after its
   handler until the receiver catches up. A send that a message, a factory or a `finish` makes in a coroutine or a parallel
   loop is its service's: it does not park. A service's sends to itself never slow it. No program chooses a number. A
-  cancel of a parked coroutine ends its wait (see Cancellation and Dropped Promises), and a shutdown or a stop of the
+  cancel of a parked coroutine ends its wait (see Cancellation and Dropped Promises), and a stop of the
   receiver lets every sender it slowed go.
 - **Overload policies.** A message may name what becomes of its work while its service is behind with `@policy T` on
   the line above it: `Keep` (the default: senders are slowed), `Refuse` (a message with a reply fails with `busy`),
@@ -764,27 +761,134 @@ where one of them never ends, neither does it.
 
 ### Stopping a Service
 
-- `o.shutdown()`, `h.shutdown()` or `self.stop()` in a message closes the mailbox and lets the queued messages run, so
-  a reply always comes. Later sends fail with `serviceStopped`. A sender that backpressure slowed is let go: a task
-  waiting at its send goes on, its message queued with the others, and a sending service held after its handler runs
-  its next message.
-- `o.stopNow()`, `h.stopNow()` or `self.stopNow()` ends the service at once, only for a service that implements the
-  library's `StopsNow`, or through the handle of an interface that extends it (**E3952** otherwise). The queued messages
-  are not handled, and the awaits of their replies fail with `serviceStopped`.
-- **A state that ends with its service** implements `Ends`, `function finish(consumes self)`, which the service is
-  given once it has stopped, after the queued messages have run. A state that holds a value that cannot be dropped, an
-  open file, a socket or an owner, must implement it (**E3956**), and its `finish` ends each such field. Only a service
-  implements `Ends`: a `type`, `enum` or `union` that does, or that implements an interface extending it, is **E3998**, as
-  nothing would call its `finish`. A value of another type that has something to end declares a
-  [destructor](/docs/language/ownership-and-borrowing/#destructors). A type parameter may be bounded by `Ends`, and a service lends its state to it; no value of
-  the interface `Ends` is ever made, since a state stays with its service.
-- Nothing else ends a service: no drop of a handle ends one.
-- `h.isStopRequested()` returns a `bool`: whether the service was asked to stop. Every handle (`T.handle`, `I.handle`)
-  and the owner have it, and `self.handle.isStopRequested()` asks a message about its own service. It is `false` while
-  the service runs, idle or overloaded, and `true` once `shutdown()`, `self.stop()` or `stopNow()` was called on it, and
-  in every later state, through a handle kept after the service ended too. `true` is final; `false` may be out of date
-  at once. `true` does not say that the service has ended, which `h.stopped()` tells: queued messages may still run. A
-  caller that sees `true` also sees what came before the stop.
+A service says on its declaration what a stop does with the messages still queued, in the word directly after its name:
+
+- **`service Log drains`** runs them, then ends. It is for messages that are work to be done: writes, saves, anything a
+  caller sent expecting it to happen.
+- **`service Search discards`** drops them, then ends. It is for work whose only point is its answer, or that is worthless
+  once the service is stopping: lookups, prefetches, progress updates.
+
+The message that is running as the stop comes runs to its end in either. A service that says neither drains. Whoever
+stops a service does not choose: the end is the declared one. A caller that wants the queued work of a `discards` service
+done first awaits a reply: a service starts messages in the order they were sent, so the reply comes after what the
+caller sent before it.
+
+```maxon
+typealias Count = int(0 to 1000000)
+
+service Index discards
+	var words as Count
+
+	static function create() returns Self
+		return Self{words: 0}
+	end 'create'
+
+	export function add(mutates self, n Count)
+		self.words = try self.words + n otherwise self.words
+		print("added {n}\n")
+	end 'add'
+
+	export function count() returns Count
+		return self.words
+	end 'count'
+end 'Index'
+
+function main() returns ExitCode
+	let index = spawn Index.create()
+	try index.add(2) otherwise panic("Index has stopped")
+	let words = try await index.count() otherwise 0 // the reply comes after the work sent before it
+	print("words={words}\n")
+	try index.add(3) otherwise panic("Index has stopped")
+	index.stop() // drops add(3) where it has not started
+	return 0
+end 'main'
+```
+
+Output: `added 2`, `words=2`, and `added 3` only where the service had started it before the stop.
+
+**`o.stop()`** is the owner's end of its service:
+
+- In `main`, a test, and their coroutines and parallel loops, it returns once the service has ended: the running message
+  finished, the queued ones run or dropped, its `finish` run, and every service it stopped as their owner ended.
+- In a message, a factory or a `finish`, and in what they call, it returns at once, since a message never waits
+  ([Holders Never Wait](#holders-never-wait)). The service that stops does not count as ended until the child has, so
+  whoever waits for it waits for both. **The next line cannot rely on the child's end.** A service that must act after it
+  asks for a message with `child.notifyStopped(...)`, before the `stop()` that consumes `child`.
+
+```maxon
+typealias Job = int(0 to 1000000)
+
+service Worker drains
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function run(job Job)
+		print("job {job}\n")
+	end 'run'
+end 'Worker'
+
+service Supervisor drains
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function batch()
+		let worker = spawn Worker.create()
+		try worker.run(1) otherwise panic("Worker has stopped")
+		worker.notifyStopped(self.handle.post(Supervisor.Message.workerEnded))
+		worker.stop() // returns at once: job 1 may not have run yet
+	end 'batch'
+
+	export function workerEnded()
+		print("worker ended\n")
+		self.handle.requestStop()
+	end 'workerEnded'
+end 'Supervisor'
+
+function main() returns ExitCode
+	let supervisor = spawn Supervisor.create()
+	try supervisor.batch() otherwise panic("Supervisor has stopped")
+	await supervisor.stopped()
+	supervisor.stop()
+	return 0
+end 'main'
+```
+
+Output: `job 1`, then `worker ended`. A service that has itself been asked to stop by then does not run that message,
+which is why `main` waits for the supervisor to ask for its own end.
+
+**`requestStop()`** asks a service to stop and returns at once. Every handle (`T.handle`, `I.handle`) and the owner have
+it, and a message asks for its own service's end with `self.handle.requestStop()`. It consumes nothing and waits for
+nothing: the owner still has to call `stop()`. To wait for an end that someone else asks for, write
+`await x.stopped()` and then `x.stop()`, since `stop()` on its own asks for the end itself.
+
+Once a service has been asked to stop, its mailbox is closed: later sends fail with `serviceStopped`, and a sender that
+backpressure slowed is let go (a task waiting at its send goes on, and a sending service held after its handler runs its
+next message). The message a `discards` service drops releases what it holds, or runs its
+[unrun body](#the-unrun-body), and the await of its reply fails with `serviceStopped`.
+
+**`stop()` waits for as long as the service takes.** A service whose message never returns, in a loop that does not end,
+a wait on a socket that sends nothing or a read of standard input, never ends, and `stop()` on it hangs; cancelling the
+coroutine that waits does not end the wait. A program that has to leave anyway calls `Process.exit`, which waits for
+nothing.
+
+Only a stop ends a service: no drop of a handle does.
+
+**A state that ends with its service** implements `Ends`, `function finish(consumes self)`, which the service is given
+once it has stopped, after the queued messages have run or been dropped. A state that holds a value that cannot be
+dropped, an open file, a socket or an owner, must implement it (**E3956**), and its `finish` ends each such field, an
+owner with `stop()`. Only a service implements `Ends`: a `type`, `enum` or `union` that does, or that implements an
+interface extending it, is **E3998**, as nothing would call its `finish`. A value of another type that has something to
+end declares a [destructor](/docs/language/ownership-and-borrowing/#destructors). A type parameter may be bounded by `Ends`, and a service lends its state to
+it; no value of the interface `Ends` is ever made, since a state stays with its service.
+
+`h.isStopRequested()` returns a `bool`: whether the service was asked to stop. Every handle and the owner have it, and
+`self.handle.isStopRequested()` asks a message about its own service. It is `false` while the service runs, idle or
+overloaded, and `true` once `stop()` or `requestStop()` was called on it, and in every later state, through a handle kept
+after the service ended too. `true` is final; `false` may be out of date at once. `true` does not say that the service
+has ended, which `h.stopped()` tells: queued messages may still run. A caller that sees `true` also sees what came before
+the stop.
 
 `isStopRequested()` never waits, so a message, a factory or a `finish` may call it. A long message stops itself with
 it, as Go code does on `ctx.Err()`:
@@ -792,7 +896,7 @@ it, as Go code does on `ctx.Err()`:
 ```maxon
 typealias Count = int(0 to 1000000)
 
-service Crawler
+service Crawler drains
 	var pages as Count
 
 	static function create() returns Self
@@ -809,9 +913,8 @@ end 'Crawler'
 
 function main() returns ExitCode
 	let crawler = spawn Crawler.create()
-	try crawler.handle.crawl() otherwise ignore
-	crawler.handle.shutdown()
-	crawler.wait()
+	try crawler.crawl() otherwise ignore
+	crawler.stop()
 	return 0
 end 'main'
 ```
@@ -821,9 +924,61 @@ crawl stopped
 ```
 
 A message that loops until a stop holds its service, so whoever is to ask for the stop must be able to run. A task that
-sends the service more messages may be slowed at a send by backpressure, and then never reaches its `shutdown()`: ask for
+sends the service more messages may be slowed at a send by backpressure, and then never reaches its `stop()`: ask for
 the stop from a party that sends the service nothing more. A coroutine that loops so without a yield keeps its parent and
 its siblings from running: where one of them asks for the stop, the loop calls `Scheduler.yield()`.
+
+### The Unrun Body
+
+A message of a `discards` service that takes a value that cannot be dropped, such as a `TcpClient` or a `Timer`, has a
+second body, `end 'name' unrun 'label'`, which runs in place of the first where a stop drops the message, so the value is
+still ended:
+
+```maxon
+service Greeter discards
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function greet(consumes client TcpClient)
+		var connection = client
+		try connection.send("hello\n") otherwise ignore
+		try connection.close() otherwise ignore
+	end 'greet' unrun 'dropped'
+		try client.close() otherwise ignore
+	end 'dropped'
+end 'Greeter'
+
+function main() returns ExitCode
+	let client = try TcpClient.connect("127.0.0.1", port: 8080) otherwise return 1
+	let greeter = spawn Greeter.create()
+	try greeter.greet(client) otherwise (e) 'unsent'
+		match consumes e 'why'
+			serviceStopped(socket) then try socket.close() otherwise ignore
+			cancelled(socket) then try socket.close() otherwise ignore
+		end 'why'
+	end 'unsent'
+	greeter.stop()
+	return 0
+end 'main'
+```
+
+- Every message of a `discards` service with a parameter that cannot be dropped must have one (**E3958**). Its other
+  messages may. A message of a service that drains may not, and neither may a function that is no message (**E3959**).
+- It has the message's parameters and owns every one of them, so it ends or moves on each that cannot be dropped
+  (**E3919**), into a field that `finish` ends for one. It has `self` as the message has it: it changes the service's state
+  where the message takes `mutates self`.
+- It runs on the service's own thread, in the dropped message's turn, the dropped messages in the order they were sent:
+  the factory has run and `finish` runs after all of them.
+- This holds for a message that a timer, a socket or a watched end posted, too, if it was queued. End what has not come in
+  `finish`.
+- It follows a message's rules: it waits on no other party (**E3221**). It returns nothing (**E3005**), throws nothing
+  (**E3059**) and makes no deferred reply (**E3222**). The await of the dropped message's reply fails with
+  `serviceStopped` once it has run.
+- Only a stop runs it. A send to a service that has stopped gives the values back in its error, and a message that a
+  [policy](#messages-and-replies) sheds runs no body. A **posted message** that a stop drops runs none either: it may
+  hold only values that can be dropped (**E3968**).
+- `maxon fix` writes a missing one where every such parameter has exactly one way to end it.
 
 ### What Crosses a Message
 
@@ -844,7 +999,7 @@ typealias Count = int(0 to 1000)
 
 typealias Counts = Array with Count
 
-service Sink
+service Sink drains
 	static function create() returns Self
 		return Self{}
 	end 'create'
@@ -872,7 +1027,7 @@ interface Tally
 	function total() returns Count
 end 'Tally'
 
-service Counter implements Tally
+service Counter drains implements Tally
 	var n as Count
 
 	static function create() returns Self
@@ -896,8 +1051,7 @@ end 'report'
 function main() returns ExitCode
 	let counter = spawn Counter.create()
 	print("total={report(counter)}\n")
-	counter.handle.shutdown()
-	counter.wait()
+	counter.stop()
 	return 0
 end 'main'
 ```
@@ -909,10 +1063,18 @@ total=5
 - A `T.handle` becomes an `I.handle` wherever one is expected, or by `h as I.handle`; an owner lends one. An
   interface handle becomes no other handle (**E3005**).
 - Each requirement must be declared by the service as an `export` message (**E3136**), whose parameters, reply and
-  errors are the requirement's (**E3177**). A message with a reply whose policy may refuse it, or of a service that
-  implements `StopsNow`, is sent through the type's own handle.
-- `shutdown()`, `stopped()`, `isStopRequested()`, `notifyStopped(m)` and `clone()` work through an interface handle; `stopNow()` works
-  through the handle of an interface that is or extends `StopsNow`, and is **E3952** through any other.
+  errors are the requirement's (**E3177**). A message with a reply that names a policy other than `Keep` becomes no
+  interface handle, since its send may be refused: it is sent through the type's own handle.
+- A reply that a stop of a `discards` service may drop needs a requirement whose error has a case `serviceStopped`, as
+  the library's `ReplyStopped` has.
+
+  ```maxon
+  interface Lookup
+  	function find(key String) returns String throws ReplyStopped
+  end 'Lookup'
+  ```
+- `requestStop()`, `stopped()`, `isStopRequested()`, `notifyStopped(m)` and `clone()` work through an interface handle;
+  `requestStop()` gives the service behind it the end its own declaration says.
 - A requirement that takes a value that cannot be dropped has an error of its own, `Taker.take.sendError` (an interface
   that extends `Taker` names the same one): a send through `Taker.handle` fails with it, its case `serviceStopped`
   holding the arguments, whichever service is behind the handle. A requirement that takes its value through an associated
@@ -929,7 +1091,7 @@ error E3221: the message 'ask' may wait on another party while holding its own s
 ```
 
 The message names the function that waits where the holder only calls it. These wait on another party: an `await` of a
-message's reply, `o.wait()`, `h.stopped()`, `Scheduler.quiesce()`, the spawn of a factory that
+message's reply, `h.stopped()`, `Scheduler.quiesce()`, the spawn of a factory that
 throws, a call through a function value or an interface whose target the check cannot see, and a call of a function
 that does any of these, whether the program writes the call or a form of the language makes it: a `for` calls the
 iterated value's `createIterator`, `current` and `advance`, an interpolation `"{x}"` calls `x.toString()`, a comparison
@@ -961,7 +1123,7 @@ typealias Tally = int(0 to 1000000)
 
 typealias TallyReply = Reply with Tally
 
-service Clerk
+service Clerk drains
 	var served as Tally
 
 	static function create() returns Self
@@ -974,7 +1136,7 @@ service Clerk
 	end 'look'
 end 'Clerk'
 
-service Desk
+service Desk drains
 	let clerk as Clerk.handle
 
 	static function create(consumes clerk Clerk.handle) returns Self
@@ -993,10 +1155,8 @@ function main() returns ExitCode
 	let desk = spawn Desk.create(clerk.handle)
 	let total = try await desk.ask() otherwise 0
 	print("{total}\n")
-	desk.handle.shutdown()
-	desk.wait()
-	clerk.handle.shutdown()
-	clerk.wait()
+	desk.stop()
+	clerk.stop()
 	return 0
 end 'main'
 ```
@@ -1032,7 +1192,7 @@ typealias Count = int(0 to i64.max)
 
 typealias Counts = Array with Count
 
-service Reader
+service Reader drains
 	static function create() returns Self
 		return Self{}
 	end 'create'
@@ -1052,8 +1212,7 @@ function main() returns ExitCode
 	var mine = thaw(shared)
 	mine.push(5)
 	print("{n} shared, {mine.count()} in my copy\n")
-	reader.handle.shutdown()
-	reader.wait()
+	reader.stop()
 	return 0
 end 'main'
 ```

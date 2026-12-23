@@ -73,10 +73,9 @@ function readRoot(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState
 		if o.c.reportsAll or not o.movesSaid.has(fact.site as Count) 'unsaid'
 			o.movesSaid.insert(fact.site as Count, value: true)
 			let moved = movedReadText(name, site: site, fact: fact)
-			if usedAsHandleAfterShutdown(o, p: p, ms: ms, node: node, fact: fact) 'shutDown'
-				let msg = "{moved}; {shutdownRewriteAdvice(name)}"
-				failFixed(o, p: p, site: site, code: diag.errUseAfterMove, msg: msg, fix: shutdownThroughHandleFix(ms, site: fact.site, name: name))
-			end 'shutDown' else 'other'
+			if usedAsHandleAfterEnd(o, p: p, ms: ms, node: node, fact: fact) 'ended'
+				fail(o, p: p, site: site, code: diag.errUseAfterMove, msg: "{moved}; {usedAfterEndAdvice(name)}")
+			end 'ended' else 'other'
 				failFixed(o, p: p, site: site, code: diag.errUseAfterMove, msg: withCopyChoice(moved, fix: fix), fix: fix)
 			end 'other'
 		end 'unsaid'
@@ -1867,8 +1866,6 @@ function callExprOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSt
 end 'callExprOwn'
 
 function userCall(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, site diag.U32, e ast.NodeID, call ast.CallInfo, receiver ast.NodeID, consumes s OwnState) returns OwnState
-	if call.intrinsic == ast.Intrinsic.intrServiceOwnerShutdown then ownerEndUnwaited(o, p: p, ms: ms, receiver: receiver, member: ownerShutdownMember)
-	if call.intrinsic == ast.Intrinsic.intrServiceOwnerStopNow then ownerEndUnwaited(o, p: p, ms: ms, receiver: receiver, member: stopNowMethod)
 	for i in 0 upto call.ordered.count() 'args'
 		let arg = call.ordered.get(i)
 		if arg != 0 and onlyLends(o, p: p, ms: ms, call: call, i: i) then borrowNestedConstants(o, p: p, ms: ms, e: arg)
@@ -1930,7 +1927,7 @@ function passArguments(mutates o Ownership, p ast.Project, mutates ms ast.Module
 	let n = order.count()
 	if receiver != 0 'receiver'
 		var dest = OwnDest.make(OwnDestKind.destParameter, name: "self")
-		dest.ownerShutdown = call.intrinsic == ast.Intrinsic.intrServiceOwnerShutdown
+		dest.ownerAsked = call.intrinsic == ast.Intrinsic.intrServiceOwnerStop or call.intrinsic == ast.Intrinsic.intrServiceOwnerShutdown
 		if call.intrinsic == ast.Intrinsic.intrPromiseCancel 'cancel'
 			// A cancel waits for the coroutine, so it ends what the promise borrows, as an await does.
 			dest = OwnDest.make(OwnDestKind.destAwait, name: cancelDoor)

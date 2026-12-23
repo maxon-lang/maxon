@@ -1380,7 +1380,7 @@ typealias Tally = int(0 to u64.max)
 
 typealias Amount = int(0 to 1000000)
 
-service Counter
+service Counter drains
 	var total as Tally
 
 	static function create() returns Self
@@ -1428,10 +1428,9 @@ function main() returns ExitCode
 		print("{r}\n")
 	end 'each'
 	let counter = spawn Counter.create()
-	try counter.handle.add(5) otherwise ignore
-	let total = try await counter.handle.get() otherwise 0
-	counter.handle.shutdown()
-	counter.wait()
+	try counter.add(5) otherwise ignore
+	let total = try await counter.get() otherwise 0
+	counter.stop()
 	print("{result} {r1} {r2} {value} {total}\n")
 	return 0
 end 'main'
@@ -1450,15 +1449,40 @@ end 'main'
 A `service` is a `type` whose export instance methods are its **messages**; it owns its state, handles one message at a
 time, and is the unit of shared state (there is no shared mutable cell, `acquire` or cown). `spawn T.create()` starts it
 through a static factory and gives its **owner**, a `T.owner`; `o.handle` is a `T.handle`, one word that owns nothing, that
-any thread may send through. The owner is linear: end it with `o.handle.shutdown()` (queued messages run first) or
-`stopNow()` where the type implements `StopsNow`, and `o.wait()`. The process exits when `main` returns, so `main` ends
-its owners and waits for them.
+any thread may send through. The owner is linear: end it with `o.stop()` on every path out, or move it on.
 
-- A send is a throwing call: `try h.m(x) otherwise …`, `try await h.m(x)` for a reply. A send fails with `serviceStopped` once the service has stopped, and with `cancelled` where a task's cancelled coroutine would park at the send; a mailbox has no capacity, and the runtime slows a sender of a service that is behind, or an `@policy` on a message says what becomes of its work (`Keep`, `Latest`, `DropNewest`, …, the library's `services` module).
+**How a service ends** is said on its declaration: `service Log drains` runs the queued messages at a stop,
+`service Cache discards` drops them, and a service that says neither drains. `o.stop()` gives that end and waits for it:
+in `main` or a test it returns once the service has ended; in a message, factory or `finish` it returns at once, the next
+line cannot rely on the child's end (`child.notifyStopped(...)` tells it), and the stopping service ends only after the
+child. `requestStop()`, on a handle or the owner (`self.handle.requestStop()` in a message), asks for the end and returns
+at once; the owner still calls `stop()`. `_ = spawn W.f()` starts and stops a service, and in `main` waits for its end.
+`stop()` hangs on a service whose message never returns; `Process.exit` is the way out. To have the queued work of a
+`discards` service done, await a reply before stopping it. Each message of a `discards` service that takes a value that
+cannot be dropped has a second body (E3958), which runs instead where a stop drops the message and ends the value; a
+posted message that a stop drops runs none, holding only values that can be dropped:
+
+```maxon
+service Greeter discards
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function greet(consumes client TcpClient)
+		var connection = client
+		try connection.send("hello\n") otherwise ignore
+		try connection.close() otherwise ignore
+	end 'greet' unrun 'dropped'
+		try client.close() otherwise ignore
+	end 'dropped'
+end 'Greeter'
+```
+
+- A send is a throwing call: `try h.m(x) otherwise …`, `try await h.m(x)` for a reply. A send fails with `serviceStopped` once the service has stopped, and with `cancelled` where a task's cancelled coroutine would park at the send; a mailbox has no capacity, and the runtime slows a sender of a service that is behind, or an `@policy` on a message says what becomes of its work (`Keep`, `Latest`, `DropNewest`, …, the library's `services` module). The `await` of a reply of a `discards` service may fail with `serviceStopped`, a case of its error.
 - A message takes and gives only what crosses between threads (E3217, E3140): owned values move in, frozen values are shared. A value that cannot be dropped is taken `consumes` (E3966). A message that returns or throws, sent as a statement, is E3190; `_ = try h.m(x)` discards its reply.
-- A service's state holds no promise (E3216) and implements `Ends` where it holds a value that cannot be dropped (E3956). A message or a factory that waits on another party is E3221. A service declares no `wait`, `shutdown` or `stopNow` of its own, and no message named `stopped`, `notifyStopped`, `post`, `mostQueued` or `isStopRequested` (E3973); a factory is called by a spawn alone, and only its body makes a state, `Self{...}` (E3972); a state is never copied (E3918), passed on, replied, thrown, frozen or boxed (E3217, E3140, E3171), nor held by another state (E3972); an `extension` of a service adds no message, factory or `finish`, and no extension adds a conformance to `Ends`, `StopsNow` or an overload policy, or a policy's `admit` or `shed` (E3994); `spawn` of a `type` is E3134.
-- `self.handle` (a message's handle to its own service), `self.stop()` and `reply.later()` are written in a service only.
-- `h.isStopRequested()` (every handle and the owner) is a `bool`, `true` for good once `shutdown()`, `self.stop()` or `stopNow()` was called on the service, though queued messages may still run. It never waits: a long message tests `self.handle.isStopRequested()` to stop itself, as on Go's `ctx.Err()`. `h.stopped()` is the promise of the end.
+- A service's state holds no promise (E3216) and implements `Ends` where it holds a value that cannot be dropped (E3956). A message or a factory that waits on another party is E3221. A service declares no `stop`, `wait` or `shutdown` of its own, and no message named `requestStop`, `stopped`, `notifyStopped`, `post`, `mostQueued` or `isStopRequested` (E3973); a factory is called by a spawn alone, and only its body makes a state, `Self{...}` (E3972); a state is never copied (E3918), passed on, replied, thrown, frozen or boxed (E3217, E3140, E3171), nor held by another state (E3972); an `extension` of a service adds no message, factory or `finish`, and no extension adds a conformance to `Ends` or an overload policy, or a policy's `admit` or `shed` (E3994); `spawn` of a `type` is E3134.
+- `self.handle` (a message's handle to its own service) and `reply.later()` are written in a service only.
+- `h.isStopRequested()` (every handle and the owner) is a `bool`, `true` for good once `stop()` or `requestStop()` was called on the service, though queued messages may still run. It never waits: a long message tests `self.handle.isStopRequested()` to stop itself, as on Go's `ctx.Err()`. `h.stopped()` is the promise of the end.
 
 ### Parallel loops
 

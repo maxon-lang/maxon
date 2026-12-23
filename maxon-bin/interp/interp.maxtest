@@ -1253,7 +1253,7 @@ function oneMessageMain(mutates p ast.Project, body ir.IrFunction, capturesBox b
 end 'oneMessageMain'
 
 // The process ends when main returns: a message main sent and did not wait for runs only where the seed ran it before, and
-// one left queued is named, with main's exit code kept.
+// one left queued is named, with main's exit code kept, as is a service that has not ended.
 test 'a message left queued when main returns does not run and is named'
 	var p = ir.irProject()
 	let body = writer(p, name: "body", word: "ran;")
@@ -1263,12 +1263,16 @@ test 'a message left queued when main returns does not run and is named'
 		let seven = b.konst(7)
 		let out = runSeed(p, main: b.ret(seven), seed: seedOfTest(seed))
 		if out.exitCode != 7 then panic("seed {seed}: exit {out.exitCode}")
-		if out.violations.count() == 0 'ran'
-			if out.stdout != "ran;" or out.behaviours != 2 then panic("seed {seed}: {out.stdout}, {out.behaviours} behaviours")
-		end 'ran' else 'cut'
-			if out.violations.count() != 1 or not out.violations.get(0).text.contains("main returned while") then panic("seed {seed}: {out.violations.get(0).text}")
+		var queued = false
+		for violation in out.violations 'violations'
+			if not violation.text.contains("main returned while") then panic("seed {seed}: {violation.text}")
+			if violation.text.contains("had still to run") then queued = true
+		end 'violations'
+		if queued 'cut'
 			cutOff = cutOff + 1
-		end 'cut'
+		end 'cut' else 'ran'
+			if out.stdout != "ran;" or out.behaviours != 2 then panic("seed {seed}: {out.stdout}, {out.behaviours} behaviours")
+		end 'ran'
 	end 'seeds'
 	if cutOff == 0 then panic("no seed returned from main before the message ran")
 end 'a message left queued when main returns does not run and is named'

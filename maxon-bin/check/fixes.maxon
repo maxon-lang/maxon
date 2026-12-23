@@ -1154,9 +1154,9 @@ function endingEdits(ms ast.ModuleState, p ast.Project, fn ast.FuncID, at diag.U
 	let indent = line.indent(t)
 	let lineAfter = ast.logicalLineAfter(t, at: start)
 	var edits = diag.FixEdits.create(0)
-	let before = table.blankTrimmed(t.text.sliceBytes(indentEnd, endPos: start), fromStart: false, fromEnd: true)
-	if before.startsWith("{ifKeyword} ") and before.endsWith(" {thenKeyword}") 'lineIf'
-		let thenAt = try indentEnd + before.byteLength() - thenKeyword.byteLength() otherwise panic("fixes: a then before its line")
+	let lineIf = thenOfLineIf(t, indentEnd: indentEnd, start: start)
+	if lineIf.isSome() 'lineIf'
+		let thenAt = lineIf.unwrap()
 		let read = mentionsWord(t.text, from: start, until: lineAfter, word: name)
 		return lineIfExitEdits(t, at: at, thenAt: thenAt, indent: indent, call: call, label: unusedLabel(t, base: label, at: start), value: value if read else 0 as ast.NodeID, result: unusedName(ms, p: p, fn: fn, base: "{name}Result", skip: 0) if read else "")
 	end 'lineIf'
@@ -1170,6 +1170,14 @@ function endingEdits(ms ast.ModuleState, p ast.Project, fn ast.FuncID, at diag.U
 	end 'ownLine'
 	return handlerExitEdits(t, at: at, indentEnd: indentEnd, indent: indent, calls: "{indent}\t{call}\n", label: label, valueBegin: 0 as Count, result: "")
 end 'endingEdits'
+
+// thenOfLineIf is where the `then` of a single-line if starts, on the line whose words start at indentEnd, when the statement
+// of that if starts at start.
+function thenOfLineIf(t ast.Tree, indentEnd Count, start Count) returns Option with Count
+	let before = table.blankTrimmed(t.text.sliceBytes(indentEnd, endPos: start), fromStart: false, fromEnd: true)
+	if not before.startsWith("{ifKeyword} ") or not before.endsWith(" {thenKeyword}") then return Option.none
+	return Option.some(try indentEnd + before.byteLength() - thenKeyword.byteLength() otherwise panic("fixes: a then before its line"))
+end 'thenOfLineIf'
 
 // lineIfExitEdits ends a value before the exit at at that is the statement of a single-line if, whose `then` starts at thenAt:
 // the if becomes its block form, named label, which holds the call that ends the value and then the exit, so that
@@ -1436,6 +1444,32 @@ function endsDeclFix(t ast.Tree, td ast.TypeDecl, calls ast.StringList, sole boo
 	edits.push(diag.FixEdit.insert(t.module, at: ast.textOffset(endLine), text: "\n{indent}function finish(consumes self)\n{body}{indent}end 'finish'\n"))
 	return diag.Fix.judged(diag.FixKind.endsDecl, edits: edits, rule: diag.FixRule.oneEnding, holds: sole)
 end 'endsDeclFix'
+
+// unrunFixLabel is the label of the unrun body that a fix writes, which no type that holds the message may be named.
+let unrunFixLabel = "dropped"
+
+// unrunBodyFix writes the unrun body of the message method of the service named service after the message's end, with a
+// line of its body for each call: what E3958 asks. It is the only change where each call is the one way to end its value
+// (sole; diag.FixRule.oneEnding).
+function unrunBodyFix(t ast.Tree, method ast.FuncDecl, service String, calls ast.StringList, sole bool) returns diag.Fix
+	let label = ast.unrunWord.clone() if service == unrunFixLabel else unrunFixLabel.clone()
+	let endLine = t.lineTable.startOf(t.startOf(method.closer) as Count)
+	let indent = t.text.sliceBytes(endLine, endPos: ast.pastLineBlanks(t.text, at: endLine))
+	let body = linesText("{indent}\t", calls: calls)
+	// A comment after the message's end stays on its line, which the body's lines follow.
+	let afterEnd = headerEnd(t, at: t.startOf(method.closer) as Count)
+	let lineEnd = ast.logicalLineEnd(t, at: afterEnd)
+	let opening = " {ast.unrunWord} '{label}'"
+	let closing = "\n{body}{indent}end '{label}'"
+	var edits = diag.FixEdits.create(0)
+	if afterEnd == lineEnd 'bare'
+		edits.push(diag.FixEdit.insert(t.module, at: ast.textOffset(afterEnd), text: "{opening}{closing}"))
+	end 'bare' else 'commented'
+		edits.push(diag.FixEdit.insert(t.module, at: ast.textOffset(afterEnd), text: opening.clone()))
+		edits.push(diag.FixEdit.insert(t.module, at: ast.textOffset(lineEnd), text: closing.clone()))
+	end 'commented'
+	return diag.Fix.judged(diag.FixKind.unrunBody, edits: edits, rule: diag.FixRule.oneEnding, holds: sole)
+end 'unrunBodyFix'
 
 // serviceHeaderFix writes `service` for the `type` that opens the declaration of the type that ref names, where a file of
 // the program declares it: a type of the library or of the runtime is no file that a fix may edit.

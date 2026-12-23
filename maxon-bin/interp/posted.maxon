@@ -27,6 +27,9 @@ let postedRunWord = 0 as ir.Word
 
 let postedDroppedWord = 1 as ir.Word
 
+// A stop at once dropped the message, which runs its unrun body where its kind has one.
+let postedUnrunWord = 2 as ir.Word
+
 // PostedRecords are the posted records' columns by the id of their behaviour, rows for the other behaviours being 0: the
 // mark, the service it posts to, the timer, the socket and the interrupt watch it was armed on, and its place on its
 // service's arms (listPlaced).
@@ -453,7 +456,7 @@ end 'entryServicePostedCancel'
 // entryServicePostedStart is what a posted record's behaviour calls as it starts: no place of the gate is given back, the
 // service is the one the thread runs a message of, the shedding horizon is cleared where it is this record (horizon is the
 // horizon's word plus 1, or 0), the record is off its service's arms and its timer, its socket or its watch no longer names it, and it
-// runs unless it was cancelled, its socket was closed, its service was stopped at once or has ended, or the state is gone.
+// runs, is dropped, or runs its unrun body (postedStatus).
 function entryServicePostedStart(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let svc = stateService(vm, f: f, x: x, what: "rt.service.postedStart")
 	let b = try startMessage(vm, svc: svc, posted: true)
@@ -465,7 +468,7 @@ function entryServicePostedStart(mutates vm Vm, f ir.IrFunction, x ir.Instr) thr
 	let at = try vm.h.oData.get(svc) otherwise panic("interp: a service past the heap")
 	clearHorizon(vm.h.sharedAt(at), horizon: horizon, b: b)
 	// Asked while the record still names its socket.
-	let dropped = postedOnlyDropped(vm, b: b)
+	let status = postedStatus(vm, b: b)
 	unlistPlaced(vm.h.sharedAt(at).arms, places: vm.posted.armPlaces, value: b)
 	if vm.posted.has(b, bit: postedOnTimerBit) 'timer'
 		let t = vm.posted.timer(b)
@@ -476,17 +479,19 @@ function entryServicePostedStart(mutates vm Vm, f ir.IrFunction, x ir.Instr) thr
 		vm.posted.clear(b, bit: postedOnWatchBit)
 		watchRecordStarts(vm, record: b)
 	end 'watch'
-	giveNum(vm, x: x, n: postedDroppedWord if dropped else postedRunWord)
+	giveNum(vm, x: x, n: status)
 end 'entryServicePostedStart'
 
-// postedOnlyDropped is whether the start of posted record b, queued on its service, drops what it holds and runs no handler: it was
-// cancelled, its socket was closed, its service was stopped at once or its end has taken its arms back, or the state is gone.
-function postedOnlyDropped(vm Vm, b Count) returns bool
+// postedStatus is what becomes of posted record b, queued on its service, as the runtime's postedStatus is: dropped where it
+// was cancelled, its socket was closed or it comes behind the service's end, and else run, or given to its unrun body where the
+// service was stopped at once. The end is asked before the stop, since the ended record is marked stopped.
+function postedStatus(vm Vm, b Count) returns ir.Word
 	let svc = vm.posted.svc(b)
 	let at = vm.h.oDataAt(svc)
-	if vm.h.sharedAt(at).stoppedNow or armsEnded(vm.h.sharedAt(at)) or vm.posted.has(b, bit: postedCancelledBit) then return true
-	return not holdsState(vm, svc: svc) or (vm.posted.has(b, bit: postedOnSocketBit) and socketRecordClosed(vm, record: b))
-end 'postedOnlyDropped'
+	if vm.posted.has(b, bit: postedCancelledBit) or vm.h.sharedAt(at).endStarted then return postedDroppedWord
+	if vm.posted.has(b, bit: postedOnSocketBit) and socketRecordClosed(vm, record: b) then return postedDroppedWord
+	return postedUnrunWord if vm.h.sharedAt(at).stoppedNow else postedRunWord
+end 'postedStatus'
 
 // clearHorizon clears a shedding horizon, the horizon's word plus 1 or 0 for none, that is posted record b.
 function clearHorizon(mutates d SharedData, horizon Count, b Count)

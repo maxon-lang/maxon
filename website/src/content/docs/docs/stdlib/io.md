@@ -1639,7 +1639,7 @@ which comes after the process has left the job's count. What still runs at the b
 ### RunEnd
 
 `RunEnd` is a service, the end of a run that its caller asks for, as Go's `context` is for `exec.CommandContext`.
-`spawn RunEnd.create()` gives its owner, the cancel, which the scope that holds it ends (`handle.shutdown()` then `wait()`), and its
+`spawn RunEnd.create()` gives its owner, the cancel, which the scope that holds it ends with `stop()`, and its
 `handle`, which a `Configuration` holds in `runEnd`, a `StreamingSubprocess` takes with `setRunEnd`, and `runChildFedAfterLine`
 takes as `runEnd`. `end()`, sent from any green thread, ends the child of every run that holds the handle as its deadline would:
 the child is asked for its dump where it has a `dumpGrace`, its whole process tree is ended, the run's own ends of the child's pipes are closed once the run has read every byte they held at the end (so a process outside the tree that holds them, on macOS one the child started, which leads a group of its own, does not hold the run, and nothing the child wrote before the end is lost), and `run()` throws `timeout` or
@@ -1652,7 +1652,7 @@ for has its child ended by the service as the message arrives; one that takes th
 child itself as it starts; an end asked for after a run has given its result does nothing to it, so it does not reach the child
 that the cancel of a run's coroutine (`p.cancel()`) left running. A message of a task's cancelled coroutine is refused where the
 service is behind, which ends no child: the run then ends by the cancel, and `setRunEnd` throws. Where the caller's own `endTree()`
-ended the tree first, the `wait` gives the exit that end made. The owner's `shutdown()` is the end too, and so is `cancel()`, the
+ended the tree first, the `wait` gives the exit that end made. The owner's `stop()` is the end too, and so is `cancel()`, the
 kind to post when another service's end is the run's end (`stop.notifyStopped(RunEnd.cancelOf(runEnd))`). A test holds a program at a point with it:
 the program says it has reached the point, by a file it writes, and the test asks for the end then, where a deadline counted
 from the spawn would race the program.
@@ -1662,7 +1662,7 @@ from the spawn would race the program.
 | `RunEnd.create()` | `RunEnd` | The state of an end that nothing has asked for, which `spawn` starts. |
 | `end()` | `bool` | A message: ends the child of every run that holds the handle as its deadline would, and every later run's as it arrives, and replies once the trees of the runs that took the handle before it are ended: `true` where this call asked for the end, `false` where it was asked for already. |
 | `endAsked()` | `bool` | A message: whether `end()` has been asked, which tells a run that the `RunEnd` ended from one that its deadline ended, since both throw the same error. |
-| `cancel()` | — | A message that does not reply: ends the service as its owner's `shutdown()` does, which is the end. |
+| `cancel()` | — | A message that does not reply: asks for the service's end, which is the end of its runs. |
 | `RunEnd.cancelOf(runEnd)` | `PostedMessage` | The message that posts `cancel()` to the `RunEnd` of `runEnd`, which only the library's module can make: `stop.notifyStopped(RunEnd.cancelOf(runEnd))`. |
 
 
