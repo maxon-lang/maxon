@@ -50,7 +50,7 @@
   `SIGBUS`, `SIGFPE`) writes `panic: <words> at rip=0x… diag_base=0x…`; a throw signal (`SIGILL`, `SIGTRAP`, `SIGABRT`, `SIGSYS`,
   `SIGQUIT` where no scheduler runs, `SIGSTKFLT` on Linux, `SIGEMT` on macOS) writes `fatal error: <words> at rip=0x… diag_base=0x…`
   (`illegal instruction`, `trace trap`, `abort`, `bad system call`, …), where Go writes `SIGILL: illegal instruction`
-  and `PC=…`; both then write the listing of every green thread and exit with 2, as Go's `fatalthrow` does. The signal stack, 32 KiB
+  and `PC=…`; both then write a stack trace and exit with 2, as Go's `fatalthrow` does. The signal stack, 32 KiB
   on each thread, has a guard page below it, which Go's gsignal stack has not: a handler that overruns it faults on
   the guard, and a signal stack that cannot be made ends the program with a line. Windows judges an exception as Go's
   `isgoexception` does: the codes of Go's set (access violation, in-page error, the divide, overflow and floating-point
@@ -942,8 +942,10 @@
   box or array, or a tagged word over one) is a `constantAddress` (minimaxon's), whose contents the sidecar holds, where
   maxon writes a folded aggregate for a struct or union of constants that fit 32 bits and has the rest optimized out.
 - A compiled program frees each value where its owner dies, as the IR says (see "Drops" in COMPILER.md and "Native freeing" in COMPILER.md), with one
-  free and no reference counting; Maxon counts references. A panic and a fault write the stack of every green thread after their line,
-  its frames named by address (the spec runner leaves maxon's `Stack trace:` lines out of what it compares). A frozen value, a service's record and a
+  free and no reference counting; Maxon counts references. A panic, a fault and a fatal error write after their line
+  `stack trace, build <id>` and the calls of each thread as offsets in the code, where maxon writes `Stack trace:` and a name a
+  line; `maxon debug --symbolize` names them (CLI_REFERENCE.md, "Stack traces"). The spec runner holds each trace to the
+  program's build ID and code size, and compares the rest of standard error without maxon's `Stack trace:` lines. A frozen value, a service's record and a
   function value are the values with a count of owners, always stepped by one locked add, whatever the program. Messages run
   as green threads on Go's scheduler, as maxon's do (`runtime/sched.maxon`, `green.maxon`, `monitor.maxon`; see "The
   scheduler"), with `MAXON_MAX_PROCS`. Stacks never move, since a borrow is an
@@ -1599,10 +1601,13 @@
   signal's flags, the signal let through to the main thread), which reaches the scheduler through `rt.mainContext` and calls the
   runtime's `dumpSignalled` (its address in `schedDumpCodeOffset`, which `initDump` stores first) with the signal's context and
   the scheduler, as Go's `sighandler` writes the dump itself: the first SIGQUIT claims the scheduler's word of the dump
-  (`schedDumpOffset`, Go's `freezing`), a later one waits for the end; it freezes the world as Go's `freezetheworld` does (every
-  thread that reaches the scheduler, the end of a blocking call or the monitor's round stops there for good, and each running green
+  (`schedDumpOffset`, Go's `freezing`), which then names its writer (a bit beside the writing thread's context); one on another
+  thread waits for the end, and one that finds the fatal door's claim in the word, or that comes to the dump's own writer,
+  returns, so that the ending goes on; a failure of the dump's own writer writes its line and exits with 2; it freezes the world
+  as Go's `freezetheworld` does (every thread that reaches the scheduler, the end of a blocking call or the monitor's round stops
+  there for good, and each running green
   thread is sent the preemption signal, five rounds a millisecond apart while one runs, then once more), writes the dump to standard
-  error (`runtime/dump.maxon`, the format in the CLI reference's exit codes) and ends the process with 2, Go's `exit(2)`. The handler
+  error (`runtime/dump.maxon`, the format in the CLI reference's exit codes and stack traces) and ends the process with 2, Go's `exit(2)`. The handler
   takes no lock, allocates nothing and calls only what a signal's handler may (a write, the clock, `nanosleep`, a signal to a
   thread, the exit), so the dump comes whatever the processors and the monitor are doing. The dump is the scheduler's words, read
   without the lock: its counts, main's green thread (which `runMainGreen` writes in `schedMainGreenOffset`), every made processor,
@@ -1610,27 +1615,28 @@
   `entryBlockMake` keeps in the scheduler's record, with the gate and tail of the service an armed record posts to and, for an
   entry that waits for a process to end, what a look that waits for nothing finds of the process (`dumpWatched`: on Windows the
   handle its wait packet is tied to and the exit time `GetProcessTimes` gives; on Linux a zero-timeout `ppoll` of its pidfd or its
-  reaper's relay; on macOS `proc_pidinfo` of a child's pid or a `poll` of an open process's kqueue), and the stack of
+  reaper's relay; on macOS `proc_pidinfo` of a child's pid or a `poll` of an open process's kqueue), and the calls of
   every green thread that has not finished, each that waits with how long since it parked (`greenParkedAtOffset`, Go's
   `g.waitsince`, which Go's traceback prints as minutes; here nanoseconds, from the scheduler's clock that the monitor writes each
   round and a park copies, as Go's mark copies `work.tstart`), as Go's `tracebackothers`, walked along the frame pointers from its switch record, or
-  from the signal's context for the one the signal stopped. **It differs from Go** in that it names each frame by its address
-  alone, and a green thread that runs on another thread is written as running with no stack, where Go's crash signals each thread
+  from the signal's context for the one the signal stopped. **It differs from Go** in that it writes each call as an offset in
+  the code, with no name, and a green thread that runs on another thread is written as running with no stack, where Go's crash signals each thread
   for its own. The entry
   writes the handler's address in a word of the main thread's context that is the link of the idle threads once the scheduler runs
   (`contextDumpHandlerOffset`), which `makeScheduler` takes and clears, so a program built by a compiler that emits no handler
   (C1, by the seed) keeps the default. A watch of SIGQUIT keeps the action it found, the dump, and its last cancel gives it
   back; a program that never runs the scheduler has the fault handler as SIGQUIT's action from the start, as Go's `initsig` makes
-  `sighandler` the action of a signal that throws, and writes `fatal error: quit at rip=0x… diag_base=0x…`, the listing and exits
+  `sighandler` the action of a signal that throws, and writes `fatal error: quit at rip=0x… diag_base=0x…`, a stack trace and exits
   with 2. **It differs from Go** in that a signal that Go's `sigtable` gives notify and no throw or panic, and other than SIGHUP
   and SIGINT, that the program was started with ignored stays ignored while nothing watches it, where Go's runtime would install
   its handler and die by it (Go keeps an ignored SIGHUP or SIGINT alone); a signal that throws or panics, SIGQUIT among them,
   has the fault handler as its action whatever the program inherited. **On Windows the dump is asked by a named event**, where Go
   has none: `makeScheduler` makes the manual-reset event `Local\maxon-dump-<pid>` (`makeDumpEvent`, before it starts the monitor;
   an event of that name that is there already, an earlier process's of the same id, is reset), the monitor's every sleep waits on it
-  beside its timer or its note (`WaitForMultipleObjects`, the event first), and a wait that ends on it stores 1 in
-  `schedDumpOffset`, after which the monitor freezes the world, writes the dump and exits with 2 by the same routine as the handler. Ctrl-C and Ctrl-Break stay the interrupt they were, and
-  `CTRL_BREAK_EVENT` asks for no dump. `askDump(pid)` is the runtime's one way of asking a child: SIGQUIT to the process alone
+  beside its timer or its note (`WaitForMultipleObjects`, the event first), and a wait that ends on it claims the dump for the
+  monitor in `schedDumpOffset` (an ask that finds the fatal door's claim there is let go of), after which the monitor freezes the
+  world, writes the dump and exits with 2 by the same routine as the handler. Ctrl-C and Ctrl-Break stay the interrupt they were,
+  and `CTRL_BREAK_EVENT` asks for no dump. `askDump(pid)` is the runtime's one way of asking a child: SIGQUIT to the process alone
   (`kill`, never its group) on Linux and macOS, `OpenEventW`, `SetEvent` and `CloseHandle` on Windows, where a process with no
   such event runs no Maxon scheduler and is not asked. On Windows the time-out that the system gives a handler holds only for the
   close of the console. The interpreter halts on the rows.

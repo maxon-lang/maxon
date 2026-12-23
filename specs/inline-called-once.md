@@ -14,7 +14,7 @@ A function stays a call when it is recursive or has another call site (a self-ca
 
 ## What the stack trace shows
 
-A panic inside a folded body prints exactly the frames the call would have printed: `in <callee>` then `in <caller>`, and a nested fold prints every level. The cases below carry the trace in their `stderr` blocks, the same on every native target. On `wasm32-wasi` a panic prints only its message with the place it was raised at, `panic at <file>:<line>: <message>`, and exits with 2: the call stack of a WebAssembly program is the engine's, which no program can walk, so the runner drops a trace from both sides before it compares stderr, and the fold is made there all the same. The exit codes of the run cases are the same with the call standing or folded, which makes them a control on the answer.
+A panic inside a folded body shows exactly the frames the call would have shown, once `maxon debug --symbolize` has named the offsets of its trace: `in <callee>` then `in <caller>`, and a nested fold shows every level under its one offset. The cases below carry the frames in their `stderr` blocks, the same on every native target, and the runner compares none of them. On `wasm32-wasi` a panic prints only its message with the place it was raised at, `panic at <file>:<line>: <message>`, and exits with 2: the call stack of a WebAssembly program is the engine's, which no program can walk, so the runner leaves the frames of a block out before it compares stderr, and the fold is made there all the same. The exit codes of the run cases are the same with the call standing or folded, which makes them a control on the answer.
 
 ## Tests
 
@@ -524,7 +524,7 @@ end 'main'
 ```
 
 <!-- test: a-splice-keeps-a-deep-trace-under-the-frame-cap -->
-**The fold is invisible in the trace on every lane, through the frame cap.** `innermost` is a leaf with a panic, `middle` and `outer` are called once, so all three may be folded into `descend`, which recursion keeps a call 97 frames deep. The trace prints 99 frames and every line of them. Were the three left standing as calls, 102 frames would pass the backtrace's frame cap and the walk would print `...additional frames elided...` where `in main` and `in mrt_start` stand; the folded callee's lines ride their frame and do not count against the cap.
+**The fold is invisible in the trace on every lane, through the frame cap.** `innermost` is a leaf with a panic, `middle` and `outer` are called once, so all three may be folded into `descend`, which recursion keeps a call 97 frames deep. A trace lists the innermost 50 calls and the outermost 50 and says how many it left out between them; the folded callee's names ride their caller's offset and do not count against the cap.
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)

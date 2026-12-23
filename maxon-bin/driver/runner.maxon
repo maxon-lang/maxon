@@ -265,17 +265,16 @@ type SharedExecutable
 end 'SharedExecutable'
 
 // SpecPending is a test of a spec file that compiled, whose executable is run once, and then, where the run sanitizes, compiled
-// again with the sanitizer and run once more; startsHostProcess is whether its link reaches an entry that starts a process of
-// the host (runDeadlineMs).
+// again with the sanitizer and run once more; build is what the compile says of the executable.
 type SpecPending
 	var index as Count
 	var exe as String
 	var test as SpecTest
 	var file as Count
-	var startsHostProcess as bool
+	var build as SpecBuild
 
-	static function make(index Count, consumes exe String, consumes test SpecTest, file Count, startsHostProcess bool) returns SpecPending
-		return SpecPending{index: index, exe: exe, test: test, file: file, startsHostProcess: startsHostProcess}
+	static function make(index Count, consumes exe String, consumes test SpecTest, file Count, consumes build SpecBuild) returns SpecPending
+		return SpecPending{index: index, exe: exe, test: test, file: file, build: build}
 	end 'make'
 end 'SpecPending'
 
@@ -1221,11 +1220,11 @@ end 'runCompiledProgram'
 function runSpecPending(bench frozen with Bench, consumes pending SpecPending)
 	let started = Clock.nowNanos() as Count
 	let file = try bench.files.get(pending.file) otherwise panic("files: index out of range")
-	var result = checkSpecRun(pending.test, text: file.text, exe: pending.exe, serial: pending.index, deadlineMs: runDeadlineMs(bench.corpus.deadlineMs, startsHostProcess: pending.startsHostProcess), options: bench.corpus)
+	var result = checkSpecRun(pending.test, text: file.text, exe: pending.exe, serial: pending.index, build: pending.build, deadlineMs: runDeadlineMs(bench.corpus.deadlineMs, startsHostProcess: pending.build.startsHostProcess), options: bench.corpus)
 	if result.outcome == TestOutcome.testPassed 'timed'
 		result.runNanos = elapsedSince(started)
 		result.runs = 1
-		result.startsHostProcess = pending.startsHostProcess
+		result.startsHostProcess = pending.build.startsHostProcess
 	end 'timed'
 	if result.outcome == TestOutcome.testPassed and bench.corpus.sanitizes 'sanitized'
 		let sanitized = sanitizedSpecRun(bench.runtimes, test: pending.test, text: file.text, exe: bench.scratch.sanitizedExecutableAt(pending.index), serial: pending.index, options: bench.corpus)

@@ -1,0 +1,370 @@
+// The trace that a program writes as it ends by a panic, a fault or a fatal error, or dumps its state: a line with the build ID of its
+// code, then a line for each thread, with its calls as offsets from the code's start, innermost first. Go's traceback.go, told what
+// the linker knows (symtab.go's moduledata: the code's text and etext) by the link's record (g.traceFacts). What may be read of a
+// stack and how a call is written are decided here alone. A trace is written on a signal's stack and after any failure, so nothing
+// here allocates, takes a lock or recurses.
+
+let traceHeaderText = "stack trace, build "
+
+let mainThreadLabel = "main thread:"
+
+let outsideText = " outside"
+
+let leftOutStart = " ..."
+
+let leftOutEnd = " left out..."
+
+// traceCallLead is ` 0x` as the bytes of a word, the first the lowest, which a call's offset follows, and traceCallLeadBytes how many
+// they are.
+let traceCallLead = 0x783020 as Count
+
+let traceCallLeadBytes = 3 as Count
+
+// likelyMark is `?`, which stands after a call that is only likely.
+let likelyMark = 0x3F as Byte
+
+// noReturn stands for a return address where there is none: no return address is 0.
+let noReturn = 0 as Count
+
+// noStackTop is the top of a stack that does not hold the address asked of, above which nothing lies.
+let noStackTop = 0 as Count
+
+// traceCallBytes is the most that a call takes of a line.
+let traceCallBytes = traceCallLeadBytes + wordHexDigits
+
+// traceEndCalls is how many calls a list keeps at each of its ends, Go's tracebackInnerFrames and tracebackOuterFrames.
+let traceEndCalls = 50 as Count
+
+// noRegisters is the registers of a failure that is no fault, whose stack is listed from the function that lists it, up.
+let noRegisters = 0 as Count
+
+// noFailingStack stands for the registers where no stack of the running thread failed: a deadlock is every green thread's.
+let noFailingStack = 1 as Count
+
+// dumpLineBytes is the room a line is made in, past the longest line the dump writes; the list of a trace may be longer,
+// and is then written in pieces (traceRoom).
+let dumpLineBytes = 512 as Count
+
+let dumpLineEnd = 10 as Byte
+
+let hexLetterBase = 0x57 as Count
+
+let hexDigitBits = 4 as Count
+
+let hexDigitMask = 15 as Count
+
+// wordHexDigits is how many hex digits a word has.
+let wordHexDigits = 16 as Count
+
+// wordAlignMask holds the bits below a word's alignment, which a green thread's address has clear.
+let wordAlignMask = 7 as Count
+
+// SignalRegister is a register of the code that a fault or a signal stopped: the program counter, the stack pointer and the frame
+// pointer.
+enum SignalRegister
+	pc
+	sp
+	fp
+end 'SignalRegister'
+
+// stoppedRegister is a register of the code that a fault or a signal stopped: on Linux and macOS from the signal's context, on
+// Windows from the CONTEXT the vectored handler was given.
+function stoppedRegister(registers Count, register SignalRegister) returns Count
+	#if os(Linux) or os(macOS)
+		return __Raw.loadWord(signalRegisterAddress(registers, register: register), offset: 0)
+	#endif
+	#if os(Windows)
+		return match register 'register'
+			pc gives __Raw.loadWord(registers, offset: windowsContextRipOffset)
+			sp gives __Raw.loadWord(registers, offset: windowsContextRspOffset)
+			fp gives __Raw.loadWord(registers, offset: windowsContextRbpOffset)
+		end 'register'
+	#endif
+	#if os(Wasi)
+		runtimeFatal(noSchedulerReason)
+	#endif
+end 'stoppedRegister'
+
+// threadStack is whether the running thread's own stack holds an address of live stack, and what a walk of the records above it may
+// read, low up to high, nothing where it does not. The guard counts as the stack's, since an overflow leaves the stack pointer there,
+// but low is past it. Nothing below a live address is sure to be there: on Windows the system commits a stack as it grows, and no word
+// tells the guard of a thread's own (contextStackGuardOffset is 0). The top is contextStackRootOffset, below which every return address
+// is into the program's code.
+function threadStack(live Count, sets low Count, sets high Count) returns bool
+	let context = __Raw.threadContext()
+	let guard = __Raw.loadWord(context, offset: contextStackGuardOffset)
+	#if os(Windows) or os(Linux) or os(macOS)
+		return stackHolds(live, guard: guard, floor: __Raw.wrappingAdd(guard, right: stackGuardBytes), top: __Raw.loadWord(context, offset: contextStackRootOffset), low: low, high: high)
+	#endif
+	#if os(Wasi)
+		runtimeFatal(noSchedulerReason)
+	#endif
+end 'threadStack'
+
+// stackHolds is threadStack of the stack whose guard's lowest address, first address past the guard and top are given.
+function stackHolds(live Count, guard Count, floor Count, top Count, sets low Count, sets high Count) returns bool
+	let held = live >= guard and live < top
+	low = live if live > floor else floor
+	high = top if held else noStackTop
+	return held
+end 'stackHolds'
+
+// RunningStack is which of the running thread's stacks holds an address.
+enum RunningStack
+	green
+	thread
+	neither
+end 'RunningStack'
+
+// runningStack is threadStack of either stack of the running thread, its green thread's or its own.
+function runningStack(live Count, sets low Count, sets high Count) returns RunningStack
+	let g = __Raw.loadWord(__Raw.threadContext(), offset: contextGreenOffset)
+	if g != noGreen 'green'
+		let stack = __Raw.loadAcquire(g, offset: greenStackOffset)
+		if stackHolds(live, guard: __Raw.loadWord(stack, offset: pooledStackLowOffset), floor: pooledStackFloor(stack), top: __Raw.loadWord(stack, offset: pooledStackHighOffset), low: low, high: high) then return RunningStack.green
+	end 'green'
+	return RunningStack.thread if threadStack(live, low: low, high: high) else RunningStack.neither
+end 'runningStack'
+
+// failingStart is where the list of a failing stack starts, its first call's place and fp, and gives the lowest address of the stack
+// that is live. A fault's list starts at the code that registers say was stopped, whose stack pointer that address is. Any other's
+// starts at the caller's call of the function whose frame record is own, which must not return before the walk ends: the calls made
+// after it would write over its frame.
+// On Windows a fault's handler runs on the stack that failed, so own bounds a stack pointer that is broken, and, that stack being
+// committed in one run down from its base, everything from own up may be read, at an overflow too.
+function failingStart(registers Count, own Count, sets first Count, sets fp Count) returns Count
+	if registers == noRegisters 'called'
+		first = __Raw.wrappingSub(__Raw.loadWord(own, offset: frameReturnOffset), right: 1)
+		fp = __Raw.loadWord(own, offset: 0)
+		return own
+	end 'called'
+	first = stoppedRegister(registers, register: SignalRegister.pc)
+	fp = stoppedRegister(registers, register: SignalRegister.fp)
+	let sp = stoppedRegister(registers, register: SignalRegister.sp)
+	#if os(Windows)
+		if sp < own then return own
+	#endif
+	return sp
+end 'failingStart'
+
+// fatalTracebackAlone is the listing of a program without the scheduler, which the link puts in place of fatalTraceback and
+// so has its signature.
+function fatalTracebackAlone(registers Count) returns Count
+	var first as Count
+	var fp as Count
+	var low as Count
+	var high as Count
+	_ = threadStack(failingStart(registers, own: __Raw.framePointer(), first: first, fp: fp), low: low, high: high)
+	let line = __Raw.frameBuffer(dumpLineBytes)
+	traceHeader(line)
+	traceFrames(line, at: traceText(line, at: 0, text: mainThreadLabel), first: first, registers: registers, fp: fp, low: low, high: high)
+	return 0
+end 'fatalTracebackAlone'
+
+// traceHeader writes a trace's first line, whose build ID is spelled as the sidecar's.
+function traceHeader(line Count)
+	let id = __Raw.loadWord(__Raw.traceFactsAddress(), offset: traceFactsBuildIdOffset)
+	let at = traceText(line, at: 0, text: traceHeaderText)
+	dumpLine(line, length: writeHex(line, at: at, past: __Raw.wrappingAdd(at, right: wordHexDigits), n: id))
+end 'traceHeader'
+
+// traceFrames ends the line begun up to at with the calls of a stack: the one at first, then, where registers say where a fault or a
+// signal stopped the code there, the likely caller of a leaf, marked and not counted, then the call of each frame record from fp up,
+// while each record lies between low and high and above the one before. The chain is walked once to count it and again to write it,
+// so that a deep stack keeps both its ends: the outer half shows how a recursion began. Go's traceback1 and traceback2.
+function traceFrames(line Count, at Count, first Count, registers Count, fp Count, low Count, high Count)
+	var calls = 1 as Count
+	var frame = fp
+	var least = low
+	while nextFrameRecord(frame, low: least, high: high) 'counted'
+		calls = __Raw.wrappingAdd(calls, right: 1)
+	end 'counted'
+	var past = traceLikely(line, at: traceCall(line, at: at, place: first), registers: registers, fp: fp, low: low, high: high)
+	var place = first
+	frame = fp
+	least = low
+	let leftOut = __Raw.wrappingSub(calls, right: 2 * traceEndCalls) if calls > 2 * traceEndCalls else 0
+	// pastHead is the next call's index less traceEndCalls, which below traceEndCalls wraps past any number left out.
+	var pastHead = __Raw.wrappingSub(1, right: traceEndCalls)
+	while true 'written'
+		let record = frame
+		if not nextFrameRecord(frame, low: least, high: high) then break 'written'
+		place = placeOfCall(__Raw.loadWord(record, offset: frameReturnOffset), callee: place)
+		if pastHead >= leftOut 'kept'
+			past = traceCall(line, at: past, place: place)
+		end 'kept' else if pastHead == 0 'cut'
+			_ = traceText(line, at: past, text: leftOutStart)
+			writeNumber(standardError(), n: leftOut, unsigned: true)
+			past = traceText(line, at: 0, text: leftOutEnd)
+		end 'cut'
+		pastHead = __Raw.wrappingAdd(pastHead, right: 1)
+	end 'written'
+	dumpLine(line, length: past)
+end 'traceFrames'
+
+// traceLikely puts in a line, marked, where a leaf that has made no frame returns to, which no record of its chain holds, as far as
+// the registers of the stopped code tell, and gives the place that the line goes on at. That is on arm64 the link register,
+// Go's unwinder taking lr for a frameless function, and on x64 the first address of the code among the words at the stack pointer that
+// lie below the first frame record, at fp, or below the stack's top, high, where fp holds no record. A function that has its frame
+// may give one that it does not return to; the one the first record holds is listed already. A stack pointer below low, as an
+// overflow leaves it, is not read from, and one in neither stack, high being noStackTop, leaves the stopped code alone listed.
+function traceLikely(line Count, at Count, registers Count, fp Count, low Count, high Count) returns Count
+	if registers == noRegisters or high == noStackTop then return at
+	var past = high
+	var frame = fp
+	var least = low
+	var listed = noReturn
+	if nextFrameRecord(frame, low: least, high: high) 'framed'
+		past = fp
+		listed = __Raw.loadWord(fp, offset: frameReturnOffset)
+	end 'framed'
+	var returned = listed
+	#if arch(arm64)
+		let link = signalLinkRegister(registers)
+		if inCode(__Raw.wrappingSub(link, right: 1)) then returned = link
+	#else
+		var word = stoppedRegister(registers, register: SignalRegister.sp)
+		let reach = __Raw.wrappingAdd(word, right: frameWordsBytes(x64LeafReturnWords))
+		if reach < past then past = reach
+		while word >= low and word < past 'words'
+			let held = __Raw.loadWord(word, offset: 0)
+			if inCode(__Raw.wrappingSub(held, right: 1)) 'found'
+				returned = held
+				break 'words'
+			end 'found'
+			word = __Raw.wrappingAdd(word, right: wordBytes)
+		end 'words'
+	#endif
+	if returned == listed then return at
+	let marked = traceCall(line, at: at, place: __Raw.wrappingSub(returned, right: 1))
+	__Raw.storeByte(line, offset: marked, value: likelyMark)
+	return __Raw.wrappingAdd(marked, right: 1)
+end 'traceLikely'
+
+// traceStored ends the line begun up to at with the calls of a stack kept earlier, count return addresses at frames (runningFrames).
+function traceStored(line Count, at Count, frames Count, count Count)
+	var past = at
+	var place = 0 as Count
+	for i in 0 upto count 'frames'
+		place = placeOfCall(__Raw.loadWord(frames, offset: frameWordsBytes(i)), callee: place)
+		past = traceCall(line, at: past, place: place)
+	end 'frames'
+	dumpLine(line, length: past)
+end 'traceStored'
+
+// placeOfCall is where the call that returns to an address is: the byte before it, since the call may be its function's last
+// instruction. A return into code that a stop made resume in rt.asyncPreempt, which callee then lies in, is no call's, and names the
+// stopped instruction itself, as in Go's unwinder (symPC).
+function placeOfCall(returned Count, callee Count) returns Count
+	let facts = __Raw.traceFactsAddress()
+	let past = __Raw.loadWord(facts, offset: traceFactsPreemptEndOffset)
+	let length = __Raw.wrappingSub(__Raw.loadWord(facts, offset: traceFactsPreemptStartOffset), right: past)
+	// How far callee lies before the routine's last byte: one past either end of the routine is not below its length, the one past
+	// its last byte having wrapped.
+	let beforeLast = __Raw.wrappingSub(__Raw.wrappingSub(facts, right: callee), right: __Raw.wrappingAdd(past, right: 1))
+	if beforeLast < length then return returned
+	return __Raw.wrappingSub(returned, right: 1)
+end 'placeOfCall'
+
+// traceCall puts a call in a line at a place of it, as its offset in the code, or as outside where the system's code or a broken stack
+// gave it. The line is written out first where it may not have the room.
+function traceCall(line Count, at Count, place Count) returns Count
+	if not inCode(place) then return traceText(line, at: at, text: outsideText)
+	var room = at
+	if __Raw.wrappingAdd(at, right: traceCallBytes) >= dumpLineBytes then room = traceText(line, at: at, text: "")
+	__Raw.storeWord32(line, offset: room, value: traceCallLead)
+	let offset = __Raw.wrappingSub(place, right: __Raw.codeStartAddress())
+	room = __Raw.wrappingAdd(room, right: traceCallLeadBytes)
+	return writeHex(line, at: room, past: __Raw.wrappingAdd(room, right: hexLength(offset)), n: offset)
+end 'traceCall'
+
+// inCode is whether an address is one of the program's code.
+function inCode(address Count) returns bool
+	return address >= __Raw.codeStartAddress() and address < __Raw.codeEndAddress()
+end 'inCode'
+
+// traceText writes out what a line holds up to at, then text, and gives the place that the line goes on at: its start.
+function traceText(line Count, at Count, text String) returns Count
+	_ = writeSlot(standardError(), data: line, length: at)
+	writeText(standardError(), text: text)
+	return 0
+end 'traceText'
+
+// hexLength is how many hex digits a word has, 1 for 0.
+function hexLength(n Count) returns Count
+	var length = 1 as Count
+	var rest = n shr hexDigitBits
+	while rest != 0 'count'
+		length = __Raw.wrappingAdd(length, right: 1)
+		rest = rest shr hexDigitBits
+	end 'count'
+	return length
+end 'hexLength'
+
+// writeHex writes the last hex digits of a word in a buffer from a place up to past, and gives past.
+function writeHex(buffer Count, at Count, past Count, n Count) returns Count
+	var place = past
+	var value = n
+	while place != at 'digit'
+		place = __Raw.wrappingSub(place, right: 1)
+		let digit = value and hexDigitMask
+		let spelled = __Raw.wrappingAdd(digit, right: (digitZero as Count) if digit < decimalBase else hexLetterBase)
+		__Raw.storeByte(buffer, offset: place, value: (spelled and 0xFF) as Byte)
+		value = value shr hexDigitBits
+	end 'digit'
+	return past
+end 'writeHex'
+
+// frameRecordBytes is a frame record's room: the caller's frame pointer, then the return address, on x64 (push rbp) and arm64 (x29
+// and x30) alike.
+let frameRecordBytes = 16 as Count
+
+// frameReturnOffset is where a frame record holds the return address into the code of the function that made it.
+let frameReturnOffset = wordBytes
+
+// wordBytesShift is the shift of a count of words to their bytes.
+let wordBytesShift = 3 as Count
+
+// frameWordsBytes is the bytes of a number of words: the return addresses of a walk, a bucket's frames.
+function frameWordsBytes(words Count) returns Count
+	return shiftedUp(words, bits: wordBytesShift)
+end 'frameWordsBytes'
+
+// nextFrameRecord is the one step of every walk of a stack: whether a frame record lies at frame, whole inside the stack between low
+// and high and word-aligned, and where one does, frame and low move on to its caller's: the record it leaves is where the return
+// address is read. A chain ends at a caller outside the stack, unaligned or not above, as the 0 of the deepest frame is (emitDeepestFrame).
+// A high below one record's room, as the 0 of a stack whose bound nothing wrote, holds none.
+function nextFrameRecord(mutates frame Count, mutates low Count, high Count) returns bool
+	let record = frame
+	let past = __Raw.wrappingAdd(record, right: frameRecordBytes)
+	if record < low or record >= high or (record and wordAlignMask) != 0 or past > high then return false
+	frame = __Raw.loadWord(record, offset: 0)
+	low = past
+	return true
+end 'nextFrameRecord'
+
+// runningFrames writes the return address of each record of the chain from fp, a frame record of the running thread's code,
+// innermost first, to the words from into, at most most of them, and gives how many records the chain holds, counting at most
+// one past most, which says the stack was deeper. The walk reads only above fp, which is live, in the stack that holds it
+// (runningStack). A record in neither stack is a broken stack, a fatal error.
+function runningFrames(fp Count, into Count, most Count) returns Count
+	var low as Count
+	var high as Count
+	_ = runningStack(fp, low: low, high: high)
+	var frame = fp
+	var found = 0 as Count
+	while found <= most 'frames'
+		let record = frame
+		if not nextFrameRecord(frame, low: low, high: high) then break 'frames'
+		if found < most then __Raw.storeWord(into, offset: frameWordsBytes(found), value: __Raw.loadWord(record, offset: frameReturnOffset))
+		found = __Raw.wrappingAdd(found, right: 1)
+	end 'frames'
+	if found == 0 then runtimeFatal("a frame record outside the running thread's stacks")
+	return found
+end 'runningFrames'
+
+// dumpLine ends a line of a length and writes it to standard error.
+function dumpLine(line Count, length Count)
+	__Raw.storeByte(line, offset: length, value: dumpLineEnd)
+	_ = writeSlot(standardError(), data: line, length: __Raw.wrappingAdd(length, right: 1))
+end 'dumpLine'

@@ -154,3 +154,76 @@ test 'a record whose detail spans lines indents every line after the first'
 	if got != want then panic("the record is \"{got}\", want \"{want}\"")
 	if recordLine(failPrefix, key: "b.md: b.t", detail: "one line") != "FAIL b.md: b.t: one line\n" then panic("a record of one line changed")
 end 'a record whose detail spans lines indents every line after the first'
+
+// statedStderr is a spec test whose stderr block is the whole of text.
+function statedStderr(text String) returns SpecTest
+	var test = SpecTest.make("t")
+	test.fences.push(SpecFence.make(stderrFence, line: 0, open: 0, start: 0, finish: text.byteLength(), after: text.byteLength()))
+	return test
+end 'statedStderr'
+
+let statedPanic = "panic at t.test:7: out of range\nStack trace:\n  in main\n"
+
+let writtenPanic = "panic at <fragment>:7: out of range\n"
+
+let writtenTrace = "stack trace, build 3f9c21aa04be7710\nmain thread: 0x5a1f 0x2b45\n"
+
+// heldStderr is what a program of the build 3f9c21aa04be7710, of 0x8000 bytes of code, that wrote written and ended with exit code
+// comes to against statedPanic: "passed", or why it failed.
+function heldStderr(written String, target String, startsHostProcess bool, code ExitCode) returns String
+	let build = SpecBuild.make(startsHostProcess, code: LinkedCode.make("3f9c21aa04be7710", bytes: 0x8000))
+	let result = checkStderr(statedStderr(statedPanic), text: statedPanic, target: targetOrPanic(target), actual: written, code: code, build: build)
+	return "passed" if result.outcome == TestOutcome.testPassed else result.detail.clone()
+end 'heldStderr'
+
+function requireStderr(written String, target String, startsHostProcess bool, want String)
+	let got = heldStderr(written, target: target, startsHostProcess: startsHostProcess, code: backend.fatalExitCode)
+	if not table.contains(got, fragment: want) then panic("`{written}` on {target} comes to `{got}`, want `{want}`")
+end 'requireStderr'
+
+test 'a trace of the executable s build is left out of the stderr a block states, and one of another build fails the case'
+	requireStderr("{writtenPanic}{writtenTrace}", target: "x64-linux", startsHostProcess: false, want: "passed")
+	let foreign = "{writtenPanic}stack trace, build 77d01c5e9a3b4f20\nmain thread: 0x5a1f\n"
+	requireStderr(foreign, target: "x64-linux", startsHostProcess: false, want: "a trace of build 77d01c5e9a3b4f20, and the program is of build 3f9c21aa04be7710")
+	// A child of the program writes to the same stream.
+	requireStderr("{writtenPanic}{writtenTrace}stack trace, build 77d01c5e9a3b4f20\nmain thread: 0x9000\n", target: "x64-linux", startsHostProcess: true, want: "passed")
+	requireStderr("{writtenPanic}stack trace, build 3f9c21aa04be7710\nmain thread: 0x9000\n", target: "x64-linux", startsHostProcess: false, want: "0x9000 is past")
+	requireStderr("{writtenPanic}stack trace, build 3f9c21aa04be7710\nmain thread: 0x\n", target: "x64-linux", startsHostProcess: false, want: "which is no call")
+	requireStderr("{writtenPanic}{writtenTrace}after\n", target: "x64-linux", startsHostProcess: false, want: "unexpected extra: `after`")
+	requireStderr("{writtenPanic}green thread 0x7f0 running, id 1:\n  at 0x400010\n", target: "x64-linux", startsHostProcess: false, want: "wrote no trace of its calls")
+	requireStderr("{writtenPanic}{writtenTrace}", target: "wasm32-wasi", startsHostProcess: false, want: "a program for wasm32-wasi writes none")
+end 'a trace of the executable s build is left out of the stderr a block states, and one of another build fails the case'
+
+test 'a native program that dies with no trace of its calls fails the case, and one for WebAssembly does not'
+	requireStderr(writtenPanic, target: "x64-linux", startsHostProcess: false, want: "wrote no trace of its calls")
+	requireStderr(writtenPanic, target: "arm64-macos", startsHostProcess: true, want: "wrote no trace of its calls")
+	requireStderr(writtenPanic, target: "wasm32-wasi", startsHostProcess: false, want: "passed")
+	// The program wrote the line itself and ended otherwise than by the fatal door.
+	table.assertEqStr(heldStderr(writtenPanic, target: "x64-linux", startsHostProcess: false, code: 1), expected: "passed", label: "a line of a death and exit 1")
+end 'a native program that dies with no trace of its calls fails the case, and one for WebAssembly does not'
+
+// describedProgram compiles source, as a spec test's block, to the executable name in made with its sidecar, and is what the link says of it.
+function describedProgram(made TestDirectory, name String, source String) returns SpecBuild
+	let shared = prepareSharedRuntime(hostTarget(), given: made.process.options(project.findHome()))
+	var test = SpecTest.make(name.clone())
+	test.directives.push(debugInfoDirective.clone())
+	var errs = diag.ErrorList.create(0)
+	let build = compileSpecSource(shared, exe: stagedExecutable(made.path, name: name, target: hostTarget()), test: test, source: source, sections: SourceSections.create(0), verifies: false, errs: errs)
+	if errs.count() > 0 then panic("spec: the program {name} does not compile: {joinErrors(errs)}")
+	return build
+end 'describedProgram'
+
+test 'the build a compile of a spec test gives is the one its executable s sidecar describes'
+	var made = TestDirectory.make("spec", of: "traced-build")
+	let build = describedProgram(made, name: "traced", source: "function main() returns ExitCode\n\treturn 0\nend 'main'\n")
+	match consumes loadSidecar(stagedExecutable(made.path, name: "traced", target: hostTarget())) 'loaded'
+		loaded(reader, code) then requireBuild(build, reader: reader, code: code)
+		refused(reason) then panic("spec: the sidecar is refused: {reason}")
+	end 'loaded'
+	made.ended()
+end 'the build a compile of a spec test gives is the one its executable s sidecar describes'
+
+function requireBuild(build SpecBuild, reader mxdbg.MxdbgReader, code ByteArray)
+	table.assertEqStr(build.code.buildId, expected: describedBuild(reader), label: "the build ID of the link")
+	table.assertEqStr("{build.code.bytes}", expected: "{code.count()}", label: "the size of the code")
+end 'requireBuild'

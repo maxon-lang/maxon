@@ -639,12 +639,16 @@ it, so its first build with this release reports none of the changes below. `max
   constant is `E3005`, and a value not proven to fit is `E3057`.
   Fix: write `try code as ExitCode otherwise panic("...")`, or run `maxon fix`.
 - On every system, a program that panics, faults or meets a fatal error of the runtime exits with 2, where it exited with
-  1 (panic, fault), 70, 92, 116 or 123, and lists every green thread's stack. A deadlock writes `fatal error: all green
+  1 (panic, fault), 70, 92, 116 or 123, and lists the calls of its threads. A deadlock writes `fatal error: all green
   threads are asleep - deadlock!`. A SIGILL, SIGTRAP, SIGABRT or SIGSYS (and SIGQUIT, SIGSTKFLT, SIGEMT) on Linux and
   macOS, and an unhandled exception on Windows, end the same way with a `fatal error:` line, even where the program was
   started ignoring the signal; only an ignored SIGHUP or SIGINT stays ignored. On Windows a fault outside the program's
   own code is left to the code that handles it.
   Fix: check for exit code 2 and the line on standard error; watch `quit` (`InterruptWatch`) to live through a SIGQUIT.
+- After the line of a panic, a fault or a fatal error a program writes `stack trace, build <id>` and, for each
+  thread, its calls as offsets in the code, where 0.6.0 wrote the line alone.
+  `maxon debug --symbolize <exe> "<the text>"` names them.
+  Fix: compare the panic's first line only.
 - On every system, a child and every process it starts end when the program that started it ends, however it ends; only
   the program's own `runDetached()` outlives it. On Windows a program that runs a child needs Windows 10 or later, or a
   Wine that implements `NtCreateWaitCompletionPacket` and its two sibling calls.
@@ -852,7 +856,7 @@ it, so its first build with this release reports none of the changes below. `max
   Linux, where it threw `spawnFailed`.
 - **More debugger commands**: `until`, `pause`, `detach`, `threads` and the green-thread commands (`gt`, `gt-backtrace`, `gt-park`,
   `gt-resume`), `frame`, `trace`, conditional breakpoints (`break <target> if i == 3`), `--env=`, `--cwd=`, command completion
-  (`--complete=`) and commands read from standard input (`--commands=-`). `--symbolize` takes a quoted runtime dump, and it and
+  (`--complete=`) and commands read from standard input (`--commands=-`). `--symbolize` takes a quoted stack trace, and it and
   `--dump-info` take a `.mxdbg` file.
 - **The VS Code extension works with the compiler again**, with debugging, **Debug Test** and a Test Explorer that lists tests
   through the compiler. Its own changelog lists the changes.
@@ -1106,6 +1110,8 @@ it, so its first build with this release reports none of the changes below. `max
   success.
 - `Process.environmentVariable` of a name with a NUL, or on Linux and macOS with an `=`, finds no variable, where it could
   give another variable's value or read past one.
+- On Linux and macOS a program without the scheduler that writes to a broken pipe or socket other than its standard output or
+  error gets the failure (`EPIPE`), where it died of `SIGPIPE`.
 
 ### Removed
 

@@ -66,6 +66,49 @@ function child(untilRan bool) returns ExitCode
 	return 0
 end 'child'
 
+// The trace of a death's text is of the build's own code, so it is shown by its form: a build ID of 16 hexadecimal digits, then a
+// line of calls, each an offset. A line that is not well formed is shown as it is.
+let traceHeaderLead = "stack trace, build "
+
+let traceBuildDigits = 16
+
+let mainThreadLead = "main thread: "
+
+let callLead = "0x"
+
+let hexDigits = "0123456789abcdef"
+
+function isHexWord(text String) returns bool
+	for c in text.codepoints() 'eachDigit'
+		if not hexDigits.contains("{Character.fromCodepoint(c)}") then return false
+	end 'eachDigit'
+	return text != ""
+end 'isHexWord'
+
+function listsCalls(line String) returns bool
+	if not line.startsWith(mainThreadLead) then return false
+	for item in line.sliceBytes(mainThreadLead.byteLength(), endPos: line.byteLength()).split(" ") 'eachItem'
+		if not item.startsWith(callLead) or not isHexWord(item.sliceBytes(callLead.byteLength(), endPos: item.byteLength())) then return false
+	end 'eachItem'
+	return true
+end 'listsCalls'
+
+function traceAsForm(text String) returns String
+	var shown = StringArray.create(0)
+	var inTrace = false
+	for line in text.split("\n") 'eachLine'
+		if inTrace and listsCalls(line) 'calls'
+			shown.push("{mainThreadLead}<calls>")
+			inTrace = false
+			continue 'eachLine'
+		end 'calls'
+		let id = line.replace(traceHeaderLead, with: "")
+		inTrace = line.startsWith(traceHeaderLead) and id.byteLength() == traceBuildDigits and isHexWord(id)
+		shown.push("{traceHeaderLead}<build>" if inTrace else line.clone())
+	end 'eachLine'
+	return shown.joined(separator: "\n")
+end 'traceAsForm'
+
 function runChild(switch String)
 	let me = try Process.executablePath() otherwise panic("no executable path")
 	var script = StringArray.create(0)
@@ -76,12 +119,14 @@ function runChild(switch String)
 		print("{switch}: the child gave no result: {error}\n")
 		return
 	end 'unrun'
-	print("{switch}: {out.stdout.trim()}{out.stderr.trim()}, exit {out.exitCode()}\n")
+	print("{switch}: {out.stdout.trim()}{traceAsForm(out.stderr.trim())}, exit {out.exitCode()}\n")
 end 'runChild'
 
 //> off: ran during the spin false, exit 0
 //> on: ran during the spin true, exit 0
-//> bogus: fatal error: runtime abort 116 (schedulerPreemptSwitchUnreadable), exit 2
+//> bogus: fatal error: runtime abort 116 (schedulerPreemptSwitchUnreadable)
+//> stack trace, build <build>
+//> main thread: <calls>, exit 2
 
 function main() returns ExitCode
 	let args = CommandLine.args()

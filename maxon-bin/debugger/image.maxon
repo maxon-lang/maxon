@@ -22,10 +22,12 @@ export type ImagePlaces
 	export var arch as ast.TargetArch
 	// entry is the address of the first instruction the loader runs.
 	export var entry as Count
+	// codeEnd is the address past the last byte of code.
+	export var codeEnd as Count
 	var spans as ImageSpans
 
-	static function make(arch ast.TargetArch, entry Count, consumes spans ImageSpans) returns ImagePlaces
-		return ImagePlaces{arch: arch, entry: entry, spans: spans}
+	static function make(arch ast.TargetArch, entry Count, codeEnd Count, consumes spans ImageSpans) returns ImagePlaces
+		return ImagePlaces{arch: arch, entry: entry, codeEnd: codeEnd, spans: spans}
 	end 'make'
 
 	// fileOffsetOf is the file offset of the count bytes at an address, or none where no span of the file holds them all.
@@ -102,8 +104,8 @@ function offsetPast(at Count, bytes Count) returns Count throws UnplacedImage
 end 'offsetPast'
 
 // The PE fields of the places: the offset of the PE header; in the COFF header after its signature, the machine, the section
-// count and the optional header's size; the entry's address in the optional header; in a section's header, its address, the
-// bytes the file holds of it and their file offset.
+// count and the optional header's size; the entry's address in the optional header; in a section's header, its bytes in
+// memory, its address, the bytes the file holds of it and their file offset. The writer's first section is the code.
 let peSignatureOffsetAt = 60 as Count
 
 let coffMachineAt = 0 as Count
@@ -113,6 +115,8 @@ let coffSectionCountAt = 2 as Count
 let coffOptionalSizeAt = 16 as Count
 
 let peEntryAt = 16 as Count
+
+let peSectionMemoryBytesAt = 8 as Count
 
 let peSectionAddressAt = 12 as Count
 
@@ -129,6 +133,7 @@ function pePlaces(image ByteArray) returns ImagePlaces throws UnplacedImage
 	let optionalAt = try offsetPast(pe, bytes: target.peOptionalHeaderAt)
 	let entry = try field(image, at: try offsetPast(optionalAt, bytes: peEntryAt), width: fieldWidth32)
 	var header = try offsetPast(optionalAt, bytes: optional)
+	let codeEnd = try offsetPast(try field(image, at: try offsetPast(header, bytes: peSectionAddressAt), width: fieldWidth32), bytes: try field(image, at: try offsetPast(header, bytes: peSectionMemoryBytesAt), width: fieldWidth32))
 	var spans = ImageSpans.create(0)
 	for _ in 0 upto sections 'sections'
 		let address = try field(image, at: try offsetPast(header, bytes: peSectionAddressAt), width: fieldWidth32)
@@ -137,7 +142,7 @@ function pePlaces(image ByteArray) returns ImagePlaces throws UnplacedImage
 		spans.push(ImageSpan.make(address, fileOffset: fileOffset, bytes: bytes))
 		header = try offsetPast(header, bytes: target.peSectionHeaderSize)
 	end 'sections'
-	return ImagePlaces.make(arch, entry: entry, spans: spans)
+	return ImagePlaces.make(arch, entry: entry, codeEnd: codeEnd, spans: spans)
 end 'pePlaces'
 
 function elfPlaces(image ByteArray) returns ImagePlaces throws UnplacedImage
@@ -148,8 +153,18 @@ function elfPlaces(image ByteArray) returns ImagePlaces throws UnplacedImage
 		loads.push(ImageSpan.make(load.address, fileOffset: load.fileOffset, bytes: load.fileBytes))
 	end 'loads'
 	let base = try baseOf(loads)
-	return ImagePlaces.make(arch, entry: try addressPast(entry, base: base), spans: try rebased(loads, base: base))
+	let spans = try rebased(loads, base: base)
+	return ImagePlaces.make(arch, entry: try addressPast(entry, base: base), codeEnd: try firstSegmentEnd(spans), spans: spans.clone())
 end 'elfPlaces'
+
+// firstSegmentEnd is where the bytes of the segment loaded from the file's start end, which in an ELF image of the writer is
+// the headers and then the code.
+function firstSegmentEnd(spans ImageSpans) returns Count throws UnplacedImage
+	for span in spans 'spans'
+		if span.fileOffset == 0 then return try offsetPast(span.address, bytes: span.bytes)
+	end 'spans'
+	throw UnplacedImage.cutShort
+end 'firstSegmentEnd'
 
 // The Mach-O fields of the places beside the ones of target: the processor in the header, a segment's address in its
 // command, and the entry's file offset in LC_MAIN.
@@ -164,6 +179,7 @@ function machoPlaces(image ByteArray) returns ImagePlaces throws UnplacedImage
 	let count = try field(image, at: target.mhNcmdsField, width: fieldWidth32)
 	var loads = ImageSpans.create(0)
 	var entryOffsets = project.CountList.create(0)
+	var codeEnds = project.CountList.create(0)
 	var command = target.machHeaderSize
 	for _ in 0 upto count 'commands'
 		let kind = try field(image, at: command, width: fieldWidth32)
@@ -174,22 +190,30 @@ function machoPlaces(image ByteArray) returns ImagePlaces throws UnplacedImage
 			let bytes = try field(image, at: try offsetPast(command, bytes: target.segFilesizeField), width: fieldWidth64)
 			// __PAGEZERO reserves addresses and loads no byte of the file.
 			if bytes > 0 then loads.push(ImageSpan.make(address, fileOffset: fileOffset, bytes: bytes))
+			// The segment loaded from the file's start is __TEXT, whose first section is the code.
+			if bytes > 0 and fileOffset == 0 then codeEnds.push(try sectionEnd(image, at: try offsetPast(command, bytes: target.segmentCommandBaseSize)))
 		end 'segment' else if kind == target.lcMain 'main'
 			entryOffsets.push(try field(image, at: try offsetPast(command, bytes: machoEntryFileOffsetAt), width: fieldWidth64))
 		end 'main'
 		if size == 0 then throw UnplacedImage.cutShort
 		command = try offsetPast(command, bytes: size)
 	end 'commands'
-	if entryOffsets.count() != 1 then throw UnplacedImage.cutShort
+	if entryOffsets.count() != 1 or codeEnds.count() != 1 then throw UnplacedImage.cutShort
 	let spans = try rebased(loads, base: try baseOf(loads))
 	let entryOffset = entryOffsets.get(0)
 	for span in spans 'spans'
 		if entryOffset < span.fileOffset then continue 'spans'
 		let into = entryOffset - span.fileOffset
-		if into < span.bytes then return ImagePlaces.make(arch, entry: try offsetPast(span.address, bytes: into), spans: spans.clone())
+		if into < span.bytes then return ImagePlaces.make(arch, entry: try offsetPast(span.address, bytes: into), codeEnd: codeEnds.get(0), spans: spans.clone())
 	end 'spans'
 	throw UnplacedImage.cutShort
 end 'machoPlaces'
+
+// sectionEnd is the file offset past the bytes of the section whose header is at at.
+function sectionEnd(image ByteArray, at Count) returns Count throws UnplacedImage
+	let fileOffset = try field(image, at: try offsetPast(at, bytes: target.sectOffsetField), width: fieldWidth32)
+	return try offsetPast(fileOffset, bytes: try field(image, at: try offsetPast(at, bytes: target.sectSizeField), width: fieldWidth64))
+end 'sectionEnd'
 
 // baseOf is the address the load of the file's first byte puts it at.
 function baseOf(loads ImageSpans) returns Count throws UnplacedImage

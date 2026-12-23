@@ -4990,12 +4990,17 @@ end 'main'
 
 ```text
 panic at main.maxon:5: processValue: negative input, got -3
+stack trace, build 3f9c21aa04be7710
+main thread: 0x5a1f 0x5a92 0x5b1c 0x2b45
 ```
 
-The line is all the program prints: there is no trace of the calls. A panic ends the process at once, and a value still alive
-is not ended: no destructor runs and nothing is dropped. A recursion that outgrows its thread's stack stops
-with `panic: stack overflow at rip=0x<address> diag_base=0x<address>`, the stack of every green thread and exit code 2 on every native target: `diag_base` is
-where the program's code starts in memory, against which `maxon debug --symbolize` maps `rip` to its line. A range failure, a negative shift count and
+The first line says what happened. The others are the calls that led there, as offsets in the program's code, after the build
+ID of the executable. `maxon debug --symbolize` names them from the build's `.mxdbg` sidecar (see
+[Stack traces](CLI_REFERENCE.md#stack-traces)). A `wasm32-wasi` program writes the first line only. A panic ends the process
+at once, and a value still alive is not ended: no destructor runs and nothing is dropped. A recursion that outgrows its
+thread's stack stops with `panic: stack overflow at rip=0x<address> diag_base=0x<address>`, a stack trace and exit code 2 on
+every native target: `diag_base` is where the program's code starts in memory, against which `maxon debug --symbolize` maps
+`rip` to its line. A range failure, a negative shift count and
 `i64.min / -1` are not panics: they are `ArithmeticError` failures covered by `try` (see [Range Checks](#range-checks)).
 
 Use `panic` for invariant violations and unreachable paths; use `throw` for conditions a caller should

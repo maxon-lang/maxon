@@ -6,7 +6,7 @@ category: runtime
 
 ## Notes
 
-A panic, such as the one `try ... otherwise panic("...")` raises where a ranged typealias check fails, writes `panic at <file>:<line>: <message>` to standard error and ends the program with exit code 2. Where the program runs on the scheduler, the line is followed by a listing of each green thread's frames, innermost first and named by address; the spec runner leaves those lines out of what it compares, so a case pins the panic line and the exit code.
+A panic, such as the one `try ... otherwise panic("...")` raises where a ranged typealias check fails, writes `panic at <file>:<line>: <message>` to standard error and ends the program with exit code 2. A native program follows the line with a trace: `stack trace, build <id>`, then a line for each thread with its calls as offsets in the code, innermost first, at most the innermost 50 and the outermost 50. The spec runner requires the trace, holds it to the program's build and code, and leaves it out of what it compares, so a case pins the panic line and the exit code.
 
 ## Tests
 
@@ -140,7 +140,7 @@ Stack trace:
 ```
 
 <!-- test: a-panic-thirty-calls-deep-reports-its-panic-line -->
-A panic raised 30 calls deep writes its panic line and ends the program with exit code 2; the trace lines are not compared.
+A panic raised 30 calls deep writes its panic line and ends the program with exit code 2; the calls of its trace are not compared.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 

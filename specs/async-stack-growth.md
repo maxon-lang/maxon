@@ -1261,12 +1261,12 @@ depth=2000000
 
 <!-- test: async-stack-growth.a-trace-deeper-than-the-cap-ends-with-an-elision-line -->
 <!-- procs: 1 -->
-**A LISTING OF A GREEN THREAD'S STACK STOPS AT 100 FRAMES AND SAYS SO.** A coroutine parks once, then recurses 150 deep
-and panics at the bottom. The fatal line is followed by a listing of the green threads, and the listing of the
-panicking thread holds its innermost 100 frames and then a line saying more were left out; a listing without that
-line is the whole stack. The runner leaves every listing line out of the stream it compares, so a `stderr` block
-cannot hold the cap: the program runs the descent in a child of itself and reads the child's standard error, counting
-the frame lines of the first listed thread up to the elision line.
+**A LONG LIST KEEPS THE INNERMOST 50 CALLS AND THE OUTERMOST 50, AND SAYS HOW MANY IT LEFT OUT.** A coroutine parks once,
+then recurses 150 deep and panics at the bottom. The panic line is followed by a trace, and the line of the panicking
+thread lists its innermost 50 calls, `...N left out...` and its outermost 50, so that the three together hold every
+call of the recursion. The runner leaves traces out of the stream it compares, so a `stderr` block cannot hold the
+cap: the program runs the descent in a child of itself, reads the child's standard error and counts the calls of the
+first listed thread on each side of the calls left out.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -1274,9 +1274,13 @@ let childRunDeadlineMs = 60000 as WaitDeadlineMs
 
 let listingHeader = "green thread "
 
-let frameIndent = "  "
+let listLead = ": "
 
-let elisionLine = "  ...more frames"
+let callLead = "0x"
+
+let leftOutLead = "..."
+
+let descentDepth = 150
 
 function descend(n Integer) returns Integer
 	if n == 0 'bottom'
@@ -1287,7 +1291,7 @@ end 'descend'
 
 function parkThenDescend() returns Integer
 	sleep(1)
-	return descend(150)
+	return descend(descentDepth)
 end 'parkThenDescend'
 
 function child() returns ExitCode
@@ -1295,6 +1299,16 @@ function child() returns ExitCode
 	let r = await p
 	return try r as ExitCode otherwise panic("out of range")
 end 'child'
+
+// firstListed is the items of the first green thread's line, which is the panicking one's.
+function firstListed(text String) returns StringArray
+	for line in text.lines() 'scan'
+		if not line.startsWith(listingHeader) then continue 'scan'
+		let parts = line.split(listLead)
+		return (try parts.get(parts.count() - 1) otherwise panic("a split line has a last part")).split(" ")
+	end 'scan'
+	panic("the child listed no green thread:\n{text}")
+end 'firstListed'
 
 function main() returns ExitCode
 	if CommandLine.args().count() > 1 'iAmTheChild'
@@ -1306,31 +1320,36 @@ function main() returns ExitCode
 	var config = Configuration.create(Executable.path(me), deadline: childRunDeadlineMs)
 	config.arguments = argv
 	let run = try MxSubprocess.runConfiguration(config) otherwise return 4
-	var inListing = false
-	var finished = false
-	var listed = 0 as Integer
-	var elided = false
-	for line in run.stderr.lines() 'scan'
-		if finished 'past'
-			continue
-		end 'past'
-		if not inListing 'seekHeader'
-			inListing = line.startsWith(listingHeader)
-		end 'seekHeader' else if line == elisionLine 'elision'
-			elided = true
-			finished = true
-		end 'elision' else if line.startsWith(frameIndent) 'frame'
-			listed = try listed + 1 otherwise panic("out of range")
-		end 'frame' else 'nextThread'
-			finished = true
-		end 'nextThread'
-	end 'scan'
-	print("child exit={run.exitCode()} listed={listed} elided={elided}\n")
+	let items = firstListed(run.stderr)
+	var inner = 0 as Integer
+	var outer = 0 as Integer
+	var leftOut = 0 as Integer
+	var cuts = 0 as Integer
+	var i = 0 as Count
+	while i < items.count() 'items'
+		let item = items.get(i)
+		if item.startsWith(callLead) 'call'
+			if cuts == 0 'before'
+				inner = try inner + 1 otherwise panic("out of range")
+			end 'before' else 'after'
+				outer = try outer + 1 otherwise panic("out of range")
+			end 'after'
+		end 'call' else if item.startsWith(leftOutLead) and (try items.get(i + 1) otherwise "") == "left" and (try items.get(i + 2) otherwise "") == "out..." 'cut'
+			leftOut = try Integer.fromString(item.replace(leftOutLead, with: "")) otherwise panic("`{item}` counts no calls")
+			cuts = try cuts + 1 otherwise panic("out of range")
+			i = i + 2
+		end 'cut' else 'other'
+			panic("`{item}` is no item of a list")
+		end 'other'
+		i = i + 1
+	end 'items'
+	let whole = (try inner + leftOut + outer otherwise panic("out of range")) > descentDepth
+	print("child exit={run.exitCode()} inner={inner} cuts={cuts} outer={outer} whole={whole}\n")
 	return 0
 end 'main'
 ```
 ```stdout
-child exit=2 listed=100 elided=true
+child exit=2 inner=50 cuts=1 outer=50 whole=true
 ```
 ```exitcode
 0

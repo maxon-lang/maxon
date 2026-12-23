@@ -54,12 +54,6 @@ let backtraceHeader = "Stack trace:"
 
 let backtraceFrame = "  in "
 
-// listingHeader and listingFrame open and continue the stack of one green thread that the runtime lists after a fatal line,
-// which a fence never pins: a fence pins the program's words, and the addresses differ on every run.
-let listingHeader = "green thread "
-
-let listingFrame = "  "
-
 let fileSectionPrefix = "// --- file:"
 
 let overlaySectionPrefix = "// --- stdlib-overlay:"
@@ -2161,11 +2155,11 @@ function stageSpecTest(runtimes RunRuntimes, job SpecJob, file SpecFile, index C
 	let source = file.text.sliceBytes(job.test.sourceStart, endPos: job.test.sourceFinish)
 	let sections = splitSections(source)
 	var errs = diag.ErrorList.create(0)
-	var startsHostProcess as bool
+	var build as SpecBuild
 	if carriesDirective(job.test, key: asyncTraceDirective) 'traced'
-		startsHostProcess = compileSpecSource(runtimes.traced, exe: exe, test: job.test, source: source, sections: sections, verifies: options.verifiesIr, errs: errs)
+		build = compileSpecSource(runtimes.traced, exe: exe, test: job.test, source: source, sections: sections, verifies: options.verifiesIr, errs: errs)
 	end 'traced' else 'untraced'
-		startsHostProcess = compileSpecSource(runtimes.shared, exe: exe, test: job.test, source: source, sections: sections, verifies: options.verifiesIr, errs: errs)
+		build = compileSpecSource(runtimes.shared, exe: exe, test: job.test, source: source, sections: sections, verifies: options.verifiesIr, errs: errs)
 	end 'untraced'
 	let checked = checkSpecTest(job.test, text: file.text, stem: file.stem, target: options.target, errs: errs, sections: sections)
 	if options.compilesOnly 'compiledOnly'
@@ -2184,7 +2178,7 @@ function stageSpecTest(runtimes RunRuntimes, job SpecJob, file SpecFile, index C
 		discardSidecar(exe)
 		if fault.isSome() then return doneBuilt(TestResult.failed(fault.unwrap()), exe: exe, built: true)
 	end 'sidecar'
-	return Staged.needsRun(PendingRun.spec(SpecPending.make(index, exe: exe.clone(), test: job.test.clone(), file: job.file, startsHostProcess: startsHostProcess)))
+	return Staged.needsRun(PendingRun.spec(SpecPending.make(index, exe: exe.clone(), test: job.test.clone(), file: job.file, build: build)))
 end 'stageSpecTest'
 
 // compiledOnlyFailure is what a spec test that a compile-only run compiled for another target than the host, and that did not
@@ -2214,24 +2208,44 @@ end 'compiledOnlyFailure'
 // hostFailsReason is the skip of a spec test that a compile-only run found compiling as its blocks say for no target.
 let hostFailsReason = "does not compile as its blocks say for the host either"
 
+// SpecBuild is what a compile of a test's program says of the executable it made: whether its link starts a process of the
+// host (runDeadlineMs), and its code, which the traces it writes are held to.
+type SpecBuild
+	var startsHostProcess as bool
+	var code as LinkedCode
+
+	static function make(startsHostProcess bool, consumes code LinkedCode) returns SpecBuild
+		return SpecBuild{startsHostProcess: startsHostProcess, code: code}
+	end 'make'
+
+	static function of(generated Generated) returns SpecBuild
+		return SpecBuild.make(generated.startsHostProcess, code: generated.code.clone())
+	end 'of'
+
+	// none is the build of a compile that made no executable.
+	static function none() returns SpecBuild
+		return SpecBuild.make(false, code: LinkedCode.none())
+	end 'none'
+end 'SpecBuild'
+
 // compileSpecSource compiles the maxon block of a test, split into sections, as the runner does: a fragment under maxon's
 // header line, or the files of a multi-file block. An executable is made at exe when there is no error; verifies checks
 // the IR and the allocation of every function (--verify-ir). A block with library or runtime sections is compiled against a
 // library or runtime of its own, staged beside exe for the length of the compile (StagedTiers).
-function compileSpecSource(shared SharedRuntime, exe String, test SpecTest, source String, sections SourceSections, verifies bool, mutates errs diag.ErrorList) returns bool
+function compileSpecSource(shared SharedRuntime, exe String, test SpecTest, source String, sections SourceSections, verifies bool, mutates errs diag.ErrorList) returns SpecBuild
 	let staged = stagedSections(source)
 	if staged.count() == 0 then return compileOnRuntime(shared, exe: exe, test: test, source: source, sections: sections, verifies: verifies, errs: errs)
 	let tiers = StagedTiers.stage(shared.scratches, home: shared.p.home, sections: staged, root: tiersRootOf(exe))
 	let onTiers = tiers.runtimeFrom(shared, errs: errs)
-	var startsHostProcess = false
-	if errs.count() == 0 then startsHostProcess = compileOnRuntime(onTiers, exe: exe, test: test, source: source, sections: sections, verifies: verifies, errs: errs)
+	var build = SpecBuild.none()
+	if errs.count() == 0 then build = compileOnRuntime(onTiers, exe: exe, test: test, source: source, sections: sections, verifies: verifies, errs: errs)
 	tiers.relocateErrors(errs)
 	tiers.remove()
-	return startsHostProcess
+	return build
 end 'compileSpecSource'
 
 // compileOnRuntime is compileSpecSource's compile of the program on the runtime and library of shared.
-function compileOnRuntime(shared SharedRuntime, exe String, test SpecTest, source String, sections SourceSections, verifies bool, mutates errs diag.ErrorList) returns bool
+function compileOnRuntime(shared SharedRuntime, exe String, test SpecTest, source String, sections SourceSections, verifies bool, mutates errs diag.ErrorList) returns SpecBuild
 	var options = testOptions(shared.blankOptions())
 	options.checkedTier = diag.CodeTier.lint
 	options.verifyIr = verifies
@@ -2252,8 +2266,8 @@ function compileOnRuntime(shared SharedRuntime, exe String, test SpecTest, sourc
 	end 'shared' else 'cached'
 		takeCache(options, dir: shared.cacheDir, compiler: shared.compiler)
 	end 'cached'
-	if sections.count() == 0 then return compileSourceWith(shared, path: fragmentToken, text: fragmentText(test, source: source), output: exe, options: options, errs: errs).generated.startsHostProcess
-	return compileFilesWith(shared, path: projectRoot, files: project.SourceFiles.whole(sectionFiles(sections)), output: exe, options: options, errs: errs).generated.startsHostProcess
+	if sections.count() == 0 then return SpecBuild.of(compileSourceWith(shared, path: fragmentToken, text: fragmentText(test, source: source), output: exe, options: options, errs: errs).generated)
+	return SpecBuild.of(compileFilesWith(shared, path: projectRoot, files: project.SourceFiles.whole(sectionFiles(sections)), output: exe, options: options, errs: errs).generated)
 end 'compileOnRuntime'
 
 // expectsCompileError is whether the test lists the compile errors it expects (a maxoncstderr block).
@@ -2409,10 +2423,10 @@ let caseReportSubject = "case"
 // checkSpecRun runs the compiled program through the runner of the run's target, in the run's directory (madeRunDirectory), with
 // the arguments, the standard input and the environment its directives give it (environmentOf), as the program the run numbers
 // serial, and checks its exit code, when the test gives one, and its output, which must be what the blocks of the run's target say
-// or else nothing. A failure ends with the hash pins the program ran under.
-function checkSpecRun(test SpecTest, text String, exe String, serial Count, deadlineMs Count, options CorpusOptions) returns TestResult
+// or else nothing; build is what its compile says of it. A failure ends with the hash pins the program ran under.
+function checkSpecRun(test SpecTest, text String, exe String, serial Count, build SpecBuild, deadlineMs Count, options CorpusOptions) returns TestResult
 	let environment = environmentOf(test)
-	var result = checkTracedRun(test, text: text, exe: exe, serial: serial, deadlineMs: deadlineMs, options: options, environment: environment) if tracesLog(test) else checkedSpecRun(test, text: text, run: runSpecProgram(test, exe: exe, serial: serial, deadlineMs: deadlineMs, options: options, environment: environment, directory: options.workingDirectory), options: options, traced: TestResult.of(TestOutcome.testPassed))
+	var result = checkTracedRun(test, text: text, exe: exe, serial: serial, build: build, deadlineMs: deadlineMs, options: options, environment: environment) if tracesLog(test) else checkedSpecRun(test, text: text, run: runSpecProgram(test, exe: exe, serial: serial, deadlineMs: deadlineMs, options: options, environment: environment, directory: options.workingDirectory), options: options, build: build, traced: TestResult.of(TestOutcome.testPassed))
 	if result.outcome == TestOutcome.testFailed then result.detail = "{result.detail}; {options.pins.under(environment).reportLine()}"
 	return result
 end 'checkSpecRun'
@@ -2428,13 +2442,13 @@ end 'runSpecProgram'
 function sanitizedSpecRun(runtimes RunRuntimes, test SpecTest, text String, exe String, serial Count, options CorpusOptions) returns TestResult
 	let source = text.sliceBytes(test.sourceStart, endPos: test.sourceFinish)
 	var errs = diag.ErrorList.create(0)
-	let startsHostProcess = compileSpecSource(runtimes.sanitizedOf(carriesDirective(test, key: asyncTraceDirective)), exe: exe, test: test, source: source, sections: splitSections(source), verifies: false, errs: errs)
+	let build = compileSpecSource(runtimes.sanitizedOf(carriesDirective(test, key: asyncTraceDirective)), exe: exe, test: test, source: source, sections: splitSections(source), verifies: false, errs: errs)
 	if carriesDirective(test, key: debugInfoDirective) and errs.count() == 0 then discardSidecar(exe)
 	if errs.count() > 0 then return sanitizedUnbuilt(errs)
 	let environment = environmentOf(test)
 	var hold = SanitizedHold.none()
 	hold.leaks = expectsLeakExit(test, text: text, target: options.target)
-	var result = sanitizedRun(runSpecProgram(test, exe: exe, serial: serial, deadlineMs: runDeadlineMs(options.deadlineMs, startsHostProcess: startsHostProcess), options: options, environment: environment, directory: options.sanitizedDirectory), hold: hold)
+	var result = sanitizedRun(runSpecProgram(test, exe: exe, serial: serial, deadlineMs: runDeadlineMs(options.deadlineMs, startsHostProcess: build.startsHostProcess), options: options, environment: environment, directory: options.sanitizedDirectory), hold: hold)
 	_ = project.deleteFile(exe)
 	if result.outcome == TestOutcome.testFailed then result.detail = "{result.detail}; {options.pins.under(environment).reportLine()}"
 	return result
@@ -2442,9 +2456,9 @@ end 'sanitizedSpecRun'
 
 // checkedSpecRun is the result of the test whose program ran as run says: a program that ended by itself is held to traced, the
 // result of its trace, and then to the test's blocks.
-function checkedSpecRun(test SpecTest, text String, consumes run ExecutableRun, options CorpusOptions, traced TestResult) returns TestResult
+function checkedSpecRun(test SpecTest, text String, consumes run ExecutableRun, options CorpusOptions, build SpecBuild, traced TestResult) returns TestResult
 	match consumes run 'run'
-		ran(out) then return traced.clone() if traced.outcome == TestOutcome.testFailed else checkSpecOutput(test, text: text, out: out, compiledFor: options.target)
+		ran(out) then return traced.clone() if traced.outcome == TestOutcome.testFailed else checkSpecOutput(test, text: text, out: out, compiledFor: options.target, build: build)
 		leftRunning(_, running) then return TestResult.failed(leftRunningReport(caseReportSubject, entries: running))
 		cannotStart(reason) then return TestResult.failed("cannot run the executable: {reason}")
 		timedOut(report) then return TestResult.failed(report)
@@ -2464,7 +2478,7 @@ end 'tracesLog'
 // its own, named by serial (the test's place in the run), runs the program with MAXON_DEBUGSTREAM naming it, decodes the log
 // family's events the ring holds once the program has ended, and holds the log-trace block to them, both as maxon's runner
 // normalizes them (normalizedLogTrace); then the program's exit code and output as any run's.
-function checkTracedRun(test SpecTest, text String, exe String, serial Count, deadlineMs Count, options CorpusOptions, environment StringArray) returns TestResult
+function checkTracedRun(test SpecTest, text String, exe String, serial Count, build SpecBuild, deadlineMs Count, options CorpusOptions, environment StringArray) returns TestResult
 	let name = segmentName(try serial as SegmentSerial otherwise panic("checkTracedRun: the serial {serial} of a traced test is past SegmentSerial, int(0 to 99999), the serials a segment's name can spell"))
 	var segment = try debugger.publishTraceSegment(name) otherwise (e) 'noRing'
 		return TestResult.failed("the debug stream's segment {name} could not be published ({e})")
@@ -2475,7 +2489,7 @@ function checkTracedRun(test SpecTest, text String, exe String, serial Count, de
 		return TestResult.failed(e.text())
 	end 'noNames'
 	let run = runSpecProgram(test, exe: exe, serial: serial, deadlineMs: deadlineMs, options: options, environment: tracing, directory: options.workingDirectory)
-	return checkedSpecRun(test, text: text, run: run, options: options, traced: tracedResult(test, text: text, segment: segment, names: names, options: options))
+	return checkedSpecRun(test, text: text, run: run, options: options, build: build, traced: tracedResult(test, text: text, segment: segment, names: names, options: options))
 end 'checkTracedRun'
 
 // tracedResult holds a traced run's log-trace block to the events the ring holds once the program has ended.
@@ -2505,7 +2519,7 @@ function expectsLeakExit(test SpecTest, text String, target ast.Target) returns 
 	return parsed.isSome() and parsed.unwrap() == backend.leakExitCode
 end 'expectsLeakExit'
 
-function checkSpecOutput(test SpecTest, text String, out ProgramOutput, compiledFor ast.Target) returns TestResult
+function checkSpecOutput(test SpecTest, text String, out ProgramOutput, compiledFor ast.Target, build SpecBuild) returns TestResult
 	let code = target.exitCodeOf(out.status)
 	let exitText = fenceText(test, text: text, base: exitFence, target: compiledFor)
 	if exitText.isSome() 'pinned'
@@ -2519,21 +2533,44 @@ function checkSpecOutput(test SpecTest, text String, out ProgramOutput, compiled
 	end 'pinned'
 	let stdoutResult = checkStream(test, text: text, base: stdoutFence, target: compiledFor, actual: withoutCarriageReturns(out.stdout, loneToo: false))
 	if stdoutResult.outcome == TestOutcome.testFailed then return stdoutResult
-	return checkStderr(test, text: text, target: compiledFor, actual: withoutCarriageReturns(out.stderr, loneToo: false))
+	return checkStderr(test, text: text, target: compiledFor, actual: withoutCarriageReturns(out.stderr, loneToo: false), code: code, build: build)
 end 'checkSpecOutput'
 
 // checkStderr is checkStream for standard error, whose block maxon wrote with its runner's name for the file of a fragment,
-// which is `<fragment>` here, and with the backtrace that maxon's panic prints and minimaxon's does not; the run's listing of
-// green threads is left out of what it is held to.
-function checkStderr(test SpecTest, text String, target ast.Target, actual String) returns TestResult
+// which is `<fragment>` here, and with the backtrace that maxon's panic prints. The block is held without its backtrace, and
+// the output without its traces, each held to the code of the program (traceFault). code is the exit code of the run.
+function checkStderr(test SpecTest, text String, target ast.Target, actual String, code ExitCode, build SpecBuild) returns TestResult
+	return match consumes splitTraces(actual) 'split'
+		parted(traces, rest) gives checkPartedStderr(test, text: text, target: target, actual: actual, traces: traces, rest: rest, code: code, build: build)
+		malformed(reason) gives TestResult.failed("wrong {stderrFence}: {reason}")
+	end 'split'
+end 'checkStderr'
+
+// checkPartedStderr is checkStderr of an output parted into its traces and the rest. A program that ended through the fatal door, as its
+// exit code and a line of the block's that starts a death say, wrote a trace, but one for WebAssembly, which writes none.
+function checkPartedStderr(test SpecTest, text String, target ast.Target, actual String, traces CallTraces, rest String, code ExitCode, build SpecBuild) returns TestResult
+	if target.isWasm() and traces.count() > 0 then return TestResult.failed("wrong {stderrFence}: a trace, and a program for {target.name()} writes none")
+	for trace in traces 'traces'
+		let fault = traceFault(trace, stream: actual, code: build.code, childrenWrite: build.startsHostProcess)
+		if fault.isSome() then return TestResult.failed("wrong {stderrFence}: {fault.clone().unwrap()}")
+	end 'traces'
 	let block = fenceText(test, text: text, base: stderrFence, target: target)
 	let own = programFileNames(test, text: text)
 	var wanted = ""
 	if block.isSome() 'pinned'
-		wanted = withoutLibraryPanicLines(trimSpace(withoutTraces(replaceText(block.unwrap(), needle: "{test.name}{fragmentExtension}:", replacement: "{fragmentToken}:"))), own: own)
+		let named = replaceText(block.unwrap(), needle: "{test.name}{fragmentExtension}:", replacement: "{fragmentToken}:")
+		wanted = withoutLibraryPanicLines(trimSpace(withoutBlocks(named, header: backtraceHeader, frame: backtraceFrame)), own: own)
 	end 'pinned'
-	return compareStream(stderrFence, wanted: wanted, actual: withoutLibraryPanicLines(withoutTraces(withoutFaultAddress(actual)), own: own))
-end 'checkStderr'
+	if not target.isWasm() and traces.count() == 0 and (code as Count) == backend.fatalExitCode and saysDeath(wanted) then return TestResult.failed("wrong {stderrFence}: the program died and wrote no trace of its calls")
+	return compareStream(stderrFence, wanted: wanted, actual: withoutLibraryPanicLines(withoutFaultAddress(rest), own: own))
+end 'checkPartedStderr'
+
+function saysDeath(text String) returns bool
+	for line in text.lines() 'lines'
+		if startsDeathText(line) then return true
+	end 'lines'
+	return false
+end 'saysDeath'
 
 // panicAtPrefix starts the line of a panic that names its place, `panic at File.maxon:12: message`.
 let panicAtPrefix = "panic at "
@@ -2633,35 +2670,20 @@ function withoutFaultAddress(text String) returns String
 	return String.from(out)
 end 'withoutFaultAddress'
 
-// withoutTraces is text without the lines of a backtrace, a `Stack trace:` line and the `  in` lines after it, and of a listing
-// of green threads, each `green thread` line and the indented lines after it.
-function withoutTraces(text String) returns String
+// withoutBlocks is text without each line that starts with header and the lines after it that start with frame.
+function withoutBlocks(text String, header String, frame String) returns String
 	var out = ByteArray.create(0)
-	var inBacktrace = false
-	var inListing = false
-	var at = 0 as Count
-	let n = text.byteLength()
-	while at < n 'lines'
-		var lineEnd = at
-		while lineEnd < n and text.byteAt(lineEnd) != newlineByte 'scan'
-			lineEnd = offsetBy(lineEnd, by: 1)
-		end 'scan'
-		let next = minCount(offsetBy(lineEnd, by: 1), b: n)
-		if matchesAt(text, at: at, needle: backtraceHeader) 'backtrace'
-			inBacktrace = true
-			inListing = false
-		end 'backtrace' else if matchesAt(text, at: at, needle: listingHeader) 'listing'
-			inListing = true
-			inBacktrace = false
-		end 'listing' else if not (inBacktrace and matchesAt(text, at: at, needle: backtraceFrame) or inListing and matchesAt(text, at: at, needle: listingFrame)) 'kept'
-			inBacktrace = false
-			inListing = false
-			out.append(text.sliceBytes(at, endPos: next).toByteArray())
+	var inBlock = false
+	for line in linesKeepingEnds(text) 'lines'
+		if line.startsWith(header) 'header'
+			inBlock = true
+		end 'header' else if not (inBlock and line.startsWith(frame)) 'kept'
+			inBlock = false
+			out.append(line.toByteArray())
 		end 'kept'
-		at = next
 	end 'lines'
 	return String.from(out)
-end 'withoutTraces'
+end 'withoutBlocks'
 
 // checkStream is whether the output of a run is the text of the block with that name, trimmed on both sides, or empty when
 // the test has no such block.

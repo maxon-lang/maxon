@@ -1,0 +1,54 @@
+// A green thread readied while it runs (greenNotified) is listed as running, with no stack: its switch record is that of an earlier
+// park. One readied twice once it had parked has the same status and is not running, so its calls are listed. main readies one
+// that sleeps for good in a blocking call, where no freeze stops it, then takes one that is parked to the status as two readies do,
+// with no queue that could run it, and panics. The case gives both their ids: a green thread takes its own from the batch of the
+// processor main is on, which may change while main waits.
+// with: runtime/watches
+// with: runtime/rounds
+// unsupported-targets: wasm32-wasi
+// expect-exit: 2
+// expect-stderr: notified, id 1002: running on another thread, its stack unavailable
+// expect-stderr: notified, id 1003: 0x
+
+// The words main and the green threads share: how many are in their calls, and one that nobody sets.
+let testInCallOffset = 0 as Count
+
+let testNeverOffset = 8 as Count
+
+let testRunningId = 1002 as Count
+
+let testParkedId = 1003 as Count
+
+function main() returns ExitCode
+	let scheduler = schedulerOf(__Raw.threadContext())
+	testHoldsChange(scheduler, clear: everyHold, add: testWatch)
+	let words = alloc(wordBytes + wordBytes)
+	__Raw.storeWord(words, offset: testInCallOffset, value: 0)
+	__Raw.storeWord(words, offset: testNeverOffset, value: unset)
+	let running = greenSpawn(__Raw.codeAddress("testInCall"))
+	__Raw.storeWord(running, offset: greenIdOffset, value: testRunningId)
+	greenSetArgument(running, index: 0, value: words)
+	greenReady(running)
+	awaitCount(words, offset: testInCallOffset, count: 1)
+	greenReady(running)
+	let parked = greenSpawn(__Raw.codeAddress("testParked"))
+	__Raw.storeWord(parked, offset: greenIdOffset, value: testParkedId)
+	greenReady(parked)
+	awaitParked(parked)
+	if not markReady(parked) or markReady(parked) then panic("two readies of a parked green thread did not leave it notified")
+	panic("listed")
+end 'main'
+
+function testInCall(g Count) returns Count
+	let words = greenArgument(g, index: 0)
+	enterBlocking()
+	countTold(words, offset: testInCallOffset)
+	sleepUntil(schedulerOfThread(), record: words, offset: testNeverOffset, bits: set, value: set)
+	exitBlocking()
+	return 0
+end 'testInCall'
+
+function testParked(g Count) returns Count
+	greenPark(awaitsWaitReason, subject: g)
+	return 0
+end 'testParked'

@@ -80,8 +80,9 @@ stops the program there, before any parameter, store or field holds it.
 ## Tests
 
 The runner holds a fault's or a panic's stderr to its panic line: it leaves out the `Stack trace:` lines of a
-block, the `at rip=… diag_base=…` suffix of a fault and the listing of green threads that follows one, because the
-addresses move with every link. A frame line in a block is read as documentation and pins nothing.
+block, the `at rip=… diag_base=…` suffix of a fault and the trace that follows the line, whose offsets move with
+every change of the code. It does hold the trace to its form: a native program that dies must write one, of its own
+build, with offsets inside its code. A frame line in a block is read as documentation and pins nothing.
 
 <!-- test: divide-by-zero -->
 ### Integer divide-by-zero throws DivisionByZero, caught with try/otherwise

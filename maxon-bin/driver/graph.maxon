@@ -590,10 +590,11 @@ type Run
 	var timed as TimingReports
 	// made are the modules' units of a compile whose goal is the units, which programs are then linked with.
 	var made as backend.UnitList
-	// scheduled is whether the executable the link made runs the scheduler, and startsHostProcess whether it starts a process of
-	// the host (backend.LinkFacts).
+	// scheduled is whether the executable the link made runs the scheduler, startsHostProcess whether it starts a process of
+	// the host, and code what the link says of its code (backend.LinkFacts).
 	var scheduled as bool
 	var startsHostProcess as bool
+	var code as LinkedCode
 	// image is the program a compile whose goal is the image linked in memory, for the machine model.
 	var image as Option with ModelImage
 	// pending are the files the link made, which the compile's caller places once the measurements have ended (placeLinked).
@@ -612,7 +613,7 @@ type Run
 	static function make(consumes compile Compile) returns Run
 		let plan = check.EntryPlan.none(compile.makesProgram)
 		let graph = TaskGraph.new(compile.compiled)
-		return Run{compile: compile, graph: graph, work: Array.create(0), homesOut: false, outcomes: Array.create(0), started: Outcome.none(), states: TaskStates.create(0), errors: ErrorLists.create(0), earlierErrors: 0, entryPlan: plan, checksStarted: false, checked: check.Checked.none(), generates: false, timings: Timings.off(), timed: TimingReports.create(0), made: backend.UnitList.create(0), scheduled: false, startsHostProcess: false, image: Option.none, pending: Option.none, irText: "", reported: KnownProducts.create(0), effects: opt.ModuleEffectsList.create(0), reached: Option.none}
+		return Run{compile: compile, graph: graph, work: Array.create(0), homesOut: false, outcomes: Array.create(0), started: Outcome.none(), states: TaskStates.create(0), errors: ErrorLists.create(0), earlierErrors: 0, entryPlan: plan, checksStarted: false, checked: check.Checked.none(), generates: false, timings: Timings.off(), timed: TimingReports.create(0), made: backend.UnitList.create(0), scheduled: false, startsHostProcess: false, code: LinkedCode.none(), image: Option.none, pending: Option.none, irText: "", reported: KnownProducts.create(0), effects: opt.ModuleEffectsList.create(0), reached: Option.none}
 	end 'make'
 
 	// doneAgain is whether a module of the run has it done again (ModuleWork.doneAgain), so that it linked nothing.
@@ -634,10 +635,12 @@ type Run
 			end 'kept' else if not makesCode(compile.goal) 'lowered'
 				modules.push(exchange(work.get(slot).lowered, value: ir.IrFunctionList.create(0)))
 			end 'lowered' else 'compiled'
-				return Generated.linkedOnly(scheduled, startsHostProcess: startsHostProcess, irText: exchange(irText, value: ""))
+				return Generated.linkedOnly(scheduled, startsHostProcess: startsHostProcess, code: code.clone(), irText: exchange(irText, value: ""))
 			end 'compiled'
 		end 'modules'
-		return Generated.make(checked.entry, modules: modules, scheduled: scheduled, startsHostProcess: startsHostProcess, irText: exchange(irText, value: ""))
+		var linked = Generated.make(checked.entry, modules: modules, scheduled: scheduled, startsHostProcess: startsHostProcess, irText: exchange(irText, value: ""))
+		linked.code = code.clone()
+		return linked
 	end 'generated'
 
 	function workAt(at Count) returns borrowed ModuleWork
@@ -975,6 +978,7 @@ function linkTask(mutates run Run, mutates p ast.Project, known Known, ready fro
 		let image = linkImage(run.compile, p: p, units: units, ready: ready.units, known: known)
 		run.scheduled = image.linked.scheduled
 		run.startsHostProcess = image.linked.startsHostProcess
+		run.code = LinkedCode.make(Hex.encode(image.linked.buildId), bytes: image.linked.codeBytes)
 		run.image = Option.some(image)
 		return
 	end 'image'
@@ -982,6 +986,7 @@ function linkTask(mutates run Run, mutates p ast.Project, known Known, ready fro
 	var linked = linkUnits(run.compile, p: p, units: units, ready: ready.units, known: known, delivered: delivered, errs: errs)
 	run.scheduled = linked.scheduled
 	run.startsHostProcess = linked.startsHostProcess
+	run.code = LinkedCode.make(Hex.encode(linked.buildId), bytes: linked.codeBytes)
 	run.pending = backend.takePending(linked.pending)
 	run.timings.addLink(linked)
 end 'linkTask'

@@ -1,0 +1,268 @@
+// The traces a program writes as it ends or dumps its state, and their one reader, which `debug --symbolize` and the spec
+// runner share. A trace is a line `stack trace, build <id>` and a line for each thread, which ends in the list of its calls.
+// A report of the sanitizer lists calls in lines of its sections too, before its trace (runtime/sanitize.maxon).
+
+let traceHeaderLead = "stack trace, build "
+
+let traceBuildDigits = 16 as Count
+
+let mainThreadHead = "main thread: "
+
+let runtimeStackHead = "runtime stack: "
+
+let greenThreadHead = "green thread "
+
+let freedAtHead = "freed at: "
+
+let allocatedAtHead = "allocated at: "
+
+// A group of a leak report, `<count> <label> of <bytes> bytes, allocated at: <calls>`.
+let leakGroupInfix = " bytes, allocated at: "
+
+let traceListLead = ": "
+
+// What a green thread's line may say in place of a list.
+let unstartedList = "not started"
+
+let elsewhereList = "running on another thread, its stack unavailable"
+
+let outsideItem = "outside"
+
+let callLead = "0x"
+
+let likelyMark = "?"
+
+// The words of `...N left out...`, which stands for the calls left out of the middle of a long list.
+let leftOutLead = "..."
+
+let leftOutMiddle = "left"
+
+let leftOutEnd = "out..."
+
+// TraceItem is one item of a list of calls: a code offset, marked where the call is only likely, an address outside the
+// program's code, or the calls that a long list leaves out.
+union TraceItem
+	call(offset Count, likely bool)
+	outside
+	leftOut(calls Count)
+end 'TraceItem'
+
+typealias TraceItems = Array with TraceItem
+
+// TraceList is what a line lists after its last `: `, or the first word there that is no item (empty where the line has no
+// list): a line lists calls only where every word is an item.
+union TraceList
+	calls(items TraceItems)
+	wrong(word String)
+end 'TraceList'
+
+function traceListOf(line String) returns TraceList
+	let parts = line.split(traceListLead)
+	if parts.count() < 2 then return TraceList.wrong("")
+	let words = (try parts.get(table.predecessor(parts.count())) otherwise panic("tracetext: a split line has no last part")).split(" ")
+	var items = TraceItems.create(0)
+	var i = 0 as Count
+	while i < words.count() 'words'
+		let word = words.get(i)
+		if word == outsideItem 'outside'
+			items.push(TraceItem.outside)
+		end 'outside' else if word.startsWith(callLead) 'call'
+			let likely = word.endsWith(likelyMark)
+			let marked = afterPrefix(word, prefix: callLead)
+			let digits = withoutSuffix(marked, suffix: likelyMark).clone() if likely else marked.clone()
+			let offset = try Count.fromDigits(digits, base: 16) otherwise return TraceList.wrong(word.clone())
+			items.push(TraceItem.call(offset, likely: likely))
+		end 'call' else if word.startsWith(leftOutLead) and i + 2 < words.count() and words.get(i + 1) == leftOutMiddle and words.get(i + 2) == leftOutEnd 'leftOut'
+			let calls = try Count.fromDigits(afterPrefix(word, prefix: leftOutLead), base: 10) otherwise return TraceList.wrong(word.clone())
+			items.push(TraceItem.leftOut(calls))
+			i = i + 2
+		end 'leftOut' else 'other'
+			return TraceList.wrong(word.clone())
+		end 'other'
+		i = i + 1
+	end 'words'
+	return TraceList.calls(items)
+end 'traceListOf'
+
+// TraceLine is what a line, without its ending, is to the traces of a text. Only a thread's line and a section list calls.
+union TraceLine
+	header(id String)
+	cut
+	thread
+	section
+	other
+end 'TraceLine'
+
+// traceLineOf is what line is, where inTrace says that the line before it is a trace's header or thread. A line is a thread's
+// only there, and where it starts as one, so what a program writes is none, whatever it ends in.
+function traceLineOf(line String, inTrace bool) returns TraceLine
+	if inTrace and (line.startsWith(mainThreadHead) or line.startsWith(runtimeStackHead) or line.startsWith(greenThreadHead)) then return TraceLine.thread
+	if line.startsWith(traceHeaderLead) 'header'
+		let id = afterPrefix(line, prefix: traceHeaderLead)
+		return TraceLine.header(id.clone()) if isLowerHex(id, digits: traceBuildDigits) else TraceLine.cut
+	end 'header'
+	if line.startsWith(freedAtHead) or line.startsWith(allocatedAtHead) or isLeakGroup(line) then return TraceLine.section
+	return TraceLine.other
+end 'traceLineOf'
+
+function isLeakGroup(line String) returns bool
+	if not line.contains(leakGroupInfix) then return false
+	let words = line.split(" ")
+	let first = try words.get(0) otherwise panic("tracetext: a split line has no first part")
+	let live = try Count.fromDigits(first, base: 10) otherwise return false
+	return live > 0
+end 'isLeakGroup'
+
+// goesOnTrace is whether the line after this one may be a thread's.
+function goesOnTrace(line TraceLine) returns bool
+	return match line 'line'
+		header or
+		thread gives true
+		cut or
+		section or
+		other gives false
+	end 'line'
+end 'goesOnTrace'
+
+function cutHeaderReason(line String) returns String
+	return "`{line}` names no build ID of {traceBuildDigits} hexadecimal digits"
+end 'cutHeaderReason'
+
+// linesKeepingEnds is the lines of text, each with the newline that ends it, so that they join back to text byte for byte.
+function linesKeepingEnds(text String) returns StringArray
+	let parts = text.split(newlineText)
+	var lines = StringArray.create(0)
+	for i in 0 upto parts.count() 'parts'
+		if i + 1 < parts.count() 'ended'
+			lines.push("{parts.get(i)}{newlineText}")
+		end 'ended' else if parts.get(i) != "" 'unended'
+			lines.push(parts.get(i).clone())
+		end 'unended'
+	end 'parts'
+	return lines
+end 'linesKeepingEnds'
+
+// lineBody is a kept line without its LF or CR LF.
+function lineBody(line String) returns String
+	let unended = withoutSuffix(line, suffix: newlineText).clone() if line.endsWith(newlineText) else line.clone()
+	return withoutSuffix(unended, suffix: "\r").clone() if unended.endsWith("\r") else unended
+end 'lineBody'
+
+// LinkedCode is what the link of an executable says of its code, which the traces it writes are held to: its build ID, as a
+// trace spells it, and its size.
+type LinkedCode
+	var buildId as String
+	var bytes as Count
+
+	static function make(consumes buildId String, bytes Count) returns LinkedCode
+		return LinkedCode{buildId: buildId, bytes: bytes}
+	end 'make'
+
+	// none is the code of a compile that linked no executable.
+	static function none() returns LinkedCode
+		return LinkedCode.make("", bytes: 0)
+	end 'none'
+end 'LinkedCode'
+
+typealias TraceThreads = Array with TraceItems
+
+// CallTrace is one trace of a stream: the build its header names and the list of each of its thread lines, empty for a
+// thread that lists no call.
+type CallTrace
+	var build as String
+	var threads as TraceThreads
+
+	static function make(consumes build String) returns CallTrace
+		return CallTrace{build: build, threads: TraceThreads.create(0)}
+	end 'make'
+end 'CallTrace'
+
+typealias CallTraces = Array with CallTrace
+
+// TraceSplit is a stream parted into its traces and the rest of its text, or why a trace in it is not one.
+union TraceSplit
+	parted(traces CallTraces, rest String)
+	malformed(reason String)
+end 'TraceSplit'
+
+// splitTraces takes each header of a trace, and the thread lines that follow it, out of text. The dump's state lines, a
+// report's sections and what a program writes stay in the rest.
+function splitTraces(text String) returns TraceSplit
+	var traces = CallTraces.create(0)
+	var rest = ByteArray.create(0)
+	var inTrace = false
+	for line in linesKeepingEnds(text) 'lines'
+		let bare = lineBody(line)
+		let what = traceLineOf(bare, inTrace: inTrace)
+		inTrace = goesOnTrace(what)
+		var fault as Option with String
+		fault = Option.none
+		match consumes what 'line'
+			header(id) then traces.push(CallTrace.make(id))
+			cut then return TraceSplit.malformed(cutHeaderReason(bare))
+			thread then fault = addThread(traces, line: bare)
+			section or
+			other then rest.append(line.toByteArray())
+		end 'line'
+		if fault.isSome() then return TraceSplit.malformed(fault.clone().unwrap())
+	end 'lines'
+	return TraceSplit.parted(traces, rest: String.from(rest))
+end 'splitTraces'
+
+// addThread gives the trace whose lines are being read the thread of a line, or says why the line has no list.
+function addThread(mutates traces CallTraces, line String) returns Option with String
+	var listed as TraceItems
+	match consumes threadListOf(line) 'list'
+		calls(items) then listed = items
+		wrong(word) then return Option.some("`{line}` lists no call" if word == "" else "`{line}` lists `{word}`, which is no call")
+	end 'list'
+	var open = try traces.pop() otherwise panic("tracetext: a thread line with no trace open")
+	open.threads.push(listed)
+	traces.push(open)
+	return Option.none
+end 'addThread'
+
+function threadListOf(line String) returns TraceList
+	if line.startsWith(greenThreadHead) and (line.endsWith("{traceListLead}{unstartedList}") or line.endsWith("{traceListLead}{elsewhereList}")) then return TraceList.calls(TraceItems.create(0))
+	return traceListOf(line)
+end 'threadListOf'
+
+// traceFault is what a trace in the text stream is wrong by as one of the program whose code is code, or none. Where a
+// process the program starts may write to the stream too (childrenWrite), a trace of another build is that process's. The first
+// thread of a trace that ends a program is the one that failed, or at a deadlock one that waits, and lists its calls. In a dump, which
+// a program may be asked for at any moment, each may be running or not started, and one that a signal stopped may be in the system's
+// code.
+function traceFault(trace CallTrace, stream String, code LinkedCode, childrenWrite bool) returns Option with String
+	if trace.build != code.buildId 'other'
+		if childrenWrite then return Option.none
+		return Option.some("a trace of build {trace.build}, and the program is of build {code.buildId}")
+	end 'other'
+	let dumped = dumpStart(stream).isSome()
+	if not dumped 'ending'
+		if trace.threads.count() == 0 then return Option.some("a trace that lists no thread")
+		if trace.threads.get(0).count() == 0 then return Option.some("a trace whose first thread lists no call")
+	end 'ending'
+	let mayLeave = dumped or stream.contains(faultAddressMarker)
+	for calls in trace.threads 'threads'
+		for item in calls 'items'
+			let fault = itemFault(item, code: code, mayLeave: mayLeave)
+			if fault.isSome() then return fault
+		end 'items'
+	end 'threads'
+	return Option.none
+end 'traceFault'
+
+// itemFault is traceFault of one item. mayLeave is whether an address outside the program's code may be listed: a fault's may be, and
+// the stopped code of a dump.
+function itemFault(item TraceItem, code LinkedCode, mayLeave bool) returns Option with String
+	return match item 'item'
+		call(offset, _) gives offsetFault(offset, code: code)
+		outside gives Option.none if mayLeave else Option.some("`{outsideItem}` with no fault line, and only a fault is outside the program's code")
+		leftOut gives Option.none
+	end 'item'
+end 'itemFault'
+
+function offsetFault(offset Count, code LinkedCode) returns Option with String
+	if offset < code.bytes then return Option.none
+	return Option.some("0x{offset:x} is past the program's {code.bytes} bytes of code")
+end 'offsetFault'

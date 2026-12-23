@@ -52,14 +52,21 @@ end 'launchServed'
 	end 'isMarker'
 
 	// reaperAtStart serves the role of a process started with a marker, and never returns, or refuses a reserved first argument that
-	// no role of the image served; any other process goes on.
+	// no role of the image served. Any other process goes on, with SIGPIPE ignored whatever it inherited, so that a write to a pipe or
+	// socket whose reader has gone fails with EPIPE (endOnBrokenStandardStream ends the process for a write of the program's to standard
+	// output or error). A reaper hands its child the actions it was started with, so the roles come first; a child of a run gets the
+	// default action back (Linux's defaultActions before its execve, macOS's POSIX_SPAWN_SETSIGDEF). A refusal is passed over, as the
+	// entry's of a signal it catches is.
 	function reaperAtStart()
-		if startWord(0) <= startMarkerIndex then return
-		let argument = startWord(1 + startMarkerIndex)
-		if __Raw.loadByte(argument, offset: 0) != startMarkByte then return
-		serveRun()
-		serveLaunch()
-		if beginsMarked(argument, text: reservedNamePrefix) then refuseUnserved(argument)
+		if startWord(0) > startMarkerIndex 'arguments'
+			let argument = startWord(1 + startMarkerIndex)
+			if __Raw.loadByte(argument, offset: 0) == startMarkByte 'marked'
+				serveRun()
+				serveLaunch()
+				if beginsMarked(argument, text: reservedNamePrefix) then refuseUnserved(argument)
+			end 'marked'
+		end 'arguments'
+		_ = setAction(brokenPipeSignal, handler: signalIgnore, flags: noFlags)
 	end 'reaperAtStart'
 
 	function refuseUnserved(marker Count)

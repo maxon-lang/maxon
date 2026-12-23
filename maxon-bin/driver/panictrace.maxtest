@@ -1,0 +1,351 @@
+// What a program writes as it ends (runtime/trace.maxon), read by tracetext.maxon, and the fatal door's one gate (endFatally), on
+// probes of the runtime that mark the ending begun (g.fatalBegun) and then fail.
+
+// endingBegun marks the program's ending begun, in a program that has the scheduler, whose door would list its green threads.
+let endingBegun = "function main() returns ExitCode\n\tsleepMs(0)\n\tlet begun = __Raw.fatalBegunAddress()\n\t__Raw.storeWord(begun, offset: 0, value: set)\n"
+
+let panicInTheEnding = "\tpanic(\"the ending had begun\")\nend 'main'\n"
+
+let nilReadInTheEnding = "\tlet nowhere = __Raw.wrappingSub(__Raw.loadWord(begun, offset: 0), right: set)\n\treturn 0 if __Raw.loadWord(nowhere, offset: 0) == 0 else 1\nend 'main'\n"
+
+// The count below zero is a report of the sanitizer's, whose door ends with its own exit code.
+let reportInTheEnding = "\tlet frozen = frozenFreeze(0)\n\t_ = sanitizeRelease(frozen)\n\t_ = sanitizeRelease(frozen)\n\treturn 0\nend 'main'\n"
+
+// expectOneLine holds a run to the exit code exit and a standard error of one line, which starts with start.
+function expectOneLine(out ProgramOutput, exit ExitCode, start String)
+	if target.exitCodeOf(out.status) != exit then panic("panic trace: the probe ends with exit {target.exitCodeOf(out.status)}, not {exit}: {out.stdout}{out.stderr}")
+	if out.stderr.lines().count() != 1 or not out.stderr.startsWith(start) or not out.stderr.endsWith("\n") then panic("panic trace: standard error is not one line that starts `{start}`: {out.stderr}")
+end 'expectOneLine'
+
+test 'a panic once the ending has begun writes its line and nothing more'
+	let out = probeRun("ending-panic", source: "{endingBegun}{panicInTheEnding}", sanitizes: false, options: "")
+	expectOneLine(out, exit: backend.fatalExitCode, start: "panic at ending-panic.maxon:")
+end 'a panic once the ending has begun writes its line and nothing more'
+
+test 'a fault once the ending has begun writes its line and nothing more'
+	let out = probeRun("ending-fault", source: "{endingBegun}{nilReadInTheEnding}", sanitizes: false, options: "")
+	expectOneLine(out, exit: backend.fatalExitCode, start: "panic: ")
+	if not out.stderr.contains(" at rip=0x") then panic("panic trace: the line is not a fault's: {out.stderr}")
+end 'a fault once the ending has begun writes its line and nothing more'
+
+test 'a report of the sanitizer once the ending has begun lists no green thread'
+	let out = probeRun("ending-report", source: "{endingBegun}{reportInTheEnding}", sanitizes: true, options: "")
+	if target.exitCodeOf(out.status) != backend.sanitizerExitCode then panic("panic trace: the probe ends with exit {target.exitCodeOf(out.status)}: {out.stdout}{out.stderr}")
+	if not out.stderr.startsWith("sanitizer: ") or out.stderr.contains("green thread ") then panic("panic trace: the report lists the calls: {out.stderr}")
+end 'a report of the sanitizer once the ending has begun lists no green thread'
+
+// TracedRun is the run of a program that ended with exit 2: its standard error, the traces in it, what the link says of its
+// code, and its standard error as `debug --symbolize` names it.
+type TracedRun
+	var stderr as String
+	var traces as CallTraces
+	var named as String
+	// stoppedFrame is the frame, by the sidecar, of the function that holds the first call of the failing thread.
+	var stoppedFrame as Count
+
+	static function make(consumes stderr String, consumes traces CallTraces, consumes named String, stoppedFrame Count) returns TracedRun
+		return TracedRun{stderr: stderr, traces: traces, named: named, stoppedFrame: stoppedFrame}
+	end 'make'
+
+	// trace is the one trace of the run.
+	function trace(what String) returns CallTrace
+		if traces.count() != 1 then panic("panic trace: {what} writes {traces.count()} traces, not one: {stderr}")
+		return traces.get(0).clone()
+	end 'trace'
+
+	// failing is what the first thread of the one trace lists: the failing one.
+	function failing(what String) returns TraceItems
+		let failed = self.trace(what)
+		return (try failed.threads.get(0) otherwise panic("panic trace: {what} lists no thread: {stderr}")).clone()
+	end 'failing'
+end 'TracedRun'
+
+// describedRun runs the executable built as name in made with its sidecar, names its traces by it, and holds the run to exit 2
+// and to traces that are its own program's.
+function describedRun(made TestDirectory, name String, code LinkedCode) returns TracedRun
+	let exe = stagedExecutable(made.path, name: name, target: hostTarget())
+	let out = ranProgram(exe, environment: StringArray.create(0), arguments: StringArray.create(0), what: "panic trace: {name}")
+	if target.exitCodeOf(out.status) != backend.fatalExitCode then panic("panic trace: {name} ends with exit {target.exitCodeOf(out.status)}: {out.stdout}{out.stderr}")
+	let traces = match consumes splitTraces(out.stderr) 'split'
+		parted(found, _) gives found
+		malformed(reason) gives panic("panic trace: {name}: {reason}: {out.stderr}")
+	end 'split'
+	for trace in traces 'traces'
+		let fault = traceFault(trace, stream: out.stderr, code: code, childrenWrite: false)
+		if fault.isSome() then panic("panic trace: {name}: {fault.clone().unwrap()}: {out.stderr}")
+	end 'traces'
+	return match consumes loadSidecar(exe) 'loaded'
+		loaded(reader, _) gives tracedRun(reader, exe: exe, stderr: out.stderr, traces: traces)
+		refused(reason) gives panic("panic trace: the sidecar of {name} is refused: {reason}")
+	end 'loaded'
+end 'describedRun'
+
+function tracedRun(reader mxdbg.MxdbgReader, exe String, stderr String, consumes traces CallTraces) returns TracedRun
+	let frame = stoppedFrameOf(reader, traces: traces, what: exe)
+	return TracedRun.make(stderr.clone(), traces: traces, named: namedText(reader, exe: exe, text: stderr), stoppedFrame: frame)
+end 'tracedRun'
+
+function stoppedFrameOf(reader mxdbg.MxdbgReader, traces CallTraces, what String) returns Count
+	let first = try traces.get(0).threads.get(0).get(0) otherwise panic("panic trace: {what} lists no call")
+	let offset = match first 'first'
+		call(at, _) gives at
+		outside or
+		leftOut gives panic("panic trace: {what} starts with no call")
+	end 'first'
+	let f = reader.functionAt(offset)
+	if not f.isSome() then panic("panic trace: no function of the sidecar holds 0x{offset:x} of {what}")
+	return reader.word(reader.funcs, i: f.unwrap(), field: mxdbg.MxdbgFuncFrameSize) as Count
+end 'stoppedFrameOf'
+
+// programTraced is the run of a program of its own.
+function programTraced(name String, source String) returns TracedRun
+	var made = TestDirectory.make("panictrace", of: name)
+	let build = describedProgram(made, name: name, source: source)
+	let run = describedRun(made, name: name, code: build.code)
+	made.ended()
+	return run
+end 'programTraced'
+
+function namedText(reader mxdbg.MxdbgReader, exe String, text String) returns String
+	return match consumes namedQuote(reader, sidecar: sidecarNameOf(exe), text: text) 'quote'
+		named(report) gives report
+		refused(reason) gives panic("panic trace: the text is refused, {reason}: {text}")
+	end 'quote'
+end 'namedText'
+
+// runtimeTraced is the run of source as a test of the runtime.
+function runtimeTraced(name String, source String) returns TracedRun
+	var made = TestDirectory.make("panictrace", of: name)
+	let compiled = switchedProbe(made, name: name, source: source, switches: ast.RuntimeSwitches.none(), what: "panic trace", describes: true)
+	let run = describedRun(made, name: name, code: compiled.generated.code)
+	made.ended()
+	return run
+end 'runtimeTraced'
+
+// requireInOrder holds text to each of parts, one after the other.
+function requireInOrder(text String, parts StringArray, what String)
+	var rest = text.clone()
+	for part in parts 'parts'
+		let found = findText(rest, needle: part)
+		if not found.isSome() then panic("panic trace: {what} has no `{part}` in its place among {parts.joined(separator: ", ")}: {text}")
+		rest = rest.sliceBytes(found.unwrap(), endPos: rest.byteLength()).clone()
+	end 'parts'
+end 'requireInOrder'
+
+// recursiveCall is the body of a function of a depth that calls itself down to 0, so that no call of it is inlined whole, and does
+// last there.
+function recursiveCall(name String, last String) returns String
+	return "function {name}(n Depth) returns Depth\n\tif n > 0 then return try {name}(n - 1) + 1 otherwise 0\n\t{last}\nend '{name}'\n\n"
+end 'recursiveCall'
+
+let depthType = "typealias Depth = int(0 to i64.max)\n\n"
+
+// mainEnding is main of a program without the scheduler, whose one act is call.
+function mainEnding(call String) returns String
+	return "function main() returns ExitCode\n\treturn 0 if {call} == 0 else 1\nend 'main'\n"
+end 'mainEnding'
+
+test 'a panic without the scheduler lists the calls of the main thread'
+	let source = "{depthType}{recursiveCall("inner", last: "panic(\"reached\")")}{recursiveCall("middle", last: "return inner(1)")}{recursiveCall("outer", last: "return middle(1)")}{mainEnding("outer(1)")}"
+	let run = programTraced("three-calls", source: source)
+	requireInOrder(run.stderr, parts: ["panic at <fragment>:", ": reached\nstack trace, build ", "\nmain thread: 0x"], what: "the panic")
+	if run.trace("three-calls").threads.count() != 1 then panic("panic trace: a program without the scheduler lists more than one thread: {run.stderr}")
+	requireInOrder(run.named, parts: ["\nmain thread: ", "(in export::inner)", "(in export::middle)", "(in export::outer)", "(in export::main)"], what: "the named panic")
+end 'a panic without the scheduler lists the calls of the main thread'
+
+// callsBeside is how many calls a list holds, those only likely not counted, before and after the calls it leaves out, and how many those are.
+type CallsBeside
+	var before as Count
+	var after as Count
+	var leftOut as Count
+
+	static function of(items TraceItems) returns CallsBeside
+		var beside = CallsBeside{before: 0, after: 0, leftOut: 0}
+		for item in items 'items'
+			if isLikely(item) then continue 'items'
+			match item 'item'
+				call then beside.after = table.successor(beside.after)
+				outside then panic("panic trace: a list holds an address outside the program")
+				leftOut(calls) then beside = CallsBeside{before: beside.after, after: 0, leftOut: calls}
+			end 'item'
+		end 'items'
+		return beside
+	end 'of'
+end 'CallsBeside'
+
+// requireCut holds the list of a run's failing thread to its innermost 50 calls, leastLeftOut or more left out and its outermost 50.
+function requireCut(run TracedRun, leastLeftOut Count, what String)
+	let beside = CallsBeside.of(run.failing(what))
+	if beside.before != 50 or beside.after != 50 or beside.leftOut < leastLeftOut then panic("panic trace: {what} lists {beside.before} calls, leaves out {beside.leftOut} and lists {beside.after}: {run.stderr}")
+end 'requireCut'
+
+test 'a panic 200 calls deep lists 50, the number left out and 50'
+	let run = programTraced("deep", source: "{depthType}{recursiveCall("down", last: "panic(\"reached\")")}{mainEnding("down(200)")}")
+	requireCut(run, leastLeftOut: 100, what: "a panic 200 calls deep")
+	requireInOrder(run.named, parts: ["(in export::down)", "(in export::main)"], what: "the named panic")
+end 'a panic 200 calls deep lists 50, the number left out and 50'
+
+// listedCalls is the calls and the left out calls of the list of a panic down calls deep.
+function listedCalls(down Count) returns CallsBeside
+	let source = "{depthType}{recursiveCall("down", last: "panic(\"reached\")")}{mainEnding("down({down})")}"
+	return CallsBeside.of(programTraced("cut-{down}", source: source).failing("a panic {down} calls deep"))
+end 'listedCalls'
+
+test 'a list of 100 calls is whole, and one of 101 leaves 1 out'
+	let shallow = listedCalls(1)
+	let deepest = try 101 - shallow.after otherwise panic("panic trace: a panic 1 call deep lists {shallow.after} calls")
+	let whole = listedCalls(deepest)
+	if whole.after != 100 or whole.leftOut != 0 then panic("panic trace: a list of 100 calls has {whole.after} and leaves out {whole.leftOut}")
+	let cut = listedCalls(table.successor(deepest))
+	if cut.before != 50 or cut.after != 50 or cut.leftOut != 1 then panic("panic trace: a list of 101 calls has {cut.before} and {cut.after} and leaves out {cut.leftOut}")
+end 'a list of 100 calls is whole, and one of 101 leaves 1 out'
+
+let endlessSource = "function down(n Depth) returns Depth\n\treturn try down(try n + 1 otherwise 0) + 1 otherwise 0\nend 'down'\n\n"
+
+let awaitedDown = "function main() returns ExitCode\n\tlet deep = async down(0)\n\treturn 0 if await deep == 0 else 1\nend 'main'\n"
+
+// overflowCalls is far fewer calls than a stack of a thread holds.
+let overflowCalls = 10000 as Count
+
+test 'a stack overflow lists its calls'
+	let own = programTraced("main-overflow", source: "{depthType}{endlessSource}{mainEnding("down(0)")}")
+	requireInOrder(own.stderr, parts: ["panic: stack overflow at rip=0x", "\nstack trace, build ", "\nmain thread: 0x"], what: "an overflow of the main thread")
+	requireCut(own, leastLeftOut: overflowCalls, what: "an overflow of the main thread")
+	let green = programTraced("green-overflow", source: "{depthType}{endlessSource}{awaitedDown}")
+	requireInOrder(green.stderr, parts: ["panic: stack overflow at rip=0x", "\nstack trace, build ", "\ngreen thread 0x", " running, id 2: 0x", "\ngreen thread 0x", " waiting, id 1, parked ", " ns ago or less: 0x"], what: "an overflow of a green thread")
+	requireCut(green, leastLeftOut: overflowCalls, what: "an overflow of a green thread")
+end 'a stack overflow lists its calls'
+
+test 'two runs of one program write the same offsets'
+	let sources = [mainEnding("down(3)"), "function main() returns ExitCode\n\tsleep(1)\n\treturn 0 if down(3) == 0 else 1\nend 'main'\n"]
+	for (i, ending) in sources.enumerated() 'programs'
+		var lists = StringArray.create(0)
+		for _ in 0 upto 2 'runs'
+			let run = programTraced("same-{i}", source: "{depthType}{recursiveCall("down", last: "panic(\"reached\")")}{ending}")
+			lists.push(tracesText(run.traces))
+		end 'runs'
+		table.assertEqStr(lists.get(1), expected: lists.get(0), label: "the offsets of the second run")
+	end 'programs'
+end 'two runs of one program write the same offsets'
+
+// failsOnThread is a test of the runtime whose main waits for good while a thread of the scheduler, off any green thread, ends the
+// program by a fatal error.
+let failsOnThreadSource = "function main() returns ExitCode\n\tlet late = newContext()\n\tinitThread(schedulerOfThread(), context: late)\n\t__Raw.storeWord(late, offset: contextStartCodeOffset, value: __Raw.codeAddress(\"failsAtOnce\"))\n\tstartThread(late)\n\t_ = eventWait(eventUserNew(), mode: eventRead, deadline: eventNoDeadline)\n\treturn 1\nend 'main'\n\nfunction failsAtOnce(context Count)\n\truntimeFatal(\"raised on a thread\")\nend 'failsAtOnce'\n"
+
+// heldServiceSource is a deadlock of main, which awaits a coroutine of its own strand that waits for a service that nothing ends.
+let heldServiceSource = "service Idle\n\tstatic function create() returns Self\n\t\treturn Self\{\}\n\tend 'create'\nend 'Idle'\n\nfunction held() returns Count\n\tlet idle = spawn Idle.create()\n\tidle.wait()\n\treturn 0\nend 'held'\n\nfunction main() returns ExitCode\n\tlet waiting = async held()\n\treturn 0 if await waiting == 0 else 1\nend 'main'\n"
+
+test 'a failure on a thread of the scheduler lists a runtime stack, and a deadlock none'
+	let run = runtimeTraced("runtime-stack", source: failsOnThreadSource)
+	requireInOrder(run.stderr, parts: ["fatal error: raised on a thread\nstack trace, build ", "\nruntime stack: 0x", "\ngreen thread 0x"], what: "a failure on a thread of the scheduler")
+	let deadlock = programTraced("deadlock", source: heldServiceSource)
+	requireInOrder(deadlock.stderr, parts: ["fatal error: all green threads are asleep - deadlock!\n", "\nstack trace, build ", "\ngreen thread 0x"], what: "a deadlock")
+	if deadlock.stderr.contains(runtimeStackHead) then panic("panic trace: a deadlock lists a runtime stack: {deadlock.stderr}")
+end 'a failure on a thread of the scheduler lists a runtime stack, and a deadlock none'
+
+// requireFaultWhileListing holds a test of the runtime that faults while it writes a trace to exit 2, the parts of what it was writing,
+// then the fault's line, and one trace at most.
+function requireFaultWhileListing(what String, source String, consumes listing StringArray)
+	let out = probeRun(what, source: source, sanitizes: false, options: "")
+	if target.exitCodeOf(out.status) != backend.fatalExitCode then panic("panic trace: {what} ends with exit {target.exitCodeOf(out.status)}: {out.stderr}")
+	var parts = listing
+	parts.push("panic: nil pointer or invalid memory access at rip=0x")
+	requireInOrder(out.stderr, parts: parts, what: what)
+	if out.stderr.split(traceHeaderLead).count() > 2 then panic("panic trace: {what} lists twice: {out.stderr}")
+end 'requireFaultWhileListing'
+
+// failsInTheDump is a test of the runtime whose dump, which main asks for once it has done claimed, faults: the list of green threads,
+// which the dump reads last, leads to an address that no system maps.
+function failsInTheDump(claimed String) returns String
+	return "function main() returns ExitCode\n\tsleepMs(0)\n\tlet scheduler = schedulerOfThread()\n{claimed}\t__Raw.storeWord(scheduler, offset: schedAllGreensOffset, value: 0x800000000000)\n\tif not askDump(osProcessId()) then panic(\"no dump asked\")\n\twhile true 'dumped'\n\t\tfreezeWait()\n\tend 'dumped'\n\treturn 1\nend 'main'\n"
+end 'failsInTheDump'
+
+// claimHeld takes the exit claim for nobody, as a thread that the freeze stopped in its own ending holds it.
+let claimHeld = "\texitClaimLock(scheduler)\n"
+
+test 'a fault inside the dump writes its line and ends the program, whoever holds the exit claim'
+	for (i, claimed) in ["", claimHeld].enumerated() 'programs'
+		let what = "dump-fault-{i}"
+		requireFaultWhileListing(what, source: failsInTheDump(claimed), listing: ["maxon: SIGQUIT: runtime state\n", "\n{traceHeaderLead}"])
+	end 'programs'
+end 'a fault inside the dump writes its line and ends the program, whoever holds the exit claim'
+
+// brokenChain is a test of the runtime that panics on a stack whose top it has moved far up (raised) and whose own frame record
+// leads to an address below that top, which no system maps, so that the walk of the chain faults.
+function brokenChain(raised String) returns String
+	return "let unmapped = 0x800000000000 as Count\n\nlet farTop = 0x1000000000000 as Count\n\nfunction main() returns ExitCode\n{raised}\t__Raw.storeWord(__Raw.framePointer(), offset: 0, value: unmapped)\n\tpanic(\"listed\")\nend 'main'\n"
+end 'brokenChain'
+
+let threadRaised = "\t__Raw.storeWord(__Raw.threadContext(), offset: contextStackRootOffset, value: farTop)\n"
+
+let greenRaised = "\tsleepMs(0)\n\tlet g = __Raw.loadWord(__Raw.threadContext(), offset: contextGreenOffset)\n\t__Raw.storeWord(__Raw.loadWord(g, offset: greenStackOffset), offset: pooledStackHighOffset, value: farTop)\n"
+
+test 'a fault while the calls are listed ends the program with one list'
+	for (i, raised) in [threadRaised, greenRaised].enumerated() 'programs'
+		let what = "broken-chain-{i}"
+		requireFaultWhileListing(what, source: brokenChain(raised), listing: ["panic at {what}.maxon:", ": listed\n"])
+	end 'programs'
+end 'a fault while the calls are listed ends the program with one list'
+
+// faultingSource is a test of the runtime in which main calls caller and caller calls faulting, each through its address, so
+// that neither is inlined.
+function faultingSource(faulting String) returns String
+	return "function main() returns ExitCode\n\treturn 0 if __Raw.callCode1(__Raw.codeAddress(\"caller\"), arg1: 0) == 0 else 1\nend 'main'\n\nfunction caller(nowhere Count) returns Count\n\treturn __Raw.wrappingAdd(__Raw.callCode1(__Raw.codeAddress(\"faulting\"), arg1: nowhere), right: 1)\nend 'caller'\n\n{faulting}"
+end 'faultingSource'
+
+let leafFaults = "function faulting(nowhere Count) returns Count\n\treturn __Raw.loadWord(nowhere, offset: 0)\nend 'faulting'\n"
+
+// The call comes after the read, so the function has a frame and, on arm64, x30 still holds the return into caller.
+let framedFaults = "function faulting(nowhere Count) returns Count\n\tlet read = __Raw.loadWord(nowhere, offset: 0)\n\treturn __Raw.callCode1(__Raw.codeAddress(\"unreached\"), arg1: read)\nend 'faulting'\n\nfunction unreached(read Count) returns Count\n\treturn read\nend 'unreached'\n"
+
+function isLikely(item TraceItem) returns bool
+	return match item 'item'
+		call(_, likely) gives likely
+		outside or
+		leftOut gives false
+	end 'item'
+end 'isLikely'
+
+// likelyPlaces is the places in a list of the calls marked as only likely.
+function likelyPlaces(items TraceItems) returns String
+	var places = StringArray.create(0)
+	for (i, item) in items.enumerated() 'items'
+		if isLikely(item) then places.push("{i}")
+	end 'items'
+	return places.joined(separator: " ")
+end 'likelyPlaces'
+
+// expectFault holds the fault of faulting, placed as faultingSource places it, to a function that has a frame where framed says, to
+// named calls in the order of parts and to the calls marked likely at the places likely.
+function expectFault(name String, faulting String, framed bool, parts StringArray, likely String)
+	let run = runtimeTraced(name, source: faultingSource(faulting))
+	if (run.stoppedFrame > 0) != framed then panic("panic trace: {name} faults in a function with a frame of {run.stoppedFrame} bytes: {run.named}")
+	requireInOrder(run.named, parts: parts, what: name)
+	table.assertEqStr(likelyPlaces(run.failing(name)), expected: likely, label: "the calls of {name} marked as likely")
+end 'expectFault'
+
+test 'a fault in a leaf without a frame marks its caller'
+	expectFault("leaf-fault", faulting: leafFaults, framed: false, parts: ["faulting)\n", "?  ", "caller)\n", "main)\n"], likely: "1")
+end 'a fault in a leaf without a frame marks its caller'
+
+test 'a fault in a function with a frame lists its caller unmarked'
+	expectFault("framed-fault", faulting: framedFaults, framed: true, parts: ["faulting)\n", "caller)\n", "main)\n"], likely: "")
+end 'a fault in a function with a frame lists its caller unmarked'
+
+// A top of the stack below the stack pointer puts that pointer in neither stack.
+let strayFaults = "function faulting(nowhere Count) returns Count\n\t__Raw.storeWord(__Raw.threadContext(), offset: contextStackRootOffset, value: 16)\n\treturn __Raw.loadWord(nowhere, offset: 0)\nend 'faulting'\n"
+
+test 'a fault with its stack pointer in neither stack lists the pc alone'
+	let run = runtimeTraced("stray-fault", source: faultingSource(strayFaults))
+	if run.failing("stray-fault").count() != 1 then panic("panic trace: a fault with its stack pointer in neither stack lists more than the pc: {run.named}")
+	requireInOrder(run.named, parts: ["faulting)\n"], what: "stray-fault")
+end 'a fault with its stack pointer in neither stack lists the pc alone'
+
+// placedProbe exits 0 where a return is the call before it, except into rt.asyncPreempt, which callee names by its first byte and
+// its last.
+let placedProbe = "function main() returns ExitCode\n\tsleepMs(0)\n\tlet facts = __Raw.traceFactsAddress()\n\tlet first = __Raw.wrappingSub(facts, right: __Raw.loadWord(facts, offset: traceFactsPreemptStartOffset))\n\tlet past = __Raw.wrappingSub(facts, right: __Raw.loadWord(facts, offset: traceFactsPreemptEndOffset))\n\tif first >= past then return 2\n\tif placeOfCall(100, callee: first) != 100 or placeOfCall(100, callee: __Raw.wrappingSub(past, right: 1)) != 100 then return 3\n\tif placeOfCall(100, callee: __Raw.wrappingSub(first, right: 1)) != 99 or placeOfCall(100, callee: past) != 99 then return 4\n\treturn 0\nend 'main'\n"
+
+test 'only a return into a stop of the monitor names the stopped instruction itself'
+	let out = probeRun("placed", source: placedProbe, sanitizes: false, options: "")
+	if target.exitCodeOf(out.status) != 0 then panic("panic trace: a call is placed wrong, exit {target.exitCodeOf(out.status)}: {out.stderr}")
+end 'only a return into a stop of the monitor names the stopped instruction itself'

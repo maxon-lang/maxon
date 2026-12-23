@@ -1,0 +1,74 @@
+// The build ID that the link writes into every native executable, for the runtime to print (g.traceFacts).
+
+// traceFactsUnit is a main that names the link's record of the trace facts, and the two listings that the record stands for,
+// which the link picks between by what the program reaches (ir.schedulerSwaps).
+function traceFactsUnit(mainSymbol String) returns CodeUnit
+	var u = CodeUnit.new()
+	u.defineCode(mainSymbol)
+	u.asm.leaSymbol(target.X64Register.rax, symbol: ir.rtSymbol(ir.Rt.rtTraceFacts))
+	u.asm.ret()
+	u.defineCode(ir.rtSymbol(ir.Rt.rtFatalTraceback))
+	u.asm.ret()
+	u.defineCode(ir.rtSymbol(ir.Rt.rtFatalTracebackAlone))
+	u.asm.ret()
+	u.asm.endLabels()
+	return u
+end 'traceFactsUnit'
+
+// linkTraceFacts links that program, which a describing link lets a test read (Linked.resolve).
+function linkTraceFacts(mutates p ast.Project, entry ast.FuncID) returns Linked
+	var units = UnitList.create(0)
+	units.push(traceFactsUnit(ast.funcLinkName(p, fid: entry)))
+	var unrecorded = ast.TargetReads.none()
+	let linked = linkProgram(p, modules: units, ready: testReady(p.targetReadBy(unrecorded), count: false), entry: entry, options: RuntimeOptions.make(false), mapsSymbols: false, describes: true)
+	if linked.refused.count() > 0 then panic("the link refuses: {linked.refused.get(0)}")
+	return linked
+end 'linkTraceFacts'
+
+// bytesAt is the bytes of the image at an address, as a loader maps them.
+function bytesAt(linked Linked, address Count, count Count) returns ByteArray
+	for segment in linked.segments() 'segments'
+		if address < segment.address or target.sum(address, b: count) > target.sum(segment.address, b: segment.bytes.count()) then continue 'segments'
+		let from = address - segment.address
+		var out = ByteArray.create(0)
+		for i in from upto target.sum(from, b: count) 'bytes'
+			out.push(try segment.bytes.get(i) otherwise panic("a byte past its segment"))
+		end 'bytes'
+		return out
+	end 'segments'
+	panic("no segment of the image holds the {count} bytes at {address}")
+end 'bytesAt'
+
+// stampedId is the build ID's word of the record in the image, its bytes in the order of the digest's.
+function stampedId(linked Linked) returns ByteArray
+	var facts = 0 as Count
+	match consumes linked.resolve(ir.rtSymbol(ir.Rt.rtTraceFacts)) 'record'
+		some(at) then facts = at
+		none then panic("the image has no record of the trace facts")
+	end 'record'
+	let word = bytesAt(linked, address: target.sum(facts, b: traceFactsBuildIdOffset), count: wordBytes)
+	var id = ByteArray.create(0)
+	for i in 0 upto wordBytes 'bytes'
+		id.push(try word.get(wordBytes - 1 - i) otherwise panic("a byte past the word"))
+	end 'bytes'
+	return id
+end 'stampedId'
+
+function requireBuildId(reader mxdbg.MxdbgReader, id ByteArray)
+	if not reader.buildIdMatches(id) then panic("the image's build id is not its sidecar's, {reader.buildIdHex()}")
+end 'requireBuildId'
+
+test 'the build id in an image without debug info is that of its sidecar with it'
+	var p = ir.irProject(target: ast.Target.linuxX64())
+	var declared = ast.FuncEntry.make("main", visibility: "", module: p.rootModule, nodeID: 0 as ast.NodeID)
+	declared.errTy = ast.noType
+	let main = ast.makeFunc(p, module: p.rootModule, f: declared)
+	let plain = linkTraceFacts(p, entry: main)
+	p.keepsSpans = true
+	let described = linkTraceFacts(p, entry: main)
+	if plain.image.file != described.image.file then panic("the executable differs with debug info")
+	match consumes mxdbg.MxdbgReader.parse(sidecarBytes(p, lines: described.lines)) 'sidecar'
+		read(reader) then requireBuildId(reader, id: stampedId(plain))
+		refused(reason) then panic("the sidecar does not read: {reason}")
+	end 'sidecar'
+end 'the build id in an image without debug info is that of its sidecar with it'

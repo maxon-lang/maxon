@@ -188,7 +188,7 @@ end 'preemptRegisters'
 // it writes `panic: <what> at rip=0x<address> diag_base=0x<code start>`, or `fatal error: <words> at ...` for a signal it throws,
 // to standard error, and goes through the fatal door: the exit claim, the line, and rt.fatalEnd with the fault's registers, or
 // the end of the process where the thread has no context. A thread that faults in the door already writes the last-chance line
-// and ends the process.
+// and ends the process. A SIGQUIT that comes once the program's ending has begun is let go of (backend.isQuit).
 function faultHandler(mutates m Machine, step Count, start Count)
 	if step == stubStart 'start'
 		faultStart(m, start: start)
@@ -214,6 +214,11 @@ function faultStart(mutates m Machine, start Count)
 	m.storeWord(ir.wrapAdd(frame, b: backend.faultRegistersSlot), value: signalContext)
 	let pc = m.loadWord(ir.wrapAdd(signalContext, b: linuxUcontextPcOffset))
 	m.storeWord(ir.wrapAdd(frame, b: backend.faultAddressSlot), value: pc)
+	if letsGo(m, signal: signal) 'letGo'
+		m.thread.regs.setSp(ir.wrapAdd(frame, b: backend.signalFaultFrameSize))
+		m.returnFrom()
+		return
+	end 'letGo'
 	let info = handlerInfo(m)
 	let fault = faultOf(m, signal: signal, info: info, signalContext: signalContext)
 	let opening = textAt(m, text: backend.faultLineOpening(fault))
@@ -230,6 +235,14 @@ function faultStart(mutates m Machine, start Count)
 	m.push(ir.wrapAdd(start, b: handlerCallReturned))
 	m.jumpToSymbol(ir.rtSymbol(ir.Rt.rtExitClaim))
 end 'faultStart'
+
+function letsGo(mutates m Machine, signal Count) returns bool
+	let begun = m.resolve(ir.rtSymbol(ir.Rt.rtFatalBegun))
+	for s in backend.thrownSignals(ast.TargetSystem.linux) 'thrown'
+		if backend.isQuit(s) and signal == ir.bitsOfWord(backend.signalImm(s, system: ast.TargetSystem.linux) as ir.Word) then return m.loadWord(begun) != 0
+	end 'thrown'
+	return false
+end 'letsGo'
 
 // faultOf is the fault the handler names for a signal: one it throws by the signal's words, SIGFPE's by its si_code, and a
 // memory fault, which is a stack overflow where the address is beside the stack pointer and the stack pointer beside the

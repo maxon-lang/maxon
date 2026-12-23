@@ -55,12 +55,11 @@ function sanitizerIndex(slot Count, index Count)
 	writeNumber(slot, n: index, unsigned: true)
 end 'sanitizerIndex'
 
-// sanitizerClose ends a report with its tail and the process with the fatal door's listing and sanitizerExitCode.
+// sanitizerClose ends a report with its tail and the process through the fatal door's end with sanitizerExitCode.
 function sanitizerClose(slot Count, tail String)
 	writeText(slot, text: tail)
 	writeText(slot, text: sanitizerLineEnd)
-	fatalListing(noRegisters)
-	exitProgram(sanitizerExitCode, ending: ProgramEnd.aborted)
+	endFatally(noRegisters, code: sanitizerExitCode)
 end 'sanitizerClose'
 
 // The heap layer. Every box a heap's alloc door gives has a box record outside the box, reached by the page map, Go's arena
@@ -304,17 +303,15 @@ let freedWhileHeldText = " is freed while "
 
 let freedWhileHeldTail = " owner(s) hold it"
 
-let freedAtHeader = "freed at (diag_base="
+let freedAtHeader = "freed at:"
 
-let allocatedAtHeader = "allocated at (diag_base="
-
-let sectionHeaderEnd = "):\n"
+let allocatedAtHeader = "allocated at:"
 
 let leakCountTail = " boxes are still live, which no owner freed"
 
 let leakGroupOf = " of "
 
-let leakGroupBytes = " bytes, allocated at (diag_base="
+let leakGroupBytes = " bytes, allocated at:"
 
 let leakMoreText = "and "
 
@@ -1024,8 +1021,7 @@ end 'sanitizeHoldLive'
 function reportForeign(site String, text String, box Count)
 	let slot = sanitizerOpen(ownershipViolationName, site: site, what: text)
 	writeHexWord(slot, n: box)
-	writeText(slot, text: foreignFreeTail)
-	sanitizerClose(slot, tail: "")
+	sanitizerClose(slot, tail: foreignFreeTail)
 end 'reportForeign'
 
 // reportFreed reports a door's finding about a box, its detail text, the box's label and tail, with the free and allocation stacks.
@@ -1034,8 +1030,8 @@ function reportFreed(kind String, site String, record Count, text String, tail S
 	writeLabel(slot, record: record)
 	writeText(slot, text: tail)
 	writeText(slot, text: sanitizerLineEnd)
-	writeStacks(slot, record: record)
-	sanitizerClose(slot, tail: "")
+	writeStacks(record)
+	endFatally(noRegisters, code: sanitizerExitCode)
 end 'reportFreed'
 
 // reportHeld reports a counted box that a free door gets while its count of owners is not 0.
@@ -1046,31 +1042,24 @@ function reportHeld(site String, record Count, owners Count)
 	writeNumber(slot, n: owners, unsigned: true)
 	writeText(slot, text: freedWhileHeldTail)
 	writeText(slot, text: sanitizerLineEnd)
-	writeStacks(slot, record: record)
-	sanitizerClose(slot, tail: "")
+	writeStacks(record)
+	endFatally(noRegisters, code: sanitizerExitCode)
 end 'reportHeld'
 
 // writeStacks writes a record's freed at section, where it was freed, and its allocated at section.
-function writeStacks(slot Count, record Count)
+function writeStacks(record Count)
 	let freed = __Raw.loadWord(record, offset: recordFreeStackOffset)
 	if (__Raw.loadWord(record, offset: recordStateOffset) and stateMask) != stateLive 'freed'
-		writeSection(slot, header: freedAtHeader, stack: freed)
+		writeSection(freedAtHeader, stack: freed)
 	end 'freed'
-	writeSection(slot, header: allocatedAtHeader, stack: __Raw.loadWord(record, offset: recordAllocStackOffset))
+	writeSection(allocatedAtHeader, stack: __Raw.loadWord(record, offset: recordAllocStackOffset))
 end 'writeStacks'
 
-// writeSection writes a section's header, which ends with the code's start for `maxon debug --symbolize`, and the frames of a
-// stack as the listing's own dumpFrame writes them.
-function writeSection(slot Count, header String, stack Count)
-	writeText(slot, text: header)
-	writeHexWord(slot, n: __Raw.codeStartAddress())
-	writeText(slot, text: sectionHeaderEnd)
-	if stack == noDepotStack then return
+// writeSection writes a section's line: its header and the calls of a stack of the depot, as the trace that ends the report lists a
+// thread's, whose header names their build.
+function writeSection(header String, stack Count)
 	let line = __Raw.frameBuffer(dumpLineBytes)
-	let depth = __Raw.loadWord(stack, offset: depotDepthOffset)
-	for i in 0 upto depth 'frames'
-		dumpFrame(line, pc: __Raw.loadWord(stack, offset: __Raw.wrappingAdd(depotFramesOffset, right: frameWordsBytes(i))), interrupted: false)
-	end 'frames'
+	traceStored(line, at: dumpText(line, at: 0, text: header), frames: __Raw.wrappingAdd(stack, right: depotFramesOffset), count: stackDepth(stack))
 end 'writeSection'
 
 // writeHexWord writes 0x and the hex digits of a word.
@@ -1206,24 +1195,9 @@ end 'storeQuotedSequence'
 function storeEscape(room Count, at Count, letter Byte, value Count, digits Count) returns Count
 	__Raw.storeByte(room, offset: at, value: quoteBackslashByte)
 	__Raw.storeByte(room, offset: __Raw.wrappingAdd(at, right: 1), value: letter)
-	return storeHexDigits(room, at: __Raw.wrappingAdd(at, right: 2), n: value, digits: digits)
+	let digitsAt = __Raw.wrappingAdd(at, right: 2)
+	return writeHex(room, at: digitsAt, past: __Raw.wrappingAdd(digitsAt, right: digits), n: value)
 end 'storeEscape'
-
-// hexDigitBitsShift is the power of two that hexDigitBits is: a count of hex digits shifted left by it is their bits.
-let hexDigitBitsShift = 2 as Count
-
-// storeHexDigits puts the low digits hex digits of n at a place of a buffer, the most significant first and zeros before the
-// first that is not, and gives the place after them.
-function storeHexDigits(buffer Count, at Count, n Count, digits Count) returns Count
-	var place = at
-	var shift = try digits shl hexDigitBitsShift otherwise panic("a hex number of more digits than a word holds")
-	while shift != 0 'digit'
-		shift = __Raw.wrappingSub(shift, right: hexDigitBits)
-		__Raw.storeByte(buffer, offset: place, value: __Raw.loadByte(__Raw.stringBytes(hexDigits), offset: (n shr shift) and hexDigitMask))
-		place = __Raw.wrappingAdd(place, right: 1)
-	end 'digit'
-	return place
-end 'storeHexDigits'
 
 function isPrintCategory(category Count) returns bool
 	return category >= printCategoryFirst and category <= printCategoryLast
@@ -1390,7 +1364,7 @@ function sanitizeLeakReport()
 		writeNumber(slot, n: __Raw.wrappingSub(groups, right: shown), unsigned: true)
 		writeText(slot, text: leakMoreTail)
 	end 'more'
-	sanitizerClose(slot, tail: "")
+	endFatally(noRegisters, code: sanitizerExitCode)
 end 'sanitizeLeakReport'
 
 // walkLiveRecords is the count of the live records of every heap's blocks, each added to its group of table where there is
@@ -1497,7 +1471,7 @@ function writeGroup(slot Count, entry Count)
 	writeText(slot, text: groupLabel(entry))
 	writeText(slot, text: leakGroupOf)
 	writeNumber(slot, n: __Raw.loadWord(entry, offset: leakEntryBytesOffset), unsigned: true)
-	writeSection(slot, header: leakGroupBytes, stack: __Raw.loadWord(entry, offset: leakEntryStackOffset))
+	writeSection(leakGroupBytes, stack: __Raw.loadWord(entry, offset: leakEntryStackOffset))
 end 'writeGroup'
 
 // openLeak is the leak door of both of the program's ends: it opens a report of kind leak at the end of the program with its
@@ -1518,5 +1492,6 @@ function sanitizeLiveAtEnd(live Count, message String)
 end 'sanitizeLiveAtEnd'
 
 function sanitizeLiveReport(live Count, message String)
-	sanitizerClose(openLeak(message, live: live, tail: ""), tail: "")
+	_ = openLeak(message, live: live, tail: "")
+	endFatally(noRegisters, code: sanitizerExitCode)
 end 'sanitizeLiveReport'

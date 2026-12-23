@@ -7,8 +7,14 @@
 // --symbolize takes to the code by the place of the code in the image.
 let imagePrefix = "image="
 
-// symbolizedFrom is the first argument after the executable of `debug --symbolize <exe>` and `debug --dump-info <exe>`.
+// executableAt is the executable, or the sidecar, of `debug --symbolize <exe>` and `debug --dump-info <exe>`, and
+// symbolizedFrom the first argument after it.
+let executableAt = 2 as Count
+
 let symbolizedFrom = 3 as Count
+
+// buildIdHexLead starts the sidecar's build ID as MxdbgReader.buildIdHex spells it.
+let buildIdHexLead = "0x"
 
 let debugFailureExit = 1 as ExitCode
 
@@ -37,7 +43,7 @@ function debugCommand(args StringArray, ordered bool, scratches scratch.Registry
 		printError(commandline.usageBlock(commandline.debugCommandName))
 		return commandline.refusedExitCodeOf(commandline.debugCommandName)
 	end 'usage'
-	let spelled = args.get(2).clone()
+	let spelled = args.get(executableAt).clone()
 	return match consumes loadReadable(spelled) 'loaded'
 		read(reader) gives debugWith(reader, args: args)
 		refused(reason) gives refuseDebug(spelled, reason: reason)
@@ -290,27 +296,41 @@ function vouchedSidecar(consumes reader mxdbg.MxdbgReader, exe String) returns S
 		some(bytes) then code = bytes
 		none then return SidecarLoad.refused("the debug info does not place the code in this executable: it describes another build of it")
 	end 'placed'
-	if not reader.buildIdMatches(backend.codeBuildId(code)) 'stale'
-		return SidecarLoad.refused("the debug info describes a different build of this executable: build it again, without --no-debug-info")
+	let built = backend.codeBuildId(code)
+	if not reader.buildIdMatches(built) 'stale'
+		let apart = buildsApart("the executable", build: Hex.encode(built), sidecar: sidecarNameOf(exe), described: describedBuild(reader))
+		return SidecarLoad.refused("the debug info describes a different build of this executable, since {apart}: build it again, without --no-debug-info")
 	end 'stale'
 	return SidecarLoad.loaded(reader, code: code)
 end 'vouchedSidecar'
 
-// codeOfImage is the code of an executable, which the sidecar's figures place at ImageTextRva from its base, ImageTextBytes
-// long, where the image's headers put that address in the file.
+// buildsApart says that what was built is of one build and the sidecar describes another, by their IDs.
+function buildsApart(what String, build String, sidecar String, described String) returns String
+	return "{what} is of build {build}, and {sidecar} describes build {described}"
+end 'buildsApart'
+
+// describedBuild is the build ID the sidecar holds, as a trace spells it.
+function describedBuild(reader mxdbg.MxdbgReader) returns String
+	return afterPrefix(reader.buildIdHex(), prefix: buildIdHexLead).clone()
+end 'describedBuild'
+
+// sidecarNameOf is the file name of the sidecar that an executable, or the sidecar itself, named by spelled is read by.
+function sidecarNameOf(spelled String) returns String
+	let path = spelled.clone() if mxdbg.executableOfSidecar(spelled).isSome() else mxdbg.sidecarPathOf(spelled)
+	return FilePath.init(path).filename().clone()
+end 'sidecarNameOf'
+
+// codeOfImage is the code of an executable, from where the sidecar places it (ImageTextRva) to where the image's headers end
+// it, so that its build ID is the executable's own whatever build the sidecar is of.
 function codeOfImage(image ByteArray, reader mxdbg.MxdbgReader) returns Option with ByteArray
 	var start = 0 as Count
-	var bytes = 0 as Count
 	match consumes reader.figureCountNamed(mxdbg.ImageTextRvaFigureName) 'rva'
 		some(rva) then start = rva
 		none then return Option.none
 	end 'rva'
-	match consumes reader.figureCountNamed(mxdbg.ImageTextBytesFigureName) 'size'
-		some(size) then bytes = size
-		none then return Option.none
-	end 'size'
 	let places = debugger.imagePlacesOf(image)
 	if not places.isSome() then return Option.none
+	let bytes = try places.clone().unwrap().codeEnd - start otherwise return Option.none
 	let at = places.unwrap().fileOffsetOf(start, count: bytes)
 	if not at.isSome() then return Option.none
 	let first = at.unwrap()
@@ -330,13 +350,13 @@ end 'sumCounts'
 // `rip=0x... diag_base=0x...`: the one diag_base of the call is the runtime address of the code's start, which every rip of
 // the call is mapped against, since the system may load the image anywhere.
 function symbolizeOffsets(reader mxdbg.MxdbgReader, args StringArray) returns ExitCode
-	if args.count() > symbolizedFrom and args.count() == table.successor(symbolizedFrom) and args.get(symbolizedFrom).contains(newlineText) 'dump'
-		match consumes symbolizedDump(reader, dump: args.get(symbolizedFrom)) 'resolved'
-			some(report) then print(report)
-			none then return refusedOffset("a runtime dump needs a {backend.faultBaseKey}0x<address> line and an at 0x<address> frame")
-		end 'resolved'
+	if args.count() > symbolizedFrom and args.count() == table.successor(symbolizedFrom) and args.get(symbolizedFrom).contains(newlineText) 'quoted'
+		match consumes namedQuote(reader, sidecar: sidecarNameOf(args.get(executableAt)), text: args.get(symbolizedFrom)) 'quote'
+			named(report) then print(report)
+			refused(reason) then return refusedQuote(reason)
+		end 'quote'
 		return debugSuccessExit
-	end 'dump'
+	end 'quoted'
 	var base = 0 as Count
 	match consumes faultBaseOf(args, from: symbolizedFrom) 'base'
 		unneeded then break
@@ -360,56 +380,90 @@ function annotateDump(exe String, stderr String) returns String
 	let start = dumpStart(stderr)
 	if not start.isSome() then return stderr.clone()
 	let at = start.unwrap()
-	var named as Option with String
-	named = match consumes loadSidecar(exe) 'loaded'
-		loaded(reader, _) gives symbolizedDump(reader, dump: stderr.sliceBytes(at, endPos: stderr.byteLength()))
-		refused gives Option.none
+	return match consumes loadSidecar(exe) 'loaded'
+		loaded(reader, _) gives namedFrom(reader, exe: exe, stderr: stderr, at: at)
+		refused gives stderr.clone()
 	end 'loaded'
-	return match consumes named 'resolved'
-		some(report) gives "{stderr.sliceBytes(0, endPos: at)}{report}"
-		none gives stderr.clone()
-	end 'resolved'
 end 'annotateDump'
 
-let interruptedFrame = " (interrupted)"
+// namedFrom is stderr with the calls of the dump that starts at at named, or as it is where the sidecar names none.
+function namedFrom(reader mxdbg.MxdbgReader, exe String, stderr String, at Count) returns String
+	return match consumes namedQuote(reader, sidecar: sidecarNameOf(exe), text: stderr.sliceBytes(at, endPos: stderr.byteLength())) 'quote'
+		named(report) gives "{stderr.sliceBytes(0, endPos: at)}{report}"
+		refused gives stderr.clone()
+	end 'quote'
+end 'namedFrom'
 
-// Only an interrupted instruction gives its own address. At a return address the next function may already have begun.
-function dumpFrameOffset(line String, base Count) returns Option with Count
-	if not line.startsWith("at 0x") then return Option.none
-	let spelled = afterPrefix(line, prefix: "at ")
-	let exact = spelled.endsWith(interruptedFrame)
-	let address = debugger.parseNumber(withoutSuffix(spelled, suffix: interruptedFrame)) if exact else debugger.parseNumber(spelled)
-	if not address.isSome() then return Option.none
-	let offset = try address.unwrap() - base otherwise return Option.none
-	if exact then return Option.some(offset)
-	return Option.some(try offset - 1 otherwise return Option.none)
-end 'dumpFrameOffset'
+// NamedQuote is quoted text with the calls that each of its lists names under the list's line, or why they are not named.
+union NamedQuote
+	named(report String)
+	refused(reason String)
+end 'NamedQuote'
 
-function symbolizedDump(reader mxdbg.MxdbgReader, dump String) returns Option with String
-	var base as Option with Count
-	base = Option.none
-	var mapped = false
-	var report = StringArray.create(0)
-	for raw in dump.split(newlineText) 'lines'
-		report.push(raw.clone())
-		let line = raw.trim()
-		if line.startsWith(backend.faultBaseKey) 'base'
-			let parsed = debugger.parseNumber(afterPrefix(line, prefix: backend.faultBaseKey))
-			if not parsed.isSome() then return Option.none
-			if base.isSome() and base.clone().unwrap() != parsed.clone().unwrap() then return Option.none
-			base = parsed
-		end 'base'
-		if line == "maxon: SIGQUIT: end of runtime state" then base = Option.none
-		if not base.isSome() then continue 'lines'
-		let offset = dumpFrameOffset(line, base: base.clone().unwrap())
-		if offset.isSome() 'frame'
-			report.push("    {symbolized(reader, offset: offset.unwrap()).trimEnd()}")
-			mapped = true
-		end 'frame'
+// namedQuote names the calls of quoted text, any part of a standard error, by the sidecar whose file is named sidecar: it echoes text
+// byte for byte, indented or not, and names the calls of each line that lists them (traceLineOf) under it. A call is an offset in the
+// code of one build, so the text must say which, and say the sidecar's.
+function namedQuote(reader mxdbg.MxdbgReader, sidecar String, text String) returns NamedQuote
+	var builds = StringArray.create(0)
+	var out = ByteArray.create(0)
+	var listed = false
+	var inTrace = false
+	for line in linesKeepingEnds(text) 'lines'
+		out.append(line.toByteArray())
+		let bare = line.trim()
+		let what = traceLineOf(bare, inTrace: inTrace)
+		inTrace = goesOnTrace(what)
+		var lists = false
+		match consumes what 'line'
+			header(id) then noteBuild(builds, id: id)
+			cut then return NamedQuote.refused("{cutHeaderReason(bare)}: quote the line whole")
+			thread or
+			section then lists = true
+			other then continue 'lines'
+		end 'line'
+		if not lists then continue 'lines'
+		let calls = callsUnder(reader, line: bare)
+		if not calls.isSome() then continue 'lines'
+		if not line.endsWith(newlineText) then out.push(newlineByte)
+		out.append(calls.clone().unwrap().toByteArray())
+		listed = true
 	end 'lines'
-	if not mapped then return Option.none
-	return Option.some(report.joined(separator: newlineText))
-end 'symbolizedDump'
+	if builds.count() == 0 then return NamedQuote.refused("the text has no `{traceHeaderLead}<id>` line, which says what build its calls are of: quote that line too, or give the offsets as arguments")
+	if builds.count() > 1 then return NamedQuote.refused("the text holds traces of two builds, {builds.get(0)} and {builds.get(1)}: quote the lines of one program")
+	let described = describedBuild(reader)
+	if builds.get(0) != described then return NamedQuote.refused(buildsApart("the text", build: builds.get(0), sidecar: sidecar, described: described))
+	if not listed then return NamedQuote.refused("the text lists no call, as a line `{mainThreadHead}0x<offset> ...` after the `{traceHeaderLead}<id>` line does: quote those lines together")
+	return NamedQuote.named(String.from(out))
+end 'namedQuote'
+
+function noteBuild(mutates builds StringArray, consumes id String)
+	if not builds.contains(id) then builds.push(id)
+end 'noteBuild'
+
+// callsUnder is the lines that name the calls a line lists, or none where it names no call, as a thread that has not started
+// lists none. An address outside the program and the calls left out have no name.
+function callsUnder(reader mxdbg.MxdbgReader, line String) returns Option with String
+	var listed as TraceItems
+	match consumes traceListOf(line) 'list'
+		calls(items) then listed = items
+		wrong then return Option.none
+	end 'list'
+	var out = ByteArray.create(0)
+	for item in listed 'items'
+		match item 'item'
+			call(offset, likely) then out.append("    {symbolized(reader, offset: offset, mark: likelyMark if likely else "").trimEnd()}\n".toByteArray())
+			outside or
+			leftOut then continue 'items'
+		end 'item'
+	end 'items'
+	if out.count() == 0 then return Option.none
+	return Option.some(String.from(out))
+end 'callsUnder'
+
+function refusedQuote(reason String) returns ExitCode
+	printError("debug: {reason}\n")
+	return debugFailureExit
+end 'refusedQuote'
 
 // refusedOffset refuses an argument of --symbolize, naming the forms it takes.
 function refusedOffset(reason String) returns ExitCode
@@ -491,10 +545,10 @@ function parseImageOffset(reader mxdbg.MxdbgReader, spelled String) returns Opti
 end 'parseImageOffset'
 
 // symbolized is maxon's line for a code offset, `0x0151  app.maxon:25:15  (in main)`, and a line for each inlined call the
-// code is in, innermost first, `  inlined leaf called at app.maxon:40:3`.
-function symbolized(reader mxdbg.MxdbgReader, offset Count) returns String
+// code is in, innermost first, `  inlined leaf called at app.maxon:40:3`. mark stands after the offset.
+function symbolized(reader mxdbg.MxdbgReader, offset Count, mark String = "") returns String
 	let fn = reader.functionAt(offset)
-	if not fn.isSome() then return "{hexOffset(offset)}  <no line>\n"
+	if not fn.isSome() then return "{hexOffset(offset)}{mark}  <no line>\n"
 	let f = fn.unwrap()
 	var line = "<no line>"
 	match reader.rowAt(f, offset: offset) 'row'
@@ -502,7 +556,7 @@ function symbolized(reader mxdbg.MxdbgReader, offset Count) returns String
 		none then break
 	end 'row'
 	var out = ByteArray.create(0)
-	out.append("{hexOffset(offset)}  {line}  (in {reader.displayNameOf(f)})\n".toByteArray())
+	out.append("{hexOffset(offset)}{mark}  {line}  (in {reader.displayNameOf(f)})\n".toByteArray())
 	var site = reader.siteAt(offset)
 	while site.isSome() 'sites'
 		let s = site.unwrap()

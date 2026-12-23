@@ -55,11 +55,12 @@ function probeRun(name String, source String, sanitizes bool, options String) re
 	return out
 end 'probeRun'
 
-// expectReport holds the sanitized run of name to the sanitizer's exit and a report that starts with start; sections names the
-// sections the report must hold.
+// expectReport holds the sanitized run of name to the sanitizer's exit and a report that starts with start and ends with a trace, with
+// no blank line; sections names the sections the report must hold.
 function expectReport(out ProgramOutput, name String, start String, sections StringArray)
 	if target.exitCodeOf(out.status) != backend.sanitizerExitCode then panic("sanitize heap: {name} ends with exit {target.exitCodeOf(out.status)}, not {backend.sanitizerExitCode}: {out.stdout}{out.stderr}")
 	if not out.stderr.startsWith(start) then panic("sanitize heap: {name} reports `{out.stderr}`, not one that starts `{start}`")
+	if out.stderr.contains("\n\n") or not out.stderr.contains("\nstack trace, build ") then panic("sanitize heap: the report of {name} holds a blank line or no trace: {out.stderr}")
 	for section in sections 'sections'
 		if not out.stderr.contains(section) then panic("sanitize heap: the report of {name} has no `{section}`: {out.stderr}")
 	end 'sections'
@@ -99,8 +100,8 @@ end 'loggedProgram'
 
 function bothSections() returns StringArray
 	var sections = StringArray.create(0)
-	sections.push("freed at (diag_base=0x")
-	sections.push("allocated at (diag_base=0x")
+	sections.push("freed at: 0x")
+	sections.push("allocated at: 0x")
 	return sections
 end 'bothSections'
 
@@ -273,7 +274,7 @@ end 'a box made on the pages of a large box whose run went back to the page heap
 
 test 'a read of the room that an array left in its box when it grew finds it poisoned and is a use after free with the allocation alone'
 	let out = probeRun("outgrown-read", source: outgrownReadSource, sanitizes: true, options: "")
-	expectReport(out, name: "a read of an outgrown room", start: "sanitizer: use after free at the probe: {outgrownReadText}allocated at (diag_base=0x", sections: StringArray.create(0))
+	expectReport(out, name: "a read of an outgrown room", start: "sanitizer: use after free at the probe: {outgrownReadText}allocated at: 0x", sections: StringArray.create(0))
 	table.assertEqStr(out.stdout, expected: poisonedWordText, label: "a word of the room after the array grew")
 end 'a read of the room that an array left in its box when it grew finds it poisoned and is a use after free with the allocation alone'
 
@@ -323,12 +324,12 @@ end 'a value of MAXON_SANITIZE the program cannot take ends it before main with 
 // leak report gives back before it counts.
 let leakSource = "function main() returns ExitCode\n\tlet start = heapProcessAllocs()\n\twhile heapProcessAllocs() < __Raw.wrappingAdd(start, right: 2) 'pair'\n\t\t_ = alloc(40)\n\tend 'pair'\n\t_ = alloc(24)\n\tfree(alloc(32))\n\treturn 0\nend 'main'\n"
 
-let largerLeakGroup = "2 record of 80 bytes, allocated at (diag_base=0x"
+let largerLeakGroup = "2 record of 80 bytes, allocated at: 0x"
 
 test 'boxes live at the end of a sanitized program are a leak report by group, the largest first'
 	let out = probeRun("leak", source: leakSource, sanitizes: true, options: "")
 	var groups = StringArray.create(0)
-	groups.push("\n1 record of 24 bytes, allocated at (diag_base=0x")
+	groups.push("\n1 record of 24 bytes, allocated at: 0x")
 	expectReport(out, name: "a leak", start: "sanitizer: leak at the end of the program: 3 boxes are still live, which no owner freed\n{largerLeakGroup}", sections: groups)
 end 'boxes live at the end of a sanitized program are a leak report by group, the largest first'
 
@@ -599,7 +600,7 @@ test 'each routine of the runtime that reads a range for the program reports a f
 	if not wrong.isEmpty() then panic("sanitize heap: these reads of freed memory are not reported at their routines:\n{wrong}")
 end 'each routine of the runtime that reads a range for the program reports a freed one at its own site'
 
-let freedSection = "freed at (diag_base=0x"
+let freedSection = "freed at: 0x"
 
 function firstLine(text String) returns String
 	for line in text.lines() 'first'

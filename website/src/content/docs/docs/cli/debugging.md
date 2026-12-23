@@ -20,6 +20,9 @@ sidebar:
 - **Symbolizing on every host.** `maxon debug --symbolize <exe> <offset>` names the function, the file, line and column of a code
   offset; a fault's line, `panic: ... at rip=0x<address> diag_base=0x<address>`, is symbolized by pasting its two addresses,
   `maxon debug --symbolize <exe> rip=0x<address> diag_base=0x<address>`. `maxon debug --dump-info <exe>` prints the sidecar's sections, on Linux and macOS as well.
+- **Stack traces.** A program that ends by a panic, a fault or a fatal error writes `stack trace, build <id>` and its calls as
+  offsets in the code. `maxon debug --symbolize <exe> "<text>"` takes those lines as one quoted argument and names the calls, so keep
+  the `.mxdbg` sidecar of each build you ship ([the CLI reference](/docs/cli/) describes the text).
 - **Completion on every host.** `maxon debug --complete=<partial line> <exe>` prints the completions of a command line, one to a
   line: the commands for its first word, and the program's functions after `break`, `clear` or `until`.
 - **Coverage.** `maxon build --coverage` builds an executable that counts the statements and the branch arms of
@@ -38,7 +41,7 @@ sidebar:
   a box freed twice, a wrong count of owners, a write to a freed box, a read of one, and a box still live at the end of the program. A freed box
   is poisoned and held back from reuse for a while, and a write to it or a read of it is found only in that time; some reads are not seen even then
   ([the CLI reference](/docs/cli/) lists them). The first check that fails writes `sanitizer: <kind> at <place>: <detail>` on standard error,
-  with the stacks that allocated and freed the box where the report is about one, then the stack of every green thread, and exits with 66. A build
+  with the stacks that allocated and freed the box where the report is about one, then a stack trace, and exits with 66. A build
   without the flag carries none of it, and the flag adds no debug info; a place in your code has a file, line and column where the build has it.
   `maxon spec-test --sanitize` and `maxon corpus --sanitize` build each program that passes again with it and fail one only for a report or a
   timeout.

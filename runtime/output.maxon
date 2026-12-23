@@ -348,7 +348,7 @@ end 'standardSlot'
 
 	// endOnBrokenStandardStream is the errno of a write of the program's to an fd, or 0, which ends the process by SIGPIPE when
 	// the fd is standard output or standard error and its reader has gone, as Go's os package does (epipecheck). The runtime
-	// ignores SIGPIPE from the start (ignoreBrokenPipes), so a write to any other fd fails with EPIPE, and a program writing into
+	// ignores SIGPIPE from the start (reaperAtStart), so a write to any other fd fails with EPIPE, and a program writing into
 	// a pipeline still ends when what reads its output does, whatever action of SIGPIPE it inherited. A panic's write does not
 	// end so, as the Go runtime's own writes do not.
 	function endOnBrokenStandardStream(fd Count, errno Count) returns Count
@@ -413,7 +413,8 @@ end 'writeSlotBlocking'
 
 // The fatal door, Go's fatalpanic and fatalthrow, which a panic, a fatal error, a runtime abort and a fault all go through: the
 // exit claim is taken before a byte is written (Go's startpanic_m, whose lock of paniclk is held here for good), then the
-// message is written, then the stack of every green thread, and the process ends with fatalExitCode (fatalEnd, Go's dopanic_m).
+// message is written, then the trace of the failing stack and of every green thread (trace.maxon, dump.maxon), and the process ends
+// with fatalExitCode (fatalEnd, Go's dopanic_m).
 // A second thread that fails meanwhile waits on the claim for good, as Go's second panicking M sleeps, and so does main's end
 // (endProcess), as Go's main parks while panicking: the first failure's message is the one written, whole.
 
@@ -491,26 +492,39 @@ function fatalHold(context Count) returns Count
 	return 0
 end 'fatalHold'
 
-// fatalEnd is the rest of the fatal door once the message is written, Go's dopanic_m and exit(2): the stack of every green thread,
-// the failing one's from registers (fatalTraceback), and the end of the process. The entry stub calls it at a fault on a thread
-// that has a context, once it has taken the exit claim and written the panic line, with the fault's registers: a signal's context
-// on Linux and macOS, the CONTEXT the vectored handler was given on Windows.
+// fatalEnd is the rest of the fatal door once the message is written, Go's dopanic_m and exit(2) (endFatally). The entry stub
+// calls it at a fault on a thread that has a context, once it has taken the exit claim and written the panic line, with the
+// fault's registers: a signal's context on Linux and macOS, the CONTEXT the vectored handler was given on Windows. The other callers
+// pass noRegisters, or noFailingStack.
 function fatalEnd(registers Count)
-	fatalListing(registers)
-	exitProgram(fatalExitCode, ending: ProgramEnd.aborted)
+	endFatally(registers, code: fatalExitCode)
 end 'fatalEnd'
 
-// fatalListing is the fatal door's stack of every green thread, the failing one's from registers, which every door that ends
-// the process after the exit claim writes before its exit.
+// endFatally ends the process after a failure's line with its trace, the failing stack's from registers (fatalListing).
+// g.fatalBegun is the one gate of a second failure, such as a fault in the listing or a fatal error in an exit hook: it has written
+// its own line, and the process ends with no second list and no hook run again. A plain load and store: with the scheduler only the
+// claimant of the exit claim comes here, or the dump's writer, which the listing ends or has wait (fatalTraceback), and without it only
+// one thread has a context. Go's startpanic_m (m.dying), which still prints a trace at a panic during a panic; here the listing may be
+// what failed.
+function endFatally(registers Count, code Count)
+	let begun = __Raw.fatalBegunAddress()
+	if __Raw.loadWord(begun, offset: 0) != unset then exitProcess(code)
+	__Raw.storeWord(begun, offset: 0, value: set)
+	fatalListing(registers)
+	exitProgram(code, ending: ProgramEnd.aborted)
+end 'endFatally'
+
+// fatalListing is the fatal door's trace: fatalTraceback's, or fatalTracebackAlone's in a program without the scheduler. WebAssembly
+// gives a program no way to read its stack.
 function fatalListing(registers Count)
-	let scheduler = schedulerOfThread()
-	// The listing is called through its address (schedFatalCodeOffset), as descendantsGateAtExit calls the gate: code under a wipe
-	// of the stack reaches the door, and the link refuses a stack depth through the listing's stack switch and its cycle back to
-	// the door (wipeStack's). A program without the scheduler has no green thread to list.
-	if scheduler != noScheduler 'listed'
-		let listing = __Raw.loadWord(scheduler, offset: schedFatalCodeOffset)
-		if listing != 0 then _ = __Raw.callCode1(listing, arg1: registers)
-	end 'listed'
+	// The listing is called through the link's record (g.traceFacts), which holds how far below it the listing is: code under a
+	// wipe of the stack reaches the door, and the link, which follows each symbol that code names, would count the listing in the
+	// depth of the wipe and refuses one through its cycle back to the door (wipeStack's).
+	#if os(Windows) or os(Linux) or os(macOS)
+		let facts = __Raw.traceFactsAddress()
+		let listing = __Raw.wrappingSub(facts, right: __Raw.loadWord(facts, offset: traceFactsListingOffset))
+		_ = __Raw.callCode1(listing, arg1: registers)
+	#endif
 end 'fatalListing'
 
 // The runtime's aborts, maxon's (its RuntimeAbort): each writes `fatal error: runtime abort N (name)` to standard error and

@@ -1,8 +1,27 @@
 // Counting changes what a program does in no way a run can see: a program built with --coverage and without gives the same
 // verdict, and the same output, error and exit code, byte for byte, whether it waits on green threads, talks to a service,
 // ends by Process.exit or by a panic, or holds a loop exactly at its register pool, or one past it, which both refuse alike.
+// The trace of a panic is held by its form: its build ID and its offsets are of each build's own code.
 
 let InvarianceCaseLabel = "invariance"
+
+let TraceHeaderLead = "stack trace, build "
+
+let BuildIdDigits = 16
+
+let BuildIdForm = "<build>"
+
+let ThreadLineLeads = ["main thread: ", "runtime stack: ", "green thread "]
+
+let ListLead = ": "
+
+let ItemSeparator = " "
+
+let CallLead = "0x"
+
+let CallForm = "<offset>"
+
+let HexDigits = "0123456789abcdef"
 
 test 'a program on green threads runs alike with and without coverage'
 	requireInvariant("threads")
@@ -47,5 +66,56 @@ end 'requireInvariant'
 function requireAlike(plain MxCollectedOutput, covered MxCollectedOutput, what String) throws TestFailure
 	try Expect.equal(covered.exitCode(), expected: plain.exitCode(), message: "{what} end with {plain.exitCode()} without coverage and {covered.exitCode()} with it")
 	try Expect.equal(covered.stdout, expected: plain.stdout, message: "{what} write another output with coverage")
-	try Expect.equal(covered.stderr, expected: plain.stderr, message: "{what} write another error with coverage")
+	try Expect.equal(withTraceAsForm(covered.stderr), expected: withTraceAsForm(plain.stderr), message: "{what} write another error with coverage")
 end 'requireAlike'
+
+// withTraceAsForm is text with the build ID and each offset of its traces replaced by their form, and every other byte as it is.
+function withTraceAsForm(text String) returns String
+	var shown = StringArray.create(0)
+	var inTrace = false
+	for line in text.split(harness.LineFeed) 'eachLine'
+		if inTrace and startsAsThread(line) 'thread'
+			shown.push(withOffsetsAsForm(line))
+			continue 'eachLine'
+		end 'thread'
+		inTrace = isTraceHeader(line)
+		shown.push("{TraceHeaderLead}{BuildIdForm}" if inTrace else line.clone())
+	end 'eachLine'
+	return shown.joined(separator: harness.LineFeed)
+end 'withTraceAsForm'
+
+function isTraceHeader(line String) returns bool
+	if not line.startsWith(TraceHeaderLead) then return false
+	let id = line.sliceBytes(TraceHeaderLead.byteLength(), endPos: line.byteLength())
+	return id.byteLength() == BuildIdDigits and isHexWord(id)
+end 'isTraceHeader'
+
+function startsAsThread(line String) returns bool
+	for lead in ThreadLineLeads 'eachLead'
+		if line.startsWith(lead) then return true
+	end 'eachLead'
+	return false
+end 'startsAsThread'
+
+// withOffsetsAsForm is a thread's line with each offset of the list after its last `: ` as CallForm.
+function withOffsetsAsForm(line String) returns String
+	var parts = line.split(ListLead)
+	let list = try parts.pop() otherwise panic("the gate could not run — a split line has no last part")
+	var items = StringArray.create(0)
+	for item in list.split(ItemSeparator) 'eachItem'
+		items.push("{CallLead}{CallForm}" if isOffset(item) else item.clone())
+	end 'eachItem'
+	parts.push(items.joined(separator: ItemSeparator))
+	return parts.joined(separator: ListLead)
+end 'withOffsetsAsForm'
+
+function isOffset(item String) returns bool
+	return item.startsWith(CallLead) and isHexWord(item.sliceBytes(CallLead.byteLength(), endPos: item.byteLength()))
+end 'isOffset'
+
+function isHexWord(text String) returns bool
+	for c in text.codepoints() 'eachDigit'
+		if not HexDigits.contains("{Character.fromCodepoint(c)}") then return false
+	end 'eachDigit'
+	return text != ""
+end 'isHexWord'

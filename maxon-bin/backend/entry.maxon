@@ -555,12 +555,28 @@ export function thrownSignals(system ast.TargetSystem) returns target.SystemSign
 	return out
 end 'thrownSignals'
 
-// emitThrownArms goes to report with the fault line's opening in rax when the Linux signal in rdi is one the handler throws.
+// isQuit is whether a signal is SIGQUIT, which the fault handler lets go of once the program's ending has begun (g.fatalBegun), as
+// dumpSignalled does in a program with the scheduler: another process sends it to a program that hangs, and here it would cut the
+// trace that the ending writes. Every other signal the handler throws is a failure of the code it stopped.
+export function isQuit(signal target.SystemSignal) returns bool
+	return signal.name == "SIGQUIT"
+end 'isQuit'
+
+// emitThrownArms goes to report with the fault line's opening in rax when the Linux signal in rdi is one the handler throws, and
+// returns from the handler for one it lets go of (isQuit).
 function emitThrownArms(mutates u CodeUnit, report LabelID)
 	for s in thrownSignals(ast.TargetSystem.linux) 'signals'
 		let next = u.asm.newLabel()
 		u.asm.cmpImm(rdi, imm: try signalImm(s, system: ast.TargetSystem.linux) as Imm32 otherwise panic("backend: a signal's number past an Imm32"))
 		u.asm.jcc(MCond.notEqual, label: next)
+		if isQuit(s) 'quit'
+			let thrown = u.asm.newLabel()
+			u.asm.loadSymbol(rax, symbol: ir.rtSymbol(ir.Rt.rtFatalBegun))
+			u.asm.jumpIfZero(rax, label: thrown)
+			u.asm.addImm(rsp, imm: signalFaultFrameSize)
+			u.asm.ret()
+			u.asm.bind(thrown)
+		end 'quit'
 		u.asm.leaData(rax, dataOffset: u.data.countedTextOffset(faultLineOpening(target.Fault.thrown(s.words.clone()))))
 		u.asm.jmp(report)
 		u.asm.bind(next)

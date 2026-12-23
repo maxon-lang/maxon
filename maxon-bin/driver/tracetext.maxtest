@@ -1,0 +1,141 @@
+// The one reader of the traces a program writes (tracetext.maxon), on each text the runtime writes.
+
+let writtenBuild = "3f9c21aa04be7710"
+
+let writtenHeader = "stack trace, build 3f9c21aa04be7710\n"
+
+// writtenCodeBytes is past every offset that the texts below list.
+let writtenCodeBytes = 0x8000 as Count
+
+let faultedLine = "panic: nil pointer or invalid memory access at rip=0x00007f3a1c002b1c diag_base=0x00007f3a1c000000\n"
+
+function writtenCode() returns LinkedCode
+	return LinkedCode.make(writtenBuild, bytes: writtenCodeBytes)
+end 'writtenCode'
+
+function itemText(item TraceItem) returns String
+	return match item 'item'
+		call(offset, likely) gives "0x{offset:x}{"?" if likely else ""}"
+		outside gives "outside"
+		leftOut(calls) gives "...{calls} left out..."
+	end 'item'
+end 'itemText'
+
+// tracesText is each trace as its build and, in brackets, the list of each thread line.
+function tracesText(traces CallTraces) returns String
+	var shown = StringArray.create(0)
+	for trace in traces 'traces'
+		var line = trace.build.clone()
+		for thread in trace.threads 'threads'
+			var items = StringArray.create(0)
+			for item in thread 'items'
+				items.push(itemText(item))
+			end 'items'
+			line = "{line} [{items.joined(separator: " ")}]"
+		end 'threads'
+		shown.push(line.clone())
+	end 'traces'
+	return shown.joined(separator: "; ")
+end 'tracesText'
+
+// requireParts holds the traces and the rest of text to what is wanted, and each trace to the form of one of writtenCode.
+function requireParts(found CallTraces, left String, text String, traces String, rest String)
+	table.assertEqStr(tracesText(found), expected: traces, label: "the traces of `{text}`")
+	table.assertEqStr(left, expected: rest, label: "the rest of `{text}`")
+	for trace in found 'traces'
+		let fault = traceFault(trace, stream: text, code: writtenCode(), childrenWrite: false)
+		if fault.isSome() then panic("`{text}` holds a trace that is refused: {fault.unwrap()}")
+	end 'traces'
+end 'requireParts'
+
+function requireParted(text String, traces String, rest String)
+	match consumes splitTraces(text) 'split'
+		parted(found, left) then requireParts(found, left: left, text: text, traces: traces, rest: rest)
+		malformed(reason) then panic("`{text}` is refused: {reason}")
+	end 'split'
+end 'requireParted'
+
+// requireMalformed holds text to a refusal of the reader that says wanted.
+function requireMalformed(text String, wanted String)
+	match consumes splitTraces(text) 'split'
+		parted(found, _) then panic("`{text}` is not refused: {tracesText(found)}")
+		malformed(reason) then table.assertEqStr("{table.contains(reason, fragment: wanted)}", expected: "true", label: "the refusal of `{text}` says `{wanted}`: {reason}")
+	end 'split'
+end 'requireMalformed'
+
+// faultOfText is what the one trace of text is wrong by, or "none".
+function faultOfText(text String, code LinkedCode, childrenWrite bool) returns String
+	return match consumes splitTraces(text) 'split'
+		parted(found, _) gives shownFault(traceFault(try found.get(0) otherwise panic("`{text}` holds no trace"), stream: text, code: code, childrenWrite: childrenWrite))
+		malformed(reason) gives panic("`{text}` is refused: {reason}")
+	end 'split'
+end 'faultOfText'
+
+function shownFault(consumes fault Option with String) returns String
+	return match consumes fault 'fault'
+		some(reason) gives reason
+		none gives "none"
+	end 'fault'
+end 'shownFault'
+
+function requireFault(text String, code LinkedCode, wanted String)
+	let fault = faultOfText(text, code: code, childrenWrite: false)
+	if not table.contains(fault, fragment: wanted) then panic("the trace of `{text}` is refused with `{wanted}`: {fault}")
+end 'requireFault'
+
+// halfOfALongList is the 50 calls of one end of a list too long to write whole, from the offset first on.
+function halfOfALongList(first Count) returns String
+	var items = StringArray.create(0)
+	for i in 0 upto 50 'calls'
+		items.push("0x{try first + i otherwise panic("an offset past a count"):x}")
+	end 'calls'
+	return items.joined(separator: " ")
+end 'halfOfALongList'
+
+test 'each text a program writes parts into its traces and the rest'
+	let plain = "panic at main.maxon:5: processValue: negative input, got -3\n"
+	requireParted("{plain}{writtenHeader}main thread: 0x5a1f 0x5a92 0x5b1c 0x2b45\n", traces: "{writtenBuild} [0x5a1f 0x5a92 0x5b1c 0x2b45]", rest: plain)
+	requireParted("{faultedLine}{writtenHeader}main thread: 0x2b1c 0x2c40? 0x2d07 0x5b1c\n", traces: "{writtenBuild} [0x2b1c 0x2c40? 0x2d07 0x5b1c]", rest: faultedLine)
+	requireParted("{faultedLine}{writtenHeader}main thread: outside 0x2c40 0x5b1c\n", traces: "{writtenBuild} [outside 0x2c40 0x5b1c]", rest: faultedLine)
+	let long = "{halfOfALongList(0x2b00)} ...212 left out... {halfOfALongList(0x5b00)}"
+	requireParted("{writtenHeader}main thread: {long}\n", traces: "{writtenBuild} [{long}]", rest: "")
+	let listed = "panic at main.maxon:9: listed\n"
+	requireParted("{listed}{writtenHeader}green thread 0x7f3a5c001000 running, id 1: 0x5a1f 0x5a92 0x5b1c\ngreen thread 0x7f3a5c003000 waiting, id 3, parked 51200 ns ago or less: 0x61d0 0x6244 0x2b45\ngreen thread 0x7f3a5c002000 running, id 2: running on another thread, its stack unavailable\ngreen thread 0x7f3a5c004000 runnable, id 4: not started\n", traces: "{writtenBuild} [0x5a1f 0x5a92 0x5b1c] [0x61d0 0x6244 0x2b45] [] []", rest: listed)
+	let fatal = "fatal error: <reason>\n"
+	requireParted("{fatal}{writtenHeader}runtime stack: 0x71b0 0x7302 0x7355\ngreen thread 0x7f3a5c001000 waiting, id 1, parked 900 ns ago or less: 0x61d0 0x6244\n", traces: "{writtenBuild} [0x71b0 0x7302 0x7355] [0x61d0 0x6244]", rest: fatal)
+	let chain = "fatal error: all green threads are asleep - deadlock!\n\nmain awaits work\nwork awaits main (a cycle)\n"
+	requireParted("{chain}{writtenHeader}green thread 0x7f3a5c001000 waiting, id 1, parked 900 ns ago or less: 0x61d0 0x6244\nexit hook: 0x10\n", traces: "{writtenBuild} [0x61d0 0x6244]", rest: "{chain}exit hook: 0x10\n")
+	let sanitized = "sanitizer: use after free at main.maxon:9: a read of a freed Item\nfreed at: 0x1a2b 0x1c3d\nallocated at: 0x19f0 0x1c3d\n"
+	requireParted("{sanitized}{writtenHeader}main thread: 0x1f00 0x1c3d\n", traces: "{writtenBuild} [0x1f00 0x1c3d]", rest: sanitized)
+	let leaked = "sanitizer: 2 boxes are still live, which no owner freed\n2 record of 80 bytes, allocated at: 0x19f0 0x1c3d\n"
+	requireParted("{leaked}{writtenHeader}main thread: 0x1f00\n", traces: "{writtenBuild} [0x1f00]", rest: leaked)
+	let state = "maxon: SIGQUIT: runtime state\nmain: green thread 0x7f3a5c001000 waiting\n"
+	let footer = "maxon: SIGQUIT: end of runtime state\n"
+	requireParted("{state}{writtenHeader}green thread 0x7f3a5c001000 waiting, id 1, parked 900 ns ago or less: 0x61d0\n{footer}", traces: "{writtenBuild} [0x61d0]", rest: "{state}{footer}")
+	requireParted("{listed}stack trace, build {writtenBuild}\r\nmain thread: 0x5a1f\r\ndone\r\n", traces: "{writtenBuild} [0x5a1f]", rest: "{listed}done\r\n")
+	requireParted("{plain}not a trace: 0x10\n", traces: "", rest: "{plain}not a trace: 0x10\n")
+end 'each text a program writes parts into its traces and the rest'
+
+test 'a trace that is not well formed is refused by name'
+	requireMalformed("{writtenHeader}main thread: 0x5a1f 0x\n", wanted: "`0x`")
+	requireMalformed("{writtenHeader}green thread 0x7f3a5c001000 running, id 1:\n", wanted: "lists no call")
+	requireMalformed("{writtenHeader}main thread: 0x5a1f ...212 left...\n", wanted: "`...212`")
+	requireMalformed("stack trace, build 3f9c21aa04be771\nmain thread: 0x5a1f\n", wanted: "3f9c21aa04be771")
+	requireMalformed("stack trace, build 3f9c21aa04be771\nmain thread: 0x5a1f\n", wanted: "16 hexadecimal digits")
+	requireMalformed("{writtenHeader}main thread: not started\n", wanted: "`not`")
+	requireMalformed("{writtenHeader}green thread 0x7f3a5c001000 waiting, id 1: stack pointer out of its stack 0x10\n", wanted: "`stack`")
+	requireFault("{writtenHeader}main thread: 0x5a1f 0x2b45\n", code: LinkedCode.make(writtenBuild, bytes: 0x5a1f), wanted: "0x5a1f is past the program's 23071 bytes of code")
+	requireFault("panic: x\n{writtenHeader}main thread: outside 0x2c40\n", code: writtenCode(), wanted: "`outside` with no fault line")
+	requireFault("{writtenHeader}main thread: 0x2c40\n", code: LinkedCode.make("77d01c5e9a3b4f20", bytes: writtenCodeBytes), wanted: "a trace of build {writtenBuild}, and the program is of build 77d01c5e9a3b4f20")
+	requireFault("fatal error: x\n{writtenHeader}", code: writtenCode(), wanted: "lists no thread")
+	requireFault("{writtenHeader}green thread 0x7f3a5c004000 runnable, id 4: not started\n", code: writtenCode(), wanted: "first thread lists no call")
+	let elsewhere = "{writtenHeader}green thread 0x7f3a5c002000 running, id 2: running on another thread, its stack unavailable\n"
+	requireFault("fatal error: x\n{elsewhere}", code: writtenCode(), wanted: "first thread lists no call")
+	for dumped in [writtenHeader, elsewhere, "{writtenHeader}green thread 0x7f3a5c002000 running, id 2: outside 0x2c40\n"] 'dumps'
+		let state = "maxon: SIGQUIT: runtime state\n{dumped}maxon: SIGQUIT: end of runtime state\n"
+		table.assertEqStr(faultOfText(state, code: writtenCode(), childrenWrite: false), expected: "none", label: "a dump holds a trace whatever its threads were at: {dumped}")
+	end 'dumps'
+	table.assertEqStr(faultOfText("{faultedLine}{writtenHeader}main thread: outside\n", code: writtenCode(), childrenWrite: false), expected: "none", label: "a fault in the system's code whose frames lead nowhere")
+	let childs = faultOfText("{writtenHeader}main thread: 0x9000\n", code: LinkedCode.make("77d01c5e9a3b4f20", bytes: writtenCodeBytes), childrenWrite: true)
+	table.assertEqStr(childs, expected: "none", label: "a child's trace is held to its form alone")
+end 'a trace that is not well formed is refused by name'

@@ -1,0 +1,39 @@
+// An ask for the dump during the program's ending, SIGQUIT or on Windows the event of the dump, is let go of: once the fatal door has
+// taken the dump's word (schedDumpOffset) with its own context, to list the calls or to run its exit hooks, the word stays the door's
+// and the code that the signal interrupted goes on. main takes the word as the door does and makes the runtime's claim of the dump
+// itself, which makes the case certain whichever thread the system gives the signal to, and whenever the monitor looks, then asks its
+// own process. The event is reset as the ask is let go of, since every later sleep of the monitor would end at once on it. A SIGQUIT
+// that comes to the dump's own writer, once a fault of the dump has let the signal through, is let go of too: a wait there is one for
+// itself. main ends by the system's exit, since its own end would be the door's.
+// unsupported-targets: wasm32-wasi
+//> the door kept the dump's word
+//> the ask was let go of
+//> the dump's writer goes on
+
+function main() returns ExitCode
+	// Which makes the program one with the scheduler, whose start makes rt.dumpHandler SIGQUIT's action.
+	sleepMs(0)
+	let scheduler = schedulerOfThread()
+	let context = __Raw.threadContext()
+	__Raw.storeRelease(scheduler, offset: schedDumpOffset, value: context)
+	#if os(Windows)
+		noteDumpAsked(scheduler, waited: waitObjectSignalled)
+	#else
+		dumpSignalled(noSignalContext, scheduler: scheduler)
+	#endif
+	// Written with no blocking bracket, whose end could move main to a thread that the taken word stops for good.
+	if __Raw.loadAcquire(scheduler, offset: schedDumpOffset) == context then writeText(__Raw.stdoutAddress(), text: "the door kept the dump's word\n")
+	if not askDump(osProcessId()) then panic("the program could not ask itself for its dump")
+	#if os(Windows)
+		while dword(__Raw.callImport2("WaitForSingleObject", arg1: __Raw.loadWord(scheduler, offset: schedDumpEventOffset), arg2: 0)) == waitObjectSignalled 'asked'
+			__Raw.spinPause()
+		end 'asked'
+	#endif
+	writeText(__Raw.stdoutAddress(), text: "the ask was let go of\n")
+	#if os(Linux) or os(macOS)
+		__Raw.storeRelease(scheduler, offset: schedDumpOffset, value: context or set)
+		dumpSignalled(noSignalContext, scheduler: scheduler)
+	#endif
+	writeText(__Raw.stdoutAddress(), text: "the dump's writer goes on\n")
+	__Raw.exitProcess(0)
+end 'main'

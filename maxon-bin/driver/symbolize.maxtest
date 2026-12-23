@@ -53,12 +53,65 @@ test 'a rip below its diag_base is refused'
 	end 'offset'
 end 'a rip below its diag_base is refused'
 
-test 'symbolize a dump at the call and an interrupted frame at the instruction'
-	let caller = dumpFrameOffset("at 0x1010", base: 4096)
-	let stopped = dumpFrameOffset("at 0x1010 (interrupted)", base: 4096)
-	if not caller.isSome() or caller.unwrap() != 15 then panic("a return did not name its call")
-	if not stopped.isSome() or stopped.unwrap() != 16 then panic("a signal did not name its instruction")
-	for line in ["thread 1 at 0x1010", "at 0x1000", "at 0xfff", "at 0x1010 extra", "at 0xzz"] 'unmapped'
-		if dumpFrameOffset(line, base: 4096).isSome() then panic("mapped {line} as a frame")
-	end 'unmapped'
-end 'symbolize a dump at the call and an interrupted frame at the instruction'
+// quotedSidecar describes the build 3f9c21aa04be7710 of main.maxon: export::processValue over [0x10, 0x40), with a call of
+// leaf inlined at [0x30, 0x38), and export::main over [0x40, 0x80).
+function quotedSidecar() returns mxdbg.MxdbgReader
+	var w = mxdbg.MxdbgWriter.create()
+	w.addFile("main.maxon")
+	w.addFunction("export.processValue", displayName: "export::processValue", origin: mxdbg.MxdbgOrigin.authored, codeStart: 0x10, codeEnd: 0x40, prologueOffset: 0, frameSize: 0, paramCount: 0)
+	w.addLine(0x10, fileId: 0, line: 5, column: 3, flags: 0)
+	w.addFunction("export.main", displayName: "export::main", origin: mxdbg.MxdbgOrigin.authored, codeStart: 0x40, codeEnd: 0x80, prologueOffset: 0, frameSize: 0, paramCount: 0)
+	w.addLine(0x40, fileId: 0, line: 11, column: 11, flags: 0)
+	w.addInlineSite("leaf", parent: mxdbg.MxdbgNoInlineSite, callFileId: 0, callLine: 6, callColumn: 9, origin: mxdbg.MxdbgOrigin.authored)
+	w.addInlineRange(0x30, codeEnd: 0x38, site: 0)
+	let buildId = [0x3f, 0x9c, 0x21, 0xaa, 0x04, 0xbe, 0x77, 0x10] as ByteArray
+	return match consumes mxdbg.MxdbgReader.parse(w.build(buildId, targetTriple: "x64-linux", sourceRoot: "", compilerVersion: "test")) 'parsed'
+		read(r) gives r
+		refused(reason) gives panic("the sidecar was refused: {reason}")
+	end 'parsed'
+end 'quotedSidecar'
+
+// namedBy is quoted text with its calls named by quotedSidecar.
+function namedBy(text String) returns String
+	return match consumes namedQuote(quotedSidecar(), sidecar: "app.mxdbg", text: text) 'quote'
+		named(report) gives report.clone()
+		refused(reason) gives panic("the quoted text was refused: {reason}")
+	end 'quote'
+end 'namedBy'
+
+test 'a quoted trace is named line by line'
+	let shown = "panic at main.maxon:5: processValue: negative input, got -3\nstack trace, build 3f9c21aa04be7710\nmain thread: 0x30 0x44? outside ...212 left out... 0x50\n"
+	let called = "    0x0030  main.maxon:5:3  (in export::processValue)\n  inlined leaf called at main.maxon:6:9\n    0x0044?  main.maxon:11:11  (in export::main)\n    0x0050  main.maxon:11:11  (in export::main)\n"
+	table.assertEqStr(namedBy(shown), expected: "{shown}{called}", label: "a panic without the scheduler")
+	let crlf = "  stack trace, build 3f9c21aa04be7710\r\n  runtime stack: 0x44\r\n  green thread 0x7f3a5c004000 runnable, id 4: not started\r\nbuild: done\r\n"
+	let named = "  stack trace, build 3f9c21aa04be7710\r\n  runtime stack: 0x44\r\n    0x0044  main.maxon:11:11  (in export::main)\n  green thread 0x7f3a5c004000 runnable, id 4: not started\r\nbuild: done\r\n"
+	table.assertEqStr(namedBy(crlf), expected: named, label: "indented lines that end in CR LF are echoed as they are")
+	let report = "freed at: 0x44\n2 record of 80 bytes, allocated at: 0x50\nstack trace, build 3f9c21aa04be7710"
+	let sections = "freed at: 0x44\n    0x0044  main.maxon:11:11  (in export::main)\n2 record of 80 bytes, allocated at: 0x50\n    0x0050  main.maxon:11:11  (in export::main)\nstack trace, build 3f9c21aa04be7710"
+	table.assertEqStr(namedBy(report), expected: sections, label: "a sanitizer's sections and a leak's group")
+	table.assertEqStr(namedBy("stack trace, build 3f9c21aa04be7710\nmain thread: 0x44"), expected: "stack trace, build 3f9c21aa04be7710\nmain thread: 0x44\n    0x0044  main.maxon:11:11  (in export::main)\n", label: "a list that no newline ends")
+end 'a quoted trace is named line by line'
+
+test 'a line outside a trace that ends as a list does is only echoed'
+	let before = "panic at main.maxon:5: bad value: 0x10\nmy tool: 0x3b32 outside\nstack trace, build 3f9c21aa04be7710\n"
+	let after = "my tool: 0x3b32 outside\nmain thread: 0x30\n"
+	table.assertEqStr(namedBy("{before}main thread: 0x44\n{after}"), expected: "{before}main thread: 0x44\n    0x0044  main.maxon:11:11  (in export::main)\n{after}", label: "a program's own lines around a trace")
+end 'a line outside a trace that ends as a list does is only echoed'
+
+// requireNamingRefused holds a quoted text to a refusal that says wanted.
+function requireNamingRefused(text String, wanted String)
+	match consumes namedQuote(quotedSidecar(), sidecar: "app.mxdbg", text: text) 'quote'
+		refused(reason) then table.assertEqStr("{table.contains(reason, fragment: wanted)}", expected: "true", label: "the refusal says `{wanted}`: {reason}")
+		named(report) then panic("the text is not refused: {report}")
+	end 'quote'
+end 'requireNamingRefused'
+
+test 'a quoted trace with no build line, and one with two builds, are refused'
+	requireNamingRefused("panic: x\nmain thread: 0x44\n", wanted: "no `stack trace, build <id>` line")
+	requireNamingRefused("stack trace, build 3f9c21aa04be7710\nmain thread: 0x44\nstack trace, build 77d01c5e9a3b4f20\nmain thread: 0x44\n", wanted: "two builds, 3f9c21aa04be7710 and 77d01c5e9a3b4f20")
+	requireNamingRefused("stack trace, build 3f9c21aa04be771\nmain thread: 0x44\n", wanted: "names no build ID of 16 hexadecimal digits")
+	requireNamingRefused("stack trace, build 77d01c5e9a3b4f20\nmain thread: 0x44\n", wanted: "the text is of build 77d01c5e9a3b4f20, and app.mxdbg describes build 3f9c21aa04be7710")
+	requireNamingRefused("stack trace, build 3f9c21aa04be7710\nfatal error: at rip=0x44\n", wanted: "lists no call")
+	requireNamingRefused("panic at main.maxon:5: bad value: 0x10\nstack trace, build 3f9c21aa04be7710\nmy tool: 0x3b32 outside\nmain thread: 0x44\n", wanted: "lists no call")
+	requireNamingRefused("stack trace, build 3f9c21aa04be7710\nmain thread: outside\n", wanted: "lists no call")
+end 'a quoted trace with no build line, and one with two builds, are refused'

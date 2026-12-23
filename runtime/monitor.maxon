@@ -398,6 +398,9 @@ end 'askHolder'
 function takeExitClaim(context Count)
 	let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
 	if scheduler == noScheduler then return
+	// The dump's writer takes no claim (dumpAndExit), so it is here only where the dump fails, and its wait would never end: another may
+	// hold the claim for good, and the call's end stops at the freeze (exitBlocking). Go's startpanic_m takes paniclk once for each M.
+	if writesDump(scheduler, context: context) then return
 	let claimant = exitClaimant(context)
 	if __Raw.loadAcquire(scheduler, offset: schedExitingOffset) == claimant then return
 	if __Raw.loadWord(context, offset: contextLocksOffset) == 0 'blocks'
@@ -542,7 +545,7 @@ end 'exitClaimant'
 	// that the monitor's short sleeps and its asks again would come no faster than that. The monitor sleeps on its own timer, and
 	// any other thread on one made for the sleep: a timer has one due time and its expiry wakes one waiter, so two threads on one
 	// would move each other's wake, and one of them could wait for good. Either wait ends too when another process
-	// sets the event of the dump (askDump), which stores 1 in schedDumpOffset, the dump's start (dump.maxon).
+	// sets the event of the dump (askDump), which claims the dump (noteDumpAsked).
 	function sleepMicros(context Count, micros Count)
 		let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
 		let asked = __Raw.loadWord(scheduler, offset: schedDumpEventOffset)
@@ -575,9 +578,14 @@ end 'exitClaimant'
 	// waitAny is WaitForMultipleObjects's bWaitAll, false: the wait ends on either handle.
 	let waitAny = 0 as Count
 
-	// noteDumpAsked stores the ask for the dump where a wait of a sleep ended on the event of the dump, its first handle.
+	// noteDumpAsked claims the dump for the monitor where a wait of a sleep ended on the event of the dump, its first handle. An ask that finds the
+	// fatal door's context in the word is let go of, as dumpSignalled lets go of a SIGQUIT, and its event is reset, since it would end
+	// every later sleep at once.
 	function noteDumpAsked(scheduler Count, waited Count)
-		if dword(waited) == waitObjectSignalled then __Raw.storeRelease(scheduler, offset: schedDumpOffset, value: set)
+		if dword(waited) != waitObjectSignalled then return
+		let claim = __Raw.loadWord(scheduler, offset: schedMonitorOffset) or set
+		let held = __Raw.compareExchange(scheduler, offset: schedDumpOffset, expected: unset, desired: claim)
+		if held != unset and not isDump(held) then _ = __Raw.callImport1("ResetEvent", arg1: __Raw.loadWord(scheduler, offset: schedDumpEventOffset))
 	end 'noteDumpAsked'
 
 	// nanotime is the monotonic clock in nanoseconds.
