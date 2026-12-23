@@ -1371,6 +1371,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-23 13:57:48 | a2d4201d | A read of a node costs what it did, and a compile that digests no places makes no anchors | 382096 | 7350 | 7894 | 7622 | 17435940 | 1569.6 | 1643.9 | eric-pc x64-windows | C2 +13.7% since a255eb91, Cached +33.0% since c1b215c0, Peak MB +3.9% since 9fc50c13, Lint +11.3% since d7941d06 | 5178 | 91227 | 2.3 | 2.1 | 0.9 | 18352 | — | 190003469342 (index 99.861597, f36a770f) |
 | 2026-12-23 14:20:15 | 079ee7d7 | Build a fresh clone on arm64 Linux with the existing seed | 383440 | 6538 | 7784 | 7748 | 17564708 | 1552.9 | 1622.8 | eric-pc x64-windows | C2 +15.2% since a255eb91, Cached +31.9% since c1b215c0, Peak MB +2.5% since 9fc50c13, Lint +11.1% since d7941d06 | 5149 | 91227 | 0.5 | 1.7 | 0.6 | 18370 | — | 190386832988 (index 99.340336, a2d4201d) |
 | 2026-12-23 14:38:15 | b7fe02dd | Lint affected support files in parallel and preserve failure order | 383884 | 7062 | 7887 | 7673 | 17569188 | 1551.8 | 1618.3 | eric-pc x64-windows | C2 +14.0% since a255eb91, Cached +30.7% since c1b215c0, Lint +11.3% since d7941d06 | 5109 | 91227 | 0.9 | 1.5 | 0.5 | 18425 | — | 190774101710 (index 99.373165, 079ee7d7) |
+| 2026-12-23 14:49:30 | 47d15ee2 | fuzz makes two hot loops in a row, and the same two inside an outer loop | 384394 | 6843 | 8025 | 7882 | 17599012 | 1564.4 | 1637.4 | eric-pc x64-windows | C2 +17.0% since a255eb91, Cached +33.8% since c1b215c0, Peak MB +3.0% since 9fc50c13, Lint +12.5% since d7941d06 | 5235 | 91227 | 3.9 | 1.7 | 0.8 | 18636 | — | 191808430422 (index 99.796136, b7fe02dd) |
 
 ## Accepted rises
 
@@ -1901,6 +1902,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-23 13:57:48 | a2d4201d | eric-pc x64-windows | 6 | 84471809 | 11280.0 | 13281 | 1209.9 | 2.021 | 2.05 | 1.80 | — | 62249133 | 2.026 |
 | 2026-12-23 14:20:15 | 079ee7d7 | eric-pc x64-windows | 6 | 84349162 | 11215.4 | 13421 | 1213.3 | 2.021 | 2.44 | 1.87 | — | 62249133 | 2.026 |
 | 2026-12-23 14:38:15 | b7fe02dd | eric-pc x64-windows | 6 | 84301042 | 11207.7 | 13203 | 1214.3 | 2.021 | 2.19 | 1.85 | — | 62123993 | 2.026 |
+| 2026-12-23 14:49:30 | 47d15ee2 | eric-pc x64-windows | 6 | 84463572 | 11267.3 | 13859 | 1208.3 | 2.021 | 1.89 | 1.81 | — | 62123993 | 2.026 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
