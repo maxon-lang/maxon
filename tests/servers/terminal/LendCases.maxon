@@ -1,0 +1,81 @@
+// The cases of a terminal that a run has and gives back: the lender (the fixture) shares its input with its runs, ends each in the
+// way its mode names, and reads the terminal itself right after. On macOS the terminal is lent to the run's process group for as long as
+// the run lasts; on Linux the child is in its program's group, and the cases hold it to the same.
+
+#if not os(Windows)
+	let LenderFixtureName = "lender"
+
+	let LenderVariable = "LENDER"
+
+	// LenderCase is a built lender and the directory that a case staged it in.
+	type LenderCase
+		let staged as FilePath
+		let lender as FilePath
+
+		static function make(caseDirName String) returns LenderCase
+			let staged = harness.stagedFixtureTree(FixturesDirName, caseLabel: caseDirName, fixture: LenderFixtureName)
+			let lender = harness.buildStagedSource(staged.join(harness.StagedProgramFileName), staged: staged, what: LenderFixtureName)
+			return Self{staged: staged, lender: lender}
+		end 'make'
+
+		// at opens a terminal at which the lender ends its runs in a mode.
+		function at(mode String) returns harness.Terminal
+			return harness.Terminal.opened(["{self.lender.path}", mode.clone()].clone(), environment: Environment.inherit, what: "the lender whose run is {mode}")
+		end 'at'
+
+		// scripted opens a terminal at which a shell runs script, with the lender in its environment.
+		function scripted(script String) returns harness.Terminal
+			let environment = Environment.inheritUpdating([LenderVariable: "{self.lender.path}"])
+			return harness.Terminal.opened(["bash", "-c", script.clone()].clone(), environment: environment, what: "the script `{script}`")
+		end 'scripted'
+
+		function discard()
+			harness.discardStagedDir(self.staged)
+		end 'discard'
+	end 'LenderCase'
+
+	// readsInTurn runs the lender in a mode and holds each of readers, in turn, to a line of its own.
+	function readsInTurn(mode String, readers StringArray) throws TestFailure
+		let staged = LenderCase.make("terminal-back-after-{mode}")
+		var terminal = staged.at(mode)
+		for reader in readers 'eachReader'
+			try reads(terminal, who: reader, line: "a line for {reader}")
+		end 'eachReader'
+		_ = try terminal.ended()
+		staged.discard()
+	end 'readsInTurn'
+
+	// goesOnBehind stops a job at an interactive shell by Ctrl-Z while its child waits for a pipe, continues it behind the shell, which
+	// writes the pipe, and brings it to the front for the program's own read, which stops the job behind first: an `fg` before that stop
+	// would come to a job that is about to stop. stopped is a word of what the shell says of a stop.
+	function goesOnBehind(shell String, label String, stopped String) throws TestFailure
+		let staged = LenderCase.make(label)
+		var terminal = staged.scripted("mkfifo \"$LENDER.pipe\"; exec {shell}")
+		try terminal.types("PS1='shell'\"$ \"\n")
+		try terminal.shows("shell$ ")
+		try terminal.types("\"$LENDER\" fifo \"$LENDER.pipe\"\n")
+		try terminal.shows("the child ready")
+		try terminal.types(harness.CtrlZKey)
+		try terminal.shows(stopped)
+		try terminal.shows("shell$ ")
+		try terminal.types("bg; echo go on >\"$LENDER.pipe\"\n")
+		try terminal.shows("the child heard go on")
+		try terminal.shows("the program ready")
+		try terminal.shows(stopped)
+		try terminal.types("fg\n")
+		try terminal.shows("fifo")
+		try terminal.types("two\n")
+		try terminal.shows("the program read two")
+		try terminal.shows("shell$ ")
+		try terminal.types("exit\n")
+		_ = try terminal.ended()
+		staged.discard()
+	end 'goesOnBehind'
+
+	// reads holds whoever has the terminal, by the name it says itself ready with, to the line typed next.
+	function reads(mutates terminal harness.Terminal, who String, line String) throws TestFailure
+		try terminal.shows("{who} ready")
+		try terminal.types("{line}\n")
+		try terminal.shows("{who} read {line}")
+	end 'reads'
+#endif

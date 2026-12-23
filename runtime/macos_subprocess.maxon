@@ -16,7 +16,12 @@
 
 	let runAnchorUniqueOffset = (runAnchorOffset + wordBytes) as Count
 
-	let runRecordBytes = (runAnchorUniqueOffset + wordBytes) as Count
+	// The run's end of the channel to an anchor that is a broker of the terminal, plus one, until the terminal is back (terminalReturned).
+	let runTerminalOffset = (runAnchorUniqueOffset + wordBytes) as Count
+
+	let noTerminalLent = 0 as Count
+
+	let runRecordBytes = (runTerminalOffset + wordBytes) as Count
 
 	// noteRusage keeps what the struct rusage that wait4 filled says of the child in a usage: its peak memory in bytes, which the
 	// struct counts in bytes, and its CPU times in nanoseconds. A figure that does not fit a word of bytes or nanoseconds is absent.
@@ -59,18 +64,23 @@
 	// childExited is whether the child has exited, which it waits for if so, its wait status kept in the wait. A wake of the
 	// exit's entry proves nothing either way: the kqueue reports NOTE_EXIT as the child starts to exit, before waitpid can take it. So a child that waitpid does not yet find ended is watched again
 	// (processArm): one still running is reported when it exits, and one that the kqueue refuses has started to exit and is
-	// waited for, which returns as soon as it has ended.
+	// waited for, which returns as soon as it has ended. The terminal is back before the answer (terminalReturned).
 	function childExited(wait Count, child Count) returns bool
-		if isReaped(wait) or childWaited(wait, child: child, options: waitNoHang) then return true
-		if processArm(entryOfWord(wait, offset: waitProcessKeyOffset)) then return false
-		return childWaited(wait, child: child, options: noWaitOptions)
+		if not childWaited(wait, child: child, options: waitNoHang) 'unwaited'
+			if processArm(entryOfWord(wait, offset: waitProcessKeyOffset)) then return false
+			_ = childWaited(wait, child: child, options: noWaitOptions)
+		end 'unwaited'
+		terminalReturned(wait)
+		return true
 	end 'childExited'
 
 	// childExitSeen is childExited that leaves the child unreaped: the event queue watches a child that runs (processArm), and refuses
 	// to watch one that has exited, a zombie until it is reaped. A streaming child's exit watcher settles its run here, and the child
-	// stays a zombie, its pid its own, until a wait for it (childExited) or its release reaps it.
+	// stays a zombie, its pid its own, until a wait for it (childExited) or its release reaps it. The terminal is back before the answer.
 	function childExitSeen(wait Count, child Count) returns bool
-		return isReaped(wait) or not processArm(entryOfWord(wait, offset: waitProcessKeyOffset))
+		if not isReaped(wait) and processArm(entryOfWord(wait, offset: waitProcessKeyOffset)) then return false
+		terminalReturned(wait)
+		return true
 	end 'childExitSeen'
 
 	// waitChild waits for a child to end, or with waitNoHang asks whether it has, its wait status at an address, and gives its pid,
@@ -87,14 +97,17 @@
 	// missing program, so a refusal is the directory's when the directory is not one.
 	//
 	// An attached child's anchor is started before it, and the child into the anchor's group, so that at no moment does the child run
-	// with no anchor to end it at the program's end: an anchor that could not start fails the start before the child exists.
+	// with no anchor to end it at the program's end: an anchor that could not start fails the start before the child exists. The anchor of a
+	// child that gets this process's terminal has lent the terminal by then, so at no moment does the child read it from behind.
 	function launchChild(run Count, request Count, path Count, vector Count, directory Count, envp Count) returns Count
 		let attached = not isDetached(request)
+		let brokers = attached and sharesTerminal(run)
 		var start = noFd
-		if attached and not anchorStarted(run, startAddress: __Raw.addressOf(start)) then return setupFailure()
+		if attached and not anchorStarted(run, brokers: brokers, startAddress: __Raw.addressOf(start)) then return setupFailure()
 		let pid = spawnChild(run, request: request, path: path, vector: vector, directory: directory, envp: envp)
-		if attached then anchorLetGo(run, start: start)
+		if attached then anchorLetGo(run, start: start, brokers: brokers)
 		if failed(pid) 'unspawned'
+			terminalReturned(waitOf(run))
 			if directory != noDirectory and not directoryAt(directory) then return systemFailure(failureStepDirectory, code: errnoOf(pid))
 			return systemFailure(failureStepProgram, code: errnoOf(pid))
 		end 'unspawned'
@@ -262,9 +275,11 @@
 
 	// finishRun gives back the entry of the child's exit once no wait uses it. A child that was not waited for, which its run gave up
 	// (renounceRun) or whose wait a cancel ended (cancelEnd), is left running, in the group of its anchor, which ends with the program, for
-	// the event queue to wait for once it ends (eventProcessOrphan).
+	// the event queue to wait for once it ends (eventProcessOrphan). The terminal comes back from it all the same: the program goes on
+	// and may read it, while no wait would tell of the child's end.
 	function finishRun(run Count)
 		let wait = waitOf(run)
+		terminalReturned(wait)
 		if isReaped(wait) 'reaped'
 			eventProcessFree(entryOfWord(wait, offset: waitProcessKeyOffset))
 		end 'reaped' else 'running'
@@ -296,7 +311,8 @@
 	// member newest first by its identity, the child last, then the anchor with its group, which reaches a process the listings missed,
 	// waits for them, and lists the group again, which the anchor's zombie holds, until it holds no live member (endWalked, as the end
 	// of the descendants does), at most treeEndMostMs. It says whether the end was complete. The child is reaped after the end, by the
-	// run's wait or treeEnded. One that names keeps what it ended in the wait (noteLeft).
+	// run's wait or treeEnded. One that names keeps what it ended in the wait (noteLeft). The terminal comes back once the tree has ended:
+	// no anchor of a run below is left then that could move it.
 	function runTreeEnded(wait Count, names bool) returns bool
 		let run = runOfWait(wait)
 		let group = runGroup(run)
@@ -312,6 +328,7 @@
 		if names then noteLeft(wait, found: list, verdict: verdict, unended: unended)
 		foundRelease(list)
 		if anchor != noMember then memberRelease(anchor)
+		terminalReturned(wait)
 		return verdict == leftEnded
 	end 'runTreeEnded'
 
@@ -371,7 +388,9 @@
 	// exitedNow is whether the child of a wait has ended, a look that never blocks: a child that has ended is waited for, its wait
 	// status kept in the wait.
 	function exitedNow(wait Count) returns bool
-		return isReaped(wait) or childWaited(wait, child: wordAt(wait, offset: waitPidOffset), options: waitNoHang)
+		if not childWaited(wait, child: wordAt(wait, offset: waitPidOffset), options: waitNoHang) then return false
+		terminalReturned(wait)
+		return true
 	end 'exitedNow'
 
 	// endAndReap ends the tree of a child that no wait has taken, where the caller may block, by the one end of a run's tree
