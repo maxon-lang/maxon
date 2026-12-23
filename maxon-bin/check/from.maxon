@@ -52,12 +52,9 @@ function checkFromCollection(mutates c Checker, p ast.Project, mutates ms ast.Mo
 	let bare = ast.typeEntry(ms.types, reads: p.types, t: ty).typeParams.count() > 0
 	var want = ast.noType
 	if not bare then want = ty
-	let literal = checkFromLiteral(c, p: p, ms: ms, e: e, value: value, want: want, errs: errs)
+	let literal = checkFromLiteral(c, p: p, ms: ms, e: e, value: value, want: want, place: ty, errs: errs)
 	if literal == ast.noType then return ast.noType
-	if not bare 'stated'
-		_ = refusesBrand(c, p: p, ms: ms, e: value, expected: typeNameBrand(p, ms: ms, node: ast.fromExprHead(ms.tree(), id: e)), place: ty, wrong: Mismatch.expectedGot, at: offsetOf(c, p: p, ms: ms, node: value), errs: errs)
-		return ty
-	end 'stated'
+	if not bare then return ty
 	let element = ast.typeArgAt(ms.types, reads: p.types, t: literal, index: 0)
 	let held = element if ast.originOf(ms.types, reads: p.types, t: ty) == p.builtins.arrayOrigin else growableElement(p, ms: ms, element: element)
 	return instantiateOver(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: e), orig: ty, arg: held, errs: errs)
@@ -120,10 +117,13 @@ function grownLiteral(c Checker, p ast.Project, ms ast.ModuleState, local ast.Lo
 	return value
 end 'grownLiteral'
 
-// checkFromLiteral types the literal value that e writes from its head as a value of want, at a place of the brand the head
-// names.
-function checkFromLiteral(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, value ast.NodeID, want ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
-	return checkExpecting(c, p: p, ms: ms, e: value, want: want, errs: errs, brand: typeNameBrand(p, ms: ms, node: ast.fromExprHead(ms.tree(), id: e)))
+// checkFromLiteral types the literal value that e writes from its head, of the type place, as a value of want, at a place of
+// the brand the head names, which its elements are held to.
+function checkFromLiteral(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, value ast.NodeID, want ast.TypeID, place ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
+	let brand = typeNameBrand(p, ms: ms, node: ast.fromExprHead(ms.tree(), id: e))
+	let literal = checkExpecting(c, p: p, ms: ms, e: value, want: want, errs: errs, brand: brand)
+	if literal != ast.noType then _ = refusesBrand(c, p: p, ms: ms, e: value, expected: brand, place: place, wrong: Mismatch.expectedGot, at: offsetOf(c, p: p, ms: ms, node: value), errs: errs)
+	return literal
 end 'checkFromLiteral'
 
 // checkFromFixedArray types a fixed array written from an array literal: an array of the element its head states, or of
@@ -134,7 +134,7 @@ function checkFromFixedArray(mutates c Checker, p ast.Project, mutates ms ast.Mo
 	if not bare 'stated'
 		want = instantiateOver(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: e), orig: p.builtins.arrayOrigin, arg: ast.typeArgAt(ms.types, reads: p.types, t: ty, index: 0), errs: errs)
 	end 'stated'
-	let literal = checkFromLiteral(c, p: p, ms: ms, e: e, value: value, want: want, errs: errs)
+	let literal = checkFromLiteral(c, p: p, ms: ms, e: e, value: value, want: want, place: ty, errs: errs)
 	if literal == ast.noType then return ast.noType
 	let written = ms.tree().listLen(ast.collectionLitExprElemsRef(ms.tree(), id: value)) as Count
 	if ast.statesCount(ms.types, reads: p.types, t: ty) 'counted'
@@ -215,6 +215,9 @@ function checkFromArrayLiteral(mutates c Checker, p ast.Project, mutates ms ast.
 		return ast.noType
 	end 'otherElement'
 	if checkExpecting(c, p: p, ms: ms, e: value, want: want, errs: errs) == ast.noType then return ast.noType
+	// The elements the parameter takes, seen through the head's instance.
+	let element = takenElemBrand(p, ms: ms, taken: (try specs.get(0) otherwise panic("specs: index out of range")).clone(), owner: typeNameBrand(p, ms: ms, node: head))
+	_ = refusesColumnBrands(c, p: p, ms: ms, column: ast.collectionLitExprElemsRef(ms.tree(), id: value), label: elementParamName, expected: element, place: ast.typeArgAt(ms.types, reads: p.types, t: want, index: 0), errs: errs)
 	if not recordInitCall(c, p: p, ms: ms, e: e, init: init, args: args, specs: given, value: value, errs: errs) then return ast.noType
 	return made
 end 'checkFromArrayLiteral'

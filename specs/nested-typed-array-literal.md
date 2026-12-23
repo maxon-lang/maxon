@@ -364,7 +364,7 @@ error E3005: specs/nested-typed-array-literal/nested-typed-array-literal.error.a
 ```
 
 <!-- test: nested-typed-array-literal-an-unbranded-literal-fits-either-brand -->
-A literal carries no brand, so the same inner literal fits a slot of either brand.
+The head of a literal names its brand, so an inner literal with a head has the brand of its slot. A literal without a head carries none and fits a slot of either brand.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -377,8 +377,8 @@ typealias RowsOfA = Array with A
 typealias RowsOfB = Array with B
 
 function main() returns ExitCode
-	let first = RowsOfA from [B from [1], A from [2], [3]]
-	let second = RowsOfB from [B from [1], A from [2], [3]]
+	let first = RowsOfA from [A from [1], A from [2], [3]]
+	let second = RowsOfB from [B from [1], B from [2], [3]]
 	print("{first.count()} {second.count()}\n")
 	return 0
 end 'main'
@@ -388,6 +388,31 @@ end 'main'
 ```
 ```stdout
 3 3
+```
+
+<!-- test: nested-typed-array-literal.error.a-head-of-another-brand -->
+A head of another brand than the slot is refused, as a value of that brand is.
+```maxon
+typealias Integer = int(i64.min to i64.max)
+
+typealias A = Array with Integer
+
+typealias B = Array with Integer
+
+typealias RowsOfA = Array with A
+
+typealias RowsOfB = Array with B
+
+function main() returns ExitCode
+	let first = RowsOfA from [B from [1], [2]]
+	let second = RowsOfB from [A from [1], [2]]
+	print("{first.count()} {second.count()}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3005: specs/nested-typed-array-literal/nested-typed-array-literal.error.a-head-of-another-brand.maxon:13:30: argument type mismatch for 'value': expected 'A', got 'B'
+error E3005: specs/nested-typed-array-literal/nested-typed-array-literal.error.a-head-of-another-brand.maxon:14:31: argument type mismatch for 'value': expected 'B', got 'A'
 ```
 
 <!-- test: nested-typed-array-literal-the-same-brand-fits -->

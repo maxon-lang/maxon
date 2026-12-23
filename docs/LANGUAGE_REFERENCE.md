@@ -1089,12 +1089,18 @@ Integer` and `typealias Ys = Array with Integer` are one instance (one layout, o
 **brands**: an `Xs` does not flow into a `Ys` slot unless you write `xs as Ys`, which re-brands the value at
 no cost, and `return` re-brands implicitly.
 
-- A `[...]` literal carries no brand and fits either, with or without an `Alias from` head.
+- A `[...]` literal with no head carries no brand and fits either. An `Alias from` head names the literal's brand
+  wherever the literal stands (an element, an argument, a field, a parameter's default), so `Ys from [1]` where an
+  `Xs` is wanted is **E3005**; `return` re-brands it as it does any value.
 - An element stored into a branded slot must carry the slot's brand, in a literal as in `push`: with
   `typealias Rows = Array with Xs`, both `Rows from [ys]` and `rows.push(ys)` for a `Ys` value are
   **E3005**.
 - A brand travels with the value: through a tuple element (`(Xs, Item)` and `(Ys, Item)` are two types),
-  a destructuring, a merge and a read of a `var`. The arms of a merge holding two brands are refused.
+  a destructuring, a merge, a read of a `var`, and a module-level or `static` `let`, which carries the brand of its
+  value. The arms of a merge holding two brands are refused.
+- A literal passed to an array parameter has each element held to the brand that the parameter's type writes for its
+  elements, through a typealias or written out (`Array with Xs`), or that the instance binds its type parameter to
+  (`Array with Element`).
 - An unbranded `var` takes the brand of the first branded value stored into it, and keeps it: a later
   store of another brand is **E3005** (see [Variables](#rules)).
 - Comparing values of two brands (`xs == ys`) is **E3005**: a `Self` parameter, as `equals`' operand is,

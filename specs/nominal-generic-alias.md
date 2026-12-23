@@ -33,8 +33,8 @@ a different instance is E3131, for the storage reason `type-casting.md` states.
 
 **What carries a brand:** a call result (the callee's declared return alias), a `Self` result (the
 receiver's brand), a field read (the field's declared alias), a parameter, a loop variable bound from a
-branded element type, a global. **What carries none:** a `[...]` literal, and a merge whose arms are all
-unbranded.
+branded element type, a global, a literal written with an `Alias from` head. **What carries none:** a `[...]`
+literal with no head, and a merge whose arms are all unbranded.
 
 **Brands are shallow.** `Array with Xs` spelled through the alias `Xs` and `Array with (Array with
 Integer)` spelled inline are one instance; a nested brand is enforced at the ELEMENT door, through the

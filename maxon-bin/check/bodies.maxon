@@ -144,7 +144,12 @@ function checkDefaultAs(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 	beginStoredBody(c, code: ast.StoredCode.make(c.modID, node: defaultExpr, params: params.clone(), args: params, declaredBy: declaredBy))
 	let mark = errs.count()
 	let t = checkExpecting(c, p: p, ms: ms, e: defaultExpr, want: ty, errs: errs)
-	if t != ast.noType then _ = coerceExpected(c, p: p, ms: ms, node: defaultExpr, src: t, target: ty, errs: errs)
+	if t != ast.noType and coerceExpected(c, p: p, ms: ms, node: defaultExpr, src: t, target: ty, errs: errs) 'fits'
+		match of 'judged'
+			field then break
+			param(fn, place) then refuseDefaultBrand(c, p: p, ms: ms, defaultExpr: defaultExpr, spec: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).paramAt(place).clone(), ty: ty, errs: errs)
+		end 'judged'
+	end 'fits'
 	finishUses(c)
 	keepValueLocals(c, node: defaultExpr)
 	if passesFunction(c, p: p, ms: ms, value: defaultExpr) 'function'
@@ -155,6 +160,16 @@ function checkDefaultAs(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 	end 'function'
 	_ = endStoredBody(c, p: p, ms: ms, mark: mark, errs: errs)
 end 'checkDefaultAs'
+
+// refuseDefaultBrand refuses the default of the parameter spec, of the type ty, that carries another brand than the
+// parameter, as an argument written there is refused.
+function refuseDefaultBrand(mutates c Checker, p ast.Project, ms ast.ModuleState, defaultExpr ast.NodeID, consumes spec ast.ParamSpec, ty ast.TypeID, mutates errs diag.ErrorList)
+	if isLiteralOfNoBrand(ms, e: defaultExpr, expected: spec.brand) 'literal'
+		_ = refusesLiteralElements(c, p: p, ms: ms, literal: defaultExpr, taken: spec, owner: ast.noBrand, place: ty, errs: errs)
+		return
+	end 'literal'
+	_ = refusesBrand(c, p: p, ms: ms, e: defaultExpr, expected: spec.brand, place: ty, wrong: Mismatch.argument(argumentLabel(spec.name), element: false), at: offsetOf(c, p: p, ms: ms, node: defaultExpr), errs: errs)
+end 'refuseDefaultBrand'
 
 // takePendingDefault reports the refusal of the default of field of owner at the record literal that leaves the field to it, the
 // first such literal alone.

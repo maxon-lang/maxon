@@ -150,6 +150,17 @@ it, so its first build with this release reports none of the changes below. `max
   Fix: re-brand the value with `as` (`box.held as Ys`, `throw e as OtherFail`, `h as Pool.handle with Ys`), which `maxon fix`
   writes for most of these, or declare the place with the type the value has. Where a `try` passed the error on, give it a
   handler that throws it re-branded, `otherwise (e) 'why'` with `throw e as OtherFail` in it.
+- The head of a literal names its brand wherever the literal stands, so a literal with a head of another brand than the
+  place is `E3005`: an element of another literal (`Rows from [B from [1]]` where `Rows` holds `A`, a map's key or value,
+  elements nested deeper, the elements of a type that is `InitableFromArrayLiteral`) and a parameter's default
+  (`a A = B from [1]`). A default is judged as an argument written there, so one that is a call or a value of another brand
+  is `E3005` too.
+  Fix: drop the head, or write the place's (`Rows from [[1]]`, `Rows from [A from [1]]`); `maxon fix` writes the place's.
+  A default of another brand that has no head is re-branded with `as`.
+- A module-level `let` and a `static let` carry the brand of their value, as a local does, so `ys(g)` after
+  `let g = Xs from [1]` is `E3005`. The elements of a literal passed to an array parameter written `Array with Xs`, through
+  a typealias of the type's body, or as `Array with Element` of an instance are held to that brand.
+  Fix: re-brand the value with `as` (`ys(g as Ys)`), or give the constant or the element the brand of the place.
 
 #### Enums and unions
 

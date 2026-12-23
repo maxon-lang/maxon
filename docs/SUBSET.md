@@ -1156,7 +1156,8 @@ would be lent (a `let` or `mutates` parameter, a receiver, a call that lends a b
 operand would move, so `String.from(u as ByteArray)` reads a borrowed `u`, and exclusivity (`E3186`) and moves (`E3102`) see
 through it. Every module's typealias and the
 library's are brands alike, whatever their visibility. A brand is compared only where the two typealiases name one instance.
-What carries one: a parameter, a field, a payload and a result as declared, a local as its value, a match binding as its
+What carries one: a parameter, a field, a payload and a result as declared, a local, a module-level `let` and a `static
+let` as its value, a match binding as its
 payload, a `Self` result (written `Self`, or as the type at its own parameters in order) as its receiver (or the typealias
 of its static call), a `Self` parameter (`equals`' operand, the right side of `==`) as its receiver, a cast as its target,
 and a name bound from any of these, by a `let`, a for, a destructuring or an `if try`. A promise carries what its `await` gives: the send of a message the brand its header, or
@@ -1194,7 +1195,10 @@ value's type or a closure.
 method meets a requirement only where the two declare the same brand of the error (`E3016`).
 
 An array literal at a place of a brand (an argument, `Rows from [b]`) has each element judged against the brand of the place's
-elements, as `push` judges it, but for an element written from a literal itself (`B from [1]`), which carries none there. A
+elements, as `push` judges it. A literal written with a head (`B from [1]`) has the head's brand wherever it stands, an element,
+an argument or a parameter's default, which is judged as an argument written there; one with no head carries none. A literal
+passed to a parameter of no brand of its own, written `Array with Xs`, through a typealias of the type's body, or `Array with
+Element`, has its elements judged so too (`ast.ParamSpec.elemBrand`, `takenElemBrand`). A
 tuple and a promise keep the brands of their parts: a parameter, a field, a result or a cast's target written `(Xs, Item)` or
 `Promise with Xs` records them (`ast.ModuleTables.partBrands`, `ast.partsBrandOf`), as the send or the `async` call that
 makes a promise records what it gives. A tuple literal carries those of its items, an item read out of a tuple or bound by a
