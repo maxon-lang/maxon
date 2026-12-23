@@ -409,6 +409,28 @@ test 'a branch behind main in an input of a generator writes the generated files
 	r.remove()
 end 'a branch behind main in an input of a generator writes the generated files again before its one gate'
 
+// generatedInConflict is the repositories of a test whose branch and main each wrote a generated file its own way, the branch with
+// an input of its generator.
+function generatedInConflict() returns Repos
+	let r = Repos.make()
+	commitOnMain(r, path: "maxon-bin/ir/ops_gen.maxon", text: "base\n", message: "generated")
+	writeFile(r.work, path: "maxon-bin/ir/ops.tsv", text: "an input\n")
+	commitFile(r.work, path: "maxon-bin/ir/ops_gen.maxon", text: "landing\n", message: "the landing")
+	r.pushOther("maxon-bin/ir/ops_gen.maxon", text: "main\n")
+	return r
+end 'generatedInConflict'
+
+test 'a landing again after one that stopped at the gate\'s sources writes the generated files that its rebase left as main has them'
+	let r = generatedInConflict()
+	r.pushOther("tools/gate/x.maxon", text: "x\n")
+	var stopped = landing(r, gated: false, failing: "")
+	expectStops(r, l: stopped, saying: "the gate's sources moved")
+	if stopped.ran.count() != 0 then panic("the checks ran {stopped.ran.joined(separator: ", ")}")
+	var again = landing(r, gated: false, failing: "")
+	expectLands(r, l: again, ran: "regenerate, focused")
+	r.remove()
+end 'a landing again after one that stopped at the gate\'s sources writes the generated files that its rebase left as main has them'
+
 test 'a branch whose changes main already holds stops after its rebase, before any step, gated or not'
 	for gated in [false, true] 'gated'
 		let r = behindMain("maxon-bin/x.maxon", text: "x\n")
@@ -623,12 +645,8 @@ test 'a main that moved in an input of a generator writes the generated files ag
 end 'a main that moved in an input of a generator writes the generated files again before the recheck'
 
 test 'a conflict in a generated file is resolved by writing it again'
-	let r = Repos.make()
-	commitOnMain(r, path: "maxon-bin/ir/ops_gen.maxon", text: "base\n", message: "generated")
-	try sys.writeText(FilePath.joinedSpelling(r.work.dir, name: "maxon-bin/ir/ops.tsv"), text: "an input\n") otherwise panic("cannot write the input")
-	commitFile(r.work, path: "maxon-bin/ir/ops_gen.maxon", text: "landing\n", message: "the landing")
+	let r = generatedInConflict()
 	recordPassed(r)
-	r.pushOther("maxon-bin/ir/ops_gen.maxon", text: "main\n")
 	var l = landing(r, gated: true, failing: "")
 	expectLands(r, l: l, ran: "regenerate, rebased (overlap: maxon-bin/ir/ops_gen.maxon; a generator change: maxon-bin/ir/ops.tsv, maxon-bin/ir/ops_gen.maxon)")
 	r.remove()

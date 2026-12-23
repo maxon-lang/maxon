@@ -759,7 +759,8 @@
   that the callee may return a place of, which the compiler proves from the callee's body, where Hylo's borrows them
   all; it borrows them all where no body decides. Its `return` of the contents of a frozen value is minimaxon's too. Its
   `mutates` form is a method with a `mutates self` receiver, which lends a place the caller may change (Hylo's `inout`
-  accessor).
+  accessor), so no place it returns is reached through a `let` field (`E3926`). A method with a `let` receiver that
+  returns such a place lends it only to be read.
 - `extension`: its target is `int` or a type's name and takes no `with` (a syntax error: an extension of a generic type extends every
   instance of it, and the conversion warns of one that writes type arguments). There is no `typealias` in the extension of an enum or a union, and none of `Set` or other library types
   the compiler does not have. A typealias of an extension of an interface names the interface's associated types as its
@@ -1871,8 +1872,9 @@
   as it writes `mutates self`, and the conversion's `fix` adds the marker where a converted loop's body changes its element.
 - **A `let` is a read-only place**: a `let` local, a `let` field, a `let` parameter and a match binding are not changed
   through, by a store into a field of it, a `mutates` method or a `mutates` argument (`E2013`), where maxon's `let`
-  only forbids rebinding the name and the record it names is written through it. `fix` declares a `let` local `var`
-  where that is enough.
+  only forbids rebinding the name and the record it names is written through it. A `let` field, and every place inside
+  it, stays read-only in what a method lends (see "Returning a Borrowed Place" in LANGUAGE_REFERENCE.md). `fix` declares
+  a `let` local `var` where that is enough.
 - **A temporary is not changed** by a `mutates self` method or a `mutates` argument (`E2013`), as in Swift and Hylo,
   where maxon changes the temporary and drops it: `X509Reader.over(b).sequenceElements()`. `fix` (kind `bind`) binds it to a
   `var` on the line before its statement (`var x509Reader = X509Reader.over(b)`, then `x509Reader.sequenceElements()`),

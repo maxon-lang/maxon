@@ -69,7 +69,8 @@ once, before it fetches, checks or takes the machine's lock, naming which and th
 1. without `--gated`, a fetch, `--squash` if asked, and where the branch lacks a part of `origin/main` a rebase onto it, as in
    2.1: a conflict that no tool merges stops the landing before any step, naming the files, with the checkout as it was, and the
    generated files are written again (`gate generate`) and amended into your commit when the rebase calls for it (a tool resolved a
-   conflict, or either side changed a generator, a file one reads or a `*_gen.*` file). Then one focused gate over the whole
+   conflict, or either side changed a generator, a file one reads or a `*_gen.*` file), or with no rebase to make when the branch
+   itself changed one of those. Then one focused gate over the whole
    branch, on that tip. The files that the gate writes again (a generator's `*_gen.*`, the rows its spec step records in
    `specs/passed.txt`) are amended into your commit and printed; any other tracked file it changes stops the landing.
    **`--gated`** takes the tip as it stands, leaving out this rebase and this gate, and only when a passing focused gate

@@ -58,8 +58,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3927: <fragment>:25:40: this value holds a borrow, so the closure that captures it cannot take it over: it could outlive what it borrows; pass it to the call that uses it instead
-error E2013: <fragment>:25:43: 'current' returns a borrowed place to be read, so what it gives cannot be passed to the 'mutates' parameter 'box'; change the place it borrows from instead, or change a copy: 'var x = current(...).clone()'
+error E3927: specs/closure-captured-iterators/error.a-closure-over-an-array-iterator-is-refused-at-the-capture-and-at-the-write.maxon:25:40: this value holds a borrow, so the closure that captures it cannot take it over: it could outlive what it borrows; pass it to the call that uses it instead
+error E2013: specs/closure-captured-iterators/error.a-closure-over-an-array-iterator-is-refused-at-the-capture-and-at-the-write.maxon:25:43: 'current' returns a borrowed place to be read, so what it gives cannot be passed to the 'mutates' parameter 'box'; change the place it borrows from instead (a 'let' field changes only once it is declared 'var'), or change a copy: 'var x = current(...).clone()'
 ```
 
 <!-- test: error.a-returned-closure-over-an-array-iterator-is-refused-at-the-capture-and-at-the-write -->
@@ -101,8 +101,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3927: <fragment>:25:34: this value holds a borrow, so the closure that captures it cannot take it over: it could outlive what it borrows; pass it to the call that uses it instead
-error E2013: <fragment>:25:37: 'current' returns a borrowed place to be read, so what it gives cannot be passed to the 'mutates' parameter 'box'; change the place it borrows from instead, or change a copy: 'var x = current(...).clone()'
+error E3927: specs/closure-captured-iterators/error.a-returned-closure-over-an-array-iterator-is-refused-at-the-capture-and-at-the-write.maxon:25:34: this value holds a borrow, so the closure that captures it cannot take it over: it could outlive what it borrows; pass it to the call that uses it instead
+error E2013: specs/closure-captured-iterators/error.a-returned-closure-over-an-array-iterator-is-refused-at-the-capture-and-at-the-write.maxon:25:37: 'current' returns a borrowed place to be read, so what it gives cannot be passed to the 'mutates' parameter 'box'; change the place it borrows from instead (a 'let' field changes only once it is declared 'var'), or change a copy: 'var x = current(...).clone()'
 ```
 
 <!-- test: error.a-closure-over-a-list-iterator-is-refused-at-the-capture-and-at-the-write -->
@@ -143,8 +143,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3927: <fragment>:25:40: this value holds a borrow, so the closure that captures it cannot take it over: it could outlive what it borrows; pass it to the call that uses it instead
-error E2013: <fragment>:25:43: 'current' returns a borrowed place to be read, so what it gives cannot be passed to the 'mutates' parameter 'box'; change the place it borrows from instead, or change a copy: 'var x = current(...).clone()'
+error E3927: specs/closure-captured-iterators/error.a-closure-over-a-list-iterator-is-refused-at-the-capture-and-at-the-write.maxon:25:40: this value holds a borrow, so the closure that captures it cannot take it over: it could outlive what it borrows; pass it to the call that uses it instead
+error E2013: specs/closure-captured-iterators/error.a-closure-over-a-list-iterator-is-refused-at-the-capture-and-at-the-write.maxon:25:43: 'current' returns a borrowed place to be read, so what it gives cannot be passed to the 'mutates' parameter 'box'; change the place it borrows from instead (a 'let' field changes only once it is declared 'var'), or change a copy: 'var x = current(...).clone()'
 ```
 
 <!-- test: error.a-closure-over-a-map-iterator-is-refused-at-the-capture-and-at-the-write -->
@@ -185,8 +185,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3927: <fragment>:25:40: this value holds a borrow, so the closure that captures it cannot take it over: it could outlive what it borrows; pass it to the call that uses it instead
-error E2013: <fragment>:25:53: 'current' returns a borrowed place to be read, so what it gives cannot be passed to the 'mutates' parameter 'box'; change the place it borrows from instead, or change a copy: 'var x = current(...).clone()'
+error E3927: specs/closure-captured-iterators/error.a-closure-over-a-map-iterator-is-refused-at-the-capture-and-at-the-write.maxon:25:40: this value holds a borrow, so the closure that captures it cannot take it over: it could outlive what it borrows; pass it to the call that uses it instead
+error E2013: specs/closure-captured-iterators/error.a-closure-over-a-map-iterator-is-refused-at-the-capture-and-at-the-write.maxon:25:53: 'current' returns a borrowed place to be read, so what it gives cannot be passed to the 'mutates' parameter 'box'; change the place it borrows from instead (a 'let' field changes only once it is declared 'var'), or change a copy: 'var x = current(...).clone()'
 ```
 
 <!-- test: error.a-closure-over-an-iterator-of-a-records-collection-is-refused-at-the-capture-and-at-the-write -->
@@ -239,8 +239,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3927: <fragment>:37:40: this value holds a borrow, so the closure that captures it cannot take it over: it could outlive what it borrows; pass it to the call that uses it instead
-error E2013: <fragment>:37:43: 'current' returns a borrowed place to be read, so what it gives cannot be passed to the 'mutates' parameter 'box'; change the place it borrows from instead, or change a copy: 'var x = current(...).clone()'
+error E3927: specs/closure-captured-iterators/error.a-closure-over-an-iterator-of-a-records-collection-is-refused-at-the-capture-and-at-the-write.maxon:37:40: this value holds a borrow, so the closure that captures it cannot take it over: it could outlive what it borrows; pass it to the call that uses it instead
+error E2013: specs/closure-captured-iterators/error.a-closure-over-an-iterator-of-a-records-collection-is-refused-at-the-capture-and-at-the-write.maxon:37:43: 'current' returns a borrowed place to be read, so what it gives cannot be passed to the 'mutates' parameter 'box'; change the place it borrows from instead (a 'let' field changes only once it is declared 'var'), or change a copy: 'var x = current(...).clone()'
 ```
 
 <!-- test: error.a-returned-closure-over-an-iterator-through-a-holder-is-refused-at-the-capture-and-at-the-write -->
@@ -304,8 +304,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3927: <fragment>:47:34: this value holds a borrow, so the closure that captures it cannot take it over: it could outlive what it borrows; pass it to the call that uses it instead
-error E2013: <fragment>:47:37: 'current' returns a borrowed place to be read, so what it gives cannot be passed to the 'mutates' parameter 'box'; change the place it borrows from instead, or change a copy: 'var x = current(...).clone()'
+error E3927: specs/closure-captured-iterators/error.a-returned-closure-over-an-iterator-through-a-holder-is-refused-at-the-capture-and-at-the-write.maxon:47:34: this value holds a borrow, so the closure that captures it cannot take it over: it could outlive what it borrows; pass it to the call that uses it instead
+error E2013: specs/closure-captured-iterators/error.a-returned-closure-over-an-iterator-through-a-holder-is-refused-at-the-capture-and-at-the-write.maxon:47:37: 'current' returns a borrowed place to be read, so what it gives cannot be passed to the 'mutates' parameter 'box'; change the place it borrows from instead (a 'let' field changes only once it is declared 'var'), or change a copy: 'var x = current(...).clone()'
 ```
 
 <!-- test: error.a-closure-inside-a-closure-over-an-iterator-is-refused-at-the-capture-and-at-the-write -->
@@ -347,8 +347,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3927: <fragment>:25:57: this value holds a borrow, so the closure that captures it cannot take it over: it could outlive what it borrows; pass it to the call that uses it instead
-error E2013: <fragment>:25:60: 'current' returns a borrowed place to be read, so what it gives cannot be passed to the 'mutates' parameter 'box'; change the place it borrows from instead, or change a copy: 'var x = current(...).clone()'
+error E3927: specs/closure-captured-iterators/error.a-closure-inside-a-closure-over-an-iterator-is-refused-at-the-capture-and-at-the-write.maxon:25:57: this value holds a borrow, so the closure that captures it cannot take it over: it could outlive what it borrows; pass it to the call that uses it instead
+error E2013: specs/closure-captured-iterators/error.a-closure-inside-a-closure-over-an-iterator-is-refused-at-the-capture-and-at-the-write.maxon:25:60: 'current' returns a borrowed place to be read, so what it gives cannot be passed to the 'mutates' parameter 'box'; change the place it borrows from instead (a 'let' field changes only once it is declared 'var'), or change a copy: 'var x = current(...).clone()'
 ```
 
 <!-- test: error.a-user-iterator-holding-a-borrowed-array-is-refused-where-it-keeps-the-array -->
@@ -521,8 +521,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3927: <fragment>:26:40: this value holds a borrow, so the closure that captures it cannot take it over: it could outlive what it borrows; pass it to the call that uses it instead
-error E2013: <fragment>:26:47: 'current' returns a borrowed place to be read, so what it gives cannot be passed to the 'mutates' parameter 'box'; change the place it borrows from instead, or change a copy: 'var x = current(...).clone()'
+error E3927: specs/closure-captured-iterators/error.a-closure-over-an-iterator-held-in-a-tuple-is-refused-at-the-capture-and-at-the-write.maxon:26:40: this value holds a borrow, so the closure that captures it cannot take it over: it could outlive what it borrows; pass it to the call that uses it instead
+error E2013: specs/closure-captured-iterators/error.a-closure-over-an-iterator-held-in-a-tuple-is-refused-at-the-capture-and-at-the-write.maxon:26:47: 'current' returns a borrowed place to be read, so what it gives cannot be passed to the 'mutates' parameter 'box'; change the place it borrows from instead (a 'let' field changes only once it is declared 'var'), or change a copy: 'var x = current(...).clone()'
 ```
 
 <!-- test: error.a-returned-closure-handing-back-an-element-of-an-iterator-is-refused -->
@@ -609,8 +609,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3900: <fragment>:29:19: 'it' is borrowed, not owned, so it cannot be moved into field 'it'; use 'it.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
-error E3927: <fragment>:35:40: this value holds a borrow, so the closure that captures it cannot take it over: it could outlive what it borrows; pass it to the call that uses it instead
-error E2013: <fragment>:35:48: 'current' returns a borrowed place to be read, so what it gives cannot be passed to the 'mutates' parameter 'box'; change the place it borrows from instead, or change a copy: 'var x = current(...).clone()'
+error E3900: specs/closure-captured-iterators/error.a-closure-over-an-iterator-held-in-a-record-is-refused-at-the-record-and-at-the-capture.maxon:29:19: 'it' is borrowed, not owned, so it cannot be moved into field 'it'; use 'it.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3927: specs/closure-captured-iterators/error.a-closure-over-an-iterator-held-in-a-record-is-refused-at-the-record-and-at-the-capture.maxon:35:40: this value holds a borrow, so the closure that captures it cannot take it over: it could outlive what it borrows; pass it to the call that uses it instead
+error E2013: specs/closure-captured-iterators/error.a-closure-over-an-iterator-held-in-a-record-is-refused-at-the-record-and-at-the-capture.maxon:35:48: 'current' returns a borrowed place to be read, so what it gives cannot be passed to the 'mutates' parameter 'box'; change the place it borrows from instead (a 'let' field changes only once it is declared 'var'), or change a copy: 'var x = current(...).clone()'
 ```
 

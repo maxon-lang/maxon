@@ -124,10 +124,17 @@ function fieldName(p ast.Project, ms ast.ModuleState, step PathStep) returns Str
 	return ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: step.owner)).fieldAt(step.field).name.clone()
 end 'fieldName'
 
-// fieldIsVar is whether the field a step selects may be assigned.
-function fieldIsVar(p ast.Project, ms ast.ModuleState, step PathStep) returns bool
-	return ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: step.owner)).fieldAt(step.field).isVar
-end 'fieldIsVar'
+// firstLetField is the index of the first of steps that selects a let field: a place reached through one is read-only,
+// however it is reached.
+function firstLetField(p ast.Project, ms ast.ModuleState, steps PathSteps) returns Option with Count
+	for i in 0 upto steps.count() 'steps'
+		let step = steps.get(i)
+		if step.kind != StepKind.stepField then continue 'steps'
+		let owner = ast.originOf(ms.types, reads: p.types, t: step.owner)
+		if not ast.typeEntry(ms.types, reads: p.types, t: owner).fieldAt(step.field).isVar then return Option.some(i)
+	end 'steps'
+	return Option.none
+end 'firstLetField'
 
 function pathText(o Ownership, p ast.Project, ms ast.ModuleState, path AccessPath) returns String
 	var b = ByteArray.create(0)
@@ -189,27 +196,39 @@ function pathOf(o Ownership, p ast.Project, ms ast.ModuleState, e ast.NodeID) re
 		return AccessPath.none()
 	end 'name'
 	if k == ast.NodeKind.selfExpr then return AccessPath.at(selfLocalOf(o, p: p, ms: ms))
-	if k == ast.NodeKind.memberExpr 'member'
-		let member = ownMember(o, node: n)
-		if member.kind == ast.MemberKind.memberView 'view'
-			return pathOf(o, p: p, ms: ms, e: ast.memberExprObj(ms.tree(), id: n))
-		end 'view'
-		if member.kind != ast.MemberKind.memberField then return AccessPath.none()
-		let obj = ast.memberExprObj(ms.tree(), id: n)
-		var path = pathOf(o, p: p, ms: ms, e: obj)
-		if not path.isPlace() then return path
-		withContents(p, ms: ms, steps: path.steps, t: ownType(o, node: obj))
-		path.steps.push(PathStep.fieldOf(member.ownerTy, field: member.fieldIndex))
+	if k == ast.NodeKind.memberExpr and isPlaceMember(ownMember(o, node: n).kind) 'member'
+		var path = pathOf(o, p: p, ms: ms, e: ast.memberExprObj(ms.tree(), id: n))
+		if path.isPlace() then appendMember(o, p: p, ms: ms, n: n, steps: path.steps)
 		return path
 	end 'member'
 	return AccessPath.none()
 end 'pathOf'
 
-// lendingPath is the place whose elements a for over e lends: the place e names, and inside it the contents of each frozen
-// value its type nests, where those elements lie.
+// appendMember appends to steps, which reach the object of n, what n selects from it: n is a place inside the object, or a
+// view, which is the object and appends nothing (isPlaceMember).
+function appendMember(o Ownership, p ast.Project, ms ast.ModuleState, n ast.NodeID, mutates steps PathSteps)
+	let member = ownMember(o, node: n)
+	if member.kind == ast.MemberKind.memberView then return
+	withContents(p, ms: ms, steps: steps, t: ownType(o, node: ast.memberExprObj(ms.tree(), id: n)))
+	steps.push(PathStep.fieldOf(member.ownerTy, field: member.fieldIndex))
+end 'appendMember'
+
+// lentTail is what e selects from the place of lentBase(e): the steps that pathOf would append to a place it names, at no
+// root.
+function lentTail(o Ownership, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns AccessPath
+	let n = placeThrough(o, ms: ms, e: e)
+	if ms.tree().kindOf(n) != ast.NodeKind.memberExpr or not isPlaceMember(ownMember(o, node: n).kind) then return AccessPath.none()
+	var tail = lentTail(o, p: p, ms: ms, e: ast.memberExprObj(ms.tree(), id: n))
+	appendMember(o, p: p, ms: ms, n: n, steps: tail.steps)
+	return tail
+end 'lentTail'
+
+// lendingPath is the place whose elements a for over e lends: the place e names, or what e selects from a place a call
+// lends (lentTail), and inside it the contents of each frozen value its type nests, where those elements lie.
 function lendingPath(o Ownership, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns AccessPath
-	var path = pathOf(o, p: p, ms: ms, e: e)
-	if path.isPlace() then withContents(p, ms: ms, steps: path.steps, t: ownType(o, node: viewedPlace(o, ms: ms, e: placeThrough(o, ms: ms, e: e))))
+	let lent = projectionOf(o, ms: ms, e: e) != 0
+	var path = lentTail(o, p: p, ms: ms, e: e) if lent else pathOf(o, p: p, ms: ms, e: e)
+	if lent or path.isPlace() then withContents(p, ms: ms, steps: path.steps, t: ownType(o, node: viewedPlace(o, ms: ms, e: placeThrough(o, ms: ms, e: e))))
 	return path
 end 'lendingPath'
 
@@ -244,6 +263,18 @@ function projectionOf(o Ownership, ms ast.ModuleState, e ast.NodeID) returns ast
 	if isLentTryOwn(o, ms: ms, e: n) then return projectionOf(o, ms: ms, e: ast.tryExprE(ms.tree(), id: n))
 	return ast.lendingCall(ms.tree(), typing: o.c.typing, e: n)
 end 'projectionOf'
+
+// lendingChain is call and every call that lends the receiver of the one before it, outermost first, or none where call is 0.
+function lendingChain(o Ownership, ms ast.ModuleState, call ast.NodeID) returns ast.NodeIDList
+	var chain = ast.NodeIDList.create(0)
+	var link = call
+	while link != 0 'links'
+		chain.push(link)
+		let receiver = ast.callReceiver(ms.tree(), e: link, kind: ownCall(o, node: link).kind)
+		link = 0 as ast.NodeID if receiver == 0 else projectionOf(o, ms: ms, e: receiver)
+	end 'links'
+	return chain
+end 'lendingChain'
 
 // functionOperands are the values at whose places the function value e stands: the operand of a cast to a function type,
 // and each branch of a conditional, which copy the reference to a closure that its place keeps alive. A value of a type that

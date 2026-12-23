@@ -58,6 +58,24 @@ enum LentChange
 	beside
 end 'LentChange'
 
+// LentSeal is what, beside how the method lends, makes a place read-only: a let field that the place is reached through (of
+// the type that owns it, of a record that one holds, or of the type that holds the owner), or a field of a lent record, which
+// is let and selected by the caller or by the method that forwards the lend, or holds a frozen value.
+enum LentSeal
+	open
+	placeField
+	partField
+	rackField
+	selected
+	forwarded
+	frozen
+end 'LentSeal'
+
+typealias LentSeals = Array with LentSeal
+
+// keptField is the field of a lent record that holds the word.
+let keptField = "kept"
+
 // lentFormChoices is the range of a draw that picks a form of a use: a multiple of how many forms, or pairs of forms, each
 // door has.
 let lentFormChoices = 13860 as Count
@@ -108,6 +126,9 @@ type LentDraw
 	var change as LentChange
 	var form as Count
 	var write as Count
+	// sealed is whether the seal holds: a calmed case keeps the seal's shape, with the field a 'var' that holds no frozen value.
+	var seal as LentSeal
+	var sealed as bool
 
 	static function draw(mutates rng Rand) returns LentDraw
 		let words = [LentWord.text, LentWord.pair, LentWord.tag, LentWord.level, LentWord.spot, LentWord.real, LentWord.flag, LentWord.hue]
@@ -126,7 +147,7 @@ type LentDraw
 		let changes = LentChange.allCases
 		let change = try changes.get(rng.pick(changes.count())) otherwise panic("fuzz: a draw past the changes")
 		let form = rng.pick(lentFormChoices)
-		return LentDraw{word: word, listed: listed, deep: false, place: place, reach: reach, converts: converts, late: late, mutating: mutating, throwing: throwing, fixed: fixed, inner: inner, change: change, form: form, write: rng.pick(lentWriteForms)}
+		return LentDraw{word: word, listed: listed, deep: false, place: place, reach: reach, converts: converts, late: late, mutating: mutating, throwing: throwing, fixed: fixed, inner: inner, change: change, form: form, write: rng.pick(lentWriteForms), seal: LentSeal.open, sealed: true}
 	end 'draw'
 
 	// formOf is which of count forms of its use a door writes.
@@ -174,20 +195,84 @@ type LentDraw
 		return reach == LentReach.interfaceValue and not fixed
 	end 'boxed'
 
+	// sealedAt is whether the draw's seal is at, and holds.
+	function sealedAt(at LentSeal) returns bool
+		return sealed and seal == at
+	end 'sealedAt'
+
+	// tailed is whether what is lent is a record, whose field holds the word.
+	function tailed() returns bool
+		return match seal 'seal'
+			selected or
+			forwarded or
+			frozen gives true
+			open or
+			placeField or
+			partField or
+			rackField gives false
+		end 'seal'
+	end 'tailed'
+
+	// crossesLet is whether what the caller's method gives is reached through a let field.
+	function crossesLet() returns bool
+		return sealed and match seal 'seal'
+			placeField or
+			partField or
+			rackField or
+			forwarded gives true
+			open or
+			selected or
+			frozen gives false
+		end 'seal'
+	end 'crossesLet'
+
+	// readOnlyText is whether what the caller's method gives is a String, which a method with a 'let' receiver gives as a view
+	// of its bytes.
+	function readOnlyText() returns bool
+		return word == LentWord.text and not listed and (not self.tailed() or seal == LentSeal.forwarded)
+	end 'readOnlyText'
+
+	// changes is whether the type that owns the place declares a change of it: a view's has none, and no method can assign a
+	// place through a let field.
+	function changes() returns bool
+		return place != LentPlace.view and not self.sealedAt(LentSeal.placeField) and not self.sealedAt(LentSeal.partField)
+	end 'changes'
+
 	// writable is whether the caller may change the place through the lend: the receiver may change, and the method lends the
-	// place itself, as its own type. A requirement whose receiver is 'let' lends only to be read, whoever calls it, and so
-	// does a method with such a receiver whose result is a String, a view of its bytes: a generic type's is its parameter,
-	// at every instance.
+	// place itself, as its own type, through no let field. A requirement whose receiver is 'let' lends only to be read, whoever
+	// calls it, and so does a method with such a receiver whose result is a String, a view of its bytes: a generic type's is
+	// its parameter, at every instance.
 	function writable() returns bool
-		if fixed or converts > 0 or place == LentPlace.view then return false
+		if fixed or converts > 0 or place == LentPlace.view or self.crossesLet() then return false
 		if mutating then return true
-		return not self.abstract() and reach != LentReach.boundRack and (listed or word != LentWord.text or self.genericShelf())
+		return not self.abstract() and reach != LentReach.boundRack and (not self.readOnlyText() or self.genericShelf())
 	end 'writable'
+
+	// settleSeal makes the draw one that its seal can be written for.
+	function settleSeal(mutates self)
+		if seal == LentSeal.open then return
+		converts = 0
+		// A view lends only to be read, whatever its path.
+		if place == LentPlace.view then place = LentPlace.element
+		if seal == LentSeal.partField 'within'
+			place = LentPlace.part
+			if self.racked() then reach = LentReach.extended
+		end 'within'
+		if seal == LentSeal.rackField and not self.racked() then reach = LentReach.rackBefore if late else LentReach.rackAfter
+		if seal == LentSeal.forwarded 'onward'
+			// A generic type selects no field of its parameter.
+			if not self.chained() or reach == LentReach.genericChain then reach = LentReach.innerFirst
+			throwing = false
+		end 'onward'
+		if seal == LentSeal.frozen and not listed then word = LentWord.pair
+	end 'settleSeal'
 
 	// settle makes the draw one that a method can be written for.
 	function settle(mutates self)
+		self.settleSeal()
 		if listed or not convertible(word) then converts = 0
-		if fixed or place == LentPlace.cursor or place == LentPlace.view then mutating = false
+		// A rack's 'mutates self' method cannot call the owner's through a 'let' field: E2013 whatever it returns.
+		if fixed or place == LentPlace.cursor or place == LentPlace.view or self.sealedAt(LentSeal.rackField) then mutating = false
 		if place == LentPlace.view and (self.abstract() or self.racked() or self.genericShelf()) then reach = LentReach.extended
 		if mutating or self.genericShelf() then converts = 0
 		// The requirement that a rack's bound names declares the type its owner lends, and only an iterator's lends a cursor.
@@ -211,8 +296,7 @@ type LentDraw
 	function settleWritable(mutates self)
 		fixed = false
 		converts = 0
-		let read = word == LentWord.text and not listed
-		if place == LentPlace.view or (place == LentPlace.cursor and (self.abstract() or read)) then place = LentPlace.element
+		if place == LentPlace.view or (place == LentPlace.cursor and (self.abstract() or self.readOnlyText())) then place = LentPlace.element
 		self.settle()
 		if not self.writable() then mutating = true
 	end 'settleWritable'
@@ -254,23 +338,34 @@ type Lending
 		return self.named("Shelf")
 	end 'rootType'
 
-	// placeType is the type of the place, and givenType the one the method declares.
-	function placeType() returns String
+	// innerType is the type of the word or of the array of it, placeType the type of the place, which is a record of one where
+	// the draw is tailed, givenType the one the lending method declares, and usedType the one the caller's method does.
+	function innerType() returns String
 		if d.deep then return self.named("Grid")
 		if d.listed then return self.named("List")
 		return wordType(d.word)
+	end 'innerType'
+
+	function placeType() returns String
+		if d.tailed() then return self.named("Tail")
+		return self.innerType()
 	end 'placeType'
 
 	// rowType is the type of an element of the array of arrays that a deep lender lends.
 	function rowType() returns String
 		if d.deep then return self.named("List")
-		return self.placeType()
+		return self.innerType()
 	end 'rowType'
 
 	function givenType() returns String
 		if d.converts == 0 then return self.placeType()
 		return convertedType(d.word, which: d.converts)
 	end 'givenType'
+
+	function usedType() returns String
+		if d.seal == LentSeal.forwarded then return self.innerType()
+		return self.givenType()
+	end 'usedType'
 
 	// interfaceText is the interface that the receiver implements: the library's, for a cursor, or the case's own.
 	function interfaceText() returns String
@@ -357,12 +452,19 @@ function hueName(at Count) returns String
 	return (try names.get(at) otherwise panic("fuzz: a hue past its names")).clone()
 end 'hueName'
 
-// lentValue is a value of the lent place's type: a word's, an array of three, or an array of three of those.
+// lentValue is a value of the lent place's type: one of the inner type, or a record that holds it.
 function lentValue(l Lending, k Count) returns String
+	let inner = innerValue(l, k: k)
+	if not l.d.tailed() then return inner
+	return "{l.placeType()}.make({"{kwFreeze}({inner})" if l.d.sealedAt(LentSeal.frozen) else inner})"
+end 'lentValue'
+
+// innerValue is a value of the inner type: a word's, an array of three, or an array of three of those.
+function innerValue(l Lending, k Count) returns String
 	if not l.d.listed then return wordValue(l.d.word, k: k)
 	if not l.d.deep then return rowValue(l, k: k)
-	return "([{threeValues([rowValue(l, k: k), rowValue(l, k: table.successor(k)), rowValue(l, k: table.successor(table.successor(k)))])}] {kwAs} {l.placeType()})"
-end 'lentValue'
+	return "([{threeValues([rowValue(l, k: k), rowValue(l, k: table.successor(k)), rowValue(l, k: table.successor(table.successor(k)))])}] {kwAs} {l.innerType()})"
+end 'innerValue'
 
 function rowValue(l Lending, k Count) returns String
 	return "([{threeValues([wordValue(l.d.word, k: k), wordValue(l.d.word, k: table.successor(k)), wordValue(l.d.word, k: table.successor(table.successor(k)))])}] {kwAs} {l.rowType()})"
@@ -393,12 +495,16 @@ function wordRead(word LentWord, e String) returns String
 	end 'word'
 end 'wordRead'
 
-// lentReads prints what a place of the lent type holds.
+// lentReads prints what a place of the lent type holds, and innerReads what one of the inner type does.
 function lentReads(l Lending, e String) returns StringList
+	return innerReads(l, e: "{e}.{keptField}" if l.d.tailed() else e.clone())
+end 'lentReads'
+
+function innerReads(l Lending, e String) returns StringList
 	if not l.d.listed then return [printed(wordRead(l.d.word, e: e))]
 	if not l.d.deep then return rowReads(l, e: e)
 	return labelled("{kwFor} line {kwIn} {e}", label: "lines", body: rowReads(l, e: "line"))
-end 'lentReads'
+end 'innerReads'
 
 function rowReads(l Lending, e String) returns StringList
 	return labelled("{kwFor} cell {kwIn} {e}", label: "cells", body: [printed(wordRead(l.d.word, e: "cell"))])
@@ -410,6 +516,14 @@ function lend(l Lending, root String) returns String
 	if l.d.throwing then return "({tried(call, fallback: panicking("lent"))})"
 	return call
 end 'lend'
+
+// selection is what the case changes and reads of what the caller's call gives: the field of the record that it lends, where
+// the caller selects it, and else all of it.
+function selection(l Lending, root String) returns String
+	let given = lend(l, root: root)
+	if l.d.tailed() and l.d.seal != LentSeal.forwarded then return "{given}.{keptField}"
+	return given
+end 'selection'
 
 // placeOf is the place itself, named through the fields of the value that holds it.
 function placeOf(l Lending, root String) returns String
@@ -501,10 +615,11 @@ function lentDeclarations(l Lending) returns Blocks
 	var out = Blocks.create(0)
 	if l.d.listed then out.push([aliased(l.named("List"), to: "Array {kwWith} {wordType(l.d.word)}")])
 	if l.d.deep then out.push([aliased(l.named("Grid"), to: "Array {kwWith} {l.named("List")}")])
+	if l.d.tailed() then out.push(tailType(l))
 	if l.d.place == LentPlace.view or (l.d.ofCells() and not generic) then out.push([aliased(l.named("Cells"), to: "Array {kwWith} {l.placeType()}")])
 	let conforms = l.d.reach == LentReach.declared or l.d.reach == LentReach.extended or l.d.reach == LentReach.boundRack or l.d.abstract()
 	if conforms and l.d.place != LentPlace.cursor then out.push(lendsInterface(l))
-	if l.d.place == LentPlace.part then out.push(block("{kwType} {part}{heldParameter(generic)}", label: part, body: joined(["{kwVar} word {kwAs} {heldType(l)}"], after: partMake(l))))
+	if l.d.place == LentPlace.part then out.push(block("{kwType} {part}{heldParameter(generic)}", label: part, body: joined(["{introducer(not l.d.sealedAt(LentSeal.partField))} word {kwAs} {heldType(l)}"], after: partMake(l))))
 	if l.d.reach == LentReach.rackBefore then out.push(rackType(l))
 	out.push(shelfType(l))
 	if generic then out.push([aliased(shelf, to: "{l.named("Kept")} {kwWith} {l.placeType()}")])
@@ -520,6 +635,14 @@ end 'lentDeclarations'
 function aliased(name String, to String) returns String
 	return "{kwTypealias} {name} = {to}"
 end 'aliased'
+
+// tailType is the record that a tailed draw lends, whose field holds the word.
+function tailType(l Lending) returns StringList
+	let name = l.placeType()
+	let held = "{kwFrozen} {kwWith} {l.innerType()}" if l.d.sealedAt(LentSeal.frozen) else l.innerType()
+	let changeable = not l.d.sealedAt(LentSeal.selected) and not l.d.sealedAt(LentSeal.forwarded)
+	return block("{kwType} {name}", label: name, body: joined(["{introducer(changeable)} {keptField} {kwAs} {held}"], after: makeMethod("{kwConsumes} {keptField} {held}", fields: "{keptField}: {keptField}")))
+end 'tailType'
 
 // declares is whether the lender's type names its interface itself, and not an extension of it: a caller that reaches the
 // lender by the interface has either.
@@ -552,7 +675,7 @@ end 'changeHead'
 function lendsInterface(l Lending) returns StringList
 	let name = l.named("Lends")
 	var body = [lentHead(l, name: l.requiredName(), given: l.givenType())]
-	if l.d.place != LentPlace.view then body.push(changeHead(l.placeType()))
+	if l.d.changes() then body.push(changeHead(l.placeType()))
 	return block("{kwInterface} {name}", label: name, body: body)
 end 'lendsInterface'
 
@@ -565,11 +688,11 @@ function shelfType(l Lending) returns StringList
 	let exact = l.d.converts == 0 or (l.d.chained() and l.d.late)
 	let lent = member(block(lentHead(l, name: l.lentName(), given: held.clone() if exact else l.givenType()), label: l.lentName(), body: ["{kwReturn} {lentReturn(l)}"]))
 	var body = joined(shelfFields(l, held: held), after: shelfMake(l, held: held))
-	if l.d.reach == LentReach.outerFirst then body.append(outerMethod(l, through: kwSelf, given: l.givenType()))
+	if l.d.reach == LentReach.outerFirst then body.append(outerMethod(l, through: kwSelf, given: l.usedType()))
 	body.append(lent)
-	if l.d.reach == LentReach.innerFirst or l.d.reach == LentReach.genericChain then body.append(outerMethod(l, through: kwSelf, given: held.clone() if generic else l.givenType()))
+	if l.d.reach == LentReach.innerFirst or l.d.reach == LentReach.genericChain then body.append(outerMethod(l, through: kwSelf, given: held.clone() if generic else l.usedType()))
 	if l.d.place == LentPlace.cursor then body.append(member(advanceMethod()))
-	if l.d.place != LentPlace.view then body.append(member(block(changeHead(held), label: "change", body: [placeSet(l.d.place, owner: kwSelf, value: "to")])))
+	if l.d.changes() then body.append(member(block(changeHead(held), label: "change", body: [placeSet(l.d.place, owner: kwSelf, value: "to")])))
 	let named = " {kwImplements} {l.interfaceText()}" if declares(l) else ""
 	return block("{kwType} {name}{heldParameter(generic)}{named}", label: name, body: body)
 end 'shelfType'
@@ -582,21 +705,23 @@ end 'member'
 // outerMethod lends as given what the method that lends the place itself does, called on through.
 function outerMethod(l Lending, through String, given String) returns StringList
 	let covered = "{kwTry} " if l.d.throwing else ""
-	return member(block(lentHead(l, name: "outer", given: given), label: "outer", body: ["{kwReturn} {covered}{through}.{l.lentName()}()"]))
+	let selected = ".{keptField}" if l.d.seal == LentSeal.forwarded else ""
+	return member(block(lentHead(l, name: "outer", given: given), label: "outer", body: ["{kwReturn} {covered}{through}.{l.lentName()}(){selected}"]))
 end 'outerMethod'
 
 function shelfFields(l Lending, held String) returns StringList
 	let generic = l.d.genericShelf()
 	let part = "{l.named("Part")} {kwWith} T" if generic else l.named("Part")
 	let cells = "Array {kwWith} T" if generic else l.named("Cells")
+	let owned = introducer(not l.d.sealedAt(LentSeal.placeField))
 	var fields = match l.d.place 'place'
-		field gives ["{kwVar} word {kwAs} {held}"]
-		part gives ["{kwVar} inner {kwAs} {part}"]
-		tuplePart gives ["{kwVar} both {kwAs} ({held}, Tag)"]
+		field gives ["{owned} word {kwAs} {held}"]
+		part gives ["{owned} inner {kwAs} {part}"]
+		tuplePart gives ["{owned} both {kwAs} ({held}, Tag)"]
 		element or
 		first or
 		last or
-		cursor gives ["{kwVar} cells {kwAs} {cells}", "{kwVar} at {kwAs} ElementIndex"]
+		cursor gives ["{owned} cells {kwAs} {cells}", "{kwVar} at {kwAs} ElementIndex"]
 		view gives ["{kwVar} view {kwAs} ArrayView {kwWith} {held}"]
 	end 'place'
 	fields.push("{kwVar} beside {kwAs} Tag")
@@ -660,9 +785,10 @@ function rackType(l Lending) returns StringList
 	let name = l.named("Rack")
 	let bounded = l.d.reach == LentReach.boundRack
 	let shelf = "T" if bounded else l.named("Shelf")
-	var body = joined(["{kwVar} shelf {kwAs} {shelf}"], after: makeMethod("{kwConsumes} shelf {shelf}", fields: "shelf: shelf"))
-	body.append(outerMethod(l, through: "{kwSelf}.shelf", given: l.givenType()))
-	body.append(member(block(changeHead(l.placeType()), label: "change", body: ["{kwSelf}.shelf.change(to)"])))
+	let sealed = l.d.sealedAt(LentSeal.rackField)
+	var body = joined(["{introducer(not sealed)} shelf {kwAs} {shelf}"], after: makeMethod("{kwConsumes} shelf {shelf}", fields: "shelf: shelf"))
+	body.append(outerMethod(l, through: "{kwSelf}.shelf", given: l.usedType()))
+	if l.d.changes() and not sealed then body.append(member(block(changeHead(l.placeType()), label: "change", body: ["{kwSelf}.shelf.change(to)"])))
 	let parameter = " {kwUses} T {kwWhere} T {kwImplements} {l.interfaceText()} {kwAnd} Droppable" if bounded else ""
 	return block("{kwType} {name}{parameter}", label: name, body: body)
 end 'rackType'
@@ -759,11 +885,11 @@ function callsIn(lines StringList, call String) returns bool
 	return false
 end 'callsIn'
 
-// ownHelpers is the functions a case may declare for its lender: Put writes a value of the lent type, Look reads a place it is
-// lent and gives n, Fill writes a place it is lent to change and gives a number, and Change changes the receiver it is given.
+// ownHelpers is the functions a case may declare for its lender: Put writes a value of the inner type, Look reads a place it
+// is lent and gives n, Fill writes a place it is lent to change and gives a number, and Change changes the receiver it is given.
 function ownHelpers(l Lending) returns Blocks
 	let given = l.givenType()
-	let held = l.placeType()
+	let held = l.innerType()
 	let change = joined([methodChange(l, root: "s", k: changedValue)], after: ["{kwReturn} 6"])
 	return [block("{kwFunction} {l.helper("Put")}({kwMutates} x {held}, {kwConsumes} to {held})", label: l.helper("Put"), body: ["x = to"]), block("{kwFunction} {l.helper("Look")}(x {given}, n Tag){givingTag()}", label: l.helper("Look"), body: joined(lentReads(l, e: "x"), after: ["{kwReturn} n"])), block("{kwFunction} {l.helper("Fill")}({kwMutates} x {given}, pick Tag){givingTag()}", label: l.helper("Fill"), body: ["x = {lentValue(l, k: changedValue)}", "{kwReturn} 5"]), receiverFunction(l, name: l.helper("Change"), returned: givingTag(), body: change)]
 end 'ownHelpers'
@@ -771,8 +897,8 @@ end 'ownHelpers'
 // lentWrites is the statement that writes the value numbered k through a lend, in one of lentWriteForms: a call that takes the
 // place 'mutates', an exchange, or a change of a part of a record or an array.
 function lentWrites(l Lending, k Count, form Count) returns String
-	let place = lend(l, root: "s")
-	let value = lentValue(l, k: k)
+	let place = selection(l, root: "s")
+	let value = innerValue(l, k: k)
 	if form == 1 then return "{l.helper("Put")}({place}, to: {value})"
 	if form == 2 'exchanged'
 		let exchanged = "exchange({place}, value: {value})"
@@ -905,6 +1031,78 @@ function lendWrittenCase(d CaseDraw, number Count, calm bool) returns CaseText
 	let lines = joined(joined(read, after: [lentWrites(l, k: changedValue, form: s.write)]), after: read)
 	return staged(l, use: LendUse.coded(lines, facts: "written through", ruled: ruled, breaks: false, code: diag.errAssignToImmutable))
 end 'lendWrittenCase'
+
+// SealedUse is what a case does with what a seal makes read-only: writes it, writes an element of the array it is, assigns the
+// field selected from a lend, or only reads it.
+enum SealedUse
+	written
+	element
+	assigned
+	read
+end 'SealedUse'
+
+function sealText(seal LentSeal) returns String
+	return match seal 'seal'
+		open gives panic("fuzz: a sealed case of no seal")
+		placeField gives "through a let field of its owner"
+		partField gives "through a let field of a record its owner holds"
+		rackField gives "through a let field that holds its owner"
+		selected gives "a let field selected from what is lent"
+		forwarded gives "a let field that the forwarding method selects from what is lent"
+		frozen gives "a frozen value's contents selected from what is lent"
+	end 'seal'
+end 'sealText'
+
+function sealedUseText(use SealedUse) returns String
+	return match use 'use'
+		written gives "written"
+		element gives "an element of it written"
+		assigned gives "assigned"
+		read gives "only read"
+	end 'use'
+end 'sealedUseText'
+
+// lendSealedCase lends a place that one of seals makes read-only, reads it, changes it and reads it again. A change through a
+// let field is E2013 and one of a frozen value's contents E3197, which breaks; a 'mutates self' method that lends through a
+// let field is E3926 at its return, whatever its caller does. Calmed, the field is a 'var' that holds no frozen value and the
+// method lends the place to be changed.
+function lendSealedCase(d CaseDraw, number Count, calm bool, seals LentSeals) returns CaseText
+	var s = d.lent.clone()
+	s.seal = try seals.get(s.formOf(seals.count())) otherwise panic("fuzz: a form past the seals")
+	let all = SealedUse.allCases
+	var use = try all.get(s.formAfter(seals.count(), count: all.count())) otherwise panic("fuzz: a form past the uses of a seal")
+	s.settle()
+	if use == SealedUse.element and not s.listed then use = SealedUse.written
+	if use == SealedUse.assigned and s.seal != LentSeal.selected then use = SealedUse.written
+	if s.seal == LentSeal.frozen 'contents'
+		// A whole write of the field replaces what it holds, and a built-in that changes an array of frozen contents is
+		// refused at an earlier stage, which would hide the program's other errors.
+		if s.listed and use == SealedUse.written then use = SealedUse.element
+		if s.write < wholeWriteForms then s.write = wholeWriteForms
+	end 'contents'
+	let changes = use != SealedUse.read
+	let lenderRefused = s.mutating and s.crossesLet()
+	let ruled = changes or lenderRefused
+	let breaks = changes and s.seal == LentSeal.frozen
+	var code = diag.errFrozenChange if s.seal == LentSeal.frozen else diag.errAssignToImmutable
+	if lenderRefused then code = diag.errBorrowedReturn
+	if ruled and calm 'calmed'
+		s.sealed = false
+		s.settleWritable()
+	end 'calmed'
+	let l = Lending.make(s, number: number)
+	let read = innerReads(l, e: selection(l, root: "s"))
+	let write = match use 'write'
+		written gives [lentWrites(l, k: changedValue, form: s.write)]
+		element gives ["put({cellOf(selection(l, root: "s"), index: middleIndex)}, to: {wordValue(s.word, k: changedValue)})"]
+		assigned gives ["{selection(l, root: "s")} = {innerValue(l, k: changedValue)}"]
+		read gives StringList.create(0)
+	end 'write'
+	let lines = joined(joined(read, after: write), after: read)
+	var out = LendUse.coded(lines, facts: "{sealText(s.seal)}, {sealedUseText(use)}", ruled: ruled, breaks: breaks, code: code)
+	if breaks then out.kinds = [ir.immutabilityViolation]
+	return staged(l, use: out)
+end 'lendSealedCase'
 
 // Beside is what a lend that is passed to be changed is passed beside.
 enum Beside

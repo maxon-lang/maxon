@@ -583,7 +583,7 @@ function assignTo(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState
 	if k == ast.NodeKind.memberExpr 'member'
 		let field = ast.memberExprName(ms.tree(), id: target).clone()
 		let out = consumeInto(o, p: p, ms: ms, target: target, value: value, dest: OwnDest.make(OwnDestKind.destField, name: field.clone()), s: s)
-		if changesProjection(o, p: p, ms: ms, e: target, site: site, what: "assigned", cursor: false, s: out) 'projection'
+		if changesProjection(o, p: p, ms: ms, e: target, site: site, what: "assigned", change: ChangeKind.rebinding, call: ast.noType, cursor: false, s: out) 'projection'
 			return changedThroughProjection(o, p: p, ms: ms, st: st, target: target, of: ast.memberExprObj(ms.tree(), id: target), s: out)
 		end 'projection'
 		let path = pathOf(o, p: p, ms: ms, e: target)
@@ -1005,9 +1005,10 @@ function returnStmtOwn(mutates o Ownership, p ast.Project, mutates ms ast.Module
 	if value != 0 and ast.funcEntry(ms.funcs, funcReads: p.funcs, f: o.fn).result == ast.ResultConv.resultBorrowed and ms.tree().kindOf(value) == ast.NodeKind.tupleExpr 'lentTuple'
 		out = lentTupleOwn(o, p: p, ms: ms, e: value, s: out)
 	end 'lentTuple' else if value != 0 and ast.funcEntry(ms.funcs, funcReads: p.funcs, f: o.fn).result == ast.ResultConv.resultBorrowed 'lent'
-		out = expr(o, p: p, ms: ms, e: value, s: out)
+		// A value that is refused where it is judged is not judged again as the place lent.
 		let mark = o.errs.count()
-		requireLentByParameters(o, p: p, ms: ms, e: value)
+		out = expr(o, p: p, ms: ms, e: value, s: out)
+		if o.errs.count() == mark then requireLentByParameters(o, p: p, ms: ms, e: value)
 		if o.errs.count() == mark then requireSelfInPlace(o, p: p, ms: ms, e: value)
 		if o.errs.count() == mark then requireLentAsDeclared(o, p: p, ms: ms, e: value)
 	end 'lent' else if value != 0 'value'
@@ -1054,10 +1055,41 @@ function requireLentToChange(mutates o Ownership, p ast.Project, ms ast.ModuleSt
 		fail(o, p: p, site: site, code: diag.errBorrowedReturn, msg: "'{fnName}' lends a place to be changed, which lies in 'self', and '{text}' lies in '{root.name}'; return a place in 'self', or declare 'returns T' to give a value")
 		return
 	end 'notSelf'
-	if liesInFrozen(o, p: p, ms: ms, e: e, path: path) 'frozen'
-		failLentFrozen(o, p: p, site: site, fnName: fnName, text: text)
-	end 'frozen'
+	_ = refusedLentPlace(o, p: p, ms: ms, e: e, path: path, text: text, lender: 0 as ast.NodeID, site: site, frozenSite: site, fnName: fnName)
 end 'requireLentToChange'
+
+// refusedLentPlace refuses the return, to be changed, of the place text, which e names, or selects from what the call
+// lender lends (0: what no call lends), along path: a place that is part of a frozen value, reported at frozenSite, or lies
+// in a let field, reported at site. It says whether it did. A call's own result is judged where the called function returns
+// it, so only what is selected from it is judged here.
+function refusedLentPlace(mutates o Ownership, p ast.Project, ms ast.ModuleState, e ast.NodeID, path AccessPath, text String, lender ast.NodeID, site diag.U32, frozenSite diag.U32, fnName String) returns bool
+	if path.steps.count() == 0 then return false
+	if liesInFrozen(o, p: p, ms: ms, e: e, path: path) 'frozen'
+		let advice = ", or take 'self' as a let to lend it to be read" if letSelfCompiles(o, p: p, ms: ms, lender: lender) else ""
+		fail(o, p: p, site: frozenSite, code: diag.errBorrowedReturn, msg: "'{fnName}' lends a place to be changed, and '{text}' is part of a frozen value, which nothing changes; return a place outside it{advice}")
+		return true
+	end 'frozen'
+	let letAt = firstLetField(p, ms: ms, steps: path.steps)
+	if not letAt.isSome() then return false
+	let step = try path.steps.get(letAt.unwrap()) otherwise panic("firstLetField: an index past the end of its steps")
+	let field = fieldName(p, ms: ms, step: step)
+	let advice = ", or lend it from a method with a 'let' receiver, which lends it to be read" if letSelfCompiles(o, p: p, ms: ms, lender: lender) else ""
+	failFixed(o, p: p, site: site, code: diag.errBorrowedReturn, msg: "'{fnName}' lends a place to be changed, and '{text}' lies in the let field '{field}', which nothing may change; declare it with 'var'{advice}", fix: letFieldFix(p, ms: ms, owner: step.owner, field: field))
+	return true
+end 'refusedLentPlace'
+
+// letSelfCompiles is whether the method being checked would compile taking 'self' as a let, where it returns what the call
+// lender lends (0: what no call lends): no call of that chain takes its receiver 'mutates', and the method meets no
+// 'mutates self' requirement, which only a method that takes 'mutates self' meets.
+function letSelfCompiles(o Ownership, p ast.Project, ms ast.ModuleState, lender ast.NodeID) returns bool
+	for link in lendingChain(o, ms: ms, call: lender) 'links'
+		if ast.lendsToChange(ownCall(o, node: link).result, selfConv: ownCall(o, node: link).selfConv) then return false
+	end 'links'
+	let byExtension = requirementsMetByExtensions(o.c, p: p, ms: ms)
+	let met = requirementMetBy(o.c, p: p, ms: ms, fid: o.fn, byExtension: byExtension)
+	if not met.isSome() then return true
+	return ast.funcEntry(ms.funcs, funcReads: p.funcs, f: met.unwrap().sig).selfConv != ast.Convention.convMutates
+end 'letSelfCompiles'
 
 // requireSelfInPlace refuses the return of 'self' itself, e, to be changed where 'self' is not held in place, its value the
 // address of the caller's words. A place that a call lends from 'self' is the called method's to judge, at its own return, and
@@ -1087,27 +1119,23 @@ function liesInFrozen(o Ownership, p ast.Project, ms ast.ModuleState, e ast.Node
 	return path.crossesFrozen() or ast.typeKind(ms.types, reads: p.types, t: ownType(o, node: e)) == ast.TypeKind.builtinFrozen
 end 'liesInFrozen'
 
-function failLentFrozen(mutates o Ownership, p ast.Project, site diag.U32, fnName String, text String)
-	fail(o, p: p, site: site, code: diag.errBorrowedReturn, msg: "'{fnName}' lends a place to be changed, and '{text}' is part of a frozen value, which nothing changes; return a place outside it, or take 'self' as a let to lend it to be read")
-end 'failLentFrozen'
-
 // failLentReadOnly refuses the place that call lends, which fnName returns to be changed, where the call lends it only to be
-// read: where that is since the receiver it lends from by address is part of a frozen value, by that value, at the receiver,
-// through every call that lends the receiver in turn; and otherwise by the call.
+// read. Where the receiver it lends from by address is part of a frozen value or lies in a let field, that is the reason,
+// through every call that lends the receiver in turn; otherwise the call is.
 function failLentReadOnly(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, site diag.U32, fnName String)
 	let info = ownCall(o, node: call).clone()
 	let receiver = ast.callReceiver(ms.tree(), e: call, kind: info.kind)
 	if receiver != 0 and lendsReceiverByAddress(o.c, p: p, ms: ms, info: info) and not readsLentTry(o, ms: ms, e: receiver) 'receiver'
 		let lender = projectionOf(o, ms: ms, e: receiver)
+		let path = lendingPath(o, p: p, ms: ms, e: receiver)
+		if lender != 0 or path.isPlace() 'place'
+			let text = exprText(ms.tree(), e: receiver) if lender != 0 else pathText(o, p: p, ms: ms, path: path)
+			if refusedLentPlace(o, p: p, ms: ms, e: receiver, path: path, text: text, lender: lender, site: site, frozenSite: offsetOfOwn(o, p: p, ms: ms, node: receiver), fnName: fnName) then return
+		end 'place'
 		if lender != 0 'lent'
 			failLentReadOnly(o, p: p, ms: ms, call: lender, site: site, fnName: fnName)
 			return
 		end 'lent'
-		let path = pathOf(o, p: p, ms: ms, e: receiver)
-		if path.isPlace() and liesInFrozen(o, p: p, ms: ms, e: receiver, path: path) 'frozen'
-			failLentFrozen(o, p: p, site: offsetOfOwn(o, p: p, ms: ms, node: receiver), fnName: fnName, text: pathText(o, p: p, ms: ms, path: path))
-			return
-		end 'frozen'
 	end 'receiver'
 	let inner = projectionName(o, p: p, ms: ms, call: call)
 	fail(o, p: p, site: site, code: diag.errBorrowedReturn, msg: "'{fnName}' lends a place to be changed, and '{inner}' lends this one only to be read; lend a place in 'self', or one that a 'mutates self' method lends")
@@ -1129,9 +1157,12 @@ function lentTupleOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleS
 	var out = s
 	let held = o.projections.count()
 	for i in 0 upto elements.count() 'each'
+		let mark = o.errs.count()
 		out = expr(o, p: p, ms: ms, e: elements.get(i), s: out)
+		let judged = o.errs.count() == mark
 		let next = i + 1
 		if next < elements.count() then holdPart(o, p: p, ms: ms, part: elements.get(i))
+		if not judged then continue 'each'
 		if lentAsPlace(o, p: p, ms: ms, e: elements.get(i)) 'place'
 			requireLentByParameters(o, p: p, ms: ms, e: elements.get(i))
 		end 'place' else if holdsBorrowOf(o, p: p, ms: ms, t: ownType(o, node: elements.get(i))) 'borrows'
@@ -1171,10 +1202,13 @@ end 'requireLentByParameters'
 // the call may lend it from.
 function requireLenderLent(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, call ast.NodeID, fnName String, changing bool)
 	let site = offsetOfOwn(o, p: p, ms: ms, node: e)
-	if changing and not lendsWritably(o, p: p, ms: ms, call: call) 'readOnly'
-		failLentReadOnly(o, p: p, ms: ms, call: call, site: site, fnName: fnName)
-		return
-	end 'readOnly'
+	if changing 'toChange'
+		if refusedLentPlace(o, p: p, ms: ms, e: e, path: lentTail(o, p: p, ms: ms, e: e), text: exprText(ms.tree(), e: e), lender: call, site: site, frozenSite: site, fnName: fnName) then return
+		if not lendsWritably(o, p: p, ms: ms, call: call) 'readOnly'
+			failLentReadOnly(o, p: p, ms: ms, call: call, site: site, fnName: fnName)
+			return
+		end 'readOnly'
+	end 'toChange'
 	let result = ownType(o, node: call)
 	for lender in lenders(o, p: p, ms: ms, call: call) 'each'
 		let view = standsForBorrows(o, p: p, ms: ms, result: result, lender: lender)
@@ -1411,7 +1445,7 @@ function forEachOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSta
 		let writes = ast.isByAddress(info.advance.selfConv) or ast.isByAddress(info.current.selfConv)
 		let mover = advanceMethod if ast.isByAddress(info.advance.selfConv) else currentMethod
 		if walksItself and projected and writes then holder = lentCursorHolder.clone()
-		if walksItself and held and writes and not changesProjection(o, p: p, ms: ms, e: source, site: site, what: "moved on as the cursor of a for, whose '{mover}' mutates self", cursor: true, s: start) 'advances'
+		if walksItself and held and writes and not changesProjection(o, p: p, ms: ms, e: source, site: site, what: "moved on as the cursor of a for, whose '{mover}' mutates self", change: ChangeKind.inPlace, call: ast.noType, cursor: true, s: start) 'advances'
 			requireWritableUnlent(o, p: p, ms: ms, writeSite: site, site: site, path: path, change: ChangeKind.inPlace, s: start)
 		end 'advances'
 		if walksItself then walk = Option.some(OwnWalk.make(takeStale(o, mark: staleMark), before: ast.isByAddress(info.current.selfConv), after: ast.isByAddress(info.advance.selfConv)))
@@ -1505,15 +1539,17 @@ end 'forSourceOwn'
 function requireLendsWritably(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, st ast.NodeID, path AccessPath, s OwnState)
 	let source = ast.forStmtFrom(ms.tree(), id: st)
 	let site = offsetOfOwn(o, p: p, ms: ms, node: source)
-	if changesProjection(o, p: p, ms: ms, e: source, site: site, what: "walked by 'for mutates', which changes its elements", cursor: false, s: s) then return
+	// Before the lend's own verdict, which says nothing of the contents of the array it gives.
+	if lentPlace(o, path: path).crossesFrozen() 'frozen'
+		let walked = pathText(o, p: p, ms: ms, path: path) if path.isPlace() else exprText(ms.tree(), e: source)
+		fail(o, p: p, site: site, code: diag.errFrozenChange, msg: "a 'for mutates' changes the elements of the array it walks, and those of '{walked}' are the contents of a frozen value, which are immutable and shared with its other owners; walk a copy, 'var c = thaw(...)', or drop 'mutates'")
+		return
+	end 'frozen'
+	if changesProjection(o, p: p, ms: ms, e: source, site: site, what: "walked by 'for mutates', which changes its elements", change: ChangeKind.inPlace, call: ast.noType, cursor: false, s: s) then return
 	if not path.isPlace() 'temporary'
 		fail(o, p: p, site: site, code: diag.errMutatesLoopSource, msg: "a 'for mutates' changes the elements of the array it walks, which takes an array place the function may write: a 'var', a 'mutates' parameter or a field of a mutable 'self'; this one is a temporary that nothing would see changed; bind it to a 'var' first, or drop 'mutates'")
 		return
 	end 'temporary'
-	if lentPlace(o, path: path).crossesFrozen() 'frozen'
-		fail(o, p: p, site: site, code: diag.errFrozenChange, msg: "a 'for mutates' changes the elements of the array it walks, and those of '{pathText(o, p: p, ms: ms, path: path)}' are the contents of a frozen value, which are immutable and shared with its other owners; walk a copy, 'var c = thaw(...)', or drop 'mutates'")
-		return
-	end 'frozen'
 	requireWritableUnlent(o, p: p, ms: ms, writeSite: site, site: site, path: path, change: ChangeKind.inPlace, s: s)
 end 'requireLendsWritably'
 

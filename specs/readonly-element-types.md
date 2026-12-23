@@ -23,6 +23,8 @@ nothing writes once they are stored. `frozen with T` is part of the type argumen
   they are read-only once stored, and a key or element a `for` reads is borrowed, so storing it into a `var` field
   needs a `clone()` (E3900).
 - **Generics.** A generic body over `T` works unchanged on an instance whose element is frozen.
+- **Through a lend.** What is selected from, or lent out of, a place that a call lends is frozen where it is part of a
+  frozen value: a change through it is E3197, and a `mutates self` method that returns it is E3926.
 
 ## Tests
 
@@ -1093,8 +1095,8 @@ error E3197: specs/readonly-element-types/error.f1.maxon:76:8: the mutates param
 error E3197: specs/readonly-element-types/error.f1.maxon:82:19: a 'for mutates' changes the elements of the array it walks, and those of 'fr' are the contents of a frozen value, which are immutable and shared with its other owners; walk a copy, 'var c = thaw(...)', or drop 'mutates'
 error E3197: specs/readonly-element-types/error.f1.maxon:83:3: 'p' is part of a frozen value, whose contents are immutable and shared with its other owners; change a copy instead: 'var c = thaw(...)'
 error E3197: specs/readonly-element-types/error.f1.maxon:90:16: 'p' is part of a frozen value, whose contents are immutable and shared with its other owners; change a copy instead: 'var c = thaw(...)'
-error E2013: specs/readonly-element-types/error.f1.maxon:96:2: 'head' returns a borrowed place to be read, so what it gives cannot be assigned; change the place it borrows from instead, or change a copy: 'var x = head(...).clone()'
-error E2013: specs/readonly-element-types/error.f1.maxon:97:9: 'head' returns a borrowed place to be read, so what it gives cannot be passed to the 'mutates' parameter 'p'; change the place it borrows from instead, or change a copy: 'var x = head(...).clone()'
+error E2013: specs/readonly-element-types/error.f1.maxon:96:2: 'head' returns a borrowed place to be read, so what it gives cannot be assigned; change the place it borrows from instead (a 'let' field changes only once it is declared 'var'), or change a copy: 'var x = head(...).clone()'
+error E2013: specs/readonly-element-types/error.f1.maxon:97:9: 'head' returns a borrowed place to be read, so what it gives cannot be passed to the 'mutates' parameter 'p'; change the place it borrows from instead (a 'let' field changes only once it is declared 'var'), or change a copy: 'var x = head(...).clone()'
 error E3197: specs/readonly-element-types/error.f1.maxon:104:7: 'get' lends from 'fm', whose contents are those of a frozen value, immutable and shared with its other owners, so what it gives cannot be passed to the 'mutates' parameter 'p'; change a copy: 'var c = thaw(...)'
 error E2013: specs/readonly-element-types/error.f1.maxon:106:8: 'v' borrows part of what the call it is bound to lends from and cannot be changed; copy it into a var first: 'var x = v.clone()', or change the subject itself instead of a binding of it
 error E3197: specs/readonly-element-types/error.f1.maxon:114:7: 'get' lends from 'fl', whose contents are those of a frozen value, immutable and shared with its other owners, so what it gives cannot be passed to the 'mutates' parameter 'p'; change a copy: 'var c = thaw(...)'
@@ -1665,4 +1667,241 @@ end 'main'
 ```
 ```maxoncstderr
 error E3197: specs/readonly-element-types/error.r23-consumes.maxon:24:15: the consumes parameter 'c' of 'keep' would change or keep the contents of a frozen value, which are immutable and shared; pass an owned copy: 'thaw(...)'
+```
+
+<!-- test: error.a-frozen-field-of-a-lent-place-is-not-written -->
+### A frozen field of a lent place is not written
+`first` lends `item` to be changed, but `varFz` holds a frozen record, so no write reaches it: an assignment, a `mutates` argument and `exchange` are each refused.
+
+```maxon
+typealias Num = int(0 to 1000)
+
+type Word
+	export var at as Num
+
+	static function create(at Num) returns Self
+		return Self{at: at}
+	end 'create'
+
+	function advance(mutates self)
+		self.at = 7
+	end 'advance'
+end 'Word'
+
+type Item
+	export var varFz as frozen with Word
+
+	static function create() returns Self
+		return Self{varFz: freeze(Word.create(1))}
+	end 'create'
+end 'Item'
+
+type Holder
+	export var item as Item
+
+	static function create() returns Self
+		return Self{item: Item.create()}
+	end 'create'
+
+	function first(mutates self) returns borrowed Item
+		return self.item
+	end 'first'
+end 'Holder'
+
+function setNum(mutates n Num)
+	n = 9
+end 'setNum'
+
+function main() returns ExitCode
+	var h = Holder.create()
+	h.first().varFz.at = 7
+	setNum(h.first().varFz.at)
+	_ = exchange(h.first().varFz.at, value: 9)
+	print("{h.item.varFz.at}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3197: specs/readonly-element-types/error.a-frozen-field-of-a-lent-place-is-not-written.maxon:42:2: 'h.first().varFz.at' is part of a frozen value, whose contents are immutable and shared with its other owners; change a copy instead: 'var c = thaw(...)'
+error E3197: specs/readonly-element-types/error.a-frozen-field-of-a-lent-place-is-not-written.maxon:43:25: 'h.first().varFz.at' is part of a frozen value, whose contents are immutable and shared with its other owners; change a copy instead: 'var c = thaw(...)'
+error E3197: specs/readonly-element-types/error.a-frozen-field-of-a-lent-place-is-not-written.maxon:44:31: 'h.first().varFz.at' is part of a frozen value, whose contents are immutable and shared with its other owners; change a copy instead: 'var c = thaw(...)'
+```
+
+<!-- test: error.an-element-of-a-frozen-array-of-a-lent-place-is-not-written -->
+### An element of a frozen array of a lent place is not written
+`words` is a frozen array of the place `first` lends, so `get` lends its element only to be read.
+
+```maxon
+typealias Num = int(0 to 1000)
+
+type Word
+	export var at as Num
+
+	static function create(at Num) returns Self
+		return Self{at: at}
+	end 'create'
+end 'Word'
+
+typealias Words = Array with Word
+
+type Item
+	export var words as frozen with Words
+
+	static function create() returns Self
+		var items = Words.create(0)
+		items.push(Word.create(1))
+		return Self{words: freeze(items)}
+	end 'create'
+end 'Item'
+
+type Holder
+	export var item as Item
+
+	static function create() returns Self
+		return Self{item: Item.create()}
+	end 'create'
+
+	function first(mutates self) returns borrowed Item
+		return self.item
+	end 'first'
+end 'Holder'
+
+function main() returns ExitCode
+	var h = Holder.create()
+	(try h.first().words.get(0) otherwise panic("empty")).at = 7
+	_ = exchange((try h.first().words.get(0) otherwise panic("empty")), value: Word.create(9))
+	print("{h.item.words.count()}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3197: specs/readonly-element-types/error.an-element-of-a-frozen-array-of-a-lent-place-is-not-written.maxon:38:2: 'get' lends from 'h.first().words', whose contents are those of a frozen value, immutable and shared with its other owners, so what it gives cannot be assigned; change a copy: 'var c = thaw(...)'
+error E3197: specs/readonly-element-types/error.an-element-of-a-frozen-array-of-a-lent-place-is-not-written.maxon:39:16: 'get' lends from 'h.first().words', whose contents are those of a frozen value, immutable and shared with its other owners, so what it gives cannot be passed to the 'mutates' parameter 'place'; change a copy: 'var c = thaw(...)'
+```
+
+<!-- test: error.a-for-mutates-walks-no-frozen-array-of-a-lent-place -->
+### A `for mutates` walks no frozen array of a lent place
+The array that `for mutates` would change the elements of is the frozen `words` of a lent place.
+
+```maxon
+typealias Num = int(0 to 1000)
+
+type Word
+	export var at as Num
+
+	static function create(at Num) returns Self
+		return Self{at: at}
+	end 'create'
+end 'Word'
+
+typealias Words = Array with Word
+
+type Item
+	export var words as frozen with Words
+
+	static function create() returns Self
+		var items = Words.create(0)
+		items.push(Word.create(1))
+		return Self{words: freeze(items)}
+	end 'create'
+end 'Item'
+
+type Holder
+	export var item as Item
+
+	static function create() returns Self
+		return Self{item: Item.create()}
+	end 'create'
+
+	function first(mutates self) returns borrowed Item
+		return self.item
+	end 'first'
+end 'Holder'
+
+function main() returns ExitCode
+	var h = Holder.create()
+	for mutates w in h.first().words 'walk'
+		w.at = 7
+	end 'walk'
+	print("{h.item.words.count()}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3197: specs/readonly-element-types/error.a-for-mutates-walks-no-frozen-array-of-a-lent-place.maxon:38:29: a 'for mutates' changes the elements of the array it walks, and those of 'h.first().words' are the contents of a frozen value, which are immutable and shared with its other owners; walk a copy, 'var c = thaw(...)', or drop 'mutates'
+```
+
+<!-- test: error.a-mutates-self-method-lends-no-place-inside-the-frozen-contents-of-a-lent-place -->
+### A `mutates self` method lends nothing frozen out of a lent place
+`inside` returns a field of a frozen record, `element` an element of a frozen array, and `whole` a frozen field, each selected from the place `first` lends.
+
+```maxon
+typealias Num = int(0 to 1000)
+
+type Word
+	export var at as Num
+
+	static function create(at Num) returns Self
+		return Self{at: at}
+	end 'create'
+end 'Word'
+
+type Outer
+	export var word as Word
+
+	static function create() returns Self
+		return Self{word: Word.create(1)}
+	end 'create'
+end 'Outer'
+
+typealias Words = Array with Word
+typealias FOuter = frozen with Outer
+
+type Item
+	export var varFz as frozen with Outer
+	export var words as frozen with Words
+
+	static function create() returns Self
+		var items = Words.create(0)
+		items.push(Word.create(1))
+		return Self{varFz: freeze(Outer.create()), words: freeze(items)}
+	end 'create'
+end 'Item'
+
+type Holder
+	export var item as Item
+
+	static function create() returns Self
+		return Self{item: Item.create()}
+	end 'create'
+
+	function first(mutates self) returns borrowed Item
+		return self.item
+	end 'first'
+
+	function inside(mutates self) returns borrowed Word
+		return self.first().varFz.word
+	end 'inside'
+
+	function element(mutates self) returns borrowed Word
+		return try self.first().words.get(0) otherwise panic("empty")
+	end 'element'
+
+	function whole(mutates self) returns borrowed FOuter
+		return self.first().varFz
+	end 'whole'
+end 'Holder'
+
+function main() returns ExitCode
+	var h = Holder.create()
+	h.inside().at = 7
+	h.element().at = 7
+	print("{h.item.varFz.word.at}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3926: specs/readonly-element-types/error.a-mutates-self-method-lends-no-place-inside-the-frozen-contents-of-a-lent-place.maxon:46:29: 'inside' lends a place to be changed, and 'self.first().varFz.word' is part of a frozen value, which nothing changes; return a place outside it
+error E3926: specs/readonly-element-types/error.a-mutates-self-method-lends-no-place-inside-the-frozen-contents-of-a-lent-place.maxon:50:27: 'element' lends a place to be changed, and 'self.first().words' is part of a frozen value, which nothing changes; return a place outside it
+error E3926: specs/readonly-element-types/error.a-mutates-self-method-lends-no-place-inside-the-frozen-contents-of-a-lent-place.maxon:54:23: 'whole' lends a place to be changed, and 'self.first().varFz' is part of a frozen value, which nothing changes; return a place outside it
 ```

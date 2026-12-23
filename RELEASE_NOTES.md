@@ -190,6 +190,11 @@ it, so its first build with this release reports none of the changes below. `max
   parent) is given as a converted value to read, and changing it is `E2013`; a `mutates self` method that returns one is
   `E3926`, as is one of a generic type or an interface extension that returns a String literal.
   Fix: declare the result with the place's type, change the field or element itself, or declare `returns T`.
+- A `let` field cannot be changed through what a method lends, nor can anything inside one. A `mutates self` method that
+  returns such a place with `returns borrowed` is `E3926`. A method with a read-only receiver that returns one lends what
+  it returns only to be read, so changing it is `E2013`, as is changing a `let` field selected from a lent place
+  (`h.first().letField = v`).
+  Fix: declare the field `var`, or lend it from a method without `mutates self` and only read it.
 - A change through a lent place, or through the variable of a `for mutates` or a parallel loop, ends what the compiler knew
   of the receiver or collection: an index, a table key or an arithmetic operation proven before it needs proof again
   (`E3057`), also after a call that does this to its parameter. So does an element at an index that changes, also within one
@@ -197,7 +202,9 @@ it, so its first build with this release reports none of the changes below. `max
   Fix: test again after the change, read with `try ... otherwise`, convert a key with `try t.check(k)`, or change the index
   in a statement of its own.
 - An element of a frozen collection is never lent to change: `for mutates` over a frozen array, a change through the
-  variable of a loop over one, and a change of what `get` lends from a frozen array or map are `E3197`.
+  variable of a loop over one, and a change of what `get` lends from a frozen array or map are `E3197`. So is a change of
+  frozen contents selected from a place that a method lends (`h.first().frozenField.count = 1`), and a `mutates self`
+  method that returns them with `returns borrowed` is `E3926`.
   Fix: change a copy, `var c = thaw(frozen)`.
 - A value moved in the condition of a `while` is moved again on the next pass (`E3102`), as one moved in the body is.
   Fix: make the value inside the loop, or move it once before the loop and test the result.
@@ -843,8 +850,9 @@ it, so its first build with this release reports none of the changes below. `max
   of it can exist: a list or a tree needs no container between (`var next as Option with Node`), and a list of any length is
   freed and cloned in constant stack. A tree takes a stack frame for each level along its other children. A WebAssembly program
   that drops or clones such a type needs an engine with tail calls.
-- **A `for` over a lent cursor.** A type whose `createIterator()` `returns borrowed` a cursor that it holds can be walked by
-  `for` through a `var` or a `mutates` parameter; each loop goes on where the last one stopped. 0.6.0 refused it (`E9000`).
+- **A `for` over a lent cursor.** A type whose `createIterator()` `returns borrowed` a cursor that it holds in a `var` field
+  can be walked by `for` through a `var` or a `mutates` parameter; each loop goes on where the last one stopped.
+  0.6.0 refused it (`E9000`).
 - **The scheduler trace returns.** `--async-trace` (on `build`, `execute` and `run`) builds a program that writes each event
   of its green threads and processors, in Go's `runtime/trace` names, and `maxon monitor --filter=sched` prints them.
 - **Deadlock reports name the waits.** A deadlock now says what each waiting green thread waits for, such as

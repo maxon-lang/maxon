@@ -494,8 +494,9 @@ end 'shift'
 - Assigning a value to itself (`x = x`) or discarding a value that already exists (`_ = x`) is **E3067**.
 - A statement after a `return`, `throw`, `break`, `continue` or `panic` in its block is **E3071**.
 - A function that returns a value and can reach its end without one is **E3013**.
-- A `let` or a `let` parameter is never changed through: assigning it, a store into its field, a `mutates` method on it
-  or passing it to a `mutates` parameter is **E2013**. Declare it `var`.
+- A `let`, a `let` parameter or a `let` field, one that a method lends included, is never changed through: assigning it,
+  a store into its field, a `mutates` method on it or passing it to a `mutates` parameter is **E2013**. Declare it
+  `var`.
 - A name is declared once per module (E3006): a `type`, `enum`, `union`, `interface`, `typealias`, top-level `let` and `function` share one namespace, and a method name is declared once per type. Maxon has no overloading.
 - A cast of a cast (`x as A as B`) is **E2079**: cast directly to `B`.
 - A float never becomes an integer by `as` (E3009): use `trunc`, `round`, `floor` or `ceil`.
@@ -567,7 +568,9 @@ end 'main'
 ```
 
 A function can return a place it borrows, `returns borrowed T`; every `return` of it names a place in what the caller lent
-(E3926 otherwise). A value that holds a borrow (a cursor, a view) cannot escape what it borrows (E3927).
+(E3926 otherwise). A `mutates self` method lends to be changed, so it returns no `let` field and nothing inside one
+(E3926); a method whose receiver is read-only and that returns such a place lends it only to be read. A value that holds
+a borrow (a cursor, a view) cannot escape what it borrows (E3927).
 
 ## Declaration Reference
 

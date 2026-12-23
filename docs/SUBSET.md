@@ -829,9 +829,11 @@ type-parameter type has one owner; every other access is a borrow that cannot ou
   alike and with the same range, as a `mutates` argument is (`check.writableAs`: a typealias is its own type, and two
   function types of one shape are one place). A method that returns a place of another type, an int field as a float, a
   packed byte as a wider int, a range or a subtype as another alias, lends the value that the return converts, read-only:
-  writing through it is `E2013`. Called on a receiver the caller may change (a `var`, a `mutates`
-  parameter, a writable part of either, a place lent to be changed), the place may be assigned through and passed
-  `mutates`, and the receiver is held for as long as the place is used, as any change holds it (`check.lendsWritably`).
+  writing through it is `E2013`. A method that reaches a place through a `let` field on any `return` lends what it returns
+  only to be read, on whatever receiver: a change through it is `E2013`. Called on a receiver the caller may change (a
+  `var`, a `mutates` parameter, a writable part of either, a place lent to be changed), the place may be assigned through
+  and passed `mutates`, and the receiver is held for as long as the place is used, as any change holds it
+  (`check.lendsWritably`).
   Such a change is a change of a part of the receiver that the caller does not know, through every lend of a chain
   (`check.requireLentReceiverChangeable`): while a `let` or a `var` bound to what the receiver lends is still used, or a
   `for`, a `match`, an argument, an operand, a part of a string, the target of an assignment or a value that holds a
@@ -844,18 +846,23 @@ type-parameter type has one owner; every other access is a borrow that cannot ou
   and the receiver is shared, so several such reads may be live at once. The others stay read-only and give the value
   where they lend: a method whose receiver is passed in registers (a scalar, a String: what it lends is a copy, and a
   change through it is `E2013`, saying so), one whose declared result is a String (a view of bytes; a generic method's `T`
-  is not one, at any instance) or a tuple (a box of borrows), the contents of a frozen value, a place in a parameter, and a
-  built-in that lends a view. A read through the address is the load the value's read was.
+  is not one, at any instance) or a tuple (a box of borrows), a place reached through a `let` field, the contents of a
+  frozen value, a place in a parameter, and a built-in that lends a view. A read through the address is the load the
+  value's read was. What a change selects from a place that a call lends is judged as the same selection from a variable
+  is: through a `let` field it is `E2013`, and in a frozen value's contents `E3197`, whatever the lend allows, and the
+  same holds where a further call of a chain takes such a selection as its receiver.
   A conformance, of the type's declaration or of an extension in any module, changes nothing of how the method lends: a
   call through a type parameter loads the value at the address where the requirement gives the value, and an interface
   value's table holds a stub that does (`ast.loadStub`).
 - **A `mutates self` method lends a place to be changed** (`ast.lendsToChange`), as Hylo's `inout` accessor does: `function
   first(mutates self) returns borrowed Cell` gives a place that the caller assigns through (`p.first().n = 10`), passes to
   a `mutates` parameter (`bump(p.first().n)`), calls a `mutates self` method on, and reads as the form above lets it. The
-  place lies in `self` alone (`check.requireLentToChange`): a place in a parameter, the contents of a frozen value and a
-  place that another method lends only to be read are `E3926`, while a lend of a place that another `mutates self` method
-  lends is one (`h.inner().first().n = 7`), and so is an element of a collection that lies in `self`
-  (`self.cells.get(0)`). A place lent to be changed is changed at its address, so a String literal, a cast or a conditional of
+  place lies in `self` alone (`check.requireLentToChange`): a place in a parameter, a place reached through a `let`
+  field, the contents of a frozen value and a place that another method lends only to be read are `E3926`, while a lend of
+  a place that another `mutates self` method lends is one (`h.inner().first().n = 7`), and so is an element of a
+  collection that lies in `self` (`self.cells.get(0)`). A `let` field or frozen contents selected from a place that
+  another method lends are refused the same way. A place lent to be changed is changed at its address, so a String
+  literal, a cast or a conditional of
   function values, a copy of a reference, and a try that gives a value on a failure are none (`E3926`); a try that leaves on a
   failure gives the place it lends. The place is of the declared result's type, held alike and with its range
   (`check.writableAs`, `check.requireLentAsDeclared`): one that the return would convert, or a subtype's that it would
@@ -2605,7 +2612,7 @@ taken out; a library slot array's (`__SlotArray`) makes no test, as the slot tab
   `for x in h.createIterator()` written out (`check.walkLentCursor` puts that call in the tree): the cursor stays the collection's, moved on where it
   lies and never dropped by the loop, so a second loop goes on where the first stopped. Moving it on changes the collection, which must then be a place that lends it to be
   changed (`E2013` for a `let`, a `let` parameter or a temporary, and through a bound or an interface value whose
-  requirement does not take `mutates self`; `E3197` for a frozen value) and is held while the body runs, so a change of it there, a loop over it included, is
+  requirement does not take `mutates self`, and where `createIterator()` lends the cursor only to be read, as one in a `let` field is; `E3197` for a frozen value) and is held while the body runs, so a change of it there, a loop over it included, is
   `E3186`; a cursor that `current()` and `advance()` only read may be lent by any value. The collection is passed as the receiver convention of `createIterator()` says, so one that changes its receiver (`mutates self`) takes a place the function may change, as the written call does (`E2013` for a `let` or a `let` parameter, through an interface value as well). Each `current()` is a value of its own, owned by
   `x` until the pass ends, or, where `current()` returns borrowed (a requirement or a method), lent to `x` as an array's
   element is: a borrow of the cursor, which the loop holds, so moving it is `E3900` and `.clone()` the fix. A throw of `createIterator()` or `advance()` ends the loop, and a `createIterator()` that
@@ -3160,7 +3167,8 @@ message (see "Frozen values and the engine under services in the IR" in COMPILER
   mutates` over the collection is `E3197` at the collection, a `for` that would call a `createIterator()` on a frozen
   value, or the `current()` or `advance()` of one that is its own cursor, is `E3197` where that method takes its receiver
   as anything but `let`, and a change through the variable of any loop over it, or
-  through what a method lends from it, is `E3197` where it changes it. The type system tells a frozen value from its contents by the type `frozen with T`: a value
+  through what a method lends from it, is `E3197` where it changes it. So is a change of frozen contents selected from,
+  or lent out of, a place that a call lends, and a `mutates self` method returns none of them (`E3926`). The type system tells a frozen value from its contents by the type `frozen with T`: a value
   where `frozen with T` is wanted, or the reverse, is `E3005`, whose `fix` writes `freeze(...)`, or `thaw(...)` when the
   contents can be copied. A
   place's path gains a step into the contents (`maxon-bin/check/paths.maxon`), and every rule about places, borrows and exclusivity applies

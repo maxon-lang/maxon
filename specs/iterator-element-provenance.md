@@ -195,7 +195,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2013: <fragment>:23:10: 'current' returns a borrowed place to be read, so what it gives cannot be passed to the 'mutates' parameter 'c'; change the place it borrows from instead, or change a copy: 'var x = current(...).clone()'
+error E2013: specs/iterator-element-provenance/the-current-element-of-a-cursor-passed-to-a-mutates-parameter-is-refused.maxon:23:10: 'current' returns a borrowed place to be read, so what it gives cannot be passed to the 'mutates' parameter 'c'; change the place it borrows from instead (a 'let' field changes only once it is declared 'var'), or change a copy: 'var x = current(...).clone()'
 ```
 
 <!-- test: a-write-through-an-element-get-lends-is-refused -->

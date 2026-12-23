@@ -1312,7 +1312,9 @@ end 'main'
 
 - `var` fields can be reassigned after construction; `let` fields cannot (**E2013**, `'version' is a let field
   and cannot be reassigned`). A `let` field is a read-only place: `self.columns.push(x)` on a `let columns`
-  array is **E2013** too (see [`let` Is a Read-Only Place](#let-is-a-read-only-place)); declare it `var`.
+  array is **E2013** too (see [`let` Is a Read-Only Place](#let-is-a-read-only-place)); declare it `var`. It is
+  read-only however it is reached, through a method that lends it included (see
+  [Returning a Borrowed Place](#returning-a-borrowed-place)).
 - A field without a default names its type after `as` (`var x as Coord`); a field with a default takes its
   type from the default (see [Required Field Initialization](#required-field-initialization)). The type is an
   alias, `bool`, a type, or another named type — a bare `int` or `float` is refused. A default may name any type of
@@ -4569,7 +4571,8 @@ end 'loop'
   iterator on in place: the next loop goes on where the last one stopped. An `advance(mutates self)` then changes the
   collection, which must be a `var`, a `mutates` parameter or a field of a mutable `self` (**E2013**, and **E3197** for a
   frozen value; an interface's requirement must be `createIterator(mutates self)`), and a loop over the same collection
-  inside the body is **E3186**.
+  inside the body is **E3186**. An iterator that is lent only to be read, as one in a `let` field is, cannot be moved on
+  (**E2013**; see [Returning a Borrowed Place](#returning-a-borrowed-place)).
 - Write `_` for a variable you do not need: `for _ in items 'loop'`, `for (key, _) in pairs 'loop'`.
 
 ### Break and Continue
@@ -7031,7 +7034,9 @@ A parameter's convention is part of a function type: `function(mutates T)` and `
 A `let` local, a `let` field, a `let` parameter and a match binding are never changed through: a store into a field of
 one, a `mutates self` method on it or passing it to a `mutates` parameter is **E2013**. Declare the local `var` to
 change it. A temporary is not changed either: `make().grow()` with a `mutates self` `grow` is **E2013**; bind the
-temporary to a `var` first. `self` is never replaced, but a field of a mutable `self` may be.
+temporary to a `var` first. `self` is never replaced, but a field of a mutable `self` may be. A `let` field, and every
+place inside it, is read-only in a place that a method lends as well
+([Returning a Borrowed Place](#returning-a-borrowed-place)).
 
 ### Borrows Are Second-Class
 
@@ -7044,9 +7049,9 @@ panic("empty")`, is **E3900** (`'first' is borrowed, not owned … use 'first.cl
 **A read of an element lends it.** `get`, `first` and `last` of an array, a `Map`'s `get` and a cursor's `peek` lend
 the element where it is; the collection still owns it, so the read neither copies nor moves it. A value that owns
 nothing (a number, a `bool`, a payload-free enum) is read as a value. The lend has the caller's access to the
-collection: through a `var` or a `mutates` collection the element may be changed in place, through a `let` it is only
-read. An element leaves a collection only through a door that removes it: `pop`, `remove(at)`, `swapRemove(at)` or
-`drain()`.
+collection: through a `var` or a `mutates` collection the element may be changed in place, through a `let`, a `let`
+field included, it is only read. An element leaves a collection only through a door that removes it: `pop`,
+`remove(at)`, `swapRemove(at)` or `drain()`.
 
 ### A Lend Ends at Its Last Use
 
@@ -7091,8 +7096,26 @@ that handles that failure does not read what it lent either.
 Every `return` names a place rooted in a `let` or `mutates` parameter or in `self`: a field or an element at any
 depth, or the result of another such call. A local, a value made in the function or a `consumes` parameter is
 **E3926**. A method with a read-only receiver lends a place the caller may change only if the caller may change the
-receiver; a `mutates self` method lends a place to be changed. A string literal, a cast, a conditional and a `try` that gives a
-value on a failure give what is only read, so a `mutates self` method returns none of them (**E3926**).
+receiver and no `return` of the method reaches its place through a `let` field; a `mutates self` method lends a place
+to be changed. A string literal, a cast, a conditional and a `try` that gives a value on a failure give what is only
+read, so a `mutates self` method returns none of them (**E3926**).
+
+A `let` field is read-only wherever it is reached, and so is every place inside it: a field of it at any depth, an
+element of an array it holds, a member of a tuple it holds, a union's or an `Option`'s payload. That holds for a path
+the program writes and for a place a method lends. A lend gives its caller the access it would have to the place if it
+named the place itself:
+
+- A `mutates self` method lends a place to be changed, so it returns no place reached through a `let` field: **E3926**
+  at the returned value. Declare the field `var`, or lend the place from a method with a read-only receiver, which
+  lends it to be read.
+- A `let` field selected from a place that a call lends is read-only, as the same selection from a variable is:
+  **E2013** at the change (`h.first().letField = v`, `bump(h.first().letField)`), and **E3926** where a `mutates self`
+  method returns it.
+- A method with a read-only receiver that returns a place reached through a `let` field on any `return` lends what it
+  returns only to be read, on whatever receiver it is called: a change through it is **E2013**.
+
+The contents of a [frozen value](#frozen-values) selected from a lent place are frozen as well: a change of them is
+**E3197**, and a `mutates self` method that returns them is **E3926**.
 
 The caller's place borrows only what the function may return a place of, which the compiler reads from the function's
 body: `s.trim(chars)` borrows `s` and not `chars`, so `chars` may be a temporary, or change while the result is used.
@@ -7399,8 +7422,10 @@ a different type from `T`:
 The contents are lent, never given: reading a field, calling a method with a read-only receiver, reading an element,
 matching, interpolating and passing the value to a `let` parameter of type `T` all see the contents. Assigning
 through it, passing it `mutates` or `consumes`, or calling a `mutates self` or `consumes self` method is **E3197**,
-whose message says to change a copy made by `thaw`. The same holds for its elements, however they are reached: a `for
-mutates` over it, a change through a loop's variable, and a change of what `get` lends from it are **E3197**. A `T` where a `frozen with T` is wanted, or the reverse, is
+whose message says to change a copy made by `thaw`. That holds where the frozen value is selected from a place that a
+call lends, and a `mutates self` method lends nothing out of its contents (**E3926**). The same holds for its elements,
+however they are reached: a `for mutates` over it, a change through a loop's variable, and a change of what `get`
+lends from it are **E3197**. A `T` where a `frozen with T` is wanted, or the reverse, is
 **E3005**, as is a conditional or match that joins frozen and fresh data. `clone()` of a frozen value is a `share`, not
 a new value.
 

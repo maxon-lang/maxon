@@ -226,7 +226,8 @@ end 'loop'
   iterator on in place: the next loop goes on where the last one stopped. An `advance(mutates self)` then changes the
   collection, which must be a `var`, a `mutates` parameter or a field of a mutable `self` (**E2013**, and **E3197** for a
   frozen value; an interface's requirement must be `createIterator(mutates self)`), and a loop over the same collection
-  inside the body is **E3186**.
+  inside the body is **E3186**. An iterator that is lent only to be read, as one in a `let` field is, cannot be moved on
+  (**E2013**; see [Returning a Borrowed Place](/docs/language/ownership-and-borrowing/#returning-a-borrowed-place)).
 - Write `_` for a variable you do not need: `for _ in items 'loop'`, `for (key, _) in pairs 'loop'`.
 
 ## Break and Continue

@@ -373,7 +373,7 @@ function lendsInSelf(mutates c Checker, p ast.Project, ms ast.ModuleState, f ast
 		let id = n as ast.NodeID
 		if ms.tree().kindOf(id) != ast.NodeKind.returnStmt then continue 'nodes'
 		let value = ast.returnStmtValue(ms.tree(), id: id)
-		if value == 0 or not placeInSelf(c, p: p, ms: ms, e: value, calls: calls) then return Option.none
+		if value == 0 or not placeInSelf(c, p: p, ms: ms, e: value, owner: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).ownerTy, calls: calls) then return Option.none
 		if not writableAs(p, ms: ms, t: ast.nodeType(c.typing, node: value), want: declared, targetReads: c.reads) then return Option.none
 		lent = try lent + 1 otherwise lent
 	end 'nodes'
@@ -417,28 +417,32 @@ function lendsReceiverByAddress(c Checker, p ast.Project, ms ast.ModuleState, in
 	return info.kind != ast.CallKind.callBound and ast.lendsByAddress(p, typing: c.typing, module: c.modID, ft: ms.funcs, funcReads: p.funcs, f: info.fn)
 end 'lendsReceiverByAddress'
 
-// placeInSelf is whether e is a place inside self that has a word of its own: a field of self or of such a place, or what a
-// call of a method gives of one, where that method, which it adds to calls, lends by address. Self itself is the caller's,
-// passed as a value.
-function placeInSelf(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, mutates calls ast.FuncIDList) returns bool
+// placeInSelf is whether e is a place inside self that has a word of its own and that no let field leads to: a field of
+// self, a type owner, or of such a place, or what a call of a method gives of one, where that method, which it adds to
+// calls, lends by address. Self itself is the caller's, passed as a value.
+function placeInSelf(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, owner ast.TypeID, mutates calls ast.FuncIDList) returns bool
 	var at = ast.through(ms.tree(), e: e)
 	var steps = 0 as Count
+	var fields = PathSteps.create(0)
 	while true 'walk'
 		if ast.typeKind(ms.types, reads: p.types, t: ast.nodeType(c.typing, node: at)) == ast.TypeKind.builtinFrozen 'frozen'
 			return false
 		end 'frozen'
 		let k = ms.tree().kindOf(at)
 		if k == ast.NodeKind.nameExpr 'name'
-			return c.typing.names.has(at as Count) and nameInfoOf(c.typing, node: at).kind == ast.NameKind.nameSelfField
+			if not c.typing.names.has(at as Count) or nameInfoOf(c.typing, node: at).kind != ast.NameKind.nameSelfField then return false
+			fields.push(PathStep.fieldOf(owner, field: nameInfoOf(c.typing, node: at).fieldIndex))
+			return not firstLetField(p, ms: ms, steps: fields).isSome()
 		end 'name'
 		if k == ast.NodeKind.memberExpr 'member'
-			if not c.typing.members.has(at as Count) or (try c.typing.members.get(at as Count) otherwise panic("table: no value was recorded for the key")).kind != ast.MemberKind.memberField 'notField'
-				return false
-			end 'notField'
+			if not c.typing.members.has(at as Count) then return false
+			let member = c.typing.members.expect(at as Count, what: "member")
+			if member.kind != ast.MemberKind.memberField then return false
+			fields.push(PathStep.fieldOf(member.ownerTy, field: member.fieldIndex))
 			at = ast.through(ms.tree(), e: ast.memberExprObj(ms.tree(), id: at))
 			steps = try steps + 1 otherwise steps
 		end 'member' else if k == ast.NodeKind.selfExpr 'self'
-			return steps > 0
+			return steps > 0 and not firstLetField(p, ms: ms, steps: fields).isSome()
 		end 'self' else if k == ast.NodeKind.callExpr and c.typing.calls.has(at as Count) 'call'
 			let info = (try c.typing.calls.get(at as Count) otherwise panic("table: no value was recorded for the key"))
 			if info.kind == ast.CallKind.callBound then return false
