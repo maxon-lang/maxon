@@ -234,6 +234,10 @@ it, so its first build with this release reports none of the changes below. `max
   a change through it is `E3943` or `E3102`. While a closure that reads the variable lives, replacing the element is `E3186`.
   Fix: read what the call needs into a `let` before the loop or pass a `.clone()`; change the element after the last use of
   the `let`, or before the closure is made; await the coroutine first.
+- A loop that is not unrolled and gives two variables lent tuples of twelve interface values each, each tuple made from
+  the other variable's values (`t = turn(u.0, ...)`, then `u = turn(t.0, ...)`), is `E5001` on x64: it needs 15 registers
+  of 14. 0.6.0 compiled it.
+  Fix: hold at most eleven interface values in each such tuple, or give only one of the two variables a new tuple in a pass.
 
 #### Tables and keys
 
@@ -867,11 +871,12 @@ it, so its first build with this release reports none of the changes below. `max
 - **An `async` call takes a view**, such as a slice of an array. What the view borrows is lent until the `await`. The promise
   of a call that takes one at a `let` parameter stays in the scope that starts it (`E3212`).
 - **An `async` call gives a value that holds a borrow**, such as a view or an iterator. What the `await` gives borrows what
-  the result of a direct call would.
+  the result of a direct call would, and the promise stays in the scope that starts it (`E3212`).
 - **Values that cannot be dropped cross interface handles.** A `File` or another such value is sent through `I.handle`, and
   a failed send gives it back.
 - **The types a service makes can be named**, such as `Worker.work.awaitError` and, for a generic service,
-  `Box.request with Small`.
+  `Box.request with Small`. Every service's message union, `Api.Message`, is named from any module, and a generic
+  service's through a typealias of an instance, `SmallBox.Message`.
 - **Two testing variables of the runtime**: `MAXON_AFFINITY=I` runs a program on one logical processor (Windows and Linux),
   and `MAXON_ASYNC_TRACE=held` makes the order of an `--async-trace` run on one processor repeatable.
 - **HTTP admission and TLS security.** `HttpHandler.admit` refuses a request from its head, before the body is read, with
@@ -950,7 +955,10 @@ it, so its first build with this release reports none of the changes below. `max
 - A build from the build cache could accept a program that `maxon check` refuses, as when an edit in one module stopped a
   function from panicking: the executable then died on an illegal instruction.
 - A build from the build cache could keep a sender's old code when an edit made a message of another module start or stop
-  deferring its reply with `reply.later()`: the program then stopped with a deadlock, or its `await` threw `ReplyStopped`.
+  deferring its reply with `reply.later()`: the program then stopped with a deadlock, or its `await` gave an empty value.
+- In a loop, a `let` or `var` bound to an interface value that a function lent back (`returns borrowed`), alone or in a
+  tuple, could read what a later run of that call lent: after `let a = pick(z)` and then `z = pick(other)`, `a` showed
+  `other`.
 - The diagnostics of `maxon test` name your files, where they named copies of them under `.maxon/test/staged/`.
 - `maxon check` of a `.maxproj` or `.maxtasks` file reported `E3001: No 'main' function found`.
 - `maxon check --tests` and `maxon fix` of a project of tests that has no `main` reported `E3001`.
@@ -972,8 +980,14 @@ it, so its first build with this release reports none of the changes below. `max
   `threadFrees()`, `threadBytes()` and `thread()` read the system thread's heap, counting what other green threads did on it.
 - A union case payload with no type (`a(x)`) is a syntax error, `E2010`; it crashed the compiler.
 - A `mutates self` method in an extension of `String` compiles; it crashed the compiler.
-- Parameter defaults that need each other are `E2012`, and so is a raw value whose closure reads what holds it; both crashed
-  the compiler.
+- Parameter defaults that need each other are `E2012`, and so are a raw value whose closure reads what holds it and a
+  constant that holds itself through a field's default; each crashed the compiler.
+- A static called through a generic type's bare name compiles where its code needs nothing of the type argument left open;
+  it was `E3162`.
+- A generic service's message made where nothing names its instance is `E3162` where the code that makes its payload needs
+  the type argument (`sizeof`, a call through a bound, an interpolation); it crashed the compiler.
+- `maxon interp` reported a memory-model violation in a correct program that drops a record holding a view of an array, or
+  that clones an interface value of a record held in place in another, or of one that a loop variable or a binding borrows.
 - A comparison whose `equals` or `compare` returns a borrowed value (`returns borrowed bool`) reads the value; it tested the
   address of the place, so `a == b` was true whatever the method said.
 - A comparison whose `equals` or `compare` throws, and a `Type from` literal whose `init` throws, need a `try` (`E3057`), and an
