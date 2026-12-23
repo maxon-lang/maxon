@@ -8,7 +8,8 @@
 # every mode then runs whole. A job fails when a shard finds a failure; it names the lowest failing seed and the command that
 # reproduces it in its summary, and keeps the shards' logs and the failing programs as an artifact of its own. The modes are jobs
 # of their own, so that each has a bound of its own. It writes nothing to the repository, and opens an issue only for a job near
-# its time limit.
+# its time limit. `fuzz --services` is a job on that runner too, which runs every send graph of its lane in one process: it takes no
+# seed and no range.
 name: nightly-fuzz
 
 on:
@@ -389,9 +390,37 @@ jobs:
           retention-days: 30
           overwrite: true
 
+  # The services mode: every send graph of the lane, of which the gate runs a sample. It takes no seed and no range: the graphs are
+  # the same every night, and it runs them under the interpreter, whose schedules are the same on every host.
+  fuzz-services:
+    needs: [prepare]
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/nightly-fuzz-compiler
+        with:
+          cross-built: "false"
+      - name: Fuzz
+        timeout-minutes: 45
+        env:
+          FUZZ_OUT: ${{ runner.temp }}/fuzz
+        run: |
+          set -o pipefail
+          mkdir -p "$FUZZ_OUT"
+          "$FUZZ_COMPILER" fuzz --services 2>&1 | tee "$FUZZ_OUT/services.log"
+      - uses: actions/upload-artifact@v6
+        if: failure()
+        with:
+          name: fuzz-services-failures
+          path: ${{ runner.temp }}/fuzz
+          if-no-files-found: ignore
+          retention-days: 30
+          overwrite: true
+
   verdict:
     if: always()
-    needs: [prepare, cross-built-compiler, fuzz, fuzz-waits, fuzz-ownership, fuzz-modules, fuzz-stacks, fuzz-splits, fuzz-scheduler, fuzz-brands, fuzz-mutants]
+    needs: [prepare, cross-built-compiler, fuzz, fuzz-waits, fuzz-ownership, fuzz-modules, fuzz-stacks, fuzz-splits, fuzz-scheduler, fuzz-brands, fuzz-mutants, fuzz-services]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
