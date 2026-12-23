@@ -237,6 +237,15 @@ export type Outcome
 	// frees is every value freed, in the order it was freed: a string by its text, anything else by its kind. Only a run that
 	// asked for it keeps them.
 	export var frees as ast.StringList
+	// objectRows and cellRows are how many rows the columns of the heap's objects and cells came to, which is the most the run
+	// held at once, the unused row 0 of each and what no sweep had given back yet included. sweeps is how many sweeps it made.
+	export var objectRows as Count
+	export var cellRows as Count
+	// tableRows are how many rows each table that a sweep gives rows back of came to (RowKind), in the order of its kinds.
+	export var tableRows as project.CountList
+	export var sweeps as Count
+	// heldBytes is about the most bytes that the run's heap and tables held at once, as the interpreter counts them.
+	export var heldBytes as Count
 	// behaviours is how many behaviours the program scheduled, so a caller knows whether the schedule mattered.
 	export var behaviours as Count
 	// choices is how many draws of the run had more than one answer to give (the count of a partial transfer, the order of a
@@ -257,7 +266,7 @@ export type Outcome
 	export var oracleFailures as OracleFailures
 
 	export static function new() returns Outcome
-		return Outcome{stdout: "", stderr: "", exitCode: 0, timedOut: false, unmodelled: Option.none, deadlocked: false, signalled: Option.none, uncheckedAccess: false, leaksAlone: false, violations: ViolationReports.create(0), frees: ast.StringList.create(0), behaviours: 0, choices: 0, splitLoops: 0, steps: 0, turns: 0, visits: 0, queueMoves: 0, hookNames: ast.StringList.create(0), hookRuns: project.CountList.create(0), oracleFailures: OracleFailures.create(0)}
+		return Outcome{stdout: "", stderr: "", exitCode: 0, timedOut: false, unmodelled: Option.none, deadlocked: false, signalled: Option.none, uncheckedAccess: false, leaksAlone: false, violations: ViolationReports.create(0), frees: ast.StringList.create(0), objectRows: 0, cellRows: 0, tableRows: project.CountList.create(0), sweeps: 0, heldBytes: 0, behaviours: 0, choices: 0, splitLoops: 0, steps: 0, turns: 0, visits: 0, queueMoves: 0, hookNames: ast.StringList.create(0), hookRuns: project.CountList.create(0), oracleFailures: OracleFailures.create(0)}
 	end 'new'
 
 	// seedMatters is whether the seed could have given the run another result: it scheduled behaviours, drew among answers or split
@@ -284,7 +293,7 @@ end 'Outcome'
 // fault, as a leak is: main ends and waits for what it started (an owner's wait, an await) before it returns. What they hold
 // is not reported again as leaks, and the oracles of a run that ended are not asked.
 function liveAtMainEnd(mutates vm Vm)
-	let queued = try vm.pending + mutedBehaviours(vm).count() otherwise panic("interp: a count past a word")
+	let queued = try vm.pending + mutedCount(vm) otherwise panic("interp: a count past a word")
 	let message = "main returned while {vm.live.linked} threads and {queued} queued messages had still to run: main ends and waits for what it started before it returns"
 	vm.violations.push(Violation.make(leak, fn: 0, block: 0, instr: 0, message: message))
 end 'liveAtMainEnd'
@@ -301,8 +310,7 @@ end 'layoutFaults'
 // leaks are the values still live when the program has ended, which no owner freed.
 function leaks(mutates vm Vm)
 	var count = 0 as Count
-	for o in 1 upto vm.h.oKind.count() 'objects'
-		if vm.h.oFreedFlagAt(o) or vm.h.oImmortalAt(o) then continue 'objects'
+	for o in vm.h.liveInOrder() 'objects'
 		count = table.successor(count)
 		if count <= ir.maxLeaksReported 'reported'
 			var owner = "no owner holds it"
@@ -382,10 +390,34 @@ export function targetOf(p ast.Project) returns ast.Target
 	return p.targetReadBy(unrecorded).clone()
 end 'targetOf'
 
+// Sweeping is when a run gives back what nothing names (reclaim.maxon): once a sweep is due, or, for a test, once anything
+// was made, so that what is given back is taken at once (Heap.sweepEagerly), or before every instruction, with what it gave
+// back poisoned (Heap.startPoisoning).
+export enum Sweeping
+	whenDue
+	eagerly
+	everyInstruction
+end 'Sweeping'
+
+// sweepVariable is a testing aid (CLI_REFERENCE.md, "Environment Variables"), which runs any test or program under
+// Sweeping.everyInstruction by hand.
+let sweepVariable = "MAXON_INTERP_SWEEP"
+
+let sweepEveryInstruction = "every-instruction"
+
+// sweepsEveryInstruction is whether a run asked to sweep as sweeping says does so before every instruction.
+function sweepsEveryInstruction(sweeping Sweeping) returns bool
+	let asked = try Process.environmentVariable(sweepVariable) otherwise ""
+	if asked != "" and asked != sweepEveryInstruction 'unknown'
+		panic("interp: {sweepVariable} is '{asked}', and its only value is '{sweepEveryInstruction}': unset it, or set it to {sweepEveryInstruction}")
+	end 'unknown'
+	return asked != "" or sweeping == Sweeping.everyInstruction
+end 'sweepsEveryInstruction'
+
 // run is runChecked's outcome, which an oracle of backpressure, the held wait oracle or the race oracle (races) that failed
 // makes an internal error: a fault of the model, of the design or of the checker, which the seed reproduces.
-export function run(p ast.Project, modules backend.FunctionLists, entry ast.FuncID, stepLimit Count, seed ir.Word, wantFrees bool, races bool, stdin String, hash HashPinning) returns Outcome
-	let out = runChecked(p, modules: modules, entry: entry, stepLimit: stepLimit, seed: seed, wantFrees: wantFrees, races: races, stdin: stdin, hash: hash)
+export function run(p ast.Project, modules backend.FunctionLists, entry ast.FuncID, stepLimit Count, seed ir.Word, wantFrees bool, races bool, stdin String, hash HashPinning, sweeping Sweeping = Sweeping.whenDue) returns Outcome
+	let out = runChecked(p, modules: modules, entry: entry, stepLimit: stepLimit, seed: seed, wantFrees: wantFrees, races: races, stdin: stdin, hash: hash, sweeping: sweeping)
 	if out.oracleFailures.count() > 0 'failed'
 		var input = ""
 		if stdin != "" then input = " with the standard input {Strconv.quote(stdin)}"
@@ -411,7 +443,7 @@ end 'oracleFailuresText'
 // runs the race oracle, which costs a run that forks about a tenth of its time, so only the test lanes and fuzz ask for it.
 // hash is where its hash comes from: drawn, or pinned as a program built with --hash-env is by MAXON_HASH_SEED and MAXON_HASH_TIER.
 // The oracles that failed are the outcome's to judge, for a caller whose verdict depends on which failed (the fuzz lanes).
-export function runChecked(p ast.Project, modules backend.FunctionLists, entry ast.FuncID, stepLimit Count, seed ir.Word, wantFrees bool, races bool, stdin String, hash HashPinning) returns Outcome
+export function runChecked(p ast.Project, modules backend.FunctionLists, entry ast.FuncID, stepLimit Count, seed ir.Word, wantFrees bool, races bool, stdin String, hash HashPinning, sweeping Sweeping = Sweeping.whenDue) returns Outcome
 	var prog = Program.new()
 	var paths = CountLists.create(0)
 	prepareProgram(prog, paths: paths, p: p, modules: modules, entry: entry)
@@ -419,6 +451,9 @@ export function runChecked(p ast.Project, modules backend.FunctionLists, entry a
 	let argv = [machine.files.executableText.clone()]
 	var vm = Vm.new(prog, limit: stepLimit, argv: argv, seed: seed, stdin: stdin.toByteArray(), machine: machine)
 	vm.race.enabled = races
+	vm.keepsFrees = wantFrees
+	if sweeping == Sweeping.eagerly then vm.h.sweepEagerly()
+	if sweepsEveryInstruction(sweeping) then vm.sweepAlways()
 	vm.hash.pinning = hash.clone()
 	layoutFaults(vm)
 	var job = Interp.new(vm)
@@ -428,6 +463,17 @@ export function runChecked(p ast.Project, modules backend.FunctionLists, entry a
 	var out = Outcome.new()
 	out.stdout = String.from(job.m.vm.stdout)
 	out.stderr = String.from(job.m.vm.stderr)
+	out.objectRows = job.m.vm.h.oKind.count()
+	out.cellRows = job.m.vm.h.cellWords.count()
+	job.m.vm.h.noteContents()
+	var held = job.m.vm.h.mostHeld()
+	for kind in RowKind.allCases 'tables'
+		let rows = poolOf(job.m.vm, kind: kind).count()
+		out.tableRows.push(rows)
+		held = try held + rows * rowBytes(kind) otherwise panic("interp: the bytes held are past a word")
+	end 'tables'
+	out.heldBytes = held
+	out.sweeps = job.m.vm.sweeps
 	out.steps = job.m.vm.steps
 	out.turns = job.m.vm.turns
 	out.visits = job.m.vm.visits
@@ -459,10 +505,6 @@ export function runChecked(p ast.Project, modules backend.FunctionLists, entry a
 		if violation.kind != leak then out.leaksAlone = false
 	end 'violations'
 	out.oracleFailures = job.m.vm.oracleFailures.clone()
-	if wantFrees 'frees'
-		for free in job.m.vm.frees 'each'
-			out.frees.push(freeLabel(job.m.vm, o: free))
-		end 'each'
-	end 'frees'
+	out.frees = job.m.vm.frees.clone()
 	return out
 end 'runChecked'

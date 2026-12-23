@@ -379,6 +379,28 @@ function setsFailIndex(mutates f Fn, part ir.Reg, index ir.Reg)
 	f.emit(ir.newStoreField(part, offset: ir.partFailIndexOffset, src: index, borrow: false))
 end 'setsFailIndex'
 
+// firstPass starts a loop over the indices from the one in low up to the one in past, and goes on in the block of a pass: it gives
+// the slot of the index, the block that tests for one more pass, the index of the pass and the block after the last.
+function firstPass(mutates fn Fn, low ir.Reg, past ir.Reg) returns (Count, ir.BlockID, ir.Reg, ir.BlockID)
+	let slot = fn.slot(ir.IrKind.kindScalar)
+	fn.store(slot, v: low)
+	let top = fn.b.newBlock()
+	fn.b.terminate(fn.cur, t: ir.newJump(top))
+	fn.cur = top
+	let index = fn.load(slot)
+	let (pass, done) = branchOn(fn, op: ir.CmpOp.cmpLt, left: index, right: past)
+	fn.cur = pass
+	return (slot, top, index, done)
+end 'firstPass'
+
+// nextPass ends a pass of a loop, whose index the slot holds: the next one starts at the block top.
+function nextPass(mutates fn Fn, slot Count, index ir.Reg, top ir.BlockID)
+	let one = fn.konst(1)
+	let next = fn.binary(ir.BinOp.binAdd, left: index, right: one, fail: ir.noBlock)
+	fn.store(slot, v: next)
+	fn.b.terminate(fn.cur, t: ir.newJump(top))
+end 'nextPass'
+
 // Walk is the chunk code of a parallel loop being built, which walks the indices of its part in order: the function, in the
 // block of a pass, the block that tests for one more, the slot of the index, and the registers of the part, of the loop's
 // environment and of the index of the pass.
@@ -395,13 +417,8 @@ type Walk
 		let env = partWord(fn, obj: part, offset: ir.partEnvOffset, kind: ir.IrKind.kindScalar)
 		let low = partWord(fn, obj: part, offset: ir.partLowOffset, kind: ir.IrKind.kindScalar)
 		let high = partWord(fn, obj: part, offset: ir.partHighOffset, kind: ir.IrKind.kindScalar)
-		let slot = fn.slot(ir.IrKind.kindScalar)
-		fn.store(slot, v: low)
-		let top = fn.b.newBlock()
-		fn.b.terminate(fn.cur, t: ir.newJump(top))
-		fn.cur = top
-		let index = fn.load(slot)
-		let (pass, done) = branchOn(fn, op: ir.CmpOp.cmpLt, left: index, right: high)
+		let (slot, top, index, done) = firstPass(fn, low: low, past: high)
+		let pass = fn.cur
 		fn.cur = done
 		let zero = fn.konst(0)
 		fn.b.terminate(fn.cur, t: ir.newRet(zero))
@@ -411,10 +428,7 @@ type Walk
 
 	// done ends the pass and gives the chunk code.
 	function done(mutates self) returns ir.IrFunction
-		let one = fn.konst(1)
-		let next = fn.binary(ir.BinOp.binAdd, left: index, right: one, fail: ir.noBlock)
-		fn.store(slot, v: next)
-		fn.b.terminate(fn.cur, t: ir.newJump(top))
+		nextPass(fn, slot: slot, index: index, top: top)
 		return fn.b.finish()
 	end 'done'
 end 'Walk'

@@ -18,7 +18,9 @@ let interruptCancelled = -1 as ir.Word
 
 // A Watch is a watch of a set of signals, bit n for the number n: its pending set, the thread parked in next on it, the posted
 // record it is armed with or whose message is queued and has not started (and which of the two), and whether it was cancelled.
+// number is how many watches were made before it, plus one.
 type Watch
+	var number as Count
 	var mask as Count
 	var pending as Count
 	var waiter as Count
@@ -26,9 +28,14 @@ type Watch
 	var posted as bool
 	var live as bool
 
-	static function make(mask Count) returns Watch
-		return Watch{mask: mask, pending: 0, waiter: 0, record: 0, posted: false, live: true}
+	static function make(mask Count, number Count) returns Watch
+		return Watch{number: number, mask: mask, pending: 0, waiter: 0, record: 0, posted: false, live: true}
 	end 'make'
+
+	// poisoned is what the row of a watch that was given back holds in a run that takes no row again.
+	static function poisoned() returns Watch
+		return Watch{number: noRow, mask: noRow, pending: noRow, waiter: noRow, record: noRow, posted: false, live: false}
+	end 'poisoned'
 end 'Watch'
 
 typealias Watches = Array with Watch
@@ -36,7 +43,9 @@ typealias Watches = Array with Watch
 // InterruptWatches are the watches by their word from 1, the signals that were sent and the hub has not taken (a bit each), the
 // draws that say at which turn the hub's step runs, and, by thread, where its wait in a next is, its watch and its deadline.
 type InterruptWatches
+	var pool as RowPool
 	var rows as Watches
+	var made as Count
 	var words as Count
 	var draws as Rng
 	var waitEnds as WaitEnds
@@ -44,10 +53,33 @@ type InterruptWatches
 	var deadlines as ir.WordList
 
 	static function new(seed ir.Word) returns InterruptWatches
-		var watches = InterruptWatches{rows: Watches.create(0), words: 0, draws: Rng.stream(seed, lo: hubStream), waitEnds: WaitEnds.create(0), waitWatches: project.CountList.create(0), deadlines: ir.WordList.create(0)}
-		watches.rows.push(Watch.make(0))
+		var watches = InterruptWatches{pool: RowPool.new(), rows: Watches.create(0), made: 0, words: 0, draws: Rng.stream(seed, lo: hubStream), waitEnds: WaitEnds.create(0), waitWatches: project.CountList.create(0), deadlines: ir.WordList.create(0)}
+		watches.rows.push(Watch.make(0, number: 0))
 		return watches
 	end 'new'
+
+	// add is the word of a new watch of a set of signals.
+	function add(mutates self, mask Count) returns Count
+		let w = pool.take()
+		made = table.successor(made)
+		putRow(rows, at: w, value: Watch.make(mask, number: made))
+		return w
+	end 'add'
+
+	function giveBack(mutates self, w Count, poisoning bool)
+		pool.giveBack(w, again: not poisoning)
+		if poisoning then table.setItemAt(rows, at: w, value: Watch.poisoned())
+	end 'giveBack'
+
+	// newestFirst are the live watches, the one made last first.
+	function newestFirst() returns project.CountList
+		var live = project.CountList.create(0)
+		for w in 1 upto rows.count() 'watches'
+			if self.at(w).live then live.push(w)
+		end 'watches'
+		live.sortBy(function(a Count, b Count) gives table.countOrder(self.at(b).number, b: self.at(a).number))
+		return live
+	end 'newestFirst'
 
 	function at(w Count) returns borrowed Watch
 		return try rows.get(w) otherwise panic("interp: no watch {w}")
@@ -91,6 +123,11 @@ type InterruptWatches
 		try waitWatches.set(t, value: w) otherwise panic("interp: no wait of thread {t}")
 		waitEnds.set(t, value: ending)
 	end 'setWait'
+
+	// forgetThread takes away what is kept of thread t, whose id another will have.
+	function forgetThread(mutates self, t Count)
+		if t < waitEnds.count() then self.setWait(t, w: 0, ending: WaitEnd.none)
+	end 'forgetThread'
 
 	function setDeadline(mutates self, t Count, at ir.Word)
 		try deadlines.set(t, value: at) otherwise panic("interp: no wait of thread {t}")
@@ -136,7 +173,7 @@ let windowsCloseSignal = 15 as Count
 // watchArg is the live watch an entry is given as its argument i.
 function watchArg(vm Vm, f ir.IrFunction, x ir.Instr, i Count) returns Count
 	let w = countArg(vm, f: f, x: x, i: i)
-	if w == 0 or w >= vm.watches.rows.count() or not vm.watches.at(w).live then panic("interp: {w} is no live watch of interrupts")
+	if not vm.watches.pool.has(w) or not vm.watches.at(w).live then panic("interp: {w} is no live watch of interrupts")
 	return w
 end 'watchArg'
 
@@ -145,8 +182,8 @@ end 'watchArg'
 function entryOsInterruptWatch(mutates vm Vm, f ir.IrFunction, x ir.Instr)
 	let mask = countArg(vm, f: f, x: x, i: 0)
 	requireWatchable(vm, mask: mask)
-	let w = vm.watches.rows.count()
-	vm.watches.rows.push(Watch.make(mask))
+	vm.chargeRow(RowKind.watches)
+	let w = vm.watches.add(mask)
 	let record = countArg(vm, f: f, x: x, i: 1)
 	if record != 0 'armed'
 		if listArmed(vm, record: record) 'listed'
@@ -328,11 +365,9 @@ function deliverHub(mutates vm Vm) returns bool
 	let came = vm.watches.words
 	if came == 0 then return false
 	vm.watches.words = 0
-	var w = vm.watches.rows.count()
-	while w > 1 'watches'
-		w = table.predecessor(w)
+	for w in vm.watches.newestFirst() 'watches'
 		let given = came and vm.watches.at(w).mask
-		if not vm.watches.at(w).live or given == 0 then continue 'watches'
+		if given == 0 then continue 'watches'
 		vm.watches.at(w).pending = vm.watches.at(w).pending or given
 		watchPosts(vm, w: w)
 		let parked = vm.watches.at(w).waiter

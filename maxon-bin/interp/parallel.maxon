@@ -48,12 +48,14 @@ typealias ReportQueues = Array with ByteArrays
 typealias LoopReportsList = Array with LoopReports
 
 // ParallelJobs are the parallel loops that run, by their row from 1: the thread that waits for one, the promise row and the
-// part of each worker, the chunk code, the count of indices, the size and the number of the chunks and the next to take,
+// part of each worker, the racer of each chunk in a run with the race oracle, the chunk code, the count of indices, the size and the number of the chunks and the next to take,
 // the lowest index that failed with its error's word, a number and the box of an error union, and its reports.
 type ParallelJobs
+	var pool as RowPool
 	var caller as project.CountList
 	var rows as CountLists
 	var parts as CountLists
+	var racers as CountLists
 	var code as project.CountList
 	var count as project.CountList
 	var size as project.CountList
@@ -65,27 +67,46 @@ type ParallelJobs
 	var reports as LoopReportsList
 
 	static function new() returns ParallelJobs
-		var j = ParallelJobs{caller: project.CountList.create(0), rows: CountLists.create(0), parts: CountLists.create(0), code: project.CountList.create(0), count: project.CountList.create(0), size: project.CountList.create(0), chunks: project.CountList.create(0), next: project.CountList.create(0), failIndex: project.CountList.create(0), failN: ir.WordList.create(0), failR: ir.WordList.create(0), reports: LoopReportsList.create(0)}
-		_ = j.add(0, chunkCode: 0, indices: 0, chunkSize: 0, chunkCount: 0, reportsOf: LoopReports.make(0, outerChunk: 0, chunks: 0))
+		var j = ParallelJobs{pool: RowPool.new(), caller: project.CountList.create(0), rows: CountLists.create(0), parts: CountLists.create(0), racers: CountLists.create(0), code: project.CountList.create(0), count: project.CountList.create(0), size: project.CountList.create(0), chunks: project.CountList.create(0), next: project.CountList.create(0), failIndex: project.CountList.create(0), failN: ir.WordList.create(0), failR: ir.WordList.create(0), reports: LoopReportsList.create(0)}
+		j.writeRow(PutRow.row, at: 0, t: 0, chunkCode: 0, indices: 0, chunkSize: 0, chunkCount: 0, reportsOf: LoopReports.make(0, outerChunk: 0, chunks: 0))
 		return j
 	end 'new'
 
 	function add(mutates self, t Count, chunkCode Count, indices Count, chunkSize Count, chunkCount Count, consumes reportsOf LoopReports) returns Count
-		let row = caller.count()
-		caller.push(t)
-		rows.push(project.CountList.create(0))
-		parts.push(project.CountList.create(0))
-		code.push(chunkCode)
-		count.push(indices)
-		size.push(chunkSize)
-		chunks.push(chunkCount)
-		next.push(0)
-		failIndex.push(noFailedIndex)
-		failN.push(0)
-		failR.push(0)
-		reports.push(reportsOf)
-		return row
+		let at = pool.take()
+		self.writeRow(PutRow.row, at: at, t: t, chunkCode: chunkCode, indices: indices, chunkSize: chunkSize, chunkCount: chunkCount, reportsOf: reportsOf)
+		return at
 	end 'add'
+
+	function writeRow(mutates self, row Row, at Count, t Count, chunkCode Count, indices Count, chunkSize Count, chunkCount Count, consumes reportsOf LoopReports) uses Row where Row implements RowWrite
+		row.count(caller, at: at, value: t)
+		putRow(rows, at: at, value: project.CountList.create(0))
+		putRow(parts, at: at, value: project.CountList.create(0))
+		putRow(racers, at: at, value: project.CountList.create(0))
+		row.count(code, at: at, value: chunkCode)
+		row.count(count, at: at, value: indices)
+		row.count(size, at: at, value: chunkSize)
+		row.count(chunks, at: at, value: chunkCount)
+		row.count(next, at: at, value: 0)
+		row.count(failIndex, at: at, value: noFailedIndex)
+		row.number(failN, at: at, value: 0)
+		row.number(failR, at: at, value: 0)
+		putRow(reports, at: at, value: reportsOf)
+	end 'writeRow'
+
+	function giveBack(mutates self, at Count, poisoning bool)
+		pool.giveBack(at, again: not poisoning)
+		if poisoning then self.writeRow(PoisonedRow.row, at: at, t: 0, chunkCode: 0, indices: 0, chunkSize: 0, chunkCount: 0, reportsOf: LoopReports.make(noRow, outerChunk: 0, chunks: 0))
+	end 'giveBack'
+
+	// racerAt is the racer of a chunk of a loop.
+	function racerAt(at Count, chunk Count) returns Count
+		return try self.racersAt(at).get(chunk) otherwise panic("interp: chunk {chunk} of a parallel loop is no racer")
+	end 'racerAt'
+
+	function racersAt(at Count) returns borrowed project.CountList
+		return try racers.get(at) otherwise panic("ParallelJobs.racers: an index past the end")
+	end 'racersAt'
 
 	function callerAt(at Count) returns borrowed Count
 		return try caller.get(at) otherwise panic("ParallelJobs.caller: an index past the end")
@@ -176,15 +197,18 @@ function runParallel(mutates vm Vm, f ir.IrFunction, x ir.Instr, cap Count) thro
 			return
 		end 'running'
 	end 'workers'
-	raceJoinChunks(vm, job: job, chunks: vm.parallels.chunkAt(job))
+	raceJoinChunks(vm, job: job)
 	let parts = vm.parallels.partAt(job).clone()
 	for k in 0 upto parts.count() 'parts'
 		vm.h.markEnded(parts.get(k), site: vm.site())
 	end 'parts'
 	vm.threadAt(t).joining = 0
+	// A sweep looks at the parts and the error of a loop only while its caller joins it.
+	table.setItemAt(vm.parallels.parts, at: job, value: project.CountList.create(0))
 	vm.parallels.reportsAt(job).queues = ReportQueues.create(0)
 	let n = vm.parallels.failNAt(job)
 	let w = vm.parallels.failRAt(job)
+	table.setItemAt(vm.parallels.failR, at: job, value: 0)
 	vm.setWords(result(x), n: n, w: w)
 end 'runParallel'
 
@@ -205,6 +229,7 @@ function startJob(mutates vm Vm, f ir.IrFunction, x ir.Instr, count Count, cap C
 	let chunks = try (count + (size - 1)) / size otherwise panic("interp: a chunk past memory")
 	let workers = try 1 + vm.rng.intN(fewer(fewer(chunks, b: mostWorkers), b: cap)) otherwise panic("interp: workers past memory")
 	let reports = LoopReports.make(vm.threadAt(vm.cur).reportJob, outerChunk: vm.threadAt(vm.cur).reportChunk, chunks: chunks)
+	vm.chargeRow(RowKind.loops)
 	let job = vm.parallels.add(vm.cur, chunkCode: code, indices: count, chunkSize: size, chunkCount: chunks, reportsOf: reports)
 	raceForkChunks(vm, job: job, chunks: chunks)
 	let cancelled = isCancelled(vm)
@@ -219,7 +244,7 @@ function startJob(mutates vm Vm, f ir.IrFunction, x ir.Instr, count Count, cap C
 		thread.startN.push(0)
 		thread.startR.push(handleWord(part))
 		let t = vm.addThread(thread)
-		let row = vm.promises.add(t)
+		let row = vm.addPromise(t)
 		vm.threadAt(t).promise = row
 		if cancelled then try vm.promises.cancelled.set(row, value: true) otherwise panic("Promises.cancelled: an index past the end")
 		vm.parallels.rowAt(job).push(row)
@@ -327,14 +352,24 @@ function chunkEnded(mutates vm Vm, job Count, chunk Count)
 	writeReports(vm, job: job)
 end 'chunkEnded'
 
-// describeChunk names a chunk of a parallel loop by its function and its indices, for a report of a race.
-function describeChunk(vm Vm, job Count, chunk Count) returns String
-	let name = vm.prog.symbolAt(vm.parallels.codeAt(job)).clone()
-	let (low, past) = vm.parallels.boundsAt(job, chunk: chunk)
-	let last = table.predecessor(past)
-	if last == low then return "{name} (iteration {low} of a parallel loop)"
-	return "{name} (iterations {low} to {last} of a parallel loop)"
-end 'describeChunk'
+// ChunkName is what a report names a chunk of a parallel loop by: its function and its indices, from low up to past.
+type ChunkName
+	var fn as Count
+	var low as Count
+	var past as Count
+
+	static function of(vm Vm, job Count, chunk Count) returns ChunkName
+		let (low, past) = vm.parallels.boundsAt(job, chunk: chunk)
+		return ChunkName{fn: vm.parallels.codeAt(job), low: low, past: past}
+	end 'of'
+
+	function text(vm Vm) returns String
+		let name = vm.prog.symbolAt(fn).clone()
+		let last = table.predecessor(past)
+		if last == low then return "{name} (iteration {low} of a parallel loop)"
+		return "{name} (iterations {low} to {last} of a parallel loop)"
+	end 'text'
+end 'ChunkName'
 
 // entryWriteReport writes a text to standard error, in a chunk of a parallel loop once every chunk before it has ended without
 // failing.

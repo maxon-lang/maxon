@@ -9,10 +9,13 @@ end 'siteText'
 
 // objectText is an object, with where it was made, for a report.
 function objectText(vm Vm, o Count) returns String
+	// A row that was given back reads as freed, so whatever uses one comes here to name it.
+	if vm.h.isReclaimed(o) then panic("interp: the object row {o} is used after it was reclaimed")
 	let kind = vm.h.oKindAt(o)
 	let made = siteText(vm, site: vm.h.oAllocAt(o))
-	if kind == kindString then return "string#{o} {Strconv.quote(vm.h.textAt(vm.h.oDataAt(o)))} (made in {made})"
-	return "{ir.boxKindName(kind)}#{o} (made in {made})"
+	let number = vm.h.numberAt(o)
+	if kind == kindString then return "string#{number} {Strconv.quote(vm.h.textAt(vm.h.oDataAt(o)))} (made in {made})"
+	return "{ir.boxKindName(kind)}#{number} (made in {made})"
 end 'objectText'
 
 // cellText is a place, for a report.
@@ -156,12 +159,11 @@ function requireLive(mutates vm Vm, o Count, what String) throws Halt
 	if vm.h.oFreedFlagAt(o) then throw violation(vm, kind: useAfterFree, message: freedText(vm, o: o, what: what))
 end 'requireLive'
 
-// HolderFault is what has become of the structure that a borrow was taken into, since its version was drawn: nothing, a free,
-// a free whose place another value took (a version before the holder's birth), or a change of its structure.
+// HolderFault is what has become of the structure that a borrow was taken into, since its version was drawn: nothing, a free
+// or a change of its structure.
 enum HolderFault
 	sound
 	freed
-	reused
 	changed
 end 'HolderFault'
 
@@ -172,7 +174,6 @@ function holderFaultOf(vm Vm, holder Count, version Count) returns HolderFault
 	// A frame area or a frame box takes new contents in place, which a read is held to word by word (numberRead), and its
 	// words are never another object's.
 	if vm.h.oStampsAt(holder) != 0 then return HolderFault.sound
-	if version < vm.h.oBornAt(holder) then return HolderFault.reused
 	if vm.h.oVersionAt(holder) != version then return HolderFault.changed
 	return HolderFault.sound
 end 'holderFaultOf'
@@ -183,7 +184,6 @@ function requireHolder(mutates vm Vm, holder Count, version Count, borrow String
 	match holderFaultOf(vm, holder: holder, version: version) 'fault'
 		sound then break
 		freed then throw violation(vm, kind: useAfterFree, message: freedText(vm, o: holder, what: what))
-		reused then throw violation(vm, kind: useAfterFree, message: "{what} uses {borrow} a value that was freed, whose place {objectText(vm, o: holder)} holds now")
 		changed then throw violation(vm, kind: staleBorrow, message: "{what} uses {borrow} {objectText(vm, o: holder)} that was taken before the structure changed")
 	end 'fault'
 end 'requireHolder'
@@ -665,7 +665,7 @@ function free(mutates vm Vm, o Count) throws Halt
 			let element = try vm.h.unwatchedElementsAt(data).get(i) otherwise panic("unwatchedElementsAt: index out of range")
 			try freeCell(vm, c: element)
 		end 'each'
-		vm.h.freeElementPlaces(o)
+		vm.h.emptyElementPlaces(o)
 		return
 	end 'array'
 	if kind == kindPromise 'promise'
@@ -683,7 +683,8 @@ end 'free'
 function markFreed(mutates vm Vm, o Count)
 	vm.h.markEnded(o, site: vm.site())
 	try vm.h.oOwner.set(o, value: 0) otherwise panic("Heap.oOwner: an index past the end")
-	vm.frees.push(o)
+	// The label is taken at the free: the row may hold another object by the end of the run.
+	if vm.keepsFrees then vm.frees.push(freeLabel(vm, o: o))
 end 'markFreed'
 
 // freeCell frees what a place owns, as part of freeing the object the place belongs to.

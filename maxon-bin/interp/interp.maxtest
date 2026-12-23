@@ -655,6 +655,12 @@ test 'changing what an argument borrows before the call runs'
 	expectViolation("borrow", out: runAlone(p, main: b.endWith(s), other: callee), kind: "exclusivity", fragments: says("still waiting to use", b: "", c: "", d: ""))
 end 'changing what an argument borrows before the call runs'
 
+// expectStaleElement ends main with a read through element, the address of an element, and holds the run to the violation it is.
+function expectStaleElement(p ast.Project, mutates b Fn, element ir.Reg, kind String, fragments ast.StringList)
+	_ = b.loadAt(element, kind: ir.IrKind.kindScalar)
+	expectViolation("a stale element", out: runMain(p, main: b.idle()), kind: kind, fragments: fragments)
+end 'expectStaleElement'
+
 test 'an address is stale once the array changes'
 	var p = ir.irProject()
 	var b = Fn.main(p)
@@ -664,8 +670,7 @@ test 'an address is stale once the array changes'
 	let element = b.elementAddress(a)
 	let two = b.konst(2)
 	b.insertFront(a, v: two)
-	_ = b.loadAt(element, kind: ir.IrKind.kindScalar)
-	expectViolation("stale", out: runMain(p, main: b.idle()), kind: "stale borrow", fragments: says("before the structure changed", b: "", c: "", d: ""))
+	expectStaleElement(p, b: b, element: element, kind: "stale borrow", fragments: says("before the structure changed", b: "", c: "", d: ""))
 end 'an address is stale once the array changes'
 
 test 'an array that is dropped frees its elements'
@@ -1637,18 +1642,15 @@ test 'an address of a slot is stale once another frame of its function holds the
 	expectViolation("reused", out: out, kind: "stale borrow", fragments: says("argument 0 of the call to use", b: "a slot of leak, which has returned", c: "", d: ""))
 end 'an address of a slot is stale once another frame of its function holds the slot'
 
-// An array that is freed gives the places of its elements to the elements of other arrays: an address taken of an element of
-// the first is a use after free in the second, which holds the same cell.
-test 'an address of an element of a freed array is a use after free once another array holds its place'
+test 'an address of an element of a freed array is a use after free of that array once another array is made'
 	var p = ir.irProject()
 	var b = Fn.main(p)
 	let first = b.arrayOfWord(1)
 	let element = b.elementAddress(first)
 	b.drop(first)
 	_ = b.arrayOfWord(2)
-	_ = b.loadAt(element, kind: ir.IrKind.kindScalar)
-	expectViolation("reused", out: runMain(p, main: b.idle()), kind: "use after free", fragments: says("an address into a value that was freed", b: "", c: "", d: ""))
-end 'an address of an element of a freed array is a use after free once another array holds its place'
+	expectStaleElement(p, b: b, element: element, kind: "use after free", fragments: says("array#1 ", b: "through an address after it was freed at", c: "", d: ""))
+end 'an address of an element of a freed array is a use after free of that array once another array is made'
 
 // namedArea names the frame area of words words at the frame box box, in a register of the kind a lent tuple's is.
 function namedArea(mutates b Fn, box Count, words Count) returns ir.Reg

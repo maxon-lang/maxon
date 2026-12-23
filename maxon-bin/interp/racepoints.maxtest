@@ -353,8 +353,9 @@ function threeWords(mutates p ast.Project, name String, conv ast.Convention, fir
 	return (f, a, b, c)
 end 'threeWords'
 
-// crossingRun is the run, under the oracles, of a coroutine that writes what main reads across a crossing.
-function crossingRun(crossing Crossing, flaw Flaw, seed Count) returns Outcome
+// crossingRun is the run, under the oracles, of a coroutine that writes what main reads across a crossing. between coroutines come
+// and go after the coroutine has passed and before main reads.
+function crossingRun(crossing Crossing, flaw Flaw, seed Count, between ir.Word = 0) returns Outcome
 	var p = ir.irProject()
 	let givesCell = crossing == Crossing.replied or crossing == Crossing.answered or crossing == Crossing.replyDropped
 	let cellKind = ir.IrKind.kindManaged if givesCell else ir.IrKind.kindScalar
@@ -368,11 +369,13 @@ function crossingRun(crossing Crossing, flaw Flaw, seed Count) returns Outcome
 	let (s, lent) = lentSlot(b)
 	let ends = prepared(p, b: b, crossing: crossing)
 	let promise = startedBy(b, body: writerFn, args: regs3(lent, b: ends.first, c: ends.second), runsFirst: true)
+	let passing = comesAndGoes(p)
+	if between > 0 then manyComeAndGo(b, body: passing.decl, count: between)
 	if flaw == Flaw.readsBefore then _ = b.load(s)
 	receives(p, b: b, crossing: crossing, ends: ends)
 	if flaw != Flaw.readsBefore then _ = b.load(s)
 	awaitPromise(b, promise: promise)
-	return runOracles(p, main: b.idle(), others: others1(writerFn), seed: seedOfTest(seed))
+	return runOracles(p, main: b.idle(), others: twoFunctions(writerFn, b: passing), seed: seedOfTest(seed))
 end 'crossingRun'
 
 // requireWhole stops a test whose program did not run to its end: only what it leaves live may be wrong with it.

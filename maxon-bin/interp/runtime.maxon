@@ -158,7 +158,7 @@ function appendRead(mutates vm Vm, b Count, bytes ByteArray)
 	let at = vm.h.oDataAt(b)
 	let length = try vm.h.byteCountAt(at) + bytes.count() otherwise panic("interp: a read past memory")
 	if length > vm.h.oCapacityAt(b) then panic("interp: a read past the room of its buffer, which hasRoom let through")
-	vm.h.changingBufferAt(at).append(bytes.clone())
+	vm.h.extendBuffer(at, bytes: bytes.clone())
 end 'appendRead'
 
 // IndexRoom is where an index may fall in a collection of n: below n for an element, at most n for an insertion.
@@ -280,6 +280,7 @@ function appendText(mutates vm Vm, x ir.Instr, o Count, text String) throws Halt
 		return
 	end 'literal'
 	try restructure(vm, o: o)
+	vm.h.charge(text.byteLength())
 	try vm.h.texts.set(at, value: joined) otherwise panic("Heap.texts: an index past the end")
 	giveRef(vm, x: x, o: o)
 end 'appendText'
@@ -1003,6 +1004,7 @@ function entryBytesInsert(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Hal
 	let byte = try storedByte(vm, b: b, n: argNum(vm, f: f, x: x, i: 2), what: "an insert")
 	try restructure(vm, o: b)
 	vm.h.changingBufferAt(vm.h.oDataAt(b)).insert(i, value: byte)
+	vm.h.charge(1)
 	growCapacity(vm, a: b)
 end 'entryBytesInsert'
 
@@ -1023,7 +1025,7 @@ end 'entryBytesAppend'
 // appendBytes appends bytes to the buffer of the byte array b, which its caller has restructured: the host's own append, whose
 // capacity is the one that the runtime's bytesAppend, which makes room for all of them at once, leaves.
 function appendBytes(mutates vm Vm, b Count, more ByteArray)
-	vm.h.changingBufferAt(vm.h.oDataAt(b)).append(more.clone())
+	vm.h.extendBuffer(vm.h.oDataAt(b), bytes: more.clone())
 	growCapacity(vm, a: b)
 end 'appendBytes'
 
@@ -1077,7 +1079,7 @@ end 'pushCell'
 // pushOwned puts the object o, which no one owns, after the last element of the array arr, in a place of its own that owns it:
 // one insert at the end, which grows the capacity as the runtime's does.
 function pushOwned(mutates vm Vm, arr Count, o Count)
-	let cell = vm.h.newCell(arr)
+	let cell = elementPlace(vm, a: arr)
 	vm.h.cellWords.set(cell, n: 0, r: handleWord(o), lent: false)
 	try vm.h.oOwner.set(o, value: cell) otherwise panic("Heap.oOwner: an index past the end")
 	pushCell(vm, a: arr, c: cell)
@@ -1205,7 +1207,7 @@ function copyObject(mutates vm Vm, o Count, through ir.Word) returns Count throw
 		let out = newArrayRoom(vm, count: cells.count())
 		vm.h.setType(out, m: vm.h.oTypeAt(o))
 		for source in cells 'elements'
-			let dst = vm.h.newCell(out)
+			let dst = elementPlace(vm, a: out)
 			try copyCell(vm, dst: dst, source: source, through: 0, owns: false)
 			vm.h.changingElementsAt(vm.h.oDataAt(out)).push(dst)
 		end 'elements'

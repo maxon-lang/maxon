@@ -11,19 +11,16 @@
 // interrupt hub gives a watch (interrupts.maxon).
 
 // The bits of a posted record's mark: made by `h.post(m)`, cancelled (its start drops what it holds), armed on a timer (whose
-// row the record names), listed on its service's arms, which the service's end takes back, armed on a socket, and armed on an
-// interrupt watch (each of which the record names).
+// row the record names), armed on a socket, and armed on an interrupt watch (each of which the record names).
 let postedMadeBit = 1 as Count
 
 let postedCancelledBit = 2 as Count
 
 let postedOnTimerBit = 4 as Count
 
-let postedListedBit = 8 as Count
+let postedOnSocketBit = 8 as Count
 
-let postedOnSocketBit = 16 as Count
-
-let postedOnWatchBit = 32 as Count
+let postedOnWatchBit = 16 as Count
 
 // The words rt.service.postedStart answers: run the message, or drop what it holds.
 let postedRunWord = 0 as ir.Word
@@ -31,16 +28,18 @@ let postedRunWord = 0 as ir.Word
 let postedDroppedWord = 1 as ir.Word
 
 // PostedRecords are the posted records' columns by the id of their behaviour, rows for the other behaviours being 0: the
-// mark, the service it posts to, and the timer, the socket and the interrupt watch it was armed on.
+// mark, the service it posts to, the timer, the socket and the interrupt watch it was armed on, and its place on its
+// service's arms (listPlaced).
 type PostedRecords
 	var marks as project.CountList
 	var services as project.CountList
 	var timers as project.CountList
 	var sockets as project.CountList
 	var watches as project.CountList
+	var armPlaces as project.CountList
 
 	static function new() returns PostedRecords
-		return PostedRecords{marks: project.CountList.create(0), services: project.CountList.create(0), timers: project.CountList.create(0), sockets: project.CountList.create(0), watches: project.CountList.create(0)}
+		return PostedRecords{marks: project.CountList.create(0), services: project.CountList.create(0), timers: project.CountList.create(0), sockets: project.CountList.create(0), watches: project.CountList.create(0), armPlaces: project.CountList.create(0)}
 	end 'new'
 
 	// made gives behaviour b its row, a posted record to service.
@@ -51,10 +50,29 @@ type PostedRecords
 			timers.push(0)
 			sockets.push(0)
 			watches.push(0)
+			armPlaces.push(0)
 		end 'grow'
-		marks.set(b, value: postedMadeBit)
-		try services.set(b, value: svc) otherwise panic("interp: a posted record past its rows")
+		self.writeRow(PutRow.row, b: b, bits: postedMadeBit, svc: svc)
 	end 'made'
+
+	function writeRow(mutates self, row Row, b Count, bits Count, svc Count) uses Row where Row implements RowWrite
+		row.count(marks, at: b, value: bits)
+		row.count(services, at: b, value: svc)
+		row.count(timers, at: b, value: 0)
+		row.count(sockets, at: b, value: 0)
+		row.count(watches, at: b, value: 0)
+		row.count(armPlaces, at: b, value: 0)
+	end 'writeRow'
+
+	// giveBack takes away the row of behaviour b, whose own is given back.
+	function giveBack(mutates self, b Count, poisoning bool)
+		if b >= marks.count() then return
+		if poisoning 'poisoned'
+			self.writeRow(PoisonedRow.row, b: b, bits: 0, svc: 0)
+		end 'poisoned' else 'emptied'
+			self.writeRow(PutRow.row, b: b, bits: 0, svc: 0)
+		end 'emptied'
+	end 'giveBack'
 
 	// isPosted is whether behaviour b is a posted record.
 	function isPosted(b Count) returns bool
@@ -125,8 +143,10 @@ end 'PostedWatches'
 // keeps, and the armed timers are a min-heap by when each is due and then by that order. A timer that is disarmed stays on
 // the list, dead and off the heap, keeping its place if it is armed again, until the next takeDue sweeps the dead off. next is
 // no later than the earliest armed timer is due, or noTimer while none is armed, so that a turn looks at the heap only once a
-// timer may be due.
+// timer may be due. ended is whether the timer's handle was ended (entryTimerCancel), which its owner does once and names it no more.
 type Timers
+	var pool as RowPool
+	var ended as BoolList
 	var whens as ir.WordList
 	var periods as ir.WordList
 	var armedRecords as project.CountList
@@ -136,31 +156,48 @@ type Timers
 	var heap as project.CountList
 	var heapPlaces as project.CountList
 	var dead as project.CountList
-	var deadMarks as BoolList
+	var deadPlaces as project.CountList
 	var listed as Count
 	var next as ir.Word
 	var armedCount as Count
 
 	static function new() returns Timers
-		var t = Timers{whens: ir.WordList.create(0), periods: ir.WordList.create(0), armedRecords: project.CountList.create(0), inFlights: project.CountList.create(0), onList: BoolList.create(0), seqs: project.CountList.create(0), heap: project.CountList.create(0), heapPlaces: project.CountList.create(0), dead: project.CountList.create(0), deadMarks: BoolList.create(0), listed: 0, next: noTimer, armedCount: 0}
+		var t = Timers{pool: RowPool.new(), ended: BoolList.create(0), whens: ir.WordList.create(0), periods: ir.WordList.create(0), armedRecords: project.CountList.create(0), inFlights: project.CountList.create(0), onList: BoolList.create(0), seqs: project.CountList.create(0), heap: project.CountList.create(0), heapPlaces: project.CountList.create(0), dead: project.CountList.create(0), deadPlaces: project.CountList.create(0), listed: 0, next: noTimer, armedCount: 0}
 		t.heap.push(0)
-		_ = t.add()
+		t.writeRow(PutRow.row, id: 0)
 		return t
 	end 'new'
 
 	// add is a new timer, armed with nothing.
 	function add(mutates self) returns Count
-		let id = whens.count()
-		whens.push(0)
-		periods.push(0)
-		armedRecords.push(0)
-		inFlights.push(0)
-		onList.push(false)
-		seqs.push(0)
-		heapPlaces.push(0)
-		deadMarks.push(false)
+		let id = pool.take()
+		self.writeRow(PutRow.row, id: id)
 		return id
 	end 'add'
+
+	function writeRow(mutates self, row Row, id Count) uses Row where Row implements RowWrite
+		row.flag(ended, at: id, value: false)
+		row.number(whens, at: id, value: 0)
+		row.number(periods, at: id, value: 0)
+		row.count(armedRecords, at: id, value: 0)
+		row.count(inFlights, at: id, value: 0)
+		row.flag(onList, at: id, value: false)
+		row.count(seqs, at: id, value: 0)
+		row.count(heapPlaces, at: id, value: 0)
+		row.count(deadPlaces, at: id, value: 0)
+	end 'writeRow'
+
+	// giveBack gives back the row of a timer whose handle was ended: it is swept off the list if it is still dead on it, which
+	// loses no place, since nothing arms it again.
+	function giveBack(mutates self, id Count, poisoning bool)
+		unlistPlaced(dead, places: deadPlaces, value: id)
+		pool.giveBack(id, again: not poisoning)
+		if poisoning then self.writeRow(PoisonedRow.row, id: id)
+	end 'giveBack'
+
+	function hasEnded(t Count) returns bool
+		return try ended.get(t) otherwise panic("interp: no timer {t}")
+	end 'hasEnded'
 
 	function when(t Count) returns ir.Word
 		return try whens.get(t) otherwise panic("interp: no timer {t}")
@@ -220,11 +257,7 @@ type Timers
 		armedCount = table.predecessor(armedCount)
 		self.heapTake(t)
 		let listedAlready = try onList.get(t) otherwise panic("interp: no timer {t}")
-		let marked = try deadMarks.get(t) otherwise panic("interp: no timer {t}")
-		if listedAlready and not marked 'dead'
-			try deadMarks.set(t, value: true) otherwise panic("interp: no timer {t}")
-			dead.push(t)
-		end 'dead'
+		if listedAlready then listPlaced(dead, places: deadPlaces, value: t)
 	end 'disarm'
 
 	// takeDue takes the armed timers due at now off the list, in the order they are due, those due at once in the order they
@@ -232,7 +265,7 @@ type Timers
 	function takeDue(mutates self, now ir.Word) returns project.CountList
 		let swept = exchange(dead, value: project.CountList.create(0))
 		for t in swept 'sweep'
-			try deadMarks.set(t, value: false) otherwise panic("interp: no timer {t}")
+			try deadPlaces.set(t, value: 0) otherwise panic("interp: no timer {t}")
 			if self.armed(t) == 0 then try onList.set(t, value: false) otherwise panic("interp: no timer {t}")
 		end 'sweep'
 		var due = project.CountList.create(0)
@@ -365,9 +398,8 @@ end 'timerDue'
 // queued, and which takes its count on the service at rt.service.postedNew.
 function makePosted(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let svc = try behaviourService(vm, f: f, x: x)
-	let b = try addBehaviour(vm, f: f, x: x)
+	let b = try addBehaviour(vm, f: f, x: x, svc: svc)
 	vm.posted.made(b, svc: svc)
-	vm.behaviours.services.push(svc)
 	vm.setNum(x.dst, n: try b as ir.Word otherwise panic("interp: a behaviour past a word"))
 end 'makePosted'
 
@@ -381,7 +413,7 @@ end 'recordArg'
 // timerArg is the timer an entry is given as its argument i.
 function timerArg(vm Vm, f ir.IrFunction, x ir.Instr, i Count) returns Count
 	let t = ir.bitsOfWord(argNum(vm, f: f, x: x, i: i))
-	if t == 0 or t >= vm.timers.whens.count() then panic("interp: {t} is no timer")
+	if not vm.timers.pool.has(t) then panic("interp: {t} is no timer")
 	return t
 end 'timerArg'
 
@@ -434,7 +466,7 @@ function entryServicePostedStart(mutates vm Vm, f ir.IrFunction, x ir.Instr) thr
 	clearHorizon(vm.h.sharedAt(at), horizon: horizon, b: b)
 	// Asked while the record still names its socket.
 	let dropped = postedOnlyDropped(vm, b: b)
-	vm.posted.clear(b, bit: postedListedBit)
+	unlistPlaced(vm.h.sharedAt(at).arms, places: vm.posted.armPlaces, value: b)
 	if vm.posted.has(b, bit: postedOnTimerBit) 'timer'
 		let t = vm.posted.timer(b)
 		if vm.timers.inFlight(t) == b then vm.timers.setInFlight(t, record: 0)
@@ -515,9 +547,11 @@ function disarmArmed(mutates vm Vm, svc Count)
 	let at = try vm.h.oData.get(svc) otherwise panic("interp: a service past the heap")
 	if not armsEnd(vm.h.sharedAt(at)) then return
 	var dropped = project.CountList.create(0)
-	for b in 1 upto vm.posted.marks.count() 'records'
-		if not vm.posted.has(b, bit: postedListedBit) or vm.posted.svc(b) != svc then continue 'records'
-		vm.posted.clear(b, bit: postedListedBit)
+	let arms = exchange(vm.h.sharedAt(at).arms, value: project.CountList.create(0))
+	for b in arms 'off'
+		table.setItemAt(vm.posted.armPlaces, at: b, value: 0)
+	end 'off'
+	for b in inScheduledOrder(vm, behaviours: arms) 'records'
 		if vm.posted.has(b, bit: postedOnTimerBit) and vm.timers.armed(vm.posted.timer(b)) == b 'armed'
 			vm.timers.disarm(vm.posted.timer(b))
 			dropped.push(b)
@@ -553,7 +587,7 @@ function listArmed(mutates vm Vm, record Count) returns bool
 		vm.posted.set(record, bit: postedCancelledBit)
 		return false
 	end 'ended'
-	vm.posted.set(record, bit: postedListedBit)
+	listPlaced(vm.h.sharedAt(at).arms, places: vm.posted.armPlaces, value: record)
 	return true
 end 'listArmed'
 
@@ -622,6 +656,7 @@ end 'armFrom'
 // entryTimerNew is a timer armed with a posted record to fire in a number of milliseconds, with a period in milliseconds, 0
 // for one fire.
 function entryTimerNew(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	vm.chargeRow(RowKind.timers)
 	let t = vm.timers.add()
 	armFrom(vm, f: f, x: x, t: t, first: 0)
 	giveCount(vm, x: x, n: t)
@@ -664,4 +699,5 @@ function entryTimerCancel(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Hal
 		vm.timers.disarm(t)
 		postedDrop(vm, record: armed)
 	end 'armed'
+	table.setItemAt(vm.timers.ended, at: t, value: true)
 end 'entryTimerCancel'

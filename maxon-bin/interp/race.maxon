@@ -17,6 +17,15 @@
 // which its worker is while it runs it, so that the chunks one worker takes in turn are as unordered as the chunks of two.
 // The clocks and the histories are by racer, and know no thread.
 //
+// A sweep gives the id of a racer to another once no question can be about it. A question is whether an access of a racer in a
+// history comes before what a running one does (Clocks.ordered), and its answer reads the clocks and the joins of the first and of
+// its joiners, and the families of these (Clocks.includes). So the ids kept are those that a thread is, that a loop has yet to
+// join and that a history has, with the joiners and the families of each (Sweep.histories): every question has the answer it has
+// in a run that gives none back, so no race is lost and none is made up. Nobody asks about any other id again, neither a join,
+// which is of a racer that a thread or a loop still has, nor an access, which is of a thread that runs; so its clock is taken out
+// of what every racer and every point has (Known.keepOnly) with no answer changed, and the racer that takes the id has a row
+// made anew, of which nobody has a clock.
+//
 // What orders two racers is what a program hands a value over by, or waits for a thread's or a service's end by, and
 // that the native runtime orders. A coroutine or a chunk of a parallel loop is forked, after what its maker did before
 // it, and joined, by the await, take or drop of its promise or by the end of its loop, after which its maker has what it did.
@@ -74,6 +83,19 @@ type Known
 		racers.insert(at, value: u)
 		clocks.insert(at, value: c)
 	end 'learn'
+
+	// keepOnly takes out the clock of every racer that named, by racer, does not say is named.
+	function keepOnly(mutates self, named BoolList)
+		var kept = Known.none()
+		for i in 0 upto racers.count() 'racers'
+			let u = racers.get(i)
+			if not (try named.get(u) otherwise panic("interp: the clock of no racer is known")) then continue 'racers'
+			kept.racers.push(u)
+			kept.clocks.push(try clocks.get(i) otherwise panic("Known.clocks: an index past the end"))
+		end 'racers'
+		racers = kept.racers
+		clocks = kept.clocks
+	end 'keepOnly'
 end 'Known'
 
 typealias KnownList = Array with Known
@@ -97,15 +119,35 @@ type Clocks
 
 	function ensure(mutates self, t Count)
 		while clock.count() <= t 'grow'
-			clock.push(1)
-			known.push(Known.none())
-			family.push(0)
-			open.push(0)
-			joiner.push(0)
-			joinedAt.push(0)
-			floor.push(0)
+			self.writeRow(PutRow.row, at: clock.count())
 		end 'grow'
 	end 'ensure'
+
+	function writeRow(mutates self, row Row, at Count) uses Row where Row implements RowWrite
+		row.count(clock, at: at, value: 1)
+		putRow(known, at: at, value: Known.none())
+		row.count(family, at: at, value: 0)
+		row.count(open, at: at, value: 0)
+		row.count(joiner, at: at, value: 0)
+		row.count(joinedAt, at: at, value: 0)
+		row.count(floor, at: at, value: 0)
+	end 'writeRow'
+
+	// forget makes the row of t, whose id another racer will have, a new racer's.
+	function forget(mutates self, t Count, poisoning bool)
+		if t >= clock.count() then return
+		if poisoning 'poisoned'
+			self.writeRow(PoisonedRow.row, at: t)
+		end 'poisoned' else 'new'
+			self.writeRow(PutRow.row, at: t)
+		end 'new'
+	end 'forget'
+
+	// joinerOf is the racer that joined t, or 0.
+	function joinerOf(t Count) returns Count
+		if t < joiner.count() then return joiner.get(t)
+		return 0
+	end 'joinerOf'
 
 	// familyOf is the racer no one forked that t descends from.
 	function familyOf(t Count) returns Count
@@ -408,11 +450,12 @@ type Shadow
 end 'Shadow'
 
 // Racer is what the oracle holds accesses apart by: a thread for its whole life, or a chunk of a parallel loop, which its
-// worker is while it runs it. An id names one, and 0 none.
+// worker is while it runs it, each by its name, since the row of a thread or a loop may be given back before its racer's. An id
+// names one, and 0 none.
 union Racer
 	nobody
-	thread(t Count)
-	chunk(job Count, index Count)
+	thread(name ThreadName)
+	chunk(name ChunkName)
 end 'Racer'
 
 typealias Racers = Array with Racer
@@ -422,9 +465,9 @@ let noRacer = 0 as Count
 // Race is the oracle's state: enabled for a run that asks for the oracle, on once such a run has forked a racer, the clocks,
 // what each point that a racer released has of them, by its pointKey, the history of cells and of objects (the structure of an
 // array), the spans of the whole reads of objects and, as reads in a history by object, the racers that wrote an element of
-// each, by promise row whether it is a fork that has not been joined, the racers by their ids, the id each thread is now,
-// and the id of the first chunk of each loop's job, which the ids of its other chunks follow.
+// each, by promise row whether it is a fork that has not been joined, the racers by their ids, and the id each thread is now.
 type Race
+	var pool as RowPool
 	var enabled as bool
 	var on as bool
 	var failed as bool
@@ -437,10 +480,9 @@ type Race
 	var forked as BoolList
 	var racers as Racers
 	var current as project.CountList
-	var firstChunks as table.IntMap with Count
 
 	static function new() returns Race
-		var race = Race{enabled: false, on: false, failed: false, clocks: Clocks.new(), points: table.IntMap.new(), cells: Shadow.new(), objects: Shadow.new(), spans: ReadSpans.new(), writers: Shadow.new(), forked: BoolList.create(0), racers: Racers.create(0), current: project.CountList.create(0), firstChunks: table.IntMap.new()}
+		var race = Race{pool: RowPool.new(), enabled: false, on: false, failed: false, clocks: Clocks.new(), points: table.IntMap.new(), cells: Shadow.new(), objects: Shadow.new(), spans: ReadSpans.new(), writers: Shadow.new(), forked: BoolList.create(0), racers: Racers.create(0), current: project.CountList.create(0)}
 		race.racers.push(Racer.nobody)
 		return race
 	end 'new'
@@ -453,9 +495,60 @@ type Race
 		current.set(t, value: id)
 	end 'become'
 
-	function firstChunkOf(job Count) returns Count
-		return firstChunks.expect(job, what: "first chunk of a parallel loop")
-	end 'firstChunkOf'
+	// racerNow is the id that thread t is now, or 0 before its first.
+	function racerNow(t Count) returns Count
+		if t < current.count() then return current.get(t)
+		return noRacer
+	end 'racerNow'
+
+	// forgetThread takes away what is kept of thread t, whose id another will have.
+	function forgetThread(mutates self, t Count)
+		if t < current.count() then current.set(t, value: noRacer)
+	end 'forgetThread'
+
+	// forgetPromise takes away what is kept of the promise at a row, which another will have.
+	function forgetPromise(mutates self, row Count)
+		if row < forked.count() then forked.set(row, value: false)
+		self.forgetPoint(PointKind.reply, id: row)
+	end 'forgetPromise'
+
+	function forgetPoint(mutates self, kind PointKind, id Count)
+		if not points.isEmpty() then _ = self.takePoint(pointKey(kind, id: id))
+	end 'forgetPoint'
+
+	function hasPoint(kind PointKind, id Count) returns bool
+		return points.has(pointKey(kind, id: id))
+	end 'hasPoint'
+
+	// giveBack gives back every racer that named, by racer, does not say is named, and takes the clock of each out of what every
+	// other racer and every point has.
+	function giveBack(mutates self, named BoolList, poisoning bool)
+		for id in 1 upto pool.count() 'racers'
+			if not pool.has(id) or (try named.get(id) otherwise panic("interp: a racer without a mark")) then continue 'racers'
+			pool.giveBack(id, again: not poisoning)
+			table.setItemAt(racers, at: id, value: Racer.nobody)
+			clocks.forget(id, poisoning: poisoning)
+		end 'racers'
+		for mutates has in clocks.known 'known'
+			has.keepOnly(named)
+		end 'known'
+		var keys = project.CountList.create(0)
+		for slot in points.inTableOrder() 'points'
+			keys.push(points.keyAt(slot))
+		end 'points'
+		for key in keys 'kept'
+			var has = self.takePoint(key)
+			has.keepOnly(named)
+			self.putPoint(key, has: has)
+		end 'kept'
+	end 'giveBack'
+
+	// clearObject forgets the history of the object o, and leaves that of its cells.
+	function clearObject(mutates self, o Count)
+		objects.clear(o)
+		spans.clear(o)
+		writers.clear(o)
+	end 'clearObject'
 
 	// takePoint takes what the point of a key has, which leaves none there.
 	function takePoint(mutates self, key Count) returns Known
@@ -476,22 +569,26 @@ end 'Race'
 // racerOf is the id of the racer that thread t is now: a worker's is its chunk's (raceTakeChunk), and any other thread has
 // one for its whole life, made here at its first use.
 function racerOf(mutates vm Vm, t Count) returns Count
-	if t < vm.race.current.count() 'known'
-		let id = vm.race.current.get(t)
-		if id != noRacer then return id
-	end 'known'
-	let made = vm.race.racers.count()
-	vm.race.racers.push(Racer.thread(t))
+	let now = vm.race.racerNow(t)
+	if now != noRacer then return now
+	let made = newRacer(vm, racer: Racer.thread(ThreadName.of(vm, t: t)))
 	vm.race.become(t, id: made)
 	return made
 end 'racerOf'
+
+function newRacer(mutates vm Vm, consumes racer Racer) returns Count
+	vm.chargeRow(RowKind.racers)
+	let id = vm.race.pool.take()
+	putRow(vm.race.racers, at: id, value: racer)
+	return id
+end 'newRacer'
 
 // describeRacer names a racer for a report.
 function describeRacer(vm Vm, id Count) returns String
 	let racer = try vm.race.racers.get(id) otherwise panic("Race.racers: an index past the end")
 	return match racer 'who'
-		thread(t) gives describeThread(vm, t: t)
-		chunk(job, index) gives describeChunk(vm, job: job, chunk: index)
+		thread(name) gives name.text(vm)
+		chunk(name) gives name.text(vm)
 		nobody gives panic("interp: an access by no racer")
 	end 'who'
 end 'describeRacer'
@@ -515,11 +612,10 @@ function raceForkChunks(mutates vm Vm, job Count, chunks Count)
 	if not vm.race.enabled then return
 	vm.race.on = true
 	let parent = racerOf(vm, t: vm.cur)
-	let first = vm.race.racers.count()
-	vm.race.firstChunks.insert(job, value: first)
 	for index in 0 upto chunks 'chunks'
-		vm.race.racers.push(Racer.chunk(job, index: index))
-		vm.race.clocks.fork(parent, k: try first + index otherwise panic("interp: a racer past a word"))
+		let child = newRacer(vm, racer: Racer.chunk(ChunkName.of(vm, job: job, chunk: index)))
+		vm.parallels.racersAt(job).push(child)
+		vm.race.clocks.fork(parent, k: child)
 	end 'chunks'
 end 'raceForkChunks'
 
@@ -528,14 +624,11 @@ end 'raceForkChunks'
 // it too.
 function raceTakeChunk(mutates vm Vm, t Count, chunk Count, part Count)
 	if not vm.race.on then return
-	let first = vm.race.firstChunkOf(vm.threadAt(t).job)
-	vm.race.become(t, id: try first + chunk otherwise panic("interp: a racer past a word"))
+	vm.race.become(t, id: vm.parallels.racerAt(vm.threadAt(t).job, chunk: chunk))
 	for i in 0 upto vm.h.oSizeAt(part) 'words'
 		raceFresh(vm, c: vm.h.field(part, i: i))
 	end 'words'
-	vm.race.objects.clear(part)
-	vm.race.spans.clear(part)
-	vm.race.writers.clear(part)
+	vm.race.clearObject(part)
 end 'raceTakeChunk'
 
 // raceJoin records that the thread that runs has what finished the promise of row, once: what the coroutine did, or what came
@@ -554,12 +647,11 @@ end 'raceJoin'
 
 // raceJoinChunks records that the thread that runs has what every chunk of the parallel loop job did, those never run among
 // them.
-function raceJoinChunks(mutates vm Vm, job Count, chunks Count)
+function raceJoinChunks(mutates vm Vm, job Count)
 	if not vm.race.on then return
 	let w = racerOf(vm, t: vm.cur)
-	let first = vm.race.firstChunkOf(job)
-	for index in 0 upto chunks 'chunks'
-		vm.race.clocks.join(w, k: try first + index otherwise panic("interp: a racer past a word"))
+	for child in vm.parallels.racersAt(job).clone() 'chunks'
+		vm.race.clocks.join(w, k: child)
 	end 'chunks'
 end 'raceJoinChunks'
 
@@ -624,6 +716,14 @@ end 'raceStructure'
 function raceFresh(mutates vm Vm, c Count)
 	if vm.race.on then vm.race.cells.clear(c)
 end 'raceFresh'
+
+// raceForgetObject forgets what the oracle keeps by the handle of the object o: its history, and the points that an object is.
+function raceForgetObject(mutates vm Vm, o Count)
+	vm.race.clearObject(o)
+	for kind in [PointKind.turn, PointKind.pending, PointKind.stop] 'kinds'
+		vm.race.forgetPoint(kind, id: o)
+	end 'kinds'
+end 'raceForgetObject'
 
 // raceRuns is whether an access of the thread that runs may race: in a run with the oracle that has found no race, with a
 // fork of the thread's family not yet joined.
