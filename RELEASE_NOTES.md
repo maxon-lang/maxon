@@ -39,7 +39,9 @@ release's version as its heading when the release is cut.
 - The number of a part of a constant is known as a constant's is, where its alias was all that was known of it. So with
   `let pair = (9 as Small, 1)` a `try` around what that number cannot fail (`try 100 / (pair.0 as Count) otherwise 0`) is
   `E3944`, and a constant index past a fixed array (`try slots.set(pair.0 as Count, value: 3) otherwise panic("x")` of a
-  `FixedArray with 8`) is `E3005`, as both are where the constant is that number itself.
+  `FixedArray with 8`) is `E3005`, as both are where the constant is that number itself. So is a field of a constant record,
+  a static one too: with `let db = Database.create()`, whose body is `return Self{n: 7}`, `try db.n as ExitCode otherwise 1`
+  is `E3944`.
   Fix: remove the `try` and its handler, or run `maxon fix`; index inside the array.
 - A value keeps the brand its header writes in places that dropped it, so a value of one typealias of a generic instance is
   `E3005` where another of the instance is wanted (with `typealias Ys = Array with Count` beside `Xs`): what an `await` gives

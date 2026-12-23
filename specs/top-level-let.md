@@ -1334,7 +1334,7 @@ let t = sub.Calc.create()
 let deep = outer.inner.Deep.create()
 
 function main() returns ExitCode
-	return try t.v + deep.v otherwise panic("out of range")
+	return t.v + deep.v
 end 'main'
 ```
 ```exitcode

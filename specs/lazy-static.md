@@ -92,7 +92,7 @@ type Cache
 	export var n as Count
 
 	static function sum() returns Count
-		return try Cache.a.n + Cache.b.n otherwise panic("out of range")
+		return Cache.a.n + Cache.b.n
 	end 'sum'
 end 'Cache'
 
