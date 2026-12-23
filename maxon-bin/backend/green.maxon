@@ -178,7 +178,15 @@ export let wipeBlockBytes = 64 as Count
 // emitStackWipe writes rt.stackWipe: given a count of bytes and a floor, it takes its return address off the stack, zeroes
 // the xmm registers the internal convention lets a call change, then the words below the stack pointer from the top down
 // to the higher of the floor and the stack pointer less the bytes, the return address's word among them, and returns.
-function emitStackWipe(mutates u CodeUnit)
+//
+// Where the system has signals it zeroes the general registers a call may change too, and then, if a signal's handler has run on
+// the thread since the last wipe (contextSignalledOffset), the thread's signal stack, where the system saved the registers of the
+// code the signal stopped. The word is read only once no register and no word of the stack holds what the calls left, so a
+// signal that comes after the read saves none of it, and one that came before it has set the word. The word is cleared before the
+// stack is zeroed, so a signal that comes meanwhile sets it again and the stack is zeroed once more. The whole signal
+// stack is zeroed: how far down it was used is the size of the system's frame, which the processor's state decides, with the
+// handler's own frames under it, which keep registers of the stopped code, and a nested signal's.
+function emitStackWipe(mutates u CodeUnit, system ast.TargetSystem)
 	u.beginSection(SectionKind.intrinsic)
 	u.defineCode(ir.rtSymbol(ir.Rt.rtStackWipe))
 	let floorWord = x64InternalArg(1)
@@ -190,6 +198,13 @@ function emitStackWipe(mutates u CodeUnit)
 	for n in changed 'vectors'
 		encodePxorRegReg(u.asm.code, dest: target.x64RegisterOf(n), src: target.x64RegisterOf(n))
 	end 'vectors'
+	if hasSignals(system) 'signals'
+		for n in changedGenerals(ast.TargetArch.x64) 'generals'
+			let r = target.x64RegisterOf(n)
+			if r == argWord() or r == floorWord or r == wipeReturn or r == wipeLow or r == wipeCursor or r == wipeZero then continue 'generals'
+			u.asm.bitXor(r, src: r)
+		end 'generals'
+	end 'signals'
 	let zeroed = target.x64RegisterOf(try changed.get(0) otherwise panic("backend: no changed vector register to wipe with"))
 	let floorReady = u.asm.newLabel()
 	let blocks = u.asm.newLabel()
@@ -221,6 +236,18 @@ function emitStackWipe(mutates u CodeUnit)
 	u.asm.store(wipeCursor, disp: 0, src: wipeZero)
 	u.asm.jmp(loop)
 	u.asm.bind(done)
+	if hasSignals(system) 'signalled'
+		let clean = u.asm.newLabel()
+		emitLoadContext(u, system: system, dst: wipeZero)
+		u.asm.load(wipeCursor, base: wipeZero, disp: imm32Of(contextSignalledOffset))
+		u.asm.jumpIfZero(wipeCursor, label: clean)
+		u.asm.movImm(wipeCursor, imm: 0)
+		u.asm.store(wipeZero, disp: imm32Of(contextSignalledOffset), src: wipeCursor)
+		u.asm.load(wipeLow, base: wipeZero, disp: imm32Of(contextSignalStackOffset))
+		u.asm.lea(wipeCursor, base: wipeLow, disp: faultStackGuarantee)
+		u.asm.jmp(blocks)
+		u.asm.bind(clean)
+	end 'signalled'
 	u.asm.push(wipeReturn)
 	u.asm.ret()
 	u.setSectionStack(wordBytes)
@@ -360,24 +387,40 @@ let x64HandlerContext = target.X64Register.rax
 let arm64HandlerContext = target.Arm64Register.x9
 
 // emitX64SignalHandlerEntry starts a handler of a signal at symbol, which the kernel calls by System V with the signal's context in
-// rdx, on the thread's signal stack: the context as the first argument of the runtime's code it calls, and for a handler that leaves
-// a thread with no context, the thread's context in x64HandlerContext.
+// rdx, on the thread's signal stack: the context as the first argument of the runtime's code it calls, the note that the signal came,
+// and for a handler that leaves a thread with no context, the thread's context in x64HandlerContext.
 function emitX64SignalHandlerEntry(mutates u CodeUnit, symbol String, contextless ContextlessThread)
 	u.beginSection(SectionKind.intrinsic)
 	u.defineCode(symbol)
 	u.asm.mov(argWord(), src: target.X64Register.rdx)
 	match contextless 'contextless'
 		leave then emitX64LeaveContextless(u)
-		serve then return
+		serve then emitX64NoteSignal(u)
 	end 'contextless'
 end 'emitX64SignalHandlerEntry'
 
-// emitX64LeaveContextless returns from a handler on a thread with no context, and goes on with the thread's context in
-// x64HandlerContext on every other.
+// emitX64NoteSignal notes in the thread's context, where the thread has one, that a signal's handler has run on its signal stack
+// (contextSignalledOffset), which every handler that comes back to the code it stopped does: rt.stackWipe reads it. It changes rax.
+function emitX64NoteSignal(mutates u CodeUnit)
+	let noted = u.asm.newLabel()
+	emitLoadContext(u, system: ast.TargetSystem.linux, dst: x64HandlerContext)
+	u.asm.jumpIfZero(x64HandlerContext, label: noted)
+	emitX64StoreSignalled(u)
+	u.asm.bind(noted)
+end 'emitX64NoteSignal'
+
+// emitX64StoreSignalled stores the note, for which the context in x64HandlerContext, never 0, serves.
+function emitX64StoreSignalled(mutates u CodeUnit)
+	u.asm.store(x64HandlerContext, disp: imm32Of(contextSignalledOffset), src: x64HandlerContext)
+end 'emitX64StoreSignalled'
+
+// emitX64LeaveContextless returns from a handler on a thread with no context, and on every other notes the signal and goes on with
+// the thread's context in x64HandlerContext.
 function emitX64LeaveContextless(mutates u CodeUnit)
 	let held = u.asm.newLabel()
 	emitLoadContext(u, system: ast.TargetSystem.linux, dst: x64HandlerContext)
 	u.asm.jumpIfNotZero(x64HandlerContext, label: held)
 	u.asm.ret()
 	u.asm.bind(held)
+	emitX64StoreSignalled(u)
 end 'emitX64LeaveContextless'

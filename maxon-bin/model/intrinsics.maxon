@@ -216,7 +216,7 @@ function stubSetUp(mutates m Machine, start Count)
 	if m.halted() then return
 	let interrupt = m.resolve(backend.interruptSymbol())
 	m.storeWord(ir.wrapAdd(context, b: contextInterruptHandlerOffset), value: interrupt)
-	if backend.hasDumpHandler(ast.TargetSystem.linux) 'dump'
+	if backend.hasSignals(ast.TargetSystem.linux) 'dump'
 		let dump = m.resolve(backend.dumpSymbol())
 		m.storeWord(ir.wrapAdd(context, b: contextDumpHandlerOffset), value: dump)
 	end 'dump'
@@ -277,11 +277,13 @@ function mainStack(mutates m Machine, context Count, guard Count)
 	m.storeWord(ir.wrapAdd(context, b: contextStackRootOffset), value: top)
 end 'mainStack'
 
-// signalStack gives the running thread its signal stack, above a guard page of its own.
+// signalStack gives the running thread its signal stack, above a guard page of its own, and its context the stack's lowest address.
 function signalStack(mutates m Machine)
 	let mapped = guardedMap(m, bytes: backend.faultStackGuarantee as Count + linuxPageBytes, reserve: false, refusal: "the signal stack")
 	if not mapped.isSome() then return
 	let guard = mapped.unwrap()
+	let context = m.threadContext()
+	m.storeWord(ir.wrapAdd(context, b: contextSignalStackOffset), value: ir.wrapAdd(guard, b: linuxPageBytes))
 	let record = ir.wrapSub(m.thread.regs.sp(), b: linuxStackRecordBytes)
 	m.thread.regs.setSp(record)
 	m.storeWord(ir.wrapAdd(record, b: linuxStackSpOffset), value: ir.wrapAdd(guard, b: linuxPageBytes))
@@ -310,15 +312,30 @@ end 'faultActions'
 
 // stackWipe is rt.stackWipe: given a count of bytes and a floor, it takes its return address off the stack, zeroes the vector
 // registers a call may change, then the words below the stack pointer down to the higher of the floor and the stack pointer
-// less the bytes, a block of wipeBlockBytes at a time from the top and then a word at a time, and returns.
+// less the bytes, a block of wipeBlockBytes at a time from the top and then a word at a time; then the whole signal stack, for as
+// long as the thread's context says that a signal came, whose word it clears first; and returns.
 function stackWipe(mutates m Machine)
 	let bytes = m.thread.regs.word(backend.internalArg(x64, index: 0) as Count)
 	let floor = m.thread.regs.word(backend.internalArg(x64, index: 1) as Count)
 	let returnAddress = m.pop()
 	zeroChangedVectors(m)
-	var cursor = m.thread.regs.sp()
-	var low = ir.wrapSub(cursor, b: bytes)
+	let top = m.thread.regs.sp()
+	var low = ir.wrapSub(top, b: bytes)
 	if low < floor then low = floor
+	wipeSpan(m, low: low, top: top)
+	let context = m.threadContext()
+	let signalled = ir.wrapAdd(context, b: contextSignalledOffset)
+	while m.loadWord(signalled) != 0 and not m.halted() 'signalled'
+		m.storeWord(signalled, value: 0)
+		let stack = m.loadWord(ir.wrapAdd(context, b: contextSignalStackOffset))
+		wipeSpan(m, low: stack, top: ir.wrapAdd(stack, b: backend.faultStackGuarantee as Count))
+	end 'signalled'
+	m.push(returnAddress)
+	m.returnFrom()
+end 'stackWipe'
+
+function wipeSpan(mutates m Machine, low Count, top Count)
+	var cursor = top
 	while not m.halted() 'blocks'
 		let next = ir.wrapSub(cursor, b: backend.wipeBlockBytes)
 		if next < low then break 'blocks'
@@ -329,9 +346,7 @@ function stackWipe(mutates m Machine)
 		cursor = ir.wrapSub(cursor, b: bytesPerWord)
 		m.storeWord(cursor, value: 0)
 	end 'words'
-	m.push(returnAddress)
-	m.returnFrom()
-end 'stackWipe'
+end 'wipeSpan'
 
 function wipeWords(mutates m Machine, from Count, bytes Count)
 	for w in 0 upto bytes / bytesPerWord 'words'

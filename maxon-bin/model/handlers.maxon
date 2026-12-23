@@ -51,6 +51,13 @@ function runHandlerCode(mutates m Machine, symbol String, step Count, start Coun
 	return false
 end 'runHandlerCode'
 
+// noteSignal has the running thread's context, where it has one, hold that a signal's handler has run on its signal stack, the first
+// thing that every handler that comes back does.
+function noteSignal(mutates m Machine)
+	let context = m.threadContext()
+	if context != 0 then m.storeWord(ir.wrapAdd(context, b: contextSignalledOffset), value: context)
+end 'noteSignal'
+
 // callCodeAt calls the code whose address the word at offset of a record names, with a word in the first argument's register,
 // returning to the step returned of code that starts at start.
 function callCodeAt(mutates m Machine, record Count, offset Count, first Count, start Count, returned Count)
@@ -82,6 +89,7 @@ function preemptHandler(mutates m Machine, step Count, start Count)
 		m.returnFrom()
 		return
 	end 'contextless'
+	noteSignal(m)
 	callCodeAt(m, record: context, offset: contextSignalCodeOffset, first: signalContext, start: start, returned: handlerCallReturned)
 end 'preemptHandler'
 
@@ -98,6 +106,7 @@ function dumpHandler(mutates m Machine, step Count, start Count)
 		handlerReturned(m, symbol: backend.dumpSymbol(), step: step)
 		return
 	end 'returned'
+	noteSignal(m)
 	let scheduler = schedulerOfMain(m)
 	m.thread.regs.setWord(argNumber(1), value: scheduler)
 	callCodeAt(m, record: scheduler, offset: schedDumpCodeOffset, first: handlerContext(m), start: start, returned: handlerCallReturned)
@@ -110,6 +119,7 @@ function interruptHandler(mutates m Machine, step Count)
 		m.gap(GapKind.unmodelled, what: "a jump into {backend.interruptSymbol()} past its start")
 		return
 	end 'inside'
+	noteSignal(m)
 	let scheduler = schedulerOfMain(m)
 	let hub = m.loadWord(ir.wrapAdd(scheduler, b: schedInterruptsOffset))
 	let signal = handlerSignal(m)
@@ -215,6 +225,7 @@ function faultStart(mutates m Machine, start Count)
 	let pc = m.loadWord(ir.wrapAdd(signalContext, b: linuxUcontextPcOffset))
 	m.storeWord(ir.wrapAdd(frame, b: backend.faultAddressSlot), value: pc)
 	if letsGo(m, signal: signal) 'letGo'
+		noteSignal(m)
 		m.thread.regs.setSp(ir.wrapAdd(frame, b: backend.signalFaultFrameSize))
 		m.returnFrom()
 		return

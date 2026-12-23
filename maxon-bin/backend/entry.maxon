@@ -183,7 +183,7 @@ function emitRuntime(calls EntryCalls, options RuntimeOptions, target ast.Target
 		arm64Macos then emitArm64InterruptHandler(u, system: ast.TargetSystem.macos)
 		wasm32Wasi then panic("backend: a WebAssembly program's entry is written by emitWasmRuntime")
 	end 'interrupt'
-	if hasDumpHandler(target.system) 'dump'
+	if hasSignals(target.system) 'dump'
 		match target.arch 'arch'
 			x64 then emitX64DumpHandler(u)
 			arm64 then emitArm64DumpHandler(u, system: target.system)
@@ -220,7 +220,7 @@ function emitGreenRoutines(mutates u CodeUnit, system ast.TargetSystem)
 	emitStackSwitch(u, system: system)
 	emitGreenStart(u)
 	emitAsyncPreempt(u, system: system)
-	emitStackWipe(u)
+	emitStackWipe(u, system: system)
 	emitVectorRegistersStore(u)
 	// Windows's monitor stops a thread by suspending it, with no signal to handle.
 	if system == ast.TargetSystem.linux then emitPreemptHandler(u)
@@ -573,6 +573,7 @@ function emitThrownArms(mutates u CodeUnit, report LabelID)
 			let thrown = u.asm.newLabel()
 			u.asm.loadSymbol(rax, symbol: ir.rtSymbol(ir.Rt.rtFatalBegun))
 			u.asm.jumpIfZero(rax, label: thrown)
+			emitX64NoteSignal(u)
 			u.asm.addImm(rsp, imm: signalFaultFrameSize)
 			u.asm.ret()
 			u.asm.bind(thrown)

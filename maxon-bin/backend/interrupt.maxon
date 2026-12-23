@@ -1,7 +1,7 @@
 // rt.interruptHandler, the handler of a watched interrupt (runtime/interrupts.maxon), for each target: the action of a watched
 // signal on Linux and macOS, the console's control handler on Windows. The system may run it on any thread, one that is not the
-// runtime's among them (libSystem's on macOS, the console's on Windows) and one parked in a system call, so it reads no thread's
-// context: it reaches the hub through rt.mainContext and its scheduler's record, whose word the runtime writes once, and does no
+// runtime's among them (libSystem's on macOS, the console's on Windows) and one parked in a system call, so it needs no thread's
+// context, and only notes in one that is there that the signal came (emitX64NoteSignal): it reaches the hub through rt.mainContext and its scheduler's record, whose word the runtime writes once, and does no
 // more than a store of 1 in the hub's word of the signal and one wake of the hub. It takes no lock, allocates nothing and calls no
 // code of the runtime. The entry keeps its address in the main thread's context (contextInterruptHandlerOffset), where the runtime
 // finds it. The scheduler's record is there whenever the handler is an action, since the watch that installs it makes the hub, which
@@ -24,15 +24,16 @@ export function dumpSymbol() returns String
 	return ir.rtSymbol(ir.Rt.rtDumpHandler)
 end 'dumpSymbol'
 
-// hasDumpHandler is whether the stub of a system writes rt.dumpHandler: Windows and Wasi have no SIGQUIT.
-export function hasDumpHandler(system ast.TargetSystem) returns bool
+// hasSignals is whether a system stops a thread with a signal, whose handler runs on the thread's signal stack: the stub of such a
+// one writes rt.dumpHandler, and its rt.stackWipe zeroes that stack.
+export function hasSignals(system ast.TargetSystem) returns bool
 	return match system 'system'
 		linux gives true
 		macos gives true
 		windows gives false
 		wasi gives false
 	end 'system'
-end 'hasDumpHandler'
+end 'hasSignals'
 
 // emitX64HandlerAddresses keeps the handlers' addresses in the main thread's context, through two registers the entry holds nothing
 // in: rt.interruptHandler's, and rt.dumpHandler's where the system has one.
@@ -40,7 +41,7 @@ function emitX64HandlerAddresses(mutates u CodeUnit, context target.X64Register,
 	u.asm.leaSymbol(context, symbol: ir.rtSymbol(ir.Rt.rtMainContext))
 	u.asm.leaSymbol(handler, symbol: interruptSymbol())
 	u.asm.store(context, disp: imm32Of(contextInterruptHandlerOffset), src: handler)
-	if hasDumpHandler(system) 'dump'
+	if hasSignals(system) 'dump'
 		u.asm.leaSymbol(handler, symbol: dumpSymbol())
 		u.asm.store(context, disp: imm32Of(contextDumpHandlerOffset), src: handler)
 	end 'dump'
@@ -51,7 +52,7 @@ function emitArm64HandlerAddresses(mutates u CodeUnit, context target.Arm64Regis
 	u.asm.arm64Address(context, symbol: ir.rtSymbol(ir.Rt.rtMainContext))
 	u.asm.arm64Address(handler, symbol: interruptSymbol())
 	u.asm.arm64Store(context, disp: contextInterruptHandlerOffset, src: handler)
-	if hasDumpHandler(system) 'dump'
+	if hasSignals(system) 'dump'
 		u.asm.arm64Address(handler, symbol: dumpSymbol())
 		u.asm.arm64Store(context, disp: contextDumpHandlerOffset, src: handler)
 	end 'dump'
@@ -116,6 +117,7 @@ function emitLinuxInterruptHandler(mutates u CodeUnit)
 	u.defineCode(interruptSymbol())
 	let start = u.asm.pos()
 	let leave = u.asm.newLabel()
+	emitX64NoteSignal(u)
 	emitX64HubOrLeave(u, hub: target.X64Register.rax, leave: leave)
 	u.asm.cmpImm(target.X64Register.rdi, imm: interruptSignalLimit)
 	u.asm.jcc(MCond.aboveEqual, label: leave)
@@ -156,6 +158,7 @@ function emitArm64InterruptHandler(mutates u CodeUnit, system ast.TargetSystem)
 	u.defineCode(interruptSymbol())
 	let leave = u.asm.newLabel()
 	arm64EnterFrame(u, below: 0)
+	emitArm64NoteSignal(u, system: system)
 	emitArm64SchedulerOf(u, into: interruptHub)
 	u.asm.arm64Load(interruptHub, base: interruptHub, disp: schedInterruptsOffset)
 	u.asm.arm64CmpImm(interruptHub, value: hubUnmade)

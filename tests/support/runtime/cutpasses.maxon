@@ -1,0 +1,147 @@
+// An AES-GCM pass that a signal stops where it first reads its text, every time: the text lies in a page that no access reaches, and
+// the action of the fault there is the runtime's handler of the preemption signal, whose code the test sets (contextSignalCodeOffset)
+// to one that opens the page, so the pass goes on from the load it stopped at.
+
+#if os(Linux) or os(macOS)
+	// The record of a cut: the page the signal opens, how many signals came, where the secret words the test looks for are and how
+	// many there are, and how many words of the signal stack were one of them while the handler ran.
+	let cutPageOffset = 0 as Count
+
+	export let cutSignalsOffset = 8 as Count
+
+	export let cutSecretsOffset = 16 as Count
+
+	export let cutSecretWordsOffset = 24 as Count
+
+	export let cutHeldOffset = 32 as Count
+
+	let cutRecordBytes = 40 as Count
+
+	export let cutTextBytes = 640 as Count
+
+	// newCut is a cut's record, whose text is cutText.
+	export function newCut() returns Count
+		let cut = keep(cutRecordBytes)
+		let pages = keep(3 * cutPageBytes)
+		let page = __Raw.wrappingSub(__Raw.wrappingAdd(pages, right: 2 * cutPageBytes), right: pages mod cutPageBytes)
+		__Raw.storeWord(cut, offset: cutPageOffset, value: page)
+		return cut
+	end 'newCut'
+
+	// cutText is a byte array's box over the cut's text, which starts at its page: the first octet's load of it comes once the octet's key
+	// stream is made and before any of it is used, so the registers hold the key stream there.
+	export function cutText(cut Count) returns Count
+		return boxOver(__Raw.loadWord(cut, offset: cutPageOffset), bytes: cutTextBytes)
+	end 'cutText'
+
+	// boxOver is a byte array's box, which the test keeps, over bytes that lie elsewhere.
+	export function boxOver(data Count, bytes Count) returns Count
+		let box = keep(arrayDataOffset + wordBytes)
+		__Raw.storeWord(box, offset: arrayLengthOffset, value: bytes)
+		__Raw.storeWord(box, offset: arrayCapacityOffset, value: bytes)
+		__Raw.storeWord(box, offset: arrayDataOffset, value: data)
+		return box
+	end 'boxOver'
+
+	// countedBox is a kept byte array's box of a length, whose bytes count up from seed.
+	export function countedBox(bytes Count, seed Count) returns Count
+		let data = keep(bytes)
+		for i in 0 upto bytes 'bytes'
+			__Raw.storeByte(data, offset: i, value: (__Raw.wrappingAdd(seed, right: i) and 0xFF) as Byte)
+		end 'bytes'
+		return boxOver(data, bytes: bytes)
+	end 'countedBox'
+
+	// armCut has the running thread's next access of the cut's page stop it with a signal. The thread runs no scheduler, so nothing
+	// but the signal's code reads the word of its id, which holds the cut.
+	export function armCut(cut Count)
+		let context = __Raw.threadContext()
+		__Raw.storeWord(context, offset: contextThreadOffset, value: cut)
+		__Raw.storeWord(context, offset: contextSignalCodeOffset, value: __Raw.codeAddress("cutSignal"))
+		if not setAction(cutFault, handler: __Raw.preemptHandlerAddress(), flags: preemptActionFlags) then panic("the fault's action was not set")
+		if failed(guardPage(__Raw.loadWord(cut, offset: cutPageOffset), bytes: cutPageBytes)) then panic("the cut's page was not closed")
+	end 'armCut'
+
+	function cutSignal(signalContext Count)
+		let cut = __Raw.loadWord(__Raw.threadContext(), offset: contextThreadOffset)
+		if failed(openCutPage(__Raw.loadWord(cut, offset: cutPageOffset))) then panic("the cut's page was not opened")
+		countUp(cut, offset: cutSignalsOffset, by: 1)
+		countUp(cut, offset: cutHeldOffset, by: secretsHeld(cut))
+	end 'cutSignal'
+
+	function countUp(cut Count, offset Count, by Count)
+		__Raw.storeWord(cut, offset: offset, value: __Raw.wrappingAdd(__Raw.loadWord(cut, offset: offset), right: by))
+	end 'countUp'
+
+	// secretsHeld is how many words of the running thread's signal stack are one of the cut's secret words.
+	export function secretsHeld(cut Count) returns Count
+		var bytes as Count
+		let low = signalStackLow(bytes)
+		return secretsAmong(cut, words: low, bytes: bytes)
+	end 'secretsHeld'
+
+	export function secretsAmong(cut Count, words Count, bytes Count) returns Count
+		let secrets = __Raw.loadWord(cut, offset: cutSecretsOffset)
+		let count = __Raw.loadWord(cut, offset: cutSecretWordsOffset)
+		var held = 0 as Count
+		var at = 0 as Count
+		while at < bytes 'words'
+			let word = __Raw.loadWord(words, offset: at)
+			for i in 0 upto count 'secrets'
+				if word == __Raw.loadWord(__Raw.wrappingAdd(secrets, right: frameWordsBytes(i)), offset: 0) then held = __Raw.wrappingAdd(held, right: 1)
+			end 'secrets'
+			at = __Raw.wrappingAdd(at, right: wordBytes)
+		end 'words'
+		return held
+	end 'secretsAmong'
+
+	// signalStackWritten is how many words of the running thread's signal stack are not zero.
+	export function signalStackWritten() returns Count
+		var bytes as Count
+		let low = signalStackLow(bytes)
+		var written = 0 as Count
+		var at = 0 as Count
+		while at < bytes 'words'
+			if __Raw.loadWord(low, offset: at) != 0 then written = __Raw.wrappingAdd(written, right: 1)
+			at = __Raw.wrappingAdd(at, right: wordBytes)
+		end 'words'
+		return written
+	end 'signalStackWritten'
+#endif
+
+#if os(Linux)
+	let cutPageBytes = linuxPageBytes
+
+	let cutFault = linuxSigsegv
+
+	function openCutPage(page Count) returns Count
+		return __Raw.syscall3(linuxSysMprotect, arg1: page, arg2: cutPageBytes, arg3: linuxProtReadWrite)
+	end 'openCutPage'
+
+	// signalStackLow is the lowest address of the running thread's signal stack, and sets its bytes.
+	export function signalStackLow(sets bytes Count) returns Count
+		let old = __Raw.frameBuffer(linuxStackRecordBytes)
+		if failed(__Raw.syscall2(linuxSysSigaltstack, arg1: 0, arg2: old)) then panic("sigaltstack refused")
+		bytes = __Raw.loadWord(old, offset: linuxStackSizeOffset)
+		return __Raw.loadWord(old, offset: linuxStackSpOffset)
+	end 'signalStackLow'
+#endif
+
+#if os(macOS)
+	let cutPageBytes = macosPageBytes
+
+	// The system reports a page that is mapped with no access as SIGBUS.
+	let cutFault = macosSigbus
+
+	function openCutPage(page Count) returns Count
+		return checkedInt(__Raw.callImport3("mprotect", arg1: page, arg2: cutPageBytes, arg3: macosProtReadWrite))
+	end 'openCutPage'
+
+	// signalStackLow is the lowest address of the running thread's signal stack, and sets its bytes.
+	export function signalStackLow(sets bytes Count) returns Count
+		let old = __Raw.frameBuffer(macosStackRecordBytes)
+		if failed(checkedInt(__Raw.callImport2("sigaltstack", arg1: 0, arg2: old))) then panic("sigaltstack refused")
+		bytes = __Raw.loadWord(old, offset: macosStackSizeOffset)
+		return __Raw.loadWord(old, offset: macosStackSpOffset)
+	end 'signalStackLow'
+#endif

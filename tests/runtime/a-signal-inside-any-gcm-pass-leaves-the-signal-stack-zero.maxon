@@ -1,0 +1,84 @@
+// Each entry of AES-GCM that a signal stops leaves the thread's signal stack zero, on the main thread and on one the runtime starts,
+// whose signal stacks different code maps.
+// with: runtime/cutpasses
+// unsupported-targets: x64-windows, wasm32-wasi
+//> main: seal 1, words left 0
+//> main: open 1, words left 0
+//> main: seal of a range 1, words left 0
+//> main: open of a range 1, words left 0
+//> thread: seal 1, words left 0
+//> thread: open 1, words left 0
+//> thread: seal of a range 1, words left 0
+//> thread: open of a range 1, words left 0
+
+let testScheduleBytes = 352 as Count
+
+enum TestEntry
+	seal
+	open
+	sealRange
+	openRange
+
+	function name() returns String
+		return match self 'entry'
+			seal gives "seal"
+			open gives "open"
+			sealRange gives "seal of a range"
+			openRange gives "open of a range"
+		end 'entry'
+	end 'name'
+end 'TestEntry'
+
+let testPending = 0 as Count
+
+let testDone = 1 as Count
+
+function main() returns ExitCode
+	#if os(Linux) or os(macOS)
+		testEntries("main")
+		let done = keep(wordBytes)
+		let context = newContext()
+		// A thread whose code is its own reads no hash state, so the word carries what it reports in.
+		__Raw.storeWord(context, offset: contextHashOffset, value: done)
+		__Raw.storeWord(context, offset: contextStartCodeOffset, value: __Raw.codeAddress("testThread"))
+		startThread(context)
+		while __Raw.loadAcquire(done, offset: 0) == testPending 'wait'
+			__Raw.spinPause()
+		end 'wait'
+	#endif
+	return 0
+end 'main'
+
+#if os(Linux) or os(macOS)
+	function testThread(context Count)
+		let done = __Raw.loadWord(context, offset: contextHashOffset)
+		testEntries("thread")
+		__Raw.storeRelease(done, offset: 0, value: testDone)
+	end 'testThread'
+
+	function testEntries(thread String)
+		let schedule = countedBox(testScheduleBytes, seed: 1)
+		let keyBlock = countedBox(aesGcmTableBytes + testScheduleBytes / 2, seed: 0)
+		aesGcmInitSpans(keyBlock, schedule: schedule, scheduleAt: 0, scheduleCount: testScheduleBytes)
+		for entry in [TestEntry.seal, TestEntry.open, TestEntry.sealRange, TestEntry.openRange] 'entries'
+			let cut = newCut()
+			armCut(cut)
+			testPass(entry, keyBlock: keyBlock, text: cutText(cut))
+			let left = signalStackWritten()
+			let signals = __Raw.loadWord(cut, offset: cutSignalsOffset)
+			print("{thread}: {entry.name()} {signals}, words left {left}\n")
+		end 'entries'
+	end 'testEntries'
+
+	function testPass(entry TestEntry, keyBlock Count, text Count)
+		let nonce = countedBox(aesGcmNonceBytes, seed: 7)
+		let output = countedBox(cutTextBytes + aesGcmTagBytes, seed: 0)
+		let until = cutTextBytes - aesGcmTagBytes
+		match entry 'entry'
+			seal then aesGcmSealSpans(output, outputAt: 0, keyBlock: keyBlock, nonce: nonce, nonceAt: 0, nonceCount: aesGcmNonceBytes, additionalData: nonce, additionalAt: 0, additionalCount: aesGcmNonceBytes, plaintext: text, plaintextAt: 0, plaintextCount: cutTextBytes)
+			open then _ = aesGcmOpenSpans(output, outputAt: 0, keyBlock: keyBlock, nonce: nonce, nonceAt: 0, nonceCount: aesGcmNonceBytes, additionalData: nonce, additionalAt: 0, additionalCount: aesGcmNonceBytes, sealed: text, sealedAt: 0, sealedCount: cutTextBytes)
+			sealRange then aesGcmSealRangeSpans(text, from: 0, until: until, keyBlock: keyBlock, nonce: nonce, nonceAt: 0, nonceCount: aesGcmNonceBytes, additionalData: nonce, additionalAt: 0, additionalCount: aesGcmNonceBytes)
+			openRange then _ = aesGcmOpenRangeSpans(text, from: 0, until: cutTextBytes, keyBlock: keyBlock, nonce: nonce, nonceAt: 0, nonceCount: aesGcmNonceBytes, additionalData: nonce, additionalAt: 0, additionalCount: aesGcmNonceBytes)
+		end 'entry'
+	end 'testPass'
+#endif

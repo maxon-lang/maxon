@@ -305,8 +305,8 @@ end 'Arm64StackRecord'
 // emitArm64SignalStack gives the running thread a stack of faultStackGuarantee bytes that its signals run on above a guard
 // page of its own, as x64's does, through a stack_t below the stack pointer, a room the stack's alignment rounds up. Its
 // flags are a word on either system, whose stack_t pads them to one. The room also keeps stubReserve, which the
-// guarded map takes, across it: macOS's rt.threadStart holds the thread's context there. It goes to failed when the system
-// refuses any step.
+// guarded map takes, across it: macOS's rt.threadStart holds the thread's context there. It keeps the stack's lowest address in
+// the thread's context (contextSignalStackOffset), which the thread has by then. It goes to failed when the system refuses any step.
 function emitArm64SignalStack(mutates u CodeUnit, system ast.TargetSystem, failed LabelID)
 	let record = Arm64StackRecord.of(system)
 	let kept = try record.bytes as FullRangeInt otherwise panic("backend: a stack_t is larger than a word can count")
@@ -319,6 +319,8 @@ function emitArm64SignalStack(mutates u CodeUnit, system ast.TargetSystem, faile
 	u.asm.arm64MovImm(stubTemp, value: numbers.pageBytes)
 	u.asm.arm64Add(stubTemp, left: stubReserve, right: stubTemp)
 	u.asm.arm64Store(target.Arm64Register.sp, disp: record.sp, src: stubTemp)
+	emitArm64LoadContext(u, system: system, dst: stubSecond)
+	u.asm.arm64Store(stubSecond, disp: arm64Disp(contextSignalStackOffset), src: stubTemp)
 	arm64StoreStubWord(u, disp: record.flags, value: signalStackFlags)
 	u.asm.arm64MovImm(stubTemp, value: faultStackGuarantee)
 	u.asm.arm64Store(target.Arm64Register.sp, disp: record.size, src: stubTemp)
@@ -413,6 +415,7 @@ function emitArm64FaultHandler(mutates u CodeUnit, system ast.TargetSystem)
 			let thrown = u.asm.newLabel()
 			u.asm.arm64LoadSymbol(stubTemp, symbol: ir.rtSymbol(ir.Rt.rtFatalBegun))
 			u.asm.arm64BranchIfZero(stubTemp, label: thrown)
+			emitArm64NoteSignal(u, system: system)
 			arm64LeaveFrame(u)
 			u.asm.arm64Ret()
 			u.asm.bind(thrown)

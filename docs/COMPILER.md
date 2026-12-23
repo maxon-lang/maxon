@@ -7278,7 +7278,7 @@ are a `Count`:
 | `__Raw.preemptibleCodeAddress()` | the address of the link's table of the code a green thread may be stopped in, `g.preemptibleCode` (see "Green threads") |
 | `__Raw.waitNamesAddress()` | the address of the link's table of the names of the green threads by the code they start in, `g.waitNames` (see "Green threads") |
 | `__Raw.calleeStackDepth()` | the most of the stack that the calls of the function it is written in may have taken below its stack pointer once they have come back: a read-only word of the data that the link fills in, from the stack each section of code says it takes (`CodeSection.stackBytes`: a compiled function's frame and what it pushes for a call, a stub's own) through the sections its symbol fixups name, under what the function itself pushes for a call (`CodeSection.pushedBytes`: x64's arguments past the registers). A callee that never comes back counts nothing, nor does anything below it: a compiled function whose code holds no return, by a value or by a throw (`CodeSection.neverReturns`); a stub or a routine counts as coming back. A call that recurses through callees that count has no bound and fails the link. The room of a stop of a green thread (`asyncPreemptStackBytes`) is held to every chain, one that ends the process among them |
-| `__Raw.wipeStack(bytes, floor: f)` | `rt.stackWipe`: zeroes the vector registers the internal convention lets a call change, then the words below the caller's stack pointer from the top down to the higher of `f` and that pointer less `bytes`, so that `wipeStack(calleeStackDepth(), floor: ...)` leaves nothing of what the calls before it kept in vectors or frames; AES-GCM's seal and open end with it, floored at `stackFloor()` (a green thread's stack above its guard page, else 0). A pass that ends in a panic, a fatal error or a fault clears nothing, since the wipe runs only once the pass has come back, and its process ends |
+| `__Raw.wipeStack(bytes, floor: f)` | `rt.stackWipe`: zeroes the vector registers the internal convention lets a call change, then the words below the caller's stack pointer from the top down to the higher of `f` and that pointer less `bytes`, so that `wipeStack(calleeStackDepth(), floor: ...)` leaves nothing of what the calls before it kept in vectors or frames. On Linux and macOS it also zeroes the general registers a call may change, and then the thread's signal stack where a signal's handler has run on it since the last wipe, since the system saved there the registers of the code the signal stopped (see "Signal stacks and the wipe"); AES-GCM's seal and open end with it, floored at `stackFloor()` (a green thread's stack above its guard page, else 0). A pass that ends in a panic, a fatal error or a fault clears nothing, since the wipe runs only once the pass has come back, and its process ends |
 | `__Raw.framePointer()` | the address of the frame record of the function it is written in, the IR's `framepointer` (`mov` from `rbp` on x64, from `x29` on arm64): the instruction names the frame pointer, so the function keeps a record even as a leaf (`needsFrame`, `arm64NeedsFrame`), and the inliner never copies it into a caller, whose record it would then give (`meansOwnFrame`, as for `calleeStackDepth`). The walk of the chain of records starts there |
 | `__Raw.heapProfilePathAddress()` | the address of `rt.heapProfilePath`, the NUL-terminated path of the `.mxheap` file, which the start unit defines only in a build given `--heap-profile`: only the form of the runtime that such a build settles names it |
 | `__Raw.codeEndAddress()` | the address of `rt.codeEnd`, the byte past the program's code |
@@ -7403,7 +7403,7 @@ preemption, what stops the thread (a handle on Windows, the thread id on Linux),
 preemption signal call, the processor it is handed, the idle list's link, and the code a thread the runtime starts runs
 (`contextStartCodeOffset`, which `workerMain` calls with the context in place of the scheduler when it is set), and its
 system record (`contextSystemRecordOffset`, which an import's call and a `callhost` write).
-`contextBytes` is 27 words, which the entry reserves for the main thread, so the stub of the compiler that built a
+`contextBytes` is 30 words, which the entry reserves for the main thread, so the stub of the compiler that built a
 program fixes it and the offsets the stub reads. The entry stub of either system has three routines for them, each a section that the
 link keeps only when the runtime's code names it (`maxon-bin/backend/green.maxon`):
 
@@ -7877,6 +7877,19 @@ failed. An exception that is not the program's, outside its code, goes on to the
 <message>`, with the last component of the file's path (`runtime::panicAt`, the location a constant of the call; an interpolated
 message of the runtime's source is written part by part by `rt.panicOpen`, `rt.panicText`, `rt.panicNumber` and `rt.panicClose`,
 with the same bytes and no allocation), and then a stack trace, as a fault does; a panic of an operation the runtime refuses (an index past the end) writes `panic: <message>`.
+
+**Signal stacks and the wipe.** The system saves every register of the code a signal stops in a frame on the thread's signal stack,
+and the frame stays there once the handler has come back. The preemption signal comes while the runtime's code runs too, so one that
+stops an AES-GCM pass leaves round keys and key stream there. Every handler that comes back to the code it stopped (`rt.preemptHandler`,
+`rt.dumpHandler`, `rt.interruptHandler`, and `rt.fault` for a `SIGQUIT` it lets go of) therefore first sets the word at
+`contextSignalledOffset` of the thread's context, where the thread has one (`emitX64NoteSignal`, `emitArm64NoteSignal`), and
+`rt.stackWipe` ends by reading it: one load and a branch where no signal came. Where one did, it clears the word, zeroes the signal
+stack (from `contextSignalStackOffset`, which the entry and a worker's start write) and reads the word again. By the first read no
+register that a call may change and no word of the stack holds what the calls left, and the registers a call keeps are the caller's again,
+so a signal that comes later saves nothing of theirs. The code that wipes is the runtime's, which is never preempted, so it runs on
+the thread that made the pass. It zeroes all 32 KB, not what one frame took: the frame's size depends on the processor's state (AVX-512's is
+several times SSE's), and the handler's own frames and a nested signal's lie below it. Windows stops a thread from outside and saves its registers in
+the monitor's memory, the control registers alone, so its wipe has none of this.
 
 **Stack traces.** A program that ends through the fatal door writes `stack trace, build <id>` and its calls as offsets from
 `rt.codeStart` (the text is described under "Stack traces" in CLI_REFERENCE.md). `runtime/trace.maxon` is the one writer of

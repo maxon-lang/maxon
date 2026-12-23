@@ -1,0 +1,63 @@
+// A signal that stops an AES-GCM seal has the system save the registers on the thread's signal stack, round keys and key stream among
+// them, and the seal's wipe clears that stack too: once the seal returns, neither it nor the vector registers hold any of them.
+// with: runtime/cutpasses
+// model-gap: residue
+// unsupported-targets: x64-windows, wasm32-wasi
+//> signals inside the seal 1
+//> a secret in the signal's frame 1
+//> none on the signal stack 1
+//> none in the vector registers 1
+
+let testKeyBytes = 16 as Count
+
+let testScheduleBytes = 352 as Count
+
+// The words the test looks for: the eleven round keys, and the key stream of the text's first octet.
+let testRoundKeyWords = 22 as Count
+
+let testStreamWords = 16 as Count
+
+// testVectorRegistersBytes is room for every vector register of either back end, sixteen bytes each.
+let testVectorRegistersBytes = 512 as Count
+
+function main() returns ExitCode
+	#if os(Linux) or os(macOS)
+		let schedule = countedBox(testScheduleBytes, seed: 0)
+		aesExpandKey(schedule, key: countedBox(testKeyBytes, seed: 1))
+		let keyBlock = countedBox(aesGcmTableBytes + testScheduleBytes / 2, seed: 0)
+		aesGcmInitSpans(keyBlock, schedule: schedule, scheduleAt: 0, scheduleCount: testScheduleBytes)
+		let nonce = countedBox(aesGcmNonceBytes, seed: 7)
+		let output = countedBox(cutTextBytes + aesGcmTagBytes, seed: 0)
+		let registers = keep(testVectorRegistersBytes)
+		let cut = newCut()
+		let text = cutText(cut)
+		testSeal(output, keyBlock: keyBlock, nonce: nonce, text: text)
+		let secrets = keep((testRoundKeyWords + testStreamWords) * wordBytes)
+		copyForward(__Raw.wrappingAdd(collectionData(keyBlock), right: aesGcmTableBytes), target: secrets, count: testRoundKeyWords * wordBytes)
+		// The text is zero, so its cipher text is the key stream.
+		copyForward(collectionData(output), target: __Raw.wrappingAdd(secrets, right: testRoundKeyWords * wordBytes), count: testStreamWords * wordBytes)
+		__Raw.storeWord(cut, offset: cutSecretsOffset, value: secrets)
+		__Raw.storeWord(cut, offset: cutSecretWordsOffset, value: testRoundKeyWords + testStreamWords)
+		armCut(cut)
+		testSeal(output, keyBlock: keyBlock, nonce: nonce, text: text)
+		_ = __Raw.storeVectorRegisters(registers)
+		let signals = __Raw.loadWord(cut, offset: cutSignalsOffset)
+		print("signals inside the seal {signals}\n")
+		report("a secret in the signal's frame", ok: __Raw.loadWord(cut, offset: cutHeldOffset) > 0)
+		report("none on the signal stack", ok: secretsHeld(cut) == 0)
+		report("none in the vector registers", ok: secretsAmong(cut, words: registers, bytes: testVectorRegistersBytes) == 0)
+	#endif
+	return 0
+end 'main'
+
+function testSeal(output Count, keyBlock Count, nonce Count, text Count)
+	aesGcmSealSpans(output, outputAt: 0, keyBlock: keyBlock, nonce: nonce, nonceAt: 0, nonceCount: aesGcmNonceBytes, additionalData: nonce, additionalAt: 0, additionalCount: aesGcmNonceBytes, plaintext: text, plaintextAt: 0, plaintextCount: collectionLength(text))
+end 'testSeal'
+
+function report(name String, ok bool)
+	if ok 'ok'
+		print("{name} 1\n")
+	end 'ok' else 'wrong'
+		print("{name} 0\n")
+	end 'wrong'
+end 'report'

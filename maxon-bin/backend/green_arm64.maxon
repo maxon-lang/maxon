@@ -70,29 +70,41 @@ function emitArm64GreenRoutines(mutates u CodeUnit, system ast.TargetSystem)
 	emitArm64StackSwitch(u)
 	emitArm64GreenStart(u)
 	emitArm64AsyncPreempt(u, system: system)
-	emitArm64StackWipe(u)
+	emitArm64StackWipe(u, system: system)
 	emitArm64VectorRegistersStore(u)
 	emitArm64PreemptHandler(u, system: system)
 end 'emitArm64GreenRoutines'
 
 // The registers of rt.stackWipe, which the internal convention lets a call change: the lowest address it zeroes, the one
-// it zeroes next, and 8, its step.
+// it zeroes next, 8, its step, and the thread's context.
 let arm64WipeLow = target.Arm64Register.x9
 
 let arm64WipeCursor = target.Arm64Register.x10
 
 let arm64WipeStep = target.Arm64Register.x11
 
+let arm64WipeContext = target.Arm64Register.x12
+
 // emitArm64StackWipe writes rt.stackWipe: given a count of bytes and a floor, it zeroes the vector registers the internal
 // convention lets a call change, then the words below the stack pointer from the top down to the higher of the floor and
-// the stack pointer less the bytes. It takes no stack of its own, so what it zeroes is all below its caller's.
-function emitArm64StackWipe(mutates u CodeUnit)
+// the stack pointer less the bytes. It takes no stack of its own, so what it zeroes is all below its caller's. It then zeroes the
+// thread's signal stack where a signal came, as x64's does and in its order, once the general registers are zero, the encoder's
+// scratch registers among them.
+function emitArm64StackWipe(mutates u CodeUnit, system ast.TargetSystem)
 	u.beginSection(SectionKind.intrinsic)
 	u.defineCode(ir.rtSymbol(ir.Rt.rtStackWipe))
 	let changed = changedVectors(ast.TargetArch.arm64)
 	for n in changed 'vectors'
 		encodeArm64EorVec16(u.asm.code, dest: target.arm64RegisterOf(n), left: target.arm64RegisterOf(n), right: target.arm64RegisterOf(n))
 	end 'vectors'
+	for n in changedGenerals(ast.TargetArch.arm64) 'generals'
+		let r = target.arm64RegisterOf(n)
+		// The wipe's own registers are written over before the note is read.
+		if r == arm64ArgWord() or r == arm64InternalArg(1) or r == arm64WipeLow or r == arm64WipeCursor or r == arm64WipeStep or r == arm64WipeContext then continue 'generals'
+		u.asm.arm64MovImm(r, value: 0)
+	end 'generals'
+	u.asm.arm64MovImm(arm64Scratch, value: 0)
+	u.asm.arm64MovImm(arm64AddressScratch, value: 0)
 	let zeroed = target.arm64RegisterOf(try changed.get(0) otherwise panic("backend: no changed vector register to wipe with"))
 	let floorReady = u.asm.newLabel()
 	let blocks = u.asm.newLabel()
@@ -123,6 +135,15 @@ function emitArm64StackWipe(mutates u CodeUnit)
 	u.asm.arm64Store(arm64WipeCursor, disp: 0, src: arm64ZeroRegister)
 	u.asm.arm64Jump(loop)
 	u.asm.bind(done)
+	let clean = u.asm.newLabel()
+	emitArm64LoadContext(u, system: system, dst: arm64WipeContext)
+	u.asm.arm64Load(arm64WipeCursor, base: arm64WipeContext, disp: arm64Disp(contextSignalledOffset))
+	u.asm.arm64BranchIfZero(arm64WipeCursor, label: clean)
+	u.asm.arm64Store(arm64WipeContext, disp: arm64Disp(contextSignalledOffset), src: arm64ZeroRegister)
+	u.asm.arm64Load(arm64WipeLow, base: arm64WipeContext, disp: arm64Disp(contextSignalStackOffset))
+	u.asm.arm64AddImm(arm64WipeCursor, src: arm64WipeLow, value: faultStackGuarantee)
+	u.asm.arm64Jump(blocks)
+	u.asm.bind(clean)
 	u.asm.arm64Ret()
 	u.setSectionStack(0)
 end 'emitArm64StackWipe'
@@ -314,8 +335,8 @@ function emitArm64PreemptHandler(mutates u CodeUnit, system ast.TargetSystem)
 end 'emitArm64PreemptHandler'
 
 // emitArm64SignalHandlerEntry starts a handler of a signal at symbol, which the system calls by AAPCS64 with the signal's context in
-// x2: a frame, the context as the first argument of the runtime's code it calls (emitArm64SignalHandlerCall), and for a handler
-// that leaves a thread with no context (ContextlessThread), the thread's context in arm64HandlerContext.
+// x2: a frame, the context as the first argument of the runtime's code it calls (emitArm64SignalHandlerCall), the note that the
+// signal came, and for a handler that leaves a thread with no context (ContextlessThread), the thread's context in arm64HandlerContext.
 function emitArm64SignalHandlerEntry(mutates u CodeUnit, system ast.TargetSystem, symbol String, contextless ContextlessThread)
 	u.beginSection(SectionKind.intrinsic)
 	u.defineCode(symbol)
@@ -323,9 +344,23 @@ function emitArm64SignalHandlerEntry(mutates u CodeUnit, system ast.TargetSystem
 	u.asm.arm64Mov(arm64ArgWord(), src: arm64HostArg(system, index: 2))
 	match contextless 'contextless'
 		leave then emitArm64LeaveContextless(u, system: system)
-		serve then return
+		serve then emitArm64NoteSignal(u, system: system)
 	end 'contextless'
 end 'emitArm64SignalHandlerEntry'
+
+// emitArm64NoteSignal is emitX64NoteSignal on arm64. It changes arm64HandlerContext and the encoder's scratch register.
+function emitArm64NoteSignal(mutates u CodeUnit, system ast.TargetSystem)
+	let noted = u.asm.newLabel()
+	emitArm64LoadContext(u, system: system, dst: arm64HandlerContext)
+	u.asm.arm64BranchIfZero(arm64HandlerContext, label: noted)
+	emitArm64StoreSignalled(u)
+	u.asm.bind(noted)
+end 'emitArm64NoteSignal'
+
+// emitArm64StoreSignalled is emitX64StoreSignalled on arm64.
+function emitArm64StoreSignalled(mutates u CodeUnit)
+	u.asm.arm64Store(arm64HandlerContext, disp: arm64Disp(contextSignalledOffset), src: arm64HandlerContext)
+end 'emitArm64StoreSignalled'
 
 // emitArm64LeaveContextless is emitX64LeaveContextless on arm64, inside the frame of the handler's entry.
 function emitArm64LeaveContextless(mutates u CodeUnit, system ast.TargetSystem)
@@ -335,6 +370,7 @@ function emitArm64LeaveContextless(mutates u CodeUnit, system ast.TargetSystem)
 	u.asm.arm64Leave()
 	u.asm.arm64Ret()
 	u.asm.bind(held)
+	emitArm64StoreSignalled(u)
 end 'emitArm64LeaveContextless'
 
 // emitArm64SignalHandlerCall ends a handler that emitArm64SignalHandlerEntry started: it calls the code whose address the word at
