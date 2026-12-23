@@ -22,7 +22,7 @@ type TestRun implements SupervisedRun
 	var paths as ast.StringList
 
 	static function corpus(options CorpusOptions) returns TestRun
-		var tally = CorpusTally.make(0, slowest: options.slowest, copies: options.copies, honours: options.honours.clone(), pins: options.pins.clone())
+		var tally = CorpusTally.make(0, slowest: options.slowest, copies: options.copies, pins: options.pins.clone())
 		tally.compilerRerun = rerunWords(options.base.commandLine, command: commandline.corpusCommandName, dropped: [commandline.scheduledDirFlag])
 		return TestRun{jobs: Jobs.create(0), unlisted: Tally.corpus(tally), ledger: Ledger.make(0, tally: Tally.none), commandWord: commandline.corpusCommandName.clone(), carried: WorkerSettings.create(0), rerun: "", pins: options.pins.clone(), paths: ast.StringList.create(0)}
 	end 'corpus'
@@ -143,7 +143,7 @@ end 'supervisedTests'
 function reportPresent(honours RunHonours)
 	for capability in honours.present 'present'
 		var fields = FieldWriter.new()
-		fields.text(capability.directiveValue())
+		fields.text("{capability.rawValue}")
 		sendReport(WorkerMessage.told(presentWord.clone(), fields: fields.fields.clone()))
 	end 'present'
 end 'reportPresent'
@@ -180,9 +180,10 @@ function reportCorpusCases(jobs Jobs)
 		fields.text(job.file)
 		var hosts = ast.StringList.create(0)
 		for capability in job.expect.hosts 'hosts'
-			hosts.push(capability.directiveValue())
+			hosts.push("{capability.rawValue}")
 		end 'hosts'
 		fields.texts(hosts)
+		fields.flag(job.expect.reachesNetwork)
 		lines.push(workerLine(WorkerMessage.told(corpusCaseWord.clone(), fields: fields.fields.clone())))
 	end 'cases'
 	reportListed(lines, cases: jobs.count())
@@ -206,6 +207,7 @@ function parsedCorpusCase(mutates fields FieldReader, serial Count) returns Job 
 	end 'hosts'
 	var expect = Expectation.new()
 	expect.hosts = hosts
+	expect.reachesNetwork = try fields.flag()
 	return Job.corpus(CorpusJob.make(file, name: name, expect: expect, leftOut: false, byHand: false, copying: Copies.single(serial)))
 end 'parsedCorpusCase'
 
@@ -218,6 +220,7 @@ function resultFields(result TestResult) returns StringArray
 	fields.count(result.runs)
 	fields.count(result.interpretedNanos)
 	fields.flag(result.startsHostProcess)
+	fields.flag(result.forRunOrHost)
 	fields.text(result.detail)
 	fields.edits(result.mint)
 	return fields.fields.clone()
@@ -231,6 +234,7 @@ function parsedResult(mutates fields FieldReader) returns TestResult throws Fiel
 	result.runs = try fields.count()
 	result.interpretedNanos = try fields.count()
 	result.startsHostProcess = try fields.flag()
+	result.forRunOrHost = try fields.flag()
 	result.detail = try fields.text()
 	result.mint = try fields.edits()
 	return result

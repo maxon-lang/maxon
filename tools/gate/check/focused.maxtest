@@ -751,6 +751,28 @@ test 'many cases are run in runs that each fit a command line'
 	if seen.joined(separator: " ") != units.joined(separator: " ") then panic("the runs do not hold every case once, in order")
 end 'many cases are run in runs that each fit a command line'
 
+// A run of the corpus that skips a program for itself or the host exits 0, so the step reads which from what the compiler under
+// test says: a program that says network: live is one that the gate's runs always skip. Its sleep has the behaviours run take
+// it too.
+test 'the corpus cases step is given each program its runs skip for the run or the host, once'
+	let root = try sys.scratchDirectory("gate-skipped-") otherwise panic("no scratch directory")
+	let cases = FilePath.joinedSpelling(FilePath.joinedSpelling(root, name: "tests"), name: "run")
+	try sys.makeDirectories(cases) otherwise panic("cannot make {cases}")
+	let live = FilePath.joinedSpelling(cases, name: "live.maxon")
+	let plain = FilePath.joinedSpelling(cases, name: "plain.maxon")
+	try sys.writeText(live, text: "// network: live\nfunction main() returns ExitCode\n\tsleep(1)\n\treturn 0\nend 'main'\n") otherwise panic("cannot write {live}")
+	try sys.writeText(plain, text: "function main() returns ExitCode\n\treturn 0\nend 'main'\n") otherwise panic("cannot write {plain}")
+	let compiler = try TestCompiler.path() otherwise panic("the test runs under no maxon test")
+	let host = suites.Host.of(hosts.target(), table: hosts.fixtureTargets(), hostOnly: true, part: Option.none)
+	let suite = suites.Suite.make(root, host: host, compiler: compiler.path)
+	let skipped = try runCorpus(suite, step: CaseStep.corpus, cases: [live, plain], t: hosts.target()) otherwise (error) 'failed'
+		panic("the corpus over {root} failed: {error.text()}")
+	end 'failed'
+	let said = skipped.joined(separator: "; ")
+	if skipped.count() != 1 or not said.endsWith("live.maxon (reaches a real external host (network: live), which a run includes only with --network)") then panic("the step is given \"{said}\"")
+	sys.removeTree(root)
+end 'the corpus cases step is given each program its runs skip for the run or the host, once'
+
 // A source position is verified only of a program built with debug info, and only where its IR is.
 test 'the corpus cases are built with debug info where their IR is verified'
 	let flags = corpusCaseRunFlags(hosts.fixtureTargets().all.get(0))

@@ -213,16 +213,33 @@
 		return there
 	end 'pathEntryAt'
 
-	// directoryAt is whether a directory is at a zero-terminated path, and isProgramAt whether a file that is not one is.
+	// directoryAt is whether a directory is at a zero-terminated path.
 	function directoryAt(cPath Count) returns bool
 		var kind as Count
 		return entryAt(cPath, followLinks: true, kind: kind) and kind == modeDirectory
 	end 'directoryAt'
 
-	function isProgramAt(cPath Count) returns bool
-		var kind as Count
-		return entryAt(cPath, followLinks: true, kind: kind) and kind != modeDirectory
+	// isProgramAt is whether a file that is no directory is at a zero-terminated path, and sets executable to whether the
+	// effective ids of this process may execute it.
+	function isProgramAt(cPath Count, sets executable bool) returns bool
+		let stat = newStat()
+		let result = statCString(cPath, stat: stat, followLinks: true)
+		let mode = statMode(stat)
+		freeUncounted(stat)
+		let there = not failed(result) and (mode and modeTypeMask) != modeDirectory
+		executable = there and mayExecute(cPath, mode: mode)
+		return there
 	end 'isProgramAt'
+
+	// mayExecute asks the system, as Go's os/exec findExecutable does, and takes the mode's execute bits where the system does
+	// not answer. A file without one is not asked about: none is ever started, though macOS answers a superuser that it may be.
+	function mayExecute(cPath Count, mode Count) returns bool
+		if (mode and modeExecuteBits) == 0 then return false
+		let result = executeAccess(cPath)
+		if not failed(result) then return true
+		let error = errnoOf(result)
+		return error == enosys or error == eperm
+	end 'mayExecute'
 
 	function osIsDirectory(path String) returns bool
 		var kind as Count

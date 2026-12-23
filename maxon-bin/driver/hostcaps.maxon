@@ -6,23 +6,55 @@ let hostDirective = "host"
 
 let ipv6Loopback = "::1"
 
-// HostCapability is a fact about the host that a case may need: its word in a host directive, the probe that finds it and the
-// reason a case that needs it is skipped where it is missing.
-enum HostCapability
-	ipv6
+// The oldest OpenSSL that has the capability openssl.
+let opensslMajor = 1
 
-	function directiveValue() returns String
-		return match self 'capability'
-			ipv6 gives "ipv6"
-		end 'capability'
-	end 'directiveValue'
+let opensslMinor = 1
+
+let opensslPatch = 1
+
+// The naps that the wake probe has `sleep` take, of no time and of a millisecond, and how many of each.
+let noNap = "0"
+
+let millisecondNap = "0.001"
+
+let napsOfEach = 100
+
+// A period and a quarter of the millisecond nap.
+let wakeBoundNanos = 1250000
+
+// The deadlines of the processes that the probes start, each inside its probe's own, so that the probe is what ends and names
+// a process that hung. openssl's is above what its first start takes, which is seconds. A nap's leaves the naps before a hung
+// one the rest of the probe's deadline.
+let opensslDeadlineMs = 25000
+
+let napDeadlineMs = 8000
+
+// HostCapability is a fact about the host that a case may need: its word in a host directive (its raw value), the probe that
+// finds it and the reason a case that needs it is skipped where it is missing.
+enum HostCapability
+	ipv6 = "ipv6"
+	openssl = "openssl"
+	submillisecondWake = "submillisecond-wake"
 
 	function lackedReason() returns String
 		let what = match self 'capability'
 			ipv6 gives "IPv6"
+			openssl gives "OpenSSL {opensslMajor}.{opensslMinor}.{opensslPatch} or later"
+			submillisecondWake gives "kernel waits that end within a quarter of a millisecond"
 		end 'capability'
-		return "needs a host with {what} ({hostDirective}: {self.directiveValue()}), which this host lacks"
+		return "needs a host with {what} ({hostDirective}: {self.rawValue}), which this host lacks"
 	end 'lackedReason'
+
+	// probeDeadlineMs is how long the probe program may run: one that starts processes of the host has the deadline of any program
+	// that does.
+	function probeDeadlineMs() returns Count
+		return match self 'capability'
+			ipv6 gives testRunDeadlineMs
+			openssl or
+			submillisecondWake gives hostProcessDeadlineMs
+		end 'capability'
+	end 'probeDeadlineMs'
 
 	// probeSource is the program that finds the capability where the run's cases run, started through the run's runner: it exits
 	// probePresentExit on a host that has it and probeAbsentExit on one that lacks it. IPv6 is there when a listener binds the
@@ -30,9 +62,113 @@ enum HostCapability
 	function probeSource() returns String
 		return match self 'capability'
 			ipv6 gives "function main() returns ExitCode\n\tvar listener = try TcpListener.bind(\"{ipv6Loopback}\", port: 0) otherwise return {probeAbsentExit}\n\ttry listener.close() otherwise return {probeFailedExit}\n\treturn {probePresentExit}\nend 'main'\n"
+			openssl gives opensslProbe()
+			submillisecondWake gives submillisecondWakeProbe()
 		end 'capability'
 	end 'probeSource'
 end 'HostCapability'
+
+// opensslReading is the openssl probe's `readVersion`: the exit code that a line of `openssl version` comes to. A line that
+// does not name OpenSSL lacks the capability, LibreSSL's among them, whose s_client has no -verify_hostname. An OpenSSL line
+// is read by the three numbers of its version, whatever follows them, and one without them has no reading.
+function opensslReading() returns String
+	var lines = ast.StringList.create(0)
+	lines.push("function readVersion(line String) returns ExitCode throws ParseError")
+	lines.push("\tlet words = line.split(\" \")")
+	lines.push("\tlet name = try words.get(0) otherwise return {probeAbsentExit}")
+	lines.push("\tif name != \"OpenSSL\" then return {probeAbsentExit}")
+	lines.push("\tif words.count() < 2 then throw ParseError.invalidFormat")
+	lines.push("\tlet parts = words.get(1).split(\".\")")
+	lines.push("\tif parts.count() < 3 then throw ParseError.invalidFormat")
+	lines.push("\tlet major = try Count.fromString(parts.get(0))")
+	lines.push("\tlet minor = try Count.fromString(parts.get(1))")
+	lines.push("\tlet third = parts.get(2)")
+	lines.push("\tlet suffix = third.trimStart(CharacterSet.decimalDigits)")
+	lines.push("\tlet digits = try third.byteLength() - suffix.byteLength() otherwise throw ParseError.invalidFormat")
+	lines.push("\tlet patch = try Count.fromString(third.sliceBytes(0, endPos: digits))")
+	lines.push("\tif major > {opensslMajor} or (major == {opensslMajor} and (minor > {opensslMinor} or (minor == {opensslMinor} and patch >= {opensslPatch}))) then return {probePresentExit}")
+	lines.push("\treturn {probeAbsentExit}")
+	lines.push("end 'readVersion'")
+	return "{lines.joined(separator: newlineText)}{newlineText}"
+end 'opensslReading'
+
+// opensslProbe asks the openssl on PATH its version, and never the one MAXON_OPENSSL names: a program that needs the
+// capability may itself be what MAXON_OPENSSL names. One that cannot start, for whatever reason, lacks the capability.
+function opensslProbe() returns String
+	var lines = ast.StringList.create(0)
+	lines.push("function main() returns ExitCode")
+	lines.push("\tvar configuration = Configuration.create(Executable.name(\"openssl\"), deadline: {opensslDeadlineMs})")
+	lines.push("\tconfiguration.arguments = [\"version\"]")
+	lines.push("\tconfiguration.standardInput = InputSource.none")
+	lines.push("\tlet result = try configuration.run() otherwise (error) 'unrun'")
+	lines.push("\t\tmatch error 'why'")
+	lines.push("\t\t\texecutableNotFound or")
+	lines.push("\t\t\tspawnFailed or")
+	lines.push("\t\t\tbusy then return {probeAbsentExit}")
+	lines.push("\t\t\tioFailed or")
+	lines.push("\t\t\ttimeout or")
+	lines.push("\t\t\ttreeNotEnded or")
+	lines.push("\t\t\tdetachRefused or")
+	lines.push("\t\t\tinputTooLarge or")
+	lines.push("\t\t\tstatusLost or")
+	lines.push("\t\t\toutputHeld then break")
+	lines.push("\t\tend 'why'")
+	lines.push("\t\tprintError(\"openssl version: \{error.displayReason()\}\\n\")")
+	lines.push("\t\treturn {probeFailedExit}")
+	lines.push("\tend 'unrun'")
+	lines.push("\tvar verdict = {probeFailedExit} as ExitCode")
+	lines.push("\tif result.exitCode() == 0 then verdict = try readVersion(result.stdout.trim()) otherwise {probeFailedExit}")
+	lines.push("\tif verdict == {probeFailedExit} then printError(\"openssl version exited \{result.exitCode()\}: \{result.stderr\}\{result.stdout\}\\n\")")
+	lines.push("\treturn verdict")
+	lines.push("end 'main'")
+	return "{opensslReading()}{lines.joined(separator: newlineText)}{newlineText}"
+end 'opensslProbe'
+
+// submillisecondWakeProbe times `sleep` and never a wait of Maxon's own runtime (sleep, SampleTimer, a ticker): a regression
+// of the runtime would then read as a coarse host, and skip the test that is there to catch it. What a start and its wait cost
+// is in the naps of no time and of a millisecond alike, so the difference of their lower quartiles is what the wake adds.
+// Only Linux is measured: elsewhere the runtime waits on the system's high-resolution timer and `sleep` does not, so timing
+// `sleep` could refuse a host that a case passes on.
+function submillisecondWakeProbe() returns String
+	var lines = ast.StringList.create(0)
+	lines.push("#if os(Linux)")
+	lines.push("\ttypealias Naps = Array with DurationNanos")
+	lines.push("\tfunction napped(length String, mutates naps Naps) returns bool")
+	lines.push("\t\tvar configuration = Configuration.create(Executable.name(\"sleep\"), deadline: {napDeadlineMs})")
+	lines.push("\t\tconfiguration.arguments = [length.clone()]")
+	lines.push("\t\tconfiguration.standardInput = InputSource.none")
+	lines.push("\t\tlet started = Clock.nowNanos()")
+	lines.push("\t\tlet result = try configuration.run() otherwise (error) 'unrun'")
+	lines.push("\t\t\tprintError(\"sleep \{length\}: \{error.displayReason()\}\\n\")")
+	lines.push("\t\t\treturn false")
+	lines.push("\t\tend 'unrun'")
+	lines.push("\t\tnaps.push(Clock.elapsedNanos(started))")
+	lines.push("\t\tif result.exitCode() == 0 then return true")
+	lines.push("\t\tprintError(\"sleep \{length\} exited \{result.exitCode()\}: \{result.stderr\}\\n\")")
+	lines.push("\t\treturn false")
+	lines.push("\tend 'napped'")
+	lines.push("\tfunction lowerQuartile(mutates naps Naps) returns DurationNanos")
+	lines.push("\t\tnaps.sort()")
+	lines.push("\t\treturn try naps.get({napsOfEach} / 4) otherwise panic(\"a set of naps is short\")")
+	lines.push("\tend 'lowerQuartile'")
+	lines.push("#endif")
+	lines.push("function main() returns ExitCode")
+	lines.push("\t#if os(Linux)")
+	lines.push("\t\tvar empty = Naps.create(0)")
+	lines.push("\t\tvar timed = Naps.create(0)")
+	lines.push("\t\tfor _ in 0 upto {napsOfEach} 'turns'")
+	lines.push("\t\t\tif not napped(\"{noNap}\", naps: empty) then return {probeFailedExit}")
+	lines.push("\t\t\tif not napped(\"{millisecondNap}\", naps: timed) then return {probeFailedExit}")
+	lines.push("\t\tend 'turns'")
+	lines.push("\t\tlet limit = try lowerQuartile(empty) + {wakeBoundNanos} otherwise panic(\"the naps outlast the clock\")")
+	lines.push("\t\tif lowerQuartile(timed) <= limit then return {probePresentExit}")
+	lines.push("\t\treturn {probeAbsentExit}")
+	lines.push("\t#else")
+	lines.push("\t\treturn {probePresentExit}")
+	lines.push("\t#endif")
+	lines.push("end 'main'")
+	return "{lines.joined(separator: newlineText)}{newlineText}"
+end 'submillisecondWakeProbe'
 
 typealias HostCapabilities = Array with HostCapability
 
@@ -42,9 +178,6 @@ let probePresentExit = 0 as ExitCode
 let probeAbsentExit = 1 as ExitCode
 
 let probeFailedExit = 2 as ExitCode
-
-// hostProbeDeadlineMs is how long a probe program may run, the deadline of any test's program.
-let hostProbeDeadlineMs = testRunDeadlineMs
 
 // probeReportSubject is what a probe program is called in the report of the processes it left running.
 let probeReportSubject = "probe"
@@ -59,7 +192,7 @@ end 'ProbeVerdict'
 
 // probeVerdictOf is the verdict of a probe program's run through the runner, which ran says.
 function probeVerdictOf(capability HostCapability, runner TargetRunner, consumes ran ExecutableRun) returns ProbeVerdict
-	let what = "the probe of {hostDirective}: {capability.directiveValue()} through {runnerName(runner)}"
+	let what = "the probe of {hostDirective}: {capability.rawValue} through {runnerName(runner)}"
 	return match consumes ran 'ran'
 		ran(out) gives exitVerdict(target.exitCodeOf(out.status), what: what, stderr: out.stderr)
 		leftRunning(_, running) gives ProbeVerdict.failed("{what}: {leftRunningReport(probeReportSubject, entries: running)}")
@@ -79,9 +212,9 @@ end 'exitVerdict'
 // the probe program (wasm32-wasi has no sockets: every error of its compile is E3104) has none of the capability. A probe that
 // fails stops the run, and one with no directory to run in is refused.
 function probesPresent(capability HostCapability, shared SharedRuntime, runner TargetRunner, target ast.Target, pins HashPins, serial Count) returns bool throws ast.OutputRefusal
-	let what = capability.directiveValue()
+	let what = "{capability.rawValue}"
 	let root = try emptyTemporaryDirectory(shared.scratches, use: "minimaxon-host-probe", of: what)
-	let ran = runSourceUnlessRefused(shared, dir: root.path, name: what, source: capability.probeSource(), target: target, runner: runner, deadlineMs: hostProbeDeadlineMs, what: "the probe of {hostDirective}: {what}", pins: pins, serial: serial, runEnd: Option.none)
+	let ran = runSourceUnlessRefused(shared, dir: root.path, name: what, source: capability.probeSource(), target: target, runner: runner, deadlineMs: capability.probeDeadlineMs(), what: "the probe of {hostDirective}: {what}", pins: pins, serial: serial, runEnd: Option.none)
 	let verdict = match consumes ran 'probed'
 		some(run) gives probeVerdictOf(capability, runner: runner, ran: run)
 		none gives ProbeVerdict.absent
@@ -96,10 +229,8 @@ end 'probesPresent'
 
 // hostCapabilityNamed is the capability whose directive value is value, or nothing when no capability has it.
 function hostCapabilityNamed(value String) returns Option with HostCapability
-	for capability in HostCapability.allCases 'capabilities'
-		if capability.directiveValue() == value then return Option.some(capability)
-	end 'capabilities'
-	return Option.none
+	let capability = try HostCapability.fromRawValue(value) otherwise return Option.none
+	return Option.some(capability)
 end 'hostCapabilityNamed'
 
 // hostCapabilityOf is the capability of a host line that the strict read of a spec accepted, which names one.
@@ -114,7 +245,7 @@ end 'hostCapabilityOf'
 function hostCapabilityValues() returns String
 	var values = ast.StringList.create(0)
 	for capability in HostCapability.allCases 'capabilities'
-		values.push(capability.directiveValue())
+		values.push("{capability.rawValue}")
 	end 'capabilities'
 	return values.joined(separator: ", ")
 end 'hostCapabilityValues'
@@ -138,6 +269,12 @@ type RunHonours
 	function found(mutates self, capability HostCapability)
 		if not present.contains(capability) then present.push(capability)
 	end 'found'
+
+	// networkSkip is why a case that reaches a real external host does not run, or nothing when the run includes those.
+	function networkSkip() returns Option with String
+		if includesNetwork then return Option.none
+		return Option.some("reaches a real external host ({networkDirective}: {networkLiveValue}), which a run includes only with {commandline.networkFlag}")
+	end 'networkSkip'
 
 	// hostSkip is why a case that needs the capability does not run, or nothing when the run holds it present.
 	function hostSkip(capability HostCapability) returns Option with String

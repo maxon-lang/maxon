@@ -734,18 +734,39 @@ test 'a direct spawn of /bin/sh and a PATH search that reaches it end the run na
 	expectUnmodelled(lookup, why: HaltReason.foreignProgram, fragment: "rt.subprocess.resolveOnPath {halted}")
 end 'a direct spawn of /bin/sh and a PATH search that reaches it end the run naming the host shell'
 
-// resolved is a run of a program that resolves the name over the given PATH.
-function resolved(target ast.Target, name String, path String) returns Outcome
-	var p = ir.irProject(target: target.clone())
-	var b = Fn.main(p)
-	setVariable(b, name: "PATH", value: path)
+// writesResolved writes the path that resolveOnPath answers for a name.
+function writesResolved(mutates b Fn, name String)
 	let asked = b.text(name)
 	let found = b.runtime(ir.Rt.rtSubprocessResolveOnPath, kind: ir.IrKind.kindManaged, args: ir.regs1(asked))
 	b.drop(asked)
 	writeByteText(b, bytes: found)
 	b.drop(found)
+end 'writesResolved'
+
+// resolved is a run of a program that resolves the name over the given PATH.
+function resolved(target ast.Target, name String, path String) returns Outcome
+	var p = ir.irProject(target: target.clone())
+	var b = Fn.main(p)
+	setVariable(b, name: "PATH", value: path)
+	writesResolved(b, name: name)
 	return runMain(p, main: b.idle())
 end 'resolved'
+
+test 'a file that may not be executed is passed over for a later one on PATH, and is the answer where there is none, whose start is denied'
+	if not hostHoldsPathRules(ast.TargetSystem.linux) then return
+	var tree = Tree.begin(ir.irProject(target: ast.Target.linuxX64()))
+	writeText(tree.parts.net, path: "program", content: "")
+	writeText(tree.parts.net, path: "plain", content: "")
+	setVariable(tree.parts.net.b, name: "PATH", value: "/work:{programDirectory(ast.TargetSystem.linux)}")
+	writesResolved(tree.parts.net.b, name: "program")
+	tree.parts.net.b.write(" ")
+	writesResolved(tree.parts.net.b, name: "plain")
+	tree.parts.net.b.write(" ")
+	writesFailedStartIn(tree.parts.net.b, directory: "", program: "plain")
+	tree.child()
+	let denied = recordedFailure(SpawnStep.program.number(), code: codeAccessDenied)
+	tree.ends("files that may not be executed", code: 0, stdout: "0 0 {programOf(ast.TargetSystem.linux)} /work/plain {noHandleText} {denied} ")
+end 'a file that may not be executed is passed over for a later one on PATH, and is the answer where there is none, whose start is denied'
 
 // resolvedProgramOf is the path that resolveOnPath answers for the machine's program named without an extension. On Windows it is
 // the name with the first extension of PATHEXT that finds the file, spelled as PATHEXT spells it, not as the file is: the lookup

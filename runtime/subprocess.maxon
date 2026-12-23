@@ -2960,8 +2960,9 @@
 		end 'joinedPath'
 
 		// resolveProgram is a new zero-terminated path of the program that an executable names, its bytes and length: the name itself
-		// when it holds a separator, and otherwise the first directory of PATH that holds a program of the name, as execvp looks; 0
-		// when there is none.
+		// when it holds a separator, and otherwise the first file of the name in a directory of PATH that this process may execute. Where
+		// it may execute none, the first such file, so that its start is refused with permission denied, as execvp answers: Go's
+		// exec.LookPath answers that it is not found. 0 when no directory holds one.
 		function resolveProgram(name Count, length Count) returns Count
 			for i in 0 upto length 'separator'
 				if isPathSeparator(__Raw.loadByte(name, offset: i) as Count) then return cStringOfBytes(name, length: length)
@@ -2972,22 +2973,34 @@
 			if value == noBox then return 0
 			let searchLength = cLength(value)
 			let searchBytes = cStringOfBytes(value, length: searchLength)
+			var refused = 0 as Count
 			var start = 0 as Count
 			while start <= searchLength 'directories'
 				var stop = start
 				while stop < searchLength and __Raw.loadByte(searchBytes, offset: stop) != searchPathSeparator 'directory'
 					stop = stop + 1
 				end 'directory'
-				let candidate = joinedPath(__Raw.wrappingAdd(searchBytes, right: start), directoryLength: __Raw.wrappingSub(stop, right: start), name: name, nameLength: length)
-				if isProgramAt(candidate) 'found'
+				let directory = __Raw.wrappingAdd(searchBytes, right: start)
+				let directoryLength = __Raw.wrappingSub(stop, right: start)
+				start = __Raw.wrappingAdd(stop, right: 1)
+				// An empty entry names no directory, and joined with the name it would name the root's file.
+				if directoryLength == 0 then continue 'directories'
+				let candidate = joinedPath(directory, directoryLength: directoryLength, name: name, nameLength: length)
+				var executable as bool
+				let there = isProgramAt(candidate, executable: executable)
+				if executable 'found'
+					if refused != 0 then freeUncounted(refused)
 					freeUncounted(searchBytes)
 					return candidate
 				end 'found'
-				freeUncounted(candidate)
-				start = __Raw.wrappingAdd(stop, right: 1)
+				if there and refused == 0 'firstRefused'
+					refused = candidate
+				end 'firstRefused' else 'passed'
+					freeUncounted(candidate)
+				end 'passed'
 			end 'directories'
 			freeUncounted(searchBytes)
-			return 0
+			return refused
 		end 'resolveProgram'
 
 		// noDirectory is the directory of a child that starts in the run's working directory.

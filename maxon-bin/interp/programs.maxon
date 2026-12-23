@@ -22,10 +22,12 @@ let driveColon = 58 as Byte
 // executableBits are the permission bits that make a POSIX file a program the search of PATH takes.
 let executableBits = 0x49 as Count
 
-// ProgramAt is what a program's name or path names on the machine: its executable, with the path the lookup gives for it, or a
-// refusal of a path that an open directory holds nothing at or does not allow.
+// ProgramAt is what a program's name or path names on the machine: its executable, with the path the lookup gives for it, a file
+// that may not be executed, the first of the name where the search holds no other, or a refusal of a path that an open directory
+// holds nothing at or does not allow.
 union ProgramAt
 	runs(path String)
+	unexecutable(path String)
 	refused(refusal Refusal)
 end 'ProgramAt'
 
@@ -43,7 +45,7 @@ enum Held
 	executable
 	foreign
 	directory
-	other
+	unexecutable
 end 'Held'
 
 // heldAs is how a node answers a lookup: the machine's executable runs, a directory is no program and a file of the machine is
@@ -53,7 +55,7 @@ function heldAs(files MachineFiles, n Count) returns Held
 	return match files.nodeAt(n).kind 'kind'
 		executable gives Held.executable
 		directory gives Held.directory
-		file gives Held.foreign if files.windowsMachine() or (files.nodeAt(n).permissions and executableBits) != 0 else Held.other
+		file gives Held.foreign if files.windowsMachine() or (files.nodeAt(n).permissions and executableBits) != 0 else Held.unexecutable
 	end 'kind'
 end 'heldAs'
 
@@ -133,12 +135,12 @@ function searchDirectories(vm Vm) returns ast.StringList
 	return directories
 end 'searchDirectories'
 
-// A Probe is what one text of a lookup names on the machine: its executable, with the path that the lookup gives for it, a
-// directory or a file that is no program, or nothing, with the refusal of the path.
+// A Probe is what one text of a lookup names on the machine: its executable or a file that may not be executed, each with the
+// path that the lookup gives for it, a directory, or nothing, with the refusal of the path.
 union Probe
 	runs(path String)
+	unexecutable(path String)
 	directory
-	other
 	absent(refusal Refusal)
 end 'Probe'
 
@@ -147,7 +149,7 @@ function probeOf(mutates vm Vm, row String, n Count, text String) returns Probe 
 		executable then return Probe.runs(anchored(vm.workingText, text: text))
 		foreign then throw unmodelled(vm, why: HaltReason.foreignProgram, row: row, reached: Option.some(text.clone()))
 		directory then return Probe.directory
-		other then return Probe.other
+		unexecutable then return Probe.unexecutable(anchored(vm.workingText, text: text))
 	end 'held'
 end 'probeOf'
 
@@ -161,22 +163,25 @@ function probed(mutates vm Vm, row String, text String) returns Probe throws Hal
 end 'probed'
 
 // programNamed is the program that a name or a path asks for, as the system's lookup finds it over the machine's files (resolveProgram
-// of the runtime): a path is tried in place and a name in each directory of the search. A name that nothing finds ends the run, as
-// does a file of the machine that the system would start.
+// of the runtime): a path is tried in place and a name in each directory of the search, where a file that may not be executed is
+// passed over, and is the answer where the search holds no other. A name that no directory holds a file of ends the run, as does a
+// file of the machine that the system would start.
 function programNamed(mutates vm Vm, row String, name String) returns ProgramAt throws Halt
 	let windows = vm.machine.files.windowsMachine()
 	if carriesPath(name, windows: windows) then return try programAtPath(vm, row: row, name: name)
+	var passedOver = ast.StringList.create(0)
 	for directory in searchDirectories(vm) 'directories'
 		for variant in variantsOf(vm, name: name) 'variants'
 			match try probed(vm, row: row, text: FilePath.joinedSpelling(directory, name: variant)) 'probe'
 				runs(path) then return ProgramAt.runs(path.clone())
-				directory or
-				other then break
+				unexecutable(path) then passedOver.push(path.clone())
+				directory then break
 				absent(_) then break
 			end 'probe'
 		end 'variants'
 	end 'directories'
-	throw unmodelled(vm, why: HaltReason.foreignProgram, row: row, reached: Option.some(name.clone()))
+	if passedOver.count() == 0 then throw unmodelled(vm, why: HaltReason.foreignProgram, row: row, reached: Option.some(name.clone()))
+	return ProgramAt.unexecutable(passedOver.get(0).clone())
 end 'programNamed'
 
 // programAtPath is the program at a path that the program's text carries, tried in place: the executable runs, a directory is
@@ -188,7 +193,7 @@ function programAtPath(mutates vm Vm, row String, name String) returns ProgramAt
 		match try probed(vm, row: row, text: variant) 'probe'
 			runs(path) then return ProgramAt.runs(path.clone())
 			directory then refusal = Refusal.isDirectory
-			other then refusal = refusalAfterFile(refusal)
+			unexecutable(_) then refusal = refusalAfterFile(refusal)
 			absent(found) then refusal = refusalAfterAbsent(refusal, found: found)
 		end 'probe'
 	end 'variants'

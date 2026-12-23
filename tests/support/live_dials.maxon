@@ -1,0 +1,45 @@
+// The dial of a test that reaches a real external host, and what the test says came of it. A failure of the transport is no
+// verdict on the host's certificate, so it says the host was not reached, and by which error. It is not dialled again: a retry
+// would hide an intermittent hang of the dial.
+
+// What each of the dial and the handshake may take: a test's `// deadline-ms:` is above the sum of these over its connects.
+// The dial's is the longer, since a host may drop the first requests for a connection, which the system sends again after
+// ever longer waits.
+let dialBoundMs = 10000
+
+let handshakeBoundMs = 10000
+
+// dialOutcome is what a connect to host on port 443 with options came to: `verified`, or why not.
+export function dialOutcome(host String, consumes options TlsClientOptions) returns String
+	var bounded = options
+	bounded.setHandshakeDeadline(handshakeBoundMs)
+	var stream = try TlsClient.connect(host, port: 443, options: bounded, dialDeadlineMs: dialBoundMs) otherwise (error) 'refused'
+		return match error 'error'
+			certificateRejected(reason) gives "certificateRejected {reason.name}"
+			trustStoreUnavailable gives "trustStoreUnavailable"
+			resolveFailed gives "unreachable (resolveFailed)"
+			connectFailed gives "unreachable (connectFailed)"
+			timedOut gives "unreachable (timedOut)"
+			handshakeTimedOut gives "unreachable (handshakeTimedOut)"
+			sendFailed gives "unreachable (sendFailed)"
+			recvFailed gives "unreachable (recvFailed)"
+			connectionClosed gives "unreachable (connectionClosed)"
+			bindFailed or
+			acceptFailed or
+			acceptInterrupted or
+			truncated or
+			closed or
+			handshakePending or
+			entropyUnavailable or
+			invalidConfiguration or
+			invalidCertificate or
+			invalidPrivateKey or
+			invalidPem or
+			protocolError or
+			peerAlert or
+			peerAlertUnrecognised gives "another failure"
+		end 'error'
+	end 'refused'
+	stream.close()
+	return "verified"
+end 'dialOutcome'

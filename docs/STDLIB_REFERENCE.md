@@ -3513,7 +3513,10 @@ to the child's `workingDirectory` on every OS, and to the parent's working direc
 `name` that carries a directory part (`sub/tool`, `./tool`, or on Windows `C:tool`) is anchored the same
 way and looked for in that one directory.
 
-On POSIX a `name` is searched for on `PATH` alone. On Windows the search follows `CreateProcessW`'s
+On POSIX a `name` is searched for on `PATH` alone, and an empty entry of `PATH` names no directory. The child is
+the first file of the name that this process may execute, by its effective ids. Where it may execute none of them,
+starting the first is refused as access denied (`spawnFailed`), and where no directory holds a file of the name the spawn
+throws `executableNotFound`. On Windows the search follows `CreateProcessW`'s
 order: the directory the running program was loaded from, this program's working directory while
 `NoDefaultCurrentDirectoryInExePath` is unset, the system directory, the 16-bit system directory, the
 Windows directory, then `PATH`. On Windows a name with an extension is tried as given, and a name without

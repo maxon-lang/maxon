@@ -67,6 +67,10 @@ let unsupportedTargetsPrefix = "// unsupported-targets:"
 // names it where the host lacks it. A value that names no capability fails the read of the program.
 let hostPrefix = "// host:"
 
+// A program that says `// network: live`, as a spec test of maxon's does, reaches a real external host: a run includes it only
+// with commandline.networkFlag, and the summary names it otherwise.
+let networkPrefix = "// network:"
+
 // modelGapPrefix says what the program's run on the machine model ends in, since it meets what the model has no meaning for: the
 // kind of gap, one of model.directiveKindNames. The corpus holds the program's model run to ending in exactly that.
 let modelGapPrefix = "// model-gap:"
@@ -210,6 +214,8 @@ type Expectation
 	var modelled as bool
 	// hosts are the capabilities of the host that the program needs (hostPrefix), without which it is skipped for the host.
 	var hosts as HostCapabilities
+	// reachesNetwork is whether the program reaches a real external host (networkPrefix).
+	var reachesNetwork as bool
 	// saysScheduler is whether the program says whether its link gives it the scheduler, and scheduled what it says.
 	var saysScheduler as bool
 	var scheduled as bool
@@ -223,7 +229,7 @@ type Expectation
 	var files as ast.StringList
 
 	static function new() returns Expectation
-		return Expectation{files: ast.StringList.create(0), buildCase: false, build: BuildCase.new(), errors: ast.StringList.create(0), exit: 0, leftRunning: 0, stdout: "", stdin: "", memoryLimitMB: 0, statedDeadlineMs: Option.none, deadlineMs: testRunDeadlineMs, markers: NativeOnlyMarkers.new(), refusals: ast.StringList.create(0), runsAlone: false, manual: false, runsLong: false, frees: ast.StringList.create(0), checkOnly: false, runtimeTier: false, libraryTier: false, irClaims: ast.StringList.create(0), irTier: false, isProject: false, schedules: scheduleSeeds, mentionsConcurrency: false, unsupportedTargets: "", hosts: HostCapabilities.create(0), modelGap: Option.none, modelled: false, saysScheduler: false, scheduled: false, deadlock: ast.StringList.create(0)}
+		return Expectation{files: ast.StringList.create(0), buildCase: false, build: BuildCase.new(), errors: ast.StringList.create(0), exit: 0, leftRunning: 0, stdout: "", stdin: "", memoryLimitMB: 0, statedDeadlineMs: Option.none, deadlineMs: testRunDeadlineMs, markers: NativeOnlyMarkers.new(), refusals: ast.StringList.create(0), runsAlone: false, manual: false, runsLong: false, frees: ast.StringList.create(0), checkOnly: false, runtimeTier: false, libraryTier: false, irClaims: ast.StringList.create(0), irTier: false, isProject: false, schedules: scheduleSeeds, mentionsConcurrency: false, unsupportedTargets: "", hosts: HostCapabilities.create(0), reachesNetwork: false, modelGap: Option.none, modelled: false, saysScheduler: false, scheduled: false, deadlock: ast.StringList.create(0)}
 	end 'new'
 end 'Expectation'
 
@@ -250,6 +256,9 @@ type TestResult
 	// startsHostProcess is whether the executable of a spec test that passed starts a process of the host (runDeadlineMs), whose
 	// time the run's line of host process starts gives (toolRunsPrefix).
 	var startsHostProcess as bool
+	// forRunOrHost is whether an unsupported program of the corpus is so for what its run does not honour or its host lacks,
+	// not for its target, which the corpus's tally names apart. A spec test's result does not say, and its tally does not ask.
+	var forRunOrHost as bool
 	// failedRun is the run of the program whose failure this is, which says the pins it ran under and the command that runs it
 	// again (hashPinNote).
 	var failedRun as FailedRun
@@ -257,13 +266,13 @@ type TestResult
 	// is only that text (errorsMint).
 	var mint as syntax.Edits
 
-	// of is a result with nothing to say: one that passed, was left out or is run by hand.
-	static function of(outcome TestOutcome) returns TestResult
-		return TestResult{outcome: outcome, detail: "", runNanos: 0, runs: 0, interpretedNanos: 0, startsHostProcess: false, failedRun: FailedRun.native, mint: syntax.Edits.create(0)}
+	// of is a result of the outcome with what to say of it, which one that passed, was left out or is run by hand has not.
+	static function of(outcome TestOutcome, consumes detail String = "") returns TestResult
+		return TestResult{outcome: outcome, detail: detail, runNanos: 0, runs: 0, interpretedNanos: 0, startsHostProcess: false, forRunOrHost: false, failedRun: FailedRun.native, mint: syntax.Edits.create(0)}
 	end 'of'
 
 	static function failed(consumes detail String) returns TestResult
-		return TestResult{outcome: TestOutcome.testFailed, detail: detail, runNanos: 0, runs: 0, interpretedNanos: 0, startsHostProcess: false, failedRun: FailedRun.native, mint: syntax.Edits.create(0)}
+		return TestResult.of(TestOutcome.testFailed, detail: detail)
 	end 'failed'
 
 	static function failedIn(run FailedRun, consumes detail String) returns TestResult
@@ -273,8 +282,14 @@ type TestResult
 	end 'failedIn'
 
 	static function unsupported(consumes reason String) returns TestResult
-		return TestResult{outcome: TestOutcome.testUnsupported, detail: reason, runNanos: 0, runs: 0, interpretedNanos: 0, startsHostProcess: false, failedRun: FailedRun.native, mint: syntax.Edits.create(0)}
+		return TestResult.of(TestOutcome.testUnsupported, detail: reason)
 	end 'unsupported'
+
+	static function skippedForRunOrHost(consumes reason String) returns TestResult
+		var result = TestResult.unsupported(reason)
+		result.forRunOrHost = true
+		return result
+	end 'skippedForRunOrHost'
 end 'TestResult'
 
 // FailedRun is which run of a program failed: its executable's, the sanitized build's (--sanitize), the interpreter's or the
@@ -454,7 +469,12 @@ function applyDirective(mutates expect Expectation, mutates stdout ByteArray, mu
 			some(capability) then expect.hosts.push(capability)
 			none then panic("test: {file}: malformed host: {value} names no capability of a host: write one of {hostCapabilityValues()}")
 		end 'capability'
-	end 'host' else if line.startsWith(modelGapPrefix) 'modelGap'
+	end 'host' else if line.startsWith(networkPrefix) 'network'
+		match consumes Directive.network.valueFault(trimSpace(afterPrefix(line, prefix: networkPrefix))) 'fault'
+			some(reason) then expect.refusals.push("{file}: {reason}")
+			none then expect.reachesNetwork = true
+		end 'fault'
+	end 'network' else if line.startsWith(modelGapPrefix) 'modelGap'
 		let value = trimSpace(afterPrefix(line, prefix: modelGapPrefix))
 		match consumes model.directiveKindNamed(value) 'kind'
 			some(kind) then expect.modelGap = Option.some(kind)
@@ -1324,7 +1344,6 @@ function runSelected(consumes jobs Jobs, options CorpusOptions, width RunWidth) 
 	let runScratch = try corpusScratch(options)
 	corpus.takeRunner(shared, dir: runScratch.directory)
 	corpus.honours = try probedHonours(corpus, jobs: selected, shared: shared)
-	reportPresent(corpus.honours)
 	let unready = takeScheduled(corpus, jobs: selected, wholeRun: wholeRun)
 	if unready.isSome() 'refused'
 		_ = runScratch.finish()
@@ -1488,7 +1507,8 @@ end 'mayScheduleBehaviours'
 union Staging
 	refused(detail String)
 	modelled
-	skipped(reason String)
+	unsupported(reason String)
+	skippedForRunOrHost(reason String)
 	fixCase
 	command
 	compiles
@@ -1498,12 +1518,16 @@ end 'Staging'
 function stagingOf(job CorpusJob, options CorpusOptions) returns Staging
 	if job.expect.refusals.count() > 0 then return Staging.refused(job.expect.refusals.joined(separator: newlineText))
 	if job.expect.modelled then return Staging.modelled
-	// Before the target's skip, since the tally counts a program skipped for the host apart by the same test (CorpusTally.take).
+	// Before the target's skip: a program that lacks a capability is named as skipped for the host whatever its targets are.
 	let lacked = options.honours.hostSkipOf(job.expect.hosts)
-	if lacked.isSome() then return Staging.skipped(lacked.unwrap())
-	if not corpusRunsOn(job.expect, target: options.target) then return Staging.skipped("unsupported on {options.target.name()}")
+	if lacked.isSome() then return Staging.skippedForRunOrHost(lacked.unwrap())
+	if not corpusRunsOn(job.expect, target: options.target) then return Staging.unsupported("unsupported on {options.target.name()}")
+	if job.expect.reachesNetwork 'reaches'
+		let offline = options.honours.networkSkip()
+		if offline.isSome() then return Staging.skippedForRunOrHost(offline.unwrap())
+	end 'reaches'
 	if job.expect.irTier and options.target.name() != hostTarget().name() 'foreign'
-		return Staging.skipped("the IR expectations are held to the host's IR: {hostTarget().name()}, not {options.target.name()}")
+		return Staging.unsupported("the IR expectations are held to the host's IR: {hostTarget().name()}, not {options.target.name()}")
 	end 'foreign'
 	if job.file.endsWith(fixCaseExtension) then return Staging.fixCase
 	if job.expect.buildCase then return Staging.command
@@ -1516,7 +1540,8 @@ function stageProgram(runtimes RunRuntimes, job CorpusJob, index Count, exe Stri
 	match consumes stagingOf(job, options: options) 'staging'
 		refused(detail) then return Staged.done(TestResult.failed(detail))
 		modelled then return stageModelRun(runtimes.shared, job: job, options: options)
-		skipped(reason) then return Staged.done(TestResult.unsupported(reason))
+		unsupported(reason) then return Staged.done(TestResult.unsupported(reason))
+		skippedForRunOrHost(reason) then return Staged.done(TestResult.skippedForRunOrHost(reason))
 		fixCase then return Staged.done(fixCaseResult(job.file, exe: exe, target: options.target, given: runtimes.shared.blankOptions()))
 		command then return stageCommandCase(runtimes.shared, job: job, index: index, options: options)
 		compiles then break

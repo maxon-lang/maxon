@@ -395,17 +395,20 @@ type CompilerDeaths
 	end 'summary'
 end 'CompilerDeaths'
 
-// CorpusTally is the tally of a run of the corpus: the failures, to list at the end, the tests unsupported on the target, skipped
-// for a capability the host lacks (honours) and left out, which do not count as passed, and the tests that are run by hand and
-// those skipped for the host, which the summary names.
+// The start of each line of the summary of a run of the corpus that names a program skipped for the run or the host, with why.
+// The gate reads these lines, since a run that skips a program exits 0.
+let forRunOrHostPrefix = "skipped for this run or host: "
+
+// CorpusTally is the tally of a run of the corpus: the failures, to list at the end, the tests unsupported on the target, those
+// left out, and those skipped for what the run does not honour or the host lacks, none of which count as passed, and the
+// tests that are run by hand. The summary names the last two.
 type CorpusTally
 	var tests as Count
 	var failures as ast.StringList
 	var unsupported as Count
 	var leftOut as Count
 	var byHand as ast.StringList
-	var forHost as ast.StringList
-	var honours as RunHonours
+	var forRunOrHost as ast.StringList
 	// pins are the run's hash pins, which every program of it is given and each failure names.
 	var pins as HashPins
 	var slowest as Slowest
@@ -414,8 +417,8 @@ type CorpusTally
 	// compilerRerun is the command and flags that run a case again on which the compiler died.
 	var compilerRerun as String
 
-	static function make(tests Count, slowest Count, copies Count, consumes honours RunHonours, consumes pins HashPins) returns CorpusTally
-		return CorpusTally{tests: tests, failures: ast.StringList.create(0), unsupported: 0, leftOut: 0, byHand: ast.StringList.create(0), forHost: ast.StringList.create(0), honours: honours, pins: pins, slowest: Slowest.make(slowest), copies: copies, compilerRerun: commandline.corpusCommandName.clone()}
+	static function make(tests Count, slowest Count, copies Count, consumes pins HashPins) returns CorpusTally
+		return CorpusTally{tests: tests, failures: ast.StringList.create(0), unsupported: 0, leftOut: 0, byHand: ast.StringList.create(0), forRunOrHost: ast.StringList.create(0), pins: pins, slowest: Slowest.make(slowest), copies: copies, compilerRerun: commandline.corpusCommandName.clone()}
 	end 'make'
 
 	// take counts the result of the test of job and prints its line, unless the run left it out.
@@ -434,10 +437,9 @@ type CorpusTally
 			failures.push("{job.name}{hashPinNote(job.file, pins: pins, run: result.failedRun, compilerRerun: compilerRerun)}: {result.detail}")
 		end 'failed' else if result.outcome == TestOutcome.testUnsupported 'unsupported'
 			status = "SKIP"
-			let lacked = honours.hostSkipOf(job.expect.hosts)
-			if lacked.isSome() 'forHost'
-				forHost.push("{job.name} ({lacked.unwrap()})")
-			end 'forHost' else 'onTarget'
+			if result.forRunOrHost 'named'
+				forRunOrHost.push("{job.name} ({result.detail})")
+			end 'named' else 'onTarget'
 				unsupported = offsetBy(unsupported, by: 1)
 			end 'onTarget'
 		end 'unsupported'
@@ -452,13 +454,6 @@ type CorpusTally
 		return held
 	end 'expecting'
 
-	// presented is the tally of a run a worker of which found the capability on the host.
-	function presented(consumes self, capability HostCapability) returns CorpusTally
-		var held = self
-		held.honours.found(capability)
-		return held
-	end 'presented'
-
 	// finish prints the failures and the counts, and gives the code the run exits with: deaths are those of the compiler in the
 	// run's workers.
 	function finish(deaths CompilerDeaths) returns ExitCode
@@ -467,12 +462,15 @@ type CorpusTally
 			print("{failures.get(i)}\n")
 		end 'failures'
 		deaths.printNotes()
-		let passed = try tests - failures.count() - unsupported - leftOut - byHand.count() - forHost.count() - deaths.unrun otherwise panic("test: more failures than tests")
+		let passed = try tests - failures.count() - unsupported - leftOut - byHand.count() - forRunOrHost.count() - deaths.unrun otherwise panic("test: more failures than tests")
 		var manual = ""
 		if byHand.count() > 0 then manual = ", {byHand.count()} manual, left out: {byHand.joined(separator: ", ")}"
-		var host = ""
-		if forHost.count() > 0 then host = ", {forHost.count()} skipped for this host: {forHost.joined(separator: ", ")}"
-		print("{passed} passed, {failures.count()} failed, {unsupported} unsupported on this target{host}{manual}{deaths.summary()}\n")
+		var skipped = ""
+		for named in forRunOrHost 'skipped'
+			print("{forRunOrHostPrefix}{named}\n")
+		end 'skipped'
+		if forRunOrHost.count() > 0 then skipped = ", {forRunOrHost.count()} skipped for this run or host"
+		print("{passed} passed, {failures.count()} failed, {unsupported} unsupported on this target{skipped}{manual}{deaths.summary()}\n")
 		if copies > 1 then print("{copies} runs of each, {failures.count()} failed runs\n")
 		slowest.report()
 		if failures.count() == 0 and not deaths.happened() then return 0
@@ -676,13 +674,13 @@ type Ledger
 		end 'tally'
 	end 'noteUnrun'
 
-	// notePresent keeps a capability of the host that a worker's probes found.
+	// notePresent keeps a capability of the host that a spec worker's probes found.
 	function notePresent(mutates self, capability HostCapability)
 		match consumes exchange(tally, value: Tally.none) 'tally'
-			corpus(value) then tally = Tally.corpus(value.presented(capability))
 			spec(value) then tally = Tally.spec(value.presented(capability))
+			corpus or
 			none or
-			reported then panic("test: a capability is noted in a run with no tally")
+			reported then panic("test: a capability is noted in a run with no spec tally")
 		end 'tally'
 	end 'notePresent'
 
@@ -1108,7 +1106,8 @@ end 'leftOutResult'
 
 // probedHonours is what the run's options let it honour, with the capabilities of the host that the jobs it runs need and the
 // host where they run has: each is probed once, after the jobs are selected, on the run's runtime (shared) and through its
-// runner, and none when no job that runs names one.
+// runner, and none when no job that runs names one. A run that only compiles runs no program, so it reaches no host: it honours
+// the network without its flag, as it holds every capability present.
 function probedHonours(options CorpusOptions, jobs Jobs, shared SharedRuntime) returns RunHonours throws ast.OutputRefusal
 	var needed = HostCapabilities.create(0)
 	for job in jobs 'jobs'
@@ -1122,6 +1121,7 @@ function probedHonours(options CorpusOptions, jobs Jobs, shared SharedRuntime) r
 		end 'needs'
 	end 'jobs'
 	var honours = options.honours.clone()
+	if options.compilesOnly then honours.includesNetwork = true
 	honours.present = try probedCapabilities(needed, compilesOnly: options.compilesOnly, shared: shared, runner: options.runner, target: options.target, pins: options.pins)
 	return honours
 end 'probedHonours'

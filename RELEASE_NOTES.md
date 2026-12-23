@@ -182,6 +182,10 @@ release's version as its heading when the release is cut.
 - On Linux and macOS, a first argument that begins with the byte 0x01 then `maxon-` is reserved: a program started with one
   that it does not serve exits 127 before `main`, with a message that names it.
   Fix: pass such a value as a later argument.
+- On Linux and macOS, a program named without a path is the first file of the name on `PATH` that the process may execute,
+  where the first file of the name was taken and its start refused as access denied. Where the process may execute none,
+  the start is refused as before. An empty entry of `PATH` names no directory, where it named the root directory.
+  Fix: name a file that must not be passed over by its path, `Executable.path`; write `/` in `PATH` to search the root.
 
 ### Added
 

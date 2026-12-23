@@ -10,9 +10,9 @@ function reachCorpus(test String, files Array with String) returns TestDirectory
 end 'reachCorpus'
 
 // reachingNames are the cases below tests that reach the modules, each as its path below tests with slashes.
-function reachingNames(tests String, modules String) returns String
+function reachingNames(tests String, modules String, includesNetwork bool = false) returns String
 	let below = "{FilePath.toSlash(tests)}/"
-	let names = match consumes reachListingOf(tests, modules: modules) 'listing'
+	let names = match consumes reachListingOf(tests, modules: modules, includesNetwork: includesNetwork) 'listing'
 		listed(cases) gives cases
 		refused(reason) panic("corpus: --reaching={modules} is refused: {reason}")
 	end 'listing'
@@ -25,7 +25,7 @@ function reachingNames(tests String, modules String) returns String
 end 'reachingNames'
 
 // reachListingOf is the listing of the cases below tests that reach the modules, named apart by commas, in a process of its own.
-function reachListingOf(tests String, modules String) returns ReachListing
+function reachListingOf(tests String, modules String, includesNetwork bool = false) returns ReachListing
 	var paths = ast.StringList.create(0)
 	paths.push(tests.clone())
 	var named = ast.StringList.create(0)
@@ -33,7 +33,7 @@ function reachListingOf(tests String, modules String) returns ReachListing
 		named.push(module.clone())
 	end 'modules'
 	var process = TestProcess.start()
-	let listing = casesReaching(paths, modules: named, options: process.options(project.findHome()))
+	let listing = casesReaching(paths, modules: named, includesNetwork: includesNetwork, options: process.options(project.findHome()))
 	process.ended()
 	return listing
 end 'reachListingOf'
@@ -65,6 +65,16 @@ test 'corpus --list leaves out a case that is run by hand'
 	if got != want then panic("corpus: --reaching=net/http lists \"{got}\", want \"{want}\"")
 	corpus.ended()
 end 'corpus --list leaves out a case that is run by hand'
+
+// A run of a listed path without the flag skips a case that reaches a real external host, so the listing has it only with it.
+test 'corpus --list lists a case that reaches a real external host only with --network'
+	var corpus = reachCorpus("live", files: ["run/serving.maxon", servingProgram, "run/live.maxon", "// network: live\n{servingProgram}", "run/live-manual.maxon", "// network: live\n// runs: manual\n{servingProgram}"])
+	let offline = reachingNames(corpus.path, modules: "net/http")
+	if offline != "run/serving.maxon" then panic("corpus: --reaching=net/http lists \"{offline}\" without --network")
+	let online = reachingNames(corpus.path, modules: "net/http", includesNetwork: true)
+	if online != "run/live.maxon, run/serving.maxon" then panic("corpus: --reaching=net/http lists \"{online}\" with --network")
+	corpus.ended()
+end 'corpus --list lists a case that reaches a real external host only with --network'
 
 // expectReachRefused holds a listing that names the module to being refused with a reason that mentions what.
 function expectReachRefused(tests String, module String, mentions String)

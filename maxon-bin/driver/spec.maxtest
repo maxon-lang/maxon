@@ -55,18 +55,179 @@ function corpusJob(consumes expect Expectation) returns CorpusJob
 	return CorpusJob.make("p.maxon", name: "p", expect: expect, leftOut: false, byHand: false, copying: Copies.single(0))
 end 'corpusJob'
 
+// sent is the result as the supervisor reads what a worker sends of it.
+function sent(result TestResult) returns TestResult
+	var fields = FieldReader.make(resultFields(result))
+	return try parsedResult(fields) otherwise panic("a result that a worker sends is not read back")
+end 'sent'
+
+// requireNamedApart holds a tally to name the program whose result is skipped for the run or host, and to count as its
+// target's the one whose result is not, each as a worker sends it, whatever either program needs and either reason says.
+function requireNamedApart(reason String)
+	var tally = CorpusTally.make(2, slowest: 0, copies: 1, pins: HashPins.forRun())
+	tally.take(corpusJob(Expectation.new()), result: sent(TestResult.skippedForRunOrHost(reason.clone())))
+	tally.take(corpusJob(corpusExpectation("// host: ipv6")), result: sent(TestResult.unsupported(reason.clone())))
+	let named = tally.forRunOrHost.joined(separator: ", ")
+	if tally.unsupported != 1 or named != "p ({reason})" then panic("the tally counts {tally.unsupported} unsupported on the target and names {named} skipped")
+end 'requireNamedApart'
+
 test 'a program of the corpus that names a capability of the host is skipped for the host where it lacks it, apart from the target'
 	let needs = corpusExpectation("// host: ipv6")
 	requireSkip(honouring(HostCapabilities.create(0)).hostSkipOf(needs.hosts), want: ipv6Lacked, what: "the program's skip on a host without IPv6")
 	requireSkip(honouring([HostCapability.ipv6]).hostSkipOf(needs.hosts), want: "none", what: "the program's skip on a host with IPv6")
 	if hostCapabilityNamed("ipv7").isSome() then panic("a host line may name ipv7, which is no capability")
-	var tally = CorpusTally.make(2, slowest: 0, copies: 1, honours: honouring(HostCapabilities.create(0)), pins: HashPins.forRun())
-	tally.take(corpusJob(needs.clone()), result: TestResult.unsupported(ipv6Lacked))
-	tally.take(corpusJob(corpusExpectation("// unsupported-targets: x64-linux")), result: TestResult.unsupported("unsupported on x64-linux"))
-	if tally.unsupported != 1 or tally.forHost.joined(separator: ", ") != "p ({ipv6Lacked})" 'counts'
-		panic("the tally counts {tally.unsupported} unsupported on the target and names {tally.forHost.joined(separator: ", ")} skipped for the host")
-	end 'counts'
 end 'a program of the corpus that names a capability of the host is skipped for the host where it lacks it, apart from the target'
+
+test 'a skip for the run or the host is staged, sent by a worker and named apart from one for the target'
+	var process = TestProcess.start()
+	let options = CorpusOptions.new(process.options(project.findHome()))
+	let needs = stagedSkip(corpusExpectation("// host: ipv6"), options: options)
+	let elsewhere = stagedSkip(corpusExpectation("// unsupported-targets: {hostTarget().name()}"), options: options)
+	process.ended()
+	table.assertEqStr(needs, expected: ipv6Lacked, label: "a program that needs what the run does not hold")
+	table.assertEqStr(elsewhere, expected: "target: unsupported on {hostTarget().name()}", label: "a program on a target it leaves out")
+	requireNamedApart(ipv6Lacked)
+end 'a skip for the run or the host is staged, sent by a worker and named apart from one for the target'
+
+let opensslLacked = "needs a host with OpenSSL 1.1.1 or later (host: openssl), which this host lacks"
+
+let wakeLacked = "needs a host with kernel waits that end within a quarter of a millisecond (host: submillisecond-wake), which this host lacks"
+
+function requireNeeded(capability HostCapability, lacked String)
+	let line = "host: {capability.rawValue}"
+	requireSkip(skipReasonFor(directed(line), text: "", target: hostTarget(), honours: honouring(HostCapabilities.create(0))), want: lacked, what: "a spec test's skip for `{line}`")
+	requireSkip(honouring(HostCapabilities.create(0)).hostSkipOf(corpusExpectation("// {line}").hosts), want: lacked, what: "a program's skip for `{line}`")
+	requireSkip(honouring([capability]).hostSkipOf(corpusExpectation("// {line}").hosts), want: "none", what: "a program's skip for `{line}` on a host that has it")
+end 'requireNeeded'
+
+test 'openssl and submillisecond-wake are capabilities of the host, each with the reason a case that lacks it is skipped'
+	requireNeeded(HostCapability.openssl, lacked: opensslLacked)
+	requireNeeded(HostCapability.submillisecondWake, lacked: wakeLacked)
+end 'openssl and submillisecond-wake are capabilities of the host, each with the reason a case that lacks it is skipped'
+
+// opensslServes is whether the openssl on PATH says it is an OpenSSL of the oldest version that has the capability or later,
+// read here and not by the probe.
+function opensslServes() returns bool
+	var configuration = Configuration.create(Executable.name("openssl"), deadline: opensslDeadlineMs as WaitDeadlineMs)
+	configuration.arguments = ["version"]
+	configuration.standardInput = InputSource.none
+	let result = try configuration.run() otherwise (error) 'unrun'
+		match error 'why'
+			executableNotFound or
+			spawnFailed or
+			busy then return false
+			ioFailed or
+			timeout or
+			treeNotEnded or
+			detachRefused or
+			inputTooLarge or
+			statusLost or
+			outputHeld then panic("openssl version: {error.displayReason()}")
+		end 'why'
+	end 'unrun'
+	if result.exitCode() != 0 then panic("openssl version exited {result.exitCode()}: {result.stderr}")
+	let words = result.stdout.split(" ")
+	let name = try words.get(0) otherwise panic("openssl version says nothing")
+	if name != "OpenSSL" then return false
+	if words.count() < 2 then panic("openssl version says: {result.stdout}")
+	let parts = words.get(1).split(".")
+	if parts.count() < 3 then panic("openssl version says: {result.stdout}")
+	let patchWord = parts.get(2)
+	var digits = 0 as Count
+	while digits < patchWord.byteLength() and patchWord.byteAt(digits) >= zeroByte and patchWord.byteAt(digits) <= nineByte 'digits'
+		digits = digits + 1
+	end 'digits'
+	let major = parseCount(parts.get(0)).unwrap()
+	let minor = parseCount(parts.get(1)).unwrap()
+	let patch = parseCount(patchWord.sliceBytes(0, endPos: digits)).unwrap()
+	return major > opensslMajor or (major == opensslMajor and (minor > opensslMinor or (minor == opensslMinor and patch >= opensslPatch)))
+end 'opensslServes'
+
+// probedHere is whether the host has the capability, as its probe through the host's own runner finds it. A probe that fails
+// panics, so it is never read as absent.
+function probedHere(capability HostCapability) returns bool
+	var process = TestProcess.start()
+	let shared = prepareSharedRuntime(hostTarget(), given: process.options(project.findHome()))
+	let found = try probedCapabilities([capability], compilesOnly: false, shared: shared, runner: TargetRunner.native, target: hostTarget(), pins: HashPins.forRun()) otherwise (refusal) 'refused'
+		panic("the probe of {capability.rawValue} could not be written: {refusal.message()}")
+	end 'refused'
+	process.ended()
+	return found.contains(capability)
+end 'probedHere'
+
+// readingsMain prints what the probe's reading of openssl makes of each line: the probe's exit code for it.
+let readingsMain = "function main() returns ExitCode\n\tfor line in [\"OpenSSL 1.0.2k-fips  26 Jan 2017\", \"OpenSSL 1.1.0l  10 Sep 2019\", \"LibreSSL 3.3.6\", \"OpenSSL 1.1.1 11 Sep 2018\", \"OpenSSL 1.1.1w  11 Sep 2023\", \"OpenSSL 3.5.0-dev\", \"OpenSSL 3.0.0+quic 7 Sep 2021\", \"OpenSSL 1.1\", \"OpenSSL 3.x.0\", \"BoringSSL\", \"OpenSSL\"] 'lines'\n\t\tlet verdict = try readVersion(line) otherwise 2\n\t\tprint(\"\{verdict\}\\n\")\n\tend 'lines'\n\treturn 0\nend 'main'\n"
+
+test 'the openssl probe reads the three numbers of an OpenSSL line, whatever follows them, and lacks the capability for another name'
+	let read = interpretedWith("{opensslReading()}{readingsMain}", name: "openssl-readings", lines: StringArray.create(0), stdout: "1\n1\n1\n0\n0\n0\n0\n2\n2\n1\n2\n")
+	if read.outcome != TestOutcome.testPassed then panic("the readings differ: {read.detail}")
+end 'the openssl probe reads the three numbers of an OpenSSL line, whatever follows them, and lacks the capability for another name'
+
+test 'the probe of openssl through the host runner agrees with what the openssl on PATH says of its version'
+	let probed = probedHere(HostCapability.openssl)
+	let serves = opensslServes()
+	if probed != serves then panic("the probe found openssl: {probed}, and `openssl version` here says: {serves}")
+end 'the probe of openssl through the host runner agrees with what the openssl on PATH says of its version'
+
+test 'the probe of submillisecond-wake ends present or absent on this host, and present where it does not measure'
+	let probed = probedHere(HostCapability.submillisecondWake)
+	if hostTarget().system != ast.TargetSystem.linux and not probed then panic("a host whose wake is not measured lacks submillisecond-wake")
+end 'the probe of submillisecond-wake ends present or absent on this host, and present where it does not measure'
+
+test 'the probe of every capability compiles for both Linux targets, whose branch of it another host does not build'
+	var made = TestDirectory.make("spec", of: "linux-probes")
+	for name in ["arm64-linux", "x64-linux"] 'targets'
+		let target = targetOrPanic(name)
+		let shared = prepareSharedRuntime(target, given: made.process.options(project.findHome()))
+		for capability in HostCapability.allCases 'probes'
+			let probe = "{capability.rawValue}"
+			_ = compileSource(shared, dir: made.path, name: "{probe}-{name}", source: capability.probeSource(), target: target, what: "the probe of host: {probe} for {name}")
+		end 'probes'
+	end 'targets'
+	made.ended()
+end 'the probe of every capability compiles for both Linux targets, whose branch of it another host does not build'
+
+let networkLeftOut = "reaches a real external host (network: live), which a run includes only with --network"
+
+// stagedSkip is why the corpus run of options does not run the program that expects what expect says, or unskipped: a
+// skip for its target says so ahead of its reason.
+function stagedSkip(expect Expectation, options CorpusOptions) returns String
+	return match consumes stagingOf(corpusJob(expect.clone()), options: options) 'staging'
+		unsupported(reason) gives "target: {reason}"
+		skippedForRunOrHost(reason) gives reason
+		compiles gives unskipped
+		refused(detail) gives panic("the program is refused: {detail}")
+		modelled or
+		fixCase or
+		command gives panic("the program is staged as no program that is compiled")
+	end 'staging'
+end 'stagedSkip'
+
+test 'a program of the corpus that says network: live is skipped as a spec test is, and runs with the flag'
+	requireSkip(skipReasonFor(directed("network: live"), text: "", target: hostTarget(), honours: RunHonours.nothing()), want: networkLeftOut, what: "a spec test's skip without the flag")
+	let live = corpusExpectation("// network: live")
+	var process = TestProcess.start()
+	var options = CorpusOptions.new(process.options(project.findHome()))
+	table.assertEqStr(stagedSkip(live, options: options), expected: networkLeftOut, label: "a program's skip without the flag")
+	options.honours.includesNetwork = true
+	table.assertEqStr(stagedSkip(live, options: options), expected: unskipped, label: "a program's skip with the flag")
+	process.ended()
+	let other = corpusExpectation("// network: yes")
+	table.assertEqStr(other.refusals.joined(separator: ", "), expected: "p.maxon: network is live, not yes", label: "another value")
+end 'a program of the corpus that says network: live is skipped as a spec test is, and runs with the flag'
+
+test 'a run that only compiles honours network: live without the flag, for a spec test and a program of the corpus'
+	var process = TestProcess.start()
+	var options = CorpusOptions.new(process.options(project.findHome()))
+	options.compilesOnly = true
+	let honours = try probedHonours(options, jobs: Jobs.create(0), shared: SharedRuntime.none(process.registry.handle)) otherwise (refusal) 'refused'
+		panic("a run that only compiles probes nothing, and is refused: {refusal.message()}")
+	end 'refused'
+	requireSkip(skipReasonFor(directed("network: live"), text: "", target: hostTarget(), honours: honours), want: "none", what: "a spec test's skip in a run that only compiles")
+	options.honours = honours.clone()
+	table.assertEqStr(stagedSkip(corpusExpectation("// network: live"), options: options), expected: unskipped, label: "a program's skip in a run that only compiles")
+	process.ended()
+end 'a run that only compiles honours network: live without the flag, for a spec test and a program of the corpus'
 
 function bindsIpv6Loopback() returns bool
 	var listener = try TcpListener.bind("::1", port: 0) otherwise return false

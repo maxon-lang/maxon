@@ -1,0 +1,70 @@
+// A bare name is the first file of the name on PATH that this process may execute: a file that it may not execute is passed
+// over, and where only such files are there the start of the first is refused, as execvp refuses it: os error 5 is access
+// denied. An empty entry of PATH names no directory, the root directory among them. Each file exits with a code that says
+// which of the two directories holds it, and a file that others may execute and its owner may not is taken exactly when the
+// system's own `test -x` says this process may execute it.
+// native-only: foreignProgram
+//> one that may not be executed before one that may: exit 7
+//> one that only others may execute, taken as test -x takes it: true
+//> only one that may not be executed: spawn failed: os error 5
+//> none: executable not found: mx-path-none
+//> only the root directory has it, on a PATH of empty entries: executable not found: .file
+
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
+let firstDirectoryCode = 1 as ExitCode
+
+let secondDirectoryCode = 7 as ExitCode
+
+function ran(executable Executable, arguments StringArray) returns String
+	let out = try MxSubprocess.run(executable, arguments: arguments, deadline: childRunDeadlineMs) otherwise (e) 'failed'
+		return e.displayReason()
+	end 'failed'
+	return "exit {out.exitCode()}"
+end 'ran'
+
+function found(name String) returns String
+	return ran(Executable.name(name.clone()), arguments: StringArray.create(0))
+end 'found'
+
+function pathOf(text String) returns FilePath
+	return try FilePath.from(text) otherwise panic("not a path: {text}")
+end 'pathOf'
+
+function place(directory FilePath, name String, code ExitCode, mode String) returns FilePath
+	let file = directory.join(name)
+	try File.writeText(file, content: "#!/bin/sh\nexit {code}\n") otherwise panic("cannot write {file.path}")
+	let marked = ran(Executable.path(pathOf("/bin/chmod")), arguments: [mode.clone(), file.path.clone()])
+	if marked != "exit 0" then panic("chmod {mode} {file.path}: {marked}")
+	return file
+end 'place'
+
+function searched(path String)
+	try Process.setEnvironmentVariable("PATH", value: path) otherwise panic("PATH cannot be set")
+end 'searched'
+
+function main() returns ExitCode
+	let root = try Directory.createTemporary("path-search-*") otherwise panic("no temporary directory")
+	let first = root.join("first")
+	let second = root.join("second")
+	try Directory.createAll(first) otherwise panic("cannot make {first.path}")
+	try Directory.createAll(second) otherwise panic("cannot make {second.path}")
+	_ = place(first, name: "mx-path-probe", code: firstDirectoryCode, mode: "644")
+	_ = place(second, name: "mx-path-probe", code: secondDirectoryCode, mode: "755")
+	let others = place(first, name: "mx-path-others", code: firstDirectoryCode, mode: "611")
+	_ = place(second, name: "mx-path-others", code: secondDirectoryCode, mode: "755")
+	_ = place(first, name: "mx-path-refused", code: firstDirectoryCode, mode: "644")
+	let mayExecute = ran(Executable.path(pathOf("/bin/sh")), arguments: ["-c", "test -x \"$0\"", others.path.clone()]) == "exit 0"
+	searched("{first.path}:{second.path}")
+	print("one that may not be executed before one that may: {found("mx-path-probe")}\n")
+	let taken = "exit {firstDirectoryCode if mayExecute else secondDirectoryCode}"
+	print("one that only others may execute, taken as test -x takes it: {found("mx-path-others") == taken}\n")
+	print("only one that may not be executed: {found("mx-path-refused")}\n")
+	print("none: {found("mx-path-none")}\n")
+	searched("::")
+	print("only the root directory has it, on a PATH of empty entries: {found(".file")}\n")
+	_ = Directory.removeTree(root)
+	return 0
+end 'main'
+
+// unsupported-targets: x64-windows, wasm32-wasi

@@ -84,7 +84,7 @@ enum CaseStep
 
 	function run(suite suites.Suite, selection Selection) throws sys.Failure
 		match self 'step'
-			corpus then try runCorpus(suite, cases: selection.corpus, t: suite.host.target)
+			corpus then _ = try runCorpus(suite, step: self, cases: selection.corpus, t: suite.host.target)
 			benchmarks then try compileFor(suite, units: selection.benchmarks, targets: suite.host.table.all)
 			testFiles then try suite.runTestFiles(selection.testFiles)
 			specs then try specs.selected(selection.root, compiler: suite.compiler, files: selection.specFiles)
@@ -100,10 +100,18 @@ function corpusCaseRunFlags(t String) returns CorpusRuns
 	return [suites.words("--target={t} {compilers.verifyIrFlag} {compilers.debugInfoFlag}"), suites.words("--behaviours --target={t} --worker-counts={suites.behaviourWorkers}")]
 end 'corpusCaseRunFlags'
 
-function runCorpus(suite suites.Suite, cases StringArray, t String) throws sys.Failure
+// runCorpus runs the corpus over the cases for the target t. A run that skips a program for what it does not honour or the host
+// lacks passes all the same, so each such program is said once, as the step's, and they are given.
+function runCorpus(suite suites.Suite, step CaseStep, cases StringArray, t String) returns StringArray throws sys.Failure
+	var skipped = StringArray.create(0)
 	for flags in corpusCaseRunFlags(t) 'runs'
-		try compileCorpus(suite, units: cases, flags: flags)
+		for named in try compileCorpus(suite, units: cases, flags: flags) 'skipped'
+			if skipped.contains(named) then continue 'skipped'
+			print("{step.name()}: not run for {t}, {named}\n")
+			skipped.push(named.clone())
+		end 'skipped'
 	end 'runs'
+	return skipped
 end 'runCorpus'
 
 // runHostSkipped runs the cases the host skips, as corpus cases runs the host's, on each other target whose executables the host runs
@@ -113,7 +121,7 @@ function runHostSkipped(suite suites.Suite, cases StringArray) throws sys.Failur
 	var ran = false
 	for t in suite.host.table.all 'targets'
 		if t == suite.host.target or not suites.runsExecutablesOf(suite.host, t: t) then continue 'targets'
-		try runCorpus(suite, cases: cases, t: t)
+		_ = try runCorpus(suite, step: CaseStep.otherTargets, cases: cases, t: t)
 		ran = true
 	end 'targets'
 	if not ran then print("{CaseStep.otherTargets.name()}: {suite.host.target} runs no other target's executables, so CI's lanes of their targets run {summarize(cases)}\n")
@@ -122,7 +130,7 @@ end 'runHostSkipped'
 // compileFor compiles the units for each of the targets, running none of them.
 function compileFor(suite suites.Suite, units StringArray, targets StringArray) throws sys.Failure
 	for t in targets 'targets'
-		try compileCorpus(suite, units: units, flags: suites.compileOnlyFlags(t))
+		_ = try compileCorpus(suite, units: units, flags: suites.compileOnlyFlags(t))
 	end 'targets'
 end 'compileFor'
 
@@ -130,12 +138,21 @@ end 'compileFor'
 // characters, and a change can select hundreds of cases.
 let commandLineBudget = 24000
 
-// compileCorpus runs the corpus over the units with the flags, in as few runs as keep each within commandLineBudget.
-function compileCorpus(suite suites.Suite, units StringArray, flags StringArray) throws sys.Failure
+// compileCorpus runs the corpus over the units with the flags, in as few runs as keep each within commandLineBudget, and gives
+// the programs that the runs name as skipped for the run or the host, each with why.
+function compileCorpus(suite suites.Suite, units StringArray, flags StringArray) returns StringArray throws sys.Failure
+	var skipped = StringArray.create(0)
 	for run in corpusRuns(units, flags: flags) 'runs'
-		try suite.compile(run)
+		for line in (try suite.output(run)).lines() 'said'
+			if line.startsWith(forRunOrHostPrefix) then skipped.push(line.sliceBytes(forRunOrHostPrefix.byteLength(), endPos: line.byteLength()).clone())
+		end 'said'
 	end 'runs'
+	return skipped
 end 'compileCorpus'
+
+// The start of each line of a run of the corpus that names a program it skipped for the run or the host, as the compiler
+// writes it (the corpus runner's forRunOrHostPrefix).
+let forRunOrHostPrefix = "skipped for this run or host: "
 
 typealias CorpusRuns = Array with StringArray
 
