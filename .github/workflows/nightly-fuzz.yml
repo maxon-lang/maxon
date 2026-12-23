@@ -4,8 +4,8 @@
 # compiler (docs/COMPILER.md, "Continuous integration"). A night's first seed is the days since 2026-01-01 times 20,000, so each night
 # runs seeds no night ran before, in every mode; a manual run may name its own range, which every mode then runs whole. A job fails
 # when a shard finds a failure; it names the lowest failing seed and the command that reproduces it in its summary, and keeps the failing
-# programs as an artifact of its own. The modes are jobs of their own because a night of the native mode alone takes most of a job's
-# bound, and each of the others needs one of its own. It writes nothing to the repository and opens no issue.
+# programs as an artifact of its own. The modes are jobs of their own, so that each has a bound of its own. It writes nothing to the
+# repository, and opens an issue only for a job near its time limit.
 name: nightly-fuzz
 
 on:
@@ -88,8 +88,9 @@ jobs:
   cross-built-compiler:
     uses: ./.github/workflows/cross-built-compiler.yml
 
-  # The native mode, one job for each lane over the night's seeds: it has taken up to 105 minutes of its 120 on the slowest lane, whose
-  # three cores run three shards. A fuzz step has its own bound under the job's, so that a night that runs long ends the step as a
+  # The native mode, one job for each lane over the night's seeds. The minutes that each mode's job takes on each lane are in
+  # tools/fuzzshards/times.tsv, which tools/scripts/test-workflows.sh holds to three quarters of the job's timeout-minutes.
+  # A fuzz step has its own bound under the job's, so that a night that runs long ends the step as a
   # failure that keeps its summary and its artifact, where the job's bound would cancel them. The modes are jobs of their own, not
   # one matrix over the modes, because a job's name and timeout-minutes must be fixed text for the verdict to map a lane to its limit
   # (tools/scripts/test-workflows.sh); what they share is the action nightly-fuzz-compiler.
@@ -121,9 +122,7 @@ jobs:
           retention-days: 30
           overwrite: true
 
-  # The waits mode, interpreter-only. It costs about 0.4 s of one core a seed on a desktop, so its 20,000 seeds are 8,000 core-seconds
-  # there: 45 minutes on three cores and 33 on four, and 180 minutes bound a runner four times as slow as the desktop, with 15 left for
-  # the build of the compiler.
+  # The waits mode, interpreter-only. Its step's bound leaves the job 15 minutes for the build of the compiler.
   fuzz-waits:
     needs: [prepare, cross-built-compiler]
     strategy:
@@ -152,9 +151,8 @@ jobs:
           retention-days: 30
           overwrite: true
 
-  # The ownership mode: each seed's executable is built on the sanitized runtime besides the interpreter's run. It costs about 0.5 s of one
-  # core a seed on a desktop, so its 20,000 seeds are 10,000 core-seconds there: 56 minutes on three cores and 42 on four, and 240 minutes
-  # bound a runner four times as slow as the desktop, with 15 left for the build of the compiler.
+  # The ownership mode: each seed's executable is built on the sanitized runtime besides the interpreter's run. Its step's bound leaves
+  # the job 15 minutes for the build of the compiler.
   fuzz-ownership:
     needs: [prepare, cross-built-compiler]
     strategy:
@@ -183,9 +181,8 @@ jobs:
           retention-days: 30
           overwrite: true
 
-  # The modules mode: programs of several files, built natively. A seed builds four executables, at about 1.4 to 1.9 s of one core a
-  # seed on a desktop, so a night runs fewer of them than of the other modes: 5,000 seeds take 40 to 53 minutes on three cores, and 120
-  # minutes bound a slower runner. A failing program is a directory, which the artifact keeps whole.
+  # The modules mode: programs of several files, built natively. A seed builds four executables, so a night runs fewer of them than of
+  # the other modes. A failing program is a directory, which the artifact keeps whole.
   fuzz-modules:
     needs: [prepare, cross-built-compiler]
     strategy:
@@ -222,6 +219,7 @@ jobs:
     permissions:
       actions: read
       contents: read
+      issues: write
     steps:
       - uses: actions/checkout@v5
         with:
@@ -237,3 +235,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash tools/scripts/ci-verdict.sh report "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
+      # A run by hand may name a range of any size, whose time says nothing of a night's.
+      - name: Keep the issue of each job near its time limit
+        if: ${{ !cancelled() && github.event_name == 'schedule' && steps.verdict.outputs.near-limit != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NEAR_LIMIT: ${{ steps.verdict.outputs.near-limit }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: bash tools/scripts/ci-verdict.sh near-limit-issues "$GITHUB_REPOSITORY" "$GITHUB_WORKFLOW" "$GITHUB_SHA" "$RUN_URL"

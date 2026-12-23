@@ -24,9 +24,14 @@
 #   ci-verdict.sh covered <owner/repo> <commit>            the commits from the last decided one to <commit>, newest first, as a
 #                                                          Markdown list
 #   ci-verdict.sh open-issue <owner/repo> <title>          the oldest open issue an app opened with the title, or nothing
+#   ci-verdict.sh near-limit-issues <owner/repo> <workflow> <commit> <run url>
+#                                                          for each job named by the lanes in NEAR_LIMIT, the step output
+#                                                          near-limit of report: a comment with its lanes on the open issue
+#                                                          of the job, or that issue, opened
 #
-# Every <owner/repo> may be gh's `{owner}/{repo}` but last-decided's, decided-after's, covered's and open-issue's. GH_TOKEN
-# needs `actions: read` (`actions: write` for rerun) and `statuses: write` for publish. report and publish read the run's workflow
+# Every <owner/repo> may be gh's `{owner}/{repo}` but last-decided's, decided-after's, covered's, open-issue's and
+# near-limit-issues'. GH_TOKEN needs `actions: read` (`actions: write` for rerun), `statuses: write` for publish and
+# `issues: write` for near-limit-issues. report and publish read the run's workflow
 # file, and each one it calls, at its path under the current directory: the job `verdict` checks them out.
 
 set -euo pipefail
@@ -39,9 +44,6 @@ VerdictJob="verdict"
 MaxAttempts=4
 DescriptionLimit=140
 HistoryDepth=100
-# A lane over this share of its limit is near it. Runner speed is no property of the program, so it warns and never changes the
-# verdict.
-MarginPercent=75
 NearLimitOutput="near-limit"
 NearLimitDelimiter="NEAR_LIMIT_END"
 SecondsPerMinute=60
@@ -309,11 +311,38 @@ covered_commits() {
 		--jq '.commits | reverse | .[] | "- `\(.sha[0:10])` \(.commit.message | split("\n")[0])"'
 }
 
-# The search behind --author finds no issue of the Actions bot, so the author is matched here.
+# Every page of the open issues is read, oldest first: the issue may be older than any number of others.
 open_issue() {
 	local repo="$1" title="$2"
-	gh issue list -R "$repo" --state open --limit 100 --json number,title,author \
-		--jq "[.[] | select(.title == \"$title\" and .author.is_bot)] | sort_by(.number)[0].number // empty"
+	gh api --paginate "repos/$repo/issues?state=open&sort=created&direction=asc&per_page=100" \
+		--jq ".[] | select(.title == \"$title\" and .user.type == \"Bot\" and (has(\"pull_request\") | not)) | .number" \
+		| awk 'NR == 1'
+}
+
+# A lane of a matrix is its job's name and the matrix's values in parentheses, so its job is what stands before them.
+near_limit_issues() {
+	local repo="$1" workflow="$2" commit="$3" url="$4" near job jobs lanes title issue said
+	near="${NEAR_LIMIT:?near-limit-issues reads the lanes from NEAR_LIMIT}"
+	# A line that is no lane as report writes them stays as it is, with its leading mark.
+	jobs="$(sed -e '/^$/d' -e 's/^- `\([^`(]*[^`( ]\)\( (.*\)\{0,1\}`: .*$/\1/' <<<"$near" | sort -u)"
+	case $'\n'"$jobs" in
+		*$'\n- '*|$'\n') die "NEAR_LIMIT has a line that is no lane as report writes them: $near" ;;
+	esac
+	while IFS= read -r job; do
+		lanes="$(awk -v job="$job" 'index($0, "- `" job "`") == 1 || index($0, "- `" job " (") == 1' <<<"$near")"
+		title="The job $job of $workflow is near its time limit"
+		issue="$(open_issue "$repo" "$title")"
+		if [ -n "$issue" ]; then
+			# A re-run of the night's failed jobs weighs again the lanes that its first attempt ended.
+			said="$(gh issue view "$issue" -R "$repo" --json body,comments --jq '.body, .comments[].body')"
+			case "$said" in
+				*"$url"$'\n\n'"$lanes"*) echo "Issue #$issue names these lanes of this run already."; continue ;;
+			esac
+			gh issue comment "$issue" -R "$repo" --body "Near its limit again at $commit: $url"$'\n\n'"$lanes"
+		else
+			gh issue create -R "$repo" --title "$title" --body "The run at $commit has lanes of this job near their time limit: $url"$'\n\n'"$lanes"
+		fi
+	done <<<"$jobs"
 }
 
 main() {
@@ -355,6 +384,9 @@ main() {
 		open-issue)
 			[ $# -eq 2 ] || die "usage: ci-verdict.sh open-issue <owner/repo> <title>"
 			open_issue "$@" ;;
+		near-limit-issues)
+			[ $# -eq 4 ] || die "usage: ci-verdict.sh near-limit-issues <owner/repo> <workflow> <commit> <run url>"
+			near_limit_issues "$@" ;;
 		*) die "no command '$command' (see the head of tools/scripts/ci-verdict.sh)" ;;
 	esac
 }

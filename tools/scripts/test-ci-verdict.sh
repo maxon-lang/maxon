@@ -154,15 +154,16 @@ if (rerun_eligible maybe) >/dev/null 2>&1; then
 	fail "rerun_eligible maybe must be refused"
 fi
 
-# GitHub, from fixtures, first on PATH so that ci-green.sh's calls reach it too: a GET and an issue list answer with their
-# fixture through the caller's jq, a POST is recorded. The stub runs jq with -b, as every script does.
+# GitHub, from fixtures, first on PATH so that ci-green.sh's calls reach it too: a GET and an issue's view answer with their
+# fixture through the caller's jq, a POST and an issue's opening or comment are recorded. The stub runs jq with -b, as every script does.
 mkdir -p "$work/bin"
 # shellcheck disable=SC2016
 printf '%s\n' '#!/usr/bin/env bash
 set -euo pipefail
-endpoint="" expression="" method=GET fields=""
+endpoint="" expression="" method=GET fields="" pages=first
 case "$1 ${2:-}" in
-	"issue list") endpoint="issue list"; shift 2 ;;
+	"issue view") endpoint="issue view"; shift 3 ;;
+	"issue create"|"issue comment") printf "%s\n" "$*" >>"$STUB_CALLS"; exit 0 ;;
 	"api "*) shift ;;
 	*) echo "unexpected gh $*" >&2; exit 3 ;;
 esac
@@ -171,7 +172,8 @@ while [ $# -gt 0 ]; do
 		-X) method="$2"; shift 2 ;;
 		--jq) expression="$2"; shift 2 ;;
 		-f|-F) fields="$fields $2"; shift 2 ;;
-		-R|--state|--limit|--json) shift 2 ;;
+		-R|--json) shift 2 ;;
+		--paginate) pages=all; shift ;;
 		--silent) shift ;;
 		*) endpoint="$1"; shift ;;
 	esac
@@ -189,7 +191,10 @@ case "$endpoint" in
 	repos/o/r/commits/abc123/status\?per_page=100) fixture="$STUB_DIR/status.json" ;;
 	repos/o/r/compare/c1...abc123) fixture="$STUB_DIR/compare.json" ;;
 	graphql) fixture="$STUB_DIR/history.json" ;;
-	"issue list") fixture="$STUB_DIR/issues.json" ;;
+	"issue view") fixture="$STUB_DIR/issue.json" ;;
+	repos/o/r/issues\?state=open\&sort=created\&direction=asc\&per_page=100)
+		fixture="$STUB_DIR/issues.json"
+		if [ "$pages" = first ]; then head -n 1 "$fixture" >"$STUB_DIR/page.json"; fixture="$STUB_DIR/page.json"; fi ;;
 	*) echo "no fixture for GET $endpoint" >&2; exit 3 ;;
 esac
 if [ -n "$expression" ]; then
@@ -437,12 +442,38 @@ assert_eq "$(covered_commits o/r abc123)" "- \`abc123\`" "no decided commit befo
 assert_eq "$(bash tools/scripts/ci-verdict.sh covered o/r abc123)" "- \`abc123\`" "covered by the command line, as ci.yml's steps ask"
 
 near_title="A CI lane is near its time limit"
-printf '[%s]\n' "{\"number\":5,\"title\":\"$near_title\",\"author\":{\"is_bot\":true}},{\"number\":3,\"title\":\"$near_title\",\"author\":{\"is_bot\":true}},{\"number\":2,\"title\":\"$near_title\",\"author\":{\"is_bot\":false}},{\"number\":1,\"title\":\"CI is red on main\",\"author\":{\"is_bot\":true}}" \
-	>"$work/issues.json"
-assert_eq "$(open_issue o/r "$near_title")" 3 "the oldest open issue an app opened with the title"
+# One line is one page of GitHub's answer.
+printf '[%s]\n' "{\"number\":1,\"title\":\"CI is red on main\",\"user\":{\"type\":\"Bot\"}},{\"number\":2,\"title\":\"$near_title\",\"user\":{\"type\":\"User\"}}" \
+	"{\"number\":3,\"title\":\"$near_title\",\"user\":{\"type\":\"Bot\"}},{\"number\":5,\"title\":\"$near_title\",\"user\":{\"type\":\"Bot\"}}" >"$work/issues.json"
+assert_eq "$(open_issue o/r "$near_title")" 3 "the oldest open issue an app opened with the title, on the second page"
 assert_eq "$(bash tools/scripts/ci-verdict.sh open-issue o/r "CI is red on main")" 1 "the issue of a red main, beside one of another title"
-printf '[%s]\n' "{\"number\":2,\"title\":\"$near_title\",\"author\":{\"is_bot\":false}}" >"$work/issues.json"
+printf '[%s]\n' "{\"number\":2,\"title\":\"$near_title\",\"user\":{\"type\":\"User\"}},{\"number\":4,\"title\":\"$near_title\",\"user\":{\"type\":\"Bot\"},\"pull_request\":{}}" >"$work/issues.json"
 assert_eq "$(open_issue o/r "$near_title")" "" "no open issue an app opened with the title"
+
+near_lanes="- \`fuzz (arm64-macos, macos-15)\`: 104m 58s of its 120m limit (87%)
+- \`fuzz (x64-linux, ubuntu-latest)\`: 91m 0s of its 120m limit (75%)
+- \`fuzz-waits (arm64-macos, macos-15)\`: 150m 0s of its 180m limit (83%)"
+printf '[%s]\n' '{"number":8,"title":"The job fuzz-waits of nightly-fuzz is near its time limit","user":{"type":"Bot"}}' >"$work/issues.json"
+printf '%s\n' '{"body":"The run at c1 has lanes of this job near their time limit: https://earlier","comments":[]}' >"$work/issue.json"
+: >"$calls"
+NEAR_LIMIT="$near_lanes" bash tools/scripts/ci-verdict.sh near-limit-issues o/r nightly-fuzz abc123 https://run
+assert_eq "$(cat "$calls")" "issue create -R o/r --title The job fuzz of nightly-fuzz is near its time limit --body The run at abc123 has lanes of this job near their time limit: https://run
+
+- \`fuzz (arm64-macos, macos-15)\`: 104m 58s of its 120m limit (87%)
+- \`fuzz (x64-linux, ubuntu-latest)\`: 91m 0s of its 120m limit (75%)
+issue comment 8 -R o/r --body Near its limit again at abc123: https://run
+
+- \`fuzz-waits (arm64-macos, macos-15)\`: 150m 0s of its 180m limit (83%)" "one issue a job: opened with all the job's lanes, and an open one commented on"
+waits_lane="- \`fuzz-waits (arm64-macos, macos-15)\`: 150m 0s of its 180m limit (83%)"
+jq -n --arg said "Near its limit again at abc123: https://run"$'\n\n'"$waits_lane" '{body: "opened", comments: [{body: $said}]}' >"$work/issue.json"
+: >"$calls"
+NEAR_LIMIT="$waits_lane" bash tools/scripts/ci-verdict.sh near-limit-issues o/r nightly-fuzz abc123 https://run >/dev/null
+assert_eq "$(cat "$calls")" "" "a re-run of a night adds no second comment of the same lanes"
+: >"$calls"
+if NEAR_LIMIT="$waits_lane"$'\n'"- no lane" bash tools/scripts/ci-verdict.sh near-limit-issues o/r nightly-fuzz abc123 https://run 2>/dev/null; then
+	fail "a NEAR_LIMIT with a line that is no lane must be refused"
+fi
+assert_eq "$(cat "$calls")" "" "a refused NEAR_LIMIT opens nothing"
 
 # The margins: a workflow of lanes with and without a limit, a matrix and a called workflow, read under the directory report
 # runs in, as a job verdict reads its checkout.

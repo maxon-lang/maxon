@@ -7,6 +7,9 @@
 # GitHub's limit for a job with no timeout-minutes.
 DefaultTimeoutMinutes=360
 
+# The share of its limit that a lane may take before it counts as near it.
+MarginPercent=75
+
 # A file's facts, one a line: `name <name>`, `trigger <event>`, `job <id>`, `display <job> <name>` (the job's `name:`),
 # `timeout <job> <minutes>` (a `${{ fromJSON(matrix.cap) }}` is the one `cap=<minutes>` line of the workflow), `calls <job> <path>` (a job that runs a workflow of this repository), `list <names>` (a
 # workflow_run's `workflows:`), `uses <action> <version>`, `upload <line> <yes|no>` (whether an upload-artifact step overwrites)

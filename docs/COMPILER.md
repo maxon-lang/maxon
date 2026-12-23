@@ -277,7 +277,9 @@ job of a called workflow. A lane that GitHub skipped or never placed is not weig
 each lane's time, limit and share of it, and a lane over 75% of its limit gets the warning `Near its time limit`. A lane that maps
 to no single job gets an error annotation naming it. Neither changes the verdict: a runner's speed is no property of the program.
 On `main`, `ci.yml`'s job opens the issue "A CI lane is near its time limit" when a lane is over that share and no such issue is
-open, naming the lanes, their times and limits and the commits the run covers. Nothing closes it automatically: the commit that
+open, naming the lanes, their times and limits and the commits the run covers. A scheduled run of `nightly-fuzz.yml` keeps one
+issue for each job over that share, "The job <job> of nightly-fuzz is near its time limit": it opens the issue with the job's
+lanes, or comments on the open one, once for the lanes of a run (`ci-verdict.sh near-limit-issues`). Nothing closes either automatically: the commit that
 restores the margin does.
 
 `tools/scripts/test-workflows.sh`, in the job `scripts`, holds every workflow to this. It reads them through
@@ -318,11 +320,14 @@ job builds the compiler of the lane with no seed by `cross-built-compiler.yml`, 
 through the composite action `.github/actions/nightly-fuzz-compiler`: the lane
 with the role `cross-built-compiler` downloads the cross-built one into the place the others build theirs, and every other lane builds its own from the seed
 (`./tools/gate.sh build`). The action then builds `tools/fuzzshards/`
-with it, and the job runs `bin/fuzzshards maxon-bin/.maxon/maxon <start> <count> <the mode's flags>` over the night's seeds. The modes are jobs of their own, since a night of the native one fills most of a job's bound and a job's name and `timeout-minutes` are fixed text
-(`tools/scripts/test-workflows.sh`): the native job's bound is 120 minutes, the waits job's 180, the ownership job's 240 and the modules job's 120, each with a bound on its fuzz step a little under it, so that a night that runs long ends the step as a failure that keeps its summary and artifact. The program splits the range into one
+with it, and the job runs `bin/fuzzshards maxon-bin/.maxon/maxon <start> <count> <the mode's flags>` over the night's seeds. The modes are jobs of their own, since each has a bound of its own and a job's name and `timeout-minutes` are fixed text
+(`tools/scripts/test-workflows.sh`): the native job's bound is 120 minutes, the waits job's 180, the ownership job's 240 and the modules job's 120, each with a bound on its fuzz step a little under it, so that a night that runs long ends the step as a failure that keeps its summary and artifact.
+`tools/fuzzshards/times.tsv` holds the minutes that each of those jobs takes on each lane, the longest of its usual nights rounded up, or `-` until a night has measured it. `tools/scripts/test-workflows.sh` fails when a row is over three quarters of its
+job's `timeout-minutes`, or a lane has no row. A job over that share must have its seeds split over more jobs, none dropped; those of `arm64-macos`, whose runners the gate of `main` waits for too, must then run one after another. A night that takes a job over that share
+opens the job's issue (above). The program splits the range into one
 `fuzz --seed=S --count=M --keep=DIR` process per core (`FUZZ_SHARDS`, `FUZZ_OUT`) and waits for all of them. It fails when one
 does, and names the lowest failing seed and the command that reproduces it in the step's summary, headed by the flags of its run. The job keeps the failing
-programs as an artifact, `fuzz-native-failures-<target>`, `fuzz-waits-failures-<target>`, `fuzz-ownership-failures-<target>` or `fuzz-modules-failures-<target>`: each form a failing seed is kept in, the directory of a program of several files whole. The workflow reads the repository and writes nothing to it, and it runs the same locally, as in
+programs as an artifact, `fuzz-native-failures-<target>`, `fuzz-waits-failures-<target>`, `fuzz-ownership-failures-<target>` or `fuzz-modules-failures-<target>`: each form a failing seed is kept in, the directory of a program of several files whole. The workflow writes nothing to the repository, and it runs the same locally, as in
 `maxon build tools/fuzzshards --output=bin/fuzzshards` and `FUZZ_SHARDS=2 bin/fuzzshards maxon-bin/.maxon/maxon 1 100 --native`.
 
 

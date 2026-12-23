@@ -6,7 +6,8 @@
 # is pinned at one version. A script that a workflow or an action runs by its path (`./<path>.sh`) is executable in git, since a
 # runner refuses it otherwise. A workflow that only another calls (workflow_call) has no run of its own and is neither. It reads the
 # files through tools/scripts/lib/workflow-facts.sh, the verdict's own reader; a layout it cannot read fails, naming the file. Run
-# on the repository's workflows, it also runs itself on workflows that must be refused.
+# on the repository's workflows, it also runs itself on workflows that must be refused, and holds the nightly fuzz's jobs to their
+# measured times (tools/fuzzshards/times.tsv).
 #
 # Usage: tools/scripts/test-workflows.sh [<workflows directory>]
 
@@ -19,6 +20,8 @@ workflows="${1:-.github/workflows}"
 
 # The one workflow whose verdict job also posts the commit status ci/main-verdict and keeps the issue of a red main.
 PublishingWorkflow="ci"
+# The one whose verdict job reports as every other's does and then keeps an issue for each of its jobs near its time limit.
+NearLimitWorkflow="nightly-fuzz"
 ReRunTrigger="workflow_run"
 CalledTrigger="workflow_call"
 
@@ -75,10 +78,16 @@ check_verdict() {
 	actual="$(verdict_block "$file")"
 	if [ "$name" = "$PublishingWorkflow" ]; then
 		expected="$(verdict_job "$others" publish "issues: write" "statuses: write")"
-		actual="$(printf '%s\n' "$actual" | sed -n "1,$(( $(printf '%s\n' "$expected" | wc -l) ))p")"
+	elif [ "$name" = "$NearLimitWorkflow" ]; then
+		expected="$(verdict_job "$others" report "issues: write")"
 	else
 		expected="$(verdict_job "$others" report)"
 	fi
+
+	# These two have steps of their own after the one every workflow has.
+	case "$name" in
+		"$PublishingWorkflow"|"$NearLimitWorkflow") actual="$(printf '%s\n' "$actual" | sed -n "1,$(( $(printf '%s\n' "$expected" | wc -l) ))p")" ;;
+	esac
 
 	if [ "$actual" != "$expected" ]; then
 		fail "$file's job verdict is not the one every workflow has; it must read:"
@@ -114,6 +123,47 @@ check_executables() {
 		[ "$mode" = 100755 ] \
 			|| fail "$file runs ./$script, which is not an executable file in git (mode ${mode:-none}): git update-index --chmod=+x $script"
 	done <<<"$(grep -v '^ *#' "$file" | grep -oE '(^|[^A-Za-z0-9_.])\./[A-Za-z0-9_/.-]+\.sh' | sed 's#^.*\./##' | sort -u)"
+}
+
+# The problems of <times>, the measured minutes of each fuzz job on each target, against <lanes> (workflow_lanes' lines) and
+# <targets>, one a line: a row's minutes are at most MarginPercent of its job's limit, and every fuzz job has one row a target,
+# whose minutes are `-` until a night has measured it.
+fuzz_time_problems() {
+	TIMES="$1" LANES="$2" TARGETS="$3" awk -v margin="$MarginPercent" '
+		BEGIN {
+			lane_count = split(ENVIRON["LANES"], lanes, "\n")
+			for (i = 1; i <= lane_count; i++) {
+				split(lanes[i], field, "\t")
+				if (field[1] ~ /^fuzz(-|$)/) { jobs[++job_count] = field[1]; limit[field[1]] = field[2] }
+			}
+			if (job_count == 0) print "the nightly has no fuzz job"
+			target_count = split(ENVIRON["TARGETS"], targets, "\n")
+			for (i = 1; i <= job_count; i++) for (k = 1; k <= target_count; k++) wanted[jobs[i], targets[k]] = 1
+			row_count = split(ENVIRON["TIMES"], rows, "\n")
+			if (rows[1] != "job\ttarget\tminutes") print "its first line is not the header job, target, minutes"
+			for (i = 2; i <= row_count; i++) {
+				if (rows[i] == "") continue
+				if (split(rows[i], field, "\t") != 3 || field[3] !~ /^([1-9][0-9]*|-)$/) { print "line " i " is not a job, a target and whole minutes or -: " rows[i]; continue }
+				name = field[1] " on " field[2]
+				if (!((field[1], field[2]) in wanted)) { print name " is no job of the nightly"; continue }
+				if ((field[1], field[2]) in seen) print name " has two rows"
+				seen[field[1], field[2]] = 1
+				if (field[3] != "-" && field[3] * 100 > margin * limit[field[1]])
+					print name " takes " field[3] " of its " limit[field[1]] " minutes, over " margin "%: split the job\x27s seeds over more jobs, one after another on a lane with few runners, and drop no seed"
+			}
+			for (i = 1; i <= job_count; i++) for (k = 1; k <= target_count; k++)
+				if (!((jobs[i], targets[k]) in seen)) print jobs[i] " on " targets[k] " has no row"
+		}'
+}
+
+# The problems of <times> against a nightly of one fuzz job of 100 minutes on one target must be <expected>, or none.
+expect_fuzz_times() {
+	local label="$1" times="$2" expected="$3" actual
+	actual="$(fuzz_time_problems "job"$'\t'"target"$'\t'"minutes"$'\n'"$times" "fuzz"$'\t'"100"$'\n'"verdict"$'\t'"5" "x64-linux")"
+	case "$actual" in
+		"$expected"*) [ -n "$expected" ] || [ -z "$actual" ] || fail "self-test, $label: refused: $actual" ;;
+		*) fail "self-test, $label: the problems are '$actual', not '$expected'" ;;
+	esac
 }
 
 # Runs this script on a directory of <workflow name> with <jobs>, before its job verdict, and a workflow_run workflow listing it;
@@ -154,6 +204,23 @@ if [ $# -eq 0 ]; then
 	for action in .github/actions/*/action.yml; do
 		check_executables "$action"
 	done
+
+	expect_fuzz_times "a time at the margin" "fuzz"$'\t'"x64-linux"$'\t'"75" ""
+	expect_fuzz_times "a time not measured yet" "fuzz"$'\t'"x64-linux"$'\t'"-" ""
+	expect_fuzz_times "a time over the margin" "fuzz"$'\t'"x64-linux"$'\t'"76" "fuzz on x64-linux takes 76 of its 100 minutes, over 75%"
+	expect_fuzz_times "a lane with no row" "" "fuzz on x64-linux has no row"
+	expect_fuzz_times "a row of no lane" "fuzz"$'\t'"x64-linux"$'\t'"9"$'\n'"fuzz"$'\t'"wasm32-wasi"$'\t'"9" "fuzz on wasm32-wasi is no job of the nightly"
+	expect_fuzz_times "a lane with two rows" "fuzz"$'\t'"x64-linux"$'\t'"9"$'\n'"fuzz"$'\t'"x64-linux"$'\t'"8" "fuzz on x64-linux has two rows"
+	case "$(fuzz_time_problems "fuzz"$'\t'"x64-linux"$'\t'"9" "fuzz"$'\t'"100" "x64-linux")" in
+		"its first line is not the header"*) ;;
+		*) fail "self-test, a table with no header: not refused" ;;
+	esac
+	expect_fuzz_times "minutes that are no number" "fuzz"$'\t'"x64-linux"$'\t'"many" "line 2 is not a job, a target and whole minutes or -"
+
+	while IFS= read -r problem; do
+		[ -z "$problem" ] || fail "tools/fuzzshards/times.tsv: $problem"
+	done <<<"$(fuzz_time_problems "$(tr -d '\r' <tools/fuzzshards/times.tsv)" "$(workflow_lanes .github/workflows/nightly-fuzz.yml)" \
+		"$(tools/scripts/targets/matrix.sh list target native roles=nightly-fuzz)")"
 
 	ci_lanes="$(workflow_lanes .github/workflows/ci.yml)"
 	gate_cap="$(sed -n 's/^ *cap=\([0-9][0-9]*\)[ ]*$/\1/p' .github/workflows/ci.yml)"
