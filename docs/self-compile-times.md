@@ -1397,6 +1397,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-23 21:29:53 | 66700970 | The model's search tells a lost wakeup from the scheduler's state, and runs in the gate and the nightly (#774 T3) | 399018 | 7353 | 8646 | 8319 | 18576804 | 1630.1 | 1714.3 | eric-pc x64-windows | C2 +19.3% since 6bdddc27, Cached +39.4% since cf5def37, Peak MB +3.7% since 9fc50c13, Lint +12.8% since f6d02133 | 5646 | 93399 | 1.7 | 2.6 | 0.9 | 19358 | — | 201353848944 (index 100.019769, per 1000 lines) |
 | 2026-12-23 21:43:39 | eb171cb3 | The case of an await's handoff pins the wake it makes, and no upper bound on the workers | 399104 | 7290 | 8500 | 8400 | 18589604 | 1630.8 | 1705.4 | eric-pc x64-windows | C2 +20.4% since 6bdddc27, Cached +39.2% since cf5def37, Peak MB +3.7% since 9fc50c13, Lint +19.3% since f6d02133 | 5638 | 93399 | 1.1 | 0.9 | 1.7 | 20478 | — | 201521757183 (index 100.062810, 66700970) |
 | 2026-12-23 22:04:17 | 30583219 | The splits lane writes the conformances that its reviews found broken, and runs nightly | 399881 | 7258 | 8332 | 8290 | 18678308 | 1629.6 | 1704.4 | eric-pc x64-windows | C2 +18.6% since 6bdddc27, Cached +37.7% since cf5def37, Peak MB +3.5% since 9fc50c13, Lint +16.9% since f6d02133 | 5585 | 93399 | 1.3 | 0.6 | 1.0 | 20097 | — | 202079966080 (index 100.066455, eb171cb3) |
+| 2026-12-23 22:20:30 | 0fb93fe1 | Read literal maps in key order and scope the /proc case to Linux | 401914 | 26661 | 38636 | 8686 | 18811940 | 1641.1 | 1719.7 | eric-pc x64-windows | C2 +23.8% since 6bdddc27, Cached +38.0% since cf5def37, Peak MB +3.8% since 9fc50c13, Lint +17.8% since f6d02133 | 5623 | 93399 | 12.0 | 1.4 | 2.2 | 20327 | — | 203067495422 (index 100.067736, 30583219) |
 
 ## Accepted rises
 
@@ -1953,6 +1954,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-23 21:29:53 | 66700970 | eric-pc x64-windows | 6 | 89465275 | 11466.5 | 14031 | 1214.6 | 2.020 | 2.21 | 1.84 | — | 64448642 | 2.025 |
 | 2026-12-23 21:43:39 | eb171cb3 | eric-pc x64-windows | 6 | 89465311 | 11466.5 | 14609 | 1214.7 | 2.020 | 2.14 | 1.89 | — | 64448648 | 2.025 |
 | 2026-12-23 22:04:17 | 30583219 | eric-pc x64-windows | 6 | 89465311 | 11466.5 | 14000 | 1218.8 | 2.020 | 1.98 | 1.82 | — | 64448648 | 2.025 |
+| 2026-12-23 22:20:30 | 0fb93fe1 | eric-pc x64-windows | 6 | 89467341 | 11466.7 | 14078 | 1218.9 | 2.020 | 2.11 | 1.84 | — | 64443033 | 2.025 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
