@@ -326,6 +326,10 @@ As in Go, the process exits as soon as `main` returns, so `main` ends its servic
 
 `HeapStats` reads the counts at run time. The runtime's own records, which the program never allocated (a message's record, a timer, a socket), are left out.
 
+### The sanitizer
+
+`--sanitize` (on `build`, `execute` and `run`) builds an executable that checks what the compiler proved and what the heap holds while the program runs: each access at an index that the compiler left untested, each read that takes its slot to be filled, each read of a freed box, and each free and change of a count of owners against a record the heap keeps of every box. A box still live when `main` returns is reported too. The first check that fails writes a `sanitizer:` report on standard error and ends the program with exit code **66** (the reports are listed in [CLI_REFERENCE.md](CLI_REFERENCE.md#commands), its `MAXON_SANITIZE` options under [Environment Variables](CLI_REFERENCE.md#environment-variables)). Such a fault is a defect of the compiler or of its library, not one a safe program can write.
+
 ### Profiling the heap
 
 `--heap-profile` builds an executable that samples the boxes it allocates, as Go's memory profile does, and writes the profile to `<executable>.mxheap` beside it at every end of the program: a return from `main` or `Process.exit` writes it completed, and a panic or a fault writes it aborted, with its figures as they were when the program died. A sampled box is charged to its bucket, the stack of calls that allocated it and the size it asked for, and each bucket holds the boxes and bytes it allocated, those in use at the peak (the moment the sampled bytes in use were highest) and those in use at the end. The profile keeps its own memory, never the program's, so `HeapStats` reads what a build without it reads; a build without `--heap-profile` carries no code of it.

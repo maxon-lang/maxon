@@ -960,13 +960,14 @@ The [CLI reference](/docs/cli/) lists the environment variables a compiled progr
 
 ## Exit Codes
 
-Each of these aborts writes `fatal error: runtime abort N (name)` to stderr, then exits with code 2, as every fatal ending of the runtime does.
+The scheduler ends a program for each of these with a `fatal error:` line on stderr and exit code 2, as every fatal ending of
+the runtime does.
 
-| Exit code | Cause |
-|-----------|-------|
-| 92 | deadlock: `main` has not returned, no thread can run, no timer is set, and a thread waits or a message is queued |
-| 116 | `MAXON_PREEMPT` holds a value other than `on` or `off` |
-| 123 | a second green thread waits in `Scheduler.quiesce()` while one already does |
+| Line on stderr | Cause |
+|----------------|-------|
+| `fatal error: all green threads are asleep - deadlock!`, then a blank line and a line for each green thread that waits, naming what it waits for (`main awaits a reply of Keeper.later`) | deadlock: `main` has not returned, no thread can run, no timer is set, and a thread waits or a message is queued |
+| `fatal error: runtime abort 116 (schedulerPreemptSwitchUnreadable)` | `MAXON_PREEMPT` holds a value other than `on` or `off` |
+| `fatal error: runtime abort 123 (schedulerQuiesceWaiterTaken)` | a second green thread waits in `Scheduler.quiesce()` while one already does |
 
 A program built with `--count-allocations` exits with 99 when `main` left a service's message or a green thread live,
 as it does for a leak. A green thread that runs as `main` returns goes on until it finishes or parks first, and one in a blocking

@@ -1915,7 +1915,7 @@ proves it at each store into an owner and knows it at each read out of one:
   has a place of the lent type: the method's body says which place it lends, and the analysis does not read it. So does the
   `current()` of a cursor that a `for` walks, and a cursor that the loop makes with `createIterator()` hides
   every owner, whatever it holds: its elements may be of a value made there, so a key read out of one is converted even where the
-  collection itself is the owner and the cursor holds a copy of its elements (`o.nodes.get(try o.nodes.check(link.to) ...)`).
+  collection itself is the owner and the cursor holds a copy of its elements (`let k = try o.nodes.check(link.to) ...`).
   A hidden owner that holds no key of `K` beside its table does not shield the ones that the code names: the receiver's own
   table is replaced through its lend only where the receiver holds no keys of it elsewhere either.
   Through such a call a store of a value that holds a key of `K` is refused (`E3057`), whatever the key, and so is a

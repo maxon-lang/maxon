@@ -741,7 +741,7 @@ end 'Tagged'
   `createIterator`, `current` and `advance`), an interpolation (its `toString`) and a call written out are judged alike,
   whether or not the module that makes the call names the conformer's module. A failure already reported at the conformer is
   not reported again at a call on it. Bind `Item` to a value, a service handle or a `frozen with` type to meet `sendable`.
-- A constraint can bind an associated type: `where S is Cursor with E`.
+- A constraint can bind an associated type: `where S implements Cursor with E`.
 - In the body, `T.member` reaches a member through the parameter, whatever top-level type or alias shares
   its spelling. A `static` requirement dispatches on a concrete type, so calling one through `T`
   (`T.make()`) is **E3116**, and naming one without its call is **E2078**. An instance requirement called
@@ -977,8 +977,8 @@ A `where` clause restricts an extension to conformers whose associated types sat
 interface above:
 
 ```text
-extension Seq where Element is Equatable
-	function has(target Element) returns bool
+extension Seq where Element implements Equatable
+	function has(mutates self, target Element) returns bool
 		for item in self 'loop'
 			if item == target 'found'
 				return true
@@ -990,8 +990,8 @@ extension Seq where Element is Equatable
 end 'Seq'
 ```
 
-`Upto.create(4).has(3)` is available because `Integer` is `Equatable`. Several constraints on one
-parameter join with `and`: `where Key is Hashable and Equatable`.
+`has` is available on an `Upto` because `Integer` is `Equatable`. Several constraints on one
+parameter join with `and`: `where Key implements Hashable and Equatable`.
 
 The method belongs to the conformers that satisfy the clause; calling it on any other is **E4006**, which
 names the unmet constraint. A conformer that declares its own method of that name calls its own, whether
@@ -1002,7 +1002,7 @@ its binding satisfies the clause or not.
 An extension can also add a conformance under a condition:
 
 ```text
-extension Array implements Hashable, Equatable where Element is Hashable and Equatable
+extension Array implements Hashable, Equatable where Element implements Hashable and Equatable
 	function hash() returns HashValue
 		// ...
 	end 'hash'

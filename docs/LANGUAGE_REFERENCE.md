@@ -2019,7 +2019,7 @@ end 'Tagged'
   `createIterator`, `current` and `advance`), an interpolation (its `toString`) and a call written out are judged alike,
   whether or not the module that makes the call names the conformer's module. A failure already reported at the conformer is
   not reported again at a call on it. Bind `Item` to a value, a service handle or a `frozen with` type to meet `sendable`.
-- A constraint can bind an associated type: `where S is Cursor with E`.
+- A constraint can bind an associated type: `where S implements Cursor with E`.
 - In the body, `T.member` reaches a member through the parameter, whatever top-level type or alias shares
   its spelling. A `static` requirement dispatches on a concrete type, so calling one through `T`
   (`T.make()`) is **E3116**, and naming one without its call is **E2078**. An instance requirement called
@@ -2255,8 +2255,8 @@ A `where` clause restricts an extension to conformers whose associated types sat
 interface above:
 
 ```text
-extension Seq where Element is Equatable
-	function has(target Element) returns bool
+extension Seq where Element implements Equatable
+	function has(mutates self, target Element) returns bool
 		for item in self 'loop'
 			if item == target 'found'
 				return true
@@ -2268,8 +2268,8 @@ extension Seq where Element is Equatable
 end 'Seq'
 ```
 
-`Upto.create(4).has(3)` is available because `Integer` is `Equatable`. Several constraints on one
-parameter join with `and`: `where Key is Hashable and Equatable`.
+`has` is available on an `Upto` because `Integer` is `Equatable`. Several constraints on one
+parameter join with `and`: `where Key implements Hashable and Equatable`.
 
 The method belongs to the conformers that satisfy the clause; calling it on any other is **E4006**, which
 names the unmet constraint. A conformer that declares its own method of that name calls its own, whether
@@ -2280,7 +2280,7 @@ its binding satisfies the clause or not.
 An extension can also add a conformance under a condition:
 
 ```text
-extension Array implements Hashable, Equatable where Element is Hashable and Equatable
+extension Array implements Hashable, Equatable where Element implements Hashable and Equatable
 	function hash() returns HashValue
 		// ...
 	end 'hash'
@@ -3133,7 +3133,9 @@ service handle or a promise), is one machine word: the payload's address with th
 bits, or the key alone for a case with no payload. Making such a case allocates nothing beyond the payload,
 and dropping the union releases the payload its key names. Every other union with a payload is a heap box that
 holds the case and its payload: for example one with eight or more cases, one with a case of two payloads, or
-one with a payload that is a number, a `bool`, an enum, a `String`, a `Character` or another union. An
+one with a payload that is a number, a `bool`, an enum, a `String`, a `Character` or another union. A case
+with no payload of such a union is one shared value in the program's data, so making it allocates nothing
+(a service's message union excepted, whose box is the queued message). An
 instance of a generic union is judged by its type arguments. The forms behave alike: the same ownership, the
 same `match`, the same diagnostics.
 
@@ -3660,6 +3662,66 @@ end 'main'
 - `__file__` is always relative, so the same source builds the same binary on any machine.
 - Anywhere else — an ordinary expression, a struct field default — is **E2060**.
 
+### Preconditions
+
+A function states a precondition with `requires` lines before every other statement of its body, and every call proves
+it at compile time. The body knows the lines from its first statement, and nothing tests them when the program runs. An
+interface states the lines of a requirement indented under its signature.
+
+```maxon
+typealias Index = int(0 to 1000)
+
+interface Slots
+	function read(slot Index) returns Index
+		requires slot < 4
+end 'Slots'
+
+type Four implements Slots
+	var base as Index
+
+	static function create() returns Self
+		return Self{base: 10}
+	end 'create'
+
+	function read(slot Index) returns Index
+		return slot
+	end 'read'
+end 'Four'
+
+function span(from Index, until Index) returns Index
+	requires from <= until
+
+	return until - from
+end 'span'
+
+function ask(source Slots, slot Index) returns Index
+	if slot < 4 'inRange'
+		return source.read(slot)
+	end 'inRange'
+	return 0
+end 'ask'
+
+function main() returns ExitCode
+	print("{span(2, until: 5)} {ask(Four.create(), slot: 3)}\n") // 3 3
+	return 0
+end 'main'
+```
+
+- A line compares, with `<`, `<=`, `>`, `>=` or `==`, integer parameters, integer fields of a parameter or of `self`,
+  the `count()` of an array and integer constants, each side moved by a number or not; `and` joins comparisons, and
+  several lines all hold. Any other line is **E3975**, and a `requires` anywhere but the start of the body is **E3974**
+  (a `while` states its invariant with `requires` too).
+- A call that the analysis cannot prove is **E3976**, which names the comparison. An `if` that tests it, or a
+  `requires` line of the calling function, proves it. A call with no call syntax is held the same way: a comparison's
+  `equals` or `compare`, an interpolation's `toString`, `Type from` a literal, a `for`'s iteration calls, and a case of
+  a service's message union.
+- A method that meets a requirement of an interface has exactly the requirement's preconditions and states none itself,
+  so a call through the interface proves what the method's body relies on; a method that meets several requirements needs
+  the same lines on each (**E3977**).
+- A key parameter beside one [table](STDLIB_REFERENCE.md#table) of its key type requires `k < t.count()` with no line
+  written, which every call proves.
+- A function with preconditions is not a function value, and a message of a service states none of its own (**E3978**).
+
 ### One Declaration per Name
 
 Maxon has no overloading. A function name is declared once per directory, a method name once per type, and
@@ -3825,7 +3887,7 @@ arrays and maps. A named result keeps its type. After `var f = function() gives 
 |----------|--------|
 | a scalar | copied into the closure; writes on either side do not reach the other |
 | a local that holds a record, a `String`, an array or a promise | **moved** into the closure when the closure is created; reading the local afterwards is **E3102** (`its ownership moved to the closure that captures it`) |
-| a parameter, `self`, a field or a borrowed value | retained: the closure holds a counted reference to the same record, so a write through the receiver is what the closure reads |
+| a parameter, `self`, a field, a match binding or a loop variable | borrowed: the closure reads the value where it lies, and cannot outlive it (**E3925**) |
 | a name an enclosing closure captured | taken from that closure's captures |
 
 Clone a local before the closure when the function still needs it (`let mine = word.clone()`). A local
@@ -6612,13 +6674,14 @@ The [CLI reference](CLI_REFERENCE.md) lists the environment variables a compiled
 
 ### Exit Codes
 
-Each of these aborts writes `fatal error: runtime abort N (name)` to stderr, then exits with code 2, as every fatal ending of the runtime does.
+The scheduler ends a program for each of these with a `fatal error:` line on stderr and exit code 2, as every fatal ending of
+the runtime does.
 
-| Exit code | Cause |
-|-----------|-------|
-| 92 | deadlock: `main` has not returned, no thread can run, no timer is set, and a thread waits or a message is queued |
-| 116 | `MAXON_PREEMPT` holds a value other than `on` or `off` |
-| 123 | a second green thread waits in `Scheduler.quiesce()` while one already does |
+| Line on stderr | Cause |
+|----------------|-------|
+| `fatal error: all green threads are asleep - deadlock!`, then a blank line and a line for each green thread that waits, naming what it waits for (`main awaits a reply of Keeper.later`) | deadlock: `main` has not returned, no thread can run, no timer is set, and a thread waits or a message is queued |
+| `fatal error: runtime abort 116 (schedulerPreemptSwitchUnreadable)` | `MAXON_PREEMPT` holds a value other than `on` or `off` |
+| `fatal error: runtime abort 123 (schedulerQuiesceWaiterTaken)` | a second green thread waits in `Scheduler.quiesce()` while one already does |
 
 A program built with `--count-allocations` exits with 99 when `main` left a service's message or a green thread live,
 as it does for a leak. A green thread that runs as `main` returns goes on until it finishes or parks first, and one in a blocking

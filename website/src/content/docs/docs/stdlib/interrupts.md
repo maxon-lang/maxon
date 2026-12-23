@@ -103,7 +103,7 @@ comes. It costs a service, one posted message per signal and one held reply per 
 | `whenSignalled()` | `Promise with (Signal, ReplyStopped)` | Answered at once with the lowest pending signal, taken, or else with the next signal to come, which answers every request then waiting. |
 | `take()` | `Signals` | Takes the pending signals without waiting. |
 
-The alarm's end, `shutdown()` and `wait()`, cancels the watch, so the signal's default is back, and fails a request still waiting with
+The alarm's end, `handle.shutdown()` then `wait()`, cancels the watch, so the signal's default is back, and fails a request still waiting with
 `serviceStopped`. An `awaitAny` array holds promises of one type (`E3098`), so work of another type is joined through a coroutine that awaits the
 reply and gives the work's type.
 

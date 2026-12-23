@@ -650,7 +650,9 @@ service handle or a promise), is one machine word: the payload's address with th
 bits, or the key alone for a case with no payload. Making such a case allocates nothing beyond the payload,
 and dropping the union releases the payload its key names. Every other union with a payload is a heap box that
 holds the case and its payload: for example one with eight or more cases, one with a case of two payloads, or
-one with a payload that is a number, a `bool`, an enum, a `String`, a `Character` or another union. An
+one with a payload that is a number, a `bool`, an enum, a `String`, a `Character` or another union. A case
+with no payload of such a union is one shared value in the program's data, so making it allocates nothing
+(a service's message union excepted, whose box is the queued message). An
 instance of a generic union is judged by its type arguments. The forms behave alike: the same ownership, the
 same `match`, the same diagnostics.
 

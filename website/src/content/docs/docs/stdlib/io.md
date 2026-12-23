@@ -1485,7 +1485,7 @@ which comes after the process has left the job's count. What still runs at the b
 ### RunEnd
 
 `RunEnd` is a service, the end of a run that its caller asks for, as Go's `context` is for `exec.CommandContext`.
-`spawn RunEnd.create()` gives its owner, the cancel, which the scope that holds it ends (`shutdown()` then `wait()`), and its
+`spawn RunEnd.create()` gives its owner, the cancel, which the scope that holds it ends (`handle.shutdown()` then `wait()`), and its
 `handle`, which a `Configuration` holds in `runEnd`, a `StreamingSubprocess` takes with `setRunEnd`, and `runChildFedAfterLine`
 takes as `runEnd`. `end()`, sent from any green thread, ends the child of every run that holds the handle as its deadline would:
 the child is asked for its dump where it has a `dumpGrace`, its whole process tree is ended, the run's own ends of the child's pipes are closed once the run has read every byte they held at the end (so a process outside the tree that holds them, on macOS one the child started, which leads a group of its own, does not hold the run, and nothing the child wrote before the end is lost), and `run()` throws `timeout` or

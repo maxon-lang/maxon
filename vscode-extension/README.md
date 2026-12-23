@@ -11,9 +11,9 @@ Visual Studio Code extension that provides syntax highlighting and Language Serv
   declaration as written, the comment above it and what the compiler made of it (a variable's type, a
   parameter's convention). A member resolves on the type of its receiver, as the compiler typed it.
   **Completion** after a `.` offers the members of the receiver that the file may name.
-- **Which project a file is in**: the nearest directory above the file, searched up to the workspace
-  folder that contains it, that holds a `.maxproj` file, or that is the `stdlib/` or `runtime/` of a Maxon
-  checkout. In a trusted workspace a `.maxproj` that declares targets is run, as `maxon test` runs it, and
+- **Which project a file is in**: the outermost directory above the file, searched up to the workspace
+  folder that contains it, that holds a `.maxproj` file, or the source tier of a Maxon checkout (such as `stdlib/` or
+  `runtime/`) that holds it. In a trusted workspace a `.maxproj` that declares targets is run, as `maxon test` runs it, and
   the project is the source root its build describes. A file that no such directory holds, an unsaved
   buffer among them, is a program of its own, checked with the standard library. In a multi-root window
   every folder caps the search for its own files, and a folder added to the window does so at once.

@@ -162,6 +162,66 @@ end 'main'
 - `__file__` is always relative, so the same source builds the same binary on any machine.
 - Anywhere else — an ordinary expression, a struct field default — is **E2060**.
 
+## Preconditions
+
+A function states a precondition with `requires` lines before every other statement of its body, and every call proves
+it at compile time. The body knows the lines from its first statement, and nothing tests them when the program runs. An
+interface states the lines of a requirement indented under its signature.
+
+```maxon
+typealias Index = int(0 to 1000)
+
+interface Slots
+	function read(slot Index) returns Index
+		requires slot < 4
+end 'Slots'
+
+type Four implements Slots
+	var base as Index
+
+	static function create() returns Self
+		return Self{base: 10}
+	end 'create'
+
+	function read(slot Index) returns Index
+		return slot
+	end 'read'
+end 'Four'
+
+function span(from Index, until Index) returns Index
+	requires from <= until
+
+	return until - from
+end 'span'
+
+function ask(source Slots, slot Index) returns Index
+	if slot < 4 'inRange'
+		return source.read(slot)
+	end 'inRange'
+	return 0
+end 'ask'
+
+function main() returns ExitCode
+	print("{span(2, until: 5)} {ask(Four.create(), slot: 3)}\n") // 3 3
+	return 0
+end 'main'
+```
+
+- A line compares, with `<`, `<=`, `>`, `>=` or `==`, integer parameters, integer fields of a parameter or of `self`,
+  the `count()` of an array and integer constants, each side moved by a number or not; `and` joins comparisons, and
+  several lines all hold. Any other line is **E3975**, and a `requires` anywhere but the start of the body is **E3974**
+  (a `while` states its invariant with `requires` too).
+- A call that the analysis cannot prove is **E3976**, which names the comparison. An `if` that tests it, or a
+  `requires` line of the calling function, proves it. A call with no call syntax is held the same way: a comparison's
+  `equals` or `compare`, an interpolation's `toString`, `Type from` a literal, a `for`'s iteration calls, and a case of
+  a service's message union.
+- A method that meets a requirement of an interface has exactly the requirement's preconditions and states none itself,
+  so a call through the interface proves what the method's body relies on; a method that meets several requirements needs
+  the same lines on each (**E3977**).
+- A key parameter beside one [table](/docs/stdlib/collections/#table) of its key type requires `k < t.count()` with no line
+  written, which every call proves.
+- A function with preconditions is not a function value, and a message of a service states none of its own (**E3978**).
+
 ## One Declaration per Name
 
 Maxon has no overloading. A function name is declared once per directory, a method name once per type, and
@@ -327,7 +387,7 @@ arrays and maps. A named result keeps its type. After `var f = function() gives 
 |----------|--------|
 | a scalar | copied into the closure; writes on either side do not reach the other |
 | a local that holds a record, a `String`, an array or a promise | **moved** into the closure when the closure is created; reading the local afterwards is **E3102** (`its ownership moved to the closure that captures it`) |
-| a parameter, `self`, a field or a borrowed value | retained: the closure holds a counted reference to the same record, so a write through the receiver is what the closure reads |
+| a parameter, `self`, a field, a match binding or a loop variable | borrowed: the closure reads the value where it lies, and cannot outlive it (**E3925**) |
 | a name an enclosing closure captured | taken from that closure's captures |
 
 Clone a local before the closure when the function still needs it (`let mine = word.clone()`). A local

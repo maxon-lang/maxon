@@ -4,6 +4,9 @@ Versions are `YEAR.MONTH.PATCH`, the month a release shipped, and are independen
 
 ## Unreleased
 
+This version needs the Maxon compiler of the release it ships with: it starts `maxon lsp` and
+`maxon dap`, which release 0.6.0 and before do not have.
+
 ### Added
 
 - Restricted Mode: in an untrusted workspace the language server reads each project as its directory and
@@ -11,52 +14,38 @@ Versions are `YEAR.MONTH.PATCH`, the month a release shipped, and are independen
   set in the workspace is ignored. Trusting the workspace tells the running server, which reads each project again.
 - **Install** names the directory it installs the compiler into, before, during and after the install,
   and, when `claude` is on `PATH`, asks whether to install Claude Code's `maxon-lsp` plugin too.
-- The capability word `frozen` and block labels have colours of their own, from the language server's
-  semantic tokens.
+- From the compiler's language server and debug adapter: **Find All References**, a rename that changes every
+  use in every file of the program, a quick fix for each diagnostic that names one, hover that says where a
+  value was moved and why a function may wait, and completion of commands in the Debug Console.
+- The new setting `maxon.testExplorer.runDeadlineSeconds` bounds a Test Explorer run. A run has no bound
+  while it is unset.
+- The capability word `frozen` has a colour of its own.
 
 ### Changed
 
-- Every wait on the compiler ends with its cause. A Test Explorer or spec listing still running after 180 s is
-  ended, and its folder shows that it did not finish. The new setting `maxon.testExplorer.runDeadlineSeconds`
-  bounds a run, which has no bound while it is unset. A listing or run past its bound has its compiler asked for
-  the dump of its runtime's state, then ended by the close of its standard input (it ends every program it runs and exits; one that has not exited 6 s later is killed), and shows the command, its process
-  and the dump. A listing or run whose compiler exited while a process it started still holds its output fails
-  5 s later, naming the command and its process, instead of waiting for that process. A language server that
-  does not answer `maxon/compiler` within 30 s fails the listing or the run, naming the request, and one that
-  does not answer `maxon/listProjects` within 30 s shows the status bar's projects as unavailable, saying so.
-  **Stop** ends a run's compiler the same way, without asking for a dump.
-
-- Every `maxon` the extension starts (the language server, the debug adapter and each listing and run) is started as
-  `maxon --exit-on-stdin-eof <command>` with its standard input a pipe, so it ends every program it runs and exits when
-  the editor closes its input or goes. A compiler older than that flag (release 0.6.0 and before) ends at once: the
-  language server and the debug adapter then say the compiler is older than the extension works with and to install the
-  current Maxon, and a `maxon test` that exits with 2 says so too.
-
-- Two Test Explorer runs of one root run at once: each `maxon test` stages and builds in a directory of its own.
-  Two debug sessions of one root still take turns, since both build its one reported test binary.
-
-- Debugging now runs through `maxon dap` (started from the session's compiler, `maxon/compiler`, with
-  **Debug Test** delegating test launch and verdict to `maxon dap`'s `test` target and `maxonTestVerdict`
-  event, and `stopTimeoutSeconds` bounded at 0.001–3600 s). Debugging runs on x64 Windows only until #408;
-  on other hosts, launch is refused with `maxon debug`'s message.
-- The extension starts the compiler's own language server, `maxon lsp`, from the compiler
-  `maxon.serverPath` names, else `maxon` on `PATH`, else the install directory. In a Maxon checkout
-  that compiler passes the session to the checkout's own build, and the extension asks the server which
-  compiler answers the session (`maxon/compiler`) and runs tests with that one.
-- A compiler without `maxon lsp`, which ends before it answers the editor, is named in one message
-  offering **Install**, and the server stays stopped; no other compiler is started in its place.
-- The Test Explorer and the **Maxon Spec Suite** list and run tests through the compiler:
-  `maxon test --list --json` and `maxon test --json`, and `maxon spec-test --list --json` and
-  `--save-results`. The extension reads no test declaration itself.
-- The syntax highlighting is generated from the compiler's grammar, so it follows the current syntax.
+- The compiler is the one `maxon.serverPath` names, else `maxon` on `PATH`, else the install directory. In a
+  Maxon checkout that compiler passes the session to the checkout's own build, and tests and debug sessions
+  run with whichever compiler answers. A compiler that is too old is named in one message offering
+  **Install**, and no other compiler is started in its place.
+- The Test Explorer and the **Maxon Spec Suite** list and run tests through the compiler, and the extension
+  reads no test declaration itself. The Test Explorer shows each project root, its test files and their
+  tests. Two runs of one root run at once; two debug sessions of one root take turns.
+- Every wait on the compiler ends, and says what it was waiting on: a listing after 180 s, a request to the
+  language server after 30 s, a compiler whose output a process it started still holds 5 s after it exits. A
+  listing or run past its bound shows the dump of the compiler's runtime state. **Stop** and a passed bound
+  end the compiler and every program it runs.
+- **Debug Test** takes its pass or fail from the debug adapter. A launch configuration's
+  `stopTimeoutSeconds` is at most 3600.
 - Every Maxon document is served by the language server, an unsaved one included, which is checked as a
   program of its own.
+- Syntax highlighting follows the current language. Semantic highlighting distinguishes fewer kinds of name:
+  a method is coloured as a function, every type name as a type, and a parameter or field as a variable.
 - The **Maxon Language Server** output channel is a log channel.
 
 ### Removed
 
-- The `maxon.formatting.insertSpaces` and `maxon.formatting.tabSize` settings: formatting is
-  `maxon fmt`'s layout, which reads no editor option.
+- The `maxon.formatting.insertSpaces` and `maxon.formatting.tabSize` settings: formatting is `maxon fmt`'s
+  layout, which reads no editor option.
 
 ## 2026.10.1
 

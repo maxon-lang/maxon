@@ -94,7 +94,7 @@ const SOURCES = [
       { page: 'stdlib/text.md', sections: ['String', 'Character', 'Ascii', 'Unicode', 'CharacterSet', 'Strconv', 'Markdown'] },
       {
         page: 'stdlib/collections.md',
-        sections: ['Array', 'List', 'Map', 'Set', 'Cell', 'Option', 'FixedArray', 'Range', 'Iterators', 'Interfaces'],
+        sections: ['Array', 'List', 'Map', 'Set', 'Cell', 'Table', 'Option', 'FixedArray', 'Range', 'Iterators', 'Interfaces'],
       },
       {
         page: 'stdlib/io.md',

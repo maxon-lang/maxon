@@ -53,8 +53,9 @@ that holds `stdlib/`, `runtime/` and `maxon-bin/`) by any compiler but that chec
 
 The server checks a project as a whole, once for all its open documents, with the open buffers read in place of their files.
 
-- A file is in the project of the nearest directory above it, up to the workspace folder, that holds a `.maxproj` file or is a
-  library tier (the `runtime/` or `stdlib/` of a checkout). A `.maxtest` file is checked with the project around it, as
+- A file under a source tier of a compiler checkout (`runtime/`, `stdlib/` or `maxon-bin/`) is in that tier's
+  project. Any other file is in the project of the outermost directory above it, up to the workspace folder, that holds a
+  `.maxproj` file, as the command line takes it. A `.maxtest` file is checked with the project around it, as
   `maxon check --tests` checks it.
 - A file that no such directory holds, an unsaved buffer among them, is a program of its own, checked with the standard
   library, as `maxon check <file>` checks it.

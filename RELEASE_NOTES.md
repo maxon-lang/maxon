@@ -13,1652 +13,1026 @@ release's version as its heading when the release is cut.
 
 ## Unreleased
 
+This release brings back what 0.6.0 left out: the language server and the VS Code features that need it, the debug adapter and
+the MCP server, the debugger on Linux and macOS, WebAssembly output, the sanitizer, coverage, profiling and `maxon lint`.
+
+Run `maxon breaking-changes --since=0.6.0` after upgrading: a project that 0.6.0 built holds no record of the release that built
+it, so its first build with this release reports none of the changes below. `maxon check` names what to change in a program, and
+`maxon fix` makes the repairs that keep its meaning.
+
 ### Breaking changes
 
-- A `#` word is a directive only where the whole word is one: `#ifos(Windows)`, which 0.6.0 read as `#if os(Windows)`, is
-  refused as the unknown directive `#ifos`, `E1009`, as is every other word that runs on past `#if`, `#else` or `#endif`,
-  in a branch that the target leaves out too.
-  Fix: put a space after the directive: `#if os(Windows)`.
-- A type's members share one namespace. A `static let` and a field or instance method, a case and an instance
-  method, a field and an extension method (static or instance), and a nested typealias and a field, method,
-  static function or static let of the same name conflict (`E3006`). The rule includes extensions in another
-  module and names the compiler reserves for the type. A case cannot take the name of a `hash` or `equals`
-  method the compiler grants to its enum or to a union's companion enum.
-  Fix: rename one member and update its uses. For example, keep the case `Listing.entry`, rename the method
-  to `entryNumber`, and change its calls to `value.entryNumber()` or `Listing.entryNumber(value)`.
-- A closure with neither `returns` nor an expected function type widens a bare number to the unnamed type of its family,
-  including inside tuples, arrays and maps. After `let f = function() gives 0.5`, passing `f()` to a parameter of
-  type `Ratio` or `f` to one of type `function() returns Ratio` is `E3005`. A result such as `1 if c else 2` also
-  loses its narrow integer range.
-  Fix: write `function() returns Ratio gives 0.5` or pass the closure directly where its function type is expected,
-  as in `runR(function() gives 0.5)`.
-- A static let of a generic type whose closure names the type's parameters only by a static call, on a typealias of the type
-  at its own parameters (`function() gives Me.name()`, `Me` being `Wrapper with T`), through `Self`, or of one of the type's
-  static functions by its bare name, is one value for each instance. Reading it through the type's own name, `Wrapper.v`, is
-  `E2056`. 0.6.0 compiled such a program where the call read no parameter.
-  Fix: read it through a typealias of an instance: `typealias Names = Wrapper with String`, then `Names.v`.
-- A static function and a `static let` of one name in one type are refused: the second is `E3006` at its name, whether
-  both are in the type's body or an `extension` adds the static function. Where extensions of two modules add the two, a
-  module that uses the name and sees both gets `E3942`. 0.6.0 compiled these programs. Where the type's body declared the
-  `static let`, `Type.name`, called or read, found it, and `Self.name(...)` or a bare `name(...)` inside the type called the
-  static function. Where extensions of two modules added the two, a read of `Type.name` found the `static let` and a call
-  of it the static function.
-  Fix: give one of the two another name.
-- Only a `service` implements `Ends`. A `type`, `enum` or `union` that implements it, or that implements an interface
-  extending it, in its declaration or an extension, is `E3998`. 0.6.0 compiled these programs, and nothing called the
-  `finish` of such a value.
-  Fix: declare a `service` where the value is the state of one. Else remove `Ends` from `implements`; where the value has
-  something to end, make the method that ends it a destructor (`destructs self`, on a `type` or a `union`) and call it on
-  each value.
-- A closure that a `let`, a `static let`, a default or a raw value holds is held to two rules of a function's body:
-  an integer literal above `i64.max` bound to a `let` that no use admits is `E2011`, and a value of another brand stored
-  into a `var` that took its brand from another `var` is `E3005`. 0.6.0 compiled some of these programs.
-  Fix: give the literal its type, `let big = 18446744073709551615 as <alias>`; re-brand the value with `as`.
-- A type written `Owner.member` in the surface of an `export` or `public` declaration, such as
-  `export function draw(rows Holder.Rows)`, is `E3167` where the owner, the typealias it names or a type in that typealias's
-  target is less visible than the declaration, as a plain name there is. So is the `handle` of a less visible service of
-  another module, and so is an `export` or `public` field that only its default types, `export var items = Plain.create(0)`,
-  where the default's type or the typealias it is spelled through is less visible than the field, as the same `let` and the
-  same field written `as Plain` were already. So are an `export` or `public` typealias that an extension declares over a less
-  visible type, `extension Shown` with `export typealias Rows = Array with Plain`, as one in the body of `Shown` was already,
-  and a constant whose closure writes such an `Owner.member` or a less visible typealias,
-  `export let count = function(p Holder.Rows) gives p.count()`. 0.6.0 compiled these programs. The result of a function stays free.
-  Fix: raise the type that the message names to the declaration's visibility, or narrow the declaration.
-- A constant or a raw value that depends on itself through code that its value runs is `E2012`: through the literal of a
-  literal factory (`static function create(n Integer) returns Self` with `return Self{c: n if n > 0 else m.c}`, called by
-  `let m = Meta.create(1)`), an operator or an `init` that a type defines, a function that one of these calls, or a default that
-  is left out. Every read in that code counts, one in an arm that no run takes or in the body of a closure too, and so does a
-  cycle that nothing reads. In the body of an operator, an `init` and a function they call, every function that is named
-  counts, called or not, what a closure calls among them, and a method that generic code calls through a bound. 0.6.0 compiled these programs: they ran where no run met the cycle, and overflowed the stack where
-  one did.
-  Fix: pass the value as an argument, or write it in a constant that the cycle does not read.
-- `Array.awaitAny` and `Slots.awaitAny` take `mutates self`. Each promise has room for one waiter. Two coroutines
-  waiting on the same collection could panic in 0.6.0.
-  Fix: declare the collection with `var` or mark the parameter or receiver `mutates`. Wait from one coroutine at a time.
-- A use that takes a constant (a `let` bound to a literal of bare numbers) at another type, such as `counted(a)` for a
-  parameter of `Array with Count`, is `E3005` in a closure that changes the constant it captured, by a `mutates self`
-  method, a `mutates` argument or a closure inside it, and in a closure inside that one. 0.6.0 compiled these programs,
-  and the use built the literal again, without the change.
-  Fix: give the constant its type where it is declared, `let a = [1, 2, 3] as Numbers`; give a use that takes the value
-  `a.clone()`, and what the constant is joined or compared with there the type too.
-- A method with type parameters of its own (`function stop() uses X returns Code`) meets no requirement of an interface:
-  a conformance that names one is `E3016`, whether the type declares the method or an extension of an interface adds it.
-  0.6.0 compiled such a conformance where no call reached the method through the interface, and failed to build the
-  program where one did.
-  Fix: give the method that meets the requirement no type parameter of its own.
-- An argument of a call, or its receiver, that takes or changes what the argument of a `lazy` parameter of the same call reads
-  is `E3983` however deep it does so: in a call nested in it (`log.debug("{names.count()}", attrs: attrsOf(names))` with a
-  `consumes` or `mutates` parameter), a branch, a fallback, an interpolation or a closure that is called there. So is a change
-  of what a `let` that the lazy argument reads was lent from, and a lazy argument that itself calls a function value whose
-  type `mutates captures`. 0.6.0 compiled these programs, and the lazy argument read what was moved or freed, or the value
-  after the change.
-  Fix: bind the lazy argument's value with `let` before the call, and pass the name.
-- A message of a generic service that throws an error built over the service's type parameter (`throws Failed with T`) is
-  judged at each `spawn`, at the instance it starts, as its reply is: an error that cannot cross back to the sender, one
-  that holds a promise or a function value, is `E3140` at the spawn. 0.6.0 compiled these programs, and the error carried
-  to the sender what belongs to the service's thread.
-  Fix: take what cannot cross out of the error, and give the value it is derived from.
-- A `spawn` in generic code judges the state of a generic service at the instance it starts, as a `spawn` in code with no
-  type parameters does: a state that holds a promise there is `E3216`, and one that cannot be dropped, of a service that
-  does not implement `Ends`, is `E3956`. 0.6.0 compiled a state that holds a promise so, one that the service makes from a
-  source it is given (`Source with T`) and keeps, and the promise stayed in the service with its coroutine on the thread
-  of one message.
-  Fix: await the coroutine in the message that starts it, and keep its result.
-- A method of a library type that the library does not mark `public` meets no requirement of an interface in a conformance that
-  a program declares (`extension StreamReader implements Fills`, where `Fills` requires `fill`): the program cannot name the
-  method, which does not exist for it, so the conformance is `E3016`, whose message says that the type has a method of that
-  name which its module does not export. 0.6.0 compiled it and ran the library's method.
-  Fix: declare the method in the extension. An extension may now give a library type a method of that name.
-- An `async` call that passes a `let` parameter a view that a call lends (`async look(shelf.view())`) lends the coroutine
-  what the view comes from, the receiver or the argument that holds it, as well as what it borrows: changing it before the
-  await is `E3943`. Such a program compiled, and its coroutine read whatever view was there by the time it read.
-  Fix: change it after the await, or bind the view to a local first and pass the local.
+#### Syntax
 
-- A cast out of an interface value (`try h as Box with Halver`) fails with `CastError.otherType` for a value of a generic type
-  over another interface of the same name, another instance of one interface (`Source with Count` for `Source with String`),
-  another function typealias of the same shape, a function type that mutates its captures for one that does not, or another
-  module's float typealias of the same name and range. 0.6.0 took each for the type that the cast names, and read a number as a
-  text where the two hold such values.
-  Fix: cast to the type the value was made with, in one more `try ... as` where it may be of either.
-- A value put in the interfaces of two modules that share a name, the extensions of two such interfaces by one module, and a generic
-  function given an integer or a float typealias of one name and range by two modules that each declare the conformance that it
-  calls, each run the method of their own. So does a value that two modules put in an interface value that holds a method's result
-  at an interface (`Bag with (Integer, Cursor with Integer)`), where each declares the result's conformance to it. In 0.6.0 the
-  second of the two ran the first's, or crashed. A generic function that puts a value in such an interface value runs, for a
-  result whose type names its type parameter (`Reader with T`), the method of the conformance that its caller gave the
-  parameter. 0.6.0 ran the one that the function's own module sees.
-  Fix: where a program counted on the first one's method, call that one.
-- Generic code that puts a value in an interface value whose associated type is held at an interface (`Maker with T` in a
-  `Bag with (Cursor with String)`) is refused at an instance where the result held there does not cross between threads: `E3919`
-  where its type holds a promise, `E3217` where it holds an OS handle. The same code written without a type parameter was
-  refused already, and 0.6.0 compiled these. What is judged is the type, so a sound program, whose result could hold a promise
-  and never does, is refused too.
-  Fix: bind the type parameter to a type that holds no promise, or call the method on the value itself, without the interface
-  value. The message names the use that binds the type parameter, or says that no type argument helps, where the generic code
-  writes the promise itself.
-- A closure in generic code gives the right value where its result holds a value of the type parameter in a tuple
-  (`function() gives (kept.clone(), n)`) and the parameter is a number or a record of numbers. 0.6.0 compiled these programs, and
-  the caller read wrong words.
-  Fix: none is needed.
-- A static `let` of a generic type whose value reads, through `Self.` or through a typealias over the type's
-  parameters, a static that each instance has, is itself one per instance, as one that reads it by its bare name is.
-  Reading it through the type itself, as `Box.held`, is `E2056`. 0.6.0 compiled these programs where the value needed no
-  type argument.
-  Fix: read it through an instance, as `Items.held` after `typealias Items = Box with ...`.
-- The await of a function that returns a managed place `borrowed` (`await async pick(tags)`) gives the borrowed place that the
-  call without `async` gives, held to the same lenders: a change of `tags` while the place is still read is `E3186`, and moving
-  the place into an owner is `E3900` or `E3901`. In 0.6.0 whoever awaited the promise dropped a value that still had its owner, so such
-  a program compiled, and read or freed memory that was freed.
-  Fix: change `tags` after the last use of the place, or copy the place, as `(await async pick(tags)).clone()`.
-- The promise of such a call is tied to its scope whatever the call was given (`E3212`): it is awaited or cancelled in the
-  function that started it, never returned, stored or passed on, and its variable is given no other promise. 0.6.0 tied it only
-  where the call was lent something.
-  Fix: start a function that returns a value of its own, `return tags.clone()` in one that `returns Tags`, and give each
-  promise a variable of its own.
-- The promise of such a call is not bound where the call lends its result from a value that the statement makes
-  (`let p = async pick(makeTags())`): it is `E3927`, as `let got = pick(makeTags())` is. 0.6.0 compiled it.
-  Fix: bind the value to a variable first, or read the place in the statement that starts the call, as
-  `(await async pick(makeTags())).count()`.
-- The variable of a promise whose `async` call was lent anything is not passed to a `mutates` parameter, `exchange` among them
-  (`E3212`): what it took out of the variable could leave the scope of what the coroutine reads. 0.6.0 compiled these programs.
-  Fix: await or cancel the promise in the variable, and give the other promise a variable of its own.
-- A key of a table that is stored, by any door, through a method that lends a place in a value that holds the table's owner inside it
-  (`w.keys().push(k)`, where `w` holds the owner whose array `keys()` lends), or through a requirement on a value of a type
-  parameter or an interface (`s.lent().push(k)`), is `E3057`, whatever the key: the call does not name the owner, so nothing
-  proves that the key is one of its table's. So is a table replaced through such a call where the owner may hold keys of it
-  elsewhere, and a table indexed by a key that is read through such a call. These programs compiled, and a key that was not the
-  table's read past its end.
-  Fix: store the key through the owner by name (`w.owner.kids.push(k)`), in a method of the holder that takes the key
-  (`function addKid(mutates self, k NodeKey)`), or by a requirement that takes the key, which the owner meets with
-  `try self.nodes.check(k)`. Index the table by a key that is read so with `try t.check(k)`.
-- A key of a table that is stored through a method of a value that has a field of an interface type (`c.through().push(k)`, which lends
-  what a requirement of `c.held` does) is `E3057`: the interface value may hold the owner of the table.
-  Fix: add a requirement that takes the key to the interface, which the owner meets with `try self.nodes.check(k)`, and call it
-  (`c.held.addKid(k)`).
-- A generic function that stores a value of its type parameter through a requirement's lend (`exchange(s.slot(), value: v)`) is
-  `E3057` where a call runs it with a type that holds a key and with an owner of a table of that key. The error is at the store,
-  and names the types and the call.
-  Fix: call a requirement that takes the value in place of the one that lends, whose method stores only keys it has checked.
-- A table indexed by a key that comes from the variable of a `for` over a cursor, where the cursor holds an owner of a table of that key or
-  `createIterator()` makes it, is `E3057`: the key may be of the cursor's own table.
-  Fix: convert the key with `try t.check(k)` before it indexes the table.
-- On Windows, `Directory.list` returns an empty array for an empty drive root even when Windows supplies no dot
-  entries. In 0.6.0 it threw `DirectoryListError.notFound` in that case.
-  Fix: check `isEmpty()` on the returned array to detect an empty root.
-- Where the branches of a conditional, the arms of a `match`, or a call and the `otherwise` value of its `try` are arrays
-  of bare numbers of different ranges, only a literal, or a `let` bound to one, is built as the joined array. A variable,
-  an element of a tuple or a call's result of another range there is `E2028`, `E3005` or `E3059`. 0.6.0 compiled these
-  programs, and gave wrong elements where one array held its elements in a byte and the other in a word, as it did for two
-  literals (`[1, 2] if c else [300]` read `513`).
-  Fix: give every value one written element type, as `Nums from [300]` does beside a variable made as
-  `Nums from [1, 2]`.
-- A `try` that covers nothing that can fail is refused (`E3944`) in the value of a constant or of a static `let` too, and in a
-  raw value. 0.6.0 compiled `let Two = (try 5 mod 3 otherwise 8) as Tag`.
-  Fix: remove the `try` and its handler, as `maxon fix` does.
-- A `try` that covers only a cast of a constant to a float alias that holds it, as `try 0.5 as Ratio otherwise 0.0`, is
-  `E3944`: such a cast cannot fail, as a cast of an integer constant to an integer alias cannot, and is now written without
-  `try`. A constant here is a literal, a `let` of one, arithmetic over them or an integer constant. 0.6.0 compiled these
-  programs, and refused the cast with no `try` (`E3057`).
-  Fix: remove the `try` and its handler, as `maxon fix` does.
-- A service declares no message (an `export` or `public` instance method) named `stopped`, `notifyStopped`, `post`,
-  `mostQueued` or `isStopRequested` (`E3973`). Each names a built-in method of every handle, which a call through a handle
-  finds in place of the message; `isStopRequested()` is new, and says whether a service was asked to stop. 0.6.0 compiled
-  these programs.
-  Fix: rename the message, and the interface requirement it meets where it meets one.
+- A directive is the whole of its `#` word: `#ifos(Windows)`, which 0.6.0 could read as `#if os(Windows)`, is the unknown
+  directive `#ifos` (`E1009`), as is any word that runs on past `#if`, `#else` or `#endif`.
+  Fix: write a space after the directive, `#if os(Windows)`.
+- A raw newline inside a byte string `b"..."` is `E1002` (unterminated), as in a string.
+  Fix: write `\n`, and keep the literal on one line.
+- `extension` takes a type's name or `int` alone: `extension Array with Integer`, whose arguments 0.6.0 ignored, is `E2010`,
+  as is a tuple, a function type, `Self` or an `int(...)` range there.
+  Fix: extend the generic type by its name, `extension Array`, with a `where` clause to limit its methods.
 
-- `__DebugStream.nameId("name")` is an `int(0 to 65535)` whose value the check does not know, no longer the constant id: the
-  ids number the names of the whole program, so a module's errors changed with the names another module wrote. A program
-  that used the id where only some ids fit, as in `id as Small` or a `returns` of a narrower type, is `E3057`. A program of
-  more than 65534 names, or a name of more than 65535 bytes, is `E9000`.
-  Fix: give the value a type that holds `int(0 to 65535)`, or convert it with `try`.
-- A method that returns a borrowed place lends it to be changed only where the place's type is the declared result's,
-  as a `mutates` argument's must be. A method with a read-only receiver that returns a place of another type (an `int`
-  field as a `float`, a range as another typealias, a subtype as its parent, a byte of an array as a wider `int`) gives
-  the converted value, to be read only, and changing it is `E2013`. A `mutates self` method that returns one is `E3926`.
-  A method that lends on what a method of the first kind gives is `E3926` where it passes a literal to a parameter that
-  method may return (`return self.pick(5)`), since what is returned may then be the literal.
-  0.6.0 compiled these programs: a read could give the wrong bits, and a write could put a value outside the field's
-  range or type into it.
-  Fix: declare the result with the place's type; or, to change a value of the other type, change the field or element
-  itself.
-- The variable of a `for mutates` is an element of the array it walks. A call that passes it `mutates` beside the array, or
-  beside anything that holds the array, is `E3186`; so is a change through it while a `let` bound in the body to an element
-  of the array is still used, or in an inner `for` over the same array; and while a coroutine started in the body has what
-  holds the array, a change through it is `E3943` or `E3102`. 0.6.0 compiled these programs, and some read freed memory.
-  Fix: read what the call needs into a `let` before the loop, or pass a copy with `.clone()`; change the element after the
-  last use of the `let`; walk the array in a loop of its own first, keep what it gives in a `var`, and change the elements
-  in the `for mutates` after it; await the coroutine before changing the element.
-- A function whose result can hold a `Reply` through a type that its file declares after the function, or that another
-  file of its module declares, is `E3222`, as one whose type stands before it is. 0.6.0 compiled it.
-  Fix: keep the `Reply` in the service's state, a container or a message argument, and answer it where it is held.
-- A change through a place that a method or a collection's `get` lends (assigning through it, passing it `mutates`,
-  calling a `mutates self` method or a function value that mutates its captures on it, through any chain of such calls) is
-  a change of the receiver. While a `let` or `var` bound to what the receiver lends is still used, or a `for`, a `match`,
-  an argument, an operand, a part of a string, the target of an assignment or a value that holds a borrow holds the
-  receiver, it is `E3186`, and while a coroutine has the receiver it is `E3943` or `E3102`. A lent place passed `mutates`
-  to an `async` call lends the coroutine the receiver (using it before the await is `E3102`), and is `E2015` where that
-  receiver is not a local `var` or a `mutates` parameter (or a field of one) or the place is an element of a collection.
-  The argument of a lazy parameter may not change a place through what it lends (`E3983`). 0.6.0 compiled these programs,
-  and many read or wrote freed memory.
-  Fix: change after the last use of what is lent, or keep a copy of it with `.clone()`; walk a copy; compute into a variable
-  a value that changes the receiver of the place it is assigned to (`let n = exchange(vm.threadAt(t).regs, ...)`, then
-  `vm.regs = n`); await the coroutine before using the receiver; give an `async` call a local `var`; bind a lazy argument's
-  value with `let` before the call.
-- A change through a place that a method or a collection's `get` lends, or through the variable of a `for mutates` or a
-  parallel loop, ends what the compiler knows of the receiver or the collection it lies in: an index, a key of a table or an
-  arithmetic operation that was proven before the change needs its proof again (`E3057`), also after a call of a function
-  that makes such a change to its parameter, or replaces a table of its parameter or its receiver by a tuple assignment. A key stored in a part of a table's owner through a `try`, through such a
-  variable or by a method of a generic type is proven as any store is (`E3057`). 0.6.0 compiled these programs, and an access
-  could read past the end of its array.
-  Fix: test again after the change (`if i < t.xs.count()`), read with `try ... otherwise`, or convert the key with
-  `try t.nodes.check(k)`; or read what the change does not touch before it.
-- Generic code that puts a value of its type parameter in an interface value is `E3005` at an instance whose type argument
-  is an interface value of another interface, one that extends it (`T implements Loud` given a `Loud` value and put in a
-  `Named`): an interface value converts to no other interface. 0.6.0 compiled these programs, and a call through the value
-  could run another method of what it held.
-  The same is `E3005` where 0.6.0 ran the right method: a type parameter bounded by an interface at a binding
-  (`T implements Source with Int`), given a value of one that extends it at that binding and put in a bare `Source`.
-  Fix: give the generic code the value as its own type, before it is put in an interface value; or, where the interface
-  the value is put in declares no type parameter, bound the type parameter by that interface and give it a value of it.
-- A method that an extension of an interface adds, called through a bound on a frozen value, is `E3017` where it takes its
-  receiver as `mutates` or `consumes`, gives a `Self`, or takes `Self` otherwise than as a `let` parameter. 0.6.0 compiled
-  these programs, which crashed where the method read `self`.
-  Fix: give the generic code an owned value (`thaw(...)`), or make the method read its receiver and take `Self` only as a
-  `let` parameter.
-- An interpolation of a value whose `toString` takes `mutates self` is judged as the written call `{x.toString()}` is: it
-  is `E2013` on a `let`, a `let` parameter or a temporary, `E3197` on a frozen value, and `E3186` where an earlier part of
-  the string, a borrow or a loop holds what it changes. 0.6.0 compiled these programs and changed the value, or read
-  freed memory.
-  Fix: interpolate a `var`, take the parameter as `mutates`, or declare `toString` with no receiver convention.
-- An interpolation of a value whose `toString` takes `consumes self`, or its format as `mutates` or `sets`, is `E3187`,
-  and so is a comparison whose `equals` or `compare`, required by an interface of the program's, takes its receiver or
-  its operand as anything but `let`. 0.6.0 compiled these programs: they changed a `let`, freed a value twice or read
-  freed memory.
-  Fix: declare no convention, or write the call, `a.equals(b)`, which is judged as any call is.
-- `resize(n)` on an array that holds keys of a table beside it, in the record that owns both, is `E3057`: it fills the array
-  with zeros, keys that the table never gave. 0.6.0 compiled these programs, and an access by such a key read past the table.
-  Fix: shorten the array with `truncate(n)`, or push keys that the table gave.
-- A number written where the owner of a table holds keys of it (`t.kids.push(0)`, `t.kids = [0, 1]`, `t.root = Option.some(9)`)
-  is proven to be one of the table's as any stored key is, and is `E3057` where the table is not known to have the element.
-  0.6.0 compiled these programs, and an access by such a key read past the table.
-  Fix: store the key that the table's `push` gave, or convert the number with `try t.items.check(n)`.
-- A table that a method of its owner lends is the owner's table: giving it to `exchange` or to a function that may replace it
-  (`exchange(t.table(), value: Nodes.create())`) is `E3057` where the owner holds keys of it elsewhere, as giving `t.nodes` is.
-  0.6.0 compiled these programs, and an access by such a key read past the new table.
-  Fix: replace the owner whole, with a value made from its parts.
-- An element read at an index that a `var` holds (`xs.get(i)`) is another element once `i` changes, also where the same
-  expression or a later part of its statement changes it (`let k = xs.get(i).nodes.push(next(i))`, `xs.get(i).n = next(i)`):
-  what was known of the element that the code read proves nothing of the one it names afterwards, and an access that rested on
-  it is `E3057`. 0.6.0 compiled these programs, and the access could read past the end.
-  Fix: change the index in a statement of its own, or check the access with `try`.
-- `Type from "text"` where the type's `init` takes a parameter of another type than `String` is `E3005`. 0.6.0 compiled
-  these programs, and `init` was given the address of the text as its value.
-  Fix: declare `static function init(value String) returns Self`, and make the value from the text there.
-- An interpolation of a value whose `toString` returns a borrowed place (`returns borrowed String`) holds the value until
-  the string is joined, as the written call `{x.toString()}` does, so a later part that changes, replaces or moves it is
-  `E3186`. 0.6.0 compiled these programs, which read freed memory.
-  Fix: compute the later part into a variable first, or interpolate a copy, `{x.clone()}`.
-- An interpolation of a type parameter's value calls the `toString` that its bound gives where the value is an enum, a union or a
-  `Character` too, as the written call `{x.toString()}` does. 0.6.0 wrote the name or the raw value of the case, or the
-  character, and never called the method.
-  Fix: interpolate `.name` or `.rawValue` in the type's `toString`, or give the generic code the text, where the case's own
-  name is wanted.
-- A `mutates self` method of a generic type, or one that an extension of an interface adds, that returns a borrowed place and
-  returns a String literal (`return "reset"`) is `E3926`, as one of any other type is: it lends a place to be changed, and a
-  literal is only read. 0.6.0 compiled the program where nothing called the method, and ended in an internal error where
-  something did.
-  Fix: declare `returns String`; or keep the text in a field of `self` and return the field; or take no `mutates self`.
-- A `for` whose `createIterator()` returns a borrowed cursor moves on the collection's own cursor, so where `advance()`
-  or `current()` changes the cursor, a `let`, a `let` parameter or a temporary as the collection is `E2013`, and so is a bound whose
-  requirement does not take `mutates self`. 0.6.0 compiled these programs through a bound, which freed memory that was
-  still in use where the cursor owned heap memory.
-  Fix: declare `returns` the cursor and return a copy, `.clone()`, or walk a `var` or a `mutates` parameter and declare the
-  requirement `createIterator(mutates self)`.
-- A `for` over a frozen value whose `createIterator()`, or whose own `current()` or `advance()`, takes its receiver as
-  anything but `let` is `E3197`, and a `for` over a `let` that is its own cursor is refused where `current()` changes it,
-  as it is where `advance()` does. 0.6.0 compiled these programs and changed the frozen value or the `let`.
-  Fix: walk a copy (`for x in thaw(f)`, or a `var`).
-- A `let` or `var` bound to what a value lends is not read after a loop or a move has changed the value: the change is
-  `E3186`. A `for` changes what it walks where its `createIterator()`, `current()` or `advance()` takes `mutates self`
-  (before the loop, ahead of each body, past each body) and, over `drain()`, ahead of each body; `for mutates` and
-  `parallel` change it where the body changes the variable. So a read in the next pass, in the first statement of the body,
-  in another iteration of a parallel loop or after the loop is refused. So is a read in an arm of a `match consumes` of the
-  field that lent it, and where the failure of a later argument or element goes, after the value was moved into an earlier
-  one. 0.6.0 compiled many of these programs, and some read freed memory.
-  Fix: bind it again after the change (`view = h.name()` first in the body), or bind a copy, `.clone()`, before the loop, the
-  `match` or the call.
-- A `try` that leaves on a failure (`otherwise panic(...)`, `return`, `throw`, or none in a throwing function) and gives an
-  enum value where the number behind it is wanted now gives that number, the case's raw value. 0.6.0 gave the case's
-  position instead (`show(try colorOf(x) otherwise panic("no"))` printed `1` for a case written `green = 20`).
+#### Names and constants
+
+- A type's members share one namespace, so these are `E3006`, extensions in other modules included (`E3942` at a use where
+  two modules' extensions add the two): a `static let` and a field, method or `static function` of its name; a field and an
+  extension method; a case and a method, `static let` or `static function`; a nested typealias and a member; an enum case
+  named `hash` or `equals` where the compiler grants that method. The compiler's own names are reserved: a case, method or
+  `static let` named `fromName`, `fromRawValue`, `allCases` or `allCaseNames` in an enum (`fromName` or `allCaseNames` as a
+  union's method or static, any of the four or `unionCases` as its case), a message of one of those names, and a field or
+  `static let` named `clone`.
+  Fix: rename one of the two and update its uses (a `Listing.entry` that is both a case and a method: rename the method
+  `entryNumber`). To meet an interface's `static` requirement `fromName` or `fromRawValue` with the built-in lookup,
+  declare its signature, `static function fromName(name String) returns Self throws __EnumLookupError`.
+- A constant or raw value that depends on itself through code its value runs (a literal factory, an operator, an `init`,
+  a function they call, a default left out) is `E2012`, in an arm no run takes too. 0.6.0 ran such a program where no run
+  met the cycle, and overflowed the stack where one did.
+  Fix: pass the value as an argument, or read it from a constant outside the cycle.
+- A type written `Owner.member` in an `export` or `public` surface is judged by the visibility of the owner, the typealias and
+  the typealias's target (`E3167`), as a plain name is: `export function draw(rows Holder.Rows)`, an exported field typed
+  only by its default, an exported typealias in an extension over a less visible type, a less visible service's `handle`.
+  Fix: give the named type the declaration's visibility (`export typealias Rows` in `Holder`), or narrow the declaration.
+- A closure that changes a constant it captured cannot also use it as another type, such as an argument for a parameter of
+  `Array with Count`: `E3005`, where 0.6.0 built the literal again, without the change. A closure held by a `let`, a
+  `static let`, a default or a raw value also has a function body's rules: a `let` of an integer literal above `i64.max`
+  that no use types is `E2011`.
+  Fix: type the constant where it is declared (`let a = [1, 2, 3] as Numbers`, then pass `a.clone()`), or type the literal
+  (`18446744073709551615 as <alias>`).
+- `T.Message` of a `type` names nothing (`E3011`, or `E2073` where a value is written): only a service has messages.
+  Fix: declare it `service T` if `spawn` starts it, else declare a `union` with the cases the code makes.
+- `Type from "text"` needs an `init` that takes a `String` (`E3005`); 0.6.0 passed any other parameter the text's address.
+  Fix: declare `static function init(value String) returns Self` and convert in it (`value.clone()` to keep the text).
+- A type that no value can exist of is `E4014` also where 0.6.0 accepted it: a generic record that holds itself at another
+  argument (`next as Node with Small` in `type Node uses T`), through `frozen`, `FixedArray with N T` or `SideTable`, or a
+  service message that takes the error of its own send.
+  Fix: break the cycle with `Option with Node` or an `Array`.
+
+#### Arithmetic and types
+
+- A closure with no `returns` and no expected function type gives a bare number the unnamed full type of its family, in
+  tuples, arrays and maps too. After `let f = function() gives 0.5`, passing `f()` as a `Ratio`, or `f` as a
+  `function() returns Ratio`, is `E3005`; `1 if c else 2` likewise loses its narrow range.
+  Fix: `function() returns Ratio gives 0.5`, or write the closure where its function type is expected.
+- A character literal, an enum value used as a number and a `requires` constant are no longer taken for 0 by the range
+  analysis. `'a' + 1` is 98 and must fit where it stands (`E3005`), and it names no alias, `Codepoint` included. An enum
+  value counts as any of its raw values, so what may fail is `E3057` (or `E3976` for a `requires`). A `String`, `Character`,
+  `bool` or float constant in a `requires` line is `E3975`.
+  Fix: use a type that holds the number, subtract the base meant (`c - 'a'`), or guard with `if` or `try ... otherwise`.
+- A `try` around something that cannot fail is `E3944` in more places: in a constant, `static let` or raw value
+  (`(try 5 mod 3 otherwise 8) as Tag`), around a cast of a float constant its alias holds (`try 0.5 as Ratio`, which 0.6.0
+  refused without `try`), and around arithmetic on a `try ... otherwise panic(...)`, whose result 0.6.0 widened to include 0.
+  Fix: remove the `try` and its handler, or run `maxon fix`.
+- A `try` whose expression can fail with two error types, such as `try parse(s) as Byte otherwise panic("out of range")`,
+  is `E3991`: its one handler answered both.
+  Fix: `let n = try parse(s)`, then `try n as Byte otherwise ...`; or `try (try parse(s) otherwise 0) as Byte otherwise ...`.
+- An element assigned through `for mutates` or in a `parallel` loop must fit the element type (`E3005`, `E3009`); 0.6.0
+  stored any value, so `x = 98` went into an `Array with int(0 to 3)`.
+  Fix: `x = try w as Index otherwise 0`, or give the array a wider element type.
+- A constant or bound past `i64.max` is the number written: `"{u64.max}"` prints `18446744073709551615` where 0.6.0 printed
+  `-1` (boxed as a `Stringable` and as an enum raw value too, and `fromRawValue(-1)` no longer finds `u64.max`). A counted
+  `for` counts by its numbers, so `0 upto v` runs where `v` is 2^63 and `v to 3` does not. A negative value joined with one
+  past `i64.max`, as `[-1] if c else [u64.max]` or as the two bounds of a `for`, is `E3005`.
+  Fix: for the signed reading of the bits, store the value in a `bits(64)` alias and cast that to a signed one; cast both
+  elements or bounds to one alias.
+- Negative constants are held to what they can be compared with. A comparison of a `bits(64)` value with one no longer
+  proves a cast (`E3057` after `if x >= 0 and x <= -1`). A `match` range bound outside the subject's type is `E3005`
+  (`-3 to -1` over an `int(0 to u64.max)`). A constant below `i64.min` is `E2011`, or `E3005` for a negation, where 0.6.0
+  kept the low 64 bits.
+  Fix: bound and match with values the type holds (`x <= 3`, `0 to 2`), or write a wrapping negation over `bits(64)`.
+- A tuple cast converts each element as `element as T` alone does, so a literal under `as` with a character or enum case
+  into an integer column is `E3009` or `E3131`. A cast also takes its operand: the source cannot be used after a cast that
+  converts an element (`E3102`), and a borrowed tuple cannot be cast (`E3900`).
+  Fix: cast a copy, `t.clone() as T`; convert the element first (`.rawValue`, the code point).
+- In `extension int`, `Self` is the receiver's integer type, so arithmetic, bitwise operators, shifts and negation on it
+  are `E2004` (`Cannot operate on Self and int`). A `Wide = int(0 to u64.max)` receiver now prints, compares and sorts
+  unsigned.
+  Fix: convert first, `try self as FullRangeInt otherwise ...` (or `self as Word64` for its bits).
+- An array size that overflows a word panics `panic: array size overflows` (0.6.0: `panic at arrays.maxon:<line>: ...`), and
+  an allocation past 2^48 bytes ends `fatal error: runtime: out of memory`, exit 2.
+  Fix: update a test or script that matches the old text.
+- Where the branches of a conditional, the arms of a `match`, or a call and its `try` fallback are arrays of bare numbers
+  of different ranges, only a literal, or a `let` bound to one, is built as the joined array; a variable, a clone, a tuple
+  element or a call's result of another range is `E2028`, `E3005` or `E3059`.
+  Fix: give every value one written element type, as `Nums from [300]` beside a variable made as `Nums from [1, 2]`.
+
+#### Enums and unions
+
+- Integer raw values that no one 64-bit type holds (a negative one beside one past `i64.max`, or counting past `u64.max`)
+  are `E3032`. A compiler-made enum's constant `.rawValue` (`ArrayError.emptySlot.rawValue`) is the case's position, where
+  0.6.0 folded every one to `0`.
+  Fix: keep all raw values within `i64` or all within `u64`; compare the case itself where code relied on `0`.
+- Cases that write characters or named constants are held to what they write: two equal raw values are `E3031`
+  (`first = 'n'` and `second = 'n'`, or two constants equal to `"s"`), `fromRawValue` finds a case by the constant's value,
+  and interpolating such a value writes the raw value (`"{Direction.north}"` is `n`, not `north`). The runtime `.rawValue` of
+  a type whose integer raw values are constants is a `Count` or `FullRangeInt`, not the constants' alias.
+  Fix: give each case its own value; interpolate `.name` for the name; write `try value.rawValue as <alias> otherwise ...`.
+- A `try` that leaves on failure (`otherwise panic(...)`, `return`, `throw`, or none) and gives an enum value where its
+  number is wanted now gives the case's raw value: `show(try colorOf(x) otherwise panic("no"))` prints `20` for
+  `green = 20`, where 0.6.0 printed the case's position, `1`.
   Fix: where the position was relied on, write `.ordinal` on the value.
+
+#### Ownership and borrowing
+
+- A change through a place that a method or a collection's `get` lends is a change of the receiver: assigning through it,
+  passing it `mutates`, or calling a `mutates self` method or a capture-mutating function value on it, through any chain of
+  such calls. It is `E3186` while what the receiver lent is still in use (a `let` or `var`, a `for`, a `match`, an argument,
+  an operand, a part of a string, an assignment's target), and `E3943` or `E3102` while a coroutine has the receiver. A lent
+  place passed `mutates` to an `async` call lends the receiver to the coroutine, and is `E2015` unless the receiver is a
+  local `var` or a `mutates` parameter (or a field of one) and the place is no element of a collection.
+  Fix: change after the last use of what is lent, or keep a `.clone()` of it; walk a copy; await the coroutine before using
+  the receiver.
+- No other argument of a call, nor its receiver, may take or change what the argument of a `lazy` parameter reads, however
+  deep: in a nested call (`show("{xs.count()}", y: names(xs))` with a `consumes` or `mutates` parameter), a branch, a
+  fallback, an interpolation or a closure called there (`E3983`). The same holds for a change of what a `let` it reads was
+  lent from, for a change made through a lent place inside the lazy argument, and for a lazy argument that calls a
+  `mutates captures` function value.
+  Fix: bind the lazy argument's value with `let` before the call, and pass the name.
 - What a call of a function value gives, where it holds a borrow (an iterator, a view), borrows the function value, whose
-  closure may own what it points into. Returning it, storing it or writing it through a `mutates` argument where it may
-  outlive the function value is `E3927`, and assigning the function value, or calling one that mutates its captures
-  again, while the result lives is `E3186`, where 0.6.0 compiled these programs and read freed memory. A function value in
-  a field, an element or a `var` lends its call whatever it holds, so `return ops.pick(items)` over a local `ops` is
-  `E3927` though the field holds a named function; a named function, a closure that captured nothing but copies of
-  scalars and a `let` bound to one lend nothing. A function value made in the statement, as in `make()()` or
-  `f.clone()()`, ends with it, so keeping what its call gives is `E3927`. A closure that stores into a variable it
-  captured a value borrowing its parameters or its other captures is `E3927` too.
-  Fix: keep the function value in a local that lives as long as what it gives, or take it as a `let` parameter so the
-  caller keeps it, or take the record that holds it that way; call a named function by its name; bind the closure of
-  `make()()`, or the clone of `f.clone()()`, to a local first; copy a view that must outlive it (`toArray()`); in place of a closure that stores into a
-  captured variable, have it return the value and store it where it is called.
-- A record, tuple or union that holds a borrow (a view, an iterator) and owns storage as well (an array, a String, a
-  record) lends itself to what is made from it, as well as what it borrows. Returning the result or storing it where it
-  may outlive that value is `E3927`, and changing the value while the result lives is `E3186`, where 0.6.0 compiled these
-  programs, which could read freed memory. So `return keep.shown()` over a local `keep` that owns an array beside its view
-  is `E3927`, though `shown()` gives the view.
-  Fix: keep the record in a local that lives as long as the result, or take it as a `let` parameter so the caller keeps
-  it; return a copy (`toArray()`); or hold the borrowed part and the owned part in two values.
-- A variable, a field of it or `self` cannot be given a value that borrows the same variable, as
-  `self.shown = self.items.slice(0, endIndex: 1)` or `self.shown = self.look()` over a `look` that reads a function value
-  held in `self` do; it is `E3927`, where 0.6.0 compiled these programs, which could read freed memory once the part
-  borrowed was changed. The signature does not say what a result lies in, so it is refused too where the call returns the
-  view the field already holds, or reads a closure that captured nothing.
-  Fix: keep the value in a local beside the variable, or store a copy (`toArray()`).
-- An error that holds a borrow (a union with an iterator as a payload) borrows what a result of the failing call would:
-  the arguments the call is lent, or what the thrown value borrows. Changing one of those in the handler that names the
-  error is `E3186`; an error that its handler names and that borrows a value declared inside the `try`, or the fallback
-  that a call in an arm of a `match consumes` or in a handler's block inside the `try` was given, as `numbers()` in
-  `gives check(try rows.get(9) otherwise numbers())`, or one passed on to the caller that borrows a local, is `E3927`.
-  0.6.0 compiled these programs, which could read freed memory. It is refused too where the case that is thrown holds no
-  borrow, where the handler names the error and never uses the name, and where the handler changes a value after its last
-  use of the error.
-  Fix: leave the error unnamed (`otherwise 'h'` in place of `otherwise (e) 'h'`) where the handler does not read it;
-  declare the value, or bind the fallback to a variable, outside the `try`, or take it as a `let` parameter so the
-  caller keeps it; change it after the handler; throw an error that holds a copy of what it needs in place of the borrow.
-- A part of a tuple, of a record literal or of a case's payload holds what it borrows, or the place it names, while the
-  parts after it are evaluated, as an argument of a call does, so a later part that changes or moves it is `E3186`, as
-  `(first(items), grow(items))` and `(first(items), items)` are. 0.6.0 compiled these programs, which could read freed
-  memory. It is refused too where the later part keeps what it takes alive, as a call that hands the old value of a
-  variable back does.
-  Fix: compute the later part into a variable first, or use a copy of the earlier one (`.clone()`).
-- A `for` over a value that holds a borrow and lies in no variable (`for x in walkOf(items)`) holds what it borrows for
-  the whole walk, so changing it in the body is `E3186`. A branch of a conditional, an arm of a `match`, either side of a
-  `try` that gives a value and the argument of a lazy parameter give on no value that borrows what they make and drop
-  (`walkOf(makeItems()) if c else w`), which is `E3927`, and so is the fallback of a `try` that lends a place
-  (`try box.at(0) otherwise Held.full(walkOf(makeItems()))`). 0.6.0 compiled these programs and read freed memory.
-  Fix: change the value after the loop, or walk a copy of it; bind what the branch borrows to a local before the branch.
-- What the default of an argument makes ends with the statement of the call that leaves the argument out, as an argument
-  made there does, and what the default of a field makes with the statement of the record literal. So what a call gives
-  out of a default is `E3927` where it is bound, stored, or borrowed by a walk, an error that a handler names, a field
-  or a coroutine that outlives the statement (`let x = pick()` of `function pick(items Nums = numbers()) returns
-  borrowed Nums`), and `E3926` where a function that returns a borrowed place returns it; so is a literal whose field
-  has a default that borrows what it makes (`at = walkOf(numbers())`). 0.6.0 compiled these programs, and they read
-  freed memory where the function gave out what the default made. A default that lies in the data of the program, and
-  what a fallback of a `try` keeps, are lent as before. A function that returns a borrowed place is taken to give out
-  only the parameters that some `return` of it may give a place of, which the compiler reads from its body, so `trim()`,
-  `trimStart()` and `trimEnd()`, which leave out their set, need no `.clone()` for it. A function whose body starts to
-  return a place in another of its parameters can so break its callers.
-  Fix: bind the value to a variable and pass it (`let items = numbers()`, then `pick(items)`), or copy a returned place
-  (`pick().clone()`). In a function that `returns borrowed`, pass a place the function was lent, or declare `returns T`
-  and give a copy. Give the field no default, and take what it borrows as a parameter of the factory.
-- Six shapes that read no freed memory are refused too, where a call leaves the argument out: the first five with the
-  same codes, the last with `E3901`. A result that holds a borrow (an iterator), and an error that does, borrow the
-  default whether or not the function puts it there, as `let w = walkOf(xs)` of `function walkOf(from Nums, opts Nums =
-  numbers()) returns Walk` does. A function that returns an element of a view that it holds in a `var`, or takes from a
-  destructuring, a `match` binding or a `for` variable, is taken to give out every parameter. So is a function that
-  returns a borrowed tuple with a view in it. A call that could store a borrow of the default through `mutates`, in a
-  value whose type holds a borrow, is refused though the function stores none. So is an `async` call that reads the
-  default where its promise is passed on to be awaited, as `finish(async readWalk())` is. So is an `async` call given a
-  borrowed result that may lie in the default and awaited later, as `let p = async count(either(xs, other: false))` of
-  `function either(a Nums, other bool, b Nums = numbers()) returns borrowed Nums` is. 0.6.0 compiled these programs.
-  Fix: for the first three and the last, bind the value to a variable and pass it (in a function that `returns
-  borrowed`, pass a place the function was lent; for the last, `let held = numbers()`, then
-  `async count(either(xs, other: false, b: held))`). Where a call could store it, a variable passed there is refused as
-  well: declare the parameter `consumes`, so that the callee owns what it is given, or, where the parameter's own type
-  holds a borrow (an iterator), pass it a value that borrows only what the value it could be stored in borrows already.
-  For the promise, await the call where it starts (`await async readWalk()`), or bind the value to a variable, pass it,
-  and await the promise in the function that starts the call (`let q = async readWalk(at)`, then `await q`).
-- Every `HttpHandler` must decide whether to accept a request before the server reads its body.
-  Fix: Add `function admit(head RequestHead) returns HttpAdmission` to each handler and return `HttpAdmission.accepted` to keep its existing behavior.
-- A send fails with a new case, `SendError.cancelled`, where its sender is a cancelled coroutine of a task (`main`, a test
-  body and the coroutines they start) that backpressure would park: a send that was parked for room when the coroutine was
-  cancelled, and a later one of it that finds the service behind, which 0.6.0 never failed. The send's error of a message
-  that takes a value that cannot be dropped (`Sink.take.sendError`) gains `cancelled` with the arguments, as `serviceStopped` holds them, and `SendBusyError` gains
-  `cancelled` before `busy`. A send that nothing slows is still queued. So a `match` that named every case of a send's
-  error is `E2026` without a `cancelled` arm: one over `SendError` or a message's own send error that names
-  `serviceStopped`, one over `SendBusyError` that names `serviceStopped` and `busy`, and one over the merged error of a
-  `try await` that names the reply's cases and the send's. The handler of a `try await` of a message whose reply throws an
-  enum with a `cancelled` case of its own binds no merged error (`E3991`), as one with its own `serviceStopped` does.
-  Fix: add a `cancelled` arm to each such `match`, ending the arguments it holds as the `serviceStopped` arm does; rename
-  a reply's own `cancelled` case, or handle the send and the await apart.
-- A service's end (`wait()`, `stopped()`, `notifyStopped`) waits for each service that an owner's `shutdown()` or
-  `stopNow()`, or a one-shot, ends in a coroutine or a parallel loop of its message, factory or `finish`, as it waits for
-  one that the message's own code ends, so it comes later, and never where such a child never ends. In 0.6.0 it did not
-  wait for a child ended in a coroutine, or in an iteration that ran on another green thread than the message's.
-  Fix: let the child end (a message of it that loops until a stop tests `self.handle.isStopRequested()`); where the
-  service's end is not to wait for it, have `main` spawn and end the child and give the service its `.handle`, since a
-  shutdown through a handle makes no service wait.
-- A send that a coroutine or a parallel loop of a message, a factory or a `finish` makes to a service that is behind does
-  not park the green thread that sends, as the message's own send does not: the message is queued, the code runs on, and
-  its service is held after the handler until the receiver catches up, so no cancel fails such a send with
-  `SendError.cancelled`. In 0.6.0 it parked there until the receiver caught up, and a coroutine that sent to its own
-  service while that service was behind ended the program with a deadlock.
-  Fix: where the park was what bounded the queue, send a bounded batch in each message and start the next batch with a
-  message that the service sends to `self.handle`, so that the service is held between them, or send from `main` or a
-  coroutine it starts, which still parks. Give a loop of sends that a cancel was to end a count of its own.
-- `underLoad()` in a coroutine or a parallel loop of a message, a factory or a `finish` gives the service's load, as in
-  the message's own code. In 0.6.0 it was `false` in a coroutine, and in an iteration that ran on another green thread
-  than the message's, also while the service was behind.
-  Fix: code there that took `false` for no load now sees the load; where it is to do the full work whatever the load, do
-  not ask `underLoad()` in it.
-- `self.stop()` and `self.stopNow()` that run in a coroutine or a parallel loop of a message stop the service, and
-  `self.handle` there is its handle, as in the message's own code. In 0.6.0, in a coroutine and in an iteration that ran
-  on another green thread than the message's, the two stopped nothing and `self.handle` panicked.
-  Fix: where the service is to go on, take the call, or the call of the method that makes it, out of the coroutine or the
-  loop.
-- A service's state is made only by its factory and stays with its service. Refused are a record literal of a service's type
-  outside the body of a factory that returns that type, a `static let` of one among them, a call of a factory through any door
-  but `spawn` (`T from "..."` among them), a state that holds a state (`E3972`), a copy of a state (`E3918`, `E3017`), and a
-  state passed to a message or a factory, replied, put in an interface value (`E3217`), thrown by a message (`E3140`), thrown
-  out of a `parallel` loop (`E3963`), frozen (`E3171`) or owned by a closure (`E3141`). 0.6.0 compiled these, and a method of
-  such a state that used `self.handle`, `self.stop()` or `self.stopNow()` answered for whichever service ran it: a wrong
-  service stopped, or a send through a handle of the wrong type read wrong memory.
-  Fix: build `Self{...}` in the factory, or keep the value in a `type` that the service holds; send a message the fields it
-  needs, or the service's handle, not the state.
-- A type parameter that an interface passes to one it extends has the bound that the extended interface's `where` states for
-  it: `interface Walkable uses E, I extends Iterable with (E, I)` bounds `I` by `Iterator with E`. An instance that binds it to
-  a type that breaks the bound is `E3017`, and a `where` of the interface or of an extension of it that binds the bound's
-  interface otherwise is `E3995`, where 0.6.0 compiled both. Where the parameter it is passed to may hold a borrow it may too,
-  so an extension that puts its values in an `Array`, a `FixedArray` or an `Option`, captures one in a closure or puts one in
-  an interface value is `E3927`.
-  Fix: bind a type that meets the bound, write the two bounds alike or drop one, and use each value where it is made.
-- An instance written in a typealias, a `where` or an `extends` is held to every bound of its generic type or interface, one
-  that names a typealias or is declared later included (`E3017`), where 0.6.0 compiled it.
-  Fix: give it a type argument that meets the bound.
-- A bounded type parameter of an interface may hold a borrow only where an instance requirement returns it by value, alone or
-  inside its result type (as `Iterable`'s `createIterator() returns Iter` does), or where the interface passes it to a
-  parameter, of an interface it extends, that may borrow. A `returns borrowed` result and a parameter of a requirement do not
-  count. A conformance that binds any other such parameter to a type that holds a borrow, such as a cursor or a view, is
-  `E3927` at the conformance, where 0.6.0 compiled it. Code over such a parameter may store and return its values.
-  Fix: bind an owned type, such as the array that a view's `toArray()` gives; or, where the conformer hands the borrowing value
-  out, declare a requirement of the interface that returns the parameter by value.
-- A precondition holds only where every caller proves it. A method that meets a requirement of an interface has exactly the
-  requirement's preconditions, its 'requires' lines and the ties of its key parameters, where 0.6.0 tied a key parameter to a
-  table of the method's receiver or parameters, or kept the lines of a second interface's requirement or of an interface
-  extension's method, and let a call through the interface pass any value: the method then read past a table or held a
-  number outside its type. A requirement now ties its key parameters to the tables among its parameters, which each call
-  through the interface proves, and a message of a service ties no key to a table of the service's state. A method that meets
-  several requirements, or one that another module or an extension of an interface declares, needs the same preconditions as
-  each requirement (`E3977`).
-  Fix: test the key where it is used, `let key = try self.t.check(k) otherwise ...`; prove a requirement's line or tie at the
-  call, or with a `requires` line of the calling function; give each requirement of one method the same lines and parameters.
-- A `Table`'s or a `SideTable`'s `get` and `set` meet no requirement of an interface (`E3016`): 0.6.0 compiled a
-  conformance that a `get` met, and a call through the interface read past the table at a key nothing had proved.
-  Fix: wrap the table in a type of your own whose method tests the key, `let key = try self.t.check(k) otherwise ...`.
-- A field, a constant or a type named `reply` is what `reply.later()` reads, as a parameter or a local of that name is:
-  in a `service` that has one, `reply.later()` calls its `later` and no longer defers the message's reply.
-  Fix: give the field, the constant or the type another name.
-- A requirement of a `mutates self` method that lends a scalar (`returns borrowed`) is no longer met by a method that
-  gives the value (`E3016`), since a value has no place to change: 0.6.0 compiled the conformance, and then a call
-  through a type parameter read invalid memory and an interface value of the type stopped the compiler.
-  Fix: declare the method `returns borrowed` and lend a place in `self`, or drop `borrowed` from the requirement.
-- A requirement that lends a view (`returns borrowed` of an `ArrayView`) is no longer met by a method that gives one by
-  value (`E3016`): 0.6.0 compiled the conformance, and a call through an interface value read invalid memory.
-  Fix: declare the method `returns borrowed` and lend a view it is given or holds, or drop `borrowed` from the requirement.
-- The HTTP server returns `400 Bad Request` before calling the handler for a malformed `Host` field, including
-  an invalid IP literal, an incomplete percent escape or a port outside the range 0 to 65535.
-  Fix: send a nonempty host, put IPv6 addresses in brackets and use decimal digits for the port, as in `Host: [::1]:8080`.
-- A call, a value or a bound that meets a type which the conformances a module sees give two bindings of one interface
-  (`Left with String` from one module, `Right with Integer` from another, both reaching `Base`) no longer takes the binding of the
-  first module visited. A call that infers an associated type from such an argument alone (`pick(t)` over
-  `where T implements Base with X`) is `E3179`, where it silently took one module's binding, unless where its result goes
-  (`want(pick(t))`, an assignment to a declared type) or an argument names the binding, which a call that was `E3005` now takes;
-  a value put in an interface instance that two bindings both widen to, a bare `t as Base` and a method that an extension of the
-  interface adds, called on the concrete type, are `E3941`; a bound that names neither binding is `E3133` naming both; and the
-  region bounds of an extension of the interface are judged at each binding the module sees, and at each call of its methods through a bound or an interface value (`E3215`), and a typealias that two bindings give two types is `E3941` at its use.
-  Fix: name the binding where the call, the value or the method is written: use the result where its type is declared,
-  `(t as Base with Integer).again()`, or an argument whose type names the associated type.
-- `X509.parse` accepts a certificate whose public key it does not verify by, as it accepts one whose signature algorithm it does not
-  verify by: `X509KeyAlgorithm` gains `unknown`, for an elliptic curve other than P-256 and P-384 (P-521, which some of the system's
-  roots hold), DSA and any other key algorithm, where such a certificate failed with `X509Error.unsupportedAlgorithm`. Checking a
-  signature by such a key refuses with `X509VerifyError.unsupportedAlgorithm`.
-  Fix: a `match` over `X509KeyAlgorithm` names the new case.
-- A promise whose result or error cannot be dropped, because it has a destructor, holds a value that has one, or is the
-  owner of a service, is not cancelled (`E3017`: `cancel()` bounds both `Droppable`), and not dropped with what holds
-  it, assigned over or, as a message's reply, discarded with `_ =` (`E3919`, and `E3017` where a `Droppable` bound meets
-  one: `Array.clear`, `Map.upsert`, `Slots.put`), where 0.6.0 compiled them and lost the value with its destructor never
-  run. An `async` call takes no such promise, nothing that holds one and no owner of a service (`E2015`), and an owner
-  meets no `Droppable` bound (`E3017`). A caught error that holds an owner is not dropped unnamed (`E3919`), and a type
-  that holds one does not implement an interface that extends `Droppable` (`E3919`).
-  Fix: `await` the promise and end the value it gives; take each promise out of an array or a `Slots`, await it, and end
-  the empty collection with `dropEmpty()`; pass a service's `.handle` in place of its owner; name a caught error that
-  holds an owner, `otherwise (e)`, and end the owner with `match consumes e`.
-- A built-in method meets a requirement of an interface only where every instance could call it directly: one whose row
-  bounds the type's parameters (`Promise`'s `cancel`, as `Array`'s `clear`), or that is checked where it is called
-  (`awaitAny`, `readWord64` and the other word reads and writes), is `E3016` at the conformance, and a raw member such
-  as `requestCancel` is `E3185` there, as its call is. A built-in `equals`, `contains` or `containsSequence` meets one
-  only where the conformance's conditions give the elements what the library's method asks (`E3016`). 0.6.0 compiled
-  each, and a call through the interface lost a promise's value, or read and wrote an array's pointers as words.
-  Fix: wrap the type in one of your own whose method calls the built-in one; declare an elementwise conformance with the
-  `where` the message names.
-- A type argument that must implement an interface that extends `Copyable` or `Droppable` has that capability itself,
-  and every capability in a conformance's `where` is held by the instance that uses it, at a bound, an interface value
-  or a widened one (`E3017`), where 0.6.0 took it from a conditional conformance and copied or dropped a value that has
-  a destructor, holds an owner or is `noncopyable`. A method added under a capability bound meets a requirement only
-  where the conformance's conditions give that capability (`E3016`).
-  Fix: end the value instead of passing it where it would be copied or dropped, or declare the conformance with the
-  `where` the method needs.
-- An extension of `Promise` may not add a method named `requestCancel`, nor one of `Slots` a method named `dropEmpty`:
-  the library declares both (`E3006`).
+  closure may own what it points into. Returning or storing it where it may outlive the function value is `E3927`
+  (`return f()` over a local `f`; `return ops.pick(items)` over a local `ops` whose field holds even a named function;
+  keeping what `make()()` or `f.clone()()` gives), and assigning the function value, or calling one that mutates its
+  captures again, while the result lives is `E3186`. A closure that stores into a captured variable a value borrowing its
+  parameters or other captures is `E3927` too. A named function, a closure that captured only copies of scalars and a
+  `let` bound to one lend nothing.
+  Fix: keep the function value in a local that lives as long as what it gives (bind `make()` first), or take it, or the
+  record holding it, as a `let` parameter; call a named function by name; copy a view that must outlive it (`toArray()`);
+  have a closure return the value and store it where it is called.
+- More values that hold a borrow are held to what they borrow (`E3927` where one may outlive it, `E3186` for a change while
+  it lives). A record, tuple or union that holds a view and also owns storage lends itself, so `return keep.shown()` over a
+  local `keep` is refused. A variable, field or `self` is not given a value that borrows itself
+  (`self.shown = self.items.slice(..)`, `E3927`). An error that holds a borrow (a payload that is an iterator) borrows what
+  the failing call was lent: its handler, where it names the error, may not change that, and may not let it borrow what the
+  `try` declares; passing it on past a local is `E3927`.
+  Fix: keep the record or value in a local that lives as long as the result, or store a copy (`toArray()`); leave the error
+  unnamed (`otherwise 'h'`) where the handler does not read it, or declare what it borrows outside the `try`.
+- Views, temporaries and the parts of a literal are held as places are. A place lent through a view argument
+  (`firstOf(names.slice(..))`) holds the array, so changing it while the result is used is `E3186`; so is a later argument
+  that changes what an earlier view or `self.firstName()` holds (`show(names.slice(..), w: wipe(names))`), and a later part
+  of a tuple, record literal or case payload that changes or moves what an earlier one borrows (`(walkOf(items),
+  grow(items))`). A `try` with a fallback holds what the fallback holds too, so a local fallback in a function that
+  `returns borrowed` is `E3926`, and a binding keeps a fallback the statement makes only until its block ends or it is
+  assigned again (`E3927`, `E3186`). A branch of a conditional or `match`, a side of a `try` and a lazy argument give no
+  value that borrows what they make and drop (`walkOf(makeItems()) if c else w`, `E3927`), and a view stored through a lent
+  place must not outlive what it borrows (`E3927`).
+  Fix: compute the later argument or part into a variable first, copy instead of borrowing (`.clone()`, `toArray()`), end
+  the view before the change, or bind what a branch borrows to a local before it.
+- The `await` of a function that returns a managed place `borrowed` (`await async pick(tags)`) gives the borrowed place,
+  held to its lenders as without `async`: changing `tags` while it is used is `E3186`, and moving it into an owner `E3900`
+  or `E3901`. The promise is awaited or cancelled in the function that started it, never returned, stored or passed on,
+  even where the call was lent only a literal (`E3212`). The variable of any promise whose `async` call was lent data may
+  not be passed to a `mutates` parameter (`E3212`).
+  Fix: change `tags` after the last use, or copy: `(await async pick(tags)).clone()`; to hand a promise on, start a
+  function that returns its own value (`return tags.clone()`); give each promise its own variable.
+- A method that returns a borrowed place lends it to be changed only as a place of the declared result type. With a
+  read-only receiver, a place of another type (an `int` field as a `float`, a range as another typealias, a subtype as its
+  parent) is given as a converted value to read, and changing it is `E2013`; a `mutates self` method that returns one is
+  `E3926`, as is one of a generic type or an interface extension that returns a String literal.
+  Fix: declare the result with the place's type, change the field or element itself, or declare `returns T`.
+- A change through a lent place, or through the variable of a `for mutates` or a parallel loop, ends what the compiler knew
+  of the receiver or collection: an index, a table key or an arithmetic operation proven before it needs proof again
+  (`E3057`), also after a call that does this to its parameter. So does an element at an index that changes, also within one
+  statement (`xs.get(i).n = next(i)`).
+  Fix: test again after the change, read with `try ... otherwise`, convert a key with `try t.check(k)`, or change the index
+  in a statement of its own.
+- An element of a frozen collection is never lent to change: `for mutates` over a frozen array, a change through the
+  variable of a loop over one, and a change of what `get` lends from a frozen array or map are `E3197`.
+  Fix: change a copy, `var c = thaw(frozen)`.
+- A value moved in the condition of a `while` is moved again on the next pass (`E3102`), as one moved in the body is.
+  Fix: make the value inside the loop, or move it once before the loop and test the result.
+
+#### Loops, iterators and views
+
+- A `let` or `var` bound to what a value lends is not read after a loop or a move has changed the value (`E3186`): in the
+  next pass, the first statement of the body, another iteration of a parallel loop or after the loop. A `for` changes what
+  it walks where its `createIterator()`, `current()` or `advance()` takes `mutates self`, and over `drain()`; `for mutates`
+  and `parallel` change it where the body changes the variable. A `match consumes` arm that reads what the moved field lent,
+  and a failure handler that reads what was lent by a value already moved into an earlier argument, are refused too.
+  Fix: bind it again after the change (first in the body), or bind a `.clone()` before the loop, `match` or call.
+- A `for` is held to what the written calls of `createIterator()`, `current()` and `advance()` are. A `createIterator()`
+  that takes `mutates self` needs a changeable collection, so a `let`, a `let` parameter or a field of one is `E2013`
+  (through an interface too); so does a bound whose `createIterator()` returns a borrowed cursor without taking
+  `mutates self`. Over a frozen value, any of the three taking its receiver as anything but `let` is `E3197`. A `current()`
+  or `advance()` that takes `consumes self` or `destructs self` is `E3996`, and a `createIterator()` that takes it moves
+  the collection, so a later use is `E3102`.
+  Fix: declare the collection `var` or the parameter `mutates` (in a bound, `createIterator(mutates self)`); walk a
+  `.clone()` or a `thaw` where it must not change; declare `current()` with no receiver convention.
+- The variable of a `for mutates` is an element of the array it walks. Passing it `mutates` beside the array, or beside
+  anything that holds the array, is `E3186`; so is a change through it while a `let` bound in the body to an element of the
+  array is still used, or inside an inner `for` over the same array. While a coroutine started in the body has the array,
+  a change through it is `E3943` or `E3102`.
+  Fix: read what the call needs into a `let` before the loop or pass a `.clone()`; change the element after the last use of
+  the `let`; await the coroutine first.
+
+#### Tables and keys
+
+- Through a method that lends a place in a value holding a table's owner inside it (`w.keys().push(k)`), or through a
+  requirement on a type parameter or an interface (`s.lent().push(k)`), no key is stored (`E3057`), nor is a table replaced
+  where the owner holds keys of it elsewhere: the call does not name the owner. A key read through such a lend, or from the
+  variable of a `for` over a cursor that holds an owner of its table or that `createIterator()` makes, is not known to be
+  the table's. In a generic function, a store through such a lend
+  (`exchange(s.slot(), value: v)`) is refused where it runs with a type that holds a key.
+  Fix: store through the owner by name (`w.owner.kids.push(k)`), or call a method or requirement that takes the key
+  (`addKid(k)`, met with `try self.nodes.check(k)`); index with a key from such a read after `try t.check(k)`.
+- Every key that the owner of a table stores is proven one of its keys: a number written there (`t.kids.push(0)`,
+  `t.root = Option.some(9)`), a key stored through a `try`, a loop's variable or a generic type's method, and
+  `resize(n)` on an array of keys, which fills it with zeros, are `E3057` otherwise. So is giving the table that a method
+  of the owner lends to `exchange` or to a function that may replace it, while the owner holds keys of it.
+  Fix: store the key that `push` gave or `try t.check(n)` returns; shorten with `truncate(n)`; replace the owner whole.
+
+#### Defaults, closures and interpolation
+
+- What the default of an argument makes ends with the statement of the call that leaves the argument out, and what the
+  default of a field makes ends with the statement of the record literal. Binding, storing or walking what a call gives out
+  of a default, past that statement, is `E3927` (`let x = pick()` of `function pick(items Nums = numbers()) returns
+  borrowed Nums`), and returning it from a function that `returns borrowed` is `E3926`. A result or error that holds a
+  borrow (an iterator) borrows the default whether or not the function puts it there; a function that returns a place from
+  a view in a `var`, a destructuring, a `match` binding or a loop variable may give out any parameter; and a call that could
+  store the default's borrow through a `mutates` argument is refused. A default in the program's constant data is lent as
+  before.
+  Fix: bind the value to a variable and pass it (`let items = numbers()`, then `pick(items)`), or copy (`pick().clone()`);
+  where a call could store it, declare the parameter `consumes`; give such a field no default.
+- Code that runs where it is used is judged there for waits and sends: the default of a parameter or field that is left
+  out, a constant's value and a record or function raw value, and a function named as, or given by, a parameter's default.
+  A message, `finish` or `spawn` factory that reaches a reply wait this way is `E3221` (a policy's `admit` or `shed`, or a
+  method meeting a `requires service` interface, `E3210`), and a posted kind's handler that reaches a send of a kind with
+  no policy is `E3957`.
+  Fix: pass the argument or write the field where the message calls; read the constant or raw value outside the message and
+  pass it in; or take the wait or send out of the default, the value or the function it names.
+- An interpolation calls `toString` as the written `x.toString()` does, and a comparison operator calls `equals` or
+  `compare` the same way. A `toString` that takes `mutates self` is `E2013` on a `let` or a temporary, `E3197` on a frozen
+  value and `E3186` where the value is borrowed. One that takes `consumes self`, or its format as `mutates` or `sets`, and
+  an interface's `equals` or `compare` that takes its receiver or operand as anything but `let`, are `E3187` there. The
+  text of a `toString` that `returns borrowed String` is held until the string is joined, so a later part that changes the
+  value is `E3186`.
+  Fix: interpolate a `var` or a `.clone()`, compute a later part into a variable first, or declare no convention; write
+  `a.equals(b)` as a call.
+- A closure that would own a value holding a promise at any depth, or a generic closure at an instance whose type argument
+  holds one, is `E3141`.
+  Fix: copy the fields the closure reads into locals first (`let n = holder.n`), or pass the holder to the closure's call.
+
+#### Interfaces and conformances
+
+- A generic interface named after `extends` or `implements` is written with its arguments (`E2056`), and an interface with
+  no `uses` takes no `with`, in a clause or as `Iface.handle with X` and `Iface.take.sendError with X` (`E2055`). An
+  interface no longer takes its parent's arguments from a `uses` of its own, or from a conformance written beside it.
+  Fix: declare the parameter and pass it on, `interface Sub uses Item extends Walker with Item`; write `implements Sub with X`
+  for `implements Walker with X, Sub`; delete a `with` where there is no `uses`.
+- `BidirectionalIterator` and `CoalescingPolicy` now declare the parameter they pass on, so implementing either implies its
+  parent at that argument. A bare `implements BidirectionalIterator` or bound `where T implements BidirectionalIterator` is
+  `E2056`, and so is naming the parent beside it.
+  Fix: write `implements BidirectionalIterator with X` in place of both conformances, and `CoalescingPolicy with M` in place of
+  `OverloadPolicy with M, CoalescingPolicy`.
+- A type implements an interface once, at one binding. Two ways to one interface that differ in their associated types
+  (`implements Left with String, Right with Integer` over one `Base`, an `extends`, or two bounds of one parameter) are
+  `E3995` at the second.
+  Fix: bind the interface alike on both paths, or keep only one of the two.
+- Where extensions of two modules give a type two bindings of one interface, the first module visited no longer wins. A call
+  that infers an associated type from such an argument alone is `E3179`, a bare widening or a call of an interface
+  extension's method is `E3941`, and a bound that names neither binding is `E3133`.
+  Fix: name the binding: use the result where its type is declared, or write `(t as Base with Integer).again()`.
+- Some methods no longer meet a requirement (`E3016`): one with type parameters of its own; a library type's method that is
+  not `public`; a `Table`'s or `SideTable`'s `get` and `set`; and a built-in method that not every instance could call
+  directly, such as an `Array`'s `contains` over elements that may not be `Equatable`, `awaitAny`, `readWord64` or a
+  `Promise`'s `cancel` (a raw member such as `requestCancel` is `E3185`).
+  Fix: give the method no type parameter; declare the method in your extension; add the `where` the message names (`extension
+  Array implements Finds with Element where Element implements Equatable`); or wrap the value in a type of your own.
+- A requirement that lends (`returns borrowed` of a view, or of a scalar from a `mutates self` method) is not met by a method
+  that gives a value (`E3016`). A `mutates self` method that lends a tuple is `E9000`: a store through it was lost.
+  Fix: declare the method `returns borrowed` and lend a place or view that `self` holds, or drop `borrowed` from the
+  requirement; drop `mutates` from a method that lends a tuple.
+- Interfaces, instances and typealiases that only share a name are no longer taken for one another. A value put in two modules'
+  interfaces of one name runs each one's own method, and `try h as Box with (Source with String)` of a `Box with (Source with
+  Count)`, or of another function typealias of the same shape, fails with `CastError.otherType`.
+  Fix: cast to the type the value was made with, and call the method of the interface you mean.
+
+#### Generics and bounds
+
+- Every instance is held to every bound, where it is written and in generic code whether it is called or not (`E3017`): a
+  typealias over a bound declared later or naming a typealias, a bound handed up by `extends`, a conditional conformance's
+  condition that the generic's own `where` does not give, and `Copyable` or `Droppable` that an interface extends but the
+  argument, such as a `noncopyable` box, does not have. A conflicting `where` over an inherited bound is `E3995`.
+  Fix: give a type argument that meets the bound, add the bound to the generic's `where`, or declare the conformance in the
+  module of the call.
+- Generic code is judged at each set of type arguments, not only at the first: a message that calls through a bound a method
+  that waits on another party is `E3221`, and a handler that reaches that way a send of a kind with no policy is `E3957`.
+  Fix: take the reply in another message, name a `@policy` on the kind sent, or leave the wait or send out of that method.
+- A type parameter's value bounded by one interface is not converted to another interface's value, even a parent's (`E3005`);
+  0.6.0 could run the wrong method.
+  Fix: pass the value as its own type, or bound the parameter by the interface it is put in.
+- Generic code cannot put into an interface value a result whose type, at that instance, may hold a promise (`E3919`) or an
+  OS handle (`E3217`), where the associated type is itself held at an interface.
+  Fix: bind the type parameter to a type that holds neither, or call the method on the value itself.
+- A bounded type parameter of an interface may stand for a borrowing type, such as a cursor or a view, only where an instance
+  requirement returns it by value (`E3927` at the conformance, and in code that stores or captures such a value).
+  Fix: bind an owned type (`toArray()` of a view), or declare a requirement that returns the parameter.
+- A bare `float` or `int` binds no associated type (`implements Taker with float`, in a bound or an `extends` too):
+  `E2062` or `E2061`.
+  Fix: bind a ranged alias, `FullRangeFloat` or `FullRangeInt` for the whole kind, and write it in the methods.
+- `sendable` and `isolated` in a `where` clause are region bounds, so an interface of either name bounds nothing, and a
+  function's or an extension's `where` that writes one is `E3215`.
+  Fix: rename the interface.
+- A parameter's default that drops a value of a type parameter needs `Droppable` stated by its own function or type
+  (`E3919`), whatever another method states.
+  Fix: add `where T implements Droppable` to the function with the default.
+- Interpolating a value of a type parameter calls the `toString` of its bound for an enum, a union or a `Character` too,
+  where 0.6.0 wrote the case name, raw value or character.
+  Fix: where the case's own name is wanted, return `.name` or `.rawValue` from that `toString`.
+- A static `let` of a generic type whose value depends on the instance (a closure that calls a static through a typealias of
+  the type, a literal of such a typealias, or a read through `Self.` of a static that does) is one per instance. `Wrapper.v`
+  is `E2056`.
+  Fix: read it through an instance, `typealias Names = Wrapper with String`, then `Names.v`.
+
+#### Preconditions
+
+- A method that meets a requirement of an interface has exactly that requirement's preconditions, its `requires` lines and
+  table-key ties, and a method that meets several needs the same on each (`E3977`). 0.6.0 let a call through an interface
+  skip them.
+  Fix: give the requirements the same lines, or test in the body, `let key = try self.t.check(k) otherwise ...`.
+- A `requires` line is proven by every call: through an interface value or a bound, by `==` and `<`, an interpolation,
+  `Type from`, a `for`, and a case of a service's message union (`E3976`). A line on the cursor that `createIterator` makes for
+  a `for` is `E3978`.
+  Fix: test the condition with `if`, or add a `requires` line to the caller; for such a cursor, walk it with a `while` that
+  calls `current` and `advance` by name.
+- What a test learned of a place is forgotten after a `for` moves it, or an interpolation's `mutates self` `toString` changes
+  it, so a later line, access or arithmetic that relied on it is refused (`E3976`, `E3057`).
+  Fix: test it again after the loop or the interpolation.
+
+#### Extensions
+
+- A method that an interface's extension adds, called through a bound on a frozen value, is `E3017` where it takes its
+  receiver as `mutates` or `consumes`, or gives or takes `Self` other than as a `let` parameter; 0.6.0 built a program that
+  crashed.
+  Fix: give the generic code an owned value, `thaw(...)`.
+- An extension outside a type's directory no longer reaches its unexported members by bare name, in a closure, a static's
+  `self.field = ...` or a `Self{...}` literal (`E3014`). A bare name that is a static `let` or typealias of the type now means
+  that member, over a declaration of the extension's own module (`E3008` if unexported).
+  Fix: export the member, or call a method the type declares; qualify the module's declaration with its module's name.
+
+#### Services
+
+- A function whose result can hold a `Reply` through a type declared after the function, or in another file of its module,
+  is `E3222`, as one whose type is declared before it is.
+  Fix: keep the `Reply` in the service's state, a container or a message argument, and answer it where it is held.
+- Only a `service` implements `Ends`: a `type`, `enum` or `union` that does is `E3998`. An `extension` adds no message,
+  factory or `finish` to a service, no conformance to an interface of the library's `services` module (`Ends`, `StopsNow`,
+  the policy interfaces) and no method that meets one (`E3994`), and a type's declaration must itself meet the
+  requirements of such an interface (`E3016`). In 0.6.0 an extension's members escaped the rules of a service, and its
+  `finish` never ran.
+  Fix: declare the message, `finish`, `admit` or `shed`, and its `implements`, in the type itself. Where a value that is no
+  service has something to end, give it a destructor (`destructs self`) and call it.
+- A service's state is made only by its factory and stays with its service: a record literal of a service's type outside
+  such a factory, or a factory called without `spawn`, is `E3972`, and a state that is held by another state, copied,
+  passed, replied, thrown, frozen or captured by an owning closure is refused too (`E3972`, `E3918`, `E3217`, `E3140`,
+  `E3963`, `E3171`, `E3141`).
+  Fix: build `Self{...}` in the factory, or make the value a `type` that the service holds; send fields or the handle.
+- A service declares no message named `stopped`, `notifyStopped`, `post`, `mostQueued` or `isStopRequested` (`E3973`),
+  which every handle has as a method. A field, constant or type named `reply` is what `reply.later()` calls its `later`
+  on, so it no longer defers the reply.
+  Fix: rename the message (and the interface requirement it meets), or the field, constant or type.
+- A send from a cancelled coroutine of `main`, a test or what they start fails with the new `SendError.cancelled` where
+  backpressure would park it (0.6.0 waited for the service to catch up). `SendBusyError` and a message's own send error
+  gain `cancelled` too, so a `match` that named every case is `E2026`.
+  Fix: add a `cancelled` arm, ending any arguments it holds as the `serviceStopped` arm does. Where a reply's own error enum
+  has a `cancelled` case, rename it or handle the send and the await apart (`E3991`).
+- What a message, a factory or a `finish` runs in a coroutine or a `parallel` loop now works for its service, as its own
+  code does. `self.stop()` and `self.stopNow()` there stop it (0.6.0 could ignore them), `underLoad()` gives its load (it
+  could be `false`), a send to a service that is behind no longer parks, and the service's end (`wait()`, `stopped()`,
+  `notifyStopped`) waits for services ended there.
+  Fix: move out of the coroutine or loop a stop that should not happen. Where a parked send bounded a queue, send a batch
+  per message and continue with a message to `self.handle`, or send from `main`.
+- A generic service is judged at the instance that is spawned, also from generic code: an error that cannot cross back to
+  the sender is `E3140`, a state that holds a promise is `E3216`, and a state that cannot be dropped, with no `Ends`,
+  is `E3956`, such as one that keeps service owners in an `Array with T`.
+  Fix: throw and keep only what can cross and be dropped: await a coroutine in the message that starts it, and use a
+  service's `.handle` as the type argument, not its owner.
+- A failed send to a generic service of a message that takes a value that cannot be dropped now gives the arguments back
+  in the message's own send error, as for other services. Dropping that error (`otherwise ignore`) is `E3919`.
+  Fix: `otherwise (e)`, then `match consumes e` and end what the `serviceStopped` and `cancelled` arms hold.
+- More ways of waiting are found in code that holds a service (a message, a factory, a `finish`: `E3221`): a `for`,
+  an interpolation, a comparison or a `Type from` literal whose method awaits a reply, and a function value that awaits
+  one, passed through a type parameter's bound. Policy hooks (`admit`, `shed`) are held to the same rule (`E3210`), since
+  `OverloadPolicy` and `SheddingPolicy` now `requires service`.
+  Fix: send the request with the service's handle and handle the reply in another message, or wait from `main` or a
+  coroutine it starts.
+- `PerClientFair` takes a type that implements the new `ClientKey` interface in place of a key function, as a second type
+  argument, and `PerClientFair.Key` is gone.
+  Fix: declare `type ByClient implements ClientKey with Api.Message` with a `clientOf(message Api.Message) returns Count`,
+  then write `PerClientFair with (Api.Message, ByClient)` and `PerClientFair.create(ByClient.make())`.
+- A program built with `--count-allocations`, as every `maxon test` program is, now waits as `main` returns for green
+  threads that are in a blocking call (a read of standard input, a file operation, a file lock), where it exited with 99.
+  A call that never returns keeps the program running.
+  Fix: before `main` returns, end what the call waits for, and `wait()` on a service whose messages are to run.
+
+#### Promises, cancellation and parallel loops
+
+- `Array.awaitAny` and `Slots.awaitAny` take `mutates self` (`E2013` on a `let` parameter), and with no promise left to
+  wait for they panic at once, where 0.6.0 hung or ended in a deadlock.
+  Fix: declare the collection `var` or `mutates`, wait from one coroutine at a time, and check `count()` first.
+- A cancel now reaches further: the coroutines the cancelled one awaits (`await`, `awaitAny`), down the chain, and every
+  iteration of a `parallel` loop it runs. Their sleeps and event waits end early. Results still arrive.
+  Fix: run work that must take its full time outside what may be cancelled, or send it to a service.
+- A cancel, or the drop of the promise, ends a wait for a child process (`Subprocess.run`, `MxSubprocess.run`), which
+  fails with `ioFailed`. The child is not ended. 0.6.0 waited for it.
+  Fix: `await` where the child must have finished; to stop it early, end the run with a `RunEnd`, or call
+  `Process.endDescendants()` after the cancel.
+- Dropping a value now cancels every promise it holds, at any depth, before it waits for any, so a coroutine that had not
+  started never runs. In 0.6.0 some of those nested in records, union payloads or cleared elements ran.
+  Fix: `await` a promise whose coroutine must run before what holds it is dropped.
+- A promise whose result or error cannot be dropped (it has a destructor, holds one, or owns a service) is not cancelled
+  (`E3017`), dropped with what holds it or discarded (`E3919`), and `async` takes no service owner (`E2015`).
+  Fix: `await` it and end the value; empty a collection of such promises and call `dropEmpty()`; pass `.handle`.
+- `async File.readText(path)` and other `async` calls of built-ins now lend their arguments as any `async` call does,
+  where 0.6.0 moved them in: changing or moving the local before the `await` is `E3943`, and the promise cannot leave the
+  local's scope (`E3212`).
+  Fix: pass `path.clone()`.
+- A `parallel` loop's error must be able to leave its iteration: one that may hold a promise or an OS handle is `E3963`
+  (0.6.0 panicked), and one that cannot be dropped is `E3919`, since the loop keeps one error and drops the rest. In a
+  `test`, a failing iteration may not drop a live promise or a value that must be ended (`E3212`, `E3213`, `E3919`).
+  Fix: handle the failure in the loop's body, end what is held there, and throw an error that can be dropped; in generic
+  code bound it `where T implements Droppable`.
+- A program's `extension Promise` may not declare `requestCancel`, nor an `extension Slots` `dropEmpty` (`E3006`).
   Fix: rename the method.
-- The state of a generic service at an instance whose type argument is the owner of a service, as a `Cell with Quiet.owner`
-  that holds an `Array with T`, is not dropped when the service stops (`E3956`), where 0.6.0 compiled it and dropped the
-  owners it held unended.
-  Fix: declare the service `implements Ends` and end each owner in its `finish`.
-- A program built with `--count-allocations`, as `maxon test` builds every program, waits for the blocking calls that its green threads
-  are in as `main` returns (a read of standard input, a file operation, a wait for a file's lock): each green thread goes on from its call
-  until it finishes or parks, where the program exited with 99 and cut it off. A call that never returns keeps the program from ending.
-  While such a call lasts, events and timers still wake the other green threads, and what they start goes on (a coroutine, a parallel
-  loop, the end of a service's state). A message still queued as `main` returns never starts, also one queued behind a running message,
-  which could still run, and the program exits with 99. A program built without `--count-allocations` exits as `main` returns, as before.
-  Fix: before `main` returns, end what the call waits for (close the child's input, release the lock) and await the green thread, and
-  call `wait()` on a service whose messages are to run.
-- A cancel of a coroutine reaches the iterations of a `parallel` loop it runs on every processor, as it reaches the coroutine's
-  own code, where 0.6.0 reached only the iterations that ran on the coroutine's own green thread and let the others wait to their
-  end. In such an iteration a `sleep` or a wait on the event queue ends early; an `await` or an `awaitAny` cancels the coroutines
-  it waits on, which end their own waits early; a send that would park for backpressure, in a task's loop, fails with
-  `SendError.cancelled`; and `Scheduler.quiesce()` returns at once with the count as it stands. The cancel skips no
-  iteration, and the loop returns, or throws what an iteration throws, as any loop does.
-  Fix: run a loop whose iterations must wait whatever happens outside the coroutine that may be cancelled, where nothing cancels
-  it: a coroutine that the cancelled one awaits, or one that an iteration awaits, is cancelled with it.
-- A failure that leaves an iteration of a `parallel` loop with an error of a type that may hold a promise or an OS handle is
-  `E3963` where a handler that names the error, or the function's caller, takes it: the iteration's green thread, which such a
-  promise's coroutine belongs to, ends before the loop throws the error, and 0.6.0 ended such a program with a panic. The body of a loop in a method may read no field of the receiver that is or holds
-  one by its bare name, as it may not by `self`; and in generic code what the body reads, the elements that the loop walks
-  and the errors it throws are held to the rule at each instance, where 0.6.0 checked none of them.
-  Fix: handle the failure in the loop's body, or throw an error that holds only what crosses between threads; `await` in the
-  iteration what it started; name no error in the handler of the `try` block around the loop, for which each iteration drops its
-  own; walk values that hold a promise with a plain `for`.
-- A `parallel` loop whose body fails with an error that cannot be dropped, such as one that holds a value with a destructor,
-  is `E3919` at the loop where a handler that names the error, or the function's caller, takes it. The loop throws the error of
-  one iteration and drops those of the others: 0.6.0 compiled such a program, and never ended what the other errors held. In
-  generic code an error over a type parameter needs a `Droppable` bound there.
-  Fix: end the error in the loop's body with a handler of its own, or throw an error that can be dropped; in generic code,
-  bound the type parameter `where T implements Droppable`.
-- A cancel of a coroutine that waits in a run of a child process (`MxSubprocess.run`, `Configuration.run`, `Subprocess.run`,
-  `Subprocess.runInDirectory`), and the drop of its promise, ends the wait, where 0.6.0 waited until the child had exited
-  or the deadline had ended it. The run fails with `ioFailed`, the output it had read is dropped, and the cancel ends no process: the
-  child and what it started run on, also past the run's deadline, which nothing waits for any more, and with `endsTreeAtExit`.
-  `runChildFedAfterLine` does the same, where 0.6.0 ended the child's tree and reported a failed wait, or went on to the deadline
-  while the child wrote; and a cancelled `StreamingSubprocess.wait`, which left the child running in 0.6.0 too, fails with an
-  `ioFailed` whose reason names the cancel, where it named an invalid handle.
-  Fix: `await` the promise where the child must have ended before the program goes on; to stop a child early, end the run with a
-  `RunEnd` in place of the cancel and await it, or call `Process.endDescendants()` after the cancel, which leaves the child to
-  neither its deadline nor its `RunEnd`.
-- A value assigned to the element that a `for mutates` or a `parallel` loop lends is held to the element's type, as one assigned
-  to a `var` is, where 0.6.0 stored the word of any value: `x = 98` over an `Array with int(0 to 3)` stored 98, and an index it
-  proved read out of bounds; a record of another type was stored as the element, and a value of a type that implements the
-  element's interface crashed the program. A value that the type does not hold is `E3005`, and a float for an integer `E3009`.
-  Fix: cast the value (`x = try w as Index otherwise 0`), or give the array an element type that holds it.
-- An enum or a union whose integer raw values are both negative and above `i64.max`, or count up past `u64.max`, is `E3032` at
-  the case that makes them so. 0.6.0 accepted both: `.rawValue` gave the same number for -1 and `u64.max`, and 0 for the case
-  after `u64.max`.
-  Fix: give every case a value within `i64.min` to `i64.max`, or every one a value within 0 to `u64.max`.
-- `[-1] if c else [u64.max]`, its form as the arms of a `match`, and a counted `for` of which one bound may be negative and the
-  other above `i64.max` are `E3005`, where 0.6.0 read both elements as -1 and ran the loop no time.
-  Fix: cast the elements or the bounds to one alias.
-- A counted `for` whose bound is above `i64.max` when it runs counts as its numbers say: `for i in 0 upto v` runs where `v` is
-  2^63, where 0.6.0 ran it no time, and `for i in v to 3` does not run, where 0.6.0 ran it from -1 and read before the first element
-  of an array that `i` indexed.
-  Fix: none is needed; a loop that relied on the wrong count states the bounds it means.
-- An element of a frozen collection is never lent to change: a `for mutates` over a frozen array is `E3197` at the array,
-  and so is a change through the variable of a loop over one, a `mutates` argument or method of that variable, and a
-  change of what `get` lends from a frozen array or map. 0.6.0 compiled them, and the program wrote through data that
-  other owners share.
-  Fix: change a copy, `var c = thaw(frozen)`, or keep the collection unfrozen while it changes.
-- A constant past `i64.max` is written as the number it is: `"{0 - i64.min}"` is `9223372036854775808` and `"{u64.max}"` is
-  `18446744073709551615`, where 0.6.0 wrote `-9223372036854775808` and `-1`. An enum value whose raw value is past `i64.max`
-  is written, and converted to a float, as that number too, and `fromRawValue` of a number finds a case by the number and not
-  by the 64 bits: -1 is no longer the case whose raw value is `u64.max`. Boxed as an interface value, such a constant is
-  the number too: `show(u64.max)` of a `Stringable` parameter gives `18446744073709551615`, where 0.6.0 gave `-1`.
-  Fix: write `as` a signed alias of a `bits(64)` value where the signed reading of the bits is wanted.
-- A comparison of a `bits(64)` value with a negative constant, which reads the bits as a signed word, no longer narrows the
-  value for the range analysis where it holds that the value is below the constant or equal to it, so a cast it was taken to
-  prove is `E3057`: after `if x >= 0 and x <= -1`, `x as Index` passed the pattern with only bit 63 set, as
-  -9223372036854775808, into an `int(0 to 3)`.
-  Fix: write `try x as Index otherwise ...`, or bound the value with non-negative constants (`if x <= 3`).
-- A bound of a range arm of `match` that the subject's type does not hold is `E3005`, as a value arm of that number is, where
-  0.6.0 compiled it: over a `bits(64)` value or an `int(0 to u64.max)`, `-3 to -1` matched the patterns from `u64.max - 2`
-  to `u64.max` and gave them to the arm as negative numbers, and `-1 to 2` matched neither 0 nor 1.
-  Fix: write the bounds within the subject's type (`0 to 2`); match the patterns of a `bits(64)` value by their own numbers.
-- A constant below `i64.min` is refused, where 0.6.0 kept its low 64 bits: `-18446744073709551615` was 1. A literal, a bound of
-  a range among them, is `E2011`, and the negation of a constant past 2^63 is `E3005` (`the constant expression overflows 64
-  bits`).
-  Fix: write the value that was meant; a negation that wraps is written over a `bits(64)` alias.
-- Arithmetic over a character literal is an integer constant, fitted to each place it stands as any other constant is, where 0.6.0
-  read the literal as 0 when it checked the fit: with `typealias Index = int(0 to 3)`, `'a' + 1` (98) passed for an `Index`
-  as an argument, a result, a field, an element or a cast, and an index it proved read out of bounds. A value that the type does
-  not hold is `E3005`. The literal names no alias either, so `'a' + n` of two operands of no alias is the range it computes, not a
-  `Codepoint`.
-  Fix: give the place a type that holds the code point, or subtract the base that was meant (`c - 'a'`); write `as Codepoint`
-  where that alias is wanted.
-- A value of an enum used as a number is any raw value of the enum to the range analysis, and a `let` outside a function whose
-  value is a case is that case's raw value, where 0.6.0 took both for 0: with a case of 98, `v + 1` passed for an
-  `int(0 to 3)`, and an index or a divisor it proved read out of bounds or divided by zero. What may fail for one of the raw
-  values is `E3057`, what a `requires` line asks of the constant is `E3976`, and a constant that does not fit is `E3005`.
-  Fix: write `try ... otherwise`, or test the value first (`if v < 4`).
-- A constant named in a `requires` line is an integer, or of an enum whose cases are integers, where 0.6.0 took any other for
-  0: `requires i <= name` with `let name = "abc"` let 0 through. It is `E3975`.
-  Fix: compare with an integer constant, or test the condition in the body.
-- The value of `try ... otherwise panic(...)` is only what the `try` gives, where 0.6.0 counted a 0 for the panic, so more
-  arithmetic on it is known not to fail, and a `try` around such arithmetic is `E3944`.
-  Fix: remove the `try` and its `otherwise`.
-- A send to a generic service of a message that takes a value that cannot be dropped gives the arguments back when it fails,
-  as a send to a service with no type parameters does, where it failed with `SendError` and dropped them unended: its error
-  is the message's own, whose case `serviceStopped` holds them, and a `try` that drops it (`otherwise ignore`, a value) or a
-  handler that leaves it holding them is `E3919`.
-  Fix: name the error, `otherwise (e)`, and end what it holds with `match consumes e`, as in
-  `serviceStopped(token) then token.close()`.
-- The `wait()` of a `StreamingSubprocess`, and a `pollExit()` or `pollTermination()` that sees the child's exit, let go of the
-  child on every host, as Go's `Process.Wait` does: from then on `details()` throws `notFound` on every host, where a host
-  that had not reaped the child answered its details, and on Windows every handle the run held to the child is closed at once,
-  where `release()` closed them, so its id is free for another process once no process holds a handle of it (`Process.open` of
-  it opens the ended child until then, never another process). `hasEnded()` answers true, `waitExit()` and another
-  `wait()` give the exit again, and a `notifyExit` armed then is posted at once.
-  Fix: read `details()` before the wait, or take `notFound` after it as the child having ended; on Windows open a
-  `ProcessHandle` of the child (`openProcess()`) before its wait where its id is to stay its own after.
-- `runDetached()` gives its child the standard streams its `Configuration` names, where it discarded all three: an input of
-  `none`, `inherit` or a file and an output of `discard`, `inherit` or a file are the child's, an output set to `collect` (the
-  default) is discarded, and an input of `bytes` or `hold` throws `spawnFailed`, since nothing of the program writes a detached
-  child's input.
-  Fix: set a stream that the detached child is not to share to `none` or `discard`; give its input as a file where it was
-  bytes.
-- Only the compiler's own corpus has the tiers of a test of the runtime and of the library. `maxon test`, `check`, `build`,
-  `interp`, `fix`, `corpus` and the language server gave a source file below `tests/runtime/` or `tests/library/` of any
-  directory called `tests` the runtime tier (`__Raw`, any load or store) or the library tier (`__Builtins`, `.managed`), where
-  0.6.0 decided it by that spelling; now the file is one only when it lies below the `tests/runtime/` or `tests/library/` of the
-  checkout that holds the running compiler, and any other is an ordinary program, refused `E3152` or `E3185` where it names the
-  raw surface. A compiler that is installed, or was built from a release's runtime and library, has no corpus of its own, so no
-  directory above it called `tests` is one.
-  Fix: keep a test that calls the raw surface in the checkout's `runtime/` or `stdlib/`, or in its `tests/runtime/` or
-  `tests/library/`.
-- `maxon spec-test` and `maxon fix` stage a case in the library or runtime (a `tier:` directive, a `// --- stdlib-overlay:` or
-  a `// --- runtime-file:` section) only for a spec file below the `specs/` of the compiler's home, where 0.6.0 staged it for any
-  `.md` file; in any other, each is a fault of the file, refused at its line.
-  Fix: a spec case that stages itself belongs in the checkout's `specs/`.
-- The compiler's own tier, whose programs may call the raw surface, is the `maxon-bin/` of the checkout the running compiler
-  belongs to: one built in that checkout, whose runtime and library are the checkout's, or the seed the checkout pins, whose
-  record `<executable>.tag` names the release `tools/scripts/seed-tag` pins. 0.6.0 gave it to the nearest directory called
-  `maxon-bin` above the compiler, so a program of a `maxon-bin/` above an installed compiler, or below which a compiler was
-  copied, could call `__Builtins`; now it is an ordinary program, refused `E3185`.
-  Fix: build a checkout's `maxon-bin/` with a compiler built in that checkout or with the seed it pins; any other program uses
-  the public API that `E3185` names.
-- An array whose size overflows a word panics with `panic: array size overflows`, as an index out of range does, where 0.6.0
-  wrote `panic at arrays.maxon:<line>: array size overflows`. An allocation past 2^48 bytes (the largest user address space of
-  the targets) ends `fatal error: runtime: out of memory`, exit 2, on every target, where 0.6.0 left it to the system, which
-  could hand back a short block for a size near 2^64.
-  Fix: a test or script that matches the old panic text matches `panic: array size overflows`.
-- `ExitCode` is `int(0 to 255)` on Linux and macOS, where 0.6.0 gave every system `int(0 to u32.max)`; Windows keeps it.
-  On Linux and macOS a larger constant is `E3005`, and a computed value not proven within 0 to 255 is `E3057`. A `try`
-  around that conversion builds on every target, and `maxon fix` writes it. A value of `ExitCode` is taken to lie anywhere
-  in 0 to `u32.max` on every target, so narrowing one to a narrower type takes a `try` or a guard there too.
-  Fix: `return try code as ExitCode otherwise panic("…")`, or run `maxon fix`.
-- A run whose deadline comes after its child has exited, while a process the child started (or one outside its tree that it
-  handed the pipe) still holds its output open, throws `MxSubprocessError.outputHeld(streams, status, stdout, stderr,
-  exitTreeEnd)` (the built-in `SubprocessError.outputHeld`, which carries nothing, for `Subprocess.run` and
-  `runInDirectory`), which names the held streams (`HeldStreams`: `stdout`, `stderr` or `both`) and carries the child's status,
-  every byte read and the end of its tree at the exit, where 0.6.0 threw `timeout`. The run waits for its output's end, as Go's
-  `exec.Cmd.Wait` does, until its deadline. A streaming child's read of such a stream throws the new
-  `StreamError.outputHeld(reason)` once `StreamingSubprocess.endAtDeadline()` has ended the run, and the pump gives it as
-  `PumpEvent.held(stream)`. The run closes the child's input at its exit, dropping what it had not written. A `match` over `SubprocessError`, `MxSubprocessError`, `StreamError` or `PumpEvent` that
-  names every case no longer compiles.
-  Fix: add an `outputHeld` (or `held`) arm to each such `match`; wait for the process that holds the pipe before the child
-  exits, or redirect the output of a process that is meant to outlive it.
-- A run that collects a child's output takes a deadline, and the library has one type for a deadline. `Subprocess.run(executable,
-  arguments)` takes `deadline` (a `WaitDeadlineMs`, at least 1 millisecond), `Subprocess.runWithDeadline` is gone,
-  `Subprocess.runInDirectory`'s `deadline` is a `WaitDeadlineMs`, `Configuration.create(executable, workingDirectory)` takes
-  `deadline` before its working directory, `Configuration.deadline` is a `WaitDeadlineMs`, and `MxSubprocess.run`'s `deadline`
-  is a `WaitDeadlineMs` with no default, where 0.6.0 ran with no deadline unless one was given and a run whose child's
-  output a process held waited for ever. `MxWaitDeadline` is removed: `StreamingSubprocess.wait` and `waitExit` take the
-  built-in `WaitDeadline` (`none` or `within`), and `WaitDeadline.within` takes a `WaitDeadlineMs`, now a built-in type, where it
-  took a `Count`, so a deadline of 0 is refused where `ProcessHandle.waitExit`, `InterruptWatch.next` and `Directory.removeTree`
-  read it as 1 millisecond. `runChildFedAfterLine`'s `deadlineMs` is a `WaitDeadlineMs`. A program that runs a child without a
-  bound starts a `StreamingSubprocess` and reads and waits as it likes.
-  Fix: pass a deadline, or run detached (`Configuration.runDetached`); write `WaitDeadline` where `MxWaitDeadline` was, and
-  `Subprocess.run(executable, arguments, deadline: ms)` where `runWithDeadline` was; give `within` a number of at least 1 (a
-  `Count` takes `as WaitDeadlineMs`).
-- `PumpTail`, `TailEnd`, `SurvivorEnd`, `RunEndsWhen` and `runChildFedAfterLine`'s `endsWhen`, `tailSilenceMs` and
-  `tailCapMs` are removed: a child's output is read to its end or to the run's deadline, and a process that still holds it at a
-  deadline after the exit is `PumpEvent.held` and `FedChildOutcome.outputHeld`, with no timer of its own. `ChildEnd.deadline` carries the end of the child's tree
-  (`ChildEnd.deadline(tree)`), where `ChildRunReport.survivors` said it, and `ChildRunReport` no longer has `survivors`.
-  `ChildLineSink` has a `held(stream)` method.
-  Fix: delete the `endsWhen:`, `tailSilenceMs:` and `tailCapMs:` arguments; replace
-  `PumpTail.begin(..).drainAndRelease(pump, child:, into:)` with `pump.drainAndRelease(child, into:)`; add a `held` arm to each
-  `PumpEvent` match and a `held(stream)` method to each `ChildLineSink`; read `ChildEnd.deadline(tree)` where
-  `report.survivors` was read, and handle `FedChildOutcome.outputHeld`.
-- On Windows, `FilePath.from` throws `FilePathError` for a file URL whose escape spells a character Windows does not allow in
-  a path (`file:///C:/a%7Cb`, `|`), as it throws for the plain text `C:\a|b`, where 0.6.0 gave a path that every file
-  operation then refused.
-  Fix: handle the `FilePathError`, or escape only characters a Windows path may hold.
-- On Windows a device path, `\\?\C:\a`, `\\.\C:\a` or `\\?\UNC\server\share\a` (a `/` for any `\` too), is read like any other:
-  `FilePath.from` takes the `?` of its prefix, where 0.6.0 threw `FilePathError.invalidCharacter` for it (`maxon check
-  \\?\C:\a\main.maxon` ended `E1904`), and `rootLengthOf` gives the prefix and its volume (`\\?\C:\`, `\\?\UNC\server\share\`)
-  as the root, so `parent`, `join`, `relativeTo` and `normalize` stop at it. A `FilePath.join` or `joinedSpelling` onto a
-  root that is a network share or a device volume and ends in no separator (`\\server\share`) writes the separator, where
-  0.6.0 wrote `\\server\sharex`.
-  Fix: a program that refused a device path on `FilePathError` takes it now; one that joined a name onto such a root and
-  added the separator itself writes it once.
-- `maxon fix` leaves three more repairs to the author, as it leaves a copy: `mutates` on a `let` parameter whose type does
-  not change in place (a number, a `String`), or that the body replaces whole, which 0.6.0 wrote although it makes the change
-  reach the caller; the end of a value before an exit where its type has more than one destructor that takes nothing, where
-  0.6.0 wrote its `close`; and a cast to a type that does not hold every value of the value's type (`as ExitCode` of an
-  `int(-1000 to 1000)`, an integer past 2^53 as a float), which fails or converts a value outside it, where 0.6.0 wrote it.
-  The diagnostic stands, naming the choices (`E3005` now adds "does not hold every value of ...: cast it with 'as T', which
-  fails or converts a value outside 'T', or give it a type that 'T' holds"), and the language server no longer marks its
-  quick fix preferred.
-  Fix: write the change the program means (`mutates`, or a copy into a `var`; the destructor the value needs; the cast, or a
-  type the place holds), or run `maxon fix --choices` to make the change the diagnostic names.
-- A directory is built one way, whoever names it. `maxon build <directory>` of a directory that holds a `.maxproj` file builds
-  that project's target, as `maxon build` run inside it does (its one target, or several listed and refused), where 0.6.0
-  compiled the directory's sources directly and left its project file unrun. `Build.delegate` to a directory that holds no
-  `.maxproj` file builds that directory as its own root, as `maxon build <directory>` does, where 0.6.0 refused it; a delegation
-  there that names a `target:` is refused, since such a directory has no targets.
-  Fix: a build that wants the sources compiled directly names a source file, or a directory with no project file; a delegation
-  that named a `target:` of a directory with no project file drops it.
-- `Directory.removeTree` and `Directory.removeContents` remove the entries under a directory refused as `busy` (on Windows,
-  another process's working directory) and answer the directory, where they left its entries in place; a call that waits for
-  busy entries then removes the directory once the process lets it go, where it gave up on finding it not empty.
-  Fix: move what must outlast the removal out of a directory another process runs in before removing the tree around it.
-- The library's `SampledProcess` no longer copies a thread's stack: it holds a thread, reads its registers at the stop, reads
-  the process's memory while the thread is held, and resumes it, and `cycles` reads a thread's CPU without stopping it.
-  Removed: `SampledProcess.capture`, `SampleCapture`, `SampledStack`, `StackWindow`, `StackWindowOffset`,
-  `StackReservation`, `SampledProcess.trackSavedFrames`, `SavedFrame`, `SavedFrameLocation`,
-  `SampledProcess.signalTrampoline`, `SignalTrampoline`, `LinkRegister.isWithin`, `SampledProcess.cyclesAreNanoseconds()`,
-  `SamplerError.signalTrampolineUnavailable` and `SamplerError.callingThread`. `cycles` is CPU nanoseconds on every target,
-  where Windows answered the thread's cycle counter, and `open` on Windows can throw `threadNotPinned` and
-  `cycleCounterStood`. A thread of the caller's own process can no longer be stopped: `hold` throws `ownProcess`.
-  `cycles` answers a `SampleReading` where it answered `SampleCycles`: `settled`, or `running` with the least the thread has
-  run where Linux or macOS reports it running, whose reading those systems leave behind until it leaves its processor.
-  Fix: walk a held thread through its memory (`hold`, then `read` from its `registers`, then `resume`), or use `maxon profile run`;
-  take a reading's nanoseconds with `leastCycles()`, and read a thread that reads `running` while it is held, which reads `settled`.
-- `SamplerError.accessDenied` is `SamplerError.notAttachable`, and `SamplerError` has `message()`, which for it is the host's
-  refusal as the debuggee library's `notAttachable()` words it (on macOS the `get-task-allow` entitlement and the developer
-  tools, on Linux Yama's `ptrace_scope`). `SampledProcess.open` on Windows throws `notAttachable` for a process the system
-  will not give it a handle to, where it threw `noSuchProcess`, and on Linux throws `ownProcess` for the caller's own process,
-  where it threw `accessDenied`.
-  Fix: match `notAttachable` where a program matched `accessDenied`, print `e.message()` where it printed the case's name,
-  and match `ownProcess` from a Linux `open` of the program's own id.
-- A `DebugPort` holds each thread its `suspend` suspends until `resume`, `close()` or its drop, which resumes every thread it
-  still holds, where a suspension outlived the port. A thread is held once: a `suspend` of a thread the port holds keeps it
-  held as it is, where each suspend counted and needed its own resume, and `resume` of a thread the port does not hold answers
-  false and resumes nothing, where it resumed a thread another had suspended.
-  Fix: resume a thread once however often the port suspended it, and resume a thread another suspended through what
-  suspended it.
-- `DebugPortEvent.processCreated` and `threadCreated` carry the address of the thread's environment block (its TEB) as a
-  last payload, `threadBase`, so a pattern that binds each payload of either case is one binding short.
-  Fix: add a binding for `threadBase`, `_` where it is not used, at the end of each `processCreated(...)` and
-  `threadCreated(...)` pattern.
-- `DebugPort.readMemory` and `DebugPort.writeCode` move any number of bytes, 512 at a time, where a transfer of more than 512
-  bytes threw `unreadable` or `unwritable` before the debuggee was touched.
-  Fix: make a transfer that was cut into pieces of 512 bytes in one call, and check the count before the call where a longer
-  one must be refused.
-- The built-in static functions `Debuggee.waitEvent`, `continueEvent`, `readMemory`, `writeCode`, `readContext`,
-  `writeContext`, `suspend`, `resume`, `breakIn`, `detach`, `closeHandle` and `terminate` are removed: the library's
-  `DebugPort` is the one way to drive a debuggee. `Debuggee.launch` stays.
-  Fix: create a `DebugPort` after `Debuggee.launch` and call its method of the same name, which takes the `DebugHandle` a
-  `DebugPortEvent` gives where the function took a raw handle, decodes the event into a `DebugPortEvent` and the registers into
-  a `RegisterBlock`, and answers the event that `waitEvent` gave with `continueEvent(disposition)`; drop the `closeHandle`
-  calls, since the system closes the handles an event gives.
-- A compiled program that panics, faults (a nil read, a stack overflow, a divide fault) or meets a fatal error of the runtime
-  exits with 2, as a Go program does, where a panic and a fault exited with 1 and a fatal error with 70; after its line it lists
-  the stack of every green thread. A program whose green threads can never run again before `main` returns writes
-  `fatal error: all green threads are asleep - deadlock!` and exits with 2, where it wrote `fatal error: runtime abort 92
-  (schedulerDeadlock)` and exited with 92, and the scheduler's and `Scheduler.quiesce()`'s aborts (116, 123) exit with 2. When
-  two threads fail at once only the first writes, and a `main` that returns while another thread fails waits for its exit.
-  A program that receives SIGILL, SIGTRAP, SIGABRT or SIGSYS (SIGSTKFLT on Linux, SIGEMT on macOS), or SIGQUIT where it runs no
-  scheduler to write the dump, from a fault or from `kill`, ends the same way, with `fatal error: <words> at rip=0x… diag_base=0x…`
-  (`illegal instruction`, `trace trap`, `abort`, `bad system call`, `quit`) and the listing, exit 2, where it died by the signal.
-  On Windows a fault outside the program's own code (an `IsBadReadPtr` probe, a library that handles its own exceptions) is
-  left to the code that handles it, where the program ended with `panic: nil pointer or invalid memory access`; an exception
-  that no handler takes ends with `fatal error: exception 0x<code> at rip=0x… diag_base=0x…`, exit 2, where the system ended it,
-  and no Windows Error Reporting dialog is shown. A program started with any of these signals ignored, SIGQUIT among them,
-  handles it all the same, as a Go program does (SIGQUIT writes the dump where the program runs the scheduler), where it kept
-  it ignored; only an ignored SIGHUP or SIGINT stays ignored.
-  Fix: a caller or a test that checks for exit code 1, 70, 92, 116 or 123 from a failed program checks for 2, one that
-  checks for death by SIGILL, SIGTRAP, SIGABRT or SIGSYS, or for a Windows exception code as the exit code, checks for exit 2
-  and the `fatal error:` line, and one that matches the deadlock's text matches the new line. A program that must live through
-  a SIGQUIT it was started ignoring watches `quit` (`InterruptWatch`).
-- A raw newline inside a byte string `b"..."` ends it unterminated (`E1002`), as in a string, where it was a byte of the
-  literal and the literal spanned source lines.
-  Fix: write `\n` where the literal held a line break, and join the literal's lines into one.
-- `sendable` and `isolated` after `implements` in a `where` clause are region bounds, whatever the program declares: an
-  interface named `sendable` or `isolated` no longer bounds a type parameter. `where T implements sendable` judges each
-  argument by what may cross between threads (`E3215`), so a type that implements the interface is refused where it is
-  shared with the caller, and the interface's requirements are no longer callable on `T` (`E2015`); a function's or an
-  extension's `where` that writes the word is `E3215`.
-  Fix: rename the interface, with its `implements` clauses and the bounds that name it.
-- `Process.endDescendants()` throws `DescendantsEndError` where it panicked: `unlisted` when the host could not list every
-  descendant, `unfinished` when its five seconds passed before it was done with none it found still running, and `survived(pid)`
-  with the id of the first descendant still running five seconds after its kill.
-  Fix: call it with `try`, as `let left = try Process.endDescendants() otherwise panic("the descendants did not end")`, or
-  handle the error.
-- `T.Message` of a type declared with `type` names nothing, as any other name `T` lacks does (`E3011` where a type is
-  written, `E2073` where a value is): only a service has messages. 0.6.0 compiled these programs, and gave the type a union
-  with a case for each of its exported methods.
-  Fix: declare it `service T` if a `spawn` is to start it, or declare a `union` with a case for each value the code makes.
-- A name written after an enum's or a union's name reads one member, so what the compiler reads there takes its name from
-  cases and declarations alike. These are `E3006`: a case named `fromName`, `fromRawValue`, `allCases` or `allCaseNames`, and
-  a union's case named `unionCases`; a method or a static let named `fromName`, `fromRawValue`, `allCases` or
-  `allCaseNames` in an enum, or `fromName` or `allCaseNames` in a union, in its body or in an extension; a `static let` or a
-  `static function` that takes the name of one of the type's cases; a message of one of those case names, in a service that
-  has a `Message` union (code writes it, or a message names a policy) or where its `request` union is written; and a static
-  let or a field named `clone` on any type, as a `clone` method is. 0.6.0 compiled
-  the declaration, and one of the two members of the name was then never the one that the name read.
-  Fix: rename the case, the member or the message. A `static` requirement of `fromName` or `fromRawValue` is met by the
-  built-in lookup when the requirement declares its signature,
-  `static function fromName(name String) returns Self throws __EnumLookupError`; a `static` requirement named `allCases` or
-  `allCaseNames` takes another name.
-- On Windows `File.info`, and `FileStamp.of` with it, reads the file or directory itself and follows a symbolic link or a
-  junction, as on Linux and macOS: a link gives the size and times of what it names where it gave its own, a dangling link
-  throws `notFound` where it answered, and a system paging file throws `busy`. A directory's modified time moves as soon as an
-  entry is added or removed, and a file still being written has the size written, where both lagged until the directory was
-  next listed or the file closed.
-  Fix: a program that wanted the link itself reads its kind with `File.linkMode` and its text with `File.readLink`.
-- `Configuration.runDetached()` returns the child's `ProcessHandle`, where it returned its `Pid` (and `MxSubprocess.runDetachedConfiguration`
-  with it). The runtime opens the child before it lets go of it, so the handle names the child however soon it ends, and every
-  later question and kill goes to it: `hasEnded()`, `waitExit`, `kill()`, `killTree()`. The handle is the program's to `close()`;
-  the child outlives it. `handle.identity()` is the child's `ProcessIdentity`, its id and the start that the open kept, which
-  prints as `<pid>@<start>` and which another process opens by (`ProcessIdentity.fromString`, then `open()`; `notFound` there
-  means that the process has ended). The id of a started process is `handle.identity().pid`, for display.
-  Fix: `let child = try config.runDetached() otherwise ...` and ask `child` where the program asked `Process.open(pid)`;
-  `child.close()` where it only started the process.
-- `Process.isAlive` is removed: another process can take an id once its process has ended, so no answer about a bare id is
-  exact. Whether a process has ended is asked of its handle, whose `hasEnded` and `waitExit` answer an end after which the process
-  holds none of its handles, file descriptors, locks or its working directory that no other process shares. On Linux
-  `Process.endDescendants` ends and answers a process whose main thread has left while another of its threads runs, where it left
-  it running.
-  Fix: ask the handle of the spawn (`Configuration.runDetached()` and `StreamingSubprocess.openProcess()` give one, opened while
-  the child is certainly its own): `hasEnded()` or `waitExit`. A process that arrives only as an id in text is named by its
-  `ProcessIdentity`, which the process that holds it prints (`handle.identity()`); its `hasEnded()` and `waitExit` answer an end,
-  and `Process.open(pid)` on a bare id cannot.
-- `Process.namespace()` on Linux names the machine as well as the pid space, so that equal answers mean two processes may
-  probe each other's ids. It answers the machine's identity (`/etc/machine-id`, else `/var/lib/dbus/machine-id`, else the
-  kernel's boot id), `/` and the `/proc/self/ns/pid` link target, such as `73a649d35a3e0963c06ad1c963dca5c5/pid:[4026531836]`,
-  where it answered the link alone, which is the same on every machine's initial namespace.
-  Fix: a program that wants the pid namespace's link reads `/proc/self/ns/pid` itself.
-- `Process.namespace()` on macOS answers the machine's platform UUID (`gethostuuid`), such as
-  `C5F6D0B2-6A3E-4F0C-9D1B-2E7A8B4C1D3F`, which a reboot keeps, where it answered the boot session's UUID
-  (`kern.bootsessionuuid`), which each boot changes. It answers `""` where the system refuses the call, as a sandbox does.
-  Fix: a program that wants the boot session's UUID reads `kern.bootsessionuuid` itself, with `sysctl -n kern.bootsessionuuid`.
-- A project's walk claims each directory and file once, by its physical path through every symbolic link and junction. A
-  link inside the project to a directory the walk reaches anyway (a sibling, or a directory above the link) is refused with
-  `E1907` at the link, where its modules compiled twice or, for a link above it, the walk did not end. A directory that cannot
-  be listed, and a link whose target is gone, are refused with `E1908`, naming the reason, where the walk read them as empty
-  and compiled without them; a dangling link with a `.maxon` name, which was `E1904` when its file was read, is `E1908` at the
-  walk. `fmt`, `rewrite`, `fix` and `corpus` of a directory walk the same way.
-  Fix: remove the link, or repoint it outside the project; make the directory readable; or move it under a name the walk
-  leaves out (one starting with `.`, `bin` or `obj`).
-- `Iface.handle with X` is the handle at `Iface with X`, its `with` judged as every written `with` is, and so is the `with`
-  after a send's error, `Sink.take.sendError with X`. On an interface that declares no `uses`, and after a send's error, the
-  argument compiled and was ignored; it is now `E2055`. A count other than the interface's associated types is `E2056`, and the
-  handle of a generic interface is at the binding its `with` writes, so a handle of a service that implements the interface
-  at another binding is refused (`E3005`) where it was taken.
-  Fix: delete the `with` and its argument where the interface declares no `uses`, or after a send's error; write the binding
-  the service implements.
-- On Windows every open of a file shares reading, writing and deleting with every other open of it, as on Linux and macOS: to
-  read, write, create or append, a `FileLock`'s and a `Logger.file` sink's. `File.readText` of a file another handle is writing,
-  and `File.writeText` or `File.delete` of one another handle is reading, appending to, locking or logging to, succeed where
-  they threw `busy`.
-  Fix: a program that kept other processes out of a file by holding it open takes a `FileLock.acquire` on it instead.
-- On Windows `File.delete` of a file that a process maps as its image, a program that runs or one that ended a moment ago,
-  throws `busy` where it threw `accessDenied`. Windows can keep an ended program's image mapped a moment after the wait for
-  its process has returned, so `Directory.removeTree(path, waitForBusy:)` now waits for an executable that has just run, as it
-  documents.
-  Fix: match `busy` where a program matched `accessDenied` for an executable it ran, or delete it with
-  `Directory.removeTree(path, waitForBusy: WaitDeadline.within(ms))`.
-- On Windows `Directory.list` of a directory that the system stops reading part of the way (a network share that drops, a device
-  that fails) throws a `DirectoryListError`, `listFailed` for most causes, as on Linux and macOS, where it gave the entries read
-  by then as the whole listing.
-  Fix: handle the error of `Directory.list` as a directory whose entries are not known: list it again, or report it.
-- A directory given to `maxon test`, and a `.maxtest` file given to `test`, `check`, `fix`, `qualify` or `rename`, is compiled
-  from the first source root that a target of the outermost `.maxproj` file above it describes and that holds it (a project
-  file below another is no project's), so its tests name the project's modules as its build does. `test src/lib`, in a
-  project whose `app.maxproj` builds `src` and whose directory holds source beside `src`, was compiled from the project file's
-  directory, where the module is `src.lib`; it is now compiled from `src`, where it is `lib`. A path that no target's root
-  holds is refused with `E1905`, which names the roots, and a project file that does not compile refuses the run. A run of a
-  directory below which other projects hold files of tests compiled them all from the directory's root; it is now refused
-  (exit 2), naming those projects' roots.
-  Fix: qualify names from the root the target builds, and run `maxon test` on each root the refusal names
-  (`maxon test <dir> --list --json` lists them as `roots`).
-- With no `.maxproj` file above it, a directory given to `maxon test`, and a `.maxtest` file given to `test`, `check`, `fix`,
-  `qualify` or `rename`, is its own root (for a file, the directory that holds it), as `build` and `check` of a directory take
-  it. 0.6.0 climbed through the directories above that hold source and compiled from the highest of them: `maxon test src/lib`
-  and `maxon check src/lib/x.maxtest` with no project file compiled from the highest ancestor of `src/lib` that holds source,
-  where `lib` was a module of that root; they now compile from `src/lib`. A path in the `stdlib/` or `runtime/` found above
-  the running compiler is rooted at that tier.
-  Fix: put a `.maxproj` file in the directory meant as the root; one that declares no target roots the project at its own
-  directory.
-- `SampleTimer.wait()` parks the calling green thread until its deadline, as `sleep` does, where it blocked the thread, so
-  the other coroutines of its strand run between the samples (a drain of the sampled child's output started with `async`,
-  which a child that writes more than a pipe holds needs to end). Its deadlines are on the clock of `Clock.nowNanos()` on
-  every system, the first one interval after `create` where it was two. The deadlines a late caller missed collapse into one:
-  a `wait()` called an interval or more late returns at once a single time and the next is on the grid again, where each
-  missed deadline returned at once. `SampleTimer.ready()`, always true now, is removed, and so is `__ManagedHandle.timer()`,
-  the Windows waitable timer the sampler waited on.
-  Fix: delete the calls of `ready()` and the branch for a timer that was not ready; wait with a `SampleTimer` or `sleep`
-  where a library-tier program waited on `__ManagedHandle.timer()`; count the periods that passed with `Clock.nowNanos()`
-  where a program counted the ticks of a `SampleTimer` as time.
-- A `ChildPump` reads a line longer than its reader's cap in pieces: each piece, at most the cap and cut at a character
-  boundary, arrives as `said` and the stream is read on. A line past the cap used to arrive as
-  `broke(stream, reason: "a line ran past the reader's cap")`, after which the stream was not read, so a sink that treated that
-  event as the stream's end now receives the pieces through `heard`, and the end of the stream through `closed`.
-  Fix: a sink that must refuse a long line adds up the bytes of the pieces `heard` brings and refuses there; delete the
-  handling of this `broke` reason.
-- A tuple literal under `as` checks each element as `element as T` does. Four element kinds that compiled in a literal under
-  `as` are refused as the same element is under `as` alone: a character literal into an integer column (`('a', 1) as Pair`),
-  a case of an enum with integer raw values into an integer column, a case of an enum with float raw values into a
-  full-range float column, and a constant collection `let` refit into a container column (`let xs = [1, 2, 3]`, then
-  `(xs, 1) as (Smalls, Wide)`). Each is `E3009` or `E3131`, as the element cast alone is.
-  Fix: convert the element first (an enum case through `.rawValue`, a character as its code point, a collection built at the
-  column's type), or write the literal where the tuple type is declared (a parameter, a field or a `return`) instead of casting it.
-- A tuple cast takes its operand, as `let` does. The source cannot be used after a cast that converts an element (`E3102`,
-  use after move), and a borrowed tuple cannot be cast (`E3900`). The cast no longer copies the operand: it converts the
-  elements it took, so a tuple holding a non-copyable value is cast where it trapped or crashed the compiler.
-  Fix: cast a copy, `t.clone() as T`.
-- A `with` on an interface that declares no `uses` is `E2055` in an `implements` or `extends` clause, as it already was in a
-  bound or a type. The clause compiled and ignored the argument.
-  Fix: delete the `with` and its argument, or declare the `uses` it binds.
-- `BidirectionalIterator` and `CoalescingPolicy` pass their parameter on (`BidirectionalIterator uses Element extends Iterator
-  with Element`, `CoalescingPolicy uses Message extends OverloadPolicy with Message`), and implementing either implies its
-  parent at the same argument. `implements Iterator with X, BidirectionalIterator` is `E2056`, and a bound `where T implements
-  BidirectionalIterator` is `E2056`.
-  Fix: write `implements BidirectionalIterator with X` in place of both conformances, `where T implements
-  BidirectionalIterator with E` in a bound, and `CoalescingPolicy with M` in place of `OverloadPolicy with M, CoalescingPolicy`.
-- A call through an interface proves the `requires` lines of the requirement it calls, as a call of the method does: through a
-  value of the interface, through a type parameter it bounds, and by name in a method an extension of the interface adds. Such
-  a call proved nothing, so one whose arguments the range analysis does not know to meet the lines, as an `Aead`'s
-  `sealInPlace(buffer, from:, until:, ...)` on a range nothing tested, compiled; it is `E3976`, which names the line.
-  Fix: establish each line before the call, with an `if` that tests it (`if from > until or until > buffer.count() or
-  buffer.count() - until < 16 then ...` for a seal) or a `requires` line of the calling function.
-- A call the code makes with no call syntax proves the `requires` lines of the method it calls, as a written call does: a
-  comparison's `equals` or `compare`, an interpolation's `toString`, the `init` of `Type from` a literal, and a `for`'s
-  `createIterator`, `current` and `advance`. Such a call proved nothing, so `a == b` compiled where `a.equals(b)` was `E3976`;
-  it is `E3976` too, at the operator, the interpolated value, the literal or the `for`. A line of `current` or `advance` on the
-  cursor that `createIterator` makes for a `for`, which no code names, is `E3978` at the `for`.
-  Fix: establish each line before the comparison, the interpolation, the literal or the loop, with an `if` that tests it or a
-  `requires` line of the calling function. For a line on a cursor that `createIterator` makes, walk it with a `while` that
-  calls `createIterator`, `current` and `advance` by name, so that the line can be proved, or drop the line and test the
-  condition in `advance`, which throws `IterationError.exhausted` where it fails.
-- What a call made with no call syntax changes is forgotten, as for a written call: a `for` over a cursor moves the cursor on
-  at every pass, and an interpolation of a value whose `toString` takes `mutates self` changes the value. What a test learned of
-  such a place before the loop or the interpolation proved a `requires` line, an access or arithmetic after it, which it may
-  no longer hold; each is now refused as it would be with no test (`E3976`, `E3057`).
-  Fix: test the place again after the loop or the interpolation.
-- A case of a service's message union proves the `requires` lines of its message, as a send of the message does: the lines a
-  message inherits from the requirement of an interface it meets. `Board.Message.take(slot)`, which a post delivers later,
-  proved nothing, so it compiled with a `slot` the range analysis does not know to meet the lines; it is `E3976`, which names
-  "this case of the message 'take'" and the line.
-  Fix: establish each line before making the case, with an `if` that tests it or a `requires` line of the calling function.
-- `TlsEndpoint` requires `dispatch(mutates self, consumes message ByteArray) throws TlsHandshakeError`, which is given each
-  whole handshake message of a record, and no longer requires `receive` and `receiveIn`. An extension of the interface
-  supplies those to every endpoint: it opens the record, hands its messages to `dispatch` and aborts the session on a failure.
-  A type that implemented `TlsEndpoint` no longer meets it, and its own `receive` or `receiveIn` is `E3006`.
-  Fix: declare `dispatch` with the body of the type's per-message step, and delete `receive` and `receiveIn`.
-- `TraceThreadState.isIn(state TraceProcessState)` replaces `isRunning()`, `isUninterruptible()` and `isTraceStopped()`, the
-  states being the cases `running`, `uninterruptible` and `traceStopped` of the public enum `TraceProcessState`.
-  Fix: write `state.isIn(TraceProcessState.running)` for `state.isRunning()`, and so on for the other two.
-- `ProcessTrace.wait` takes the debuggee it waits on as `target TraceWaitTarget`, a union of `process(id)`, any thread of the
-  process, and `thread(id)`, that thread alone, in place of `process DebuggeeProcessId`.
-  Fix: write `trace.wait(budgetMs, target: TraceWaitTarget.process(id))` for `trace.wait(budgetMs, process: id)`.
-- On Windows `ProcessHandle.killTree()` no longer ends a process the tree started with `runDetached()`, nor what that process
-  starts, as on Linux and macOS. A detached start leads a job object of its own, named `Local\maxon-tree-<pid>`, which every
-  walk of a tree by parent leaves. A deadline and `StreamingSubprocess.endTree()` of a child still end such a process, as
-  0.6.0's did: it stays in the job object that holds the child's tree, which nothing of the tree leaves. A detach leaves every
-  run of the program that starts it, and outlives that program.
-  Fix: end it through the handle that `runDetached()` returned (`kill()` or `killTree()`), or through the `ProcessIdentity` of a
-  process that another process holds and names (`identity.open()`, then `kill()` or `killTree()`); start a process that is to
-  outlive a run's deadline from a program outside that run.
-- On Windows `ProcessHandle.kill()` and `signal(Signal.kill)` of a process whose exit is under way (a job's end or another
-  process's kill reached it, and its handle is not signalled yet) throw `notFound`, as for a process that has ended, where
-  they threw `notPermitted`: Windows refuses the kill to such a process with ACCESS_DENIED.
-  Fix: handle `notFound` where the process may be ending, and keep `notPermitted` for a process the user may not end.
-- `parseRequestHead` takes the `HeadFields` it reads the field lines into, `mutates fields HeadFields`, after `maxFields`, so a
-  caller that parses one request after another reuses their room, as the server's connection does.
-  Fix: make one with `var fields = HeadFields.create()` and pass it to each call, `parseRequestHead(bytes, from: 0,
-  maxHead: 32768, maxLine: 8192, maxFields: 100, fields: fields)`.
+- `SampleTimer.wait()` parks only its green thread, so other coroutines run between samples; `SampleTimer.ready()` is
+  removed, the first deadline is one interval after `create`, and missed deadlines collapse into one.
+  Fix: delete the `ready()` calls; count elapsed periods with `Clock.nowNanos()`, not by counting waits.
+
+#### Standard library
+
+- A program's `extension` cannot add a member under a name the library now has: `String.cutPrefix`, `cutSuffix` and `lines`;
+  `Array.findFirstWhere`, `binarySearch` and `binarySearchBy`; `int.fromDigits` (each `E3942` where the name is used); and
+  `Option.holds` (`E3006` at the declaration). Every other new library member of an existing type can collide the same way.
+  Fix: delete your member and call the library's where it does the same work, or give yours another name.
+- Library declarations that were public only for the library's own use are hidden from programs (`E3011` for a type, `E3004`
+  for a function, `E2004` for a constant, `E3018` for a field, `E4006` for a method): the inner typealiases of the
+  collections and iterators that an `extension` of yours could name bare (`ElementKeep`, `SortComparator`,
+  `ElementPredicate`, `ElementTransform`, `ElementMemory`, `Entry`, `Key`, `Values`, `ArrayIter`, `ListIter`, `SetIter`,
+  `SlotMapIter`); `AeadSealedParts`; `PostedMessage.registered`; `WallClock.appendRfc3339Millis` and
+  `appendRfc3339Nanos`; in system/debuggee `DebugTransferBytes`, `NoTraceSignal`, `TransferSize` and `transferSizeOf`; and
+  in system/subprocess `ChildProbeMs`, `DefaultPumpWaitMs`, `OutputHealth`, `SpawnEnvironment`, `SpawnPreparation`,
+  `StdinFeed`, `StdioRuntimeTriple`, `StreamCapture`, `awaitChildEnd`, `concludeChild`, `ChildPump.pollWithoutRearming` and
+  `PumpTail.drainAndEndHolders`.
+  Fix: in an extension, declare the alias you need (`typealias Keep = function(Element) returns bool`,
+  `typealias Iter = ArrayIterator with Element`); elsewhere use the documented API that wraps the declaration (an `Aead`'s
+  `seal` and `open`; `Subprocess`, `StreamingSubprocess`, `ChildPump` and `runChildFedAfterLine`).
+- The grapheme functions of text/unicode are gone or hidden: `countGraphemes`, `byteIndexToGraphemeIndex`,
+  `findGraphemeStart`, `findGraphemeEnd`, `graphemeOffsetToBytePos`, `graphemeBreakProperty`, `isExtendedPictographic` and
+  `BreakProperty`.
+  Fix: use `String`'s own operations: `s.count()` for `countGraphemes(s)`, and `indexAfter`, `indexBefore` or iteration for
+  the rest.
 - `JsonDoc.get(id)` lends the node in place (`returns borrowed JsonNode`) where it returned a copy, and `JsonDoc.add`,
-  `JsonNode.stringNode`, `JsonNode.arrayNode` and `JsonNode.objectNode` take their arguments `consumes`, moving them into
-  the document where they copied them. A program that changed the node `get` gave it, passed a borrowed value to one of
-  them, or used a value after passing it is refused (`E3900` or a use after a move).
-  Fix: write `doc.get(id).clone()` where the copy is changed or kept, and pass `.clone()` of a value the caller borrows
-  or uses again.
-- `FileReadError`, `FileDeleteError` and `FileInfoError`, which had the same four cases, are one enum, `FileAccessError`
-  (`notFound`, `accessDenied`, `busy`, `failed`), as Go has one `*PathError` for every operation on a path. `File.readText`,
-  `readBinary`, `openRead`, `delete`, `info`, `mode`, `linkMode` and `setTimes`, `FileSource.open` and `close`, and
-  `FileStamp.of` throw it, and its `failure()` gives the `FileFailure` theirs did. A program that names one of the three
-  is refused.
-  Fix: rename `FileReadError`, `FileDeleteError` and `FileInfoError` to `FileAccessError`; a `match` over two of them merges
-  into one.
-- A `try … otherwise` or `if try` whose expression can fail with two error types (a call's error and a cast's or an
-  operation's range, or the errors of two calls) is refused with `E3991`, which names both. Its one handler answered both, so
-  `try parse(s) as Byte otherwise panic("out of range")` panicked on `parse`'s own error. A `try` block whose handler names
-  no error still takes every error.
-  Fix: bind the call first, `let n = try parse(s)`, then `try n as Byte otherwise …`; or handle it on its own,
-  `try (try parse(s) otherwise 0) as Byte otherwise …`.
-- `Math.sin`, `Math.cos` and `Math.tan` compute as Go's `math` does: an argument past π/4 is reduced modulo π/4, by
-  Cody–Waite below 2^29 and Payne–Hanek above, and the remainder takes Go's polynomial kernels, where they subtracted 2π
-  once per turn and summed a Taylor series over [-π, π]. Their results differ in the last bits, most past π/4 (sin(π) is
-  1.2246467991473515e-16 where it was -1.7e-13), and come back in constant time at any magnitude. ±inf, and a finite
-  argument past about 2^55, never returned; ±inf and NaN now give NaN. `tan` gives the tangent of the double nearest an
-  odd multiple of π/2 where it gave ±1e9 for a cosine of 0.
-  Fix: update an expected output or a test that pinned the digits of a sine, cosine or tangent, and a test of `tan` that
-  expected ±1e9.
-- The free function `countGraphemes(s)` is gone: `s.count()` is the number of grapheme clusters in `s`.
-  Fix: write `s.count()` for `countGraphemes(s)`.
-- Library declarations that were public only so that other library packages could reach them are no longer visible to
-  programs (`E3008`, `E3014` for a field): collections: `Array.ElementKeep`, `Array.ElementMemory`, `Array.SortComparator`,
-  `List.ListIter`, `Map.Entry`, `MapIterator.Entry`, `Set.SetIter`, `SlotMap.Key`, `SlotMap.SlotMapIter`, `Slots.Values`; core:
-  `Array.ArrayIter`, `ArrayIterator.ElementMemory`, `Iterable.ElementPredicate`, `Iterable.ElementTransform`; crypto/aead:
-  `AeadSealedParts`; net/http: `HttpConnectTarget`, `HttpConnectionSecurity`, `HttpResponseStatus`, `HttpUrlScheme`,
-  `httpBuildRequest`, `httpConnectTargetOf`, `httpResponseStatusOf`; net/net:
-  `TcpStreamReader`; net/tls: `Tls12CertificateRequest`, `Tls12KeyBlock`, `Tls12Prf`,
-  `Tls12PrfError`, `Tls12PrfLength`, `Tls12RecordProtection`, `Tls12Sender`, `Tls12ServerKeyExchange`, `Tls13KeySchedule`,
-  `Tls13KeyScheduleError`, `Tls13Secrets`, `Tls13TrafficKeys`, `TlsAlpnChoice`, `TlsAuthorityNameArray`,
-  `TlsBuiltClientHello`, `TlsCertificateEntry`, `TlsCertificateEntryArray`, `TlsCipherSuiteCode`, `TlsCipherSuiteCodeArray`,
-  `TlsClientAuthentication`, `TlsClientConfig`, `TlsClientEntropy`, `TlsClientHandshake`, `TlsClientHello`,
-  `TlsClientHelloSource`, `TlsClientIdentity`, `TlsCodecError`, `TlsCompressionMethod`, `TlsEncodeError`, `TlsEndpoint`,
-  `TlsExtension`, `TlsExtensionArray`, `TlsExtensionBlock`, `TlsExtensionType`, `TlsGroupCode`, `TlsGroupCodeArray`,
-  `TlsHandshakeCodec`, `TlsHandshakeError`, `TlsHandshakeMessage`, `TlsKeyShare`, `TlsKeyShareArray`, `TlsKeyUpdateRequest`,
-  `TlsNewSessionTicket`, `TlsPeerAuthenticator`, `TlsPeerRefusal`, `TlsPrivateKey`, `TlsProtocolNameArray`,
-  `TlsReceivedAlert`, `TlsRecordInput`, `TlsServerConfig`, `TlsServerEntropy`, `TlsServerHandshake`, `TlsServerHello`,
-  `TlsSession`, `TlsSignatureSchemeCode`, `TlsSignatureSchemeCodeArray`, `TlsStreamReader`, `TlsTicketAgeAdd`,
-  `TlsTicketLifetime`, `TlsVerificationTime`, `TlsVersionCodeArray`, `TlsX509Peer`, `tlsCertificates`,
-  `tlsCheckedProtocolNames`, `tlsCheckedProtocols`, `tlsEnabledSuites`, `tlsMaxCiphertext12Bytes`, `tlsRecordByte`,
-  `tlsRecordFieldBytes`, `tlsRecordHeaderBytes`, `tlsRecordLengthOffset`, `tlsRecordPart`, `tlsRecordTypeOffset`,
-  `tlsRecordVersionOffset`, `TlsIdentity.chain`, `TlsIdentity.key`; services: `PostedMessage.registered`; system/clock:
-  `WallClock.appendRfc3339Millis`, `WallClock.appendRfc3339Nanos`; system/debuggee: `DebugTransferBytes`, `NoTraceSignal`,
-  `TransferSize`, `transferSizeOf`; system/subprocess: `ChildProbeMs`, `DefaultPumpWaitMs`, `OutputHealth`,
-  `SpawnEnvironment`, `SpawnPreparation`, `StdinFeed`, `StdioRuntimeTriple`, `StreamCapture`, `awaitChildEnd`,
-  `concludeChild`, `ChildPump.pollWithoutRearming`, `PumpTail.drainAndEndHolders`; text/unicode: `BreakProperty`,
-  `byteIndexToGraphemeIndex`, `findGraphemeEnd`, `findGraphemeStart`, `graphemeBreakProperty`, `graphemeOffsetToBytePos`,
-  `isExtendedPictographic`.
-  Fix: use the documented API that wraps them: `TlsClient`, `TlsListener`, `TlsStream`, `TlsClientOptions`,
-  `TlsServerOptions` and `TlsIdentity.fromDer`/`fromPem` for net/tls; `HttpClient` and `HttpServer` for net/http; `TcpClient`
-  for net/net; `Subprocess`, `StreamingSubprocess`, `ChildPump` and `runChildFedAfterLine` for the child pumps; an `Aead`'s
-  `seal` and `open` for `AeadSealedParts`; `String`'s own grapheme operations (`count()`, `indexAfter`, `indexBefore`,
-  iteration) for the grapheme functions; and the type an alias names, spelled out (`ArrayIterator with T` for
-  `Array.ArrayIter`, `StreamReader with TcpClient` for `TcpStreamReader`, `StreamReader with TlsStream` for
-  `TlsStreamReader`).
-- On Windows a program that starts a child and waits for it (`MxSubprocess`, `StreamingSubprocess`) learns the
-  child's exit from a wait completion packet tied to the child's process handle, which needs ntdll's
-  `NtCreateWaitCompletionPacket`, `NtAssociateWaitCompletionPacket` and `NtCancelWaitCompletionPacket` (Windows 8 and later).
-  A build of Wine that does not implement them, where 0.6.0 ran children through the messages of their job object, now stops
-  the program with a message that names the three calls when it starts such a child.
-  Fix: run the program on a Wine that implements `NtCreateWaitCompletionPacket` and its two siblings, or on Windows.
-- On Linux and macOS `\` is a byte of a file's name, as the system reads it, where `FilePath.from` and `FilePath from "…"`
-  turned it into `/`: a `FilePath` keeps it, and `filename`, `parent`, `stem`, `join`, `normalize`, `relativeTo`,
-  `startsWith` and `isInside` read it as part of a name, so `C:\Users\a.txt` is one name there, with no parent. A file URL's
-  `%5C` decodes to `\`. `FilePath.join` of a base that ends in several separators writes one, where it kept them all and wrote
-  none. Windows reads both separators and writes `\`, as before. The compiler reads paths so too: on Linux and macOS a `\`
-  in a path it is given, in a project file or in the name of a source file or a directory is a byte of the name (a module
-  directory so named is refused with `E3182`, as any name that is no qualifier), and `X:` starts no drive, so `c:x` is a
-  relative path. Under the interpreter (`maxon interp`, the runners' `--interpret`) a program run by a name that holds a
-  `\` or a colon there, and no `/`, is searched for as the system searches. A program's executable is named after its
-  last name, and an extension is never read from a name's leading dot.
-  Fix: write a portable path with `/`, or pass it through `FilePath.fromSlash`; rename a file or a directory whose name holds
-  a `\` meant as a separator.
-- On Linux a deadline and `StreamingSubprocess.endTree()` end a process that a process of the run's tree started with
-  `runDetached()`, and what that process starts, where they left it, also once its parent has exited. A Linux run's tree is
-  every process its child starts, and theirs, at any depth, whatever became of their parents, and a detach made inside it
-  belongs to it, as on Windows. A program's own `runDetached()` belongs to none of its runs, and a deadline and `endTree()`
-  still leave it.
-  Fix: start a process that is to outlive a run's deadline from a program outside that run, not from a process of its tree.
-- On Linux a deadline and `StreamingSubprocess.endTree()` end a process of the run's tree whose parent had ended, where they
-  left it: a grandchild that leads a group of its own, and the child of a nested run that the run's child made. Each Linux run
-  has a reaper that every process of its tree descends from, so none escapes by losing its parent; macOS leaves every process
-  outside the process groups the run holds.
-  Fix: start a process that is to outlive a run's deadline from a program outside that run, not from a process of its tree.
-- On Linux a run's child is a child of the run's reaper, not of the program: its `getppid`, its `/proc/<pid>/stat` and
-  `status`, `ps`, and the `parent` of its `Process.list()` entry name a process of the runtime called `maxon-reaper`, one more
-  process for each run until the run is released and its tree has ended. The child's `PR_SET_PDEATHSIG` fires when the
-  program ends, since the reaper ends with it. A start also needs `/proc` mounted, which the reaper's start reads, and fails
-  with `spawnFailed` naming `/proc/self/exe` where it is not.
-  Fix: hand the child the program's id explicitly (an argument or a variable of its environment) where it read its parent's;
-  mount `/proc`.
-- On Windows a child of a program that has no console (a service, a GUI program, an agent's tool), started by `Subprocess.run`,
-  `Configuration.run`, `StreamingSubprocess` or `runDetached()`, gets a console of its own that has no window to show, which the
-  console programs it starts share, where it got a new console whose window the system opened. A detached child gets such a
-  console whether or not the program has one, where it had none (`DETACHED_PROCESS`), so each console program it started
-  opened a window. A child of a program that has a console shares it, as before, unless `windowsHideWindow` is set.
-  `Process.endDescendants()` ends the console host (`conhost.exe`) of such a console with its client and no longer answers it.
-  Fix: none needed; no option starts a child with a window of its own.
-- `Directory.create` is gone: a call of it is `E3004`, where it made the directory and the parents it was missing and answered
-  whether the directory was there afterwards. The one exclusive `mkdir` of Go's `os.Mkdir` that the library makes
-  directories of is the library tiers' alone (`__Builtins.directoryCreate`: anywhere else it is `E3185`, naming
-  `Directory.createAll()` and `Directory.createTemporary()`). `File.modeWord` and `Directory.systemTemporaryPath`, which the
-  library read and no document names, are gone the same way (`E3004`).
-  Fix: call `try Directory.createAll(path) otherwise ...`, which makes the parents and accepts a directory that is there
-  (Go's `os.MkdirAll`) and throws `DirectoryCreateError`; or `Directory.createTemporary(pattern)` for a new directory with a
-  unique name (Go's `os.MkdirTemp`); `File.mode(path)` and `File.linkMode(path)` for a file's mode; `Directory.temporary()` for
-  the directory of temporary files.
-- On macOS a deadline, `StreamingSubprocess.endTree()`, `ProcessHandle.killTree()` and `Process.endDescendants()`, and so the
-  exit gate of `maxon test` and `spec-test`, reach only the live members of the process groups the run, the root or the
-  program holds: each child a run starts leads a group of its own, which the run holds while the child is unreaped and, once a
-  wait has reaped it, through an anchor, a process of the runtime (`maxon-anchor`) that the wait puts into the group. A process that leaves its group is left running and
-  no end reports it: a grandchild that a child's own Maxon program starts, which leads a group of its own, and a process that
-  calls `setpgid`, which 0.6.0's deadline, `endTree()` and `killTree()` reached by its parent while that parent lived; and a
-  detach, or a process whose parent ended outside the groups, which 0.6.0's `endDescendants()` found by its parent
-  unique id or by the `D<pid>` mark of `MAXON_TRACK_DESCENDANTS` in its environment. Linux and Windows are unchanged.
-  Fix: keep a process that an end must reach in the child's group (start it from a shell as a background job, not detached
-  and not through a nested Maxon run), or end it yourself by its id (`Process.open(pid)`, then `kill()`).
-- `MxSubprocessError.treeNotEnded(elapsedMs, stdout, stderr, osError)` is `treeNotEnded(cause, stdout, stderr, osError)`, its
-  `cause` a `TreeEndCause`: `deadline(elapsedMs)`, or `start`. On macOS a start (`MxSubprocess.run`, `Configuration.run()`,
-  a spawn of `StreamingSubprocess`) whose child ran but whose exit could not be watched, and whose end of the child's tree did
-  not finish, throws it with `TreeEndCause.start` where it threw `spawnFailed`; its `deadlineFired()` is false.
-  `RunProcessError`, which `__Builtins.runProcess` throws, has a third case, `treeNotEnded`, for the same start, which threw
-  `spawnFailed`; a `match` over `RunProcessError` that lists every case, with no `default`, no longer compiles (E2026).
-  Fix: match `treeNotEnded(cause, ...)` and read `deadline(elapsedMs)` from the cause; build one with
-  `TreeEndCause.deadline(ms)`; add a `treeNotEnded` arm to a `match` over `RunProcessError`.
-- `DirectoryDeleteError` has a fourth case, `busy`: `Directory.delete` of a directory that another process holds (on Windows,
-  its working directory or an open handle that does not share deletion; on Linux and macOS, `EBUSY`) throws it where it threw
-  `deleteFailed`. A `match` over `DirectoryDeleteError` that lists every case, with no `default`, no longer compiles (E2026).
-  Fix: add a `busy` arm, which may wait and ask again, as `Directory.removeTree(path, waitForBusy:)` does.
-- The targets of a `.maxproj` file and the tasks of a `.maxtasks` file are those its own compile for this host declares: an
-  exported function in a branch of an `#if` that the compile keeps is a target or a task, and `maxon build`, `maxon run` and
-  `maxon test` offer it beside the others, so a bare `maxon build` of a project file with one such target beside another lists
-  both and is refused where it built the other. A file whose directives do not resolve is refused with the directive's
-  diagnostic before anything is listed.
-  Fix: name the target (`maxon build <target>`), or remove `export` from a function in a kept branch that is no target.
-- `Process.enterBackgroundPriority()` and the `BackgroundPriority` type are removed: `Process.setPriority` sets the process's
-  priority to any of four levels, and `Process.priority()` reads it back.
-  Fix: call `Process.setPriority(ProcessPriority.background)` with `try`, handling `ProcessPriorityError`, and read the
-  priority with `Process.priority()`.
-- `ProcessPriorityError` has a fourth case, `unexplained`, which `Process.setPriority` throws when the runtime gives an answer
-  that is none of the others; a `match` that names every case of `ProcessPriorityError` no longer covers it.
-  Fix: add an arm for `ProcessPriorityError.unexplained`.
-- On Linux and Windows `maxon test`, `corpus`, `spec-test`, `fuzz --native` and the build cases no longer set
-  `MAXON_TRACK_DESCENDANTS` for the programs they run, so a program they run gets no end of what it left running from its own
-  runtime: each runner ends the program's whole process tree once it exits, however it ended, and names each process it ended.
-  On macOS they still set it. A program of one's own that relied on being run with it gets no such end on those hosts, and
-  `MxCollectedOutput.create` takes a seventh argument, `exitTreeEnd`.
-  Fix: run the program with `Configuration.endsTreeAtExit` set and read `exitTreeEnd` from its result, or have the program call
-  `Process.endDescendantsForExit()` before `main` returns; pass `exitTreeEnd: ExitTreeEnd.notAsked` to `MxCollectedOutput.create`.
-- A blank line beside a conditional-compilation directive where the layout allows none is `E2010`: after an `#if` or an
-  `#else`, before an `#else` or an `#endif`, and before an `#if` or after an `#endif` where the line the `#if` stands for takes
-  none (inside a function body, among the fields of a type). 0.6.0 read any blank line there.
-  Fix: delete the blank line, or run `maxon fmt` over the project, which does.
-- An `async` call of a built-in (`async File.readText(path)`, `async File.writeBinary(path, content: bytes)`) starts its
-  coroutine as it starts a function of the library: a local or a field it passes to a parameter is lent until the promise is
-  awaited or cancelled, where 0.6.0 moved it into the coroutine. The caller may read it but not change it, move it or pass it
-  `mutates` before the await (`E3943`), and the promise stays in the scope of the local (`E3212`), so a promise returned,
-  stored or sent on while it holds a lent local is refused. What a view argument borrows is lent the same way, and a view of a
-  value the statement makes (`makeBytes().slice(0, endIndex: 4)`) is `E3927` where the statement does not await the call. A temporary or a managed default the
-  statement makes for a `let` parameter, of a built-in or of a function, belongs to the coroutine, which drops it once the call
-  has ended or the promise is cancelled before it started, where the parameter of a function refused it (`E2015`).
-  Fix: pass `x.clone()` where the promise leaves the scope of the local or the local changes before the await, and bind what a
-  view borrows to a local first.
-- `MxExecutable` is `Executable`.
-  Fix: write `Executable`.
-- `FilePath` has no `toString()` and is not interpolated: `"{p}"` is `E3016` and `p.toString()` is `E4006`. It is no longer
-  `Stringable`, so a generic bound `where T implements Stringable` refuses it, and an `Array with FilePath` has no
-  `joined(separator:)`.
-  Fix: write `p.path`, `"{p.path}"`.
+  `JsonNode.stringNode`, `arrayNode` and `objectNode` consume their arguments. Changing the node `get` gave is `E2013`,
+  passing a borrowed value to one of the others is `E3900`, and using a value after passing it is `E3102`.
+  Fix: write `doc.get(id).clone()` where the copy is changed or kept, and pass `.clone()` of a value you borrow or use again.
+- `Math.sin`, `Math.cos` and `Math.tan` compute as Go's `math` does, so results differ in the last digits, mostly for
+  arguments past π/4: `sin(π)` is `1.2246467991473515e-16` where it was about `-1.7e-13`. They now answer in constant time,
+  and give NaN for ±inf and NaN, where ±inf never returned.
+  Fix: update expected output or tests that pin the digits of a sine, cosine or tangent.
 - `HeapStats.allocationsTagged`, `HeapStats.bytesTagged` and `HeapBucketIndex` are removed: they answered 0 in every build.
   Fix: delete the reads.
-- On Windows a console is read and written as UTF-8 whatever its code page: `Console.stdin()`, a `File` on `CONIN$` and
-  standard input give the typed text as UTF-8, where they gave the bytes of the console's input code page, and `print`,
-  `printError`, a logger and a `File` on `CONOUT$` show UTF-8 text as written, where the console showed its bytes in its
-  output (OEM) code page. A byte that starts no well-formed UTF-8 sequence shows as U+FFFD. A pipe or a file still gets the
-  bytes as written.
-  Fix: a program that converted the console's code page itself drops that conversion and reads and writes UTF-8.
-- `maxon test` starts each test process in the source directory of its `.maxtest` file (the module's directory), as Go's
-  `go test` runs a test binary in its package's directory, where 0.6.0 started it in the directory `maxon test` was run from.
-  A test that opens a file or lists a directory by a relative path now meets that path from the module's directory.
-  Fix: spell the path from the directory of the `.maxtest` file.
-- An attached child, and every process it starts, ends when the program that started it ends, however the program ends (a
-  hard kill included), on every host, where in 0.6.0 a child outlived its parent. That holds for a run the program has finished
-  or released while its tree still runs: the tree ends with the program, or earlier when it is empty. Only a `runDetached` that
-  the program itself makes outlives it; a detach that a member of a run makes stays in the run's tree on Windows and Linux. On
-  Windows a program that runs a child needs Windows 10 or later, where 0.6.0 needed Windows 8. `__Builtins.endChildrenWithProcess()`
-  is removed, since every attached run now has what it asked for.
-  Fix: start a child that must outlive the program with `runDetached`; delete a call of `__Builtins.endChildrenWithProcess()`;
-  run a program that starts children on Windows 10 or later.
-- A host name resolves to every address it has, IPv4 and IPv6, and `TcpClient.connect` dials them as Go's `Dialer` does: the
-  first address's family first, the other family's 300 ms later or as soon as the first has failed, so a name with an `AAAA`
-  record is reached over IPv6 where 0.6.0 gave it one IPv4 address. `TcpListener.bind` takes a name's first IPv4 address, else
-  its first. On Linux the library's resolver is a copy of Go's: a name that holds fewer dots than `ndots` (1, so a name with no dot)
-  is asked with each `search` suffix of `/etc/resolv.conf` before it is asked as written, where 0.6.0 asked it as written only, so
-  a dotless name that a search suffix completes reaches that host and not the one a bare lookup gave; it asks A and AAAA over
-  UDP, and over TCP where an answer is truncated or `options use-vc` says so, of up to 3 nameservers, where 0.6.0 asked A over TCP.
+
+#### Networking and HTTP
+
+- Every `HttpHandler` must decide whether to accept a request before the server reads its body; a handler without the
+  method is `E3016`.
+  Fix: add `function admit(head RequestHead) returns HttpAdmission` to each handler and return `HttpAdmission.accepted` to
+  keep its behaviour.
+- `HttpServer` answers `400 Bad Request` without calling the handler for a malformed `Host` field: an invalid IP literal,
+  an incomplete percent escape, or a port that is not a number from 0 to 65535.
+  Fix: send a nonempty host, put an IPv6 address in brackets and write the port in decimal digits, as in `Host: [::1]:8080`.
+- `parseRequestHead` takes one more argument, `mutates fields HeadFields`, after `maxFields` (`E3036`): the room it reads
+  field lines into, which one caller reuses from request to request.
+  Fix: declare `var fields = HeadFields.create()` and call `parseRequestHead(bytes, from: 0, maxHead: 32768, maxLine: 8192,
+  maxFields: 100, fields: fields)`.
+- The HTTP internals that programs could reach are hidden or removed: `httpBuildRequest`, `httpConnectTargetOf`,
+  `httpResponseStatusOf`, `HttpConnectTarget`, `HttpResponseStatus`, `HttpUrlScheme`, `httpParseRequestHead`,
+  `HttpRequestHead` and `httpDeclaredBodyLength` (`E3011` for a type, `E3004` for a function).
+  Fix: use `HttpClient` and `HttpServer`, or read a request's head with `parseRequestHead`, which frames its body.
+- The TLS internals are hidden from programs: the TLS 1.2 and 1.3 key schedules and record protection, the handshake
+  messages and codec, the client and server handshake types, `TlsSession`, `TlsEndpoint` (which a type of yours can no
+  longer implement), `TlsClientConfig`, `TlsServerConfig`, `TlsPrivateKey`, `TlsX509Peer`, `TlsHandshakeError`, the other
+  `Tls12*`, `Tls13*`, `Tls*` wire types and `tls*` helpers, and `TlsIdentity`'s `chain` and `key` fields; `TcpStreamReader`
+  and `TlsStreamReader` are gone by name too (`E3011`, `E3004`, `E2004`, `E3018`).
+  Fix: use `TlsClient`, `TlsListener`, `TlsStream`, `TlsClientOptions`, `TlsServerOptions` and `TlsIdentity.fromDer` or
+  `fromPem`; spell a reader `StreamReader with TcpClient` or `StreamReader with TlsStream`.
+- `X509.parse` accepts a certificate whose public key it does not verify by (P-521, DSA and others) where it failed with
+  `X509Error.unsupportedAlgorithm`: `X509KeyAlgorithm` gains the case `unknown`, and checking a signature by such a key
+  throws `X509VerifyError.unsupportedAlgorithm`. A `match` that does not name the case is `E2026`.
+  Fix: add an `unknown` arm to a `match` over `X509KeyAlgorithm`.
+- A host name resolves to every address it has, IPv4 and IPv6, and `TcpClient.connect` dials them as Go's `Dialer` does,
+  so a name with an `AAAA` record can be reached over IPv6 where it got one IPv4 address. On Linux the resolver now works
+  as Go's: it applies `/etc/resolv.conf`'s `search` suffixes and `ndots` (a name with no dot is tried with each suffix
+  before it is asked as written, so it can reach a different host), and asks over UDP, falling back to TCP.
   Fix: write a fully qualified name with a trailing dot (`"host.example.com."`) to have it asked as written, or an address
-  literal (`"192.0.2.1"`, `"::1"`) to choose the family; a program that needs IPv4 only dials the literal.
-- A cancel reaches the coroutines the cancelled coroutine waits on: when it is parked in an `await` or an `awaitAny`, or
-  enters one after its cancel, each coroutine it waits on there is cancelled too, and so on down the chain, so their sleeps
-  and event-queue waits end early, where under 0.6.0 they ran to their natural end. The `await` still returns the coroutine's
-  result, and the `awaitAny` the index of one that finished: a coroutine that had not started when the cancel reached it
-  runs its function too.
-  Fix: start and await a coroutine that must finish outside the coroutine that may be cancelled, or send its work to a
-  service, whose message runs on whatever cancels the awaiter of its reply.
-- A message, a finish or a `spawn` factory that waits on another party through a call it does not write as one is E3221, as
-  one that writes the call is: a `for` over a value whose `createIterator`, `current` or `advance` awaits a reply (or
-  `awaitAny` over a coroutine that does), an interpolation `"{x}"` whose `toString` does, a comparison (`==`, `!=`, `<`,
-  ...) whose `equals` or `compare` does, or a `Type from value` whose init does. 0.6.0 compiled these, and the message held
-  its service while it waited.
-  Fix: send the request with the service's handle and handle the reply in another message, or make the wait from `main`,
-  a test body or a coroutine, which hold no service; or take the wait out of the method the loop, the interpolation or the
-  comparison calls.
-- A generic function, or a method of a generic type, is judged at each set of type arguments a call gives it, each
-  instance apart, where 0.6.0 judged it once, at the first instance the check met, and took that verdict for every other.
-  A message, a finish or a `spawn` factory that calls `relay(Quiet.make())` and then `relay(Loud.make(...))`, where
-  `Loud`'s method that `relay` calls through its bound waits on another party, is E3221 at the message; and the handler of
-  a posted kind that reaches that way a send of a kind that names no policy is E3957 at the send.
-  Fix: take the reply in another message, or name a policy on the kind the type argument's method sends (`@policy Keep`
-  among them); or leave the wait or the send out of that method.
-- Stored code runs at its reader: the default of a parameter that a call, a send or a `spawn` leaves out, the default of a
-  field that a record literal leaves out, the value of a constant, and the raw value of a case that is a record or a
-  function, the last two of which are built where they are read, wait and send in the frame of the code that reads them,
-  in its module or another. A message, a finish or a `spawn` factory that runs such a default, or reads such a constant or
-  raw value, whose code awaits a reply is E3221 at the message, and a method that meets a requirement of an interface that
-  `requires service` (a policy's `admit` among them) and does so is E3210. The handler of a posted kind, or such a method,
-  that reaches that way a send of a kind that names no policy is E3957 at the send. 0.6.0 judged the default and the
-  constant where they were declared, which is no message, and no check looked for a wait or a send in a raw value, so it
-  compiled these, and the message held its service while it waited.
-  Fix: pass the argument, or write the field, where the message calls, sends or builds; read the constant or the raw value
-  outside the message and pass the message what it holds; or take the wait or the send out of the default or the value.
-- A function value passed to a call through a bound of a type parameter (`x.apply(stall)` in a generic whose `T` implements
-  `Applier`) is judged as one passed to any call: a function named there is one the caller calls, and a value of a field, a
-  variable or a parameter is given to the type argument's method, which may call it. A message, a finish or a `spawn` factory
-  that passes, that way, a function that awaits a reply, or a field's function value to a method that calls it, is E3221, also where
-  the function that passes it on has it as a value of a type parameter, and
-  the handler of a posted kind that passes a function that sends a kind that names no policy is E3957 at the send. 0.6.0 never
-  judged the values a call through a bound passes, so it compiled these, and the message held its service while it waited.
-  Fix: take the wait or the send out of the function passed, or call it outside the message; pass a closure that does the
-  message's own work, or a value the method does not call.
-- A parameter's default that is a function value is the argument a call that leaves it out passes, judged as one written
-  there: a function named as the default (`f Step = stall`) is one the caller calls, a closure is code of the caller, and any
-  other value (a call's result, a constant) is one the check cannot see, which the function may call. A message, a finish or
-  a `spawn` factory that leaves out such an argument whose function awaits a reply, or whose unseen value the function
-  calls, is E3221 at the message, as is a policy's `admit` or `shed` that does (E3210); and the handler of a posted kind that
-  leaves out one whose function sends a kind that names no policy is E3957 at the send. 0.6.0 judged only the code the
-  default runs, not the function it gives, so it compiled these, and the message held its service while it waited.
-  Fix: pass the argument where the message calls, naming a function that does not wait or send; or take the wait or the
-  send out of the function the default names.
-- `awaitAny` of an array that holds no promise to wait for, one that is empty or whose every slot a take has emptied,
-  panics at once. Under 0.6.0 it parked for good, ending only in the scheduler's deadlock (exit 2), which a service or a
-  pending timer hid, so the program hung.
-  Fix: do not `awaitAny` an array with no promise left: check `count()`, or keep a promise in the array.
-- A view lends and holds as a place does, so the ownership check refuses programs 0.6.0 compiled and then ran into freed
-  memory. A place a call lends from a view argument (`firstOf(names.slice(0, endIndex: 1))`, where `firstOf` returns
-  `borrowed String`) holds the array the view sees, so changing the array while the result is used is `E3186`, and
-  returning it past a local array is `E3926`. A view argument is held while later arguments run, so
-  `show(names.slice(0, endIndex: 2), w: wipe(names))`, where `wipe` replaces `names`, is `E3186`. A place lent from `self`
-  (`self.firstName()`) is held as that place, not as `self` whole, so a later argument that changes `self` is `E3186`.
-  A view stored through a place a call lends (`setView(holder.view(), to: short.slice(0, endIndex: 1))`, or
-  `outer.inner().v = ...`) must not outlive what it borrows, as a store through the place itself must not (`E3927`).
-  A `try` with a value on a failure holds what its fallback holds as well as what its call does: the view
-  `try a.slice(0, endIndex: 5) otherwise (try fb.slice(0, endIndex: 2) otherwise panic("short"))` borrows `fb` as well
-  as `a` (`E3186`, `E3927`, `E3943`), and a function that returns a borrowed place
-  (`return try h.find(key) otherwise local`) returns its fallback on a failure, so a local fallback is `E3926`. A field
-  of what such a `try` gives lies in either as well: `(try box.holder(k) otherwise g).names` passed beside `mutates g` is
-  `E3186`, and returned from a function whose `g` is a local, or a value it makes, is `E3926`.
-  A binding to a borrowed result keeps a value its fallback makes only until its block ends or, for a `var`, until the
-  statement gives it another value (`x = try h.find(i) otherwise (try Holder.make("z").find(1) otherwise panic("z"))` in a
-  loop). A var declared in a block outside the binding's that is given a borrow lent from it (`y = firstName(x)`) is
-  `E3927`; one declared in that block or inside it may hold it, and a use of it after the statement runs again is `E3186`
-  at that statement. The statement's new value may not lie in the value it kept the time before, which it ends:
-  `x = pickAlt(try h.find(i) otherwise (...), other: x)`, where `pickAlt` may return `other`, is `E3927`.
-  Fix: end the view, or await, before the call or the change; or copy instead of borrowing (`.clone()`, `toArray()`).
-- An `extension` of a service adds no message (an `export` or `public` instance method with no type parameters of its own), no
-  static function that returns the service and no method named `finish`; and an extension of any type says no conformance
-  to an interface of the library's `services` module (`Ends`, `StopsNow`, `OverloadPolicy`, `CoalescingPolicy`,
-  `SheddingPolicy`) or to one that extends one, and adds no method that meets a requirement of such an interface that the
-  type's declaration implements (a policy's `admit` or `shed`), nor does an extension of such an interface add a method that
-  meets one of its requirements (`extension Ends` with a `finish`): each is `E3994` at the extension's member or its
-  `implements`. A type whose declaration lacks a method that meets a requirement of such an interface is `E3016`, whatever an
-  extension of it or of another of its interfaces adds. Under 0.6.0 the rules that hold a service's messages, factories and
-  finish read its declaration alone, so a message of an extension was never held to them (it could await its own service,
-  or take a `mutates` array), and a `finish` an extension gave was never the one that ran, since a service ends by its
-  body's. Whether a service stops at once and how a policy treats a message were read from the declaration too: an
-  extension's `StopsNow` let an interface handle stop a service whose senders awaited their replies as if they always came,
-  and an extension's `SheddingPolicy` never shed.
-  Fix: declare the message, the factory, the `finish`, the `admit` or the `shed` in the type itself (for an extension of an
-  interface, in each type that implements it), and write its `implements` there.
-- `OverloadPolicy` and `SheddingPolicy` (and so `CoalescingPolicy`) require `service`, so a policy's `admit` and `shed` are
-  held as a message of a service is: one that awaits a reply, keeps a reply, or calls a function that may wait on another
-  party is `E3210` at the hook, where 0.6.0 accepted it and the hook stalled the sender (`admit`) or the receiver (`shed`)
-  on another party's reply; one that calls what the check cannot see is `E3221`, and one that sends a kind that
-  names no policy is `E3957`. `PerClientFair` takes a key that implements the new `ClientKey` interface (`clientOf(message
-  Message) returns Count`, which requires `service`), a second type parameter `PerClientFair with (Api.Message, ByClient)`, in
-  place of a function, and `PerClientFair.Key` is gone: a function value is a call the check cannot see.
-  Fix: take the wait out of the hook, answer from the message and the arrival alone, and put the reply in another message;
-  declare a type that implements `ClientKey with Api.Message` whose `clientOf` has the body of the key function, write
-  `var fair as PerClientFair with (Api.Message, ByClient)` and `PerClientFair.create(ByClient.make())`.
-- A conformance of a generic type, and a call of a method on an instance of one, carry the conformances the type's methods
-  need of its type arguments, and the check holds each where it is decided: where the conformance is, and at the call. A
-  generic whose `T` meets a conditional conformance's condition by no bound of its own (`shown(Wrapper.make(x))` for a
-  `Wrapper` that implements `Stringable` where its parameter does, with `T` not bounded by `Stringable`) is `E3017` in its
-  body, called or not, where 0.6.0 compiled it and refused only a call that bound `T` to a type that does not meet the
-  condition. A generic that calls a method on an instance another module made (`maker.made().label()` for a `Box with
-  Meter`, whose `Item` must implement `Namer`, where only `maker` sees that `Meter` does) is `E3017` at the call, called or
-  not, where 0.6.0 compiled it while nothing called it. A method that an extension adds under a `where` the conditions of a
-  conditional conformance do not give meets none of its requirements, `E3016` at the conformance, where 0.6.0 accepted it.
-  Fix: add the bound to the generic's `where`; declare the conformance in the module of the call (`extension Meter
-  implements Namer`), or in the module that declares the type or the interface; declare the conformance with the method's
-  `where`, or add the method in the extension that declares the conformance.
-- Two cases of an enum or a union that write the same character (`first = 'n'` and `second = 'n'`) are `E3031`, as two that
-  write the same string are, where 0.6.0 accepted them as two values of a `Character` constant.
-  Fix: give each case its own character.
-- An enum value whose cases write characters interpolates as the character its case writes (`"{Direction.north}"` is `n` for
-  `north = 'n'`), as one whose cases write strings does, where 0.6.0 wrote the name of the case.
-  Fix: interpolate `.name` where the name of the case is wanted.
-- `SampledProcess.modules` takes the deadline of its wait for the loader, `modules(started, deadlineMs:)` with `started` a
-  reading of `Clock.nowMs()`, and waits until the loader has listed the modules, the process has ended or the deadline has
-  passed, where 0.6.0's `modules()` gave up after 200 ms on macOS and 1.5 s on Windows, whatever the process's loader was
-  doing. A process that ended first throws `noSuchProcess`, on Linux too, where 0.6.0 threw `moduleListUnavailable`, which
-  is now the deadline's alone.
-  Fix: call `modules(Clock.nowMs(), deadlineMs: <ms>)` with the longest the caller will wait, and take `noSuchProcess` from
-  it as the process having ended.
-- A raw value of an enum or a union that is a named constant of an integer, float, String or Character type is a raw value as
-  a literal is, judged on the constant's value, where 0.6.0 took any constant for a value that nothing compared: two cases whose
-  constants hold equal values (`a = x` and `b = y` where `x` and `y` are both `"s"`, or a constant and an equal literal) are
-  now `E3031`, `fromRawValue` finds a case by the constant's value, and an enum value whose cases write such constants
-  interpolates its raw value (`"{Mark.bullet}"` is `*` for `bullet = star`, `let star = '*'`), where 0.6.0 wrote the name of
-  the case. The `.rawValue` of a value that runs, of a type whose integer raw values are constants, is a `Count` or a `FullRangeInt`, not the constant's alias.
-  Fix: give each case its own value; interpolate `.name` where the name of the case is wanted; where `.rawValue` was used as the
-  constant's alias, cast it (`as <alias>`).
-- The raw value of a case of an enum the compiler makes (a built-in enum such as `ArrayError`, and a service's compiler-made
-  errors and request cases) is its place among the cases, as a value read at run time already gave: `ArrayError.emptySlot.rawValue`
-  written as a constant is `1`, where 0.6.0 folded every such case to `0`, and `fromRawValue` with a constant finds the case.
-  Fix: where a program relied on the folded `0`, compare with the case itself, or with its `.ordinal`.
-- Every digest the compiler makes that outlives a process is the first 16 bytes of a SHA-256: the build cache's keys and the names of
-  its records, the checksums of its files, and the compiler's build ID, which is the first 16 bytes of the SHA-256 of the compiler's
-  executable with the digits of its build ID made zeros, so that `sha256sum` of it checks it. The names of a project's record of the
-  release that last built it and of an output's build record are such digests, so the first build after an upgrade finds neither:
-  it reports no breaking changes since the release the project was built with, and rebuilds an output whose build record it did not find
-  (the old records are left to the cache's trim).
-  Fix: `maxon breaking-changes --since=<the release you upgraded from>` lists what the first build did not report.
-- An interface's `extends`, the conformances of a type that a module sees (its declaration's `implements` and the extensions that
-  module sees) and the bounds of one type parameter reach each interface at one binding of its associated types: two reaches that
-  can differ, `extends Base with W, Right with V`, `implements Left with String, Right with Integer`, or
-  `where T implements Base with String, T implements Base with Integer`, are `E3995` at the second. A type implements an
-  interface once, and a program that wrote two reaches read through one of them (or met `E3016` at a method, where a requirement
-  named the associated type) and now fails at the declaration. The bounds that a parameter gets from the `where` of an interface
-  that its bound extends count too, and a type that implements an interface whose parent's `where` it breaks is `E3133` at its
-  `implements`, where it was refused at each use.
-  Fix: bind the interface alike on both paths, or reach it by one of them: extend or implement only one of the two, or drop one of
-  the bounds; bind the associated types a conformance gives as the parent's `where` says.
-- A generic interface named bare after `extends` or `implements` is `E2056` (`'Walker' declares 1 type parameter(s) and is
-  given 0: write 'Walker with Item'`). An interface no longer takes its parent's arguments from its own `uses` of the same
-  name, nor from a conformance to the parent written beside it: `interface Sub uses Item extends Walker` and `implements
-  Walker with X, Sub` compiled.
-  Fix: declare `uses Item` on the extending interface and pass it on, `interface Sub uses Item extends Walker with Item`; a
-  type that wrote `implements Walker with X, Sub` writes `implements Sub with X`.
-- The library's `SheddingPolicy` passes its parameter on, as `CoalescingPolicy` does: `interface SheddingPolicy uses Message
-  extends OverloadPolicy with Message requires service`. A type that wrote `implements OverloadPolicy with X, SheddingPolicy`
-  is `E2056`.
-  Fix: write `implements SheddingPolicy with X`.
-- `E2066` is retired: a parenthesized `with` list longer than the interface's associated types is `E2056`.
-  Fix: write one argument for each name of the interface's `uses`.
-- `Self` in an extension of `int` is the type of the receiver, where it was the one integer type, and arithmetic, a bitwise
-  operator, a shift or a negation on `self` or on another `Self` there is `E2004` (`Cannot operate on Self and int`), as it is
-  on the `Self` of a static function. The body is checked once for every integer type, so what depends on the receiver's range
-  is refused; a comparison with another `Self` or an integer constant, a `match` on it, a bound of a counted range, a string
-  interpolation, passing it on and converting it with `as` are accepted. A receiver of an alias that goes past i64.max (`typealias Wide = int(0 to u64.max)`) is read as
-  unsigned by such a body, by `toString`, `compare`, `equals` and `hash` of the library and by a sort, where they read it as
-  the signed word of its bits: a `Wide` holding `u64.max` prints `18446744073709551615`, where it printed `-1`. `hash` of every
-  integer is the one it was, so the order of a `Map`'s keys does not move.
-  Fix: convert `self` first, with `try self as FullRangeInt otherwise ...` (or the integer type the body does its arithmetic
-  in), or take its bits with `self as Word64`; a function that does arithmetic on a byte takes it as a parameter of the type
-  it needs (`function asciiLowered(byte Byte) returns Byte`).
-- An `extension` names `int` or a type by its name, and a `with`, a tuple, a function type, `Self` or an `int(...)` range after
-  `extension` is the parser's syntax error (`E2010`), where `extension Array with Integer` compiled and the arguments were
-  ignored. An extension of a generic type extends every one of its instances: `extension Array`, with a `where` to limit
-  its methods to the instances whose type arguments meet it.
-  Fix: extend the generic type by its name (`extension Array`).
-- An interpreted run (`maxon interp`, the runners' `--interpret`) of a program that reads a `HeapStats` count halts at the
-  reading with the reason `heapCounts` (exit 6), where 0.6.0's interpreter answered a count of its own objects, which differed
-  from every executable's: the native counts follow the optimizer's placement and the runtime's representation, which the
-  interpreter does not run, and the bytes and a release pass it answered with 0. A program of the corpus that reads one and is
-  not marked fails, naming the line to write.
-  Fix: run the program as an executable (`maxon execute`); a corpus program says `// native-only: heapCounts`.
-- A move in a `while` loop's condition is checked as a move in its body is: the condition runs again at the top of every
-  pass, so a value it moves, a `String` or a promise given to a `consumes` parameter, is used after its move on the second
-  pass (`E3102`), where 0.6.0 compiled it and the second pass read a freed value or gave away a promise already given (a
-  deadlock, then a nil-pointer panic). A `for` over a cursor whose `current()` or `advance()` takes its receiver
-  (`consumes self` or `destructs self`) is `E3996`, and a `createIterator()` that takes its receiver moves the collection,
-  so a use of the collection after the loop is `E3102`, where 0.6.0 compiled both and read a cursor or a collection that
-  had moved.
-  Fix: make the value the condition moves inside the loop, or move it once before the loop and test what that gives; declare
-  `current()` with no receiver convention and `advance(mutates self)`; walk a `.clone()` of a collection that is used after
-  the loop.
-- Every spelling of a member of an extended type is refused by that member's visibility, as its explicit spelling is. An
-  extension written outside the type's directory that names an unmarked field of the type by its bare name, in a closure
-  inside the extension, as `self.field = value` of a static function, or as a field of a `Self{...}` literal is `E3014`,
-  where 0.6.0 compiled it and read or wrote a field the type does not export. A bare name that is a static let or typealias
-  of the type, declared in its body or in another extension in its directory, names that member, which outranks a
-  declaration of the extension's own module of that name: an unmarked one is `E3008`, and its message names the
-  declaration it outranks, and an exported one is read, where 0.6.0 skipped the member (an exported static let of another
-  extension was `E2004`, and the module's own declaration of the name was read where it had one; an unmarked one was
-  `E2004` or `E3011` where nothing else had the name).
-  Fix: export the field, or give the type a method or a static function in its own directory that the extension calls;
-  rename the declaration of the module's own that the extension meant, or write it with its module's name.
-- A `for` over a collection whose `createIterator()` takes `mutates self` is held to what the written `c.createIterator()` is:
-  the collection is a place the function may change, so a `let`, a `let` parameter or a field of one is `E2013`, through an
-  interface value as through a concrete type, where 0.6.0 compiled it and the loop changed a value the program declared
-  unchangeable.
-  Fix: declare the collection `var`, or the parameter `mutates`; where the loop must not change it, walk a `.clone()` of it
-  or make `createIterator()` take `self` unchanged.
-- A bare `float` or `int` binds no associated type: `implements Taker with float`, a bound `where T implements Taker with
-  float` of a type, a function or an interface, an `extends Taker with float` and an extension's `implements` of it are
-  `E2062` (`E2061` for `int`), as the same argument is where an instance is written as a type, where 0.6.0 took it as the
-  full range of its kind, and refused widening the conformer at `Taker with FullRangeFloat` with an `E3127` that named
-  `FullRangeFloat` for both bindings. A method meets a requirement over an associated type only by the type the binding
-  names.
-  Fix: bind the associated type to a ranged alias, `FullRangeFloat` and `FullRangeInt` for the whole of the kind, and
-  spell it in the methods that meet it.
-- A program for `wasm32-wasi` is refused with `E3104`, at the call, wherever it calls what has no implementation there: a
-  file, a directory, a socket, standard input, a process or its id, the processors, the thread clock, the scheduler, an `async`
-  start, a `spawn` or a message send, or a library function that reaches one. A subprocess is refused so, where 0.5.0 refused it
-  with `E3074`, which no longer exists. The message names the runtime entry by its symbol in the runtime
-  (`'Process.id' lowers to the runtime entry 'rt.os.processId', which has no wasm32-wasi implementation`), where 0.5.0 named an
-  internal name of its own (`__proc_pid`).
-  Fix: guard the call with `#if not os(Wasi)`; a script that matched `E3074` matches `E3104` and the words `which has no
-  wasm32-wasi implementation`, and one that matched an internal name matches the symbol the message now gives.
-- A closure that would own a value that holds a promise, at any depth, is `E3141`, as one that captures the promise itself is,
-  and so is a closure of generic code at an instance whose type argument is or holds one. 0.6.0 compiled these programs, and one
-  that carried the closure to a service or put it in an interface value could end the coroutine on another green thread, which
-  crashed or hung.
-  Fix: copy the fields the closure reads into locals before it (`let n = holder.n`), or pass the holder to the closure's call
-  as an argument.
-- A type no value of which can exist, since making one needs another first, is `E4014` in these forms too: a generic
-  record or union that holds itself at another argument (`next as Node with Small` in `type Node uses T`), a type that
-  holds itself through `frozen`, `FixedArray with N T` or `SideTable`, and a service message that takes the error of its
-  own send. Reading a field by its bare name through a record that has no value because of a union with no case is
-  `E2015`. 0.6.0 compiled these programs.
-  Fix: hold it in a union that has a case without it, such as `Option`, or in an `Array`; give the message the parts of
-  the error, or a union of your own with a case that holds none of it.
-- A parameter's default that drops a value of a type parameter needs the bound `Droppable` where its own function or its
-  type states it: `function count(n Count = Self.size(Array.create(0)))` compiled in 0.6.0 when a method written before it
-  had `where T implements Droppable`, and not when that method came after it. It is now `E3919` in either order.
-  Fix: state the bound where the default is: `function count(n Count = Self.size(Array.create(0))) returns Count where T
-  implements Droppable`, or `type Wrapper uses T where T implements Droppable`.
-- A static let of a generic type whose value writes a literal of the type through a typealias of it at its own parameters
-  (`static let v = Me{}.held == "w"`, `Me` being `Wrapper with T`) is one value for each instance, as one that writes
-  `Self{}` is. Reading it through the type's own name, `Wrapper.v`, is `E2056`.
-  Fix: read it through an instance: `typealias Names = Wrapper with String`, then `Names.v`.
-- The executable of tests that `maxon test --list --build` writes stops at its first failed test when it is run directly: a
-  failed test is the last that its process runs. 0.6.0 ran every selected test in one process.
-  Fix: run it once for each test, with the `select` that `maxon test --list --json` gives it.
-- A failure in the body of a `parallel` loop of a test is refused where it would drop what the iteration began: a bare
-  failing call that would drop a value that must be ended (`E3919`) or a promise left live (`E3212`, `E3213`), as in a
-  function, and a failure whose error cannot be dropped (`E3919` at the loop), since the iteration drops the error it fails
-  with: a `throw`, a call or a send whose error type has a case that holds a `FileLock`, whichever case is thrown. The
-  failure ends its iteration alone, so the iterations below it could wait for good on what it dropped. 0.6.0 compiled these
-  programs.
-  Fix: end the value in a handler of the call, `try reserve(order) otherwise (e) 'refused'` with `throw e` after the end,
-  or make the call where the iteration holds nothing, or hold the value in the test around the loop. Where the error itself
-  cannot be dropped, end it in the loop's body, `try reserve(order) otherwise (e) 'refused'` with `match consumes e`, and
-  throw an error of a type that can be dropped, such as an `enum Refused implements Error`.
-- The message union of a generic service a message of which names the type parameter, as `took(x Tag with T)` does, is a type
-  of its own at each instance where a type is written: a value declared `WordBox.Message`, by a parameter, a result or a
-  field, no longer goes where `TallyBox.Message` is declared, or into a variable that a case made and no type names. Nor does
-  a collection made of such cases go where one of an instance's messages is declared. Each is `E3005`; 0.6.0 compiled them.
-  Fix: declare both places by one name.
-- A `mutates self` method or requirement whose result is `borrowed` and a tuple is `E9000`, at the method, or at the
-  instance of generic code that makes the result a tuple. 0.6.0 refused it only where a `return` wrote the tuple out;
-  everywhere else it compiled, and a value assigned to an element through the lend (`h.lend().1 = 5`) was lost.
-  Fix: lend each place of the tuple from a method of its own, or drop `mutates` where callers only read the tuple.
+  literal (`"192.0.2.1"`, `"::1"`) to choose the family.
+
+#### Processes and subprocesses
+
+- On every system, a run that collects a child's output takes a deadline. `Subprocess.run(executable, arguments)` needs
+  `deadline:`, `Subprocess.runWithDeadline` is gone, `MxSubprocess.run(executable, arguments, deadline)` has no default,
+  `Configuration.create(executable, deadline, workingDirectory)` takes it second, and every `deadline` is a
+  `WaitDeadlineMs` (at least 1). `MxWaitDeadline` is `WaitDeadline` (`none` or `within(ms)`, so `within(0)` is `E3005`,
+  as is a `Count` not proven at least 1), and `MxExecutable` is `Executable`.
+  Fix: write `Subprocess.run(executable, arguments, deadline: ms)`, `Executable` and `WaitDeadline`; convert a `Count`
+  with `try n as WaitDeadlineMs otherwise ...`; use `StreamingSubprocess` or `runDetached` for a child with no bound.
+- On every system, `Configuration.runDetached()` and `MxSubprocess.runDetachedConfiguration` return the child's
+  `ProcessHandle` where they returned its `Pid`, and the child gets the standard streams the configuration names where all
+  three were discarded: `collect` (the default) is discarded, and an input of `bytes` or `hold` throws `spawnFailed`.
+  Fix: ask the handle (`hasEnded()`, `waitExit`, `kill()`, `identity().pid`) and `close()` it; set a stream the child must
+  not share to `discard` or `none`, and give bytes of input as a file.
+- On every system, `Process.isAlive` is removed, since another process can take an id once its process has ended.
+  `Process.endDescendants()` throws `DescendantsEndError` (`unlisted`, `unfinished`, `survived(pid)`) where it panicked.
+  Fix: ask the handle that `runDetached()` or `StreamingSubprocess.openProcess()` gives, or the `ProcessIdentity` that the
+  process's holder prints; write `try Process.endDescendants() otherwise panic("...")`.
+- On every system, the `wait()` of a `StreamingSubprocess`, and a `pollExit()` or `pollTermination()` that sees the exit,
+  let go of the child: its `details()` and `openProcess()` then throw `notFound`, and on Windows its id is free once no
+  process holds a handle of it.
+  Fix: read `details()`, or take `openProcess()`, before the wait.
+- On every system, a run whose deadline passes after its child exited, while another process still holds the output open,
+  throws `outputHeld` where it threw `timeout`: `MxSubprocessError.outputHeld(streams, status, stdout, stderr,
+  exitTreeEnd)`, `SubprocessError.outputHeld`, `StreamError.outputHeld(reason)`, `PumpEvent.held(stream)` and
+  `FedChildOutcome.outputHeld`. A `match` that names every case of one of these is `E2026`.
+  Fix: add the `outputHeld` or `held` arm; wait for the other process before the child exits, or redirect its output.
+- On every system, the library's tail timers are removed: `PumpTail`, `TailEnd`, `SurvivorEnd`, `RunEndsWhen`,
+  `ChildRunReport.survivors` and the `endsWhen:`, `tailSilenceMs:` and `tailCapMs:` arguments of `runChildFedAfterLine`.
+  `ChildEnd.deadline` carries the tree's end, a `ChildLineSink` needs a `held(stream)` method, and
+  `MxCollectedOutput.create` takes a seventh argument, `exitTreeEnd`.
+  Fix: delete those arguments; call `pump.drainAndRelease(child, into: sink)`; read `ChildEnd.deadline(tree)`; add
+  `held(stream)`; pass `exitTreeEnd: ExitTreeEnd.notAsked` where a program builds an `MxCollectedOutput`.
+- On every system, `MxSubprocessError.treeNotEnded(elapsedMs, ...)` is `treeNotEnded(cause, ...)`, the cause a
+  `TreeEndCause` (`deadline(elapsedMs)`, or `start`, which only macOS gives), and `RunProcessError` gains `treeNotEnded`
+  (`E2026` in a `match` that names every case).
+  Fix: read `elapsedMs` from `deadline(elapsedMs)` of the cause, build one with `TreeEndCause.deadline(ms)`, and add the
+  `RunProcessError` arm.
+- On every system, a `ChildPump` delivers a line longer than its reader's cap in pieces, each a `said` event, and reads on,
+  where it gave `broke(stream, reason: "a line ran past the reader's cap")` and stopped reading the stream.
+  Fix: to refuse long lines, add up the bytes of the pieces and refuse there.
+- On every system, `Process.enterBackgroundPriority()` and `BackgroundPriority` are removed, and `ProcessPriorityError`
+  gains `unexplained` (`E2026` in a `match` that names every case).
+  Fix: call `try Process.setPriority(ProcessPriority.background) otherwise ...`, read it with `Process.priority()`, and add
+  the `unexplained` arm.
+- On Linux and macOS, `ExitCode` is `int(0 to 255)`, where it was `int(0 to u32.max)` as it still is on Windows: a larger
+  constant is `E3005`, and a value not proven to fit is `E3057`.
+  Fix: write `try code as ExitCode otherwise panic("...")`, or run `maxon fix`.
+- On every system, a program that panics, faults or meets a fatal error of the runtime exits with 2, where it exited with
+  1 (panic, fault), 70, 92, 116 or 123, and lists every green thread's stack. A deadlock writes `fatal error: all green
+  threads are asleep - deadlock!`. A SIGILL, SIGTRAP, SIGABRT or SIGSYS (and SIGQUIT, SIGSTKFLT, SIGEMT) on Linux and
+  macOS, and an unhandled exception on Windows, end the same way with a `fatal error:` line, even where the program was
+  started ignoring the signal; only an ignored SIGHUP or SIGINT stays ignored. On Windows a fault outside the program's
+  own code is left to the code that handles it.
+  Fix: check for exit code 2 and the line on standard error; watch `quit` (`InterruptWatch`) to live through a SIGQUIT.
+- On every system, a child and every process it starts end when the program that started it ends, however it ends; only
+  the program's own `runDetached()` outlives it. On Windows a program that runs a child needs Windows 10 or later, or a
+  Wine that implements `NtCreateWaitCompletionPacket` and its two sibling calls.
+  Fix: start a child that must outlive the program with `runDetached()`.
+- On Linux, a deadline and `StreamingSubprocess.endTree()` end every process of the run's tree, one whose parent has ended
+  and one a member started with `runDetached()` included. To hold the tree, the child's parent is a process of the runtime
+  named `maxon-reaper`, so its `getppid` and its `parent` in `Process.list()` are no longer the program's id, and a start
+  needs `/proc` mounted.
+  Fix: start a process that must outlive a run's deadline from outside the run; pass a child the program's id explicitly.
+- On macOS, a deadline, `endTree()`, `ProcessHandle.killTree()` and `Process.endDescendants()` reach only the live members
+  of the process groups held for the run, the root or the program: a process that leads another group (a nested Maxon
+  program's child, `setpgid`, a detached start) is left running and not reported.
+  Fix: keep a process that an end must reach in its parent's group, or kill it by its own handle.
+- On Windows, `ProcessHandle.killTree()` leaves a process that the tree started with `runDetached()`, as on Linux and
+  macOS (a deadline and `endTree()` of a run still end it), and `kill()` of a process whose exit is under way throws
+  `notFound`, not `notPermitted`.
+  Fix: end a detached process through its own handle or `ProcessIdentity`; take `notFound` as ending.
+- On Windows, a child of a program with no console (a service, a GUI program, an agent's tool), and every detached child,
+  gets a console of its own with no window, where a window opened or the child had no console.
+  `Process.endDescendants()` no longer reports that console's `conhost.exe`.
+  Fix: none needed; no option starts a child with a window of its own.
+- On Linux and macOS, `Process.namespace()` identifies the machine across reboots: Linux answers the machine id, `/` and
+  the pid namespace link (`73a649...c5/pid:[4026531836]`) where it gave the link alone, and macOS the platform UUID where
+  it gave the boot session's.
+  Fix: read `/proc/self/ns/pid` or `sysctl kern.bootsessionuuid` for the old value.
+
+#### Files, directories and paths
+
+- On every system, `Directory.create` is gone (`E3004`).
+  Fix: call `try Directory.createAll(path) otherwise ...`, or `Directory.createTemporary(pattern)` for a new directory.
+- On every system, a `match` that names every case of `DirectoryDeleteError` or `TemporaryDirectoryError` is `E2026`:
+  `Directory.delete` of a directory that another process holds throws the new `busy` where it threw `deleteFailed`, and
+  `TemporaryDirectoryError` gains `badPattern` and `createFailed`.
+  Fix: add those arms.
+- On every system, `FileReadError`, `FileDeleteError` and `FileInfoError` are one enum, `FileAccessError` (`notFound`,
+  `accessDenied`, `busy`, `failed`).
+  Fix: rename all three to `FileAccessError`.
+- On every system, `FilePath` has no `toString()` and is not `Stringable`: `"{p}"` is `E3016`, `p.toString()` is `E4006`,
+  and an array of them has no `joined`.
+  Fix: write `p.path`, `"{p.path}"`.
+- On Linux and macOS, `\` is a byte of a file's name, where `FilePath` turned it into `/`; the compiler reads source and
+  project paths so too (`X:` starts no drive, and a module directory with a `\` in its name is `E3182`).
+  Fix: write paths with `/`; convert text that uses `\` with `text.replace("\\", with: "/")`.
+- On Windows, a device path (`\\?\C:\a`, `\\.\C:\a`, `\\?\UNC\server\share`) is accepted, where `FilePath.from` threw
+  `invalidCharacter`, and its prefix and volume are its root; `join` onto `\\server\share` writes the separator. A file URL
+  whose escape spells a forbidden character (`%7C`) now throws `FilePathError`.
+  Fix: drop code that relied on the throw for a device path, and a separator added by hand after such a root.
+- On Windows, `Directory.list` returns an empty array for an empty drive root where it threw `notFound`, and throws where
+  the system stops reading part of the way, where it returned a partial listing.
+  Fix: test `isEmpty()` for an empty root, and handle the error as a listing that is not known.
+- On Windows, `File.info` (and `FileStamp.of`) follows a symbolic link or junction, as on Linux and macOS: a dangling link
+  throws `notFound` and a system paging file `busy`.
+  Fix: ask about the link itself with `File.linkMode` and `File.readLink`.
+- On Windows, every open of a file shares reading, writing and deleting, so reading, writing or deleting a file that
+  another handle holds succeeds where it threw `busy`; `File.delete` of a program that runs, or just ran, throws `busy`
+  where it threw `accessDenied`.
+  Fix: exclude other processes with `FileLock.acquire`; match `busy` for an executable, or wait with
+  `Directory.removeTree(path, waitForBusy: WaitDeadline.within(ms))`.
+- On Windows, `Directory.removeTree` and `removeContents` empty a directory that another process runs in and report the
+  directory itself, where they left its entries.
+  Fix: move what must survive out of it first.
+- On Windows, a console is read and written as UTF-8 whatever its code page (`Console.stdin()`, `CONIN$`, `CONOUT$`,
+  `print`), where it used the code page's bytes. Pipes and files are unchanged.
+  Fix: delete any code-page conversion.
+
+#### Sampling and debugging APIs
+
+- On every system, `SampledProcess` holds and reads a thread instead of copying its stack. Removed: `capture`,
+  `SampleCapture`, `SampledStack`, `StackWindow`, `StackWindowOffset`, `StackReservation`, `trackSavedFrames`,
+  `SavedFrame`, `SavedFrameLocation`, `signalTrampoline`, `SignalTrampoline`, `LinkRegister.isWithin`,
+  `cyclesAreNanoseconds()`, `SampleTimer.ready()`, and `SamplerError.signalTrampolineUnavailable` and `callingThread`.
+  `cycles` answers a `SampleReading` of CPU nanoseconds (`settled` or `running`), and a thread of the caller's own process
+  cannot be sampled (`ownProcess`).
+  Fix: call `hold`, `read` from the held `registers`, then `resume`, or use `maxon profile run`; take nanoseconds with
+  `reading.leastCycles()`.
+- On every system, `SamplerError.accessDenied` is `notAttachable`, with a `message()` that says what the system refused,
+  and the enum gains `ownProcess`, `alreadyHeld`, `notHeld` and `cycleCounterStood`. Windows' `open` throws `notAttachable`
+  for a process it may not open, not `noSuchProcess`.
+  Fix: match `notAttachable`, print `e.message()`, and add arms to an exhaustive `match`.
+- On every system, `SampledProcess.modules()` is `modules(started, deadlineMs:)` and waits for the loader until that
+  deadline, where it gave up after a fixed time; a process that has ended throws `noSuchProcess`.
+  Fix: call `modules(Clock.nowMs(), deadlineMs: ms)`.
+- On Windows, a `DebugPort` holds a thread it suspended until `resume`, `close()` or its drop, a second `suspend` does not
+  count, and `resume` of a thread it does not hold answers false. `readMemory` and `writeCode` move any length, where more
+  than 512 bytes threw.
+  Fix: resume once, through whatever suspended the thread; check the length yourself where a long transfer must be refused.
+- On Windows, `DebugPortEvent.processCreated` and `threadCreated` carry a last value, `threadBase`.
+  Fix: add a binding (`_`) at the end of each such pattern.
+- On Windows, the static functions of `Debuggee` other than `launch` are removed (`waitEvent`, `continueEvent`,
+  `readMemory`, `writeCode`, `readContext`, `writeContext`, `suspend`, `resume`, `breakIn`, `detach`, `closeHandle`,
+  `terminate`).
+  Fix: call the `DebugPort` method of the same name with the handle a `DebugPortEvent` gives, and drop `closeHandle`.
+- On Linux, `TraceThreadState.isRunning()`, `isUninterruptible()` and `isTraceStopped()` are `isIn(state)`, and
+  `ProcessTrace.wait` takes `target:` in place of `process:`.
+  Fix: write `state.isIn(TraceProcessState.running)` and `trace.wait(ms, target: TraceWaitTarget.process(id))`.
+- On every system, `__DebugStream.nameId(name)` is a value the compiler does not know, `int(0 to 65535)`, so using it
+  where only some ids fit is `E3057`.
+  Fix: give it a type that holds `int(0 to 65535)`, or convert it with `try`.
+
+#### Commands and options
+
+- A command line that `check`, `execute`, `fmt`, `fix`, `qualify`, `rename` or `monitor` refuses (no path, a bad `--filter=`), a
+  verb `cache` does not have, and `check --verify-ir` without `--codegen` exit 1, where they exited 2.
+  Fix: in a script, treat any non-zero status as the failure; `test` still exits 2 for a command line it refuses.
+- `--debug-info` is gone from `build`, `run` and `test`, which now write the `<output>.mxdbg` debug information by default,
+  project builds included. The executable is the same byte for byte.
+  Fix: delete `--debug-info`; where the `.mxdbg` file is not wanted, pass `--no-debug-info`, or state `debug_info` as false in
+  the project's build.
+- `maxon build`, and a task that describes a build, print `Compiled -> <path>` on standard output, where a success was silent,
+  and compile nothing, printing `Up to date -> <path>`, where nothing the output was made from has changed. A `.staging-<hex>/`
+  directory, which holds the output's lock, stays beside the output.
+  Fix: do not require empty output from a successful build, pass `--rebuild` where a script needs a compile, and add
+  `.staging-*/` to `.gitignore`.
+- `maxon fmt` and `maxon fix` of a directory leave out the directories below it named `bin` or `obj` or starting with `.`, as a
+  build does. `fmt` also lays out the `.maxproj` and `.maxtasks` files it finds, refuses a named file that is not a source it
+  reads with `E1909`, and no longer ends its count with "skipped because they test the layout rules".
+  Fix: name a left-out directory itself (`maxon fmt . tools/bin`), name only `.maxon`, `.maxtest`, `.maxproj`, `.maxtasks` and
+  `.md` files, and commit the layout of the project files.
+- `maxon cache` with no verb prints `<root>: <files> files, <bytes> bytes`, naming the cache root where it named the `modules`
+  directory below it, and then a line for each compiler's entries.
+  Fix: a script that reads the report takes the totals from its first line.
+- `maxon monitor --filter=mm` is refused.
+  Fix: use `--filter=log`, `--filter=sched` or `--filter=all`.
+- `maxon fix` leaves to the author three changes that alter what a program does: `mutates` on a `let` parameter of a type that
+  does not change in place or that the body replaces whole, the end of a value whose type has more than one destructor that takes
+  nothing, and a cast to a type that does not hold every value of the value's type (`E3005`).
+  Fix: write the change the program means, or run `maxon fix --choices` to make the one the diagnostic names.
+- `maxon interp` halts (exit 6, `heapCounts`) where a program reads a `HeapStats` count, where it answered with a count that no
+  executable gives.
+  Fix: run the program with `maxon execute`.
+- Options for work on the compiler are gone: `spec-test --interpret`, `--record-only=` and `--env-runner=`, `corpus
+  --env-runner=` and `interp --frees`.
+  Fix: drop them; `spec-test --record-passed --only=<file.md>` records the passes of one spec file.
+- Only the checkout that built the running compiler (or pins it as its seed) gives its `maxon-bin/`, `tests/runtime/` and
+  `tests/library/` the raw surface, and only its `specs/` may stage a case in the library or runtime. A directory of one of
+  those names anywhere else is ordinary source (`E3152`, `E3185`).
+  Fix: keep such code and such spec cases in the compiler's checkout, built by its own compiler or its seed; elsewhere use the
+  public API that the diagnostic names.
+
+#### Projects, tasks and tests
+
+- A directory is built one way, whoever names it. `maxon build <directory>` of a directory with a `.maxproj` file builds that
+  project's target, where it compiled the sources and ignored the project file. `Build.delegate` to a directory with no project
+  file builds its sources, where it was refused, and may name no `target:` there.
+  Fix: to compile the sources directly, name a source file or a directory with no project file.
+- `maxon test` of a directory, and `test`, `check`, `fix`, `qualify` and `rename` of a `.maxtest` file, compile from the source
+  root that a target of the project's `.maxproj` file builds, so names are qualified from that root; a path in no target's root
+  is `E1905`, and a directory whose tests belong to several projects is refused. With no `.maxproj` file above it, the path
+  itself is the root, where the highest directory above it that holds source was.
+  Fix: qualify names from the root the target builds and run `maxon test` on each root the refusal names; with no project file,
+  put an empty `.maxproj` file in the directory that is meant as the root.
+- A link inside a project to a directory the project reaches anyway is `E1907`, and a directory that cannot be listed, or a
+  link whose target is gone, is `E1908`: the first compiled twice and the others were silently left out.
+  Fix: remove or repoint the link, or make the directory readable, or rename it to start with `.`, which leaves it out.
+- An exported function in an `#if` branch that a `.maxproj` or `.maxtasks` file's compile keeps is a target or a task like any
+  other, so a bare `maxon build` of a project file that gains one this way lists the targets and is refused.
+  Fix: name the target (`maxon build <target>`), or remove `export` from a function that is no target.
+- `maxon test` starts each test process in the directory of its `.maxtest` file, where it started it in the directory the
+  command was run from.
+  Fix: spell a relative path in a test from the directory of its `.maxtest` file.
+- A failed test is the last one its process runs: `maxon test` runs the tests after it in a new process, and the executable
+  that `maxon test --list --build` writes, run directly, stops there.
+  Fix: have no test depend on what a failed test left behind; run the binary once for each test, as
+  `maxon-test '--select=<select>'` with the `select` that `maxon test --list --json` gives.
+- On Linux and Windows the runners no longer arm descendant tracking in the programs they run: the runner ends a program's
+  whole process tree once it exits, and names what it ended.
+  Fix: a program that relied on the end of its descendants calls `try Process.endDescendantsForExit()` before `main` returns.
+
+#### Debugger and editor
+
+- `maxon debug --batch` writes the program's own output and error on standard output, as
+  `{"event":"output","text":"..."}` events, where they went to standard error. It also writes a
+  `{"event":"ready","state":"..."}` line after the launch and after each command, `help` answers with a
+  `help` event, and the program's standard input is empty where it was the debugger's.
+  Fix: read the program's output from the `output` events, skip events a script does not use, and give a
+  program its input as arguments or a file instead of the debugger's standard input.
+- `maxon debug --stop-timeout=` takes 0.001 to 3600 seconds; a larger value is refused.
+  Fix: pass at most `--stop-timeout=3600`.
+- `maxon debug --symbolize` refuses `rip=0x<address>` given without `diag_base=0x<address>`. A fault's line
+  now prints both.
+  Fix: pass both words of the fault line: `maxon debug --symbolize <exe> rip=0x<a> diag_base=0x<b>`.
+- The `.mxdbg` debug-info format has changed: `maxon debug` refuses the sidecar of an executable that 0.6.0
+  built (`it is version 12 of the format, and this compiler reads version 16`).
+  Fix: build the executable again, or symbolize a shipped 0.6.0 build with the 0.6.0 compiler.
 
 ### Added
 
-- `--target=wasm32-wasi` returns: `maxon build --target=wasm32-wasi` writes a `.wasm` WebAssembly component of WASI 0.2.6, which the compiler
-  makes whole, with no external `wasm-tools` and no tool to fetch at build time. A program of one thread builds and runs: it prints to standard
-  output and standard error, reads its arguments and environment, the clocks and random numbers, sleeps (the whole program waits), panics as on
-  every target (`panic at <file>:<line>: <message>`, exit code 2, no frame trace) and ends with its exit code. What the target has no function
-  for is refused at compile time with `E3104` at the call that reaches it, naming the runtime entry: files and directories, standard input,
-  processes and `Subprocess`, sockets, shared memory, threads, `async`, `spawn` and services. A build for it takes no build cache and
-  writes no debug info, and `--coverage`, `--heap-profile`, `--debugstream`, `--emit-map` and `--fast-preemption` are refused for it.
-  `tools/scripts/fetch-vendor.sh` places the wasmtime that runs a component in `vendor/wasmtime`, and `test`, `corpus` and `spec-test` with
-  `--target=wasm32-wasi` use it; `spec-test` holds the target to its own list, `specs/passed.wasm32-wasi.txt`. `os(Wasi)` and `arch(wasm32)` hold in a build for it.
+- **The language server returns, as `maxon lsp`** (`maxon lsp-server` in 0.5.0). Diagnostics are what `maxon check` reports on the open texts, project by project,
+  with quick fixes, hover, go to definition, find all references, rename across every file of the program, completion, semantic
+  tokens, outline, folding, linked editing and formatting. This repository's Claude Code plugin, `maxon-lsp`, runs it.
+- **The MCP server returns, as `maxon mcp`** (`maxon mcp-server` in 0.5.0), on standard input and output or over HTTP on the loopback (`--http`), with tools that
+  build, run, test, format, check and debug a program, find references, look up an error code and list breaking changes.
+- **The debug adapter returns, as `maxon dap`** (`maxon dap-server` in 0.5.0). It launches an executable, a source file, a project or one test, with conditional
+  and function breakpoints, green threads, stepping, pause and command completion in the console.
+- **The debugger runs on x64 and arm64 Linux and on arm64 macOS**, as well as x64 Windows: `maxon debug`, `maxon dap` and the MCP
+  `debug_*` tools. `StreamingSubprocess.spawnTraceable` with `traced` starts a child stopped under the calling thread's trace on
+  Linux, where it threw `spawnFailed`.
+- **More debugger commands**: `until`, `pause`, `detach`, `threads` and the green-thread commands (`gt`, `gt-backtrace`, `gt-park`,
+  `gt-resume`), `frame`, `trace`, conditional breakpoints (`break <target> if i == 3`), `--env=`, `--cwd=`, command completion
+  (`--complete=`) and commands read from standard input (`--commands=-`). `--symbolize` takes a quoted runtime dump, and it and
+  `--dump-info` take a `.mxdbg` file.
+- **The VS Code extension works with the compiler again**, with debugging, **Debug Test** and a Test Explorer that lists tests
+  through the compiler. Its own changelog lists the changes.
+- **`maxon lint`** is back: the diagnostics of `check` and the lint rules, of a file, a directory or a project target, with
+  `--tests` for the files of tests and `--fix` to make every repair that keeps the program's meaning.
+- **Coverage** is back: `maxon build --coverage`, then `maxon coverage run|report`, with each line's count and each branch arm,
+  as text or `--json`.
+- **Profiling** is back. `maxon profile run <exe>` reports where a program's CPU time goes (text, `--json` or `--folded`
+  stacks); against 0.5.0, `--target-env=` is spelled `--env=` and `--timeout=` is in milliseconds. `maxon build --heap-profile`
+  and `maxon heap run|report` report which stacks allocated the heap, in place of 0.5.0's `--census-by-tag` and
+  `--allocations-by-tag`.
+- **The sanitizer** is back: `maxon build --sanitize` or `execute --sanitize` checks each proven access, read of freed memory,
+  free and leak as the program runs, and exits 66 with a `sanitizer:` report.
+- **Up-to-date builds with locks.** A build whose inputs are unchanged compiles nothing, `--rebuild` compiles anyway, two builds
+  of one output take turns, and a build can replace a program that is running.
+- **The report of breaking changes.** A project's build and tests list the breaking changes since the release that last built
+  it, each with its fix, and `maxon breaking-changes` prints them, as text or `--json`. 0.6.0 recorded no release, so the first
+  build after upgrading reports nothing: run `maxon breaking-changes --since=0.6.0`.
+- **Scriptlib.** A one-file program sees the packages of a `scriptlib/` directory beside the compiler's library, and
+  `maxon check scriptlib` (0.5.x's `check-scriptlib`) checks them all.
+- **Diagnostic and measurement options** are back: `--metrics=<file>`, `--log=build:<level>` (which says why a build
+  compiles), `--emit-ir-function=`, `--explain-inline` and
+  `--poison-freed`.
+- **`maxon dupescan`** reports duplicated and near-duplicated Maxon code, and **`maxon waitscan`** the loops that wait by
+  sleeping or yielding.
+- **`--exit-on-stdin-eof`**, on every command, ends the command and every program it runs when its standard input closes, so an
+  editor or an agent can stop it.
+- **WebAssembly output.** `maxon build --target=wasm32-wasi` writes a `.wasm` component of WASI 0.2.6, made whole by the compiler with
+  no external tool. Run it with `wasmtime run -S cli-exit-with-code=y <file>.wasm`. A program of one thread prints to standard output
+  and error, reads its arguments and environment, the clocks and random numbers, sleeps, panics (exit code 2, no stack trace) and ends
+  with its exit code. A call of what the target lacks is refused with `E3104`, at the call: files and directories, standard input,
+  processes and `Subprocess`, sockets, shared memory, green threads, `async`, `parallel` loops, `spawn` and services. `os(Wasi)` and
+  `arch(wasm32)` hold in such a build. A build for it takes no build cache and writes no debug information, and refuses `--coverage`,
+  `--heap-profile`, `--debugstream`, `--emit-map` and `--fast-preemption`. `maxon test --target=wasm32-wasi` runs the tests where a
+  wasmtime is in `vendor/wasmtime/` in or above the compiler's directory.
+- **Float patterns in `match`.** A float value or range is an arm's pattern (`0.0 upto 0.5 then ...`, `0.5 then ...`).
+- **`if let _ = try f()`** runs its block when the call succeeds and drops the result.
+- **Cases written as their raw value.** An enum or union case may be a string or character literal alone (`"North"`,
+  `'w'`), which is both its name and its raw value, and a named constant given as a raw value counts as that constant's value.
+- **`#elseif`** stands between `#if` and `#else` or `#endif`, any number of times.
+- **Line breaks inside brackets.** A call, a parameter list, a tuple, a literal or a parenthesized expression may be written
+  across lines.
+- **Ranged typealiases in generic types.** A generic type, or an extension of one, may declare an `int`, `float` or `bits(n)`
+  typealias; each instance's values are a type of their own. A typealias of an instance names its generic type's typealiases
+  (`IntPool.Idx`, `IntPool.Items`).
+- **Interface extensions on enums and unions.** An enum or a union takes the methods that an extension of an interface it
+  implements adds, as a type does.
+- **Region bounds.** `where T implements sendable` or `isolated` on a generic type admits only type arguments that may cross
+  between threads (`E3215`).
+- **Types that contain themselves.** A record or union may hold its own type, directly or through other types, whenever a value
+  of it can exist: a list or a tree needs no container between (`var next as Option with Node`), and a list of any length is
+  freed and cloned in constant stack. A tree takes a stack frame for each level along its other children. A WebAssembly program
+  that drops or clones such a type needs an engine with tail calls.
+- **A `for` over a lent cursor.** A type whose `createIterator()` `returns borrowed` a cursor that it holds can be walked by
+  `for` through a `var` or a `mutates` parameter; each loop goes on where the last one stopped. 0.6.0 refused it (`E9000`).
+- **The scheduler trace returns.** `--async-trace` (on `build`, `execute` and `run`) builds a program that writes each event
+  of its green threads and processors, in Go's `runtime/trace` names, and `maxon monitor --filter=sched` prints them.
+- **Deadlock reports name the waits.** A deadlock now says what each waiting green thread waits for, such as
+  `main awaits a reply of Keeper.later`.
+- **A dump of a running program.** SIGQUIT (Ctrl-\) on Linux and macOS, or the event `Local\maxon-dump-<pid>` on Windows,
+  makes a program that runs the scheduler write the state of its processors, threads and green threads, and exit with 2.
+- **`h.isStopRequested()`** says, without waiting, whether a service was asked to stop, so a long message can end early.
+- **`PendingView.age(i)`** gives a shedding policy how long a queued message has waited.
+- **An `async` call takes a view**, such as a slice of an array. What the view borrows is lent until the `await`.
+- **Values that cannot be dropped cross interface handles.** A `File` or another such value is sent through `I.handle`, and
+  a failed send gives it back.
+- **The types a service makes can be named**, such as `Worker.work.awaitError` and, for a generic service,
+  `Box.request with Small`.
+- **Two testing variables of the runtime**: `MAXON_AFFINITY=I` runs a program on one logical processor (Windows and Linux),
+  and `MAXON_ASYNC_TRACE=held` makes the order of an `--async-trace` run on one processor repeatable.
+- **HTTP admission and TLS security.** `HttpHandler.admit` refuses a request from its head, before the body is read, with
+  `HttpAdmission.refused(answer)`, and `HttpExchange.security()` tells a handler whether the request came over TLS, and
+  with what protocol, cipher suite, ALPN protocol and client chain.
+- **More `String`, `Array` and `Option` operations.** `String.cutPrefix`, `cutSuffix` and `lines`; `binarySearch`,
+  `binarySearchBy` and `findFirstWhere` on `Array` and `ArrayView`, and `ArrayView.containsWhere`; `Option.holds`; and
+  `Slots.dropEmpty`.
+- **Integers in any base.** An integer type's `fromString` takes `base:` from 2 to 36 (the type `Radix`), and `fromDigits`
+  reads digits with no sign.
+- **Hex and Go-style quoting.** `Hex.encode` and `Hex.decode` (`HexError`), `Strconv.quote`, `appendQuote` and `quoteRune`,
+  `Unicode.isPrint` and `utf8AppendCodepoint`.
+- **A Markdown reader.** `MarkdownDocument.scan` reads a file's fenced blocks, comments and spec cases (`FencedBlock`,
+  `PlacedComment`, `SpecCase`, `MarkdownComment`, `CaseBlockRole`), and `Markdown` holds its line helpers.
+- **Certificates and digests.** `Certificate.raw` is the certificate's bytes, and `Digest.usesHardware()` says whether the
+  processor's SHA instructions compress its blocks.
+- **`TestCompiler`.** A test asks `TestCompiler.path()` for the compiler that runs it.
+- **A process named exactly.** `ProcessIdentity` is a process's id with its start, from `ProcessHandle.identity()` or
+  `ProcessEntry.identity()`. It prints as `<pid>@<start>`, and another process reads that text to `open()`, wait for or ask
+  about that process and no other that took its id.
+- **The program's own environment.** `Process.setEnvironmentVariable` and `Process.removeEnvironmentVariable`
+  change the program's own environment.
+- **The processor time of the whole machine.** `Process.machineCpu()` reads the busy and idle time summed over every
+  processor.
+- **More control of a child.** `StreamingSubprocess.spawnTraceable` chooses each standard stream (a pipe, inherited, none, or
+  stderr onto stdout); `Configuration.endsTreeAtExit` ends a child's tree at its exit and `exitTreeEnd` says what it ended;
+  `openProcess()` gives the child's `ProcessHandle`.
+- **Ending a run from outside it.** The `RunEnd` service ends the runs that hold its handle, as a deadline would, and
+  `Configuration.dumpGrace` first asks a Maxon child for the dump of its runtime's state.
+- **Linux programs from Windows.** `Wsl` builds the run of a Linux program in WSL's default distribution, so that a deadline
+  and a tree's end reach its Linux processes.
+- **Directories.** `Directory.createAll` and `Directory.createTemporary`, and `Directory.list(path, endingIn:)` to list only
+  the names with an ending.
+- **Files.** `File.readRange` reads part of a file, `FileStamp.of` tells whether a file changed since it was read, and
+  `FileLock.acquireAnnouncing` says that it is waiting before it waits.
+- **Path text.** `FilePath.isSeparator`, `rootLengthOf`, `joinedSpelling`, `toSlash` and `fromSlash`.
+- **Replacing files whole.** The `pidspace` module writes and replaces a file in one step through a name of its own beside
+  it, and tells which such leftovers belong to processes that have ended.
+- **Framed messages on a stream.** `readContentLengthFrame`, `writeContentLengthFrame` and `writeLineFrame` read and write
+  the `Content-Length` framing of the Language Server and Debug Adapter Protocols.
+- **`SharedSegment.withdraw`** removes the name that a publisher which ended without its drop left behind.
+- **Debugger interfaces on macOS.** `MachTask` drives a debuggee through its Mach task (memory, threads, registers,
+  exceptions).
 
-- The debugger runs on x64 and arm64 Linux, through `ptrace`: `maxon debug`, `maxon dap` and the MCP `debug_*` tools start a
-  program under it, as they do on x64 Windows and arm64 macOS, and `StreamingSubprocess.spawnTraceable` with `traced` starts a
-  child that stops at its `execve` under the calling thread's trace, where it threw `spawnFailed` on Linux.
-- A type may contain itself, directly or through other types, whenever a value of it can exist. A union with a case
-  that holds none of it (`var next as Option with Node`) needs no container between, so a list or a tree is written as a
-  record or a union that names itself. A list of any length is freed and cloned in constant stack. A tree takes a stack
-  frame for each level along its other children, so one millions of levels deep on another side ends in a stack
-  overflow. A WebAssembly program that drops or clones such a type needs an engine with tail calls.
+### Changed
+
+- **`maxon fix`** fixes a `.maxtest` file of tests, and `--choices` makes a change that the diagnostic names where it is the
+  author's to choose.
+- **Test results in JSON** name the project's `root` (and `roots` in a listing), and a failed test carries `failedAt`, the file
+  and line of the operation that ended it.
+- **The build cache** is bounded at 10 GiB, `maxon cache` reports each compiler's share and `cache records` lists what it
+  holds. Where the first cache root the environment names cannot be made, the compiler warns and works without a cache.
+- **Speed**: fewer allocations. A case that carries nothing allocates nothing, a union of at most seven cases that each carry
+  nothing or one heap value is one word with no box of its own, and an `Option with String` is the `String`'s own two words. 0.6.0
+  allocated a box for each.
+- **Speed**: faster emitted code and runtime. A `Map` or `Set` that grows moves each entry once, a copy of an array or a `String`
+  no longer zeroes its storage before writing it, a `String` that owns no memory is dropped and copied without a call, and a counted
+  loop is unrolled even where it holds checks.
+- **Programs are larger.** The smallest program, built with `--no-debug-info`, takes 74 KB on x64 Linux, 87 KB on arm64 Linux,
+  50 KB on x64 Windows and 116 KB on arm64 macOS, where 0.6.0 made 25 KB, 25 KB, 7 KB and 82 KB: the runtime that a program carries
+  does more.
+- **Layout is `maxon fmt`'s business.** The compiler requires only indentation, one statement per line, labels and directives
+  at the start of their line. Spacing and blank lines are not checked, `/* ... */` comments are accepted anywhere, and a
+  source file may start with a byte order mark.
+- A closure parameter written without a type takes the convention of the expected function type as well as its type, so
+  `function(xs) gives xs.push("b")` fits `function(mutates Names)`.
+- A borrowed result borrows only the arguments that the function may return a place of, read from its body: in
+  `pick(a, other: b)`, which returns only `a`, `b` may change while the result is used.
 
 ### Fixed
 
-- A comparison whose `equals` or `compare` returns a borrowed value (`returns borrowed bool`) reads the value: it tested the
+- At a stop in optimized code, the debugger's `locals` and `print` now read the locals of an inlined function, and show an array's
+  current elements inside a loop that keeps them in registers.
+- A build from the build cache could accept a program that `maxon check` refuses, as when an edit in one module stopped a
+  function from panicking: the executable then died on an illegal instruction.
+- The diagnostics of `maxon test` name your files, where they named copies of them under `.maxon/test/staged/`.
+- `maxon check` of a `.maxproj` or `.maxtasks` file reported `E3001: No 'main' function found`.
+- `maxon check --tests` and `maxon fix` of a project of tests that has no `main` reported `E3001`.
+- A test that awaits a promise whose function throws fails, naming the error and the line of the `await`; it crashed with
+  "raised an error that it does not handle".
+- Two types of one name in two modules (interfaces, or integer or float typealiases), or two modules that each extend `int`, `float`
+  or another shared type, could share one compiled function or table, so a program with no error ran the other module's method.
+- A throw out of the block of `if let x = try f()` (or `if var`) freed the value bound there twice, which corrupted the heap.
+- A copy of a field bound before the field is assigned (`let old = self.names.clone()`), with a check between them that could leave
+  the function, could free the field's value twice.
+- A closure that captured a `let` bound to a literal built the literal again: a call in it ran a second time, a `var` in it was read
+  as it was by then, and a name moved since ended the program with a nil pointer access.
+- On x64 a valid function could stop the compiler with `virtual register N is read but never defined`, for one a `panic` with several
+  interpolations of a module constant.
+- The time to check or build a program grew with the square of the width of a declaration (a record, enum or interface of thousands
+  of members).
+- `HeapStats` counts only the program's own allocations. In 0.6.0 a call such as `File.exists` counted the runtime's scratch memory,
+  on Linux a process's details and a search of the path for a program lowered `allocationsLive()`, and `threadAllocations()`,
+  `threadFrees()`, `threadBytes()` and `thread()` read the system thread's heap, counting what other green threads did on it.
+- A union case payload with no type (`a(x)`) is a syntax error, `E2010`; it crashed the compiler.
+- Parameter defaults that need each other are `E2012`, and so is a raw value whose closure reads what holds it; both crashed
+  the compiler.
+- A comparison whose `equals` or `compare` returns a borrowed value (`returns borrowed bool`) reads the value; it tested the
   address of the place, so `a == b` was true whatever the method said.
-- A `for` over a collection whose `createIterator()` takes `consumes self` gives the collection up to it: a failure that left
-  the loop through a `try` freed the collection a second time.
-- A comparison whose `equals` or `compare` throws, and a `Type from` a literal whose `init` throws, need a `try` as the written
-  call does (`E3057`), and an `init` with no parameter or several is `E3004` at a `Type from "text"`: each crashed the
-  compiler, as did a `Type from` a literal whose `init` takes a `lazy` parameter, which runs now.
-- `for x in value` finds a `createIterator()`, and a cursor's `current()` and `advance()`, that an extension of the type adds;
-  it was `E2015`.
-- Two values of one `frozen with T` type compare by their contents, as `a.equals(b)` does; `a == b` was `E3005`.
-- `Type from` a literal finds an `init` that an extension of the type declares, and a conformance that one states; they were
-  `E3004` and `E3005`. `Alias from "text"` of a generic
-  type's instance links; it was `E3104`.
-- `"{x:format}"` calls the `toString(format)` that a type parameter's bound or an interface value requires; it was `E3016`.
-- A `for` over a value of a type parameter with no `Droppable` bound, whose `createIterator()` takes `consumes self`, may fail
-  in its body; it was `E3919`, though the factory had taken the value.
-- On Linux, `File.writeText` and `File.writeBinary` of a FIFO whose reader is a child the program starts meanwhile no longer
-  hang: the write held the lock that every start of a child waits for across its open, its write and its close, so a reader
-  that opens the FIFO once started, or one whose standard input is the FIFO (`InputSource.file`) and which is written more
-  than a pipe holds, never started. No hold of that lock spans a wait on another process now: a whole file's write, a file
-  opened for writing and a child's output file are each held for their open and their close alone, and each is on the list
-  of files that a starting child closes before it runs its program. That list grows with the files open for writing, so an
-  open for writing no longer fails as too many open files once 256 are open (#805).
-- `File.writeText` and `File.writeBinary` throw when the close of the file fails (an `EIO` of NFS on its flush), as Go's
-  `os.WriteFile` does, where they reported success on every system.
-- `HeapStats.threadAllocations()`, `threadFrees()`, `threadBytes()` and `thread()` count the calling green thread's
-  allocations, frees and bytes, as the reference says. 0.6.0 read the heap of the system thread that ran the green thread,
-  so a figure counted whatever another green thread allocated on that thread meanwhile, as a service that ran while the
-  reader waited for its reply, and depended on which thread the scheduler chose.
-
-- A call of another module's generic with `Box with Meter`, or `Array with Meter`, whose conformance holds where `Meter`
-  implements an interface, compiles where only the caller sees `Meter`'s conformance, which 0.6.0 refused (`E3017` in the
-  callee's module), and a send of a message whose policy is a generic type, which the service's module binds by a
-  conformance that only it sees, compiles in any module that sends it, which was refused (`E3017` at the send): the module
-  that binds an instance decides its conformance (#638).
-
-- A `try` over a call that lends a place, with a value on a failure, in the condition of a `while`
-  (`while (try names.get(i) otherwise "none {i}").byteLength() > 0`) leaked the fallback it made on every pass but the last:
-  the fallback is now dropped where each evaluation of the condition ends.
-- A service's handle made the handle of an interface whose requirement a method of an extension of the service meets
-  (`h.handle as Logger.handle`, with `level` declared in `extension Holder` and not exported) stopped the compiler with an
-  internal error, "has no message 'level' after the verify stage held it to 'Logger'". It is `E3136` at the conversion: a
-  requirement that an interface handle sends is a message of the service's declaration.
-- `maxon lint` of a program with an error stopped with an internal error where a call left an argument to a default that
-  reaches what the error refused (`function f(n Amount = bad(1))`, with `bad`'s signature refused, called as `f()`: "no type
-  was recorded for the expression"; a default that spawns a service whose state lacks its `finish`). The caller is not
-  lowered, as a body that names the refused declaration itself is not.
-- A policy or a service whose `shed`, `admit` or `finish` only an extension of another interface it implements gave was
-  accepted by `check`, and `lint`, `execute` and `interp` stopped with an internal error ("an overload policy without
-  shed", "a service state that implements Ends has no finish"). It is `E3016` at the type's declaration.
-- `stopNow()` through the handle of an interface that is or extends `StopsNow` (`h.handle as StopsNow.handle`) handed the
-  interface handle to the runtime as the service's own handle: the program crashed with a nil pointer access, or under
-  `maxon interp` ran the queued messages and deadlocked at the owner's `wait()`. The handle's table has a stub that stops the
-  service at once, as it has one that shuts it down, and the call goes through it. The editor offers `stopNow` through such a
-  handle.
-- On Windows a wait for a child's exit could wait to its deadline, or after a deadline's kill forever, when the system did not
-  deliver the message of the child's job object that said the child had ended, which Windows does not promise to deliver. The
-  exit is now read from the child's process handle, which nothing can lose.
-- On Windows a deadline and `StreamingSubprocess.endTree()` could leave running, and still answer that the tree had ended, a
-  process that broke away from the child's job object (a fork of msys's `sh`) through a parent that had ended by then: the end
-  found it only through the job's messages, which Windows does not promise to deliver and which it kept for the job's first 512
-  processes. The child's tree is now what a job object holds that nothing of the tree leaves, and the end ends every process of
-  it.
-- On Windows a tree's end could end a process outside the tree: a deadline or `StreamingSubprocess.endTree()` one whose
-  parent's id had been taken by an unrelated process before the job's message about the tree's process of that id was read,
-  and any of them and `ProcessHandle.killTree()` the child of a process that took the id of a process of the tree that refused
-  to be opened. A child's tree is now its job object's members, and `killTree()` links a child to a process of the tree by its
-  id only while the end holds that id or its list of the processes names that process there.
-
-- A DER length whose octets run out throws `DerError`, an X.509 name whose hex digit is malformed throws
+- A comparison whose `equals` or `compare` throws, and a `Type from` literal whose `init` throws, need a `try` (`E3057`), and an
+  `init` with no parameter or several is `E3004` at a `Type from "text"`: each crashed the compiler. A `Type from` literal whose
+  `init` takes a `lazy` parameter runs.
+- `Type from` a literal finds an `init` and a conformance that an extension declares (they were `E3004` and `E3005`), and
+  `Alias from "text"` of a generic type's instance builds (it failed at the link).
+- `for x in value` finds a `createIterator()`, and a cursor's `current()` and `advance()`, that an extension adds (`E2015`).
+- A `for` over a collection whose `createIterator()` takes `consumes self` gives the collection up to it; leaving such a loop
+  could free the collection twice and crash. Over a value of a type parameter with no `Droppable` bound it compiles (`E3919`).
+- Two values of one `frozen with T` type compare with `==` (`E3005`).
+- A frozen interface value can be given to a type parameter bounded by its interface.
+- Generic code can put a `Box with T` into an interface value that holds `T` at an interface that `T`'s bound names (`E3126`).
+- A `where` extension's typealiases see its bounds: `typealias Keys = Set with T` compiles where the `where` gives what `Set`
+  needs (`E3017`).
+- A closure in generic code whose result holds a value of the type parameter in a tuple returns the right values for a number
+  or a record of numbers; the caller read wrong words.
+- `"{x:format}"` calls the `toString(format)` that a type parameter's bound or an interface value requires, and `"{v}"` of an
+  interface value calls a `toString` that an extension of the interface adds (both `E3016`).
+- A method with type parameters of its own that an interface's extension adds, and that takes one of them `consumes`, can be
+  called; it stopped the compiler.
+- A call through `Self.` of a function that a `static let` holds compiles (`E3004`).
+- On a value of an `extension int` method's receiver past `i64.max`, `toString` and `compare` read it as unsigned: `u64.max`
+  printed `-1` and sorted below 1.
+- A call of another module's generic with `Box with Meter` or `Array with Meter`, whose conformance holds where `Meter`
+  implements an interface, compiles where only the caller sees `Meter`'s conformance (`E3017`), and so does a send of a message
+  whose generic policy type the service's module binds by a conformance only it sees.
+- A `try` over a call that lends a place, with a value on failure, in a `while` condition no longer leaks the fallback on
+  each pass.
+- A map literal whose key or value expression throws after an earlier one made a fresh `String` frees that `String` once,
+  not twice.
+- Arrays of bare numbers of different ranges joined by a conditional or `match` give their right elements: `[1, 2] if c
+  else [300]` read `513`.
+- A `let` bound to a literal of bare numbers can be read after it was bound to another name; it was `E3102`.
+- Rare hangs of the scheduler under load are fixed: a green thread readied or a deadline passing at the wrong moment could
+  be left waiting for good, a sender slowed by backpressure could end the program in a false deadlock, and a preemption
+  could be lost.
+- `stopNow()` through the handle of an interface that is or extends `StopsNow` crashed with a nil pointer access.
+- Generic services: a message built from the type parameter under `Latest` or `DropOldest`, a message posted by a timer or a
+  watch, and a generic service that implements `Ends` crashed the compiler. `Box.Message` can be written inside `Box`,
+  and a service's message and send-error unions have `unionCases`.
+- A handle converted to an interface handle whose requirement only an extension of the service meets crashed the compiler;
+  it is `E3136`.
+- An `async` call that passes more than eight words of arguments crashed the compiler.
+- `Json.parse` of a string whose `\u` escape holds a byte that is not a hex digit, or whose text ends inside the escape,
+  throws `JsonError.invalidEscape` or `unexpectedEof`, where it ended the program with `panic: out of range`.
+- A DER length whose octets run out throws `DerError`, an X.509 name with a malformed hex digit throws
   `X509Malformation`, and the resolver passes on the error of reading an answer's name, where each panicked with an
-  overflow message, since one handler covered the call and the arithmetic around it.
-- A call that asks the system about a path or an open file keeps its scratch (the system's status record, a C or UTF-16
-  copy of the path, a link's target, a signal's action) out of `HeapStats`' counts, as every record of the runtime's that the
-  program never owns is kept out: `File.exists`, `File.info`, `File.modeWord`, `File.readLink`, `File.setTimes`,
-  `Directory.isDirectory`, `Directory.exists`, a file's size, and on Windows every call that takes a path. Each counted
-  an allocation or two, on Linux and macOS a status record and on Windows its path, and since the call can resume on another
-  thread, the thread that freed the scratch was not always the one that counted it. The calls on a process keep theirs out
-  too: `ProcessHandle.details()`, `hasEnded()`, a signal, an open, a listing of the processes, the end of a tree, the search
-  for a program on the path, an `InterruptWatch`, and on Windows the program's arguments and every call that passes or reads a
-  UTF-16 text (an environment variable, shared memory, a child's command line, a directory's resolved path). On Linux the
-  details freed the C copy of each `/proc` path they read through the counted free, so `HeapStats.allocationsLive()` fell by
-  three at every call, and on Linux and macOS a search for a program on the path (`Subprocess.run` of a bare name) freed the
-  path it found the same way, so the count fell by one. The rest of the runtime's scratch is kept out the same way, so every
-  total `HeapStats` gives (`allocationsMade()`, `allocationsLive()`, `bytesAllocated()`, the thread's and the process's
-  allocations, frees and bytes, `thread()` and `process()`) counts only the program's own boxes: formatting a float, hashing,
-  spawning a process or running one, a socket's calls, the TLS trust store's verification, logging, debugging a process and
-  reading the control group's CPU quota each counted scratch of their own.
-- A program that keeps more services live at once than the service table holds (about 67 million) ends with `fatal error:
-  more services live at once than the service table holds` and exit code 70, as one with more log sinks than their table holds
-  does. It ended with that text as a `panic:` and exit code 1.
-- A test whose body awaits a promise whose function throws reports the error and the line of the await, and fails, as it
-  does for a call that throws. It crashed with "raised an error that it does not handle".
-- A map literal whose key or value expression throws, after an earlier key or value of its column made a fresh `String`,
-  frees that `String` once. It freed it twice, once with the column and once as the element's own pending drop.
-- `Process.environmentVariable` of a name that holds a NUL finds no variable on every system, as Go's `Getenv` does, and on
-  Linux and macOS neither does one that holds an `=`. On Windows a name with a NUL found the variable named by its bytes
-  before the NUL. On Linux and macOS a name with an `=` found the variable before it when its value started with the rest
-  (`A=1` gave `2` where `A` is `1=2`), and the name of an entry, a NUL and the name of the entry after it in memory gave that
-  entry's value, after reading past the end of the first.
-- `Json.parse` of a string whose `\u` escape, or the low half of its surrogate pair, holds a byte that is not a hex digit
-  throws `JsonError.invalidEscape`, and one whose text ends inside such an escape throws `JsonError.unexpectedEof`. Both
-  ended the program with `panic: out of range`.
-- A line break inside brackets straight after `otherwise` and a character literal opens a block handler: `f(try g() otherwise 'a'`
-  with the rest of the call on the next line gave the character as the handler's value in 0.6.0, and now takes the lines after
-  the break as the handler's block, as it does for the label of any `otherwise` written inside brackets. Only a label straight
-  after `otherwise` or `otherwise (e)` does: a character literal that ends a line anywhere else, as in `[try g() otherwise 'a',`
-  with `'b'` on the next line, is still a value, and so is the handler's.
-  Fix: put what follows the character literal on its line, or write the literal in parentheses: `otherwise ('a')`.
-- Dropping a value that held promises below another holder let coroutines run that had not started: 0.6.0 cancelled only the
-  promises an array or a record held itself, and waited for each of the others, those of a record in a record, of a union's
-  payload, or of the elements a `clear()` or a `truncate(n)` gave up, before it cancelled the next.
-  The drop now cancels every promise the value holds, at any depth, before it waits for any, so none of their coroutines that
-  has not started starts.
-  Fix: `await` a promise whose coroutine must run before what holds it is dropped.
-- A message of a generic service that holds a value built from its type parameter compiles under `Latest`, `DropOldest` or
-  a program's own `CoalescingPolicy`, and where `stopNow()` can end the service with it waiting: the compiler crashed.
-- A message posted to a generic service, by a timer, a ticker or a watch of another service's end, is handled: every such
-  program crashed the compiler, or was refused with `E3005` where the message held a value built from the type parameter.
-- A generic service that implements `Ends` runs its `finish`, where the compiler crashed.
-- `Box.Message` can be written inside a generic service `Box`, where it was `E2015`, so a field of the service can hold a
-  program's own shedding policy or `PerClientFair`.
-- A case of a generic service's message union that nothing types, `let m = Box.Message.told("x")`, compiles where the union
-  has a case that holds a value of the type parameter: the compiler crashed.
-- A service's message union, the error of a send and the built-in `WaitDeadline` and `FileCreatedTime` have `unionCases`,
-  as a written union with a payload does, and a union's `unionCases` can be written as a type after a service's `Message`
-  or `request` union, after a send's error and after a generic union: `Box.Message.unionCases`.
+  overflow message.
+- `HttpServer` sees at once that a client has closed its sending side right after a keep-alive request, where the
+  connection stayed open until the idle timeout (75 seconds by default).
+- An `HttpServer` connection's timer reads what has arrived before it acts, so a request that lands as an idle or head
+  deadline passes is no longer lost to a connection reset.
+- On Windows a wait for a child's exit could last to its deadline, or for ever after a deadline's kill, when the system did
+  not deliver its job's message that the child had ended.
+- On Windows a deadline and `StreamingSubprocess.endTree()` could leave a process running (a fork of msys's `sh` among them)
+  and still answer that the tree had ended, and these and `killTree()` could end a process outside the tree that had taken
+  the id of one inside it.
+- On Linux, `File.writeText` and `File.writeBinary` of a FIFO whose reader is a child the program starts meanwhile no longer
+  hang, and opening a file to write no longer fails once 256 are open for writing.
+- `File.writeText` and `File.writeBinary` throw when closing the file fails (an NFS flush's `EIO`), where they reported
+  success.
+- `Process.environmentVariable` of a name with a NUL, or on Linux and macOS with an `=`, finds no variable, where it could
+  give another variable's value or read past one.
 
 ### Removed
 
-- `httpDeclaredBodyLength`, `httpParseRequestHead` and its `HttpRequestHead` (net/http), which nothing in the library
-  called: `HttpServer` reads a request's head and frames its body with `parseRequestHead`.
-- `__Builtins.endChildrenWithProcess()`, which ended the processes a program started when it ended: the tree of every attached
-  run ends with the program without it.
+- `maxon scale-test`, which 0.6.0 listed as returning, is not a command: it and `verify-recheck` and `verify-warm-rebuild` were
+  for work on the compiler, whose own build tools now measure and check the same.
+
+### Host differences
+
+- A `ProcessHandle`'s exit code is a value on Windows only. On Linux and macOS `waitExit` says `unsupported` for the code of
+  every process, a child of this program included.
+- `ExitCode` is 0 to `u32.max` on Windows and 0 to 255 on Linux and macOS.
+- `killTree` on Linux ends every process it finds, not every descendant: a grandchild whose parent has exited is found only
+  if it is in a process group that the root leads. On macOS it ends only the live members of the process group held for the
+  root. On both, a tree whose root has ended is `notFound`; the orphans of an ended root are found on Windows only.
+- The tree of a child's run, which its deadline and `endTree()` end, is every process the child started, and theirs, on
+  Windows and Linux, and only the process groups the run holds on macOS. A `runDetached` that a member of a run makes ends
+  with that run on Windows and Linux and survives it on macOS.
+- A Linux listing's resident figure is approximate, and can read low or 0 for a small process; the `details()` of an opened
+  process is exact.
+- `terminate` on Windows is the close of the console, and a logoff or a shutdown only where the system delivers one to the
+  program, which it does to a service and not to an interactive console program.
+- Windows signals only `kill` through a `ProcessHandle`, and watches only `interrupt` and `terminate`.
+- On macOS a wildcard listen may share its port with another program's 127.0.0.1 listener. This is Go's behaviour, kept.
 
 ## 0.6.0 — 2026-12-05
 

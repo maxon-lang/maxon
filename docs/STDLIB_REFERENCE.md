@@ -38,7 +38,7 @@ end 'main'
 |------|----------|
 | [Core](#overview) | [Core Functions](#core-functions) |
 | [Text](#string) | String, Character, Ascii, Unicode, CharacterSet, Strconv, Markdown |
-| [Collections](#array) | Array, List, Map, Set, Cell, Option, FixedArray, Range, Iterators, Interfaces |
+| [Collections](#array) | Array, List, Map, Set, Cell, Table, Option, FixedArray, Range, Iterators, Interfaces |
 | [I/O and processes](#file) | File, FilePath, Directory, Console, Stream, CommandLine, Log, Process, Process Management, Interrupts, Subprocess, SharedMemory, Pid Space, Debuggee, Sampler |
 | [Network](#tcpclient) | TcpClient, TcpListener, HttpClient, HttpServer, URL |
 | [Data](#json) | Json, Base64, Hex, Pem, Der, Sha2, Hmac, Hkdf, Rsa, Aead, AesGcm, ChaCha20Poly1305, Aes, ChaCha20, Poly1305, X25519, Ed25519, EcdhP256, Ecdsa, EcdsaP256, EcdsaP384, Hasher |
@@ -1235,6 +1235,173 @@ A `SlotMapIterator` yields each element lent, skipping the free slots:
 |--------------------------|---------|--------|-------------|
 | `current()` | `borrowed T` | — | The element at the position. |
 | `advance()` | — | `IterationError` | Moves to the next element that a key names; `exhausted` after the last. |
+
+## Table
+
+`Table with (K, T)` is a grow-only array whose elements are named by keys of a type of their own. The range analysis proves
+that a key names an element, so `get` and `set` test nothing when the program runs and need no `try`. A graph, a tree or an
+arena of nodes that name each other is a table and keys. [`SlotMap`](#slotmap) is the keyed store that removes elements.
+
+The key `K` is a typealias of its own that implements the built-in `TableKey` over its whole range,
+`int(0 to i64.max)`; any other key is **E3005**. A plain integer is not a `K`, and each table's key type keeps its keys
+apart from another's.
+
+```maxon
+typealias NodeKey = int(0 to i64.max) implements TableKey
+
+type Node
+	export var name as String
+	export var next as Option with NodeKey
+
+	static function create(consumes name String) returns Self
+		return Self{name: name, next: Option.none}
+	end 'create'
+end 'Node'
+
+typealias Nodes = Table with (NodeKey, Node)
+
+function main() returns ExitCode
+	var nodes = Nodes.create()
+	let a = nodes.push(Node.create("a"))
+	let b = nodes.push(Node.create("b"))
+	nodes.get(a).next = Option.some(b)
+	nodes.set(b, value: Node.create("c"))
+	for k in nodes.keys() 'each'
+		print("{k}={nodes.get(k).name} ")
+	end 'each'
+	print("{nodes.count()}\n")
+	return 0
+end 'main'
+```
+
+Output: `0=a 1=c 2`.
+
+| Member | Returns | Throws | Description |
+|--------|---------|--------|-------------|
+| `Table.create()` | `Table` | — | An empty table, called through a typealias of the instance. There is no `create(n)`. |
+| `count()` / `isEmpty()` | `Count` / `bool` | — | How many elements the table holds. |
+| `reserve(mutates self, minCapacity ElementIndex)` | — | — | Makes room for at least `minCapacity` elements. |
+| `push(mutates self, consumes value T)` | `K` | — | Adds the element and gives its key. |
+| `get(key K)` | `borrowed T` | — | Lends the element, to change where the table may change. |
+| `set(mutates self, key K, consumes value T)` | — | — | Replaces the element. `T` is `Droppable`. |
+| `check(key K)` | `K` | `ArrayError` | Gives `key` back as a key of this table; `indexOutOfBounds` at or past the count. |
+| `keys()` | `KeyRange with K` | — | The run of keys from 0 up to the count. |
+| `keys(from: a)` | `KeyRange with K` | — | The run from `a` up to the count. |
+| `keys(from: a, to: b)` | `KeyRange with K` | — | The run from `a` up to `b`, with `a <= b <= count()` proven where it is made (**E3057**). |
+| `side(consumes value V)` | `SideTable with (K, V)` | — | A side table with a copy of `value` for each key. `V` is `Copyable`. |
+
+`for x in table` lends each element, as an array's loop does. Nothing removes an element, so a key stays a key of its table
+while the table lives. A lent element does not outlive a change of the table (**E3186**).
+
+A `KeyRange with K` is a value that a program stores, passes and walks: `for k in run` gives each key of it, and holds no
+borrow of the table, so the body may push. Only a table makes one (**E3076**).
+
+### Which keys are known
+
+`get` and `set` take a key that the compiler knows is one of that table's; any other is **E3057**. A key is known where:
+
+- the table's `push` gave it;
+- it is the variable of a `for` over the table's `keys()`;
+- `let key = try table.check(k) otherwise ...` gave it, and the failure leaves. Bind the result before passing it to `get`;
+- it is read out of the table's [owner](#the-owner-of-a-table);
+- it is a parameter of a function whose parameters hold exactly one table of its key type.
+
+The last is a [precondition](LANGUAGE_REFERENCE.md#preconditions) that the function states with no line of its own,
+`requires k < t.count()`, and every call proves it (**E3976**). With two tables of the key type among the parameters, a
+`requires` line says which one. A `KeyRange` parameter is tied the same way, by its end. A requirement of an interface ties
+its parameters likewise, and a method that meets several requirements has the same ties from each (**E3977**). A message of
+a service has no tie to a table of the service's state: it converts such a key with `check`.
+
+A call that only grows a table keeps its keys known. Replacing the table, or passing it to a call that may replace it, ends
+them. A clone is another table, whose keys `check` gives.
+
+### The owner of a table
+
+A record with a `Table` field owns that table, and holds at most one table of each key type (**E3005**). Every key,
+`Option` of a key and `KeyRange` of that type that the record holds, in any field or element, is a key of its table. The
+compiler proves each at the store and knows it at the read:
+
+```maxon
+typealias NodeKey = int(0 to i64.max) implements TableKey
+
+typealias Weight = int(0 to 1000)
+
+typealias Weights = Table with (NodeKey, Weight)
+
+typealias Keys = Array with NodeKey
+
+type Graph
+	export var weights as Weights
+	export var roots as Keys
+
+	static function create() returns Self
+		return Self{weights: Weights.create(), roots: Keys.create(0)}
+	end 'create'
+
+	function addRoot(mutates self, weight Weight)
+		self.roots.push(self.weights.push(weight))
+	end 'addRoot'
+
+	function firstWeight() returns Weight
+		let k = try self.roots.get(0) otherwise return 0
+		return self.weights.get(k)
+	end 'firstWeight'
+end 'Graph'
+
+function main() returns ExitCode
+	var graph = Graph.create()
+	graph.addRoot(3)
+	print("{graph.firstWeight()}\n")
+	return 0
+end 'main'
+```
+
+The variable of a `for` over an array of keys is not known to be the table's; convert it with `check`.
+
+These are **E3057**:
+
+- a stored key that is not proven, such as a number (`roots.push(0)`), and `resize(n)` on an array of keys;
+- a key stored, or a table replaced, through a method that lends a place in a value holding the owner, or through a
+  requirement: the call does not name the owner;
+- a part of the owner passed to a call that may store a key in it: pass the owner;
+- the table replaced alone, or passed to a call that may replace it, while the owner holds keys of it: replace the owner
+  whole.
+
+### SideTable
+
+`SideTable with (K, V)` holds one value for each key of the table it was made from, such as a mark for each node of a graph.
+`table.side(value)` makes it.
+
+| Member | Returns | Description |
+|--------|---------|-------------|
+| `count()` | `Count` | How many values it holds. |
+| `get(key K)` | `borrowed V` | Lends the value for the key. |
+| `set(mutates self, key K, consumes value V)` | — | Replaces the value. `V` is `Droppable`. |
+| `extend(mutates self, to: table)` | — | Grows it to the table's count, each new value a copy of the one it was made with. |
+
+A key of the table reads and writes a side table only where `side()` made it, or `extend(to:)` grew it, after the table last
+grew; otherwise `get` and `set` are **E3057**. A function that takes a side table beside the one table of its key requires
+`s.count() >= t.count()`, which every call proves (**E3976**). A `for` does not walk a side table (**E3005**): walk the
+table's `keys()`.
+
+```maxon
+typealias NodeKey = int(0 to i64.max) implements TableKey
+
+typealias Nodes = Table with (NodeKey, String)
+
+function main() returns ExitCode
+	var nodes = Nodes.create()
+	let a = nodes.push("a")
+	var marks = nodes.side(false)
+	marks.set(a, value: true)
+	let b = nodes.push("b")
+	marks.extend(to: nodes)
+	print("{marks.get(a)} {marks.get(b)}\n")
+	return 0
+end 'main'
+```
+
+Output: `true false`.
 
 ## Option
 
@@ -3187,7 +3354,7 @@ comes. It costs a service, one posted message per signal and one held reply per 
 | `whenSignalled()` | `Promise with (Signal, ReplyStopped)` | Answered at once with the lowest pending signal, taken, or else with the next signal to come, which answers every request then waiting. |
 | `take()` | `Signals` | Takes the pending signals without waiting. |
 
-The alarm's end, `shutdown()` and `wait()`, cancels the watch, so the signal's default is back, and fails a request still waiting with
+The alarm's end, `handle.shutdown()` then `wait()`, cancels the watch, so the signal's default is back, and fails a request still waiting with
 `serviceStopped`. An `awaitAny` array holds promises of one type (`E3098`), so work of another type is joined through a coroutine that awaits the
 reply and gives the work's type.
 
@@ -3575,7 +3742,7 @@ which comes after the process has left the job's count. What still runs at the b
 ### RunEnd
 
 `RunEnd` is a service, the end of a run that its caller asks for, as Go's `context` is for `exec.CommandContext`.
-`spawn RunEnd.create()` gives its owner, the cancel, which the scope that holds it ends (`shutdown()` then `wait()`), and its
+`spawn RunEnd.create()` gives its owner, the cancel, which the scope that holds it ends (`handle.shutdown()` then `wait()`), and its
 `handle`, which a `Configuration` holds in `runEnd`, a `StreamingSubprocess` takes with `setRunEnd`, and `runChildFedAfterLine`
 takes as `runEnd`. `end()`, sent from any green thread, ends the child of every run that holds the handle as its deadline would:
 the child is asked for its dump where it has a `dumpGrace`, its whole process tree is ended, the run's own ends of the child's pipes are closed once the run has read every byte they held at the end (so a process outside the tree that holds them, on macOS one the child started, which leads a group of its own, does not hold the run, and nothing the child wrote before the end is lost), and `run()` throws `timeout` or

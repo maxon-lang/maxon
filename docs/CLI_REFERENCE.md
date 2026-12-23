@@ -707,7 +707,7 @@ arm64-linux and arm64-macos, and this compiler runs on <host target>`, and the a
 |------|---------|
 | `0` | Success |
 | `1` | The command ran and failed: a compile error, a failing check, a command line it cannot act on |
-| `2` | A command that needs a path was given none (its usage line is printed); `check --verify-ir` without `--codegen`; for `maxon breaking-changes`, `maxon coverage`, `maxon dupescan`, `maxon heap`, `maxon profile` and `maxon test`, a command line refused before the command runs (for `test`, `1` is a failed or empty selection, and for `breaking-changes` a question it cannot answer); and, for `maxon test`, a run that could not happen |
+| `2` | For `maxon breaking-changes`, `maxon coverage`, `maxon dupescan`, `maxon heap`, `maxon profile` and `maxon test`, a command line refused before the command runs (for `test`, `1` is a failed or empty selection, and for `breaking-changes` a question it cannot answer); and, for `maxon test`, a run that could not happen |
 | `7` | With `--exit-on-stdin-eof`, a program the command ran could not be ended when its standard input closed: a line on standard error names it |
 | `130` | With `--exit-on-stdin-eof`, the command was ended when its standard input closed, every program it ran ended with it |
 
