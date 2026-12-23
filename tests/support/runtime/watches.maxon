@@ -173,11 +173,16 @@
 	export let mostHeldWakes = 30 as Count
 
 	// heldQuietly is whether the waits that a test holds yield nothing and wake few threads while the caller sleeps for
-	// heldWindowNanos: a wait that looks, sleeps and looks again wakes a thread at each look.
+	// heldWindowNanos: a wait that looks, sleeps and looks again wakes a thread at each look. Where they do not, it writes both counts.
+	// Each wait is parked before the call: one that still runs may yield on its way to its park, as after a blocking call whose
+	// processor another thread took meanwhile (idleProcOrQueued).
 	export function heldQuietly() returns bool
 		let before = schedCounter(schedCounterParkWakes)
 		let yields = globalPushesOverSleep(schedulerOfThread(), nanos: heldWindowNanos)
-		return yields == 0 and __Raw.wrappingSub(schedCounter(schedCounterParkWakes), right: before) <= mostHeldWakes
+		let wakes = __Raw.wrappingSub(schedCounter(schedCounterParkWakes), right: before)
+		if yields == 0 and wakes <= mostHeldWakes then return true
+		write(standardOutputStream, text: "the held waits were not quiet: {yields} yields, {wakes} threads woken\n")
+		return false
 	end 'heldQuietly'
 
 	// requireHeldQuietly fails, naming the wait that the test holds, unless it is heldQuietly.
