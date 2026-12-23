@@ -72,11 +72,10 @@ processors.
 
 ### ⛔⛔ THESE CASES ASSERT THE PROCESSOR COUNT, NOT THE WORKER COUNT — WHICH READS EITHER WAY DEPENDING ON MACHINE LOAD
 
-`Scheduler.counters().maxActiveWorkers` is the scheduler's own high-water mark of concurrently-active
-worker Ms, and a case asserting `Scheduler.counters().maxActiveWorkers > 1` passes under `--filter=sched-default-procs`
-and fails in the full suite with nothing wrong with the scheduler. Under a full run — spec workers
-competing for the cores — a short spawn-driven program can drain its own ring and finish before
-`__sched_wake_or_spawn` ever needs a second M, so at four processors the mark legitimately stays 1.
+`Scheduler.counters().maxActiveWorkers` is how many worker Ms the scheduler has started, and how many a program
+that spawns services starts depends on when each M finds its work: a wake while another M spins starts none, and
+one that comes as an M has given its processor up and not yet joined the idle ones starts one more, so the count
+may stay below the processors or pass them with nothing wrong with the scheduler.
 **A case that reads either way depending on what
 else the machine is doing is worse than no case**: it teaches every later reader to re-run the suite rather
 than believe it.
@@ -86,9 +85,9 @@ than believe it.
 once, inside `__sched_init_procs`, before a single green thread runs and without consulting the workload.
 How many worker Ms get built out of those Ps is a consequence of the WORK — the scheduler's business, not
 the marker's promise. `Scheduler.counters().maxActiveWorkers` is honest about what it is, a
-measurement of an outcome; it belongs in cases that can tolerate one, like
-`builtins-cpu-parallel.md`'s `sched-max-active-workers-is-one-under-async`, whose program builds no second M
-unless the system monitor starts one, and reads the monitor's counters to say which.
+measurement of an outcome; it belongs in cases whose program fixes what they read of it, like
+`builtins-cpu-parallel.md`'s `sched-max-active-workers-passes-one-at-an-await-s-handoff-at-two-processors`, which reads
+it in the coroutine that the first wake is made for, and pins it from below alone.
 
 ### What the four cases below share, and why they can share it
 

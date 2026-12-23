@@ -175,7 +175,7 @@ Every field is a `SchedulerEventCount` (`int(0 to u64.max)`) summed over every p
 |-------|--------|
 | `steals` | Green threads a worker took from another processor's run queue. |
 | `retakes` | Processors the system monitor took back from a machine stuck in a long kernel call. |
-| `maxActiveWorkers` | The most worker machines ever active at once; at least 1. |
+| `maxActiveWorkers` | How many worker machines were started, `main`'s own among them; at least 1, and there may be more than processors. |
 | `recycledThreads` | Green-thread records a spawn took from the free list, in place of a fresh one. |
 | `timerStarts` | Machines the monitor started for a timer no running machine would fire in time. |
 | `syscalls` | Kernel calls entered by a machine holding a processor, where the monitor could retake it. |

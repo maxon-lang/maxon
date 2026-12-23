@@ -15,7 +15,7 @@ declares. This spec pins two QUERIES:
 | Intrinsic | Meaning |
 |---|---|
 | `__Builtins.cpuCount()` | how many logical CPUs the OS reports for this MACHINE, as an `int`, never below 1 |
-| `__Builtins.schedMaxActiveWorkers()` | the high-water mark of concurrently-active green-thread worker Ms this PROCESS has had, as an `int`, never below 1 |
+| `__Builtins.schedMaxActiveWorkers()` | how many green-thread worker Ms this PROCESS has started, `main`'s own among them, as an `int`, never below 1; none ends, and there may be more than processors |
 
 Both take no arguments. The multicore stress harness reports the processor count as `cpucount=` and the
 number of worker machines the scheduler started as `workers=`. A worker counts even if it finds no work.
@@ -296,11 +296,11 @@ error E3104: specs/builtins-cpu-parallel/builtins-cpu-parallel.the-raw-pin-pair-
 <!-- test: builtins-cpu-parallel.sched-max-active-workers-is-one -->
 <!-- tier: stdlib -->
 A program that never spawns anything runs on one M — its own — whatever processor count the scheduler
-resolved, so the high-water mark of concurrently-active worker Ms is 1. The
+resolved, so the count of worker Ms is 1. The
 `>= 1` half is the contract's floor; the `== 1` half is this runtime's reading of it. ⚠ **THE CLAIM IS ABOUT
 THIS PROGRAM AND NOT ABOUT THE DEFAULT**, which is the machine's processor count: a worker M is started by a
 ready that wakes a machine for an idle processor (`wakeProc`), and this program produces none — see the next case,
-whose coroutines do, and which reads 2.
+whose handoff does, and which reads at least 2.
 
 ⭐ **THE COUNTER IS THE NUMBER OF MACHINES THE SCHEDULER HAS STARTED**, and a program that asks for it runs the
 scheduler, whose first machine is `main`'s own. This program starts no other, so it reads 1.
@@ -321,18 +321,52 @@ end 'main'
 3
 ```
 
-<!-- test: builtins-cpu-parallel.sched-max-active-workers-is-two-under-async-at-two-processors -->
+<!-- test: builtins-cpu-parallel.sched-max-active-workers-passes-one-at-an-await-s-handoff-at-two-processors -->
 <!-- tier: stdlib -->
 <!-- procs: 2 -->
-**The handoff at `await` wakes a worker for an idle processor, as Go's `wakep` does.** A
-program that starts two coroutines, runs them and awaits them reads two concurrently-active worker Ms at two
-processors: the ready of the first coroutine finds the second processor idle and starts a machine for it, and the
-counter is the high-water mark of machines started, so the start counts whether or not that machine ever finds work.
-The same program reads 1 at one processor, where no processor is idle to wake a machine for. The processor count is
-pinned because it is the cause: the default is the machine's own count, and what the case is about is the wake, not
-the number of cores.
+**The handoff at `await` wakes a worker for an idle processor, as Go's `wakep` does.** An `async` call wakes nobody, so
+`main` reads 1 before its first `await`. That `await` hands the strand to the first coroutine: its ready finds the second
+processor idle and no machine spinning, and starts and counts a machine for it on `main`'s own thread, before `main` parks.
+No other machine exists that could run the coroutine sooner, so the coroutine reads at least 2, whether or not the new
+machine has run yet or ever finds work. Each coroutine reads the counter itself, since a read after both awaits could not
+tell this wake from the one that a coroutine's finish makes.
+
+⚠ **2 IS THE LEAST AND NOT THE COUNT.** A machine that finds no work gives its processor up before it joins the idle
+machines, and a wake between the two finds a processor idle and no machine to hand it to, so it starts a third, as Go's
+`startm` does. So the count may pass the number of processors, and no case may pin it from above here.
+
+The processor count is pinned because it is the cause: the default is the machine's own count, and what the case is about
+is the wake, not the number of cores.
 ```maxon
 function work(n ExitCode) returns ExitCode
+	let workers = __Builtins.schedMaxActiveWorkers()
+	if workers < 2 then panic("{workers} worker(s) as coroutine {n} runs: the handoff woke none for the idle processor")
+	return try n + 1 otherwise panic("out of range")
+end 'work'
+
+function main() returns ExitCode
+	let first = async work(1)
+	let second = async work(2)
+	let workers = __Builtins.schedMaxActiveWorkers()
+	if workers != 1 then panic("{workers} workers before the first await")
+	let a = await first
+	let b = await second
+	return try (a + b) as ExitCode otherwise panic("out of range")
+end 'main'
+```
+```exitcode
+5
+```
+
+<!-- test: builtins-cpu-parallel.sched-max-active-workers-stays-one-under-async-at-one-processor -->
+<!-- tier: stdlib -->
+<!-- procs: 1 -->
+The same handoffs at one processor find none idle to wake a machine for, so `main`'s own machine runs both coroutines and
+every read is 1.
+```maxon
+function work(n ExitCode) returns ExitCode
+	let workers = __Builtins.schedMaxActiveWorkers()
+	if workers != 1 then panic("{workers} workers as coroutine {n} runs")
 	return try n + 1 otherwise panic("out of range")
 end 'work'
 
@@ -342,15 +376,12 @@ function main() returns ExitCode
 	let a = await first
 	let b = await second
 	let workers = __Builtins.schedMaxActiveWorkers()
-	var score = try (a + b) as ExitCode otherwise panic("out of range")
-	if workers == 2 'twoMsWhereAProcessorIsIdle'
-		score = try (score + 2) as ExitCode otherwise panic("out of range")
-	end 'twoMsWhereAProcessorIsIdle'
-	return score
+	if workers != 1 then panic("{workers} workers after both awaits")
+	return try (a + b) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
-7
+5
 ```
 
 <!-- test: builtins-cpu-parallel.sched-max-active-workers-arity-checked -->
