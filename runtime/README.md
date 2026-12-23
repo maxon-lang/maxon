@@ -345,6 +345,13 @@ goroutine's is. Where it differs from Go, and why:
 - **A hand-off answers an ask for a spinning thread.** `handOffProc` reads the ask (Go's `sched.needspinning`) in the hold of the
   lock that would idle the processor, as the search for work does, and starts a spinning thread on it. Go's handoffp reads only the
   global run queue there, so a green thread may wait on a running processor's ring beside the one just idled.
+- **What the parking protocol owes can be asked, and only the machine model asks.** `schedOwed` (`deadlock.maxon`) is Go's
+  `checkdead` extended from "can anything run" to "does anything wait that a thread was to have taken": a queued green thread with a
+  processor idle, or an idle processor's timer that nobody in the event queue waits for. Its answer is one code of the ABI table
+  (`owedNothing` and its siblings): why the instant is not judged, that nothing is owed, or what is. No code calls it and no program
+  holds it: the link of an image for the machine model keeps it as a root (`backend.RuntimeOptions.forModel`), and the model runs it
+  where every thread is blocked. It only loads, and it reads the scheduler through the functions that the scheduler itself decides by.
+  A change to a park, a wake, the idling of a processor or the event queue's claim changes it too, where the change moves what it judges.
 - **Park and ready carry a permit.** A ready that comes before its green thread has parked makes the next park return at
   once, where Go's gopark relies on the waker finding the waiter under a lock its unlockf releases: the runtime's waits
   (await, sleep, an event entry) and a test's own then need no lock of their own.

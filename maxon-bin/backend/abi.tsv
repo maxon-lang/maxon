@@ -575,7 +575,7 @@ const	schedEventWakeSigOffset	24	words	runtime	-	where the scheduler's record ho
 const	schedEventWaitersOffset	25	words	runtime	-	where the scheduler's record holds how many green threads wait on an event entry, stepped atomically.
 const	schedExitClaimOffset	26	words	runtime	-	where the scheduler's record holds the claim of exiting and stopping threads (Go's suspendLock), a runtime lock's word (lock2): the monitor tries it while a thread it stops is suspended, and a thread that ends the process takes it for good (takeExitClaim, which stores its claimant in schedExitingOffset), so ExitProcess never meets a thread the monitor suspended.
 const	schedMainThreadOffset	27	words	runtime	-	where the scheduler's record holds the main thread's context.
-const	schedMonitorOffset	28	words	runtime	-	where the scheduler's record holds the monitor's context (Go's sysmon).
+const	schedMonitorOffset	28	words	runtime model	-	where the scheduler's record holds the monitor's context (Go's sysmon).
 const	schedRegistersOffset	29	words	runtime	-	where the scheduler's record holds the CONTEXT the monitor reads and sets a thread's registers in, on Windows, and after it the MEMORY_BASIC_INFORMATION the monitor asks of the page of the word a stop writes.
 const	schedCarveNextOffset	30	words	runtime	-	where the scheduler's record holds the next free byte of the block the green threads' records are carved from, under the lock.
 const	schedCarveEndOffset	31	words	runtime	-	where the scheduler's record holds the end of that block.
@@ -764,6 +764,28 @@ const	schedSemTableOffset	142	words	runtime	-	where the scheduler's record holds
 const	schedForkLockOffset	144	words	runtime	-	where the scheduler's record holds the fork lock (Go's syscall.ForkLock), which a run's start holds alone from the creation of its pipes to the close of its child's ends: on Linux a futex word, how many opens and closes of a file open for writing hold it shared, with forkHeldBit set while a start holds it or waits to; on macOS a mutex of green threads, of mutexWords words.
 const	schedInterruptsLockOffset	146	words	runtime	-	where the scheduler's record holds the interrupts' mutex (interrupts.maxon), of mutexWords words, which the first watch makes the hub under, a watch starts the hub's green thread under and a cancel holds until that thread has ended where it was the last.
 const	schedProcessorsOffset	152	words	runtime	-	where the scheduler's record holds the address of each processor (Go's allp), a word each, by its id, 0 until it is made.
+
+# What the parking protocol owes at an instant when every thread is blocked (deadlock.maxon, schedOwed): one code, a skip, a judgement or a
+# loss, which the machine model reads and counts.
+const	owedSkippedNoScheduler	1	plain	runtime model	-	schedOwed's answer where the program has made no scheduler.
+const	owedSkippedMainEnded	2	plain	runtime model	-	schedOwed's answer where main has returned, and the drain is judged by the program's end.
+const	owedSkippedExit	3	plain	runtime model	-	schedOwed's answer where the exit claim is taken, so the program is ending.
+const	owedSkippedFrozen	4	plain	runtime model	-	schedOwed's answer where the dump or the fatal door's listing has frozen the world.
+const	owedSkippedTestHold	5	plain	runtime model	-	schedOwed's answer where a test holds a party of the runtime, any bit of the hold set but testWatch.
+const	owedSkippedSchedulerLock	6	plain	runtime model	-	schedOwed's answer where a blocked thread holds the scheduler's lock, so what the lock guards may be half changed.
+const	owedSkippedTimersLock	7	plain	runtime model	-	schedOwed's answer where a blocked thread holds the lock of a processor's timers.
+const	owedSkippedHeldGreen	8	plain	runtime model	-	schedOwed's answer where a debugger holds a green thread, which the monitor's round looks at.
+const	owedSkippedSpinning	9	plain	runtime model	-	schedOwed's answer where a thread spins, and looks at every queue and heap before it idles.
+const	owedNothing	10	plain	runtime model	-	schedOwed's answer: judged, and nothing is owed.
+const	owedTimerIfWaiting	11	plain	runtime model	-	schedOwed's answer: judged, and nothing is owed if the holder of the event queue's claim, whose word says that it waits no later than the idle processors' earliest timer, waits in the system until a deadline.
+const	owedNothingIfWaiting	12	plain	runtime model	-	schedOwed's answer: judged, and nothing is owed if a thread but the monitor waits in the system until a deadline: every processor is idle with nothing queued, armed or in a call, and the scheduler counts a thread that runs.
+const	owedGlobal	13	plain	runtime model	-	schedOwed's answer: a loss: an entry waits on the global run queue with a processor idle and no thread spinning.
+const	owedRunNext	14	plain	runtime model	-	schedOwed's answer: a loss: an entry waits in the runnext of a processor in a blocking call with another processor idle and no thread spinning.
+const	owedIdleRing	15	plain	runtime model	-	schedOwed's answer: a loss: an entry waits on the run queue of an idle processor.
+const	owedTimerUnclaimed	16	plain	runtime model	-	schedOwed's answer: a loss: an idle processor's timer is armed, every processor is idle and no thread holds the event queue's claim.
+const	owedTimerLate	17	plain	runtime model	-	schedOwed's answer: a loss: the holder of the event queue's claim waits past an idle processor's timer.
+const	owedNothingCanRun	18	plain	runtime model	-	schedOwed's answer: a loss: main has not returned and nothing can run again, which checkDead was to end as a deadlock.
+const	owedPassedOver	256	plain	runtime model	-	the bit of schedOwed's answer, past the skips, that says something waits on a busy processor or for one to come free, which is the monitor's retake's to find.
 
 # A processor (Go's P): what a thread must hold to run green threads, its local run queue (a ring that its owner puts
 # at the tail of and that the owner and thieves take from the head of, and runnext, the green thread readied last),

@@ -269,15 +269,16 @@ typealias SubstituteList = Array with Substitute
 // scheduler, and is linked again with every symbol its own. The witnesses are code that whatever needs the scheduler
 // reaches, and nothing else does. The options are the other parts of the runtime a link leaves out the same way: each has its
 // substitutes in place until the live code reaches its witness. The settled substitutes are the ones the build decided, which
-// stand whatever the live code reaches.
+// stand whatever the live code reaches. The roots are code that a program that runs the scheduler keeps though none of its own reaches it.
 type SchedulerChoice
 	var witnesses as ast.StringList
 	var substitutes as SubstituteList
 	var options as LinkOptionList
 	var settled as SubstituteList
+	var roots as ast.StringList
 
-	static function make(consumes witnesses ast.StringList, consumes substitutes SubstituteList, consumes options LinkOptionList, consumes settled SubstituteList) returns SchedulerChoice
-		return SchedulerChoice{witnesses: witnesses, substitutes: substitutes, options: options, settled: settled}
+	static function make(consumes witnesses ast.StringList, consumes substitutes SubstituteList, consumes options LinkOptionList, consumes settled SubstituteList, consumes roots ast.StringList) returns SchedulerChoice
+		return SchedulerChoice{witnesses: witnesses, substitutes: substitutes, options: options, settled: settled, roots: roots}
 	end 'make'
 end 'SchedulerChoice'
 
@@ -441,9 +442,7 @@ function link(units LinkUnits, entry String, choice SchedulerChoice, platform as
 	_ = defineSymbol(symbols, id: codeEnd, symbol: ir.rtSymbol(ir.Rt.rtCodeEnd), repeatable: false)
 	try defined.set(traceFacts, value: LinkTarget.make(LinkTargetKind.linkTraceFacts, unit: 0, part: 0, offset: 0)) otherwise panic("defined: index out of range")
 	_ = defineSymbol(symbols, id: traceFacts, symbol: ir.rtSymbol(ir.Rt.rtTraceFacts), repeatable: false)
-	let startId = lookupSymbol(symbols, symbol: entry)
-	let start = (try defined.get(startId) otherwise panic("defined: index out of range")).clone()
-	if start.kind != LinkTargetKind.linkCode then panic("no entry symbol {entry}")
+	let start = codeTarget(symbols, defined: defined, symbol: entry)
 	let settled = substitute(defined, symbols: symbols, substitutes: choice.settled)
 	let saved = substitute(defined, symbols: symbols, substitutes: choice.substitutes)
 	var pending = PendingOptionList.create(0)
@@ -474,9 +473,16 @@ function link(units LinkUnits, entry String, choice SchedulerChoice, platform as
 		pending = waiting
 		if marking 'again'
 			forgetLive(links)
+			refusals.begin()
 			markLive(links, units: units, symbols: symbols, defined: defined, start: start, refusals: refusals)
 		end 'again'
 	end 'choose'
+	if scheduled 'roots'
+		// Marked once the scheduler and the options are chosen, so that a root changes nothing of what the program links but adds to it.
+		for root in choice.roots 'each'
+			markLive(links, units: units, symbols: symbols, defined: defined, start: codeTarget(symbols, defined: defined, symbol: root), refusals: refusals)
+		end 'each'
+	end 'roots'
 	if platform.isWasm() and scheduled then refusals.note("the program reaches the scheduler, whose green threads switch stacks by rt.stackSwitch, which the runtime of {platform.name()} has no implementation of")
 	if refusals.any() then return Linked.refusing(refusals.texts.clone(), copies: copies, format: ast.imageFormatOf(platform.system))
 	let startsHostProcess = reachesAny(links, symbols: symbols, defined: defined, witnesses: hostStartSymbols())
@@ -669,12 +675,11 @@ function defineAt(mutates symbols SymbolIds, mutates defined LinkTargetList, id 
 	return defineSymbol(symbols, id: id, symbol: def.symbol, repeatable: def.instance)
 end 'defineAt'
 
-// markLive finds the sections and pieces that the entry reaches through the symbols and data their code refers to. The
-// layout does not depend on the order they are found in. What its code refers to that the target's runtime cannot give it is in
-// refusals after it (LinkRefusals).
+// markLive finds the sections and pieces that start, the entry or a root, reaches through the symbols and data their code refers to,
+// beside those already live. The layout does not depend on the order they are found in. What their code refers to that the target's
+// runtime cannot give it is added to refusals (LinkRefusals).
 function markLive(mutates links LinkUnitList, units LinkUnits, symbols SymbolIds, defined LinkTargetList, start LinkTarget, mutates refusals LinkRefusals)
 	var work = LiveSectionList.create(0)
-	refusals.begin()
 	reachCode(links, work: work, unit: start.unit, part: start.part)
 	var at = 0 as Count
 	while at < work.count() 'reach'
@@ -686,7 +691,7 @@ end 'markLive'
 
 typealias EntryTexts = table.StringMap with String
 
-// LinkRefusals are what the last mark of a link found that the runtime of the target cannot give the program, which the check
+// LinkRefusals are what the marks of a link since the last begin found that the runtime of the target cannot give the program, which the check
 // refuses at the call that makes it (check/targetreach.maxon) and which a program no check found is refused here with the same
 // E3104, never linked: a symbol that live code refers to and that no unit defines, and an entry that the target lacks
 // (ir.entryMissingOn), each with the function that refers to it, once.
@@ -766,13 +771,12 @@ function markSection(mutates links LinkUnitList, u CodeUnit, symbols SymbolIds, 
 	end 'symbols'
 end 'markSection'
 
-// listingTarget is the code that rt.fatalTraceback is defined as, which the record of the trace facts stands for.
-function listingTarget(symbols SymbolIds, defined LinkTargetList) returns LinkTarget
-	let id = lookupSymbol(symbols, symbol: ir.rtSymbol(ir.Rt.rtFatalTraceback))
-	let t = (try defined.get(id) otherwise panic("defined: index out of range")).clone()
-	if t.kind != LinkTargetKind.linkCode then panic("link: {ir.rtSymbol(ir.Rt.rtTraceFacts)} without the code of {ir.rtSymbol(ir.Rt.rtFatalTraceback)}")
+// codeTarget is where the code that symbol names is defined, which some unit of the link defines.
+function codeTarget(symbols SymbolIds, defined LinkTargetList, symbol String) returns LinkTarget
+	let t = (try defined.get(lookupSymbol(symbols, symbol: symbol)) otherwise panic("defined: index out of range")).clone()
+	if t.kind != LinkTargetKind.linkCode then panic("link: no unit defines the code of {symbol}")
 	return t
-end 'listingTarget'
+end 'codeTarget'
 
 function reachCode(mutates links LinkUnitList, mutates work LiveSectionList, unit Count, part Count)
 	if (try links.get(unit) otherwise panic("links: index out of range")).liveCodeAt(part) then return
@@ -783,7 +787,7 @@ end 'reachCode'
 // reachListing reaches the listing that the record of the trace facts stands for, which no fixup names. What it is defined as
 // in this mark is what is kept, so that the form of one thread does not bring the scheduler in.
 function reachListing(mutates links LinkUnitList, mutates work LiveSectionList, symbols SymbolIds, defined LinkTargetList)
-	let listing = listingTarget(symbols, defined: defined)
+	let listing = codeTarget(symbols, defined: defined, symbol: ir.rtSymbol(ir.Rt.rtFatalTraceback))
 	reachCode(links, work: work, unit: listing.unit, part: listing.part)
 end 'reachListing'
 
@@ -913,7 +917,7 @@ end 'inPieceOf'
 // code as how far below the record it is, as in the link's tables, so the words hold wherever the image is loaded.
 function writeTraceFacts(mutates data ByteArray, at Count, links LinkUnitList, symbols SymbolIds, defined LinkTargetList, image Image, buildId ByteArray)
 	let record = try image.constRva + at otherwise panic("link: an address past the image")
-	let listing = listingTarget(symbols, defined: defined)
+	let listing = codeTarget(symbols, defined: defined, symbol: ir.rtSymbol(ir.Rt.rtFatalTraceback))
 	writeFactBelow(data, at: at, word: traceFactsListingOffset, record: record, address: target.sum(image.textRva, b: codeOffset(links, t: listing)))
 	mxdbg.stampBuildId(data, at: target.sum(at, b: traceFactsBuildIdOffset), buildId: buildId)
 	match consumes liveCodeTarget(links, symbols: symbols, defined: defined, symbol: ir.rtSymbol(ir.Rt.rtAsyncPreempt)) 'stub'

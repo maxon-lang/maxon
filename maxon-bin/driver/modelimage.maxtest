@@ -141,6 +141,20 @@ test 'a test of the runtime that parks a green thread is linked for the model as
 	if not modelProgramOf(scheduledTest).image.linked.scheduled then panic("model image: {scheduledTest} runs no scheduler")
 end 'a test of the runtime that parks a green thread is linked for the model as one that runs the scheduler'
 
+test 'the function that says what the parking protocol owes is linked for the model of a program that runs the scheduler, and for no other build'
+	let owed = ir.rtSymbol(ir.Rt.rtSchedOwed)
+	match consumes sourceAt(modelProgramOf(scheduledTest).image.linked, symbol: owed) 'owed'
+		irFunction(name, _) then table.assertEqStr(name, expected: owed, label: "the IR function that {owed} resolves to")
+		default panic("model image: {owed} is not IR of the runtime")
+	end 'owed'
+	if modelProgramOf(schedulerFreeTest).image.linked.resolve(owed).isSome() then panic("model image: {schedulerFreeTest}, which runs no scheduler, holds {owed}")
+	var made = TestDirectory.make("model-roots", of: scheduledTest)
+	let exe = compileRuntimeTestAt(runtimeTestFile(scheduledTest), made: made, name: "ordinary", target: ast.Target.linuxX64(), countAllocations: false, mapsSymbols: true)
+	if not linksDoor(exe, door: ir.Rt.rtStackSwitch) then panic("model image: the map of an ordinary build of {scheduledTest} names no switch of a stack")
+	if linksDoor(exe, door: ir.Rt.rtSchedOwed) then panic("model image: an ordinary build of {scheduledTest} holds {owed}")
+	made.ended()
+end 'the function that says what the parking protocol owes is linked for the model of a program that runs the scheduler, and for no other build'
+
 // calleeSymbol is the symbol a lowered call calls, which must be one.
 function calleeSymbol(call backend.LoweredCall) returns String
 	return match call.callee 'callee'
