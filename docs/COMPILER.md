@@ -2251,7 +2251,10 @@ whose check failed, while no module's lower waits for the check of a module it d
 link and on every keep, so the compile ends, and its process exits, with no write of the cache in flight. A task waits for its module's stage before it (or the task of the project before
 it) and, from aliases to verify and for the inline, for the same stage of each module it names, which comes before it in the module order and
 covers what the stage reads of those modules: resolve reads only the declaration tables of the modules a qualified name passes
-through; declare needs only the type objects of other modules' types, since what it needs of their declarations is checked in
+through; the aliases read what a type implements in the clauses of the declarations and extensions of those modules, as they
+are written, and the head that their aliases stage typed of each clause (`ast.ConformanceHead`), where a clause with no head is one
+that failed, since the conformances themselves are the declare's (`ast.requireConformancesDeclared` stops a stage before it that asks for
+one); declare needs only the type objects of other modules' types, since what it needs of their declarations is checked in
 verify; a constant waits for the constants of the modules it names; a check reads the declarations and constants of the modules
 it reaches; the lower of a module reads of other modules only the typings of those it reaches, which its verify waited on,
 directly or through the verifies of the modules it names, so it waits for no other module's lower; the inline of a module

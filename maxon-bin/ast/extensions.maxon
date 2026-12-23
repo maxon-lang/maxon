@@ -235,12 +235,20 @@ export typealias SeenConforms = Array with SeenConform
 // those modules write for t and code in from does not see, since neither they declare t nor the interface: an orphan's holds
 // in the module that writes it alone.
 export function conformsSeen(p Project, ms ModuleState, from diag.ModuleID, t TypeID, orphans bool) returns SeenConforms
+	requireConformancesDeclared(ms)
 	let key = extensionKey(p, ms: ms, t: t)
 	if not key.isSome() or from == diag.stdlibID then return SeenConforms.create(0)
 	let owner = key.unwrap()
 	if from == ms.module then return conformsAmong(p, ms: ms, from: from, owner: owner, deps: ms.seen, orphans: orphans)
 	return conformsAmong(p, ms: ms, from: from, owner: owner, deps: extensionsSeen(p, ms: ms, from: from, filter: SeenFilter.ownedBy(owner)), orphans: orphans)
 end 'conformsSeen'
+
+// requireConformancesDeclared stops the compile where a stage before the declare asks for the conformances of a type: the declare
+// stage of the module that writes one makes it, which no such stage waits on. The aliases stage reads the clauses as they are
+// written, and the heads that it typed of them (ConformanceHead).
+function requireConformancesDeclared(ms ModuleState)
+	if ms.tables.phase == Phase.aliases.ordinal then panic("the aliases stage of module {ms.module} reads the conformances of a type, which the declare stage makes")
+end 'requireConformancesDeclared'
 
 function conformsAmong(p Project, ms ModuleState, from diag.ModuleID, owner TypeID, deps ExtensionsSeen, orphans bool) returns SeenConforms
 	var out = SeenConforms.create(0)

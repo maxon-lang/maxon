@@ -40,3 +40,32 @@ test 'a type added to a module has the name of a field that heads a chain elsewh
 	requireTaken("head type", main: printing("1"), other: "side", text: side, taking: hiddenKindSource("held"), rechecked: pickAndOther, undone: pickAndOther)
 	requireTaken("head exported type", main: printing("1"), other: "side", text: side, taking: "export {hiddenKindSource("held")}", rechecked: pickAndOther, undone: pickAndOther)
 end 'a type added to a module has the name of a field that heads a chain elsewhere'
+
+// The two programs of a typealias that an extension of an interface gives a type of `lib`, which `user` names: of a type that every
+// module may name (`shown`), and of one that `lib` hides, which each surface of `user` is refused for. The call in the root is given a
+// `Tags` where it takes `Rows`.
+function memberSequence(shown bool) returns EditSequence
+	let mark = "export " if shown else ""
+	var s = EditSequence.empty()
+	s.put("", file: "main.maxon", text: printing("user.hidden(lib.free())"))
+	s.put("user", file: "user.maxon", text: "export function taken(p lib.Tagged.Tags) returns Count\n\treturn p.count()\nend 'taken'\n\nexport typealias Rows = Array with lib.Tagged.Tags\n\nexport function hidden(p Rows) returns Count\n\treturn p.count()\nend 'hidden'\n")
+	s.put("lib", file: "lib.maxon", text: "export typealias Small = int(0 to 100)\n\n{mark}type Secret\n\t{mark}var x as Small\nend 'Secret'\n\ninterface Marked\n\tfunction mark() returns Small\nend 'Marked'\n\nextension Marked\n\texport typealias Tags = Array with Secret\nend 'Marked'\n\nexport type Tagged\n\texport var n as Small\nend 'Tagged'\n\nextension Tagged implements Marked\n\tfunction mark() returns Small\n\t\treturn n\n\tend 'mark'\nend 'Tagged'\n\nexport function free() returns Tagged.Tags\n\treturn Tagged.Tags.create(0)\nend 'free'\n")
+	return s
+end 'memberSequence'
+
+// commented adds a comment above the line of the file, which moves every place below it and changes nothing else.
+function commented(mutates s EditSequence, module String, file String, line String, rechecked String)
+	s.edited(module, file: file, was: line, now: "// A comment.\n{line}", what: "a comment in {file}", rechecked: rechecked.split(commaText))
+end 'commented'
+
+test 'a comment added to each module in turn leaves the refusals of a typealias that an interface extension gives, as a fresh check reports'
+	for shown in [true, false] 'programs'
+		var s = memberSequence(shown)
+		s.step("the first check", rechecked: ",lib,user".split(commaText))
+		commented(s, module: "user", file: "user.maxon", line: "export function taken", rechecked: ",user")
+		commented(s, module: "lib", file: "lib.maxon", line: "export typealias Small", rechecked: ",lib,user")
+		commented(s, module: "", file: "main.maxon", line: "function main", rechecked: "")
+		if not s.said.contains("E3005") then panic("the store reports no E3005 of the call in the root:\n{s.said}")
+		s.ended()
+	end 'programs'
+end 'a comment added to each module in turn leaves the refusals of a typealias that an interface extension gives, as a fresh check reports'
