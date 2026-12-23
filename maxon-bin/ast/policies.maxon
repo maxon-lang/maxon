@@ -318,6 +318,33 @@ export function hasMessageCase(tt TypeSlot, reads TypeTable, u TypeID, kind Stri
 	return false
 end 'hasMessageCase'
 
+// PolicyHook is the admit or the shed, as name says, of the policy that the message kind names.
+export type PolicyHook
+	export var kind as FuncID
+	export var name as String
+
+	static function make(kind FuncID, consumes name String) returns PolicyHook
+		return PolicyHook{kind: kind, name: name}
+	end 'make'
+end 'PolicyHook'
+
+export typealias PolicyHooks = Array with PolicyHook
+
+// sendPolicyHooks are the hooks that a send of the message handler runs: the admit of handler's own policy, and the shed of
+// each kind of a shedding policy of its service type, which the start of any of its messages may call.
+export function sendPolicyHooks(tt TypeSlot, reads TypeTable, ft FuncSlot, funcReads FuncTable, handler FuncID) returns PolicyHooks
+	let owner = funcEntry(ft, funcReads: funcReads, f: handler).ownerTy
+	let decl = typeEntry(tt, reads: reads, t: owner).effectiveOrigin()
+	var hooks = PolicyHooks.create(0)
+	for m in typeEntry(tt, reads: reads, t: decl).methods 'methods'
+		let kind = listedFuncEntry(ft, funcReads: funcReads, f: m.func)
+		if kind.policy == noType then continue 'methods'
+		if m.func == handler then hooks.push(PolicyHook.make(m.func, name: admitName))
+		if kind.shedPolicy != noShedPolicy then hooks.push(PolicyHook.make(m.func, name: shedName))
+	end 'methods'
+	return hooks
+end 'sendPolicyHooks'
+
 // hasGenericPolicy is whether a message kind of the type nt names an instance of a generic policy, as the library's are,
 // whose methods a send to the service runs.
 export function hasGenericPolicy(tt TypeSlot, reads TypeTable, ft FuncSlot, funcReads FuncTable, nt TypeID) returns bool
