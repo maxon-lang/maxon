@@ -670,7 +670,7 @@ error E3186: specs/match-mutates/error.a-closure-that-borrows-the-subject.maxon:
 
 <!-- test: error.a-closure-that-borrows-self -->
 ### A function value that borrows `self`
-A borrow of `self` holds nothing, yet the function value could read it in the arm.
+A borrow of a `self` that no method replaces holds nothing, yet the function value could read it in the arm.
 
 ```maxon
 typealias Turns = int(0 to 1000)
@@ -5781,4 +5781,1327 @@ end 'main'
 ```
 ```maxoncstderr
 error E3186: specs/match-mutates/error.self-held-by-value-while-it-is-replaced.maxon:32:13: 'self' is borrowed by the argument 'self', which the enclosing call holds while this runs; pass a copy: 'self.clone()', or compute this first into a variable
+```
+
+<!-- test: error.self-replaced-while-a-function-value-reads-it -->
+### `self` replaced while a function value reads it
+A method replaces what a union's `self` holds, so a function value that reads `self` holds it, whichever way the union is
+held, through an interface's extension and for the `advance` of a `for` too. A String's is held as well.
+
+```maxon
+typealias Turns = int(0 to 1000)
+
+type Port
+	export var name as String
+	export var turns as Turns
+
+	static function create(name String) returns Self
+		return Self{name: "{name}, long enough to lie on the heap", turns: 0}
+	end 'create'
+
+	function wait(mutates self)
+		self.turns = try self.turns + 1 otherwise panic("many")
+	end 'wait'
+
+	function label() returns String
+		return "{self.name}/{self.turns}"
+	end 'label'
+end 'Port'
+
+union Maybe
+	some(p Port)
+	none
+
+	function renew(mutates self)
+		match self 'm'
+			some(mutates p) then p = Port.create("renewed")
+			none then print("")
+		end 'm'
+	end 'renew'
+
+	function label() returns String
+		return match self 'm'
+			some(p) gives p.label()
+			none gives "none"
+		end 'm'
+	end 'label'
+
+	function held(mutates self) returns String
+		let read = function() gives self.label()
+		self.renew()
+		return read()
+	end 'held'
+end 'Maybe'
+
+union Text
+	text(s String)
+	none
+
+	function renew(mutates self)
+		match self 'm'
+			text(mutates s) then s = "{s}, and more"
+			none then print("")
+		end 'm'
+	end 'renew'
+
+	function held(mutates self) returns String
+		let read = function() gives self.name.clone()
+		self.renew()
+		return read()
+	end 'held'
+end 'Text'
+
+union Either
+	left(p Port)
+	right(p Port)
+
+	function renew(mutates self)
+		match self 'm'
+			left(mutates p) then p = Port.create("renewed")
+			right(mutates p) then p = Port.create("renewed")
+		end 'm'
+	end 'renew'
+
+	function held(mutates self) returns String
+		let read = function() gives self.name.clone()
+		self.renew()
+		return read()
+	end 'held'
+end 'Either'
+
+union Boxed
+	pair(p Port, n Turns)
+	none
+
+	function renew(mutates self)
+		match self 'm'
+			pair(mutates p, _) then p = Port.create("renewed")
+			none then print("")
+		end 'm'
+	end 'renew'
+
+	function held(mutates self) returns String
+		let read = function() gives self.name.clone()
+		self.renew()
+		return read()
+	end 'held'
+end 'Boxed'
+
+interface Renewable
+	function renew(mutates self)
+	function label() returns String
+end 'Renewable'
+
+extension Renewable
+	function heldHere(mutates self) returns String
+		let read = function() gives self.label()
+		self.renew()
+		return read()
+	end 'heldHere'
+end 'Renewable'
+
+union Cursor
+	at(p Port)
+	done
+
+	function current() returns String
+		return match self 'c'
+			at(p) gives p.label()
+			done gives "done"
+		end 'c'
+	end 'current'
+
+	function advance(mutates self) throws IterationError
+		match self 'a'
+			at(mutates p) then p = Port.create("next")
+			done then throw IterationError.exhausted
+		end 'a'
+	end 'advance'
+
+	function held(mutates self) returns String
+		let read = function() gives self.current()
+		for text in self 'each'
+			print("{text}\n")
+			break
+		end 'each'
+		return read()
+	end 'held'
+end 'Cursor'
+
+extension String
+	function same(mutates self) returns ByteCount
+		return self.byteLength()
+	end 'same'
+
+	function heldHere(mutates self) returns ByteCount
+		let read = function() gives self.byteLength()
+		_ = self.same()
+		return read()
+	end 'heldHere'
+end 'String'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3186: specs/match-mutates/error.self-replaced-while-a-function-value-reads-it.maxon:41:3: 'self' is borrowed by 'read', a function value that reads it when it is called, so it cannot be replaced while that lives; change its fields instead, or replace it after the function value's scope ends
+error E3186: specs/match-mutates/error.self-replaced-while-a-function-value-reads-it.maxon:59:3: 'self' is borrowed by 'read', a function value that reads it when it is called, so it cannot be replaced while that lives; change its fields instead, or replace it after the function value's scope ends
+error E3186: specs/match-mutates/error.self-replaced-while-a-function-value-reads-it.maxon:77:3: 'self' is borrowed by 'read', a function value that reads it when it is called, so it cannot be replaced while that lives; change its fields instead, or replace it after the function value's scope ends
+error E3186: specs/match-mutates/error.self-replaced-while-a-function-value-reads-it.maxon:95:3: 'self' is borrowed by 'read', a function value that reads it when it is called, so it cannot be replaced while that lives; change its fields instead, or replace it after the function value's scope ends
+error E3186: specs/match-mutates/error.self-replaced-while-a-function-value-reads-it.maxon:108:3: 'self' is borrowed by 'read', a function value that reads it when it is called, so it cannot be replaced while that lives; change its fields instead, or replace it after the function value's scope ends
+error E3186: specs/match-mutates/error.self-replaced-while-a-function-value-reads-it.maxon:133:15: 'self' is borrowed by 'read', a function value that reads it when it is called, so it cannot be replaced while that lives; change its fields instead, or replace it after the function value's scope ends
+error E3186: specs/match-mutates/error.self-replaced-while-a-function-value-reads-it.maxon:148:7: 'self' is borrowed by 'read', a function value that reads it when it is called, so it cannot be replaced while that lives; change its fields instead, or replace it after the function value's scope ends
+```
+
+<!-- test: error.self-held-by-a-call-that-replaces-it -->
+### `self` held by a call whose later argument replaces it
+A call that reads a union's `self`, as its receiver or as an argument, holds what `self` held when it was evaluated.
+
+```maxon
+typealias Turns = int(0 to 1000)
+
+type Port
+	export var name as String
+	export var turns as Turns
+
+	static function create(name String) returns Self
+		return Self{name: "{name}, long enough to lie on the heap", turns: 0}
+	end 'create'
+
+	function wait(mutates self)
+		self.turns = try self.turns + 1 otherwise panic("many")
+	end 'wait'
+
+	function label() returns String
+		return "{self.name}/{self.turns}"
+	end 'label'
+end 'Port'
+
+union Maybe
+	some(p Port)
+	none
+
+	function renew(mutates self)
+		match self 'm'
+			some(mutates p) then p = Port.create("renewed")
+			none then print("")
+		end 'm'
+	end 'renew'
+
+	function renewed(mutates self) returns Turns
+		self.renew()
+		return 1
+	end 'renewed'
+
+	function label() returns String
+		return match self 'm'
+			some(p) gives p.label()
+			none gives "none"
+		end 'm'
+	end 'label'
+end 'Maybe'
+
+interface Renewable
+	function renewed(mutates self) returns Turns
+	function label() returns String
+end 'Renewable'
+
+extension Maybe
+	function after(n Turns) returns String
+		return "{self.label()} {n}"
+	end 'after'
+
+	function receiver(mutates self) returns String
+		return self.after(self.renewed())
+	end 'receiver'
+
+	function argument(mutates self) returns String
+		return both(self, n: self.renewed())
+	end 'argument'
+end 'Maybe'
+
+extension Renewable
+	function through(n Turns) returns String
+		return "{self.label()} {n}"
+	end 'through'
+
+	function receiverHere(mutates self) returns String
+		return self.through(self.renewed())
+	end 'receiverHere'
+end 'Renewable'
+
+function both(m Maybe, n Turns) returns String
+	return "{m.label()} {n}"
+end 'both'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3186: specs/match-mutates/error.self-held-by-a-call-that-replaces-it.maxon:56:21: 'self' is borrowed by the argument 'self', which the enclosing call holds while this runs; pass a copy: 'self.clone()', or compute this first into a variable
+error E3186: specs/match-mutates/error.self-held-by-a-call-that-replaces-it.maxon:60:24: 'self' is borrowed by the argument 'self', which the enclosing call holds while this runs; pass a copy: 'self.clone()', or compute this first into a variable
+error E3102: specs/match-mutates/error.self-held-by-a-call-that-replaces-it.maxon:70:23: 'self' is passed at two arguments of this call, and a value that cannot be copied has one name; pass it once
+```
+
+<!-- test: error.self-used-while-a-mutating-closure-changes-it -->
+### `self` used while a mutating closure changes it
+A mutating closure that lives changes `self` whenever it is called, so nothing else uses `self`, written out or by a bare
+field.
+
+```maxon
+typealias Turns = int(0 to 1000)
+
+type Port
+	export var name as String
+	export var turns as Turns
+
+	static function create(name String) returns Self
+		return Self{name: "{name}, long enough to lie on the heap", turns: 0}
+	end 'create'
+
+	function wait(mutates self)
+		self.turns = try self.turns + 1 otherwise panic("many")
+	end 'wait'
+
+	function label() returns String
+		return "{self.name}/{self.turns}"
+	end 'label'
+end 'Port'
+
+union Maybe
+	some(p Port)
+	none
+
+	function renew(mutates self)
+		match self 'm'
+			some(mutates p) then p = Port.create("renewed")
+			none then print("")
+		end 'm'
+	end 'renew'
+
+	function renewed(mutates self) returns Turns
+		self.renew()
+		return 1
+	end 'renewed'
+
+	function label() returns String
+		return match self 'm'
+			some(p) gives p.label()
+			none gives "none"
+		end 'm'
+	end 'label'
+end 'Maybe'
+
+typealias Change = function() returns Turns mutates captures
+
+type Rig
+	export var m as Maybe
+
+	static function create() returns Self
+		return Self{m: Maybe.some(Port.create("first"))}
+	end 'create'
+
+	function replace(mutates self) returns Turns
+		self.m = Maybe.some(Port.create("second"))
+		return 1
+	end 'replace'
+
+	function subject(mutates self) returns String
+		var change = (function() gives self.replace()) as Change
+		return match self.m 'm'
+			some(p) gives "{change()} {p.label()}"
+			none gives "none"
+		end 'm'
+	end 'subject'
+
+	function bare(mutates self) returns String
+		var change = (function() gives self.replace()) as Change
+		return match m 'm'
+			some(p) gives "{change()} {p.label()}"
+			none gives "none"
+		end 'm'
+	end 'bare'
+
+	function whole(mutates self) returns String
+		var change = (function() gives self.replace()) as Change
+		return run(change, rig: self)
+	end 'whole'
+
+	function argument(mutates self) returns String
+		return runOn((function() gives self.replace()) as Change, m: self.m)
+	end 'argument'
+end 'Rig'
+
+function run(mutates change Change, rig Rig) returns String
+	return runOn(change, m: rig.m)
+end 'run'
+
+function runOn(mutates change Change, m Maybe) returns String
+	return match m 'm'
+		some(p) gives "{change()} {p.label()}"
+		none gives "none"
+	end 'm'
+end 'runOn'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3186: specs/match-mutates/error.self-used-while-a-mutating-closure-changes-it.maxon:61:16: 'self' is borrowed to be changed by 'change', a mutating closure that lives until its scope ends, so it cannot be used here; use it after that, or pass the closure to the call that runs it where it is made
+error E3186: specs/match-mutates/error.self-used-while-a-mutating-closure-changes-it.maxon:69:16: 'self' is borrowed to be changed by 'change', a mutating closure that lives until its scope ends, so it cannot be used here; use it after that, or pass the closure to the call that runs it where it is made
+error E3186: specs/match-mutates/error.self-used-while-a-mutating-closure-changes-it.maxon:77:27: 'self' is borrowed to be changed by 'change', a mutating closure that lives until its scope ends, so it cannot be used here; use it after that, or pass the closure to the call that runs it where it is made
+error E3186: specs/match-mutates/error.self-used-while-a-mutating-closure-changes-it.maxon:81:64: 'self' is borrowed to be changed by the closure passed to this call, a mutating closure that lives until its scope ends, so it cannot be used here; use it after that, or pass the closure to the call that runs it where it is made
+```
+
+<!-- test: self-that-no-method-replaces -->
+### `self` that stays where it is
+A record and an `Array` stay where they are while their parts change, so a function value or a call that reads `self` sees
+the change. A method that mutates a union reads what its arguments left in `self`.
+
+```maxon
+typealias Turns = int(0 to 1000)
+
+type Port
+	export var name as String
+	export var turns as Turns
+
+	static function create(name String) returns Self
+		return Self{name: "{name}, long enough to lie on the heap", turns: 0}
+	end 'create'
+
+	function wait(mutates self)
+		self.turns = try self.turns + 1 otherwise panic("many")
+	end 'wait'
+
+	function label() returns String
+		return "{self.name}/{self.turns}"
+	end 'label'
+end 'Port'
+
+union Maybe
+	some(p Port)
+	none
+
+	function renew(mutates self)
+		match self 'm'
+			some(mutates p) then p = Port.create("renewed")
+			none then print("")
+		end 'm'
+	end 'renew'
+
+	function renewed(mutates self) returns Turns
+		self.renew()
+		return 1
+	end 'renewed'
+
+	function label() returns String
+		return match self 'm'
+			some(p) gives p.label()
+			none gives "none"
+		end 'm'
+	end 'label'
+end 'Maybe'
+
+extension Port
+	function waited(mutates self) returns Turns
+		self.name = "changed, long enough to lie on the heap"
+		self.wait()
+		return self.turns
+	end 'waited'
+
+	function after(n Turns) returns String
+		return "{self.label()} {n}"
+	end 'after'
+
+	function all(mutates self)
+		let read = function() gives self.label()
+		self.wait()
+		print("{read()}\n")
+		print("{show(function() gives self.label(), n: self.waited())}\n")
+		print("{self.after(self.waited())}\n")
+		print("{both(self, n: self.waited())}\n")
+	end 'all'
+end 'Port'
+
+typealias Label = function() returns String
+
+function show(read Label, n Turns) returns String
+	return "{read()} {n}"
+end 'show'
+
+function both(p Port, n Turns) returns String
+	return "{p.label()} {n}"
+end 'both'
+
+extension Array where Element implements Droppable
+	function emptied(mutates self) returns Count
+		let read = function() gives self.count()
+		self.clear()
+		return read()
+	end 'emptied'
+end 'Array'
+
+extension Maybe
+	function renewAfter(mutates self, n Turns) returns String
+		let was = self.label()
+		self.renew()
+		return "{was}, then {self.label()} {n}"
+	end 'renewAfter'
+
+	function twice(mutates self) returns String
+		return self.renewAfter(self.renewed())
+	end 'twice'
+end 'Maybe'
+
+function main() returns ExitCode
+	var p = Port.create("a port")
+	p.all()
+	var ps = [Port.create("a"), Port.create("b")]
+	print("{ps.emptied()}\n")
+	var m = Maybe.some(Port.create("a payload"))
+	print("{m.twice()}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+a port, long enough to lie on the heap/1
+changed, long enough to lie on the heap/2 2
+changed, long enough to lie on the heap/3 3
+changed, long enough to lie on the heap/4 4
+0
+renewed, long enough to lie on the heap/0, then renewed, long enough to lie on the heap/0 1
+```
+
+<!-- test: error.a-binding-replaced-while-a-closure-reads-it -->
+### A `mutates` binding replaced while a closure reads it
+A closure argument that reads the binding holds it while the arguments after it run.
+
+```maxon
+typealias Turns = int(0 to 1000)
+
+type Port
+	export var name as String
+	export var turns as Turns
+
+	static function create(name String) returns Self
+		return Self{name: "{name}, long enough to lie on the heap", turns: 0}
+	end 'create'
+
+	function wait(mutates self)
+		self.turns = try self.turns + 1 otherwise panic("many")
+	end 'wait'
+
+	function label() returns String
+		return "{self.name}/{self.turns}"
+	end 'label'
+end 'Port'
+
+union Maybe
+	some(p Port)
+	none
+
+	function renew(mutates self)
+		match self 'm'
+			some(mutates p) then p = Port.create("renewed")
+			none then print("")
+		end 'm'
+	end 'renew'
+
+	function renewed(mutates self) returns Turns
+		self.renew()
+		return 1
+	end 'renewed'
+
+	function label() returns String
+		return match self 'm'
+			some(p) gives p.label()
+			none gives "none"
+		end 'm'
+	end 'label'
+end 'Maybe'
+
+typealias Label = function() returns String
+
+typealias Held = Option with Maybe
+
+union Text
+	text(s String)
+	none
+end 'Text'
+
+function show(read Label, n Turns) returns String
+	return "{read()} {n}"
+end 'show'
+
+function beside(read Label, p Port) returns String
+	return "{read()} {p.label()}"
+end 'beside'
+
+function renewPort(mutates p Port) returns Turns
+	p = Port.create("renewed")
+	return 1
+end 'renewPort'
+
+function renewText(mutates s String) returns Turns
+	s = "renewed, long enough to lie on the heap"
+	return 1
+end 'renewText'
+
+function changeAll(mutates m Maybe, mutates t Text, mutates h Held)
+	match m 'passed'
+		some(mutates p) then print(show(function() gives p.label(), n: renewPort(p)))
+		none then print("")
+	end 'passed'
+	match m 'exchanged'
+		some(mutates p) then print(beside(function() gives p.label(), p: exchange(p, value: Port.create("new"))))
+		none then print("")
+	end 'exchanged'
+	match t 'text'
+		text(mutates s) then print(show(function() gives s.clone(), n: renewText(s)))
+		none then print("")
+	end 'text'
+	match h 'method'
+		some(mutates inner) then print(show(function() gives inner.label(), n: inner.renewed()))
+		none then print("")
+	end 'method'
+	match h 'again'
+		some(mutates inner) then print(show(function() gives inner.label(), n: match inner 'inner'
+			some(mutates p) gives renewPort(p)
+			none gives 0 as Turns
+		end 'inner'))
+		none then print("")
+	end 'again'
+end 'changeAll'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3186: specs/match-mutates/error.a-binding-replaced-while-a-closure-reads-it.maxon:74:76: 'p' is borrowed by the closure passed to this call, a function value that reads it when it is called, so it cannot be replaced while that lives; change its fields instead, or replace it after the function value's scope ends
+error E3186: specs/match-mutates/error.a-binding-replaced-while-a-closure-reads-it.maxon:78:77: 'p' is borrowed by the closure passed to this call, a function value that reads it when it is called, so it cannot be replaced while that lives; change its fields instead, or replace it after the function value's scope ends
+error E3186: specs/match-mutates/error.a-binding-replaced-while-a-closure-reads-it.maxon:82:76: 's' is borrowed by the closure passed to this call, a function value that reads it when it is called, so it cannot be replaced while that lives; change its fields instead, or replace it after the function value's scope ends
+error E3186: specs/match-mutates/error.a-binding-replaced-while-a-closure-reads-it.maxon:86:74: 'inner' is borrowed by the closure passed to this call, a function value that reads it when it is called, so it cannot be replaced while that lives; change its fields instead, or replace it after the function value's scope ends
+error E3186: specs/match-mutates/error.a-binding-replaced-while-a-closure-reads-it.maxon:91:9: 'inner' is borrowed by the closure passed to this call, which could read it while the arm changes a payload of it, so it cannot be lent to 'mutates' here; end the function value's scope before the match, or drop 'mutates'
+```
+
+<!-- test: a-part-of-a-binding-changed-while-a-closure-reads-it -->
+### A part of a `mutates` binding changed while a closure reads it
+The closure reads the parts when it is called. The other payload of the case is a place of its own.
+
+```maxon
+typealias Turns = int(0 to 1000)
+
+type Port
+	export var name as String
+	export var turns as Turns
+
+	static function create(name String) returns Self
+		return Self{name: "{name}, long enough to lie on the heap", turns: 0}
+	end 'create'
+
+	function wait(mutates self)
+		self.turns = try self.turns + 1 otherwise panic("many")
+	end 'wait'
+
+	function label() returns String
+		return "{self.name}/{self.turns}"
+	end 'label'
+end 'Port'
+
+typealias Label = function() returns String
+
+union Pair
+	both(a Port, b Port)
+	none
+end 'Pair'
+
+function show(read Label, n Turns) returns String
+	return "{read()} {n}"
+end 'show'
+
+function rename(mutates name String) returns Turns
+	name = "renamed, long enough to lie on the heap"
+	return 1
+end 'rename'
+
+function replace(mutates p Port) returns Turns
+	p = Port.create("replaced")
+	return 2
+end 'replace'
+
+function main() returns ExitCode
+	var pair = Pair.both(Port.create("a"), b: Port.create("b"))
+	match pair 'part'
+		both(mutates a, _) then print("{show(function() gives a.label(), n: rename(a.name))}\n")
+		none then print("")
+	end 'part'
+	match pair 'sibling'
+		both(mutates a, mutates b) then print("{show(function() gives a.label(), n: replace(b))}\n")
+		none then print("")
+	end 'sibling'
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+renamed, long enough to lie on the heap/0 1
+renamed, long enough to lie on the heap/0 2
+```
+
+<!-- test: a-field-assigned-beside-the-subject -->
+### A field assigned beside the subject
+An assignment uses the field it names, not what holds it, so a field beside the subject, or beside an array being
+drained, is assigned whichever way it is written.
+
+```maxon
+typealias Turns = int(0 to 1000)
+
+type Port
+	export var name as String
+	export var turns as Turns
+
+	static function create(name String) returns Self
+		return Self{name: "{name}, long enough to lie on the heap", turns: 0}
+	end 'create'
+
+	function wait(mutates self)
+		self.turns = try self.turns + 1 otherwise panic("many")
+	end 'wait'
+
+	function label() returns String
+		return "{self.name}/{self.turns}"
+	end 'label'
+end 'Port'
+
+union Maybe
+	some(p Port)
+	none
+
+	function renew(mutates self)
+		match self 'm'
+			some(mutates p) then p = Port.create("renewed")
+			none then print("")
+		end 'm'
+	end 'renew'
+
+	function renewed(mutates self) returns Turns
+		self.renew()
+		return 1
+	end 'renewed'
+
+	function label() returns String
+		return match self 'm'
+			some(p) gives p.label()
+			none gives "none"
+		end 'm'
+	end 'label'
+end 'Maybe'
+
+typealias Ports = Array with Port
+
+type Inner
+	export var m as Maybe
+	export var n as Turns
+	export var p as Port
+
+	static function create() returns Self
+		return Self{m: Maybe.some(Port.create("held")), n: 0, p: Port.create("beside")}
+	end 'create'
+end 'Inner'
+
+type Outer
+	export var one as Inner
+	export var two as Inner
+	export var ports as Ports
+	export var k as Turns
+
+	static function create() returns Self
+		return Self{one: Inner.create(), two: Inner.create(), ports: [Port.create("drained")], k: 0}
+	end 'create'
+
+	function assign(mutates self)
+		match self.one.m 'nested'
+			some(mutates p) then self.one.n = p.turns
+			none then print("")
+		end 'nested'
+		match self.one.m 'bare'
+			some(mutates p) then one.n = try p.turns + 1 otherwise 0
+			none then print("")
+		end 'bare'
+		match self.one.m 'deeper'
+			some(mutates p) then self.one.p.turns = p.turns
+			none then print("")
+		end 'deeper'
+		match self.one.m 'replaced'
+			some(mutates p) then self.one.p = Port.create("new beside {p.turns}")
+			none then print("")
+		end 'replaced'
+		match self.one.m 'other'
+			some(mutates p) then self.two = Inner.create()
+			none then print("")
+		end 'other'
+		match self.one.m 'outer'
+			some(mutates p) then self.k = 5
+			none then print("")
+		end 'outer'
+		for port in self.ports.drain() 'drained'
+			self.k = try self.k + 1 otherwise 0
+			self.two.n = 7
+			print("{port.label()}\n")
+		end 'drained'
+		print("{self.one.n} {self.one.p.label()} {self.two.n} {self.k}\n")
+	end 'assign'
+end 'Outer'
+
+function assignTo(mutates outer Outer)
+	match outer.one.m 'parameter'
+		some(mutates p) then outer.one.n = 8
+		none then print("")
+	end 'parameter'
+	var own = Inner.create()
+	match own.m 'local'
+		some(mutates p) then own.n = 9
+		none then print("")
+	end 'local'
+	for port in outer.ports.drain() 'drained'
+		outer.k = 10
+		print("{port.label()}\n")
+	end 'drained'
+	print("{outer.one.n} {own.n} {outer.k}\n")
+end 'assignTo'
+
+function main() returns ExitCode
+	var outer = Outer.create()
+	outer.assign()
+	assignTo(outer)
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+drained, long enough to lie on the heap/0
+1 new beside 0, long enough to lie on the heap/0 7 6
+8 9 6
+```
+
+<!-- test: error.what-holds-the-subject-assigned -->
+### The subject, or what holds it, assigned
+Each assignment is refused once.
+
+```maxon
+typealias Turns = int(0 to 1000)
+
+type Port
+	export var name as String
+	export var turns as Turns
+
+	static function create(name String) returns Self
+		return Self{name: "{name}, long enough to lie on the heap", turns: 0}
+	end 'create'
+
+	function wait(mutates self)
+		self.turns = try self.turns + 1 otherwise panic("many")
+	end 'wait'
+
+	function label() returns String
+		return "{self.name}/{self.turns}"
+	end 'label'
+end 'Port'
+
+union Maybe
+	some(p Port)
+	none
+
+	function renew(mutates self)
+		match self 'm'
+			some(mutates p) then p = Port.create("renewed")
+			none then print("")
+		end 'm'
+	end 'renew'
+
+	function renewed(mutates self) returns Turns
+		self.renew()
+		return 1
+	end 'renewed'
+
+	function label() returns String
+		return match self 'm'
+			some(p) gives p.label()
+			none gives "none"
+		end 'm'
+	end 'label'
+end 'Maybe'
+
+typealias Ports = Array with Port
+
+type Inner
+	export var m as Maybe
+	export var n as Turns
+
+	static function create() returns Self
+		return Self{m: Maybe.none, n: 0}
+	end 'create'
+end 'Inner'
+
+type Outer
+	export var inner as Inner
+	export var ports as Ports
+
+	static function create() returns Self
+		return Self{inner: Inner.create(), ports: Ports.create(0)}
+	end 'create'
+
+	function assign(mutates self)
+		match self.inner.m 'subject'
+			some(mutates p) then self.inner.m = Maybe.none
+			none then print("")
+		end 'subject'
+		match self.inner.m 'holder'
+			some(mutates p) then self.inner = Inner.create()
+			none then print("")
+		end 'holder'
+		match self.inner.m 'bare'
+			some(mutates p) then inner.m = Maybe.none
+			none then print("")
+		end 'bare'
+		for port in self.ports.drain() 'drained'
+			self.ports = Ports.create(0)
+		end 'drained'
+	end 'assign'
+end 'Outer'
+
+function assignTo(mutates outer Outer)
+	match outer.inner.m 'subject'
+		some(mutates p) then outer.inner.m = Maybe.none
+		none then print("")
+	end 'subject'
+	match outer.inner.m 'holder'
+		some(mutates p) then outer.inner = Inner.create()
+		none then print("")
+	end 'holder'
+end 'assignTo'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3186: specs/match-mutates/error.what-holds-the-subject-assigned.maxon:66:25: 'self.inner.m' is lent to a 'mutates' binding of the enclosing match, which may change its payload in place while the arm runs, so 'self.inner.m' cannot be used here; reach the payload through the binding, or use 'self.inner.m' after the match
+error E3186: specs/match-mutates/error.what-holds-the-subject-assigned.maxon:70:30: 'self.inner.m' is lent to a 'mutates' binding of the enclosing match, which may change its payload in place while the arm runs, so 'self.inner' cannot be used here; reach the payload through the binding, or use 'self.inner' after the match
+error E3186: specs/match-mutates/error.what-holds-the-subject-assigned.maxon:74:25: 'self.inner.m' is lent to a 'mutates' binding of the enclosing match, which may change its payload in place while the arm runs, so 'self.inner.m' cannot be used here; reach the payload through the binding, or use 'self.inner.m' after the match
+error E3186: specs/match-mutates/error.what-holds-the-subject-assigned.maxon:78:9: 'self.ports' is drained by the enclosing loop over 'self.ports.drain()', which moves its elements out while the body runs, so 'self.ports' cannot be used here; use it after the loop
+error E3186: specs/match-mutates/error.what-holds-the-subject-assigned.maxon:85:24: 'outer.inner.m' is lent to a 'mutates' binding of the enclosing match, which may change its payload in place while the arm runs, so 'outer.inner.m' cannot be used here; reach the payload through the binding, or use 'outer.inner.m' after the match
+error E3186: specs/match-mutates/error.what-holds-the-subject-assigned.maxon:89:24: 'outer.inner.m' is lent to a 'mutates' binding of the enclosing match, which may change its payload in place while the arm runs, so 'outer.inner' cannot be used here; reach the payload through the binding, or use 'outer.inner' after the match
+```
+
+<!-- test: error.a-change-that-the-marker-would-not-make-legal -->
+### A change that the marker would not make legal
+The marker is offered where the marked program checks: not where a `let` that the subject lends to is read after the
+change, on the next pass of a loop too, where the change is made beside a use that holds the binding, or by a coroutine.
+
+```maxon
+typealias Turns = int(0 to 1000)
+
+type Port
+	export var name as String
+	export var turns as Turns
+
+	static function create(name String) returns Self
+		return Self{name: "{name}, long enough to lie on the heap", turns: 0}
+	end 'create'
+
+	function wait(mutates self)
+		self.turns = try self.turns + 1 otherwise panic("many")
+	end 'wait'
+
+	function label() returns String
+		return "{self.name}/{self.turns}"
+	end 'label'
+end 'Port'
+
+union Maybe
+	some(p Port)
+	none
+
+	function renew(mutates self)
+		match self 'm'
+			some(mutates p) then p = Port.create("renewed")
+			none then print("")
+		end 'm'
+	end 'renew'
+
+	function renewed(mutates self) returns Turns
+		self.renew()
+		return 1
+	end 'renewed'
+
+	function label() returns String
+		return match self 'm'
+			some(p) gives p.label()
+			none gives "none"
+		end 'm'
+	end 'label'
+end 'Maybe'
+
+typealias Maybes = Array with Maybe
+
+typealias Label = function() returns String
+
+function readLater(mutates ms Maybes)
+	let first = try ms.get(0) otherwise panic("empty")
+	match try ms.get(1) otherwise panic("one") 'm'
+		some(p) then p.wait()
+		none then print("")
+	end 'm'
+	print(first.label())
+end 'readLater'
+
+function readByAClosure(mutates ms Maybes)
+	let first = try ms.get(0) otherwise panic("empty")
+	match try ms.get(1) otherwise panic("one") 'm'
+		some(p) then p.wait()
+		none then print("")
+	end 'm'
+	let read = function() gives first.label()
+	print(read())
+end 'readByAClosure'
+
+function readOnTheNextPass(mutates ms Maybes)
+	let first = try ms.get(0) otherwise panic("empty")
+	for i in 0 upto 2 'passes'
+		print("{i} {first.label()}")
+		match try ms.get(1) otherwise panic("one") 'm'
+			some(p) then p.wait()
+			none then print("")
+		end 'm'
+	end 'passes'
+end 'readOnTheNextPass'
+
+function held(mutates m Maybe)
+	match m 'argument'
+		some(p) then print(both(p, n: renewed(p)))
+		none then print("")
+	end 'argument'
+	match m 'closure'
+		some(p) then print(show(function() gives p.label(), n: renewed(p)))
+		none then print("")
+	end 'closure'
+	match m 'coroutine'
+		some(p) then _ = await async renewed(p)
+		none then print("")
+	end 'coroutine'
+end 'held'
+
+function offered(mutates ms Maybes)
+	for i in 0 upto 2 'passes'
+		let first = try ms.get(0) otherwise panic("empty")
+		print("{i} {first.label()}")
+		match try ms.get(1) otherwise panic("one") 'm'
+			some(p) then p.wait()
+			none then print("")
+		end 'm'
+	end 'passes'
+end 'offered'
+
+function both(p Port, n Turns) returns String
+	return "{p.label()} {n}"
+end 'both'
+
+function show(read Label, n Turns) returns String
+	return "{read()} {n}"
+end 'show'
+
+function renewed(mutates p Port) returns Turns
+	p = Port.create("renewed")
+	return 1
+end 'renewed'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E2013: specs/match-mutates/error.a-change-that-the-marker-would-not-make-legal.maxon:52:16: 'p' borrows part of the match subject and cannot be changed; copy it into a var first: 'var x = p.clone()', or change the subject itself instead of a binding of it
+error E2013: specs/match-mutates/error.a-change-that-the-marker-would-not-make-legal.maxon:61:16: 'p' borrows part of the match subject and cannot be changed; copy it into a var first: 'var x = p.clone()', or change the subject itself instead of a binding of it
+error E2013: specs/match-mutates/error.a-change-that-the-marker-would-not-make-legal.maxon:73:17: 'p' borrows part of the match subject and cannot be changed; copy it into a var first: 'var x = p.clone()', or change the subject itself instead of a binding of it
+error E2013: specs/match-mutates/error.a-change-that-the-marker-would-not-make-legal.maxon:81:41: 'p' borrows part of the match subject and cannot be changed; copy it into a var first: 'var x = p.clone()', or change the subject itself instead of a binding of it
+error E2013: specs/match-mutates/error.a-change-that-the-marker-would-not-make-legal.maxon:85:66: 'p' borrows part of the match subject and cannot be changed; copy it into a var first: 'var x = p.clone()', or change the subject itself instead of a binding of it
+error E2013: specs/match-mutates/error.a-change-that-the-marker-would-not-make-legal.maxon:89:40: 'p' borrows part of the match subject and cannot be changed; copy it into a var first: 'var x = p.clone()', or change the subject itself instead of a binding of it
+error E2015: specs/match-mutates/error.a-change-that-the-marker-would-not-make-legal.maxon:89:40: an `async` call takes only a local variable by reference, and 'p' is not one: the coroutine writes it while the caller is free to run, and only a local can be lent until the promise is awaited. Copy it into a local `var`
+error E2013: specs/match-mutates/error.a-change-that-the-marker-would-not-make-legal.maxon:99:17: 'p' cannot be changed because 'p' is bound without 'mutates', which only reads the payload; write 'mutates p' in the pattern to change the payload in place
+```
+
+<!-- test: error.a-module-level-let-subject -->
+### A module-level `let` subject
+A module-level `let` is a value that no function changes, as is a part of it and an array of it that a `for mutates` walks.
+
+```maxon
+typealias Turns = int(0 to 1000)
+
+typealias Counts = Array with Turns
+
+union Host
+	count(n Turns)
+	closed
+end 'Host'
+
+type Rig
+	export var host as Host
+
+	static let Usual = Host.count(2)
+
+	static function create(consumes host Host) returns Self
+		return Self{host: host}
+	end 'create'
+end 'Rig'
+
+let first = Host.count(1)
+
+let rig = Rig.create(Host.count(1))
+
+let counts = [1 as Turns, 2]
+
+function change()
+	match first 'name'
+		count(mutates n) then n = 1
+		closed then print("")
+	end 'name'
+	match rig.host 'field'
+		count(mutates n) then n = 1
+		closed then print("")
+	end 'field'
+	match Rig.Usual 'static'
+		count(mutates n) then n = 1
+		closed then print("")
+	end 'static'
+	for mutates n in counts 'each'
+		print("{n}")
+	end 'each'
+end 'change'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E2013: specs/match-mutates/error.a-module-level-let-subject.maxon:29:9: 'first' is a module-level let, so 'mutates' cannot change its payload; bind a copy to a 'var' and match that, or drop 'mutates'
+error E2013: specs/match-mutates/error.a-module-level-let-subject.maxon:33:9: 'rig' is a module-level let, so 'mutates' cannot change its payload; bind a copy to a 'var' and match that, or drop 'mutates'
+error E2013: specs/match-mutates/error.a-module-level-let-subject.maxon:37:9: 'Usual' is a module-level let, so 'mutates' cannot change its payload; bind a copy to a 'var' and match that, or drop 'mutates'
+error E2013: specs/match-mutates/error.a-module-level-let-subject.maxon:40:19: 'counts' is a module-level let, so 'for mutates' cannot change its elements; bind a copy to a 'var' and walk that, or drop 'mutates'
+```
+
+<!-- test: error.a-lent-scalar-that-a-closure-changes -->
+### A scalar that a mutating closure changes
+A closure copies a scalar, so a write there would be lost: a mutating closure only reads a scalar that is lent to be
+changed, by a match or a loop, as it only reads a lent record.
+
+```maxon
+typealias Turns = int(0 to 1000)
+
+type Port
+	export var name as String
+	export var turns as Turns
+
+	static function create(name String) returns Self
+		return Self{name: "{name}, long enough to lie on the heap", turns: 0}
+	end 'create'
+
+	function wait(mutates self)
+		self.turns = try self.turns + 1 otherwise panic("many")
+	end 'wait'
+
+	function label() returns String
+		return "{self.name}/{self.turns}"
+	end 'label'
+end 'Port'
+
+typealias Change = function() returns Turns mutates captures
+
+typealias Counts = Array with Turns
+
+union Host
+	count(n Turns)
+	port(p Port)
+	closed
+end 'Host'
+
+function raise(mutates n Turns) returns Turns
+	n = try n + 1 otherwise panic("many")
+	return n
+end 'raise'
+
+function waited(mutates p Port) returns Turns
+	p.wait()
+	return p.turns
+end 'waited'
+
+function twice(mutates change Change) returns Turns
+	return try change() + change() otherwise panic("many")
+end 'twice'
+
+function change(mutates host Host, mutates counts Counts)
+	match host 'host'
+		count(mutates n) then _ = twice((function() gives raise(n)) as Change)
+		port(mutates p) then _ = twice((function() gives waited(p)) as Change)
+		closed then print("")
+	end 'host'
+	for mutates n in counts 'each'
+		_ = twice((function() gives raise(n)) as Change)
+	end 'each'
+	parallel n in counts 'atOnce'
+		_ = twice((function() gives raise(n)) as Change)
+	end 'atOnce'
+	for mutates n in counts 'nested'
+		_ = twice((function() gives twice((function() gives raise(n)) as Change)) as Change)
+	end 'nested'
+end 'change'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E2013: specs/match-mutates/error.a-lent-scalar-that-a-closure-changes.maxon:47:59: 'n' is borrowed where the closure captures it, so even a closure that mutates its captures only reads it; a mutating closure changes what it owns, a 'var', a 'mutates' parameter or 'mutates self'
+error E2013: specs/match-mutates/error.a-lent-scalar-that-a-closure-changes.maxon:48:59: 'p' is borrowed where the closure captures it, so even a closure that mutates its captures only reads it; a mutating closure changes what it owns, a 'var', a 'mutates' parameter or 'mutates self'
+error E2013: specs/match-mutates/error.a-lent-scalar-that-a-closure-changes.maxon:52:37: 'n' is borrowed where the closure captures it, so even a closure that mutates its captures only reads it; a mutating closure changes what it owns, a 'var', a 'mutates' parameter or 'mutates self'
+error E2013: specs/match-mutates/error.a-lent-scalar-that-a-closure-changes.maxon:55:37: 'n' is borrowed where the closure captures it, so even a closure that mutates its captures only reads it; a mutating closure changes what it owns, a 'var', a 'mutates' parameter or 'mutates self'
+error E2013: specs/match-mutates/error.a-lent-scalar-that-a-closure-changes.maxon:58:61: 'n' is borrowed where the closure captures it, so even a closure that mutates its captures only reads it; a mutating closure changes what it owns, a 'var', a 'mutates' parameter or 'mutates self'
+```
+
+<!-- test: a-lent-scalar-that-a-closure-reads -->
+### A lent scalar that a closure reads
+A closure holds a copy of the scalar, a mutating one too, and the binding goes on being changed. A scalar that is bound
+without `mutates` is a copy already, which a mutating closure owns and changes.
+
+```maxon
+typealias Turns = int(0 to 1000)
+
+typealias Read = function() returns Turns
+
+typealias Change = function() returns Turns mutates captures
+
+typealias Counts = Array with Turns
+
+union Host
+	count(n Turns)
+	closed
+
+	function value() returns Turns
+		return match self 'm'
+			count(n) gives n
+			closed gives 0
+		end 'm'
+	end 'value'
+end 'Host'
+
+function raise(mutates n Turns) returns Turns
+	n = try n + 1 otherwise panic("many")
+	return n
+end 'raise'
+
+function readAfter(read Read, n Turns) returns Turns
+	return try read() * 100 + n otherwise panic("many")
+end 'readAfter'
+
+function twice(mutates change Change) returns Turns
+	return try change() + change() otherwise panic("many")
+end 'twice'
+
+function main() returns ExitCode
+	var host = Host.count(3)
+	match host 'copied'
+		count(mutates n) then print("{readAfter(function() gives n, n: raise(n))}\n")
+		closed then print("")
+	end 'copied'
+	match host 'mutating'
+		count(mutates n) then print("{twice((function() gives n) as Change)}\n")
+		closed then print("")
+	end 'mutating'
+	match host 'unmarked'
+		count(n) then print("{twice((function() gives raise(n)) as Change)}\n")
+		closed then print("")
+	end 'unmarked'
+	print("{host.value()}\n")
+	var counts = [1 as Turns, 2]
+	for mutates n in counts 'each'
+		let read = function() gives n
+		n = 9
+		print("{read()} {n}\n")
+	end 'each'
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+304
+8
+11
+4
+1 9
+2 9
+```
+
+<!-- test: self-passed-by-address-beside-a-call-that-replaces-it -->
+### `self` passed to a `mutates self` method beside a call that replaces it
+A receiver that a `mutates self` method takes is the place of `self`, so the method reads what a later argument left there,
+though it changes nothing itself.
+```maxon
+typealias Turns = int(0 to 1000)
+
+type Port
+	export var name as String
+
+	static function create(name String) returns Self
+		return Self{name: "{name} which is long enough for the heap"}
+	end 'create'
+end 'Port'
+
+union Slot
+	held(p Port)
+	empty
+
+	function renew(mutates self) returns Turns
+		match self 'm'
+			held(mutates p) then p = Port.create("renewed")
+			empty then print("")
+		end 'm'
+		return 1
+	end 'renew'
+
+	function peek(mutates self, n Turns) returns String
+		return match self 'm'
+			held(p) gives "{p.name} {n}"
+			empty gives "empty {n}"
+		end 'm'
+	end 'peek'
+
+	function go(mutates self) returns String
+		return self.peek(self.renew())
+	end 'go'
+end 'Slot'
+
+function main() returns ExitCode
+	var slot = Slot.held(Port.create("first"))
+	print("{slot.go()}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+renewed which is long enough for the heap 1
 ```

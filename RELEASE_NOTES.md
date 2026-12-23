@@ -131,10 +131,6 @@ it, so its first build with this release reports none of the changes below. `max
   number is wanted now gives the case's raw value: `show(try colorOf(x) otherwise panic("no"))` prints `20` for
   `green = 20`, where 0.6.0 printed the case's position, `1`.
   Fix: where the position was relied on, write `.ordinal` on the value.
-- In a `mutates self` method of a union held as one value rather than in a box (one payload beside cases that carry nothing,
-  or payloads in one tagged word), `self` passed by value is not held across a call of a `mutates self` method:
-  `self.show(self.renew())`, where `show` reads its `self`, is `E3186`.
-  Fix: bind the result first, `let n = self.renew()`, then `self.show(n)`, or declare `show` `mutates self`.
 
 #### Ownership and borrowing
 
@@ -170,6 +166,13 @@ it, so its first build with this release reports none of the changes below. `max
   `try` declares; passing it on past a local is `E3927`.
   Fix: keep the record or value in a local that lives as long as the result, or store a copy (`toArray()`); leave the error
   unnamed (`otherwise 'h'`) where the handler does not read it, or declare what it borrows outside the `try`.
+- In a method of a union, or of an extension of `String` or of an interface, a `mutates self` method may replace what `self`
+  holds. While a closure that reads `self` lives, and while a call that was passed `self` by value evaluates its later
+  arguments, a call of one is `E3186`: `self.show(self.renew())`, where `show` only reads its `self`.
+  Fix: bind the result first, `let n = self.renew()`, then `self.show(n)`; make the closure after the change.
+- A closure that changes the scalar variable of a `for mutates` is `E2013`, as one that changes a `String` or a record was: it
+  changed a copy, and the element kept its value.
+  Fix: change the variable in the loop's body, or pass it to a `mutates` parameter.
 - Views, temporaries and the parts of a literal are held as places are. A place lent through a view argument
   (`firstOf(names.slice(..))`) holds the array, so changing it while the result is used is `E3186`; so is a later argument
   that changes what an earlier view or `self.firstName()` holds (`show(names.slice(..), w: wipe(names))`), and a later part
@@ -896,6 +899,8 @@ it, so its first build with this release reports none of the changes below. `max
 - **`SharedSegment.withdraw`** removes the name that a publisher which ended without its drop left behind.
 - **Debugger interfaces on macOS.** `MachTask` drives a debuggee through its Mach task (memory, threads, registers,
   exceptions).
+- A `match` arm can change a payload in place: `port(mutates p) then p.wait()` binds the payload where it lies in the subject,
+  and `p = value` writes it. The subject is a place the function may change, and is not used in that arm.
 
 ### Changed
 
