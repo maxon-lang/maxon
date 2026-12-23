@@ -1329,6 +1329,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-23 04:32:29 | e3a8d41c | A match arm changes a payload in place: port(mutates p) | 369123 | 6623 | 7323 | 7364 | 16753380 | 1506.0 | 1570.4 | eric-pc x64-windows | C2 +13.2% since a255eb91, Cached +28.2% since a255eb91, Peak MB +2.7% since 9fc50c13, Lint +10.8% since 110dad17 | 4843 | 90231 | 1.1 | 2.2 | 0.5 | 17731 | — |
 | 2026-12-23 04:44:07 | 2af3ca6f | The debug information of values live across many blocks took time quadratic in the values and the blocks | 369441 | 6463 | 8004 | 7844 | 16767844 | 1512.5 | 1578.3 | eric-pc x64-windows | busy machine | 4961 | 90231 | 8.9 | 1.8 | 0.5 | 18248 | — |
 | 2026-12-23 05:01:21 | 29d7c31b | Build command help from its live choices and find installed Wasmtime on PATH | 369602 | 7059 | 7472 | 7548 | 16790692 | 1511.5 | 1580.7 | eric-pc x64-windows | busy machine | 4875 | 90231 | 16.7 | 0.7 | 1.2 | 18075 | — |
+| 2026-12-23 05:13:13 | 5f0247f8 | A run that goes on after a death of the compiler says each step as it takes it | 369610 | 6384 | 7958 | 7346 | 16803748 | 1510.1 | 1578.1 | eric-pc x64-windows | C2 +12.8% since a255eb91, Cached +27.0% since a255eb91, Peak MB +2.8% since 9fc50c13, Lint +9.4% since 110dad17 | 4803 | 90231 | 3.7 | 0.9 | 1.2 | 17522 | — |
 
 ## Accepted rises
 
@@ -1829,6 +1830,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-23 04:32:29 | e3a8d41c | eric-pc x64-windows | 6 | 81420441 | 11896.5 | 14828 | 1292.5 | 2.022 | 2.32 | 1.96 | — | 59799319 | 2.027 |
 | 2026-12-23 04:44:07 | 2af3ca6f | eric-pc x64-windows | 6 | 81404576 | 11174.1 | 14125 | 1202.3 | 2.022 | 2.26 | 1.88 | — | 59799319 | 2.027 |
 | 2026-12-23 05:01:21 | 29d7c31b | eric-pc x64-windows | 6 | 81404696 | 11174.1 | 15890 | 1207.8 | 2.022 | 1.53 | 1.74 | — | 59799395 | 2.027 |
+| 2026-12-23 05:13:13 | 5f0247f8 | eric-pc x64-windows | 6 | 81404696 | 11174.1 | 13250 | 1208.5 | 2.022 | 1.97 | 1.80 | — | 59799395 | 2.027 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
