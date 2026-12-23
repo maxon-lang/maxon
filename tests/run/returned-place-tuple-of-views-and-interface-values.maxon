@@ -1,0 +1,170 @@
+// Pins that a lent tuple holds each interface value's words in a box of the caller's own, and each view's among its own, so
+// that the tuple outlives the frames that made it: written from parameters, fields and values boxed in the lender's frame, a
+// tuple inside a tuple included, forwarded, lent through an interface, taken from a throwing lender, read in a loop,
+// held in a variable while the same call site runs again, and lent again from a variable that holds it to the same variable
+// with its items swapped.
+// with: overwrites
+//> was 7 1 2 zeroth 3 3 4 oneth 5 6 7
+//> 8 9 9 10 11 12 13
+//> 16 17 20 21
+//> 2 1 4 3
+
+typealias Words = Array with String
+
+typealias Part = ArrayView with String
+
+interface Shows
+	function shows() returns Word
+end 'Shows'
+
+type Plain implements Shows
+	export var n as Word
+
+	static function make(n Word) returns Self
+		return Self{n: n}
+	end 'make'
+
+	function shows() returns Word
+		return n
+	end 'shows'
+end 'Plain'
+
+extension int implements Shows
+	function shows() returns Word
+		return try self as Word otherwise panic("range")
+	end 'shows'
+end 'int'
+
+typealias Boxes = Array with Box
+
+typealias Both = (Shows, Part)
+
+typealias Pair = (Shows, Shows)
+
+typealias Deep = (Pair, Shows)
+
+interface Gives
+	function both(a Shows, p Part) returns borrowed Both
+end 'Gives'
+
+type Giver implements Gives
+	static function make() returns Self
+		return Self{}
+	end 'make'
+
+	function both(a Shows, p Part) returns borrowed Both
+		return pairOf(a, p: p)
+	end 'both'
+end 'Giver'
+
+type Box
+	export var item as Shows
+	export var other as Shows
+
+	static function make(item Word, other Word) returns Self
+		return Self{item: Plain.make(item), other: Plain.make(other)}
+	end 'make'
+
+	function pair() returns borrowed Pair
+		return (item, other)
+	end 'pair'
+end 'Box'
+
+enum Refusal implements Error
+	refused
+
+	function message() returns String
+		return "refused"
+	end 'message'
+end 'Refusal'
+
+function pairOf(a Shows, p Part) returns borrowed Both
+	return (a, p)
+end 'pairOf'
+
+function two(a Shows, b Shows) returns borrowed Pair
+	return (a, b)
+end 'two'
+
+function deep(a Shows, b Shows) returns borrowed Deep
+	return (two(a, b: b), a)
+end 'deep'
+
+function forwarded(a Shows, b Shows) returns borrowed Pair
+	return two(a, b: b)
+end 'forwarded'
+
+function scalars(a Word, b Word) returns borrowed Pair
+	return two(a, b: b)
+end 'scalars'
+
+function ofBound(g Gives, a Shows, p Part) returns borrowed Both
+	return g.both(a, p: p)
+end 'ofBound'
+
+function checked(box Box, fail bool) returns borrowed Pair throws Refusal
+	if fail then throw Refusal.refused
+	return box.pair()
+end 'checked'
+
+function tried(box Box, fail bool) returns borrowed Pair throws Refusal
+	return try checked(box, fail: fail)
+end 'tried'
+
+function item(box Box) returns borrowed Shows
+	return box.pair().1
+end 'item'
+
+function at(all Boxes, i ElementIndex) returns borrowed Box
+	return try all.get(i) otherwise panic("range")
+end 'at'
+
+function read(v Shows) returns Word
+	_ = overwrite()
+	return v.shows()
+end 'read'
+
+function show(v Part) returns String
+	_ = overwrite()
+	let first = try v.get(0) otherwise panic("range")
+	return "{first}"
+end 'show'
+
+function main() returns ExitCode
+	let words = ["zeroth", "oneth"] as Words
+	let part = try words.slice(0, endIndex: 1) otherwise panic("range")
+	let next = try words.slice(1, endIndex: 2) otherwise panic("range")
+	let giver = Giver.make()
+	let one = Plain.make(1)
+	let five = Plain.make(5)
+	let seven = Plain.make(7)
+	let spare = Box.make(0, other: 11)
+	let mixed = overwrite()
+	let a = pairOf(one, p: part)
+	let b = two(2, b: 3)
+	let c = scalars(3, b: 4)
+	let d = ofBound(giver, a: five, p: next)
+	let e = forwarded(6, b: seven)
+	print("was {mixed} {read(a.0)} {read(b.0)} {show(a.1)} {read(b.1)} {read(c.0)} {read(c.1)} {show(d.1)} {read(d.0)} {read(e.0)} {read(e.1)}\n")
+	let box = Box.make(9, other: 10)
+	let f = deep(8, b: box.item)
+	let g = try tried(box, fail: false) otherwise panic("refused")
+	let h = read(item(spare))
+	let (i, j) = two(12, b: 13)
+	print("{read(f.0.0)} {read(f.0.1)} {read(g.0)} {read(g.1)} {h} {read(i)} {read(j)}\n")
+	let boxes = [Box.make(16, other: 17), Box.make(18, other: 19), Box.make(20, other: 21)] as Boxes
+	var held = at(boxes, i: 2).pair()
+	var last = at(boxes, i: 2).pair()
+	for turn in 0 upto boxes.count() 'each'
+		if turn == 0 then held = at(boxes, i: turn as ElementIndex).pair()
+		last = at(boxes, i: turn as ElementIndex).pair()
+		_ = overwrite()
+	end 'each'
+	print("{read(held.0)} {read(held.1)} {read(last.0)} {read(last.1)}\n")
+	var t = two(1, b: 2)
+	t = two(t.1, b: t.0)
+	var u = two(3, b: 4)
+	u = two(u.1, b: u.0)
+	print("{read(t.0)} {read(t.1)} {read(u.0)} {read(u.1)}\n")
+	return 0
+end 'main'

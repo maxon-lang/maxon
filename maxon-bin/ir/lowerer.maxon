@@ -544,6 +544,9 @@ type Lowerer
 	// resultWords is how many words the result of the function takes where it writes it to the area its caller passes as its
 	// last parameter, and 0 otherwise (resultWords).
 	var resultWords as Count
+	// lentWords is how many words a view or an interface value that the function lends takes in the area its caller passes,
+	// and 0 otherwise (lentWords).
+	var lentWords as Count
 	// chunk is the state of the lowering of a parallel loop's chunk, inactive for any other function.
 	var chunk as ChunkState
 	// wipes are the frame buffers of the function that __Raw.frameBufferWiped made, each written with zeros wherever the
@@ -572,7 +575,7 @@ type Lowerer
 	var taken as Option with ExprRef
 
 	static function new(consumes instances InstanceSet) returns Lowerer
-		return Lowerer{module: 0 as diag.ModuleID, mi: 0 as Count, fnModule: 0 as diag.ModuleID, slotBase: 0 as Count, fn: ast.noFunc, origin: ast.noFunc, b: Builder.new(), instances: instances, bindParams: ast.TypeIDList.create(0), bindArgs: ast.TypeIDList.create(0), bindWitnesses: ast.WitnessList.create(0), jumps: JumpFrameList.create(0), cur: 0 as BlockID, scopes: ScopeList.create(0), ownerSlots: OwnerSlotList.create(0), selfOwner: noSlot, lentElements: 0, args: RegList.create(0), handlers: HandlerList.create(0), pending: PendingList.create(0), around: 0 as Count, operators: OperatorFrameList.create(0), writeBacks: WriteBackList.create(0), lentPlaces: LentPlaceList.create(0), selfByAddress: false, enclosingSelfByAddress: false, slotWords: Array.create(0), slotLent: Array.create(0), settledLent: noReg, elementLend: noReg, elementSlots: table.IntMap.new(), slotAreas: Array.create(0), slotScopes: table.IntMap.new(), keepScope: Option.none, keptSites: KeptSites.create(0), keptGroups: KeptGroups.create(0), keeping: DefaultKeeping.none(), writtenElsewhere: false, slotBindings: SlotNames.create(0), resultWords: 0, chunk: ChunkState.none(), wipes: WipeList.create(0), retSlot: noSlot, errSlot: noSlot, retTerms: BlockIDList.create(0), throwTerms: BlockIDList.create(0), exitsEmitted: 0 as Count, mergeConds: Array.create(0), failing: noFailure, numbers: NumberNotes.new(), copyables: table.IntMap.new(), constantRuns: ast.ConstantRuns.new(), inStored: false, taken: Option.none}
+		return Lowerer{module: 0 as diag.ModuleID, mi: 0 as Count, fnModule: 0 as diag.ModuleID, slotBase: 0 as Count, fn: ast.noFunc, origin: ast.noFunc, b: Builder.new(), instances: instances, bindParams: ast.TypeIDList.create(0), bindArgs: ast.TypeIDList.create(0), bindWitnesses: ast.WitnessList.create(0), jumps: JumpFrameList.create(0), cur: 0 as BlockID, scopes: ScopeList.create(0), ownerSlots: OwnerSlotList.create(0), selfOwner: noSlot, lentElements: 0, args: RegList.create(0), handlers: HandlerList.create(0), pending: PendingList.create(0), around: 0 as Count, operators: OperatorFrameList.create(0), writeBacks: WriteBackList.create(0), lentPlaces: LentPlaceList.create(0), selfByAddress: false, enclosingSelfByAddress: false, slotWords: Array.create(0), slotLent: Array.create(0), settledLent: noReg, elementLend: noReg, elementSlots: table.IntMap.new(), slotAreas: Array.create(0), slotScopes: table.IntMap.new(), keepScope: Option.none, keptSites: KeptSites.create(0), keptGroups: KeptGroups.create(0), keeping: DefaultKeeping.none(), writtenElsewhere: false, slotBindings: SlotNames.create(0), resultWords: 0, lentWords: 0, chunk: ChunkState.none(), wipes: WipeList.create(0), retSlot: noSlot, errSlot: noSlot, retTerms: BlockIDList.create(0), throwTerms: BlockIDList.create(0), exitsEmitted: 0 as Count, mergeConds: Array.create(0), failing: noFailure, numbers: NumberNotes.new(), copyables: table.IntMap.new(), constantRuns: ast.ConstantRuns.new(), inStored: false, taken: Option.none}
 	end 'new'
 
 	function handlerAt(at Count) returns borrowed TryHandler
@@ -1052,21 +1055,17 @@ function emitStr(mutates l Lowerer, d Reg, consumes text String)
 end 'emitStr'
 
 // emitCall calls the function target, by the float signature of its declaration, which the function's own is; it throws
-// into err unless that is noReg. A function that lends a tuple is given a frame area of the call's own after the arguments,
-// which it fills and returns (ast.lentTupleElements).
+// into err unless that is noReg. A function that takes the area of its result (ast.takesResultArea) is given a frame area of
+// the call's own after the arguments.
 function emitCall(mutates l Lowerer, p ast.Project, ms ast.ModuleState, dst Reg, target ast.FuncID, args RegList, err Reg)
 	let callee = settledTarget(p, ms: ms, target: target)
 	var area = noReg
 	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: callee)
-	if ast.lentTupleElements(ms.types, reads: p.types, result: entry.result, t: entry.retTy) > 0 'lentTuple'
-		let shape = tupleShape(p, ms: ms, t: entry.retTy)
-		area = lentTupleArea(l, shape: shape, kind: kindOfType(p, ms: ms, t: entry.retTy))
-		// An interface value among the elements may be the box of a variable of this function's, which a store refills.
-		if shape.interfaceValues() == 0 then settleLent(l, v: dst)
-	end 'lentTuple' else 'owned'
-		let words = resultWords(ms.types, reads: p.types, b: p.builtins, result: entry.result, t: entry.retTy)
-		if words > 0 then area = newArea(l, words: words)
-	end 'owned'
+	if ast.takesResultArea(ms.types, reads: p.types, result: entry.result, t: entry.retTy) 'area'
+		area = callArea(l, p: p, ms: ms, result: entry.result, t: entry.retTy, kind: kindOfType(p, ms: ms, t: entry.retTy))
+	end 'area'
+	// A lent tuple's words are the call site's, which nothing writes until the site runs again.
+	if ast.lentTupleElements(ms.types, reads: p.types, result: entry.result, t: entry.retTy) > 0 then settleLent(l, v: dst)
 	let sig = funcSignature(p, ms: ms, fid: callee, wide: l.b.f.wideArgs)
 	let instr = l.b.call(dst, target: callee, args: args, area: area, err: err, sig: sig)
 	emit(l, i: instr)

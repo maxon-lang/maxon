@@ -5195,9 +5195,9 @@ same words each time the frame reaches it) filled with `setfield`s, with no allo
 the words in a frame area of its own, which every store to it copies into (`Lowerer.emit` turns the store of a value into
 the copy, `storeLocal`), and the slot holds the area's address; a local that borrows (a binding of a part, a `let` of a lent
 result) holds the lender's address, but for a lent value whose words may be written again: an interface value's box is copied
-to a frame box of the local's own, and a lent tuple's borrows to an area of the local's own (`keepLent`,
-`maxon-bin/ir/lenttuples.maxon`). A tuple with no interface value among its elements that a call just gave is read where it
-lies, and so are an element that `get`, `first`, `last` or `for` lends out of an array or a view and a match's payload, which
+to a frame box of the local's own, a view's words to an area of the local's own, and a lent tuple's borrows likewise
+(`keepLent`, `storeLocal`, `ast.LentForm`). A tuple that a call just gave is read where it lies, and so are an element that
+`get`, `first`, `last` or `for` lends out of an array or a view and a match's payload, which
 the checker holds while they are lent. The variable of
 a loop that lends its element to change holds the element's address (`bindsToChange`). A `let` parameter is the address of the caller's words, and a `mutates` or `sets` one
 the address of the caller's place, which holds the address of the words, so an assignment through it copies into them. A
@@ -5395,7 +5395,14 @@ runtime each implement the entries. The element is always visible in the call:
   neither it nor its caller drops (`IrFunction.lendsResult`), and the value of a scalar. It is not an address, which a
   byte of a packed array and a `let` parameter do not have beyond the call. A call of it is an ordinary call that
   returns a word; the caller reads through the box as through a `let` parameter, and the optimizer and the register
-  allocator see nothing new. The interpreter holds such a return to giving a live value that an owner still holds, or
+  allocator see nothing new. A tuple, a view or an interface value is instead the address of words that live as long as what
+  the result borrows, and a function that returns one takes the address of an area of its caller's after its arguments
+  (`ast.takesResultArea`, decided by the type alone, so that every function that meets a requirement is called the same way).
+  A function that lends by address (`ast.lendsByAddress`) returns the lender's address and leaves the area unwritten; every
+  other copies the words into the area and returns the area: a view's three, the words of an interface value's box, and a
+  tuple's as its box holds them, each interface value among its elements in an inner box of the area (`maxon-bin/ir/lenttuples.maxon`).
+  The area belongs to the call's site, an `async` call's included, whose promise is tied, and the copy owns nothing: it is
+  never dropped or counted. The interpreter holds such a return to giving a live value that an owner still holds, or
   one that the function was lent, itself or as a part of a lent tuple or interface value (`interp.lentByCaller`), which a
   temporary of the caller's statement may be; any other return must give one that nothing owns.
 - An entry that is given an index, a key or a slot key that names nothing traps. The queries that cannot miss

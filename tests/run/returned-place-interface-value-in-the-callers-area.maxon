@@ -1,0 +1,183 @@
+// Pins that a borrowed interface value is read from an area of the caller's own, or from the lender's words where the method
+// lends by address, after other calls have overwritten the frames that made it: lent from a parameter, a field and a value
+// boxed in the lender's frame, forwarded, lent through an interface, a generic instance and an extension, taken from
+// a throwing lender, read in a loop, and held in a variable while the same call site runs again.
+// with: overwrites
+//> was 7 1 2 3 4 5 6 7
+//> 8 9 10 11 12
+//> 19 22
+//> 19 20 21 22
+
+typealias Words = Array with Word
+
+interface Shows
+	function shows() returns Word
+end 'Shows'
+
+type Plain implements Shows
+	export var n as Word
+
+	static function make(n Word) returns Self
+		return Self{n: n}
+	end 'make'
+
+	function shows() returns Word
+		return n
+	end 'shows'
+end 'Plain'
+
+interface Gives
+	function given() returns borrowed Shows
+end 'Gives'
+
+typealias Shown = Array with Shows
+
+type Box implements Gives
+	export var item as Shows
+	export var other as Shows
+
+	static function make(item Word, other Word) returns Self
+		return Self{item: Plain.make(item), other: Plain.make(other)}
+	end 'make'
+
+	function given() returns borrowed Shows
+		return item
+	end 'given'
+end 'Box'
+
+extension int implements Shows
+	function shows() returns Word
+		return try self as Word otherwise panic("range")
+	end 'shows'
+end 'int'
+
+type Picks implements Picker
+	static function make() returns Self
+		return Self{}
+	end 'make'
+
+	function pick(v Shows) returns borrowed Shows
+		return through(v)
+	end 'pick'
+end 'Picks'
+
+interface Picker
+	function pick(v Shows) returns borrowed Shows
+end 'Picker'
+
+type Holder uses T
+	static function make() returns Self
+		return Self{}
+	end 'make'
+
+	function pass(v T) returns borrowed T
+		return v
+	end 'pass'
+end 'Holder'
+
+typealias ShowsHolder = Holder with Shows
+
+extension Box
+	function either(first bool) returns borrowed Shows
+		if first 'first'
+			return self.given()
+		end 'first'
+		return self.other
+	end 'either'
+end 'Box'
+
+enum Refusal implements Error
+	refused
+
+	function message() returns String
+		return "refused"
+	end 'message'
+end 'Refusal'
+
+function through(v Shows) returns borrowed Shows
+	return v
+end 'through'
+
+function ofField(box Box) returns borrowed Shows
+	return box.item
+end 'ofField'
+
+function ofNumber(n Word) returns borrowed Shows
+	return through(n)
+end 'ofNumber'
+
+function ofBound(l Gives) returns borrowed Shows
+	return l.given()
+end 'ofBound'
+
+function ofPicker(p Picker, v Shows) returns borrowed Shows
+	return p.pick(v)
+end 'ofPicker'
+
+function ofGeneric(h ShowsHolder, v Shows) returns borrowed Shows
+	return h.pass(v)
+end 'ofGeneric'
+
+function checked(box Box, fail bool) returns borrowed Shows throws Refusal
+	if fail then throw Refusal.refused
+	return ofField(box)
+end 'checked'
+
+function tried(box Box, fail bool) returns borrowed Shows throws Refusal
+	return try checked(box, fail: fail)
+end 'tried'
+
+function orElse(box Box, fail bool) returns borrowed Shows
+	return try checked(box, fail: fail) otherwise box.other
+end 'orElse'
+
+function at(all Shown, i ElementIndex) returns borrowed Shows
+	return try all.get(i) otherwise panic("range")
+end 'at'
+
+function lastOf(all Shown) returns borrowed Shows
+	for i in 0 upto all.count() 'each'
+		if at(all, i: i).shows() >= 20 'found'
+			return at(all, i: i)
+		end 'found'
+	end 'each'
+	panic("none")
+end 'lastOf'
+
+function read(v Shows) returns Word
+	_ = overwrite()
+	return v.shows()
+end 'read'
+
+function main() returns ExitCode
+	let box = Box.make(1, other: 2)
+	let picks = Picks.make()
+	let holder = ShowsHolder.make()
+	let all = [Plain.make(19), Plain.make(20), Plain.make(21), Plain.make(22)] as Shown
+	let mixed = overwrite()
+	let a = read(ofField(box))
+	let b = read(box.either(false))
+	let c = read(ofNumber(3))
+	let d = read(ofBound(Box.make(4, other: 0)))
+	let e = read(ofPicker(picks, v: Plain.make(5)))
+	let f = read(ofGeneric(holder, v: Plain.make(6)))
+	let g = read(through(Plain.make(7)))
+	print("was {mixed} {a} {b} {c} {d} {e} {f} {g}\n")
+	let eight = Box.make(8, other: 9)
+	let h = read(eight.either(true))
+	let i = read(eight.either(false))
+	let j = read(try tried(Box.make(10, other: 0), fail: false) otherwise panic("refused"))
+	let k = read(orElse(Box.make(0, other: 11), fail: true))
+	let l = read(through(12))
+	print("{h} {i} {j} {k} {l}\n")
+	var first = at(all, i: 3)
+	var last = at(all, i: 3)
+	for turn in 0 upto all.count() 'again'
+		if turn == 0 then first = at(all, i: turn as ElementIndex)
+		last = at(all, i: turn as ElementIndex)
+		_ = overwrite()
+	end 'again'
+	print("{read(first)} {read(last)}\n")
+	print("{read(at(all, i: 0))} {read(lastOf(all))} {read(at(all, i: 2))} {read(at(all, i: 3))}\n")
+	return 0
+end 'main'
