@@ -1,0 +1,20 @@
+test 'a test compile reads the records another process of the run wrote by default'
+	let compiler = try TestCompiler.path() otherwise panic("the test has no compiler")
+	let root = try compiler.parent() otherwise panic("the test compiler has no directory")
+	var made = TestDirectory.make("default-cache", of: "program")
+	let path = writtenProgram(made, run: "shared")
+	var writer = TestProcess.start()
+	var first = writer.options(checkoutHome())
+	first.answersErrors = true
+	if first.usesCache or first.cacheDir != root.join(specCacheName).path then panic("the test compiler's cache is outside the run: {first.cacheDir}")
+	let initial = loweredBuilding(made, path: path, options: first)
+	writer.ended()
+	var reader = made.process.options(checkoutHome())
+	reader.answersErrors = true
+	let repeated = loweredBuilding(made, path: path, options: reader)
+	let cold = made.process.options(checkoutHome(), cache: TestCache.cold)
+	made.ended()
+	if initial == 0 then panic("the first build never lowered the test's own program")
+	if repeated != 0 then panic("the second build lowered {repeated} modules instead of reading the first build's records")
+	if cold.usesCache or cold.cacheDir != "" then panic("a cold test compile takes a cache")
+end 'a test compile reads the records another process of the run wrote by default'

@@ -2222,6 +2222,12 @@ function runShard(run frozen with ShardRun, shard Count)
 	try board.settle(shard, results: results) otherwise panic("test: the board ended before the run")
 end 'runShard'
 
+// The compiler copy belongs to the run. Its directory outlives every launch, including retries and isolated tests.
+function testCacheDirectory(compiler FilePath) returns FilePath
+	let directory = try compiler.parent() otherwise panic("test: the compiler copy {compiler.path} has no directory")
+	return directory.join(specCacheName)
+end 'testCacheDirectory'
+
 // runBuiltTests runs the selected tests of each file, a process for each file (for each test under --isolate or of an
 // isolated file), at once on the processors the runtime has (Scheduler.processorCount), where maxon runs them one after
 // another; a file that runs alone (TestGroup.alone) runs after the others, one process at a time. Each file's block is
@@ -2264,6 +2270,11 @@ function runBuiltTests(exe String, root String, groups TestGroups, selected Sele
 		scratch.end()
 		return refuseTestRun("could not copy the compiler into the run's scratch directory {scratch.outside}: {ast.replaceRefusal(e)}", command: flags.command)
 	end 'uncopied'
+	let cache = testCacheDirectory(compiler)
+	try Directory.createAll(cache) otherwise (e) 'unmade'
+		scratch.end()
+		return refuseTestRun("could not create the test build cache {cache.path}: {ast.createRefusal(e)}", command: flags.command)
+	end 'unmade'
 	let board = spawn TestBoard.create(reportOrder(groups), shardGroup: shardGroup, flags: flags.clone(), color: color)
 	let run = freeze(ShardRun.make(LaunchPlan.make(exe.clone(), compiler: compiler.path.clone(), timeoutMs: flags.timeoutMs, pins: pins.clone(), board: board.handle.clone(), scratch: scratch.clone()), groups: groups.clone(), shards: shards, board: board.handle.clone()))
 	parallel k in 0 upto together.count() 'together'

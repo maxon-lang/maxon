@@ -4,6 +4,12 @@ function checkoutHome() returns ast.Home
 	return project.homeFrom(Directory.currentPath().path, executable: Option.none)
 end 'checkoutHome'
 
+union TestCache
+	run
+	cold
+	dedicated(dir String)
+end 'TestCache'
+
 // TestProcess is the scratch.Registry and the writer of the build cache that a test's compiles run in, as a process's run in
 // those its entry point creates; the test ends it.
 type TestProcess
@@ -15,9 +21,16 @@ type TestProcess
 	end 'start'
 
 	// options are those of a compile at home in this process.
-	function options(consumes home ast.Home) returns Options
+	function options(consumes home ast.Home, cache TestCache = TestCache.run) returns Options
 		var options = Options.new(home, scratches: registry.handle)
 		options.store = self.writer()
+		var directory as String
+		match cache 'cache'
+			run then directory = testCacheDirectory(try TestCompiler.path() otherwise panic("test: no compiler copy for the run")).path.clone()
+			cold then return options
+			dedicated(dir) then directory = dir.clone()
+		end 'cache'
+		takeCache(options, dir: directory, compiler: compilerIdentity())
 		return options
 	end 'options'
 
@@ -41,6 +54,12 @@ type TestProcess
 		registry.wait()
 	end 'ended'
 end 'TestProcess'
+
+function testBuildOptions(given Options) returns Options
+	var options = testOptions(given)
+	if given.cacheDir != "" then takeCache(options, dir: given.cacheDir, compiler: given.compiler)
+	return options
+end 'testBuildOptions'
 
 // compiledRuntime is the runtime compiled with options, for the compiles of a test to share.
 function compiledRuntime(options Options) returns SharedRuntime

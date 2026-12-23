@@ -3175,6 +3175,11 @@ or changes a record without naming the store's layout. None of the four makes a 
   copy routines (`backend.carryRoutines`) and the types of its locals as plain records under their link names
   (`backend.closeUnitTypes`), and names the module of each origin of its spans by its path (`backend.UnitModules`), so it holds
   no handle and nothing is relocated when it is read back (`backend.readUnit`).
+- **Builds inside driver tests** use a private cache by default (`TestProcess.options`, `TestCache.run`). The module test
+  runner creates one `.build-cache` directory beside its copy of the compiler. All test processes in the run find it
+  through `TestCompiler.path()`, and the runner removes it with the scratch directory when the run ends. A test that
+  needs a fresh compile passes `cache: TestCache.cold`. A test that controls the cache contents passes
+  `cache: TestCache.dedicated(dir)` with its own directory.
 - **The store** (`maxon-bin/driver/segstore.maxon`) holds every record whose contents a compile loads: entries, checked states,
   summaries and the library's names index (`SealedKind`). A process appends its records to a segment of its own in its
   identity's directory, `<space>-<pid>-<seq>.seg`, named through the pid space door (`storeEntryName`), and after each record

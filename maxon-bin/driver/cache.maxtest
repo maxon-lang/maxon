@@ -309,7 +309,7 @@ end 'compileBaseOf'
 
 test 'two compiles that differ only in whether they keep spans have two keys for every module'
 	var process = TestProcess.start()
-	var plain = process.options(ast.Home.none())
+	var plain = process.options(ast.Home.none(), cache: TestCache.cold)
 	plain.debugInfo = false
 	var recording = plain.clone()
 	recording.debugInfo = true
@@ -325,7 +325,7 @@ end 'runtimeKeyOf'
 
 test 'the runtime is keyed apart by what cache.tsv scopes to the runtime and alike across what it scopes to the program'
 	var process = TestProcess.start()
-	let plain = process.options(ast.Home.none())
+	let plain = process.options(ast.Home.none(), cache: TestCache.cold)
 	var fast = plain.clone()
 	fast.runtimeSwitches.preemptsFast = true
 	if runtimeKeyOf(plain).equals(runtimeKeyOf(fast)) then panic("the runtime of a build given --fast-preemption is keyed as that of a build without it")
@@ -352,8 +352,8 @@ let libraryTierRefusal = "E3185"
 
 test 'two spec cases of one source in two tiers do not share an entry of the build cache of their run'
 	var made = TestDirectory.make("cache-tiers", of: "spec")
-	let cacheDir = made.madeBelow("cache")
-	let shared = prepareCachedRuntime(hostTarget(), cacheDir: cacheDir, sharesLibrary: false, verifies: false, tier: diag.CodeTier.build, staging: ast.StringList.create(0), switches: ast.RuntimeSwitches.none(), given: made.process.options(project.findHome()))
+	let given = made.process.options(project.findHome(), cache: TestCache.dedicated(made.madeBelow("cache")))
+	let shared = prepareSharedRuntime(hostTarget(), given: given)
 	var staged = SpecTest.make("tiers")
 	staged.directives.push("{project.tierDirective}: {project.libraryTier}")
 	var errs = diag.ErrorList.create(0)
@@ -366,9 +366,9 @@ test 'two spec cases of one source in two tiers do not share an entry of the bui
 	end 'refused'
 end 'two spec cases of one source in two tiers do not share an entry of the build cache of their run'
 
-// runtimePreparedWith is the host's runtime prepared for made's process with switches, cached nowhere.
-function runtimePreparedWith(made TestDirectory, consumes switches ast.RuntimeSwitches) returns SharedRuntime
-	return prepareCachedRuntime(hostTarget(), cacheDir: "", sharesLibrary: false, verifies: false, tier: diag.CodeTier.build, staging: ast.StringList.create(0), switches: switches, given: made.process.options(project.findHome()))
+function runtimePreparedWith(made TestDirectory, consumes switches ast.RuntimeSwitches, cache TestCache = TestCache.run) returns SharedRuntime
+	let given = made.process.options(project.findHome(), cache: cache)
+	return prepareCachedRuntime(hostTarget(), cacheDir: given.cacheDir, sharesLibrary: false, verifies: false, tier: diag.CodeTier.build, staging: ast.StringList.create(0), switches: switches, given: given)
 end 'runtimePreparedWith'
 
 let switchedSource = "function main() returns ExitCode\n\treturn 0\nend 'main'\n"
@@ -377,7 +377,7 @@ test 'a program compiled on a prepared runtime takes the runtime switches the ru
 	var made = TestDirectory.make("cache-switches", of: "spec")
 	var fast = ast.RuntimeSwitches.none()
 	fast.preemptsFast = true
-	let shared = runtimePreparedWith(made, switches: fast.clone())
+	let shared = runtimePreparedWith(made, switches: fast.clone(), cache: TestCache.cold)
 	let taken = shared.blankOptions().runtimeSwitches.clone()
 	let tested = testOptions(shared.blankOptions()).runtimeSwitches.clone()
 	_ = compileSource(shared, dir: made.path, name: "switched", source: switchedSource, target: hostTarget(), what: "a program on a runtime prepared with {fast.text()}")
@@ -742,17 +742,16 @@ end 'layeredText'
 
 // uncachedOptions are cachedOptions without the cache, whose build holds its reads to the surfaces (readRule).
 function uncachedOptions(made TestDirectory) returns Options
-	var options = cachedOptions(made, name: "cache")
-	options.cacheDir = ""
+	var options = made.process.options(stagedHome(made), cache: TestCache.cold)
+	options.answersErrors = true
 	options.verifiesReads = true
 	return options
 end 'uncachedOptions'
 
 // cachedOptions are the options of a build of a test's program on the build cache called name below its directory.
 function cachedOptions(made TestDirectory, name String) returns Options
-	var options = made.process.options(stagedHome(made))
+	var options = made.process.options(stagedHome(made), cache: TestCache.dedicated(made.madeBelow(name)))
 	options.answersErrors = true
-	takeCache(options, dir: made.madeBelow(name), compiler: compilerIdentity())
 	return options
 end 'cachedOptions'
 
@@ -1238,9 +1237,8 @@ end 'loweredBuilding'
 test 'a program built twice in the directory of temporary files grows a build cache outside it by nothing, and the library hits'
 	var made = TestDirectory.make("cache-temporary", of: "program")
 	let cache = InsideCache.make("cache-temporary")
-	var options = made.process.options(checkoutHome())
+	var options = made.process.options(checkoutHome(), cache: TestCache.dedicated(cache.modules.clone()))
 	options.answersErrors = true
-	takeCache(options, dir: cache.modules, compiler: compilerIdentity())
 	_ = loweredBuilding(made, path: writtenProgram(made, run: "first"), options: options)
 	let afterFirst = cachedNames(cache.modules).count()
 	let second = loweredBuilding(made, path: writtenProgram(made, run: "second"), options: options)
@@ -1515,7 +1513,7 @@ end 'languageReads'
 test 'an unexported member that the language finds by its own name is read by the module that uses the type'
 	let main = "function main() returns ExitCode\n\tif top.two() == 1 then return 0\n\treturn 1\nend 'main'\n"
 	var process = TestProcess.start()
-	let runtime = editRuntime(process.options(checkoutHome()))
+	let runtime = editRuntime(process.options(checkoutHome(), cache: TestCache.cold))
 	var read = [rangeMember]
 	for program in languageReads() 'reads'
 		read.push(program.member.clone())
