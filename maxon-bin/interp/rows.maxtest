@@ -505,7 +505,7 @@ end 'a queue is settled where no bound that its service may come to have is belo
 // count services, one after another, and then lasting ones that go on together, more than there are rows to take again, and asks each
 // entry that takes a handle what it says of the first one's. It writes the answers, and how many of the services that go on have
 // the row of the first, which it asks for a reply before it ends them all.
-function staleHandleRun(places Count, count ir.Word, lasting ir.Word) returns Outcome
+function staleHandleRun(places Count, count ir.Word, lasting ir.Word, sweeping Sweeping) returns Outcome
 	var p = ir.irProject()
 	let ender = endsService(p, places: places)
 	var b = Fn.main(p)
@@ -545,8 +545,14 @@ function staleHandleRun(places Count, count ir.Word, lasting ir.Word) returns Ou
 	b.writeNumber(found)
 	b.drop(handles)
 	b.drop(into)
-	return runSweeping(p, main: b.idle(), others: others1(ender), sweeping: Sweeping.whenDue)
+	return runSweeping(p, main: b.idle(), others: others1(ender), sweeping: sweeping)
 end 'staleHandleRun'
+
+// briefServices and lastingServices are how many services come after the first where its handle is asked again, in a run
+// that takes at once what it gives back, so that which row each takes does not rest on when a sweep falls due.
+let briefServices = 3 as ir.Word
+
+let lastingServices = 8 as ir.Word
 
 // endsService is a function that leaves in the box it is given the handle of a service that has ended, whose record no register
 // names once it has returned.
@@ -587,8 +593,8 @@ function asksStaleHandle(mutates p ast.Project, mutates b Fn, handle ir.Reg)
 end 'asksStaleHandle'
 
 test 'a handle whose service ended says what it said before another service took the row'
-	let before = staleHandleRun(0, count: 0, lasting: 0)
-	let after = staleHandleRun(0, count: manyPasses, lasting: 2 * manyPasses)
+	let before = staleHandleRun(0, count: 0, lasting: 0, sweeping: Sweeping.whenDue)
+	let after = staleHandleRun(0, count: briefServices, lasting: lastingServices, sweeping: Sweeping.eagerly)
 	expectClean("before", out: before, exit: 0)
 	expectClean("after", out: after, exit: 0)
 	if not after.stdout.endsWith("taken 1") then panic("no service took the row: {after.stdout}")
@@ -599,11 +605,12 @@ end 'a handle whose service ended says what it said before another service took 
 // other service has its row meanwhile.
 test 'a handle whose service slowed a sender reads the most messages it held whatever comes after'
 	let slowing = turnLimits + 1
-	let before = staleHandleRun(slowing, count: 0, lasting: 0)
-	let after = staleHandleRun(slowing, count: manyPasses, lasting: 2 * manyPasses)
+	let before = staleHandleRun(slowing, count: 0, lasting: 0, sweeping: Sweeping.whenDue)
+	let after = staleHandleRun(slowing, count: briefServices, lasting: lastingServices, sweeping: Sweeping.eagerly)
 	expectClean("after", out: after, exit: 0)
 	if before.stdout.contains("rt.service.mostQueued 0 ") then panic("no sender was slowed: {before.stdout}")
-	if tableRowsOf(after, kind: RowKind.services) >= (3 * manyPasses) as Count then panic("no row of a service was taken again")
+	// With none taken again there is a row for each service made, the first included, and the unused row 0.
+	if tableRowsOf(after, kind: RowKind.services) >= (2 + briefServices + lastingServices) as Count then panic("no row of a service was taken again")
 	table.assertEqStr(after.stdout, expected: before.stdout, label: "a stale handle")
 end 'a handle whose service slowed a sender reads the most messages it held whatever comes after'
 

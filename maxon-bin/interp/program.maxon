@@ -244,6 +244,8 @@ export type Outcome
 	// tableRows are how many rows each table that a sweep gives rows back of came to (RowKind), in the order of its kinds.
 	export var tableRows as project.CountList
 	export var sweeps as Count
+	// heldBytes is about the most bytes that the run's heap and tables held at once, as the interpreter counts them.
+	export var heldBytes as Count
 	// behaviours is how many behaviours the program scheduled, so a caller knows whether the schedule mattered.
 	export var behaviours as Count
 	// choices is how many draws of the run had more than one answer to give (the count of a partial transfer, the order of a
@@ -264,7 +266,7 @@ export type Outcome
 	export var oracleFailures as OracleFailures
 
 	export static function new() returns Outcome
-		return Outcome{stdout: "", stderr: "", exitCode: 0, timedOut: false, unmodelled: Option.none, deadlocked: false, signalled: Option.none, uncheckedAccess: false, leaksAlone: false, violations: ViolationReports.create(0), frees: ast.StringList.create(0), objectRows: 0, cellRows: 0, tableRows: project.CountList.create(0), sweeps: 0, behaviours: 0, choices: 0, splitLoops: 0, steps: 0, turns: 0, visits: 0, queueMoves: 0, hookNames: ast.StringList.create(0), hookRuns: project.CountList.create(0), oracleFailures: OracleFailures.create(0)}
+		return Outcome{stdout: "", stderr: "", exitCode: 0, timedOut: false, unmodelled: Option.none, deadlocked: false, signalled: Option.none, uncheckedAccess: false, leaksAlone: false, violations: ViolationReports.create(0), frees: ast.StringList.create(0), objectRows: 0, cellRows: 0, tableRows: project.CountList.create(0), sweeps: 0, heldBytes: 0, behaviours: 0, choices: 0, splitLoops: 0, steps: 0, turns: 0, visits: 0, queueMoves: 0, hookNames: ast.StringList.create(0), hookRuns: project.CountList.create(0), oracleFailures: OracleFailures.create(0)}
 	end 'new'
 
 	// seedMatters is whether the seed could have given the run another result: it scheduled behaviours, drew among answers or split
@@ -388,10 +390,12 @@ export function targetOf(p ast.Project) returns ast.Target
 	return p.targetReadBy(unrecorded).clone()
 end 'targetOf'
 
-// Sweeping is when a run gives back what nothing names (reclaim.maxon): once a sweep is due, or, for a test, before every
-// instruction, with what it gave back poisoned (Heap.startPoisoning).
+// Sweeping is when a run gives back what nothing names (reclaim.maxon): once a sweep is due, or, for a test, once anything
+// was made, so that what is given back is taken at once (Heap.sweepEagerly), or before every instruction, with what it gave
+// back poisoned (Heap.startPoisoning).
 export enum Sweeping
 	whenDue
+	eagerly
 	everyInstruction
 end 'Sweeping'
 
@@ -448,6 +452,7 @@ export function runChecked(p ast.Project, modules backend.FunctionLists, entry a
 	var vm = Vm.new(prog, limit: stepLimit, argv: argv, seed: seed, stdin: stdin.toByteArray(), machine: machine)
 	vm.race.enabled = races
 	vm.keepsFrees = wantFrees
+	if sweeping == Sweeping.eagerly then vm.h.sweepEagerly()
 	if sweepsEveryInstruction(sweeping) then vm.sweepAlways()
 	vm.hash.pinning = hash.clone()
 	layoutFaults(vm)
@@ -460,9 +465,14 @@ export function runChecked(p ast.Project, modules backend.FunctionLists, entry a
 	out.stderr = String.from(job.m.vm.stderr)
 	out.objectRows = job.m.vm.h.oKind.count()
 	out.cellRows = job.m.vm.h.cellWords.count()
+	job.m.vm.h.noteContents()
+	var held = job.m.vm.h.mostHeld()
 	for kind in RowKind.allCases 'tables'
-		out.tableRows.push(poolOf(job.m.vm, kind: kind).count())
+		let rows = poolOf(job.m.vm, kind: kind).count()
+		out.tableRows.push(rows)
+		held = try held + rows * rowBytes(kind) otherwise panic("interp: the bytes held are past a word")
 	end 'tables'
+	out.heldBytes = held
 	out.sweeps = job.m.vm.sweeps
 	out.steps = job.m.vm.steps
 	out.turns = job.m.vm.turns

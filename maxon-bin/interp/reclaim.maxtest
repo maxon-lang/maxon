@@ -84,10 +84,11 @@ function columnLengths(h Heap) returns String
 	return "objects {h.oKind.count()} cells {h.cellWords.count()} stamps {h.stamps.count()} texts {h.texts.count()} buffers {h.buffers.count()} elements {h.elements.count()} shareds {h.shareds.count()}"
 end 'columnLengths'
 
-function requireNewRow(h Heap, o Count)
+// requireNewRow fails unless the row o holds what a new object's does, with a version drawn after before.
+function requireNewRow(h Heap, o Count, before Count)
 	if h.oFreedFlagAt(o) or h.oImmortalAt(o) or h.oFrameAreaAt(o) or h.oTrapsCopyAt(o) then panic("row {o}: a flag is set")
 	if h.oTypeAt(o) != untyped or h.oOwnerAt(o) != 0 or h.oLenderAt(o) != 0 or h.oLentVersionAt(o) != 0 then panic("row {o}: a column is not a new object's")
-	if h.oFreedAtAt(o) != 0 or h.oAllocAt(o) != reclaimSite or h.oVersionAt(o) != h.oBornAt(o) then panic("row {o}: a column is not a new object's")
+	if h.oFreedAtAt(o) != 0 or h.oAllocAt(o) != reclaimSite or h.oVersionAt(o) <= before then panic("row {o}: a column is not a new object's")
 end 'requireNewRow'
 
 function requireNewCell(h Heap, c Count, holder Count)
@@ -106,6 +107,7 @@ test 'a reclaimed row, its cells and its contents are taken again as new ones'
 		if not h.isReclaimed(o) or not h.oFreedFlagAt(o) then panic("a reclaimed row does not read as freed")
 	end 'reclaimed'
 	if h.liveInOrder().count() != 0 then panic("a reclaimed row is listed as live")
+	let before = h.nextVersion()
 	let second = Made.on(h)
 	let byteCell = h.newCell(second.bytes)
 	let element = h.elementPlace(second.array)
@@ -114,7 +116,7 @@ test 'a reclaimed row, its cells and its contents are taken again as new ones'
 	for o in second.rows() 'again'
 		if not first.rows().contains(o) then panic("row {o} was not a reclaimed one")
 		if h.numberAt(o) <= made then panic("row {o} has the number {h.numberAt(o)}")
-		requireNewRow(h, o: o)
+		requireNewRow(h, o: o, before: before)
 	end 'again'
 	for i in 0 upto boxWords 'words'
 		requireNewCell(h, c: h.field(second.box, i: i), holder: second.box)
@@ -202,21 +204,62 @@ test 'a run counts the rows it held, and keeps what it freed only when asked'
 	if runFreeing(p, main: main).frees.count() != 2 then panic("a run that asked did not keep its frees")
 end 'a run counts the rows it held, and keeps what it freed only when asked'
 
-// An array's places are reused by the elements of other arrays, however they are put in: a copy's and an insert's alike.
-test 'the places of a dropped array are taken by the elements of a copy'
-	var p = ir.irProject()
-	var b = Fn.main(p)
+// Taker is each way an element is put in an array.
+enum Taker
+	copy
+	insert
+	fill
+	append
+	pushOwned
+end 'Taker'
+
+// filledArray is a new array of one element that a fill made.
+function filledArray(mutates b Fn) returns ir.Reg
 	let a = b.newArray()
-	fillRun(b, symbol: ir.Rt.rtArrayFill, a: a, count: 3, word: dirtyWord)
-	for _ in 0 upto 4 'copies'
-		let copied = copyOf(b, src: a)
-		b.drop(copied)
-	end 'copies'
-	b.drop(a)
-	let out = runMain(p, main: b.idle())
-	expectClean("copies", out: out, exit: 0)
-	if out.cellRows != 7 then panic("four copies of three elements, each dropped, held {out.cellRows} cell rows")
-end 'the places of a dropped array are taken by the elements of a copy'
+	fillRun(b, symbol: ir.Rt.rtArrayFill, a: a, count: 1, word: 2)
+	return a
+end 'filledArray'
+
+// appendedArray is a new array of the elements of source, an array of one word.
+function appendedArray(mutates b Fn, source ir.Reg) returns ir.Reg
+	let a = b.newArray()
+	let start = b.konst(0)
+	let count = b.konst(1)
+	let size = b.konst(wordBytes as ir.Word)
+	_ = b.runtime(ir.Rt.rtArrayAppendSpan, kind: ir.IrKind.kindScalar, args: ir.RegList from [a, source, start, count, size])
+	return a
+end 'appendedArray'
+
+// putsElement puts an element in an array other than the one that was dropped, and drops that array. source is an array of
+// one word.
+function putsElement(mutates b Fn, taker Taker, source ir.Reg)
+	let holds = match taker 'taker'
+		copy gives copyOf(b, src: source)
+		insert gives b.arrayOfWord(2)
+		fill gives filledArray(b)
+		append gives appendedArray(b, source: source)
+		pushOwned gives b.runtime(ir.Rt.rtOsArgs, kind: ir.IrKind.kindManaged, args: ir.RegList.create(0))
+	end 'taker'
+	b.drop(holds)
+end 'putsElement'
+
+test 'an address into a dropped array names that array and its free, whatever puts an element in an array after it'
+	for taker in Taker.allCases 'takers'
+		var p = ir.irProject()
+		var b = Fn.main(p)
+		let source = b.newArray()
+		fillRun(b, symbol: ir.Rt.rtArrayFill, a: source, count: 1, word: 1)
+		let a = b.newArray()
+		fillRun(b, symbol: ir.Rt.rtArrayFill, a: a, count: 1, word: dirtyWord)
+		let word = b.elementAddress(a)
+		b.drop(a)
+		putsElement(b, taker: taker, source: source)
+		_ = b.loadAt(word, kind: ir.IrKind.kindScalar)
+		b.drop(source)
+		let fragments = says("array#2 (made in main b0 #4) is a read through an address after it was freed at main b0 #10", b: "", c: "", d: "")
+		expectViolation(taker.name, out: runMain(p, main: b.idle()), kind: "use after free", fragments: fragments)
+	end 'takers'
+end 'an address into a dropped array names that array and its free, whatever puts an element in an array after it'
 
 // fewObjects are too few for a sweep to be due, and manyObjects enough for several, each of which gives back what the next
 // ones take.
@@ -266,6 +309,8 @@ enum Shape
 	closure
 	frozen
 	frameArea
+	copiedArray
+	poppedArray
 end 'Shape'
 
 // makeAndDrop makes a value of the shape and drops it. filler is a function that fills a frame area of its own.
@@ -301,7 +346,16 @@ function makeAndDrop(mutates p ast.Project, mutates b Fn, shape Shape, filler as
 		b.drop(shared)
 	end 'frozen' else if shape == Shape.frameArea 'frameAreaCase'
 		b.call(filler, args: ir.RegList.create(0))
-	end 'frameAreaCase' else 'unknown'
+	end 'frameAreaCase' else if shape == Shape.copiedArray 'copiedArray'
+		let a = filledArray(b)
+		let copied = copyOf(b, src: a)
+		b.drop(copied)
+		b.drop(a)
+	end 'copiedArray' else if shape == Shape.poppedArray 'poppedArray'
+		let a = filledArray(b)
+		_ = b.runtime(ir.Rt.rtArrayPop, kind: ir.IrKind.kindScalar, args: ir.regs1(a))
+		b.drop(a)
+	end 'poppedArray' else 'unknown'
 		panic("no shape {shape.name}")
 	end 'unknown'
 end 'makeAndDrop'
@@ -362,6 +416,27 @@ end 'Holder'
 // longWait is how many milliseconds the message before the waiting one sleeps: longer than main makes its boxes.
 let longWait = 100000000 as ir.Word
 
+// capturingMessage is a message of a service that is given one capture, with the register its body has it in.
+function capturingMessage(mutates p ast.Project, kind ir.IrKind) returns (Fn, ir.Reg)
+	var body = message(p, name: "body", convs: convs2(ast.Convention.convMutates, b: ast.Convention.convLet))
+	let captured = body.param(1, kind: kind)
+	return (body, captured)
+end 'capturingMessage'
+
+// exposedPromise starts target and gives the promise with the number that p.inner gives for it.
+function exposedPromise(mutates b Fn, target ast.FuncID) returns (ir.Reg, ir.Reg)
+	let promise = startAsync(b, target: target, args: ir.RegList.create(0))
+	let handle = b.runtime(ir.Rt.rtAsyncHandle, kind: ir.IrKind.kindScalar, args: ir.regs1(promise))
+	return (promise, handle)
+end 'exposedPromise'
+
+// droppingFunction is a function that makes and drops count boxes.
+function droppingFunction(mutates p ast.Project, count ir.Word) returns ir.IrFunction
+	var maker = Fn.new(p, name: "make", convs: ir.convs0())
+	dropsBoxes(maker, count: count)
+	return maker.idle()
+end 'droppingFunction'
+
 // leaves is what the function that b builds does: it makes an object, has the holder it is given name it, and frees it. started
 // is a function that a coroutine runs.
 function leaves(mutates p ast.Project, mutates b Fn, holder Holder, use Use, started ast.FuncID)
@@ -375,8 +450,7 @@ function leaves(mutates p ast.Project, mutates b Fn, holder Holder, use Use, sta
 		b.drop(box)
 	end 'closure' else if holder == Holder.message 'message'
 		let svc = b.param(0, kind: ir.IrKind.kindScalar)
-		var body = message(p, name: "body", convs: convs2(ast.Convention.convMutates, b: ast.Convention.convLet))
-		let captured = body.param(1, kind: ir.IrKind.kindManaged)
+		var (body, captured) = capturingMessage(p, kind: ir.IrKind.kindManaged)
 		useBox(body, box: captured, use: use)
 		let box = b.alloc(1)
 		b.send(body.idle(), handle: svc, captures: ir.regs1(box))
@@ -395,8 +469,7 @@ function leaves(mutates p ast.Project, mutates b Fn, holder Holder, use Use, sta
 		b.drop(box)
 	end 'address' else if holder == Holder.handle 'handle'
 		let into = b.param(0, kind: ir.IrKind.kindManaged)
-		let promise = startAsync(b, target: started, args: ir.RegList.create(0))
-		let handle = b.runtime(ir.Rt.rtAsyncHandle, kind: ir.IrKind.kindScalar, args: ir.regs1(promise))
+		let (promise, handle) = exposedPromise(b, target: started)
 		b.storeField(into, src: handle)
 		awaitPromise(b, promise: promise)
 	end 'handle' else 'unknown'
@@ -419,9 +492,7 @@ function staleRun(holder Holder, use Use, count ir.Word, sweeping Sweeping) retu
 	var leaver = Fn.new(p, name: "leave", convs: convs1(ast.Convention.convLet))
 	leaves(p, b: leaver, holder: holder, use: use, started: started.decl)
 	let leaverFn = leaver.idle()
-	var maker = Fn.new(p, name: "make", convs: ir.convs0())
-	dropsBoxes(maker, count: count)
-	let makerFn = maker.idle()
+	let makerFn = droppingFunction(p, count: count)
 	var b = Fn.main(p)
 	if holder == Holder.register or holder == Holder.callersRegister 'register'
 		let box = b.alloc(1)

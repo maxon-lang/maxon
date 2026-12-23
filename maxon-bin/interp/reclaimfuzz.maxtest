@@ -1,0 +1,528 @@
+// A differential fuzz of stale references: each seed makes a program that has a box, or another thread, hold references of
+// many kinds to values that are then freed or kept, makes and frees values between, and at last uses one. What the run
+// reports is the same with no sweep, with sweeps that have what they give back taken at once, and with a sweep between
+// every two instructions.
+
+// Stale is what a held reference is to.
+enum Stale
+	box
+	text
+	view
+	viewOfView
+	array
+	wordInBox
+	wordInArray
+	wordInShrunkArray
+	wordInBytes
+	slotOfCallee
+	areaOfCallee
+	wordInArea
+	closureOverBox
+	liveBox
+	liveArray
+	liveView
+	frozen
+	frozenContents
+	boxInArray
+	boxWithWord
+	viewThatWasCopied
+	bytes
+	exposedPromise
+	promise
+	closure
+	wordInHeldBox
+end 'Stale'
+
+typealias StaleList = Array with Stale
+
+typealias Draw = int(0 to 1000)
+
+function drawBelow(mutates rng Rng, past Draw) returns Draw
+	return try rng.intN(past as Count) as Draw otherwise panic("a draw past its bound")
+end 'drawBelow'
+
+let fieldsPerRun = 8 as Count
+
+let churnPasses = 4 as ir.Word
+
+function fieldOffset(at Count) returns Count
+	return try at * wordBytes otherwise panic("a field past memory")
+end 'fieldOffset'
+
+function ownField(mutates b Fn, into ir.Reg, at Count, src ir.Reg)
+	b.emit(ir.newStoreField(into, offset: fieldOffset(at), src: src, borrow: false))
+end 'ownField'
+
+// cut goes on in a new block, so that a sweep that is due runs here.
+function cut(mutates b Fn)
+	let next = b.b.newBlock()
+	goOn(b, after: next)
+end 'cut'
+
+// leaveStale stores a reference of the kind in the field at of into, and leaves what it names freed or live.
+function leaveStale(mutates p ast.Project, mutates b Fn, into ir.Reg, at Count, kind Stale, mutates rng Rng, idler ast.FuncID)
+	let offset = fieldOffset(at)
+	cut(b)
+	if kind == Stale.box 'box'
+		let box = b.alloc(1 + drawBelow(rng, past: 3))
+		putInArea(b, obj: into, offset: offset, src: box)
+		cut(b)
+		b.drop(box)
+	end 'box' else if kind == Stale.text 'text'
+		let text = ownedString(b, text: "stale {at}")
+		putInArea(b, obj: into, offset: offset, src: text)
+		b.drop(text)
+	end 'text' else if kind == Stale.view 'view'
+		let text = ownedString(b, text: "lender {at}")
+		let view = viewOfText(b, text: text, from: 1, length: 3)
+		putInArea(b, obj: into, offset: offset, src: view)
+		cut(b)
+		b.drop(text)
+	end 'view' else if kind == Stale.viewOfView 'viewOfView'
+		let text = ownedString(b, text: "root {at}")
+		let view = viewOfText(b, text: text, from: 0, length: 3)
+		cut(b)
+		let inner = viewOfText(b, text: view, from: 1, length: 1)
+		putInArea(b, obj: into, offset: offset, src: inner)
+		b.drop(text)
+	end 'viewOfView' else if kind == Stale.array 'array'
+		let a = b.newArray()
+		fillRun(b, symbol: ir.Rt.rtArrayFill, a: a, count: 1 + (drawBelow(rng, past: 4) as ir.Word), word: 5)
+		putInArea(b, obj: into, offset: offset, src: a)
+		b.drop(a)
+	end 'array' else if kind == Stale.wordInBox 'wordInBox'
+		let box = b.alloc(2)
+		let address = firstWordAddress(b, obj: box)
+		putInArea(b, obj: into, offset: offset, src: address)
+		cut(b)
+		b.drop(box)
+	end 'wordInBox' else if kind == Stale.wordInArray or kind == Stale.wordInShrunkArray 'wordInArray'
+		let a = b.newArray()
+		fillRun(b, symbol: ir.Rt.rtArrayFill, a: a, count: 2, word: 5)
+		let address = b.elementAddress(a)
+		putInArea(b, obj: into, offset: offset, src: address)
+		if kind == Stale.wordInShrunkArray 'shrunk'
+			for _ in 0 upto 2 'pops'
+				_ = b.runtime(ir.Rt.rtArrayPop, kind: ir.IrKind.kindScalar, args: ir.regs1(a))
+				cut(b)
+			end 'pops'
+			if drawBelow(rng, past: 2) == 0 then fillRun(b, symbol: ir.Rt.rtArrayFill, a: a, count: 2, word: 6)
+		end 'shrunk'
+		b.drop(a)
+	end 'wordInArray' else if kind == Stale.wordInBytes 'wordInBytes'
+		let a = zeroedBytes(b, count: 3)
+		let one = b.konst(1)
+		let address = b.runtime(ir.Rt.rtBytesElem, kind: ir.IrKind.kindScalar, args: ir.regs2(a, b: one))
+		putInArea(b, obj: into, offset: offset, src: address)
+		cut(b)
+		b.drop(a)
+	end 'wordInBytes' else if kind == Stale.slotOfCallee 'slotOfCallee'
+		let (_, word) = lentSlot(b)
+		putInArea(b, obj: into, offset: offset, src: word)
+	end 'slotOfCallee' else if kind == Stale.areaOfCallee or kind == Stale.wordInArea 'area'
+		let frameBox = areaBoxes(b, words: 1)
+		let area = filledArea(b, box: frameBox, n: 3)
+		let held = area if kind == Stale.areaOfCallee else firstWordAddress(b, obj: area)
+		putInArea(b, obj: into, offset: offset, src: held)
+	end 'area' else if kind == Stale.closureOverBox 'closureOverBox'
+		let box = b.alloc(1)
+		var (body, held) = closureBody(p)
+		if drawBelow(rng, past: 2) == 0 'reads'
+			_ = numberAt(body, obj: held, offset: 0)
+		end 'reads' else 'writes'
+			putNumber(body, obj: held, offset: 0, n: 2)
+		end 'writes'
+		let closure = closureWith(p, b: b, body: body.idle(), v: box, owned: false)
+		ownField(b, into: into, at: at, src: closure)
+		cut(b)
+		b.drop(box)
+	end 'closureOverBox' else if kind == Stale.liveBox 'liveBox'
+		let box = b.alloc(2)
+		ownField(b, into: into, at: at, src: box)
+	end 'liveBox' else if kind == Stale.liveArray 'liveArray'
+		let a = b.newArray()
+		for _ in 0 upto 1 + drawBelow(rng, past: 3) 'elements'
+			let box = b.alloc(1)
+			b.insertFront(a, v: box)
+			cut(b)
+		end 'elements'
+		ownField(b, into: into, at: at, src: a)
+	end 'liveArray' else if kind == Stale.liveView 'liveView'
+		let literal = b.text("a literal")
+		let view = viewOfText(b, text: literal, from: 2, length: 2)
+		putInArea(b, obj: into, offset: offset, src: view)
+	end 'liveView' else if kind == Stale.frozen 'frozen'
+		let frozen = b.frozenBox()
+		putInArea(b, obj: into, offset: offset, src: frozen)
+		let shared = b.share(frozen)
+		b.drop(frozen)
+		cut(b)
+		b.drop(shared)
+	end 'frozen' else if kind == Stale.frozenContents 'frozenContents'
+		let frozen = b.frozenBox()
+		let contents = b.frozenGet(frozen)
+		putInArea(b, obj: into, offset: offset, src: contents)
+		cut(b)
+		b.drop(frozen)
+	end 'frozenContents' else if kind == Stale.boxInArray 'boxInArray'
+		let a = b.newArray()
+		let box = b.alloc(1)
+		putInArea(b, obj: into, offset: offset, src: box)
+		b.insertFront(a, v: box)
+		cut(b)
+		b.drop(a)
+	end 'boxInArray' else if kind == Stale.boxWithWord 'boxWithWord'
+		let box = b.alloc(1)
+		let holder = b.alloc(1)
+		let address = firstWordAddress(b, obj: box)
+		putInArea(b, obj: holder, offset: 0, src: address)
+		ownField(b, into: into, at: at, src: holder)
+		b.drop(box)
+	end 'boxWithWord' else if kind == Stale.viewThatWasCopied 'viewThatWasCopied'
+		let text = ownedString(b, text: "grows {at}")
+		let view = viewOfText(b, text: text, from: 1, length: 3)
+		putInArea(b, obj: into, offset: offset, src: view)
+		let copied = copyOf(b, src: view)
+		cut(b)
+		b.drop(copied)
+		b.drop(text)
+	end 'viewThatWasCopied' else if kind == Stale.bytes 'bytes'
+		let a = zeroedBytes(b, count: 2)
+		putInArea(b, obj: into, offset: offset, src: a)
+		b.drop(a)
+	end 'bytes' else if kind == Stale.exposedPromise 'exposedPromise'
+		let (promise, handle) = exposedPromise(b, target: idler)
+		putInArea(b, obj: into, offset: offset, src: handle)
+		cut(b)
+		awaitPromise(b, promise: promise)
+	end 'exposedPromise' else if kind == Stale.promise 'promise'
+		let promise = startAsync(b, target: idler, args: ir.RegList.create(0))
+		putInArea(b, obj: into, offset: offset, src: promise)
+		awaitPromise(b, promise: promise)
+	end 'promise' else if kind == Stale.closure 'closure'
+		let box = b.alloc(1)
+		let closure = closureOver(p, b: b, v: box, owned: true)
+		putInArea(b, obj: into, offset: offset, src: closure)
+		cut(b)
+		b.drop(closure)
+	end 'closure' else if kind == Stale.wordInHeldBox 'wordInHeldBox'
+		let box = b.alloc(3)
+		let inner = b.alloc(1)
+		b.storeField(box, src: inner)
+		let address = firstWordAddress(b, obj: inner)
+		putInArea(b, obj: into, offset: offset, src: address)
+		cut(b)
+		b.drop(box)
+	end 'wordInHeldBox' else 'unknown'
+		panic("no reference {kind.name}")
+	end 'unknown'
+	cut(b)
+end 'leaveStale'
+
+// churnHeap makes and frees values of many kinds, which take what a sweep gave back: each shape but the frame area, which
+// takes a function of its own.
+function churnHeap(mutates p ast.Project, mutates b Fn)
+	let passes = Loop.start(b, count: churnPasses)
+	for shape in Shape.allCases 'shapes'
+		if shape == Shape.frameArea then continue 'shapes'
+		makeAndDrop(p, b: b, shape: shape, filler: ast.noFunc)
+		cut(b)
+	end 'shapes'
+	passes.goesOn(b)
+end 'churnHeap'
+
+// churningFunction is a function that churns the heap.
+function churningFunction(mutates p ast.Project, name String) returns ir.IrFunction
+	var churner = Fn.new(p, name: name, convs: ir.convs0())
+	churnHeap(p, b: churner)
+	return churner.idle()
+end 'churningFunction'
+
+// useStale uses the reference of the kind that the field at of into holds, in one of the ways how says.
+function useStale(mutates b Fn, into ir.Reg, at Count, kind Stale, how Count)
+	let offset = fieldOffset(at)
+	if [Stale.box, Stale.boxInArray, Stale.areaOfCallee, Stale.frozenContents, Stale.liveBox].contains(kind) 'box'
+		let box = partWord(b, obj: into, offset: offset, kind: ir.IrKind.kindManaged)
+		if how == 0 then _ = b.loadField(box)
+		if how == 1 then putNumber(b, obj: box, offset: 0, n: 1)
+		if how == 2 and kind != Stale.liveBox and kind != Stale.frozenContents then b.drop(box)
+		if how == 3 then _ = copyOf(b, src: box)
+	end 'box'
+	if [Stale.text, Stale.view, Stale.viewOfView, Stale.viewThatWasCopied, Stale.liveView].contains(kind) 'text'
+		let text = partWord(b, obj: into, offset: offset, kind: ir.IrKind.kindManaged)
+		if how == 0 then _ = readLength(b, text: text)
+		if how == 1 then _ = viewOfText(b, text: text, from: 0, length: 1)
+		if how == 2 then b.drop(text)
+		if how == 3 then _ = copyOf(b, src: text)
+	end 'text'
+	if [Stale.array, Stale.bytes].contains(kind) 'array'
+		let a = partWord(b, obj: into, offset: offset, kind: ir.IrKind.kindManaged)
+		if how == 0 then _ = b.runtime(ir.Rt.rtArrayLen, kind: ir.IrKind.kindScalar, args: ir.regs1(a))
+		if how == 1 then _ = b.elementAddress(a)
+		if how != 0 and how != 1 then b.drop(a)
+	end 'array'
+	if [Stale.wordInBox, Stale.wordInArray, Stale.wordInShrunkArray, Stale.slotOfCallee, Stale.wordInArea, Stale.wordInHeldBox].contains(kind) 'word'
+		let word = partWord(b, obj: into, offset: offset, kind: ir.IrKind.kindScalar)
+		if how == 0 'loads'
+			_ = b.loadAt(word, kind: ir.IrKind.kindScalar)
+		end 'loads' else 'stores'
+			let one = b.konst(1)
+			b.emit(ir.newStoreAt(word, src: one))
+		end 'stores'
+	end 'word'
+	if kind == Stale.wordInBytes 'byte'
+		let word = partWord(b, obj: into, offset: offset, kind: ir.IrKind.kindScalar)
+		let d = b.reg(ir.IrKind.kindScalar)
+		b.emit(ir.newLoadByteAt(d, addr: word))
+	end 'byte'
+	if kind == Stale.closureOverBox or kind == Stale.closure 'closure'
+		let closure = partWord(b, obj: into, offset: offset, kind: ir.IrKind.kindManaged)
+		callClosure(b, closure: closure)
+	end 'closure'
+	if kind == Stale.frozen 'frozen'
+		let frozen = partWord(b, obj: into, offset: offset, kind: ir.IrKind.kindManaged)
+		if how == 0 then _ = b.frozenGet(frozen)
+		if how == 1 then _ = b.share(frozen)
+		if how != 0 and how != 1 then b.drop(frozen)
+	end 'frozen'
+	if kind == Stale.boxWithWord 'holder'
+		let holder = partWord(b, obj: into, offset: offset, kind: ir.IrKind.kindManaged)
+		let address = numberAt(b, obj: holder, offset: 0)
+		_ = b.loadAt(address, kind: ir.IrKind.kindScalar)
+	end 'holder'
+	if kind == Stale.liveArray 'elements'
+		let a = partWord(b, obj: into, offset: offset, kind: ir.IrKind.kindManaged)
+		_ = b.elementAddress(a)
+	end 'elements'
+	if kind == Stale.exposedPromise 'exposed'
+		let handle = numberAt(b, obj: into, offset: offset)
+		_ = b.runtime(ir.Rt.rtAsyncComplete, kind: ir.IrKind.kindScalar, args: ir.regs1(handle))
+	end 'exposed'
+	if kind == Stale.promise 'promise'
+		let promise = partWord(b, obj: into, offset: offset, kind: ir.IrKind.kindManaged)
+		if how == 0 then awaitPromise(b, promise: promise)
+		if how != 0 then b.drop(promise)
+	end 'promise'
+end 'useStale'
+
+function fuzzRun(p ast.Project, main ir.IrFunction, others ir.IrFunctionList, seed ir.Word, sweeping Sweeping) returns Outcome
+	return runChecked(p, modules: modulesOf(main, others: others), entry: main.decl, stepLimit: defaultStepLimit, seed: seed, wantFrees: true, races: true, stdin: "", hash: HashPinning.drawn, sweeping: sweeping)
+end 'fuzzRun'
+
+// boxRun is the program of a seed in which a box holds the references.
+function boxRun(seed Count, sweeping Sweeping) returns Outcome
+	let word = try seed as ir.Word otherwise panic("a seed past a word")
+	var p = ir.irProject()
+	var rng = Rng.new(word)
+	let idler = idleFunction(p, name: "idler", convs: ir.convs0())
+	var others = ir.IrFunctionList.create(0)
+	others.push(idler.clone())
+	var b = Fn.main(p)
+	let into = b.alloc(fieldsPerRun)
+	let holder = b.slot(ir.IrKind.kindManaged)
+	b.store(holder, v: into)
+	var kinds = StaleList.create(0)
+	for at in 0 upto fieldsPerRun 'fields'
+		let past = try Stale.allCases.count() as Draw otherwise panic("more references than a draw reaches")
+		let kind = try Stale.allCases.get(drawBelow(rng, past: past) as ElementIndex) otherwise panic("no reference")
+		kinds.push(kind)
+		var maker = Fn.new(p, name: "fill{at}", convs: convs1(ast.Convention.convLet))
+		let given = maker.param(0, kind: ir.IrKind.kindManaged)
+		leaveStale(p, b: maker, into: given, at: at, kind: kind, rng: rng, idler: idler.decl)
+		others.push(maker.idle())
+		b.call(others.get(others.count() - 1).decl, args: ir.regs1(into))
+		if drawBelow(rng, past: 2) == 0 'churn'
+			others.push(churningFunction(p, name: "churn{at}"))
+			b.call(others.get(others.count() - 1).decl, args: ir.RegList.create(0))
+		end 'churn'
+	end 'fields'
+	for _ in 0 upto 1 + drawBelow(rng, past: 2) 'picks'
+		let at = drawBelow(rng, past: fieldsPerRun as Draw) as Count
+		useStale(b, into: into, at: at, kind: try kinds.get(at) otherwise panic("no reference"), how: drawBelow(rng, past: 4) as Count)
+		cut(b)
+	end 'picks'
+	if drawBelow(rng, past: 3) != 0 then b.dropSlot(holder)
+	return fuzzRun(p, main: b.idle(), others: others, seed: word, sweeping: sweeping)
+end 'boxRun'
+
+// Away is what another thread than main alone holds a reference in: the argument of a coroutine that has not begun, a
+// register, a slot or a frame area of one that sleeps, a register of a caller of the one that sleeps, a capture of a queued
+// message.
+enum Away
+	argument
+	register
+	slot
+	area
+	callerRegister
+	message
+	messageKept
+end 'Away'
+
+// Handing is a function of a box or a handle it is given, which makes a value for the kind: the function, what it is given,
+// the value and the reference to it that it hands away.
+function handing(mutates p ast.Project, name String, given ir.IrKind, kind Stale) returns (Fn, ir.Reg, ir.Reg, ir.Reg)
+	var f = Fn.new(p, name: name, convs: convs1(ast.Convention.convLet))
+	let into = f.param(0, kind: given)
+	let (made, handed) = madeAway(f, kind: kind)
+	return (f, into, made, handed)
+end 'handing'
+
+// useAway uses the reference r of the kind.
+function useAway(mutates b Fn, r ir.Reg, kind Stale, how Count)
+	if kind == Stale.text or kind == Stale.view 'text'
+		if how == 0 then _ = readLength(b, text: r)
+		if how == 1 then _ = viewOfText(b, text: r, from: 0, length: 1)
+		if how == 2 then b.drop(r)
+		return
+	end 'text'
+	if kind == Stale.array 'array'
+		if how == 0 then _ = b.runtime(ir.Rt.rtArrayLen, kind: ir.IrKind.kindScalar, args: ir.regs1(r))
+		if how == 1 then _ = b.elementAddress(r)
+		if how == 2 then b.drop(r)
+		return
+	end 'array'
+	if kind == Stale.wordInBox or kind == Stale.wordInArray 'word'
+		_ = b.loadAt(r, kind: ir.IrKind.kindScalar)
+		return
+	end 'word'
+	if how == 0 then _ = b.loadField(r)
+	if how == 1 then putNumber(b, obj: r, offset: 0, n: 1)
+	if how == 2 then b.drop(r)
+end 'useAway'
+
+// madeAway makes a value for the kind and gives it and the reference to it that is handed away.
+function madeAway(mutates b Fn, kind Stale) returns (ir.Reg, ir.Reg)
+	if kind == Stale.text or kind == Stale.view 'text'
+		let text = ownedString(b, text: "text of a thread")
+		if kind == Stale.text then return (text, text)
+		return (text, viewOfText(b, text: text, from: 1, length: 3))
+	end 'text'
+	if kind == Stale.array or kind == Stale.wordInArray 'array'
+		let a = b.newArray()
+		fillRun(b, symbol: ir.Rt.rtArrayFill, a: a, count: 2, word: 5)
+		if kind == Stale.array then return (a, a)
+		return (a, b.elementAddress(a))
+	end 'array'
+	let box = b.alloc(2)
+	if kind == Stale.wordInBox then return (box, firstWordAddress(b, obj: box))
+	return (box, box)
+end 'madeAway'
+
+function awayRun(away Away, kind Stale, how Count, seed Count, sweeping Sweeping) returns Outcome
+	var p = ir.irProject()
+	let refKind = ir.IrKind.kindScalar if kind == Stale.wordInBox or kind == Stale.wordInArray else ir.IrKind.kindManaged
+	var napper = Fn.new(p, name: "nap", convs: ir.convs0())
+	napper.sleep(50)
+	let nap = napper.idle()
+	var worker = Fn.new(p, name: "worker", convs: convs1(ast.Convention.convLet))
+	let given = worker.param(0, kind: refKind)
+	if away == Away.register or away == Away.argument 'register'
+		if away == Away.register then worker.sleep(50)
+		useAway(worker, r: given, kind: kind, how: how)
+	end 'register' else if away == Away.slot 'slot'
+		let s = worker.slot(refKind)
+		worker.emit(ir.newStoreSlot(s, src: given, borrow: refKind == ir.IrKind.kindManaged))
+		worker.sleep(50)
+		let back = worker.load(s)
+		useAway(worker, r: back, kind: kind, how: how)
+	end 'slot' else if away == Away.area 'area'
+		let frameBox = areaBoxes(worker, words: 1)
+		let area = namedArea(worker, box: frameBox, words: 1)
+		putInArea(worker, obj: area, offset: 0, src: given)
+		worker.sleep(50)
+		let back = partWord(worker, obj: area, offset: 0, kind: refKind)
+		useAway(worker, r: back, kind: kind, how: how)
+	end 'area' else 'caller'
+		worker.call(nap.decl, args: ir.RegList.create(0))
+		useAway(worker, r: given, kind: kind, how: how)
+	end 'caller'
+	let workerFn = worker.idle()
+	var (starter, into, made, handed) = handing(p, name: "starter", given: ir.IrKind.kindManaged, kind: kind)
+	let started = startAsync(starter, target: workerFn.decl, args: ir.regs1(handed))
+	starter.storeField(into, src: started)
+	if away != Away.argument then starter.sleep(5)
+	starter.drop(made)
+	let starterFn = starter.idle()
+	var (sender, svc, sent, captured) = handing(p, name: "sender", given: ir.IrKind.kindScalar, kind: kind)
+	var (body, held) = capturingMessage(p, kind: refKind)
+	if away == Away.messageKept then body.sleep(20)
+	useAway(body, r: held, kind: kind, how: how)
+	sender.send(body.idle(), handle: svc, captures: ir.regs1(captured))
+	if away == Away.messageKept then sender.sleep(5)
+	sender.drop(sent)
+	let senderFn = sender.idle()
+	let churnerFn = churningFunction(p, name: "churn")
+	var b = Fn.main(p)
+	let none = ir.RegList.create(0)
+	if away == Away.message or away == Away.messageKept 'message'
+		let handle = b.service(1)
+		b.call(senderFn.decl, args: ir.regs1(handle))
+		b.call(churnerFn.decl, args: none)
+		shutDown(p, b: b, handle: handle)
+	end 'message' else 'coroutine'
+		let holder = b.alloc(1)
+		b.call(starterFn.decl, args: ir.regs1(holder))
+		b.call(churnerFn.decl, args: none)
+		let promise = b.reg(ir.IrKind.kindManaged)
+		let address = firstWordAddress(b, obj: holder)
+		b.emit(ir.newMoveAt(promise, addr: address))
+		awaitPromise(b, promise: promise)
+		b.drop(holder)
+	end 'coroutine'
+	let word = try seed as ir.Word otherwise panic("a seed past a word")
+	return fuzzRun(p, main: b.idle(), others: ir.IrFunctionList from [nap, workerFn, starterFn, senderFn, churnerFn], seed: word, sweeping: sweeping)
+end 'awayRun'
+
+// reportOf is all of a run that no sweep may change.
+function reportOf(out Outcome) returns String
+	return "exit {out.exitCode} steps {out.steps} turns {out.turns} frees {out.frees.joined(separator: ",")}: {reportsOf(out)}{oracleFailuresText(out.oracleFailures)}"
+end 'reportOf'
+
+// Reused is how much the runs that took again what they gave back held, against the runs of the same programs that did not.
+type Reused
+	var unswept as Count
+	var eager as Count
+	var found as Count
+
+	static function none() returns Reused
+		return Reused{unswept: 0, eager: 0, found: 0}
+	end 'none'
+
+	function compare(mutates self, label String, plain Outcome, eagerly Outcome, each Outcome)
+		if plain.sweeps != 0 then panic("{label}: the run with no sweep made {plain.sweeps}")
+		table.assertEqStr(reportOf(eagerly), expected: reportOf(plain), label: "{label}, what is given back taken at once")
+		table.assertEqStr(reportOf(each), expected: reportOf(plain), label: "{label}, a sweep between every two instructions")
+		unswept = try unswept + plain.objectRows + plain.cellRows otherwise panic("rows past a word")
+		eager = try eager + eagerly.objectRows + eagerly.cellRows otherwise panic("rows past a word")
+		if plain.violations.count() > 0 then found = table.successor(found)
+	end 'compare'
+
+	// requireMeant fails unless the runs found violations to compare, and took again much of what they gave back.
+	function requireMeant()
+		if found == 0 or eager > unswept / 2 then panic("{found} runs with a violation, and {eager} rows where no sweep held {unswept}")
+	end 'requireMeant'
+end 'Reused'
+
+let boxSeeds = 32 as Count
+
+test 'what a box holds of freed values is reported alike however the run sweeps'
+	var reused = Reused.none()
+	for seed in 0 upto boxSeeds 'seeds'
+		reused.compare("seed {seed}", plain: boxRun(seed, sweeping: Sweeping.whenDue), eagerly: boxRun(seed, sweeping: Sweeping.eagerly), each: boxRun(seed, sweeping: Sweeping.everyInstruction))
+	end 'seeds'
+	reused.requireMeant()
+end 'what a box holds of freed values is reported alike however the run sweeps'
+
+test 'what another thread alone holds of a freed value is reported alike however the run sweeps'
+	var reused = Reused.none()
+	var seed = 0 as Count
+	for away in Away.allCases 'aways'
+		for kind in [Stale.box, Stale.text, Stale.view, Stale.array, Stale.wordInBox, Stale.wordInArray] 'kinds'
+			let how = seed mod 3
+			let label = "{away.name} {kind.name} {how}"
+			reused.compare(label, plain: awayRun(away, kind: kind, how: how, seed: seed, sweeping: Sweeping.whenDue), eagerly: awayRun(away, kind: kind, how: how, seed: seed, sweeping: Sweeping.eagerly), each: awayRun(away, kind: kind, how: how, seed: seed, sweeping: Sweeping.everyInstruction))
+			seed = table.successor(seed)
+		end 'kinds'
+	end 'aways'
+	reused.requireMeant()
+end 'what another thread alone holds of a freed value is reported alike however the run sweeps'

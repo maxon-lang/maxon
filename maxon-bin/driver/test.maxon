@@ -36,6 +36,8 @@ let expectStdoutPrefix = "//>"
 
 let expectMemoryPrefix = "// memory-limit:"
 
+let bytesPerMegabyte = 1048576 as Count
+
 // The time a program's executable may run before the runner ends its process tree and fails the test, which a program that must
 // end sooner than the run's deadline (runDeadlineMs) says: a test of the deadline itself, whose program never ends.
 let deadlineMsPrefix = "// deadline-ms:"
@@ -165,6 +167,8 @@ type Expectation
 	var stdout as String
 	// stdin is what the program reads as its standard input.
 	var stdin as String
+	// memoryLimitMB is the most that the interpreter's run of the program may hold at once (expectMemoryPrefix), 0 where
+	// the program says none.
 	var memoryLimitMB as Count
 	// statedDeadlineMs is how long the program says its executable may run (deadlineMsPrefix), and deadlineMs how long it may: what
 	// it says, or else what its link calls for (runDeadlineMs), which checkTest decides once the program is linked.
@@ -1743,6 +1747,11 @@ function interpretedSchedule(compiled CompiledProgram, expect Expectation, pins 
 	if out.stdout != expect.stdout 'stdout'
 		return ScheduleRun.departed(Departure.differed("the interpreter's stdout differs{atSeed}\n--- expected\n{expect.stdout}--- actual\n{out.stdout}"))
 	end 'stdout'
+	let limit = try expect.memoryLimitMB * bytesPerMegabyte otherwise panic("test: a memory-limit past the bytes a word holds")
+	if limit > 0 and out.heldBytes > limit 'held'
+		// A violation is no marker's to excuse, and no other output shows this one.
+		return ScheduleRun.departed(Departure.violated("the interpreter's run held {out.heldBytes} bytes at most{atSeed}, more than the program's memory-limit of {expect.memoryLimitMB} MB ({limit} bytes)"))
+	end 'held'
 	return ScheduleRun.passed(schedulesHeldTo(out, full: expect.schedules))
 end 'interpretedSchedule'
 
@@ -2051,11 +2060,7 @@ end 'checkNativeOutput'
 function checkNativeExit(out ProgramOutput, expect Expectation) returns TestResult
 	let code = target.exitCodeOf(out.status)
 	if code != expect.exit 'exit'
-		var limit = ""
-		if expect.memoryLimitMB > 0 'limited'
-			limit = " (the program may have used more than its {expect.memoryLimitMB} MB, which fails an allocation and crashes it)"
-		end 'limited'
-		return TestResult.failed("exit {target.exitCodeText(code as Count)}, expected {target.exitCodeText(expect.exit as Count)}{limit}{streamsNote(out.stdout, stderr: out.stderr)}")
+		return TestResult.failed("exit {target.exitCodeText(code as Count)}, expected {target.exitCodeText(expect.exit as Count)}{streamsNote(out.stdout, stderr: out.stderr)}")
 	end 'exit'
 	return TestResult.of(TestOutcome.testPassed)
 end 'checkNativeExit'

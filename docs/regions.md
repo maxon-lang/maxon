@@ -455,9 +455,9 @@ Where this document was open, minimaxon does the following.
   way, so a drop that the interpreter's proof said was placed right, and that the backend did not turn into a free, or
   turned into a double free, shows up as a leak or a crash. A program that traps is not checked: it exits with its
   values held.
-- **Memory is proved to be reused** by a run test with a loop of half a million iterations that makes about twenty boxes
-  each, in a process whose memory is capped (`// memory-limit:`); the executable that never freed fails it with an
-  allocation that fails.
+- **The interpreter's reuse of memory is proved** by a run test with a loop of half a million iterations that makes about
+  twenty boxes each, whose interpreted run is held to a `// memory-limit:`; an interpreter that used nothing again holds
+  more and fails it. An executable's frees are held by the count above.
 - **Cost.** The routines add a phase after codegen, in parallel in units of 256 routines; on a generated project of 200
   modules about 4,300 routines make about 440 KB of code, and the executable is about 2.5% larger. See "Native freeing" in
   `docs/COMPILER.md`.
