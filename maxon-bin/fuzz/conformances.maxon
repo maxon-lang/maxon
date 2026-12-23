@@ -1,0 +1,724 @@
+// The conformance programs of the splits lane: small programs about what a type implements and who sees it, each written in the forms of
+// every split program (splits.maxon). An extension lies where the program that needs its conformance does, or with the type it is of; the
+// extensions of one type, and so the ways by which it implements an interface, stand in the order that a form draws. Each program says
+// what every form must come to (SplitExpects), since a refusal that every form gives alike is seen by nothing else.
+
+// ref begins each name of a declaration that a form qualifies.
+let ref = refMark
+
+// conformancePercent is how many of the seeds write one of these programs in place of chains of calls.
+let conformancePercent = 40 as Count
+
+// conformanceStream sets the draws of these programs apart from those of the chains and of the placements.
+let conformanceStream = 5311 as Count
+
+// drawsConformances is whether the seed writes one of these programs.
+function drawsConformances(seed Count) returns bool
+	var draws = conformanceDraws(seed)
+	return draws.chance(conformancePercent)
+end 'drawsConformances'
+
+function conformanceDraws(seed Count) returns Rand
+	return Rand.new(try seed + conformanceStream otherwise panic("fuzz: a seed past the largest number"))
+end 'conformanceDraws'
+
+// SplitExpects is what the forms of a program must come to beside agreeing.
+export type SplitExpects
+	// codes are the codes of every form's verdict, sorted, or none where the generator does not know them.
+	export var codes as Option with StringList
+	// runs is whether a program that is accepted runs too, each form to one output.
+	export var runs as bool
+	// makers are the declarations that an error may say make a send.
+	export var makers as SendMakers
+	// layer is the text of a module of a library of the program's own, or empty. Such a program is checked for wasm32-wasi, whose
+	// runtime lacks entries that the module reaches, and with no other library.
+	export var layer as String
+
+	static function make(consumes codes Option with StringList, runs bool, consumes layer String) returns Self
+		return Self{codes: codes, runs: runs, makers: SendMakers.new(), layer: layer}
+	end 'make'
+
+	export static function nothing() returns Self
+		return Self.make(Option.none, runs: false, layer: "")
+	end 'nothing'
+
+	// refusal is that every form is refused with codes, which are sorted, and no other.
+	static function refusal(consumes codes StringList) returns Self
+		return Self.make(Option.some(codes), runs: false, layer: "")
+	end 'refusal'
+
+	static function acceptance() returns Self
+		return Self.make(Option.some(StringList.create(0)), runs: true, layer: "")
+	end 'acceptance'
+end 'SplitExpects'
+
+enum ConformanceKind
+	// lent is a value of a library's generic type at the program's type, which meets the bounds of the library by an extension that the
+	// library does not see.
+	lent
+	// spawned is a service that generic code starts at a type argument it was given a conformance for, by which a message is one of the
+	// instance.
+	spawned
+	// published is a conformance to an interface that requires service whose method a module has already published.
+	published
+	// reached is a call that comes to an entry of the runtime in the library.
+	reached
+end 'ConformanceKind'
+
+let markInterface = "Mark"
+
+let otherInterface = "Other"
+
+let heldInterface = "Holder"
+
+let itemType = "Item"
+
+// conformanceUses are how the program uses a value of Fin with Item: its own type is made at each, and every one gives what the
+// tap of Item gives.
+enum ConformanceUse
+	passed
+	throughGeneric
+	nested
+	boxed
+	bound
+	called
+	walked
+end 'ConformanceUse'
+
+function isBareUse(use ConformanceUse) returns bool
+	return use == ConformanceUse.passed or use == ConformanceUse.throughGeneric
+end 'isBareUse'
+
+// ConformancePlan is what the generator drew of a lent program.
+type ConformancePlan
+	// needed is the interface, beside the bounds of Fin, that the conformance to Tap asks of T, or empty, and ways what each conformance
+	// that gives Holder asks: one of Holder itself, or two of interfaces that extend it.
+	var needed as String
+	var ways as StringList
+	// lacks is whether no way is given what it asks.
+	var lacks as bool
+	var use as ConformanceUse
+	// beside is whether the extensions of Item lie where the value is made, and not with Item.
+	var beside as bool
+	var held as bool
+	var waits as bool
+	var byDefault as bool
+
+	// bare asks nothing beside the bounds of Fin, of one way.
+	static function bare(use ConformanceUse, beside bool, held bool, waits bool, byDefault bool) returns Self
+		return Self{needed: "", ways: [""] as StringList, lacks: false, use: use, beside: beside, held: held, waits: waits, byDefault: byDefault}
+	end 'bare'
+end 'ConformancePlan'
+
+// lentExpects is what the plan of a lent program comes to: a conformance that lacks its condition is refused where it is declared, and a
+// method of the keeper, which a service may call, where it uses a value that waits, or one that any type may be behind.
+function lentExpects(plan ConformancePlan) returns SplitExpects
+	if plan.lacks then return SplitExpects.refusal(["E3016"] as StringList)
+	if not plan.held then return SplitExpects.acceptance()
+	if plan.use == ConformanceUse.boxed then return SplitExpects.refusal(["E3221"] as StringList)
+	if plan.waits then return SplitExpects.refusal(["E3210", "E3957"] as StringList)
+	return SplitExpects.acceptance()
+end 'lentExpects'
+
+type ConformanceWriter
+	var rng as Rand
+	var decls as SplitDeclList
+	var expects as SplitExpects
+
+	static function new(seed Count) returns Self
+		var draws = conformanceDraws(seed)
+		_ = draws.chance(conformancePercent)
+		return Self{rng: draws, decls: SplitDeclList.create(0), expects: SplitExpects.nothing()}
+	end 'new'
+
+	// keep adds a unit, all of whose lines a verdict calls label. Each unit that names another is kept before it (SplitWriter.add).
+	function keep(mutates self, consumes unit SplitDecl, label String)
+		var kept = unit
+		kept.sites.push(SplitSite.make("", first: 0, last: table.predecessor(kept.lines.count()), name: label.clone()))
+		decls.push(kept)
+	end 'keep'
+
+	// keepMain adds the program's main, the first of its units.
+	function keepMain(mutates self, statements StringList)
+		var unit = SplitDecl.new()
+		unit.put("{kwFunction} main() {kwReturns} ExitCode")
+		for statement in statements 'statements'
+			unit.put("\t{statement}")
+		end 'statements'
+		unit.put("\t{kwReturn} 0")
+		unit.put("{kwEnd} 'main'")
+		self.keep(unit, label: "main")
+	end 'keepMain'
+
+	// ofGroup is a unit of the declarations of the type name: its extensions, which come first, and the type. The first is placed by
+	// what names the type, and the rest lie beside it.
+	function ofGroup(name String) returns SplitDecl
+		var unit = SplitDecl.named(name.clone())
+		for decl in decls 'kept'
+			if decl.names.contains(name) then unit.beside = name.clone()
+		end 'kept'
+		return unit
+	end 'ofGroup'
+
+	// itemExtensions adds the extensions by which Item implements each of interfaces: beside the unit user, or with Item.
+	function itemExtensions(mutates self, interfaces StringList, user String, beside bool, gives String)
+		var unit = SplitDecl.new() if beside else self.ofGroup(itemType)
+		if beside then unit.beside = user.clone()
+		for (at, name) in interfaces.enumerated() 'interfaces'
+			if at > 0 then unit.put("")
+			unit.put("{kwExtension} {ref}{itemType} {kwImplements} {ref}{name}")
+			if name == tapInterface 'tap'
+				unit.put("\t{kwExport} {kwFunction} tap() {kwReturns} {ref}Tag")
+				unit.put("\t\t{kwReturn} {gives}")
+				unit.put("\t{kwEnd} 'tap'")
+			end 'tap'
+			unit.put("{kwEnd} '{itemType}'")
+		end 'interfaces'
+		self.keep(unit, label: "the extensions of {itemType}")
+	end 'itemExtensions'
+
+	// drawKind is the first draw of a program.
+	function drawKind(mutates self) returns ConformanceKind
+		let kinds = [ConformanceKind.lent, ConformanceKind.lent, ConformanceKind.lent, ConformanceKind.lent, ConformanceKind.spawned, ConformanceKind.published, ConformanceKind.reached] as ConformanceKinds
+		return try kinds.get(rng.pick(kinds.count())) otherwise panic("fuzz: no kind of conformance program")
+	end 'drawKind'
+
+	// ---- a type of the program that a conditional conformance of a library takes ----
+
+	function drawPlan(mutates self) returns ConformancePlan
+		let asks = ["", markInterface, otherInterface] as StringList
+		let needed = (try asks.get(rng.pick(asks.count())) otherwise panic("fuzz: no condition")).clone()
+		var plan = ConformancePlan.bare(self.drawUse(), beside: rng.chance(50), held: rng.chance(50), waits: rng.chance(25), byDefault: rng.chance(30))
+		let shape = rng.pick(5)
+		if shape < 2 then return plan
+		plan.needed = needed.clone()
+		plan.ways = StringList.create(0)
+		plan.lacks = shape == 2
+		if plan.lacks 'lacks'
+			var others = StringList.create(0)
+			for ask in asks 'asks'
+				if ask != "" and ask != needed then others.push(ask.clone())
+			end 'asks'
+			for _ in 0 upto rng.atLeast(1, extra: 2) 'ways'
+				plan.ways.push((try others.get(rng.pick(others.count())) otherwise panic("fuzz: no condition")).clone())
+			end 'ways'
+			return plan
+		end 'lacks'
+		plan.ways.push((try asks.get(rng.pick(asks.count())) otherwise panic("fuzz: no condition")).clone())
+		plan.ways.insert(rng.pick(2), value: needed if rng.chance(50) else "")
+		return plan
+	end 'drawPlan'
+
+	function drawUse(mutates self) returns ConformanceUse
+		let all = ConformanceUse.allCases
+		return try all.get(rng.pick(all.count())) otherwise panic("fuzz: no use")
+	end 'drawUse'
+
+	function writeLent(mutates self, library String)
+		var plan = self.drawPlan()
+		// A type inside itself meets no condition of its own, and what lacks a way is refused at the conformance alone.
+		if plan.use == ConformanceUse.nested and (plan.needed != "" or plan.ways.count() > 1) then plan.use = ConformanceUse.bound
+		if plan.lacks and not isBareUse(plan.use) then plan.use = ConformanceUse.throughGeneric
+		if plan.lacks then plan.waits = false
+		var statements = [printed("{ref}ask()")] as StringList
+		if plan.held 'held'
+			statements.push("{kwLet} keeper = {ref}Keeper.make()")
+			statements.push(printed("keeper.handle(1)"))
+		end 'held'
+		self.keepMain(statements)
+		if plan.held then self.keepKeeper()
+		self.keepAsk(plan)
+		var given = [tapInterface.clone()] as StringList
+		if plan.needed != "" then given.push(plan.needed.clone())
+		let tapped = "{ref}{awaitingLeaf}(2)" if plan.waits else "2"
+		self.itemExtensions(given, user: "ask", beside: plan.beside, gives: tapped)
+		self.keepUses(plan)
+		self.keepFin(plan)
+		self.keepItem(false)
+		self.keepInterfaces()
+		self.keepShared(library)
+		expects = lentExpects(plan)
+	end 'writeLent'
+
+	// keepKeeper adds a type whose method, which a service may call, uses the value.
+	function keepKeeper(mutates self)
+		var unit = SplitDecl.named("Keeper")
+		unit.put("{kwExport} {kwType} Keeper {kwImplements} {ref}Route")
+		unit.put("\t{kwVar} n {kwAs} {ref}Tag")
+		unit.put("")
+		unit.put("\t{kwExport} {kwStatic} {kwFunction} make() {kwReturns} Self")
+		unit.put("\t\t{kwReturn} Self{openBrace}n: 1{closeBrace}")
+		unit.put("\t{kwEnd} 'make'")
+		unit.put("")
+		unit.put("\t{kwExport} {kwFunction} handle(request {ref}Tag) {kwReturns} {ref}Tag")
+		unit.put("\t\t{kwReturn} {ref}ask()")
+		unit.put("\t{kwEnd} 'handle'")
+		unit.put("{kwEnd} 'Keeper'")
+		self.keep(unit, label: "Keeper")
+	end 'keepKeeper'
+
+	// keepAsk adds the function that makes the value and uses it, in its body or in the default of its parameter.
+	function keepAsk(mutates self, plan ConformancePlan)
+		var unit = SplitDecl.named("ask")
+		let item = "{ref}{itemType}.make()"
+		let made = "{ref}Fin.make({item})"
+		let used = match plan.use 'use'
+			passed gives "{ref}go({made})"
+			throughGeneric gives "{ref}through({item})"
+			nested gives "{ref}nested({item})"
+			boxed gives "{ref}boxed({item}).tap()"
+			bound gives "{ref}bound({item})"
+			called gives "{made}.tap()"
+			walked gives "{ref}walked({ref}Bag.make({item}, b: {item}))"
+		end 'use'
+		if plan.byDefault 'default'
+			unit.put("{kwExport} {kwFunction} ask(n {ref}Tag = {used}) {kwReturns} {ref}Tag")
+			unit.put("\t{kwReturn} n")
+		end 'default' else 'body'
+			unit.put("{kwExport} {kwFunction} ask() {kwReturns} {ref}Tag")
+			unit.put("\t{kwReturn} {used}")
+		end 'body'
+		unit.put("{kwEnd} 'ask'")
+		self.keep(unit, label: "ask")
+	end 'keepAsk'
+
+	// keepUses adds the generic functions of the library that the use calls.
+	function keepUses(mutates self, plan ConformancePlan)
+		let needs = conditions("U", also: plan.needed)
+		if plan.use == ConformanceUse.throughGeneric then self.keepGeneric("through", returns_: "{ref}{tagType}", needs: needs, gives: "{ref}go({ref}Fin.make(x))")
+		if plan.use == ConformanceUse.nested then self.keepGeneric("nested", returns_: "{ref}{tagType}", needs: needs, gives: "{ref}go({ref}Fin.make({ref}Fin.make(x)))")
+		if plan.use == ConformanceUse.boxed then self.keepGeneric("boxed", returns_: "{ref}{tapInterface}", needs: needs, gives: "{ref}Fin.make(x) {kwAs} {ref}{tapInterface}")
+		if plan.use == ConformanceUse.bound then self.keepGeneric("bound", returns_: "{ref}{tagType}", needs: needs, gives: "{ref}currentOf({ref}Fin.make(x)).tap()")
+		var unit = SplitDecl.named("go")
+		unit.put("{kwExport} {kwFunction} currentOf(x H) {kwUses} H, E {kwReturns} E {kwWhere} E {kwImplements} {ref}Tap, E {kwImplements} Droppable, H {kwImplements} {ref}Holder {kwWith} E")
+		unit.put("\t{kwReturn} x.current()")
+		unit.put("{kwEnd} 'currentOf'")
+		unit.put("")
+		unit.put("{kwExport} {kwFunction} go(x T) {kwUses} T {kwReturns} {ref}Tag {kwWhere} T {kwImplements} {ref}Tap, T {kwImplements} Droppable")
+		unit.put("\t{kwReturn} x.tap()")
+		unit.put("{kwEnd} 'go'")
+		unit.names.push("currentOf")
+		self.keep(unit, label: "go")
+		if plan.use == ConformanceUse.walked then self.keepBag()
+	end 'keepUses'
+
+	function keepGeneric(mutates self, name String, returns_ String, needs String, gives String)
+		var unit = SplitDecl.named(name.clone())
+		unit.put("{kwExport} {kwFunction} {name}({kwConsumes} x U) {kwUses} U {kwReturns} {returns_} {kwWhere} {needs}")
+		unit.put("\t{kwReturn} {gives}")
+		unit.put("{kwEnd} '{name}'")
+		self.keep(unit, label: name)
+	end 'keepGeneric'
+
+	// keepBag adds a collection whose elements the library walks, by a cursor and a sequence that take an element that taps.
+	function keepBag(mutates self)
+		var unit = SplitDecl.named("Bag")
+		unit.names.push("walked")
+		let needs = conditions("T", also: "")
+		unit.put("{kwExport} {kwFunction} walked(b {ref}Bag {kwWith} T) {kwUses} T {kwReturns} {ref}Tag {kwWhere} {needs}")
+		unit.put("\t{kwVar} last = 0 {kwAs} {ref}Tag")
+		unit.put("\t{kwFor} each {kwIn} b 'each'")
+		unit.put("\t\tlast = each.tap()")
+		unit.put("\t{kwEnd} 'each'")
+		unit.put("\t{kwReturn} last {kwIf} last == b.total() {kwElse} 0")
+		unit.put("{kwEnd} 'walked'")
+		unit.put("")
+		unit.put("{kwExport} {kwInterface} Seq {kwUses} Element, Iter extends Iterable {kwWith} (Element, Iter) {kwWhere} Element {kwImplements} {ref}Tap {kwAnd} Droppable")
+		unit.put("{kwEnd} 'Seq'")
+		unit.put("")
+		unit.put("{kwExtension} Seq")
+		unit.put("\t{kwExport} {kwFunction} total() {kwReturns} {ref}Tag")
+		unit.put("\t\t{kwVar} last = 0 {kwAs} {ref}Tag")
+		unit.put("\t\t{kwFor} each {kwIn} {kwSelf} 'each'")
+		unit.put("\t\t\tlast = each.tap()")
+		unit.put("\t\t{kwEnd} 'each'")
+		unit.put("\t\t{kwReturn} last")
+		unit.put("\t{kwEnd} 'total'")
+		unit.put("{kwEnd} 'Seq'")
+		unit.put("")
+		unit.put("{kwExport} {kwType} BagIter {kwUses} T {kwWhere} {needs}")
+		unit.put("\t{kwExport} {kwTypealias} Items = Array {kwWith} T")
+		unit.put("\t{kwVar} items {kwAs} Items")
+		unit.put("\t{kwVar} at {kwAs} Count")
+		unit.put("")
+		unit.put("\t{kwExport} {kwStatic} {kwFunction} make({kwConsumes} items Items) {kwReturns} Self")
+		unit.put("\t\t{kwReturn} Self{openBrace}items: items, at: 0{closeBrace}")
+		unit.put("\t{kwEnd} 'make'")
+		unit.put("{kwEnd} 'BagIter'")
+		unit.put("")
+		unit.put("{kwExtension} BagIter {kwImplements} Iterator {kwWith} T {kwWhere} T {kwImplements} {ref}Tap")
+		unit.put("\t{kwExport} {kwFunction} current() {kwReturns} {kwBorrowed} T")
+		unit.put("\t\t{kwReturn} {kwTry} {kwSelf}.items.get({kwSelf}.at) {kwOtherwise} panic(\"bag\")")
+		unit.put("\t{kwEnd} 'current'")
+		unit.put("")
+		unit.put("\t{kwExport} {kwFunction} advance({kwMutates} {kwSelf}) {kwThrows} IterationError")
+		unit.put("\t\t{kwLet} next = {kwTry} {kwSelf}.at + 1 {kwOtherwise} panic(\"bag\")")
+		unit.put("\t\t{kwIf} next >= {kwSelf}.items.count() {kwThen} {kwThrow} IterationError.exhausted")
+		unit.put("\t\t{kwSelf}.at = next")
+		unit.put("\t{kwEnd} 'advance'")
+		unit.put("{kwEnd} 'BagIter'")
+		unit.put("")
+		unit.put("{kwExport} {kwType} Bag {kwUses} T {kwWhere} {needs}")
+		unit.put("\t{kwExport} {kwTypealias} Items = Array {kwWith} T")
+		unit.put("\t{kwVar} items {kwAs} Items")
+		unit.put("")
+		unit.put("\t{kwExport} {kwStatic} {kwFunction} make({kwConsumes} a T, {kwConsumes} b T) {kwReturns} Self")
+		unit.put("\t\t{kwVar} items = Items.create(0)")
+		unit.put("\t\titems.push(a)")
+		unit.put("\t\titems.push(b)")
+		unit.put("\t\t{kwReturn} Self{openBrace}items: items{closeBrace}")
+		unit.put("\t{kwEnd} 'make'")
+		unit.put("{kwEnd} 'Bag'")
+		unit.put("")
+		unit.put("{kwExtension} Bag {kwImplements} Seq {kwWith} (T, BagIter {kwWith} T) {kwWhere} T {kwImplements} {ref}Tap, T {kwImplements} Droppable")
+		unit.put("\t{kwExport} {kwFunction} createIterator() {kwReturns} BagIter {kwWith} T {kwThrows} IterationError")
+		unit.put("\t\t{kwReturn} BagIter.make({kwSelf}.items.clone())")
+		unit.put("\t{kwEnd} 'createIterator'")
+		unit.put("{kwEnd} 'Bag'")
+		self.keep(unit, label: "Bag")
+	end 'keepBag'
+
+	// keepFin adds the library's generic type and its conformances: a declaration for each way that gives Holder, whose extension adds
+	// the tap that the conformance to Tap requires.
+	function keepFin(mutates self, plan ConformancePlan)
+		for (at, way) in plan.ways.enumerated() 'ways'
+			let given = heldInterface if plan.ways.count() == 1 else wayInterface(at as Count)
+			var unit = self.ofGroup("Fin")
+			unit.put("{kwExtension} {ref}Fin {kwImplements} {ref}{given} {kwWith} (T) {kwWhere} {conditions("T", also: way)}")
+			unit.put("{kwEnd} 'Fin'")
+			self.keep(unit, label: "the conformance of Fin to {given}")
+		end 'ways'
+		var taps = self.ofGroup("Fin")
+		taps.put("{kwExtension} {ref}Fin {kwImplements} {ref}Tap {kwWhere} {conditions("T", also: plan.needed)}")
+		taps.put("{kwEnd} 'Fin'")
+		self.keep(taps, label: "the conformance of Fin to {tapInterface}")
+		var unit = self.ofGroup("Fin")
+		unit.put("{kwExport} {kwType} Fin {kwUses} T {kwWhere} {conditions("T", also: "")}")
+		unit.put("\t{kwVar} inner {kwAs} T")
+		unit.put("")
+		unit.put("\t{kwExport} {kwStatic} {kwFunction} make({kwConsumes} inner T) {kwReturns} Self")
+		unit.put("\t\t{kwReturn} Self{openBrace}inner: inner{closeBrace}")
+		unit.put("\t{kwEnd} 'make'")
+		unit.put("")
+		unit.put("\t{kwExport} {kwFunction} current() {kwReturns} T")
+		unit.put("\t\t{kwReturn} {kwSelf}.inner.clone()")
+		unit.put("\t{kwEnd} 'current'")
+		unit.put("{kwEnd} 'Fin'")
+		unit.put("")
+		unit.put("{kwExtension} Fin {kwImplements} Cloneable")
+		unit.put("{kwEnd} 'Fin'")
+		self.keep(unit, label: "Fin")
+	end 'keepFin'
+
+	// keepItem adds the program's own type, which ends where it is linear by its destructor alone.
+	function keepItem(mutates self, linear bool)
+		var unit = self.ofGroup(itemType)
+		unit.put("{kwExport} {kwType} {itemType}")
+		unit.put("\t{kwVar} n {kwAs} {ref}Tag")
+		unit.put("")
+		unit.put("\t{kwExport} {kwStatic} {kwFunction} make() {kwReturns} Self")
+		unit.put("\t\t{kwReturn} Self{openBrace}n: 1{closeBrace}")
+		unit.put("\t{kwEnd} 'make'")
+		if linear 'ends'
+			unit.put("\t{kwExport} {kwFunction} close({kwDestructs} {kwSelf})")
+			unit.put("\t\tprint(\"closed\\n\")")
+			unit.put("\t{kwEnd} 'close'")
+			unit.put("{kwEnd} '{itemType}'")
+		end 'ends' else 'copied'
+			unit.put("{kwEnd} '{itemType}'")
+			unit.put("")
+			unit.put("{kwExtension} {itemType} {kwImplements} Cloneable")
+			unit.put("{kwEnd} '{itemType}'")
+		end 'copied'
+		self.keep(unit, label: itemType)
+	end 'keepItem'
+
+	function keepInterfaces(mutates self)
+		for at in 0 upto 2 'ways'
+			let name = wayInterface(at as Count)
+			var way = SplitDecl.named(name.clone())
+			way.put("{kwExport} {kwInterface} {name} {kwUses} Element extends {ref}Holder {kwWith} Element {kwWhere} Element {kwImplements} {ref}Tap {kwAnd} Droppable")
+			way.put("{kwEnd} '{name}'")
+			self.keep(way, label: name)
+		end 'ways'
+		var unit = SplitDecl.named(heldInterface.clone())
+		unit.put("{kwExport} {kwInterface} Holder {kwUses} Element {kwWhere} Element {kwImplements} {ref}Tap {kwAnd} Droppable")
+		unit.put("\t{kwFunction} current() {kwReturns} Element")
+		unit.put("{kwEnd} 'Holder'")
+		unit.put("")
+		unit.put("{kwExtension} Holder")
+		unit.put("\t{kwExport} {kwFunction} tap() {kwReturns} {ref}Tag")
+		unit.put("\t\t{kwLet} held = {kwSelf}.current()")
+		unit.put("\t\t{kwReturn} held.tap()")
+		unit.put("\t{kwEnd} 'tap'")
+		unit.put("{kwEnd} 'Holder'")
+		self.keep(unit, label: heldInterface)
+		for name in [markInterface, otherInterface] as StringList 'conditions'
+			var condition = SplitDecl.named(name.clone())
+			condition.put("{kwExport} {kwInterface} {name}")
+			condition.put("{kwEnd} '{name}'")
+			self.keep(condition, label: name)
+		end 'conditions'
+	end 'keepInterfaces'
+
+	// keepShared adds what the chains of calls end in, the interfaces they name and the library's text.
+	function keepShared(mutates self, library String)
+		var shared = SplitWriter.new(0)
+		shared.writeShared()
+		decls.append(shared.decls.clone())
+		decls.push(libraryDecl(library))
+	end 'keepShared'
+
+	// ---- a service that generic code starts ----
+
+	function writeSpawned(mutates self, library String)
+		let linear = rng.chance(60)
+		let crated = rng.chance(40)
+		self.keepMain([printed("{ref}ask()")] as StringList)
+		var unit = SplitDecl.named("ask")
+		unit.put("{kwTypealias} ItemTag = {ref}Label {kwWith} {ref}{itemType}")
+		unit.put("")
+		unit.put("{kwExport} {kwFunction} ask() {kwReturns} {ref}Tag")
+		unit.put("\t{ref}start(ItemTag.make())")
+		unit.put("\t{kwReturn} 1")
+		unit.put("{kwEnd} 'ask'")
+		self.keep(unit, label: "ask")
+		self.itemExtensions([tapInterface.clone()] as StringList, user: "ask", beside: rng.chance(50), gives: "2")
+		self.keepItem(linear)
+		var start = SplitDecl.named("start")
+		let label = "{ref}crated(like)" if crated else "like"
+		start.put("{kwExport} {kwFunction} start({kwConsumes} like {ref}Label {kwWith} U) {kwUses} U {kwWhere} U {kwImplements} {ref}Tap")
+		start.put("\t{kwLet} shelf = {kwSpawn} {ref}Shelf.create({label})")
+		start.put("\tshelf.handle.shutdown()")
+		start.put("\tshelf.wait()")
+		start.put("{kwEnd} 'start'")
+		self.keep(start, label: "start")
+		self.keepShelf()
+		self.keepShared(library)
+		expects = SplitExpects.refusal(["E3966"] as StringList) if linear else SplitExpects.acceptance()
+	end 'writeSpawned'
+
+	// keepShelf adds the service, whose message takes a value built of its type argument as a let where that taps, and what it is made of.
+	function keepShelf(mutates self)
+		var service_ = SplitDecl.named("Shelf")
+		service_.put("{kwExport} {kwService} Shelf {kwUses} T")
+		service_.put("\t{kwExport} {kwStatic} {kwFunction} create({kwConsumes} like {ref}Label {kwWith} T) {kwReturns} Self")
+		service_.put("\t\t{kwReturn} Self{openBrace}{closeBrace}")
+		service_.put("\t{kwEnd} 'create'")
+		service_.put("")
+		service_.put("\t{kwExport} {kwFunction} put(x {ref}Crate {kwWith} T) {kwWhere} T {kwImplements} {ref}Tap")
+		service_.put("\t\tprint(\"put\\n\")")
+		service_.put("\t{kwEnd} 'put'")
+		service_.put("{kwEnd} 'Shelf'")
+		self.keep(service_, label: "Shelf")
+		var crated = SplitDecl.named("crated")
+		crated.put("{kwExport} {kwFunction} crated({kwConsumes} like {ref}Label {kwWith} U) {kwUses} U {kwReturns} {ref}Label {kwWith} ({ref}Crate {kwWith} U)")
+		crated.put("\t{kwReturn} {ref}Label.make()")
+		crated.put("{kwEnd} 'crated'")
+		self.keep(crated, label: "crated")
+		var unit = SplitDecl.named("Crate")
+		unit.put("{kwExport} {kwType} Crate {kwUses} T")
+		unit.put("\t{kwVar} item {kwAs} T")
+		unit.put("")
+		unit.put("\t{kwExport} {kwStatic} {kwFunction} make({kwConsumes} item T) {kwReturns} Self")
+		unit.put("\t\t{kwReturn} Self{openBrace}item: item{closeBrace}")
+		unit.put("\t{kwEnd} 'make'")
+		unit.put("{kwEnd} 'Crate'")
+		unit.put("")
+		unit.put("{kwExtension} Crate {kwImplements} {ref}Tap {kwWhere} T {kwImplements} {ref}Tap")
+		unit.put("\t{kwExport} {kwFunction} tap() {kwReturns} {ref}Tag")
+		unit.put("\t\t{kwReturn} 7")
+		unit.put("\t{kwEnd} 'tap'")
+		unit.put("{kwEnd} 'Crate'")
+		self.keep(unit, label: "Crate")
+		var label = SplitDecl.named("Label")
+		label.put("{kwExport} {kwType} Label {kwUses} T")
+		label.put("\t{kwExport} {kwStatic} {kwFunction} make() {kwReturns} Self")
+		label.put("\t\t{kwReturn} Self{openBrace}{closeBrace}")
+		label.put("\t{kwEnd} 'make'")
+		label.put("{kwEnd} 'Label'")
+		self.keep(label, label: "Label")
+	end 'keepShelf'
+
+	// ---- a method that its module published ----
+
+	function writePublished(mutates self, library String)
+		self.keepMain(StringList.create(0))
+		// Nothing names the extension, so it lies in any module that reaches both.
+		var unit = SplitDecl.new()
+		unit.put("{kwExtension} {ref}Teller {kwImplements} {ref}Route")
+		unit.put("{kwEnd} 'Teller'")
+		self.keep(unit, label: "the conformance of Teller")
+		let leaves = [sendingLeaf, notingLeaf, tellingLeaf] as StringList
+		let leaf = try leaves.get(rng.pick(leaves.count())) otherwise panic("fuzz: no leaf that sends")
+		let relayed = rng.chance(50)
+		let callee = "relay" if relayed else leaf.clone()
+		var teller = SplitDecl.named("Teller")
+		teller.put("{kwExport} {kwType} Teller")
+		teller.put("\t{kwVar} n {kwAs} {ref}Tag")
+		teller.put("")
+		teller.put("\t{kwExport} {kwFunction} handle(request {ref}Tag) {kwReturns} {ref}Tag")
+		teller.put("\t\t{kwReturn} {ref}{callee}(request)")
+		teller.put("\t{kwEnd} 'handle'")
+		teller.put("{kwEnd} 'Teller'")
+		self.keep(teller, label: "Teller")
+		if relayed 'relayed'
+			var relay = SplitDecl.named("relay")
+			relay.put("{kwExport} {kwFunction} relay(n {ref}Tag) {kwReturns} {ref}Tag")
+			relay.put("\t{kwReturn} {ref}{leaf}(n)")
+			relay.put("{kwEnd} 'relay'")
+			self.keep(relay, label: "relay")
+		end 'relayed'
+		self.keepShared(library)
+		expects = SplitExpects.refusal(["E3957"] as StringList)
+	end 'writePublished'
+
+	// ---- an entry of the runtime that a target lacks ----
+
+	function writeReached(mutates self)
+		let far = rng.chance(50)
+		// Every form errs alike, so where both are, an error that is missing would hide behind the other.
+		let deep = not far and rng.chance(75)
+		let requires_ = rng.chance(60)
+		let links = rng.pick(3)
+		self.keepMain(["{kwLet} got = {ref}link0({"Far" if far else "Near"}.make())", "{kwIf} got {kwThen} {kwReturn} 1"] as StringList)
+		let bound = "Route" if requires_ else "Tap"
+		for link in 0 upto links 'links'
+			self.keepReach("link{link}", bound: bound, gives: "{ref}link{table.successor(link)}(x)")
+		end 'links'
+		self.keepReach("link{links}", bound: bound, gives: "x.{bound.toLower()}()")
+		// Nothing calls it: what the library reaches past a call nested too deep is refused where the program calls the library.
+		if deep then self.keepReach("sinks", bound: "Tap", gives: "deep(x)")
+		expects = SplitExpects.refusal(["E3104"] as StringList) if far or deep else SplitExpects.acceptance()
+		expects.runs = false
+		expects.layer = entryLayer(rng.atLeast(table.successor(splitDepthBound), extra: splitExtraDepth))
+	end 'writeReached'
+
+	function keepReach(mutates self, name String, bound String, gives String)
+		var unit = SplitDecl.named(name.clone())
+		unit.put("{kwExport} {kwFunction} {name}({kwConsumes} x U) {kwUses} U {kwReturns} bool {kwWhere} U {kwImplements} {bound}, U {kwImplements} Droppable")
+		unit.put("\t{kwReturn} {gives}")
+		unit.put("{kwEnd} '{name}'")
+		self.keep(unit, label: name)
+	end 'keepReach'
+end 'ConformanceWriter'
+
+// wayInterface is the interface that the way at at gives Holder by, where a type has two.
+function wayInterface(at Count) returns String
+	return "Near" if at == 0 else "Next"
+end 'wayInterface'
+
+// conditions are the bounds that Fin puts on its type parameter, of parameter, and also where that names an interface.
+function conditions(parameter String, also String) returns String
+	let bounds = "{parameter} {kwImplements} {ref}{tapInterface}, {parameter} {kwImplements} Droppable, {parameter} {kwImplements} Cloneable"
+	if also == "" then return bounds
+	return "{bounds}, {parameter} {kwImplements} {ref}{also}"
+end 'conditions'
+
+// entryLayer is the library of a program that is checked for a target whose runtime lacks an entry: a type whose methods reach it, one
+// whose methods do not, and a function that reaches it past a call that nests depth deep.
+function entryLayer(depth Count) returns String
+	var unit = SplitDecl.new()
+	unit.put("public {kwInterface} Route {kwRequires} {kwService}")
+	unit.put("\t{kwFunction} route() {kwReturns} bool")
+	unit.put("{kwEnd} 'Route'")
+	unit.put("")
+	unit.put("public {kwInterface} Tap")
+	unit.put("\t{kwFunction} tap() {kwReturns} bool")
+	unit.put("{kwEnd} 'Tap'")
+	for name in ["Far", "Near"] as StringList 'types'
+		let answer = "__Builtins.currentProcessId() > 0" if name == "Far" else kwTrue
+		unit.put("public {kwType} {name} {kwImplements} Route, Tap")
+		unit.put("\t{kwVar} n {kwAs} bool")
+		unit.put("")
+		unit.put("\tpublic {kwStatic} {kwFunction} make() {kwReturns} Self")
+		unit.put("\t\t{kwReturn} Self{openBrace}n: true{closeBrace}")
+		unit.put("\t{kwEnd} 'make'")
+		unit.put("")
+		unit.put("\tpublic {kwFunction} route() {kwReturns} bool")
+		unit.put("\t\t{kwReturn} {answer}")
+		unit.put("\t{kwEnd} 'route'")
+		unit.put("")
+		unit.put("\tpublic {kwFunction} tap() {kwReturns} bool")
+		unit.put("\t\t{kwReturn} {answer}")
+		unit.put("\t{kwEnd} 'tap'")
+		unit.put("{kwEnd} '{name}'")
+	end 'types'
+	var nested = "x"
+	for _ in 0 upto depth 'depth'
+		nested = "Wrap.make({nested})"
+	end 'depth'
+	unit.put("public {kwType} Wrap {kwUses} T")
+	unit.put("\t{kwVar} inner {kwAs} T")
+	unit.put("")
+	unit.put("\tpublic {kwStatic} {kwFunction} make({kwConsumes} inner T) {kwReturns} Self")
+	unit.put("\t\t{kwReturn} Self{openBrace}inner: inner{closeBrace}")
+	unit.put("\t{kwEnd} 'make'")
+	unit.put("{kwEnd} 'Wrap'")
+	unit.put("")
+	unit.put("{kwFunction} leaf({kwConsumes} x T) {kwUses} T {kwReturns} bool {kwWhere} T {kwImplements} Droppable")
+	unit.put("\t{kwReturn} __Builtins.currentProcessId() > 0")
+	unit.put("{kwEnd} 'leaf'")
+	unit.put("")
+	unit.put("public {kwFunction} deep({kwConsumes} x T) {kwUses} T {kwReturns} bool {kwWhere} T {kwImplements} Droppable")
+	unit.put("\t{kwReturn} leaf({nested})")
+	unit.put("{kwEnd} 'deep'")
+	return "{unit.lines.joined(separator: "\n")}\n"
+end 'entryLayer'
+
+// conformanceForms writes the conformance program of the seed, whose library text is library, in each of its forms.
+function conformanceForms(seed Count, library String) returns SplitFormList
+	var writer = ConformanceWriter.new(seed)
+	match writer.drawKind() 'kind'
+		lent then writer.writeLent(library)
+		spawned then writer.writeSpawned(library)
+		published then writer.writePublished(library)
+		reached then writer.writeReached()
+	end 'kind'
+	var forms = placedForms(seed, decls: writer.decls)
+	for i in 0 upto forms.count() 'forms'
+		let makers = forms.get(i).expects.makers.clone()
+		forms.get(i).expects = writer.expects.clone()
+		forms.get(i).expects.makers = makers
+	end 'forms'
+	return forms
+end 'conformanceForms'
+
+typealias ConformanceKinds = Array with ConformanceKind
+
+// SendMakers are the declarations that come to a send of a kind with no policy, by the kind.
+export typealias SendMakers = table.StringMap with StringList
+
+// sendMakersOf are the makers among decls of each kind that a split program may send. An error at one module names the last function on
+// the way to the send that this module sees, which is any that comes to it.
+function sendMakersOf(decls SplitDeclList) returns SendMakers
+	var makers = SendMakers.new()
+	makers.insert("{logService}.record", value: comingTo([sendingLeaf, tellingLeaf] as StringList, decls: decls))
+	makers.insert("{noteService}.record", value: comingTo([notingLeaf, tellingLeaf] as StringList, decls: decls))
+	makers.insert("Peer.value", value: comingTo([awaitingLeaf] as StringList, decls: decls))
+	return makers
+end 'sendMakersOf'
+
+// comingTo are leaves and the names of the declarations that come to one of them, by what they name or by a call through a bound, which
+// may run the tap of any type that has one.
+function comingTo(leaves StringList, decls SplitDeclList) returns StringList
+	var names = leaves.clone()
+	var grew = true
+	while grew 'grows'
+		grew = false
+		for decl in decls 'decls'
+			let calls = taps(names) and decl.lines.joined(separator: "").contains(".tap()")
+			if not calls and not namedBy(decl, names: names) then continue 'decls'
+			for name in decl.names 'names'
+				if names.contains(name) then continue 'names'
+				names.push(name.clone())
+				grew = true
+			end 'names'
+		end 'decls'
+	end 'grows'
+	return names
+end 'comingTo'
+
+function taps(names StringList) returns bool
+	return names.contains(waitingTap) or names.contains(loggingTap) or names.contains(notingTap) or names.contains(itemType)
+end 'taps'

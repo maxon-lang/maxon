@@ -1,4 +1,4 @@
-# The nightly fuzz: `fuzz --native`, `fuzz --waits` and `fuzz --ownership --native --sanitize`, each over 20,000 new seeds a night, and
+# The nightly fuzz: `fuzz --native`, `fuzz --waits`, `fuzz --splits` and `fuzz --ownership --native --sanitize`, each over 20,000 new seeds a night, and
 # `fuzz --modules --native` over the first 5,000 of them, as a job of its own on each lane whose row of
 # tools/scripts/targets/targets.tsv has the role `nightly-fuzz`, and `fuzz --scheduler` over the 20,000 on the x64 Linux services runner
 # alone, since a seed of the machine model runs the same on every host; all sharded over the runner's cores by tools/fuzzshards/, built by
@@ -211,6 +211,36 @@ jobs:
           retention-days: 30
           overwrite: true
 
+  # The splits mode: each program is checked in six forms, and some are run under the interpreter in each. Its step's bound leaves the job 15
+  # minutes for the build of the compiler.
+  fuzz-splits:
+    needs: [prepare, cross-built-compiler]
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.prepare.outputs.lanes) }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/nightly-fuzz-compiler
+        with:
+          cross-built: ${{ contains(format(',{0},', matrix.roles), ',cross-built-compiler,') }}
+      - name: Fuzz
+        timeout-minutes: 165
+        env:
+          START: ${{ needs.prepare.outputs.start }}
+          COUNT: ${{ needs.prepare.outputs.count }}
+          FUZZ_OUT: ${{ runner.temp }}/fuzz
+        run: ./bin/fuzzshards maxon-bin/.maxon/maxon "$START" "$COUNT" --splits
+      - uses: actions/upload-artifact@v6
+        if: failure()
+        with:
+          name: fuzz-splits-failures-${{ matrix.target }}
+          path: ${{ runner.temp }}/fuzz/failures
+          if-no-files-found: ignore
+          retention-days: 30
+          overwrite: true
+
   # The scheduler mode: each seed runs a test of tests/runtime on the machine model under a search of its own. A shard runs its seeds
   # on one processor, since the lane runs seeds on every processor it is given and the runner already has a shard for each. Its step's
   # bound leaves the job 15 minutes for the build of the compiler.
@@ -253,7 +283,7 @@ jobs:
 
   verdict:
     if: always()
-    needs: [prepare, cross-built-compiler, fuzz, fuzz-waits, fuzz-ownership, fuzz-modules, fuzz-scheduler]
+    needs: [prepare, cross-built-compiler, fuzz, fuzz-waits, fuzz-ownership, fuzz-modules, fuzz-splits, fuzz-scheduler]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

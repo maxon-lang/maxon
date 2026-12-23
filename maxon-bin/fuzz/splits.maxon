@@ -229,9 +229,10 @@ export type SplitForm
 	export var program as GeneratedProgram
 	export var sites as SplitSiteList
 	export var modules as StringList
+	export var expects as SplitExpects
 
 	static function make(consumes name String, consumes program GeneratedProgram, consumes sites SplitSiteList, consumes modules StringList) returns SplitForm
-		return SplitForm{name: name, program: program, sites: sites, modules: modules}
+		return SplitForm{name: name, program: program, sites: sites, modules: modules, expects: SplitExpects.nothing()}
 	end 'make'
 end 'SplitForm'
 
@@ -919,8 +920,9 @@ export function splitPlacementName(number Count) returns String
 end 'splitPlacementName'
 
 // generateSplits writes the program of the seed, whose library text is waits.txt's, in each of its forms: one module first,
-// then the same in the reverse order, then the placements.
+// then the same in the reverse order, then the placements. Some seeds write a conformance program (conformances.maxon).
 export function generateSplits(seed Count, library String) returns SplitFormList
+	if drawsConformances(seed) then return conformanceForms(seed, library: library)
 	var writer = SplitWriter.new(seed)
 	writer.drawRoots()
 	writer.writeRoots()
@@ -931,6 +933,11 @@ export function generateSplits(seed Count, library String) returns SplitFormList
 	decls.push(writer.mainDecl())
 	decls.append(writer.decls.clone())
 	decls.push(libraryDecl(library))
+	return placedForms(seed, decls: decls)
+end 'generateSplits'
+
+// placedForms writes the declarations, the first of which is main, in each form of the program of the seed.
+function placedForms(seed Count, decls SplitDeclList) returns SplitFormList
 	var rng = Rand.new(try seed + splitPlacementStream otherwise panic("fuzz: a seed past the largest number"))
 	let order = rng.shuffled(decls.count())
 	var reversed = project.CountList.create(0)
@@ -944,5 +951,9 @@ export function generateSplits(seed Count, library String) returns SplitFormList
 		let placement = drawPlacement(decls, rng: rng)
 		forms.push(writtenForm(splitPlacementName(number), decls: decls, order: rng.shuffled(decls.count()), placement: placement))
 	end 'placements'
+	let makers = sendMakersOf(decls)
+	for at in 0 upto forms.count() 'forms'
+		forms.get(at).expects.makers = makers.clone()
+	end 'forms'
 	return forms
-end 'generateSplits'
+end 'placedForms'

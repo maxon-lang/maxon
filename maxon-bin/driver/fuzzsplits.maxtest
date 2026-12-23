@@ -1,7 +1,7 @@
 // The splits lane's judge, and what its generator reaches: a sample of its programs, each in its one-module form.
 
 // splitsSampleCount is how many seeds from the first reach every rule the lane aims at, several times over.
-let splitsSampleCount = 30 as Count
+let splitsSampleCount = 60 as Count
 
 function splitsLaneOptions(process TestProcess) returns FuzzOptions
 	var options = FuzzOptions.new(process.options(checkoutHome()))
@@ -78,6 +78,65 @@ test 'the splits lane fails forms that differ, a rule it never aims at and a dep
 	if splitFault(alike).isSome() then panic("fuzz: two forms of one verdict fail the run")
 end 'the splits lane fails forms that differ, a rule it never aims at and a depth refused under another code'
 
+// requireSender panics where senderFault of the message does not say needle, or says anything where that is empty.
+function requireSender(message String, needle String)
+	var makers = fuzz.SendMakers.new()
+	makers.insert("Log.record", value: ["entry", "Keeper"] as fuzz.StringList)
+	let said = senderFault(message, modules: ["cedar"] as fuzz.StringList, makers: makers)
+	if needle == "" and said != "" then panic("fuzz: '{message}' is said to be wrong: {said}")
+	if not said.contains(needle) then panic("fuzz: '{needle}' is not said of '{message}' but '{said}'")
+end 'requireSender'
+
+test 'an error at a send of another function must name one that comes to a send of the kind'
+	let start = "'Keeper.handle' meets 'Route.handle', and it sends 'cedar.Log.record'"
+	let end_ = ", which names no policy, so 'Log' must say"
+	requireSender("{start}, in a send that 'cedar.entry' makes{end_}", needle: "")
+	requireSender("{start}, in a send that 'cedar.Keeper.handle' makes past a call of 'relay'{end_}", needle: "")
+	requireSender("{start}{end_}", needle: "names no function that sends 'Log.record'")
+	requireSender("{start}, in a send that 'cedar.other' makes{end_}", needle: "says that 'other' sends 'Log.record'")
+	requireSender("'Log.record' receives work from a source that cannot be slowed ('handle', which the runtime posts)", needle: "")
+end 'an error at a send of another function must name one that comes to a send of the kind'
+
+// requireExpectedFault panics where the verdict does not come to needle against codes, or comes to a fault where that is empty.
+function requireExpectedFault(verdict FormVerdict, consumes codes fuzz.StringList, needle String)
+	let fault = expectedFault(verdict, codes: codes)
+	if fault.isSome() != (needle != "") then panic("fuzz: a verdict of {verdict.written()} fails a program written to be [{codes.joined(separator: " ")}]: {fault.isSome()}")
+	if fault.isSome() and not fault.unwrap().message.contains(needle) then panic("fuzz: the fault does not say '{needle}'")
+end 'requireExpectedFault'
+
+test 'a verdict that every form gives fails the run where the program is written to come to another'
+	let conformance = diag.errConformance
+	requireExpectedFault(refusedForm("one module", code: conformance), codes: [conformance.clone()] as fuzz.StringList, needle: "")
+	requireExpectedFault(refusedForm("one module", code: conformance), codes: fuzz.StringList.create(0), needle: "written to be accepted")
+	let accepted = verdictOfForm("one module", refusals: ast.StringList.create(0), codes: ast.StringList.create(0))
+	requireExpectedFault(accepted, codes: fuzz.StringList.create(0), needle: "")
+	requireExpectedFault(accepted, codes: [conformance.clone()] as fuzz.StringList, needle: "refused with {conformance} alone")
+end 'a verdict that every form gives fails the run where the program is written to come to another'
+
+// splitsKeptForm is the place among a program's forms of the one that the test says differs.
+let splitsKeptForm = 3 as Count
+
+// splitsRunSeed and splitsOtherSeed are seeds of accepted programs that print different output.
+let splitsRunSeed = 16 as Count
+
+let splitsOtherSeed = 47 as Count
+
+test 'the forms of an accepted program run to one output, and one that prints another fails the run'
+	var process = TestProcess.start()
+	let options = splitsLaneOptions(process)
+	let library = checkoutLibrary(options)
+	let written = fuzz.generateSplits(splitsRunSeed, library: library)
+	var forms = [written.get(0).clone(), written.get(splitsKeptForm).clone()] as fuzz.SplitFormList
+	let alike = ranFormsFault(options, forms: forms)
+	forms.get(1).program = fuzz.generateSplits(splitsOtherSeed, library: library).get(0).program.clone()
+	let differs = ranFormsFault(options, forms: forms)
+	process.ended()
+	if alike.isSome() then panic("fuzz: the forms of seed {splitsRunSeed} fail: {alike.unwrap().message}")
+	if not differs.isSome() then panic("fuzz: a form that prints another output passes")
+	let why = differs.unwrap()
+	if why.at != 1 or not why.message.contains("run differently") then panic("fuzz: the fault is of form {why.at}: {why.message}")
+end 'the forms of an accepted program run to one output, and one that prints another fails the run'
+
 test 'the splits lane is chosen by its flag, has no executable and is one lane of a run'
 	requireFlagChooses(commandline.fuzzSplitsFlag, lane: FuzzLane.splits)
 	if FuzzLane.splits.stagesInLibrary() then panic("fuzz: the splits lane stages its programs in the library")
@@ -98,9 +157,6 @@ end 'formText'
 
 // splitsKeptSeed is a seed whose placements are of several modules.
 let splitsKeptSeed = 252 as Count
-
-// splitsKeptForm is the place among a program's forms of the one that the test says differs.
-let splitsKeptForm = 3 as Count
 
 test 'a split program is recorded in every form before it is judged, and a fault keeps the one-module form and the form that differs'
 	var process = TestProcess.start()

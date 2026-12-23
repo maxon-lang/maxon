@@ -228,7 +228,7 @@ enum FuzzLane
 	// (fuzzmodules.maxon).
 	modules
 	// splits is the splits generator's programs (--splits), each written in several forms that place its declarations into
-	// modules differently, which must get one verdict (fuzzsplits.maxon).
+	// modules differently, which must get one verdict and, where they run, one output (fuzzsplits.maxon).
 	splits
 	// scheduler is the tests of the runtime that exercise the scheduler (--scheduler), run on the machine model under the
 	// search of each seed and judged as the corpus judges them (fuzzscheduler.maxon).
@@ -275,7 +275,7 @@ enum FuzzLane
 			modules gives Option.none
 			services gives Option.some("{commandline.fuzzNativeFlag} does not apply to {commandline.fuzzServicesFlag}, whose send graphs run under the interpreter's oracles of backpressure, which no executable has")
 			waits gives Option.some("{commandline.fuzzNativeFlag} does not apply to {commandline.fuzzWaitsFlag}, whose verdicts are the checker's and the interpreter's held wait oracle, which no executable has")
-			splits gives Option.some("{commandline.fuzzNativeFlag} does not apply to {commandline.fuzzSplitsFlag}, whose verdicts are the checker's, which no executable has")
+			splits gives Option.some("{commandline.fuzzNativeFlag} does not apply to {commandline.fuzzSplitsFlag}, whose verdicts are the checker's and the interpreter's, which no executable has")
 			scheduler gives Option.some("{commandline.fuzzNativeFlag} does not apply to {commandline.fuzzSchedulerFlag}, whose runs are the machine model's, which no executable has: run it without {commandline.fuzzNativeFlag}")
 		end 'lane'
 	end 'nativeRefusal'
@@ -530,15 +530,25 @@ end 'runGenerated'
 // program of one file as the single file generatedPath, and one of several as the directory generatedRoot that holds them.
 function discoverGenerated(mutates p ast.Project, program fuzz.GeneratedProgram, mutates errs diag.ErrorList) returns project.SourceFiles
 	if program.files.count() == 1 then return project.discoverSourceInto(p, path: generatedPath, text: program.onlyText(), errs: errs)
+	let memory = project.SourceFiles.whole(generatedFiles(program))
+	discoverGeneratedRoot(p, memory: memory, errs: errs)
+	return memory
+end 'discoverGenerated'
+
+// generatedFiles are the files of a program of several in the directory generatedRoot.
+function generatedFiles(program fuzz.GeneratedProgram) returns project.SourceFileList
 	var held = project.SourceFileList.create(0)
 	for file in program.files 'files'
 		held.push(project.SourceFile.make(FilePath.joinedSpelling(generatedRoot, name: FilePath.fromSlash(file.path)), text: file.text.clone()))
 	end 'files'
-	let memory = project.SourceFiles.whole(held)
+	return held
+end 'generatedFiles'
+
+// discoverGeneratedRoot adds what memory holds of the directory generatedRoot to p as a user's project is.
+function discoverGeneratedRoot(mutates p ast.Project, memory project.SourceFiles, mutates errs diag.ErrorList)
 	var walk = project.Walk.new()
 	if not project.discoverFilesInto(p, rootPath: generatedRoot, files: memory, walk: walk, errs: errs) then panic("fuzz: the files of a generated program make no project: {joinErrors(errs)}")
-	return memory
-end 'discoverGenerated'
+end 'discoverGeneratedRoot'
 
 // loadedGenerated is the generated program, loaded and staged as its lane compiles it, for the interpreter.
 function loadedGenerated(program fuzz.GeneratedProgram, lane FuzzLane, home ast.Home, mutates errs diag.ErrorList) returns ast.Project

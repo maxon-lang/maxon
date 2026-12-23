@@ -1,7 +1,8 @@
 // The splits lane writes each program in several forms (fuzz.SplitForm), its declarations in one module in two orders and placed
 // into modules, checks each as a user's project is checked, and holds them all to one verdict: the check's errors, one for
 // each it reports, by its code, the declaration it stands in and the names its message quotes. The clause of a message that says how its
-// cause was found is left out, since it names the nearest function that the reporting module sees.
+// cause was found is left out, since it names the nearest function that the reporting module sees, and senderFault holds the one of
+// E3957. A program whose verdict the generator knows is held to that too (fuzz.SplitExpects), and runs in each form where it is accepted.
 
 // causeClauses start the parts of a message after which no name is the refusal's subject: the clauses of its cause and the
 // fixes that E3957 offers, whose text holds an apostrophe.
@@ -25,8 +26,39 @@ function splitAimedCodes() returns ast.StringList
 	codes.push(diag.errCapabilityConversion)
 	codes.push(diag.errPolicyFedFromOutside)
 	codes.push(diag.errInstantiationTooDeep)
+	codes.push(diag.errConformance)
+	codes.push(diag.errLinearParamLent)
+	codes.push(diag.errTargetUnsupported)
 	return codes
 end 'splitAimedCodes'
+
+// sentKindStart stands before the kind that E3957 says the root of a conformance sends.
+let sentKindStart = " it sends '"
+
+let sendMakerStart = ", in a send that '"
+
+// afterMark is what stands in text after mark, up to the next apostrophe, or none where text does not hold mark.
+function afterMark(text String, mark String) returns Option with String
+	let parts = text.split(mark)
+	if parts.count() < 2 then return Option.none
+	return Option.some((try parts.get(1).split("'").get(0) otherwise panic("fuzz: a clause of no text")).clone())
+end 'afterMark'
+
+// senderFault is why the message of an E3957 at a conformance does not say which function makes the send, or empty. The verdict leaves
+// that out, since it names one of several that a program may have by what the module sees, so it is held to those that come to a
+// send of the kind (fuzz.SplitExpects.makers).
+function senderFault(message String, modules fuzz.StringList, makers fuzz.SendMakers) returns String
+	let sent = afterMark(message, mark: sentKindStart)
+	if not sent.isSome() then return ""
+	let kind = declaredName(sent.unwrap(), modules: modules)
+	let maker = afterMark(message, mark: sendMakerStart)
+	if not maker.isSome() then return "names no function that sends '{kind}', and the root does not: {message}"
+	let named = declaredName(maker.unwrap(), modules: modules)
+	let owner = (try named.split(".").get(0) otherwise panic("fuzz: a function of no name")).clone()
+	var slot as Count
+	if makers.find(kind, slot: slot) and makers.valueAt(slot).contains(owner) then return ""
+	return "says that '{named}' sends '{kind}', and it does not: {message}"
+end 'senderFault'
 
 // withoutCause is the message with the clauses that say how its cause was found taken out.
 function withoutCause(message String) returns String
@@ -85,25 +117,31 @@ type FormVerdict
 	var codes as ast.StringList
 	var syntax as bool
 	var text as String
+	// unsaid is a senderFault of one of the errors, or empty.
+	var unsaid as String
 
 	static function holding(consumes form String, consumes refusals ast.StringList, consumes codes ast.StringList, syntax bool, consumes text String) returns FormVerdict
-		return FormVerdict{form: form, refusals: refusals, codes: codes, syntax: syntax, text: text}
+		return FormVerdict{form: form, refusals: refusals, codes: codes, syntax: syntax, text: text, unsaid: ""}
 	end 'holding'
 
 	static function of(form fuzz.SplitForm, errs diag.ErrorList) returns FormVerdict
 		var refusals = ast.StringList.create(0)
 		var codes = ast.StringList.create(0)
 		var syntax = false
+		var unsaid = ""
 		for i in 0 upto errs.count() 'errors'
 			let error = errs.get(i)
 			if error.consequence then continue 'errors'
 			refusals.push(splitRefusal(form, error: error))
 			if not codes.contains(error.code) then codes.push(error.code.clone())
 			if isSyntaxCode(error.code) then syntax = true
+			if unsaid == "" and error.code == diag.errPolicyFedFromOutside then unsaid = senderFault(error.message, modules: form.modules, makers: form.expects.makers)
 		end 'errors'
 		refusals.sort()
 		codes.sort()
-		return FormVerdict.holding(form.name.clone(), refusals: refusals, codes: codes, syntax: syntax, text: joinErrors(errs))
+		var verdict = FormVerdict.holding(form.name.clone(), refusals: refusals, codes: codes, syntax: syntax, text: joinErrors(errs))
+		verdict.unsaid = unsaid
+		return verdict
 	end 'of'
 
 	function written() returns String
@@ -129,17 +167,19 @@ type SplitFault
 end 'SplitFault'
 
 // splitFault is why the verdicts fail the run, or none: a form that no rule a split program is written to reach refuses, which
-// is the generator's fault, forms that get different verdicts, or a depth refusal under another code than its own.
-function splitFault(verdicts FormVerdicts) returns Option with SplitFault
+// is the generator's fault, forms that get different verdicts, a verdict that is not what the generator says of the program
+// (expects), a send whose function an error does not say, or a depth refusal under another code than its own.
+function splitFault(verdicts FormVerdicts, expects fuzz.SplitExpects = fuzz.SplitExpects.nothing()) returns Option with SplitFault
 	let aimed = splitAimedCodes()
 	for (at, verdict) in verdicts.enumerated() 'generator'
 		if verdict.syntax then return Option.some(SplitFault.make("the generator wrote a program that does not parse ({verdict.form}): {verdict.text}", at: at as Count))
 		for code in verdict.codes 'codes'
 			// E2015 is left to the two checks below, since a program the check refuses for its depth under it is still one program.
-			if not aimed.contains(code) and code != diag.errUnsupportedFeature 'strange'
+			if not expects.codes.isSome() and not aimed.contains(code) and code != diag.errUnsupportedFeature 'strange'
 				return Option.some(SplitFault.make("the generator wrote a program that is refused with {code}, which it never aims at ({verdict.form}): {verdict.text}", at: at as Count))
 			end 'strange'
 		end 'codes'
+		if verdict.unsaid != "" then return Option.some(SplitFault.make("an error of {verdict.form} {verdict.unsaid}", at: at as Count))
 	end 'generator'
 	let first = try verdicts.get(0) otherwise panic("fuzz: a program of no form")
 	for (at, verdict) in verdicts.enumerated() 'forms'
@@ -150,22 +190,62 @@ function splitFault(verdicts FormVerdicts) returns Option with SplitFault
 		end 'each'
 		return Option.some(SplitFault.make("the verdicts differ with the split:{said}\n  {first.form}: {first.text}\n  {verdict.form}: {verdict.text}", at: at as Count))
 	end 'forms'
+	match expects.codes 'expected'
+		some(codes) then return expectedFault(first, codes: codes)
+		none then break
+	end 'expected'
 	if first.codes.contains(diag.errUnsupportedFeature) then return Option.some(SplitFault.make("every form is refused with {diag.errUnsupportedFeature}, and a call nested too deep is refused with {diag.errInstantiationTooDeep} alone: {first.text}", at: 0))
 	return Option.none
 end 'splitFault'
 
+// expectedFault is why the verdict of every form fails the run where the generator writes the program to be refused with codes alone,
+// or accepted where they are none.
+function expectedFault(verdict FormVerdict, codes fuzz.StringList) returns Option with SplitFault
+	let wanted = codes.joined(separator: " ")
+	if verdict.codes.joined(separator: " ") == wanted then return Option.none
+	let written = "accepted" if wanted == "" else "refused with {wanted} alone"
+	return Option.some(SplitFault.make("every form is {verdict.written()}, where the program is written to be {written}: {verdict.text}", at: 0))
+end 'expectedFault'
+
+// layerRoot is the directory of a library of a program's own, whose files are held in memory.
+let layerRoot = "<layer>"
+
+let layerTarget = "wasm32-wasi"
+
+// layeredCheck is splitCheck of a form with a library of its own, for a target whose runtime lacks entries that it reaches.
+function layeredCheck(options FuzzOptions, form fuzz.SplitForm) returns diag.ErrorList
+	var check = options.base.checking()
+	check.home = ast.Home.none()
+	check.target = targetOrPanic(layerTarget)
+	var p = projectFor(check)
+	var errs = diag.ErrorList.create(0)
+	var held = generatedFiles(form.program)
+	held.push(project.SourceFile.make(FilePath.joinedSpelling(layerRoot, name: FilePath.fromSlash("core/Core.maxon")), text: "export let One = 1\n"))
+	held.push(project.SourceFile.make(FilePath.joinedSpelling(layerRoot, name: FilePath.fromSlash("entries/Entries.maxon")), text: form.expects.layer.clone()))
+	let memory = project.SourceFiles.whole(held)
+	discoverGeneratedRoot(p, memory: memory, errs: errs)
+	project.addLibraryFiles(p, dir: layerRoot, files: memory, errs: errs)
+	return laneErrors(p, memory: memory, first: 0, options: check, errs: errs)
+end 'layeredCheck'
+
 // splitCheck is the errors of the check of one form, compiled as a user's project is on the library the run shares.
 function splitCheck(options FuzzOptions, form fuzz.SplitForm, libraries FixLibraries) returns diag.ErrorList
+	if form.expects.layer != "" then return layeredCheck(options, form: form)
 	let check = options.base.checking()
 	var p = sharedProject(libraries, options: check)
 	var errs = diag.ErrorList.create(0)
 	let first = p.moduleCount()
 	let memory = discoverGenerated(p, program: form.program, errs: errs)
-	var verdict = laneVerdict(p, memory: memory, first: first, options: check, errs: errs)
+	return laneErrors(p, memory: memory, first: first, options: check, errs: errs)
+end 'splitCheck'
+
+// laneErrors are the errors of laneVerdict, sorted.
+function laneErrors(mutates p ast.Project, memory project.SourceFiles, first Count, options Options, consumes errs diag.ErrorList) returns diag.ErrorList
+	var verdict = laneVerdict(p, memory: memory, first: first, options: options, errs: errs)
 	var found = exchange(verdict.errors, value: diag.ErrorList.create(0))
 	diag.sortErrors(found)
 	return found
-end 'splitCheck'
+end 'laneErrors'
 
 function splitVerdict(options FuzzOptions, form fuzz.SplitForm, libraries FixLibraries) returns FormVerdict
 	return FormVerdict.of(form, errs: splitCheck(options, form: form, libraries: libraries))
@@ -209,6 +289,27 @@ function splitLibraries(programs Count, given Options) returns FixLibraries
 	return prepareFixLibraries(needed, programs: programs, given: given)
 end 'splitLibraries'
 
+// ranFormsFault runs each form of a program that every form's check accepts under the interpreter, and is why they fail the run, or
+// none: a run that breaks a rule, or another output than that of the first form.
+function ranFormsFault(options FuzzOptions, forms fuzz.SplitFormList) returns Option with SplitFault
+	var runs = GeneratedRuns.filled(forms.count(), value: GeneratedRun.new())
+	parallel (i, run) in runs.enumerated() 'forms'
+		let form = try forms.get(i) otherwise panic("fuzz: no form {i}")
+		run = runGenerated(form.program, lane: options.lane, schedules: 1, everySchedule: false, runs: true, given: options.base, pins: options.pins)
+	end 'forms'
+	let first = try runs.get(0) otherwise panic("fuzz: a program of no form")
+	for (at, run) in runs.enumerated() 'judged'
+		let form = (try forms.get(at) otherwise panic("fuzz: no form {at}")).name.clone()
+		if run.rejected then return Option.some(SplitFault.make("{form} is refused where it runs, and its check accepts it: {run.rejectedText}", at: at as Count))
+		let broken = runFault(run, judged: run.oracleFailures)
+		if broken.isSome() then return Option.some(SplitFault.make("{form}: {broken.unwrap()}", at: at as Count))
+		if run.timedOut or not sameEnding(run, other: first) then return Option.some(SplitFault.make("the forms run differently: {form} {endingText(run)}\nwhere the first {endingText(first)}", at: at as Count))
+	end 'judged'
+	return Option.none
+end 'ranFormsFault'
+
+typealias GeneratedRuns = Array with GeneratedRun
+
 // judgeSplits judges the program of a seed of the splits generator and adds what it came to to the tally: each code of the
 // one-module form's verdict, whether or not the other forms agree, so that a run says which rules its programs reach.
 function judgeSplits(options FuzzOptions, seed Count, library String, libraries FixLibraries, mutates tally FuzzTally)
@@ -222,7 +323,9 @@ function judgeSplits(options FuzzOptions, seed Count, library String, libraries 
 	for code in first.codes 'codes'
 		tally.reject(code, programs: 1)
 	end 'codes'
-	let fault = splitFault(verdicts)
+	let expects = (try forms.get(0) otherwise panic("fuzz: a program of no form")).expects.clone()
+	var fault = splitFault(verdicts, expects: expects)
+	if not fault.isSome() and expects.runs then fault = ranFormsFault(options, forms: forms)
 	if fault.isSome() 'failed'
 		let why = fault.clone().unwrap()
 		recordSplitFault(options.record, at: why.at)
