@@ -32,6 +32,25 @@ test 'a function digests the same whatever the order of the modules it was compi
 	if not first.equals(second) then panic("one function has the digests {first.hex()} and {second.hex()}")
 end 'a function digests the same whatever the order of the modules it was compiled among'
 
+test 'scalar fingerprints frame full words between single byte operands'
+	var actual = table.Hasher.new()
+	var expected = table.Hasher.new()
+	for value in 0 upto 254 'direct'
+		addScalar(actual, word: value as Word64)
+		expected.addByte(value as Byte)
+	end 'direct'
+	addScalar(actual, word: noReg as Word64)
+	expected.addByte(255)
+	for value in [254 as Word, 255 as Word, 256 as Word, minWord, -2 as Word] 'escaped'
+		addScalar(actual, word: value as Word64)
+		expected.addByte(254)
+		expected.addWord64(value as Word64)
+	end 'escaped'
+	addScalar(actual, word: 1 as Word64)
+	expected.addByte(1)
+	if not actual.digest().equals(expected.digest()) then panic("scalar operands have the wrong framing")
+end 'scalar fingerprints frame full words between single byte operands'
+
 function digestOfIr(p ast.Project, ms ast.ModuleState, f IrFunction) returns table.Digest
 	var h = table.Hasher.new()
 	addFunction(h, p: p, ms: ms, f: f)
@@ -114,6 +133,12 @@ test 'the digest distinguishes blocks and their edges independently of source sp
 	expectDigestChange(previous, p: p, ms: ms, f: b.f, field: "block parameter order")
 	b.f.caseAt(0).value = 2
 	expectDigestChange(previous, p: p, ms: ms, f: b.f, field: "a case key")
+	b.f.caseAt(0).value = -1
+	expectDigestChange(previous, p: p, ms: ms, f: b.f, field: "a case key to minus one")
+	b.f.caseAt(0).value = 255
+	expectDigestChange(previous, p: p, ms: ms, f: b.f, field: "a case key from minus one to 255")
+	b.f.caseAt(0).value = 0x1000000FF
+	expectDigestChange(previous, p: p, ms: ms, f: b.f, field: "the high half of a case key")
 	b.f.caseAt(0).target = 2
 	expectDigestChange(previous, p: p, ms: ms, f: b.f, field: "a case target")
 	b.f.caseAt(0).args = 1

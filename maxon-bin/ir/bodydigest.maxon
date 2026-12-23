@@ -1,61 +1,82 @@
+let scalarEscape = 254 as Byte
+
+let scalarMinusOne = 255 as Byte
+
+// Small indices and absent operands dominate the body. The escape keeps even literal marker values unambiguous.
+function addScalar(mutates h table.Hasher, word Word64)
+	let bits = word as Count
+	if bits < (scalarEscape as Count) 'small'
+		h.addByte((bits and byteMask) as Byte)
+	end 'small' else if bits == allBits 'absent'
+		h.addByte(scalarMinusOne)
+	end 'absent' else 'wide'
+		h.addByte(scalarEscape)
+		h.addWord64(word)
+	end 'wide'
+end 'addScalar'
+
+function addKinds(mutates h table.Hasher, kinds IrKindList)
+	addScalar(h, word: kinds.count() as Word64)
+	for kind in kinds 'kinds'
+		addScalar(h, word: kind.ordinal as Word64)
+	end 'kinds'
+end 'addKinds'
+
 // An instruction names functions and types only by their places in the body's pools. Hashing those pools
 // by identity in addFunction leaves the records here independent of module numbering.
 function addBody(mutates h table.Hasher, p ast.Project, ms ast.ModuleState, f IrFunction)
 	h.addText(f.name)
 	if f.name == "" then addNamedFunction(h, p: p, ms: ms, fid: f.decl)
-	h.addCount(f.paramCount)
-	h.addCount(f.slots.count())
-	for kind in f.slots 'slots'
-		h.addCount(kind.ordinal)
-	end 'slots'
-	h.addCount(f.frameBoxes)
-	h.addCount(f.instrs.count())
+	addScalar(h, word: f.paramCount as Word64)
+	addKinds(h, kinds: f.slots)
+	addScalar(h, word: f.frameBoxes as Word64)
+	addScalar(h, word: f.instrs.count() as Word64)
 	for x in f.instrs 'instructions'
-		h.addCount(x.op.ordinal)
-		h.addWord64(x.dst as Word64)
-		h.addWord64(x.a as Word64)
-		h.addWord64(x.b as Word64)
-		h.addWord64(x.c as Word64)
-		h.addWord64(x.imm as Word64)
+		addScalar(h, word: x.op.ordinal as Word64)
+		addScalar(h, word: x.dst as Word64)
+		addScalar(h, word: x.a as Word64)
+		addScalar(h, word: x.b as Word64)
+		addScalar(h, word: x.c as Word64)
+		addScalar(h, word: x.imm as Word64)
 		h.addByte(x.sub)
-		h.addWord64(x.flags as Word64)
+		addScalar(h, word: x.flags as Word64)
 	end 'instructions'
-	h.addCount(f.blocks.count())
+	addScalar(h, word: f.blocks.count() as Word64)
 	for b in f.blocks 'blocks'
-		h.addCount(b.first)
-		h.addCount(b.endAt)
-		h.addCount(b.params)
-		h.addCount(b.paramCount)
+		addScalar(h, word: b.first as Word64)
+		addScalar(h, word: b.endAt as Word64)
+		addScalar(h, word: b.params as Word64)
+		addScalar(h, word: b.paramCount as Word64)
 		addTerminator(h, t: b.term)
 	end 'blocks'
 	addRegisters(h, regs: f.blockParams)
 	addRegisters(h, regs: f.args)
-	h.addCount(f.cases.count())
+	addScalar(h, word: f.cases.count() as Word64)
 	for arm in f.cases 'cases'
-		h.addWord64(arm.value as Word64)
-		h.addWord64(arm.target as Word64)
-		h.addWord64(arm.args as Word64)
-		h.addWord64(arm.argCount as Word64)
+		addScalar(h, word: arm.value as Word64)
+		addScalar(h, word: arm.target as Word64)
+		addScalar(h, word: arm.args as Word64)
+		addScalar(h, word: arm.argCount as Word64)
 	end 'cases'
 end 'addBody'
 
 function addRegisters(mutates h table.Hasher, regs RegList)
-	h.addCount(regs.count())
+	addScalar(h, word: regs.count() as Word64)
 	for r in regs 'registers'
-		h.addWord64(r as Word64)
+		addScalar(h, word: r as Word64)
 	end 'registers'
 end 'addRegisters'
 
 // The terminator carries its source span in the record. Like the instructions' separate spans it belongs to debug info.
 function addTerminator(mutates h table.Hasher, t Term)
-	h.addCount(t.kind.ordinal)
-	h.addWord64(t.value as Word64)
-	h.addWord64(t.target as Word64)
-	h.addWord64(t.other as Word64)
-	h.addWord64(t.first as Word64)
-	h.addWord64(t.count as Word64)
-	h.addWord64(t.args as Word64)
-	h.addWord64(t.targetArgs as Word64)
-	h.addWord64(t.otherArgs as Word64)
-	h.addWord64(t.flags as Word64)
+	addScalar(h, word: t.kind.ordinal as Word64)
+	addScalar(h, word: t.value as Word64)
+	addScalar(h, word: t.target as Word64)
+	addScalar(h, word: t.other as Word64)
+	addScalar(h, word: t.first as Word64)
+	addScalar(h, word: t.count as Word64)
+	addScalar(h, word: t.args as Word64)
+	addScalar(h, word: t.targetArgs as Word64)
+	addScalar(h, word: t.otherArgs as Word64)
+	addScalar(h, word: t.flags as Word64)
 end 'addTerminator'
