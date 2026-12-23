@@ -448,6 +448,13 @@ function requireImplements(mutates c Checker, p ast.Project, mutates ms ast.Modu
 		failAt(c, p: p, ms: ms, node: site, code: diag.errConformance, msg: unmetWhereText(p, ms: ms, m: m, conditions: conditions, typeName: typeName, ifaceName: ifaceName, sigName: sigName), errs: errs)
 		return false
 	end 'unmet'
+	if m != ast.noFunc 'extended'
+		let lacked = conditionsLacked(c, p: p, ms: ms, own: own, conditions: conditions, method: m)
+		if not lacked.conditions.isEmpty() 'conditional'
+			failAt(c, p: p, ms: ms, node: site, code: diag.errConformance, msg: lackedConditionText(p, ms: ms, m: m, conditions: conditions, lacked: lacked, typeName: typeName, ifaceName: ifaceName, sigName: sigName), errs: errs)
+			return false
+		end 'conditional'
+	end 'extended'
 	if m != ast.noFunc and ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).throwsUndeclared 'undeclaredThrows'
 		lacks.addWrong("{sigName}() cannot meet {ifaceName}'s requirement, whose 'throws' names no declared enum or union: name the error enum or union in {ifaceName}", fix: diag.Fix.none())
 		return true
@@ -571,6 +578,18 @@ function unmetWhereText(p ast.Project, ms ast.ModuleState, m ast.FuncID, conditi
 	if added and not library then return "'{typeName}' says it implements {ifaceName}{given}, but its method '{sigName}' is added {needed}, which those do not give: declare the conformance with that 'where', or add '{sigName}' in the extension that declares it"
 	return "'{typeName}' says it implements {ifaceName}{given}, but its method '{sigName}' needs {needed}, which those do not give: declare the conformance with that 'where'"
 end 'unmetWhereText'
+
+// lackedConditionText is the refusal of the method m, which an extension of an interface adds and which meets a requirement of a
+// conformance of the type typeName under conditions, where the type implements that interface only under lacked too.
+function lackedConditionText(p ast.Project, ms ast.ModuleState, m ast.FuncID, conditions ast.ParamBoundList, lacked Lacked, typeName String, ifaceName String, sigName String) returns String
+	let given = "" if conditions.count() == 0 else " {conditionText(p, ms: ms, bounds: conditions, count: conditions.count())}"
+	let extended = ast.typeEntry(ms.types, reads: p.types, t: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).extendedIface).name.clone()
+	let needed = conditionText(p, ms: ms, bounds: lacked.conditions, count: lacked.conditions.count())
+	let several = "'{typeName}' implements {extended} by several declarations, each under a condition that this conformance does not give, the nearest {needed}"
+	let held = several if lacked.isOneOfSeveral else "'{typeName}' implements {extended} only {needed}, which this conformance does not give"
+	let fix = "declare it in an extension {needed}" if conditions.count() == 0 else "add that to its 'where'"
+	return "'{typeName}' says it implements {ifaceName}{given}, but its method '{sigName}' is one that an extension of {extended} adds, and {held}: {fix}"
+end 'lackedConditionText'
 
 // builtInsBarExtension is whether a requirement of iface is met on the built-in type t by a built-in method that no extension
 // with no 'where' may use (refusesBuiltInWitness): one whose row bounds the type's parameters, one checked where it is called,
@@ -1167,27 +1186,70 @@ function conditionsImply(mutates c Checker, p ast.Project, mutates ms ast.Module
 		end 'fixed'
 		if kindOfType(p, ms: ms, t: held) != ast.TypeKind.typeParam then return false
 		if i >= ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).conditionalBounds and not ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: own)).typeParams.contains(held) then return false
-		var have = ast.boundsOfParam(p, ms: ms, boundedFn: ast.noFunc, paramTy: held)
-		for condition in conditions 'given'
-			if condition.paramTy == held then have.push(condition.ifaceTy)
-		end 'given'
-		if want == p.builtins.copyableTy or want == p.builtins.droppableTy 'capability'
-			if not ast.givesCapability(p, ms: ms, ifaces: have, wantCopy: want == p.builtins.copyableTy) then return false
-			continue 'each'
-		end 'capability'
-		if not ast.boundsExtend(ms.types, reads: p.types, bounds: have, iface: want) then return false
-		// What gives the bound must write no other brand than the method asks.
-		var givers = ast.typeEntry(ms.types, reads: p.types, t: held).bounds.clone()
-		givers.append(conditions.clone())
-		for giver in givers 'givers'
-			if giver.paramTy != held or ast.originOf(ms.types, reads: p.types, t: giver.ifaceTy) != ast.originOf(ms.types, reads: p.types, t: want) then continue 'givers'
-			let asks = argumentsAlone(p, ms: ms, b: b.brand)
-			let offered = argumentsAlone(p, ms: ms, b: giver.brand)
-			if brandsConflict(c, p: p, ms: ms, expected: asks, got: offered) then return false
-		end 'givers'
+		if not givesBound(c, p: p, ms: ms, conditions: conditions, held: held, want: want, brand: b.brand) then return false
 	end 'each'
 	return true
 end 'conditionsImply'
+
+// givesBound is whether the conditions of a conformance, or the declaration of the type parameter held, bound it by want or by what
+// extends it, and by no other brand of it than brand.
+function givesBound(c Checker, p ast.Project, mutates ms ast.ModuleState, conditions ast.ParamBoundList, held ast.TypeID, want ast.TypeID, brand ast.Brand) returns bool
+	var have = ast.boundsOfParam(p, ms: ms, boundedFn: ast.noFunc, paramTy: held)
+	for condition in conditions 'given'
+		if condition.paramTy == held then have.push(condition.ifaceTy)
+	end 'given'
+	if want == p.builtins.copyableTy or want == p.builtins.droppableTy then return ast.givesCapability(p, ms: ms, ifaces: have, wantCopy: want == p.builtins.copyableTy)
+	if not ast.boundsExtend(ms.types, reads: p.types, bounds: have, iface: want) then return false
+	var givers = ast.typeEntry(ms.types, reads: p.types, t: held).bounds.clone()
+	givers.append(conditions.clone())
+	for giver in givers 'givers'
+		if giver.paramTy != held or ast.originOf(ms.types, reads: p.types, t: giver.ifaceTy) != ast.originOf(ms.types, reads: p.types, t: want) then continue 'givers'
+		let asks = argumentsAlone(p, ms: ms, b: brand)
+		let offered = argumentsAlone(p, ms: ms, b: giver.brand)
+		if brandsConflict(c, p: p, ms: ms, expected: asks, got: offered) then return false
+	end 'givers'
+	return true
+end 'givesBound'
+
+// Lacked is what conditionsLacked finds: the conditions, and whether the type implements the interface by more than one declaration,
+// each under a condition that is lacked.
+type Lacked
+	var conditions as ast.ParamBoundList
+	var isOneOfSeveral as bool
+
+	static function none() returns Self
+		return Self{conditions: ast.ParamBoundList.create(0), isOneOfSeveral: false}
+	end 'none'
+end 'Lacked'
+
+// conditionsLacked are the conditions under which own implements the interface whose extension adds method, a method that meets a
+// requirement of a conformance of own under conditions, that those do not give (givesBound): an instance without one would have the
+// conformance and not the method. A type that implements the interface by several declarations has the method by each, so none is
+// lacked where one is given all its conditions, and else those of the declaration that lacks the fewest, the one of the interface of
+// the lesser name where two lack as many. A method that no extension of an interface adds lacks none.
+function conditionsLacked(c Checker, p ast.Project, mutates ms ast.ModuleState, own ast.TypeID, conditions ast.ParamBoundList, method ast.FuncID) returns Lacked
+	var fewest = Lacked.none()
+	let extended = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).extendedIface
+	if extended == ast.noType then return fewest
+	var asked = ast.BoundsAsked.inCode(conditions.clone())
+	var nearest as Option with ast.Conformance
+	nearest = Option.none
+	for each in ast.conformancesSeen(p, ms: ms, from: c.modID, t: own, iface: extended, asked: asked) 'seen'
+		var lacked = ast.ParamBoundList.create(0)
+		for condition in each.conditions 'conditions'
+			if not givesBound(c, p: p, ms: ms, conditions: conditions, held: condition.paramTy, want: condition.ifaceTy, brand: condition.brand) then lacked.push(condition.clone())
+		end 'conditions'
+		if lacked.isEmpty() then return Lacked.none()
+		if nearest.isSome() 'several'
+			fewest.isOneOfSeveral = true
+			let least = fewest.conditions.count()
+			if lacked.count() > least or (lacked.count() == least and not ast.isLesserHead(p, ms: ms, a: each, b: nearest.clone().unwrap())) then continue 'seen'
+		end 'several'
+		nearest = Option.some(each.clone())
+		fewest.conditions = lacked
+	end 'seen'
+	return fewest
+end 'conditionsLacked'
 
 function sameArgument(a PendingBound, b PendingBound) returns bool
 	return a.off == b.off and a.paramTy == b.paramTy and a.argTy == b.argTy and a.hasMethod == b.hasMethod and a.methodFn == b.methodFn

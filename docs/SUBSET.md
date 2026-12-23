@@ -2250,7 +2250,10 @@ extension that says it (`extension Box implements Labeled where Item implements 
 itself is, from the module that binds the type argument. A method that meets the conformance, wherever a call through a
 bound or a table reaches it, meets those bounds by what it carries, so `Box with Meter` given to a generic of a module
 that sees no conformance of `Meter` to `Namer` calls the methods of the one its binder saw, and a nested conditional
-conformance (`Array with Box with Meter`) carries one inside the other. The check holds each of those bounds where the
+conformance (`Array with Box with Meter`) carries one inside the other. Whether the type arguments meet the conditions of a
+conformance is decided there alone: what the conformance runs, for a call through a bound, a table or the walk of what may wait,
+is read off its declaration at the parameters of the type (`ast.conformerArgs`), since the module that declares it sees no
+extension of a module above it. The check holds each of those bounds where the
 conformance is decided, `E3017` where that module sees no declaration that meets it, so where a later call is written never
 changes whether the program compiles: a type argument that names a type parameter of the code meets them by its bounds
 there, and a conformance of an instance that a module did not write (`maker.made()` gives a `Box with Meter`) is decided
@@ -2262,7 +2265,14 @@ given the conformances of the module of the service whose message names the poli
 sends the message. A method that an extension adds under a `where` meets a requirement of a
 conditional conformance only where the conformance's conditions, or the declaration of the type parameter, give each of
 its bounds (the parameter an interface's extension bounds is the one the conformance binds the associated type to), and
-otherwise the conformance is `E3016`, since an instance that meets the conditions would have no such method. Where the
+otherwise the conformance is `E3016`, since an instance that meets the conditions would have no such method. So
+it is where the method is one that an extension of an interface adds and the type implements that interface under a condition that
+the conformance does not give (`check.conditionsLacked`): `extension Fin implements Tap` beside `extension Fin implements Holder
+with (T) where T implements Mark`, where an extension of `Holder` adds what `Tap` requires. A type may
+implement an interface by several declarations, of interfaces that extend it (`implements Near` and `implements Next`), at one
+binding. It has the methods by each, so the conformance gives the conditions of one of them, and a use of the interface is met by
+one whose conditions the type arguments meet, or the bounds of the code where they are type parameters
+(`ast.conformanceSourceAsking`): the order of the declarations decides nothing. Where the
 conformance binds the associated type to a type of its own choosing (`implements Holder with shapes.Meter`), the bound is
 met by the conformance the module of the conformance sees, `E3017` there where it sees none, and every call of the method
 uses that one.

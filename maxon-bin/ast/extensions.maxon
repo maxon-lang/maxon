@@ -412,21 +412,43 @@ end 'interfaceExtensionArgs'
 // conformance itself sees no other that binds the interface otherwise (E3995), so two bindings there are a refusal already
 // made: they bind none.
 export function seenExtensionArgs(p Project, mutates ms ModuleState, from diag.ModuleID, recv TypeID, fid FuncID) returns Option with TypeIDList
-	var asked = BoundsAsked.new()
-	return seenExtensionArgsAsking(p, ms: ms, from: from, recv: recv, fid: fid, asked: asked)
-end 'seenExtensionArgs'
-
-// seenExtensionArgsAsking is seenExtensionArgs as one of the questions of asked, which are all of the module from.
-export function seenExtensionArgsAsking(p Project, mutates ms ModuleState, from diag.ModuleID, recv TypeID, fid FuncID, mutates asked BoundsAsked) returns Option with TypeIDList
 	if hasOwnTypeParams(p, ms: ms, fid: fid) then return Option.none
 	let origin = funcEntry(ms.funcs, funcReads: p.funcs, f: fid).extendedIface
-	let bindings = seenBindingsAsking(p, ms: ms, from: from, t: recv, origin: origin, asked: asked)
+	let bindings = seenBindings(p, ms: ms, from: from, t: recv, origin: origin)
 	return match consumes interfaceExtensionArgs(p, ms: ms, recv: recv, bindings: bindings, fid: fid) 'args'
 		bound(args) gives Option.some(args)
 		unbound gives Option.none
 		twoBindings(_, _) gives Option.none
 	end 'args'
-end 'seenExtensionArgsAsking'
+end 'seenExtensionArgs'
+
+// ConformerArgs are the type arguments of a method that an extension of an interface adds, on a value that a conformance was found
+// for: written as the declaration of the value's type binds them, over its own type parameters, and at as they are for the value.
+export type ConformerArgs
+	export var written as TypeIDList
+	export var at as TypeIDList
+
+	static function make(consumes written TypeIDList, consumes at TypeIDList) returns Self
+		return Self{written: written, at: at}
+	end 'make'
+end 'ConformerArgs'
+
+// conformerArgs are the ConformerArgs of fid for recv, which a conformance that the module declaring gives was found to hold for, or
+// none where seenExtensionArgs of the type is none. Whether the type arguments of recv meet the conditions was decided by the module
+// that found the conformance (conformanceSource) and is not asked again: declaring sees no extension that a module above it writes.
+export function conformerArgs(p Project, mutates ms ModuleState, declaring diag.ModuleID, recv TypeID, fid FuncID) returns Option with ConformerArgs
+	let origin = originOf(ms.types, reads: p.types, t: recv)
+	let isInterface = typeKind(ms.types, reads: p.types, t: recv) == TypeKind.interfaceTy
+	let own = recv if isInterface else selfType(ms.types, reads: p.types, declTy: origin)
+	let found = seenExtensionArgs(p, ms: ms, from: declaring, recv: own, fid: fid)
+	if not found.isSome() then return Option.none
+	let written = found.unwrap()
+	if isInterface then return Option.some(ConformerArgs.make(written.clone(), at: written))
+	let params = cloneTypeArgs(typeEntry(ms.types, reads: p.types, t: origin).typeParams)
+	var at = substituteTypes(ms.types, reads: p.types, ts: written, params: params, args: typeArgsOf(ms.types, reads: p.types, t: recv))
+	try at.set(0, value: recv) otherwise panic("ast: a method of an interface's extension has no type argument for its implementer")
+	return Option.some(ConformerArgs.make(written, at: at))
+end 'conformerArgs'
 
 // interfaceExtensionSymbol is how a message names a method that an extension of an interface adds: by the interface, and
 // for an instance with the type arguments it was made for.
@@ -608,12 +630,12 @@ end 'WitnessingMethod'
 // witnessingMethod is the method that a call of the requirement through a bound runs on a value of the type t: the one that the
 // module finds which states t's conformance, as code of the module from sees it (ir.witnessFor), so under a name that the
 // program and the library both give a type, the library's conformance runs the library's method and the program's its own.
-// Where from sees no conformance, it is the one from finds. It is none where no one method answers, or where conformances that
-// bind the interface otherwise run methods of their own. It is one of the questions of asked, which are all of the module from.
+// Where from sees no conformance, it is the one from finds. It is none where no one method answers, or where conformances of
+// two modules run methods of their own. It is one of the questions of asked, which are all of the module from.
 export function witnessingMethod(p Project, mutates ms ModuleState, from diag.ModuleID, t TypeID, requirement FuncID, mutates asked BoundsAsked) returns Option with WitnessingMethod
 	let name = funcEntry(ms.funcs, funcReads: p.funcs, f: requirement).name.clone()
 	let iface = originOf(ms.types, reads: p.types, t: funcEntry(ms.funcs, funcReads: p.funcs, f: requirement).ownerTy)
-	let seen = seenBindingsAsking(p, ms: ms, from: from, t: t, origin: iface, asked: asked)
+	let seen = conformancesSeen(p, ms: ms, from: from, t: t, iface: iface, asked: asked)
 	let view = seen.get(0).module if seen.count() > 0 else from
 	let method = match consumes methodLookup(p, ms: ms, from: view, t: t, name: name) 'lookup'
 		found(fid) gives fid
@@ -622,6 +644,7 @@ export function witnessingMethod(p Project, mutates ms ModuleState, from diag.Mo
 	end 'lookup'
 	if method == noFunc then return Option.none
 	for i in 1 upto seen.count() 'others'
+		if seen.get(i).module == seen.get(i - 1).module then continue 'others'
 		let same = match consumes methodLookup(p, ms: ms, from: seen.get(i).module, t: t, name: name) 'lookup'
 			found(fid) gives fid == method
 			absent or
@@ -882,8 +905,25 @@ export function conformanceSource(p Project, mutates ms ModuleState, from diag.M
 	return conformanceSourceAsking(p, ms: ms, from: from, t: t, iface: iface, asked: asked)
 end 'conformanceSource'
 
-// conformanceSourceAsking is conformanceSource as one of the questions of asked, which are all of the module from.
+// conformanceSourceAsking is conformanceSource as one of the questions of asked, which are all of the module from. The extensions of
+// one module give a type one conformance to an interface, however many of them say so: the one that is chosen (isChosenOver).
 export function conformanceSourceAsking(p Project, mutates ms ModuleState, from diag.ModuleID, t TypeID, iface TypeID, mutates asked BoundsAsked) returns ConformanceLookup
+	var chosen = ConformanceList.create(0)
+	for each in conformancesSeen(p, ms: ms, from: from, t: t, iface: iface, asked: asked) 'seen'
+		if not lastGivenBy(chosen, module: each.module) 'another'
+			chosen.push(each.clone())
+			continue 'seen'
+		end 'another'
+		let last = try chosen.pop() otherwise panic("ast: no conformance before one of its module")
+		chosen.push(each.clone() if isChosenOver(p, ms: ms, from: from, t: t, a: each, b: last, asked: asked) else last)
+	end 'seen'
+	return settledBinding(chosen)
+end 'conformanceSourceAsking'
+
+// conformancesSeen are all the declarations that say t implements iface, or an interface that extends it, where code in the module
+// from sees them: the type's own, then those of extensions whose conditions hold for t (conditionsMet), module by module. It is one
+// of the questions of asked, which are all of the module from.
+export function conformancesSeen(p Project, mutates ms ModuleState, from diag.ModuleID, t TypeID, iface TypeID, mutates asked BoundsAsked) returns ConformanceList
 	var seen = ConformanceList.create(0)
 	let declared = declaredHead(p, ms: ms, t: t, iface: iface)
 	if declared.isSome() 'body'
@@ -891,15 +931,85 @@ export function conformanceSourceAsking(p Project, mutates ms ModuleState, from 
 		let origin = originOf(ms.types, reads: p.types, t: t)
 		seen.push(Conformance.make(declaringModuleIn(ms.types, reads: p.types, t: t), inBody: true, conditions: ParamBoundList.create(0), reached: reachedInstance(p, ms: ms, t: t, written: declaredInterfaces(p, ms: ms, t: t), iface: iface), head: typeEntry(ms.types, reads: p.types, t: origin).conformAt(at), headBrand: headBrandAt(p, ms: ms, origin: origin, place: at)))
 	end 'body'
-	let written = conformsSeen(p, ms: ms, from: from, t: t, orphans: false)
-	for entry in written 'extensions'
-		if lastGivenBy(seen, module: entry.module) then continue 'extensions'
+	for entry in conformsSeen(p, ms: ms, from: from, t: t, orphans: false) 'extensions'
 		if not conformanceHolds(p, ms: ms, from: from, conform: entry.conform, t: t, iface: iface, asked: asked) then continue 'extensions'
 		meetGiver(p, ms: ms, from: from, giver: entry.module)
 		seen.push(Conformance.make(entry.module, inBody: false, conditions: entry.conform.conditions.clone(), reached: reachedInstance(p, ms: ms, t: t, written: oneType(entry.conform.iface), iface: iface), head: entry.conform.iface, headBrand: entry.conform.brand))
 	end 'extensions'
-	return settledBinding(seen)
-end 'conformanceSourceAsking'
+	return seen
+end 'conformancesSeen'
+
+// isChosenOver is whether of two conformances of t that extensions of one module give, a is taken and not b: the one with fewer
+// conditions that the type arguments are not known to meet, or else the one whose interface has the lesser name, so that the order
+// of the extensions decides nothing. The check and the instances choose alike, since what each knows of a type parameter is the
+// bounds that the code puts on it (BoundsAsked.inCode).
+function isChosenOver(p Project, mutates ms ModuleState, from diag.ModuleID, t TypeID, a Conformance, b Conformance, mutates asked BoundsAsked) returns bool
+	let ofA = conditionsUnknown(p, ms: ms, from: from, conditions: a.conditions, t: t, asked: asked)
+	let ofB = conditionsUnknown(p, ms: ms, from: from, conditions: b.conditions, t: t, asked: asked)
+	if ofA.bounds != ofB.bounds then return ofA.bounds < ofB.bounds
+	if ofA.capabilities != ofB.capabilities then return ofA.capabilities < ofB.capabilities
+	return isLesserHead(p, ms: ms, a: a, b: b)
+end 'isChosenOver'
+
+// isLesserHead is whether the interface that a says is implemented is named before that of b.
+export function isLesserHead(p Project, ms ModuleState, a Conformance, b Conformance) returns bool
+	return diag.stringLess(typeLinkNameIn(p, tt: ms.types, reads: p.types, t: a.head), b: typeLinkNameIn(p, tt: ms.types, reads: p.types, t: b.head))
+end 'isLesserHead'
+
+// Unknown is how many conditions of a conformance the type arguments are not known to meet: those a conformance meets, and
+// capabilities, which the instances know of no type parameter and which decide nothing of theirs.
+type Unknown
+	var bounds as Count
+	var capabilities as Count
+
+	static function none() returns Self
+		return Self{bounds: 0, capabilities: 0}
+	end 'none'
+end 'Unknown'
+
+// conditionsUnknown are the conditions, of a conformance of t that conditionsMet lets pass, that the type arguments of t are not known
+// to meet: conditionsMet takes a type parameter, at any depth, and a capability to meet them.
+function conditionsUnknown(p Project, mutates ms ModuleState, from diag.ModuleID, conditions ParamBoundList, t TypeID, mutates asked BoundsAsked) returns Unknown
+	var unknown = Unknown.none()
+	for condition in conditions 'each'
+		let held = conditionAt(p, ms: ms, t: t, condition: condition)
+		let arg = held.paramTy
+		let want = held.ifaceTy
+		if p.builtins.isCapability(want) 'capability'
+			if not isKnownCapable(p, ms: ms, t: arg, copies: want == p.builtins.copyableTy, asked: asked) then unknown.capabilities = table.successor(unknown.capabilities)
+			continue 'each'
+		end 'capability'
+		if not isKnownToImplement(p, ms: ms, from: from, t: arg, iface: want, asked: asked) then unknown.bounds = table.successor(unknown.bounds)
+	end 'each'
+	return unknown
+end 'conditionsUnknown'
+
+// isKnownCapable is whether t is Copyable where copies, and else Droppable, by what it is made of or by the bounds of a type parameter.
+function isKnownCapable(p Project, mutates ms ModuleState, t TypeID, copies bool, asked BoundsAsked) returns bool
+	if typeKind(ms.types, reads: p.types, t: t) == TypeKind.typeParam 'parameter'
+		let bounds = paramBounds(ms.types, reads: p.types, given: asked.given, t: t)
+		return givesCapability(p, ms: ms, ifaces: bounds, wantCopy: copies)
+	end 'parameter'
+	var search = CapSearch.new()
+	return not partLacks(p, ms: ms, search: search, boundedFn: noFunc, need: CapNeed.of(copies), t: t).missing
+end 'isKnownCapable'
+
+// isKnownToImplement is implementsAsking where each type parameter on the way counts for what the code bounds it by.
+function isKnownToImplement(p Project, mutates ms ModuleState, from diag.ModuleID, t TypeID, iface TypeID, mutates asked BoundsAsked) returns bool
+	match asked.answerOf(AskedFor.known, t: t, iface: iface) 'known'
+		some(answer) then return answer > 0
+		none then break
+	end 'known'
+	let kind = typeKind(ms.types, reads: p.types, t: t)
+	if kind == TypeKind.interfaceTy and sameType(ms.types, reads: p.types, a: t, b: iface) then return true
+	if kind == TypeKind.typeParam then return isBounded(ms.types, reads: p.types, asked: asked, t: t, iface: iface)
+	let meets = match consumes conformanceSourceAsking(p, ms: ms, from: from, t: t, iface: iface, asked: asked) 'source'
+		found(c) gives conditionsUnknown(p, ms: ms, from: from, conditions: c.conditions, t: t, asked: asked).bounds == 0
+		absent gives false
+		ambiguous(_, _) gives false
+	end 'source'
+	return asked.answered(AskedFor.known, t: t, iface: iface, isKept: isApplied(ms.types, reads: p.types, t: t), answer: meets)
+end 'isKnownToImplement'
 
 // meetGiver notes in ms (TestsMet) that a conformance that an extension of giver gives was asked for where files of tests alone
 // have the module from name giver: a build does not see it there. It asks nothing of who asked, a test or not.
@@ -1017,8 +1127,7 @@ function isBoxable(p Project, mutates ms ModuleState, from diag.ModuleID, t Type
 	let known = asked.answerOf(AskedFor.boxes, t: content, iface: iface)
 	if known.isSome() then return known.unwrap() > 0
 	let boxes = not conformanceSourceAsking(p, ms: ms, from: from, t: content, iface: iface, asked: asked).isAbsent() or widening(p, ms: ms, from: from, t: content, iface: iface, asked: asked).isSome()
-	if isApplied(ms.types, reads: p.types, t: iface) then asked.note(AskedFor.boxes, t: content, iface: iface, answer: 1 if boxes else 0)
-	return boxes
+	return asked.answered(AskedFor.boxes, t: content, iface: iface, isKept: isApplied(ms.types, reads: p.types, t: iface), answer: boxes)
 end 'isBoxable'
 
 // paramBounds are the interfaces that the type parameter t is bounded by: by its own declaration, and by given, the bounds that
@@ -1669,21 +1778,27 @@ function conformanceHolds(p Project, mutates ms ModuleState, from diag.ModuleID,
 	return extendsInterface(ms.types, reads: p.types, have: have, want: iface) and conditionsMet(p, ms: ms, from: from, conditions: conform.conditions, t: t, asked: asked)
 end 'conformanceHolds'
 
+// conditionAt is condition, of a conformance written over the parameters of t's declaration, at the type arguments of t: what a frozen one
+// holds, and the interface that is asked of it.
+function conditionAt(p Project, mutates ms ModuleState, t TypeID, condition ParamBound) returns ParamBound
+	let given = atInstance(ms.types, reads: p.types, instance: t, t: condition.paramTy)
+	let iface = atInstance(ms.types, reads: p.types, instance: t, t: condition.ifaceTy)
+	return ParamBound.make(contentType(ms.types, reads: p.types, t: given), ifaceTy: iface)
+end 'conditionAt'
+
 // conditionsMet is whether the type arguments of t meet the conditions of a conformance, written over the parameters of t's
 // declaration, where code in the module from sees what implements what. A type parameter meets one, since the code it is
 // a parameter of is checked against its own bounds, and so does a capability, which a type has by its parts and which
 // check.requireParamConditions holds on each instance that uses the conformance. A condition is a bound, which a frozen value
 // meets as what it holds does, and an interface value as a value of that interface (check.requireConformance).
 function conditionsMet(p Project, mutates ms ModuleState, from diag.ModuleID, conditions ParamBoundList, t TypeID, mutates asked BoundsAsked) returns bool
-	if conditions.count() == 0 then return true
-	let params = cloneTypeArgs(typeEntry(ms.types, reads: p.types, t: originOf(ms.types, reads: p.types, t: t)).typeParams)
-	let args = typeArgsOf(ms.types, reads: p.types, t: t)
 	for condition in conditions 'each'
-		let given = substituteType(ms.types, reads: p.types, t: condition.paramTy, params: params, args: args)
-		let arg = contentType(ms.types, reads: p.types, t: given)
+		if p.builtins.isCapability(condition.ifaceTy) then continue 'each'
+		let held = conditionAt(p, ms: ms, t: t, condition: condition)
+		let arg = held.paramTy
+		let want = held.ifaceTy
 		let kind = typeKind(ms.types, reads: p.types, t: arg)
-		if kind == TypeKind.typeParam or p.builtins.isCapability(condition.ifaceTy) then continue 'each'
-		let want = substituteType(ms.types, reads: p.types, t: condition.ifaceTy, params: params, args: args)
+		if kind == TypeKind.typeParam then continue 'each'
 		if kind == TypeKind.interfaceTy and sameType(ms.types, reads: p.types, a: arg, b: want) then continue 'each'
 		if not implementsAsking(p, ms: ms, from: from, t: arg, iface: want, asked: asked) then return false
 	end 'each'
@@ -1695,8 +1810,7 @@ function implementsAsking(p Project, mutates ms ModuleState, from diag.ModuleID,
 	let known = asked.answerOf(AskedFor.implements, t: t, iface: iface)
 	if known.isSome() then return known.unwrap() > 0
 	let implemented = not conformanceSourceAsking(p, ms: ms, from: from, t: t, iface: iface, asked: asked).isAbsent()
-	if isApplied(ms.types, reads: p.types, t: t) then asked.note(AskedFor.implements, t: t, iface: iface, answer: 1 if implemented else 0)
-	return implemented
+	return asked.answered(AskedFor.implements, t: t, iface: iface, isKept: isApplied(ms.types, reads: p.types, t: t), answer: implemented)
 end 'implementsAsking'
 
 // ExtensionsSeen are what the extensions of the modules that a module names add, by key: the methods and the typealiases by

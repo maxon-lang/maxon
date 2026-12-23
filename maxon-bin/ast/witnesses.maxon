@@ -72,6 +72,15 @@ export function boundsMet(ws WitnessList) returns MetBoundList
 	return witnessAt(ws, at: lastWitness(ws)).carries.clone()
 end 'boundsMet'
 
+// givenBounds are the bounds that code which was given the conformances ws puts on its type parameters, but for capabilities.
+export function givenBounds(ws WitnessList) returns ParamBoundList
+	var given = ParamBoundList.create(0)
+	for met in boundsMet(ws) 'given'
+		given.push(ParamBound.make(met.paramTy, ifaceTy: met.ifaceTy))
+	end 'given'
+	return given
+end 'givenBounds'
+
 // WitnessBuild is a WitnessList as one decision after another fills it, for one instance or one table: the code it is made for
 // was given one list of conformances, enclosing, and one module decides them all.
 export type WitnessBuild
@@ -80,8 +89,8 @@ export type WitnessBuild
 	var copied as table.Places
 	export var asked as BoundsAsked
 
-	export static function new() returns Self
-		return Self{list: WitnessList.create(0), copied: table.Places.create(0), asked: BoundsAsked.new()}
+	export static function new(enclosing WitnessList) returns Self
+		return Self{list: WitnessList.create(0), copied: table.Places.create(0), asked: BoundsAsked.inCode(givenBounds(enclosing))}
 	end 'new'
 
 	// add is the place in the list of the conformance w, one that the list holds already where it is the same.
@@ -135,7 +144,7 @@ end 'WitnessBuild'
 
 // witnessOf is the conformance at `at` of ws as a list of its own.
 export function witnessOf(ws WitnessList, at Count) returns WitnessList
-	var build = WitnessBuild.new()
+	var build = WitnessBuild.new(ws)
 	_ = build.copy(ws, at: at)
 	return build.built()
 end 'witnessOf'
@@ -144,6 +153,8 @@ end 'witnessOf'
 export enum AskedFor
 	// implements is whether a declaration that the module sees says the type implements the interface, 1 or 0.
 	implements
+	// known is implements where a type parameter counts for what bounds it, 1 or 0.
+	known
 	// bound is that the type was held to the bound, of the type parameter by.
 	bound
 	// boxes is whether a value of the type may be put in a value of the interface, 1 or 0.
@@ -197,6 +208,12 @@ export type BoundsAsked
 		rows.push(AskedRow.make(what, iface: iface, by: by, argument: argument, bound: bound, answer: answer, before: before))
 		latest.get(0).insert(t as Count, value: rows.count())
 	end 'note'
+
+	// answered is answer, noted where isKept: a yes or a no.
+	function answered(mutates self, what AskedFor, t TypeID, iface TypeID, isKept bool, answer bool) returns bool
+		if isKept then self.note(what, t: t, iface: iface, answer: 1 if answer else 0)
+		return answer
+	end 'answered'
 end 'BoundsAsked'
 
 // isApplied is whether t has type arguments, through which a question of it asks others.

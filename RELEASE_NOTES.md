@@ -201,6 +201,12 @@ release's version as its heading when the release is cut.
   conformances (`extension Wrap implements Tap where T implements Tap`), whose method the check cannot see, is refused as one that
   waits on another party or sends a kind with no policy (`E3221`, `E3957`).
   Fix: call the type parameter's method outside the message, or bound it by an interface that `requires service`.
+- A message, factory or `finish` of a generic service, and a method of a generic type that meets a requirement of an interface
+  that `requires service`, is refused for a call that waits on another party, sends a kind with no policy or cannot be seen also
+  where that call lies past type arguments nested more than 16 levels deep (`E3221`, `E3210`, `E3957`), even where the message is
+  never sent, the method never called or the deep call never runs, as it is where the call lies within the 16 levels. 0.7.0 compiled
+  such a program where its functions were in one module and refused it where they were in two.
+  Fix: remove the message or the dead call, or nest less.
 - A case written after a typealias of an instance, whose payload mentions a type parameter, is of that instance also where the
   payload is itself a message, or holds some, that nothing types: with `hold(m Box.Message with T)` in `service Outer uses T`,
   `BoolOuter.Message.hold(Box.Message.tick)` is `BoolOuter`'s. So one written after another instance is refused beside it, in
@@ -210,6 +216,11 @@ release's version as its heading when the release is cut.
   then `WordOuter.Message.many(ticks)`). 0.7.0 lost the instance and compiled them.
   Fix: write each case after a typealias of the one instance they are to have, or after the bare name,
   `Outer.Message.hold(Box.Message.tick)`; write the collection in the payload itself, or cast it where it is made.
+- A conformance met by a method that an extension of an interface adds is `E3016` where the type implements that interface
+  only under conditions that the conformance does not give (`extension Fin implements Tap` beside `extension Fin implements
+  Holder with (T) where T implements Mark`, where an extension of `Holder` adds the `tap` that `Tap` requires), since an
+  instance that does not meet the condition has no such method. 0.7.0 compiled one that no such instance used.
+  Fix: add the condition to the `where` of the conformance (`extension Fin implements Tap where T implements Mark`).
 
 #### Services
 
@@ -317,6 +328,11 @@ release's version as its heading when the release is cut.
   its `if` or `match` is.
 - `maxon build` panicked where a call through an interface left out a parameter whose requirement writes a default, which `E2015`
   refuses.
+- A type that meets a bound of a library by an extension of the program (`extension My implements lib.Tap`) panicked the compiler, or
+  was `E3221` in a message, where a conditional conformance of the library asks the bound of its type argument and runs a
+  method that an extension of an interface adds. The same program in one module compiled.
+- Where extensions of one module gave a type two interfaces that extend a third, each under a condition of its own, a bound by the
+  third was `E3017` where the first of the two asked what the type argument did not meet, though the other held.
 - A key checked in a call's own argument, `t.get(try t.check(k) otherwise panic("no"))`, was `E3057` where the same key bound by
   a `let` before the call compiled. What a conditional expression written as an argument has proven by its arms
   (`xs.get(a if a > b else b)`) is known too.

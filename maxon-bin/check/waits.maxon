@@ -1896,12 +1896,12 @@ export type BoundTargets
 	var found as Array with BoundTarget
 	// makes is of each of found whether it is at a type that the program need not write (makesType).
 	var makes as Marks
-	// asked are the questions of what a type implements that the answers asked on their way, by the module they were asked of: a type
-	// that bound calls make holds the one before it, so asking each anew would ask of every one it holds.
-	var asked as table.IntMap with ast.BoundsAsked
+	// asked are the questions of what a type implements that the answers asked of the module on their way: a type that bound calls
+	// make holds the one before it, so asking each anew would ask of every one it holds.
+	var asked as ast.BoundsAsked
 
 	static function new() returns BoundTargets
-		return BoundTargets{ids: InstanceIds.new(), places: KeyPlaces.new(), found: Array.create(0), makes: Marks.create(0), asked: table.IntMap.new()}
+		return BoundTargets{ids: InstanceIds.new(), places: KeyPlaces.new(), found: Array.create(0), makes: Marks.create(0), asked: ast.BoundsAsked.new()}
 	end 'new'
 
 	function keep(mutates self, key Count, ofMade bool, consumes target BoundTarget)
@@ -1909,33 +1909,18 @@ export type BoundTargets
 		self.makes.push(ofMade)
 		self.found.push(target)
 	end 'keep'
-
-	// askedOf are the questions of module so far, which asks gives back.
-	function askedOf(mutates self, module diag.ModuleID) returns ast.BoundsAsked
-		return self.asked.remove(ast.modIndex(module)).unwrap() if self.asked.has(ast.modIndex(module)) else ast.BoundsAsked.new()
-	end 'askedOf'
-
-	function asks(mutates self, module diag.ModuleID, consumes answers ast.BoundsAsked)
-		self.asked.insert(ast.modIndex(module), value: answers)
-	end 'asks'
 end 'BoundTargets'
 
 // conformingMethod is the method of the type t that meets the requirement, by the conformance that the module sees, with the type
 // arguments it runs at.
 function conformingMethod(c Checker, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, requirement ast.FuncID, mutates targets BoundTargets) returns BoundTarget
-	var asked = targets.askedOf(c.modID)
-	let found = ast.witnessingMethod(p, ms: ms, from: c.modID, t: t, requirement: requirement, asked: asked)
-	targets.asks(c.modID, answers: asked)
+	let found = ast.witnessingMethod(p, ms: ms, from: c.modID, t: t, requirement: requirement, asked: targets.asked)
 	if not found.isSome() then return BoundTarget.unseen
 	let witness = found.unwrap()
 	let method = witness.method
-	let from = witness.view
 	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).extendedIface != ast.noType 'ofInterface'
-		var seen = targets.askedOf(from)
-		let bound = ast.seenExtensionArgsAsking(p, ms: ms, from: from, recv: t, fid: method, asked: seen)
-		targets.asks(from, answers: seen)
-		return match consumes bound 'bound'
-			some(args) gives BoundTarget.method(method, args: args)
+		return match consumes ast.conformerArgs(p, ms: ms, declaring: witness.view, recv: t, fid: method) 'bound'
+			some(args) gives BoundTarget.method(method, args: args.at)
 			none gives BoundTarget.unseen
 		end 'bound'
 	end 'ofInterface'
