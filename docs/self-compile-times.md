@@ -1318,6 +1318,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-23 02:43:36 | 017c5b05 | An async call of a function whose result holds a borrow gives it through its await, as the call without async does | 365967 | 6373 | 7182 | 7118 | 16598372 | 1478.8 | 1541.7 | eric-pc x64-windows | C2 +10.2% since a255eb91, Cached +26.7% since a255eb91, Lint +6.1% since 110dad17 | 4754 | 90231 | 1.1 | 1.9 | 0.4 | 16861 | — |
 | 2026-12-23 02:50:45 | 7620755a | A let field is read-only through every lend | 366240 | 6269 | 7070 | 7096 | 16612324 | 1472.0 | 1539.1 | eric-pc x64-windows | C2 +9.7% since a255eb91, Cached +26.0% since a255eb91, Lint +6.7% since 110dad17 | 4731 | 90231 | 0.8 | 1.0 | 1.9 | 16973 | — |
 | 2026-12-23 02:57:09 | 64355bd3 | The spiller no longer panics on a value whose first load is deleted, and the verifier takes slot to slot for a read and a definition | 366262 | 6275 | 7201 | 7167 | 16613924 | 1496.9 | 1563.3 | eric-pc x64-windows | C2 +10.8% since a255eb91, Cached +26.9% since a255eb91, Peak MB +2.7% since 9fc50c13, Lint +6.5% since 110dad17 | 4766 | 90231 | 0.5 | 1.5 | 1.7 | 16937 | — |
+| 2026-12-23 03:02:32 | c4e0a106 | A closure that reads a for mutates variable holds it, and a String method may take mutates self | 366266 | 6677 | 7456 | 7463 | 16614116 | 1484.3 | 1545.7 | eric-pc x64-windows | C2 +15.4% since a255eb91, Cached +26.5% since a255eb91, Lint +7.6% since 110dad17 | 4750 | 90231 | 6.0 | 0.4 | 0.3 | 17120 | — |
 
 ## Accepted rises
 
@@ -1807,6 +1808,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-23 02:43:36 | 017c5b05 | eric-pc x64-windows | 6 | 81214258 | 11852.7 | 14156 | 1263.7 | 2.022 | 2.28 | 1.93 | — | 59616327 | 2.027 |
 | 2026-12-23 02:50:45 | 7620755a | eric-pc x64-windows | 6 | 81214348 | 11852.7 | 14218 | 1268.1 | 2.022 | 2.39 | 1.95 | — | 59616417 | 2.027 |
 | 2026-12-23 02:57:09 | 64355bd3 | eric-pc x64-windows | 6 | 81214348 | 11852.7 | 14218 | 1263.7 | 2.022 | 2.24 | 1.93 | — | 59616417 | 2.027 |
+| 2026-12-23 03:02:32 | c4e0a106 | eric-pc x64-windows | 6 | 81214348 | 11852.7 | 14578 | 1268.4 | 2.022 | 2.00 | 1.90 | — | 59616417 | 2.027 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
