@@ -3,7 +3,7 @@
 // this one walk, so that a return the law accepts lies in what the summary says. They differ only at the leaves, the functions
 // named meet..., where the law judges and the summary notes, and at the steps that judges guards. The summary runs before the
 // ownership pass of any function, so where a step asks what the pass finds, it takes every position. A local is followed
-// through what it stands for alone (standingOf), never through what the pass has it hold (heldBy).
+// through what it stands for (standingOf), and through what the pass has it hold (heldBy) only where it stands for itself.
 
 // ReturnedWalk is a walk of one returned value: law is what a refusal says of where the walk is, found what the summary has
 // noted, and followed the locals the walk has gone through. judges is whether it is the law's.
@@ -22,7 +22,7 @@ end 'ReturnedWalk'
 function followReturned(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, mutates walk ReturnedWalk)
 	for value in ast.returnedValues(ms.tree(), typing: o.c.typing, e: e) 'values'
 		if ms.tree().kindOf(value) != ast.NodeKind.tupleExpr 'place'
-			followAddress(o, p: p, ms: ms, e: value, walk: walk)
+			followPlace(o, p: p, ms: ms, e: value, walk: walk)
 			continue 'values'
 		end 'place'
 		for item in partsOf(o, literal: value) 'items'
@@ -51,30 +51,45 @@ function followItem(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSta
 	walk.law = outer
 end 'followItem'
 
-// followAddress is followPlace of e where its address is what is returned or lent on, which must be none of a copy in the
-// frame (copiedHere). An item of a tuple that is returned is not such a place: a copy leaves with the tuple.
-function followAddress(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, mutates walk ReturnedWalk)
-	let copy = 0 as ast.NodeID if walk.law.changing else copiedHere(o, p: p, ms: ms, e: e)
-	if copy != 0 'copied'
-		meetCopy(o, p: p, ms: ms, copy: copy, what: "'{exprText(ms.tree(), e: copy)}', a copy that its tuple holds,", walk: walk)
-		return
-	end 'copied'
-	followPlace(o, p: p, ms: ms, e: e, walk: walk)
-end 'followAddress'
-
 // followPlace follows the place of e to what it lies in: through a call that returns a borrowed place, whatever that call may
 // lend it from, and through a local that stands for something else, that (standingOf). The place on a success and the
-// fallback on a failure of a lent try are each the place.
+// fallback on a failure of a lent try are each the place. A value that leaves by its words lies in no place: a scalar borrows
+// nothing (leavesAsValue), and a view that no call lends is what it borrows.
 function followPlace(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, mutates walk ReturnedWalk)
-	if walk.judges and refusesForm(o, p: p, ms: ms, e: e, walk: walk.law) then return
+	if walk.law.changing 'changing'
+		if refusesForm(o, p: p, ms: ms, e: e, walk: walk.law) then return
+	end 'changing' else if leavesAsValue(o, p: p, ms: ms, e: e) 'scalar'
+		return
+	end 'scalar'
+	let words = not walk.law.changing and ast.givenByWords(ms.types, reads: p.types, t: ownType(o, node: e))
 	for base in placeBases(o, p: p, ms: ms, e: e, byAddress: walk.law.changing) 'bases'
 		match base 'base'
 			lent(value, call, _) then followLent(o, p: p, ms: ms, e: value, call: call, walk: walk)
-			own(value, fallback) then followValue(o, p: p, ms: ms, e: value, fallback: fallback, walk: walk)
-			held(value, _) then meetMadeValue(o, p: p, site: offsetOfOwn(o, p: p, ms: ms, node: value), fallback: true, walk: walk)
+			own(value, fallback) then followOwn(o, p: p, ms: ms, e: value, words: words, held: false, fallback: fallback, walk: walk)
+			held(value, _) then followOwn(o, p: p, ms: ms, e: value, words: words, held: true, fallback: true, walk: walk)
 		end 'base'
 	end 'bases'
 end 'followPlace'
+
+// leavesAsValue is whether a return of e, or of a box that holds it, gives the scalar that e is, whose word borrows nothing.
+// A function that lends by address gives the scalar's place instead.
+function leavesAsValue(o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID) returns bool
+	if ast.lendsPlace(ms.types, reads: p.types, t: ownType(o, node: e)) then return false
+	return not ast.lendsByAddress(p, typing: o.c.typing, module: o.c.modID, ft: ms.funcs, funcReads: p.funcs, f: o.fn)
+end 'leavesAsValue'
+
+// followOwn is followPlace of e, which no call lends: what it borrows, where words says that its words are what leaves, and
+// else the place it is. held is whether a local that the checker declared keeps e, a value made in the statement.
+function followOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, words bool, held bool, fallback bool, mutates walk ReturnedWalk)
+	let site = offsetOfOwn(o, p: p, ms: ms, node: e)
+	if words 'words'
+		followBorrows(o, p: p, ms: ms, e: e, site: site, walk: walk)
+	end 'words' else if held 'held'
+		meetMadeValue(o, p: p, site: site, fallback: fallback, walk: walk)
+	end 'held' else 'place'
+		followValue(o, p: p, ms: ms, e: e, fallback: fallback, walk: walk)
+	end 'place'
+end 'followOwn'
 
 // followLent is followPlace of e, which is, or is a part of, the place call lends: it lies in what each lender of the call
 // is, or in what that borrows (standsForBorrows).
@@ -86,23 +101,11 @@ function followLent(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSta
 	for lender in lenders(o, p: p, ms: ms, call: call) 'lenders'
 		let view = standsForBorrows(o, p: p, ms: ms, info: info, result: result, lender: lender)
 		match lender 'lender'
-			written(value) then followLender(o, p: p, ms: ms, call: call, e: value, view: view, site: site, walk: walk)
+			written(value) then followGiven(o, p: p, ms: ms, e: value, view: view, site: site, walk: walk)
 			omitted(at, place) then meetDefault(o, p: p, ms: ms, site: at, place: place, view: view, walk: walk)
 		end 'lender'
 	end 'lenders'
 end 'followLent'
-
-// followLender is followLent of the argument e that the call writes: what it lends lies in no copy that the call is passed
-// (lentFromCopy).
-function followLender(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, e ast.NodeID, view bool, site diag.U32, mutates walk ReturnedWalk)
-	let info = ownCall(o, node: call).clone()
-	if not walk.law.changing and lentFromCopy(o, p: p, ms: ms, info: info, result: ownType(o, node: call), e: e) 'copied'
-		let made = "copy in" if ast.isTupleType(ms.types, reads: p.types, t: ownType(o, node: e)) else "view of"
-		meetCopy(o, p: p, ms: ms, copy: e, what: "the {made} '{exprText(ms.tree(), e: e)}' that '{projectionName(o, p: p, ms: ms, call: call)}' is lent", walk: walk)
-		return
-	end 'copied'
-	followGiven(o, p: p, ms: ms, e: e, view: view, site: site, walk: walk)
-end 'followLender'
 
 // followGiven follows e, which a call or a local is given: its place, or, where view says that it stands for that, what it
 // borrows.
@@ -110,7 +113,7 @@ function followGiven(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSt
 	if view 'view'
 		followBorrows(o, p: p, ms: ms, e: e, site: site, walk: walk)
 	end 'view' else 'place'
-		followAddress(o, p: p, ms: ms, e: e, walk: walk)
+		followPlace(o, p: p, ms: ms, e: e, walk: walk)
 	end 'place'
 end 'followGiven'
 
@@ -137,12 +140,27 @@ end 'followValue'
 function followLocal(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, path AccessPath, asked Asked, site diag.U32, mutates walk ReturnedWalk)
 	let of = Asked.placeToChange if walk.law.changing else asked
 	match standingOf(o, p: p, ms: ms, local: path.root, asked: of) 'stands'
-		itself then meetRoot(o, p: p, ms: ms, e: e, path: path, site: site, walk: walk)
+		itself then followItself(o, p: p, ms: ms, e: e, path: path, asked: of, site: site, walk: walk)
 		payload(_) then followBinding(o, p: p, ms: ms, e: e, path: path, asked: of, site: site, walk: walk)
 		element(source) then followElement(o, p: p, ms: ms, local: path.root, source: source, asked: of, site: site, walk: walk)
 		given(values) then followValues(o, p: p, ms: ms, local: path.root, values: values, asked: of, site: site, walk: walk)
 	end 'stands'
 end 'followLocal'
+
+// followItself is followLocal of a local that stands for itself. What the local of the function borrows, as the name of a
+// caught error does, the pass alone may know (heldBy): the law follows that, and the summary takes every position (meetRoot).
+function followItself(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, path AccessPath, asked Asked, site diag.U32, mutates walk ReturnedWalk)
+	let root = o.c.typing.localAt(path.root as Count).clone()
+	let outside = root.isParam or root.isSelf or root.isCapture
+	if walk.judges and asked == Asked.borrows and not outside 'held'
+		let held = heldBy(o, local: path.root)
+		if held.isSome() 'holder'
+			followFound(o, p: p, ms: ms, e: e, found: held.unwrap(), site: site, walk: walk)
+			return
+		end 'holder'
+	end 'held'
+	meetRoot(o, p: p, ms: ms, e: e, path: path, site: site, walk: walk)
+end 'followItself'
 
 // followBinding is followLocal of what a match binds.
 function followBinding(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, path AccessPath, asked Asked, site diag.U32, mutates walk ReturnedWalk)
@@ -215,11 +233,27 @@ function followBorrows(mutates o Ownership, p ast.Project, mutates ms ast.Module
 	walk.law = outer
 end 'followBorrows'
 
-// followHeld is followBorrows of e within the walk of what a value borrows. It follows from the typing alone every form that
+// followHeld is followBorrows of e within the walk of what a value borrows. A view that a call lends borrows what the lenders
+// of the call do, as the place it is lies in them (followPlace).
+function followHeld(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, site diag.U32, mutates walk ReturnedWalk)
+	if not ast.givenByWords(ms.types, reads: p.types, t: ownType(o, node: e)) 'other'
+		followMade(o, p: p, ms: ms, e: e, site: site, walk: walk)
+		return
+	end 'other'
+	for base in placeBases(o, p: p, ms: ms, e: e) 'bases'
+		match base 'base'
+			lent(value, call, _) then followLent(o, p: p, ms: ms, e: value, call: call, walk: walk)
+			own(value, _) then followMade(o, p: p, ms: ms, e: value, site: site, walk: walk)
+			held(value, _) then followMade(o, p: p, ms: ms, e: value, site: site, walk: walk)
+		end 'base'
+	end 'bases'
+end 'followHeld'
+
+// followMade is followHeld of e by the form it is written in. It follows from the typing alone every form that
 // addValueBorrows follows for the holds of the pass: a local borrows what it stands for does (standingOf), which for a var is a
 // superset of what the pass holds it to (requireHeldBy), and a value that a call makes what each argument of the call does,
 // by the signature.
-function followHeld(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, site diag.U32, mutates walk ReturnedWalk)
+function followMade(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, site diag.U32, mutates walk ReturnedWalk)
 	let n = placeThrough(o, ms: ms, e: e)
 	let path = pathOf(o, p: p, ms: ms, e: n)
 	if path.isPlace() 'named'
@@ -250,7 +284,7 @@ function followHeld(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSta
 	for value in from 'values'
 		followHeld(o, p: p, ms: ms, e: value, site: site, walk: walk)
 	end 'values'
-end 'followHeld'
+end 'followMade'
 
 // borrowsNothing is whether e, which names no local and is made of no other value, borrows nothing that ends: a constant of
 // the executable's data, the case of a union that has no payload, or a value whose type holds no borrow.
@@ -361,11 +395,6 @@ function meetMade(mutates o Ownership, p ast.Project, site diag.U32, what String
 		walk.found.every = true
 	end 'summary'
 end 'meetMade'
-
-// meetCopy is meetMade of the words of copy, which lie in this function's frame.
-function meetCopy(mutates o Ownership, p ast.Project, ms ast.ModuleState, copy ast.NodeID, what String, mutates walk ReturnedWalk)
-	meetMade(o, p: p, site: offsetOfOwn(o, p: p, ms: ms, node: copy), what: what, advice: walk.law.placeToReturn(), walk: walk)
-end 'meetCopy'
 
 // meetMadeValue is meetMade of the value that the walk has come to: the one returned, or past a local, what the local stands
 // for or what the try of that falls back to.

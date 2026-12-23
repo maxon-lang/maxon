@@ -1113,7 +1113,7 @@ function triedReturnOwn(mutates o Ownership, p ast.Project, mutates ms ast.Modul
 	_ = failedTryOwn(o, p: p, ms: ms, e: e, failure: failure, mark: mark, added: added)
 end 'triedReturnOwn'
 
-// lentValueOwn checks the return at of the value e, which must lie in what the caller lent (followAddress).
+// lentValueOwn checks the return at of the value e, which must lie in what the caller lent (followPlace).
 function lentValueOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, at ReturnAt, e ast.NodeID, consumes s OwnState)
 	if refusesBranchesUnderTry(o, p: p, ms: ms, e: e) then return
 	let flight = o.inFlight.count()
@@ -1129,7 +1129,7 @@ function lentValueOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleS
 	if o.errs.count() == mark then requireReturnedInPlace(o, p: p, ms: ms, e: e)
 	if o.errs.count() == mark 'judge'
 		var walk = ReturnedWalk.make(returnWalk(o, p: p, ms: ms, value: e), judges: true)
-		followAddress(o, p: p, ms: ms, e: e, walk: walk)
+		followPlace(o, p: p, ms: ms, e: e, walk: walk)
 	end 'judge'
 	if o.errs.count() == mark then requireLentAsDeclared(o, p: p, ms: ms, e: e, held: ownType(o, node: e if at.rebrand == 0 else at.rebrand))
 	leaveByReturn(o, p: p, ms: ms, st: at.st, flight: flight, s: out)
@@ -1342,9 +1342,8 @@ function refuseUnlentRoot(mutates o Ownership, p ast.Project, mutates ms ast.Mod
 end 'refuseUnlentRoot'
 
 // adviceInPlaceOf is what to write in place of the local root, which e, a part of what the walk returns, names, where root holds a
-// place in the frame, as a copy (ast.lentCopied) or in a slot that a change through a lend would write (standingOf): the
-// call that lends it, or the element of the array that its loop walks. It is none for any other local, and where the call
-// would be refused in its place (liesInCopy).
+// place in a slot that a change through a lend would write (standingOf): the call that lends it, or the element of the array
+// that its loop walks. It is none for any other local.
 function adviceInPlaceOf(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, walk LentWalk, root ast.LocalEntry, local ast.LocalID) returns Option with String
 	if isLoopElement(o, ms: ms, local: local) 'loop'
 		let walked = ast.contentType(ms.types, reads: p.types, t: ownType(o, node: ast.forStmtFrom(ms.tree(), id: root.definedAt)))
@@ -1355,7 +1354,7 @@ function adviceInPlaceOf(mutates o Ownership, p ast.Project, mutates ms ast.Modu
 	end 'loop'
 	if not isLetOfProgram(o, ms: ms, local: local) then return Option.none
 	let init = ast.letStmtInit(ms.tree(), id: root.definedAt)
-	if projectionOf(o, ms: ms, e: init) == 0 or liesInCopy(o, p: p, ms: ms, e: init) then return Option.none
+	if projectionOf(o, ms: ms, e: init) == 0 then return Option.none
 	let matched = match walk.via 'via'
 		some(met) gives met.last == LentLink.matched
 		none gives false
@@ -1523,15 +1522,14 @@ function lentTupleOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleS
 	return out
 end 'lentTupleOwn'
 
-// refusesForm refuses e, a place returned, where the form it is written in gives no place that the caller lent, and says whether
-// it did: a value put in a box, and, lent to be changed, a try that gives a value on a failure. What a value borrows through a
-// box made for a call lies in what was put in the box, so a box refuses nothing there.
+// refusesForm refuses e, a place returned to be changed, where the form it is written in gives no place that a change could
+// reach, and says whether it did: a value put in a box, and a try that gives a value on a failure.
 function refusesForm(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, walk LentWalk) returns bool
-	if not walk.borrowedAt.isSome() and ast.boxedTo(o.c.typing, node: e) != ast.noType 'boxed'
+	if ast.boxedTo(o.c.typing, node: e) != ast.noType 'boxed'
 		refuseReturn(o, p: p, walk: walk, site: offsetOfOwn(o, p: p, ms: ms, node: e), code: walk.code, msg: "'{walk.fnName}' returns a borrowed place, and this one would be put in a new box to be the interface it returns; return a place that holds the interface value, or declare 'returns T' to give a value")
 		return true
 	end 'boxed'
-	if not walk.changing or not readsLentTry(o, ms: ms, e: e) then return false
+	if not readsLentTry(o, ms: ms, e: e) then return false
 	failTryLentToRead(o, p: p, walk: walk, site: offsetOfOwn(o, p: p, ms: ms, node: e))
 	return true
 end 'refusesForm'
@@ -1576,18 +1574,18 @@ function requireRootLent(mutates o Ownership, p ast.Project, mutates ms ast.Modu
 		requireLentToChange(o, p: p, ms: ms, e: e, site: site, walk: walk, text: text, root: root, path: path)
 		return
 	end 'toChange'
-	if root.isSelf 'self'
-		let conv = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: o.fn).selfConv
-		if not lends(conv) 'owned'
-			refuseReturn(o, p: p, walk: walk, site: site, code: walk.code, msg: "'{text}' lies in 'self', which '{walk.fnName}' takes '{conv.keyword()} self' and so ends when it returns; take 'self' as a let or as 'mutates self', or declare 'returns T' to give a value")
+	if root.isSelf or root.isParam 'passed'
+		let conv = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: o.fn).selfConv if root.isSelf else root.conv
+		if not lendsFor(p, ms: ms, conv: conv, t: root.ty) 'owned'
+			let bySelf = "'{text}' lies in 'self', which '{walk.fnName}' takes '{conv.keyword()} self' and so ends when it returns; take 'self' as a let or as 'mutates self'"
+			let byParam = "'{text}' lies in '{root.name}', a '{conv.keyword()}' parameter, which '{walk.fnName}' owns and ends when it returns; take '{root.name}' as a let or a 'mutates' parameter"
+			refuseReturn(o, p: p, walk: walk, site: site, code: walk.code, msg: "{bySelf if root.isSelf else byParam}, or declare 'returns T' to give a value")
 			return
 		end 'owned'
-	end 'self' else if root.isParam 'param'
-		if not lends(root.conv) 'owned'
-			refuseReturn(o, p: p, walk: walk, site: site, code: walk.code, msg: "'{text}' lies in '{root.name}', a '{root.conv.keyword()}' parameter, which '{walk.fnName}' owns and ends when it returns; take '{root.name}' as a let or a 'mutates' parameter, or declare 'returns T' to give a value")
-			return
-		end 'owned'
-	end 'param' else 'local'
+	end 'passed' else if walk.borrowedAt.isSome() and ast.givenByWords(ms.types, reads: p.types, t: ownType(o, node: walk.value)) 'borrowed'
+		refuseReturn(o, p: p, walk: walk, site: site, code: walk.code, msg: borrowsLocal(root.name, left: "returned"))
+		return
+	end 'borrowed' else 'local'
 		let lies = "'{text}' lies in the local '{root.name}', which ends when '{walk.fnName}' returns"
 		refuseUnlentRoot(o, p: p, ms: ms, e: e, walk: walk, site: site, root: root, path: path, lies: lies, instead: "return a place in a let or a 'mutates' parameter or in 'self'")
 		return

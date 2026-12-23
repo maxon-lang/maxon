@@ -22,7 +22,7 @@ function decideLentPlaces(mutates o Ownership, p ast.Project, mutates ms ast.Mod
 	for f in declared 'candidates'
 		let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f)
 		if entry.result != ast.ResultConv.resultBorrowed or ast.lendsToChange(entry.result, selfConv: entry.selfConv) or entry.intrinsic != ast.Intrinsic.intrNone or entry.endNode == 0 then continue 'candidates'
-		if lendingPositions(entry).count() > 0 then o.c.typing.facts.lentFrom.insert(f as Count, value: ast.LentPositions.create(0))
+		if lendingPositions(p, ms: ms, entry: entry).count() > 0 then o.c.typing.facts.lentFrom.insert(f as Count, value: ast.LentPositions.create(0))
 	end 'candidates'
 	if o.c.typing.facts.lentFrom.isEmpty() then return
 	var returned = LentReturnList.create(0)
@@ -45,13 +45,13 @@ function decideLentPlaces(mutates o Ownership, p ast.Project, mutates ms ast.Mod
 	end 'canonical'
 end 'decideLentPlaces'
 
-// lendingPositions are the positions of what a call of the function of entry passes that its convention lends from,
-// ascending. The convention alone decides: a scalar parameter of a generic function lends at an instance of it.
-function lendingPositions(entry ast.FuncEntry) returns ast.LentPositions
+// lendingPositions are the positions of what a call of the function of entry passes that may lend (lendsFor), ascending. No
+// type but a view's is asked: a scalar parameter of a generic function lends at an instance of it.
+function lendingPositions(p ast.Project, ms ast.ModuleState, entry ast.FuncEntry) returns ast.LentPositions
 	var out = ast.LentPositions.create(0)
-	if entry.hasReceiver and lends(entry.selfConv) then out.push(0 as Count)
+	if entry.hasReceiver and lendsFor(p, ms: ms, conv: entry.selfConv, t: entry.ownerTy) then out.push(0 as Count)
 	for i in 0 upto entry.params.count() 'params'
-		if lends(entry.paramAt(i).conv) then out.push(i + 1)
+		if lendsFor(p, ms: ms, conv: entry.paramAt(i).conv, t: entry.paramAt(i).ty) then out.push(i + 1)
 	end 'params'
 	return out
 end 'lendingPositions'
@@ -61,7 +61,7 @@ function noteLent(mutates o Ownership, p ast.Project, ms ast.ModuleState, f ast.
 	var held = o.c.typing.facts.lentFrom.expect(f as Count, what: "lent positions").clone()
 	let before = held.count()
 	var added = found.positions.clone()
-	if found.every then added = lendingPositions(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f))
+	if found.every then added = lendingPositions(p, ms: ms, entry: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f))
 	for position in added 'positions'
 		if not held.contains(position) then held.push(position)
 	end 'positions'
@@ -75,7 +75,7 @@ end 'noteLent'
 function holdsEveryLender(o Ownership, p ast.Project, ms ast.ModuleState, f ast.FuncID) returns bool
 	var slot as Count
 	if not o.c.typing.facts.lentFrom.find(f as Count, slot: slot) then return false
-	for position in lendingPositions(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f)) 'lending'
+	for position in lendingPositions(p, ms: ms, entry: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f)) 'lending'
 		if not o.c.typing.facts.lentFrom.valueAt(slot).contains(position) then return false
 	end 'lending'
 	return true

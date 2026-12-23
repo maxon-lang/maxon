@@ -1,8 +1,8 @@
-// Two results lend from the default of an argument left out although the callee never returns that parameter, as they lend
-// from the argument written there: a value that holds a borrow, a walk or an error among them, which the signature judges; and
-// an element of a view that is taken out of a destructuring, which is not followed. Each is accepted where a variable of the
-// caller holds the value and is passed. A tuple with a view in it lies in what the view borrows, and lends from no default
-// that the view does not borrow.
+// Three results lend from the default of an argument left out although the callee never returns that parameter, as they lend
+// from the argument written there: a value that holds a borrow, a walk or an error among them, which the signature judges; an
+// element of a walk that only the name of a caught error holds, which is not followed; and a tuple with a view of one. Each is
+// accepted where a variable of the caller holds the value and is passed. An element of a view that is taken out of a
+// destructuring, and a view made in a tuple, are followed, so nothing is lent from the default.
 typealias Num = int(0 to 1000000)
 
 typealias Nums = Array with Num
@@ -13,9 +13,17 @@ typealias View = ArrayView with Nums
 
 typealias Walk = ArrayIterator with Num
 
+typealias RowWalk = ArrayIterator with Nums
+
+typealias Cells = ArrayView with Num
+
 union Bad implements Error
 	held(walk Walk)
 end 'Bad'
+
+union Cut implements Error
+	rows(walk RowWalk)
+end 'Cut'
 
 function numbers(n Num) returns Nums
 	return [n, 8, 9]
@@ -53,6 +61,30 @@ function viewInATuple(a Rows, unused Rows = [numbers(5)]) returns borrowed (View
 	if unused.count() == 0 then panic("empty")
 	return (viewOf(a), 3)
 end 'viewInATuple'
+
+function cut(a Rows) throws Cut
+	throw Cut.rows(try a.createIterator() otherwise panic("no row"))
+end 'cut'
+
+function caught(a Rows, unused Rows = [numbers(5)]) returns borrowed Nums
+	if unused.count() == 0 then panic("empty")
+	try cut(a) otherwise (e) 'handled'
+		match e 'bad'
+			rows(at) then return at.current()
+		end 'bad'
+	end 'handled'
+	panic("nothing thrown")
+end 'caught'
+
+function caughtInATuple(a Rows, unused Rows = [numbers(5)]) returns borrowed (Cells, Num)
+	if unused.count() == 0 then panic("empty")
+	try cut(a) otherwise (e) 'handled'
+		match e 'bad'
+			rows(at) then return (try at.current().slice(0, endIndex: 1) otherwise panic("no cell"), 3)
+		end 'bad'
+	end 'handled'
+	panic("nothing thrown")
+end 'caughtInATuple'
 
 function keptWalk(xs Nums) returns Num
 	let at = walkOf(xs)
@@ -106,10 +138,33 @@ function passedToATuple(rows Rows) returns Count
 	return v.count() + n as Count
 end 'passedToATuple'
 
+function keptFromAnError(rows Rows) returns Count
+	let r = caught(rows)
+	return r.count()
+end 'keptFromAnError'
+
+function passedToAnError(rows Rows) returns Count
+	let spare = [numbers(5)] as Rows
+	let r = caught(rows, unused: spare)
+	return r.count()
+end 'passedToAnError'
+
+function keptTupleOfAnError(rows Rows) returns Count
+	let (v, n) = caughtInATuple(rows)
+	return v.count() + n as Count
+end 'keptTupleOfAnError'
+
+function passedToATupleOfAnError(rows Rows) returns Count
+	let spare = [numbers(5)] as Rows
+	let (v, n) = caughtInATuple(rows, unused: spare)
+	return v.count() + n as Count
+end 'passedToATupleOfAnError'
+
 function main() returns ExitCode
 	return 0
 end 'main'
 
-// expect-error: E3927 at 58:11
-// expect-error: E3927 at 69:6
-// expect-error: E3927 at 88:10
+// expect-error: E3927 at 90:11
+// expect-error: E3927 at 101:6
+// expect-error: E3927 at 142:10
+// expect-error: E3927 at 153:15
