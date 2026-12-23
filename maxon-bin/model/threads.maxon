@@ -499,13 +499,15 @@ extension Machine
 	end 'switchTo'
 
 	// ticked is whether the kernel's tick took the processor from the running thread at the boundary of an instruction, once it
-	// has run tickNanos since its slice began: without it a thread whose loop reaches no switch point (one that allocates and
+	// has run the steps of its slice (sliceSteps): without it a thread whose loop reaches no switch point (one that allocates and
 	// frees in the runtime's code) would hold the model's one processor for good, and a signal sent to a thread that another
 	// took the processor from would land only where it stood at a switch point. The thread owes a turn to each other thread that
 	// can run (Scheduler.ticked), as CFS puts a thread that has run its share behind the others. A thread the tick took the
 	// processor from still asks at the switch point of the instruction it stands at when it runs again, which it has not passed.
 	function ticked(mutates self) returns bool
-		if thread.resume != Resume.ask or ir.wrapSub(thread.steps, b: thread.sliceFrom) < tickNanos / stepNanos then return false
+		// Asked at every instruction, so the slice's own length is worked out only where the shortest is over.
+		let ran = ir.wrapSub(thread.steps, b: thread.sliceFrom)
+		if thread.resume != Resume.ask or ran < longestSliceSteps - mostTickLead or ran < sliceSteps(thread.sliceFrom) then return false
 		thread.sliceFrom = thread.steps
 		scheduler.ticked(current, runnable: runnableOf(thread, slots: threads, current: current))
 		return self.gaveWayAt(SwitchPoint.tick, resume: Resume.ask)

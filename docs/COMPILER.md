@@ -6806,11 +6806,12 @@ same routines and the same image.
   operation means is made there, and every user of it follows.
 - **Threads and time.** The process runs one thread at a time (`threads.maxon`), and the scheduler (`scheduler.maxon`) says which
   runs on at each switch point: an operation that orders memory between threads, a system call, a switch of stacks, the
-  start of a thread and the kernel's tick, at which a thread that has run 4 ms of its own steps since its slice began gives
-  way at the boundary of its next instruction (Linux's tick at `CONFIG_HZ=250`, where CFS takes the processor from a thread
-  past its share), so that a loop that reaches no other switch point shares the processor and a signal another thread sends
-  it lands wherever the tick left it. A slice begins at a thread's start, at its tick and where it waits, so a woken thread
-  begins one; in turn and under random preemption it begins too wherever a thread is given the processor, and under PCT it
+  start of a thread and the kernel's tick, at which a thread that has run 4 ms of its own steps since its slice began, less up
+  to 255 steps, gives way at the boundary of its next instruction (Linux's tick at `CONFIG_HZ=250`, where CFS takes the
+  processor from a thread past its share), so that a loop that reaches no other switch point shares the processor and a signal
+  another thread sends it lands wherever the tick left it. The steps taken off are a mix of those the thread had run when the
+  slice began (`sliceSteps`), so a loop is stopped at any of its steps, as on a processor, and a run still replays. A slice begins at a
+  thread's start, at its tick and where it waits, so a woken thread begins one; in turn and under random preemption it begins too wherever a thread is given the processor, and under PCT it
   spans the switches the search makes (`Search.slicesSpanSwitches`), since a thread that a higher one waking often takes the
   processor from would otherwise never reach its tick, never owe a lower thread a turn and starve it. The
   tick is fairness, as CHESS's fair scheduling is, and no point of the schedule's own: it comes with every knob off, the

@@ -21,6 +21,24 @@ end 'SwitchPoint'
 // the processor from a thread that has run past its share of sched_latency, as any thread with another runnable has at a tick.
 let tickNanos = 4000000 as Count
 
+// longestSliceSteps is the most steps a thread runs before the tick takes the processor from it, and mostTickLead how many fewer it
+// may be, a power of two less one.
+let longestSliceSteps = tickNanos / stepNanos
+
+let mostTickLead = 255 as Count
+
+// tickLeadMix is 2^64 over the golden ratio, whose product's high bits differ widely for starts that lie near each other.
+let tickLeadMix = 0x9E3779B97F4A7C15 as Count
+
+let tickLeadShift = 56 as Count
+
+// sliceSteps is the steps of the slice that began when its thread had taken a number of them. A processor takes no fixed time for an
+// instruction, so its tick stops a loop at any of them; slices of one length would stop it at the same few for ever, and where
+// those are the runtime's no signal would find the thread at code that may be stopped.
+function sliceSteps(began Count) returns Count
+	return ir.wrapSub(longestSliceSteps, b: (ir.wrapMul(began, b: tickLeadMix) shr tickLeadShift) and mostTickLead)
+end 'sliceSteps'
+
 // isTick is whether a switch point is the kernel's tick, which is fairness and no point of the schedule's own: the search
 // neither counts it among the switch points its change points are drawn over nor steps at it.
 function isTick(point SwitchPoint) returns bool
