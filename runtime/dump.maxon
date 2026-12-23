@@ -116,7 +116,7 @@ function fatalTraceback(registers Count) returns Count
 		end 'ending'
 	end 'dumping'
 	freezeWorld(scheduler, writer: context)
-	dumpTraces(__Raw.frameBuffer(dumpLineBytes), scheduler: scheduler, registers: registers, own: __Raw.framePointer(), now: monotonicNanos())
+	dumpTraces(traceLine(__Raw.frameBuffer(traceListBytes)), scheduler: scheduler, registers: registers, own: __Raw.framePointer(), now: monotonicNanos())
 	return 0
 end 'fatalTraceback'
 
@@ -301,7 +301,7 @@ end 'entryStateOf'
 // with noSignalContext. The clock is read with no thread's block, which a thread that is not the runtime's has none of.
 function dumpAndExit(scheduler Count, writer Count, signalContext Count)
 	freezeWorld(scheduler, writer: writer)
-	let line = __Raw.frameBuffer(dumpLineBytes)
+	let line = traceLine(__Raw.frameBuffer(traceListBytes))
 	let now = monotonicNanos()
 	dumpLine(line, length: dumpText(line, at: 0, text: dumpHeader))
 	dumpEventQueue(line, scheduler: scheduler, now: now)
@@ -346,9 +346,18 @@ let runtimeStackLabel = "runtime stack:"
 // dumpTraces writes the trace of a program that has the scheduler (Go's traceback of the failing goroutine, or of the thread's own
 // stack, its runtime stack, then tracebackothers, which reads allgs without its lock while the world is frozen): first the stack that
 // registers and own say failed (failingStart), then each green thread that has not finished, from the list of every record carved,
-// newest first.
-function dumpTraces(line Count, scheduler Count, registers Count, own Count, now Count)
-	traceHeader(line)
+// newest first. The threads are gone through once for the offsets of every one, then again by name where a sidecar names the calls
+// (namesLine).
+function dumpTraces(header Count, scheduler Count, registers Count, own Count, now Count)
+	traceHeader(header)
+	var line = header
+	while line != noLine 'lists'
+		dumpThreads(line, scheduler: scheduler, registers: registers, own: own, now: now)
+		line = namesLine(line)
+	end 'lists'
+end 'dumpTraces'
+
+function dumpThreads(line Count, scheduler Count, registers Count, own Count, now Count)
 	var here = noGreen
 	if registers != noFailingStack 'failing'
 		var first as Count
@@ -366,7 +375,12 @@ function dumpTraces(line Count, scheduler Count, registers Count, own Count, now
 		if g != here and status != greenIdle and status != greenDead then dumpGreenStack(line, scheduler: scheduler, g: g, now: now)
 		g = __Raw.loadWord(g, offset: greenAllNextOffset)
 	end 'greens'
-end 'dumpTraces'
+end 'dumpThreads'
+
+// dumpUnlisted ends the line of a green thread whose calls cannot be listed, which has none to name.
+function dumpUnlisted(line Count, length Count)
+	if __Raw.loadWord(line, offset: traceStateOffset) == tracesOffsets then dumpLine(line, length: length)
+end 'dumpUnlisted'
 
 // dumpGreenHead begins a green thread's line, up to what is listed of its stack, and gives the place after it.
 function dumpGreenHead(line Count, g Count, now Count) returns Count
@@ -397,18 +411,18 @@ function dumpGreenStack(line Count, scheduler Count, g Count, now Count)
 	let at = dumpGreenHead(line, g: g, now: now)
 	let stack = __Raw.loadAcquire(g, offset: greenStackOffset)
 	if stack == noStack 'unstarted'
-		dumpLine(line, length: dumpText(line, at: at, text: " not started"))
+		dumpUnlisted(line, length: dumpText(line, at: at, text: " not started"))
 		return
 	end 'unstarted'
 	if runsElsewhere(scheduler, g: g) 'elsewhere'
-		dumpLine(line, length: dumpText(line, at: at, text: " running on another thread, its stack unavailable"))
+		dumpUnlisted(line, length: dumpText(line, at: at, text: " running on another thread, its stack unavailable"))
 		return
 	end 'elsewhere'
 	let record = __Raw.wrappingAdd(g, right: greenSwitchOffset)
 	let sp = __Raw.loadWord(record, offset: switchSpOffset)
 	let high = __Raw.loadWord(stack, offset: pooledStackHighOffset)
 	if sp < stackReadLow(g, stack: stack) or sp >= high 'lost'
-		dumpLine(line, length: dumpHex(line, at: dumpText(line, at: at, text: " stack pointer out of its stack "), n: sp))
+		dumpUnlisted(line, length: dumpHex(line, at: dumpText(line, at: at, text: " stack pointer out of its stack "), n: sp))
 		return
 	end 'lost'
 	traceFrames(line, at: at, first: __Raw.wrappingSub(__Raw.loadWord(sp, offset: 0), right: 1), registers: noRegisters, fp: __Raw.loadWord(record, offset: switchRbpOffset), low: sp, high: high)

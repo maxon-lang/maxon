@@ -17,7 +17,7 @@ The `panic` statement immediately terminates the program with an error message. 
 panic("error message")
 ```
 
-The argument can be a string literal or an interpolated string (see `panic-interpolation` spec). The program prints a panic message to stderr including the source file and line number, then exits with code 2. A program that runs on the scheduler follows the message with a listing of each green thread's frames, named by address.
+The argument can be a string literal or an interpolated string (see `panic-interpolation` spec). The program prints a panic message to stderr including the source file and line number, then exits with code 2. A native program follows the message with a trace of its calls, each thread's as offsets in the code, and names them where its `.mxdbg` sidecar is beside it.
 
 ### Example
 
@@ -64,8 +64,7 @@ end 'main'
 ```stderr
 panic at panic.basic.test:4: something went wrong
 Stack trace:
-  in main
-  in mrt_start
+  in export::main
 ```
 
 <!-- test: panic.message-decodes-escapes -->
@@ -82,8 +81,7 @@ end 'main'
 panic at panic.message-decodes-escapes.test:3: first
 second
 Stack trace:
-  in main
-  in mrt_start
+  in export::main
 ```
 
 <!-- test: panic.in-function -->
@@ -103,9 +101,8 @@ end 'main'
 ```stderr
 panic at panic.in-function.test:3: failure in helper
 Stack trace:
-  in fail
-  in main
-  in mrt_start
+  in export::fail
+  in export::main
 ```
 
 <!-- test: panic.after-condition -->
@@ -129,9 +126,8 @@ end 'main'
 ```stderr
 panic at panic.after-condition.test:6: negative value
 Stack trace:
-  in check
-  in main
-  in mrt_start
+  in export::check
+  in export::main
 ```
 
 <!-- test: panic.two-distinct-messages -->
@@ -164,9 +160,8 @@ end 'main'
 ```stderr
 panic at panic.two-distinct-messages.test:13: message B
 Stack trace:
-  in runB
-  in main
-  in mrt_start
+  in export::runB
+  in export::main
 ```
 
 <!-- test: panic.a-panic-keeps-its-own-message-beside-library-panics -->
@@ -205,8 +200,7 @@ end 'main'
 ```stderr
 panic at panic.a-panic-keeps-its-own-message-beside-library-panics.test:22: out of range
 Stack trace:
-  in main
-  in mrt_start
+  in export::main
 ```
 
 <!-- test: panic.a-panic-keeps-its-own-message-beside-library-panics-twin -->
@@ -245,8 +239,7 @@ end 'main'
 ```stderr
 panic at panic.a-panic-keeps-its-own-message-beside-library-panics-twin.test:22: out of range
 Stack trace:
-  in main
-  in mrt_start
+  in export::main
 ```
 
 <!-- test: panic.a-panicking-callees-result-feeds-a-later-branch -->
@@ -277,9 +270,8 @@ two
 ```stderr
 panic at panic.a-panicking-callees-result-feeds-a-later-branch.test:4: planted
 Stack trace:
-  in crash
-  in main
-  in mrt_start
+  in export::crash
+  in export::main
 ```
 
 <!-- test: panic.a-chain-of-panicking-callees-feeds-a-later-branch -->
@@ -314,8 +306,7 @@ inner
 ```stderr
 panic at panic.a-chain-of-panicking-callees-feeds-a-later-branch.test:4: planted in the inner callee
 Stack trace:
-  in crashInner
-  in crashOuter
-  in main
-  in mrt_start
+  in export::crashInner
+  in export::crashOuter
+  in export::main
 ```

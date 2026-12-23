@@ -6,7 +6,7 @@ category: runtime
 
 ## Notes
 
-A panic, such as the one `try ... otherwise panic("...")` raises where a ranged typealias check fails, writes `panic at <file>:<line>: <message>` to standard error and ends the program with exit code 2. A native program follows the line with a trace: `stack trace, build <id>`, then a line for each thread with its calls as offsets in the code, innermost first, at most the innermost 50 and the outermost 50. The spec runner requires the trace, holds it to the program's build and code, and leaves it out of what it compares, so a case pins the panic line and the exit code.
+A panic, such as the one `try ... otherwise panic("...")` raises where a ranged typealias check fails, writes `panic at <file>:<line>: <message>` to standard error and ends the program with exit code 2. A native program follows the line with a trace: `stack trace, build <id>`, then a line for each thread with its calls as offsets in the code, innermost first, at most the innermost 50 and the outermost 50. Where the program's `.mxdbg` sidecar is beside it, the program then names those calls, a line `  in <name> at <file>:<line>:<column>` for each. The spec runner requires the trace, holds it to the program's build and code, and leaves its offsets out of what it compares; a `Stack trace:` block states the names of the first thread's calls, and a case without one pins the panic line and the exit code.
 
 ## Tests
 
@@ -34,9 +34,8 @@ end
 ```stderr
 panic at simple-panic.test:7: out of range
 Stack trace:
-  in dangerous
-  in main
-  in mrt_start
+  in export::dangerous
+  in export::main
 ```
 
 ### Nested call chain
@@ -69,11 +68,10 @@ end
 ```stderr
 panic at nested-calls.test:7: out of range
 Stack trace:
-  in validate
-  in process
-  in caller
-  in main
-  in mrt_start
+  in export::validate
+  in export::process
+  in export::caller
+  in export::main
 ```
 
 ### Panic in main directly
@@ -99,8 +97,7 @@ end
 ```stderr
 panic at panic-in-main.test:11: out of range
 Stack trace:
-  in main
-  in mrt_start
+  in export::main
 ```
 
 ### A caller that passes an argument on the stack
@@ -133,14 +130,13 @@ end 'main'
 ```stderr
 panic at caller-with-a-stack-argument.test:7: out of range
 Stack trace:
-  in total
-  in spread
-  in main
-  in mrt_start
+  in export::total
+  in export::spread
+  in export::main
 ```
 
 <!-- test: a-panic-thirty-calls-deep-reports-its-panic-line -->
-A panic raised 30 calls deep writes its panic line and ends the program with exit code 2; the calls of its trace are not compared.
+A panic raised 30 calls deep writes its panic line, names every one of its calls and ends the program with exit code 2.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -161,39 +157,38 @@ end 'main'
 ```stderr
 panic at a-panic-thirty-calls-deep-reports-its-panic-line.test:6: at the bottom
 Stack trace:
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in main
-  in mrt_start
+  in export::descend
+  in export::descend
+  in export::descend
+  in export::descend
+  in export::descend
+  in export::descend
+  in export::descend
+  in export::descend
+  in export::descend
+  in export::descend
+  in export::descend
+  in export::descend
+  in export::descend
+  in export::descend
+  in export::descend
+  in export::descend
+  in export::descend
+  in export::descend
+  in export::descend
+  in export::descend
+  in export::descend
+  in export::descend
+  in export::descend
+  in export::descend
+  in export::descend
+  in export::descend
+  in export::descend
+  in export::descend
+  in export::descend
+  in export::descend
+  in export::descend
+  in export::main
 ```
 
 <!-- test: a-panic-past-the-trace-cap-reports-its-panic-line -->

@@ -35,10 +35,11 @@ end 'processValue'
 Output when called with `-5`:
 ```text
 panic at example.maxon:3: processValue: got -5, expected non-negative
-Stack trace:
-  in example.processValue
-  in example.main
-  in mrt_start
+stack trace, build 2b21ce54c55d9241
+main thread: 0x36f2 0x36c5 0x368d 0x35e5 0x3621 0x88cb 0x88e2 0x328 0x352 0x2ab
+main thread:
+  in export::processValue at example.maxon:3:3
+  in export::main at example.maxon:9:2
 ```
 
 ## Tests
@@ -59,8 +60,7 @@ end 'main'
 ```stderr
 panic at panic-interpolation.basic-int.test:5: value is 42
 Stack trace:
-  in main
-  in mrt_start
+  in export::main
 ```
 
 <!-- test: panic-interpolation.multiple-values -->
@@ -80,8 +80,7 @@ end 'main'
 ```stderr
 panic at panic-interpolation.multiple-values.test:6: 10 != 20
 Stack trace:
-  in main
-  in mrt_start
+  in export::main
 ```
 
 <!-- test: panic-interpolation.expression -->
@@ -101,8 +100,7 @@ end 'main'
 ```stderr
 panic at panic-interpolation.expression.test:6: result: 7
 Stack trace:
-  in main
-  in mrt_start
+  in export::main
 ```
 
 <!-- test: panic-interpolation.format-spec -->
@@ -121,8 +119,7 @@ end 'main'
 ```stderr
 panic at panic-interpolation.format-spec.test:5: hex: 2a
 Stack trace:
-  in main
-  in mrt_start
+  in export::main
 ```
 
 <!-- test: panic-interpolation.in-function -->
@@ -146,9 +143,8 @@ end 'main'
 ```stderr
 panic at panic-interpolation.in-function.test:6: check failed: -5 is negative
 Stack trace:
-  in check
-  in main
-  in mrt_start
+  in export::check
+  in export::main
 ```
 
 <!-- test: panic-interpolation.plain-string-unchanged -->
@@ -166,6 +162,5 @@ end 'main'
 ```stderr
 panic at panic-interpolation.plain-string-unchanged.test:4: simple message
 Stack trace:
-  in main
-  in mrt_start
+  in export::main
 ```

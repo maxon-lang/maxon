@@ -335,9 +335,8 @@ end 'main'
 ```stderr
 panic at a-range-check-fires-inside-a-rotated-loop.test:10: walkDown: i >= 0
 Stack trace:
-  in walkDown
-  in main
-  in mrt_start
+  in export::walkDown
+  in export::main
 ```
 
 <!-- test: a-header-chain-of-guarded-loads-rotates -->

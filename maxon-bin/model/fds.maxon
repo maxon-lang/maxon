@@ -18,6 +18,11 @@ let pathBytes = 4096 as Count
 // The path that the model's openat answers no such file for: a program asks for its cgroup to find its CPU quota.
 let cgroupName = "cgroup"
 
+// The link that the model's readlinkat answers no such file for, where the directory is the one that a program that ends gives.
+let executableLink = "/proc/self/exe"
+
+let endingDirectory = 0 as Count
+
 // An argument of a call that is an int is its low 32 bits, and negative where the highest of them is set.
 let intArgumentMask = 0xffffffff as Count
 
@@ -397,6 +402,7 @@ extension Kernel
 		if number == linuxSysFstat then return Option.some(self.fstatCall(memory, args: args))
 		if number == linuxSysFcntl then return Option.some(self.fcntlCall(args))
 		if number == linuxSysOpenat then return Option.some(openatCall(memory, args: args))
+		if number == linuxSysReadlinkat then return Option.some(readlinkatCall(memory, args: args))
 		if number == linuxSysEpollCreate1 then return Option.some(self.epollCreateCall(args))
 		if number == linuxSysEpollCtl then return Option.some(self.epollCtlCall(memory, args: args))
 		if number == linuxSysEpollWait then return Option.some(self.epollWaitCall(memory, args: args))
@@ -631,6 +637,18 @@ end 'Kernel'
 // openatCall is openat(directory, path, flags, mode): the model has no files, so the path of a cgroup, which a program reads
 // for its CPU quota, is no such file, and any other is a gap.
 function openatCall(mutates memory Memory, args Words) returns SyscallOutcome
+	return pathCall(memory, args: args, call: "openat", missing: cgroupName, asked: true)
+end 'openatCall'
+
+// readlinkatCall is readlinkat(directory, path, buffer, size): the link of the running executable is no such file for a program that
+// ends, which asks for its sidecar (runtime/tracenames.maxon, sidecarOpened) and goes on without. A program that asks for its own path
+// meets a gap, as with any other link: its run would end by the answer.
+function readlinkatCall(mutates memory Memory, args Words) returns SyscallOutcome
+	return pathCall(memory, args: args, call: "readlinkat", missing: executableLink, asked: argumentAt(args, at: 0) == endingDirectory)
+end 'readlinkatCall'
+
+// pathCall answers a call whose second argument is a path: no such file for one that has missing in it where asked says so, else a gap.
+function pathCall(mutates memory Memory, args Words, call String, missing String, asked bool) returns SyscallOutcome
 	var bytes = ByteArray.create(0)
 	var at = argumentAt(args, at: 1)
 	while bytes.count() < pathBytes 'path'
@@ -640,6 +658,6 @@ function openatCall(mutates memory Memory, args Words) returns SyscallOutcome
 		at = ir.wrapAdd(at, b: 1)
 	end 'path'
 	let path = String.from(bytes)
-	if path.contains(cgroupName) then return failure(linuxEnoent)
-	return gapOf(GapKind.files, what: "openat of {path}")
-end 'openatCall'
+	if asked and path.contains(missing) then return failure(linuxEnoent)
+	return gapOf(GapKind.files, what: "{call} of {path}")
+end 'pathCall'

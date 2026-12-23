@@ -21,8 +21,10 @@ sidebar:
   offset; a fault's line, `panic: ... at rip=0x<address> diag_base=0x<address>`, is symbolized by pasting its two addresses,
   `maxon debug --symbolize <exe> rip=0x<address> diag_base=0x<address>`. `maxon debug --dump-info <exe>` prints the sidecar's sections, on Linux and macOS as well.
 - **Stack traces.** A program that ends by a panic, a fault or a fatal error writes `stack trace, build <id>` and its calls as
-  offsets in the code. `maxon debug --symbolize <exe> "<text>"` takes those lines as one quoted argument and names the calls, so keep
-  the `.mxdbg` sidecar of each build you ship ([the CLI reference](/docs/cli/) describes the text).
+  offsets in the code, then, where its `.mxdbg` sidecar is beside it, names them itself, with their files and lines. For a
+  program that ran without one, `maxon debug --symbolize <exe> "<text>"` takes the lines as one quoted argument and names the
+  calls, so keep the sidecar of each build you ship ([the CLI reference](/docs/cli/#stack-traces) describes the text and what a
+  shipped sidecar gives away).
 - **Completion on every host.** `maxon debug --complete=<partial line> <exe>` prints the completions of a command line, one to a
   line: the commands for its first word, and the program's functions after `break`, `clear` or `until`.
 - **Coverage.** `maxon build --coverage` builds an executable that counts the statements and the branch arms of

@@ -246,6 +246,7 @@ type Walk
 	var mode as WalkMode
 	var start as Position
 	var startDepth as Count
+	var startOffset as Count
 	var frameReturn as Option with Return
 	var left as bool
 	var entering as bool
@@ -254,8 +255,8 @@ type Walk
 	var phase as WalkPhase
 	var landed as Count
 
-	static function make(mode WalkMode, consumes start Position, startDepth Count, consumes frameReturn Option with Return) returns Walk
-		return Walk{mode: mode, start: start, startDepth: startDepth, frameReturn: frameReturn, left: false, entering: false, callee: 0, before: Option.none, phase: WalkPhase.stepping, landed: 0}
+	static function make(mode WalkMode, consumes start Position, startDepth Count, startOffset Count, consumes frameReturn Option with Return) returns Walk
+		return Walk{mode: mode, start: start, startDepth: startDepth, startOffset: startOffset, frameReturn: frameReturn, left: false, entering: false, callee: 0, before: Option.none, phase: WalkPhase.stepping, landed: 0}
 	end 'make'
 
 	function returnPoint() returns Option with ReturnPoint
@@ -1038,7 +1039,7 @@ type DebugEngine uses H implements CodeSource where H implements DebugHost
 
 	function holdsProgramFrame(frames PhysicalFrames) returns bool
 		for frame in frames 'frames'
-			if isAuthored(reader, f: self.functionOf(frame)) then return true
+			if isAuthoredAt(reader, offset: lookupOffset(frame, textBase: frameWalk.textBase)) then return true
 		end 'frames'
 		return false
 	end 'holdsProgramFrame'
@@ -1188,7 +1189,9 @@ type DebugEngine uses H implements CodeSource where H implements DebugHost
 	// hasProgramCaller is whether physical frame p was called by the program's own code, so that its return is a place in it.
 	function hasProgramCaller(frames PhysicalFrames, p Count) returns bool
 		let caller = table.successor(p)
-		return frames.count() > caller and isAuthored(reader, f: self.functionOf(frames.get(caller)))
+		if frames.count() <= caller then return false
+		let returned = frames.get(caller)
+		return isAuthoredAt(reader, offset: lookupOffset(returned, textBase: frameWalk.textBase))
 	end 'hasProgramCaller'
 
 	// callerReturn is where physical frame p returns to in the program's own code, none where the program did not call it or
@@ -1216,9 +1219,12 @@ type DebugEngine uses H implements CodeSource where H implements DebugHost
 		for f in table.successor(frame) upto frames.count() 'within'
 			if frames.get(f).physical == p then depth = table.successor(depth)
 		end 'within'
+		// A body copied straight into what the compiler wrote has no caller of the program's, as one the compiler calls has none.
+		let standing = try physical.get(p) otherwise panic("debugger: a logical frame in no physical one")
+		if depth == 1 and isCompilerCode(reader, offset: lookupOffset(standing, textBase: frameWalk.textBase)) then return Option.some(DebugReply.failed(noCallerFrame(frame)))
 		if depth > 0 and p == 0 then return self.walk(WalkMode.out, framesOut: frame)
 		if depth > 0 then return self.walkOutOf(physical, p: p, depth: depth)
-		if not self.hasProgramCaller(physical, p: p) then return Option.some(DebugReply.failed("'finish' needs a caller frame, and frame {frame} is in the outermost one"))
+		if not self.hasProgramCaller(physical, p: p) then return Option.some(DebugReply.failed(noCallerFrame(frame)))
 		let back = self.callerReturn(physical, p: p)
 		if not back.isSome() then return Option.some(DebugReply.failed("the return of frame {frame} cannot be found"))
 		return self.runTo(RunTo.make(project.CountList.create(0), hidden: project.CountList.create(0), back: Option.some(self.returnPointOf(back.unwrap()))))
@@ -1232,8 +1238,9 @@ type DebugEngine uses H implements CodeSource where H implements DebugHost
 		let back = self.returnPointOf(into.unwrap())
 		if not self.plant(back.offset, purpose: TrapPurpose.returnPoint) then return Option.some(DebugReply.failed("the code at {hexWord(back.offset)} cannot be written, so the frame to finish cannot be run to"))
 		let outer = try physical.get(p) otherwise panic("debugger: an outer frame past the walk")
-		let start = presentedAt(reader, offset: lookupOffset(outer, textBase: frameWalk.textBase), hidden: 0)
-		var w = Walk.make(WalkMode.out, start: start.position.clone(), startDepth: depth, frameReturn: frameWalk.returnOf(host, code: self, frame: outer))
+		let stood = lookupOffset(outer, textBase: frameWalk.textBase)
+		let start = presentedAt(reader, offset: stood, hidden: 0)
+		var w = Walk.make(WalkMode.out, start: start.position.clone(), startDepth: depth, startOffset: stood, frameReturn: frameWalk.returnOf(host, code: self, frame: outer))
 		w.phase = WalkPhase.over(back.clone())
 		self.stepOffFrom(thread)
 		return self.began(Motion.walk(w))
@@ -1290,7 +1297,7 @@ type DebugEngine uses H implements CodeSource where H implements DebugHost
 		let frames = self.framesFrom(contextSeed(startRegisters), of: thread)
 		var frameReturn = Option.none as Option with Return
 		if frames.count() > 0 then frameReturn = frameWalk.returnOf(host, code: self, frame: frames.get(0))
-		let w = Walk.make(walkMode, start: start.position.clone(), startDepth: minus(start.depth, by: framesOut), frameReturn: frameReturn)
+		let w = Walk.make(walkMode, start: start.position.clone(), startDepth: minus(start.depth, by: framesOut), startOffset: startOffset, frameReturn: frameReturn)
 		return match consumes self.nextInstruction(w) 'first'
 			goOn(motion) gives self.began(motion)
 			settled gives panic("debugger: a walk settled before its first instruction")
@@ -1377,21 +1384,25 @@ type DebugEngine uses H implements CodeSource where H implements DebugHost
 			return self.nextInstruction(w)
 		end 'entering'
 		if hasReturned(frameWalk.arch, back: w.frameReturn, pc: pc, sp: sp) 'returned'
-			let landing = reader.functionAt(offset)
-			if landing.isSome() and isAuthored(reader, f: landing.unwrap()) then return self.landedIn(w, hides: callEntriesAt(reader, offset: offset))
+			if isAuthoredAt(reader, offset: offset) then return self.landedIn(w, hides: callEntriesAt(reader, offset: offset))
 			self.stepOffFrom(thread)
 			return Turn.goOn(Motion.run(RunTo.free()))
 		end 'returned'
 		let depth = siteDepth(reader, offset: offset)
 		let entries = callEntriesAt(reader, offset: offset)
+		let shared = sharedDepth(reader, one: offset, other: w.startOffset)
+		// Out of every copy it started in, a step is not to go into what the compiler's code calls, as at the end of a test.
+		let mode = WalkMode.over if w.mode == WalkMode.into and shared == 0 and isCompilerCode(reader, offset: offset) else w.mode
+		// A copy the walk did not start in is a call, however deep it is: one that follows the body the walk left is as deep.
+		let allowed = shared if shared < w.startDepth else w.startDepth
 		var shownHidden = 0 as Count
-		if depth > w.startDepth 'deeper'
-			shownHidden = depth - w.startDepth
+		if depth > allowed 'deeper'
+			shownHidden = depth - allowed
 			if shownHidden > entries then shownHidden = entries
 		end 'deeper'
 		let here = presentedAt(reader, offset: offset, hidden: shownHidden)
-		if here.depth <= w.startDepth and (here.position.line != w.start.line or here.position.file != w.start.file) then w.left = true
-		let ends = walkEnds(w.mode, here: here.position, start: w.start, left: w.left, entry: here.entry, depth: here.depth, startDepth: w.startDepth)
+		if here.depth <= allowed and (here.position.line != w.start.line or here.position.file != w.start.file) then w.left = true
+		let ends = walkEnds(mode, here: here.position, start: w.start, left: w.left, entry: here.entry, depth: here.depth, startDepth: w.startDepth if mode == WalkMode.out else allowed)
 		if ends then return self.landedIn(w, hides: shownHidden)
 		return self.nextInstruction(w)
 	end 'walkedTo'
@@ -1475,6 +1486,10 @@ function runLanding(reader mxdbg.MxdbgReader, to RunTo, offset Count) returns Co
 	end 'targets'
 	return callEntriesAt(reader, offset: offset)
 end 'runLanding'
+
+function noCallerFrame(frame Count) returns String
+	return "'finish' needs a caller frame, and frame {frame} is in the outermost one"
+end 'noCallerFrame'
 
 // walkEnds is whether a line entry a walk reaches ends it: step's and next's once control left the line the walk started on,
 // next's only at the depth of inlining it started at or out of it, and until's only on a later line of the file it started

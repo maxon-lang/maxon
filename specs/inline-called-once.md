@@ -14,7 +14,7 @@ A function stays a call when it is recursive or has another call site (a self-ca
 
 ## What the stack trace shows
 
-A panic inside a folded body shows exactly the frames the call would have shown, once `maxon debug --symbolize` has named the offsets of its trace: `in <callee>` then `in <caller>`, and a nested fold shows every level under its one offset. The cases below carry the frames in their `stderr` blocks, the same on every native target, and the runner compares none of them. On `wasm32-wasi` a panic prints only its message with the place it was raised at, `panic at <file>:<line>: <message>`, and exits with 2: the call stack of a WebAssembly program is the engine's, which no program can walk, so the runner leaves the frames of a block out before it compares stderr, and the fold is made there all the same. The exit codes of the run cases are the same with the call standing or folded, which makes them a control on the answer.
+A panic inside a folded body shows exactly the frames the call would have shown: `in <callee>` then `in <caller>`, and a nested fold shows every level under its one offset. The cases below carry the frames in their `stderr` blocks, the same on every native target, and the runner holds the names the program prints to them. On `wasm32-wasi` a panic prints only its message with the place it was raised at, `panic at <file>:<line>: <message>`, and exits with 2: the call stack of a WebAssembly program is the engine's, which no program can walk, so the runner leaves the frames of a block out before it compares stderr, and the fold is made there all the same. The exit codes of the run cases are the same with the call standing or folded, which makes them a control on the answer.
 
 ## Tests
 
@@ -109,7 +109,7 @@ end 'main'
 ```
 
 <!-- test: a-panic-inside-a-spliced-body-names-the-callee -->
-**The trace gate.** The same flip step as the shape case, but `temp` is one slot shorter than `n`, so the `set` in the copy loop's last iteration takes its `otherwise panic` arm, inside a loop body that may sit in `main`'s frame. The trace reads `in flipOnce` then `in main`, byte-identical to what the same program prints with the call left standing.
+**The trace gate.** The same flip step as the shape case, but `temp` is one slot shorter than `n`, so the `set` in the copy loop's last iteration takes its `otherwise panic` arm, inside a loop body that may sit in `main`'s frame. The trace reads `in export::flipOnce` then `in export::main`, the names that the same program prints with the call left standing.
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -158,9 +158,8 @@ end 'main'
 ```stderr
 panic at a-panic-inside-a-spliced-body-names-the-callee.test:9: flipOnce: temp is shorter than n
 Stack trace:
-  in flipOnce
-  in main
-  in mrt_start
+  in export::flipOnce
+  in export::main
 ```
 
 <!-- test: a-panic-in-the-innermost-of-a-chain-names-every-level -->
@@ -203,10 +202,9 @@ end 'main'
 ```stderr
 panic at a-panic-in-the-innermost-of-a-chain-names-every-level.test:9: inner: a is shorter than n
 Stack trace:
-  in inner
-  in outer
-  in main
-  in mrt_start
+  in export::inner
+  in export::outer
+  in export::main
 ```
 
 <!-- test: a-panic-in-a-loop-the-unswitcher-versioned-names-the-callee -->
@@ -243,9 +241,8 @@ end 'main'
 ```stderr
 panic at a-panic-in-a-loop-the-unswitcher-versioned-names-the-callee.test:9: scale: a is shorter than n
 Stack trace:
-  in scale
-  in main
-  in mrt_start
+  in export::scale
+  in export::main
 ```
 
 <!-- test: error.a-result-range-that-arithmetic-can-leave-in-a-spliced-body-is-refused -->
@@ -365,11 +362,10 @@ end 'main'
 ```stderr
 panic at a-recursive-called-once-function-stays-a-call.test:6: depth: reached the bottom
 Stack trace:
-  in depth
-  in depth
-  in depth
-  in main
-  in mrt_start
+  in export::depth
+  in export::depth
+  in export::depth
+  in export::main
 ```
 
 <!-- test: a-throwing-called-once-function-is-spliced -->
@@ -562,108 +558,102 @@ end 'main'
 ```stderr
 panic at a-splice-keeps-a-deep-trace-under-the-frame-cap.test:6: innermost: reached with a positive n
 Stack trace:
-  in innermost
-  in middle
-  in outer
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in descend
-  in main
-  in mrt_start
+  in export::innermost
+  in export::middle
+  in export::outer
+  in export::descend
+  in export::descend
+  in export::descend
+  in export::descend
+  in export::descend
+  in export::descend
+  in export::descend
+  in export::descend
+  in export::descend
+  in export::descend
+  in export::descend
+  in export::descend
+  in export::descend
+  in export::descend
+  in export::descend
+  in export::descend
+  in export::descend
+  in export::descend
+  in export::descend
+  in export::descend
+  in export::descend
+  in export::descend
+  in export::descend
+  in export::descend
+  in export::descend
+  in export::descend
+  in export::descend
+  in export::descend
+  in export::descend
+  in export::descend
+  in export::descend
+  in export::descend
+  in export::descend
+  in export::descend
+  in export::descend
+  in export::descend
+  in export::descend
+  in export::descend
+  in export::descend
+  in export::descend
+  in export::descend
+  in export::descend
+  in export::descend
+  in export::descend
+  in export::descend
+  ...6 left out...
+  in export::descend
+  in export::descend
+  in export::descend
+  in export::descend
+  in export::descend
+  in export::descend
+  in export::descend
+  in export::descend
+  in export::descend
+  in export::descend
+  in export::descend
+  in export::descend
+  in export::descend
+  in export::descend
+  in export::descend
+  in export::descend
+  in export::descend
+  in export::descend
+  in export::descend
+  in export::descend
+  in export::descend
+  in export::descend
+  in export::descend
+  in export::descend
+  in export::descend
+  in export::descend
+  in export::descend
+  in export::descend
+  in export::descend
+  in export::descend
+  in export::descend
+  in export::descend
+  in export::descend
+  in export::descend
+  in export::descend
+  in export::descend
+  in export::descend
+  in export::descend
+  in export::descend
+  in export::descend
+  in export::descend
+  in export::descend
+  in export::descend
+  in export::descend
+  in export::descend
+  in export::descend
+  in export::main
 ```
 
 <!-- test: a-call-out-of-a-spliced-body-names-the-callee-under-it -->
@@ -701,10 +691,9 @@ check 3
 ```stderr
 panic at a-call-out-of-a-spliced-body-names-the-callee-under-it.test:7: check: n is past two
 Stack trace:
-  in check
-  in spliced
-  in main
-  in mrt_start
+  in export::check
+  in export::spliced
+  in export::main
 ```
 
 <!-- test: a-call-from-the-callers-own-text-after-a-splice-names-only-the-caller -->
@@ -742,9 +731,8 @@ check 4
 ```stderr
 panic at a-call-from-the-callers-own-text-after-a-splice-names-only-the-caller.test:7: check: n is past two
 Stack trace:
-  in check
-  in main
-  in mrt_start
+  in export::check
+  in export::main
 ```
 
 <!-- test: a-long-chain-of-called-once-functions-with-ranged-parameters-is-spliced-through -->

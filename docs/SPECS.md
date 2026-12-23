@@ -107,11 +107,28 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
-panic at example.test:2: value 300 is out of range
+panic at example.test:3: value 300 is out of range
+Stack trace:
+  in export::dangerous
+  in export::main
 ```
+
+#### Which calls a case states
+
+A program that dies writes a trace after its message. The runner takes each trace out of standard error before the
+comparison and holds it to the program's build ID and code size, so a `stderr` block states no offset. It states the calls
+by name, in a block that starts with a line `Stack trace:`, which holds the names that the program writes for its first
+thread, the one that failed. Each line under it is indented by two spaces and is `in <name>`, without the place, or the line
+for the calls left out of a long list, `...12 left out...`, whose number may be written as the letter `N`, which stands for
+any number. The names are compared line for line, so one missing, one extra or two swapped fails the case, as does a
+`Stack trace:` with no line under it, or a trace that names its calls where the case states no block for it. A case whose `stderr`
+block states calls is built with debug info, which the program reads its names from; a case without one has no debug info
+unless it is marked `<!-- DebugInfo -->`, and a `wasm32-wasi` program names none. A second `Stack trace:` block holds the
+next trace of the program. Where the calls differ between targets, the case states a `stderr` block for each target that
+differs.
 
 ### Pinning emitted code
 

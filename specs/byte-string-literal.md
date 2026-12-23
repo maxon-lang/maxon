@@ -772,8 +772,7 @@ end 'main'
 ```stderr
 panic at byte-string-literal.laundered-negative-resize-panics-at-the-door.test:10: out of range
 Stack trace:
-  in main
-  in mrt_start
+  in export::main
 ```
 
 <!-- test: byte-string-literal.error.a-raw-newline-in-the-body-ends-the-literal-unterminated -->

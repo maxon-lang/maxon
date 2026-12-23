@@ -1,18 +1,37 @@
 // The trace that a program writes as it ends by a panic, a fault or a fatal error, or dumps its state: a line with the build ID of its
 // code, then a line for each thread, with its calls as offsets from the code's start, innermost first. Go's traceback.go, told what
-// the linker knows (symtab.go's moduledata: the code's text and etext) by the link's record (g.traceFacts). What may be read of a
-// stack and how a call is written are decided here alone. A trace is written on a signal's stack and after any failure, so nothing
+// the linker knows (symtab.go's moduledata: the code's text and etext) by the link's record (g.traceFacts). Once every thread is
+// listed, the same walks name the calls from the program's sidecar (tracenames.maxon). What may be read of a stack and how a call is
+// written are decided here alone. A trace is written on a signal's stack and after any failure, so nothing
 // here allocates, takes a lock or recurses.
 
 let traceHeaderText = "stack trace, build "
 
-let mainThreadLabel = "main thread:"
+// The bytes of `main thread:`, those of a word and those of half a word.
+let mainThreadLabel = 0x726874206E69616D as Count
 
-let outsideText = " outside"
+let mainThreadLabelEnd = 0x3A646165 as Count
 
-let leftOutStart = " ..."
+let mainThreadLabelBytes = 12 as Count
 
-let leftOutEnd = " left out..."
+// outsideText is ` outside` as the bytes of a word.
+let outsideText = 0x6564697374756F20 as Count
+
+// The words of the calls left out as their bytes: ` ...`, then behind the number ` left ou` and `t...`.
+let leftOutStart = 0x2E2E2E20 as Count
+
+let leftOutStartBytes = 4 as Count
+
+let leftOutEnd = 0x756F207466656C20 as Count
+
+let leftOutLast = 0x2E2E2E74 as Count
+
+let leftOutEndBytes = 12 as Count
+
+// itemLead is a newline and a space, which start an item that has a line of its own.
+let itemLead = 0x200A as Count
+
+let itemLeadBytes = 2 as Count
 
 // traceCallLead is ` 0x` as the bytes of a word, the first the lowest, which a call's offset follows, and traceCallLeadBytes how many
 // they are.
@@ -29,9 +48,6 @@ let noReturn = 0 as Count
 // noStackTop is the top of a stack that does not hold the address asked of, above which nothing lies.
 let noStackTop = 0 as Count
 
-// traceCallBytes is the most that a call takes of a line.
-let traceCallBytes = traceCallLeadBytes + wordHexDigits
-
 // traceEndCalls is how many calls a list keeps at each of its ends, Go's tracebackInnerFrames and tracebackOuterFrames.
 let traceEndCalls = 50 as Count
 
@@ -42,8 +58,27 @@ let noRegisters = 0 as Count
 let noFailingStack = 1 as Count
 
 // dumpLineBytes is the room a line is made in, past the longest line the dump writes; the list of a trace may be longer,
-// and is then written in pieces (traceRoom).
-let dumpLineBytes = 512 as Count
+// and is then written in pieces, each once it is traceLineMost long, which leaves room for any item.
+let dumpLineBytes = 496 as Count
+
+let traceLineMost = 432 as Count
+
+// A line that lists calls has two words below it, and is made in traceListBytes (traceLine) or in the names' room (namesLine).
+let traceLineWords = 2 * wordBytes
+
+let traceListBytes = traceLineWords + dumpLineBytes
+
+// traceStateOffset, 8 below the line, holds tracesOffsets, and in the names' room the first origin that is hidden or, once naming has
+// ended, tracesStopped.
+let traceStateOffset = 0xFFFFFFFFFFFFFFF8 as Count
+
+let tracesStopped = 0 as Count
+
+let tracesOffsets = 1 as Count
+
+// traceSeenOffset, 16 below the line, is unset while no call of the thread that is named has shown and nothing of its list is written
+// out. Each line of a name that shows adds one.
+let traceSeenOffset = 0xFFFFFFFFFFFFFFF0 as Count
 
 let dumpLineEnd = 10 as Byte
 
@@ -148,30 +183,51 @@ function failingStart(registers Count, own Count, sets first Count, sets fp Coun
 end 'failingStart'
 
 // fatalTracebackAlone is the listing of a program without the scheduler, which the link puts in place of fatalTraceback and
-// so has its signature.
+// so has its signature. It lists the thread's calls as offsets, then again by name. A name's line is made whole before any of it is
+// written, so a thread's head stays in the line until the first one is.
 function fatalTracebackAlone(registers Count) returns Count
 	var first as Count
 	var fp as Count
 	var low as Count
 	var high as Count
 	_ = threadStack(failingStart(registers, own: __Raw.framePointer(), first: first, fp: fp), low: low, high: high)
-	let line = __Raw.frameBuffer(dumpLineBytes)
+	var line = traceLine(__Raw.frameBuffer(traceListBytes))
 	traceHeader(line)
-	traceFrames(line, at: traceText(line, at: 0, text: mainThreadLabel), first: first, registers: registers, fp: fp, low: low, high: high)
+	while line != noLine 'lists'
+		__Raw.storeWord(line, offset: 0, value: mainThreadLabel)
+		__Raw.storeWord32(line, offset: wordBytes, value: mainThreadLabelEnd)
+		traceFrames(line, at: mainThreadLabelBytes, first: first, registers: registers, fp: fp, low: low, high: high)
+		line = namesLine(line)
+	end 'lists'
 	return 0
 end 'fatalTracebackAlone'
 
+// traceLine is the line for a list of offsets made in a buffer of traceListBytes.
+function traceLine(buffer Count) returns Count
+	let line = __Raw.wrappingAdd(buffer, right: traceLineWords)
+	__Raw.storeWord(line, offset: traceStateOffset, value: tracesOffsets)
+	__Raw.storeWord(line, offset: traceSeenOffset, value: set)
+	return line
+end 'traceLine'
+
 // traceHeader writes a trace's first line, whose build ID is spelled as the sidecar's.
 function traceHeader(line Count)
-	let id = __Raw.loadWord(__Raw.traceFactsAddress(), offset: traceFactsBuildIdOffset)
-	let at = traceText(line, at: 0, text: traceHeaderText)
-	dumpLine(line, length: writeHex(line, at: at, past: __Raw.wrappingAdd(at, right: wordHexDigits), n: id))
+	traceBuild(line, text: traceHeaderText, id: __Raw.loadWord(__Raw.traceFactsAddress(), offset: traceFactsBuildIdOffset))
 end 'traceHeader'
+
+// traceBuild writes a line that ends with a build ID.
+function traceBuild(line Count, text String, id Count)
+	let at = traceText(line, at: 0, text: text)
+	dumpLine(line, length: writeHex(line, at: at, past: __Raw.wrappingAdd(at, right: wordHexDigits), n: id))
+end 'traceBuild'
 
 // traceFrames ends the line begun up to at with the calls of a stack: the one at first, then, where registers say where a fault or a
 // signal stopped the code there, the likely caller of a leaf, marked and not counted, then the call of each frame record from fp up,
 // while each record lies between low and high and above the one before. The chain is walked once to count it and again to write it,
-// so that a deep stack keeps both its ends: the outer half shows how a recursion began. Go's traceback1 and traceback2.
+// so that a deep stack keeps both its ends: the outer half shows how a recursion began. By name, a call may give no line or several,
+// and the cut stays that of the offsets. Where no call has shown in the whole list, all of them are written, as Go's traceback1 does
+// (tracebackWithRuntime); what the first walk left in the line, the head and calls outside, is made again, unless the calls outside
+// filled the line and are written out. A list without a line leaves the head out. Go's traceback1 and traceback2.
 function traceFrames(line Count, at Count, first Count, registers Count, fp Count, low Count, high Count)
 	var calls = 1 as Count
 	var frame = fp
@@ -179,36 +235,53 @@ function traceFrames(line Count, at Count, first Count, registers Count, fp Coun
 	while nextFrameRecord(frame, low: least, high: high) 'counted'
 		calls = __Raw.wrappingAdd(calls, right: 1)
 	end 'counted'
-	var past = traceLikely(line, at: traceCall(line, at: at, place: first), registers: registers, fp: fp, low: low, high: high)
-	var place = first
-	frame = fp
-	least = low
 	let leftOut = __Raw.wrappingSub(calls, right: 2 * traceEndCalls) if calls > 2 * traceEndCalls else 0
-	// pastHead is the next call's index less traceEndCalls, which below traceEndCalls wraps past any number left out.
-	var pastHead = __Raw.wrappingSub(1, right: traceEndCalls)
-	while true 'written'
-		let record = frame
-		if not nextFrameRecord(frame, low: least, high: high) then break 'written'
-		place = placeOfCall(__Raw.loadWord(record, offset: frameReturnOffset), callee: place)
-		if pastHead >= leftOut 'kept'
-			past = traceCall(line, at: past, place: place)
-		end 'kept' else if pastHead == 0 'cut'
-			_ = traceText(line, at: past, text: leftOutStart)
-			writeNumber(standardError(), n: leftOut, unsigned: true)
-			past = traceText(line, at: 0, text: leftOutEnd)
-		end 'cut'
-		pastHead = __Raw.wrappingAdd(pastHead, right: 1)
-	end 'written'
-	dumpLine(line, length: past)
+	let state = __Raw.loadWord(line, offset: traceStateOffset)
+	if state != tracesOffsets then __Raw.storeWord(line, offset: traceSeenOffset, value: unset)
+	if state > tracesOffsets then __Raw.storeWord(line, offset: traceStateOffset, value: mxdbgOriginRuntime)
+	var past = at
+	while true 'walks'
+		var place = first
+		// pastHead is the call's index less traceEndCalls, which below traceEndCalls wraps past any number left out.
+		var pastHead = __Raw.wrappingSub(0, right: traceEndCalls)
+		frame = fp
+		least = low
+		past = at
+		while __Raw.loadWord(line, offset: traceStateOffset) != tracesStopped 'calls'
+			if past >= traceLineMost 'full'
+				past = traceText(line, at: past, text: "")
+				__Raw.storeWord(line, offset: traceSeenOffset, value: set)
+			end 'full'
+			if pastHead >= leftOut 'kept'
+				past = traceCall(line, at: past, place: place)
+				if pastHead == __Raw.wrappingSub(0, right: traceEndCalls) then past = traceLikely(line, at: past, first: first, registers: registers, fp: fp, low: low, high: high)
+			end 'kept' else if pastHead == 0 'cut'
+				past = traceItem(line, at: past)
+				__Raw.storeWord32(line, offset: past, value: leftOutStart)
+				past = traceNumber(line, at: __Raw.wrappingAdd(past, right: leftOutStartBytes), n: leftOut)
+				__Raw.storeWord(line, offset: past, value: leftOutEnd)
+				__Raw.storeWord32(line, offset: __Raw.wrappingAdd(past, right: wordBytes), value: leftOutLast)
+				past = __Raw.wrappingAdd(past, right: leftOutEndBytes)
+			end 'cut'
+			pastHead = __Raw.wrappingAdd(pastHead, right: 1)
+			let record = frame
+			if not nextFrameRecord(frame, low: least, high: high) then break 'calls'
+			place = placeOfCall(__Raw.loadWord(record, offset: frameReturnOffset), callee: place)
+		end 'calls'
+		if __Raw.loadWord(line, offset: traceSeenOffset) != unset or __Raw.loadWord(line, offset: traceStateOffset) != mxdbgOriginRuntime then break 'walks'
+		__Raw.storeWord(line, offset: traceStateOffset, value: allShown)
+	end 'walks'
+	if __Raw.loadWord(line, offset: traceSeenOffset) != unset or past != at then dumpLine(line, length: past)
 end 'traceFrames'
 
 // traceLikely puts in a line, marked, where a leaf that has made no frame returns to, which no record of its chain holds, as far as
 // the registers of the stopped code tell, and gives the place that the line goes on at. That is on arm64 the link register,
 // Go's unwinder taking lr for a frameless function, and on x64 the first address of the code among the words at the stack pointer that
 // lie below the first frame record, at fp, or below the stack's top, high, where fp holds no record. A function that has its frame
-// may give one that it does not return to; the one the first record holds is listed already. A stack pointer below low, as an
-// overflow leaves it, is not read from, and one in neither stack, high being noStackTop, leaves the stopped code alone listed.
-function traceLikely(line Count, at Count, registers Count, fp Count, low Count, high Count) returns Count
+// may give one that it does not return to, which by name is left out where the sidecar says so (nameFramed); the one the first record
+// holds is listed already. A stack pointer below low, as an overflow leaves it, is not read from, and one in neither stack, high being
+// noStackTop, leaves the stopped code alone listed.
+function traceLikely(line Count, at Count, first Count, registers Count, fp Count, low Count, high Count) returns Count
 	if registers == noRegisters or high == noStackTop then return at
 	var past = high
 	var frame = fp
@@ -235,8 +308,10 @@ function traceLikely(line Count, at Count, registers Count, fp Count, low Count,
 			word = __Raw.wrappingAdd(word, right: wordBytes)
 		end 'words'
 	#endif
-	if returned == listed then return at
+	if returned == listed or (__Raw.loadWord(line, offset: traceStateOffset) != tracesOffsets and nameFramed(line, place: first)) then return at
+	let seen = __Raw.loadWord(line, offset: traceSeenOffset)
 	let marked = traceCall(line, at: at, place: __Raw.wrappingSub(returned, right: 1))
+	if __Raw.loadWord(line, offset: traceSeenOffset) == seen and __Raw.loadWord(line, offset: traceStateOffset) != tracesOffsets then return marked
 	__Raw.storeByte(line, offset: marked, value: likelyMark)
 	return __Raw.wrappingAdd(marked, right: 1)
 end 'traceLikely'
@@ -246,6 +321,7 @@ function traceStored(line Count, at Count, frames Count, count Count)
 	var past = at
 	var place = 0 as Count
 	for i in 0 upto count 'frames'
+		if past >= traceLineMost then past = traceText(line, at: past, text: "")
 		place = placeOfCall(__Raw.loadWord(frames, offset: frameWordsBytes(i)), callee: place)
 		past = traceCall(line, at: past, place: place)
 	end 'frames'
@@ -266,22 +342,65 @@ function placeOfCall(returned Count, callee Count) returns Count
 	return __Raw.wrappingSub(returned, right: 1)
 end 'placeOfCall'
 
-// traceCall puts a call in a line at a place of it, as its offset in the code, or as outside where the system's code or a broken stack
-// gave it. The line is written out first where it may not have the room.
+// traceCall puts a call in a line at a place of it, which has the room, and gives where the line goes on: its offset in the code or, in
+// the names' line, its names, or outside where the system's code or a broken stack gave it. The code is shorter than 4 GB, so the
+// digits of an offset fit a word.
 function traceCall(line Count, at Count, place Count) returns Count
-	if not inCode(place) then return traceText(line, at: at, text: outsideText)
-	var room = at
-	if __Raw.wrappingAdd(at, right: traceCallBytes) >= dumpLineBytes then room = traceText(line, at: at, text: "")
-	__Raw.storeWord32(line, offset: room, value: traceCallLead)
-	let offset = __Raw.wrappingSub(place, right: __Raw.codeStartAddress())
-	room = __Raw.wrappingAdd(room, right: traceCallLeadBytes)
-	return writeHex(line, at: room, past: __Raw.wrappingAdd(room, right: hexLength(offset)), n: offset)
+	if not inCode(place) 'outside'
+		let room = traceItem(line, at: at)
+		__Raw.storeWord(line, offset: room, value: outsideText)
+		return __Raw.wrappingAdd(room, right: wordBytes)
+	end 'outside'
+	if __Raw.loadWord(line, offset: traceStateOffset) != tracesOffsets then return nameCall(__Raw.wrappingSub(line, right: namesLineOffset), at: at, place: place)
+	__Raw.storeWord32(line, offset: at, value: traceCallLead)
+	let digitsAt = __Raw.wrappingAdd(at, right: traceCallLeadBytes)
+	var rest = __Raw.wrappingSub(place, right: __Raw.codeStartAddress())
+	var past = digitsAt
+	var text = 0 as DigitsText
+	while true 'digits'
+		var digit = rest and hexDigitMask
+		if digit >= decimalBase then digit = __Raw.wrappingAdd(digit, right: hexLetterBase - digitZero as Count)
+		text = (text shl digitBits) + (digit as DigitsText) + (digitZero as DigitsText)
+		past = __Raw.wrappingAdd(past, right: 1)
+		rest = rest shr hexDigitBits
+		if rest == 0 then break 'digits'
+	end 'digits'
+	__Raw.storeWord(line, offset: digitsAt, value: text as Count)
+	return past
 end 'traceCall'
+
+// DigitsText is the text of a number as the bytes of a word, its last digit put in first and moved up by those before it.
+typealias DigitsText = bits(64)
+
+let digitBits = 8
+
+// traceNumber puts the decimal digits of a number in a line at a place, and gives the place after them. Digits past
+// the eighth are left out, which only the calls of a stack of more than 1.6 GB or a line of a broken sidecar have.
+function traceNumber(line Count, at Count, n Count) returns Count
+	var rest = n
+	var past = at
+	var text = 0 as DigitsText
+	while true 'digits'
+		text = (text shl digitBits) + ((rest mod decimalBase) as DigitsText) + (digitZero as DigitsText)
+		past = __Raw.wrappingAdd(past, right: 1)
+		rest = rest / decimalBase
+		if rest == 0 then break 'digits'
+	end 'digits'
+	__Raw.storeWord(line, offset: at, value: text as Count)
+	return past
+end 'traceNumber'
 
 // inCode is whether an address is one of the program's code.
 function inCode(address Count) returns bool
 	return address >= __Raw.codeStartAddress() and address < __Raw.codeEndAddress()
 end 'inCode'
+
+// traceItem starts an item of a list, which listed by name has a line of its own.
+function traceItem(line Count, at Count) returns Count
+	if __Raw.loadWord(line, offset: traceStateOffset) == tracesOffsets then return at
+	__Raw.storeWord16(line, offset: at, value: itemLead)
+	return __Raw.wrappingAdd(at, right: itemLeadBytes)
+end 'traceItem'
 
 // traceText writes out what a line holds up to at, then text, and gives the place that the line goes on at: its start.
 function traceText(line Count, at Count, text String) returns Count

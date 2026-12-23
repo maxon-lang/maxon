@@ -1,0 +1,650 @@
+// The calls that an ending program names from its sidecar (runtime/tracenames.maxon). What it writes under its offsets is held to
+// what the compiler's own reader of the sidecar makes of those offsets (namedBlocks), then broken sidecars to the offsets alone.
+
+// A program built with its sidecar, and what the reader says of it.
+type NamingProgram
+	var made as TestDirectory
+	var exe as String
+	var reader as mxdbg.MxdbgReader
+
+	// ofSource is a program of its own.
+	static function ofSource(name String, source String) returns Self
+		return NamingProgram.switched(name, source: source, coverage: false, switches: ast.RuntimeSwitches.none())
+	end 'ofSource'
+
+	static function switched(name String, source String, coverage bool, consumes switches ast.RuntimeSwitches) returns Self
+		let made = TestDirectory.make("tracenames", of: name)
+		let reader = sidecarBuildIn(made, source: source, of: name, target: hostTarget(), coverage: coverage, switches: switches)
+		let exe = stagedExecutable(made.path, name: name, target: hostTarget())
+		return Self{made: made, exe: exe, reader: reader}
+	end 'switched'
+
+	// ofRuntime is a test of the runtime, whose own functions are the runtime's to the sidecar.
+	static function ofRuntime(name String, source String, sanitizes bool = false) returns Self
+		let made = TestDirectory.make("tracenames", of: name)
+		var switches = ast.RuntimeSwitches.none()
+		switches.sanitizes = sanitizes
+		_ = switchedProbe(made, name: name, source: source, switches: switches, what: "trace names", describes: true)
+		let exe = stagedExecutable(made.path, name: name, target: hostTarget())
+		let reader = match consumes loadSidecar(exe) 'loaded'
+			loaded(r, _) gives r
+			refused(reason) gives panic("trace names: the sidecar of {name} is refused: {reason}")
+		end 'loaded'
+		return Self{made: made, exe: exe, reader: reader}
+	end 'ofRuntime'
+
+	// stderr is the standard error of a run that ends with exit code.
+	function stderr(what String, code ExitCode = backend.fatalExitCode) returns String
+		let out = ranProgram(exe, environment: StringArray.create(0), arguments: StringArray.create(0), what: "trace names: {what}")
+		if target.exitCodeOf(out.status) != code then panic("trace names: {what} ends with exit {target.exitCodeOf(out.status)}, not {code}: {out.stdout}{out.stderr}")
+		return out.stderr.clone()
+	end 'stderr'
+
+	function sidecar() returns String
+		return mxdbg.sidecarPathOf(exe)
+	end 'sidecar'
+
+	function ended(destructs self)
+		made.ended()
+	end 'ended'
+end 'NamingProgram'
+
+// NamedPlace is a line's place in the source, whose file is none where the sidecar gives none.
+type NamedPlace
+	var file as mxdbg.MxdbgIndex
+	var line as mxdbg.MxdbgIndex
+	var column as mxdbg.MxdbgIndex
+
+	static function make(file mxdbg.MxdbgIndex, line mxdbg.MxdbgIndex, column mxdbg.MxdbgIndex) returns Self
+		return Self{file: file, line: line, column: column}
+	end 'make'
+
+	// held is the place that three fields of a row give.
+	static function held(reader mxdbg.MxdbgReader, table mxdbg.MxdbgTable, row Count, file Count, line Count, column Count) returns Self
+		return make(reader.word(table, i: row, field: file), line: reader.word(table, i: row, field: line), column: reader.word(table, i: row, field: column))
+	end 'held'
+end 'NamedPlace'
+
+// pushLine adds the line of one function to a call's, unless its origin is hidden and hidden does not say to show it.
+function pushLine(mutates lines StringArray, reader mxdbg.MxdbgReader, name String, place NamedPlace, origin mxdbg.MxdbgIndex, hidden bool)
+	if not hidden and origin >= mxdbg.MxdbgOriginRuntime then return
+	let placed = "" if place.file == mxdbg.MxdbgNoSourceFile else " at {reader.place(place.file, line: place.line, column: place.column)}"
+	lines.push("  in {name}{placed}")
+end 'pushLine'
+
+// namedCallLines is the lines of the call at a code offset, those of hidden functions among them where hidden says.
+function namedCallLines(reader mxdbg.MxdbgReader, offset Count, hidden bool) returns StringArray
+	var lines = StringArray.create(0)
+	let found = reader.functionAt(offset)
+	if not found.isSome() then return lines
+	let f = found.unwrap()
+	var place = NamedPlace.make(mxdbg.MxdbgNoSourceFile, line: 0, column: 0)
+	match reader.rowAt(f, offset: offset) 'row'
+		some(r) then place = NamedPlace.held(reader, table: reader.lines, row: r, file: mxdbg.MxdbgLineFileId, line: mxdbg.MxdbgLineLine, column: mxdbg.MxdbgLineCol)
+		none then break
+	end 'row'
+	var site = reader.siteAt(offset)
+	while site.isSome() 'sites'
+		let s = site.clone().unwrap()
+		pushLine(lines, reader: reader, name: reader.nameOf(reader.sites, i: s), place: place, origin: reader.word(reader.sites, i: s, field: mxdbg.MxdbgInlineSiteOrigin), hidden: hidden)
+		place = NamedPlace.held(reader, table: reader.sites, row: s, file: mxdbg.MxdbgInlineSiteCallFileId, line: mxdbg.MxdbgInlineSiteCallLine, column: mxdbg.MxdbgInlineSiteCallCol)
+		let parent = reader.word(reader.sites, i: s, field: mxdbg.MxdbgInlineSiteParent)
+		site = Option.none if parent == mxdbg.MxdbgNoInlineSite else Option.some(parent as Count)
+	end 'sites'
+	pushLine(lines, reader: reader, name: reader.displayNameOf(f), place: place, origin: reader.word(reader.funcs, i: f, field: mxdbg.MxdbgFuncOrigin), hidden: hidden)
+	return lines
+end 'namedCallLines'
+
+// framedAt is whether the function at a code offset had made its frame there, for one that keeps a frame record and is not about to
+// return, as those are that the cases of namedBlocks stop.
+function framedAt(reader mxdbg.MxdbgReader, offset Count) returns bool
+	let found = reader.functionAt(offset)
+	if not found.isSome() then return false
+	let f = found.unwrap()
+	let into = try offset - (reader.word(reader.funcs, i: f, field: mxdbg.MxdbgFuncCodeStart) as Count) otherwise panic("trace names: a function that starts past its code")
+	return reader.word(reader.funcs, i: f, field: mxdbg.MxdbgFuncFrameSize) > 0 and into >= reader.word(reader.funcs, i: f, field: mxdbg.MxdbgFuncPrologueOffset) as Count
+end 'framedAt'
+
+// blockLines is the lines of a thread's block of names for the list of its calls, and shows is set where one names a call.
+function blockLines(reader mxdbg.MxdbgReader, items TraceItems, hidden bool, sets shows bool) returns StringArray
+	var lines = StringArray.create(0)
+	shows = false
+	let framed = items.count() > 0 and stoppedInFrame(reader, first: items.get(0))
+	for item in items 'items'
+		match item 'item'
+			call(offset, likely) then shows = pushCall(lines, called: namedCallLines(reader, offset: offset, hidden: hidden), likely: likely, framed: framed) or shows
+			outside then lines.push("  {outsideItem}")
+			leftOut(calls) then lines.push("{namedCallIndent}{leftOutLead}{calls} {leftOutMiddle} {leftOutEnd}")
+		end 'item'
+	end 'items'
+	return lines
+end 'blockLines'
+
+// stoppedInFrame is framedAt of the first item of a list.
+function stoppedInFrame(reader mxdbg.MxdbgReader, first TraceItem) returns bool
+	return match first 'first'
+		call(offset, _) gives framedAt(reader, offset: offset)
+		outside or
+		leftOut gives false
+	end 'first'
+end 'stoppedInFrame'
+
+// pushCall adds the lines of a call, a likely one marked and only where the stopped function has no frame, and is whether it has any.
+function pushCall(mutates lines StringArray, consumes called StringArray, likely bool, framed bool) returns bool
+	if called.count() == 0 or (likely and framed) then return false
+	var added = called
+	if likely 'marked'
+		let last = try added.pop() otherwise panic("trace names: a call with no line")
+		added.push("{last}{likelyMark}")
+	end 'marked'
+	lines.append(added)
+	return true
+end 'pushCall'
+
+// namedBlocks is the blocks of names that belong under the lists of the one trace in stderr, and after what follows its last list.
+type NamedBlocks
+	var blocks as String
+	var after as String
+
+	static function of(stderr String, reader mxdbg.MxdbgReader) returns Self
+		var blocks = ""
+		var after = ""
+		var inTrace = false
+		var traced = false
+		for line in linesKeepingEnds(stderr) 'lines'
+			let bare = lineBody(line)
+			let what = traceLineOf(bare, inTrace: inTrace)
+			inTrace = goesOnTrace(what) and not isNamesHead(bare)
+			if inTrace 'trace'
+				traced = true
+				blocks = "{blocks}{threadBlock(bare, reader: reader)}"
+			end 'trace' else if traced 'after'
+				after = "{after}{line}"
+			end 'after'
+		end 'lines'
+		return Self{blocks: blocks, after: after}
+	end 'of'
+end 'NamedBlocks'
+
+// threadBlock is the block of names of the thread whose line is given, empty for a line that lists no call.
+function threadBlock(line String, reader mxdbg.MxdbgReader) returns String
+	var parts = line.split(traceListLead)
+	var items as TraceItems
+	match consumes traceListOf(line) 'list'
+		calls(found) then items = found
+		wrong then return ""
+	end 'list'
+	_ = try parts.pop() otherwise panic("trace names: a line with no list")
+	var shows as bool
+	var lines = blockLines(reader, items: items, hidden: false, shows: shows)
+	var all as bool
+	if not shows then lines = blockLines(reader, items: items, hidden: true, shows: all)
+	if lines.count() == 0 then return ""
+	let head = parts.joined(separator: traceListLead)
+	return "{head}{namesHeadEnd}\n{lines.joined(separator: newlineText)}\n"
+end 'threadBlock'
+
+// requireCallsNamed holds what stderr writes after its lists to the names of their calls and then rest, and gives the names.
+function requireCallsNamed(program NamingProgram, stderr String, what String, rest String = "") returns String
+	let named = NamedBlocks.of(stderr, reader: program.reader)
+	table.assertEqStr(named.after, expected: "{named.blocks}{rest}", label: "trace names: what {what} writes after its lists, in {stderr}")
+	if named.blocks == "" then panic("trace names: {what} lists no call: {stderr}")
+	return named.blocks.clone()
+end 'requireCallsNamed'
+
+let plainSource = "typealias Integer = int(i64.min to i64.max)\n\nfunction processValue(n Integer) returns Integer\n\tif n < 0 then panic(\"processValue: negative input, got \{n\}\")\n\tif n > 1000 then return processValue(n - 1000)\n\treturn n\nend 'processValue'\n\nfunction descend(n Integer) returns Integer\n\tif n <= 0 then return processValue(0 - 3)\n\treturn try 1 + descend(n - 1) otherwise panic(\"out of range\")\nend 'descend'\n\nfunction main() returns ExitCode\n\treturn 0 if descend(0) == 0 else 1\nend 'main'\n"
+
+test 'a panic names its calls, an inlined one on its own line'
+	let program = NamingProgram.ofSource("plain", source: plainSource)
+	let names = requireCallsNamed(program, stderr: program.stderr("the plain sample"), what: "the plain sample")
+	program.ended()
+	table.assertEqStr(names, expected: "main thread:\n  in export::processValue at plain.maxon:4:16\n  in export::descend at plain.maxon:10:17\n  in export::main at plain.maxon:15:2\n", label: "the names of the plain sample")
+end 'a panic names its calls, an inlined one on its own line'
+
+test 'a panic 200 calls deep names 50, the number left out and 50'
+	let program = NamingProgram.ofSource("deep", source: "{depthType}{recursiveCall("down", last: "panic(\"reached\")")}{mainEnding("down(200)")}")
+	let stderr = program.stderr("a panic 200 calls deep")
+	let names = requireCallsNamed(program, stderr: stderr, what: "a panic 200 calls deep")
+	program.ended()
+	let sides = names.split(" {leftOutMiddle} {leftOutEnd}\n")
+	if sides.count() != 2 then panic("trace names: the names of a panic 200 calls deep leave calls out {sides.count()} times, less one: {names}")
+	let inner = sides.get(0).split("  {leftOutLead}")
+	let number = try inner.get(1) otherwise panic("trace names: the names leave out no number: {names}")
+	if stderr.split("{leftOutLead}{number} {leftOutMiddle} {leftOutEnd}").count() != 3 then panic("trace names: the offsets and the names leave out other numbers: {stderr}")
+	if sides.get(1).split("export::down").count() < 40 or not sides.get(1).contains("export::main") then panic("trace names: the outer calls are not named: {names}")
+end 'a panic 200 calls deep names 50, the number left out and 50'
+
+let twoThreadsSource = "typealias Integer = int(0 to 1000)\n\nfunction work(n Integer) returns Integer\n\tif n < 5 then panic(\"on a green thread\")\n\treturn n\nend 'work'\n\nfunction main() returns ExitCode\n\tlet work = async work(3)\n\treturn 0 if await work == 0 else 1\nend 'main'\n"
+
+test 'each green thread that lists calls is named after every list'
+	let program = NamingProgram.ofSource("threads", source: twoThreadsSource)
+	let names = requireCallsNamed(program, stderr: program.stderr("a panic on a green thread"), what: "a panic on a green thread")
+	program.ended()
+	requireInOrder(names, parts: ["green thread 0x", ", id 2:\n  in export::work at threads.maxon:4:16\n", "green thread 0x", " ns ago or less:\n", "  in export::main at threads.maxon:10:2\n"], what: "the names of two threads")
+end 'each green thread that lists calls is named after every list'
+
+// dumpedSource is a test of the runtime that asks for its own dump.
+let dumpedSource = "function main() returns ExitCode\n\tsleepMs(0)\n\tif not askDump(osProcessId()) then panic(\"no dump asked\")\n\twhile true 'dumped'\n\t\tfreezeWait()\n\tend 'dumped'\n\treturn 1\nend 'main'\n"
+
+test 'a dump names its threads before its footer'
+	let program = NamingProgram.ofRuntime("dump", source: dumpedSource)
+	_ = requireCallsNamed(program, stderr: program.stderr("a dump"), what: "a dump", rest: "maxon: SIGQUIT: end of runtime state\n")
+	program.ended()
+end 'a dump names its threads before its footer'
+
+// framedReturn is a test of the runtime that faults in a function which has made its frame and saved a register that holds an
+// address in the code, the likely caller of a leaf where it is found at the stack pointer.
+let framedReturn = "function main() returns ExitCode\n\treturn 0 if __Raw.callCode1(__Raw.codeAddress(\"caller\"), arg1: 0) == 0 else 1\nend 'main'\n\nfunction caller(nowhere Count) returns Count\n\tlet place = __Raw.frameBuffer(8)\n\t__Raw.storeWord(place, offset: 0, value: __Raw.wrappingAdd(__Raw.codeAddress(\"unreached\"), right: 2))\n\tlet held = __Raw.loadAcquire(place, offset: 0)\n\tlet read = __Raw.callCode1(__Raw.codeAddress(\"faulting\"), arg1: nowhere)\n\treturn __Raw.wrappingAdd(read, right: held)\nend 'caller'\n\nfunction faulting(nowhere Count) returns Count\n\tlet read = __Raw.loadWord(nowhere, offset: 0)\n\treturn __Raw.wrappingAdd(__Raw.callCode1(__Raw.codeAddress(\"unreached\"), arg1: read), right: read)\nend 'faulting'\n\nfunction unreached(read Count) returns Count\n\treturn __Raw.wrappingAdd(read, right: 1)\nend 'unreached'\n"
+
+test 'a fault in a leaf names its likely caller, and one in a function with a frame does not'
+	let leaf = NamingProgram.ofRuntime("leaf", source: faultingSource(leafFaults))
+	let marked = requireCallsNamed(leaf, stderr: leaf.stderr("a fault in a leaf"), what: "a fault in a leaf")
+	leaf.ended()
+	requireInOrder(marked, parts: ["::faulting at ", "::caller at ", "?\n", "::main at "], what: "the names of a fault in a leaf")
+	let framed = NamingProgram.ofRuntime("framed", source: framedReturn)
+	let stderr = framed.stderr("a fault in a function with a frame")
+	let unmarked = requireCallsNamed(framed, stderr: stderr, what: "a fault in a function with a frame")
+	framed.ended()
+	if unmarked.contains("?") then panic("trace names: a fault in a function with a frame names a likely caller: {stderr}")
+	// arm64 finds a leaf's caller in its link register alone, where a call before the fault would have to leave another.
+	if hostTarget().arch == ast.TargetArch.x64 and not stderr.contains("? ") then panic("trace names: the fault lists no likely caller to leave out: {stderr}")
+end 'a fault in a leaf names its likely caller, and one in a function with a frame does not'
+
+// stopsSource is what the tests of the runtime below share: registers in a room of their own, zero until they are stored, for code
+// that was stopped at a place, whose stack pointer is at a return into caller and whose chain is one record that returns into main.
+let stopsSource = "function stopped(room Count, place Count) returns Count\n\tlet stack = __Raw.wrappingAdd(room, right: 4096)\n\tlet returned = __Raw.wrappingAdd(__Raw.codeAddress(\"caller\"), right: 2)\n\t__Raw.storeWord(stack, offset: 0, value: returned)\n\t__Raw.storeWord(stack, offset: 72, value: __Raw.wrappingAdd(__Raw.codeAddress(\"main\"), right: 2))\n\t#if os(Windows)\n\t\t__Raw.storeWord(room, offset: windowsContextRipOffset, value: place)\n\t\t__Raw.storeWord(room, offset: windowsContextRspOffset, value: stack)\n\t#else\n\t\t#if os(macOS)\n\t\t\t__Raw.storeWord(room, offset: macosUcontextMcontextOffset, value: __Raw.wrappingAdd(room, right: 2048))\n\t\t\t__Raw.storeWord(__Raw.wrappingAdd(room, right: 2048), offset: macosMcontextLrOffset, value: returned)\n\t\t#else\n\t\t\t#if arch(arm64)\n\t\t\t\t__Raw.storeWord(room, offset: linuxArm64UcontextLrOffset, value: returned)\n\t\t\t#endif\n\t\t#endif\n\t\t__Raw.storeWord(signalRegisterAddress(room, register: SignalRegister.pc), offset: 0, value: place)\n\t\t__Raw.storeWord(signalRegisterAddress(room, register: SignalRegister.sp), offset: 0, value: stack)\n\t#endif\n\treturn stack\nend 'stopped'\n\nfunction caller(n Count) returns Count\n\treturn __Raw.wrappingAdd(__Raw.callCode1(__Raw.codeAddress(\"unreached\"), arg1: n), right: 1)\nend 'caller'\n\nfunction unreached(n Count) returns Count\n\treturn __Raw.wrappingAdd(n, right: 1)\nend 'unreached'\n"
+
+// returningMain lists caller by name twice, as stopped at the instruction that gives its frame back and at the return behind it, the
+// only place in it where its own frame is gone: leave and ret on x64, ldp of the frame record and ret on arm64.
+let returningMain = "function main() returns ExitCode\n\tlet room = pagesReserve(8192)\n\tlet line = namesLine(traceLine(__Raw.frameBuffer(traceListBytes)))\n\tif line == noLine or room == 0 then return 3\n\tvar at = __Raw.codeAddress(\"caller\")\n\t#if arch(arm64)\n\t\tlet step = 4 as Count\n\t\twhile __Raw.loadWord32(at, offset: 4) != 0xD65F03C0 'seek'\n\t\t\tat = __Raw.wrappingAdd(at, right: step)\n\t\tend 'seek'\n\t#else\n\t\tlet step = 1 as Count\n\t\twhile __Raw.loadByte(at, offset: 0) as Count != 0xC9 or __Raw.loadByte(at, offset: 1) as Count != 0xC3 'seek'\n\t\t\tat = __Raw.wrappingAdd(at, right: step)\n\t\tend 'seek'\n\t#endif\n\tfor i in 0 upto 2 'places'\n\t\tlet place = __Raw.wrappingAdd(at, right: i * step)\n\t\tlet stack = stopped(room, place: place)\n\t\t__Raw.storeWord32(line, offset: 0, value: 0x3A74612E)\n\t\ttraceFrames(line, at: 4, first: place, registers: room, fp: __Raw.wrappingAdd(stack, right: 64), low: stack, high: __Raw.wrappingAdd(stack, right: 4096))\n\tend 'places'\n\treturn 0\nend 'main'\n\n"
+
+test 'code stopped where its frame is given back already names its likely caller'
+	let program = NamingProgram.ofRuntime("returning", source: "{returningMain}{stopsSource}")
+	let stderr = program.stderr("a program that lists a returning function", code: 0)
+	program.ended()
+	let lists = stderr.split(".at:\n")
+	if lists.count() != 3 then panic("trace names: a returning function is not listed twice: {stderr}")
+	for i in 0 upto 2 'lists'
+		let lines = lists.get(i + 1).lines()
+		if lines.count() != 2 + i or not lines.get(0).contains("::caller") or not lines.get(1 + i).contains("::main") then panic("trace names: list {i} of a returning function is another: {stderr}")
+		if i == 1 and (not lines.get(1).contains("::caller") or not lines.get(1).endsWith("?")) then panic("trace names: a returning function's caller is not named as likely: {stderr}")
+	end 'lists'
+end 'code stopped where its frame is given back already names its likely caller'
+
+// savingLeaf faults in a leaf that keeps more values than the registers it may use without saving any, so on x64 it pushes some, and
+// makes no frame record.
+let savingLeaf = "function faulting(nowhere Count) returns Count\n\tlet p = __Raw.codeAddress(\"main\")\n\tlet a = __Raw.loadAcquire(p, offset: 0)\n\tlet b = __Raw.loadAcquire(p, offset: 0)\n\tlet c = __Raw.loadAcquire(p, offset: 0)\n\tlet d = __Raw.loadAcquire(p, offset: 0)\n\tlet e = __Raw.loadAcquire(p, offset: 0)\n\tlet f = __Raw.loadAcquire(p, offset: 0)\n\tlet g = __Raw.loadAcquire(p, offset: 0)\n\tlet h = __Raw.loadAcquire(p, offset: 0)\n\tlet i = __Raw.loadAcquire(p, offset: 0)\n\tlet j = __Raw.loadAcquire(p, offset: 0)\n\tlet k = __Raw.loadAcquire(p, offset: 0)\n\tlet read = __Raw.loadAcquire(nowhere, offset: 0)\n\treturn a xor (b shr 1) xor (c shr 2) xor (d shr 3) xor (e shr 4) xor (f shr 5) xor (g shr 6) xor (h shr 7) xor (i shr 8) xor (j shr 9) xor (k shr 10) xor read\nend 'faulting'\n"
+
+test 'a fault in a leaf that saves registers names its likely caller'
+	let program = NamingProgram.ofRuntime("saving", source: faultingSource(savingLeaf))
+	let stderr = program.stderr("a fault in a leaf that saves registers")
+	program.ended()
+	requireInOrder(stderr, parts: ["?", "main thread:\n", "::faulting at ", "::caller at ", "?\n", "::main at "], what: "a fault in a leaf that saves registers")
+end 'a fault in a leaf that saves registers names its likely caller'
+
+// outsideCalls are the lengths of two lists of calls outside the code that are longer than the line they are made in: one that ends
+// anywhere, and one whose last part is as long as the head it is made behind.
+let outsideCalls = [61, 44] as project.CountList
+
+let outsideSource = "function main() returns ExitCode\n\tlet stack = pagesReserve(4096)\n\tlet line = namesLine(traceLine(__Raw.frameBuffer(traceListBytes)))\n\tif line == noLine or stack == 0 then return 3\n\tfor i in 0 upto 256 'records'\n\t\tlet at = __Raw.wrappingAdd(stack, right: i * 16)\n\t\t__Raw.storeWord(at, offset: 0, value: __Raw.wrappingAdd(at, right: 16))\n\t\t__Raw.storeWord(at, offset: 8, value: 0x5000)\n\tend 'records'\n\tfor calls in [61, 44] 'lists'\n\t\tfor i in 0 upto 20 'head'\n\t\t\t__Raw.storeByte(line, offset: i, value: 0x2E)\n\t\tend 'head'\n\t\ttraceFrames(line, at: 20, first: 0x6000, registers: noRegisters, fp: stack, low: stack, high: __Raw.wrappingAdd(stack, right: (calls - 1) * 16))\n\tend 'lists'\n\treturn 0\nend 'main'\n"
+
+test 'a list longer than its line with no call of the program is written once and whole'
+	let program = NamingProgram.ofRuntime("outsides", source: outsideSource)
+	let stderr = program.stderr("a program that lists calls outside its code", code: 0)
+	program.ended()
+	var wanted = ""
+	for calls in outsideCalls 'lists'
+		wanted = "{wanted}{".".repeated(20)}{"\n  {outsideItem}".repeated(calls)}\n"
+	end 'lists'
+	table.assertEqStr(stderr, expected: wanted, label: "trace names: the lists of calls outside")
+end 'a list longer than its line with no call of the program is written once and whole'
+
+// likelyFlushedSource names a likely caller whose line is longer than the line's end lets it start behind another, from a place of the
+// line that is as far as the caller's own line is long.
+function likelyFlushedSource() returns String
+	let source = "function main() returns ExitCode\n\tlet room = pagesReserve(8192)\n\tlet line = namesLine(traceLine(__Raw.frameBuffer(traceListBytes)))\n\tif line == noLine or room == 0 then return 3\n\tlet stack = stopped(room, place: __Raw.codeAddress(\"unreached\"))\n\t__Raw.storeWord(line, offset: traceStateOffset, value: allShown)\n\tlet alike = nameCall(__Raw.wrappingSub(line, right: namesLineOffset), at: 0, place: __Raw.wrappingAdd(__Raw.codeAddress(\"caller\"), right: 1))\n\tif alike < traceLineMost then return 4\n\t_ = traceCall(line, at: 0, place: __Raw.codeAddress(\"unreached\"))\n\tlet marked = traceLikely(line, at: alike, first: __Raw.codeAddress(\"unreached\"), registers: room, fp: 0, low: stack, high: __Raw.wrappingAdd(stack, right: 4096))\n\treturn 0 if marked == __Raw.wrappingAdd(alike, right: 1) and __Raw.loadByte(line, offset: alike) == likelyMark else 5\nend 'main'\n\n{stopsSource}"
+	return source.split("caller").joined(separator: "caller".repeated(80))
+end 'likelyFlushedSource'
+
+test 'a likely caller keeps its mark where its line is as long as what was written out before it'
+	let program = NamingProgram.ofRuntime("flushed", source: likelyFlushedSource())
+	_ = program.stderr("a program that names a likely caller behind a full line", code: 0)
+	program.ended()
+end 'a likely caller keeps its mark where its line is as long as what was written out before it'
+
+test 'a thread with none but the runtime s calls names them all'
+	let program = NamingProgram.ofRuntime("runtime", source: failsOnThreadSource)
+	let names = requireCallsNamed(program, stderr: program.stderr("a failure on a thread of the scheduler"), what: "a failure on a thread of the scheduler")
+	program.ended()
+	requireInOrder(names, parts: ["runtime stack:\n", "::failsAtOnce at ", "  in rt.", "green thread 0x"], what: "the names of a runtime stack")
+	// The program's own functions show, and the runtime's that called them do not.
+	let own = NamingProgram.ofSource("own", source: plainSource)
+	let shown = requireCallsNamed(own, stderr: own.stderr("the plain sample"), what: "the plain sample")
+	own.ended()
+	if shown.contains("runtime::") or shown.contains("rt.") then panic("trace names: a thread with calls of the program names the runtime's: {shown}")
+end 'a thread with none but the runtime s calls names them all'
+
+// leavesSource is a test of the runtime that calls the code at an address where the program has none.
+let leavesSource = "function main() returns ExitCode\n\treturn 0 if __Raw.callCode1(4096, arg1: 0) == 0 else 1\nend 'main'\n"
+
+test 'a call of code outside the program gives a line outside'
+	let program = NamingProgram.ofRuntime("outside", source: leavesSource)
+	let names = requireCallsNamed(program, stderr: program.stderr("a call outside the program"), what: "a call outside the program")
+	program.ended()
+	requireInOrder(names, parts: ["main thread:\n  outside\n", "::main at "], what: "the names of a call outside the program")
+end 'a call of code outside the program gives a line outside'
+
+// The slots of the sidecar's header that hold where a section starts, as the format's rows of abi.tsv give them: the string pool, the
+// files, functions, lines, locals, types, coverage points, fields, inline sites, inline ranges, constants, globals, layout figures
+// and held elements. A slot's second half is its section's count.
+let poolSlot = 32 as Count
+
+let fileSlot = 40 as Count
+
+let functionSlot = 48 as Count
+
+let lineSlot = 56 as Count
+
+let siteSlot = 96 as Count
+
+let rangeSlot = 104 as Count
+
+let sectionSlots = [poolSlot, fileSlot, functionSlot, lineSlot, 64, 72, 80, 88, siteSlot, rangeSlot, 112, 128, 136, 160] as project.CountList
+
+let slotCountOffset = 4 as Count
+
+let sidecarHeaderBytes = 168 as Count
+
+let versionSlot = 8 as Count
+
+let buildSlot = 16 as Count
+
+// The records that the cases break, by their size and the places of their words.
+let functionRecordBytes = 56 as Count
+
+let functionNameLength = 44 as Count
+
+let functionNameOffset = 40 as Count
+
+let rowBytes = 20 as Count
+
+let rowFile = 4 as Count
+
+let siteBytes = 28 as Count
+
+let siteParent = 8 as Count
+
+let allOnes = 0xFFFFFFFF as Count
+
+// recordWord is where a word is of the record of an index in a section.
+function recordWord(section Count, index Count, size Count, field Count) returns Count
+	return try section + index * size + field otherwise panic("trace names: a record past memory")
+end 'recordWord'
+
+let wordBytesHere = 4 as Count
+
+// halfWordAt is the word of 4 bytes at a place of bytes.
+function halfWordAt(bytes ByteArray, at Count) returns Count
+	var word = 0 as Count
+	for i in 0 upto wordBytesHere 'bytes'
+		word = word or ((try bytes.get(sumCounts(at, b: i)) otherwise panic("trace names: no byte {at} and {i} of the sidecar")) as Count) shl (8 * i)
+	end 'bytes'
+	return word
+end 'halfWordAt'
+
+function putHalfWord(mutates bytes ByteArray, at Count, value Count)
+	for i in 0 upto wordBytesHere 'bytes'
+		try bytes.set(sumCounts(at, b: i), value: ((value shr (8 * i)) and 255) as Byte) otherwise panic("trace names: no byte {at} and {i} of the sidecar")
+	end 'bytes'
+end 'putHalfWord'
+
+// countAt is how many records the section of a slot has.
+function countAt(bytes ByteArray, slot Count) returns Count
+	return halfWordAt(bytes, at: sumCounts(slot, b: slotCountOffset))
+end 'countAt'
+
+// putInRecords writes value at a field of every record of the section of a slot.
+function putInRecords(mutates bytes ByteArray, slot Count, size Count, field Count, value Count)
+	let start = halfWordAt(bytes, at: slot)
+	for i in 0 upto countAt(bytes, slot: slot) 'records'
+		putHalfWord(bytes, at: recordWord(start, index: i, size: size, field: field), value: value)
+	end 'records'
+end 'putInRecords'
+
+function firstBytes(bytes ByteArray, count Count) returns ByteArray
+	var first = ByteArray.create(0)
+	for i in 0 upto count 'bytes'
+		first.push(try bytes.get(i) otherwise panic("trace names: a cut past the sidecar"))
+	end 'bytes'
+	return first
+end 'firstBytes'
+
+// offsetsAlone is the standard error of program without its sidecar, which this removes.
+function offsetsAlone(program NamingProgram) returns String
+	try File.delete(try FilePath.from(program.sidecar()) otherwise panic("trace names: the sidecar has no path")) otherwise panic("trace names: the sidecar stays")
+	let stderr = program.stderr("the program without a sidecar")
+	if stderr.contains("\n  ") or not stderr.contains("\nmain thread: 0x") then panic("trace names: a program without a sidecar writes more than its offsets: {stderr}")
+	return stderr
+end 'offsetsAlone'
+
+test 'a sidecar that is missing, cut short at each table or of another version gives the offsets alone'
+	let program = NamingProgram.ofSource("cut", source: plainSource)
+	let whole = fileBytes(program.sidecar())
+	let alone = offsetsAlone(program)
+	var cuts = [0, 5, versionSlot, sidecarHeaderBytes, table.predecessor(whole.count())] as project.CountList
+	var starts = project.CountList.create(0)
+	for slot in sectionSlots 'slots'
+		starts.push(halfWordAt(whole, at: slot))
+	end 'slots'
+	starts.push(whole.count())
+	starts.sort()
+	for i in 0 upto table.predecessor(starts.count()) 'sections'
+		cuts.push(starts.get(i))
+		cuts.push(starts.get(i) + (starts.get(i + 1) - starts.get(i)) / 2)
+	end 'sections'
+	for cut in cuts 'cuts'
+		writeFileBytes(program.sidecar(), bytes: firstBytes(whole, count: cut))
+		table.assertEqStr(program.stderr("the program with a cut sidecar"), expected: alone, label: "trace names: a sidecar cut at {cut} of {whole.count()}")
+	end 'cuts'
+	for at in [0, versionSlot] as project.CountList 'words'
+		var other = whole.clone()
+		putHalfWord(other, at: at, value: try halfWordAt(other, at: at) - 1 otherwise panic("trace names: a word of 0"))
+		writeFileBytes(program.sidecar(), bytes: other)
+		table.assertEqStr(program.stderr("the program with another word"), expected: alone, label: "trace names: a sidecar with another word at {at}")
+	end 'words'
+	program.ended()
+end 'a sidecar that is missing, cut short at each table or of another version gives the offsets alone'
+
+test 'a sidecar of another build gives one line that names its build'
+	let program = NamingProgram.ofSource("other", source: plainSource)
+	var other = fileBytes(program.sidecar())
+	let alone = offsetsAlone(program)
+	putHalfWord(other, at: buildSlot, value: 0x5B4D1300)
+	putHalfWord(other, at: buildSlot + slotCountOffset, value: 0xC01A77E2)
+	writeFileBytes(program.sidecar(), bytes: other)
+	table.assertEqStr(program.stderr("the program with another build's sidecar"), expected: "{alone}no names, the .mxdbg sidecar is of build c01a77e25b4d1300\n", label: "trace names: a sidecar of another build")
+	program.ended()
+end 'a sidecar of another build gives one line that names its build'
+
+test 'a name that the line has no room for is left out, and its place is kept'
+	var long = "f"
+	for _ in 0 upto 12 'doublings'
+		long = "{long}{long}"
+	end 'doublings'
+	let program = NamingProgram.ofSource("long", source: "function {long}() returns ExitCode\n\tpanic(\"reached\")\nend '{long}'\n{mainEnding("{long}()")}")
+	let stderr = program.stderr("a panic in a function of a very long name")
+	program.ended()
+	requireInOrder(stderr, parts: ["\nmain thread:\n  in  at long.maxon:2:", "\n  in export::main at long.maxon:"], what: "the names of a function of a very long name")
+	match consumes splitTraces(stderr) 'split'
+		parted(traces, _) then table.assertEqStr((try traces.get(0) otherwise panic("trace names: no trace in {stderr}")).names.get(0).joined(separator: "|"), expected: "in |in export::main", label: "the reader s names of a call without a name")
+		malformed(reason) then panic("trace names: the reader refuses the names: {reason}")
+	end 'split'
+end 'a name that the line has no room for is left out, and its place is kept'
+
+// namingMostMs is far more than the 2 seconds after which naming ends, and far less than a run may take.
+let namingMostMs = 5000 as Count
+
+// requireOffsetsWhole holds the run of program with the bytes given for its sidecar to exit 2, in time, with its offsets whole.
+function requireOffsetsWhole(program NamingProgram, sidecar ByteArray, alone String, what String)
+	writeFileBytes(program.sidecar(), bytes: sidecar)
+	let started = Clock.nowMs()
+	let stderr = program.stderr(what)
+	let took = Clock.elapsedMs(started)
+	if not stderr.startsWith(alone) then panic("trace names: {what} breaks the offsets: {stderr}")
+	if took as Count > namingMostMs then panic("trace names: {what} takes {took} ms")
+end 'requireOffsetsWhole'
+
+test 'a broken sidecar of the right build ends the program all the same'
+	let program = NamingProgram.ofSource("broken", source: plainSource)
+	let whole = fileBytes(program.sidecar())
+	let alone = offsetsAlone(program)
+	var cycle = whole.clone()
+	let sites = countAt(whole, slot: siteSlot)
+	if sites == 0 then panic("trace names: the program inlines no call")
+	for i in 0 upto sites 'sites'
+		putHalfWord(cycle, at: recordWord(halfWordAt(whole, at: siteSlot), index: i, size: siteBytes, field: siteParent), value: i)
+	end 'sites'
+	requireOffsetsWhole(program, sidecar: cycle, alone: alone, what: "sites that are their own parents")
+	var upwards = whole.clone()
+	putInRecords(upwards, slot: siteSlot, size: siteBytes, field: siteParent, value: table.predecessor(sites))
+	requireOffsetsWhole(program, sidecar: upwards, alone: alone, what: "sites whose parents come after them")
+	var files = whole.clone()
+	putInRecords(files, slot: lineSlot, size: rowBytes, field: rowFile, value: countAt(whole, slot: fileSlot))
+	requireOffsetsWhole(program, sidecar: files, alone: alone, what: "a file past the table")
+	var longs = whole.clone()
+	putInRecords(longs, slot: functionSlot, size: functionRecordBytes, field: functionNameLength, value: allOnes)
+	requireOffsetsWhole(program, sidecar: longs, alone: alone, what: "names of 4 GB")
+	var far = whole.clone()
+	putInRecords(far, slot: functionSlot, size: functionRecordBytes, field: functionNameOffset, value: allOnes)
+	requireOffsetsWhole(program, sidecar: far, alone: alone, what: "names past the pool")
+	for slot in [fileSlot, functionSlot, lineSlot, siteSlot, rangeSlot] as project.CountList 'slots'
+		for word in [slot, sumCounts(slot, b: slotCountOffset)] as project.CountList 'words'
+			var huge = whole.clone()
+			putHalfWord(huge, at: word, value: allOnes)
+			requireOffsetsWhole(program, sidecar: huge, alone: alone, what: "all ones at {word} of the header")
+		end 'words'
+	end 'slots'
+	program.ended()
+end 'a broken sidecar of the right build ends the program all the same'
+
+// damageRuns is how many sidecars the next case damages, each at up to damageMost places that the drawn numbers pick.
+let damageRuns = 200 as Count
+
+let damageMost = 24 as Count
+
+// drawn is the next number, below a bound, of Knuth's generator of 32 bits, without its low bits, which go round in short turns.
+function drawn(mutates state Count, below Count) returns Count
+	state = (try state * 1664525 + 1013904223 otherwise panic("trace names: a draw past a word")) mod 0x100000000
+	return try (state shr 8) mod below otherwise panic("trace names: a draw below 0")
+end 'drawn'
+
+test 'a sidecar with bytes changed anywhere ends the program with its offsets whole'
+	let program = NamingProgram.ofSource("damaged", source: plainSource)
+	let whole = fileBytes(program.sidecar())
+	let alone = offsetsAlone(program)
+	var state = 915 as Count
+	for run in 0 upto damageRuns 'runs'
+		var damaged = whole.clone()
+		// Half of them change the header and the tables that naming reads first, where a change is met.
+		let reach = whole.count() if run mod 2 == 0 else sidecarHeaderBytes
+		for _ in 0 upto drawn(state, below: damageMost) + 1 'bytes'
+			let at = drawn(state, below: reach)
+			// The magic, the version and the build ID stay, or nothing is read past them.
+			if at < buildSlot + 8 then continue 'bytes'
+			let value = drawn(state, below: 256) and 255
+			try damaged.set(at, value: value as Byte) otherwise panic("trace names: no byte {at} of the sidecar")
+		end 'bytes'
+		requireOffsetsWhole(program, sidecar: damaged, alone: alone, what: "damaged sidecar {run}")
+	end 'runs'
+	program.ended()
+end 'a sidecar with bytes changed anywhere ends the program with its offsets whole'
+
+test 'a sidecar that is a directory, or a pipe that nobody writes, holds nothing up'
+	let program = NamingProgram.ofSource("pipe", source: plainSource)
+	let alone = offsetsAlone(program)
+	makeTestDirectory(program.sidecar())
+	table.assertEqStr(program.stderr("the program with a directory for a sidecar"), expected: alone, label: "trace names: a directory")
+	if hostTarget().system != ast.TargetSystem.windows 'pipes'
+		let piped = NamingProgram.ofSource("piped", source: plainSource)
+		let pipedAlone = offsetsAlone(piped)
+		let made = try Subprocess.run(Executable.name("mkfifo"), arguments: [piped.sidecar()], deadline: 10000) otherwise panic("trace names: mkfifo did not run")
+		if made.exitCode() != 0 then panic("trace names: mkfifo fails: {made.stderr}")
+		table.assertEqStr(piped.stderr("the program with a pipe for a sidecar"), expected: pipedAlone, label: "trace names: a pipe")
+		piped.ended()
+	end 'pipes'
+	program.ended()
+end 'a sidecar that is a directory, or a pipe that nobody writes, holds nothing up'
+
+// timedSource is a test of the runtime that names main twice, once within the time and once with the time over.
+let timedSource = "function main() returns ExitCode\n\tlet line = namesLine(traceLine(__Raw.frameBuffer(traceListBytes)))\n\tif line == noLine then return 3\n\tfor time in 0 upto 2 'times'\n\t\t__Raw.storeWord32(line, offset: 0, value: 0x3A74612E)\n\t\ttraceFrames(line, at: 4, first: __Raw.codeAddress(\"main\"), registers: noRegisters, fp: 0, low: 0, high: 0)\n\t\t__Raw.storeWord(__Raw.wrappingSub(line, right: namesLineOffset), offset: namesDeadlineOffset, value: 1)\n\tend 'times'\n\treturn 0\nend 'main'\n"
+
+test 'naming stops when its time is over'
+	let program = NamingProgram.ofRuntime("timed", source: timedSource)
+	let stderr = program.stderr("a program that names main twice", code: 0)
+	program.ended()
+	if stderr.lines().count() != 2 or not stderr.startsWith(".at:\n  in ") or not stderr.contains("::main at ") then panic("trace names: main is not named once, with its head: {stderr}")
+end 'naming stops when its time is over'
+
+// The room that no system maps, for a naming that faults.
+let namesUnmapped = "\t_ = nameCall(0x800000000000, at: 0, place: __Raw.codeAddress(\"main\"))\n\treturn 1\nend 'main'\n"
+
+// writesTheDump makes main's thread the writer of the dump, which SIGQUIT's handler does before it lists.
+let writesTheDump = "function main() returns ExitCode\n\tsleepMs(0)\n\tlet context = __Raw.threadContext()\n\t__Raw.storeWord(schedulerOfThread(), offset: schedDumpOffset, value: context or set)\n"
+
+test 'a fault while the calls are named ends the program with 2'
+	for (i, begun) in [endingBegun, writesTheDump].enumerated() 'endings'
+		expectOneLine(probeRun("naming-fault-{i}", source: "{begun}{namesUnmapped}", sanitizes: false, options: ""), exit: backend.fatalExitCode, start: "panic: nil pointer or invalid memory access at rip=0x")
+	end 'endings'
+end 'a fault while the calls are named ends the program with 2'
+
+// refusedReadFaults has the system send SIGSYS for every read of a file at an offset, by a filter of the process s own system
+// calls (seccomp), which naming alone makes here, and then reads address 0, the 0 that the call which set the filter gives.
+let refusedReadFaults = "function main() returns ExitCode\n\tlet filter = __Raw.frameBuffer(48)\n\t__Raw.storeWord(filter, offset: 0, value: 0x20)\n\t__Raw.storeWord32(filter, offset: 8, value: 0x01000015)\n\t__Raw.storeWord32(filter, offset: 12, value: linuxSysPread64)\n\t__Raw.storeWord(filter, offset: 16, value: 0x0003000000000006)\n\t__Raw.storeWord(filter, offset: 24, value: 0x7FFF000000000006)\n\t__Raw.storeWord(filter, offset: 32, value: 4)\n\t__Raw.storeWord(filter, offset: 40, value: filter)\n\tif __Raw.syscall5(linuxSysPrctl, arg1: 38, arg2: 1, arg3: 0, arg4: 0, arg5: 0) != 0 then return 3\n\tlet nowhere = __Raw.syscall3(linuxSysPrctl, arg1: 22, arg2: 2, arg3: __Raw.wrappingAdd(filter, right: 32))\n\treturn 0 if __Raw.loadWord(nowhere, offset: 0) == 0 else 1\nend 'main'\n"
+
+test 'a fault while the calls are named after a real fault ends the program with 2'
+	// Only Linux lets a program fail a call of the naming s own.
+	if hostTarget().system != ast.TargetSystem.linux then return
+	for (name, start) in [("refused-alone", ""), ("refused-scheduled", "\tsleepMs(0)\n")] 'programs'
+		let source = refusedReadFaults.split("returns ExitCode\n").joined(separator: "returns ExitCode\n{start}")
+		let program = NamingProgram.ofRuntime(name, source: source)
+		let stderr = program.stderr("a fault while the calls of a fault are named")
+		program.ended()
+		let lines = stderr.lines()
+		let list = "main thread: 0x" if start == "" else "green thread 0x"
+		let wanted = ["panic: nil pointer or invalid memory access at rip=0x", "stack trace, build ", list, "fatal error: signal 0x1f during the fatal path at rip=0x"]
+		if lines.count() != wanted.count() then panic("trace names: {name} does not write one list of offsets and the last line: {stderr}")
+		for i in 0 upto wanted.count() 'lines'
+			if not lines.get(i).startsWith(wanted.get(i)) then panic("trace names: line {i} of {name} is another: {stderr}")
+		end 'lines'
+	end 'programs'
+end 'a fault while the calls are named after a real fault ends the program with 2'
+
+// brokenHeapSource is a test of the runtime for Windows that writes over the header of the process's own heap, which the open of a
+// file may use, and panics.
+let brokenHeapSource = "function main() returns ExitCode\n\tlet heap = __Raw.callImport0(\"GetProcessHeap\")\n\tfor word in 0 upto 64 'words'\n\t\t__Raw.storeWord(heap, offset: frameWordsBytes(word), value: 0x4141414141414141)\n\tend 'words'\n\tpanic(\"the heap is broken\")\nend 'main'\n"
+
+test 'a panic with a broken process heap ends with 2'
+	if hostTarget().system != ast.TargetSystem.windows then return
+	let program = NamingProgram.ofRuntime("heap", source: brokenHeapSource)
+	let stderr = program.stderr("a panic with a broken process heap")
+	program.ended()
+	requireInOrder(stderr, parts: [": the heap is broken\nstack trace, build ", "\nmain thread: 0x"], what: "a panic with a broken process heap")
+end 'a panic with a broken process heap ends with 2'
+
+test 'a program built with --sanitize, --coverage or --heap-profile names its calls and writes its files'
+	for (coverage, profiles) in [(true, false), (false, true)] 'builds'
+		var switches = ast.RuntimeSwitches.none()
+		switches.profilesHeap = profiles
+		let program = NamingProgram.switched("counted", source: plainSource, coverage: coverage, switches: switches)
+		_ = requireCallsNamed(program, stderr: program.stderr("a panic of a build that writes a file"), what: "a panic of a build that writes a file")
+		let file = mxdbg.mxcovPathOf(program.exe) if coverage else mxdbg.mxheapPathOf(program.exe)
+		let written = File.exists(try FilePath.from(file) otherwise panic("trace names: {file} is not a path"))
+		program.ended()
+		if not written then panic("trace names: the program wrote no {file}")
+	end 'builds'
+	let sanitized = NamingProgram.ofRuntime("sanitized", source: "function main() returns ExitCode\n\tlet frozen = frozenFreeze(0)\n\t_ = sanitizeRelease(frozen)\n\t_ = sanitizeRelease(frozen)\n\treturn 0\nend 'main'\n", sanitizes: true)
+	let stderr = sanitized.stderr("a report of the sanitizer", code: backend.sanitizerExitCode)
+	if not stderr.startsWith("sanitizer: ") then panic("trace names: no report of the sanitizer: {stderr}")
+	_ = requireCallsNamed(sanitized, stderr: stderr, what: "a report of the sanitizer")
+	sanitized.ended()
+end 'a program built with --sanitize, --coverage or --heap-profile names its calls and writes its files'

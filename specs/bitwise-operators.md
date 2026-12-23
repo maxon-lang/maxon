@@ -557,9 +557,8 @@ end 'main'
 ```stderr
 panic at shift-by-negative-runtime-count-panics.test:5: negative shift count
 Stack trace:
-  in shiftLeft
-  in main
-  in mrt_start
+  in export::shiftLeft
+  in export::main
 ```
 ```exitcode
 2
@@ -1246,8 +1245,7 @@ end 'main'
 ```stderr
 panic at an-and-does-not-launder-an-unproven-merge-into-a-proof.test:10: out of range
 Stack trace:
-  in main
-  in mrt_start
+  in export::main
 ```
 
 <!-- test: proven-count-at-the-boundary -->
@@ -1528,9 +1526,8 @@ end 'main'
 ```stderr
 panic at a-count-whose-alias-reaches-below-zero-fails-the-shift-in-the-callee.test:9: negative shift count
 Stack trace:
-  in shlBy
-  in main
-  in mrt_start
+  in export::shlBy
+  in export::main
 ```
 ```exitcode
 2
@@ -1579,8 +1576,7 @@ end 'main'
 ```stderr
 panic at a-rebound-count-is-proven-around-a-loop.test:12: out of range
 Stack trace:
-  in main
-  in mrt_start
+  in export::main
 ```
 
 <!-- test: a-merged-count-is-not-proven-through-a-fallback -->

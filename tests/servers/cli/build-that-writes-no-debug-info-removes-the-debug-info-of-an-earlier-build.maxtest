@@ -1,0 +1,86 @@
+let EarlierDebugInfoCaseDirName = "cli-build-removes-the-earlier-debug-info"
+
+let UpToDateDebugInfoCaseDirName = "cli-build-up-to-date-beside-debug-info-it-did-not-write"
+
+let ForeignDebugInfoCaseDirName = "cli-build-leaves-a-file-that-is-no-debug-info"
+
+let ProjectFileEarlierDebugInfoCaseDirName = "cli-project-file-debug-info-false-over-an-earlier-build"
+
+let ForeignFileContent = "not the debug info of any build"
+
+// The two programs have the same code and differ in a name and in the lines, so their builds have one build ID.
+let EarlierSource = "function first(n Count)\n\tif n > 0 then panic(\"stop\")\nend 'first'\n\nfunction main() returns ExitCode\n\tfirst(CommandLine.args().count())\n\treturn 0\nend 'main'\n"
+
+let RenamedSource = "// a comment, which moves every line down\n\nfunction second(n Count)\n\tif n > 0 then panic(\"stop\")\nend 'second'\n\nfunction main() returns ExitCode\n\tsecond(CommandLine.args().count())\n\treturn 0\nend 'main'\n"
+
+let EarlierCallName = "in export::first "
+
+function expectCompiled(program BuildCase, built MxCollectedOutput, what String) throws TestFailure
+	try program.expectReport(built, prefix: harness.CompiledReportPrefix, what: what)
+end 'expectCompiled'
+
+function expectNoCallNamed(program BuildCase, what String) throws TestFailure
+	let debugInfo = harness.debugInfoBeside(program.output)
+	try Expect.isFalse(File.exists(debugInfo), message: "{what} left {debugInfo.path}, the debug info of an earlier build.")
+	let trace = try PanicTrace.of(ranOutput(program, what: what), what: "the program of {what}")
+	try Expect.equal(trace.named, expected: "", message: "the program of {what} names its calls, and it was built without debug info.")
+end 'expectNoCallNamed'
+
+test 'a build with --no-debug-info removes the debug info an earlier build left beside its output, so the program that panics names no call from it'
+	let program = BuildCase.stagedIn(EarlierDebugInfoCaseDirName)
+	harness.writeStagedFile(program.sourceFile(), content: EarlierSource)
+	try expectCompiled(program, built: program.build(), what: "the first build")
+	let earlier = try PanicTrace.of(ranOutput(program, what: "the first build"), what: "the program of the first build")
+	try Expect.contains(earlier.named, needle: EarlierCallName, message: "the program of the first build does not name its calls.")
+	harness.writeStagedFile(program.sourceFile(), content: RenamedSource)
+	try expectCompiled(program, built: program.build(extraArguments: [NoDebugInfoFlag]), what: "the build with {NoDebugInfoFlag}")
+	try expectNoCallNamed(program, what: "the build with {NoDebugInfoFlag}")
+	try Expect.equal(harness.stagingLeftoversOf(program.output).count(), expected: 0, message: "the build with {NoDebugInfoFlag} left entries in {harness.stagingDirectoryOf(program.output).path}: {harness.spacedPaths(harness.stagingLeftoversOf(program.output))}")
+	program.discard()
+end 'a build with --no-debug-info removes the debug info an earlier build left beside its output, so the program that panics names no call from it'
+
+// A build with the cache off writes no record, so the record of the build before it still matches once the source is as it was.
+test 'a build with --no-debug-info compiles, and says Compiled, where debug info lies beside an output that its record holds as written'
+	let program = BuildCase.stagedIn(UpToDateDebugInfoCaseDirName)
+	harness.writeStagedFile(program.sourceFile(), content: EarlierSource)
+	try expectCompiled(program, built: program.build(extraArguments: [NoDebugInfoFlag]), what: "the first build with {NoDebugInfoFlag}")
+	harness.writeStagedFile(program.sourceFile(), content: RenamedSource)
+	let unrecorded = program.buildIn(harness.cacheOffEnvironment(program.otherRootsDir()))
+	try expectCompiled(program, built: unrecorded, what: "the build with debug info and the cache off")
+	let debugInfo = harness.debugInfoBeside(program.output)
+	try Expect.isTrue(File.exists(debugInfo), message: "the build with debug info and the cache off wrote no {debugInfo.path}.")
+	harness.writeStagedFile(program.sourceFile(), content: EarlierSource)
+	try expectCompiled(program, built: program.build(extraArguments: [NoDebugInfoFlag]), what: "the build with {NoDebugInfoFlag} over that debug info")
+	try expectNoCallNamed(program, what: "the build with {NoDebugInfoFlag} over that debug info")
+	let again = program.build(extraArguments: [NoDebugInfoFlag])
+	try program.expectReport(again, prefix: UpToDateReportPrefix, what: "the build with {NoDebugInfoFlag} after that one")
+	program.discard()
+end 'a build with --no-debug-info compiles, and says Compiled, where debug info lies beside an output that its record holds as written'
+
+test 'a build with --no-debug-info leaves a file or a directory at the debug info\'s path that is no debug info'
+	let program = BuildCase.stagedIn(ForeignDebugInfoCaseDirName)
+	let debugInfo = harness.debugInfoBeside(program.output)
+	harness.writeStagedFile(debugInfo, content: ForeignFileContent)
+	try expectCompiled(program, built: program.build(extraArguments: [NoDebugInfoFlag]), what: "the build with a foreign file at {debugInfo.path}")
+	try Expect.equal(harness.fileText(debugInfo), expected: ForeignFileContent, message: "the build with {NoDebugInfoFlag} changed {debugInfo.path}, which is no debug info.")
+	try File.delete(debugInfo) otherwise panic("the gate could not run — could not remove {debugInfo.path}.")
+	_ = harness.stagingDir("{debugInfo.path}")
+	try expectCompiled(program, built: program.build(extraArguments: [NoDebugInfoFlag, RebuildFlag]), what: "the build with a directory at {debugInfo.path}")
+	try Expect.isTrue(Directory.isDirectory(debugInfo), message: "the build with {NoDebugInfoFlag} removed the directory at {debugInfo.path}.")
+	program.discard()
+end 'a build with --no-debug-info leaves a file or a directory at the debug info\'s path that is no debug info'
+
+test 'a project file with debug_info false removes the debug info an earlier build left beside its output'
+	let manifest = harness.TreeFile.make(harness.StagedProjectFileName, content: "export function build() returns ExitCode\n\tBuild.build(\".\", output: \"program\")\n\treturn 0\nend 'build'\n")
+	let files = [manifest, harness.TreeFile.make(harness.StagedProgramFileName, content: harness.WellFormedMainSource)]
+	let staged = harness.CommandCase.stagedIn(ProjectFileEarlierDebugInfoCaseDirName, files: files)
+	let first = staged.run([harness.BuildCommandName])
+	try Expect.equal(first.exitCode(), expected: 0, message: "the first build of the project file failed: {first.stderr}")
+	let debugInfo = harness.debugInfoBeside(harness.executableIn(staged.tree, stem: "program"))
+	try Expect.isTrue(File.exists(debugInfo), message: "the first build of the project file wrote no {debugInfo.path}.")
+	harness.writeStagedFile(staged.tree.join(harness.StagedProjectFileName), content: "export function build() returns ExitCode\n\tBuild.build(\".\", output: \"program\", debugInfo: false)\n\treturn 0\nend 'build'\n")
+	let bare = staged.run([harness.BuildCommandName])
+	try Expect.equal(bare.exitCode(), expected: 0, message: "the build with debug_info false failed: {bare.stderr}")
+	try Expect.isFalse(File.exists(debugInfo), message: "the build of a project file with debug_info false left {debugInfo.path}, the debug info of an earlier build.")
+	staged.discard()
+end 'a project file with debug_info false removes the debug info an earlier build left beside its output'

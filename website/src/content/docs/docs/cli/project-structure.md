@@ -403,7 +403,13 @@ last. Where the system refuses to rename a file over the one at its name, as Win
 runs, the earlier file is moved aside into the staging directory and the new one renamed in, on every system, so a build
 replaces a program that is running, the compiler's own image among them. If a file cannot be placed, every file already
 placed is put back, so the output's files are all the earlier ones or all the new ones; a compile that fails leaves them as
-they were. The counts of a coverage run of the earlier executable (`<output>.mxcov`) are deleted once the set is placed.
+they were. What an earlier build or run left that the set has no file for is moved aside before the executable is placed,
+so the new executable never lies beside it, and deleted once the set is placed: the counts of a coverage run of the earlier
+executable (`<output>.mxcov`), and, where the build writes no debug info (`--no-debug-info`, `debug_info: false`), the
+earlier `<output>.mxdbg`. That one is removed only where it starts as a `.mxdbg` file does, of any version: any other file
+or a directory at its path stays, as does a file the build may not read. Where the system will not move one of them aside,
+the build is refused as where it will not rename a file into place, and the output's files stay as they were. A `build`
+that would say `Up to date` compiles where such a `.mxdbg` lies beside its output.
 Whether the output can be replaced is the directory's permission, never the output's read-only mark.
 
 The staging directory stays beside the output as its one hidden companion: it holds the lock, `lock`, that every `build` of

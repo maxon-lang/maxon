@@ -244,7 +244,7 @@ function recordedBuild(path String, output String, options Options, compiler tab
 	let record = "{place}{buildRecordExtension}"
 	let key = buildKeyOf(options, compiler: compiler, program: path)
 	var reason as CompileReason
-	match consumes decision(record, key: key, compiler: compiler, cacheDir: cacheDir, options: options) 'decided'
+	match consumes decision(record, key: key, compiler: compiler, cacheDir: cacheDir, options: options, output: output) 'decided'
 		stale(why) then reason = why
 		fresh then return upToDate(output, options: options, record: record)
 	end 'decided'
@@ -257,12 +257,27 @@ function recordedBuild(path String, output String, options Options, compiler tab
 end 'recordedBuild'
 
 // decision is whether a delivered build with options compiles the output whose record is at record, for key by compiler:
-// --rebuild, then an option that observes the compile, then what the record finds.
-function decision(record String, key table.Digest, compiler table.Digest, cacheDir String, options Options) returns Freshness
+// --rebuild, then an option that observes the compile, then what the record finds, then what lies beside an output that the record
+// finds fresh.
+function decision(record String, key table.Digest, compiler table.Digest, cacheDir String, options Options, output String) returns Freshness
 	if options.rebuilds then return Freshness.stale(CompileReason.rebuildRequested)
 	if observesCompile(options) then return Freshness.stale(CompileReason.observesCompile)
-	return freshness(record, key: key, compiler: compiler, cacheDir: cacheDir)
+	return match consumes freshness(record, key: key, compiler: compiler, cacheDir: cacheDir) 'found'
+		fresh gives besideFreshOutput(options.deliveryTo(output))
+		stale(why) gives Freshness.stale(why)
+	end 'found'
 end 'decision'
+
+// besideFreshOutput is stale where debug info that the build would remove lies beside the output (Delivery.staleSidecar), as a
+// build that keeps no record leaves it; only a compile's delivery removes it. Where it cannot be read, the delivery says why.
+function besideFreshOutput(delivery ast.Delivery) returns Freshness
+	let at = mxdbg.sidecarPathOf(delivery.executable)
+	let stale = try delivery.staleSidecar() otherwise return Freshness.stale(CompileReason.staleDebugInfo(at))
+	return match stale 'stale'
+		some gives Freshness.stale(CompileReason.staleDebugInfo(at))
+		none gives Freshness.fresh
+	end 'stale'
+end 'besideFreshOutput'
 
 // upToDate ends a delivered build whose output its record finds up to date: it says so and compiles nothing. It marks the record
 // used (markUsed), so that a trim, which deletes a file unused for days, takes the record of an output nobody builds and no other.
@@ -351,6 +366,7 @@ union CompileReason
 	libraryWordsChanged
 	outputChanged(path String)
 	outputMissing(path String)
+	staleDebugInfo(path String)
 	rebuildRequested
 	observesCompile
 	cacheUnused
@@ -373,6 +389,7 @@ union CompileReason
 			libraryWordsChanged gives "libraryWordsChanged"
 			outputChanged gives "outputChanged"
 			outputMissing gives "outputMissing"
+			staleDebugInfo gives "staleDebugInfo"
 			rebuildRequested gives "rebuildRequested"
 			observesCompile gives "observesCompile"
 			cacheUnused gives "cacheUnused"
@@ -394,6 +411,7 @@ union CompileReason
 			listingChanged(dir) then attrs.push(LogAttr.string(pathAttribute, value: dir.clone()))
 			outputChanged(path) then attrs.push(LogAttr.string(pathAttribute, value: path.clone()))
 			outputMissing(path) then attrs.push(LogAttr.string(pathAttribute, value: path.clone()))
+			staleDebugInfo(path) then attrs.push(LogAttr.string(pathAttribute, value: path.clone()))
 			outputUnidentified(why) then attrs.push(LogAttr.string(whyAttribute, value: why.clone()))
 			noRecord or
 			recordFormat or

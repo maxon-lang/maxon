@@ -1,0 +1,178 @@
+// A panicking program asks the system for the path of its own file and reads the sidecar beside that, so it names its calls
+// however it was started and wherever it has been moved to since. A program that changes its directory needs the same: no
+// library call changes it, so the case takes the program away from the relative path that started it.
+
+let MovedDirName = "moved"
+
+let LinkDirName = "linked"
+
+let SpacedDirName = "a dïr"
+
+let RenamedStem = "renamed"
+
+test 'a panicking program started by a relative path names its calls once it has left that path with its sidecar'
+	let staged = StagedPanic.built("cli-a-panicking-program-started-by-a-relative-path")
+	let started = try staged.program.relativeTo(staged.caseDir) otherwise panic("the program is below its case directory")
+	let moved = harness.stagingDir("{staged.caseDir.join(MovedDirName).path}").join(staged.program.filename())
+	let away = FilePath.from(MovedDirName).join(staged.program.filename())
+	let orders = [StartOrder, "{started.path}", MoveOrder, "{started.path}", "{away.path}", MoveOrder, "{started.path}{sidecarEnd(staged)}", "{away.path}{sidecarEnd(staged)}"]
+	let ran = staged.run(orders, executable: staged.program)
+	try Expect.isTrue(File.exists(moved), message: "the program did not move: {ran.stderr}")
+	try staged.expectNamed(ran, what: "a program started as {started.path} that moved away from there")
+	staged.discard()
+end 'a panicking program started by a relative path names its calls once it has left that path with its sidecar'
+
+test 'a panicking program started through a link finds the sidecar beside the file it is'
+	let staged = StagedPanic.built("cli-a-panicking-program-started-through-a-link")
+	let links = staged.caseDir.join(LinkDirName)
+	let link = links.join(staged.program.filename())
+	#if os(Windows)
+		// A link to a file needs a privilege there, so the link is a junction to the directory.
+		let programDir = try staged.program.parent() otherwise panic("a built program sits in a directory")
+		harness.plantedDirectoryLink(links, target: "{programDir.path}")
+	#else
+		_ = harness.stagingDir("{links.path}")
+		_ = harness.runSystemTool("ln", arguments: ["-s", "{staged.program.path}", "{link.path}"], what: "linking {link.path} to {staged.program.path}")
+	#endif
+	let ran = staged.run(StringArray.create(0), executable: link)
+	#if os(Windows)
+		harness.removedDirectoryLink(links)
+	#endif
+	try staged.expectNamed(ran, what: "a program started through a link")
+	staged.discard()
+end 'a panicking program started through a link finds the sidecar beside the file it is'
+
+test 'a panicking program renamed with its sidecar while it runs names its calls'
+	let staged = StagedPanic.built("cli-a-panicking-program-renamed-with-its-sidecar")
+	let renamed = renamedIn(staged)
+	let orders = [MoveOrder, "{staged.program.path}", "{renamed.path}", MoveOrder, "{staged.sidecar().path}", "{harness.debugInfoBeside(renamed).path}"]
+	let ran = staged.run(orders, executable: staged.program)
+	try Expect.isTrue(File.exists(renamed), message: "the program did not rename itself: {ran.stderr}")
+	try staged.expectNamed(ran, what: "a program renamed with its sidecar")
+	staged.discard()
+end 'a panicking program renamed with its sidecar while it runs names its calls'
+
+test 'a panicking program renamed without its sidecar writes its offsets alone'
+	let staged = StagedPanic.built("cli-a-panicking-program-renamed-without-its-sidecar")
+	let renamed = renamedIn(staged)
+	let ran = staged.run([MoveOrder, "{staged.program.path}", "{renamed.path}"], executable: staged.program)
+	try Expect.isTrue(File.exists(renamed) and File.exists(staged.sidecar()), message: "the program did not rename itself and leave its sidecar: {ran.stderr}")
+	try staged.expectOffsetsAlone(ran, what: "a program renamed without its sidecar")
+	staged.discard()
+end 'a panicking program renamed without its sidecar writes its offsets alone'
+
+// Windows deletes no image that runs.
+#if not os(Windows)
+	test 'a panicking program that was deleted writes its offsets alone'
+		let staged = StagedPanic.built("cli-a-panicking-program-that-was-deleted")
+		let ran = staged.run([DeleteOrder, "{staged.program.path}"], executable: staged.program)
+		try Expect.isTrue(not File.exists(staged.program) and File.exists(staged.sidecar()), message: "the program did not delete itself and leave its sidecar: {ran.stderr}")
+		try staged.expectOffsetsAlone(ran, what: "a program that was deleted")
+		staged.discard()
+	end 'a panicking program that was deleted writes its offsets alone'
+#endif
+
+// The kernel's name of a file that another has been renamed over ends in ` (deleted)`, which no sidecar has, so the program
+// does not so much as look at the other build's.
+#if os(Linux)
+	let ReplacementCaseDirName = "cli-a-panicking-program-s-new-build"
+
+	test 'a panicking program that a new build has replaced writes its offsets alone'
+		let staged = StagedPanic.built("cli-a-panicking-program-that-a-new-build-has-replaced")
+		let replacement = harness.debuggeeIn(ReplacementCaseDirName, source: harness.helloProgram())
+		let orders = [MoveOrder, "{replacement.path}", "{staged.program.path}", MoveOrder, "{harness.debugInfoBeside(replacement).path}", "{staged.sidecar().path}"]
+		let ran = staged.run(orders, executable: staged.program)
+		try Expect.isTrue(not File.exists(replacement), message: "the program did not put the new build in its place: {ran.stderr}")
+		try staged.expectOffsetsAlone(ran, what: "a program that a new build has replaced")
+		staged.discard()
+		harness.discardStagedDir(harness.testScratchDir().join(ReplacementCaseDirName))
+	end 'a panicking program that a new build has replaced writes its offsets alone'
+#endif
+
+// Another build of the program, whose function is named otherwise, takes its place and its sidecar's while it runs. Windows
+// replaces no image that runs. Linux's name of the file then ends in ` (deleted)`, so the program looks at no sidecar; macOS
+// gives the path the file had, which names the other build, so the build ID is what decides there.
+#if not os(Windows)
+	let OtherCodeCaseDirName = "cli-a-panicking-program-s-build-of-other-code"
+
+	let SameCodeCaseDirName = "cli-a-panicking-program-s-build-of-the-same-code"
+
+	let OtherFailName = "collapse"
+
+	// otherNamedPanicProgram is orderedPanicProgram with the function that panics named otherwise, whose code is the same.
+	function otherNamedPanicProgram() returns String
+		return orderedPanicProgram().replace("fail()", with: "{OtherFailName}()").replace("end 'fail'", with: "end '{OtherFailName}'")
+	end 'otherNamedPanicProgram'
+
+	// buildIdOf is the build ID that the program at executable writes as it panics.
+	function buildIdOf(staged StagedPanic, executable FilePath) returns String throws TestFailure
+		let ran = staged.run(StringArray.create(0), executable: executable)
+		let lines = harness.withoutCarriageReturns(ran.stderr).split("\n")
+		let line = try lines.get(1) otherwise panic("a program that panics writes its build ID on a second line: {ran.stderr}")
+		return line.replace("stack trace, build ", with: "")
+	end 'buildIdOf'
+
+	function ranReplaced(staged StagedPanic, replacement FilePath) returns MxCollectedOutput throws TestFailure
+		let orders = [MoveOrder, "{replacement.path}", "{staged.program.path}", MoveOrder, "{harness.debugInfoBeside(replacement).path}", "{staged.sidecar().path}"]
+		let ran = staged.run(orders, executable: staged.program)
+		try Expect.isTrue(not File.exists(replacement), message: "the program did not put the other build in its place: {ran.stderr}")
+		return ran
+	end 'ranReplaced'
+
+	test 'a panicking program that a build of other code has replaced names no call of that build'
+		let staged = StagedPanic.built("cli-a-panicking-program-replaced-by-a-build-of-other-code")
+		let source = otherNamedPanicProgram().replace("\t{OtherFailName}()\n", with: "\tif words.count() > 0 then panic(\"words are left\")\n\t{OtherFailName}()\n")
+		let replacement = harness.debuggeeIn(OtherCodeCaseDirName, source: source)
+		let replacementBuild = try buildIdOf(staged, executable: replacement)
+		try Expect.isTrue(replacementBuild != try buildIdOf(staged, executable: staged.program), message: "the two builds have one build ID, and their code differs")
+		let ran = try ranReplaced(staged, replacement: replacement)
+		#if os(Linux)
+			try staged.expectOffsetsAlone(ran, what: "a program that a build of other code has replaced")
+		#else
+			let trace = try staged.expectAsked(ran, what: "a program that a build of other code has replaced")
+			try Expect.equal(trace.named, expected: "no names, the .mxdbg sidecar is of build {replacementBuild}\n", message: "a program that a build of other code has replaced does not say whose the sidecar is: {ran.stderr}")
+		#endif
+		staged.discard()
+		harness.discardStagedDir(harness.testScratchDir().join(OtherCodeCaseDirName))
+	end 'a panicking program that a build of other code has replaced names no call of that build'
+
+	// The build ID is of the code alone, so where only a name differs the other build's sidecar is this build's to the program,
+	// which names the call as that build does (CLI_REFERENCE.md, "Names").
+	test 'a panicking program that a build of the same code under another name has replaced believes its sidecar where it finds it'
+		let staged = StagedPanic.built("cli-a-panicking-program-replaced-by-a-build-of-the-same-code")
+		let replacement = harness.debuggeeIn(SameCodeCaseDirName, source: otherNamedPanicProgram())
+		try Expect.equal(try buildIdOf(staged, executable: replacement), expected: try buildIdOf(staged, executable: staged.program), message: "the two builds differ only in a name, and their build IDs differ")
+		let ran = try ranReplaced(staged, replacement: replacement)
+		#if os(Linux)
+			try staged.expectOffsetsAlone(ran, what: "a program that a build of the same code has replaced")
+		#else
+			let trace = try staged.expectAsked(ran, what: "a program that a build of the same code has replaced")
+			let replaced = askedNames(trace.head()).replace("export::fail ", with: "export::{OtherFailName} ")
+			try Expect.equal(trace.named, expected: replaced, message: "a program that a build of the same code has replaced does not name its calls from that build's sidecar: {ran.stderr}")
+		#endif
+		staged.discard()
+		harness.discardStagedDir(harness.testScratchDir().join(SameCodeCaseDirName))
+	end 'a panicking program that a build of the same code under another name has replaced believes its sidecar where it finds it'
+#endif
+
+test 'a panicking program in a directory with a space and a letter outside ASCII names its calls'
+	let staged = StagedPanic.built("cli-a-panicking-program-in-a-spaced-directory")
+	let spaced = harness.stagingDir("{staged.caseDir.join(SpacedDirName).path}").join(staged.program.filename())
+	try File.rename(staged.program, to: spaced) otherwise panic("the gate could not run — could not move {staged.program.path} to {spaced.path}")
+	try File.rename(staged.sidecar(), to: harness.debugInfoBeside(spaced)) otherwise panic("the gate could not run — could not move the sidecar beside {spaced.path}")
+	try staged.expectNamed(staged.run(StringArray.create(0), executable: spaced), what: "a program in a directory named `{SpacedDirName}`")
+	staged.discard()
+end 'a panicking program in a directory with a space and a letter outside ASCII names its calls'
+
+// renamedIn is another name for the program, in its own directory.
+function renamedIn(staged StagedPanic) returns FilePath
+	let programDir = try staged.program.parent() otherwise panic("a built program sits in a directory")
+	return harness.executableIn(programDir, stem: RenamedStem)
+end 'renamedIn'
+
+// sidecarEnd is what the sidecar's path has past the program's.
+function sidecarEnd(staged StagedPanic) returns String
+	let program = "{staged.program.path}"
+	let sidecar = "{staged.sidecar().path}"
+	return sidecar.sliceBytes(program.byteLength(), endPos: sidecar.byteLength()).clone()
+end 'sidecarEnd'

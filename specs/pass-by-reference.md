@@ -1240,9 +1240,8 @@ end 'main'
 ```stderr
 panic at pass-by-reference.a-ranged-var-handed-to-a-function-value-keeps-its-range-guard.test:16: out of range
 Stack trace:
-  in f
-  in main
-  in mrt_start
+  in export::f
+  in export::main
 ```
 
 <!-- test: pass-by-reference.error.a-let-handed-to-a-callback-is-refused-when-a-body-of-its-shape-writes-it -->

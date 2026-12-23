@@ -5274,8 +5274,7 @@ end 'main'
 
 <!-- test: a-panic-in-a-contested-types-method-names-the-type-by-its-directory -->
 `a/` and `b/` each export a `type Box`, and `a/`'s `explode` panics. The stack trace names the frame through the
-directory that declares the type, `a.Box.explode`, as an author writes it, and never through the compiler's own
-spelling of the contested name.
+directory that declares the type, `a::Box.explode`.
 ```maxon
 // --- file: a/box.maxon
 export type Box
@@ -5313,7 +5312,6 @@ end 'main'
 ```stderr
 panic at box.maxon:9: boom
 Stack trace:
-  in a.Box.explode
-  in main
-  in mrt_start
+  in a::Box.explode
+  in app::main
 ```

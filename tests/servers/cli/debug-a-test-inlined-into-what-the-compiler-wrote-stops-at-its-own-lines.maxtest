@@ -1,0 +1,51 @@
+let InlinedTestCaseDirName = "cli-debug-a-test-inlined-into-what-the-compiler-wrote"
+
+let InlinedTestsFileName = "readings.maxtest"
+
+// Each test is one call of its file's runner, which the optimizer replaces with the test's body.
+let InlinedTests = "typealias Count = int(0 to 1000)\n\nfunction doubled(n Count) returns Count\n\tprint(\"doubling\\n\")\n\treturn try n * 2 otherwise panic(\"too big\")\nend 'doubled'\n\ntest 'prints twice'\n\tprint(\"once\\n\")\n\tprint(\"twice \{doubled(2)\}\\n\")\nend 'prints twice'\n"
+
+let HelperPrintLine = 4
+
+let FirstPrintLine = 9
+
+let SecondPrintLine = 10
+
+let BuiltTestsPath = ".maxon/test/maxon-test"
+
+let TestFunction = "export::test 'prints twice'"
+
+let RunnerWithNoPlace = "\"function\":\"export::__maxon_test_file_0\",\"file\":\"\",\"line\":0,"
+
+// sessionOver is what a batch session of commands over the tests built in staged writes.
+function sessionOver(staged harness.CommandCase, commands String) returns String throws TestFailure
+	let executable = staged.tree.join(FilePath.fromSlash("{BuiltTestsPath}{harness.executableSuffix()}"))
+	let ran = harness.spawnCompiler([harness.DebugCommandName, "--batch", "--commands={commands}", executable.path.clone()], staged: staged.tree)
+	try Expect.equal(ran.exitCode(), expected: 0, message: "the session ended with {ran.exitCode()}: {ran.stdout}{ran.stderr}")
+	return ran.stdout.clone()
+end 'sessionOver'
+
+// stopAt is the start of the event of a stop for reason in the function shown at line of the file of tests.
+function stopAt(reason String, shown String, line Count) returns String
+	return "\"event\":\"stop\",\"reason\":\"{reason}\",\"function\":\"{shown}\",\"file\":\"{InlinedTestsFileName}\",\"line\":{line},"
+end 'stopAt'
+
+test 'a test whose body is inlined into the runner the compiler wrote stops and walks as code of the program does'
+	if not (try harness.sessionsRun()) then return
+	let files = [harness.TreeFile.make(InlinedTestsFileName, content: InlinedTests)]
+	let staged = harness.CommandCase.stagedIn(InlinedTestCaseDirName, files: files)
+	let built = staged.run(["test", "--list", "--build"])
+	try Expect.equal(built.exitCode(), expected: 0, message: "`maxon test --list --build` failed: {built.stdout}{built.stderr}")
+	for target in ["{InlinedTestsFileName}:{FirstPrintLine}", "test 'prints twice'"] 'targets'
+		let said = try sessionOver(staged, commands: "break {target};continue;backtrace")
+		try Expect.contains(said, needle: stopAt("breakpoint", shown: TestFunction, line: FirstPrintLine), message: "the program stops in the test at `break {target}`: {said}")
+		try Expect.contains(said, needle: RunnerWithNoPlace, message: "the runner that holds the test's body has no place in the test's file: {said}")
+	end 'targets'
+	let walked = try sessionOver(staged, commands: "break {InlinedTestsFileName}:{HelperPrintLine};continue;finish;finish;next;next")
+	try Expect.contains(walked, needle: stopAt("step", shown: TestFunction, line: SecondPrintLine), message: "`finish` of the helper returns to the test: {walked}")
+	try Expect.contains(walked, needle: "'finish' needs a caller frame, and frame 0 is in the outermost one", message: "the test has no caller of the program's, as `main` has none: {walked}")
+	try Expect.contains(walked, needle: "\"event\":\"exit\",\"code\":0", message: "`next` off the end of the test runs the program to its end: {walked}")
+	try Expect.isFalse(walked.contains("\"reason\":\"step\",\"function\":\"export::__maxon_test"), message: "no step stops in what the compiler wrote: {walked}")
+	try Expect.isFalse(walked.contains("\"reason\":\"step\",\"function\":\"stdlib"), message: "no step stops in a body that the runner holds a copy of: {walked}")
+	staged.discard()
+end 'a test whose body is inlined into the runner the compiler wrote stops and walks as code of the program does'

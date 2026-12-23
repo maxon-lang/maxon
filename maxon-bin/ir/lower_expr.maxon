@@ -7,11 +7,14 @@ end 'constantExpr'
 function exprIn(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ExprRef) returns Reg
 	if e.builtAs != ast.noType then return builtAgain(l, p: p, ms: ms, literal: e.node, ty: e.builtAs)
 	let saved = l.module
+	let elsewhere = l.writtenElsewhere
+	l.writtenElsewhere = elsewhere or e.site.isSome()
 	enterExpr(l, p: p, e: e)
 	let locals = enterValue(l, p: p, ms: ms, e: e)
 	let reader = enterDefault(l, p: p, site: e.site)
 	let v = lowerExpr(l, p: p, ms: ms, e: e.node)
 	leaveDefault(l, reader: reader)
+	l.writtenElsewhere = elsewhere
 	leaveValue(l, outer: locals)
 	setModule(l, m: saved)
 	return v
@@ -38,7 +41,9 @@ end 'valueIn'
 // storedIn is exprIn of the stored code e, whose reads of values are reads inside stored code.
 function storedIn(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ExprRef) returns Reg
 	let outer = exchange(l.inStored, value: true)
+	let elsewhere = exchange(l.writtenElsewhere, value: true)
 	let v = exprIn(l, p: p, ms: ms, e: e)
+	l.writtenElsewhere = elsewhere
 	l.inStored = outer
 	return v
 end 'storedIn'
@@ -67,11 +72,13 @@ end 'storedCall'
 // A value that is consumed is in flight until what takes it runs, which is the expression around it or the statement: a
 // failure before then drops it (see failure).
 function lowerExpr(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID) returns Reg
+	let around = placeWritten(l, p: p, node: e)
 	let v = exprValue(l, p: p, ms: ms, e: e)
 	if l.instances.recordsCalls 'numbers'
 		let t = appliedTypeOf(l, p: p, ms: ms, node: e)
 		noteNumber(l, p: p, ms: ms, e: e, t: t, v: v)
 	end 'numbers'
+	l.b.pos = around
 	return v
 end 'lowerExpr'
 
@@ -859,7 +866,10 @@ function refitLiteral(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 	if not ast.isTupleType(ms.types, reads: p.types, t: ty) and ast.typeKind(ms.types, reads: p.types, t: ty) != ast.TypeKind.builtinArray and ty != exprType(p, module: l.module, node: literal) 'map'
 		return lowerMapLiteralAs(l, p: p, ms: ms, e: literal, info: callInfoAt(p, module: l.module, node: e), ty: ty, again: true)
 	end 'map'
-	return builtAgain(l, p: p, ms: ms, literal: literal, ty: ty)
+	let elsewhere = exchange(l.writtenElsewhere, value: true)
+	let built = builtAgain(l, p: p, ms: ms, literal: literal, ty: ty)
+	l.writtenElsewhere = elsewhere
+	return built
 end 'refitLiteral'
 
 // builtAgain is the literal array or tuple at literal, of a constant, built as ty.
@@ -1428,6 +1438,7 @@ function lowerDefault(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 	enterExpr(l, p: p, e: written)
 	let locals = enterValue(l, p: p, ms: ms, e: written)
 	let defaulted = enterDefault(l, p: p, site: Option.some(ast.DefaultSite.make(saved, node: node, place: place)))
+	let elsewhere = exchange(l.writtenElsewhere, value: true)
 	var v = match spec.callerLocation 'location'
 		none gives lowerConverted(l, p: p, ms: ms, e: spec.defaultExpr, target: ty)
 		line gives callerLineReg(l, p: p, ms: ms, module: callerIndex, node: node)
@@ -1436,6 +1447,7 @@ function lowerDefault(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 	// The default of a let parameter that an async call's coroutine owns (ast.Typing.asyncOwned) was checked as one the
 	// call lends, so the value is the statement's or the executable's until the coroutine takes it here.
 	if spec.callerLocation == ast.CallerLocation.none and spec.conv == ast.Convention.convConsumes then v = consumedDefault(l, p: p, ms: ms, v: v, e: spec.defaultExpr, t: ty)
+	l.writtenElsewhere = elsewhere
 	leaveDefault(l, reader: defaulted)
 	leaveValue(l, outer: locals)
 	setModule(l, m: saved)
@@ -2151,6 +2163,7 @@ end 'runRawValue'
 function builtRawValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, origin ast.TypeID, index Reg, named Option with Count) returns Reg
 	let cases = ast.rawCasesBuilt(p, ms: ms, origin: origin, named: named)
 	let module = ast.typeEntry(ms.types, reads: p.types, t: origin).decl.module
+	let elsewhere = exchange(l.writtenElsewhere, value: true)
 	let sel = selectStart(l, kind: kindOfType(p, ms: ms, t: ast.rawTypeOf(p, ms: ms, t: origin)), index: index, count: cases.count())
 	for (arm, i) in cases.enumerated() 'each'
 		selectArm(l, s: sel, i: arm as Count)
@@ -2161,6 +2174,7 @@ function builtRawValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 		popPending(l, n: mark)
 		endArm(l, p: p, ms: ms, join: sel.join)
 	end 'each'
+	l.writtenElsewhere = elsewhere
 	return selectEnd(l, s: sel)
 end 'builtRawValue'
 

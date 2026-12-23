@@ -14,9 +14,7 @@ the runtime that every program is linked with, written in Maxon and read by the 
 parsed, type-checked and lowered like any other file, and it has two privileges that no other file has:
 
 - **It may declare a `__`-prefixed name.** The reservation that refuses user code a name of the compiler's reserved space
-  (`E2051`) does not apply in the tier. One entry of the tier wears no prefix and cannot take one, because its name is a
-  frame a backtrace prints: `maxon_force_segfault` (`specs/safety.md`). It is reserved by name in the free-function name
-  space under the same `E2051`.
+  (`E2051`) does not apply in the tier.
 - **It may call a `__Raw.*` intrinsic.** `__Raw` is the closed table of raw machine operations (`maxon-bin/ast/builtins_raw.tsv`):
   loads and stores of bytes and words at an address, unchecked arithmetic, atomics, vector operations, frame buffers, copies,
   the addresses of the program's globals, system calls and calls of imported functions. A file outside the tier that calls

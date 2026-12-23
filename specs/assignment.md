@@ -420,9 +420,8 @@ end 'main'
 ```stderr
 panic at a-rebind-out-of-range-panics-at-the-rebind.test:7: out of range
 Stack trace:
-  in bump
-  in main
-  in mrt_start
+  in export::bump
+  in export::main
 ```
 
 <!-- test: a-rebind-of-a-ranged-var-is-checked -->
@@ -449,8 +448,7 @@ end 'main'
 ```stderr
 panic at a-rebind-of-a-ranged-var-is-checked.test:11: out of range
 Stack trace:
-  in main
-  in mrt_start
+  in export::main
 ```
 
 <!-- test: assign-widening-byte-to-int -->

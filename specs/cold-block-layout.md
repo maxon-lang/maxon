@@ -167,9 +167,8 @@ end 'main'
 ```stderr
 panic at a-sunk-range-check-still-fires.test:10: out of range
 Stack trace:
-  in walkDown
-  in main
-  in mrt_start
+  in export::walkDown
+  in export::main
 ```
 
 <!-- test: a-sunk-panic-handler-still-fires -->
@@ -201,7 +200,6 @@ end 'main'
 ```stderr
 panic at a-sunk-panic-handler-still-fires.test:9: total: index 5 is past the end
 Stack trace:
-  in total
-  in main
-  in mrt_start
+  in export::total
+  in export::main
 ```

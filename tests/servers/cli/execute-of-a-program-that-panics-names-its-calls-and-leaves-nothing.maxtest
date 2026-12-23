@@ -1,0 +1,23 @@
+let PanickingCaseDirName = "cli-execute-of-a-program-that-panics"
+
+let PanickingProgram = "typealias Reading = int(i64.min to i64.max)\n\nfunction processValue(value Reading) returns Reading\n\tif value < 0 'negative'\n\t\tpanic(\"processValue: negative input, got \{value\}\")\n\tend 'negative'\n\n\treturn value\nend 'processValue'\n\nfunction main() returns ExitCode\n\tprint(\"\{processValue(-3)\}\\n\")\n\treturn 0\nend 'main'\n"
+
+let PanicLine = "panic at main.maxon:5: processValue: negative input, got -3"
+
+let OffsetsLineStart = "main thread: 0x"
+
+// The calls of the trace by name, the runtime's and the compiler's hidden.
+let NamedCalls = "main thread:\n  in export::processValue at main.maxon:5:3\n  in export::main at main.maxon:12:2\n"
+
+test 'execute of a program that panics names its calls on standard error and leaves nothing'
+	let what = "`maxon execute main.maxon`"
+	let staged = harness.CommandCase.stagedProgram(PanickingCaseDirName, program: PanickingProgram)
+	let ran = staged.run([harness.ExecuteCommandName, harness.StagedProgramFileName])
+	try Expect.equal(ran.stdout, expected: "", message: "{what} wrote on standard output")
+	try staged.expectTemporaryAreaEmpty(what)
+	let trace = try PanicTrace.of(ran, what: what)
+	try Expect.equal(trace.panicLine, expected: PanicLine, message: "{what} does not start with the panic: {ran.stderr}")
+	try Expect.isTrue((try trace.offsets.get(0) otherwise panic("a trace with no list")).startsWith(OffsetsLineStart), message: "{what} lists no offsets: {ran.stderr}")
+	try Expect.equal(trace.named, expected: NamedCalls, message: "{what} does not name its calls after their offsets: {ran.stderr}")
+	staged.discard()
+end 'execute of a program that panics names its calls on standard error and leaves nothing'

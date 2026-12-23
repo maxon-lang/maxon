@@ -161,9 +161,8 @@ end 'main'
 ```stderr
 panic at Cell.maxon:29: Cell 'totals' is already full
 Stack trace:
-  in Cell.fill
-  in main
-  in mrt_start
+  in (stdlib.collections.cell::Cell with Tally=int(0 to 1024)).fill
+  in export::main
 ```
 
 <!-- test: taking-from-an-empty-slot-panics-naming-the-slot -->
@@ -185,9 +184,8 @@ end 'main'
 ```stderr
 panic at Cell.maxon:51: Cell 'totals' is empty
 Stack trace:
-  in Cell.take
-  in main
-  in mrt_start
+  in (stdlib.collections.cell::Cell with Tally=int(0 to 1024)).take
+  in export::main
 ```
 
 <!-- test: reading-an-empty-slot-panics-naming-the-slot -->
@@ -209,9 +207,8 @@ end 'main'
 ```stderr
 panic at Cell.maxon:46: Cell 'totals' is empty
 Stack trace:
-  in Cell.held
-  in main
-  in mrt_start
+  in (stdlib.collections.cell::Cell with Tally=int(0 to 1024)).held
+  in export::main
 ```
 
 <!-- test: error.a-container-lends-a-noncopyable-element-it-keeps-and-a-binding-of-it-cannot-change-it -->

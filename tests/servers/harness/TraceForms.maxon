@@ -1,0 +1,99 @@
+// A program that dies writes the trace of its calls. Its build ID, its offsets and the address of a green thread are of the
+// build and the run, so a report that quotes one is held to their form (withTracesAsForm), and every other byte of it as it is.
+
+let TraceHeaderLead = "stack trace, build "
+
+let BuildIdDigits = 16
+
+let MainThreadLead = "main thread: "
+
+let GreenThreadLead = "green thread "
+
+// The place of the address among the words of a green thread's line.
+let GreenThreadAddressWord = 2
+
+let AddressLead = "0x"
+
+let CallSeparator = " "
+
+// What ends the head of a thread's line, ahead of its calls.
+let HeadEnd = ":"
+
+// ReportSeparator parts what a report of spec-test says of a case after its standard error.
+let ReportSeparator = ";"
+
+let TraceHeaderForm = "stack trace, build <build>"
+
+let MainThreadForm = "main thread: <calls>"
+
+let AddressForm = "<address>"
+
+let CallsForm = "<calls>"
+
+let HexDigits = "0123456789abcdef"
+
+// withTracesAsForm is report with each well-formed line of a trace in its form: the build ID of BuildIdDigits hexadecimal
+// digits, a green thread's address, and a line of calls.
+public function withTracesAsForm(report String) returns String
+	var shown = StringArray.create(0)
+	var inTrace = false
+	for line in report.split("\n") 'eachLine'
+		var parts = line.split(ReportSeparator)
+		let head = (try parts.get(0) otherwise panic("the gate could not run — a split line has no first part")).clone()
+		let bare = head.trim()
+		var said = head.clone()
+		if isTraceHeader(bare) 'header'
+			said = head.replace(bare, with: TraceHeaderForm)
+			inTrace = true
+		end 'header' else if inTrace and bare.startsWith(MainThreadLead) and listsCalls(afterLead(bare, lead: MainThreadLead)) 'main'
+			said = head.replace(bare, with: MainThreadForm)
+		end 'main' else if inTrace and bare.startsWith(GreenThreadLead) 'green'
+			said = head.replace(bare, with: greenThreadForm(bare))
+		end 'green'
+		try parts.set(0, value: said) otherwise panic("the gate could not run — a split line has no first part")
+		shown.push(parts.joined(separator: ReportSeparator))
+	end 'eachLine'
+	return shown.joined(separator: "\n")
+end 'withTracesAsForm'
+
+// greenThreadForm is a green thread's line with its address and its calls in their forms, where each is well formed.
+function greenThreadForm(line String) returns String
+	var words = line.split(CallSeparator)
+	let address = (try words.get(GreenThreadAddressWord) otherwise return line.clone()).clone()
+	if not isAddress(address) then return line.clone()
+	let said = line.replaceFirst(address, with: AddressForm)
+	let parts = said.split("{HeadEnd}{CallSeparator}{AddressLead}")
+	if parts.count() != 2 then return said
+	let head = parts.get(0)
+	let calls = parts.get(1)
+	if not listsCalls("{AddressLead}{calls}") then return said
+	return "{head}{HeadEnd}{CallSeparator}{CallsForm}"
+end 'greenThreadForm'
+
+function afterLead(line String, lead String) returns String
+	return line.sliceBytes(lead.byteLength(), endPos: line.byteLength()).clone()
+end 'afterLead'
+
+function isTraceHeader(line String) returns bool
+	if not line.startsWith(TraceHeaderLead) then return false
+	let id = afterLead(line, lead: TraceHeaderLead)
+	return id.byteLength() == BuildIdDigits and isHexWord(id)
+end 'isTraceHeader'
+
+function listsCalls(calls String) returns bool
+	for item in calls.split(CallSeparator) 'eachItem'
+		if not isAddress(item) then return false
+	end 'eachItem'
+	return true
+end 'listsCalls'
+
+function isAddress(text String) returns bool
+	return text.startsWith(AddressLead) and isHexWord(afterLead(text, lead: AddressLead))
+end 'isAddress'
+
+function isHexWord(text String) returns bool
+	for c in text.codepoints() 'eachDigit'
+		if not HexDigits.contains("{Character.fromCodepoint(c)}") then return false
+	end 'eachDigit'
+	return text != ""
+end 'isHexWord'

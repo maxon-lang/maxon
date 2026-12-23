@@ -187,8 +187,7 @@ end 'main'
 ```stderr
 panic at a-gpr-index-past-the-last-register-panics-at-the-cast.test:6: out of range
 Stack trace:
-  in main
-  in mrt_start
+  in export::main
 ```
 
 <!-- test: a-process-trace-moves-at-most-the-transfer-window -->
@@ -257,32 +256,29 @@ end 'main'
 ```stderr
 panic at Debuggee.maxon:94: ScratchPages: offset 744 was asked of pages that are not held — a caller used them before reserving them or after releasing them
 Stack trace:
-  in ScratchPages.requireWordInside
-  in ScratchPages.heldBase
-  in ScratchPages.setWord
-  in ProcessTrace.wait
-  in main
-  in mrt_start
+  in stdlib.system.debuggee::ScratchPages.requireWordInside
+  in stdlib.system.debuggee::ScratchPages.heldBase
+  in stdlib.system.debuggee::ScratchPages.setWord
+  in stdlib.system.debuggee::ProcessTrace.wait
+  in export::main
 ```
 ```Stderr:arm64-linux
 panic at Debuggee.maxon:94: ScratchPages: offset 816 was asked of pages that are not held — a caller used them before reserving them or after releasing them
 Stack trace:
-  in ScratchPages.requireWordInside
-  in ScratchPages.heldBase
-  in ScratchPages.setWord
-  in ProcessTrace.wait
-  in main
-  in mrt_start
+  in stdlib.system.debuggee::ScratchPages.requireWordInside
+  in stdlib.system.debuggee::ScratchPages.heldBase
+  in stdlib.system.debuggee::ScratchPages.setWord
+  in stdlib.system.debuggee::ProcessTrace.wait
+  in export::main
 ```
 ```Stderr:arm64-macos
 panic at Debuggee.maxon:94: ScratchPages: offset 816 was asked of pages that are not held — a caller used them before reserving them or after releasing them
 Stack trace:
-  in ScratchPages.requireWordInside
-  in ScratchPages.heldBase
-  in ScratchPages.setWord
-  in ProcessTrace.wait
-  in main
-  in mrt_start
+  in stdlib.system.debuggee::ScratchPages.requireWordInside
+  in stdlib.system.debuggee::ScratchPages.heldBase
+  in stdlib.system.debuggee::ScratchPages.setWord
+  in stdlib.system.debuggee::ProcessTrace.wait
+  in export::main
 ```
 
 <!-- test: a-debug-port-owns-a-region-until-it-is-closed -->
@@ -429,9 +425,8 @@ end 'main'
 ```stderr
 panic at Sampler.maxon:1760: SampleTimer.wait: the timer was closed
 Stack trace:
-  in SampleTimer.wait
-  in main
-  in mrt_start
+  in stdlib.system.sampler::SampleTimer.wait
+  in export::main
 ```
 
 <!-- test: a-sampled-child-yields-its-threads-and-a-stack -->
@@ -1103,9 +1098,7 @@ end 'main'
 ```stderr
 panic: nil pointer or invalid memory access
 Stack trace:
-  in __prof_read_word
-  in main
-  in mrt_start
+  in export::main
 ```
 
 <!-- test: a-released-page-reservation-reads-as-empty-and-releases-once -->

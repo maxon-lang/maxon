@@ -4953,8 +4953,7 @@ end 'main'
 ```stderr
 panic at a-negative-runtime-length-panics-at-its-cast.test:11: a negative length
 Stack trace:
-  in main
-  in mrt_start
+  in export::main
 ```
 
 <!-- test: error.a-negative-constant-length-is-one-diagnostic -->

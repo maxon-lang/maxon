@@ -1,0 +1,379 @@
+// The names of a trace's calls, which an ending program reads from the .mxdbg sidecar beside its executable once every offset is
+// written. Go keeps its table of functions in the program (symtab.go's pclntab) and so opens no file: this part has no model there.
+//
+// The sidecar is any file that lies there, so nothing it holds is trusted. A word of it is compared or is a place in the file that one
+// function reads (nameRead), never an address of memory, but for a function's start, which nameFramed holds to the code first; an index is
+// held to its table's count, a walk of the sites goes down, and the first read that fails, is short or comes after namingSpan is the last.
+// The clock is looked at between reads: a read that the system does not end, of a disk that does not answer, holds the ending as long as it
+// takes. What is read lies in one block of the system's, the names' room, since the heap or the stack may be what failed. Nothing here
+// allocates, takes a lock, recurses or enters the blocking bracket, whose end stops a thread for good while the world is frozen.
+
+// noLine is namesLine's answer where nothing is to be listed again.
+let noLine = 0 as Count
+
+// namesRoomBytes is at most a page of any system.
+let namesRoomBytes = 4096 as Count
+
+// A table's slot of the header is where the table starts, then how many records it has.
+let sidecarSlotBytes = 8 as Count
+
+let sidecarCountOffset = 4 as Count
+
+// The names' room: the last record read of each table that naming reads, the words of the naming, the header up to its last slot that is
+// read, then a line's words (traceSeenOffset, traceStateOffset) and the line. recordPadding takes a record of an odd number of half
+// words up to a word.
+let recordPadding = 4 as Count
+
+// namesPlaceOffset holds a line row, or a site's call written over it: the source place of the line to write.
+let namesPlaceOffset = 0 as Count
+
+let namesRangeOffset = namesPlaceOffset + mxdbgLineEntrySize + recordPadding
+
+let namesSourceOffset = namesRangeOffset + mxdbgInlineRangeEntrySize + recordPadding
+
+let namesSiteOffset = namesSourceOffset + mxdbgFileEntrySize
+
+// namesDeadlineOffset is when naming ends, by namingClock, and 0 once a read has failed.
+let namesDeadlineOffset = namesSiteOffset + mxdbgInlineSiteEntrySize + recordPadding
+
+let namesFileOffset = namesDeadlineOffset + wordBytes
+
+let namesFunctionOffset = namesFileOffset + wordBytes
+
+let namesHeaderOffset = namesFunctionOffset + mxdbgFuncEntrySize
+
+let namesHeaderBytes = mxdbgOffInlineRangeTableOff + sidecarSlotBytes
+
+let namesLineOffset = namesHeaderOffset + namesHeaderBytes + traceLineWords
+
+let namesStateOffset = namesLineOffset - wordBytes
+
+// namesPathBytes is the room of the executable's path, which leaves room behind it for the extension, a unit of UTF-16 a character
+// on Windows.
+let namesPathBytes = namesRoomBytes - namesLineOffset - 2 * wordBytes
+
+// namesLineBytes is where the last name of a line ends at most: behind it go ` at `, two numbers of ten digits and a word that is
+// stored whole.
+let namesLineBytes = namesRoomBytes - namesLineOffset - 5 * wordBytes
+
+// noBytesRead is no number of bytes that a read asks for.
+let noBytesRead = 0xFFFFFFFFFFFFFFFF as Count
+
+#if arch(arm64)
+	// arm64Return is ret, and arm64StackAdd is add sp, sp, an immediate, under the mask that leaves the immediate out.
+	let arm64Return = 0xD65F03C0 as Count
+
+	let arm64StackAdd = 0x910003FF as Count
+
+	let arm64StackAddMask = 0xFF8003FF as Count
+#else
+	// x64PushFrame is push rbp, and x64Return is ret.
+	let x64PushFrame = 0x55 as Byte
+
+	let x64Return = 0xC3 as Byte
+#endif
+
+// allShown is past every origin, a word of 4 bytes.
+let allShown = 0x100000000 as Count
+
+let otherBuildText = "no names, the .mxdbg sidecar is of build "
+
+// nameLead is `\n  in ` as the bytes of a word, and nameAt ` at `.
+let nameLead = 0x206E6920200A as Count
+
+let nameLeadBytes = 6 as Count
+
+let nameAt = 0x20746120 as Count
+
+let nameAtBytes = 4 as Count
+
+let nameColon = 0x3A as Byte
+
+// A place in the file is a product of words of 4 bytes, which 8 hold.
+typealias FilePlace = bits(64)
+
+// What nameFound is told of a table is one word, a byte each: its slot of the header, its records' size, where in the names' room a
+// record is read to, and, for a table in the order of the code, one past where its records hold their code offset, else 0.
+let tableSizeUnit = 0x100
+
+let tableIntoUnit = 0x10000
+
+let tableKeyUnit = 0x1000000
+
+let tableByte = 0xFF
+
+let functionTable = (mxdbgOffFuncTableOff + mxdbgFuncEntrySize * tableSizeUnit + namesFunctionOffset * tableIntoUnit + (mxdbgFuncCodeStart + 1) * tableKeyUnit) as Count
+
+let lineTable = (mxdbgOffLineTableOff + mxdbgLineEntrySize * tableSizeUnit + namesPlaceOffset * tableIntoUnit + (mxdbgLineCodeOffset + 1) * tableKeyUnit) as Count
+
+let rangeTable = (mxdbgOffInlineRangeTableOff + mxdbgInlineRangeEntrySize * tableSizeUnit + namesRangeOffset * tableIntoUnit + (mxdbgInlineRangeCodeStart + 1) * tableKeyUnit) as Count
+
+let siteTable = (mxdbgOffInlineSiteTableOff + mxdbgInlineSiteEntrySize * tableSizeUnit + namesSiteOffset * tableIntoUnit) as Count
+
+let fileTable = (mxdbgOffFileTableOff + mxdbgFileEntrySize * tableSizeUnit + namesSourceOffset * tableIntoUnit) as Count
+
+// namesLine is the line, in the names' room, in which the threads just listed are listed again by name, or noLine where they were
+// already or the system gives no room. Without a whole sidecar of this build the line is stopped (tracesStopped), and nothing is
+// written in it; of another build it says so.
+function namesLine(listed Count) returns Count
+	if __Raw.loadWord(listed, offset: traceStateOffset) != tracesOffsets then return noLine
+	// The pages are zero, so the line is stopped until its state is stored.
+	let names = pagesReserve(namesRoomBytes)
+	if names == 0 then return noLine
+	let line = __Raw.wrappingAdd(names, right: namesLineOffset)
+	let opened = sidecarOpened(names, path: line)
+	__Raw.storeWord(names, offset: namesDeadlineOffset, value: __Raw.wrappingAdd(namingClock(), right: namingSpan))
+	if opened and nameRead(names, at: 0, into: __Raw.wrappingAdd(names, right: namesHeaderOffset), count: namesHeaderBytes) and __Raw.loadWord(names, offset: namesHeaderOffset) == mxdbgMagicWord and __Raw.loadWord32(names, offset: namesHeaderOffset + mxdbgOffVersion) == mxdbgFormatVersion 'sidecar'
+		let build = __Raw.loadWord(names, offset: namesHeaderOffset + mxdbgOffBuildId)
+		if build != __Raw.loadWord(__Raw.traceFactsAddress(), offset: traceFactsBuildIdOffset) 'other'
+			traceBuild(listed, text: otherBuildText, id: build)
+		end 'other' else 'own'
+			__Raw.storeWord(line, offset: traceStateOffset, value: mxdbgOriginRuntime)
+			// The pool is the file's last section, so a file that has its last byte has every table.
+			let past = __Raw.wrappingAdd(__Raw.loadWord32(names, offset: namesHeaderOffset + mxdbgOffStringPoolOff), right: __Raw.loadWord32(names, offset: namesHeaderOffset + mxdbgOffStringPoolOff + sidecarCountOffset))
+			_ = nameRead(names, at: __Raw.wrappingSub(past, right: 1), into: names, count: 1)
+		end 'own'
+	end 'sidecar'
+	return line
+end 'namesLine'
+
+#if os(Linux) or os(macOS)
+	// sidecarSuffix is .mxdbg and its end as the bytes of a word.
+	let sidecarSuffix = 0x676264786D2E as Count
+
+	// namingSpan is how long naming may take, 2 seconds of namingClock.
+	let namingSpan = 2 * nanosPerSecond
+#endif
+
+#if os(Linux)
+	// namingClock is monotonicNanos without its panics, which a program that only ends would link.
+	function namingClock() returns Count
+		let time = __Raw.frameBuffer(linuxTimespecBytes)
+		_ = __Raw.syscall2(linuxSysClockGettime, arg1: linuxClockMonotonic, arg2: time)
+		return ((__Raw.loadWord(time, offset: 0) as FilePlace) * (nanosPerSecond as FilePlace) + (__Raw.loadWord(time, offset: wordBytes) as FilePlace)) as Count
+	end 'namingClock'
+
+	// sidecarOpened opens the sidecar of the running executable, whose path it puts together at path, and is whether it did. The path is
+	// the system's own name of the running file, so it holds after a change of directory and a rename. The kernel ends the name of a
+	// file that was deleted or replaced with ` (deleted)`, which no sidecar has; Go's executable takes that off (executable_procfs.go),
+	// but what has the name now is another build's. A pipe of the name does not hold the open up (openNonblock).
+	function sidecarOpened(names Count, path Count) returns bool
+		// The bytes of /proc/self/exe.
+		__Raw.storeWord(path, offset: 0, value: 0x65732F636F72702F)
+		__Raw.storeWord(path, offset: wordBytes, value: 0x6578652F666C)
+		// Both paths are absolute, so neither call reads its directory; the compiler's model of the kernel knows this question by the 0
+		// (maxon-bin/model/fds.maxon). A length past the room is an error's.
+		let length = __Raw.syscall4(linuxSysReadlinkat, arg1: 0, arg2: path, arg3: path, arg4: namesPathBytes)
+		if length >= namesPathBytes then return false
+		__Raw.storeWord(path, offset: length, value: sidecarSuffix)
+		let fd = __Raw.syscall4(linuxSysOpenat, arg1: 0, arg2: path, arg3: openReadOnly or openNonblock, arg4: 0)
+		__Raw.storeWord(names, offset: namesFileOffset, value: fd)
+		return not failed(fd)
+	end 'sidecarOpened'
+#endif
+
+#if os(macOS)
+	function namingClock() returns Count
+		return __Raw.callImport1("clock_gettime_nsec_np", arg1: macosClockUptimeRaw)
+	end 'namingClock'
+
+	// sidecarOpened is Linux's, by proc_pidpath's call for the process itself, which leaves an empty path where it fails:
+	// _NSGetExecutablePath gives the path that the program was started by, which may be relative.
+	function sidecarOpened(names Count, path Count) returns bool
+		_ = __Raw.callImport5("proc_pidinfo", arg1: __Raw.callImport0("getpid"), arg2: macosProcPidPathInfo, arg3: 0, arg4: path, arg5: namesPathBytes)
+		let length = cLength(path)
+		if length == 0 then return false
+		__Raw.storeWord(path, offset: length, value: sidecarSuffix)
+		let fd = intResult(__Raw.callImport3("open", arg1: path, arg2: openReadOnly or openNonblock, arg3: 0))
+		__Raw.storeWord(names, offset: namesFileOffset, value: fd)
+		return fd != noFd
+	end 'sidecarOpened'
+#endif
+
+#if os(Windows)
+	// interruptTime is where the page that the system shares with every process holds the time since it started, in units of 100
+	// nanoseconds, which Go's nanotime1 reads (sys_windows_amd64.s, _INTERRUPT_TIME).
+	let interruptTime = 0x7FFE0008 as Count
+
+	let namingSpan = 20000000 as Count
+
+	function namingClock() returns Count
+		return __Raw.loadWord(interruptTime, offset: 0)
+	end 'namingClock'
+
+	// currentProcess is what GetCurrentProcess gives, a constant of the system.
+	let currentProcess = 0xFFFFFFFFFFFFFFFF as Count
+
+	// sidecarSuffix is .mxd, and sidecarSuffixEnd bg and its end, as the UTF-16 units of a word.
+	let sidecarSuffix = 0x640078006D002E as Count
+
+	let sidecarSuffixEnd = 0x670062 as Count
+
+	// sidecarOpened is Linux's, by the kernel's name of the process's image, which it leaves empty where it fails, and no file has the
+	// name .mxdbg behind an empty path of so many units: GetModuleFileNameW takes the loader's lock, which a thread that the listing
+	// stopped may hold.
+	function sidecarOpened(names Count, path Count) returns bool
+		var units = namesPathBytes / wideUnitBytes
+		_ = __Raw.callImport4("QueryFullProcessImageNameW", arg1: currentProcess, arg2: 0, arg3: path, arg4: __Raw.addressOf(units))
+		let past = __Raw.wrappingAdd(path, right: unitOffset(units))
+		__Raw.storeWord(past, offset: 0, value: sidecarSuffix)
+		__Raw.storeWord(past, offset: wordBytes, value: sidecarSuffixEnd)
+		let file = __Raw.callImport7("CreateFileW", arg1: path, arg2: genericRead, arg3: fileShareAll, arg4: noSecurity, arg5: openExisting, arg6: fileAttributeNormal, arg7: noTemplate)
+		__Raw.storeWord(names, offset: namesFileOffset, value: file)
+		return file != invalidHandle
+	end 'sidecarOpened'
+#endif
+
+#if os(Wasi)
+	// A program of wasm32-wasi lists no calls (fatalListing).
+	let namingSpan = 0 as Count
+
+	function namingClock() returns Count
+		runtimeFatal(noSchedulerReason)
+	end 'namingClock'
+
+	function sidecarOpened(names Count, path Count) returns bool
+		runtimeFatal(noSchedulerReason)
+	end 'sidecarOpened'
+#endif
+
+// nameRead reads count bytes at a place of the sidecar to an address in the names' room, whole, and is whether it did. The first read
+// that is not made whole in time ends the naming, one that a signal broke off too: made again, a read of a file system that does not
+// answer could go on for good.
+function nameRead(names Count, at Count, into Count, count Count) returns bool
+	var got = noBytesRead
+	#if os(Windows) or os(Linux) or os(macOS)
+		if namingClock() < __Raw.loadWord(names, offset: namesDeadlineOffset) 'timely'
+			let file = __Raw.loadWord(names, offset: namesFileOffset)
+			#if os(Windows)
+				let overlapped = __Raw.frameBuffer(overlappedBytes)
+				__Raw.storeWord(overlapped, offset: 0, value: 0)
+				__Raw.storeWord(overlapped, offset: wordBytes, value: 0)
+				__Raw.storeWord(overlapped, offset: overlappedOffset, value: at)
+				__Raw.storeWord(overlapped, offset: overlappedOffset + wordBytes, value: 0)
+				got = 0
+				if dword(__Raw.callImport5("ReadFile", arg1: file, arg2: into, arg3: count, arg4: __Raw.addressOf(got), arg5: overlapped)) == 0 then got = noBytesRead
+			#endif
+			#if os(Linux)
+				got = __Raw.syscall4(linuxSysPread64, arg1: file, arg2: into, arg3: count, arg4: at)
+			#endif
+			#if os(macOS)
+				got = __Raw.callImport4("pread", arg1: file, arg2: into, arg3: count, arg4: at)
+			#endif
+		end 'timely'
+	#endif
+	if got != count 'last'
+		__Raw.storeWord(names, offset: namesDeadlineOffset, value: 0)
+		__Raw.storeWord(names, offset: namesStateOffset, value: tracesStopped)
+	end 'last'
+	return got == count
+end 'nameRead'
+
+// nameFound reads a record of a table to its place in the names' room, and is whether there is one: of a table in the order of the
+// code the last whose code offset is not past at, or its first where every one is, found by halves; of any other the one of the index
+// at.
+function nameFound(names Count, table Count, at Count) returns bool
+	let slot = __Raw.wrappingAdd(__Raw.wrappingAdd(names, right: table and tableByte), right: namesHeaderOffset)
+	let into = __Raw.wrappingAdd(names, right: (table shr 16) and tableByte)
+	let key = table shr 24
+	var low = at
+	var high = at
+	if key != 0 'ordered'
+		low = 0
+		high = __Raw.loadWord32(slot, offset: sidecarCountOffset)
+	end 'ordered'
+	var whole = false
+	while true 'halves'
+		let index = __Raw.wrappingAdd(low, right: high) shr 1
+		if index >= __Raw.loadWord32(slot, offset: sidecarCountOffset) then return false
+		let size = (table shr 8) and tableByte
+		whole = nameRead(names, at: (__Raw.loadWord32(slot, offset: 0) as FilePlace + (index as FilePlace) * (size as FilePlace)) as Count, into: into, count: size)
+		if not whole or index == low then break 'halves'
+		if __Raw.loadWord32(__Raw.wrappingSub(__Raw.wrappingAdd(into, right: key), right: 1), offset: 0) <= at 'before'
+			low = index
+		end 'before' else 'after'
+			high = index
+		end 'after'
+	end 'halves'
+	return whole
+end 'nameFound'
+
+// nameCall puts the lines of the call at place in the names' line, and gives where the line goes on: one for each function whose code
+// is inlined there, innermost first, the first at the source place of the code and each next one at the place of the call it holds, and
+// last the function itself. A call that the sidecar has no function for has none.
+function nameCall(names Count, at Count, place Count) returns Count
+	let call = __Raw.wrappingSub(place, right: __Raw.codeStartAddress())
+	_ = nameFound(names, table: rangeTable, at: call)
+	_ = nameFound(names, table: lineTable, at: call)
+	_ = nameFound(names, table: functionTable, at: call)
+	if call >= __Raw.loadWord32(names, offset: namesFunctionOffset + mxdbgFuncCodeEnd) then return at
+	// A row that is not between the function's start and the call is another function's: this one has none there.
+	let row = __Raw.loadWord32(names, offset: namesPlaceOffset + mxdbgLineCodeOffset)
+	if row < __Raw.loadWord32(names, offset: namesFunctionOffset + mxdbgFuncCodeStart) or row > call then __Raw.storeWord32(names, offset: namesPlaceOffset + mxdbgLineFileId, value: mxdbgNone)
+	var site = mxdbgNone
+	if call >= __Raw.loadWord32(names, offset: namesRangeOffset + mxdbgInlineRangeCodeStart) and call < __Raw.loadWord32(names, offset: namesRangeOffset + mxdbgInlineRangeCodeEnd) then site = __Raw.loadWord32(names, offset: namesRangeOffset + mxdbgInlineRangeSite)
+	var past = at
+	while nameFound(names, table: siteTable, at: site) 'sites'
+		past = nameLine(names, at: past, named: __Raw.wrappingAdd(names, right: namesSiteOffset + mxdbgRecordNameOff), origin: __Raw.loadWord32(names, offset: namesSiteOffset + mxdbgInlineSiteOrigin))
+		// A site holds its call's file, line and column one after the other, as a line row does.
+		__Raw.storeWord(names, offset: namesPlaceOffset + mxdbgLineFileId, value: __Raw.loadWord(names, offset: namesSiteOffset + mxdbgInlineSiteCallFileId))
+		__Raw.storeWord32(names, offset: namesPlaceOffset + mxdbgLineCol, value: __Raw.loadWord32(names, offset: namesSiteOffset + mxdbgInlineSiteCallCol))
+		// A site is recorded after the one that holds it, and mxdbgNone is past every index: a chain that does not go down is broken.
+		let parent = __Raw.loadWord32(names, offset: namesSiteOffset + mxdbgInlineSiteParent)
+		if parent >= site then break 'sites'
+		site = parent
+	end 'sites'
+	return nameLine(names, at: past, named: __Raw.wrappingAdd(names, right: namesFunctionOffset + mxdbgFuncDisplayNameOff), origin: __Raw.loadWord32(names, offset: namesFunctionOffset + mxdbgFuncOrigin))
+end 'nameCall'
+
+// nameFramed is whether the function of the call named last, the code stopped at place, has its frame record there: its caller is then
+// the first of the chain, and what the registers say it returns to may be no caller of its. The sidecar says where the prologue ends;
+// the code tells the rest. On x64 a leaf may save registers and make no record, which push rbp starts, and a record is gone at the ret.
+// On arm64 it is gone at the ret and at an add to the stack pointer: compiled code has one only behind the record's load, and a routine
+// that has one behind a call too lists at most a likely caller more there. A record given back before a jump to another function, as a
+// routine that copies or drops a value does, counts as there. A place outside the code is in no function.
+function nameFramed(line Count, place Count) returns bool
+	let names = __Raw.wrappingSub(line, right: namesLineOffset)
+	let start = __Raw.loadWord32(names, offset: namesFunctionOffset + mxdbgFuncCodeStart)
+	let call = __Raw.wrappingSub(place, right: __Raw.codeStartAddress())
+	if place >= __Raw.codeEndAddress() or call < __Raw.wrappingAdd(start, right: __Raw.loadWord32(names, offset: namesFunctionOffset + mxdbgFuncPrologueOffset)) or call >= __Raw.loadWord32(names, offset: namesFunctionOffset + mxdbgFuncCodeEnd) then return false
+	#if arch(arm64)
+		let code = __Raw.loadWord32(place, offset: 0)
+		if code == arm64Return or (code and arm64StackAddMask) == arm64StackAdd then return false
+		return __Raw.loadWord32(names, offset: namesFunctionOffset + mxdbgFuncFrameSize) != 0
+	#else
+		if __Raw.loadByte(place, offset: 0) == x64Return then return false
+		return __Raw.loadByte(__Raw.wrappingAdd(__Raw.codeStartAddress(), right: start), offset: 0) == x64PushFrame
+	#endif
+end 'nameFramed'
+
+// nameLine puts the line of one function in the names' line, unless its origin is hidden, and gives where the line goes on. The place is
+// left out where it has no file. A line of which a word could not be read is left out whole, and what went before it stays.
+function nameLine(names Count, at Count, named Count, origin Count) returns Count
+	if origin >= __Raw.loadWord(names, offset: namesStateOffset) then return at
+	let line = __Raw.wrappingAdd(names, right: namesLineOffset)
+	var from = at
+	if from >= traceLineMost then from = traceText(line, at: from, text: "")
+	__Raw.storeWord(line, offset: from, value: nameLead)
+	var past = nameText(names, at: __Raw.wrappingAdd(from, right: nameLeadBytes), named: named)
+	if nameFound(names, table: fileTable, at: __Raw.loadWord32(names, offset: namesPlaceOffset + mxdbgLineFileId)) 'placed'
+		__Raw.storeWord32(line, offset: past, value: nameAt)
+		past = nameText(names, at: __Raw.wrappingAdd(past, right: nameAtBytes), named: __Raw.wrappingAdd(names, right: namesSourceOffset + mxdbgRecordNameOff))
+		__Raw.storeByte(line, offset: past, value: nameColon)
+		past = traceNumber(line, at: __Raw.wrappingAdd(past, right: 1), n: __Raw.loadWord32(names, offset: namesPlaceOffset + mxdbgLineLine))
+		__Raw.storeByte(line, offset: past, value: nameColon)
+		past = traceNumber(line, at: __Raw.wrappingAdd(past, right: 1), n: __Raw.loadWord32(names, offset: namesPlaceOffset + mxdbgLineCol))
+	end 'placed'
+	if __Raw.loadWord(names, offset: namesStateOffset) == tracesStopped then return from
+	__Raw.storeWord(line, offset: traceSeenOffset, value: __Raw.wrappingAdd(__Raw.loadWord(line, offset: traceSeenOffset), right: 1))
+	return past
+end 'nameLine'
+
+// nameText puts the text of a slice of the string pool, whose offset and length are at an address, in the names' line, and gives the
+// place after it. One that the line has no room for is left out.
+function nameText(names Count, at Count, named Count) returns Count
+	var length = __Raw.loadWord32(named, offset: mxdbgRecordNameLen)
+	if __Raw.wrappingAdd(at, right: length) > namesLineBytes then length = 0
+	_ = nameRead(names, at: __Raw.wrappingAdd(__Raw.loadWord32(names, offset: namesHeaderOffset + mxdbgOffStringPoolOff), right: __Raw.loadWord32(named, offset: mxdbgRecordNameOff)), into: __Raw.wrappingAdd(__Raw.wrappingAdd(names, right: namesLineOffset), right: at), count: length)
+	return __Raw.wrappingAdd(at, right: length)
+end 'nameText'

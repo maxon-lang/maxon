@@ -225,7 +225,6 @@ end 'main'
 ```stderr
 panic at utf8.maxon:169: utf8AppendCodepoint: a surrogate (U+D800 to U+DFFF) is not a Unicode scalar value
 Stack trace:
-  in utf8AppendCodepoint
-  in main
-  in mrt_start
+  in stdlib.text.json::utf8AppendCodepoint
+  in export::main
 ```

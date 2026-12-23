@@ -10,6 +10,8 @@
 	let DeniedChildRemoval = "*S-1-1-0:(DC)"
 
 	let DeniedInheritedDelete = "*S-1-1-0:(OI)(IO)(D)"
+
+	let DeniedDataRead = "*S-1-1-0:(RD)"
 #else
 	let UserIdToolName = "id"
 
@@ -22,6 +24,10 @@
 	let WriteRemovedWords = "a-w"
 
 	let WriteRestoredWords = "u+w"
+
+	let ReadRemovedWords = "a-r"
+
+	let ReadRestoredWords = "u+r"
 
 	#if os(macOS)
 		let FlagToolName = "chflags"
@@ -37,6 +43,33 @@
 		let FlagClearWord = "-i"
 	#endif
 #endif
+
+// ReadHold is a file whose content the host refuses to a reader while it is held: on Windows by a deny entry for everyone, and
+// elsewhere by a mode, which binds a superuser only in a program that spawnCompilerBoundByPermissions starts.
+public type ReadHold
+	let entry as FilePath
+
+	public static function placedOn(entry FilePath) returns Self
+		setReadHold(entry, held: true)
+		return Self{entry: entry.clone()}
+	end 'placedOn'
+
+	public function release()
+		setReadHold(self.entry, held: false)
+	end 'release'
+end 'ReadHold'
+
+function setReadHold(entry FilePath, held bool)
+	#if os(Windows)
+		if held 'denied'
+			_ = runSystemTool(AclToolName, arguments: ["{entry.path}", AclDenyFlag, DeniedDataRead], what: "denying the reading of {entry.path}")
+		end 'denied' else 'allowed'
+			_ = runSystemTool(AclToolName, arguments: ["{entry.path}", AclRemoveDenyFlag, EveryoneSid], what: "allowing the reading of {entry.path}")
+		end 'allowed'
+	#else
+		_ = runSystemTool(PermissionToolName, arguments: [ReadRemovedWords if held else ReadRestoredWords, "{entry.path}"], what: "setting the mode of {entry.path}")
+	#endif
+end 'setReadHold'
 
 // RemovalHold is a file that the host refuses to remove while it is held. On Windows the hold is two deny entries for everyone on
 // the file's directory: no removal of what it holds, which a delete of the file is also allowed by, and a delete that only the

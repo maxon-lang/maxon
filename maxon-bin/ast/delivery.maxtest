@@ -122,22 +122,28 @@ test 'a target that a reader holds is replaced, moved aside where the rename ove
 	_ = Directory.removeTree(dir)
 end 'a target that a reader holds is replaced, moved aside where the rename over it is refused'
 
+// expectKeptAtRefusedMap refuses the delivery of contents at its map, where it plants a directory once the debug info there
+// is dealt with, and holds the executable and the debug info to what they were.
+function expectKeptAtRefusedMap(delivery Delivery, consumes contents DeliveredBytes)
+	let sidecar = mxdbg.sidecarPathOf(delivery.executable)
+	try Directory.createAll(FilePath.init(besideAt(delivery.symbolMap)).join("held")) otherwise panic("the map's directory cannot be made")
+	let program = digestOf(delivery.executable)
+	let debugInfo = digestOf(sidecar)
+	expectRefused(refusalOfDelivery(delivery, contents: contents), step: "renaming")
+	if digestOf(delivery.executable) != program then panic("a refused delivery changed the executable")
+	if digestOf(sidecar) != debugInfo then panic("a refused delivery did not put the earlier debug info back")
+	if not Directory.isDirectory(FilePath.init(besideAt(delivery.symbolMap))) then panic("a refused delivery took the directory at the map's path")
+	expectNoEntry(delivery)
+end 'expectKeptAtRefusedMap'
+
 // A directory planted at the map's path refuses its placing after the debug info is placed, so the earlier debug info must be
 // put back; one at the debug info's path refuses the first placing, before anything is placed.
 test 'a file of the set that cannot be placed puts back what was placed, leaving the earlier set whole'
 	let dir = deliveryScratch("putback")
 	let delivery = fullDelivery(dir)
-	let sidecar = besideAt(delivery.sidecar)
 	plant(delivery.executable, text: "old program")
-	plant(sidecar, text: "old sidecar")
-	try Directory.createAll(FilePath.init(besideAt(delivery.symbolMap)).join("held")) otherwise panic("the map's directory cannot be made")
-	let program = digestOf(delivery.executable)
-	let debugInfo = digestOf(sidecar)
-	expectRefused(refusalOfDelivery(delivery, contents: fullBytes("new")), step: "renaming")
-	if digestOf(delivery.executable) != program then panic("a refused delivery changed the executable")
-	if digestOf(sidecar) != debugInfo then panic("a refused delivery did not put the earlier debug info back")
-	if not Directory.isDirectory(FilePath.init(besideAt(delivery.symbolMap))) then panic("a refused delivery took the directory at the map's path")
-	expectNoEntry(delivery)
+	plant(besideAt(delivery.sidecar), text: "old sidecar")
+	expectKeptAtRefusedMap(delivery, contents: fullBytes("new"))
 	let first = Delivery.of(dir.join("first").path, debugInfo: true, mapsSymbols: false)
 	plant(first.executable, text: "old program")
 	try Directory.createAll(FilePath.init(besideAt(first.sidecar)).join("held")) otherwise panic("the sidecar's directory cannot be made")
@@ -147,6 +153,83 @@ test 'a file of the set that cannot be placed puts back what was placed, leaving
 	expectNoEntry(first)
 	_ = Directory.removeTree(dir)
 end 'a file of the set that cannot be placed puts back what was placed, leaving the earlier set whole'
+
+// sidecarBytes start as a sidecar does, with its magic, and hold text after it.
+function sidecarBytes(text String) returns ByteArray
+	var bytes = "MXDBG".toByteArray()
+	for _ in 0 upto 3 'zeros'
+		bytes.push(0)
+	end 'zeros'
+	bytes.append(text.toByteArray())
+	return bytes
+end 'sidecarBytes'
+
+function plantSidecar(path String)
+	try File.writeBinary(FilePath.init(path), content: sidecarBytes("earlier"), mode: FilePermission.normal) otherwise panic("{path} cannot be written")
+end 'plantSidecar'
+
+function bareBytes(text String) returns DeliveredBytes
+	return DeliveredBytes.make(text.toByteArray(), sidecar: Option.none, symbolMap: Option.none)
+end 'bareBytes'
+
+// bareDeliveryOverDebugInfo is a delivery with no debug info in dir, over an earlier executable and its debug info.
+function bareDeliveryOverDebugInfo(dir FilePath, mapsSymbols bool = false) returns Delivery
+	let delivery = Delivery.of(dir.join("program").path, debugInfo: false, mapsSymbols: mapsSymbols)
+	plant(delivery.executable, text: "old program")
+	plantSidecar(mxdbg.sidecarPathOf(delivery.executable))
+	return delivery
+end 'bareDeliveryOverDebugInfo'
+
+test 'a delivery with no debug info takes away the debug info of an earlier executable, and leaves a file that is none'
+	let dir = deliveryScratch("superseded")
+	let delivery = bareDeliveryOverDebugInfo(dir)
+	let sidecar = mxdbg.sidecarPathOf(delivery.executable)
+	delivered(delivery, contents: bareBytes("new"))
+	expectText(delivery.executable, expected: "new")
+	if File.exists(FilePath.init(sidecar)) then panic("the debug info of the earlier executable is left")
+	expectNoEntry(delivery)
+	for foreign in ["not the debug info of any build", "MXD", ""] 'foreignFiles'
+		plant(sidecar, text: foreign)
+		delivered(delivery, contents: bareBytes("new"))
+		expectText(sidecar, expected: foreign)
+	end 'foreignFiles'
+	expectNoEntry(delivery)
+	_ = Directory.removeTree(dir)
+end 'a delivery with no debug info takes away the debug info of an earlier executable, and leaves a file that is none'
+
+test 'a refused delivery with no debug info puts back the debug info of the earlier executable it had taken away'
+	let dir = deliveryScratch("supersededback")
+	let delivery = bareDeliveryOverDebugInfo(dir, mapsSymbols: true)
+	expectKeptAtRefusedMap(delivery, contents: DeliveredBytes.make("new".toByteArray(), sidecar: Option.none, symbolMap: Option.some("new".toByteArray())))
+	_ = Directory.removeTree(dir)
+end 'a refused delivery with no debug info puts back the debug info of the earlier executable it had taken away'
+
+function noPause(pauseMs DurationMs)
+end 'noPause'
+
+// refusedWhileHeld is the refusal of the delivery of contents while holder holds a file of the earlier set through every pause.
+function refusedWhileHeld(delivery Delivery, consumes contents DeliveredBytes, mutates holder Holder) returns DeliveryRefusal
+	let refusal = refusalOfDelivery(delivery, contents: contents, pausing: noPause)
+	holder.letGo()
+	holder.ended()
+	return refusal
+end 'refusedWhileHeld'
+
+// A program beside the earlier debug info with the new code would believe it, so the debug info goes first: where it cannot,
+// the executable stays the earlier one.
+test 'a delivery with no debug info that cannot take away the earlier debug info is refused before it places the executable'
+	if not table.onWindows() then return
+	let dir = deliveryScratch("supersededheld")
+	let delivery = bareDeliveryOverDebugInfo(dir)
+	let sidecar = mxdbg.sidecarPathOf(delivery.executable)
+	var holder = Holder.over(FilePath.init(sidecar), sharing: "Read")
+	let refusal = refusedWhileHeld(delivery, contents: bareBytes("new"), holder: holder)
+	expectRefused(refusal, step: "removing the earlier")
+	expectText(delivery.executable, expected: "old program")
+	if not File.exists(FilePath.init(sidecar)) then panic("a refused delivery removed the debug info")
+	expectNoEntry(delivery)
+	_ = Directory.removeTree(dir)
+end 'a delivery with no debug info that cannot take away the earlier debug info is refused before it places the executable'
 
 test 'a file where the staging directory goes refuses the delivery with E6002 and leaves the outputs as they were'
 	let dir = deliveryScratch("planted")
@@ -276,9 +359,6 @@ function heldSidecarOfEarlier(delivery Delivery) returns Holder
 	return Holder.over(FilePath.init(besideAt(delivery.sidecar)), sharing: "Read")
 end 'heldSidecarOfEarlier'
 
-function noPause(pauseMs DurationMs)
-end 'noPause'
-
 function neverPaused(pauseMs DurationMs)
 	panic("a wait paused for {pauseMs} ms where the file is not held for a moment")
 end 'neverPaused'
@@ -329,9 +409,7 @@ test 'a file that the other program never lets go refuses the delivery as before
 	let dir = deliveryScratch("heldforever")
 	let delivery = fullDelivery(dir)
 	var holder = heldSidecarOfEarlier(delivery)
-	let refusal = refusalOfDelivery(delivery, contents: fullBytes("new"), pausing: noPause)
-	holder.letGo()
-	holder.ended()
+	let refusal = refusedWhileHeld(delivery, contents: fullBytes("new"), holder: holder)
 	expectRefused(refusal, step: "renaming")
 	for path in delivery.files() 'kept'
 		expectText(path, expected: "old")

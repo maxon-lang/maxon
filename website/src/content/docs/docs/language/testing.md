@@ -201,6 +201,11 @@ own report, and has them after it:
 CRASHED  desk/desk.maxtest > takes an order
   the test had ended when its process died (the process exited 2); end what a test starts, and wait for its end, before the test ends:
   panic at desk.maxon:15: no such order
+  stack trace, build 1cc76c23ca8c69e2
+  green thread 0x7f5655664630 running, id 2: 0x187a2 0x18775 0x1873d 0x18665 0x186a1 0x31bc2 0x31edf 0x31fa0 0x11436 0x11309 0x12d5
+  green thread 0x7f5655664630 running, id 2:
+    in desk::Desk.order at desk/desk.maxon:15:3
+    in desk::test 'takes an order'$fn1 at desk/desk.maxtest:3:22
 ```
 
 An exit code that a test sets itself, with `Process.setExitCode` or `Process.exit` once the tests have ended, fails nothing.

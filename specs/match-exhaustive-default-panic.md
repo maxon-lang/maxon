@@ -66,8 +66,7 @@ end 'main'
 ```stderr
 panic at default-panic.statement-hit.test:7: unexpected value
 Stack trace:
-  in main
-  in mrt_start
+  in export::main
 ```
 
 <!-- test: default-panic.expression -->

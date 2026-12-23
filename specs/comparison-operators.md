@@ -448,6 +448,5 @@ end 'main'
 ```stderr
 panic at a-value-outside-a-narrowed-alias-never-reaches-a-comparison.test:10: out of range
 Stack trace:
-  in main
-  in mrt_start
+  in export::main
 ```

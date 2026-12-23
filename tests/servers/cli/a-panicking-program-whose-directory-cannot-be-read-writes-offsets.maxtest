@@ -1,0 +1,71 @@
+// A panicking program that the system will not let read its sidecar writes its offsets and nothing else: byte for byte what it
+// writes with no sidecar beside it. Each run is bound by permissions, so that a mode denies the program whoever runs the gate,
+// and the program itself says whether the denial held.
+
+let AsideStem = "aside"
+
+test 'a panicking program whose sidecar cannot be read writes its offsets and nothing else'
+	let staged = StagedPanic.built("cli-a-panicking-program-whose-sidecar-cannot-be-read")
+	let probe = [ProbeOrder, "{staged.sidecar().path}"]
+	try expectFound(staged, orders: probe)
+	let bare = try withoutSidecar(staged)
+	let hold = harness.ReadHold.placedOn(staged.sidecar())
+	let denied = boundRun(staged, orders: probe)
+	hold.release()
+	try expectDenied(staged, ran: denied, bare: bare)
+	staged.discard()
+end 'a panicking program whose sidecar cannot be read writes its offsets and nothing else'
+
+// Windows has no mode of a directory that denies the files in it to a program that names one.
+#if not os(Windows)
+	test 'a panicking program that has closed its own directory writes its offsets and nothing else'
+		let staged = StagedPanic.built("cli-a-panicking-program-that-has-closed-its-own-directory")
+		let probe = [ProbeOrder, "{staged.sidecar().path}"]
+		try expectFound(staged, orders: probe)
+		let bare = try withoutSidecar(staged)
+		let programDir = try staged.program.parent() otherwise panic("a built program sits in a directory")
+		let denied = boundRun(staged, orders: [CloseOrder, "{programDir.path}", ProbeOrder, "{staged.sidecar().path}"])
+		_ = harness.runSystemTool("chmod", arguments: ["u+rwx", "{programDir.path}"], what: "opening {programDir.path} again")
+		try expectDenied(staged, ran: denied, bare: bare)
+		staged.discard()
+	end 'a panicking program that has closed its own directory writes its offsets and nothing else'
+#endif
+
+// The word of a green thread's head, `green thread <address> running, id 1:`, that is its address.
+let AddressWord = 2
+
+// boundRun runs the program with its orders under the permissions of its files.
+function boundRun(staged StagedPanic, orders StringArray) returns MxCollectedOutput
+	return harness.spawnCompilerBoundByPermissions(orders, staged: staged.caseDir, what: "the program ordered {harness.joined(orders, separator: harness.Space)}", environment: Environment.inherit, binary: staged.program)
+end 'boundRun'
+
+// expectFound holds the program, denied nothing, to reading its sidecar and naming its calls.
+function expectFound(staged StagedPanic, orders StringArray) throws TestFailure
+	let ran = boundRun(staged, orders: orders)
+	try Expect.equal(harness.withoutCarriageReturns(ran.stdout), expected: "{Readable}\n", message: "the program cannot read its sidecar though nothing denies it: {ran.stderr}")
+	try staged.expectNamed(ran, what: "the program denied nothing")
+end 'expectFound'
+
+// unaddressed is a trace's text with the address of its green thread, which differs from run to run, left out.
+function unaddressed(stderr String, head String) returns String
+	let words = head.split(harness.Space)
+	let address = try words.get(AddressWord) otherwise panic("the head of a green thread's list has no address: {head}")
+	return stderr.replace(address, with: "")
+end 'unaddressed'
+
+// withoutSidecar is what the program writes on standard error with no sidecar beside it.
+function withoutSidecar(staged StagedPanic) returns String throws TestFailure
+	let aside = harness.executableIn(staged.caseDir, stem: AsideStem)
+	try File.rename(staged.sidecar(), to: aside) otherwise panic("the gate could not run — could not move the sidecar to {aside.path}")
+	let ran = boundRun(staged, orders: StringArray.create(0))
+	try File.rename(aside, to: staged.sidecar()) otherwise panic("the gate could not run — could not move the sidecar back from {aside.path}")
+	let trace = try staged.expectAsked(ran, what: "the program with no sidecar")
+	try Expect.equal(trace.named, expected: "", message: "the program names its calls with no sidecar: {ran.stderr}")
+	return unaddressed(ran.stderr, head: trace.head())
+end 'withoutSidecar'
+
+function expectDenied(staged StagedPanic, ran MxCollectedOutput, bare String) throws TestFailure
+	try Expect.equal(harness.withoutCarriageReturns(ran.stdout), expected: "{Unreadable}\n", message: "the program could read the sidecar it should be denied: {ran.stderr}")
+	let trace = try staged.expectAsked(ran, what: "the program denied its sidecar")
+	try Expect.equal(unaddressed(ran.stderr, head: trace.head()), expected: bare, message: "the program denied its sidecar does not write what it writes without one")
+end 'expectDenied'

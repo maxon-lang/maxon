@@ -648,9 +648,8 @@ end 'main'
 ```stderr
 panic at a-cold-arm-that-divides-reads-its-live-values-after-the-divide.test:13: ratio 1 remainder 2 sum 25 multiplier 908 index 5
 Stack trace:
-  in walk
-  in main
-  in mrt_start
+  in export::walk
+  in export::main
 ```
 
 <!-- test: a-cold-arm-that-divides-by-a-constant-reads-its-live-values-after-the-divide -->
@@ -690,7 +689,6 @@ end 'main'
 ```stderr
 panic at a-cold-arm-that-divides-by-a-constant-reads-its-live-values-after-the-divide.test:11: ratio 31 remainder 3 sum 25 multiplier 908 index 5
 Stack trace:
-  in walk
-  in main
-  in mrt_start
+  in export::walk
+  in export::main
 ```

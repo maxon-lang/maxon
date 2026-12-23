@@ -323,34 +323,39 @@ function statedStderr(text String) returns SpecTest
 	return test
 end 'statedStderr'
 
-let statedPanic = "panic at t.test:7: out of range\nStack trace:\n  in main\n"
+let statedLine = "panic at t.test:7: out of range\n"
+
+let statedPanic = "panic at t.test:7: out of range\nStack trace:\n  in export::main\n"
 
 let writtenPanic = "panic at <fragment>:7: out of range\n"
 
 let writtenTrace = "stack trace, build 3f9c21aa04be7710\nmain thread: 0x5a1f 0x2b45\n"
 
+// writtenNames is the block that names the calls of writtenTrace.
+let writtenNames = "main thread:\n  in export::main at t.test:7:2\n"
+
 // heldStderr is what a program of the build 3f9c21aa04be7710, of 0x8000 bytes of code, that wrote written and ended with exit code
-// comes to against statedPanic: "passed", or why it failed.
-function heldStderr(written String, target String, startsHostProcess bool, code ExitCode) returns String
+// comes to against the stderr block stated: "passed", or why it failed.
+function heldStderr(stated String, written String, target String, startsHostProcess bool, code ExitCode) returns String
 	let build = SpecBuild.make(startsHostProcess, code: LinkedCode.make("3f9c21aa04be7710", bytes: 0x8000))
-	let result = checkStderr(statedStderr(statedPanic), text: statedPanic, target: targetOrPanic(target), actual: written, code: code, build: build)
+	let result = checkStderr(statedStderr(stated), text: stated, target: targetOrPanic(target), actual: written, code: code, build: build)
 	return "passed" if result.outcome == TestOutcome.testPassed else result.detail.clone()
 end 'heldStderr'
 
 function requireStderr(written String, target String, startsHostProcess bool, want String)
-	let got = heldStderr(written, target: target, startsHostProcess: startsHostProcess, code: backend.fatalExitCode)
+	let got = heldStderr(statedPanic, written: written, target: target, startsHostProcess: startsHostProcess, code: backend.fatalExitCode)
 	if not table.contains(got, fragment: want) then panic("`{written}` on {target} comes to `{got}`, want `{want}`")
 end 'requireStderr'
 
 test 'a trace of the executable s build is left out of the stderr a block states, and one of another build fails the case'
-	requireStderr("{writtenPanic}{writtenTrace}", target: "x64-linux", startsHostProcess: false, want: "passed")
+	requireStderr("{writtenPanic}{writtenTrace}{writtenNames}", target: "x64-linux", startsHostProcess: false, want: "passed")
 	let foreign = "{writtenPanic}stack trace, build 77d01c5e9a3b4f20\nmain thread: 0x5a1f\n"
 	requireStderr(foreign, target: "x64-linux", startsHostProcess: false, want: "a trace of build 77d01c5e9a3b4f20, and the program is of build 3f9c21aa04be7710")
 	// A child of the program writes to the same stream.
-	requireStderr("{writtenPanic}{writtenTrace}stack trace, build 77d01c5e9a3b4f20\nmain thread: 0x9000\n", target: "x64-linux", startsHostProcess: true, want: "passed")
+	requireStderr("{writtenPanic}{writtenTrace}{writtenNames}stack trace, build 77d01c5e9a3b4f20\nmain thread: 0x9000\nmain thread:\n  in export::childs\n", target: "x64-linux", startsHostProcess: true, want: "passed")
 	requireStderr("{writtenPanic}stack trace, build 3f9c21aa04be7710\nmain thread: 0x9000\n", target: "x64-linux", startsHostProcess: false, want: "0x9000 is past")
 	requireStderr("{writtenPanic}stack trace, build 3f9c21aa04be7710\nmain thread: 0x\n", target: "x64-linux", startsHostProcess: false, want: "which is no call")
-	requireStderr("{writtenPanic}{writtenTrace}after\n", target: "x64-linux", startsHostProcess: false, want: "unexpected extra: `after`")
+	requireStderr("{writtenPanic}{writtenTrace}{writtenNames}after\n", target: "x64-linux", startsHostProcess: false, want: "unexpected extra: `after`")
 	requireStderr("{writtenPanic}green thread 0x7f0 running, id 1:\n  at 0x400010\n", target: "x64-linux", startsHostProcess: false, want: "wrote no trace of its calls")
 	requireStderr("{writtenPanic}{writtenTrace}", target: "wasm32-wasi", startsHostProcess: false, want: "a program for wasm32-wasi writes none")
 end 'a trace of the executable s build is left out of the stderr a block states, and one of another build fails the case'
@@ -360,7 +365,7 @@ test 'a native program that dies with no trace of its calls fails the case, and 
 	requireStderr(writtenPanic, target: "arm64-macos", startsHostProcess: true, want: "wrote no trace of its calls")
 	requireStderr(writtenPanic, target: "wasm32-wasi", startsHostProcess: false, want: "passed")
 	// The program wrote the line itself and ended otherwise than by the fatal door.
-	table.assertEqStr(heldStderr(writtenPanic, target: "x64-linux", startsHostProcess: false, code: 1), expected: "passed", label: "a line of a death and exit 1")
+	table.assertEqStr(heldStderr(statedLine, written: writtenPanic, target: "x64-linux", startsHostProcess: false, code: 1), expected: "passed", label: "a line of a death and exit 1")
 end 'a native program that dies with no trace of its calls fails the case, and one for WebAssembly does not'
 
 // describedProgram compiles source, as a spec test's block, to the executable name in made with its sidecar, and is what the link says of it.
@@ -388,3 +393,213 @@ function requireBuild(build SpecBuild, reader mxdbg.MxdbgReader, code ByteArray)
 	table.assertEqStr(build.code.buildId, expected: describedBuild(reader), label: "the build ID of the link")
 	table.assertEqStr("{build.code.bytes}", expected: "{code.count()}", label: "the size of the code")
 end 'requireBuild'
+
+// The calls of the cases below: a block that states them, and the lines in which a program names them.
+let statedDeep = "panic at t.test:7: out of range\nStack trace:\n  in export::deep\n  in export::mid\n  ...3 left out...\n  in export::main\n"
+
+let statedOverflow = "panic at t.test:7: out of range\nStack trace:\n  in export::deep\n  in export::mid\n  ...N left out...\n  in export::main\n"
+
+let namedDeep = "  in export::deep at t.test:7:2\n"
+
+let namedMid = "  in export::mid at t.test:12:9\n"
+
+let namedCut = "  ...3 left out...\n"
+
+let namedMain = "  in export::main at t.test:17:9\n"
+
+let deepList = "main thread: 0x5a1f 0x5a2f ...3 left out... 0x2b45\n"
+
+// namedRun is the standard error of a program whose one thread lists deepList and names it lines.
+function namedRun(lines String) returns String
+	return "{writtenPanic}stack trace, build 3f9c21aa04be7710\n{deepList}main thread:\n{lines}"
+end 'namedRun'
+
+function requireCalls(stated String, written String, want String)
+	let got = heldStderr(stated, written: written, target: "x64-linux", startsHostProcess: false, code: backend.fatalExitCode)
+	if not table.contains(got, fragment: want) then panic("`{written}` against `{stated}` comes to `{got}`, want `{want}`")
+end 'requireCalls'
+
+// otherCallsLead is the lead of the failure of a case whose program names other calls than its block states.
+let otherCallsLead = "wrong stderr: other calls than the block states"
+
+test 'a case with a block of calls is held to the names of the first thread, line for line'
+	requireCalls(statedDeep, written: namedRun("{namedDeep}{namedMid}{namedCut}{namedMain}"), want: "passed")
+	// One name missing, one more, two swapped, another count in the cut, and no name at all.
+	requireCalls(statedDeep, written: namedRun("{namedDeep}{namedCut}{namedMain}"), want: otherCallsLead)
+	requireCalls(statedDeep, written: namedRun("{namedDeep}{namedMid}{namedMid}{namedCut}{namedMain}"), want: otherCallsLead)
+	requireCalls(statedDeep, written: namedRun("{namedMid}{namedDeep}{namedCut}{namedMain}"), want: otherCallsLead)
+	requireCalls(statedDeep, written: namedRun("{namedDeep}{namedMid}  ...4 left out...\n{namedMain}"), want: otherCallsLead)
+	requireCalls(statedDeep, written: "{writtenPanic}stack trace, build 3f9c21aa04be7710\n{deepList}", want: otherCallsLead)
+	requireCalls(statedDeep, written: namedRun("{namedDeep}{namedMid}{namedMain}"), want: otherCallsLead)
+	requireCalls(statedPanic, written: namedRun("{namedMain}{namedCut}"), want: otherCallsLead)
+	// A block that states no call would hold for a program that names none.
+	for empty in ["{statedLine}Stack trace:\n", "Stack trace:\n{statedLine}"] 'empty'
+		requireCalls(empty, written: "{writtenPanic}{writtenTrace}", want: "a `Stack trace:` line of the block has no call under it")
+	end 'empty'
+	// A line of the cut without its count, as the program writes it and as a block states it.
+	for bare in ["  ...left out...\n", "  ... left out...\n", "  ...N left out...\n"] 'uncounted'
+		requireCalls(statedDeep, written: namedRun("{namedDeep}{namedMid}{bare}{namedMain}"), want: "is no line of a thread's calls")
+		requireCalls(statedOverflow, written: namedRun("{namedDeep}{namedMid}{bare}{namedMain}"), want: "is no line of a thread's calls")
+	end 'uncounted'
+	requireCalls("{statedLine}Stack trace:\n  in export::deep\n  in export::mid\n  ...left out...\n  in export::main\n", written: namedRun("{namedDeep}{namedMid}{namedCut}{namedMain}"), want: "wrong stderr")
+	let failed = "{otherCallsLead}\nstated:\n  in export::deep\n  in export::mid\n  ...3 left out...\n  in export::main\nnamed:\n  in export::deep\n  ...3 left out...\n  in export::main\nend of the calls"
+	table.assertEqStr(heldStderr(statedDeep, written: namedRun("{namedDeep}{namedCut}{namedMain}"), target: "x64-linux", startsHostProcess: false, code: backend.fatalExitCode), expected: failed, label: "a difference reports both lists whole")
+end 'a case with a block of calls is held to the names of the first thread, line for line'
+
+test 'the letter N of a block stands for the count of a cut, whatever it is, and for nothing else'
+	for count in ["1", "3", "4000000"] 'counts'
+		requireCalls(statedOverflow, written: namedRun("{namedDeep}{namedMid}  ...{count} left out...\n{namedMain}"), want: "passed")
+	end 'counts'
+	requireCalls(statedOverflow, written: namedRun("{namedDeep}{namedMid}{namedMain}"), want: otherCallsLead)
+	requireCalls(statedOverflow, written: namedRun("{namedDeep}{namedMid}  in export::other\n{namedMain}"), want: otherCallsLead)
+	requireCalls(statedOverflow, written: namedRun("{namedDeep}{namedCut}{namedMid}{namedMain}"), want: otherCallsLead)
+	requireCalls("{statedLine}Stack trace:\n  in N\n", written: namedRun(namedCut), want: otherCallsLead)
+end 'the letter N of a block stands for the count of a cut, whatever it is, and for nothing else'
+
+test 'the names of a case are its first thread s, of its own build, and a case with no block may name none'
+	let header = "{writtenPanic}stack trace, build 3f9c21aa04be7710\n"
+	let lists = "green thread 0x1000 running, id 2: 0x10\ngreen thread 0x2000 waiting, id 1, parked 8 ns ago or less: 0x20\n"
+	let firstMain = "green thread 0x1000 running, id 2:\n  in export::main\ngreen thread 0x2000 waiting, id 1, parked 8 ns ago or less:\n  in export::other\n"
+	let secondMain = "green thread 0x1000 running, id 2:\n  in export::other\ngreen thread 0x2000 waiting, id 1, parked 8 ns ago or less:\n  in export::main\n"
+	let onlySecond = "green thread 0x2000 waiting, id 1, parked 8 ns ago or less:\n  in export::main\n"
+	requireCalls(statedPanic, written: "{header}{lists}{firstMain}", want: "passed")
+	requireCalls(statedPanic, written: "{header}{lists}{secondMain}", want: otherCallsLead)
+	requireCalls(statedPanic, written: "{header}{lists}{onlySecond}", want: otherCallsLead)
+	requireCalls(statedPanic, written: "{writtenPanic}{writtenTrace}{writtenNames}{writtenTrace}{writtenNames}", want: otherCallsLead)
+	requireCalls(statedLine, written: "{writtenPanic}{writtenTrace}", want: "passed")
+	requireCalls(statedLine, written: "{writtenPanic}{writtenTrace}{writtenNames}", want: otherCallsLead)
+	requireCalls(statedLine, written: "{header}{lists}{onlySecond}", want: otherCallsLead)
+	let died = heldStderr(statedPanic, written: writtenPanic, target: "x64-linux", startsHostProcess: false, code: 1)
+	table.assertEqStr("{died.startsWith(otherCallsLead)}", expected: "true", label: "a block and a program that wrote no trace: {died}")
+end 'the names of a case are its first thread s, of its own build, and a case with no block may name none'
+
+// hostBlock is a result block of the stderr of the target.
+function hostBlock(target String, text String) returns String
+	return "```Stderr:{target}\n{text}```\n"
+end 'hostBlock'
+
+// parsedCase is the one test of a spec file that holds a case of name with these directives, program and blocks.
+function parsedCase(name String, directives String, source String, blocks String) returns ParsedSpec
+	let text = "# s\n\n## Tests\n\n<!-- test: {name} -->\n{directives}```maxon\n{source}```\n{blocks}"
+	let tests = match consumes parseSpec(text, grantsStaging: false) 'parsed'
+		ok(found) gives found
+		malformed(line, reason) gives panic("spec: line {line}: {reason}")
+	end 'parsed'
+	return ParsedSpec.make(text, test: (try tests.get(0) otherwise panic("spec: the file of {name} holds no test")).clone())
+end 'parsedCase'
+
+type ParsedSpec
+	var text as String
+	var test as SpecTest
+
+	static function make(consumes text String, consumes test SpecTest) returns ParsedSpec
+		return ParsedSpec{text: text, test: test}
+	end 'make'
+end 'ParsedSpec'
+
+let returning = "function main() returns ExitCode\n\treturn 0\nend 'main'\n"
+
+function existsAt(path String) returns bool
+	return File.exists(try FilePath.from(path) otherwise panic("spec: {path} is not a path"))
+end 'existsAt'
+
+// describes is whether the compile of a case on shared writes the sidecar beside its executable.
+function describes(made TestDirectory, shared SharedRuntime, name String, directives String, blocks String) returns bool
+	let parsed = parsedCase(name, directives: directives, source: returning, blocks: "```exitcode\n0\n```\n{blocks}")
+	let exe = stagedExecutable(made.path, name: name, target: hostTarget())
+	var errs = diag.ErrorList.create(0)
+	let source = parsed.text.sliceBytes(parsed.test.sourceStart, endPos: parsed.test.sourceFinish)
+	_ = compileSpecSource(shared, exe: exe, test: parsed.test, source: source, sections: SourceSections.create(0), verifies: false, errs: errs)
+	if errs.count() > 0 then panic("spec: the program {name} does not compile: {joinErrors(errs)}")
+	return existsAt(mxdbg.sidecarPathOf(exe))
+end 'describes'
+
+function requireDescribes(made TestDirectory, shared SharedRuntime, name String, directives String, blocks String, wanted bool)
+	let got = describes(made, shared: shared, name: name, directives: directives, blocks: blocks)
+	if got != wanted then panic("spec: the case {name} is built with a sidecar: {got}, want {wanted}")
+end 'requireDescribes'
+
+test 'a case is built with debug info where the stderr block of the run s target states calls, or it says DebugInfo'
+	var made = TestDirectory.make("spec", of: "described-cases")
+	let shared = prepareSharedRuntime(hostTarget(), given: made.process.options(project.findHome()))
+	let calls = "```stderr\n{statedPanic}```\n"
+	let none = "```stderr\n{statedLine}```\n"
+	let other = "arm64-macos" if hostTarget().name() == "x64-linux" else "x64-linux"
+	requireDescribes(made, shared: shared, name: "no-block", directives: "", blocks: "", wanted: false)
+	requireDescribes(made, shared: shared, name: "no-calls", directives: "", blocks: none, wanted: false)
+	requireDescribes(made, shared: shared, name: "calls", directives: "", blocks: calls, wanted: true)
+	requireDescribes(made, shared: shared, name: "calls-of-the-host", directives: "", blocks: "{none}{hostBlock(hostTarget().name(), text: statedPanic)}", wanted: true)
+	requireDescribes(made, shared: shared, name: "calls-of-another-target", directives: "", blocks: "{none}{hostBlock(other, text: statedPanic)}", wanted: false)
+	requireDescribes(made, shared: shared, name: "no-calls-of-the-host", directives: "", blocks: "{calls}{hostBlock(hostTarget().name(), text: statedLine)}", wanted: false)
+	requireDescribes(made, shared: shared, name: "directed", directives: "<!-- DebugInfo -->\n", blocks: "", wanted: true)
+	let sanitized = runtimeSwitched(CorpusOptions.new(made.process.options(project.findHome())), cacheDir: shared.cacheDir, sharesLibrary: false, tier: diag.CodeTier.lint, staging: ast.StringList.create(0), traces: false, sanitizes: true)
+	requireDescribes(made, shared: sanitized, name: "sanitized-twin", directives: "", blocks: calls, wanted: false)
+	made.ended()
+end 'a case is built with debug info where the stderr block of the run s target states calls, or it says DebugInfo'
+
+// lookingSource is a program that writes marker where its sidecar is beside it, and then ends as ending says.
+function lookingSource(marker String, ending String) returns String
+	return "function main() returns ExitCode\n\tlet own = try Process.executablePath() otherwise return 3\n\tlet sidecar = try FilePath.from(\"\{own.path\}.mxdbg\") otherwise return 4\n\tif File.exists(sidecar) 'beside'\n\t\ttry File.writeText(try FilePath.from(\"{FilePath.toSlash(marker)}\") otherwise return 5, content: \"beside\") otherwise return 6\n\tend 'beside'\n\t{ending}\nend 'main'\n"
+end 'lookingSource'
+
+// hostRuntimes are the runtimes of a run for the host that neither traces nor sanitizes.
+function hostRuntimes(made TestDirectory) returns RunRuntimes
+	let shared = prepareSharedRuntime(hostTarget(), given: made.process.options(project.findHome()))
+	let scratches = made.process.registry.handle
+	return RunRuntimes.make(shared, host: SharedRuntime.none(scratches), traced: SharedRuntime.none(scratches), sanitized: SharedRuntime.none(scratches), sanitizedTraced: SharedRuntime.none(scratches))
+end 'hostRuntimes'
+
+// stagedCase stages a parsed case as the runner does, to the executable at exe.
+function stagedCase(runtimes RunRuntimes, parsed ParsedSpec, exe String, options CorpusOptions) returns Staged
+	return stageSpecTest(runtimes, job: jobOf("s.md: s.{parsed.test.name}", test: parsed.test), file: SpecFile.make(parsed.text.clone(), stem: "s"), index: 0, exe: exe, options: options)
+end 'stagedCase'
+
+// stagedRanCase stages the case as the runner does and runs what it staged, holding the sidecar to be beside the executable until
+// the run has ended and gone with it then: its result.
+function stagedRanCase(made TestDirectory, name String, directives String, ending String, blocks String) returns TestResult
+	let marker = FilePath.joinedSpelling(made.path, name: "{name}.beside")
+	let parsed = parsedCase(name, directives: directives, source: lookingSource(marker, ending: ending), blocks: blocks)
+	let exe = stagedExecutable(made.path, name: name, target: hostTarget())
+	let runtimes = hostRuntimes(made)
+	let options = CorpusOptions.new(made.process.options(project.findHome()))
+	let pending = match consumes stagedCase(runtimes, parsed: parsed, exe: exe, options: options) 'staged'
+		done(result) gives panic("spec: the case {name} ended as it was staged: {result.detail}")
+		needsRun(run) gives run
+	end 'staged'
+	if not existsAt(mxdbg.sidecarPathOf(exe)) then panic("spec: the staged case {name} has no sidecar beside its executable")
+	let result = match consumes pending 'pending'
+		spec(value) gives ranSpecTest(runtimes, pending: value, file: SpecFile.make(parsed.text.clone(), stem: "s"), options: options, sanitizedExe: stagedExecutable(made.path, name: "{name}-sanitized", target: hostTarget()))
+		corpus(_) gives panic("spec: the case {name} is staged as a program of the corpus")
+	end 'pending'
+	if not existsAt(marker) then panic("spec: the program of {name} found no sidecar beside it as it ran: {result.detail}")
+	if existsAt(exe) or existsAt(mxdbg.sidecarPathOf(exe)) then panic("spec: the run of {name} leaves its executable or its sidecar")
+	return result
+end 'stagedRanCase'
+
+test 'the sidecar of a case is beside its executable while it runs and gone with it'
+	var made = TestDirectory.make("spec", of: "sidecar-while-running")
+	let directed = stagedRanCase(made, name: "directed", directives: "<!-- DebugInfo -->\n", ending: "return 0", blocks: "```exitcode\n0\n```\n")
+	if directed.outcome != TestOutcome.testPassed then panic("spec: the case that says DebugInfo fails: {directed.detail}")
+	let panicked = stagedRanCase(made, name: "panicked", directives: "", ending: "panic(\"at the end\")", blocks: "```exitcode\n2\n```\n```stderr\npanic at panicked.test:7: at the end\nStack trace:\n  in export::main\n```\n")
+	// Its output and its exit code are as its blocks say, whatever it says of its calls.
+	if panicked.outcome != TestOutcome.testPassed and not panicked.detail.startsWith("wrong {stderrFence}: ") then panic("spec: the case with a block of calls fails otherwise than by its standard error: {panicked.detail}")
+	made.ended()
+end 'the sidecar of a case is beside its executable while it runs and gone with it'
+
+function requirePassed(result TestResult)
+	if result.outcome != TestOutcome.testPassed then panic("spec: the case does not pass: {result.detail}")
+end 'requirePassed'
+
+test 'a run that only compiles leaves neither the executable of a case nor its sidecar'
+	var made = TestDirectory.make("spec", of: "compiled-only-cases")
+	let parsed = parsedCase("compiled", directives: "", source: returning, blocks: "```stderr\n{statedPanic}```\n")
+	let exe = stagedExecutable(made.path, name: "compiled", target: hostTarget())
+	var options = CorpusOptions.new(made.process.options(project.findHome()))
+	options.compilesOnly = true
+	match consumes stagedCase(hostRuntimes(made), parsed: parsed, exe: exe, options: options) 'staged'
+		done(result) then requirePassed(result)
+		needsRun(_) then panic("spec: a run that only compiles stages a run")
+	end 'staged'
+	if existsAt(exe) or existsAt(mxdbg.sidecarPathOf(exe)) then panic("spec: a run that only compiles leaves the executable or its sidecar")
+	made.ended()
+end 'a run that only compiles leaves neither the executable of a case nor its sidecar'

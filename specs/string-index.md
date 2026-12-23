@@ -383,8 +383,7 @@ end 'main'
 ```stderr
 panic: string slice out of bounds
 Stack trace:
-  in main
-  in mrt_start
+  in export::main
 ```
 
 <!-- test: an-index-from-a-longer-string-aborts -->
@@ -409,8 +408,7 @@ end 'main'
 ```stderr
 panic: string slice out of bounds
 Stack trace:
-  in main
-  in mrt_start
+  in export::main
 ```
 
 <!-- test: an-index-inside-a-type-method -->

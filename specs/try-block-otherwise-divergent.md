@@ -99,8 +99,7 @@ end 'main'
 ```stderr
 panic at otherwise-panic.hit.test:20: call failed
 Stack trace:
-  in main
-  in mrt_start
+  in export::main
 ```
 
 <!-- test: otherwise-throws.not-hit -->
@@ -245,6 +244,5 @@ end 'main'
 ```stderr
 panic at unused-binding-panic.test:20: never read e
 Stack trace:
-  in main
-  in mrt_start
+  in export::main
 ```

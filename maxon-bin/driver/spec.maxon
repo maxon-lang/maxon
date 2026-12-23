@@ -50,9 +50,18 @@ let fragmentHeader = "// Test: "
 // fragmentExtension is the extension of the file that maxon's runner writes a fragment to, which a panic names.
 let fragmentExtension = ".test"
 
+// backtraceHeader starts a block of calls in a stderr block: the calls that the program names for its first thread, without
+// their places. In a line of the calls left out, anyCount stands for their number, whatever it is.
 let backtraceHeader = "Stack trace:"
 
-let backtraceFrame = "  in "
+let anyCount = "N"
+
+// The lines around the two lists of a failure whose program names other calls than its block states.
+let statedCallsHead = "stated:"
+
+let namedCallsHead = "named:"
+
+let callListsEnd = "end of the calls"
 
 let fileSectionPrefix = "// --- file:"
 
@@ -293,9 +302,11 @@ type SpecFence
 	var start as Count
 	var finish as Count
 	var after as Count
+	// statesCalls is whether the block holds a block of calls (backtraceHeader).
+	var statesCalls as bool
 
 	static function make(consumes name String, line Count, open Count, start Count, finish Count, after Count) returns SpecFence
-		return SpecFence{name: name, line: line, open: open, start: start, finish: finish, after: after}
+		return SpecFence{name: name, line: line, open: open, start: start, finish: finish, after: after, statesCalls: false}
 	end 'make'
 end 'SpecFence'
 
@@ -332,6 +343,12 @@ type SpecTest
 		self.sourceFinish = finish
 		self.facilities = facilitiesNamed(text.sliceBytes(start, endPos: finish))
 	end 'setSource'
+
+	function addResultFence(mutates self, text String, consumes fence SpecFence)
+		var added = fence
+		added.statesCalls = statedStderrOf(text.sliceBytes(added.start, endPos: added.finish)).calls.count() > 0
+		self.fences.push(added)
+	end 'addResultFence'
 
 	function fenceAt(at Count) returns borrowed SpecFence
 		return try fences.get(at) otherwise panic("SpecTest.fences: an index past the end")
@@ -496,6 +513,17 @@ end 'stagedModule'
 // debugInfoDirective has the runner build the test with debug info and walk its sidecar before the run, as maxon's does
 // (sidecarWalkFault).
 let debugInfoDirective = "DebugInfo"
+
+// buildsWithDebugInfo is whether the runner builds the case with debug info for target: the case says so
+// (debugInfoDirective), or its stderr block there states calls, which the program names from its sidecar. A WebAssembly
+// program names none.
+function buildsWithDebugInfo(test SpecTest, target ast.Target) returns bool
+	if carriesDirective(test, key: debugInfoDirective) then return true
+	if target.isWasm() then return false
+	let fence = resultFence(test, base: stderrFence, target: target)
+	if not fence.isSome() then return false
+	return fence.unwrap().statesCalls
+end 'buildsWithDebugInfo'
 
 // bootstrapDirective has the runner build the test as a build by a seed does (--bootstrap), so that its bootstrap(true) holds.
 let bootstrapDirective = "Bootstrap"
@@ -2162,21 +2190,20 @@ function stageSpecTest(runtimes RunRuntimes, job SpecJob, file SpecFile, index C
 		build = compileSpecSource(runtimes.shared, exe: exe, test: job.test, source: source, sections: sections, verifies: options.verifiesIr, errs: errs)
 	end 'untraced'
 	let checked = checkSpecTest(job.test, text: file.text, stem: file.stem, target: options.target, errs: errs, sections: sections)
+	let debugInfo = buildsWithDebugInfo(job.test, target: options.target)
 	if options.compilesOnly 'compiledOnly'
-		if carriesDirective(job.test, key: debugInfoDirective) and errs.count() == 0 then discardSidecar(exe)
 		let built = errs.count() == 0
-		if not checked.isSome() then return doneBuilt(TestResult.of(TestOutcome.testPassed), exe: exe, built: built)
+		if not checked.isSome() then return doneBuilt(TestResult.of(TestOutcome.testPassed), exe: exe, built: built, debugInfo: debugInfo)
 		let result = checked.unwrap()
 		if result.outcome == TestOutcome.testFailed 'failed'
 			return compiledOnlyFailure(runtimes.host, test: job.test, file: file, exe: exe, built: built, source: source, sections: sections, failure: result, options: options)
 		end 'failed'
-		return doneBuilt(result, exe: exe, built: built)
+		return doneBuilt(result, exe: exe, built: built, debugInfo: debugInfo)
 	end 'compiledOnly'
-	if checked.isSome() then return doneBuilt(checked.unwrap(), exe: exe, built: errs.count() == 0)
+	if checked.isSome() then return doneBuilt(checked.unwrap(), exe: exe, built: errs.count() == 0, debugInfo: debugInfo)
 	if carriesDirective(job.test, key: debugInfoDirective) 'sidecar'
 		let fault = sidecarWalkFault(exe)
-		discardSidecar(exe)
-		if fault.isSome() then return doneBuilt(TestResult.failed(fault.unwrap()), exe: exe, built: true)
+		if fault.isSome() then return doneBuilt(TestResult.failed(fault.unwrap()), exe: exe, built: true, debugInfo: debugInfo)
 	end 'sidecar'
 	return Staged.needsRun(PendingRun.spec(SpecPending.make(index, exe: exe.clone(), test: job.test.clone(), file: job.file, build: build)))
 end 'stageSpecTest'
@@ -2187,22 +2214,23 @@ end 'stageSpecTest'
 // the host has no other compile to hold the test to, so there the failure is the host's. The executable is at exe, which
 // the compile for the target made when built, as the host's may.
 function compiledOnlyFailure(host SharedRuntime, test SpecTest, file SpecFile, exe String, built bool, source String, sections SourceSections, failure TestResult, options CorpusOptions) returns Staged
+	var debugInfo = buildsWithDebugInfo(test, target: options.target)
 	if options.target.name() == hostTarget().name() 'host'
 		var skipped = TestResult.unsupported(hostFailsReason)
 		skipped.mint = failure.mint.clone()
-		return doneBuilt(skipped, exe: exe, built: built)
+		return doneBuilt(skipped, exe: exe, built: built, debugInfo: debugInfo)
 	end 'host'
 	var errs = diag.ErrorList.create(0)
 	_ = compileSpecSource(host, exe: exe, test: test, source: source, sections: sections, verifies: false, errs: errs)
 	let hostBuilt = errs.count() == 0
-	if carriesDirective(test, key: debugInfoDirective) and hostBuilt then discardSidecar(exe)
+	debugInfo = debugInfo or buildsWithDebugInfo(test, target: hostTarget())
 	let checked = checkSpecTest(test, text: file.text, stem: file.stem, target: hostTarget(), errs: errs, sections: sections)
 	if checked.isSome() and checked.unwrap().outcome == TestOutcome.testFailed 'hostFails'
-		return doneBuilt(TestResult.unsupported(hostFailsReason), exe: exe, built: built or hostBuilt)
+		return doneBuilt(TestResult.unsupported(hostFailsReason), exe: exe, built: built or hostBuilt, debugInfo: debugInfo)
 	end 'hostFails'
 	var differs = TestResult.failed("compiles as expected for {hostTarget().name()} and not for {options.target.name()}: {failure.detail}")
 	differs.mint = failure.mint.clone()
-	return doneBuilt(differs, exe: exe, built: built or hostBuilt)
+	return doneBuilt(differs, exe: exe, built: built or hostBuilt, debugInfo: debugInfo)
 end 'compiledOnlyFailure'
 
 // hostFailsReason is the skip of a spec test that a compile-only run found compiling as its blocks say for no target.
@@ -2251,7 +2279,8 @@ function compileOnRuntime(shared SharedRuntime, exe String, test SpecTest, sourc
 	options.verifyIr = verifies
 	options.stagesInLibrary = stagedInLibrary(test)
 	options.stagedModule = stagedModule(test)
-	options.debugInfo = carriesDirective(test, key: debugInfoDirective)
+	// Nothing compares what a sanitized build writes of its calls.
+	options.debugInfo = not options.runtimeSwitches.sanitizes and buildsWithDebugInfo(test, target: options.target)
 	options.debugStream = tracesLog(test)
 	options.bootstrap = carriesDirective(test, key: bootstrapDirective)
 	// A program is compiled on the run's library (SharedRuntime) when the library's modules are what every program has: none
@@ -2443,7 +2472,6 @@ function sanitizedSpecRun(runtimes RunRuntimes, test SpecTest, text String, exe 
 	let source = text.sliceBytes(test.sourceStart, endPos: test.sourceFinish)
 	var errs = diag.ErrorList.create(0)
 	let build = compileSpecSource(runtimes.sanitizedOf(carriesDirective(test, key: asyncTraceDirective)), exe: exe, test: test, source: source, sections: splitSections(source), verifies: false, errs: errs)
-	if carriesDirective(test, key: debugInfoDirective) and errs.count() == 0 then discardSidecar(exe)
 	if errs.count() > 0 then return sanitizedUnbuilt(errs)
 	let environment = environmentOf(test)
 	var hold = SanitizedHold.none()
@@ -2537,8 +2565,9 @@ function checkSpecOutput(test SpecTest, text String, out ProgramOutput, compiled
 end 'checkSpecOutput'
 
 // checkStderr is checkStream for standard error, whose block maxon wrote with its runner's name for the file of a fragment,
-// which is `<fragment>` here, and with the backtrace that maxon's panic prints. The block is held without its backtrace, and
-// the output without its traces, each held to the code of the program (traceFault). code is the exit code of the run.
+// which is `<fragment>` here. The block is held without its blocks of calls, and the output without its traces: each trace
+// is held to the code of the program (traceFault), and the calls it names to those blocks (checkNamedCalls). code is the
+// exit code of the run.
 function checkStderr(test SpecTest, text String, target ast.Target, actual String, code ExitCode, build SpecBuild) returns TestResult
 	return match consumes splitTraces(actual) 'split'
 		parted(traces, rest) gives checkPartedStderr(test, text: text, target: target, actual: actual, traces: traces, rest: rest, code: code, build: build)
@@ -2556,14 +2585,111 @@ function checkPartedStderr(test SpecTest, text String, target ast.Target, actual
 	end 'traces'
 	let block = fenceText(test, text: text, base: stderrFence, target: target)
 	let own = programFileNames(test, text: text)
-	var wanted = ""
-	if block.isSome() 'pinned'
-		let named = replaceText(block.unwrap(), needle: "{test.name}{fragmentExtension}:", replacement: "{fragmentToken}:")
-		wanted = withoutLibraryPanicLines(trimSpace(withoutBlocks(named, header: backtraceHeader, frame: backtraceFrame)), own: own)
-	end 'pinned'
+	var renamed = ""
+	if block.isSome() then renamed = replaceText(block.unwrap(), needle: "{test.name}{fragmentExtension}:", replacement: "{fragmentToken}:")
+	let stated = statedStderrOf(renamed)
+	let wanted = withoutLibraryPanicLines(trimSpace(stated.text), own: own)
 	if not target.isWasm() and traces.count() == 0 and (code as Count) == backend.fatalExitCode and saysDeath(wanted) then return TestResult.failed("wrong {stderrFence}: the program died and wrote no trace of its calls")
-	return compareStream(stderrFence, wanted: wanted, actual: withoutLibraryPanicLines(withoutFaultAddress(rest), own: own))
+	let compared = compareStream(stderrFence, wanted: wanted, actual: withoutLibraryPanicLines(withoutFaultAddress(rest), own: own))
+	if compared.outcome == TestOutcome.testFailed or target.isWasm() then return compared
+	return checkNamedCalls(stated.calls, traces: traces, code: build.code)
 end 'checkPartedStderr'
+
+// checkNamedCalls holds the calls that the program's traces name to the blocks of calls that its stderr block states: the
+// first thread of each trace of its build names the calls of the block in the same place, and where no block states any, no
+// thread names one. A trace of another build is that of a process the program started (traceFault).
+function checkNamedCalls(stated NameBlocks, traces CallTraces, code LinkedCode) returns TestResult
+	var own = CallTraces.create(0)
+	for trace in traces 'traces'
+		if trace.build == code.buildId then own.push(trace.clone())
+	end 'traces'
+	if stated.count() == 0 'unstated'
+		for trace in own 'unnamed'
+			for names in trace.names 'threads'
+				if names.count() > 0 then return otherCalls(StringArray.create(0), named: names)
+			end 'threads'
+		end 'unnamed'
+		return TestResult.of(TestOutcome.testPassed)
+	end 'unstated'
+	// A block with no call would hold for a program that names none.
+	for calls in stated 'blocks'
+		if calls.count() == 0 then return TestResult.failed("wrong {stderrFence}: a `{backtraceHeader}` line of the block has no call under it")
+	end 'blocks'
+	for i in 0 upto maxCount(stated.count(), b: own.count()) 'listed'
+		var wanted = StringArray.create(0)
+		if i < stated.count() then wanted = stated.get(i).clone()
+		var named = StringArray.create(0)
+		if i < own.count() then named = firstNamed(own.get(i))
+		if not sameCalls(wanted, named: named) then return otherCalls(wanted, named: named)
+	end 'listed'
+	return TestResult.of(TestOutcome.testPassed)
+end 'checkNamedCalls'
+
+// firstNamed is the calls that a trace names of its first thread, the failing one, none where it has no block.
+function firstNamed(trace CallTrace) returns StringArray
+	if trace.names.count() == 0 then return StringArray.create(0)
+	return trace.names.get(0).clone()
+end 'firstNamed'
+
+function sameCalls(stated StringArray, named StringArray) returns bool
+	if stated.count() != named.count() then return false
+	for i in 0 upto stated.count() 'calls'
+		let wanted = stated.get(i)
+		let got = named.get(i)
+		// A named line of calls left out has a number: the reader refuses any other.
+		if wanted != got and not (leftOutWritten(wanted).holds(anyCount) and leftOutWritten(got).isSome()) then return false
+	end 'calls'
+	return true
+end 'sameCalls'
+
+// otherCalls is the failure of a program that names other calls than its block states, with both lists whole.
+function otherCalls(stated StringArray, named StringArray) returns TestResult
+	return TestResult.failed("wrong {stderrFence}: other calls than the block states\n{statedCallsHead}{callLines(stated)}\n{namedCallsHead}{callLines(named)}\n{callListsEnd}")
+end 'otherCalls'
+
+function callLines(calls StringArray) returns String
+	if calls.count() == 0 then return ""
+	return "\n{namedCallIndent}{calls.joined(separator: "\n{namedCallIndent}")}"
+end 'callLines'
+
+// StatedStderr is a stderr block parted into the text that the output must be and the lines of its blocks of calls.
+type StatedStderr
+	var text as String
+	var calls as NameBlocks
+
+	static function make(consumes text String, consumes calls NameBlocks) returns StatedStderr
+		return StatedStderr{text: text, calls: calls}
+	end 'make'
+end 'StatedStderr'
+
+// statedStderrOf takes each block of calls out of a stderr block: a line that is backtraceHeader, and the lines after it
+// that name a call or say how many are left out.
+function statedStderrOf(block String) returns StatedStderr
+	var out = ByteArray.create(0)
+	var calls = NameBlocks.create(0)
+	var current = StringArray.create(0)
+	var inBlock = false
+	for line in linesKeepingEnds(block) 'lines'
+		let bare = lineBody(line)
+		if inBlock and isStatedCall(bare) 'call'
+			current.push(afterPrefix(bare, prefix: namedCallIndent).clone())
+			continue 'lines'
+		end 'call'
+		if inBlock then calls.push(exchange(current, value: StringArray.create(0)))
+		inBlock = bare == backtraceHeader
+		if not inBlock then out.append(line.toByteArray())
+	end 'lines'
+	if inBlock then calls.push(current)
+	return StatedStderr.make(String.from(out), calls: calls)
+end 'statedStderrOf'
+
+function isStatedCall(line String) returns bool
+	if not line.startsWith(namedCallIndent) then return false
+	let body = afterPrefix(line, prefix: namedCallIndent)
+	if body.startsWith(nameCallLead) then return true
+	let leftOut = leftOutWritten(body)
+	return leftOut.isSome() and (leftOut.holds(anyCount) or decimalCount(leftOut.clone().unwrap()).isSome())
+end 'isStatedCall'
 
 function saysDeath(text String) returns bool
 	for line in text.lines() 'lines'
@@ -2669,21 +2795,6 @@ function withoutFaultAddress(text String) returns String
 	end 'lines'
 	return String.from(out)
 end 'withoutFaultAddress'
-
-// withoutBlocks is text without each line that starts with header and the lines after it that start with frame.
-function withoutBlocks(text String, header String, frame String) returns String
-	var out = ByteArray.create(0)
-	var inBlock = false
-	for line in linesKeepingEnds(text) 'lines'
-		if line.startsWith(header) 'header'
-			inBlock = true
-		end 'header' else if not (inBlock and line.startsWith(frame)) 'kept'
-			inBlock = false
-			out.append(line.toByteArray())
-		end 'kept'
-	end 'lines'
-	return String.from(out)
-end 'withoutBlocks'
 
 // checkStream is whether the output of a run is the text of the block with that name, trimmed on both sides, or empty when
 // the test has no such block.

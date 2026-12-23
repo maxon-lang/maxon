@@ -3826,7 +3826,6 @@ end 'main'
 ```stderr
 panic at a-cast-to-a-nested-ranged-alias-is-range-checked.test:13: does not fit
 Stack trace:
-  in Holder.narrow
-  in main
-  in mrt_start
+  in export::Holder.narrow
+  in export::main
 ```

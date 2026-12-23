@@ -1264,9 +1264,9 @@ depth=2000000
 **A LONG LIST KEEPS THE INNERMOST 50 CALLS AND THE OUTERMOST 50, AND SAYS HOW MANY IT LEFT OUT.** A coroutine parks once,
 then recurses 150 deep and panics at the bottom. The panic line is followed by a trace, and the line of the panicking
 thread lists its innermost 50 calls, `...N left out...` and its outermost 50, so that the three together hold every
-call of the recursion. The runner leaves traces out of the stream it compares, so a `stderr` block cannot hold the
-cap: the program runs the descent in a child of itself, reads the child's standard error and counts the calls of the
-first listed thread on each side of the calls left out.
+call of the recursion. The runner leaves a trace's offsets out of the stream it compares and holds a block to names
+alone, so the program runs the descent in a child of itself, reads the child's standard error and counts the calls
+of the first listed thread on each side of the calls left out.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 

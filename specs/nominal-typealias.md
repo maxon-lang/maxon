@@ -2463,8 +2463,7 @@ end 'main'
 ```stderr
 panic at a-narrowing-cast-keeps-its-guard.test:12: does not fit
 Stack trace:
-  in main
-  in mrt_start
+  in export::main
 ```
 
 <!-- test: an-arithmetic-result-is-unproven-and-still-guarded -->

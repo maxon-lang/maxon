@@ -1,0 +1,137 @@
+// The programs of the cases that hold what a panicking program writes, and the trace they read of it.
+
+let PanicLineStart = "panic"
+
+// HeadEnd stands between a list's head and its offsets.
+let HeadEnd = ": "
+
+let TraceBuildLineStart = "stack trace, build "
+
+let OffsetsMark = ": 0x"
+
+let OutsideOffsetsMark = ": outside "
+
+// The lines of a trace ahead of its first list: the panic and the build.
+let TraceHeadLines = 2 as Count
+
+let PanicStatus = 2 as ExitInt
+
+let AskedPanic = "asked to fail"
+
+// The statements of orderedPanicProgram that panic and call the one that does, each the first line of the program that starts so.
+let AskedPanicStatement = "\tpanic("
+
+let AskedCallStatement = "\tfail()"
+
+let MoveOrder = "move"
+
+let DeleteOrder = "delete"
+
+let CloseOrder = "close"
+
+let ProbeOrder = "probe"
+
+let StartOrder = "start"
+
+let Readable = "readable"
+
+let Unreadable = "unreadable"
+
+// orderedPanicProgram panics once it has done what its arguments order, each an order and the path it is about: `move` takes a
+// second path, `close` takes every permission of a directory away, `probe` says whether a file can be read, and `start` runs the
+// program at the path, spelled as it is given, with the orders that follow and ends with its status.
+public function orderedPanicProgram() returns String
+	return "function spelled(word String) returns FilePath\n\treturn try FilePath.from(word) otherwise panic(\"an order names no path: \{word\}\")\nend 'spelled'\n\nfunction taken(mutates words StringArray) returns String\n\treturn try words.remove(0) otherwise panic(\"an order is cut short\")\nend 'taken'\n\nfunction probe(file String) returns String\n\t_ = try File.readBinary(spelled(file)) otherwise return \"{Unreadable}\"\n\treturn \"{Readable}\"\nend 'probe'\n\nfunction startedAs(program String, orders StringArray) returns ExitCode\n\tvar config = Configuration.create(Executable.path(spelled(program)), deadline: 30000)\n\tconfig.arguments = orders.clone()\n\tconfig.standardOutput = OutputDestination.inherit\n\tconfig.standardError = OutputDestination.inherit\n\tlet ran = try config.run() otherwise panic(\"the program could not start itself\")\n\treturn try ran.exitCode() as ExitCode otherwise panic(\"a status past a program's\")\nend 'startedAs'\n\nfunction fail()\n\tpanic(\"{AskedPanic}\")\nend 'fail'\n\nfunction main() returns ExitCode\n\tvar words = CommandLine.args()\n\t_ = taken(words)\n\twhile words.count() > 0 'eachOrder'\n\t\tlet order = taken(words)\n\t\tlet named = taken(words)\n\t\tif order == \"{StartOrder}\" then return startedAs(named, orders: words)\n\t\tif order == \"{MoveOrder}\" 'move'\n\t\t\ttry File.rename(spelled(named), to: spelled(taken(words))) otherwise panic(\"could not move \{named\}\")\n\t\tend 'move' else if order == \"{DeleteOrder}\" 'delete'\n\t\t\ttry File.delete(spelled(named)) otherwise panic(\"could not delete \{named\}\")\n\t\tend 'delete' else if order == \"{CloseOrder}\" 'close'\n\t\t\tlet closed = try MxSubprocess.run(Executable.name(\"chmod\"), arguments: [\"000\", named.clone()], deadline: 30000) otherwise panic(\"could not run chmod\")\n\t\t\tif closed.exitCode() != 0 then panic(\"could not close \{named\}\")\n\t\tend 'close' else if order == \"{ProbeOrder}\" 'probe'\n\t\t\tprint(\"\{probe(named)\}\\n\")\n\t\tend 'probe' else 'unknown'\n\t\t\tpanic(\"no such order: \{order\}\")\n\t\tend 'unknown'\n\tend 'eachOrder'\n\tfail()\n\treturn 0\nend 'main'\n"
+end 'orderedPanicProgram'
+
+// PanicTrace is what a panicking program wrote on standard error: the line of the panic, the line of the build, a line of offsets
+// for each thread, and what stands after them, each line ended.
+public type PanicTrace
+	public let panicLine as String
+	public let offsets as StringArray
+	public let named as String
+
+	// of reads what a run wrote on standard error and holds the run to the status of a panic and the text to the form of a trace.
+	public static function of(ran MxCollectedOutput, what String) returns PanicTrace throws TestFailure
+		let said = harness.withoutCarriageReturns(ran.stderr)
+		let written = "{what} wrote to stderr: {said}"
+		try Expect.equal(ran.exitCode(), expected: PanicStatus, message: "{what} does not end with a panic's status. {written}")
+		let lines = said.split("\n")
+		try Expect.isTrue(lines.count() > 3, message: "{what} wrote no trace. {written}")
+		let panicLine = try lines.get(0) otherwise panic("counted")
+		try Expect.isTrue(panicLine.startsWith(PanicLineStart), message: "{what} does not start with its panic. {written}")
+		try Expect.isTrue((try lines.get(1) otherwise panic("counted")).startsWith(TraceBuildLineStart), message: "{what} names no build. {written}")
+		var offsets = StringArray.create(0)
+		var named = ""
+		for (position, line) in lines.enumerated() 'rest'
+			if position < TraceHeadLines then continue 'rest'
+			if named == "" and (line.contains(OffsetsMark) or line.contains(OutsideOffsetsMark)) 'listed'
+				offsets.push(line.clone())
+			end 'listed' else if line != "" 'name'
+				named = "{named}{line}\n"
+			end 'name'
+		end 'rest'
+		try Expect.isTrue(offsets.count() > 0, message: "{what} lists no offsets. {written}")
+		return Self{panicLine: panicLine.clone(), offsets: offsets, named: named}
+	end 'of'
+
+	// head is the head of the first list, which is that of the thread that failed: its line of offsets up to and with the colon.
+	public function head() returns String
+		let first = try self.offsets.get(0) otherwise panic("a trace with no list")
+		let parts = first.split(HeadEnd)
+		return "{try parts.get(0) otherwise panic("a split line has a first part")}:"
+	end 'head'
+end 'PanicTrace'
+
+// StagedPanic is orderedPanicProgram built with its sidecar in a case directory of its own, from which it runs.
+public type StagedPanic
+	public let caseDir as FilePath
+	public let program as FilePath
+
+	public static function built(caseDirName String) returns StagedPanic
+		let program = harness.debuggeeIn(caseDirName, source: orderedPanicProgram())
+		return Self{caseDir: harness.testScratchDir().join(caseDirName), program: program.clone()}
+	end 'built'
+
+	public function sidecar() returns FilePath
+		return harness.debugInfoBeside(self.program)
+	end 'sidecar'
+
+	// run runs the program at executable with its orders, from the case directory.
+	public function run(orders StringArray, executable FilePath) returns MxCollectedOutput
+		return harness.spawnIn(Executable.path(executable.clone()), arguments: orders, staged: self.caseDir, what: "{executable.path} {harness.joined(orders, separator: harness.Space)}")
+	end 'run'
+
+	// expectNamed holds a run to the trace that names the calls of the program.
+	public function expectNamed(ran MxCollectedOutput, what String) throws TestFailure
+		let trace = try self.expectAsked(ran, what: what)
+		try Expect.equal(trace.named, expected: askedNames(trace.head()), message: "{what} does not name its calls under their offsets: {ran.stderr}")
+	end 'expectNamed'
+
+	// expectOffsetsAlone holds a run to a trace with nothing after its offsets.
+	public function expectOffsetsAlone(ran MxCollectedOutput, what String) throws TestFailure
+		let trace = try self.expectAsked(ran, what: what)
+		try Expect.equal(trace.named, expected: "", message: "{what} writes more than its offsets: {ran.stderr}")
+	end 'expectOffsetsAlone'
+
+	// expectAsked holds a run to the panic the program is built to end with, which no order that fails leaves it to, and to one
+	// list of offsets, of the thread that panicked.
+	public function expectAsked(ran MxCollectedOutput, what String) returns PanicTrace throws TestFailure
+		let trace = try PanicTrace.of(ran, what: what)
+		let panicLine = "panic at {harness.StagedProgramFileName}:{sourceLineStarting(orderedPanicProgram(), text: AskedPanicStatement)}: {AskedPanic}"
+		try Expect.equal(trace.panicLine, expected: panicLine, message: "{what} did not do what it was ordered: {ran.stderr}")
+		try Expect.equal(trace.offsets.count(), expected: 1, message: "{what} lists other threads than the one that panicked: {ran.stderr}")
+		return trace
+	end 'expectAsked'
+
+	public function discard()
+		harness.discardStagedDir(self.caseDir)
+	end 'discard'
+end 'StagedPanic'
+
+// askedNames is the block of names of orderedPanicProgram's panic, under its thread's head.
+function askedNames(head String) returns String
+	let failed = sourceLineStarting(orderedPanicProgram(), text: AskedPanicStatement)
+	let called = sourceLineStarting(orderedPanicProgram(), text: AskedCallStatement)
+	return "{head}\n  in export::fail at {harness.StagedProgramFileName}:{failed}:2\n  in export::main at {harness.StagedProgramFileName}:{called}:2\n"
+end 'askedNames'

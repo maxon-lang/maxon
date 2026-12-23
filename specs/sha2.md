@@ -312,10 +312,9 @@ end 'main'
 ```stderr
 panic at Sha2.maxon:454: Digest.finalize was called after finalize
 Stack trace:
-  in Digest.requireOpen
-  in Digest.finalize
-  in main
-  in mrt_start
+  in stdlib.crypto.sha2::Digest.requireOpen
+  in stdlib.crypto.sha2::Digest.finalize
+  in export::main
 ```
 
 <!-- test: sha2.digest-panics-on-update-after-finalize -->
@@ -336,10 +335,9 @@ end 'main'
 ```stderr
 panic at Sha2.maxon:454: Digest.update was called after finalize
 Stack trace:
-  in Digest.requireOpen
-  in Digest.update
-  in main
-  in mrt_start
+  in stdlib.crypto.sha2::Digest.requireOpen
+  in stdlib.crypto.sha2::Digest.update
+  in export::main
 ```
 
 <!-- test: sha2.sha256-compressions-agree-on-the-fips-vectors -->

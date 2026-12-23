@@ -5104,15 +5104,20 @@ end 'main'
 
 ```text
 panic at main.maxon:5: processValue: negative input, got -3
-stack trace, build 3f9c21aa04be7710
-main thread: 0x5a1f 0x5a92 0x5b1c 0x2b45
+stack trace, build 142f07ab6490cc72
+main thread: 0x3772 0x3745 0x370d 0x3665 0x36a1 0x88ba 0x88f2 0x338 0x352 0x2bb
+main thread:
+  in export::processValue at main.maxon:5:3
+  in export::main at main.maxon:11:2
 ```
 
-The first line says what happened. The others are the calls that led there, as offsets in the program's code, after the build
-ID of the executable. `maxon debug --symbolize` names them from the build's `.mxdbg` sidecar (see
-[Stack traces](CLI_REFERENCE.md#stack-traces)). A `wasm32-wasi` program writes the first line only. A panic ends the process
-at once, and a value still alive is not ended: no destructor runs and nothing is dropped. A recursion that outgrows its
-thread's stack stops with `panic: stack overflow at rip=0x<address> diag_base=0x<address>`, a stack trace and exit code 2 on
+The first line says what happened. The next two are the build ID of the executable and the calls that led there, as offsets
+in the program's code. The lines after them name those calls, which the program reads from its `.mxdbg` sidecar: they are
+written where the sidecar is beside the executable, as `maxon build` leaves it and as `maxon execute`, `maxon run <task>` and
+`maxon test` run a program. Without it the offsets stand alone, and `maxon debug --symbolize` names them from a copy of the
+build's sidecar (see [Stack traces](CLI_REFERENCE.md#stack-traces)). A `wasm32-wasi` program writes the first line only.
+A panic ends the process at once, and a value still alive is not ended: no destructor runs and nothing is dropped. A
+recursion that outgrows its thread's stack stops with `panic: stack overflow at rip=0x<address> diag_base=0x<address>`, a stack trace and exit code 2 on
 every native target: `diag_base` is where the program's code starts in memory, against which `maxon debug --symbolize` maps
 `rip` to its line. A range failure, a negative shift count and
 `i64.min / -1` are not panics: they are `ArithmeticError` failures covered by `try` (see [Range Checks](#range-checks)).
@@ -5597,6 +5602,11 @@ own report, and has them after it:
 CRASHED  desk/desk.maxtest > takes an order
   the test had ended when its process died (the process exited 2); end what a test starts, and wait for its end, before the test ends:
   panic at desk.maxon:15: no such order
+  stack trace, build 1cc76c23ca8c69e2
+  green thread 0x7f5655664630 running, id 2: 0x187a2 0x18775 0x1873d 0x18665 0x186a1 0x31bc2 0x31edf 0x31fa0 0x11436 0x11309 0x12d5
+  green thread 0x7f5655664630 running, id 2:
+    in desk::Desk.order at desk/desk.maxon:15:3
+    in desk::test 'takes an order'$fn1 at desk/desk.maxtest:3:22
 ```
 
 An exit code that a test sets itself, with `Process.setExitCode` or `Process.exit` once the tests have ended, fails nothing.

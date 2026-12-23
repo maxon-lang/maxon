@@ -79,10 +79,12 @@ stops the program there, before any parameter, store or field holds it.
 
 ## Tests
 
-The runner holds a fault's or a panic's stderr to its panic line: it leaves out the `Stack trace:` lines of a
-block, the `at rip=… diag_base=…` suffix of a fault and the trace that follows the line, whose offsets move with
-every change of the code. It does hold the trace to its form: a native program that dies must write one, of its own
-build, with offsets inside its code. A frame line in a block is read as documentation and pins nothing.
+The runner holds a fault's or a panic's stderr to its panic line: it leaves out the `at rip=… diag_base=…` suffix
+of a fault and the offsets of the trace that follows the line, which move with every change of the code. It does
+hold the trace to its form: a native program that dies must write one, of its own build, with offsets inside its
+code. A `Stack trace:` block states the calls that the program names for its first thread, without their places:
+the case is built with debug info, and the names must be those of the block, line for line. In the line of the
+calls left out, `N` stands for any number.
 
 <!-- test: divide-by-zero -->
 ### Integer divide-by-zero throws DivisionByZero, caught with try/otherwise
@@ -1022,11 +1024,9 @@ panic: stack overflow
 <!-- unsupported-targets: arm64-macos -->
 
 ⭐⭐ **THE ONLY CASE THAT CAN REACH THE FAULT HANDLER ON PURPOSE.** Every other route into
-`mrt_fault_thunk` is a compiler BUG, so without `__Builtins.forceSegfault()` the whole thunk would be code
-no suite could exercise: green everywhere, and unmeasured. The intrinsic lowers to
-`maxon_force_segfault`, whose body is Maxon source the compiler reads out of `runtime/FaultProbe.maxon`
-(`specs/runtime-source-tier.md`): a `__Raw.storeWord` through address 0, which the handler's
-EXCEPTION_ACCESS_VIOLATION arm turns into this line and exit 2.
+the fault handler is a compiler BUG, so without `__Builtins.forceSegfault()` the whole handler would be code
+no suite could exercise: green everywhere, and unmeasured. The intrinsic calls the runtime's `forceSegfault`,
+a `__Raw.storeWord` through address 0, which the fault handler turns into this line and exit 2.
 
 `__Builtins` is callable only from a source file under `stdlib/` or `runtime/` (E3185), and the intrinsic has
 no public replacement, so this case and the three below that call it compile as library-tier source.
@@ -1045,9 +1045,7 @@ end 'main'
 ```stderr
 panic: nil pointer or invalid memory access
 Stack trace:
-  in maxon_force_segfault
-  in main
-  in mrt_start
+  in export::main
 ```
 
 <!-- test: force-segfault-macos -->
@@ -1077,9 +1075,7 @@ end 'main'
 ```stderr
 panic: nil pointer or invalid memory access
 Stack trace:
-  in maxon_force_segfault
-  in main
-  in mrt_start
+  in export::main
 ```
 
 <!-- test: force-segfault-on-a-green-thread -->
@@ -1126,16 +1122,8 @@ panic: nil pointer or invalid memory access
 ```
 
 <!-- test: force-segfault-name-is-free-outside-the-function-space -->
-⭐⭐ **THE RESERVATION'S OTHER SIDE, AND IT IS THE HALF THAT KEEPS IT HONEST.** `maxon_force_segfault` is
-reserved in exactly ONE name space — a FREE FUNCTION's, the one the compiler's own entry point occupies
-(`runtime/FaultProbe.maxon`). A field, a parameter, a METHOD, a local and an enum case all take the word
-here and the program runs.
-
-⚠ **THE HAZARD IS THE FREE-FUNCTION DIRECTORY CONTEST AND NOTHING ELSE**, so nothing else is refused. A
-method is already keyed `Holder.maxon_force_segfault`, an enum case is reachable only as `Marker.<case>`, and
-a local, a parameter and a field mint no symbol at all — none of them can reach `isContestedFreeFunction`, so
-refusing them would buy nothing and cost a legal program. It is the line `reserved-self.md` draws for `self`
-one rule over, where a type-qualified case may take the word the receiver rule refuses everywhere else.
+The runtime's fault probe takes no name from a program: a field, a parameter, a method, a local and an enum case
+all take the word `maxon_force_segfault` here and the program runs.
 
 ⚠ `main` returns 7 + 35, so a compiler that dropped either half of the program answers differently rather
 than exiting 0 by accident.

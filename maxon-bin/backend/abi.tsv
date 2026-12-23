@@ -2,7 +2,8 @@
 # own children (maxon-bin/toolchild), the library's sampler (stdlib/system/sampler) and a debugger must agree on, each row naming
 # which of them get it, so that none keeps a copy that can drift. tools/gen/abi writes runtime/layout_gen.maxon,
 # maxon-bin/ast/layout_gen.maxon, maxon-bin/ir/layout_gen.maxon, maxon-bin/backend/layout_gen.maxon, maxon-bin/target/layout_gen.maxon,
-# maxon-bin/toolchild/layout_gen.maxon, stdlib/system/sampler/layout_gen.maxon and maxon-bin/mxdbg/contract_gen.maxon from its
+# maxon-bin/toolchild/layout_gen.maxon, stdlib/system/sampler/layout_gen.maxon, maxon-bin/mxdbg/contract_gen.maxon and
+# maxon-bin/mxdbg/format_gen.maxon from its
 # const, arm64, entry, signal and bit rows, maxon-bin/interp/park_gen.maxon from its waitReason rows, and maxon-bin/ast/imports_gen.maxon from its
 # import rows. Columns are apart by tabs, a list's words by spaces, and - is an empty cell. A row's first column says what it is:
 #
@@ -16,7 +17,10 @@
 #   machine model answers its system calls by (a row named linuxSys also names the call in linuxSyscallName: the doc up to its first
 #   parenthesis), or a figure of the runtime's values and of the entry stub that the model's executor and loader read, and debugger: a figure of every sidecar under the row's
 #   name, in bytes, which a debugger reads in place of a copy of its own, so that it reads the layout of the runtime the program was
-#   built with; such a row has one value on every target); and, for a Linux row, the value the arm64 kernel has
+#   built with; such a row has one value on every target, sidecar: the byte layout of the .mxdbg sidecar that the compiler writes
+#   and its readers read, in bytes, one value on every target; a row of it is named in lower camel case, mxdbg gets it with its
+#   first letter upper case, typed MxdbgIndex where the name starts mxdbgNone or mxdbgOrigin (a word a record holds) and Count
+#   otherwise); and, for a Linux row, the value the arm64 kernel has
 #   where it differs from x64's (- where it does not, none where arm64 has no such call or flag). The runtime's source is
 #   compiled for one target, so it gets a row of a different or no value on arm64 under `#if arch(arm64)` with its arm64
 #   value and under the `#else` with x64's; the backend writes the code of every target, so it gets the arm64 value of such a
@@ -2432,3 +2436,163 @@ variableWord	sanitizeVariable	sanitizeFreesWord	frees	runtime ir	the name of the
 variableWord	sanitizeVariable	sanitizeQuarantineWord	quarantine	runtime	the name of the option that sets the bytes of freed boxes each heap's quarantine holds.
 variableWord	sanitizeVariable	sanitizeOptionOn	1	runtime ir	the value that turns an on-or-off option of the sanitizer on.
 variableWord	sanitizeVariable	sanitizeOptionOff	0	runtime	the value that turns an on-or-off option of the sanitizer off.
+
+# The sidecar's format: the byte layout of the .mxdbg file (maxon-bin/mxdbg/format.maxon), which the compiler writes, a
+# debugger reads and an ending program reads to name its calls. Every offset and stride is in bytes.
+
+# The header starts with the magic, MXDBG and three zero bytes, so that it stays 4- and 8-byte aligned.
+const	mxdbgMagicWord	0x474244584D	plain	runtime sidecar	-	the file's first eight bytes as a little-endian word, MXDBG and three zeros; a reader refuses a file that lacks it.
+const	mxdbgFormatVersion	16	plain	runtime sidecar	-	maxon's version of what the file means; a reader refuses one it does not know.
+
+# The header's slots. A table's slot holds where the table starts, and 4 bytes on how many records it has; a text's slot holds
+# its offset in the string pool, and 4 bytes on its length. The slots are not in the order of the sections.
+const	mxdbgOffVersion	8	plain	runtime sidecar	-	where the header holds the version.
+const	mxdbgOffReserved	12	plain	sidecar	-	where the header holds a word that is 0.
+const	mxdbgOffBuildId	16	plain	runtime sidecar	-	where the header holds the build ID of the executable.
+const	mxdbgOffTripleOff	24	plain	sidecar	-	where the header holds the offset of the target's triple.
+const	mxdbgOffTripleLen	28	plain	sidecar	-	where the header holds the length of the target's triple.
+const	mxdbgOffStringPoolOff	32	plain	runtime sidecar	-	where the header holds the offset of the string pool.
+const	mxdbgOffStringPoolSize	36	plain	sidecar	-	where the header holds the bytes of the string pool.
+const	mxdbgOffFileTableOff	40	plain	runtime sidecar	-	where the header holds the slot of the file table.
+const	mxdbgOffFuncTableOff	48	plain	runtime sidecar	-	where the header holds the slot of the function table.
+const	mxdbgOffLineTableOff	56	plain	runtime sidecar	-	where the header holds the slot of the line table.
+const	mxdbgOffLocalTableOff	64	plain	sidecar	-	where the header holds the slot of the local table.
+const	mxdbgOffTypeTableOff	72	plain	sidecar	-	where the header holds the slot of the type table.
+const	mxdbgOffCovTableOff	80	plain	sidecar	-	where the header holds the offset of the coverage table.
+const	mxdbgOffCovCount	84	plain	sidecar	-	where the header holds how many coverage points there are.
+const	mxdbgOffFieldTableOff	88	plain	sidecar	-	where the header holds the slot of the field table.
+const	mxdbgOffInlineSiteTableOff	96	plain	runtime sidecar	-	where the header holds the slot of the inline site table.
+const	mxdbgOffInlineRangeTableOff	104	plain	runtime sidecar	-	where the header holds the slot of the inline range table.
+const	mxdbgOffConstTableOff	112	plain	sidecar	-	where the header holds the offset of the constant words.
+const	mxdbgOffConstCount	116	plain	sidecar	-	where the header holds how many constant words there are.
+const	mxdbgOffSourceRootOff	120	plain	sidecar	-	where the header holds the offset of the source root.
+const	mxdbgOffSourceRootLen	124	plain	sidecar	-	where the header holds the length of the source root.
+const	mxdbgOffGlobalTableOff	128	plain	sidecar	-	where the header holds the slot of the global table.
+const	mxdbgOffLayoutTableOff	136	plain	sidecar	-	where the header holds the slot of the table of layout figures.
+const	mxdbgOffImageBase	144	plain	sidecar	-	where the header holds the image's base address, a word of 8 bytes.
+const	mxdbgOffCompilerOff	152	plain	sidecar	-	where the header holds the offset of the compiler's version.
+const	mxdbgOffCompilerLen	156	plain	sidecar	-	where the header holds the length of the compiler's version.
+const	mxdbgOffHeldTableOff	160	plain	sidecar	-	where the header holds the slot of the held element table.
+const	mxdbgHeaderSize	168	plain	sidecar	-	the size of the header.
+
+# The bytes of a record of each table.
+const	mxdbgFileEntrySize	8	plain	runtime sidecar	-	the size of a file's record.
+const	mxdbgFuncEntrySize	56	plain	runtime sidecar	-	the size of a function's record.
+const	mxdbgLineEntrySize	20	plain	runtime sidecar	-	the size of a line row, a fixed stride because a reader binary-searches the table.
+const	mxdbgTypeEntrySize	36	plain	sidecar	-	the size of a type's record.
+const	mxdbgFieldEntrySize	16	plain	sidecar	-	the size of a field's record.
+const	mxdbgLocalEntrySize	40	plain	sidecar	-	the size of a local's record.
+const	mxdbgHeldEntrySize	32	plain	sidecar	-	the size of a held element's record.
+const	mxdbgCovEntrySize	36	plain	sidecar	-	the size of a coverage point's record.
+const	mxdbgInlineSiteEntrySize	28	plain	runtime sidecar	-	the size of an inline site's record.
+const	mxdbgInlineRangeEntrySize	12	plain	runtime sidecar	-	the size of an inline range's record.
+const	mxdbgConstEntrySize	4	plain	sidecar	-	the size of a constant word.
+const	mxdbgGlobalEntrySize	16	plain	sidecar	-	the size of a global's record.
+const	mxdbgLayoutEntrySize	12	plain	sidecar	-	the size of a layout figure's record.
+
+# Every record that names itself starts with the slice of the string pool that holds its name.
+const	mxdbgRecordNameOff	0	plain	runtime sidecar	-	where a named record holds the offset of its name in the string pool.
+const	mxdbgRecordNameLen	4	plain	runtime sidecar	-	where a named record holds the length of its name.
+
+# A function's record.
+const	mxdbgFuncCodeStart	8	plain	runtime sidecar	-	where a function's record holds the code offset its code starts at.
+const	mxdbgFuncCodeEnd	12	plain	runtime sidecar	-	where a function's record holds the code offset its code ends before.
+const	mxdbgFuncFrameSize	16	plain	runtime sidecar	-	where a function's record holds the bytes of its frame.
+const	mxdbgFuncParamCount	20	plain	sidecar	-	where a function's record holds how many parameters it has.
+const	mxdbgFuncLineFirst	24	plain	sidecar	-	where a function's record holds the index of its first line row.
+const	mxdbgFuncLineCount	28	plain	sidecar	-	where a function's record holds how many line rows it has.
+const	mxdbgFuncLocalFirst	32	plain	sidecar	-	where a function's record holds the index of its first local.
+const	mxdbgFuncLocalCount	36	plain	sidecar	-	where a function's record holds how many locals it has.
+const	mxdbgFuncDisplayNameOff	40	plain	runtime sidecar	-	where a function's record holds the offset of the name it is shown by.
+const	mxdbgFuncDisplayNameLen	44	plain	sidecar	-	where a function's record holds the length of the name it is shown by.
+const	mxdbgFuncOrigin	48	plain	runtime sidecar	-	where a function's record holds its origin.
+const	mxdbgFuncPrologueOffset	52	plain	runtime sidecar	-	where a function's record holds the bytes of its prologue.
+
+# A line row: where code of a source place starts.
+const	mxdbgLineCodeOffset	0	plain	runtime sidecar	-	where a line row holds its code offset.
+const	mxdbgLineFileId	4	plain	runtime sidecar	-	where a line row holds the index of its file.
+const	mxdbgLineLine	8	plain	runtime sidecar	-	where a line row holds its line.
+const	mxdbgLineCol	12	plain	runtime sidecar	-	where a line row holds its column.
+const	mxdbgLineFlags	16	plain	sidecar	-	where a line row holds its flags.
+
+# An inline site, a call whose callee's body is in the caller, and the code ranges under the sites. The ranges are disjoint and
+# ascending by their start; nesting is in a site's parent.
+const	mxdbgInlineSiteParent	8	plain	runtime sidecar	-	where a site's record holds the index of the site that holds it.
+const	mxdbgInlineSiteCallFileId	12	plain	runtime sidecar	-	where a site's record holds the file of its call.
+const	mxdbgInlineSiteCallLine	16	plain	sidecar	-	where a site's record holds the line of its call.
+const	mxdbgInlineSiteCallCol	20	plain	runtime sidecar	-	where a site's record holds the column of its call.
+const	mxdbgInlineSiteOrigin	24	plain	runtime sidecar	-	where a site's record holds the origin of its callee.
+const	mxdbgInlineRangeCodeStart	0	plain	runtime sidecar	-	where a range's record holds the code offset it starts at.
+const	mxdbgInlineRangeCodeEnd	4	plain	runtime sidecar	-	where a range's record holds the code offset it ends before.
+const	mxdbgInlineRangeSite	8	plain	runtime sidecar	-	where a range's record holds the index of its site.
+
+# A type's record, and a field's.
+const	mxdbgTypeKindWord	8	plain	sidecar	-	where a type's record holds its kind.
+const	mxdbgTypeSize	12	plain	sidecar	-	where a type's record holds its bytes.
+const	mxdbgTypeAlign	16	plain	sidecar	-	where a type's record holds its alignment.
+const	mxdbgTypeFieldFirst	20	plain	sidecar	-	where a type's record holds the index of its first field.
+const	mxdbgTypeFieldCount	24	plain	sidecar	-	where a type's record holds how many fields it has.
+const	mxdbgTypeElementTypeId	28	plain	sidecar	-	where a type's record holds the type of its elements.
+const	mxdbgTypeFlags	32	plain	sidecar	-	where a type's record holds its flags.
+const	mxdbgFieldOffset	8	plain	sidecar	-	where a field's record holds its offset in its holder.
+const	mxdbgFieldTypeId	12	plain	sidecar	-	where a field's record holds its type.
+
+# A local's record.
+const	mxdbgLocalLocKind	8	plain	sidecar	-	where a local's record holds its kind of location.
+const	mxdbgLocalLocValue	12	plain	sidecar	-	where a local's record holds the figure of its location.
+const	mxdbgLocalTypeId	16	plain	sidecar	-	where a local's record holds its type.
+const	mxdbgLocalScopeStart	20	plain	sidecar	-	where a local's record holds the code offset its scope starts at.
+const	mxdbgLocalScopeEnd	24	plain	sidecar	-	where a local's record holds the code offset its scope ends before.
+const	mxdbgLocalFlags	28	plain	sidecar	-	where a local's record holds its flags.
+const	mxdbgLocalSite	32	plain	sidecar	-	where a local's record holds the inline site it is in.
+const	mxdbgLocalPieceOffset	36	plain	sidecar	-	where a local's record holds the offset of the word of the split local it describes.
+
+# A held element is a word of the program that something else holds over some code, so that the word in memory is not the
+# program's value there: the code, where the address of the buffer it is in is, the word's offset in the buffer, and where the
+# value is. The records are in the order of where their code starts, and none reaches past its function's code.
+const	mxdbgHeldCodeStart	0	plain	sidecar	-	where a held element's record holds the code offset its code starts at.
+const	mxdbgHeldCodeEnd	4	plain	sidecar	-	where a held element's record holds the code offset its code ends before.
+const	mxdbgHeldBaseKind	8	plain	sidecar	-	where a held element's record holds the location kind of its buffer's address.
+const	mxdbgHeldBaseValue	12	plain	sidecar	-	where a held element's record holds the figure of its buffer's address.
+const	mxdbgHeldOffset	16	plain	sidecar	-	where a held element's record holds the word's offset in the buffer.
+const	mxdbgHeldElementKind	20	plain	sidecar	-	where a held element's record holds the location kind of its value.
+const	mxdbgHeldElementValue	24	plain	sidecar	-	where a held element's record holds the figure of its value.
+const	mxdbgHeldElementFlags	28	plain	sidecar	-	where a held element's record holds the flags of its value.
+
+# A coverage point's record is the point whose counter has its index in the .mxcov image: the code of the first row that carries
+# its span (0 when none does), its place, the place of the branch it is an arm of (0 and 0 for a statement), the slice of the
+# pool that names its owner, and its flags.
+const	mxdbgCovCodeOffset	0	plain	sidecar	-	where a point's record holds its code offset.
+const	mxdbgCovFileId	4	plain	sidecar	-	where a point's record holds the index of its file.
+const	mxdbgCovLine	8	plain	sidecar	-	where a point's record holds its line.
+const	mxdbgCovCol	12	plain	sidecar	-	where a point's record holds its column.
+const	mxdbgCovBranchLine	16	plain	sidecar	-	where a point's record holds the line of its branch.
+const	mxdbgCovBranchCol	20	plain	sidecar	-	where a point's record holds the column of its branch.
+const	mxdbgCovOwnerNameOff	24	plain	sidecar	-	where a point's record holds the offset of its owner's name.
+const	mxdbgCovOwnerNameLen	28	plain	sidecar	-	where a point's record holds the length of its owner's name.
+const	mxdbgCovFlags	32	plain	sidecar	-	where a point's record holds its flags.
+
+# The constant words are the constant data, four bytes each and little-endian: what a local names that no figure holds and no
+# reader could find in the program. A Constant's word that is past the local's figure is two of them, and what a
+# ConstantAddress names is laid out there as the executable's data would hold it, each address in it a constant address. A
+# local names its place in them by its offset in bytes.
+const	mxdbgConstWord	0	plain	sidecar	-	where a record of the constant words holds its word.
+
+# A global is a word of the runtime a reader reads in the stopped program (ir.rtReadables): its name, where it is from the
+# image's base, and how many bytes it takes. A layout figure's record is its name and its figure.
+const	mxdbgGlobalImageOffset	8	plain	sidecar	-	where a global's record holds its offset from the image's base.
+const	mxdbgGlobalSlotBytes	12	plain	sidecar	-	where a global's record holds its bytes.
+const	mxdbgLayoutFigure	8	plain	sidecar	-	where a layout figure's record holds the figure.
+
+# The word of a record that names no record: the parent of a site that is in the function's own body, the file of a call that no
+# statement made, the element type of a type that has none, and the piece offset of a local that is whole.
+const	mxdbgNone	4294967295	plain	runtime sidecar	-	the word of a record that names none.
+
+# Where a function's or an inlined body's code came from. A new origin goes on the side of mxdbgOriginRuntime that says
+# whether it is code of the program's or the library's.
+const	mxdbgOriginAuthored	0	plain	sidecar	-	the origin of the program's own source.
+const	mxdbgOriginTest	1	plain	sidecar	-	the origin of a test.
+const	mxdbgOriginGenerated	2	plain	sidecar	-	the origin of source the compiler wrote.
+const	mxdbgOriginLibrary	3	plain	sidecar	-	the origin of the standard library.
+const	mxdbgOriginRuntime	4	plain	runtime sidecar	-	the origin of the runtime, and the first of those that are no code of the program's or the library's: every origin from it on is hidden from a program's trace and takes no breakpoint.
+const	mxdbgOriginSynthesized	5	plain	sidecar	-	the origin of code with no source, which, as every origin from mxdbgOriginRuntime on, is no code of the program's or the library's.

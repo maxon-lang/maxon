@@ -485,6 +485,20 @@ function positionAt(mutates l Lowerer, p ast.Project, offset diag.U32)
 	if l.b.keepsSpans and l.module >= 0 then l.b.pos = ownSpanAt(l.b.f.origins, p: p, module: l.module, offset: offset)
 end 'positionAt'
 
+// placeWritten makes where node is written the span of the instructions emitted next, where that is on another line than the
+// code around it, so that a call or a fault of the node is named at its own line, and is the span to put back. Code of a node
+// written outside the statement, as a default or a constant's value, stays the statement's, and so does a node that starts
+// where a coverage point's span is, whose row would be the point's.
+function placeWritten(mutates l Lowerer, p ast.Project, node ast.NodeID) returns Word
+	let around = l.b.pos
+	if not l.b.keepsSpans or l.writtenElsewhere or around == noSpan or l.module < 0 then return around
+	let at = p.moduleAt(l.mi).tree.startOf(node)
+	if p.moduleAt(l.mi).points.roleOf(at) != ast.SpanRole.plain then return around
+	let written = spanPlace(p, origins: l.b.f.origins, s: around) as Count
+	if p.moduleAt(l.mi).tree.lineTable.indexOf(at as Count) != p.moduleAt(l.mi).tree.lineTable.indexOf(written) then positionAt(l, p: p, offset: at)
+	return around
+end 'placeWritten'
+
 // countPoint counts the coverage point at of the module being lowered, at the point's own span; noPoint counts nothing.
 function countPoint(mutates l Lowerer, p ast.Project, at Count)
 	if at == ast.noPoint then return

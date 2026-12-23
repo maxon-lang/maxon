@@ -572,8 +572,7 @@ end 'main'
 ```stderr
 panic at try-block.union-assoc-default.test:22: unhandled error variant
 Stack trace:
-  in main
-  in mrt_start
+  in export::main
 ```
 
 <!-- test: try-block.union-assoc-discard-bindings -->

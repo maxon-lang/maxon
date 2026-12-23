@@ -62,8 +62,7 @@ end 'main'
 ```stderr
 panic at arm-panic.expression-hit.test:5: got the bad one
 Stack trace:
-  in main
-  in mrt_start
+  in export::main
 ```
 
 <!-- test: arm-throws.expression-not-hit -->
@@ -189,6 +188,5 @@ end 'main'
 ```stderr
 panic at arm-panic.interpolated-message.test:5: got value 7
 Stack trace:
-  in main
-  in mrt_start
+  in export::main
 ```

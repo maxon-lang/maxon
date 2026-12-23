@@ -619,44 +619,86 @@ function wordReader(decl ast.FuncID, width ir.RawWidth, constant bool, index ir.
 	return b.f
 end 'wordReader'
 
-// expectWordCode requires the code of wordReader's wordat on target to be that of its loadraw at the sum, but for saved bytes
-// fewer: those of an add of a constant index that the wordat's load takes as its offset, less any the offset takes.
-function expectWordCode(target ast.Target, width ir.RawWidth, constant bool, index ir.Word, saved Count, label String)
+// expectWordCode requires the code of wordReader's wordat on target to be that of its loadraw at the sum.
+function expectWordCode(target ast.Target, width ir.RawWidth, constant bool, index ir.Word, label String)
 	var p = ir.irProject(target: target.clone())
 	let word = addFunction(p, name: "word", errTy: ast.noType)
 	let raw = addFunction(p, name: "raw", errTy: ast.noType)
 	let wordUnit = unitOf(p, f: wordReader(word, width: width, constant: constant, index: index, raw: false))
 	let rawUnit = unitOf(p, f: wordReader(raw, width: width, constant: constant, index: index, raw: true))
-	if saved == 0 'same'
-		if wordUnit.asm.code != rawUnit.asm.code then panic("{label}: the code of the wordat is not that of the loadraw at the sum")
-		return
-	end 'same'
-	let wordBytes = wordUnit.asm.code.count()
-	let rawBytes = rawUnit.asm.code.count()
-	let expected = try wordBytes + saved otherwise panic("{label}: code longer than memory")
-	if expected != rawBytes then panic("{label}: the wordat is {wordBytes} bytes of code and the loadraw at the sum {rawBytes}, not {saved} more")
+	if wordUnit.asm.code != rawUnit.asm.code then panic("{label}: the code of the wordat is not that of the loadraw at the sum")
 end 'expectWordCode'
 
-// A word of the bytes that a buffer or a strbytes gave is selected as a loadraw at the sum of the bytes and the index is,
-// apart from a constant index that a load of 16 or 32 bits takes as its offset where a loadraw adds it first: on x64 where it
-// fits 32 bits, on arm64 where the load's scaled offset holds it.
+// A word of the bytes that a buffer or a strbytes gave is selected as a loadraw at the sum of the bytes and the index is, a constant
+// index as the load's offset where that holds it: on x64 where it fits 32 bits, on arm64 where the load's scaled offset does.
 test 'a word of bytes is selected as a raw load at the sum of the bytes and the index'
-	let x64 = ast.Target.linuxX64()
-	let arm64 = ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.linux)
-	// x64's add of a byte is 4 bytes, and the load's offset of a byte 1 more than the load at the sum.
-	let x64Saved = 3 as Count
-	let arm64Saved = 4 as Count
+	let targets = [ast.Target.linuxX64(), ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.linux)]
 	for width in [ir.RawWidth.width8, ir.RawWidth.width16, ir.RawWidth.width32, ir.RawWidth.width64] 'widths'
-		let narrow = width == ir.RawWidth.width16 or width == ir.RawWidth.width32
 		let label = "{ir.rawWidthText(width)} bits"
-		expectWordCode(x64, width: width, constant: false, index: 0, saved: 0, label: "x64, {label} at an index")
-		expectWordCode(arm64, width: width, constant: false, index: 0, saved: 0, label: "arm64, {label} at an index")
-		expectWordCode(x64, width: width, constant: true, index: 4, saved: x64Saved if narrow else 0, label: "x64, {label} at 4")
-		expectWordCode(x64, width: width, constant: true, index: 3, saved: x64Saved if narrow else 0, label: "x64, {label} at 3")
-		expectWordCode(arm64, width: width, constant: true, index: 4, saved: arm64Saved if narrow else 0, label: "arm64, {label} at 4")
-		expectWordCode(arm64, width: width, constant: true, index: 3, saved: 0, label: "arm64, {label} at 3")
+		for target in targets 'targets'
+			expectWordCode(target, width: width, constant: false, index: 0, label: "{target.name()}, {label} at an index")
+			expectWordCode(target, width: width, constant: true, index: 4, label: "{target.name()}, {label} at 4")
+			expectWordCode(target, width: width, constant: true, index: 3, label: "{target.name()}, {label} at 3")
+		end 'targets'
 	end 'widths'
 end 'a word of bytes is selected as a raw load at the sum of the bytes and the index'
+
+// rawAccess loads a word of width bits at the address it is given plus reach, or stores its second parameter there.
+function rawAccess(decl ast.FuncID, width ir.RawWidth, reach ir.Word, stores bool) returns ir.IrFunction
+	var b = ir.FnBuilder.new(decl, name: "access", paramCount: 2)
+	let base = loadedParam(b, param: 0)
+	let given = loadedParam(b, param: 1)
+	let distance = b.constant(reach)
+	let address = b.bin(ir.BinOp.binAdd, left: base, right: distance, unsigned: true, fail: ir.noBlock)
+	if stores 'store'
+		b.emit(ir.newStoreRaw(address, src: given, width: width))
+		b.finish(ir.newRet(given))
+		return b.f
+	end 'store'
+	let word = b.reg()
+	b.emit(ir.newLoadRaw(word, addr: address, width: width))
+	b.finish(ir.newRet(word))
+	return b.f
+end 'rawAccess'
+
+function rawAccessBytes(target ast.Target, width ir.RawWidth, reach ir.Word, stores bool) returns Count
+	var p = ir.irProject(target: target.clone())
+	let id = addFunction(p, name: "access", errTy: ast.noType)
+	return unitOf(p, f: rawAccess(id, width: width, reach: reach, stores: stores)).asm.code.count()
+end 'rawAccessBytes'
+
+// expectReach requires a raw access of width at a base plus reach to be grown bytes of code longer than at the base plus 8, where
+// folded, and longer than that where not: the sum is then made first.
+function expectReach(target ast.Target, width ir.RawWidth, reach ir.Word, folded bool, grown Count)
+	for stores in [false, true] 'accesses'
+		let near = rawAccessBytes(target, width: width, reach: 8, stores: stores)
+		let bytes = rawAccessBytes(target, width: width, reach: reach, stores: stores)
+		let held = try near + grown otherwise panic("an access longer than memory")
+		if (bytes == held) != folded or bytes < held then panic("{target.name()}: a raw access of {ir.rawWidthText(width)} bits at {reach}, a store: {stores}, is {bytes} bytes of code, and {near} at 8")
+	end 'accesses'
+end 'expectReach'
+
+test 'a raw access of every width holds a constant of its address up to the edges of its displacement'
+	let x64 = ast.Target.linuxX64()
+	let arm64 = ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.linux)
+	// x64 spells a displacement past a byte in four.
+	let wideGrown = 3 as Count
+	for (width, unit) in [(ir.RawWidth.width8, 1), (ir.RawWidth.width16, 2), (ir.RawWidth.width32, 4), (ir.RawWidth.width64, 8)] 'widths'
+		for reach in [127, -128] 'bytes'
+			expectReach(x64, width: width, reach: reach as ir.Word, folded: true, grown: 0)
+		end 'bytes'
+		for reach in [128, 2147483647, -2147483648] 'words'
+			expectReach(x64, width: width, reach: reach as ir.Word, folded: true, grown: wideGrown)
+		end 'words'
+		for reach in [2147483648, -2147483649] 'past'
+			expectReach(x64, width: width, reach: reach as ir.Word, folded: false, grown: wideGrown)
+		end 'past'
+		expectReach(arm64, width: width, reach: (4095 * unit) as ir.Word, folded: true, grown: 0)
+		expectReach(arm64, width: width, reach: (4096 * unit) as ir.Word, folded: false, grown: 0)
+		expectReach(arm64, width: width, reach: -1, folded: false, grown: 0)
+		if unit > 1 then expectReach(arm64, width: width, reach: 9, folded: false, grown: 0)
+	end 'widths'
+end 'a raw access of every width holds a constant of its address up to the edges of its displacement'
 
 // swappedReader reads 4 bytes at the address it is given and swaps the bytes of width bits of the word, which is shifted right by
 // down when that is not 0: the four bytes a swap of the whole word moved to the upper half, where down is 32.

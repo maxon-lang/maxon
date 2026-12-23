@@ -81,9 +81,8 @@ end 'main'
 ```stderr
 panic at out-of-range-write-through-a-byref-param-still-panics.test:5: out of range
 Stack trace:
-  in bump
-  in main
-  in mrt_start
+  in export::bump
+  in export::main
 ```
 
 <!-- test: narrow-ranged-float-byref-param-guards-the-pointee -->

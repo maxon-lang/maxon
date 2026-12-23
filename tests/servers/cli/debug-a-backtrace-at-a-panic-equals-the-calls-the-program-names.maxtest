@@ -1,0 +1,182 @@
+// A program that ends names its calls from its own registers and stack, and the debugger walks the same stack from another
+// process by a walk of its own: the two share the sidecar alone, so each holds the other to the function, the file and the line of
+// every call. Columns are left out, since a breakpoint stands at a statement and the call may stand later in it, and so are the
+// debugger's frames of the runtime's and the compiler's own functions, which a program hides.
+
+// The starts of the names of the frames that a program leaves out of its list.
+let HiddenFrameStarts = ["runtime::", "rt.", "async "]
+
+let NamedCallStart = "  in "
+
+let CallPlaceMark = " at "
+
+let PlaceSeparator = ":"
+
+let GreenHeadStart = "green thread "
+
+let GenericNameMark = " with "
+
+let InlinedFrameMember = "\"inlined\":true"
+
+let FaultStopReason = "\"reason\":\"fault\""
+
+let InlinedCalleeProgram = "typealias Reading = int(i64.min to i64.max)\n\nfunction checked(value Reading) returns Reading\n\tif value < 0 then panic(\"negative reading \{value\}\")\n\treturn value\nend 'checked'\n\nfunction measured(value Reading) returns Reading\n\tprint(\"measuring\\n\")\n\treturn checked(value)\nend 'measured'\n\nfunction main() returns ExitCode\n\treturn 0 if measured(0 - 3) == 0 else 1\nend 'main'\n"
+
+let GenericMethodProgram = "typealias Depth = int(0 to 1000)\n\ntype Holder uses Item\n\tvar held as Item\n\n\tstatic function of(consumes item Item) returns Self\n\t\treturn Self\{held: item\}\n\tend 'of'\n\n\tfunction explode(depth Depth)\n\t\tprint(\"exploding\\n\")\n\t\tif depth == 0 then panic(\"the holder exploded\")\n\tend 'explode'\nend 'Holder'\n\ntypealias DepthHolder = Holder with Depth\n\nfunction opened(holder DepthHolder)\n\tholder.explode(0)\n\tprint(\"opened\\n\")\nend 'opened'\n\nfunction main() returns ExitCode\n\topened(DepthHolder.of(3))\n\treturn 0\nend 'main'\n"
+
+// The read of address 0 is in a function of the runtime's that keeps no frame, which only the library's tier may call, so the
+// program is a test of the library: its own functions are a program's to the sidecar.
+let NilReadProgram = "typealias Level = int(0 to 1000)\n\nfunction peeked(level Level) returns ExitCode\n\tprint(\"peeking \{level\}\\n\")\n\tlet word = __Builtins.profileReadWord(0, level)\n\tprint(\"peeked \{word\}\\n\")\n\treturn 0\nend 'peeked'\n\nfunction looked(level Level) returns ExitCode\n\tlet code = peeked(level)\n\tprint(\"looked\\n\")\n\treturn code\nend 'looked'\n\nfunction main() returns ExitCode\n\treturn looked(0)\nend 'main'\n"
+
+let NilReadFileName = "tests/library/a-nil-read.maxon"
+
+let GreenThreadProgram = "typealias Level = int(0 to 1000)\n\nfunction working(n Level) returns Level\n\tprint(\"working\\n\")\n\tif n < 5 then panic(\"on a green thread\")\n\treturn n\nend 'working'\n\nfunction worker(n Level) returns Level\n\tlet done = working(n)\n\tprint(\"done\\n\")\n\treturn done\nend 'worker'\n\nfunction main() returns ExitCode\n\tlet pending = async worker(3)\n\treturn 0 if await pending == 0 else 1\nend 'main'\n"
+
+// DebuggedProgram is a program built with its sidecar: the thread whose calls it names first, and what the debugger says of them.
+type DebuggedProgram
+	let executable as FilePath
+	let what as String
+
+	static function of(executable FilePath, what String) returns DebuggedProgram
+		return Self{executable: executable.clone(), what: what.clone()}
+	end 'of'
+
+	// namedHead is the head of the first list of names, which is the failing thread's.
+	function namedHead() returns String throws TestFailure
+		return (try self.ran()).head()
+	end 'namedHead'
+
+	// namedCalls are the calls of that list, each its function, file and line.
+	function namedCalls() returns StringArray throws TestFailure
+		let trace = try self.ran()
+		let head = trace.head()
+		var calls = StringArray.create(0)
+		var listing = false
+		for line in trace.named.split(harness.LineFeed) 'lines'
+			if line == head 'first'
+				listing = true
+				continue 'lines'
+			end 'first'
+			if not listing then continue 'lines'
+			if not line.startsWith(harness.Space) then break 'lines'
+			try Expect.isTrue(line.startsWith(NamedCallStart), message: "{self.what} lists a line that names no call: {line}")
+			calls.push(try self.namedCall(line.replaceFirst(NamedCallStart, with: "")))
+		end 'lines'
+		try Expect.isTrue(listing, message: "{self.what} names no calls under `{head}`: {trace.named}")
+		return calls
+	end 'namedCalls'
+
+	function ran() returns PanicTrace throws TestFailure
+		let plain = "a plain run of {self.what}"
+		let ran = harness.spawnIn(Executable.path(self.executable.clone()), arguments: StringArray.create(0), staged: harness.testScratchDir(), what: plain)
+		return try PanicTrace.of(ran, what: plain)
+	end 'ran'
+
+	// namedCall reads `<name> at <file>:<line>:<column>`, whose column a `?` may follow where the call is only likely. A name
+	// may hold `:` and a file of a sidecar does not, so the place is read past the last ` at `.
+	function namedCall(spelled String) returns String throws TestFailure
+		let parts = spelled.split(CallPlaceMark)
+		try Expect.isTrue(parts.count() > 1, message: "{self.what} names a call with no place: {spelled}")
+		var words = parts.clone()
+		let place = try words.pop() otherwise panic("counted")
+		let placed = place.split(PlaceSeparator)
+		try Expect.equal(placed.count(), expected: 3, message: "{self.what} names a call whose place is not a file, a line and a column: {spelled}")
+		let file = try placed.get(0) otherwise panic("counted")
+		let line = try placed.get(1) otherwise panic("counted")
+		return callText(words.joined(separator: CallPlaceMark), file: file, line: line)
+	end 'namedCall'
+
+	// session is what a batch session of commands over the program writes.
+	function session(commands String) returns String throws TestFailure
+		let ran = harness.spawnCompiler([harness.DebugCommandName, "--batch", "--commands={commands}", "{self.executable.path}"], staged: harness.testScratchDir())
+		try Expect.equal(ran.exitCode(), expected: 0, message: "the session over {self.what} ended with {ran.exitCode()}: {ran.stdout}{ran.stderr}")
+		return ran.stdout.clone()
+	end 'session'
+
+	// expectEqualBacktrace holds the calls the program names to the debugger's backtrace in a session of commands, and both to
+	// calls of the functions, innermost first.
+	function expectEqualBacktrace(commands String, functions StringArray) returns String throws TestFailure
+		let said = try self.session(commands)
+		let backtraces = eventLines(said, start: BacktraceEventStart)
+		try Expect.equal(backtraces.count(), expected: 1, message: "the session over {self.what} answered no backtrace: {said}")
+		let listed = try backtraces.get(0) otherwise panic("counted")
+		let walked = calledFrames(listed)
+		let named = try self.namedCalls()
+		try Expect.equal(harness.listedLines(named), expected: harness.listedLines(walked), message: "{self.what} names other calls than the debugger's backtrace lists: {listed}")
+		try Expect.equal(named.count(), expected: functions.count(), message: "{self.what} names another number of calls: {harness.listedLines(named)}")
+		for (position, callee) in functions.enumerated() 'functions'
+			let call = try named.get(position) otherwise panic("counted")
+			try Expect.isTrue(call.startsWith(callee), message: "call {position} of {self.what} is not of {callee}: {call}")
+		end 'functions'
+		return said
+	end 'expectEqualBacktrace'
+end 'DebuggedProgram'
+
+function callText(callee String, file String, line String) returns String
+	return "{callee} in {file} at line {line}"
+end 'callText'
+
+// calledFrames are the frames of a `backtrace` event that a program names, each as callText writes a call.
+function calledFrames(line String) returns StringArray
+	let doc = try Json.parse(line) otherwise panic("a backtrace event is no JSON: {line}")
+	let frames = try doc.getChild(doc.root, key: BacktraceFramesKey) otherwise panic("a backtrace event has no `{BacktraceFramesKey}`: {line}")
+	let count = try doc.arrayLength(frames) otherwise panic("the `{BacktraceFramesKey}` of a backtrace event is no array: {line}")
+	var calls = StringArray.create(0)
+	for at in 0 upto count 'frames'
+		let frame = ThreadRow.read(doc, entry: try doc.arrayAt(frames, index: at) otherwise panic("a backtrace event has no frame {at}"))
+		if isHiddenFrame(frame.name) then continue 'frames'
+		calls.push(callText(frame.name, file: frame.file, line: "{frame.line}"))
+	end 'frames'
+	return calls
+end 'calledFrames'
+
+function isHiddenFrame(name String) returns bool
+	for start in HiddenFrameStarts 'starts'
+		if name.startsWith(start) then return true
+	end 'starts'
+	return false
+end 'isHiddenFrame'
+
+// panicBreak is the commands that run a program to the line of its panic and list the stack there.
+function panicBreak(source String) returns String
+	return "break {harness.StagedProgramFileName}:{sourceLineStarting(source, text: "panic(")};run;backtrace"
+end 'panicBreak'
+
+test 'at a panic in an inlined callee the debugger lists the calls the program names'
+	if not (try harness.sessionsRun()) then return
+	let caseDirName = "cli-debug-a-backtrace-at-a-panic-in-an-inlined-callee"
+	let program = DebuggedProgram.of(harness.debuggeeIn(caseDirName, source: InlinedCalleeProgram), what: "the program whose panic is in an inlined callee")
+	let said = try program.expectEqualBacktrace(panicBreak(InlinedCalleeProgram), functions: ["export::checked", "export::measured", "export::main"])
+	try Expect.isTrue(said.contains(InlinedFrameMember), message: "no call of the program is inlined, which the case is to hold: {said}")
+	harness.discardStagedDir(harness.testScratchDir().join(caseDirName))
+end 'at a panic in an inlined callee the debugger lists the calls the program names'
+
+test 'at a panic in a method of a generic type the debugger lists the calls the program names'
+	if not (try harness.sessionsRun()) then return
+	let caseDirName = "cli-debug-a-backtrace-at-a-panic-in-a-generic-method"
+	let program = DebuggedProgram.of(harness.debuggeeIn(caseDirName, source: GenericMethodProgram), what: "the program whose panic is in a generic method")
+	let said = try program.expectEqualBacktrace(panicBreak(GenericMethodProgram), functions: ["(export::Holder{GenericNameMark}", "export::opened", "export::main"])
+	try Expect.isTrue(said.contains(".explode"), message: "the program did not stop in the generic type's method: {said}")
+	harness.discardStagedDir(harness.testScratchDir().join(caseDirName))
+end 'at a panic in a method of a generic type the debugger lists the calls the program names'
+
+test 'at a nil read the debugger lists the calls the program names'
+	if not (try harness.sessionsRun()) then return
+	let home = CorpusHomeCase.staged("cli-debug-a-backtrace-at-a-nil-read", files: [harness.TreeFile.make(NilReadFileName, content: NilReadProgram)])
+	let source = home.commands.tree.join(FilePath.fromSlash(NilReadFileName))
+	let executable = harness.buildStagedSource(source, staged: home.commands.tree, what: NilReadFileName, binary: home.compiler)
+	let program = DebuggedProgram.of(executable, what: "the program that reads address 0")
+	let said = try program.expectEqualBacktrace("run;backtrace", functions: ["export::peeked", "export::looked", "export::main"])
+	try Expect.isTrue(said.contains(FaultStopReason), message: "the program did not stop at its fault: {said}")
+	home.discard()
+end 'at a nil read the debugger lists the calls the program names'
+
+test 'at a panic on a green thread the debugger lists the calls the program names'
+	if not (try harness.sessionsRun()) then return
+	let caseDirName = "cli-debug-a-backtrace-at-a-panic-on-a-green-thread"
+	let program = DebuggedProgram.of(harness.debuggeeIn(caseDirName, source: GreenThreadProgram), what: "the program that panics on a green thread")
+	_ = try program.expectEqualBacktrace(panicBreak(GreenThreadProgram), functions: ["export::working", "export::worker"])
+	let head = try program.namedHead()
+	try Expect.isTrue(head.startsWith(GreenHeadStart), message: "the panic is on no green thread: {head}")
+	harness.discardStagedDir(harness.testScratchDir().join(caseDirName))
+end 'at a panic on a green thread the debugger lists the calls the program names'

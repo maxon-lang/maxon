@@ -329,12 +329,26 @@ test 'the action of a signal and the mask of the thread are recorded'
 	Expect.equal(m.word(scratch + 264), expected: 6)
 end 'the action of a signal and the mask of the thread are recorded'
 
-test 'openat of a cgroup path is no such file and any other path is a gap'
+// expectOneMissing holds a call of a path in a directory, by its number, to answer no such file for the path missing, and a gap for
+// /etc/hosts.
+function expectOneMissing(number Count, directory Count, missing ByteArray, call String) throws TestFailure
 	var m = KernelRig.start(ByteArray.create(0), seed: 0)
-	m.put(scratch, text: b"/sys/fs/cgroup/cpu.max\x00")
-	Expect.equal(m.errnoOf(linuxSysOpenat, args: [currentDirectory, scratch, 0, 0] as Words), expected: linuxEnoent)
+	m.put(scratch, text: missing)
+	try Expect.equal(m.errnoOf(number, args: [directory, scratch, scratch, 0] as Words), expected: linuxEnoent)
 	m.put(scratch + 64, text: b"/etc/hosts\x00")
-	let other = m.gapOf(linuxSysOpenat, args: [currentDirectory, scratch + 64, 0, 0] as Words)
-	Expect.equal(other.what, expected: "openat of /etc/hosts")
-	Expect.isTrue(other.kind == GapKind.files, message: "an openat is a file")
+	let other = m.gapOf(number, args: [directory, scratch + 64, scratch, 0] as Words)
+	try Expect.equal(other.what, expected: "{call} of /etc/hosts")
+	try Expect.isTrue(other.kind == GapKind.files, message: "{call} is a call of a file")
+end 'expectOneMissing'
+
+test 'openat of a cgroup path is no such file and any other path is a gap'
+	expectOneMissing(linuxSysOpenat, directory: currentDirectory, missing: b"/sys/fs/cgroup/cpu.max\x00", call: "openat")
 end 'openat of a cgroup path is no such file and any other path is a gap'
+
+test 'the link of the running executable is no such file for a program that ends, and any other question of a link is a gap'
+	expectOneMissing(linuxSysReadlinkat, directory: endingDirectory, missing: b"/proc/self/exe\x00", call: "readlinkat")
+	var m = KernelRig.start(ByteArray.create(0), seed: 0)
+	m.put(scratch, text: b"/proc/self/exe\x00")
+	let own = m.gapOf(linuxSysReadlinkat, args: [currentDirectory, scratch, scratch, 0] as Words)
+	Expect.equal(own.what, expected: "readlinkat of /proc/self/exe")
+end 'the link of the running executable is no such file for a program that ends, and any other question of a link is a gap'

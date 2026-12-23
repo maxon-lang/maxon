@@ -151,9 +151,8 @@ worker 7 died
 ```stderr
 panic at handler-tail-diverging-call.error-path.test:10: worker 7 died while running
 Stack trace:
-  in abortOnDeadWorker
-  in main
-  in mrt_start
+  in export::abortOnDeadWorker
+  in export::main
 ```
 
 <!-- test: handler-binding-read-by-the-diverging-call -->
@@ -197,9 +196,8 @@ dead: its stdout died: pipeDied
 ```stderr
 panic at handler-binding-read-by-the-diverging-call.test:10: worker died: its stdout died: pipeDied
 Stack trace:
-  in abortOnDeadWorker
-  in main
-  in mrt_start
+  in export::abortOnDeadWorker
+  in export::main
 ```
 
 <!-- test: missing-return-satisfied-by-a-diverging-tail-call -->
@@ -404,11 +402,10 @@ descending
 ```stderr
 panic at a-self-recursive-diverging-function.test:6: bottom at 0
 Stack trace:
-  in fatal
-  in fatal
-  in fatal
-  in main
-  in mrt_start
+  in export::fatal
+  in export::fatal
+  in export::fatal
+  in export::main
 ```
 
 <!-- test: handler-tail-always-throwing-call -->

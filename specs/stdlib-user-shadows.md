@@ -941,8 +941,8 @@ end 'main'
 ```
 
 <!-- test: stdlib-user-shadows.a-moved-library-frame-is-named-as-written-in-a-backtrace -->
-A backtrace through a method of a library type the program shadows names the frame as the author would write
-it, `stdlib.Range.map`, on every lane.
+A backtrace through a method of a library type the program shadows names the library's function by its module, so that it is
+not taken for one of the program's own `Range`, on every lane.
 ```maxon
 type Range
 	let n as ExitCode
@@ -970,10 +970,9 @@ end 'main'
 ```stderr
 panic at stdlib-user-shadows.a-moved-library-frame-is-named-as-written-in-a-backtrace.test:18: does not fit
 Stack trace:
-  in main$closure_0
-  in stdlib.Range.map
-  in main
-  in mrt_start
+  in export::main$fn0
+  in stdlib.core::extension stdlib.core::Iterable.map[stdlib.collections.range::Range, RangeBound=int(-9223372036854775808 to 9223372036854775807), stdlib.collections.range::RangeIterator]
+  in export::main
 ```
 
 <!-- test: stdlib-user-shadows.error.a-type-the-library-keeps-private-is-unknown-bare -->

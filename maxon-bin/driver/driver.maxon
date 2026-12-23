@@ -50,6 +50,9 @@ type Options
 	var bootstrap as bool
 	// debugInfo writes the executable's debug info beside it, as <output>.mxdbg (docs/COMPILER.md, "Debug info").
 	var debugInfo as bool
+	// debugInfoRefused is that the command line asked for no debug info (--no-debug-info), which the program of a driver file,
+	// built with debug info whatever the command writes, heeds as well (describedAfterRunner).
+	var debugInfoRefused as bool
 	// timings prints the time of each stage and of the slowest modules on standard error when the compile ends.
 	var timings as bool
 	// metrics is the file that each compile appends its measurements to, as tab-separated rows (--metrics=), or nothing.
@@ -200,7 +203,7 @@ type Options
 	// new is the options of a compile by the compiler whose home is home, the one the driver found when it started (run), in
 	// the process whose registry is scratches.
 	static function new(consumes home ast.Home, scratches scratch.Registry.handle) returns Options
-		return Options{scratches: scratches.clone(), store: Option.none, home: home, defines: projectfile.Defines.create(0), entry: ast.ProgramEntry.main(), keepsRunning: false, answersErrors: false, emitIr: false, irFunctions: ast.StringList.create(0), keepsIrText: false, verifyIr: false, emitMap: false, explainsInline: false, emitsReach: false, countAllocations: false, countsBoundsTests: false, coverage: false, sidecarFlag: Option.none, honoursHashEnvironment: false, attachable: false, runtimeSwitches: ast.RuntimeSwitches.none(), debugStream: false, bootstrap: false, debugInfo: false, keepsLowered: false, plant: Option.none, missesLetFields: false, timings: false, metrics: "", trace: "", traceHold: Option.none, reversesModules: false, sourceOrder: ast.SourceOrder.forward, verifiesReads: false, holdsTests: false, runsTests: false, testsUnder: "", includesManual: false, minted: ast.StringList.create(0), stagedFrom: "", testsRoot: Option.none, compilesTestsOnly: false, checksTests: false, leavesOutTests: false, checksFrom: ast.StringList.create(0), generatesCode: false, cacheDir: "", usesCache: false, compiler: table.Digest.none(), verifiesCache: false, speculates: false, target: hostTarget(), stagesInLibrary: false, stagedModule: "", sharesLibrary: false, reportsAll: false, typesPastHalt: false, everyTarget: false, reportsOwners: false, reachesAlso: ast.StringList.create(0), checkedKeptBefore: 0, productVersion: project.CountList.create(0), recordedProject: ProjectRecord.unkept, checkedTier: diag.CodeTier.build, deliversBuild: false, rebuilds: false, buildRecord: BuildRecording.unkept, ordered: false, commandLine: StringArray.create(0), worker: Option.none, log: CompilerLog.new()}
+		return Options{scratches: scratches.clone(), store: Option.none, home: home, defines: projectfile.Defines.create(0), entry: ast.ProgramEntry.main(), keepsRunning: false, answersErrors: false, emitIr: false, irFunctions: ast.StringList.create(0), keepsIrText: false, verifyIr: false, emitMap: false, explainsInline: false, emitsReach: false, countAllocations: false, countsBoundsTests: false, coverage: false, sidecarFlag: Option.none, honoursHashEnvironment: false, attachable: false, runtimeSwitches: ast.RuntimeSwitches.none(), debugStream: false, bootstrap: false, debugInfo: false, debugInfoRefused: false, keepsLowered: false, plant: Option.none, missesLetFields: false, timings: false, metrics: "", trace: "", traceHold: Option.none, reversesModules: false, sourceOrder: ast.SourceOrder.forward, verifiesReads: false, holdsTests: false, runsTests: false, testsUnder: "", includesManual: false, minted: ast.StringList.create(0), stagedFrom: "", testsRoot: Option.none, compilesTestsOnly: false, checksTests: false, leavesOutTests: false, checksFrom: ast.StringList.create(0), generatesCode: false, cacheDir: "", usesCache: false, compiler: table.Digest.none(), verifiesCache: false, speculates: false, target: hostTarget(), stagesInLibrary: false, stagedModule: "", sharesLibrary: false, reportsAll: false, typesPastHalt: false, everyTarget: false, reportsOwners: false, reachesAlso: ast.StringList.create(0), checkedKeptBefore: 0, productVersion: project.CountList.create(0), recordedProject: ProjectRecord.unkept, checkedTier: diag.CodeTier.build, deliversBuild: false, rebuilds: false, buildRecord: BuildRecording.unkept, ordered: false, commandLine: StringArray.create(0), worker: Option.none, log: CompilerLog.new()}
 	end 'new'
 
 	// blank is the options of a compile by the same compiler in the same process: self's home, registry, order, command line,
@@ -313,6 +316,7 @@ type Options
 			unwanted gives false
 		end 'asked'
 		debugInfo = writes and not target.isWasm()
+		debugInfoRefused = asked == DebugInfoAsk.unwanted
 		if isRunner(command) then buildsToRun(RunImage.runner)
 		if command == commandline.executeCommandName then buildsToRun(RunImage.executed)
 	end 'buildsFor'
@@ -729,6 +733,8 @@ function describedAfterRunner(request projectfile.RunRequest, options Options, s
 	runnerOptions.target = conditions.target.clone()
 	runnerOptions.debugStream = conditions.debugStream
 	runnerOptions.bootstrap = conditions.bootstrap
+	// Its program names its own calls where it panics.
+	runnerOptions.debugInfo = not options.debugInfoRefused
 	runnerOptions.entry = ast.ProgramEntry.ofProjectFile(request.entry.clone())
 	runnerOptions.keepsRunning = true
 	runnerOptions.answersErrors = true
@@ -749,7 +755,7 @@ function describedAfterRunner(request projectfile.RunRequest, options Options, s
 			none then break 'hold'
 		end 'hold'
 		next = projectfile.stepAfterRun(request, runner: runner, streams: streams)
-		temporary.withdraw()
+		temporary.removeBesideExecutable()
 	end 'built'
 	return describedThroughSteps(next, options: options, streams: streams, hold: hold)
 end 'describedAfterRunner'
@@ -943,13 +949,20 @@ type TemporaryExecutable
 	// remove removes them, whether or not a compile made them, and lets go of them.
 	function remove()
 		for path in self.paths() 'paths'
-			let at = try FilePath.from(path) otherwise panic("driver: the temporary file {path} has no path")
-			if project.removeAfterRun(at).count() > 0 then panic("driver: cannot delete {path}")
+			removeTemporary(path)
 		end 'paths'
 		self.withdraw()
 	end 'remove'
 
-	// withdraw lets go of them, which their maker has removed.
+	// removeBesideExecutable is remove where the executable has been removed already, by the run of it, which reports one it
+	// cannot delete (projectfile.stepAfterRun).
+	function removeBesideExecutable()
+		for path in self.paths() 'paths'
+			if path != delivery.executable then removeTemporary(path)
+		end 'paths'
+		self.withdraw()
+	end 'removeBesideExecutable'
+
 	function withdraw()
 		for path in self.paths() 'paths'
 			scratch.withdrawn(scratches, path: path)
@@ -962,6 +975,11 @@ type TemporaryExecutable
 		return paths
 	end 'paths'
 end 'TemporaryExecutable'
+
+function removeTemporary(path String)
+	let at = try FilePath.from(path) otherwise panic("driver: the temporary file {path} has no path")
+	if project.removeAfterRun(at).count() > 0 then panic("driver: cannot delete {path}")
+end 'removeTemporary'
 
 // wordsFrom is the arguments of rest from the index first on.
 function wordsFrom(rest StringArray, first Count) returns StringArray

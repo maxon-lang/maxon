@@ -1,0 +1,17 @@
+let InlinedSiblingsCaseDirName = "cli-debug-a-step-out-of-an-inlined-body"
+
+// main holds a copy of each function, the second right behind the first, so that both are as deep in it.
+let InlinedSiblingsSource = "function first()\n\tprint(\"one\\n\")\nend 'first'\n\nfunction second()\n\tprint(\"two\\n\")\nend 'second'\n\nfunction main() returns ExitCode\n\tfirst()\n\tsecond()\n\treturn 0\nend 'main'\n"
+
+test 'next, finish and step out of an inlined body stop at the call that follows it, not inside its copy'
+	if not (try harness.sessionsRun()) then return
+	let executable = harness.debuggeeIn(InlinedSiblingsCaseDirName, source: InlinedSiblingsSource)
+	let called = "\"event\":\"stop\",\"reason\":\"step\",\"function\":\"export::main\",\"file\":\"main.maxon\",\"line\":{sourceLineStarting(InlinedSiblingsSource, text: "\tsecond()")},"
+	let inFirst = sourceLineStarting(InlinedSiblingsSource, text: "print(\"one")
+	for command in ["next", "finish", "step"] 'commands'
+		let ran = harness.spawnCompiler([harness.DebugCommandName, "--batch", "--commands=break main.maxon:{inFirst};run;{command}", executable.path.clone()], staged: harness.testScratchDir())
+		try Expect.equal(ran.exitCode(), expected: 0, message: "the session ended with {ran.exitCode()}: {ran.stdout}{ran.stderr}")
+		try Expect.contains(ran.stdout, needle: called, message: "`{command}` out of the first body stops at the call of the second: {ran.stdout}")
+	end 'commands'
+	harness.discardStagedDir(harness.testScratchDir().join(InlinedSiblingsCaseDirName))
+end 'next, finish and step out of an inlined body stop at the call that follows it, not inside its copy'

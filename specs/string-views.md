@@ -378,9 +378,8 @@ end 'main'
 ```stderr
 panic at utf16.maxon:31: utf16DecodeSurrogates: 0 and 0 are not a lead surrogate followed by a trail surrogate
 Stack trace:
-  in utf16DecodeSurrogates
-  in main
-  in mrt_start
+  in stdlib.text.json::utf16DecodeSurrogates
+  in export::main
 ```
 
 <!-- test: utf16-decode-refuses-a-lead-followed-by-a-lead -->
@@ -401,9 +400,8 @@ end 'main'
 ```stderr
 panic at utf16.maxon:31: utf16DecodeSurrogates: 55296 and 55296 are not a lead surrogate followed by a trail surrogate
 Stack trace:
-  in utf16DecodeSurrogates
-  in main
-  in mrt_start
+  in stdlib.text.json::utf16DecodeSurrogates
+  in export::main
 ```
 
 <!-- test: utf16-decode-refuses-a-lead-followed-by-a-non-surrogate -->
@@ -423,9 +421,8 @@ end 'main'
 ```stderr
 panic at utf16.maxon:31: utf16DecodeSurrogates: 55296 and 46080 are not a lead surrogate followed by a trail surrogate
 Stack trace:
-  in utf16DecodeSurrogates
-  in main
-  in mrt_start
+  in stdlib.text.json::utf16DecodeSurrogates
+  in export::main
 ```
 
 <!-- test: utf16-decode-refuses-a-pair-in-the-wrong-order -->
@@ -445,9 +442,8 @@ end 'main'
 ```stderr
 panic at utf16.maxon:31: utf16DecodeSurrogates: 56320 and 55296 are not a lead surrogate followed by a trail surrogate
 Stack trace:
-  in utf16DecodeSurrogates
-  in main
-  in mrt_start
+  in stdlib.text.json::utf16DecodeSurrogates
+  in export::main
 ```
 
 <!-- test: utf16-decode-accepts-the-first-and-last-pair -->

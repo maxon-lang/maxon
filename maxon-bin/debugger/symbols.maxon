@@ -245,6 +245,62 @@ function isAuthored(reader mxdbg.MxdbgReader, f Count) returns bool
 	return mxdbg.mxdbgOriginName(reader.word(reader.funcs, i: f, field: mxdbg.MxdbgFuncOrigin)) == "authored"
 end 'isAuthored'
 
+// isAuthoredSite is isAuthored of an inline site's copy.
+function isAuthoredSite(reader mxdbg.MxdbgReader, site Count) returns bool
+	return mxdbg.mxdbgOriginName(reader.word(reader.sites, i: site, field: mxdbg.MxdbgInlineSiteOrigin)) == "authored"
+end 'isAuthoredSite'
+
+// isAuthoredAt is whether the code at an offset is in the program's own: its function is, or a body copied into it is, as a
+// test's body is where it is copied into what the compiler wrote.
+function isAuthoredAt(reader mxdbg.MxdbgReader, offset Count) returns bool
+	let f = reader.functionAt(offset)
+	if not f.isSome() then return false
+	if isAuthored(reader, f: f.unwrap()) then return true
+	var site = reader.siteAt(offset)
+	while site.isSome() 'sites'
+		let held = site.unwrap()
+		if isAuthoredSite(reader, site: held) then return true
+		site = parentSite(reader, site: held)
+	end 'sites'
+	return false
+end 'isAuthoredAt'
+
+// isRuntimeAt is whether no frame a stop at an offset shows is the program's or the library's: its function is the runtime's
+// or synthesized, and so is every copy that holds the offset. A test's body can be copied into what the compiler wrote.
+function isRuntimeAt(reader mxdbg.MxdbgReader, offset Count) returns bool
+	let f = reader.functionAt(offset)
+	if not f.isSome() then return false
+	if not isRuntimeCode(reader, f: f.unwrap()) then return false
+	var site = reader.siteAt(offset)
+	while site.isSome() 'sites'
+		let held = site.unwrap()
+		if not isRuntimeSite(reader, site: held) then return false
+		site = parentSite(reader, site: held)
+	end 'sites'
+	return true
+end 'isRuntimeAt'
+
+// isCompilerCode is whether the function at an offset is one the compiler wrote or synthesized.
+function isCompilerCode(reader mxdbg.MxdbgReader, offset Count) returns bool
+	let f = reader.functionAt(offset)
+	return f.isSome() and mxdbg.mxdbgOriginName(reader.word(reader.funcs, i: f.unwrap(), field: mxdbg.MxdbgFuncOrigin)) == "synthesized"
+end 'isCompilerCode'
+
+// sharedDepth is how many copies, from the function's own body inwards, hold the code at both offsets.
+function sharedDepth(reader mxdbg.MxdbgReader, one Count, other Count) returns Count
+	let oneDepth = siteDepth(reader, offset: one)
+	let otherDepth = siteDepth(reader, offset: other)
+	var shared = oneDepth if oneDepth < otherDepth else otherDepth
+	var held = outerSite(reader, offset: one, out: minus(oneDepth, by: shared))
+	var beside = outerSite(reader, offset: other, out: minus(otherDepth, by: shared))
+	while shared > 0 and held.clone().unwrap() != beside.clone().unwrap() 'apart'
+		held = parentSite(reader, site: held.unwrap())
+		beside = parentSite(reader, site: beside.unwrap())
+		shared = minus(shared, by: 1)
+	end 'apart'
+	return shared
+end 'sharedDepth'
+
 // isRuntimeCode is whether a function is the runtime's or what the compiler synthesized, which a breakpoint refuses.
 function isRuntimeCode(reader mxdbg.MxdbgReader, f Count) returns bool
 	return isRuntimeOrigin(reader.word(reader.funcs, i: f, field: mxdbg.MxdbgFuncOrigin))
@@ -257,8 +313,7 @@ function isRuntimeSite(reader mxdbg.MxdbgReader, site Count) returns bool
 end 'isRuntimeSite'
 
 function isRuntimeOrigin(origin mxdbg.MxdbgIndex) returns bool
-	let name = mxdbg.mxdbgOriginName(origin)
-	return name == "runtime" or name == "synthesized"
+	return origin >= mxdbg.MxdbgOriginRuntime
 end 'isRuntimeOrigin'
 
 // bodyStart is the offset where a function's body starts, past its prologue, where a breakpoint on it stands.

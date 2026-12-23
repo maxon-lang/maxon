@@ -21,17 +21,20 @@ function itemText(item TraceItem) returns String
 	end 'item'
 end 'itemText'
 
-// tracesText is each trace as its build and, in brackets, the list of each thread line.
+// tracesText is each trace as its build and, in brackets, the list of each thread line, followed in braces by the lines of its
+// block of names where it has one.
 function tracesText(traces CallTraces) returns String
 	var shown = StringArray.create(0)
 	for trace in traces 'traces'
 		var line = trace.build.clone()
-		for thread in trace.threads 'threads'
+		for i in 0 upto trace.threads.count() 'threads'
 			var items = StringArray.create(0)
-			for item in thread 'items'
+			for item in trace.threads.get(i) 'items'
 				items.push(itemText(item))
 			end 'items'
 			line = "{line} [{items.joined(separator: " ")}]"
+			let names = try trace.names.get(i) otherwise StringArray.create(0)
+			if names.count() > 0 then line = "{line}\{{names.joined(separator: " | ")}\}"
 		end 'threads'
 		shown.push(line.clone())
 	end 'traces'
@@ -39,9 +42,13 @@ function tracesText(traces CallTraces) returns String
 end 'tracesText'
 
 // requireParts holds the traces and the rest of text to what is wanted, and each trace to the form of one of writtenCode.
-function requireParts(found CallTraces, left String, text String, traces String, rest String)
+function requireTracesAndRest(found CallTraces, left String, text String, traces String, rest String)
 	table.assertEqStr(tracesText(found), expected: traces, label: "the traces of `{text}`")
 	table.assertEqStr(left, expected: rest, label: "the rest of `{text}`")
+end 'requireTracesAndRest'
+
+function requireParts(found CallTraces, left String, text String, traces String, rest String)
+	requireTracesAndRest(found, left: left, text: text, traces: traces, rest: rest)
 	for trace in found 'traces'
 		let fault = traceFault(trace, stream: text, code: writtenCode(), childrenWrite: false)
 		if fault.isSome() then panic("`{text}` holds a trace that is refused: {fault.unwrap()}")
@@ -54,6 +61,14 @@ function requireParted(text String, traces String, rest String)
 		malformed(reason) then panic("`{text}` is refused: {reason}")
 	end 'split'
 end 'requireParted'
+
+// requireSplit is requireParted without the form that writtenCode asks of a trace, for offsets past its code.
+function requireSplit(text String, traces String, rest String)
+	match consumes splitTraces(text) 'split'
+		parted(found, left) then requireTracesAndRest(found, left: left, text: text, traces: traces, rest: rest)
+		malformed(reason) then panic("`{text}` is refused: {reason}")
+	end 'split'
+end 'requireSplit'
 
 // requireMalformed holds text to a refusal of the reader that says wanted.
 function requireMalformed(text String, wanted String)
@@ -139,3 +154,64 @@ test 'a trace that is not well formed is refused by name'
 	let childs = faultOfText("{writtenHeader}main thread: 0x9000\n", code: LinkedCode.make("77d01c5e9a3b4f20", bytes: writtenCodeBytes), childrenWrite: true)
 	table.assertEqStr(childs, expected: "none", label: "a child's trace is held to its form alone")
 end 'a trace that is not well formed is refused by name'
+
+test 'each sample of the names a program writes parts into its lists, their names and the rest'
+	let plain = "panic at plain.maxon:4: processValue: negative input, got -3\n"
+	let plainList = "0x3df2 0x3dc5 0x3d8d 0x3ce5 0x3d21 0x8687 0x86e3 0x328 0x352 0x2ab"
+	requireSplit("{plain}stack trace, build f31dbb42635c1408\nmain thread: {plainList}\nmain thread:\n  in export::processValue at plain.maxon:4:16\n  in export::descend at plain.maxon:10:17\n  in export::main at plain.maxon:16:2\n", traces: "f31dbb42635c1408 [{plainList}]\{in export::processValue | in export::descend | in export::main\}", rest: plain)
+	let cut = "{writtenHeader}main thread: 0x3df2 ...110 left out... 0x8618\nmain thread:\n  in export::down at deep.maxon:4:3\n  in export::down at deep.maxon:3:23\n  ...110 left out...\n  in export::main at deep.maxon:9:14\n"
+	requireSplit(cut, traces: "{writtenBuild} [0x3df2 ...110 left out... 0x8618]\{in export::down | in export::down | ...110 left out... | in export::main\}", rest: "")
+	let twoLists = "green thread 0x7f68f8c56000 running, id 2: 0x8660 0x860e\ngreen thread 0x7f68f8c54000 waiting, id 1, parked 81 ns ago or less: 0xe45a 0x25947\n"
+	let twoNames = "green thread 0x7f68f8c56000 running, id 2:\n  in export::work at two.maxon:2:2\ngreen thread 0x7f68f8c54000 waiting, id 1, parked 81 ns ago or less:\n  in export::main at two.maxon:8:9\n"
+	requireSplit("{writtenHeader}{twoLists}{twoNames}", traces: "{writtenBuild} [0x8660 0x860e]\{in export::work\} [0xe45a 0x25947]\{in export::main\}", rest: "")
+	requireSplit("{writtenHeader}main thread: 0x8660 0x864c? 0x860e\nmain thread:\n  in export::faulting at leaf.maxon:10:2\n  in export::caller at leaf.maxon:6:2?\n  in export::main at leaf.maxon:2:2\n", traces: "{writtenBuild} [0x8660 0x864c? 0x860e]\{in export::faulting | in export::caller | in export::main\}", rest: "")
+	requireSplit("{writtenHeader}main thread: outside 0x8611 0x328\nmain thread:\n  outside\n  in export::main at call.maxon:3:2\n", traces: "{writtenBuild} [outside 0x8611 0x328]\{outside | in export::main\}", rest: "")
+	requireSplit("{writtenHeader}runtime stack: 0x25974 0x19ce0 0x44b\nruntime stack:\n  in runtime::failsAtOnce at runtime/x.maxon:9:2\n  in runtime::threadMain at runtime/sched.maxon:402:3\n  in rt.threadStart\n", traces: "{writtenBuild} [0x25974 0x19ce0 0x44b]\{in runtime::failsAtOnce | in runtime::threadMain | in rt.threadStart\}", rest: "")
+	let other = "no names, the .mxdbg sidecar is of build c01a77e2905b4d13\n"
+	requireSplit("{writtenHeader}main thread: 0x5a1f 0x5a92\n{other}", traces: "{writtenBuild} [0x5a1f 0x5a92]", rest: other)
+end 'each sample of the names a program writes parts into its lists, their names and the rest'
+
+test 'a call whose name the line had no room for is read as a call without a name'
+	requireSplit("{writtenHeader}main thread: 0x10 0x20 0x30\nmain thread:\n  in  at long.maxon:5:3\n  in  at long.maxon:9:3?\n  in \n  in export::main at long.maxon:11:2\n", traces: "{writtenBuild} [0x10 0x20 0x30]\{in  | in  | in  | in export::main\}", rest: "")
+end 'a call whose name the line had no room for is read as a call without a name'
+
+test 'a block of names stands where the runtime writes it, and ends at the first line that is none of its own'
+	let state = "maxon: SIGQUIT: runtime state\n"
+	let footer = "maxon: SIGQUIT: end of runtime state\n"
+	let dumped = "green thread 0x7f3a5c001000 waiting, id 1, parked 900 ns ago or less: 0x61d0\ngreen thread 0x7f3a5c001000 waiting, id 1, parked 900 ns ago or less:\n  in export::main at parked.maxon:9:13\n"
+	requireParted("{state}{writtenHeader}{dumped}{footer}", traces: "{writtenBuild} [0x61d0]\{in export::main\}", rest: "{state}{footer}")
+	requireParted("{writtenHeader}main thread: 0x5a1f\r\nmain thread:\r\n  in export::main at main.maxon:2:2\r\ndone\r\n", traces: "{writtenBuild} [0x5a1f]\{in export::main\}", rest: "done\r\n")
+	// A thread that was running elsewhere while its offsets were listed, and stopped before the names were.
+	let elsewhere = "green thread 0x7f3a5c001000 running, id 1: 0x5a1f\ngreen thread 0x7f3a5c002000 running, id 2: running on another thread, its stack unavailable\ngreen thread 0x7f3a5c001000 running, id 1:\n  in export::work\ngreen thread 0x7f3a5c002000 waiting, id 2, parked 3 ns ago or less:\n  in export::main\n"
+	requireParted("{writtenHeader}{elsewhere}", traces: "{writtenBuild} [0x5a1f]\{in export::work\} []\{in export::main\}", rest: "")
+	// A thread with no list has no block, and a later one still has its own.
+	let unstarted = "green thread 0x7f3a5c004000 runnable, id 4: not started\ngreen thread 0x7f3a5c001000 running, id 1: 0x5a1f\ngreen thread 0x7f3a5c001000 running, id 1:\n  in export::work\n"
+	requireSplit("{writtenHeader}{unstarted}", traces: "{writtenBuild} [] [0x5a1f]\{in export::work\}", rest: "")
+	// A name may hold ` at `: a place is the last one, and a name with no place is whole.
+	let spoken = "main thread: 0x10 0x20 0x30\nmain thread:\n  in export::a look at the end at x.maxon:1:2\n  in export::a look at the end\n  in export::swap[stdlib::Count, export::Counter] at x.maxon:3:4\n"
+	requireParted("{writtenHeader}{spoken}", traces: "{writtenBuild} [0x10 0x20 0x30]\{in export::a look at the end | in export::a look at the end | in export::swap[stdlib::Count, export::Counter]\}", rest: "")
+	let own = "  in a line of the program\nmain thread:\n"
+	requireParted("{own}{writtenHeader}main thread: 0x10\nexit hook: 0x10\n{own}", traces: "{writtenBuild} [0x10]", rest: "{own}exit hook: 0x10\n{own}")
+end 'a block of names stands where the runtime writes it, and ends at the first line that is none of its own'
+
+test 'a block of names that is not well formed is refused by name'
+	let list = "{writtenHeader}main thread: 0x10\n"
+	let block = "{list}main thread:\n"
+	requireMalformed(block, wanted: "`main thread:` names no call")
+	requireMalformed("{block}done\n", wanted: "`main thread:` names no call")
+	let two = "{writtenHeader}green thread 0x1000 running, id 1: 0x10\ngreen thread 0x2000 running, id 2: 0x20\n"
+	requireMalformed("{two}green thread 0x1000 running, id 1:\ngreen thread 0x2000 running, id 2:\n  in export::main\n", wanted: "names no call")
+	requireMalformed("{writtenHeader}  in export::main\n", wanted: "under no thread")
+	requireMalformed("{list}  in export::main\n", wanted: "under no thread")
+	requireMalformed("{list}  outside\n", wanted: "under no thread")
+	requireMalformed("{list}  ...3 left out...\n", wanted: "under no thread")
+	requireMalformed("{writtenHeader}main thread:\n  in export::main\n", wanted: "lists no call")
+	requireMalformed("{list}runtime stack:\n  in export::main\n", wanted: "lists no call")
+	for bad in ["  at 0x400010", "  inexport::main", "   in export::main", "  ...left out...", "  ... left out...", "  ...N left out...", "  ...3 left out", "  outside at x.maxon:1:2", "  "] 'bad'
+		requireMalformed("{block}{bad}\n", wanted: "`{bad}` is no line of a thread's calls")
+		requireMalformed("{block}  in export::main\n{bad}\n", wanted: "is no line of a thread's calls")
+	end 'bad'
+	requireMalformed("{block}  in export::main\nmain thread:\n  in export::main\n", wanted: "names the calls of that thread a second time")
+	let order = "green thread 0x2000 running, id 2:\n  in export::work\ngreen thread 0x1000 running, id 1:\n  in export::main\n"
+	requireMalformed("{two}{order}", wanted: "after the block of a later thread")
+end 'a block of names that is not well formed is refused by name'

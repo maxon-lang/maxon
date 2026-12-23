@@ -36,27 +36,6 @@ let StatementIndent = "\t"
 // A record that spans lines indents each line after its first by this, as the runner prints it.
 let RecordIndent = "    "
 
-// A case that dies writes the trace of its calls, which a report quotes with its standard error. Its build ID and offsets are of
-// the case's own build, so a report is held to their form (withTracesAsForm).
-let TraceHeaderLead = "stack trace, build "
-
-let BuildIdDigits = 16
-
-let MainThreadLead = "main thread: "
-
-let CallLead = "0x"
-
-let CallSeparator = " "
-
-// ReportSeparator parts what a report says of a case after its standard error.
-let ReportSeparator = ";"
-
-let TraceHeaderForm = "stack trace, build <build>"
-
-let MainThreadForm = "main thread: <calls>"
-
-let HexDigits = "0123456789abcdef"
-
 public function pinnedHashOverrides() returns EnvMap
 	var overrides = EnvMap.create()
 	overrides.upsert(HashSeedVariable, value: PinnedHashSeed)
@@ -235,50 +214,6 @@ public function specRunOfDeathsEnds(caseDirName String, files TreeFileArray, arg
 	expectSpecRun(staged, ran: ran, exitCode: exitCode, stdout: stdout, stderr: "")
 	staged.discard()
 end 'specRunOfDeathsEnds'
-
-// withTracesAsForm is a report with each trace of a program without the scheduler in its form where it is well
-// formed, a build ID of BuildIdDigits hexadecimal digits and then a line of calls, and every other byte as it is.
-function withTracesAsForm(report String) returns String
-	var shown = StringArray.create(0)
-	var inTrace = false
-	for line in report.split(LineFeed) 'eachLine'
-		var parts = line.split(ReportSeparator)
-		let head = (try parts.get(0) otherwise panic("the gate could not run — a split line has no first part")).clone()
-		let bare = head.trim()
-		var said = head.clone()
-		if inTrace and listsCalls(bare) 'calls'
-			said = head.replace(bare, with: MainThreadForm)
-			inTrace = false
-		end 'calls' else 'other'
-			inTrace = isTraceHeader(bare)
-			if inTrace then said = head.replace(bare, with: TraceHeaderForm)
-		end 'other'
-		try parts.set(0, value: said) otherwise panic("the gate could not run — a split line has no first part")
-		shown.push(parts.joined(separator: ReportSeparator))
-	end 'eachLine'
-	return shown.joined(separator: LineFeed)
-end 'withTracesAsForm'
-
-function isTraceHeader(line String) returns bool
-	if not line.startsWith(TraceHeaderLead) then return false
-	let id = line.sliceBytes(TraceHeaderLead.byteLength(), endPos: line.byteLength())
-	return id.byteLength() == BuildIdDigits and isHexWord(id)
-end 'isTraceHeader'
-
-function listsCalls(line String) returns bool
-	if not line.startsWith(MainThreadLead) then return false
-	for item in line.sliceBytes(MainThreadLead.byteLength(), endPos: line.byteLength()).split(CallSeparator) 'eachItem'
-		if not item.startsWith(CallLead) or not isHexWord(item.sliceBytes(CallLead.byteLength(), endPos: item.byteLength())) then return false
-	end 'eachItem'
-	return true
-end 'listsCalls'
-
-function isHexWord(text String) returns bool
-	for c in text.codepoints() 'eachDigit'
-		if not HexDigits.contains("{Character.fromCodepoint(c)}") then return false
-	end 'eachDigit'
-	return text != ""
-end 'isHexWord'
 
 // laneRunnerProblem is why the host's runner for LaneWithRunner runs no program, or none: on Windows that lane runs under WSL,
 // which a host can have with no distribution, and spec-test then refuses the lane as one with no runner.

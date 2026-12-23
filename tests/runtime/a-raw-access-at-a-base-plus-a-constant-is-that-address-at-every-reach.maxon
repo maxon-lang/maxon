@@ -1,0 +1,362 @@
+// A raw load or store of 8, 16, 32 or 64 bits at a base plus a constant is the access at that address whatever the constant: one that the
+// instruction holds as its displacement, the last that it holds and the first that it does not, for x64 (32 bits, signed) and for arm64
+// (4095 units of the width), in straight code and in a loop, where the address is the same on each trip. Each function reaches the same
+// two words from a base as far below or above them as its constant says, so each gives the same line.
+//> up0: 57ad02711e590f58
+//> up1: 57ad02711e590f58
+//> up127: 57ad02711e590f58
+//> up128: 57ad02711e590f58
+//> up4095: 57ad02711e590f58
+//> up4096: 57ad02711e590f58
+//> up8190: 57ad02711e590f58
+//> up8192: 57ad02711e590f58
+//> up16380: 57ad02711e590f58
+//> up16384: 57ad02711e590f58
+//> up32760: 57ad02711e590f58
+//> up32768: 57ad02711e590f58
+//> up2147483647: 57ad02711e590f58
+//> up2147483648: 57ad02711e590f58
+//> down128: 57ad02711e590f58
+//> down2147483648: 57ad02711e590f58
+//> down2147483649: 57ad02711e590f58
+
+let testWord = 0x1122334455667788 as Count
+
+let testTrips = 3 as Count
+
+function main() returns ExitCode
+	let words = alloc(24)
+	print("up0: {up0(__Raw.wrappingSub(words, right: testReach(words, reach: 0x0)), words: words):x}\n")
+	print("up1: {up1(__Raw.wrappingSub(words, right: testReach(words, reach: 0x1)), words: words):x}\n")
+	print("up127: {up127(__Raw.wrappingSub(words, right: testReach(words, reach: 0x7F)), words: words):x}\n")
+	print("up128: {up128(__Raw.wrappingSub(words, right: testReach(words, reach: 0x80)), words: words):x}\n")
+	print("up4095: {up4095(__Raw.wrappingSub(words, right: testReach(words, reach: 0xFFF)), words: words):x}\n")
+	print("up4096: {up4096(__Raw.wrappingSub(words, right: testReach(words, reach: 0x1000)), words: words):x}\n")
+	print("up8190: {up8190(__Raw.wrappingSub(words, right: testReach(words, reach: 0x1FFE)), words: words):x}\n")
+	print("up8192: {up8192(__Raw.wrappingSub(words, right: testReach(words, reach: 0x2000)), words: words):x}\n")
+	print("up16380: {up16380(__Raw.wrappingSub(words, right: testReach(words, reach: 0x3FFC)), words: words):x}\n")
+	print("up16384: {up16384(__Raw.wrappingSub(words, right: testReach(words, reach: 0x4000)), words: words):x}\n")
+	print("up32760: {up32760(__Raw.wrappingSub(words, right: testReach(words, reach: 0x7FF8)), words: words):x}\n")
+	print("up32768: {up32768(__Raw.wrappingSub(words, right: testReach(words, reach: 0x8000)), words: words):x}\n")
+	print("up2147483647: {up2147483647(__Raw.wrappingSub(words, right: testReach(words, reach: 0x7FFFFFFF)), words: words):x}\n")
+	print("up2147483648: {up2147483648(__Raw.wrappingSub(words, right: testReach(words, reach: 0x80000000)), words: words):x}\n")
+	print("down128: {down128(__Raw.wrappingSub(words, right: testReach(words, reach: 0xFFFFFFFFFFFFFF80)), words: words):x}\n")
+	print("down2147483648: {down2147483648(__Raw.wrappingSub(words, right: testReach(words, reach: 0xFFFFFFFF80000000)), words: words):x}\n")
+	print("down2147483649: {down2147483649(__Raw.wrappingSub(words, right: testReach(words, reach: 0xFFFFFFFF7FFFFFFF)), words: words):x}\n")
+	free(words)
+	return 0
+end 'main'
+
+// testReach is a distance that the compiler does not see to be a constant, and puts the pattern in the words.
+function testReach(words Count, reach Count) returns Count
+	__Raw.storeRelease(words, offset: 16, value: reach)
+	__Raw.storeWord(words, offset: 0, value: testWord)
+	__Raw.storeWord(words, offset: 8, value: testWord)
+	return __Raw.loadAcquire(words, offset: 16)
+end 'testReach'
+
+function up0(base Count, words Count) returns Count
+	var seen = __Raw.wrappingAdd(__Raw.loadByte(base, offset: 0x0) as Count, right: __Raw.loadWord16(base, offset: 0x0))
+	seen = __Raw.wrappingAdd(__Raw.wrappingAdd(seen, right: __Raw.loadWord32(base, offset: 0x0)), right: __Raw.loadWord(base, offset: 0x0))
+	__Raw.storeWord(base, offset: 0x0, value: seen)
+	__Raw.storeWord32(base, offset: 0x0, value: 0xA1B2C3D4)
+	__Raw.storeWord16(base, offset: 0x0, value: 0xE5F6)
+	__Raw.storeByte(base, offset: 0x0, value: 0x18)
+	for _ in 0 upto testTrips 'trips'
+		seen = __Raw.wrappingAdd(__Raw.wrappingAdd(seen, right: __Raw.loadByte(base, offset: 0x0) as Count), right: __Raw.loadWord16(base, offset: 0x0))
+		__Raw.storeWord16(base, offset: 0x0, value: seen)
+		seen = __Raw.wrappingAdd(__Raw.wrappingAdd(seen, right: __Raw.loadWord32(base, offset: 0x0)), right: __Raw.loadWord(base, offset: 0x0))
+		__Raw.storeWord32(base, offset: 0x0, value: seen)
+		__Raw.storeByte(base, offset: 0x0, value: (seen and 0xFF) as Byte)
+		__Raw.storeWord(base, offset: 0x0, value: __Raw.wrappingAdd(seen, right: __Raw.loadWord(base, offset: 0x0)))
+	end 'trips'
+	return __Raw.wrappingAdd(__Raw.wrappingAdd(seen, right: __Raw.loadWord(words, offset: 0)), right: __Raw.loadWord(words, offset: 8))
+end 'up0'
+
+function up1(base Count, words Count) returns Count
+	var seen = __Raw.wrappingAdd(__Raw.loadByte(base, offset: 0x1) as Count, right: __Raw.loadWord16(base, offset: 0x1))
+	seen = __Raw.wrappingAdd(__Raw.wrappingAdd(seen, right: __Raw.loadWord32(base, offset: 0x1)), right: __Raw.loadWord(base, offset: 0x1))
+	__Raw.storeWord(base, offset: 0x1, value: seen)
+	__Raw.storeWord32(base, offset: 0x1, value: 0xA1B2C3D4)
+	__Raw.storeWord16(base, offset: 0x1, value: 0xE5F6)
+	__Raw.storeByte(base, offset: 0x1, value: 0x18)
+	for _ in 0 upto testTrips 'trips'
+		seen = __Raw.wrappingAdd(__Raw.wrappingAdd(seen, right: __Raw.loadByte(base, offset: 0x1) as Count), right: __Raw.loadWord16(base, offset: 0x1))
+		__Raw.storeWord16(base, offset: 0x1, value: seen)
+		seen = __Raw.wrappingAdd(__Raw.wrappingAdd(seen, right: __Raw.loadWord32(base, offset: 0x1)), right: __Raw.loadWord(base, offset: 0x1))
+		__Raw.storeWord32(base, offset: 0x1, value: seen)
+		__Raw.storeByte(base, offset: 0x1, value: (seen and 0xFF) as Byte)
+		__Raw.storeWord(base, offset: 0x1, value: __Raw.wrappingAdd(seen, right: __Raw.loadWord(base, offset: 0x1)))
+	end 'trips'
+	return __Raw.wrappingAdd(__Raw.wrappingAdd(seen, right: __Raw.loadWord(words, offset: 0)), right: __Raw.loadWord(words, offset: 8))
+end 'up1'
+
+function up127(base Count, words Count) returns Count
+	var seen = __Raw.wrappingAdd(__Raw.loadByte(base, offset: 0x7F) as Count, right: __Raw.loadWord16(base, offset: 0x7F))
+	seen = __Raw.wrappingAdd(__Raw.wrappingAdd(seen, right: __Raw.loadWord32(base, offset: 0x7F)), right: __Raw.loadWord(base, offset: 0x7F))
+	__Raw.storeWord(base, offset: 0x7F, value: seen)
+	__Raw.storeWord32(base, offset: 0x7F, value: 0xA1B2C3D4)
+	__Raw.storeWord16(base, offset: 0x7F, value: 0xE5F6)
+	__Raw.storeByte(base, offset: 0x7F, value: 0x18)
+	for _ in 0 upto testTrips 'trips'
+		seen = __Raw.wrappingAdd(__Raw.wrappingAdd(seen, right: __Raw.loadByte(base, offset: 0x7F) as Count), right: __Raw.loadWord16(base, offset: 0x7F))
+		__Raw.storeWord16(base, offset: 0x7F, value: seen)
+		seen = __Raw.wrappingAdd(__Raw.wrappingAdd(seen, right: __Raw.loadWord32(base, offset: 0x7F)), right: __Raw.loadWord(base, offset: 0x7F))
+		__Raw.storeWord32(base, offset: 0x7F, value: seen)
+		__Raw.storeByte(base, offset: 0x7F, value: (seen and 0xFF) as Byte)
+		__Raw.storeWord(base, offset: 0x7F, value: __Raw.wrappingAdd(seen, right: __Raw.loadWord(base, offset: 0x7F)))
+	end 'trips'
+	return __Raw.wrappingAdd(__Raw.wrappingAdd(seen, right: __Raw.loadWord(words, offset: 0)), right: __Raw.loadWord(words, offset: 8))
+end 'up127'
+
+function up128(base Count, words Count) returns Count
+	var seen = __Raw.wrappingAdd(__Raw.loadByte(base, offset: 0x80) as Count, right: __Raw.loadWord16(base, offset: 0x80))
+	seen = __Raw.wrappingAdd(__Raw.wrappingAdd(seen, right: __Raw.loadWord32(base, offset: 0x80)), right: __Raw.loadWord(base, offset: 0x80))
+	__Raw.storeWord(base, offset: 0x80, value: seen)
+	__Raw.storeWord32(base, offset: 0x80, value: 0xA1B2C3D4)
+	__Raw.storeWord16(base, offset: 0x80, value: 0xE5F6)
+	__Raw.storeByte(base, offset: 0x80, value: 0x18)
+	for _ in 0 upto testTrips 'trips'
+		seen = __Raw.wrappingAdd(__Raw.wrappingAdd(seen, right: __Raw.loadByte(base, offset: 0x80) as Count), right: __Raw.loadWord16(base, offset: 0x80))
+		__Raw.storeWord16(base, offset: 0x80, value: seen)
+		seen = __Raw.wrappingAdd(__Raw.wrappingAdd(seen, right: __Raw.loadWord32(base, offset: 0x80)), right: __Raw.loadWord(base, offset: 0x80))
+		__Raw.storeWord32(base, offset: 0x80, value: seen)
+		__Raw.storeByte(base, offset: 0x80, value: (seen and 0xFF) as Byte)
+		__Raw.storeWord(base, offset: 0x80, value: __Raw.wrappingAdd(seen, right: __Raw.loadWord(base, offset: 0x80)))
+	end 'trips'
+	return __Raw.wrappingAdd(__Raw.wrappingAdd(seen, right: __Raw.loadWord(words, offset: 0)), right: __Raw.loadWord(words, offset: 8))
+end 'up128'
+
+function up4095(base Count, words Count) returns Count
+	var seen = __Raw.wrappingAdd(__Raw.loadByte(base, offset: 0xFFF) as Count, right: __Raw.loadWord16(base, offset: 0xFFF))
+	seen = __Raw.wrappingAdd(__Raw.wrappingAdd(seen, right: __Raw.loadWord32(base, offset: 0xFFF)), right: __Raw.loadWord(base, offset: 0xFFF))
+	__Raw.storeWord(base, offset: 0xFFF, value: seen)
+	__Raw.storeWord32(base, offset: 0xFFF, value: 0xA1B2C3D4)
+	__Raw.storeWord16(base, offset: 0xFFF, value: 0xE5F6)
+	__Raw.storeByte(base, offset: 0xFFF, value: 0x18)
+	for _ in 0 upto testTrips 'trips'
+		seen = __Raw.wrappingAdd(__Raw.wrappingAdd(seen, right: __Raw.loadByte(base, offset: 0xFFF) as Count), right: __Raw.loadWord16(base, offset: 0xFFF))
+		__Raw.storeWord16(base, offset: 0xFFF, value: seen)
+		seen = __Raw.wrappingAdd(__Raw.wrappingAdd(seen, right: __Raw.loadWord32(base, offset: 0xFFF)), right: __Raw.loadWord(base, offset: 0xFFF))
+		__Raw.storeWord32(base, offset: 0xFFF, value: seen)
+		__Raw.storeByte(base, offset: 0xFFF, value: (seen and 0xFF) as Byte)
+		__Raw.storeWord(base, offset: 0xFFF, value: __Raw.wrappingAdd(seen, right: __Raw.loadWord(base, offset: 0xFFF)))
+	end 'trips'
+	return __Raw.wrappingAdd(__Raw.wrappingAdd(seen, right: __Raw.loadWord(words, offset: 0)), right: __Raw.loadWord(words, offset: 8))
+end 'up4095'
+
+function up4096(base Count, words Count) returns Count
+	var seen = __Raw.wrappingAdd(__Raw.loadByte(base, offset: 0x1000) as Count, right: __Raw.loadWord16(base, offset: 0x1000))
+	seen = __Raw.wrappingAdd(__Raw.wrappingAdd(seen, right: __Raw.loadWord32(base, offset: 0x1000)), right: __Raw.loadWord(base, offset: 0x1000))
+	__Raw.storeWord(base, offset: 0x1000, value: seen)
+	__Raw.storeWord32(base, offset: 0x1000, value: 0xA1B2C3D4)
+	__Raw.storeWord16(base, offset: 0x1000, value: 0xE5F6)
+	__Raw.storeByte(base, offset: 0x1000, value: 0x18)
+	for _ in 0 upto testTrips 'trips'
+		seen = __Raw.wrappingAdd(__Raw.wrappingAdd(seen, right: __Raw.loadByte(base, offset: 0x1000) as Count), right: __Raw.loadWord16(base, offset: 0x1000))
+		__Raw.storeWord16(base, offset: 0x1000, value: seen)
+		seen = __Raw.wrappingAdd(__Raw.wrappingAdd(seen, right: __Raw.loadWord32(base, offset: 0x1000)), right: __Raw.loadWord(base, offset: 0x1000))
+		__Raw.storeWord32(base, offset: 0x1000, value: seen)
+		__Raw.storeByte(base, offset: 0x1000, value: (seen and 0xFF) as Byte)
+		__Raw.storeWord(base, offset: 0x1000, value: __Raw.wrappingAdd(seen, right: __Raw.loadWord(base, offset: 0x1000)))
+	end 'trips'
+	return __Raw.wrappingAdd(__Raw.wrappingAdd(seen, right: __Raw.loadWord(words, offset: 0)), right: __Raw.loadWord(words, offset: 8))
+end 'up4096'
+
+function up8190(base Count, words Count) returns Count
+	var seen = __Raw.wrappingAdd(__Raw.loadByte(base, offset: 0x1FFE) as Count, right: __Raw.loadWord16(base, offset: 0x1FFE))
+	seen = __Raw.wrappingAdd(__Raw.wrappingAdd(seen, right: __Raw.loadWord32(base, offset: 0x1FFE)), right: __Raw.loadWord(base, offset: 0x1FFE))
+	__Raw.storeWord(base, offset: 0x1FFE, value: seen)
+	__Raw.storeWord32(base, offset: 0x1FFE, value: 0xA1B2C3D4)
+	__Raw.storeWord16(base, offset: 0x1FFE, value: 0xE5F6)
+	__Raw.storeByte(base, offset: 0x1FFE, value: 0x18)
+	for _ in 0 upto testTrips 'trips'
+		seen = __Raw.wrappingAdd(__Raw.wrappingAdd(seen, right: __Raw.loadByte(base, offset: 0x1FFE) as Count), right: __Raw.loadWord16(base, offset: 0x1FFE))
+		__Raw.storeWord16(base, offset: 0x1FFE, value: seen)
+		seen = __Raw.wrappingAdd(__Raw.wrappingAdd(seen, right: __Raw.loadWord32(base, offset: 0x1FFE)), right: __Raw.loadWord(base, offset: 0x1FFE))
+		__Raw.storeWord32(base, offset: 0x1FFE, value: seen)
+		__Raw.storeByte(base, offset: 0x1FFE, value: (seen and 0xFF) as Byte)
+		__Raw.storeWord(base, offset: 0x1FFE, value: __Raw.wrappingAdd(seen, right: __Raw.loadWord(base, offset: 0x1FFE)))
+	end 'trips'
+	return __Raw.wrappingAdd(__Raw.wrappingAdd(seen, right: __Raw.loadWord(words, offset: 0)), right: __Raw.loadWord(words, offset: 8))
+end 'up8190'
+
+function up8192(base Count, words Count) returns Count
+	var seen = __Raw.wrappingAdd(__Raw.loadByte(base, offset: 0x2000) as Count, right: __Raw.loadWord16(base, offset: 0x2000))
+	seen = __Raw.wrappingAdd(__Raw.wrappingAdd(seen, right: __Raw.loadWord32(base, offset: 0x2000)), right: __Raw.loadWord(base, offset: 0x2000))
+	__Raw.storeWord(base, offset: 0x2000, value: seen)
+	__Raw.storeWord32(base, offset: 0x2000, value: 0xA1B2C3D4)
+	__Raw.storeWord16(base, offset: 0x2000, value: 0xE5F6)
+	__Raw.storeByte(base, offset: 0x2000, value: 0x18)
+	for _ in 0 upto testTrips 'trips'
+		seen = __Raw.wrappingAdd(__Raw.wrappingAdd(seen, right: __Raw.loadByte(base, offset: 0x2000) as Count), right: __Raw.loadWord16(base, offset: 0x2000))
+		__Raw.storeWord16(base, offset: 0x2000, value: seen)
+		seen = __Raw.wrappingAdd(__Raw.wrappingAdd(seen, right: __Raw.loadWord32(base, offset: 0x2000)), right: __Raw.loadWord(base, offset: 0x2000))
+		__Raw.storeWord32(base, offset: 0x2000, value: seen)
+		__Raw.storeByte(base, offset: 0x2000, value: (seen and 0xFF) as Byte)
+		__Raw.storeWord(base, offset: 0x2000, value: __Raw.wrappingAdd(seen, right: __Raw.loadWord(base, offset: 0x2000)))
+	end 'trips'
+	return __Raw.wrappingAdd(__Raw.wrappingAdd(seen, right: __Raw.loadWord(words, offset: 0)), right: __Raw.loadWord(words, offset: 8))
+end 'up8192'
+
+function up16380(base Count, words Count) returns Count
+	var seen = __Raw.wrappingAdd(__Raw.loadByte(base, offset: 0x3FFC) as Count, right: __Raw.loadWord16(base, offset: 0x3FFC))
+	seen = __Raw.wrappingAdd(__Raw.wrappingAdd(seen, right: __Raw.loadWord32(base, offset: 0x3FFC)), right: __Raw.loadWord(base, offset: 0x3FFC))
+	__Raw.storeWord(base, offset: 0x3FFC, value: seen)
+	__Raw.storeWord32(base, offset: 0x3FFC, value: 0xA1B2C3D4)
+	__Raw.storeWord16(base, offset: 0x3FFC, value: 0xE5F6)
+	__Raw.storeByte(base, offset: 0x3FFC, value: 0x18)
+	for _ in 0 upto testTrips 'trips'
+		seen = __Raw.wrappingAdd(__Raw.wrappingAdd(seen, right: __Raw.loadByte(base, offset: 0x3FFC) as Count), right: __Raw.loadWord16(base, offset: 0x3FFC))
+		__Raw.storeWord16(base, offset: 0x3FFC, value: seen)
+		seen = __Raw.wrappingAdd(__Raw.wrappingAdd(seen, right: __Raw.loadWord32(base, offset: 0x3FFC)), right: __Raw.loadWord(base, offset: 0x3FFC))
+		__Raw.storeWord32(base, offset: 0x3FFC, value: seen)
+		__Raw.storeByte(base, offset: 0x3FFC, value: (seen and 0xFF) as Byte)
+		__Raw.storeWord(base, offset: 0x3FFC, value: __Raw.wrappingAdd(seen, right: __Raw.loadWord(base, offset: 0x3FFC)))
+	end 'trips'
+	return __Raw.wrappingAdd(__Raw.wrappingAdd(seen, right: __Raw.loadWord(words, offset: 0)), right: __Raw.loadWord(words, offset: 8))
+end 'up16380'
+
+function up16384(base Count, words Count) returns Count
+	var seen = __Raw.wrappingAdd(__Raw.loadByte(base, offset: 0x4000) as Count, right: __Raw.loadWord16(base, offset: 0x4000))
+	seen = __Raw.wrappingAdd(__Raw.wrappingAdd(seen, right: __Raw.loadWord32(base, offset: 0x4000)), right: __Raw.loadWord(base, offset: 0x4000))
+	__Raw.storeWord(base, offset: 0x4000, value: seen)
+	__Raw.storeWord32(base, offset: 0x4000, value: 0xA1B2C3D4)
+	__Raw.storeWord16(base, offset: 0x4000, value: 0xE5F6)
+	__Raw.storeByte(base, offset: 0x4000, value: 0x18)
+	for _ in 0 upto testTrips 'trips'
+		seen = __Raw.wrappingAdd(__Raw.wrappingAdd(seen, right: __Raw.loadByte(base, offset: 0x4000) as Count), right: __Raw.loadWord16(base, offset: 0x4000))
+		__Raw.storeWord16(base, offset: 0x4000, value: seen)
+		seen = __Raw.wrappingAdd(__Raw.wrappingAdd(seen, right: __Raw.loadWord32(base, offset: 0x4000)), right: __Raw.loadWord(base, offset: 0x4000))
+		__Raw.storeWord32(base, offset: 0x4000, value: seen)
+		__Raw.storeByte(base, offset: 0x4000, value: (seen and 0xFF) as Byte)
+		__Raw.storeWord(base, offset: 0x4000, value: __Raw.wrappingAdd(seen, right: __Raw.loadWord(base, offset: 0x4000)))
+	end 'trips'
+	return __Raw.wrappingAdd(__Raw.wrappingAdd(seen, right: __Raw.loadWord(words, offset: 0)), right: __Raw.loadWord(words, offset: 8))
+end 'up16384'
+
+function up32760(base Count, words Count) returns Count
+	var seen = __Raw.wrappingAdd(__Raw.loadByte(base, offset: 0x7FF8) as Count, right: __Raw.loadWord16(base, offset: 0x7FF8))
+	seen = __Raw.wrappingAdd(__Raw.wrappingAdd(seen, right: __Raw.loadWord32(base, offset: 0x7FF8)), right: __Raw.loadWord(base, offset: 0x7FF8))
+	__Raw.storeWord(base, offset: 0x7FF8, value: seen)
+	__Raw.storeWord32(base, offset: 0x7FF8, value: 0xA1B2C3D4)
+	__Raw.storeWord16(base, offset: 0x7FF8, value: 0xE5F6)
+	__Raw.storeByte(base, offset: 0x7FF8, value: 0x18)
+	for _ in 0 upto testTrips 'trips'
+		seen = __Raw.wrappingAdd(__Raw.wrappingAdd(seen, right: __Raw.loadByte(base, offset: 0x7FF8) as Count), right: __Raw.loadWord16(base, offset: 0x7FF8))
+		__Raw.storeWord16(base, offset: 0x7FF8, value: seen)
+		seen = __Raw.wrappingAdd(__Raw.wrappingAdd(seen, right: __Raw.loadWord32(base, offset: 0x7FF8)), right: __Raw.loadWord(base, offset: 0x7FF8))
+		__Raw.storeWord32(base, offset: 0x7FF8, value: seen)
+		__Raw.storeByte(base, offset: 0x7FF8, value: (seen and 0xFF) as Byte)
+		__Raw.storeWord(base, offset: 0x7FF8, value: __Raw.wrappingAdd(seen, right: __Raw.loadWord(base, offset: 0x7FF8)))
+	end 'trips'
+	return __Raw.wrappingAdd(__Raw.wrappingAdd(seen, right: __Raw.loadWord(words, offset: 0)), right: __Raw.loadWord(words, offset: 8))
+end 'up32760'
+
+function up32768(base Count, words Count) returns Count
+	var seen = __Raw.wrappingAdd(__Raw.loadByte(base, offset: 0x8000) as Count, right: __Raw.loadWord16(base, offset: 0x8000))
+	seen = __Raw.wrappingAdd(__Raw.wrappingAdd(seen, right: __Raw.loadWord32(base, offset: 0x8000)), right: __Raw.loadWord(base, offset: 0x8000))
+	__Raw.storeWord(base, offset: 0x8000, value: seen)
+	__Raw.storeWord32(base, offset: 0x8000, value: 0xA1B2C3D4)
+	__Raw.storeWord16(base, offset: 0x8000, value: 0xE5F6)
+	__Raw.storeByte(base, offset: 0x8000, value: 0x18)
+	for _ in 0 upto testTrips 'trips'
+		seen = __Raw.wrappingAdd(__Raw.wrappingAdd(seen, right: __Raw.loadByte(base, offset: 0x8000) as Count), right: __Raw.loadWord16(base, offset: 0x8000))
+		__Raw.storeWord16(base, offset: 0x8000, value: seen)
+		seen = __Raw.wrappingAdd(__Raw.wrappingAdd(seen, right: __Raw.loadWord32(base, offset: 0x8000)), right: __Raw.loadWord(base, offset: 0x8000))
+		__Raw.storeWord32(base, offset: 0x8000, value: seen)
+		__Raw.storeByte(base, offset: 0x8000, value: (seen and 0xFF) as Byte)
+		__Raw.storeWord(base, offset: 0x8000, value: __Raw.wrappingAdd(seen, right: __Raw.loadWord(base, offset: 0x8000)))
+	end 'trips'
+	return __Raw.wrappingAdd(__Raw.wrappingAdd(seen, right: __Raw.loadWord(words, offset: 0)), right: __Raw.loadWord(words, offset: 8))
+end 'up32768'
+
+function up2147483647(base Count, words Count) returns Count
+	var seen = __Raw.wrappingAdd(__Raw.loadByte(base, offset: 0x7FFFFFFF) as Count, right: __Raw.loadWord16(base, offset: 0x7FFFFFFF))
+	seen = __Raw.wrappingAdd(__Raw.wrappingAdd(seen, right: __Raw.loadWord32(base, offset: 0x7FFFFFFF)), right: __Raw.loadWord(base, offset: 0x7FFFFFFF))
+	__Raw.storeWord(base, offset: 0x7FFFFFFF, value: seen)
+	__Raw.storeWord32(base, offset: 0x7FFFFFFF, value: 0xA1B2C3D4)
+	__Raw.storeWord16(base, offset: 0x7FFFFFFF, value: 0xE5F6)
+	__Raw.storeByte(base, offset: 0x7FFFFFFF, value: 0x18)
+	for _ in 0 upto testTrips 'trips'
+		seen = __Raw.wrappingAdd(__Raw.wrappingAdd(seen, right: __Raw.loadByte(base, offset: 0x7FFFFFFF) as Count), right: __Raw.loadWord16(base, offset: 0x7FFFFFFF))
+		__Raw.storeWord16(base, offset: 0x7FFFFFFF, value: seen)
+		seen = __Raw.wrappingAdd(__Raw.wrappingAdd(seen, right: __Raw.loadWord32(base, offset: 0x7FFFFFFF)), right: __Raw.loadWord(base, offset: 0x7FFFFFFF))
+		__Raw.storeWord32(base, offset: 0x7FFFFFFF, value: seen)
+		__Raw.storeByte(base, offset: 0x7FFFFFFF, value: (seen and 0xFF) as Byte)
+		__Raw.storeWord(base, offset: 0x7FFFFFFF, value: __Raw.wrappingAdd(seen, right: __Raw.loadWord(base, offset: 0x7FFFFFFF)))
+	end 'trips'
+	return __Raw.wrappingAdd(__Raw.wrappingAdd(seen, right: __Raw.loadWord(words, offset: 0)), right: __Raw.loadWord(words, offset: 8))
+end 'up2147483647'
+
+function up2147483648(base Count, words Count) returns Count
+	var seen = __Raw.wrappingAdd(__Raw.loadByte(base, offset: 0x80000000) as Count, right: __Raw.loadWord16(base, offset: 0x80000000))
+	seen = __Raw.wrappingAdd(__Raw.wrappingAdd(seen, right: __Raw.loadWord32(base, offset: 0x80000000)), right: __Raw.loadWord(base, offset: 0x80000000))
+	__Raw.storeWord(base, offset: 0x80000000, value: seen)
+	__Raw.storeWord32(base, offset: 0x80000000, value: 0xA1B2C3D4)
+	__Raw.storeWord16(base, offset: 0x80000000, value: 0xE5F6)
+	__Raw.storeByte(base, offset: 0x80000000, value: 0x18)
+	for _ in 0 upto testTrips 'trips'
+		seen = __Raw.wrappingAdd(__Raw.wrappingAdd(seen, right: __Raw.loadByte(base, offset: 0x80000000) as Count), right: __Raw.loadWord16(base, offset: 0x80000000))
+		__Raw.storeWord16(base, offset: 0x80000000, value: seen)
+		seen = __Raw.wrappingAdd(__Raw.wrappingAdd(seen, right: __Raw.loadWord32(base, offset: 0x80000000)), right: __Raw.loadWord(base, offset: 0x80000000))
+		__Raw.storeWord32(base, offset: 0x80000000, value: seen)
+		__Raw.storeByte(base, offset: 0x80000000, value: (seen and 0xFF) as Byte)
+		__Raw.storeWord(base, offset: 0x80000000, value: __Raw.wrappingAdd(seen, right: __Raw.loadWord(base, offset: 0x80000000)))
+	end 'trips'
+	return __Raw.wrappingAdd(__Raw.wrappingAdd(seen, right: __Raw.loadWord(words, offset: 0)), right: __Raw.loadWord(words, offset: 8))
+end 'up2147483648'
+
+function down128(base Count, words Count) returns Count
+	var seen = __Raw.wrappingAdd(__Raw.loadByte(base, offset: 0xFFFFFFFFFFFFFF80) as Count, right: __Raw.loadWord16(base, offset: 0xFFFFFFFFFFFFFF80))
+	seen = __Raw.wrappingAdd(__Raw.wrappingAdd(seen, right: __Raw.loadWord32(base, offset: 0xFFFFFFFFFFFFFF80)), right: __Raw.loadWord(base, offset: 0xFFFFFFFFFFFFFF80))
+	__Raw.storeWord(base, offset: 0xFFFFFFFFFFFFFF80, value: seen)
+	__Raw.storeWord32(base, offset: 0xFFFFFFFFFFFFFF80, value: 0xA1B2C3D4)
+	__Raw.storeWord16(base, offset: 0xFFFFFFFFFFFFFF80, value: 0xE5F6)
+	__Raw.storeByte(base, offset: 0xFFFFFFFFFFFFFF80, value: 0x18)
+	for _ in 0 upto testTrips 'trips'
+		seen = __Raw.wrappingAdd(__Raw.wrappingAdd(seen, right: __Raw.loadByte(base, offset: 0xFFFFFFFFFFFFFF80) as Count), right: __Raw.loadWord16(base, offset: 0xFFFFFFFFFFFFFF80))
+		__Raw.storeWord16(base, offset: 0xFFFFFFFFFFFFFF80, value: seen)
+		seen = __Raw.wrappingAdd(__Raw.wrappingAdd(seen, right: __Raw.loadWord32(base, offset: 0xFFFFFFFFFFFFFF80)), right: __Raw.loadWord(base, offset: 0xFFFFFFFFFFFFFF80))
+		__Raw.storeWord32(base, offset: 0xFFFFFFFFFFFFFF80, value: seen)
+		__Raw.storeByte(base, offset: 0xFFFFFFFFFFFFFF80, value: (seen and 0xFF) as Byte)
+		__Raw.storeWord(base, offset: 0xFFFFFFFFFFFFFF80, value: __Raw.wrappingAdd(seen, right: __Raw.loadWord(base, offset: 0xFFFFFFFFFFFFFF80)))
+	end 'trips'
+	return __Raw.wrappingAdd(__Raw.wrappingAdd(seen, right: __Raw.loadWord(words, offset: 0)), right: __Raw.loadWord(words, offset: 8))
+end 'down128'
+
+function down2147483648(base Count, words Count) returns Count
+	var seen = __Raw.wrappingAdd(__Raw.loadByte(base, offset: 0xFFFFFFFF80000000) as Count, right: __Raw.loadWord16(base, offset: 0xFFFFFFFF80000000))
+	seen = __Raw.wrappingAdd(__Raw.wrappingAdd(seen, right: __Raw.loadWord32(base, offset: 0xFFFFFFFF80000000)), right: __Raw.loadWord(base, offset: 0xFFFFFFFF80000000))
+	__Raw.storeWord(base, offset: 0xFFFFFFFF80000000, value: seen)
+	__Raw.storeWord32(base, offset: 0xFFFFFFFF80000000, value: 0xA1B2C3D4)
+	__Raw.storeWord16(base, offset: 0xFFFFFFFF80000000, value: 0xE5F6)
+	__Raw.storeByte(base, offset: 0xFFFFFFFF80000000, value: 0x18)
+	for _ in 0 upto testTrips 'trips'
+		seen = __Raw.wrappingAdd(__Raw.wrappingAdd(seen, right: __Raw.loadByte(base, offset: 0xFFFFFFFF80000000) as Count), right: __Raw.loadWord16(base, offset: 0xFFFFFFFF80000000))
+		__Raw.storeWord16(base, offset: 0xFFFFFFFF80000000, value: seen)
+		seen = __Raw.wrappingAdd(__Raw.wrappingAdd(seen, right: __Raw.loadWord32(base, offset: 0xFFFFFFFF80000000)), right: __Raw.loadWord(base, offset: 0xFFFFFFFF80000000))
+		__Raw.storeWord32(base, offset: 0xFFFFFFFF80000000, value: seen)
+		__Raw.storeByte(base, offset: 0xFFFFFFFF80000000, value: (seen and 0xFF) as Byte)
+		__Raw.storeWord(base, offset: 0xFFFFFFFF80000000, value: __Raw.wrappingAdd(seen, right: __Raw.loadWord(base, offset: 0xFFFFFFFF80000000)))
+	end 'trips'
+	return __Raw.wrappingAdd(__Raw.wrappingAdd(seen, right: __Raw.loadWord(words, offset: 0)), right: __Raw.loadWord(words, offset: 8))
+end 'down2147483648'
+
+function down2147483649(base Count, words Count) returns Count
+	var seen = __Raw.wrappingAdd(__Raw.loadByte(base, offset: 0xFFFFFFFF7FFFFFFF) as Count, right: __Raw.loadWord16(base, offset: 0xFFFFFFFF7FFFFFFF))
+	seen = __Raw.wrappingAdd(__Raw.wrappingAdd(seen, right: __Raw.loadWord32(base, offset: 0xFFFFFFFF7FFFFFFF)), right: __Raw.loadWord(base, offset: 0xFFFFFFFF7FFFFFFF))
+	__Raw.storeWord(base, offset: 0xFFFFFFFF7FFFFFFF, value: seen)
+	__Raw.storeWord32(base, offset: 0xFFFFFFFF7FFFFFFF, value: 0xA1B2C3D4)
+	__Raw.storeWord16(base, offset: 0xFFFFFFFF7FFFFFFF, value: 0xE5F6)
+	__Raw.storeByte(base, offset: 0xFFFFFFFF7FFFFFFF, value: 0x18)
+	for _ in 0 upto testTrips 'trips'
+		seen = __Raw.wrappingAdd(__Raw.wrappingAdd(seen, right: __Raw.loadByte(base, offset: 0xFFFFFFFF7FFFFFFF) as Count), right: __Raw.loadWord16(base, offset: 0xFFFFFFFF7FFFFFFF))
+		__Raw.storeWord16(base, offset: 0xFFFFFFFF7FFFFFFF, value: seen)
+		seen = __Raw.wrappingAdd(__Raw.wrappingAdd(seen, right: __Raw.loadWord32(base, offset: 0xFFFFFFFF7FFFFFFF)), right: __Raw.loadWord(base, offset: 0xFFFFFFFF7FFFFFFF))
+		__Raw.storeWord32(base, offset: 0xFFFFFFFF7FFFFFFF, value: seen)
+		__Raw.storeByte(base, offset: 0xFFFFFFFF7FFFFFFF, value: (seen and 0xFF) as Byte)
+		__Raw.storeWord(base, offset: 0xFFFFFFFF7FFFFFFF, value: __Raw.wrappingAdd(seen, right: __Raw.loadWord(base, offset: 0xFFFFFFFF7FFFFFFF)))
+	end 'trips'
+	return __Raw.wrappingAdd(__Raw.wrappingAdd(seen, right: __Raw.loadWord(words, offset: 0)), right: __Raw.loadWord(words, offset: 8))
+end 'down2147483649'

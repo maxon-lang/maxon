@@ -1,0 +1,33 @@
+let PanickingTaskCaseDirName = "cli-run-of-a-task-that-panics"
+
+let PanickingTasks = "typealias Reading = int(i64.min to i64.max)\n\nfunction processValue(value Reading) returns Reading\n\tif value < 0 'negative'\n\t\tpanic(\"processValue: negative input, got \{value\}\")\n\tend 'negative'\n\n\treturn value\nend 'processValue'\n\nexport function give_up() returns ExitCode\n\tpanic(\"the task gives up\")\nend 'give_up'\n\nexport function helped() returns ExitCode\n\tprint(\"\{processValue(-3)\}\\n\")\n\treturn 0\nend 'helped'\n"
+
+let PanickedTaskExit = 2
+
+// What a task that panics writes on standard error up to the names of its calls, in the form of harness.withTracesAsForm.
+function offsetsOfPanic(line String) returns String
+	return "{line}\nstack trace, build <build>\nmain thread: <calls>\n"
+end 'offsetsOfPanic'
+
+function expectPanickedTask(staged harness.CommandCase, arguments StringArray, said String, what String) throws TestFailure
+	let ran = staged.run(arguments)
+	try Expect.equal(harness.withTracesAsForm(harness.withoutCarriageReturns(ran.stderr)), expected: said, message: "{what} does not write the panic and its calls")
+	try Expect.equal(ran.stdout, expected: "", message: "{what} wrote on standard output")
+	try Expect.equal(ran.exitCode(), expected: PanickedTaskExit, message: "{what} exits with the panic's code")
+	try staged.expectTemporaryAreaEmpty(what)
+end 'expectPanickedTask'
+
+test 'run of a task that panics names its calls, and those of a helper it calls, and leaves nothing'
+	let staged = harness.stagedTasks(PanickingTaskCaseDirName, source: PanickingTasks)
+	let direct = "{offsetsOfPanic("panic at tasks.maxtasks:12: the task gives up")}main thread:\n  in export::give_up at tasks.maxtasks:12:2\n"
+	try expectPanickedTask(staged, arguments: [harness.RunCommandName, "give-up"], said: direct, what: "`maxon run give-up`")
+	let helped = "{offsetsOfPanic("panic at tasks.maxtasks:5: processValue: negative input, got -3")}main thread:\n  in export::processValue at tasks.maxtasks:5:3\n  in export::helped at tasks.maxtasks:16:2\n"
+	try expectPanickedTask(staged, arguments: [harness.RunCommandName, "helped"], said: helped, what: "`maxon run helped`")
+	staged.discard()
+end 'run of a task that panics names its calls, and those of a helper it calls, and leaves nothing'
+
+test 'run of a task with no debug info lists the offsets alone'
+	let staged = harness.stagedTasks("{PanickingTaskCaseDirName}-without-debug-info", source: PanickingTasks)
+	try expectPanickedTask(staged, arguments: [harness.RunCommandName, "--no-debug-info", "give-up"], said: offsetsOfPanic("panic at tasks.maxtasks:12: the task gives up"), what: "`maxon run --no-debug-info give-up`")
+	staged.discard()
+end 'run of a task with no debug info lists the offsets alone'

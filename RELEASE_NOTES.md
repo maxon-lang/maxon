@@ -264,9 +264,15 @@ release's version as its heading when the release is cut.
 
 - After the line of a panic, a fault or a fatal error a program writes `stack trace, build <id>` and, for each
   thread, its calls as offsets in the code, where 0.7.0 wrote the line alone, or, in a program with
-  the scheduler, each green thread's stack as addresses.
-  `maxon debug --symbolize <exe> "<the text>"` names them.
+  the scheduler, each green thread's stack as addresses. Where the build's `.mxdbg` file is beside the program, under
+  `maxon execute` and `maxon test`, and in the program of a task or of a project file, the names, files and lines of the
+  calls follow the offsets. The dump of the runtime's state and the stacks of a `sanitizer:` report list calls as offsets
+  too, without their `diag_base=`. `maxon debug --symbolize <exe> "<the text>"` names the calls of a quoted text.
   Fix: compare the panic's first line only.
+- On Linux and macOS a program without the scheduler that writes to a broken pipe or socket other than its standard output
+  or error gets the failure (`EPIPE`), where it died of `SIGPIPE`, and a `SIGPIPE` sent to it from outside is ignored,
+  where it ended the program. A program with the scheduler did both in 0.7.0.
+  Fix: handle the error of the write, such as the one `File.writeText` throws.
 - On Windows, `Wsl.maxonRun` takes the launcher's path, `launcher:`, and the launcher is a program of its own: a program
   built for x64 Linux whose code calls `Wsl.serveLaunch()`. A Maxon program that does not call it and is started as a
   launcher exits 127 with a message that names the reserved argument.
@@ -284,6 +290,10 @@ release's version as its heading when the release is cut.
 
 - A `match` arm can change a payload in place: `port(mutates p) then p.wait()` binds the payload where it lies in the subject,
   and `p = value` writes it. The subject is a place the function may change, and is not used in that arm.
+- A program that ends by a panic, a fault or a fatal error names its own calls, with their files and lines, where its `.mxdbg`
+  file is beside it: `maxon build` leaves it there, `maxon execute` and `maxon test` run their programs with one, and the
+  programs of tasks and project files are built with one unless `--no-debug-info`. Without it the program writes offsets
+  alone.
 
 ### Changed
 
@@ -306,8 +316,6 @@ release's version as its heading when the release is cut.
   (`default then return f(try g() otherwise break 'which')`) skipped the statements after the `match`, and a function that
   returns a value returned zero without running them.
 - A call written in a parallel loop's `@workers` setting (`@workers cap()`) was `E3004`, "call to undefined function".
-- On Linux and macOS a program without the scheduler that writes to a broken pipe or socket other than its standard output or
-  error gets the failure (`EPIPE`), where it died of `SIGPIPE`.
 - A `var` of an enum or a union that was given another case read the raw value of the case it was declared with, where the
   raw values are records with a field that has to be computed (`Info{n: 3 if base > 2 else 4}`).
 - A read proven inside its collection and written in a map literal before a key that empties the collection

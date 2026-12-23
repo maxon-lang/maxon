@@ -352,8 +352,7 @@ ada
 ```stderr
 panic at for-over-an-empty-slot-panics.test:10: empty slot: element 1 of the array was never filled
 Stack trace:
-  in main
-  in mrt_start
+  in export::main
 ```
 
 <!-- test: for-over-an-empty-slot-in-a-generic-body-panics -->
@@ -399,9 +398,8 @@ end 'main'
 ```stderr
 panic at for-over-an-empty-slot-in-a-generic-body-panics.test:15: empty slot: element 0 of the array was never filled
 Stack trace:
-  in Bag.visit
-  in main
-  in mrt_start
+  in (export::Bag with String).visit
+  in export::main
 ```
 
 <!-- test: a-zero-is-an-element-in-a-generic-body-over-scalars -->

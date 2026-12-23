@@ -13,7 +13,7 @@ and arm64 macOS, and it reads the debug info of an executable on every host. Wha
 
 | Part | Where | Role |
 | --- | --- | --- |
-| The format | `maxon-bin/mxdbg/format.maxon` | The `.mxdbg` byte layout: a header of (offset, count) pairs, one array of fixed-width records for each section, and a string pool. |
+| The format | `maxon-bin/backend/abi.tsv`, `maxon-bin/mxdbg/format.maxon` | The `.mxdbg` byte layout: a header of (offset, count) pairs, one array of fixed-width records for each section, and a string pool. Its figures (the magic, the version, the strides and the fields' offsets) are the table's rows that name `sidecar`, generated into `mxdbg/format_gen.maxon`; `format.maxon` has the functions, the enums, and the kinds and flags of types and locals. |
 | The writer and the reader | `maxon-bin/mxdbg/writer.maxon`, `reader.maxon` | `MxdbgWriter` takes the records in the order of the code and lays the sections out; `MxdbgReader` parses a file, refusing one whose magic, version or tables are wrong, and reads each record in place by index. |
 | The sidecar | `maxon-bin/backend/sidecar.maxon` | `sidecarBytes` turns the lines of a linked executable's code into the files, functions, line table, types, locals, inline sites, constant data, globals and layout figures, which the build places as `<out>.mxdbg` beside it (`ast.deliver`). |
 | The lines | `maxon-bin/backend/lines.maxon` | Places each unit's line rows, locals and inline sites at their offsets in the linked code, copies the constant data the kept locals name, with each address in it written as a constant address, records where each kept function starts and ends, and where the link put each global a debugger reads. |
@@ -22,6 +22,7 @@ and arm64 macOS, and it reads the debug info of an executable on every host. Wha
 | The debugger | `maxon-bin/debugger/` | The session (`session.maxon`), the commands (`commands.maxon`), the engine that plants traps and runs, steps and walks to a stop (`engine.maxon`), the one walk of a thread's frames, over a memory, a code source and the thread's base and with no engine (`walk.maxon`), symbol lookup and the frames a backtrace shows (`symbols.maxon`), values (`values.maxon`), the answers and their rendering (`replies.maxon`, `text.maxon`), the instruction lengths a breakpoint needs (`decode.maxon`) and the hosts (`host.maxon`, which states their contract, `host_windows.maxon` and `host_macos.maxon`). |
 | The profiler | `maxon-bin/debugger/profile_*.maxon` | A second reader of the debugger's walk, launch and sidecar: the program's start (`profile_launch.maxon`), the memory of a held thread (`profile_memory.maxon`), the charging of each thread one sample per period of its own CPU time and the naming of its walked stack (`profile_sample.maxon`), the report and its renderings (`profile_report.maxon`) and the run (`profile_run.maxon`). |
 | The command | `maxon-bin/driver/debug.maxon` | The `maxon debug` entry point, including `--dump-info` and `--symbolize`. |
+| The program itself | `runtime/tracenames.maxon` | Names the calls of an ending program's trace from the sidecar beside its executable, reading at their offsets the records of functions, line rows, inline sites and ranges and files, with no code of the compiler's reader (docs/CLI_REFERENCE.md, "Stack traces"). |
 
 A build writes the sidecar unless it is given `--no-debug-info` (or its project file says `debug_info: false`), and the
 executable is the same bytes either way: every record is an observation of code already laid out. The debugger drives
@@ -31,8 +32,9 @@ the unmodified executable through the host's debug interface, so a debuggee carr
 
 A row of the line table is where the span of the code changes, 20 bytes at a fixed stride so that a reader binary-searches
 it; a function has its frame, its locals and the inline sites whose code it holds. The reader refuses a sidecar whose build
-id differs from the executable's code, so a sidecar of another build is never believed. `debug --dump-info <exe|.mxdbg>` prints the
-sections, and `debug --symbolize <exe|.mxdbg> <offset>...` names the function, file, line and column of code offsets.
+id differs from the executable's code, so a sidecar of another build is never believed, and a program that names its own calls
+holds it to the ID in its code.
+`debug --dump-info <exe|.mxdbg>` prints the sections, and `debug --symbolize <exe|.mxdbg> <offset>...` names the function, file, line and column of code offsets.
 
 ## The session
 

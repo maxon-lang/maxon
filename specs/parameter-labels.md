@@ -987,8 +987,7 @@ end 'main'
 ```stderr
 panic at multi-line-call-panic.test:4: stopped
 Stack trace:
-  in main
-  in mrt_start
+  in export::main
 ```
 
 <!-- test: multi-line-call-keyword-named-function -->

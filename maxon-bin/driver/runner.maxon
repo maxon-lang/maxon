@@ -1218,22 +1218,29 @@ function runCompiledProgram(bench frozen with Bench, consumes pending CorpusPend
 end 'runCompiledProgram'
 
 function runSpecPending(bench frozen with Bench, consumes pending SpecPending)
-	let started = Clock.nowNanos() as Count
 	let file = try bench.files.get(pending.file) otherwise panic("files: index out of range")
-	var result = checkSpecRun(pending.test, text: file.text, exe: pending.exe, serial: pending.index, build: pending.build, deadlineMs: runDeadlineMs(bench.corpus.deadlineMs, startsHostProcess: pending.build.startsHostProcess), options: bench.corpus)
+	let result = ranSpecTest(bench.runtimes, pending: pending, file: file, options: bench.corpus, sanitizedExe: bench.scratch.sanitizedExecutableAt(pending.index))
+	releaseExecutable(bench)
+	settleJob(bench, index: pending.index, result: result)
+end 'runSpecPending'
+
+// ranSpecTest runs the staged test, and its sanitized build at sanitizedExe where the run sanitizes, and then deletes the
+// executable, with its sidecar, which the program reads as it runs.
+function ranSpecTest(runtimes RunRuntimes, pending SpecPending, file SpecFile, options CorpusOptions, sanitizedExe String) returns TestResult
+	let started = Clock.nowNanos() as Count
+	var result = checkSpecRun(pending.test, text: file.text, exe: pending.exe, serial: pending.index, build: pending.build, deadlineMs: runDeadlineMs(options.deadlineMs, startsHostProcess: pending.build.startsHostProcess), options: options)
 	if result.outcome == TestOutcome.testPassed 'timed'
 		result.runNanos = elapsedSince(started)
 		result.runs = 1
 		result.startsHostProcess = pending.build.startsHostProcess
 	end 'timed'
-	if result.outcome == TestOutcome.testPassed and bench.corpus.sanitizes 'sanitized'
-		let sanitized = sanitizedSpecRun(bench.runtimes, test: pending.test, text: file.text, exe: bench.scratch.sanitizedExecutableAt(pending.index), serial: pending.index, options: bench.corpus)
+	if result.outcome == TestOutcome.testPassed and options.sanitizes 'sanitized'
+		let sanitized = sanitizedSpecRun(runtimes, test: pending.test, text: file.text, exe: sanitizedExe, serial: pending.index, options: options)
 		result = keepingTimes(sanitized, earlier: result)
 	end 'sanitized'
-	releaseExecutable(bench)
-	_ = project.deleteFile(pending.exe)
-	settleJob(bench, index: pending.index, result: result)
-end 'runSpecPending'
+	_ = discarded(pending.exe, debugInfo: buildsWithDebugInfo(pending.test, target: options.target))
+	return result
+end 'ranSpecTest'
 
 // interpretedAfter is the result of the interpreter's run of a program whose native runs ended in native, with the time of
 // the native runs and the interpreter's.
@@ -1255,7 +1262,7 @@ function keepingTimes(consumes result TestResult, earlier TestResult) returns Te
 end 'keepingTimes'
 
 // doneBuilt is a test that is done once compiled, whose executable at exe is deleted where the compile made it (built), with
-// its sidecar where a run of the corpus builds with debugInfo. The spec runner deletes a test's sidecar itself.
+// its sidecar where it was built with debugInfo.
 function doneBuilt(consumes result TestResult, exe String, built bool, debugInfo bool = false) returns Staged
 	if built then _ = discarded(exe, debugInfo: debugInfo)
 	return Staged.done(result)

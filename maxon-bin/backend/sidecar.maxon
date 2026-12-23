@@ -6,9 +6,6 @@
 // compilerStamp is the compiler a sidecar says wrote it.
 let compilerStamp = "maxon"
 
-// noModule is a site that no row or call places in a module, whose origin is then synthesized code's.
-let noModule = -1 as diag.ModuleID
-
 // sidecarBytes is the sidecar of the executable whose code lines describes.
 function sidecarBytes(p ast.Project, lines CodeLines) returns ByteArray
 	var w = mxdbg.MxdbgWriter.create()
@@ -23,7 +20,7 @@ function sidecarBytes(p ast.Project, lines CodeLines) returns ByteArray
 		end 'shell'
 	end 'modules'
 	let ids = lines.types.types.writeInto(w)
-	let siteModules = siteModulesOf(p, lines: lines)
+	let siteSpans = siteSpansOf(lines)
 	let shown = DisplayNames.of(p)
 	var r = 0 as Count
 	var local = 0 as Count
@@ -36,7 +33,7 @@ function sidecarBytes(p ast.Project, lines CodeLines) returns ByteArray
 		if r < lines.rowOffsets.count() and lines.rowOffsets.get(r) < lines.endAt(f) 'placed'
 			// A copy's span is in its callee's text, so the function's module is that of the call it stands for.
 			let own = ir.outermostSpan(lines.origins, calls: lines.siteCalls, s: lines.rowSpanAt(r))
-			if own != ir.noSpan then origin = originOf(p, module: ir.spanModule(lines.origins, s: own))
+			origin = sidecarOriginOf(p, origins: lines.origins, span: own)
 		end 'placed'
 		w.addFunction(lines.functions.get(f), displayName: shown.nameOf(lines.functions.get(f)), origin: origin, codeStart: mxdbg.mxdbgWord(lines.startAt(f)), codeEnd: mxdbg.mxdbgWord(lines.endAt(f)), prologueOffset: mxdbg.mxdbgWord(lines.frameAt(f).prologue), frameSize: mxdbg.mxdbgWord(lines.frameAt(f).size), paramCount: mxdbg.mxdbgWord(lines.frameAt(f).params))
 		while local < lines.locals.count() and lines.localFunctionAt(local) == f 'locals'
@@ -59,7 +56,7 @@ function sidecarBytes(p ast.Project, lines CodeLines) returns ByteArray
 	for s in 0 upto lines.siteCallees.count() 'sites'
 		let call = lines.siteCallAt(s)
 		let place = SourcePlace.of(p, shells: shells, span: call, origins: lines.origins, firstFile: firstFile)
-		w.addInlineSite(shown.nameOf(lines.siteCallees.get(s)), parent: sidecarSite(ir.spanSite(lines.origins, s: call)), callFileId: place.file, callLine: place.line, callColumn: place.column, origin: originOf(p, module: try siteModules.get(s) otherwise panic("siteModules: index out of range")))
+		w.addInlineSite(shown.nameOf(lines.siteCallees.get(s)), parent: sidecarSite(ir.spanSite(lines.origins, s: call)), callFileId: place.file, callLine: place.line, callColumn: place.column, origin: sidecarOriginOf(p, origins: lines.origins, span: try siteSpans.get(s) otherwise panic("siteSpans: index out of range")))
 	end 'sites'
 	writeRanges(w, lines: lines)
 	w.addConstantData(lines.constData)
@@ -155,8 +152,8 @@ function figureOf(n Count) returns mxdbg.MxdbgRecordFigure
 	return try n as mxdbg.MxdbgRecordFigure otherwise panic("backend: {n} is past a figure of the sidecar")
 end 'figureOf'
 
-// SourcePlace is where a span is in the sidecar's files, or MxdbgNoSourceFile for one with no source: no statement's, or one
-// of a module that holds no text and is no shell.
+// SourcePlace is where a span is in the sidecar's files, or MxdbgNoSourceFile for one with no source: no statement's, one
+// the compiler wrote, or one of a module that holds no text and is no shell.
 type SourcePlace
 	var file as mxdbg.MxdbgIndex
 	var line as mxdbg.MxdbgIndex
@@ -165,7 +162,7 @@ type SourcePlace
 	static function of(p ast.Project, shells ShellSources, span ir.Word, origins ir.SpanOrigins, firstFile project.CountList) returns SourcePlace
 		if span == ir.noSpan then return SourcePlace.none()
 		let m = ast.modIndex(ir.spanModule(origins, s: span))
-		if m >= p.moduleCount() then return SourcePlace.none()
+		if m >= p.moduleCount() or isCompilerWritten(p, origins: origins, span: span) then return SourcePlace.none()
 		if p.moduleAt(m).files.count() == 0 and not shells.slotOf(m).isSome() then return SourcePlace.none()
 		return SourcePlace.at(p, shells: shells, m: m, offset: ir.spanPlace(p, origins: origins, s: span), firstFile: firstFile)
 	end 'of'
@@ -293,7 +290,11 @@ function writeRows(mutates w mxdbg.MxdbgWriter, p ast.Project, shells ShellSourc
 			writePlacedLine(w, offset: offset, place: at, flags: rule.flagsOf(at, span: call, isCallEntry: true) or mxdbg.MxdbgLineFlagCallEntry)
 		end 'calls'
 		let place = SourcePlace.of(p, shells: shells, span: span, origins: lines.origins, firstFile: firstFile)
-		if place.file == mxdbg.MxdbgNoSourceFile then continue 'rows'
+		if place.file == mxdbg.MxdbgNoSourceFile 'unplaced'
+			// The rows of a copy inlined into what the compiler wrote end here, so that its last line does not place what follows.
+			if isCompilerWritten(p, origins: lines.origins, span: span) then writePlacedLine(w, offset: offset, place: place, flags: 0)
+			continue 'rows'
+		end 'unplaced'
 		if role == ast.SpanRole.arm 'transparent'
 			writePlacedLine(w, offset: offset, place: place, flags: mxdbg.MxdbgLineFlagCoverage)
 			continue 'rows'
@@ -374,26 +375,32 @@ function writeRanges(mutates w mxdbg.MxdbgWriter, lines CodeLines)
 	end 'last'
 end 'writeRanges'
 
-// siteModulesOf is the module of each site's code: that of a row in it, or of a call it holds.
-function siteModulesOf(p ast.Project, lines CodeLines) returns Array with diag.ModuleID
-	var modules as Array with diag.ModuleID
-	modules = Array.filled(lines.siteCallees.count(), value: noModule)
+// siteSpansOf is a span of each site's code, that of a row in it or of a call it holds, or noSpan.
+function siteSpansOf(lines CodeLines) returns ir.SpanList
+	var spans = ir.SpanList.filled(lines.siteCallees.count(), value: ir.noSpan)
 	for r in 0 upto lines.rowSpans.count() 'rows'
-		noteSiteModule(modules, origins: lines.origins, span: lines.rowSpans.get(r))
+		noteSiteSpan(spans, origins: lines.origins, span: lines.rowSpans.get(r))
 	end 'rows'
 	for s in 0 upto lines.siteCalls.count() 'calls'
-		noteSiteModule(modules, origins: lines.origins, span: lines.siteCalls.get(s))
+		noteSiteSpan(spans, origins: lines.origins, span: lines.siteCalls.get(s))
 	end 'calls'
-	return modules
-end 'siteModulesOf'
+	return spans
+end 'siteSpansOf'
 
-function noteSiteModule(mutates modules Array with diag.ModuleID, origins ir.SpanOrigins, span ir.Word)
+function noteSiteSpan(mutates spans ir.SpanList, origins ir.SpanOrigins, span ir.Word)
 	if span == ir.noSpan then return
 	let field = ir.spanSite(origins, s: span)
-	if field != ir.ownBody and (try modules.get(table.predecessor(field)) otherwise panic("modules: index out of range")) == noModule 'first'
-		try modules.set(field - 1, value: ir.spanModule(origins, s: span)) otherwise panic("modules: index out of range")
+	if field != ir.ownBody and (try spans.get(table.predecessor(field)) otherwise panic("spans: index out of range")) == ir.noSpan 'first'
+		try spans.set(field - 1, value: span) otherwise panic("spans: index out of range")
 	end 'first'
-end 'noteSiteModule'
+end 'noteSiteSpan'
+
+// sidecarOriginOf is the origin of the code that span is of: synthesized where it is none or the compiler wrote its source, and
+// otherwise its module's.
+function sidecarOriginOf(p ast.Project, origins ir.SpanOrigins, span ir.Word) returns mxdbg.MxdbgOrigin
+	if span == ir.noSpan or isCompilerWritten(p, origins: origins, span: span) then return mxdbg.MxdbgOrigin.synthesized
+	return originOf(p, module: ir.spanModule(origins, s: span))
+end 'sidecarOriginOf'
 
 // originOf is the origin of code of a module: the runtime's, the standard library's (a scriptlib package's too) or the
 // program's own.
@@ -407,8 +414,16 @@ function originOf(p ast.Project, module diag.ModuleID) returns mxdbg.MxdbgOrigin
 	end 'layer'
 end 'originOf'
 
+// isCompilerWritten is ast.Project.compilerWrote of the declaration that a span of a module is in.
+function isCompilerWritten(p ast.Project, origins ir.SpanOrigins, span ir.Word) returns bool
+	let module = ir.spanModule(origins, s: span)
+	if module < 0 or ast.modIndex(module) >= p.moduleCount() then return false
+	return p.compilerWrote(module, anchor: ir.spanAnchor(origins, s: span))
+end 'isCompilerWritten'
+
 // DisplayNames are the names a user is shown for the functions of the program whose link name is not what the author wrote,
-// keyed by the link name: its tests', whose link name holds the symbol the prose compiles to.
+// keyed by the link name: its tests', whose link name holds the symbol the prose compiles to, as that of a closure in one
+// does ahead of its number.
 type DisplayNames
 	var byLink as table.StringMap with String
 
@@ -426,8 +441,10 @@ type DisplayNames
 
 	// nameOf is the name a user is shown for the function whose link name is link.
 	function nameOf(link String) returns String
+		let parts = link.split(ast.closureSuffix)
+		let enclosing = try parts.first() otherwise panic("backend: a split with no first part")
 		var slot as Count
-		if byLink.find(link, slot: slot) then return byLink.valueAt(slot).clone()
+		if byLink.find(enclosing, slot: slot) then return "{byLink.valueAt(slot)}{link.sliceBytes(enclosing.byteLength(), endPos: link.byteLength())}"
 		return link.clone()
 	end 'nameOf'
 end 'DisplayNames'

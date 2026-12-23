@@ -22,6 +22,13 @@ let twiceExit = 5 as Count
 
 let twiceBlocks = 6 as Count
 
+// expectHoisted moves what is invariant out of the loops of f, which c found, and holds it to have moved something.
+function expectHoisted(p ast.Project, mutates f ir.IrFunction, c Counting)
+	var licm = Licm.new()
+	if not licm.hoist(f, analysis: c.analysis, facts: c.facts) then panic("licm: nothing moved out of the loop")
+	ir.expectVerified("hoisted", p: p, f: f, optimized: false)
+end 'expectHoisted'
+
 // A loop that two edges enter gets a preheader, whose parameters pass the header its own: a local the header's parameter
 // only joined holds the preheader's from the preheader's start, which no meet of the edges into it would give. What the
 // code assigns there, and a definition anywhere else that names the parameter, is not the preheader's.
@@ -42,9 +49,7 @@ test 'the preheader made of the edges into a loop takes the definitions that onl
 	let inBody = joinedAt(c.bp.b.f, name: "inBody", r: i, block: twiceBody, offset: 0)
 	let later = joinedAt(c.bp.b.f, name: "later", r: i, block: twiceHeader, offset: 1)
 	var f = c.found(twiceExit, result: i)
-	var licm = Licm.new()
-	if not licm.hoist(f, analysis: c.analysis, facts: c.facts) then panic("licm: nothing moved out of the loop")
-	ir.expectVerified("hoisted", p: p, f: f, optimized: false)
+	expectHoisted(p, f: f, c: c)
 	// The step moved to the preheader.
 	let (preheader, _) = definingPlace(f, r: step)
 	if f.blockAt(preheader).paramCount != 1 then panic("licm: the step is in no preheader of one parameter")
@@ -56,3 +61,30 @@ test 'the preheader made of the edges into a loop takes the definitions that onl
 	expectEntries(f, binding: later, block: preheader, want: "", label: "a local joined past the header's start")
 	expectEntries(f, binding: joined, block: header, want: "joined %{i}@0;", label: "the header")
 end 'the preheader made of the edges into a loop takes the definitions that only join the header s parameters'
+
+// The address of a raw access, a base and a constant, is a part of the access, in the loop as out of it: moved out it would hold a
+// register, or a word of the frame, over the whole loop.
+test 'the sum that a raw access of a loop folds stays in the loop, and one that another instruction reads leaves it'
+	for width in [ir.RawWidth.width8, ir.RawWidth.width16, ir.RawWidth.width32, ir.RawWidth.width64] 'widths'
+		var p = ir.irProject()
+		var c = Counting.open(p, count: 4)
+		let base = c.bp.loadedParam(c.block(0), param: 0)
+		let i = c.loop(0, header: 1, body: 2, exit: 3, start: c.zero)
+		let read = c.added(2, left: base, right: c.ten)
+		let word = c.bp.b.f.newReg(ir.IrKind.kindScalar)
+		c.bp.b.emit(c.block(2), i: ir.newLoadRaw(word, addr: read, width: width))
+		let written = c.added(2, left: base, right: c.one)
+		c.bp.b.emit(c.block(2), i: ir.newStoreRaw(written, src: word, width: width))
+		let kept = c.added(2, left: base, right: c.ten)
+		let next = c.added(2, left: i, right: kept)
+		c.jump(2, to: 1, args: ir.regs1(next))
+		var f = c.found(3, result: i)
+		expectHoisted(p, f: f, c: c)
+		let (accesses, _) = definingPlace(f, r: word)
+		let (reads, _) = definingPlace(f, r: read)
+		let (writes, _) = definingPlace(f, r: written)
+		let (keeps, _) = definingPlace(f, r: kept)
+		if reads != accesses or writes != accesses then panic("licm: the address of a raw access of {ir.rawWidthText(width)} bits left the loop")
+		if keeps == accesses then panic("licm: an invariant sum stays in the loop")
+	end 'widths'
+end 'the sum that a raw access of a loop folds stays in the loop, and one that another instruction reads leaves it'

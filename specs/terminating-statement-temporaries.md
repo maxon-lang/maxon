@@ -65,8 +65,7 @@ end 'main'
 ```stderr
 panic at panic-interpolation-in-a-block.test:5: value is 42
 Stack trace:
-  in main
-  in mrt_start
+  in export::main
 ```
 
 ### The Path That Does NOT Panic
@@ -122,6 +121,5 @@ end 'main'
 ```stderr
 panic at owned-temporary-in-the-message.test:11: missing item3
 Stack trace:
-  in main
-  in mrt_start
+  in export::main
 ```
