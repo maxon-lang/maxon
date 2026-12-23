@@ -1,0 +1,147 @@
+// The process's hash seed is one word that the start writes before main. Nothing says that a hash ran before the write, or
+// without it: it folds under a seed of 0, alike in every run. So these hold a program of each way of starting to seeds that
+// differ from run to run, to a refusal of a bad pin before main, and to linking the write only where it hashes.
+
+let SeedStartCaseDirName = "cli-hash-seed-before-main"
+
+// SeedAloneProgram runs no scheduler. It prints the fold of nothing, which the process's seed alone decides.
+let SeedAloneProgram = "function main() returns ExitCode\n\tprint(\"\{Hasher.create().finalize()\}\\n\")\n\treturn 0\nend 'main'\n"
+
+// SeedScheduledProgram runs main as a green thread, and prints the fold as main and two coroutines beside it make it.
+let SeedScheduledProgram = "function fold() returns HashValue\n\treturn Hasher.create().finalize()\nend 'fold'\n\nfunction main() returns ExitCode\n\tlet first = async fold()\n\tlet second = async fold()\n\tprint(\"\{fold()\} \{await first\} \{await second\}\\n\")\n\treturn 0\nend 'main'\n"
+
+// SeedConstantMapProgram hashes first in the read of a constant map, after a line of its own.
+let SeedConstantMapProgram = "typealias Prices = Map with String, Count\n\nlet prices = [\"a\": 1, \"bb\": 2] as Prices\n\nfunction main() returns ExitCode\n\tprint(\"started\\n\")\n\tprint(\"\{try prices.get(\"bb\") otherwise 0\} \{Hasher.create().finalize()\}\\n\")\n\treturn 0\nend 'main'\n"
+
+// SeedIntKeyProgram reads the seed for an integer's key alone, which calls no fold of a span.
+let SeedIntKeyProgram = "typealias Names = Map with Count, String\n\nfunction main() returns ExitCode\n\tprint(\"started\\n\")\n\tvar names = Names.create()\n\tnames.upsert(7, value: \"seven\")\n\tprint(\"\{try names.get(7) otherwise \"none\"\}\\n\")\n\treturn 0\nend 'main'\n"
+
+let UnseededGreenProgram = "function one() returns Count\n\treturn 1\nend 'one'\n\nfunction main() returns ExitCode\n\tlet first = async one()\n\tprint(\"\{await first\}\\n\")\n\treturn 0\nend 'main'\n"
+
+// SeedWriteSymbol is the start's write of the hash state, and SeedEntropySymbols what draws the secret for it.
+let SeedWriteSymbol = "runtime::hashAtStart"
+
+let SeedEntropySymbols = ["runtime::drawEntropy", "runtime::fillEntropy"]
+
+// The programs of a case are built through one build cache of the case's own, so that only the first of them compiles the
+// library.
+let SeedCacheDirName = "cache"
+
+function caseCache(root FilePath) returns Environment
+	return harness.cacheRootEnvironment(root.join(SeedCacheDirName))
+end 'caseCache'
+
+// builtProgram builds a program with the flags into a directory of its name below the case's root.
+function builtProgram(root FilePath, name String, program String, flags StringArray) returns FilePath
+	let dir = harness.stagingDir("{root.join(name).path}")
+	let source = dir.join(harness.StagedProgramFileName)
+	harness.writeStagedFile(source, content: program)
+	let executable = harness.stagedOutput(dir, stem: "program")
+	harness.requireBuiltOrPanic(harness.spawnBuild(source, staged: dir, output: executable, label: name, extraArguments: flags, environment: caseCache(root)), output: executable, what: "the build of {name}")
+	return executable
+end 'builtProgram'
+
+function startedProgram(executable FilePath, root FilePath, overrides EnvMap, what String) returns MxCollectedOutput
+	return harness.spawnIn(Executable.path(executable.clone()), arguments: StringArray.create(0), staged: root, what: what, environment: Environment.inheritUpdating(overrides.clone()))
+end 'startedProgram'
+
+// foldsPrinted are the words of the last line that a run wrote.
+function foldsPrinted(ran MxCollectedOutput, what String) returns StringArray throws TestFailure
+	try Expect.equal(ran.exitCode(), expected: 0, message: "{what} exited {ran.exitCode()}. It wrote to stderr: {ran.stderr}")
+	let lines = harness.outputLines(harness.withoutCarriageReturns(ran.stdout).trim().clone())
+	return (try lines.last() otherwise panic("{what} wrote nothing")).split(harness.Space)
+end 'foldsPrinted'
+
+test 'two runs of a program built without --hash-env hash under two seeds, and each run under one'
+	let root = harness.freshOutsideCheckoutDir("{SeedStartCaseDirName}-two-runs")
+	for (name, program) in ["alone": SeedAloneProgram, "scheduled": SeedScheduledProgram, "constant-map": SeedConstantMapProgram] 'programs'
+		let executable = builtProgram(root, name: name, program: program, flags: StringArray.create(0))
+		let first = try foldsPrinted(startedProgram(executable, root: root, overrides: EnvMap.create(), what: "the first run of {name}"), what: "the first run of {name}")
+		let second = try foldsPrinted(startedProgram(executable, root: root, overrides: EnvMap.create(), what: "the second run of {name}"), what: "the second run of {name}")
+		try Expect.notEqual(second.last(), expected: first.last(), message: "two runs of {name} folded nothing to the same {first.joined(separator: harness.Space)}: a hash read the seed that nothing had written")
+		if name == "scheduled" 'threads'
+			for fold in first 'folds'
+				try Expect.equal(fold, expected: first.last(), message: "one run of {name} hashed under two seeds: {first.joined(separator: harness.Space)}")
+			end 'folds'
+		end 'threads'
+	end 'programs'
+	harness.discardStagedDir(root)
+end 'two runs of a program built without --hash-env hash under two seeds, and each run under one'
+
+test 'an interpreted run hashes as the compiled one does under each seed that pins both'
+	let root = harness.freshOutsideCheckoutDir("{SeedStartCaseDirName}-interp")
+	for (name, program) in ["alone": SeedAloneProgram, "scheduled": SeedScheduledProgram, "constant-map": SeedConstantMapProgram] 'programs'
+		let executable = builtProgram(root, name: name, program: program, flags: [harness.HashEnvFlag])
+		let source = root.join(name).join(harness.StagedProgramFileName)
+		var folds = StringArray.create(0)
+		for seed in [SeedB, SeedC] 'seeds'
+			let compiled = try foldsPrinted(startedProgram(executable, root: root, overrides: pinnedHash(seed), what: "{name}, compiled, under {seed}"), what: "{name}, compiled, under {seed}")
+			let ran = harness.spawnCompiler([harness.HashEnvFlag, "interp", "{source.path}"], staged: root, environment: Environment.inheritUpdating(pinnedHash(seed)))
+			let interpreted = try foldsPrinted(ran, what: "{name}, interpreted, under {seed}")
+			try Expect.equal(interpreted.joined(separator: harness.Space), expected: compiled.joined(separator: harness.Space), message: "{name} interpreted under {seed} hashes as its executable does not")
+			folds.push(compiled.last().clone())
+		end 'seeds'
+		try Expect.notEqual(folds.last(), expected: folds.first(), message: "{name} folded nothing to the same {folds.first()} under two pinned seeds")
+	end 'programs'
+	harness.discardStagedDir(root)
+end 'an interpreted run hashes as the compiled one does under each seed that pins both'
+
+test 'a test executable hashes under the seed its run is given'
+	let staged = harness.CommandCase.stagedIn("{SeedStartCaseDirName}-tests", files: harness.hashReportTestFiles())
+	let first = try harness.failedHashedTestRun(staged, overrides: harness.seedOnlyOverrides(SeedB), what: "`maxon test` under {SeedB}")
+	let again = try harness.failedHashedTestRun(staged, overrides: harness.seedOnlyOverrides(SeedB), what: "`maxon test` under {SeedB} again")
+	let other = try harness.failedHashedTestRun(staged, overrides: harness.seedOnlyOverrides(SeedC), what: "`maxon test` under {SeedC}")
+	try Expect.equal(again.received, expected: first.received, message: "two runs of one test under the seed {SeedB} hashed a text to {first.received} and {again.received}")
+	try Expect.notEqual(other.received, expected: first.received, message: "a test hashed a text to {first.received} under two seeds")
+	staged.discard()
+end 'a test executable hashes under the seed its run is given'
+
+// The executables are built and then started under the bad pin, since the compiler, built with --hash-env itself, would refuse it
+// for them. A refusal of MAXON_AFFINITY, which comes after the write of the hash state, is not what ends a program.
+test 'a bad hash pin ends a program built with --hash-env before main, whichever way it starts and however it reads the seed'
+	let root = harness.freshOutsideCheckoutDir("{SeedStartCaseDirName}-refused")
+	for (name, program) in ["alone": SeedAloneProgram, "scheduled": SeedScheduledProgram, "constant-map": SeedConstantMapProgram, "int-key": SeedIntKeyProgram] 'programs'
+		let executable = builtProgram(root, name: name, program: program, flags: [harness.HashEnvFlag])
+		var overrides = pinnedHash(MalformedHashSeed)
+		overrides.upsert("MAXON_AFFINITY", value: MalformedHashSeed)
+		let ran = startedProgram(executable, root: root, overrides: overrides, what: "{name} under {harness.HashSeedVariable}={MalformedHashSeed}")
+		try Expect.equal(ran.exitCode(), expected: 1, message: "{name} under {harness.HashSeedVariable}={MalformedHashSeed} exited {ran.exitCode()}. It wrote to stdout: {ran.stdout} and to stderr: {ran.stderr}")
+		try Expect.equal(ran.stdout, expected: "", message: "{name} ran main under {harness.HashSeedVariable}={MalformedHashSeed}")
+		try Expect.equal(harness.withoutCarriageReturns(ran.stderr), expected: MalformedSeedRefusal, message: "{name} was not refused naming the seed")
+	end 'programs'
+	harness.discardStagedDir(root)
+end 'a bad hash pin ends a program built with --hash-env before main, whichever way it starts and however it reads the seed'
+
+test 'a program links the write of the hash seed and the draw of entropy on each target only where it hashes'
+	let targets = [ImageTarget.x64Windows, ImageTarget.x64Linux, ImageTarget.arm64Linux, ImageTarget.arm64Macos]
+	var linked = [SeedWriteSymbol] as StringArray
+	linked.append(SeedEntropySymbols.clone())
+	var problems = StringArray.create(0)
+	for (name, program) in ["scheduled": SeedScheduledProgram, "constant-map": SeedConstantMapProgram, "int-key": SeedIntKeyProgram] 'hashing'
+		let images = linkedImages("{SeedStartCaseDirName}-linked-{name}", source: program, targets: targets)
+		for image in images.images 'images'
+			problems.append(image.symbolProblems(linked, lacked: StringArray.create(0)))
+		end 'images'
+		images.discard()
+	end 'hashing'
+	for (name, program) in ["alone": harness.helloProgram(), "scheduled": UnseededGreenProgram] 'hashless'
+		let images = linkedImages("{SeedStartCaseDirName}-hashless-{name}", source: program, targets: targets)
+		for image in images.images 'images'
+			problems.append(image.symbolProblems(StringArray.create(0), lacked: linked))
+		end 'images'
+		images.discard()
+	end 'hashless'
+	try expectNoProblems(problems, claim: "a program links the write of its hash seed where it hashes nothing, or lacks it where it hashes")
+end 'a program links the write of the hash seed and the draw of entropy on each target only where it hashes'
+
+// The debugger reads a global of the runtime by its name from the sidecar, so a global the sidecar names is one it shows.
+test 'the debug info of a program that hashes names the runtime s globals and not the word of the hash seed'
+	let subject = "{SeedStartCaseDirName}-globals"
+	let executable = harness.debuggeeIn(subject, source: SeedConstantMapProgram)
+	let staged = harness.testScratchDir().join(subject)
+	let dump = harness.spawnCompiler([harness.DebugCommandName, "--dump-info", executable.path.clone(), "globals"], staged: staged)
+	try Expect.equal(dump.exitCode(), expected: 0, message: "`debug --dump-info globals` failed: {dump.stderr}")
+	try Expect.contains(dump.stdout, needle: "g.mainContext", message: "the globals name the main thread's context: {dump.stdout}")
+	try Expect.isFalse(dump.stdout.contains("g.hashState"), message: "the globals name the hash state: {dump.stdout}")
+	harness.discardStagedDir(staged)
+end 'the debug info of a program that hashes names the runtime s globals and not the word of the hash seed'

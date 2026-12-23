@@ -158,10 +158,10 @@ function prepareProgram(mutates prog Program, mutates paths CountLists, p ast.Pr
 	try prog.fnWaitName.set(prog.mainFn, value: ir.mainWaitName.clone()) otherwise panic("Program.fnWaitName: an index past the end")
 end 'prepareProgram'
 
-// programHashes is whether the code that main reaches calls an entry that makes the hash state (rt.hash.seed, rt.hash.draw
-// and the folds of a span), the calls that reach rt.processHashState in a compiled program, which takes rt.hashAtStart only
-// then. It follows what the link marks live: the functions a function calls, takes the code of, starts or makes a value of,
-// and the methods of the tables it builds; a body written in a function is walked with it.
+// programHashes is whether the code that main reaches reads the hash state: the seed (g.hashState), or an entry that draws a
+// seed or folds a span (readsHashState), the code that reaches g.hashState in a compiled program, which takes rt.hashAtStart
+// only then. It follows what the link marks live: the functions a function calls, takes the code of, starts, makes a value of or
+// gives a runtime entry, and the methods of the tables it builds; a body written in a function is walked with it.
 function programHashes(prog Program, paths CountLists, modules backend.FunctionLists) returns bool
 	var seen = project.CountList.filled(prog.symbols.count(), value: 0)
 	var pending = project.CountList.create(0)
@@ -176,17 +176,28 @@ function programHashes(prog Program, paths CountLists, modules backend.FunctionL
 	return false
 end 'programHashes'
 
-// reachesHashState is whether f, or a body written in it, calls an entry that makes the hash state; the functions it reaches
+// readsHashState is whether the instruction x reads the hash state: the entries that do are the runtime's readers of the pinned
+// secret and of the tier.
+function readsHashState(x ir.Instr) returns bool
+	if x.op == ir.Opcode.opLoadGlobal then return ir.loadGlobalSymbol(x) == ir.Rt.rtHashState
+	if x.op != ir.Opcode.opCallRuntime then return false
+	let symbol = ir.callRuntimeSymbol(x)
+	return symbol == ir.Rt.rtHashSeedDraw or symbol == ir.Rt.rtHashBytes or symbol == ir.Rt.rtHashStringBytes or symbol == ir.Rt.rtHashText or symbol == ir.Rt.rtHashWords or symbol == ir.Rt.rtHashWidenedBytes
+end 'readsHashState'
+
+// reachesHashState is whether f, or a body written in it, reads the hash state (readsHashState); the functions it reaches
 // that the walk has not seen go on pending.
 function reachesHashState(f ir.IrFunction, prog Program, mutates seen project.CountList, mutates pending project.CountList) returns bool
 	for k in 0 upto f.instrs.count() 'instrs'
 		let x = f.instrAt(k)
-		if x.op == ir.Opcode.opCallRuntime 'runtime'
-			let symbol = ir.callRuntimeSymbol(x)
-			if symbol == ir.Rt.rtHashSeed or symbol == ir.Rt.rtHashSeedDraw or symbol == ir.Rt.rtHashBytes or symbol == ir.Rt.rtHashStringBytes then return true
-			continue 'instrs'
-		end 'runtime'
+		if readsHashState(x) then return true
 		var callee = ast.noFunc
+		if x.op == ir.Opcode.opCallRuntime 'runtime'
+			callee = match consumes ir.callRuntimeRoutine(f, x: x) 'routine'
+				some(routine) gives routine
+				none gives ast.noFunc
+			end 'routine'
+		end 'runtime'
 		if x.op == ir.Opcode.opCall then callee = ir.callCallee(f, x: x)
 		if x.op == ir.Opcode.opCodeAddress then callee = ir.codeAddressCallee(f, x: x)
 		if x.op == ir.Opcode.opAsync then callee = ir.asyncCallee(f, x: x)

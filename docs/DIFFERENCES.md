@@ -389,13 +389,12 @@
   `hashEnvironmentIgnored`, `return false`, in its place where the build was not given the flag (`ir.hashEnvironmentSwaps`,
   `maxon-bin/ir/linkswaps.maxon`). With the flag, a malformed seed and a tier that is none are refused natively and under the
   interpreter with maxon's line on stderr and exit code 1, the same text in both, before `main` runs, as maxon's bring-up
-  refuses them: a flagged program whose code reaches the hash state otherwise makes it before `main` (`hashAtStart`, which
-  `runMainGreen` and the single-thread `rt.mainAlone` call, and which the link keeps only where the live code reaches
-  `processHashState`, `ir.hashStartOption`), so a program that never hashes reads neither variable, as maxon's that holds
-  no hash runtime. The compiler's own builds are given the flag
-  (the CI's cross builds), so that the compiler honours the variables as the programs the
-  runners build do wherever it hashes through the runtime; today `maxon-bin/` hashes by its own tables (`maxon-bin/table`) and so
-  links no hash state and reads neither.
+  refuses them: the hash state is written before `main` in a program whose live code reads it (`hashAtStart`, which
+  `runMainGreen` and the single-thread start call, and which the link keeps only where the live code reaches `g.hashState`,
+  `ir.linkOptions`), so a program that never hashes reads neither variable, as maxon's that holds no hash runtime, and one
+  that hashes ends there when the system gives it no random bytes for its secret. The compiler's own builds are given the
+  flag (the gate's and CI's cross builds), and its tables hash by the library's seeded fold (`maxon-bin/table`), so the compiler
+  reads the variables as the programs the runners build do.
 - **`Scheduler.processorCount()` is a `WorkerCount`, a count from 1,** where maxon's is a plain count: the owner's ruling, so that
   `@workers Scheduler.processorCount()` needs no conversion and a parallel loop's cap of 0 is a value its type refuses. It
   implements `Count`, so every place of a count takes it as before. The loop setting `@workers` itself is this compiler's, as the
@@ -2334,7 +2333,7 @@
 - **An integer's and a float's `hash()` are seeded.** maxon's `int.hash()` and `float.hash()` are unseeded; here each
   is the fold of the value's 64 bits from the process's seed (`stdlib/core/PrimitiveExtensions.maxon`), so it differs
   between processes, as a `String`'s does.
-- **A word folds in software on every tier.** maxon's AES tier hashes a word as a span of its 8 bytes; here `hashWord` is the software fold under either tier, which needs no memory and is faster than AES rounds for one word, so `Hasher.combine` of a word is the same on every tier. A span, and a String of any length, fold by the AES tier as maxon's do (a short String's block gathered from its two words, `aesHashShort`), so `String.hash` is maxon's under the AES tier, and differs from it only under the software tier (above).
+- **A word folds in software on every tier.** maxon's AES tier hashes a word as a span of its 8 bytes; here a word (an `int`, a `float`, a `KeyedHasher`'s step) is folded by the library's software fold under either tier, which needs no memory and is faster than AES rounds for one word, so `Hasher.combine` of a word is the same on every tier. A span, and a String of any length, fold by the AES tier as maxon's do (a short String's block gathered from its two words, `aesHashShort`), so `String.hash` is maxon's under the AES tier, and differs from it only under the software tier (above).
 - **The thread CPU clock leaves out the scheduler's work.** `Clock.threadCpuTicks()` is the green thread's clock, as maxon's
   is: it stands still while the green thread is switched out. It also stands still while the scheduler does its own work on
   the green thread's stack, which Go runs on the system stack: starting or waking a thread for a processor

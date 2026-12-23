@@ -1,0 +1,17 @@
+// loadedGlobal is what may be done with a load of a global of the runtime.
+function loadedGlobal(symbol ir.Rt) returns Motion
+	return motionOf(ir.newLoadGlobal(ir.regOf(0), symbol: symbol))
+end 'loadedGlobal'
+
+// The two answers must stay apart: a load of a global that another thread writes, taken for a constant, would let a loop that waits
+// on it wait forever, and a load of the process's hash seed that is no constant would be read again after every call. The
+// seed's is the one word whose writer is held to the start, so another fixed row of the table fails here.
+test 'a load of a global is a constant only where it is the load of the hash seed'
+	for global in ir.Rt.allCases 'entries'
+		if global == ir.Rt.rtNone then continue 'entries'
+		let constant = global == ir.Rt.rtHashState
+		if ir.rtFixedAtStart(global) != constant then panic("the table fixes at the start what is not the hash seed alone: {ir.rtText(global)}")
+		let want = Motion.constant if constant else Motion.sharedRead
+		if loadedGlobal(global) != want then panic("a load of {ir.rtText(global)} is taken for what it is not")
+	end 'entries'
+end 'a load of a global is a constant only where it is the load of the hash seed'

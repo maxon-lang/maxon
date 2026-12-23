@@ -19,13 +19,21 @@ end 'ownsWords'
 // is what the optimizer left, which is the form that holds the rules of the constants that lowering does not (datumsStayFrozen).
 export function verifyIr(p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, b ast.Builtins, ft ast.FuncSlot, funcReads ast.FuncTable, f IrFunction, optimized bool) returns ast.StringList
 	var problems = ast.StringList.create(0)
-	verifyInto(p, tt: tt, reads: reads, b: b, ft: ft, funcReads: funcReads, f: f, optimized: optimized, folded: optimized, problems: problems)
+	let inRuntime = fromRuntimeSource(p, ft: ft, funcReads: funcReads, f: f)
+	verifyInto(p, tt: tt, reads: reads, b: b, ft: ft, funcReads: funcReads, f: f, inRuntime: inRuntime, optimized: optimized, folded: optimized, problems: problems)
 	return problems
 end 'verifyIr'
 
+// fromRuntimeSource is whether f is a function of the runtime's source, which code of no declaration and of a built-in is not.
+function fromRuntimeSource(p ast.Project, ft ast.FuncSlot, funcReads ast.FuncTable, f IrFunction) returns bool
+	if f.decl == ast.noFunc then return false
+	let module = ast.funcEntry(ft, funcReads: funcReads, f: f.decl).module
+	return module >= 0 and ast.moduleWithId(p, modID: module).tier.isRuntimeSource()
+end 'fromRuntimeSource'
+
 // verifyInto is verifyIr for f and its bodies; folded says the fold ran on f, which it does on optimized IR but that of a
 // function with a refusal and of its bodies.
-function verifyInto(p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, b ast.Builtins, ft ast.FuncSlot, funcReads ast.FuncTable, f IrFunction, optimized bool, folded bool, mutates problems ast.StringList)
+function verifyInto(p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, b ast.Builtins, ft ast.FuncSlot, funcReads ast.FuncTable, f IrFunction, inRuntime bool, optimized bool, folded bool, mutates problems ast.StringList)
 	let foldedHere = folded and f.refusals.count() == 0
 	var v = Verifier.new(irSymbol(p, tt: tt, reads: reads, ft: ft, funcReads: funcReads, f: f))
 	for k in 0 upto f.instrs.count() 'lazy'
@@ -42,9 +50,10 @@ function verifyInto(p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, b ast.B
 	if optimized and v.problems.count() == 0 then v.datumsStayFrozen(f, tt: tt, reads: reads, b: b, ft: ft, funcReads: funcReads, lends: lends)
 	if foldedHere and v.problems.count() == 0 then v.noLoneJumps(f)
 	if optimized and v.problems.count() == 0 then v.originsKept(f)
+	if inRuntime and v.problems.count() == 0 then v.noFixedLoad(f)
 	problems.append(v.problems)
 	for i in 0 upto f.bodies.count() 'bodies'
-		verifyInto(p, tt: tt, reads: reads, b: b, ft: ft, funcReads: funcReads, f: f.bodies.get(i), optimized: optimized, folded: foldedHere, problems: problems)
+		verifyInto(p, tt: tt, reads: reads, b: b, ft: ft, funcReads: funcReads, f: f.bodies.get(i), inRuntime: inRuntime, optimized: optimized, folded: foldedHere, problems: problems)
 	end 'bodies'
 end 'verifyInto'
 
@@ -419,6 +428,17 @@ type Verifier
 	function problem(mutates self, text String)
 		problems.push("{name}: {text}")
 	end 'problem'
+
+	// noFixedLoad refuses, in a function of the runtime, a load of a global that the start writes once (rtFixedAtStart): opt's
+	// motionOf takes such a load for a constant, which a pass may carry above a call in its function, so no function may hold
+	// both the load and a call that reaches the write. Only the runtime's functions reach the write, and they read the word raw.
+	function noFixedLoad(mutates self, f IrFunction)
+		for x in f.instrs 'instrs'
+			if x.op == Opcode.opLoadGlobal and rtFixedAtStart(loadGlobalSymbol(x)) 'fixed'
+				self.problem("the runtime loads {rtSymbol(loadGlobalSymbol(x))}, which the start writes once: it reads the word by its address")
+			end 'fixed'
+		end 'instrs'
+	end 'noFixedLoad'
 
 	function run(mutates self, f IrFunction)
 		if f.blocks.count() == 0 'empty'

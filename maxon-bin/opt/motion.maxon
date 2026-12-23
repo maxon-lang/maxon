@@ -1,6 +1,7 @@
-// What the passes that merge and move instructions (cse.maxon, licm.maxon, rotate.maxon) may do with each operation of the
-// IR, decided in one place, motionOf, which names every operation so that a new one fails the build here until it is
-// classified. The IR table's effects say what an operation touches; this says what follows from that for moving it.
+// What the passes that merge and move instructions (cse.maxon, licm.maxon, rotate.maxon, carries.maxon) may do with each
+// operation of the IR, decided in one place, motionOf, which names every operation so that a new one fails the build here
+// until it is classified. The IR table's effects say what an operation touches; this says what follows from that for moving
+// it.
 //
 // Memory, and what can change it under a read. A read is merged with an earlier one, or moved out of a loop, only where
 // nothing between can have written what it reads. The IR keeps no types and no calling conventions, so the rule is about
@@ -19,7 +20,11 @@
 //   live register reaches: unique ownership gives a dropped value's boxes to the value alone (a borrow of it has ended
 //   before it is dropped), and a new box is new. They end no read.
 // - A read of what another thread may write (a global of the runtime, a raw word, the thread's context) is never merged
-//   or moved, since a loop that waits on such a word would then wait forever.
+//   or moved, since a loop that waits on such a word would then wait forever. A global that the start writes once, before
+//   main, a second thread or any read of it (ir.rtFixedAtStart), is no such word: its load is a constant, which a pass may
+//   write again or carry anywhere in its function, above a call too (carries.maxon). That carries it over no write, since
+//   no function holds both the load and a call that reaches the write: only program and library code holds the load, and
+//   the runtime, whose functions alone reach the write, reads the word raw (ir.verifyIr).
 //
 // One write is narrower: a store through the address of an element (storesElement) writes inside an array's buffer,
 // where a bounds check proved the index, and an element is a word or a String. So it changes no word outside the elements
@@ -48,8 +53,9 @@
 // Motion is what may be done with an operation.
 enum Motion
 	// constant gives a value from what it names alone (a number, a string, a datum, an address the link or the frame
-	// places). It is never merged or moved: writing it again costs less than a register held across a loop, and the backend
-	// reads a constant operand as an immediate. A reader that leaves a loop takes a copy of it along.
+	// places, a word the start fixed before main). It is never merged or moved out of a loop: writing it again costs less
+	// than a register held across one, and the backend reads a constant operand as an immediate. A reader that leaves a loop
+	// takes a copy of it along.
 	constant
 	// address gives the address of an element from its operands, which every target folds into the memory operand of the
 	// access that reads it (foldsIntoAccess). Like a constant it is never merged or moved: kept for a second access, it is a
@@ -158,7 +164,7 @@ function motionOf(x ir.Instr) returns Motion
 		opElemAt or
 		opByteAt or
 		opWordAt gives Motion.read
-		opLoadGlobal or
+		opLoadGlobal gives Motion.constant if ir.rtFixedAtStart(ir.loadGlobalSymbol(x)) else Motion.sharedRead
 		opLoadRaw or
 		opThreadContext or
 		opCalleeStackDepth gives Motion.sharedRead

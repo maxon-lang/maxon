@@ -1,5 +1,20 @@
 // The seeded hash and the ordered words of maxon's library (__Builtins): each is a call of its runtime entry, whose source
-// is runtime/hash.maxon.
+// is runtime/hash.maxon, but the process's seed, which is a load of a global that the start writes before main.
+
+// processSeed is the fold of no bytes under the process's secret, the first word of the process's hash state.
+function processSeed(mutates l Lowerer) returns Reg
+	let d = newReg(l, kind: IrKind.kindScalar)
+	emit(l, i: newLoadGlobal(d, symbol: Rt.rtHashState))
+	return d
+end 'processSeed'
+
+function lowerHashSeed(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return processSeed(l)
+end 'lowerHashSeed'
+
+function lowerRawHashStateAddress(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	return globalAddress(l, symbol: Rt.rtHashState)
+end 'lowerRawHashStateAddress'
 
 // lowerElementsHashAsStorage is whether the one type parameter of the type or extension of the function that a bound holds
 // to Hashable (ast.hashableParams, which the checker held to one) hashes as its storage in an array (ast.storageHashes),
@@ -15,9 +30,8 @@ end 'lowerElementsHashAsStorage'
 // lowerHashArrayStorage is the fold of the bytes of an array's storage under the process's seed, maxon's
 // __Builtins.hashArrayStorage(array).
 function lowerHashArrayStorage(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	let site = siteOf(l, p: p, node: c.node)
-	let a = arrayOf(l, p: p, ms: ms, site: site.clone(), t: exprType(p, module: l.module, node: c.orderedAt(0)))
-	let seed = entry(l, p: p, site: site, symbol: Rt.rtHashSeed, kind: IrKind.kindScalar, args: RegList.create(0))
+	let a = arrayOf(l, p: p, ms: ms, site: siteOf(l, p: p, node: c.node), t: exprType(p, module: l.module, node: c.orderedAt(0)))
+	let seed = processSeed(l)
 	return storageFold(l, p: p, ms: ms, c: c, a: a, storage: argAt(args, index: 0), seed: seed)
 end 'lowerHashArrayStorage'
 

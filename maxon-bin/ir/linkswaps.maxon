@@ -63,12 +63,11 @@ export function schedulerSwaps() returns LinkSwapList
 end 'schedulerSwaps'
 
 // hashEnvironmentSwaps are the runtime's functions that a build not given --hash-env replaces, whatever the live code reaches:
-// the answer that the process reads MAXON_HASH_SEED and MAXON_HASH_TIER, which is then the answer that it reads neither,
-// and the making of the hash state before main, which is then nothing (runtime/hash.maxon).
+// the answer that the process reads MAXON_HASH_SEED and MAXON_HASH_TIER, which is then the answer that it reads neither
+// (runtime/hash.maxon).
 export function hashEnvironmentSwaps() returns LinkSwapList
 	var swaps = LinkSwapList.create(0)
 	swaps.push(LinkSwap.make(Rt.rtHashEnvironmentHonoured, alone: rtSymbol(Rt.rtHashEnvironmentIgnored)))
-	swaps.push(LinkSwap.make(Rt.rtHashAtStart, alone: unbracketedSymbol))
 	return swaps
 end 'hashEnvironmentSwaps'
 
@@ -183,16 +182,6 @@ export function keyedSwaps(countsBoundsTests bool, covers bool) returns LinkSwap
 	return swaps
 end 'keyedSwaps'
 
-// hashStartOption is the making of the hash state before main in a build given --hash-env, which the link takes only where
-// the live code reaches the hash state otherwise (rt.processHashState): a program that never hashes reads neither variable,
-// as maxon's that contains no hash runtime does not. A build not given --hash-env settles it as nothing
-// (hashEnvironmentSwaps).
-export function hashStartOption() returns LinkSwapOption
-	var swaps = LinkSwapList.create(0)
-	swaps.push(LinkSwap.make(Rt.rtHashAtStart, alone: unbracketedSymbol))
-	return LinkSwapOption.make(Rt.rtProcessHashState, swaps: swaps)
-end 'hashStartOption'
-
 // LinkSwapOption is a part of the runtime that a link takes only where its live code reaches witness: until then each of
 // swaps stands in place of its runtime function (maxon-bin/backend/linker.maxon, LinkOption).
 export type LinkSwapOption
@@ -224,7 +213,9 @@ export typealias LinkSwapOptionList = Array with LinkSwapOption
 //   of the failure of a call and of the records that name one process, which only the handle table holds (rt.handleTable);
 // - the let-go of what a held table holds, which does nothing until the live code puts a thread or a task into one
 //   (rt.profile.heldAdd): on Linux it hands an exited main thread on to the event queue, and so reaches the scheduler, which the
-//   drop of a value of a sampler's type gives no program that holds nothing.
+//   drop of a value of a sampler's type gives no program that holds nothing;
+// - the write of the process's hash state before main, which does nothing until the live code reads the state (g.hashState): a
+//   program that never hashes draws no entropy and reads neither hash variable.
 // The start that dispatches to these lives (rt.reaperAtStart) is no option: it refuses the marker of a life the image does not
 // hold, so that main never runs in its place.
 export function linkOptions() returns LinkSwapOptionList
@@ -237,6 +228,7 @@ export function linkOptions() returns LinkSwapOptionList
 	options.push(LinkSwapOption.make(Rt.rtWaiterAdd, swaps: [LinkSwap.make(Rt.rtKickWaiters, alone: unbracketedSymbol)] as LinkSwapList))
 	options.push(LinkSwapOption.make(Rt.rtHandleTable, swaps: [LinkSwap.make(Rt.rtSetLastError, alone: unbracketedSymbol), LinkSwap.make(Rt.rtProcessRecordsOfSame, alone: rtSymbol(Rt.rtProcessRecordsNone))] as LinkSwapList))
 	options.push(LinkSwapOption.make(Rt.rtProfileHeldAdd, swaps: [LinkSwap.make(Rt.rtProfileHeldLetAllGo, alone: unbracketedSymbol)] as LinkSwapList))
+	options.push(LinkSwapOption.make(Rt.rtHashState, swaps: [LinkSwap.make(Rt.rtHashAtStart, alone: unbracketedSymbol)] as LinkSwapList))
 	return options
 end 'linkOptions'
 
@@ -250,9 +242,7 @@ function isLinkReplaced(symbol String, countsBoundsTests bool, covers bool) retu
 	for swap in swaps 'swaps'
 		if rtSymbol(swap.replaced) == symbol then return true
 	end 'swaps'
-	var options = linkOptions()
-	options.push(hashStartOption())
-	for option in options 'options'
+	for option in linkOptions() 'options'
 		if rtSymbol(option.witness) == symbol then return true
 		for swap in option.swaps 'swaps'
 			if rtSymbol(swap.replaced) == symbol then return true

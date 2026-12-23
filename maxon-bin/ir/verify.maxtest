@@ -658,3 +658,24 @@ test 'a function read from the build cache keeps the origins of its blocks, and 
 	if loaded.instrAt(0).origin() != originUnmarked then panic("cache: an instruction read back has origin {loaded.instrAt(0).origin()}")
 	if loaded.instrAt(0).sub() != b.f.instrAt(0).sub() then panic("cache: an instruction read back has sub {loaded.instrAt(0).sub()}, not {b.f.instrAt(0).sub()}")
 end 'a function read from the build cache keeps the origins of its blocks, and not of its instructions'
+
+// hashSeedReader is a function of the first module that loads the process's hash seed and gives it.
+function hashSeedReader(mutates p ast.Project) returns IrFunction
+	var fb = FnBuilder.new(interpFunction(p, name: "reads", convs: convs0()), name: "reads", paramCount: 0 as Count)
+	let seed = fb.regOf(IrKind.kindScalar)
+	fb.emit(newLoadGlobal(seed, symbol: Rt.rtHashState))
+	fb.finish(newRet(seed))
+	var f = fb.f.clone()
+	markOrigins(f)
+	return f
+end 'hashSeedReader'
+
+// The optimizer takes a load of the seed for a constant, which a pass may carry above a call in its function, so the runtime,
+// whose functions alone reach the start's write of the word, holds no such load.
+test 'a load of the hash seed is refused in a function of the runtime and kept in any other'
+	var p = irProject()
+	let reader = hashSeedReader(p)
+	expectVerified("outside the runtime", p: p, f: reader, optimized: true)
+	p.moduleToChange(ast.modIndex(0 as diag.ModuleID)).tier.isRuntime = true
+	bpRefused("in the runtime", p: p, f: reader, fragment: "the runtime loads g.hashState, which the start writes once")
+end 'a load of the hash seed is refused in a function of the runtime and kept in any other'

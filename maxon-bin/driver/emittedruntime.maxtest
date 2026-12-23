@@ -186,14 +186,109 @@ function requireNoSchedulerEntry(functions IrFunctionTexts, targetName String)
 	end 'functions'
 end 'requireNoSchedulerEntry'
 
+// seedWriterName is the one function of the runtime that writes the seed, the first word of the process's hash state.
+let seedWriterName = "hashAtStart"
+
+// hashStateOperand is what an instruction that gives the address of the hash state names.
+let hashStateOperand = "g.hashState"
+
+typealias RegisterWords = table.StringMap with Count
+
+// registersIn are the registers that a text of the IR names.
+function registersIn(text String) returns StringArray
+	var registers = StringArray.create(0)
+	var at = 0 as Count
+	while at < text.byteLength() 'scan'
+		if text.byteAt(at) != percentByte 'other'
+			at = table.successor(at)
+			continue 'scan'
+		end 'other'
+		var after = table.successor(at)
+		while after < text.byteLength() and syntax.isAsciiDigit(text.byteAt(after)) 'digits'
+			after = table.successor(after)
+		end 'digits'
+		registers.push(text.sliceBytes(at, endPos: after).clone())
+		at = after
+	end 'scan'
+	return registers
+end 'registersIn'
+
+function definedRegister(line String) returns String
+	let equals = findText(line, needle: resultWord)
+	if not equals.isSome() then panic("emitted runtime: a line that gives a value names no register: {line}")
+	return trimSpace(line.sliceBytes(0, endPos: equals.unwrap())).clone()
+end 'definedRegister'
+
+// writesSeedWord is whether f writes the first word of the hash state. The state's address may be offset by a constant, read
+// through, and written through at the offset that makes: any other use of it would let the word be written where this does not
+// look, and fails.
+function writesSeedWord(f IrFunctionText, targetName String) returns bool
+	var constants = RegisterWords.new()
+	var offsets = RegisterWords.new()
+	var writes = false
+	for line in f.lines 'lines'
+		let op = opWord(line)
+		let operandText = trimSpace(line.sliceBytes(wordEnd(line, start: opStart(line)), endPos: line.byteLength()))
+		if op == "const" 'constant'
+			let value = parseCount(operandText)
+			if value.isSome() then constants.insert(definedRegister(line), value: value.unwrap())
+			continue 'lines'
+		end 'constant'
+		if operandText == hashStateOperand 'address'
+			if op != "globaladdr" then continue 'lines'
+			offsets.insert(definedRegister(line), value: 0 as Count)
+			continue 'lines'
+		end 'address'
+		let used = registersIn(operandText)
+		var held = 0 as Count
+		for register in used 'used'
+			if offsets.has(register) then held = table.successor(held)
+		end 'used'
+		if held == 0 then continue 'lines'
+		let first = try used.get(0) otherwise panic("emitted runtime: a line that names no register names one: {line}")
+		if held == 1 and used.count() == 2 'pair'
+			let second = used.get(1)
+			if isOp(op, op: "add") 'offset'
+				let base = first.clone() if offsets.has(first) else second.clone()
+				let step = second.clone() if offsets.has(first) else first.clone()
+				if constants.has(step) 'known'
+					let from = try offsets.get(base) otherwise panic("emitted runtime: a held register has no offset")
+					let by = try constants.get(step) otherwise panic("emitted runtime: a constant has no value")
+					offsets.insert(definedRegister(line), value: target.sum(from, b: by))
+					continue 'lines'
+				end 'known'
+			end 'offset'
+			if (isOp(op, op: storeRawOp) or isOp(op, op: "atomicadd")) and offsets.has(first) 'write'
+				if (try offsets.get(first) otherwise panic("emitted runtime: a held register has no offset")) == 0 then writes = true
+				continue 'lines'
+			end 'write'
+		end 'pair'
+		if isOp(op, op: loadRawOp) and used.count() == 1 then continue 'lines'
+		panic("emitted runtime: {targetName}: {f.name} uses the address of the hash state in a way that hides which word it writes: {trimSpace(line)}")
+	end 'lines'
+	return writes
+end 'writesSeedWord'
+
+// seedWriters are the functions of the IR that write the seed (writesSeedWord), apart by spaces.
+function seedWriters(functions IrFunctionTexts, targetName String) returns String
+	var writers = StringArray.create(0)
+	for f in functions 'functions'
+		if writesSeedWord(f, targetName: targetName) then writers.push(f.name.clone())
+	end 'functions'
+	return writers.joined(separator: " ")
+end 'seedWriters'
+
 // A WebAssembly program never links the scheduler (the link refuses one that reaches it: linker.link) and the runtime for it starts
 // none: its shared files keep the scheduler's functions, with arms of their own where a word is read by no other thread (the event
 // queue's, plain accesses), so the ordering of the published words is held for the targets with a scheduler, and for a target
-// without one that there is no start of one.
-test 'published scheduler words are stored with release and loaded with acquire across all targets with a scheduler, and the runtime of a target with none starts none'
+// without one that there is no start of one. A load of the hash seed is a constant to the optimizer (opt's motionOf), which
+// holds only while the start's write is the one write of the word, so each target's runtime is held to that here too, on
+// the same IR.
+test 'published scheduler words are stored with release and loaded with acquire across all targets with a scheduler, the runtime of a target with none starts none, and hashAtStart alone writes the hash seed'
 	var made = TestDirectory.make("emitted-runtime", of: "published-scheduler-words")
 	for target in ast.knownTargets() 'targets'
 		let functions = runtimeIrForTarget(made, target: target)
+		table.assertEqStr(seedWriters(functions, targetName: target.name()), expected: seedWriterName, label: "the writers of the hash seed for {target.name()}")
 		if target.isWasm() 'unscheduled'
 			requireNoSchedulerEntry(functions, targetName: target.name())
 		end 'unscheduled' else 'scheduled'
@@ -201,4 +296,4 @@ test 'published scheduler words are stored with release and loaded with acquire 
 		end 'scheduled'
 	end 'targets'
 	made.ended()
-end 'published scheduler words are stored with release and loaded with acquire across all targets with a scheduler, and the runtime of a target with none starts none'
+end 'published scheduler words are stored with release and loaded with acquire across all targets with a scheduler, the runtime of a target with none starts none, and hashAtStart alone writes the hash seed'

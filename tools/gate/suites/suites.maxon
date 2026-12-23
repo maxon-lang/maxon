@@ -79,8 +79,9 @@ let specsLane = "specs"
 
 let nativeLane = "native"
 
-// wasmLane holds the steps of wasm32-wasi: the whole corpus compiled for it, and its spec tests held to their own list of passes, run
-// by the vendored wasmtime: the part wasm, which one row of targets.tsv gives to its jobs.
+// wasmLane holds the steps of wasm32-wasi: the whole corpus compiled for it, its spec tests held to their own list of passes, and
+// the compiler's tests that run its components, the last two by the vendored wasmtime: the part wasm, which one row of
+// targets.tsv gives to its jobs.
 let wasmLane = "wasm"
 
 let behavioursSuffix = "-behaviours"
@@ -98,6 +99,9 @@ let specsUnsharedPrefix = "specs unshared: "
 // specsOnWasmStep is the step of the wasm lane that runs the spec tests.
 let specsOnWasmStep = "specs on wasm32-wasi"
 
+// wasmRunsStep is the step of the wasm lane that runs wasmRunTests.
+let wasmRunsStep = "wasm32-wasi runs"
+
 // corpusCompilesForWasmStep is the step of the wasm lane that compiles the whole corpus, running none of it: the focused gate's
 // `wasm cases` compile the cases a change touches.
 export let corpusCompilesForWasmStep = "corpus compiles for wasm32-wasi"
@@ -113,6 +117,10 @@ let fetchVendorScript = "tools/scripts/fetch-vendor.sh"
 // realGitTests are the tests of the landing and the follow that run git on repositories of their own (tools/gate/land): manual files,
 // which the gate's tests leave out for their time.
 let realGitTests = "tools/gate/land/landing.manual.maxtest tools/gate/land/follow.manual.maxtest"
+
+// wasmRunTests are the compiler's tests that run a component through wasmtime, a manual file, since `selftest` runs on hosts
+// that have fetched none.
+let wasmRunTests = "maxon-bin/driver/wasmrun.manual.maxtest"
 
 export let partMain = "main"
 
@@ -367,6 +375,7 @@ union Work
 	behavioursOn(target String)
 	corpusCompilesForWasm
 	specsOnWasm
+	wasmRuns
 	memcheck
 end 'Work'
 
@@ -401,7 +410,8 @@ export type Step
 			selftestOn(t) gives targetRunNeeds(host, t: t)
 			corpusOn(t) gives targetRunNeeds(host, t: t)
 			behavioursOn(t) gives targetRunNeeds(host, t: t)
-			specsOnWasm gives [Need.bash, Need.wasmtime]
+			specsOnWasm or
+			wasmRuns gives [Need.bash, Need.wasmtime]
 			memcheck gives memcheckNeeds(host)
 			selftest or
 			corpus gives [Need.shell]
@@ -566,6 +576,8 @@ export type Suite
 		// wasm32-wasi's executables run on every host that has the vendored wasmtime, which the step fetches: the spec tests are held
 		// to the list of the target, as the others are to passed.txt.
 		all.push(Step.make(specsOnWasmStep, lane: wasmLane, work: Work.specsOnWasm))
+		// What no spec test can say of them, since each runs its program once.
+		all.push(Step.make(wasmRunsStep, lane: wasmLane, work: Work.wasmRuns))
 		all.push(Step.make(memcheckStep, lane: nativeLane if host.target == wslTarget else wslTarget, work: Work.memcheck))
 		return all
 	end 'steps'
@@ -644,6 +656,7 @@ export type Suite
 			behavioursOn(t) then try self.otherBehaviours(t)
 			corpusCompilesForWasm then try self.compilesCorpusFor(wasmTarget, flags: StringArray.create(0))
 			specsOnWasm then try self.specsOnWasm(tools)
+			wasmRuns then try self.wasmRuns(tools)
 			memcheck then try Memcheck.run(self, tools: tools)
 		end 'work'
 	end 'perform'
@@ -955,15 +968,25 @@ export type Suite
 		print("{specsUnsharedPrefix}{counts}\n")
 	end 'specsUnshared'
 
-	// specsOnWasm is the wasm lane's step: the spec tests, compiled for wasm32-wasi and run by the vendored wasmtime, held to the
+	// specsOnWasm is a step of the wasm lane: the spec tests, compiled for wasm32-wasi and run by the vendored wasmtime, held to the
 	// tests of the target's own list (specs/passed.wasm32-wasi.txt). wasmtime is fetched first where vendor/ lacks it, which
 	// fetch-vendor.sh does nothing for where it has the pinned version.
 	function specsOnWasm(tools StepTools) throws sys.Failure
+		try self.fetchesWasmtime(tools)
+		try specs.requiredOn(root, compiler: compiler, target: wasmTarget)
+	end 'specsOnWasm'
+
+	// wasmRuns runs wasmRunTests.
+	function wasmRuns(tools StepTools) throws sys.Failure
+		try self.fetchesWasmtime(tools)
+		try self.runTestFiles(words(wasmRunTests))
+	end 'wasmRuns'
+
+	function fetchesWasmtime(tools StepTools) throws sys.Failure
 		tools.require(Need.wasmtime)
 		tools.require(Need.bash)
 		try fetchWasmtime(root)
-		try specs.requiredOn(root, compiler: compiler, target: wasmTarget)
-	end 'specsOnWasm'
+	end 'fetchesWasmtime'
 
 	// otherCorpus runs the corpus for another target that the host runs.
 	function otherCorpus(mutates self, t String) throws sys.Failure

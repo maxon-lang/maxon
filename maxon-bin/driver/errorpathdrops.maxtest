@@ -269,15 +269,52 @@ function wasmCoreModuleOf(exe String) returns WasmCursor
 	panic("errorpathdrops: {exe} holds no core module")
 end 'wasmCoreModuleOf'
 
+// WasmFunctionName is a function that the name section of a module names, by its index among the module's functions.
+type WasmFunctionName
+	var index as Count
+	var name as String
+
+	static function make(index Count, consumes name String) returns WasmFunctionName
+		return WasmFunctionName{index: index, name: name}
+	end 'make'
+end 'WasmFunctionName'
+
+typealias WasmFunctionNames = Array with WasmFunctionName
+
+// wasmFunctionNames are the functions that the name section of the module built at exe names. A WebAssembly module has no
+// symbol map (the driver refuses --emit-map for it): this section is what says which functions it holds.
+function wasmFunctionNames(exe String) returns WasmFunctionNames
+	var module = wasmCoreModuleOf(exe)
+	var names = WasmFunctionNames.create(0)
+	while not module.done() 'sections'
+		let id = module.byte()
+		let length = module.uleb()
+		let sectionEnd = target.sum(module.at, b: length)
+		if id == wasmSectionIdCustom and module.name() == "name" 'named'
+			while module.at < sectionEnd 'subsections'
+				let sub = module.byte()
+				let subLength = module.uleb()
+				if sub != wasmNameSubsectionIdFunction then module.skip(subLength)
+				if sub == wasmNameSubsectionIdFunction 'functions'
+					let count = module.uleb()
+					for _ in 0 upto count 'each'
+						let at = module.uleb()
+						names.push(WasmFunctionName.make(at, name: module.name()))
+					end 'each'
+				end 'functions'
+			end 'subsections'
+		end 'named'
+		module.at = sectionEnd
+	end 'sections'
+	return names
+end 'wasmFunctionNames'
+
 // wasmFunctionBytes reads the byte size of the body of the program's function called name from the module that is built at exe: the
 // name section gives the function's index, the import section how many functions come before the defined ones, and the code
-// section the size of each body. A WebAssembly module has no symbol map (the driver refuses --emit-map for it), whose sizes the other
-// targets are measured by.
+// section the size of each body, whose sizes the other targets take from their symbol maps.
 function wasmFunctionBytes(exe String, name String) returns Count
 	var module = wasmCoreModuleOf(exe)
 	var imported = 0 as Count
-	var index as Option with Count
-	index = Option.none
 	var sizes = project.CountList.create(0)
 	while not module.done() 'sections'
 		let id = module.byte()
@@ -300,26 +337,13 @@ function wasmFunctionBytes(exe String, name String) returns Count
 				sizes.push(size)
 				module.skip(size)
 			end 'each'
-		end 'code' else if id == wasmSectionIdCustom and module.name() == "name" 'names'
-			while module.at < sectionEnd 'subsections'
-				let sub = module.byte()
-				let subLength = module.uleb()
-				if sub != wasmNameSubsectionIdFunction then module.skip(subLength)
-				if sub == wasmNameSubsectionIdFunction 'functions'
-					let count = module.uleb()
-					for _ in 0 upto count 'each'
-						let at = module.uleb()
-						if isProgramSymbol(module.name(), name: name) then index = Option.some(at)
-					end 'each'
-				end 'functions'
-			end 'subsections'
-		end 'names'
+		end 'code'
 		module.at = sectionEnd
 	end 'sections'
-	match index 'found'
-		some(at) then return try sizes.get(try at - imported otherwise panic("errorpathdrops: {name} is an import of {exe}")) otherwise panic("errorpathdrops: {name} is past the code section of {exe}")
-		none then panic("errorpathdrops: function '{name}' not found in the name section of {exe}")
-	end 'found'
+	for named in wasmFunctionNames(exe) 'names'
+		if isProgramSymbol(named.name, name: name) then return try sizes.get(try named.index - imported otherwise panic("errorpathdrops: {name} is an import of {exe}")) otherwise panic("errorpathdrops: {name} is past the code section of {exe}")
+	end 'names'
+	panic("errorpathdrops: function '{name}' not found in the name section of {exe}")
 end 'wasmFunctionBytes'
 
 // functionBytes is the code size of the program's function called name in the executable built at exe: from its symbol map, or for

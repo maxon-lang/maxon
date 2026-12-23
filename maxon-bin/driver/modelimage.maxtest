@@ -7,6 +7,9 @@ let stringFreeingTest = "a-count-of-ticks-is-scaled-to-nanoseconds-whole-seconds
 
 let scheduledTest = "a-held-green-thread-is-parked-not-polled-and-readied-by-its-release.maxon"
 
+// hashingTest reads the process's hash state, and the other three programs read none.
+let hashingTest = "the-system-roots-are-indexed-by-the-process-s-seeded-hash-of-their-subjects.maxon"
+
 // stringDrop is the drop routine of String, which stringFreeingTest links.
 let stringDrop = "drop String"
 
@@ -102,6 +105,26 @@ test 'a test of the runtime linked for the model resolves main to its IR, a drop
 	end 'entry'
 	if program.image.lowered.count() == 0 then panic("model image: the program's image holds the code of no module")
 end 'a test of the runtime linked for the model resolves main to its IR, a drop routine to its steps and the entry to an intrinsic'
+
+// startWritesHash is whether the start of a linked program writes the hash state: rt.hashAtStart resolves to its own code, and not
+// to the routine that does nothing, which the link puts in its place in a program that reads no hash state.
+function startWritesHash(linked backend.Linked) returns bool
+	let symbol = ir.rtSymbol(ir.Rt.rtHashAtStart)
+	return resolved(linked, symbol: symbol) != resolved(linked, symbol: ir.unbracketedSymbol)
+end 'startWritesHash'
+
+// The programs are built without --hash-env, so what they link is what a program of a user's does.
+test 'a program holds the word of its hash seed, and its start writes it, only where its code reads the hash state'
+	let state = ir.rtSymbol(ir.Rt.rtHashState)
+	let hashing = modelProgramOf(hashingTest)
+	if not hashing.image.linked.resolve(state).isSome() then panic("model image: {hashingTest} hashes and holds no {state}")
+	if not startWritesHash(hashing.image.linked) then panic("model image: {hashingTest} hashes, and its start writes no hash state")
+	for name in [schedulerFreeTest, scheduledTest] 'hashless'
+		let program = modelProgramOf(name)
+		if program.image.linked.resolve(state).isSome() then panic("model image: {name} hashes nothing and holds {state}")
+		if startWritesHash(program.image.linked) then panic("model image: {name} hashes nothing, and its start writes the hash state")
+	end 'hashless'
+end 'a program holds the word of its hash seed, and its start writes it, only where its code reads the hash state'
 
 test 'a routine linked for the model is its steps, one after another, from its start to its end'
 	let program = modelProgramOf(schedulerFreeTest)

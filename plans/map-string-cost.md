@@ -209,6 +209,8 @@ Each stage is one `/land` commit, green alone, unless it says `/plan-and-land` o
    - Depends on: the hashing issue's `hash(sink HashSink)` stage, which removes the process fold this path starts from.
    - Discharges: #84.
    - Shown by: an ir-spec, red first, that a `String` key's hash is one call; rows string-8, string-16 and string-64 on the `aes` tier as acceptance (1.56, 1.64, 1.27 on x64-linux; 1.25, 1.39, 1.77 on arm64-macos).
+   - Done: a `String` key's hash is one call, `__Builtins.hashText(text, seed)` (`rt.hash.text`), with no span guard, and the seed it takes, the process's, is one load of a global (`tests/ir/a-map-hashes-a-number-in-place-and-a-string-by-one-call.maxon`).
+   - Open: the table's own seed as that argument, after `hash(sink HashSink)`; whether the `aes` tier folds short keys with the multiply; the same shape for the `Character` and `Array` leaf folds; the string-8, string-16 and string-64 rows.
 
 8. **One table for `Map` and `Set`: control words, capped tables, and a rehash that moves.** `/plan-and-land`, two commits.
    - Changes: (a) the compiler's two `__ManagedMemory` members, move a slot and release a slot, on every target; (b) the table core, with open questions 2 and 3 answered, `Map` and `Set` over it, `remove` releasing a slot in place, growth moving each key with no retain or release. Iteration order stays unspecified. The survey states what an iterator sees when its table grows or splits under it, and keeps today's answer.

@@ -1,0 +1,51 @@
+// A number's hash is the library's own fold of the process's seed, a load of a global and two multiplies, which the inliner
+// copies into its callers: what a Map hashes a number by calls no hash of the runtime, and a KeyedHasher's step calls
+// nothing. A float's hash is that fold in a function of its own. A String's is one call of the runtime's fold of its
+// bytes, with no span to check.
+// expect-ir: (Map with (Count, Count)).hashOf using stdlib.core, stdlib.core has some global
+// expect-ir: (Map with (Count, Count)).hashOf using stdlib.core, stdlib.core has some mulhi
+// expect-ir: (Map with (Count, Count)).hashOf using stdlib.core, stdlib.core has no call
+// expect-ir: (Map with (Count, Count)).hashOf using stdlib.core, stdlib.core has no runtime
+// expect-ir: FullRangeFloat.hash has some mulhi
+// expect-ir: FullRangeFloat.hash has no call
+// expect-ir: FullRangeFloat.hash has no runtime
+// expect-ir: (Map with (String, Count)).hashOf using stdlib.core, stdlib.core calls rt.hash.text
+// expect-ir: (Map with (String, Count)).hashOf using stdlib.core, stdlib.core has 1 runtime
+// expect-ir: (Map with (String, Count)).hashOf using stdlib.core, stdlib.core has no call
+// expect-ir: folded has some mulhi
+// expect-ir: folded has no call
+// expect-ir: folded has no runtime
+//> 2 3 4 true
+
+typealias Counts = Map with Count, Count
+
+typealias Floats = Map with FullRangeFloat, Count
+
+typealias Texts = Map with String, Count
+
+function lookUp(map Counts, key Count) returns Count
+	return try map.get(key) otherwise 0
+end 'lookUp'
+
+function lookUpFloat(map Floats, key FullRangeFloat) returns Count
+	return try map.get(key) otherwise 0
+end 'lookUpFloat'
+
+function lookUpText(map Texts, key String) returns Count
+	return try map.get(key) otherwise 0
+end 'lookUpText'
+
+function folded(state HashDigest, value HashDigest) returns HashDigest
+	return KeyedHasher.combined(state, value: value)
+end 'folded'
+
+function main() returns ExitCode
+	var counts = Counts.create()
+	counts.upsert(1, value: 2)
+	var floats = Floats.create()
+	floats.upsert(1.5 as FullRangeFloat, value: 3)
+	var texts = Texts.create()
+	texts.upsert("one", value: 4)
+	print("{lookUp(counts, key: 1)} {lookUpFloat(floats, key: 1.5 as FullRangeFloat)} {lookUpText(texts, key: "one")} {folded(1, value: 2) == folded(1, value: 2)}\n")
+	return 0
+end 'main'

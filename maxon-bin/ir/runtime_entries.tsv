@@ -45,6 +45,11 @@
 # readable	entry	why
 #   a global that a debugger reads in the stopped program, which the sidecar of an executable that defines it gives a record
 #   (docs/COMPILER.md, "Debug info"), in the order of these rows, and what a reader finds through it.
+# fixed	entry	why
+#   a global whose first word is written once, before main runs, a second thread starts or any code reads it, and never again:
+#   a load of it gives one value wherever the program runs it (ir.rtFixedAtStart), so opt's motionOf takes the load for a
+#   constant, where a load of any other global is a read of what another thread may write, and the verifier refuses a
+#   function of the runtime that loads it (ir.verifyIr); and who writes it, and when.
 # starts	entry	how
 #   an entry of code whose call starts a process of the host, and how: every start of one is a call of these. An executable whose
 #   link reaches one is linked with the fact (backend.Linked's startsHostProcess), which gives its run under a test runner the
@@ -186,6 +191,7 @@ entry	MainContext	g.mainContext	Runtime	global	change	other	-	-	-	-	the context 
 entry	ProcessStart	g.processStart	Runtime	global	change	other	-	-	-	-	the stack pointer a Linux process starts with, at the argument count, then the arguments and the environment, which the entry keeps
 entry	BoundsTests	g.boundsTests	Runtime	global	change	other	-	-	-	-	the word a build given --count-bounds-tests adds one to at each bounds test it runs, which the stub defines only in such a build and passes to rt.reportBoundsTests
 entry	CpuFeatures	g.cpuFeatures	Runtime	global	change	other	-	-	-	-	the word the runtime keeps what it found of the processor's features in, which the entry's rt.cpuAtStart stores before main runs (__Raw.cpuFeaturesAddress)
+entry	HashState	g.hashState	Runtime	global	change	other	-	-	-	-	the process's hash state, its seed first (hashStateBytes), which rt.hashAtStart writes before main, any thread but the first and any hash; the witness that a program hashes, which takes rt.hashAtStart
 entry	ExitCode	g.exitCode	Runtime	global	change	other	-	-	-	-	the code that Process.setExitCode set last in a program without the scheduler
 entry	ExitSet	g.exitSet	Runtime	global	change	other	-	-	-	-	1 once Process.setExitCode has set g.exitCode in a program without the scheduler
 entry	PinDepth	g.pinDepth	Runtime	global	change	other	-	-	-	-	how many pins the one thread of a program without the scheduler holds
@@ -258,7 +264,6 @@ entry	SchedRunLogTask	rt.runLog.task	Source	call	change	other	-	-	-	wasi	(task, 
 entry	SchedRunLogStop	rt.runLog.stop	Source	call	change	other	-	-	-	wasi	(): the run log is off, and every processor's records are on the scheduler's list, the open segments ended now (runtime/runlog.maxon)
 entry	SchedRunLogDrain	rt.runLog.drain	Source	call	write	other	-	-	-	wasi	(buffer ByteArray, capacity) -> Count: writes the run records of the scheduler's list, the full buffers and those a stop flushed, as many whole ones as fit of the capacity and of the buffer's length, takes them out of the log, and gives the bytes written
 entry	SchedRunLogGreenId	rt.runLog.greenId	Source	call	change	other	-	-	-	wasi	() -> Count: the id of the running green thread, which its run records name (runSegmentGreenOffset), noGreenId in a program without the scheduler
-entry	HashSeed	rt.hash.seed	Source	call	change	pure	-	-	-	-	() -> the fold of no bytes under the process's secret, which the first hash of the process draws or reads from MAXON_HASH_SEED
 entry	HashSeedDraw	rt.hash.draw	Source	call	change	other	-	-	-	-	() -> a fresh secret from the system, or the next of the sequence a pinned process draws
 entry	HeapThreadAllocs	rt.heap.threadAllocs	Source	call	change	other	-	-	-	-	() -> how many boxes the calling green thread allocated
 entry	HeapThreadFrees	rt.heap.threadFrees	Source	call	change	other	-	-	-	-	() -> how many boxes the calling green thread freed
@@ -269,11 +274,11 @@ entry	HeapProcessLive	rt.heap.processLive	Source	call	change	other	-	-	-	-	() ->
 entry	HeapProcessBytes	rt.heap.processBytes	Source	call	change	other	-	-	-	-	() -> how many bytes the boxes every thread allocated asked for
 entry	HeapScavenge	rt.heap.scavenge	Source	call	change	other	-	-	-	-	() -> the bytes a release pass of the page heap gave back to the system
 entry	RandomFill	rt.random.fill	Source	call	change	other	-	-	-	-	(ByteArray) -> 0: overwrites every byte of the array with the system's entropy
-entry	HashWord	rt.hash.word	Source	call	read	pure	-	-	-	-	(word, seed) -> the fold of the word's 8 bytes under the seed
 entry	HashBytes	rt.hash.bytes	Source	call	read	pure	-	-	-	-	(ByteArray, at, count, seed) -> the fold of the count bytes from at under the seed; a span past the end panics
 entry	HashWords	rt.hash.words	Source	call	read	pure	-	-	-	-	(Array of words, seed) -> the fold of the bytes of all the array's words, each least significant first, under the seed
 entry	HashWidenedBytes	rt.hash.widenedBytes	Source	call	read	pure	-	-	-	-	(ByteArray, seed) -> the fold of the array's bytes each widened to a word, least significant byte first, under the seed: the hash of the array of words that holds the same values
 entry	HashStringBytes	rt.hash.string	Source	call	read	pure	-	-	-	-	(String, at, count, seed) -> the fold of the count bytes of the string from at under the seed; a span past the end panics
+entry	HashText	rt.hash.text	Source	call	read	pure	-	-	-	-	(String, seed) -> the fold of all the bytes of the string under the seed
 entry	CpuHasAes	rt.aes.cpuHas	Source	call	change	pure	-	-	-	-	() -> bool: whether the processor has the AES instructions and the carry-less product, which the process's start probed
 entry	AesExpandKey	rt.aes.expandKey	Source	call	change	first	-	-	-	wasi	(schedule ByteArray, key ByteArray): the encryption and then the decryption round keys of a 16-, 24- or 32-byte key
 entry	AesEncryptBlock	rt.aes.encryptBlock	Source	call	change	first	-	-	-	wasi	(output ByteArray, at, schedule, input ByteArray, at): one block encrypted
@@ -601,9 +606,8 @@ entry	HeapProfileAtExit	rt.heapProfileAtExit	Source	internal	change	other	-	-	-	
 entry	HeapProfileWriteFile	rt.heapProfileWriteFile	Source	internal	change	other	-	-	-	wasi	(status): the form of rt.heapProfileAtExit of a program built with --heap-profile, which writes the buckets and the heap's totals to the file of the path at rt.heapProfilePath (__Raw.heapProfilePathAddress), with no allocation and no lock
 entry	HeapProfilePath	rt.heapProfilePath	Runtime	global	change	other	-	-	-	-	the NUL-terminated path of the .mxheap file, which the start unit defines only in a build given --heap-profile (__Raw.heapProfilePathAddress)
 entry	AloneAtStart	rt.aloneAtStart	Source	internal	change	other	-	-	-	-	(): the start of a program without the scheduler before main, which rt.mainAlone calls: the reaper's start (rt.reaperAtStart), MAXON_WER's (werAtStart), the heap profile's (rt.heapProfileAtStart) and the hash state's (rt.hashAtStart), as rt.mainRun starts them
-entry	HashAtStart	rt.hashAtStart	Source	internal	change	other	-	-	-	-	(): makes the process's hash state before main runs, so that a malformed MAXON_HASH_SEED or an unknown MAXON_HASH_TIER is refused at bring-up as maxon refuses it; the link makes it nothing (rt.unbracketed) where the build was not given --hash-env, or where the live code reaches no hash (rt.processHashState)
+entry	HashAtStart	rt.hashAtStart	Source	internal	change	other	-	-	-	-	(): writes the process's hash state (g.hashState) before main runs or a second thread starts, from the system's entropy or the pins of a build given --hash-env, whose malformed MAXON_HASH_SEED or unknown MAXON_HASH_TIER it refuses; the link makes it nothing (rt.unbracketed) where the live code reaches no hash (g.hashState)
 entry	CpuAtStart	rt.cpuAtStart	Source	internal	change	other	-	-	-	-	(): probes the processor's features and stores them in the word every cpuHas reads (g.cpuFeatures), as the process starts, before main, the scheduler, a hash or a thread can read it; the entry's rt.runMain and rt.mainAlone call it first, on every target
-entry	ProcessHashState	rt.processHashState	Source	internal	change	other	lent	-	-	-	() -> the address of the process's hash state, which its first call makes; the witness that a program hashes, which takes rt.hashAtStart in a build given --hash-env
 entry	OsClockNanos	rt.os.clockNanos	Os	call	change	other	-	-	-	-	() -> Count: the monotonic clock in nanoseconds, from QueryPerformanceCounter
 entry	OsClockMillis	rt.os.clockMillis	Os	call	change	other	-	-	-	-	() -> Count: the monotonic clock in whole milliseconds, which is OsClockNanos divided by a million
 entry	OsTickMillis	rt.os.tickMillis	Os	call	change	other	-	-	-	wasi	() -> Count: the milliseconds since the machine booted, from GetTickCount64 and the POSIX boot clock
@@ -877,7 +881,6 @@ function	SchedRunLogTask	runLogTask(task Count, start Count, finish Count)
 function	SchedRunLogStop	runLogStop()
 function	SchedRunLogDrain	runLogDrain(buffer Count, capacity Count) Count
 function	SchedRunLogGreenId	runLogGreenId() Count
-function	HashSeed	hashSeed() Count
 function	HashSeedDraw	drawHashSeed() Count
 function	HeapThreadAllocs	heapThreadAllocs() Count
 function	HeapThreadFrees	heapThreadFrees() Count
@@ -888,11 +891,11 @@ function	HeapProcessLive	heapProcessLive() Count
 function	HeapProcessBytes	heapProcessBytes() Count
 function	HeapScavenge	heapScavenge() Count
 function	RandomFill	randomFill(array Count) Count
-function	HashWord	hashWord(word Count, seed Count) Count
 function	HashBytes	hashBytes(array Count, at Count, count Count, seed Count) Count
 function	HashWords	hashWords(array Count, seed Count) Count
 function	HashWidenedBytes	hashWidenedBytes(array Count, seed Count) Count
 function	HashStringBytes	hashStringBytes(text String, at Count, count Count, seed Count) Count
+function	HashText	hashText(text String, seed Count) Count
 function	CpuHasAes	cpuHasAes() Bool
 function	AesExpandKey	aesExpandKey(schedule Count, key Count)
 function	AesEncryptBlock	aesEncryptBlock(output Count, outputAt Count, schedule Count, input Count, inputAt Count)
@@ -1212,7 +1215,6 @@ function	HeapProfileWriteFile	heapProfileWriteFile(status Count)
 function	AloneAtStart	aloneAtStart()
 function	HashAtStart	hashAtStart()
 function	CpuAtStart	cpuAtStart()
-function	ProcessHashState	processHashState() Count
 function	OsClockNanos	osClockNanos() Count
 function	OsClockMillis	osClockMillis() Count
 function	OsTickMillis	osTickMillis() Count
@@ -1348,6 +1350,8 @@ readable	ProcessStart	the stack pointer a Linux process starts with, at its argu
 readable	PinDepth	how many pins the one thread of a program without the scheduler holds
 readable	ExitCode	the code the process ends with that Process.setExitCode set
 readable	ExitSet	whether Process.setExitCode set the code the process ends with
+
+fixed	HashState	rt.hashAtStart alone writes the seed, in both starts (runMainGreen, aloneAtStart), before the scheduler, a thread or a hash
 
 starts	StartRequest	starts the child of every run and spawn, on each system as its startChild does
 starts	DebugLaunch	creates the debuggee itself, with the Win32 debug flags no run's start takes

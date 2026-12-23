@@ -1,0 +1,73 @@
+// A test that runs itself again as a process the system refuses random bytes: a seccomp filter fails getrandom, which the
+// filter's thread keeps through an execve, so the new image meets the refusal from its first instruction. Only Linux has such
+// a filter, so a test that names this file lists every other system as unsupported.
+// with: runtime/members
+
+#if os(Linux)
+	// The options of prctl that install a filter: seccomp(2) is allowed to a process that may gain no privilege.
+	let prctlSetNoNewPrivileges = 38 as Count
+
+	let prctlSetSeccomp = 22 as Count
+
+	let seccompModeFilter = 2 as Count
+
+	// FilterWord is an instruction of the filter, its bits.
+	typealias FilterWord = bits(64)
+
+	// The filter is classic BPF over seccomp_data, whose first word is the system call's number. An instruction is one word:
+	// its code, the two jumps' offsets and its constant.
+	let filterLoadWord = 0x20 as FilterWord
+
+	let filterJumpIfEqual = 0x15 as FilterWord
+
+	let filterReturn = 0x06 as FilterWord
+
+	// The offset of the jump taken where the compared word differs, 1, in its place in an instruction.
+	let filterSkipOneWhereUnequal = 0x01000000 as FilterWord
+
+	let filterConstantShift = 32 as Count
+
+	let seccompFailWithNotPermitted = 0x00050001 as FilterWord
+
+	let seccompAllow = 0x7FFF0000 as FilterWord
+
+	let filterInstructions = 4 as Count
+
+	// The frame holds the filter's instructions and, after them, the record that names it to prctl: its length and address.
+	let filterBytes = 48 as Count
+
+	let filterRecordOffset = 32 as Count
+
+	export function refuseRandomBytes()
+		let filter = __Raw.frameBuffer(filterBytes)
+		__Raw.storeWord(filter, offset: 0, value: filterLoadWord as Count)
+		__Raw.storeWord(filter, offset: 8, value: (filterJumpIfEqual or filterSkipOneWhereUnequal or ((linuxSysGetrandom as FilterWord) shl filterConstantShift)) as Count)
+		__Raw.storeWord(filter, offset: 16, value: (filterReturn or (seccompFailWithNotPermitted shl filterConstantShift)) as Count)
+		__Raw.storeWord(filter, offset: 24, value: (filterReturn or (seccompAllow shl filterConstantShift)) as Count)
+		let record = __Raw.wrappingAdd(filter, right: filterRecordOffset)
+		__Raw.storeWord(record, offset: 0, value: filterInstructions)
+		__Raw.storeWord(record, offset: 8, value: filter)
+		let privileges = __Raw.syscall5(linuxSysPrctl, arg1: prctlSetNoNewPrivileges, arg2: 1, arg3: 0, arg4: 0, arg5: 0)
+		if failed(privileges) then panic("the process could not give up new privileges: {errnoOf(privileges)}")
+		let installed = __Raw.syscall5(linuxSysPrctl, arg1: prctlSetSeccomp, arg2: seccompModeFilter, arg3: record, arg4: 0, arg5: 0)
+		if failed(installed) then panic("the filter of system calls was refused: {errnoOf(installed)}")
+	end 'refuseRandomBytes'
+
+	// secondImageArguments are the tokens of the execve: this program's image, and one argument, which tells the new image
+	// that it is the second.
+	let secondImageArguments = "/proc/self/exe\0again\0"
+
+	// runsAsSecondImage is whether this image is the one that runAgain executed.
+	export function runsAsSecondImage() returns bool
+		return ownArgument(1) != ""
+	end 'runsAsSecondImage'
+
+	// runAgain executes this program's image over the process, with no environment, so that no pin of a hash seed gives the new
+	// image its secret.
+	export function runAgain()
+		let blob = __Raw.stringBytes(secondImageArguments)
+		var noEntries = 0 as Count
+		let refused = __Raw.syscall3(linuxSysExecve, arg1: blob, arg2: argumentVector(blob, argc: 2), arg3: __Raw.addressOf(noEntries))
+		panic("the execve failed: {errnoOf(refused)}")
+	end 'runAgain'
+#endif

@@ -1,6 +1,7 @@
 // A WebAssembly component through the vendored wasmtime, as the test runner starts one: the variables and arguments a run gives its
-// program reach it, and a trap's report names its module by a stand-in. Run by hand where vendor/wasmtime is fetched
-// (tools/scripts/fetch-vendor.sh): `maxon test maxon-bin/driver --manual --filter=wasmrun`.
+// program reach it, a trap's report names its module by a stand-in, and a program's hash seed differs from run to run. The gate's
+// step `wasm32-wasi runs` runs this file; by hand, where vendor/wasmtime is fetched (tools/scripts/fetch-vendor.sh):
+// `maxon test maxon-bin/driver --manual --filter=wasmrun`.
 
 // wasmProbeComponent is a component whose run ends with the number of variables it is given, and traps when it is given an
 // argument of its own. Its module, in the text format, is
@@ -54,20 +55,44 @@ function wasmProbeRunner() returns TargetRunner
 	return found.runner().unwrap()
 end 'wasmProbeRunner'
 
-// wasmProbeRun writes the probe component in a directory of its own and runs it through wasmtime with the assignments and arguments.
+// wasmRunOf runs the component at exe through wasmtime with the assignments and arguments, and the pins of a run of a test.
+function wasmRunOf(exe String, assignments StringArray, arguments StringArray) returns ProgramOutput
+	let run = runExecutable(exe, runner: wasmProbeRunner(), directory: inheritedDirectory, environment: assignments, arguments: arguments, input: StandardInput.text(""), deadlineMs: 60000, pins: HashPins.pinned("5", namedTier: "software", hostTier: "software"), serial: 0, runEnd: Option.none)
+	return match consumes run 'run'
+		ran(out) gives out
+		leftRunning(_, running) gives panic("wasmrun: {exe} left {running.joined(separator: ", ")} running")
+		cannotStart(reason) gives panic("wasmrun: {exe} did not start: {reason}")
+		timedOut(report) gives panic("wasmrun: {exe} timed out: {report}")
+	end 'run'
+end 'wasmRunOf'
+
+// wasmProbeRun writes the probe component in a directory of its own and runs it.
 function wasmProbeRun(assignments StringArray, arguments StringArray) returns ProgramOutput
 	var made = TestDirectory.make(wasmProbeUse, of: "probe")
 	let exe = FilePath.joinedSpelling(made.path, name: "probe.wasm")
 	writeTestFile(exe, text: String.from(try Hex.decode(wasmProbeComponent) otherwise panic("wasmrun: the probe is no hexadecimal")))
-	let run = runExecutable(exe, runner: wasmProbeRunner(), directory: inheritedDirectory, environment: assignments, arguments: arguments, input: StandardInput.text(""), deadlineMs: 60000, pins: HashPins.pinned("5", namedTier: "software", hostTier: "software"), serial: 0, runEnd: Option.none)
+	let out = wasmRunOf(exe, assignments: assignments, arguments: arguments)
 	made.ended()
-	return match consumes run 'run'
-		ran(out) gives out
-		leftRunning(_, running) gives panic("wasmrun: the probe left {running.joined(separator: ", ")} running")
-		cannotStart(reason) gives panic("wasmrun: the probe did not start: {reason}")
-		timedOut(report) gives panic("wasmrun: the probe timed out: {report}")
-	end 'run'
+	return out
 end 'wasmProbeRun'
+
+// wasmHashPrinted is what one run of the component at exe prints, which must end with 0 and print something.
+function wasmHashPrinted(exe String) returns String
+	let out = wasmRunOf(exe, assignments: StringArray.create(0), arguments: StringArray.create(0))
+	if target.exitCodeOf(out.status) != 0 or out.stdout == "" then panic("wasmrun: the hashing program exited {target.exitCodeOf(out.status)}: {out.stdout}{out.stderr}")
+	return out.stdout.clone()
+end 'wasmHashPrinted'
+
+// The program is built without --hash-env, so it reads no pin of the run's: its seed is the host's entropy, drawn by the start.
+// The hashing program prints the fold of nothing, which the seed alone decides.
+test 'two runs of a component built for wasm32-wasi without --hash-env hash under two seeds'
+	var made = TestDirectory.make(wasmProbeUse, of: "seed")
+	let exe = wasmProgramBuilt(made, name: "seed", source: wasmHashingProgram)
+	let first = wasmHashPrinted(exe)
+	let second = wasmHashPrinted(exe)
+	made.ended()
+	if first == second then panic("wasmrun: two runs folded nothing to the same {first}: a hash read a seed that no run drew")
+end 'two runs of a component built for wasm32-wasi without --hash-env hash under two seeds'
 
 test 'a component that wasmtime runs is given the variables of the run and no others, and ends with the exit code it asks for'
 	var assignments = StringArray.create(0)

@@ -318,6 +318,9 @@ release's version as its heading when the release is cut.
 
 ### Changed
 
+- `Map` and `Set` lookups and inserts with `String` keys are faster.
+- A program that hashes draws its hash seed before `main`: where the system gives it no random bytes, it ends there, not at
+  its first hash.
 - `maxon debug --symbolize` takes a quoted stack trace, and refuses the `.mxdbg` file of another build, naming both builds.
 - With `--target=wasm32-wasi`, `corpus` and `spec-test` use the checkout's `vendor/wasmtime/` when available, otherwise Wasmtime
   27.0.0 or later on `PATH`. `test` and `selftest` require `--compile-only` for this target.
@@ -326,6 +329,8 @@ release's version as its heading when the release is cut.
 
 ### Fixed
 
+- `Random` throws `RandomError.unavailable` where the system refuses it random bytes, and so a TLS connection fails with
+  `entropyUnavailable`, where the program ended with a panic about a hash seed.
 - `maxon coverage` named each branch of a module that a `--coverage` build took from the build cache at line 1, column 1, and not where
   its `if` or `match` is.
 - `maxon build` panicked where a call through an interface left out a parameter whose requirement writes a default, which `E2015`

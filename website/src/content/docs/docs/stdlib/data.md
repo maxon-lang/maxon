@@ -1251,9 +1251,10 @@ Output: `invalidCertificate`.
 ## Hasher
 
 `Hasher` is the process's seeded hash, in the shape of Go's `hash/maphash`, for hash tables and in-process
-keys, and it is not cryptographic. It folds from a seed the process draws at startup, and its result is a
-`HashValue`, so it differs from run to run. `String.hash()`, `Character.hash()`, `Array.hash()` and an
-integer's or a float's `hash()` are seeded folds, and so is a type's own `hash()` that folds its fields with a
+keys, and it is not cryptographic. It folds from a seed that a program that hashes draws from the system before
+`main` (where the system gives it no random bytes, the program ends there with exit code 2 and a panic that says
+so), and its result is a `HashValue`, so it differs from run to run. `String.hash()`, `Character.hash()`,
+`Array.hash()` and an integer's or a float's `hash()` are seeded folds, and so is a type's own `hash()` that folds its fields with a
 `Hasher`.
 
 | Member | Returns | Description |
@@ -1265,6 +1266,14 @@ integer's or a float's `hash()` are seeded folds, and so is a type's own `hash()
 
 Each step's state seeds the next, so the steps are delimited: `"ab"` then `"c"` hashes apart from `"abc"`
 and from `"a"` then `"bc"`. Two folds through the same steps reach one hash within a process.
+
+**Do not send a hash outside the program.** Neither a `finalize()` result nor any `hash()` may be sent to anyone
+outside it: the result of an empty fold, `Hasher.create().finalize()`, is half of the process's seed, and a hash
+of a value the other side knows lets it search for the seed, so a server that echoes a hash gives the secret away,
+and with it which keys collide in the program's maps. For a value that leaves the program use a
+[`KeyedHasher`](#keyedhasher) with a seed of its own ([`HashSeed.random()`](#hashseed)), which keeps the process's
+seed out of it, or [`sha256`](#sha2), which has no seed. A `KeyedHasher` is not cryptographic either, so a value
+that someone must not be able to forge is an [`Hmac`](#hmac)'s.
 
 The seed is what keeps keys chosen to collide from crowding one slot of a [`Map`](/docs/stdlib/collections/#map) or [`Set`](/docs/stdlib/collections/#set).
 That resistance covers `String`, `Character`, `Array`, integer and float keys
@@ -1334,7 +1343,7 @@ Every `KeyedHasher` fold starts from a `HashSeed`.
 
 | Member | Returns | Throws | Description |
 |--------|---------|--------|-------------|
-| `HashSeed.random()` | `HashSeed` | — | With `MAXON_HASH_SEED` unset or empty, or in a program built without `--hash-env`, 64 bits of fresh entropy from the operating system; when the operating system refuses it, the program ends with exit code 2 and `fatal error: the operating system refused to supply the entropy for a hash seed` on stderr. Under a pin, the next seed of the sequence the pin fixes: the n-th draw of a process, whichever thread makes it, is the same seed on every run and on every hash tier, each draw differs from the pinned seed, and two pins draw two different sequences. Every call is a draw that advances the sequence, a call whose result is discarded included. |
+| `HashSeed.random()` | `HashSeed` | — | With `MAXON_HASH_SEED` unset or empty, or in a program built without `--hash-env`, 64 bits of fresh entropy from the operating system; when the operating system refuses it, the program ends with exit code 2 and a panic on stderr, `the operating system refused to supply the entropy for a hash seed`. Under a pin, the next seed of the sequence the pin fixes: the n-th draw of a process, whichever thread makes it, is the same seed on every run and on every hash tier, each draw differs from the pinned seed, and two pins draw two different sequences. Every call is a draw that advances the sequence, a call whose result is discarded included. |
 | `toBytes()` | `ByteArray` | — | The seed as exactly 8 bytes. |
 | `HashSeed.fromBytes(bytes ByteArray)` | `HashSeed` | `HashSeedError` | The seed 8 bytes spell; any other count throws `HashSeedError.wrongByteCount`. |
 

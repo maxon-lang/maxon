@@ -15,3 +15,44 @@ test 'the runtime for wasm32-wasi is given the call of what its system does not 
 		if not found.contains(target) then panic("the runtime for {target} was given a call that its system does not lower: {found}")
 	end 'natives'
 end 'the runtime for wasm32-wasi is given the call of what its system does not lower, and the runtime for each other system is refused it'
+
+// wasmHashingProgram reads the process's hash seed, and wasmHashlessProgram reads nothing of the hash state.
+let wasmHashingProgram = "function main() returns ExitCode\n\tprint(\"\{Hasher.create().finalize()\}\\n\")\n\treturn 0\nend 'main'\n"
+
+let wasmHashlessProgram = "function main() returns ExitCode\n\tprint(\"hello\\n\")\n\treturn 0\nend 'main'\n"
+
+// wasmSeedFunctions are the start's write of the hash state and what draws the secret for it.
+let wasmSeedFunctions = ["runtime::hashAtStart", "runtime::drawEntropy", "runtime::fillEntropy"]
+
+// wasmProgramBuilt is the component of the program source, built in made for wasm32-wasi as a user builds it, without
+// --hash-env.
+function wasmProgramBuilt(made TestDirectory, name String, source String) returns String
+	let file = FilePath.joinedSpelling(made.path, name: "{name}{sourceExtension}")
+	writeTestFile(file, text: source)
+	let exe = stagedExecutable(made.path, name: name, target: targetOrPanic("wasm32-wasi"))
+	var options = made.process.options(project.findHome(), cache: TestCache.cold)
+	options.target = targetOrPanic("wasm32-wasi")
+	var errs = diag.ErrorList.create(0)
+	compileProject(file, output: exe, options: options, errs: errs)
+	if errs.count() > 0 then panic("wasm runtime: {name} does not compile: {joinErrors(errs)}")
+	return exe
+end 'wasmProgramBuilt'
+
+// wasmSeedFunctionsHeld are the functions of wasmSeedFunctions that the module of the program source holds.
+function wasmSeedFunctionsHeld(made TestDirectory, name String, source String) returns String
+	var held = StringArray.create(0)
+	for named in wasmFunctionNames(wasmProgramBuilt(made, name: name, source: source)) 'names'
+		if wasmSeedFunctions.contains(named.name) then held.push(named.name.clone())
+	end 'names'
+	held.sort()
+	return held.joined(separator: " ")
+end 'wasmSeedFunctionsHeld'
+
+test 'a module for wasm32-wasi holds the write of its hash seed and the draw of entropy only where its program hashes'
+	var made = TestDirectory.make("wasm-runtime", of: "hash-seed")
+	let hashing = wasmSeedFunctionsHeld(made, name: "hashing", source: wasmHashingProgram)
+	let hashless = wasmSeedFunctionsHeld(made, name: "hashless", source: wasmHashlessProgram)
+	made.ended()
+	table.assertEqStr(hashing, expected: "runtime::drawEntropy runtime::fillEntropy runtime::hashAtStart", label: "what a program that hashes holds")
+	table.assertEqStr(hashless, expected: "", label: "what a program that hashes nothing holds")
+end 'a module for wasm32-wasi holds the write of its hash seed and the draw of entropy only where its program hashes'

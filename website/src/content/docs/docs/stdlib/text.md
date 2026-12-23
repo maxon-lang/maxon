@@ -56,7 +56,7 @@ matching reads, writes and appends for each word size.
 
 | Member | Returns | Description |
 |--------|---------|-------------|
-| `hash()` | `HashValue` | The [`Hasher`](/docs/stdlib/data/#hasher) fold of the string's UTF-8 bytes, so it differs between processes. |
+| `hash()` | `HashValue` | A hash of the string's UTF-8 bytes under the process's seed ([`Hasher`](/docs/stdlib/data/#hasher)), so it differs between processes. It is not promised to be what a `Hasher` that folds those bytes gives. |
 | `compare(other String)` | `Ordering` | Orders by the bytes, a shorter string that the other starts with first; `<`, `<=`, `>` and `>=` call it. |
 
 ### Search

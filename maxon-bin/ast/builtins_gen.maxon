@@ -675,9 +675,9 @@ export enum Intrinsic
 	intrHeapScavenge
 	intrHashSeed
 	intrHashSeedDraw
-	intrHashWord
 	intrHashBytes
 	intrHashStringBytes
+	intrHashText
 	intrElementsHashAsStorage
 	intrHashArrayStorage
 	intrHashCharacter
@@ -871,6 +871,7 @@ export enum Intrinsic
 	intrRawVectorSha512Su1
 	intrRawCpuid
 	intrRawCpuFeaturesAddress
+	intrRawHashStateAddress
 	intrRawXgetbv
 	intrRawAvx2Level
 	intrRawFrameBuffer
@@ -1020,6 +1021,7 @@ export function intrinsicRuntimeOnly(op Intrinsic) returns bool
 	if op == Intrinsic.intrRawVectorSha512Su1 then return true
 	if op == Intrinsic.intrRawCpuid then return true
 	if op == Intrinsic.intrRawCpuFeaturesAddress then return true
+	if op == Intrinsic.intrRawHashStateAddress then return true
 	if op == Intrinsic.intrRawXgetbv then return true
 	if op == Intrinsic.intrRawAvx2Level then return true
 	if op == Intrinsic.intrRawFrameBuffer then return true
@@ -1273,6 +1275,7 @@ export function intrinsicJudgedAtCall(op Intrinsic) returns bool
 	if op == Intrinsic.intrRawVectorSha512Su1 then return true
 	if op == Intrinsic.intrRawCpuid then return true
 	if op == Intrinsic.intrRawCpuFeaturesAddress then return true
+	if op == Intrinsic.intrRawHashStateAddress then return true
 	if op == Intrinsic.intrRawXgetbv then return true
 	if op == Intrinsic.intrRawAvx2Level then return true
 	if op == Intrinsic.intrRawFrameBuffer then return true
@@ -2668,9 +2671,9 @@ export function intrinsicRequires(op Intrinsic) returns Precondition
 		intrHeapScavenge or
 		intrHashSeed or
 		intrHashSeedDraw or
-		intrHashWord or
 		intrHashBytes or
 		intrHashStringBytes or
+		intrHashText or
 		intrElementsHashAsStorage or
 		intrHashArrayStorage or
 		intrHashCharacter or
@@ -2864,6 +2867,7 @@ export function intrinsicRequires(op Intrinsic) returns Precondition
 		intrRawVectorSha512Su1 or
 		intrRawCpuid or
 		intrRawCpuFeaturesAddress or
+		intrRawHashStateAddress or
 		intrRawXgetbv or
 		intrRawAvx2Level or
 		intrRawFrameBuffer or
@@ -3384,9 +3388,9 @@ export function intrinsicCountEffect(op Intrinsic) returns CountEffect
 		intrHeapScavenge or
 		intrHashSeed or
 		intrHashSeedDraw or
-		intrHashWord or
 		intrHashBytes or
 		intrHashStringBytes or
+		intrHashText or
 		intrElementsHashAsStorage or
 		intrHashArrayStorage or
 		intrHashCharacter or
@@ -3580,6 +3584,7 @@ export function intrinsicCountEffect(op Intrinsic) returns CountEffect
 		intrRawVectorSha512Su1 or
 		intrRawCpuid or
 		intrRawCpuFeaturesAddress or
+		intrRawHashStateAddress or
 		intrRawXgetbv or
 		intrRawAvx2Level or
 		intrRawFrameBuffer or
@@ -4121,9 +4126,9 @@ export function intrinsicMeasure(op Intrinsic) returns MeasureKind
 		intrHeapScavenge or
 		intrHashSeed or
 		intrHashSeedDraw or
-		intrHashWord or
 		intrHashBytes or
 		intrHashStringBytes or
+		intrHashText or
 		intrElementsHashAsStorage or
 		intrHashArrayStorage or
 		intrHashCharacter or
@@ -4317,6 +4322,7 @@ export function intrinsicMeasure(op Intrinsic) returns MeasureKind
 		intrRawVectorSha512Su1 or
 		intrRawCpuid or
 		intrRawCpuFeaturesAddress or
+		intrRawHashStateAddress or
 		intrRawXgetbv or
 		intrRawAvx2Level or
 		intrRawFrameBuffer or
@@ -4808,9 +4814,9 @@ export function intrinsicWidth(op Intrinsic) returns Count
 		intrHeapScavenge or
 		intrHashSeed or
 		intrHashSeedDraw or
-		intrHashWord or
 		intrHashBytes or
 		intrHashStringBytes or
+		intrHashText or
 		intrElementsHashAsStorage or
 		intrHashArrayStorage or
 		intrHashCharacter or
@@ -5004,6 +5010,7 @@ export function intrinsicWidth(op Intrinsic) returns Count
 		intrRawVectorSha512Su1 or
 		intrRawCpuid or
 		intrRawCpuFeaturesAddress or
+		intrRawHashStateAddress or
 		intrRawXgetbv or
 		intrRawAvx2Level or
 		intrRawFrameBuffer or
@@ -5515,9 +5522,9 @@ export function rawCallInstead(b Builtins, owner TypeID, name String) returns Op
 		if name == "scavengeMemory" then return Option.some("HeapStats.scavenge()")
 		if name == "hashSeed" then return Option.some("Hasher.create()")
 		if name == "drawHashSeed" then return Option.some("HashSeed.random()")
-		if name == "hashWord" then return Option.some("a Hasher's combine(value)")
 		if name == "hashBytes" then return Option.some("a Hasher's combineBytes(bytes)")
 		if name == "hashBytes" then return Option.some("a Hasher's combineBytes(bytes)")
+		if name == "hashText" then return Option.some("a String's hash()")
 		if name == "elementsHashAsStorage" then return Option.some("it has no public replacement")
 		if name == "hashArrayStorage" then return Option.some("it has no public replacement")
 		if name == "hashCharacter" then return Option.some("the character's hash()")
@@ -8637,26 +8644,26 @@ function declareBuiltinsMethodsPart6(mutates tt TypeSlot, reads TypeTable, mutat
 	_ = registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: b.builtinsTy, op: Intrinsic.intrHeapScavenge, name: "scavengeMemory", isStatic: true, selfConv: Convention.convLet, ret: b.countTy, params: ParamSpecList.create(0), listed: true)
 	_ = registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: b.builtinsTy, op: Intrinsic.intrHashSeed, name: "hashSeed", isStatic: true, selfConv: Convention.convLet, ret: b.hashDigestTy, params: ParamSpecList.create(0), listed: true)
 	_ = registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: b.builtinsTy, op: Intrinsic.intrHashSeedDraw, name: "drawHashSeed", isStatic: true, selfConv: Convention.convLet, ret: b.hashDigestTy, params: ParamSpecList.create(0), listed: true)
-	var ps311 = ParamSpecList.create(0)
-	ps311.push(ParamSpec.make("_", ty: b.hashDigestTy, conv: Convention.convLet))
-	ps311.push(ParamSpec.make("_", ty: b.hashDigestTy, conv: Convention.convLet))
-	_ = registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: b.builtinsTy, op: Intrinsic.intrHashWord, name: "hashWord", isStatic: true, selfConv: Convention.convLet, ret: b.hashDigestTy, params: ps311, listed: true)
-	let ty312 = instantiateType(tt, reads: reads, origin: b.arrayOrigin, args: TypeIDList from [b.byteTy])
-	var ps313 = ParamSpecList.create(0)
-	var spec314 = ParamSpec.ofByteBuffer("_", ty: ty312, conv: Convention.convLet)
-	spec314.brand = b.byteArrayBrand
-	ps313.push(spec314)
-	ps313.push(ParamSpec.make("_", ty: b.elementIndexTy, conv: Convention.convLet))
-	ps313.push(ParamSpec.make("_", ty: b.elementIndexTy, conv: Convention.convLet))
-	ps313.push(ParamSpec.make("_", ty: b.hashDigestTy, conv: Convention.convLet))
-	_ = registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: b.builtinsTy, op: Intrinsic.intrHashBytes, name: "hashBytes", isStatic: true, selfConv: Convention.convLet, ret: b.hashDigestTy, params: ps313, listed: true)
-	var ps315 = ParamSpecList.create(0)
-	ps315.push(ParamSpec.make("_", ty: b.stringTy, conv: Convention.convLet))
-	ps315.push(ParamSpec.make("_", ty: b.elementIndexTy, conv: Convention.convLet))
-	ps315.push(ParamSpec.make("_", ty: b.elementIndexTy, conv: Convention.convLet))
-	ps315.push(ParamSpec.make("_", ty: b.hashDigestTy, conv: Convention.convLet))
-	let f316 = registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: b.builtinsTy, op: Intrinsic.intrHashStringBytes, name: "hashBytes", isStatic: true, selfConv: Convention.convLet, ret: b.hashDigestTy, params: ps315, listed: false)
-	b.hashStringBytesFunc = f316
+	let ty311 = instantiateType(tt, reads: reads, origin: b.arrayOrigin, args: TypeIDList from [b.byteTy])
+	var ps312 = ParamSpecList.create(0)
+	var spec313 = ParamSpec.ofByteBuffer("_", ty: ty311, conv: Convention.convLet)
+	spec313.brand = b.byteArrayBrand
+	ps312.push(spec313)
+	ps312.push(ParamSpec.make("_", ty: b.elementIndexTy, conv: Convention.convLet))
+	ps312.push(ParamSpec.make("_", ty: b.elementIndexTy, conv: Convention.convLet))
+	ps312.push(ParamSpec.make("_", ty: b.hashDigestTy, conv: Convention.convLet))
+	_ = registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: b.builtinsTy, op: Intrinsic.intrHashBytes, name: "hashBytes", isStatic: true, selfConv: Convention.convLet, ret: b.hashDigestTy, params: ps312, listed: true)
+	var ps314 = ParamSpecList.create(0)
+	ps314.push(ParamSpec.make("_", ty: b.stringTy, conv: Convention.convLet))
+	ps314.push(ParamSpec.make("_", ty: b.elementIndexTy, conv: Convention.convLet))
+	ps314.push(ParamSpec.make("_", ty: b.elementIndexTy, conv: Convention.convLet))
+	ps314.push(ParamSpec.make("_", ty: b.hashDigestTy, conv: Convention.convLet))
+	let f315 = registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: b.builtinsTy, op: Intrinsic.intrHashStringBytes, name: "hashBytes", isStatic: true, selfConv: Convention.convLet, ret: b.hashDigestTy, params: ps314, listed: false)
+	b.hashStringBytesFunc = f315
+	var ps316 = ParamSpecList.create(0)
+	ps316.push(ParamSpec.make("_", ty: b.stringTy, conv: Convention.convLet))
+	ps316.push(ParamSpec.make("_", ty: b.hashDigestTy, conv: Convention.convLet))
+	_ = registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: b.builtinsTy, op: Intrinsic.intrHashText, name: "hashText", isStatic: true, selfConv: Convention.convLet, ret: b.hashDigestTy, params: ps316, listed: true)
 	_ = registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: b.builtinsTy, op: Intrinsic.intrElementsHashAsStorage, name: "elementsHashAsStorage", isStatic: true, selfConv: Convention.convLet, ret: b.boolTy, params: ParamSpecList.create(0), listed: true)
 	let ty317 = instantiateType(tt, reads: reads, origin: b.arrayOrigin, args: TypeIDList from [b.byteTy])
 	var ps318 = ParamSpecList.create(0)
@@ -9634,6 +9641,7 @@ function declareRawMethodsPart2(mutates tt TypeSlot, reads TypeTable, mutates ft
 	ps98.push(ParamSpec.make("register", ty: b.countTy, conv: Convention.convLet))
 	_ = registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: b.rawTy, op: Intrinsic.intrRawCpuid, name: "cpuid", isStatic: true, selfConv: Convention.convLet, ret: b.countTy, params: ps98, listed: true)
 	_ = registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: b.rawTy, op: Intrinsic.intrRawCpuFeaturesAddress, name: "cpuFeaturesAddress", isStatic: true, selfConv: Convention.convLet, ret: b.countTy, params: ParamSpecList.create(0), listed: true)
+	_ = registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: b.rawTy, op: Intrinsic.intrRawHashStateAddress, name: "hashStateAddress", isStatic: true, selfConv: Convention.convLet, ret: b.countTy, params: ParamSpecList.create(0), listed: true)
 	var ps99 = ParamSpecList.create(0)
 	ps99.push(ParamSpec.make("index", ty: b.countTy, conv: Convention.convLet))
 	_ = registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: b.rawTy, op: Intrinsic.intrRawXgetbv, name: "xgetbv", isStatic: true, selfConv: Convention.convLet, ret: b.countTy, params: ps99, listed: true)
@@ -9695,13 +9703,13 @@ function declareRawMethodsPart2(mutates tt TypeSlot, reads TypeTable, mutates ft
 	var ps108 = ParamSpecList.create(0)
 	ps108.push(ParamSpec.make("at", ty: b.countTy, conv: Convention.convLet))
 	_ = registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: b.rawTy, op: Intrinsic.intrRawStoreVectorRegisters, name: "storeVectorRegisters", isStatic: true, selfConv: Convention.convLet, ret: b.countTy, params: ps108, listed: true)
-	var ps109 = ParamSpecList.create(0)
-	ps109.push(ParamSpec.make("name", ty: b.stringTy, conv: Convention.convLet))
-	_ = registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: b.rawTy, op: Intrinsic.intrRawCodeAddress, name: "codeAddress", isStatic: true, selfConv: Convention.convLet, ret: b.countTy, params: ps109, listed: true)
 end 'declareRawMethodsPart2'
 
 // declareRawMethodsPart3 is part 3 of the rows of declareRawMethods (partLines).
 function declareRawMethodsPart3(mutates tt TypeSlot, reads TypeTable, mutates ft FuncSlot, funcReads FuncTable, mutates std ParsedModule, mutates b Builtins, mutates funcMap FuncIDMap)
+	var ps109 = ParamSpecList.create(0)
+	ps109.push(ParamSpec.make("name", ty: b.stringTy, conv: Convention.convLet))
+	_ = registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: b.rawTy, op: Intrinsic.intrRawCodeAddress, name: "codeAddress", isStatic: true, selfConv: Convention.convLet, ret: b.countTy, params: ps109, listed: true)
 	var ps110 = ParamSpecList.create(0)
 	ps110.push(ParamSpec.make("code", ty: b.countTy, conv: Convention.convLet))
 	_ = registerMethodOn(tt, reads: reads, ft: ft, funcReads: funcReads, std: std, owner: b.rawTy, op: Intrinsic.intrRawCallHost, name: "callHost0", isStatic: true, selfConv: Convention.convLet, ret: b.countTy, params: ps110, listed: true)
