@@ -1374,6 +1374,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-23 14:49:30 | 47d15ee2 | fuzz makes two hot loops in a row, and the same two inside an outer loop | 384394 | 6843 | 8025 | 7882 | 17599012 | 1564.4 | 1637.4 | eric-pc x64-windows | C2 +17.0% since a255eb91, Cached +33.8% since c1b215c0, Peak MB +3.0% since 9fc50c13, Lint +12.5% since d7941d06 | 5235 | 91227 | 3.9 | 1.7 | 0.8 | 18636 | — | 191808430422 (index 99.796136, b7fe02dd) |
 | 2026-12-23 15:05:08 | 4179e2d1 | The server tests are a part of the gate, which x64 Windows runs in a job of its own | 384394 | 6619 | 7768 | 7665 | 17599012 | 1557.0 | 1631.9 | eric-pc x64-windows | C2 +13.8% since a255eb91, Cached +30.7% since c1b215c0, Peak MB +2.5% since 9fc50c13, Lint +9.9% since d7941d06 | 5113 | 91227 | 0.4 | 0.6 | 1.4 | 18214 | — | 191812162273 (index 99.846545, 47d15ee2) |
 | 2026-12-23 15:11:03 | 6bdddc27 | Give built-in functions one source of help for hover and the reference | 384670 | 6874 | 7924 | 7950 | 17618532 | 1558.2 | 1627.3 | eric-pc x64-windows | C2 +17.9%, Cached +29.8% since c1b215c0, Peak MB +2.5% since 9fc50c13, Lint +13.1% since d7941d06 | 5080 | 91227 | 2.0 | 1.9 | 0.3 | 18758 | — | 192171561106 (index 99.851253, 4179e2d1) |
+| 2026-12-23 15:24:03 | e8974657 | Share the selector's register operation for string views | 385433 | 7043 | 8186 | 8037 | 17644196 | 1573.4 | 1643.7 | eric-pc x64-windows | C2 +19.0% since 6bdddc27, Cached +33.0% since c1b215c0, Peak MB +3.4% since 9fc50c13, Lint +12.9% since d7941d06 | 5213 | 91227 | 4.4 | 0.5 | 1.4 | 18751 | — | 193218133909 (index 100.172479, 6bdddc27) |
 
 ## Accepted rises
 
@@ -1907,6 +1908,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-23 14:49:30 | 47d15ee2 | eric-pc x64-windows | 6 | 84463572 | 11267.3 | 13859 | 1208.3 | 2.021 | 1.89 | 1.81 | — | 62123993 | 2.026 |
 | 2026-12-23 15:05:08 | 4179e2d1 | eric-pc x64-windows | 6 | 84463572 | 11267.3 | 13140 | 1209.1 | 2.021 | 2.05 | 1.82 | — | 62123993 | 2.026 |
 | 2026-12-23 15:11:03 | 6bdddc27 | eric-pc x64-windows | 6 | 84463572 | 11267.3 | 13765 | 1209.2 | 2.021 | 2.33 | 1.83 | — | 62123993 | 2.026 |
+| 2026-12-23 15:24:03 | e8974657 | eric-pc x64-windows | 6 | 84613532 | 11273.6 | 13343 | 1208.0 | 2.021 | 2.14 | 1.84 | — | 62249470 | 2.026 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
