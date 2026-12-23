@@ -1,0 +1,85 @@
+// A promise and the owner of a service are never dropped, so one computed for a call is refused where the handler of a later
+// argument returns, jumps or throws past it, after it waited too. A throw to a try around the handler leaves it to the call.
+// unsupported-targets: wasm32-wasi
+typealias Num = int(0 to 1000)
+
+typealias Length = Promise with Num
+
+enum Boom implements Error
+	bang
+end 'Boom'
+
+service Worker
+	var id as Num
+
+	static function create(id Num) returns Self
+		return Self{id: id}
+	end 'create'
+
+	export function work()
+		print("worker {self.id}\n")
+	end 'work'
+end 'Worker'
+
+function risky(fail bool) returns Num throws Boom
+	if fail then throw Boom.bang
+	return 7
+end 'risky'
+
+function add(n Num) returns Num throws Boom
+	return try n + 1 otherwise panic("small")
+end 'add'
+
+function length(n Num) returns Num
+	return n
+end 'length'
+
+function take(consumes promise Length, n Num)
+	print("{await promise} {n}\n")
+end 'take'
+
+function release(consumes worker Worker.owner, n Num)
+	worker.handle.shutdown()
+	worker.wait()
+	print("{n}\n")
+end 'release'
+
+function returnsPastAPromise()
+	take(async length(1), n: try risky(true) otherwise 'failed'
+		sleep(1)
+		return
+	end 'failed')
+end 'returnsPastAPromise'
+
+function breaksPastAnOwner()
+	for i in 0 upto 2 'each'
+		release(spawn Worker.create(i), n: try risky(i == 1) otherwise break 'each')
+	end 'each'
+end 'breaksPastAnOwner'
+
+function throwsPastAnOwner() throws Boom
+	release(spawn Worker.create(1), n: try risky(true) otherwise 'failed'
+		sleep(1)
+		throw Boom.bang
+	end 'failed')
+end 'throwsPastAnOwner'
+
+function leavesThemToTheCall()
+	take(async length(1), n: try add(try risky(true) otherwise 'failed'
+		sleep(1)
+		throw Boom.bang
+	end 'failed') otherwise 0)
+	release(spawn Worker.create(1), n: try add(try risky(true) otherwise 'failed'
+		sleep(1)
+		throw Boom.bang
+	end 'failed') otherwise 0)
+end 'leavesThemToTheCall'
+
+function main() returns ExitCode
+	leavesThemToTheCall()
+	return 0
+end 'main'
+
+// expect-error: E3919 at 48:7 containing the 'return' at line 50
+// expect-error: E3919 at 56:11 containing the 'break' at line 56
+// expect-error: E3919 at 61:10 containing a failure at line 63

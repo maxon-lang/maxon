@@ -324,7 +324,11 @@ function consume(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState,
 		return refusedMove(o, e: e, s: out)
 	end 'element'
 	if constant then o.constantTakes.push(OwnTake.make(path.root, e: e))
-	if path.steps.count() > 0 then return movePart(o, p: p, ms: ms, e: e, path: path, dest: dest, s: out)
+	let staleMark = o.stale.count()
+	if path.steps.count() > 0 'part'
+		let parted = movePart(o, p: p, ms: ms, e: e, path: path, dest: dest, s: out)
+		return moveMade(o, p: p, ms: ms, mark: staleMark, s: parted)
+	end 'part'
 	if o.c.typing.localAt(path.root as Count).isSelf and ast.funcEntry(ms.funcs, funcReads: p.funcs, f: o.fn).isDestructor and dest.kind != OwnDestKind.destDestructor and dest.kind != OwnDestKind.destMatch 'destructor'
 		fail(o, p: p, site: site, code: diag.errDestructorMisuse, msg: "'self' is moved into {dest.text()}, but inside a destructor it may only be passed whole to another destructor of its type, which ends it there; move its fields out instead, or call a destructor")
 		return refusedMove(o, e: e, s: out)
@@ -338,11 +342,16 @@ function consume(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState,
 	var copied = 0 as ast.NodeID
 	if copiesAtMove(dest.kind) and canCopy(o, p: p, ms: ms, t: t) then copied = e
 	let moved = withFact(withChanges(o, s: released), fact: OwnFact.movedAt(path.root, site: site, e: copied, dest: dest))
-	// A move outside every call's arguments leaves the lets that held the value stale at once: what reads one later in the
-	// statement, a payload of a match on the value among it, reads what moved.
-	if o.arguing == 0 then return applyStale(o, p: p, ms: ms, mark: 0 as Count, args: ast.NodeIDList.create(0), s: moved)
-	return moved
+	return moveMade(o, p: p, ms: ms, mark: staleMark, s: moved)
 end 'consume'
+
+// moveMade is the state s after a move that queued the changes since mark. One that no call and no literal waits to take
+// leaves the lets that held the value stale at once: what reads one later in the statement, a payload of a match on the value
+// among it, reads what moved.
+function moveMade(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, mark Count, consumes s OwnState) returns OwnState
+	if o.arguing > 0 then return s
+	return applyStale(o, p: p, ms: ms, mark: mark, args: ast.NodeIDList.create(0), s: s)
+end 'moveMade'
 
 // constantMustCopy is whether a take of the constant at path cannot move it, and so copies it: a closure keeps what it
 // captured, a lazy argument and a parallel loop's iteration move nothing from around them, and a place that is held may not
@@ -1059,7 +1068,7 @@ function refusedByHeld(mutates o Ownership, p ast.Project, mutates ms ast.Module
 		if o.projectionAt(i).kind == OwnProjectionKind.projectCapture and (ofPart or path.steps.count() > 0) then continue 'each'
 		let pr = o.projectionAt(i).clone()
 		if pr.lender != ast.noLocal 'lent'
-			if lentChanged(o, p: p, ms: ms, holder: pr.lender, lender: pathText(o, p: p, ms: ms, path: pr.subject), bound: pr.bound, site: site, moves: not byChange) then return true
+			if lentChanged(o, p: p, ms: ms, holder: pr.lender, lender: pathText(o, p: p, ms: ms, path: pr.subject), path: path, bound: pr.bound, site: site, moves: not byChange) then return true
 			continue 'each'
 		end 'lent'
 		if byChange and keepsItsPlace(o, p: p, ms: ms, pr: pr) then continue 'each'
@@ -1087,11 +1096,11 @@ function keepsItsPlace(o Ownership, p ast.Project, ms ast.ModuleState, pr OwnPro
 	return pr.subject.steps.get(0).kind == StepKind.stepField
 end 'keepsItsPlace'
 
-// lentChanged is a change at site of lender, the place that holder, a let or a var bound to a borrowed result at bound (0
-// where nothing binds it there), holds. Where something holds holder itself, the change is refused at once, and
+// lentChanged is a change at site of path, which overlaps lender, the place that holder, a let or a var bound to a borrowed
+// result at bound (0 where nothing binds it there), holds. Where something holds holder itself, the change is refused at once, and
 // lentChanged says so; otherwise holder, and each let that it lends to in turn, is queued to be stale once the call that
 // makes the change has all its arguments (applyStale). moves is whether the change moves the place.
-function lentChanged(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, holder ast.LocalID, lender String, bound ast.NodeID, site diag.U32, moves bool) returns bool
+function lentChanged(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, holder ast.LocalID, lender String, path AccessPath, bound ast.NodeID, site diag.U32, moves bool) returns bool
 	var stale = ast.LocalIDList.create(0)
 	stale.push(holder)
 	var next = 0 as Count
@@ -1102,12 +1111,44 @@ function lentChanged(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSt
 			if not o.probing then failLentHeld(o, p: p, ms: ms, site: site, place: lender, holder: o.c.typing.localAt(local as Count).name.clone(), why: held.unwrap(), bound: bound)
 			return true
 		end 'held'
-		if not o.probing then o.stale.push(OwnStale.make(local, site: site, place: lender.clone(), bound: bound if local == holder else 0 as ast.NodeID, moves: moves))
+		if not o.probing 'queued'
+			o.stale.push(OwnStale.make(local, site: site, place: lender.clone(), path: path.clone(), bound: bound if local == holder else 0 as ast.NodeID, moves: moves, number: o.queued))
+			o.queued = table.successor(o.queued)
+		end 'queued'
 		lendsOn(o, p: p, ms: ms, local: local, into: stale)
 		next = next + 1
 	end 'lets'
 	return false
 end 'lentChanged'
+
+// withRenewal is the state s where local, a let or a var bound to a borrowed result, has just been given e, with what that says
+// of the changes queued so far (OwnRenewal). A place that a move took cannot be read until it has another value, so what a
+// place itself lends lies in nothing they took, and what a let or a var lends lies where that one's value does. Any other
+// value may stand for a place it was made from, so what it lends is held to every one of them.
+function withRenewal(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, local ast.LocalID, e ast.NodeID, consumes s OwnState) returns OwnState
+	if s.dead or (o.stale.isEmpty() and s.renewed.isEmpty()) then return s
+	var past = o.queued
+	for path in lentPaths(o, p: p, ms: ms, e: e) 'lenders'
+		let from = givenPast(o, p: p, ms: ms, lender: path.root, s: s)
+		if from < past then past = from
+	end 'lenders'
+	var renewed = OwnRenewals.create(0)
+	for r in s.renewed 'others'
+		if r.local != local then renewed.push(OwnRenewal.make(r.local, past: r.past))
+	end 'others'
+	if past > 0 then renewed.push(OwnRenewal.make(local, past: past))
+	var out = s
+	out.renewed = renewed
+	return out
+end 'withRenewal'
+
+// givenPast is how many of the changes queued so far what the local lender lends now came after (withRenewal).
+function givenPast(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, lender ast.LocalID, s OwnState) returns Count
+	let entry = o.c.typing.localAt(lender as Count).clone()
+	if isLentLet(ms.tree(), l: entry) then return renewedPast(s.renewed, local: lender)
+	if o.standIns.has(lender as Count) or holdsBorrowOf(o, p: p, ms: ms, t: entry.ty) then return 0 as Count
+	return o.queued
+end 'givenPast'
 
 // lendsOn adds to into each let bound to a borrowed result that holds a place of the let local, which a change that makes
 // local stale makes stale as well, as a let lent from a lent tuple's element holds the element.
@@ -1160,11 +1201,9 @@ function heldText(kind OwnProjectionKind, name String, holder String) returns St
 	end 'k'
 end 'heldText'
 
-// capturedBy is whether the expression e is a function value, a closure or a cast of one, that borrows the let local.
+// capturedBy is whether the expression e writes a closure (makesClosure) that borrows the let local.
 function capturedBy(mutates o Ownership, p ast.Project, ms ast.ModuleState, e ast.NodeID, local ast.LocalID) returns bool
-	let k = ms.tree().kindOf(e)
-	if k != ast.NodeKind.closureExpr and k != ast.NodeKind.castExpr then return false
-	return borrowsOf(o, p: p, ms: ms, e: e).roots.contains(local)
+	return makesClosure(ms.tree(), e: e) and borrowsOf(o, p: p, ms: ms, e: e).roots.contains(local)
 end 'capturedBy'
 
 // passesLent is whether a call takes a borrow of the let local among the arguments args: an argument that is a place of
@@ -1182,38 +1221,124 @@ end 'passesLent'
 
 // applyStale makes stale each let queued since mark (lentChanged): from here on a read of it is refused at the change.
 // The change is refused at once where the call that makes it, whose receiver and arguments args are, takes the let as
-// well, or a coroutine reads it until its promise is awaited.
+// well (lentEnded).
 function applyStale(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, mark Count, args ast.NodeIDList, consumes s OwnState) returns OwnState
-	if o.stale.count() <= mark then return s
 	var out = s
 	for i in mark upto o.stale.count() 'each'
-		let st = o.staleAt(i).clone()
-		let holder = o.c.typing.localAt(st.local as Count).name.clone()
-		var why = ""
-		if passesLent(o, p: p, ms: ms, args: args, local: st.local) 'passed'
-			why = "'{holder}' is passed to this call as well"
-		end 'passed' else if lentToCoroutine(out, local: st.local) 'coroutine'
-			why = "'{holder}' is lent to the coroutine of an `async` call until its promise is awaited"
-		end 'coroutine'
-		if why != "" 'held'
-			failLentHeld(o, p: p, ms: ms, site: st.site, place: st.place, holder: holder, why: why, bound: st.bound)
-			continue 'each'
-		end 'held'
-		out = madeStale(o, change: st, s: out)
+		let change = o.staleAt(i).clone()
+		out = lentEnded(o, p: p, ms: ms, change: change, args: args, by: OwnProjectionKind.projectArgument, s: out)
 	end 'each'
 	truncate(o.stale, mark: mark)
 	return out
 end 'applyStale'
 
-// withFlightEnded is the state s on a path that never runs what the values moved since mark are in flight to, and so ends
-// them: what was lent from one is stale there, while the call that takes it still waits for its arguments elsewhere.
-function withFlightEnded(mutates o Ownership, mark Count, consumes s OwnState) returns OwnState
+// endTemporaries is the state s where a scope of a part of a statement ends, begun when mark changes were queued: what moved
+// into a temporary of the scope ends with it (OwnStale.temporary), whatever waits for value, which the scope gives and which
+// may not hold what that lent.
+function endTemporaries(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, mark Count, value ast.NodeID, consumes s OwnState) returns OwnState
+	if o.stale.count() <= mark then return s
+	let given = ownType(o, node: value)
+	let borrows = holdsBorrowOf(o, p: p, ms: ms, t: given) or ast.hasTypeKind(ms.types, reads: p.types, t: given, kind: ast.TypeKind.funcTy)
 	var out = s
-	for i in mark upto o.stale.count() 'each'
-		if o.staleAt(i).moves then out = madeStale(o, change: o.staleAt(i).clone(), s: out)
+	for change in takeStale(o, mark: mark) 'each'
+		if change.temporary 'ends'
+			out = lentEnded(o, p: p, ms: ms, change: change, args: ast.NodeIDList from [value if borrows else 0 as ast.NodeID], by: OwnProjectionKind.projectLent, s: out)
+		end 'ends' else 'goesOn'
+			o.stale.push(change.clone())
+		end 'goesOn'
 	end 'each'
 	return out
+end 'endTemporaries'
+
+// withFlightEnded is the state s past a way out that never runs what the values moved since mark are in flight to, and so
+// ends them: what was lent from one is stale there, while the call that takes it still waits for its arguments elsewhere. The
+// way out is refused where a coroutine still reads what one lent, also through a let bound after the move.
+function withFlightEnded(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, mark Count, consumes s OwnState) returns OwnState
+	if o.stale.count() <= mark then return s
+	var out = s
+	for i in mark upto o.stale.count() 'each'
+		let change = o.staleAt(i).clone()
+		if change.mayTake(change.local, s: out) then out = madeStale(o, change: change, s: out)
+	end 'each'
+	for lend in out.lends.clone() 'lends'
+		if lend.root == ast.noLocal then continue 'lends'
+		var read = OwnBorrows.new()
+		read.add("", root: lend.root, changes: false)
+		read.inherits.push(lend.root)
+		let standing = standingBorrows(o, p: p, ms: ms, b: read, from: 0 as diag.U32, s: out)
+		match consumes endedInFlight(o, p: p, ms: ms, mark: mark, locals: standing.met, s: out) 'ended'
+			some(change) then refuseReadByCoroutine(o, p: p, ms: ms, change: change)
+			none then continue 'lends'
+		end 'ended'
+	end 'lends'
+	return out
 end 'withFlightEnded'
+
+// lentEnded is the state s where change is made: the let it leaves stale is so from there on, and one that a value of args
+// holds, for which by says what takes it (heldText), or that a coroutine still reads there, refuses the change.
+function lentEnded(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, change OwnStale, args ast.NodeIDList, by OwnProjectionKind, consumes s OwnState) returns OwnState
+	if not change.reaches(change.local, s: s) or refusedBeside(o, p: p, ms: ms, change: change, args: args, by: by) then return s
+	if lentToCoroutine(s, local: change.local) 'coroutine'
+		refuseReadByCoroutine(o, p: p, ms: ms, change: change)
+		return s
+	end 'coroutine'
+	return madeStale(o, change: change, s: s)
+end 'lentEnded'
+
+// refusedBeside refuses change where a value of args, taken as by says, holds the let that it leaves stale, and is whether one
+// does.
+function refusedBeside(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, change OwnStale, args ast.NodeIDList, by OwnProjectionKind) returns bool
+	if not passesLent(o, p: p, ms: ms, args: args, local: change.local) then return false
+	let holder = o.c.typing.localAt(change.local as Count).name.clone()
+	failLentHeld(o, p: p, ms: ms, site: change.site, place: change.place, holder: holder, why: heldText(by, name: holder, holder: ""), bound: change.bound)
+	return true
+end 'refusedBeside'
+
+// refuseReadByCoroutine refuses change, whose let a coroutine reads until its promise is awaited.
+function refuseReadByCoroutine(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, change OwnStale)
+	let holder = o.c.typing.localAt(change.local as Count).name.clone()
+	failLentHeld(o, p: p, ms: ms, site: change.site, place: change.place, holder: holder, why: "'{holder}' is lent to the coroutine of an `async` call until its promise is awaited", bound: change.bound)
+end 'refuseReadByCoroutine'
+
+// endedInFlight is the change queued since mark that took what one of locals lies in, in the state s, where that is a let or a
+// var bound to a borrowed result, as the change of that local, or none: a way out that ends what moved since then ends that
+// too (withFlightEnded), also where the local was bound after the move, to what another let was lent.
+function endedInFlight(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, mark Count, locals ast.LocalIDList, s OwnState) returns Option with OwnStale
+	for local in locals 'locals'
+		for i in mark upto o.stale.count() 'changes'
+			var change = o.staleAt(i).clone()
+			if not change.mayTake(local, s: s) then continue 'changes'
+			if change.local == local then return Option.some(change)
+			for j in 0 upto o.projections.count() 'holds'
+				if o.projectionAt(j).lender != local or not projectionOverlaps(o, p: p, ms: ms, index: j, path: change.path) then continue 'holds'
+				change.local = local
+				change.bound = o.projectionAt(j).bound
+				return Option.some(change)
+			end 'holds'
+		end 'changes'
+	end 'locals'
+	return Option.none
+end 'endedInFlight'
+
+// beginTaking starts the arguments of a call or the parts of a literal, which it takes once all are evaluated: a change that
+// one makes waits for it (Ownership.arguing). It gives how many changes were queued before.
+function beginTaking(mutates o Ownership) returns Count
+	o.arguing = table.successor(o.arguing)
+	return o.stale.count()
+end 'beginTaking'
+
+// endLiteral ends the parts of a literal that beginTaking began. A part may not hold what another part lent, since the two
+// may part again. Inside what a call or a literal around it takes, the literal is in flight with what moved into it, so what
+// that lent may be read until that one runs.
+function endLiteral(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, mark Count, parts ast.NodeIDList, consumes s OwnState) returns OwnState
+	o.arguing = table.predecessor(o.arguing)
+	for change in takeStale(o, mark: mark) 'each'
+		if change.reaches(change.local, s: s) and refusedBeside(o, p: p, ms: ms, change: change, args: parts, by: OwnProjectionKind.projectLiteral) then continue 'each'
+		o.stale.push(change.clone())
+	end 'each'
+	if o.arguing > 0 then return s
+	return applyStale(o, p: p, ms: ms, mark: mark, args: ast.NodeIDList.create(0), s: s)
+end 'endLiteral'
 
 // madeStale is the state s after change, which leaves its let stale.
 function madeStale(mutates o Ownership, change OwnStale, consumes s OwnState) returns OwnState
@@ -1430,9 +1555,13 @@ function closedConflict(mutates o Ownership, p ast.Project, mutates ms ast.Modul
 	fail(o, p: p, site: site, code: diag.errExclusivity, msg: msg)
 end 'closedConflict'
 
-// expr is an expression whose value is only read: a fresh value is a temporary that is dropped when the statement ends.
+// expr is an expression whose value is only read: a fresh value is a temporary that is dropped when the innermost scope ends.
 function expr(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, consumes s OwnState) returns OwnState
+	let staleMark = o.stale.count()
 	let out = eval(o, p: p, ms: ms, e: e, s: s)
+	for i in staleMark upto o.stale.count() 'kept'
+		o.stale.get(i).temporary = true
+	end 'kept'
 	requireTemporaryDroppable(o, p: p, ms: ms, e: e, site: offsetOfOwn(o, p: p, ms: ms, node: e), s: out, kind: OwnDropKind.dropTemporary)
 	return out
 end 'expr'
@@ -1636,9 +1765,11 @@ function operatorOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSt
 	let r = ast.binaryExprR(ms.tree(), id: e)
 	if (op == "and" or op == "or") and ownType(o, node: e) == p.builtins.boolTy 'logical'
 		// The right operand runs only when the left one does not decide.
+		let staleMark = o.stale.count()
 		enterScope(o, block: false)
-		let right = expr(o, p: p, ms: ms, e: r, s: s.clone())
+		let read = expr(o, p: p, ms: ms, e: r, s: s.clone())
 		leaveScope(o)
+		let right = endTemporaries(o, p: p, ms: ms, mark: staleMark, value: r, s: read)
 		return join(o, p: p, ms: ms, a: s, b: right)
 	end 'logical'
 	let held = o.projections.count()
@@ -1670,19 +1801,24 @@ end 'recovers'
 function condExprOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, consumes s OwnState) returns OwnState
 	let cond = expr(o, p: p, ms: ms, e: ast.condExprCond(ms.tree(), id: e), s: s)
 	let mark = o.inFlight.count()
-	let yes = branchOwn(o, p: p, ms: ms, value: ast.condExprThen(ms.tree(), id: e), s: cond.clone())
+	let yes = sideOwn(o, p: p, ms: ms, value: ast.condExprThen(ms.tree(), id: e), dest: OwnDest.of(OwnDestKind.destBranch), side: condSide, s: cond.clone())
 	land(o, mark: mark)
-	let no = branchOwn(o, p: p, ms: ms, value: ast.condExprElse(ms.tree(), id: e), s: cond)
+	let no = sideOwn(o, p: p, ms: ms, value: ast.condExprElse(ms.tree(), id: e), dest: OwnDest.of(OwnDestKind.destBranch), side: condSide, s: cond)
 	return join(o, p: p, ms: ms, a: yes, b: no)
 end 'condExprOwn'
 
-function branchOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, value ast.NodeID, consumes s OwnState) returns OwnState
+let condSide = "this branch of the conditional"
+
+// sideOwn moves value, what one side of an expression gives, to dest, in a scope of its own, which drops what making it needs.
+// side names it in a refusal.
+function sideOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, value ast.NodeID, consumes dest OwnDest, side String, consumes s OwnState) returns OwnState
+	let staleMark = o.stale.count()
 	enterScope(o, block: false)
-	let out = consume(o, p: p, ms: ms, e: value, dest: OwnDest.of(OwnDestKind.destBranch), s: s)
-	requireOutlivesScope(o, p: p, ms: ms, value: value, scope: "this branch of the conditional")
+	let out = consume(o, p: p, ms: ms, e: value, dest: dest, s: s)
+	requireOutlivesScope(o, p: p, ms: ms, value: value, scope: side)
 	leaveScope(o)
-	return out
-end 'branchOwn'
+	return endTemporaries(o, p: p, ms: ms, mark: staleMark, value: value, s: out)
+end 'sideOwn'
 
 function callExprOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, consumes s OwnState) returns OwnState
 	let call = ownCall(o, node: e).clone()
@@ -1701,12 +1837,13 @@ function callExprOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSt
 		let orig = ast.originOf(ms.types, reads: p.types, t: call.unionTy)
 		var out = s
 		let held = o.projections.count()
+		let staleMark = beginTaking(o)
 		for i in 0 upto call.ordered.count() 'args'
 			let name = ast.typeEntry(ms.types, reads: p.types, t: orig).caseAt(call.unionCase).payloadAt(i).name.clone()
 			out = consumePart(o, p: p, ms: ms, parts: call.ordered, at: i, field: name, s: out)
 		end 'args'
 		release(o, mark: held)
-		return out
+		return endLiteral(o, p: p, ms: ms, mark: staleMark, parts: call.ordered, s: out)
 	end 'unionCtor'
 	if k == ast.CallKind.callFunction or k == ast.CallKind.callStatic or k == ast.CallKind.callMethod or k == ast.CallKind.callBound 'user'
 		return userCall(o, p: p, ms: ms, site: offsetOfOwn(o, p: p, ms: ms, node: e), e: e, call: call, receiver: receiver, s: s)
@@ -1777,18 +1914,17 @@ function passArguments(mutates o Ownership, p ast.Project, mutates ms ast.Module
 	var lazy = false
 	for i in 0 upto call.paramSpecs.count() 'specs'
 		lazy = lazy or call.paramSpecAt(i).has(ast.ParamFlag.lazy)
-		exclusive = exclusive or ast.excludesOtherAccess(call.paramSpecs.get(i).conv) or ms.tree().kindOf(call.orderedAt(i)) == ast.NodeKind.closureExpr
+		exclusive = exclusive or ast.excludesOtherAccess(call.paramSpecs.get(i).conv) or makesClosure(ms.tree(), e: call.orderedAt(i))
 	end 'specs'
 	if exclusive and not ast.intrinsicMayOverlap(call.intrinsic) 'exclusive'
 		requireExclusive(o, p: p, ms: ms, call: call, receiver: receiver)
 	end 'exclusive'
 	let held = o.projections.count()
 	let arguments = o.inFlight.count()
-	let staleMark = o.stale.count()
 	let lazyMark = o.lazyReads.count()
 	let changesMet = o.changesMet
 	if lazy then o.lazyCalls = table.successor(o.lazyCalls)
-	o.arguing = table.successor(o.arguing)
+	let staleMark = beginTaking(o)
 	let outer = exchange(o.initialising, value: ast.LocalIDList.create(0))
 	var out = s
 	let n = call.ordered.count()
@@ -2256,7 +2392,7 @@ end 'readsScalar'
 // mutates, consumes or sets, or that changes a place an earlier argument names: the callee would reach it through both.
 // A later argument meets the closure's hold instead.
 function requireApartFromClosure(mutates o Ownership, p ast.Project, ms ast.ModuleState, e ast.NodeID)
-	if ms.tree().kindOf(e) != ast.NodeKind.closureExpr then return
+	if not makesClosure(ms.tree(), e: e) then return
 	let b = borrowsOf(o, p: p, ms: ms, e: e)
 	for r in 0 upto b.roots.count() 'roots'
 		let path = AccessPath.at(b.roots.get(r))
@@ -2337,6 +2473,7 @@ function structLitOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleS
 	var out = s
 	var unassigned = Unassigned.none()
 	let held = o.projections.count()
+	let staleMark = beginTaking(o)
 	for i in 0 upto lit.ordered.count() 'fields'
 		if lit.ordered.get(i) == 0 'omitted'
 			declareDefault(o, p: p, ms: ms, site: e, place: i)
@@ -2353,6 +2490,7 @@ function structLitOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleS
 		end 'given'
 	end 'fields'
 	release(o, mark: held)
+	out = endLiteral(o, p: p, ms: ms, mark: staleMark, parts: lit.ordered, s: out)
 	if unassigned.count > 0 'refused'
 		fail(o, p: p, site: braceOffset(o.c, p: p, ms: ms, literal: e), code: diag.errFieldNotInitialized, msg: diag.fieldsNotDefinitelyAssigned("s" if unassigned.count > 1 else "", fields: unassigned.names, typeName: declaredNameOfType(p, ms: ms, t: lit.ty), verb: "are" if unassigned.count > 1 else "is", firstField: unassigned.first, literal: "Self\{...\}"))
 	end 'refused'
@@ -2384,16 +2522,18 @@ function deferredLocalAt(o Ownership, node ast.NodeID) returns ast.LocalID
 	return ast.noLocal
 end 'deferredLocalAt'
 
-// collectionLitOwn moves each element, or each key and its value, into the collection in the order they are written.
+// collectionLitOwn moves each element into the collection, or every key and then every value, the order in which lowering
+// computes them (ir.lowerMapLiteralAs).
 function collectionLitOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, consumes s OwnState) returns OwnState
 	let elemsRef = ast.collectionLitExprElemsRef(ms.tree(), id: e)
 	let valuesRef = ast.collectionLitExprValuesRef(ms.tree(), id: e)
 	var out = s
-	for i in 0 upto ms.tree().listLen(elemsRef) 'each'
-		out = consume(o, p: p, ms: ms, e: ms.tree().listAt(elemsRef, index: i) as ast.NodeID, dest: OwnDest.of(OwnDestKind.destLiteral), s: out)
-		if ms.tree().listLen(valuesRef) > 0 'pair'
-			out = consume(o, p: p, ms: ms, e: ms.tree().listAt(valuesRef, index: i) as ast.NodeID, dest: OwnDest.of(OwnDestKind.destLiteral), s: out)
-		end 'pair'
-	end 'each'
-	return out
+	let staleMark = beginTaking(o)
+	for column in ast.U32List from [elemsRef, valuesRef] 'columns'
+		for i in 0 upto ms.tree().listLen(column) 'each'
+			out = consume(o, p: p, ms: ms, e: ms.tree().listAt(column, index: i) as ast.NodeID, dest: OwnDest.of(OwnDestKind.destLiteral), s: out)
+		end 'each'
+	end 'columns'
+	// No collection holds a value that borrows, so no element holds what another lent.
+	return endLiteral(o, p: p, ms: ms, mark: staleMark, parts: ast.NodeIDList.create(0), s: out)
 end 'collectionLitOwn'

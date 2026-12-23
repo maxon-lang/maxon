@@ -1,0 +1,168 @@
+// A literal takes its parts once all are computed, as a call takes its arguments: what a value moved into a part lent is read
+// by the later parts, by the fallback of a try in one and by its handler, whether a whole variable moved or a part of one. What
+// only a way out of a handler moved lends on past the try.
+//> tuple 1 41
+//> names 1 41
+//> record 1 41
+//> union 1 41
+//> list 2
+//> map 2
+//> nested 1 41
+//> handler one, a word long enough to be on the heap
+//> tuple 1 3
+//> handler one, a word long enough to be on the heap
+//> returned 41
+//> part 41 41
+//> kept 1 two, a word long enough to be on the heap
+typealias Num = int(0 to 1000)
+
+typealias Words = Array with String
+
+typealias Rows = Array with Words
+
+typealias Lengths = Map with String, Words
+
+enum Boom implements Error
+	bang
+end 'Boom'
+
+union Held
+	none
+	both(w Words, n Num)
+end 'Held'
+
+type Pair
+	export var w as Words
+	export var n as Num
+
+	static function make(consumes w Words) returns Self
+		let lent = try w.get(0) otherwise panic("none")
+		return Self{w: w, n: try add(try risky(true) otherwise throw Boom.bang) otherwise size(lent)}
+	end 'make'
+end 'Pair'
+
+type Keep
+	export var text as String
+
+	static function make() returns Self
+		return Self{text: "{"one"}, a word long enough to be on the heap"}
+	end 'make'
+
+	function peek() returns borrowed String
+		return self.text
+	end 'peek'
+end 'Keep'
+
+function risky(fail bool) returns Num throws Boom
+	if fail then throw Boom.bang
+	return 7
+end 'risky'
+
+function add(n Num) returns Num throws Boom
+	return try n + 1 otherwise panic("small")
+end 'add'
+
+function size(text String) returns Num
+	return try text.byteLength() as Num otherwise panic("long")
+end 'size'
+
+function words(tag String) returns Words
+	return ["{tag}, a word long enough to be on the heap"] as Words
+end 'words'
+
+function many(n Num) returns Words
+	return words("{n}")
+end 'many'
+
+function tuple()
+	let w = words("one")
+	let lent = try w.get(0) otherwise panic("none")
+	let pair = (w, try add(try risky(true) otherwise throw Boom.bang) otherwise size(lent))
+	print("tuple {pair.0.count()} {pair.1}\n")
+end 'tuple'
+
+function names()
+	let w = words("one")
+	let lent = try w.get(0) otherwise panic("none")
+	let (taken, n) = (w, size(lent))
+	print("names {taken.count()} {n}\n")
+end 'names'
+
+function unionCase()
+	let w = words("one")
+	let lent = try w.get(0) otherwise panic("none")
+	match Held.both(w, n: size(lent)) 'held'
+		none then print("none\n")
+		both(taken, n) then print("union {taken.count()} {n}\n")
+	end 'held'
+end 'unionCase'
+
+function collections()
+	let w = words("one")
+	let lent = try w.get(0) otherwise panic("none")
+	let rows = [w, many(try risky(true) otherwise size(lent))] as Rows
+	print("list {rows.count()}\n")
+	let v = words("one")
+	let also = try v.get(0) otherwise panic("none")
+	let lengths = ["a": v, "b": many(try risky(true) otherwise size(also))] as Lengths
+	print("map {lengths.count()}\n")
+end 'collections'
+
+function first(consumes pair (Words, Num), n Num)
+	print("nested {pair.0.count()} {n}\n")
+end 'first'
+
+// The tuple waits for the call with what moved into it.
+function nested()
+	let w = words("one")
+	let lent = try w.get(0) otherwise panic("none")
+	first((w, 1), n: size(lent))
+end 'nested'
+
+function inAHandler(returns bool) returns Num
+	let w = words("one")
+	let lent = try w.get(0) otherwise panic("none")
+	let (taken, n) = (w, try add(try risky(true) otherwise 'failed'
+		print("handler {lent}\n")
+		if returns then return size(lent)
+		throw Boom.bang
+	end 'failed') otherwise 3)
+	print("tuple {taken.count()} {n}\n")
+	return n
+end 'inAHandler'
+
+function part()
+	var k = Keep.make()
+	let lent = k.peek()
+	let (text, n) = (k.text, try risky(true) otherwise size(lent))
+	print("part {text.byteLength()} {n}\n")
+end 'part'
+
+function eat(consumes w Words) returns Num
+	return try w.count() as Num otherwise 0
+end 'eat'
+
+function movedByTheWayOut(fail bool) returns Num
+	let w = words("one")
+	let other = words("two")
+	let lent = try other.get(0) otherwise panic("none")
+	let (taken, n) = (w, try risky(fail) otherwise return eat(other))
+	print("kept {taken.count()} {lent}\n")
+	return n
+end 'movedByTheWayOut'
+
+function main() returns ExitCode
+	tuple()
+	names()
+	let made = Pair.make(words("one"))
+	print("record {made.w.count()} {made.n}\n")
+	unionCase()
+	collections()
+	nested()
+	_ = inAHandler(false)
+	print("returned {inAHandler(true)}\n")
+	part()
+	_ = movedByTheWayOut(false)
+	_ = movedByTheWayOut(true)
+	return 0
+end 'main'

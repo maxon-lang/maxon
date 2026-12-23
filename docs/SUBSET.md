@@ -535,22 +535,27 @@ end 'sums'
 - `maxon fix` covers an operation that can fail where no `try` covers it with a `try` that passes the failure to the
   caller where the function throws that failure's error itself, as the program would write, and otherwise with one that
   panics (`otherwise panic("out of range")`), a failure the program did not expect.
-- A failure leaves behind only what lies between it and where it is caught: the temporaries and locals made there are
-  dropped, and so are the values computed there for a call, a record or a union that never runs (`ir.Lowerer.pending`).
-  Where the `try` that takes the failure goes on with its statement or after it, `otherwise <value>`,
-  `otherwise ignore`, the handler of a `try` block and `if try`, what was computed before that `try` began is still
-  taken. So it is where an `otherwise throw` fails such a `try` around it in the same expression. Any other failure, one
-  that leaves the function or one whose `otherwise` returns, breaks, continues, panics or runs a block, is held to drop
-  every value computed for what has not run, a block that only throws to such a `try` included. The ownership pass follows each failure to where it lands, so a value moved
-  before a failure may be gone in the handler (`E3102`), and a value that cannot be dropped may not be one the failure
-  drops (`E3919`, `OwnCatch.flight`): in `take(Token.make(), n: try risky() otherwise 0)` the token is still taken.
-  A handler runs where its expression failed, so what that expression would have given is not in flight there,
-  and the arms of a `match consumes` take its subject apart, so the subject is not in flight in them: the handler of
-  `let b = try open(2) otherwise ...` may end an `a` opened before it with a destructor that can fail.
-  In a `test`'s body, a failure that no handler catches, a bare call's, a `try`'s or a `throw`'s, ends the test and
-  asks nothing of what it leaves, no `E3919`, `E3212` or `E3213`, nor of what its error borrows, no `E3927`, since a failed
-  test is the last that its process runs; an `otherwise throw` is held to `E3919` for a value in flight all the same. In the body of a `parallel` loop a failure ends its iteration, and the ones
-  below it run on: what the iteration began is checked as in a function, for a bare call, a `try` and a `throw` alike,
+- A failure drops only what was computed inside its own `try`: values computed before it, for a call or a literal that
+  has not run, stay in flight while the handler runs, and each way out answers for what it leaves, a `throw` down to what
+  the `try` that catches it leaves, or everything where it leaves the function, a `return` everything but its own operand,
+  `break` and `continue` what came into flight since the loop or `match` they leave, and a `panic` nothing. A literal
+  takes its parts as a call takes its arguments: what a value moved into an argument or a part lent may be read by the
+  later ones and in their handlers, and is stale past the call or the literal that takes it, and past the exit that drops
+  it (`E3186`). An error thrown may not borrow from a value that is dropped before the error is handled (`E3927`).
+- What a failure drops is the temporaries and locals made between it and where it is caught, and the values computed there
+  for a call, a record or a union that never runs (`ir.Lowerer.pending`, `ir.atTryStartBegin`). A failure that a `try`
+  with no `otherwise` passes on is a throw, and a handler block and its one-line form get one verdict. An exit that leaves
+  a value that cannot be dropped is `E3919` (`check.requireFlightKept`): in `take(Token.make(), n: try risky() otherwise 0)`
+  the token is still taken, and `otherwise return 0` there is refused. The ownership pass follows each failure to where it
+  lands, so a value moved before a failure may be gone in the handler (`E3102`). An exit that drops a value while a
+  coroutine still reads what it lent is `E3186` (`check.withFlightEnded`). A handler runs where its expression failed, so what
+  that expression would have given is not in flight there, and the arms of a `match consumes` take its subject apart, so
+  the subject is not in flight in them: the handler of `let b = try open(2) otherwise ...` may end an `a` opened before it
+  with a destructor that can fail. In a `test`'s body, a failure that no handler catches, a bare call's, a `try`'s or a
+  `throw`'s, ends the test and asks nothing of what it leaves, a value in flight among it, no `E3919`, `E3212` or `E3213`,
+  nor of what its error borrows, no `E3927`, since a failed test is the last that its process runs; it is `E3186` where a
+  coroutine still reads what a value in flight lent, since the coroutine runs on past the drop. In the body of a
+  `parallel` loop a failure ends its iteration, and the ones below it run on: what the iteration began is checked as in a function, for a bare call, a `try` and a `throw` alike,
   and what the test began before the loop is asked nothing. The iteration drops the error of a failure that no handler
   catches before its locals end, so that error may borrow them, and it must be `Droppable` (`E3919` at the loop,
   `check.requireLoopError`; see "The parallel loop").
@@ -925,9 +930,14 @@ type-parameter type has one owner; every other access is a borrow that cannot ou
   `continue`. A loop that ends by itself ends where `advance` failed, ahead of the next `current`. A `for mutates` or a
   parallel loop changes an element where the body changes the variable, through the array that the variable's element
   lies in, and what an iteration of a parallel loop leaves stale is stale at the top of every iteration. A move into an
-  argument waits for its call as any change does, but a failure that goes past the value in flight leaves what it lent
-  stale where it goes, and any handler that leaves its `try` counts as one that does (`check.withFlightEnded`); the subject of a `match consumes` is taken before its arms. Each place lent must outlive the statement: one made there, such as `name().trim()`, is `E3927`, fixed the
-  same way; a literal and a constant outlive it. A result lent from such a `let` lies in what the `let` holds, so it holds
+  argument waits for its call as any change does, and one into a part of a literal, a record, a tuple, a union case, a list
+  or a map, waits for the literal, and then for the call or the literal that takes that one; no other part may hold what the
+  value lent (`check.endLiteral`). An exit that drops the value in flight before then leaves what it
+  lent stale where it goes (`check.withFlightEnded`), and one that moved into a temporary, as in `(w, 5).1`, ends with the
+  branch, the arm, the operand of an `and` or the side of a `try` that drops the temporary, whose value may not hold what
+  that lent (`check.endTemporaries`). A move that no call and no literal waits for takes effect at once (`check.moveMade`),
+  and the subject of a `match consumes` is taken before its arms. Each
+  place lent must outlive the statement: one made there, such as `name().trim()`, is `E3927`, fixed the same way; a literal and a constant outlive it. A result lent from such a `let` lies in what the `let` holds, so it holds
   that in its place (`check.boundPaths`).
 - **A try over a call that lends a place (a managed one or a view, `ast.lendsPlace`), with a value on a failure, lends one
   or the other** (`ast.isLentTry`):
@@ -1632,7 +1642,7 @@ end 'main'
   it, so the `otherwise` of `try x as Square otherwise ...` may read it, move it (put it back where it came from) or let it
   die at the end of its scope, and a `try x as Square` that passes the failure on drops it as the failure leaves; after
   the statement, on the path where the cast succeeded, `x` is moved. A cast of any other operand, a call's result or a
-  field, drops the interface value where the cast fails, as any value in flight that a failure goes past is dropped.
+  field, drops the interface value where the cast fails, as a failure drops any value in flight computed inside its `try`.
 - **Built-in methods.** A table has no code to call for a built-in method, so a value whose requirement a built-in meets
   (an Array's `get`) is put in no interface value (`E9000`): call it on the value, or through a bound of a type parameter.
 - **Which interfaces.** One whose requirement names `Self`, or is static, is a bound and nothing else (`E3905`, in the
@@ -2360,7 +2370,8 @@ interpreter, and any other array a word; the program cannot tell, except by how 
 
 **Array and map literals.** `[a, b, c]` is an `Array` and `[k: v, l: w]` the standard library's `Map`, written on one line with at least one element:
 `[]` is `E2015`, as in maxon (its element type cannot be inferred). A literal is what the explicit code
-does: an empty collection, then a `push` or an `upsert` of each element in the order written, so each element is checked against
+does: an empty collection, then a `push` or an `upsert` of each element in the order written, a map's keys all computed before its
+first value (`ir.lowerMapLiteralAs`), so each element is checked against
 `value` (and `key`) as that call's argument is, moved in under the same rules, and a later `upsert` of a key replaces its value. The
 element type is the one the context expects when it is an `Array with T` or the library's `Map with (K, V)` (an argument, a return, a field, an
 assignment, a typealias'd `let`), else the first element's, with a later integer joined to it as the branches of a conditional are

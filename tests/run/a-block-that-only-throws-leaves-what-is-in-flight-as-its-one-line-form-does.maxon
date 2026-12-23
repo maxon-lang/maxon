@@ -1,0 +1,169 @@
+// A handler block that throws to a try around it, on every path or on each but one that panics, is as `otherwise throw`: what
+// was made before that try is still taken, once, on a success and on a failure, also where it cannot be dropped.
+//> took 0
+//> ended 1
+//> took 8
+//> ended 2
+//> bang
+//> took 0
+//> ended 3
+//> took 8
+//> ended 4
+//> two 0
+//> ended 5
+//> ended 6
+//> took 0
+//> ended 7
+//> took 5
+//> ended 8
+//> inner
+//> outer
+//> took 0
+//> ended 9
+//> text fallback
+//> ended 10
+//> held 0
+//> ended 11
+//> drained
+//> ended 12
+//> ended 13
+//> loop 0
+//> took 0
+//> ended 14
+//> loop 1
+//> took 8
+//> ended 15
+typealias Count = int(0 to 1000)
+
+typealias Tokens = Array with Token
+
+enum Boom implements Error
+	bang
+	crash
+end 'Boom'
+
+type Token
+	var id as Count
+
+	static function make(id Count) returns Self
+		return Self{id: id}
+	end 'make'
+
+	function end(destructs self)
+		print("ended {self.id}\n")
+	end 'end'
+end 'Token'
+
+union Holder
+	held(token Token, n Count)
+	none
+end 'Holder'
+
+function risky(fail bool) returns Count throws Boom
+	if fail then throw Boom.bang
+	return 7
+end 'risky'
+
+function add(n Count) returns Count throws Boom
+	return try n + 1 otherwise panic("small")
+end 'add'
+
+function name(n Count) returns String throws Boom
+	if n == 0 then throw Boom.crash
+	return "made {n}"
+end 'name'
+
+function token(id Count) returns Token throws Boom
+	if id == 0 then throw Boom.crash
+	return Token.make(id)
+end 'token'
+
+function take(consumes t Token, n Count)
+	print("took {n}\n")
+	t.end()
+end 'take'
+
+function takeTwo(consumes a Token, consumes b Token, n Count)
+	print("two {n}\n")
+	a.end()
+	b.end()
+end 'takeTwo'
+
+function takeText(consumes t Token, text String)
+	print("text {text}\n")
+	t.end()
+end 'takeText'
+
+function endHeld(consumes t Token, n Count)
+	print("held {n}\n")
+	t.end()
+end 'endHeld'
+
+function line(id Count, fail bool)
+	take(Token.make(id), n: try add(try risky(fail) otherwise throw Boom.crash) otherwise 0)
+end 'line'
+
+function block(id Count, fail bool)
+	take(Token.make(id), n: try add(try risky(fail) otherwise (e) 'failed'
+		print("{e}\n")
+		throw Boom.crash
+	end 'failed') otherwise 0)
+end 'block'
+
+function twoWays(consumes t Token, fail bool)
+	take(t, n: try add(try risky(fail) otherwise (e) 'failed'
+		match e 'why'
+			bang then throw Boom.crash
+			crash then panic("crash")
+		end 'why'
+	end 'failed') otherwise 0)
+end 'twoWays'
+
+function nested(id Count)
+	take(Token.make(id), n: try add(try add(try risky(true) otherwise 'inner'
+		print("inner\n")
+		throw Boom.bang
+	end 'inner') otherwise 'outer'
+		print("outer\n")
+		throw Boom.crash
+	end 'outer') otherwise 0)
+end 'nested'
+
+function main() returns ExitCode
+	line(1, fail: true)
+	line(2, fail: false)
+	block(3, fail: true)
+	block(4, fail: false)
+	takeTwo(Token.make(5), b: Token.make(6), n: try add(try risky(true) otherwise 'failed'
+		throw Boom.crash
+	end 'failed') otherwise 0)
+	twoWays(Token.make(7), fail: true)
+	take(Token.make(8), n: try add(try risky(true) otherwise 'failed'
+		throw Boom.crash
+	end 'failed') otherwise try add(4) otherwise 9)
+	nested(9)
+	takeText(Token.make(10), text: try name(try risky(true) otherwise 'failed'
+		throw Boom.crash
+	end 'failed') otherwise "fallback")
+	match consumes Holder.held(Token.make(11), n: try add(try risky(true) otherwise 'failed'
+		throw Boom.crash
+	end 'failed') otherwise 0) 'holder'
+		held(t, n) then endHeld(t, n: n)
+		none then print("none\n")
+	end 'holder'
+	var pair = [Token.make(12), try token(try risky(true) otherwise 'failed'
+		throw Boom.crash
+	end 'failed') otherwise Token.make(13)] as Tokens
+	print("drained\n")
+	for t in pair.drain() 'pair'
+		t.end()
+	end 'pair'
+	pair.dropEmpty()
+	for i in 0 upto 2 'loop'
+		print("loop {i}\n")
+		take(Token.make(14 + i), n: try add(try risky(i == 0) otherwise 'failed'
+			throw Boom.crash
+		end 'failed') otherwise 0)
+	end 'loop'
+	return 0
+end 'main'

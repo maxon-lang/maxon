@@ -1,0 +1,639 @@
+// The cases of the ownership generator (ownership.maxon) on a value in flight, one computed for a call, a literal or a message
+// that has not run, while a failure of what is computed after it is handled. A value is a Ticket, which cannot be dropped and
+// counts its end, or an array of Strings, which can, and whose early drop the interpreter's oracles see. Each case's truth is
+// the values that some way out of its handler drops. What takes the values, a call or a literal, does so once it has all of
+// them, so a later one may read what an earlier one lent.
+
+// FlightShape is what a case does with its value in flight.
+enum FlightShape
+	leaves
+	keptInVariable
+	keptInError
+end 'FlightShape'
+
+// FlightTaker is what a value in flight is computed for.
+enum FlightTaker
+	call = "a call"
+	record = "a record"
+	tuple = "a tuple"
+	carton = "a union case"
+	list = "a list literal"
+	coroutine = "an async call"
+	message = "a message"
+end 'FlightTaker'
+
+// FlightCatch is what takes a throw of the handler.
+enum FlightCatch
+	fallback = "a try with a fallback"
+	relayed = "a try with a fallback, past one whose handler throws on"
+	tryBlock = "a try block"
+	caller = "the caller"
+end 'FlightCatch'
+
+// FlightExit is how the handler leaves, or gives a value and does not.
+enum FlightExit
+	fallsBack = "gives a fallback"
+	throws = "throws"
+	returns = "returns"
+	breaks = "breaks"
+	continues = "continues"
+	panics = "panics"
+end 'FlightExit'
+
+// FlightAt is where in the handler the exit is written.
+enum FlightAt
+	direct = "in the handler itself"
+	onPath = "on one path of the handler"
+	inHandler = "in a handler inside it"
+	inArgument = "in a try in the arguments of a call inside it"
+	inBlock = "in a try in the arguments of a call in a try block inside it"
+end 'FlightAt'
+
+// FlightFrame is what a break or a continue of the handler leaves.
+enum FlightFrame
+	around = "a loop around the statement"
+	within = "a loop inside the handler"
+	matched = "a match inside the handler"
+end 'FlightFrame'
+
+// FlightRead is what reads a borrow of a value in flight.
+enum FlightRead
+	nothing = "nothing reading what a value lent"
+	inHandler = "the handler reading what a value lent"
+	inFallback = "a fallback reading what a value lent"
+	inReturn = "the returned value reading what a value lent"
+end 'FlightRead'
+
+// FlightValue is a value in flight, or none.
+enum FlightValue
+	absent = "no value"
+	ticket = "a ticket"
+	words = "an array"
+end 'FlightValue'
+
+// FlightExtra is a failure the handler takes and goes on after, before it leaves.
+enum FlightExtra
+	ignored
+	conditional
+	tried
+	argument
+end 'FlightExtra'
+
+typealias FlightExtras = Array with FlightExtra
+
+// The stubs of the tickets of a case are unlike powers of two, so that their count says which of them ended.
+let heldStub = 1 as Count
+
+let insideStub = 2 as Count
+
+let handlersStub = 4 as Count
+
+let operandStub = 8 as Count
+
+// What a case's function gives where it runs to its end, returns a plain value and fails into its caller's fallback.
+let ranToEnd = 1 as Count
+
+let plainReturned = 5 as Count
+
+let caughtByCaller = 9 as Count
+
+// The values of the fallbacks of the catching try and of the handler's own try.
+let catchingFallback = 40 as Count
+
+let handlerFallback = 30 as Count
+
+// FlightSlot is what a statement writes before and after the expression it takes.
+type FlightSlot
+	var before as String
+	var after as String
+
+	static function make(consumes before String, consumes after String) returns FlightSlot
+		return FlightSlot{before: before, after: after}
+	end 'make'
+
+	// around is the slot of this one written around inner.
+	function around(inner FlightSlot) returns FlightSlot
+		return FlightSlot.make("{before}{inner.before}", after: "{inner.after}{after}")
+	end 'around'
+
+	// filled is the lines of an expression written in the slot.
+	function filled(expression StringList) returns StringList
+		var out = StringList.create(0)
+		let last = expression.count()
+		for (i, line) in expression.enumerated() 'lines'
+			var written = line.clone()
+			if i == 0 then written = "{before}{written}"
+			if table.successor(i as Count) == last then written = "{written}{after}"
+			out.push(written)
+		end 'lines'
+		return out
+	end 'filled'
+end 'FlightSlot'
+
+// FlightDrops is which of the values in flight some way out of a handler drops.
+type FlightDrops
+	var held as bool
+	var inside as bool
+	var handlers as bool
+
+	static function none() returns FlightDrops
+		return FlightDrops{held: false, inside: false, handlers: false}
+	end 'none'
+
+	static function all() returns FlightDrops
+		return FlightDrops{held: true, inside: true, handlers: true}
+	end 'all'
+end 'FlightDrops'
+
+// FlightRun is what a run of a case gives: the value of its function, the count of its ended tickets, and whether a throw
+// landed on the fallback of the catching try.
+type FlightRun
+	var result as Count
+	var ended as Count
+	var landed as bool
+
+	static function new() returns FlightRun
+		return FlightRun{result: ranToEnd, ended: 0, landed: false}
+	end 'new'
+
+	function count(mutates self, value FlightValue, stub Count)
+		if value == FlightValue.ticket then ended = try ended + stub otherwise panic("fuzz: more tickets than memory")
+	end 'count'
+end 'FlightRun'
+
+// FlightPlan is a case whose handler leaves. held is the value made before the catching try, inside the one made inside it
+// before the failing try, and handlers the one in flight in the handler around its exit.
+type FlightPlan
+	var taker as FlightTaker
+	var catching as FlightCatch
+	var exit as FlightExit
+	var at as FlightAt
+	var frame as FlightFrame
+	var read as FlightRead
+	var held as FlightValue
+	var inside as FlightValue
+	var handlers as FlightValue
+	var extras as FlightExtras
+	// lendsInside is whether what is read was lent by inside, else by held.
+	var lendsInside as bool
+	var fails as bool
+	// again is whether the failing try inside the handler fails, or the one path of the handler is taken.
+	var again as bool
+	var named as bool
+	// oneLine is whether the handler that holds the exit is written on one line, where it may be.
+	var oneLine as bool
+	// takesOperand is whether the returned value takes a ticket of its own.
+	var takesOperand as bool
+
+	static function draw(mutates rng Rand) returns FlightPlan
+		var p = FlightPlan{taker: chosen(rng, from: FlightTaker.allCases), catching: chosen(rng, from: FlightCatch.allCases), exit: chosen(rng, from: FlightExit.allCases), at: chosen(rng, from: FlightAt.allCases), frame: chosen(rng, from: FlightFrame.allCases), read: chosen(rng, from: FlightRead.allCases), held: chosen(rng, from: [FlightValue.ticket, FlightValue.words]), inside: chosen(rng, from: FlightValue.allCases), handlers: chosen(rng, from: [FlightValue.ticket, FlightValue.words]), extras: FlightExtras.create(0), lendsInside: rng.chance(halfTheTime), fails: rng.chance(writtenPercent), again: rng.chance(writtenPercent), named: rng.chance(halfTheTime), oneLine: rng.chance(halfTheTime), takesOperand: rng.chance(halfTheTime)}
+		for extra in FlightExtra.allCases 'extras'
+			if rng.chance(extraPercent) then p.extras.push(extra)
+		end 'extras'
+		p.settle()
+		return p
+	end 'draw'
+
+	// settle makes what was drawn a program that reads as the case means it.
+	function settle(mutates self)
+		if exit == FlightExit.fallsBack then at = FlightAt.direct
+		let jumps = exit == FlightExit.breaks or exit == FlightExit.continues
+		if not jumps then frame = FlightFrame.around
+		if exit == FlightExit.continues and frame == FlightFrame.matched then frame = FlightFrame.within
+		// A frame inside the handler holds one statement, the one with the exit.
+		if frame != FlightFrame.around 'inner'
+			if at == FlightAt.direct or at == FlightAt.onPath then at = FlightAt.inHandler
+			if at == FlightAt.inBlock then at = FlightAt.inArgument
+		end 'inner'
+		if taker == FlightTaker.list or taker == FlightTaker.coroutine or taker == FlightTaker.message then held = FlightValue.words
+		// A try block or the caller takes something only where the handler throws, and the try around a message's send is the
+		// innermost one for a throw that no other try takes.
+		let throwsAtAll = exit == FlightExit.throws or at != FlightAt.direct
+		if not self.caughtInside() and (not throwsAtAll or taker == FlightTaker.message) then catching = FlightCatch.fallback
+		if read == FlightRead.inReturn and exit != FlightExit.returns then read = FlightRead.nothing
+		if read == FlightRead.inHandler and exit == FlightExit.fallsBack then read = FlightRead.nothing
+		if read == FlightRead.inFallback and exit != FlightExit.fallsBack and not self.caughtInside() then read = FlightRead.nothing
+		if read != FlightRead.nothing 'lent'
+			if lendsInside then inside = FlightValue.words
+			if not lendsInside then held = FlightValue.words
+		end 'lent'
+		if at != FlightAt.inArgument and at != FlightAt.inBlock then handlers = FlightValue.absent
+		// A panic is written but never run.
+		if exit == FlightExit.panics 'panic'
+			if at == FlightAt.direct then fails = false
+			again = false
+		end 'panic'
+		if at == FlightAt.direct and read == FlightRead.inHandler then oneLine = false
+		if (oneLine and at == FlightAt.direct) or exit == FlightExit.fallsBack then extras = FlightExtras.create(0)
+		if exit != FlightExit.returns or read == FlightRead.inReturn then takesOperand = false
+		// One case is refused with one code.
+		if self.readsDropped() then self.makeDroppable()
+	end 'settle'
+
+	// caughtInside is whether a try inside the case's function takes the throws of the handler.
+	function caughtInside() returns bool
+		return match catching 'catching'
+			fallback or
+			relayed gives true
+			tryBlock or
+			caller gives false
+		end 'catching'
+	end 'caughtInside'
+
+	// readsDropped is whether the catching try's fallback reads what a value made inside that try lent, which a throw that
+	// lands there has dropped.
+	function readsDropped() returns bool
+		return read == FlightRead.inFallback and lendsInside and exit != FlightExit.fallsBack
+	end 'readsDropped'
+
+	// drops is what some way out of the handler drops, the throw that follows an exit inside it among them.
+	function drops() returns FlightDrops
+		let jumps = exit == FlightExit.breaks or exit == FlightExit.continues
+		if exit == FlightExit.returns or (jumps and frame == FlightFrame.around) then return FlightDrops.all()
+		let past = not self.caughtInside()
+		var d = FlightDrops.none()
+		// A relayed throw leaves the outer try from inside it, whether or not a run takes it.
+		if catching == FlightCatch.relayed then d.inside = true
+		if at != FlightAt.direct 'then'
+			d.inside = true
+			d.held = past
+		end 'then'
+		if jumps then d.handlers = true
+		if exit == FlightExit.throws 'thrown'
+			d.handlers = true
+			if at != FlightAt.inBlock 'out'
+				d.inside = true
+				d.held = d.held or past
+			end 'out'
+		end 'thrown'
+		return d
+	end 'drops'
+
+	// dropsUndroppable is whether some way out drops a ticket.
+	function dropsUndroppable() returns bool
+		let d = self.drops()
+		return (d.held and held == FlightValue.ticket) or (d.inside and inside == FlightValue.ticket) or (d.handlers and handlers == FlightValue.ticket)
+	end 'dropsUndroppable'
+
+	// makeDroppable makes each ticket that some way out drops an array, which may be.
+	function makeDroppable(mutates self)
+		let d = self.drops()
+		if d.held and held == FlightValue.ticket then held = FlightValue.words
+		if d.inside and inside == FlightValue.ticket then inside = FlightValue.words
+		if d.handlers and handlers == FlightValue.ticket then handlers = FlightValue.words
+	end 'makeDroppable'
+
+	// loops is whether the statement stands in the loop that the handler leaves.
+	function loops() returns bool
+		return frame == FlightFrame.around and (exit == FlightExit.breaks or exit == FlightExit.continues)
+	end 'loops'
+
+	// failingPass is the pass of that loop whose try fails: a break leaves after a pass that succeeds, and a continue goes on
+	// to one.
+	function failingPass() returns Count
+		if exit == FlightExit.breaks then return 1
+		return 0
+	end 'failingPass'
+
+	// run is what the case's run gives.
+	function run() returns FlightRun
+		var out = FlightRun.new()
+		let passes = 2 if self.loops() else 1
+		for pass in 0 upto passes 'passes'
+			if not fails or exit == FlightExit.fallsBack or (self.loops() and pass != self.failingPass()) 'succeeds'
+				out.count(held, stub: heldStub)
+				out.count(inside, stub: insideStub)
+				continue 'passes'
+			end 'succeeds'
+			let leaving = self.leaving(out)
+			if leaving == FlightExit.continues then continue 'passes'
+			if leaving == FlightExit.breaks then break 'passes'
+			if leaving == FlightExit.returns 'returned'
+				self.returned(out)
+				break 'passes'
+			end 'returned'
+			if leaving != FlightExit.throws then panic("fuzz: a case runs into a panic or leaves by a fallback")
+			if self.caughtInside() 'lands'
+				out.count(held, stub: heldStub)
+				out.landed = true
+			end 'lands'
+			if catching == FlightCatch.caller 'passed'
+				out.result = caughtByCaller
+				break 'passes'
+			end 'passed'
+		end 'passes'
+		return out
+	end 'run'
+
+	function returned(mutates out FlightRun)
+		out.result = plainReturned
+		if takesOperand 'taken'
+			out.result = operandStub
+			out.count(FlightValue.ticket, stub: operandStub)
+		end 'taken'
+	end 'returned'
+
+	// leaving is how a run of the handler leaves it, counting the tickets that the calls inside it end first.
+	function leaving(mutates out FlightRun) returns FlightExit
+		if frame != FlightFrame.around 'inner'
+			if at == FlightAt.inArgument 'calls'
+				if frame == FlightFrame.within then out.count(handlers, stub: handlersStub)
+				if not again then out.count(handlers, stub: handlersStub)
+			end 'calls'
+			return FlightExit.throws
+		end 'inner'
+		if at == FlightAt.direct or again then return exit
+		if at == FlightAt.inArgument or at == FlightAt.inBlock then out.count(handlers, stub: handlersStub)
+		return FlightExit.throws
+	end 'leaving'
+
+	// facts says what was drawn.
+	function facts() returns String
+		var text = "{self.taker.rawValue} takes {held.rawValue}, {inside.rawValue} inside the catching try, caught by {catching.rawValue}"
+		text = "{text}, the handler {exit.rawValue} {at.rawValue}"
+		if exit == FlightExit.breaks or exit == FlightExit.continues then text = "{text}, leaving {frame.rawValue}"
+		if handlers != FlightValue.absent then text = "{text}, whose call takes {handlers.rawValue}"
+		if read != FlightRead.nothing then text = "{text}, {read.rawValue} lent by the one {"inside" if lendsInside else "before"}"
+		if takesOperand then text = "{text}, the returned value taking a ticket"
+		return "{text}, {failsText(fails)}"
+	end 'facts'
+
+	// jump is the statement of the exit.
+	function jump() returns String
+		let label = match frame 'frame'
+			around gives "'around'"
+			within gives "'within'"
+			matched gives "'chosen'"
+		end 'frame'
+		return match exit 'exit'
+			throws gives throwBoom
+			returns gives "{kwReturn} {self.returnedValue()}"
+			breaks gives "{kwBreak} {label}"
+			continues gives "{kwContinue} {label}"
+			panics gives panicking("flight")
+			fallsBack gives panic("fuzz: a fallback is no exit")
+		end 'exit'
+	end 'jump'
+
+	function returnedValue() returns String
+		if read == FlightRead.inReturn then return "digestText(first)"
+		if takesOperand then return "punchStub(Ticket.make({operandStub}), ended: ended)"
+		return "{plainReturned}"
+	end 'returnedValue'
+
+	// calledInside is the call inside the handler around its exit.
+	function calledInside() returns FlightSlot
+		return taking(handlers, expression: newValue(handlers, stub: handlersStub))
+	end 'calledInside'
+
+	// nested is the lines of the handler that hold its exit, the throw after it among them where it may not be reached.
+	function nested() returns StringList
+		let jumps = self.jump()
+		var failing = "{again}"
+		if frame == FlightFrame.within then failing = "j == 1" if again else "{kwFalse}"
+		let tries = "{kwTry} risky({failing}) {kwOtherwise}"
+		var lines = match at 'at'
+			direct gives [jumps.clone()]
+			onPath gives ["{kwIf} pick {"<" if again else ">"} neverBelow {kwThen} {jumps}"]
+			inHandler gives self.nestedHandler(tries, jumps: jumps)
+			inArgument gives ["_ = {self.calledInside().before}{tries} {jumps}{self.calledInside().after}"]
+			inBlock gives self.nestedBlock(tries, jumps: jumps)
+		end 'at'
+		match frame 'frame'
+			around then break
+			within then lines = labelled("{kwFor} j {kwIn} 0 {kwUpto} 2", label: "within", body: lines)
+			matched then lines = arm(lines)
+		end 'frame'
+		if at != FlightAt.direct then lines.push(throwBoom)
+		return lines
+	end 'nested'
+
+	function nestedHandler(tries String, jumps String) returns StringList
+		// A match arm holds one statement, so the inner handler's try is an argument there.
+		if frame != FlightFrame.around then return ["_ = {kwTry} boost({tries} {jumps}) {kwOtherwise} {handlerFallback}"]
+		var lines = ["{kwLet} got = {tries} {jumps}"]
+		if not oneLine then lines = labelled("{kwLet} got = {tries}", label: "deep", body: [jumps.clone()])
+		lines.push(printed("got"))
+		return lines
+	end 'nestedHandler'
+
+	function nestedBlock(tries String, jumps String) returns StringList
+		var body = ["_ = {self.calledInside().before}{tries} {jumps}{self.calledInside().after}"]
+		// A block whose handler takes no failure covers nothing (E3944).
+		if exit != FlightExit.throws then body.push("_ = {kwTry} risky({kwFalse})")
+		return tryBlockOver(body, label: "inner", handler: "left")
+	end 'nestedBlock'
+
+	// failingTry is the try whose failure the handler takes.
+	function failingTry() returns StringList
+		var failing = "{fails}"
+		if self.loops() then failing = "i == {self.failingPass()}" if fails else "{kwFalse}"
+		let tries = "{kwTry} risky({failing}) {kwOtherwise}"
+		if exit == FlightExit.fallsBack 'fallback'
+			let value = "digestText(first)" if read == FlightRead.inFallback else "{handlerFallback}"
+			return ["{tries} {value}"]
+		end 'fallback'
+		if oneLine and at == FlightAt.direct then return ["{tries} {self.jump()}"]
+		var body = StringList.create(0)
+		for extra in extras 'extras'
+			body.append(extraLines(extra, failing: again))
+		end 'extras'
+		if read == FlightRead.inHandler then body.push(printed("digestText(first)"))
+		body.append(self.nested())
+		return labelled("{tries}", label: "handler", body: body)
+	end 'failingTry'
+
+	// computed is the slot of the number that the taker is computing its values beside.
+	function computed() returns FlightSlot
+		var wrapped = FlightSlot.make("", after: "")
+		if inside != FlightValue.absent 'inside'
+			var expression = newValue(inside, stub: insideStub)
+			if read != FlightRead.nothing and lendsInside then expression = "w2"
+			wrapped = taking(inside, expression: expression)
+		end 'inside'
+		let value = "digestText(first)" if read == FlightRead.inFallback and exit != FlightExit.fallsBack else "{catchingFallback}"
+		let fallbackSlot = FlightSlot.make("{kwTry} boost(", after: ") {kwOtherwise} {value}")
+		return match catching 'catching'
+			fallback gives fallbackSlot.around(wrapped)
+			relayed gives fallbackSlot.around(wrapped.around(FlightSlot.make("{kwTry} boost(", after: ") {kwOtherwise} {throwBoom}")))
+			tryBlock or
+			caller gives wrapped
+		end 'catching'
+	end 'computed'
+
+	// statement is the taker over its values and the number, and what it does with them.
+	function statement() returns StringList
+		var value = newValue(held, stub: heldStub)
+		if named or (read != FlightRead.nothing and not lendsInside) then value = "w" if held == FlightValue.words else "t"
+		let ticket = held == FlightValue.ticket
+		let number = self.computed()
+		let failing = self.failingTry()
+		return match taker 'taker'
+			call gives FlightSlot.make("_ = ", after: "").around(taking(held, expression: value).around(number)).filled(failing)
+			record gives joined(FlightSlot.make("{kwLet} slip = {"TicketSlip" if ticket else "WordsSlip"}.make({value}, n: ", after: ")").around(number).filled(failing), after: ["slip.open(ended)" if ticket else "showWords(slip.words, n: slip.n)"])
+			tuple gives joined(FlightSlot.make("{kwLet} (taken, count) = ({value}, ", after: ")").around(number).filled(failing), after: [takenBy(held)])
+			carton gives joined(FlightSlot.make("{kwLet} carton = {"TicketCarton" if ticket else "WordsCarton"}.full({value}, n: ", after: ")").around(number).filled(failing), after: ["{kwMatch} {kwConsumes} carton 'carton'", "\tfull(taken, count) {kwThen} {takenBy(held)}", "\tempty {kwThen} {printedText("empty")}", "{kwEnd} 'carton'"])
+			list gives joined(FlightSlot.make("{kwLet} lists = [{value}, textsOf(", after: ")] {kwAs} WordRows").around(number).filled(failing), after: labelled("{kwFor} one {kwIn} lists", label: "each", body: ["showWords(one, n: 1)"]))
+			coroutine gives joined(FlightSlot.make("{kwLet} pending = {kwAsync} eatWords({value}, n: ", after: ")").around(number).filled(failing), after: ["{kwLet} count = {kwAwait} pending", printed("count")])
+			message gives joined(FlightSlot.make("{kwLet} count = {kwTry} {kwAwait} depot.keep({value}, n: ", after: ") {kwOtherwise} {panicking("refused")}").around(number).filled(failing), after: [printed("count")])
+		end 'taker'
+	end 'statement'
+
+	// body is the body of the case's function, the read lend a copy where calm.
+	function body(calm bool) returns StringList
+		var lines = StringList.create(0)
+		let lends = read != FlightRead.nothing
+		if (lends and not lendsInside) or named then lines.push("{kwLet} {"w = textsOf(pick)" if held == FlightValue.words else "t = Ticket.make({heldStub})"}")
+		if lends and lendsInside then lines.push("{kwLet} w2 = textsOf(pick)")
+		if lends then lines.push("{kwLet} first = {copiedIf(tried("{"w2" if lendsInside else "w"}.get(0)", fallback: panicking("first")), calm: calm)}")
+		lines.append(self.statement())
+		if catching == FlightCatch.tryBlock then lines = tryBlockOver(lines, label: "caught", handler: "handled")
+		if self.loops() then lines = labelled("{kwFor} i {kwIn} 0 {kwUpto} 2", label: "around", body: lines)
+		lines.push("{kwReturn} {ranToEnd}")
+		return lines
+	end 'body'
+end 'FlightPlan'
+
+let throwBoom = "throw Boom.bang"
+
+// extraPercent is how often a handler holds each failure that it takes and goes on after.
+let extraPercent = 15 as Count
+
+// newValue is a value of the kind made where it is written.
+function newValue(value FlightValue, stub Count) returns String
+	return match value 'value'
+		ticket gives "Ticket.make({stub})"
+		words gives "textsOf(pick)"
+		absent gives panic("fuzz: no value to make")
+	end 'value'
+end 'newValue'
+
+// taking is a call that takes the value expression gives.
+function taking(value FlightValue, expression String) returns FlightSlot
+	return match value 'value'
+		ticket gives FlightSlot.make("punchTake({expression}, n: ", after: ", ended: ended)")
+		words gives FlightSlot.make("eatWords({expression}, n: ", after: ")")
+		absent gives panic("fuzz: no value is taken by a call")
+	end 'value'
+end 'taking'
+
+// takenBy ends or shows the value and the number that a tuple or a union case gave.
+function takenBy(value FlightValue) returns String
+	if value == FlightValue.ticket then return "_ = punchTake(taken, n: count, ended: ended)"
+	return "showWords(taken, n: count)"
+end 'takenBy'
+
+// arm is the lines as the one arm of a match.
+function arm(lines StringList) returns StringList
+	let one = try lines.get(0) otherwise panic("fuzz: an arm of no statement")
+	return labelled("{kwMatch} pick", label: "chosen", body: ["default {kwThen} {one}"])
+end 'arm'
+
+function tryBlockOver(body StringList, label String, handler String) returns StringList
+	var lines = StringList.create(0)
+	lines.push("{kwTry} '{label}'")
+	lines.append(indented(body))
+	lines.push("{kwEnd} '{label}' {kwOtherwise} '{handler}'")
+	lines.push("\t{printedText(handler)}")
+	lines.push("{kwEnd} '{handler}'")
+	return lines
+end 'tryBlockOver'
+
+function extraLines(extra FlightExtra, failing bool) returns StringList
+	let tries = "{kwTry} risky({failing}) {kwOtherwise}"
+	return match extra 'extra'
+		ignored gives ["{tries} {kwIgnore}"]
+		conditional gives ["{kwIf} {kwLet} seen = {kwTry} risky({failing}) 'got'", "\t{printed("seen")}", "{kwEnd} 'got' {kwElse} 'none'", "\t{printedText("none")}", "{kwEnd} 'none'"]
+		tried gives tryBlockOver(["_ = eatWords(textsOf(pick), n: {tries} {throwBoom})"], label: "tried", handler: "skipped")
+		argument gives ["_ = eatWords(textsOf(pick), n: {tries} {handlerFallback})"]
+	end 'extra'
+end 'extraLines'
+
+// flightLeavesCase is a case whose handler leaves. A ticket that some way out drops is E3919, and a fallback reading what a
+// throw into it dropped E3186. Calmed, those tickets are arrays and the lend is a copy.
+function flightLeavesCase(mutates rng Rand, helper String, calm bool) returns CaseText
+	let drawn = FlightPlan.draw(rng)
+	let dropped = drawn.readsDropped()
+	let undroppable = drawn.dropsUndroppable()
+	var written = drawn.clone()
+	if calm then written.makeDroppable()
+	let run = written.run()
+	let messages = written.taker == FlightTaker.message
+	let passesOn = written.catching == FlightCatch.caller
+	var body = ["{kwVar} ended = 0 {kwAs} Tag"]
+	if messages then body.push("{kwLet} depot = {kwSpawn} Depot.create()")
+	let call = "{helper}(pick, ended: ended{", depot: depot.handle" if messages else ""})"
+	body.push("{kwLet} got = {tried(call, fallback: "{caughtByCaller}") if passesOn else call}")
+	if messages then body.append(["depot.handle.shutdown()", "depot.wait()"])
+	if written.read == FlightRead.inReturn 'unknown'
+		body.push(printed("got"))
+		body.push("mustRead({quoted(braced("ended"))}, want: {quoted("{run.ended}")})")
+	end 'unknown' else 'known'
+		body.push("mustRead({quoted("{braced("got")} {braced("ended")}")}, want: {quoted("{run.result} {run.ended}")})")
+	end 'known'
+	var out = CaseText.make(body, facts: drawn.facts())
+	let parameters = "pick Tag, {kwMutates} ended Tag{", depot Depot.handle" if messages else ""}"
+	let throwing = " {kwThrows} Boom" if passesOn else ""
+	out.helpers.push(block("{kwFunction} {helper}({parameters}) {kwReturns} Tag{throwing}", label: helper, body: written.body(calm and dropped)))
+	out.judged(dropped or undroppable, broken: dropped and drawn.run().landed, code: diag.errExclusivity if dropped else diag.errNotDroppable, shown: staleKinds())
+	return out
+end 'flightLeavesCase'
+
+// flightKeptCase keeps a borrow of what an array lent in what outlives its handler: a var that the handler gives it before it
+// breaks out of the match around the statement, read after it, which is E3186, or an error it throws to a try block around the
+// statement, which is E3927. Both are so where the array is the one in flight, which the way out drops, and the twin lends
+// from another. Calmed, what is lent is a copy.
+function flightKeptCase(mutates rng Rand, shape FlightShape, helper String, calm bool) returns CaseText
+	let inFlight = rng.chance(halfTheTime)
+	let nested = rng.chance(halfTheTime)
+	let fails = rng.chance(writtenPercent)
+	let again = rng.chance(halfTheTime)
+	let copied = calm and inFlight
+	let lender = "w" if inFlight else "other"
+	var lines = ["{kwLet} w = textsOf(pick)"]
+	if not inFlight then lines.push("{kwLet} other = textsOf(pick)")
+	lines.push("{kwLet} first = {copiedIf(tried("{lender}.get(0)", fallback: panicking("first")), calm: copied)}")
+	let exits = match shape 'shape'
+		keptInVariable gives ["seen = {copiedIf("first.sliceBytes(1, endPos: 5)", calm: copied)}", "{kwBreak} 'chosen'"]
+		keptInError gives ["{kwThrow} BorrowingError.walk({tried("first.createIterator()", fallback: panicking("empty"))})"]
+		leaves gives panic("fuzz: a handler that leaves keeps no borrow")
+	end 'shape'
+	var handler = exits.clone()
+	if nested 'deep'
+		handler = labelled("{kwLet} got = {kwTry} risky({again}) {kwOtherwise}", label: "deep", body: exits)
+		handler.push(printed("got"))
+		handler.append(exits.clone())
+	end 'deep'
+	let failing = labelled("{kwTry} risky({fails}) {kwOtherwise}", label: "handler", body: handler)
+	if shape == FlightShape.keptInVariable 'variable'
+		lines.push("{kwVar} seen = {copiedIf("first.trim()", calm: copied)}")
+		let returned = FlightSlot.make("default {kwThen} {kwReturn} eatWords(w, n: ", after: ")").filled(failing)
+		lines.append(labelled("{kwMatch} pick", label: "chosen", body: returned))
+		lines.push(printed("digestText(seen)"))
+	end 'variable' else 'error'
+		let covered = FlightSlot.make("_ = eatWords(w, n: ", after: ")").filled(failing)
+		lines.push("{kwTry} 'thrown'")
+		lines.append(indented(covered))
+		lines.push("{kwEnd} 'thrown' {kwOtherwise} (e) 'caught'")
+		lines.append(indented(labelled("{kwMatch} e", label: "carried", body: ["walk(it) {kwThen} {printed("it.current()")}", "none {kwThen} {printedText("none")}"])))
+		lines.push("{kwEnd} 'caught'")
+	end 'error'
+	lines.push("{kwReturn} {ranToEnd}")
+	var out = CaseText.make(["mustRead({quoted(braced("{helper}(pick)"))}, want: {quoted("{ranToEnd}")})"], facts: "")
+	out.helpers.push(block("{kwFunction} {helper}(pick Tag) {kwReturns} Tag", label: helper, body: lines))
+	let kept = "a var given what an array lent, read after a break" if shape == FlightShape.keptInVariable else "an error that borrows what an array lent"
+	out.facts = "{kept}, the array {"in flight" if inFlight else "not in flight"}{", from a handler inside the handler" if nested else ""}, {failsText(fails)}"
+	out.judged(inFlight, broken: inFlight and fails, code: diag.errExclusivity if shape == FlightShape.keptInVariable else diag.errBorrowEscapes, shown: staleKinds())
+	return out
+end 'flightKeptCase'
+
+// valueInFlightCase is a case over a value in flight at a failure.
+function valueInFlightCase(d CaseDraw, helper String, calm bool) returns CaseText
+	var rng = Rand.new(d.parts)
+	let shape = FlightShape.keptInVariable if rng.chance(keptPercent) else FlightShape.keptInError if rng.chance(keptPercent) else FlightShape.leaves
+	if shape == FlightShape.leaves then return flightLeavesCase(rng, helper: helper, calm: calm)
+	return flightKeptCase(rng, shape: shape, helper: helper, calm: calm)
+end 'valueInFlightCase'
+
+// keptPercent is how often a case keeps a borrow past its handler.
+let keptPercent = 10 as Count

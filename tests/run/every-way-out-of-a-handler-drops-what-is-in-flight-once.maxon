@@ -1,0 +1,266 @@
+// What was computed for a call that never runs is alive while the handler of a later argument runs, whatever holds it, and is
+// dropped once by the way out that leaves it: a return, a break, a continue, a throw to the caller, each also out of a handler
+// inside the handler and out of a try among the arguments of a call there. A throw to a try around the handler, and a jump
+// inside it, leave it to its call.
+//> all 1: 7
+//> 1
+//> returns 2
+//> 5
+//> continues 2
+//> all 1: 7
+//> breaks 2
+//> throws around 2
+//> all 1: 0
+//> throws out 2
+//> threw
+//> loop 1 8
+//> caught 3
+//> 3
+//> returns
+//> 8
+//> continues
+//> all 1: 8
+//> 1
+//> breaks
+//> 1
+//> throws
+//> all 1: 2
+//> all 1: 8
+//> 1
+//> leavesMatch
+//> left the match 2
+//> all 1: 2
+//> all 1: 8
+//> 1
+//> throws past both 2
+//> threw
+//> literals 1
+//> literals 2
+//> literals 3
+//> literals 4
+//> literals 20
+typealias Num = int(0 to 1000)
+
+typealias Words = Array with String
+
+typealias Lists = Array with Words
+
+typealias Lengths = Map with String, Words
+
+typealias Namer = function() returns String
+
+enum Boom implements Error
+	bang
+end 'Boom'
+
+interface Named
+	function named() returns String
+end 'Named'
+
+type Pos
+	export var x as Num
+	export var y as Num
+
+	static function make(x Num) returns Self
+		return Self{x: x, y: x}
+	end 'make'
+end 'Pos'
+
+type Spot implements Named
+	export var name as String
+
+	static function make(id Num) returns Self
+		return Self{name: "spot {id}, a name long enough to be on the heap"}
+	end 'make'
+
+	function named() returns String
+		return self.name.clone()
+	end 'named'
+end 'Spot'
+
+union Held
+	full(spot Spot)
+	empty
+end 'Held'
+
+type Keep
+	var held as Held
+	var words as Words
+
+	static function make(id Num) returns Self
+		return Self{held: Held.full(Spot.make(id)), words: words(id)}
+	end 'make'
+
+	function sized(consumes self, n Num) returns Num
+		return try self.words.count() as Num + n otherwise 0
+	end 'sized'
+end 'Keep'
+
+type Pair
+	export var words as Words
+	export var n as Num
+
+	static function make(fail bool) returns Self throws Boom
+		return Self{words: words(1), n: try risky(fail)}
+	end 'make'
+
+	static function orElse(fail bool) returns Self
+		return Self{words: words(1), n: try risky(fail) otherwise return Self{words: words(2), n: 1}}
+	end 'orElse'
+end 'Pair'
+
+function words(id Num) returns Words
+	return ["{id}, a word long enough to be on the heap"] as Words
+end 'words'
+
+function text(id Num) returns String
+	return "text {id}, long enough to be on the heap"
+end 'text'
+
+function namer(id Num) returns Namer
+	let name = text(id)
+	return function() returns String gives name.clone()
+end 'namer'
+
+function risky(fail bool) returns Num throws Boom
+	if fail then throw Boom.bang
+	return 7
+end 'risky'
+
+function add(n Num) returns Num throws Boom
+	return try n + 1 otherwise panic("small")
+end 'add'
+
+function takeAll(consumes w Words, consumes t String, consumes h Held, consumes k Keep, consumes p Pos, consumes s Named, consumes f Namer, n Num)
+	let held = match h 'held'
+		full(spot) gives spot.name.byteLength()
+		empty gives 0
+	end 'held'
+	let whole = t.byteLength() > 0 and held > 0 and k.sized(1) == 2 and p.x == p.y and s.named().byteLength() > 0 and f().byteLength() > 0
+	print("{"all" if whole else "broken"} {w.count()}: {n}\n")
+end 'takeAll'
+
+// note reads values of its own, made where one freed too early would lie.
+function note(what String)
+	let own = Keep.make(9)
+	print("{what} {own.sized(1)}\n")
+end 'note'
+
+function returns(fail bool) returns Num
+	takeAll(words(1), t: text(1), h: Held.full(Spot.make(1)), k: Keep.make(1), p: Pos.make(1), s: Spot.make(1), f: namer(1), n: try risky(fail) otherwise 'failed'
+		note("returns")
+		return 5
+	end 'failed')
+	return 1
+end 'returns'
+
+function jumps()
+	for i in 0 upto 4 'each'
+		takeAll(words(1), t: text(1), h: Held.full(Spot.make(1)), k: Keep.make(1), p: Pos.make(1), s: Spot.make(1), f: namer(1), n: try risky(i != 1) otherwise 'failed'
+			if i == 0 'first'
+				note("continues")
+				continue 'each'
+			end 'first'
+			note("breaks")
+			break 'each'
+		end 'failed')
+	end 'each'
+end 'jumps'
+
+function throwsAround()
+	takeAll(words(1), t: text(1), h: Held.full(Spot.make(1)), k: Keep.make(1), p: Pos.make(1), s: Spot.make(1), f: namer(1), n: try add(try risky(true) otherwise 'failed'
+		note("throws around")
+		throw Boom.bang
+	end 'failed') otherwise 0)
+end 'throwsAround'
+
+function throwsOut() throws Boom
+	takeAll(words(1), t: text(1), h: Held.full(Spot.make(1)), k: Keep.make(1), p: Pos.make(1), s: Spot.make(1), f: namer(1), n: try risky(true) otherwise 'failed'
+		note("throws out")
+		throw Boom.bang
+	end 'failed')
+end 'throwsOut'
+
+// loopsFirst loops in its handler, whose own jumps and failures leave only what they made, before it leaves.
+function loopsFirst() returns Num
+	takeAll(words(1), t: text(1), h: Held.full(Spot.make(1)), k: Keep.make(1), p: Pos.make(1), s: Spot.make(1), f: namer(1), n: try add(try risky(true) otherwise 'failed'
+		for i in 0 upto 4 'near'
+			let n = Keep.make(2).sized(try risky(i != 1) otherwise 'inner'
+				if i == 0 then continue 'near'
+				break 'near'
+			end 'inner')
+			print("loop {i} {n}\n")
+		end 'near'
+		let caught = try add(Keep.make(3).sized(try risky(true) otherwise throw Boom.bang)) otherwise 3
+		print("caught {caught}\n")
+		return caught
+	end 'failed') otherwise 0)
+	return 0
+end 'loopsFirst'
+
+enum Way
+	returns
+	continues
+	breaks
+	throws
+	leavesMatch
+end 'Way'
+
+// leaves goes out of a handler inside a handler, where a call in the outer one has values of its own in flight: a match that
+// is left inside the outer handler leaves what is in flight outside it, and any other way leaves both.
+function leaves(way Way) returns Num throws Boom
+	for i in 0 upto 2 'each'
+		takeAll(words(1), t: text(1), h: Held.full(Spot.make(1)), k: Keep.make(1), p: Pos.make(1), s: Spot.make(1), f: namer(1), n: try add(try risky(i == 0) otherwise 'failed'
+			match way 'way'
+				returns then _ = Keep.make(4).sized(try risky(true) otherwise return 8)
+				continues then _ = Keep.make(4).sized(try risky(true) otherwise continue 'each')
+				breaks then _ = Keep.make(4).sized(try risky(true) otherwise break 'each')
+				throws then _ = Keep.make(4).sized(try risky(true) otherwise throw Boom.bang)
+				leavesMatch then _ = Keep.make(4).sized(try risky(true) otherwise break 'way')
+			end 'way'
+			note("left the match")
+			throw Boom.bang
+		end 'failed') otherwise 2)
+	end 'each'
+	return 1
+end 'leaves'
+
+function throwsPastBoth() throws Boom
+	takeAll(words(1), t: text(1), h: Held.full(Spot.make(1)), k: Keep.make(1), p: Pos.make(1), s: Spot.make(1), f: namer(1), n: try risky(true) otherwise 'failed'
+		_ = Keep.make(4).sized(try risky(true) otherwise 'inner'
+			note("throws past both")
+			throw Boom.bang
+		end 'inner')
+		return
+	end 'failed')
+end 'throwsPastBoth'
+
+function literals(fails Num) returns Num
+	let pair = try Pair.make(fails == 1) otherwise return Pair.orElse(true).n
+	let lists = [words(1), words(2), words(try risky(fails == 2) otherwise return 2)] as Lists
+	let lengths = ["one": words(1), "two": words(try risky(fails == 3) otherwise return 3)] as Lengths
+	let (first, second) = (words(1), try risky(fails == 4) otherwise return 4)
+	return try pair.n + second + (lists.count() + lengths.count() + first.count()) as Num otherwise 0
+end 'literals'
+
+function main() returns ExitCode
+	print("{returns(false)}\n")
+	print("{returns(true)}\n")
+	jumps()
+	throwsAround()
+	try throwsOut() otherwise 'thrown'
+		print("threw\n")
+	end 'thrown'
+	print("{loopsFirst()}\n")
+	for way in Way.allCases 'ways'
+		print("{way.name}\n")
+		print("{try leaves(way) otherwise 99}\n")
+	end 'ways'
+	try throwsPastBoth() otherwise 'thrown'
+		print("threw\n")
+	end 'thrown'
+	for i in 1 to 5 'literals'
+		print("literals {literals(i)}\n")
+	end 'literals'
+	return 0
+end 'main'

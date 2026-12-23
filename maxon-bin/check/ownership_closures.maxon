@@ -172,11 +172,18 @@ function bindHolder(mutates o Ownership, p ast.Project, ms ast.ModuleState, loca
 	o.holders.push(OwnHolder.make(local, borrows: b))
 end 'bindHolder'
 
-// holdArgument holds what a closure written as an argument borrows while the rest of the call is evaluated. A local
-// holds its own for its whole scope.
+// makesClosure is whether e may write a closure, itself, through a cast or in a branch of a conditional, as borrowsOf looks
+// for one. A local holds what its own borrows for its whole scope.
+function makesClosure(tree ast.Tree, e ast.NodeID) returns bool
+	let k = tree.kindOf(e)
+	if k == ast.NodeKind.castExpr then return makesClosure(tree, e: ast.castExprE(tree, id: e))
+	if k == ast.NodeKind.condExpr then return makesClosure(tree, e: ast.condExprThen(tree, id: e)) or makesClosure(tree, e: ast.condExprElse(tree, id: e))
+	return k == ast.NodeKind.closureExpr
+end 'makesClosure'
+
+// holdArgument holds what a closure written as an argument borrows while the rest of the call is evaluated.
 function holdArgument(mutates o Ownership, p ast.Project, ms ast.ModuleState, e ast.NodeID)
-	let k = ms.tree().kindOf(e)
-	if k != ast.NodeKind.closureExpr and k != ast.NodeKind.castExpr then return
+	if not makesClosure(ms.tree(), e: e) then return
 	let b = borrowsOf(o, p: p, ms: ms, e: e)
 	if b.any() then holdBorrows(o, p: p, ms: ms, b: b, holder: "the closure passed to this call")
 end 'holdArgument'

@@ -1,0 +1,187 @@
+// A promise, a value that holds one and a handle of a service, computed for a call, are alive while the handler of a later
+// argument runs: the coroutine and the service go on while the handler waits. The way out of the handler drops what it
+// leaves, after its body, which cancels the promise that a value holds: its coroutine ends its wait and runs to its end. A
+// throw to a try around the handler leaves it all to the call. A coroutine that reads what a value in flight lent may be
+// awaited there.
+// unsupported-targets: wasm32-wasi
+//> slow 0 starts
+//> waited 0
+//> slow 0 ends
+//> 0
+//> slow 1 starts
+//> waited 1
+//> slow 1 ends
+//> 1
+//> slow 2 starts
+//> waited 2
+//> slow 2 ends
+//> 9
+//> slow 3 starts
+//> slow 3 ends
+//> threw
+//> quick 4
+//> waited 4
+//> took 1 1 0
+//> quick 5
+//> quick 6
+//> awaited 1
+//> quick 7
+//> took 1 1 1
+//> took 1 1 0
+//> 39
+//> took 1 7 39
+//> 0
+//> noted 8
+//> told 8
+//> noted 7
+//> sent 1 7
+typealias Num = int(0 to 1000)
+
+typealias Words = Array with String
+
+typealias Length = Promise with Num
+
+enum Boom implements Error
+	bang
+end 'Boom'
+
+service Keeper
+	var seen as Num
+
+	static function create() returns Self
+		return Self{seen: 0}
+	end 'create'
+
+	export function note(mutates self, n Num) returns Num
+		self.seen = n
+		print("noted {n}\n")
+		return n
+	end 'note'
+end 'Keeper'
+
+type Started
+	export var length as Length
+	export var id as Num
+
+	static function make(consumes length Length, id Num) returns Self
+		return Self{length: length, id: id}
+	end 'make'
+end 'Started'
+
+function words(id Num) returns Words
+	return ["{id}, a word long enough to be on the heap"] as Words
+end 'words'
+
+function risky(fail bool) returns Num throws Boom
+	if fail then throw Boom.bang
+	return 7
+end 'risky'
+
+function add(n Num) returns Num throws Boom
+	return try n + 1 otherwise panic("small")
+end 'add'
+
+function slow(consumes w Words, id Num) returns Num
+	print("slow {id} starts\n")
+	sleep(200)
+	print("slow {id} ends\n")
+	return try w.count() as Num otherwise 0
+end 'slow'
+
+function quick(consumes w Words, id Num) returns Num
+	print("quick {id}\n")
+	return try w.count() as Num otherwise 0
+end 'quick'
+
+function take(consumes promise Length, consumes w Words, n Num)
+	print("took {await promise} {w.count()} {n}\n")
+end 'take'
+
+function takeStarted(consumes started Started, consumes w Words, n Num)
+	print("took {started.id} {await started.length} {w.count()} {n}\n")
+end 'takeStarted'
+
+function send(consumes to Keeper.handle, consumes w Words, n Num)
+	print("sent {w.count()} {try await to.note(n) otherwise 0}\n")
+end 'send'
+
+function waits(way Num) returns Num
+	for i in 0 upto 2 'each'
+		takeStarted(Started.make(async slow(words(1), id: way), id: way), w: words(2), n: try risky(i == 0) otherwise 'failed'
+			sleep(20)
+			print("waited {way}\n")
+			if way == 0 then return 0
+			if way == 1 then break 'each'
+			sleep(1)
+			return 9
+		end 'failed')
+	end 'each'
+	return 1
+end 'waits'
+
+function throwsOut() throws Boom
+	takeStarted(Started.make(async slow(words(1), id: 3), id: 3), w: words(2), n: try risky(true) otherwise 'failed'
+		sleep(20)
+		throw Boom.bang
+	end 'failed')
+end 'throwsOut'
+
+function throwsAround()
+	take(async quick(words(1), id: 4), w: words(2), n: try add(try risky(true) otherwise 'failed'
+		sleep(20)
+		print("waited 4\n")
+		throw Boom.bang
+	end 'failed') otherwise 0)
+end 'throwsAround'
+
+function awaitsAnother()
+	take(async quick(words(1), id: 5), w: words(2), n: try add(try risky(true) otherwise 'failed'
+		let other = async quick(words(3), id: 6)
+		print("awaited {await other}\n")
+		take(async quick(words(4), id: 7), w: words(5), n: try add(try risky(true) otherwise throw Boom.bang) otherwise 1)
+		throw Boom.bang
+	end 'failed') otherwise 0)
+end 'awaitsAnother'
+
+function lengthOf(text String) returns Num
+	sleep(1)
+	return try text.byteLength() as Num otherwise 0
+end 'lengthOf'
+
+function takeLength(consumes w Words, n Num, length Num)
+	print("took {w.count()} {n} {length}\n")
+end 'takeLength'
+
+function awaitsWhatWasLent(fail bool) returns Num
+	let w = words(3)
+	let lent = try w.get(0) otherwise panic("none")
+	let length = async lengthOf(lent)
+	takeLength(w, n: try risky(fail) otherwise return await length, length: await length)
+	return 0
+end 'awaitsWhatWasLent'
+
+function sends(keeper Keeper.handle, fail bool)
+	send(keeper.clone(), w: words(1), n: try risky(fail) otherwise 'failed'
+		print("told {try await keeper.note(8) otherwise 0}\n")
+		return
+	end 'failed')
+end 'sends'
+
+function main() returns ExitCode
+	print("{waits(0)}\n")
+	print("{waits(1)}\n")
+	print("{waits(2)}\n")
+	try throwsOut() otherwise 'thrown'
+		print("threw\n")
+	end 'thrown'
+	throwsAround()
+	awaitsAnother()
+	print("{awaitsWhatWasLent(true)}\n")
+	print("{awaitsWhatWasLent(false)}\n")
+	let keeper = spawn Keeper.create()
+	sends(keeper.handle, fail: true)
+	sends(keeper.handle, fail: false)
+	keeper.handle.shutdown()
+	keeper.wait()
+	return 0
+end 'main'

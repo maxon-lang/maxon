@@ -1,0 +1,55 @@
+// A value moved into a temporary of a branch ends with the branch where the arguments are those of an async call or a message
+// too, so what it lent is stale for the later ones.
+// unsupported-targets: wasm32-wasi
+typealias Num = int(0 to 1000)
+
+typealias Words = Array with String
+
+service Depot
+	var held as Num
+
+	static function create() returns Self
+		return Self{held: 0}
+	end 'create'
+
+	export function add(a Num, b Num) returns Num
+		return b if a > 3 else held
+	end 'add'
+end 'Depot'
+
+function words() returns Words
+	return ["{"one"}, a word long enough to be on the heap"] as Words
+end 'words'
+
+function size(text String) returns Num
+	return try text.byteLength() as Num otherwise panic("long")
+end 'size'
+
+function both(a Num, b Num) returns Num
+	return b if a > 3 else a
+end 'both'
+
+function inAnAsyncCall()
+	let w = words()
+	let lent = try w.get(0) otherwise panic("none")
+	let long = size(lent) > 3
+	print("{await async both((w, 5).1 if long else 0, b: size(lent))}\n")
+end 'inAnAsyncCall'
+
+function inAMessage(depot Depot.handle)
+	let w = words()
+	let lent = try w.get(0) otherwise panic("none")
+	let long = size(lent) > 3
+	print("{try await depot.add((w, 5).1 if long else 0, b: size(lent)) otherwise 0}\n")
+end 'inAMessage'
+
+function main() returns ExitCode
+	let depot = spawn Depot.create()
+	inAMessage(depot.handle)
+	depot.handle.shutdown()
+	depot.wait()
+	return 0
+end 'main'
+
+// expect-error: E3186 at 36:28
+// expect-error: E3186 at 43:31

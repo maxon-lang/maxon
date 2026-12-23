@@ -722,7 +722,7 @@ end 'appendFused'
 function lowerTryExit(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.NodeID, failure ast.TryFailure, h TryHandler, exit BlockID)
 	let resume = l.cur
 	l.cur = exit
-	let saved = atTryStartBegin(l, p: p, ms: ms, h: h)
+	let saved = atTryStartBegin(l, h: h)
 	match failure 'failure'
 		handler(block) then lowerLeavingHandler(l, p: p, ms: ms, handler: block, t: t)
 		panics(call) then _ = lowerExpr(l, p: p, ms: ms, e: call)
@@ -774,16 +774,15 @@ function trimScopeDrops(mutates l Lowerer, scope Count, mark Count)
 	truncateScopeLadders(l.scopeAt(scope), depth: scope, keepCount: mark)
 end 'trimScopeDrops'
 
-// atTryStartBegin starts lowering code that runs after a failure has left what the try covered. It leaves the try around it
-// too, if one catches its failures, so the values in flight since that one began are dropped. Those from before it stay in
-// flight, since a throw goes to that try, whose value the statement goes on with; an exit that leaves them drops them
-// (dropAround). What the try's code made, which the failure dropped already, is not dropped again.
-function atTryStartBegin(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, h TryHandler) returns TrySaved
+// atTryStartBegin starts lowering code that runs after a failure has left what the try covered. The values in flight from
+// before the try stay in flight, since the code may read what they lent, and a throw may go to a try around it that
+// leaves them to be taken: each way out drops those it leaves (dropAround, failureBiased), as the ownership pass has it
+// (check.requireFlightKept). What the try's code made, which the failure dropped already, is not dropped again.
+function atTryStartBegin(mutates l Lowerer, h TryHandler) returns TrySaved
 	let inFlight = l.pending.clone()
 	let around = l.around
-	l.around = l.handlerAt(table.predecessor(l.handlers.count())).pending if l.handlers.count() > 0 else 0 as Count
-	dropPending(l, p: p, ms: ms, first: l.around, past: h.pending)
-	popPending(l, n: l.around)
+	l.around = h.pending
+	popPending(l, n: h.pending)
 	let below = table.predecessor(h.depth)
 	var made = PendingList.create(0)
 	for i in h.mark upto l.scopeAt(below).drops.count() 'made'

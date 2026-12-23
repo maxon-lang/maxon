@@ -699,20 +699,29 @@ end 'errorSite'
 function requireErrorOutlivesCall(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, s OwnState)
 	// Everything the function declares ends before its caller has the error.
 	let thrown = errorBorrows(o, p: p, ms: ms, e: e)
-	let b = standingBorrows(o, p: p, ms: ms, b: thrown, from: 0 as diag.U32, s: s)
-	requireOutlivesCall(o, p: p, ms: ms, b: b, site: errorSite(o, p: p, ms: ms, e: e), what: "passed on to the caller as an error")
+	let standing = standingBorrows(o, p: p, ms: ms, b: thrown, from: 0 as diag.U32, s: s)
+	requireOutlivesCall(o, p: p, ms: ms, b: standing.borrows, site: errorSite(o, p: p, ms: ms, e: e), what: "passed on to the caller as an error")
 end 'requireErrorOutlivesCall'
 
 // catchError joins what the error of the node e borrows into the catch it goes to, whose handler runs once what is
-// declared inside the try has ended. An error that the handler does not name borrows nothing there: nothing can read it, and
-// its drop, whenever it runs, reads nothing of what it borrows.
+// declared inside the try has ended, and once the failure has dropped what moved inside it into a call that never runs now.
+// An error that the handler does not name borrows nothing there: nothing can read it, and its drop, whenever it runs, reads
+// nothing of what it borrows.
 function catchError(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, s OwnState)
 	let last = try o.catches.count() - 1 otherwise panic("ownership: an error caught by no try")
 	if not o.catchAt(last).names then return
 	let from = o.catchAt(last).start
 	let scopes = o.catchAt(last).scopes
 	let thrown = errorBorrows(o, p: p, ms: ms, e: e)
-	let b = standingBorrows(o, p: p, ms: ms, b: thrown, from: from, s: s)
+	let standing = standingBorrows(o, p: p, ms: ms, b: thrown, from: from, s: s)
+	let ended = endedInFlight(o, p: p, ms: ms, mark: o.catchAt(last).stale, locals: standing.met, s: s)
+	if ended.isSome() 'inFlight'
+		let change = ended.unwrap()
+		let borrowed = "'{o.c.typing.localAt(change.local as Count).name}'"
+		failCaught(o, p: p, ms: ms, e: e, borrowed: borrowed, fix: "'{change.place}', which it is lent from, is moved at line {lineOf(o, p: p, ms: ms, site: change.site)} into what never runs now, and is dropped with the failure; compute what can fail before the move, into a variable, or give the error a copy of what it borrows")
+		return
+	end 'inFlight'
+	let b = standing.borrows
 	if b.untracked 'untracked'
 		let ends = "a value that ends with the statement that makes it, or one the compiler cannot follow" if thrown.untracked else "a temporary that a 'match' or a 'for' inside the 'try' holds"
 		failCaught(o, p: p, ms: ms, e: e, borrowed: ends, fix: "bind what it borrows to a variable before the 'try'")
@@ -757,15 +766,27 @@ function endsBeforeHandler(o Ownership, p ast.Project, ms ast.ModuleState, local
 	return not home.isSome() or table.successor(home.unwrap()) >= scopes
 end 'endsBeforeHandler'
 
+// StandingBorrows are what standingBorrows gives: the borrows, and in met every local on the way there, those left in the
+// borrows among them.
+type StandingBorrows
+	var borrows as OwnBorrows
+	var met as ast.LocalIDList
+
+	static function make(consumes borrows OwnBorrows, consumes met ast.LocalIDList) returns Self
+		return Self{borrows: borrows, met: met}
+	end 'make'
+end 'StandingBorrows'
+
 // standingBorrows is b with each local that stands for something else, and stops standing for it from from on, replaced by
 // what it stands for (standsFor), a place it borrows and what it carries alike.
-function standingBorrows(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, b OwnBorrows, from diag.U32, s OwnState) returns OwnBorrows
+function standingBorrows(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, b OwnBorrows, from diag.U32, s OwnState) returns StandingBorrows
 	var out = OwnBorrows.new()
 	out.untracked = b.untracked
 	var places = b.roots.clone()
 	var carried = b.inherits.clone()
 	var placesMet = ast.LocalIDList.create(0)
 	var carriedMet = ast.LocalIDList.create(0)
+	var met = ast.LocalIDList.create(0)
 	while not places.isEmpty() or not carried.isEmpty() 'locals'
 		let place = not places.isEmpty()
 		let local = try (places.pop() if place else carried.pop()) otherwise panic("ownership: no borrowed local left to resolve")
@@ -776,6 +797,7 @@ function standingBorrows(mutates o Ownership, p ast.Project, mutates ms ast.Modu
 			if carriedMet.contains(local) then continue 'locals'
 			carriedMet.push(local)
 		end 'carriedOnce'
+		met.push(local)
 		let stands = standsFor(o, p: p, ms: ms, local: local, place: place, from: from, s: s)
 		if stands.isSome() 'other'
 			let source = stands.unwrap()
@@ -788,7 +810,7 @@ function standingBorrows(mutates o Ownership, p ast.Project, mutates ms ast.Modu
 			out.inherits.push(local)
 		end 'carries'
 	end 'locals'
-	return out
+	return StandingBorrows.make(out, met: met)
 end 'standingBorrows'
 
 // standsFor is what a local stands for where it is borrowed as a place, or where what it carries is (place false): a

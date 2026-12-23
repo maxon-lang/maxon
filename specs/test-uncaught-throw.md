@@ -2260,7 +2260,7 @@ error E3919: specs/test-uncaught-throw/error.a-failure-in-a-test-s-parallel-loop
 A loop inside the iteration, whose failure and whose header end the outer iteration; a failing call and a `throw` in a
 handler of the iteration; a loop in a handler of the test, in a loop and a branch, and in a `try` block with no handler;
 a `try` block with no handler in the loop; a closure written before the failure; and a value in flight since before the
-loop, which only the `try` around it is asked about.
+loop, which only the `return` that leaves it is asked about.
 ```maxon
 // --- file: suite.maxtest
 enum Boom implements Error
@@ -2409,7 +2409,7 @@ error E3919: specs/test-uncaught-throw/error.a-failure-ends-an-iteration-of-a-te
 error E3919: specs/test-uncaught-throw/error.a-failure-ends-an-iteration-of-a-test-s-parallel-loop-wherever-it-stands.maxon:99:4: 't' still holds its value where this can fail, and a failure leaves its scope, which drops it, but 'Token' cannot be dropped ('Token' has a destructor); a 'Token' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 error E3919: specs/test-uncaught-throw/error.a-failure-ends-an-iteration-of-a-test-s-parallel-loop-wherever-it-stands.maxon:109:4: 't' still holds its value where this can fail, and a failure leaves its scope, which drops it, but 'Token' cannot be dropped ('Token' has a destructor); a 'Token' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 error E3919: specs/test-uncaught-throw/error.a-failure-ends-an-iteration-of-a-test-s-parallel-loop-wherever-it-stands.maxon:120:3: 't' still holds its value where this can fail, and a failure leaves its scope, which drops it, but 'Token' cannot be dropped ('Token' has a destructor); a 'Token' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
-error E3919: specs/test-uncaught-throw/error.a-failure-ends-an-iteration-of-a-test-s-parallel-loop-wherever-it-stands.maxon:126:13: a failure at line 124 would drop this value before what takes it runs, but 'Token' cannot be dropped ('Token' has a destructor); compute what can fail first, into a variable
+error E3919: specs/test-uncaught-throw/error.a-failure-ends-an-iteration-of-a-test-s-parallel-loop-wherever-it-stands.maxon:126:13: the 'return' at line 128 would drop this value before what takes it runs, but 'Token' cannot be dropped ('Token' has a destructor); compute what can fail first, into a variable
 ```
 
 <!-- test: a-failure-in-a-test-s-parallel-loop-may-leave-what-the-test-began-before-it -->

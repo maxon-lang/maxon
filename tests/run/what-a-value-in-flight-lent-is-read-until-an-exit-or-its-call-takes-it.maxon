@@ -1,0 +1,188 @@
+// What a value moved into an earlier argument lent is read in the handler of a later one, before the handler leaves, and in the
+// fallback of a try around that handler, whose failure leaves the value in flight: the value is there until the exit that
+// drops it, or the call that takes it, runs.
+//> took 1 41
+//> took 1 8
+//> block one, a word long enough to be on the heap
+//> took 1 41
+//> outer one, a word long enough to be on the heap
+//> took 1 41
+//> returned 41
+//> one, a word long enough to be on the heap
+//> returned 41
+//> continues one, a word long enough to be on the heap
+//> took 1 7
+//> breaks one, a word long enough to be on the heap
+//> at 4 3
+//> took 1 7
+//> 1 one, a word long enough to be on the heap
+//> took 1 7
+//> 2 one, a word long enough to be on the heap
+//> 41 one, a word long enough to be on the heap
+//> 41
+//> took 1 3
+//> inner one, a word long enough to be on the heap
+//> threw 41
+typealias Num = int(0 to 1000)
+
+typealias Nums = Array with Num
+
+typealias Lists = Array with Nums
+
+typealias Words = Array with String
+
+typealias Walk = ArrayIterator with Num
+
+union Boom implements Error
+	bang
+	sized(n Num)
+	at(walk Walk)
+end 'Boom'
+
+function risky(fail bool) returns Num throws Boom
+	if fail then throw Boom.bang
+	return 7
+end 'risky'
+
+function add(n Num) returns Num throws Boom
+	return try n + 1 otherwise panic("small")
+end 'add'
+
+function size(text String) returns Num
+	return try text.byteLength() as Num otherwise panic("long")
+end 'size'
+
+function words() returns Words
+	return ["{"one"}, a word long enough to be on the heap"] as Words
+end 'words'
+
+function take(consumes w Words, n Num)
+	print("took {w.count()} {n}\n")
+end 'take'
+
+function inAFallback(fail bool)
+	let w = words()
+	let lent = try w.get(0) otherwise panic("none")
+	take(w, n: try add(try risky(fail) otherwise throw Boom.bang) otherwise size(lent))
+end 'inAFallback'
+
+function inABlockThatThrows()
+	let w = words()
+	let lent = try w.get(0) otherwise panic("none")
+	take(w, n: try add(try risky(true) otherwise 'failed'
+		print("block {lent}\n")
+		throw Boom.bang
+	end 'failed') otherwise size(lent))
+end 'inABlockThatThrows'
+
+function inTheHandlerAround()
+	let w = words()
+	let lent = try w.get(0) otherwise panic("none")
+	take(w, n: try add(try add(try risky(true) otherwise throw Boom.sized(size(lent))) otherwise 'outer'
+		print("outer {lent}\n")
+		throw Boom.bang
+	end 'outer') otherwise size(lent))
+end 'inTheHandlerAround'
+
+function returnsIt() returns Num
+	let w = words()
+	let lent = try w.get(0) otherwise panic("none")
+	take(w, n: try risky(true) otherwise return size(lent))
+	return 0
+end 'returnsIt'
+
+function returnsAfterIt() returns Num
+	let w = words()
+	let lent = try w.get(0) otherwise panic("none")
+	take(w, n: try risky(true) otherwise 'failed'
+		print("{lent}\n")
+		return size(lent)
+	end 'failed')
+	return 0
+end 'returnsAfterIt'
+
+function jumpsAfterIt()
+	for i in 0 upto 4 'each'
+		let w = words()
+		let lent = try w.get(0) otherwise panic("none")
+		take(w, n: try risky(i != 1) otherwise 'failed'
+			if i == 0 'first'
+				print("continues {lent}\n")
+				continue 'each'
+			end 'first'
+			print("breaks {lent}\n")
+			break 'each'
+		end 'failed')
+	end 'each'
+end 'jumpsAfterIt'
+
+function walk(items Nums) returns Walk
+	return try items.createIterator() otherwise panic("none")
+end 'walk'
+
+function takeLists(consumes w Lists, n Num)
+	print("took {w.count()} {n}\n")
+end 'takeLists'
+
+// The error borrows what the value lent, and the handler that names it runs while the value waits.
+function throwsABorrowOfIt()
+	let w = [[4, 5, 6] as Nums] as Lists
+	let lent = try w.get(0) otherwise panic("none")
+	takeLists(w, n: try add(try risky(true) otherwise throw Boom.at(walk(lent))) otherwise (e) 'thrown'
+		match e 'why'
+			bang then print("bang\n")
+			sized(n) then print("sized {n}\n")
+			at(walk) then print("at {walk.current()} {lent.count()}\n")
+		end 'why'
+		return
+	end 'thrown')
+end 'throwsABorrowOfIt'
+
+// Loops, closures and calls of the handler read it, and jumps that stay inside the handler leave it.
+function readsItInALoop()
+	let w = words()
+	let lent = try w.get(0) otherwise panic("none")
+	take(w, n: try add(try risky(true) otherwise 'failed'
+		let sized = function() gives size(lent)
+		for i in 1 upto 5 'each'
+			let v = words()
+			let own = try v.get(0) otherwise panic("none")
+			take(v, n: try risky(i == 3) otherwise 'inner'
+				print("{sized()} {own}\n")
+				break 'each'
+			end 'inner')
+			print("{i} {lent}\n")
+		end 'each'
+		print("{sized()}\n")
+		throw Boom.bang
+	end 'failed') otherwise 3)
+end 'readsItInALoop'
+
+function throwsWhatItRead() throws Boom
+	let w = words()
+	let lent = try w.get(0) otherwise panic("none")
+	take(w, n: try risky(true) otherwise 'failed'
+		print("inner {lent}\n")
+		throw Boom.sized(size(lent))
+	end 'failed')
+end 'throwsWhatItRead'
+
+function main() returns ExitCode
+	inAFallback(true)
+	inAFallback(false)
+	inABlockThatThrows()
+	inTheHandlerAround()
+	print("returned {returnsIt()}\n")
+	print("returned {returnsAfterIt()}\n")
+	jumpsAfterIt()
+	throwsABorrowOfIt()
+	readsItInALoop()
+	try throwsWhatItRead() otherwise (e) 'thrown'
+		match e 'why'
+			bang then print("bang\n")
+			sized(n) then print("threw {n}\n")
+			at(_) then print("at\n")
+		end 'why'
+	end 'thrown'
+	return 0
+end 'main'

@@ -150,6 +150,46 @@ end 'OwnHold'
 
 typealias OwnHolds = Array with OwnHold
 
+// OwnRenewal says that the let or the var local, bound to a borrowed result, was given its value once past changes had been
+// queued (Ownership.queued), and that the value lies in nothing that a move among them took.
+type OwnRenewal
+	var local as ast.LocalID
+	var past as Count
+
+	static function make(local ast.LocalID, past Count) returns OwnRenewal
+		return OwnRenewal{local: local, past: past}
+	end 'make'
+end 'OwnRenewal'
+
+typealias OwnRenewals = Array with OwnRenewal
+
+// renewedPast is how many changes the value that the let or the var local holds came after, as OwnRenewal says, and 0 where
+// it may lie in what any of them took.
+function renewedPast(renewals OwnRenewals, local ast.LocalID) returns Count
+	for r in renewals 'each'
+		if r.local == local then return r.past
+	end 'each'
+	return 0 as Count
+end 'renewedPast'
+
+// sharedRenewals are the renewals that hold on both paths into a join, each past what it came after on both.
+function sharedRenewals(a OwnRenewals, b OwnRenewals) returns OwnRenewals
+	var out = OwnRenewals.create(0)
+	for r in a 'each'
+		let other = renewedPast(b, local: r.local)
+		if other > 0 then out.push(OwnRenewal.make(r.local, past: r.past if r.past < other else other))
+	end 'each'
+	return out
+end 'sharedRenewals'
+
+function sameRenewals(a OwnRenewals, b OwnRenewals) returns bool
+	if a.count() != b.count() then return false
+	for r in a 'each'
+		if renewedPast(b, local: r.local) != r.past then return false
+	end 'each'
+	return true
+end 'sameRenewals'
+
 // OwnTake is an expression that moves a constant let, the local, or a part of it.
 type OwnTake
 	var local as ast.LocalID
@@ -281,13 +321,15 @@ type OwnState
 	// holds are the locals that a var bound to a borrowed result was given a place in beyond what its binding holds
 	// (viewAssignOwn): a value its statement keeps, or a fallback that a lent try holds in its block.
 	var holds as OwnHolds
+	// renewed are the lets and vars bound to borrowed results that were given their values while changes were queued.
+	var renewed as OwnRenewals
 	// changed are the changes and takes of the caller's places that the arguments of the calls of functions with a lazy
 	// parameter have made on some path here (refuseChangesOfLazyReads). It says nothing past the outermost such call, so no
 	// two states differ by it.
 	var changed as OwnChanges
 
 	static function clean() returns OwnState
-		return OwnState{dead: false, facts: OwnFacts.create(0), lends: OwnLends.create(0), emptied: AccessPaths.create(0), refused: ast.LocalIDList.create(0), holds: OwnHolds.create(0), changed: OwnChanges.create(0)}
+		return OwnState{dead: false, facts: OwnFacts.create(0), lends: OwnLends.create(0), emptied: AccessPaths.create(0), refused: ast.LocalIDList.create(0), holds: OwnHolds.create(0), renewed: OwnRenewals.create(0), changed: OwnChanges.create(0)}
 	end 'clean'
 
 	static function unreachable() returns OwnState
@@ -460,6 +502,7 @@ function mergeOwn(consumes a OwnState, consumes b OwnState, mutates steps Count)
 	steps = try steps + a.emptied.count() + j otherwise panic("ownership: a count of merge steps past memory")
 	let holds = unitedHolds(a.holds, b: b.holds)
 	let changed = unitedChanges(a.changed, b: b.changed)
+	let renewed = sharedRenewals(a.renewed, b: b.renewed)
 	var refused = ast.LocalIDList.create(0)
 	for l in a.refused 'refused'
 		if b.refused.contains(l) then refused.push(l)
@@ -468,6 +511,7 @@ function mergeOwn(consumes a OwnState, consumes b OwnState, mutates steps Count)
 	out.refused = refused
 	out.emptied = common
 	out.holds = holds
+	out.renewed = renewed
 	out.changed = changed
 	return out
 end 'mergeOwn'
@@ -512,7 +556,7 @@ function sameState(a OwnState, b OwnState) returns bool
 	for l in a.refused 'refused'
 		if not b.refused.contains(l) then return false
 	end 'refused'
-	if a.dead != b.dead or a.facts.count() != b.facts.count() or not sameLends(a.lends, b: b.lends) or a.emptied.count() != b.emptied.count() or not sameHolds(a.holds, b: b.holds) 'differ'
+	if a.dead != b.dead or a.facts.count() != b.facts.count() or not sameLends(a.lends, b: b.lends) or a.emptied.count() != b.emptied.count() or not sameHolds(a.holds, b: b.holds) or not sameRenewals(a.renewed, b: b.renewed) 'differ'
 		return false
 	end 'differ'
 	for i in 0 upto a.emptied.count() 'emptied'
@@ -614,9 +658,13 @@ type OwnFrame
 	var continues as OwnState
 	// obliged is the length of the obliged stack where the loop or match starts: a jump to it leaves the locals above.
 	var obliged as Count
+	// flight is how many values were in flight there, and stale how many changes were queued: a jump to it drops the values
+	// above (ir.JumpFrame.around), and ends what the moves queued above lent.
+	var flight as Count
+	var stale as Count
 
-	static function make(target ast.NodeID, obliged Count) returns OwnFrame
-		return OwnFrame{target: target, breaks: OwnState.unreachable(), continues: OwnState.unreachable(), obliged: obliged}
+	static function make(target ast.NodeID, obliged Count, flight Count, stale Count) returns OwnFrame
+		return OwnFrame{target: target, breaks: OwnState.unreachable(), continues: OwnState.unreachable(), obliged: obliged, flight: flight, stale: stale}
 	end 'make'
 
 	// landing is the state that a jump to the frame joins: its breaks for a break, its continues for a continue.
@@ -729,14 +777,32 @@ type OwnStale
 	var local as ast.LocalID
 	var site as diag.U32
 	var place as String
+	// path is the place that the change moves or changes, which place names.
+	var path as AccessPath
 	var bound as ast.NodeID
 	// moves is whether the change is a move, whose value is in flight until its call runs, so that a failure before that ends
 	// it (withFlightEnded).
 	var moves as bool
+	// number is how many changes were queued before it (Ownership.queued).
+	var number as Count
+	// temporary is whether what moved lies in a temporary of the innermost scope, which ends it (endTemporaries), and not in
+	// what waits for it.
+	var temporary as bool
 
-	static function make(local ast.LocalID, site diag.U32, consumes place String, bound ast.NodeID, moves bool) returns OwnStale
-		return OwnStale{local: local, site: site, place: place, bound: bound, moves: moves}
+	static function make(local ast.LocalID, site diag.U32, consumes place String, consumes path AccessPath, bound ast.NodeID, moves bool, number Count) returns OwnStale
+		return OwnStale{local: local, site: site, place: place, path: path, bound: bound, moves: moves, number: number, temporary: false}
 	end 'make'
+
+	// mayTake is whether the change is a move that may have taken what the let or the var holder, lent from the place that
+	// moved, holds in the state s: a value given to holder after the move, from what the place holds since, it did not.
+	function mayTake(holder ast.LocalID, s OwnState) returns bool
+		return moves and number >= renewedPast(s.renewed, local: holder)
+	end 'mayTake'
+
+	// reaches is whether the change leaves holder stale in the state s: any but a move that mayTake rules out.
+	function reaches(holder ast.LocalID, s OwnState) returns bool
+		return not moves or mayTake(holder, s: s)
+	end 'reaches'
 end 'OwnStale'
 
 typealias OwnStales = Array with OwnStale
@@ -912,7 +978,8 @@ end 'OwnCatchKind'
 
 // OwnCatch is where a failure in what it covers goes. A handler's leaves the scopes opened since its try began, and entry is
 // the join of the states at those failures. One that passes on leaves the function. An iteration's, pushed where no try is
-// around the loop, leaves what the iteration began and nothing of the test's own.
+// around the loop, leaves what the iteration began and nothing of the test's own, and entry is the state where the loop then
+// ends the test.
 type OwnCatch
 	var kind as OwnCatchKind
 	var entry as OwnState
@@ -933,8 +1000,8 @@ type OwnCatch
 		return OwnCatch{kind: kind, entry: OwnState.unreachable(), obliged: obliged, flight: flight, start: start, scopes: scopes, names: names, borrows: OwnBorrows.new(), stale: stale}
 	end 'make'
 
-	static function iteration(obliged Count, flight Count) returns OwnCatch
-		return OwnCatch{kind: OwnCatchKind.catchIteration, entry: OwnState.unreachable(), obliged: obliged, flight: flight, start: 0 as diag.U32, scopes: 0 as Count, names: false, borrows: OwnBorrows.new(), stale: 0 as Count}
+	static function iteration(obliged Count, flight Count, stale Count) returns OwnCatch
+		return OwnCatch.make(OwnCatchKind.catchIteration, obliged: obliged, flight: flight, start: 0 as diag.U32, scopes: 0 as Count, names: false, stale: stale)
 	end 'iteration'
 end 'OwnCatch'
 
@@ -1091,9 +1158,10 @@ type Ownership
 	// (dropFindingsBesideErrors).
 	var ownerFound as diag.ErrorList
 	// stale are the changes of places that lets bound to borrowed results hold, queued until the call that makes each has
-	// passed its arguments or the statement ends (applyStale).
+	// passed its arguments or the statement ends (applyStale), and queued counts all that were ever queued.
 	var stale as OwnStales
-	// arguing is how many calls are passing their arguments around the code being checked: a change made outside every one
+	var queued as Count
+	// arguing is how many calls and literals are taking values around the code being checked: a change made outside every one
 	// makes the lets it leaves stale at once (consume), and one inside waits for its call to have them all (passArguments).
 	var arguing as Count
 	// awaitedStart is the async expression whose promise the code around it ends in the same statement (asyncExprOwn), or 0.
@@ -1123,7 +1191,7 @@ type Ownership
 	var mergeSteps as Count
 
 	static function make(consumes c Checker, consumes errs diag.ErrorList) returns Ownership
-		return Ownership{c: c, errs: errs, fn: ast.noFunc, frames: OwnFrames.create(0), projections: OwnProjections.create(0), setParams: ast.LocalIDList.create(0), initialising: ast.LocalIDList.create(0), awaitedStart: 0 as ast.NodeID, startsLent: false, accesses: CallAccesses.create(0), obliged: OwnObligedList.create(0), partials: 0 as Count, errsMark: 0 as Count, catches: OwnCatches.create(0), inFlight: ast.NodeIDList.create(0), constantTakes: OwnTakes.create(0), changedCaptures: BoolIntMap.new(), rebuilds: OwnRebuilds.create(0), lenders: OwnLenders.create(0), borrowingMatches: OwnBorrowingMatches.create(0), holders: OwnHolders.create(0), mutableHeld: false, closed: 0 as Count, closedPart: 0 as ast.NodeID, closureTy: ast.noType, borrowing: BoolIntMap.new(), lendable: BoolIntMap.new(), standIns: OwnStandIns.new(), promised: LocalBorrows.new(), guarded: ast.noFunc, defaultOf: ast.noFunc, probing: false, parallels: ParallelScopes.create(0), bindings: 0 as Count, bindingsFn: ast.noFunc, exitValue: 0 as ast.NodeID, scopeBody: 0 as diag.U32, endsBlock: false, scopes: OwnScopes.create(0), opened: 0 as Count, homes: LocalScopes.new(), keeping: Option.none, keeps: OwnKeeps.create(0), judging: false, heldDefaults: ast.NodeLocalListMap.new(), keptDefaults: ast.NodeLocalListMap.new(), judged: ast.KeptValues.create(0), destructuring: Option.none, leavingMatch: 0 as ast.NodeID, handedOn: ast.LocalIDList.create(0), linearDrains: OwnDrains.create(0), ownerFound: diag.ErrorList.create(0), stale: OwnStales.create(0), arguing: 0 as Count, lazyArgs: 0 as Count, lazyReads: OwnLazyReads.create(0), lazyCalls: 0 as Count, changes: OwnChanges.create(0), changesMet: 0 as Count, movesSaid: BoolIntMap.new(), refusedValue: Option.none, mergeSteps: 0 as Count}
+		return Ownership{c: c, errs: errs, fn: ast.noFunc, frames: OwnFrames.create(0), projections: OwnProjections.create(0), setParams: ast.LocalIDList.create(0), initialising: ast.LocalIDList.create(0), awaitedStart: 0 as ast.NodeID, startsLent: false, accesses: CallAccesses.create(0), obliged: OwnObligedList.create(0), partials: 0 as Count, errsMark: 0 as Count, catches: OwnCatches.create(0), inFlight: ast.NodeIDList.create(0), constantTakes: OwnTakes.create(0), changedCaptures: BoolIntMap.new(), rebuilds: OwnRebuilds.create(0), lenders: OwnLenders.create(0), borrowingMatches: OwnBorrowingMatches.create(0), holders: OwnHolders.create(0), mutableHeld: false, closed: 0 as Count, closedPart: 0 as ast.NodeID, closureTy: ast.noType, borrowing: BoolIntMap.new(), lendable: BoolIntMap.new(), standIns: OwnStandIns.new(), promised: LocalBorrows.new(), guarded: ast.noFunc, defaultOf: ast.noFunc, probing: false, parallels: ParallelScopes.create(0), bindings: 0 as Count, bindingsFn: ast.noFunc, exitValue: 0 as ast.NodeID, scopeBody: 0 as diag.U32, endsBlock: false, scopes: OwnScopes.create(0), opened: 0 as Count, homes: LocalScopes.new(), keeping: Option.none, keeps: OwnKeeps.create(0), judging: false, heldDefaults: ast.NodeLocalListMap.new(), keptDefaults: ast.NodeLocalListMap.new(), judged: ast.KeptValues.create(0), destructuring: Option.none, leavingMatch: 0 as ast.NodeID, handedOn: ast.LocalIDList.create(0), linearDrains: OwnDrains.create(0), ownerFound: diag.ErrorList.create(0), stale: OwnStales.create(0), queued: 0 as Count, arguing: 0 as Count, lazyArgs: 0 as Count, lazyReads: OwnLazyReads.create(0), lazyCalls: 0 as Count, changes: OwnChanges.create(0), changesMet: 0 as Count, movesSaid: BoolIntMap.new(), refusedValue: Option.none, mergeSteps: 0 as Count}
 	end 'make'
 
 	function accessAt(at Count) returns borrowed CallAccess
@@ -1876,8 +1944,8 @@ end 'copySource'
 
 // pushFrameOwn opens a frame for a loop or match.
 function pushFrameOwn(mutates o Ownership, target ast.NodeID)
-	let obliged = o.obliged.count()
-	o.frames.push(OwnFrame.make(target, obliged: obliged))
+	let frame = OwnFrame.make(target, obliged: o.obliged.count(), flight: o.inFlight.count(), stale: o.stale.count())
+	o.frames.push(frame)
 end 'pushFrameOwn'
 
 // popFrameOwn closes the innermost frame and gives it.

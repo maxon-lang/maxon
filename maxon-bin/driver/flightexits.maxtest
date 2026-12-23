@@ -1,0 +1,218 @@
+// The ownership pass and the lowering each find by itself which values in flight a way out of a failure's handler leaves:
+// the pass refuses the way out where one cannot be dropped (check.requireFlightKept), and the lowering drops them
+// (ir.dropPending). Here every way out, from every place a handler may stand, is given both, and the two sets are one: a
+// value that the lowering drops and the pass does not refuse is freed while something takes it, or never ended. A failure that
+// ends a test is no such way out, since the pass asks nothing of what it leaves, and an async call is no such place, since it
+// takes no value that cannot be dropped.
+
+// FlightPlace is where the try whose handler leaves stands. Early is always made before every try around it.
+enum FlightPlace
+	// alone is a try among the arguments of one call, which takes Late too.
+	alone
+	// insideFallback and insideThrow are inside a try that makes Late, and that gives a value or throws on a failure.
+	insideFallback
+	insideThrow
+	// insideHandler is a try, as insideFallback's, in the handler of a try that Early was made before.
+	insideHandler
+	// insideLoop is that try in a loop or a match of that handler.
+	insideLoop
+	insideMatch
+	// inRecord and inList are a try among the parts of a literal, inRecord's with Late too.
+	inRecord
+	inList
+	// inMessage is insideFallback's try among the arguments of a message, whose own try handles no other error.
+	inMessage
+end 'FlightPlace'
+
+enum FlightExit
+	returns
+	breaks
+	continues
+	breaksNear
+	continuesNear
+	throws
+	panics
+	// loopFails is a parallel loop whose iteration fails.
+	loopFails
+end 'FlightExit'
+
+// flightTypes are the types of the two values in flight, whose drop the lowering names.
+let flightTypes = ["Early", "Late"]
+
+function exitText(exit FlightExit) returns String
+	return match exit 'exit'
+		returns gives "return"
+		breaks gives "break 'loop'"
+		continues gives "continue 'loop'"
+		breaksNear gives "break 'near'"
+		continuesNear gives "continue 'near'"
+		throws gives "throw Boom.bang"
+		panics gives "panic(\"stop\")"
+		loopFails gives "parallel _ in 0 upto 2 'apart'\n\t_ = try risky()\nend 'apart'\npanic(\"past the loop\")"
+	end 'exit'
+end 'exitText'
+
+// reaches is whether the place has what the exit goes to.
+function reaches(place FlightPlace, exit FlightExit) returns bool
+	return match exit 'exit'
+		breaksNear gives place == FlightPlace.insideLoop or place == FlightPlace.insideMatch
+		continuesNear gives place == FlightPlace.insideLoop
+		returns or
+		breaks or
+		continues or
+		throws or
+		panics or
+		loopFails gives true
+	end 'exit'
+end 'reaches'
+
+// formsOf are the forms the handler of the exit has: a block, and one line where the exit is one statement.
+function formsOf(exit FlightExit) returns Array with bool
+	if exit == FlightExit.loopFails then return [true]
+	return [false, true]
+end 'formsOf'
+
+// deeper is the statement code one block further in, past its first line.
+function deeper(code String) returns String
+	return code.split("\n").joined(separator: "\n\t")
+end 'deeper'
+
+// leftTry is the try whose handler is the exit, in its one-line form or in a block that runs something first.
+function leftTry(exit FlightExit, inBlock bool) returns String
+	if not inBlock then return "try risky() otherwise {exitText(exit)}"
+	return "try risky() otherwise 'left'\n\tnote()\n\t{deeper(exitText(exit))}\nend 'left'"
+end 'leftTry'
+
+// flightCall is the statement of the place, where tried is the try that leaves.
+function flightCall(place FlightPlace, tried String) returns String
+	let within = "takeLate(Late.make(), n: {tried})"
+	return match place 'place'
+		alone gives "takeBoth(Early.make(), late: Late.make(), n: {tried})"
+		insideFallback gives "takeEarly(Early.make(), n: try {within} otherwise 0)"
+		insideThrow gives "takeEarly(Early.make(), n: try {within} otherwise throw Boom.bang)"
+		insideHandler gives inHandler("_ = try {within} otherwise 0")
+		insideLoop gives inHandler("for _ in 0 upto 2 'near'\n\t{deeper("_ = try {within} otherwise 0")}\nend 'near'")
+		insideMatch gives inHandler("match i 'near'\n\t{deeper("0 then _ = try {within} otherwise 0")}\n\tdefault then note()\nend 'near'")
+		inRecord gives "taken(Self\{early: Early.make(), late: Late.make(), n: {tried}\})"
+		inList gives "takeList([Early.make(), Early.counted({tried})])"
+		inMessage gives "try keeper.keep(Early.make(), n: try {within} otherwise 0) otherwise panic(\"refused\")"
+	end 'place'
+end 'flightCall'
+
+// inHandler is a call that takes Early, with the statement code in the handler of its other argument, which panics after it.
+function inHandler(code String) returns String
+	return "takeEarly(Early.make(), n: try risky() otherwise 'outer'\n\t{deeper(code)}\n\tpanic(\"outer\")\nend 'outer')"
+end 'inHandler'
+
+// FlightSource is the program of every place and exit, one function each, where only the type linear has a destructor: its
+// text, and of each function the text, the first line and whether it sends a message. The functions are those of a type, which alone writes its literals.
+type FlightSource
+	export var text as String
+	export var functions as ast.StringList
+	export var firstLines as project.CountList
+	export var sends as Array with bool
+
+	static function make(linear String) returns Self
+		var text = "enum Boom implements Error\n\tbang\nend 'Boom'\n\nfunction risky() returns Count throws Boom\n\tthrow Boom.bang\nend 'risky'\n\nfunction note()\n\tprint(\"note\\n\")\nend 'note'\n\ntypealias Earlies = Array with Early\n\n"
+		for name in flightTypes 'types'
+			let ends = "\n\n\tfunction end(destructs self)\n\t\tprint(self.text)\n\tend 'end'" if name == linear else ""
+			text = "{text}type {name}\n\tvar text as String\n\n\tstatic function make() returns Self\n\t\treturn Self\{text: \"a {name}\"\}\n\tend 'make'\n\n\tstatic function counted(n Count) returns Self\n\t\treturn Self\{text: \"{name} \{n\}\"\}\n\tend 'counted'{ends}\nend '{name}'\n\n"
+		end 'types'
+		let early = "\tearly.end()\n" if linear == "Early" else ""
+		let late = "\tlate.end()\n" if linear == "Late" else ""
+		text = "{text}function takeEarly(consumes early Early, n Count)\n\tprint(\"\{n\}\\n\")\n{early}end 'takeEarly'\n\nfunction takeBoth(consumes early Early, consumes late Late, n Count)\n\tprint(\"\{n\}\\n\")\n{early}{late}end 'takeBoth'\n\nfunction takeLate(consumes late Late, n Count) returns Count throws Boom\n{late}\tif n == 7 then throw Boom.bang\n\treturn n\nend 'takeLate'\n\n"
+		let earlies = "\tvar owned = list\n\tfor early in owned.drain() 'each'\n\t{early}\tend 'each'\n" if linear == "Early" else ""
+		text = "{text}function takeList(consumes list Earlies)\n\tprint(\"\{list.count()\}\\n\")\n{earlies}end 'takeList'\n\nservice Keeper\n\tvar seen as Count\n\n\tstatic function create() returns Self\n\t\treturn Self\{seen: 0\}\n\tend 'create'\n\n\texport function keep(mutates self, consumes early Early, n Count)\n\t\tself.seen = n\n\t{early if early != "" else "\tprint(\"kept\\n\")\n"}\tend 'keep'\nend 'Keeper'\n\n"
+		text = "{text}type Exits\n\tvar early as Early\n\tvar late as Late\n\tvar n as Count\n\n\tstatic function taken(consumes whole Self)\n\t\tprint(\"\{whole.n\}\\n\")\n{"\t\twhole.early.end()\n" if linear == "Early" else ""}{"\t\twhole.late.end()\n" if linear == "Late" else ""}\tend 'taken'\n\n"
+		var functions = ast.StringList.create(0)
+		var firstLines = project.CountList.create(0)
+		var sends = Array.create(0) as Array with bool
+		var calls = ""
+		for place in FlightPlace.allCases 'places'
+			for exit in FlightExit.allCases 'exits'
+				if not reaches(place, exit: exit) then continue 'exits'
+				for inBlock in formsOf(exit) 'forms'
+					firstLines.push(lineCount(text))
+					let name = "leaves{firstLines.count()}"
+					calls = "{calls}\ttry Exits.{name}(k.handle) otherwise ignore\n"
+					let body = "\tstatic function {name}(keeper Keeper.handle) throws Boom\n\t\tfor i in 0 upto 2 'loop'\n\t\t\t{deeper(deeper(deeper(flightCall(place, tried: leftTry(exit, inBlock: inBlock)))))}\n\t\t\tif i == 5 then throw Boom.bang\n\t\tend 'loop'\n\tend '{name}'\n\n"
+					text = "{text}{body}"
+					functions.push(body)
+					sends.push(place == FlightPlace.inMessage)
+				end 'forms'
+			end 'exits'
+		end 'places'
+		return Self{text: "{text}end 'Exits'\n\nfunction main() returns ExitCode\n\tlet k = spawn Keeper.create()\n{calls}\tk.handle.shutdown()\n\tk.wait()\n\treturn 0\nend 'main'\n", functions: functions, firstLines: firstLines, sends: sends}
+	end 'make'
+
+	// functionAt is the index of the function that holds line, one of its own.
+	function functionAt(line Count) returns Count
+		var at = 0 as Count
+		while at + 1 < firstLines.count() and firstLines.get(at + 1) <= line 'after'
+			at = at + 1
+		end 'after'
+		return at
+	end 'functionAt'
+end 'FlightSource'
+
+// lineCount is the number of the line that what is added to text begins on.
+function lineCount(text String) returns Count
+	return text.split("\n").count()
+end 'lineCount'
+
+// refusedFlights are, for each function, whether the pass refuses that the value of the type linear is dropped there.
+function refusedFlights(linear String) returns Array with bool
+	let source = FlightSource.make(linear)
+	var refused = Array.filled(source.firstLines.count(), value: false)
+	for e in loweredInTest("flightexits.maxon", text: source.text) 'errors'
+		if e.code != diag.errNotDroppable then panic("flightexits: the program of {linear} is refused for something else: {e.format()}\n{source.text}")
+		try refused.set(source.functionAt(e.line), value: true) otherwise panic("flightexits: an error past the functions: {e.format()}")
+	end 'errors'
+	return refused
+end 'refusedFlights'
+
+// dropReaches is whether the drop of a value of the type called dropped ends a value of the type called name: that type, or the
+// literal under way that holds its parts so far, inRecord's or inList's.
+function dropReaches(dropped String, name String) returns bool
+	return dropped == name or dropped == "Exits" or (dropped == "Array" and name == "Early")
+end 'dropReaches'
+
+// droppedFlights are, for each function of source, which compiled is of, whether a way out that its lowering makes drops a value
+// of the type called name. The handler of a refused message drops the Early that the send gives back, which is no way out's.
+function droppedFlights(compiled CompiledProgram, source FlightSource, name String) returns Array with bool
+	let ms = ast.ModuleState.ofProject()
+	var dropped = Array.create(0) as Array with bool
+	for i in 0 upto source.sends.count() 'functions'
+		let f = loweredFunction(compiled, name: "leaves{table.successor(i)}")
+		var drops = 0 as Count
+		for k in 0 upto f.instrs.count() 'instrs'
+			let x = f.instrAt(k).clone()
+			if x.op != ir.Opcode.opDrop then continue 'instrs'
+			if dropReaches(ast.typeEntry(ms.types, reads: compiled.p.types, t: ir.dropTy(f, x: x)).name, name: name) then drops = table.successor(drops)
+		end 'instrs'
+		let givenBack = 1 as Count if name == "Early" and table.itemAt(source.sends, at: i) else 0 as Count
+		dropped.push(drops > givenBack)
+	end 'functions'
+	return dropped
+end 'droppedFlights'
+
+test 'a way out of a handler is refused for the values in flight that its lowering drops, and for no other'
+	let source = FlightSource.make("")
+	var made = TestDirectory.make("flightexits", of: "exits")
+	let compiled = loweredForInterpreter(made, file: FilePath.joinedSpelling(made.path, name: "exits.maxon"), source: source.text, what: "flightexits")
+	made.ended()
+	var faults = ""
+	for name in flightTypes 'types'
+		let refused = refusedFlights(name)
+		let dropped = droppedFlights(compiled, source: source, name: name)
+		var both = 0 as Count
+		for i in 0 upto dropped.count() 'functions'
+			let drops = table.itemAt(dropped, at: i)
+			let refuses = table.itemAt(refused, at: i)
+			if drops and refuses then both = table.successor(both)
+			if drops != refuses then faults = "{faults}\n{name} is {"dropped and not refused" if drops else "refused and not dropped"} in\n{table.itemAt(source.functions, at: i)}"
+		end 'functions'
+		if both == 0 or both == dropped.count() then panic("flightexits: {both} of the {dropped.count()} ways out leave {name}, so the case tells nothing")
+	end 'types'
+	if faults != "" then panic("flightexits:{faults}")
+end 'a way out of a handler is refused for the values in flight that its lowering drops, and for no other'

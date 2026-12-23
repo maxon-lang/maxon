@@ -98,6 +98,7 @@ enum OwnershipDoor
 	markedMoved
 	markedKept
 	markedNested
+	valueInFlight
 end 'OwnershipDoor'
 
 typealias OwnershipDoors = Array with OwnershipDoor
@@ -173,6 +174,7 @@ function ownershipDoorName(door OwnershipDoor) returns String
 		markedMoved gives "a payload lent to change, moved out of its arm"
 		markedKept gives "a borrow from a payload lent to change, held while the payload is written"
 		markedNested gives "a lent payload matched again, and written while its own payload is lent"
+		valueInFlight gives "a value in flight while a failure after it is handled"
 	end 'door'
 end 'ownershipDoorName'
 
@@ -242,6 +244,7 @@ function ownershipDoorRule(door OwnershipDoor) returns String
 		markedMoved gives "p is not moved out, though exchange swaps it"
 		markedKept gives "An argument that is a borrowed place stays borrowed while the later arguments are evaluated, and a part of a string until it is joined: a change of an overlapping place meanwhile, the write of a lent payload p among them, is E3186"
 		markedNested gives "The subject ... is not used in that arm, read or written (E3186): a lent payload p that is matched with mutates is such a subject of the inner arm"
+		valueInFlight gives "A failure drops only what was computed inside its own try: values computed before it, for a call or a literal that has not run, stay in flight while the handler runs, and each way out answers for what it leaves, a throw down to what the try that catches it leaves, or everything where it leaves the function, a return everything but its own operand, break and continue what came into flight since the loop or match they leave, and a panic nothing. A literal takes its parts as a call takes its arguments: what a value moved into an argument or a part lent may be read by the later ones and in their handlers, and is stale past the call or the literal that takes it, and past the exit that drops it (E3186). An error thrown may not borrow from a value that is dropped before the error is handled (E3927)."
 	end 'door'
 end 'ownershipDoorRule'
 
@@ -316,7 +319,8 @@ function ownershipDoorSeen(door OwnershipDoor) returns bool
 		hookWalk or
 		hookScope or
 		lazyBeside or
-		constantChanged gives false
+		constantChanged or
+		valueInFlight gives false
 	end 'door'
 end 'ownershipDoorSeen'
 
@@ -388,7 +392,8 @@ function takesCondition(door OwnershipDoor) returns bool
 		markedSubject or
 		markedMoved or
 		markedKept or
-		markedNested gives false
+		markedNested or
+		valueInFlight gives false
 	end 'door'
 end 'takesCondition'
 
@@ -1093,7 +1098,8 @@ function heldOnward(door OwnershipDoor, sliced String) returns StringList
 		markedSubject or
 		markedMoved or
 		markedKept or
-		markedNested gives panic("fuzz: {ownershipDoorName(door)} does not give a view onward")
+		markedNested or
+		valueInFlight gives panic("fuzz: {ownershipDoorName(door)} does not give a view onward")
 	end 'door'
 end 'heldOnward'
 
@@ -1424,7 +1430,8 @@ function heldShapesOf(door OwnershipDoor) returns HeldShapes
 		markedSubject or
 		markedMoved or
 		markedKept or
-		markedNested gives panic("fuzz: {ownershipDoorName(door)} holds no place that an operand changes")
+		markedNested or
+		valueInFlight gives panic("fuzz: {ownershipDoorName(door)} holds no place that an operand changes")
 	end 'door'
 end 'heldShapesOf'
 
@@ -1716,6 +1723,7 @@ function caseText(d CaseDraw, number Count, calm bool) returns CaseText
 		markedMoved gives markedMovedCase(d, calm: calm)
 		markedKept gives markedKeptCase(d, calm: calm)
 		markedNested gives markedNestedCase(d, calm: calm)
+		valueInFlight gives valueInFlightCase(d, helper: helper, calm: calm)
 	end 'door'
 end 'caseText'
 
@@ -1767,6 +1775,12 @@ export type OwnershipCase implements TruthUnit
 	export function expects(code String) returns bool
 		return codes.contains(code)
 	end 'expects'
+
+	// expectedCode is the first of the codes that a refusal of the case carries.
+	export function expectedCode() returns String
+		let code = try codes.get(0) otherwise panic("fuzz: a case expects no code of the ownership rules")
+		return code.clone()
+	end 'expectedCode'
 
 	// refused is whether the rule as SUBSET.md states it refuses the case.
 	export function refused() returns bool

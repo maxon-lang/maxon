@@ -1,0 +1,137 @@
+// A throw that ends a test asks nothing of what the test leaves, a value in flight that cannot be dropped among it, whether it
+// is a handler's one line, its block's or a bare try's, and neither does a panic, in an iteration of a parallel loop too.
+typealias Num = int(0 to 1000)
+
+enum Boom implements Error
+	bang
+	other
+end 'Boom'
+
+type Token
+	var id as Num
+
+	static function make(id Num) returns Self
+		return Self{id: id}
+	end 'make'
+
+	function end(destructs self) returns Num
+		return self.id
+	end 'end'
+end 'Token'
+
+function risky(fail bool) returns Num throws Boom
+	if fail then throw Boom.bang
+	return 7
+end 'risky'
+
+function add(n Num) returns Num throws Boom
+	return try n + 1 otherwise panic("small")
+end 'add'
+
+function take(consumes t Token, n Num) returns Num
+	return try t.end() + n otherwise 0
+end 'take'
+
+test 'a throw in one line'
+	Expect.equal(take(Token.make(1), n: try risky(true) otherwise throw Boom.other), expected: 8)
+end 'a throw in one line'
+
+test 'a throw in a block'
+	Expect.equal(take(Token.make(1), n: try risky(true) otherwise 'failed'
+		throw Boom.other
+	end 'failed'), expected: 8)
+end 'a throw in a block'
+
+test 'a bare try'
+	Expect.equal(take(Token.make(1), n: try risky(true)), expected: 8)
+end 'a bare try'
+
+test 'a throw out of a handler in a handler'
+	Expect.equal(take(Token.make(1), n: try risky(true) otherwise 'failed'
+		Expect.equal(take(Token.make(2), n: try risky(true) otherwise throw Boom.other), expected: 9)
+		throw Boom.bang
+	end 'failed'), expected: 8)
+end 'a throw out of a handler in a handler'
+
+test 'a throw that nothing calls for'
+	Expect.equal(take(Token.make(1), n: try risky(false) otherwise throw Boom.other), expected: 8)
+	Expect.equal(take(Token.make(1), n: try risky(false) otherwise 'failed'
+		throw Boom.other
+	end 'failed'), expected: 8)
+end 'a throw that nothing calls for'
+
+test 'a throw to a try in the test'
+	Expect.equal(take(Token.make(1), n: try add(try risky(true) otherwise 'failed'
+		throw Boom.other
+	end 'failed') otherwise 3), expected: 4)
+end 'a throw to a try in the test'
+
+test 'a panic where a value is in flight'
+	Expect.equal(take(Token.make(1), n: try risky(true) otherwise panic("stopped")), expected: 8)
+end 'a panic where a value is in flight'
+
+test 'a panic that no iteration calls for'
+	parallel i in 0 upto 2 'each'
+		Expect.equal(take(Token.make(i), n: try risky(i == 5) otherwise panic("iteration")), expected: 7 + i)
+	end 'each'
+end 'a panic that no iteration calls for'
+
+typealias Words = Array with String
+
+function words() returns Words
+	return ["{1}, a word long enough to be on the heap"] as Words
+end 'words'
+
+function readLater(text String) returns Num
+	sleep(1)
+	return try text.byteLength() as Num otherwise panic("long")
+end 'readLater'
+
+function takeWords(consumes w Words, n Num) returns Num
+	return n if w.count() == 1 else 0
+end 'takeWords'
+
+test 'a loop that fails to a try in the handler while a coroutine reads on'
+	let w = words()
+	let lent = try w.get(0)
+	Expect.equal(takeWords(w, n: try add(try risky(true) otherwise 'failed'
+		let later = async readLater(lent)
+		try 'covered'
+			parallel i in 0 upto 2 'each'
+				_ = try risky(i == 1)
+			end 'each'
+		end 'covered' otherwise 'caught'
+			print("caught\n")
+		end 'caught'
+		if (await later) != 39 then panic("read freed text")
+		throw Boom.other
+	end 'failed') otherwise 3), expected: 3)
+end 'a loop that fails to a try in the handler while a coroutine reads on'
+
+test 'a loop that cannot fail in the handler while a coroutine reads on'
+	let w = words()
+	let lent = try w.get(0)
+	Expect.equal(takeWords(w, n: try add(try risky(true) otherwise 'failed'
+		let later = async readLater(lent)
+		parallel i in 0 upto 2 'each'
+			parallel j in 0 upto 2 'inner'
+				_ = try risky(i == j) otherwise 0
+			end 'inner'
+		end 'each'
+		if (await later) != 39 then panic("read freed text")
+		throw Boom.other
+	end 'failed') otherwise 3), expected: 3)
+end 'a loop that cannot fail in the handler while a coroutine reads on'
+
+test 'a loop that fails past the await'
+	let w = words()
+	let lent = try w.get(0)
+	Expect.equal(takeWords(w, n: try risky(true) otherwise 'failed'
+		let later = async readLater(lent)
+		if (await later) != 39 then panic("read freed text")
+		parallel i in 0 upto 2 'each'
+			_ = try risky(i == 1)
+		end 'each'
+		panic("not reached")
+	end 'failed'), expected: 3)
+end 'a loop that fails past the await'

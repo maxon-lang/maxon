@@ -1,0 +1,86 @@
+// What a value moved into a part of a literal lent is stale once the literal is made, also where a handler in a later part
+// moved something of its own, and no other part may hold it: the parts may part again, and one end before the other.
+typealias Num = int(0 to 1000)
+
+typealias Nums = Array with Num
+
+typealias Lists = Array with Nums
+
+typealias Walk = ArrayIterator with Num
+
+enum Boom implements Error
+	bang
+end 'Boom'
+
+type Keep
+	export var lists as Lists
+
+	static function make(id Num) returns Self
+		return Self{lists: [[id, id, id, id] as Nums] as Lists}
+	end 'make'
+
+	function first() returns borrowed Nums
+		return try self.lists.get(0) otherwise panic("none")
+	end 'first'
+end 'Keep'
+
+function risky(fail bool) returns Num throws Boom
+	if fail then throw Boom.bang
+	return 7
+end 'risky'
+
+function walk(items Nums) returns Walk
+	return try items.createIterator() otherwise panic("no element")
+end 'walk'
+
+function drop(consumes lists Lists)
+	print("{lists.count()}\n")
+end 'drop'
+
+function pastAHandlerThatMoves()
+	var k = Keep.make(1)
+	let own = Keep.make(2)
+	let lent = k.first()
+	let (lists, n) = (k.lists, try risky(false) otherwise 'failed'
+		let taken = own
+		print("{taken.lists.count()}\n")
+		return
+	end 'failed')
+	drop(lists)
+	print("{n} {lent.count()}\n")
+end 'pastAHandlerThatMoves'
+
+function besideAPart()
+	var k = Keep.make(1)
+	let lent = k.first()
+	let (lists, at) = (k.lists, walk(lent))
+	drop(lists)
+	print("{at.current()}\n")
+end 'besideAPart'
+
+function besideAWholeValue()
+	let w = [[1, 2, 3] as Nums] as Lists
+	let lent = try w.get(0) otherwise panic("none")
+	let (lists, at) = (w, walk(lent))
+	drop(lists)
+	print("{at.current()}\n")
+end 'besideAWholeValue'
+
+function besideAPartInACall()
+	let w = [[1, 2, 3] as Nums] as Lists
+	let lent = try w.get(0) otherwise panic("none")
+	print("{read((w, walk(lent)))}\n")
+end 'besideAPartInACall'
+
+function read(pair (Lists, Walk)) returns Num
+	return pair.1.current()
+end 'read'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+
+// expect-error: E3186 at 44:22 containing which is still used at line 50
+// expect-error: E3186 at 56:23
+// expect-error: E3186 at 64:21
+// expect-error: E3186 at 72:16

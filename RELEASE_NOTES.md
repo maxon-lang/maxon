@@ -258,9 +258,25 @@ it, so its first build with this release reports none of the changes below. `max
 - A `let` or `var` bound to what a value lends is not read after a loop or a move has changed the value (`E3186`): in the
   next pass, the first statement of the body, another iteration of a parallel loop or after the loop. A `for` changes what
   it walks where its `createIterator()`, `current()` or `advance()` takes `mutates self`, and over `drain()`; `for mutates`
-  and `parallel` change it where the body changes the variable. A `match consumes` arm that reads what the moved field lent,
-  and a failure handler that reads what was lent by a value already moved into an earlier argument, are refused too.
+  and `parallel` change it where the body changes the variable. A `match consumes` arm that reads what the moved field lent
+  is refused too, as is a read of what was lent by a value moved into an argument that a failure then drops: in the handler
+  of the `try` that had moved it, or past a `break` or other way out that leaves the call.
   Fix: bind it again after the change (first in the body), or bind a `.clone()` before the loop, `match` or call.
+- No part of a literal holds what another part lent (`E3186`): in `let (rows, at) = (table.rows, walk(first))`, where `first`
+  is lent from `table.rows` and `walk` gives an iterator over it, the iterator read freed memory once `rows` had ended.
+  Fix: make the borrowing value after the literal, from the variable the other part went to, or give it a `.clone()`.
+- What a value moved into a temporary lent is not read after the branch of a conditional or the right operand of an `and` or
+  an `or` that made the temporary (`E3186`): `both((words, 5).1 if long else 0, b: size(first))`, where `first` is lent from
+  `words`. 0.6.0 compiled it, and it read freed memory. Outside an argument, a field that moves into a temporary ends what
+  it lent at once, as a variable does: `(keep.spot if new else other).name == lent.name` is refused too.
+  Fix: compute the later value into a variable before the statement, or bind a `.clone()` of what was lent.
+- A closure in a branch of a conditional, or cast to an alias, holds what it borrows against the other arguments of its call,
+  as one written as the argument does (`E3186`): `replace(rows, by: (function() gives rows.count()) if long else other)`,
+  where `replace` takes `mutates rows`. 0.6.0 compiled it, and the closure read freed memory.
+  Fix: pass a copy made before the call, or capture one.
+- The keys of a map literal are computed before its values, so a value that names what a later key moves is `E3102`:
+  `["a": size(name), name: 3]`. 0.6.0 compiled it, and the value read `name` after its move.
+  Fix: write `name.clone()` as the key, or compute the value into a variable first.
 - A `break` that would leave a match expression (`let w = match k 'which'`, whose arms `gives` a value) is `E2001`, bare or
   naming the match's label: the match had no value then, and the program read one that was never written.
   Fix: give a value in its place (`otherwise words("none")`), name the loop to leave (`break 'each'`), or write the match as
@@ -525,6 +541,18 @@ it, so its first build with this release reports none of the changes below. `max
 - Dropping a value now cancels every promise it holds, at any depth, before it waits for any, so a coroutine that had not
   started never runs. In 0.6.0 some of those nested in records, union payloads or cleared elements ran.
   Fix: `await` a promise whose coroutine must run before what holds it is dropped.
+- A value that waits for its call while the handler of a later argument runs is dropped where the handler leaves, after
+  what the handler evaluates, where 0.6.0 dropped it first. A program sees it where the value holds a promise or a
+  `Reply`: in `take(Job.start(), n: try count() otherwise return fallback())` the job's coroutine runs while `fallback()`
+  waits and is cancelled then, and a `Reply` fails its sender's `await` only then; the operand of a `throw` is evaluated
+  first in the same way. `otherwise panic` drops nothing: the panic cuts such a coroutine off, where 0.6.0 cancelled it and
+  waited for it to end.
+  Fix: compute what can fail before the call, `let n = try count() otherwise return fallback()` and then
+  `take(Job.start(), n: n)`; `await` a coroutine that must end before a panic.
+- A failure that drops a value while a coroutine still reads what the value lent is `E3186`: a `try` block around
+  `take(entry, n: try count(), m: await read)`, where `read` is `async length(name)` and `name` is lent from `entry`.
+  0.6.0 compiled it, and the coroutine read freed memory.
+  Fix: `await` the coroutine before the statement that moves the value, or give it a `.clone()`.
 - A promise whose result or error cannot be dropped (it has a destructor, holds one, or owns a service) is not cancelled
   (`E3017`), dropped with what holds it or discarded (`E3919`), and `async` takes no service owner (`E2015`).
   Fix: `await` it and end the value; empty a collection of such promises and call `dropEmpty()`; pass `.handle`.

@@ -154,6 +154,8 @@ declares is reported as `stdlib.ParseError.invalidFormat`.
   value that must be ended (**E3919** anywhere else) or a live promise (**E3213**, or **E3212** for a tied one), and may
   carry an error that borrows what ends there (**E3927**), since a failed test is the last that its process runs; a
   `return`, a scope's end, an overwrite and a failure that a handler catches are checked as in any function.
+- A [value in flight](/docs/language/ownership-and-borrowing/#values-in-flight) that a failure ending the test leaves is asked nothing either. A coroutine runs
+  on past that drop, so such a failure is **E3186** where a coroutine still reads what the value lent.
 - In the body of a `parallel` loop a failure ends its iteration while the ones below it run on, so what the iteration
   began is checked as in any function, for a bare failing call, a `try` and a `throw` alike, and what the test began
   before the loop may be left. The iteration drops the error before its locals end, so the error may borrow what the

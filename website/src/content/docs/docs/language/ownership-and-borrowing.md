@@ -167,8 +167,10 @@ A loop changes what it walks where the calls it makes would, and what was lent b
   run beside one another, so a change that one makes counts for every other.
 
 A value moved out of a place takes effect the same way: the arms of a `match consumes` do not read what its subject
-lent. A value moved into an argument, or into an element of a literal, is dropped by a later failure that goes past it, so the
-code that handles that failure does not read what it lent either.
+lent. What a value moved into an argument lent is read until the call takes the value, or until a way out of a failure
+drops it (see [Values in Flight](#values-in-flight)). A literal, a record, a tuple, a union case, a list or a map, takes its
+parts as a call takes its arguments: what a value moved into one part lent is read by the later parts, and not once the
+literal is made.
 
 ## Returning a Borrowed Place
 
@@ -361,14 +363,8 @@ A type that declares a destructor, a method whose receiver is `destructs self`, 
 ended by calling one of its destructors, which moves the receiver in and ends it when the body returns, or is moved on.
 Ending a scope, overwriting it or discarding it without either is **E3919**. A type with destructors is taken apart
 (a field moved out) only inside its own destructors (**E3922**), and is not put in an interface value, which would drop
-it (**E3919**). A destructor is how a type makes sure that something is done, such as a commit or a close.
-
-A value made for something that takes it, an argument or a part of a literal, is dropped by a failure that goes past it
-before the taker runs, which is **E3919** for such a value. A failure goes no further back than the `try` that takes it
-where that `try` gives a fallback value, ignores the failure or is a `try` block with a handler or an `if try`: in
-`take(Token.make(), n: try count() otherwise 0)` the token is still taken. An `otherwise throw` that such a `try` around
-it catches goes no further back than that one. Any other failure counts as one that drops every value waiting to be taken, a
-handler block's too, so compute what can fail first, into a variable.
+it (**E3919**). A destructor is how a type makes sure that something is done, such as a commit or a close. A value with
+one that waits for a call is not dropped by a way out of a failure either (see [Values in Flight](#values-in-flight)).
 
 ```maxon
 typealias Code = int(0 to 999)
@@ -413,6 +409,85 @@ end 'main'
 Output: `peek 1`, `commit 1`, `rollback 2`. Leaving out `first.commit()` is **E3919** (`'first' still holds its
 value at this 'return', which drops it, but 'Txn' cannot be dropped`). The library's open files, sockets and HTTP
 exchanges are such types: a file is ended by its `close()`, which throws.
+
+## Values in Flight
+
+A value made for something that takes it, an argument or a part of a literal, is **in flight** until the taker runs. A
+failure drops only what was computed inside its own `try`. In `take(Token.make(), n: try count() otherwise 0)` the token
+is computed before the `try`, so it is still taken; in `try take(Token.make(), n: count()) otherwise ignore` it is
+computed inside, so the failure drops it. What was computed before the `try` stays in flight while its handler runs, and
+each way out of the handler drops what it leaves:
+
+| Way out | What it drops |
+| --- | --- |
+| `throw`, or a failure that a `try` without `otherwise` passes on | what came into flight inside the `try` that catches it; everything in flight where it leaves the function |
+| `return` | everything in flight but its own operand |
+| `break`, `continue` | what came into flight since the loop or `match` they leave |
+| `panic` | nothing: the process ends |
+
+A handler block and its one-line form get one verdict.
+
+- A way out that drops a value that cannot be dropped is **E3919**, so compute what can fail first, into a variable.
+  `otherwise return 0` in place of the `0` above is refused.
+- What a value moved into an argument or a part of a literal lent may be read by the later ones and in their handlers. Past
+  the way out that drops the value, or the call or the literal that takes it, reading it is **E3186**, and an error thrown may
+  not borrow from a value that is dropped before the error is handled (**E3927**). A literal that is itself an argument or a
+  part waits for what takes it, with everything that moved into it.
+- No other argument and no other part may hold what the value lent (**E3186**), since the two may part again: in
+  `let (rows, at) = (table.rows, walk(first))`, where `first` is lent from `table.rows` and `walk` gives a cursor that borrows
+  it, dropping `rows` would leave `at` reading freed memory.
+- A value moved into a temporary that nothing takes, as in `(words, 5).1`, ends with the temporary, where the branch of a
+  conditional, the arm of a `match`, the right operand of an `and` or an `or`, the condition or the statement that made it
+  ends. What it lent is not read past that inside an argument or a part, and anywhere else not once the value has moved.
+- The keys of a map literal are all computed before its first value, so a value may not read what any of its keys moved
+  (**E3102**).
+- A way out that drops a value while a coroutine still reads what it lent is **E3186**.
+
+**A value in flight is alive while the handler waits or loops.** A program sees that where the value holds a promise or a
+[`Reply`](/docs/language/async/#deferred-replies--reply). The coroutine goes on running, and is cancelled only when a way out drops the value,
+as [any drop cancels it](/docs/language/async/#cancellation-and-dropped-promises): one that has started still runs to its end, and the way out
+waits for it. The `Reply` fails its sender's `await` only then. A promise on its own cannot be dropped, so a way out that
+leaves one in flight is **E3919**.
+
+```maxon
+typealias Count = int(0 to 1000)
+
+enum Full implements Error
+	full
+end 'Full'
+
+type Job
+	export var steps as Promise with Count
+
+	static function start() returns Self
+		return Self{steps: async work()}
+	end 'start'
+end 'Job'
+
+function work() returns Count
+	print("working\n")
+	return 1
+end 'work'
+
+function freeSlot() returns Count throws Full
+	throw Full.full
+end 'freeSlot'
+
+function run(consumes job Job, slot Count)
+	print("running in slot {slot}: {await job.steps}\n")
+end 'run'
+
+function main() returns ExitCode
+	run(Job.start(), slot: try freeSlot() otherwise 'none'
+		sleep(10) // the coroutine runs while the handler waits
+		print("no slot\n")
+		return 1 // drops the job, which cancels its promise
+	end 'none')
+	return 0
+end 'main'
+```
+
+It prints `working`, then `no slot`, and exits with 1.
 
 ## `Copyable` and `Droppable`
 

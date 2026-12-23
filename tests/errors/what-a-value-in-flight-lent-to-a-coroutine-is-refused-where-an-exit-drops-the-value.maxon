@@ -1,0 +1,52 @@
+// A value in flight that a coroutine reads through what it lent is refused where a jump or a failure drops the value before the
+// promise is awaited, though the call that takes the value awaits it first.
+// unsupported-targets: wasm32-wasi
+typealias Num = int(0 to 1000)
+
+typealias Words = Array with String
+
+enum Bad implements Error
+	plain
+end 'Bad'
+
+function risky(fail bool) returns Num throws Bad
+	if fail then throw Bad.plain
+	return 7
+end 'risky'
+
+function readLater(text String) returns Num
+	sleep(1)
+	return 1 if text.byteLength() > 0 else 0
+end 'readLater'
+
+function takeBoth(consumes w Words, n Num, length Num)
+	print("{w.count()} {n} {length}\n")
+end 'takeBoth'
+
+function lentToACoroutinePastABreak(consumes w Words)
+	let lent = try w.get(0) otherwise panic("none")
+	let later = async readLater(lent)
+	for _ in 0 upto 1 'each'
+		takeBoth(w, n: try risky(true) otherwise break 'each', length: await later)
+		return
+	end 'each'
+	print("{await later}\n")
+end 'lentToACoroutinePastABreak'
+
+function lentToACoroutinePastAFailure(consumes w Words)
+	let lent = try w.get(0) otherwise panic("none")
+	let later = async readLater(lent)
+	try 'tried'
+		takeBoth(w, n: try risky(true), length: await later)
+		return
+	end 'tried' otherwise 'failed'
+		print("{await later}\n")
+	end 'failed'
+end 'lentToACoroutinePastAFailure'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+
+// expect-error: E3186 at 30:12
+// expect-error: E3186 at 40:12

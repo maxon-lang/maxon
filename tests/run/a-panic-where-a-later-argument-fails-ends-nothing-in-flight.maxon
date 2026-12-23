@@ -1,0 +1,76 @@
+// A panic ends the process and drops nothing, so a value that cannot be dropped may be in flight where a later argument
+// panics on a failure: the call takes it where nothing fails, and the panic leaves it as it is.
+// expect-exit: 2
+//> took 7
+//> ended 1
+//> took 7
+//> ended 2
+//> words 2 7
+//> ended 3
+//> failing
+typealias Count = int(0 to 1000)
+
+typealias Words = Array with String
+
+enum Boom implements Error
+	bang
+end 'Boom'
+
+type Token
+	var id as Count
+
+	static function make(id Count = 1) returns Self
+		return Self{id: id}
+	end 'make'
+
+	function end(destructs self)
+		print("ended {self.id}\n")
+	end 'end'
+end 'Token'
+
+function risky(fail bool) returns Count throws Boom
+	if fail then throw Boom.bang
+	return 7
+end 'risky'
+
+function words(id Count) returns Words
+	return ["{id}, a word long enough to be on the heap", "{id}, another such word"] as Words
+end 'words'
+
+function take(consumes t Token, n Count)
+	print("took {n}\n")
+	t.end()
+end 'take'
+
+function takeBoth(consumes w Words, consumes t Token, n Count)
+	print("words {w.count()} {n}\n")
+	t.end()
+end 'takeBoth'
+
+function line(id Count, fail bool)
+	take(Token.make(id), n: try risky(fail) otherwise panic("line"))
+end 'line'
+
+function block(id Count, fail bool)
+	take(Token.make(id), n: try risky(fail) otherwise (e) 'failed'
+		print("{e}\n")
+		panic("block {id}")
+	end 'failed')
+end 'block'
+
+function both(id Count, fail bool)
+	takeBoth(words(id), t: Token.make(id), n: try risky(fail) otherwise panic("both {id}"))
+end 'both'
+
+function panics()
+	take(Token.make(), n: try risky(true) otherwise panic("risky"))
+end 'panics'
+
+function main() returns ExitCode
+	line(1, fail: false)
+	block(2, fail: false)
+	both(3, fail: false)
+	print("failing\n")
+	panics()
+	return 0
+end 'main'

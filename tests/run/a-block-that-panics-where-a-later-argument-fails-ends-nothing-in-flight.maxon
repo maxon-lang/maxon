@@ -1,0 +1,62 @@
+// A block that panics on every path is as the one-line `otherwise panic`: a value that
+// cannot be dropped may be in flight there, and the panic leaves it as it is. The block runs before the panic, and a value it
+// makes and leaves alive is not ended either.
+// expect-exit: 2
+//> took 7
+//> ended 1
+//> ended 9
+//> bang
+typealias Count = int(0 to 1000)
+
+enum Boom implements Error
+	bang
+	crash
+end 'Boom'
+
+type Token
+	var id as Count
+
+	static function make(id Count) returns Self
+		return Self{id: id}
+	end 'make'
+
+	function end(destructs self)
+		print("ended {self.id}\n")
+	end 'end'
+end 'Token'
+
+function risky(fail bool) returns Count throws Boom
+	if fail then throw Boom.bang
+	return 7
+end 'risky'
+
+function isBang(e Boom) returns bool
+	return match e 'why'
+		bang gives true
+		crash gives false
+	end 'why'
+end 'isBang'
+
+function take(consumes t Token, n Count)
+	print("took {n}\n")
+	t.end()
+end 'take'
+
+function block(id Count, fail bool)
+	take(Token.make(id), n: try risky(fail) otherwise (e) 'failed'
+		let own = Token.make(9)
+		own.end()
+		if isBang(e) 'stops'
+			let kept = Token.make(8)
+			print("bang\n")
+			panic("the token {kept.id}")
+		end 'stops'
+		panic("crash")
+	end 'failed')
+end 'block'
+
+function main() returns ExitCode
+	block(1, fail: false)
+	block(2, fail: true)
+	return 0
+end 'main'

@@ -1,0 +1,170 @@
+// A value moved into a temporary ends with it, at the end of a branch, of an arm, of the right operand of an 'and', of what a
+// 'try' covers or of a condition, although the call or the literal around that has not run: what it lent is stale from there, and
+// the value that the scope gives may not hold it.
+typealias Num = int(0 to 1000)
+
+typealias Words = Array with String
+
+typealias Walk = ArrayIterator with String
+
+enum Boom implements Error
+	bang
+end 'Boom'
+
+type Keep
+	export var text as String
+
+	static function make(tag String) returns Self
+		return Self{text: "{tag}, a word long enough to be on the heap"}
+	end 'make'
+
+	function peek() returns borrowed String
+		return self.text
+	end 'peek'
+end 'Keep'
+
+type Holder
+	export var words as Words
+	export var n as Num
+
+	static function make() returns Self
+		return Self{words: words(), n: 5}
+	end 'make'
+end 'Holder'
+
+type Outer
+	export var holder as Holder
+
+	static function make() returns Self
+		return Self{holder: Holder.make()}
+	end 'make'
+
+	function words() returns borrowed Words
+		return self.holder.words
+	end 'words'
+end 'Outer'
+
+function walk(items Words) returns Walk
+	return try items.createIterator() otherwise panic("none")
+end 'walk'
+
+function lengthAt(at Walk, n Num) returns Num
+	return size(at.current()) if n > 0 else 0
+end 'lengthAt'
+
+function risky(fail bool) returns Num throws Boom
+	if fail then throw Boom.bang
+	return 7
+end 'risky'
+
+function words() returns Words
+	return ["{"one"}, a word long enough to be on the heap"] as Words
+end 'words'
+
+function size(text String) returns Num
+	return try text.byteLength() as Num otherwise panic("long")
+end 'size'
+
+function both(a Num, b Num) returns Num
+	return b if a > 3 else a
+end 'both'
+
+function either(a bool, b Num) returns Num
+	return b if a else 0
+end 'either'
+
+function inABranch()
+	let w = words()
+	let lent = try w.get(0) otherwise panic("none")
+	let long = size(lent) > 3
+	print("{both((w, 5).1 if long else 0, b: size(lent))}\n")
+end 'inABranch'
+
+function inABranchOfAPart()
+	let w = words()
+	let lent = try w.get(0) otherwise panic("none")
+	let long = size(lent) > 3
+	let (a, b) = ((w, 5).1 if long else 0, size(lent))
+	print("{a} {b}\n")
+end 'inABranchOfAPart'
+
+function inARightOperand()
+	let w = words()
+	let lent = try w.get(0) otherwise panic("none")
+	let long = size(lent) > 3
+	print("{either(long and (w, 5).1 == 5, b: size(lent))}\n")
+end 'inARightOperand'
+
+function inAnArm()
+	let w = words()
+	let lent = try w.get(0) otherwise panic("none")
+	let n = both(match size(lent) 'size'
+		3 gives 0
+		default gives (w, 5).1
+	end 'size', b: size(lent))
+	print("{n}\n")
+end 'inAnArm'
+
+function inWhatATryCovers()
+	let w = words()
+	let lent = try w.get(0) otherwise panic("none")
+	print("{either(try risky(false) == (w, 5).1 otherwise true, b: size(lent))}\n")
+end 'inWhatATryCovers'
+
+function aPartWithNoCallAround()
+	var k = Keep.make("one")
+	let lent = k.peek()
+	let long = size(lent) > 3
+	print("{(long and (k.text if long else "two") == "three") or size(lent) > 3}\n")
+end 'aPartWithNoCallAround'
+
+function aPartInACondition()
+	var k = Keep.make("one")
+	let lent = k.peek()
+	let long = size(lent) > 3
+	if (k.text if long else "two") == "three" or long 'read'
+		print("{lent}\n")
+	end 'read'
+end 'aPartInACondition'
+
+function inAConditionOfAHandler()
+	let w = words()
+	let n = both(5, b: try risky(true) otherwise 'failed'
+		let lent = try w.get(0) otherwise panic("none")
+		if (w, 5).1 == 5 'read'
+			print("{lent}\n")
+		end 'read'
+		return
+	end 'failed')
+	print("{n}\n")
+end 'inAConditionOfAHandler'
+
+function heldByWhatABranchGives(long bool)
+	var outer = Outer.make()
+	let lent = outer.words()
+	let other = words()
+	print("{lengthAt((walk(lent) if (outer.holder, 5).1 == 5 else walk(other)) if long else walk(other), n: 1)}\n")
+end 'heldByWhatABranchGives'
+
+function heldByWhatALetIsBoundTo(long bool)
+	var outer = Outer.make()
+	let lent = outer.words()
+	let other = words()
+	let at = walk(lent) if (outer.holder if long else Holder.make()).n == 5 else walk(other)
+	print("{at.current()}\n")
+end 'heldByWhatALetIsBoundTo'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+
+// expect-error: E3186 at 80:16
+// expect-error: E3186 at 87:17
+// expect-error: E3186 at 95:27
+// expect-error: E3186 at 103:18
+// expect-error: E3186 at 111:38
+// expect-error: E3186 at 118:23
+// expect-error: E3186 at 125:8
+// expect-error: E3186 at 134:7
+// expect-error: E3186 at 146:41
+// expect-error: E3186 at 153:32

@@ -1,0 +1,162 @@
+// What a value in flight lent may be read while a handler runs, and handed on nowhere that outlives the value: a var given it
+// in the handler is stale past the jump that drops the value and past the call that takes it, an error that borrows it is
+// refused where a handler that the drop comes before names it, and a value made inside a try that failed lends nothing to
+// the fallback.
+typealias Num = int(0 to 1000)
+
+typealias Nums = Array with Num
+
+typealias Lists = Array with Nums
+
+typealias Stack = Array with Lists
+
+typealias Words = Array with String
+
+typealias Walk = ArrayIterator with Num
+
+union Bad implements Error
+	plain
+	held(walk Walk)
+end 'Bad'
+
+function risky(fail bool) returns Num throws Bad
+	if fail then throw Bad.plain
+	return 7
+end 'risky'
+
+function add(n Num) returns Num throws Bad
+	return try n + 1 otherwise panic("small")
+end 'add'
+
+function walk(items Nums) returns Walk
+	return try items.createIterator() otherwise panic("no element")
+end 'walk'
+
+function check(items Nums, fail bool) returns Num throws Bad
+	if fail then throw Bad.held(walk(items))
+	return 7
+end 'check'
+
+function take(consumes w Words, n Num)
+	print("{w.count()} {n}\n")
+end 'take'
+
+function takeLists(consumes w Lists, n Num) returns Num throws Bad
+	if n == 0 then throw Bad.plain
+	return try w.count() as Num otherwise 0
+end 'takeLists'
+
+function takeStack(consumes w Stack, n Num) returns Num throws Bad
+	if n == 0 then throw Bad.plain
+	return try w.count() as Num otherwise 0
+end 'takeStack'
+
+function givenBeforeABreak(consumes w Words)
+	var outer = try w.get(0) otherwise panic("none")
+	let lent = try w.get(0) otherwise panic("none")
+	while outer.byteLength() > 0 'each'
+		take(w, n: try risky(true) otherwise 'failed'
+			outer = lent.trim()
+			break 'each'
+		end 'failed')
+		return
+	end 'each'
+	print("{outer}\n")
+end 'givenBeforeABreak'
+
+function readAfterABreak(consumes w Words)
+	let lent = try w.get(0) otherwise panic("none")
+	for _ in 0 upto 1 'each'
+		take(w, n: try risky(true) otherwise break 'each')
+		return
+	end 'each'
+	print("{lent}\n")
+end 'readAfterABreak'
+
+function givenBeforeTheCall(consumes w Words)
+	var outer = try w.get(0) otherwise panic("none")
+	let lent = try w.get(0) otherwise panic("none")
+	take(w, n: try add(try risky(true) otherwise 'failed'
+		outer = lent.trim()
+		throw Bad.plain
+	end 'failed') otherwise 0)
+	print("{outer}\n")
+end 'givenBeforeTheCall'
+
+function thrown(consumes w Lists)
+	let lent = try w.get(0) otherwise panic("none")
+	try 'tried'
+		let n = try takeLists(w, n: try risky(true) otherwise throw Bad.held(walk(lent)))
+		print("{n}\n")
+	end 'tried' otherwise (e) 'failed'
+		match e 'why'
+			plain then print("plain\n")
+			held(at) then print("{at.current()}\n")
+		end 'why'
+	end 'failed'
+end 'thrown'
+
+function thrownAgain(consumes w Lists)
+	let lent = try w.get(0) otherwise panic("none")
+	try 'tried'
+		let n = try takeLists(w, n: try check(lent, fail: true) otherwise (e) 'inner'
+			throw e
+		end 'inner')
+		print("{n}\n")
+	end 'tried' otherwise (e) 'failed'
+		match e 'why'
+			plain then print("plain\n")
+			held(at) then print("{at.current()}\n")
+		end 'why'
+	end 'failed'
+end 'thrownAgain'
+
+function passedOnByATry(consumes w Lists)
+	let lent = try w.get(0) otherwise panic("none")
+	try 'tried'
+		let n = try takeLists(w, n: try risky(true) otherwise 'inner'
+			print("{try check(lent, fail: true)}\n")
+			return
+		end 'inner')
+		print("{n}\n")
+	end 'tried' otherwise (e) 'failed'
+		match e 'why'
+			plain then print("plain\n")
+			held(at) then print("{at.current()}\n")
+		end 'why'
+	end 'failed'
+end 'passedOnByATry'
+
+function lentOnInTheHandler(consumes w Stack)
+	let first = try w.get(0) otherwise panic("none")
+	try 'tried'
+		let n = try takeStack(w, n: try risky(true) otherwise 'inner'
+			let lent = try first.get(0) otherwise panic("none")
+			throw Bad.held(walk(lent))
+		end 'inner')
+		print("{n}\n")
+	end 'tried' otherwise (e) 'failed'
+		match e 'why'
+			plain then print("plain\n")
+			held(at) then print("{at.current()}\n")
+		end 'why'
+	end 'failed'
+end 'lentOnInTheHandler'
+
+function madeInsideTheTry(consumes w Lists)
+	let lent = try w.get(0) otherwise panic("none")
+	print("{try takeLists(w, n: try risky(true) otherwise throw Bad.plain) otherwise try lent.count() as Num otherwise 0}\n")
+end 'madeInsideTheTry'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+
+// expect-error: E3186 at 58:8 containing which is still used at line 64
+// expect-error: E3186 at 70:8 containing which is still used at line 73
+// expect-error: E3186 at 79:7 containing which is still used at line 83
+// expect-error: E3927 at 89:67 containing the thrown error borrows 'lent'
+// expect-error: E3927 at 103:10 containing the thrown error borrows 'lent'
+// expect-error: E3927 at 118:16 containing the error of this call borrows 'lent'
+// expect-error: E3927 at 135:14 containing the thrown error borrows 'lent'
+// expect-error: E3186 at 148:24 containing which is still used at line 148

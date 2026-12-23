@@ -611,7 +611,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3919: specs/promise-must-use/error.a-promise-argument-in-flight-is-dropped-by-a-return-in-a-later-argument.maxon:38:7: a failure at line 38 would drop this value before what takes it runs, but 'Promise with Resp' cannot be dropped ('Promise with Resp' owns a coroutine, which exactly one owner awaits); compute what can fail first, into a variable
+error E3919: specs/promise-must-use/error.a-promise-argument-in-flight-is-dropped-by-a-return-in-a-later-argument.maxon:38:7: the 'return' at line 38 would drop this value before what takes it runs, but 'Promise with Resp' cannot be dropped ('Promise with Resp' owns a coroutine, which exactly one owner awaits); compute what can fail first, into a variable
 ```
 
 <!-- test: error.a-promise-in-a-record-in-flight-is-dropped-by-a-later-field-that-throws -->
@@ -777,7 +777,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3919: specs/promise-must-use/error.a-promise-in-an-array-literal-in-flight-is-dropped-by-a-later-element-that-leaves-the-loop.maxon:32:13: a failure at line 32 would drop this value before what takes it runs, but 'Promise with Resp' cannot be dropped ('Promise with Resp' owns a coroutine, which exactly one owner awaits); compute what can fail first, into a variable
+error E3919: specs/promise-must-use/error.a-promise-in-an-array-literal-in-flight-is-dropped-by-a-later-element-that-leaves-the-loop.maxon:32:13: the 'break' at line 32 would drop this value before what takes it runs, but 'Promise with Resp' cannot be dropped ('Promise with Resp' owns a coroutine, which exactly one owner awaits); compute what can fail first, into a variable
 ```
 
 <!-- test: error.a-promise-in-flight-is-refused-whatever-its-result-is -->

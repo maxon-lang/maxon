@@ -1,0 +1,150 @@
+// A test asks of a return and a jump what a function does, and the end of an iteration of its parallel loop asks of a throw
+// and a bare try what the iteration put in flight. A throw or a bare call that ends the test is asked for no value it leaves,
+// but for what a coroutine still reads of one.
+typealias Num = int(0 to 1000)
+
+enum Boom implements Error
+	bang
+end 'Boom'
+
+type Token
+	var id as Num
+
+	static function make(id Num) returns Self
+		return Self{id: id}
+	end 'make'
+
+	function end(destructs self)
+		print("ended {self.id}\n")
+	end 'end'
+end 'Token'
+
+function risky(fail bool) returns Num throws Boom
+	if fail then throw Boom.bang
+	return 7
+end 'risky'
+
+function take(consumes t Token, n Num)
+	print("{n}\n")
+	t.end()
+end 'take'
+
+test 'a return'
+	take(Token.make(1), n: try risky(true) otherwise return)
+end 'a return'
+
+test 'a jump'
+	for i in 0 upto 2 'each'
+		take(Token.make(i), n: try risky(true) otherwise 'failed'
+			if i == 0 then break 'each'
+			throw Boom.bang
+		end 'failed')
+	end 'each'
+end 'a jump'
+
+test 'a throw out of an iteration'
+	parallel i in 0 upto 2 'each'
+		take(Token.make(i), n: try risky(i == 1) otherwise throw Boom.bang)
+	end 'each'
+end 'a throw out of an iteration'
+
+test 'a throw out of an iteration in a block'
+	parallel i in 0 upto 2 'each'
+		take(Token.make(i), n: try risky(i == 1) otherwise 'failed'
+			throw Boom.bang
+		end 'failed')
+	end 'each'
+end 'a throw out of an iteration in a block'
+
+test 'a bare try in an iteration'
+	parallel i in 0 upto 2 'each'
+		take(Token.make(i), n: try risky(i == 1))
+	end 'each'
+end 'a bare try in an iteration'
+
+test 'a jump to the next iteration'
+	parallel i in 0 upto 2 'each'
+		take(Token.make(i), n: try risky(i == 1) otherwise continue 'each')
+	end 'each'
+end 'a jump to the next iteration'
+
+typealias Words = Array with String
+
+function words() returns Words
+	return ["{1}, a word long enough to be on the heap"] as Words
+end 'words'
+
+function readLater(text String) returns Num
+	sleep(1)
+	return 1 if text.byteLength() > 0 else 0
+end 'readLater'
+
+function takeWords(consumes w Words, n Num, length Num)
+	print("{w.count()} {n} {length}\n")
+end 'takeWords'
+
+test 'a bare call that a coroutine reads on past'
+	let w = words()
+	let lent = try w.get(0)
+	let later = async readLater(lent)
+	takeWords(w, n: risky(true), length: await later)
+end 'a bare call that a coroutine reads on past'
+
+test 'a throw that a coroutine reads on past'
+	let w = words()
+	let lent = try w.get(0)
+	let later = async readLater(lent)
+	takeWords(w, n: try risky(true) otherwise throw Boom.bang, length: await later)
+end 'a throw that a coroutine reads on past'
+
+test 'a parallel loop fails in the handler'
+	let w = words()
+	let lent = try w.get(0)
+	let later = async readLater(lent)
+	takeWords(w, n: try risky(true) otherwise 'failed'
+		parallel i in 0 upto 2 'each'
+			_ = try risky(i == 1)
+		end 'each'
+		panic("not reached")
+	end 'failed', length: await later)
+end 'a parallel loop fails in the handler'
+
+test 'a parallel loop in another fails'
+	let w = words()
+	let lent = try w.get(0)
+	let later = async readLater(lent)
+	takeWords(w, n: try risky(true) otherwise 'failed'
+		parallel i in 0 upto 2 'each'
+			parallel j in 0 upto 2 'inner'
+				if i == 1 and j == 1 then throw Boom.bang
+			end 'inner'
+		end 'each'
+		panic("not reached")
+	end 'failed', length: await later)
+end 'a parallel loop in another fails'
+
+test 'a coroutine reads through a let of the handler'
+	let w = words()
+	let lent = try w.get(0)
+	takeWords(w, n: try risky(true) otherwise 'failed'
+		let part = lent.trim()
+		let later = async readLater(part)
+		_ = try risky(true)
+		print("{await later}\n")
+		throw Boom.bang
+	end 'failed', length: 1)
+end 'a coroutine reads through a let of the handler'
+
+test 'a parallel loop fails where a coroutine reads through a let of the handler'
+	let w = words()
+	let lent = try w.get(0)
+	takeWords(w, n: try risky(true) otherwise 'failed'
+		let part = lent.trim()
+		let later = async readLater(part)
+		parallel i in 0 upto 2 'each'
+			_ = try risky(i == 1)
+		end 'each'
+		print("{await later}\n")
+		throw Boom.bang
+	end 'failed', length: 1)
+end 'a parallel loop fails where a coroutine reads through a let of the handler'

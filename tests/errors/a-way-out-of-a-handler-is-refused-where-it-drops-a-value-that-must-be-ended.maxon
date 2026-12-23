@@ -1,0 +1,128 @@
+// A value in flight that cannot be dropped is refused where the handler of a later argument leaves it: by a return, a jump to
+// a loop or a match around the call, a throw out of the function or to a try that began before the value was made, in one
+// line or in a block, on one path of several, and out of a handler inside the handler. A panic and a throw to a try begun
+// after it was made leave it to the process and to its call, so neither is refused.
+typealias Count = int(0 to 1000)
+
+enum Boom implements Error
+	bang
+end 'Boom'
+
+type Token
+	var id as Count
+
+	static function make() returns Self
+		return Self{id: 1}
+	end 'make'
+
+	function end(destructs self)
+		print("ended {self.id}\n")
+	end 'end'
+end 'Token'
+
+function risky(fail bool) returns Count throws Boom
+	if fail then throw Boom.bang
+	return 7
+end 'risky'
+
+function add(n Count) returns Count throws Boom
+	return try n + 1 otherwise panic("small")
+end 'add'
+
+function take(consumes t Token, n Count)
+	print("{n}\n")
+	t.end()
+end 'take'
+
+function number(consumes t Token, n Count) returns Count
+	t.end()
+	return n
+end 'number'
+
+function returns()
+	take(Token.make(), n: try risky(true) otherwise return)
+end 'returns'
+
+function breaks()
+	for i in 0 upto 2 'each'
+		take(Token.make(), n: try risky(i == 1) otherwise break 'each')
+	end 'each'
+end 'breaks'
+
+function continuesInABlock()
+	for i in 0 upto 2 'each'
+		take(Token.make(), n: try risky(i == 1) otherwise 'failed'
+			print("{i}\n")
+			continue 'each'
+		end 'failed')
+	end 'each'
+end 'continuesInABlock'
+
+function leavesAMatch(n Count)
+	match n 'n'
+		1 then take(Token.make(), n: try risky(true) otherwise break 'n')
+		default then print("other\n")
+	end 'n'
+end 'leavesAMatch'
+
+function returnsOnOnePath(n Count)
+	take(Token.make(), n: try add(try risky(true) otherwise 'failed'
+		if n == 1 then return
+		if n == 2 then panic("two")
+		throw Boom.bang
+	end 'failed') otherwise 0)
+end 'returnsOnOnePath'
+
+function throwsOutOfTheFunction() throws Boom
+	take(Token.make(), n: try risky(true) otherwise 'failed'
+		print("failed\n")
+		throw Boom.bang
+	end 'failed')
+end 'throwsOutOfTheFunction'
+
+function throwsToATryBegunBefore()
+	take(Token.make(), n: try number(Token.make(), n: try risky(true) otherwise 'failed'
+		throw Boom.bang
+	end 'failed') otherwise 0)
+end 'throwsToATryBegunBefore'
+
+function returnsFromAHandlerInAHandler()
+	take(Token.make(), n: try risky(true) otherwise 'outer'
+		print("{try add(try risky(true) otherwise return) otherwise 0}\n")
+		panic("outer")
+	end 'outer')
+end 'returnsFromAHandlerInAHandler'
+
+function leavesBothValues()
+	for _ in 0 upto 2 'each'
+		take(Token.make(), n: try risky(true) otherwise 'outer'
+			take(Token.make(), n: try risky(true) otherwise break 'each')
+			panic("outer")
+		end 'outer')
+	end 'each'
+end 'leavesBothValues'
+
+function leavesTheInnerValue()
+	take(Token.make(), n: try risky(true) otherwise 'outer'
+		for _ in 0 upto 2 'near'
+			take(Token.make(), n: try risky(true) otherwise break 'near')
+		end 'near'
+		panic("outer")
+	end 'outer')
+end 'leavesTheInnerValue'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+
+// expect-error: E3919 at 43:13 containing the 'return' at line 43
+// expect-error: E3919 at 48:14 containing the 'break' at line 48
+// expect-error: E3919 at 54:14 containing the 'continue' at line 56
+// expect-error: E3919 at 63:21 containing the 'break' at line 63
+// expect-error: E3919 at 69:13 containing the 'return' at line 70
+// expect-error: E3919 at 77:13 containing a failure at line 79
+// expect-error: E3919 at 84:41 containing a failure at line 85
+// expect-error: E3919 at 90:13 containing the 'return' at line 91
+// expect-error: E3919 at 98:14 containing the 'break' at line 99
+// expect-error: E3919 at 99:15 containing the 'break' at line 99
+// expect-error: E3919 at 108:15 containing the 'break' at line 108

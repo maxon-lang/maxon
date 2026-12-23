@@ -1,0 +1,134 @@
+// A let or a var that may still hold what a value in flight lent is stale past the way out that drops the value, though a
+// path gives it another value: one of two branches, a pass of a loop that a later pass undoes, or the one side of a try.
+typealias Num = int(0 to 1000)
+
+typealias Nums = Array with Num
+
+typealias Lists = Array with Nums
+
+typealias Words = Array with String
+
+typealias Walk = ArrayIterator with Num
+
+union Bad implements Error
+	plain
+	held(walk Walk)
+end 'Bad'
+
+function risky(fail bool) returns Num throws Bad
+	if fail then throw Bad.plain
+	return 7
+end 'risky'
+
+function yes(n Num) returns bool
+	return n >= 0
+end 'yes'
+
+function walk(items Nums) returns Walk
+	return try items.createIterator() otherwise panic("none")
+end 'walk'
+
+function lists(n Num) returns Lists
+	return [[n, 6] as Nums] as Lists
+end 'lists'
+
+function take(consumes w Lists, n Num) returns Num throws Bad
+	if n == 0 then throw Bad.plain
+	return try w.count() as Num otherwise 0
+end 'take'
+
+function takeWords(consumes w Words, n Num) returns Num
+	return n if w.count() > 0 else 0
+end 'takeWords'
+
+function show(e Bad)
+	match e 'why'
+		plain then print("plain\n")
+		held(at) then print("{at.current()}\n")
+	end 'why'
+end 'show'
+
+function onOneBranch(consumes w Words, other bool)
+	var kept = try w.get(0) otherwise panic("none")
+	print("{kept}\n")
+	for _ in 0 upto 1 'each'
+		_ = takeWords(w, n: try risky(true) otherwise 'failed'
+			if other then kept = "other".trim()
+			break 'each'
+		end 'failed')
+		return
+	end 'each'
+	print("{kept}\n")
+end 'onOneBranch'
+
+function assignedOnOneBranch(consumes given Lists, other bool)
+	var w = given
+	_ = try take(w if yes(1) else lists(0), n: try risky(true) otherwise 'failed'
+		if other then w = lists(5)
+		let lent = try w.get(0) otherwise panic("none")
+		throw Bad.held(walk(lent))
+	end 'failed') otherwise (e) 'thrown'
+		show(e)
+		return
+	end 'thrown'
+end 'assignedOnOneBranch'
+
+function givenItAgain(consumes w Words)
+	let old = try w.get(0) otherwise panic("none")
+	var kept = try w.get(0) otherwise panic("none")
+	print("{kept}\n")
+	for _ in 0 upto 1 'each'
+		_ = takeWords(w, n: try risky(true) otherwise 'failed'
+			kept = "other".trim()
+			kept = old.trim()
+			break 'each'
+		end 'failed')
+		return
+	end 'each'
+	print("{kept}\n")
+end 'givenItAgain'
+
+// The third pass gives c what a was given in the first.
+function givenItByALaterPass(consumes w Words, passes Num)
+	let old = try w.get(0) otherwise panic("none")
+	var a = try w.get(0) otherwise panic("none")
+	var b = try w.get(0) otherwise panic("none")
+	var c = try w.get(0) otherwise panic("none")
+	print("{a}{b}{c}\n")
+	for _ in 0 upto 1 'each'
+		_ = takeWords(w, n: try risky(true) otherwise 'failed'
+			a = "a".trim()
+			b = "b".trim()
+			c = "c".trim()
+			for _ in 0 upto passes 'again'
+				c = b.trim()
+				b = a.trim()
+				a = old.trim()
+			end 'again'
+			break 'each'
+		end 'failed')
+		return
+	end 'each'
+	print("{c}\n")
+end 'givenItByALaterPass'
+
+function lentByAFallback(consumes w Lists, other Lists)
+	let old = try w.get(0) otherwise panic("none")
+	_ = try take(w, n: try risky(true) otherwise 'failed'
+		let lent = try other.get(3) otherwise old
+		throw Bad.held(walk(lent))
+	end 'failed') otherwise (e) 'thrown'
+		show(e)
+		return
+	end 'thrown'
+end 'lentByAFallback'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+
+// expect-error: E3186 at 55:17 containing which is still used at line 61
+// expect-error: E3102 at 68:18
+// expect-error: E3186 at 81:17 containing which is still used at line 88
+// expect-error: E3186 at 99:17 containing which is still used at line 112
+// expect-error: E3927 at 119:13 containing the thrown error borrows 'lent'
