@@ -589,9 +589,9 @@ A union's case takes no name that is read from the type: `fromName`, `allCaseNam
 `fromRawValue` and `allCases`, which its `.unionCases` enum reads for the same cases. Each is **E3006**, with
 or without a payload. A method or a static let named `fromName` or `allCaseNames` is **E3006** too; one named
 `fromRawValue` or `allCases` is the union's own. A [service](/docs/language/async/#services--spawn)'s message union and request
-union have a case for each message, so the same names are **E3006** for a message: at its method where the
-type has a message union (code writes `Service.Message`, or a message names a policy), and at each
-`Service.request` written. The service itself may declare them.
+union have a case for each message, so the same names are **E3006** for a message at each
+`Service.Message` and each `Service.request` written. A service that writes neither may declare them.
+No `extension` adds a member named `Message` or `request` to a service that has that union: **E3006**.
 
 A case can declare an explicit integer tag, which becomes its `.rawValue` (the `.ordinal` is still the
 declaration position). One integer type holds all the tags, as it does an enum's integer raw values

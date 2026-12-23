@@ -960,8 +960,8 @@ end 'main'
 1 2
 ```
 
-<!-- test: error.a-static-building-an-opaque-array-called-through-a-bare-generic-base-is-refused -->
-The same static reached through the bare `Box`: no argument fixes `T`, so the call names no instance to read a descriptor from and is refused at the call.
+<!-- test: a-static-building-an-opaque-array-called-through-a-bare-generic-base-runs -->
+The same static reached through the bare `Box`: no argument fixes `T`, and the static needs neither its size, its tables nor its identity, so the call runs with `T` left open.
 ```maxon
 type Box uses T
 	export typealias Items = Array with T
@@ -987,8 +987,12 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3162: specs/generic-opaque-element-borrow-liveness/error.a-static-building-an-opaque-array-called-through-a-bare-generic-base-is-refused.maxon:22:14: 'Box' is named without type arguments and nothing binds its parameter 'T', so 'Box.emptyCount' has no layout descriptor to be handed: the base has none, and neither does this function. Name the instance with a typealias, giving each of its parameters a type argument
+```exitcode
+0
+```
+```stdout
+1 2
+3
 ```
 
 <!-- test: a-field-read-compared-against-a-call-that-reassigns-the-field-is-refused -->

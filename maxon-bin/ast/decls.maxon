@@ -340,6 +340,7 @@ export enum DeclaredMember
 	message
 	unionCasesType
 	messageUnion
+	requestUnion
 end 'DeclaredMember'
 
 export function declaredNoun(declared DeclaredMember) returns String
@@ -354,13 +355,58 @@ export function declaredNoun(declared DeclaredMember) returns String
 		message gives "message"
 		unionCasesType gives "enum of cases"
 		messageUnion gives "message union"
+		requestUnion gives "request union"
 	end 'd'
 end 'declaredNoun'
 
-// givenMember marks a declaration that the parser gives the type, ahead of any written member.
+// givenMember marks a type that the compiler gives the type, which holds its name ahead of any written member.
 export function givenMember(kind DeclaredMember) returns bool
-	return kind == DeclaredMember.unionCasesType or kind == DeclaredMember.messageUnion
+	return match kind 'k'
+		unionCasesType or
+		messageUnion or
+		requestUnion gives true
+		method or
+		staticFunction or
+		typeAlias or
+		staticLet or
+		field or
+		enumCase or
+		unionCase or
+		message gives false
+	end 'k'
 end 'givenMember'
+
+// nestedKind is what a declaration of the kind gives where it is filed among the members of the type owner.
+export function nestedKind(kind DeclKind, owner String) returns DeclaredMember
+	match kind 'k'
+		aliasDecl then return DeclaredMember.typeAlias
+		constDecl then return DeclaredMember.staticLet
+		enumDecl then return DeclaredMember.unionCasesType
+		unionDecl then return DeclaredMember.messageUnion
+		funcDecl then panic("'{owner}' has a function among its members")
+		typeDecl then panic("'{owner}' has a type among its members")
+		interfaceDecl then panic("'{owner}' has an interface among its members")
+		extensionDecl then panic("'{owner}' has an extension among its members")
+	end 'k'
+end 'nestedKind'
+
+// takenBy is what a refusal says holds a member name of the type owner that another declaration takes again: a type the
+// compiler gives by what it is, any other by where declaredBy says it is declared.
+export function takenBy(kind DeclaredMember, owner String, declaredBy String) returns String
+	return match kind 'k'
+		unionCasesType gives "the enum of the cases of `{owner}`"
+		messageUnion gives "the message union of `{owner}`"
+		requestUnion gives "the request union of `{owner}`"
+		method or
+		staticFunction or
+		typeAlias or
+		staticLet or
+		field or
+		enumCase or
+		unionCase or
+		message gives "a {declaredNoun(kind)} declared {declaredBy}"
+	end 'k'
+end 'takenBy'
 
 // memberPrecedes chooses the declaration that holds a name. Only two declarations in the same scope need source order.
 export function memberPrecedes(files FileSpanList, aInBody bool, a diag.U32, bInBody bool, b diag.U32) returns bool

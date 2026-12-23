@@ -2015,6 +2015,39 @@ end 'main'
 error E3016: <fragment>:3:11: Type 'T' used in string interpolation must have a toString method
 ```
 
+### Format Specifier - A type needs a toString that takes it
+
+A specifier other than `q` is handed to `toString(format)`, so a `toString()` alone does not answer it, and the refusal
+names the method that does.
+
+<!-- test: error.a-format-specifier-needs-a-tostring-that-takes-it -->
+```maxon
+type Plain implements Stringable
+	var x as Count
+
+	static function create(x Count) returns Self
+		return Self{x: x}
+	end 'create'
+
+	function toString() returns String
+		return "plain {self.x}"
+	end 'toString'
+end 'Plain'
+
+function shown(value T) uses T returns String
+	return "{value:>9}"
+end 'shown'
+
+function main() returns ExitCode
+	print("{Plain.create(5):>9} {shown(1)}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3016: <fragment>:15:11: Type 'T' used in string interpolation with a format specifier must have a 'toString(format String)' method
+error E3016: <fragment>:19:16: Type 'Plain' used in string interpolation with a format specifier must have a 'toString(format String)' method
+```
+
 ### Quoting Format Specifier - No other letter quotes
 
 ⚠ A letter that names no base is read as decimal, so it has no effect on a `String`; `q` is the lowercase letter alone.

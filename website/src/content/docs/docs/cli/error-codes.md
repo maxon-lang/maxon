@@ -699,6 +699,7 @@ The compiler reports it as:
 - `Partial interface implementation: type '{typeName}' is missing {count} method(s):`
 - `Partial interface implementation: type '{typeName}' has {count} method(s) with wrong signature:`
 - `Type '{typeName}' used in string interpolation must have a toString method`
+- `Type '{typeName}' used in string interpolation with a format specifier must have a 'toString(format String)' method`
 
 ### E3017 — `semanticWhereConstraintViolation`
 
@@ -1147,7 +1148,7 @@ The compiler reports it as:
 
 ### E3162 — `bareGenericSubjectUnbound`
 
-A static function is called through the bare name of its generic type, and neither its arguments nor where its result goes fix the type's parameters.
+A generic's code runs where nothing gives its type parameter a type, and it needs that type's size, its conformance or its identity. Name an instance with a typealias that gives the parameter a type argument.
 
 ### E3167 — `semanticSignatureTypeLessVisibleThanDeclaration`
 

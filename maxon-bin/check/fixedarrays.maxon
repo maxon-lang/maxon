@@ -246,6 +246,8 @@ function checkTypeQuery(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 	if t == ast.noType then return ast.noType
 	ast.setNodeType(c.typing, node: tr, ty: t)
 	if ast.typeQueryExprOp(ms.tree(), id: e) == "sizeof" 'sizeof'
+		// The size of a type parameter is judged at each instance, which visits the query (ir.requireSizedQuery).
+		if ast.typeKind(ms.types, reads: p.types, t: t) == ast.TypeKind.typeParam and c.hasUses then recordUse(c, call: e)
 		if ast.mentionsTypeParam(ms.types, reads: p.types, t: t) then return p.builtins.countTy
 		return ast.internConstInt(ms.types, reads: p.types, val: ast.I128.fromCount(ast.byteSize(ms.types, reads: p.types, t: t)))
 	end 'sizeof'
@@ -264,3 +266,11 @@ function checkTypeQuery(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 	end 'runtimeSized'
 	return ast.internConstInt(ms.types, reads: p.types, val: ast.I128.fromCount(ast.statedCount(ms.types, reads: p.types, t: t)))
 end 'checkTypeQuery'
+
+// checkArrayElementSizeArgs refuses nothing: the size of a buffer's element is judged at each instance that names a type
+// parameter, which visits the call (ir.requireSizedElement).
+function checkArrayElementSizeArgs(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, ordered ast.NodeIDList, mutates errs diag.ErrorList)
+	let info = (try c.typing.calls.get(call as Count) otherwise panic("check: a buffer's element size was typed without a record of its call")).clone()
+	let buffer = ast.nodeType(c.typing, node: ast.callReceiver(ms.tree(), e: call, kind: info.kind))
+	if ast.mentionsTypeParam(ms.types, reads: p.types, t: buffer) and c.hasUses then recordUse(c, call: call)
+end 'checkArrayElementSizeArgs'

@@ -1,0 +1,125 @@
+// A case written after a typealias of an instance, whose payload mentions a type parameter that its values leave open, is of
+// that instance: the payload is typed there, so what it sizes and what it boxes are of the instance's arguments, in the
+// service's own code as outside it. There too it takes a value of that instance, and a case with no payload written so goes to
+// a place of that instance.
+//> size 1
+//> mark 7
+//> relayed 1
+//> own 1
+//> tick tick
+//> tick
+
+typealias Tally = int(0 to 1024)
+
+interface Shown
+	function shown() returns Tally
+end 'Shown'
+
+type Mark uses U implements Shown
+	var n as Tally
+
+	static function make(n Tally) returns Self
+		return Self{n: n}
+	end 'make'
+
+	function shown() returns Tally
+		return self.n
+	end 'shown'
+end 'Mark'
+
+typealias Marked = Mark with bool
+
+typealias Size = int(0 to u64.max)
+
+type Sized uses U
+	var n as Size
+
+	static function make() returns Self
+		return Self{n: sizeof(U) as Size}
+	end 'make'
+end 'Sized'
+
+type Tag uses U
+	typealias Own = Mark with U
+	var held as Shown
+
+	static function make() returns Self
+		return Self{held: Own.make(7)}
+	end 'make'
+
+	function tell(consumes self)
+		let mark = try self.held as Marked otherwise 'other'
+			print("other\n")
+			return
+		end 'other'
+		print("mark {mark.n}\n")
+	end 'tell'
+end 'Tag'
+
+service Box uses T
+	typealias OfBool = Sized with bool
+	var n as Tally
+
+	static function create(like T) returns Self
+		return Self{n: 1}
+	end 'create'
+
+	export function sized(mutates self, consumes x Sized with T)
+		print("sized {x.n}\n")
+	end 'sized'
+
+	export function boxed(mutates self, consumes x Tag with T)
+		x.tell()
+	end 'boxed'
+
+	export function relay(mutates self)
+		match consumes BoolBox.Message.sized(Sized.make()) 'sent'
+			sized(x) then print("relayed {x.n}\n")
+			boxed(_) then print("boxed\n")
+			relay then print("relay\n")
+			tick then print("tick\n")
+		end 'sent'
+		match consumes BoolBox.Message.sized(OfBool.make()) 'own'
+			sized(x) then print("own {x.n}\n")
+			boxed(_) then print("boxed\n")
+			relay then print("relay\n")
+			tick then print("tick\n")
+		end 'own'
+		let held = BoolBox.Message.tick
+		let found = try BoolBox.Message.fromName("tick") otherwise panic("a case without a payload")
+		print("{named(held)} {named(found)}\n")
+		print("{named(BoolBox.Message.tick)}\n")
+		self.stop()
+	end 'relay'
+
+	export function tick(mutates self)
+		self.n = 2
+	end 'tick'
+end 'Box'
+
+typealias BoolBox = Box with bool
+
+function named(m BoolBox.Message) returns String
+	return m.name
+end 'named'
+
+function main() returns ExitCode
+	match consumes BoolBox.Message.sized(Sized.make()) 'first'
+		sized(x) then print("size {x.n}\n")
+		boxed(x) then x.tell()
+		relay then print("relay\n")
+		tick then print("tick\n")
+	end 'first'
+	match consumes BoolBox.Message.boxed(Tag.make()) 'second'
+		sized(x) then print("size {x.n}\n")
+		boxed(x) then x.tell()
+		relay then print("relay\n")
+		tick then print("tick\n")
+	end 'second'
+	let box = spawn Box.create(5 as Tally)
+	try box.relay() otherwise ignore
+	box.wait()
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

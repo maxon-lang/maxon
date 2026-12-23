@@ -1,0 +1,38 @@
+// A static called through its type's bare name writes through a log sink whose writer is the type's parameter: nothing gives
+// the writer a type, so the refusal is of the call, and names no writer.
+// expect-error: E3162 at 36:17 containing 'Logged' is named without type arguments and nothing binds its parameter 'W'
+interface Writes
+	function write(mutates self, bytes ByteArray)
+end 'Writes'
+
+type Tally implements Writes
+	var total as Count
+
+	static function create() returns Tally
+		return Tally{total: 0}
+	end 'create'
+
+	function write(mutates self, bytes ByteArray)
+		self.total = try self.total + bytes.count() otherwise self.total
+	end 'write'
+end 'Tally'
+
+type Logged uses W where W implements Writes
+	typealias Sink = __LogSink with W
+	let sink as Count
+
+	static function open(consumes writer W) returns Self
+		return Self{sink: Sink.open(writer)}
+	end 'open'
+
+	static function probe(n Count) returns Count
+		if n > 5 then Sink.write(n, bytes: ByteArray.create(0))
+		return n
+	end 'probe'
+end 'Logged'
+
+function main() returns ExitCode
+	let logged = Logged.open(Tally.create())
+	print("{Logged.probe(1)}\n")
+	return 0
+end 'main'

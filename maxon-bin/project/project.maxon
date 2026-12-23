@@ -2147,23 +2147,10 @@ type MemberDecl
 	var inBody as bool
 
 	static function at(m ast.ParsedModule, owner String, ord ast.DeclOrdinal) returns Self
-		let kind = memberKind(m, owner: owner, ord: ord)
+		let kind = ast.nestedKind(m.declAt(ord as Count).kind(), owner: owner)
 		return Self{ord: ord, kind: kind, inBody: ast.givenMember(kind) or declaredByBody(m, owner: owner, ord: ord)}
 	end 'at'
 end 'MemberDecl'
-
-function memberKind(m ast.ParsedModule, owner String, ord ast.DeclOrdinal) returns ast.DeclaredMember
-	match m.declAt(ord as Count).clone() 'k'
-		aliasDecl(_) then return ast.DeclaredMember.typeAlias
-		constDecl(_) then return ast.DeclaredMember.staticLet
-		enumDecl(_) then return ast.DeclaredMember.unionCasesType
-		unionDecl(_) then return ast.DeclaredMember.messageUnion
-		funcDecl(_) then panic("'{owner}' has a function among its members")
-		typeDecl(_) then panic("'{owner}' has a type among its members")
-		interfaceDecl(_) then panic("'{owner}' has an interface among its members")
-		extensionDecl(_) then panic("'{owner}' has an extension among its members")
-	end 'k'
-end 'memberKind'
 
 // pushDuplicateMember reports a member of the type owner that the module declares twice. A written member is the one at fault
 // where the other is one the parser gives the type, and an extension's where the other is in the body of the type, as it is
@@ -2187,9 +2174,7 @@ function pushDuplicateMember(m ast.ParsedModule, owner String, dName String, ear
 		return
 	end 'aliases'
 	let noun = ast.declaredNoun(fault.kind)
-	var taken = "a {ast.declaredNoun(other.kind)} declared {declaredBy}"
-	if other.kind == ast.DeclaredMember.unionCasesType then taken = "the enum of the cases of `{owner}`"
-	if other.kind == ast.DeclaredMember.messageUnion then taken = "the message union of `{owner}`"
+	let taken = ast.takenBy(other.kind, owner: owner, declaredBy: declaredBy)
 	diag.pushSiteError(errs, code: diag.errDuplicateDefinition, message: diag.duplicateMember(noun, name: member, qualified: dName, taken: taken), module: modID, offset: at)
 end 'pushDuplicateMember'
 

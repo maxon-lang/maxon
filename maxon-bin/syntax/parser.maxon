@@ -239,8 +239,6 @@ type Parser
 	var nameWords as NameWords
 	// nameUses are the names that the code of the source writes, its interpolations' included (addNameUses).
 	var nameUses as ast.NameUses
-	// unionNames are the names the source writes before `.Message`, whose types' message unions it may name (unionNamesOf).
-	var unionNames as ast.StringList
 	// bodies are the tokens that start the function bodies the declaration being parsed reads, each its Indent; passing are
 	// those that a syntax error refused, which the parse that recovers from the error passes over (readsBody).
 	var bodies as Offsets
@@ -262,7 +260,7 @@ type Parser
 		let lineTable = src.lines.clone()
 		var prevEnd = 0 as Count
 		if src.files.count() > 0 then prevEnd = src.files.get(0).start as Count
-		return Parser{src: src, toks: toks, tree: ast.Tree.new(module, text: text, lineTable: lineTable), lists: ListStacks.new(), pos: 0 as Count, fileIndex: 0 as Count, errors: diag.ErrorList.create(0), prevEnd: prevEnd, prevKind: TokenKind.fileEnd, joinNext: false, blanks: BlankRule.firstInFile, format: Formatter.new(), formatting: false, layoutOnly: false, directives: ast.StringList.create(0), directiveNext: 0 as Count, libraryTier: false, minted: ast.StringList.create(0), initializer: "", nameWords: NameWords.create(0), nameUses: ast.NameUses.create(0), unionNames: ast.StringList.create(0), bodies: Offsets.create(0), passing: Offsets.create(0), members: Offsets.create(0), passingMembers: MemberSpans.create(0), keptMembers: ast.NodeIDList.create(0), recovers: false, lostNames: false}
+		return Parser{src: src, toks: toks, tree: ast.Tree.new(module, text: text, lineTable: lineTable), lists: ListStacks.new(), pos: 0 as Count, fileIndex: 0 as Count, errors: diag.ErrorList.create(0), prevEnd: prevEnd, prevKind: TokenKind.fileEnd, joinNext: false, blanks: BlankRule.firstInFile, format: Formatter.new(), formatting: false, layoutOnly: false, directives: ast.StringList.create(0), directiveNext: 0 as Count, libraryTier: false, minted: ast.StringList.create(0), initializer: "", nameWords: NameWords.create(0), nameUses: ast.NameUses.create(0), bodies: Offsets.create(0), passing: Offsets.create(0), members: Offsets.create(0), passingMembers: MemberSpans.create(0), keptMembers: ast.NodeIDList.create(0), recovers: false, lostNames: false}
 	end 'new'
 
 	function fileNumber() returns Count
@@ -1454,10 +1452,10 @@ end 'parseInterpolation'
 // pushDecl adds a declaration to a module's list, and after a type, an enum or a union the typealiases and the static lets its
 // body declares, and after an extension the typealiases and the static lets it declares, each named by its owner and its own
 // name: such a member is a declaration of the module like the others, with the type as its scope.
-function pushDecl(mutates decls ast.DeclList, t ast.Tree, consumes d ast.Decl, unionNames ast.StringList)
+function pushDecl(mutates decls ast.DeclList, t ast.Tree, consumes d ast.Decl)
 	var nested = ast.DeclList.create(0)
 	match d 'k'
-		typeDecl(td) then nestedMemberDecls(td, out: nested, unionNames: unionNames)
+		typeDecl(td) then nestedMemberDecls(td, out: nested)
 		extensionDecl(xd) then extensionMemberDecls(xd, owner: ast.extensionOwnerName(t, xd: xd), out: nested)
 		interfaceDecl(ifd) then nestedAliasDecls(ifd.aliases, owner: ifd.name, bound: Option.some(ifd.visibility.clone()), out: nested)
 		funcDecl(_) then break
@@ -1472,10 +1470,10 @@ function pushDecl(mutates decls ast.DeclList, t ast.Tree, consumes d ast.Decl, u
 	end 'each'
 end 'pushDecl'
 
-function nestedMemberDecls(td ast.TypeDecl, mutates out ast.DeclList, unionNames ast.StringList)
+function nestedMemberDecls(td ast.TypeDecl, mutates out ast.DeclList)
 	nestedAliasDecls(td.aliases, owner: td.name, bound: Option.some(td.visibility.clone()), out: out)
 	staticMemberDecls(td.statics, owner: td.name, bound: Option.some(td.visibility.clone()), out: out)
-	messageUnionDecl(td, out: out, unionNames: unionNames)
+	messageUnionDecl(td, out: out)
 end 'nestedMemberDecls'
 
 // nestedAliasDecls files the typealiases that the body of the declaration owner declares; bound, where there is one, is the
@@ -1498,19 +1496,12 @@ function boundedVisibility(bound Option with String, member String) returns Stri
 	end 'bounded'
 end 'boundedVisibility'
 
-// messageUnionDecl files the message union of a service a message of which names a policy (docs/SUBSET.md, "Overload
-// policies"), or whose name the module writes before `.Message` (unionNames), as a posted message names it: a case for each
-// export instance method, its message kinds in source order, whose payload is the message's parameters, so that a policy reads
-// a message as one value of a closed set and the runtime posts one. Its cases are the methods' nodes and their types are the
-// parameters' type references, as written. A `type` has no messages, and a service whose module names no union of it has none,
-// so it costs nothing to compile.
-function messageUnionDecl(td ast.TypeDecl, mutates out ast.DeclList, unionNames ast.StringList)
-	if not td.isService then return
-	var annotated = false
-	for i in 0 upto td.methods.count() 'annotated'
-		annotated = annotated or td.methods.get(i).isAnnotated
-	end 'annotated'
-	if not annotated and not unionNames.contains(td.name) then return
+// messageUnionDecl files the message union of a service (ast.declaresMessageUnion): a case for each export instance method,
+// its message kinds in source order, whose payload is the message's parameters, so that a policy reads a message as one value
+// of a closed set and the runtime posts one. Its cases are the methods' nodes and their types are the parameters' type
+// references, as written.
+function messageUnionDecl(td ast.TypeDecl, mutates out ast.DeclList)
+	if not ast.declaresMessageUnion(td) then return
 	var ud = ast.UnionDecl.make(td.id)
 	ud.name = ast.nestedAliasName(td.name, name: ast.messageUnionMember)
 	ud.visibility = td.visibility.clone()
@@ -1702,7 +1693,7 @@ function parsesDeclaration(mutates p Parser, mutates decls ast.DeclList) returns
 		let d = parseDeclaration(p)
 		p.pass(TokenKind.newline, what: "the end of the line")
 		if refusesMisclosure(p, d: d) then return false
-		pushDecl(decls, t: p.tree, d: d, unionNames: p.unionNames)
+		pushDecl(decls, t: p.tree, d: d)
 	end 'decl' otherwise 'refused'
 		return false
 	end 'refused'
@@ -2383,28 +2374,6 @@ function skipToNextDeclaration(mutates p Parser, from Count, start Count)
 	end 'tokens'
 end 'skipToNextDeclaration'
 
-// unionNamesOf is each name the source writes just before `.Message`, once: the types whose message unions it may name, as
-// `Conn.Message.readable()` does, which are declared for them (messageUnionDecl). A name of another module's type is its
-// own module's to declare, which names it so too or names a policy.
-function unionNamesOf(p Parser) returns ast.StringList
-	var names = ast.StringList.create(0)
-	var twoBack = TokenKind.eof
-	var oneBack = TokenKind.eof
-	var name = ""
-	for t in p.toks 'tokens'
-		if t.kind == TokenKind.name 'name'
-			let text = p.text(t)
-			if oneBack == TokenKind.dot and twoBack == TokenKind.name and text == ast.messageUnionMember and not names.contains(name) 'union'
-				names.push(name.clone())
-			end 'union'
-			name = text
-		end 'name'
-		twoBack = oneBack
-		oneBack = t.kind
-	end 'tokens'
-	return names
-end 'unionNamesOf'
-
 // blanksBefore is the rule for the blank lines before a file's next declaration, after count of them.
 function blanksBefore(count Count) returns BlankRule
 	if count > 0 then return BlankRule.afterDecl
@@ -2425,7 +2394,6 @@ function parseSourceInto(module diag.ModuleID, consumes path String, consumes sr
 	p.libraryTier = libraryTier
 	p.minted = minted.clone()
 	p.recovers = recovers
-	p.unionNames = unionNamesOf(p)
 	let decls = parseProgram(p, order: order)
 	addNameUses(p.nameUses, toks: p.toks, keywords: p.nameWords, from: 0)
 	if p.errors.count() > 0 and not p.recovers 'syntaxErrors'

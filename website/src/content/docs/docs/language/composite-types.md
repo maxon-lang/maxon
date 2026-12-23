@@ -646,7 +646,7 @@ end 'main'
   of the same generic, what that method received. This covers every static, whatever it returns, that
   needs its instance's layout, its `countof(Self)` or the tables of a `where` constraint, itself or through
   what it calls. A call that names no instance, from a function holding none to hand on, is **E3162** when
-  the static needs the layout (below), and **E2015** when it needs the count or the tables.
+  the static needs an argument that nothing gives (below), and **E2015** when it needs the count.
 - A generic type whose methods reach an instance of itself through an ever-growing type argument
   (`Node with (Pair with T)` inside `Node`) has no finite set of instances, and is **E2015**. So is a method
   that widens such an instance to an interface (`Gen with T` returned as a `Sink` inside `type Wrap uses T`)
@@ -680,16 +680,16 @@ end 'main'
   parameters, and the `with` is **E2055** (`Type 'Pair' has no associated types`) even when another directory
   exports a generic type of that name. Write the qualified base (`a.Pair with …`) to name that type.
 
-Inside `type Outer uses T`, another generic type written without `with` arguments binds by parameter NAME:
-`Inner uses T` means `Inner with T`. A base whose parameters the scope does not declare (`Box uses Element`)
-binds nothing and stays the bare base, and a call on it — static (`Box.create(first)`) or through a receiver
-of that type — may neither hand a slot written over one of its type parameters (`Element`, or
-`Array with Element`) a value typed at `Outer`'s parameters nor call a method that needs a layout descriptor
-(**E3162**). Name the instance with a
-`typealias` instead: `typealias Inner = Box with T`. Outside a generic type body, a layout-needing call on a
-bare generic base is **E3162** as well unless the calling function carries a layout descriptor of its own — a
-static whose arguments do not fix every one of the base's parameters (`Holder.create()` in `main`), or a
-method called through a receiver of the bare base type.
+A generic type written where a type is written, without its type arguments, is **E2056**, inside another generic
+type as outside it: name the instance with a typealias, `typealias Inner = Box with T`.
+
+A static called through the bare name may fix only some of its type's parameters, and a message of a generic
+service may be made where nothing names its instance: a parameter so left open has no type. A value of it moves,
+drops, clones, is stored and is collected as any other. Code that needs the argument is **E3162**, at the use that
+chose it rather than in the generic body: `sizeof` of the argument or the size of an array element of it, a call
+through a bound on a value of it (an operator and an interpolation among them), and putting a value whose type
+names it into an interface value, or recovering one as such a type. The use may be a static, a method or a free
+function. Name the instance with a typealias that gives the parameter a type argument.
 
 ### Where Clauses
 

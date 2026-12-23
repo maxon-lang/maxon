@@ -1,0 +1,71 @@
+// expect-error: E3162 at 64:34
+// expect-error: E3162 at 65:36
+// expect-error: E3162 at 66:36
+// A payload of a generic service's message made where no value of it names its type is made by a static that runs code
+// needing the type: its size in the factory, its size in a static let the factory reads, and its conformance in a call
+// through a bound. Each static is refused where it is called, on its own type.
+typealias Tally = int(0 to u64.max)
+
+interface Named
+	function width() returns Tally
+end 'Named'
+
+type Sized uses U
+	export var n as Tally
+
+	static function make() returns Self
+		return Self{n: sizeof(U) as Tally}
+	end 'make'
+end 'Sized'
+
+type Stored uses U
+	export var n as Tally
+	static let width = sizeof(U) as Tally
+
+	static function make() returns Self
+		return Self{n: Self.width}
+	end 'make'
+end 'Stored'
+
+type Called uses U where U implements Named, U implements Droppable
+	typealias Items = Array with U
+	export var n as Tally
+
+	static function make() returns Self
+		let items = Items.create(0)
+		let one = try items.get(0) otherwise 'none'
+			return Self{n: 7}
+		end 'none'
+		return Self{n: one.width()}
+	end 'make'
+end 'Called'
+
+service Box uses T where T implements Named, T implements Droppable
+	var n as Tally
+
+	static function create(like T) returns Self
+		return Self{n: 1}
+	end 'create'
+
+	export function sized(mutates self, consumes x Sized with T)
+		print("sized {x.n}\n")
+	end 'sized'
+
+	export function stored(mutates self, consumes x Stored with T)
+		print("stored {x.n}\n")
+	end 'stored'
+
+	export function called(mutates self, consumes x Called with T)
+		print("called {x.n}\n")
+	end 'called'
+end 'Box'
+
+function main() returns ExitCode
+	let a = Box.Message.sized(Sized.make())
+	let b = Box.Message.stored(Stored.make())
+	let c = Box.Message.called(Called.make())
+	print("{a.name} {b.name} {c.name}\n")
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

@@ -127,7 +127,7 @@ end 'namesMessage'
 
 // requestUnionAt is the request union of the service that site names, at instance (atServiceInstance), or none where a
 // parameter of a message names no type (declareRequestUnion), which the name's refusal is a consequence of, or where a message
-// has a name no case of a union takes (refusesCaseName), which refuses the site.
+// has a name no case of a union takes (refusesMessageNames).
 function requestUnionAt(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, site ServiceMemberSite, service ast.TypeID, instance ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
 	let made = ast.typeEntry(ms.types, reads: p.types, t: service).requestTy
 	// The declare stage of the service's module may still run beside this module's typealiases, which name the union unread.
@@ -136,14 +136,21 @@ function requestUnionAt(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 		diag.pushConsequence(errs, code: diag.errUnknownType, message: "Unknown type '{site.written}': a parameter of a message of '{ast.declName(p, ref: site.owner)}' names no type, which is refused where it is declared, and the request union holds the arguments of every message", module: c.modID, offset: site.off)
 		return ast.noType
 	end 'unmade'
-	var refused = false
-	for m in serviceDeclOf(p, decl: site.owner).methods 'messages'
-		if ast.isMessageKind(m) then refused = refusesCaseName(c, declared: ast.DeclaredMember.message, name: m.name, off: site.off, errs: errs) or refused
-	end 'messages'
-	if refused then return ast.noType
+	if refusesMessageNames(c, p: p, owner: site.owner, off: site.off, errs: errs) then return ast.noType
 	let own = atOwnParams(p, ms: ms, t: made)
 	return atServiceInstance(p, ms: ms, t: own, instance: instance)
 end 'requestUnionAt'
+
+// refusesMessageNames refuses, at off, where the message union or the request union of the service that owner declares is
+// written, each of its messages under a name no case of a union takes, and is whether it refused one. A service whose unions
+// nothing writes may have a message under any name.
+function refusesMessageNames(c Checker, p ast.Project, owner ast.DeclRef, off diag.U32, mutates errs diag.ErrorList) returns bool
+	var refused = false
+	for m in serviceDeclOf(p, decl: owner).methods 'messages'
+		if ast.isMessageKind(m) then refused = refusesCaseName(c, declared: ast.DeclaredMember.message, name: m.name, off: off, errs: errs) or refused
+	end 'messages'
+	return refused
+end 'refusesMessageNames'
 
 // sendErrorAt is the error of the send that site names through nt at instance (atServiceInstance).
 function sendErrorAt(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, site ServiceMemberSite, nt ast.TypeID, instance ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID

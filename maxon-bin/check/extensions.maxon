@@ -447,6 +447,7 @@ function verifyExtensions(mutates c Checker, p ast.Project, ms ast.ModuleState, 
 	verifyMemberRefs(c, p: p, ms: ms, errs: errs)
 	verifyNested(c, p: p, ms: ms, nested: p.moduleAt(c.modIdx).nestedAliases, kind: ast.DeclaredMember.typeAlias, errs: errs)
 	verifyNested(c, p: p, ms: ms, nested: p.moduleAt(c.modIdx).nestedStatics, kind: ast.DeclaredMember.staticLet, errs: errs)
+	verifyMessageUnions(c, p: p, ms: ms, errs: errs)
 	for k in 0 upto ms.tables.partCount() 'parts'
 		for entry in ms.tables.extMethodsAt(k) 'each'
 			let site = MemberSite.ofMethod(p, ms: ms, fid: entry.func, inBody: false)
@@ -486,6 +487,21 @@ function verifyNested(mutates c Checker, p ast.Project, ms ast.ModuleState, nest
 		verifyMember(c, p: p, ms: ms, owner: owner, name: entry.member, kind: kind, node: node, inBody: true, errs: errs)
 	end 'each'
 end 'verifyNested'
+
+// verifyMessageUnions compares each message union the module declares with the methods and the fields that its service's body
+// writes under its name, which no other check reports: a body that declares a typealias or a static let of the name is a
+// duplicate declaration, and one of a union's `unionCases` is a name the compiler supplies.
+function verifyMessageUnions(mutates c Checker, p ast.Project, ms ast.ModuleState, mutates errs diag.ErrorList)
+	for i in 0 upto p.moduleAt(c.modIdx).decls.count() 'decls'
+		let ref = ast.DeclRef.make(c.modID, ordinal: try i as ast.DeclOrdinal otherwise panic("too many declarations"))
+		if not ast.isMessageUnionDecl(p, decl: ref) then continue 'decls'
+		let name = ast.declName(p, ref: ref)
+		let owner = declaredOwnerType(p, ms: ms, ownerName: ast.nestedAliasOwner(name).unwrap())
+		let node = ast.declNodeID(p, ref: ref)
+		if owner == ast.noType or ms.tree().isAbandoned(node) then continue 'decls'
+		verifyMember(c, p: p, ms: ms, owner: owner, name: ast.nestedAliasMember(name), kind: ast.DeclaredMember.messageUnion, node: node, inBody: true, errs: errs)
+	end 'decls'
+end 'verifyMessageUnions'
 
 // refusesMixedMembers refuses a name that visible extensions in different modules give members of different kinds.
 // Each lookup already refuses two of its own kind. Two members of one module are refused where they are declared.
@@ -581,7 +597,7 @@ typealias MemberSites = Array with MemberSite
 // a nested name joins them, in which case all three meet here when the nested declaration is checked.
 function verifyMember(mutates c Checker, p ast.Project, ms ast.ModuleState, owner ast.TypeID, name String, kind ast.DeclaredMember, node ast.NodeID, inBody bool, mutates errs diag.ErrorList)
 	if kind == ast.DeclaredMember.typeAlias and refusesSupplied(c, p: p, ms: ms, t: owner, declared: kind, name: name, off: ms.tree().reportStartOf(node), errs: errs) then return
-	let nested = kind == ast.DeclaredMember.typeAlias or kind == ast.DeclaredMember.staticLet
+	let nested = kind == ast.DeclaredMember.typeAlias or kind == ast.DeclaredMember.staticLet or ast.givenMember(kind)
 	var sites = MemberSites.create(0)
 	if nested or not inBody 'callable'
 		let method = bodyCallable(p, ms: ms, owner: owner, name: name, requirements: nested)
@@ -594,7 +610,8 @@ function verifyMember(mutates c Checker, p ast.Project, ms ast.ModuleState, owne
 		if not nested or not inBody 'nestedName'
 			let held = nestedSite(c, p: p, ms: ms, owner: owner, name: name, ref: ref)
 			if held.isSome() 'held'
-				if inBody then return
+				// A written typealias or static let of the body is compared from its own side (verifyNested).
+				if inBody and not ast.givenMember(held.clone().unwrap().kind) then return
 				sites.push(held.unwrap())
 			end 'held'
 		end 'nestedName'
@@ -618,6 +635,7 @@ function verifyMember(mutates c Checker, p ast.Project, ms ast.ModuleState, owne
 end 'verifyMember'
 
 function precedesMember(p ast.Project, ms ast.ModuleState, a MemberSite, b MemberSite) returns bool
+	if ast.givenMember(a.kind) != ast.givenMember(b.kind) then return ast.givenMember(a.kind)
 	if a.node == 0 or b.node == 0 then return b.node != 0
 	if a.module != b.module then return a.inBody
 	return ast.memberPrecedes(p.moduleAt(ast.modIndex(a.module)).files, aInBody: a.inBody, a: ast.treeOf(p, ms: ms, module: a.module).startOf(a.node), bInBody: b.inBody, b: ast.treeOf(p, ms: ms, module: b.module).startOf(b.node))
@@ -626,10 +644,12 @@ end 'precedesMember'
 function duplicateAt(c Checker, p ast.Project, ms ast.ModuleState, owner String, name String, first MemberSite, second MemberSite, mutates errs diag.ErrorList)
 	var taken = "a built-in {ast.declaredNoun(first.kind)}"
 	var place = ""
-	if first.node != 0 and first.module != diag.stdlibID 'written'
+	if ast.givenMember(first.kind) 'given'
+		taken = ast.takenBy(first.kind, owner: owner, declaredBy: "")
+	end 'given' else if first.node != 0 and first.module != diag.stdlibID 'written'
 		place = memberLocation(p, ms: ms, module: first.module, node: first.node)
 		let held = project.declaredPlace(owner, otherInBody: first.inBody, faultInBody: second.inBody, otherFile: place)
-		taken = "a {ast.declaredNoun(first.kind)} declared {held}"
+		taken = ast.takenBy(first.kind, owner: owner, declaredBy: held)
 	end 'written'
 	var message = diag.duplicateMember(ast.declaredNoun(second.kind), name: name, qualified: ast.nestedAliasName(owner, name: name), taken: taken)
 	if place != "" and isMethodKind(second.kind) 'method'
@@ -644,8 +664,13 @@ function isMethodKind(kind ast.DeclaredMember) returns bool
 end 'isMethodKind'
 
 function nestedSite(mutates c Checker, p ast.Project, ms ast.ModuleState, owner ast.TypeID, name String, ref ast.DeclRef) returns Option with MemberSite
-	let alias = seenBodyAlias(p, ms: ms, t: owner, member: name)
-	if alias.isSome() and ast.declKindOf(p, ref: alias.clone().unwrap()) == ast.DeclKind.aliasDecl then return Option.some(MemberSite.make(ast.DeclaredMember.typeAlias, node: ast.declNodeID(p, ref: alias.unwrap()), module: ref.module, inBody: true))
+	// A typealias that the body writes, or a type the compiler gives it: the message union, or a union's cases.
+	match consumes seenBodyAlias(p, ms: ms, t: owner, member: name) 'alias'
+		some(found) then return Option.some(MemberSite.make(ast.nestedKind(ast.declKindOf(p, ref: found), owner: ast.declName(p, ref: ref)), node: ast.declNodeID(p, ref: found), module: ref.module, inBody: true))
+		none then break
+	end 'alias'
+	// The request union is no declaration of its own.
+	if name == ast.ServiceMember.request.word() and ast.hasRequestUnion(p, ref: ref) then return Option.some(MemberSite.make(ast.DeclaredMember.requestUnion, node: ast.declNodeID(p, ref: ref), module: ref.module, inBody: true))
 	let constant = ast.declaredStatic(c.declMembers, p: p, from: c.modID, ref: ref, member: name)
 	if constant.isSome() then return Option.some(MemberSite.make(ast.DeclaredMember.staticLet, node: ast.declNodeID(p, ref: constant.unwrap()), module: ref.module, inBody: true))
 	return Option.none
@@ -785,12 +810,13 @@ function fileExtensionAlias(mutates c Checker, p ast.Project, mutates ms ast.Mod
 end 'fileExtensionAlias'
 
 // refuseExtensionAlias reports why an extension of the type nt may not declare the typealias a, and tells whether it did: the
-// body of the type may declare the name. One that a syntax error abandoned contests no name: it stays filed under the type,
-// so that a lookup finds it refused and goes no further.
+// body of the type may declare the name. A type that the compiler gives the type is refused as every other member of its name
+// is (verifyMember). One that a syntax error abandoned contests no name: it stays filed under the type, so that a lookup finds
+// it refused and goes no further.
 function refuseExtensionAlias(mutates c Checker, p ast.Project, ms ast.ModuleState, a ast.AliasDecl, key ast.TypeID, nt ast.TypeID, mutates errs diag.ErrorList) returns bool
 	if ms.tree().isAbandoned(a.id) then return false
 	let alias = seenBodyAlias(p, ms: ms, t: nt, member: a.name)
-	if alias.isSome() 'declared'
+	if alias.isSome() and ast.declKindOf(p, ref: alias.clone().unwrap()) == ast.DeclKind.aliasDecl 'declared'
 		let owner = nameOfType(p, ms: ms, t: key)
 		let ref = alias.unwrap()
 		let site = memberLocation(p, ms: ms, module: ref.module, node: ast.declNodeID(p, ref: ref))
@@ -1117,6 +1143,7 @@ function memberTypeAt(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 		none then break
 	end 'conformer'
 	noteMemberUse(c, p: p, ms: ms, member: ref, instance: instance, receiver: ast.noType, off: off)
+	if ast.isMessageUnionDecl(p, decl: ref) and refusesMessageNames(c, p: p, owner: owner, off: off, errs: errs) then return ast.noType
 	if isGenericMessages(p, ms: ms, t: target) then return messagesAt(p, ms: ms, instance: instance, u: target)
 	return ast.atInstance(ms.types, reads: p.types, instance: instance, t: target)
 end 'memberTypeAt'

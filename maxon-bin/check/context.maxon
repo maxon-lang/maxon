@@ -779,10 +779,21 @@ function opensInto(p ast.Project, ms ast.ModuleState, src ast.TypeID, dst ast.Ty
 	return true
 end 'opensInto'
 
-// joinOpen is the instance that a and b both go into where one of them is an open message union (opensInto), or none.
-function joinOpen(p ast.Project, ms ast.ModuleState, a ast.TypeID, b ast.TypeID) returns ast.TypeID
+// joinOpen is the instance that a and b both go into where they are of one message union that open messages go out of
+// (opensInto) and differ only where one of them is open, or none. It joins them argument by argument, so that what several
+// join at does not depend on their order.
+function joinOpen(p ast.Project, mutates ms ast.ModuleState, a ast.TypeID, b ast.TypeID) returns ast.TypeID
 	if opensInto(p, ms: ms, src: a, dst: b) then return b
-	return a if opensInto(p, ms: ms, src: b, dst: a) else ast.noType
+	if opensInto(p, ms: ms, src: b, dst: a) then return a
+	let origin = ast.originOf(ms.types, reads: p.types, t: a)
+	if origin == a or origin == b or origin != ast.originOf(ms.types, reads: p.types, t: b) or not ast.typeEntry(ms.types, reads: p.types, t: origin).takesOpen then return ast.noType
+	var args = ast.TypeIDList.create(0)
+	for (i, arg) in ast.typeEntry(ms.types, reads: p.types, t: a).typeArgs.enumerated() 'args'
+		let other = ast.typeArgAt(ms.types, reads: p.types, t: b, index: i as Count)
+		if arg != p.builtins.erasedTy and other != p.builtins.erasedTy and arg != other then return ast.noType
+		args.push(other if arg == p.builtins.erasedTy else arg)
+	end 'args'
+	return ast.instantiateType(ms.types, reads: p.types, origin: origin, args: args)
 end 'joinOpen'
 
 function assignable(p ast.Project, ms ast.ModuleState, src ast.TypeID, dst ast.TypeID, mutates targetReads ast.TargetReads) returns bool
@@ -906,6 +917,17 @@ union Mismatch
 		end 'm'
 	end 'conformWords'
 
+	// openPlaceWords names the place in the refusal of a message that it holds no instance for (failOpenPlace).
+	function openPlaceWords() returns String
+		return match self 'm'
+			expectedGot gives "this place"
+			argument(label, element) gives "the collection" if element else "parameter {label}"
+			operand(callee, element) gives "the collection" if element else "the argument of '{callee}'"
+			assignment(place, _) gives place.clone()
+			returned gives "the result"
+		end 'm'
+	end 'openPlaceWords'
+
 	// wideningWords is what the place does with a value that is widened to the interface type iface, in the function fn.
 	function wideningWords(iface String, fn String) returns String
 		return match self 'm'
@@ -955,7 +977,9 @@ end 'Mismatch'
 // a field of any other type.
 function storedMember(p ast.Project, ms ast.ModuleState, holder ast.TypeID, name String) returns Mismatch
 	if ast.isTupleType(ms.types, reads: p.types, t: holder) 'tuple'
-		let element = "element {name} of tuple {nameOfType(p, ms: ms, t: holder)}"
+		// A tuple that holds an open message has no type a program can write, which a refusal does not print.
+		let open = ast.mentionsType(ms.types, reads: p.types, t: holder, target: p.builtins.erasedTy)
+		let element = "element {name} of the tuple" if open else "element {name} of tuple {nameOfType(p, ms: ms, t: holder)}"
 		return Mismatch.assignment(element.clone(), bare: element)
 	end 'tuple'
 	return Mismatch.assignment("field '{name}' of '{declaredNameOfType(p, ms: ms, t: holder)}'", bare: "field '{name}'")
@@ -1144,7 +1168,13 @@ function coerce(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, no
 	end 'view' else 'frozen'
 		fix = frozenFix(c, p: p, ms: ms, node: node, src: src, target: target)
 	end 'frozen'
-	failMismatch(c, p: p, ms: ms, at: at, node: node, src: src, target: target, brand: brand, wrong: wrong, advice: advice, fix: fix, errs: errs)
+	// Where what both join at is not what the place holds, only its being open keeps the message out of it.
+	let joined = joinOpen(p, ms: ms, a: src, b: target)
+	if joined != ast.noType and joined != target 'open'
+		failOpenPlace(c, p: p, ms: ms, node: node, at: at, src: src, wrong: wrong, errs: errs)
+	end 'open' else 'other'
+		failMismatch(c, p: p, ms: ms, at: at, node: node, src: src, target: target, brand: brand, wrong: wrong, advice: advice, fix: fix, errs: errs)
+	end 'other'
 	let reported = table.predecessor(errs.count())
 	// maxon throws at an assignment of a value of another type, so the body is abandoned there.
 	(try errs.get(reported) otherwise panic("check: no element {reported} in errs")).halts = wrong.isAssignment()
@@ -1162,6 +1192,53 @@ function coerceRawValue(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 	ast.recordConversion(c.typing.rawReads, tree: ms.tree(), node: node, to: raw)
 	return true
 end 'coerceRawValue'
+
+// failOpenPlace refuses the value of node, a message of an instance, src, at the place that holds messages of none, and
+// names the cast that gives the place its instance where the message is made. The instance is named as the value writes it
+// (caseHeadNaming), and else by its arguments; one that is itself open in part has no name.
+function failOpenPlace(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, at diag.U32, src ast.TypeID, wrong Mismatch, mutates errs diag.ErrorList)
+	let declared = ast.originDecl(p, ms: ms, t: src).unwrap()
+	let owner = ast.nestedAliasOwner(ast.declName(p, ref: declared)).unwrap()
+	let place = wrong.openPlaceWords()
+	var of = "an instance of '{owner}'"
+	var cast = "with 'as' and the '{ast.messageUnionMember}' of a typealias of that instance"
+	let written = caseHeadNaming(c, p: p, ms: ms, node: node, src: src)
+	if written.isSome() 'named'
+		let name = written.clone().unwrap()
+		of = "'{name}'"
+		cast = "as in '... as {name}.{ast.messageUnionMember}'"
+	end 'named' else if not ast.typeArgsOf(ms.types, reads: p.types, t: src).contains(p.builtins.erasedTy) 'whole'
+		let served = declTypeOrNone(p, ms: ms, ref: ast.declarationNamed(p, module: declared.module, name: owner).unwrap())
+		let own = ast.selfType(ms.types, reads: p.types, declTy: served)
+		let instance = ast.atInstance(ms.types, reads: p.types, instance: src, t: own)
+		of = "'{writableName(p, ms: ms, name: nameOfType(p, ms: ms, t: instance), t: instance)}'"
+		cast = "as in '... as {writableName(p, ms: ms, name: nameOfType(p, ms: ms, t: src), t: src)}'"
+	end 'whole'
+	checkFail(c.modID, off: at, code: diag.errTypeMismatch, msg: "{place} holds a message of no instance of '{owner}', since the case that typed it is of any, and this one is of {of}: give {place} its instance where it is made, {cast}", errs: errs)
+end 'failOpenPlace'
+
+// caseHeadNaming is how the value at node names the instance its message union, src, is of, where it is a case written after
+// a typealias of that instance, `BoolBox.Message.put(x)`, or none where it names no instance so.
+function caseHeadNaming(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, src ast.TypeID) returns Option with String
+	var used = node
+	if ms.tree().kindOf(used) == ast.NodeKind.callExpr then used = ast.callExprCallee(ms.tree(), id: used)
+	if ms.tree().kindOf(used) != ast.NodeKind.memberExpr then return Option.none
+	let named = memberReceiver(ms, e: ast.memberExprObj(ms.tree(), id: used), name: ast.messageUnionMember)
+	if not named.isSome() then return Option.none
+	let head = named.clone().unwrap()
+	var unread = diag.ErrorList.create(0)
+	let owner = headOwnerType(c, p: p, ms: ms, e: head, errs: unread)
+	if owner == ast.noType then return Option.none
+	let origin = ast.originOf(ms.types, reads: p.types, t: src)
+	if messagesAt(p, ms: ms, instance: owner, u: origin) != src then return Option.none
+	return Option.some(chainSpelling(ms.tree(), e: head))
+end 'caseHeadNaming'
+
+// memberReceiver is what e writes the member name after where it is `receiver.name`, or none where it is no such member.
+function memberReceiver(ms ast.ModuleState, e ast.NodeID, name String) returns Option with ast.NodeID
+	if ms.tree().kindOf(e) != ast.NodeKind.memberExpr or ast.memberExprName(ms.tree(), id: e) != name then return Option.none
+	return Option.some(ast.memberExprObj(ms.tree(), id: e))
+end 'memberReceiver'
 
 // failMismatch refuses the value of node, of src, where target, of the brand brand, is needed, naming the two types as wrong
 // words them.

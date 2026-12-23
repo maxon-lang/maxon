@@ -40,8 +40,9 @@ it, so its first build with this release reports none of the changes below. `max
   extension method; a case and a method, `static let` or `static function`; a nested typealias and a member; an enum case
   named `hash` or `equals` where the compiler grants that method. The compiler's own names are reserved: a case, method or
   `static let` named `fromName`, `fromRawValue`, `allCases` or `allCaseNames` in an enum (`fromName` or `allCaseNames` as a
-  union's method or static, any of the four or `unionCases` as its case), a message of one of those names, and a field or
-  `static let` named `clone`.
+  union's method or static, any of the four or `unionCases` as its case), a message of one of those names where its service's
+  `Message` or `request` union is written, a field or `static let` named `clone`, a member named `Message` or `request`
+  that an `extension` adds to a service, and a member `Message` in the body of a service whose message names a policy.
   Fix: rename one of the two and update its uses (a `Listing.entry` that is both a case and a method: rename the method
   `entryNumber`). To meet an interface's `static` requirement `fromName` or `fromRawValue` with the built-in lookup,
   declare its signature, `static function fromName(name String) returns Self throws __EnumLookupError`.
@@ -406,6 +407,14 @@ it, so its first build with this release reports none of the changes below. `max
   is `E3956`, such as one that keeps service owners in an `Array with T`.
   Fix: throw and keep only what can cross and be dropped: await a coroutine in the message that starts it, and use a
   service's `.handle` as the type argument, not its owner.
+- A case written after a typealias of an instance, `BoolBox.Message.put(x)`, whose payload mentions a type parameter is of
+  that instance, inside the generic service's own code too, so a payload value of another instance is `E3005`. 0.6.0 ignored
+  the typealias and compiled it.
+  Fix: write the case after the bare name, `Box.Message.put(x)`, or after a typealias of the instance the value is of.
+- A variable, field or collection of a generic service's messages holds those of one instance, so another instance's is
+  `E3005`, and so is any instance's where a case that fixes no type parameter typed the place (`var m = BoolBox.Message.tick`,
+  then `m = BoolBox.Message.put(x)`). 0.6.0 compiled both.
+  Fix: give the place its instance where it is made, `var m = BoolBox.Message.tick as BoolBox.Message`.
 - A failed send to a generic service of a message that takes a value that cannot be dropped now gives the arguments back
   in the message's own send error, as for other services. Dropping that error (`otherwise ignore`) is `E3919`.
   Fix: `otherwise (e)`, then `match consumes e` and end what the `serviceStopped` and `cancelled` arms hold.

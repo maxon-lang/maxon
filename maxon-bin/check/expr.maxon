@@ -231,7 +231,9 @@ function checkInterpolation(mutates c Checker, p ast.Project, mutates ms ast.Mod
 	if not literalIsSigned(c, p: p, ms: ms, e: part, t: t, errs: errs) then return false
 	if interpolatesItself(p, ms: ms, t: t) then return true
 	if refusedHook(c, p: p, ms: ms, node: part, t: t, name: toStringMethod, errs: errs) then return false
-	var takesText = spec.present and not spec.quotes
+	// Any specifier but 'q' is handed to the value's 'toString(format)', so only that method answers it.
+	let formats = spec.present and not spec.quotes
+	var takesText = formats
 	var hook = ProtocolCall.none()
 	if not findsText(c, p: p, ms: ms, part: part, receiver: typed, t: t, takesText: takesText, hook: hook, errs: errs) then return false
 	if spec.quotes and not hook.found 'quotes'
@@ -250,8 +252,10 @@ function checkInterpolation(mutates c Checker, p ast.Project, mutates ms ast.Mod
 	end 'text'
 	if refusesAmbiguous(c, p: p, ms: ms, node: part, t: t, name: toStringMethod, takesText: takesText, errs: errs) then return false
 	var change = diag.Fix.none()
-	if ast.typeKind(ms.types, reads: p.types, t: t) == ast.TypeKind.typeParam then change = paramBoundFix(p, ms: ms, fn: c.rootFn, param: t, bound: stringableBound)
-	failUnlessRefused(c, p: p, ms: ms, t: t, wanted: ast.Wanted.member(toStringMethod.clone()), off: off, code: diag.errConformance, msg: diag.interpolatedWithoutText(nameOfType(p, ms: ms, t: t)), fix: change, errs: errs)
+	if ast.typeKind(ms.types, reads: p.types, t: t) == ast.TypeKind.typeParam then change = paramBoundFix(p, ms: ms, fn: c.rootFn, param: t, bound: formattedStringableBound if formats else stringableBound)
+	let named = nameOfType(p, ms: ms, t: t)
+	let text = diag.interpolatedWithoutFormattedText(named) if formats else diag.interpolatedWithoutText(named)
+	failUnlessRefused(c, p: p, ms: ms, t: t, wanted: ast.Wanted.member(toStringMethod.clone()), off: off, code: diag.errConformance, msg: text, fix: change, errs: errs)
 	return false
 end 'checkInterpolation'
 
@@ -280,8 +284,11 @@ function findsText(mutates c Checker, p ast.Project, mutates ms ast.ModuleState,
 	return true
 end 'findsText'
 
-// stringableBound is the interface whose `toString` an interpolation of a type parameter's value calls.
+// stringableBound and formattedStringableBound are the interfaces whose `toString` an interpolation of a type parameter's
+// value calls, the second where a specifier is handed to it.
 let stringableBound = "Stringable"
+
+let formattedStringableBound = "FormattedStringable"
 
 // constantOf is the constant that a name written as an expression stands for, if it is one.
 function constantOf(p ast.Project, ms ast.ModuleState, ref ast.DeclRef) returns Option with ast.ConstValue
@@ -1309,20 +1316,27 @@ function castOperand(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 end 'castOperand'
 
 // recordCastSite records at their nodes what an admitted cast does that the lowering reads: the box its operand is put in,
-// and the cast's own use, through which the boxes of a tuple's elements are judged at each instance of generic code.
+// and the cast's own use, through which the boxes of a tuple's elements, and the type that a recovery names, are judged at
+// each instance of generic code.
 function recordCastSite(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, cast ast.NodeID, operand ast.NodeID, src ast.TypeID, target ast.TypeID)
 	match ast.castForm(ms.types, reads: p.types, src: src, target: target) 'form'
 		interfaceBox or
 		handleWidening then recordBox(c, ms: ms, node: operand, iface: target)
 		tuple(_) then recordElementUse(c, cast: cast)
+		recovery then recordRecoveryUse(c, p: p, ms: ms, cast: cast, target: target)
 		rebrand or
 		integerFit or
 		integerToFloat or
 		floatFit or
-		recovery or
 		family then return
 	end 'form'
 end 'recordCastSite'
+
+// recordRecoveryUse records the use of a recovery whose type a type parameter is part of, which each instance judges
+// (ir.requireRecoverable).
+function recordRecoveryUse(mutates c Checker, p ast.Project, ms ast.ModuleState, cast ast.NodeID, target ast.TypeID)
+	if ast.mentionsTypeParam(ms.types, reads: p.types, t: target) then recordElementUse(c, cast: cast)
+end 'recordRecoveryUse'
 
 // recordElementUse records the use of a tuple cast; an element of a tuple literal has no cast of its own to record.
 function recordElementUse(mutates c Checker, cast ast.NodeID)

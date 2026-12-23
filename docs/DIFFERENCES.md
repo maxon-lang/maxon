@@ -308,8 +308,9 @@
   for: what becomes of its work while the service is behind (see "Overload policies" in SUBSET.md). A send of a kind with a reply and
   a policy other than `Keep` fails with `SendBusyError` (`serviceStopped`, `cancelled`, `busy`), where maxon's send of any kind fails
   with the message's `sendError`; every other send fails with `SendError` as before. A policy with state is a field of
-  the service, `@policy self.field`. A type a message of which names a policy has a message union, `Api.Message`, that the
-  compiler declares, which a policy reads its messages as (see "The message union" in SUBSET.md). The policies are the library's
+  the service, `@policy self.field`. Every service has a message union, `Api.Message`, that the compiler declares (but one
+  with a member `Message` of its own and no message that names a policy), which a policy reads its messages as (see "The
+  message union" in SUBSET.md). The policies are the library's
   (`stdlib/services`), and maxon's spec tests name none.
 - **A service may be stopped at once**, which maxon has no form for: `self.stopNow()` or `h.stopNow()` ends a service whose
   type implements the library's `StopsNow`, and its queued messages are not handled, so the awaits of their replies fail
@@ -367,6 +368,10 @@
   does not declare as a bare base that binds nothing, refusing at a call on it that hands its parameters a value typed at
   `Outer`'s or that needs a layout descriptor (`E3162`). Here a generic type written without its type arguments is `E2056`
   where it is written: name the instance with a typealias that gives each parameter a type argument. A record literal written with the type's own bare name inside the type's own code (`Bag{items: xs}` in `type Bag uses T`) is the instance over its own parameters, as `Self{...}` is; outside that code it is `E2056`.
+- **A type argument that nothing gives.** maxon refuses as `E3162` a static that needs a layout descriptor the bare base
+  cannot hand it, and as `E2015` one that needs the tables. Here both are `E3162`, and so is code that needs which type
+  the argument is, in putting a value of it into an interface value or recovering one: a static, a method or a free
+  function alike, reported at the use that chose the argument. Code that needs none of these runs with the argument open.
 - **A Character is held in two words.** maxon's `Character` is a record that owns a heap copy of its bytes, so each one
   taken from a String or written as a literal allocates. Here it is two words, laid out as a String is: a cluster of at most
   15 bytes, which is nearly every one, is held in the words themselves and owns nothing, as a String of so few bytes is, and a

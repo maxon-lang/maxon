@@ -1,0 +1,92 @@
+// expect-error: E3162 at 78:26 containing nothing gives 'U' of 'Direct' a type here, and 'Direct.toString' needs its size
+// expect-error: E3162 at 82:38 containing nothing gives 'U' of 'Field' a type here, and 'Field.toString' needs its size
+// expect-error: E3162 at 86:26 containing nothing gives 'U' of 'Called' a type here, and 'Called.toString' needs its size
+// A payload of a message that nothing types is interpolated: as the arm binds it, as a field that holds it and as what a
+// call gives back. Each interpolation runs a toString that sizes the type that nothing gave.
+typealias Tally = int(0 to u64.max)
+
+type Direct uses U implements Stringable
+	var n as Tally
+
+	static function make() returns Self
+		return Self{n: 7}
+	end 'make'
+
+	function toString() returns String
+		return "tag {sizeof(U)}"
+	end 'toString'
+end 'Direct'
+
+type Field uses U implements Stringable
+	var n as Tally
+
+	static function make() returns Self
+		return Self{n: 7}
+	end 'make'
+
+	function toString() returns String
+		return "tag {sizeof(U)}"
+	end 'toString'
+end 'Field'
+
+type Called uses U implements Stringable
+	var n as Tally
+
+	static function make() returns Self
+		return Self{n: 7}
+	end 'make'
+
+	function toString() returns String
+		return "tag {sizeof(U)}"
+	end 'toString'
+end 'Called'
+
+type Held uses K
+	export var k as K
+
+	static function make(consumes k K) returns Self
+		return Self{k: k}
+	end 'make'
+end 'Held'
+
+service Box uses T
+	var n as Tally
+
+	static function create(like T) returns Self
+		return Self{n: 1}
+	end 'create'
+
+	export function direct(mutates self, consumes x Direct with T)
+		print("direct {x.toString()}\n")
+	end 'direct'
+
+	export function field(mutates self, consumes x Field with T)
+		print("field {x.toString()}\n")
+	end 'field'
+
+	export function called(mutates self, consumes x Called with T)
+		print("called {x.toString()}\n")
+	end 'called'
+end 'Box'
+
+function same(consumes x M) uses M returns M
+	return x
+end 'same'
+
+function main() returns ExitCode
+	match consumes Box.Message.direct(Direct.make()) 'direct'
+		direct(x) then print("{x}\n")
+		default panic("another message")
+	end 'direct'
+	match consumes Box.Message.field(Field.make()) 'field'
+		field(x) then print("{Held.make(x).k}\n")
+		default panic("another message")
+	end 'field'
+	match consumes Box.Message.called(Called.make()) 'called'
+		called(x) then print("{same(x)}\n")
+		default panic("another message")
+	end 'called'
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

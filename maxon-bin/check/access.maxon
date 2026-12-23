@@ -464,7 +464,7 @@ function checkTypeMember(mutates c Checker, p ast.Project, mutates ms ast.Module
 	let k = kindOfType(p, ms: ms, t: nt)
 	var named = nt
 	if k == ast.TypeKind.unionTy and ast.typeEntry(ms.types, reads: p.types, t: nt).typeParams.count() > 0 and ast.typeEntry(ms.types, reads: p.types, t: nt).findCase(member).isSome() 'inferred'
-		named = instantiateInferred(c, p: p, ms: ms, obj: obj, ut: nt, member: member, errs: errs)
+		named = instantiateInferred(c, p: p, ms: ms, node: obj, head: obj, ut: nt, member: member, errs: errs)
 		if named == ast.noType then return ast.noType
 	end 'inferred'
 	let mark = errs.count()
@@ -983,16 +983,26 @@ function fieldIndexNamed(p ast.Project, ms ast.ModuleState, rt ast.TypeID, name 
 	panic("'{ast.typeEntry(ms.types, reads: p.types, t: rt).name}' has no field '{name}'")
 end 'fieldIndexNamed'
 
-// instantiateInferred is the instance of a generic union that a case written without type arguments stands for, whose
-// arguments come from where the case goes (unionGiven).
-function instantiateInferred(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, obj ast.NodeID, ut ast.TypeID, member String, mutates errs diag.ErrorList) returns ast.TypeID
-	let given = unionGiven(c, p: p, ms: ms, node: obj, ut: ut, errs: errs)
-	if given != ut then return given
+// instantiateInferred is the instance of a generic union that a case with no payload, written without type arguments after
+// head, stands for at node: of a message union what messageInstance gives, and of any other what the place of node expects,
+// which has to give every argument.
+function instantiateInferred(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, head ast.NodeID, ut ast.TypeID, member String, mutates errs diag.ErrorList) returns ast.TypeID
+	if isGenericMessages(p, ms: ms, t: ut) 'messages'
+		match messageInstance(c, p: p, ms: ms, node: node, head: head, ut: ut, payload: ast.ParamSpecList.create(0), errs: errs) 'from'
+			settled(instance) then return instance
+			byValues(_) then break
+		end 'from'
+	end 'messages' else 'union'
+		match consumes unionGiven(c, p: p, ms: ms, node: node, ut: ut, errs: errs) 'given'
+			some(given) then return given
+			none then break
+		end 'given'
+	end 'union'
 	let params = ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: ut).typeParams)
 	let own = ast.selfType(ms.types, reads: p.types, declTy: ut)
 	let callee = "{nameOfType(p, ms: ms, t: ut)}.{member}"
 	var args = openArgs(params.count())
-	return instantiateExpected(c, p: p, ms: ms, node: obj, orig: ut, callee: callee, params: params, result: own, args: args, errs: errs)
+	return instantiateExpected(c, p: p, ms: ms, node: node, orig: ut, callee: callee, params: params, result: own, args: args, errs: errs)
 end 'instantiateInferred'
 
 // instantiateExpected is the instance of the generic type orig over the arguments of the type parameters params of callee,

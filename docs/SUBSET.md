@@ -1434,13 +1434,17 @@ end 'wrap'
   With nothing else to go by the call is `E3179` (`E3162`
   for a static called through a generic type's bare name), and where two bindings are the reason it names both. A static called through the bare name (`Box.probe()`) may leave
   a parameter of its type open where its signature never names it: the parameter is erased (`Builtins.erasedTy`), its
-  bounds are not asked, and the one instance made at it is linked once as any instance is. Where the instance is found
-  (`ir.requireErasable`) the body is judged, as maxon judges a static that needs a layout descriptor the bare base cannot
-  hand it: a static that reads the erased parameter (see "Limits": a parameter is read by a node of the static's declaration,
-  its closures included, typed with a type that parameter builds (`sizeof(T)`, `Self{...}`), a call through a bound on it, or a
-  call of code that reads it in turn (`Self.width()`)) is `E3162` at the call, and so is one that leaves out an argument whose
-  default reads it. A static that, with the defaults it is left to run, reads only the parameters the call binds compiles,
-  whichever others the bare name leaves open. A type parameter of a function that no parameter's type names is `E3179` at its declaration,
+  bounds are not asked, and the one instance made at it is linked once as any instance is. A message of a generic service
+  made where nothing names its instance leaves a parameter open in the same way.
+  Code that runs at an erased argument may move, drop, clone, store and collect its values. Three things need the argument,
+  each judged where the instance is found (`ir.requireGiven`), after the instance's arguments are bound: its **layout**
+  (`sizeof(X)`, or the size of an array's element, where `X` or the element is the erased type itself; a type built over it
+  is one word), its **conformance** (a call through a bound on a value of it: a written call, an operator, an
+  interpolation, a `for`, an `async` start) and its **identity** (putting a value whose type names it, at any depth, into an
+  interface value, or recovering one as such a type; the arguments of a message union whose instances are one type name
+  nothing). A need is `E3162` at the use that chose the erased argument, which is found by walking outward from the need
+  while each use passes on a type parameter of the code around it; a generic body nothing instantiates is not judged.
+  A default that a call leaves out runs at the call's type arguments, so a need in it counts at that call. A type parameter of a function that no parameter's type names is `E3179` at its declaration,
   since no call could infer it; one that only the return type names stays allowed, a call taking it from where the result goes.
 - **Checked once.** A generic body is typed and checked for ownership once, where it is declared, whether or not
   anything instantiates it, and its errors are reported there and only there. Inside it a value of a type parameter
@@ -1517,6 +1521,7 @@ end 'wrap'
   instance and compiles; only growth through a read position has no finite set of instances. The check of the declaring
   module settles which positions a function reads (`check/reads.maxon`, published as `CallFacts.readPositions`), and
   `ast.instanceArgs` is the one place that erases the others, for the instance finder and for the check's walk of waiting alike.
+  The reads key instances; whether a need of an erased argument is `E3162` is judged at the instance.
   Position `k` of a function is read when (a) its parameters, result, error or, for a method, receiver mention that type
   parameter; (b) a value of its body, the bodies of its closures included, has a type that mentions it (a node that only names
   a type, the head of a static call, a cast's target, is no value, but the type a `sizeof` or `countof` asks for is read); (c) it calls through a bound on a type that mentions it;
@@ -2716,8 +2721,9 @@ payload as the arguments after the name, positional and as many as the case decl
 member that the compiler reads from an enum's or a union's type: `fromName`, `fromRawValue`, `allCases` and `allCaseNames`
 in an enum or a union (a union's cases are also the cases of its `unionCases`), and `unionCases` in a union. Each is `E3006`
 at the case (`check.refusesCaseName`). The message union and the request union of a service have a case for each message, so
-a message of such a name is `E3006` at its method where the type has the message union, and at each `Service.request`
-written. A static let, static function or instance method that takes the name of a case is `E3006` too.
+a message of such a name is `E3006` at each `Service.Message` and each `Service.request` written
+(`check.refusesMessageNames`), and a service that writes neither may have it. A static let, static function or instance
+method that takes the name of a case is `E3006` too.
 `clone`, `name`, `ordinal` and `rawValue` are read from a value, so a case may take them.
 
 **`unionCases`.** A union a case of which carries a payload has the companion enum `Shape.unionCases`, as maxon's does: a
@@ -3808,8 +3814,10 @@ maxon's surface, on the records of the service table, behaviours and green threa
   queue bound one message longer for each), and its oracles hold under every schedule; `fuzz --services` sends the walks
   of each graph as a kind of each policy of the menu in turn, and of a policy with state of its own.
 - **The message union** (`messageUnionDecl` in `maxon-bin/syntax/parser.maxon`, `arrivingMessage` in `maxon-bin/ir/services.maxon`):
-  a service a message of which names a policy, or whose module writes its name before `.Message` (`Conn.Message.readable()`, as a
-  posted message is named), has `T.Message`, a union the parser declares with a case for each of its message
+  every service has `T.Message`, except one whose own body declares a member `Message` and none of whose messages names a
+  policy (`ast.declaresMessageUnion`); posting to that one is `E3954`. A service that has the union takes no other member
+  `Message`: one that an `extension` adds, of any kind, is `E3006`, as one that the body declares is where a message names
+  a policy (`check.verifyMember`). It is a union the parser declares with a case for each of the service's message
   kinds, its export and public instance methods in source order, whose payload is the message's parameters, so `Api.Message` of
   `handle(request Request)` and `data(sample Sample)` is `handle(request Request)` and `data(sample Sample)`. A policy reads
   a message by matching on it (`match message 'm'`, `handle(request) then ... request.client ...`). It is named
@@ -3822,12 +3830,18 @@ maxon's surface, on the records of the service table, behaviours and green threa
   passes its parameter on, so a coalescing policy writes `implements CoalescingPolicy with Message` alone. The message union of a
   generic service takes the service's type parameters as its own, as its request union does: it is named at an instance,
   `Box.Message with Small`, inside the service `Box.Message` written bare is the union at the service's own parameters, and named
-  through a typealias of an instance, `SmallBox.Message`, it is that instance's, in a type and before a case. A
-  case made of it, `Box.Message.told("x")`, is of the instance its place gives (`check.unionGiven`), and its payload is typed as
-  that instance declares it: the instance expected there, as a post expects its handle's, or inside the service the one at its own
-  parameters. Anywhere else the payload values that have a type of their own fix it, and a parameter that none names stays open:
-  it is erased (`Builtins.erasedTy`, "Limits"), after a typealias of an instance as after the bare name, so `Refuse.admit(arrival, message: Box.Message.told("x"))` asks a policy with no
-  service there, and every such message is one type, which a diagnostic writes `Box.Message with erased`. A
+  through a typealias of an instance, `SmallBox.Message`, it is that instance's in a type. A case made of the union is of the
+  instance its place expects, as a post expects its handle's, and its payload is typed as that instance declares it. Written
+  after a typealias of an instance, `SmallBox.Message.put(x)`, a case whose payload mentions a type parameter is that
+  instance's, inside the service as outside it: a value of another instance is `E3005`, and so is a place that expects
+  another one at a parameter the payload mentions (`check.messageInstance`). A place that holds an open message at a parameter the payload mentions expects no instance: in
+  an array or a branch the message of an instance decides, in any order, and a variable, a field or a collection that holds
+  open messages takes none, `E3005`. A case whose payload mentions none is of any
+  instance, after a typealias as after the bare name. Written after the bare name where the place expects none, a case is,
+  inside the service, of the union at its own parameters; anywhere else the payload values that have a type of their own fix
+  it, and a parameter that none names stays open: it is erased (`Builtins.erasedTy`, "Limits"), after a typealias of an
+  instance as after the bare name, so `Refuse.admit(arrival, message: Box.Message.told("x"))` asks a policy with no service
+  there, and every such message is one type, which a diagnostic writes `Box.Message with erased`. A
   union no message of which names a type parameter is one type at every instance (`TypeEntry.sharedArg`), written `Box.Message`
   in a diagnostic. Of any other, an open message goes where an instance's is wanted, a post of it among them, where no message
   holds a value of a type parameter (`Tag with T` whose fields name none, a handle; `TypeEntry.takesOpen`): it holds nothing of
@@ -3841,15 +3855,15 @@ maxon's surface, on the records of the service table, behaviours and green threa
   either, in the policy's state, in a collection or by passing it on to own, is `E3900`, and `.clone()` makes a copy that
   is the policy's own. The union is always a box (`ast.unionForm`), laid out as a message's behaviour holds its case and its
   arguments, so the value a view lends is the behaviour's own words, with no copy or allocation, and the one admit is lent is
-  a frame area of the sender's that borrows the arguments, made only once the send found the service behind: a plain send
-  and a send of a kind with a policy to a service that is not behind compile as they did, and a type with no message that
-  names a policy has no union. maxon's companion `T.request`, a union of the same cases with the first message at 0, and its
+  a frame area of the sender's that borrows the arguments, made only once the send found the service behind: neither a plain
+  send nor a send of a kind with a policy to a service that is not behind makes one, and a union that nothing names adds
+  nothing to the executable. maxon's companion `T.request`, a union of the same cases with the first message at 0, and its
   `T.request.unionCases` are declared by nothing: the compiler makes them. The union is a type of the service's own module, made with the
   service's before any type is resolved (`project.allocRequestShell`, `TypeEntry.requestTy`) and given its cases once the module's
   messages are declared (`check.declareRequestUnions`), so every module that names it has the one type; the defaults of the module's fields are typed after
   that (`check.declareDefaults`), so one may name the union, its `unionCases` or an error of a message whichever is declared first; its `unionCases` is
   that of any union the compiler makes (above, **`unionCases`**), the text of a string makes none, and a service whose body
-  declares a member `request` has neither. A message may take the request union of its own service, or of one whose messages take
+  declares a member `request` has neither, while an `extension` that adds one to a service that has them is `E3006`. A message may take the request union of its own service, or of one whose messages take
   its own, in a container (`consumes earlier Array with Store.request`), behind the error of another kind's send, or directly
   where another message makes a request without one; where no request can be made without another first, it is `E4014` at
   the parameter, as a declared union every case of which holds one is. A message that takes the error of its own send is

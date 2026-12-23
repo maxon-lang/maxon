@@ -1,0 +1,179 @@
+// A place that is open at a type parameter the payload mentions expects no instance, so a case is typed as it is where nothing
+// expects one, and the message joins an open one in an array, a branch or an inferred argument, in either order. A variable
+// given its instance where it is made takes any message of that instance.
+//> tick put
+//> put tick
+//> tick own 1
+//> own tick 1
+//> tick put
+//> put tick
+//> tick tick put
+//> put tick
+//> tick put
+//> tick put
+//> put tick
+//> left right tick
+//> tick left right
+//> right tick left
+//> own 1
+
+typealias Tally = int(0 to 1024)
+
+typealias Size = int(0 to u64.max)
+
+type Tag uses U
+	var n as Tally
+
+	static function make() returns Self
+		return Self{n: 1}
+	end 'make'
+end 'Tag'
+
+typealias BoolTag = Tag with bool
+
+typealias WordTag = Tag with String
+
+type Sized uses U
+	var n as Size
+
+	static function make() returns Self
+		return Self{n: sizeof(U) as Size}
+	end 'make'
+end 'Sized'
+
+type Two uses M
+	var first as M
+	var second as M
+
+	static function make(consumes first M, consumes second M) returns Self
+		return Self{first: first, second: second}
+	end 'make'
+end 'Two'
+
+service Box uses T
+	var n as Tally
+
+	export function tick(mutates self)
+		self.n = 1
+	end 'tick'
+
+	export function put(mutates self, consumes x Tag with T)
+		self.n = x.n
+	end 'put'
+
+	export function own(mutates self, consumes x Sized with T)
+		self.n = 2
+	end 'own'
+end 'Box'
+
+typealias BoolBox = Box with bool
+
+typealias WordBox = Box with String
+
+typealias BoolMessages = Array with BoolBox.Message
+
+service Duo uses A, B
+	var n as Tally
+
+	export function tick(mutates self)
+		self.n = 1
+	end 'tick'
+
+	export function left(mutates self, consumes x Tag with A)
+		self.n = x.n
+	end 'left'
+
+	export function right(mutates self, consumes x Tag with B)
+		self.n = x.n
+	end 'right'
+end 'Duo'
+
+typealias BoolWordDuo = Duo with (bool, String)
+
+typealias DuoMessages = Array with BoolWordDuo.Message
+
+function names(all BoolMessages) returns String
+	var out = ""
+	var gap = ""
+	for m in all 'each'
+		out = "{out}{gap}{m.name}"
+		gap = " "
+	end 'each'
+	return out
+end 'names'
+
+function duoNames(all DuoMessages) returns String
+	var out = ""
+	var gap = ""
+	for m in all 'each'
+		out = "{out}{gap}{m.name}"
+		gap = " "
+	end 'each'
+	return out
+end 'duoNames'
+
+function named(m BoolBox.Message) returns String
+	return m.name
+end 'named'
+
+function sizeOfOwn(all BoolMessages) returns Size
+	for m in all 'each'
+		match m 'kind'
+			own(x) then return x.n
+			tick then continue 'each'
+			put(_) then continue 'each'
+		end 'kind'
+	end 'each'
+	return 0
+end 'sizeOfOwn'
+
+function arrays()
+	let afterTick = [BoolBox.Message.tick, BoolBox.Message.put(BoolTag.make())]
+	let beforeTick = [BoolBox.Message.put(BoolTag.make()), BoolBox.Message.tick]
+	print("{names(afterTick)}\n{names(beforeTick)}\n")
+	let sizedAfter = [BoolBox.Message.tick, BoolBox.Message.own(Sized.make())]
+	let sizedBefore = [BoolBox.Message.own(Sized.make()), BoolBox.Message.tick]
+	print("{names(sizedAfter)} {sizeOfOwn(sizedAfter)}\n{names(sizedBefore)} {sizeOfOwn(sizedBefore)}\n")
+	let bareAfter = [Box.Message.tick, Box.Message.put(BoolTag.make())]
+	let bareBefore = [Box.Message.put(BoolTag.make()), Box.Message.tick]
+	print("{names(bareAfter)}\n{names(bareBefore)}\n")
+	let three = [BoolBox.Message.tick, WordBox.Message.tick, BoolBox.Message.put(BoolTag.make())]
+	print("{names(three)}\n")
+end 'arrays'
+
+function branches(flag bool)
+	let tickFirst = BoolBox.Message.tick if flag else BoolBox.Message.put(BoolTag.make())
+	let putFirst = BoolBox.Message.put(BoolTag.make()) if flag else BoolBox.Message.tick
+	print("{named(tickFirst)} {named(putFirst)}\n")
+	let matched = match flag 'flag'
+		true gives Box.Message.put(BoolTag.make())
+		false gives Box.Message.tick
+	end 'flag'
+	print("{named(matched)} {named(tickFirst)}\n")
+end 'branches'
+
+function inferred()
+	let tickFirst = Two.make(BoolBox.Message.tick, second: BoolBox.Message.put(BoolTag.make()))
+	let putFirst = Two.make(BoolBox.Message.put(BoolTag.make()), second: BoolBox.Message.tick)
+	print("{named(tickFirst.first)} {named(tickFirst.second)}\n{named(putFirst.first)} {named(putFirst.second)}\n")
+end 'inferred'
+
+function duo()
+	let tickLast = [Duo.Message.left(BoolTag.make()), Duo.Message.right(WordTag.make()), Duo.Message.tick]
+	let tickFirst = [Duo.Message.tick, Duo.Message.left(BoolTag.make()), Duo.Message.right(WordTag.make())]
+	let tickBetween = [BoolWordDuo.Message.right(WordTag.make()), Duo.Message.tick, Duo.Message.left(BoolTag.make())]
+	print("{duoNames(tickLast)}\n{duoNames(tickFirst)}\n{duoNames(tickBetween)}\n")
+end 'duo'
+
+function main() returns ExitCode
+	arrays()
+	branches(false)
+	inferred()
+	duo()
+	var m = BoolBox.Message.tick as BoolBox.Message
+	m = BoolBox.Message.own(Sized.make())
+	print("{named(m)} {sizeOfOwn([m])}\n")
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

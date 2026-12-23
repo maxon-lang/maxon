@@ -1,0 +1,48 @@
+// The size of an element is asked of a buffer whose element type nothing gives: a payload read out of an open message is of
+// no instance, so the buffer made of it has no element to measure.
+// expect-error: E3162 at 44:24
+typealias Tally = int(0 to u64.max)
+
+typealias Width = int(i64.min to i64.max)
+
+service Box uses T where T implements Droppable
+	var n as Tally
+
+	static function create(like T) returns Self
+		return Self{n: 1}
+	end 'create'
+
+	export function took(mutates self, consumes x T)
+		print("took\n")
+	end 'took'
+
+	export function other(mutates self, k Tally)
+		self.n = k
+	end 'other'
+end 'Box'
+
+type Shelf uses T where T implements Droppable
+	typealias Cells = __ManagedMemory with T
+	var cells as Cells
+
+	static function make(like T) returns Self
+		let cells = try Cells.create(1, elementSize: 8) otherwise panic("no room for a cell")
+		return Self{cells: cells}
+	end 'make'
+
+	function width() returns Width
+		return self.cells.elementSize()
+	end 'width'
+end 'Shelf'
+
+function main() returns ExitCode
+	let m = Box.Message.other(1)
+	let x = match consumes m 'k'
+		took(v) gives v
+		default panic("another kind")
+	end 'k'
+	print("{Shelf.make(x).width()}\n")
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

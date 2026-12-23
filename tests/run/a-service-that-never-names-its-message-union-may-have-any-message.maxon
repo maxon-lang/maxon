@@ -1,0 +1,86 @@
+// A service whose message union nothing writes may have a message under a name no case of a union takes, as `fromName`,
+// generic or not, and one whose body declares its own `Message`, none of whose messages names a policy, has no union.
+//> got x
+//> got y
+//> 3
+//> 9
+
+typealias Tally = int(0 to 1024)
+
+service Named
+	var n as Tally
+
+	static function create() returns Self
+		return Self{n: 1}
+	end 'create'
+
+	export function fromName(mutates self, name String)
+		print("got {name}\n")
+	end 'fromName'
+
+	export function unionCases(mutates self)
+		self.stop()
+	end 'unionCases'
+end 'Named'
+
+service Held uses T
+	var n as Tally
+
+	static function create(like T) returns Self
+		return Self{n: 1}
+	end 'create'
+
+	export function fromName(mutates self, name String)
+		print("got {name}\n")
+		self.stop()
+	end 'fromName'
+end 'Held'
+
+service Owned
+	typealias Message = int(0 to 10)
+	var n as Tally
+
+	static function create() returns Self
+		return Self{n: 3}
+	end 'create'
+
+	export function get() returns Message
+		self.stop()
+		return try self.n as Message otherwise 0
+	end 'get'
+end 'Owned'
+
+service Fielded
+	var Message as Tally
+	var request as Tally
+
+	static function create() returns Self
+		return Self{Message: 4, request: 5}
+	end 'create'
+
+	export function sum() returns Tally
+		self.stop()
+		return try (self.Message + self.request) as Tally otherwise 0
+	end 'sum'
+end 'Fielded'
+
+function main() returns ExitCode
+	let named = spawn Named.create()
+	try named.fromName("x") otherwise ignore
+	try named.unionCases() otherwise ignore
+	named.wait()
+	let held = spawn Held.create("s")
+	try held.fromName("y") otherwise ignore
+	held.wait()
+	let owned = spawn Owned.create()
+	let got = try await owned.get() otherwise 0
+	print("{got}\n")
+	owned.wait()
+	let fielded = spawn Fielded.create()
+	let sum = try await fielded.sum() otherwise 0
+	print("{sum}\n")
+	fielded.wait()
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

@@ -1,0 +1,37 @@
+let CaseDirName = "cli-build-unnamed-message-union"
+
+// UnnamedUnionsSource is a program that names no message union, whose two services have one each where nothing declares a
+// member `Message` of theirs.
+let UnnamedUnionsSource = "typealias Count = int(0 to 1000)\n\nservice Calc\n\tvar n as Count\n\t//member\n\n\tstatic function create() returns Self\n\t\treturn Self\{n: 1\}\n\tend 'create'\n\n\texport function add(mutates self, word String)\n\t\tprint(\"\{word\} \{self.n\}\\n\")\n\t\tself.stop()\n\tend 'add'\nend 'Calc'\n\nservice Box uses T\n\tvar n as Count\n\t//member\n\n\tstatic function create(like T) returns Self\n\t\treturn Self\{n: 2\}\n\tend 'create'\n\n\texport function tick(mutates self)\n\t\tprint(\"\{self.n\}\\n\")\n\t\tself.stop()\n\tend 'tick'\nend 'Box'\n\nfunction main() returns ExitCode\n\tlet calc = spawn Calc.create()\n\ttry calc.add(\"sum\") otherwise ignore\n\tcalc.wait()\n\tlet box = spawn Box.create(\"word\")\n\ttry box.tick() otherwise ignore\n\tbox.wait()\n\treturn 0\nend 'main'\n"
+
+let MemberSlot = "//member"
+
+// A service whose body declares a member `Message` has no message union, on the same lines.
+let OwnMember = "typealias Message = int(0 to 10)"
+
+// A Built is what a build of the program wrote: its IR and its executable.
+type Built
+	export var ir as String
+	export var executable as ByteArray
+
+	static function make(consumes ir String, consumes executable ByteArray) returns Self
+		return Self{ir: ir, executable: executable}
+	end 'make'
+end 'Built'
+
+function built(program BuildCase, source String) returns Built throws TestFailure
+	harness.writeStagedFile(program.sourceFile(), content: source)
+	let output = program.build(extraArguments: [EmitIrFlag, RebuildFlag])
+	try program.expectReport(output, prefix: harness.CompiledReportPrefix, what: "the build of {program.programDir.path}")
+	let ir = try FilePath.from("{program.output.path}{IrExtension}") otherwise panic("the gate could not run — the IR file of {program.output.path} has no path")
+	return Built.make(harness.fileText(ir), executable: harness.fileBytes(program.output))
+end 'built'
+
+test 'a service whose message union nothing names builds to the IR and the executable of one that has none'
+	let program = BuildCase.stagedIn(CaseDirName)
+	let declared = try built(program, source: UnnamedUnionsSource)
+	let absent = try built(program, source: UnnamedUnionsSource.replace(MemberSlot, with: OwnMember))
+	try Expect.isTrue(declared.ir == absent.ir, message: "a message union that nothing names changed the IR of {program.programDir.path}")
+	try Expect.isTrue(declared.executable.equals(absent.executable), message: "a message union that nothing names changed the executable of {program.programDir.path}")
+	program.discard()
+end 'a service whose message union nothing names builds to the IR and the executable of one that has none'

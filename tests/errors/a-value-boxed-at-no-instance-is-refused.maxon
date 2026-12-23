@@ -1,0 +1,62 @@
+// expect-error: E3162 at 53:31
+// A static called through its generic type's bare name that puts a value of a type built over the type's parameter in an
+// interface value needs to know which type that is: a payload made of it would be of no instance, and the message's method
+// would not recover it as the instance it was asked for.
+typealias Tally = int(0 to u64.max)
+
+interface Shown
+	function show() returns Tally
+end 'Shown'
+
+type Mark uses M implements Shown
+	var n as Tally
+
+	static function make() returns Self
+		return Self{n: 7}
+	end 'make'
+
+	function show() returns Tally
+		return self.n
+	end 'show'
+end 'Mark'
+
+type Tag uses U
+	typealias Marked = Mark with U
+	export var held as Shown
+
+	static function make() returns Self
+		return Self{held: Marked.make()}
+	end 'make'
+end 'Tag'
+
+service Box uses T
+	typealias Marked = Mark with T
+	var n as Tally
+
+	static function create(like T) returns Self
+		return Self{n: 1}
+	end 'create'
+
+	export function took(mutates self, consumes x Tag with T)
+		let recovered = try x.held as Marked otherwise 'other'
+			print("other\n")
+			return
+		end 'other'
+		print("mark {recovered.show()}\n")
+	end 'took'
+end 'Box'
+
+typealias BoolBox = Box with bool
+
+function main() returns ExitCode
+	let h = spawn BoolBox.create(true)
+	let m = Box.Message.took(Tag.make())
+	let timer = Timer.notifyAfter(1, message: h.handle.post(m))
+	sleep(30)
+	timer.cancel()
+	h.handle.shutdown()
+	h.wait()
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

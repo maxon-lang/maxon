@@ -1,0 +1,146 @@
+// A variable, a field, a parameter or a collection that a case typed with no instance holds messages of none, so it takes no message of
+// one: a message of no instance goes to every instance, and one made of an instance does not.
+typealias Tally = int(0 to 1024)
+
+typealias Size = int(0 to u64.max)
+
+type Tag uses U
+	var n as Tally
+
+	static function make() returns Self
+		return Self{n: 1}
+	end 'make'
+end 'Tag'
+
+typealias BoolTag = Tag with bool
+
+typealias WordTag = Tag with String
+
+type Sized uses U
+	var n as Size
+
+	static function make() returns Self
+		return Self{n: sizeof(U) as Size}
+	end 'make'
+end 'Sized'
+
+type Kept uses M where M implements Droppable
+	var one as M
+
+	static function make(consumes one M) returns Self
+		return Self{one: one}
+	end 'make'
+
+	function swap(mutates self, consumes next M)
+		self.one = next
+	end 'swap'
+end 'Kept'
+
+service Box uses T
+	var n as Tally
+
+	export function tick(mutates self)
+		self.n = 1
+	end 'tick'
+
+	export function put(mutates self, consumes x Tag with T)
+		self.n = x.n
+	end 'put'
+
+	export function own(mutates self, consumes x Sized with T)
+		self.n = 2
+	end 'own'
+end 'Box'
+
+typealias BoolBox = Box with bool
+
+typealias WordBox = Box with String
+
+typealias TallyBox = Box with Tally
+
+service Duo uses A, B
+	var n as Tally
+
+	export function tick(mutates self)
+		self.n = 1
+	end 'tick'
+
+	export function left(mutates self, consumes x Tag with A)
+		self.n = x.n
+	end 'left'
+
+	export function right(mutates self, consumes x Tag with B)
+		self.n = x.n
+	end 'right'
+end 'Duo'
+
+function assignsOwn()
+	var made = BoolBox.Message.tick
+	made = BoolBox.Message.own(Sized.make())
+	print("{made.name}\n")
+end 'assignsOwn'
+
+function assignsPut()
+	var put = BoolBox.Message.tick
+	put = BoolBox.Message.put(BoolTag.make())
+	print("{put.name}\n")
+end 'assignsPut'
+
+function assignsALet()
+	let sent = BoolBox.Message.put(BoolTag.make())
+	var held = BoolBox.Message.tick
+	held = sent
+	print("{held.name}\n")
+end 'assignsALet'
+
+function pushes()
+	var all = [BoolBox.Message.tick]
+	all.push(BoolBox.Message.put(BoolTag.make()))
+	print("{all.count()}\n")
+end 'pushes'
+
+function assignsAfterAnotherTypealias()
+	var first = WordBox.Message.tick
+	first = TallyBox.Message.put(Tag.make())
+	print("{first.name}\n")
+end 'assignsAfterAnotherTypealias'
+
+function stores()
+	var kept = Kept.make(Box.Message.tick)
+	kept.one = TallyBox.Message.put(Tag.make())
+	print("{kept.one.name}\n")
+end 'stores'
+
+function passes()
+	var kept = Kept.make(Box.Message.tick)
+	kept.swap(BoolBox.Message.put(BoolTag.make()))
+	print("{kept.one.name}\n")
+end 'passes'
+
+function assignsOneOfSomeArguments()
+	var one = Duo.Message.tick
+	one = Duo.Message.right(WordTag.make())
+	print("{one.name}\n")
+end 'assignsOneOfSomeArguments'
+
+function main() returns ExitCode
+	assignsOwn()
+	assignsPut()
+	assignsALet()
+	pushes()
+	assignsAfterAnotherTypealias()
+	stores()
+	passes()
+	assignsOneOfSomeArguments()
+	return 0
+end 'main'
+
+// expect-error: E3005 at 79:2 containing variable 'made' holds a message of no instance of 'Box', since the case that typed it is of any, and this one is of 'BoolBox': give variable 'made' its instance where it is made, as in '... as BoolBox.Message'
+// expect-error: E3005 at 85:2 containing variable 'put' holds a message of no instance of 'Box'
+// expect-error: E3005 at 92:2 containing and this one is of 'Box with bool': give variable 'held' its instance where it is made, as in '... as Box.Message with bool'
+// expect-error: E3005 at 98:6 containing the collection holds a message of no instance of 'Box'
+// expect-error: E3005 at 104:2 containing variable 'first' holds a message of no instance of 'Box', since the case that typed it is of any, and this one is of 'TallyBox'
+// expect-error: E3005 at 110:7 containing field 'one' of 'Kept' holds a message of no instance of 'Box', since the case that typed it is of any, and this one is of 'TallyBox'
+// expect-error: E3005 at 116:7 containing parameter 'next' holds a message of no instance of 'Box'
+// expect-error: E3005 at 122:2 containing variable 'one' holds a message of no instance of 'Duo', since the case that typed it is of any, and this one is of an instance of 'Duo': give variable 'one' its instance where it is made, with 'as' and the 'Message' of a typealias of that instance
+// unsupported-targets: wasm32-wasi
