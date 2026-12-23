@@ -16,12 +16,11 @@ export type TopDecl
 	export var memberExports as ExportWords
 	export var linesBegin as diag.U32
 	export var linesUntil as diag.U32
-	// staysWhenDead is whether no tool deletes those lines where the declaration is dead: the deletion would take a comment
-	// (ast.takesComment), or a generator writes the file.
+	// A generator writes this file. Only the audit knows which other declarations need a check for comments.
 	export var staysWhenDead as bool
 
-	static function make(consumes name String, kind ast.DeclKind, level ast.Visibility, entered bool, nameAt diag.U32, exportBegin diag.U32, exportUntil diag.U32, consumes memberExports ExportWords, linesBegin diag.U32, linesUntil diag.U32, staysWhenDead bool) returns TopDecl
-		return TopDecl{name: name, kind: kind, level: level, entered: entered, nameAt: nameAt, exportBegin: exportBegin, exportUntil: exportUntil, memberExports: memberExports, linesBegin: linesBegin, linesUntil: linesUntil, staysWhenDead: staysWhenDead}
+	static function make(consumes name String, kind ast.DeclKind, level ast.Visibility, entered bool, nameAt diag.U32, exportBegin diag.U32, exportUntil diag.U32, consumes memberExports ExportWords, linesBegin diag.U32, linesUntil diag.U32) returns TopDecl
+		return TopDecl{name: name, kind: kind, level: level, entered: entered, nameAt: nameAt, exportBegin: exportBegin, exportUntil: exportUntil, memberExports: memberExports, linesBegin: linesBegin, linesUntil: linesUntil, staysWhenDead: false}
 	end 'make'
 end 'TopDecl'
 
@@ -570,8 +569,7 @@ function placedDecl(t ast.Tree, consumes name String, kind ast.DeclKind, level a
 	let own = exportAt(t, at: header.lead)
 	let linesBegin = ast.textOffset(header.linesBegin)
 	let linesUntil = ast.textOffset(until)
-	let takesComment = ast.takesComment(t, edits: editsOf(t.module, begin: linesBegin, until: linesUntil, text: ""), deletesDeclaration: true)
-	return TopDecl.make(name, kind: kind, level: level, entered: entered, nameAt: ast.textOffset(nameStart(t, at: start)), exportBegin: own.begin, exportUntil: own.until, memberExports: memberExportsOf(t, kind: kind, begin: begin, until: until), linesBegin: linesBegin, linesUntil: linesUntil, staysWhenDead: takesComment)
+	return TopDecl.make(name, kind: kind, level: level, entered: entered, nameAt: ast.textOffset(nameStart(t, at: start)), exportBegin: own.begin, exportUntil: own.until, memberExports: memberExportsOf(t, kind: kind, begin: begin, until: until), linesBegin: linesBegin, linesUntil: linesUntil)
 end 'placedDecl'
 
 // exportAt is the `export` at at with the blanks after it, empty at at where none stands there.
@@ -872,11 +870,11 @@ end 'declKey'
 // inactive, by module (inactiveReferences), of the modules that judged marks: E3092 on an export that nothing outside its module's
 // directory names, and only where there is none, E3219 on an unexported declaration that nothing live names and on a local that
 // nothing reads, whose repair verdicts chooses.
-export function judgeReferences(found ModuleReferencesList, inactive InactiveReferences, judged Marks, verdicts UnreadVerdicts, mutates errs diag.ErrorList)
+export function judgeReferences(p ast.Project, found ModuleReferencesList, inactive InactiveReferences, judged Marks, verdicts UnreadVerdicts, mutates errs diag.ErrorList)
 	let facts = withInactive(found, inactive: inactive)
 	let index = ReferenceIndex.of(facts)
 	if reportUnusedExports(facts, judged: judged, index: index, errs: errs) then return
-	reportUnusedDeclarations(facts, judged: judged, index: index, verdicts: verdicts, errs: errs)
+	reportUnusedDeclarations(p, facts: facts, judged: judged, index: index, verdicts: verdicts, errs: errs)
 end 'judgeReferences'
 
 // withoutSilencedAudits is found, what the checks of a program for several targets reported, without the findings of the audits
@@ -1009,7 +1007,7 @@ end 'shownName'
 
 // reportUnusedDeclarations reports E3219: an unexported declaration that no live declaration names, where every declaration
 // the audit does not judge is live and names what it names live, and a local that nothing reads.
-function reportUnusedDeclarations(facts ModuleReferencesList, judged Marks, index ReferenceIndex, verdicts UnreadVerdicts, mutates errs diag.ErrorList)
+function reportUnusedDeclarations(p ast.Project, facts ModuleReferencesList, judged Marks, index ReferenceIndex, verdicts UnreadVerdicts, mutates errs diag.ErrorList)
 	var live = Marks.create(0)
 	for module in facts 'modules'
 		for decl in module.decls 'decls'
@@ -1023,7 +1021,8 @@ function reportUnusedDeclarations(facts ModuleReferencesList, judged Marks, inde
 	for (m, module) in facts.enumerated() 'modules'
 		let unjudged = not (try judged.get(m) otherwise panic("check: a module past the judged"))
 		for decl in module.decls 'decls'
-			kept.push((decl.staysWhenDead or unjudged) and not table.itemAt(live, at: kept.count()))
+			let dead = not table.itemAt(live, at: kept.count())
+			kept.push(dead and (unjudged or decl.staysWhenDead or ast.takesComment(p.moduleAt(ast.modIndex(module.module)).tree, edits: editsOf(module.module, begin: decl.linesBegin, until: decl.linesUntil, text: ""), deletesDeclaration: true)))
 		end 'decls'
 	end 'modules'
 	spreadMarks(facts, index: index, marks: kept, spread: MarkSpread.life)
