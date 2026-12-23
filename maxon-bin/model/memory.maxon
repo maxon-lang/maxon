@@ -24,6 +24,31 @@ let bytesPerWord = 8 as Count
 
 let byteMask = 255 as Word64
 
+// heapBytes is what a box of a number of bytes holds of the host, by the ladder of the runtime's allocator (runtime/heap.maxon):
+// its slot, of its size in words or of a class of its power of two, and the header before it, or its run of whole pages.
+function heapBytes(bytes Count) returns Count
+	if bytes > largestSmallBytes then return target.alignUp(heldSum(bytes, b: largeBoxPadBytes), alignment: pageBytes)
+	var step = bytesPerWord
+	var power = linearLimitBytes
+	while bytes > heldSum(power, b: power) 'power'
+		power = heldSum(power, b: power)
+	end 'power'
+	if bytes > linearLimitBytes then step = power / classesPerDoubling
+	let box = smallestBoxBytes if bytes < smallestBoxBytes else bytes
+	return heldSum(target.alignUp(box, alignment: step), b: bytesPerWord)
+end 'heapBytes'
+
+// arrayHeldBytes is what an array whose buffer has room for capacityBytes holds of the host: its box, and its buffer.
+function arrayHeldBytes(capacityBytes Count) returns Count
+	if capacityBytes == 0 then return heapBytes(arrayHeaderBytes)
+	return heldSum(heapBytes(arrayHeaderBytes), b: heapBytes(capacityBytes))
+end 'arrayHeldBytes'
+
+// byteArrayHeldBytes is what a byte array holds of the host, by the room it has and not the bytes it holds.
+function byteArrayHeldBytes(bytes ByteArray) returns Count
+	return arrayHeldBytes(try bytes.capacity() as Count otherwise panic("model: a byte array of no capacity"))
+end 'byteArrayHeldBytes'
+
 // Access is what a load or a store asks of a page.
 enum Access
 	read
@@ -103,6 +128,7 @@ type Memory
 	var protections as Counts
 	var slots as table.IntMap with Count
 	var arena as ByteArray
+	var arenaHeld as Count
 	var spare as Counts
 	var cacheHolds as bool
 	var cachedPage as Count
@@ -110,7 +136,7 @@ type Memory
 	var cachedProtection as Count
 
 	static function new() returns Memory
-		return Memory{starts: Counts.create(0), ends: Counts.create(0), protections: Counts.create(0), slots: table.IntMap.new(), arena: ByteArray.create(0), spare: Counts.create(0), cacheHolds: false, cachedPage: 0, cachedBase: 0, cachedProtection: 0}
+		return Memory{starts: Counts.create(0), ends: Counts.create(0), protections: Counts.create(0), slots: table.IntMap.new(), arena: ByteArray.create(0), arenaHeld: 0, spare: Counts.create(0), cacheHolds: false, cachedPage: 0, cachedBase: 0, cachedProtection: 0}
 	end 'new'
 
 	function rangeOf(address Count) returns Option with Count
@@ -160,15 +186,17 @@ type Memory
 		return cachedBase
 	end 'base'
 
-	// heldBytes is what the pages hold of the host: every page the arena made, the spare ones among them, since it never shrinks.
+	// heldBytes is what the pages hold of the host: the arena, with the room it grew past its pages, which never shrinks, so
+	// the spare pages are among them.
 	function heldBytes() returns Count
-		return arena.count()
+		return arenaHeld
 	end 'heldBytes'
 
 	function newPage(mutates self) returns Count
 		if not spare.isEmpty() then return spare.pop()
 		let at = arena.count()
 		arena.growFilled(at + linuxPageBytes, value: 0 as Byte)
+		arenaHeld = byteArrayHeldBytes(arena)
 		return pageOf(at)
 	end 'newPage'
 

@@ -1,0 +1,214 @@
+// knownKinds are the registers of the function the frames below are of: three of one word, a String and a vector of each
+// width.
+let knownKinds = [ir.IrKind.kindScalar, ir.IrKind.kindScalar, ir.IrKind.kindManaged, ir.IrKind.kindString, ir.IrKind.kindVector, ir.IrKind.kindVector256] as ir.IrKindList
+
+// The registers of knownKinds that have more than a word, by their places.
+let stringReg = 3 as Count
+
+let vectorReg = 4 as Count
+
+let wideReg = 5 as Count
+
+// knownWords is the words of a frame of the known function: the header's, a word for each register, the String's second, the
+// vector's second, the wide vector's three, and the words of its parameters, one and a String's two.
+let knownWords = 20 as Count
+
+// oneChunkBytes is what a chunk of chunkWords words holds of the host: the box of its list, its buffer and its place.
+let oneChunkBytes = 4144 as Count
+
+// knownFunction takes a word and a String.
+function knownFunction() returns ir.IrFunction
+	var f = ir.IrFunction.new(ast.noFunc, name: "known", paramCount: 2)
+	for kind in knownKinds 'registers'
+		f.regs.push(kind)
+	end 'registers'
+	f.stringParams = table.withArg(f.stringParams, place: 1, places: 2, wide: f.wideArgs)
+	return f
+end 'knownFunction'
+
+// wideFunction has so many registers of a word that a frame of it is longer than a chunk.
+function wideFunction(registers Count) returns ir.IrFunction
+	var f = ir.IrFunction.new(ast.noFunc, name: "wide", paramCount: 0)
+	for _ in 0 upto registers 'registers'
+		f.regs.push(ir.IrKind.kindScalar)
+	end 'registers'
+	return f
+end 'wideFunction'
+
+// layoutsOfKnown holds the layout of the known function at place 0 and that of a function of wideRegisters registers at 1.
+function layoutsOfKnown(wideRegisters Count) returns FrameLayouts
+	var layouts = FrameLayouts.new()
+	_ = layouts.add(FrameLayout.of(knownFunction(), closure: false, code: 0, unit: 0, entry: 0x1000))
+	_ = layouts.add(FrameLayout.of(wideFunction(wideRegisters), closure: false, code: 1, unit: 0, entry: 0x2000))
+	return layouts
+end 'layoutsOfKnown'
+
+// framedChain is a chain of frames frames of the known function.
+function framedChain(layouts FrameLayouts, frames Count) returns FrameChain
+	var chain = FrameChain.none()
+	for _ in 0 upto frames 'frames'
+		chain.push(layouts, place: 0)
+	end 'frames'
+	return chain
+end 'framedChain'
+
+// marks writes a value of its own, from, over every word of the running frame that is a register's, a lane's or a
+// parameter's.
+function marks(mutates chain FrameChain, from Count)
+	for at in headerWords upto knownWords 'words'
+		chain.setWord(at, value: heldSum(from, b: at))
+	end 'words'
+end 'marks'
+
+function expectMarks(chain FrameChain, from Count)
+	for at in headerWords upto knownWords 'words'
+		if chain.word(at) != heldSum(from, b: at) then panic("the word {at} of the frame marked from {from} reads {chain.word(at)}")
+	end 'words'
+end 'expectMarks'
+
+// popMarked drops frames frames, each of which must hold the marks of its depth, the running one that of depth top.
+function popMarked(mutates chain FrameChain, frames Count, top Count)
+	for i in 0 upto frames 'frames'
+		expectMarks(chain, from: try (top - 1 - i) * 100 otherwise panic("a frame below the first"))
+		chain.pop()
+	end 'frames'
+end 'popMarked'
+
+function expectZero(chain FrameChain, words Count)
+	for at in headerWords upto words 'words'
+		if chain.word(at) != 0 then panic("the word {at} of a new frame reads {chain.word(at)}")
+	end 'words'
+end 'expectZero'
+
+test 'a frame holds its header, a word for each register, the further lanes of its Strings and vectors, and its parameters'
+	let layouts = layoutsOfKnown(1)
+	let layout = layouts.at(0).words
+	Expect.equal(layout, expected: knownWords, message: "a frame of the known function takes {layout * bytesPerWord} bytes")
+	Expect.equal(layouts.at(0).laneAt(stringReg, lane: 1), expected: 12)
+	Expect.equal(layouts.at(0).laneAt(vectorReg, lane: 1), expected: 13)
+	Expect.equal(layouts.at(0).laneAt(wideReg, lane: 1), expected: 14)
+	Expect.equal(layouts.at(0).laneAt(wideReg, lane: 3), expected: 16)
+	Expect.equal(layouts.at(0).paramsAt(), expected: 17)
+	Expect.equal(layouts.at(0).places.count(), expected: 3, message: "a word and a String's two")
+	Expect.equal(table.itemAt(layouts.at(0).wordAt, at: 1), expected: 1, message: "the String's first word among the parameters'")
+	var chain = framedChain(layouts, frames: 1)
+	Expect.equal(chain.heldBytes(), expected: oneChunkBytes)
+	chain.pop()
+	Expect.isFalse(chain.hasFrame())
+	Expect.equal(chain.heldBytes(), expected: 0, message: "a chain with no frame holds nothing")
+end 'a frame holds its header, a word for each register, the further lanes of its Strings and vectors, and its parameters'
+
+test 'a frame keeps its lanes and parameters apart from those around it, and a new one reads 0 where an old one was'
+	let layouts = layoutsOfKnown(1)
+	var chain = framedChain(layouts, frames: 1)
+	marks(chain, from: 1000)
+	chain.push(layouts, place: 0)
+	expectZero(chain, words: knownWords)
+	marks(chain, from: 2000)
+	chain.pop()
+	expectMarks(chain, from: 1000)
+	chain.push(layouts, place: 0)
+	expectZero(chain, words: knownWords)
+	chain.pop()
+	chain.pop()
+	Expect.equal(chain.heldBytes(), expected: 0)
+end 'a frame keeps its lanes and parameters apart from those around it, and a new one reads 0 where an old one was'
+
+test 'frames go past a chunk and back with their words, and a chunk stays spare where calls cross back and forth'
+	let layouts = layoutsOfKnown(1)
+	let perChunk = chunkWords / knownWords
+	let frames = perChunk * 2 + 3
+	var chain = FrameChain.none()
+	for i in 0 upto frames 'down'
+		chain.push(layouts, place: 0)
+		marks(chain, from: i * 100)
+	end 'down'
+	Expect.equal(chain.heldBytes(), expected: 3 * oneChunkBytes)
+	for i in 0 upto 3 'back'
+		chain.pop()
+	end 'back'
+	expectMarks(chain, from: (perChunk * 2 - 1) * 100)
+	Expect.equal(chain.heldBytes(), expected: 3 * oneChunkBytes, message: "the chunk left is kept spare")
+	for _ in 0 upto 3 'loop'
+		chain.push(layouts, place: 0)
+		expectZero(chain, words: knownWords)
+		chain.pop()
+	end 'loop'
+	Expect.equal(chain.heldBytes(), expected: 3 * oneChunkBytes, message: "a call across the boundary makes no chunk")
+	popMarked(chain, frames: perChunk, top: perChunk * 2)
+	Expect.equal(chain.heldBytes(), expected: 2 * oneChunkBytes, message: "one chunk at most is spare")
+	popMarked(chain, frames: perChunk, top: perChunk)
+	Expect.isFalse(chain.hasFrame())
+	Expect.equal(chain.heldBytes(), expected: 0)
+end 'frames go past a chunk and back with their words, and a chunk stays spare where calls cross back and forth'
+
+test 'a frame longer than a chunk has a chunk of its own length, which goes with it'
+	let layouts = layoutsOfKnown(600)
+	let wide = layouts.at(1).words
+	Expect.equal(wide, expected: 606)
+	var chain = framedChain(layouts, frames: 1)
+	marks(chain, from: 100)
+	chain.push(layouts, place: 1)
+	expectZero(chain, words: wide)
+	chain.setWord(wide - 1, value: 7)
+	Expect.equal(chain.heldBytes(), expected: oneChunkBytes + 5168)
+	chain.push(layouts, place: 0)
+	marks(chain, from: 200)
+	Expect.equal(chain.heldBytes(), expected: 2 * oneChunkBytes + 5168)
+	chain.pop()
+	Expect.equal(chain.word(wide - 1), expected: 7)
+	chain.pop()
+	expectMarks(chain, from: 100)
+	Expect.equal(chain.heldBytes(), expected: 2 * oneChunkBytes, message: "the long chunk is not kept, the one above it is")
+	chain.pop()
+	Expect.equal(chain.heldBytes(), expected: 0)
+	chain.push(layouts, place: 1)
+	Expect.equal(chain.heldBytes(), expected: 5168)
+	chain.pop()
+	Expect.equal(chain.heldBytes(), expected: 0)
+end 'a frame longer than a chunk has a chunk of its own length, which goes with it'
+
+test 'what a call does when it returns is in its frame, or aside, and each frame keeps its own under the calls it makes'
+	let layouts = layoutsOfKnown(1)
+	var chain = framedChain(layouts, frames: 1)
+	chain.setPlace(5, at: 9)
+	chain.setAfter(AfterCall.witness(2 as ir.Reg, float: false, err: ir.noReg, iface: 0x40, frees: true))
+	let aside = chain.heldBytes()
+	Expect.isTrue(aside > oneChunkBytes, message: "a call kept aside is charged")
+	chain.push(layouts, place: 0)
+	chain.setAfter(AfterCall.result(3 as ir.Reg, float: true, err: ir.noReg))
+	Expect.equal(chain.heldBytes(), expected: aside, message: "a result is in the header")
+	chain.push(layouts, place: 0)
+	chain.setAfter(AfterCall.typeTest(4 as ir.Reg, wanted: 0x80))
+	match consumes chain.takeAfter() 'third'
+		typeTest(dst, wanted) then Expect.equal(wanted, expected: 0x80)
+		default panic("the third frame does not test a type after its call")
+	end 'third'
+	chain.setAfter(AfterCall.stringBoxed(1 as ir.Reg))
+	chain.pop()
+	match consumes chain.takeAfter() 'second'
+		result(dst, float, err) then Expect.isTrue(dst == 3 as ir.Reg and float and err == ir.noReg, message: "the result taken into {dst}")
+		default panic("the second frame takes no result after its call")
+	end 'second'
+	match consumes chain.takeAfter() 'again'
+		nothing then Expect.isTrue(true)
+		default panic("what a frame does after its call is done twice")
+	end 'again'
+	chain.pop()
+	Expect.equal(chain.inBlock, expected: 5)
+	Expect.equal(chain.atInstr, expected: 9)
+	match consumes chain.takeAfter() 'first'
+		witness(dst, float, err, iface, frees) then Expect.isTrue(iface == 0x40 and frees, message: "the method's end, of the box {iface:x}")
+		default panic("the first frame does not end a method after its call")
+	end 'first'
+	Expect.equal(chain.heldBytes(), expected: oneChunkBytes)
+	chain.setAfter(AfterCall.result(ir.noReg, float: false, err: 5 as ir.Reg))
+	chain.dropAfter()
+	match consumes chain.takeAfter() 'dropped'
+		nothing then Expect.isTrue(true)
+		default panic("a frame put back does what it did after its call")
+	end 'dropped'
+	chain.setAfter(AfterCall.typeTest(4 as ir.Reg, wanted: 0x80))
+	chain.pop()
+	Expect.equal(chain.heldBytes(), expected: 0, message: "a frame that leaves takes what it kept aside")
+end 'what a call does when it returns is in its frame, or aside, and each frame keeps its own under the calls it makes'

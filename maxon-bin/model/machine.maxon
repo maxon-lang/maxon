@@ -1,11 +1,8 @@
 // The executor: the model's x64 running the program's code, its memory, its registers and its kernel. A function of the
-// IR runs by the meaning of its operations over a frame the executor keeps (IrFrame), whose slots and frame boxes are in the
-// model's memory below a frame record of the convention, as the native code's are, and whose registers are the executor's
+// IR runs by the meaning of its operations over a frame the executor keeps (FrameChain), whose slots and frame boxes are in
+// the model's memory below a frame record of the convention, as the native code's are, and whose registers are the executor's
 // own: no code but the function's reads them. A routine runs by its steps over the register file (routineexec.maxon), and
 // intrinsic code by the meaning written for it once here (intrinsics.maxon).
-
-// laneSlots is how many 64-bit words an IR register has in a frame: a 256-bit vector's four, the most one holds.
-let laneSlots = 4 as Count
 
 // returnOffset is how far past the start of a function's code the return address of each of its calls is: an address
 // inside its code, which a walk of the frames finds the function by.
@@ -13,79 +10,10 @@ let returnOffset = 1 as Count
 
 let x64 = ast.TargetArch.x64
 
-// AfterCall is what a function of the IR does with what a call it made gave, once the call returns: take its result and its
-// error, compare the name of a type with the one a cast wants, fill the box an allocation gave as an interface value's or
-// a closure's, make a message's behaviour record in the box an allocation or the service gave, make a coroutine's green thread
-// start with its argument words in the green thread or in the image an allocation gave, pass a reply's String in the box an
-// allocation gave, take a String an entry gave in a box and free the box, store the second word of a String in
-// a frozen value's box, or take a method's result and free the box of the interface value the method consumed.
-union AfterCall
-	nothing
-	result(dst ir.Reg, float bool, err ir.Reg)
-	typeTest(dst ir.Reg, wanted Count)
-	boxFill(dst ir.Reg, stores backend.BoxStores, values ir.RegList)
-	behaviour(dst ir.Reg, lowering backend.WhenLowering)
-	coroutineMade(dst ir.Reg, lowering backend.AsyncLowering)
-	coroutineImaged(dst ir.Reg, lowering backend.AsyncLowering)
-	replyBoxed(ins ir.Instr, call backend.LoweredCall)
-	stringBoxed(dst ir.Reg)
-	frozen(dst ir.Reg, value ir.Reg)
-	witness(dst ir.Reg, float bool, err ir.Reg, iface Count, frees bool)
-end 'AfterCall'
-
-// IrFrame is a running function of the IR: which function, the unit whose code the link kept for it, where its code
-// starts, the block and the instruction it is at, the words of its registers (laneSlots each), the words of its
-// parameters as the convention passed them, its frame pointer, its stack pointer between calls, the stack pointer a call
-// it made left before the return address, and what it does when that call returns.
-type IrFrame
-	var code as Count
-	var unit as Count
-	var entry as Count
-	var block as Count
-	var at as Count
-	var values as Words
-	var params as Words
-	// wordAt is, of each parameter of the function, its first word in params (backend.layParams).
-	var wordAt as project.CountList
-	var base as Count
-	var top as Count
-	var callSp as Count
-	var after as AfterCall
-
-	static function make(code Count, unit Count, entry Count, first Count, consumes values Words) returns IrFrame
-		return IrFrame{code: code, unit: unit, entry: entry, block: 0, at: first, values: values, params: Words.create(0), wordAt: project.CountList.create(0), base: 0, top: 0, callSp: 0, after: AfterCall.nothing}
-	end 'make'
-
-	static function none() returns IrFrame
-		return IrFrame{code: 0, unit: 0, entry: 0, block: 0, at: 0, values: Words.create(0), params: Words.create(0), wordAt: project.CountList.create(0), base: 0, top: 0, callSp: 0, after: AfterCall.nothing}
-	end 'none'
-
-	// heldBytes is what the frame holds of the host: its record with the headers of its lists, and their words.
-	function heldBytes() returns Count
-		let words = heldSum(heldSum(values.count(), b: params.count()), b: wordAt.count())
-		return heldSum(frameRecordBytes, b: try words * bytesPerWord otherwise panic("model: the words of a frame past a word of bytes"))
-	end 'heldBytes'
-end 'IrFrame'
-
 // heldSum is two counts of what a run holds of the host added.
 function heldSum(a Count, b Count) returns Count
 	return try a + b otherwise panic("model: a run holds more of the host than a word counts")
 end 'heldSum'
-
-// frameRecordBytes is about what a frame of the IR holds of the host beside the words of its lists: the record, the boxes of
-// its three lists and what the allocator rounds each to.
-let frameRecordBytes = 320 as Count
-
-typealias IrFrames = Array with IrFrame
-
-// framesHeldBytes is what the frames hold of the host (IrFrame.heldBytes).
-function framesHeldBytes(frames IrFrames) returns Count
-	var bytes = 0 as Count
-	for frame in frames 'frames'
-		bytes = heldSum(bytes, b: frame.heldBytes())
-	end 'frames'
-	return bytes
-end 'framesHeldBytes'
 
 typealias Ending = Option with ModelEnd
 
@@ -147,18 +75,15 @@ function operandAt(f ir.IrFunction, start Count, at Count) returns ir.Reg
 	return f.argAt(try start + at otherwise panic("model: an operand past the function's"))
 end 'operandAt'
 
-function valueAt(r ir.Reg, lane Count) returns Count
-	return try ir.regIndex(r) * laneSlots + lane otherwise panic("model: a register past memory")
-end 'valueAt'
-
 function resultNumber(float bool) returns Count
 	return backend.internalResult(x64, float: float) as Count
 end 'resultNumber'
 
 // Machine is the model's process: its memory, its kernel, the program's code and image, its threads (threads.maxon) and the
 // scheduler that decides which of them runs with the count of the switch points it was asked at, the frame chains of the
-// stacks that no thread runs on, the signals pending for the process that every thread blocks, the bytes of the host that the
-// frames of the IR of every thread and parked chain hold (framesHeld), and how the run ended once it has. Once it has ended,
+// stacks that no thread runs on, the signals pending for the process that every thread blocks, the layouts of the functions of
+// the IR entered so far, the bytes of the host that the frames of the IR of every thread and parked chain hold (framesHeld),
+// and how the run ended once it has. Once it has ended,
 // nothing it does changes the outcome.
 type Machine implements ir.InstrVisitor, ir.TermVisitor
 	var memory as Memory
@@ -177,14 +102,17 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 	var limit as Count
 	var nextDue as Deadline
 	var waitsBegun as Count
+	var layouts as FrameLayouts
 	var framesHeld as Count
+	// carried is the words a jump takes to its block's parameters, a field so that a jump makes no list.
+	var carried as Words
 
 	// make is the process at its start: its main thread at the entry stub, with the process's id.
 	static function make(consumes memory Memory, consumes kernel Kernel, consumes program ProgramIndex, consumes linked backend.Linked, consumes scheduler Scheduler, pc Count, limit Count) returns Machine
 		var threads = ThreadSlots.create(0)
 		threads.push(ModelThread.vacant())
 		let main = ModelThread.make(modelProcessId, pc: pc, running: Running.intrinsicRunning(ir.rtSymbol(ir.Rt.rtEntry)))
-		return Machine{memory: memory, kernel: kernel, program: program, linked: linked, thread: main, threads: threads, current: mainThread, parked: ParkedTable.new(), scheduler: scheduler, switchPoints: 0, sharedPending: 0, ending: Option.none, retired: 0, limit: limit, nextDue: Deadline.none, waitsBegun: 0, framesHeld: 0}
+		return Machine{memory: memory, kernel: kernel, program: program, linked: linked, thread: main, threads: threads, current: mainThread, parked: ParkedTable.new(), scheduler: scheduler, switchPoints: 0, sharedPending: 0, ending: Option.none, retired: 0, limit: limit, nextDue: Deadline.none, waitsBegun: 0, layouts: FrameLayouts.new(), framesHeld: 0, carried: Words.create(0)}
 	end 'make'
 
 	function ended() returns bool
@@ -219,23 +147,52 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 		thread.steps = try thread.steps + 1 otherwise panic("model: more steps than a word counts")
 		retired = try retired + 1 otherwise panic("model: more steps than a word counts")
 		if retired > limit then self.finish(ModelEnd.found(interp.OracleFailure.make(interp.Oracle.livelock, found: "more than {limit} steps, the last in {self.placeName()}, block {self.placeAt()}")))
-		if self.heldBytes() > heldBound then self.gap(GapKind.memory, what: "more than {heldBound} bytes of the host, {memory.heldBytes()} of memory's pages, {framesHeld} of the frames of the IR and {self.outputBytes()} of the output kept")
+		if self.heldBytes() > heldBound then self.gap(GapKind.memory, what: "more than {heldBound} bytes of the host, {memory.heldBytes()} of memory's pages, {framesHeld} of the frames of the IR and {kernel.outputHeld} of the output kept")
 	end 'stepped'
 
 	// heldBytes is what the process holds of the host: the pages of its memory, the frames of the IR of its threads and of the
 	// stacks no thread runs on, and what it wrote to its standard output and standard error, which the outcome keeps.
 	function heldBytes() returns Count
-		return heldSum(heldSum(memory.heldBytes(), b: framesHeld), b: self.outputBytes())
+		return heldSum(heldSum(memory.heldBytes(), b: framesHeld), b: kernel.outputHeld)
 	end 'heldBytes'
-
-	function outputBytes() returns Count
-		return heldSum(kernel.stdout.count(), b: kernel.stderr.count())
-	end 'outputBytes'
 
 	// framesDropped takes the bytes of frames of the IR that the process no longer holds off what it holds.
 	function framesDropped(mutates self, bytes Count)
 		framesHeld = try framesHeld - bytes otherwise panic("model: more bytes of frames dropped than were held")
 	end 'framesDropped'
+
+	// framesMoved takes into framesHeld what the running thread's frames hold now, where they held before.
+	function framesMoved(mutates self, before Count)
+		let now = thread.frames.heldBytes()
+		if now == before then return
+		if now > before 'more'
+			framesHeld = heldSum(framesHeld, b: now - before)
+			return
+		end 'more'
+		self.framesDropped(before - now)
+	end 'framesMoved'
+
+	// runningLayout is the layout of the function of the IR whose frame runs.
+	function runningLayout() returns borrowed FrameLayout
+		return layouts.at(thread.frames.layoutPlace())
+	end 'runningLayout'
+
+	// runningCode is the function of the IR whose frame runs, and the index's first where the stack has no frame, which only
+	// names a place.
+	function runningCode() returns Count
+		if not thread.frames.hasFrame() then return 0
+		return self.runningLayout().code
+	end 'runningCode'
+
+	function runningBlock() returns Count
+		if not thread.frames.hasFrame() then return 0
+		return thread.frames.inBlock
+	end 'runningBlock'
+
+	// stoppedInFrame is the address of a thread stopped between two instructions of the function whose frame runs.
+	function stoppedInFrame() returns Count
+		return ir.wrapAdd(self.runningLayout().entry, b: interruptOffset)
+	end 'stoppedInFrame'
 
 	// startStack gives the running thread a stack the runtime made, with no frames, where the switch to it dropped frames that
 	// held dropped bytes.
@@ -246,7 +203,7 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 
 	function placeName() returns String
 		return match thread.running 'running'
-			irRunning gives program.symbolOf(thread.cur.code).clone()
+			irRunning gives program.symbolOf(self.runningCode()).clone()
 			routineRunning(routine) gives program.routineAt(routine).symbol.clone()
 			intrinsicRunning(symbol) gives symbol.clone()
 		end 'running'
@@ -254,7 +211,7 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 
 	function placeAt() returns Count
 		return match thread.running 'running'
-			irRunning gives thread.cur.block
+			irRunning gives self.runningBlock()
 			routineRunning(_) gives thread.step
 			intrinsicRunning(_) gives 0
 		end 'running'
@@ -290,12 +247,18 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 	// an instruction finds them, for an instruction that raised a signal: x64 delivers a fault with the registers the faulting
 	// instruction found, at the address the frame is resumed at (stoppedPc).
 	function restoreFrame(mutates self, block Count, at Count)
-		thread.cur.block = block
-		thread.cur.at = at
-		thread.cur.after = AfterCall.nothing
-		thread.regs.setSp(thread.cur.top)
-		thread.regs.setFp(thread.cur.base)
+		let held = thread.frames.heldBytes()
+		thread.frames.dropAfter()
+		self.framesMoved(held)
+		thread.frames.setPlace(block, at: at)
+		thread.regs.setSp(self.frameTop())
+		thread.regs.setFp(thread.frames.base())
 	end 'restoreFrame'
+
+	// frameTop is the stack pointer of the running frame between two instructions.
+	function frameTop() returns Count
+		return ir.wrapSub(thread.frames.base(), b: self.runningLayout().stackBytes)
+	end 'frameTop'
 
 	// stoppedPc is the address the running thread is at where it stops between two of its steps, as a signal's context holds
 	// it: in a function of the IR, interruptOffset past its entry, or its entry where its frame was not made; and the start of
@@ -303,12 +266,18 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 	function stoppedPc(mutates self) returns Count
 		var symbol as String
 		match thread.running 'running'
-			irRunning then return ir.wrapAdd(thread.cur.entry, b: interruptOffset) if thread.inFrame else thread.pc
+			irRunning then return self.stoppedIr()
 			routineRunning(routine) then symbol = program.routineAt(routine).symbol.clone()
 			intrinsicRunning(name) then symbol = name.clone()
 		end 'running'
 		return self.resolve(symbol)
 	end 'stoppedPc'
+
+	// stoppedIr is stoppedPc of a function of the IR.
+	function stoppedIr() returns Count
+		if thread.inFrame then return self.stoppedInFrame()
+		return thread.pc
+	end 'stoppedIr'
 
 	function signalled(mutates self, signal Count)
 		let symbol = self.placeName()
@@ -428,9 +397,11 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 	// callFrom calls code at an address from the function of the IR that runs, which does what after says when it returns.
 	function callFrom(mutates self, target Count, args CallWords, consumes after AfterCall)
 		self.passArgs(args)
-		thread.cur.callSp = thread.regs.sp()
-		thread.cur.after = after
-		self.push(ir.wrapAdd(thread.cur.entry, b: returnOffset))
+		thread.frames.setCallSp(thread.regs.sp())
+		let held = thread.frames.heldBytes()
+		thread.frames.setAfter(after)
+		self.framesMoved(held)
+		self.push(ir.wrapAdd(self.runningLayout().entry, b: returnOffset))
 		if self.halted() then return
 		thread.pc = target
 		thread.inFrame = false
@@ -523,15 +494,23 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 		end 'operands'
 	end 'addOperands'
 
-	// The registers of the function of the IR that runs: laneSlots words each, a word in the first, a String's two in the
-	// first two and a vector's lanes from the lowest.
+	// The registers of the function of the IR that runs: a word each in the frame, and a String's second word and a vector's
+	// further lanes, from the lowest, apart from those.
 	function lane(r ir.Reg, lane Count) returns Count
-		return table.itemAt(thread.cur.values, at: valueAt(r, lane: lane))
+		return thread.frames.word(self.laneAt(r, lane: lane))
 	end 'lane'
 
 	function setLane(mutates self, r ir.Reg, lane Count, value Count)
-		table.setItemAt(thread.cur.values, at: valueAt(r, lane: lane), value: value)
+		let at = self.laneAt(r, lane: lane)
+		thread.frames.setWord(at, value: value)
 	end 'setLane'
+
+	// laneAt is where in the running frame a lane of a register is.
+	function laneAt(r ir.Reg, lane Count) returns Count
+		let index = ir.regIndex(r)
+		if lane == 0 then return try headerWords + index otherwise panic("model: a register past memory")
+		return self.runningLayout().laneAt(index, lane: lane)
+	end 'laneAt'
 
 	function word(r ir.Reg) returns Count
 		return self.lane(r, lane: 0)
@@ -571,9 +550,8 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 	end 'lanes'
 
 	function setLanes(mutates self, f ir.IrFunction, r ir.Reg, value ir.Lanes)
-		let held = kindWords(f.kindAt(r))
-		for i in 0 upto laneSlots 'lanes'
-			self.setLane(r, lane: i, value: (try value.get(i) otherwise 0) if i < held else 0)
+		for i in 0 upto kindWords(f.kindAt(r)) 'lanes'
+			self.setLane(r, lane: i, value: try value.get(i) otherwise 0)
 		end 'lanes'
 	end 'setLanes'
 
@@ -596,7 +574,7 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 	end 'emptyValue'
 
 	function slotAddress(slot Count) returns Count
-		return displaced(thread.cur.base, disp: backend.slotDisp(slot))
+		return displaced(thread.frames.base(), disp: backend.slotDisp(slot))
 	end 'slotAddress'
 
 	function argWord(f ir.IrFunction, start Count, at Count) returns Count
@@ -609,36 +587,27 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 		thread.running = Running.irRunning
 		self.push(thread.regs.fp())
 		if self.halted() then return
-		if thread.hasFrame then thread.waiting.push(exchange(thread.cur, value: IrFrame.none()))
-		let values = Words.filled(try f.regs.count() * laneSlots otherwise panic("model: registers past memory"), value: 0)
-		thread.cur = IrFrame.make(code, unit: unit, entry: entry, first: f.blockAt(0).first, values: values)
-		thread.hasFrame = true
+		let place = self.layoutPlaceOf(f, code: code, unit: unit, entry: entry)
+		let held = thread.frames.heldBytes()
+		thread.frames.push(layouts, place: place)
+		self.framesMoved(held)
+		thread.frames.setPlace(0, at: f.blockAt(0).first)
 		let base = thread.regs.sp()
 		thread.regs.setFp(base)
-		let bytes = target.alignUp(try (backend.slotsWords(f) + f.frameBoxes * backend.ifaceBoxWords) * bytesPerWord otherwise panic("model: a frame past memory"), alignment: frameAlignment)
-		let top = ir.wrapSub(base, b: bytes)
-		thread.regs.setSp(top)
-		thread.cur.base = base
-		thread.cur.top = top
-		var floats = Flags.create(0)
-		var wordAt = project.CountList.create(0)
-		var positions = project.CountList.create(0)
-		backend.layParams(f, closure: program.isClosure(code), floats: floats, wordAt: wordAt, positions: positions)
-		var places = project.CountList.create(0)
-		_ = backend.placeArgs(x64, floats: floats, places: places)
-		var params = Words.create(0)
-		for position in positions 'params'
-			let place = table.itemAt(places, at: position)
-			if backend.isStackPlace(x64, place: place) 'stack'
-				let value = self.loadWord(displaced(base, disp: backend.paramDisp(place)))
-				params.push(value)
+		thread.frames.setBase(base)
+		thread.regs.setSp(self.frameTop())
+		let paramsAt = self.runningLayout().paramsAt()
+		for i in 0 upto self.runningLayout().places.count() 'params'
+			let passed = table.itemAt(self.runningLayout().places, at: i)
+			var value = 0 as Count
+			if backend.isStackPlace(x64, place: passed) 'stack'
+				value = self.loadWord(displaced(base, disp: backend.paramDisp(passed)))
 			end 'stack' else 'register'
-				params.push(thread.regs.word(place))
+				value = thread.regs.word(passed)
 			end 'register'
+			let at = try paramsAt + i otherwise panic("model: a parameter past memory")
+			thread.frames.setWord(at, value: value)
 		end 'params'
-		thread.cur.params = params
-		thread.cur.wordAt = wordAt
-		framesHeld = heldSum(framesHeld, b: thread.cur.heldBytes())
 		for (slot, kind) in f.slots.enumerated() 'slots'
 			if not ir.owning(kind) then continue 'slots'
 			self.storeWord(self.slotAddress(slot as Count), value: 0)
@@ -647,33 +616,58 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 		thread.inFrame = true
 	end 'enterFrame'
 
+	// layoutPlaceOf is the place of the layout of the function at code, made at its first entry.
+	function layoutPlaceOf(mutates self, f ir.IrFunction, code Count, unit Count, entry Count) returns Count
+		match consumes layouts.placeOf(code) 'made'
+			some(place) then return self.layoutStillAt(place, entry: entry)
+			none then return layouts.add(FrameLayout.of(f, closure: program.isClosure(code), code: code, unit: unit, entry: entry))
+		end 'made'
+	end 'layoutPlaceOf'
+
+	// layoutStillAt is place, whose layout names where its function's code starts: the link keeps one copy of a function.
+	function layoutStillAt(place Count, entry Count) returns Count
+		if layouts.at(place).entry != entry then panic("model: a function whose code starts at two addresses")
+		return place
+	end 'layoutStillAt'
+
 	// resumeFrame goes on with the function of the IR whose frame runs, at one of the two points its pc can hold: the return of a
 	// call it made, once its frame is as the call left it, with what it does when the call returns; and the instruction its frame
 	// is at, where its thread stopped between two instructions with its stack as it is between them.
 	function resumeFrame(mutates self, f ir.IrFunction, code Count)
-		let returned = ir.wrapAdd(thread.cur.entry, b: returnOffset)
-		let stopped = ir.wrapAdd(thread.cur.entry, b: interruptOffset)
-		if not thread.hasFrame or thread.cur.code != code or (thread.pc != returned and thread.pc != stopped) 'stray'
-			self.gap(GapKind.unmodelled, what: "a return to {thread.pc:x}, where no function waits for a call")
+		if not thread.frames.hasFrame() or self.runningLayout().code != code 'none'
+			self.strayReturn()
+			return
+		end 'none'
+		let returned = ir.wrapAdd(self.runningLayout().entry, b: returnOffset)
+		let stopped = self.stoppedInFrame()
+		if thread.pc != returned and thread.pc != stopped 'stray'
+			self.strayReturn()
 			return
 		end 'stray'
 		thread.running = Running.irRunning
 		if thread.pc == stopped 'stopped'
-			if thread.regs.sp() != thread.cur.top or thread.regs.fp() != thread.cur.base 'moved'
+			if thread.regs.sp() != self.frameTop() or thread.regs.fp() != thread.frames.base() 'moved'
 				self.gap(GapKind.unmodelled, what: "a thread that did not give the frame of {program.symbolOf(code)} back as it stopped")
 				return
 			end 'moved'
 			thread.inFrame = true
 			return
 		end 'stopped'
-		if thread.regs.sp() != thread.cur.callSp or thread.regs.fp() != thread.cur.base 'moved'
+		if thread.regs.sp() != thread.frames.callSp() or thread.regs.fp() != thread.frames.base() 'moved'
 			self.gap(GapKind.unmodelled, what: "a call that did not give the frame of {program.symbolOf(code)} back as it found it")
 			return
 		end 'moved'
-		thread.regs.setSp(thread.cur.top)
+		thread.regs.setSp(self.frameTop())
 		thread.inFrame = true
-		self.afterCall(f, after: exchange(thread.cur.after, value: AfterCall.nothing))
+		let held = thread.frames.heldBytes()
+		let after = thread.frames.takeAfter()
+		self.framesMoved(held)
+		self.afterCall(f, after: after)
 	end 'resumeFrame'
+
+	function strayReturn(mutates self)
+		self.gap(GapKind.unmodelled, what: "a return to {thread.pc:x}, where no function waits for a call")
+	end 'strayReturn'
 
 	// takeResult takes what a call returned into dst, if the IR keeps it: a float from the float result's register, and a
 	// String's second word; and its error into err, if it throws.
@@ -779,41 +773,38 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 	end 'fillBox'
 
 	// leaveFrame gives the frame of the function that runs back and returns to its caller, whose frame, if it is the IR's, is
-	// the one that waits next.
+	// the one that runs next.
 	function leaveFrame(mutates self)
-		thread.regs.setSp(thread.cur.base)
+		thread.regs.setSp(thread.frames.base())
 		let caller = self.pop()
 		thread.regs.setFp(caller)
 		let returnTo = self.pop()
 		thread.pc = returnTo
 		thread.inFrame = false
-		self.framesDropped(thread.cur.heldBytes())
-		if thread.waiting.isEmpty() 'last'
-			thread.cur = IrFrame.none()
-			thread.hasFrame = false
-			return
-		end 'last'
-		thread.cur = thread.waiting.pop()
+		let held = thread.frames.heldBytes()
+		thread.frames.pop()
+		self.framesMoved(held)
 	end 'leaveFrame'
 
 	// goTo goes to a block of f, its parameters set from count of f's arguments from start, all read before any is set.
 	function goTo(mutates self, f ir.IrFunction, target ir.BlockID, start Count, count Count)
 		let block = try target as Count otherwise panic("model: a jump to no block")
-		var words = Words.create(0)
+		carried.clear()
 		for i in 0 upto count 'read'
 			let r = operandAt(f, start: start, at: i)
-			for k in 0 upto laneSlots 'lanes'
-				words.push(self.lane(r, lane: k))
+			for k in 0 upto kindWords(f.kindAt(f.blockParam(block, i: i))) 'lanes'
+				carried.push(self.lane(r, lane: k))
 			end 'lanes'
 		end 'read'
+		var next = 0 as Count
 		for i in 0 upto count 'write'
 			let r = f.blockParam(block, i: i)
-			for k in 0 upto laneSlots 'lanes'
-				self.setLane(r, lane: k, value: table.itemAt(words, at: try i * laneSlots + k otherwise panic("model: a block argument past memory")))
+			for k in 0 upto kindWords(f.kindAt(r)) 'lanes'
+				self.setLane(r, lane: k, value: table.itemAt(carried, at: next))
+				next = table.successor(next)
 			end 'lanes'
 		end 'write'
-		thread.cur.block = block
-		thread.cur.at = f.blockAt(block).first
+		thread.frames.setPlace(block, at: f.blockAt(block).first)
 	end 'goTo'
 
 	function fail(mutates self, f ir.IrFunction, block ir.BlockID)
@@ -833,7 +824,7 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 
 	function literal(text String) returns Option with Words
 		if backend.holdsInline(text) then return Option.some([ir.bitsOfWord(backend.inlineTextWord(text, from: 0, count: bytesPerWord) as ir.Word), ir.bitsOfWord(backend.inlineStringWord(text) as ir.Word)] as Words)
-		return match consumes linked.textAddress(thread.cur.unit, text: text) 'address'
+		return match consumes linked.textAddress(self.runningLayout().unit, text: text) 'address'
 			some(address) gives Option.some([address, ir.bitsOfWord(backend.literalWord(text) as ir.Word)] as Words)
 			none gives Option.none
 		end 'address'
@@ -847,7 +838,7 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 	end 'setLiteral'
 
 	function missingLiteral(mutates self, text String)
-		let symbol = program.symbolOf(thread.cur.code).clone()
+		let symbol = program.symbolOf(self.runningLayout().code).clone()
 		self.gap(GapKind.unmodelled, what: "the literal \"{text}\", which the unit of {symbol} keeps no bytes of")
 	end 'missingLiteral'
 
@@ -887,9 +878,9 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 	end 'visitSlotAddr'
 
 	function visitLoadParam(mutates self, f ir.IrFunction, x ir.Instr)
-		let w = table.itemAt(thread.cur.wordAt, at: ir.loadParamParam(x))
-		self.setWord(x.dst, value: table.itemAt(thread.cur.params, at: w))
-		if f.kindAt(x.dst) == ir.IrKind.kindString then self.setLane(x.dst, lane: 1, value: table.itemAt(thread.cur.params, at: try w + 1 otherwise panic("model: a parameter past memory")))
+		let at = try self.runningLayout().paramsAt() + table.itemAt(self.runningLayout().wordAt, at: ir.loadParamParam(x)) otherwise panic("model: a parameter past memory")
+		self.setWord(x.dst, value: thread.frames.word(at))
+		if f.kindAt(x.dst) == ir.IrKind.kindString then self.setLane(x.dst, lane: 1, value: thread.frames.word(table.successor(at)))
 	end 'visitLoadParam'
 
 	function visitLazyArg(mutates self, f ir.IrFunction, x ir.Instr)
@@ -988,7 +979,7 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 		end 'registers'
 		let answer = self.kernelCall(number, args: args)
 		if not thread.runnable() or thread.broken.isSome() 'waits'
-			thread.cur.at = table.predecessor(thread.cur.at)
+			thread.frames.atInstr = table.predecessor(thread.frames.atInstr)
 			return
 		end 'waits'
 		match consumes answer 'answer'
@@ -1055,16 +1046,16 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 	// visitCalleeStackDepth reads the word the link wrote of the most of the stack the calls of the function's code take, as the
 	// native code does.
 	function visitCalleeStackDepth(mutates self, f ir.IrFunction, x ir.Instr)
-		let address = match consumes linked.depthWordAddress(thread.cur.unit, symbol: program.symbolOf(thread.cur.code)) 'word'
+		let address = match consumes linked.depthWordAddress(self.runningLayout().unit, symbol: program.symbolOf(self.runningLayout().code)) 'word'
 			some(at) gives at
-			none gives panic("model: a stack depth of {program.symbolOf(thread.cur.code)} whose word the link did not keep")
+			none gives panic("model: a stack depth of {program.symbolOf(self.runningLayout().code)} whose word the link did not keep")
 		end 'word'
 		let depth = self.loadWord(address)
 		self.setWord(x.dst, value: depth)
 	end 'visitCalleeStackDepth'
 
 	function visitFramePointer(mutates self, f ir.IrFunction, x ir.Instr)
-		self.setWord(x.dst, value: thread.cur.base)
+		self.setWord(x.dst, value: thread.frames.base())
 	end 'visitFramePointer'
 
 	function visitThreadContext(mutates self, f ir.IrFunction, x ir.Instr)
@@ -1097,7 +1088,7 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 
 	function visitBodyAddress(mutates self, f ir.IrFunction, x ir.Instr)
 		let body = ir.bodyAddressBody(f, x: x)
-		var symbol = backend.bodySymbol(program.symbolOf(thread.cur.code), index: body)
+		var symbol = backend.bodySymbol(program.symbolOf(self.runningLayout().code), index: body)
 		if backend.isBehaviourBody(f.bodyAt(body)) then symbol = backend.thunkSymbol(symbol)
 		let address = self.resolve(symbol)
 		self.setWord(x.dst, value: address)
@@ -1381,7 +1372,7 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 			self.setWord(x.dst, value: self.word(src))
 			return
 		end 'elsewhere'
-		let box = displaced(thread.cur.base, disp: backend.frameBoxDisp(f, box: ir.strBytesBox(x)))
+		let box = displaced(thread.frames.base(), disp: backend.frameBoxDisp(f, box: ir.strBytesBox(x)))
 		self.storeWord(box, value: self.word(src))
 		self.storeWord(ir.wrapAdd(box, b: stringWordOffset), value: ir.inlineStringRest(word))
 		self.setWord(x.dst, value: box)
@@ -1454,7 +1445,7 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 	end 'visitCall'
 
 	function visitWhen(mutates self, f ir.IrFunction, x ir.Instr)
-		let lowering = backend.whenLowering(f, ins: x, symbol: program.symbolOf(thread.cur.code))
+		let lowering = backend.whenLowering(f, ins: x, symbol: program.symbolOf(self.runningLayout().code))
 		let inputs = CallInputs.behaviour(self.word(lowering.serviceRecord), bytes: lowering.bytes)
 		self.callLowered(f, call: lowering.record.clone(), inputs: inputs, after: AfterCall.behaviour(x.dst, lowering: lowering))
 	end 'visitWhen'
@@ -1474,7 +1465,7 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 
 	function visitClosure(mutates self, f ir.IrFunction, x ir.Instr)
 		let count = ir.closureCapturesCount(x)
-		let stores = backend.bodyClosureStores(f, symbol: program.symbolOf(thread.cur.code), index: ir.closureBody(f, x: x), captures: count)
+		let stores = backend.bodyClosureStores(f, symbol: program.symbolOf(self.runningLayout().code), index: ir.closureBody(f, x: x), captures: count)
 		self.closureBox(f, dst: x.dst, stores: stores, start: ir.closureCapturesStart(x), count: count)
 	end 'visitClosure'
 
@@ -1496,14 +1487,14 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 	end 'visitBox'
 
 	function visitFrameBox(mutates self, f ir.IrFunction, x ir.Instr)
-		let box = displaced(thread.cur.base, disp: backend.frameBoxDisp(f, box: ir.frameBoxBox(x)))
+		let box = displaced(thread.frames.base(), disp: backend.frameBoxDisp(f, box: ir.frameBoxBox(x)))
 		self.fillBox(f, box: box, stores: backend.ifaceStores(ir.frameBoxTable(f, x: x).symbol), values: [ir.frameBoxValue(x)] as ir.RegList)
 		self.setWord(x.dst, value: box)
 	end 'visitFrameBox'
 
 	function visitFrameCopy(mutates self, f ir.IrFunction, x ir.Instr)
 		let from = self.word(ir.frameCopySrc(x))
-		let box = displaced(thread.cur.base, disp: backend.frameBoxDisp(f, box: ir.frameCopyBox(x)))
+		let box = displaced(thread.frames.base(), disp: backend.frameBoxDisp(f, box: ir.frameCopyBox(x)))
 		for w in 0 upto backend.ifaceBoxWords 'words'
 			self.storeWord(wordsPast(box, words: w), value: self.loadWord(wordsPast(from, words: w)))
 		end 'words'
@@ -1511,11 +1502,11 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 	end 'visitFrameCopy'
 
 	function visitFrameArea(mutates self, f ir.IrFunction, x ir.Instr)
-		self.setWord(x.dst, value: displaced(thread.cur.base, disp: backend.frameAreaDisp(f, box: ir.frameAreaBox(x), words: ir.frameAreaWords(x))))
+		self.setWord(x.dst, value: displaced(thread.frames.base(), disp: backend.frameAreaDisp(f, box: ir.frameAreaBox(x), words: ir.frameAreaWords(x))))
 	end 'visitFrameArea'
 
 	function visitFrameWipe(mutates self, f ir.IrFunction, x ir.Instr)
-		let start = displaced(thread.cur.base, disp: backend.frameAreaDisp(f, box: ir.frameWipeBox(x), words: ir.frameWipeWords(x)))
+		let start = displaced(thread.frames.base(), disp: backend.frameAreaDisp(f, box: ir.frameWipeBox(x), words: ir.frameWipeWords(x)))
 		for w in 0 upto ir.frameWipeWords(x) 'words'
 			self.storeWord(wordsPast(start, words: w), value: 0)
 		end 'words'
@@ -1618,7 +1609,7 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 		let value = ir.retValue(t)
 		thread.regs.setWord(resultNumber(f.floatResult), value: self.word(value))
 		if f.kindAt(value) == ir.IrKind.kindString then thread.regs.setWord(backend.internalSecondResultOf(x64) as Count, value: self.lane(value, lane: 1))
-		if program.throws(thread.cur.code) then thread.regs.setWord(backend.internalErrorOf(x64) as Count, value: 0)
+		if program.throws(self.runningLayout().code) then thread.regs.setWord(backend.internalErrorOf(x64) as Count, value: 0)
 		self.leaveFrame()
 	end 'visitRet'
 
@@ -1640,7 +1631,7 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 
 	function visitCallRuntime(mutates self, f ir.IrFunction, x ir.Instr)
 		let start = ir.callRuntimeArgsStart(x)
-		let constants = backend.runtimeConstantsOf(f, defs: program.definitionsAt(thread.cur.code), start: start, count: ir.callRuntimeArgsCount(x))
+		let constants = backend.runtimeConstantsOf(f, defs: program.definitionsAt(self.runningLayout().code), start: start, count: ir.callRuntimeArgsCount(x))
 		match consumes backend.runtimeShape(f, ins: x, constants: constants) 'shape'
 			stringLength then self.setWord(x.dst, value: ir.stringLengthOfWord(self.lane(f.argAt(start), lane: 1)))
 			stringView then self.stringView(f, x: x)
@@ -1867,9 +1858,6 @@ union CallInputs
 		end 'inputs'
 	end 'floatsOf'
 end 'CallInputs'
-
-// frameAlignment is the alignment of a frame's size, the stack's at a call.
-let frameAlignment = 16 as Count
 
 let viewFromOperand = 1 as Count
 

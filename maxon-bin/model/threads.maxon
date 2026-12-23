@@ -127,27 +127,6 @@ enum Resume
 	answered
 end 'Resume'
 
-// FrameChain is the frames of the functions of the IR that run and wait on a stack: the one that runs and those below it.
-type FrameChain
-	var cur as IrFrame
-	var waiting as IrFrames
-	var hasFrame as bool
-
-	static function make(consumes cur IrFrame, consumes waiting IrFrames, hasFrame bool) returns FrameChain
-		return FrameChain{cur: cur, waiting: waiting, hasFrame: hasFrame}
-	end 'make'
-
-	static function none() returns FrameChain
-		return FrameChain.make(IrFrame.none(), waiting: IrFrames.create(0), hasFrame: false)
-	end 'none'
-
-	// heldBytes is what the frames of the chain hold of the host (IrFrame.heldBytes).
-	function heldBytes() returns Count
-		let waitingBytes = framesHeldBytes(waiting)
-		return heldSum(waitingBytes, b: cur.heldBytes()) if hasFrame else waitingBytes
-	end 'heldBytes'
-end 'FrameChain'
-
 // ParkedTable is the process's parked frame chains, each the frame chain of a stack that no thread runs on, by the stack
 // pointer its switch saved: the address of the word that the switch returns through. It is the one state of a stack that is
 // not in memory, which moves between threads only through here, by the stack pointer, since the runtime reuses its switch
@@ -240,9 +219,7 @@ end 'switchIn'
 type ModelThread
 	var regs as Registers
 	var pc as Count
-	var cur as IrFrame
-	var waiting as IrFrames
-	var hasFrame as bool
+	var frames as FrameChain
 	var running as Running
 	var step as Count
 	var inFrame as bool
@@ -263,7 +240,7 @@ type ModelThread
 	var nice as ir.Word
 
 	static function make(tid Count, pc Count, consumes running Running) returns ModelThread
-		return ModelThread{regs: Registers.new(), pc: pc, cur: IrFrame.none(), waiting: IrFrames.create(0), hasFrame: false, running: running, step: 0, inFrame: false, resume: Resume.ask, state: ThreadState.runnable, tid: tid, threadPointer: 0, sigmask: 0, altstack: AltStack.none(), pending: 0, userSent: 0, deliversAt: 0, broken: BrokenWait.none, raised: RaisedSignal.none, steps: 0, sliceFrom: 0, waitedSince: 0, nice: 0}
+		return ModelThread{regs: Registers.new(), pc: pc, frames: FrameChain.none(), running: running, step: 0, inFrame: false, resume: Resume.ask, state: ThreadState.runnable, tid: tid, threadPointer: 0, sigmask: 0, altstack: AltStack.none(), pending: 0, userSent: 0, deliversAt: 0, broken: BrokenWait.none, raised: RaisedSignal.none, steps: 0, sliceFrom: 0, waitedSince: 0, nice: 0}
 	end 'make'
 
 	static function vacant() returns ModelThread
@@ -390,17 +367,12 @@ type ModelThread
 
 	// takeChain takes the frames of the stack the thread runs on, which leaves it none.
 	function takeChain(mutates self) returns FrameChain
-		let chain = FrameChain.make(exchange(cur, value: IrFrame.none()), waiting: exchange(waiting, value: IrFrames.create(0)), hasFrame: hasFrame)
-		hasFrame = false
-		return chain
+		return exchange(frames, value: FrameChain.none())
 	end 'takeChain'
 
 	// giveChain makes chain the frames of the stack the thread runs on.
 	function giveChain(mutates self, consumes chain FrameChain)
-		var given = chain
-		cur = exchange(given.cur, value: IrFrame.none())
-		waiting = exchange(given.waiting, value: IrFrames.create(0))
-		hasFrame = given.hasFrame
+		frames = chain
 	end 'giveChain'
 
 	// woken ends the thread's wait with an answer, in the result register of the system call it stands at.
@@ -468,7 +440,7 @@ extension Machine
 	// interruptOffset, at the instruction its frame is at; a routine and intrinsic code at pc as they left it.
 	function stopRunning(mutates self)
 		if not thread.inFrame then return
-		thread.pc = ir.wrapAdd(thread.cur.entry, b: interruptOffset)
+		thread.pc = self.stoppedInFrame()
 		thread.inFrame = false
 	end 'stopRunning'
 

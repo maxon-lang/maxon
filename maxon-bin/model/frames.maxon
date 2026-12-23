@@ -1,0 +1,418 @@
+// The frames of the functions of the IR on a stack, as a stack of words held in chunks. A frame is a header, a word for each
+// register of its function, the further lanes of its Strings and vectors, and the words of its parameters as the convention
+// passed them. What belongs to the function and not to its frame is the function's layout, made once (FrameLayouts).
+
+// The words of a frame's header, by their places: where the frame below starts in its chunk; its function's layout, over the
+// register its call's error goes into; the block and the instruction it is at, while another frame runs above it; its frame pointer; the stack pointer a call
+// it made left before the return address; and what it does when that call returns. headerWords is how many there are.
+let belowWord = 0 as Count
+
+let calleeWord = 1 as Count
+
+let placeWord = 2 as Count
+
+let baseWord = 3 as Count
+
+let callSpWord = 4 as Count
+
+let afterWord = 5 as Count
+
+let headerWords = 6 as Count
+
+// chunkWords is how many words a chunk of a chain holds; a frame longer than that has a chunk of its own length.
+let chunkWords = 512 as Count
+
+// Two values of at most halfMask each share a header's word, the first above halfShift.
+let halfShift = 32 as Count
+
+let halfMask = 0xffffffff as Count
+
+// What the word of what a frame does after its call holds: a kind in its low bits, and, where the kind is a result, whether
+// it is a float and the register it goes into (regPlusOne).
+let afterNothing = 0 as Count
+
+let afterResult = 1 as Count
+
+let afterAside = 2 as Count
+
+let afterKindMask = 3 as Count
+
+let afterFloatBit = 4 as Count
+
+let afterDstShift = 3 as Count
+
+// frameAlignment is the alignment of a frame's size, the stack's at a call.
+let frameAlignment = 16 as Count
+
+// loweringHeldBytes is about what a call kept aside with a lowering of the backend's copied into it holds of the host.
+let loweringHeldBytes = 1024 as Count
+
+// AfterCall is what a function of the IR does with what a call it made gave, once the call returns: take its result and its
+// error, compare the name of a type with the one a cast wants, fill the box an allocation gave as an interface value's or
+// a closure's, make a message's behaviour record in the box an allocation or the service gave, make a coroutine's green thread
+// start with its argument words in the green thread or in the image an allocation gave, pass a reply's String in the box an
+// allocation gave, take a String an entry gave in a box and free the box, store the second word of a String in
+// a frozen value's box, or take a method's result and free the box of the interface value the method consumed.
+union AfterCall
+	nothing
+	result(dst ir.Reg, float bool, err ir.Reg)
+	typeTest(dst ir.Reg, wanted Count)
+	boxFill(dst ir.Reg, stores backend.BoxStores, values ir.RegList)
+	behaviour(dst ir.Reg, lowering backend.WhenLowering)
+	coroutineMade(dst ir.Reg, lowering backend.AsyncLowering)
+	coroutineImaged(dst ir.Reg, lowering backend.AsyncLowering)
+	replyBoxed(ins ir.Instr, call backend.LoweredCall)
+	stringBoxed(dst ir.Reg)
+	frozen(dst ir.Reg, value ir.Reg)
+	witness(dst ir.Reg, float bool, err ir.Reg, iface Count, frees bool)
+
+	// isAside is whether a frame's header cannot hold it, so that the chain keeps it in its list aside.
+	function isAside() returns bool
+		return match self 'after'
+			nothing or
+			result gives false
+			typeTest or
+			boxFill or
+			behaviour or
+			coroutineMade or
+			coroutineImaged or
+			replyBoxed or
+			stringBoxed or
+			frozen or
+			witness gives true
+		end 'after'
+	end 'isAside'
+
+	// heldBytes is what one kept aside holds of the host: the box of its member, what it copied, and its place in the list.
+	function heldBytes() returns Count
+		let member = match self 'after'
+			nothing or
+			result gives panic("model: a call that its frame's header holds is kept aside")
+			stringBoxed gives heapBytes(2 * bytesPerWord)
+			typeTest or
+			frozen gives heapBytes(3 * bytesPerWord)
+			witness gives heapBytes(6 * bytesPerWord)
+			boxFill(_, stores, values) gives heldSum(heapBytes(4 * bytesPerWord), b: heldSum(arrayHeldBytes(heldWords(stores.count())), b: arrayHeldBytes(heldWords(values.count()))))
+			behaviour or
+			coroutineMade or
+			coroutineImaged or
+			replyBoxed gives loweringHeldBytes
+		end 'after'
+		return heldSum(member, b: bytesPerWord)
+	end 'heldBytes'
+end 'AfterCall'
+
+typealias AfterCalls = Array with AfterCall
+
+// FrameLayout is what every frame of a function of the IR has alike: the function, by its place in the index, the unit whose
+// code the link kept for it and where that code starts; where in a frame each register's further lanes are (extraAt, which
+// has one entry past the registers, where the parameters' words start); each parameter's first word among those words
+// (wordAt, backend.layParams); the place the convention passes each of those words in; the words of a frame, and the bytes
+// of the program's stack its function's frame takes.
+type FrameLayout
+	var code as Count
+	var unit as Count
+	var entry as Count
+	var extraAt as project.CountList
+	var wordAt as project.CountList
+	var places as project.CountList
+	var words as Count
+	var stackBytes as Count
+
+	// of is the layout of the frames of f, the function at code, the body of a closure where closure says so.
+	static function of(f ir.IrFunction, closure bool, code Count, unit Count, entry Count) returns FrameLayout
+		var extraAt = project.CountList.create(0)
+		var at = headerWords + f.regs.count()
+		for kind in f.regs 'registers'
+			extraAt.push(at)
+			at = try at + kindWords(kind) - 1 otherwise panic("model: registers past memory")
+		end 'registers'
+		extraAt.push(at)
+		var floats = Flags.create(0)
+		var wordAt = project.CountList.create(0)
+		var positions = project.CountList.create(0)
+		backend.layParams(f, closure: closure, floats: floats, wordAt: wordAt, positions: positions)
+		var placed = project.CountList.create(0)
+		_ = backend.placeArgs(x64, floats: floats, places: placed)
+		var places = project.CountList.create(0)
+		for position in positions 'params'
+			places.push(table.itemAt(placed, at: position))
+		end 'params'
+		let words = try at + places.count() otherwise panic("model: a frame past memory")
+		if f.blocks.count() > halfMask or f.instrs.count() > halfMask then panic("model: a function past what a frame's header names")
+		let stackBytes = target.alignUp(try (backend.slotsWords(f) + f.frameBoxes * backend.ifaceBoxWords) * bytesPerWord otherwise panic("model: a frame past memory"), alignment: frameAlignment)
+		return FrameLayout{code: code, unit: unit, entry: entry, extraAt: extraAt, wordAt: wordAt, places: places, words: words, stackBytes: stackBytes}
+	end 'of'
+
+	// laneAt is where in a frame the lane past the first of the register of an index is.
+	function laneAt(index Count, lane Count) returns Count
+		let at = try table.itemAt(extraAt, at: index) + lane - 1 otherwise panic("model: a register's first lane taken for a further one")
+		if at >= table.itemAt(extraAt, at: table.successor(index)) then panic("model: a lane past its register's")
+		return at
+	end 'laneAt'
+
+	// paramsAt is where in a frame the parameters' words start.
+	function paramsAt() returns Count
+		return try words - places.count() otherwise panic("model: a frame shorter than its parameters")
+	end 'paramsAt'
+end 'FrameLayout'
+
+typealias FrameLayoutList = Array with FrameLayout
+
+// FrameLayouts are the layouts of the functions a run has entered, each at a place that its frames name it by.
+type FrameLayouts
+	var byCode as table.IntMap with Count
+	var made as FrameLayoutList
+
+	static function new() returns FrameLayouts
+		return FrameLayouts{byCode: table.IntMap.new(), made: FrameLayoutList.create(0)}
+	end 'new'
+
+	// placeOf is the place of the layout of the function at code, none where the run has not entered it.
+	function placeOf(code Count) returns Option with Count
+		var slot as Count
+		if not byCode.find(code, slot: slot) then return Option.none
+		return Option.some(byCode.valueAt(slot))
+	end 'placeOf'
+
+	function add(mutates self, consumes layout FrameLayout) returns Count
+		let place = made.count()
+		byCode.insert(layout.code, value: place)
+		made.push(layout)
+		return place
+	end 'add'
+
+	function at(place Count) returns borrowed FrameLayout
+		return table.itemAt(made, at: place)
+	end 'at'
+end 'FrameLayouts'
+
+typealias FrameChunks = Array with Words
+
+// FrameChain is the frames of the functions of the IR that run and wait on a stack, as a stack of words: the chunk of the
+// running frame, the full chunks below it, at most one chunk left spare where the frames last went below a chunk, where the
+// running frame starts in its chunk, the block and the instruction it is at, which every step reads and its header has only once
+// a frame is pushed above it, what the frames whose header cannot say it do after their calls, the one of the
+// running frame last, and what all of that holds of the host. A frame never lies in two chunks, and no word moves as the
+// chain grows. A chain with no frame holds nothing.
+type FrameChain
+	var chunk as Words
+	var full as FrameChunks
+	var spare as FrameChunks
+	var start as Count
+	var inBlock as Count
+	var atInstr as Count
+	var aside as AfterCalls
+	var held as Count
+
+	static function none() returns FrameChain
+		return FrameChain{chunk: Words.create(0), full: FrameChunks.create(0), spare: FrameChunks.create(0), start: 0, inBlock: 0, atInstr: 0, aside: AfterCalls.create(0), held: 0}
+	end 'none'
+
+	function hasFrame() returns bool
+		return not chunk.isEmpty()
+	end 'hasFrame'
+
+	function heldBytes() returns Count
+		return held
+	end 'heldBytes'
+
+	// word and setWord are a word of the running frame.
+	function word(at Count) returns Count
+		return table.itemAt(chunk, at: try start + at otherwise panic("model: a word past memory"))
+	end 'word'
+
+	function setWord(mutates self, at Count, value Count)
+		table.setItemAt(chunk, at: try start + at otherwise panic("model: a word past memory"), value: value)
+	end 'setWord'
+
+	// layoutPlace is the place of the running frame's layout.
+	function layoutPlace() returns Count
+		return self.word(calleeWord) shr halfShift
+	end 'layoutPlace'
+
+	// push makes a frame of the layout at place the running one, its words 0 but those that name it and the frame below.
+	function push(mutates self, layouts FrameLayouts, place Count)
+		if place > halfMask then panic("model: more layouts than a frame's header names")
+		let words = layouts.at(place).words
+		var below = 0 as Count
+		if self.hasFrame() 'above'
+			self.setWord(placeWord, value: halves(inBlock, low: atInstr))
+			let top = heldSum(start, b: layouts.at(self.layoutPlace()).words)
+			below = start
+			if heldSum(top, b: words) <= chunk.count() 'fits'
+				start = top
+			end 'fits' else 'further'
+				let fresh = self.freshChunk(words)
+				full.push(exchange(chunk, value: fresh))
+				start = 0
+			end 'further'
+		end 'above' else 'first'
+			chunk = self.freshChunk(words)
+		end 'first'
+		for word in 0 upto words 'words'
+			self.setWord(word, value: 0)
+		end 'words'
+		self.setWord(belowWord, value: below)
+		self.setWord(calleeWord, value: halves(place, low: 0))
+		self.setPlace(0, at: 0)
+	end 'push'
+
+	// pop drops the running frame, and the one below it runs, where there is one.
+	function pop(mutates self)
+		self.dropAfter()
+		let below = self.word(belowWord)
+		if start > 0 'within'
+			start = below
+			self.takePlace()
+			return
+		end 'within'
+		if full.isEmpty() 'last'
+			self.release(exchange(chunk, value: Words.create(0)))
+			self.releaseSpare()
+			return
+		end 'last'
+		let previous = full.pop()
+		let left = exchange(chunk, value: previous)
+		start = below
+		self.takePlace()
+		if left.count() != chunkWords 'long'
+			self.release(left)
+			return
+		end 'long'
+		self.releaseSpare()
+		spare.push(left)
+	end 'pop'
+
+	// freshChunk is a chunk for a frame of words words that no chunk in hand has room for: the spare one, or a new one.
+	function freshChunk(mutates self, words Count) returns Words
+		if words <= chunkWords and not spare.isEmpty() then return spare.pop()
+		let made = Words.filled(words if words > chunkWords else chunkWords, value: 0)
+		held = heldSum(held, b: chunkHeldBytes(made))
+		return made
+	end 'freshChunk'
+
+	function release(mutates self, consumes left Words)
+		self.discharge(chunkHeldBytes(left))
+	end 'release'
+
+	function releaseSpare(mutates self)
+		if spare.isEmpty() then return
+		let left = spare.pop()
+		self.release(left)
+	end 'releaseSpare'
+
+	function discharge(mutates self, bytes Count)
+		held = try held - bytes otherwise panic("model: a chain of frames dropped more than it held")
+	end 'discharge'
+
+	// The running frame's header.
+
+	function setPlace(mutates self, block Count, at Count)
+		inBlock = block
+		atInstr = at
+	end 'setPlace'
+
+	// takePlace takes the place of the frame that runs again from its header.
+	function takePlace(mutates self)
+		let place = self.word(placeWord)
+		self.setPlace(place shr halfShift, at: place and halfMask)
+	end 'takePlace'
+
+	function base() returns Count
+		return self.word(baseWord)
+	end 'base'
+
+	function setBase(mutates self, value Count)
+		self.setWord(baseWord, value: value)
+	end 'setBase'
+
+	function callSp() returns Count
+		return self.word(callSpWord)
+	end 'callSp'
+
+	function setCallSp(mutates self, value Count)
+		self.setWord(callSpWord, value: value)
+	end 'setCallSp'
+
+	// setAfter is what the running frame does when the call it makes returns.
+	function setAfter(mutates self, consumes after AfterCall)
+		self.dropAfter()
+		if after.isAside() 'aside'
+			held = heldSum(held, b: after.heldBytes())
+			aside.push(after)
+			self.setWord(afterWord, value: afterAside)
+			return
+		end 'aside'
+		match after 'after'
+			nothing then return
+			result(dst, float, err) then self.setResult(dst, float: float, err: err)
+			typeTest or
+			boxFill or
+			behaviour or
+			coroutineMade or
+			coroutineImaged or
+			replyBoxed or
+			stringBoxed or
+			frozen or
+			witness then panic("model: a call that is kept aside was not")
+		end 'after'
+	end 'setAfter'
+
+	function setResult(mutates self, dst ir.Reg, float bool, err ir.Reg)
+		let kind = afterResult or (afterFloatBit if float else 0)
+		let shifted = try regPlusOne(dst) shl afterDstShift otherwise panic("model: a register past a header's word")
+		self.setWord(afterWord, value: kind or shifted)
+		self.setWord(calleeWord, value: halves(self.layoutPlace(), low: regPlusOne(err)))
+	end 'setResult'
+
+	// takeAfter is what the running frame does now that its call returned, which it then does no more.
+	function takeAfter(mutates self) returns AfterCall
+		let after = self.word(afterWord)
+		self.setWord(afterWord, value: afterNothing)
+		let kind = after and afterKindMask
+		if kind == afterAside then return self.popAside()
+		if kind == afterNothing then return AfterCall.nothing
+		if kind != afterResult then panic("model: a frame does a thing of no kind after its call")
+		return AfterCall.result(regOfPlusOne(after shr afterDstShift), float: (after and afterFloatBit) != 0, err: regOfPlusOne(self.word(calleeWord) and halfMask))
+	end 'takeAfter'
+
+	// dropAfter leaves the running frame nothing to do after a call.
+	function dropAfter(mutates self)
+		if (self.word(afterWord) and afterKindMask) == afterAside then _ = self.popAside()
+		self.setWord(afterWord, value: afterNothing)
+	end 'dropAfter'
+
+	function popAside(mutates self) returns AfterCall
+		let after = try aside.pop() otherwise panic("model: a frame whose call is kept aside, with none kept")
+		self.discharge(after.heldBytes())
+		return after
+	end 'popAside'
+end 'FrameChain'
+
+// chunkHeldBytes is what a chunk holds of the host: its box, its buffer and its place among the chunks.
+function chunkHeldBytes(chunk Words) returns Count
+	let capacity = try chunk.capacity() as Count otherwise panic("model: a chunk of no capacity")
+	return heldSum(arrayHeldBytes(heldWords(capacity)), b: bytesPerWord)
+end 'chunkHeldBytes'
+
+// heldWords is the bytes of a number of words of the host.
+function heldWords(count Count) returns Count
+	return try count * bytesPerWord otherwise panic("model: words past a word of bytes")
+end 'heldWords'
+
+// halves is two values of a header's word, the first above the second.
+function halves(high Count, low Count) returns Count
+	let shifted = try high shl halfShift otherwise panic("model: a value past half a header's word")
+	return shifted or low
+end 'halves'
+
+// regPlusOne is a register's number plus 1, which is 0 for noReg, as a header's word holds it.
+function regPlusOne(r ir.Reg) returns Count
+	return (r + 1) as Count
+end 'regPlusOne'
+
+function regOfPlusOne(word Count) returns ir.Reg
+	if word == 0 then return ir.noReg
+	return try (word - 1) as ir.Reg otherwise panic("model: a header's word names no register")
+end 'regOfPlusOne'
