@@ -56,9 +56,11 @@ type JumpFrame
 	var cont as BlockID
 	// depth is the number of scopes open where the loop or match starts: a jump to it leaves the ones above.
 	var depth as Count
+	// around is how many values in flight were around the loop or match (Lowerer.around): a jump to it leaves the others.
+	var around as Count
 
-	static function make(node ast.NodeID, brk BlockID, cont BlockID, depth Count) returns JumpFrame
-		return JumpFrame{node: node, brk: brk, cont: cont, depth: depth}
+	static function make(node ast.NodeID, brk BlockID, cont BlockID, depth Count, around Count) returns JumpFrame
+		return JumpFrame{node: node, brk: brk, cont: cont, depth: depth, around: around}
 	end 'make'
 end 'JumpFrame'
 
@@ -435,6 +437,9 @@ type Lowerer
 	// pending are the values computed for something that takes them, which has not run yet: a failure before it runs
 	// drops them, since nothing else would.
 	var pending as PendingList
+	// around is how many of pending, the first ones, are of the statements around the one being lowered: more than 0 only in a
+	// handler written in an expression that a try around it covers, whose throw goes back to that statement (atTryStartBegin).
+	var around as Count
 	// operators are the frames of the 'and' and the 'or' of the chain of operators being lowered, the innermost last: a
 	// chain is lowered with a loop, and each of its operators makes its blocks before the operators nested in its left
 	// operand do.
@@ -493,7 +498,7 @@ type Lowerer
 	var copyables as table.IntMap with bool
 
 	static function new(consumes instances InstanceSet) returns Lowerer
-		return Lowerer{module: 0 as diag.ModuleID, mi: 0 as Count, fnModule: 0 as diag.ModuleID, slotBase: 0 as Count, fn: ast.noFunc, origin: ast.noFunc, b: Builder.new(), instances: instances, bindParams: ast.TypeIDList.create(0), bindArgs: ast.TypeIDList.create(0), bindWitnesses: ast.WitnessList.create(0), jumps: JumpFrameList.create(0), cur: 0 as BlockID, scopes: ScopeList.create(0), ownerSlots: OwnerSlotList.create(0), selfOwner: noSlot, lentElements: 0, args: RegList.create(0), handlers: HandlerList.create(0), pending: PendingList.create(0), operators: OperatorFrameList.create(0), writeBacks: WriteBackList.create(0), parallelSlots: SlotLoopList.create(0), slotWords: Array.create(0), slotLent: Array.create(0), settledLent: noReg, elementLend: noReg, elementSlots: table.IntMap.new(), slotAreas: Array.create(0), slotScopes: Array.create(0), keepScope: Option.none, keptSites: KeptSites.create(0), keeping: DefaultKeeping.none(), slotBindings: SlotNames.create(0), resultWords: 0, chunk: ChunkState.none(), wipes: WipeList.create(0), retSlot: noSlot, errSlot: noSlot, retTerms: BlockIDList.create(0), throwTerms: BlockIDList.create(0), exitsEmitted: 0 as Count, mergeConds: Array.create(0), failing: noFailure, numbers: NumberNotes.new(), copyables: table.IntMap.new()}
+		return Lowerer{module: 0 as diag.ModuleID, mi: 0 as Count, fnModule: 0 as diag.ModuleID, slotBase: 0 as Count, fn: ast.noFunc, origin: ast.noFunc, b: Builder.new(), instances: instances, bindParams: ast.TypeIDList.create(0), bindArgs: ast.TypeIDList.create(0), bindWitnesses: ast.WitnessList.create(0), jumps: JumpFrameList.create(0), cur: 0 as BlockID, scopes: ScopeList.create(0), ownerSlots: OwnerSlotList.create(0), selfOwner: noSlot, lentElements: 0, args: RegList.create(0), handlers: HandlerList.create(0), pending: PendingList.create(0), around: 0 as Count, operators: OperatorFrameList.create(0), writeBacks: WriteBackList.create(0), parallelSlots: SlotLoopList.create(0), slotWords: Array.create(0), slotLent: Array.create(0), settledLent: noReg, elementLend: noReg, elementSlots: table.IntMap.new(), slotAreas: Array.create(0), slotScopes: Array.create(0), keepScope: Option.none, keptSites: KeptSites.create(0), keeping: DefaultKeeping.none(), slotBindings: SlotNames.create(0), resultWords: 0, chunk: ChunkState.none(), wipes: WipeList.create(0), retSlot: noSlot, errSlot: noSlot, retTerms: BlockIDList.create(0), throwTerms: BlockIDList.create(0), exitsEmitted: 0 as Count, mergeConds: Array.create(0), failing: noFailure, numbers: NumberNotes.new(), copyables: table.IntMap.new()}
 	end 'new'
 
 	function handlerAt(at Count) returns borrowed TryHandler

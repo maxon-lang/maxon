@@ -950,6 +950,10 @@ it, so its first build with this release reports none of the changes below. `max
 
 - A slice or other view read from a field of a temporary (`labelled(tags).seen`) read freed memory where a conditional, a `match`
   or the fallback of a `try` gave it.
+- A value computed in an expression before a `try` was freed while still in use where that `try` caught the `throw` of a handler
+  inside it: the array of `take(words(), n: try f(try g() otherwise throw E.failed) otherwise 0)` where `g` failed. The program
+  read freed memory or crashed. An argument that is consumed, a record, a tuple, a union, a list, an `async` call and a message
+  to a service all met it. 0.6.0 has the fault too.
 - At a stop in optimized code, the debugger's `locals` and `print` now read the locals of an inlined function, and show an array's
   current elements inside a loop that keeps them in registers.
 - A build from the build cache could accept a program that `maxon check` refuses, as when an edit in one module stopped a

@@ -537,7 +537,8 @@ end 'sums'
   panics (`otherwise panic("out of range")`), a failure the program did not expect.
 - A failure leaves what it interrupts, as a jump out of it would: the temporaries of the statement and the locals of
   the blocks it leaves are dropped, and so are the values computed for a call, a record or a union that never runs
-  (`ir.Lowerer.pending`). The ownership pass follows each failure to its handler, so a value moved before a failure may
+  (`ir.Lowerer.pending`). A handler's `throw` that a `try` around it in the same expression catches leaves that expression
+  running, so what was computed before that `try` is still taken. The ownership pass follows each failure to its handler, so a value moved before a failure may
   be gone in the handler (`E3102`), and a value that cannot be dropped may not be in flight where something can fail
   (`E3919`). A handler runs where its expression failed, so what that expression would have given is not in flight there,
   and the arms of a `match consumes` take its subject apart, so the subject is not in flight in them: the handler of

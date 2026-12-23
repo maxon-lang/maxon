@@ -1,0 +1,58 @@
+// What was computed for an async call or a message before a try is still taken, once, where a handler inside that try throws to
+// it.
+// unsupported-targets: wasm32-wasi
+//> async 2 async-one 0
+//> message 2 message-one 0
+typealias Words = Array with String
+
+enum Boom implements Error
+	bang
+end 'Boom'
+
+service Keeper
+	var seen as Count
+
+	static function create() returns Self
+		return Self{seen: 0}
+	end 'create'
+
+	export function keep(mutates self, consumes w Words, n Count)
+		self.seen = n
+		show("message", w: w, n: n)
+	end 'keep'
+end 'Keeper'
+
+function words(tag String) returns Words
+	var w = Words.create(0)
+	w.push("{tag}-one")
+	w.push("{tag}-two")
+	return w
+end 'words'
+
+function show(tag String, w Words, n Count)
+	print("{tag} {w.count()} {try w.get(0) otherwise "none"} {n}\n")
+end 'show'
+
+function take(tag String, consumes w Words, n Count)
+	show(tag, w: w, n: n)
+end 'take'
+
+function risky(fail bool) returns Count throws Boom
+	if fail then throw Boom.bang
+	return 1
+end 'risky'
+
+function add(n Count) returns Count throws Boom
+	if n == 7 then throw Boom.bang
+	return n
+end 'add'
+
+function main() returns ExitCode
+	let p = async take("async", w: words("async"), n: try add(try risky(true) otherwise throw Boom.bang) otherwise 0)
+	await p
+	let k = spawn Keeper.create()
+	try k.handle.keep(words("message"), n: try add(try risky(true) otherwise throw Boom.bang) otherwise 0) otherwise panic("refused")
+	k.handle.shutdown()
+	k.wait()
+	return 0
+end 'main'

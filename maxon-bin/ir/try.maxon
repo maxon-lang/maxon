@@ -232,6 +232,12 @@ function dropPending(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleStat
 	end 'back'
 end 'dropPending'
 
+// dropAround drops, for a return or a jump, the values in flight in the statements it leaves: those around the code being
+// lowered (Lowerer.around) past the first n. The values past them are of the return's own statement, which has taken them.
+function dropAround(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, n Count)
+	dropPending(l, p: p, ms: ms, first: n, past: l.around)
+end 'dropAround'
+
 // takePending takes the values in flight past the first n out of the list, newest first, for a failure that hands them on
 // instead of dropping them.
 function takePending(mutates l Lowerer, first Count) returns PendingList
@@ -605,7 +611,7 @@ enum Covered
 	coveredLent
 end 'Covered'
 
-// lowerThrough lowers a try whose value is its expression's, which passes a failure on or leaves the statement with a
+// lowerThrough lowers a try whose value is its expression's, which passes a failure on or leaves the try with a
 // return, a break, a continue, a throw, a panic or a handler block that leaves, giving what gives says of the expression
 // the try covers: a place that a throwing method lends to be changed is the try's place, which no failure reaches, since
 // a failure leaves.
@@ -711,7 +717,7 @@ function appendFused(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleStat
 	end 'source'
 end 'appendFused'
 
-// lowerTryExit lowers where a failure of the try t goes, the block exit, which leaves the statement: its handler block, its
+// lowerTryExit lowers where a failure of the try t goes, the block exit, which leaves the try: its handler block, its
 // panic, or its return, break, continue or throw, as failure says. The code after the try goes on in the block it was in.
 function lowerTryExit(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.NodeID, failure ast.TryFailure, h TryHandler, exit BlockID)
 	let resume = l.cur
@@ -749,14 +755,15 @@ function coveredBy(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState,
 	end 'gives'
 end 'coveredBy'
 
-// TrySaved is what code that runs after a failure sets aside: the values in flight where the failure happened, and the
-// drops the try's code made in the scope below it.
+// TrySaved is what code that runs after a failure sets aside: the values in flight where the failure happened, how many of
+// them were around the code (Lowerer.around), and the drops the try's code made in the scope below it.
 type TrySaved
 	var inFlight as PendingList
+	var around as Count
 	var made as PendingList
 
-	static function make(consumes inFlight PendingList, consumes made PendingList) returns TrySaved
-		return TrySaved{inFlight: inFlight, made: made}
+	static function make(consumes inFlight PendingList, around Count, consumes made PendingList) returns TrySaved
+		return TrySaved{inFlight: inFlight, around: around, made: made}
 	end 'make'
 end 'TrySaved'
 
@@ -767,20 +774,23 @@ function trimScopeDrops(mutates l Lowerer, scope Count, mark Count)
 	truncateScopeLadders(l.scopeAt(scope), depth: scope, keepCount: mark)
 end 'trimScopeDrops'
 
-// atTryStartBegin starts lowering code that runs after a failure has left what the try covered: it leaves the statement
-// too, so the values in flight where the try began are dropped, and what the try's code made, which the failure dropped
-// already, is not dropped again.
+// atTryStartBegin starts lowering code that runs after a failure has left what the try covered. It leaves the try around it
+// too, if one catches its failures, so the values in flight since that one began are dropped. Those from before it stay in
+// flight, since a throw goes to that try, whose value the statement goes on with; an exit that leaves them drops them
+// (dropAround). What the try's code made, which the failure dropped already, is not dropped again.
 function atTryStartBegin(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, h TryHandler) returns TrySaved
 	let inFlight = l.pending.clone()
-	dropPending(l, p: p, ms: ms, first: 0 as Count, past: h.pending)
-	l.pending = PendingList.create(0)
+	let around = l.around
+	l.around = l.handlerAt(table.predecessor(l.handlers.count())).pending if l.handlers.count() > 0 else 0 as Count
+	dropPending(l, p: p, ms: ms, first: l.around, past: h.pending)
+	popPending(l, n: l.around)
 	let below = table.predecessor(h.depth)
 	var made = PendingList.create(0)
 	for i in h.mark upto l.scopeAt(below).drops.count() 'made'
 		made.push(l.scopeAt(below).dropAt(i).clone())
 	end 'made'
 	trimScopeDrops(l, scope: below, mark: h.mark)
-	return TrySaved.make(inFlight, made: made)
+	return TrySaved.make(inFlight, around: around, made: made)
 end 'atTryStartBegin'
 
 // atTryStartEnd puts back what atTryStartBegin set aside.
@@ -791,4 +801,5 @@ function atTryStartEnd(mutates l Lowerer, h TryHandler, saved TrySaved)
 		l.scopeAt(below).drops.push(saved.made.get(i).clone())
 	end 'made'
 	l.pending = saved.inFlight.clone()
+	l.around = saved.around
 end 'atTryStartEnd'
