@@ -1,0 +1,76 @@
+// expectSwap holds the copy that exchanges two registers of a class, with every other register live through it, to
+// exchanging them and writing no flags: it may stand between a comparison and its branch.
+function expectSwap(arch ast.TargetArch, class RegClass, level ast.CpuLevel, wide bool)
+	let a = lowestRegister(allocatable(arch, class: class))
+	let b = lowestRegister(allocatable(arch, class: class) and not maskOfCount(a))
+	var dsts = project.CountList from [a, b]
+	var srcs = project.CountList from [b, a]
+	var out = MInstrList.create(0)
+	var result = ColourResult.new()
+	let all = allocatable(arch, class: class)
+	sequenceCopies(out, arch: arch, level: level, wide: wide, dsts: dsts, srcs: srcs, through: all, callerSaved: all, result: result)
+	var held = project.CountList.create(0)
+	for r in 0 upto firstVirtual as Count 'registers'
+		held.push(maskOfCount(r) as Count)
+	end 'registers'
+	for k in 0 upto out.count() 'moves'
+		if killsFlags(out.get(k)) then panic("an exchange of two {classDescription(class)} registers of {ast.archName(arch)} writes the flags")
+		if not runMove(held, y: out.get(k)) then panic("an exchange of two registers holds an instruction that moves nothing")
+	end 'moves'
+	if table.itemAt(held, at: a) != maskOfCount(b) as Count or table.itemAt(held, at: b) != maskOfCount(a) as Count then panic("two registers are not exchanged")
+end 'expectSwap'
+
+test 'an exchange of two registers with none free writes no flags'
+	expectSwap(ast.TargetArch.x64, class: RegClass.gpr, level: ast.CpuLevel.baseline, wide: false)
+	expectSwap(ast.TargetArch.x64, class: RegClass.gpr, level: ast.CpuLevel.avx2, wide: true)
+	expectSwap(ast.TargetArch.x64, class: RegClass.xmm, level: ast.CpuLevel.baseline, wide: false)
+	expectSwap(ast.TargetArch.x64, class: RegClass.xmm, level: ast.CpuLevel.avx2, wide: false)
+	expectSwap(ast.TargetArch.x64, class: RegClass.xmm, level: ast.CpuLevel.avx2, wide: true)
+	expectSwap(ast.TargetArch.arm64, class: RegClass.gpr, level: ast.CpuLevel.baseline, wide: false)
+	expectSwap(ast.TargetArch.arm64, class: RegClass.xmm, level: ast.CpuLevel.baseline, wide: false)
+end 'an exchange of two registers with none free writes no flags'
+
+// comparedThen is a function that compares, runs between, and sets rax by the condition.
+function comparedThen(between MInstrList, cond MCond) returns MirFunction
+	var fn = newTestMir("compared", arch: ast.TargetArch.x64)
+	let rax = mirPhys(target.X64Register.rax)
+	mirCmpImm(fn, value: mirPhys(target.X64Register.rdx), imm: 1)
+	for k in 0 upto between.count() 'between'
+		fn.emit(between.get(k).clone())
+	end 'between'
+	fn.emit(newConditional(X64Form.setccReg, cond: cond, a: rax, ref: MRef.none, aux: 0))
+	mirReturn(fn, value: rax)
+	fn.endBlock()
+	return fn
+end 'comparedThen'
+
+// zeroOf is the constant 0 in rcx.
+function zeroOf() returns MInstrList
+	return MInstrList from [newX64Target(X64Form.movRegImm32, a: mirPhys(target.X64Register.rcx), b: noMReg, c: noMReg, aux: 0, imm: 0)]
+end 'zeroOf'
+
+// encodedFaults is how many readers the check of the encoded flags refuses in fn, the flags said to be dead after every
+// instruction where forged.
+function encodedFaults(fn MirFunction, forged bool) returns Count
+	var lay = BlockLayout.new()
+	lay.plan(fn)
+	if forged then ir.resetFlags(lay.flagsLiveAfter, n: fn.instrs.count())
+	return checkEncodedFlags(fn, lay: lay).count()
+end 'encodedFaults'
+
+test 'the check of the encoded flags refuses a reader after code that wrote over them'
+	let zero = comparedThen(zeroOf(), cond: MCond.equal)
+	if encodedFaults(zero, forged: false) != 0 then panic("a constant 0 where the flags live is refused")
+	if encodedFaults(zero, forged: true) != 1 then panic("a constant 0 written as an exclusive or before a reader is not refused")
+	let counter = MInstrList from [newCounter(0)]
+	if encodedFaults(comparedThen(counter, cond: MCond.equal), forged: false) != 1 then panic("a counter between a comparison and a reader of more than the carry is not refused")
+	if encodedFaults(comparedThen(counter, cond: MCond.below), forged: false) != 0 then panic("a counter before a reader of the carry is refused")
+end 'the check of the encoded flags refuses a reader after code that wrote over them'
+
+test 'the check of spilling refuses an instruction it added that writes the flags'
+	let events = FlagEvents.of(comparedThen(MInstrList.create(0), cond: MCond.equal))
+	if events.check(comparedThen(zeroOf(), cond: MCond.equal)).count() != 0 then panic("a constant that leaves the flags is refused")
+	let rcx = mirPhys(target.X64Register.rcx)
+	let xored = MInstrList from [newX64Target(X64Form.xorRegReg, a: rcx, b: rcx, c: rcx, aux: 0, imm: 0)]
+	if events.check(comparedThen(xored, cond: MCond.equal)).count() != 1 then panic("an exclusive or added before a reader is not refused")
+end 'the check of spilling refuses an instruction it added that writes the flags'

@@ -1,0 +1,131 @@
+// The checks of --verify-ir that every instruction which reads the flags finds in them what the instruction selected
+// before it wrote. Selection puts the two side by side; what comes after it puts code between them. The three places
+// that do are held here and in the colouring's checker, which runs the flags beside the registers: spilling (FlagEvents),
+// colouring (ColourCheck.flags) and the encoder, whose choice of an instruction may write flags where the machine IR's
+// does not (checkEncodedFlags). What writes and what reads is the instruction tables' to say (setsFlags, readsFlags).
+
+// FlagEvents is the forms that touch the flags, in order, of each block of a function before spilling.
+type FlagEvents
+	var starts as project.CountList
+	var forms as project.CountList
+
+	static function none() returns FlagEvents
+		return FlagEvents{starts: project.CountList.create(0), forms: project.CountList.create(0)}
+	end 'none'
+
+	static function of(fn MirFunction) returns FlagEvents
+		var events = FlagEvents.none()
+		for b in 0 upto fn.blocks.count() 'blocks'
+			events.starts.push(events.forms.count())
+			for k in fn.blockAt(b).first upto fn.blockAt(b).endAt 'instrs'
+				if touchesFlags(fn.instrAt(k)) then events.forms.push(fn.instrAt(k).form as Count)
+			end 'instrs'
+		end 'blocks'
+		events.starts.push(events.forms.count())
+		return events
+	end 'of'
+
+	// check gives where fn, which spilling made of the function these events are of, has other events: spilling adds
+	// moves and constants, none of which may touch the flags.
+	function check(fn MirFunction) returns NameList
+		var problems = NameList.create(0)
+		for b in 0 upto fn.blocks.count() 'blocks'
+			let range = fn.blockAt(b)
+			var at = table.itemAt(starts, at: b)
+			let stop = table.itemAt(starts, at: table.successor(b))
+			for k in range.first upto range.endAt 'instrs'
+				if not touchesFlags(fn.instrAt(k)) then continue 'instrs'
+				if at == stop or table.itemAt(forms, at: at) != fn.instrAt(k).form as Count 'added'
+					problems.push("block {b}, instruction {k}: spilling added an instruction that writes or reads the flags")
+					continue 'blocks'
+				end 'added'
+				at = table.successor(at)
+			end 'instrs'
+			if at != stop then problems.push("block {b}: spilling took out an instruction that writes or reads the flags")
+		end 'blocks'
+		return problems
+	end 'check'
+end 'FlagEvents'
+
+function touchesFlags(x MInstr) returns bool
+	return killsFlags(x) or readsFlagsOf(x)
+end 'touchesFlags'
+
+// FlagsHeld is what the flags hold at a point of a function's code, from the best to the worst: what the last selected
+// instruction that writes them wrote, its carry alone, or nothing a reader may count on.
+enum FlagsHeld
+	written
+	carryAlone
+	lost
+end 'FlagsHeld'
+
+typealias FlagsHeldList = Array with FlagsHeld
+
+// checkEncodedFlags gives the instructions of fn, which was encoded as lay plans, that read flags the encoder's own code
+// wrote over. It goes forward along the edges, so it does not stand on the backward walk that lay chose the code by.
+function checkEncodedFlags(fn MirFunction, lay BlockLayout) returns NameList
+	var problems = NameList.create(0)
+	var entered = FlagsHeldList.filled(fn.blocks.count(), value: FlagsHeld.written)
+	try entered.set(fn.orderAt(0) as Count, value: FlagsHeld.lost) otherwise panic("backend: an entry past the blocks")
+	var settled = false
+	while not settled 'rounds'
+		settled = true
+		problems.clear()
+		for o in 0 upto fn.order.count() 'blocks'
+			let b = fn.orderAt(o) as Count
+			var held = try entered.get(b) otherwise panic("backend: a block past the function's")
+			for k in fn.blockAt(b).first upto fn.blockAt(b).endAt 'instrs'
+				let x = fn.instrAt(k)
+				if readsFlagsOf(x) and (held == FlagsHeld.lost or (held == FlagsHeld.carryAlone and not readsCarryAlone(x))) 'gone'
+					problems.push("block {b}, instruction {k}: it reads flags that the code before it wrote over")
+				end 'gone'
+				if x.ref == MRef.edge 'edge'
+					let target = fn.edgeAt(refIndex(x)).target as Count
+					let before = try entered.get(target) otherwise panic("backend: a block past the function's")
+					let worst = worseFlags(held, other: before)
+					if worst != before 'worse'
+						try entered.set(target, value: worst) otherwise panic("backend: a block past the function's")
+						settled = false
+					end 'worse'
+				end 'edge'
+				held = flagsAfter(fn, lay: lay, b: b, k: k, held: held)
+			end 'instrs'
+		end 'blocks'
+	end 'rounds'
+	return problems
+end 'checkEncodedFlags'
+
+function worseFlags(a FlagsHeld, other FlagsHeld) returns FlagsHeld
+	return a if a.ordinal > other.ordinal else other
+end 'worseFlags'
+
+// flagsAfter is what the flags hold after the code of the instruction k of block b.
+function flagsAfter(fn MirFunction, lay BlockLayout, b Count, k Count, held FlagsHeld) returns FlagsHeld
+	let x = fn.instrAt(k)
+	return match x.kind 'kind'
+		target gives FlagsHeld.lost if isShortZero(fn, lay: lay, k: k) or (k > fn.blockAt(b).first and isOneLea(fn, lay: lay, k: table.predecessor(k))) or isCall(x.form) or isReturn(x.form) else FlagsHeld.written if setsFlags(x.form) else held
+		copy or
+		parallelCopy or
+		spill or
+		reload or
+		restore gives held
+		frameSetup or
+		frameTeardown gives FlagsHeld.lost
+		counter gives counterFlags(fn.arch, held: held)
+	end 'kind'
+end 'flagsAfter'
+
+// counterFlags is what a counter leaves of the flags: x64's inc keeps the carry, and arm64's ldaddal keeps them all.
+function counterFlags(arch ast.TargetArch, held FlagsHeld) returns FlagsHeld
+	return match arch 'arch'
+		x64 gives worseFlags(FlagsHeld.carryAlone, other: held)
+		arm64 gives held
+		wasm32 gives panic("backend: wasm32 has no flags")
+	end 'arch'
+end 'counterFlags'
+
+// readsCarryAlone is whether an x64 instruction that reads the flags reads no more of them than the carry.
+function readsCarryAlone(x MInstr) returns bool
+	if isX64Form(x, form: X64Form.adcRegReg) or isX64Form(x, form: X64Form.sbbRegReg) then return true
+	return (isX64Form(x, form: X64Form.jccRel32) or isX64Form(x, form: X64Form.setccReg) or isX64Form(x, form: X64Form.cmovccRegReg)) and (x.cond == MCond.below or x.cond == MCond.aboveEqual)
+end 'readsCarryAlone'

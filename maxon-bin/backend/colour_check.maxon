@@ -1,6 +1,6 @@
 // The checker of a colouring: it runs the coloured function beside the one colouring was given, on symbols rather than
 // numbers. Each value and each thing a fixed register is given is a token; a register holds a token, a copy moves one,
-// an exchange of three xors swaps two (xor is exact on any two tokens), and what an instruction or a call writes
+// an exchange swaps two (xor is exact on any two tokens), and what an instruction or a call writes
 // without a value is a token of its own. Wherever the original reads a value, a fixed register or an edge's argument,
 // or a block's live values and parameters are entered, the coloured function must hold the same token in the register
 // it reads there. That one test says that no two values live at once share a register, that every fixed constraint
@@ -16,13 +16,21 @@ type ColourCheck
 	// reserved are the registers of the function's architecture that hold the stack and the frame, which no value is
 	// given and nothing fixes.
 	var reserved as RegMask
+	// flags is what the flags of the original hold, and flagsState those of the coloured function; flagsLiveIn is
+	// whether a block may read the flags it is entered with.
+	var flags as Count
+	var flagsState as Count
+	var flagsLiveIn as BoolList
 
-	static function new(regs Count, reserved RegMask) returns ColourCheck
-		var check = ColourCheck{problems: NameList.create(0), content: project.CountList.create(0), hasContent: BoolList.create(0), state: project.CountList.create(0), phys: project.CountList.create(0), next: 0, reserved: reserved}
+	static function new(fn MirFunction) returns ColourCheck
+		let regs = fn.vregCount()
+		var check = ColourCheck{flags: 0, flagsState: 0, flagsLiveIn: BoolList.create(0), problems: NameList.create(0), content: project.CountList.create(0), hasContent: BoolList.create(0), state: project.CountList.create(0), phys: project.CountList.create(0), next: 0, reserved: reservedMask(fn.arch)}
 		table.resetCounts(check.content, n: regs)
 		ir.resetFlags(check.hasContent, n: regs)
 		table.resetCounts(check.state, n: firstVirtual as Count)
 		table.resetCounts(check.phys, n: firstVirtual as Count)
+		var passes = BoolList.create(0)
+		findFlagsLiveIn(fn, liveIn: check.flagsLiveIn, passes: passes)
 		return check
 	end 'new'
 
@@ -51,6 +59,16 @@ type ColourCheck
 		if (try state.get(r) otherwise panic("state: index out of range")) != token then problems.push("{site}: register {r} does not hold {what}")
 	end 'expect'
 
+	// writeFlags is an instruction of the original that writes the flags, or a call, and expectFlags one that reads them.
+	function writeFlags(mutates self)
+		flags = self.fresh()
+		flagsState = flags
+	end 'writeFlags'
+
+	function expectFlags(mutates self, site String)
+		if flags != flagsState then problems.push("{site}: it reads the flags after an instruction colouring inserted wrote over them")
+	end 'expectFlags'
+
 	// enterBlock starts block b with the registers holding new tokens, its live values in their registers and its
 	// parameters given new ones.
 	function enterBlock(mutates self, fn MirFunction, c Colourer, lv Liveness, b Count)
@@ -59,6 +77,7 @@ type ColourCheck
 			try state.set(r, value: token) otherwise panic("state: index out of range")
 			try phys.set(r, value: token) otherwise panic("phys: index out of range")
 		end 'registers'
+		self.writeFlags()
 		let site = "block {b}"
 		for i in lv.liveIn.rowStart(b) upto lv.liveIn.rowEnd(b) 'live'
 			let v = lv.liveIn.entryAt(i)
@@ -77,6 +96,7 @@ type ColourCheck
 
 	// simulate runs an instruction colouring inserted.
 	function simulate(mutates self, y MInstr, site String)
+		if killsFlags(y) then flagsState = self.fresh()
 		if not runMove(state, y: y) then problems.push("{site}: colouring inserted an instruction that is neither a copy nor part of an exchange")
 	end 'simulate'
 
@@ -143,6 +163,7 @@ type ColourCheck
 	// edge checks that an edge's target finds its live values and its parameters' arguments in their registers.
 	function edge(mutates self, fn MirFunction, c Colourer, lv Liveness, e Count, site String)
 		let target = c.origEdgeAt(e).target as Count
+		if (try flagsLiveIn.get(target) otherwise panic("flagsLiveIn: index out of range")) then self.expectFlags(site)
 		for i in lv.liveIn.rowStart(target) upto lv.liveIn.rowEnd(target) 'live'
 			let v = lv.liveIn.entryAt(i)
 			let token = self.contentOf(v, site: site)
@@ -161,6 +182,8 @@ type ColourCheck
 	// instruction checks the instruction y that the original x became, and runs both.
 	function instruction(mutates self, fn MirFunction, c Colourer, lv Liveness, convs Conventions, x MInstr, y MInstr, commuted bool, site String)
 		if x.ref == MRef.edge then self.edge(fn, c: c, lv: lv, e: refIndex(x), site: site)
+		if readsFlagsOf(x) then self.expectFlags(site)
+		if killsFlags(x) then self.writeFlags()
 		if x.kind == MKind.restore 'restore'
 			let token = self.contentOf(vregIndex(x.a), site: site)
 			try state.set(countOfMReg(y.a), value: token) otherwise panic("state: index out of range")
@@ -215,7 +238,7 @@ end 'commutedSlot'
 // checkColouring holds fn, which colourFunction has just coloured with s and c, to the function it was given, and gives
 // what it finds wrong, nothing when the colouring is right.
 function checkColouring(fn MirFunction, s Spiller, c Colourer) returns NameList
-	var check = ColourCheck.new(fn.vregCount(), reserved: reservedMask(fn.arch))
+	var check = ColourCheck.new(fn)
 	for o in 0 upto fn.order.count() 'blocks'
 		let b = fn.order.get(o) as Count
 		check.enterBlock(fn, c: c, lv: s.lv, b: b)

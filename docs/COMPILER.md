@@ -1925,7 +1925,7 @@ counterpart differ in the length bit alone, which `'the x64 256-bit forms encode
 a counterpart of and are rows of their own: `Vperm2i128YmmRegRegRegImm8`, `Vinserti128YmmRegRegRegImm8`, `VpblenddYmmRegRegRegImm8` and `Vbroadcasti128YmmRegRip`. No form reads a 32-byte constant: the
 constants are 16 bytes, a 256-bit one is made of its halves (`vbroadcasti128` of the 16 bytes in both). Every one is compared with the bytes of LLVM's assembler (clang 22, read back with `llvm-objdump`) in
 `maxon-bin/backend/testdata/x64.literal` (at least one line of each, and both prefix lengths), and some are in `maxon-bin/backend/pe.maxtest`. The machine IR's tables know a twin's counterpart (`isa.Form.WideTwin`: `wideTwin` of
-`machine_gen.maxon`), which the exchange of two registers in a function that holds a 256-bit vector uses, and `isExclusiveOr` holds `vxorps`'s on ymm registers too. x64 has 258 forms and `isa.FormRange`, the FormIDs each
+`machine_gen.maxon`), which the exchange of two registers in a function that holds a 256-bit vector uses, and `isExclusiveOr` holds `vxorps`'s on ymm registers too. x64 has 267 forms and `isa.FormRange`, the FormIDs each
 instruction set has, is 512 (arm64's range starts there).
 
 The allocation columns are what the machine IR asks of a form (see "The machine IR"), and the generator refuses a table in
@@ -6714,15 +6714,22 @@ register and takes the function out of SSA form; `Allocator.allocate` runs both 
 - **SSA destruction**: each edge's arguments become one parallel copy before its jump into the registers of the target's
   parameters (a parameter nothing reads gets none), sequenced so no copy overwrites a source another still reads; a cycle
   is broken through a register that holds nothing the copy or the target's live values need, caller-saved first, or, when
-  every register holds one, by exchanging two registers with three xors. A copy whose source and target got one register is
-  dropped, and so is a `copy` whose two sides did.
+  every register holds one, by exchanging two registers (`pushExchange`): x64's general ones with one `xchg`, since three `xor`s would write the flags
+  and a parallel copy may stand between a comparison and the branch that reads it, and x64's vectors and arm64's
+  registers with three exclusive ors, which write none. A copy whose source and target got one register is dropped, and so
+  is a `copy` whose two sides did.
 - **The frame**: the callee-saved registers the function's values were given are `savedRegs`; the encoder pushes them below
   the spill slots in the prologue and pops them before each epilogue, which then drops the frame with `leave`.
 - **The checker** (`checkColouring`, one walk): it runs the coloured function beside the original on tokens: a register holds
   a token, a copy moves one, an exchange swaps two, and what an instruction writes without a value gets a new one. Wherever
   the original reads a value, a fixed register or an edge's argument, or a block's live values and parameters are entered,
   the register the coloured function reads must hold the same token. That says that no two live values share a register,
-  every fixed constraint holds and every edge delivers its arguments.
+  every fixed constraint holds and every edge delivers its arguments. The flags are a token too, so an instruction that
+  colouring inserts between one that writes the flags and one that reads them may not write them.
+- **The flags** (`flags_check.maxon`): with `--verify-ir`, spilling may add no instruction that writes or reads the flags
+  (`FlagEvents`), and `checkEncodedFlags` walks the encoded function forward and refuses a reader of flags that the
+  encoder's own choice (a constant 0 as `xor`, a copy and an addition as one `lea`), a counter or a call wrote over. What
+  writes and what reads them is the columns `setsFlags` and `readsFlags` of the instruction tables.
 
 Measured on the kernels of the allocator study (moves and stack operations per iteration of the inner loop; Maxon's figures
 from the study's kernels, ours from the same shapes in machine IR): a counted loop 0 moves (Maxon 1, Go 1); nested loops 0;
@@ -6769,7 +6776,7 @@ has a twin (`hasVexTwin`) its twin (`vexTwin`), in one pass over the instruction
 float arithmetic, comparisons, conversions and moves, and every vector operation, become `vaddsd`, `vucomisd`, `vpxor`, `vpshufb` and so on. The allocator then sees
 three-operand forms, which reuse no register, and makes no copy of the operand that a two-address form would have overwritten while it lives on (`movaps xmm0, xmm6; pxor
 xmm0, xmm7` is `vpxor xmm0, xmm6, xmm7`), so the allocator itself changed in one place alone: it is told the function's level (`MirFunction.level`, `Colourer.level`)
-for the exchange of two registers it may make by three exclusive ors, which at level avx2 is the twin's (`exchangeForm`), since colouring is where an instruction is
+for the exchange of two vector registers it may make by three exclusive ors, which at level avx2 is the twin's (`exchangeForm`), since colouring is where an instruction is
 made after the pass. `MirFunction.level` is the level that selection took; the SHA-NI forms, which have no twin, stay as they are (a function at level avx2 that uses
 them writes legacy SSE for them: no routine at that level does).
 

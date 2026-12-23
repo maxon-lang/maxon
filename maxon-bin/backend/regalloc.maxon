@@ -24,7 +24,7 @@
 //
 // Then the function leaves SSA form: each edge's arguments become one parallel copy before its jump into the target's
 // parameters' registers, sequenced so no copy overwrites a source another still reads, a cycle broken through a free
-// register or, when every register holds a value, by an exchange of three xors; a copy whose source and target got the
+// register or, when every register holds a value, by an exchange (pushExchange); a copy whose source and target got the
 // same register is dropped.
 
 // ColourResult is what colouring a function wrote: the copies a two-address form needed because its operand lived on,
@@ -1216,6 +1216,7 @@ type Colourer
 				if defines(fn.instrs.get(k)) or fn.instrs.get(k).kind == MKind.restore 'defines'
 					used = used or maskOfMReg(fn.instrs.get(k).a)
 				end 'defines'
+				if isExchange(fn.instrs.get(k)) then used = used or maskOfMReg(fn.instrs.get(k).c)
 			end 'writes'
 			if fn.instrs.get(k).kind == MKind.target then used = used or formWrites(fn.instrs.get(k).form)
 		end 'instrs'
@@ -1338,7 +1339,9 @@ type Allocator
 	var verifies as bool
 
 	static function new(verifies bool, target ast.Target) returns Allocator
-		return Allocator{spiller: Spiller.new(target), colourer: Colourer.new(target.arch), verifies: verifies}
+		var spiller = Spiller.new(target)
+		spiller.notesFlags = verifies
+		return Allocator{spiller: spiller, colourer: Colourer.new(target.arch), verifies: verifies}
 	end 'new'
 
 	// allocate gives every virtual register of fn a physical register, spilling first where the registers do not
@@ -1350,7 +1353,8 @@ type Allocator
 			return exchange(spilled.refusals, value: PressureRefusalList.create(0))
 		end 'refused'
 		if verifies 'pressure'
-			let problems = verifyPressureUnder(fn, convs: spiller.convs)
+			var problems = verifyPressureUnder(fn, convs: spiller.convs)
+			problems.append(spiller.selectedFlags.check(fn))
 			if problems.count() > 0 then panic("backend: {fn.symbol} is spilled wrong: {problems.get(0)}")
 			spiller.clock.lap(EmitPhase.verification)
 		end 'pressure'

@@ -37,12 +37,12 @@ function encodeAt(mutates u CodeUnit, fn MirFunction, mutates lay BlockLayout, k
 			u.asm.useLabel(lay.label(fn, edge: refIndex(fn.instrAt(after))))
 			return table.successor(after)
 		end 'overJump'
-		if isCopyAdded(fn.instrAt(k), add: fn.instrAt(after)) and not lay.flagsLiveAfterAt(after) 'lea'
+		if isOneLea(fn, lay: lay, k: k) 'lea'
 			encodeLeaRegBaseDisp(u.asm.code, dest: generalRegister(fn.instrAt(after).a), base: generalRegister(fn.instrAt(k).b), disp: addedDisp(fn.instrAt(after)))
 			return table.successor(after)
 		end 'lea'
 	end 'pair'
-	if isZeroConstant(fn.instrAt(k)) and not lay.flagsLiveAfterAt(k) 'zero'
+	if isShortZero(fn, lay: lay, k: k) 'zero'
 		let r = generalRegister(fn.instrAt(k).a)
 		encodeXorReg32Reg32(u.asm.code, dest: r, src: r)
 		return after
@@ -55,6 +55,18 @@ end 'encodeAt'
 function isEdgeBranch(x MInstr) returns bool
 	return isX64Form(x, form: X64Form.jccRel32) and x.ref == MRef.edge
 end 'isEdgeBranch'
+
+// isOneLea is whether the instruction k of fn, which is not the last, and the one after it are written as one lea, which
+// leaves the flags as they are.
+function isOneLea(fn MirFunction, lay BlockLayout, k Count) returns bool
+	let after = table.successor(k)
+	return isCopyAdded(fn.instrAt(k), add: fn.instrAt(after)) and not lay.flagsLiveAfterAt(after)
+end 'isOneLea'
+
+// isShortZero is whether the instruction k of fn is a constant 0 written as the short exclusive or, which writes the flags.
+function isShortZero(fn MirFunction, lay BlockLayout, k Count) returns bool
+	return isZeroConstant(fn.instrAt(k)) and not lay.flagsLiveAfterAt(k)
+end 'isShortZero'
 
 // isCopyAdded is whether add adds a constant to the register a copy before it wrote, the copy that allocation makes of
 // a two-address form's operand where the operand lives on.
