@@ -23,6 +23,8 @@ function main() returns ExitCode
 	end 'wait'
 	if not listed(scheduler, g: greenCurrent()) then panic("main's green thread is not on the list of records")
 	checkIdsDistinct(scheduler)
+	// No stop lands from the takes to the spawn (stopHeldOff), so main stays on its processor between them.
+	locksHeldStep(1)
 	var last = noGreen
 	for i in 0 upto workers 'take'
 		last = __Raw.loadWord(made, offset: i * wordBytes)
@@ -31,12 +33,17 @@ function main() returns ExitCode
 	let lastId = idOf(last)
 	// The record taken last is the first of its processor's free records, and nothing runs between the take and the spawn.
 	let again = greenSpawn(__Raw.codeAddress("listedWorker"))
+	locksHeldStep(stepDown)
 	if again != last then panic("the spawn after a take did not reuse its record")
 	if idOf(again) <= lastId then panic("a reused record kept an id of its last green thread: {idOf(again)}, not above {lastId}")
 	greenReady(again)
 	_ = greenAwait(again)
 	checkIdsDistinct(scheduler)
+	// Nor between the read of the thread's context and the end of what takes it: a green thread that is stopped there goes on on
+	// another thread, with the context of one that it does not run on.
+	locksHeldStep(1)
 	let cell = newCell(__Raw.threadContext())
+	locksHeldStep(stepDown)
 	if not listed(scheduler, g: cell) then panic("an awaited cell is not on the list of records")
 	if idOf(cell) != noGreenId then panic("an awaited cell took the id {idOf(cell)}")
 	if __Raw.loadWord(cell, offset: greenCodeOffset) != noGreenCode then panic("an awaited cell runs code")

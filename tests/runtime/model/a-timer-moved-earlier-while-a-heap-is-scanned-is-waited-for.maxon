@@ -83,7 +83,7 @@ function testCrowder(g Count) returns Count
 		// The call keeps the processor and does not look at its heap while another processor's thread takes the mover.
 		testCall(testStartMicros)
 		greenWait(sleeper)
-		expireSleep(__Raw.threadContext(), g: companion)
+		testExpire(companion)
 		_ = greenAwait(companion)
 		// The sleeper's record is given back once the mover, which may still be at its timer, has finished.
 		if eventWait(__Raw.loadWord(shared, offset: testEndedOffset), mode: eventRead, deadline: eventDeadline(hourNanos)) == eventReady then events = __Raw.wrappingAdd(events, right: 1)
@@ -101,12 +101,20 @@ end 'testCrowder'
 
 // testArm arms, on the running processor's heap or where its dead timer is, the timer of a green thread that has not started, which
 // waits for it as one that sleeps does. No stop lands between a read of the thread's context and the end of what takes it (stopHeldOff),
-// here and in testCrowder: a green thread that is stopped there goes on on another thread, with the context of one that it does not run on.
+// here, in testExpire and in testCrowder: a green thread that is stopped there goes on on another thread, with the context of one that it
+// does not run on.
 function testArm(g Count, due Count)
 	locksHeldStep(1)
 	if not greenTimerArm(__Raw.threadContext(), g: g, due: due, checkCancel: false) then panic("a timer was not armed")
 	locksHeldStep(stepDown)
 end 'testArm'
+
+// testExpire ends the sleep of a green thread as a cancel does (expireSleep).
+function testExpire(g Count)
+	locksHeldStep(1)
+	expireSleep(__Raw.threadContext(), g: g)
+	locksHeldStep(stepDown)
+end 'testExpire'
 
 function testMover(g Count) returns Count
 	let shared = greenArgument(g, index: 0)
@@ -116,7 +124,7 @@ function testMover(g Count) returns Count
 		if next != noTimer and __Raw.loadAcquire(heap, offset: procTimerModifiedOffset) == next then break 'scan'
 		__Raw.spinPause()
 	end 'scan'
-	expireSleep(__Raw.threadContext(), g: __Raw.loadWord(shared, offset: testSleeperOffset))
+	testExpire(__Raw.loadWord(shared, offset: testSleeperOffset))
 	if procCount(schedulerOfThread()) > 2 then testCall(testCallMicros)
 	eventSignal(__Raw.loadWord(shared, offset: testEndedOffset))
 	return 0

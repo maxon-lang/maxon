@@ -1,0 +1,87 @@
+// A green thread whose park meets its ready runs on, and is not left on a run queue behind one that goes into a blocking call. In each
+// round main yields until the next turn of its processor is one that looks at the global run queue first, and parks. The round's readier,
+// which spins on another processor until then, readies main as it parks, then yields, which puts it on that queue and wakes no thread,
+// since its own thread is about to look there, and enters the call as soon as it runs again. Main's thread may take the readier from the
+// queue first. If main's green thread waited in runnext, it would then stay behind the call: the readier is pinned to its thread, which
+// runs no other green thread, so that thread hands its processor off, and with a third one idle it goes idle with no look at the runnext
+// of another. The monitor finds a green thread left behind, which is only late, so the counts show that each round ended, and the machine
+// model's look at the scheduler's state shows that none was left.
+//> 32 parks ended by their ready, 32 calls made after a yield
+// model-harness: processors 3 4, steps 6023678
+
+let testRounds = 32 as Count
+
+let testCallMicros = 300 as Count
+
+// testLooks bounds the wait of one party for the other, which no processor may be there to run: the round goes on without it.
+let testLooks = 1000 as Count
+
+// The words the green threads share: main's green thread, how many readiers have started, and how many times main was about to park.
+let testParkerOffset = 0 as Count
+
+let testReadiersOffset = 8 as Count
+
+let testParksOffset = 16 as Count
+
+let testRecordBytes = 24 as Count
+
+function main() returns ExitCode
+	let shared = alloc(testRecordBytes)
+	__Raw.storeWord(shared, offset: testParkerOffset, value: greenCurrent())
+	__Raw.storeWord(shared, offset: testReadiersOffset, value: 0)
+	__Raw.storeWord(shared, offset: testParksOffset, value: 0)
+	var parks = 0 as Count
+	var calls = 0 as Count
+	for round in 1 to testRounds 'rounds'
+		let readier = greenSpawn(__Raw.codeAddress("testReadier"))
+		greenSetArgument(readier, index: 0, value: shared)
+		greenReady(readier)
+		while not testGlobalsTurn() 'turns'
+			greenYield()
+		end 'turns'
+		testUntil(shared, offset: testReadiersOffset, count: round)
+		_ = __Raw.atomicAdd(shared, offset: testParksOffset, value: 1)
+		// The readier's one ready ends this park, whichever comes first, so none is left for the await, which another's ready would break.
+		greenPark(awaitsWaitReason, subject: noParkSubject)
+		parks = __Raw.wrappingAdd(parks, right: 1)
+		calls = __Raw.wrappingAdd(calls, right: greenAwait(readier))
+	end 'rounds'
+	print("{parks} parks ended by their ready, {calls} calls made after a yield\n")
+	free(shared)
+	return 0
+end 'main'
+
+// testGlobalsTurn is whether the next turn of the running thread's processor looks at the global run queue first (globalsTurn). No stop
+// lands between the read of the thread's context and the end of the look (stopHeldOff): a green thread that is stopped there goes on on
+// another thread, with the context of one that it does not run on, whose processor may be none.
+function testGlobalsTurn() returns bool
+	locksHeldStep(1)
+	let turn = globalsTurn(runningProc(__Raw.threadContext()))
+	locksHeldStep(stepDown)
+	return turn
+end 'testGlobalsTurn'
+
+// testReadier readies main as it parks, yields and makes the call, and gives how many it made.
+function testReadier(g Count) returns Count
+	let shared = greenArgument(g, index: 0)
+	_ = schedPin()
+	let round = __Raw.wrappingAdd(__Raw.atomicAdd(shared, offset: testReadiersOffset, value: 1), right: 1)
+	testUntil(shared, offset: testParksOffset, count: round)
+	greenReady(__Raw.loadWord(shared, offset: testParkerOffset))
+	greenYield()
+	enterBlocking()
+	sleepMicros(__Raw.threadContext(), micros: testCallMicros)
+	exitBlocking()
+	schedUnpin()
+	return 1
+end 'testReadier'
+
+// testUntil returns once the word at offset has come to count, or after testLooks looks.
+function testUntil(shared Count, offset Count, count Count)
+	for _ in 0 upto testLooks 'looks'
+		if __Raw.loadAcquire(shared, offset: offset) >= count then return
+		__Raw.spinPause()
+	end 'looks'
+end 'testUntil'
+
+// unsupported-targets: wasm32-wasi
