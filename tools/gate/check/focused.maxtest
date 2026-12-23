@@ -790,14 +790,18 @@ function refusedSource() returns suites.VSCodeSource
 	return suites.VSCodeSource.answered(suites.VSCodeReach.unreachable("connect refused"))
 end 'refusedSource'
 
-function expectPackages(asked Asked, website bool, extension bool)
-	let needs = focusedNeeds(asked.steps, host: asked.run.suite.host, selection: asked.run.selection)
-	if needs.contains(suites.Need.website) != website then panic("{asked.run.allPaths().joined(separator: ", ")} should need website packages: {website}")
-	if needs.contains(suites.Need.extension) != extension then panic("{asked.run.allPaths().joined(separator: ", ")} should need extension packages: {extension}")
+function expectPackages(asked Asked, target String, website bool, extension bool)
+	let host = suites.Host.of(target, table: hosts.fixtureTargets(), hostOnly: true, part: Option.none)
+	let needs = focusedNeeds(asked.steps, host: host, selection: asked.run.selection)
+	if needs.contains(suites.Need.website) != website then panic("{target}: {asked.run.allPaths().joined(separator: ", ")} should need website packages: {website}")
+	if needs.contains(suites.Need.extension) != extension then panic("{target}: {asked.run.allPaths().joined(separator: ", ")} should need extension packages: {extension}")
 end 'expectPackages'
 
 test 'a change to the extension manifest needs both package trees'
-	expectPackages(asking(focusedOn("vscode-extension/package.json"), source: refusedSource()), website: true, extension: true)
+	let asked = asking(focusedOn("vscode-extension/package.json"), source: refusedSource())
+	for target in hosts.fixtureTargets().all 'targets'
+		expectPackages(asked, target: target, website: true, extension: true)
+	end 'targets'
 end 'a change to the extension manifest needs both package trees'
 
 test 'a landing refuses both missing package trees before regeneration or the VS Code probe'
@@ -818,13 +822,15 @@ test 'a recheck needs the packages of a step gained on the rebased tip'
 	for over in ["README.md", path.clone()] 'changes'
 		let r = rebasedPaths(repositoryRoot, own: changedOf(path), over: changedOf(over), resolved: StringArray.create(0))
 		let asked = asking(focusedRebased(r), source: refusedSource())
-		expectPackages(asked, website: over == path, extension: over == path)
+		expectPackages(asked, target: "x64-linux", website: over == path, extension: over == path)
 	end 'changes'
 end 'a recheck needs the packages of a step gained on the rebased tip'
 
 test 'a focused gate that cannot have VS Code leaves install-extension to CI, and says so with the cause'
 	let asked = asking(focusedOn(driverTasksChange), source: refusedSource())
-	expectPackages(asked, website: true, extension: true)
+	// This change selects driver tasks but not extension types. A host without a seed skips driver tasks altogether.
+	expectPackages(asked, target: "x64-linux", website: true, extension: true)
+	expectPackages(asked, target: "arm64-linux", website: true, extension: false)
 	let line = "left to CI: install-extension (connect refused)"
 	if not asked.run.leftToCI().holds("install-extension") then panic("the run does not leave install-extension to CI")
 	if not asked.run.leftLine().holds(line) then panic("the run has no line \"{line}\"")
@@ -846,8 +852,8 @@ end 'a focused gate that can have VS Code leaves nothing to CI'
 // A probe of no repository fails, so a plan that goes through asked nothing.
 test 'a focused gate without driver tasks asks nothing of VS Code'
 	let source = suites.VSCodeSource.probe(noSuchRoot)
-	expectPackages(asking(focusedOn(noDriverTasksChange), source: source), website: false, extension: false)
-	expectPackages(asking(skipping(driverTasksChange, step: suites.driverTasksStep), source: source), website: true, extension: false)
+	expectPackages(asking(focusedOn(noDriverTasksChange), source: source), target: "x64-linux", website: false, extension: false)
+	expectPackages(asking(skipping(driverTasksChange, step: suites.driverTasksStep), source: source), target: "x64-linux", website: true, extension: false)
 end 'a focused gate without driver tasks asks nothing of VS Code'
 
 test 'a probe that fails fails the focused gate before it runs a step'
