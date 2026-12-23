@@ -40,7 +40,8 @@ let compilersFolder = "compilers"
 // no entry.
 let entryMagic = "maxon module cache entry"
 
-let entryFormat = 13 as Count
+// The format covers the digest stored with a lowered definition as well as the layout of the entry.
+let entryFormat = 14 as Count
 
 // A segment's time on the file system says when a compile last wrote it: a compile that hits a record only in segments
 // older than usedRefreshSeconds copies it forward into its own segment (a file outside the store is written again), so
@@ -661,15 +662,18 @@ function addSignature(mutates h table.Hasher, p ast.Project, ms ast.ModuleState,
 	end 'params'
 end 'addSignature'
 
-// addLeafDebug adds to h what a module that copies the leaf f copies with it where the compile keeps spans, which its IR's text
-// does not print: the span of each instruction, which an edit moving the leaf alone does not change; the anchor of each origin by
-// its module's path and its key there, and the site; its debug list, a type and a function by its link name; and in a build given
-// --sanitize the place of each span, which the report of an access that fails in a copy names (opt.sanitize).
+// addLeafDebug adds the debug information copied with the leaf f. Instruction and terminator spans are relative to their
+// anchors, so moving the leaf alone leaves them unchanged. Each origin names its module by path and its anchor by key.
+// Under --sanitize the report of a failed access also names the instruction's place (opt.sanitize).
 function addLeafDebug(mutates h table.Hasher, p ast.Project, ms ast.ModuleState, f ir.IrFunction)
 	h.addCount(f.spans.count())
 	for span in f.spans 'spans'
 		addSpan(h, span: span)
 	end 'spans'
+	h.addCount(f.blocks.count())
+	for i in 0 upto f.blocks.count() 'blocks'
+		addSpan(h, span: ir.termSpanAt(f, b: i))
+	end 'blocks'
 	h.addCount(f.origins.count())
 	for origin in f.origins 'origins'
 		h.addText(p.moduleAt(ast.modIndex(origin.module)).path)

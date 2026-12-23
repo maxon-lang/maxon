@@ -1539,6 +1539,29 @@ test 'an edit of which of two modules functions of one name a copied body calls 
 	expectEdits("cache-namesakes", base: base, top: top, main: main, edits: [BaseEdit.make("a swap of the modules whose functions two copied bodies call", before: base, after: thinCalls("right", second: "lefty"), remakesTop: true)], beside: beside)
 end 'an edit of which of two modules functions of one name a copied body calls remakes the module that copies it'
 
+test 'moving only a copied terminator changes the leaf digest when the build keeps spans'
+	var p = ir.irProject()
+	p.moduleToChange(ast.modIndex(p.rootModule)).anchors = freeze(ast.AnchorTable.of(ast.ParsedModule.new(p.rootModule, files: ast.FileSpanList.create(0))))
+	p.keepsSpans = true
+	let decl = ir.interpFunction(p, name: "one", convs: ir.convs0())
+	var b = ir.FnBuilder.new(decl, name: "one", paramCount: 0)
+	let one = b.constant(1)
+	b.finish(ir.newRet(one))
+	b.f.keepsSpans = true
+	let start = ir.ownSpan(b.f.origins, module: p.rootModule, anchor: ast.moduleTextAnchor, delta: 7)
+	let moved = ir.ownSpan(b.f.origins, module: p.rootModule, anchor: ast.moduleTextAnchor, delta: 8)
+	ir.spanEach(b.f, span: start)
+	var ms = ast.lendProject(p)
+	var before = table.Hasher.new()
+	b.f.blockAt(0).term.span = start
+	addCopied(before, p: p, ms: ms, f: b.f)
+	var after = table.Hasher.new()
+	b.f.blockAt(0).term.span = moved
+	addCopied(after, p: p, ms: ms, f: b.f)
+	ast.giveBack(p, ms: ms)
+	if before.digest().equals(after.digest()) then panic("moving a copied return left the leaf digest unchanged")
+end 'moving only a copied terminator changes the leaf digest when the build keeps spans'
+
 test 'an unexported member that the conformance or the extension of another module meets is read by that module'
 	let base = "export type Box\n\texport var held as Count\n\n\texport static function of(n Count) returns Box\n\t\treturn Box\{held: n\}\n\tend 'of'\n\n\tstatic function fresh() returns Count\n\t\treturn 4\n\tend 'fresh'\n\n\texport function worth() returns Count\n\t\treturn held\n\tend 'worth'\nend 'Box'\n"
 	let top = "interface Maker\n\tstatic function fresh() returns Count\nend 'Maker'\n\nextension base.Box implements Maker\n\texport static function spare() returns Count\n\t\treturn 9\n\tend 'spare'\nend 'Box'\n\nfunction madeBy(x T) uses T returns Count where T implements Maker\n\treturn 5\nend 'madeBy'\n\nexport function two() returns Count\n\tprint(\"\{madeBy(base.Box.of(2))\} \{base.Box.spare()\}\\n\")\n\treturn 1\nend 'two'\n"

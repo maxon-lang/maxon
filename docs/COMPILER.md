@@ -3174,16 +3174,16 @@ or changes a record without naming the store's layout. None of the four makes a 
   the modules; a `basis` row's digest (`basisModuleBasis`, the basis of a checked state, below) is of what the record's store
   writes, every position as its word, since it is compared only at one module's own places, which its checked key fixed.
 - **The summary** of a module, made by its inline, is the digest of its shown text, of its facts, of the IR of its leaves (`opt.Leaves`; `addCopied`:
-  the IR printer's text and what it leaves out, the link name of each function, the identity of each type, the constants, the tables, the
-  kinds of the registers and the convention, `ir.addFunction`) and of the summaries of the modules its stages wait on
+  `ir.addFunction` hashes the instructions, blocks, nested bodies, pools and calling convention directly, with each list's length,
+  each function's link name and each type's identity) and of the summaries of the modules its stages wait on
   (`ast.stageReads`, below in "The modules phase"), with the shown text of each module it names by typealiases of instances alone: what another
   module copies of it, its declarations, layouts, constants, generic and extension bodies and the leaves it inlines, and,
   folded in, what those depend on, so the leaf that an instance in the module copies from a module that only a module it
   names names is in its key with nothing added to the key (the inline reads the leaves of exactly the modules the summaries
-  fold in). In a build that keeps spans the leaves' part also holds what a module that copies a leaf copies with it and the IR's
-  text does not print (`addLeafDebug`): the span of each instruction, the anchor of each of their origins by its module's path and
-  its key there, the debug list, a type by its link name, and under `--sanitize` the place of each span. An edit that only moves
-  a leaf in its file changes none of it, and the summary changes only where the leaf's own IR names a line, as a panic's does.
+  fold in). In a build that keeps spans the leaves' part also holds the debug information copied with the leaf
+  (`addLeafDebug`), including the span of each instruction and terminator relative to its anchor, each anchor by its
+  module's path and its key there, and the debug list, a type by its link name. Moving the leaf alone leaves these
+  unchanged. A panic can name a line in the IR itself, and `--sanitize` also records the place of each instruction span.
   A leaf of a function that the surface hides, or of an instance, is in the summary only where a leaf that another module copies
   names it, itself or through others, and such a hidden function's signature with it, which a call in the copy is made by
   (`leafDigest`). Editing any other body changes the module's key, and its summary only where the edit changes its facts.

@@ -1,15 +1,9 @@
 // The digest of what a function does, which tells two functions apart wherever they were compiled.
 
 // addFunction adds to h all that decides what f and the bodies in it do, and nothing of where it was compiled: a function is named
-// by its link name, a type by its identity (ast.typeIdentityIn), and neither by its handle, which counts the modules. The IR's text
-// alone does not do: it names a function without its module, for a reader, and prints no pool and no convention.
+// by its link name, a type by its identity (ast.typeIdentityIn), and neither by its handle, which counts the modules.
 export function addFunction(mutates h table.Hasher, p ast.Project, ms ast.ModuleState, f IrFunction)
-	h.addText(irText(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, f: f))
-	addParts(h, p: p, ms: ms, f: f)
-end 'addFunction'
-
-// addParts adds to h what the text of f leaves out, and of the bodies in it.
-function addParts(mutates h table.Hasher, p ast.Project, ms ast.ModuleState, f IrFunction)
+	addBody(h, p: p, ms: ms, f: f)
 	h.addBool(f.declIsEnclosing)
 	h.addCount(f.regs.count())
 	for kind in f.regs 'registers'
@@ -45,9 +39,14 @@ function addParts(mutates h table.Hasher, p ast.Project, ms ast.ModuleState, f I
 	addConvention(h, f: f)
 	h.addCount(f.lazyRegions.count())
 	for region in f.lazyRegions 'lazyRegions'
-		h.addText("{region.entry} {region.exit} {region.value} {region.release} {region.releaseExit}")
+		h.addWord64(region.entry as Word64)
+		h.addWord64(region.exit as Word64)
+		h.addWord64(region.value as Word64)
+		h.addWord64(region.release as Word64)
+		h.addWord64(region.releaseExit as Word64)
 	end 'lazyRegions'
 	addTypes(h, p: p, ms: ms, types: f.captureTypes)
+	h.addCount(f.captureOwned.count())
 	for owned in f.captureOwned 'captures'
 		h.addBool(owned)
 	end 'captures'
@@ -56,16 +55,17 @@ function addParts(mutates h table.Hasher, p ast.Project, ms ast.ModuleState, f I
 	addStart(h, p: p, ms: ms, start: f.threadStart)
 	h.addCount(f.bodies.count())
 	for body in f.bodies 'bodies'
-		addParts(h, p: p, ms: ms, f: body)
+		addFunction(h, p: p, ms: ms, f: body)
 	end 'bodies'
-end 'addParts'
+end 'addFunction'
 
 // addConvention adds to h how f is called, how each of its calls passes its arguments, and the marks that the passes and the
 // backend read of it.
 function addConvention(mutates h table.Hasher, f IrFunction)
-	h.addText(table.argsText(f.floatParams, wide: f.wideArgs))
-	h.addText(table.argsText(f.stringParams, wide: f.wideArgs))
-	h.addText(table.argsText(f.ownedParams, wide: f.wideArgs))
+	table.addArgs(h, set: f.floatParams, wide: f.wideArgs)
+	table.addArgs(h, set: f.stringParams, wide: f.wideArgs)
+	table.addArgs(h, set: f.ownedParams, wide: f.wideArgs)
+	h.addBool(f.takesArea)
 	h.addBool(f.floatResult)
 	h.addBool(f.stringResult)
 	h.addBool(f.lendsResult)
@@ -76,13 +76,13 @@ function addConvention(mutates h table.Hasher, f IrFunction)
 	h.addCount(f.callStarts.count())
 	for start in f.callStarts 'calls'
 		h.addCount(start)
-		h.addText(table.argsText(f.floatsAt(start), wide: f.wideArgs))
-		h.addText(table.argsText(f.ownershipAt(start), wide: f.wideArgs))
+		table.addArgs(h, set: f.floatsAt(start), wide: f.wideArgs)
+		table.addArgs(h, set: f.ownershipAt(start), wide: f.wideArgs)
 	end 'calls'
 	h.addCount(f.failStarts.count())
 	for start in f.failStarts 'failures'
 		h.addCount(start)
-		h.addText("{f.failureAt(start)}")
+		h.addWord64(f.failureAt(start) as Word64)
 	end 'failures'
 end 'addConvention'
 
