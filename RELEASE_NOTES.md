@@ -949,6 +949,8 @@ it, so its first build with this release reports none of the changes below. `max
   current elements inside a loop that keeps them in registers.
 - A build from the build cache could accept a program that `maxon check` refuses, as when an edit in one module stopped a
   function from panicking: the executable then died on an illegal instruction.
+- A build from the build cache could keep a sender's old code when an edit made a message of another module start or stop
+  deferring its reply with `reply.later()`: the program then stopped with a deadlock, or its `await` threw `ReplyStopped`.
 - The diagnostics of `maxon test` name your files, where they named copies of them under `.maxon/test/staged/`.
 - `maxon check` of a `.maxproj` or `.maxtasks` file reported `E3001: No 'main' function found`.
 - `maxon check --tests` and `maxon fix` of a project of tests that has no `main` reported `E3001`.
