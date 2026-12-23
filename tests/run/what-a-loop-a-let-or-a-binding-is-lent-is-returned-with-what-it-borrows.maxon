@@ -1,0 +1,119 @@
+// Pins a value that borrows, returned from what a loop, a let or a match stands for: a 'for' over what the caller lends,
+// a let bound to a borrowed result, and a binding of a union held in a local or in a 'consumes' parameter, each over what
+// the caller lends.
+// with: overwrites
+//> alpha in text of its own that is long enough to lie on the heap
+//> gamma in text of its own that is long enough to lie on the heap
+//> alpha in text of its own that is long enough to lie on the heap
+//> alpha in text of its own that is long enough to lie on the heap
+//> alpha in text of its own that is long enough to lie on the heap
+//> gamma in text of its own that is long enough to lie on the heap
+//> alpha in text of its own that is long enough to lie on the heap
+//> gamma in text of its own that is long enough to lie on the heap
+//> alpha in text of its own that is long enough to lie on the heap
+//> gamma in text of its own that is long enough to lie on the heap
+//> 7
+
+typealias Lists = Array with Names
+
+typealias Walk = ArrayIterator with String
+
+typealias Part = ArrayView with String
+
+union Walker
+	one(c Walk)
+	none
+end 'Walker'
+
+type Shelf
+	export var names as Names
+	export var lists as Lists
+
+	static function make() returns Self
+		return Self{names: [long("alpha"), long("beta")], lists: [[long("gamma")]]}
+	end 'make'
+
+	function all() returns borrowed Names
+		return names
+	end 'all'
+
+	// A let of what 'self' lends.
+	function walk() returns Walk
+		let lent = self.all()
+		return try lent.cursor() otherwise panic("empty")
+	end 'walk'
+end 'Shelf'
+
+function looped(shelf Shelf) returns Walk
+	for names in shelf.lists 'lists'
+		return try names.cursor() otherwise panic("empty")
+	end 'lists'
+
+	panic("no list")
+end 'looped'
+
+function sliced(shelf Shelf) returns (Part, Part)
+	let lent = shelf.all()
+	for names in shelf.lists 'lists'
+		return (try lent.slice(0, endIndex: 1) otherwise panic("empty"), try names.slice(0, endIndex: 1) otherwise panic("empty"))
+	end 'lists'
+
+	panic("no list")
+end 'sliced'
+
+function matched(shelf Shelf) returns Walk
+	let walker = Walker.one(try shelf.names.cursor() otherwise panic("empty"))
+	match walker 'held'
+		one(c) then return c.clone()
+		none then panic("none")
+	end 'held'
+end 'matched'
+
+function taken(consumes walker Walker) returns Walk
+	match walker 'held'
+		one(c) then return c.clone()
+		none then panic("none")
+	end 'held'
+end 'taken'
+
+function rewalked(mutates shelf Shelf) returns Walk
+	for mutates names in shelf.lists 'lists'
+		return try names.cursor() otherwise panic("empty")
+	end 'lists'
+
+	panic("no list")
+end 'rewalked'
+
+function fallingBack(shelf Shelf, at ElementIndex) returns Walk
+	let lent = try shelf.lists.get(at) otherwise shelf.names
+	return try lent.cursor() otherwise panic("empty")
+end 'fallingBack'
+
+function shown(text String)
+	print("{text}\n")
+end 'shown'
+
+function main() returns ExitCode
+	let shelf = Shelf.make()
+	var second = Shelf.make()
+	let walk = shelf.walk()
+	let loop = looped(shelf)
+	let slices = sliced(shelf)
+	let copy = matched(shelf)
+	let other = fallingBack(shelf, at: 9)
+	let given = taken(Walker.one(try shelf.names.cursor() otherwise panic("empty")))
+	let changed = rewalked(second)
+	let over = overwrite()
+	shown(walk.current())
+	shown(loop.current())
+	shown(copy.current())
+	shown(other.current())
+	print("{try slices.0.get(0) otherwise "none"}\n")
+	print("{try slices.1.get(0) otherwise "none"}\n")
+	print("{walk.current()}\n")
+	print("{loop.current()}\n")
+	shown(given.current())
+	shown(changed.current())
+	print("{over}\n")
+	return 0
+end 'main'

@@ -47,7 +47,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3926: specs/lent-match-bindings/error.the-subject-is-a-local.maxon:10:24: 'w' lies in the local 'w', which ends when 'made' returns; return a place in a let or a 'mutates' parameter or in 'self', or declare 'returns T' to give a value
+error E3926: specs/lent-match-bindings/error.the-subject-is-a-local.maxon:10:24: 'w' is part of the subject of its 'match': 'text' lies in the local 'text', which ends when 'made' returns; return a place in a let or a 'mutates' parameter or in 'self', or declare 'returns T' to give a value
 ```
 
 <!-- test: error.the-subject-is-a-value-made-here -->
@@ -73,7 +73,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3926: specs/lent-match-bindings/error.the-subject-is-a-value-made-here.maxon:9:24: 'w' lies in the local 'w', which ends when 'made' returns; return a place in a let or a 'mutates' parameter or in 'self', or declare 'returns T' to give a value
+error E3926: specs/lent-match-bindings/error.the-subject-is-a-value-made-here.maxon:9:24: 'w' is part of the subject of its 'match': 'made' returns a borrowed place, and that subject is a value made here, which nothing owns once it returns; return a parameter, or a field or an element of one, or declare 'returns T' to give a value
 ```
 
 <!-- test: error.the-subject-is-a-consumes-parameter -->
@@ -99,7 +99,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3926: specs/lent-match-bindings/error.the-subject-is-a-consumes-parameter.maxon:9:24: 'w' lies in the local 'w', which ends when 'taken' returns; return a place in a let or a 'mutates' parameter or in 'self', or declare 'returns T' to give a value
+error E3926: specs/lent-match-bindings/error.the-subject-is-a-consumes-parameter.maxon:9:24: 'w' is part of the subject of its 'match': 'text' lies in 'text', a 'consumes' parameter, which 'taken' owns and ends when it returns; take 'text' as a let or a 'mutates' parameter, or declare 'returns T' to give a value
 ```
 
 <!-- test: error.the-subject-is-a-for-variable -->
@@ -139,7 +139,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3926: specs/lent-match-bindings/error.the-subject-is-a-for-variable.maxon:19:26: 'w' lies in the local 'w', which ends when 'first' returns; return a place in a let or a 'mutates' parameter or in 'self', or declare 'returns T' to give a value
+error E3926: specs/lent-match-bindings/error.the-subject-is-a-for-variable.maxon:19:26: 'w' is part of the subject of its 'match': 'text' lies in the local 'text', which ends when 'first' returns; return a place in a let or a 'mutates' parameter or in 'self', or declare 'returns T' to give a value
 ```
 
 <!-- test: error.a-binding-of-a-consuming-match -->
@@ -194,7 +194,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3926: specs/lent-match-bindings/error.the-subject-is-a-lent-try-with-a-fallback-made-here.maxon:11:24: 'w' lies in the local 'w', which ends when 'wordsOf' returns; return a place in a let or a 'mutates' parameter or in 'self', or declare 'returns T' to give a value
+error E3926: specs/lent-match-bindings/error.the-subject-is-a-lent-try-with-a-fallback-made-here.maxon:11:24: 'w' is part of the subject of its 'match': 'wordsOf' returns a borrowed place, and what its 'try' falls back to is a value made here, which nothing owns once it returns; leave on a failure, as 'otherwise panic(..)' does, or fall back to a parameter, or a field or an element of one, or declare 'returns T' to give a value
 ```
 
 <!-- test: error.a-binding-returned-as-an-interface-value -->
@@ -274,6 +274,51 @@ error E3926: specs/lent-match-bindings/error.a-cursor-made-from-a-binding.maxon:
 The record is held in place and `self` may lend it, through a binding written `mutates`.
 
 ```maxon
+typealias Word = int(i64.min to i64.max)
+
+type Point
+	export var x as Word
+
+	static function make() returns Self
+		return Self{x: 41}
+	end 'make'
+end 'Point'
+
+union Held
+	some(value Point)
+	nothing
+end 'Held'
+
+type Holder
+	var held as Held
+
+	static function make() returns Self
+		return Self{held: Held.some(Point.make())}
+	end 'make'
+
+	function lent(mutates self) returns borrowed Point
+		match held 'held'
+			some(p) then return p
+			nothing then panic("nothing")
+		end 'held'
+	end 'lent'
+end 'Holder'
+
+function main() returns ExitCode
+	var holder = Holder.make()
+	print("{holder.lent().x}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3926: specs/lent-match-bindings/error.a-plain-binding-returned-from-a-method-that-lends-to-be-changed.maxon:26:24: 'lent' lends a place to be changed, and 'p' is bound without 'mutates', which only reads the payload; write 'mutates p' in the pattern to lend what lies in it
+```
+
+<!-- test: error.a-payload-record-that-holds-a-string-is-lent-to-be-changed -->
+### A record that holds a `String`, itself lent to be changed
+A record with something to drop is not held in place, so no binding of it lends it.
+
+```maxon
 type Point
 	export var x as String
 
@@ -309,7 +354,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3926: specs/lent-match-bindings/error.a-plain-binding-returned-from-a-method-that-lends-to-be-changed.maxon:24:24: 'lent' lends a place to be changed, which lies in 'self', and 'p' lies in 'p'; return a place in 'self', or declare 'returns T' to give a value
+error E3926: specs/lent-match-bindings/error.a-payload-record-that-holds-a-string-is-lent-to-be-changed.maxon:24:24: 'lent' lends a place to be changed, and 'p' is the whole payload, of the type 'Point', which is lent so only where that type is held in place and names no type parameter; lend a field or an element of it, where it has one, or take 'self' as a let to lend it to be read, or declare 'returns T' to give a value
 ```
 
 <!-- test: error.a-plain-binding-in-a-method-that-lends-to-be-changed -->
@@ -346,7 +391,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3926: specs/lent-match-bindings/error.a-plain-binding-in-a-method-that-lends-to-be-changed.maxon:18:24: 'lent' lends a place to be changed, and 'get' lends this one only to be read; lend a place in 'self', or one that a 'mutates self' method lends
+error E3926: specs/lent-match-bindings/error.a-plain-binding-in-a-method-that-lends-to-be-changed.maxon:18:24: 'lent' lends a place to be changed, and 'n' is bound without 'mutates', which only reads the payload; write 'mutates n' in the pattern to lend what lies in it
 ```
 
 <!-- test: error.a-string-payload-itself-is-lent-to-be-changed -->
@@ -381,7 +426,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3926: specs/lent-match-bindings/error.a-string-payload-itself-is-lent-to-be-changed.maxon:16:32: 'lent' lends a place to be changed, which lies in 'self', and 'v' lies in 'v'; return a place in 'self', or declare 'returns T' to give a value
+error E3926: specs/lent-match-bindings/error.a-string-payload-itself-is-lent-to-be-changed.maxon:16:32: 'lent' lends a place to be changed, and 'v' is the whole payload, of the type 'String', which is lent so only where that type is held in place and names no type parameter; lend a field or an element of it, where it has one, or take 'self' as a let and drop 'mutates' to lend it to be read, or declare 'returns T' to give a value
 ```
 
 <!-- test: error.a-string-payload-of-a-boxed-union-is-lent-to-be-changed -->
@@ -418,7 +463,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3926: specs/lent-match-bindings/error.a-string-payload-of-a-boxed-union-is-lent-to-be-changed.maxon:18:35: 'lent' lends a place to be changed, which lies in 'self', and 'v' lies in 'v'; return a place in 'self', or declare 'returns T' to give a value
+error E3926: specs/lent-match-bindings/error.a-string-payload-of-a-boxed-union-is-lent-to-be-changed.maxon:18:35: 'lent' lends a place to be changed, and 'v' is the whole payload, of the type 'String', which is lent so only where that type is held in place and names no type parameter; lend a field or an element of it, where it has one, or take 'self' as a let and drop 'mutates' to lend it to be read, or declare 'returns T' to give a value
 ```
 
 <!-- test: error.an-array-payload-itself-is-lent-to-be-changed -->
@@ -455,7 +500,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3926: specs/lent-match-bindings/error.an-array-payload-itself-is-lent-to-be-changed.maxon:18:32: 'lent' lends a place to be changed, which lies in 'self', and 'v' lies in 'v'; return a place in 'self', or declare 'returns T' to give a value
+error E3926: specs/lent-match-bindings/error.an-array-payload-itself-is-lent-to-be-changed.maxon:18:32: 'lent' lends a place to be changed, and 'v' is the whole payload, of the type 'Array with String', which is lent so only where that type is held in place and names no type parameter; lend a field or an element of it, where it has one, or take 'self' as a let and drop 'mutates' to lend it to be read, or declare 'returns T' to give a value
 ```
 
 <!-- test: error.a-tagged-payload-itself-is-lent-to-be-changed -->
@@ -496,7 +541,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3926: specs/lent-match-bindings/error.a-tagged-payload-itself-is-lent-to-be-changed.maxon:21:32: 'lent' lends a place to be changed, which lies in 'self', and 'v' lies in 'v'; return a place in 'self', or declare 'returns T' to give a value
+error E3926: specs/lent-match-bindings/error.a-tagged-payload-itself-is-lent-to-be-changed.maxon:21:32: 'lent' lends a place to be changed, and 'v' is the whole payload, of the type 'Array with String', which is lent so only where that type is held in place and names no type parameter; lend a field or an element of it, where it has one, or take 'self' as a let and drop 'mutates' to lend it to be read, or declare 'returns T' to give a value
 ```
 
 <!-- test: error.a-niche-payload-itself-is-lent-to-be-changed -->
@@ -533,7 +578,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3926: specs/lent-match-bindings/error.a-niche-payload-itself-is-lent-to-be-changed.maxon:18:32: 'lent' lends a place to be changed, which lies in 'self', and 'v' lies in 'v'; return a place in 'self', or declare 'returns T' to give a value
+error E3926: specs/lent-match-bindings/error.a-niche-payload-itself-is-lent-to-be-changed.maxon:18:32: 'lent' lends a place to be changed, and 'v' is the whole payload, of the type 'Score', which is lent so only where that type is held in place and names no type parameter; lend a field or an element of it, where it has one, or take 'self' as a let and drop 'mutates' to lend it to be read, or declare 'returns T' to give a value
 ```
 
 <!-- test: error.a-scalar-payload-of-a-boxed-union-is-lent-to-be-changed -->
@@ -570,7 +615,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3926: specs/lent-match-bindings/error.a-scalar-payload-of-a-boxed-union-is-lent-to-be-changed.maxon:18:32: 'lent' lends a place to be changed, which lies in 'self', and 'v' lies in 'v'; return a place in 'self', or declare 'returns T' to give a value
+error E3926: specs/lent-match-bindings/error.a-scalar-payload-of-a-boxed-union-is-lent-to-be-changed.maxon:18:32: 'lent' lends a place to be changed, and 'v' is the whole payload, of the type 'Word', which is lent so only where that type is held in place and names no type parameter; lend a field or an element of it, where it has one, or take 'self' as a let and drop 'mutates' to lend it to be read, or declare 'returns T' to give a value
 ```
 
 <!-- test: error.a-generic-payload-itself-is-lent-to-be-changed -->
@@ -607,7 +652,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3926: specs/lent-match-bindings/error.a-generic-payload-itself-is-lent-to-be-changed.maxon:16:32: 'lent' lends a place to be changed, which lies in 'self', and 'v' lies in 'v'; return a place in 'self', or declare 'returns T' to give a value
+error E3926: specs/lent-match-bindings/error.a-generic-payload-itself-is-lent-to-be-changed.maxon:16:32: 'lent' lends a place to be changed, and 'v' is the whole payload, of the type 'T', which is lent so only where that type is held in place and names no type parameter; lend a field or an element of it, where it has one, or take 'self' as a let and drop 'mutates' to lend it to be read, or declare 'returns T' to give a value
 ```
 
 <!-- test: error.a-let-field-of-a-binding-is-lent-to-be-changed -->
@@ -650,7 +695,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3926: specs/lent-match-bindings/error.a-let-field-of-a-binding-is-lent-to-be-changed.maxon:24:34: 'lent' lends a place to be changed, which lies in 'self', and 'r.label' lies in 'r'; return a place in 'self', or declare 'returns T' to give a value
+error E3926: specs/lent-match-bindings/error.a-let-field-of-a-binding-is-lent-to-be-changed.maxon:24:34: 'lent' lends a place to be changed, and 'r.label' lies in the let field 'label', which nothing may change; declare it with 'var', or lend it from a method with a 'let' receiver, which lends it to be read
 ```
 
 <!-- test: error.what-lies-in-a-frozen-payload-is-lent-to-be-changed -->
@@ -693,7 +738,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3926: specs/lent-match-bindings/error.what-lies-in-a-frozen-payload-is-lent-to-be-changed.maxon:24:34: 'lent' lends a place to be changed, which lies in 'self', and 'r.label' lies in 'r'; return a place in 'self', or declare 'returns T' to give a value
+error E3926: specs/lent-match-bindings/error.what-lies-in-a-frozen-payload-is-lent-to-be-changed.maxon:24:34: 'lent' lends a place to be changed, and 'r.label' is part of a frozen value, which nothing changes; return a place outside it, or take 'self' as a let to lend it to be read
 ```
 
 <!-- test: error.a-subject-in-a-parameter-is-lent-to-be-changed -->
@@ -737,7 +782,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3926: specs/lent-match-bindings/error.a-subject-in-a-parameter-is-lent-to-be-changed.maxon:24:34: 'lentFrom' lends a place to be changed, which lies in 'self', and 'r.label' lies in 'r'; return a place in 'self', or declare 'returns T' to give a value
+error E3926: specs/lent-match-bindings/error.a-subject-in-a-parameter-is-lent-to-be-changed.maxon:24:34: 'r' is part of the subject of its 'match': 'lentFrom' lends a place to be changed, which lies in 'self', and 'other.held' lies in 'other'; return a place in 'self', or declare 'returns T' to give a value
 ```
 
 <!-- test: error.the-subject-is-changed-in-the-arm-before-the-return -->
@@ -814,7 +859,6 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3926: specs/lent-match-bindings/error.the-lender-is-changed-while-the-result-is-used.maxon:16:25: 'w' lies in the local 'w', which ends when 'whole' returns; return a place in a let or a 'mutates' parameter or in 'self', or declare 'returns T' to give a value
 error E3186: specs/lent-match-bindings/error.the-lender-is-changed-while-the-result-is-used.maxon:25:2: 'holder' is lent to 'words', which is still used at line 26, so 'holder' cannot be changed or moved here; copy what 'words' is bound to with '.clone()', or change it after the last use of 'words'
 ```
 
@@ -918,7 +962,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3927: specs/lent-match-bindings/error.a-cursor-copied-from-a-binding-borrows-a-local.maxon:15:24: this value borrows what 'c' borrows, which may end before the function returns, so it cannot be returned; make it from a parameter the caller lends
+error E3927: specs/lent-match-bindings/error.a-cursor-copied-from-a-binding-borrows-a-local.maxon:15:24: this value borrows 'names', which ends when the function returns, so it cannot be returned: it would outlive what it borrows; make it from a parameter the caller lends, or use it where 'names' lives
 ```
 
 <!-- test: error.a-mutates-binding-of-a-subject-that-cannot-change -->
@@ -954,5 +998,119 @@ end 'main'
 ```
 ```maxoncstderr
 error E2013: specs/lent-match-bindings/error.a-mutates-binding-of-a-subject-that-cannot-change.maxon:17:8: 'held' cannot be changed because 'held' is a let parameter; write 'mutates' before it to change the caller's value, or copy it into a var
-error E3926: specs/lent-match-bindings/error.a-mutates-binding-of-a-subject-that-cannot-change.maxon:17:33: 'r.label' lies in the local 'r', which ends when 'labelOf' returns; return a place in a let or a 'mutates' parameter or in 'self', or declare 'returns T' to give a value
+```
+
+<!-- test: error.a-mutates-binding-of-a-let-field-in-a-method-that-lends-to-be-changed -->
+### A `mutates` binding of a `let` field, lent to be changed
+The arm cannot be lent the payload, so nothing further is said of what it returns.
+
+```maxon
+typealias Names = Array with String
+
+union Held
+	some(value Names)
+	nothing
+end 'Held'
+
+type Holder
+	let held as Held
+
+	static function make() returns Self
+		return Self{held: Held.some(["a"])}
+	end 'make'
+
+	function element(mutates self) returns borrowed String
+		match held 'held'
+			some(mutates n) then return try n.get(0) otherwise panic("range")
+			nothing then panic("nothing")
+		end 'held'
+	end 'element'
+
+	function whole(mutates self) returns borrowed Names
+		match held 'held'
+			some(mutates n) then return n
+			nothing then panic("nothing")
+		end 'held'
+	end 'whole'
+end 'Holder'
+
+function main() returns ExitCode
+	var holder = Holder.make()
+	print("{holder.element()}\n")
+	print("{holder.whole().count()}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E2013: specs/lent-match-bindings/error.a-mutates-binding-of-a-let-field-in-a-method-that-lends-to-be-changed.maxon:18:9: 'held' is a let field and cannot be changed in place; declare it with 'var'
+error E2013: specs/lent-match-bindings/error.a-mutates-binding-of-a-let-field-in-a-method-that-lends-to-be-changed.maxon:25:9: 'held' is a let field and cannot be changed in place; declare it with 'var'
+```
+
+<!-- test: error.the-subject-is-what-a-call-lends-from-a-default -->
+### The subject is lent from an argument a call leaves out
+The default is made in the function, and the subject may lie in it.
+
+```maxon
+union Text
+	words(value String)
+	blank
+end 'Text'
+
+function shared(text Text = Text.words("made")) returns borrowed Text
+	return text
+end 'shared'
+
+function wordsOf() returns borrowed String
+	match shared() 'held'
+		words(w) then return w
+		blank then panic("blank")
+	end 'held'
+end 'wordsOf'
+
+function main() returns ExitCode
+	print("{wordsOf()}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3926: specs/lent-match-bindings/error.the-subject-is-what-a-call-lends-from-a-default.maxon:13:24: 'w' is part of the subject of its 'match': 'wordsOf' returns a borrowed place, and 'shared' may return a place in its parameter 'text', which this call leaves out: its default is made here, and nothing owns it once 'wordsOf' returns; pass 'text' a place 'wordsOf' was lent, or declare 'returns T' to give a value
+```
+
+<!-- test: error.a-view-that-carries-what-a-binding-borrows-of-a-local -->
+### A view made from a cursor a binding holds, of a local
+The view carries what the cursor borrows, which is what the subject borrows.
+
+```maxon
+typealias Names = Array with String
+
+typealias Walk = ArrayIterator with String
+
+typealias Part = ArrayView with String
+
+union Walker
+	one(c Walk)
+	none
+end 'Walker'
+
+function rest(c Walk, of Names) returns Part
+	print("{c.current()}\n")
+	return try of.slice(0, endIndex: 1) otherwise panic("range")
+end 'rest'
+
+function firstOf(names Names) returns borrowed String
+	let made = ["a"] as Names
+	let walker = Walker.one(try made.cursor() otherwise panic("empty"))
+	match walker 'held'
+		one(c) then return try rest(c, of: names).get(0) otherwise panic("range")
+		none then panic("none")
+	end 'held'
+end 'firstOf'
+
+function main() returns ExitCode
+	print("{firstOf(["b"])}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3926: specs/lent-match-bindings/error.a-view-that-carries-what-a-binding-borrows-of-a-local.maxon:22:22: 'c' is part of the subject of its 'match': 'made' lies in the local 'made', which ends when 'firstOf' returns; return a place in a let or a 'mutates' parameter or in 'self', or declare 'returns T' to give a value
 ```

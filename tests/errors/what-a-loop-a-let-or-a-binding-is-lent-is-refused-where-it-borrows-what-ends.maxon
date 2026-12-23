@@ -1,0 +1,91 @@
+// A value that borrows, returned from what a loop, a let or a match stands for, is refused where that is a local, a value
+// made in the function, or a payload that a 'match consumes' gives its arm.
+typealias Names = Array with String
+
+typealias Lists = Array with Names
+
+typealias Walk = ArrayIterator with String
+
+typealias Part = ArrayView with String
+
+union Held
+	some(value Names)
+	nothing
+end 'Held'
+
+function looped() returns Walk
+	let lists = [["a"]] as Lists
+	for names in lists 'lists'
+		return try names.cursor() otherwise panic("empty")
+	end 'lists'
+
+	panic("no list")
+end 'looped'
+
+function looping() returns Walk
+	for names in [["a"]] as Lists 'lists'
+		return try names.cursor() otherwise panic("empty")
+	end 'lists'
+
+	panic("no list")
+end 'looping'
+
+function walkedOut(lists Lists) returns Walk
+	var all = lists.clone()
+	for names in all.drain() 'lists'
+		return try names.cursor() otherwise panic("empty")
+	end 'lists'
+
+	panic("no list")
+end 'walkedOut'
+
+function first(lists Lists) returns borrowed Names
+	return try lists.get(0) otherwise panic("empty")
+end 'first'
+
+function ofALet() returns Walk
+	let lists = [["a"]] as Lists
+	let lent = first(lists)
+	return try lent.cursor() otherwise panic("empty")
+end 'ofALet'
+
+function fallingBack(lists Lists) returns Walk
+	let made = ["b"] as Names
+	let lent = try lists.get(0) otherwise made
+	return try lent.cursor() otherwise panic("empty")
+end 'fallingBack'
+
+function viewOfALocalUnion() returns Part
+	let held = Held.some(["a"])
+	match held 'held'
+		some(n) then return try n.slice(0, endIndex: 1) otherwise panic("empty")
+		nothing then panic("nothing")
+	end 'held'
+end 'viewOfALocalUnion'
+
+function ofAConsumedPayload(consumes held Held) returns Walk
+	match consumes held 'held'
+		some(n) then return try n.cursor() otherwise panic("empty")
+		nothing then panic("nothing")
+	end 'held'
+end 'ofAConsumedPayload'
+
+function ofAConsumedSubject(consumes held Held) returns Walk
+	match held 'held'
+		some(n) then return try n.cursor() otherwise panic("empty")
+		nothing then panic("nothing")
+	end 'held'
+end 'ofAConsumedSubject'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+
+// expect-error: E3927 at 19:20 containing borrows 'lists'
+// expect-error: E3927 at 27:20 containing cannot follow
+// expect-error: E3927 at 36:20 containing borrows 'names'
+// expect-error: E3927 at 49:18 containing borrows 'lists'
+// expect-error: E3927 at 55:18 containing borrows 'made'
+// expect-error: E3927 at 61:29 containing borrows 'held'
+// expect-error: E3927 at 68:29 containing borrows 'n'
+// expect-error: E3927 at 75:29 containing borrows 'held'
