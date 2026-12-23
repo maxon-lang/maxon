@@ -4710,7 +4710,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3927: specs/borrow-liveness/error.a-lent-tuple-cannot-give-a-view-of-a-local-array.maxon:13:45: this value borrows 'local', which ends when the function returns, so it cannot be returned: it would outlive what it borrows; make it from a parameter the caller lends, or use it where 'local' lives
+error E3927: specs/borrow-liveness/error.a-lent-tuple-cannot-give-a-view-of-a-local-array.maxon:13:45: 'local' lies in the local 'local', which ends when 'pair' returns; return a place in a let or a 'mutates' parameter or in 'self', or declare 'returns T' to give a value
 ```
 
 <!-- test: error.a-generic-borrowed-result-lent-from-a-view-holds-the-array -->
