@@ -183,6 +183,10 @@ end 'run'
 // (its fuzzSeedDeadlineMs), so that the worker's bound ends a hung seed before this one ends the shard.
 let shardSeedDeadlineMs = 120000 as Count
 
+// shardSetupDeadlineMs is how long a shard is given beside its seeds' time: twice what the fuzz command gives a worker before
+// its first seed (its fuzzSetupDeadlineMs), which a shard of few seeds would else not have.
+let shardSetupDeadlineMs = 600000 as Count
+
 // runShard runs fuzz over the shard's seeds, its standard output into its log and then its standard error, and gives its exit
 // code.
 function runShard(consumes compiler String, consumes flags StringArray, consumes shard Shard, consumes out String) returns ExitInt
@@ -196,7 +200,7 @@ function runShard(consumes compiler String, consumes flags StringArray, consumes
 	arguments.push("--count={shard.count}")
 	arguments.push("--keep={keepPath(out, shard: shard.number)}")
 	let logFile = try FilePath.from(log) otherwise return notStarted
-	let shardDeadlineMs = try (shard.count * shardSeedDeadlineMs) as WaitDeadlineMs otherwise panic("fuzzshards: a shard of {shard.count} seeds has no deadline")
+	let shardDeadlineMs = try (shardSetupDeadlineMs + shard.count * shardSeedDeadlineMs) as WaitDeadlineMs otherwise panic("fuzzshards: a shard of {shard.count} seeds has no deadline")
 	var config = Configuration.create(Executable.name(compiler.clone()), deadline: shardDeadlineMs)
 	config.arguments = arguments
 	config.standardOutput = OutputDestination.file(logFile)
@@ -286,7 +290,8 @@ function keptOf(name String) returns Kept
 	return Kept.unknown
 end 'keptOf'
 
-// The forms are the one file, the directory of a program of several files, its one-module twin and its edited program.
+// The forms are the one file, the directory of a program of several files, its one-module twin, its edited program and each
+// variant of it that a lane compiled.
 function seedNamed(name String, prefix String) returns Option with Count
 	let afterPrefix = try name.cutPrefix(prefix) otherwise return Option.none
 	for form in [".maxon", "", "-joined.maxon", "-edited"] 'forms'
@@ -294,8 +299,19 @@ function seedNamed(name String, prefix String) returns Option with Count
 		let seed = try Count.fromDigits(digits) otherwise continue 'forms'
 		return Option.some(seed)
 	end 'forms'
-	return Option.none
+	return variantSeed(afterPrefix)
 end 'seedNamed'
+
+// variantSeed is the seed of what follows the prefix in the name of a variant, `<N>-variant<K>.maxon`.
+function variantSeed(ending String) returns Option with Count
+	let numbers = try ending.cutSuffix(".maxon") otherwise return Option.none
+	let parts = numbers.split("-variant")
+	if parts.count() != 2 then return Option.none
+	let variant = try Count.fromDigits(parts.get(1)) otherwise return Option.none
+	let seed = try Count.fromDigits(parts.get(0)) otherwise return Option.none
+	if variant < 1 then return Option.none
+	return Option.some(seed)
+end 'variantSeed'
 
 // seedOfLine is the seed of a line of a shard's log that names a failing one, `seed <N>: ...`.
 function seedOfLine(line String) returns Option with Count

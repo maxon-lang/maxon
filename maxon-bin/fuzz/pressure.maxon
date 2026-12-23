@@ -1,0 +1,973 @@
+// Shapes of register pressure, which take the place of the crowded loop on some seeds (crowd.maxon): many values live at once,
+// loops in nests, values turned round or copied to several variables, guarded blocks that assign many variables, divisions and
+// shifts by variables and calls, of integers, of floats or of both. Every variable ends in a printed fold.
+//
+// No shape may be refused for the registers (E5001), which holds a loop as written, with its calls as calls, to the registers
+// of each target. So a loop's body names a few variables of a class between two calls, across which whatever is not read again
+// before the next call is in memory. Optimized, the calls of the leaves are copies,
+// so every variable a loop names is wanted in a register at once. Code outside a loop has no such limit. A loop's bound is no
+// constant, which would have the loop unrolled.
+//
+// `crowdCall` calls itself on a branch that no value takes, so it stays a call where the leaves are copied.
+//
+// The integers stay far below 2^24, which the fold keeps. The floats start as whole numbers from 0 and below
+// initialBound, and every operation on such numbers, and on an integer masked below it, gives one again, so each result is
+// exact and none is a NaN.
+
+export enum PressureFamily
+	general
+	floats
+	mixed
+	rotation
+	divided
+end 'PressureFamily'
+
+// WidthTier is a tier of how many variables a class has: about the registers x64 has, past them, or past arm64's.
+enum WidthTier
+	edge
+	wide
+	widest
+end 'WidthTier'
+
+let edgeVariables = 13 as Count
+
+let edgeExtra = 4 as Count
+
+let wideVariables = 22 as Count
+
+let wideExtra = 9 as Count
+
+let widestVariables = 34 as Count
+
+let widestExtra = 11 as Count
+
+let dividedLoopsLeast = 3 as Count
+
+let dividedLoopsExtra = 3 as Count
+
+// A turnover makes a few variables ahead of its choice and ends a few after it. The counts are this low because with one or
+// two more ended, E5001 refuses some rows of loops of which each alone fits the registers of x64.
+let madeLeast = 2 as Count
+
+let madeExtra = 2 as Count
+
+let endedCount = 3 as Count
+
+// heldChance is how often a program with integers has a pair of held nests among its nests.
+let heldChance = 60 as Count
+
+// The constants and accumulators of a held nest are together more than the registers of any target.
+let heldConstantsLeast = 20 as Count
+
+let heldConstantsExtra = 6 as Count
+
+let heldCarriedLeast = 6 as Count
+
+let heldCarriedExtra = 4 as Count
+
+// A read set no greater than this is every variable.
+let readsAllUpTo = 16 as Count
+
+// stretchNamesLeast to stretchNamesLeast + stretchNamesExtra - 1 variables of a class are named in one stretch of a loop, few
+// enough that it fits the registers of x64, the fewest of any target, beside the counters and bounds of the loops around it.
+let stretchNamesLeast = 4 as Count
+
+let stretchNamesExtra = 4 as Count
+
+// A stretch of a program of both classes names fewer of each, since it names two.
+let mixedNamesExtra = 2 as Count
+
+let stretchStatementsLeast = 2 as Count
+
+let stretchStatementsExtra = 4 as Count
+
+let nestsLeast = 3 as Count
+
+// A pair of held nests takes the place of two others.
+let nestsBesideHeldLeast = 1 as Count
+
+let nestsExtra = 4 as Count
+
+let depthLeast = 2 as Count
+
+let depthExtra = 3 as Count
+
+// wideChance is how often a block that assigns many variables stands before a nest.
+let wideChance = 35 as Count
+
+// sharedChance is how often such a block gives a variable the one value it gives to several, and clearedChance the difference
+// of a variable from itself.
+let sharedChance = 35 as Count
+
+let clearedChance = 10 as Count
+
+// spreadClearsChance is how often a spread is such a difference, and not a value for several variables.
+let spreadClearsChance = 35 as Count
+
+// counterChance is how often an operand is the counter of its loop.
+let counterChance = 10 as Count
+
+// xorChance is how often two integers are combined with no arithmetic.
+let xorChance = 60 as Count
+
+// leaveChance is how often a guarded block that may leave its loop does, and breakChance how often it does by `break`.
+let leaveChance = 20 as Count
+
+let breakChance = 40 as Count
+
+// coupledChance is how often a stretch of both classes moves a value of one by the other.
+let coupledChance = 40 as Count
+
+// variableTripsChance is how often a loop's trips are made from a variable.
+let variableTripsChance = 30 as Count
+
+// evenChance is of a choice with no side to favour.
+let evenChance = 50 as Count
+
+// largerCalleeChance is how often a call is of a function other than a leaf, and stayingCalleeChance how often it is of the one
+// that stays a call, where it may be.
+let largerCalleeChance = 45 as Count
+
+let stayingCalleeChance = 20 as Count
+
+// sweptChance is how often the outermost loop of a nest names every variable.
+let sweptChance = 40 as Count
+
+// The callee that loops and divides takes this many arguments and more.
+let foldArgumentsLeast = 6 as Count
+
+let foldArgumentsExtra = 5 as Count
+
+let comparisons = 5 as Count
+
+// The masks of an integer's operands, which keep every result below 2^18.
+let lowWord = 65535 as Count
+
+let lowDozen = 4095 as Count
+
+let factorMask = 1023 as Count
+
+let smallMask = 255 as Count
+
+// foldMask keeps the low bits of the integer fold, which the multiplier, being odd, permutes.
+let foldMask = 16777215 as Count
+
+let foldMultiplier = 31 as Count
+
+// A variable starts as `s` xor a number under initialBound.
+let initialBound = 4096 as Count
+
+// IntForm is a form of arithmetic on two integers. The masks keep a difference from 0 and a divisor from 1.
+enum IntForm
+	sum
+	difference
+	product
+	quotient
+	remainder
+end 'IntForm'
+
+// FloatForm is a form of one float made of others, which gives a whole number from 0 and no greater than the greatest it
+// takes.
+enum FloatForm
+	mean
+	difference
+	greater
+	lesser
+	quotient
+	part
+end 'FloatForm'
+
+// StatementKind is a kind of statement of a stretch.
+enum StatementKind
+	computes
+	turns
+	spreads
+	divides
+	shifts
+	guards
+	matches
+	calls
+end 'StatementKind'
+
+// statementWeight is how often a stretch of the family writes a statement of the kind, out of the sum over the kinds.
+function statementWeight(kind StatementKind, family PressureFamily) returns Count
+	let turning = family == PressureFamily.rotation
+	return match kind 'kind'
+		computes gives 10 if turning else 34
+		turns gives 45 if turning else 14
+		spreads gives 20 if turning else 10
+		divides gives 2 if turning else 10
+		shifts gives 2 if turning else 8
+		guards gives 14 if turning else 12
+		matches gives 4 if turning else 5
+		calls gives 3 if turning else 7
+	end 'kind'
+end 'statementWeight'
+
+typealias NameSet = table.StringMap with bool
+
+// Bank is the variables of one class that `crowd` holds, named by the letter and their number, with which of them something
+// assigns.
+type Bank
+	var letter as String
+	var count as Count
+	var written as NameSet
+
+	static function make(consumes letter String, count Count) returns Bank
+		return Bank{letter: letter, count: count, written: NameSet.new()}
+	end 'make'
+
+	function name(i Count) returns String
+		return "{letter}{i}"
+	end 'name'
+
+	// assigned is the name of a variable that the statement being written assigns.
+	function assigned(mutates self, name String) returns String
+		written.insert(name.clone(), value: true)
+		return name.clone()
+	end 'assigned'
+
+	function names(of project.CountList) returns StringList
+		var out = StringList.create(0)
+		for i in of 'each'
+			out.push(self.name(i))
+		end 'each'
+		return out
+	end 'names'
+
+	// foldSteps gives a total of the class every variable in turn: `t` of the integers and `tf` of the floats.
+	function foldSteps(isFloat bool) returns StringList
+		var steps = StringList.create(0)
+		for i in 0 upto count 'each'
+			let held = self.name(i)
+			steps.push("tf + {held} * {table.successor(i)}.0" if isFloat else "((t {kwAnd} {foldMask}) * {foldMultiplier}) {kwXor} {held}")
+		end 'each'
+		return steps
+	end 'foldSteps'
+end 'Bank'
+
+// Reads is the variables of each class that a nest or a stretch of one names.
+type Reads
+	var ints as project.CountList
+	var floats as project.CountList
+
+	static function make(consumes ints project.CountList, consumes floats project.CountList) returns Reads
+		return Reads{ints: ints, floats: floats}
+	end 'make'
+end 'Reads'
+
+// Window is the names a stretch may use, the counter of its loop, and the loop it may leave early.
+type Window
+	var ints as StringList
+	var floats as StringList
+	var leaves as Option with String
+	var counter as String
+
+	static function make(consumes ints StringList, consumes floats StringList, consumes leaves Option with String, consumes counter String) returns Window
+		return Window{ints: ints, floats: floats, leaves: leaves, counter: counter}
+	end 'make'
+
+	function names(isFloat bool) returns borrowed StringList
+		if isFloat then return floats
+		return ints
+	end 'names'
+end 'Window'
+
+type Pressure
+	var rng as Rand
+	var family as PressureFamily
+	var ints as Bank
+	var floats as Bank
+	var out as StringList
+	var indent as Count
+	var labels as Count
+	var arguments as Count
+
+	static function new(consumes rng Rand, family PressureFamily) returns Pressure
+		var drawn = rng
+		let intCount = intVariables(drawn, family: family)
+		let floatCount = floatVariables(drawn, family: family)
+		let arguments = drawn.atLeast(foldArgumentsLeast, extra: foldArgumentsExtra)
+		return Pressure{rng: drawn, family: family, ints: Bank.make("v", count: intCount), floats: Bank.make("f", count: floatCount), out: StringList.create(0), indent: 1, labels: 0, arguments: arguments}
+	end 'new'
+
+	function line(mutates self, text String)
+		out.push("{tabs(indent)}{text}")
+	end 'line'
+
+	function number(mutates self) returns Count
+		labels = table.successor(labels)
+		return labels
+	end 'number'
+
+	// open begins a block that header starts, under a new label of the letter, and gives the label.
+	function open(mutates self, header String, letter String) returns String
+		let label = "{letter}{self.number()}"
+		self.line("{header} '{label}'")
+		indent = table.successor(indent)
+		return label
+	end 'open'
+
+	function close(mutates self, label String)
+		indent = table.predecessor(indent)
+		self.line("{kwEnd} '{label}'")
+	end 'close'
+
+	// some is k of the items in a random order, or all of them where there are fewer.
+	function some(mutates self, items project.CountList, k Count) returns project.CountList
+		let order = self.rng.perm(items.count())
+		var drawn = project.CountList.create(0)
+		for i in 0 upto min(k, items.count()) 'drawn'
+			drawn.push(try items.get(try order.get(i) otherwise panic("fuzz: a permutation short of its items")) otherwise panic("fuzz: a permutation past its items"))
+		end 'drawn'
+		return drawn
+	end 'some'
+
+	function any(mutates self, names StringList) returns String
+		return chosen(self.rng, from: names)
+	end 'any'
+
+	// readSet is which of the variables of a class that holds count of them a nest names: all where they are few, and else a
+	// part, so that others stay idle.
+	function readSet(mutates self, count Count) returns project.CountList
+		if count <= readsAllUpTo then return table.placesUpTo(count)
+		let least = 30 as Count
+		let extra = 45 as Count
+		let share = self.rng.atLeast(least, extra: extra)
+		let size = (try count * share otherwise panic("fuzz: a read set past memory")) / 100
+		return self.some(table.placesUpTo(count), k: max(size, readsAllUpTo / 2))
+	end 'readSet'
+
+	function window(mutates self, read Reads, leaves Option with String, counter String) returns Window
+		let extra = mixedNamesExtra if family == PressureFamily.mixed else stretchNamesExtra
+		let intCount = self.rng.atLeast(stretchNamesLeast, extra: extra)
+		let drawnInts = self.some(read.ints, k: intCount)
+		let floatCount = self.rng.atLeast(stretchNamesLeast, extra: extra)
+		let drawnFloats = self.some(read.floats, k: floatCount)
+		return Window.make(ints.names(drawnInts), floats: floats.names(drawnFloats), leaves: leaves.clone(), counter: counter.clone())
+	end 'window'
+
+	// floatTurn is whether the next statement is one of floats.
+	function floatTurn(mutates self) returns bool
+		return match family 'family'
+			floats gives true
+			mixed gives self.rng.chance(evenChance)
+			general or
+			rotation or
+			divided gives false
+		end 'family'
+	end 'floatTurn'
+
+	function comparison(mutates self, names StringList) returns String
+		return "{self.any(names)} {comparisonOp(self.rng.pick(comparisons))} {self.any(names)}"
+	end 'comparison'
+
+	// operand is a name of the window, or the counter of its loop where the class is the integers'.
+	function operand(mutates self, w Window, isFloat bool) returns String
+		if isFloat then return self.any(w.floats)
+		if self.rng.chance(counterChance) then return w.counter.clone()
+		return self.any(w.ints)
+	end 'operand'
+
+	// assigned is the name, of the class, that the statement being written assigns.
+	function assigned(mutates self, name String, isFloat bool) returns String
+		if isFloat then return floats.assigned(name)
+		return ints.assigned(name)
+	end 'assigned'
+
+	function target(mutates self, w Window, isFloat bool) returns String
+		let name = self.any(w.names(isFloat))
+		return self.assigned(name, isFloat: isFloat)
+	end 'target'
+
+	function intArithmetic(mutates self, form IntForm, b String, c String) returns String
+		return match form 'form'
+			sum gives "({b} {kwAnd} {lowWord}) + ({c} {kwAnd} {lowDozen})"
+			difference gives "(({b} {kwAnd} {lowWord}) + {table.successor(lowWord)}) - ({c} {kwAnd} {lowWord})"
+			product gives "({b} {kwAnd} {factorMask}) * ({c} {kwAnd} {smallMask})"
+			quotient gives "{b} / (({c} {kwAnd} 7) + 1)"
+			remainder gives "{b} mod (({c} {kwAnd} 31) + 1)"
+		end 'form'
+	end 'intArithmetic'
+
+	function division(mutates self) returns IntForm
+		return chosen(self.rng, from: [IntForm.quotient, IntForm.remainder])
+	end 'division'
+
+	function floatArithmetic(mutates self, form FloatForm, b String, c String) returns String
+		return match form 'form'
+			mean gives "floor(({b} + {c}) * 0.5)"
+			difference gives "abs({b} - {c})"
+			greater gives "max({b}, {c})"
+			lesser gives "min({b}, {c})"
+			quotient gives "floor({b} / ({c} + 1.0))"
+			part gives "floor({b} * 0.75)"
+		end 'form'
+	end 'floatArithmetic'
+
+	// compute assigns a variable from two others.
+	function compute(mutates self, w Window, isFloat bool)
+		let b = self.operand(w, isFloat: isFloat)
+		let c = self.operand(w, isFloat: isFloat)
+		let into = self.target(w, isFloat: isFloat)
+		if isFloat 'float'
+			let form = chosen(self.rng, from: FloatForm.allCases)
+			self.line("{into} = {self.floatArithmetic(form, b: b, c: c)}")
+		end 'float' else if self.rng.chance(xorChance) 'xor'
+			self.line("{into} = {b} {kwXor} {c}")
+		end 'xor' else 'arithmetic'
+			let form = chosen(self.rng, from: [IntForm.sum, IntForm.difference, IntForm.product])
+			self.line("{into} = {self.intArithmetic(form, b: b, c: c)}")
+		end 'arithmetic'
+	end 'compute'
+
+	// turn gives each of a few variables the value of the next round, by a temporary.
+	function turn(mutates self, w Window, isFloat bool)
+		let names = w.names(isFloat)
+		let order = self.rng.perm(names.count())
+		var turned = StringList.create(0)
+		for i in 0 upto min(self.rng.atLeast(2, extra: 3), names.count()) 'turned'
+			let at = try order.get(i) otherwise panic("fuzz: a permutation short of its names")
+			turned.push((try names.get(at) otherwise panic("fuzz: a permutation past its names")).clone())
+		end 'turned'
+		if turned.count() < 2 then return
+		let kept = "t{self.number()}"
+		self.line("{kwLet} {kept} = {turned.get(0)}")
+		for i in 1 upto turned.count() 'next'
+			let previous = try turned.get(table.predecessor(i)) otherwise panic("fuzz: a turn past its names")
+			let into = self.assigned(previous, isFloat: isFloat)
+			self.line("{into} = {turned.get(i)}")
+		end 'next'
+		let last = try turned.get(table.predecessor(turned.count())) otherwise panic("fuzz: a turn of no names")
+		let into = self.assigned(last, isFloat: isFloat)
+		self.line("{into} = {kept}")
+	end 'turn'
+
+	// spread gives one value to several variables, or a variable the difference of another from itself.
+	function spread(mutates self, w Window, isFloat bool)
+		let value = self.operand(w, isFloat: isFloat)
+		let differ = "-" if isFloat else kwXor
+		if self.rng.chance(spreadClearsChance) 'self'
+			self.line("{self.target(w, isFloat: isFloat)} = {value} {differ} {value}")
+		end 'self' else 'copies'
+			for _ in 0 upto self.rng.atLeast(2, extra: 2) 'each'
+				self.line("{self.target(w, isFloat: isFloat)} = {value}")
+			end 'each'
+		end 'copies'
+	end 'spread'
+
+	function divide(mutates self, w Window, isFloat bool)
+		let b = self.operand(w, isFloat: isFloat)
+		let c = self.operand(w, isFloat: isFloat)
+		let into = self.target(w, isFloat: isFloat)
+		if isFloat 'float'
+			self.line("{into} = {self.floatArithmetic(FloatForm.quotient, b: b, c: c)}")
+		end 'float' else 'int'
+			let form = self.division()
+			self.line("{into} = {self.intArithmetic(form, b: b, c: c)}")
+		end 'int'
+	end 'divide'
+
+	function shift(mutates self, w Window, isFloat bool)
+		let b = self.operand(w, isFloat: isFloat)
+		let c = self.operand(w, isFloat: isFloat)
+		let into = self.target(w, isFloat: isFloat)
+		if isFloat 'float'
+			self.line("{into} = {self.floatArithmetic(FloatForm.part, b: b, c: c)}")
+		end 'float' else if self.rng.chance(evenChance) 'right'
+			self.line("{into} = {b} {kwShr} ({c} {kwAnd} 15)")
+		end 'right' else 'left'
+			self.line("{into} = ({b} {kwAnd} {factorMask}) {kwShl} ({c} {kwAnd} 7)")
+		end 'left'
+	end 'shift'
+
+	// guarded assigns under a comparison, and in an innermost loop sometimes leaves it.
+	function guarded(mutates self, w Window, isFloat bool)
+		let compared = self.comparison(w.names(isFloat))
+		let label = self.open("{kwIf} {compared}", letter: "g")
+		for _ in 0 upto self.rng.atLeast(2, extra: 3) 'under'
+			if self.rng.chance(evenChance) 'compute'
+				self.compute(w, isFloat: isFloat)
+			end 'compute' else 'spread'
+				self.spread(w, isFloat: isFloat)
+			end 'spread'
+		end 'under'
+		if w.leaves.isSome() and self.rng.chance(leaveChance) 'leave'
+			let how = kwBreak if self.rng.chance(breakChance) else kwContinue
+			self.line("{how} '{w.leaves.clone().unwrap()}'")
+		end 'leave'
+		self.close(label)
+	end 'guarded'
+
+	function matched(mutates self, w Window, isFloat bool)
+		let over = w.counter.clone() if isFloat else self.operand(w, isFloat: false)
+		let label = self.open("{kwMatch} {over} {kwAnd} 3", letter: "m")
+		let first = self.operand(w, isFloat: isFloat)
+		self.line("0 {kwThen} {self.target(w, isFloat: isFloat)} = {first}")
+		let left = self.operand(w, isFloat: isFloat)
+		let right = self.operand(w, isFloat: isFloat)
+		let combined = "abs({left} - {right})" if isFloat else "{left} {kwXor} {right}"
+		self.line("1 {kwThen} {self.target(w, isFloat: isFloat)} = {combined}")
+		let last = self.operand(w, isFloat: isFloat)
+		self.line("default {kwThen} {self.target(w, isFloat: isFloat)} = {last}")
+		self.close(label)
+	end 'matched'
+
+	function leafCall(mutates self, w Window, isFloat bool)
+		let suffix = "F" if isFloat else ""
+		let into = self.target(w, isFloat: isFloat)
+		let a = self.operand(w, isFloat: isFloat)
+		let b = self.operand(w, isFloat: isFloat)
+		self.line("{into} = crowdLeaf{suffix}({a}, b: {b})")
+	end 'leafCall'
+
+	// call assigns what a callee gives: a small one, one that loops and divides, or one that stays a call.
+	function call(mutates self, w Window, isFloat bool, stays bool)
+		let kind = self.rng.pick(100)
+		if kind >= largerCalleeChance 'leaf'
+			self.leafCall(w, isFloat: isFloat)
+			return
+		end 'leaf'
+		let suffix = "F" if isFloat else ""
+		let into = self.target(w, isFloat: isFloat)
+		if stays and kind < stayingCalleeChance 'stays'
+			self.line("{into} = crowdCall{suffix}({self.operand(w, isFloat: isFloat)})")
+		end 'stays' else 'fold'
+			var args = StringList.create(0)
+			for i in 0 upto arguments 'args'
+				let argument = self.operand(w, isFloat: isFloat)
+				args.push(argument.clone() if i == 0 else "q{i}: {argument}")
+			end 'args'
+			self.line("{into} = crowdFold{suffix}({args.joined(separator: ", ")})")
+		end 'fold'
+	end 'call'
+
+	function statement(mutates self, w Window)
+		let isFloat = self.floatTurn()
+		var total = 0 as Count
+		for kind in StatementKind.allCases 'sum'
+			total = try total + statementWeight(kind, family: family) otherwise panic("fuzz: weights past memory")
+		end 'sum'
+		var roll = self.rng.pick(total)
+		for kind in StatementKind.allCases 'pick'
+			let weight = statementWeight(kind, family: family)
+			if roll >= weight 'past'
+				roll = roll - weight
+				continue 'pick'
+			end 'past'
+			match kind 'kind'
+				computes then self.compute(w, isFloat: isFloat)
+				turns then self.turn(w, isFloat: isFloat)
+				spreads then self.spread(w, isFloat: isFloat)
+				divides then self.divide(w, isFloat: isFloat)
+				shifts then self.shift(w, isFloat: isFloat)
+				guards then self.guarded(w, isFloat: isFloat)
+				matches then self.matched(w, isFloat: isFloat)
+				calls then self.call(w, isFloat: isFloat, stays: false)
+			end 'kind'
+			return
+		end 'pick'
+		panic("fuzz: a roll past the weights of the statements")
+	end 'statement'
+
+	// coupled moves a value of one class by a value of the other, in a program of both.
+	function coupled(mutates self, w Window)
+		let a = self.operand(w, isFloat: true)
+		if self.rng.chance(evenChance) 'branch'
+			let compared = self.comparison(w.floats)
+			let label = self.open("{kwIf} {compared}", letter: "g")
+			self.compute(w, isFloat: false)
+			self.close(label)
+		end 'branch' else 'convert'
+			let n = self.operand(w, isFloat: false)
+			self.line("{floats.assigned(a)} = floor(({a} + (({n} {kwAnd} {factorMask}) {kwAs} FullRangeFloat)) * 0.5)")
+		end 'convert'
+	end 'coupled'
+
+	// stretch is a few statements over a few names, and the call that ends it.
+	function stretch(mutates self, read Reads, leaves Option with String, counter String)
+		let w = self.window(read, leaves: leaves, counter: counter)
+		for _ in 0 upto self.rng.atLeast(stretchStatementsLeast, extra: stretchStatementsExtra) 'statements'
+			self.statement(w)
+		end 'statements'
+		if family == PressureFamily.mixed and self.rng.chance(coupledChance) then self.coupled(w)
+		self.call(w, isFloat: self.floatTurn(), stays: true)
+	end 'stretch'
+
+	// bound is a loop's trips: a few, made from a variable or `s`, which no pass knows.
+	function bound(mutates self, read Reads) returns String
+		if read.ints.count() > 0 and self.rng.chance(variableTripsChance) 'variable'
+			let name = ints.name(chosen(self.rng, from: read.ints))
+			return "({name} {kwAnd} 1) + {self.rng.atLeast(1, extra: 2)}"
+		end 'variable'
+		return "s"
+	end 'bound'
+
+	// narrow is a part of what a nest names, which a loop inside it names.
+	function narrow(mutates self, read Reads) returns Reads
+		let least = 50 as Count
+		let extra = 51 as Count
+		let intShare = self.rng.atLeast(least, extra: extra)
+		let floatShare = self.rng.atLeast(least, extra: extra)
+		let intSize = max((try read.ints.count() * intShare otherwise panic("fuzz: a read set past memory")) / 100, stretchNamesLeast)
+		let floatSize = max((try read.floats.count() * floatShare otherwise panic("fuzz: a read set past memory")) / 100, stretchNamesLeast)
+		return Reads.make(self.some(read.ints, k: intSize), floats: self.some(read.floats, k: floatSize))
+	end 'narrow'
+
+	// every is all the variables of both classes.
+	function every(mutates self) returns Reads
+		let intCount = ints.count
+		let floatCount = floats.count
+		return Reads.make(table.placesUpTo(intCount), floats: table.placesUpTo(floatCount))
+	end 'every'
+
+	// swept is a stretch over each few variables, one after another, so that the optimized body of the loop around them
+	// wants all of them at once.
+	function swept(mutates self, counter String)
+		let all = self.every()
+		let longest = max(all.ints.count(), all.floats.count())
+		var at = 0 as Count
+		while at < longest 'chunks'
+			let chunk = Reads.make(ringSlice(all.ints, from: at, count: stretchNamesLeast), floats: ringSlice(all.floats, from: at, count: stretchNamesLeast))
+			self.stretch(chunk, leaves: Option.none, counter: counter)
+			at = try at + stretchNamesLeast otherwise panic("fuzz: a read set past memory")
+		end 'chunks'
+	end 'swept'
+
+	// loop is the level-th loop of a nest of depth loops. Its body ends with a stretch, so with a call.
+	function loop(mutates self, level Count, depth Count, read Reads)
+		let counter = "i{self.number()}"
+		let trips = self.bound(read)
+		let label = self.open("{kwFor} {counter} {kwIn} 0 {kwUpto} {trips}", letter: "l")
+		// Only the innermost loop of a nest is left early. A `continue` of a loop that holds another carries every variable of
+		// the nest to the next trip on a path with no call, which E5001 holds to the registers.
+		if level == depth 'innermost'
+			self.stretch(read, leaves: Option.some(label.clone()), counter: counter)
+		end 'innermost' else 'outer'
+			self.stretch(read, leaves: Option.none, counter: counter)
+			let inner = self.narrow(read)
+			self.loop(table.successor(level), depth: depth, read: inner)
+			if level == 1 and self.rng.chance(sweptChance) 'swept'
+				self.swept(counter)
+			end 'swept' else 'one'
+				self.stretch(read, leaves: Option.none, counter: counter)
+			end 'one'
+		end 'outer'
+		self.close(label)
+	end 'loop'
+
+	// parted is a call of a leaf by itself: with the leaf still a call, what a turnover names before it and a stretch after it
+	// are never wanted in registers at once.
+	function parted(mutates self, read Reads, counter String)
+		let w = self.window(read, leaves: Option.none, counter: counter)
+		self.leafCall(w, isFloat: false)
+	end 'parted'
+
+	// divided is a loop, with another in it where depth is 2, that ends with a turnover.
+	function divided(mutates self, depth Count)
+		let all = self.every()
+		let counter = "i{self.number()}"
+		let trips = self.bound(all)
+		let label = self.open("{kwFor} {counter} {kwIn} 0 {kwUpto} {trips}", letter: "l")
+		self.parted(all, counter: counter)
+		if depth > 1 'nested'
+			self.divided(table.predecessor(depth))
+			self.parted(all, counter: counter)
+		end 'nested'
+		self.stretch(all, leaves: Option.none, counter: counter)
+		self.turnover(all, counter: counter)
+		self.close(label)
+	end 'divided'
+
+	// turnover makes a few variables, chooses, and in the block after the choice, which ends in the loop's branch, ends a few
+	// others in one value, divides it, and makes those others anew. A division of x64 takes two registers. The values made
+	// while every register was taken may have one of the two as their home, with no value that ends in their block to change
+	// places with, so they leave it across the division, and a value made after it, when every register is taken again, stands
+	// in that home. The branch then wants the two exchanged with no register free. In one block, or with a call after the
+	// division, that is rare.
+	function turnover(mutates self, read Reads, counter String)
+		let madeCount = self.rng.atLeast(madeLeast, extra: madeExtra)
+		let drawn = self.some(read.ints, k: read.ints.count())
+		var live = ints.names(ringSlice(drawn, from: 0, count: madeCount))
+		let ended = ints.names(ringSlice(drawn, from: madeCount, count: endedCount))
+		for name in live 'made'
+			self.line("{ints.assigned(name)} = {self.any(live)} {kwXor} {self.any(ended)}")
+		end 'made'
+		let w = Window.make(live.clone(), floats: StringList.create(0), leaves: Option.none, counter: counter.clone())
+		self.guarded(w, isFloat: false)
+		let quotient = self.any(ended)
+		self.line("{ints.assigned(quotient)} = {ended.joined(separator: " {kwXor} ")}")
+		let form = self.division()
+		self.line("{quotient} = {self.intArithmetic(form, b: quotient, c: self.any(live))}")
+		live.push(quotient.clone())
+		for name in ended 'anew'
+			if name != quotient then self.line("{ints.assigned(name)} = {self.any(live)} {kwXor} {self.any(live)}")
+		end 'anew'
+	end 'turnover'
+
+	// declared declares, by the keyword, count variables of the type named by the prefix and a number, and gives their names.
+	function declared(mutates self, keyword String, prefix String, count Count, typeName String) returns StringList
+		var names = StringList.create(0)
+		for i in 0 upto count 'each'
+			let name = "{prefix}{i}"
+			self.line("{keyword} {name} = (s {kwXor} {self.rng.pick(initialBound)}) {kwAs} {typeName}")
+			names.push(name.clone())
+		end 'each'
+		return names
+	end 'declared'
+
+	// mix gives the accumulators each of the values in turn, with a call after every few and after the last.
+	function mix(mutates self, into StringList, values StringList)
+		for i in 0 upto values.count() 'each'
+			let at = try i mod into.count() otherwise panic("fuzz: a mix of no accumulators")
+			let accumulator = (try into.get(at) otherwise panic("fuzz: a mix past its accumulators")).clone()
+			self.line("{accumulator} = {accumulator} {kwXor} {values.get(i)}")
+			let done = table.successor(i)
+			if done mod stretchNamesLeast == 0 or done == values.count() then self.line("{accumulator} = crowdCall({accumulator})")
+		end 'each'
+	end 'mix'
+
+	// held is a nest whose outer loop holds constants of its own across an inner loop of accumulators of its own, and reads
+	// them after it, and after them `read`. What the nest before it left idle is in memory across it.
+	function held(mutates self, read StringList)
+		let n = self.number()
+		let constants = self.declared(kwLet, prefix: "h{n}x", count: self.rng.atLeast(heldConstantsLeast, extra: heldConstantsExtra), typeName: "Count")
+		let carried = self.declared(kwVar, prefix: "k{n}x", count: self.rng.atLeast(heldCarriedLeast, extra: heldCarriedExtra), typeName: "Count")
+		let outer = self.open("{kwFor} x{n} {kwIn} 0 {kwUpto} s", letter: "l")
+		let inner = self.open("{kwFor} y{n} {kwIn} 0 {kwUpto} s", letter: "l")
+		for name in carried 'turns'
+			self.line("{name} = {name} {kwXor} y{n}")
+		end 'turns'
+		let first = self.any(carried)
+		self.line("{first} = crowdCall({first} {kwXor} x{n})")
+		self.close(inner)
+		self.mix(carried, values: constants)
+		self.mix(carried, values: read)
+		self.close(outer)
+		var steps = StringList.create(0)
+		for name in carried 'fold'
+			steps.push("h{n} {kwXor} {name}")
+		end 'fold'
+		printedFold(out, total: "h{n}", zero: "0 {kwAs} Count", steps: steps)
+	end 'held'
+
+	// heldPair is a join of every variable, a held nest that reads none of them and one that reads them all, so that the
+	// second takes out again values that the first took out and left unread.
+	function heldPair(mutates self)
+		let all = self.every()
+		self.wide(all)
+		self.held(StringList.create(0))
+		self.held(ints.names(all.ints))
+	end 'heldPair'
+
+	// copies gives one value to several of the names ahead of a choice, so that the edge past the choice too hands it on for
+	// several variables.
+	function copies(mutates self, names StringList, isFloat bool)
+		if names.isEmpty() then return
+		let value = self.any(names)
+		let least = names.count() / 4
+		for _ in 0 upto self.rng.atLeast(least, extra: table.successor(least)) 'each'
+			let name = self.any(names)
+			self.line("{self.assigned(name, isFloat: isFloat)} = {value}")
+		end 'each'
+	end 'copies'
+
+	// wide assigns many variables of each class under one comparison outside every loop, so that the code after it starts with
+	// more values than there are registers, several of them one value.
+	function wide(mutates self, read Reads)
+		let names = ints.names(read.ints)
+		let floatNames = floats.names(read.floats)
+		self.copies(names, isFloat: false)
+		self.copies(floatNames, isFloat: true)
+		let compared = self.comparison(names) if names.count() > 0 else self.comparison(floatNames)
+		let label = self.open("{kwIf} {compared}", letter: "g")
+		self.wideAssigns(names, isFloat: false)
+		self.wideAssigns(floatNames, isFloat: true)
+		self.close(label)
+	end 'wide'
+
+	function wideAssigns(mutates self, names StringList, isFloat bool)
+		if names.isEmpty() then return
+		let differ = "-" if isFloat else kwXor
+		let shared = self.any(names)
+		for name in names 'each'
+			let into = self.assigned(name, isFloat: isFloat)
+			let other = self.any(names)
+			let pick = self.rng.pick(100)
+			if pick < sharedChance 'shared'
+				self.line("{into} = {shared}")
+			end 'shared' else if pick < sharedChance + clearedChance 'self'
+				self.line("{into} = {other} {differ} {other}")
+			end 'self' else if isFloat 'float'
+				self.line("{into} = abs({name} - {other})")
+			end 'float' else 'xor'
+				self.line("{into} = {name} {kwXor} {other}")
+			end 'xor'
+		end 'each'
+	end 'wideAssigns'
+
+	function declare(mutates self)
+		_ = self.declared(kwVar, prefix: ints.letter.clone(), count: ints.count, typeName: "Count")
+		_ = self.declared(kwVar, prefix: floats.letter.clone(), count: floats.count, typeName: "FullRangeFloat")
+	end 'declare'
+
+	function nests(mutates self)
+		if family == PressureFamily.divided 'divided'
+			for _ in 0 upto self.rng.atLeast(dividedLoopsLeast, extra: dividedLoopsExtra) 'loops'
+				self.divided(self.rng.atLeast(1, extra: 2))
+			end 'loops'
+			return
+		end 'divided'
+		let holds = ints.count > 0 and self.rng.chance(heldChance)
+		let count = self.rng.atLeast(nestsBesideHeldLeast if holds else nestsLeast, extra: nestsExtra)
+		let heldBefore = self.rng.pick(count)
+		for i in 0 upto count 'each'
+			if holds and i == heldBefore then self.heldPair()
+			let intRead = self.readSet(ints.count)
+			let floatRead = self.readSet(floats.count)
+			let read = Reads.make(intRead, floats: floatRead)
+			if i == 0 and family == PressureFamily.rotation 'first'
+				// The first nest of a rotation names few of the values a block before it assigns, so that later nests take out
+				// ones that the first left unread.
+				let all = self.every()
+				self.wide(all)
+				let few = Reads.make(self.some(read.ints, k: readsAllUpTo / 2), floats: project.CountList.create(0))
+				self.loop(1, depth: self.rng.atLeast(depthLeast, extra: depthExtra), read: few)
+				continue 'each'
+			end 'first'
+			if self.rng.chance(wideChance) then self.wide(read)
+			self.loop(1, depth: self.rng.atLeast(depthLeast, extra: depthExtra), read: read)
+		end 'each'
+	end 'nests'
+
+	// finish assigns what nothing assigns, which a `var` must be, and prints the folds.
+	function finish(mutates self)
+		let unwritten = Reads.make(self.unwritten(ints), floats: self.unwritten(floats))
+		if unwritten.ints.count() > 0 or unwritten.floats.count() > 0 then self.wide(unwritten)
+		if ints.count > 0 then printedFold(out, total: "t", zero: "0 {kwAs} Count", steps: ints.foldSteps(false))
+		if floats.count > 0 then printedFold(out, total: "tf", zero: "0.0 {kwAs} FullRangeFloat", steps: floats.foldSteps(true))
+	end 'finish'
+
+	function unwritten(bank Bank) returns project.CountList
+		var left = project.CountList.create(0)
+		for i in 0 upto bank.count 'each'
+			if not bank.written.has(bank.name(i)) then left.push(i)
+		end 'each'
+		return left
+	end 'unwritten'
+
+	// callees are the declarations of the functions that the stretches of the family call.
+	function callees(mutates self) returns StringList
+		var declared = StringList.create(0)
+		if ints.count > 0 'ints'
+			declared.append(leafLines())
+			declared.push("{kwFunction} crowdCall(a Count) {kwReturns} Count")
+			declared.push("{tabs(1)}{kwIf} a > {foldMask} {kwThen} {kwReturn} crowdCall(a / 2)")
+			declared.push("{tabs(1)}{kwReturn} a {kwXor} 9")
+			declared.push("{kwEnd} 'crowdCall'")
+			declared.push("")
+			declared.push("{kwFunction} crowdFold({self.parameters("Count")}) {kwReturns} Count")
+			declared.push("{tabs(1)}{kwVar} t = (q0 {kwXor} q1) {kwAnd} {lowWord}")
+			declared.push("{tabs(1)}{kwWhile} t > 100 'm'")
+			declared.push("{tabs(2)}t = t / 3")
+			declared.push("{tabs(1)}{kwEnd} 'm'")
+			var parts = StringList.create(0)
+			parts.push("t")
+			for i in 2 upto arguments 'parts'
+				parts.push("q{i}")
+			end 'parts'
+			declared.push("{tabs(1)}{kwReturn} {parts.joined(separator: " {kwXor} ")}")
+			declared.push("{kwEnd} 'crowdFold'")
+			declared.push("")
+		end 'ints'
+		if floats.count > 0 'floats'
+			declared.push("{kwFunction} crowdLeafF(a FullRangeFloat, b FullRangeFloat) {kwReturns} FullRangeFloat")
+			declared.push("{tabs(1)}{kwReturn} floor((a + b) * 0.5)")
+			declared.push("{kwEnd} 'crowdLeafF'")
+			declared.push("")
+			declared.push("{kwFunction} crowdCallF(a FullRangeFloat) {kwReturns} FullRangeFloat")
+			declared.push("{tabs(1)}{kwIf} a < 0.0 {kwThen} {kwReturn} crowdCallF(a + 1.0)")
+			declared.push("{tabs(1)}{kwReturn} abs(a - 3.0)")
+			declared.push("{kwEnd} 'crowdCallF'")
+			declared.push("")
+			declared.push("{kwFunction} crowdFoldF({self.parameters("FullRangeFloat")}) {kwReturns} FullRangeFloat")
+			declared.push("{tabs(1)}{kwVar} t = abs(q0 - q1)")
+			declared.push("{tabs(1)}{kwWhile} t > 16.0 'm'")
+			declared.push("{tabs(2)}t = floor(t / 3.0)")
+			declared.push("{tabs(1)}{kwEnd} 'm'")
+			for i in 2 upto arguments 'parts'
+				declared.push("{tabs(1)}t = abs(t - q{i})")
+			end 'parts'
+			declared.push("{tabs(1)}{kwReturn} t")
+			declared.push("{kwEnd} 'crowdFoldF'")
+			declared.push("")
+		end 'floats'
+		return declared
+	end 'callees'
+
+	function parameters(typeName String) returns String
+		var list = StringList.create(0)
+		for i in 0 upto arguments 'each'
+			list.push("q{i} {typeName}")
+		end 'each'
+		return list.joined(separator: ", ")
+	end 'parameters'
+
+	function lines(mutates self) returns StringList
+		var all = self.callees()
+		openCrowd(out)
+		self.declare()
+		self.nests()
+		self.finish()
+		closeCrowd(out)
+		all.append(out.clone())
+		return all
+	end 'lines'
+end 'Pressure'
+
+function intVariables(mutates rng Rand, family PressureFamily) returns Count
+	return match family 'family'
+		general gives drawWidth(rng, tiers: WidthTier.allCases)
+		floats gives 0
+		mixed or
+		divided gives drawWidth(rng, tiers: [WidthTier.edge, WidthTier.wide])
+		rotation gives rng.atLeast(wideVariables, extra: widestVariables + widestExtra - wideVariables)
+	end 'family'
+end 'intVariables'
+
+function floatVariables(mutates rng Rand, family PressureFamily) returns Count
+	return match family 'family'
+		floats gives drawWidth(rng, tiers: WidthTier.allCases)
+		mixed gives drawWidth(rng, tiers: [WidthTier.edge, WidthTier.wide])
+		general or
+		rotation or
+		divided gives 0
+	end 'family'
+end 'floatVariables'
+
+// ringSlice is count of the items from the place from on, taken round to the first past the last, or all of them where
+// there are fewer.
+function ringSlice(items project.CountList, from Count, count Count) returns project.CountList
+	var taken = project.CountList.create(0)
+	if items.isEmpty() then return taken
+	for k in 0 upto min(count, items.count()) 'each'
+		let at = (try from + k otherwise panic("fuzz: a read set past memory")) mod items.count()
+		taken.push(try items.get(at) otherwise panic("fuzz: a place past the items"))
+	end 'each'
+	return taken
+end 'ringSlice'
+
+// drawWidth is a number of variables of one of the tiers.
+function drawWidth(mutates rng Rand, tiers Array with WidthTier) returns Count
+	return match chosen(rng, from: tiers) 'tier'
+		edge gives rng.atLeast(edgeVariables, extra: edgeExtra)
+		wide gives rng.atLeast(wideVariables, extra: wideExtra)
+		widest gives rng.atLeast(widestVariables, extra: widestExtra)
+	end 'tier'
+end 'drawWidth'
+
+// pressureCrowd is the declarations of `crowd` and what it calls in the shape of the family.
+function pressureCrowd(consumes rng Rand, family PressureFamily) returns StringList
+	var shape = Pressure.new(rng, family: family)
+	return shape.lines()
+end 'pressureCrowd'

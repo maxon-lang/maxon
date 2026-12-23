@@ -1,0 +1,180 @@
+// How a fuzz supervisor runs a worker: it reads the worker's record (fuzzkept.maxon) and ends the worker's process tree once
+// the record has named no seed for the limit of the worker's setup, or no further seed for the limit of one seed, so that a
+// hang costs that limit however long its chunk.
+
+// WorkerLimits are how long a worker has before its record names its first seed, and then for each seed.
+type WorkerLimits
+	var setupMs as Count
+	var seedMs as Count
+
+	static function of(setupMs Count, seedMs Count) returns WorkerLimits
+		return WorkerLimits{setupMs: setupMs, seedMs: seedMs}
+	end 'of'
+end 'WorkerLimits'
+
+// WorkerRun is how a run of a worker ended.
+type WorkerRun
+	var output as String
+	// death is what the seed the worker had in hand fails with, where the output holds no counts.
+	var death as String
+	// overran is whether the run was ended for passing a limit of its time, and seen is the seed the watch had seen last then.
+	var overran as bool
+	var seen as Option with Count
+	// outlived is empty, or says that part of the process tree of a worker that was ended is still there.
+	var outlived as String
+
+	static function ofExit(consumes output String, consumes death String) returns WorkerRun
+		return WorkerRun{output: output, death: death, overran: false, seen: Option.none, outlived: ""}
+	end 'ofExit'
+
+	static function ofOverrun(consumes output String, consumes death String, consumes seen Option with Count, consumes outlived String) returns WorkerRun
+		return WorkerRun{output: output, death: death, overran: true, seen: seen, outlived: outlived}
+	end 'ofOverrun'
+end 'WorkerRun'
+
+// WorkerRefusal is a worker that could not be run, which is no seed's fault.
+union WorkerRefusal implements Error
+	unrunnable(reason String)
+end 'WorkerRefusal'
+
+function compilerError(stderr String) returns String
+	return "internal compiler error: {trimSpace(stderr)}"
+end 'compilerError'
+
+#if bootstrap(true)
+	function watchedRun(executable Executable, arguments StringArray, record String, count Count, limits WorkerLimits) returns WorkerRun throws WorkerRefusal
+		let result = try Subprocess.run(executable, arguments: arguments) otherwise throw WorkerRefusal.unrunnable("no worker of {count} seeds, recorded in {record} and limited to {limits.setupMs} ms and then {limits.seedMs} ms a seed, can be started")
+		return WorkerRun.ofExit(result.stdout.clone(), death: compilerError(result.stderr))
+	end 'watchedRun'
+#else
+	// looksPerLimit is how many times within the limit of a seed a supervisor reads a worker's record.
+	let looksPerLimit = 10
+
+	union WorkerArrival
+		ended(run WorkerRun)
+		refused(reason String)
+		looked
+
+		function isLook() returns bool
+			return match self 'arrival'
+				looked gives true
+				ended or
+				refused gives false
+			end 'arrival'
+		end 'isLook'
+	end 'WorkerArrival'
+
+	typealias WorkerArrivals = Array with Promise with WorkerArrival
+
+	// RecordWatch is what a supervisor has seen of a worker's record.
+	type RecordWatch
+		var record as String
+		var seen as Option with Count
+		var since as InstantMs
+
+		static function of(record String) returns RecordWatch
+			return RecordWatch{record: record.clone(), seen: recordedSeed(record), since: Clock.nowMs()}
+		end 'of'
+
+		// stalled reads the record, and says whether it has named no seed, or no further one, for as long as limits give.
+		function stalled(mutates self, limits WorkerLimits) returns bool
+			let now = recordedSeed(record)
+			if now.isSome() and (not seen.isSome() or seen.clone().unwrap() != now.clone().unwrap()) 'moved'
+				seen = now
+				since = Clock.nowMs()
+				return false
+			end 'moved'
+			let limitMs = limits.seedMs if seen.isSome() else limits.setupMs
+			return Clock.elapsedMs(since) >= limitMs as DurationMs
+		end 'stalled'
+	end 'RecordWatch'
+
+	// watchedRun runs a worker of count seeds, which records them in record, and ends it where its setup or one of its seeds
+	// takes longer than limits give.
+	function watchedRun(executable Executable, arguments StringArray, record String, count Count, limits WorkerLimits) returns WorkerRun throws WorkerRefusal
+		let lookMs = limits.seedMs / looksPerLimit
+		// The deadline of the run is a backstop above what the watch lets count seeds take. The watch sees a limit passed up to a
+		// look late, and the seed more than count is room for looks that are themselves late.
+		let backstopMs = try (limits.setupMs + lookMs + (count + 1) * (limits.seedMs + lookMs)) as WaitDeadlineMs otherwise panic("fuzz: a worker of {count} seeds has no deadline")
+		let ender = spawn RunEnd.create()
+		var config = Configuration.create(executable, deadline: backstopMs)
+		config.arguments = arguments.clone()
+		// A process that a dead worker left would hold its output open, and its death would be taken for a hang.
+		config.endsTreeAtExit = true
+		config.runEnd = Option.some(ender.handle.clone())
+		var watch = RecordWatch.of(record)
+		var arrivals = WorkerArrivals.create(0)
+		arrivals.push(async collectedWorker(config))
+		arrivals.push(async lookedAfter(lookMs))
+		var ending = WorkerArrival.looked
+		var asked = false
+		var seen = Option.none as Option with Count
+		// Why a run that did not exit was ended: by its deadline, unless the watch ends it first.
+		var reason = "did not end its {count} seeds in {backstopMs} ms"
+		while ending.isLook() 'watching'
+			let at = arrivals.awaitAny() as Count
+			let arrived = try arrivals.remove(at) otherwise panic("fuzz: an arrival past the worker's")
+			ending = await arrived
+			if ending.isLook() 'look'
+				if not asked and watch.stalled(limits) 'stall'
+					asked = true
+					seen = watch.seen.clone()
+					reason = "did not finish the seed in {limits.seedMs} ms" if seen.isSome() else "recorded no seed in {limits.setupMs} ms"
+					_ = try await ender.handle.end() otherwise false
+				end 'stall'
+				arrivals.push(async lookedAfter(lookMs))
+			end 'look'
+		end 'watching'
+		if not asked then seen = watch.seen.clone()
+		ender.handle.shutdown()
+		ender.wait()
+		match consumes ending 'ending'
+			ended(run) then return explained(run, reason: reason, seen: seen)
+			refused(refusal) then throw WorkerRefusal.unrunnable(refusal.clone())
+			looked then panic("fuzz: a watch ended before its worker's run")
+		end 'ending'
+	end 'watchedRun'
+
+	// explained is run with, where it overran, why it was ended and the seed the watch had seen last.
+	function explained(consumes run WorkerRun, reason String, consumes seen Option with Count) returns WorkerRun
+		if not run.overran then return run
+		return WorkerRun.ofOverrun(run.output.clone(), death: "the worker {reason} and was ended{run.outlived}", seen: seen, outlived: run.outlived.clone())
+	end 'explained'
+
+	function lookedAfter(waitMs Count) returns WorkerArrival
+		sleep(waitMs as Milliseconds)
+		return WorkerArrival.looked
+	end 'lookedAfter'
+
+	// collectedWorker is what a worker's run arrives as: how it ended, or why there was none.
+	function collectedWorker(consumes config Configuration) returns WorkerArrival
+		var worker = config
+		let out = try worker.run() otherwise (e) 'unexited'
+			return unexitedArrival(e)
+		end 'unexited'
+		return WorkerArrival.ended(WorkerRun.ofExit(out.stdout.clone(), death: compilerError(out.stderr)))
+	end 'collectedWorker'
+
+	// overrunArrival is a run that was ended for its time, which the watch has yet to explain.
+	function overrunArrival(output String, outlived String) returns WorkerArrival
+		return WorkerArrival.ended(WorkerRun.ofOverrun(output.clone(), death: "", seen: Option.none, outlived: outlived.clone()))
+	end 'overrunArrival'
+
+	// unexitedArrival is what a run that gave no exit status arrives as. A worker whose output holds its counts failed no seed,
+	// whatever this says of it. A tree is left unended by the run's deadline, or by a start that failed after the child ran,
+	// which is a worker that was not run.
+	function unexitedArrival(refusal MxSubprocessError) returns WorkerArrival
+		return match refusal 'refusal'
+			timeout(_, stdout, _) gives overrunArrival(stdout, outlived: "")
+			treeNotEnded(cause, stdout, _, osError) gives overrunArrival(stdout, outlived: ", and part of its process tree outlived that (os error {osError})") if cause.deadlineFired() else WorkerArrival.refused(refusal.displayReason())
+			statusLost(stdout, _) gives WorkerArrival.ended(WorkerRun.ofExit(stdout.clone(), death: "the worker ended and its exit status was lost"))
+			outputHeld(_, _, stdout, stderr, _) gives WorkerArrival.ended(WorkerRun.ofExit(stdout.clone(), death: compilerError(stderr)))
+			executableNotFound or
+			spawnFailed or
+			busy or
+			ioFailed or
+			detachRefused or
+			inputTooLarge gives WorkerArrival.refused(refusal.displayReason())
+		end 'refusal'
+	end 'unexitedArrival'
+#endif

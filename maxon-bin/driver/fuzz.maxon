@@ -17,9 +17,6 @@ let programsPerWorker = 100 as Count
 // fuzzFailedExitCode is the exit code of a run that could not be carried out: no library of programs to draw on, or a worker that ended before its first program.
 let fuzzFailedExitCode = 2 as ExitCode
 
-// workerMarker starts the line that a worker writes before each program, which says where it was if it dies.
-let workerMarker = "@"
-
 // workerTally starts the line that a worker ends with, which is its counts: tallyWords words, the marker and the numbers,
 // then the rejected codes.
 let workerTally = "tally "
@@ -79,6 +76,9 @@ let waitsLibraryFileName = "waits.txt"
 
 // ownershipLibraryFileName is the library of the ownership generator's programs.
 let ownershipLibraryFileName = "ownership.txt"
+
+// recordDirName is the directory of a run's scratch directory where its workers record their programs (fuzzkept.maxon).
+let recordDirName = "record"
 
 // proofsKeepDirName is where --proofs keeps the programs that fail when --keep names no directory, under the system's temporary
 // directory.
@@ -149,12 +149,21 @@ type SeedPrograms
 		return SeedPrograms{program: program, twin: Option.some(twin), edited: Option.some(edited)}
 	end 'ofModules'
 
+	// formPrograms are the programs of the seed, each with its form.
+	function formPrograms() returns FormPrograms
+		var all = FormPrograms.create(0)
+		all.push(FormProgram.make(SeedForm.written, program: program.clone()))
+		if twin.isSome() then all.push(FormProgram.make(SeedForm.twin, program: twin.clone().unwrap()))
+		if edited.isSome() then all.push(FormProgram.make(SeedForm.edited, program: edited.clone().unwrap().program.clone()))
+		return all
+	end 'formPrograms'
+
 	// forms are every program the seed writes, each of which the checker accepts.
 	function forms() returns GeneratedPrograms
 		var all = GeneratedPrograms.create(0)
-		all.push(program.clone())
-		if twin.isSome() then all.push(twin.clone().unwrap())
-		if edited.isSome() then all.push(edited.clone().unwrap().program.clone())
+		for held in self.formPrograms() 'held'
+			all.push(held.program.clone())
+		end 'held'
 		return all
 	end 'forms'
 end 'SeedPrograms'
@@ -174,6 +183,15 @@ function seedPrograms(options FuzzOptions, seed Count, library String) returns S
 		scheduler panic("fuzz: the services and scheduler lanes write no program of a seed")
 	end 'lane'
 end 'seedPrograms'
+
+// writtenAndRecorded starts a worker's record with the seed, has the lane's generator write its program and records that,
+// before anything judges it.
+function writtenAndRecorded(options FuzzOptions, seed Count, library String) returns SeedPrograms
+	recordSeed(options.record, seed: seed)
+	let written = seedPrograms(options, seed: seed, library: library)
+	keepPrograms(options.record, stem: recordedStem, programs: written.formPrograms())
+	return written
+end 'writtenAndRecorded'
 
 // FuzzLane is where the programs of a run come from and what judges them. A run has exactly one.
 enum FuzzLane
@@ -277,9 +295,9 @@ enum FuzzLane
 		return match self 'lane'
 			standard or
 			proofs or
-			concurrent or
+			concurrent gives "seed<N>.maxon"
 			waits or
-			ownership gives "seed<N>.maxon"
+			ownership gives "seed<N>.maxon, each variant of it that the lane compiled as seed<N>-variant<K>.maxon"
 			modules gives "the directory seed<N>/, with its one-module twin as seed<N>-joined.maxon and the program after its edit as the directory seed<N>-edited/"
 			services or
 			scheduler panic("fuzz: the services and scheduler lanes keep no program of a seed")
@@ -314,9 +332,10 @@ type FuzzOptions
 	// executable reports before its output is compared.
 	var sanitizes as bool
 	var lane as FuzzLane
-	// worker says that this process is one that a run of the command started for some of its seeds, so that an internal compiler error
-	// on one program ends only that process.
-	var worker as bool
+	// record is where the workers of a run record their programs (fuzzkept.maxon): given by --worker to a process that a run
+	// started for some of its seeds, so that an internal compiler error ends only that process, and by the run to itself. It is
+	// empty where no worker records.
+	var record as String
 	// pins are the hash pins of the run, which the interpreter and the executables of its programs run under alike.
 	var pins as HashPins
 	// base is the options of the run's compiles, with none of their own: where the compiler's runtime, library and own source
@@ -324,7 +343,7 @@ type FuzzOptions
 	var base as Options
 
 	static function new(consumes base Options) returns FuzzOptions
-		return FuzzOptions{base: base, first: 1, count: defaultGeneratedPrograms, schedules: defaultScheduleSeeds, keep: "", dump: false, native: false, sanitizes: false, lane: FuzzLane.standard, worker: false, pins: HashPins.forRun()}
+		return FuzzOptions{base: base, first: 1, count: defaultGeneratedPrograms, schedules: defaultScheduleSeeds, keep: "", dump: false, native: false, sanitizes: false, lane: FuzzLane.standard, record: "", pins: HashPins.forRun()}
 	end 'new'
 
 	// refusal is why the flags of a run do not go together, or none.
@@ -354,6 +373,7 @@ function readFuzzOptions(args StringArray, given Options) returns Option with Fu
 		let count = fuzzFlagValue(args.get(i), prefix: commandline.fuzzCountFlag)
 		let schedules = fuzzFlagValue(args.get(i), prefix: commandline.fuzzSchedulesFlag)
 		let keep = fuzzFlagValue(args.get(i), prefix: commandline.fuzzKeepFlag)
+		let worker = fuzzFlagValue(args.get(i), prefix: commandline.fuzzWorkerFlag)
 		if seed.isSome() 'seed'
 			let number = fuzzNumber(seed.unwrap(), flag: "--seed")
 			if not number.isSome() then return Option.none
@@ -374,8 +394,8 @@ function readFuzzOptions(args StringArray, given Options) returns Option with Fu
 			options.dump = true
 		end 'dump' else if args.get(i) == commandline.fuzzNativeFlag 'native'
 			options.native = true
-		end 'native' else if args.get(i) == commandline.fuzzWorkerFlag 'worker'
-			options.worker = true
+		end 'native' else if worker.isSome() 'worker'
+			options.record = worker.unwrap()
 		end 'worker' else if lane.isSome() 'lane'
 			options.lane = lane.unwrap()
 			laneFlags.push(args.get(i).clone())
@@ -407,7 +427,7 @@ function fuzzCommand(args StringArray, given Options) returns ExitCode throws as
 		printError(commandline.usageBlock(commandline.fuzzCommandName))
 		return commandline.refusedExitCodeOf(commandline.fuzzCommandName)
 	end 'invalid'
-	let options = read.unwrap()
+	var options = read.unwrap()
 	if options.lane == FuzzLane.scheduler then return schedulerLane(options)
 	let found = laneLibrary(options.base.home, lane: options.lane)
 	if not found.isSome() 'noLibrary'
@@ -416,11 +436,17 @@ function fuzzCommand(args StringArray, given Options) returns ExitCode throws as
 	end 'noLibrary'
 	let library = found.unwrap()
 	if options.dump 'dump'
-		print(seedListing(seedPrograms(options, seed: options.first, library: library), numbers: false))
+		print(seedListing(seedPrograms(options, seed: options.first, library: library).formPrograms(), numbers: false))
 		return 0
 	end 'dump'
 	if options.lane == FuzzLane.services then return servicesLane(options, program: library)
-	if options.worker then return try fuzzWorker(options, library: library)
+	if options.record != "" 'worker'
+		if not isMarkedRecord(options.record) 'unmarked'
+			printError("fuzz: {commandline.fuzzWorkerFlag}{options.record} names a directory that no fuzz run made, and a worker records only in one that its run made for it\n")
+			return commandline.refusedExitCodeOf(commandline.fuzzCommandName)
+		end 'unmarked'
+		return try fuzzWorker(options, library: library)
+	end 'worker'
 	return try fuzzSupervisor(options)
 end 'fuzzCommand'
 
@@ -675,50 +701,6 @@ function compareRun(out ProgramOutput, outcome GeneratedRun) returns NativeCheck
 	return NativeCheck.differs("standard output differs", ran: true)
 end 'compareRun'
 
-// keepPrograms saves what a seed wrote in the directory, when there is one, to look at it later.
-function keepPrograms(dir String, stem String, programs SeedPrograms)
-	if dir == "" then return
-	keepProgram(dir, stem: stem, program: programs.program)
-	if programs.twin.isSome() then keepProgram(dir, stem: "{stem}-joined", program: programs.twin.clone().unwrap())
-	if programs.edited.isSome() then keepProgram(dir, stem: "{stem}-edited", program: programs.edited.clone().unwrap().program)
-end 'keepPrograms'
-
-// keepProgram saves a program of one file as the file stem.maxon of dir, and one of several as the directory stem, which holds
-// its files and no other, so that a build of the directory compiles that program.
-function keepProgram(dir String, stem String, program fuzz.GeneratedProgram)
-	if program.files.count() == 1 'one'
-		keepFile(FilePath.joinedSpelling(dir, name: "{stem}.maxon"), text: program.onlyText())
-		return
-	end 'one'
-	let root = FilePath.joinedSpelling(dir, name: stem)
-	removeKept(root)
-	for file in program.files 'files'
-		keepFile(FilePath.joinedSpelling(root, name: FilePath.fromSlash(file.path)), text: file.text)
-	end 'files'
-end 'keepProgram'
-
-// removeKept removes the program that an earlier run kept at the directory root, where one did.
-function removeKept(root String)
-	let path = try FilePath.from(root) otherwise return
-	if not Directory.isDirectory(path) then return
-	for left in Directory.removeTree(path) 'left'
-		print("fuzz: cannot remove {left.path}, so {root} holds more than the program kept in it\n")
-	end 'left'
-end 'removeKept'
-
-// keepFile writes text at path, or says on standard output, which a worker's supervisor passes on, that it cannot.
-function keepFile(path String, text String)
-	if not wroteKeptFile(path, text: text) then print("fuzz: cannot keep a program at {path}\n")
-end 'keepFile'
-
-function wroteKeptFile(path String, text String) returns bool
-	let parent = try FilePath.from(project.parentDir(path)) otherwise return false
-	try Directory.createAll(parent) otherwise return false
-	let file = try FilePath.from(path) otherwise return false
-	try File.writeText(file, content: text) otherwise return false
-	return true
-end 'wroteKeptFile'
-
 // listing is a program as a report and --dump write it: each file of a program of several under the spec's marker of a file,
 // and with numbers each file's lines numbered from 1.
 function listing(program fuzz.GeneratedProgram, numbers bool) returns String
@@ -732,12 +714,12 @@ function listing(program fuzz.GeneratedProgram, numbers bool) returns String
 	return out
 end 'listing'
 
-// seedListing is the listing of what a seed wrote: the program, and after it the twin and the program after its edit where
-// there are any.
-function seedListing(programs SeedPrograms, numbers bool) returns String
-	var out = listing(programs.program, numbers: numbers)
-	if programs.twin.isSome() then out = "{out}\n// the one-module twin\n{listing(programs.twin.clone().unwrap(), numbers: numbers)}"
-	if programs.edited.isSome() then out = "{out}\n// the split program after its edit\n{listing(programs.edited.clone().unwrap().program, numbers: numbers)}"
+// seedListing is the listing of the programs of a seed, each under the heading of its form.
+function seedListing(programs FormPrograms, numbers bool) returns String
+	var out = ""
+	for held in programs 'forms'
+		out = "{out}{held.heading}{listing(held.program, numbers: numbers)}"
+	end 'forms'
 	return out
 end 'seedListing'
 
@@ -772,6 +754,8 @@ type FuzzTally
 	var trapped as Count
 	var timedOut as Count
 	var failures as Count
+	// unexited is how many workers gave their counts and did not exit, which fails the run and no seed.
+	var unexited as Count
 	var compared as Count
 	// comparedConcurrent is how many of the compared programs scheduled behaviours.
 	var comparedConcurrent as Count
@@ -788,7 +772,7 @@ type FuzzTally
 	var rejectedCounts as table.StringMap with Count
 
 	static function new() returns FuzzTally
-		return FuzzTally{accepted: 0, trapped: 0, timedOut: 0, failures: 0, compared: 0, comparedConcurrent: 0, concurrent: 0, behaviours: 0, accesses: 0, proven: 0, judged: UnitTally.new(), warmBuilds: 0, rejectedCodes: ast.StringList.create(0), rejectedCounts: table.StringMap.new()}
+		return FuzzTally{accepted: 0, trapped: 0, timedOut: 0, failures: 0, unexited: 0, compared: 0, comparedConcurrent: 0, concurrent: 0, behaviours: 0, accesses: 0, proven: 0, judged: UnitTally.new(), warmBuilds: 0, rejectedCodes: ast.StringList.create(0), rejectedCounts: table.StringMap.new()}
 	end 'new'
 
 	// reject counts programs that the checker refused, by the code of the first diagnostic of each.
@@ -880,21 +864,22 @@ function tallied(sum Count, numbers project.CountList, at Count) returns Count
 	return try sum + (try numbers.get(at) otherwise panic("fuzz: a tally line of too few numbers")) otherwise panic("fuzz: more than memory")
 end 'tallied'
 
-// fail reports a seed whose program is a failure: what it wrote is kept, and the first few are printed whole.
-function fail(mutates tally FuzzTally, options FuzzOptions, seed Count, programs SeedPrograms, message String)
+// fail reports a seed as a failure: the programs recorded of it are kept, and the first few are printed whole.
+function fail(mutates tally FuzzTally, options FuzzOptions, seed Count, message String)
 	tally.failures = table.successor(tally.failures)
+	let programs = recordedPrograms(options.record)
 	keepPrograms(options.keep, stem: "seed{seed}", programs: programs)
 	if tally.failures <= maxReportedFailures 'whole'
-		print("seed {seed}: {message}\n{seedListing(programs, numbers: true)}\n")
+		print("seed {seed}: {message}\n{seedListing(listedPrograms(programs), numbers: true)}\n")
 	end 'whole' else 'brief'
 		print("seed {seed}: {message}\n")
 	end 'brief'
 end 'fail'
 
 // ranOutOfSteps counts a seed whose program ran out of steps, which is kept and is no failure.
-function ranOutOfSteps(mutates tally FuzzTally, options FuzzOptions, seed Count, programs SeedPrograms)
+function ranOutOfSteps(mutates tally FuzzTally, options FuzzOptions, seed Count)
 	tally.timedOut = table.successor(tally.timedOut)
-	keepPrograms(options.keep, stem: "timeout{seed}", programs: programs)
+	keepPrograms(options.keep, stem: "timeout{seed}", programs: recordedPrograms(options.record))
 end 'ranOutOfSteps'
 
 // fixedProgram is the program after the compiler's own fix pass: it removes the handler of each access, and the try of each
@@ -936,17 +921,26 @@ type JudgedProgram
 	end 'make'
 end 'JudgedProgram'
 
-// judgedProgram fixes a program as the options' generator needs, and checks it and, with runs, runs it.
-function judgedProgram(options FuzzOptions, consumes program fuzz.GeneratedProgram, libraries FixLibraries, runs bool) returns JudgedProgram
+// runRecorded writes program at stem in a worker's record and then checks it and, with runs, runs it (runGenerated): the
+// record holds a program before the compiler does, so a worker that dies on it leaves it there.
+function runRecorded(options FuzzOptions, program fuzz.GeneratedProgram, stem String, everySchedule bool, runs bool) returns GeneratedRun
+	keepProgram(options.record, stem: stem, program: program)
+	return runGenerated(program, lane: options.lane, schedules: options.schedules, everySchedule: everySchedule, runs: runs, given: options.base, pins: options.pins)
+end 'runRecorded'
+
+// judgedProgram fixes a program as the options' generator needs, and checks it and, with runs, runs it. form is the one of the
+// seed's programs that it is.
+function judgedProgram(options FuzzOptions, consumes program fuzz.GeneratedProgram, libraries FixLibraries, runs bool, form SeedForm = SeedForm.written) returns JudgedProgram
 	var judged = program
 	let everySchedule = options.lane == FuzzLane.concurrent
+	let stem = "{recordedStem}{form.rawValue}"
 	if options.lane == FuzzLane.proofs then judged = fuzz.GeneratedProgram.oneFile(fixedProgram(judged.onlyText(), libraries: libraries, only: Option.none, given: options.base))
-	var outcome = runGenerated(judged, lane: options.lane, schedules: options.schedules, everySchedule: everySchedule, runs: runs, given: options.base, pins: options.pins)
+	var outcome = runRecorded(options, program: judged, stem: stem, everySchedule: everySchedule, runs: runs)
 	if outcome.rejected and outcome.rejectedCode == diag.errNeedlessTry and options.lane.fixesNeedlessTries() 'needless'
 		// The generator writes a try on every piece of arithmetic, which the analysis may prove cannot fail; what it is
 		// refused for is nothing the program is about, so the program runs without those tries.
 		judged = fuzz.GeneratedProgram.oneFile(fixedProgram(judged.onlyText(), libraries: libraries, only: Option.some(diag.FixKind.untry), given: options.base))
-		outcome = runGenerated(judged, lane: options.lane, schedules: options.schedules, everySchedule: everySchedule, runs: runs, given: options.base, pins: options.pins)
+		outcome = runRecorded(options, program: judged, stem: stem, everySchedule: everySchedule, runs: runs)
 	end 'needless'
 	return JudgedProgram.make(judged, outcome: outcome)
 end 'judgedProgram'
@@ -1032,14 +1026,14 @@ function fuzzWorker(options FuzzOptions, library String) returns ExitCode throws
 	let last = try options.first + options.count otherwise panic("fuzz: the seeds pass the largest number")
 	var seed = options.first
 	while seed < last 'seeds'
-		print("{workerMarker}{seed}\n")
+		let written = writtenAndRecorded(options, seed: seed, library: library)
 		match options.lane 'lane'
 			waits then judgeWaits(options, seed: seed, library: library, tally: tally)
 			ownership then try judgeOwnership(options, seed: seed, library: library, shared: shared, tally: tally)
-			modules then try judgeModules(options, seed: seed, programs: seedPrograms(options, seed: seed, library: library), libraries: libraries, shared: shared, tally: tally)
+			modules then try judgeModules(options, seed: seed, programs: written, libraries: libraries, shared: shared, tally: tally)
 			standard or
 			proofs or
-			concurrent then try judgeGeneratedProgram(options, seed: seed, library: library, libraries: libraries, shared: shared, tally: tally)
+			concurrent then try judgeGeneratedProgram(options, seed: seed, program: written.program.clone(), libraries: libraries, shared: shared, tally: tally)
 			services or
 			scheduler then panic("fuzz: the services and scheduler lanes run no worker")
 		end 'lane'
@@ -1051,28 +1045,26 @@ end 'fuzzWorker'
 
 // judgeGeneratedProgram judges the program of a seed of a lane whose program is judged alone (judgedProgram), and adds what it
 // came to to the tally.
-function judgeGeneratedProgram(options FuzzOptions, seed Count, library String, libraries FixLibraries, shared SharedRuntime, mutates tally FuzzTally) throws ast.OutputRefusal
-	let written = seedPrograms(options, seed: seed, library: library)
-	let judged = judgedProgram(options, program: written.program.clone(), libraries: libraries, runs: true)
-	let programs = SeedPrograms.alone(judged.program.clone())
+function judgeGeneratedProgram(options FuzzOptions, seed Count, consumes program fuzz.GeneratedProgram, libraries FixLibraries, shared SharedRuntime, mutates tally FuzzTally) throws ast.OutputRefusal
+	let judged = judgedProgram(options, program: program, libraries: libraries, runs: true)
 	let outcome = judged.outcome
 	let fault = refusalFault(outcome, options: options)
 	let broken = runFault(outcome, judged: outcome.oracleFailures)
 	if fault.isSome() 'refused'
-		fail(tally, options: options, seed: seed, programs: programs, message: fault.unwrap())
+		fail(tally, options: options, seed: seed, message: fault.unwrap())
 	end 'refused' else if outcome.rejected 'rejected'
 		tally.reject(outcome.rejectedCode, programs: 1)
 	end 'rejected' else if broken.isSome() 'broken'
-		fail(tally, options: options, seed: seed, programs: programs, message: broken.unwrap())
+		fail(tally, options: options, seed: seed, message: broken.unwrap())
 	end 'broken' else if outcome.timedOut 'timedOut'
-		ranOutOfSteps(tally, options: options, seed: seed, programs: programs)
+		ranOutOfSteps(tally, options: options, seed: seed)
 	end 'timedOut' else 'accepted'
 		tally.countClean(outcome)
-		if options.lane == FuzzLane.proofs then tally.countAccesses(fuzz.proofAccessTally(programs.program.onlyText()))
+		if options.lane == FuzzLane.proofs then tally.countAccesses(fuzz.proofAccessTally(judged.program.onlyText()))
 		if options.native 'native'
-			let check = try compareNative(shared, program: programs.program, lane: options.lane, outcome: outcome, pins: options.pins)
+			let check = try compareNative(shared, program: judged.program, lane: options.lane, outcome: outcome, pins: options.pins)
 			if check.mismatch != "" 'mismatch'
-				fail(tally, options: options, seed: seed, programs: programs, message: "the executable and the interpreter differ: {check.mismatch}")
+				fail(tally, options: options, seed: seed, message: "the executable and the interpreter differ: {check.mismatch}")
 			end 'mismatch' else if check.ran 'ran'
 				tally.countCompared(outcome)
 			end 'ran'
@@ -1081,17 +1073,18 @@ function judgeGeneratedProgram(options FuzzOptions, seed Count, library String, 
 end 'judgeGeneratedProgram'
 
 // fuzzSupervisor runs the programs of the seeds in worker processes, programsPerWorker at a time, so that an internal compiler
-// error, which ends the process it happens in, is only one failed program: the worker's last marker says which, and the rest of
+// error, which ends the process it happens in, is only one failed program: the worker's record says which, and the rest of
 // its chunk is run again by new workers. Every worker is the run's copy of the compiler (checkout.compilerOfRun), in the run's
 // scratch directory.
-function fuzzSupervisor(options FuzzOptions) returns ExitCode throws ast.OutputRefusal
+function fuzzSupervisor(mutates options FuzzOptions) returns ExitCode throws ast.OutputRefusal
 	let runScratch = try Scratch.make(options.base.scratches, store: options.base.store, kind: fuzzRunKind, suffix: executableExtension(hostTarget()))
+	options.record = FilePath.joinedSpelling(runScratch.directory, name: recordDirName)
 	let compiler = try checkout.compilerOfRun(FilePath.init(runScratch.directory)) otherwise (e) 'uncopied'
 		_ = runScratch.finish()
 		printError("fuzz: could not copy the compiler into the run's scratch directory {runScratch.directory}: {ast.replaceRefusal(e)}\n")
 		return fuzzFailedExitCode
 	end 'uncopied'
-	let code = supervisedChunks(options, compiler: compiler)
+	let code = supervisedChunks(options, workers: CompilerWorkers.of(compiler))
 	if runScratch.finish() > 0 then return fuzzFailedExitCode
 	return code
 end 'fuzzSupervisor'
@@ -1099,7 +1092,7 @@ end 'fuzzSupervisor'
 // fuzzRunKind names the scratch directory of a supervisor's run (Scratch).
 let fuzzRunKind = "fuzz-run"
 
-function supervisedChunks(options FuzzOptions, compiler FilePath) returns ExitCode
+function supervisedChunks(options FuzzOptions, workers W) uses W returns ExitCode where W implements ChunkWorkers
 	var tally = FuzzTally.new()
 	let last = try options.first + options.count otherwise panic("fuzz: the seeds pass the largest number")
 	var first = options.first
@@ -1107,7 +1100,7 @@ function supervisedChunks(options FuzzOptions, compiler FilePath) returns ExitCo
 		let room = last - first
 		var size = programsPerWorker
 		if room < size then size = room
-		if not runChunk(options, compiler: compiler, first: first, count: size, tally: tally) then return fuzzFailedExitCode
+		if not runChunk(options, workers: workers, first: first, count: size, tally: tally) then return fuzzFailedExitCode
 		first = try first + size otherwise panic("fuzz: the seeds pass the largest number")
 	end 'chunks'
 	return fuzzSummary(tally, options: options)
@@ -1117,7 +1110,7 @@ end 'supervisedChunks'
 function workerArguments(options FuzzOptions, first Count, count Count) returns StringArray
 	var args = StringArray.create(0)
 	args.push("fuzz")
-	args.push(commandline.fuzzWorkerFlag)
+	args.push("{commandline.fuzzWorkerFlag}{options.record}")
 	args.push("{commandline.fuzzSeedFlag}{first}")
 	args.push("{commandline.fuzzCountFlag}{count}")
 	args.push("{commandline.fuzzSchedulesFlag}{options.schedules}")
@@ -1129,57 +1122,103 @@ function workerArguments(options FuzzOptions, first Count, count Count) returns 
 	return args
 end 'workerArguments'
 
-// fuzzSeedDeadlineMs is how long a worker is given for each seed of its chunk: a backstop against a worker that hangs, far above
-// what a seed takes. the shard runner bounds a shard's run at twice this for each seed, so that this bound fires first.
+// fuzzSeedDeadlineMs is the longest a worker has for one seed before its supervisor ends it: far above what a seed takes. The
+// shard runner gives a shard twice this for each of its seeds, so that this fires first.
 let fuzzSeedDeadlineMs = 60000 as Count
 
-// runChunk has a worker run the seeds from first, count of them, and adds what it found to the tally. A worker that dies has met an
-// internal compiler error in the program of its last marker: that program is a failure, and the seeds before it and after it are run
-// by other workers. It says whether it could go on.
-function runChunk(options FuzzOptions, compiler FilePath, first Count, count Count, mutates tally FuzzTally) returns bool
+// fuzzSetupDeadlineMs is the longest a worker has before its first seed, in which it compiles the runtime that the run's
+// executables link with and checks the libraries of its fixes: far above what that takes on a host under load. The shard
+// runner gives each shard twice this beside its seeds' time.
+let fuzzSetupDeadlineMs = 300000 as Count
+
+// ChunkWorkers runs the workers of a supervisor's chunks of seeds.
+interface ChunkWorkers
+	// ranWorker has a worker run the seeds from first, count of them, which records them in options.record.
+	function ranWorker(options FuzzOptions, first Count, count Count) returns WorkerRun throws WorkerRefusal
+end 'ChunkWorkers'
+
+// CompilerWorkers are workers that are the run's copy of the compiler.
+type CompilerWorkers implements ChunkWorkers
+	var compiler as FilePath
+
+	static function of(compiler FilePath) returns CompilerWorkers
+		return CompilerWorkers{compiler: compiler.clone()}
+	end 'of'
+
+	function ranWorker(options FuzzOptions, first Count, count Count) returns WorkerRun throws WorkerRefusal
+		let limits = WorkerLimits.of(fuzzSetupDeadlineMs, seedMs: fuzzSeedDeadlineMs)
+		return try watchedRun(Executable.path(compiler.clone()), arguments: workerArguments(options, first: first, count: count), record: options.record, count: count, limits: limits)
+	end 'ranWorker'
+end 'CompilerWorkers'
+
+// runChunk has a worker run the seeds from first, count of them, and adds what it found to the tally. A worker that ends with no
+// counts has met an internal compiler error, or has hung, in the program of its record: that program is a failure, and the seeds
+// before it and after it are run by other workers. One that was ended for passing a limit just as it got past what it was slow
+// at fails no seed, and its seeds run again. One that gives its counts and does not exit fails the run. It says whether it
+// could go on.
+function runChunk(options FuzzOptions, workers W, first Count, count Count, mutates tally FuzzTally) uses W returns bool where W implements ChunkWorkers
 	if count == 0 then return true
-	#if bootstrap(true)
-		let result = try Subprocess.run(Executable.path(compiler.clone()), arguments: workerArguments(options, first: first, count: count)) otherwise panic("fuzz: cannot start a worker")
-	#else
-		let chunkDeadlineMs = try (count * fuzzSeedDeadlineMs) as WaitDeadlineMs otherwise panic("fuzz: a chunk of {count} seeds has no deadline")
-		let result = try Subprocess.run(Executable.path(compiler.clone()), arguments: workerArguments(options, first: first, count: count), deadline: chunkDeadlineMs) otherwise panic("fuzz: cannot start a worker")
-	#endif
+	// A directory of its own for each worker's record: nothing that another one wrote, or a process it left still writes,
+	// can stand for what this one records.
+	var own = options.clone()
+	own.record = FilePath.joinedSpelling(options.record, name: "{first}-{count}")
+	if not markRecord(own.record) 'unmade'
+		printError("fuzz: cannot make a worker's record directory {own.record}\n")
+		return false
+	end 'unmade'
+	let run = try workers.ranWorker(own, first: first, count: count) otherwise (refusal) 'unrunnable'
+		match refusal 'refusal'
+			unrunnable(reason) then printError("fuzz: cannot run a worker: {reason}\n")
+		end 'refusal'
+		return false
+	end 'unrunnable'
+	let output = withoutCarriageReturns(run.output, loneToo: false)
 	var counted = false
-	var started = false
-	var current = 0 as Count
-	let text = withoutCarriageReturns(result.stdout, loneToo: false)
 	var start = 0 as Count
-	let n = text.byteLength()
+	let n = output.byteLength()
 	for i in 0 upto n 'bytes'
-		if text.byteAt(i) == newlineByte 'line'
-			let line = text.sliceBytes(start, endPos: i)
+		if output.byteAt(i) == newlineByte 'line'
+			let line = output.sliceBytes(start, endPos: i)
 			start = i + 1
-			if line.startsWith(workerMarker) 'marker'
-				let number = parseSeed(try line.cutPrefix(workerMarker) otherwise panic("fuzz: the line begins with the marker"))
-				if number.isSome() 'seed'
-					current = number.unwrap()
-					started = true
-				end 'seed'
-			end 'marker' else if line.startsWith(workerTally) 'counts'
+			if line.startsWith(workerTally) 'counts'
 				counted = tally.add(line)
 			end 'counts' else 'echo'
 				print("{line}\n")
 			end 'echo'
 		end 'line'
 	end 'bytes'
-	if counted then return true
-	if not started 'unstarted'
-		printError("fuzz: a worker ended before its first program: {result.stderr}")
+	if counted 'counts'
+		if run.overran 'unexited'
+			tally.unexited = table.successor(tally.unexited)
+			let last = try first + count - 1 otherwise panic("fuzz: the seeds pass the largest number")
+			printError("fuzz: the worker of seeds {first} to {last} printed its counts and did not exit, and was ended{run.outlived}: a compiler that hangs at its exit is a defect\n")
+		end 'unexited'
+		return true
+	end 'counts'
+	let recorded = recordedSeed(own.record)
+	if not recorded.isSome() and not run.seen.isSome() 'unstarted'
+		printError("fuzz: a worker ended before its first program: {run.death}\n")
 		return false
 	end 'unstarted'
-	// The seeds before the one that failed ran with no trouble, and run the same again.
-	let before = try current - first otherwise panic("fuzz: a worker's marker is before its chunk")
-	if not runChunk(options, compiler: compiler, first: first, count: before, tally: tally) then return false
-	let found = laneLibrary(options.base.home, lane: options.lane)
-	if not found.isSome() then return false
-	fail(tally, options: options, seed: current, programs: seedPrograms(options, seed: current, library: found.unwrap()), message: "internal compiler error: {trimSpace(result.stderr)}")
-	let after = try (first + count) - (current + 1) otherwise panic("fuzz: a worker's marker is after its chunk")
-	return runChunk(options, compiler: compiler, first: table.successor(current), count: after, tally: tally)
+	// A record that names no seed after the watch saw one is of a worker that was ended as it wrote the next.
+	let current = recorded.clone().unwrap() if recorded.isSome() else table.successor(run.seen.clone().unwrap())
+	let movedOn = run.overran and (not run.seen.isSome() or run.seen.clone().unwrap() != current)
+	// The reruns of a worker that no seed is blamed for may have its first seed and count, so they record inside its directory.
+	var reruns = options.clone()
+	var resume = current
+	if movedOn 'moved'
+		let slow = "seed {run.seen.clone().unwrap()}" if run.seen.isSome() else "its setup"
+		print("fuzz: a worker was past the limit of {slow} and had started seed {current} when it was ended: no seed is blamed, and its seeds run again for their verdicts\n")
+		reruns = own.clone()
+	end 'moved' else 'failed'
+		fail(tally, options: own, seed: current, message: run.death.clone())
+		resume = table.successor(current)
+	end 'failed'
+	// The seeds before the one the worker had in hand ran with no trouble, and run the same again.
+	let before = try current - first otherwise panic("fuzz: a worker's record is before its chunk")
+	if not runChunk(reruns, workers: workers, first: first, count: before, tally: tally) then return false
+	let after = try (first + count) - resume otherwise panic("fuzz: a worker's record is after its chunk")
+	return runChunk(reruns, workers: workers, first: resume, count: after, tally: tally)
 end 'runChunk'
 
 // fuzzSummary prints the counts of a run and gives its exit code: 0 for a run with no failure.
@@ -1207,7 +1246,7 @@ function fuzzSummary(mutates tally FuzzTally, options FuzzOptions) returns ExitC
 		services or
 		scheduler then panic("fuzz: the services and scheduler lanes print their own summaries")
 	end 'lane'
-	var failed = tally.failures > 0
+	var failed = tally.failures > 0 or tally.unexited > 0
 	let reached = try tally.accepted + tally.failures otherwise panic("fuzz: more programs than memory")
 	let wanted = try reached * minAcceptedDivisor otherwise panic("fuzz: more programs than memory")
 	if options.count >= minProgramsForAcceptedShare and wanted < options.count 'few'

@@ -1,0 +1,230 @@
+// What the fuzz command keeps of a seed (--keep). A worker writes each program in its record before the compiler is given it,
+// and what is kept and printed of a seed that fails is read back from the record alone, by the worker that judged it and by the
+// supervisor of one that died on it: a kept program is one its lane compiled, and the supervisor compiles nothing.
+
+// recordedStem names the seed's programs in a record, recordedSeedName the file of the seed's number, and recordMarkName the file
+// that a supervisor makes a record with.
+let recordedStem = "seed"
+
+let recordedSeedName = "number"
+
+let recordMarkName = "supervised"
+
+// variantMark comes before the number that ends the name of a variant, a program that a lane compiled beside the seed's own.
+// Variants are numbered from 1 in the order they were compiled.
+let variantMark = "-variant"
+
+let mainFileName = "main.maxon"
+
+// SeedForm is one of the programs of a seed, in the order they are listed. Its raw value ends the name it is kept under.
+enum SeedForm
+	written = ""
+	twin = "-joined"
+	edited = "-edited"
+
+	// heading is what a listing writes before the form.
+	function heading() returns String
+		return match self 'form'
+			written gives ""
+			twin gives "\n// the one-module twin\n"
+			edited gives "\n// the split program after its edit\n"
+		end 'form'
+	end 'heading'
+end 'SeedForm'
+
+// FormProgram is one of the programs kept of a seed: one of its forms, or a variant.
+type FormProgram
+	// suffix ends the name it is kept under, after the stem, and heading is what a listing writes before it.
+	var suffix as String
+	var heading as String
+	var program as fuzz.GeneratedProgram
+
+	static function make(form SeedForm, consumes program fuzz.GeneratedProgram) returns FormProgram
+		return FormProgram{suffix: "{form.rawValue}", heading: form.heading(), program: program}
+	end 'make'
+
+	static function variant(number Count, consumes program fuzz.GeneratedProgram) returns FormProgram
+		return FormProgram{suffix: "{variantMark}{number}", heading: "\n// the variant of it that the lane compiled last\n", program: program}
+	end 'variant'
+
+	function isVariant() returns bool
+		return suffix.startsWith(variantMark)
+	end 'isVariant'
+end 'FormProgram'
+
+typealias FormPrograms = Array with FormProgram
+
+// keepPrograms makes programs what the directory, when there is one, holds of a seed under stem: each is saved, and what
+// was saved there under stem before is removed, so that none of an earlier run stands for this one.
+function keepPrograms(dir String, stem String, programs FormPrograms)
+	if dir == "" then return
+	forgetPrograms(dir, stem: stem)
+	for held in programs 'programs'
+		keepProgram(dir, stem: "{stem}{held.suffix}", program: held.program)
+	end 'programs'
+end 'keepPrograms'
+
+// forgetPrograms removes what is saved of a seed's programs under stem, and nothing else of the directory.
+function forgetPrograms(dir String, stem String)
+	for form in SeedForm.allCases 'forms'
+		_ = forgotProgram(dir, stem: "{stem}{form.rawValue}")
+	end 'forms'
+	var number = 1 as Count
+	while forgotProgram(dir, stem: "{stem}{variantMark}{number}") 'variants'
+		number = table.successor(number)
+	end 'variants'
+end 'forgetPrograms'
+
+// forgotProgram removes what keepProgram saves as stem, and says whether there was any.
+function forgotProgram(dir String, stem String) returns bool
+	let root = FilePath.joinedSpelling(dir, name: stem)
+	let file = try FilePath.from("{root}.maxon") otherwise return false
+	let directory = try FilePath.from(root) otherwise return false
+	let hasFile = File.exists(file)
+	if hasFile 'file'
+		try File.delete(file) otherwise 'undeleted'
+			print("fuzz: cannot remove {file.path}\n")
+		end 'undeleted'
+	end 'file'
+	let hasDirectory = Directory.isDirectory(directory)
+	if hasDirectory then removeKept(root)
+	return hasFile or hasDirectory
+end 'forgotProgram'
+
+// keepProgram saves, when there is a directory, a program of one file as the file stem.maxon of dir, and one of several as the
+// directory stem, which holds its files and no other, so that a build of the directory compiles that program.
+function keepProgram(dir String, stem String, program fuzz.GeneratedProgram)
+	if dir == "" then return
+	if program.files.count() == 1 'one'
+		keepFile(FilePath.joinedSpelling(dir, name: "{stem}.maxon"), text: program.onlyText())
+		return
+	end 'one'
+	let root = FilePath.joinedSpelling(dir, name: stem)
+	removeKept(root)
+	for file in program.files 'files'
+		keepFile(FilePath.joinedSpelling(root, name: FilePath.fromSlash(file.path)), text: file.text)
+	end 'files'
+end 'keepProgram'
+
+// removeKept removes the directory root that programs were written in, where there is one.
+function removeKept(root String)
+	let path = try FilePath.from(root) otherwise return
+	if not Directory.isDirectory(path) then return
+	for left in Directory.removeTree(path) 'left'
+		print("fuzz: cannot remove {left.path}, so {root} holds more than the program kept in it\n")
+	end 'left'
+end 'removeKept'
+
+// keepFile writes text at path, or says on standard output, which a worker's supervisor passes on, that it cannot.
+function keepFile(path String, text String)
+	if not wroteKeptFile(path, text: text) then print("fuzz: cannot keep a program at {path}\n")
+end 'keepFile'
+
+function wroteKeptFile(path String, text String) returns bool
+	let parent = try FilePath.from(project.parentDir(path)) otherwise return false
+	try Directory.createAll(parent) otherwise return false
+	let file = try FilePath.from(path) otherwise return false
+	try File.writeText(file, content: text) otherwise return false
+	return true
+end 'wroteKeptFile'
+
+// markRecord makes record a directory that a worker may record in, and says whether it could.
+function markRecord(record String) returns bool
+	return wroteKeptFile(FilePath.joinedSpelling(record, name: recordMarkName), text: "")
+end 'markRecord'
+
+// isMarkedRecord is whether a supervisor made record. A worker removes what its record holds of a seed, so it must record in
+// no directory of a user's.
+function isMarkedRecord(record String) returns bool
+	return project.readTextFile(FilePath.joinedSpelling(record, name: recordMarkName)).isSome()
+end 'isMarkedRecord'
+
+// recordSeed starts a worker's record anew for the seed.
+function recordSeed(record String, seed Count)
+	forgetPrograms(record, stem: recordedStem)
+	keepFile(FilePath.joinedSpelling(record, name: recordedSeedName), text: "{seed}")
+end 'recordSeed'
+
+// recordedSeed is the seed that the record was last started for, or none where no worker started one.
+function recordedSeed(record String) returns Option with Count
+	let text = project.readTextFile(FilePath.joinedSpelling(record, name: recordedSeedName))
+	if not text.isSome() then return Option.none
+	return parseSeed(text.unwrap())
+end 'recordedSeed'
+
+// recordStem is the name under which a record takes source, a program of one file that a lane compiles beside the forms of its
+// seed: the seed's own where it is that text, and else that of the next variant.
+function recordStem(record String, source String) returns String
+	if record == "" then return "{recordedStem}"
+	let written = keptProgram(record, stem: recordedStem)
+	if written.isSome() and written.clone().unwrap().onlyText() == source then return "{recordedStem}"
+	var number = 1 as Count
+	while keptProgram(record, stem: "{recordedStem}{variantMark}{number}").isSome() 'taken'
+		number = table.successor(number)
+	end 'taken'
+	return "{recordedStem}{variantMark}{number}"
+end 'recordStem'
+
+// recordedPrograms are the programs of the seed that the record holds, its forms and then its variants in their order, none
+// where its worker died in the generator.
+function recordedPrograms(record String) returns FormPrograms
+	var programs = FormPrograms.create(0)
+	for form in SeedForm.allCases 'forms'
+		let program = keptProgram(record, stem: "{recordedStem}{form.rawValue}")
+		if program.isSome() then programs.push(FormProgram.make(form, program: program.clone().unwrap()))
+	end 'forms'
+	var number = 1 as Count
+	while true 'variants'
+		let program = keptProgram(record, stem: "{recordedStem}{variantMark}{number}")
+		if not program.isSome() then break 'variants'
+		programs.push(FormProgram.variant(number, program: program.clone().unwrap()))
+		number = table.successor(number)
+	end 'variants'
+	return programs
+end 'recordedPrograms'
+
+// listedPrograms are those of a seed's recorded programs that a report prints: every form, and the variant compiled last.
+function listedPrograms(programs FormPrograms) returns FormPrograms
+	var listed = FormPrograms.create(0)
+	for (i, held) in programs.enumerated() 'programs'
+		// The variants end the list, so one that another program follows is not the last.
+		if held.isVariant() and table.successor(i as Count) < programs.count() then continue 'programs'
+		listed.push(held.clone())
+	end 'programs'
+	return listed
+end 'listedPrograms'
+
+// keptProgram reads back the program that keepProgram saved as stem in dir, its main file first, or none where it saved none.
+function keptProgram(dir String, stem String) returns Option with fuzz.GeneratedProgram
+	let alone = project.readTextFile(FilePath.joinedSpelling(dir, name: "{stem}.maxon"))
+	if alone.isSome() then return Option.some(fuzz.GeneratedProgram.oneFile(alone.unwrap()))
+	let root = try FilePath.from(FilePath.joinedSpelling(dir, name: stem)) otherwise panic("fuzz: {dir} holds no paths")
+	if not Directory.isDirectory(root) then return Option.none
+	var paths = StringArray.create(0)
+	pushKeptPaths(root.path, under: "", paths: paths)
+	paths.sort()
+	var files = fuzz.GeneratedFileList.create(0)
+	for main in [true, false] 'mainFirst'
+		for path in paths 'files'
+			if (path == mainFileName) != main then continue 'files'
+			let text = project.readTextFile(FilePath.joinedSpelling(root.path, name: FilePath.fromSlash(path)))
+			if not text.isSome() then panic("fuzz: the kept file {path} of {root.path} cannot be read")
+			files.push(fuzz.GeneratedFile.make(path.clone(), text: text.unwrap()))
+		end 'files'
+	end 'mainFirst'
+	return Option.some(fuzz.GeneratedProgram.make(files))
+end 'keptProgram'
+
+// pushKeptPaths adds the files below directory, each by its path below the directory first asked, separated by slashes.
+function pushKeptPaths(directory String, under String, mutates paths StringArray)
+	let at = try FilePath.from(directory) otherwise panic("fuzz: {directory} is not a path")
+	let entries = try Directory.list(at) otherwise panic("fuzz: the kept directory {directory} cannot be listed")
+	for entry in entries 'entries'
+		let relative = "{under}{entry.filename()}"
+		if Directory.isDirectory(entry) 'below'
+			pushKeptPaths(entry.path, under: "{relative}/", paths: paths)
+		end 'below' else 'file'
+			paths.push(relative)
+		end 'file'
+	end 'entries'
+end 'pushKeptPaths'

@@ -1,10 +1,14 @@
-// The crowded loop of each program, which `crowd` runs: it carries and reads more values than x64 has registers for and
-// calls a leaf. As written what lives across the call is in memory across it, so the loop fits; with the copy of the leaf
-// it does not, so the optimized loop is spilled as any other code. It draws from a stream of its own, so that the rest of
-// a program is what its seed makes without it.
+// The crowded code of each program, which `crowd` runs. It draws from a stream of its own, so that the rest of a program is
+// what its seed makes without it. On one seed in pressureSeedsIn it is a shape of register pressure (pressure.maxon); on the
+// others it is one loop that carries and reads more values than x64 has registers for and calls a leaf. As written what lives
+// across the call is in memory across it, so the loop fits; with the copy of the leaf it does not, so the optimized loop is
+// spilled as any other code.
 
-// crowdSeedOffset keeps the stream of the crowded loop apart from the program's own and the knots'.
+// crowdSeedOffset keeps the stream of the crowded code apart from the program's own and the knots'.
 let crowdSeedOffset = 104729 as Count
+
+// pressureSeedsIn is how many seeds take one shape of register pressure in place of the crowded loop.
+let pressureSeedsIn = 3 as Count
 
 // The values carried round the loop are few enough to fit as written, where each is a parameter of its header.
 let crowdCarriedLeast = 6 as Count
@@ -21,21 +25,81 @@ let crowdRounds = 3 as Count
 // crowdChoiceChance is how often a held value is read on one arm of a choice.
 let crowdChoiceChance = 15 as Count
 
-// crowdLines are the declarations of `crowdLeaf` and of `crowd`.
-function crowdLines(seed Count) returns StringList
+// Crowd is the crowded code of a program: its declarations, `crowd` among them, and the family of register pressure it is
+// where it is a shape of one.
+type Crowd
+	var lines as StringList
+	var family as Option with PressureFamily
+
+	static function make(consumes lines StringList, consumes family Option with PressureFamily) returns Crowd
+		return Crowd{lines: lines, family: family}
+	end 'make'
+end 'Crowd'
+
+function drawCrowd(seed Count) returns Crowd
 	var rng = Rand.new((seed mod maxWord) + crowdSeedOffset)
-	let carried = rng.atLeast(crowdCarriedLeast, extra: crowdCarriedExtra)
-	let held = rng.atLeast(crowdHeldLeast, extra: crowdHeldExtra)
+	// The loop is drawn on every seed, ahead of the choice, so that a seed that keeps it keeps its text.
+	let plain = plainCrowd(rng)
+	if rng.pick(pressureSeedsIn) != 0 then return Crowd.make(plain, family: Option.none)
+	let family = chosen(rng, from: PressureFamily.allCases)
+	return Crowd.make(pressureCrowd(rng, family: family), family: Option.some(family))
+end 'drawCrowd'
+
+// pressureProgram is the crowded code of a seed alone, as a program, where it is a shape of register pressure.
+export function pressureProgram(seed Count) returns Option with GeneratedProgram
+	let crowd = drawCrowd(seed)
+	if not crowd.family.isSome() then return Option.none
+	let main = "{kwFunction} main() {kwReturns} ExitCode\n{tabs(1)}crowd()\n{tabs(1)}{kwReturn} 0\n{kwEnd} 'main'"
+	return Option.some(GeneratedProgram.oneFile("{crowd.lines.joined(separator: "\n")}\n{main}\n"))
+end 'pressureProgram'
+
+// pressureSeed is the first seed below `within` whose crowded code is a shape of the family.
+export function pressureSeed(family PressureFamily, within Count) returns Option with Count
+	for seed in 0 upto within 'seeds'
+		let drawn = drawCrowd(seed).family.clone()
+		if drawn.isSome() and drawn.unwrap() == family then return Option.some(seed)
+	end 'seeds'
+	return Option.none
+end 'pressureSeed'
+
+// leafLines are the declarations of `crowdLeaf`.
+function leafLines() returns StringList
 	var out = StringList.create(0)
 	out.push("{kwFunction} crowdLeaf(a Count, b Count) {kwReturns} Count")
 	out.push("{tabs(1)}{kwReturn} (a {kwAnd} 1023) {kwXor} (b {kwOr} 5)")
 	out.push("{kwEnd} 'crowdLeaf'")
 	out.push("")
+	return out
+end 'leafLines'
+
+// openCrowd begins `crowd` with `s`, which holds a number the range analysis does not know, so that nothing made of it folds.
+function openCrowd(mutates out StringList)
 	out.push("{kwFunction} crowd()")
 	out.push("{tabs(1)}{kwVar} s = 0 {kwAs} Count")
 	out.push("{tabs(1)}{kwWhile} s < {crowdRounds} 'seed'")
 	out.push("{tabs(2)}s = s + 1")
 	out.push("{tabs(1)}{kwEnd} 'seed'")
+end 'openCrowd'
+
+function closeCrowd(mutates out StringList)
+	out.push("{kwEnd} 'crowd'")
+	out.push("")
+end 'closeCrowd'
+
+// printedFold declares total as zero, gives it each of the steps in turn and prints it.
+function printedFold(mutates out StringList, total String, zero String, steps StringList)
+	out.push("{tabs(1)}{kwVar} {total} = {zero}")
+	for step in steps 'steps'
+		out.push("{tabs(1)}{total} = {step}")
+	end 'steps'
+	out.push("{tabs(1)}{printed(total)}")
+end 'printedFold'
+
+function plainCrowd(mutates rng Rand) returns StringList
+	let carried = rng.atLeast(crowdCarriedLeast, extra: crowdCarriedExtra)
+	let held = rng.atLeast(crowdHeldLeast, extra: crowdHeldExtra)
+	var out = leafLines()
+	openCrowd(out)
 	for i in 0 upto carried 'carried'
 		out.push("{tabs(1)}{kwVar} a{i} = s {kwXor} {rng.pick(1000)}")
 	end 'carried'
@@ -58,12 +122,11 @@ function crowdLines(seed Count) returns StringList
 		end 'always'
 	end 'read'
 	out.push("{tabs(1)}{kwEnd} 'rounds'")
-	out.push("{tabs(1)}{kwVar} t = 0 {kwAs} Count")
+	var steps = StringList.create(0)
 	for i in 0 upto carried 'total'
-		out.push("{tabs(1)}t = t {kwXor} a{i}")
+		steps.push("t {kwXor} a{i}")
 	end 'total'
-	out.push("{tabs(1)}{printed("t")}")
-	out.push("{kwEnd} 'crowd'")
-	out.push("")
+	printedFold(out, total: "t", zero: "0 {kwAs} Count", steps: steps)
+	closeCrowd(out)
 	return out
-end 'crowdLines'
+end 'plainCrowd'

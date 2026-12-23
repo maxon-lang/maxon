@@ -1,0 +1,47 @@
+// drawnSeeds is how many seeds are enough to draw every family of register pressure.
+let drawnSeeds = 120 as Count
+
+test 'the seeds draw every family of register pressure, and leave the crowded loop on most'
+	var drawn = 0 as Count
+	for family in PressureFamily.allCases 'families'
+		if not pressureSeed(family, within: drawnSeeds).isSome() then panic("no seed draws a family of register pressure")
+	end 'families'
+	for seed in 0 upto drawnSeeds 'count'
+		if pressureProgram(seed).isSome() then drawn = drawn + 1
+	end 'count'
+	if drawn == 0 or drawn * 2 >= drawnSeeds then panic("{drawn} of {drawnSeeds} seeds draw register pressure")
+end 'the seeds draw every family of register pressure, and leave the crowded loop on most'
+
+// drawnLines are the lines of `crowd` outside its blocks, of every shape of the seeds.
+function drawnLines() returns StringList
+	var lines = StringList.create(0)
+	for seed in 0 upto drawnSeeds 'seeds'
+		let crowd = drawCrowd(seed)
+		if not crowd.family.isSome() then continue 'seeds'
+		for line in crowd.lines 'lines'
+			if line.startsWith(tabs(1)) and not line.startsWith(tabs(2)) then lines.push(line.clone())
+		end 'lines'
+	end 'seeds'
+	return lines
+end 'drawnLines'
+
+// copiesVariable is whether a line gives a variable of the letter's class the value of another.
+function copiesVariable(line String, letter String) returns bool
+	let sides = line.split(" = ")
+	if sides.count() != 2 then return false
+	return sides.get(0).startsWith("{tabs(1)}{letter}") and sides.get(1).startsWith(letter)
+end 'copiesVariable'
+
+test 'the shapes hold nests that keep constants across a loop, and copies of one value ahead of a choice'
+	var holds = false
+	var copiesInts = false
+	var copiesFloats = false
+	for line in drawnLines() 'lines'
+		if line.startsWith("{tabs(1)}{kwLet} h") then holds = true
+		if copiesVariable(line, letter: "v") then copiesInts = true
+		if copiesVariable(line, letter: "f") then copiesFloats = true
+	end 'lines'
+	if not holds then panic("no shape has a nest that holds constants")
+	if not copiesInts then panic("no shape copies one integer to several variables ahead of a choice")
+	if not copiesFloats then panic("no shape copies one float to several variables ahead of a choice")
+end 'the shapes hold nests that keep constants across a loop, and copies of one value ahead of a choice'

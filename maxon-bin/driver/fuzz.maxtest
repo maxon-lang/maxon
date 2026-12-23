@@ -34,6 +34,9 @@ let modulesSampleFirst = 1 as Count
 
 let modulesSampleCount = 4 as Count
 
+// pressureSeedsWithin is how many seeds are enough to draw every family of register pressure.
+let pressureSeedsWithin = 120 as Count
+
 // borderSampleCount is how many seeds each border shape of the modules generator is judged over alone.
 let borderSampleCount = 3 as Count
 
@@ -188,6 +191,23 @@ test 'a sample of the modules generator programs passes the checker in both form
 	requireSampleChecks(FuzzLane.modules, generator: "modules generator", seeds: seedsFrom(modulesSampleFirst, count: modulesSampleCount))
 end 'a sample of the modules generator programs passes the checker in both forms and after its edit'
 
+test 'a shape of each family of register pressure passes the checker and ends in the interpreter'
+	var process = TestProcess.start()
+	let options = FuzzOptions.new(process.options(checkoutHome()))
+	for family in fuzz.PressureFamily.allCases 'families'
+		let drawn = fuzz.pressureSeed(family, within: pressureSeedsWithin)
+		if not drawn.isSome() then panic("fuzz: no seed draws a family of register pressure")
+		let seed = drawn.unwrap()
+		let program = fuzz.pressureProgram(seed)
+		let out = runGenerated(program.clone().unwrap(), lane: FuzzLane.standard, schedules: 1, everySchedule: false, runs: true, given: options.base, pins: options.pins)
+		if out.rejected then panic("fuzz: the shape of seed {seed} is refused: {out.rejectedText}")
+		if out.timedOut or out.exitCode != 0 or out.violations.count() > 0 or out.oracleFailures.count() > 0 'broken'
+			panic("fuzz: the shape of seed {seed} ends with exit code {out.exitCode}, a broken rule or out of steps")
+		end 'broken'
+	end 'families'
+	process.ended()
+end 'a shape of each family of register pressure passes the checker and ends in the interpreter'
+
 // modulesLaneOptions are the options of a run of the modules lane by process.
 function modulesLaneOptions(process TestProcess) returns FuzzOptions
 	var options = FuzzOptions.new(process.options(checkoutHome()))
@@ -317,7 +337,7 @@ test 'a kept program of several files is a directory of those files alone, with 
 	let stale = FilePath.joinedSpelling(dir, name: FilePath.fromSlash("seed7/stale/stale.maxon"))
 	keepFile(stale, text: "")
 	let programs = modulesPrograms(fuzz.generateModules(7))
-	keepPrograms(dir, stem: "seed7", programs: programs)
+	keepPrograms(dir, stem: "seed7", programs: programs.formPrograms())
 	for file in programs.program.files 'files'
 		if keptText(dir, name: FilePath.fromSlash("seed7/{file.path}")) != file.text then panic("fuzz: {file.path} is not kept as it was written")
 	end 'files'
@@ -797,3 +817,283 @@ test 'the limit of a run of a harness of the scheduler lane is its largest basel
 	if harnessStepLimit("tests/runtime/green-events-pipe.maxon") != model.stepBound then panic("fuzz: a test of the runtime that is no harness has no flat bound")
 	if harnessStepLimit("tests/run/scheduler.maxon") != model.stepBound then panic("fuzz: a test outside tests/runtime named as a harness has its limit")
 end 'the limit of a run of a harness of the scheduler lane is its largest baseline run times the multiple, and any other test has the flat bound'
+
+// needlessTrySeed is the first seed whose program is refused as its generator writes it, for a try that the analysis proves
+// needless.
+function needlessTrySeed(options FuzzOptions, library String) returns Count
+	for seed in 1 upto 100 'seeds'
+		let program = seedPrograms(options, seed: seed, library: library).program.clone()
+		let checked = runGenerated(program, lane: options.lane, schedules: 1, everySchedule: false, runs: false, given: options.base, pins: options.pins)
+		if checked.rejected and checked.rejectedCode == diag.errNeedlessTry then return seed
+	end 'seeds'
+	panic("fuzz: no seed of the main generator writes a needless try")
+end 'needlessTrySeed'
+
+// recordedTexts are the texts of the programs of one file, as programs lists them.
+function recordedTexts(programs FormPrograms) returns ast.StringList
+	var texts = ast.StringList.create(0)
+	for held in programs 'programs'
+		texts.push(held.program.onlyText())
+	end 'programs'
+	return texts
+end 'recordedTexts'
+
+// recordDirectory is a directory of this test's own for a worker's record, or for what it keeps.
+function recordDirectory(use String) returns String
+	return try ast.temporaryPath("minimaxon-fuzz-{use}-{Process.id()}") otherwise panic("fuzz: no temporary directory")
+end 'recordDirectory'
+
+// exitingProgram is a program that ends with code.
+function exitingProgram(code Count) returns String
+	return "function main() returns ExitCode\n\treturn {code}\nend 'main'\n"
+end 'exitingProgram'
+
+test 'what is recorded of a seed is what its lane compiled, its variants beside it, and a report lists the variant compiled last'
+	var process = TestProcess.start()
+	var options = FuzzOptions.new(process.options(checkoutHome()))
+	options.record = recordDirectory("record")
+	let library = checkoutLibrary(options)
+	let libraries = prepareFixLibraries(knownTargetFlags(), programs: 1, given: options.base)
+	let seed = needlessTrySeed(options, library: library)
+	let written = writtenAndRecorded(options, seed: seed, library: library)
+	let judged = judgedProgram(options, program: written.program.clone(), libraries: libraries, runs: false)
+	let numbered = recordedSeed(options.record)
+	if not numbered.isSome() or numbered.unwrap() != seed then panic("fuzz: the record does not name seed {seed}")
+	let alone = recordedTexts(recordedPrograms(options.record))
+	if alone.count() != 1 then panic("fuzz: the record holds {alone.count()} programs of seed {seed}")
+	let kept = alone.get(0).clone()
+	let checked = runGenerated(fuzz.GeneratedProgram.oneFile(kept.clone()), lane: options.lane, schedules: 1, everySchedule: false, runs: false, given: options.base, pins: options.pins)
+	if checked.rejected then panic("fuzz: what is kept of seed {seed} is refused: {checked.rejectedText}")
+	if kept != judged.program.onlyText() then panic("fuzz: the record of seed {seed} holds another text than its lane compiled")
+	_ = unitsRun(options, source: exitingProgram(0), runs: false)
+	_ = unitsRun(options, source: kept.clone(), runs: false)
+	_ = unitsRun(options, source: exitingProgram(1), runs: false)
+	let recorded = recordedPrograms(options.record)
+	let texts = recordedTexts(recorded)
+	if texts.count() != 3 or texts.get(0) != kept or texts.get(1) != exitingProgram(0) or texts.get(2) != exitingProgram(1) then panic("fuzz: the seed's program and its variants are not recorded in the order compiled")
+	let listed = recordedTexts(listedPrograms(recorded))
+	if listed.count() != 2 or listed.get(0) != kept or listed.get(1) != texts.last() then panic("fuzz: a report does not list the seed's program and the variant compiled last")
+	let dir = recordDirectory("kept")
+	// An earlier run that compiled one variant more.
+	for number in 1 upto 4 'earlier'
+		keepFile(FilePath.joinedSpelling(dir, name: "seed{seed}-variant{number}.maxon"), text: "")
+	end 'earlier'
+	let other = FilePath.joinedSpelling(dir, name: "notes.txt")
+	keepFile(other, text: "")
+	keepPrograms(dir, stem: "seed{seed}", programs: recorded)
+	if keptText(dir, name: "seed{seed}.maxon") != kept or keptText(dir, name: "seed{seed}-variant2.maxon") != exitingProgram(1) then panic("fuzz: the seed's program and its variants are not kept")
+	if project.readTextFile(FilePath.joinedSpelling(dir, name: "seed{seed}-variant3.maxon")).isSome() then panic("fuzz: a variant of an earlier run is left beside this one's")
+	// A record loses what it holds of a seed when the next one starts, and nothing else of its directory.
+	let foreign = FilePath.joinedSpelling(options.record, name: "notes.txt")
+	keepFile(foreign, text: "")
+	recordSeed(options.record, seed: seed + 1)
+	if recordedPrograms(options.record).count() != 0 then panic("fuzz: a seed's record starts with programs of the one before")
+	if not project.readTextFile(foreign).isSome() or not project.readTextFile(other).isSome() then panic("fuzz: a file that is no program of a seed is removed")
+	removeKept(options.record)
+	removeKept(dir)
+	process.ended()
+end 'what is recorded of a seed is what its lane compiled, its variants beside it, and a report lists the variant compiled last'
+
+// plantedSeedLimitMs is the longest a planted worker has for a seed, which a hung one costs a test. plantedSetupLimitMs is what
+// it has before its first, and puts the deadline of its run far past plantedAcceptedMs.
+let plantedSeedLimitMs = 300 as Count
+
+let plantedSetupLimitMs = 120000 as Count
+
+// plantedAcceptedMs is the longest the planted workers of a chunk may take: past it the hung one was not ended by the watch.
+let plantedAcceptedMs = 30000 as Count
+
+// hungSeconds is how long a worker that is to hang sleeps.
+let hungSeconds = 60 as Count
+
+function plantedLimits() returns WorkerLimits
+	return WorkerLimits.of(plantedSetupLimitMs, seedMs: plantedSeedLimitMs)
+end 'plantedLimits'
+
+// countsOf is what a worker whose seeds were all accepted gives.
+function countsOf(accepted Count) returns String
+	var ran = FuzzTally.new()
+	ran.accepted = accepted
+	return "{ran.line()}\n"
+end 'countsOf'
+
+// sleepingFor are the arguments with which the sleeper of the system sleeps for seconds.
+function sleepingFor(seconds Count) returns StringArray
+	if table.onWindows() then return ["-n", "{table.successor(seconds)}", "127.0.0.1"]
+	return ["{seconds}"]
+end 'sleepingFor'
+
+// plantedRun runs the sleeper of the system as a worker, under the supervisor's own watch. With a flag it refuses, it dies.
+function plantedRun(record String, count Count, arguments StringArray, limits WorkerLimits) returns WorkerRun throws WorkerRefusal
+	let sleeper = Executable.name("ping") if table.onWindows() else Executable.path(try FilePath.from("/bin/sleep") otherwise panic("/bin/sleep is not a path"))
+	return try watchedRun(sleeper, arguments: arguments, record: record, count: count, limits: limits)
+end 'plantedRun'
+
+// PlantedWorkers stand for a supervisor's workers. Each records its seeds as a worker does and, at a seed planted for a death
+// or a hang, runs a program of the system that does that; a worker with none gives its counts.
+type PlantedWorkers implements ChunkWorkers
+	var library as String
+	// dies is the seed whose worker dies with its program recorded, unwritten the one whose worker dies in the generator, hangs
+	// the one whose worker never ends, and overtaken the one whose worker is ended for it as it starts the next.
+	var dies as Count
+	var unwritten as Count
+	var hangs as Count
+	var overtaken as Count
+
+	static function of(library String, dies Count, unwritten Count, hangs Count, overtaken Count) returns PlantedWorkers
+		return PlantedWorkers{library: library.clone(), dies: dies, unwritten: unwritten, hangs: hangs, overtaken: overtaken}
+	end 'of'
+
+	function ranWorker(options FuzzOptions, first Count, count Count) returns WorkerRun throws WorkerRefusal
+		if not isMarkedRecord(options.record) then panic("fuzz: a worker was given a record that its supervisor did not make")
+		let last = try first + count otherwise panic("fuzz: the seeds pass the largest number")
+		for seed in first upto last 'seeds'
+			if seed == unwritten 'unwritten'
+				recordSeed(options.record, seed: seed)
+				return try plantedRun(options.record, count: count, arguments: ["-zzz"], limits: plantedLimits())
+			end 'unwritten'
+			_ = writtenAndRecorded(options, seed: seed, library: library)
+			if seed == dies then return try plantedRun(options.record, count: count, arguments: ["-zzz"], limits: plantedLimits())
+			if seed == hangs then return try plantedRun(options.record, count: count, arguments: sleepingFor(hungSeconds), limits: plantedLimits())
+			// The race of a watch and a worker that moves on, which no run of a real one can be made to meet.
+			if seed > first and seed == table.successor(overtaken) then return WorkerRun.ofOverrun("", death: "planted", seen: Option.some(overtaken), outlived: "")
+		end 'seeds'
+		return WorkerRun.ofExit(countsOf(count), death: "")
+	end 'ranWorker'
+end 'PlantedWorkers'
+
+// LingeringWorkers stand for workers that run their seeds, give their counts and do not exit.
+type LingeringWorkers implements ChunkWorkers
+	var seconds as Count
+
+	static function of(seconds Count) returns LingeringWorkers
+		return LingeringWorkers{seconds: seconds}
+	end 'of'
+
+	function ranWorker(options FuzzOptions, first Count, count Count) returns WorkerRun throws WorkerRefusal
+		recordSeed(options.record, seed: try first + count - 1 otherwise panic("fuzz: the seeds pass the largest number"))
+		var run = try plantedRun(options.record, count: count, arguments: sleepingFor(seconds), limits: plantedLimits())
+		run.output = countsOf(count)
+		return run
+	end 'ranWorker'
+end 'LingeringWorkers'
+
+test 'a seed whose worker dies or hangs is named, its program is kept, and the seeds around it run'
+	var process = TestProcess.start()
+	var options = FuzzOptions.new(process.options(checkoutHome()))
+	options.record = recordDirectory("chunk-record")
+	options.keep = recordDirectory("chunk-kept")
+	let library = checkoutLibrary(options)
+	let workers = PlantedWorkers.of(library, dies: 2, unwritten: 5, hangs: 4, overtaken: 7)
+	// What an earlier run kept of the seed whose worker records no program.
+	let stale = FilePath.joinedSpelling(options.keep, name: "seed5.maxon")
+	keepFile(stale, text: "")
+	var tally = FuzzTally.new()
+	let started = Clock.nowMs()
+	if not runChunk(options, workers: workers, first: 1, count: 9, tally: tally) then panic("fuzz: the chunk was given up")
+	let took = Clock.elapsedMs(started)
+	if took >= plantedAcceptedMs as DurationMs then panic("fuzz: the chunk took {took} ms, so its hung worker was not ended at the limit of a seed")
+	if tally.failures != 3 or tally.accepted != 6 then panic("fuzz: {tally.failures} seeds failed and {tally.accepted} ran, of 3 planted and 6 others")
+	for seed in [2, 4] 'planted'
+		let program = seedPrograms(options, seed: seed, library: library).program.clone()
+		if keptText(options.keep, name: "seed{seed}.maxon") != program.onlyText() then panic("fuzz: the program of seed {seed} is not kept")
+	end 'planted'
+	for seed in [7, 8] 'blameless'
+		if project.readTextFile(FilePath.joinedSpelling(options.keep, name: "seed{seed}.maxon")).isSome() then panic("fuzz: seed {seed} is kept as one that failed")
+	end 'blameless'
+	if project.readTextFile(stale).isSome() then panic("fuzz: a program of an earlier run stands for a seed that recorded none")
+	removeKept(options.record)
+	removeKept(options.keep)
+	process.ended()
+end 'a seed whose worker dies or hangs is named, its program is kept, and the seeds around it run'
+
+test 'a worker that gives its counts and does not exit fails the run and no seed'
+	var process = TestProcess.start()
+	var options = FuzzOptions.new(process.options(checkoutHome()))
+	options.record = recordDirectory("lingering-record")
+	options.count = 2
+	var tally = FuzzTally.new()
+	if not runChunk(options, workers: LingeringWorkers.of(hungSeconds), first: 1, count: 2, tally: tally) then panic("fuzz: the chunk was given up")
+	if tally.failures != 0 or tally.accepted != 2 or tally.unexited != 1 then panic("fuzz: {tally.failures} seeds failed, {tally.accepted} ran and {tally.unexited} workers did not exit, of 0, 2 and 1")
+	if fuzzSummary(tally, options: options) == 0 then panic("fuzz: a run whose worker did not exit passes")
+	removeKept(options.record)
+	process.ended()
+end 'a worker that gives its counts and does not exit fails the run and no seed'
+
+// A worker that goes on naming seeds runs for aliveRunSeconds, past aliveLimitMs, and names one every aliveStepMs until near
+// its end.
+let aliveLimitMs = 2500 as Count
+
+let aliveStepMs = 500 as Count
+
+let aliveRunSeconds = 4 as Count
+
+let aliveSeedsEnd = 9 as Count
+
+// namesSeeds records the seeds after the first, as a worker that gets through them does.
+function namesSeeds(record String) returns Count
+	for seed in 2 upto aliveSeedsEnd 'seeds'
+		sleep(aliveStepMs as Milliseconds)
+		recordSeed(record, seed: seed)
+	end 'seeds'
+	return aliveSeedsEnd
+end 'namesSeeds'
+
+test 'a worker that goes on naming seeds runs past the limit of one'
+	let record = recordDirectory("record-alive")
+	recordSeed(record, seed: 1)
+	let naming = async namesSeeds(record)
+	let started = Clock.nowMs()
+	let run = try plantedRun(record, count: aliveSeedsEnd, arguments: sleepingFor(aliveRunSeconds), limits: WorkerLimits.of(plantedSetupLimitMs, seedMs: aliveLimitMs)) otherwise panic("fuzz: the sleeper cannot be run")
+	let took = Clock.elapsedMs(started)
+	_ = await naming
+	if run.overran then panic("fuzz: a worker that named a seed every {aliveStepMs} ms was ended at a limit of {aliveLimitMs} ms")
+	if took <= aliveLimitMs as DurationMs then panic("fuzz: the worker ran {took} ms, within the limit of one seed")
+	removeKept(record)
+end 'a worker that goes on naming seeds runs past the limit of one'
+
+test 'a worker has the limit of its setup until its record names a seed'
+	let record = recordDirectory("record-setup")
+	let slow = try plantedRun(record, count: 1, arguments: sleepingFor(1), limits: plantedLimits()) otherwise panic("fuzz: the sleeper cannot be run")
+	if slow.overran then panic("fuzz: a worker still setting up was ended at the limit of a seed")
+	let stuck = try plantedRun(record, count: 1, arguments: sleepingFor(hungSeconds), limits: WorkerLimits.of(plantedSeedLimitMs, seedMs: plantedSeedLimitMs)) otherwise panic("fuzz: the sleeper cannot be run")
+	if not stuck.overran or stuck.seen.isSome() or not stuck.death.contains("recorded no seed") then panic("fuzz: a worker that records no seed is not ended at the limit of its setup: {stuck.death}")
+end 'a worker has the limit of its setup until its record names a seed'
+
+test 'a worker records in no directory that its run did not make for it'
+	var process = TestProcess.start()
+	let given = process.options(checkoutHome())
+	let dir = recordDirectory("record-unmade")
+	let name = "{recordedStem}/{mainFileName}"
+	keepFile(FilePath.joinedSpelling(dir, name: name), text: "theirs")
+	let code = try fuzzCommand(["fuzz", "{commandline.fuzzWorkerFlag}{dir}", "{commandline.fuzzCountFlag}1"], given: given) otherwise panic("fuzz: the command's output cannot be written")
+	if code != commandline.refusedExitCodeOf(commandline.fuzzCommandName) then panic("fuzz: a worker ran in a directory that no run made for it, and ended {code}")
+	if keptText(dir, name: name) != "theirs" then panic("fuzz: a worker changed a file of a directory that no run made for it")
+	removeKept(dir)
+	process.ended()
+end 'a worker records in no directory that its run did not make for it'
+
+test 'the record of a program of several files is read back file by file, its main file first'
+	let record = recordDirectory("record-modules")
+	let programs = modulesPrograms(fuzz.generateModules(7))
+	recordSeed(record, seed: 7)
+	keepPrograms(record, stem: recordedStem, programs: programs.formPrograms())
+	let written = programs.formPrograms()
+	let read = recordedPrograms(record)
+	if read.count() != written.count() then panic("fuzz: {read.count()} of the {written.count()} programs are read back")
+	for i in 0 upto written.count() 'forms'
+		let wrote = written.get(i).program.clone()
+		let back = read.get(i).program.clone()
+		if read.get(i).suffix != written.get(i).suffix or back.files.count() != wrote.files.count() then panic("fuzz: a form is read back with {back.files.count()} of {wrote.files.count()} files")
+		if wrote.files.count() > 1 and back.files.get(0).path != mainFileName then panic("fuzz: {back.files.get(0).path} is read back before {mainFileName}")
+		for file in wrote.files 'files'
+			var found = false
+			for other in back.files 'others'
+				if other.path == file.path and other.text == file.text then found = true
+			end 'others'
+			if not found and wrote.files.count() > 1 then panic("fuzz: {file.path} is not read back as it was written")
+		end 'files'
+		if wrote.files.count() == 1 and back.onlyText() != wrote.onlyText() then panic("fuzz: a program of one file is not read back as it was written")
+	end 'forms'
+	removeKept(record)
+end 'the record of a program of several files is read back file by file, its main file first'
