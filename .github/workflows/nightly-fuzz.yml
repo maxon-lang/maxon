@@ -1,7 +1,8 @@
 # The nightly fuzz: `fuzz --native`, `fuzz --waits` and `fuzz --ownership --native --sanitize`, each over 20,000 new seeds a night, and
 # `fuzz --modules --native` over the first 5,000 of them, as a job of its own on each lane whose row of
-# tools/scripts/targets/targets.tsv has the role `nightly-fuzz`, sharded over the runner's cores by tools/fuzzshards/, built by the job's
-# compiler (docs/COMPILER.md, "Continuous integration"). A night's first seed is the days since 2026-01-01 times 20,000, so each night
+# tools/scripts/targets/targets.tsv has the role `nightly-fuzz`, and `fuzz --scheduler` over the 20,000 on the x64 Linux services runner
+# alone, since a seed of the machine model runs the same on every host; all sharded over the runner's cores by tools/fuzzshards/, built by
+# the job's compiler (docs/COMPILER.md, "Continuous integration"). A night's first seed is the days since 2026-01-01 times 20,000, so each night
 # runs seeds no night ran before, in every mode; a manual run may name its own range, which every mode then runs whole. A job fails
 # when a shard finds a failure; it names the lowest failing seed and the command that reproduces it in its summary, and keeps the failing
 # programs as an artifact of its own. The modes are jobs of their own, so that each has a bound of its own. It writes nothing to the
@@ -210,9 +211,49 @@ jobs:
           retention-days: 30
           overwrite: true
 
+  # The scheduler mode: each seed runs a test of tests/runtime on the machine model under a search of its own. A shard runs its seeds
+  # on one processor, since the lane runs seeds on every processor it is given and the runner already has a shard for each. Its step's
+  # bound leaves the job 15 minutes for the build of the compiler.
+  fuzz-scheduler:
+    needs: [prepare]
+    strategy:
+      fail-fast: false
+      matrix:
+        # The night's seeds in equal slices, a job for each item: another item splits them further.
+        slice: [1]
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/nightly-fuzz-compiler
+        with:
+          cross-built: "false"
+      - name: Fuzz
+        timeout-minutes: 165
+        env:
+          START: ${{ needs.prepare.outputs.start }}
+          COUNT: ${{ needs.prepare.outputs.count }}
+          SLICE: ${{ strategy.job-index }}
+          SLICES: ${{ strategy.job-total }}
+          FUZZ_OUT: ${{ runner.temp }}/fuzz
+          MAXON_MAX_PROCS: "1"
+        run: |
+          per=$(( (COUNT + SLICES - 1) / SLICES ))
+          left=$(( COUNT - SLICE * per ))
+          if [ "$left" -le 0 ]; then echo "no seed is left for this slice"; exit 0; fi
+          ./bin/fuzzshards maxon-bin/.maxon/maxon $(( START + SLICE * per )) $(( left < per ? left : per )) --scheduler
+      - uses: actions/upload-artifact@v6
+        if: failure()
+        with:
+          name: fuzz-scheduler-failures-${{ strategy.job-index }}
+          path: ${{ runner.temp }}/fuzz/failures
+          if-no-files-found: ignore
+          retention-days: 30
+          overwrite: true
+
   verdict:
     if: always()
-    needs: [prepare, cross-built-compiler, fuzz, fuzz-waits, fuzz-ownership, fuzz-modules]
+    needs: [prepare, cross-built-compiler, fuzz, fuzz-waits, fuzz-ownership, fuzz-modules, fuzz-scheduler]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

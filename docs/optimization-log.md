@@ -1548,6 +1548,35 @@ which runs a batch of 16 seeds of a harness on the processors and prints their l
 20, with the steps of every run the same as alone). `scheduler`, whose two waves make millions of behaviours, is the lane's
 cost: 2,000 seeds of it are about 13 hours one at a time and about 3 hours as it is.
 
+**2026-12-23 — `fuzz --scheduler`: THE LANE IN THE GATE AND THE NIGHTLY.** The lane's harnesses are the tests of the runtime that
+carry a `// model-harness:` line, each seed runs one of them, the model probes the scheduler wherever every thread waits and
+moves its clock 100 ns for each step of the IR.
+
+Measured on a quiet x64 Linux host of 4 processors over the seeds 0 to 1999, whose draw gives each harness about 200 runs and
+`scheduler` 19:
+
+| Harness | Mean time of a run | Largest run, steps |
+|---|---|---|
+| `a-cancel-of-a-coroutine-reaches-a-helper-...` | 32 ms | 184,406 |
+| `a-deadline-on-an-event-wait-is-never-lost` | 3,273 ms | 40,730,902 |
+| `a-semaphore-gives-each-unit-to-one-waiter-...` | 153 ms | 8,757,563 |
+| `a-take-s-green-thread-put-with-no-processor-idle-...` | 24 ms | 71,608 |
+| `green-events` | 30 ms | 104,803 |
+| `green-timers` | 80 ms | 486,987 |
+| `model/a-ready-or-yield-then-a-blocking-call-...` | 357 ms | 2,403,016 |
+| `model/a-timer-armed-while-the-claim-is-given-back-...` | 233 ms | 1,814,729 |
+| `model/a-timer-moved-earlier-while-a-heap-is-scanned-...` | 578 ms | 8,404,335 |
+| `scheduler` | 73,644 ms | 493,788,463 |
+| `the-close-of-a-record-ends-with-its-last-user-...` | 136 ms | 1,141,714 |
+
+- **The probes** cost between -1.5% and +1.5% of a run of the seven light tests that were harnesses before the clock moved 100 ns a
+  step (8 seeds each, on against off): no more than the noise. They were not measured at 100 ns.
+- **The gate's step**, 200 seeds: 173 s of wall time and 273 s of processor time, in which one seed drew `scheduler`.
+- **The nightly's 20,000 seeds**: about 97 minutes on 4 processors, ten times the 2,333 s of processor time that the 2,000 seeds took.
+  `scheduler`, with its 1% of the seeds, is 60% of it. CI's runner was not measured.
+- **What a seed finds**: with one historic fix of a lost wakeup undone at a time, 1,000 seeds of the lane found 61436d82 in 36, d11dea65 in
+  7, ddd83910 in 5 and 05c95210 in 31, so about 130, 660, 920 and 150 seeds find each with a probability of 99%.
+
 ## Bugs this uncovered
 
 Removing the dummy exposed a leak it had been half-hiding, and the leak in turn exposed a hole in the

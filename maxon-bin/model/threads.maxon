@@ -71,6 +71,16 @@ union WaitOn
 		end 'on'
 	end 'isFutexAt'
 
+	function isEventQueue() returns bool
+		return match self 'on'
+			epoll gives true
+			futex or
+			readable or
+			writable or
+			sleep gives false
+		end 'on'
+	end 'isEventQueue'
+
 	function sleeps() returns bool
 		return match self 'on'
 			sleep gives true
@@ -345,6 +355,23 @@ type ModelThread
 		return self.waits() and self.signalPending(shared)
 	end 'waitsSignalled'
 
+	// waitsInEventQueue is whether the thread waits in an event queue.
+	function waitsInEventQueue() returns bool
+		return match state 'state'
+			blocked(wait) gives wait.on.isEventQueue()
+			runnable or
+			exited gives false
+		end 'state'
+	end 'waitsInEventQueue'
+
+	function sleeps() returns bool
+		return match state 'state'
+			blocked(wait) gives wait.on.sleeps()
+			runnable or
+			exited gives false
+		end 'state'
+	end 'sleeps'
+
 	// timeUp ends the thread's wait with what the wait answers at its deadline, where the model time now has reached it.
 	function timeUp(mutates self, now Count)
 		let deadline = self.deadline()
@@ -424,6 +451,7 @@ extension Machine
 	// gaveWayAt asks the scheduler at a switch point whether the running thread gives the processor to another, which then leaves
 	// it to ask resume when it runs again.
 	function gaveWayAt(mutates self, point SwitchPoint, resume Resume) returns bool
+		if probing then return self.probeMeets(point)
 		if not isTick(point) then switchPoints = try switchPoints + 1 otherwise panic("model: more switch points than a word counts")
 		scheduler.beforeSwitchPoint(point, running: current)
 		let jump = scheduler.clockJump()
@@ -539,30 +567,6 @@ extension Machine
 		self.stopRunning()
 		scheduler.turnEnded(current)
 	end 'threadEnded'
-
-	// rescheduled gives the processor to a thread that can run, where the running one cannot, or ends the run where none can.
-	function rescheduled(mutates self)
-		while not self.ended() 'waits'
-			let next = self.picked()
-			if next != current or thread.runnable() 'runs'
-				self.switchTo(next)
-				return
-			end 'runs'
-			self.allBlocked()
-		end 'waits'
-	end 'rescheduled'
-
-	// allBlocked is the step of a run in which no thread can run (blockedStep).
-	function allBlocked(mutates self)
-		kernel.waitersMoved(memory, running: thread, slots: threads)
-		if not runnableOf(thread, slots: threads, current: current).isEmpty() then return
-		let earliest = self.earliestDue()
-		match consumes blockedStep(thread, slots: threads, current: current, shared: sharedPending, earliest: earliest) 'step'
-			deliver(waiter) then self.signalWakes(waiter)
-			wake(at) then self.clockMoved(ir.wrapSub(at, b: kernel.clock.elapsed) if at > kernel.clock.elapsed else 0)
-			hang(waits) then self.finish(ModelEnd.found(interp.OracleFailure.make(interp.Oracle.hang, found: waits)))
-		end 'step'
-	end 'allBlocked'
 
 	// clockMoved moves the clock on by nanos, past the deadlines it reaches.
 	function clockMoved(mutates self, nanos Count)
@@ -745,6 +749,34 @@ extension Machine
 	end 'niceSet'
 end 'Machine'
 
+// rescheduled gives the processor to a thread that can run, where the running one cannot, or ends the run where none can.
+function rescheduled(mutates m Machine, lowered opt.LoweredLists)
+	while not m.ended() 'waits'
+		let next = m.picked()
+		if next != m.current or m.thread.runnable() 'runs'
+			m.switchTo(next)
+			return
+		end 'runs'
+		allBlocked(m, lowered: lowered)
+	end 'waits'
+end 'rescheduled'
+
+// allBlocked is the step of a run in which no thread can run (blockedStep). Where no signal is about to be delivered, what the runtime
+// owes is asked before the clock moves: a thread whose deadline has come is no longer the cover that its wait was.
+function allBlocked(mutates m Machine, lowered opt.LoweredLists)
+	m.kernel.waitersMoved(m.memory, running: m.thread, slots: m.threads)
+	if not runnableOf(m.thread, slots: m.threads, current: m.current).isEmpty() then return
+	let earliest = m.earliestDue()
+	let step = blockedStep(m.thread, slots: m.threads, current: m.current, shared: m.sharedPending, earliest: earliest)
+	if step.probes() then probeOwed(m, lowered: lowered)
+	if m.ended() then return
+	match consumes step 'step'
+		deliver(waiter) then m.signalWakes(waiter)
+		wake(at) then m.clockMoved(ir.wrapSub(at, b: m.kernel.clock.elapsed) if at > m.kernel.clock.elapsed else 0)
+		hang then m.found(interp.Oracle.hang, what: "every thread waits with no end")
+	end 'step'
+end 'allBlocked'
+
 // PriorityTarget is the thread that getpriority or setpriority names, by its place, or how the call ends where it names none.
 union PriorityTarget
 	thread(index ThreadIndex)
@@ -912,7 +944,16 @@ end 'archPrctlCall'
 union BlockedStep
 	deliver(thread ThreadIndex)
 	wake(at Count)
-	hang(waits String)
+	hang
+
+	// probes is whether what the runtime owes is asked at the step: a signal about to be delivered is a wake on its way.
+	function probes() returns bool
+		return match self 'step'
+			deliver gives false
+			wake or
+			hang gives true
+		end 'step'
+	end 'probes'
 end 'BlockedStep'
 
 // blockedStep is what a run does where none of its threads can run, whose earliest deadline is earliest (Machine.earliestDue).
@@ -924,7 +965,7 @@ function blockedStep(running ModelThread, slots ThreadSlots, current ThreadIndex
 		some(at) then return BlockedStep.wake(at)
 		none then break
 	end 'earliest'
-	return BlockedStep.hang(waitsText(running, slots: slots, current: current))
+	return BlockedStep.hang
 end 'blockedStep'
 
 function threadAt(running ModelThread, slots ThreadSlots, current ThreadIndex, index ThreadIndex) returns borrowed ModelThread
@@ -960,16 +1001,6 @@ function earliestDeadline(running ModelThread, slots ThreadSlots, current Thread
 	end 'threads'
 	return earliest
 end 'earliestDeadline'
-
-// waitsText names what each thread does, for the hang that every thread waiting with no end is.
-function waitsText(running ModelThread, slots ThreadSlots, current ThreadIndex) returns String
-	var text = "every thread waits with no end:"
-	for at in 0 upto slots.count() 'threads'
-		let index = placeOf(at)
-		text = "{text} thread {index} {threadAt(running, slots: slots, current: current, index: index).stateText()};"
-	end 'threads'
-	return text
-end 'waitsText'
 
 function placeOf(at Count) returns ThreadIndex
 	return try at as ThreadIndex otherwise panic("model: a thread past the most Linux makes")

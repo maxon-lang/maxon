@@ -19,6 +19,14 @@ let signalDelayStream = 0x629a292a367cd507 as Count
 
 let processorStream = 0x9159015a3070dd17 as Count
 
+let harnessStream = 0x152fecd8f70e5939 as Count
+
+// harnessDraws is the stream from which the scheduler lane draws the harness that a seed runs, apart from every stream of the
+// search, so that the search of a seed is the same whichever harness it is given.
+export function harnessDraws(seed ir.Word) returns interp.Rng
+	return interp.Rng.stream(seed, lo: harnessStream)
+end 'harnessDraws'
+
 // calibrationSeed is the seed of every calibration run, so that a program's count of switch points is the same whatever seed
 // its search then runs with, and the replay of one seed counts it again.
 let calibrationSeed = 0 as ir.Word
@@ -29,6 +37,42 @@ typealias PctDepth = int(1 to 3)
 let deepestPct = 3 as PctDepth
 
 let mostProcessors = 4 as ProcessorCount
+
+typealias ProcessorCounts = Array with ProcessorCount
+
+// ProcessorChoices are the counts of processors that a search draws a run's from, each as likely as another.
+export type ProcessorChoices
+	var counts as ProcessorCounts
+
+	export static function empty() returns ProcessorChoices
+		return ProcessorChoices{counts: ProcessorCounts.create(0)}
+	end 'empty'
+
+	// every is each count that the model runs a process on, in order.
+	export static function every() returns ProcessorChoices
+		var choices = ProcessorChoices.empty()
+		for count in 1 to mostProcessors as Count 'counts'
+			if not choices.add(count) then panic("model: {count} processors is no choice")
+		end 'counts'
+		return choices
+	end 'every'
+
+	// add makes count one of the choices, and is false where the model runs no process on that many or it is one already.
+	export function add(mutates self, count Count) returns bool
+		let processors = try count as ProcessorCount otherwise return false
+		if counts.contains(processors) then return false
+		counts.push(processors)
+		return true
+	end 'add'
+
+	export function isEmpty() returns bool
+		return counts.isEmpty()
+	end 'isEmpty'
+
+	function drawn(mutates rng interp.Rng) returns ProcessorCount
+		return table.itemAt(counts, at: rng.intN(counts.count()))
+	end 'drawn'
+end 'ProcessorChoices'
 
 // PctLevel is the priority a change point gives the thread it stops: below every thread's first, the higher level above the
 // lower, as PCT numbers the change points' priorities 1 to d - 1.
@@ -270,20 +314,20 @@ type Search implements Scheduler
 	var debts as Debts
 
 	// drawn is the search of a seed over the count of switch points of the program's calibration run (calibratedSwitchPoints).
-	static function drawn(seed ir.Word, calibrated Count) returns Search
+	static function drawn(seed ir.Word, calibrated Count, processors ProcessorChoices) returns Search
 		let knobs = Knobs.drawn(seed)
 		let strategy = Strategy.drawn(seed, calibrated: calibrated, preemption: knobs.preemption)
-		return Search.make(seed, strategy: strategy, knobs: knobs)
+		return Search.make(seed, strategy: strategy, knobs: knobs, processors: processors)
 	end 'drawn'
 
-	static function make(seed ir.Word, consumes strategy Strategy, consumes knobs Knobs) returns Search
+	static function make(seed ir.Word, consumes strategy Strategy, consumes knobs Knobs, processors ProcessorChoices = ProcessorChoices.every()) returns Search
 		var clock = interp.Rng.stream(seed, lo: clockStream)
 		let jumpRate = rateOf(clock)
 		var spuriousDraws = interp.Rng.stream(seed, lo: spuriousStream)
 		let futexRate = rateOf(spuriousDraws)
 		let epollRate = rateOf(spuriousDraws)
-		var processors = interp.Rng.stream(seed, lo: processorStream)
-		let processorCount = try (1 + processors.intN(mostProcessors as Count)) as ProcessorCount otherwise panic("model: a count of processors past its bounds")
+		var processorDraws = interp.Rng.stream(seed, lo: processorStream)
+		let processorCount = processors.drawn(processorDraws)
 		var order = Ranks.create(0)
 		order.push(Ranked.make(mainThread, level: Level.first))
 		return Search{strategy: strategy, knobs: knobs, processorCount: processorCount, jumpRate: jumpRate, futexRate: futexRate, epollRate: epollRate, schedule: interp.Rng.stream(seed, lo: scheduleStream), clock: clock, spuriousDraws: spuriousDraws, delays: interp.Rng.stream(seed, lo: signalDelayStream), order: order, step: 0, syncStep: false, gaveUp: Option.none, yielding: false, debts: Debts.create(0)}
@@ -472,19 +516,19 @@ end 'othersThan'
 // program's calibrated count of switch points.
 export union Schedule
 	roundRobin
-	searched(calibrated Count)
+	searched(calibrated Count, processors ProcessorChoices)
 
 	export function text(seed ir.Word) returns String
 		return match self 'schedule'
 			roundRobin gives "round robin"
-			searched(calibrated) gives Search.drawn(seed, calibrated: calibrated).describe()
+			searched(calibrated, processors) gives Search.drawn(seed, calibrated: calibrated, processors: processors).describe()
 		end 'schedule'
 	end 'text'
 
 	function scheduler(seed ir.Word) returns Scheduler
 		match self 'schedule'
 			roundRobin then return RoundRobin.new()
-			searched(calibrated) then return Search.drawn(seed, calibrated: calibrated)
+			searched(calibrated, processors) then return Search.drawn(seed, calibrated: calibrated, processors: processors)
 		end 'schedule'
 	end 'scheduler'
 end 'Schedule'

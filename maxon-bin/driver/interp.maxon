@@ -79,8 +79,8 @@ end 'interpCommand'
 // interpOnModel runs the test of the runtime at path on the machine model, built and linked in memory for x64 Linux, as the plan
 // of ModelPlan gives, which is how the corpus and the scheduler lane run it. With no --seed (searched is false) its threads run
 // in turn; with one, under the search the seed draws over the switch points of the program's calibration run, so that the
-// replay command of a run (modelReplayCommand) replays it, to the step limit of the run's harness where the test is one of the
-// scheduler lane's (harnessStepLimit). Its output and exit code are the program's own, and a run that ends otherwise (a signal's
+// replay command of a run (modelReplayCommand) replays it, with the step limit and the processors of the test's model-harness
+// directive where it has one. Its output and exit code are the program's own, and a run that ends otherwise (a signal's
 // default action, a gap, an oracle's finding, a livelock among them) says how on standard error, with the runtime/ it compiled
 // where that is not HEAD's (runtimeNoteSuffix), and exits as modelExitCode says.
 function interpOnModel(path String, seedBits Count, searched bool, given Options) returns ExitCode
@@ -89,9 +89,12 @@ function interpOnModel(path String, seedBits Count, searched bool, given Options
 		return printedRefusal("{commandline.interpCommandName}: '{path}' is not a test of the runtime, which is what {commandline.modelFlagPrefix}{commandline.modelTargetName} runs", code: commandline.refusedExitCodeOf(commandline.interpCommandName))
 	end 'tier'
 	var errs = diag.ErrorList.create(0)
-	let loaded = ModelTest.load(path, given: given, errs: errs)
-	if not loaded.isSome() then return report(errs)
-	let test = loaded.unwrap()
+	var test as ModelTest
+	match consumes ModelTest.load(path, given: given, errs: errs) 'loaded'
+		loaded(read) then test = read
+		broken then return report(errs)
+		refused(reason) then return printedRefusal("{commandline.interpCommandName}: {reason}", code: commandline.refusedExitCodeOf(commandline.interpCommandName))
+	end 'loaded'
 	let plan = test.planned(HashPins.forRun(), searched: searched)
 	if not plan.isSome() then return printedRefusal("{commandline.interpCommandName}: the environment cannot be read", code: commandline.refusedExitCodeOf(commandline.interpCommandName))
 	let runtimeNote = runtimeNoteSuffix(given.home)
@@ -115,7 +118,7 @@ end 'modelExitCode'
 function reportedModelEnd(outcome model.ModelOutcome, runtimeNote String) returns ExitCode
 	print(String.from(outcome.out))
 	printError(String.from(outcome.err))
-	if not outcome.ending.exitCode().isSome() then printError("{outcome.ending.text()}{runtimeNote}\n")
+	if not outcome.ending.exitCode().isSome() then printError("{outcome.ending.text()}{runtimeNote}\n{outcome.probes.text()}\n")
 	return modelExitCode(outcome.ending)
 end 'reportedModelEnd'
 

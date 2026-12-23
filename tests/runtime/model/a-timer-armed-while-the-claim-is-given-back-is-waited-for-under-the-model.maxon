@@ -1,0 +1,120 @@
+// A timer armed while the thread that claimed the event queue and found nothing pending gives the claim back is waited for. First two
+// green threads sleep for a few microseconds at a time with nothing else pending, each now and then ending the other's sleep as a cancel
+// does (expireSleep), so that threads claim the event queue for a sleep that another thread then runs. Then one green thread makes the
+// same meeting on purpose: it arms a timer an hour away, looks at the claim between short blocking calls, takes the timer off its heap
+// once a thread has the claim, and sleeps after one more call. A claimant that looked in between has nothing to wait for, and gives the
+// claim back as the sleep is armed, whose arm saw the claim. A sleep left to no thread ends late, once the monitor looks, so the counts
+// show that each ended, and the machine model's look at the scheduler's state shows that none was left.
+//> 100 short sleeps ended, 60 sleeps armed after a claim ended
+// model-harness: processors 2 3 4, steps 1757221
+
+let hourNanos = 3600000000000 as Count
+
+let testSleepers = 2 as Count
+
+let testShortRounds = 50 as Count
+
+// The short sleeps and the calls go through every whole number of microseconds below their span, in an order of their own: each step
+// shares no factor with its span.
+let testShortSpan = 51 as Count
+
+let testShortStep = 20 as Count
+
+let testExpireEvery = 8 as Count
+
+let testClaimRounds = 60 as Count
+
+// testLooks bounds the looks at the claim, which a thread that waits for something else may never make.
+let testLooks = 200 as Count
+
+let testLookSpan = 20 as Count
+
+let testCallSpan = 160 as Count
+
+let testCallStep = 7 as Count
+
+// testSleepMicros outlasts the search for work of every thread that idles after the sleep is armed.
+let testSleepMicros = 3000 as Count
+
+function main() returns ExitCode
+	let sleepers = alloc(testSleepers * wordBytes)
+	for i in 0 upto testSleepers 'spawn'
+		let sleeper = greenSpawn(__Raw.codeAddress("testShortSleeper"))
+		greenSetArgument(sleeper, index: 1, value: i)
+		__Raw.storeWord(sleepers, offset: i * wordBytes, value: sleeper)
+	end 'spawn'
+	for i in 0 upto testSleepers 'pair'
+		greenSetArgument(__Raw.loadWord(sleepers, offset: i * wordBytes), index: 0, value: __Raw.loadWord(sleepers, offset: (testSleepers - 1 - i) * wordBytes))
+	end 'pair'
+	for i in 0 upto testSleepers 'start'
+		greenReady(__Raw.loadWord(sleepers, offset: i * wordBytes))
+	end 'start'
+	// Both are waited for before either record is given back, since one that still runs may end the sleep of one that has finished.
+	for i in 0 upto testSleepers 'wait'
+		greenWait(__Raw.loadWord(sleepers, offset: i * wordBytes))
+	end 'wait'
+	var ended = 0 as Count
+	for i in 0 upto testSleepers 'take'
+		ended = __Raw.wrappingAdd(ended, right: greenTake(__Raw.loadWord(sleepers, offset: i * wordBytes)))
+	end 'take'
+	free(sleepers)
+	let sleeper = greenSpawn(__Raw.codeAddress("testClaimSleeper"))
+	greenReady(sleeper)
+	print("{ended} short sleeps ended, {greenAwait(sleeper)} sleeps armed after a claim ended\n")
+	return 0
+end 'main'
+
+function testShortSleeper(g Count) returns Count
+	let other = greenArgument(g, index: 0)
+	let number = greenArgument(g, index: 1)
+	var ended = 0 as Count
+	for round in 0 upto testShortRounds 'rounds'
+		if __Raw.wrappingAdd(round, right: number) mod testExpireEvery == 0 then expireSleep(__Raw.threadContext(), g: other)
+		greenSleep(__Raw.wrappingAdd(round * testShortStep, right: number) mod testShortSpan * nanosPerMicro)
+		ended = __Raw.wrappingAdd(ended, right: 1)
+	end 'rounds'
+	return ended
+end 'testShortSleeper'
+
+function testClaimSleeper(g Count) returns Count
+	let scheduler = schedulerOfThread()
+	// A green thread that has not started, whose timer waits as one that sleeps does.
+	let timed = greenSpawn(__Raw.codeAddress("testNothing"))
+	var ended = 0 as Count
+	for round in 0 upto testClaimRounds 'rounds'
+		// No stop lands between a read of the thread's context and the end of what takes it (stopHeldOff): a green thread that is stopped
+		// there goes on on another thread, with the context of one that it does not run on.
+		locksHeldStep(1)
+		if not greenTimerArm(__Raw.threadContext(), g: timed, due: eventDeadline(hourNanos), checkCancel: false) then panic("a timer was not armed")
+		locksHeldStep(stepDown)
+		for _ in 0 upto testLooks 'claim'
+			if timersOwnedByWaiter(scheduler) then break 'claim'
+			testCall(round mod testLookSpan + 1)
+		end 'claim'
+		greenTimerClear(timed)
+		// The heap's own search for work takes the dead timer off, so that nothing is pending.
+		locksHeldStep(1)
+		let context = __Raw.threadContext()
+		runTimers(context, proc: runningProc(context))
+		locksHeldStep(stepDown)
+		testCall(round * testCallStep mod testCallSpan)
+		greenSleep(testSleepMicros * nanosPerMicro)
+		ended = __Raw.wrappingAdd(ended, right: 1)
+	end 'rounds'
+	greenReady(timed)
+	_ = greenAwait(timed)
+	return ended
+end 'testClaimSleeper'
+
+function testNothing(g Count) returns Count
+	return 0
+end 'testNothing'
+
+// testCall is a blocking call that sleeps in the system. Its end may go on on another thread.
+function testCall(micros Count)
+	enterBlocking()
+	sleepMicros(__Raw.threadContext(), micros: micros)
+	exitBlocking()
+end 'testCall'
+
+// unsupported-targets: wasm32-wasi

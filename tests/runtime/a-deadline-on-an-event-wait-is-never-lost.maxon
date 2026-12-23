@@ -7,6 +7,7 @@
 // No look rests on a deadline's wake, the mechanism under test: a thief never parks, and main waits for the last waiter's
 // signal with no deadline.
 //> all expired
+// model-harness: processors 1 2 3 4, steps 40822098
 
 let testWaiters = 2 as Count
 
@@ -85,8 +86,7 @@ function testThief(g Count) returns Count
 	let remaining = greenArgument(g, index: 0)
 	var spin = 0 as Count
 	while __Raw.loadAcquire(remaining, offset: 0) > 0 'spin'
-		let context = __Raw.threadContext()
-		_ = stealTimers(context, proc: runningProc(context))
+		testSteal()
 		spin = __Raw.wrappingAdd(spin, right: 1)
 		if spin mod testThiefYieldEvery == 0 'look'
 			testRequireNoneLost(g)
@@ -95,6 +95,16 @@ function testThief(g Count) returns Count
 	end 'spin'
 	return 0
 end 'testThief'
+
+// testSteal runs the other processors' due timers onto the running thread's own. The code of a test is the program's, which the monitor
+// may stop at any instruction and another thread go on with, where the runtime's own callers of stealTimers are never stopped; so the
+// thread counts a lock held, as Go's acquirem does, from before it reads its context to its return from the steal (stopHeldOff).
+function testSteal()
+	locksHeldStep(1)
+	let context = __Raw.threadContext()
+	_ = stealTimers(context, proc: runningProc(context))
+	locksHeldStep(stepDown)
+end 'testSteal'
 
 // testRequireNoneLost panics where a waiter's wake is lost: it is parked, its entry's state word holds it and it has no timer
 // pending. Read under its timer lock, under which runTimersAt claims a deadline's wake and clears the timer, the three hold

@@ -1,0 +1,109 @@
+// The report of a run that an oracle's finding ended (ModelEnd.found): the finding, what each thread of the process does at that
+// instant, and the dump of the runtime's state that the runtime itself writes. The dump is asked for as `kill -QUIT` asks it: the
+// process gets SIGQUIT and the run goes on from the finding, under the same schedule and with no probe, until the dump has ended it.
+// What the outcome counts and the output it holds are those of the finding.
+
+// dumpSteps is how many steps the process is given to write its dump.
+let dumpSteps = 20000000 as Count
+
+// dumpExitCode is what the runtime ends the process with once its dump is written (runtime/dump.maxon).
+let dumpExitCode = 2 as Count
+
+// framesNamed is how many of the innermost calls of a thread the report names.
+let framesNamed = 8 as Count
+
+// reported is the outcome of the run that ended, whose ending holds the whole report where an oracle's finding ended it. A probe's own
+// failure has no dump: what it did is a fault of rt.schedOwed, not a state of the process.
+function reported(mutates m Machine, lowered opt.LoweredLists) returns ModelOutcome
+	var outcome = m.outcome()
+	let finding = outcome.ending.finding()
+	if not finding.isSome() then return outcome
+	var failure = finding.unwrap()
+	if failure.oracle == interp.Oracle.probe then return outcome
+	failure.found = "{failure.found}\n{dumped(m, lowered: lowered)}"
+	outcome.ending = ModelEnd.found(failure)
+	return outcome
+end 'reported'
+
+// dumped has the process write the dump of the runtime's state, and is what it wrote, with a line that says how the process went on
+// where the dump did not end it.
+function dumped(mutates m Machine, lowered opt.LoweredLists) returns String
+	m.standStill()
+	m.probes = false
+	m.limit = heldSum(m.retired, b: dumpSteps)
+	let before = m.kernel.stderr.count()
+	match consumes m.killCall([modelProcessId, target.linuxSignalNumber("SIGQUIT")] as Words) 'sent'
+		returned then execute(m, lowered: lowered)
+		signalled(signal) then m.signalled(signal)
+		blocked or
+		exited or
+		threadEnded or
+		restored or
+		gap then panic("model: a signal sent to the model's process did more than send it")
+	end 'sent'
+	let written = String.from((try m.kernel.stderr.slice(before, endIndex: m.kernel.stderr.count()) otherwise panic("model: the process took back what it wrote")).toArray())
+	let how = m.takeEnding()
+	if how.exitCode().holds(dumpExitCode) then return written.trimEnd().clone()
+	return "{written}the dump of the runtime's state did not end: after SIGQUIT and at most {dumpSteps} steps the process ended as {firstLine(how.text())}"
+end 'dumped'
+
+extension Machine
+	// found ends the run for what an oracle found, with what each thread does.
+	function found(mutates self, oracle interp.Oracle, what String)
+		if self.ended() then return
+		let doing = self.threadsText()
+		self.finish(ModelEnd.found(interp.OracleFailure.make(oracle, found: "{what}{doing}")))
+	end 'found'
+
+	// threadsText is a line for each thread the process made: what it does, when its wait ends by itself from now, whether it is the
+	// runtime's monitor, and the functions of the IR it runs, the innermost first.
+	function threadsText(mutates self) returns String
+		let monitor = self.monitorContext()
+		var text = ""
+		for at in 0 upto threads.count() 'threads'
+			let index = placeOf(at)
+			let role = ", the monitor," if self.runsWith(index, context: monitor) else ""
+			let tid = threadAt(thread, slots: threads, current: current, index: index).tid
+			text = "{text}\n  thread {index} (tid {tid}){role} {self.threadText(index)}"
+		end 'threads'
+		return text
+	end 'threadsText'
+
+	function threadText(index ThreadIndex) returns String
+		let calls = self.callsText(index)
+		let t = threadAt(thread, slots: threads, current: current, index: index)
+		if not t.waits() then return "{t.stateText()}{calls}"
+		return "{t.stateText()}{dueText(self.dueAt(index), now: kernel.clock.elapsed)}{calls}"
+	end 'threadText'
+
+	function callsText(index ThreadIndex) returns String
+		var text = ""
+		let places = threadAt(thread, slots: threads, current: current, index: index).frames.innermost(framesNamed)
+		for place in places 'frames'
+			let name = program.symbolOf(layouts.at(place).code)
+			text = ": in {name}" if text == "" else "{text} < {name}"
+		end 'frames'
+		return text
+	end 'callsText'
+
+	// standStill has the running thread wait for good where the finding cut its step short (a switch of stacks, a step past the
+	// limit): nothing says where it would go on from. It blocks every signal, so the dump goes to another thread.
+	function standStill(mutates self)
+		if not thread.runnable() then return
+		thread.sigmask = not (0 as Count)
+		thread.raised = RaisedSignal.none
+		self.block(Wait.make(WaitOn.sleep, deadline: Deadline.none, restart: RestartRule.never))
+	end 'standStill'
+end 'Machine'
+
+// dueText is when a wait ends by itself, from now.
+function dueText(consumes due Deadline, now Count) returns String
+	return match consumes due 'due'
+		some(at) gives ", due in {at - now if at > now else 0} ns"
+		none gives " with no deadline"
+	end 'due'
+end 'dueText'
+
+function firstLine(text String) returns String
+	return (try text.split("\n").get(0) otherwise panic("model: a split of a text has a first part")).clone()
+end 'firstLine'

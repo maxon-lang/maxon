@@ -77,7 +77,7 @@ test 'every rule names a step'
 		if not names.contains(name) then panic("no step {name}")
 	end 'names'
 	if not names.contains("{suites.stdlibCompilesStep}{hosts.target()}") then panic("no step {suites.stdlibCompilesStep}{hosts.target()}")
-	for name in ["real git tests", compilerThroughC1Step, "single-line ifs", "nightly fuzz runner", "bench runner", "generators' tests", "gate's tests", "benchmarks compile", suites.examplesStep, suites.scriptProgramsStep, "specs unshared", chainStep().name.clone(), "debug info", curveTablesStep, suites.samplesStep, suites.sitePagesStep, suites.extensionTypesStep, suites.driverTasksStep, suites.duplicationLedgerStep, suites.waitsLedgerStep, suites.serverTestsStep, suites.libraryTestsCompileStep, "corpus cases", "benchmark cases", "test files", "spec cases", "other targets", "wasm cases"] 'named'
+	for name in ["real git tests", compilerThroughC1Step, "single-line ifs", "nightly fuzz runner", "bench runner", "generators' tests", "gate's tests", "benchmarks compile", suites.examplesStep, suites.scriptProgramsStep, "specs unshared", chainStep().name.clone(), "debug info", curveTablesStep, suites.samplesStep, suites.sitePagesStep, suites.extensionTypesStep, suites.driverTasksStep, suites.duplicationLedgerStep, suites.waitsLedgerStep, suites.serverTestsStep, suites.libraryTestsCompileStep, "corpus cases", "benchmark cases", "test files", "spec cases", "other targets", "wasm cases", suites.schedulerFuzzStep] 'named'
 		if not names.contains(name) then panic("no step {name}")
 	end 'named'
 end 'every rule names a step'
@@ -495,6 +495,22 @@ test 'a change of a tree lints that tree'
 	expectChosenBy(suites.lintDriverFilesStep, choosing: "maxon.maxtasks tools/gate/gate.maxproj tools/gen/gen.maxproj", notChoosing: "tests/modules/a-project/app.maxproj tools/gate.sh docs/COMPILER.md maxon-bin/check/references.maxon")
 	expectChosenBy(suites.lintSupportFilesStep, choosing: "tests/support/with_directive.maxon tests/support/no-such-file.maxon", notChoosing: "tests/support/fixtures/holders/holders.ps1 tests/run/a-program-is-compiled-with-the-support-files-it-names.maxon docs/COMPILER.md maxon-bin/check/references.maxon")
 end 'a change of a tree lints that tree'
+
+// The scheduler lane runs for what it tests (the runtime, the machine model, the lane's driver and each harness) and for nothing
+// else, a program of tests/runtime without the directive among it.
+test 'a change of the runtime, the model, the lane or a harness runs the scheduler lane'
+	expectChosenBy(suites.schedulerFuzzStep, choosing: "runtime/sched.maxon runtime/no-such-file.maxon", notChoosing: "stdlib/bytes/bytes.maxon maxon-bin/check/access.maxon")
+	expectChosenBy(suites.schedulerFuzzStep, choosing: "maxon-bin/model/probe.maxon maxon-bin/model/no-such-file.maxtest", notChoosing: "maxon-bin/driver/fuzz.maxon maxon-bin/driver/test.maxon")
+	expectChosenBy(suites.schedulerFuzzStep, choosing: "maxon-bin/driver/fuzzscheduler.maxon maxon-bin/driver/modelrun.maxon", notChoosing: "maxon-bin/driver/modelcorpus.maxon maxon-bin/driver/fuzz.maxtest tools/gate/check/focused.maxon docs/COMPILER.md")
+	expectChosenBy(suites.schedulerFuzzStep, choosing: "tests/runtime/model/no-such-file.maxon", notChoosing: "tests/runtime/no-such-file.maxon tests/run/generics.maxon")
+	expectChosenBy(suites.schedulerFuzzStep, choosing: "tests/runtime/green-timers.maxon tests/runtime/scheduler.maxon", notChoosing: "tests/runtime/a-256-bit-vector-is-held-across-no-call.maxon")
+end 'a change of the runtime, the model, the lane or a harness runs the scheduler lane'
+
+// The gate is built by the seed and cannot import the compiler's modules, so the directive that selects a harness is spelled twice.
+test 'the line that marks a harness is the compilers'
+	let text = try sys.readText(sys.inRoot(repositoryRoot, path: "maxon-bin/driver/test.maxon")) otherwise panic("test.maxon is not there")
+	if not text.contains("let modelHarnessPrefix = \"{harnessDirective}\"\n") then panic("test.maxon does not define modelHarnessPrefix as {harnessDirective}")
+end 'the line that marks a harness is the compilers'
 
 // What the focused gate leaves to CI is never run by it, whatever changed.
 test 'the whole-tree steps are left to CI'
