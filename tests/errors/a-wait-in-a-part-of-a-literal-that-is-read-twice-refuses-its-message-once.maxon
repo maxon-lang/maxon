@@ -1,0 +1,190 @@
+// A part of a literal that is read once as its message stands and once more as one of the instance that another part names holds
+// each wait of its text once, in the order of the text: the message or the method that builds the literal is refused once, for the first of them.
+typealias Small = int(0 to 1000)
+
+typealias Take = function() returns Small
+
+type Tag uses U
+	var n as Small
+
+	static function of(n Small) returns Self
+		return Self{n: n}
+	end 'of'
+
+	static function by(take Take) returns Self
+		return Self{n: take()}
+	end 'by'
+end 'Tag'
+
+service Box uses T
+	var n as Small
+
+	export function tick(mutates self)
+		self.n = 1
+	end 'tick'
+
+	export function put(mutates self, consumes x Tag with T)
+		self.n = x.n
+	end 'put'
+end 'Box'
+
+typealias BoolBox = Box with bool
+
+function size(x T) uses T returns Small
+	return 1
+end 'size'
+
+interface Reach
+	function reach() returns Small
+end 'Reach'
+
+function reached(x T) uses T returns Small where T implements Reach
+	return size([[Box.Message.put(Tag.of(x.reach()))], [BoolBox.Message.tick]])
+end 'reached'
+
+service Peer
+	var n as Small
+
+	static function create() returns Self
+		return Self{n: 1}
+	end 'create'
+
+	@policy Keep
+	export function value() returns Small
+		return self.n
+	end 'value'
+end 'Peer'
+
+function first(peer Peer.handle) returns Small
+	return try await peer.value() otherwise 0
+end 'first'
+
+function second(peer Peer.handle) returns Small
+	return try await peer.value() otherwise 0
+end 'second'
+
+function third(peer Peer.handle) returns Small
+	return try await peer.value() otherwise 0
+end 'third'
+
+type Asks implements Reach
+	var peer as Peer.handle
+
+	static function make(consumes peer Peer.handle) returns Self
+		return Self{peer: peer}
+	end 'make'
+
+	function reach() returns Small
+		return try await self.peer.value() otherwise 0
+	end 'reach'
+end 'Asks'
+
+interface Hold requires service
+	function hold() returns Small
+end 'Hold'
+
+type Audit implements Hold
+	var peer as Peer.handle
+
+	static function make(consumes peer Peer.handle) returns Self
+		return Self{peer: peer}
+	end 'make'
+
+	function hold() returns Small
+		return size([(1, BoolBox.Message.tick), (2, Box.Message.put(Tag.of(first(self.peer)))), (3, Box.Message.put(Tag.of(second(self.peer))))])
+	end 'hold'
+end 'Audit'
+
+service Holder
+	var peer as Peer.handle
+
+	static function create(consumes peer Peer.handle) returns Self
+		return Self{peer: peer}
+	end 'create'
+
+	export function beside(mutates self)
+		let found = size([Box.Message.put(Tag.of(first(self.peer))), BoolBox.Message.tick])
+		print("{found}\n")
+	end 'beside'
+
+	export function nested(mutates self)
+		let found = size([[Box.Message.put(Tag.of(first(self.peer)))], [BoolBox.Message.tick]])
+		print("{found}\n")
+	end 'nested'
+
+	export function nestedAfter(mutates self)
+		let found = size([[[BoolBox.Message.tick]], [[Box.Message.put(Tag.of(first(self.peer)))]]])
+		print("{found}\n")
+	end 'nestedAfter'
+
+	export function pairs(mutates self)
+		let found = size([(Box.Message.put(Tag.of(first(self.peer))), 1), (BoolBox.Message.tick, 2)])
+		print("{found}\n")
+	end 'pairs'
+
+	export function pairsAfter(mutates self)
+		let found = size([(1, BoolBox.Message.tick), (2, Box.Message.put(Tag.of(try await self.peer.value() otherwise 0)))])
+		print("{found}\n")
+	end 'pairsAfter'
+
+	export function maps(mutates self)
+		let found = size([["a": Box.Message.put(Tag.of(first(self.peer)))], ["b": BoolBox.Message.tick]])
+		print("{found}\n")
+	end 'maps'
+
+	export function mapsAfter(mutates self)
+		let found = size(["a": BoolBox.Message.tick, "b": Box.Message.put(Tag.of(first(self.peer)))])
+		print("{found}\n")
+	end 'mapsAfter'
+
+	export function closures(mutates self)
+		let found = size([[Box.Message.put(Tag.by(function() gives first(self.peer)))], [BoolBox.Message.tick]])
+		print("{found}\n")
+	end 'closures'
+
+	export function closuresAfter(mutates self)
+		let found = size([(BoolBox.Message.tick, 1), (Box.Message.put(Tag.by(function() gives first(self.peer))), 2)])
+		print("{found}\n")
+	end 'closuresAfter'
+
+	export function bound(mutates self)
+		let found = size([[Box.Message.put(Tag.of(reached(Asks.make(self.peer.clone()))))], [BoolBox.Message.tick]])
+		print("{found}\n")
+	end 'bound'
+
+	export function boundAfter(mutates self)
+		let found = size([(1, BoolBox.Message.tick), (2, Box.Message.put(Tag.of(reached(Asks.make(self.peer.clone())))))])
+		print("{found}\n")
+	end 'boundAfter'
+
+	export function ordered(mutates self)
+		let found = size([[Box.Message.put(Tag.of(first(self.peer)))], [BoolBox.Message.put(Tag.of(second(self.peer)))], [Box.Message.put(Tag.of(third(self.peer)))]])
+		print("{found}\n")
+	end 'ordered'
+
+	export function orderedBetween(mutates self)
+		let found = size([[BoolBox.Message.put(Tag.of(first(self.peer)))], [Box.Message.put(Tag.of(second(self.peer)))], [BoolBox.Message.put(Tag.of(third(self.peer)))]])
+		print("{found}\n")
+	end 'orderedBetween'
+end 'Holder'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+
+// expect-error: E3210 at 86:6 containing in 'first', which it calls
+// expect-error: E3221 at 105:2 containing in 'first', which it calls
+// expect-error: E3221 at 110:2 containing in 'first', which it calls
+// expect-error: E3221 at 115:2 containing in 'first', which it calls
+// expect-error: E3221 at 120:2 containing in 'first', which it calls
+// expect-error: E3221 at 125:2 containing whose factory throws; send
+// expect-error: E3221 at 130:2 containing in 'first', which it calls
+// expect-error: E3221 at 135:2 containing in 'first', which it calls
+// expect-error: E3221 at 140:2 containing in 'first', which it calls
+// expect-error: E3221 at 145:2 containing in 'first', which it calls
+// expect-error: E3221 at 150:2 containing in 'Asks.reach', which it calls
+// expect-error: E3221 at 155:2 containing in 'Asks.reach', which it calls
+// expect-error: E3221 at 160:2 containing in 'first', which it calls
+// expect-error: E3221 at 165:2 containing in 'first', which it calls
+
+// unsupported-targets: wasm32-wasi

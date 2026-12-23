@@ -1,110 +1,157 @@
-// The refusals of the search for instances. A search reads the program level by level: the functions with no type parameters first, then
-// the instances they need, then those that these need. It ends after the level that a refusal ends, read whole, and each module's
-// search tells its refusals from the least on (diag.rankedRefusals), so what a program is told hangs neither on its modules nor
-// on the order of its declarations.
+// The refusals of the search for instances. A search goes depth first: from each function with no type parameters it reads the
+// uses of a body in order, and follows each instance that one asks for, which it did not follow before, before it follows what a
+// later use asks for. So a generic whose type arguments grow without end is refused after a turn of its calls for each level of
+// the depth, and not after every instance that nests less deep, of which there may be more than the memory holds.
+//
+// A module is searched once to say whether anything is refused, in the order its functions and their uses were recorded, and
+// that search stops at the first refusal. Then it is searched again to tell which (tells): from the functions in the order of their
+// declared names, by the uses in the order of the text, and up to the first refusal that ends the search. All that a completed
+// function reaches holds no such refusal, so what is told of a function hangs on that function alone, whichever others the
+// module searched before it: each module's least refusal is ranked among those of the others (diag.rankedRefusals), and the
+// least of all is the one that a module holding every function would tell.
 
-// CopyCall is a call, at site of module, of an expanded function in the body of another, which the copy of the caller makes again.
-type CopyCall
-	let caller as ast.FuncID
-	let callee as ast.FuncID
+// A UseStep is a use that the search came through: the use at site of module, which seq uses of the code that holds it were read before, and
+// around the step to that code, a place in Refusals.steps. The step to a function that the search starts from is around itself.
+type UseStep
+	let around as Count
 	let module as diag.ModuleID
 	let site as ast.NodeID
+	let seq as Count
 
-	static function make(caller ast.FuncID, callee ast.FuncID, module diag.ModuleID, site ast.NodeID) returns Self
-		return Self{caller: caller, callee: callee, module: module, site: site}
+	static function make(around Count, module diag.ModuleID, site ast.NodeID, seq Count) returns Self
+		return Self{around: around, module: module, site: site, seq: seq}
 	end 'make'
-end 'CopyCall'
+end 'UseStep'
 
-typealias CopyCallList = Array with CopyCall
+typealias UseSteps = Array with UseStep
 
-// Refusals is what a search refused so far, and where it is.
+// noStep is the step through every use of a search that does not tell what is refused.
+let noStep = 0 as Count
+
+// Refusals is what a search refused, and, of one that tells it, where the search is.
 type Refusals
-	var errs as diag.ErrorList
-	// ofConstants is whether the search is over, and what is judged are the module's constants, at no level (judgeConstants).
-	var ofConstants as bool
-	var level as Count
-	// ended is whether the search ends with the level it is at.
+	var tells as bool
+	var refused as bool
+	// ended is whether the body that the search reads is refused in a way that ends the search, once it followed what the uses before
+	// ask for.
 	var ended as bool
-	// atSite is how many refusals this reading of the site that the search is at met: two readings of one site, with its code bound
-	// alike, meet the same ones in one order, which tells each fault from the others there.
-	var atSite as Count
-	// read is the stored code entered since the first refusal, which is not read again: a branch that is refused ends no
-	// branch beside it, and defaults that each run several others are read as often as there are ways through them.
-	var read as EvalGraph
-	// copies are the calls among the expanded functions, and copiesEndlessly whether one was met inside itself.
-	var copies as CopyCallList
-	var copiesEndlessly as bool
+	// over is whether the search came to its first refusal that ends it.
+	var over as bool
+	var errs as diag.ErrorList
+	// ofConstants is whether the search is over, and what is judged are the module's constants.
+	var ofConstants as bool
+	var steps as UseSteps
+	// roots are the declared names of the functions that the search started from, by their steps.
+	var roots as table.IntMap with String
+	// code is the step to the code that the search reads, seq how many uses it read of it, and useSeq how many before the use it is
+	// at, the one at site of module.
+	var code as Count
+	var seq as Count
+	var useSeq as Count
+	var module as diag.ModuleID
+	var site as ast.NodeID
+	// callsAt is ast.callsBefore by module and site.
+	var callsAt as table.IntMap with Count
 
-	static function new() returns Self
-		return Self{errs: diag.ErrorList.create(0), ofConstants: false, level: 0, ended: false, atSite: 0, read: EvalGraph.new(), copies: CopyCallList.create(0), copiesEndlessly: false}
+	static function new(tells bool) returns Self
+		return Self{tells: tells, refused: false, ended: false, over: false, errs: diag.ErrorList.create(0), ofConstants: false, steps: UseSteps.create(0), roots: table.IntMap.new(), code: noStep, seq: 0, useSeq: 0, module: 0 as diag.ModuleID, site: 0 as ast.NodeID, callsAt: table.IntMap.new()}
 	end 'new'
 
-	function judgeConstants(mutates self)
-		ofConstants = true
-		level = 0
-	end 'judgeConstants'
+	// stops is whether the search reads no more of the code it is in.
+	function stops() returns bool
+		return ended or (refused and not tells)
+	end 'stops'
 
-	function any() returns bool
-		return ended or errs.count() > 0
-	end 'any'
+	// isOver is whether the search follows nothing more.
+	function isOver() returns bool
+		return over or (refused and not tells)
+	end 'isOver'
 
-	// readsAgain is whether the search, which refused something, enters the stored code again.
-	function readsAgain(mutates self, code ast.StoredCode, witnesses ast.WitnessList) returns bool
-		let entered = self.read.steps.count()
-		return self.read.storedStep(code.clone(), witnesses: witnesses.clone()) < entered
-	end 'readsAgain'
+	// startRoot adds the step to a function named so, which the search starts from, and gives it.
+	function startRoot(mutates self, consumes name String) returns Count
+		let at = steps.count()
+		roots.insert(at, value: name)
+		steps.push(UseStep.make(at, module: 0 as diag.ModuleID, site: 0 as ast.NodeID, seq: 0))
+		return at
+	end 'startRoot'
+
+	// enter puts the search in the code that the step at leads to.
+	function enter(mutates self, at Count)
+		code = at
+		seq = 0
+	end 'enter'
+
+	// startUse puts the search at the use at node of holder, in the code it reads.
+	function startUse(mutates self, holder diag.ModuleID, node ast.NodeID)
+		module = holder
+		site = node
+		useSeq = seq
+	end 'startUse'
+
+	// step adds the step through the use that the search is at, where it tells what is refused.
+	function step(mutates self) returns Count
+		if not tells then return noStep
+		steps.push(UseStep.make(code, module: module, site: site, seq: seq))
+		seq = table.successor(seq)
+		return steps.count() - 1
+	end 'step'
+
+	// leave puts the search back at the use of the step at, whose useSeq was before.
+	function leave(mutates self, at Count, before Count)
+		if not tells then return
+		let use = table.itemAt(steps, at: at).clone()
+		code = use.around
+		seq = table.successor(use.seq)
+		module = use.module
+		site = use.site
+		useSeq = before
+	end 'leave'
+
+	function callsBefore(mutates self, p ast.Project, use UseStep) returns Count
+		let key = table.pairKey(ast.modIndex(use.module), value: use.site as Count)
+		var slot as Count
+		if callsAt.find(key, slot: slot) then return callsAt.valueAt(slot)
+		let calls = ast.callsBefore(p.moduleAt(ast.modIndex(use.module)).tree, site: use.site)
+		callsAt.insert(key, value: calls)
+		return calls
+	end 'callsBefore'
+
+	// add adds refusal, met through the step at, to those that the search tells.
+	function add(mutates self, p ast.Project, consumes refusal diag.CompileError, at Count, ends bool, consumes fault String)
+		var ranked = refusal
+		var path = table.Places.create(0)
+		var next = at
+		while not roots.has(next) 'outward'
+			let use = table.itemAt(steps, at: next).clone()
+			path.push(use.seq)
+			path.push(self.callsBefore(p, use: use))
+			next = use.around
+		end 'outward'
+		table.reverse(path)
+		ranked.rank = diag.SearchRank.make(ofConstants, root: roots.expect(next, what: "function that a search started from").clone(), path: path, ends: ends, fault: fault)
+		errs.push(ranked)
+	end 'add'
 end 'Refusals'
 
-// takeRefusals takes the errors that the reading of the use that the search is at made, and leaves errs empty. ends is whether the
-// search ends with the level it is at, for these or for a body that it may not read.
+// takeRefusals takes the errors that the reading of the use that the search is at made, and leaves errs empty. ends is whether they
+// end the search, or a body that it may not read does.
 function takeRefusals(p ast.Project, ms ast.ModuleState, mutates found InstanceSet, ends bool, mutates errs diag.ErrorList)
-	if ends then found.refusals.ended = true
-	if errs.count() == 0 then return
+	if errs.count() == 0 and not ends then return
+	found.refusals.refused = true
+	found.refusals.ended = found.refusals.ended or ends
+	if not found.refusals.tells 'untold'
+		errs = diag.ErrorList.create(0)
+		return
+	end 'untold'
 	let args = boundIn(p, ms: ms, found: found, place: found.around).args.clone()
-	for error in errs 'errors'
-		// A call that nests too deep and a cycle are one fault whatever the code around them is bound to.
-		let once = error.code == diag.errInstantiationTooDeep or error.code == diag.errExpansionRecursion or error.code == diag.errDependsOnItself
-		let fault = "" if once else "{args.joined(separator: ",")}:{found.refusals.atSite}"
-		found.refusals.atSite = table.successor(found.refusals.atSite)
-		addRefusal(p, found: found, refusal: error.clone(), level: found.refusals.level, ends: ends, fault: fault)
+	let seq = try found.refusals.seq - found.refusals.useSeq otherwise panic("ir: a use is read before it starts")
+	let at = found.refusals.step()
+	for (i, error) in errs.enumerated() 'errors'
+		// A call that nests too deep and a cycle are one fault whatever the code around them is bound to. Of any other, two readings
+		// of one use, with its code bound alike, meet the same ones in one order.
+		let once = error.code == diag.errInstantiationTooDeep or error.code == diag.errDependsOnItself
+		let fault = "" if once else "{args.joined(separator: ",")}:{seq}:{i}"
+		found.refusals.add(p, refusal: error.clone(), at: at, ends: ends, fault: fault)
 	end 'errors'
 	errs = diag.ErrorList.create(0)
 end 'takeRefusals'
-
-// addRefusal adds refusal, met at level, to those of the search.
-function addRefusal(p ast.Project, mutates found InstanceSet, consumes refusal diag.CompileError, level Count, ends bool, consumes fault String)
-	var ranked = refusal
-	let holder = ast.siteHolder(p.moduleAt(ast.modIndex(ranked.site.module)), offset: ranked.site.offset)
-	ranked.rank = Option.some(diag.SearchRank.make(found.refusals.ofConstants, level: level, holder: holder.name.clone(), ordinal: holder.calls, ends: ends, fault: fault))
-	found.refusals.errs.push(ranked)
-end 'addRefusal'
-
-// refuseCopies refuses each call among expanded functions that some copy reaches inside itself, which no copy ends (E3987).
-function refuseCopies(p ast.Project, ms ast.ModuleState, mutates found InstanceSet)
-	var places = FuncPlaces.new()
-	var edges = table.NodeEdges.create(0)
-	for i in 0 upto found.expanded.count() 'functions'
-		places.insert(found.expanded.get(i) as Count, value: i)
-		edges.push(table.Places.create(0))
-	end 'functions'
-	for call in found.refusals.copies 'calls'
-		let caller = placeOf(places, f: call.caller)
-		let callee = placeOf(places, f: call.callee)
-		(try edges.get(caller) otherwise panic("ir: an expanded function has no place")).push(callee)
-	end 'calls'
-	let component = table.componentsOf(edges)
-	var errs = diag.ErrorList.create(0)
-	for call in found.refusals.copies 'refused'
-		if table.itemAt(component, at: placeOf(places, f: call.caller)) != table.itemAt(component, at: placeOf(places, f: call.callee)) then continue 'refused'
-		let expansion = ast.expandedBy(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: call.callee), tt: ms.types, reads: p.types)
-		let message = "'{writtenName(p, ms: ms, fn: call.callee)}' {expansion.reason()}, so each call of it is a copy of its body, and this call reaches it again, which no copy would end: end the recursion in a function that is not copied into its calls, or {expansion.remedy()} in one of the functions of the cycle"
-		diag.pushSiteError(errs, code: diag.errExpansionRecursion, message: message, module: call.module, offset: p.moduleAt(ast.modIndex(call.module)).tree.startOf(call.site))
-	end 'refused'
-	takeRefusals(p, ms: ms, found: found, ends: true, errs: errs)
-end 'refuseCopies'
-
-typealias FuncPlaces = table.IntMap with Count
-
-function placeOf(places FuncPlaces, f ast.FuncID) returns Count
-	return places.expect(f as Count, what: "place of an expanded function")
-end 'placeOf'

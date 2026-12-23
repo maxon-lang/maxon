@@ -1,17 +1,21 @@
-// publishedWaits is what the check of the program in the file at path published of each function named in names: what it may
-// wait for, whether a call it cannot see is why, how many bound calls it left, the parameters it calls and the kind with no
-// policy it sends, a line each.
-function publishedWaits(path String, names ast.StringList) returns String
-	let file = try FilePath.from(path) otherwise panic("{path} is not a path")
-	let text = try File.readText(file) otherwise panic("{path} cannot be read")
+// acceptedProgram is the project of the program text, named so in the words of a failure, which the check refuses nothing of.
+function acceptedProgram(text String, named String) returns ast.Project
 	var errs = diag.ErrorList.create(0)
 	var process = TestProcess.start()
 	var p = compiledFixture(fixtureProgramFiles(text), options: process.options(checkoutHome()), addsFixtureLibrary: false, errs: errs)
 	process.ended()
 	if errs.count() > 0 'failed'
 		ast.locateAllErrors(p, errs: errs)
-		panic("{path} reports {joinErrors(errs)}")
+		panic("{named} reports {joinErrors(errs)}")
 	end 'failed'
+	return p
+end 'acceptedProgram'
+
+// publishedWaits is what the check of the program in the file at path published of each function named in names: what it may
+// wait for, whether a call it cannot see is why, how many bound calls it left, the parameters it calls and the kind with no
+// policy it sends, a line each.
+function publishedWaits(path String, names ast.StringList) returns String
+	var p = acceptedProgram(readText(path), named: path)
 	let reader = ast.lendProject(p)
 	let place = modulePlace(p, path: "")
 	let module = p.moduleAt(place).id
@@ -50,13 +54,32 @@ function expectSameWaits(first String, second String, names ast.StringList, expe
 end 'expectSameWaits'
 
 test 'a generic reached at type arguments nested too deep publishes the same facts declared before or after its callee'
-	expectSameWaits("../../tests/check/a-generic-reached-too-deep-declared-before-its-callee.maxon", second: "../../tests/check/a-generic-reached-too-deep-declared-after-its-callee.maxon", names: ast.StringList from ["entry", "settle", "park"], expected: "entry: never, unseen false, 0 bound calls, 0 parameters called, sends false\nsettle: parked, unseen false, 0 bound calls, 0 parameters called, sends false\npark: parked, unseen false, 0 bound calls, 0 parameters called, sends false\n")
+	expectSameWaits("../../tests/check/a-generic-reached-too-deep-declared-before-its-callee.maxon", second: "../../tests/check/a-generic-reached-too-deep-declared-after-its-callee.maxon", names: ast.StringList from ["entry", "settle", "park"], expected: "entry: parked, unseen false, 0 bound calls, 0 parameters called, sends false\nsettle: parked, unseen false, 0 bound calls, 0 parameters called, sends false\npark: parked, unseen false, 0 bound calls, 0 parameters called, sends false\n")
 end 'a generic reached at type arguments nested too deep publishes the same facts declared before or after its callee'
 
 test 'a deep chain of generics publishes the same facts declared caller first or callee first'
-	expectSameWaits("../../tests/check/a-deep-chain-of-generics-declared-caller-first.maxon", second: "../../tests/check/a-deep-chain-of-generics-declared-callee-first.maxon", names: ast.StringList from ["entry", "d0", "d1", "d14", "settle", "park"], expected: "entry: never, unseen false, 0 bound calls, 0 parameters called, sends false\nd0: never, unseen false, 0 bound calls, 0 parameters called, sends false\nd1: parked, unseen false, 0 bound calls, 0 parameters called, sends false\nd14: parked, unseen false, 0 bound calls, 0 parameters called, sends false\nsettle: parked, unseen false, 0 bound calls, 0 parameters called, sends false\npark: parked, unseen false, 0 bound calls, 0 parameters called, sends false\n")
+	expectSameWaits("../../tests/check/a-deep-chain-of-generics-declared-caller-first.maxon", second: "../../tests/check/a-deep-chain-of-generics-declared-callee-first.maxon", names: ast.StringList from ["entry", "d0", "d1", "d14", "settle", "park"], expected: "entry: parked, unseen false, 0 bound calls, 0 parameters called, sends false\nd0: parked, unseen false, 0 bound calls, 0 parameters called, sends false\nd1: parked, unseen false, 0 bound calls, 0 parameters called, sends false\nd14: parked, unseen false, 0 bound calls, 0 parameters called, sends false\nsettle: parked, unseen false, 0 bound calls, 0 parameters called, sends false\npark: parked, unseen false, 0 bound calls, 0 parameters called, sends false\n")
 end 'a deep chain of generics publishes the same facts declared caller first or callee first'
 
 test 'a cycle of generics one of which reaches the other too deep publishes the same facts whichever is declared first'
-	expectSameWaits("../../tests/check/a-cycle-of-generics-one-of-which-reaches-the-other-too-deep-declared-caller-first.maxon", second: "../../tests/check/a-cycle-of-generics-one-of-which-reaches-the-other-too-deep-declared-callee-first.maxon", names: ast.StringList from ["first", "second", "park"], expected: "first: never, unseen false, 0 bound calls, 0 parameters called, sends false\nsecond: parked, unseen false, 0 bound calls, 0 parameters called, sends false\npark: parked, unseen false, 0 bound calls, 0 parameters called, sends false\n")
+	expectSameWaits("../../tests/check/a-cycle-of-generics-one-of-which-reaches-the-other-too-deep-declared-caller-first.maxon", second: "../../tests/check/a-cycle-of-generics-one-of-which-reaches-the-other-too-deep-declared-callee-first.maxon", names: ast.StringList from ["first", "second", "park"], expected: "first: parked, unseen false, 0 bound calls, 0 parameters called, sends false\nsecond: parked, unseen false, 0 bound calls, 0 parameters called, sends false\npark: parked, unseen false, 0 bound calls, 0 parameters called, sends false\n")
 end 'a cycle of generics one of which reaches the other too deep publishes the same facts whichever is declared first'
+
+test 'a function that parks only past a call written too deep publishes that it parks'
+	let path = "../../tests/check/a-park-past-a-call-written-too-deep.maxon"
+	let found = publishedWaits(path, names: ast.StringList from ["park", "entry", "above", "calm"])
+	let expected = "park: parked, unseen false, 0 bound calls, 0 parameters called, sends false\nentry: parked, unseen false, 0 bound calls, 0 parameters called, sends false\nabove: parked, unseen false, 0 bound calls, 0 parameters called, sends false\ncalm: never, unseen false, 0 bound calls, 0 parameters called, sends false\n"
+	if found != expected then panic("{path} publishes\n{found}not\n{expected}")
+end 'a function that parks only past a call written too deep publishes that it parks'
+
+test 'a part of a literal that is read twice publishes what one reading of it does'
+	let path = "../../tests/check/a-part-of-a-literal-that-is-read-twice-leaves-what-one-reading-leaves.maxon"
+	let facts = "parked, unseen false, 2 bound calls, 1 parameters called, sends true\n"
+	let names = ast.StringList from ["flat", "nested", "nestedAfter", "pairs", "pairsAfter", "maps", "mapsAfter"]
+	var expected = ""
+	for name in names 'each'
+		expected = "{expected}{name}: {facts}"
+	end 'each'
+	let found = publishedWaits(path, names: names)
+	if found != expected then panic("{path} publishes\n{found}not\n{expected}")
+end 'a part of a literal that is read twice publishes what one reading of it does'

@@ -5,8 +5,9 @@
 // (E3957). It does not make the type that has the method a service, and a method of the type that meets no requirement is
 // held to nothing unless a requirement's method calls it.
 //
-// The rules are checked once, where the conformance is declared, from the facts of the module's bodies and what the modules
-// it names published (ast.CallFacts.waiting, unpoliced), so no module looks for the types that implement an interface. A
+// The rules are checked where the conformance is declared, and refused there, whichever module declares the method, from the facts of the
+// module's bodies and what the modules it names published (ast.CallFacts.waiting, unpoliced), so no module looks for the types that
+// implement an interface. A
 // generic type's conformance is judged at its declaration, where the methods of its type parameters are not seen, so a
 // requirement's method that calls one is refused.
 
@@ -33,39 +34,36 @@ function noteRequirementMet(mutates c Checker, p ast.Project, ms ast.ModuleState
 	c.pendingRequirements.push(PendingRequirement.make(site, sig: req.sig, method: method))
 end 'noteRequirementMet'
 
-// requirementRoots are the methods that meet a requirement of an interface that requires service, each once however many
-// conformances name it, at its origin and with the first of those conformances.
+// requirementRoots are the methods that meet a requirement of an interface that requires service, at their origins, each once for each
+// conformance that makes it one.
 function requirementRoots(c Checker, p ast.Project, ms ast.ModuleState) returns PendingRequirementList
 	var roots = PendingRequirementList.create(0)
-	var listed = BoolIntMap.new()
+	var listed = ReportedAt.new()
 	for requirement in c.pendingRequirements 'pending'
 		let method = ast.funcOrigin(ms.funcs, funcReads: p.funcs, f: requirement.method)
-		if listed.has(method as Count) then continue 'pending'
-		listed.insert(method as Count, value: true)
-		roots.push(PendingRequirement.make(requirement.site, sig: requirement.sig, method: method))
+		if listed.adds(requirement.site, f: method) then roots.push(PendingRequirement.make(requirement.site, sig: requirement.sig, method: method))
 	end 'pending'
 	return roots
 end 'requirementRoots'
 
 // verifyRequirements refuses each method that meets a requirement of an interface that requires service and is not one a
-// message may call.
+// message may call, at the conformance that makes it one.
 function verifyRequirements(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, mutates errs diag.ErrorList)
-	var sent = BoolIntMap.new()
+	var sent = ReportedAt.new()
 	for requirement in requirementRoots(c, p: p, ms: ms) 'roots'
 		verifyRequirement(c, p: p, ms: ms, requirement: requirement, sent: sent, errs: errs)
 	end 'roots'
 end 'verifyRequirements'
 
-// verifyRequirement refuses the method of a requirement for each rule it breaks: at the method where the module declares it,
-// at the conformance where another module does, and a send that names no policy at the send.
-function verifyRequirement(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, requirement PendingRequirement, mutates sent BoolIntMap, mutates errs diag.ErrorList)
+// verifyRequirement refuses the method of a requirement for each rule it breaks, and for each kind with no policy that it sends unless
+// another method of the conformance was refused for it (sent).
+function verifyRequirement(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, requirement PendingRequirement, mutates sent ReportedAt, mutates errs diag.ErrorList)
 	let method = requirement.method
-	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).clone()
-	let own = entry.module == c.modID
-	let site = ms.tree().startOf(entry.nodeID) if own else offsetOf(c, p: p, ms: ms, node: requirement.site)
+	let intrinsic = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).intrinsic
+	let site = offsetOf(c, p: p, ms: ms, node: requirement.site)
 	let held = "'{funcTitle(p, ms: ms, f: method)}' meets '{funcTitle(p, ms: ms, f: requirement.sig)}', a requirement of an interface that requires service, so a message may call it"
-	if entry.intrinsic != ast.Intrinsic.intrNone 'intrinsic'
-		if waitsOnParty(entry.intrinsic) 'party'
+	if intrinsic != ast.Intrinsic.intrNone 'intrinsic'
+		if waitsOnParty(intrinsic) 'party'
 			checkFail(c.modID, off: site, code: diag.errCapabilityConversion, msg: "{held} and it may not wait on another party, which it does (it parks until every other green thread is idle)", errs: errs)
 		end 'party'
 		return
@@ -74,23 +72,14 @@ function verifyRequirement(mutates c Checker, p ast.Project, mutates ms ast.Modu
 	if mayWaitOnParty(c, p: p, ms: ms, f: method) 'party'
 		let why = c.partyWhy.clone()
 		if why.cause == ast.PartyCause.callUnseen 'unseen'
-			checkFail(c.modID, off: site, code: diag.errHolderMayWait, msg: "{held}, but {partyUnseenText(p, tt: ms.types, ft: ms.funcs, method: method, why: why)}; call a function by name, or through an interface that requires service", errs: errs)
+			checkFail(c.modID, off: site, code: diag.errHolderMayWait, msg: "{held}, but {partyUnseenText(p, tt: ms.types, ft: ms.funcs, method: method, why: why)}{unseenAdvice(why)}", errs: errs)
 		end 'unseen' else 'waits'
 			checkFail(c.modID, off: site, code: diag.errCapabilityConversion, msg: "{held} and it may not wait on another party, which it does ({partyWaitText(p, tt: ms.types, ft: ms.funcs, method: method, why: why)}); take the reply in another message, or leave the wait out of the method", errs: errs)
 		end 'waits'
 	end 'party'
-	if own 'sends'
-		for send in walkSends(c, p: p, ms: ms, f: method) 'unpoliced'
-			if sent.has(send.node as Count) then continue 'unpoliced'
-			sent.insert(send.node as Count, value: true)
-			checkFail(c.modID, off: ms.tree().reportStartOf(send.node), code: diag.errPolicyFedFromOutside, msg: "{held} from a source that cannot be slowed, and {sendWithoutPolicyText(p, ms: ms, sent: send)}", errs: errs)
-		end 'unpoliced'
-		return
-	end 'sends'
-	match consumes heldSend(p, ms: ms, f: method, at: requirement.site, via: ast.noFunc) 'foreign'
-		some(send) then checkFail(c.modID, off: site, code: diag.errPolicyFedFromOutside, msg: "{held} from a source that cannot be slowed, and {sendWithoutPolicyText(p, ms: ms, sent: send)}", errs: errs)
-		none then return
-	end 'foreign'
+	for send in sendsOf(c, p: p, ms: ms, f: method) 'unpoliced'
+		if sent.adds(requirement.site, f: send.kind) then checkFail(c.modID, off: site, code: diag.errPolicyFedFromOutside, msg: "{held} from a source that cannot be slowed, and {sendWithoutPolicyText(p, ms: ms, sent: send, method: method)}", errs: errs)
+	end 'unpoliced'
 end 'verifyRequirement'
 
 // inFunction says where a cause was found when it is not the method itself.
@@ -116,8 +105,15 @@ function foundWhere(p ast.Project, tt ast.TypeSlot, ft ast.FuncSlot, method ast.
 	return place if past.isEmpty() else "{place},{past}"
 end 'foundWhere'
 
+// unseenAdvice is what a method that meets a requirement is told to do about the call the check cannot see that why is, where
+// partyUnseenText does not say it.
+function unseenAdvice(why ast.PartyWhy) returns String
+	return "; call a function by name, or through an interface that requires service" if why.start == "" else ""
+end 'unseenAdvice'
+
 // partyUnseenText is how a method may wait on another party by a call the check cannot see, which why is.
 function partyUnseenText(p ast.Project, tt ast.TypeSlot, ft ast.FuncSlot, method ast.FuncID, why ast.PartyWhy) returns String
+	if why.start != "" then return "calls through bounds make a chain of types that goes past the {madeTypesBound} which the check follows from one function, and it cannot see what is called there: shorten the chain, which starts at {why.start}"
 	return "it calls what the check cannot see{foundWhere(p, tt: tt, ft: ft, method: method, why: why)}: a function value, an interface that does not require service or a method of a type parameter, which may wait on another party"
 end 'partyUnseenText'
 
@@ -140,8 +136,8 @@ export function partyWaitText(p ast.Project, tt ast.TypeSlot, ft ast.FuncSlot, m
 end 'partyWaitText'
 
 // sendWithoutPolicyText says that a method makes sent, a send of a kind that names no policy, and what to name.
-function sendWithoutPolicyText(p ast.Project, ms ast.ModuleState, sent UnpolicedSend) returns String
-	let send = PolicySend.of(p, ms: ms, sent: sent)
+function sendWithoutPolicyText(p ast.Project, ms ast.ModuleState, sent UnpolicedSend, method ast.FuncID) returns String
+	let send = PolicySend.of(p, ms: ms, sent: sent, root: method)
 	if send.throughInterface 'requirement'
 		return "it sends '{send.receiver}.{send.name}' through '{send.receiver}.handle'{send.by}, which does not say what each service behind it does with that work when it falls behind: send it through the service's own handle, and put an '@policy' line above its 'export function {send.name}'"
 	end 'requirement'

@@ -412,15 +412,21 @@ end 'interfaceExtensionArgs'
 // conformance itself sees no other that binds the interface otherwise (E3995), so two bindings there are a refusal already
 // made: they bind none.
 export function seenExtensionArgs(p Project, mutates ms ModuleState, from diag.ModuleID, recv TypeID, fid FuncID) returns Option with TypeIDList
+	var asked = BoundsAsked.new()
+	return seenExtensionArgsAsking(p, ms: ms, from: from, recv: recv, fid: fid, asked: asked)
+end 'seenExtensionArgs'
+
+// seenExtensionArgsAsking is seenExtensionArgs as one of the questions of asked, which are all of the module from.
+export function seenExtensionArgsAsking(p Project, mutates ms ModuleState, from diag.ModuleID, recv TypeID, fid FuncID, mutates asked BoundsAsked) returns Option with TypeIDList
 	if hasOwnTypeParams(p, ms: ms, fid: fid) then return Option.none
 	let origin = funcEntry(ms.funcs, funcReads: p.funcs, f: fid).extendedIface
-	let bindings = seenBindings(p, ms: ms, from: from, t: recv, origin: origin)
+	let bindings = seenBindingsAsking(p, ms: ms, from: from, t: recv, origin: origin, asked: asked)
 	return match consumes interfaceExtensionArgs(p, ms: ms, recv: recv, bindings: bindings, fid: fid) 'args'
 		bound(args) gives Option.some(args)
 		unbound gives Option.none
 		twoBindings(_, _) gives Option.none
 	end 'args'
-end 'seenExtensionArgs'
+end 'seenExtensionArgsAsking'
 
 // interfaceExtensionSymbol is how a message names a method that an extension of an interface adds: by the interface, and
 // for an instance with the type arguments it was made for.
@@ -603,11 +609,11 @@ end 'WitnessingMethod'
 // module finds which states t's conformance, as code of the module from sees it (ir.witnessFor), so under a name that the
 // program and the library both give a type, the library's conformance runs the library's method and the program's its own.
 // Where from sees no conformance, it is the one from finds. It is none where no one method answers, or where conformances that
-// bind the interface otherwise run methods of their own.
-export function witnessingMethod(p Project, mutates ms ModuleState, from diag.ModuleID, t TypeID, requirement FuncID) returns Option with WitnessingMethod
+// bind the interface otherwise run methods of their own. It is one of the questions of asked, which are all of the module from.
+export function witnessingMethod(p Project, mutates ms ModuleState, from diag.ModuleID, t TypeID, requirement FuncID, mutates asked BoundsAsked) returns Option with WitnessingMethod
 	let name = funcEntry(ms.funcs, funcReads: p.funcs, f: requirement).name.clone()
 	let iface = originOf(ms.types, reads: p.types, t: funcEntry(ms.funcs, funcReads: p.funcs, f: requirement).ownerTy)
-	let seen = seenBindings(p, ms: ms, from: from, t: t, origin: iface)
+	let seen = seenBindingsAsking(p, ms: ms, from: from, t: t, origin: iface, asked: asked)
 	let view = seen.get(0).module if seen.count() > 0 else from
 	let method = match consumes methodLookup(p, ms: ms, from: view, t: t, name: name) 'lookup'
 		found(fid) gives fid

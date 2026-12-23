@@ -314,7 +314,7 @@ export function moduleVerify(mutates state ModuleState, p ast.Project, failedBef
 	publishReads(state.checker, p: p, ms: state.unit, functions: functions)
 	let order = calleeFirst(state.checker, p: p, ms: state.unit, functions: functions)
 	publishWaits(state.checker, p: p, ms: state.unit, functions: functions, order: order)
-	publishFirst(state.checker, p: p, ms: state.unit, functions: functions, order: order, goal: WalkGoal.firstSend)
+	publishRest(state.checker, p: p, ms: state.unit, functions: functions, order: order, goal: WalkGoal.sends)
 	// After the publications, which find what a held root reaches past a call nested too deep.
 	verifyHolders(state.checker, p: p, ms: state.unit, errs: errs)
 	verifyFirstHops(state.checker, p: p, ms: state.unit, errs: errs)
@@ -390,10 +390,11 @@ end 'soundBodies'
 function noteUnsoundSites(mutates c Checker, p ast.Project, ms ast.ModuleState)
 	if c.errorSites.count() == 0 then return
 	let module = p.moduleAt(c.modIdx)
-	let sites = c.errorSites.clone()
-	for at in sites 'errors'
-		for (i, d) in module.decls.enumerated() 'decls'
-			let ord = try i as ast.DeclOrdinal otherwise panic("too many declarations")
+	var sites = c.errorSites.clone()
+	sites.sort()
+	for (i, d) in module.decls.enumerated() 'decls'
+		let ord = try i as ast.DeclOrdinal otherwise panic("too many declarations")
+		for at in sitesIn(ms.tree(), sites: sites, decl: d) 'errors'
 			match d 'k'
 				funcDecl(f) then _ = noteUnsoundAt(c, p: p, ms: ms, f: f, at: at)
 				typeDecl(td) then noteUnsoundType(c, p: p, ms: ms, ord: ord, decl: td.id, closer: td.closer, methods: td.methods, at: at)
@@ -404,9 +405,34 @@ function noteUnsoundSites(mutates c Checker, p ast.Project, ms ast.ModuleState)
 				interfaceDecl(_) then break
 				extensionDecl(xd) then noteUnsoundExtension(c, p: p, ms: ms, xd: xd, at: at)
 			end 'k'
-		end 'decls'
-	end 'errors'
+		end 'errors'
+	end 'decls'
 end 'noteUnsoundSites'
+
+// sitesIn are those of sites, which are sorted, that the text of the declaration decl holds, and all where it has no `end`.
+function sitesIn(tree ast.Tree, sites ast.U32List, decl ast.Decl) returns ast.U32List
+	return match decl 'k'
+		funcDecl(f) gives sitesBetween(tree, sites: sites, from: f.id, until: f.closer)
+		typeDecl(td) gives sitesBetween(tree, sites: sites, from: td.id, until: td.closer)
+		unionDecl(ud) gives sitesBetween(tree, sites: sites, from: ud.id, until: ud.closer)
+		enumDecl(ed) gives sitesBetween(tree, sites: sites, from: ed.id, until: ed.closer)
+		extensionDecl(xd) gives sitesBetween(tree, sites: sites, from: xd.id, until: xd.closer)
+		constDecl(_) gives ast.U32List.create(0)
+		aliasDecl(_) gives ast.U32List.create(0)
+		interfaceDecl(_) gives ast.U32List.create(0)
+	end 'k'
+end 'sitesIn'
+
+function sitesBetween(tree ast.Tree, sites ast.U32List, from ast.NodeID, until ast.NodeID) returns ast.U32List
+	if until == 0 then return sites.clone()
+	var between = ast.U32List.create(0)
+	var next = sites.binarySearch(tree.startOf(from)).0
+	while next < sites.count() and holdsOffset(tree, from: from, until: until, at: table.itemAt(sites, at: next as Count)) 'between'
+		between.push(table.itemAt(sites, at: next as Count))
+		next = next + 1
+	end 'between'
+	return between
+end 'sitesBetween'
 
 // noteUnsoundIn notes the method of a declaration, from decl to its `end` closer, whose text holds the offset at, or every
 // method where the declaration holds it outside all of them, and says whether it does.

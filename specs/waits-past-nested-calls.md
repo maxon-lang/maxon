@@ -12,8 +12,9 @@ category: concurrency
 An instance of a generic function is made only while its type arguments nest at most 16 levels deep, and a program that needs a
 deeper one is refused (`E3906`). A message, a factory and a method that meets a requirement of an interface that requires service
 may not wait on another party (`E3221`, `E3210`), and the handler of a posted kind may send only kinds that name a policy
-(`E3957`), whatever each calls. Past a call that nests too deep these rules read the function called at its own type parameters:
-a wait or a send that it reaches there is refused, and the depth is reported only where the check refused nothing else. That holds
+(`E3957`), whatever each calls. These rules take a function called by what it does at its own type parameters, however deep the type
+arguments nest: a wait or a send that it reaches past the depth is refused, and the depth is reported only where the check refused
+nothing else. The error names the depth where a call is written with type arguments that deep. That holds
 whether or not the message or the method has type parameters of its own, and whether or not anything makes its type, sends it or
 calls it, or the call that nests too deep ever runs, as it does for a wait within that depth. The answer is the same however the
 program is split into modules, since a function of another module is judged by what the check of that module published of it, at
@@ -84,7 +85,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3221: specs/waits-past-nested-calls/a-wait-past-a-call-nested-too-deep-is-the-messages.maxon:46:2: the message 'ask' may wait on another party while holding its own service: it keeps or awaits a reply of a service, waits for a service to end or for every other green thread, or starts a service whose factory throws, in 'awaits', which it calls, past a call of 'park' at type arguments that nest more than 16 levels deep; send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may wait for
+error E3221: specs/waits-past-nested-calls/a-wait-past-a-call-nested-too-deep-is-the-messages.maxon:46:2: the message 'ask' may wait on another party while holding its own service: it keeps or awaits a reply of a service, waits for a service to end or for every other green thread, or starts a service whose factory throws, in 'awaits', which it calls; send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may wait for
 ```
 
 <!-- test: a-wait-past-a-call-nested-too-deep-is-the-messages-split -->
@@ -222,7 +223,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3221: specs/waits-past-nested-calls/a-wait-that-every-caller-reaches-past-a-call-nested-too-deep-is-the-messages.maxon:50:2: the message 'ask' may wait on another party while holding its own service: it keeps or awaits a reply of a service, waits for a service to end or for every other green thread, or starts a service whose factory throws, in 'awaits', which it calls, past a call of 'park' at type arguments that nest more than 16 levels deep; send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may wait for
+error E3221: specs/waits-past-nested-calls/a-wait-that-every-caller-reaches-past-a-call-nested-too-deep-is-the-messages.maxon:50:2: the message 'ask' may wait on another party while holding its own service: it keeps or awaits a reply of a service, waits for a service to end or for every other green thread, or starts a service whose factory throws, in 'awaits', which it calls; send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may wait for
 ```
 
 <!-- test: a-wait-that-every-caller-reaches-past-a-call-nested-too-deep-is-the-messages-split -->
@@ -383,7 +384,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3221: specs/waits-past-nested-calls/a-wait-of-a-bounds-method-past-a-call-nested-too-deep-is-the-messages.maxon:68:2: the message 'ask' may wait on another party while holding its own service: it keeps or awaits a reply of a service, waits for a service to end or for every other green thread, or starts a service whose factory throws, in 'awaits', which it calls, past a call of 'inner' at type arguments that nest more than 16 levels deep; send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may wait for
+error E3221: specs/waits-past-nested-calls/a-wait-of-a-bounds-method-past-a-call-nested-too-deep-is-the-messages.maxon:68:2: the message 'ask' may wait on another party while holding its own service: it keeps or awaits a reply of a service, waits for a service to end or for every other green thread, or starts a service whose factory throws, in 'awaits', which it calls; send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may wait for
 ```
 
 <!-- test: a-wait-of-a-bounds-method-past-a-call-nested-too-deep-is-the-messages-split -->
@@ -677,7 +678,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3221: specs/waits-past-nested-calls/a-default-that-waits-past-a-call-nested-too-deep-is-the-messages.maxon:46:2: the message 'ask' may wait on another party while holding its own service: it keeps or awaits a reply of a service, waits for a service to end or for every other green thread, or starts a service whose factory throws, in 'awaits', which it calls, past a call of 'inner' at type arguments that nest more than 16 levels deep; send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may wait for
+error E3221: specs/waits-past-nested-calls/a-default-that-waits-past-a-call-nested-too-deep-is-the-messages.maxon:46:2: the message 'ask' may wait on another party while holding its own service: it keeps or awaits a reply of a service, waits for a service to end or for every other green thread, or starts a service whose factory throws, in 'awaits', which it calls; send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may wait for
 ```
 
 <!-- test: a-default-that-waits-past-a-call-nested-too-deep-is-the-messages-split -->
@@ -824,7 +825,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3957: specs/waits-past-nested-calls/a-send-past-a-call-nested-too-deep-is-a-first-hop.maxon:18:10: 'Log.record' receives work from a source that cannot be slowed ('Sup.childStopped', which the runtime posts, in a send past a call of 'relay' at type arguments that nest more than 16 levels deep), so 'Log' must say what happens to that work when it falls behind. Put one of these on the line above 'export function record' (or your own, '@policy YourType', a type that implements 'OverloadPolicy'):
+error E3957: specs/waits-past-nested-calls/a-send-past-a-call-nested-too-deep-is-a-first-hop.maxon:55:52: 'Log.record' receives work from a source that cannot be slowed ('Sup.childStopped', which the runtime posts, in a send that 'sends' makes), so 'Log' must say what happens to that work when it falls behind. Put one of these on the line above 'export function record' (or your own, '@policy YourType', a type that implements 'OverloadPolicy'):
   @policy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
   @policy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
   @policy DropNewest   a new message is thrown away and counted; for telemetry
@@ -910,7 +911,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3957: specs/waits-past-nested-calls/a-send-past-a-call-nested-too-deep-is-a-first-hop-split.maxon:61:19: 'Log.record' receives work from a source that cannot be slowed ('Sup.childStopped', which the runtime posts, in a send that 'entry' makes), so 'Log' must say what happens to that work when it falls behind. Put one of these on the line above 'export function record' (or your own, '@policy YourType', a type that implements 'OverloadPolicy'):
+error E3957: specs/waits-past-nested-calls/a-send-past-a-call-nested-too-deep-is-a-first-hop-split.maxon:57:52: 'Log.record' receives work from a source that cannot be slowed ('Sup.childStopped', which the runtime posts, in a send that 'entry' makes), so 'Log' must say what happens to that work when it falls behind. Put one of these on the line above 'export function record' (or your own, '@policy YourType', a type that implements 'OverloadPolicy'):
   @policy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
   @policy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
   @policy DropNewest   a new message is thrown away and counted; for telemetry
@@ -1274,7 +1275,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3957: specs/waits-past-nested-calls/a-send-that-an-argument-given-past-a-call-nested-too-deep-brings-is-a-first-hop.maxon:18:10: 'Log.record' receives work from a source that cannot be slowed ('Sup.childStopped', which the runtime posts, in a send past a call of 'entry' at type arguments that nest more than 16 levels deep), so 'Log' must say what happens to that work when it falls behind. Put one of these on the line above 'export function record' (or your own, '@policy YourType', a type that implements 'OverloadPolicy'):
+error E3957: specs/waits-past-nested-calls/a-send-that-an-argument-given-past-a-call-nested-too-deep-brings-is-a-first-hop.maxon:91:52: 'Log.record' receives work from a source that cannot be slowed ('Sup.childStopped', which the runtime posts, in a send that 'sends' makes past a call of 'entry' at type arguments that nest more than 16 levels deep), so 'Log' must say what happens to that work when it falls behind. Put one of these on the line above 'export function record' (or your own, '@policy YourType', a type that implements 'OverloadPolicy'):
   @policy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
   @policy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
   @policy DropNewest   a new message is thrown away and counted; for telemetry
@@ -1396,7 +1397,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3957: specs/waits-past-nested-calls/a-send-that-an-argument-given-past-a-call-nested-too-deep-brings-is-a-first-hop-split.maxon:97:19: 'Log.record' receives work from a source that cannot be slowed ('Sup.childStopped', which the runtime posts, in a send that 'entry' makes past a call at type arguments that nest more than 16 levels deep), so 'Log' must say what happens to that work when it falls behind. Put one of these on the line above 'export function record' (or your own, '@policy YourType', a type that implements 'OverloadPolicy'):
+error E3957: specs/waits-past-nested-calls/a-send-that-an-argument-given-past-a-call-nested-too-deep-brings-is-a-first-hop-split.maxon:93:52: 'Log.record' receives work from a source that cannot be slowed ('Sup.childStopped', which the runtime posts, in a send that 'entry' makes past a call at type arguments that nest more than 16 levels deep), so 'Log' must say what happens to that work when it falls behind. Put one of these on the line above 'export function record' (or your own, '@policy YourType', a type that implements 'OverloadPolicy'):
   @policy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
   @policy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
   @policy DropNewest   a new message is thrown away and counted; for telemetry
@@ -1455,7 +1456,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3210: specs/waits-past-nested-calls/a-requirements-method-waits-past-a-call-nested-too-deep.maxon:36:2: 'Keeper.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it and it may not wait on another party, which it does (it keeps or awaits a reply of a service, waits for a service to end or for every other green thread, or starts a service whose factory throws, in 'idles', which it calls, past a call of 'park' at type arguments that nest more than 16 levels deep); take the reply in another message, or leave the wait out of the method
+error E3210: specs/waits-past-nested-calls/a-requirements-method-waits-past-a-call-nested-too-deep.maxon:29:6: 'Keeper.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it and it may not wait on another party, which it does (it keeps or awaits a reply of a service, waits for a service to end or for every other green thread, or starts a service whose factory throws, in 'idles', which it calls); take the reply in another message, or leave the wait out of the method
 ```
 
 <!-- test: a-requirements-method-waits-past-a-call-nested-too-deep-split -->
@@ -1511,7 +1512,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3210: specs/waits-past-nested-calls/a-requirements-method-waits-past-a-call-nested-too-deep-split.maxon:38:2: 'Keeper.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it and it may not wait on another party, which it does (it calls 'entry', which may wait on another party or call what the check cannot see); take the reply in another message, or leave the wait out of the method
+error E3210: specs/waits-past-nested-calls/a-requirements-method-waits-past-a-call-nested-too-deep-split.maxon:31:6: 'Keeper.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it and it may not wait on another party, which it does (it calls 'entry', which may wait on another party or call what the check cannot see); take the reply in another message, or leave the wait out of the method
 ```
 
 <!-- test: a-requirements-method-sends-past-a-call-nested-too-deep -->
@@ -1581,7 +1582,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3957: specs/waits-past-nested-calls/a-requirements-method-sends-past-a-call-nested-too-deep.maxon:18:10: 'Keeper.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Log.record', in a send past a call of 'relay' at type arguments that nest more than 16 levels deep, which names no policy, so 'Log' must say what happens to that work when it falls behind. Put one of these on the line above 'export function record' (or your own, '@policy YourType', a type that implements 'OverloadPolicy'):
+error E3957: specs/waits-past-nested-calls/a-requirements-method-sends-past-a-call-nested-too-deep.maxon:55:11: 'Keeper.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Log.record', in a send that 'sends' makes, which names no policy, so 'Log' must say what happens to that work when it falls behind. Put one of these on the line above 'export function record' (or your own, '@policy YourType', a type that implements 'OverloadPolicy'):
   @policy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
   @policy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
   @policy DropNewest   a new message is thrown away and counted; for telemetry
@@ -1659,7 +1660,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3957: specs/waits-past-nested-calls/a-requirements-method-sends-past-a-call-nested-too-deep-split.maxon:57:11: 'Keeper.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Log.record', in a send past a call at type arguments that nest more than 16 levels deep, which names no policy, so 'Log' must say what happens to that work when it falls behind. Put one of these on the line above 'export function record' (or your own, '@policy YourType', a type that implements 'OverloadPolicy'):
+error E3957: specs/waits-past-nested-calls/a-requirements-method-sends-past-a-call-nested-too-deep-split.maxon:57:11: 'Keeper.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Log.record', in a send that 'sends' makes, which names no policy, so 'Log' must say what happens to that work when it falls behind. Put one of these on the line above 'export function record' (or your own, '@policy YourType', a type that implements 'OverloadPolicy'):
   @policy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
   @policy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
   @policy DropNewest   a new message is thrown away and counted; for telemetry
@@ -1669,7 +1670,7 @@ error E3957: specs/waits-past-nested-calls/a-requirements-method-sends-past-a-ca
 
 <!-- test: a-program-refused-for-its-depth-alone-is-refused-at-one-call -->
 <!-- unsupported-targets: wasm32-wasi -->
-Two calls nest too deep, one in `near`, which `entry` calls first, and one in `entry`, which is found first since each instance's calls are followed after those of the instance that needs it. Nothing waits past either.
+Two calls nest too deep, one in `near`, which `entry` calls first, and one in `entry` after it: what a call reaches is followed before the next call, so the one in `near` is refused. Nothing waits past either.
 
 ```maxon
 export typealias Tag = int(0 to 1000000)
@@ -1716,7 +1717,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3906: specs/waits-past-nested-calls/a-program-refused-for-its-depth-alone-is-refused-at-one-call.maxon:14:13: 'last' is called at type arguments that nest more than 16 levels deep, and no instance of a generic is made that deep; where a generic calls itself with a larger type each time, pass the same type argument on or end the recursion, and otherwise nest the type less deeply
+error E3906: specs/waits-past-nested-calls/a-program-refused-for-its-depth-alone-is-refused-at-one-call.maxon:18:13: 'last' is called at type arguments that nest more than 16 levels deep, and no instance of a generic is made that deep; where a generic calls itself with a larger type each time, pass the same type argument on or end the recursion, and otherwise nest the type less deeply
 ```
 
 <!-- test: a-program-refused-for-its-depth-alone-is-refused-at-one-call-split -->
@@ -1770,7 +1771,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3906: lib/specs/waits-past-nested-calls/a-program-refused-for-its-depth-alone-is-refused-at-one-call-split.maxon:15:13: 'last' is called at type arguments that nest more than 16 levels deep, and no instance of a generic is made that deep; where a generic calls itself with a larger type each time, pass the same type argument on or end the recursion, and otherwise nest the type less deeply
+error E3906: lib/specs/waits-past-nested-calls/a-program-refused-for-its-depth-alone-is-refused-at-one-call-split.maxon:19:13: 'last' is called at type arguments that nest more than 16 levels deep, and no instance of a generic is made that deep; where a generic calls itself with a larger type each time, pass the same type argument on or end the recursion, and otherwise nest the type less deeply
 ```
 
 <!-- test: a-message-may-grow-a-type-argument-that-nothing-reads -->
@@ -2424,13 +2425,13 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3957: specs/waits-past-nested-calls/a-requirements-method-is-judged-at-each-method-that-makes-one-call-too-deep.maxon:18:25: 'Keeper.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Peer.value', in a send past a call of 'Gen.two' at type arguments that nest more than 16 levels deep, which names no policy, so 'Peer' must say what happens to that work when it falls behind. Put one of these on the line above 'export function value' (or your own, '@policy YourType', a type that implements 'OverloadPolicy'):
+error E3210: specs/waits-past-nested-calls/a-requirements-method-is-judged-at-each-method-that-makes-one-call-too-deep.maxon:85:13: 'Keeper.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it and it may not wait on another party, which it does (it keeps or awaits a reply of a service, waits for a service to end or for every other green thread, or starts a service whose factory throws, in 'awaits', which it calls, past a call of 'Gen.two' at type arguments that nest more than 16 levels deep); take the reply in another message, or leave the wait out of the method
+error E3957: specs/waits-past-nested-calls/a-requirements-method-is-judged-at-each-method-that-makes-one-call-too-deep.maxon:85:13: 'Keeper.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Peer.value', in a send that 'awaits' makes past a call of 'Gen.two' at type arguments that nest more than 16 levels deep, which names no policy, so 'Peer' must say what happens to that work when it falls behind. Put one of these on the line above 'export function value' (or your own, '@policy YourType', a type that implements 'OverloadPolicy'):
   @policy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
   @policy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
   @policy DropNewest   a new message is thrown away and counted; for telemetry
   @policy DropOldest   the longest-waiting message is thrown away, so the newest is handled
   @policy Latest       only the newest message is kept; an older undelivered one is replaced
-error E3210: specs/waits-past-nested-calls/a-requirements-method-is-judged-at-each-method-that-makes-one-call-too-deep.maxon:92:2: 'Keeper.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it and it may not wait on another party, which it does (it keeps or awaits a reply of a service, waits for a service to end or for every other green thread, or starts a service whose factory throws, in 'awaits', which it calls, past a call of 'Gen.two' at type arguments that nest more than 16 levels deep); take the reply in another message, or leave the wait out of the method
 ```
 
 <!-- test: a-requirements-method-is-judged-at-each-method-that-makes-one-call-too-deep-split -->
@@ -2542,13 +2543,13 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3957: specs/waits-past-nested-calls/a-requirements-method-is-judged-at-each-method-that-makes-one-call-too-deep-split.maxon:42:25: 'Keeper.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Peer.value', in a send past a call of 'Gen.two' at type arguments that nest more than 16 levels deep, which names no policy, so 'Peer' must say what happens to that work when it falls behind. Put one of these on the line above 'export function value' (or your own, '@policy YourType', a type that implements 'OverloadPolicy'):
+error E3210: specs/waits-past-nested-calls/a-requirements-method-is-judged-at-each-method-that-makes-one-call-too-deep-split.maxon:87:13: 'Keeper.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it and it may not wait on another party, which it does (it keeps or awaits a reply of a service, waits for a service to end or for every other green thread, or starts a service whose factory throws, in 'awaits', which it calls, past a call of 'Gen.two' at type arguments that nest more than 16 levels deep); take the reply in another message, or leave the wait out of the method
+error E3957: specs/waits-past-nested-calls/a-requirements-method-is-judged-at-each-method-that-makes-one-call-too-deep-split.maxon:87:13: 'Keeper.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Peer.value', in a send that 'awaits' makes past a call of 'Gen.two' at type arguments that nest more than 16 levels deep, which names no policy, so 'Peer' must say what happens to that work when it falls behind. Put one of these on the line above 'export function value' (or your own, '@policy YourType', a type that implements 'OverloadPolicy'):
   @policy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
   @policy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
   @policy DropNewest   a new message is thrown away and counted; for telemetry
   @policy DropOldest   the longest-waiting message is thrown away, so the newest is handled
   @policy Latest       only the newest message is kept; an older undelivered one is replaced
-error E3210: specs/waits-past-nested-calls/a-requirements-method-is-judged-at-each-method-that-makes-one-call-too-deep-split.maxon:94:2: 'Keeper.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it and it may not wait on another party, which it does (it keeps or awaits a reply of a service, waits for a service to end or for every other green thread, or starts a service whose factory throws, in 'awaits', which it calls, past a call of 'Gen.two' at type arguments that nest more than 16 levels deep); take the reply in another message, or leave the wait out of the method
 ```
 
 <!-- test: defaults-that-make-one-call-too-deep-are-each-judged-at-their-own-argument -->
@@ -4035,7 +4036,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3221: specs/waits-past-nested-calls/a-generic-services-message-that-nothing-sends-waits-past-a-call-nested-too-deep.maxon:54:2: the message 'ask' may wait on another party while holding its own service: it keeps or awaits a reply of a service, waits for a service to end or for every other green thread, or starts a service whose factory throws, in 'awaits', which it calls, past a call of 'park' at type arguments that nest more than 16 levels deep; send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may wait for
+error E3221: specs/waits-past-nested-calls/a-generic-services-message-that-nothing-sends-waits-past-a-call-nested-too-deep.maxon:54:2: the message 'ask' may wait on another party while holding its own service: it keeps or awaits a reply of a service, waits for a service to end or for every other green thread, or starts a service whose factory throws, in 'awaits', which it calls; send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may wait for
 ```
 
 <!-- test: a-generic-services-message-that-nothing-sends-waits-past-a-call-nested-too-deep-within -->
@@ -4267,7 +4268,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3221: specs/waits-past-nested-calls/a-generic-services-message-waits-past-a-call-nested-too-deep-after-every-arm-returns.maxon:54:2: the message 'ask' may wait on another party while holding its own service: it keeps or awaits a reply of a service, waits for a service to end or for every other green thread, or starts a service whose factory throws, in 'awaits', which it calls, past a call of 'park' at type arguments that nest more than 16 levels deep; send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may wait for
+error E3221: specs/waits-past-nested-calls/a-generic-services-message-waits-past-a-call-nested-too-deep-after-every-arm-returns.maxon:54:2: the message 'ask' may wait on another party while holding its own service: it keeps or awaits a reply of a service, waits for a service to end or for every other green thread, or starts a service whose factory throws, in 'awaits', which it calls; send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may wait for
 ```
 
 <!-- test: a-generic-services-message-waits-past-a-call-nested-too-deep-after-every-arm-returns-within -->
@@ -4504,7 +4505,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3221: specs/waits-past-nested-calls/a-generic-services-message-that-is-sent-waits-past-a-call-nested-too-deep.maxon:54:2: the message 'ask' may wait on another party while holding its own service: it keeps or awaits a reply of a service, waits for a service to end or for every other green thread, or starts a service whose factory throws, in 'awaits', which it calls, past a call of 'park' at type arguments that nest more than 16 levels deep; send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may wait for
+error E3221: specs/waits-past-nested-calls/a-generic-services-message-that-is-sent-waits-past-a-call-nested-too-deep.maxon:54:2: the message 'ask' may wait on another party while holding its own service: it keeps or awaits a reply of a service, waits for a service to end or for every other green thread, or starts a service whose factory throws, in 'awaits', which it calls; send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may wait for
 ```
 
 <!-- test: a-generic-services-message-that-is-sent-waits-past-a-call-nested-too-deep-within -->
@@ -4719,7 +4720,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3210: specs/waits-past-nested-calls/a-generic-types-requirement-that-nothing-calls-waits-past-a-call-nested-too-deep.maxon:44:2: 'Keeper.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it and it may not wait on another party, which it does (it keeps or awaits a reply of a service, waits for a service to end or for every other green thread, or starts a service whose factory throws, in 'idles', which it calls, past a call of 'park' at type arguments that nest more than 16 levels deep); take the reply in another message, or leave the wait out of the method
+error E3210: specs/waits-past-nested-calls/a-generic-types-requirement-that-nothing-calls-waits-past-a-call-nested-too-deep.maxon:33:6: 'Keeper.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it and it may not wait on another party, which it does (it keeps or awaits a reply of a service, waits for a service to end or for every other green thread, or starts a service whose factory throws, in 'idles', which it calls); take the reply in another message, or leave the wait out of the method
 ```
 
 <!-- test: a-generic-types-requirement-that-nothing-calls-waits-past-a-call-nested-too-deep-within -->
@@ -4782,7 +4783,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3210: specs/waits-past-nested-calls/a-generic-types-requirement-that-nothing-calls-waits-past-a-call-nested-too-deep-within.maxon:44:2: 'Keeper.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it and it may not wait on another party, which it does (it keeps or awaits a reply of a service, waits for a service to end or for every other green thread, or starts a service whose factory throws, in 'idles', which it calls); take the reply in another message, or leave the wait out of the method
+error E3210: specs/waits-past-nested-calls/a-generic-types-requirement-that-nothing-calls-waits-past-a-call-nested-too-deep-within.maxon:33:6: 'Keeper.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it and it may not wait on another party, which it does (it keeps or awaits a reply of a service, waits for a service to end or for every other green thread, or starts a service whose factory throws, in 'idles', which it calls); take the reply in another message, or leave the wait out of the method
 ```
 
 <!-- test: a-generic-types-requirement-that-nothing-calls-waits-past-a-call-nested-too-deep-split -->
@@ -4847,7 +4848,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3210: specs/waits-past-nested-calls/a-generic-types-requirement-that-nothing-calls-waits-past-a-call-nested-too-deep-split.maxon:46:2: 'Keeper.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it and it may not wait on another party, which it does (it calls 'settle', which may wait on another party or call what the check cannot see); take the reply in another message, or leave the wait out of the method
+error E3210: specs/waits-past-nested-calls/a-generic-types-requirement-that-nothing-calls-waits-past-a-call-nested-too-deep-split.maxon:35:6: 'Keeper.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it and it may not wait on another party, which it does (it calls 'settle', which may wait on another party or call what the check cannot see); take the reply in another message, or leave the wait out of the method
 ```
 
 <!-- test: a-generic-types-requirement-waits-past-a-call-nested-too-deep-after-every-arm-returns -->
@@ -4915,7 +4916,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3210: specs/waits-past-nested-calls/a-generic-types-requirement-waits-past-a-call-nested-too-deep-after-every-arm-returns.maxon:44:2: 'Keeper.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it and it may not wait on another party, which it does (it keeps or awaits a reply of a service, waits for a service to end or for every other green thread, or starts a service whose factory throws, in 'idles', which it calls, past a call of 'park' at type arguments that nest more than 16 levels deep); take the reply in another message, or leave the wait out of the method
+error E3210: specs/waits-past-nested-calls/a-generic-types-requirement-waits-past-a-call-nested-too-deep-after-every-arm-returns.maxon:33:6: 'Keeper.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it and it may not wait on another party, which it does (it keeps or awaits a reply of a service, waits for a service to end or for every other green thread, or starts a service whose factory throws, in 'idles', which it calls); take the reply in another message, or leave the wait out of the method
 ```
 
 <!-- test: a-generic-types-requirement-waits-past-a-call-nested-too-deep-after-every-arm-returns-within -->
@@ -4983,7 +4984,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3210: specs/waits-past-nested-calls/a-generic-types-requirement-waits-past-a-call-nested-too-deep-after-every-arm-returns-within.maxon:44:2: 'Keeper.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it and it may not wait on another party, which it does (it keeps or awaits a reply of a service, waits for a service to end or for every other green thread, or starts a service whose factory throws, in 'idles', which it calls); take the reply in another message, or leave the wait out of the method
+error E3210: specs/waits-past-nested-calls/a-generic-types-requirement-waits-past-a-call-nested-too-deep-after-every-arm-returns-within.maxon:33:6: 'Keeper.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it and it may not wait on another party, which it does (it keeps or awaits a reply of a service, waits for a service to end or for every other green thread, or starts a service whose factory throws, in 'idles', which it calls); take the reply in another message, or leave the wait out of the method
 ```
 
 <!-- test: a-generic-types-requirement-waits-past-a-call-nested-too-deep-after-every-arm-returns-split -->
@@ -5053,7 +5054,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3210: specs/waits-past-nested-calls/a-generic-types-requirement-waits-past-a-call-nested-too-deep-after-every-arm-returns-split.maxon:46:2: 'Keeper.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it and it may not wait on another party, which it does (it calls 'settle', which may wait on another party or call what the check cannot see); take the reply in another message, or leave the wait out of the method
+error E3210: specs/waits-past-nested-calls/a-generic-types-requirement-waits-past-a-call-nested-too-deep-after-every-arm-returns-split.maxon:35:6: 'Keeper.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it and it may not wait on another party, which it does (it calls 'settle', which may wait on another party or call what the check cannot see); take the reply in another message, or leave the wait out of the method
 ```
 
 <!-- test: a-generic-type-that-nothing-makes-waits-past-a-call-nested-too-deep -->
@@ -5114,7 +5115,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3210: specs/waits-past-nested-calls/a-generic-type-that-nothing-makes-waits-past-a-call-nested-too-deep.maxon:44:2: 'Keeper.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it and it may not wait on another party, which it does (it keeps or awaits a reply of a service, waits for a service to end or for every other green thread, or starts a service whose factory throws, in 'idles', which it calls, past a call of 'park' at type arguments that nest more than 16 levels deep); take the reply in another message, or leave the wait out of the method
+error E3210: specs/waits-past-nested-calls/a-generic-type-that-nothing-makes-waits-past-a-call-nested-too-deep.maxon:33:6: 'Keeper.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it and it may not wait on another party, which it does (it keeps or awaits a reply of a service, waits for a service to end or for every other green thread, or starts a service whose factory throws, in 'idles', which it calls); take the reply in another message, or leave the wait out of the method
 ```
 
 <!-- test: a-generic-type-that-nothing-makes-waits-past-a-call-nested-too-deep-within -->
@@ -5175,7 +5176,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3210: specs/waits-past-nested-calls/a-generic-type-that-nothing-makes-waits-past-a-call-nested-too-deep-within.maxon:44:2: 'Keeper.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it and it may not wait on another party, which it does (it keeps or awaits a reply of a service, waits for a service to end or for every other green thread, or starts a service whose factory throws, in 'idles', which it calls); take the reply in another message, or leave the wait out of the method
+error E3210: specs/waits-past-nested-calls/a-generic-type-that-nothing-makes-waits-past-a-call-nested-too-deep-within.maxon:33:6: 'Keeper.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it and it may not wait on another party, which it does (it keeps or awaits a reply of a service, waits for a service to end or for every other green thread, or starts a service whose factory throws, in 'idles', which it calls); take the reply in another message, or leave the wait out of the method
 ```
 
 <!-- test: a-generic-type-that-nothing-makes-waits-past-a-call-nested-too-deep-split -->
@@ -5238,7 +5239,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3210: specs/waits-past-nested-calls/a-generic-type-that-nothing-makes-waits-past-a-call-nested-too-deep-split.maxon:46:2: 'Keeper.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it and it may not wait on another party, which it does (it calls 'settle', which may wait on another party or call what the check cannot see); take the reply in another message, or leave the wait out of the method
+error E3210: specs/waits-past-nested-calls/a-generic-type-that-nothing-makes-waits-past-a-call-nested-too-deep-split.maxon:35:6: 'Keeper.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it and it may not wait on another party, which it does (it calls 'settle', which may wait on another party or call what the check cannot see); take the reply in another message, or leave the wait out of the method
 ```
 
 <!-- test: a-generic-services-message-calls-its-type-parameters-method-past-a-call-nested-too-deep -->
@@ -5312,7 +5313,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3221: specs/waits-past-nested-calls/a-generic-services-message-calls-its-type-parameters-method-past-a-call-nested-too-deep.maxon:57:2: the message 'ask' may wait on another party while holding its own service: it calls what the check cannot see, in 'entry', which it calls, past a call of 'park' at type arguments that nest more than 16 levels deep: a function value, an interface that does not require service or a method of a type parameter, which may wait on another party; send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may wait for
+error E3221: specs/waits-past-nested-calls/a-generic-services-message-calls-its-type-parameters-method-past-a-call-nested-too-deep.maxon:57:2: the message 'ask' may wait on another party while holding its own service: it calls what the check cannot see, in 'entry', which it calls: a function value, an interface that does not require service or a method of a type parameter, which may wait on another party; send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may wait for
 ```
 
 <!-- test: a-generic-services-message-calls-its-type-parameters-method-past-a-call-nested-too-deep-within -->
@@ -5386,7 +5387,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3221: specs/waits-past-nested-calls/a-generic-services-message-calls-its-type-parameters-method-past-a-call-nested-too-deep-within.maxon:57:2: the message 'ask' may wait on another party while holding its own service: it calls what the check cannot see, in 'Wrap.tap', which it calls: a function value, an interface that does not require service or a method of a type parameter, which may wait on another party; send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may wait for
+error E3221: specs/waits-past-nested-calls/a-generic-services-message-calls-its-type-parameters-method-past-a-call-nested-too-deep-within.maxon:57:2: the message 'ask' may wait on another party while holding its own service: it calls what the check cannot see, in 'entry', which it calls: a function value, an interface that does not require service or a method of a type parameter, which may wait on another party; send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may wait for
 ```
 
 <!-- test: a-generic-services-message-calls-its-type-parameters-method-past-a-call-nested-too-deep-split -->
@@ -5462,7 +5463,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3221: specs/waits-past-nested-calls/a-generic-services-message-calls-its-type-parameters-method-past-a-call-nested-too-deep-split.maxon:59:2: the message 'ask' may wait on another party while holding its own service: it calls what the check cannot see, in 'Wrap.tap', which it calls: a function value, an interface that does not require service or a method of a type parameter, which may wait on another party; send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may wait for
+error E3221: specs/waits-past-nested-calls/a-generic-services-message-calls-its-type-parameters-method-past-a-call-nested-too-deep-split.maxon:59:2: the message 'ask' may wait on another party while holding its own service: it calls what the check cannot see, in 'entry', which it calls: a function value, an interface that does not require service or a method of a type parameter, which may wait on another party; send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may wait for
 ```
 
 <!-- test: a-generic-types-requirement-sends-past-a-call-nested-too-deep -->
@@ -5537,7 +5538,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3957: specs/waits-past-nested-calls/a-generic-types-requirement-sends-past-a-call-nested-too-deep.maxon:18:10: 'Keeper.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Log.record', in a send past a call of 'park' at type arguments that nest more than 16 levels deep, which names no policy, so 'Log' must say what happens to that work when it falls behind. Put one of these on the line above 'export function record' (or your own, '@policy YourType', a type that implements 'OverloadPolicy'):
+error E3957: specs/waits-past-nested-calls/a-generic-types-requirement-sends-past-a-call-nested-too-deep.maxon:47:6: 'Keeper.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Log.record', in a send that 'sends' makes, which names no policy, so 'Log' must say what happens to that work when it falls behind. Put one of these on the line above 'export function record' (or your own, '@policy YourType', a type that implements 'OverloadPolicy'):
   @policy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
   @policy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
   @policy DropNewest   a new message is thrown away and counted; for telemetry
@@ -5617,7 +5618,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3957: specs/waits-past-nested-calls/a-generic-types-requirement-sends-past-a-call-nested-too-deep-within.maxon:18:10: 'Keeper.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Log.record', which names no policy, so 'Log' must say what happens to that work when it falls behind. Put one of these on the line above 'export function record' (or your own, '@policy YourType', a type that implements 'OverloadPolicy'):
+error E3957: specs/waits-past-nested-calls/a-generic-types-requirement-sends-past-a-call-nested-too-deep-within.maxon:47:6: 'Keeper.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Log.record', in a send that 'sends' makes, which names no policy, so 'Log' must say what happens to that work when it falls behind. Put one of these on the line above 'export function record' (or your own, '@policy YourType', a type that implements 'OverloadPolicy'):
   @policy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
   @policy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
   @policy DropNewest   a new message is thrown away and counted; for telemetry
@@ -5699,7 +5700,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3957: specs/waits-past-nested-calls/a-generic-types-requirement-sends-past-a-call-nested-too-deep-split.maxon:42:13: 'Keeper.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Log.record', in a send that 'settle' makes, which names no policy, so 'Log' must say what happens to that work when it falls behind. Put one of these on the line above 'export function record' (or your own, '@policy YourType', a type that implements 'OverloadPolicy'):
+error E3957: specs/waits-past-nested-calls/a-generic-types-requirement-sends-past-a-call-nested-too-deep-split.maxon:49:6: 'Keeper.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Log.record', in a send that 'settle' makes, which names no policy, so 'Log' must say what happens to that work when it falls behind. Put one of these on the line above 'export function record' (or your own, '@policy YourType', a type that implements 'OverloadPolicy'):
   @policy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
   @policy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
   @policy DropNewest   a new message is thrown away and counted; for telemetry
@@ -5778,7 +5779,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3957: specs/waits-past-nested-calls/a-conformance-to-a-method-of-a-generic-type-that-sends-past-a-call-nested-too-deep.maxon:18:10: 'Keeper.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Log.record', in a send past a call of 'park' at type arguments that nest more than 16 levels deep, which names no policy, so 'Log' must say what happens to that work when it falls behind. Put one of these on the line above 'export function record' (or your own, '@policy YourType', a type that implements 'OverloadPolicy'):
+error E3957: specs/waits-past-nested-calls/a-conformance-to-a-method-of-a-generic-type-that-sends-past-a-call-nested-too-deep.maxon:59:11: 'Keeper.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Log.record', in a send that 'sends' makes, which names no policy, so 'Log' must say what happens to that work when it falls behind. Put one of these on the line above 'export function record' (or your own, '@policy YourType', a type that implements 'OverloadPolicy'):
   @policy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
   @policy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
   @policy DropNewest   a new message is thrown away and counted; for telemetry
@@ -5857,7 +5858,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3957: specs/waits-past-nested-calls/a-conformance-to-a-method-of-a-generic-type-that-sends-past-a-call-nested-too-deep-within.maxon:18:10: 'Keeper.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Log.record', which names no policy, so 'Log' must say what happens to that work when it falls behind. Put one of these on the line above 'export function record' (or your own, '@policy YourType', a type that implements 'OverloadPolicy'):
+error E3957: specs/waits-past-nested-calls/a-conformance-to-a-method-of-a-generic-type-that-sends-past-a-call-nested-too-deep-within.maxon:59:11: 'Keeper.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Log.record', in a send that 'sends' makes, which names no policy, so 'Log' must say what happens to that work when it falls behind. Put one of these on the line above 'export function record' (or your own, '@policy YourType', a type that implements 'OverloadPolicy'):
   @policy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
   @policy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
   @policy DropNewest   a new message is thrown away and counted; for telemetry
@@ -5938,7 +5939,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3957: specs/waits-past-nested-calls/a-conformance-to-a-method-of-a-generic-type-that-sends-past-a-call-nested-too-deep-split.maxon:61:11: 'Keeper.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Log.record', in a send past a call at type arguments that nest more than 16 levels deep, which names no policy, so 'Log' must say what happens to that work when it falls behind. Put one of these on the line above 'export function record' (or your own, '@policy YourType', a type that implements 'OverloadPolicy'):
+error E3957: specs/waits-past-nested-calls/a-conformance-to-a-method-of-a-generic-type-that-sends-past-a-call-nested-too-deep-split.maxon:61:11: 'Keeper.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Log.record', in a send that 'sends' makes, which names no policy, so 'Log' must say what happens to that work when it falls behind. Put one of these on the line above 'export function record' (or your own, '@policy YourType', a type that implements 'OverloadPolicy'):
   @policy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
   @policy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
   @policy DropNewest   a new message is thrown away and counted; for telemetry
@@ -6033,7 +6034,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3957: specs/waits-past-nested-calls/a-posted-kind-of-a-generic-service-sends-past-a-call-nested-too-deep.maxon:18:10: 'Log.record' receives work from a source that cannot be slowed ('Sup.childStopped', which the runtime posts, in a send past a call of 'park' at type arguments that nest more than 16 levels deep), so 'Log' must say what happens to that work when it falls behind. Put one of these on the line above 'export function record' (or your own, '@policy YourType', a type that implements 'OverloadPolicy'):
+error E3957: specs/waits-past-nested-calls/a-posted-kind-of-a-generic-service-sends-past-a-call-nested-too-deep.maxon:59:52: 'Log.record' receives work from a source that cannot be slowed ('Sup.childStopped', which the runtime posts, in a send that 'sends' makes), so 'Log' must say what happens to that work when it falls behind. Put one of these on the line above 'export function record' (or your own, '@policy YourType', a type that implements 'OverloadPolicy'):
   @policy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
   @policy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
   @policy DropNewest   a new message is thrown away and counted; for telemetry
@@ -6128,7 +6129,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3957: specs/waits-past-nested-calls/a-posted-kind-of-a-generic-service-sends-past-a-call-nested-too-deep-within.maxon:18:10: 'Log.record' receives work from a source that cannot be slowed ('Sup.childStopped', which the runtime posts), so 'Log' must say what happens to that work when it falls behind. Put one of these on the line above 'export function record' (or your own, '@policy YourType', a type that implements 'OverloadPolicy'):
+error E3957: specs/waits-past-nested-calls/a-posted-kind-of-a-generic-service-sends-past-a-call-nested-too-deep-within.maxon:59:52: 'Log.record' receives work from a source that cannot be slowed ('Sup.childStopped', which the runtime posts, in a send that 'sends' makes), so 'Log' must say what happens to that work when it falls behind. Put one of these on the line above 'export function record' (or your own, '@policy YourType', a type that implements 'OverloadPolicy'):
   @policy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
   @policy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
   @policy DropNewest   a new message is thrown away and counted; for telemetry
@@ -6225,7 +6226,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3957: specs/waits-past-nested-calls/a-posted-kind-of-a-generic-service-sends-past-a-call-nested-too-deep-split.maxon:42:13: 'Log.record' receives work from a source that cannot be slowed ('Sup.childStopped', which the runtime posts, in a send that 'settle' makes), so 'Log' must say what happens to that work when it falls behind. Put one of these on the line above 'export function record' (or your own, '@policy YourType', a type that implements 'OverloadPolicy'):
+error E3957: specs/waits-past-nested-calls/a-posted-kind-of-a-generic-service-sends-past-a-call-nested-too-deep-split.maxon:61:52: 'Log.record' receives work from a source that cannot be slowed ('Sup.childStopped', which the runtime posts, in a send that 'settle' makes), so 'Log' must say what happens to that work when it falls behind. Put one of these on the line above 'export function record' (or your own, '@policy YourType', a type that implements 'OverloadPolicy'):
   @policy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
   @policy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
   @policy DropNewest   a new message is thrown away and counted; for telemetry
@@ -6561,21 +6562,21 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3221: specs/waits-past-nested-calls/every-way-to-wait-past-a-call-nested-too-deep-is-a-held-roots.maxon:254:2: the factory 'create' may wait on another party while holding its own service: it keeps or awaits a reply of a service, waits for a service to end or for every other green thread, or starts a service whose factory throws, in 'awaits', which it calls, past a call of 'byCall' at type arguments that nest more than 16 levels deep; send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may wait for
-error E3221: specs/waits-past-nested-calls/every-way-to-wait-past-a-call-nested-too-deep-is-a-held-roots.maxon:262:2: the message 'callWaits' may wait on another party while holding its own service: it keeps or awaits a reply of a service, waits for a service to end or for every other green thread, or starts a service whose factory throws, in 'awaits', which it calls, past a call of 'byCall' at type arguments that nest more than 16 levels deep; send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may wait for
-error E3221: specs/waits-past-nested-calls/every-way-to-wait-past-a-call-nested-too-deep-is-a-held-roots.maxon:266:2: the message 'defaultWaits' may wait on another party while holding its own service: it keeps or awaits a reply of a service, waits for a service to end or for every other green thread, or starts a service whose factory throws, in 'awaits', which it calls, past a call of 'byDefault' at type arguments that nest more than 16 levels deep; send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may wait for
-error E3221: specs/waits-past-nested-calls/every-way-to-wait-past-a-call-nested-too-deep-is-a-held-roots.maxon:270:2: the message 'fieldWaits' may wait on another party while holding its own service: it keeps or awaits a reply of a service, waits for a service to end or for every other green thread, or starts a service whose factory throws, in 'awaits', which it calls, past a call of 'byField' at type arguments that nest more than 16 levels deep; send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may wait for
-error E3221: specs/waits-past-nested-calls/every-way-to-wait-past-a-call-nested-too-deep-is-a-held-roots.maxon:274:2: the message 'constantWaits' may wait on another party while holding its own service: it keeps or awaits a reply of a service, waits for a service to end or for every other green thread, or starts a service whose factory throws, in 'awaits', which it calls, past a call of 'byConstant' at type arguments that nest more than 16 levels deep; send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may wait for
-error E3221: specs/waits-past-nested-calls/every-way-to-wait-past-a-call-nested-too-deep-is-a-held-roots.maxon:278:2: the message 'startWaits' may wait on another party while holding its own service: it keeps or awaits a reply of a service, waits for a service to end or for every other green thread, or starts a service whose factory throws, in 'awaits', which it calls, past a call of 'byStart' at type arguments that nest more than 16 levels deep; send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may wait for
-error E3221: specs/waits-past-nested-calls/every-way-to-wait-past-a-call-nested-too-deep-is-a-held-roots.maxon:282:2: the message 'anyWaits' may wait on another party while holding its own service: it keeps or awaits a reply of a service, waits for a service to end or for every other green thread, or starts a service whose factory throws, in 'awaits', which it calls, past a call of 'byAny' at type arguments that nest more than 16 levels deep; send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may wait for
-error E3221: specs/waits-past-nested-calls/every-way-to-wait-past-a-call-nested-too-deep-is-a-held-roots.maxon:286:2: the message 'factoryWaits' may wait on another party while holding its own service: it keeps or awaits a reply of a service, waits for a service to end or for every other green thread, or starts a service whose factory throws, in 'byFactory', which it calls at type arguments that nest more than 16 levels deep; send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may wait for
-error E3221: specs/waits-past-nested-calls/every-way-to-wait-past-a-call-nested-too-deep-is-a-held-roots.maxon:290:2: the message 'loopWaits' may wait on another party while holding its own service: it keeps or awaits a reply of a service, waits for a service to end or for every other green thread, or starts a service whose factory throws, in 'awaits', which it calls, past a call of 'byLoop' at type arguments that nest more than 16 levels deep; send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may wait for
-error E3221: specs/waits-past-nested-calls/every-way-to-wait-past-a-call-nested-too-deep-is-a-held-roots.maxon:294:2: the message 'closureWaits' may wait on another party while holding its own service: it keeps or awaits a reply of a service, waits for a service to end or for every other green thread, or starts a service whose factory throws, in 'awaits', which it calls, past a call of 'byClosure' at type arguments that nest more than 16 levels deep; send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may wait for
-error E3221: specs/waits-past-nested-calls/every-way-to-wait-past-a-call-nested-too-deep-is-a-held-roots.maxon:298:2: the message 'valueWaits' may wait on another party while holding its own service: it calls what the check cannot see, in 'byValue', which it calls at type arguments that nest more than 16 levels deep: a function value, an interface that does not require service or a method of a type parameter, which may wait on another party; send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may wait for
+error E3221: specs/waits-past-nested-calls/every-way-to-wait-past-a-call-nested-too-deep-is-a-held-roots.maxon:254:2: the factory 'create' may wait on another party while holding its own service: it keeps or awaits a reply of a service, waits for a service to end or for every other green thread, or starts a service whose factory throws, in 'awaits', which it calls; send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may wait for
+error E3221: specs/waits-past-nested-calls/every-way-to-wait-past-a-call-nested-too-deep-is-a-held-roots.maxon:262:2: the message 'callWaits' may wait on another party while holding its own service: it keeps or awaits a reply of a service, waits for a service to end or for every other green thread, or starts a service whose factory throws, in 'awaits', which it calls; send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may wait for
+error E3221: specs/waits-past-nested-calls/every-way-to-wait-past-a-call-nested-too-deep-is-a-held-roots.maxon:266:2: the message 'defaultWaits' may wait on another party while holding its own service: it keeps or awaits a reply of a service, waits for a service to end or for every other green thread, or starts a service whose factory throws, in 'awaits', which it calls; send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may wait for
+error E3221: specs/waits-past-nested-calls/every-way-to-wait-past-a-call-nested-too-deep-is-a-held-roots.maxon:270:2: the message 'fieldWaits' may wait on another party while holding its own service: it keeps or awaits a reply of a service, waits for a service to end or for every other green thread, or starts a service whose factory throws, in 'awaits', which it calls; send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may wait for
+error E3221: specs/waits-past-nested-calls/every-way-to-wait-past-a-call-nested-too-deep-is-a-held-roots.maxon:274:2: the message 'constantWaits' may wait on another party while holding its own service: it keeps or awaits a reply of a service, waits for a service to end or for every other green thread, or starts a service whose factory throws, in 'awaits', which it calls; send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may wait for
+error E3221: specs/waits-past-nested-calls/every-way-to-wait-past-a-call-nested-too-deep-is-a-held-roots.maxon:278:2: the message 'startWaits' may wait on another party while holding its own service: it keeps or awaits a reply of a service, waits for a service to end or for every other green thread, or starts a service whose factory throws, in 'awaits', which it calls; send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may wait for
+error E3221: specs/waits-past-nested-calls/every-way-to-wait-past-a-call-nested-too-deep-is-a-held-roots.maxon:282:2: the message 'anyWaits' may wait on another party while holding its own service: it keeps or awaits a reply of a service, waits for a service to end or for every other green thread, or starts a service whose factory throws, in 'awaits', which it calls; send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may wait for
+error E3221: specs/waits-past-nested-calls/every-way-to-wait-past-a-call-nested-too-deep-is-a-held-roots.maxon:286:2: the message 'factoryWaits' may wait on another party while holding its own service: it keeps or awaits a reply of a service, waits for a service to end or for every other green thread, or starts a service whose factory throws, in 'byFactory', which it calls; send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may wait for
+error E3221: specs/waits-past-nested-calls/every-way-to-wait-past-a-call-nested-too-deep-is-a-held-roots.maxon:290:2: the message 'loopWaits' may wait on another party while holding its own service: it keeps or awaits a reply of a service, waits for a service to end or for every other green thread, or starts a service whose factory throws, in 'awaits', which it calls; send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may wait for
+error E3221: specs/waits-past-nested-calls/every-way-to-wait-past-a-call-nested-too-deep-is-a-held-roots.maxon:294:2: the message 'closureWaits' may wait on another party while holding its own service: it keeps or awaits a reply of a service, waits for a service to end or for every other green thread, or starts a service whose factory throws, in 'awaits', which it calls; send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may wait for
+error E3221: specs/waits-past-nested-calls/every-way-to-wait-past-a-call-nested-too-deep-is-a-held-roots.maxon:298:2: the message 'valueWaits' may wait on another party while holding its own service: it calls what the check cannot see, in 'byValue', which it calls: a function value, an interface that does not require service or a method of a type parameter, which may wait on another party; send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may wait for
 error E3221: specs/waits-past-nested-calls/every-way-to-wait-past-a-call-nested-too-deep-is-a-held-roots.maxon:302:2: the message 'interfaceWaits' may wait on another party while holding its own service: it calls through the interface 'Tap', whose conformers the check cannot see, in 'byInterface', which it calls; declare the interface 'requires service' (after its 'extends' and 'where' clauses), which holds every method that meets its requirements to a message's rules, or send the request with this service's handle and handle the reply in another message
-error E3221: specs/waits-past-nested-calls/every-way-to-wait-past-a-call-nested-too-deep-is-a-held-roots.maxon:306:2: the message 'extensionWaits' may wait on another party while holding its own service: it keeps or awaits a reply of a service, waits for a service to end or for every other green thread, or starts a service whose factory throws, in 'awaits', which it calls, past a call of 'byExtension' at type arguments that nest more than 16 levels deep; send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may wait for
-error E3221: specs/waits-past-nested-calls/every-way-to-wait-past-a-call-nested-too-deep-is-a-held-roots.maxon:310:2: the message 'closeWaits' may wait on another party while holding its own service: it keeps or awaits a reply of a service, waits for a service to end or for every other green thread, or starts a service whose factory throws, in 'awaits', which it calls, past a call of 'byClose' at type arguments that nest more than 16 levels deep; send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may wait for
-error E3221: specs/waits-past-nested-calls/every-way-to-wait-past-a-call-nested-too-deep-is-a-held-roots.maxon:314:2: the finish 'finish' may wait on another party while holding its own service: it keeps or awaits a reply of a service, waits for a service to end or for every other green thread, or starts a service whose factory throws, in 'awaits', which it calls, past a call of 'byCall' at type arguments that nest more than 16 levels deep; send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may wait for
+error E3221: specs/waits-past-nested-calls/every-way-to-wait-past-a-call-nested-too-deep-is-a-held-roots.maxon:306:2: the message 'extensionWaits' may wait on another party while holding its own service: it keeps or awaits a reply of a service, waits for a service to end or for every other green thread, or starts a service whose factory throws, in 'awaits', which it calls; send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may wait for
+error E3221: specs/waits-past-nested-calls/every-way-to-wait-past-a-call-nested-too-deep-is-a-held-roots.maxon:310:2: the message 'closeWaits' may wait on another party while holding its own service: it keeps or awaits a reply of a service, waits for a service to end or for every other green thread, or starts a service whose factory throws, in 'awaits', which it calls; send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may wait for
+error E3221: specs/waits-past-nested-calls/every-way-to-wait-past-a-call-nested-too-deep-is-a-held-roots.maxon:314:2: the finish 'finish' may wait on another party while holding its own service: it keeps or awaits a reply of a service, waits for a service to end or for every other green thread, or starts a service whose factory throws, in 'awaits', which it calls; send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may wait for
 ```
 
 <!-- test: every-way-to-wait-past-a-call-nested-too-deep-is-a-held-roots-within -->
@@ -7270,9 +7271,9 @@ error E3221: specs/waits-past-nested-calls/every-way-to-wait-past-a-call-nested-
 error E3221: specs/waits-past-nested-calls/every-way-to-wait-past-a-call-nested-too-deep-is-a-held-roots-split.maxon:316:2: the finish 'finish' may wait on another party while holding its own service: it calls 'stepCall', which may wait on another party or call what the check cannot see; send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may wait for
 ```
 
-<!-- test: a-generic-types-requirement-that-sends-past-two-calls-nested-too-deep-is-refused-for-the-first -->
+<!-- test: a-generic-types-requirement-that-sends-past-two-calls-nested-too-deep-is-refused-for-each -->
 <!-- unsupported-targets: wasm32-wasi -->
-`fork` makes two calls that nest too deep. `hops`, the first, sends to `Log` past one more; `jumps` sends to `Notes` itself. The send named is that of the first call, however far it lies and whichever function is declared first.
+`fork` makes two calls that nest too deep. `hops`, the first, sends to `Log` past one more; `jumps` sends to `Notes` itself. Each kind needs a policy, so the conformance is refused for both, in the order of the kinds' names.
 
 ```maxon
 export typealias Tag = int(0 to 1000000)
@@ -7366,7 +7367,13 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3957: specs/waits-past-nested-calls/a-generic-types-requirement-that-sends-past-two-calls-nested-too-deep-is-refused-for-the-first.maxon:18:10: 'Keeper.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Log.record', in a send past a call of 'hops' at type arguments that nest more than 16 levels deep, which names no policy, so 'Log' must say what happens to that work when it falls behind. Put one of these on the line above 'export function record' (or your own, '@policy YourType', a type that implements 'OverloadPolicy'):
+error E3957: specs/waits-past-nested-calls/a-generic-types-requirement-that-sends-past-two-calls-nested-too-deep-is-refused-for-each.maxon:71:6: 'Keeper.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Log.record', in a send that 'sends' makes past a call of 'hops' at type arguments that nest more than 16 levels deep, which names no policy, so 'Log' must say what happens to that work when it falls behind. Put one of these on the line above 'export function record' (or your own, '@policy YourType', a type that implements 'OverloadPolicy'):
+  @policy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
+  @policy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
+  @policy DropNewest   a new message is thrown away and counted; for telemetry
+  @policy DropOldest   the longest-waiting message is thrown away, so the newest is handled
+  @policy Latest       only the newest message is kept; an older undelivered one is replaced
+error E3957: specs/waits-past-nested-calls/a-generic-types-requirement-that-sends-past-two-calls-nested-too-deep-is-refused-for-each.maxon:71:6: 'Keeper.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Notes.record', in a send that 'jots' makes past a call of 'jumps' at type arguments that nest more than 16 levels deep, which names no policy, so 'Notes' must say what happens to that work when it falls behind. Put one of these on the line above 'export function record' (or your own, '@policy YourType', a type that implements 'OverloadPolicy'):
   @policy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
   @policy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
   @policy DropNewest   a new message is thrown away and counted; for telemetry
@@ -7374,9 +7381,9 @@ error E3957: specs/waits-past-nested-calls/a-generic-types-requirement-that-send
   @policy Latest       only the newest message is kept; an older undelivered one is replaced
 ```
 
-<!-- test: a-generic-types-requirement-that-sends-past-two-calls-nested-too-deep-is-refused-for-the-first-reversed -->
+<!-- test: a-generic-types-requirement-that-sends-past-two-calls-nested-too-deep-is-refused-for-each-reversed -->
 <!-- unsupported-targets: wasm32-wasi -->
-The program above with its declarations in the reverse order: the same send.
+The program above with its declarations in the reverse order: the same errors.
 
 ```maxon
 function main() returns ExitCode
@@ -7470,7 +7477,13 @@ end 'Log'
 export typealias Tag = int(0 to 1000000)
 ```
 ```maxoncstderr
-error E3957: specs/waits-past-nested-calls/a-generic-types-requirement-that-sends-past-two-calls-nested-too-deep-is-refused-for-the-first-reversed.maxon:73:10: 'Keeper.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Log.record', in a send past a call of 'hops' at type arguments that nest more than 16 levels deep, which names no policy, so 'Log' must say what happens to that work when it falls behind. Put one of these on the line above 'export function record' (or your own, '@policy YourType', a type that implements 'OverloadPolicy'):
+error E3957: specs/waits-past-nested-calls/a-generic-types-requirement-that-sends-past-two-calls-nested-too-deep-is-refused-for-each-reversed.maxon:7:6: 'Keeper.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Log.record', in a send that 'sends' makes past a call of 'hops' at type arguments that nest more than 16 levels deep, which names no policy, so 'Log' must say what happens to that work when it falls behind. Put one of these on the line above 'export function record' (or your own, '@policy YourType', a type that implements 'OverloadPolicy'):
+  @policy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
+  @policy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
+  @policy DropNewest   a new message is thrown away and counted; for telemetry
+  @policy DropOldest   the longest-waiting message is thrown away, so the newest is handled
+  @policy Latest       only the newest message is kept; an older undelivered one is replaced
+error E3957: specs/waits-past-nested-calls/a-generic-types-requirement-that-sends-past-two-calls-nested-too-deep-is-refused-for-each-reversed.maxon:7:6: 'Keeper.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Notes.record', in a send that 'jots' makes past a call of 'jumps' at type arguments that nest more than 16 levels deep, which names no policy, so 'Notes' must say what happens to that work when it falls behind. Put one of these on the line above 'export function record' (or your own, '@policy YourType', a type that implements 'OverloadPolicy'):
   @policy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
   @policy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
   @policy DropNewest   a new message is thrown away and counted; for telemetry
@@ -7478,9 +7491,9 @@ error E3957: specs/waits-past-nested-calls/a-generic-types-requirement-that-send
   @policy Latest       only the newest message is kept; an older undelivered one is replaced
 ```
 
-<!-- test: a-generic-types-requirement-that-sends-past-two-calls-nested-too-deep-is-refused-for-the-first-split -->
+<!-- test: a-generic-types-requirement-that-sends-past-two-calls-nested-too-deep-is-refused-for-each-split -->
 <!-- unsupported-targets: wasm32-wasi -->
-The first program in two modules: the same send.
+The first program in two modules: the same errors.
 
 ```maxon
 // --- file: lib/lib.maxon
@@ -7576,7 +7589,13 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3957: specs/waits-past-nested-calls/a-generic-types-requirement-that-sends-past-two-calls-nested-too-deep-is-refused-for-the-first-split.maxon:65:14: 'Keeper.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Log.record', in a send that 'hops' makes at type arguments that nest more than 16 levels deep, which names no policy, so 'Log' must say what happens to that work when it falls behind. Put one of these on the line above 'export function record' (or your own, '@policy YourType', a type that implements 'OverloadPolicy'):
+error E3957: specs/waits-past-nested-calls/a-generic-types-requirement-that-sends-past-two-calls-nested-too-deep-is-refused-for-each-split.maxon:73:6: 'Keeper.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Log.record', in a send that 'hops' makes at type arguments that nest more than 16 levels deep, which names no policy, so 'Log' must say what happens to that work when it falls behind. Put one of these on the line above 'export function record' (or your own, '@policy YourType', a type that implements 'OverloadPolicy'):
+  @policy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
+  @policy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
+  @policy DropNewest   a new message is thrown away and counted; for telemetry
+  @policy DropOldest   the longest-waiting message is thrown away, so the newest is handled
+  @policy Latest       only the newest message is kept; an older undelivered one is replaced
+error E3957: specs/waits-past-nested-calls/a-generic-types-requirement-that-sends-past-two-calls-nested-too-deep-is-refused-for-each-split.maxon:73:6: 'Keeper.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Notes.record', in a send that 'jumps' makes at type arguments that nest more than 16 levels deep, which names no policy, so 'Notes' must say what happens to that work when it falls behind. Put one of these on the line above 'export function record' (or your own, '@policy YourType', a type that implements 'OverloadPolicy'):
   @policy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
   @policy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
   @policy DropNewest   a new message is thrown away and counted; for telemetry
@@ -7584,7 +7603,7 @@ error E3957: specs/waits-past-nested-calls/a-generic-types-requirement-that-send
   @policy Latest       only the newest message is kept; an older undelivered one is replaced
 ```
 
-<!-- test: a-requirements-method-that-sends-past-two-calls-nested-too-deep-is-refused-for-the-first -->
+<!-- test: a-requirements-method-that-sends-past-two-calls-nested-too-deep-is-refused-for-each -->
 <!-- unsupported-targets: wasm32-wasi -->
 The two calls of the program above, reached by a method of a type with no type parameter.
 
@@ -7680,7 +7699,13 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3957: specs/waits-past-nested-calls/a-requirements-method-that-sends-past-two-calls-nested-too-deep-is-refused-for-the-first.maxon:18:10: 'Keeper.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Log.record', in a send past a call of 'hops' at type arguments that nest more than 16 levels deep, which names no policy, so 'Log' must say what happens to that work when it falls behind. Put one of these on the line above 'export function record' (or your own, '@policy YourType', a type that implements 'OverloadPolicy'):
+error E3957: specs/waits-past-nested-calls/a-requirements-method-that-sends-past-two-calls-nested-too-deep-is-refused-for-each.maxon:71:6: 'Keeper.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Log.record', in a send that 'sends' makes past a call of 'hops' at type arguments that nest more than 16 levels deep, which names no policy, so 'Log' must say what happens to that work when it falls behind. Put one of these on the line above 'export function record' (or your own, '@policy YourType', a type that implements 'OverloadPolicy'):
+  @policy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
+  @policy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
+  @policy DropNewest   a new message is thrown away and counted; for telemetry
+  @policy DropOldest   the longest-waiting message is thrown away, so the newest is handled
+  @policy Latest       only the newest message is kept; an older undelivered one is replaced
+error E3957: specs/waits-past-nested-calls/a-requirements-method-that-sends-past-two-calls-nested-too-deep-is-refused-for-each.maxon:71:6: 'Keeper.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Notes.record', in a send that 'jots' makes past a call of 'jumps' at type arguments that nest more than 16 levels deep, which names no policy, so 'Notes' must say what happens to that work when it falls behind. Put one of these on the line above 'export function record' (or your own, '@policy YourType', a type that implements 'OverloadPolicy'):
   @policy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
   @policy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
   @policy DropNewest   a new message is thrown away and counted; for telemetry
@@ -7688,9 +7713,9 @@ error E3957: specs/waits-past-nested-calls/a-requirements-method-that-sends-past
   @policy Latest       only the newest message is kept; an older undelivered one is replaced
 ```
 
-<!-- test: a-requirements-method-that-sends-past-two-calls-nested-too-deep-is-refused-for-the-first-reversed -->
+<!-- test: a-requirements-method-that-sends-past-two-calls-nested-too-deep-is-refused-for-each-reversed -->
 <!-- unsupported-targets: wasm32-wasi -->
-The program above with its declarations in the reverse order: the same send.
+The program above with its declarations in the reverse order: the same errors.
 
 ```maxon
 function main() returns ExitCode
@@ -7784,7 +7809,13 @@ end 'Log'
 export typealias Tag = int(0 to 1000000)
 ```
 ```maxoncstderr
-error E3957: specs/waits-past-nested-calls/a-requirements-method-that-sends-past-two-calls-nested-too-deep-is-refused-for-the-first-reversed.maxon:73:10: 'Keeper.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Log.record', in a send past a call of 'hops' at type arguments that nest more than 16 levels deep, which names no policy, so 'Log' must say what happens to that work when it falls behind. Put one of these on the line above 'export function record' (or your own, '@policy YourType', a type that implements 'OverloadPolicy'):
+error E3957: specs/waits-past-nested-calls/a-requirements-method-that-sends-past-two-calls-nested-too-deep-is-refused-for-each-reversed.maxon:7:6: 'Keeper.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Log.record', in a send that 'sends' makes past a call of 'hops' at type arguments that nest more than 16 levels deep, which names no policy, so 'Log' must say what happens to that work when it falls behind. Put one of these on the line above 'export function record' (or your own, '@policy YourType', a type that implements 'OverloadPolicy'):
+  @policy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
+  @policy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
+  @policy DropNewest   a new message is thrown away and counted; for telemetry
+  @policy DropOldest   the longest-waiting message is thrown away, so the newest is handled
+  @policy Latest       only the newest message is kept; an older undelivered one is replaced
+error E3957: specs/waits-past-nested-calls/a-requirements-method-that-sends-past-two-calls-nested-too-deep-is-refused-for-each-reversed.maxon:7:6: 'Keeper.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Notes.record', in a send that 'jots' makes past a call of 'jumps' at type arguments that nest more than 16 levels deep, which names no policy, so 'Notes' must say what happens to that work when it falls behind. Put one of these on the line above 'export function record' (or your own, '@policy YourType', a type that implements 'OverloadPolicy'):
   @policy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
   @policy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
   @policy DropNewest   a new message is thrown away and counted; for telemetry
@@ -7792,9 +7823,9 @@ error E3957: specs/waits-past-nested-calls/a-requirements-method-that-sends-past
   @policy Latest       only the newest message is kept; an older undelivered one is replaced
 ```
 
-<!-- test: a-requirements-method-that-sends-past-two-calls-nested-too-deep-is-refused-for-the-first-split -->
+<!-- test: a-requirements-method-that-sends-past-two-calls-nested-too-deep-is-refused-for-each-split -->
 <!-- unsupported-targets: wasm32-wasi -->
-The first program in two modules: the same send.
+The first program in two modules: the same errors.
 
 ```maxon
 // --- file: lib/lib.maxon
@@ -7890,7 +7921,13 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3957: specs/waits-past-nested-calls/a-requirements-method-that-sends-past-two-calls-nested-too-deep-is-refused-for-the-first-split.maxon:65:14: 'Keeper.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Log.record', in a send that 'hops' makes at type arguments that nest more than 16 levels deep, which names no policy, so 'Log' must say what happens to that work when it falls behind. Put one of these on the line above 'export function record' (or your own, '@policy YourType', a type that implements 'OverloadPolicy'):
+error E3957: specs/waits-past-nested-calls/a-requirements-method-that-sends-past-two-calls-nested-too-deep-is-refused-for-each-split.maxon:73:6: 'Keeper.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Log.record', in a send that 'hops' makes at type arguments that nest more than 16 levels deep, which names no policy, so 'Log' must say what happens to that work when it falls behind. Put one of these on the line above 'export function record' (or your own, '@policy YourType', a type that implements 'OverloadPolicy'):
+  @policy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
+  @policy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
+  @policy DropNewest   a new message is thrown away and counted; for telemetry
+  @policy DropOldest   the longest-waiting message is thrown away, so the newest is handled
+  @policy Latest       only the newest message is kept; an older undelivered one is replaced
+error E3957: specs/waits-past-nested-calls/a-requirements-method-that-sends-past-two-calls-nested-too-deep-is-refused-for-each-split.maxon:73:6: 'Keeper.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Notes.record', in a send that 'jumps' makes at type arguments that nest more than 16 levels deep, which names no policy, so 'Notes' must say what happens to that work when it falls behind. Put one of these on the line above 'export function record' (or your own, '@policy YourType', a type that implements 'OverloadPolicy'):
   @policy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
   @policy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
   @policy DropNewest   a new message is thrown away and counted; for telemetry
@@ -7898,9 +7935,9 @@ error E3957: specs/waits-past-nested-calls/a-requirements-method-that-sends-past
   @policy Latest       only the newest message is kept; an older undelivered one is replaced
 ```
 
-<!-- test: a-cycle-that-sends-past-calls-nested-too-deep-is-refused-for-its-own-functions-send -->
+<!-- test: a-cycle-that-sends-past-calls-nested-too-deep-is-refused-for-each-functions-send -->
 <!-- unsupported-targets: wasm32-wasi -->
-`zig` and `zag` call each other, and each makes a call nested too deep that sends. `handle` calls `zig`, whose send is named by the first of the two by name, since one walk judges both.
+`zig` and `zag` call each other, and each makes a call nested too deep that sends. `handle` calls `zig`, which runs both sends.
 
 ```maxon
 export typealias Tag = int(0 to 1000000)
@@ -7999,7 +8036,13 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3957: specs/waits-past-nested-calls/a-cycle-that-sends-past-calls-nested-too-deep-is-refused-for-its-own-functions-send.maxon:18:10: 'Keeper.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Log.record', in a send past a call of 'hops' at type arguments that nest more than 16 levels deep, which names no policy, so 'Log' must say what happens to that work when it falls behind. Put one of these on the line above 'export function record' (or your own, '@policy YourType', a type that implements 'OverloadPolicy'):
+error E3957: specs/waits-past-nested-calls/a-cycle-that-sends-past-calls-nested-too-deep-is-refused-for-each-functions-send.maxon:76:6: 'Keeper.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Log.record', in a send that 'sends' makes past a call of 'hops' at type arguments that nest more than 16 levels deep, which names no policy, so 'Log' must say what happens to that work when it falls behind. Put one of these on the line above 'export function record' (or your own, '@policy YourType', a type that implements 'OverloadPolicy'):
+  @policy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
+  @policy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
+  @policy DropNewest   a new message is thrown away and counted; for telemetry
+  @policy DropOldest   the longest-waiting message is thrown away, so the newest is handled
+  @policy Latest       only the newest message is kept; an older undelivered one is replaced
+error E3957: specs/waits-past-nested-calls/a-cycle-that-sends-past-calls-nested-too-deep-is-refused-for-each-functions-send.maxon:76:6: 'Keeper.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Notes.record', in a send that 'jots' makes past a call of 'jumps' at type arguments that nest more than 16 levels deep, which names no policy, so 'Notes' must say what happens to that work when it falls behind. Put one of these on the line above 'export function record' (or your own, '@policy YourType', a type that implements 'OverloadPolicy'):
   @policy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
   @policy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
   @policy DropNewest   a new message is thrown away and counted; for telemetry
@@ -8007,9 +8050,9 @@ error E3957: specs/waits-past-nested-calls/a-cycle-that-sends-past-calls-nested-
   @policy Latest       only the newest message is kept; an older undelivered one is replaced
 ```
 
-<!-- test: a-cycle-that-sends-past-calls-nested-too-deep-is-refused-for-its-own-functions-send-reversed -->
+<!-- test: a-cycle-that-sends-past-calls-nested-too-deep-is-refused-for-each-functions-send-reversed -->
 <!-- unsupported-targets: wasm32-wasi -->
-The program above with its declarations in the reverse order: the same send.
+The program above with its declarations in the reverse order: the same errors.
 
 ```maxon
 function main() returns ExitCode
@@ -8108,7 +8151,13 @@ end 'Log'
 export typealias Tag = int(0 to 1000000)
 ```
 ```maxoncstderr
-error E3957: specs/waits-past-nested-calls/a-cycle-that-sends-past-calls-nested-too-deep-is-refused-for-its-own-functions-send-reversed.maxon:78:10: 'Keeper.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Log.record', in a send past a call of 'hops' at type arguments that nest more than 16 levels deep, which names no policy, so 'Log' must say what happens to that work when it falls behind. Put one of these on the line above 'export function record' (or your own, '@policy YourType', a type that implements 'OverloadPolicy'):
+error E3957: specs/waits-past-nested-calls/a-cycle-that-sends-past-calls-nested-too-deep-is-refused-for-each-functions-send-reversed.maxon:7:6: 'Keeper.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Log.record', in a send that 'sends' makes past a call of 'hops' at type arguments that nest more than 16 levels deep, which names no policy, so 'Log' must say what happens to that work when it falls behind. Put one of these on the line above 'export function record' (or your own, '@policy YourType', a type that implements 'OverloadPolicy'):
+  @policy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
+  @policy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
+  @policy DropNewest   a new message is thrown away and counted; for telemetry
+  @policy DropOldest   the longest-waiting message is thrown away, so the newest is handled
+  @policy Latest       only the newest message is kept; an older undelivered one is replaced
+error E3957: specs/waits-past-nested-calls/a-cycle-that-sends-past-calls-nested-too-deep-is-refused-for-each-functions-send-reversed.maxon:7:6: 'Keeper.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Notes.record', in a send that 'jots' makes past a call of 'jumps' at type arguments that nest more than 16 levels deep, which names no policy, so 'Notes' must say what happens to that work when it falls behind. Put one of these on the line above 'export function record' (or your own, '@policy YourType', a type that implements 'OverloadPolicy'):
   @policy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
   @policy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
   @policy DropNewest   a new message is thrown away and counted; for telemetry
@@ -8116,9 +8165,9 @@ error E3957: specs/waits-past-nested-calls/a-cycle-that-sends-past-calls-nested-
   @policy Latest       only the newest message is kept; an older undelivered one is replaced
 ```
 
-<!-- test: a-cycle-that-sends-past-calls-nested-too-deep-is-refused-for-its-own-functions-send-split -->
+<!-- test: a-cycle-that-sends-past-calls-nested-too-deep-is-refused-for-each-functions-send-split -->
 <!-- unsupported-targets: wasm32-wasi -->
-The first program in two modules: the same send.
+The first program in two modules: the same errors.
 
 ```maxon
 // --- file: lib/lib.maxon
@@ -8219,7 +8268,13 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3957: specs/waits-past-nested-calls/a-cycle-that-sends-past-calls-nested-too-deep-is-refused-for-its-own-functions-send-split.maxon:66:13: 'Keeper.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Log.record', in a send that 'hops' makes at type arguments that nest more than 16 levels deep, which names no policy, so 'Log' must say what happens to that work when it falls behind. Put one of these on the line above 'export function record' (or your own, '@policy YourType', a type that implements 'OverloadPolicy'):
+error E3957: specs/waits-past-nested-calls/a-cycle-that-sends-past-calls-nested-too-deep-is-refused-for-each-functions-send-split.maxon:78:6: 'Keeper.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Log.record', in a send that 'hops' makes at type arguments that nest more than 16 levels deep, which names no policy, so 'Log' must say what happens to that work when it falls behind. Put one of these on the line above 'export function record' (or your own, '@policy YourType', a type that implements 'OverloadPolicy'):
+  @policy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
+  @policy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
+  @policy DropNewest   a new message is thrown away and counted; for telemetry
+  @policy DropOldest   the longest-waiting message is thrown away, so the newest is handled
+  @policy Latest       only the newest message is kept; an older undelivered one is replaced
+error E3957: specs/waits-past-nested-calls/a-cycle-that-sends-past-calls-nested-too-deep-is-refused-for-each-functions-send-split.maxon:78:6: 'Keeper.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Notes.record', in a send that 'jumps' makes at type arguments that nest more than 16 levels deep, which names no policy, so 'Notes' must say what happens to that work when it falls behind. Put one of these on the line above 'export function record' (or your own, '@policy YourType', a type that implements 'OverloadPolicy'):
   @policy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
   @policy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
   @policy DropNewest   a new message is thrown away and counted; for telemetry
@@ -8227,9 +8282,9 @@ error E3957: specs/waits-past-nested-calls/a-cycle-that-sends-past-calls-nested-
   @policy Latest       only the newest message is kept; an older undelivered one is replaced
 ```
 
-<!-- test: sends-that-a-type-argument-brings-past-calls-nested-too-deep-are-named-in-the-order-of-the-calls -->
+<!-- test: sends-that-a-type-argument-brings-past-calls-nested-too-deep-are-each-named -->
 <!-- unsupported-targets: wasm32-wasi -->
-`fork` calls two methods of its type parameter past two calls nested too deep, and `Loud` sends in each: `tap`, past one more such call, and `rap`. The first in the order of the calls is named.
+`fork` calls two methods of its type parameter past two calls nested too deep, and `Loud` sends in each: `tap`, past one more such call, and `rap`. The conformance is refused for the kind that each sends.
 
 ```maxon
 export typealias Tag = int(0 to 1000000)
@@ -8347,7 +8402,13 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3957: specs/waits-past-nested-calls/sends-that-a-type-argument-brings-past-calls-nested-too-deep-are-named-in-the-order-of-the-calls.maxon:18:10: 'Keeper.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Log.record', in a send past a call at type arguments that nest more than 16 levels deep, which names no policy, so 'Log' must say what happens to that work when it falls behind. Put one of these on the line above 'export function record' (or your own, '@policy YourType', a type that implements 'OverloadPolicy'):
+error E3957: specs/waits-past-nested-calls/sends-that-a-type-argument-brings-past-calls-nested-too-deep-are-each-named.maxon:95:6: 'Keeper.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Log.record', in a send that 'sends' makes past a call at type arguments that nest more than 16 levels deep, which names no policy, so 'Log' must say what happens to that work when it falls behind. Put one of these on the line above 'export function record' (or your own, '@policy YourType', a type that implements 'OverloadPolicy'):
+  @policy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
+  @policy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
+  @policy DropNewest   a new message is thrown away and counted; for telemetry
+  @policy DropOldest   the longest-waiting message is thrown away, so the newest is handled
+  @policy Latest       only the newest message is kept; an older undelivered one is replaced
+error E3957: specs/waits-past-nested-calls/sends-that-a-type-argument-brings-past-calls-nested-too-deep-are-each-named.maxon:95:6: 'Keeper.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Notes.record', in a send that 'jots' makes past a call at type arguments that nest more than 16 levels deep, which names no policy, so 'Notes' must say what happens to that work when it falls behind. Put one of these on the line above 'export function record' (or your own, '@policy YourType', a type that implements 'OverloadPolicy'):
   @policy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
   @policy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
   @policy DropNewest   a new message is thrown away and counted; for telemetry
@@ -8355,9 +8416,9 @@ error E3957: specs/waits-past-nested-calls/sends-that-a-type-argument-brings-pas
   @policy Latest       only the newest message is kept; an older undelivered one is replaced
 ```
 
-<!-- test: sends-that-a-type-argument-brings-past-calls-nested-too-deep-are-named-in-the-order-of-the-calls-reversed -->
+<!-- test: sends-that-a-type-argument-brings-past-calls-nested-too-deep-are-each-named-reversed -->
 <!-- unsupported-targets: wasm32-wasi -->
-The program above with its declarations in the reverse order: the same send.
+The program above with its declarations in the reverse order: the same errors.
 
 ```maxon
 function main() returns ExitCode
@@ -8475,7 +8536,13 @@ end 'Log'
 export typealias Tag = int(0 to 1000000)
 ```
 ```maxoncstderr
-error E3957: specs/waits-past-nested-calls/sends-that-a-type-argument-brings-past-calls-nested-too-deep-are-named-in-the-order-of-the-calls-reversed.maxon:97:10: 'Keeper.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Log.record', in a send past a call at type arguments that nest more than 16 levels deep, which names no policy, so 'Log' must say what happens to that work when it falls behind. Put one of these on the line above 'export function record' (or your own, '@policy YourType', a type that implements 'OverloadPolicy'):
+error E3957: specs/waits-past-nested-calls/sends-that-a-type-argument-brings-past-calls-nested-too-deep-are-each-named-reversed.maxon:7:6: 'Keeper.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Log.record', in a send that 'sends' makes past a call at type arguments that nest more than 16 levels deep, which names no policy, so 'Log' must say what happens to that work when it falls behind. Put one of these on the line above 'export function record' (or your own, '@policy YourType', a type that implements 'OverloadPolicy'):
+  @policy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
+  @policy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
+  @policy DropNewest   a new message is thrown away and counted; for telemetry
+  @policy DropOldest   the longest-waiting message is thrown away, so the newest is handled
+  @policy Latest       only the newest message is kept; an older undelivered one is replaced
+error E3957: specs/waits-past-nested-calls/sends-that-a-type-argument-brings-past-calls-nested-too-deep-are-each-named-reversed.maxon:7:6: 'Keeper.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Notes.record', in a send that 'jots' makes past a call at type arguments that nest more than 16 levels deep, which names no policy, so 'Notes' must say what happens to that work when it falls behind. Put one of these on the line above 'export function record' (or your own, '@policy YourType', a type that implements 'OverloadPolicy'):
   @policy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
   @policy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
   @policy DropNewest   a new message is thrown away and counted; for telemetry
@@ -8483,9 +8550,9 @@ error E3957: specs/waits-past-nested-calls/sends-that-a-type-argument-brings-pas
   @policy Latest       only the newest message is kept; an older undelivered one is replaced
 ```
 
-<!-- test: sends-that-a-type-argument-brings-past-calls-nested-too-deep-are-named-in-the-order-of-the-calls-split -->
+<!-- test: sends-that-a-type-argument-brings-past-calls-nested-too-deep-are-each-named-split -->
 <!-- unsupported-targets: wasm32-wasi -->
-The first program in two modules: the same send.
+The first program in two modules: the same errors.
 
 ```maxon
 // --- file: lib/lib.maxon
@@ -8605,7 +8672,13 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3957: specs/waits-past-nested-calls/sends-that-a-type-argument-brings-past-calls-nested-too-deep-are-named-in-the-order-of-the-calls-split.maxon:109:10: 'Keeper.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Log.record', in a send that 'Loud.tap' makes past a call at type arguments that nest more than 16 levels deep, which names no policy, so 'Log' must say what happens to that work when it falls behind. Put one of these on the line above 'export function record' (or your own, '@policy YourType', a type that implements 'OverloadPolicy'):
+error E3957: specs/waits-past-nested-calls/sends-that-a-type-argument-brings-past-calls-nested-too-deep-are-each-named-split.maxon:97:6: 'Keeper.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Log.record', in a send that 'Loud.tap' makes past a call at type arguments that nest more than 16 levels deep, which names no policy, so 'Log' must say what happens to that work when it falls behind. Put one of these on the line above 'export function record' (or your own, '@policy YourType', a type that implements 'OverloadPolicy'):
+  @policy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
+  @policy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
+  @policy DropNewest   a new message is thrown away and counted; for telemetry
+  @policy DropOldest   the longest-waiting message is thrown away, so the newest is handled
+  @policy Latest       only the newest message is kept; an older undelivered one is replaced
+error E3957: specs/waits-past-nested-calls/sends-that-a-type-argument-brings-past-calls-nested-too-deep-are-each-named-split.maxon:97:6: 'Keeper.handle' meets 'Route.handle', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Notes.record', in a send that 'Loud.rap' makes past a call at type arguments that nest more than 16 levels deep, which names no policy, so 'Notes' must say what happens to that work when it falls behind. Put one of these on the line above 'export function record' (or your own, '@policy YourType', a type that implements 'OverloadPolicy'):
   @policy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
   @policy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
   @policy DropNewest   a new message is thrown away and counted; for telemetry

@@ -1,0 +1,75 @@
+// Sets of the calls that a function makes through the bounds of its type parameters. An interface may have as many requirements as a
+// program has functions, so that a set is asked in a time that does not grow with it.
+
+// indexedFrom is how many calls a set holds before it finds one by its hash: the fewer that most functions make are compared faster.
+let indexedFrom = 16 as Count
+
+// BoundSet is bound calls, each once, in the order they were added.
+type BoundSet
+	var calls as ast.BoundCallList
+	// byHash is, for a set of more than indexedFrom, the place of each by its hash, or by the next number that was free.
+	var byHash as KeyPlaces
+	// compared is how many of the calls it holds were compared with one asked of it, for the measure of that.
+	var compared as Count
+
+	static function new() returns BoundSet
+		return BoundSet{calls: ast.BoundCallList.create(0), byHash: KeyPlaces.new(), compared: 0}
+	end 'new'
+
+	static function of(calls ast.BoundCallList) returns BoundSet
+		var set = BoundSet.new()
+		for bound in calls 'calls'
+			set.add(bound)
+		end 'calls'
+		return set
+	end 'of'
+
+	function count() returns Count
+		return calls.count()
+	end 'count'
+
+	function holds(mutates self, bound ast.BoundCall) returns bool
+		if self.calls.count() <= indexedFrom 'few'
+			for i in 0 upto self.calls.count() 'held'
+				if self.isAt(i, bound: bound) then return true
+			end 'held'
+			return false
+		end 'few'
+		let number = self.placeFor(bound)
+		return self.byHash.has(number)
+	end 'holds'
+
+	function add(mutates self, bound ast.BoundCall)
+		if self.holds(bound) then return
+		self.calls.push(bound.clone())
+		if self.calls.count() <= indexedFrom then return
+		for i in self.byHash.count() upto self.calls.count() 'index'
+			let key = self.placeFor(table.itemAt(self.calls, at: i).clone())
+			self.byHash.insert(key, value: i)
+		end 'index'
+	end 'add'
+
+	// placeFor is the number that byHash holds bound at, or where it holds none, the one to put it at.
+	function placeFor(mutates self, bound ast.BoundCall) returns Count
+		var hash = table.WordHash.start()
+		hash.add(bound.param as Count)
+		hash.add(bound.requirement as Count)
+		var number = hash.finish()
+		var slot as Count
+		while self.byHash.find(number, slot: slot) 'taken'
+			if self.isAt(self.byHash.valueAt(slot).clone(), bound: bound) then return number
+			number = table.successor(number)
+		end 'taken'
+		return number
+	end 'placeFor'
+
+	function isAt(mutates self, place Count, bound ast.BoundCall) returns bool
+		self.compared = table.successor(self.compared)
+		return table.itemAt(self.calls, at: place).isSame(bound)
+	end 'isAt'
+
+	function empty(mutates self)
+		self.calls.truncate(0)
+		if not self.byHash.isEmpty() then self.byHash = KeyPlaces.new()
+	end 'empty'
+end 'BoundSet'

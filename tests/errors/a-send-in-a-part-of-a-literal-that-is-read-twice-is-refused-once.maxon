@@ -1,0 +1,237 @@
+// A part of a literal that is read once as its message stands and once more as one of the instance that another part names holds
+// each send of its text once, in the order of the text: a posted handler, or a method that a message
+// may call, is refused once for each kind that it sends with no policy.
+typealias Small = int(0 to 1000)
+
+typealias Take = function() returns Small
+
+type Tag uses U
+	var n as Small
+
+	static function of(n Small) returns Self
+		return Self{n: n}
+	end 'of'
+
+	static function by(take Take) returns Self
+		return Self{n: take()}
+	end 'by'
+end 'Tag'
+
+service Box uses T
+	var n as Small
+
+	export function tick(mutates self)
+		self.n = 1
+	end 'tick'
+
+	export function put(mutates self, consumes x Tag with T)
+		self.n = x.n
+	end 'put'
+end 'Box'
+
+typealias BoolBox = Box with bool
+
+function size(x T) uses T returns Small
+	return 1
+end 'size'
+
+interface Reach
+	function reach() returns Small
+end 'Reach'
+
+function reached(x T) uses T returns Small where T implements Reach
+	return size([[Box.Message.put(Tag.of(x.reach()))], [BoolBox.Message.tick]])
+end 'reached'
+
+service Peer
+	var n as Small
+
+	static function create() returns Self
+		return Self{n: 1}
+	end 'create'
+
+	export function one(mutates self, m Small)
+		self.n = m
+	end 'one'
+
+	export function two(mutates self, m Small)
+		self.n = m
+	end 'two'
+
+	export function three(mutates self, m Small)
+		self.n = m
+	end 'three'
+end 'Peer'
+
+function first(peer Peer.handle) returns Small
+	try peer.one(1) otherwise ignore
+	return 1
+end 'first'
+
+function second(peer Peer.handle) returns Small
+	try peer.two(1) otherwise ignore
+	return 1
+end 'second'
+
+function third(peer Peer.handle) returns Small
+	try peer.three(1) otherwise ignore
+	return 1
+end 'third'
+
+type Tells implements Reach
+	var peer as Peer.handle
+
+	static function make(consumes peer Peer.handle) returns Self
+		return Self{peer: peer}
+	end 'make'
+
+	function reach() returns Small
+		return first(self.peer)
+	end 'reach'
+end 'Tells'
+
+interface Hold requires service
+	function hold() returns Small
+end 'Hold'
+
+type Audit implements Hold
+	var peer as Peer.handle
+
+	static function make(consumes peer Peer.handle) returns Self
+		return Self{peer: peer}
+	end 'make'
+
+	function hold() returns Small
+		return size([(1, BoolBox.Message.tick), (2, Box.Message.put(Tag.of(first(self.peer)))), (3, Box.Message.put(Tag.of(second(self.peer))))])
+	end 'hold'
+end 'Audit'
+
+service Child
+	var n as Small
+
+	static function create() returns Self
+		return Self{n: 1}
+	end 'create'
+end 'Child'
+
+service Holder
+	var peer as Peer.handle
+
+	static function create(consumes peer Peer.handle) returns Self
+		return Self{peer: peer}
+	end 'create'
+
+	export function watch(mutates self, child Child.handle)
+		child.notifyStopped(self.handle.post(Holder.Message.beside))
+		child.notifyStopped(self.handle.post(Holder.Message.nested))
+		child.notifyStopped(self.handle.post(Holder.Message.nestedAfter))
+		child.notifyStopped(self.handle.post(Holder.Message.pairs))
+		child.notifyStopped(self.handle.post(Holder.Message.pairsAfter))
+		child.notifyStopped(self.handle.post(Holder.Message.maps))
+		child.notifyStopped(self.handle.post(Holder.Message.mapsAfter))
+		child.notifyStopped(self.handle.post(Holder.Message.closures))
+		child.notifyStopped(self.handle.post(Holder.Message.closuresAfter))
+		child.notifyStopped(self.handle.post(Holder.Message.bound))
+		child.notifyStopped(self.handle.post(Holder.Message.boundAfter))
+		child.notifyStopped(self.handle.post(Holder.Message.ordered))
+		child.notifyStopped(self.handle.post(Holder.Message.orderedBetween))
+	end 'watch'
+
+	export function beside(mutates self)
+		let found = size([Box.Message.put(Tag.of(first(self.peer))), BoolBox.Message.tick])
+		print("{found}\n")
+	end 'beside'
+
+	export function nested(mutates self)
+		let found = size([[Box.Message.put(Tag.of(first(self.peer)))], [BoolBox.Message.tick]])
+		print("{found}\n")
+	end 'nested'
+
+	export function nestedAfter(mutates self)
+		let found = size([[[BoolBox.Message.tick]], [[Box.Message.put(Tag.of(first(self.peer)))]]])
+		print("{found}\n")
+	end 'nestedAfter'
+
+	export function pairs(mutates self)
+		let found = size([(Box.Message.put(Tag.of(first(self.peer))), 1), (BoolBox.Message.tick, 2)])
+		print("{found}\n")
+	end 'pairs'
+
+	export function pairsAfter(mutates self)
+		let found = size([(1, BoolBox.Message.tick), (2, Box.Message.put(Tag.of(first(self.peer))))])
+		print("{found}\n")
+	end 'pairsAfter'
+
+	export function maps(mutates self)
+		let found = size([["a": Box.Message.put(Tag.of(first(self.peer)))], ["b": BoolBox.Message.tick]])
+		print("{found}\n")
+	end 'maps'
+
+	export function mapsAfter(mutates self)
+		let found = size(["a": BoolBox.Message.tick, "b": Box.Message.put(Tag.of(first(self.peer)))])
+		print("{found}\n")
+	end 'mapsAfter'
+
+	export function closures(mutates self)
+		let found = size([[Box.Message.put(Tag.by(function() gives first(self.peer)))], [BoolBox.Message.tick]])
+		print("{found}\n")
+	end 'closures'
+
+	export function closuresAfter(mutates self)
+		let found = size([(BoolBox.Message.tick, 1), (Box.Message.put(Tag.by(function() gives first(self.peer))), 2)])
+		print("{found}\n")
+	end 'closuresAfter'
+
+	export function bound(mutates self)
+		let found = size([[Box.Message.put(Tag.of(reached(Tells.make(self.peer.clone()))))], [BoolBox.Message.tick]])
+		print("{found}\n")
+	end 'bound'
+
+	export function boundAfter(mutates self)
+		let found = size([(1, BoolBox.Message.tick), (2, Box.Message.put(Tag.of(reached(Tells.make(self.peer.clone())))))])
+		print("{found}\n")
+	end 'boundAfter'
+
+	export function ordered(mutates self)
+		let found = size([[Box.Message.put(Tag.of(first(self.peer)))], [BoolBox.Message.put(Tag.of(second(self.peer)))], [Box.Message.put(Tag.of(third(self.peer)))]])
+		print("{found}\n")
+	end 'ordered'
+
+	export function orderedBetween(mutates self)
+		let found = size([[BoolBox.Message.put(Tag.of(first(self.peer)))], [Box.Message.put(Tag.of(second(self.peer)))], [BoolBox.Message.put(Tag.of(third(self.peer)))]])
+		print("{found}\n")
+	end 'orderedBetween'
+end 'Holder'
+
+function main() returns ExitCode
+	let peer = spawn Peer.create()
+	let child = spawn Child.create()
+	let holder = spawn Holder.create(peer.handle.clone())
+	try holder.watch(child.handle) otherwise ignore
+	holder.shutdown()
+	child.shutdown()
+	peer.shutdown()
+	return 0
+end 'main'
+
+// expect-error: E3957 at 97:6 containing 'Audit.hold' meets 'Hold.hold', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Peer.one', in a send that 'first' makes
+// expect-error: E3957 at 97:6 containing 'Audit.hold' meets 'Hold.hold', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Peer.two', in a send that 'second' makes
+// expect-error: E3957 at 125:55 containing 'Peer.one' receives work from a source that cannot be slowed ('Holder.beside', which the runtime posts, in a send that 'first' makes)
+// expect-error: E3957 at 126:55 containing 'Peer.one' receives work from a source that cannot be slowed ('Holder.nested', which the runtime posts, in a send that 'first' makes)
+// expect-error: E3957 at 127:55 containing 'Peer.one' receives work from a source that cannot be slowed ('Holder.nestedAfter', which the runtime posts, in a send that 'first' makes)
+// expect-error: E3957 at 128:55 containing 'Peer.one' receives work from a source that cannot be slowed ('Holder.pairs', which the runtime posts, in a send that 'first' makes)
+// expect-error: E3957 at 129:55 containing 'Peer.one' receives work from a source that cannot be slowed ('Holder.pairsAfter', which the runtime posts, in a send that 'first' makes)
+// expect-error: E3957 at 130:55 containing 'Peer.one' receives work from a source that cannot be slowed ('Holder.maps', which the runtime posts, in a send that 'first' makes)
+// expect-error: E3957 at 131:55 containing 'Peer.one' receives work from a source that cannot be slowed ('Holder.mapsAfter', which the runtime posts, in a send that 'first' makes)
+// expect-error: E3957 at 132:55 containing 'Peer.one' receives work from a source that cannot be slowed ('Holder.closures', which the runtime posts, in a send that 'first' makes)
+// expect-error: E3957 at 133:55 containing 'Peer.one' receives work from a source that cannot be slowed ('Holder.closuresAfter', which the runtime posts, in a send that 'first' makes)
+// expect-error: E3957 at 134:55 containing 'Peer.one' receives work from a source that cannot be slowed ('Holder.bound', which the runtime posts, in a send that 'first' makes)
+// expect-error: E3957 at 135:55 containing 'Peer.one' receives work from a source that cannot be slowed ('Holder.boundAfter', which the runtime posts, in a send that 'first' makes)
+// expect-error: E3957 at 136:55 containing 'Peer.one' receives work from a source that cannot be slowed ('Holder.ordered', which the runtime posts, in a send that 'first' makes)
+// expect-error: E3957 at 136:55 containing 'Peer.three' receives work from a source that cannot be slowed ('Holder.ordered', which the runtime posts, in a send that 'third' makes)
+// expect-error: E3957 at 136:55 containing 'Peer.two' receives work from a source that cannot be slowed ('Holder.ordered', which the runtime posts, in a send that 'second' makes)
+// expect-error: E3957 at 137:55 containing 'Peer.one' receives work from a source that cannot be slowed ('Holder.orderedBetween', which the runtime posts, in a send that 'first' makes)
+// expect-error: E3957 at 137:55 containing 'Peer.three' receives work from a source that cannot be slowed ('Holder.orderedBetween', which the runtime posts, in a send that 'third' makes)
+// expect-error: E3957 at 137:55 containing 'Peer.two' receives work from a source that cannot be slowed ('Holder.orderedBetween', which the runtime posts, in a send that 'second' makes)
+
+// unsupported-targets: wasm32-wasi

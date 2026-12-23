@@ -1,0 +1,314 @@
+// The publication of the wait inference (waits.maxon): what each function of the module, and each of its stored code, may wait for, the
+// kinds with no policy that it sends, and for the library the first entry it reaches that the target lacks. A caller takes a
+// function by these facts alone, whether it is of another module or of this one.
+//
+// Each is judged once, at its own type parameters, by one walk of its body (walkRoot), which takes what it calls by what was found of
+// that. The publication goes callee first (CalleeFirst), so that this is mostly known. What is not is judged together with it: a
+// function that calls it back, or a method of the module that a call through a bound comes to at the type arguments of a call. The graph
+// of those calls (leftcalls.maxon) is settled, and all of it is then judged.
+
+// CalleeFirst is the order a publication judges the functions of the module and its stored code in, roots, each by its place among
+// them: the strongly connected components of the graph of their calls of one another, each after every component its calls reach
+// (table.Csr.components).
+type CalleeFirst
+	var roots as JudgedRoots
+	var components as table.Csr
+
+	static function of(consumes roots JudgedRoots, consumes components table.Csr) returns CalleeFirst
+		return CalleeFirst{roots: roots, components: components}
+	end 'of'
+end 'CalleeFirst'
+
+typealias KeyPlaces = table.IntMap with Count
+
+// calleeFirst is the CalleeFirst order of functions, whose bodies the check saw, and of the stored code of the module.
+function calleeFirst(c Checker, p ast.Project, ms ast.ModuleState, functions ast.FuncIDList) returns CalleeFirst
+	var roots = JudgedRoots.create(0)
+	var places = KeyPlaces.new()
+	var storedPlaces = KeyPlaces.new()
+	for f in functions 'functions'
+		if not c.waits.has(f as Count) then continue 'functions'
+		places.insert(f as Count, value: roots.count())
+		roots.push(JudgedRoot.function(f))
+	end 'functions'
+	for code in c.storedCode 'stored'
+		storedPlaces.insert(code.node as Count, value: roots.count())
+		roots.push(JudgedRoot.stored(code.clone()))
+	end 'stored'
+	var graph = table.Csr.new()
+	graph.openRows()
+	for root in roots 'roots'
+		for edge in factOf(c, root: root).calls 'calls'
+			let place = placeCalled(c, p: p, ms: ms, edge: edge, places: places, storedPlaces: storedPlaces)
+			if place != noPlace then graph.push(place)
+		end 'calls'
+		graph.closeRow()
+	end 'roots'
+	return CalleeFirst.of(roots, components: graph.components())
+end 'calleeFirst'
+
+// placeCalled is the place, by those of the functions and of the stored code, of what edge runs of the module, or noPlace.
+function placeCalled(c Checker, p ast.Project, ms ast.ModuleState, edge WaitCall, places KeyPlaces, storedPlaces KeyPlaces) returns Count
+	return match edge 'edge'
+		call(callee, _, _) gives places.getOr(ast.funcOrigin(ms.funcs, funcReads: p.funcs, f: callee) as Count, fallback: noPlace)
+		stored(code, _) gives storedPlaces.getOr(code.node as Count, fallback: noPlace) if code.module == c.modID else noPlace
+		named(_, _) gives noPlace
+		entry(_, _, _) gives noPlace
+		boxed(_, _, _) gives noPlace
+	end 'edge'
+end 'placeCalled'
+
+// Judged is what a publication has judged so far: the functions, and the stored code by its node; and those that reach a call nested too deep, which is judged apart (pastdepth.maxon).
+type Judged
+	var functions as BoolIntMap
+	var stored as BoolIntMap
+	var leaves as BoolIntMap
+	var storedLeaves as BoolIntMap
+
+	static function new() returns Judged
+		return Judged{functions: BoolIntMap.new(), stored: BoolIntMap.new(), leaves: BoolIntMap.new(), storedLeaves: BoolIntMap.new()}
+	end 'new'
+
+	function has(root JudgedRoot) returns bool
+		return stored.has(root.key()) if root.isStored() else functions.has(root.key())
+	end 'has'
+
+	function notes(mutates self, root JudgedRoot)
+		if root.isStored() 'stored'
+			self.stored.insert(root.key(), value: true)
+		end 'stored' else 'function'
+			self.functions.insert(root.key(), value: true)
+		end 'function'
+	end 'notes'
+
+	function notesLeaving(mutates self, root JudgedRoot)
+		if root.isStored() 'stored'
+			self.storedLeaves.insert(root.key(), value: true)
+		end 'stored' else 'function'
+			self.leaves.insert(root.key(), value: true)
+		end 'function'
+	end 'notesLeaving'
+end 'Judged'
+
+// factOf is what the check found of the body of root.
+function factOf(c Checker, root JudgedRoot) returns borrowed WaitFact
+	if root.isStored() then return c.storedWaits.expect(root.key(), what: "the facts of judged stored code")
+	return c.waits.expect(root.key(), what: "the facts of a judged function")
+end 'factOf'
+
+// walkRoot walks the body of root, once, at its own type parameters, and is what it may wait for. The walk keeps what it finds, the bound
+// calls it leaves and the calls it leaves.
+function walkRoot(c Checker, p ast.Project, mutates ms ast.ModuleState, root JudgedRoot, mutates walk WaitWalk) returns ast.Waiting
+	let params = paramsOf(p, ms: ms, root: root)
+	walk.begin(params)
+	walk.gathers = walk.goal == WalkGoal.verdict and params.count() > 0
+	let place = placeOf(root)
+	walk.root = place
+	return runsBody(c, p: p, ms: ms, fact: factOf(c, root: root), params: params, place: place, walk: walk)
+end 'walkRoot'
+
+// placeOf is the function that a cause found in root is of, or noFunc for stored code, which is in none.
+function placeOf(root JudgedRoot) returns ast.FuncID
+	return match root 'root'
+		function(fn) gives fn
+		stored(_) gives ast.noFunc
+	end 'root'
+end 'placeOf'
+
+// judgeAll judges each root of order for the goal of the walk, and keeps in past what each left that is judged apart.
+function judgeAll(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, order CalleeFirst, mutates past LeftGraph, mutates walk WaitWalk)
+	for row in 0 upto order.components.rowCount() 'components'
+		var members = table.Places.create(0)
+		order.components.pushRow(row, out: members)
+		var roots = JudgedRoots.create(0)
+		for place in members 'members'
+			let root = table.itemAt(order.roots, at: place)
+			if not walk.judged.has(root) then roots.push(root.clone())
+		end 'members'
+		judgeComponent(c, p: p, ms: ms, roots: roots, inOrder: false, past: past, walk: walk)
+	end 'components'
+end 'judgeAll'
+
+// judgeComponent judges roots, a component of the calls of the module, and with them what they leave an open call of. inOrder is whether
+// those are known to be none, or to come in the order that the program fixes (leftorder.maxon).
+function judgeComponent(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, roots JudgedRoots, inOrder bool, mutates past LeftGraph, mutates walk WaitWalk)
+	var graph = LeftGraph.make(walk.goal, isOpen: true)
+	for root in roots 'roots'
+		let waiting = walkRoot(c, p: p, ms: ms, root: root, walk: walk)
+		if roots.count() == 1 and not leavesOpen(c, p: p, ms: ms, walk: walk) 'alone'
+			keepWalked(c, p: p, ms: ms, root: root, waiting: waiting, past: past, walk: walk)
+			return
+		end 'alone'
+		var node = LeftNode.make(root.clone(), params: paramsOf(p, ms: ms, root: root))
+		noteWalk(c, waiting: waiting, node: node, walk: walk)
+		_ = graph.add(node)
+	end 'roots'
+	if graph.nodes.count() == 0 then return
+	settleLeft(c, p: p, ms: ms, graph: graph, walk: walk)
+	if inOrder or not goesPast(graph, walk: walk) 'settled'
+		judgeTogether(c, p: p, ms: ms, graph: graph, past: past, walk: walk)
+		return
+	end 'settled'
+	for component in rootOrder(p, ms: ms, graph: graph) 'components'
+		judgeComponent(c, p: p, ms: ms, roots: component.roots, inOrder: true, past: past, walk: walk)
+	end 'components'
+end 'judgeComponent'
+
+// keepWalked keeps what the walk from root, which may wait for waiting, found, where it left no open call.
+function keepWalked(mutates c Checker, p ast.Project, ms ast.ModuleState, root JudgedRoot, waiting ast.Waiting, mutates past LeftGraph, mutates walk WaitWalk)
+	if walk.goal == WalkGoal.verdict 'verdict'
+		keepWaits(c, root: root, waiting: waiting, why: walk.why, bounds: walk.unresolved.calls)
+	end 'verdict' else 'other'
+		keepSends(c, p: p, ms: ms, root: root, sends: walk.found.sends)
+		keepEntry(c, root: root, entry: walk.metEntry)
+	end 'other'
+	if walk.left.count() > 0 and not (walk.goal == WalkGoal.verdict and walk.stops()) 'left'
+		let bounds = WalkedBounds.of(walk)
+		past.keepLeft(root, kept: KeptLeft.make(exchange(walk.left, value: LeftCalls.create(0)), bounds: bounds, made: walk.instances.madeAt(walk.instances.epoch)))
+		walk.judged.notesLeaving(root)
+	end 'left'
+	walk.judged.notes(root)
+end 'keepWalked'
+
+// judgeTogether judges each function and stored code in graph, which holds the roots that a walk left an open call of and is settled.
+function judgeTogether(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, mutates graph LeftGraph, mutates past LeftGraph, mutates walk WaitWalk)
+	for g in 0 upto graph.nodes.count() 'nodes'
+		let root = table.itemAt(graph.nodes, at: g).root.clone()
+		graph.firsts.unseen = table.itemAt(graph.nodes, at: g).why.cause == ast.PartyCause.callUnseen
+		let find = firstOfNode(c, p: p, ms: ms, g: g, graph: graph, walk: walk)
+		if graph.goal == WalkGoal.verdict 'verdict'
+			ordersBounds(c, p: p, ms: ms, g: g, graph: graph, walk: walk)
+			keepWaits(c, root: root, waiting: table.itemAt(graph.nodes, at: g).waiting, why: find.why, bounds: table.itemAt(graph.nodes, at: g).order)
+		end 'verdict' else 'other'
+			keepSends(c, p: p, ms: ms, root: root, sends: table.itemAt(graph.nodes, at: g).sends.sends)
+			keepEntry(c, root: root, entry: find.entry)
+		end 'other'
+	end 'nodes'
+	for g in 0 upto graph.nodes.count() 'judged'
+		let root = table.itemAt(graph.nodes, at: g).root.clone()
+		walk.judged.notes(root)
+		let isOver = graph.goal == WalkGoal.verdict and table.itemAt(graph.nodes, at: g).ended and table.itemAt(graph.nodes, at: g).params.count() == 0
+		if isOver or not table.itemAt(graph.nodes, at: g).leaves then continue 'judged'
+		var calls = table.itemAt(graph.nodes, at: g).left.clone()
+		calls.truncate(table.itemAt(graph.nodes, at: g).begun)
+		past.keepLeft(root, kept: KeptLeft.make(calls, bounds: table.itemAt(graph.nodes, at: g).walkedBounds.clone(), made: walk.instances.madeAt(table.itemAt(graph.nodes, at: g).epoch)))
+		walk.judged.notesLeaving(root)
+	end 'judged'
+end 'judgeTogether'
+
+// keepWaits keeps in the typing of the module that root may wait for waiting, on another party for why, and makes the calls bounds
+// through the bounds of its type parameters.
+function keepWaits(mutates c Checker, root JudgedRoot, waiting ast.Waiting, why ast.PartyWhy, bounds ast.BoundCallList)
+	let key = root.key()
+	if root.isStored() 'stored'
+		if waiting != ast.Waiting.waitsNever then c.typing.facts.storedWaiting.insert(key, value: waiting)
+		keepFound(c.typing.facts.storedBoundCalls, causes: c.storedCauses, unseen: c.typing.facts.storedUnseen, key: key, why: why, bounds: bounds)
+	end 'stored' else 'function'
+		c.typing.facts.waiting.insert(key, value: waiting)
+		keepFound(c.typing.facts.boundCalls, causes: c.typing.partyCauses, unseen: c.typing.facts.unseen, key: key, why: why, bounds: bounds)
+	end 'function'
+end 'keepWaits'
+
+// keepFound keeps in found the calls bounds that what key names makes through bounds, in causes why it waits on another party, where it
+// does, and in unseen whether that is a call the check cannot see, with the start of its chain.
+function keepFound(mutates found table.IntMap with ast.BoundCallList, mutates causes ast.PartyCauses, mutates unseen ast.UnseenMap, key Count, why ast.PartyWhy, bounds ast.BoundCallList)
+	if bounds.count() > 0 then found.insert(key, value: bounds.clone())
+	if why.cause != ast.PartyCause.noCause then causes.insert(key, value: why.clone())
+	if why.cause == ast.PartyCause.callUnseen then unseen.insert(key, value: why.start.clone())
+end 'keepFound'
+
+// keepSends keeps the sends of kinds with no policy that root makes, one of each kind, and in the typing of the module their kinds.
+function keepSends(mutates c Checker, p ast.Project, ms ast.ModuleState, root JudgedRoot, sends UnpolicedSends)
+	if sends.count() == 0 then return
+	let sorted = sortedSends(p, ms: ms, sends: sends.clone())
+	if root.isStored() 'stored'
+		c.typing.facts.storedUnpoliced.insert(root.key(), value: kindsOf(sorted))
+		c.storedSends.insert(root.key(), value: sorted)
+	end 'stored' else 'function'
+		c.typing.facts.unpoliced.insert(root.key(), value: kindsOf(sorted))
+		c.sends.insert(root.key(), value: sorted)
+	end 'function'
+end 'keepSends'
+
+// sendsFound are the sends that keepSends kept of root.
+function sendsFound(c Checker, root JudgedRoot) returns UnpolicedSends
+	let none = UnpolicedSends.create(0)
+	if root.isStored() then return c.storedSends.getOr(root.key(), fallback: none).clone()
+	return c.sends.getOr(root.key(), fallback: none).clone()
+end 'sendsFound'
+
+// keepEntry keeps in the typing of the module the first entry the target lacks that root reaches, if it reaches any.
+function keepEntry(mutates c Checker, root JudgedRoot, entry Option with String)
+	if not entry.isSome() then return
+	if root.isStored() 'stored'
+		c.typing.facts.storedMissingEntry.insert(root.key(), value: entry.clone().unwrap())
+	end 'stored' else 'function'
+		c.typing.facts.missingEntry.insert(root.key(), value: entry.clone().unwrap())
+	end 'function'
+end 'keepEntry'
+
+// entryFound is the entry that keepEntry kept of root.
+function entryFound(c Checker, root JudgedRoot) returns Option with String
+	return entryIn(c.typing.facts.storedMissingEntry, key: root.key()) if root.isStored() else entryIn(c.typing.facts.missingEntry, key: root.key())
+end 'entryFound'
+
+// boundsFound are the bound calls that the publication of the waits found of root short of a call nested too deep, in their order, and
+// allBoundsFound those it found past one too.
+function boundsFound(c Checker, root JudgedRoot) returns ast.BoundCallList
+	let none = ast.BoundCallList.create(0)
+	if root.isStored() then return c.typing.facts.storedBoundCalls.getOr(root.key(), fallback: none).clone()
+	return c.typing.facts.boundCalls.getOr(root.key(), fallback: none).clone()
+end 'boundsFound'
+
+function allBoundsFound(c Checker, root JudgedRoot) returns ast.BoundCallList
+	let none = ast.PastFacts.make(false, unseen: false, boundCalls: ast.BoundCallList.create(0))
+	let past = c.typing.facts.storedPast.getOr(root.key(), fallback: none).clone() if root.isStored() else c.typing.facts.past.getOr(root.key(), fallback: none).clone()
+	return boundsFound(c, root: root) if past.boundCalls.isEmpty() else past.boundCalls.clone()
+end 'allBoundsFound'
+
+// waitingFound is what root was judged to wait for, and causeFound why it waits on another party.
+function waitingFound(c Checker, root JudgedRoot) returns ast.Waiting
+	let never = ast.Waiting.waitsNever
+	return c.typing.facts.storedWaiting.getOr(root.key(), fallback: never) if root.isStored() else c.typing.facts.waiting.getOr(root.key(), fallback: never)
+end 'waitingFound'
+
+function causeFound(c Checker, root JudgedRoot) returns ast.PartyWhy
+	let none = ast.PartyWhy.none()
+	if root.isStored() then return c.storedCauses.getOr(root.key(), fallback: none).clone()
+	return c.typing.partyCauses.getOr(root.key(), fallback: none).clone()
+end 'causeFound'
+
+// publishWaits keeps in the module's typing what each of its functions, and each of its stored code, may wait for, which the check of a
+// module that calls one, or runs the other, reads.
+function publishWaits(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, functions ast.FuncIDList, order CalleeFirst)
+	var walk = takeWalk(c, goal: WalkGoal.verdict, looksPast: true)
+	walk.publishes = true
+	var past = LeftGraph.make(WalkGoal.verdict, isOpen: false)
+	judgeAll(c, p: p, ms: ms, order: order, past: past, walk: walk)
+	for f in functions 'functions'
+		if not c.waits.has(f as Count) or not mayCallParams(c, p: p, ms: ms, f: f) then continue 'functions'
+		walk.instances.begin()
+		publishParams(c, p: p, ms: ms, f: f, walk: walk)
+	end 'functions'
+	if not past.isEmpty() then publishPastWaits(c, p: p, ms: ms, functions: functions, graph: past, walk: walk)
+	giveWalk(c, walk: walk)
+end 'publishWaits'
+
+// publishRest keeps in the module's typing what else each of its functions, and each of its stored code, does by its body or a call it
+// makes, for the goal: for sends the kinds with no policy that it sends, which the check of a module whose posted kind's handler calls or
+// runs one reads, and for firstEntry the first entry the compiled target lacks that it reaches, which the check of a module that calls
+// one reads.
+function publishRest(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, functions ast.FuncIDList, order CalleeFirst, goal WalkGoal)
+	var walk = takeWalk(c, goal: goal, looksPast: true)
+	walk.publishes = true
+	var past = LeftGraph.make(goal, isOpen: false)
+	judgeAll(c, p: p, ms: ms, order: order, past: past, walk: walk)
+	if not past.isEmpty() 'past'
+		if goal == WalkGoal.sends 'sends'
+			publishPastSends(c, p: p, ms: ms, functions: functions, graph: past, walk: walk)
+		end 'sends' else 'entries'
+			publishPastEntries(c, p: p, ms: ms, functions: functions, graph: past, walk: walk)
+		end 'entries'
+	end 'past'
+	giveWalk(c, walk: walk)
+end 'publishRest'

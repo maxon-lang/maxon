@@ -26,11 +26,9 @@ let splitMinRoots = 1 as Count
 
 let splitExtraRoots = 3 as Count
 
-// splitConcreteRoots is how many concrete functions at most are roots of one program. Every other kind of root is at most one:
-// two methods that meet a requirement and reach one send are refused once by a module that holds both and once each apart, and a
-// function that makes two sends of kinds that name no policy publishes only the first, so no chain here makes two, and a fork makes
-// each past a call that nests too deep on its own, wherever its functions lie.
-let splitConcreteRoots = 2 as Count
+// splitSharedRoots is how many roots at most of one program are concrete functions, and how many are methods that meet a requirement, two
+// of which may reach one send. Every other kind of root is at most one.
+let splitSharedRoots = 2 as Count
 
 let splitDeepPercent = 55 as Count
 
@@ -41,6 +39,9 @@ let splitExtraDepth = 4 as Count
 let splitShallowDepth = 5 as Count
 
 let splitForkPercent = 40 as Count
+
+// splitSharePercent is how often a method that meets a requirement is to reach the send of another (shareLeaf).
+let splitSharePercent = 60 as Count
 
 let splitForkHopPercent = 40 as Count
 
@@ -80,6 +81,9 @@ let noteService = "Notes"
 
 let notingLeaf = "jots"
 
+// tellingLeaf sends the kinds of both sendingLeaf and notingLeaf.
+let tellingLeaf = "tells"
+
 let parkingLeaf = "idles"
 
 let awaitingLeaf = "awaitPeer"
@@ -100,9 +104,10 @@ function moduleNames() returns StringList
 end 'moduleNames'
 
 enum SplitLeaf
-	// awaits awaits a reply of a service, which is a send that names no policy too.
+	// awaits awaits a reply of a service, which is a send that names no policy too, and tells sends two kinds that name none.
 	awaits
 	sends
+	tells
 	parks
 	bound
 	calm
@@ -113,7 +118,7 @@ end 'SplitLeaf'
 function forkLeaves() returns StringList
 	let sends = "{refMark}{sendingLeaf}(n)"
 	let notes = "{refMark}{notingLeaf}(n)"
-	return [sends.clone(), sends, notes.clone(), notes, "{refMark}{awaitingLeaf}(n)", "{refMark}{parkingLeaf}(n)", "on.tap()", "also.tap()", "n"] as StringList
+	return [sends.clone(), sends, notes.clone(), notes, "{refMark}{tellingLeaf}(n)", "{refMark}{awaitingLeaf}(n)", "{refMark}{parkingLeaf}(n)", "on.tap()", "also.tap()", "n"] as StringList
 end 'forkLeaves'
 
 // ForkArm is one of the two calls that a fork makes, each nested too deep on its own: of a function that ends in leaf, or, where hops,
@@ -194,8 +199,10 @@ type SplitDecl
 		self.body("{owner}.{name}", indent: 1, header: header, name: name, statements: statements)
 	end 'method'
 
+	// close ends a type, whose lines but those of its methods are its own.
 	function close(mutates self, name String)
 		lines.push("{kwEnd} '{name}'")
+		sites.push(SplitSite.make("", first: 0, last: table.predecessor(lines.count()), name: name.clone()))
 	end 'close'
 end 'SplitDecl'
 
@@ -330,23 +337,44 @@ type SplitWriter
 	function drawRoots(mutates self)
 		var free = [SplitRootKind.concreteFunction, SplitRootKind.requirementMethod, SplitRootKind.genericMessage, SplitRootKind.concreteMessage] as SplitRootKinds
 		var concrete = 0 as Count
+		var requirements = 0 as Count
 		let count = rng.atLeast(splitMinRoots, extra: splitExtraRoots)
 		for number in 0 upto count 'roots'
 			let at = rng.pick(free.count())
 			let kind = try free.get(at) otherwise panic("fuzz: no kind of root is left")
 			if kind == SplitRootKind.concreteFunction then concrete = table.successor(concrete)
-			if kind != SplitRootKind.concreteFunction or concrete == splitConcreteRoots 'taken'
+			if kind == SplitRootKind.requirementMethod then requirements = table.successor(requirements)
+			let shared = kind == SplitRootKind.concreteFunction or kind == SplitRootKind.requirementMethod
+			if not shared or concrete == splitSharedRoots or requirements == splitSharedRoots 'taken'
 				_ = try free.remove(at) otherwise panic("fuzz: no kind of root at {at}")
 			end 'taken'
-			let root = self.drawFork(kind, number: number) if rng.chance(splitForkPercent) else self.drawRoot(kind, number: number)
+			var root = self.drawFork(kind, number: number) if rng.chance(splitForkPercent) else self.drawRoot(kind, number: number)
+			if kind == SplitRootKind.requirementMethod and rng.chance(splitSharePercent) then self.shareLeaf(root)
 			roots.push(root)
 		end 'roots'
 	end 'drawRoots'
 
+	// shareLeaf gives root, and another method that meets a requirement, one leaf that sends, where both call a chain.
+	function shareLeaf(mutates self, mutates root SplitRoot)
+		if not root.arms.isEmpty() then return
+		for (at, other) in roots.clone().enumerated() 'others'
+			if other.kind != SplitRootKind.requirementMethod or not other.arms.isEmpty() then continue 'others'
+			var shares = other.clone()
+			if not SplitWriter.isSending(shares.leaf) then shares.leaf = root.leaf if SplitWriter.isSending(root.leaf) else SplitLeaf.sends
+			root.leaf = shares.leaf
+			try roots.set(at, value: shares) otherwise panic("fuzz: no root {at}")
+		end 'others'
+	end 'shareLeaf'
+
+	static function isSending(leaf SplitLeaf) returns bool
+		return leaf == SplitLeaf.sends or leaf == SplitLeaf.tells or leaf == SplitLeaf.awaits
+	end 'isSending'
+
 	function drawLeaf(mutates self) returns SplitLeaf
 		return match rng.pick(20) 'leaf'
 			0 to 4 gives SplitLeaf.awaits
-			5 to 7 gives SplitLeaf.sends
+			5 to 6 gives SplitLeaf.sends
+			7 gives SplitLeaf.tells
 			8 to 9 gives SplitLeaf.parks
 			10 to 13 gives SplitLeaf.bound
 			default gives SplitLeaf.calm
@@ -493,7 +521,7 @@ type SplitWriter
 	end 'addRootType'
 
 	function writeRequirement(mutates self, root SplitRoot)
-		let name = "Keeper" if root.generic else "Teller"
+		let name = "Keeper{root.number}" if root.generic else "Teller{root.number}"
 		var decl = SplitDecl.named(name.clone())
 		var head = "{kwExport} {kwType} {name}"
 		if root.generic then head = "{head} {kwUses} U"
@@ -512,9 +540,9 @@ type SplitWriter
 		if root.use == SplitRootUse.unmade then return
 		let receiver = self.receiver(root, name: name, argument: self.instanceArgument(root))
 		let value = self.itemValue(root) if root.generic else "3"
-		main.push("{kwLet} keeper = {receiver}.make({value})")
+		main.push("{kwLet} keeper{root.number} = {receiver}.make({value})")
 		let message = "handle(2)" if root.use == SplitRootUse.runs else "other()"
-		main.push(printed("keeper.{message}"))
+		main.push(printed("keeper{root.number}.{message}"))
 	end 'writeRequirement'
 
 	function writeService(mutates self, root SplitRoot, name String)
@@ -629,6 +657,7 @@ type SplitWriter
 		return match root.leaf 'leaf'
 			awaits gives "{refMark}{awaitingLeaf}(n)"
 			sends gives "{refMark}{sendingLeaf}(n)"
+			tells gives "{refMark}{tellingLeaf}(n)"
 			parks gives "{refMark}{parkingLeaf}(n)"
 			bound gives "on.tap()"
 			calm gives "{refMark}{root.calm}(n)"
@@ -639,6 +668,7 @@ type SplitWriter
 	function writeShared(mutates self)
 		let tag = "{refMark}{tagType}"
 		let returnsTag = "{kwReturns} {tag}"
+		self.writeSender(tellingLeaf, services: [noteService, logService] as StringList, tag: tag)
 		self.writeTap(loggingTap, gives: "{refMark}{sendingLeaf}(1)")
 		self.writeTap(notingTap, gives: "{refMark}{notingLeaf}(1)")
 		self.writeSending(sendingLeaf, service: logService, tag: tag)
@@ -668,11 +698,24 @@ type SplitWriter
 
 	// writeSending writes a leaf that sends a kind with no policy to a service of its own, and the service.
 	function writeSending(mutates self, leaf String, service String, tag String)
-		var sends = SplitDecl.named(leaf.clone())
-		sends.topLevel("{kwExport} {kwFunction} {leaf}(n {tag}) {kwReturns} {tag}", name: leaf, statements: ["{kwLet} log = {kwSpawn} {refMark}{service}.create()", "{kwTry} log.record(n) {kwOtherwise} {kwIgnore}", "log.shutdown()", "{kwReturn} n"] as StringList)
-		self.add(sends)
+		self.writeSender(leaf, services: [service.clone()] as StringList, tag: tag)
 		self.addOneMethodType(service, header: "{kwService} {service}", field: "last {kwAs} {tag}", maker: "create", inits: "last: 0", methodHeader: "{kwExport} {kwFunction} record(mutates {kwSelf}, id {tag})", method: "record", statement: "{kwSelf}.last = id")
 	end 'writeSending'
+
+	// writeSender writes a leaf that sends each of services a kind with no policy, in their order.
+	function writeSender(mutates self, leaf String, services StringList, tag String)
+		var statements = StringList.create(0)
+		for receiver in services 'services'
+			let started = receiver.toLower()
+			statements.push("{kwLet} {started} = {kwSpawn} {refMark}{receiver}.create()")
+			statements.push("{kwTry} {started}.record(n) {kwOtherwise} {kwIgnore}")
+			statements.push("{started}.shutdown()")
+		end 'services'
+		statements.push("{kwReturn} n")
+		var sends = SplitDecl.named(leaf.clone())
+		sends.topLevel("{kwExport} {kwFunction} {leaf}(n {tag}) {kwReturns} {tag}", name: leaf, statements: statements)
+		self.add(sends)
+	end 'writeSender'
 
 	function writeTap(mutates self, name String, gives String)
 		self.addOneMethodType(name, header: "{kwType} {name} {kwImplements} {refMark}{tapInterface}", field: "k {kwAs} {refMark}{tagType}", maker: "make", inits: "k: 1", methodHeader: "{kwExport} {kwFunction} tap() {kwReturns} {refMark}{tagType}", method: "tap", statement: "{kwReturn} {gives}")

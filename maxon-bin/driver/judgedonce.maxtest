@@ -1,0 +1,96 @@
+// What the check of what functions may wait for enters: each function once, at its own type parameters, and each function that one calls
+// once for each type arguments that it is called at. A generic that calls itself at type arguments that grow in more than one way makes
+// more instances at each depth than at the one before, none of which is entered.
+
+let grownSource = "typealias Tag = int(0 to 1000)\n\ntype Pair uses A, B\n\tvar a as A\n\tvar b as B\n\n\tstatic function make(consumes a A, consumes b B) returns Self\n\t\treturn Self\{a: a, b: b\}\n\tend 'make'\nend 'Pair'\n\nextension Pair implements Cloneable where A implements Cloneable, B implements Cloneable\nend 'Pair'\n"
+
+// grownChain is a program of count functions that call each other in a ring, each at its two type arguments paired in either place and
+// changed round, or, where once holds, the first at both and the others at its own alone. main calls the first where asked says so.
+function grownChain(count Count, asked bool, once bool = false) returns String
+	var text = grownSource
+	for i in 0 upto count 'functions'
+		let next = (i + 1) mod count
+		let grows = "\n\tif n == 1 then return r{next}(Pair.make(a.clone(), b: b.clone()), b: b, n: 0)\n\tif n == 2 'two'\n\t\tlet p = Pair.make(a.clone(), b: b.clone())\n\t\treturn r{next}(a, b: p, n: 1)\n\tend 'two'\n\treturn r{next}(b, b: a, n: 2)"
+		let body = "\n\treturn r{next}(a, b: b, n: n)" if once and i > 0 else grows
+		text = "{text}\nfunction r{i}(consumes a A, consumes b B, n Tag) uses A, B returns Tag where A implements Droppable, A implements Cloneable, B implements Droppable, B implements Cloneable\n\tif n == 0 then return 1{body}\nend 'r{i}'\n"
+	end 'functions'
+	let answer = "try r0(1 as Tag, b: 2 as Tag, n: 3) as ExitCode otherwise 0" if asked else "0"
+	return "{text}\nfunction main() returns ExitCode\n\treturn {answer}\nend 'main'\n"
+end 'grownChain'
+
+// waitsEnteredBy is how many functions, each at the type arguments it was reached at, the check of the program text entered for what they
+// may wait for (ast.Typing.waitsEntered).
+function waitsEnteredBy(text String, named String) returns Count
+	var p = acceptedProgram(text, named: named)
+	return p.typingAt(modulePlace(p, path: "")).waitsEntered
+end 'waitsEnteredBy'
+
+test 'a generic that grows and changes round its type arguments is judged once'
+	let path = "../../tests/check/a-generic-that-grows-and-changes-round-its-type-arguments-is-judged-once.maxon"
+	let entered = waitsEnteredBy(readText(path), named: path)
+	if entered == 0 or entered > 200 then panic("the check of {path} entered {entered} functions and type arguments")
+end 'a generic that grows and changes round its type arguments is judged once'
+
+test 'what the judging of a ring of generics that grow their type arguments enters is linear in their count'
+	let one = waitsEnteredBy(grownChain(10, asked: false), named: "a ring of 10 generics") as FullRangeFloat
+	let two = waitsEnteredBy(grownChain(20, asked: false), named: "a ring of 20 generics") as FullRangeFloat
+	let four = waitsEnteredBy(grownChain(40, asked: false), named: "a ring of 40 generics") as FullRangeFloat
+	if two <= one then panic("judgedonce: what is entered did not grow from 10 to 20 functions ({one}, {two})")
+	let g = (four - two) / (two - one)
+	if g > linearGrowthBound then panic("judgedonce: what is entered grows {g:.3} times as fast from 20 to 40 functions as from 10 to 20, past {linearGrowthBound} ({one}, {two}, {four})")
+end 'what the judging of a ring of generics that grow their type arguments enters is linear in their count'
+
+// heldRing is a program of count functions that call each other in a ring, one of which sends a kind with no policy, and of count methods
+// that a service may call, each of which calls another of them.
+function heldRing(count Count) returns String
+	var text = "typealias Tag = int(0 to 1000)\n\nservice Log\n\tvar last as Tag\n\n\tstatic function create() returns Self\n\t\treturn Self\{last: 0\}\n\tend 'create'\n\n\texport function record(mutates self, id Tag)\n\t\tself.last = id\n\tend 'record'\nend 'Log'\n\ninterface Route requires service\n\tfunction route() returns Tag\nend 'Route'\n"
+	for i in 0 upto count 'functions'
+		let own = "\tlet log = spawn Log.create()\n\ttry log.record(1) otherwise ignore\n\tlog.shutdown()\n" if i == 0 else ""
+		text = "{text}\nfunction r{i}(n Tag) returns Tag\n\tif n == 0 then return 1\n{own}\treturn r{(i + 1) mod count}(n - 1)\nend 'r{i}'\n\ntype K{i} implements Route\n\tvar n as Tag\n\n\tfunction route() returns Tag\n\t\treturn r{i}(self.n)\n\tend 'route'\nend 'K{i}'\n"
+	end 'functions'
+	return "{text}\nfunction main() returns ExitCode\n\treturn 0\nend 'main'\n"
+end 'heldRing'
+
+// heldEnteredBy is waitsEnteredBy for a heldRing of count functions, each of whose methods is refused for the send.
+function heldEnteredBy(count Count) returns FullRangeFloat
+	var errs = diag.ErrorList.create(0)
+	var process = TestProcess.start()
+	var p = compiledFixture(fixtureProgramFiles(heldRing(count)), options: process.options(checkoutHome()), addsFixtureLibrary: false, errs: errs)
+	process.ended()
+	if errs.count() == 0 then panic("a ring of {count} functions that as many methods call is accepted")
+	for error in errs 'errors'
+		if error.code != "E3957" then panic("a ring of {count} functions that as many methods call has the error {error.code}")
+	end 'errors'
+	return p.typingAt(modulePlace(p, path: "")).waitsEntered as FullRangeFloat
+end 'heldEnteredBy'
+
+test 'what the methods that a service may call enter of the ring of functions they call is linear in their count'
+	let g = growthRatio(heldEnteredBy(20), second: heldEnteredBy(40), third: heldEnteredBy(80), figure: "what is entered")
+	if g > linearGrowthBound then panic("judgedonce: what is entered grows {g:.3} times as fast from 40 to 80 functions as from 20 to 40, past {linearGrowthBound}")
+end 'what the methods that a service may call enter of the ring of functions they call is linear in their count'
+
+// instancesOfGrownChain is how many instances the compile of a grownChain of count functions that main calls made, which is refused
+// for its depth alone.
+function instancesOfGrownChain(count Count, once bool) returns FullRangeFloat
+	var errs = diag.ErrorList.create(0)
+	var process = TestProcess.start()
+	var p = compiledFixture(fixtureProgramFiles(grownChain(count, asked: true, once: once)), options: process.options(checkoutHome()), addsFixtureLibrary: false, errs: errs)
+	process.ended()
+	if errs.count() != 1 or errs.get(0).code != diag.errInstantiationTooDeep then panic("a ring of {count} generics that main calls is refused for more than its depth: {formattedErrors(errs)}")
+	return p.funcs.instancesMade() as FullRangeFloat
+end 'instancesOfGrownChain'
+
+test 'generics that grow two type arguments are refused after a few instances for each level'
+	let one = instancesOfGrownChain(1, once: false)
+	let forty = instancesOfGrownChain(40, once: false)
+	if one > 100 or forty > 100 then panic("judgedonce: {one} instances were made of one generic that grows its two type arguments, and {forty} of a ring of 40")
+end 'generics that grow two type arguments are refused after a few instances for each level'
+
+test 'a ring of generics one of which grows its type arguments is refused after a turn for each level'
+	let ten = instancesOfGrownChain(10, once: true)
+	let twenty = instancesOfGrownChain(20, once: true)
+	let forty = instancesOfGrownChain(40, once: true)
+	if forty > 1000 then panic("judgedonce: {forty} instances were made of a ring of 40 generics one of which grows its two type arguments")
+	let g = (forty - twenty) / (twenty - ten)
+	if g > linearGrowthBound then panic("judgedonce: the instances grow {g:.3} times as fast from 20 to 40 functions as from 10 to 20, past {linearGrowthBound} ({ten}, {twenty}, {forty})")
+end 'a ring of generics one of which grows its type arguments is refused after a turn for each level'

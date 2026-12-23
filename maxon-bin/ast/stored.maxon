@@ -40,13 +40,14 @@ end 'StoredCode'
 export typealias StoredCodeList = Array with StoredCode
 
 // FollowedCode is stored code a walk has gone through, with the conformances it was given: two modules may decide those
-// differently for one text at one list of type arguments.
+// differently for one text at one list of type arguments. note is what the walk keeps of it (StoredWalk.follow).
 type FollowedCode
 	var code as StoredCode
 	var witnesses as WitnessList
+	var note as Count
 
-	static function make(consumes code StoredCode, consumes witnesses WitnessList) returns Self
-		return Self{code: code, witnesses: witnesses}
+	static function make(consumes code StoredCode, consumes witnesses WitnessList, note Count) returns Self
+		return Self{code: code, witnesses: witnesses, note: note}
 	end 'make'
 
 	function isOf(other StoredCode, given WitnessList) returns bool
@@ -78,22 +79,32 @@ export type StoredWalk
 		return Option.none
 	end 'placeOf'
 
-	// hasFollowed is whether the walk has gone through code, given witnesses, since it entered the outermost code it is in.
-	export function hasFollowed(mutates self, code StoredCode, witnesses WitnessList) returns bool
+	// noteOf is what the walk noted of code, given witnesses, where it has gone through it since it entered the outermost code it
+	// is in, and none where it has not.
+	export function noteOf(mutates self, code StoredCode, witnesses WitnessList) returns Option with Count
 		if inside.count() == 0 'outermost'
 			followed.clear()
-			return false
+			return Option.none
 		end 'outermost'
 		for i in 0 upto followed.count() 'each'
-			if followed.get(i).isOf(code, given: witnesses) then return true
+			if followed.get(i).isOf(code, given: witnesses) then return Option.some(followed.get(i).note)
 		end 'each'
-		return false
-	end 'hasFollowed'
+		return Option.none
+	end 'noteOf'
 
 	// follow notes that the walk has gone through code, given witnesses, to its end.
-	export function follow(mutates self, consumes code StoredCode, consumes witnesses WitnessList)
-		followed.push(FollowedCode.make(code, witnesses: witnesses))
+	export function follow(mutates self, consumes code StoredCode, consumes witnesses WitnessList, note Count)
+		followed.push(FollowedCode.make(code, witnesses: witnesses, note: note))
 	end 'follow'
+
+	// insideFrom is the code that the walk is in, from the one at on.
+	export function insideFrom(at Count) returns StoredCodeList
+		var codes = StoredCodeList.create(0)
+		for i in at upto inside.count() 'inward'
+			codes.push(inside.get(i).clone())
+		end 'inward'
+		return codes
+	end 'insideFrom'
 end 'StoredWalk'
 
 // storedCodeAt appends to out the stored code that the node site of tree runs, by typing, the typing of the module whose tree

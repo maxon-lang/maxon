@@ -1,0 +1,85 @@
+// The calls of the library that a target cannot run (E3104), where only the publication of a library module says that a function of it
+// reaches one: past a call through a bound whose interface requires service, and past a call nested too deep. The library is a small one
+// of the test's own, since none of the library's functions reaches one so.
+
+let entriesLibrary = "public interface Route requires service\n\tfunction route() returns bool\nend 'Route'\n\npublic interface Tap\n\tfunction tap() returns bool\nend 'Tap'\n\npublic type Far implements Route, Tap\n\tvar n as bool\n\n\tpublic static function make() returns Self\n\t\treturn Self\{n: true\}\n\tend 'make'\n\n\tpublic function route() returns bool\n\t\treturn __Builtins.currentProcessId() > 0\n\tend 'route'\n\n\tpublic function tap() returns bool\n\t\treturn __Builtins.currentProcessId() > 0\n\tend 'tap'\nend 'Far'\n\npublic type Near implements Route, Tap\n\tvar n as bool\n\n\tpublic static function make() returns Self\n\t\treturn Self\{n: true\}\n\tend 'make'\n\n\tpublic function route() returns bool\n\t\treturn true\n\tend 'route'\n\n\tpublic function tap() returns bool\n\t\treturn true\n\tend 'tap'\nend 'Near'\n\npublic type Wrap uses T\n\tvar inner as T\n\n\tpublic static function make(consumes inner T) returns Self\n\t\treturn Self\{inner: inner\}\n\tend 'make'\nend 'Wrap'\n\nfunction leaf(consumes x T) uses T returns bool where T implements Droppable\n\treturn __Builtins.currentProcessId() > 0\nend 'leaf'\n\npublic function deep(consumes x T) uses T returns bool where T implements Droppable\n\treturn leaf(DEEP)\nend 'deep'\n"
+
+// constantsLibrary is a module of the library whose constants read each other: each but calm reaches an entry by the one it reads.
+let constantsLibrary = "public type Probe\n\tpublic var on as bool\n\tpublic var ran = (__Builtins.currentProcessId() > 0) as bool\n\n\tpublic static function make(on bool) returns Self\n\t\treturn Self\{on: on\}\n\tend 'make'\nend 'Probe'\n\npublic type Flag\n\tpublic var on as bool\n\n\tpublic static function make(on bool) returns Self\n\t\treturn Self\{on: on\}\n\tend 'make'\n\n\tpublic static function given(k Flag = second) returns Self\n\t\treturn Self\{on: k.on\}\n\tend 'given'\nend 'Flag'\n\nlet first = Probe.make(true)\n\npublic let second = Flag.make(first.on)\n\npublic let chosen = (1 if second.on else 2) as Slot\n\npublic typealias Slot = int(0 to 9)\n\npublic let third = Flag.make(second.on)\n\npublic let calm = Flag.make(true)\n\npublic enum Marks\n\tone = Flag.make(second.on)\nend 'Marks'\n\npublic function reads() returns bool\n\treturn third.on\nend 'reads'\n"
+
+// errorsFor are the errors of a compile of files for target, each in its place, with the library of the checkout, or where addsLibrary says
+// so with the one that files hold.
+function errorsFor(files project.SourceFiles, target String, addsLibrary bool) returns diag.ErrorList
+	var errs = diag.ErrorList.create(0)
+	var process = TestProcess.start()
+	var options = process.options(ast.Home.none() if addsLibrary else checkoutHome())
+	options.target = targetOrPanic(target)
+	var p = compiledFixture(files, options: options, addsFixtureLibrary: addsLibrary, errs: errs)
+	process.ended()
+	ast.locateAllErrors(p, errs: errs)
+	return errs
+end 'errorsFor'
+
+// entryErrors are the errors of a compile for wasm32-wasi of the program text with entriesLibrary, and with a module lib of the text module
+// where that is any, each by its code and its line.
+function entryErrors(text String, module String) returns String
+	let deep = "Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(x)))))))))))))))))"
+	var files = fixtureProgramFiles(text)
+	if module != "" then files.add(fixtureFile(FilePath.joinedSpelling(fixtureProgram, name: "lib/lib.maxon"), text: module))
+	files.add(coreFile())
+	files.add(libraryFile("entries", file: "Entries.maxon", text: entriesLibrary.replace("DEEP", with: deep)))
+	files.add(libraryFile("constants", file: "Constants.maxon", text: constantsLibrary))
+	let errs = errorsFor(files, target: "wasm32-wasi", addsLibrary: true)
+	var found = ""
+	for i in 0 upto errs.count() 'errors'
+		found = "{found}{errs.get(i).code}:{errs.get(i).line} "
+	end 'errors'
+	return found
+end 'entryErrors'
+
+function requireEntryErrors(text String, module String, expected String)
+	let found = entryErrors(text, module: module)
+	if found != expected then panic("boundentries: a program is refused with [{found}] and not [{expected}]:\n{module}\n{text}")
+end 'requireEntryErrors'
+
+test 'a call through a bound whose interface requires service reaches an entry the target lacks'
+	let routes = "function f(consumes x T) uses T returns bool where T implements Route, T implements Droppable\n\treturn x.route()\nend 'f'\n"
+	let taps = "function g(consumes x T) uses T returns bool where T implements Tap, T implements Droppable\n\treturn x.tap()\nend 'g'\n"
+	let calls = "function main() returns ExitCode\n\tlet a = f(FIRST.make())\n\tlet b = g(FIRST.make())\n\treturn 1 if a and b else 0\nend 'main'\n"
+	requireEntryErrors("{routes}\n{taps}\n{calls}".replace("FIRST", with: "Far"), module: "", expected: "E3104:10 E3104:11 ")
+	requireEntryErrors("{calls}\n{taps}\n{routes}".replace("FIRST", with: "Far"), module: "", expected: "E3104:2 E3104:3 ")
+	let split = calls.replace("f(", with: "lib.f(").replace("g(", with: "lib.g(")
+	requireEntryErrors(split.replace("FIRST", with: "Far"), module: "export {routes}\nexport {taps}", expected: "E3104:2 E3104:3 ")
+	requireEntryErrors("{routes}\n{taps}\n{calls}".replace("FIRST", with: "Near"), module: "", expected: "")
+end 'a call through a bound whose interface requires service reaches an entry the target lacks'
+
+test 'a function of the library that reaches an entry the target lacks past a call nested too deep is refused where it is called'
+	let calls = "function cc(consumes z Z) uses Z returns bool where Z implements Droppable\n\treturn deep(z)\nend 'cc'\n"
+	let main = "function main() returns ExitCode\n\treturn 0\nend 'main'\n"
+	requireEntryErrors("{calls}\n{main}", module: "", expected: "E3104:2 ")
+	requireEntryErrors("{main}\n{calls}", module: "", expected: "E3104:6 ")
+	requireEntryErrors("function above(consumes z Z) uses Z returns bool where Z implements Droppable\n\treturn lib.cc(z)\nend 'above'\n\n{main}", module: "export {calls}", expected: "E3104:2 ")
+end 'a function of the library that reaches an entry the target lacks past a call nested too deep is refused where it is called'
+
+test 'a constant of the library that reads one that reaches an entry the target lacks is refused at each read'
+	let readers = ["second.on", "third.on", "Marks.one.rawValue.on", "Flag.given().on", "reads()", "chosen == 1", "calm.on"]
+	var text = "let own = Flag.make(third.on)\n"
+	for reader in readers 'readers'
+		text = "{text}\nfunction r{text.count()}() returns bool\n\treturn {reader}\nend 'r{text.count()}'\n"
+	end 'readers'
+	requireEntryErrors("{text}\nfunction main() returns ExitCode\n\treturn 0\nend 'main'\n", module: "", expected: "E3104:1 E3104:4 E3104:8 E3104:12 E3104:16 E3104:20 E3104:24 ")
+end 'a constant of the library that reads one that reaches an entry the target lacks is refused at each read'
+
+test 'an entry the target lacks in a part of a literal that is read twice is refused once, in the order of the text'
+	let declared = "typealias Small = int(0 to 1000)\n\ntype Tag uses U\n\tvar on as bool\n\n\tstatic function of(on bool) returns Self\n\t\treturn Self\{on: on\}\n\tend 'of'\nend 'Tag'\n\nservice Box uses T\n\tvar on as bool\n\n\texport function tick(mutates self)\n\t\tself.on = true\n\tend 'tick'\n\n\texport function put(mutates self, consumes x Tag with T)\n\t\tself.on = x.on\n\tend 'put'\nend 'Box'\n\ntypealias BoolBox = Box with bool\n\nfunction size(x T) uses T returns Small\n\treturn 1\nend 'size'\n\nfunction f(consumes x T) uses T returns bool where T implements Route, T implements Droppable\n\treturn x.route()\nend 'f'\n\nfunction g(consumes x T) uses T returns bool where T implements Tap, T implements Droppable\n\treturn x.tap()\nend 'g'\n"
+	let first = "Box.Message.put(Tag.of(f(FIRST.make())))"
+	let second = "Box.Message.put(Tag.of(g(FIRST.make())))"
+	let instance = "BoolBox.Message.tick"
+	let literals = ast.StringList from ["[\n[{first}],\n[{instance}],\n[{second}]]", "[\n({instance}, 1), ({first}, 2),\n(BoolBox.Message.tick, 3),\n({second}, 4)]", "[\n[[{first}]],\n[[{instance}]],\n[[{second}]]]"]
+	// The target runs no service, so the one that the messages are of is refused too, at line 18.
+	for literal in literals 'literals'
+		let program = "function main() returns ExitCode\n\treturn 0 if size({literal}) == 1 else 1\nend 'main'\n\n{declared}"
+		requireEntryErrors(program.replace("FIRST", with: "Far"), module: "", expected: "E3104:3 E3104:5 E3104:18 ")
+		requireEntryErrors(program.replace("FIRST", with: "Near"), module: "", expected: "E3104:18 ")
+	end 'literals'
+end 'an entry the target lacks in a part of a literal that is read twice is refused once, in the order of the text'

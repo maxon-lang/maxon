@@ -1611,7 +1611,7 @@ end 'wrap'
   and emit time. Reopen the question when the share passes 10%, after running the counter on a project of many modules over the library's
   `Map` (`maxon-bin/` uses its own `IntMap` and `StringMap`); the first thing to try then is that a module skips an instance that a module it names
   already made, which keeps a module's output a function of the module and what it imports.
-  The order of a module's instances is the order it found them in, and modules are lowered in a fixed order, so the same
+  The order of a module's instances is the order it followed them in, and modules are lowered in a fixed order, so the same
   unit keeps an instance on every run. A compile that stops short of generate (`check`) still has each module find its
   instances, which is where `E3906` is raised.
 - **Interning.** `Box with Count` is one type wherever it is written: an instance's handle is the hash of its origin and
@@ -1641,26 +1641,45 @@ end 'wrap'
   holds itself, of values that name it neither. The reads are the least fixpoint of (e), so a cycle of
   calls with no direct read reads nothing; a function with no body, and one of the standard library, reads every position. Each module that
   reaches such a function finds the runaway for itself, and the program gets one error, which hangs neither on its modules nor on the
-  order of its declarations. The search goes level by level, from the functions with no type parameters to the instances they
-  need, then to those that these need, and reads the level of a refusal whole: the error is at the call on the least level, then
-  in the declaration of the least name (`Owner.name`, a field's default being held by `Type.field`; a closure's call by the function that
-  writes it), then at the first such call of that declaration. The module decides only between two calls that agree in all three. That is
+  order of its declarations. The search goes depth first: from the functions with no type parameters in the order of their declared names
+  (`Owner.name`), through the calls of each body in the order of the text, following what a call reaches, but no instance twice, before
+  the next call. The error is at the first call that it comes to so. A closure's calls are its function's, and a default's those of the call or
+  the literal that leaves the argument or the field out. The module decides only between two functions of one name that come to a
+  refusal by the same calls. That is
   the recursive call inside the generic whenever the growth is in one call, the case that one error covers however many modules use it.
+  A generic that grows more than one type argument has more instances at each depth than at the one before, and the search comes to the
+  first call past the depth without making them.
   Every refusal that the search makes is ranked so (`diag.rankedRefusals`): one that the search goes on past, as of a use that gives a
-  needed type parameter nothing (`E3162`), is reported with the others that rank before the first that ends the search.
-  The check's walk of what a message, a factory or a finish runs, at each call's type arguments (the bullet "Holders never
-  wait"), looks past such a call instead of refusing it: it takes the function called at its own type parameters, so a wait on
-  another party that it reaches there is `E3221`, whichever modules the program is split into, and `E3906` is left for a program
-  the check refused for nothing else. A function's published facts hold apart what it reaches only past such a call
-  (`CallFacts.past`). A root with type parameters (a message of a generic service, a method of a generic type that meets a
+  needed type parameter nothing (`E3162`), is reported with the others that come before the first that ends the search.
+  The check of what a message, a factory or a finish may wait for (the bullet "Holders never wait") makes no instance: it takes
+  each function called by what it found of it at its own type parameters, so types that grow from call to call set it no
+  bound, a wait on another party that lies past the depth is `E3221`, whichever modules the program is split into, and `E3906` is
+  left for a program the check refused for nothing else. Types may grow with no call that writes them too: where a conformance
+  gives an interface's associated type one built of the type's own arguments (`extension Rep implements Holder with (Rep with (W with
+  T))`), a method that an extension of the interface adds and that calls one of the associated type is called on a bigger type each
+  time. The check follows 512 different types that calls through bounds make so from each function, whatever is called on each, and as
+  many for each function value that one hands on (`madeTypesBound` in `maxon-bin/check/waits.maxon`), and takes a call on one more for
+  a call it cannot see: what may not wait is refused for it, and nothing else is. Whether a function goes past them hangs on no order,
+  since it counts the set of the types. The error gives the number and the call through a bound that starts the chain, the first that
+  makes such a type, in the function that makes the call or calls what does. A module publishes that call with the fact that a function
+  reaches one it cannot see (`CallFacts.unseen`), so that the module of a caller says the same. The kinds that a function sends
+  (`E3957`) and the runtime entries it reaches (`E3104`) are looked for along the first 512 types of each chain apart, so a chain
+  without an end hides none that lies beside it. Which types are first the text of the function fixes, and among functions that call
+  one another their names (`maxon-bin/check/leftorder.maxon`). Where a chain that branches goes past the 512 and the calls past them
+  lead back into it, that is not enough: which kinds and which entries are reported may then hang on the order of the declarations and
+  on the split into modules. What may not wait is refused in every order. A runtime entry the target lacks that is not reported is
+  found only at the link. A function's published facts hold apart what it reaches only past a call
+  whose own type arguments are written more than 16 levels deep (`CallFacts.past`). A root with type parameters (a message of a generic service, a method of a generic type that meets a
   requirement) is judged so too, whether or not anything makes its type, sends it or calls it, or the call that nests too deep ever
   runs: none of these excuses a wait within the depth, so deeper nesting may not. A call that it makes there through a bound of its
-  own type parameters is one the check cannot see. Of several sends or waits that a function reaches there, it is refused for the
+  own type parameters is one the check cannot see. It is refused for every kind with no policy that it sends there (`E3957`), and of
+  several waits that it reaches there the error names the
   first in the order of its calls: what a callee does by itself, and then what the type arguments given to it bring, in the order of
-  the callee's calls. A call back into a cycle that the function is in counts after its others. Where the module that refuses knows
-  that the wait or the send lies past such a call, the error says so, and names the call where it knows that too; one for a call
+  the callee's calls. A call back into a cycle that the function is in, one that a type argument's method closes too, counts
+  after its others. Where the module that refuses knows
+  that the wait or the send lies past a call written that deep, the error says so, and names the call where it knows that too; one for a call
   through an interface that the program declares (the bullet "Holders never wait") names the interface alone. The library calls that
-  a target cannot run (`E3104`) are looked for past such a call alike, in generic code too. The depth itself is refused only where
+  a target cannot run (`E3104`) are looked for past such a call alike, in generic code and in the library's own functions too. The depth itself is refused only where
   the finder builds the call, so a generic that grows its type argument, reaches none of these and is called by nothing is accepted.
 
 ### Interface values
@@ -4104,12 +4123,15 @@ maxon's surface, on the records of the service table, behaviours and green threa
   behind. A send made in the handler of a posted kind, or in a function of the module the handler calls, walked as the
   wait inference walks (each call at its type arguments, so a call through a bound of a type parameter reaches the method
   of the type argument the instance gives), is a first hop, and the kind it sends must name a policy: any `@policy T` or `@policy self.field`,
-  `Keep` included when written (`E3957`, at the send, with the menu of the library's policies, one line each). A function
-  of another module is judged by what its module's check published (`ast.CallFacts.unpoliced`, beside `waiting`: a kind
-  with no policy it sends, by its body or its calls), and refused at the call of it; the receiver's policy is read from
-  its kind's declaration, so the rule is the same where the send is written in another module. A kind is posted where a post
+  `Keep` included when written (`E3957`, with the menu of the library's policies, one line each). The error stands at the
+  post, which lets the source in, once for each kind with no policy that the posted kind's handler reaches, in the order of the kinds'
+  names: several sends of one kind are one error, since one line at the kind mends them all, and two posts whose handlers reach one send
+  are two. It names the kind, and the function that sends it, or the first of another module that is called on the way. A function
+  of another module is judged by what its module's check published (`ast.CallFacts.unpoliced`, beside `waiting`: every kind
+  with no policy it sends, by its body or its calls); the receiver's policy is read from
+  its kind's declaration, so neither the rule nor the place and count of its errors turns on the modules that the sends lie in. A kind is posted where a post
   names it, as a case of the union (`Sup.Message.childStopped(id)`) or, for a value of any other form, every case of the
-  union; a post of a kind of another module is refused at the post. Only the first hop needs a policy: a send in the
+  union. Only the first hop needs a policy: a send in the
   handler of a first hop's kind is a second hop and needs none, and the posted kind itself names none (the runtime
   coalesces its posts). `E3948` and `busy` apply to a first hop's policy as to any. A function value passed to a call is
   judged where it is written, as for waits (the bullet "Holders never wait"): a closure's sends are the handler's own, and
@@ -4122,8 +4144,9 @@ maxon's surface, on the records of the service table, behaviours and green threa
   which a router of routes does (`E3221` refuses a call through any other interface). It does not make the type that
   implements the interface a service: the type is declared with `type` as ever (or is an `enum` or a `union`), and nobody
   spawns it. Only the methods that meet a requirement are held to the rules; the type's other methods are not, unless a
-  requirement's method calls one. At each conformance, checked in the module that declares it once its bodies are checked,
-  each such method (the type's own, or one that an extension adds; one of another module is judged at the conformance by
+  requirement's method calls one. At each conformance, checked in the module that declares it once its bodies are checked, and
+  refused there (at the type's name, or the extension's) whichever module declares the method,
+  each such method (the type's own, or one that an extension adds; one of another module is judged by
   what its module published, `ast.CallFacts.waiting`, `unseen`, which says a wait on another party is a call the check cannot
   see into, so that the method is refused for that in the words of the rule it breaks, and `unpoliced`):
   - waits on no other party: it keeps no reply, starts no service whose factory throws, and calls no function that may
@@ -4133,7 +4156,8 @@ maxon's surface, on the records of the service table, behaviours and green threa
     service, or of a method of a type parameter that stays one is `E3221`, as it is in a message; a call through an interface
     that requires service is not one. A method that breaks this rule and the one before is refused for this one, whichever its
     walk meets first;
-  - sends only kinds that name a policy, `@policy Keep` among them (`E3957`, at the send, as for a posted kind's first hop):
+  - sends only kinds that name a policy, `@policy Keep` among them (`E3957`, once at each conformance for each kind, as for a posted
+    kind's first hops at the post):
     its own sends, those of the module's functions it calls, and, for a function of another module, what that module
     published. A send through an `I.handle` names no policy and is refused.
 
@@ -4416,7 +4440,10 @@ maxon's surface, on the records of the service table, behaviours and green threa
   **A call of a generic is judged at the type arguments it gives**, each instance apart: a call through a bound of a type
   parameter (`key.hash()`) is a call of the type argument's method, so a message that calls `pick with Calm` and
   `pick with Busy` is refused for the second where `Busy`'s method waits on another party, and one that stays a type
-  parameter is a call the check cannot see. The method is the one that the type's conformance gives, for a frozen value that of
+  parameter is a call the check cannot see. The check follows the body of a generic once all the same, at its own type
+  parameters: what it finds of it is what the generic may wait for whatever they are, and the calls that it and all it calls
+  make through their bounds, which each call of it resolves at the type arguments it gives, one of another module and one in a
+  cycle of calls alike (`check/publication.maxon`). The method is the one that the type's conformance gives, for a frozen value that of
   what it holds. One walk of what each function runs gives both this verdict, which stops at
   the first call the check cannot see, and the sends of kinds with no policy that it reaches, in full ("Fed from outside");
   a send of a kind that names a policy may wait for the policy's admit, on no other party, and adds nothing to the walk.

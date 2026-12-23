@@ -1,0 +1,320 @@
+// Which of the things that a function finds by the calls that its walk left (leftcalls.maxon) it is refused for: the first in the order
+// of its calls. What a function finds at all, settleLeft says in whatever order it settles; the one that is named is chosen here, and
+// must be the same however the program is split into modules and in whatever order its functions are declared. So a call finds what its
+// callee finds by itself, at the callee's own type parameters, and then what the calls through the callee's bounds find at the type
+// arguments given, those in the order that following the callee's calls meets them in (boundorder.maxon): the module of the caller and any
+// other know both.
+//
+// A call of a function that calls the caller again, in however many calls, one that a bound leads to included, counts after the others:
+// what the functions of such a cycle (addCycles) find is the first that each does by itself and by its calls of functions outside it, and
+// for one that finds none so, what is found so by the first of them by its declared name (settleCycle). So each call of a cycle is
+// followed once, however many of its functions are asked.
+
+// FirstFind is what was found first, where anything was: a cause of a wait on another party or an entry the target lacks, by
+// the goal of the walk.
+type FirstFind
+	var found as bool
+	var why as ast.PartyWhy
+	var entry as Option with String
+
+	static function none() returns FirstFind
+		return FirstFind{found: false, why: ast.PartyWhy.none(), entry: Option.none}
+	end 'none'
+
+	static function cause(why ast.PartyWhy) returns FirstFind
+		var find = FirstFind.none()
+		find.found = why.cause != ast.PartyCause.noCause
+		find.why = why.clone()
+		return find
+	end 'cause'
+
+	// reached is the entry, where it is one.
+	static function reached(entry Option with String) returns FirstFind
+		var find = FirstFind.none()
+		find.found = entry.isSome()
+		find.entry = entry.clone()
+		return find
+	end 'reached'
+
+	// ofWalk is what the walk found.
+	static function ofWalk(walk WaitWalk) returns FirstFind
+		if not walk.finds() then return FirstFind.none()
+		return match walk.goal 'goal'
+			verdict gives FirstFind.cause(walk.why)
+			firstEntry gives FirstFind.reached(walk.metEntry)
+			sends or
+			functions gives FirstFind.none()
+		end 'goal'
+	end 'ofWalk'
+
+	// calledAt is the find where a call at the depth called runs what found it.
+	function calledAt(called ast.CallDepth) returns FirstFind
+		var find = self.clone()
+		find.why.depth = called.before(self.why.depth)
+		return find
+	end 'calledAt'
+
+	// liesAt is the find where it lies at past from what found it, if that does not say where.
+	function liesAt(past ast.CallDepth) returns FirstFind
+		var find = self.clone()
+		find.why.depth = self.why.depth.before(past)
+		return find
+	end 'liesAt'
+end 'FirstFind'
+
+// FirstFinds is what each node of a LeftGraph that was asked finds first. unseen is whether only a call the check cannot see is looked
+// for, and not any cause of a wait on another party.
+type FirstFinds
+	var found as table.IntMap with FirstFind
+	var unseen as bool
+
+	static function new() returns FirstFinds
+		return FirstFinds{found: table.IntMap.new(), unseen: false}
+	end 'new'
+end 'FirstFinds'
+
+// FirstSearch is the following of the calls that one node left: the type parameters that a call through a bound of is none of its finds,
+// the epoch of its walks (InstanceMemo), or 0 before the first, and the calls met, by the key of the instance.
+type FirstSearch
+	var params as ast.TypeIDList
+	var epoch as WalkEpoch
+	var met as BoolIntMap
+	// witnessOnly is how its walks take an entry (WaitWalk.witnessOnly).
+	var witnessOnly as bool
+	// cycle is the node's cycle (LeftNode.cycle), or noPlace.
+	var cycle as Count
+	// made is LeftNode.made of the node.
+	var made as MadeTypes
+
+	static function make(consumes params ast.TypeIDList, witnessOnly bool, cycle Count) returns FirstSearch
+		return FirstSearch{params: params, epoch: 0 as WalkEpoch, met: BoolIntMap.new(), witnessOnly: witnessOnly, cycle: cycle, made: MadeTypes.new()}
+	end 'make'
+
+	// meets is whether the search meets the call of key for the first time, which it notes.
+	function meets(mutates self, key InstanceKey) returns bool
+		if self.met.has(key as Count) then return false
+		self.met.insert(key as Count, value: true)
+		return true
+	end 'meets'
+
+	// starts starts the walk on one more call of the search.
+	function starts(mutates self, unseen bool, mutates walk WaitWalk)
+		walk.begin(self.params)
+		if self.epoch == 0 'first'
+			walk.instances.madeBefore(self.made)
+			self.epoch = walk.instances.epoch
+		end 'first'
+		walk.instances.resume(self.epoch)
+		walk.looksPast = true
+		walk.endsAtWait = not unseen
+		walk.witnessOnly = self.witnessOnly
+	end 'starts'
+end 'FirstSearch'
+
+// firstOfNode is what the node g of the graph finds first.
+function firstOfNode(c Checker, p ast.Project, mutates ms ast.ModuleState, g Count, mutates graph LeftGraph, mutates walk WaitWalk) returns FirstFind
+	if not mayFind(table.itemAt(graph.nodes, at: g), graph: graph) then return FirstFind.none()
+	if graph.firsts.found.has(g) then return graph.firsts.found.expect(g, what: "the first find of a node").clone()
+	let cycle = table.itemAt(graph.nodes, at: g).cycle
+	if cycle == noPlace then return firstAlone(c, p: p, ms: ms, g: g, graph: graph, walk: walk)
+	settleCycle(c, p: p, ms: ms, members: table.itemAt(graph.cycles, at: cycle).clone(), graph: graph, walk: walk)
+	return graph.firsts.found.expect(g, what: "the first find of a node of a cycle").clone()
+end 'firstOfNode'
+
+// firstAlone is what the node g finds first by itself and by its calls of nodes outside its cycle, which it keeps.
+function firstAlone(c Checker, p ast.Project, mutates ms ast.ModuleState, g Count, mutates graph LeftGraph, mutates walk WaitWalk) returns FirstFind
+	let find = firstOfCalls(c, p: p, ms: ms, g: g, params: table.itemAt(graph.nodes, at: g).params.clone(), graph: graph, walk: walk)
+	graph.firsts.found.insert(g, value: find.clone())
+	return find
+end 'firstAlone'
+
+// settleCycle settles what each of members, the nodes of a cycle, finds first.
+function settleCycle(c Checker, p ast.Project, mutates ms ast.ModuleState, members table.Places, mutates graph LeftGraph, mutates walk WaitWalk)
+	var best = FirstFind.none()
+	var from = noPlace
+	for g in members 'members'
+		if not mayFind(table.itemAt(graph.nodes, at: g), graph: graph) then continue 'members'
+		let find = firstAlone(c, p: p, ms: ms, g: g, graph: graph, walk: walk)
+		if not find.found then continue 'members'
+		if from != noPlace and not rootBefore(p, ms: ms, root: table.itemAt(graph.nodes, at: g).root, other: table.itemAt(graph.nodes, at: from).root) then continue 'members'
+		from = g
+		best = find.clone() if graph.isOpen else find.liesAt(ast.CallDepth.pastUnnamed)
+	end 'members'
+	for g in members 'share'
+		if graph.firsts.found.has(g) and not graph.firsts.found.expect(g, what: "the first find of a node").found then graph.firsts.found.insert(g, value: best.clone())
+	end 'share'
+end 'settleCycle'
+
+// rootBefore is whether root stands before other in the order that a cycle is settled by: a function by its declared name, and stored
+// code after every function, in the order it is written.
+function rootBefore(p ast.Project, ms ast.ModuleState, root JudgedRoot, other JudgedRoot) returns bool
+	return match root 'root'
+		function(fn) gives match other 'other'
+			function(otherFn) gives declaredBefore(p, ms: ms, f: fn, other: otherFn)
+			stored(_) gives true
+		end 'other'
+		stored(code) gives match other 'other'
+			function(_) gives false
+			stored(otherCode) gives code.node < otherCode.node
+		end 'other'
+	end 'root'
+end 'rootBefore'
+
+// mayFind is whether what was settled of the node leaves it anything to find.
+function mayFind(node LeftNode, graph LeftGraph) returns bool
+	if graph.goal != WalkGoal.verdict then return node.ended
+	return isSought(node.why, graph: graph)
+end 'mayFind'
+
+// isSought is whether why is a cause that the graph looks for.
+function isSought(why ast.PartyWhy, graph LeftGraph) returns bool
+	return why.cause == ast.PartyCause.callUnseen or (not graph.firsts.unseen and why.cause != ast.PartyCause.noCause)
+end 'isSought'
+
+// firstOfCalls is what the node g finds first, in the order of its calls: by itself, or by the calls left before it met that
+// (LeftNode.itselfAfter).
+function firstOfCalls(c Checker, p ast.Project, mutates ms ast.ModuleState, g Count, consumes params ast.TypeIDList, mutates graph LeftGraph, mutates walk WaitWalk) returns FirstFind
+	var itself = table.itemAt(graph.nodes, at: g).itself.clone()
+	if graph.goal == WalkGoal.verdict and not isSought(itself.why, graph: graph) then itself = FirstFind.none()
+	var search = FirstSearch.make(params, witnessOnly: false, cycle: table.itemAt(graph.nodes, at: g).cycle)
+	search.made = table.itemAt(graph.nodes, at: g).made.clone()
+	var i = 0 as Count
+	while i < table.itemAt(graph.nodes, at: g).left.count() 'left'
+		if itself.found and i >= table.itemAt(graph.nodes, at: g).itselfAfter then return itself
+		let call = table.itemAt(table.itemAt(graph.nodes, at: g).left, at: i).clone()
+		let find = firstOfCallee(c, p: p, ms: ms, call: call, search: search, graph: graph, walk: walk)
+		if find.found then return find
+		i = table.successor(i)
+	end 'left'
+	return itself
+end 'firstOfCalls'
+
+// meetsCall is whether call is one that the search follows and meets for the first time. A boxed one runs nothing that is found.
+function meetsCall(c Checker, p ast.Project, ms ast.ModuleState, call LeftCall, mutates search FirstSearch, graph LeftGraph, mutates walk WaitWalk) returns bool
+	if call.isBoxed() or (graph.isOpen and not isOpenCall(c, p: p, ms: ms, call: call, walk: walk)) then return false
+	return search.meets(leftCallKey(walk.instances, call: call))
+end 'meetsCall'
+
+// firstOfCallee is what the callee of call finds first: what it does by itself, by its node or as its module published it, and then what
+// the calls through its bounds find.
+function firstOfCallee(c Checker, p ast.Project, mutates ms ast.ModuleState, call LeftCall, mutates search FirstSearch, mutates graph LeftGraph, mutates walk WaitWalk) returns FirstFind
+	if not meetsCall(c, p: p, ms: ms, call: call, search: search, graph: graph, walk: walk) then return FirstFind.none()
+	let depth = depthOfCall(p, ms: ms, call: call, walk: walk)
+	let node = nodeOfCall(c, p: p, ms: ms, call: call, graph: graph, walk: walk)
+	var itself = FirstFind.none()
+	if node != noPlace 'own'
+		// What one of the same cycle finds by itself, settleCycle asks of it.
+		if search.cycle == noPlace or table.itemAt(graph.nodes, at: node).cycle != search.cycle then itself = firstOfNode(c, p: p, ms: ms, g: node, graph: graph, walk: walk)
+	end 'own' else 'published'
+		search.starts(graph.firsts.unseen, walk: walk)
+		notePublished(c, p: p, ms: ms, call: call, walk: walk)
+		itself = FirstFind.ofWalk(walk)
+	end 'published'
+	if itself.found then return itself.calledAt(depth)
+	let bounds = boundsOfCall(c, p: p, ms: ms, call: call, graph: graph, walk: walk)
+	return firstOfBounds(c, p: p, ms: ms, bounds: bounds, ran: ranBy(call), depth: depth, search: search, graph: graph, walk: walk)
+end 'firstOfCallee'
+
+// firstOfLeft is what the calls left find first.
+function firstOfLeft(c Checker, p ast.Project, mutates ms ast.ModuleState, left LeftCalls, mutates search FirstSearch, mutates graph LeftGraph, mutates walk WaitWalk) returns FirstFind
+	for call in left 'left'
+		let find = firstOfCallee(c, p: p, ms: ms, call: call, search: search, graph: graph, walk: walk)
+		if find.found then return find
+	end 'left'
+	return FirstFind.none()
+end 'firstOfLeft'
+
+// reachAt walks from the method that meets bound, a call through a bound of the type parameters params of the callee of ran, at the type
+// arguments that ran gives, and is the calls that the walk left.
+function reachAt(c Checker, p ast.Project, mutates ms ast.ModuleState, bound ast.BoundCall, params ast.TypeIDList, ran RanCall, mutates walk WaitWalk) returns LeftCalls
+	walk.witnessDepth = 1 if ran.witnessed else 0
+	walk.chain = ran.chain.clone()
+	_ = boundReach(c, p: p, ms: ms, generics: params, place: ran.callee, bound: bound, given: ran.args, at: ran.at, boxed: false, walk: walk)
+	return exchange(walk.left, value: LeftCalls.create(0))
+end 'reachAt'
+
+// firstOfBounds is what the calls bounds of the callee of ran, a call at depth, find first at the type arguments it gives, each
+// by the method that meets it there: what the calls which the walk of that left find, and then what the walk does.
+function firstOfBounds(c Checker, p ast.Project, mutates ms ast.ModuleState, bounds CalleeBounds, ran RanCall, depth ast.CallDepth, mutates search FirstSearch, mutates graph LeftGraph, mutates walk WaitWalk) returns FirstFind
+	for (i, bound) in bounds.calls.enumerated() 'bounds'
+		if bound.role.isBoxed() and graph.goal != WalkGoal.firstEntry then continue 'bounds'
+		search.starts(graph.firsts.unseen, walk: walk)
+		let left = reachAt(c, p: p, ms: ms, bound: bound, params: bounds.params, ran: ran, walk: walk)
+		let itself = FirstFind.ofWalk(walk)
+		let called = depth.before(bounds.lies.clone() if table.itemAt(bounds.past, at: i as Count) else ast.CallDepth.within)
+		let find = firstOfLeft(c, p: p, ms: ms, left: left, search: search, graph: graph, walk: walk)
+		if find.found then return find.calledAt(called)
+		if itself.found then return itself.calledAt(called)
+	end 'bounds'
+	return FirstFind.none()
+end 'firstOfBounds'
+
+// notePublished notes in the walk what the module of the callee of call published that it finds by itself, short of a call nested too
+// deep and past one.
+function notePublished(c Checker, p ast.Project, ms ast.ModuleState, call LeftCall, mutates walk WaitWalk)
+	let ran = ranBy(call)
+	walk.witnessDepth = 1 if ran.witnessed else 0
+	match call 'call'
+		own(_, _, _, _, _) then panic("check: a call of the module has no node")
+		other(fn, _, _, _, _, _) then notePublishedFunction(c, p: p, ms: ms, fn: fn, walk: walk)
+		stored(code, _, _, _, _) then notePublishedStored(c, p: p, code: code, walk: walk)
+	end 'call'
+end 'notePublished'
+
+function notePublishedFunction(c Checker, p ast.Project, ms ast.ModuleState, fn ast.FuncID, mutates walk WaitWalk)
+	let module = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).module
+	let intrinsic = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).intrinsic
+	if intrinsic != ast.Intrinsic.intrNone 'builtIn'
+		if walk.goal == WalkGoal.verdict then _ = noteBuiltIn(intrinsic, f: fn, walk: walk)
+		return
+	end 'builtIn'
+	if walk.goal == WalkGoal.verdict then _ = notedPublished(c, p: p, module: module, f: fn, walk: walk)
+	if module == diag.stdlibID then return
+	if walk.goal == WalkGoal.firstEntry then walk.meets(publishedEntry(c, p: p, ms: ms, f: fn, walk: walk))
+	notePublishedPast(publishedFacts(c, p: p, module: module).past, key: fn as Count, place: fn, walk: walk)
+end 'notePublishedFunction'
+
+function notePublishedStored(c Checker, p ast.Project, code ast.StoredCode, mutates walk WaitWalk)
+	let facts = publishedFacts(c, p: p, module: code.module)
+	let node = code.node as Count
+	match walk.goal 'goal'
+		verdict then _ = noteStoredWait(c, p: p, code: code, walk: walk)
+		firstEntry then walk.meets(entryIn(facts.storedMissingEntry, key: node))
+		sends or
+		functions then break
+	end 'goal'
+	notePublishedPast(facts.storedPast, key: node, place: code.declaredBy, walk: walk)
+end 'notePublishedStored'
+
+// notePublishedPast notes, for a verdict, the wait on another party that facts hold at key past a call nested too deep.
+function notePublishedPast(facts ast.PastFactsMap, key Count, place ast.FuncID, mutates walk WaitWalk)
+	if walk.goal != WalkGoal.verdict then return
+	var slot as Count
+	if facts.find(key, slot: slot) and facts.valueAt(slot).waits then _ = notedPast(facts.valueAt(slot), place: place, walk: walk)
+end 'notePublishedPast'
+
+// causeOfRoot is why the node g, judged as a held root, waits on another party, where it finds a cause only past the calls it left: a
+// call through a bound of its own type parameters is then one the check cannot see.
+function causeOfRoot(c Checker, p ast.Project, mutates ms ast.ModuleState, g Count, mutates graph LeftGraph, mutates walk WaitWalk) returns Option with ast.PartyWhy
+	let unseen = table.itemAt(graph.nodes, at: g).why.cause == ast.PartyCause.callUnseen
+	if unseen or table.itemAt(graph.nodes, at: g).callsPastBound() 'unseen'
+		let find = searchRoot(c, p: p, ms: ms, g: g, graph: graph, walk: walk)
+		if find.found then return Option.some(find.why.clone())
+	end 'unseen'
+	if table.itemAt(graph.nodes, at: g).why.cause == ast.PartyCause.noCause then return Option.none
+	graph.firsts.unseen = unseen
+	return Option.some(firstOfNode(c, p: p, ms: ms, g: g, graph: graph, walk: walk).why.clone())
+end 'causeOfRoot'
+
+// searchRoot is the first call the check cannot see that the calls of the node g, a held root, lead to.
+function searchRoot(c Checker, p ast.Project, mutates ms ast.ModuleState, g Count, mutates graph LeftGraph, mutates walk WaitWalk) returns FirstFind
+	graph.firsts.unseen = true
+	return firstOfCalls(c, p: p, ms: ms, g: g, params: ast.TypeIDList.create(0), graph: graph, walk: walk)
+end 'searchRoot'
+
+// pastEntry is the first entry the target lacks that the calls the walk left reach.
+function pastEntry(c Checker, p ast.Project, mutates ms ast.ModuleState, mutates graph LeftGraph, mutates walk WaitWalk) returns Option with String
+	let left = exchange(walk.left, value: LeftCalls.create(0))
+	var search = FirstSearch.make(ast.TypeIDList.create(0), witnessOnly: walk.witnessOnly, cycle: noPlace)
+	return firstOfLeft(c, p: p, ms: ms, left: left, search: search, graph: graph, walk: walk).entry.clone()
+end 'pastEntry'

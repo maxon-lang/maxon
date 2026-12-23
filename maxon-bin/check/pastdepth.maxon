@@ -1,557 +1,36 @@
 // What the walks of the wait inference (waits.maxon) find past the calls whose type arguments nest too deep for an instance to be
-// made (ast.argsNestTooDeep). What such a call runs is judged at its own type parameters, as the module that declares it publishes it for
-// the others (ast.PastFacts), and every held root is judged by it, one with type parameters too. A root is refused for a message that
-// nobody sends, and for a call that never runs, where the wait lies within that depth, so a wait past it makes neither legal; and where
-// the walk of a generic is cut hangs on how the program is split into functions and modules, which must not change the verdict. The
-// depth itself is the instance finder's to refuse (E3906).
+// made (ast.nestsTooDeep), as a call is written: types that nest so deep only by growing from call to call are met by no walk, since each
+// follows a body at its own type parameters. What such a call runs is judged by what was found of it, and kept apart (ast.PastFacts), for
+// the words of an error; every held root is judged by it, one with type parameters too. A root is refused for a message that
+// nobody sends, and for a call that never runs, where the wait lies within that depth, so a wait past it makes neither legal. The depth
+// itself is the instance finder's to refuse (E3906).
 //
 // What a function reaches past such calls does not depend on who calls it, so it is found once for each function of the module, from
-// the calls that the walk of its publication left (WaitWalk.left): a graph of those calls is settled (settleLeft), each
-// function giving what it finds to those that call it so, until none gives more. Which of several finds a function is refused for is
-// chosen apart (pastfirst.maxon), since the order that the graph settles in says nothing of the program. The walks from the held roots
-// read what was found (Checker.pastCauses, pastSends).
+// the calls that the walk of its publication left (leftcalls.maxon), those of a function that itself reaches past one among them. The
+// walks from the held roots read what was found (Checker.pastCauses, pastSends).
 
-// PastCall is what a walk leaves: a call of a function of the module (own) or of another, or stored code, at type arguments that nest
-// too deep, or whose facts hold any past such a call. witnessed is whether the walk was in a function of the library that it entered
-// by a witness (WaitWalk.witnessDepth), and past where the calls lie that a call of the module stands for (leaveBy).
-union PastCall
-	own(fn ast.FuncID, args ast.TypeIDList, at ast.NodeID, past ast.CallDepth)
-	other(fn ast.FuncID, args ast.TypeIDList, at ast.NodeID, witnessed bool)
-	stored(code ast.StoredCode, args ast.TypeIDList, at ast.NodeID, witnessed bool)
-end 'PastCall'
-
-typealias PastCalls = Array with PastCall
-
-typealias PastLeft = table.IntMap with PastCalls
-
-// PastSends is a send of a kind with no policy by the function that makes it.
-export typealias PastSends = table.IntMap with UnpolicedSend
-
-// PastRoot is what a PastNode is of: a function or stored code of the module, or the calls that the walk of one call left.
-union PastRoot
-	function(fn ast.FuncID)
-	stored(code ast.StoredCode)
-	calls
-end 'PastRoot'
-
-// noPlace is the place of a call left that leaves nothing more to judge: one met before, and one of another module, which is judged
-// where it is met.
-let noPlace = 9223372036854775807 as Count
-
-enum BoundOrdering
-	unordered
-	// started is while the calls of the node are followed for it.
-	started
-	ordered
-	// looped is of a node whose calls lead to a cycle that they close only through a bound or stored code.
-	looped
-end 'BoundOrdering'
-
-// PastNode is what is found so far of one PastRoot, at its own type parameters, params.
-type PastNode
-	var root as PastRoot
-	var params as ast.TypeIDList
-	// left are the calls it leaves, callees the node each calls, or noPlace, and judged how many of the bound calls of that node were
-	// judged at the type arguments the call gives; these two hold the calls met so far. seen are the calls met, by the key of the
-	// instance.
-	var left as PastCalls
-	// begun is how many it left itself, before those that its calls through bounds did.
-	var begun as Count
-	var callees as table.Places
-	var judged as table.Places
-	var seen as BoolIntMap
-	// bounds are the calls it makes through the bounds of params, the first direct of them short of any call left.
-	var bounds as ast.BoundCallList
-	var direct as Count
-	// order are bounds in their order (boundorder.maxon), once ordering says so, and shortBounds how the walk of it met the first ones.
-	var order as ast.BoundCallList
-	var ordering as BoundOrdering
-	var shortBounds as ShortBounds
-	// ended is whether it has what the goal looks for first (WaitWalk.finds), and short whether it has it short of any call left: a
-	// send of a kind with no policy, sent; an entry the target lacks; or a call the check cannot see, which is one cause of a wait on
-	// another party. why is the cause it has of such a wait, whichever was met first of those that go before the others, and shortWhy the
-	// one it has short of any call left.
-	var ended as bool
-	var short as bool
-	var why as ast.PartyWhy
-	var shortWhy as ast.PartyWhy
-	var sent as UnpolicedSend
-	// boxes is whether it puts a value that a type parameter builds in an interface (keepPastBoxes).
-	var boxes as bool
-	// walked is whether what it reaches short of the calls left is known, and witnessOnly how its own walk takes an entry
-	// (WaitWalk.witnessOnly).
-	var walked as bool
-	var witnessOnly as bool
-	// epoch is the epoch of the walks of the node (InstanceMemo), or 0 before the first.
-	var epoch as WalkEpoch
-	// callers are the nodes that call it, and queued whether it is to be settled again.
-	var callers as table.Places
-	var queued as bool
-	// cycle is the number of the cycle the function is in (PastCycles), or noPlace.
-	var cycle as Count
-
-	static function make(consumes root PastRoot, consumes params ast.TypeIDList) returns PastNode
-		return PastNode{root: root, params: params, left: PastCalls.create(0), begun: 0, callees: table.Places.create(0), judged: table.Places.create(0), seen: BoolIntMap.new(), bounds: ast.BoundCallList.create(0), direct: 0, order: ast.BoundCallList.create(0), ordering: BoundOrdering.unordered, shortBounds: ShortBounds.none(), ended: false, short: false, why: ast.PartyWhy.none(), shortWhy: ast.PartyWhy.none(), sent: UnpolicedSend.make(0 as ast.NodeID, kind: ast.noFunc, via: ast.noFunc), boxes: false, walked: true, witnessOnly: true, epoch: 0 as WalkEpoch, callers: table.Places.create(0), queued: false, cycle: noPlace}
-	end 'make'
-
-	// argFor is the type argument of args that the call gives the type parameter param.
-	function argFor(param ast.TypeID, args ast.TypeIDList) returns ast.TypeID
-		return argOf(param, generics: params, args: args)
-	end 'argFor'
-
-	// meets notes the callee of the next call to be met.
-	function meets(mutates self, callee Count)
-		self.callees.push(callee)
-		self.judged.push(0)
-	end 'meets'
-
-	// starts gives the node bound calls that it makes short of the calls it leaves.
-	function starts(mutates self, given ast.BoundCallList)
-		for bound in given 'bounds'
-			if bound.role.isBoxed() then self.boxes = true
-			self.bounds.push(bound.clone())
-		end 'bounds'
-		self.direct = self.bounds.count()
-	end 'starts'
-
-	// goesOnPast gives the node all its bound calls in their order, as another graph found them.
-	function goesOnPast(mutates self, given ast.BoundCallList)
-		for bound in given 'bounds'
-			if not holdsAmongFirst(direct, bounds: self.bounds, bound: bound) then self.bounds.push(bound.clone())
-		end 'bounds'
-		self.order = given.clone()
-		self.ordering = BoundOrdering.ordered
-	end 'goesOnPast'
-
-	// absorb gives the node what the walk found.
-	function absorb(mutates self, mutates walk WaitWalk)
-		if walk.left.count() > 0 then self.left.append(exchange(walk.left, value: PastCalls.create(0)))
-		if walk.boxes then self.boxes = true
-		for bound in walk.unresolved 'bounds'
-			if not holdsBoundCall(self.bounds, bound: bound) then self.bounds.push(bound.clone())
-		end 'bounds'
-		walk.unresolved.truncate(0)
-		walk.unresolvedAfter.truncate(0)
-		self.why.noteFrom(walk.why)
-		if walk.finds() then self.ended = true
-	end 'absorb'
-
-	// takes gives the node a cause of a callee, and ends it where that ended.
-	function takes(mutates self, cause ast.PartyWhy, isOver bool)
-		self.why.noteFrom(cause)
-		if isOver then self.ended = true
-	end 'takes'
-
-	// lacks is whether callee, which the node calls, has what ends it or a cause of a wait on another party that the node has not.
-	function lacks(callee PastNode) returns bool
-		return (callee.ended and not ended) or (callee.why.cause != ast.PartyCause.noCause and why.cause == ast.PartyCause.noCause)
-	end 'lacks'
-
-	// endsWalk notes that the node was walked, so that what it holds is what it reaches short of the calls it leaves.
-	function endsWalk(mutates self)
-		self.walked = true
-		self.short = self.ended
-		self.shortWhy = self.why.clone()
-		self.direct = self.bounds.count()
-	end 'endsWalk'
-
-	function judges(mutates self, i Count)
-		table.countUp(self.judged, at: i)
-	end 'judges'
-
-	// endsPast is whether the node has what the goal looks for first, or its cause of a wait on another party, only past a call it
-	// leaves, and isPast whether it finds anything only there.
-	function endsPast() returns bool
-		return (ended and not short) or why.cause != shortWhy.cause
-	end 'endsPast'
-
-	function isPast() returns bool
-		return self.endsPast() or bounds.count() > direct
-	end 'isPast'
-
-	// callsPastBound is whether the node makes a call through a bound only past a call it leaves; a boxed one is no call.
-	function callsPastBound() returns bool
-		for i in direct upto bounds.count() 'past'
-			if not table.itemAt(bounds, at: i).role.isBoxed() then return true
-		end 'past'
-		return false
-	end 'callsPastBound'
-
-	// facts are what a publication of waits keeps of what the node finds only past a call it leaves, once its bound calls are ordered.
-	function facts() returns ast.PastFacts
-		let past = order.clone() if bounds.count() > direct else ast.BoundCallList.create(0)
-		return ast.PastFacts.make(self.endsPast(), unseen: self.endsPast() and why.cause == ast.PartyCause.callUnseen, boundCalls: past)
-	end 'facts'
-end 'PastNode'
-
-typealias PastNodes = Array with PastNode
-
-// PastHeld is the bound calls of the node at callee, for the calls of it that are judged one after another.
-type PastHeld
-	var callee as Count
-	var bounds as ast.BoundCallList
-
-	static function none() returns PastHeld
-		return PastHeld{callee: noPlace, bounds: ast.BoundCallList.create(0)}
-	end 'none'
-
-	function hold(mutates self, place Count, node PastNode)
-		if self.callee == place and self.bounds.count() == node.bounds.count() then return
-		self.callee = place
-		self.bounds = node.bounds.clone()
-	end 'hold'
-end 'PastHeld'
-
-// PastGraph is the calls left of a module for one goal: a node for each function and each stored code that leaves one or is called
-// by one. A publication gives what its walks left by the function (left) and by the node of stored code (storedLeft), once the
-// typing holds what each reaches short of them; a graph for the entries, which nothing is published of, walks each node.
-type PastGraph
-	var goal as WalkGoal
-	// whole is whether a node with type parameters goes on past what ends it, for the bound calls it makes past that.
-	var whole as bool
-	var nodes as PastNodes
-	var places as KeyPlaces
-	var storedPlaces as KeyPlaces
-	// storedCauses are why stored code waits on another party short of any call left, by its node, and sent and storedSent the first
-	// send that a function and stored code make so.
-	var storedCauses as ast.PartyCauses
-	var sent as PastSends
-	var storedSent as PastSends
-	var left as PastLeft
-	var storedLeft as PastLeft
-	// shortBounds and storedShortBounds are how those walks met the calls through the bounds of what they are from.
-	var shortBounds as ShortBoundsMap
-	var storedShortBounds as ShortBoundsMap
-	// epochs are the epochs of those walks, by the function, which its node goes on in, so that it follows no instance twice.
-	var epochs as KeyPlaces
-	var queue as table.Places
-	// firsts is what each node was chosen to find first, once the graph is settled.
-	var firsts as PastFirsts
-	var cycles as PastCycles
-
-	// forBoxes is a graph for the bound calls that the methods of witnesses make, which no entry met ends.
-	static function forBoxes() returns PastGraph
-		var graph = PastGraph.make(WalkGoal.firstEntry)
-		graph.whole = true
-		return graph
-	end 'forBoxes'
-
-	static function make(goal WalkGoal) returns PastGraph
-		return PastGraph{goal: goal, whole: goal == WalkGoal.verdict, nodes: PastNodes.create(0), places: KeyPlaces.new(), storedPlaces: KeyPlaces.new(), storedCauses: ast.PartyCauses.new(), sent: PastSends.new(), storedSent: PastSends.new(), left: PastLeft.new(), storedLeft: PastLeft.new(), shortBounds: ShortBoundsMap.new(), storedShortBounds: ShortBoundsMap.new(), epochs: KeyPlaces.new(), queue: table.Places.create(0), firsts: PastFirsts.new(), cycles: PastCycles.new()}
-	end 'make'
-
-	function isEmpty() returns bool
-		return left.isEmpty() and storedLeft.isEmpty()
-	end 'isEmpty'
-
-	// keepLeft keeps what the walk from the function f left, where it left any, which it notes in the walk (WaitWalk.leaves), and
-	// keepStoredLeft that from stored code at node.
-	function keepLeft(mutates self, f ast.FuncID, mutates walk WaitWalk)
-		if walk.left.count() == 0 then return
-		walk.leaves.insert(f as Count, value: true)
-		self.epochs.insert(f as Count, value: walk.instances.epoch as Count)
-		keepCallsLeft(self.left, short: self.shortBounds, key: f as Count, walk: walk)
-	end 'keepLeft'
-
-	function keepStoredLeft(mutates self, node ast.NodeID, mutates walk WaitWalk)
-		if walk.left.count() > 0 then keepCallsLeft(self.storedLeft, short: self.storedShortBounds, key: node as Count, walk: walk)
-	end 'keepStoredLeft'
-
-	function add(mutates self, consumes node PastNode) returns Count
-		let place = self.nodes.count()
-		let waits = not node.walked or node.left.count() > 0
-		self.nodes.push(node)
-		if waits then self.enqueue(place)
-		return place
-	end 'add'
-
-	// nodeToChange is the node at place, to be changed in place.
-	function nodeToChange(mutates self, place Count) returns borrowed PastNode
-		return try self.nodes.get(place) otherwise panic("check: a node past those of the graph")
-	end 'nodeToChange'
-
-	function enqueue(mutates self, place Count)
-		if table.itemAt(self.nodes, at: place).queued then return
-		self.nodeToChange(place).queued = true
-		self.queue.push(place)
-	end 'enqueue'
-
-	// called notes that the node caller calls the one at place, once for calls one after another.
-	function called(mutates self, place Count, caller Count)
-		let count = table.itemAt(self.nodes, at: place).callers.count()
-		if count > 0 and table.itemAt(table.itemAt(self.nodes, at: place).callers, at: table.predecessor(count)) == caller then return
-		self.nodeToChange(place).callers.push(caller)
-	end 'called'
-
-	// isOver is whether the node g has all it is settled for: it ended, and either the graph is not whole or it has no type parameter
-	// to make a bound call through.
-	function isOver(g Count) returns bool
-		return table.itemAt(self.nodes, at: g).ended and (not whole or table.itemAt(self.nodes, at: g).params.count() == 0)
-	end 'isOver'
-
-	// isJudged is whether the call at place i of the node g leaves nothing to judge.
-	function isJudged(g Count, i Count) returns bool
-		if i >= table.itemAt(self.nodes, at: g).callees.count() then return false
-		let callee = table.itemAt(table.itemAt(self.nodes, at: g).callees, at: i)
-		if callee == noPlace then return true
-		if table.itemAt(self.nodes, at: g).lacks(table.itemAt(self.nodes, at: callee)) then return false
-		if table.itemAt(self.nodes, at: callee).boxes and not table.itemAt(self.nodes, at: g).boxes then return false
-		return table.itemAt(table.itemAt(self.nodes, at: g).judged, at: i) == table.itemAt(self.nodes, at: callee).bounds.count()
-	end 'isJudged'
-end 'PastGraph'
-
-function keepCallsLeft(mutates left PastLeft, mutates short ShortBoundsMap, key Count, mutates walk WaitWalk)
-	if walk.unresolved.count() > 0 then short.insert(key, value: ShortBounds.of(walk))
-	left.insert(key, value: exchange(walk.left, value: PastCalls.create(0)))
-end 'keepCallsLeft'
-
-// keepBoxed adds to bounds the call of the requirement on the type parameter param as a boxed one, where they hold no call of it,
-// boxed or not.
-function keepBoxed(mutates bounds ast.BoundCallList, param ast.TypeID, requirement ast.FuncID)
-	let boxed = ast.BoundCall.make(param, requirement: requirement, role: ast.BoundRole.boxed)
-	if holdsBoundCall(bounds, bound: boxed) or holdsBoundCall(bounds, bound: ast.BoundCall.make(param, requirement: requirement, role: ast.BoundRole.call)) then return
-	bounds.push(boxed)
-end 'keepBoxed'
-
-function holdsBoundCall(bounds ast.BoundCallList, bound ast.BoundCall) returns bool
-	return holdsAmongFirst(bounds.count(), bounds: bounds, bound: bound)
-end 'holdsBoundCall'
-
-// holdsAmongFirst is whether bound is one of the first of bounds.
-function holdsAmongFirst(first Count, bounds ast.BoundCallList, bound ast.BoundCall) returns bool
-	for i in 0 upto first 'held'
-		if table.itemAt(bounds, at: i).isSame(bound) then return true
-	end 'held'
-	return false
-end 'holdsAmongFirst'
-
-// leaveCall leaves a call of fn at the type arguments args, entered at the node at. own is whether the module declares fn.
-function leaveCall(mutates walk WaitWalk, own bool, fn ast.FuncID, consumes args ast.TypeIDList, at ast.NodeID)
-	if not walk.looksPast then return
-	if own 'own'
-		walk.left.push(PastCall.own(fn, args: args, at: at, past: ast.CallDepth.within))
-		return
-	end 'own'
-	walk.left.push(PastCall.other(fn, args: args, at: at, witnessed: walk.witnessDepth > 0))
-end 'leaveCall'
-
-// leaveBy leaves one call of f, at the type arguments args, in place of the calls that the walk left in it, which it began at from. What f
-// finds past them is then found of f, wherever a walk follows it, as it is of a function of another module, which no walk follows.
-function leaveBy(p ast.Project, ms ast.ModuleState, f ast.FuncID, args ast.TypeIDList, at ast.NodeID, from WalkMark, mutates walk WaitWalk)
-	if f == walk.root or walk.judgesCycle or walk.left.count() <= from.left then return
-	if walk.goal != WalkGoal.verdict and walk.goal != WalkGoal.firstSend then return
-	var left = PastCalls.create(0)
-	while walk.left.count() > from.left 'left'
-		left.push(walk.left.pop())
-	end 'left'
-	let past = pastOfAll(p, ms: ms, left: left, first: left.count(), walk: walk)
-	walk.left.push(PastCall.own(f, args: args.clone(), at: at, past: past))
-	for i in from.unresolved upto walk.unresolved.count() 'met'
-		table.setItemAt(walk.unresolvedAfter, at: i, value: walk.left.count())
-	end 'met'
-end 'leaveBy'
-
-// pastOfAll is where what the first calls of left find lies: past the one that each names, or past one that is not named.
-function pastOfAll(p ast.Project, ms ast.ModuleState, left PastCalls, first Count, mutates walk WaitWalk) returns ast.CallDepth
+// pastOfAll is where what the first calls of left find past one nested too deep lies: past the one that each names, or past one that is
+// not named.
+function pastOfAll(p ast.Project, ms ast.ModuleState, left LeftCalls, first Count, mutates walk WaitWalk) returns ast.CallDepth
 	if first == 0 then return ast.CallDepth.pastUnnamed
-	var past = pastOfLeft(p, ms: ms, call: table.itemAt(left, at: 0), walk: walk)
+	var past = depthOfCall(p, ms: ms, call: table.itemAt(left, at: 0), walk: walk)
 	for i in 1 upto first 'left'
-		past = past.orOf(pastOfLeft(p, ms: ms, call: table.itemAt(left, at: i), walk: walk))
+		past = past.orOf(depthOfCall(p, ms: ms, call: table.itemAt(left, at: i), walk: walk))
 	end 'left'
-	return past
+	return match past 'depth'
+		past(callee) gives ast.CallDepth.past(callee)
+		within or
+		pastUnnamed gives ast.CallDepth.pastUnnamed
+	end 'depth'
 end 'pastOfAll'
-
-// pastOfLeft is where all lies that is found past the call left by a walk, or within where that says only that something does.
-function pastOfLeft(p ast.Project, ms ast.ModuleState, call PastCall, mutates walk WaitWalk) returns ast.CallDepth
-	let depth = depthOfCall(p, ms: ms, call: call, walk: walk)
-	return match call 'call'
-		own(_, _, _, past) gives depth.before(past)
-		other(_, _, _, _) gives depth
-		stored(_, _, _, _) gives depth
-	end 'call'
-end 'pastOfLeft'
-
-// leaveFirst keeps of f, which one walk from first judged with it (judgesAsOne), a call of first, which reaches what f does, and
-// notes in the walk that f leaves one.
-function leaveFirst(first ast.FuncID, f ast.FuncID, p ast.Project, ms ast.ModuleState, mutates graph PastGraph, mutates walk WaitWalk)
-	let at = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).nodeID
-	graph.left.insert(f as Count, value: PastCalls from [PastCall.own(first, args: ast.TypeIDList.create(0), at: at, past: ast.CallDepth.within)])
-	walk.leaves.insert(f as Count, value: true)
-end 'leaveFirst'
-
-// leaveStored is leaveCall for stored code.
-function leaveStored(mutates walk WaitWalk, code ast.StoredCode, args ast.TypeIDList, at ast.NodeID)
-	if walk.looksPast then walk.left.push(PastCall.stored(code.clone(), args: args.clone(), at: at, witnessed: walk.witnessDepth > 0))
-end 'leaveStored'
-
-// nodeOfFunction is the place in the graph of the function fn of the module, with what is known of it short of the calls it leaves.
-function nodeOfFunction(c Checker, p ast.Project, ms ast.ModuleState, fn ast.FuncID, mutates graph PastGraph) returns Count
-	let key = fn as Count
-	var slot as Count
-	if graph.places.find(key, slot: slot) then return graph.places.valueAt(slot)
-	var node = PastNode.make(PastRoot.function(fn), params: genericsOf(p, ms: ms, f: fn))
-	var published as Count
-	if c.typing.facts.boundCalls.find(key, slot: published) and graph.goal != WalkGoal.firstEntry then node.starts(c.typing.facts.boundCalls.valueAt(published))
-	startNode(graph.goal, key: key, waits: c.typing.facts.waiting.getOr(key, fallback: ast.Waiting.waitsNever) == ast.Waiting.waitsOnParty, causes: c.typing.partyCauses, sent: graph.sent, past: c.typing.facts.past, left: graph.left, node: node)
-	var walkedIn as Count
-	if graph.epochs.find(key, slot: walkedIn) then node.epoch = try graph.epochs.valueAt(walkedIn) as WalkEpoch otherwise panic("check: an epoch past those of a memo")
-	if graph.shortBounds.has(key) then node.shortBounds = graph.shortBounds.remove(key).unwrap()
-	node.cycle = graph.cycles.numbers.getOr(key, fallback: noPlace)
-	let place = graph.add(node)
-	graph.places.insert(key, value: place)
-	return place
-end 'nodeOfFunction'
-
-// nodeOfStored is nodeOfFunction for stored code of the module.
-function nodeOfStored(c Checker, code ast.StoredCode, mutates graph PastGraph) returns Count
-	let key = code.node as Count
-	var slot as Count
-	if graph.storedPlaces.find(key, slot: slot) then return graph.storedPlaces.valueAt(slot)
-	var node = PastNode.make(PastRoot.stored(code.clone()), params: code.params.clone())
-	var published as Count
-	if c.typing.facts.storedBoundCalls.find(key, slot: published) and graph.goal != WalkGoal.firstEntry then node.starts(c.typing.facts.storedBoundCalls.valueAt(published))
-	startNode(graph.goal, key: key, waits: c.typing.facts.storedWaiting.getOr(key, fallback: ast.Waiting.waitsNever) == ast.Waiting.waitsOnParty, causes: graph.storedCauses, sent: graph.storedSent, past: c.typing.facts.storedPast, left: graph.storedLeft, node: node)
-	if graph.storedShortBounds.has(key) then node.shortBounds = graph.storedShortBounds.remove(key).unwrap()
-	let place = graph.add(node)
-	graph.storedPlaces.insert(key, value: place)
-	return place
-end 'nodeOfStored'
-
-// startNode starts the node at key, which holds the bound calls published of it, with what else the publications found of it: for a
-// verdict, whether it waits on another party (waits) and why (causes); for the sends its first (sent), and the bound calls that the
-// graph of the waits, which is settled before that of the sends, found past the calls left (past); and for both the calls that its
-// walk left. Nothing is published for the entries.
-function startNode(goal WalkGoal, key Count, waits bool, causes ast.PartyCauses, sent PastSends, past ast.PastFactsMap, mutates left PastLeft, mutates node PastNode)
-	node.walked = goal != WalkGoal.firstEntry
-	if not node.walked then return
-	let forSends = goal == WalkGoal.firstSend
-	if waits and not forSends then node.why = causes.expect(key, what: "the cause of a wait on another party").clone()
-	node.shortWhy = node.why.clone()
-	node.ended = sent.has(key) if forSends else node.why.cause == ast.PartyCause.callUnseen
-	node.short = node.ended
-	if node.ended and forSends then node.sent = sent.expect(key, what: "the first send").clone()
-	if left.has(key) and (not node.ended or forSends or node.params.count() > 0) then node.left = left.remove(key).unwrap()
-	node.begun = node.left.count()
-	if not forSends then return
-	let deep = past.expect(key, what: "what is past a call left").boundCalls.clone() if past.has(key) else ast.BoundCallList.create(0)
-	node.goesOnPast(node.bounds.clone() if deep.isEmpty() else deep)
-end 'startNode'
-
-// settleLeft settles the nodes of the graph, each again where one that it calls found more, until none does. The walk is begun at
-// each, with the functions it settled.
-function settleLeft(c Checker, p ast.Project, mutates ms ast.ModuleState, mutates graph PastGraph, mutates walk WaitWalk)
-	var next = 0 as Count
-	while next < graph.queue.count() 'queue'
-		let g = table.itemAt(graph.queue, at: next)
-		next = table.successor(next)
-		graph.nodeToChange(g).queued = false
-		settleNode(c, p: p, ms: ms, g: g, graph: graph, walk: walk)
-	end 'queue'
-	graph.queue.truncate(0)
-end 'settleLeft'
-
-function settleNode(c Checker, p ast.Project, mutates ms ast.ModuleState, g Count, mutates graph PastGraph, mutates walk WaitWalk)
-	let bounds = table.itemAt(graph.nodes, at: g).bounds.count()
-	let boxes = table.itemAt(graph.nodes, at: g).boxes
-	let ended = table.itemAt(graph.nodes, at: g).ended
-	let cause = table.itemAt(graph.nodes, at: g).why.cause
-	if graph.isOver(g) and table.itemAt(graph.nodes, at: g).walked then return
-	walk.begin(table.itemAt(graph.nodes, at: g).params)
-	walk.gathers = graph.whole and table.itemAt(graph.nodes, at: g).params.count() > 0
-	walk.why = table.itemAt(graph.nodes, at: g).why.clone()
-	if table.itemAt(graph.nodes, at: g).epoch == 0 then graph.nodeToChange(g).epoch = walk.instances.epoch
-	walk.instances.resume(table.itemAt(graph.nodes, at: g).epoch)
-	walk.looksPast = true
-	walk.settles = true
-	walk.witnessOnly = table.itemAt(graph.nodes, at: g).witnessOnly
-	if not table.itemAt(graph.nodes, at: g).walked then walkNode(c, p: p, ms: ms, g: g, graph: graph, walk: walk)
-	var i = 0 as Count
-	var held = PastHeld.none()
-	while i < table.itemAt(graph.nodes, at: g).left.count() and not graph.isOver(g) 'left'
-		if not graph.isJudged(g, i: i) then judgeLeft(c, p: p, ms: ms, g: g, i: i, held: held, graph: graph, walk: walk)
-		i = table.successor(i)
-	end 'left'
-	walk.settles = false
-	if table.itemAt(graph.nodes, at: g).ended == ended and table.itemAt(graph.nodes, at: g).why.cause == cause and table.itemAt(graph.nodes, at: g).bounds.count() == bounds and table.itemAt(graph.nodes, at: g).boxes == boxes then return
-	for k in 0 upto table.itemAt(graph.nodes, at: g).callers.count() 'callers'
-		graph.enqueue(table.itemAt(table.itemAt(graph.nodes, at: g).callers, at: k))
-	end 'callers'
-end 'settleNode'
-
-// walkNode walks from the node g, which nothing was published of, at its own type parameters.
-function walkNode(c Checker, p ast.Project, mutates ms ast.ModuleState, g Count, mutates graph PastGraph, mutates walk WaitWalk)
-	let root = table.itemAt(graph.nodes, at: g).root.clone()
-	_ = match root 'root'
-		function(fn) gives reach(c, p: p, ms: ms, fn: fn, args: genericsOf(p, ms: ms, f: fn), at: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).nodeID, walk: walk)
-		stored(code) gives followStored(c, p: p, ms: ms, code: code, args: code.params, at: code.node, walk: walk)
-		calls gives panic("check: the calls left of a walk are of no function that is walked")
-	end 'root'
-	graph.nodeToChange(g).absorb(walk)
-	graph.nodeToChange(g).endsWalk()
-end 'walkNode'
-
-// judgeLeft judges the call at place i that the node g leaves: one of another module, once, by what that module published of it
-// (pastOther), and one of a function or of stored code of the module by what is found of its node so far, each bound call of that at
-// the type argument the call gives it (boundAt).
-function judgeLeft(c Checker, p ast.Project, mutates ms ast.ModuleState, g Count, i Count, mutates held PastHeld, mutates graph PastGraph, mutates walk WaitWalk)
-	let call = table.itemAt(table.itemAt(graph.nodes, at: g).left, at: i).clone()
-	if i == table.itemAt(graph.nodes, at: g).callees.count() 'first'
-		let callee = meetLeft(c, p: p, ms: ms, g: g, call: call, graph: graph, walk: walk)
-		graph.nodeToChange(g).meets(callee)
-		if callee != noPlace then graph.called(callee, caller: g)
-	end 'first'
-	let callee = table.itemAt(table.itemAt(graph.nodes, at: g).callees, at: i)
-	if callee == noPlace then return
-	match call 'call'
-		own(fn, args, at, _) then judgeOwn(c, p: p, ms: ms, g: g, i: i, callee: callee, via: fn, args: args, at: at, held: held, graph: graph, walk: walk)
-		stored(code, args, at, _) then judgeOwn(c, p: p, ms: ms, g: g, i: i, callee: callee, via: code.declaredBy, args: args, at: at, held: held, graph: graph, walk: walk)
-		other(_, _, _, _) then panic("check: a call of another module is given a node of this one")
-	end 'call'
-end 'judgeLeft'
-
-// meetLeft is the node that call, which the node g leaves, calls, or noPlace for one met before and one of another module, which it
-// judges.
-function meetLeft(c Checker, p ast.Project, mutates ms ast.ModuleState, g Count, call PastCall, mutates graph PastGraph, mutates walk WaitWalk) returns Count
-	let key = pastCallKey(walk.instances, call: call)
-	if table.itemAt(graph.nodes, at: g).seen.has(key as Count) then return noPlace
-	graph.nodeToChange(g).seen.insert(key as Count, value: true)
-	let node = nodeOfCall(c, p: p, ms: ms, call: call, graph: graph, walk: walk)
-	if node != noPlace then return node
-	_ = match call 'elsewhere'
-		other(fn, args, at, witnessed) gives pastOther(c, p: p, ms: ms, fn: fn, args: args, at: at, witnessed: witnessed, walk: walk)
-		stored(code, args, at, witnessed) gives pastStored(c, p: p, ms: ms, code: code, args: args, at: at, witnessed: witnessed, walk: walk)
-		own(_, _, _, _) gives panic("check: a call of the module has no node")
-	end 'elsewhere'
-	walk.witnessDepth = 0
-	graph.nodeToChange(g).absorb(walk)
-	return noPlace
-end 'meetLeft'
-
-// pastCallKey is the key of the instance that call runs.
-function pastCallKey(mutates memo InstanceMemo, call PastCall) returns InstanceKey
-	return match call 'key'
-		own(fn, args, _, _) gives instanceKey(memo, f: fn, args: args)
-		other(fn, args, _, _) gives instanceKey(memo, f: fn, args: args)
-		stored(code, args, _, _) gives storedKey(memo, code: code, args: args)
-	end 'key'
-end 'pastCallKey'
-
-// nodeOfCall is the node of what call runs, or noPlace where the walk judges that by what was published of it (followsFacts).
-function nodeOfCall(c Checker, p ast.Project, ms ast.ModuleState, call PastCall, mutates graph PastGraph, walk WaitWalk) returns Count
-	return match call 'call'
-		own(fn, _, _, _) gives nodeOfFunction(c, p: p, ms: ms, fn: fn, graph: graph)
-		stored(code, _, _, _) gives nodeOfStored(c, code: code, graph: graph) if followsFacts(c, module: code.module, walk: walk) else noPlace
-		other(_, _, _, _) gives noPlace
-	end 'call'
-end 'nodeOfCall'
 
 // depthOfCall is where what a call left runs lies from the function that left it: past the call, where that nests too deep, and not where
 // it was left for what its callee leaves.
-function depthOfCall(p ast.Project, ms ast.ModuleState, call PastCall, mutates walk WaitWalk) returns ast.CallDepth
+function depthOfCall(p ast.Project, ms ast.ModuleState, call LeftCall, mutates walk WaitWalk) returns ast.CallDepth
 	return match call 'depth'
-		own(fn, args, _, _) gives depthOf(p, ms: ms, callee: fn, args: args, walk: walk)
-		other(fn, args, _, _) gives depthOf(p, ms: ms, callee: fn, args: args, walk: walk)
-		stored(code, args, _, _) gives depthOf(p, ms: ms, callee: code.declaredBy, args: args, walk: walk)
+		own(fn, args, _, _, _) gives depthOf(p, ms: ms, callee: fn, args: args, walk: walk)
+		other(fn, args, _, _, _, _) gives depthOf(p, ms: ms, callee: fn, args: args, walk: walk)
+		stored(code, args, _, _, _) gives depthOf(p, ms: ms, callee: code.declaredBy, args: args, walk: walk)
 	end 'depth'
 end 'depthOfCall'
 
@@ -560,34 +39,26 @@ function depthOf(p ast.Project, ms ast.ModuleState, callee ast.FuncID, args ast.
 	return ast.CallDepth.pastUnnamed if callee == ast.noFunc else ast.CallDepth.past(callee)
 end 'depthOf'
 
-function judgeOwn(c Checker, p ast.Project, mutates ms ast.ModuleState, g Count, i Count, callee Count, via ast.FuncID, args ast.TypeIDList, at ast.NodeID, mutates held PastHeld, mutates graph PastGraph, mutates walk WaitWalk)
-	if table.itemAt(graph.nodes, at: callee).boxes then graph.nodeToChange(g).boxes = true
-	if table.itemAt(graph.nodes, at: g).lacks(table.itemAt(graph.nodes, at: callee)) 'ended'
-		let why = table.itemAt(graph.nodes, at: callee).why.clone()
-		let ended = table.itemAt(graph.nodes, at: callee).ended
-		graph.nodeToChange(g).takes(why, isOver: ended)
-	end 'ended'
-	held.hold(callee, node: table.itemAt(graph.nodes, at: callee))
-	while table.itemAt(table.itemAt(graph.nodes, at: g).judged, at: i) < held.bounds.count() and not graph.isOver(g) 'bounds'
-		let next = table.itemAt(table.itemAt(graph.nodes, at: g).judged, at: i)
-		let bound = table.itemAt(held.bounds, at: next)
-		graph.nodeToChange(g).judges(i)
-		let t = table.itemAt(graph.nodes, at: callee).argFor(bound.param, args: args)
-		_ = boundAt(c, p: p, ms: ms, t: t, bound: bound, place: via, at: at, walk: walk)
-		graph.nodeToChange(g).absorb(walk)
-	end 'bounds'
-end 'judgeOwn'
+// pastPublished is what call, one of another module, may wait for, by what its module published of what it calls, short of a call
+// nested too deep and past one.
+function pastPublished(c Checker, p ast.Project, mutates ms ast.ModuleState, call LeftCall, mutates walk WaitWalk) returns ast.Waiting
+	return match call 'elsewhere'
+		other(fn, args, at, witnessed, boxed, _) gives pastOther(c, p: p, ms: ms, fn: fn, args: args, at: at, witnessed: witnessed, boxed: boxed, walk: walk)
+		stored(code, args, at, witnessed, _) gives pastStored(c, p: p, ms: ms, code: code, args: args, at: at, witnessed: witnessed, walk: walk)
+		own(_, _, _, _, _) gives panic("check: a call of the module has no node")
+	end 'elsewhere'
+end 'pastPublished'
 
 // pastOther is what a call of the function fn at the type arguments args may wait for, by what its module published of it, short of a
 // call nested too deep and past one.
-function pastOther(c Checker, p ast.Project, mutates ms ast.ModuleState, fn ast.FuncID, args ast.TypeIDList, at ast.NodeID, witnessed bool, mutates walk WaitWalk) returns ast.Waiting
+function pastOther(c Checker, p ast.Project, mutates ms ast.ModuleState, fn ast.FuncID, args ast.TypeIDList, at ast.NodeID, witnessed bool, boxed bool, mutates walk WaitWalk) returns ast.Waiting
 	walk.witnessDepth = 1 if witnessed else 0
 	let module = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).module
-	let most = follow(c, p: p, ms: ms, fn: fn, keyed: args, nesting: 0 as ast.TypeNesting, at: at, walk: walk)
+	let most = boxedBounds(c, p: p, ms: ms, fn: fn, args: args, at: at, walk: walk) if boxed else follow(c, p: p, ms: ms, fn: fn, keyed: args, at: at, walk: walk)
 	if module == diag.stdlibID or walk.stops() then return most
 	var slot as Count
 	if not publishedFacts(c, p: p, module: module).past.find(fn as Count, slot: slot) then return most
-	return mostOf(most, b: publishedPast(c, p: p, ms: ms, past: publishedFacts(c, p: p, module: module).past.valueAt(slot), generics: genericsOf(p, ms: ms, f: fn), place: fn, given: args, at: at, walk: walk))
+	return mostOf(most, b: publishedPast(c, p: p, ms: ms, past: publishedFacts(c, p: p, module: module).past.valueAt(slot), generics: genericsOf(p, ms: ms, f: fn), place: fn, given: args, at: at, boxed: boxed, walk: walk))
 end 'pastOther'
 
 // pastStored is pastOther for stored code.
@@ -597,20 +68,23 @@ function pastStored(c Checker, p ast.Project, mutates ms ast.ModuleState, code a
 	if walk.stops() then return most
 	var slot as Count
 	if not publishedFacts(c, p: p, module: code.module).storedPast.find(code.node as Count, slot: slot) then return most
-	return mostOf(most, b: publishedPast(c, p: p, ms: ms, past: publishedFacts(c, p: p, module: code.module).storedPast.valueAt(slot), generics: code.params, place: code.declaredBy, given: args, at: at, walk: walk))
+	return mostOf(most, b: publishedPast(c, p: p, ms: ms, past: publishedFacts(c, p: p, module: code.module).storedPast.valueAt(slot), generics: code.params, place: code.declaredBy, given: args, at: at, boxed: false, walk: walk))
 end 'pastStored'
 
 // publishedPast is what past, which the module of place published of it or of its stored code, holds for the walk's goal: a wait on
-// another party, and what its bound calls may wait for, their type parameters generics bound to given.
-function publishedPast(c Checker, p ast.Project, mutates ms ast.ModuleState, past ast.PastFacts, generics ast.TypeIDList, place ast.FuncID, given ast.TypeIDList, at ast.NodeID, mutates walk WaitWalk) returns ast.Waiting
-	let most = notedPast(past, place: place, walk: walk) if walk.goal == WalkGoal.verdict and past.waits else ast.Waiting.waitsNever
+// another party or sends, and what its bound calls may wait for, their type parameters generics bound to given. Of a boxed
+// call the bound calls count alone (boxedAt).
+function publishedPast(c Checker, p ast.Project, mutates ms ast.ModuleState, past ast.PastFacts, generics ast.TypeIDList, place ast.FuncID, given ast.TypeIDList, at ast.NodeID, boxed bool, mutates walk WaitWalk) returns ast.Waiting
+	let most = notedPast(past, place: place, walk: walk) if walk.goal == WalkGoal.verdict and past.waits and not boxed else ast.Waiting.waitsNever
+	if walk.goal == WalkGoal.sends then walk.noteSent(past.unpoliced, place: place, depth: ast.CallDepth.pastUnnamed)
 	if walk.stops() then return most
-	return mostOf(most, b: publishedBounds(c, p: p, ms: ms, bounds: past.boundCalls, generics: generics, place: place, given: given, at: at, walk: walk))
+	return mostOf(most, b: publishedBounds(c, p: p, ms: ms, bounds: past.boundCalls, generics: generics, place: place, given: given, at: at, boxed: boxed, walk: walk))
 end 'publishedPast'
 
 // notedPast is the wait on another party that past, published of place by its module, holds, its cause noted.
 function notedPast(past ast.PastFacts, place ast.FuncID, mutates walk WaitWalk) returns ast.Waiting
-	walk.why.noteAt(ast.PartyCause.callUnseen if past.unseen else ast.PartyCause.otherModule, place: place, lies: ast.CallDepth.pastUnnamed)
+	if past.unseen then walk.why.noteUnseen(place, begun: past.start, lies: ast.CallDepth.pastUnnamed)
+	if not past.unseen then walk.why.noteAt(ast.PartyCause.otherModule, place: place, lies: ast.CallDepth.pastUnnamed)
 	return ast.Waiting.waitsOnParty
 end 'notedPast'
 
@@ -632,171 +106,118 @@ function waitsPast(c Checker, p ast.Project, mutates ms ast.ModuleState, f ast.F
 	if walk.stops() then return true
 	let unbound = ast.TypeIDList.create(0)
 	let at = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).nodeID
-	let bounded = publishedBounds(c, p: p, ms: ms, bounds: typingOf(p, module: module).facts.past.valueAt(slot).boundCalls, generics: unbound, place: f, given: unbound, at: at, walk: walk)
+	let bounded = publishedBounds(c, p: p, ms: ms, bounds: typingOf(p, module: module).facts.past.valueAt(slot).boundCalls, generics: unbound, place: f, given: unbound, at: at, boxed: false, walk: walk)
 	if bounded != ast.Waiting.waitsOnParty then return waits
 	walk.why.depth = ast.CallDepth.pastUnnamed
 	return true
 end 'waitsPast'
 
-// runPast follows, for a walk of the goal functions, each function that a call it left runs, at its own type parameters: what a type
-// argument brings there is not followed.
+// runPast follows, for a walk of the goal functions, each function that a call it left runs: one of the module at its own type parameters,
+// where what a type argument brings is not followed.
 function runPast(c Checker, p ast.Project, mutates ms ast.ModuleState, mutates walk WaitWalk)
 	var next = 0 as Count
 	while next < walk.left.count() 'left'
 		let call = table.itemAt(walk.left, at: next).clone()
 		next = table.successor(next)
 		match call 'call'
-			own(fn, _, at, _) then _ = reach(c, p: p, ms: ms, fn: fn, args: genericsOf(p, ms: ms, f: fn), at: at, walk: walk)
-			other(fn, args, at, _) then _ = follow(c, p: p, ms: ms, fn: fn, keyed: args, nesting: 0 as ast.TypeNesting, at: at, walk: walk)
-			stored(code, args, at, _) then _ = followStoredAt(c, p: p, ms: ms, code: code, args: code.params.clone() if code.module == c.modID else args.clone(), at: at, walk: walk)
+			own(_, _, _, _, _) then panic("check: a walk that judges nothing leaves a call as one of the module it judges")
+			other(fn, args, at, _, _, _) then _ = follow(c, p: p, ms: ms, fn: fn, keyed: genericsOf(p, ms: ms, f: fn) if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).module == c.modID else args.clone(), at: at, walk: walk)
+			stored(code, args, at, _, _) then _ = followStoredAt(c, p: p, ms: ms, code: code, args: code.params.clone() if code.module == c.modID else args.clone(), at: at, walk: walk)
 		end 'call'
 	end 'left'
 end 'runPast'
 
-// settledCalls is the node of the calls that the walk, whose roots are params, left, once the graph is settled with it.
-function settledCalls(c Checker, p ast.Project, mutates ms ast.ModuleState, consumes params ast.TypeIDList, mutates graph PastGraph, mutates walk WaitWalk) returns Count
-	var node = PastNode.make(PastRoot.calls, params: params)
-	node.left = exchange(walk.left, value: PastCalls.create(0))
-	node.witnessOnly = walk.witnessOnly
-	let place = graph.add(node)
-	settleLeft(c, p: p, ms: ms, graph: graph, walk: walk)
-	return place
-end 'settledCalls'
-
-// witnessWalk is a walk for the bound calls that the methods of witnesses make.
-function witnessWalk() returns WaitWalk
-	return WaitWalk.make(WalkGoal.firstEntry, looksPast: true, why: ast.PartyWhy.none(), paramUses: ParamUses.new(), targets: BoundTargets.new())
-end 'witnessWalk'
-
-// settleBoxes gives the walk of a publication, in place of each box it left of a type that its roots build, boxed bound calls of those
-// roots: the ones that the witness's method for the member makes. This module sees that method, which an extension may add, and
-// one that binds the roots may not.
-function settleBoxes(c Checker, p ast.Project, mutates ms ast.ModuleState, mutates walk WaitWalk, mutates boxes PastGraph, mutates witnesses WaitWalk)
-	var built = ast.BoundCallList.create(0)
-	var kept = ast.BoundCallList.create(0)
-	for bound in walk.unresolved 'left'
-		if ast.typeKind(ms.types, reads: p.types, t: bound.param) == ast.TypeKind.typeParam 'bare'
-			kept.push(bound.clone())
-		end 'bare' else 'made'
-			built.push(bound.clone())
-		end 'made'
-	end 'left'
-	if built.count() == 0 then return
-	witnesses.begin(walk.roots)
-	witnesses.gathers = true
-	for bound in built 'built'
-		_ = boundAt(c, p: p, ms: ms, t: bound.param, bound: bound, place: ast.noFunc, at: 0 as ast.NodeID, walk: witnesses)
-	end 'built'
-	for made in witnesses.unresolved 'short'
-		keepBoxed(kept, param: made.param, requirement: made.requirement)
-	end 'short'
-	if witnesses.left.count() > 0 'past'
-		let place = settledCalls(c, p: p, ms: ms, params: walk.roots.clone(), graph: boxes, walk: witnesses)
-		for made in table.itemAt(boxes.nodes, at: place).bounds 'deep'
-			keepBoxed(kept, param: made.param, requirement: made.requirement)
-		end 'deep'
-	end 'past'
-	walk.unresolved = kept
-end 'settleBoxes'
-
 // publishPastWaits settles the calls that the publication's walks for a verdict left, and keeps in the module's typing what each
 // function and each stored code that left one reaches only past them: a wait on another party, and the calls it makes through the
-// bounds of its type parameters.
-function publishPastWaits(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, functions ast.FuncIDList, stored ast.StoredCodeList, mutates graph PastGraph, mutates boxes PastGraph, mutates walk WaitWalk, mutates witnesses WaitWalk)
-	let leavers = leaversIn(c, p: p, ms: ms, functions: functions, stored: stored, graph: graph)
-	settleLeft(c, p: p, ms: ms, graph: graph, walk: walk)
-	for f in leavers 'functions'
-		let place = nodeOfFunction(c, p: p, ms: ms, fn: f, graph: graph)
-		if table.itemAt(graph.nodes, at: place).boxes and table.itemAt(graph.nodes, at: place).params.count() > 0 'boxes'
-			let boxed = nodeOfFunction(c, p: p, ms: ms, fn: f, graph: boxes)
-			keepPastBoxes(c, p: p, ms: ms, boxes: boxes, from: boxed, graph: graph, to: place, walk: witnesses)
-		end 'boxes'
-	end 'functions'
-	for code in stored 'storedBoxes'
-		var slot as Count
-		if not graph.storedPlaces.find(code.node as Count, slot: slot) then continue 'storedBoxes'
-		let place = graph.storedPlaces.valueAt(slot)
-		if not table.itemAt(graph.nodes, at: place).boxes or code.params.count() == 0 then continue 'storedBoxes'
-		let boxed = nodeOfStored(c, code: code, graph: boxes)
-		keepPastBoxes(c, p: p, ms: ms, boxes: boxes, from: boxed, graph: graph, to: place, walk: witnesses)
-	end 'storedBoxes'
+// bounds of its type parameters. That it waits at all is no fact apart (ast.CallFacts.waiting).
+function publishPastWaits(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, functions ast.FuncIDList, mutates graph LeftGraph, mutates walk WaitWalk)
+	let leavers = leaversIn(c, p: p, ms: ms, functions: functions, graph: graph, walk: walk)
+	settlePast(c, p: p, ms: ms, graph: graph, walk: walk)
 	for f in leavers 'published'
-		let place = nodeOfFunction(c, p: p, ms: ms, fn: f, graph: graph)
+		let place = nodeOfFunction(c, p: p, ms: ms, fn: f, graph: graph, walk: walk)
+		if table.itemAt(graph.nodes, at: place).waiting != ast.Waiting.waitsNever and c.typing.facts.waiting.getOr(f as Count, fallback: ast.Waiting.waitsNever) == ast.Waiting.waitsNever then c.typing.facts.waiting.insert(f as Count, value: ast.Waiting.waitsParked)
 		if not table.itemAt(graph.nodes, at: place).isPast() then continue 'published'
 		if table.itemAt(graph.nodes, at: place).endsPast() or table.itemAt(graph.nodes, at: place).callsPastBound() 'waits'
 			let why = causeOfRoot(c, p: p, ms: ms, g: place, graph: graph, walk: walk)
 			if why.isSome() then c.pastCauses.insert(f as Count, value: why.unwrap())
 		end 'waits'
-		_ = ordersBounds(c, p: p, ms: ms, g: place, graph: graph, walk: walk)
-		c.typing.facts.past.insert(f as Count, value: table.itemAt(graph.nodes, at: place).facts())
+		ordersBounds(c, p: p, ms: ms, g: place, graph: graph, walk: walk)
+		c.typing.facts.past.insert(f as Count, value: factsPast(c, p: p, ms: ms, g: place, graph: graph, walk: walk))
 	end 'published'
-	for code in stored 'stored'
+	for code in c.storedCode.clone() 'stored'
 		var slot as Count
 		if not graph.storedPlaces.find(code.node as Count, slot: slot) then continue 'stored'
 		let place = graph.storedPlaces.valueAt(slot)
+		if table.itemAt(graph.nodes, at: place).waiting != ast.Waiting.waitsNever and not c.typing.facts.storedWaiting.has(code.node as Count) then c.typing.facts.storedWaiting.insert(code.node as Count, value: ast.Waiting.waitsParked)
 		if not table.itemAt(graph.nodes, at: place).isPast() then continue 'stored'
-		_ = ordersBounds(c, p: p, ms: ms, g: place, graph: graph, walk: walk)
-		c.typing.facts.storedPast.insert(code.node as Count, value: table.itemAt(graph.nodes, at: place).facts())
+		ordersBounds(c, p: p, ms: ms, g: place, graph: graph, walk: walk)
+		c.typing.facts.storedPast.insert(code.node as Count, value: factsPast(c, p: p, ms: ms, g: place, graph: graph, walk: walk))
 	end 'stored'
 end 'publishPastWaits'
 
-// publishPastSends keeps in the module's typing the kind with no policy that each function and each stored code which left a call sends
-// first, where that is not the one it sends first short of the calls it left, and for the walks from the held roots the send of each
-// function that makes none short of them.
-function publishPastSends(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, functions ast.FuncIDList, stored ast.StoredCodeList, mutates graph PastGraph, mutates walk WaitWalk)
-	let leavers = leaversIn(c, p: p, ms: ms, functions: functions, stored: stored, graph: graph)
+// factsPast are what a publication of waits keeps of what the node g finds only past a call it leaves (LeftNode.facts), with the start of the
+// chain of types of the first call the check cannot see that lies there.
+function factsPast(c Checker, p ast.Project, mutates ms ast.ModuleState, g Count, mutates graph LeftGraph, mutates walk WaitWalk) returns ast.PastFacts
+	var facts = table.itemAt(graph.nodes, at: g).facts()
+	if facts.unseen 'unseen'
+		graph.firsts.unseen = true
+		facts.start = firstOfNode(c, p: p, ms: ms, g: g, graph: graph, walk: walk).why.start.clone()
+	end 'unseen'
+	return facts
+end 'factsPast'
+
+// publishPastSends keeps in the module's typing the kinds with no policy that each function and each stored code which left a call sends only
+// past those, and for the held roots the sends of each function.
+function publishPastSends(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, functions ast.FuncIDList, mutates graph LeftGraph, mutates walk WaitWalk)
+	let leavers = leaversIn(c, p: p, ms: ms, functions: functions, graph: graph, walk: walk)
+	settlePast(c, p: p, ms: ms, graph: graph, walk: walk)
 	for f in leavers 'functions'
-		let place = nodeOfFunction(c, p: p, ms: ms, fn: f, graph: graph)
-		let sent = firstPastShort(c, p: p, ms: ms, g: place, graph: graph, walk: walk)
-		if not sent.isSome() then continue 'functions'
-		publishPastKind(c.typing.facts.past, key: f as Count, kind: sent.clone().unwrap().kind)
-		if not table.itemAt(graph.nodes, at: place).short then c.pastSends.insert(f as Count, value: sent.unwrap())
+		let place = nodeOfFunction(c, p: p, ms: ms, fn: f, graph: graph, walk: walk)
+		let sends = sortedSends(p, ms: ms, sends: table.itemAt(graph.nodes, at: place).pastSends())
+		if sends.isEmpty() then continue 'functions'
+		publishPastKinds(c.typing.facts.past, key: f as Count, kinds: kindsOf(sends))
+		c.pastSends.insert(f as Count, value: sends)
 	end 'functions'
-	for code in stored 'stored'
+	for code in c.storedCode.clone() 'stored'
 		var slot as Count
 		if not graph.storedPlaces.find(code.node as Count, slot: slot) then continue 'stored'
-		let sent = firstPastShort(c, p: p, ms: ms, g: graph.storedPlaces.valueAt(slot), graph: graph, walk: walk)
-		if sent.isSome() then publishPastKind(c.typing.facts.storedPast, key: code.node as Count, kind: sent.unwrap().kind)
+		let sends = sortedSends(p, ms: ms, sends: table.itemAt(graph.nodes, at: graph.storedPlaces.valueAt(slot)).pastSends())
+		if not sends.isEmpty() then publishPastKinds(c.typing.facts.storedPast, key: code.node as Count, kinds: kindsOf(sends))
 	end 'stored'
 end 'publishPastSends'
 
-// firstPastShort is the send that the node g makes first, where it is of another kind than the one it makes short of the calls it left.
-function firstPastShort(c Checker, p ast.Project, mutates ms ast.ModuleState, g Count, mutates graph PastGraph, mutates walk WaitWalk) returns Option with UnpolicedSend
-	let find = firstOfNode(c, p: p, ms: ms, g: g, graph: graph, walk: walk)
-	if not find.found or (table.itemAt(graph.nodes, at: g).short and table.itemAt(graph.nodes, at: g).sent.kind == find.sent.kind) then return Option.none
-	return Option.some(find.sent.clone())
-end 'firstPastShort'
+// publishPastEntries keeps in the module's typing the first entry the target lacks that each function and each stored code which left a call
+// reaches past those, where it reaches none short of them. A caller is refused for it as for any other, so it is no fact apart.
+function publishPastEntries(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, functions ast.FuncIDList, mutates graph LeftGraph, mutates walk WaitWalk)
+	_ = leaversIn(c, p: p, ms: ms, functions: functions, graph: graph, walk: walk)
+	settlePast(c, p: p, ms: ms, graph: graph, walk: walk)
+	for g in 0 upto graph.nodes.count() 'nodes'
+		let root = table.itemAt(graph.nodes, at: g).root.clone()
+		if entryFound(c, root: root).isSome() then continue 'nodes'
+		let find = firstOfNode(c, p: p, ms: ms, g: g, graph: graph, walk: walk)
+		keepEntry(c, root: root, entry: find.entry)
+	end 'nodes'
+end 'publishPastEntries'
 
 // leaversIn are the functions of functions that left a call, in their order, once the graph has a node of each, and one of each stored
-// code of stored that left one.
-function leaversIn(c Checker, p ast.Project, ms ast.ModuleState, functions ast.FuncIDList, stored ast.StoredCodeList, mutates graph PastGraph) returns ast.FuncIDList
+// code of the module that left one.
+function leaversIn(c Checker, p ast.Project, ms ast.ModuleState, functions ast.FuncIDList, mutates graph LeftGraph, walk WaitWalk) returns ast.FuncIDList
 	var leavers = ast.FuncIDList.create(0)
 	if graph.isEmpty() then return leavers
 	for f in functions 'functions'
 		if graph.left.has(f as Count) then leavers.push(f)
 	end 'functions'
 	for f in leavers 'nodes'
-		_ = nodeOfFunction(c, p: p, ms: ms, fn: f, graph: graph)
+		_ = nodeOfFunction(c, p: p, ms: ms, fn: f, graph: graph, walk: walk)
 	end 'nodes'
-	for code in stored 'stored'
-		if graph.storedLeft.has(code.node as Count) then _ = nodeOfStored(c, code: code, graph: graph)
+	for code in c.storedCode.clone() 'stored'
+		if graph.storedLeft.has(code.node as Count) then _ = nodeOfStored(c, p: p, ms: ms, code: code, graph: graph, walk: walk)
 	end 'stored'
 	return leavers
 end 'leaversIn'
 
-function publishPastKind(mutates past ast.PastFactsMap, key Count, kind ast.FuncID)
+function publishPastKinds(mutates past ast.PastFactsMap, key Count, consumes kinds ast.SentKinds)
 	var facts = past.remove(key).unwrap() if past.has(key) else ast.PastFacts.make(false, unseen: false, boundCalls: ast.BoundCallList.create(0))
-	facts.unpoliced = kind
+	facts.unpoliced = kinds
 	past.insert(key, value: facts)
-end 'publishPastKind'
-
-// keepPastBoxes gives the node at to of graph, as boxed bound calls, those that the one at from of boxes, a graph for the entries,
-// makes only past a call left: a value put in an interface there, whose type may nest without end, is kept by what its methods run
-// of the type parameters.
-function keepPastBoxes(c Checker, p ast.Project, mutates ms ast.ModuleState, mutates boxes PastGraph, from Count, mutates graph PastGraph, to Count, mutates walk WaitWalk)
-	settleLeft(c, p: p, ms: ms, graph: boxes, walk: walk)
-	for i in table.itemAt(boxes.nodes, at: from).direct upto table.itemAt(boxes.nodes, at: from).bounds.count() 'bounds'
-		let bound = table.itemAt(table.itemAt(boxes.nodes, at: from).bounds, at: i)
-		keepBoxed(graph.nodeToChange(to).bounds, param: bound.param, requirement: bound.requirement)
-	end 'bounds'
-end 'keepPastBoxes'
+end 'publishPastKinds'

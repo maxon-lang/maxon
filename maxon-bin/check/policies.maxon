@@ -82,33 +82,75 @@ end 'declarePolicies'
 
 // The fed-from-outside rule (docs/SUBSET.md, "Overload policies"): a kind the runtime posts, one that `h.post(m)` names, is fed by a
 // source that cannot be slowed, the event queue or the stop of a child, so the work its handler sends on must say what
-// becomes of it while its receiver is behind. A send made in a posted kind's handler, or in a function it runs, by the walk
-// of the wait inference (waits.maxon, sendsReached), at each instance's type arguments, is a first hop, and the kind it sends
-// must name a policy, Keep included when written (E3957). A function of another module is judged by what its module
-// published (ast.CallFacts.unpoliced), a kind with no policy it sends, at the call of it; the receiver's policy is read from
-// its kind's declaration, so the check is the same in every module. Only the first hop needs one, and the posted kind none
-// of its own.
+// becomes of it while its receiver is behind. A send made in a posted kind's handler, or in what it runs, as the wait inference
+// finds that (publication.maxon), is a first hop, and the kind it sends must name a policy, Keep included when written (E3957). A post
+// is refused once for each kind with no policy that what it posts sends so, at the post: where the sends are made, and in which
+// module, has no part in how often or where. A function of another module is judged by the kinds its module published
+// (ast.CallFacts.unpoliced); the receiver's policy is read from its kind's declaration, so the check is the same in every module. Only
+// the first hop needs one, and the posted kind none of its own.
 
-// UnpolicedSend is a send of a kind whose declaration names no policy: the send, and the kind, with via noFunc; or a call of
-// another module's function that sends one, the call, the kind and via the function called; and depth where the walk from its root met
-// it.
+// UnpolicedSend is that a function sends a kind whose declaration names no policy: the kind; via, the function that makes such a send, or
+// the first called on the way that another module declares, or noFunc where none is known; and depth where that lies.
 export type UnpolicedSend
-	export var node as ast.NodeID
 	export var kind as ast.FuncID
 	export var via as ast.FuncID
 	export var depth as ast.CallDepth
 
-	export static function make(node ast.NodeID, kind ast.FuncID, via ast.FuncID) returns UnpolicedSend
-		return UnpolicedSend{node: node, kind: kind, via: via, depth: ast.CallDepth.within}
+	export static function make(kind ast.FuncID, via ast.FuncID) returns UnpolicedSend
+		return UnpolicedSend{kind: kind, via: via, depth: ast.CallDepth.within}
 	end 'make'
 
-	// calledAt is the send where a call at the depth called runs it.
-	function calledAt(called ast.CallDepth) returns UnpolicedSend
-		return UnpolicedSend{node: node, kind: kind, via: via, depth: called.before(self.depth)}
+	// calledAt is the send where a call by the function caller at the depth called runs it.
+	function calledAt(called ast.CallDepth, caller ast.FuncID) returns UnpolicedSend
+		return UnpolicedSend{kind: kind, via: caller if via == ast.noFunc else via, depth: called.before(self.depth)}
 	end 'calledAt'
 end 'UnpolicedSend'
 
 export typealias UnpolicedSends = Array with UnpolicedSend
+
+// SendsMap is sends of kinds with no policy, by what makes them.
+export typealias SendsMap = table.IntMap with UnpolicedSends
+
+// SendSet is sends of kinds with no policy, the first met of each kind, in the order they were met.
+type SendSet
+	var sends as UnpolicedSends
+	var kinds as BoolIntMap
+
+	static function new() returns SendSet
+		return SendSet{sends: UnpolicedSends.create(0), kinds: BoolIntMap.new()}
+	end 'new'
+
+	function add(mutates self, consumes send UnpolicedSend)
+		let kind = send.kind as Count
+		if self.kinds.has(kind) then return
+		self.kinds.insert(kind, value: true)
+		self.sends.push(send)
+	end 'add'
+
+	function empty(mutates self)
+		if self.sends.count() == 0 then return
+		self.sends.truncate(0)
+		self.kinds = BoolIntMap.new()
+	end 'empty'
+end 'SendSet'
+
+// ReportedAt is what was reported at each node: a function for each error, by the node.
+type ReportedAt
+	var known as table.IntMap with BoolIntMap
+
+	static function new() returns ReportedAt
+		return ReportedAt{known: table.IntMap.new()}
+	end 'new'
+
+	// adds is whether f was not reported at node, which it notes.
+	function adds(mutates self, node ast.NodeID, f ast.FuncID) returns bool
+		var at = self.known.remove(node as Count).unwrap() if self.known.has(node as Count) else BoolIntMap.new()
+		let isNew = not at.has(f as Count)
+		at.insert(f as Count, value: true)
+		self.known.insert(node as Count, value: at)
+		return isNew
+	end 'adds'
+end 'ReportedAt'
 
 // PostedKind is a kind a post of the module names, the handler of the kind, and the post.
 export type PostedKind
@@ -124,69 +166,76 @@ export typealias PostedKindList = Array with PostedKind
 
 // noteSend notes a send of the function being checked: one of a kind whose declaration names a policy may wait for the
 // policy's admit, which adds no edge to the walk, and one of a kind that names none is kept for the walk of the sends.
-function noteSend(mutates c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, kind ast.FuncID)
+function noteSend(mutates c Checker, p ast.Project, ms ast.ModuleState, kind ast.FuncID)
 	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: ast.funcOrigin(ms.funcs, funcReads: p.funcs, f: kind)).policyWritten 'policed'
 		c.waitNotes.push(WaitNote.waits)
 		return
 	end 'policed'
-	c.waitSends.push(UnpolicedSend.make(call, kind: kind, via: ast.noFunc))
+	c.waitSends.push(kind)
 end 'noteSend'
 
-// publishedKind is a kind with no policy that f sends, as f's module published, or noFunc where it sends none.
-function publishedKind(p ast.Project, ms ast.ModuleState, f ast.FuncID) returns ast.FuncID
-	let module = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).module
-	if module == diag.stdlibID then return ast.noFunc
-	return ast.unpolicedKindOf(typingOf(p, module: module), f: f)
-end 'publishedKind'
+function kindsAt(kinds table.IntMap with ast.SentKinds, key Count) returns ast.SentKinds
+	let none = ast.SentKinds.create(0)
+	return kinds.getOr(key, fallback: none).clone()
+end 'kindsAt'
 
-// heldSend is walkSends for a posted kind or a requirement's method f of another module, held to its rules at the node at: a send of
-// a kind with no policy that f's module published of it, past a call nested too deep too, or none.
-function heldSend(p ast.Project, ms ast.ModuleState, f ast.FuncID, at ast.NodeID, via ast.FuncID) returns Option with UnpolicedSend
-	let kind = publishedKind(p, ms: ms, f: f)
-	if kind != ast.noFunc then return Option.some(UnpolicedSend.make(at, kind: kind, via: via))
+// sendsOf are the sends of kinds with no policy that a call of f runs, one of each kind, in the order of the kinds' declared names: as the
+// publication of the module found them, or as another module published them, those past a call nested too deep too. That module says which
+// function makes each, since f is the root that is refused.
+function sendsOf(c Checker, p ast.Project, ms ast.ModuleState, f ast.FuncID) returns UnpolicedSends
+	var found = UnpolicedSends.create(0)
 	let module = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).module
-	if module == diag.stdlibID then return Option.none
-	var slot as Count
-	if not typingOf(p, module: module).facts.past.find(f as Count, slot: slot) then return Option.none
-	let past = typingOf(p, module: module).facts.past.valueAt(slot).unpoliced
-	if past == ast.noFunc then return Option.none
-	return Option.some(UnpolicedSend.make(at, kind: past, via: via).calledAt(ast.CallDepth.pastUnnamed))
-end 'heldSend'
+	if module == diag.stdlibID then return found
+	if module == c.modID 'own'
+		let none = UnpolicedSends.create(0)
+		found.append(c.sends.getOr(f as Count, fallback: none).clone())
+		found.append(c.pastSends.getOr(f as Count, fallback: none).clone())
+	end 'own' else 'published'
+		for sent in kindsAt(typingOf(p, module: module).facts.unpoliced, key: f as Count) 'within'
+			found.push(UnpolicedSend.make(sent.kind, via: sent.by))
+		end 'within'
+		var slot as Count
+		if typingOf(p, module: module).facts.past.find(f as Count, slot: slot) 'past'
+			for sent in typingOf(p, module: module).facts.past.valueAt(slot).unpoliced 'kinds'
+				found.push(UnpolicedSend.make(sent.kind, via: sent.by).calledAt(ast.CallDepth.pastUnnamed, caller: sent.by))
+			end 'kinds'
+		end 'past'
+	end 'published'
+	return sortedSends(p, ms: ms, sends: found)
+end 'sendsOf'
 
-// verifyFirstHops is E3957 for each first hop of a kind the module posts whose kind names no policy: at the send, or at the
-// call of another module's function that makes it; and, for a posted kind of another module, whose sends that module
-// checked, at the post.
+// sortedSends are sends in the order of their kinds' declared names (declaredOrder).
+function sortedSends(p ast.Project, ms ast.ModuleState, consumes sends UnpolicedSends) returns UnpolicedSends
+	var sorted = sends
+	if sorted.count() > 1 then sorted.sortBy(function(a UnpolicedSend, b UnpolicedSend) gives declaredOrder(p, ms: ms, f: a.kind, other: b.kind))
+	return sorted
+end 'sortedSends'
+
+// kindsOf are the kinds of sends, each with the function that makes the send, as a module publishes them.
+function kindsOf(sends UnpolicedSends) returns ast.SentKinds
+	var kinds = ast.SentKinds.create(0)
+	for send in sends 'sends'
+		kinds.push(ast.SentKind.make(send.kind, by: send.via))
+	end 'sends'
+	return kinds
+end 'kindsOf'
+
+// verifyFirstHops is E3957 for each kind with no policy that what a post of the module names sends, once at each post.
 function verifyFirstHops(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, mutates errs diag.ErrorList)
-	if c.posted.count() == 0 then return
-	var reported = BoolIntMap.new()
-	let posts = c.posted.clone()
-	for posted in posts 'posted'
-		if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: posted.kind).module == c.modID 'own'
-			for hop in walkSends(c, p: p, ms: ms, f: posted.kind) 'hops'
-				reportFirstHop(c, p: p, ms: ms, hop: hop, posted: posted.kind, reported: reported, errs: errs)
-			end 'hops'
-			continue 'posted'
-		end 'own'
-		match consumes heldSend(p, ms: ms, f: posted.kind, at: posted.node, via: posted.kind) 'sends'
-			some(hop) then reportFirstHop(c, p: p, ms: ms, hop: hop, posted: posted.kind, reported: reported, errs: errs)
-			none then continue 'posted'
-		end 'sends'
+	var reported = ReportedAt.new()
+	for posted in c.posted 'posted'
+		for send in sendsOf(c, p: p, ms: ms, f: posted.kind) 'hops'
+			if reported.adds(posted.node, f: send.kind) then checkFail(c.modID, off: ms.tree().reportStartOf(posted.node), code: diag.errPolicyFedFromOutside, msg: fedFromOutside(p, ms: ms, hop: send, posted: posted.kind), errs: errs)
+		end 'hops'
 	end 'posted'
 end 'verifyFirstHops'
-
-// reportFirstHop reports, at its node, hop, a first hop of the posted kind: a send of a kind with no policy. A node is reported once.
-function reportFirstHop(c Checker, p ast.Project, ms ast.ModuleState, hop UnpolicedSend, posted ast.FuncID, mutates reported BoolIntMap, mutates errs diag.ErrorList)
-	if reported.has(hop.node as Count) then return
-	reported.insert(hop.node as Count, value: true)
-	checkFail(c.modID, off: ms.tree().reportStartOf(hop.node), code: diag.errPolicyFedFromOutside, msg: fedFromOutside(p, ms: ms, hop: hop, posted: posted), errs: errs)
-end 'reportFirstHop'
 
 // policyMenu lists the policies of the library, one line each, for the error that asks a kind to name one.
 let policyMenu = "\n  @policy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)\n  @policy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer \"try later\"\n  @policy DropNewest   a new message is thrown away and counted; for telemetry\n  @policy DropOldest   the longest-waiting message is thrown away, so the newest is handled\n  @policy Latest       only the newest message is kept; an older undelivered one is replaced"
 
 // fedFromOutside is the text of E3957 for hop, a first hop from the posted kind.
 function fedFromOutside(p ast.Project, ms ast.ModuleState, hop UnpolicedSend, posted ast.FuncID) returns String
-	let send = PolicySend.of(p, ms: ms, sent: hop)
+	let send = PolicySend.of(p, ms: ms, sent: hop, root: posted)
 	let source = funcTitle(p, ms: ms, f: posted)
 	if send.throughInterface 'requirement'
 		return "'{send.receiver}.{send.name}' is sent through '{send.receiver}.handle' with work from a source that cannot be slowed ('{source}', which the runtime posts{send.by}), and an interface handle does not say what each service behind it does with that work when it falls behind: send it through the service's own handle, and put an '@policy' line above its 'export function {send.name}'"
@@ -194,8 +243,8 @@ function fedFromOutside(p ast.Project, ms ast.ModuleState, hop UnpolicedSend, po
 	return "'{send.receiver}.{send.name}' receives work from a source that cannot be slowed ('{source}', which the runtime posts{send.by}), so '{send.receiver}' must say what happens to that work when it falls behind. Put one of these on the line above 'export function {send.name}' (or your own, '@policy YourType', a type that implements 'OverloadPolicy'):{policyMenu}"
 end 'fedFromOutside'
 
-// PolicySend is what a message says of a send of a kind with no policy: the kind's receiver and name, where a function of
-// another module makes the send or it lies past a call nested too deep, and whether the receiver is an interface, whose handle sends a requirement, which names no
+// PolicySend is what a message says of a send of a kind with no policy that root runs: the kind's receiver and name, where another
+// function than root makes the send or it lies past a call nested too deep, and whether the receiver is an interface, whose handle sends a requirement, which names no
 // policy, to services the sender does not know.
 type PolicySend
 	var receiver as String
@@ -203,11 +252,11 @@ type PolicySend
 	var by as String
 	var throughInterface as bool
 
-	static function of(p ast.Project, ms ast.ModuleState, sent UnpolicedSend) returns PolicySend
+	static function of(p ast.Project, ms ast.ModuleState, sent UnpolicedSend, root ast.FuncID) returns PolicySend
 		let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sent.kind)
 		let past = " at {ast.tooDeepWords()}" if sent.via != ast.noFunc and sent.depth.isPast(sent.via) else pastWords(p, tt: ms.types, ft: ms.funcs, depth: sent.depth)
 		var by = "" if past.isEmpty() else ", in a send{past}"
-		if sent.via != ast.noFunc then by = ", in a send that '{funcTitle(p, ms: ms, f: sent.via)}' makes{past}"
+		if sent.via != ast.noFunc and sent.via != root then by = ", in a send that '{funcTitle(p, ms: ms, f: sent.via)}' makes{past}"
 		return PolicySend{receiver: nameOfType(p, ms: ms, t: entry.ownerTy), name: entry.name.clone(), by: by, throughInterface: ast.typeKind(ms.types, reads: p.types, t: entry.ownerTy) == ast.TypeKind.interfaceTy}
 	end 'of'
 end 'PolicySend'

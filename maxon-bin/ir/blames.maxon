@@ -18,18 +18,18 @@ union RefusedFor
 end 'RefusedFor'
 
 // A Frame is code whose type parameters a use binds: the use is at site, in the code of module, and around is the frame of the
-// code it stands in, a place in InstanceSet.frames, or none where that code has no type parameters. level is the search's where it
-// read the use (Refusals.level).
+// code it stands in, a place in InstanceSet.frames, or none where that code has no type parameters. at is the step
+// through the use (Refusals.steps).
 type Frame
 	let code as FrameCode
 	let module as diag.ModuleID
 	let site as ast.NodeID
 	let source as TypeSource
 	let around as Option with Count
-	let level as Count
+	let at as Count
 
-	static function make(consumes code FrameCode, module diag.ModuleID, site ast.NodeID, consumes source TypeSource, consumes around Option with Count, level Count) returns Self
-		return Self{code: code, module: module, site: site, source: source, around: around, level: level}
+	static function make(consumes code FrameCode, module diag.ModuleID, site ast.NodeID, consumes source TypeSource, consumes around Option with Count, at Count) returns Self
+		return Self{code: code, module: module, site: site, source: source, around: around, at: at}
 	end 'make'
 end 'Frame'
 
@@ -62,17 +62,17 @@ end 'UngivenNeed'
 
 typealias UngivenNeeds = Array with UngivenNeed
 
-// EveryUse is what a search keeps to refuse each use that chose an erased argument, and not only the first that asked for the
-// instance that needs it: every use of each instance, by its frames, and the needs, which it follows out once it read them all
-// (refuseChosen). A search that meets such a need keeps nothing yet, and the module is searched again (findInstances).
+// EveryUse is what a search that tells its refusals keeps to refuse each use that chose an erased argument, and not only the first that
+// asked for the instance that needs it: every use of each instance, by its frames, and the needs, which it follows out once it
+// read them all (refuseChosen).
 type EveryUse
-	var kept as bool
 	var ofInstance as table.IntMap with table.Places
+	// ofStored are the frames of the uses of stored code after the one that read it, by the frame of that one.
+	var ofStored as table.IntMap with table.Places
 	var needs as UngivenNeeds
-	var missed as bool
 
 	static function new() returns Self
-		return Self{kept: false, ofInstance: table.IntMap.new(), needs: UngivenNeeds.create(0), missed: false}
+		return Self{ofInstance: table.IntMap.new(), ofStored: table.IntMap.new(), needs: UngivenNeeds.create(0)}
 	end 'new'
 end 'EveryUse'
 
@@ -257,13 +257,13 @@ function refuseUngiven(p ast.Project, mutates ms ast.ModuleState, module diag.Mo
 		var blame = Blame.of(RefusedFor.ungiven(need.clone()))
 		let fault = causeIn(p, ms: ms, t: t, within: boundIn(p, ms: ms, found: found, place: found.around), blame: blame)
 		if fault.isSome() 'passed'
-			found.every.missed = true
-			found.refusals.ended = found.refusals.ended or not found.every.kept
-			if found.every.kept then found.every.needs.push(UngivenNeed.make(need.clone(), place: found.around.clone().unwrap(), index: fault.unwrap(), blame: blame))
+			found.refusals.refused = true
+			if found.refusals.tells then found.every.needs.push(UngivenNeed.make(need.clone(), place: found.around.clone().unwrap(), index: fault.unwrap(), blame: blame))
 			return
 		end 'passed'
 	end 'generic'
-	if not found.lesserRefusal(module, site: site, param: RefusedParam.none, level: found.refusals.level) then return
+	found.refusals.refused = true
+	if not found.refusals.tells then return
 	let outer = boundIn(p, ms: ms, found: found, place: found.around)
 	let applied = ast.substituteType(ms.types, reads: p.types, t: t, params: outer.params, args: outer.args)
 	let reading = found.reading.clone()
@@ -272,26 +272,26 @@ function refuseUngiven(p ast.Project, mutates ms ast.ModuleState, module diag.Mo
 	expressions.push(site)
 	let named = erasedParamIn(p, ms: ms, t: applied)
 	let message = needingText(p, ms: ms, module: module, expressions: expressions, callee: codeName(p, ms: ms, code: reading.unwrap()), need: need, named: named)
-	refuseNeed(p, found: found, module: module, site: site, param: RefusedParam.none, level: found.refusals.level, message: message)
+	let at = found.refusals.step()
+	refuseNeed(p, found: found, module: module, site: site, param: RefusedParam.none, at: at, message: message)
 end 'refuseUngiven'
 
-// refuseNeed adds the refusal of the use at site for the type parameter param, which is one fault in every module that finds it,
+// refuseNeed adds the refusal of the use at site, which the step at leads through, for the type parameter param, which is one fault in every module that finds it,
 // whatever needs the argument there.
-function refuseNeed(p ast.Project, mutates found InstanceSet, module diag.ModuleID, site ast.NodeID, param RefusedParam, level Count, consumes message String)
+function refuseNeed(p ast.Project, mutates found InstanceSet, module diag.ModuleID, site ast.NodeID, param RefusedParam, at Count, consumes message String)
 	let refusal = diag.CompileError.atSite(diag.errBareGenericSubjectUnbound, message: message, site: diag.Site.make(module, offset: p.moduleAt(ast.modIndex(module)).tree.reportStartOf(site)))
-	addRefusal(p, found: found, refusal: refusal, level: level, ends: false, fault: refusedParamText(param))
+	found.refusals.add(p, refusal: refusal, at: at, ends: false, fault: refusedParamText(param))
 end 'refuseNeed'
 
 // A FaultPassed is a type parameter that some code passes on what is refused in, the one at index of the code of the frame at
-// place, and hops how many instances lie between that code and the need.
+// place.
 type FaultPassed
 	let place as Count
 	let index as Count
-	let hops as Count
 	let blame as Blame
 
-	static function make(place Count, index Count, hops Count, consumes blame Blame) returns Self
-		return Self{place: place, index: index, hops: hops, blame: blame}
+	static function make(place Count, index Count, consumes blame Blame) returns Self
+		return Self{place: place, index: index, blame: blame}
 	end 'make'
 end 'FaultPassed'
 
@@ -301,57 +301,53 @@ typealias FaultsPassed = Array with FaultPassed
 // themselves, going out from the code of the need through every use of each instance on the way.
 function refuseChosen(p ast.Project, mutates ms ast.ModuleState, mutates found InstanceSet)
 	for met in found.every.needs.clone() 'needs'
-		var nearest = LevelsMet.new()
+		var reached = PlacesReached.new()
 		var passed = FaultsPassed.create(0)
-		passed.push(FaultPassed.make(met.place, index: met.index, hops: 0, blame: met.blame.clone()))
+		passed.push(FaultPassed.make(met.place, index: met.index, blame: met.blame.clone()))
 		var next = 0 as Count
 		while next < passed.count() 'outward'
 			let fault = table.itemAt(passed, at: next).clone()
 			next = table.successor(next)
-			let hops = table.successor(fault.hops) if isInstance(table.itemAt(found.frames, at: fault.place).code) else fault.hops
 			for at in usesOf(found, place: fault.place) 'uses'
 				let frame = table.itemAt(found.frames, at: at).clone()
 				var blame = fault.blame.clone()
 				let param = blame.param
 				let further = faultAtUse(p, ms: ms, frame: frame, index: fault.index, outer: boundIn(p, ms: ms, found: found, place: frame.around), blame: blame)
 				if not further.isSome() 'chosen'
-					refuseUse(p, ms: ms, found: found, chosen: Chosen.make(at, index: fault.index, param: param), need: met.need, level: try frame.level + hops otherwise panic("ir: a search past the levels that a Count holds"))
+					refuseUse(p, ms: ms, found: found, chosen: Chosen.make(at, index: fault.index, param: param), need: met.need)
 					continue 'uses'
 				end 'chosen'
 				let outer = frame.around.clone().unwrap()
 				let index = further.unwrap()
 				let key = "{outer}:{index}"
-				if not lowers(nearest, key: key, level: hops) then continue 'uses'
-				passed.push(FaultPassed.make(outer, index: index, hops: hops, blame: blame))
+				if reached.has(key) then continue 'uses'
+				reached.insert(key, value: true)
+				passed.push(FaultPassed.make(outer, index: index, blame: blame))
 			end 'uses'
 		end 'outward'
 	end 'needs'
 end 'refuseChosen'
 
-function isInstance(code FrameCode) returns bool
-	return match code 'code'
-		instance(_) gives true
-		stored(_) gives false
-	end 'code'
-end 'isInstance'
+typealias PlacesReached = table.StringMap with bool
 
-// usesOf are the frames of every use of the code of the frame at place: of an instance, those that the search kept, and of stored
-// code, which is read again at each site that runs it, its own.
+// usesOf are the frames of every use of the code of the frame at place, as the search kept them: of an instance, or of stored code
+// within the outermost code that it was read in.
 function usesOf(found InstanceSet, place Count) returns table.Places
-	var own = table.Places.create(0)
-	own.push(place)
-	return match table.itemAt(found.frames, at: place).code 'code'
-		instance(fn) gives found.every.ofInstance.expect(fn as Count, what: "uses of an instance").clone()
-		stored(_) gives own
+	match table.itemAt(found.frames, at: place).code 'code'
+		instance(fn) then return found.every.ofInstance.expect(fn as Count, what: "uses of an instance").clone()
+		stored(_) then break
 	end 'code'
+	var frames = table.Places.create(0)
+	frames.push(place)
+	var again as Count
+	if found.every.ofStored.find(place, slot: again) then frames.append(found.every.ofStored.valueAt(again).clone())
+	return frames
 end 'usesOf'
 
-function refuseUse(p ast.Project, mutates ms ast.ModuleState, mutates found InstanceSet, chosen Chosen, need Need, level Count)
+function refuseUse(p ast.Project, mutates ms ast.ModuleState, mutates found InstanceSet, chosen Chosen, need Need)
 	let frame = table.itemAt(found.frames, at: chosen.frame).clone()
-	let param = Option.some(chosen.param) as RefusedParam
-	if not found.lesserRefusal(frame.module, site: frame.site, param: param, level: level) then return
 	let text = ungivenText(p, ms: ms, chosen: chosen, need: need, found: found)
-	refuseNeed(p, found: found, module: frame.module, site: frame.site, param: param, level: level, message: text)
+	refuseNeed(p, found: found, module: frame.module, site: frame.site, param: Option.some(chosen.param), at: frame.at, message: text)
 end 'refuseUse'
 
 function refusedParamText(param RefusedParam) returns String
