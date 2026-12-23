@@ -1339,6 +1339,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-23 06:55:30 | 6bbe74e7 | A handler that throws to a try around it leaves the values in flight to the call that takes them | 370285 | 7176 | 7530 | 7308 | 16827620 | 1515.4 | 1580.5 | eric-pc x64-windows | C2 +12.0% since a255eb91, Cached +26.0% since c1b215c0, Peak MB +3.0% since 9fc50c13, Lint +12.5% since 110dad17 | 4772 | 90332 | 1.9 | 0.7 | 1.8 | 18052 | — |
 | 2026-12-23 07:18:39 | ef47477a | A hot loop whose call passes many arguments on the stack is no longer refused with E5001 | 370828 | 6392 | 7270 | 7195 | 16845668 | 1514.8 | 1577.9 | eric-pc x64-windows | C2 +10.1% since a255eb91, Cached +26.2% since c1b215c0, Peak MB +2.9% since 9fc50c13, Lint +9.7% since 110dad17 | 4787 | 90334 | 1.0 | 1.8 | 0.6 | 17621 | — |
 | 2026-12-23 07:50:43 | ad67b9b1 | A failure is asked only for what lies between it and what catches it | 370844 | 6375 | 7278 | 7222 | 16845796 | 1520.5 | 1588.2 | eric-pc x64-windows | C2 +10.6% since a255eb91, Cached +25.9% since c1b215c0, Peak MB +3.3% since 9fc50c13, Lint +12.8% since 110dad17 | 4774 | 90334 | 0.7 | 1.8 | 1.2 | 18129 | — |
+| 2026-12-23 08:31:42 | fc632155 | The script by which a release reads CI's verdict is executable | 370844 | 6699 | 7404 | 7153 | 16845796 | 1526.6 | 1593.1 | eric-pc x64-windows | C2 +9.5% since a255eb91, Cached +24.8% since c1b215c0, Peak MB +3.7% since 9fc50c13, Lint +6.8% since 110dad17 | 4732 | 90334 | 0.8 | 0.6 | 0.7 | 17165 | — |
 
 ## Accepted rises
 
@@ -1849,6 +1850,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-23 06:55:30 | 6bbe74e7 | eric-pc x64-windows | 6 | 81445125 | 11176.3 | 13406 | 1207.3 | 2.022 | 2.02 | 1.82 | — | 59807610 | 2.027 |
 | 2026-12-23 07:18:39 | ef47477a | eric-pc x64-windows | 6 | 81576875 | 11180.7 | 13718 | 1205.7 | 2.022 | 1.72 | 1.76 | — | 59887548 | 2.027 |
 | 2026-12-23 07:50:43 | ad67b9b1 | eric-pc x64-windows | 6 | 81576875 | 11180.7 | 13312 | 1205.7 | 2.022 | 2.04 | 1.82 | — | 59887548 | 2.027 |
+| 2026-12-23 08:31:42 | fc632155 | eric-pc x64-windows | 6 | 81576875 | 11180.7 | 13156 | 1205.7 | 2.022 | 2.12 | 1.85 | — | 59887548 | 2.027 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
