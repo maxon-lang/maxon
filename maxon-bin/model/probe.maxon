@@ -19,43 +19,59 @@ let probeStepLimit = 1000000 as Count
 // noThreadId is the thread id of the probe's thread, which no thread of a process has.
 let noThreadId = 0 as Count
 
-// skipReason is what a report calls the reason that a code of rt.schedOwed below owedNothing, a skip, judged no instant for.
-function skipReason(code Count) returns String
-	if code == owedSkippedNoScheduler then return "no scheduler"
-	if code == owedSkippedMainEnded then return "main ended"
-	if code == owedSkippedExit then return "exit under way"
-	if code == owedSkippedFrozen then return "world frozen"
-	if code == owedSkippedTestHold then return "test hold"
-	if code == owedSkippedSchedulerLock then return "scheduler lock held"
-	if code == owedSkippedTimersLock then return "timers lock held"
-	if code == owedSkippedHeldGreen then return "green thread held"
-	if code == owedSkippedSpinning then return "thread spinning"
-	panic("model: {owedSymbol()} skipped an instant with {code}, which the ABI table has no code of")
+// Skip is why a probe judged no instant, one member for each skip of rt.schedOwed, and spinning for the instant that a spinning thread
+// covers (probeAnswerOf).
+enum Skip
+	noScheduler
+	mainEnded
+	exitUnderWay
+	worldFrozen
+	testHold
+	schedulerLock
+	timersLock
+	heldGreen
+	spinning
+end 'Skip'
+
+// skipReason is what a report calls a skip.
+function skipReason(skip Skip) returns String
+	return match skip 'skip'
+		noScheduler gives "no scheduler"
+		mainEnded gives "main ended"
+		exitUnderWay gives "exit under way"
+		worldFrozen gives "world frozen"
+		testHold gives "test hold"
+		schedulerLock gives "scheduler lock held"
+		timersLock gives "timers lock held"
+		heldGreen gives "green thread held"
+		spinning gives "thread spinning"
+	end 'skip'
 end 'skipReason'
 
 // ProbeTally is what the probes of a run, or of many (add), came to: how many instants rt.schedOwed judged; how many of those had
-// something that waits on a busy processor or for one to come free, which it passed over; and how many it skipped, by the skip's code.
+// something that waits on a busy processor or for one to come free, which it passed over; and how many it skipped, by the skip's place in Skip.
 export type ProbeTally
 	var judged as Count
 	var passedOver as Count
 	var skipped as Counts
 
 	export static function none() returns ProbeTally
-		return ProbeTally{judged: 0, passedOver: 0, skipped: Counts.filled(owedNothing, value: 0)}
+		return ProbeTally{judged: 0, passedOver: 0, skipped: Counts.filled(Skip.allCases.count(), value: 0)}
 	end 'none'
 
 	export function add(mutates self, other ProbeTally)
 		judged = heldSum(judged, b: other.judged)
 		passedOver = heldSum(passedOver, b: other.passedOver)
-		for code in 0 upto owedNothing 'skips'
-			table.setItemAt(skipped, at: code, value: heldSum(table.itemAt(skipped, at: code), b: table.itemAt(other.skipped, at: code)))
+		for skip in Skip.allCases 'skips'
+			let at = skip.ordinal as Count
+			table.setItemAt(skipped, at: at, value: heldSum(table.itemAt(skipped, at: at), b: table.itemAt(other.skipped, at: at)))
 		end 'skips'
 	end 'add'
 
 	// note counts the probe that rt.schedOwed answered.
 	function note(mutates self, answer ProbeAnswer)
 		match answer 'answer'
-			skipped(code) then table.setItemAt(skipped, at: code, value: table.successor(table.itemAt(skipped, at: code)))
+			skipped(skip) then table.countUp(skipped, at: skip.ordinal as Count)
 			judged(_, passed) then self.noteJudged(passed)
 		end 'answer'
 	end 'note'
@@ -68,10 +84,11 @@ export type ProbeTally
 	export function text() returns String
 		var skips = 0 as Count
 		var reasons = ""
-		for (code, count) in skipped.enumerated() 'skips'
+		for skip in Skip.allCases 'skips'
+			let count = table.itemAt(skipped, at: skip.ordinal as Count)
 			if count == 0 then continue 'skips'
 			skips = heldSum(skips, b: count)
-			reasons = listed(reasons, name: "{skipReason(code as Count)} {count}")
+			reasons = listed(reasons, name: "{skipReason(skip)} {count}")
 		end 'skips'
 		let counts = "probes: {judged} judged, {passedOver} of them past work left to the monitor, {skips} skipped"
 		if skips == 0 then return counts
@@ -83,35 +100,58 @@ end 'ProbeTally'
 enum Owed
 	nothing
 	timerIfWaiting
+	eventIfWaiting
 	nothingIfWaiting
+	nothingIfSpinning
 	globalQueue
 	runNext
 	idleRing
+	lostProcessor
 	timerUnclaimed
+	eventUnclaimed
 	timerLate
 	nothingCanRun
 end 'Owed'
 
-// ProbeAnswer is an answer of rt.schedOwed: a skip, by its code (skipReason), or what the instant owes and whether it passed over work
-// left to the monitor.
+// ProbeAnswer is what a probe came to: a skip, or what the instant owes and whether rt.schedOwed passed over work left to the monitor.
 union ProbeAnswer
-	skipped(code Count)
+	skipped(skip Skip)
 	judged(owed Owed, passedOver bool)
 end 'ProbeAnswer'
 
-function probeAnswerOf(code Count) returns ProbeAnswer
-	if code < owedNothing then return ProbeAnswer.skipped(code)
-	return ProbeAnswer.judged(owedOf(code and not owedPassedOver), passedOver: (code and owedPassedOver) != 0)
+// probeAnswerOf is the answer that a code of rt.schedOwed gives with what the waiters tell. A thread counted as spinning finds what is
+// owed before it idles, so an instant that one may be there for (Waiters.sleeps) is a skip.
+function probeAnswerOf(code Count, waiters Waiters) returns ProbeAnswer
+	if code < owedNothing then return ProbeAnswer.skipped(skipOf(code))
+	let owed = owedOf(code and not owedPassedOver)
+	if owed == Owed.nothingIfSpinning and waiters.sleeps then return ProbeAnswer.skipped(Skip.spinning)
+	return ProbeAnswer.judged(owed, passedOver: (code and owedPassedOver) != 0)
 end 'probeAnswerOf'
+
+function skipOf(code Count) returns Skip
+	if code == owedSkippedNoScheduler then return Skip.noScheduler
+	if code == owedSkippedMainEnded then return Skip.mainEnded
+	if code == owedSkippedExit then return Skip.exitUnderWay
+	if code == owedSkippedFrozen then return Skip.worldFrozen
+	if code == owedSkippedTestHold then return Skip.testHold
+	if code == owedSkippedSchedulerLock then return Skip.schedulerLock
+	if code == owedSkippedTimersLock then return Skip.timersLock
+	if code == owedSkippedHeldGreen then return Skip.heldGreen
+	panic("model: {owedSymbol()} skipped an instant with {code}, which the ABI table has no code of")
+end 'skipOf'
 
 function owedOf(code Count) returns Owed
 	if code == owedNothing then return Owed.nothing
 	if code == owedTimerIfWaiting then return Owed.timerIfWaiting
+	if code == owedEventIfWaiting then return Owed.eventIfWaiting
 	if code == owedNothingIfWaiting then return Owed.nothingIfWaiting
+	if code == owedNothingIfSpinning then return Owed.nothingIfSpinning
 	if code == owedGlobal then return Owed.globalQueue
 	if code == owedRunNext then return Owed.runNext
 	if code == owedIdleRing then return Owed.idleRing
+	if code == owedLostProcessor then return Owed.lostProcessor
 	if code == owedTimerUnclaimed then return Owed.timerUnclaimed
+	if code == owedEventUnclaimed then return Owed.eventUnclaimed
 	if code == owedTimerLate then return Owed.timerLate
 	if code == owedNothingCanRun then return Owed.nothingCanRun
 	panic("model: {owedSymbol()} answered {code}, which the ABI table has no code of")
@@ -121,15 +161,18 @@ function owedSymbol() returns String
 	return ir.rtSymbol(ir.Rt.rtSchedOwed)
 end 'owedSymbol'
 
-// Waiters are what the model's threads tell of an instant that the runtime's words cannot: whether one waits in the event queue
-// until a deadline, and whether one but the monitor waits until a deadline at all.
+// Waiters are what the model's threads tell of an instant that the runtime's words cannot: whether one waits in the event queue, and
+// whether one waits there until a deadline; and of the threads but the monitor, whether one waits until a deadline at all, and whether
+// one sleeps, as a spinning thread does before it takes a runnext.
 type Waiters
 	var inEventQueue as bool
-	var butMonitor as bool
+	var inEventQueueUntil as bool
+	var until as bool
+	var sleeps as bool
 
-	static function make(inEventQueue bool, butMonitor bool) returns Waiters
-		return Waiters{inEventQueue: inEventQueue, butMonitor: butMonitor}
-	end 'make'
+	static function none() returns Waiters
+		return Waiters{inEventQueue: false, inEventQueueUntil: false, until: false, sleeps: false}
+	end 'none'
 end 'Waiters'
 
 // Loss is what an instant owes that no thread will give: the oracle that finds it, and the state that was seen.
@@ -146,12 +189,16 @@ end 'Loss'
 function lossOf(owed Owed, waiters Waiters) returns Option with Loss
 	return match owed 'owed'
 		nothing gives Option.none
-		timerIfWaiting gives Option.none if waiters.inEventQueue else Option.some(Loss.make(interp.Oracle.timerOwed, seen: "an idle processor's timer is armed and the event queue's claim says that its holder waits no later than it, but no thread waits in the event queue until a deadline"))
-		nothingIfWaiting gives Option.none if waiters.butMonitor else Option.some(Loss.make(interp.Oracle.hang, seen: "main has not returned, every processor is idle and nothing is queued, armed or in a call; the scheduler counts a thread that runs, but no thread other than the monitor waits until a deadline"))
+		timerIfWaiting gives Option.none if waiters.inEventQueueUntil else Option.some(Loss.make(interp.Oracle.timerOwed, seen: "an idle processor's timer is armed and the event queue's claim says that its holder waits no later than it, but no thread waits in the event queue until a deadline"))
+		eventIfWaiting gives Option.none if waiters.inEventQueue else Option.some(Loss.make(interp.Oracle.timerOwed, seen: "something waits for an event and the event queue's claim is held, but no thread waits in the event queue"))
+		nothingIfWaiting gives Option.none if waiters.until else Option.some(Loss.make(interp.Oracle.hang, seen: "main has not returned, every processor is idle and nothing is queued, armed or in a call; the scheduler counts a thread that runs, but no thread other than the monitor waits until a deadline"))
+		nothingIfSpinning gives Option.some(Loss.make(interp.Oracle.readyOwed, seen: "the scheduler counts a thread that spins, so no wake starts one, but no thread other than the monitor sleeps as a spinning one does"))
 		globalQueue gives Option.some(Loss.make(interp.Oracle.readyOwed, seen: "a green thread waits on the global run queue with a processor idle and no thread spinning"))
 		runNext gives Option.some(Loss.make(interp.Oracle.readyOwed, seen: "a green thread is the next to run of a processor in a blocking call, with another processor idle and no thread spinning"))
 		idleRing gives Option.some(Loss.make(interp.Oracle.readyOwed, seen: "a green thread waits on the run queue of an idle processor"))
+		lostProcessor gives Option.some(Loss.make(interp.Oracle.readyOwed, seen: "a processor is held by no thread and is not among the idle ones: the thread it was given to was never woken"))
 		timerUnclaimed gives Option.some(Loss.make(interp.Oracle.timerOwed, seen: "every processor is idle, a timer of one is armed and no thread holds the event queue's claim"))
+		eventUnclaimed gives Option.some(Loss.make(interp.Oracle.timerOwed, seen: "every processor is idle, something waits for an event and no thread holds the event queue's claim"))
 		timerLate gives Option.some(Loss.make(interp.Oracle.timerOwed, seen: "the holder of the event queue's claim waits past the timer of an idle processor"))
 		nothingCanRun gives Option.some(Loss.make(interp.Oracle.hang, seen: "main has not returned, every processor is idle, nothing is queued, armed or in a call and no thread runs: nothing runs again"))
 	end 'owed'
@@ -166,11 +213,12 @@ function probeOwed(mutates m Machine, lowered opt.LoweredLists)
 	let scheduler = schedulerOfMain(m)
 	let code = probed(m, entry: entry.unwrap(), argument: scheduler, lowered: lowered)
 	if m.ended() then return
-	let answer = probeAnswerOf(code)
+	let waiters = m.waiters()
+	let answer = probeAnswerOf(code, waiters: waiters)
 	m.tally.note(answer)
 	match answer 'answer'
 		skipped then return
-		judged(owed, _) then m.judge(owed)
+		judged(owed, _) then m.judge(owed, waiters: waiters)
 	end 'answer'
 end 'probeOwed'
 
@@ -198,8 +246,8 @@ function probed(mutates m Machine, entry Count, argument Count, lowered opt.Lowe
 end 'probed'
 
 extension Machine
-	function judge(mutates self, owed Owed)
-		match consumes lossOf(owed, waiters: self.waiters()) 'loss'
+	function judge(mutates self, owed Owed, waiters Waiters)
+		match consumes lossOf(owed, waiters: waiters) 'loss'
 			some(loss) then self.found(loss.oracle, what: loss.seen)
 			none then return
 		end 'loss'
@@ -241,12 +289,17 @@ extension Machine
 	// waiters are the Waiters of an instant when every thread is blocked.
 	function waiters(mutates self) returns Waiters
 		let monitor = self.monitorContext()
-		var found = Waiters.make(false, butMonitor: false)
+		var found = Waiters.none()
 		for at in 0 upto threads.count() 'threads'
 			let index = placeOf(at)
-			if not self.dueAt(index).isSome() then continue 'threads'
-			if threadAt(thread, slots: threads, current: current, index: index).waitsInEventQueue() then found.inEventQueue = true
-			if not self.runsWith(index, context: monitor) then found.butMonitor = true
+			let timed = self.dueAt(index).isSome()
+			if threadAt(thread, slots: threads, current: current, index: index).waitsInEventQueue() 'inQueue'
+				found.inEventQueue = true
+				if timed then found.inEventQueueUntil = true
+			end 'inQueue'
+			if self.runsWith(index, context: monitor) then continue 'threads'
+			if timed then found.until = true
+			if threadAt(thread, slots: threads, current: current, index: index).sleeps() then found.sleeps = true
 		end 'threads'
 		return found
 	end 'waiters'

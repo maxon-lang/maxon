@@ -94,14 +94,21 @@ end 'decidleLocked'
 // A skip says why the instant is not judged, a code for each reason, so that an oracle that always skips shows in the counts. An answer
 // past the skips carries owedPassedOver where something waits on a busy processor or for one to come free: the design leaves that to the
 // monitor's retake, as Go does. The monitor's rounds are cover for nothing else here. What is judged:
+//   - A processor that no thread holds and that is not among the idle ones: whoever took it from them gave it to a thread that it never
+//     woke. A processor names its thread only once that thread has taken it (acquireProc), and the status alone would not tell, since one
+//     given away keeps the status it had.
 //   - An entry on an idle processor's queue: idleProc and handOffProc look at the queue before they idle one.
 //   - Nothing queued, armed or in a call with every processor idle: nothing runs again, unless a thread that holds no processor
 //     wakes and readies a green thread, which only the model can tell (owedNothingIfWaiting).
+//   - A thread counted as spinning, whose search blocks nowhere but in runNextBackoff's sleep: the model tells whether a thread but the
+//     monitor sleeps (owedNothingIfSpinning), and skips the instant where one does, since the spinner finds all that follows.
 //   - With a processor idle and no thread spinning, which would find it, an entry on the global queue or in the runnext of a processor in a
 //     call: each put there wakes a thread or asks for a spinning one. The ring behind a runnext is only passed over, since goyield,
 //     behaviourYields and globalGet's share put there and wake nobody.
 //   - An idle processor's timer, which the thread in the event queue is to wait for: every processor is idle and nobody has the claim, or
 //     its holder waits past the timer. Where the holder's word says that it waits, the model tells whether it does (owedTimerIfWaiting).
+//   - A wait for an event with no such timer: every processor is idle and nobody has the claim, or its holder is not in the event queue,
+//     which the model tells (owedEventIfWaiting).
 function schedOwed(scheduler Count) returns Count
 	if scheduler == noScheduler then return owedSkippedNoScheduler
 	if __Raw.loadAcquire(scheduler, offset: schedMainEndedOffset) != unset then return owedSkippedMainEnded
@@ -110,18 +117,23 @@ function schedOwed(scheduler Count) returns Count
 	if testHoldsParty(scheduler) then return owedSkippedTestHold
 	if bitsSet(scheduler, offset: schedLockOffset, bits: mutexLocked) then return owedSkippedSchedulerLock
 	if __Raw.loadAcquire(scheduler, offset: schedHeldGreensOffset) != noGreen then return owedSkippedHeldGreen
-	let someIdle = __Raw.loadAcquire(scheduler, offset: schedIdleProcCountOffset) > 0
+	let idleCount = __Raw.loadAcquire(scheduler, offset: schedIdleProcCountOffset)
+	let someIdle = idleCount > 0
 	let global = globalQueued(scheduler)
+	let watched = __Raw.loadAcquire(scheduler, offset: schedEventWaitersOffset) > 0
 	var passed = global and not someIdle
 	var idleQueued = false
 	var nextQueued = false
 	var due = noTimer
-	for i in 0 upto madeProcs(scheduler) 'procs'
+	let made = madeProcs(scheduler)
+	var unheld = __Raw.wrappingSub(procCount(scheduler), right: made)
+	for i in 0 upto made 'procs'
 		let proc = procAt(scheduler, index: i)
 		if bitsSet(proc, offset: procTimersLockOffset, bits: mutexLocked) then return owedSkippedTimersLock
 		let status = __Raw.loadAcquire(proc, offset: procStatusOffset)
 		let queued = not runqEmpty(proc)
 		let wake = timersWake(proc)
+		if status == procIdle or __Raw.loadAcquire(proc, offset: procThreadOffset) == noThread then unheld = __Raw.wrappingAdd(unheld, right: 1)
 		if status == procIdle 'idle'
 			if queued then idleQueued = true
 			if wake != noTimer and (due == noTimer or wake < due) then due = wake
@@ -131,18 +143,24 @@ function schedOwed(scheduler Count) returns Count
 		if status == procSyscall and __Raw.loadAcquire(proc, offset: procRunNextOffset) != noGreen then nextQueued = true
 	end 'procs'
 	let allIdle = allProcsIdle(scheduler)
-	let pending = due != noTimer and eventsPending(scheduler)
+	let pending = eventsPending(scheduler)
 	let claimed = timersOwnedByWaiter(scheduler)
 	if pending and not claimed and not allIdle then passed = true
 	let flag = owedPassedOver if passed else 0
+	if unheld != idleCount then return owedLostProcessor or flag
 	if idleQueued then return owedIdleRing or flag
-	let waited = due != noTimer or __Raw.loadAcquire(scheduler, offset: schedEventWaitersOffset) > 0 or __Raw.loadAcquire(scheduler, offset: schedSyscallNoProcOffset) != 0
-	if allIdle and not global and not waited then return owedNothingCanRun if threadsRunning(scheduler) == 0 else owedNothingIfWaiting
-	if __Raw.loadAcquire(scheduler, offset: schedSpinningOffset) != 0 then return owedSkippedSpinning
+	let still = allIdle and not global and not watched and due == noTimer and __Raw.loadAcquire(scheduler, offset: schedSyscallNoProcOffset) == 0
+	if still and threadsRunning(scheduler) == 0 then return owedNothingCanRun
+	if __Raw.loadAcquire(scheduler, offset: schedSpinningOffset) != 0 then return owedNothingIfSpinning or flag
+	if still then return owedNothingIfWaiting
 	if someIdle and global then return owedGlobal or flag
 	if someIdle and nextQueued then return owedRunNext or flag
-	if not pending then return owedNothing or flag
-	if not claimed then return owedTimerUnclaimed if allIdle else owedNothing or flag
+	if not pending or (not watched and due == noTimer) then return owedNothing or flag
+	if not claimed 'unclaimed'
+		if not allIdle then return owedNothing or flag
+		return (owedEventUnclaimed if due == noTimer else owedTimerUnclaimed) or flag
+	end 'unclaimed'
+	if due == noTimer then return owedEventIfWaiting or flag
 	return (owedTimerLate if takeWaitsPast(scheduler, at: due) else owedTimerIfWaiting) or flag
 end 'schedOwed'
 

@@ -426,6 +426,37 @@ test 'a run that is not over after the steps it was given ends on the machine mo
 	if run.outcome.steps != spinningSteps + 1 then panic("model run: the spinning program took {run.outcome.steps} steps, not the {spinningSteps} it was given and the one that passed them")
 end 'a run that is not over after the steps it was given ends on the machine model as a livelock found in main'
 
+// sleepingSource is a program that runs the scheduler and never ends: main sleeps again and again and keeps its processor.
+let sleepingSource = "function main() returns ExitCode\n\t_ = schedulerOf(__Raw.threadContext())\n\tlet time = __Raw.frameBuffer(timespecBytes)\n\t__Raw.storeWord(time, offset: 0, value: 0)\n\t__Raw.storeWord(time, offset: wordBytes, value: 20000)\n\twhile __Raw.threadContext() != 0 'sleeps'\n\t\t_ = sysNanosleep(time, remaining: noRemaining)\n\tend 'sleeps'\n\treturn 0\nend 'main'\n"
+
+// sleepingSteps are the steps that the first run of sleepingSource is given, past its start, and sleepingRuns how many runs there are,
+// each given a step more, so that one passes its limit in each step from one sleep to the next.
+let sleepingSteps = 60000 as Count
+
+let sleepingRuns = 24 as Count
+
+test 'a run that passes its limit in any step of a sleep and of its call reports the whole dump of the state'
+	var made = TestDirectory.make("model-dump", of: "sleeping")
+	let file = FilePath.joinedSpelling(made.path, name: "sleeping{sourceExtension}")
+	try File.writeText(try FilePath.from(file) otherwise panic("model run: {file} is not a path"), content: sleepingSource) otherwise panic("model run: cannot write {file}")
+	let program = modelProgramAt(file)
+	var before = false
+	var within = false
+	var after = false
+	for more in 0 upto sleepingRuns 'limits'
+		let outcome = runOnModel(program, file: file, schedule: model.Schedule.roundRobin, steps: sleepingSteps + more)
+		let text = outcome.text()
+		if not text.contains("the livelock oracle failed: ") then panic("model run: the sleeping program ended as {text}, not as a livelock")
+		if not text.contains("maxon: SIGQUIT: end of runtime state") then panic("model run: the livelock past {sleepingSteps + more} steps reports no whole dump: {text}")
+		let inCall = text.contains("the last in runtime::sysNanosleep")
+		if inCall and before then within = true
+		if within and not inCall then after = true
+		if not inCall then before = true
+	end 'limits'
+	if not after then panic("model run: no run passed its limit in each step of a call of the sleep: give more runs, or more steps")
+	made.ended()
+end 'a run that passes its limit in any step of a sleep and of its call reports the whole dump of the state'
+
 // auxvSource prints the kinds of the entries of the auxiliary vector the process starts with, in their order.
 let auxvSource = "function main() returns ExitCode\n\tlet start = __Raw.loadAcquire(__Raw.processStartAddress(), offset: 0)\n\tlet argc = __Raw.loadWord(start, offset: 0)\n\tvar at = (try 8 * (argc + 2) otherwise 0) as Count\n\twhile __Raw.loadWord(start, offset: at) != 0 'env'\n\t\tat = __Raw.wrappingAdd(at, right: 8)\n\tend 'env'\n\tat = __Raw.wrappingAdd(at, right: 8)\n\tvar line = \"aux\"\n\twhile true 'aux'\n\t\tlet kind = __Raw.loadWord(start, offset: at)\n\t\tline = \"\{line\} \{kind\}\"\n\t\tif kind == 0 then break 'aux'\n\t\tat = __Raw.wrappingAdd(at, right: 16)\n\tend 'aux'\n\tprint(\"\{line\}\\n\")\n\treturn 0\nend 'main'\n"
 

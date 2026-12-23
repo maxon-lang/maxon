@@ -563,7 +563,10 @@ end 'switchStacks'
 // each live shorter than an ask still honours it.
 // A green thread back from a blocking call that was given a processor as it was to be queued runs on, on this thread: it is run again
 // here and not from the processor's queue, since a thread that a green thread is pinned to hands its processor off before it looks at one.
-// It is run again as a green thread, whatever entry started it: a behaviour's entry would start the behaviour anew. The context is read
+// So does one whose park met its ready (parked), on the slice it had, as Go's park_m calls execute(gp, true): in runnext it would be a put
+// that wakes no thread, and a turn that takes the global queue first (globalsTurn) could leave it there behind a green thread that then
+// blocks in a call. The slice's ask still stops it (honourAsk), so parks that meet their ready keep nothing else from running for good.
+// Either is run again as a green thread, whatever entry started it: a behaviour's entry would start the behaviour anew. The context is read
 // again for it, though it is the same, so that no value of the loop is the same in each run: the addresses of its fields would be computed
 // before the loop and kept in the frame, which every yield would pay for.
 function execute(context Count, entry Count, inherit bool)
@@ -604,7 +607,16 @@ function execute(context Count, entry Count, inherit bool)
 		end 'held'
 		let intent = __Raw.loadWord(thread, offset: contextIntentOffset)
 		if intent == intentPark 'park'
-			if parked(thread, g: g) and stateAwaited(scheduler) then testStateChanged(scheduler)
+			if parked(g) 'waits'
+				if stateAwaited(scheduler) then testStateChanged(scheduler)
+				return
+			end 'waits'
+			// The scheduling point that this one passes over would have stopped here (findRunnable).
+			if stopsAtFreeze(scheduler, context: thread) then freezeStop(thread)
+			thread = __Raw.threadContext()
+			next = g
+			inherits = true
+			continue 'runs'
 		end 'park' else if intent == intentYield 'yield'
 			schedTrace(traceGoSched, subject: g)
 			requeue(thread, g: g)
@@ -709,14 +721,13 @@ function greenOf(context Count, entry Count) returns Count
 end 'greenOf'
 
 // parked is Go's park_m, the scheduler's half of a park: the green thread waits, unless a ready came while it switched, and
-// then it runs next. It says whether the green thread waits.
-function parked(context Count, g Count) returns bool
+// then it is runnable and on no queue, for the caller to run on (execute). It says whether the green thread waits.
+function parked(g Count) returns bool
 	if __Raw.compareExchange(g, offset: greenStatusOffset, expected: greenRunning, desired: greenWaiting) == greenRunning 'waits'
 		return true
 	end 'waits'
 	__Raw.storeWord(g, offset: greenStatusOffset, value: greenRunnable)
 	schedTrace(traceGoUnblock, subject: g)
-	runqPut(__Raw.loadWord(context, offset: contextProcOffset), g: g, next: true)
 	return false
 end 'parked'
 
