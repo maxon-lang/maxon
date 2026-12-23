@@ -238,9 +238,10 @@ export type Outcome
 	// asked for it keeps them.
 	export var frees as ast.StringList
 	// objectRows and cellRows are how many rows the columns of the heap's objects and cells came to, which is the most the run
-	// held at once, the unused row 0 of each included.
+	// held at once, the unused row 0 of each and what no sweep had given back yet included. sweeps is how many sweeps it made.
 	export var objectRows as Count
 	export var cellRows as Count
+	export var sweeps as Count
 	// behaviours is how many behaviours the program scheduled, so a caller knows whether the schedule mattered.
 	export var behaviours as Count
 	// choices is how many draws of the run had more than one answer to give (the count of a partial transfer, the order of a
@@ -261,7 +262,7 @@ export type Outcome
 	export var oracleFailures as OracleFailures
 
 	export static function new() returns Outcome
-		return Outcome{stdout: "", stderr: "", exitCode: 0, timedOut: false, unmodelled: Option.none, deadlocked: false, signalled: Option.none, uncheckedAccess: false, leaksAlone: false, violations: ViolationReports.create(0), frees: ast.StringList.create(0), objectRows: 0, cellRows: 0, behaviours: 0, choices: 0, splitLoops: 0, steps: 0, turns: 0, visits: 0, queueMoves: 0, hookNames: ast.StringList.create(0), hookRuns: project.CountList.create(0), oracleFailures: OracleFailures.create(0)}
+		return Outcome{stdout: "", stderr: "", exitCode: 0, timedOut: false, unmodelled: Option.none, deadlocked: false, signalled: Option.none, uncheckedAccess: false, leaksAlone: false, violations: ViolationReports.create(0), frees: ast.StringList.create(0), objectRows: 0, cellRows: 0, sweeps: 0, behaviours: 0, choices: 0, splitLoops: 0, steps: 0, turns: 0, visits: 0, queueMoves: 0, hookNames: ast.StringList.create(0), hookRuns: project.CountList.create(0), oracleFailures: OracleFailures.create(0)}
 	end 'new'
 
 	// seedMatters is whether the seed could have given the run another result: it scheduled behaviours, drew among answers or split
@@ -385,10 +386,32 @@ export function targetOf(p ast.Project) returns ast.Target
 	return p.targetReadBy(unrecorded).clone()
 end 'targetOf'
 
+// Sweeping is when a run gives back what nothing names (reclaim.maxon): once a sweep is due, or, for a test, before every
+// instruction, with what it gave back poisoned (Heap.startPoisoning).
+export enum Sweeping
+	whenDue
+	everyInstruction
+end 'Sweeping'
+
+// sweepVariable is a testing aid (CLI_REFERENCE.md, "Environment Variables"), which runs any test or program under
+// Sweeping.everyInstruction by hand.
+let sweepVariable = "MAXON_INTERP_SWEEP"
+
+let sweepEveryInstruction = "every-instruction"
+
+// sweepsEveryInstruction is whether a run asked to sweep as sweeping says does so before every instruction.
+function sweepsEveryInstruction(sweeping Sweeping) returns bool
+	let asked = try Process.environmentVariable(sweepVariable) otherwise ""
+	if asked != "" and asked != sweepEveryInstruction 'unknown'
+		panic("interp: {sweepVariable} is '{asked}', and its only value is '{sweepEveryInstruction}': unset it, or set it to {sweepEveryInstruction}")
+	end 'unknown'
+	return asked != "" or sweeping == Sweeping.everyInstruction
+end 'sweepsEveryInstruction'
+
 // run is runChecked's outcome, which an oracle of backpressure, the held wait oracle or the race oracle (races) that failed
 // makes an internal error: a fault of the model, of the design or of the checker, which the seed reproduces.
-export function run(p ast.Project, modules backend.FunctionLists, entry ast.FuncID, stepLimit Count, seed ir.Word, wantFrees bool, races bool, stdin String, hash HashPinning) returns Outcome
-	let out = runChecked(p, modules: modules, entry: entry, stepLimit: stepLimit, seed: seed, wantFrees: wantFrees, races: races, stdin: stdin, hash: hash)
+export function run(p ast.Project, modules backend.FunctionLists, entry ast.FuncID, stepLimit Count, seed ir.Word, wantFrees bool, races bool, stdin String, hash HashPinning, sweeping Sweeping = Sweeping.whenDue) returns Outcome
+	let out = runChecked(p, modules: modules, entry: entry, stepLimit: stepLimit, seed: seed, wantFrees: wantFrees, races: races, stdin: stdin, hash: hash, sweeping: sweeping)
 	if out.oracleFailures.count() > 0 'failed'
 		var input = ""
 		if stdin != "" then input = " with the standard input {Strconv.quote(stdin)}"
@@ -414,7 +437,7 @@ end 'oracleFailuresText'
 // runs the race oracle, which costs a run that forks about a tenth of its time, so only the test lanes and fuzz ask for it.
 // hash is where its hash comes from: drawn, or pinned as a program built with --hash-env is by MAXON_HASH_SEED and MAXON_HASH_TIER.
 // The oracles that failed are the outcome's to judge, for a caller whose verdict depends on which failed (the fuzz lanes).
-export function runChecked(p ast.Project, modules backend.FunctionLists, entry ast.FuncID, stepLimit Count, seed ir.Word, wantFrees bool, races bool, stdin String, hash HashPinning) returns Outcome
+export function runChecked(p ast.Project, modules backend.FunctionLists, entry ast.FuncID, stepLimit Count, seed ir.Word, wantFrees bool, races bool, stdin String, hash HashPinning, sweeping Sweeping = Sweeping.whenDue) returns Outcome
 	var prog = Program.new()
 	var paths = CountLists.create(0)
 	prepareProgram(prog, paths: paths, p: p, modules: modules, entry: entry)
@@ -423,6 +446,7 @@ export function runChecked(p ast.Project, modules backend.FunctionLists, entry a
 	var vm = Vm.new(prog, limit: stepLimit, argv: argv, seed: seed, stdin: stdin.toByteArray(), machine: machine)
 	vm.race.enabled = races
 	vm.keepsFrees = wantFrees
+	if sweepsEveryInstruction(sweeping) then vm.sweepAlways()
 	vm.hash.pinning = hash.clone()
 	layoutFaults(vm)
 	var job = Interp.new(vm)
@@ -434,6 +458,7 @@ export function runChecked(p ast.Project, modules backend.FunctionLists, entry a
 	out.stderr = String.from(job.m.vm.stderr)
 	out.objectRows = job.m.vm.h.oKind.count()
 	out.cellRows = job.m.vm.h.cellWords.count()
+	out.sweeps = job.m.vm.sweeps
 	out.steps = job.m.vm.steps
 	out.turns = job.m.vm.turns
 	out.visits = job.m.vm.visits

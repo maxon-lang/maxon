@@ -5560,6 +5560,18 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   holds the view to it (`textIndex`), so a view read after its String was freed is a use after free, and after it was
   appended to, which the native append does in place and may move the bytes of, a stale borrow. The copy of a view is a
   String of its own, as the native copy copies the bytes.
+- **What it gives back.** A sweep (`maxon-bin/interp/reclaim.maxon`) gives back the rows, the cells and the contents of every
+  object that is freed, is a view, or is a record of a frame or of a loop's worker that has ended, once no word of the run
+  names it, and the next objects take them, so a run's memory follows what is live. A freed object that a register, a place, a
+  capture, a message that waits or a view still names is kept whole, so a use through it is reported as it was freed, and an
+  object that is live is never given back, so a leak is reported. The handle that `p.inner` gives as a number keeps its promise
+  for the rest of the run. A sweep runs before an instruction, once about as many bytes were made as the last one went
+  through and at least a mebibyte, and draws no random number, moves no clock and counts no step. A report names an object by its
+  creation number, which no other object has. The records of the threads, promises, messages and services that have ended are kept.
+  `maxon-bin/interp/roots.maxtest` says of every field that a `Vm` reaches what it holds of the heap, and fails for one that it does
+  not name. A run under `MAXON_INTERP_SWEEP=every-instruction` (CLI_REFERENCE.md, "Environment Variables") sweeps before every
+  instruction, takes nothing again and writes what it gives back out of range, so that a use of it, or a word that a sweep
+  did not follow, ends in an internal error.
   A freed object keeps its row, for the report of a use after the free.
 - **Frame areas and frame boxes.** A frame area (`framearea`) and a frame box are each one record for the whole frame,
   so a reference to one carries a version that says when it was made: each run of the instruction gives a reference of a

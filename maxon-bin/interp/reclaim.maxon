@@ -1,0 +1,241 @@
+// The sweep, which gives back what the run is done with, so that its memory follows what is live. An object is given back once it
+// is freed, or is a view, which nothing frees, or a record of a frame or of a loop's worker that has ended, and no word of the run
+// names it any more: its handle is what a stale use is told by, so a freed object that a word still names is kept whole, and the
+// report of that use is the one of a run that never swept. An object that is still live is never given back, named or not, so
+// that a leak is reported.
+//
+// What names an object is a reference word (a handle, or the address of a cell, which names the cell's holder and what the cell
+// holds), or a handle that a table of the run keeps. The words of every object reached are followed, also those that a free or an
+// end leaves behind, since an access reads some of them before it judges the reference it came by. The test of roots.maxtest holds
+// every field of what the Vm holds to be one that the sweep follows, or one that holds no handle.
+//
+// A sweep runs before an instruction alone (runFrame), once as many bytes were made as the last one went through, and draws no
+// random number, moves no clock and counts no step, so that it changes nothing that the run does.
+
+// walkedBytes is what a word, a mark or a row of a table that a sweep goes through is counted as in what it kept.
+let walkedBytes = 8 as Count
+
+// Sweep is one sweep as it marks: by object whether it is named, by cell whether an address of it is, those marked whose words are
+// not followed yet, and about how many bytes it went through.
+type Sweep
+	var named as BoolList
+	var addressed as BoolList
+	var objects as project.CountList
+	var cells as project.CountList
+	var kept as Count
+
+	static function over(h Heap) returns Sweep
+		let rows = h.oKind.count()
+		let cells = h.cellWords.count()
+		var s = Sweep{named: BoolList.filled(rows, value: false), addressed: BoolList.filled(cells, value: false), objects: project.CountList.create(0), cells: project.CountList.create(0), kept: 0}
+		s.walk(rows)
+		s.walk(cells / walkedBytes)
+		return s
+	end 'over'
+
+	function keep(mutates self, bytes Count)
+		kept = try kept + bytes otherwise panic("interp: the bytes kept are past a word")
+	end 'keep'
+
+	function walk(mutates self, count Count)
+		self.keep(try count * walkedBytes otherwise panic("interp: the bytes kept are past a word"))
+	end 'walk'
+
+	// object marks the object o, where there is one.
+	function object(mutates self, h Heap, o Count)
+		if o == 0 or (try named.get(o) otherwise panic("interp: a word names no object that was ever made")) then return
+		if h.isReclaimed(o) then panic("interp: a word names the object row {o}, which was reclaimed: no sweep followed the word before")
+		table.setItemAt(named, at: o, value: true)
+		objects.push(o)
+	end 'object'
+
+	// word marks what a reference word names.
+	function word(mutates self, h Heap, r ir.Word)
+		if r > 0 then self.object(h, o: r as Count)
+		if r >= 0 then return
+		let c = addressedCell(r)
+		if (try addressed.get(c) otherwise panic("interp: a word is the address of no cell that was ever made")) then return
+		table.setItemAt(addressed, at: c, value: true)
+		cells.push(c)
+	end 'word'
+
+	function words(mutates self, h Heap, list ir.WordList, count Count)
+		for i in 0 upto count 'each'
+			self.word(h, r: try list.get(i) otherwise panic("interp: a word past the end of its list"))
+		end 'each'
+		self.walk(count)
+	end 'words'
+
+	function everyWord(mutates self, h Heap, list ir.WordList)
+		self.words(h, list: list, count: list.count())
+	end 'everyWord'
+
+	// place marks the object that the cell c is a part of, with which alone a cell is given back.
+	function place(mutates self, h Heap, c Count)
+		if c != 0 then self.object(h, o: h.cellHolderAt(c))
+	end 'place'
+
+	// follow marks what the words of everything marked name, until nothing is left to follow.
+	function follow(mutates self, h Heap)
+		while objects.count() > 0 or cells.count() > 0 'marked'
+			if cells.count() > 0 'cell'
+				let c = cells.pop()
+				self.place(h, c: c)
+				self.word(h, r: h.cellWords.rAt(c))
+				continue 'marked'
+			end 'cell'
+			let o = try objects.pop() otherwise panic("interp: nothing left to follow")
+			self.contents(h, o: o)
+		end 'marked'
+	end 'follow'
+
+	// contents marks what the object o names.
+	function contents(mutates self, h Heap, o Count)
+		self.keep(objectBytes)
+		self.place(h, c: h.oOwnerAt(o))
+		let kind = h.oKindAt(o)
+		let data = h.oDataAt(o)
+		if kind == kindBox 'box'
+			self.run(h, first: data, count: h.oSizeAt(o))
+		end 'box' else if isSharedKind(kind) 'shared'
+			self.run(h, first: h.sharedAt(data).cell, count: h.oSizeAt(o))
+			self.sharing(h, data: h.sharedAt(data))
+		end 'shared' else if kind == kindString 'string'
+			self.object(h, o: h.oLenderAt(o))
+			self.keep(h.textAt(data).byteLength())
+		end 'string' else if kind == kindBytes 'bytes'
+			// The cell of a byte only names it, and holds no word.
+			self.keep(h.byteCountAt(data))
+			self.keep(h.byteCellAt(data).count())
+		end 'bytes' else if kind == kindArray 'array'
+			for c in h.unwatchedElementsAt(data) 'elements'
+				self.held(h, c: c)
+			end 'elements'
+		end 'array' else if kind != kindPromise and kind != kindReply and kind != kindNone 'unknown'
+			// What a promise or a reply holds is in the Vm's promises, every row of which is a root.
+			panic("interp: unknown object kind {kind}")
+		end 'unknown'
+	end 'contents'
+
+	// run marks what the count cells from first on hold.
+	function run(mutates self, h Heap, first Count, count Count)
+		for i in 0 upto count 'each'
+			self.held(h, c: try first + i otherwise panic("interp: a word past memory"))
+		end 'each'
+	end 'run'
+
+	function held(mutates self, h Heap, c Count)
+		self.keep(cellBytes)
+		self.word(h, r: h.cellWords.rAt(c))
+	end 'held'
+
+	// sharing marks what the shared data of an object names besides its cells: the places that hold it, and the boxes in a
+	// service's pending words, whose last is no box but a behaviour where its messages shed (SharedData.sheds).
+	function sharing(mutates self, h Heap, data SharedData)
+		for c in data.holders 'holders'
+			self.place(h, c: c)
+		end 'holders'
+		let boxes = table.predecessor(data.pending.count()) if data.sheds else data.pending.count()
+		for i in 0 upto boxes 'pending'
+			self.object(h, o: data.pendingAt(i))
+		end 'pending'
+	end 'sharing'
+
+	// roots marks what the run names outside the objects of its heap, and every object that a free is still to come for.
+	function roots(mutates self, vm Vm)
+		self.calls(vm, registers: vm.regR, count: vm.stackTop, frames: vm.frames, windows: vm.windows)
+		self.everyWord(vm.h, list: vm.endingR)
+		self.threads(vm)
+		self.everyWord(vm.h, list: vm.promises.valueR)
+		self.everyWord(vm.h, list: vm.promises.errR)
+		self.listed(vm.h, list: vm.promises.exposed)
+		for captures in vm.behaviours.capturesR 'behaviours'
+			self.everyWord(vm.h, list: captures)
+		end 'behaviours'
+		self.walk(vm.behaviours.capturesR.count())
+		self.listed(vm.h, list: vm.services)
+		self.listed(vm.h, list: vm.viewArrays)
+		self.listed(vm.h, list: vm.logSinks.writers)
+		for o in 1 upto vm.h.oKind.count() 'live'
+			if not vm.h.oFreedFlagAt(o) and not vm.h.isView(o) then self.object(vm.h, o: o)
+		end 'live'
+	end 'roots'
+
+	function listed(mutates self, h Heap, list project.CountList)
+		for o in list 'each'
+			self.object(h, o: o)
+		end 'each'
+		self.walk(list.count())
+	end 'listed'
+
+	// threads marks what the threads that have not finished name. The registers, the frames and the windows of the one that runs
+	// are the Vm's own.
+	function threads(mutates self, vm Vm)
+		var t = vm.live.nextAt(0)
+		while t != 0 'live'
+			self.thread(vm, thread: vm.threadAt(t))
+			t = vm.live.nextAt(t)
+		end 'live'
+	end 'threads'
+
+	function thread(mutates self, vm Vm, thread Thread)
+		let held = thread.regR.count() if thread.regR.count() < thread.stackTop else thread.stackTop
+		self.calls(vm, registers: thread.regR, count: held, frames: thread.frames, windows: thread.windows)
+		self.everyWord(vm.h, list: thread.startR)
+		self.word(vm.h, r: thread.retR)
+		self.word(vm.h, r: thread.errR)
+		if thread.parked and thread.parkedOn == ParkKind.awaitsAny then self.object(vm.h, o: thread.parkSubject)
+		if thread.joining == 0 then return
+		self.listed(vm.h, list: vm.parallels.partAt(thread.joining))
+		self.word(vm.h, r: vm.parallels.failRAt(thread.joining))
+	end 'thread'
+
+	// calls marks what the frames of a thread hold in the first count of its registers, past which a frame that returned leaves
+	// its own, in their slots and in their frame boxes, and what their windows borrow.
+	function calls(mutates self, vm Vm, registers ir.WordList, count Count, frames project.CountList, windows Windows)
+		self.words(vm.h, list: registers, count: count)
+		for serial in frames 'frames'
+			self.listed(vm.h, list: vm.fr.boxAt(serial))
+			self.run(vm.h, first: vm.fr.slotBaseAt(serial), count: vm.prog.fnSlotAt(vm.fr.fnAt(serial)))
+		end 'frames'
+		self.walk(frames.count())
+		for window in windows 'windows'
+			self.object(vm.h, o: window.obj)
+			if window.cell != 0 then self.word(vm.h, r: addressWord(window.cell))
+		end 'windows'
+		self.walk(windows.count())
+	end 'calls'
+end 'Sweep'
+
+// sweep gives back every object that the run is done with and that nothing names.
+function sweep(mutates vm Vm)
+	vm.sweeps = table.successor(vm.sweeps)
+	dropResidue(vm)
+	var s = Sweep.over(vm.h)
+	s.roots(vm)
+	s.follow(vm.h)
+	for o in 1 upto s.named.count() 'objects'
+		if s.named.get(o) or vm.h.isReclaimed(o) then continue 'objects'
+		forget(vm, o: o)
+		vm.h.reclaim(o)
+	end 'objects'
+	vm.h.swept(s.kept)
+end 'sweep'
+
+// dropResidue empties what the last instruction left in the lists that only an instruction reads, so that nothing reads a
+// handle there after a sweep that did not follow it.
+function dropResidue(mutates vm Vm)
+	clearArguments(vm)
+	vm.kept.clear()
+	letGoSealed(vm)
+end 'dropResidue'
+
+// forget takes away what the run keeps by the handles of the object o and of its cells, which another object will have.
+function forget(mutates vm Vm, o Count)
+	if vm.nativeBoxes.count() > 0 then _ = vm.nativeBoxes.remove(o)
+	if not vm.race.on then return
+	for c in vm.h.heldCells(o) 'cells'
+		raceFresh(vm, c: c)
+	end 'cells'
+	raceForgetObject(vm, o: o)
+end 'forget'

@@ -84,6 +84,18 @@ function sitePc(site Count) returns ir.Word
 	return ((site and sitePcMask) as ir.Word) - 1
 end 'sitePc'
 
+// objectBytes and cellBytes are what an object and a cell are taken to hold in the heap's columns, which with the bytes of
+// texts and buffers is what decides when the next sweep is due.
+let objectBytes = 144 as Count
+
+let cellBytes = 48 as Count
+
+// sweepFloor is the fewest bytes made between one sweep and the next.
+let sweepFloor = 1048576 as Count
+
+// noRow is what every column of a reclaimed row holds in a poisoning heap: no row, no version, no site and no kind.
+let noRow = 4611686018427387904 as Count
+
 // queueCompactFloor is the fewest finished behaviours a service's queue holds before queuePop drops them.
 let queueCompactFloor = 32 as Count
 
@@ -397,7 +409,7 @@ type Heap
 	var oBorn as project.CountList
 	// oLender is, for a String that views another String's bytes, the root String it lends from (0 for any other String, and for a
 	// view of a literal), and oLentVersion the version that root had when the view was made: the provenance a read of the view
-	// holds it to (requireLender).
+	// holds it to (requireLender). A view of a literal has the literal's version, since a view is told by having one (isView).
 	var oLender as project.CountList
 	var oLentVersion as project.CountList
 	var lastVersion as Count
@@ -432,6 +444,11 @@ type Heap
 	// poisoning is a test's mode, in which reclaim hands nothing out again and a use of what it was given panics
 	// (startPoisoning).
 	var poisoning as bool
+	// bytesMade is about how many bytes were made since the last sweep, and sweepAt how many make the next one due, which
+	// sweepDue then says (reclaim.maxon).
+	var bytesMade as Count
+	var sweepAt as Count
+	var sweepDue as bool
 	var shareds as SharedDatas
 	// literals are the strings that are in the executable, by their text, and constants the constants that are, by their
 	// symbol.
@@ -443,7 +460,7 @@ type Heap
 	var sharedBoxes as project.CountList
 
 	static function new() returns Heap
-		var h = Heap{cellWords: cells.Words.create(), cellHolder: project.CountList.create(0), cellFrame: project.CountList.create(0), cellIndex: project.CountList.create(0), oNumber: project.CountList.create(0), made: 0, oKind: project.CountList.create(0), oFreed: BoolList.create(0), oImmortal: BoolList.create(0), oFrameArea: BoolList.create(0), oStamps: project.CountList.create(0), stamps: WordStamps.new(), oTrapsCopy: BoolList.create(0), oType: project.CountList.create(0), oOwner: project.CountList.create(0), oVersion: project.CountList.create(0), oBorn: project.CountList.create(0), oLender: project.CountList.create(0), oLentVersion: project.CountList.create(0), lastVersion: 0, oData: project.CountList.create(0), oSize: project.CountList.create(0), oCapacity: project.CountList.create(0), oAlloc: project.CountList.create(0), oFreedAt: project.CountList.create(0), texts: ast.StringList.create(0), buffers: ByteArrays.create(0), byteCells: CountLists.create(0), elements: CountLists.create(0), spareCells: CountLists.create(0), freePlaces: project.CountList.create(0), cellRuns: FreeRuns.new(), stampRuns: FreeRuns.new(), freeObjects: project.CountList.create(0), freeTexts: project.CountList.create(0), freeBuffers: project.CountList.create(0), freeElements: project.CountList.create(0), freeShareds: project.CountList.create(0), poisoning: false, shareds: SharedDatas.create(0), literals: table.StringMap.new(), constants: table.StringMap.new(), sharedBoxes: project.CountList.create(0), none: 0}
+		var h = Heap{cellWords: cells.Words.create(), cellHolder: project.CountList.create(0), cellFrame: project.CountList.create(0), cellIndex: project.CountList.create(0), oNumber: project.CountList.create(0), made: 0, oKind: project.CountList.create(0), oFreed: BoolList.create(0), oImmortal: BoolList.create(0), oFrameArea: BoolList.create(0), oStamps: project.CountList.create(0), stamps: WordStamps.new(), oTrapsCopy: BoolList.create(0), oType: project.CountList.create(0), oOwner: project.CountList.create(0), oVersion: project.CountList.create(0), oBorn: project.CountList.create(0), oLender: project.CountList.create(0), oLentVersion: project.CountList.create(0), lastVersion: 0, oData: project.CountList.create(0), oSize: project.CountList.create(0), oCapacity: project.CountList.create(0), oAlloc: project.CountList.create(0), oFreedAt: project.CountList.create(0), texts: ast.StringList.create(0), buffers: ByteArrays.create(0), byteCells: CountLists.create(0), elements: CountLists.create(0), spareCells: CountLists.create(0), freePlaces: project.CountList.create(0), cellRuns: FreeRuns.new(), stampRuns: FreeRuns.new(), freeObjects: project.CountList.create(0), freeTexts: project.CountList.create(0), freeBuffers: project.CountList.create(0), freeElements: project.CountList.create(0), freeShareds: project.CountList.create(0), poisoning: false, bytesMade: 0, sweepAt: sweepFloor, sweepDue: false, shareds: SharedDatas.create(0), literals: table.StringMap.new(), constants: table.StringMap.new(), sharedBoxes: project.CountList.create(0), none: 0}
 		// Handle 0 names nothing, so every column starts with a row that is never used.
 		_ = h.newCell(0)
 		h.writeRow(NextRow.row, o: 0, kind: 0, number: 0, born: 0, site: 0)
@@ -472,6 +489,7 @@ type Heap
 	// claimCells makes the count cells from first on new cells of holder: the next ones where first is the next cell, and
 	// else ones that were given back.
 	function claimCells(mutates self, first Count, count Count, holder Count)
+		self.charge(try count * cellBytes otherwise panic("interp: cells past memory"))
 		if first == cellWords.count() 'next'
 			self.writeCells(NextRow.row, first: first, count: count, holder: holder)
 		end 'next' else 'taken'
@@ -490,8 +508,23 @@ type Heap
 		end 'each'
 	end 'writeCells'
 
-	// newObject makes an object of a kind, whose contents the caller then makes.
-	function newObject(mutates self, kind Count, site Count) returns Count
+	// charge counts bytes that were made toward the next sweep.
+	function charge(mutates self, bytes Count)
+		bytesMade = try bytesMade + bytes otherwise panic("interp: the bytes made are past a word")
+		if bytesMade >= sweepAt then sweepDue = true
+	end 'charge'
+
+	// swept starts the count of the bytes made again after a sweep that went through about as many bytes as kept: the next one
+	// is due once as many are made, so its cost is spread over them.
+	function swept(mutates self, kept Count)
+		bytesMade = 0
+		sweepAt = kept if kept > sweepFloor else sweepFloor
+		sweepDue = false
+	end 'swept'
+
+	// newObject makes an object of a kind, whose contents, of so many bytes beside its cells, the caller then makes.
+	function newObject(mutates self, kind Count, site Count, bytes Count = 0) returns Count
+		self.charge(try objectBytes + bytes otherwise panic("interp: an object past memory"))
 		made = table.successor(made)
 		let born = self.nextVersion()
 		var o = oKind.count()
@@ -555,7 +588,7 @@ type Heap
 	end 'newBox'
 
 	function newString(mutates self, consumes text String, site Count) returns Count
-		let o = self.newObject(kindString, site: site)
+		let o = self.newObject(kindString, site: site, bytes: text.byteLength())
 		let row = takeContents(oData, o: o, free: freeTexts, next: texts.count())
 		putRow(texts, at: row, value: text)
 		return o
@@ -568,15 +601,17 @@ type Heap
 		let o = self.newString(text, site: site)
 		try oImmortal.set(o, value: true) otherwise panic("Heap.oImmortal: an index past the end")
 		var root = source
-		if self.oLenderAt(source) != 0 'viewOfView'
-			root = self.oLenderAt(source)
-		end 'viewOfView' else if self.oImmortalAt(source) 'literal'
-			return o
-		end 'literal'
-		try oLender.set(o, value: root) otherwise panic("Heap.oLender: an index past the end")
-		try oLentVersion.set(o, value: self.oVersionAt(root)) otherwise panic("Heap.oLentVersion: an index past the end")
+		if self.oLenderAt(source) != 0 then root = self.oLenderAt(source)
+		table.setItemAt(oLentVersion, at: o, value: self.oVersionAt(root))
+		if not self.oImmortalAt(root) then table.setItemAt(oLender, at: o, value: root)
 		return o
 	end 'newView'
+
+	// isView is whether o is a String that views bytes, which no one owns and nothing frees, as against the other immortal
+	// objects, which the executable holds.
+	function isView(o Count) returns bool
+		return self.oLentVersionAt(o) != 0
+	end 'isView'
 
 	// newBytes is an empty byte array with no buffer: the runtime's bytesNew.
 	function newBytes(mutates self, site Count) returns Count
@@ -585,7 +620,7 @@ type Heap
 
 	// bytesHolding is a byte array object of the bytes buf, whose capacity its caller sets.
 	function bytesHolding(mutates self, consumes buf ByteArray, site Count) returns Count
-		let o = self.newObject(kindBytes, site: site)
+		let o = self.newObject(kindBytes, site: site, bytes: buf.count())
 		let row = takeContents(oData, o: o, free: freeBuffers, next: buffers.count())
 		putRow(buffers, at: row, value: buf)
 		if row == byteCells.count() then byteCells.push(project.CountList.create(0))
@@ -858,6 +893,12 @@ type Heap
 		return self.unwatchedBufferAt(at).count()
 	end 'byteCountAt'
 
+	// extendBuffer appends bytes to the buffer at.
+	function extendBuffer(mutates self, at Count, consumes bytes ByteArray)
+		self.charge(bytes.count())
+		self.changingBufferAt(at).append(bytes)
+	end 'extendBuffer'
+
 	function changingBufferAt(at Count) returns borrowed ByteArray
 		return try buffers.get(at) otherwise panic("Heap.buffers: an index past the end")
 	end 'changingBufferAt'
@@ -999,12 +1040,32 @@ type Heap
 		return rows
 	end 'liveInOrder'
 
-	// startPoisoning makes reclaim hand nothing out again, and leaves in each cell it is given the handle of the object it was
-	// given: whatever reads the cell or names the object then reports a use after its free, which panics (objectText). No
-	// read of a row or a cell asks, since one more test in the accessors keeps their callers from inlining.
+	// startPoisoning makes reclaim hand nothing out again and write noRow in every column of the row and the cells it is given:
+	// whatever acts on what a read of one gives panics by its index. No read asks, since one more test in the accessors keeps
+	// their callers from inlining.
 	function startPoisoning(mutates self)
 		poisoning = true
 	end 'startPoisoning'
+
+	// heldCells are the cells that reclaim gives back with the object o.
+	function heldCells(o Count) returns project.CountList
+		let kind = self.oKindAt(o)
+		let data = self.oDataAt(o)
+		var held = project.CountList.create(0)
+		if kind == kindBytes 'bytes'
+			for c in self.byteCellAt(data) 'made'
+				if c != 0 then held.push(c)
+			end 'made'
+		end 'bytes' else if kind == kindArray 'array'
+			held.append(self.unwatchedElementsAt(data).clone())
+			held.append((try spareCells.get(data) otherwise panic("Heap.spareCells: an index past the end")).clone())
+		end 'array' else if kind == kindBox or self.isShared(o) 'words'
+			for i in 0 upto self.oSizeAt(o) 'each'
+				held.push(try self.field(o, i: 0) + i otherwise panic("interp: a word past memory"))
+			end 'each'
+		end 'words'
+		return held
+	end 'heldCells'
 
 	// reclaim gives back the row of the object o, which the caller has decided nothing names: its cells and the row of its
 	// contents, which are released at once. The row reads as freed until another object takes it.
@@ -1016,9 +1077,9 @@ type Heap
 		let stamped = self.oStampsAt(o)
 		if stamped != 0 and not poisoning then stampRuns.give(stamped, length: size)
 		if kind == kindBox 'box'
-			self.giveCells(o, first: data, count: size)
+			self.giveCells(data, count: size)
 		end 'box' else if isSharedKind(kind) 'shared'
-			self.giveCells(o, first: self.sharedAt(data).cell, count: size)
+			self.giveCells(self.sharedAt(data).cell, count: size)
 			table.setItemAt(shareds, at: data, value: SharedData.new())
 			if not poisoning then freeShareds.push(data)
 		end 'shared' else if kind == kindString 'string'
@@ -1027,13 +1088,13 @@ type Heap
 		end 'string' else if kind == kindBytes 'bytes'
 			table.setItemAt(buffers, at: data, value: ByteArray.create(0))
 			let bytes = exchange(try byteCells.get(data) otherwise panic("Heap.byteCells: an index past the end"), value: project.CountList.create(0))
-			self.giveListed(o, listed: bytes)
+			self.giveListed(bytes)
 			if not poisoning then freeBuffers.push(data)
 		end 'bytes' else if kind == kindArray 'array'
 			let held = exchange(try elements.get(data) otherwise panic("Heap.elements: an index past the end"), value: project.CountList.create(0))
-			self.giveListed(o, listed: held)
+			self.giveListed(held)
 			let spare = exchange(try spareCells.get(data) otherwise panic("Heap.spareCells: an index past the end"), value: project.CountList.create(0))
-			self.giveListed(o, listed: spare)
+			self.giveListed(spare)
 			if not poisoning then freeElements.push(data)
 		end 'array' else if kind != kindPromise and kind != kindReply and kind != kindNone 'unknown'
 			// The contents of a promise or a reply are a row of the Vm's, and the empty case has none.
@@ -1043,24 +1104,49 @@ type Heap
 		// A view is immortal, and a drop of one that was given back has to report it.
 		table.setItemAt(oImmortal, at: o, value: false)
 		table.setItemAt(oNumber, at: o, value: 0)
-		if not poisoning then freeObjects.push(o)
+		if poisoning 'poisoned'
+			self.poisonRow(o)
+		end 'poisoned' else 'kept'
+			freeObjects.push(o)
+		end 'kept'
 	end 'reclaim'
 
-	// giveCells gives back count cells from first on, of the object o.
-	function giveCells(mutates self, o Count, first Count, count Count)
+	// poisonRow writes noRow in every column of the reclaimed row o but its flags and its number.
+	function poisonRow(mutates self, o Count)
+		table.setItemAt(oKind, at: o, value: noRow)
+		table.setItemAt(oStamps, at: o, value: noRow)
+		table.setItemAt(oType, at: o, value: noRow)
+		table.setItemAt(oOwner, at: o, value: noRow)
+		table.setItemAt(oVersion, at: o, value: noRow)
+		table.setItemAt(oBorn, at: o, value: noRow)
+		table.setItemAt(oLender, at: o, value: noRow)
+		table.setItemAt(oLentVersion, at: o, value: noRow)
+		table.setItemAt(oData, at: o, value: noRow)
+		table.setItemAt(oSize, at: o, value: noRow)
+		table.setItemAt(oCapacity, at: o, value: noRow)
+		table.setItemAt(oAlloc, at: o, value: noRow)
+		table.setItemAt(oFreedAt, at: o, value: noRow)
+	end 'poisonRow'
+
+	// giveCells gives back count cells from first on.
+	function giveCells(mutates self, first Count, count Count)
 		if not poisoning 'kept'
 			cellRuns.give(first, length: count)
 			return
 		end 'kept'
 		for i in 0 upto count 'each'
-			cellWords.set(try first + i otherwise panic("interp: a cell past memory"), n: 0, r: handleWord(o), lent: false)
+			let c = try first + i otherwise panic("interp: a cell past memory")
+			cellWords.set(c, n: 0, r: handleWord(noRow), lent: false)
+			table.setItemAt(cellHolder, at: c, value: noRow)
+			table.setItemAt(cellFrame, at: c, value: noRow)
+			table.setItemAt(cellIndex, at: c, value: noRow)
 		end 'each'
 	end 'giveCells'
 
-	// giveListed gives back each cell of a list of the object o's, which holds 0 where it has none.
-	function giveListed(mutates self, o Count, listed project.CountList)
+	// giveListed gives back each cell of a list, which holds 0 where it has none.
+	function giveListed(mutates self, listed project.CountList)
 		for c in listed 'each'
-			if c != 0 then self.giveCells(o, first: c, count: 1)
+			if c != 0 then self.giveCells(c, count: 1)
 		end 'each'
 	end 'giveListed'
 end 'Heap'

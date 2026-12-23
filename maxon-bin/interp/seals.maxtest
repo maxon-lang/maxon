@@ -108,21 +108,31 @@ function storeNine(mutates b Fn, at ir.Reg)
 	b.emit(ir.newStoreAt(at, src: nine))
 end 'storeNine'
 
-// closureOver is a closure that captures v, owning it where owned says so, and whose body writes through what it captured.
-function closureOver(mutates p ast.Project, mutates b Fn, v ir.Reg, owned bool) returns ir.Reg
+// closureBody is the body so far of a closure that captures one record, and the register of what it captured.
+function closureBody(mutates p ast.Project) returns (Fn, ir.Reg)
 	let decl = oneLetFunction(p, name: "main.closure", result: ast.noType, mutatingClosure: false)
-	let captured = ir.plainRecord(p, name: "Captured", fields: ast.TypeIDList from [p.builtins.countTy])
 	var entry = ast.funcEntry(ast.FuncSlot.none(), funcReads: p.funcs, f: decl).clone()
 	entry.isClosure = true
 	let closureDecl = ast.makeFunc(p, module: 0 as diag.ModuleID, f: entry)
 	var body = Fn.of(p, decl: closureDecl)
 	let own = body.param(0, kind: ir.IrKind.kindManaged)
 	let held = partWord(body, obj: own, offset: try captureWord(0) * wordBytes otherwise panic("a capture past memory"), kind: ir.IrKind.kindManaged)
-	putNumber(body, obj: held, offset: 0, n: 9)
-	var made = body.idle()
-	made.captureTypes.push(captured)
+	return (body, held)
+end 'closureBody'
+
+// closureWith is a closure whose body, which closureBody began, captures v, owning it where owned says so.
+function closureWith(mutates p ast.Project, mutates b Fn, consumes body ir.IrFunction, v ir.Reg, owned bool) returns ir.Reg
+	var made = body
+	made.captureTypes.push(ir.plainRecord(p, name: "Captured", fields: ast.TypeIDList from [p.builtins.countTy]))
 	made.captureOwned.push(owned)
 	return closureOf(b, body: made, v: v)
+end 'closureWith'
+
+// closureOver is a closure that captures v, owning it where owned says so, and whose body writes through what it captured.
+function closureOver(mutates p ast.Project, mutates b Fn, v ir.Reg, owned bool) returns ir.Reg
+	var (body, held) = closureBody(p)
+	putNumber(body, obj: held, offset: 0, n: 9)
+	return closureWith(p, b: b, body: body.idle(), v: v, owned: owned)
 end 'closureOver'
 
 function callClosure(mutates b Fn, closure ir.Reg)

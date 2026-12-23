@@ -163,7 +163,7 @@ test 'the live objects are listed in the order they were made, whatever their ro
 	if h.liveInOrder() != [second, third] as project.CountList then panic("the live objects are not in the order they were made")
 end 'the live objects are listed in the order they were made, whatever their rows'
 
-test 'a poisoning heap takes nothing again, and a cell it was given names the dead row'
+test 'a poisoning heap takes nothing again, and leaves no column of a row or a cell it was given in range'
 	var h = Heap.new()
 	h.startPoisoning()
 	let box = h.newBox(boxWords, site: reclaimSite)
@@ -173,14 +173,19 @@ test 'a poisoning heap takes nothing again, and a cell it was given names the de
 	h.reclaim(box)
 	h.reclaim(text)
 	for i in 0 upto boxWords 'words'
-		if h.refOf(data + i) != box or h.cellHolderAt(data + i) != box then panic("a cell does not name the dead row")
+		if h.refOf(data + i) != noRow or h.cellHolderAt(data + i) != noRow or h.cellFrameAt(data + i) != noRow then panic("a column of a cell is in range")
 	end 'words'
+	for o in [box, text] 'rows'
+		for column in [h.oKindAt(o), h.oDataAt(o), h.oOwnerAt(o), h.oLenderAt(o), h.oStampsAt(o), h.oSizeAt(o), h.oTypeAt(o), h.oVersionAt(o), h.oAllocAt(o)] 'columns'
+			if column != noRow then panic("a column of a row is in range")
+		end 'columns'
+	end 'rows'
 	let lengths = columnLengths(h)
 	let next = h.newBox(boxWords, site: reclaimSite)
 	h.stampWords(next)
 	let nextText = h.newString("next", site: reclaimSite)
 	if next <= text or nextText <= text or h.oDataAt(next) <= data then panic("a poisoned place was taken again after {lengths}")
-end 'a poisoning heap takes nothing again, and a cell it was given names the dead row'
+end 'a poisoning heap takes nothing again, and leaves no column of a row or a cell it was given in range'
 
 test 'a run counts the rows it held, and keeps what it freed only when asked'
 	var p = ir.irProject()
@@ -212,3 +217,321 @@ test 'the places of a dropped array are taken by the elements of a copy'
 	expectClean("copies", out: out, exit: 0)
 	if out.cellRows != 7 then panic("four copies of three elements, each dropped, held {out.cellRows} cell rows")
 end 'the places of a dropped array are taken by the elements of a copy'
+
+// fewObjects are too few for a sweep to be due, and manyObjects enough for several, each of which gives back what the next
+// ones take.
+let fewObjects = 10 as ir.Word
+
+let manyObjects = 20000 as ir.Word
+
+// Loop is a loop in the code of a function that runs what is made between start and goesOn a number of times.
+type Loop
+	let head as ir.BlockID
+	let after as ir.BlockID
+	let counter as Count
+	let passed as ir.Reg
+
+	static function start(mutates b Fn, count ir.Word) returns Loop
+		let zero = b.konst(0)
+		let past = b.konst(count)
+		let (counter, head, passed, after) = firstPass(b, low: zero, past: past)
+		return Loop{head: head, after: after, counter: counter, passed: passed}
+	end 'start'
+
+	function goesOn(mutates b Fn)
+		nextPass(b, slot: counter, index: passed, top: head)
+		b.cur = after
+	end 'goesOn'
+end 'Loop'
+
+// dropsBoxes makes and drops count boxes of one word, one after another.
+function dropsBoxes(mutates b Fn, count ir.Word)
+	let boxes = Loop.start(b, count: count)
+	let box = b.alloc(1)
+	b.drop(box)
+	boxes.goesOn(b)
+end 'dropsBoxes'
+
+function runSweeping(p ast.Project, main ir.IrFunction, others ir.IrFunctionList, sweeping Sweeping) returns Outcome
+	return run(p, modules: modulesOf(main, others: others), entry: main.decl, stepLimit: defaultStepLimit, seed: 0, wantFrees: false, races: true, stdin: "", hash: HashPinning.drawn, sweeping: sweeping)
+end 'runSweeping'
+
+// Shape is a value that a loop makes and drops at each pass, of each kind of object that a program makes and frees many of.
+enum Shape
+	record
+	text
+	view
+	array
+	bytes
+	closure
+	frozen
+	frameArea
+end 'Shape'
+
+// makeAndDrop makes a value of the shape and drops it. filler is a function that fills a frame area of its own.
+function makeAndDrop(mutates p ast.Project, mutates b Fn, shape Shape, filler ast.FuncID)
+	if shape == Shape.record 'record'
+		let box = b.alloc(boxWords)
+		b.drop(box)
+	end 'record' else if shape == Shape.text 'text'
+		let text = ownedString(b, text: "a text")
+		b.drop(text)
+	end 'text' else if shape == Shape.view 'view'
+		let text = ownedString(b, text: "a text")
+		let view = viewOfText(b, text: text, from: 1, length: 3)
+		_ = viewOfText(b, text: view, from: 1, length: 1)
+		b.drop(text)
+	end 'view' else if shape == Shape.array 'array'
+		let a = b.newArray()
+		fillRun(b, symbol: ir.Rt.rtArrayFill, a: a, count: 3, word: dirtyWord)
+		b.drop(a)
+	end 'array' else if shape == Shape.bytes 'bytes'
+		let a = zeroedBytes(b, count: 3)
+		let zero = b.konst(0)
+		_ = b.runtime(ir.Rt.rtBytesElem, kind: ir.IrKind.kindScalar, args: ir.regs2(a, b: zero))
+		b.drop(a)
+	end 'bytes' else if shape == Shape.closure 'closure'
+		let box = b.alloc(1)
+		let closure = closureOver(p, b: b, v: box, owned: true)
+		b.drop(closure)
+	end 'closure' else if shape == Shape.frozen 'frozen'
+		let frozen = b.frozenBox()
+		let shared = b.share(frozen)
+		b.drop(frozen)
+		b.drop(shared)
+	end 'frozen' else if shape == Shape.frameArea 'frameAreaCase'
+		b.call(filler, args: ir.RegList.create(0))
+	end 'frameAreaCase' else 'unknown'
+		panic("no shape {shape.name}")
+	end 'unknown'
+end 'makeAndDrop'
+
+// rowsHeld is the most rows of objects and of cells that a run holds at once that makes and drops count values of the shape.
+function rowsHeld(shape Shape, count ir.Word) returns (Count, Count)
+	var p = ir.irProject()
+	var filler = Fn.new(p, name: "fill", convs: ir.convs0())
+	let box = areaBoxes(filler, words: 1)
+	_ = filledArea(filler, box: box, n: 1)
+	let fillerFn = filler.idle()
+	var b = Fn.main(p)
+	let passes = Loop.start(b, count: count)
+	makeAndDrop(p, b: b, shape: shape, filler: fillerFn.decl)
+	passes.goesOn(b)
+	let out = runAlone(p, main: b.idle(), other: fillerFn)
+	expectClean("{shape.name} {count}", out: out, exit: 0)
+	if out.sweeps == 0 then panic("{shape.name}: {count} values made no sweep due")
+	return (out.objectRows, out.cellRows)
+end 'rowsHeld'
+
+test 'a run that makes and drops four times as many values holds no more rows, of every kind of value'
+	for shape in Shape.allCases 'shapes'
+		let (objects, cells) = rowsHeld(shape, count: manyObjects)
+		let (moreObjects, moreCells) = rowsHeld(shape, count: manyObjects * 4)
+		if moreObjects != objects or moreCells != cells then panic("{shape.name}: {objects} and {cells} rows grew to {moreObjects} and {moreCells}")
+	end 'shapes'
+end 'a run that makes and drops four times as many values holds no more rows, of every kind of value'
+
+// Use is what is done with a reference to a box that was freed.
+enum Use
+	reads
+	writes
+	drops
+end 'Use'
+
+function useBox(mutates b Fn, box ir.Reg, use Use)
+	match use 'use'
+		reads then _ = b.loadField(box)
+		writes then putNumber(b, obj: box, offset: 0, n: 1)
+		drops then b.drop(box)
+	end 'use'
+end 'useBox'
+
+// Holder is what alone names an object that was freed while others are made: a register of main, a register that a caller of
+// main's holds, what a closure captured, a message that waits for its service to be free, the box of the holder itself, whose
+// word is a view of the text that was freed or the address of a word in the freed box, and a number, the handle of a promise.
+enum Holder
+	register
+	callersRegister
+	closure
+	message
+	view
+	address
+	handle
+end 'Holder'
+
+// longWait is how many milliseconds the message before the waiting one sleeps: longer than main makes its boxes.
+let longWait = 100000000 as ir.Word
+
+// leaves is what the function that b builds does: it makes an object, has the holder it is given name it, and frees it. started
+// is a function that a coroutine runs.
+function leaves(mutates p ast.Project, mutates b Fn, holder Holder, use Use, started ast.FuncID)
+	if holder == Holder.register or holder == Holder.callersRegister 'callersRegisterCase'
+		return
+	end 'callersRegisterCase' else if holder == Holder.closure 'closure'
+		let into = b.param(0, kind: ir.IrKind.kindManaged)
+		let box = b.alloc(1)
+		let closure = closureUsing(p, b: b, v: box, use: use)
+		b.storeField(into, src: closure)
+		b.drop(box)
+	end 'closure' else if holder == Holder.message 'message'
+		let svc = b.param(0, kind: ir.IrKind.kindScalar)
+		var body = message(p, name: "body", convs: convs2(ast.Convention.convMutates, b: ast.Convention.convLet))
+		let captured = body.param(1, kind: ir.IrKind.kindManaged)
+		useBox(body, box: captured, use: use)
+		let box = b.alloc(1)
+		b.send(body.idle(), handle: svc, captures: ir.regs1(box))
+		b.drop(box)
+	end 'message' else if holder == Holder.view 'view'
+		let into = b.param(0, kind: ir.IrKind.kindManaged)
+		let text = ownedString(b, text: "a text")
+		let view = viewOfText(b, text: text, from: 0, length: 1)
+		b.storeField(into, src: view)
+		b.drop(text)
+	end 'view' else if holder == Holder.address 'address'
+		let into = b.param(0, kind: ir.IrKind.kindManaged)
+		let box = b.alloc(1)
+		let address = firstWordAddress(b, obj: box)
+		b.storeField(into, src: address)
+		b.drop(box)
+	end 'address' else if holder == Holder.handle 'handle'
+		let into = b.param(0, kind: ir.IrKind.kindManaged)
+		let promise = startAsync(b, target: started, args: ir.RegList.create(0))
+		let handle = b.runtime(ir.Rt.rtAsyncHandle, kind: ir.IrKind.kindScalar, args: ir.regs1(promise))
+		b.storeField(into, src: handle)
+		awaitPromise(b, promise: promise)
+	end 'handle' else 'unknown'
+		panic("no holder {holder.name}")
+	end 'unknown'
+end 'leaves'
+
+// closureUsing is a closure that borrows the box v, and whose body does use with it.
+function closureUsing(mutates p ast.Project, mutates b Fn, v ir.Reg, use Use) returns ir.Reg
+	var (body, held) = closureBody(p)
+	useBox(body, box: held, use: use)
+	return closureWith(p, b: b, body: body.idle(), v: v, owned: false)
+end 'closureUsing'
+
+// staleRun is a run that frees an object that holder names, makes and drops count boxes, and then uses the first object
+// through holder.
+function staleRun(holder Holder, use Use, count ir.Word, sweeping Sweeping) returns Outcome
+	var p = ir.irProject()
+	let started = idleFunction(p, name: "started", convs: ir.convs0())
+	var leaver = Fn.new(p, name: "leave", convs: convs1(ast.Convention.convLet))
+	leaves(p, b: leaver, holder: holder, use: use, started: started.decl)
+	let leaverFn = leaver.idle()
+	var maker = Fn.new(p, name: "make", convs: ir.convs0())
+	dropsBoxes(maker, count: count)
+	let makerFn = maker.idle()
+	var b = Fn.main(p)
+	if holder == Holder.register or holder == Holder.callersRegister 'register'
+		let box = b.alloc(1)
+		b.drop(box)
+		if holder == Holder.register 'here'
+			dropsBoxes(b, count: count)
+		end 'here' else 'inCallee'
+			b.call(makerFn.decl, args: ir.RegList.create(0))
+		end 'inCallee'
+		useBox(b, box: box, use: use)
+	end 'register' else if holder == Holder.message 'message'
+		let svc = b.service(1)
+		var first = message(p, name: "sleeps", convs: convs1(ast.Convention.convMutates))
+		first.sleep(longWait)
+		b.send(first.idle(), handle: svc, captures: ir.RegList.create(0))
+		b.call(leaverFn.decl, args: ir.regs1(svc))
+		dropsBoxes(b, count: count)
+		shutDown(p, b: b, handle: svc)
+	end 'message' else if holder == Holder.closure or holder == Holder.view or holder == Holder.address or holder == Holder.handle 'inBox'
+		let into = b.alloc(1)
+		b.call(leaverFn.decl, args: ir.regs1(into))
+		dropsBoxes(b, count: count)
+		useWord(b, into: into, holder: holder)
+	end 'inBox' else 'unknown'
+		panic("no holder {holder.name}")
+	end 'unknown'
+	return runSweeping(p, main: b.idle(), others: ir.IrFunctionList from [leaverFn, makerFn, started], sweeping: sweeping)
+end 'staleRun'
+
+// useWord uses what the word of the box into, which leaves gave it, names.
+function useWord(mutates b Fn, into ir.Reg, holder Holder)
+	if holder == Holder.closure 'closure'
+		let closure = partWord(b, obj: into, offset: 0, kind: ir.IrKind.kindManaged)
+		callClosure(b, closure: closure)
+	end 'closure' else if holder == Holder.view 'view'
+		let view = partWord(b, obj: into, offset: 0, kind: ir.IrKind.kindManaged)
+		_ = readLength(b, text: view)
+	end 'view' else if holder == Holder.address 'address'
+		let address = numberAt(b, obj: into, offset: 0)
+		_ = b.loadAt(address, kind: ir.IrKind.kindScalar)
+	end 'address' else if holder == Holder.handle 'handle'
+		let handle = numberAt(b, obj: into, offset: 0)
+		_ = b.runtime(ir.Rt.rtAsyncComplete, kind: ir.IrKind.kindScalar, args: ir.regs1(handle))
+	end 'handle' else if holder == Holder.register or holder == Holder.callersRegister or holder == Holder.message 'messageCase'
+		panic("{holder.name} is no word of a box")
+	end 'messageCase' else 'unknown'
+		panic("no holder {holder.name}")
+	end 'unknown'
+end 'useWord'
+
+// expectStaleReport holds the report of a use through holder to be the one of a run that never swept: after enough boxes to
+// have taken the place of every object that a sweep gives back, and with a sweep between every two instructions.
+function expectStaleReport(holder Holder, use Use)
+	let label = "{holder.name} {use.name}"
+	let unswept = staleRun(holder, use: use, count: fewObjects, sweeping: Sweeping.whenDue)
+	let freedIn = "main" if holder == Holder.register or holder == Holder.callersRegister else "leave"
+	expectViolation(label, out: unswept, kind: "double free" if use == Use.drops else "use after free", fragments: says("freed at {freedIn} b0 #", b: "", c: "", d: ""))
+	let reused = staleRun(holder, use: use, count: manyObjects, sweeping: Sweeping.whenDue)
+	if unswept.sweeps != 0 or reused.sweeps < 2 then panic("{label}: {unswept.sweeps} sweeps and {reused.sweeps}")
+	if reused.objectRows >= manyObjects as Count then panic("{label}: {reused.objectRows} rows, so none was taken again")
+	let each = staleRun(holder, use: use, count: fewObjects, sweeping: Sweeping.everyInstruction)
+	for out in [reused, each] 'swept'
+		table.assertEqStr(reportsOf(out), expected: reportsOf(unswept), label: label)
+	end 'swept'
+end 'expectStaleReport'
+
+test 'a read, a write and a drop of a freed object are reported as they are with no sweep, whatever holds the reference'
+	for holder in [Holder.register, Holder.callersRegister, Holder.closure, Holder.message] 'holders'
+		for use in Use.allCases 'uses'
+			expectStaleReport(holder, use: use)
+		end 'uses'
+	end 'holders'
+	for holder in [Holder.view, Holder.address, Holder.handle] 'words'
+		expectStaleReport(holder, use: Use.reads)
+	end 'words'
+end 'a read, a write and a drop of a freed object are reported as they are with no sweep, whatever holds the reference'
+
+// leakingRun is a run that never frees three values, and makes and drops count boxes before each.
+function leakingRun(count ir.Word, sweeping Sweeping) returns Outcome
+	var p = ir.irProject()
+	var b = Fn.main(p)
+	dropsBoxes(b, count: count)
+	_ = b.alloc(1)
+	dropsBoxes(b, count: count)
+	_ = ownedString(b, text: "a text")
+	dropsBoxes(b, count: count)
+	_ = b.newArray()
+	return runSweeping(p, main: b.idle(), others: ir.IrFunctionList.create(0), sweeping: sweeping)
+end 'leakingRun'
+
+function reportsOf(out Outcome) returns String
+	var texts = ast.StringList.create(0)
+	for violation in out.violations 'violations'
+		texts.push(violation.text.clone())
+	end 'violations'
+	return texts.joined(separator: "\n")
+end 'reportsOf'
+
+test 'the leaks of a run are listed as they are with no sweep'
+	let unswept = leakingRun(fewObjects, sweeping: Sweeping.whenDue)
+	if unswept.violations.count() != 3 or unswept.sweeps != 0 then panic("{unswept.violations.count()} leaks after {unswept.sweeps} sweeps")
+	let each = leakingRun(fewObjects, sweeping: Sweeping.everyInstruction)
+	table.assertEqStr(reportsOf(each), expected: reportsOf(unswept), label: "a sweep between every two instructions")
+	// The number of a value is how many were made before it, one a literal's object.
+	let reused = leakingRun(manyObjects, sweeping: Sweeping.whenDue)
+	if reused.sweeps < 2 or reused.objectRows >= manyObjects as Count then panic("{reused.sweeps} sweeps and {reused.objectRows} rows")
+	var expected = reportsOf(unswept)
+	for (few, many) in [("#11 ", "#20001 "), ("#24 ", "#40004 "), ("#35 ", "#60005 ")] 'numbers'
+		if not expected.contains(few) then panic("no leak has the number{few}: {expected}")
+		expected = expected.replace(few, with: many)
+	end 'numbers'
+	table.assertEqStr(reportsOf(reused), expected: expected, label: "the leaks among rows that were taken again")
+end 'the leaks of a run are listed as they are with no sweep'
