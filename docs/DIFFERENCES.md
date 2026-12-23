@@ -2203,8 +2203,8 @@
 - **maxon-bin's own developer commands have no counterpart.** The commands maxon-bin has for working on the compiler are not
   carried; the ground each covers is covered here by the gate or by another command, or needs no cover. `check-stdlib`:
   `check stdlib --codegen --verify-ir --target=<target>` carries every library function through code generation, and the gate runs it
-  with `--tests` for each of the four native targets (`stdlib compiles for <target>`, which a landing runs too when it changes the compiler,
-  its runtime or its library), so the library's files of tests go through it too (see "Tests" in COMPILER.md). `check-scriptlib`:
+  with `--tests` for each of the four native targets (`stdlib compiles for <target>`, which a landing runs too when it changes the library), so
+  the library's files of tests go through it too (see "Tests" in COMPILER.md). `check-scriptlib`:
   `check scriptlib`, a path word of `check` as `check stdlib` and `check runtime` are, with `--codegen` as `check-stdlib`'s (see "scriptlib and
   `check-scriptlib`"). `stage-library-tier`: `spec-test` stages a test's library or
   runtime section in a copy of that tier of its own, and a `tier: stdlib` test in the library tier (see "Tests" in COMPILER.md).

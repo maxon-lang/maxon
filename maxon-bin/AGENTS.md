@@ -83,8 +83,7 @@ builds `maxon-bin/` against the tree's, so it carries today's code generator and
 not built from the sources as they are. `maxon run build` at the root (the task of `maxon.maxtasks`) runs `gate build --local`, which has the compiler that is there build the next one where its library is the tree's and it compiles the sources, and builds through C1 otherwise; every other command of the gate builds a local build again through C1. So a fresh clone
 builds with only a release installed: `maxon.maxtasks` is compiled by the installed release the pin `tools/scripts/release-tag` names, never by the tree's
 compiler (the gate's steps `driver files` and `driver tasks` fetch that release once into `.bootstrap/release/`, and CI's job `fresh-clone` installs it). `maxon run` in a checkout, by any other compiler, a stale build of the tree included, hands the command to that release, so it
-keeps to what that release compiles, and the gate's step `driver tasks` runs every task it offers in one copy of the repository that git lists, at `bin/driver-tasks`
-(a focused gate on a host that cannot have the extension's VS Code leaves `install-extension` to CI).
+keeps to what that release compiles, and the gate's step `driver tasks` runs every task it offers in one copy of the repository that git lists, at `bin/driver-tasks`.
 
 ```powershell
 .\tools\gate.ps1 check
@@ -119,10 +118,10 @@ seed to reproducing itself (seed builds C1, C1 builds C2, C2 builds a C3 identic
   on the rebased branch, then a fast-forward push: origin refuses it when main moved (that refusal is what makes agents on
   several machines land one at a time), and the next round, at most `--rounds` (default 5), rebases over the new main and, when
   main gained more than rows of the self compile times, runs the focused gate again. Never push to `main` around it.
-- **Before a landing, the focused gate passes, through `gate land`.** It runs the tests the change touches: the compiler through C1,
-  the layout and single-line ifs of the changed files, the change's own cases (the tests and spec files it adds or changes, and the files
-  of tests of each changed source's own directory) and the steps whose subject changed, the chain among them for a change of the compiler,
-  its runtime, its library or the seed pin; the full gate
+- **Before a landing, the focused gate passes, through `gate land`.** It runs the files of tests, the cases and the spec files that the
+  diff itself changes, and nothing because it lies beside a changed file, names it or reads it. It also runs the compiler through C1,
+  the layout and single-line ifs of the changed files and the steps whose subject changed, the chain among them for a change of the
+  compiler, its runtime, its library or the seed pin. The full gate
   (`.\tools\gate.ps1 check`, `./tools/gate.sh check`) is CI's, whose red is fixed forward. Nothing else is required: no test written first, no test per change, no timing by hand.
 - **A new seed is published only when `maxon-bin/`, `tools/gate/` or `tools/gen/` is to use a language feature, a built-in, a library API or a
   macOS libSystem import that the pinned seed or its release's library does not have.** Land the feature written without using it, run `.\tools\seed.ps1` (`./tools/seed.sh`) on

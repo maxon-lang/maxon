@@ -239,8 +239,8 @@ only then:
 
 1. Rewrite the file in the new spelling, which the release compiles and the previous one does not.
 2. Write `vX.Y.Z` to `tools/scripts/release-tag`, in the same commit.
-3. `./tools/gate.sh check --focused` passes: it fetches the release, compiles the file by it in `driver files` and runs every
-   task in `driver tasks`.
+3. `maxon run build` at the root passes, by the release that the pin now names. Then land it: CI's `driver files` compiles the
+   file by that release and its `driver tasks` runs every task.
 
 ⚠ **THIS IS A COMMIT ON `main` AFTER A CLEAN POSTFLIGHT, NOT A COMMIT ON THE RELEASE BRANCH.** The pin names a release the
 gate downloads, and the release exists only once the tag has published it; on the branch the pin would name nothing and

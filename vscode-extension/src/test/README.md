@@ -72,8 +72,6 @@ version cannot be had, because nothing answers or a proxy refuses the connection
 an error or with anything that is no list, they run the newest whole copy in the cache that `engines.vscode` takes, and with none
 they fail naming the cause; an error that the server answers to the download of the version itself fails them. The requests go
 as the download does, through npm's proxy settings (`npm_config_https_proxy`, `npm_config_proxy`) where those are set.
-`node scripts/vscode-reach.js` says which of these holds without downloading anything: it prints `cached`, `reachable` or
-`unreachable: <cause>`.
 
 ## Fixtures
 

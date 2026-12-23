@@ -80,9 +80,7 @@ once, before it fetches, checks or takes the machine's lock, naming which and th
    passes on a working tree with no uncommitted change and no untracked file, and leaves it so (in `maxon-gate/` of the
    checkout's own git directory, never a tracked file), and a failing one takes it away. Without such a record the landing
    stops, naming the tree: run `check --focused` on this tip, or land without `--gated`. A commit, an amend or a rebase after
-   the gate makes another tree, which needs its own gate; `--squash` keeps the tree, and the record with it. A record of a gate that
-   left `install-extension` to CI (below) stands only while the VS Code still cannot be had: the landing asks again, and refuses the
-   record, naming why, once it can. Every push of any
+   the gate makes another tree, which needs its own gate; `--squash` keeps the tree, and the record with it. Every push of any
    round holds the tip to the same rule: gated by this landing, rebased over rows of the self compile times alone, or
    recorded. Then, once and before the first round, the landing compares the self compile time (below);
 2. at most `--rounds` rounds (default 5). A round:
@@ -96,8 +94,7 @@ once, before it fetches, checks or takes the machine's lock, naming which and th
       through C1, `layout` and `single-line ifs`, and the case steps say they ran no case. **Overlap**: the
       focused gate runs over that set alone, plus `generators` for a generator change. Of the set, documentation (a `.md`
       file outside `specs/` and `tests/`, or `releases_gen.maxon`, which holds the text of the release notes alone) is read
-      by the checks of documents, `site pages` and `samples`, and of the tests only by `releases.maxtest`, which reads that
-      text: no other test and no lint runs for it. The generated files are written again
+      by the checks of documents, `site pages` and `samples`: no test and no lint runs for it. The generated files are written again
       (`gate generate`) and amended into your commit first when a tool resolved a conflict or a side changed a generator, and
       what the recheck writes again is amended in as in 1. A rebase conflict in a file a tool merges is resolved by it
       (`specs/passed.txt`: the union of the rows, none that a side deleted, the scopes of a row both sides hold
@@ -148,9 +145,7 @@ session:
 Landed: <subject> at <sha> (gate <total>, slowest <two steps>; tier <x>)
 ```
 
-(`tier <x>` is `none` or `rebased`, the highest of any round.) The line ends `, left to CI: install-extension` when the last gate that
-ran `driver tasks`, of those the landing stands on (its own, a `--gated` record or a round's recheck), left that task out. The
-`Landed:` line follows `Landing time:` at once.
+(`tier <x>` is `none` or `rebased`, the highest of any round.) The `Landed:` line follows `Landing time:` at once.
 
 **The self compile time is compared by the landing itself** (docs/COMPILER.md, "The self compile time"), once, after the branch's gate and
 before the first round, and only for a change whose focused gate runs `compiler reproduces itself`. The base is main as the branch was
@@ -177,10 +172,6 @@ One command, the same on every machine and from every script (`gate land`, a han
 
 (`.\tools\gate.ps1 check --focused` and `./tools/gate.sh check --focused` are the same.) `--since` defaults to the merge base with `origin/main`;
 the paths that count are those changed since it plus the working tree.
-**A host that cannot have the extension's VS Code** needs no flag. Before its first step, a focused gate (`check --focused` and
-`gate land`) whose plan has `driver tasks` asks `vscode-extension/scripts/vscode-reach.js`, and on `unreachable: <cause>` leaves the
-one task that needs it, `install-extension`, to CI: every other task and target of the step runs, the plan and the end say
-`left to CI: install-extension (<cause>)`, and the pass is recorded. A probe that fails fails the gate. The full gate never asks.
 **A host that cannot run one step** runs
 `check --focused --skip="<step>"`, the name as the plan prints it: that step alone is left out, every other still runs, and the plan and
 the end of the run say `skipped by --skip: <step>`. A name the plan does not have is refused, naming the steps it has, and a second
@@ -188,17 +179,17 @@ the end of the run say `skipped by --skip: <step>`. A name the plan does not hav
 `gate land` refuses `--skip`. The worker hands the branch, with the step named, to a host that runs every step, which runs the
 whole focused gate and lands.
 It is built from the gate's own step list (`tools/gate/check`), each step having a rule by its name (`ruleOf` in `tools/gate/check/focused.maxon`), so
-a step added to the gate is either left out of the landing or given its rule there, never listed a second time. A landing runs the
-tests the change touches: each rule names its step's subject, what the step tests, not everything that could change its verdict;
+a step added to the gate is either left out of the landing or given its rule there, never listed a second time. Each rule names its
+step's subject, what the step tests, not everything that could change its verdict;
 everything else is CI's, fixed forward. A gate test (`tools/gate/check/ci.maxtest`) holds every step that it leaves out or narrows to a
 job of CI's gate as the rows of `tools/scripts/targets/targets.tsv` make them, so a change of the table cannot leave one to no lane.
 
+**The rule: a landing runs the files of tests, the cases and the spec files that the diff itself changes, and nothing because it lies
+beside a changed file, names it or reads it.**
+
 **Always**, on every landing and in every round: the compiler through C1, `layout` (`fmt --check`) and `single-line ifs` over the changed
-files that are still there, and the six case steps below. The two read a scratch tree of those files and the `.maxonignore` files above
-them, so they check exactly the changed files that the whole-tree run would check. A case is a file the diff itself changes, a program
-that names a support file it changes, a server test of the spec runner for a change of its source, or a file of tests beside a changed
-source: nothing is inferred from a source file's text, and a source of the compiler, its runtime or its library selects no case of the
-corpus.
+files that are still there, and the case steps below. The two read a scratch tree of those files and the `.maxonignore` files above
+them, so they check exactly the changed files that the whole-tree run would check.
 
 **The change's own cases** (`Selection`, `tools/gate/check/selection.maxon`: one closed table, each path of the first row that holds it):
 
@@ -206,13 +197,11 @@ corpus.
 |---|---|
 | `tests/check/debug-info-*`, `tools/gate/suites/debuginfo.maxon` | the step `debug info`, and the program as a corpus case |
 | `tests/modules/<case>/…` | the project `tests/modules/<case>` as a corpus case |
-| a `.maxtest` file anywhere, `.manual.maxtest` included, but one below `stdlib/` that is not manual (held by `stdlib's tests`), or a `.maxon` file of a project of tests of its own below `tests/` (`tests/servers/`) | its tests, compiled with its directory's other files of tests, or with its whole project in a project of its own; a file that declares no test (`tests/servers/harness/Spawn.maxon`) runs every test of its directory, or of its project (`test files`) |
+| a `.maxtest` file that declares a test, `.manual.maxtest` included, but one below `stdlib/` that is not manual (held by `stdlib's tests`) | its tests (`test files`) |
 | `tests/bench/*.maxon` | `corpus <them> --compile-only --verify-ir` for each of the four targets (`benchmark cases`) |
-| any other `tests/**/*.maxon` but a file of a project of its own, `tests/fix/<stem>.fix` or `.fixed` | that program as a corpus case (a fix case by its `.fix` file) |
+| any other program of the corpus under `tests/`, `tests/fix/<stem>.fix` or `.fixed` | that program as a corpus case (a fix case by its `.fix` file) |
 | `specs/<f>.md`, a deleted one too, or a row of `specs/passed.txt` added, removed or rescoped | every test of that spec file (`spec cases`) |
-| `maxon-bin/driver/spec*.maxon`, the spec runner, which decides what a spec-test run reads, skips and refuses | every `tests/servers/cli/spec-test-*.maxtest` but a manual one, as files of tests (`test files`, one `test tests/servers --filter=...`) |
-| a deleted case of any other kind; any other path | no case |
-| besides: a `.maxon` file outside `tests/` and `stdlib/`, a deleted one too | the files of tests of its own directory but the manual ones (`test files`), as Go runs a package's tests; a directory with none adds nothing. `releases_gen.maxon`, the text of the release notes, runs `releases.maxtest`, which reads it, in their place |
+| any other path (a source, a support file, a `.maxon` file of a project of tests below `tests/`, a `.maxtest` file that declares no test), and a deleted case of any other kind | no case |
 
 `corpus cases` is one `corpus <cases> --verify-ir --debug-info` on the host (split where its paths would pass a command line's length on Windows) and
 one `corpus <cases> --behaviours --worker-counts=1,2,4` (the runner takes those that schedule). A program that names the host in
@@ -227,58 +216,43 @@ facility the target lacks); CI's `wasm` part compiles the whole corpus (`corpus 
 that are unscoped or name the host, records what passes (amended into the tip), and drops the rows of a deleted file; every other row is
 written back as it was. `test files` is one `test <directory> --filter=<file>...` for each directory that holds a case, with `--manual`
 for a `.manual.maxtest`: a file of tests may call its siblings' helpers, which `maxon test <file>` does not compile, and a file of a
-project of tests of its own is run as that project (`test tests/servers --filter=<file>...`), whose other modules it may name; a changed
-file that declares no test runs its directory, or its project, unfiltered. A case step that selects nothing prints `ran no case` and why.
+project of tests of its own is run as that project (`test tests/servers --filter=<file>...`), whose other modules it may name. A case
+step that selects nothing prints `ran no case` and why.
 
-**By the paths changed** (each step whose subject changed): a compiler build input under `maxon-bin/`, `runtime/` or `stdlib/`
-(source, project or ignore file, table or generator input), or the seed pin
-`tools/scripts/seed-tag`, adds the chain (`compiler reproduces itself`: C2 is built by the changed back end, linked with the changed
-runtime, and builds a byte-identical C3); `tools/gate/land/` or what a landing merges and regenerates by (`tools/gate/main.maxon`,
-`programs/`, `rows/`, `passedrows/`, `selftime/`, `check/record.maxon`) adds `real git tests`; a generator change, a path of
-`tools/gen/`, a generator's input or a `*_gen.*` file, adds `generators`, which fail on a stale generated file, and `generators' tests`;
-`stdlib/crypto/` or `tools/gate/library/` adds `curve tables`; a `.maxon`, `.maxtest` or `.maxonignore` file under `maxon-bin/`,
-`runtime/`, `stdlib/` or `tools/`, or `tools/dupes/`, adds `duplication ledger`; a source below `tests/`, a spec file, a `.maxtest` or `.maxonignore` file under `maxon-bin/`, `stdlib/` or `tools/`, `tools/waits/`, or the sources of the scan (`maxon-bin/waitscan/`), of the spec runner (`maxon-bin/driver/spec*.maxon`) or of the step (`tools/gate/waits/`) adds `waits ledger`; a `.maxon` file, or a `.maxtest` file but a manual one (a deleted
-one too), of a module of `stdlib/` whose directory holds files of tests adds `stdlib's tests`, run as `test stdlib/<module>` for each
-such module, the library's base (`core`, `_helpers`) as any other (a module whose files of tests declare no test, helpers its spec
-tests compile with, is named and runs none); `docs/`, `website/`, `maxon-bin/`, `runtime/`, `stdlib/`, `tools/`, `specs/`, `tests/`,
-`vscode-extension/` or `RELEASE_NOTES.md` adds `site pages` (`node scripts/sync-docs.mjs --check` in `website/`, which checks every
-repository path the documents cite: regenerate with `node website/scripts/sync-docs.mjs` and commit the pages; it needs `node` on `PATH`
-and `npm ci` run in `website/`); `vscode-extension/` adds `extension types` (`node node_modules/typescript/bin/tsc --noEmit` in
-`vscode-extension/`, what `npx tsc --noEmit` and its `npm run check-types` run: it fails on any type error of the extension's
-TypeScript, its tests' included, and needs `node` on `PATH` and `npm ci` run in `vscode-extension/`); a path under `tools/gate/scale/`
-adds `compile grows linearly` (the ladder of `gate scale`, its builds and lints judged by their allocations alone); a path under `runtime/`, `maxon-bin/model/` or `tests/runtime/model/`, the scheduler lane's driver files (`fuzzscheduler.maxon`, `modelrun.maxon`) or a test of the runtime with a `// model-harness:` line adds `fuzz scheduler` (200 seeds of `fuzz --scheduler`, about three minutes on 4 processors); a path under a tree
-of `tools/gate/suites/trees.maxon` (`runtime/`, `stdlib/`, `maxon-bin/`, `tools/convert/`, `tools/fuzzshards/`, `tools/benchrun/`,
-`tools/gen/`, `tools/gate/`, `tests/servers/`, `tests/coverage/`, `tools/scripts/`) adds that tree's `lint <tree>` (`maxon lint`, with
-`--tests` for a tree that holds files of tests: `check`, `build` and `test` run none of the lint rules; the library's, ~10 s, judges it
-whole against its uses, so a path under `tests/library/` or `tests/support/` calls for it too); a driver file adds `lint driver files`,
-which lints every driver file, `maxon.maxtasks` with the pinned release that judges it, and a support file of the
-corpus adds `lint support files`; a path under `stdlib/` adds `stdlib compiles for <target>` for every target (`check stdlib --tests
---codegen --verify-ir --target=<target>`, a few seconds in all): a branch of the library or of its files of tests that only another
-target compiles is met here; a path under `stdlib/`, or `maxon-bin/driver/testrun.maxon`, which generates the entry of an executable of
-tests, adds `stdlib's tests compile` (`test stdlib --compile-only`, every module's tests built as one program and none run), which meets
-a cycle that the entry, which calls them all, makes among the modules (`E2012`) and that no one module's tests show; `examples/`, `bench/` or `website/src/snippets/` adds `examples and benchmarks`; `tools/scripts/` adds `script programs` (the programs
-under it built by the scripts that hold which they are, none run; `lint tools/scripts` lints them as the same scripts stage them); a changed
-checked document (every `.md` or `.mdx` file that git tracks but those below `specs/`, `tests/` or the site's blog, and the pages that
-`sync-docs` generates) adds `samples`, of the changed documents alone. A step that needs `node` fails, naming what is missing
-and the command that installs it, on a host without it: it never passes there; and it fails, naming the package and `npm ci`, when its
-directory's `node_modules/` holds another version of a package than `package-lock.json` locks (an install from before a pull that moved
-a dependency). A driver file the repository ships (a `.maxproj` or `.maxtasks` file outside `tests/`), `tools/gate.ps1`, `tools/gate.sh`,
-`tools/scripts/`, `tools/gate/` or `vscode-extension/` adds `driver tasks`, which runs every task of the repository's files of tasks
-(`maxon run build` among them, through the launcher and the chain) and builds every target of its project files, all in one copy
-of the repository that git lists, at `bin/driver-tasks`; a change of `maxon-bin/`, `runtime/` or `stdlib/` alone does not, since the chain builds the compiler as the task
-`build` does. It needs `node` on `PATH` for the extension's tasks, and fails naming it on a host without. Where the extension's VS Code
-cannot be had it leaves `install-extension` to CI (above).
+**By the paths changed**, each step whose subject changed:
+
+| Changed path | Adds |
+|---|---|
+| a compiler build input under `maxon-bin/`, `runtime/` or `stdlib/` (source, project or ignore file, table or generator input), or the seed pin `tools/scripts/seed-tag` | the chain, `compiler reproduces itself`: C2 is built by the changed back end, linked with the changed runtime, and builds a byte-identical C3 |
+| a generator change: `tools/gen/`, a generator's input or a `*_gen.*` file | `generators`, which fail on a stale generated file, and `generators' tests` |
+| `stdlib/crypto/`, `tools/gate/library/` | `curve tables` |
+| a `.maxon`, `.maxtest` or `.maxonignore` file under `maxon-bin/`, `runtime/`, `stdlib/` or `tools/`, or `tools/dupes/` | `duplication ledger` |
+| a source below `tests/`, a spec file, a `.maxtest` or `.maxonignore` file under `maxon-bin/`, `stdlib/` or `tools/`, `tools/waits/`, or the sources of the scan (`maxon-bin/waitscan/`), of the spec runner (`maxon-bin/driver/spec*.maxon`) or of the step (`tools/gate/waits/`) | `waits ledger` |
+| a `.maxtest` file but a manual one, a deleted one too, of a module of `stdlib/` whose directory holds files of tests | `stdlib's tests`, `test stdlib/<module>` for each such module, the library's base (`core`, `_helpers`) as any other; a module whose files of tests declare no test (helpers its spec tests compile with) is named and runs none |
+| `stdlib/` | `stdlib compiles for <target>` for every target (`check stdlib --tests --codegen --verify-ir --target=<target>`, a few seconds in all): a branch of the library or of its files of tests that only another target compiles is met here |
+| `stdlib/`, or `maxon-bin/driver/testrun.maxon`, which generates the entry of an executable of tests | `stdlib's tests compile` (`test stdlib --compile-only`, every module's tests built as one program and none run): it meets a cycle that the entry, which calls them all, makes among the modules (`E2012`) and that no one module's tests show |
+| a tree of `tools/gate/suites/trees.maxon` (`runtime/`, `stdlib/`, `maxon-bin/`, `tools/convert/`, `tools/fuzzshards/`, `tools/wsllauncher/`, `tools/benchrun/`, `tools/gen/`, `tools/gate/`, `tests/servers/`, `tests/coverage/`, `tools/scripts/`) | that tree's `lint <tree>` (`maxon lint`, with `--tests` for a tree that holds files of tests: `check`, `build` and `test` run none of the lint rules). The library's, ~10 s, judges it whole against its uses, so `tests/library/` and `tests/support/` call for it too |
+| a driver file the repository ships (a `.maxproj` or `.maxtasks` file outside `tests/`) | `lint driver files`, which lints every driver file, `maxon.maxtasks` with the pinned release that judges it |
+| `tools/scripts/` | `script programs`: the programs under it built by the scripts that hold which they are, none run (`lint tools/scripts` lints them as the same scripts stage them) |
+| `docs/`, `website/`, `maxon-bin/`, `runtime/`, `stdlib/`, `tools/`, `specs/`, `tests/`, `vscode-extension/`, `RELEASE_NOTES.md` | `site pages` (`node scripts/sync-docs.mjs --check` in `website/`, which checks every repository path the documents cite: regenerate with `node website/scripts/sync-docs.mjs` and commit the pages) |
+| `vscode-extension/` | `extension types` (`node node_modules/typescript/bin/tsc --noEmit` there, what `npx tsc --noEmit` and its `npm run check-types` run: it fails on any type error of the extension's TypeScript, its tests' included) |
+| a checked document (every `.md` or `.mdx` file that git tracks but those below `specs/`, `tests/` or the site's blog, and the pages that `sync-docs` generates) | `samples`, of the changed documents alone |
+
+`site pages` and `extension types` need `node` on `PATH` and `npm ci` run in `website/` and `vscode-extension/`. A step that needs `node`
+fails, naming what is missing and the command that installs it, on a host without it: it never passes there; and it fails, naming the
+package and `npm ci`, when its directory's `node_modules/` holds another version of a package than `package-lock.json` locks (an install
+from before a pull that moved a dependency).
 
 **In a round that rebased** (step 2.1 of the landing rounds) the focused gate runs over the paths the rebase calls for, not the branch's:
 none for a disjoint rebase, so the steps that always run and no other.
 
-**Left to CI**, named in one line: `selftest` and `gate's tests` (a changed source runs the files of tests of its own directory), the
-corpus but the cases the change touches, both spec steps (the whole run with `--sanitize`, and `specs unshared`) and every spec file the
-change does not touch, the behaviours, `benchmarks compile`, the debug info outside its own files, `check maxon-bin`, `check runtime`,
-`check stdlib`, `stdlib's tests` of every module the change does not touch, `server tests` (a changed file of `tests/servers/` runs
-through `test files`, and so do the tests of `spec-test` for a change of the spec runner), `coverage tests`, `generators' tests` but for a
-generator change, the converter, `driver tasks` for a change of the compiler, its runtime or its library, the fuzz, bench and nightly
-runners, `TMPDIR unset`, `unwritable output`, `self compiles for arm64`, the cache and `cache after a rerun`, `stdlib compiles for
+**Left to CI**, named in one line: `selftest`, `gate's tests`, `server tests` and `coverage tests` (a changed file of tests of theirs
+runs through `test files`), `real git tests` (likewise), the corpus but the cases the change touches, both spec steps (the whole run with
+`--sanitize`, and `specs unshared`) and every spec file the change does not touch, the behaviours, `benchmarks compile`, the debug info
+outside its own files, `check maxon-bin`, `check runtime`, `check stdlib`, `stdlib's tests` of every module whose files of tests the
+change does not touch, `generators' tests` but for a generator change, the converter, `driver tasks`, `examples and benchmarks`,
+`lint support files`, `compile grows linearly`, the fuzz steps (`fuzz scheduler` among them), the fuzz, bench and nightly runners,
+`TMPDIR unset`, `unwritable output`, `self compiles for arm64`, the cache and `cache after a rerun`, `stdlib compiles for
 <target>` and the chain for a change outside what calls for them, and every cross and other-target lane: the compiles of the corpus and of
 the other units of every target for each other target, and the corpus of each other target but a changed case the host skips. A change whose break only those
 show is fixed forward. The run prints which steps it chose and the paths or cases that called for them, then each step's time, then

@@ -217,21 +217,21 @@ function unmeasured() returns compilers.Remeasure
 	return compilers.Remeasure.scripted(selfcompile.Sample.make(6000), tip: selfcompile.Sample.make(6000))
 end 'unmeasured'
 
-// scriptedChecks are the checks of a test: they fail at failing ("" for none), and the probe of VS Code answers reach.
-function scriptedChecks(failing String, reach suites.VSCodeReach) returns Checks
-	return Checks.scripted(Script.make(failing, reach: reach, figures: unmeasured(), writes: StringArray.create(0)))
+// scriptedChecks are the checks of a test: they fail at failing ("" for none).
+function scriptedChecks(failing String) returns Checks
+	return Checks.scripted(Script.make(failing, figures: unmeasured(), writes: StringArray.create(0)))
 end 'scriptedChecks'
 
 // landing is the landing of the work checkout with the checks scripted to fail at failing ("" for none).
 function landing(r Repos, gated bool, failing String) returns Landing
-	return Landing.make(r.work, opts: options(gated), checks: scriptedChecks(failing, reach: suites.VSCodeReach.reachable))
+	return Landing.make(r.work, opts: options(gated), checks: scriptedChecks(failing))
 end 'landing'
 
 // gatedLanding is a gated landing of the checkout in the rounds, with the checks scripted to fail at failing.
 function gatedLanding(repo Repo, rounds Count, failing String) returns Landing
 	var o = options(true)
 	o.rounds = rounds
-	return Landing.make(repo, opts: o, checks: scriptedChecks(failing, reach: suites.VSCodeReach.reachable))
+	return Landing.make(repo, opts: o, checks: scriptedChecks(failing))
 end 'gatedLanding'
 
 // branch is the repositories of a test with a commit on the work checkout's branch that main lacks.
@@ -247,7 +247,7 @@ function recordGate(r Repos, since String, passed bool)
 	let before = try check.cleanKey(r.work.dir, since: since) otherwise (error) 'unkeyed'
 		panic("no key of the tip: {error.text()}")
 	end 'unkeyed'
-	try check.recordVerdict(r.work.dir, before: before, since: since, passed: passed, leftToCI: Option.none) otherwise (error) 'unrecorded'
+	try check.recordVerdict(r.work.dir, before: before, since: since, passed: passed) otherwise (error) 'unrecorded'
 		panic("the gate is not recorded: {error.text()}")
 	end 'unrecorded'
 end 'recordGate'
@@ -258,67 +258,9 @@ function recordSkipping(r Repos, since String)
 	let before = try check.cleanKey(r.work.dir, since: since) otherwise (error) 'unkeyed'
 		panic("no key of the tip: {error.text()}")
 	end 'unkeyed'
-	let verdict = check.failureRecorded(r.work.dir, before: before, since: since, skipped: Option.some("driver tasks"), leftToCI: Option.none, verdict: sys.StepVerdict.passed)
+	let verdict = check.failureRecorded(r.work.dir, before: before, since: since, skipped: Option.some("driver tasks"), verdict: sys.StepVerdict.passed)
 	if not verdict.isPassed() then panic("the verdict of the skipping gate is not kept")
 end 'recordSkipping'
-
-// recordLeaving records a focused gate that passed on the tip of the work checkout with install-extension left to CI.
-function recordLeaving(r Repos)
-	let since = mergeBaseOf(r)
-	let before = try check.cleanKey(r.work.dir, since: since) otherwise (error) 'unkeyed'
-		panic("no key of the tip: {error.text()}")
-	end 'unkeyed'
-	let verdict = check.failureRecorded(r.work.dir, before: before, since: since, skipped: Option.none, leftToCI: Option.some(leftTask), verdict: sys.StepVerdict.passed)
-	if not verdict.isPassed() then panic("the verdict of the gate is not kept")
-end 'recordLeaving'
-
-let leftTask = "install-extension"
-
-// recordedLeft is what the record of the tip of the work checkout, its paths changed since the revision, says was left to CI, or
-// "no record".
-function recordedLeft(r Repos, since String) returns String
-	let key = try check.GateKey.ofHead(r.work.dir, since: since) otherwise panic("no key of the tip")
-	let record = try check.passedRecorded(r.work.dir, key: key) otherwise panic("the record is not read")
-	match record 'record'
-		some(pass) then return leftText(pass.leftToCI)
-		none then return "no record"
-	end 'record'
-end 'recordedLeft'
-
-function leftText(left Option with String) returns String
-	return match left 'left'
-		some(task) gives task.clone()
-		none gives "nothing"
-	end 'left'
-end 'leftText'
-
-// expectRecorded fails unless the record of the tip says left was left to CI (recordedLeft).
-function expectRecorded(r Repos, since String, left String)
-	let said = recordedLeft(r, since: since)
-	if said != left then panic("the record says {said}, want {left}")
-end 'expectRecorded'
-
-// askedLanding is a landing of the work checkout whose checks are scripted, and whose probe of VS Code answers reach.
-function askedLanding(r Repos, gated bool, reach suites.VSCodeReach) returns Landing
-	return Landing.make(r.work, opts: options(gated), checks: scriptedChecks("", reach: reach))
-end 'askedLanding'
-
-function refusedReach() returns suites.VSCodeReach
-	return suites.VSCodeReach.unreachable("connect refused")
-end 'refusedReach'
-
-// expectLeftLine fails unless the landing's Landed line ends with the task that was left to CI.
-function expectLeftLine(l Landing)
-	let line = landedLineOf(l)
-	if not line.endsWith(", left to CI: {leftTask}") then panic("the Landed line is \"{line}\"")
-end 'expectLeftLine'
-
-function landedLineOf(l Landing) returns String
-	match l.landedText 'landed'
-		some(line) then return line.clone()
-		none then panic("the landing printed no Landed line")
-	end 'landed'
-end 'landedLineOf'
 
 // mergeBaseOf is the revision that `gate check --focused` takes the tip's changes since.
 function mergeBaseOf(r Repos) returns String
@@ -550,7 +492,7 @@ end 'a branch whose changes main already holds stops after its rebase, before an
 
 test 'a main that moved while the branch was gated is rebased over and rechecked in the first round, and the landing pushes'
 	let r = branch()
-	let script = mainMovingAtGate(r, reach: suites.VSCodeReach.reachable, path: "maxon-bin/y.maxon")
+	let script = mainMovingAtGate(r, path: "maxon-bin/y.maxon")
 	var l = Landing.make(r.work, opts: options(false), checks: Checks.scripted(script))
 	expectLands(r, l: l, ran: "focused, rebased (disjoint)")
 	if not r.subjectsOfMain().contains("main moves in maxon-bin/y.maxon") then panic("main did not move")
@@ -667,92 +609,14 @@ test 'a focused gate that skipped a step records no pass, and takes the pass of 
 	r.remove()
 end 'a focused gate that skipped a step records no pass, and takes the pass of its tree away'
 
-test 'a focused gate that left a task to CI records a pass that names it, which a whole pass replaces'
-	let r = branch()
-	let base = mergeBaseOf(r)
-	recordLeaving(r)
-	expectRecorded(r, since: base, left: leftTask)
-	recordPassed(r)
-	expectRecorded(r, since: base, left: "nothing")
-	recordLeaving(r)
-	expectRecorded(r, since: base, left: leftTask)
-	recordGate(r, since: base, passed: false)
-	expectRecorded(r, since: base, left: "no record")
-	r.remove()
-end 'a focused gate that left a task to CI records a pass that names it, which a whole pass replaces'
-
-test 'a gated landing takes a record that left a task to CI while VS Code cannot be had, and ends its line with it'
-	let r = branch()
-	recordLeaving(r)
-	var l = askedLanding(r, gated: true, reach: refusedReach())
-	expectLands(r, l: l, ran: "")
-	expectLeftLine(l)
-	r.remove()
-end 'a gated landing takes a record that left a task to CI while VS Code cannot be had, and ends its line with it'
-
-test 'a gated landing refuses a record that left a task to CI once VS Code can be had'
-	for (reach, why) in [(suites.VSCodeReach.cached, "it is in the user's cache"), (suites.VSCodeReach.reachable, "its download can be reached")] 'had'
-		let r = branch()
-		recordLeaving(r)
-		var l = askedLanding(r, gated: true, reach: reach.clone())
-		expectStops(r, l: l, saying: "left {leftTask} to CI, and VS Code can be had now ({why})")
-		if l.ran.count() != 0 then panic("the checks ran {l.ran.joined(separator: ", ")}")
-		r.remove()
-	end 'had'
-end 'a gated landing refuses a record that left a task to CI once VS Code can be had'
-
-test 'a landing whose own gate or recheck leaves a task to CI ends its line with it'
-	let own = branch()
-	var gatedHere = askedLanding(own, gated: false, reach: refusedReach())
-	expectLands(own, l: gatedHere, ran: "focused")
-	expectLeftLine(gatedHere)
-	own.remove()
-	let rechecked = branch()
-	recordPassed(rechecked)
-	rechecked.pushOther("maxon-bin/y.maxon", text: "y\n")
-	var again = askedLanding(rechecked, gated: true, reach: refusedReach())
-	expectLands(rechecked, l: again, ran: "rebased (disjoint)")
-	expectLeftLine(again)
-	rechecked.remove()
-end 'a landing whose own gate or recheck leaves a task to CI ends its line with it'
-
 // mainMovingAtGate is a script whose focused gate on the branch has main move under it: the other checkout commits the text at
 // path and pushes it then, with what it had committed before, so that the first round rebases.
-function mainMovingAtGate(r Repos, reach suites.VSCodeReach, path String, text String = "y\n") returns Script
+function mainMovingAtGate(r Repos, path String, text String = "y\n") returns Script
 	r.commitOther(path, text: text)
-	var script = Script.make("", reach: reach, figures: unmeasured(), writes: StringArray.create(0))
+	var script = Script.make("", figures: unmeasured(), writes: StringArray.create(0))
 	script.pushing = Option.some(r.other.clone())
 	return script
 end 'mainMovingAtGate'
-
-// reachedAtRecheck is a landing whose own focused gate cannot have VS Code, under which main moves, and whose gate on the
-// rebased tip finds its download reachable, and runs `driver tasks` where said. Both gates record their passes.
-function reachedAtRecheck(r Repos, runsDriverTasks bool) returns Landing
-	var script = mainMovingAtGate(r, reach: refusedReach(), path: "maxon-bin/y.maxon")
-	script.recheckReach = Option.some(suites.VSCodeReach.reachable)
-	script.recheckRunsDriverTasks = runsDriverTasks
-	script.records = true
-	return Landing.make(r.work, opts: options(false), checks: Checks.scripted(script))
-end 'reachedAtRecheck'
-
-test 'a recheck that runs driver tasks replaces what an earlier gate left to CI, in the record and in the Landed line'
-	let r = branch()
-	var l = reachedAtRecheck(r, runsDriverTasks: true)
-	expectLands(r, l: l, ran: "focused, rebased (disjoint)")
-	expectRecorded(r, since: "HEAD~1", left: "nothing")
-	let line = landedLineOf(l)
-	if line.contains("left to CI") then panic("the Landed line is \"{line}\"")
-	r.remove()
-end 'a recheck that runs driver tasks replaces what an earlier gate left to CI, in the record and in the Landed line'
-
-test 'a recheck with no driver tasks keeps what the first gate left to CI, in the record and in the Landed line'
-	let r = branch()
-	var l = reachedAtRecheck(r, runsDriverTasks: false)
-	expectLands(r, l: l, ran: "focused, rebased (disjoint)")
-	expectRecorded(r, since: "HEAD~1", left: leftTask)
-	expectLeftLine(l)
-	r.remove()
-end 'a recheck with no driver tasks keeps what the first gate left to CI, in the record and in the Landed line'
 
 test 'a gated landing whose tip has a passing focused gate recorded is not gated again'
 	let r = branch()
@@ -885,7 +749,7 @@ test 'a main that moves into a conflict during the gate ends it, naming the comm
 	let r = branchOfA()
 	r.commitOther("a.txt", text: "main\n")
 	r.commitOther("a.txt", text: "main\nmore\n")
-	var l = asking(r.work, script: mainMovingAtGate(r, reach: suites.VSCodeReach.reachable, path: "maxon-bin/y.maxon"))
+	var l = asking(r.work, script: mainMovingAtGate(r, path: "maxon-bin/y.maxon"))
 	expectConflictAsMainMoves(r, repo: r.work, l: l, want: "{atBranchGate}{conflictSaid(r, commit: "HEAD~2", path: "a.txt")}")
 	if l.watch.said.count() != 0 then panic("the watch said {l.watch.said.joined(separator: "\n")}")
 	r.remove()
@@ -893,7 +757,7 @@ end 'a main that moves into a conflict during the gate ends it, naming the commi
 
 test 'a main that moves without a conflict during a gate that asks lands as one that is not asked about'
 	let r = branch()
-	var l = asking(r.work, script: mainMovingAtGate(r, reach: suites.VSCodeReach.reachable, path: "maxon-bin/y.maxon"))
+	var l = asking(r.work, script: mainMovingAtGate(r, path: "maxon-bin/y.maxon"))
 	expectLands(r, l: l, ran: "focused, rebased (disjoint)")
 	if l.watch.said.count() != 0 then panic("the watch said {l.watch.said.joined(separator: "\n")}")
 	r.remove()
@@ -909,7 +773,7 @@ test 'a conflict during the gate in files that a tool merges does not end it'
 	commitFile(r.work, path: generatedPath, text: "landing\n", message: "the landing's generated")
 	commitFile(r.work, path: check.releaseNotesPath, text: releaseNotes("{secondBullet}{mineBullet}{oldBullet}"), message: "the landing's second bullet")
 	r.commitOther(check.releaseNotesPath, text: releaseNotes("{theirsBullet}{oldBullet}"))
-	var l = asking(r.work, script: mainMovingAtGate(r, reach: suites.VSCodeReach.reachable, path: generatedPath, text: "main\n"))
+	var l = asking(r.work, script: mainMovingAtGate(r, path: generatedPath, text: "main\n"))
 	expectLands(r, l: l, ran: "regenerate, focused, regenerate, rebased (overlap: {check.releaseNotesPath}, {generatedPath}; a generator change: {check.releaseNotesPath}, maxon-bin/ir/ops.tsv, {generatedPath})")
 	let notes = textIn(r.work, path: check.releaseNotesPath)
 	if notes != releaseNotes("{theirsBullet}{secondBullet}{mineBullet}{oldBullet}") then panic("the notes were merged as {notes}")
@@ -919,7 +783,7 @@ end 'a conflict during the gate in files that a tool merges does not end it'
 
 test 'a conflict during the gate in release notes where a side edited a bullet ends it'
 	let r = notesOnBranch("{mineBullet}{oldBullet}")
-	var l = asking(r.work, script: mainMovingAtGate(r, reach: suites.VSCodeReach.reachable, path: check.releaseNotesPath, text: releaseNotes(rewordedBullet)))
+	var l = asking(r.work, script: mainMovingAtGate(r, path: check.releaseNotesPath, text: releaseNotes(rewordedBullet)))
 	// The branch's notes are an input of a generator, so the files are written again before the gate.
 	expectConflictAsMainMoves(r, repo: r.work, l: l, want: "{atBranchGate}{conflictSaid(r, commit: "HEAD", path: check.releaseNotesPath)}", ran: "regenerate, focused")
 	r.remove()
@@ -929,7 +793,7 @@ end 'a conflict during the gate in release notes where a side edited a bullet en
 test 'a fetch that fails during a gate does not stop the landing, and is said once'
 	let r = branch()
 	r.failFetches(2, and: 4)
-	var l = asking(r.work, script: mainMovingAtGate(r, reach: suites.VSCodeReach.reachable, path: "maxon-bin/y.maxon"))
+	var l = asking(r.work, script: mainMovingAtGate(r, path: "maxon-bin/y.maxon"))
 	expectLands(r, l: l, ran: "focused, rebased (disjoint)")
 	if r.refusals() != 2 then panic("origin refused {r.refusals()} fetches, want 2")
 	let said = l.watch.said.joined(separator: "\n")
@@ -940,7 +804,7 @@ end 'a fetch that fails during a gate does not stop the landing, and is said onc
 // The conflict that the gate is not asked about is found by the first round.
 test 'within its interval the watch asks nothing during the gate'
 	let r = branchOfA()
-	var l = Landing.make(r.work, opts: options(false), checks: Checks.scripted(mainMovingAtGate(r, reach: suites.VSCodeReach.reachable, path: "a.txt", text: "main\n")))
+	var l = Landing.make(r.work, opts: options(false), checks: Checks.scripted(mainMovingAtGate(r, path: "a.txt", text: "main\n")))
 	expectConflictAsMainMoves(r, repo: r.work, l: l, want: "landing stopped: {conflictSaid(r, commit: "HEAD", path: "a.txt")}")
 	r.remove()
 end 'within its interval the watch asks nothing during the gate'
@@ -1283,7 +1147,7 @@ function expectRefused(r Repos, repo Repo, state String)
 	for dry in [false, true] 'runs'
 		var o = options(false)
 		o.dryRun = dry
-		var l = Landing.make(repo, opts: o, checks: scriptedChecks("", reach: suites.VSCodeReach.reachable))
+		var l = Landing.make(repo, opts: o, checks: scriptedChecks(""))
 		expectSaid(stoppedSaying(l, ran: ""), want: "landing stopped: the checkout {state}, then land again")
 	end 'runs'
 	if (try repo.git("rev-parse origin/main") otherwise panic("no main")) != fetched then panic("the landing fetched main")
@@ -1389,7 +1253,7 @@ test 'a conflict during the gate of a worktree leaves its untracked files'
 	let r = branchOfA()
 	let tree = worktreeOf(r)
 	writeFile(tree, path: "notes.txt", text: "kept\n")
-	var l = asking(tree, script: mainMovingAtGate(r, reach: suites.VSCodeReach.reachable, path: "a.txt", text: "main\n"))
+	var l = asking(tree, script: mainMovingAtGate(r, path: "a.txt", text: "main\n"))
 	expectConflictAsMainMoves(r, repo: tree, l: l, want: "{atBranchGate}{conflictSaid(r, commit: "HEAD", path: "a.txt")}")
 	let untracked = try tree.paths(untrackedListing) otherwise panic("no status")
 	if untracked.joined(separator: " ") != "notes.txt" or textIn(tree, path: "notes.txt") != "kept\n" then panic("the worktree's untracked files are {untracked.joined(separator: " ")}")
@@ -1399,7 +1263,7 @@ end 'a conflict during the gate of a worktree leaves its untracked files'
 test 'a worktree with nothing under way lands'
 	let r = branch()
 	let tree = worktreeOf(r)
-	var l = Landing.make(tree, opts: options(false), checks: scriptedChecks("", reach: suites.VSCodeReach.reachable))
+	var l = Landing.make(tree, opts: options(false), checks: scriptedChecks(""))
 	try l.run() otherwise (error) 'failed'
 		panic("the landing failed: {error.text()}")
 	end 'failed'
@@ -1464,7 +1328,7 @@ end 'timedBranch'
 // timedLanding is a landing of the work checkout whose second measurement, if one is made, gives the figures, and whose focused
 // gate writes the files of writes.
 function timedLanding(r Repos, o Options, figures compilers.Remeasure, writes StringArray) returns Landing
-	return Landing.make(r.work, opts: o, checks: Checks.scripted(Script.make("", reach: suites.VSCodeReach.reachable, figures: figures, writes: writes)))
+	return Landing.make(r.work, opts: o, checks: Checks.scripted(Script.make("", figures: figures, writes: writes)))
 end 'timedLanding'
 
 function accepting(reason String) returns Options
@@ -1634,7 +1498,7 @@ test 'the comparison\'s base is the main the branch was rebased onto'
 	r.pushOther("maxon-bin/y.maxon", text: "y\n")
 	recordFigure(r, repo: r.other, revision: "HEAD", millis: 6000)
 	let main = says(r.other, command: "rev-parse --short=8 HEAD")
-	var script = Script.make("", reach: suites.VSCodeReach.reachable, figures: heldAgain(), writes: StringArray.create(0))
+	var script = Script.make("", figures: heldAgain(), writes: StringArray.create(0))
 	script.tipFigure = Option.some(selfcompile.Sample.make(7500))
 	var l = Landing.make(r.work, opts: accepting("the cost"), checks: Checks.scripted(script))
 	expectLands(r, l: l, ran: "focused")

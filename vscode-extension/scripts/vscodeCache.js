@@ -4,8 +4,7 @@
 // @vscode/test-electron empties a version's directory and unzips into it where it is, so two downloads into one cache would break
 // each other's copy. Each download is therefore made in a directory of its own and renamed into the cache when it is whole.
 //
-// resolveVsCode alone decides which version that is and whether it can be had, so that what vscode-reach.js tells the gate beforehand
-// is what the step then does.
+// resolveVsCode alone decides which version that is and whether it can be had.
 //
 // The package is required only where it is used, so that the tests of the cache run with none installed.
 
@@ -276,29 +275,28 @@ function shownBody(body) {
 //   { kind: 'cached', version, cause }  a whole copy of the cache; `cause` is there where it stands in for one that is not to be had
 //   { kind: 'download', version }       the newest that the extension takes, which the cache lacks
 //   { kind: 'unavailable', cause }      none can be had
-//   { kind: 'failed', cause }           the server answered, and named no version to take
 async function resolveVsCode(extensionDevelopmentPath, { cache = cacheDirectory(), platform = downloadPlatform(), request = httpGet } = {}) {
 	const fits = enginesTest(extensionDevelopmentPath);
-	const insteadOfWanted = (cause, without) => {
+	const insteadOfWanted = cause => {
 		const version = cachedVersions(cache, platform).filter(fits).pop();
-		return version === undefined ? { kind: without, cause } : { kind: 'cached', version, cause };
+		return version === undefined ? { kind: 'unavailable', cause } : { kind: 'cached', version, cause };
 	};
 
 	const releases = await request(releasesUrl, { wantsBody: true });
 	const unreached = refusalOf(releasesUrl, releases);
-	if (unreached !== undefined) return insteadOfWanted(unreached, 'unavailable');
-	if (releases.statusCode !== 200) return insteadOfWanted(`${releasesUrl} answered ${releases.statusCode}`, 'failed');
+	if (unreached !== undefined) return insteadOfWanted(unreached);
+	if (releases.statusCode !== 200) return insteadOfWanted(`${releasesUrl} answered ${releases.statusCode}`);
 
 	// The list is of the stable versions, the newest first.
 	const list = listIn(releases.body);
-	if (list === undefined) return insteadOfWanted(`${releasesUrl} answered 200 with no list of versions: ${shownBody(releases.body)}`, 'failed');
+	if (list === undefined) return insteadOfWanted(`${releasesUrl} answered 200 with no list of versions: ${shownBody(releases.body)}`);
 
 	const wanted = list.find(fits);
-	if (wanted === undefined) return { kind: 'failed', cause: `no stable VS Code satisfies the engines.vscode of ${extensionDevelopmentPath}` };
+	if (wanted === undefined) return { kind: 'unavailable', cause: `no stable VS Code satisfies the engines.vscode of ${extensionDevelopmentPath}` };
 	if (isComplete(path.join(cache, copyName(platform, wanted)))) return { kind: 'cached', version: wanted };
 
 	const refused = await downloadRefusal(wanted, platform, request);
-	return refused === undefined ? { kind: 'download', version: wanted } : insteadOfWanted(refused, 'unavailable');
+	return refused === undefined ? { kind: 'download', version: wanted } : insteadOfWanted(refused);
 }
 
 // The executable of the VS Code that resolveVsCode names for the extension at extensionDevelopmentPath, downloaded first where that
@@ -314,7 +312,6 @@ async function vsCodeExecutable(extensionDevelopmentPath) {
 		case 'download':
 			break;
 		case 'unavailable':
-		case 'failed':
 			throw new Error(`no VS Code to run: ${found.cause}`);
 		default:
 			throw new Error(`no way to take a VS Code that is ${found.kind}`);

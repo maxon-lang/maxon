@@ -14,7 +14,7 @@ let filterSeparator = ","
 
 let pathSeparator = "/"
 
-export let workingDirectory = "."
+let workingDirectory = "."
 
 export typealias TestRuns = Array with StringArray
 
@@ -26,19 +26,15 @@ type TestRun
 	var dir as String
 	var files as StringArray
 	var manual as bool
-	// whole is a run of every test of the directory, which a named file that declares no test of its own asks for: what it
-	// changes is the tests that may call it.
-	var whole as bool
 
 	static function of(dir String) returns TestRun
-		return TestRun{dir: dir.clone(), files: StringArray.create(0), manual: false, whole: false}
+		return TestRun{dir: dir.clone(), files: StringArray.create(0), manual: false}
 	end 'of'
 
 	function args() returns StringArray
 		var out = words("test")
 		out.push(dir.clone())
 		if manual then out.push(manualFlag)
-		if whole then return out
 		for file in files 'files'
 			out.push("{filterFlag}{file}")
 		end 'files'
@@ -48,23 +44,25 @@ end 'TestRun'
 
 // testFileRuns are the runs of the named files of tests of the repository at root, each a path from the repository's root with
 // slashes: one for each directory that holds one, in the order of the files. declaring are those of them that declare a test
-// (declaringTests).
+// (declaringTests): a file that declares none has no test to filter a run to, so it is in no run.
 export function testFileRuns(root String, files StringArray, declaring StringArray) returns TestRuns throws sys.Failure
 	var dirs = StringArray.create(0)
+	var named = StringArray.create(0)
 	for file in files 'files'
 		if file.contains(filterSeparator) then throw sys.fail("{file}: `maxon test` splits a filter at commas, so a file of tests is named without one: rename it")
+		if not declaring.contains(file) then continue 'files'
+		named.push(file.clone())
 		let dir = runDirectoryOf(root, file: file)
 		if not dirs.contains(dir) then dirs.push(dir)
 	end 'files'
 	var runs = TestRuns.create(0)
 	for dir in dirs 'dirs'
 		var run = TestRun.of(dir)
-		for file in files 'files'
-			if runDirectoryOf(root, file: file) != dir then continue 'files'
+		for file in named 'named'
+			if runDirectoryOf(root, file: file) != dir then continue 'named'
 			run.files.push(file.clone())
 			if file.endsWith(manualTestFileSuffix) then run.manual = true
-			if not declaring.contains(file) then run.whole = true
-		end 'files'
+		end 'named'
 		runs.push(run.args())
 	end 'dirs'
 	return runs
@@ -88,7 +86,7 @@ end 'directoryOfFile'
 
 // testFileNames are the names of the files of tests but the manual ones of the directory dir of the repository at root, in order: none
 // when the directory is not there.
-export function testFileNames(root String, dir String) returns StringArray throws sys.Failure
+function testFileNames(root String, dir String) returns StringArray throws sys.Failure
 	let listed = sys.inRoot(root, path: dir)
 	var names = StringArray.create(0)
 	if not Directory.isDirectory(try sys.pathOf(listed)) then return names
@@ -99,12 +97,10 @@ export function testFileNames(root String, dir String) returns StringArray throw
 end 'testFileNames'
 
 // declaringTests are the named files that declare a test in any branch of their directives, as the compiler's `test <file>
-// --list --json` lists them, whether or not the host builds it: a test that `#if` leaves out on one target runs on another. Only
-// a file of tests declares one.
+// --list --json` lists them, whether or not the host builds it: a test that `#if` leaves out on one target runs on another.
 function declaringTests(root String, compiler String, env EnvMap, files StringArray) returns StringArray throws sys.Failure
 	var declaring = StringArray.create(0)
 	for file in files 'files'
-		if not file.endsWith(testFileExtension) then continue 'files'
 		var args = words("test")
 		args.append([file.clone(), listFlag, jsonFlag])
 		let out = try sys.ran(root, env: env, name: compiler, args: args)
