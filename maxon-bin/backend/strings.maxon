@@ -93,23 +93,13 @@ extension Selector
 		end 'arch'
 	end 'shiftLeftInto'
 
-	// addInto sets dst to the sum of a and b, which wraps.
-	function addInto(mutates self, dst MReg, a MReg, b MReg)
+	function binaryInto(mutates self, dst MReg, a MReg, b MReg, x64 X64Form, arm64 Arm64Form)
 		match arch 'arch'
-			x64 then self.target(X64Form.addRegReg, a: dst, b: a, c: b, aux: 0, imm: 0)
-			arm64 then self.arm64Instr(Arm64Form.addRegReg, a: dst, b: a, c: b, aux: 0, imm: 0)
-			wasm32 then panic("backend: wasm32 has no addInto")
+			x64 then self.target(x64, a: dst, b: a, c: b, aux: 0, imm: 0)
+			arm64 then self.arm64Instr(arm64, a: dst, b: a, c: b, aux: 0, imm: 0)
+			wasm32 then panic("backend: wasm32 has no binaryInto")
 		end 'arch'
-	end 'addInto'
-
-	// orInto sets dst to the bits that a or b has set.
-	function orInto(mutates self, dst MReg, a MReg, b MReg)
-		match arch 'arch'
-			x64 then self.target(X64Form.orRegReg, a: dst, b: a, c: b, aux: 0, imm: 0)
-			arm64 then self.arm64Instr(Arm64Form.orrRegReg, a: dst, b: a, c: b, aux: 0, imm: 0)
-			wasm32 then panic("backend: wasm32 has no orInto")
-		end 'arch'
-	end 'orInto'
+	end 'binaryInto'
 
 	// orMaskInto sets dst to the bits of src and those mask has set.
 	function orMaskInto(mutates self, dst MReg, src MReg, mask FullRangeInt)
@@ -248,13 +238,13 @@ function emitStringView(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	sel.branchTo(MCond.belowEqual, block: small)
 	sel.branchIfInline(sel.secondOf(text), block: small)
 	let bytes = sel.newTemp()
-	sel.addInto(bytes, a: vregOf(text), b: from)
+	sel.binaryInto(bytes, a: vregOf(text), b: from, x64: X64Form.addRegReg, arm64: Arm64Form.addRegReg)
 	let ascii = sel.newTemp()
 	sel.maskInto(ascii, src: sel.secondOf(text), mask: stringAsciiBit)
 	let shifted = sel.newTemp()
 	sel.shiftLeftInto(shifted, src: length, count: stringLengthShift)
 	let flags = sel.newTemp()
-	sel.orInto(flags, a: shifted, b: ascii)
+	sel.binaryInto(flags, a: shifted, b: ascii, x64: X64Form.orRegReg, arm64: Arm64Form.orrRegReg)
 	let word = sel.newTemp()
 	sel.orMaskInto(word, src: flags, mask: stringViewBit)
 	sel.jumpWithString(done, bytes: bytes, word: word)
