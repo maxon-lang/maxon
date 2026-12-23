@@ -1364,6 +1364,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-23 11:59:39 | d7941d06 | Keep the Windows OpenSSL probe from running itself | 378698 | 6499 | 7549 | 7500 | 17019748 | 1528.6 | 1597.7 | eric-pc x64-windows | C2 +12.8% since a255eb91, Cached +31.5% since c1b215c0, Lint +13.8%, Instructions +1.79% | 5077 | 90652 | 1.1 | 1.0 | 1.7 | 18618 | — | 190702378234 (index 101.773366, 8d95781a) |
 | 2026-12-23 12:24:22 | cc0b77ed | The tests of a fault inside a trace use an address above every stack on arm64 Linux too | 379408 | 7922 | 8153 | 7541 | 17057252 | 1558.2 | 1627.8 | eric-pc x64-windows | C2 +13.3% since a255eb91, Cached +30.2% since c1b215c0, Peak MB +3.8% since 9fc50c13, Lint +13.6% since d7941d06, Instructions +1.75% since d7941d06 | 5032 | 90652 | 8.7 | 0.8 | 1.4 | 18611 | — | 190959961923 (index 101.728535, d7941d06) |
 | 2026-12-23 12:59:56 | f7ad3fe0 | Use one byte for common operands in the lowered function digest | 381383 | 6453 | 7556 | 7570 | 17149988 | 1559.5 | 1627.5 | eric-pc x64-windows | C2 +13.1% since a255eb91, Cached +30.3% since c1b215c0, Peak MB +3.3% since 9fc50c13, Lint +13.0% since d7941d06, Instructions +1.50% since d7941d06 | 5065 | 91255 | 0.6 | 1.2 | 1.5 | 18612 | — | 191542187208 (index 101.482130, per 1000 lines) |
+| 2026-12-23 13:22:40 | 34390624 | The test of a stop while the accept loop is behind makes one connection, not 2904 | 381383 | 6410 | 7602 | 7520 | 17149988 | 1553.0 | 1622.3 | eric-pc x64-windows | C2 +12.3% since a255eb91, Cached +29.3% since c1b215c0, Peak MB +2.9% since 9fc50c13, Lint +14.0% since d7941d06, Instructions +1.51% since d7941d06 | 5025 | 91255 | 0.2 | 0.8 | 2.6 | 18766 | — | 191538092556 (index 101.491561, f7ad3fe0) |
 
 ## Accepted rises
 
@@ -1887,6 +1888,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-23 11:59:39 | d7941d06 | eric-pc x64-windows | 6 | 84306852 | 11278.0 | 13593 | 1212.5 | 2.021 | 3.13 | 1.87 | — | 61742830 | 2.026 |
 | 2026-12-23 12:24:22 | cc0b77ed | eric-pc x64-windows | 6 | 84286076 | 11277.9 | 13359 | 1212.4 | 2.021 | 2.13 | 1.83 | — | 61738320 | 2.026 |
 | 2026-12-23 12:59:56 | f7ad3fe0 | eric-pc x64-windows | 6 | 84935857 | 11298.0 | 13406 | 1220.7 | 2.021 | 2.06 | 1.81 | — | 62115963 | 2.026 |
+| 2026-12-23 13:22:40 | 34390624 | eric-pc x64-windows | 6 | 84935857 | 11298.0 | 13500 | 1220.7 | 2.021 | 1.94 | 1.81 | — | 62115963 | 2.026 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
