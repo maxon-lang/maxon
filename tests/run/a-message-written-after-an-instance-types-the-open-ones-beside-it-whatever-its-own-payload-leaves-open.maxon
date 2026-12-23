@@ -1,0 +1,152 @@
+// A message written after an instance, whose payload mentions a type parameter, is that instance's though the payload is
+// itself a message that nothing types: it types the open messages beside it, in either order. An array given where a view of
+// one is taken joins as any other array does.
+//> literal hold tick own 24 | own 24 hold tick
+//> many tick 24 | own 24 many tick 24
+//> if hold tick own 24 | own 24 hold tick
+//> view <24> 1 <24> <24> 1 | <24> <24> 1 <24> 1 | <24> 2 <24> 1 <24> 1
+
+typealias Size = int(0 to u64.max)
+
+typealias Tally = int(0 to 1024)
+
+type Sized uses U
+	var n as Size
+
+	static function make() returns Self
+		return Self{n: sizeof(U) as Size}
+	end 'make'
+
+	static function told() returns Self
+		print(" <{sizeof(U)}>")
+		return Self.make()
+	end 'told'
+end 'Sized'
+
+type Triple
+	var a as Tally
+	var b as Tally
+	var c as Tally
+end 'Triple'
+
+service Box uses T
+	var n as Tally
+
+	export function tick(mutates self)
+		self.n = 1
+	end 'tick'
+
+	export function own(mutates self, consumes x Sized with T)
+		self.n = 2
+	end 'own'
+end 'Box'
+
+service Outer uses T
+	var n as Tally
+
+	export function hold(mutates self, consumes m Box.Message with T)
+		self.n = 1
+	end 'hold'
+
+	export function many(mutates self, consumes m Array with (Box.Message with T))
+		self.n = 2
+	end 'many'
+
+	export function own(mutates self, consumes x Sized with T)
+		self.n = 3
+	end 'own'
+end 'Outer'
+
+typealias TripleBox = Box with Triple
+
+typealias TripleOuter = Outer with Triple
+
+function boxed(m TripleBox.Message) returns String
+	match m 'm'
+		tick then return "tick"
+		own(x) then return "{x.n}"
+	end 'm'
+end 'boxed'
+
+function shown(m TripleOuter.Message) returns String
+	match m 'm'
+		hold(x) then return "hold {boxed(x)}"
+		many(x) then return "many {listed(x)}"
+		own(x) then return "own {x.n}"
+	end 'm'
+end 'shown'
+
+function listed(all Array with TripleBox.Message) returns String
+	var out = ""
+	var gap = ""
+	for m in all 'each'
+		out = "{out}{gap}{boxed(m)}"
+		gap = " "
+	end 'each'
+	return out
+end 'listed'
+
+function literals()
+	for m in [TripleOuter.Message.hold(Box.Message.tick), Outer.Message.own(Sized.make())] 'written'
+		print(" {shown(m)}")
+	end 'written'
+	print(" |")
+	for m in [Outer.Message.own(Sized.make()), TripleOuter.Message.hold(Box.Message.tick)] 'open'
+		print(" {shown(m)}")
+	end 'open'
+end 'literals'
+
+function arrays()
+	let first = TripleOuter.Message.many([Box.Message.tick, Box.Message.own(Sized.make())])
+	print("{shown(first)} |")
+	for m in [Outer.Message.own(Sized.make()), TripleOuter.Message.many([Box.Message.tick, Box.Message.own(Sized.make())])] 'open'
+		print(" {shown(m)}")
+	end 'open'
+end 'arrays'
+
+function branches(flag bool)
+	let first = TripleOuter.Message.hold(Box.Message.tick) if flag else Outer.Message.own(Sized.make())
+	let last = Outer.Message.own(Sized.make()) if flag else TripleOuter.Message.hold(Box.Message.tick)
+	print(" {shown(first)} {shown(last)}")
+end 'branches'
+
+function arrayFirst(_ Array with M, all ArrayView with M) uses M returns Count
+	return all.count()
+end 'arrayFirst'
+
+function viewFirst(all ArrayView with M, _ Array with M) uses M returns Count
+	return all.count()
+end 'viewFirst'
+
+function oneFirst(_ M, all ArrayView with M) uses M returns Count
+	return all.count()
+end 'oneFirst'
+
+function views()
+	print(" {arrayFirst([TripleBox.Message.own(Sized.make())], all: [Box.Message.own(Sized.told())])}")
+	print(" {arrayFirst([Box.Message.own(Sized.told())], all: [TripleBox.Message.own(Sized.told())])}")
+	print(" |")
+	print(" {viewFirst([Box.Message.own(Sized.told())], _: [TripleBox.Message.own(Sized.told())])}")
+	print(" {viewFirst([TripleBox.Message.own(Sized.told())], _: [Box.Message.tick])}")
+	print(" |")
+	print(" {oneFirst(TripleBox.Message.own(Sized.make()), all: [Box.Message.own(Sized.told()), Box.Message.tick])}")
+	print(" {oneFirst(TripleBox.Message.own(Sized.make()), all: Array from [Box.Message.own(Sized.told())])}")
+	print(" {oneFirst(TripleBox.Message.own(Sized.make()), all: FixedArray from [Box.Message.own(Sized.told())])}")
+end 'views'
+
+function main() returns ExitCode
+	print("literal")
+	literals()
+	print("\n")
+	arrays()
+	print("\nif")
+	branches(true)
+	print(" |")
+	branches(false)
+	print("\nview")
+	views()
+	print("\n")
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

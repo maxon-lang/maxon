@@ -1,0 +1,215 @@
+// The parts that join may be literals themselves: the arms of an `if` or a `match`, the arguments of an inferred call,
+// the payloads of a union and the fallback of an `otherwise`. A literal of messages that nothing types joins a literal of
+// an instance's, in either order, and its payloads are made at the instance's type arguments.
+//> if own 24 own 24 | own 24 own 24
+//> if put 1 tick | tick put 2
+//> match own 24 own 24 | own 24 own 24
+//> match put 3 tick | tick put 4
+//> inferred own 24 own 24 | own 24 own 24
+//> inferred nested own 24 own 24 | own 24 own 24
+//> cases own 24 own 24 | own 24 own 24
+//> inferred cases own 24 own 24 | own 24 own 24
+//> otherwise own 24 own 24
+//> otherwise, open tried own 24 own 24
+
+typealias Size = int(0 to u64.max)
+
+typealias Tally = int(0 to 1024)
+
+type Tag uses U
+	var n as Tally
+
+	static function make(n Tally) returns Self
+		return Self{n: n}
+	end 'make'
+end 'Tag'
+
+type Sized uses U
+	var n as Size
+
+	static function make() returns Self
+		return Self{n: sizeof(U) as Size}
+	end 'make'
+end 'Sized'
+
+type Triple
+	var a as Tally
+	var b as Tally
+	var c as Tally
+end 'Triple'
+
+type Two uses M
+	var first as M
+	var second as M
+
+	static function make(consumes first M, consumes second M) returns Self
+		return Self{first: first, second: second}
+	end 'make'
+end 'Two'
+
+union Hold uses M
+	one(x M)
+	two(a M, b M)
+end 'Hold'
+
+enum GateError implements Error
+	shut
+end 'GateError'
+
+type Gate uses M where M implements Droppable
+	static function pass(consumes m M, shut bool) returns M throws GateError
+		if shut then throw GateError.shut
+		return m
+	end 'pass'
+end 'Gate'
+
+service Box uses T
+	var n as Tally
+
+	export function tick(mutates self)
+		self.n = 1
+	end 'tick'
+
+	export function put(mutates self, consumes x Tag with T)
+		self.n = x.n
+	end 'put'
+
+	export function own(mutates self, consumes x Sized with T)
+		self.n = 2
+	end 'own'
+end 'Box'
+
+typealias TripleBox = Box with Triple
+
+typealias Messages = Array with TripleBox.Message
+
+typealias Rows = Array with Messages
+
+typealias Holds = Array with (Hold with Messages)
+
+function shown(m TripleBox.Message) returns String
+	match m 'kind'
+		own(x) then return "own {x.n}"
+		put(x) then return "put {x.n}"
+		tick then return "tick"
+	end 'kind'
+end 'shown'
+
+function cells(row Messages) returns String
+	var out = ""
+	var gap = ""
+	for m in row 'each'
+		out = "{out}{gap}{shown(m)}"
+		gap = " "
+	end 'each'
+	return out
+end 'cells'
+
+function rows(all Rows) returns String
+	var out = ""
+	var gap = ""
+	for row in all 'each'
+		out = "{out}{gap}{cells(row)}"
+		gap = " "
+	end 'each'
+	return out
+end 'rows'
+
+function held(u Hold with Messages) returns String
+	match u 'u'
+		one(x) then return cells(x)
+		two(a, b) then return "{cells(a)} {cells(b)}"
+	end 'u'
+end 'held'
+
+function cases(all Holds) returns String
+	var out = ""
+	var gap = ""
+	for u in all 'each'
+		out = "{out}{gap}{held(u)}"
+		gap = " "
+	end 'each'
+	return out
+end 'cases'
+
+function ternary(flag bool) returns String
+	let instanceFirst = [TripleBox.Message.own(Sized.make())] if flag else [Box.Message.own(Sized.make())]
+	let openFirst = [Box.Message.own(Sized.make())] if flag else [TripleBox.Message.own(Sized.make())]
+	return "{cells(instanceFirst)} {cells(openFirst)}"
+end 'ternary'
+
+function ternaryPut(flag bool) returns String
+	let instanceFirst = [TripleBox.Message.put(Tag.make(1))] if flag else [Box.Message.tick]
+	let openFirst = [Box.Message.tick] if flag else [TripleBox.Message.put(Tag.make(2))]
+	return "{cells(instanceFirst)} {cells(openFirst)}"
+end 'ternaryPut'
+
+function matched(flag bool) returns String
+	let instanceFirst = match flag 'a'
+		true gives [TripleBox.Message.own(Sized.make())]
+		false gives [Box.Message.own(Sized.make())]
+	end 'a'
+	let openFirst = match flag 'b'
+		true gives [Box.Message.own(Sized.make())]
+		false gives [TripleBox.Message.own(Sized.make())]
+	end 'b'
+	return "{cells(instanceFirst)} {cells(openFirst)}"
+end 'matched'
+
+function matchedPut(flag bool) returns String
+	let instanceFirst = match flag 'a'
+		true gives [TripleBox.Message.put(Tag.make(3))]
+		false gives [Box.Message.tick]
+	end 'a'
+	let openFirst = match flag 'b'
+		true gives [Box.Message.tick]
+		false gives [TripleBox.Message.put(Tag.make(4))]
+	end 'b'
+	return "{cells(instanceFirst)} {cells(openFirst)}"
+end 'matchedPut'
+
+function inferred()
+	let instanceFirst = Two.make([TripleBox.Message.own(Sized.make())], second: [Box.Message.own(Sized.make())])
+	let openFirst = Two.make([Box.Message.own(Sized.make())], second: [TripleBox.Message.own(Sized.make())])
+	print("inferred {cells(instanceFirst.first)} {cells(instanceFirst.second)} | ")
+	print("{cells(openFirst.first)} {cells(openFirst.second)}\n")
+	let deepInstanceFirst = Two.make([[TripleBox.Message.own(Sized.make())]], second: [[Box.Message.own(Sized.make())]])
+	let deepOpenFirst = Two.make([[Box.Message.own(Sized.make())]], second: [[TripleBox.Message.own(Sized.make())]])
+	print("inferred nested {rows(deepInstanceFirst.first)} {rows(deepInstanceFirst.second)} | ")
+	print("{rows(deepOpenFirst.first)} {rows(deepOpenFirst.second)}\n")
+end 'inferred'
+
+function unions()
+	let instanceFirst = [Hold.one([TripleBox.Message.own(Sized.make())]), Hold.one([Box.Message.own(Sized.make())])]
+	let openFirst = [Hold.one([Box.Message.own(Sized.make())]), Hold.one([TripleBox.Message.own(Sized.make())])]
+	print("cases {cases(instanceFirst)} | {cases(openFirst)}\n")
+	let pairInstanceFirst = Two.make(Hold.one([TripleBox.Message.own(Sized.make())]), second: Hold.one([Box.Message.own(Sized.make())]))
+	let pairOpenFirst = Two.make(Hold.one([Box.Message.own(Sized.make())]), second: Hold.one([TripleBox.Message.own(Sized.make())]))
+	print("inferred cases {held(pairInstanceFirst.first)} {held(pairInstanceFirst.second)} | ")
+	print("{held(pairOpenFirst.first)} {held(pairOpenFirst.second)}\n")
+end 'unions'
+
+function fallsBack(index ElementIndex) returns String
+	let all = [[TripleBox.Message.own(Sized.make())]]
+	let got = try all.get(index) otherwise [Box.Message.own(Sized.make())]
+	return cells(got)
+end 'fallsBack'
+
+function tries(shut bool) returns String
+	let got = try Gate.pass([Box.Message.own(Sized.make())], shut: shut) otherwise [TripleBox.Message.own(Sized.make())]
+	return cells(got)
+end 'tries'
+
+function main() returns ExitCode
+	print("if {ternary(true)} | {ternary(false)}\n")
+	print("if {ternaryPut(true)} | {ternaryPut(false)}\n")
+	print("match {matched(true)} | {matched(false)}\n")
+	print("match {matchedPut(true)} | {matchedPut(false)}\n")
+	inferred()
+	unions()
+	print("otherwise {fallsBack(0)} {fallsBack(1)}\n")
+	print("otherwise, open tried {tries(false)} {tries(true)}\n")
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

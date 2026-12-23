@@ -67,6 +67,18 @@ export type WaitFact
 	end 'make'
 end 'WaitFact'
 
+// WaitNote is what a call, a send or an await of the function being checked says of whether it may wait, by itself: that it may, that
+// it waits on another party (a reply it keeps, or the start of a service whose factory throws), or that it calls what the check
+// cannot see, through a function value or an interface that does not require service, which counts as a wait on another party
+// too.
+enum WaitNote
+	waits
+	onParty
+	unseen
+end 'WaitNote'
+
+typealias WaitNotes = Array with WaitNote
+
 // WaitCall is what a function or stored code runs, with the node that runs it: a call of the function callee, with the type
 // arguments the call gives it in the caller's own terms, none where the callee is not generic; a function that it names as a value,
 // which whoever is given the value calls, so that only the walk for the entries a target lacks follows it here; stored code that a site
@@ -567,10 +579,8 @@ end 'giveWalk'
 
 // startWaits begins the facts of a function whose body is checked.
 function startWaits(mutates c Checker)
-	c.waitNow = false
-	c.partyWaitNow = false
-	c.blindNow = false
-	c.blindViaNow = ast.noType
+	c.waitNotes.truncate(0)
+	c.blindVias.truncate(0)
 	c.waitCalls.truncate(0)
 	c.waitBounds.truncate(0)
 	c.waitSends.truncate(0)
@@ -587,10 +597,10 @@ function finishWaits(mutates c Checker)
 end 'finishWaits'
 
 function takeFact(mutates c Checker) returns WaitFact
-	var fact = WaitFact.make(c.waitNow, calls: exchange(c.waitCalls, value: WaitCallList.create(0)), bounds: exchange(c.waitBounds, value: WaitBoundList.create(0)))
-	fact.partyWaits = c.partyWaitNow
-	fact.blind = c.blindNow
-	fact.blindVia = c.blindViaNow
+	var fact = WaitFact.make(c.waitNotes.contains(WaitNote.waits), calls: exchange(c.waitCalls, value: WaitCallList.create(0)), bounds: exchange(c.waitBounds, value: WaitBoundList.create(0)))
+	fact.blind = c.waitNotes.contains(WaitNote.unseen)
+	fact.partyWaits = fact.blind or c.waitNotes.contains(WaitNote.onParty)
+	fact.blindVia = try c.blindVias.get(0) otherwise ast.noType
 	fact.sends = exchange(c.waitSends, value: UnpolicedSends.create(0))
 	fact.params = exchange(c.waitParams, value: ast.ParamIndexList.create(0))
 	fact.passes = exchange(c.waitPasses, value: PassedValues.create(0))
@@ -625,7 +635,7 @@ end 'finishStoredWaits'
 
 // notedNothing is whether the code being checked noted nothing it may wait for or send since startWaits.
 function notedNothing(c Checker) returns bool
-	return not c.waitNow and not c.partyWaitNow and not c.blindNow and c.waitCalls.count() == 0 and c.waitBounds.count() == 0 and c.waitSends.count() == 0 and c.waitParams.count() == 0 and c.waitPasses.count() == 0 and c.waitNamed.count() == 0
+	return c.waitNotes.count() == 0 and c.waitCalls.count() == 0 and c.waitBounds.count() == 0 and c.waitSends.count() == 0 and c.waitParams.count() == 0 and c.waitPasses.count() == 0 and c.waitNamed.count() == 0
 end 'notedNothing'
 
 // noteStoredReads notes the stored code that the node site runs (ast.storedCodeAt), once the typing holds what site is: an edge
@@ -715,9 +725,8 @@ function noteCall(mutates c Checker, p ast.Project, ms ast.ModuleState, at ast.N
 			if not c.waitParams.contains(index) then c.waitParams.push(index)
 			return
 		end 'param'
-		c.waitNow = true
-		c.partyWaitNow = true
-		c.blindNow = true
+		c.waitNotes.push(WaitNote.waits)
+		c.waitNotes.push(WaitNote.unseen)
 		return
 	end 'unknown'
 	if k == ast.CallKind.callBound 'bound'
@@ -725,7 +734,7 @@ function noteCall(mutates c Checker, p ast.Project, ms ast.ModuleState, at ast.N
 		// meets it (requirements.maxon), so the call may sleep or do I/O and waits on no other party and sends no unpoliced kind,
 		// and calls no function value it is given, which it would call unseen.
 		if ast.requirementRequiresService(ms.types, reads: p.types, owner: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.method).ownerTy) 'service'
-			c.waitNow = true
+			c.waitNotes.push(WaitNote.waits)
 			return
 		end 'service'
 		noteBoundCall(c, p: p, ms: ms, at: at, receiver: info.receiverTy, requirement: info.method)
@@ -1137,13 +1146,12 @@ end 'usedWaiting'
 // an unknown may, and what it waits for is judged at each instance's type argument. A receiver that is no type parameter of
 // the function stays an unknown.
 function noteBoundCall(mutates c Checker, p ast.Project, ms ast.ModuleState, at ast.NodeID, receiver ast.TypeID, requirement ast.FuncID)
-	c.waitNow = true
+	c.waitNotes.push(WaitNote.waits)
 	let via = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: requirement).ownerTy
 	let param = ast.contentType(ms.types, reads: p.types, t: receiver)
 	if ast.typeKind(ms.types, reads: p.types, t: param) != ast.TypeKind.typeParam 'unknown'
-		if c.blindViaNow == ast.noType and via != ast.noType and ast.typeKind(ms.types, reads: p.types, t: via) == ast.TypeKind.interfaceTy then c.blindViaNow = via
-		c.partyWaitNow = true
-		c.blindNow = true
+		if via != ast.noType and ast.typeKind(ms.types, reads: p.types, t: via) == ast.TypeKind.interfaceTy then c.blindVias.push(via)
+		c.waitNotes.push(WaitNote.unseen)
 		return
 	end 'unknown'
 	c.waitBounds.push(WaitBound.make(ast.BoundCall.make(param, requirement: requirement, role: ast.BoundRole.call), at: at))
@@ -1178,8 +1186,8 @@ function noteCallee(mutates c Checker, p ast.Project, ms ast.ModuleState, callee
 	let intrinsic = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: callee).intrinsic
 	if intrinsic != ast.Intrinsic.intrNone 'intrinsic'
 		let w = intrinsicWaiting(intrinsic)
-		if w != ast.Waiting.waitsNever then c.waitNow = true
-		if w == ast.Waiting.waitsOnParty then c.partyWaitNow = true
+		if w != ast.Waiting.waitsNever then c.waitNotes.push(WaitNote.waits)
+		if w == ast.Waiting.waitsOnParty then c.waitNotes.push(WaitNote.onParty)
 		noteIntrinsicEntry(c, p: p, ms: ms, op: intrinsic, at: at)
 		return
 	end 'intrinsic'

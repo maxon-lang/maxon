@@ -1,0 +1,264 @@
+// The check reads an expression again where what its place expects is known only once it is read (check.readAgain): what a
+// message of a generic service holds, a literal that chooses the type it is written for. A nest of such expressions costs by
+// the level, and a closure in one is the one function it is, however often it was read.
+
+// nestLevels is half the levels of the deeper nest, whose type nests as deep as an instance of a generic may.
+let nestLevels = 7 as Count
+
+typealias PerLevel = int(1 to 1000)
+
+// readingsPerLevel is more than a level of any shape is read: its expressions, each as often as its place needs.
+let readingsPerLevel = 16 as PerLevel
+
+// innerReadingsPerLevel is as much for each of the levels around it, of the shallower nest.
+let innerReadingsPerLevel = 112 as PerLevel
+
+// ReadingGrowth is how the readings of a nest may grow with its depth. A value that no type of its own is found for is read in
+// each of the values around it to find that out of them, and then as each expects it, so such a nest grows with the square.
+enum ReadingGrowth
+	linear
+	square
+end 'ReadingGrowth'
+
+// ReadingNest is a nest of expressions, leaf inside open and close once for each level, in the module of its name, which
+// declares declared. The value checked is the nest with lead before it and trail after it.
+type ReadingNest
+	var name as String
+	var declared as String
+	var open as String
+	var leaf as String
+	var close as String
+	var growth as ReadingGrowth
+	var lead as String
+	var trail as String
+	// beside, where it is written, is the leaf of a nest of the same levels between lead and trail, before or after this one,
+	// and most how often a level of the nest, or of the two, is read at most.
+	var beside as String
+	var isLast as bool
+	var most as PerLevel
+
+	static function make(name String, declared String, open String, leaf String, close String, growth ReadingGrowth) returns Self
+		return Self{name: name.clone(), declared: declared.clone(), open: open.clone(), leaf: leaf.clone(), close: close.clone(), growth: growth, lead: "", trail: "", beside: "", isLast: false, most: readingsPerLevel}
+	end 'make'
+
+	// joined is a nest that costs by the level, in the two elements of a literal that join: this one's leaf is openLeaf, a
+	// message that nothing types, and the other's one of an instance. The first of them is read again once, as a whole, so a
+	// level of the two is read three times, the message's own readings aside.
+	static function joined(name String, declared String, open String, close String, isLast bool, most PerLevel) returns Self
+		var nest = Self.make(name, declared: declared, open: open, leaf: openLeaf, close: close, growth: ReadingGrowth.linear)
+		nest.beside = instanceLeaf.clone()
+		nest.isLast = isLast
+		nest.most = most
+		nest.lead = "["
+		nest.trail = "]"
+		return nest
+	end 'joined'
+
+	// inner is a nest that costs by the square: a level is read as often as one of any shape for each of the levels around it.
+	static function inner(name String, declared String, open String, leaf String, close String) returns Self
+		var nest = Self.make(name, declared: declared, open: open, leaf: leaf, close: close, growth: ReadingGrowth.square)
+		nest.most = innerReadingsPerLevel
+		return nest
+	end 'inner'
+
+	// within is this nest with before before all its levels and after after them.
+	function within(consumes self, before String, after String) returns Self
+		var nest = self
+		nest.lead = before.clone()
+		nest.trail = after.clone()
+		return nest
+	end 'within'
+
+	function source(levels Count) returns String
+		var before = ""
+		var after = ""
+		for _ in 0 upto levels 'levels'
+			before = "{before}{open}"
+			after = "{after}{close}"
+		end 'levels'
+		var value = "{before}{leaf}{after}"
+		if beside != "" 'beside'
+			let other = "{before}{beside}{after}"
+			value = "{other}, {value}" if isLast else "{value}, {other}"
+		end 'beside'
+		return "{declared}export function nest(f bool) returns Count\n\tlet v = {lead}{value}{trail}\n\treturn counted(v)\nend 'nest'\n"
+	end 'source'
+
+	// refusal is why one readings of nestLevels levels and two of twice as many are more than the nest may take, or none.
+	function refusal(one Count, two Count) returns Option with String
+		let factor = match growth 'growth'
+			linear gives 5 as Count
+			square gives 10 as Count
+		end 'growth'
+		// Fewer than one a level is a reading that the count does not see.
+		let isBounded = one / (most as Count) <= nestLevels if beside == "" else (try two - one otherwise 0) / nestLevels <= (most as Count)
+		if one >= nestLevels and isBounded and two / factor <= one / 2 then return Option.none
+		return Option.some("\n{name}: {one} readings for {nestLevels} levels and {two} for twice as many")
+	end 'refusal'
+end 'ReadingNest'
+
+typealias ReadingNests = Array with ReadingNest
+
+let countedAny = "function counted(x T) uses T returns Count\n\treturn 1\nend 'counted'\n\n"
+
+let keptType = "type Kept uses T implements InitableFromArrayLiteral with T where T implements Droppable\n\tlet items as Array with T\n\n\tfunction size() returns Count\n\t\treturn items.count()\n\tend 'size'\nend 'Kept'\n\nextension Kept\n\tstatic function init(consumes items Array with T) returns Self\n\t\treturn Self\{items: items\}\n\tend 'init'\nend 'Kept'\n\n"
+
+let countedSmall = "typealias Small = int(0 to 1000)\n\nfunction small(n Count) returns Small\n\treturn try n as Small otherwise 0\nend 'small'\n\n"
+
+let messageTypes = "typealias Small = int(0 to 1000)\n\nfunction small(x T) uses T returns Small\n\treturn 1\nend 'small'\n\ntype Tag uses U\n\texport var n as Small\n\n\tstatic function of(n Small) returns Self\n\t\treturn Self\{n: n\}\n\tend 'of'\nend 'Tag'\n\nservice Box uses T\n\tvar n as Small\n\n\texport function put(mutates self, consumes x Tag with T)\n\t\tself.n = x.n\n\tend 'put'\nend 'Box'\n\n"
+
+let openLeaf = "Box.Message.put(Tag.of(1))"
+
+let instanceLeaf = "BoolBox.Message.put(Tag.of(1))"
+
+let joinTypes = "typealias BoolBox = Box with bool\n\nfunction same(consumes x T) uses T returns T\n\treturn x\nend 'same'\n\nfunction pick(consumes x T, consumes y T) uses T returns T where T implements Droppable\n\tif counted(y) == 0 then return y\n\treturn x\nend 'pick'\n\nenum GateError implements Error\n\tshut\nend 'GateError'\n\nfunction gate(consumes x T) uses T returns T throws GateError where T implements Droppable\n\tif counted(x) == 0 then throw GateError.shut\n\treturn x\nend 'gate'\n\n"
+
+// textTypes makes a Tag of a text and of a closure that gives one, and a service of messages that hold a closure that the
+// service's instance types.
+let textTypes = "typealias Say = function() returns String\n\nextension Tag\n\tstatic function took(consumes s String) returns Self\n\t\treturn Self\{n: 1 if s == \"\" else 2\}\n\tend 'took'\n\n\tstatic function noted(consumes by Say) returns Self\n\t\treturn Self.took(by())\n\tend 'noted'\n\n\tstatic function like(other Self) returns Self\n\t\treturn Self\{n: other.n\}\n\tend 'like'\nend 'Tag'\n\nservice Desk uses T\n\ttypealias Reader = function(Tag with T) returns String\n\n\tvar n as Small\n\n\texport function put(mutates self, consumes x Tag with T)\n\t\tself.n = x.n\n\tend 'put'\n\n\texport function ask(mutates self, consumes by Reader)\n\t\tself.n = 0\n\tend 'ask'\nend 'Desk'\n\ntypealias BoolDesk = Desk with bool\n\n"
+
+// innerJoinNests are nests in which each message that nothing types joins one of an instance in what the payload of the next
+// holds, where nothing of the place around it reaches: a text, a closure, an argument. A level is read for its message as the
+// value stands, as an open message's and as the instance's, and each of the three reads every level under it, once.
+function innerJoinNests() returns ReadingNests
+	let declared = "{countedAny}{keptType}{messageTypes}{joinTypes}{textTypes}"
+	var nests = ReadingNests.create(0)
+	for isLast in [false, true] 'sides'
+		let side = "last" if isLast else "first"
+		let before = "[{instanceLeaf}, " if isLast else "["
+		let after = "]" if isLast else ", {instanceLeaf}]"
+		let branchBefore = "({instanceLeaf} if f else " if isLast else "("
+		let branchAfter = ")" if isLast else " if f else {instanceLeaf})"
+		nests.push(ReadingNest.inner("texts{side}", declared: declared, open: "Box.Message.put(Tag.took(\"\{small({before}", leaf: openLeaf, close: "{after})\}\"))").within(before, after: after))
+		nests.push(ReadingNest.inner("notes{side}", declared: declared, open: "Box.Message.put(Tag.noted(function() gives \"\{small({before}", leaf: openLeaf, close: "{after})\}\"))").within(before, after: after))
+		nests.push(ReadingNest.inner("choices{side}", declared: declared, open: "Box.Message.put(Tag.took(\"\{small({branchBefore}", leaf: openLeaf, close: "{branchAfter})\}\"))").within(before, after: after))
+		nests.push(ReadingNest.inner("arguments{side}", declared: declared, open: "Box.Message.put(Tag.of(small({before}", leaf: openLeaf, close: "{after})))").within(before, after: after))
+		let deskBefore = "[Desk.Message.put(Tag.like(x)), " if isLast else "["
+		let deskAfter = "]" if isLast else ", Desk.Message.put(Tag.like(x))]"
+		let deskLeaf = "Desk.Message.put(Tag.of(1))"
+		// Each literal joins at another type for each of the types that the parameter of the closure around it takes.
+		nests.push(ReadingNest.inner("parameters{side}", declared: declared, open: "Desk.Message.ask(function(x) gives \"\{small({deskBefore}", leaf: deskLeaf, close: "{deskAfter})\}\")").within("[", after: ", BoolDesk.Message.put(Tag.of(1))]"))
+	end 'sides'
+	return nests
+end 'innerJoinNests'
+
+// messageNests are nests of messages that nothing types, which one of an instance types from outside the nest or from its
+// innermost level: whatever is between them, each is read again once.
+function messageNests() returns ReadingNests
+	let messageJoins = "{countedAny}{keptType}{messageTypes}{joinTypes}"
+	var nests = ReadingNests.create(0)
+	for isLast in [false, true] 'sides'
+		let side = "last" if isLast else "first"
+		nests.push(ReadingNest.joined("rows{side}", declared: messageJoins, open: "[", close: "]", isLast: isLast, most: 3))
+		nests.push(ReadingNest.joined("tuples{side}", declared: messageJoins, open: "(1, ", close: ")", isLast: isLast, most: 6))
+		nests.push(ReadingNest.joined("maps{side}", declared: messageJoins, open: "[1: ", close: "]", isLast: isLast, most: 6))
+		nests.push(ReadingNest.joined("arrays{side}", declared: messageJoins, open: "Array from [", close: "]", isLast: isLast, most: 6))
+		nests.push(ReadingNest.joined("kept{side}", declared: messageJoins, open: "Kept from [", close: "]", isLast: isLast, most: 6))
+		nests.push(ReadingNest.joined("some{side}", declared: messageJoins, open: "Option.some(", close: ")", isLast: isLast, most: 3))
+		nests.push(ReadingNest.joined("calls{side}", declared: messageJoins, open: "same(", close: ")", isLast: isLast, most: 3))
+		nests.push(ReadingNest.joined("branches{side}", declared: messageJoins, open: "(", close: " if f else {openLeaf})", isLast: isLast, most: 22))
+		nests.push(ReadingNest.joined("wide{side}", declared: messageJoins, open: "", close: ", {openLeaf}", isLast: isLast, most: 11))
+		nests.push(ReadingNest.joined("closures{side}", declared: messageJoins, open: "function() gives ", close: "", isLast: isLast, most: 3))
+		nests.push(ReadingNest.joined("closurecalls{side}", declared: messageJoins, open: "same(function() gives ", close: ")", isLast: isLast, most: 6))
+	end 'sides'
+	for leaf in [openLeaf, instanceLeaf] 'innermost'
+		let named = "open" if leaf == openLeaf else "typed"
+		let other = instanceLeaf if leaf == openLeaf else openLeaf
+		nests.push(ReadingNest.make("innerbranches{named}", declared: messageJoins, open: "({openLeaf} if f else ", leaf: leaf, close: ")", growth: ReadingGrowth.linear).within("[", after: ", {other}]"))
+		nests.push(ReadingNest.make("picks{named}", declared: messageJoins, open: "pick({openLeaf}, y: ", leaf: leaf, close: ")", growth: ReadingGrowth.linear).within("[", after: ", {other}]"))
+		nests.push(ReadingNest.make("fallbacks{named}", declared: messageJoins, open: "(try gate({openLeaf}) otherwise ", leaf: leaf, close: ")", growth: ReadingGrowth.linear).within("[", after: ", {other}]"))
+	end 'innermost'
+	return nests
+end 'messageNests'
+
+function readingNests() returns ReadingNests
+	var nests = messageNests()
+	nests.append(innerJoinNests())
+	nests.push(ReadingNest.make("kept", declared: "{countedAny}{keptType}{countedSmall}", open: "Kept from [", leaf: "\"x\"", close: "]", growth: ReadingGrowth.linear))
+	// The numbers of a collection that can grow take the whole word, which the literal's own do not span.
+	nests.push(ReadingNest.make("grown", declared: "{countedAny}{keptType}{countedSmall}", open: "Kept from [small((", leaf: "Kept from [1]", close: ").size()) + 1]", growth: ReadingGrowth.linear))
+	nests.push(ReadingNest.make("arrays", declared: countedAny, open: "Array from [", leaf: "1", close: "]", growth: ReadingGrowth.linear))
+	nests.push(ReadingNest.make("receivers", declared: "{countedAny}{keptType}{countedSmall}", open: "[small(", leaf: "3", close: ") + 1].map(function(x) gives x).count()", growth: ReadingGrowth.linear))
+	nests.push(ReadingNest.make("payloads", declared: "{countedAny}{messageTypes}", open: "Box.Message.put(Tag.of(small(", leaf: "1", close: ")))", growth: ReadingGrowth.square))
+	return nests
+end 'readingNests'
+
+// readingsOf is how many times the check read an expression of each nest's module, each nest levels deep.
+function readingsOf(nests ReadingNests, levels Count) returns ShapeSteps
+	var files = nestHost()
+	for nest in nests 'write'
+		addNest(files, name: nest.name, source: nest.source(levels))
+	end 'write'
+	let p = compiledSound(files)
+	var readings = ShapeSteps.create(0)
+	for nest in nests 'read'
+		readings.push(p.typingAt(modulePlace(p, path: nest.name)).readings)
+	end 'read'
+	return readings
+end 'readingsOf'
+
+function compiledSound(files project.SourceFiles) returns ast.Project
+	var errs = diag.ErrorList.create(0)
+	let p = compiledOnCheckout(files, errs: errs)
+	for e in errs 'errors'
+		panic("readings: unexpected error {e.format()}")
+	end 'errors'
+	return p
+end 'compiledSound'
+
+test 'the check reads a nest of expressions that it reads again by the level'
+	let nests = readingNests()
+	let small = readingsOf(nests, levels: nestLevels)
+	let large = readingsOf(nests, levels: nestLevels * 2)
+	var grown = ""
+	for (i, nest) in nests.enumerated() 'nests'
+		let one = try small.get(i as Count) otherwise panic("readings: no count {i}")
+		let two = try large.get(i as Count) otherwise panic("readings: no count {i}")
+		match nest.refusal(one, two: two) 'refusal'
+			some(why) then grown = "{grown}{why}"
+			none then break
+		end 'refusal'
+	end 'nests'
+	if grown != "" then panic("readings: the check reads a nest more often than its depth asks:{grown}")
+end 'the check reads a nest of expressions that it reads again by the level'
+
+// closureProgram holds, after messageTypes, closures, one in another, in what a message holds, which the check reads twice to
+// find its type, one after them, and one in each of two messages that an instance's types, which are read again together.
+let closureProgram = "typealias BoolBox = Box with bool\n\ntypealias Give = function() returns Small\n\nfunction run(f Give) returns Small\n\treturn f()\nend 'run'\n\nfunction main() returns ExitCode\n\tlet a = 1 as Small\n\tlet b = 2 as Small\n\tlet m = Box.Message.put(Tag.of(run(function() gives try (a + run(function() gives try (a + b) as Small otherwise 0)) as Small otherwise 0)))\n\tprint(\"\{m.name\} \{run(function() gives b)\}\\n\")\n\tlet all = [Box.Message.put(Tag.of(run(function() gives a))), BoolBox.Message.put(Tag.of(1)), Box.Message.put(Tag.of(run(function() gives b)))]\n\tprint(\"\{all.count()\}\\n\")\n\treturn 0\nend 'main'\n"
+
+test 'a closure in an expression that is read twice is one function'
+	let p = compiledSound(fixtureProgramFiles("{messageTypes}{closureProgram}"))
+	let typing = p.typingAt(modulePlace(p, path: ""))
+	let none = ast.FuncSlot.none()
+	var functions = ""
+	var first = 0 as Count
+	for (i, slot) in typing.closures.inKeyOrder().enumerated() 'closures'
+		let info = typing.closures.valueAt(slot)
+		let place = ast.funcPlaceOf(info.fn)
+		if i == 0 or place < first then first = place
+		functions = "{functions}{ast.funcEntry(none, funcReads: p.funcs, f: info.fn).name}("
+		for capture in info.captures 'captures'
+			functions = "{functions}{capture.name}:{typing.localAt(capture.outerLocal as Count).name}->{typing.localAt(capture.innerLocal as Count).name} "
+		end 'captures'
+		functions = "{functions}) "
+	end 'closures'
+	let expected = "main$fn0(a:a->a b:b->b ) main$fn0$fn0(a:a->a b:b->b ) main$fn1(b:b->b ) main$fn2(a:a->a ) main$fn3(b:b->b ) "
+	if functions != expected then panic("readings: the closures are {functions}, not {expected}")
+	for slot in typing.closures.inKeyOrder() 'places'
+		let place = ast.funcPlaceOf(typing.closures.valueAt(slot).fn)
+		if place >= first + typing.closures.count() then panic("readings: a closure read twice left a function that no closure is, before the one at {place} of those from {first}")
+	end 'places'
+end 'a closure in an expression that is read twice is one function'
+
+// writtenOtherwise gives a case written after an instance a payload of another, beside a message of either of the two.
+let writtenOtherwise = "typealias BoolBox = Box with bool\n\ntypealias WordBox = Box with String\n\ntypealias BoolTag = Tag with bool\n\nfunction main() returns ExitCode\n\tlet a = [BoolBox.Message.put(Tag.of(1)), WordBox.Message.put(BoolTag.of(1))]\n\tlet b = [WordBox.Message.put(Tag.of(1)), WordBox.Message.put(BoolTag.of(1))]\n\tprint(\"\{a.count()\} \{b.count()\}\\n\")\n\treturn 0\nend 'main'\n"
+
+test 'a message beside others is of the instance it is written after'
+	var errs = diag.ErrorList.create(0)
+	_ = compiledOnCheckout(fixtureProgramFiles("{messageTypes}{writtenOtherwise}"), errs: errs)
+	var refused = 0 as Count
+	for e in errs 'errors'
+		if e.code == diag.errTypeMismatch and e.message.contains("expected Tag with String, got BoolTag") then refused = refused + 1
+	end 'errors'
+	if refused != 2 then panic("readings: {refused} of the two payloads of another instance are refused")
+end 'a message beside others is of the instance it is written after'

@@ -433,6 +433,8 @@ function writtenReceiver(mutates c Checker, p ast.Project, mutates ms ast.Module
 		let off = offsetOf(c, p: p, ms: ms, node: call)
 		let target = instantiateOver(c, p: p, ms: ms, off: off, orig: p.builtins.arrayOrigin, arg: written, errs: errs)
 		if target == ast.noType then return ast.noType
+		if literal != 0 and flat then return target if numbersFit(c, p: p, ms: ms, node: obj, target: target, errs: errs) else ast.noType
+		// Elements that are no numbers go in no array of them, which reading them there says.
 		if literal != 0 then return checkExpecting(c, p: p, ms: ms, e: obj, want: target, errs: errs)
 		if not coerce(c, p: p, ms: ms, node: obj, at: off, src: receiver, target: target, wrong: Mismatch.expectedGot, errs: errs) 'unfit'
 			return ast.noType
@@ -452,23 +454,27 @@ end 'untypedClosure'
 
 // writtenParamType is the type written for the first parameter of the function that the argument e is, a closure or the
 // name of a function, or noType. It asks without reporting: the argument is typed, and its mistakes reported, where the
-// call takes it.
+// call takes it, so nothing of this reading stays.
 function writtenParamType(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID) returns ast.TypeID
 	let node = ast.through(ms.tree(), e: e)
 	let k = ms.tree().kindOf(node)
 	var quiet = diag.ErrorList.create(0)
+	let from = leftNow(c)
 	if k == ast.NodeKind.closureExpr 'closure'
 		let paramsRef = ast.closureExprParamsRef(ms.tree(), id: node)
 		if ms.tree().listLen(paramsRef) == 0 then return ast.noType
 		let tr = ast.closureParamType(ms.tree(), id: ms.tree().listAt(paramsRef, index: 0) as ast.NodeID)
 		if tr == 0 then return ast.noType
 		let owner = c.owner
-		return resolveTypeRef(c, p: p, ms: ms, tr: tr, selfTy: owner, errs: quiet)
+		let written = resolveTypeRef(c, p: p, ms: ms, tr: tr, selfTy: owner, errs: quiet)
+		forgetReading(c, p: p, ms: ms, reading: Reading.since(tr, from: from, c: c))
+		return written
 	end 'closure'
 	if k != ast.NodeKind.nameExpr or lookupLocal(c, name: ast.nameExprName(ms.tree(), id: node)) != ast.noLocal 'notFunctionName'
 		return ast.noType
 	end 'notFunctionName'
 	let t = checkExpr(c, p: p, ms: ms, e: node, errs: quiet)
+	forgetReading(c, p: p, ms: ms, reading: Reading.since(node, from: from, c: c))
 	if t == ast.noType or not typeHasKind(p, ms: ms, t: t, kind: ast.TypeKind.funcTy) or ast.funcParamCount(ms.types, reads: p.types, t: t) == 0 'notFunction'
 		return ast.noType
 	end 'notFunction'

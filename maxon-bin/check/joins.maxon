@@ -1,0 +1,631 @@
+// Joining the values of one place whose messages say no instance. A message of a generic service that nothing types is open
+// (openParams), and where it stands beside one of an instance, in a literal, a branch or the arguments of a call, the
+// instance is the join's to find (joinOpen). The join only proposes: a value that is still open where the joined type is not
+// is read again with that type stated (rereadParts), which types what its messages hold, and then goes in by the rules of
+// any place (closeParts). A variable gives the type it has at every reading, so an array of open messages that one holds
+// never becomes an array of an instance's.
+
+// isMessages is whether t is an instance of the message union of a generic service.
+function isMessages(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns bool
+	if t == ast.noType or ast.typeEntry(ms.types, reads: p.types, t: t).typeArgs.count() == 0 then return false
+	return isGenericMessages(p, ms: ms, t: ast.originOf(ms.types, reads: p.types, t: t))
+end 'isMessages'
+
+// holdsMessages is whether t is such an instance or names one in an argument, at any depth, what a function type takes and
+// gives among them.
+function holdsMessages(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns bool
+	return not messagesIn(p, ms: ms, t: t).isEmpty()
+end 'holdsMessages'
+
+// messagesIn are the instances of the message union of a generic service that t is or names in an argument, at any depth.
+function messagesIn(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns ast.TypeIDList
+	var found = ast.TypeIDList.create(0)
+	if t == ast.noType or ast.typeEntry(ms.types, reads: p.types, t: t).typeArgs.count() == 0 then return found
+	if isMessages(p, ms: ms, t: t) then found.push(t)
+	for part in ast.partsOf(ms.types, reads: p.types, t: t, into: ast.everyPart) 'parts'
+		if part != t and isMessages(p, ms: ms, t: part) then found.push(part)
+	end 'parts'
+	return found
+end 'messagesIn'
+
+function isFunction(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns bool
+	return typeHasKind(p, ms: ms, t: t, kind: ast.TypeKind.funcTy)
+end 'isFunction'
+
+// Joining is what the two types of a join are the types of: values, where a function stands for one that takes a narrower range or
+// gives a wider one (funcFits), or a part that is fixed, what a function takes or a message union is an instance of, whose
+// functions join only as their messages do.
+enum Joining
+	values
+	fixed
+end 'Joining'
+
+// Joined is a pair of types and what they join at, noType where they do not.
+type Joined
+	var a as ast.TypeID
+	var b as ast.TypeID
+	var over as Joining
+	var at as ast.TypeID
+
+	static function make(a ast.TypeID, b ast.TypeID, over Joining, at ast.TypeID) returns Self
+		return Self{a: a, b: b, over: over, at: at}
+	end 'make'
+end 'Joined'
+
+typealias JoinedPairs = Array with Joined
+
+// joinOpen is the type that a and b join at where they are of one shape and differ only in the type arguments that a message
+// union in one of them leaves open, each taken from the other, and in the ranges that functions in them take and give, or
+// noType. It walks both argument by argument to any depth, so that what several types join at does not depend on their order. Two function
+// types are of one shape where their values are called alike (joinedCalls), and their arguments are their parameters' types and
+// their result's.
+function joinOpen(p ast.Project, mutates ms ast.ModuleState, a ast.TypeID, b ast.TypeID, mutates targetReads ast.TargetReads) returns ast.TypeID
+	if a == b then return a
+	if not holdsMessages(p, ms: ms, t: a) or not holdsMessages(p, ms: ms, t: b) then return ast.noType
+	var met = JoinedPairs.create(0)
+	return joinShapes(p, ms: ms, a: a, b: b, over: Joining.values, met: met, targetReads: targetReads)
+end 'joinOpen'
+
+// joinShapes is joinOpen of a part of each type, over what they are the types of. met holds the pairs joined already: a type that
+// names a part twice at each level would be walked twice as often at each.
+function joinShapes(p ast.Project, mutates ms ast.ModuleState, a ast.TypeID, b ast.TypeID, over Joining, mutates met JoinedPairs, mutates targetReads ast.TargetReads) returns ast.TypeID
+	if a == b then return a
+	if not isOneShape(p, ms: ms, a: a, b: b) then return ast.noType
+	for pair in met 'met'
+		if pair.a == a and pair.b == b and pair.over == over then return pair.at
+	end 'met'
+	var at as ast.TypeID
+	if isFunction(p, ms: ms, t: a) 'function'
+		at = joinCalls(p, ms: ms, a: a, b: b, over: over, met: met, targetReads: targetReads)
+	end 'function' else 'other'
+		at = joinArgs(p, ms: ms, a: a, b: b, over: over, met: met, targetReads: targetReads)
+	end 'other'
+	met.push(Joined.make(a, b: b, over: over, at: at))
+	return at
+end 'joinShapes'
+
+// joinArgs is joinShapes of two instances of one generic declaration.
+function joinArgs(p ast.Project, mutates ms ast.ModuleState, a ast.TypeID, b ast.TypeID, over Joining, mutates met JoinedPairs, mutates targetReads ast.TargetReads) returns ast.TypeID
+	let opens = isMessages(p, ms: ms, t: a)
+	let within = Joining.fixed if opens else over
+	var args = ast.TypeIDList.create(0)
+	for i in 0 upto ast.typeEntry(ms.types, reads: p.types, t: a).typeArgs.count() 'args'
+		let x = ast.typeArgAt(ms.types, reads: p.types, t: a, index: i)
+		let y = ast.typeArgAt(ms.types, reads: p.types, t: b, index: i)
+		var arg as ast.TypeID
+		if opens and x == p.builtins.erasedTy 'open'
+			arg = y
+		end 'open' else if opens and y == p.builtins.erasedTy 'otherOpen'
+			arg = x
+		end 'otherOpen' else 'both'
+			arg = joinShapes(p, ms: ms, a: x, b: y, over: within, met: met, targetReads: targetReads)
+		end 'both'
+		if arg == ast.noType then return ast.noType
+		args.push(arg)
+	end 'args'
+	return ast.instantiateType(ms.types, reads: p.types, origin: ast.originOf(ms.types, reads: p.types, t: a), args: args)
+end 'joinArgs'
+
+// joinCalls is joinShapes of two function types. One may give the narrower parameter and the other the instance: each parameter
+// and the result is joined by itself.
+function joinCalls(p ast.Project, mutates ms ast.ModuleState, a ast.TypeID, b ast.TypeID, over Joining, mutates met JoinedPairs, mutates targetReads ast.TargetReads) returns ast.TypeID
+	let called = joinedCalls(p, ms: ms, a: a, b: b)
+	var params = ast.TypeIDList.create(0)
+	var convs = ast.ConventionList.create(0)
+	var isCalled = true
+	for i in 0 upto ast.funcParamCount(ms.types, reads: p.types, t: a) 'params'
+		let conv = ast.funcParamConv(ms.types, reads: p.types, t: a, index: i)
+		let param = joinPart(p, ms: ms, a: ast.funcParamType(ms.types, reads: p.types, t: a, index: i), b: ast.funcParamType(ms.types, reads: p.types, t: b, index: i), isTaken: true, over: Joining.fixed if ast.isByAddress(conv) else over, met: met, targetReads: targetReads)
+		if param == ast.noType then return ast.noType
+		isCalled = isCalled and ast.sameType(ms.types, reads: p.types, a: param, b: ast.funcParamType(ms.types, reads: p.types, t: called, index: i))
+		params.push(param)
+		convs.push(conv)
+	end 'params'
+	let result = joinPart(p, ms: ms, a: ast.funcResult(ms.types, reads: p.types, t: a), b: ast.funcResult(ms.types, reads: p.types, t: b), isTaken: false, over: over, met: met, targetReads: targetReads)
+	if result == ast.noType then return ast.noType
+	// A brand is of its own parameters and result alone.
+	if isCalled and ast.sameType(ms.types, reads: p.types, a: result, b: ast.funcResult(ms.types, reads: p.types, t: called)) then return called
+	return ast.internFuncType(ms.types, reads: p.types, params: params, shape: ast.FuncShape.make(convs, mutatesCaptures: ast.funcMutatesCaptures(ms.types, reads: p.types, t: called)), result: result)
+end 'joinCalls'
+
+// joinPart is what the join of two function types takes, or gives, where those take, or give, a and b, or noType: what a and b
+// join at, or the one of them that is taken whose every value the other takes too, or that is given and holds every value of
+// the other. What is passed by address is joined over a fixed part.
+function joinPart(p ast.Project, mutates ms ast.ModuleState, a ast.TypeID, b ast.TypeID, isTaken bool, over Joining, mutates met JoinedPairs, mutates targetReads ast.TargetReads) returns ast.TypeID
+	if ast.sameType(ms.types, reads: p.types, a: a, b: b) then return a
+	let joined = joinShapes(p, ms: ms, a: a, b: b, over: Joining.fixed if isTaken else over, met: met, targetReads: targetReads)
+	if joined != ast.noType or over == Joining.fixed or a == p.builtins.voidTy or b == p.builtins.voidTy then return joined
+	if positionFits(p, ms: ms, src: a, dst: b, targetReads: targetReads) then return a if isTaken else b
+	if positionFits(p, ms: ms, src: b, dst: a, targetReads: targetReads) then return b if isTaken else a
+	return ast.noType
+end 'joinPart'
+
+// isOneShape is whether a and b are instances of one generic declaration, or function types that are called alike, which join
+// argument by argument.
+function isOneShape(p ast.Project, ms ast.ModuleState, a ast.TypeID, b ast.TypeID) returns bool
+	if a == ast.noType or b == ast.noType then return false
+	let count = ast.typeEntry(ms.types, reads: p.types, t: a).typeArgs.count()
+	if count == 0 or count != ast.typeEntry(ms.types, reads: p.types, t: b).typeArgs.count() then return false
+	if isFunction(p, ms: ms, t: a) then return isFunction(p, ms: ms, t: b) and joinedCalls(p, ms: ms, a: a, b: b) != ast.noType
+	return ast.originOf(ms.types, reads: p.types, t: a) == ast.originOf(ms.types, reads: p.types, t: b)
+end 'isOneShape'
+
+// Apart is how the message unions that two types hold at one place differ: they are of two instances, or they join and the
+// second is the one left open.
+enum Apart
+	twoInstances
+	secondOpen
+end 'Apart'
+
+// MessagePair is the message unions that two types hold at one place.
+type MessagePair
+	var first as ast.TypeID
+	var second as ast.TypeID
+
+	static function make(first ast.TypeID, second ast.TypeID) returns Self
+		return Self{first: first, second: second}
+	end 'make'
+end 'MessagePair'
+
+// messagesApart is the first pair of message unions that a and b hold at one place and that differ as how says, or none.
+function messagesApart(p ast.Project, mutates ms ast.ModuleState, a ast.TypeID, b ast.TypeID, how Apart, mutates targetReads ast.TargetReads) returns Option with MessagePair
+	var met = ast.TypeIDList.create(0)
+	return pairApart(p, ms: ms, a: a, b: b, how: how, met: met, targetReads: targetReads)
+end 'messagesApart'
+
+function pairApart(p ast.Project, mutates ms ast.ModuleState, a ast.TypeID, b ast.TypeID, how Apart, mutates met ast.TypeIDList, mutates targetReads ast.TargetReads) returns Option with MessagePair
+	if a == b or not isOneShape(p, ms: ms, a: a, b: b) or ast.metPair(met, a: a, b: b) then return Option.none
+	met.push(a)
+	met.push(b)
+	if isMessages(p, ms: ms, t: a) 'messages'
+		let joined = joinOpen(p, ms: ms, a: a, b: b, targetReads: targetReads)
+		let differs = match how 'how'
+			twoInstances gives joined == ast.noType
+			secondOpen gives joined != ast.noType and joined != b
+		end 'how'
+		return Option.some(MessagePair.make(a, second: b)) if differs else Option.none
+	end 'messages'
+	for i in 0 upto ast.typeEntry(ms.types, reads: p.types, t: a).typeArgs.count() 'args'
+		let found = pairApart(p, ms: ms, a: ast.typeArgAt(ms.types, reads: p.types, t: a, index: i), b: ast.typeArgAt(ms.types, reads: p.types, t: b, index: i), how: how, met: met, targetReads: targetReads)
+		if found.isSome() then return found
+	end 'args'
+	return Option.none
+end 'pairApart'
+
+// twoInstancesText refuses the join of two messages of the unions of pair. It names them in one order, whichever is written
+// first.
+function twoInstancesText(p ast.Project, ms ast.ModuleState, pair MessagePair) returns String
+	let clash = clashTypes(p, ms: ms, a: pair.first, b: pair.second)
+	var names = ast.StringList.create(0)
+	names.push(clash.first.clone())
+	names.push(clash.second.clone())
+	names.sort()
+	return "the messages that meet here name two instances, '{table.itemAt(names, at: 0)}' and '{table.itemAt(names, at: 1)}', and no one type holds both: make each a message of the same instance"
+end 'twoInstancesText'
+
+// JoinStand is where a value that joins others stands, which its second reading stands in again: anywhere that its node alone
+// says, in an arm, whose patterns bind the names of scope, under a try that catches its failures and names their error or
+// not, or as an argument of call.
+union JoinStand
+	plain
+	arm(scope LocalScope)
+	tried(names bool)
+	argument(call ast.NodeID)
+end 'JoinStand'
+
+// JoinedPart is a value that joins others at one place. ty is the type its last reading gave and want, once every one is read,
+// what the place joined them at. reading is its first reading where another may give it another type, settled is whether the
+// value is judged no further, as that reading reported an error, for which it is not made again, or the place took the value as
+// what it is not, an interface that boxes it say, and slot is which of the columns or the parameters of the place the value
+// is for. statedAt is the type that the value was read for already in place of its first reading (readStated), or noType, and
+// waits where a value that has no type alone, and so none here, is to stand once it is read (typesAlone).
+type JoinedPart
+	var node as ast.NodeID
+	var ty as ast.TypeID
+	var want as ast.TypeID
+	var reading as Option with Reading
+	var stands as JoinStand
+	var settled as bool
+	var slot as Count
+	var statedAt as ast.TypeID
+	var waits as Option with LeftMarks
+
+	static function make(node ast.NodeID, ty ast.TypeID, consumes reading Option with Reading, settled bool, slot Count, statedAt ast.TypeID) returns Self
+		return Self{node: node, ty: ty, want: ast.noType, reading: reading, stands: JoinStand.plain, settled: settled, slot: slot, statedAt: statedAt, waits: Option.none}
+	end 'make'
+
+	static function waiting(node ast.NodeID, consumes stood LeftMarks, slot Count) returns Self
+		var part = Self.make(node, ty: ast.noType, reading: Option.none, settled: true, slot: slot, statedAt: ast.noType)
+		part.waits = Option.some(stood)
+		return part
+	end 'waiting'
+
+	// movePast moves what the part says of the lists past what run, a reading put before it there, left.
+	function movePast(mutates self, run Reading)
+		if reading.isSome() then reading = Option.some(reading.clone().unwrap().movedPast(run))
+		if waits.isSome() then waits = Option.some(waits.clone().unwrap().movedPast(run))
+	end 'movePast'
+end 'JoinedPart'
+
+typealias JoinedParts = Array with JoinedPart
+
+typealias MarksBefore = Option with LeftMarks
+
+// marksBefore is how far the check has come before the first reading of node, or none where no second one can be made of use:
+// where joins says that the place joins no messages, or where node has one type wherever it stands.
+function marksBefore(c Checker, ms ast.ModuleState, node ast.NodeID, joins bool) returns MarksBefore
+	return Option.some(leftNow(c)) if joins and not hasOneType(ms.tree().kindOf(node)) else Option.none
+end 'marksBefore'
+
+// hasOneType is whether an expression of the kind gives messages of no type but the one that its first reading finds, or none.
+function hasOneType(kind ast.NodeKind) returns bool
+	return kind == ast.NodeKind.nameExpr or kind == ast.NodeKind.selfExpr or kind == ast.NodeKind.intLit or kind == ast.NodeKind.floatLit or kind == ast.NodeKind.boolLit or kind == ast.NodeKind.charLit or kind == ast.NodeKind.strLit or kind == ast.NodeKind.byteStrLit or kind == ast.NodeKind.binaryExpr or kind == ast.NodeKind.unaryExpr
+end 'hasOneType'
+
+// notePart adds the value node to parts, whose first reading, begun at marks, just gave it the type t, where t holds messages.
+function notePart(c Checker, p ast.Project, ms ast.ModuleState, mutates parts JoinedParts, node ast.NodeID, t ast.TypeID, consumes marks MarksBefore, erred bool, slot Count = 0 as Count)
+	if not holdsMessages(p, ms: ms, t: t) then return
+	var reading = Option.none as Option with Reading
+	if marks.isSome() and not erred then reading = Option.some(Reading.since(node, from: marks.unwrap(), c: c))
+	parts.push(JoinedPart.make(node, ty: t, reading: reading, settled: erred, slot: slot, statedAt: statedAt(c, node: node)))
+end 'notePart'
+
+// makePart notes that the place of the value node made it a value of type t, which it makes again of a second reading. at is how
+// many of parts stood before node was read, so that node is that one where it is any (notePart).
+function makePart(mutates parts JoinedParts, at Count, node ast.NodeID, t ast.TypeID)
+	if at < parts.count() and parts.get(at).node == node then parts.get(at).ty = t
+end 'makePart'
+
+function noReading() returns Option with Reading
+	return Option.none
+end 'noReading'
+
+// placeWaiting puts what reading, the last one made, left where the one of parts that waits to be read there says, if one
+// does, and moves on what those of the arguments after it left.
+function placeWaiting(mutates c Checker, mutates parts JoinedParts, reading Reading)
+	var stood = LeftMarksList.create(0)
+	var slot = 0 as Count
+	for part in parts 'waiting'
+		if part.node != reading.node or not part.waits.isSome() then continue 'waiting'
+		stood.push(part.waits.clone().unwrap())
+		slot = part.slot
+	end 'waiting'
+	if stood.isEmpty() then return
+	var readings = Readings.create(0)
+	readings.push(reading.clone())
+	placeReadings(c, readings: readings, at: stood)
+	for i in 0 upto parts.count() 'after'
+		if parts.get(i).slot > slot then parts.get(i).movePast(reading)
+	end 'after'
+end 'placeWaiting'
+
+// waitInTurn makes the values of parts that were typed alone and stand after one that waits wait too, at the slots of waiting,
+// where one of them all stores into a variable: such a store may give the variable its brand, by which those after it are
+// judged and those before it are not (refusesAssignedBrand), so they are read in the order of the source.
+function waitInTurn(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, mutates parts JoinedParts, mutates waiting ast.NodeIDList)
+	var stood = Option.none as MarksBefore
+	var typed = Readings.create(0)
+	var stores = false
+	for part in parts 'parts'
+		if not stood.isSome() then stood = part.waits.clone()
+		if not stood.isSome() then continue 'parts'
+		if part.reading.isSome() then typed.push(part.reading.clone().unwrap())
+		stores = stores or holdsStore(ms.tree(), root: part.node)
+	end 'parts'
+	if not stores or typed.isEmpty() then return
+	_ = forgetReadings(c, p: p, ms: ms, readings: typed)
+	var inTurn = false
+	for i in 0 upto parts.count() 'after'
+		inTurn = inTurn or table.itemAt(parts, at: i).waits.isSome()
+		if not inTurn then continue 'after'
+		let slot = table.itemAt(parts, at: i).slot
+		let node = table.itemAt(parts, at: i).node
+		table.setItemAt(waiting, at: slot, value: node)
+		table.setItemAt(parts, at: i, value: JoinedPart.waiting(node, stood: stood.clone().unwrap(), slot: slot))
+	end 'after'
+end 'waitInTurn'
+
+// holdsStore is whether the expression root holds an assignment.
+function holdsStore(t ast.Tree, root ast.NodeID) returns bool
+	var under = ast.NodeIDList.create(0)
+	ast.subtreeNodes(t, root: root, out: under)
+	for node in under 'under'
+		if t.kindOf(node) == ast.NodeKind.assignStmt or t.kindOf(node) == ast.NodeKind.tupleAssignStmt then return true
+	end 'under'
+	return false
+end 'holdsStore'
+
+// waitsFor is whether a value of type t is still open where want, what its place wants of it, is not: a message union that t
+// holds is open at a type argument that a union in want gives. The two need not be of one shape: what the place does to the
+// value, a view of an array of messages say, it does to one that names its instance too. A value that joined at want, but goes
+// there only read as one of it, waits too: an array of functions whose parameters are wider.
+function waitsFor(p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, want ast.TypeID, mutates targetReads ast.TargetReads) returns bool
+	if t == want then return false
+	let isOpen = ast.mentionsType(ms.types, reads: p.types, t: t, target: p.builtins.erasedTy)
+	let joined = joinOpen(p, ms: ms, a: t, b: want, targetReads: targetReads)
+	if joined != ast.noType then return joined == want and (isOpen or not assignable(p, ms: ms, src: t, dst: want, targetReads: targetReads))
+	if not isOpen then return false
+	let given = messagesIn(p, ms: ms, t: want)
+	for open in messagesIn(p, ms: ms, t: t) 'held'
+		for instance in given 'given'
+			if open != instance and joinOpen(p, ms: ms, a: open, b: instance, targetReads: targetReads) == instance then return true
+		end 'given'
+	end 'held'
+	return false
+end 'waitsFor'
+
+// rereadParts reads again, with what it wants stated, each of parts, which stand in the order they were read, that waits for
+// that (waitsFor) and is not settled, and is whether each has a type. All of them are forgotten before one is read
+// (forgetReadings). One that was read for that already (readStated) is not read again. isJoin is whether the place wants of a
+// part only what the parts joined at, which admits no let that they hold (withdrawHeld).
+function rereadParts(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, mutates parts JoinedParts, isJoin bool, mutates errs diag.ErrorList) returns bool
+	var again = table.Places.create(0)
+	var readings = Readings.create(0)
+	for i in 0 upto parts.count() 'waiting'
+		let want = parts.get(i).want
+		let stated = parts.get(i).statedAt
+		if stated != ast.noType and stated == want 'stated'
+			parts.get(i).ty = ast.nodeType(c.typing, node: parts.get(i).node)
+			if isJoin then withdrawHeld(c, ms: ms, value: parts.get(i).node)
+			continue 'waiting'
+		end 'stated'
+		// What was read as another type than its place wants of it now is read for that, whatever else is so of it.
+		if stated == ast.noType and (parts.get(i).settled or not waitsFor(p, ms: ms, t: parts.get(i).ty, want: want, targetReads: c.reads)) then continue 'waiting'
+		let first = exchange(parts.get(i).reading, value: noReading())
+		match consumes first 'reading'
+			none then continue 'waiting'
+			some(reading) then readings.push(reading)
+		end 'reading'
+		again.push(i)
+	end 'waiting'
+	if again.isEmpty() then return true
+	let stood = forgetReadings(c, p: p, ms: ms, readings: readings)
+	var made = Readings.create(0)
+	var typed = true
+	let kept = c.brandsTaken.count()
+	for (nth, i) in again.enumerated() 'again'
+		let part = table.itemAt(parts, at: i).clone()
+		let later = storesAfter(table.itemAt(stood, at: nth as Count), until: kept)
+		withdrawBrands(c, run: later)
+		let from = leftNow(c)
+		let t = readStanding(c, p: p, ms: ms, part: part, errs: errs)
+		restoreBrands(c, p: p, ms: ms, run: later)
+		if isJoin then withdrawHeld(c, ms: ms, value: part.node)
+		made.push(Reading.since(part.node, from: from, c: c))
+		if t == ast.noType 'untyped'
+			typed = false
+			break 'again'
+		end 'untyped'
+		c.partsStated.push(StatedPart.make(part.node, first: part.ty, want: part.want))
+		(try parts.get(i) otherwise panic("joins: a part past the last")).ty = t
+	end 'again'
+	placeReadings(c, readings: made, at: stood)
+	return typed
+end 'rereadParts'
+
+// readStanding types the value of part as what it wants, where it stands.
+function readStanding(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, part JoinedPart, mutates errs diag.ErrorList) returns ast.TypeID
+	match part.stands 'stands'
+		plain then return checkExpecting(c, p: p, ms: ms, e: part.node, want: part.want, errs: errs)
+		argument(call) then return checkArgExpecting(c, p: p, ms: ms, call: call, e: part.node, want: part.want, errs: errs)
+		arm(scope) then c.scopes.push(scope.clone())
+		tried(names) then beginCatching(c, names: names)
+	end 'stands'
+	let t = checkExpecting(c, p: p, ms: ms, e: part.node, want: part.want, errs: errs)
+	match part.stands 'stood'
+		plain or
+		argument then break
+		arm then popScope(c)
+		tried then _ = endCatching(c, p: p, ms: ms)
+	end 'stood'
+	return t
+end 'readStanding'
+
+// JoinSite is the place that joins values, which words what it refuses: a literal, at the element, or a branching expression, at
+// off.
+union JoinSite
+	elements
+	branches(clash Clash, off diag.U32)
+end 'JoinSite'
+
+// closeParts makes parts values of what each wants, which their place joined them at, and is whether every one is: those that
+// are open where that is not are read again (rereadParts), and one that is still no such value is refused.
+function closeParts(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, mutates parts JoinedParts, site JoinSite, mutates errs diag.ErrorList) returns bool
+	for i in 0 upto parts.count() 'joined'
+		if joinOpen(p, ms: ms, a: parts.get(i).ty, b: parts.get(i).want, targetReads: c.reads) == ast.noType then parts.get(i).settled = true
+	end 'joined'
+	if not rereadParts(c, p: p, ms: ms, parts: parts, isJoin: true, errs: errs) then return false
+	for i in 0 upto parts.count() 'each'
+		if parts.get(i).settled or assignable(p, ms: ms, src: parts.get(i).ty, dst: parts.get(i).want, targetReads: c.reads) then continue 'each'
+		failUnclosed(c, p: p, ms: ms, parts: parts, part: parts.get(i), site: site, errs: errs)
+		return false
+	end 'each'
+	return true
+end 'closeParts'
+
+// closeAt is closeParts of values that all join at joined.
+function closeAt(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, mutates parts JoinedParts, joined ast.TypeID, site JoinSite, mutates errs diag.ErrorList) returns bool
+	for i in 0 upto parts.count() 'each'
+		parts.get(i).want = joined
+	end 'each'
+	return closeParts(c, p: p, ms: ms, parts: parts, site: site, errs: errs)
+end 'closeAt'
+
+// failUnclosed refuses the join of parts for part, one of them, which is no value of what it wants: where that names an instance
+// and part holds messages of none, at the message that names it, and otherwise at part, by the two types.
+function failUnclosed(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, parts JoinedParts, part JoinedPart, site JoinSite, mutates errs diag.ErrorList)
+	let apart = messagesApart(p, ms: ms, a: part.want, b: part.ty, how: Apart.secondOpen, targetReads: c.reads)
+	let names = clashTypes(p, ms: ms, a: part.want, b: part.ty)
+	var source = part.node
+	var msg = diag.expectedGot(names.first, got: names.second)
+	if apart.isSome() 'open'
+		let instance = apart.unwrap().first
+		source = messageAmong(c, p: p, ms: ms, parts: parts, open: part, t: instance)
+		msg = openPlaceText(c, p: p, ms: ms, node: source, src: instance, place: holderWord(p, ms: ms, t: part.ty))
+	end 'open'
+	match site 'site'
+		elements then checkFail(c.modID, off: exprOffset(c, p: p, ms: ms, node: source), code: diag.errTypeMismatch, msg: msg, errs: errs)
+		branches(clash, off) then failAtClash(c, off: off, clash: clash, msg: msg, errs: errs)
+	end 'site'
+end 'failUnclosed'
+
+// messageAmong is where parts name the instance whose messages are of the union t, which open, one of them, holds none of: the
+// first message of it that one writes, or the first part of the type they join at, a variable say.
+function messageAmong(c Checker, p ast.Project, ms ast.ModuleState, parts JoinedParts, open JoinedPart, t ast.TypeID) returns ast.NodeID
+	for part in parts 'written'
+		let message = messageAt(c, p: p, ms: ms, e: part.node, t: t)
+		if message.isSome() then return message.unwrap()
+	end 'written'
+	for part in parts 'held'
+		if part.ty == open.want then return part.node
+	end 'held'
+	return open.node
+end 'messageAmong'
+
+// holderWord is what a refusal calls a value of the type t that holds messages.
+function holderWord(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns String
+	return "the collection" if typeHasKind(p, ms: ms, t: t, kind: ast.TypeKind.builtinArray) or isLibraryMap(p, ms: ms, t: t) else "the value"
+end 'holderWord'
+
+// messageAt is the expression in e, first in the source, that gives a message of the union t, or none where e writes none.
+function messageAt(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, t ast.TypeID) returns Option with ast.NodeID
+	var under = ast.NodeIDList.create(0)
+	ast.subtreeNodes(ms.tree(), root: e, out: under)
+	var first = Option.none as Option with ast.NodeID
+	var at = 0 as diag.U32
+	for node in under 'under'
+		if ast.nodeType(c.typing, node: node) != t then continue 'under'
+		let off = exprOffset(c, p: p, ms: ms, node: node)
+		if first.isSome() and off >= at then continue 'under'
+		first = Option.some(node)
+		at = off
+	end 'under'
+	return first
+end 'messageAt'
+
+// messageIn is messageAt, or e where it writes no such message.
+function messageIn(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, t ast.TypeID) returns ast.NodeID
+	return match messageAt(c, p: p, ms: ms, e: e, t: t) 'message'
+		some(node) gives node
+		none gives e
+	end 'message'
+end 'messageIn'
+
+// refusesTwoInstances refuses the value e of type t, which joins values of the type before, where the two hold messages of two
+// instances at one place, and is whether it did.
+function refusesTwoInstances(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, before ast.TypeID, e ast.NodeID, t ast.TypeID, mutates errs diag.ErrorList) returns bool
+	let apart = messagesApart(p, ms: ms, a: before, b: t, how: Apart.twoInstances, targetReads: c.reads)
+	if not apart.isSome() then return false
+	let pair = apart.unwrap()
+	let at = messageIn(c, p: p, ms: ms, e: e, t: pair.second)
+	checkFail(c.modID, off: exprOffset(c, p: p, ms: ms, node: at), code: diag.errTypeMismatch, msg: twoInstancesText(p, ms: ms, pair: pair), errs: errs)
+	return true
+end 'refusesTwoInstances'
+
+// refusesArgumentsApart refuses the first argument of a call, in the order of the source, that gives a type parameter messages
+// of another instance than the arguments before it, and is whether it did. ordered are the arguments given for the parameters
+// specs, whose types name params, which the call fixed at args.
+function refusesArgumentsApart(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, params ast.TypeIDList, args ast.TypeIDList, specs ast.ParamSpecList, ordered ast.NodeIDList, mutates errs diag.ErrorList) returns bool
+	var holds = false
+	for arg in args 'args'
+		holds = holds or holdsMessages(p, ms: ms, t: arg)
+	end 'args'
+	if not holds then return false
+	var before = openArgs(params.count())
+	for i in inSourceOrder(c, p: p, ms: ms, ordered: ordered) 'given'
+		let e = table.itemAt(ordered, at: i)
+		let given = ast.nodeType(c.typing, node: e)
+		let declared = table.itemAt(specs, at: i).ty
+		let expected = atFixed(p, ms: ms, t: declared, params: params, args: before)
+		if refusesTwoInstances(c, p: p, ms: ms, before: expected, e: e, t: given, errs: errs) then return true
+		unifyType(p, ms: ms, param: declared, arg: given, params: params, args: before, targetReads: c.reads)
+	end 'given'
+	return false
+end 'refusesArgumentsApart'
+
+// inSourceOrder are the places of the arguments given among ordered, those of a call by its parameters, as the source writes
+// them.
+function inSourceOrder(c Checker, p ast.Project, ms ast.ModuleState, ordered ast.NodeIDList) returns table.Places
+	var places = table.Places.create(0)
+	for (i, e) in ordered.enumerated() 'given'
+		if e == 0 then continue 'given'
+		let off = exprOffset(c, p: p, ms: ms, node: e)
+		var at = places.count()
+		while at > 0 and exprOffset(c, p: p, ms: ms, node: table.itemAt(ordered, at: table.itemAt(places, at: at - 1))) > off 'later'
+			at = at - 1
+		end 'later'
+		places.insert(at, value: i as Count)
+	end 'given'
+	return places
+end 'inSourceOrder'
+
+// atFixed is t with each of params that args fixes, those that are not noType there, replaced by what fixes it.
+function atFixed(p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, params ast.TypeIDList, args ast.TypeIDList) returns ast.TypeID
+	var fixed = ast.TypeIDList.create(0)
+	var given = ast.TypeIDList.create(0)
+	for (i, arg) in args.enumerated() 'args'
+		if arg == ast.noType then continue 'args'
+		fixed.push(table.itemAt(params, at: i as Count))
+		given.push(arg)
+	end 'args'
+	return ast.substituteType(ms.types, reads: p.types, t: t, params: fixed, args: given)
+end 'atFixed'
+
+// hintedArguments are, for each of the parameters specs of a call that is to give result, the type that what the context
+// expects of the result gives it where that holds messages, and noType where it holds none or leaves open one of params, the
+// type parameters that the call is to fix. It is empty where the context gives no parameter any. An argument read with what
+// its messages are to be is not read again for it.
+function hintedArguments(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, params ast.TypeIDList, specs ast.ParamSpecList, result ast.TypeID) returns ast.TypeIDList
+	var hints = ast.TypeIDList.create(0)
+	if not holdsMessages(p, ms: ms, t: c.expect) then return hints
+	var args = openArgs(params.count())
+	unifyExpected(c, p: p, ms: ms, params: params, result: result, args: args)
+	for spec in specs 'specs'
+		hints.push(hintOf(p, ms: ms, declared: argumentWant(spec), params: params, args: args))
+	end 'specs'
+	return hints
+end 'hintedArguments'
+
+// hintAt is the one of hints, which hintedArguments gave, for the parameter at index.
+function hintAt(hints ast.TypeIDList, index Count) returns ast.TypeID
+	return ast.noType if hints.isEmpty() else table.itemAt(hints, at: index)
+end 'hintAt'
+
+// hintOf is the type declared with params replaced by args where that holds messages and args fixes each that it names, or
+// noType.
+function hintOf(p ast.Project, mutates ms ast.ModuleState, declared ast.TypeID, params ast.TypeIDList, args ast.TypeIDList) returns ast.TypeID
+	if declared == ast.noType then return ast.noType
+	for (i, arg) in args.enumerated() 'args'
+		if arg == ast.noType and ast.mentionsType(ms.types, reads: p.types, t: declared, target: table.itemAt(params, at: i as Count)) then return ast.noType
+	end 'args'
+	let hint = atFixed(p, ms: ms, t: declared, params: params, args: args)
+	return hint if holdsMessages(p, ms: ms, t: hint) else ast.noType
+end 'hintOf'
+
+// closeArguments reads again each of parts, the arguments of the call that were read before its type arguments were known,
+// that is open where the parameter of specs it goes to is not, and is whether each has a type.
+function closeArguments(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, mutates parts JoinedParts, specs ast.ParamSpecList, mutates errs diag.ErrorList) returns bool
+	for i in 0 upto parts.count() 'each'
+		parts.get(i).want = argumentWant(table.itemAt(specs, at: parts.get(i).slot))
+		parts.get(i).stands = JoinStand.argument(call)
+	end 'each'
+	return rereadParts(c, p: p, ms: ms, parts: parts, isJoin: false, errs: errs)
+end 'closeArguments'
+
+// keepsOwnType is whether a value of type t, read with the hint that a sibling gave its place, keeps its own: where the hint
+// holds messages and the two join, which the join of the siblings judges, or t is no value of the hint and no place makes it one
+// (becomes).
+function keepsOwnType(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, hint ast.TypeID) returns bool
+	if not holdsMessages(p, ms: ms, t: hint) then return false
+	if joinOpen(p, ms: ms, a: t, b: hint, targetReads: c.reads) != ast.noType then return true
+	return not becomes(p, ms: ms, t: t, target: hint) and not assignable(p, ms: ms, src: t, dst: hint, targetReads: c.reads)
+end 'keepsOwnType'
+
+// hintBeside is what a value is hinted that joins values which joined at joined so far, in a place that is hinted outer, or
+// noType: the join of the two where they have one.
+function hintBeside(p ast.Project, mutates ms ast.ModuleState, joined ast.TypeID, outer ast.TypeID, mutates targetReads ast.TargetReads) returns ast.TypeID
+	if joined == ast.noType then return outer
+	if outer == ast.noType then return joined
+	let both = joinOpen(p, ms: ms, a: joined, b: outer, targetReads: targetReads)
+	return both if both != ast.noType else joined
+end 'hintBeside'

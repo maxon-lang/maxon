@@ -1,0 +1,617 @@
+// Reading an expression again. The check of an expression writes what it finds as it goes: the types and the calls of its
+// nodes, the checks it leaves for the verify, the locals and the functions of its closures. Where what a place expects is
+// known only once its value is read (a message's payload, the elements of a literal), the value is read a second time, and
+// this file is the one door to do so: it leaves nothing of the first reading (forgetReadings), and what the second leaves
+// stands where the first's stood (placeReadings). What the check writes and that does not undo is what both readings write
+// alike: a type, a composed brand and a lookup function are made once for all their uses; what a name inside the expression is
+// bound to is the resolve's; and the variables that the closures around the expression capture, and the parameters that the
+// function calls, are those it names, which it names again. The brand that a store gave a variable from outside is taken
+// back, and the second reading finds each such variable as the code before the expression left it (withdrawBrands). What was
+// made of a node before its first reading is no reading's to undo: a pass that writes a node inside an expression not read yet
+// keeps what it wrote where forgetReadings writes it again (Checker.deferredTargets) or tells it from a reading's own
+// (forgetClosedMarks).
+
+// Left is a list of what a check left for whoever reads it once the expression, the body or the module is checked. A list
+// that a check of an expression adds to is one of them, so that what one reading left stands in one run of each.
+enum Left
+	pendingCalls
+	pendingBounds
+	pendingBorrowFree
+	pendingBoxes
+	pendingHandles
+	pendingValueTypes
+	pendingKeys
+	pendingPolicies
+	pendingMembers
+	pendingRequirements
+	heldMisfits
+	awaitedWideLets
+	wideLets
+	wideAdmissions
+	brandLinks
+	brandStores
+	brandsTaken
+	lentReturns
+	recorded
+	waitCalls
+	waitBounds
+	waitSends
+	waitPasses
+	waitNamed
+	waitNotes
+	blindVias
+	posted
+	fnLocals
+	failures
+	nameCalls
+	discards
+	deferredNames
+	deferredHeads
+	madeInstances
+	crossingsRefused
+end 'Left'
+
+// LeftUntil is what reads a list, and so what an error drops from it: one of the verify goes with the body that failed, one
+// that the end of a body reads with a statement typed past a halt, and any other with the expression alone.
+enum LeftUntil
+	verify
+	bodyEnd
+	other
+end 'LeftUntil'
+
+function leftUntil(left Left) returns LeftUntil
+	return match left 'left'
+		pendingCalls or
+		pendingBounds or
+		pendingBorrowFree or
+		pendingBoxes or
+		pendingHandles or
+		pendingValueTypes or
+		pendingKeys or
+		pendingPolicies or
+		pendingMembers or
+		pendingRequirements or
+		heldMisfits or
+		awaitedWideLets gives LeftUntil.verify
+		wideLets or
+		wideAdmissions or
+		brandLinks or
+		brandStores or
+		brandsTaken or
+		lentReturns gives LeftUntil.bodyEnd
+		recorded or
+		waitCalls or
+		waitBounds or
+		waitSends or
+		waitPasses or
+		waitNamed or
+		waitNotes or
+		blindVias or
+		posted or
+		fnLocals or
+		failures or
+		nameCalls or
+		discards or
+		deferredNames or
+		deferredHeads or
+		madeInstances or
+		crossingsRefused gives LeftUntil.other
+	end 'left'
+end 'leftUntil'
+
+typealias LeftCounts = Array with Count
+
+// LeftMarks is how far a check had come at one moment: how many entries each list held, how many acts were counted and how
+// many slots were given.
+type LeftMarks
+	var counts as LeftCounts
+	var acts as Count
+	var nextSlot as Count
+
+	static function make(acts Count, nextSlot Count) returns Self
+		return Self{counts: LeftCounts.create(0), acts: acts, nextSlot: nextSlot}
+	end 'make'
+
+	function of(left Left) returns Count
+		return try counts.get(left.ordinal) otherwise panic("LeftMarks: no count of the list {left.name}")
+	end 'of'
+
+	// movedPast is these marks past what run, a reading put before them, left.
+	function movedPast(consumes self, run Reading) returns Self
+		var marks = self
+		for left in Left.allCases 'lists'
+			table.setItemAt(marks.counts, at: left.ordinal, value: try marks.of(left) + run.leftIn(left) otherwise panic("LeftMarks: more entries than a count holds"))
+		end 'lists'
+		return marks
+	end 'movedPast'
+end 'LeftMarks'
+
+typealias LeftMarksList = Array with LeftMarks
+
+// leftNow is how far the check has come.
+function leftNow(c Checker) returns LeftMarks
+	var now = LeftMarks.make(c.acts, nextSlot: c.nextSlot)
+	for left in Left.allCases 'lists'
+		now.counts.push(leftCount(c, left: left))
+	end 'lists'
+	return now
+end 'leftNow'
+
+function leftCount(c Checker, left Left) returns Count
+	return match left 'left'
+		pendingCalls gives c.pendingCalls.count()
+		pendingBounds gives c.pendingBounds.count()
+		pendingBorrowFree gives c.pendingBorrowFree.count()
+		pendingBoxes gives c.pendingBoxes.count()
+		pendingHandles gives c.pendingHandles.count()
+		pendingValueTypes gives c.pendingValueTypes.count()
+		pendingKeys gives c.pendingKeys.count()
+		pendingPolicies gives c.pendingPolicies.count()
+		pendingMembers gives c.pendingMembers.count()
+		pendingRequirements gives c.pendingRequirements.count()
+		heldMisfits gives c.heldMisfits.count()
+		awaitedWideLets gives c.awaitedWideLets.count()
+		wideLets gives c.wideLets.count()
+		wideAdmissions gives c.wideAdmissions.count()
+		brandLinks gives c.brandLinks.count()
+		brandStores gives c.brandStores.count()
+		brandsTaken gives c.brandsTaken.count()
+		lentReturns gives c.lentReturns.count()
+		recorded gives c.recorded.count()
+		waitCalls gives c.waitCalls.count()
+		waitBounds gives c.waitBounds.count()
+		waitSends gives c.waitSends.count()
+		waitPasses gives c.waitPasses.count()
+		waitNamed gives c.waitNamed.count()
+		waitNotes gives c.waitNotes.count()
+		blindVias gives c.blindVias.count()
+		posted gives c.posted.count()
+		fnLocals gives c.fnLocals.count()
+		failures gives failuresNow(c)
+		nameCalls gives c.nameCalls.count()
+		discards gives c.typing.discards.count()
+		deferredNames gives c.deferredNames.count()
+		deferredHeads gives c.deferredHeads.count()
+		madeInstances gives c.madeInstances.list.count()
+		crossingsRefused gives c.crossingsRefused.count()
+	end 'left'
+end 'leftCount'
+
+// failuresNow is how many failures the innermost try has caught so far, none where no try is around the code.
+function failuresNow(c Checker) returns Count
+	if c.tries.count() == 0 then return 0
+	return c.tries.get(c.tries.count() - 1).failures.count()
+end 'failuresNow'
+
+// LeftRun is a run of a list to be taken out of it, its entries from `from` until `until`.
+type LeftRun
+	var from as Count
+	var until as Count
+
+	static function make(from Count, until Count) returns Self
+		return Self{from: from, until: until}
+	end 'make'
+end 'LeftRun'
+
+typealias LeftRuns = Array with LeftRun
+
+// LeftChange is what is done with runs of a list, which stand in order and apart: they are taken out of it, and where places
+// says one for each, in order too, they end the list and each is put back before the entry that stands at its place.
+type LeftChange
+	var runs as LeftRuns
+	var places as table.Places
+
+	static function cutting(consumes runs LeftRuns) returns Self
+		return Self{runs: runs, places: table.Places.create(0)}
+	end 'cutting'
+
+	static function placing(consumes runs LeftRuns, consumes places table.Places) returns Self
+		return Self{runs: runs, places: places}
+	end 'placing'
+end 'LeftChange'
+
+// changeLeft makes change in the list left.
+function changeLeft(mutates c Checker, left Left, change LeftChange)
+	if change.runs.isEmpty() then return
+	match left 'left'
+		pendingCalls then rearrange(c.pendingCalls, change: change)
+		pendingBounds then rearrange(c.pendingBounds, change: change)
+		pendingBorrowFree then rearrange(c.pendingBorrowFree, change: change)
+		pendingBoxes then rearrange(c.pendingBoxes, change: change)
+		pendingHandles then rearrange(c.pendingHandles, change: change)
+		pendingValueTypes then rearrange(c.pendingValueTypes, change: change)
+		pendingKeys then rearrange(c.pendingKeys, change: change)
+		pendingPolicies then rearrange(c.pendingPolicies, change: change)
+		pendingMembers then rearrange(c.pendingMembers, change: change)
+		pendingRequirements then rearrange(c.pendingRequirements, change: change)
+		heldMisfits then rearrange(c.heldMisfits, change: change)
+		awaitedWideLets then rearrange(c.awaitedWideLets, change: change)
+		wideLets then rearrange(c.wideLets, change: change)
+		wideAdmissions then rearrange(c.wideAdmissions, change: change)
+		brandLinks then rearrange(c.brandLinks, change: change)
+		brandStores then rearrange(c.brandStores, change: change)
+		brandsTaken then rearrange(c.brandsTaken, change: change)
+		lentReturns then rearrange(c.lentReturns, change: change)
+		recorded then rearrange(c.recorded, change: change)
+		waitCalls then rearrange(c.waitCalls, change: change)
+		waitBounds then rearrange(c.waitBounds, change: change)
+		waitSends then rearrange(c.waitSends, change: change)
+		waitPasses then rearrange(c.waitPasses, change: change)
+		waitNamed then rearrange(c.waitNamed, change: change)
+		waitNotes then rearrange(c.waitNotes, change: change)
+		blindVias then rearrange(c.blindVias, change: change)
+		posted then rearrange(c.posted, change: change)
+		fnLocals then rearrange(c.fnLocals, change: change)
+		failures then rearrange((try c.tries.last() otherwise panic("changeLeft: failures caught by no try")).failures, change: change)
+		nameCalls then rearrange(c.nameCalls, change: change)
+		discards then rearrange(c.typing.discards, change: change)
+		deferredNames then rearrange(c.deferredNames, change: change)
+		deferredHeads then rearrange(c.deferredHeads, change: change)
+		madeInstances then c.madeInstances.rearranged(change)
+		crossingsRefused then rearrange(c.crossingsRefused, change: change)
+	end 'left'
+end 'changeLeft'
+
+// rearrange makes change in list, at the cost of what stands from the first run or place on.
+function rearrange(mutates list Array with T, change LeftChange) uses T where T implements Droppable
+	if change.places.isEmpty() 'cut'
+		cut(list, runs: change.runs)
+		return
+	end 'cut'
+	place(list, runs: change.runs, places: change.places)
+end 'rearrange'
+
+// place moves runs, which end list, each before the entry that stands at the one of places at its index, in order.
+function place(mutates list Array with T, runs LeftRuns, places table.Places) uses T where T implements Droppable
+	let first = try runs.first() otherwise return
+	let lowest = try places.first() otherwise panic("place: runs with no place")
+	var moved = Array.create(0) as Array with T
+	while list.count() > first.from 'moved'
+		moved.push(list.pop())
+	end 'moved'
+	var later = Array.create(0) as Array with T
+	while list.count() > lowest 'later'
+		later.push(list.pop())
+	end 'later'
+	var at = lowest
+	for (i, run) in runs.enumerated() 'runs'
+		while later.count() > 0 and at < table.itemAt(places, at: i as Count) 'before'
+			list.push(later.pop())
+			at = table.successor(at)
+		end 'before'
+		for _ in run.from upto run.until 'run'
+			if moved.count() > 0 then list.push(moved.pop())
+		end 'run'
+	end 'runs'
+	while later.count() > 0 'after'
+		list.push(later.pop())
+	end 'after'
+end 'place'
+
+// cut takes runs, which stand in order and apart, out of list, at the cost of what stands from the first of them on.
+function cut(mutates list Array with T, runs LeftRuns) uses T where T implements Droppable
+	let run = try runs.first() otherwise return
+	let first = run.from
+	if run.until == list.count() 'last'
+		list.truncate(first)
+		return
+	end 'last'
+	var at = first
+	var later = Array.create(0) as Array with T
+	while list.count() > first 'out'
+		later.push(list.pop())
+	end 'out'
+	var g = 0 as Count
+	while later.count() > 0 'back'
+		let item = later.pop()
+		if g < runs.count() and at == runs.get(g).until then g = g + 1
+		let isCut = g < runs.count() and at >= runs.get(g).from
+		at = table.successor(at)
+		if isCut then continue 'back'
+		list.push(item)
+	end 'back'
+end 'cut'
+
+// dropLeftSince drops what was added since marks to the lists that until reads, and with a store the brand it gave.
+function dropLeftSince(mutates c Checker, marks LeftMarks, until LeftUntil)
+	if until == leftUntil(Left.brandsTaken) then withdrawBrands(c, run: LeftRun.make(marks.of(Left.brandsTaken), until: c.brandsTaken.count()))
+	for left in Left.allCases 'lists'
+		if leftUntil(left) != until then continue 'lists'
+		let from = marks.of(left)
+		let now = leftCount(c, left: left)
+		if now == from then continue 'lists'
+		var runs = LeftRuns.create(0)
+		runs.push(LeftRun.make(from, until: now))
+		changeLeft(c, left: left, change: LeftChange.cutting(runs))
+	end 'lists'
+end 'dropLeftSince'
+
+// Reading is one reading of the expression node: what it left stands in every list from `from` until `until`, which its own
+// repeated readings are within.
+type Reading
+	var node as ast.NodeID
+	var from as LeftMarks
+	var until as LeftMarks
+
+	// since is the reading of node that began at from and ended just now.
+	static function since(node ast.NodeID, consumes from LeftMarks, c Checker) returns Self
+		return Self{node: node, from: from, until: leftNow(c)}
+	end 'since'
+
+	// leftIn is how many entries of the list left the reading left.
+	function leftIn(left Left) returns Count
+		return try until.of(left) - from.of(left) otherwise panic("Reading: a reading that ended before it began")
+	end 'leftIn'
+
+	// movedPast is LeftMarks.movedPast of where the reading began and ended.
+	function movedPast(run Reading) returns Self
+		return Self{node: node, from: from.clone().movedPast(run), until: until.clone().movedPast(run)}
+	end 'movedPast'
+end 'Reading'
+
+typealias Readings = Array with Reading
+
+// readAgain reads the expression that reading read a second time, at a place that expects a value of want, as if it had
+// not been read. The caller takes leftNow before the first reading and Reading.since right after it. A reading that
+// gave an error is made again only by a caller that dropped the error (typesAlone).
+function readAgain(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, consumes reading Reading, want ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
+	let e = reading.node
+	let first = ast.nodeType(c.typing, node: e)
+	var readings = Readings.create(0)
+	readings.push(reading)
+	let stood = forgetReadings(c, p: p, ms: ms, readings: readings)
+	let later = storesAfter(table.itemAt(stood, at: 0), until: c.brandsTaken.count())
+	withdrawBrands(c, run: later)
+	let from = leftNow(c)
+	let t = checkExpecting(c, p: p, ms: ms, e: e, want: want, errs: errs)
+	restoreBrands(c, p: p, ms: ms, run: later)
+	var again = Readings.create(0)
+	again.push(Reading.since(e, from: from, c: c))
+	placeReadings(c, readings: again, at: stood)
+	if t != ast.noType then c.partsStated.push(StatedPart.make(e, first: first, want: want))
+	return t
+end 'readAgain'
+
+// storesAfter are the stores that gave a variable its brand and stand after stood among the first until, those of what is not
+// read again: an expression that is read there again is read as if they were still to come (withdrawBrands).
+function storesAfter(stood LeftMarks, until Count) returns LeftRun
+	return LeftRun.make(stood.of(Left.brandsTaken), until: until)
+end 'storesAfter'
+
+// forgetReading is forgetReadings of reading alone.
+function forgetReading(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, consumes reading Reading)
+	var readings = Readings.create(0)
+	readings.push(reading)
+	_ = forgetReadings(c, p: p, ms: ms, readings: readings)
+end 'forgetReading'
+
+// forgetReadings leaves nothing of readings, each of an expression of its own, in the order they were made, so that each
+// expression may be read as if for the first time, and gives where what each left stood (placeReadings). What was checked
+// between them and after them stays. A forgotten reading moves what others left after it, so readings that are all to be made
+// again are forgotten in one call, and then made.
+function forgetReadings(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, readings Readings) returns LeftMarksList
+	let written = share(p.moduleAt(c.modIdx).tree)
+	var roots = ast.NodeIDList.create(0)
+	for reading in readings 'roots'
+		roots.push(reading.node)
+	end 'roots'
+	let read = nodesRead(c, p: p, ms: ms, roots: roots)
+	let firstStore = (try readings.first() otherwise panic("forgetReadings: no reading to forget")).from.of(Left.brandsTaken)
+	withdrawBrands(c, run: LeftRun.make(firstStore, until: c.brandsTaken.count()))
+	forgetLocals(c, readings: readings, read: read)
+	keepClosures(c, read: read)
+	for left in Left.allCases 'lists'
+		changeLeft(c, left: left, change: LeftChange.cutting(runsOf(readings, left: left)))
+	end 'lists'
+	restoreBrands(c, p: p, ms: ms, run: LeftRun.make(firstStore, until: c.brandsTaken.count()))
+	for reading in readings 'counts'
+		c.acts = try c.acts - (reading.until.acts - reading.from.acts) otherwise panic("forgetReadings: a reading counted more acts than were counted")
+	end 'counts'
+	let last = try readings.last() otherwise panic("forgetReadings: no reading to forget")
+	// The slots of a reading that others were given slots after stay unused.
+	if last.until.nextSlot == c.nextSlot then c.nextSlot = last.from.nextSlot
+	c.partStated = Option.none
+	forgetLoopReads(c, read: read)
+	forgetClosedMarks(c, t: ms.tree(), readings: readings, read: read)
+	for node in read.list 'nodes'
+		let key = node as Count
+		c.typing.forgetNode(node)
+		_ = c.receiverWritten.remove(key)
+		_ = c.refusedCasts.remove(key)
+		_ = c.metConstants.remove(key)
+		forgetUseBrands(ms, node: node)
+		if isRewritten(ms.tree(), written: written, node: node) then restoreNode(ms, written: written, node: node)
+		var slot as Count
+		if c.deferredTargets.find(key, slot: slot) then nameDeferredTarget(c, ms: ms, target: node, local: c.deferredTargets.valueAt(slot))
+	end 'nodes'
+	return standings(readings)
+end 'forgetReadings'
+
+// standings are where what each of readings, which are forgotten, left stood in what the lists hold without them.
+function standings(readings Readings) returns LeftMarksList
+	var stood = LeftMarksList.create(0)
+	var gone = table.Places.create(0)
+	for _ in Left.allCases 'lists'
+		gone.push(0)
+	end 'lists'
+	for reading in readings 'readings'
+		var at = LeftMarks.make(reading.from.acts, nextSlot: reading.from.nextSlot)
+		for left in Left.allCases 'counts'
+			let before = table.itemAt(gone, at: left.ordinal)
+			at.counts.push(try reading.from.of(left) - before otherwise panic("standings: more was forgotten before a reading than stood there"))
+			table.setItemAt(gone, at: left.ordinal, value: try before + reading.leftIn(left) otherwise panic("standings: more entries than a count holds"))
+		end 'counts'
+		stood.push(at)
+	end 'readings'
+	return stood
+end 'standings'
+
+// placeReadings puts what readings, the last ones made, left in each list where at says for each, in order: where what the
+// first reading of the same expression left stood. The lists are read in order by what tells of the first of several (the
+// errors a try covers, what a function may wait for), and in the order the instances and the names of the program are made.
+function placeReadings(mutates c Checker, readings Readings, at LeftMarksList)
+	for left in Left.allCases 'lists'
+		var runs = LeftRuns.create(0)
+		var places = table.Places.create(0)
+		var tail = 0 as Count
+		for (i, reading) in readings.enumerated() 'readings'
+			if reading.leftIn(left) == 0 then continue 'readings'
+			if runs.isEmpty() then tail = reading.from.of(left)
+			runs.push(LeftRun.make(reading.from.of(left), until: reading.until.of(left)))
+			places.push((try at.get(i) otherwise panic("placeReadings: a reading with no place")).of(left))
+		end 'readings'
+		// Where nothing stands after the last place, each stands where it is put already.
+		if places.isEmpty() or table.itemAt(places, at: places.count() - 1) == tail then continue 'lists'
+		changeLeft(c, left: left, change: LeftChange.placing(runs, places: places))
+	end 'lists'
+end 'placeReadings'
+
+// runsOf is where what readings left stands in the list left.
+function runsOf(readings Readings, left Left) returns LeftRuns
+	var runs = LeftRuns.create(0)
+	for reading in readings 'readings'
+		let run = LeftRun.make(reading.from.of(left), until: reading.until.of(left))
+		if run.from < run.until then runs.push(run)
+	end 'readings'
+	return runs
+end 'runsOf'
+
+// ReadNodes are the nodes that readings read, each once.
+type ReadNodes
+	var list as ast.NodeIDList
+	var held as BoolIntMap
+
+	static function new() returns Self
+		return Self{list: ast.NodeIDList.create(0), held: BoolIntMap.new()}
+	end 'new'
+
+	function has(node ast.NodeID) returns bool
+		return held.has(node as Count)
+	end 'has'
+
+	function add(mutates self, t ast.Tree, root ast.NodeID)
+		var under = ast.NodeIDList.create(0)
+		ast.subtreeNodes(t, root: root, out: under)
+		for node in under 'under'
+			if has(node) then continue 'under'
+			held.insert(node as Count, value: true)
+			list.push(node)
+		end 'under'
+	end 'add'
+
+	// close adds the statements that the check made of a destructuring among the nodes, and what a node of written, the tree
+	// before the check wrote t, holds there where the check made another of it.
+	function close(mutates self, typing ast.Typing, t ast.Tree, written ast.Tree)
+		var next = 0 as Count
+		while next < list.count() 'nodes'
+			let node = list.get(next)
+			var slot as Count
+			if typing.expansions.find(node as Count, slot: slot) 'expanded'
+				for step in typing.expansions.valueAt(slot).clone() 'steps'
+					self.add(t, root: step)
+				end 'steps'
+			end 'expanded'
+			if isRewritten(t, written: written, node: node) then self.add(written, root: node)
+			next = next + 1
+		end 'nodes'
+	end 'close'
+end 'ReadNodes'
+
+// nodesRead are the nodes that the readings of the expressions roots read.
+function nodesRead(c Checker, p ast.Project, ms ast.ModuleState, roots ast.NodeIDList) returns ReadNodes
+	let written = share(p.moduleAt(c.modIdx).tree)
+	var read = ReadNodes.new()
+	for root in roots 'roots'
+		read.add(ms.tree(), root: root)
+	end 'roots'
+	read.close(c.typing, t: ms.tree(), written: written)
+	return read
+end 'nodesRead'
+
+// isRewritten is whether node of t is another node than it is in written, the tree that the check's was copied from. A node
+// that the check made is none of written's.
+function isRewritten(t ast.Tree, written ast.Tree, node ast.NodeID) returns bool
+	if node as Count >= written.records.count() then return false
+	let now = t.recordAt(node as Count)
+	let was = written.recordAt(node as Count)
+	if now.kind != was.kind or now.flags != was.flags or now.aux != was.aux or now.start != was.start or now.a != was.a or now.b != was.b then return true
+	return was.kind == ast.NodeKind.forStmt and (ast.forStmtFrom(t, id: node) != ast.forStmtFrom(written, id: node) or ast.forStmtBodyRef(t, id: node) != ast.forStmtBodyRef(written, id: node))
+end 'isRewritten'
+
+// restoreNode makes node what it is in written. A for alone keeps words that the check writes outside its record: what it
+// walks, and its body.
+function restoreNode(mutates ms ast.ModuleState, written ast.Tree, node ast.NodeID)
+	ms.ownTree.restore(node, written: written)
+	if written.kindOf(node) != ast.NodeKind.forStmt then return
+	ast.setForStmtFrom(ms.ownTree, id: node, value: ast.forStmtFrom(written, id: node))
+	ast.setForStmtBodyRef(ms.ownTree, id: node, ref: ast.forStmtBodyRef(written, id: node))
+end 'restoreNode'
+
+// forgetLocals leaves nothing of the locals that readings declared: those of the function being checked, and those of the
+// closures among the nodes read. Their handles stay taken, as others were made after them.
+function forgetLocals(mutates c Checker, readings Readings, read ReadNodes)
+	var gone = ast.LocalIDList.create(0)
+	for run in runsOf(readings, left: Left.fnLocals) 'own'
+		for at in run.from upto run.until 'locals'
+			gone.push(try c.fnLocals.get(at) otherwise panic("forgetLocals: a reading declared more locals than the function has"))
+		end 'locals'
+	end 'own'
+	for node in read.list 'closures'
+		var slot as Count
+		if c.typing.funcLocals.find(node as Count, slot: slot) then gone.append(c.typing.funcLocals.valueAt(slot).clone())
+	end 'closures'
+	for local in gone 'gone'
+		// A parameter that could not be bound has none.
+		if local != ast.noLocal then c.typing.forgetLocal(local)
+	end 'gone'
+end 'forgetLocals'
+
+typealias ClosuresRead = table.IntMap with ast.FuncID
+
+// keepClosures notes the function of each closure among the nodes read, which its next reading takes (enterClosure).
+function keepClosures(mutates c Checker, read ReadNodes)
+	for node in read.list 'nodes'
+		var slot as Count
+		if c.typing.closures.find(node as Count, slot: slot) 'closure'
+			c.closuresRead.insert(node as Count, value: c.typing.closures.valueAt(slot).fn)
+		end 'closure'
+	end 'nodes'
+end 'keepClosures'
+
+// forgetClosedMarks drops the marks of the literals that give the results of the closures read (markResultLiterals), which
+// a closure read with a stated result does not make. A mark outside them was made for a closure that the expression is in.
+function forgetClosedMarks(mutates c Checker, t ast.Tree, readings Readings, read ReadNodes)
+	if c.resultLiterals.isEmpty() then return
+	var open = ast.NodeIDList.create(0)
+	for reading in readings 'readings'
+		ast.nodesOutsideClosures(t, root: reading.node, out: open)
+	end 'readings'
+	var outside = BoolIntMap.new()
+	for node in open 'open'
+		outside.insert(node as Count, value: true)
+	end 'open'
+	for node in read.list 'nodes'
+		if not outside.has(node as Count) then _ = c.resultLiterals.remove(node as Count)
+	end 'nodes'
+end 'forgetClosedMarks'
+
+// forgetLoopReads drops what the parallel loops around hold of the nodes read: the variables judged there, the values that
+// cross there, and an error refused there, each of which a loop is asked once.
+function forgetLoopReads(mutates c Checker, read ReadNodes)
+	for i in 0 upto c.blocks.count() 'blocks'
+		if not c.blockAt(i).isParallel then continue 'blocks'
+		let loop = c.blockAt(i).node as Count
+		let judged = exchange(c.blockAt(i).judged, value: JudgedReads.create(0))
+		for each in judged 'judged'
+			if not read.has(each.use) then c.blockAt(i).judged.push(each.clone())
+		end 'judged'
+		if read.has(c.blockAt(i).errorRefused) then c.blockAt(i).errorRefused = 0 as ast.NodeID
+		var slot as Count
+		if not c.typing.parallelCrossings.find(loop, slot: slot) then continue 'blocks'
+		var kept = ast.ParallelCrossingList.create(0)
+		for crossing in c.typing.parallelCrossings.valueAt(slot) 'crossings'
+			if not read.has(crossing.at) then kept.push(crossing.clone())
+		end 'crossings'
+		c.typing.parallelCrossings.insert(loop, value: kept)
+	end 'blocks'
+end 'forgetLoopReads'

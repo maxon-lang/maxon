@@ -188,6 +188,15 @@ release's version as its heading when the release is cut.
   conformances (`extension Wrap implements Tap where T implements Tap`), whose method the check cannot see, is refused as one that
   waits on another party or sends a kind with no policy (`E3221`, `E3957`).
   Fix: call the type parameter's method outside the message, or bound it by an interface that `requires service`.
+- A case written after a typealias of an instance, whose payload mentions a type parameter, is of that instance also where the
+  payload is itself a message, or holds some, that nothing types: with `hold(m Box.Message with T)` in `service Outer uses T`,
+  `BoolOuter.Message.hold(Box.Message.tick)` is `BoolOuter`'s. So one written after another instance is refused beside it, in
+  either order (`E3005`; `E2028` in a conditional), and so is one that goes to a place of another instance, written there or
+  held in a variable (`let m = BoolOuter.Message.hold(Box.Message.tick)`, then `m` where a `WordOuter.Message` is taken). A
+  collection that a variable made of open messages is refused in the payload of any instance (`let ticks = [Box.Message.tick]`,
+  then `WordOuter.Message.many(ticks)`). 0.7.0 lost the instance and compiled them.
+  Fix: write each case after a typealias of the one instance they are to have, or after the bare name,
+  `Outer.Message.hold(Box.Message.tick)`; write the collection in the payload itself, or cast it where it is made.
 
 #### Services
 
@@ -233,6 +242,10 @@ release's version as its heading when the release is cut.
   `take(entry, n: try count(), m: await read)`, where `read` is `async length(name)` and `name` is lent from `entry`.
   0.6.0 compiled it, and the coroutine read freed memory.
   Fix: `await` the coroutine before the statement that moves the value, or give it a `.clone()`.
+- A `parallel` loop that reads the collection whose elements it changes inside the payload of a generic service's message
+  is `E3962`, as the read is anywhere else in the loop's body. 0.7.0 compiled it where the payload takes its type from the
+  message, as `Box.Message.put(Sized.of(size(xs)))` does in `parallel x in xs` with a `Sized uses U` whose `of` names no `U`.
+  Fix: read what the message needs before the loop, `let n = size(xs)`.
 
 #### Processes and subprocesses
 

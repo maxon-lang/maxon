@@ -50,8 +50,7 @@ function checkFromCollection(mutates c Checker, p ast.Project, mutates ms ast.Mo
 		return checkFromFixedArray(c, p: p, ms: ms, e: e, ty: ty, value: value, errs: errs)
 	end 'fixed'
 	let bare = ast.typeEntry(ms.types, reads: p.types, t: ty).typeParams.count() > 0
-	var want = ast.noType
-	if not bare then want = ty
+	let want = expectedElements(c, p: p, ms: ms, e: e, ty: ty, errs: errs) if bare else ty
 	let literal = checkFromLiteral(c, p: p, ms: ms, e: e, value: value, want: want, place: ty, errs: errs)
 	if literal == ast.noType then return ast.noType
 	if not bare then return ty
@@ -59,6 +58,15 @@ function checkFromCollection(mutates c Checker, p ast.Project, mutates ms ast.Mo
 	let held = element if ast.originOf(ms.types, reads: p.types, t: ty) == p.builtins.arrayOrigin else growableElement(p, ms: ms, element: element)
 	return instantiateOver(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: e), orig: ty, arg: held, errs: errs)
 end 'checkFromCollection'
+
+// expectedElements is the array of the elements that the context expects of the collection e writes after the bare name ty, or
+// of a view of it, where they hold messages, which the literal's are read with, or noType: any other elements are the literal's
+// alone to give.
+function expectedElements(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, ty ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
+	if not holdsMessages(p, ms: ms, t: c.expect) then return ast.noType
+	if ast.originOf(ms.types, reads: p.types, t: c.expect) != ty and not isViewOf(p, ms: ms, t: c.expect, origin: ty) then return ast.noType
+	return withElementsOf(c, p: p, ms: ms, node: e, orig: p.builtins.arrayOrigin, like: c.expect, errs: errs)
+end 'expectedElements'
 
 // growableElement is the element of a collection that can grow, written from a literal that names no element: bare numbers
 // take the full-range integer, as maxon's do, since the collection may later hold any number ("full range if growable").
@@ -121,7 +129,7 @@ end 'grownLiteral'
 // the brand the head names, which its elements are held to.
 function checkFromLiteral(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, value ast.NodeID, want ast.TypeID, place ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
 	let brand = typeNameBrand(p, ms: ms, node: ast.fromExprHead(ms.tree(), id: e))
-	let literal = checkExpecting(c, p: p, ms: ms, e: value, want: want, errs: errs, brand: brand)
+	let literal = checkExpecting(c, p: p, ms: ms, e: value, want: want, errs: errs, brand: brand, isHint: c.expectIsHint)
 	if literal != ast.noType then _ = refusesBrand(c, p: p, ms: ms, e: value, expected: brand, place: place, wrong: Mismatch.expectedGot, at: offsetOf(c, p: p, ms: ms, node: value), errs: errs)
 	return literal
 end 'checkFromLiteral'
@@ -130,9 +138,11 @@ end 'checkFromLiteral'
 // the one the elements give, whose count is the literal's. A head that states a count takes a literal of as many elements.
 function checkFromFixedArray(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, ty ast.TypeID, value ast.NodeID, mutates errs diag.ErrorList) returns ast.TypeID
 	let bare = ast.typeEntry(ms.types, reads: p.types, t: ty).typeParams.count() > 0
-	var want = ast.noType
-	if not bare 'stated'
-		want = instantiateOver(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: e), orig: p.builtins.arrayOrigin, arg: ast.typeArgAt(ms.types, reads: p.types, t: ty, index: 0), errs: errs)
+	var want as ast.TypeID
+	if bare 'open'
+		want = expectedElements(c, p: p, ms: ms, e: e, ty: ty, errs: errs)
+	end 'open' else 'stated'
+		want = withElementsOf(c, p: p, ms: ms, node: e, orig: p.builtins.arrayOrigin, like: ty, errs: errs)
 	end 'stated'
 	let literal = checkFromLiteral(c, p: p, ms: ms, e: e, value: value, want: want, place: ty, errs: errs)
 	if literal == ast.noType then return ast.noType
@@ -147,7 +157,7 @@ function checkFromFixedArray(mutates c Checker, p ast.Project, mutates ms ast.Mo
 	end 'counted'
 	var unsized = ty
 	if bare 'bare'
-		unsized = instantiateOver(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: e), orig: ty, arg: ast.typeArgAt(ms.types, reads: p.types, t: literal, index: 0), errs: errs)
+		unsized = withElementsOf(c, p: p, ms: ms, node: e, orig: ty, like: literal, errs: errs)
 		if unsized == ast.noType then return ast.noType
 	end 'bare'
 	return ast.countedType(ms.types, reads: p.types, unsized: unsized, count: written)
@@ -182,7 +192,9 @@ end 'requireConformed'
 // checkFromArrayLiteral types a type written from an array literal, which is a call of its `init` with the literal as the
 // array it takes. The type says `implements InitableFromArrayLiteral with Element` and its `init` takes `Array with
 // Element`. A head that is an instance states the element, which each of the literal's elements must fit; the bare name
-// of a generic type takes its type arguments from the literal's elements through `init`'s parameter (instanceOfBareHead).
+// of a generic type takes its type arguments from the literal's elements through `init`'s parameter (instanceOfBareHead). A
+// literal that chose the element is read already, and is not read again to be given what it chose (fitsLiteral), or a `from` in
+// a `from` would be read twice as often at each level.
 function checkFromArrayLiteral(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, head ast.NodeID, e ast.NodeID, ty ast.TypeID, value ast.NodeID, mutates errs diag.ErrorList) returns ast.TypeID
 	let name = nameOfType(p, ms: ms, t: ty)
 	let declared = requireConformed(c, p: p, ms: ms, head: head, t: ty, name: arrayLiteralInterface, errs: errs)
@@ -192,35 +204,60 @@ function checkFromArrayLiteral(mutates c Checker, p ast.Project, mutates ms ast.
 	if init == ast.noFunc then return ast.noType
 	let generics = ast.cloneTypeArgs(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: init).generics)
 	let specs = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: init).params.clone()
-	let off = offsetOf(c, p: p, ms: ms, node: e)
 	var made = ty
-	var args = ast.cloneTypeArgs(ast.typeArgsOf(ms.types, reads: p.types, t: ty))
+	var args = headArgs(p, ms: ms, ty: ty, generics: generics)
+	var chosen = Option.none as Option with Reading
 	if ast.typeEntry(ms.types, reads: p.types, t: ty).typeParams.count() > 0 'bare'
-		if checkExpecting(c, p: p, ms: ms, e: value, want: ast.noType, errs: errs) == ast.noType then return ast.noType
-		args = openArgs(generics.count())
-		let element = growableElement(p, ms: ms, element: ast.typeArgAt(ms.types, reads: p.types, t: ast.nodeType(c.typing, node: value), index: 0))
-		match consumes indexOfType(generics, t: ast.typeArgAt(ms.types, reads: p.types, t: declared, index: 0)) 'elementParam'
-			some(i) then try args.set(i, value: element) otherwise panic("args: index out of range")
-			none then break
-		end 'elementParam'
+		// Where the element that the type states is no parameter of it, the literal chooses nothing.
+		let param = indexOfType(generics, t: ast.typeArgAt(ms.types, reads: p.types, t: declared, index: 0))
+		if param.isSome() 'chosen'
+			let from = leftNow(c)
+			let mark = errs.count()
+			let hints = hintedArguments(c, p: p, ms: ms, params: generics, specs: specs, result: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: init).retTy)
+			let literal = checkExpecting(c, p: p, ms: ms, e: value, want: hintAt(hints, index: 0), errs: errs, isHint: true)
+			if literal == ast.noType or failedSince(errs, mark: mark) then return ast.noType
+			chosen = Option.some(Reading.since(value, from: from, c: c))
+			try args.set(param.unwrap(), value: growableElement(p, ms: ms, element: ast.typeArgAt(ms.types, reads: p.types, t: literal, index: 0))) otherwise panic("args: index out of range")
+		end 'chosen'
 		made = instanceOfBareHead(c, p: p, ms: ms, e: e, ty: ty, init: init, args: args, errs: errs)
 		if made == ast.noType then return ast.noType
 	end 'bare'
 	let given = ast.substituteSpecs(ms.types, reads: p.types, specs: specs, params: generics, args: args)
 	let conformance = literalBinding(c, p: p, ms: ms, head: head, made: made, declared: declared, errs: errs)
 	if conformance == ast.noType then return ast.noType
-	let want = instantiateOver(c, p: p, ms: ms, off: off, orig: p.builtins.arrayOrigin, arg: ast.typeArgAt(ms.types, reads: p.types, t: conformance, index: 0), errs: errs)
+	let want = withElementsOf(c, p: p, ms: ms, node: e, orig: p.builtins.arrayOrigin, like: conformance, errs: errs)
 	if (try given.get(0) otherwise panic("given: index out of range")).ty != want 'otherElement'
 		failLiteralParameter(c, p: p, ms: ms, head: head, taken: (try given.get(0) otherwise panic("given: index out of range")).ty, name: name, want: want, errs: errs)
 		return ast.noType
 	end 'otherElement'
-	if checkExpecting(c, p: p, ms: ms, e: value, want: want, errs: errs) == ast.noType then return ast.noType
+	if not fitsLiteral(c, p: p, ms: ms, value: value, chosen: chosen, want: want, errs: errs) then return ast.noType
 	// The elements the parameter takes, seen through the head's instance.
 	let element = takenElemBrand(p, ms: ms, taken: (try specs.get(0) otherwise panic("specs: index out of range")).clone(), through: Through.typealiased(typeNameBrand(p, ms: ms, node: head)))
 	_ = refusesColumnBrands(c, p: p, ms: ms, column: ast.collectionLitExprElemsRef(ms.tree(), id: value), label: elementParamName, expected: element, place: ast.typeArgAt(ms.types, reads: p.types, t: want, index: 0), errs: errs)
 	if not recordInitCall(c, p: p, ms: ms, e: e, init: init, args: args, specs: given, value: value, errs: errs) then return ast.noType
 	return made
 end 'checkFromArrayLiteral'
+
+// fitsLiteral makes the array literal value one of the type want, and is whether it is one. chosen is the reading of the
+// literal that chose the element of want, none where it is not read yet.
+function fitsLiteral(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, value ast.NodeID, consumes chosen Option with Reading, want ast.TypeID, mutates errs diag.ErrorList) returns bool
+	match consumes chosen 'chosen'
+		none then return checkExpecting(c, p: p, ms: ms, e: value, want: want, errs: errs) != ast.noType
+		some(reading) then return refitsChosen(c, p: p, ms: ms, reading: reading, want: want, errs: errs)
+	end 'chosen'
+end 'fitsLiteral'
+
+// refitsChosen is fitsLiteral of the literal that reading read. An array of bare numbers takes the wider elements that a
+// collection which can grow holds (growableElement).
+function refitsChosen(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, consumes reading Reading, want ast.TypeID, mutates errs diag.ErrorList) returns bool
+	let value = reading.node
+	if ast.nodeType(c.typing, node: value) == want 'own'
+		admitHeld(c, p: p, ms: ms, value: value)
+		return true
+	end 'own'
+	if joinsBareColumns(p, ms: ms, a: ast.nodeType(c.typing, node: value), b: want) then return numbersFit(c, p: p, ms: ms, node: value, target: want, errs: errs)
+	return readAgain(c, p: p, ms: ms, reading: reading, want: want, errs: errs) != ast.noType
+end 'refitsChosen'
 
 // literalBinding is the instance of the literal interface declared that the type made, written at head, implements where this
 // module sees it, or none, with an error: an extension's conformance holds only where its conditions do, and two modules'
@@ -243,6 +280,13 @@ function instanceOfBareHead(mutates c Checker, p ast.Project, mutates ms ast.Mod
 	let callee = "{nameOfType(p, ms: ms, t: ty)}.{LanguageMember.literalInit.written()}"
 	return instantiateExpected(c, p: p, ms: ms, node: e, orig: ty, callee: callee, params: generics, result: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: init).retTy, args: args, errs: errs)
 end 'instanceOfBareHead'
+
+// headArgs are the type arguments that the type ty, written before 'from', gives those of its init, generics: its own, or all of
+// them open where it is the bare name of a generic type.
+function headArgs(p ast.Project, ms ast.ModuleState, ty ast.TypeID, generics ast.TypeIDList) returns ast.TypeIDList
+	if ast.typeEntry(ms.types, reads: p.types, t: ty).typeParams.count() > 0 then return openArgs(generics.count())
+	return ast.typeArgsOf(ms.types, reads: p.types, t: ty)
+end 'headArgs'
 
 // literalInit is the init that `Type from literal` calls, written at e, for the type ty, which implements the literal interface
 // declared: the static function of one parameter that the module stating the conformance finds, whose result is a value of its
@@ -327,9 +371,8 @@ function checkFromString(mutates c Checker, p ast.Project, mutates ms ast.Module
 	if checkExpecting(c, p: p, ms: ms, e: value, want: stringTy, errs: errs) == ast.noType then return ast.noType
 	let generics = ast.cloneTypeArgs(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: init).generics)
 	var made = ty
-	var args = ast.cloneTypeArgs(ast.typeArgsOf(ms.types, reads: p.types, t: ty))
+	var args = headArgs(p, ms: ms, ty: ty, generics: generics)
 	if ast.typeEntry(ms.types, reads: p.types, t: ty).typeParams.count() > 0 'bare'
-		args = openArgs(generics.count())
 		made = instanceOfBareHead(c, p: p, ms: ms, e: e, ty: ty, init: init, args: args, errs: errs)
 		if made == ast.noType then return ast.noType
 	end 'bare'

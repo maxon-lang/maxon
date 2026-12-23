@@ -6,7 +6,9 @@
 // context expects, and each element must fit it; an open one is taken from the elements, which are joined as the
 // branches of a conditional are. Constant lets of bare numbers (check/refits.maxon) join their ranges in an open column:
 // constants is whether every element so far is one, and joined whether two of different ranges met, so that each is fitted
-// to the column's type once every element is in.
+// to the column's type once every element is in. Function values join as those of a conditional do (joinFunctions). Where ty
+// holds messages of a generic service, the elements join at any depth (joinOpen): what the next one is read as is a hint, and
+// each is made a value of the column's type once every one is in (closeParts).
 type Column
 	var fixed as bool
 	var ty as ast.TypeID
@@ -16,13 +18,18 @@ type Column
 	var mapNoun as String
 	// brand is the brand of the place each element goes to, which a refusal names it by.
 	var brand as ast.Brand
+	// hint is the type of the column at this place of a literal that this one joins, where that holds messages, and next
+	// what the next element is hinted, which is joined of that and ty.
+	var hint as ast.TypeID
+	var next as ast.TypeID
+	var messages as bool
 
 	static function fixedTo(ty ast.TypeID, consumes label String, brand ast.Brand) returns Column
-		return Column{fixed: true, ty: ty, label: label, constants: false, joined: false, mapNoun: "", brand: brand}
+		return Column{fixed: true, ty: ty, label: label, constants: false, joined: false, mapNoun: "", brand: brand, hint: ast.noType, next: ast.noType, messages: false}
 	end 'fixedTo'
 
 	static function open(consumes label String) returns Column
-		return Column{fixed: false, ty: ast.noType, label: label, constants: false, joined: false, mapNoun: "", brand: ast.noBrand}
+		return Column{fixed: false, ty: ast.noType, label: label, constants: false, joined: false, mapNoun: "", brand: ast.noBrand, hint: ast.noType, next: ast.noType, messages: false}
 	end 'open'
 
 	// ofMap is an open column of a map literal, whose noun is 'key' or 'value'.
@@ -31,7 +38,36 @@ type Column
 		col.mapNoun = noun
 		return col
 	end 'ofMap'
+
+	// hinted is this open column where what it is to hold is the type of a literal's that this one joins.
+	function hinted(consumes self, by ast.TypeID) returns Column
+		var col = self
+		col.hint = by
+		col.next = by
+		return col
+	end 'hinted'
+
+	// joinsMessages is whether the next element may join messages with the others.
+	function joinsMessages() returns bool
+		return not fixed and (messages or ty == ast.noType)
+	end 'joinsMessages'
+
+	// take makes t what the elements so far join at.
+	function take(mutates self, t ast.TypeID, p ast.Project, mutates ms ast.ModuleState, mutates targetReads ast.TargetReads)
+		ty = t
+		messages = holdsMessages(p, ms: ms, t: t)
+		if messages then next = hintBeside(p, ms: ms, joined: t, outer: hint, targetReads: targetReads)
+	end 'take'
 end 'Column'
+
+// expectedColumn is the column of a place that expects want of each element, a column of the brand brand, or the open one where
+// it expects none. hinted is whether want is the type of a sibling (Checker.expectIsHint), which one that holds messages takes
+// for a hint.
+function expectedColumn(p ast.Project, ms ast.ModuleState, want ast.TypeID, hinted bool, brand ast.Brand, consumes open Column) returns Column
+	if want == ast.noType then return open
+	if hinted and holdsMessages(p, ms: ms, t: want) then return open.hinted(want)
+	return Column.fixedTo(want, label: open.label.clone(), brand: brand)
+end 'expectedColumn'
 
 // expectedElement is the element type that the context expects of an array literal: the element of the array it
 // expects, or of the view of an array that the literal is lent as, since the literal is the array the view borrows, and
@@ -69,14 +105,16 @@ end 'checkCollectionLit'
 function checkArrayLit(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, want ast.TypeID, wide bool, mutates errs diag.ErrorList) returns ast.TypeID
 	let elemsRef = ast.collectionLitExprElemsRef(ms.tree(), id: e)
 	let given = expectedElement(p, ms: ms, want: want)
-	var elems = Column.open("'value'")
-	if given != ast.noType then elems = Column.fixedTo(given, label: "'value'", brand: elemBrandOf(p, ms: ms, through: Through.make(c.expectBrand, ty: want)))
+	let brand = elemBrandOf(p, ms: ms, through: Through.make(c.expectBrand, ty: want))
+	var elems = expectedColumn(p, ms: ms, want: given, hinted: c.expectIsHint, brand: brand, open: Column.open("'value'"))
+	var parts = JoinedParts.create(0)
 	for i in 0 upto ms.tree().listLen(elemsRef) 'each'
-		if not addToColumn(c, p: p, ms: ms, col: elems, node: ms.tree().listAt(elemsRef, index: i) as ast.NodeID, errs: errs) 'bad'
+		if not addToColumn(c, p: p, ms: ms, col: elems, parts: parts, slot: 0 as Count, node: ms.tree().listAt(elemsRef, index: i) as ast.NodeID, errs: errs) 'bad'
 			return ast.noType
 		end 'bad'
 	end 'each'
 	if not fitJoinedColumn(c, p: p, ms: ms, col: elems, ref: elemsRef, errs: errs) then return ast.noType
+	if not closeAt(c, p: p, ms: ms, parts: parts, joined: elems.ty, site: JoinSite.elements, errs: errs) then return ast.noType
 	let element = columnType(p, ms: ms, col: elems, wide: wide)
 	return instantiateOver(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: e), orig: p.builtins.arrayOrigin, arg: element, errs: errs)
 end 'checkArrayLit'
@@ -110,6 +148,11 @@ function boundTypeOf(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID)
 	return declTypeOf(p, ms: ms, ref: ref)
 end 'boundTypeOf'
 
+// keySlot and valueSlot are the columns of a map literal (JoinedPart.slot).
+let keySlot = 0 as Count
+
+let valueSlot = 1 as Count
+
 // checkMapLit types a map literal, which makes the standard library's Map, the type that resolve bound the literal to:
 // a call of its static init, as maxon's literal is, with the keys and the values, each converted to its column.
 function checkMapLit(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, want ast.TypeID, wide bool, mutates errs diag.ErrorList) returns ast.TypeID
@@ -124,20 +167,25 @@ function checkMapLit(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 	var keys = Column.ofMap("key")
 	var values = Column.ofMap("value")
 	if given.count() == 2 and given.get(0) != ast.noType and given.get(1) != ast.noType 'stated'
-		keys = Column.fixedTo(given.get(0), label: "'key'", brand: ast.noBrand)
-		values = Column.fixedTo(given.get(1), label: "'value'", brand: ast.noBrand)
+		keys = expectedColumn(p, ms: ms, want: given.get(0), hinted: c.expectIsHint, brand: ast.noBrand, open: Column.ofMap("key"))
+		values = expectedColumn(p, ms: ms, want: given.get(1), hinted: c.expectIsHint, brand: ast.noBrand, open: Column.ofMap("value"))
 	end 'stated'
+	var parts = JoinedParts.create(0)
 	for i in 0 upto ms.tree().listLen(keysRef) 'each'
-		if not addToColumn(c, p: p, ms: ms, col: keys, node: ms.tree().listAt(keysRef, index: i) as ast.NodeID, errs: errs) 'badKey'
+		if not addToColumn(c, p: p, ms: ms, col: keys, parts: parts, slot: keySlot, node: ms.tree().listAt(keysRef, index: i) as ast.NodeID, errs: errs) 'badKey'
 			return ast.noType
 		end 'badKey'
-		if not addToColumn(c, p: p, ms: ms, col: values, node: ms.tree().listAt(valuesRef, index: i) as ast.NodeID, errs: errs) 'badValue'
+		if not addToColumn(c, p: p, ms: ms, col: values, parts: parts, slot: valueSlot, node: ms.tree().listAt(valuesRef, index: i) as ast.NodeID, errs: errs) 'badValue'
 			return ast.noType
 		end 'badValue'
 	end 'each'
 	if not fitJoinedColumn(c, p: p, ms: ms, col: keys, ref: keysRef, errs: errs) or not fitJoinedColumn(c, p: p, ms: ms, col: values, ref: valuesRef, errs: errs) 'unjoined'
 		return ast.noType
 	end 'unjoined'
+	for i in 0 upto parts.count() 'parts'
+		parts.get(i).want = keys.ty if parts.get(i).slot == keySlot else values.ty
+	end 'parts'
+	if not closeParts(c, p: p, ms: ms, parts: parts, site: JoinSite.elements, errs: errs) then return ast.noType
 	var args = ast.TypeIDList.create(0)
 	args.push(columnType(p, ms: ms, col: keys, wide: wide))
 	args.push(columnType(p, ms: ms, col: values, wide: wide))
@@ -202,8 +250,8 @@ end 'checkRangeExpr'
 
 // checkElementValue types an element of a tuple or of a literal, which holds a value: it is noType, with an error, for an
 // element that has none. noun is the tuple or the literal.
-function checkElementValue(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, wanted ast.TypeID, noun String, mutates errs diag.ErrorList, brand ast.Brand = ast.noBrand) returns ast.TypeID
-	let t = checkExpecting(c, p: p, ms: ms, e: node, want: wanted, errs: errs, brand: brand)
+function checkElementValue(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, wanted ast.TypeID, noun String, mutates errs diag.ErrorList, brand ast.Brand = ast.noBrand, isHint bool = false) returns ast.TypeID
+	let t = checkExpecting(c, p: p, ms: ms, e: node, want: wanted, errs: errs, brand: brand, isHint: isHint)
 	if t == ast.noType then return ast.noType
 	if t == p.builtins.voidTy or t == p.builtins.neverTy 'noValue'
 		checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: node), code: diag.errTypeMismatch, msg: "an element of a {noun} is an expression with no value", errs: errs)
@@ -212,12 +260,23 @@ function checkElementValue(mutates c Checker, p ast.Project, mutates ms ast.Modu
 	return t
 end 'checkElementValue'
 
-// addToColumn types an element and folds its type into the column, which gives whether it could.
-function addToColumn(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, mutates col Column, node ast.NodeID, mutates errs diag.ErrorList) returns bool
-	var wanted = col.ty
+// addToColumn types an element and folds its type into the column, which gives whether it could. An element that joins
+// messages with the others is added to parts, at slot.
+function addToColumn(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, mutates col Column, mutates parts JoinedParts, slot Count, node ast.NodeID, mutates errs diag.ErrorList) returns bool
+	let joins = col.joinsMessages()
+	var wanted = col.next if joins else col.ty
 	if not col.fixed and ast.isIntType(ms.types, reads: p.types, t: col.ty) then wanted = ast.noType
-	let t = checkElementValue(c, p: p, ms: ms, node: node, wanted: wanted, noun: "literal", errs: errs, brand: col.brand)
+	let marks = marksBefore(c, ms: ms, node: node, joins: joins)
+	let before = parts.count()
+	let mark = errs.count()
+	var t = checkElementValue(c, p: p, ms: ms, node: node, wanted: wanted, noun: "literal", errs: errs, brand: col.brand, isHint: joins)
 	if t == ast.noType then return false
+	if joins then notePart(c, p: p, ms: ms, parts: parts, node: node, t: t, marks: marks, erred: failedSince(errs, mark: mark), slot: slot)
+	if joins and holdsMessages(p, ms: ms, t: wanted) and becomes(p, ms: ms, t: t, target: wanted) 'made'
+		if not coerce(c, p: p, ms: ms, node: node, at: exprOffset(c, p: p, ms: ms, node: node), src: t, target: wanted, wrong: Mismatch.argument(col.label.clone(), element: true), errs: errs, brand: col.brand) then return false
+		t = wanted
+		makePart(parts, at: before, node: node, t: t)
+	end 'made'
 	let off = offsetOf(c, p: p, ms: ms, node: node)
 	if col.fixed and ast.isTupleType(ms.types, reads: p.types, t: t) and isScalarKind(kindOfType(p, ms: ms, t: col.ty)) 'tuple'
 		// maxon converts each element to a stated scalar element as a cast does, which a tuple is no number for.
@@ -226,7 +285,7 @@ function addToColumn(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 	end 'tuple'
 	if not col.fixed 'folding'
 		if col.ty == ast.noType 'first'
-			col.ty = bareRange(p, ms: ms, t: t)
+			col.take(bareRange(p, ms: ms, t: t), p: p, ms: ms, targetReads: c.reads)
 			col.constants = constantLiteral(c, p: p, ms: ms, node: node) != 0
 			return true
 		end 'first'
@@ -246,11 +305,21 @@ function addToColumn(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 				return true
 			end 'joined'
 		end 'constants'
-		let opened = joinOpen(p, ms: ms, a: col.ty, b: t)
-		if opened != ast.noType 'opened'
-			col.ty = opened
-			return true
-		end 'opened'
+		if col.messages 'messages'
+			let joined = joinOpen(p, ms: ms, a: col.ty, b: t, targetReads: c.reads)
+			if joined != ast.noType 'joined'
+				if joined != col.ty then col.take(joined, p: p, ms: ms, targetReads: c.reads)
+				return true
+			end 'joined'
+		end 'messages'
+		if isFunction(p, ms: ms, t: col.ty) and isFunction(p, ms: ms, t: t) 'functions'
+			let joined = joinFunctions(p, ms: ms, a: col.ty, b: t, targetReads: c.reads)
+			if joined != ast.noType 'joined'
+				if joined != col.ty then col.take(joined, p: p, ms: ms, targetReads: c.reads)
+				return true
+			end 'joined'
+		end 'functions'
+		if col.messages and refusesTwoInstances(c, p: p, ms: ms, before: col.ty, e: node, t: t, errs: errs) then return false
 		let had = castWord(p, ms: ms, t: col.ty, side: CastSide.source)
 		let got = castWord(p, ms: ms, t: t, side: CastSide.source)
 		if col.mapNoun != "" and had != got 'otherKind'
@@ -297,6 +366,22 @@ function fitJoinedColumn(mutates c Checker, p ast.Project, mutates ms ast.Module
 	end 'each'
 	return true
 end 'fitJoinedColumn'
+
+// numbersFit makes the literal of an array of bare numbers at node, which is read already, one of the type target, another
+// array of numbers, and is whether every element fits there. What an element is does not depend on the numbers that its place
+// takes, so none is read again.
+function numbersFit(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, target ast.TypeID, mutates errs diag.ErrorList) returns bool
+	let literal = ast.through(ms.tree(), e: node)
+	let element = ast.typeArgAt(ms.types, reads: p.types, t: target, index: 0)
+	let elems = ast.collectionLitExprElemsRef(ms.tree(), id: literal)
+	for i in 0 upto ms.tree().listLen(elems) 'elements'
+		let number = ms.tree().listAt(elems, index: i) as ast.NodeID
+		if not coerce(c, p: p, ms: ms, node: number, at: exprOffset(c, p: p, ms: ms, node: number), src: ast.nodeType(c.typing, node: number), target: element, wrong: Mismatch.argument("'value'", element: true), errs: errs) then return false
+	end 'elements'
+	recordType(c, e: literal, t: target)
+	recordType(c, e: node, t: target)
+	return true
+end 'numbersFit'
 
 // requireCommonWord refuses two integer types that no 64-bit word holds together: one may be negative while the other
 // goes past i64.max.

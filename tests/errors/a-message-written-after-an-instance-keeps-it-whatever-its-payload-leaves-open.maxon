@@ -1,0 +1,127 @@
+// A message written after an instance, whose payload mentions a type parameter, is that instance's though the payload is
+// itself a message that nothing types: beside one of another instance the two are refused in either order, at the second, by
+// one text, and it goes to no place of another instance. A value that holds open messages already is none of an instance's.
+typealias Tally = int(0 to 1024)
+
+type Tag uses U
+	var n as Tally
+
+	static function make() returns Self
+		return Self{n: 1}
+	end 'make'
+end 'Tag'
+
+service Box uses T
+	var n as Tally
+
+	export function tick(mutates self)
+		self.n = 1
+	end 'tick'
+
+	export function put(mutates self, consumes x Tag with T)
+		self.n = x.n
+	end 'put'
+end 'Box'
+
+service Outer uses T
+	var n as Tally
+
+	export function hold(mutates self, consumes m Box.Message with T)
+		self.n = 1
+	end 'hold'
+
+	export function many(mutates self, consumes m Array with (Box.Message with T))
+		self.n = 2
+	end 'many'
+
+	export function put(mutates self, consumes x Tag with T)
+		self.n = x.n
+	end 'put'
+end 'Outer'
+
+service Duo uses A, B
+	var n as Tally
+
+	export function first(mutates self, consumes x Tag with A)
+		self.n = x.n
+	end 'first'
+
+	export function second(mutates self, consumes x Tag with B)
+		self.n = x.n
+	end 'second'
+end 'Duo'
+
+typealias BoolBox = Box with bool
+
+typealias BoolOuter = Outer with bool
+
+typealias WordOuter = Outer with String
+
+typealias BoolWord = Duo with (bool, String)
+
+typealias BoolTally = Duo with (bool, Tally)
+
+function literals()
+	print("{[BoolOuter.Message.hold(Box.Message.tick), WordOuter.Message.put(Tag.make())].count()}\n")
+	print("{[WordOuter.Message.put(Tag.make()), BoolOuter.Message.hold(Box.Message.tick)].count()}\n")
+	print("{[BoolOuter.Message.hold(Box.Message.tick), WordOuter.Message.hold(Box.Message.tick)].count()}\n")
+	print("{[WordOuter.Message.hold(Box.Message.tick), BoolOuter.Message.hold(Box.Message.tick)].count()}\n")
+	print("{[BoolOuter.Message.hold(Box.Message.tick), Outer.Message.hold(Box.Message.tick), WordOuter.Message.put(Tag.make())].count()}\n")
+	print("{[BoolOuter.Message.many([Box.Message.tick]), WordOuter.Message.many([Box.Message.tick])].count()}\n")
+end 'literals'
+
+function boolFirst(flag bool)
+	let m = BoolOuter.Message.hold(Box.Message.tick) if flag else WordOuter.Message.put(Tag.make())
+	print("{m.name}\n")
+end 'boolFirst'
+
+function wordFirst(flag bool)
+	let m = WordOuter.Message.put(Tag.make()) if flag else BoolOuter.Message.hold(Box.Message.tick)
+	print("{m.name}\n")
+end 'wordFirst'
+
+function parameters()
+	print("{[BoolWord.Message.first(Tag.make()), BoolTally.Message.first(Tag.make())].count()}\n")
+	print("{[BoolTally.Message.first(Tag.make()), BoolWord.Message.first(Tag.make())].count()}\n")
+end 'parameters'
+
+function word(m WordOuter.Message) returns String
+	return m.name
+end 'word'
+
+function views(all Array with M, rest ArrayView with M) uses M returns Count
+	return all.count() + rest.count()
+end 'views'
+
+function places()
+	let of = BoolOuter.Message.hold(Box.Message.tick)
+	print(word(of))
+	let open = [Box.Message.tick]
+	let many = BoolOuter.Message.many(open)
+	print("{many.name}\n")
+	print("{views([BoolBox.Message.put(Tag.make())], rest: open)}\n")
+end 'places'
+
+function main() returns ExitCode
+	literals()
+	boolFirst(true)
+	wordFirst(true)
+	parameters()
+	places()
+	return 0
+end 'main'
+
+// expect-error: E3005 at 65:53 containing name two instances, 'Outer.Message with String' and 'Outer.Message with bool'
+// expect-error: E3005 at 66:46 containing name two instances, 'Outer.Message with String' and 'Outer.Message with bool'
+// expect-error: E3005 at 67:53 containing name two instances, 'Outer.Message with String' and 'Outer.Message with bool'
+// expect-error: E3005 at 68:53 containing name two instances, 'Outer.Message with String' and 'Outer.Message with bool'
+// expect-error: E3005 at 69:91 containing name two instances, 'Outer.Message with String' and 'Outer.Message with bool'
+// expect-error: E3005 at 70:55 containing name two instances, 'Outer.Message with String' and 'Outer.Message with bool'
+// expect-error: E2028 at 74:51 containing name two instances, 'Outer.Message with String' and 'Outer.Message with bool'
+// expect-error: E2028 at 79:44 containing name two instances, 'Outer.Message with String' and 'Outer.Message with bool'
+// expect-error: E3005 at 84:47 containing name two instances, 'Duo.Message with (bool, String)' and 'Duo.Message with (bool, Tally)'
+// expect-error: E3005 at 85:48 containing name two instances, 'Duo.Message with (bool, String)' and 'Duo.Message with (bool, Tally)'
+// expect-error: E3005 at 98:8 containing expected 'Outer.Message with String', got 'Outer.Message with bool'
+// expect-error: E3005 at 100:40 containing expected Array with (Box.Message with bool), got Array with (Box.Message with erased)
+// expect-error: E3005 at 102:10 containing expected 'ArrayView with (Box.Message with bool)', got 'Array with (Box.Message with erased)'
+// unsupported-targets: wasm32-wasi

@@ -30,6 +30,9 @@ function declareDeferredFields(mutates c Checker, p ast.Project, mutates ms ast.
 	end 'nodes'
 end 'declareDeferredFields'
 
+// DeferredTargets holds by the node of each such target the variable that it names.
+typealias DeferredTargets = table.IntMap with ast.LocalID
+
 // declareDeferredTarget makes the target `self.field` of an assignment in a factory the name of the factory's variable for
 // the field, which it declares at the first. A field that owns heap is refused, as maxon refuses it: nothing would end the
 // value of a path that assigns it and leaves without building the literal.
@@ -55,10 +58,17 @@ function bindDeferredTarget(mutates c Checker, p ast.Project, mutates ms ast.Mod
 		local = declareDeferredLocal(c, name: name, t: fieldTy, definedAt: target)
 		c.deferred.push(DeferredField.make(index, local: local, node: target))
 	end 'first'
+	c.deferredTargets.insert(target as Count, value: local)
+	nameDeferredTarget(c, ms: ms, target: target, local: local)
+end 'bindDeferredTarget'
+
+// nameDeferredTarget makes the target `self.field` of an assignment the name of local, the variable of the field. It is made
+// one before the body is read, and again wherever the reading of an expression that holds it is forgotten (forgetReadings).
+function nameDeferredTarget(mutates c Checker, mutates ms ast.ModuleState, target ast.NodeID, local ast.LocalID)
 	ms.ownTree.becomeName(target, head: ast.memberExprObj(ms.tree(), id: target))
 	c.typing.names.insert(target as Count, value: ast.NameInfo.localName(local))
-	ast.setNodeType(c.typing, node: target, ty: fieldTy)
-end 'bindDeferredTarget'
+	ast.setNodeType(c.typing, node: target, ty: c.typing.localAt(local as Count).ty)
+end 'nameDeferredTarget'
 
 // declareDeferredLocal makes the variable of a deferred field. No name written in a program is its own, and no scope holds it.
 function declareDeferredLocal(mutates c Checker, name String, t ast.TypeID, definedAt ast.NodeID) returns ast.LocalID

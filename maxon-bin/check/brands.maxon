@@ -434,6 +434,16 @@ let conformedPart = 4294967293 as Count
 // calleePart is the place, at the node of a call of a requirement, of the brand its receiver sees the requirement through.
 let calleePart = 4294967292 as Count
 
+// forgetUseBrands drops the brands that a check of the expression that node is part of recorded there of how it is used
+// (forgetReadings): each is written only where there is one, so what a second reading does not write would be the first's.
+function forgetUseBrands(mutates ms ast.ModuleState, node ast.NodeID)
+	for part in 0 to usedPart 'parts'
+		ms.tables.forgetPartBrand(node, index: part)
+	end 'parts'
+	ms.tables.forgetPartBrand(node, index: conformedPart)
+	ms.tables.forgetPartBrand(node, index: calleePart)
+end 'forgetUseBrands'
+
 // fieldDefaultPart is the place, at the node of the default of a field that writes no type, of the brand of its value.
 let fieldDefaultPart = 4294967294 as Count
 
@@ -1928,12 +1938,64 @@ function refusesAssignedBrand(mutates c Checker, p ast.Project, mutates ms ast.M
 			c.brandLinks.push(BrandLink.make(local as ast.LocalID, source: source))
 			return false
 		end 'link'
-		let adopted = adoptedBrand(c.typing.localAt(local).brand, given: brandOf(c, p: p, ms: ms, e: value))
-		c.typing.localAt(local).brand = adopted
+		takeBrand(c, local: local as ast.LocalID, given: brandOf(c, p: p, ms: ms, e: value))
 		return false
 	end 'adopts'
 	return refusesBrand(c, p: p, ms: ms, e: value, expected: c.typing.localAt(local).brand, place: ast.nodeType(c.typing, node: target), wrong: wrong, at: at, errs: errs)
 end 'refusesAssignedBrand'
+
+// BrandTaken is the brand given that a store gave the variable local, whose brand was was.
+type BrandTaken
+	var local as ast.LocalID
+	var given as ast.Brand
+	var was as ast.Brand
+
+	static function make(local ast.LocalID, given ast.Brand, was ast.Brand) returns Self
+		return Self{local: local, given: given, was: was}
+	end 'make'
+end 'BrandTaken'
+
+typealias BrandsTaken = Array with BrandTaken
+
+function brandTakenAt(c Checker, at Count) returns BrandTaken
+	return (try c.brandsTaken.get(at) otherwise panic("Checker.brandsTaken: an index past the end")).clone()
+end 'brandTakenAt'
+
+// takeBrand gives the variable local, which is open to one, the brand given of a value stored into it.
+function takeBrand(mutates c Checker, local ast.LocalID, given ast.Brand)
+	if given == ast.noBrand then return
+	c.brandsTaken.push(BrandTaken.make(local, given: given, was: c.typing.localAt(local as Count).brand))
+	c.typing.localAt(local as Count).brand = given
+end 'takeBrand'
+
+// withdrawBrands gives each variable that the entries run of Checker.brandsTaken gave a brand the one it had before them,
+// so that code before those stores is read as the source has it. restoreBrands makes the stores again.
+function withdrawBrands(mutates c Checker, run LeftRun)
+	var at = run.until
+	while at > run.from 'back'
+		at = table.predecessor(at)
+		let taken = brandTakenAt(c, at: at)
+		c.typing.localAt(taken.local as Count).brand = taken.was
+	end 'back'
+end 'withdrawBrands'
+
+function restoreBrands(mutates c Checker, p ast.Project, ms ast.ModuleState, run LeftRun)
+	for at in run.from upto run.until 'again'
+		let taken = brandTakenAt(c, at: at)
+		let held = c.typing.localAt(taken.local as Count).brand
+		table.setItemAt(c.brandsTaken, at: at, value: BrandTaken.make(taken.local, given: taken.given, was: held))
+		if isInertBrand(c, p: p, ms: ms, b: held) then c.typing.localAt(taken.local as Count).brand = taken.given
+	end 'again'
+end 'restoreBrands'
+
+// brandBefore is the brand that the variable local had before the stores that Checker.brandsTaken holds from the index from on.
+function brandBefore(c Checker, local ast.LocalID, from Count) returns ast.Brand
+	for at in from upto c.brandsTaken.count() 'stores'
+		let taken = brandTakenAt(c, at: at)
+		if taken.local == local then return taken.was
+	end 'stores'
+	return c.typing.localAt(local as Count).brand
+end 'brandBefore'
 
 // refusesJoinedBrand refuses the value of a branch, an arm or a fallback that carries another brand than the values it is
 // joined with (brandsConflict), as maxon refuses a merge of two brands. A match joins its arms one at a time: joined is the

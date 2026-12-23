@@ -1,0 +1,177 @@
+// A variable of no brand takes the brand of the first value of one that a store gives it. Where the store stands in what a
+// message holds, the code before it is read as of no brand and the code after it as of that one, whether the message names
+// its instance, takes it from one beside it, first or last, or takes it from another of its values.
+//> own own | own own | own own | own own
+//> trio 1 0 | trio 1 0
+
+typealias Tally = int(0 to 1024)
+
+typealias Size = int(0 to u64.max)
+
+typealias Xs = Array with Tally
+
+typealias Ys = Array with Tally
+
+typealias Rows = Array with Messages
+
+type Triple
+	var a as Tally
+	var b as Tally
+	var c as Tally
+
+	static function of(n Tally) returns Self
+		return Self{a: n, b: n, c: n}
+	end 'of'
+end 'Triple'
+
+enum GateError implements Error
+	shut
+end 'GateError'
+
+type Sized uses U
+	var n as Size
+
+	static function of(n Tally) returns Self
+		if n > 99 then print("big\n")
+		return Self{n: sizeof(U) as Size}
+	end 'of'
+end 'Sized'
+
+service Box uses T where T implements Droppable
+	var n as Tally
+
+	export function own(mutates self, consumes x Sized with T)
+		self.n = 1
+	end 'own'
+
+	export function trio(mutates self, consumes a Option with T, consumes b T, c Tally)
+		self.n = c
+	end 'trio'
+end 'Box'
+
+typealias TripleBox = Box with Triple
+
+typealias Messages = Array with TripleBox.Message
+
+function gate(shut bool) returns Tally throws GateError
+	if shut then throw GateError.shut
+	return 1
+end 'gate'
+
+function bare() returns Array with Tally
+	return [1]
+end 'bare'
+
+function ys() returns Ys
+	return Ys from [1]
+end 'ys'
+
+function takesXs(xs Xs) returns Tally
+	return try xs.get(0) otherwise 0
+end 'takesXs'
+
+function takesYs(xs Ys) returns Tally
+	return try xs.get(0) otherwise 0
+end 'takesYs'
+
+function shown(m TripleBox.Message) returns String
+	match m 'kind'
+		own(_) then return "own"
+		trio(_, _, c) then return "trio {c}"
+	end 'kind'
+end 'shown'
+
+function cells(rows Rows) returns String
+	var out = ""
+	var gap = ""
+	for row in rows 'rows'
+		for m in row 'messages'
+			out = "{out}{gap}{shown(m)}"
+			gap = " "
+		end 'messages'
+	end 'rows'
+	return out
+end 'cells'
+
+function named(shut bool)
+	var x = bare()
+	let v = [[TripleBox.Message.own(Sized.of(try gate(shut) otherwise 'h'
+		print("{takesXs(x)}")
+		x = ys()
+		print("{takesYs(x)}\n")
+		return
+	end 'h'))], [TripleBox.Message.own(Sized.of(2))]]
+	print("{cells(v)}")
+end 'named'
+
+function openFirst(shut bool)
+	var x = bare()
+	let v = [[Box.Message.own(Sized.of(try gate(shut) otherwise 'h'
+		print("{takesXs(x)}")
+		x = ys()
+		print("{takesYs(x)}\n")
+		return
+	end 'h'))], [TripleBox.Message.own(Sized.of(2))]]
+	print(" | {cells(v)}")
+end 'openFirst'
+
+function openLast(shut bool)
+	var x = bare()
+	let v = [[TripleBox.Message.own(Sized.of(2))], [Box.Message.own(Sized.of(try gate(shut) otherwise 'h'
+		print("{takesXs(x)}")
+		x = ys()
+		print("{takesYs(x)}\n")
+		return
+	end 'h'))]]
+	print(" | {cells(v)}")
+end 'openLast'
+
+// The store stands in the message after the one that is read again.
+function storedAfter(shut bool)
+	var x = bare()
+	var y = bare()
+	let v = [[Box.Message.own(Sized.of(try gate(shut) otherwise 'h'
+		x = y
+		print("{takesXs(x)}\n")
+		return
+	end 'h'))], [TripleBox.Message.own(Sized.of(try gate(shut) otherwise 'h'
+		y = ys()
+		return
+	end 'h'))]]
+	print(" | {cells(v)}\n")
+end 'storedAfter'
+
+// The first value has no type alone, so the second is read before it.
+function inAnotherValue(shut bool)
+	var x = bare()
+	let before = Box.Message.trio(Option.none if (try gate(shut) otherwise 'h'
+		print("{takesXs(x)}")
+		return
+	end 'h') > 1 else Option.none, b: Triple.of(try gate(shut) otherwise 'h'
+		x = ys()
+		return
+	end 'h'), c: try gate(shut) otherwise 'h'
+		print("{takesYs(x)}")
+		return
+	end 'h')
+	var z = bare()
+	let after = Box.Message.trio(Option.none if (try gate(shut) otherwise 'h'
+		z = ys()
+		return
+	end 'h') > 1 else Option.none, b: Triple.of(try gate(shut) otherwise 'h'
+		print("{takesYs(z)}")
+		return
+	end 'h'), c: 1)
+	print("{shown(before)} {takesYs(x) - 1} | {shown(after)} {takesYs(z) - 1}\n")
+end 'inAnotherValue'
+
+function main() returns ExitCode
+	named(false)
+	openFirst(false)
+	openLast(false)
+	storedAfter(false)
+	inAnotherValue(false)
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

@@ -21,9 +21,13 @@ type MatchState
 	export var brand as ast.Brand
 	// subject is the brand of the value matched on, which a message names it by.
 	export var subject as ast.Brand
+	// parts are the values given that hold messages, each with the scope of its arm, and hinted is whether the type that the
+	// arms are read as values of is a sibling's of the match (Checker.expectIsHint).
+	var parts as JoinedParts
+	var hinted as bool
 
-	static function make(at diag.U32, subject ast.Brand) returns MatchState
-		return MatchState{seen: BoolIntMap.new(), sawTrue: false, sawFalse: false, hasDefault: false, refusedOrder: false, refusedQualified: false, result: ast.noType, at: at, clashed: false, refusedValue: false, brand: ast.noBrand, subject: subject}
+	static function make(at diag.U32, subject ast.Brand, hinted bool) returns MatchState
+		return MatchState{seen: BoolIntMap.new(), sawTrue: false, sawFalse: false, hasDefault: false, refusedOrder: false, refusedQualified: false, result: ast.noType, at: at, clashed: false, refusedValue: false, brand: ast.noBrand, subject: subject, parts: JoinedParts.create(0), hinted: hinted}
 	end 'make'
 end 'MatchState'
 
@@ -144,7 +148,7 @@ function checkMatch(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 	end 'unfit'
 	noteMatchSubjects(c, ms: ms, core: core)
 	let expect = c.expect
-	var state = MatchState.make(offsetOf(c, p: p, ms: ms, node: core), subject: operandBrand(c, p: p, ms: ms, e: subject, t: st))
+	var state = MatchState.make(offsetOf(c, p: p, ms: ms, node: core), subject: operandBrand(c, p: p, ms: ms, e: subject, t: st), hinted: c.expectIsHint)
 	pushBlock(c, label: ast.matchCoreLabel(ms.tree(), id: core).clone(), givesValue: isExpr, node: core)
 	let armsRef = ast.matchCoreArmsRef(ms.tree(), id: core)
 	let owned = ast.matchCoreConsumes(ms.tree(), id: core)
@@ -154,6 +158,7 @@ function checkMatch(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 		checkArmScoped(c, p: p, ms: ms, arm: arm, st: st, owned: owned, isExpr: isExpr, expect: expect, state: state, errs: errs)
 		checkFallthrough(c, p: p, ms: ms, armsRef: armsRef, index: i, st: st, errs: errs)
 	end 'arms'
+	if not state.clashed and not closeAt(c, p: p, ms: ms, parts: state.parts, joined: state.result, site: JoinSite.branches(Clash.arms, off: state.at), errs: errs) then state.clashed = true
 	popBlock(c)
 	// An arm that halted may have left its cases or its default unrecorded, so what the arms cover is not known.
 	if not c.reportsAll and diag.haltsSince(errs, mark: armsMark) then return ast.noType
@@ -247,7 +252,7 @@ function checkSubject(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 			let first = ms.tree().listAt(patternsRef, index: 0) as ast.NodeID
 			let mark = errs.count()
 			if ast.patternForm(ms.tree(), id: first) == ast.PatternKind.patLiteral 'literal'
-				var state = MatchState.make(off, subject: operandBrand(c, p: p, ms: ms, e: subject, t: st))
+				var state = MatchState.make(off, subject: operandBrand(c, p: p, ms: ms, e: subject, t: st), hinted: false)
 				checkLiteralPattern(c, p: p, ms: ms, pattern: first, st: st, state: state, errs: errs)
 			end 'literal'
 			if failedSince(errs, mark: mark) then return false
@@ -279,8 +284,10 @@ function checkArmScoped(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 		state.hasDefault = true
 	end 'default'
 	pushScope(c)
+	let before = state.parts.count()
 	checkArm(c, p: p, ms: ms, arm: arm, st: st, owned: owned, isExpr: isExpr, expect: expect, state: state, errs: errs)
-	popScope(c)
+	let scope = try c.scopes.pop() otherwise panic("check: an arm ended the scope it was checked in")
+	if state.parts.count() > before then state.parts.get(before).stands = JoinStand.arm(scope)
 end 'checkArmScoped'
 
 // checkArm checks one arm of a match. owned is whether the match consumes its subject, so each payload the arm binds is
@@ -364,8 +371,10 @@ end 'blockStatementKeyword'
 
 // joinArm types the value an arm gives and joins its type with the types of the arms before it.
 function joinArm(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, value ast.NodeID, expect ast.TypeID, mutates state MatchState, mutates errs diag.ErrorList)
-	let given = checkExpecting(c, p: p, ms: ms, e: value, want: expect, errs: errs)
-	let t = expectedGiven(c, p: p, ms: ms, node: value, t: given, expect: expect, errs: errs)
+	let joins = state.result == ast.noType or not state.parts.isEmpty()
+	let before = state.parts.count()
+	let given = checkBranch(c, p: p, ms: ms, parts: state.parts, value: value, want: expect, hinted: state.hinted, joins: joins, errs: errs)
+	let t = branchGiven(c, p: p, ms: ms, parts: state.parts, before: before, value: value, t: given, expect: neededOfBranch(p, ms: ms, want: expect, hinted: state.hinted), errs: errs)
 	if t == ast.noType 'none'
 		// A value that cannot be what is needed leaves the match no type to join or build at.
 		if given != ast.noType then state.clashed = true
@@ -387,8 +396,7 @@ function joinArm(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, v
 		state.result = t
 		return
 	end 'first'
-	let before = state.result
-	let joined = joinTypes(c, p: p, ms: ms, off: state.at, clash: Clash.arms, a: before, b: t, errs: errs)
+	let joined = joinTypes(c, p: p, ms: ms, off: state.at, clash: Clash.arms, a: state.result, b: t, errs: errs)
 	if joined != ast.noType 'joined'
 		state.result = joined
 		return
@@ -409,9 +417,8 @@ function expectedGiven(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 	let built = constantGiven(c, p: p, ms: ms, node: node, t: t, expect: expect, errs: errs)
 	if built != t then return built
 	let wanted = ast.typeKind(ms.types, reads: p.types, t: expect)
-	let boxed = wanted == ast.TypeKind.interfaceTy and ast.typeKind(ms.types, reads: p.types, t: t) != ast.TypeKind.interfaceTy
 	let numbered = (wanted == ast.TypeKind.intRange or wanted == ast.TypeKind.floatRange) and enumNumber(p, ms: ms, t: t).isNumber()
-	if not boxed and not numbered then return t
+	if not numbered and not boxesInto(p, ms: ms, t: t, target: expect) then return t
 	if not coerce(c, p: p, ms: ms, node: node, at: offsetOf(c, p: p, ms: ms, node: node), src: t, target: expect, wrong: Mismatch.expectedGot, errs: errs) 'refused'
 		return ast.noType
 	end 'refused'

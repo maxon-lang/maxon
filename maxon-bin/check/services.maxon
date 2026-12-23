@@ -32,7 +32,7 @@ function checkSpawn(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.fn).errTy != ast.noType 'throws'
 		recordCallFailure(c, p: p, ms: ms, call: call, errs: errs)
 		if not recordCall(c, p: p, ms: ms, at: call, record: RecordedCall.spawned(info), errs: errs) then return ast.noType
-		c.partyWaitNow = true
+		c.waitNotes.push(WaitNote.onParty)
 	end 'throws' else 'onService'
 		crossToService(info)
 		info.body = serviceBody(c, p: p, ms: ms, node: e)
@@ -164,7 +164,7 @@ function callOwner(mutates c Checker, p ast.Project, mutates ms ast.ModuleState,
 	let typed = callOnInstance(c, p: p, ms: ms, call: call, kind: ast.CallKind.callMethod, target: own, instance: owner, errs: errs)
 	if typed == ast.noType then return ast.noType
 	if op == ast.Intrinsic.intrServiceOwnerWait 'wait'
-		c.partyWaitNow = true
+		c.waitNotes.push(WaitNote.onParty)
 	end 'wait' else 'stop'
 		noteStateEnd(c, p: p, ms: ms, call: call, state: state)
 	end 'stop'
@@ -262,7 +262,7 @@ function callStopped(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 	if callOnInstance(c, p: p, ms: ms, call: call, kind: ast.CallKind.callMethod, target: own, instance: handle, errs: errs) == ast.noType 'failed'
 		return ast.noType
 	end 'failed'
-	c.partyWaitNow = true
+	c.waitNotes.push(WaitNote.onParty)
 	var args = ast.TypeIDList.create(0)
 	args.push(p.builtins.voidTy)
 	args.push(p.builtins.voidTy)
@@ -938,7 +938,7 @@ function requireCrossing(mutates c Checker, p ast.Project, mutates ms ast.Module
 	let mark = errs.count()
 	let declared = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).params.clone()
 	crossingParams(c, p: p, ms: ms, e: e, what: what, params: params, declared: declared, errs: errs)
-	if errs.count() != mark then c.crossingsRefused.insert(fn as Count, value: true)
+	if errs.count() != mark then c.crossingsRefused.push(fn)
 end 'requireCrossing'
 
 // crossingParams is requireCrossing's refusal of each of params that cannot cross. One that fn declares at a bare
@@ -1011,9 +1011,7 @@ function verifyHoldersOf(mutates c Checker, p ast.Project, mutates ms ast.Module
 			notRoot gives panic("check: ast.heldMethodsOf gave a function that is no root")
 		end 'root'
 		c.partyWhy = ast.PartyWhy.none()
-		if not mayWaitOnParty(c, p: p, ms: ms, f: method) or c.crossingsRefused.has(method as Count) 'never'
-			continue 'methods'
-		end 'never'
+		if not mayWaitOnParty(c, p: p, ms: ms, f: method) or c.crossingsRefused.contains(method) then continue 'methods'
 		let held = "the {kind} '{entry.name}' may wait on another party while holding its own service"
 		let why = c.partyWhy.clone()
 		let via = why.via

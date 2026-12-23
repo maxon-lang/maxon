@@ -1,0 +1,190 @@
+// The function values of a literal join as those of a conditional do: where one is called with every argument that another
+// takes, they are of the other's type, and of its brand, in either order. Where one takes the fewer arguments and the other
+// gives messages of an instance, they join at a type that is neither's, at any depth.
+//> closures 4 6 | 6 4
+//> three 4 6 4 | 6 4 6
+//> brand 4 6 | 6 4 | 4 4
+//> map 4 6 | 6 4
+//> list 4 6 | 6 4
+//> nested 4 6
+//> messages 1 2 | 2 1 | 2 1 | 1 2
+//> branches 1 2 | 2 1
+//> rows 1 2 | 2 1
+//> crossed 1 2 | 2 1
+
+typealias Few = int(0 to 10)
+
+typealias Tally = int(0 to 1000)
+
+typealias OfFew = function(Few) returns Tally
+
+typealias OfFews = Array with OfFew
+
+type Sized uses U
+	var n as Tally
+
+	static function make(n Tally) returns Self
+		return Self{n: 0 if sizeof(U) == 0 else n}
+	end 'make'
+end 'Sized'
+
+service Box uses T
+	var n as Tally
+
+	export function put(mutates self, consumes x Sized with T)
+		self.n = x.n
+	end 'put'
+end 'Box'
+
+typealias BoolBox = Box with bool
+
+typealias Messages = Array with BoolBox.Message
+
+function few(n Few) returns Tally
+	return n + 1
+end 'few'
+
+function many(n Tally) returns Tally
+	return 6 if n == 3 else 0
+end 'many'
+
+function called(fs OfFews) returns String
+	var out = ""
+	var gap = ""
+	for f in fs 'each'
+		out = "{out}{gap}{f(3)}"
+		gap = " "
+	end 'each'
+	return out
+end 'called'
+
+function brands() returns String
+	let brand = few as OfFew
+	return "{called([brand, many])} | {called([many, brand])} | {called([few, brand])}"
+end 'brands'
+
+function closures()
+	for f in [function(n Few) gives few(n), function(n Tally) gives many(n)] 'narrow'
+		print(" {f(3)}")
+	end 'narrow'
+	print(" |")
+	for f in [function(n Tally) gives many(n), function(n Few) gives few(n)] 'wide'
+		print(" {f(3)}")
+	end 'wide'
+end 'closures'
+
+function three()
+	for f in [few, many, few] 'narrow'
+		print(" {f(3)}")
+	end 'narrow'
+	print(" |")
+	for f in [many, few, many] 'wide'
+		print(" {f(3)}")
+	end 'wide'
+end 'three'
+
+function maps()
+	for (_, f) in ["a": few, "b": many] 'narrow'
+		print(" {f(3)}")
+	end 'narrow'
+	print(" |")
+	for (_, f) in ["a": many, "b": few] 'wide'
+		print(" {f(3)}")
+	end 'wide'
+end 'maps'
+
+function lists()
+	for f in List from [few, many] 'narrow'
+		print(" {f(3)}")
+	end 'narrow'
+	print(" |")
+	for f in List from [many, few] 'wide'
+		print(" {f(3)}")
+	end 'wide'
+end 'lists'
+
+function nested()
+	for row in [[few], [many]] 'rows'
+		for f in row 'row'
+			print(" {f(3)}")
+		end 'row'
+	end 'rows'
+end 'nested'
+
+function opened(n Tally) returns Messages
+	return [BoolBox.Message.put(Sized.make(n)), BoolBox.Message.put(Sized.make(n))]
+end 'opened'
+
+function messages()
+	for f in [function(n Few) gives [Box.Message.put(Sized.make(n as Tally))], opened] 'narrowOpen'
+		print(" {f(3).count()}")
+	end 'narrowOpen'
+	print(" |")
+	for f in [opened, function(n Few) gives [Box.Message.put(Sized.make(n as Tally))]] 'wideInstance'
+		print(" {f(3).count()}")
+	end 'wideInstance'
+	print(" |")
+	for f in [function(n Few) gives opened(n as Tally), function(n Tally) gives [Box.Message.put(Sized.make(n))]] 'narrowInstance'
+		print(" {f(3).count()}")
+	end 'narrowInstance'
+	print(" |")
+	for f in [function(n Tally) gives [Box.Message.put(Sized.make(n))], function(n Few) gives opened(n as Tally)] 'wideOpen'
+		print(" {f(3).count()}")
+	end 'wideOpen'
+end 'messages'
+
+function branches(flag bool) returns String
+	let f = (function(n Few) gives [Box.Message.put(Sized.make(n as Tally))]) if flag else opened
+	let g = match flag 'flag'
+		true gives opened
+		false gives function(n Few) gives [Box.Message.put(Sized.make(n as Tally))]
+	end 'flag'
+	return "{f(3).count()} {g(3).count()}"
+end 'branches'
+
+function rows()
+	for row in [[function(n Few) gives [Box.Message.put(Sized.make(n as Tally))]], [opened]] 'narrow'
+		for f in row 'row'
+			print(" {f(3).count()}")
+		end 'row'
+	end 'narrow'
+	print(" |")
+	for row in [[opened], [function(n Few) gives [Box.Message.put(Sized.make(n as Tally))]]] 'wide'
+		for f in row 'row'
+			print(" {f(3).count()}")
+		end 'row'
+	end 'wide'
+end 'rows'
+
+function crossed()
+	for f in [function(_ Few, m Tally) gives [Box.Message.put(Sized.make(m))], function(n Tally, _ Few) gives opened(n)] 'open'
+		print(" {f(3, 4).count()}")
+	end 'open'
+	print(" |")
+	for f in [function(n Tally, _ Few) gives opened(n), function(_ Few, m Tally) gives [Box.Message.put(Sized.make(m))]] 'instance'
+		print(" {f(3, 4).count()}")
+	end 'instance'
+end 'crossed'
+
+function main() returns ExitCode
+	print("closures")
+	closures()
+	print("\nthree")
+	three()
+	print("\nbrand {brands()}\nmap")
+	maps()
+	print("\nlist")
+	lists()
+	print("\nnested")
+	nested()
+	print("\nmessages")
+	messages()
+	print("\nbranches {branches(true)} | {branches(false)}\nrows")
+	rows()
+	print("\ncrossed")
+	crossed()
+	print("\n")
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

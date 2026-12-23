@@ -431,7 +431,11 @@ end 'main'
 ```
 
 The element type comes from the first element (or pair), and every later element is converted to it the
-way an argument is to its parameter: `[1.5, 1]` holds `1.0`, and `["a", 1]` is **E3005**. A `let` bound to a literal of bare numbers is a
+way an argument is to its parameter: `[1.5, 1]` holds `1.0`, and `["a", 1]` is **E3005**. Function values join as the
+branches of a conditional do, in either order: beside one that takes a `Tally`, one that takes a narrower `Few` makes
+every element of the narrower type. A generic service's message
+that no instance types takes the instance that another element names, at any depth (see [Generic Types](#generic-types)).
+A `let` bound to a literal of bare numbers is a
 constant: its elements fit any element alias that admits them at each use, and it is a fresh `Array` or `Map` like any other value. A `var` of such a literal is **E2004**: cast the numbers, or name the alias of an
 `Array`, `Set`, `List` or `FixedArray` (`AgeArray from [...]`). See
 [Initializing From Literals](#initializing-from-literals) for literals of other collection types.
@@ -2033,6 +2037,16 @@ chose it rather than in the generic body: `sizeof` of the argument or the size o
 through a bound on a value of it (an operator and an interpolation among them), and putting a value whose type
 names it into an interface value, or recovering one as such a type. The use may be a static, a method or a free
 function. Name the instance with a typealias that gives the parameter a type argument.
+
+A message left open takes the instance of a message it is joined with. The parts of a literal, the branches of a
+conditional, the arms of a `match`, a `try`'s result and its `otherwise` value, and the arguments of one type parameter
+are joined whatever their order and depth, inside arrays, tuples, maps, function types and the arguments of any generic: an
+instance that one part names types the open parts of the others, their payloads included
+(`[BoolBox.Message.put(Tag.make()), Box.Message.put(Tag.make())]` is an array of `BoolBox`'s messages, in either order). A
+message written after an instance names it wherever its payload mentions a type parameter, whatever the payload leaves
+open; one whose payload mentions none is open. Parts that name two instances are refused, naming both (**E3005**; **E2028** at a conditional expression, **E3059** at a `try`). A
+variable, field or collection that already holds open messages is not changed, and takes no message of an instance
+(**E3005**). A closure written among the parts is typed by the result they join at; a variable that holds one is not.
 
 ### Where Clauses
 

@@ -1597,13 +1597,12 @@ function expectedFor(specs ast.ParamSpecList, slot Count, given Count) returns a
 	return ast.noType
 end 'expectedFor'
 
-// expectedFrozenContents is what the frozen value the context expects holds, or none where it expects no frozen value.
+// expectedFrozenContents is what the frozen value the context states holds, or none where it states no frozen value.
 function expectedFrozenContents(c Checker, p ast.Project, ms ast.ModuleState) returns ast.TypeID
-	if c.expect == ast.noType or ast.typeKind(ms.types, reads: p.types, t: c.expect) != ast.TypeKind.builtinFrozen 'none'
-		return ast.noType
-	end 'none'
-	if ast.typeEntry(ms.types, reads: p.types, t: c.expect).typeArgs.count() == 0 then return ast.noType
-	return ast.typeEntry(ms.types, reads: p.types, t: c.expect).typeArgAt(0)
+	let stated = statedExpect(c)
+	if stated == ast.noType or ast.typeKind(ms.types, reads: p.types, t: stated) != ast.TypeKind.builtinFrozen then return ast.noType
+	if ast.typeEntry(ms.types, reads: p.types, t: stated).typeArgs.count() == 0 then return ast.noType
+	return ast.typeEntry(ms.types, reads: p.types, t: stated).typeArgAt(0)
 end 'expectedFrozenContents'
 
 // callGeneric types a call whose callee has type parameters. given are the arguments of the instance the callee is called
@@ -1647,12 +1646,13 @@ function callGeneric(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 	end 'expected'
 	var specs = declared.clone()
 	var ordered as ast.NodeIDList
+	var parts = JoinedParts.create(0)
 	let mark = errs.count()
 	if instanced 'instance'
 		specs = ast.substituteSpecs(ms.types, reads: p.types, specs: declared, params: generics, args: args)
 		if not orderArgs(c, p: p, ms: ms, call: call, callee: callee, names: ParamNames.declared(target), specs: specs, ordered: ordered, errs: errs) then return ast.noType
-		if not checkArgsExpecting(c, p: p, ms: ms, call: call, specs: specs, ordered: ordered, errs: errs) then return ast.noType
-	end 'instance' else if not checkedArgs(c, p: p, ms: ms, call: call, callee: callee, fn: target, names: ParamNames.declared(target), specs: filled, ordered: ordered, errs: errs) 'inferred'
+		if not checkArgsExpecting(c, p: p, ms: ms, call: call, specs: specs, ordered: ordered, parts: parts, errs: errs) then return ast.noType
+	end 'instance' else if not checkedArgs(c, p: p, ms: ms, call: call, callee: callee, fn: target, names: ParamNames.declared(target), specs: filled, params: open, result: openResult, ordered: ordered, parts: parts, errs: errs) 'inferred'
 		return ast.noType
 	end 'inferred'
 	let isFree = intrinsic != ast.Intrinsic.intrNone and ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).ownerTy == ast.noType
@@ -1688,6 +1688,9 @@ function callGeneric(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 		let arguments = givenArgumentsBrand(c, p: p, ms: ms, call: call, method: target)
 		queueInstanceBounds(c, p: p, ms: ms, off: off, method: target, args: args, arguments: arguments)
 	end 'given' else 'checks'
+		specs = ast.substituteSpecs(ms.types, reads: p.types, specs: declared, params: generics, args: args)
+		if not closeArguments(c, p: p, ms: ms, call: call, parts: parts, specs: specs, errs: errs) then return ast.noType
+		// What the arguments bring is of their last reading.
 		let receiver = givenArgumentsBrand(c, p: p, ms: ms, call: call, method: target) if fills else ast.noBrand
 		let layers = inferredArguments(c, p: p, ms: ms, params: generics, specs: declared, ordered: ordered, receiver: receiver, bindsFirst: given.count() if fills else 0)
 		for arguments in layers 'checked'
@@ -1697,7 +1700,6 @@ function callGeneric(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 		for arguments in layers 'bounded'
 			queueMethodBounds(c, p: p, ms: ms, off: off, method: target, args: args, arguments: arguments)
 		end 'bounded'
-		specs = ast.substituteSpecs(ms.types, reads: p.types, specs: declared, params: generics, args: args)
 	end 'checks'
 	var info = signatureCall(p, ms: ms, kind: kind, fn: target, sig: target, receiver: ast.noType, specs: specs)
 	bindCallArguments(p, ms: ms, info: info, args: args.clone())
@@ -1747,6 +1749,7 @@ function unionConstructor(mutates c Checker, p ast.Project, mutates ms ast.Modul
 	end 'badNames'
 	let callee = "{unionName}.{caseName}"
 	var ordered as ast.NodeIDList
+	var parts = JoinedParts.create(0)
 	if isGenericMessages(p, ms: ms, t: ut) 'message'
 		if not orderWithDefaults(c, p: p, ms: ms, call: call, callee: callee, fn: ast.noFunc, names: names, specs: specs, ordered: ordered, errs: errs) then return ast.noType
 		return constructMessage(c, p: p, ms: ms, call: call, ut: ut, caseIndex: caseIndex, ordered: ordered, errs: errs)
@@ -1754,11 +1757,13 @@ function unionConstructor(mutates c Checker, p ast.Project, mutates ms ast.Modul
 	let generic = ast.typeEntry(ms.types, reads: p.types, t: ut).typeParams.count() > 0
 	let arguments = Arguments.payloads(closingOffset(c, p: p, ms: ms, call: call))
 	if generic 'generic'
-		if not checkedArgs(c, p: p, ms: ms, call: call, callee: callee, fn: ast.noFunc, names: names, specs: specs, ordered: ordered, errs: errs) then return ast.noType
+		let params = ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: ut).typeParams)
+		let own = ast.selfType(ms.types, reads: p.types, declTy: ut)
+		if not checkedArgs(c, p: p, ms: ms, call: call, callee: callee, fn: ast.noFunc, names: names, specs: specs, params: params, result: own, ordered: ordered, parts: parts, errs: errs) then return ast.noType
 	end 'generic' else if not bindArgs(c, p: p, ms: ms, call: call, callee: callee, fn: ast.noFunc, names: names, specs: specs, argsChecked: false, arguments: arguments, ordered: ordered, errs: errs) 'plain'
 		return ast.noType
 	end 'plain'
-	return constructCase(c, p: p, ms: ms, call: call, ut: ut, caseIndex: caseIndex, ordered: ordered, bound: not generic, errs: errs)
+	return constructCase(c, p: p, ms: ms, call: call, ut: ut, caseIndex: caseIndex, ordered: ordered, parts: parts, bound: not generic, errs: errs)
 end 'unionConstructor'
 
 // isGenericMessages is whether t is the message union of a generic type, named without type arguments.
@@ -1800,43 +1805,32 @@ function unionGiven(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 	return Option.none if given == ut else Option.some(given)
 end 'unionGiven'
 
-// MessageInstance is where a use of a case of the message union of a generic type takes its instance from (messageInstance):
-// the instance its payload is typed at, or the payload's values, with the instance written before the case, if one is, to type
-// what they leave open.
-union MessageInstance
-	settled(instance ast.TypeID)
-	byValues(written Option with ast.TypeID)
-end 'MessageInstance'
-
 // messageInstance is the instance of the message union ut that a use at node of a case of it is of, head being what the case
-// is written after and payload what it carries. A place expects its instance unless it is open at a type parameter that the
-// payload mentions: a message of no instance is one that nothing chose, which gives way to a written instance and to a typed
-// value. The instance that head writes, `BoolBox.Message`, means the same in the type's code as outside it: only the bare name
-// stands there for the union at the type's own parameters (ownMessages). Where the place expects another instance than the
-// written one, at a parameter the payload mentions, the message is the written one's, which the place then refuses.
-function messageInstance(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, head ast.NodeID, ut ast.TypeID, payload ast.ParamSpecList, mutates errs diag.ErrorList) returns MessageInstance
-	let written = messagesWritten(c, p: p, ms: ms, head: head, ut: ut, errs: errs)
+// is written after and payload what it carries, or none where the payload's values are to give it. A case written after an
+// instance is of that one where its payload mentions a type parameter, whatever the values leave open, but where the place
+// states another that is the same at each parameter the payload mentions. Any other place expects its instance unless it is
+// open at a type parameter that the payload mentions: a message of no instance is one that nothing chose, which gives way to a
+// typed value. The instance that head writes, `BoolBox.Message`, means the same in the type's code as outside it: only the
+// bare name stands there for the union at the type's own parameters (ownMessages).
+function messageInstance(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, head ast.NodeID, ut ast.TypeID, payload ast.ParamSpecList, mutates errs diag.ErrorList) returns Option with ast.TypeID
+	let named = messagesWritten(c, p: p, ms: ms, head: head, ut: ut, errs: errs)
 	let place = unionGiven(c, p: p, ms: ms, node: node, ut: ut, errs: errs)
-	if place.isSome() 'placed'
-		let expected = place.clone().unwrap()
-		if not opensAtMentioned(p, ms: ms, ut: ut, place: expected, payload: payload) 'expects'
-			if written.isSome() 'other'
-				let instance = written.clone().unwrap()
-				if contradicts(p, ms: ms, ut: ut, place: expected, written: instance, payload: payload) then return MessageInstance.settled(instance)
-			end 'other'
-			return MessageInstance.settled(expected)
-		end 'expects'
-	end 'placed'
-	if written.isSome() 'written'
-		for spec in payload 'mentions'
-			if ast.mentionsTypeParam(ms.types, reads: p.types, t: spec.ty) then return MessageInstance.byValues(written)
-		end 'mentions'
-	end 'written' else 'bare'
-		let own = ownMessages(c, p: p, ms: ms, ut: ut)
-		if own.isSome() then return MessageInstance.settled(own.clone().unwrap())
-	end 'bare'
-	return MessageInstance.byValues(Option.none)
+	let expects = place.isSome() and not opensAtMentioned(p, ms: ms, ut: ut, place: place.clone().unwrap(), payload: payload)
+	if named.isSome() and mentionsAnyParam(p, ms: ms, payload: payload) 'written'
+		let agrees = expects and not c.expectIsHint and not contradicts(p, ms: ms, ut: ut, place: place.clone().unwrap(), written: named.clone().unwrap(), payload: payload)
+		return place if agrees else named
+	end 'written'
+	if expects then return place
+	return Option.none if named.isSome() else ownMessages(c, p: p, ms: ms, ut: ut)
 end 'messageInstance'
+
+// mentionsAnyParam is whether a value of the payload is of a type that names a type parameter.
+function mentionsAnyParam(p ast.Project, ms ast.ModuleState, payload ast.ParamSpecList) returns bool
+	for spec in payload 'specs'
+		if ast.mentionsTypeParam(ms.types, reads: p.types, t: spec.ty) then return true
+	end 'specs'
+	return false
+end 'mentionsAnyParam'
 
 // opensAtMentioned is whether the instance place is open (openParams) at a type parameter of the union ut that payload
 // mentions.
@@ -1908,60 +1902,55 @@ function constructMessage(mutates c Checker, p ast.Project, mutates ms ast.Modul
 	let declared = payloadSpecs(p, ms: ms, ut: ut, caseIndex: caseIndex, owner: owner)
 	let head = ast.memberExprObj(ms.tree(), id: ast.callExprCallee(ms.tree(), id: call))
 	var waiting = ordered.clone()
-	var instance = ut
+	var parts = JoinedParts.create(0)
+	var instance as ast.TypeID
 	match messageInstance(c, p: p, ms: ms, node: call, head: head, ut: ut, payload: declared, errs: errs) 'from'
-		settled(given) then instance = given
-		byValues(written) then instance = instanceOfValues(c, p: p, ms: ms, call: call, ut: ut, written: written, specs: declared, ordered: ordered, waiting: waiting, errs: errs)
+		some(given) then instance = given
+		none then instance = instanceOfValues(c, p: p, ms: ms, call: call, ut: ut, specs: declared, ordered: ordered, waiting: waiting, parts: parts, errs: errs)
 	end 'from'
 	if instance == ast.noType then return ast.noType
 	let specs = payloadSpecs(p, ms: ms, ut: instance, caseIndex: caseIndex, owner: owner)
-	if not checkArgsExpecting(c, p: p, ms: ms, call: call, specs: specs, ordered: waiting, errs: errs) then return ast.noType
-	return constructCase(c, p: p, ms: ms, call: call, ut: instance, caseIndex: caseIndex, ordered: ordered, bound: false, errs: errs)
+	if not checkArgsExpecting(c, p: p, ms: ms, call: call, specs: specs, ordered: waiting, parts: parts, errs: errs) then return ast.noType
+	if c.expectIsHint and not messagesWritten(c, p: p, ms: ms, head: head, ut: ut, errs: errs).isSome() then instance = instanceBeside(c, p: p, ms: ms, ut: ut, hinted: instance, declared: declared, specs: specs, ordered: ordered)
+	return constructCase(c, p: p, ms: ms, call: call, ut: instance, caseIndex: caseIndex, ordered: ordered, parts: parts, bound: false, errs: errs)
 end 'constructMessage'
+
+// instanceBeside is the instance of the message union ut that a message beside others is of, which names none before its case
+// and was read as one of theirs, hinted: that one, but where a payload value, one of ordered, which goes to a parameter of
+// declared that is of specs at hinted, is of another instance, the message is that one's, which the join refuses beside them.
+function instanceBeside(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, ut ast.TypeID, hinted ast.TypeID, declared ast.ParamSpecList, specs ast.ParamSpecList, ordered ast.NodeIDList) returns ast.TypeID
+	let params = ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: ut).typeParams)
+	var args = openArgs(params.count())
+	for i in 0 upto specs.count() 'values'
+		let given = ast.nodeType(c.typing, node: table.itemAt(ordered, at: i))
+		if not assignable(p, ms: ms, src: given, dst: specs.get(i).ty, targetReads: c.reads) then unifyType(p, ms: ms, param: table.itemAt(declared, at: i).ty, arg: given, params: params, args: args, targetReads: c.reads)
+	end 'values'
+	for i in 0 upto params.count() 'params'
+		if table.itemAt(args, at: i) == ast.noType then table.setItemAt(args, at: i, value: ast.typeArgAt(ms.types, reads: p.types, t: hinted, index: i))
+	end 'params'
+	return ast.instantiateType(ms.types, reads: p.types, origin: ast.originOf(ms.types, reads: p.types, t: ut), args: args)
+end 'instanceBeside'
 
 // instanceOfValues is the instance of the message union ut that the payload values ordered of the construction at call make,
 // whose parameters are specs. The values that have a type of their own are typed alone, which takes them out of waiting, and
-// choose the type arguments; a parameter that none names stays open (openParams). The written instance, where there is one,
-// types a parameter that the values leave open, and refuses a value of another instance.
-function instanceOfValues(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, ut ast.TypeID, written Option with ast.TypeID, specs ast.ParamSpecList, ordered ast.NodeIDList, mutates waiting ast.NodeIDList, mutates errs diag.ErrorList) returns ast.TypeID
+// choose the type arguments; a parameter that none names stays open (openParams). parts takes every value, those that wait
+// among them.
+function instanceOfValues(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, ut ast.TypeID, specs ast.ParamSpecList, ordered ast.NodeIDList, mutates waiting ast.NodeIDList, mutates parts JoinedParts, mutates errs diag.ErrorList) returns ast.TypeID
 	var typed = openPayload(ordered.count())
 	for i in 0 upto specs.count() 'alone'
-		if not ast.mentionsTypeParam(ms.types, reads: p.types, t: specs.get(i).ty) then continue 'alone'
 		let e = try ordered.get(i) otherwise panic("ordered: index out of range")
-		if not typesAlone(c, p: p, ms: ms, e: e) then continue 'alone'
+		if not ast.mentionsTypeParam(ms.types, reads: p.types, t: specs.get(i).ty) 'fixed'
+			parts.push(JoinedPart.waiting(e, stood: leftNow(c), slot: i))
+			continue 'alone'
+		end 'fixed'
+		if not typesAlone(c, p: p, ms: ms, e: e, parts: parts, slot: i) then continue 'alone'
 		try typed.set(i, value: e) otherwise panic("typed: index out of range")
 		try waiting.set(i, value: 0 as ast.NodeID) otherwise panic("waiting: index out of range")
 	end 'alone'
-	if written.isSome() 'written'
-		if valuesLeaveOpen(c, p: p, ms: ms, ut: ut, specs: specs, typed: typed) then return written.clone().unwrap()
-	end 'written'
 	let instance = inferredUnion(c, p: p, ms: ms, call: call, ut: ut, specs: specs, ordered: typed, errs: errs)
-	// A payload value of another instance than the one the case is written after is refused where that one is expected.
-	if written.isSome() and instance != ast.noType 'other'
-		let at = written.clone().unwrap()
-		if not opensInto(p, ms: ms, src: instance, dst: at) then return at
-	end 'other'
+	waitInTurn(c, p: p, ms: ms, parts: parts, waiting: waiting)
 	return instance
 end 'instanceOfValues'
-
-// valuesLeaveOpen is whether the payload specs mention a type parameter of the union ut that none of the values typed binds,
-// by its own type or through a bound.
-function valuesLeaveOpen(c Checker, p ast.Project, mutates ms ast.ModuleState, ut ast.TypeID, specs ast.ParamSpecList, typed ast.NodeIDList) returns bool
-	let params = ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: ut).typeParams)
-	var args = openArgs(params.count())
-	for i in 0 upto specs.count() 'typed'
-		let e = try typed.get(i) otherwise panic("typed: index out of range")
-		if e != 0 then unifyType(p, ms: ms, param: specs.get(i).ty, arg: ast.nodeType(c.typing, node: e), params: params, args: args)
-	end 'typed'
-	_ = unifyBounds(p, ms: ms, from: c.modID, params: params, args: args)
-	for k in 0 upto params.count() 'params'
-		if (try args.get(k) otherwise panic("args: index out of range")) != ast.noType then continue 'params'
-		for spec in specs 'specs'
-			if ast.mentionsType(ms.types, reads: p.types, t: spec.ty, target: params.get(k)) then return true
-		end 'specs'
-	end 'params'
-	return false
-end 'valuesLeaveOpen'
 
 // messagesWritten is the message union ut at the instance that head, what a case of it is written after, names,
 // `WordBox.Message`, or none where it names no other than the union's own.
@@ -2030,8 +2019,8 @@ end 'refusePayloadNames'
 
 // constructCase records the call at call as the construction of the case at caseIndex of the union ut from the payload
 // values ordered, which are typed, and checked against the payload too where bound; a generic union's type arguments come from
-// them.
-function constructCase(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, ut ast.TypeID, caseIndex Count, consumes ordered ast.NodeIDList, bound bool, mutates errs diag.ErrorList) returns ast.TypeID
+// them. parts are the values that hold messages, typed before the instance was known.
+function constructCase(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, ut ast.TypeID, caseIndex Count, consumes ordered ast.NodeIDList, mutates parts JoinedParts, bound bool, mutates errs diag.ErrorList) returns ast.TypeID
 	let orig = ast.originOf(ms.types, reads: p.types, t: ut)
 	let unionName = nameOfType(p, ms: ms, t: ut)
 	let callee = "{unionName}.{ast.typeEntry(ms.types, reads: p.types, t: orig).caseAt(caseIndex).name}"
@@ -2046,6 +2035,7 @@ function constructCase(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 		end 'generic'
 		if resolved == ast.noType then return ast.noType
 		specs = payloadSpecs(p, ms: ms, ut: resolved, caseIndex: caseIndex, owner: owner)
+		if not closeArguments(c, p: p, ms: ms, call: call, parts: parts, specs: specs, errs: errs) then return ast.noType
 		let arguments = Arguments.payloads(closingOffset(c, p: p, ms: ms, call: call))
 		if not bindOrdered(c, p: p, ms: ms, call: call, callee: callee, specs: specs, ordered: ordered, argsChecked: true, arguments: arguments, errs: errs) then return ast.noType
 	end 'unbound'

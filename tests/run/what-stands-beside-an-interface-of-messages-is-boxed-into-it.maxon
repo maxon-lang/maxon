@@ -1,0 +1,122 @@
+// Where the type that a sibling has is an interface generic over messages, a value of any other type beside it goes into a box
+// of the interface, as where the type is stated: what a closure gives, the branches that give it, the parts of a tuple and the
+// elements of a literal.
+//> closures 1 1 2 | 1 1 1
+//> matched 1 1 | 1 2
+//> elements 1 1 2
+//> tuples 1 1 2
+//> rows 1 1 2
+
+typealias Tally = int(0 to 1024)
+
+type Tag uses U
+	var n as Tally
+
+	static function make(n Tally) returns Self
+		return Self{n: n}
+	end 'make'
+end 'Tag'
+
+service Box uses T
+	var n as Tally
+
+	export function put(mutates self, consumes x Tag with T)
+		self.n = x.n
+	end 'put'
+end 'Box'
+
+typealias BoolBox = Box with bool
+
+interface Holder uses M
+	function holds(m M) returns Count
+end 'Holder'
+
+type One uses M implements Holder with M where M implements Droppable
+	var all as Array with M
+
+	static function of(consumes m M) returns Self
+		return Self{all: [m]}
+	end 'of'
+
+	function holds(m M) returns Count
+		return all.count()
+	end 'holds'
+end 'One'
+
+type Pair uses M implements Holder with M where M implements Droppable
+	var all as Array with M
+
+	static function of(consumes m M, consumes n M) returns Self
+		return Self{all: [m, n]}
+	end 'of'
+
+	function holds(m M) returns Count
+		return all.count()
+	end 'holds'
+end 'Pair'
+
+typealias Held = Holder with BoolBox.Message
+
+function put(n Tally) returns BoolBox.Message
+	return BoolBox.Message.put(Tag.make(n))
+end 'put'
+
+function boxed(n Tally) returns Held
+	return One.of(put(n))
+end 'boxed'
+
+function closures(flag bool)
+	for f in [function(b bool) gives boxed(1), function(b bool) gives One.of(put(2)), function(b bool) gives One.of(put(3)) if b else Pair.of(put(4), n: put(5))] 'each'
+		print(" {f(flag).holds(put(6))}")
+	end 'each'
+end 'closures'
+
+function matched(flag bool)
+	for f in [function(b bool) gives boxed(1), function(b bool) gives match b 'b'
+		true gives One.of(put(2))
+		false gives Pair.of(put(3), n: put(4))
+	end 'b'] 'each'
+		print(" {f(flag).holds(put(5))}")
+	end 'each'
+end 'matched'
+
+function elements(flag bool)
+	for h in [boxed(1), One.of(put(2)), One.of(put(3)) if flag else Pair.of(put(4), n: put(5))] 'each'
+		print(" {h.holds(put(6))}")
+	end 'each'
+end 'elements'
+
+function tuples(flag bool)
+	for (h, _) in [(boxed(1), 1), (One.of(put(2)), 2), (One.of(put(3)) if flag else Pair.of(put(4), n: put(5)), 3)] 'each'
+		print(" {h.holds(put(6))}")
+	end 'each'
+end 'tuples'
+
+function rows(flag bool)
+	for row in [[boxed(1)], [One.of(put(2)), One.of(put(3)) if flag else Pair.of(put(4), n: put(5))]] 'each'
+		for h in row 'row'
+			print(" {h.holds(put(6))}")
+		end 'row'
+	end 'each'
+end 'rows'
+
+function main() returns ExitCode
+	print("closures")
+	closures(false)
+	print(" |")
+	closures(true)
+	print("\nmatched")
+	matched(true)
+	print(" |")
+	matched(false)
+	print("\nelements")
+	elements(false)
+	print("\ntuples")
+	tuples(false)
+	print("\nrows")
+	rows(false)
+	print("\n")
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

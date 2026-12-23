@@ -1,0 +1,68 @@
+// A closure in what an open message holds takes its parameter's type from the message, so it is read once for the open
+// message and again for the instance that a message beside it names. A literal in its body that holds the parameter joins at
+// another type at each, and one that does not at the same: each is what the last reading makes it, and a size asked in it is
+// the type argument's. The second program nests the closures, so that the inner ones are read for both types more than once.
+//> holds the parameter (own 24 own 24) own 24
+//> holds none (own 24 own 24) own 24
+//> nested (own 24 (own 24 own 24) own 24) own 24
+//> nested, last own 24 (own 24 own 24 (own 24 own 24))
+typealias Size = int(0 to u64.max)
+
+type Sized uses U
+	export var bytes as Size
+
+	static function make() returns Self
+		return Self{bytes: sizeof(U) as Size}
+	end 'make'
+
+	static function like(other Self) returns Self
+		if other.bytes != sizeof(U) as Size then print("another size ")
+		return Self{bytes: sizeof(U) as Size}
+	end 'like'
+end 'Sized'
+
+type Triple
+	var a as Size
+	var b as Size
+	var c as Size
+end 'Triple'
+
+service Box uses T
+	typealias Reader = function(Sized with T) returns String
+	var n as Size
+
+	export function own(mutates self, consumes x Sized with T)
+		self.n = x.bytes
+	end 'own'
+
+	export function run(mutates self, consumes by Reader)
+		self.n = 0
+	end 'run'
+end 'Box'
+
+extension Box
+	static function texts(row Array with Box.Message) returns String
+		var out = ""
+		var gap = ""
+		for m in row 'each'
+			match m 'kind'
+				own(x) then out = "{out}{gap}own {x.bytes}"
+				run(by) then out = "{out}{gap}({by(Sized.make())})"
+			end 'kind'
+			gap = " "
+		end 'each'
+		return out
+	end 'texts'
+end 'Box'
+
+typealias TripleBox = Box with Triple
+
+function main() returns ExitCode
+	print("holds the parameter {Box.texts([Box.Message.run(function(x) gives Box.texts([Box.Message.own(Sized.make()), Box.Message.own(Sized.like(x))])), TripleBox.Message.own(Sized.make())])}\n")
+	print("holds none {Box.texts([Box.Message.run(function(x) gives Box.texts([Box.Message.own(Sized.make()), TripleBox.Message.own(Sized.make())])), TripleBox.Message.own(Sized.make())])}\n")
+	print("nested {Box.texts([Box.Message.run(function(x) gives Box.texts([Box.Message.own(Sized.make()), Box.Message.run(function(y) gives Box.texts([Box.Message.own(Sized.make()), Box.Message.own(Sized.like(y))])), Box.Message.own(Sized.like(x))])), TripleBox.Message.own(Sized.make())])}\n")
+	print("nested, last {Box.texts([TripleBox.Message.own(Sized.make()), Box.Message.run(function(x) gives Box.texts([Box.Message.own(Sized.like(x)), Box.Message.own(Sized.make()), Box.Message.run(function(y) gives Box.texts([Box.Message.own(Sized.like(y)), Box.Message.own(Sized.make())]))]))])}\n")
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi
