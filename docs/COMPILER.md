@@ -5277,7 +5277,10 @@ word is a datum part that names the payload's box and adds the key, or holds the
 default and a literal factory's body, typed later or in another module, are taken as known, and the constant's form is
 assumed: lowering walks it again over every module's typing and body, and may build it where it is read after all, so a
 binding keeps what a read of it makes until its block ends, as it keeps a built constant's (`check.builtAtRead`,
-`ir.keepValue`), and a let lent one that lowering builds owns it, still only read there. The ownership pass makes the same
+`ir.keepValue`), and a let lent one that lowering builds owns it, still only read there. What a statement of a loop keeps in
+a block around the loop is known only once the loop is lowered, after the exits written above the statement, so each exit of
+that block lowered within the loop leaves an empty block, which the end of the loop fills with the drops (`ir.closeKept`). The
+ownership pass makes the same
 walk (`ast.constantFormIn`) where it judges a default, which lasts where it lies in the data. A constant built where it is read (a map, a list, an interpolated string, ...) gives a `let` a value of its own, as before. The interpreter makes each datum once by its symbol, as immortal objects, and reports a
 drop of one, a store into one or a move out of one as a violation.
 
@@ -6430,7 +6433,7 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   checker's and the interpreter's oracle's. 200 seeds take about 75 seconds.
 - **`fuzz --ownership`** writes programs over the ownership rules (`maxon-bin/fuzz/ownership.maxon`, over the library
   `maxon-bin/fuzz/ownership.txt`, judged by `maxon-bin/driver/fuzzownership.maxon`): one to six cases, each a function of its own
-  that borrows through one door (a `var` view of a String or an array, a lent `try`, a value that holds a borrow and where it
+  that borrows through one door (a `var` view of a String or an array, a lent `try`, what a statement of a loop keeps and an exit written above it, a value that holds a borrow and where it
   goes, a move, places that overlap in one call, a destructor, a borrow returned, a borrowed result of a function that returns only
   some of its parameters, the others left to a default, made in the call or a variable replaced afterwards, a place read while a later
   operand of the same expression or statement moves or replaces it: a part of a string, a compared operand, an argument or a receiver, the target of

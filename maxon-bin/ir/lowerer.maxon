@@ -88,7 +88,8 @@ end 'OwnerSlot'
 typealias OwnerSlotList = Array with OwnerSlot
 
 // PendingDrop is a value to drop when its scope ends: what a slot holds, or a register; or, for a read of a lazy parameter
-// (lazy), the release of what the read made, whatever the caller's argument made there.
+// (lazy), the release of what the read made, whatever the caller's argument made there; or (keeps) all that the KeptGroup
+// at slot holds.
 type PendingDrop
 	var inSlot as bool
 	var slot as Count
@@ -96,24 +97,35 @@ type PendingDrop
 	var ty as ast.TypeID
 	var lazy as bool
 	var shell as bool
+	var keeps as bool
 
 	static function ofSlot(slot Count, ty ast.TypeID) returns PendingDrop
-		return PendingDrop{inSlot: true, slot: slot, reg: noReg, ty: ty, lazy: false, shell: false}
+		return PendingDrop{inSlot: true, slot: slot, reg: noReg, ty: ty, lazy: false, shell: false, keeps: false}
 	end 'ofSlot'
 
 	static function ofReg(reg Reg, ty ast.TypeID) returns PendingDrop
-		return PendingDrop{inSlot: false, slot: 0 as Count, reg: reg, ty: ty, lazy: false, shell: false}
+		return PendingDrop{inSlot: false, slot: 0 as Count, reg: reg, ty: ty, lazy: false, shell: false, keeps: false}
 	end 'ofReg'
 
 	// ofShell is the drop of a literal's box while its fields are computed.
 	static function ofShell(reg Reg, ty ast.TypeID) returns PendingDrop
-		return PendingDrop{inSlot: false, slot: 0 as Count, reg: reg, ty: ty, lazy: false, shell: true}
+		return PendingDrop{inSlot: false, slot: 0 as Count, reg: reg, ty: ty, lazy: false, shell: true, keeps: false}
 	end 'ofShell'
 
 	// ofLazyRead is the release of the read of the lazy parameter at param.
 	static function ofLazyRead(param Count) returns PendingDrop
-		return PendingDrop{inSlot: false, slot: param, reg: noReg, ty: ast.noType, lazy: true, shell: false}
+		return PendingDrop{inSlot: false, slot: param, reg: noReg, ty: ast.noType, lazy: true, shell: false, keeps: false}
 	end 'ofLazyRead'
+
+	// ofGroup is the drop of what the KeptGroup at group holds.
+	static function ofGroup(group Count) returns PendingDrop
+		return PendingDrop{inSlot: false, slot: group, reg: noReg, ty: ast.noType, lazy: false, shell: false, keeps: true}
+	end 'ofGroup'
+
+	// sharesSteps is whether the drop reads no register, so that the shared ladder of an exit may make it (leaveThrough).
+	function sharesSteps() returns bool
+		return inSlot or keeps
+	end 'sharesSteps'
 end 'PendingDrop'
 
 typealias PendingList = Array with PendingDrop
@@ -131,6 +143,35 @@ type KeptSite
 end 'KeptSite'
 
 typealias KeptSites = Array with KeptSite
+
+// KeptGroup is what the statements of a loop keep (keepValue) in the block at scope, which is around the loop. A pass of
+// the loop may leave by an exit written above the statement that a pass before it ran, so while the loop is lowered (open)
+// each exit that ends the block leaves a hole, where closeKept drops all that the loop's statements turned out to keep.
+type KeptGroup
+	var scope as Count
+	var drops as PendingList
+	var holes as KeptHoles
+	var open as bool
+
+	static function make(scope Count) returns KeptGroup
+		return KeptGroup{scope: scope, drops: PendingList.create(0), holes: KeptHoles.create(0), open: true}
+	end 'make'
+end 'KeptGroup'
+
+typealias KeptGroups = Array with KeptGroup
+
+// KeptHole is a block that closeKept fills with the drops of a KeptGroup, which goes on in next, and the span of its code.
+type KeptHole
+	var block as BlockID
+	var next as BlockID
+	var pos as Word
+
+	static function make(block BlockID, next BlockID, pos Word) returns KeptHole
+		return KeptHole{block: block, next: next, pos: pos}
+	end 'make'
+end 'KeptHole'
+
+typealias KeptHoles = Array with KeptHole
 
 // OperatorFrame is the slot that an 'and' or an 'or' keeps its value in, and the blocks of its right operand and of
 // what follows it.
@@ -249,11 +290,14 @@ type Scope
 	// drains is whether the scope is a walk of a drain (pushDrainScope), which walk is then.
 	var drains as bool
 	var walk as DrainWalk
+	// rebinds is whether a var declared in it is bound to a borrowed result (LocalEntry.isView), so that a statement of a
+	// loop in it may keep a value here (openKept).
+	var rebinds as bool
 	// declared is how many of the debug info's locals were declared in it (declareLocal), which leaving it ends.
 	var declared as Count
 
 	static function make(block bool) returns Scope
-		return Scope{block: block, drops: PendingList.create(0), ladders: ScopeLadderList.create(0), declared: 0, drains: false, walk: DrainWalk.make(ArrayBox.make(diag.Site.make(diag.stdlibID, offset: 0), ty: ast.noType), slot: 0 as Count, drop: ElementDrop.make(Holding.heldWord, walks: false, drops: false, ty: ast.noType))}
+		return Scope{block: block, drops: PendingList.create(0), ladders: ScopeLadderList.create(0), declared: 0, drains: false, rebinds: false, walk: DrainWalk.make(ArrayBox.make(diag.Site.make(diag.stdlibID, offset: 0), ty: ast.noType), slot: 0 as Count, drop: ElementDrop.make(Holding.heldWord, walks: false, drops: false, ty: ast.noType))}
 	end 'make'
 
 	function dropAt(at Count) returns borrowed PendingDrop
@@ -488,14 +532,16 @@ type Lowerer
 	// slots of the locals that are bound to an element or a payload and given no other value.
 	var elementLend as Reg
 	var elementSlots as table.IntMap with bool
-	// slotScopes records the declaring block-scope index for each local slot, where a rebinding of a projected var keeps the
-	// values its statement keeps (keepScope) rather than in an inner block.
-	var slotScopes as Array with Count
+	// slotScopes are the block scopes that declare the slots of the locals bound to a borrowed result, by slot, where a
+	// rebinding keeps the values its statement keeps (keepScope) rather than in an inner block.
+	var slotScopes as table.IntMap with Count
 	// keepScope is the scope that keeps the values the binding being lowered keeps (ast.keptValue): the block of the binding,
 	// and none outside a binding.
 	var keepScope as Option with Count
 	// keptSites are the values the binding being lowered keeps (keepValue), settled once its value is made (settleKept).
 	var keptSites as KeptSites
+	// keptGroups are what the loops of the function keep in the blocks around them (openKept).
+	var keptGroups as KeptGroups
 	// keeping is what a binding keeps of the default being lowered (enterDefault).
 	var keeping as DefaultKeeping
 	// writtenElsewhere is that the nodes being lowered are written outside the statement being lowered, whose place their code
@@ -534,7 +580,7 @@ type Lowerer
 	var taken as Option with ExprRef
 
 	static function new(consumes instances InstanceSet) returns Lowerer
-		return Lowerer{module: 0 as diag.ModuleID, mi: 0 as Count, fnModule: 0 as diag.ModuleID, slotBase: 0 as Count, fn: ast.noFunc, origin: ast.noFunc, b: Builder.new(), instances: instances, bindParams: ast.TypeIDList.create(0), bindArgs: ast.TypeIDList.create(0), bindWitnesses: ast.WitnessList.create(0), jumps: JumpFrameList.create(0), cur: 0 as BlockID, scopes: ScopeList.create(0), ownerSlots: OwnerSlotList.create(0), selfOwner: noSlot, lentElements: 0, args: RegList.create(0), handlers: HandlerList.create(0), pending: PendingList.create(0), around: 0 as Count, operators: OperatorFrameList.create(0), writeBacks: WriteBackList.create(0), lentPlaces: LentPlaceList.create(0), selfByAddress: false, enclosingSelfByAddress: false, slotWords: Array.create(0), slotLent: Array.create(0), settledLent: noReg, elementLend: noReg, elementSlots: table.IntMap.new(), slotAreas: Array.create(0), slotScopes: Array.create(0), keepScope: Option.none, keptSites: KeptSites.create(0), keeping: DefaultKeeping.none(), writtenElsewhere: false, slotBindings: SlotNames.create(0), resultWords: 0, chunk: ChunkState.none(), wipes: WipeList.create(0), retSlot: noSlot, errSlot: noSlot, retTerms: BlockIDList.create(0), throwTerms: BlockIDList.create(0), exitsEmitted: 0 as Count, mergeConds: Array.create(0), failing: noFailure, numbers: NumberNotes.new(), copyables: table.IntMap.new(), constantRuns: ast.ConstantRuns.new(), inStored: false, taken: Option.none}
+		return Lowerer{module: 0 as diag.ModuleID, mi: 0 as Count, fnModule: 0 as diag.ModuleID, slotBase: 0 as Count, fn: ast.noFunc, origin: ast.noFunc, b: Builder.new(), instances: instances, bindParams: ast.TypeIDList.create(0), bindArgs: ast.TypeIDList.create(0), bindWitnesses: ast.WitnessList.create(0), jumps: JumpFrameList.create(0), cur: 0 as BlockID, scopes: ScopeList.create(0), ownerSlots: OwnerSlotList.create(0), selfOwner: noSlot, lentElements: 0, args: RegList.create(0), handlers: HandlerList.create(0), pending: PendingList.create(0), around: 0 as Count, operators: OperatorFrameList.create(0), writeBacks: WriteBackList.create(0), lentPlaces: LentPlaceList.create(0), selfByAddress: false, enclosingSelfByAddress: false, slotWords: Array.create(0), slotLent: Array.create(0), settledLent: noReg, elementLend: noReg, elementSlots: table.IntMap.new(), slotAreas: Array.create(0), slotScopes: table.IntMap.new(), keepScope: Option.none, keptSites: KeptSites.create(0), keptGroups: KeptGroups.create(0), keeping: DefaultKeeping.none(), writtenElsewhere: false, slotBindings: SlotNames.create(0), resultWords: 0, chunk: ChunkState.none(), wipes: WipeList.create(0), retSlot: noSlot, errSlot: noSlot, retTerms: BlockIDList.create(0), throwTerms: BlockIDList.create(0), exitsEmitted: 0 as Count, mergeConds: Array.create(0), failing: noFailure, numbers: NumberNotes.new(), copyables: table.IntMap.new(), constantRuns: ast.ConstantRuns.new(), inStored: false, taken: Option.none}
 	end 'new'
 
 	function handlerAt(at Count) returns borrowed TryHandler
@@ -560,6 +606,10 @@ type Lowerer
 	function scopeAt(at Count) returns borrowed Scope
 		return try scopes.get(at) otherwise panic("Lowerer.scopes: an index past the end")
 	end 'scopeAt'
+
+	function keptGroupAt(at Count) returns borrowed KeptGroup
+		return try keptGroups.get(at) otherwise panic("Lowerer.keptGroups: an index past the end")
+	end 'keptGroupAt'
 
 	function slotAreaAt(at Count) returns borrowed Index
 		return try slotAreas.get(at) otherwise panic("Lowerer.slotAreas: an index past the end")

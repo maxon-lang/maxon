@@ -958,7 +958,8 @@ type-parameter type has one owner; every other access is a borrow that cannot ou
   statement makes and drops (`check.temporaryIn`). A binding to a borrowed result keeps instead each value its statement
   makes that it lends from through a fallback, and each constant read there that is built where it is read, no datum of
   the executable (`check.keepValue`, `ast.keptValue`): the value lives until the binding's block ends or, for a `var`,
-  until the statement runs again and has made its new value. A var bound to a borrowed result that is declared in that
+  until the statement runs again and has made its new value. Every way out of that block ends it, an exit written above the
+  statement that a later pass of a loop takes included (`ir.KeptGroup`). A var bound to a borrowed result that is declared in that
   block or inside it may be given a place in the value (`check.madeWithin`), and the statement's next run ends it there
   (`check.endKept`), so a use after that is `E3186`; one declared outside the block, which outlives the value, is `E3927`,
   and so is the statement's new value where it may lie in the value the run before kept, through what holds it (the var

@@ -527,6 +527,18 @@ enum SecondUse
 	read
 end 'SecondUse'
 
+// KeptExit is how the last pass of viewKeptCase's loop leaves the block of the vars: at its end, or above the statement that
+// keeps, by a return or by a break or a continue of a loop around the block.
+enum KeptExit
+	atEnd
+	returns
+	breaksAround
+	continuesAround
+end 'KeptExit'
+
+// lastKeptPass is the last pass of viewKeptCase's loop, which two that run the statement come before.
+let lastKeptPass = 2 as Count
+
 // HeldShape is where a case reads a place that a later operand of the same expression or statement moves or replaces.
 enum HeldShape
 	behindText
@@ -788,16 +800,33 @@ end 'viewInnerCase'
 
 // viewKeptCase gives a var view a place in the value that another var's lent try keeps from its fallback, a Shelf made
 // there, and runs that statement again in a loop, which ends the value: the view read after that is E3186, which breaks
-// where the try fell back.
+// where the try fell back. The last pass may leave the vars' block by an exit written above the statement, which ends what
+// the pass before it kept.
 function viewKeptCase(d CaseDraw, calm bool) returns CaseText
 	let index = nameIndex(d.fails)
 	var body = ["{kwLet} shelf = Shelf.make(pick)", "{kwVar} w = {tried("shelf.name({index})", fallback: keptShelf("pick"))}", "{kwVar} v = {copiedIf("w.trim()", calm: calm)}"]
-	var loop = ["w = {tried("shelf.name({index})", fallback: keptShelf("i"))}"]
+	var rng = Rand.new(d.parts)
+	let leaving = try KeptExit.allCases.get(rng.pick(KeptExit.allCases.count())) otherwise panic("fuzz: a draw past the exits")
+	let leaves = match leaving 'leaving'
+		atEnd gives StringList.create(0)
+		returns gives [kwReturn.clone()]
+		breaksAround gives ["{kwBreak} 'around'"]
+		continuesAround gives ["{kwContinue} 'around'"]
+	end 'leaving'
+	var loop = StringList.create(0)
+	for exit in leaves 'exit'
+		loop.push("{kwIf} i == {lastKeptPass} {kwThen} {exit}")
+	end 'exit'
+	loop.push("w = {tried("shelf.name({index})", fallback: keptShelf("i"))}")
 	if d.readsAfter then loop.push(readText("v"))
 	loop.push("v = {copiedIf("w.trim()", calm: calm)}")
 	loop.push(readText("v"))
-	body.append(labelled("{kwFor} i {kwIn} 0 {kwUpto} 2", label: "loop", body: loop))
-	var out = CaseText.make(body, facts: "{failsText(d.fails)}{writtenText(d.readsAfter, what: "read before the view is given another")}")
+	body.append(labelled("{kwFor} i {kwIn} 0 {kwTo} {lastKeptPass}", label: "loop", body: loop))
+	if leaving == KeptExit.breaksAround or leaving == KeptExit.continuesAround 'around'
+		body = labelled("{kwFor} _ {kwIn} 0 {kwUpto} 2", label: "around", body: body)
+	end 'around'
+	let left = "" if leaving == KeptExit.atEnd else ", left by an exit above the statement ({leaving.name})"
+	var out = CaseText.make(body, facts: "{failsText(d.fails)}{writtenText(d.readsAfter, what: "read before the view is given another")}{left}")
 	out.judged(d.readsAfter, broken: d.readsAfter and d.fails, code: diag.errExclusivity, shown: freedKinds())
 	return out
 end 'viewKeptCase'
