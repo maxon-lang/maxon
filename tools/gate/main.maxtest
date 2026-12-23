@@ -21,9 +21,6 @@ function launchCommands() returns Commands
 	return all
 end 'launchCommands'
 
-// noSeedAnswer is what tools/gate.sh says to every command but `suites` on a host with no seed (arm64 Linux).
-let noSeedAnswer = "has no seed to build tools/gate/ with"
-
 function launchArguments(command StringArray, args StringArray) returns StringArray
 	var all = StringArray.create(0)
 	for (i, word) in command.enumerated() 'words'
@@ -42,26 +39,9 @@ function launched(dir String, command StringArray, args StringArray) returns sys
 	end 'unstarted'
 end 'launched'
 
-// hostHasSeed is whether the host has a seed, which the launchers build the gate with.
-function hostHasSeed() returns bool
-	return hosts.fixtureTargets().hasSeed(hosts.target())
-end 'hostHasSeed'
-
-// expectNoSeedAnswer holds every launcher of a host with no seed to its refusal of the words.
-function expectNoSeedAnswer(args StringArray)
-	for command in launchCommands() 'commands'
-		let out = launched(repositoryRoot, command: command, args: args)
-		if not out.exitedWith(1) or not out.output.contains(noSeedAnswer) then panic("{command.joined(separator: " ")} {args.joined(separator: " ")} on {hosts.target()}, which has no seed: {out.ending}\n{out.output}")
-	end 'commands'
-end 'expectNoSeedAnswer'
-
 test 'a path in a flag that the gate resolves reaches it whole through every launcher'
 	var args = StringArray.create(0)
 	args.push("selfargs")
-	if not hostHasSeed() 'unseeded'
-		expectNoSeedAnswer(args)
-		return
-	end 'unseeded'
 	let compiler = try hosts.fixtureTargets().seedPath(hosts.target()) otherwise panic("{hosts.target()} has a seed and no path of it")
 	args.append([compiler.clone(), "maxon-bin"])
 	let directory = FilePath.joinedSpelling(try sys.absolute(repositoryRoot, path: "tools"), name: "a directory with spaces")
@@ -81,21 +61,19 @@ test 'a path in a flag that the gate resolves reaches it whole through every lau
 	end 'commands'
 end 'a path in a flag that the gate resolves reaches it whole through every launcher'
 
-// builtGate is the gate that a launcher builds, or that the lanes of a host with no seed run in, by its full path.
+// builtGate is the gate that a launcher builds, by its full path.
 function builtGate() returns String
 	return try sys.absolute(repositoryRoot, path: FilePath.joinedSpelling(compilers.binDirectory, name: "gate{hosts.executableSuffix()}")) otherwise (error) 'unnamed'
 		panic("{error.text()}")
 	end 'unnamed'
 end 'builtGate'
 
-// wordCommands are the ways to start the gate that hand it every word as it is: the launchers, on a host whose seed they build it with, then
-// the built gate itself, which they have built by then. `powershell` with no `-File` reads the words after the script's name
+// wordCommands are the launchers that hand the gate every word as it is, then the gate itself, built by then.
+// `powershell` with no `-File` reads the words after the script's name
 // as PowerShell of its own, which drops `--`, runs what follows a `;` and reports any failing exit as 1.
 function wordCommands() returns Commands
 	var all = Commands.create(0)
-	var launchers = Commands.create(0)
-	if hostHasSeed() then launchers = launchCommands()
-	for command in launchers 'commands'
+	for command in launchCommands() 'commands'
 		#if os(Windows)
 			if not command.contains("-File") then continue 'commands'
 		#endif
@@ -152,7 +130,6 @@ test 'gate locked gives the exit code of its program, whose output it passes on,
 	#else
 		let script = "echo '{lockedMarker}'; exit 3"
 	#endif
-	if not hostHasSeed() then expectNoSeedAnswer(["locked", "--", "sh", "-c", script.clone()])
 	for command in wordCommands() 'commands'
 		let out = lockedLaunched(command, script: script)
 		if not out.exitedWith(3) or not out.standardOutput.contains(lockedMarker) then panic("{command.joined(separator: " ")} locked: {out.ending}\n{out.output}")
@@ -368,8 +345,6 @@ function stagedLauncher(sets staged String) returns String
 end 'stagedLauncher'
 
 test 'a launcher builds the gate against the library of the seed release and refuses a release that staged none'
-	// A host with no seed builds no gate: the cases above hold what its launcher says.
-	if not hostHasSeed() then return
 	var staged as String
 	let tree = stagedLauncher(staged)
 	var gateWords = StringArray.create(0)
@@ -423,7 +398,6 @@ function startLauncher(tree String, command StringArray) returns StreamingSubpro
 end 'startLauncher'
 
 test 'a stale gate is built once across concurrent launchers even after a builder dies'
-	if not hostHasSeed() then return
 	var staged as String
 	let tree = stagedLauncher(staged)
 	try pauseStagedBuild(tree) otherwise (error) 'unmade'

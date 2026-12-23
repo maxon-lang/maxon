@@ -97,7 +97,7 @@ maxon run build                               # builds maxon-bin/.maxon/maxon (m
 The installed `maxon` compiles none of the tree: `maxon run build` starts the repository's launcher, which downloads
 the pinned seed from its public release and builds the compiler through it. The task shows the launcher's output as it
 runs. It needs only the system's own tools besides: Windows PowerShell on Windows, and `sh`, `bash`, `curl`, `tar`
-and `gzip` on Linux and macOS. No `gh`, no sign-in and no Git Bash. The seed is published for x64 Windows, x64 Linux and
+and `gzip` on Linux and macOS. No `gh`, no sign-in and no Git Bash. The seed is published for x64 Windows, x64 and arm64 Linux, and
 arm64 macOS. On Windows the checkout needs `core.longpaths=true`.
 
 Every command of the repository is a command of the gate, a Maxon program in `tools/gate/`: `.\tools\gate.ps1 <command>`

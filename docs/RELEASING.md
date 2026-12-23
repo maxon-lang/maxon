@@ -31,8 +31,8 @@ generator and runtime even where the seed's are older. The tree's `runtime/` and
 compilers after it, so they may use a new row, intrinsic or language form in the commit that adds it; `maxon-bin/` may use a
 library API only once a seed's library has it, and where the seed's library and the tree's differ in something it uses it writes
 both spellings, the seed's under `#if bootstrap(true)` and the tree's under `#else`, which the commit of the new pin
-trims to the tree's (a build by a seed is given `--bootstrap`). `tools/scripts/build-from-seed.sh` is the same build for every target, arm64 Linux
-included, where the gate has no seed. Scripts and workflows that name `maxon-bin/.maxon/maxon` find it there.
+trims to the tree's (a build by a seed is given `--bootstrap`). `tools/scripts/build-from-seed.sh` runs the same build on every native target.
+Scripts and workflows that name `maxon-bin/.maxon/maxon` find it there.
 
 ⭐ **The seed is frozen, not rolling.** A release does not change it: the seed changes when a commit moves
 `tools/scripts/seed-tag`, so a commit and the compiler that builds it travel together, and a published release can
@@ -182,7 +182,7 @@ empty cell, and a cell that holds several values is a comma list. Readers find a
 | Column | Holds |
 |---|---|
 | `target` | `<cpu>-<os>`, as `--target=` spells it |
-| `runner` | the GitHub runner that runs it natively, as `runs-on` of the workflows that matrix over its row. `-` makes it a cross target, which the `native` selector of `matrix.sh` leaves out (`wasm32-wasi` is one: no GitHub runner is that target, and its executables run through the vendored wasmtime on every native one) |
+| `runner` | the GitHub runner that runs it natively, as `runs-on` of the workflows that matrix over its row. Every native row has a seed and runs `fresh-clone` in CI. `-` makes it a cross target, which the `native` selector of `matrix.sh` leaves out (`wasm32-wasi` is one: no GitHub runner is that target, and its executables run through the vendored wasmtime on every native one) |
 | `executable` | the extension of its executables |
 | `archive` | the extension of its release archive |
 | `channels` | where a release ships it: `release`, `homebrew`, `install-sh`, `install-ps1`, `docker` |
@@ -200,7 +200,7 @@ The roles a row can hold:
 | `services` | the lane's runner runs every `ci.yml` job that is no target's lane (`lanes`, `scripts`, `cross-built-compiler`, `verdict`). Exactly one native row has it, and a workflow spells its runner as `runs-on: ` followed by the runner of that row |
 | `vscode-suite` | the lane runs the VS Code extension suite after its gate: on the Node version `vscode-extension/.node-version` names, `npm test` in `vscode-extension/`, under `xvfb-run` on Linux, where `npm run package` then builds the `.vsix` as the publish does, with `MAXON_E2E_COMPILER` set to the compiler its gate built |
 | `nightly-fuzz` | `nightly-fuzz.yml` fuzzes on the lane |
-| `cross-built-compiler` | the lane has no seed: its compiler is cross-built for the target, and its jobs (the `main` part and each item of its `gate-parts` cell, `gate suites --part=`) run on the lane's runner. Exactly one row has it (`matrix.sh list target native roles=cross-built-compiler`), and the gate reads it from the table too |
+| `cross-built-compiler` | CI and nightly fuzzing use a compiler cross-built for the target. Its CI jobs (the `main` part and each item of its `gate-parts` cell, `gate suites --part=`) run on the lane's runner. Exactly one row has it (`matrix.sh list target native roles=cross-built-compiler`), and the gate reads it from the table too |
 
 Workflows build their matrices with `tools/scripts/targets/matrix.sh`, which selects rows by `native`, `cross`
 or `COLUMN=VALUE`. `--columns A,B,...` emits only those columns, in that order. `--with NAME=A,B` crosses every

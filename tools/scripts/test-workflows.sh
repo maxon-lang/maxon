@@ -9,7 +9,7 @@
 # on the repository's workflows, it also runs itself on workflows that must be refused, and holds the nightly fuzz's jobs to their
 # measured times (tools/fuzzshards/times.tsv).
 #
-# Usage: tools/scripts/test-workflows.sh [<workflows directory>]
+# Usage: tools/scripts/test-workflows.sh [<workflows directory>|--fresh-clone]
 
 set -euo pipefail
 
@@ -42,6 +42,32 @@ fail() {
 field() {
 	awk -v kind="$1" '$1 == kind { $1 = ""; sub(/^ /, ""); print }'
 }
+
+check_fresh_clone() {
+	local ci=.github/workflows/ci.yml matrix=./tools/scripts/targets/matrix.sh lanes fresh expected actual line
+	local args=(json --columns target,runner native)
+	lanes="$(sed -n '/^  lanes:$/,/^  [^ ]/s/^ *//p' "$ci")"
+	fresh="$(sed -n '/^  fresh-clone:$/,/^  [^ ]/s/^ *//p' "$ci")"
+	for line in "fresh=\"\$($matrix ${args[*]})\"" 'echo "fresh=$fresh"' 'fresh: ${{ steps.matrix.outputs.fresh }}'; do
+		[[ "$lanes" == *$'\n'"$line"$'\n'* ]] || fail "$ci job lanes must publish every native target for fresh-clone: missing $line"
+	done
+	for line in 'matrix: ${{ fromJSON(needs.lanes.outputs.fresh) }}' 'runs-on: ${{ matrix.runner }}'; do
+		[[ "$fresh" == *$'\n'"$line"$'\n'* ]] || fail "$ci job fresh-clone must use the native matrix: missing $line"
+	done
+
+	actual="$("$matrix" "${args[@]}")"
+	expected="$("$matrix" list target,runner native | awk -F '\t' '{printf "%s{\"target\":\"%s\",\"runner\":\"%s\"}", NR == 1 ? "" : ",", $1, $2}')"
+	[ "$actual" = "{\"include\":[$expected]}" ] || fail "fresh-clone must run once per native row: $actual (expected $expected)"
+}
+
+if [ "$#" -eq 0 ] || [ "$workflows" = --fresh-clone ]; then
+	check_fresh_clone
+	if [ "$workflows" = --fresh-clone ]; then
+		[ "$failures" -eq 0 ] || exit 1
+		echo "test-workflows.sh: fresh-clone covers every native row"
+		exit 0
+	fi
+fi
 
 # The job `verdict` as it must read, with `checkout` at whatever version the repository pins it.
 verdict_job() {

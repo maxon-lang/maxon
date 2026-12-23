@@ -106,14 +106,14 @@ seed to reproducing itself (seed builds C1, C1 builds C2, C2 builds a C3 identic
 - **Under WSL**, on a checkout of a Windows drive, permission bits bind only where the mount records them (the `metadata` option of
   `/etc/wsl.conf`). Without it the permission-denial cases of `specs/directory.md` pass without exercising a denial, and CI's native
   Linux lane is the evidence for them.
-- **On Linux** (x64) and **on macOS** (arm64) the seed is `.bootstrap/maxon`, fetched the same way, and the gate is `./tools/gate.sh check`
-  (arm64 Linux has no gate seed: CI runs its lanes with a compiler another job cross-built): every script runs `gate check` (`./tools/gate.sh check`, `.\tools\gate.ps1 check`), which
+- **On Linux** (x64 and arm64) and **on macOS** (arm64) the seed is `.bootstrap/maxon`, fetched the same way, and the gate is `./tools/gate.sh check`
+  on each host. Every script runs `gate check` (`./tools/gate.sh check`, `.\tools\gate.ps1 check`), which
   holds the one list of steps (docs/COMPILER.md, "Building on Linux" and "Building on macOS"). A step is added or changed there, never
   in a script.
 - **CI** (`.github/workflows/ci.yml`, docs/COMPILER.md, "Continuous integration") takes every lane's target, runner and gate jobs from its row of
   `tools/scripts/targets/targets.tsv` (docs/RELEASING.md, "Targets are rows of `tools/scripts/targets/targets.tsv`"): no workflow spells a target or a runner. Each row with the role `gate` runs
   `./tools/gate.sh check` from its own seed as `--part=main` and as one job for each item of its `gate-parts` cell (`--part=fuzz`, `--part=cross`, `--part=specs`, `--part=run` or `--part=fuzz+cross`: a run of several parts joins them with `+`), at once, each with `--cap-minutes=<n>`, the one cap that every gate job has.
-  The row with `host-only-gate`, on GitHub's Windows runner, which has no WSL distribution or Mac, runs the lanes of x64 Windows alone (`.\tools\gate.ps1 check --host-only`). The row with `cross-built-compiler` has no seed: on every push its lanes
+  The row with `host-only-gate`, on GitHub's Windows runner, which has no WSL distribution or Mac, runs the lanes of x64 Windows alone (`.\tools\gate.ps1 check --host-only`). On every push the lanes of the `cross-built-compiler` row
   (`./tools/gate.sh suites <compiler> --part=<part>`, as `main` and one job for each item of its `gate-parts` cell, at once) run natively on GitHub's arm64 Linux runner, on a compiler another job cross-built.
 - **A landing on `main` is `.\tools\gate.ps1 land`** (`./tools/gate.sh land`) (docs/COMPILER.md, "Tests"; `.claude/skills/land`): a rebase onto main, the focused gate
   on the rebased branch, then a fast-forward push: origin refuses it when main moved (that refusal is what makes agents on

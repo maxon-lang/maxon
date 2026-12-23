@@ -23,19 +23,13 @@ test 'a cache-off environment keeps the other variables and replaces the cache v
 end 'a cache-off environment keeps the other variables and replaces the cache variable'
 
 // The seed a tree is built with. A directory under the system's temporary one holds a tree that pins the release seed-a and a
-// stand-in for the repository's seed, and the test removes it. The tree is staged for a target that has a seed, named, so that
-// the tests run alike on a host that has none.
+// stand-in for the repository's seed, and the test removes it.
 
 let standInContent = "not a compiler"
 
 let pinnedRelease = "seed-a"
 
-let stagedTarget = "x64-linux"
-
-// unseededTarget is a target that the table gives no seed.
-function unseededTarget(table hosts.Targets) returns String
-	return (try table.crossBuilt.get(0) otherwise panic("the table gives every target a seed")).clone()
-end 'unseededTarget'
+let stagedTarget = "arm64-linux"
 
 function recordOf(release String) returns String
 	return "{release} {stagedTarget}\n"
@@ -296,14 +290,18 @@ end 'a pin moved after the seed was given, as by a rebase, is read again and its
 // noSeedRefusal is what the host is told for a target that has no seed.
 function noSeedRefusal(table hosts.Targets, target String) returns String
 	_ = try table.seedPath(target) otherwise (error) 'refused'
+		if not error.text().contains(target) then panic("the refusal does not name the target: {error.text()}")
+		for supported in table.all 'native'
+			if not error.text().contains(supported) then panic("the refusal omits {supported}: {error.text()}")
+		end 'native'
 		return error.text().clone()
 	end 'refused'
 	panic("{target} was given a seed")
 end 'noSeedRefusal'
 
 // seedForRefusal is what seedFor says to the tree, which it must refuse.
-function seedForRefusal(tree String) returns String
-	_ = try seedFor(repositoryRoot, tree: tree, table: hosts.fixtureTargets()) otherwise (error) 'refused'
+function seedForRefusal(tree String, table hosts.Targets) returns String
+	_ = try seedFor(repositoryRoot, tree: tree, table: table) otherwise (error) 'refused'
 		return error.text().clone()
 	end 'refused'
 	panic("{tree} was given a seed")
@@ -326,11 +324,6 @@ end 'libraryRootOf'
 
 test 'the seed builds C1 against the library of its release, and C1 builds C2 against the tree, however its path is spelled'
 	let table = hosts.fixtureTargets()
-	if not table.hasSeed(hosts.target()) 'unseeded'
-		let said = seedForRefusal(repositoryTree)
-		if said != noSeedRefusal(table, target: hosts.target()) then panic("the repository on a host with no seed is told {said}")
-		return
-	end 'unseeded'
 	let pin = try pinnedSeedRelease(repositoryRoot) otherwise panic("no {seedPinFile}")
 	let staged = try table.librarySeedPath(hosts.target(), release: pin) otherwise panic("{hosts.target()} has a seed and no staging of its library")
 	let release = try sys.absolute(repositoryRoot, path: try sys.directoryOf(staged)) otherwise panic("no absolute path")
@@ -345,22 +338,28 @@ test 'the seed builds C1 against the library of its release, and C1 builds C2 ag
 end 'the seed builds C1 against the library of its release, and C1 builds C2 against the tree, however its path is spelled'
 
 test 'a tree on a host with no seed is refused'
-	let table = hosts.fixtureTargets()
-	if table.hasSeed(hosts.target()) then return
+	var native = StringArray.create(0)
+	for target in hosts.fixtureTargets().all 'targets'
+		if target != hosts.target() then native.push(target.clone())
+	end 'targets'
+	let table = hosts.Targets.of(native, crossBuilt: StringArray.create(0))
+	let refusal = noSeedRefusal(table, target: hosts.target())
+	let repository = seedForRefusal(repositoryTree, table: table)
+	if repository != refusal then panic("the repository on a host with no seed is told {repository}")
 	let staged = Staged.make(seedPinFile, rootRecord: recordOf("seed-b"), ownRecord: "")
-	let said = seedForRefusal(staged.tree)
+	let said = seedForRefusal(staged.tree, table: table)
 	staged.remove()
-	if said != noSeedRefusal(table, target: hosts.target()) then panic("a tree on a host with no seed is told {said}")
+	if said != refusal then panic("a tree on a host with no seed is told {said}")
 end 'a tree on a host with no seed is refused'
 
 test 'a target with no seed is refused, and no tree is given one for it'
 	let table = hosts.fixtureTargets()
-	let unseeded = unseededTarget(table)
-	if table.hasSeed(unseeded) then panic("{unseeded} has a seed")
-	let said = noSeedRefusal(table, target: unseeded)
-	if not said.contains(unseeded) then panic("the refusal does not name the target: {said}")
-	let told = refusalFor(seedPinFile, rootRecord: recordOf(pinnedRelease), target: unseeded)
-	if told != said then panic("the tree was refused with {told}")
+	for unseeded in ["unknown-linux", "wasm32-wasi"] 'unsupported'
+		if table.hasSeed(unseeded) then panic("{unseeded} has a seed")
+		let said = noSeedRefusal(table, target: unseeded)
+		let told = refusalFor(seedPinFile, rootRecord: recordOf(pinnedRelease), target: unseeded)
+		if told != said then panic("the tree was refused with {told}")
+	end 'unsupported'
 end 'a target with no seed is refused, and no tree is given one for it'
 
 // stagedSeedOf has the staged tree's copy of its seed beside the library of the release it pins given after the fetches the fetcher

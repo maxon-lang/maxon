@@ -1,7 +1,7 @@
 # The gate on the hosts GitHub runs. Each lane's target, runner and gate jobs are its row of tools/scripts/targets/targets.tsv, which
 # the job `lanes` reads: every row with the role `gate` runs `gate check --part=main` in one job and each item of its `gate-parts` cell
 # in another, at once; a row with `host-only-gate` passes `--host-only` (the runner has no WSL distribution or Mac, and the run names
-# each step it leaves out); the row with `cross-built-compiler` has no seed, and runs natively the lanes of a compiler that another job
+# each step it leaves out); the row with `cross-built-compiler` runs natively the lanes of a compiler that another job
 # cross-built, `gate suites --part=main` in one job and each item of its `gate-parts` cell in another (docs/COMPILER.md,
 # "Continuous integration"). Every job's tools/gate.ps1 or tools/gate.sh fetches the seed that
 # tools/scripts/seed-tag pins from its public URL (tools/scripts/fetch-seed.ps1, tools/scripts/fetch-seed.sh) into .bootstrap/ before
@@ -42,6 +42,7 @@ jobs:
       main: ${{ steps.matrix.outputs.main }}
       parts: ${{ steps.matrix.outputs.parts }}
       crossbuilt: ${{ steps.matrix.outputs.crossbuilt }}
+      fresh: ${{ steps.matrix.outputs.fresh }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -54,6 +55,7 @@ jobs:
         id: matrix
         run: |
           cap=40
+          fresh="$(./tools/scripts/targets/matrix.sh json --columns target,runner native)"
           main="$(./tools/scripts/targets/matrix.sh json --columns target,runner,roles --with part=main --with cap=$cap native roles=gate)"
           parts="$(./tools/scripts/targets/matrix.sh json --columns target,runner,roles --each part=gate-parts --with cap=$cap native roles=gate)"
           crossmain="$(./tools/scripts/targets/matrix.sh json --columns target,runner,roles --with part=main --with cap=$cap native roles=cross-built-compiler)"
@@ -63,6 +65,7 @@ jobs:
             echo "main=$main"
             echo "parts=$parts"
             echo "crossbuilt=$crossbuilt"
+            echo "fresh=$fresh"
           } >> "$GITHUB_OUTPUT"
 
   # The tests of the scripts that run once, whatever the lanes.
@@ -250,7 +253,7 @@ jobs:
     needs: lanes
     strategy:
       fail-fast: false
-      matrix: ${{ fromJSON(needs.lanes.outputs.main) }}
+      matrix: ${{ fromJSON(needs.lanes.outputs.fresh) }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     steps:
@@ -293,7 +296,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "the built compiler exited with $LASTEXITCODE" }
           if ((& $hello) -ne 'Hello, world!') { throw 'the built compiler''s program did not print Hello, world!' }
 
-  # The compiler for the lane with no seed. It does not wait for the gate: the workflow fails if the gate does.
+  # The cross-build can run alongside the gate. Either failure fails the workflow.
   cross-built-compiler:
     uses: ./.github/workflows/cross-built-compiler.yml
 
@@ -318,7 +321,7 @@ jobs:
       # SHA-512 take the hardware path (runtime/sha512.maxon) or the software one here.
       - name: SHA-512 instructions
         run: grep -o -m1 -w sha512 /proc/cpuinfo || echo "no sha512"
-      # The compiler's own suites, the library through code generation for every target, the debug info (with the fault line of a program of this lane's target), the spec tests, and the corpus and the behaviours reruns for this lane's target run natively (tools/gate/suites, crossBuiltLanes); no gate lane uses an emulator. The compiler of the suites builds tools/gate/, as this host has no seed.
+      # The host seed builds the gate. The suites exercise the downloaded compiler on its target.
       - name: Lanes, the part ${{ matrix.part }}
         run: ./tools/gate.sh suites bin/maxon --part=${{ matrix.part }} --cap-minutes=${{ matrix.cap }}
 

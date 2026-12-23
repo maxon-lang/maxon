@@ -2,7 +2,9 @@
 #
 # Tests for the seed slot contract (`tools/scripts/fetch-seed.sh`, `tools/scripts/lib/seed.sh`,
 # `tools/scripts/build-from-seed.sh`): stages dummy archives under the system temp directory
-# and never touches `.bootstrap/`.
+# and touches only temporary checkouts' `.bootstrap/`.
+#
+# Usage: tools/scripts/test-seed-slot.sh [--launcher]
 
 set -euo pipefail
 
@@ -24,8 +26,66 @@ assert_no_stage() {
 	[ ! -e "$slot$SeedLockSuffix" ] || fail "$label left $slot$SeedLockSuffix behind"
 }
 
+mirror_base() {
+	local path="$1"
+	if [ "$MAXON_HOST_IS_WINDOWS" = 1 ]; then
+		path="/$(cygpath -m "$path")"
+	fi
+	printf 'file://%s' "$path"
+}
+
+stage_repo() {
+	local root="$1" tag="$2"
+	mkdir -p "$root/tools/scripts" "$root/tools/gate"
+	cp tools/gate.sh "$root/tools/"
+	cp tools/scripts/fetch-seed.sh tools/scripts/build-from-seed.sh "$root/tools/scripts/"
+	cp -R tools/scripts/lib tools/scripts/targets "$root/tools/scripts/"
+	printf '%s\n' "$tag" > "$root/tools/scripts/seed-tag"
+}
+
+check_launcher() {
+	local tag="$1" mock="$work/mock" mirror="$work/linux" cpu root output target
+	mkdir -p "$mock"
+	printf '%s\n' '#!/bin/sh' 'case "$1" in -s) echo Linux ;; -m) echo "$TEST_CPU" ;; *) exit 1 ;; esac' > "$mock/uname"
+	# Git Bash and macOS have no Linux flock. Each invocation has a private checkout.
+	printf '%s\n' '#!/bin/sh' 'exit 0' > "$mock/flock"
+	chmod +x "$mock/uname" "$mock/flock"
+	printf '%s\n' '#!/bin/sh' 'set -eu' \
+		'if [ "${0##*/}" = gate ]; then echo "dispatched $*"; exit 0; fi' \
+		'echo "builder $0 cache=$MAXON_RUN_CACHE_ROOT $*"' \
+		'cp "$0" bin/gate' > "$work/builder"
+	stage_dummy_dist "$mirror/$tag" "$tag" arm64-linux linux "$MaxonLibraryDirectories" "$work/builder"
+
+	for cpu in aarch64 arm64 unknown; do
+		root="$work/linux-$cpu"
+		stage_repo "$root" "$tag"
+		if output="$(PATH="$mock:$PATH" TEST_CPU="$cpu" MAXON_DOWNLOAD_BASE="$(mirror_base "$mirror")" sh "$root/tools/gate.sh" build 2>&1)"; then
+			[ "$cpu" != unknown ] || fail "an unsupported Linux host started the gate"
+			assert_contains "$output" "lib-$tag-arm64-linux/maxon cache=off" "$cpu staged builder"
+			assert_contains "$output" "build tools/gate" "$cpu built gate"
+			assert_contains "$output" "--bootstrap" "$cpu seed flags"
+			assert_eq "${output##*$'\n'}" "dispatched build" "$cpu dispatched build"
+			assert_eq "$(seed_read_record "$root/.bootstrap/maxon")" "$tag arm64-linux" "$cpu slot"
+		else
+			[ "$cpu" = unknown ] || fail "Linux $cpu failed to launch: $output"
+			assert_contains "$output" "unsupported host: unknown-linux" "unsupported host"
+			for target in $MaxonTargets; do
+				assert_contains "$output" "$target" "supported seed targets"
+			done
+			[ ! -e "$root/.bootstrap" ] || fail "an unsupported host touched the seed slot"
+		fi
+	done
+}
+
 temp_make dir test-seed-slot
 work="$TempMade"
+
+tag_a="seed-2026-01-01-aaaaaaaaaaaa"
+check_launcher "$tag_a"
+if [ "${1:-}" = --launcher ]; then
+	echo "test-seed-slot.sh: launcher cases passed"
+	exit 0
+fi
 
 host_target="$(maxon_host_target)"
 exe_ext="$(maxon_target_exe_ext "$host_target")"
@@ -40,7 +100,6 @@ for candidate in $MaxonTargets; do
 done
 [ -n "$other_target" ] || fail "could not find a second target besides $host_target"
 
-tag_a="seed-2026-01-01-aaaaaaaaaaaa"
 tag_b="seed-2026-01-02-bbbbbbbbbbbb"
 
 stage_dummy_dist "$work/dist-a" "$tag_a" "$host_target" "seed-a"
@@ -237,11 +296,7 @@ cp "$work/dist-bad-sum/"* "$mirror/$tag_b/"
 printf '#!/bin/sh\necho gh was run >> "%s"\nexit 99\n' "$work/gh-ran" > "$work/no-gh/gh"
 chmod +x "$work/no-gh/gh"
 
-mirror_url="$mirror"
-if [ "$MAXON_HOST_IS_WINDOWS" = 1 ]; then
-	mirror_url="/$(cygpath -m "$mirror")"
-fi
-mirror_url="file://$mirror_url"
+mirror_url="$(mirror_base "$mirror")"
 
 download_slot="$work/download/maxon$exe_ext"
 PATH="$work/no-gh:$PATH" MAXON_DOWNLOAD_BASE="$mirror_url" bash tools/scripts/fetch-seed.sh "$tag_a" --output="$download_slot" --if-stale > "$work/download.log" 2>&1 \
@@ -435,10 +490,7 @@ other_err="$(bash tools/scripts/fetch-seed.sh "$tag_a" "$other_target" --from="$
 assert_contains "$other_err" "--output=" "non-host target refusal names --output"
 
 fake_repo="$work/fake-repo"
-mkdir -p "$fake_repo/tools/scripts"
-cp tools/scripts/fetch-seed.sh tools/scripts/build-from-seed.sh "$fake_repo/tools/scripts/"
-cp -R tools/scripts/lib tools/scripts/targets "$fake_repo/tools/scripts/"
-printf '%s\n' "$tag_a" > "$fake_repo/tools/scripts/seed-tag"
+stage_repo "$fake_repo" "$tag_a"
 if [ "$MAXON_HOST_IS_WINDOWS" = 1 ]; then
 	git -C "$fake_repo" init -q
 	git -C "$fake_repo" config core.longpaths true

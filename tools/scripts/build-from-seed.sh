@@ -2,8 +2,8 @@
 #
 # Build this tree's compiler from the pinned seed at `.bootstrap/maxon` (`tools/scripts/seed-tag`, placed by
 # `tools/scripts/fetch-seed.sh`): the seed builds `C1` against its release's own `runtime/` and `stdlib/`, and `C1` builds
-# the compiler into `maxon-bin/.maxon/` against the tree's, as `gate build` does. Prints the result's `maxon version`. It is the one build of the compiler that runs on every
-# target, arm64 Linux included, where the gate has no seed: the seed also builds `tools/gate/` so that the arguments of
+# the compiler into `maxon-bin/.maxon/` against the tree's, as `gate build` does. Prints the result's `maxon version`.
+# The seed also builds `tools/gate/` so that the arguments of
 # both builds are the gate's own (`gate selfargs`: the version defines of HEAD and `--hash-env`), and the version the
 # compiler reports is the one derived from the ref (a tag `v<version>` or a branch `release/<version>`).
 #
