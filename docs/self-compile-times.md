@@ -1333,6 +1333,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-23 05:27:34 | a116b7dc | Pin the modules of same-named types in interface conformance errors | 369564 | 6437 | 7291 | 7305 | 16802980 | 1510.3 | 1576.1 | eric-pc x64-windows | busy machine | 4837 | 90231 | 1.7 | 3.6 | 0.4 | 17417 | — |
 | 2026-12-23 05:34:15 | 95915556 | A key checked, or an index proven, in a call's own argument is known as one bound by a let | 369636 | 6575 | 7555 | 7472 | 16805220 | 1508.1 | 1575.4 | eric-pc x64-windows | C2 +14.7% since a255eb91, Cached +28.3% since a255eb91, Peak MB +2.7% since 9fc50c13, Lint +9.5% since 110dad17 | 4853 | 90231 | 2.7 | 1.6 | 0.9 | 17548 | — |
 | 2026-12-23 05:40:54 | c1b215c0 | Infer a generic union instance for fromName as for a payload-free case | 369946 | 6592 | 8236 | 7464 | 16816676 | 1509.5 | 1576.3 | eric-pc x64-windows | C2 +14.5% since a255eb91, Cached +28.9%, Peak MB +2.7% since 9fc50c13, Lint +9.6% since 110dad17 | 4880 | 90231 | 1.4 | 0.7 | 0.7 | 17566 | — |
+| 2026-12-23 05:45:03 | 68d23408 | A program holds only the parts of the runtime it can reach | 370194 | 7075 | 8019 | 8061 | 16824996 | 1512.3 | 1578.9 | eric-pc x64-windows | busy machine | 4827 | 90332 | 24.7 | 2.8 | 1.9 | 18195 | — |
 
 ## Accepted rises
 
@@ -1837,6 +1838,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-23 05:27:34 | a116b7dc | eric-pc x64-windows | 6 | 81404696 | 11174.1 | 13312 | 1208.4 | 2.022 | 2.20 | 1.85 | — | 59799395 | 2.027 |
 | 2026-12-23 05:34:15 | 95915556 | eric-pc x64-windows | 6 | 81412394 | 11174.4 | 13171 | 1208.4 | 2.022 | 2.07 | 1.82 | — | 59801773 | 2.027 |
 | 2026-12-23 05:40:54 | c1b215c0 | eric-pc x64-windows | 6 | 81412455 | 11174.4 | 13218 | 1213.2 | 2.022 | 2.03 | 1.82 | — | 59801830 | 2.027 |
+| 2026-12-23 05:45:03 | 68d23408 | eric-pc x64-windows | 6 | 81439414 | 11175.8 | 13812 | 1207.3 | 2.022 | 2.31 | 1.88 | — | 59801857 | 2.027 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
