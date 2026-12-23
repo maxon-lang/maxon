@@ -11,7 +11,7 @@ one `- ` bullet each: the change, then an indented `Fix:` line saying how to put
 `## Unreleased`, when present, holds the breaking changes of the release being prepared and takes the
 release's version as its heading when the release is cut.
 
-## 0.7.0 — 2026-12-22
+## 0.7.0 — 2026-12-23
 
 This release brings back what 0.6.0 left out: the language server and the VS Code features that need it, the debug adapter and
 the MCP server, the debugger on Linux and macOS, WebAssembly output, the sanitizer, coverage, profiling and `maxon lint`.
@@ -954,10 +954,9 @@ it, so its first build with this release reports none of the changes below. `max
   current elements inside a loop that keeps them in registers.
 - A build from the build cache could accept a program that `maxon check` refuses, as when an edit in one module stopped a
   function from panicking: the executable then died on an illegal instruction.
-- A build from the build cache could keep another module's old copy of a declaration's stored code after an edit of it, and then
-  compute with an old value or name an old line: a value on a later line of a header whose default holds a `match` or a block,
-  the line (`__line__`, a panic's) in a block of a constant's, a static `let`'s or a default's closure, and the line in the raw
-  value of an enum's or a union's case. 0.6.0 has the fault too.
+- A build from the build cache could keep the old line that another module's stored code names (`__line__`, a panic's) after an
+  edit above it, and so give another answer than a build without the cache: in a block of a constant's, a static `let`'s or a
+  default's closure, and in the raw value of an enum's or a union's case.
 - A build from the build cache could keep a sender's old code when an edit made a message of another module start or stop
   deferring its reply with `reply.later()`: the program then stopped with a deadlock, or its `await` gave an empty value.
 - In a loop, a `let` or `var` bound to an interface value that a function lent back (`returns borrowed`), alone or in a

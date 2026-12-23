@@ -1,7 +1,7 @@
 ---
 title: Maxon 0.7.0
 description: Release notes for Maxon 0.7.0 — what changed in the compiler and standard library.
-date: 2026-12-22
+date: 2026-12-23
 tags:
   - release
 excerpt: Maxon 0.7.0 is out. Here's what changed.
@@ -953,6 +953,9 @@ it, so its first build with this release reports none of the changes below. `max
   current elements inside a loop that keeps them in registers.
 - A build from the build cache could accept a program that `maxon check` refuses, as when an edit in one module stopped a
   function from panicking: the executable then died on an illegal instruction.
+- A build from the build cache could keep the old line that another module's stored code names (`__line__`, a panic's) after an
+  edit above it, and so give another answer than a build without the cache: in a block of a constant's, a static `let`'s or a
+  default's closure, and in the raw value of an enum's or a union's case.
 - A build from the build cache could keep a sender's old code when an edit made a message of another module start or stop
   deferring its reply with `reply.later()`: the program then stopped with a deadlock, or its `await` gave an empty value.
 - In a loop, a `let` or `var` bound to an interface value that a function lent back (`returns borrowed`), alone or in a
