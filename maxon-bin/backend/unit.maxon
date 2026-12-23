@@ -364,9 +364,15 @@ export type CodeSection
 	// what the calls it makes take, when stackKnown: the frame of a compiled function and what it pushes for a call.
 	export var stackBytes as Count
 	export var stackKnown as bool
+	// pushedBytes is the part of stackBytes that the code takes below its frame for a call, which its callees' frames start
+	// under: x64's pushed arguments. A stack depth of the section itself starts above them.
+	export var pushedBytes as Count
+	// neverReturns says that control never goes back to the caller. False wherever that is not known, which counts as
+	// coming back: a stack depth may then count too much, never too little.
+	export var neverReturns as bool
 
 	export static function make(code Count, symbolFixups Count, dataFixups Count, importFixups Count, alignment Count, preemptible bool, kind SectionKind, steps Count) returns CodeSection
-		return CodeSection{code: code, symbolFixups: symbolFixups, dataFixups: dataFixups, importFixups: importFixups, alignment: alignment, preemptible: preemptible, kind: kind, steps: steps, stackBytes: 0, stackKnown: false}
+		return CodeSection{code: code, symbolFixups: symbolFixups, dataFixups: dataFixups, importFixups: importFixups, alignment: alignment, preemptible: preemptible, kind: kind, steps: steps, stackBytes: 0, stackKnown: false, pushedBytes: 0, neverReturns: false}
 	end 'make'
 end 'CodeSection'
 
@@ -892,6 +898,18 @@ export type CodeUnit
 		(try sections.get(last) otherwise panic("sections: index out of range")).stackBytes = bytes
 		(try sections.get(last) otherwise panic("sections: index out of range")).stackKnown = true
 	end 'setSectionStack'
+
+	// setSectionPushes says how much of what setSectionStack counts lies below the frame, for a call.
+	export function setSectionPushes(mutates self, bytes Count)
+		let last = self.lastSection()
+		(try sections.get(last) otherwise panic("sections: index out of range")).pushedBytes = bytes
+	end 'setSectionPushes'
+
+	// setSectionNeverReturns says that the code of the section begun last never goes back to its caller.
+	export function setSectionNeverReturns(mutates self)
+		let last = self.lastSection()
+		(try sections.get(last) otherwise panic("sections: index out of range")).neverReturns = true
+	end 'setSectionNeverReturns'
 
 	// sectionOffset is how far the code written next is from the start of the section begun last.
 	function sectionOffset() returns Count

@@ -265,7 +265,6 @@ function aesRoundsOf(bytes Count, keyBytes AesRoundKeyBytes) returns AesRounds
 	if bytes == (aesMediumRounds + 1) * keyBytes then return aesMediumRounds
 	if bytes == (aesLongRounds + 1) * keyBytes then return aesLongRounds
 	runtimeFatal(cryptoWrongSize)
-	return aesShortRounds
 end 'aesRoundsOf'
 
 // cryptoRequireSpan ends the program unless the bytes from at lie inside the byte array.
@@ -345,12 +344,8 @@ function aesExpandKey(schedule Count, key Count)
 		rounds = aesLongRounds
 	end 'long' else if keyBytes != aesShortKeyBytes 'keySize'
 		runtimeFatal(cryptoWrongSize)
-		return
 	end 'keySize'
-	if collectionLength(schedule) != (rounds + 1) * aesRoundKeyPairBytes 'scheduleSize'
-		runtimeFatal(cryptoWrongSize)
-		return
-	end 'scheduleSize'
+	if collectionLength(schedule) != (rounds + 1) * aesRoundKeyPairBytes then runtimeFatal(cryptoWrongSize)
 	let encryption = collectionData(schedule)
 	aesExpandWords(encryption, key: collectionData(key), keyWords: keyWords, words: (rounds + 1) * aesWordBytes)
 	aesInverseKeys(encryption, rounds: rounds)
@@ -490,14 +485,8 @@ end 'aesCryptBlock'
 // in its 32 bits.
 function aesCtrXor(buffer Count, bufferAt Count, schedule Count, counterBlock Count, counterOffset Count, blocks Count)
 	let rounds = aesRoundsOf(collectionLength(schedule), keyBytes: aesRoundKeyPairBytes)
-	if collectionLength(counterBlock) != aesBlockBytes 'counterSize'
-		runtimeFatal(cryptoWrongSize)
-		return
-	end 'counterSize'
-	if blocks != 1 and blocks != 2 and blocks != 4 and blocks != aesCtrGroups 'group'
-		runtimeFatal(cryptoWrongSize)
-		return
-	end 'group'
+	if collectionLength(counterBlock) != aesBlockBytes then runtimeFatal(cryptoWrongSize)
+	if blocks != 1 and blocks != 2 and blocks != 4 and blocks != aesCtrGroups then runtimeFatal(cryptoWrongSize)
 	cryptoRequireSpan(buffer, at: bufferAt, bytes: aesBlocksBytes(blocks))
 	let counterData = collectionData(counterBlock)
 	let tail = __Raw.loadWord(counterData, offset: aesHalfBlockBytes)
@@ -765,10 +754,7 @@ end 'aesGhash'
 function aesGcmInitSpans(keyBlock Count, schedule Count, scheduleAt Count, scheduleCount Count)
 	let rounds = aesRoundsOf(scheduleCount, keyBytes: aesRoundKeyPairBytes)
 	let keyBytes = (rounds + 1) * aesBlockBytes
-	if collectionLength(keyBlock) != aesGcmTableBytes + keyBytes 'keyBlockSize'
-		runtimeFatal(cryptoWrongSize)
-		return
-	end 'keyBlockSize'
+	if collectionLength(keyBlock) != aesGcmTableBytes + keyBytes then runtimeFatal(cryptoWrongSize)
 	let table = collectionData(keyBlock)
 	let keys = __Raw.wrappingAdd(table, right: aesGcmTableBytes)
 	let scheduled = cryptoSpanData(schedule, at: scheduleAt, bytes: scheduleCount)
@@ -825,10 +811,7 @@ end 'aesGcmSealSpans'
 // branch on it; where it is not, the bytes written are zero. It wipes the pass's scratch as aesGcmSealSpans does.
 function aesGcmOpenSpans(output Count, outputAt Count, keyBlock Count, nonce Count, nonceAt Count, nonceCount Count, additionalData Count, additionalAt Count, additionalCount Count, sealed Count, sealedAt Count, sealedCount Count) returns bool
 	let source = cryptoSpanData(sealed, at: sealedAt, bytes: sealedCount)
-	if sealedCount < aesGcmTagBytes 'short'
-		runtimeFatal(cryptoWrongSize)
-		return false
-	end 'short'
+	if sealedCount < aesGcmTagBytes then runtimeFatal(cryptoWrongSize)
 	let length = sealedCount - aesGcmTagBytes
 	let region = cryptoOutputRegion(output, outputAt: outputAt, outputBytes: length, source: source, sourceBytes: sealedCount)
 	let right = aesGcmCore(region, source: source, length: length, keyBlock: keyBlock, nonce: cryptoSpanData(nonce, at: nonceAt, bytes: nonceCount), nonceBytes: nonceCount, additionalData: cryptoSpanData(additionalData, at: additionalAt, bytes: additionalCount), additionalBytes: additionalCount, opening: true)
@@ -840,10 +823,7 @@ end 'aesGcmOpenSpans'
 // the tag written over the 16 bytes from until, which must lie in the buffer, under the nonce's and the additional data's
 // spans. It wipes the pass's scratch as aesGcmSealSpans does.
 function aesGcmSealRangeSpans(buffer Count, from Count, until Count, keyBlock Count, nonce Count, nonceAt Count, nonceCount Count, additionalData Count, additionalAt Count, additionalCount Count)
-	if from > until or until > collectionLength(buffer) 'range'
-		runtimeFatal(cryptoWrongSize)
-		return
-	end 'range'
+	if from > until or until > collectionLength(buffer) then runtimeFatal(cryptoWrongSize)
 	cryptoRequireSpan(buffer, at: from, bytes: __Raw.wrappingAdd(__Raw.wrappingSub(until, right: from), right: aesGcmTagBytes))
 	let region = collectionPlace(buffer, index: from, elementBytes: byteBytes)
 	_ = aesGcmCore(region, source: region, length: __Raw.wrappingSub(until, right: from), keyBlock: keyBlock, nonce: cryptoSpanData(nonce, at: nonceAt, bytes: nonceCount), nonceBytes: nonceCount, additionalData: cryptoSpanData(additionalData, at: additionalAt, bytes: additionalCount), additionalBytes: additionalCount, opening: false)
@@ -856,7 +836,6 @@ end 'aesGcmSealRangeSpans'
 function aesGcmOpenRangeSpans(buffer Count, from Count, until Count, keyBlock Count, nonce Count, nonceAt Count, nonceCount Count, additionalData Count, additionalAt Count, additionalCount Count) returns bool
 	if from > until or until > collectionLength(buffer) or __Raw.wrappingSub(until, right: from) < aesGcmTagBytes 'range'
 		runtimeFatal(cryptoWrongSize)
-		return false
 	end 'range'
 	let region = collectionPlace(buffer, index: from, elementBytes: byteBytes)
 	let right = aesGcmCore(region, source: region, length: __Raw.wrappingSub(__Raw.wrappingSub(until, right: from), right: aesGcmTagBytes), keyBlock: keyBlock, nonce: cryptoSpanData(nonce, at: nonceAt, bytes: nonceCount), nonceBytes: nonceCount, additionalData: cryptoSpanData(additionalData, at: additionalAt, bytes: additionalCount), additionalBytes: additionalCount, opening: true)
@@ -887,7 +866,6 @@ function aesGcmCore(region Count, source Count, length Count, keyBlock Count, no
 	let keyBlockBytes = collectionLength(keyBlock)
 	if keyBlockBytes < aesGcmTableBytes or nonceBytes != aesGcmNonceBytes or length > aesGcmMaxMessageBytes 'sizes'
 		runtimeFatal(cryptoWrongSize)
-		return false
 	end 'sizes'
 	let rounds = aesRoundsOf(keyBlockBytes - aesGcmTableBytes, keyBytes: aesBlockBytes as AesRoundKeyBytes)
 	let table = collectionData(keyBlock)

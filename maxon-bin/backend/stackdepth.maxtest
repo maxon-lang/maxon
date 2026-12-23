@@ -1,0 +1,107 @@
+let depthRoot = "app::root"
+
+let depthReturns = "app::returns"
+
+let depthDies = "app::dies"
+
+let depthUnder = "app::under"
+
+let depthReturnsBytes = 64 as Count
+
+let depthDiesBytes = 4096 as Count
+
+let depthUnderBytes = 512 as Count
+
+// addSection gives u a function of its own section, which takes stack bytes, calls each of calls, and comes back to its
+// caller where returns says so.
+function addSection(mutates u CodeUnit, symbol String, stack Count, returns bool, calls StringArray)
+	u.beginSection(SectionKind.compiled)
+	u.defineFunction(symbol, instance: false)
+	for callee in calls 'calls'
+		u.asm.callSymbol(callee)
+	end 'calls'
+	u.asm.ret()
+	u.setSectionStack(stack)
+	if not returns then u.setSectionNeverReturns()
+end 'addSection'
+
+// depthGraph is a root that calls a function that comes back and one that never does, which the first calls too, so that
+// the deepest chain of all goes through the one that never comes back and on under it.
+function depthGraph() returns CodeUnit
+	var u = CodeUnit.new()
+	addSection(u, symbol: depthRoot, stack: 0, returns: true, calls: [depthReturns, depthDies])
+	addSection(u, symbol: depthReturns, stack: depthReturnsBytes, returns: true, calls: [depthDies])
+	addSection(u, symbol: depthDies, stack: depthDiesBytes, returns: false, calls: [depthUnder])
+	addSection(u, symbol: depthUnder, stack: depthUnderBytes, returns: true, calls: StringArray.create(0))
+	return u
+end 'depthGraph'
+
+// DepthLink is a link of one unit, marked from its first function, which is what the walk of the stack depths reads.
+type DepthLink
+	var units as LinkUnits
+	var links as LinkUnitList
+	var symbols as SymbolIds
+	var defined as LinkTargetList
+
+	static function of(u CodeUnit) returns DepthLink
+		var own = UnitList.create(0)
+		own.push(u.clone())
+		let units = LinkUnits.make(freeze(UnitList.create(0)), own: own)
+		var links = LinkUnitList.create(0)
+		links.push(newLinkUnit(units.at(0)))
+		links.get(0).firstID = 1
+		let ids = table.successor(units.at(0).codeSymbols.count())
+		var defined = LinkTargetList.filled(ids, value: LinkTarget.make(LinkTargetKind.linkUndefined, unit: 0, part: 0, offset: 0))
+		var symbols = SymbolIds.new()
+		var copies = InstanceCopies.make(false)
+		defineSymbols(links, units: units, index: 0, symbols: symbols, defined: defined, copies: copies)
+		var refusals = LinkRefusals.of(ast.TargetSystem.linux)
+		let start = (try defined.get(1) otherwise panic("the unit defines nothing")).clone()
+		markLive(links, units: units, symbols: symbols, defined: defined, start: start, refusals: refusals)
+		return DepthLink{units: units, links: links, symbols: symbols, defined: defined}
+	end 'of'
+
+	// rootDepth is the depth of the calls of the unit's first function, counting the chains of kind.
+	function rootDepth(kind StackDepthKind) returns Count
+		var depths = StackDepths.of(links, kind: kind)
+		return depths.below(links, units: units, defined: defined, unit: 0, section: 0)
+	end 'rootDepth'
+
+	function requireRoomOfAStop()
+		requireAsyncPreemptRoom(links, units: units, symbols: symbols, defined: defined)
+	end 'requireRoomOfAStop'
+end 'DepthLink'
+
+function expectDepths(u CodeUnit, label String)
+	let linked = DepthLink.of(u)
+	table.assertEqStr("{linked.rootDepth(StackDepthKind.everyChain)}", expected: "{depthReturnsBytes + depthDiesBytes + depthUnderBytes}", label: "{label}: every chain")
+	table.assertEqStr("{linked.rootDepth(StackDepthKind.returningChains)}", expected: "{depthReturnsBytes}", label: "{label}: the chains that come back")
+end 'expectDepths'
+
+test 'a chain that never comes back counts among every chain and not among those that come back'
+	expectDepths(depthGraph(), label: "a unit made now")
+	expectDepths(keptUnit(depthGraph()), label: "a kept unit")
+end 'a chain that never comes back counts among every chain and not among those that come back'
+
+// stopsPastRoomOption has the test below, in a second process of this executable, hold a stop whose fatal chain is past
+// its room to the link's bound, which ends that process.
+let stopsPastRoomOption = "stops-at-stop-room"
+
+function linkStopPastRoom()
+	let stub = ir.rtSymbol(ir.Rt.rtAsyncPreempt)
+	let parked = ir.rtSymbol(ir.Rt.rtAsyncPreempted)
+	var u = CodeUnit.new()
+	addSection(u, symbol: depthRoot, stack: 0, returns: true, calls: [stub.clone(), parked.clone()])
+	addSection(u, symbol: stub, stack: 0, returns: true, calls: StringArray.create(0))
+	addSection(u, symbol: parked, stack: 0, returns: true, calls: [depthDies])
+	addSection(u, symbol: depthDies, stack: table.successor(asyncPreemptStackBytes as Count), returns: false, calls: StringArray.create(0))
+	DepthLink.of(u).requireRoomOfAStop()
+end 'linkStopPastRoom'
+
+test 'the room of a stop of a green thread counts the chains that never come back'
+	if startedWith(stopsPastRoomOption) 'child'
+		linkStopPastRoom()
+		return
+	end 'child'
+	expectPanicOfSecondRun(stopsPastRoomOption, expected: "a stop of a green thread takes {table.successor(asyncPreemptStackBytes as Count)} bytes of its stack")
+end 'the room of a stop of a green thread counts the chains that never come back'

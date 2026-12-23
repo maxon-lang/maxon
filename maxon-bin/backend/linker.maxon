@@ -507,8 +507,9 @@ function link(units LinkUnits, entry String, choice SchedulerChoice, platform as
 	var image = buildImage(platform, layout: ImageLayout.make(sizes.code, constSize: constSize, dataSize: dataSize, entryOffset: codeOffset(links, t: start), pointers: pointers.clone(), signalTrampoline: trampoline), imports: imports.names, stamp: stamp)
 	var code = ByteArray.create(sizes.code, zeroed: false)
 	var parts = ImageParts.make(ByteArray.create(constSize), data: ByteArray.create(dataSize))
-	var depths = StackDepths.of(links)
-	requireAsyncPreemptRoom(links, units: units, symbols: symbols, defined: defined, depths: depths)
+	requireAsyncPreemptRoom(links, units: units, symbols: symbols, defined: defined)
+	// The words of a stack depth are what a wipe reaches down to, under calls that have all come back.
+	var depths = StackDepths.of(links, kind: StackDepthKind.returningChains)
 	let places = TablePlaces.make(tableAt, waitsAt: waitsAt, factsAt: factsAt, codeSize: sizes.code)
 	for i in 0 upto links.count() 'copy'
 		copyAndPatch(code, parts: parts, links: links, unit: i, u: units.at(i), defined: defined, image: image, imports: imports, places: places, arch: platform.arch, depths: depths, units: units, symbols: symbols)
@@ -967,27 +968,46 @@ function appendRange(mutates dest ByteArray, src ByteArray, begin Count, finish 
 	end 'each'
 end 'appendRange'
 
+// StackDepthKind is which chains of callees a stack depth counts.
+enum StackDepthKind
+	// everyChain is all of them: the most of the stack that code under the calls may run on.
+	everyChain
+	// returningChains leaves out a callee whose code never comes back (CodeSection.neverReturns), with all below it: the
+	// most of the stack that calls which have come back took.
+	returningChains
+end 'StackDepthKind'
+
 // StackDepths are, of each section of each unit of a link, the most of the stack that the calls its code makes may take
-// below its stack pointer, which a word of a stack depth asks for (__Raw.calleeStackDepth): each found once, by the sections
-// its symbol fixups name, the code of each taking its own stack (CodeSection.stackBytes) and then its callees' most. A
-// fixup's symbol of data counts nothing, nor a call of an import, which is the system's own stack.
+// below its stack pointer, counting the chains of kind: each found once, by the sections its symbol fixups name, the code
+// of each taking its own stack (CodeSection.stackBytes) and then its callees' most. A fixup's symbol of data counts
+// nothing, nor a call of an import, which is the system's own stack.
 type StackDepths
+	var kind as StackDepthKind
 	// state is, per unit and section, 0 for not looked at, 1 while its callees are being looked at and 2 once depth holds
 	// its depth.
 	var state as CountLists
 	var depth as CountLists
 
-	static function of(links LinkUnitList) returns StackDepths
+	static function of(links LinkUnitList, kind StackDepthKind) returns StackDepths
 		var state = CountLists.create(0)
 		var depth = CountLists.create(0)
 		for i in 0 upto links.count() 'units'
 			state.push(zeros(links.get(i).liveCode.count()))
 			depth.push(zeros(links.get(i).liveCode.count()))
 		end 'units'
-		return StackDepths{state: state, depth: depth}
+		return StackDepths{kind: kind, state: state, depth: depth}
 	end 'of'
 
-	// below is the most of the stack the calls of the section's code may take below its stack pointer.
+	// counts is whether a call of the code of section is on a chain of the kind.
+	function counts(section CodeSection) returns bool
+		return match kind 'kind'
+			everyChain gives true
+			returningChains gives not section.neverReturns
+		end 'kind'
+	end 'counts'
+
+	// below is the most of the stack the calls of the section's code may take below its stack pointer at a call, which is
+	// under what it pushed for it (CodeSection.pushedBytes).
 	function below(mutates self, links LinkUnitList, units LinkUnits, defined LinkTargetList, unit Count, section Count) returns Count
 		let seen = (try state.get(unit).get(section) otherwise panic("StackDepths: an index past the end"))
 		if seen == stackDepthFound then return (try depth.get(unit).get(section) otherwise panic("StackDepths: an index past the end"))
@@ -1001,6 +1021,7 @@ type StackDepths
 			let target = (try defined.get((try links.get(unit) otherwise panic("links: index out of range")).targetAt(j)) otherwise panic("defined: index out of range")).clone()
 			if target.kind != LinkTargetKind.linkCode then continue 'fixups'
 			let callee = (try links.get(target.unit) otherwise panic("links: index out of range")).sectionAt(target.part).clone()
+			if not self.counts(callee) then continue 'fixups'
 			if not callee.stackKnown 'unknown'
 				panic("link: a stack depth through {u.asm.symbolFixupAt(j).symbol}, whose code says nothing of its stack")
 			end 'unknown'
@@ -1019,8 +1040,9 @@ typealias CountLists = Array with project.CountList
 // asyncPreemptStackBytes, the room above the guard that the runtime's stopFinding asks of a stop. Go computes its
 // asyncPreemptStack from the linked code (funcMaxSPDelta of asyncPreempt and asyncPreempt2); here the link adds the same
 // parts: rt.asyncPreempt's frame, which lies on the stopped code's stack, rt.asyncPreempted, which it calls
-// through the thread's context, and the deepest of that code's calls (StackDepths).
-function requireAsyncPreemptRoom(links LinkUnitList, units LinkUnits, symbols SymbolIds, defined LinkTargetList, mutates depths StackDepths)
+// through the thread's context, and the deepest of that code's calls, a chain that ends the process among them, since it
+// runs on that stack all the same.
+function requireAsyncPreemptRoom(links LinkUnitList, units LinkUnits, symbols SymbolIds, defined LinkTargetList)
 	var stubAt as LinkTarget
 	match consumes liveCodeTarget(links, symbols: symbols, defined: defined, symbol: ir.rtSymbol(ir.Rt.rtAsyncPreempt)) 'stub'
 		some(at) then stubAt = at
@@ -1032,6 +1054,7 @@ function requireAsyncPreemptRoom(links LinkUnitList, units LinkUnits, symbols Sy
 		none then panic("link: a live rt.asyncPreempt without the rt.asyncPreempted it calls")
 	end 'parked'
 	let frames = try sectionStack(links, at: stubAt) + sectionStack(links, at: parked) otherwise panic("link: a stack depth past memory")
+	var depths = StackDepths.of(links, kind: StackDepthKind.everyChain)
 	let taken = try frames + depths.below(links, units: units, defined: defined, unit: parked.unit, section: parked.part) otherwise panic("link: a stack depth past memory")
 	if taken > asyncPreemptStackBytes then panic("link: a stop of a green thread takes {taken} bytes of its stack, past asyncPreemptStackBytes, which must grow")
 end 'requireAsyncPreemptRoom'
@@ -1139,7 +1162,8 @@ function copyAndPatch(mutates code ByteArray, mutates parts ImageParts, links Li
 		if destination.kind != LinkTargetKind.linkCode 'notCode'
 			panic("link: the stack depth of {u.data.depths.get(d).symbol}, which is not code")
 		end 'notCode'
-		let bytes = depths.below(links, units: units, defined: defined, unit: destination.unit, section: destination.part)
+		let pushed = (try links.get(destination.unit) otherwise panic("links: index out of range")).sectionAt(destination.part).pushedBytes
+		let bytes = try pushed + depths.below(links, units: units, defined: defined, unit: destination.unit, section: destination.part) otherwise panic("link: a stack depth past memory")
 		target.writeLittle(parts.constants, at: try l.constBase + l.dataAtAt(piece) + (u.data.depths.get(d).pos - l.pieceAt(piece)) otherwise panic("link: data past memory"), width: wordBytes, value: bytes)
 	end 'depths'
 	for s in 0 upto l.liveCode.count() 'sections'

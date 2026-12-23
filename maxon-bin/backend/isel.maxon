@@ -2340,12 +2340,23 @@ function encodeFunction(mutates sel Selector, fn MirFunction, instance bool)
 		wasm32 then panic("backend: wasm32 has no encodeFunction")
 	end 'arch'
 	sel.u.setSectionStack(stackTaken(fn, framed: sel.layout.framed))
+	sel.u.setSectionPushes(fn.belowFrame)
+	if not holdsReturn(fn) then sel.u.setSectionNeverReturns()
 	if sel.allocator.verifies 'flags'
 		let problems = checkEncodedFlags(fn, lay: sel.layout)
 		if problems.count() > 0 then panic("backend: {fn.symbol} is encoded wrong: {problems.get(0)}")
 		sel.allocator.spiller.clock.lap(EmitPhase.verification)
 	end 'flags'
 end 'encodeFunction'
+
+// holdsReturn is whether fn's code returns, by a value or by a throw (Selector.leave). Its jumps stay inside it, each along
+// an edge or through a table of edges, so code with no return never goes back to its caller.
+function holdsReturn(fn MirFunction) returns bool
+	for k in 0 upto fn.instrs.count() 'instrs'
+		if fn.kindAt(k) == MKind.target and isReturn(fn.formAt(k)) then return true
+	end 'instrs'
+	return false
+end 'holdsReturn'
 
 // stackTaken is the most of the stack an encoded function's code takes below its caller's stack pointer, not counting its
 // callees': x64's return address, its frame and what it pushes for a call, or arm64's frame, which holds its calls'

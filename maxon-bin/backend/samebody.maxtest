@@ -130,22 +130,36 @@ function linkDiffering()
 	_ = link(LinkUnits.make(freeze(ready), own: own), entry: ir.rtSymbol(ir.Rt.rtEntry), choice: schedulerChoice(false, countsBoundsTests: false, covers: false), platform: ast.Target.linuxX64(), stamp: ImageStamp.unnamed(), mapsSymbols: false, describesLines: false, describes: false, countsCopies: false)
 end 'linkDiffering'
 
-test 'a link of two units that define one symbol differently ends the compiler with an internal error'
-	var arguments = StringArray.create(0)
-	for i in 1 upto CommandLine.args().count() 'arguments'
-		let argument = CommandLine.args().get(i).clone()
-		if argument == "--{stopsHereOption}" 'child'
-			linkDiffering()
-			return
-		end 'child'
-		arguments.push(argument)
+// startedWith is whether this process of the test executable was given --option, as expectPanicOfSecondRun gives it.
+function startedWith(option String) returns bool
+	let arguments = CommandLine.args()
+	for i in 1 upto arguments.count() 'arguments'
+		if arguments.get(i) == "--{option}" then return true
 	end 'arguments'
-	arguments.push("--{stopsHereOption}")
+	return false
+end 'startedWith'
+
+// expectPanicOfSecondRun runs this test executable again, with its arguments and --option, and holds that run to end in a
+// panic that says expected.
+function expectPanicOfSecondRun(option String, expected String)
+	let own = CommandLine.args()
+	var arguments = StringArray.create(0)
+	for i in 1 upto own.count() 'arguments'
+		arguments.push(own.get(i).clone())
+	end 'arguments'
+	arguments.push("--{option}")
 	let running = try Process.executablePath() otherwise panic("the running test has no path")
 	let out = try Subprocess.run(Executable.path(running), arguments: arguments, deadline: imageRunDeadlineMs) otherwise panic("cannot run the test's executable again")
-	if out.exitCode() != testPanicExitCode then panic("the link ends with exit code {out.exitCode()}: {out.stderr}")
-	let expected = "link: the symbol '{datumSymbol}' names two different things, one of {left} and one of {right}: their data differs"
-	if not out.stderr.contains(expected) then panic("the link reports `{out.stderr}`, without `{expected}`")
+	if out.exitCode() != testPanicExitCode then panic("the second run ends with exit code {out.exitCode()}: {out.stderr}")
+	if not out.stderr.contains(expected) then panic("the second run reports `{out.stderr}`, without `{expected}`")
+end 'expectPanicOfSecondRun'
+
+test 'a link of two units that define one symbol differently ends the compiler with an internal error'
+	if startedWith(stopsHereOption) 'child'
+		linkDiffering()
+		return
+	end 'child'
+	expectPanicOfSecondRun(stopsHereOption, expected: "link: the symbol '{datumSymbol}' names two different things, one of {left} and one of {right}: their data differs")
 end 'a link of two units that define one symbol differently ends the compiler with an internal error'
 
 test 'a routine that a module carries is not preemptible, though the function before it is'

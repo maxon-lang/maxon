@@ -1,0 +1,40 @@
+// A function that passes more words than the registers take pushes the rest on x64, so its callees' frames start that much
+// lower: __Raw.wipeStack with __Raw.calleeStackDepth() zeroes the lowest word of such a callee's frame too.
+//> left 1
+//> wiped 1
+// expect-ir: testBelow calls testManyWords
+
+let testSecret = 0x5EC2E75EC2E75EC2 as Count
+
+function main() returns ExitCode
+	report("left", ok: testBelow(false) == testSecret)
+	report("wiped", ok: testBelow(true) == 0)
+	return 0
+end 'main'
+
+// testBelow is the word the callee left at the low end of its frame, after a wipe where wiping says so.
+function testBelow(wiping bool) returns Count
+	let at = testManyWords(testSecret, b: 2, c: 3, d: 4, e: 5, f: 6, g: 7, h: 8, i: 9, j: 10, k: 11)
+	if wiping then __Raw.wipeStack(__Raw.calleeStackDepth(), floor: 0)
+	return __Raw.loadWord(at, offset: 0)
+end 'testBelow'
+
+// testManyWords keeps a word at the low end of its frame and gives where it is. It stores its own frame record, which keeps
+// it a call with a frame of its own.
+function testManyWords(value Count, b Count, c Count, d Count, e Count, f Count, g Count, h Count, i Count, j Count, k Count) returns Count
+	let area = __Raw.frameBuffer(64)
+	__Raw.storeWord(area, offset: 0, value: value)
+	__Raw.storeWord(area, offset: wordBytes, value: __Raw.framePointer())
+	__Raw.storeWord(area, offset: wordBytes + wordBytes, value: b xor c xor d xor e xor f xor g xor h xor i xor j xor k)
+	return area
+end 'testManyWords'
+
+function report(name String, ok bool)
+	if ok 'ok'
+		print("{name} 1\n")
+	end 'ok' else 'wrong'
+		print("{name} 0\n")
+	end 'wrong'
+end 'report'
+
+// unsupported-targets: wasm32-wasi
