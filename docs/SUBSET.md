@@ -1468,7 +1468,7 @@ end 'wrap'
   the result goes, or an argument whose type names it, fixes it, and a bare literal never chooses between the two. The
   order is the arguments, the bounds, where the result goes and the bounds again, so the order of the `where` clauses never decides.
   With nothing else to go by the call is `E3179` (`E3162`
-  for a static called through a generic type's bare name), and where two bindings are the reason it names both. A static called through the bare name (`Box.probe()`) may leave
+  for a user-declared static called through a generic type's bare name), and where two bindings are the reason it names both. A static called through the bare name (`Box.probe()`) may leave
   a parameter of its type open where its signature never names it: the parameter is erased (`Builtins.erasedTy`), its
   bounds are not asked, and the one instance made at it is linked once as any instance is. A message of a generic service
   made where nothing names its instance leaves a parameter open in the same way.
@@ -2761,6 +2761,8 @@ payload as the arguments after the name, positional and as many as the case decl
 `E3036` at `fromName` for another count), and is that case's constructor, as in maxon, which cannot fail and so takes no
 `try` (`E3944`, which `fix` removes). Any other call lowers, as
 `fromRawValue` does, to a compare of the name with each case's in turn (intrinsic `EnumFromName`).
+On a user-declared generic union, `Choice.fromName("empty")` infers the instance as `Choice.empty` does, from the expected result
+type. A missing type argument is `E3179` even with a `Droppable` bound. A typealias of the instance supplies it directly.
 
 **Member names a case may not take.** A name written after a type's name reads one thing, so a case takes no name of a
 member that the compiler reads from an enum's or a union's type: `fromName`, `fromRawValue`, `allCases` and `allCaseNames`

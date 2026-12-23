@@ -344,6 +344,10 @@ it, so its first build with this release reports none of the changes below. `max
 
 #### Generics and bounds
 
+- A user-declared generic union's `fromName` call is `E3179` when nothing supplies its type arguments. A `Droppable` bound on
+  `T` leaves `T` unknown even when `Choice.fromName("empty")` selects a case without a payload.
+  Fix: declare `typealias StringChoice = Choice with String` and call `StringChoice.fromName("empty")`, or give
+  the result its type with `as Choice with String` before `otherwise`.
 - Every instance is held to every bound, where it is written and in generic code whether it is called or not (`E3017`): a
   typealias over a bound declared later or naming a typealias, a bound handed up by `extends`, a conditional conformance's
   condition that the generic's own `where` does not give, and `Copyable` or `Droppable` that an interface extends but the

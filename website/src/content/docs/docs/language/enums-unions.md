@@ -653,6 +653,12 @@ A union value has `.name`, `.ordinal` and `.rawValue`, and a union type has `Typ
 (`Container.fromName("value", 42)`); with a run-time string it only produces cases without a payload.
 There is no `.allCases`, because a payload case has no single value — use `.unionCases` below.
 
+For a user-declared generic union, `fromName` infers the type arguments just as the case constructor does. For example,
+`Choice.fromName("empty")` has no payload to infer from. An `as Choice with String` annotation, a parameter,
+a field or a return type can supply the instance. You can also declare `typealias StringChoice = Choice with String`
+and call `StringChoice.fromName("empty")`. If any type argument remains unknown, the call is **E3179**, even
+when that argument has a `Droppable` bound.
+
 A union's case takes no name that is read from the type: `fromName`, `allCaseNames`, `unionCases`, or
 `fromRawValue` and `allCases`, which its `.unionCases` enum reads for the same cases. Each is **E3006**, with
 or without a payload. A method or a static let named `fromName` or `allCaseNames` is **E3006** too; one named
