@@ -122,8 +122,24 @@ type PlaceMaps
 		// The copy of a tagged word is of its payload's box, whose type only its key tells.
 		if ast.typeKind(tt, reads: p.types, t: content) == ast.TypeKind.unionTy and not ast.heldAsBox(tt, reads: p.types, t: content) then return
 		self.addBox(tt, p: p, t: content)
-		copies.insert(t as Count, value: self.boxMapOf(content))
+		let m = self.boxMapOf(content)
+		copies.insert(t as Count, value: m)
+		if ast.isTupleType(tt, reads: p.types, t: content) then self.addElementCopies(tt, p: p, m: m)
 	end 'addCopy'
+
+	// addElementCopies makes the maps of what the copy of a lent tuple of the map m copies (copyObject): the box of an element whose
+	// words the tuple is lent the address of, and what a tuple among the elements holds.
+	function addElementCopies(mutates self, mutates tt ast.TypeSlot, p ast.Project, m Count)
+		for i in 0 upto self.sizeAt(m) 'words'
+			let ty = self.partType(m, index: i)
+			if ty == ast.noType then continue 'words'
+			if ast.heldInPlace(tt, reads: p.types, t: ty) 'place'
+				self.addBox(tt, p: p, t: ty)
+			end 'place' else 'value'
+				self.addCopy(tt, p: p, t: ty)
+			end 'value'
+		end 'words'
+	end 'addElementCopies'
 
 	// addBox makes the map of a box that an Alloc of the type t makes, unless it is known.
 	function addBox(mutates self, mutates tt ast.TypeSlot, p ast.Project, t ast.TypeID)
@@ -285,6 +301,14 @@ type PlaceMaps
 		let at = try self.firstAt(m) + index otherwise panic("interp: a word past memory")
 		return try words.get(at) otherwise panic("PlaceMaps.words: an index past the end")
 	end 'rowOf'
+
+	// partType is the type of the value that word index of a box of the map m holds or names, or ast.noType for a word of none.
+	function partType(m Count, index Count) returns ast.TypeID
+		if m == untyped then return ast.noType
+		let row = self.rowOf(m, index: index)
+		if row == untyped or row == secondWordRow or row == pastRow or row == elementBoxRow then return ast.noType
+		return self.placeAt(row).ty
+	end 'partType'
 
 	// rowFits is whether a place of the row row may be lent as one of the row want.
 	function rowFits(row Count, want Count, exact bool) returns bool

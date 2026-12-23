@@ -1,0 +1,44 @@
+// A panic between what a nested default lends and the last use of it ends nothing: no destructor runs and no value is dropped.
+// expect-exit: 2
+// expect-stderr: : between
+// unsupported-targets: wasm32-wasi
+//> lent 1, body 1
+typealias Tag = int(0 to 1000)
+
+typealias Tags = Array with Tag
+
+function nap(tag Tag) returns Tag
+	sleep(60000)
+	print("end {tag}\n")
+	return tag
+end 'nap'
+
+type Nap
+	export var items as Tags
+	export var p as Promise with Tag
+
+	static function start(tag Tag) returns Self
+		return Self{items: [tag], p: async nap(tag)}
+	end 'start'
+end 'Nap'
+
+function itemsOf(a Nap) returns borrowed Tags
+	Scheduler.yield()
+	print("lent {a.items.count()}, ")
+	return a.items
+end 'itemsOf'
+
+function lent(items Tags = itemsOf(Nap.start(1))) returns borrowed Tags
+	return items
+end 'lent'
+
+function stops(items Tags = lent()) returns Tag
+	print("body {items.count()}\n")
+	if items.count() == 1 then panic("between")
+	return try items.get(0) otherwise 0
+end 'stops'
+
+function main() returns ExitCode
+	print("{stops()}\n")
+	return 0
+end 'main'

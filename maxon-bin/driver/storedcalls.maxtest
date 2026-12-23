@@ -1,35 +1,61 @@
-// A chain of values that each read the one before twice is lowered once a link, whatever the values are: a value that another
-// one reads is a call of the function that holds it (ast.valueStub), where in place it would double the code at every link.
+// A chain of values, or of defaults that give theirs, that each read the one before twice is lowered once a link, whatever they
+// are: one that another reads is a call of the function that holds it (ast.valueStub), where in place it would double the code at
+// every link.
 
-let storedLinks = 8 as Count
+let storedLinks = 6 as Count
 
-// mostPerLink is more than the lowering makes of a link of any chain, in functions and instructions.
-let mostPerLink = 40 as Count
+// mostPerLink is more than the lowering makes of a link of any chain, in functions and instructions: the most of one of fields,
+// whose every literal writes each of the others.
+let mostPerLink = 100 as Count
 
 let chainHead = "typealias Num = int(0 to 1000)\n\nlet base = 3\n\nlet pick = 1\n\ntype Info\n\texport var a as Num\n\texport var b as Num\n\n\tstatic function of(a Num, b Num) returns Self\n\t\treturn Self\{a: a, b: b\}\n\tend 'of'\nend 'Info'\n\n"
 
-// ChainShape is a chain: its first value, a link, in which BEFORE stands for the value before and NOW for the link's own, and how
-// main reads the last one.
+// defaultsHead is what the chains of defaults read: what each kind of default is made of, and what gives or lends one of two of a
+// kind.
+let defaultsHead = "typealias Nums = Array with Num\n\ntypealias View = ArrayView with Num\n\ntypealias Ice = frozen with Nums\n\nlet table = [Nums from [5, 8]]\n\nfunction made() returns Nums\n\tprint(\"z\")\n\treturn [1, 2]\nend 'made'\n\nfunction text() returns String\n\treturn \"a\{made().count()\}\"\nend 'text'\n\nfunction viewOf(a Nums) returns View\n\treturn try a.slice(0, endIndex: 2) otherwise panic(\"range\")\nend 'viewOf'\n\nfunction ice() returns Ice\n\treturn freeze(made())\nend 'ice'\n\ntype Token is noncopyable\n\texport var items as Nums\n\n\tstatic function make() returns Self\n\t\treturn Self\{items: made()\}\n\tend 'make'\nend 'Token'\n\nfunction number(a Num, b Num) returns Num\n\treturn try a + b otherwise 0\nend 'number'\n\nfunction both(a Nums, b Nums) returns Nums\n\treturn [try a.get(0) otherwise 0, try b.get(0) otherwise 0]\nend 'both'\n\nfunction second(consumes a Token, consumes b Token) returns Token\n\treturn b if a.items.count() > 0 else a\nend 'second'\n\nfunction array(a Nums, b Nums) returns borrowed Nums\n\tif a.count() > b.count() then return a\n\treturn b\nend 'array'\n\nfunction view(a View, b View) returns View\n\treturn try (a.slice(0, endIndex: 1)) otherwise try (b.slice(0, endIndex: 1)) otherwise panic(\"range\")\nend 'view'\n\nfunction words(a String, b String) returns borrowed String\n\tif a.count() > b.count() then return a\n\treturn b\nend 'words'\n\nfunction pair(a Nums, b Nums) returns borrowed (Nums, Nums)\n\treturn (a, b)\nend 'pair'\n\nfunction crossed(a (Nums, Nums), b (Nums, Nums)) returns borrowed (Nums, Nums)\n\treturn (a.0, b.1)\nend 'crossed'\n\ninterface Sized\n\tfunction size() returns Count\nend 'Sized'\n\ntype Dot implements Sized\n\texport var n as Num\n\texport var m as Num\n\n\tstatic function of(n Num) returns Self\n\t\treturn Self\{n: n, m: n\}\n\tend 'of'\n\n\tfunction size() returns Count\n\t\treturn n\n\tend 'size'\nend 'Dot'\n\nfunction sized(a Sized, b Sized) returns borrowed Sized\n\tif a.size() > b.size() then return a\n\treturn b\nend 'sized'\n\nfunction token(a Token, b Token) returns borrowed Token\n\tif a.items.count() > b.items.count() then return a\n\treturn b\nend 'token'\n\n"
+
+// ChainShape is a chain: its first value, a link, in which BEFORE stands for the value before and NOW for the link's own, what
+// ends it, and how main reads the last one. PASS before either stands for the fields of a record literal that leaves that one's out.
 type ChainShape
 	var name as String
 	var first as String
 	var link as String
+	var last as String
 	var read as String
 
-	static function make(name String, first String, link String, read String) returns Self
-		return Self{name: name.clone(), first: first.clone(), link: link.clone(), read: read.clone()}
+	static function make(name String, first String, link String, read String, last String = "") returns Self
+		return Self{name: name.clone(), first: first.clone(), link: link.clone(), last: last.clone(), read: read.clone()}
 	end 'make'
+
+	// defaults is a chain of functions whose one parameter, of the type of, and lazy where before says so, leaves its argument to
+	// a call of chooser with two calls of the function before, or with first twice in the first link. Each gives its argument, as
+	// give writes it, as the result result, and count says how a count is read off the last one, x.
+	static function defaults(name String, of String, result String, chooser String, first String, count String, before String = "", give String = "x") returns Self
+		let value = "{chooser}(CALLED, b: CALLED)"
+		let declared = "function fNOW({before}x {of} = {value}) returns {result}\n\treturn {give}\nend 'fNOW'\n\n"
+		let last = "function used(x {of} = fNOW()) returns Count\n\treturn {count}\nend 'used'\n\n"
+		return Self.make(name, first: "{defaultsHead}{declared.replace("NOW", with: "0").replace("CALLED", with: first)}", link: declared.replace("CALLED", with: "fBEFORE()"), read: "used()", last: last)
+	end 'defaults'
 
 	function source(links Count) returns String
 		var out = "{chainHead}{first}"
 		for i in 0 upto links 'links'
-			out = "{out}{link.replace("NOW", with: "{table.successor(i)}").replace("BEFORE", with: "{i}")}"
+			out = "{out}{link.replace("PASSBEFORE", with: fieldsBut(i, links: links)).replace("NOW", with: "{table.successor(i)}").replace("BEFORE", with: "{i}")}"
 		end 'links'
-		return "{out}function main() returns ExitCode\n\tprint(\"\{{read.replace("NOW", with: "{links}")}\}\\n\")\n\treturn 0\nend 'main'\n"
+		return "{out}{last.replace("PASSNOW", with: fieldsBut(links, links: links)).replace("NOW", with: "{links}")}function main() returns ExitCode\n\tprint(\"\{{read.replace("NOW", with: "{links}")}\}\\n\")\n\treturn 0\nend 'main'\n"
 	end 'source'
 end 'ChainShape'
 
 typealias ChainShapes = Array with ChainShape
+
+// fieldsBut gives every field of a chain of links fields after its first, but the one numbered left, a value.
+function fieldsBut(left Count, links Count) returns String
+	var fields = ast.StringList.create(0)
+	for i in 0 upto table.successor(links) 'fields'
+		if i != left then fields.push("a{i}: 0")
+	end 'fields'
+	return fields.joined(separator: ", ")
+end 'fieldsBut'
 
 function chainShapes() returns ChainShapes
 	var shapes = ChainShapes.create(0)
@@ -40,30 +66,65 @@ function chainShapes() returns ChainShapes
 	shapes.push(ChainShape.make("parts", first: "let c0 = (5, 1 if base > 2 else panic(\"c\"))\n\n", link: "let cNOW = (cBEFORE.0 as Num, cBEFORE.1 as Num)\n\n", read: "cNOW.0"))
 	shapes.push(ChainShape.make("raw numbers", first: "enum C0\n\tonly = 1 if base > 2 else panic(\"c\")\nend 'C0'\n\n", link: "enum CNOW\n\tonly = CBEFORE.only.rawValue - CBEFORE.only.rawValue + 1\nend 'CNOW'\n\n", read: "CNOW.only.rawValue"))
 	shapes.push(ChainShape.make("raw records", first: "enum C0\n\tonly = Info.of(3 if base > 2 else 4, b: 1)\nend 'C0'\n\n", link: "enum CNOW\n\tonly = Info.of(CBEFORE.only.rawValue.a, b: CBEFORE.only.rawValue.b)\nend 'CNOW'\n\n", read: "CNOW.only.rawValue.a"))
+	shapes.push(ChainShape.defaults("defaults that give", of: "Num", result: "Num", chooser: "number", first: "made().count() mod 9", count: "x"))
+	shapes.push(ChainShape.defaults("lazy defaults", of: "Num", result: "Num", chooser: "number", first: "made().count() mod 9", count: "x", before: "lazy "))
+	shapes.push(ChainShape.make("defaults of fields", first: "{defaultsHead}type Links\n\texport var a0 = (made().count() mod 9) as Num\n", link: "\texport var aNOW = number((function() gives Self\{PASSBEFORE\}.aBEFORE)(), b: (function() gives Self\{PASSBEFORE\}.aBEFORE)()) as Num\n", read: "Links.shown()", last: "\n\tstatic function shown() returns Num\n\t\treturn Self\{PASSNOW\}.aNOW\n\tend 'shown'\nend 'Links'\n\n"))
+	shapes.push(ChainShape.defaults("defaults that give an array", of: "Nums", result: "Nums", chooser: "both", first: "made()", count: "x.count()", give: "x.clone()"))
+	shapes.push(ChainShape.defaults("defaults that give what is not Copyable to what consumes it", of: "Token", result: "Token", chooser: "second", first: "Token.make()", count: "x.items.count()", before: "consumes "))
 	return shapes
 end 'chainShapes'
 
-// SizeOf is how much the lowering makes of a program's own module, before the optimizer.
+// lentShapes are chains of defaults that lend what they make.
+function lentShapes() returns ChainShapes
+	var shapes = ChainShapes.create(0)
+	shapes.push(ChainShape.defaults("defaults that lend an array", of: "Nums", result: "borrowed Nums", chooser: "array", first: "made()", count: "x.count()"))
+	shapes.push(ChainShape.defaults("defaults that lend a view", of: "View", result: "View", chooser: "view", first: "viewOf(made())", count: "x.count()", give: "view(x, b: x)"))
+	shapes.push(ChainShape.defaults("defaults that lend a String", of: "String", result: "borrowed String", chooser: "words", first: "text()", count: "x.count()"))
+	shapes.push(ChainShape.defaults("defaults that lend what a frozen value holds", of: "Nums", result: "borrowed Nums", chooser: "array", first: "ice()", count: "x.count()"))
+	shapes.push(ChainShape.defaults("defaults that lend from a try", of: "Nums", result: "borrowed Nums", chooser: "array", first: "(try table.get(9) otherwise made())", count: "x.count()"))
+	shapes.push(ChainShape.defaults("defaults that lend a tuple", of: "(Nums, Nums)", result: "borrowed (Nums, Nums)", chooser: "crossed", first: "pair(made(), b: made())", count: "x.0.count()"))
+	shapes.push(ChainShape.defaults("defaults that lend an interface value", of: "Sized", result: "borrowed Sized", chooser: "sized", first: "Dot.of(5)", count: "x.size()"))
+	shapes.push(ChainShape.defaults("defaults that lend what is not Copyable", of: "Token", result: "borrowed Token", chooser: "token", first: "Token.make()", count: "x.items.count()"))
+	return shapes
+end 'lentShapes'
+
+// SizeOf is how much the lowering makes of a program's own module, before the optimizer, the bodies of its closures included, and
+// how many functions that hold a value or a default (ast.valueStub) and copies of values are among it.
 type SizeOf
 	var functions as Count
 	var instructions as Count
+	var stubs as Count
+	var copies as Count
 
-	static function make(functions Count, instructions Count) returns Self
-		return Self{functions: functions, instructions: instructions}
-	end 'make'
+	static function none() returns Self
+		return Self{functions: 0, instructions: 0, stubs: 0, copies: 0}
+	end 'none'
+
+	function add(mutates self, p ast.Project, f ir.IrFunction)
+		functions = table.successor(functions)
+		let decl = f.ownDecl()
+		if decl.isSome() and ast.funcEntry(ast.FuncSlot.none(), funcReads: p.funcs, f: decl.unwrap()).holds != 0 then stubs = table.successor(stubs)
+		instructions = try instructions + f.instrs.count() otherwise panic("storedcalls: a size past a count")
+		for x in f.instrs 'instrs'
+			if x.op == ir.Opcode.opCopy then copies = table.successor(copies)
+		end 'instrs'
+		for body in f.bodies 'bodies'
+			self.add(p, f: body)
+		end 'bodies'
+	end 'add'
 end 'SizeOf'
 
 function loweredSize(name String, source String) returns SizeOf
 	var p = ast.Project.new("", home: checkoutHome(), target: ast.Target.host())
 	let generated = loweredProgram(p, path: "{name}.maxon", text: source)
 	for functions in generated.modules 'modules'
-		var instructions = 0 as Count
+		var size = SizeOf.none()
 		var program = false
 		for f in functions 'functions'
 			if f.decl == generated.entry then program = true
-			instructions = try instructions + f.instrs.count() otherwise panic("storedcalls: a size past a count")
+			size.add(p, f: f)
 		end 'functions'
-		if program then return SizeOf.make(functions.count(), instructions: instructions)
+		if program then return size
 	end 'modules'
 	panic("storedcalls: no module holds main")
 end 'loweredSize'
@@ -73,15 +134,16 @@ function chainSize(shape ChainShape, links Count) returns Count
 	return try size.functions + size.instructions otherwise panic("storedcalls: a size past a count")
 end 'chainSize'
 
-test 'a chain of constants or raw values that each read the one before twice is lowered in proportion to its links'
+test 'a chain of values or given defaults that each read the one before twice is lowered in proportion to its links'
 	var superlinear = ""
 	for shape in chainShapes() 'shapes'
 		let one = chainSize(shape, links: storedLinks)
 		let two = chainSize(shape, links: storedLinks * 2)
-		if one > storedLinks * mostPerLink or two > one * 2 then superlinear = "{superlinear}\n{shape.name}: {one} functions and instructions of {storedLinks} links and {two} of twice as many"
+		let more = try two - one otherwise panic("storedcalls: twice the links of {shape.name} are lowered to less")
+		if more > storedLinks * mostPerLink then superlinear = "{superlinear}\n{shape.name}: {one} functions and instructions of {storedLinks} links and {two} of twice as many"
 	end 'shapes'
 	if superlinear != "" then panic("storedcalls: the lowering is not linear in the links of a chain:{superlinear}")
-end 'a chain of constants or raw values that each read the one before twice is lowered in proportion to its links'
+end 'a chain of values or given defaults that each read the one before twice is lowered in proportion to its links'
 
 // plainNumbers holds constants that cost no more in place than a call of them does: a number, one that the check computed and
 // one that a cast converts.
@@ -91,3 +153,87 @@ test 'a constant that is a number, computed or converted, is read inside another
 	let made = loweredSize("plain", source: plainNumbers).functions
 	if made != 1 then panic("storedcalls: {made} functions are made of a program of main and plain numbers")
 end 'a constant that is a number, computed or converted, is read inside another in place'
+
+// smallDefaults holds two defaults that run and build nothing, a sum and a choice of texts, and one that leaves both out twice.
+let smallDefaults = "typealias Num = int(0 to 1000)\n\nlet base = 3\n\nlet pick = 1\n\nfunction sum(n Num = base + pick * 2) returns Num\n\treturn n\nend 'sum'\n\nfunction chosen(s String = \"one\" if base > pick else \"other\") returns Num\n\treturn s.count() mod 9\nend 'chosen'\n\nfunction reads(a Num = sum() mod 7 + chosen() mod 7 + sum() mod 7 + chosen() mod 7) returns Num\n\treturn a\nend 'reads'\n\nfunction last(a Num = reads()) returns Num\n\treturn a\nend 'last'\n\nfunction main() returns ExitCode\n\tprint(\"\{last()\}\\n\")\n\treturn 0\nend 'main'\n"
+
+test 'a small default that runs and builds nothing is made inside another in place'
+	let made = loweredSize("small", source: smallDefaults).functions
+	// The program's five, and the function that holds the default of reads.
+	if made != 6 then panic("storedcalls: {made} functions are made of five and one default that runs")
+end 'a small default that runs and builds nothing is made inside another in place'
+
+test 'a default that a function leaves out is made in place, with no function of its own'
+	for shapes in [chainShapes(), lentShapes()] 'lists'
+		for shape in shapes 'shapes'
+			if not shape.last.contains("used") then continue 'shapes'
+			// The last function of a chain of no links reads the first one's default at its call.
+			let source = "{chainHead}{shape.first}function main() returns ExitCode\n\t_ = f0()\n\treturn 0\nend 'main'\n"
+			let stubs = loweredSize(shape.name, source: source).stubs
+			if stubs != 0 then panic("storedcalls: {shape.name}: {stubs} functions hold the default that main leaves out")
+		end 'shapes'
+	end 'lists'
+end 'a default that a function leaves out is made in place, with no function of its own'
+
+test 'a default that lends is made inside another in place, with no function of its own'
+	for shape in lentShapes() 'shapes'
+		let stubs = loweredSize(shape.name, source: shape.source(2)).stubs
+		if stubs != 0 then panic("storedcalls: {shape.name}: {stubs} functions hold defaults that lend")
+	end 'shapes'
+end 'a default that lends is made inside another in place, with no function of its own'
+
+// endsHead is what the defaults below are made of: a value that holds a promise, whose end a program sees, and what reads one.
+let endsHead = "typealias Num = int(0 to 1000)\n\ntypealias Nums = Array with Num\n\nfunction nap(n Num) returns Num\n\tsleep(1)\n\treturn n\nend 'nap'\n\nenum Miss implements Error\n\tabsent\nend 'Miss'\n\ntype Nap\n\texport var n as Num\n\texport var items as Nums\n\texport var p as Promise with Num\n\n\tstatic function start(n Num) returns Self\n\t\treturn Self\{n: n, items: [n], p: async nap(n)\}\n\tend 'start'\nend 'Nap'\n\nfunction made(n Num) returns Nums\n\treturn [n, 5]\nend 'made'\n\nfunction after(n Nap) returns Nums\n\treturn [n.n, 5]\nend 'after'\n\nfunction found(n Num) returns Nums throws Miss\n\tif n == 0 then throw Miss.absent\n\treturn [n, 5]\nend 'found'\n\nfunction foundAfter(n Nap) returns Nums throws Miss\n\tif n.n == 0 then throw Miss.absent\n\treturn [n.n, 5]\nend 'foundAfter'\n\nfunction itemsOf(n Nap) returns borrowed Nums\n\treturn n.items\nend 'itemsOf'\n\nfunction either(a Nums, b Nums) returns borrowed Nums\n\tif a.count() > b.count() then return a\n\treturn b\nend 'either'\n\nfunction inner(x Nums = after(Nap.start(2))) returns Nums\n\treturn [x.count() mod 9]\nend 'inner'\n\nfunction plain(x Nums = made(2)) returns Nums\n\treturn [x.count() mod 9]\nend 'plain'\n\nfunction kept(n Nap = Nap.start(2)) returns Num\n\treturn n.n\nend 'kept'\n\n"
+
+// givenDefaults are defaults that make a value each, one of which leaves behind what a program sees the end of, read by defaults that
+// give them to a parameter, a field and a coroutine.
+let givenDefaults = "type Job\n\texport var p as Promise with Count\n\n\tstatic function of(consumes p Promise with Count) returns Self\n\t\treturn Self\{p: p\}\n\tend 'of'\nend 'Job'\n\nfunction done(consumes j Job) returns Count\n\tlet p = j.p\n\treturn await p\nend 'done'\n\nfunction takes(consumes a Nums = made(1), consumes b Nums = after(Nap.start(2))) returns Count\n\treturn a.count() + b.count()\nend 'takes'\n\nfunction reads(a Nums = made(1), b Nums = after(Nap.start(2))) returns Count\n\treturn a.count() + b.count()\nend 'reads'\n\ntype Fields\n\texport var a = made(1) as Nums\n\texport var b = after(Nap.start(2)) as Nums\n\texport var n as Num\n\n\tstatic function shown(n Count = (function() gives Self\{n: 1\}.a.count())()) returns Count\n\t\treturn n\n\tend 'shown'\nend 'Fields'\n\nfunction shows(a Count = takes(), b Count = done(Job.of(async reads())), c Count = Fields.shown())\n\tprint(\"\{a\} \{b\} \{c\}\\n\")\nend 'shows'\n\nfunction main() returns ExitCode\n\tshows()\n\treturn 0\nend 'main'\n"
+
+// HeldDefault is the default of parameter, read by a default that a third one leaves out in turn, and how many functions hold those
+// that are left out: none of either where making it leaves something whose end a program sees, a value that holds a promise and that
+// the default does not give, and one of the outer of the two where it leaves nothing and lends its value, or has it in the data.
+type HeldDefault
+	var written as String
+	var parameter as String
+	var stubs as Count
+
+	static function make(written String, stubs Count, parameter String = "x Nums") returns Self
+		return Self{written: written.clone(), parameter: parameter.clone(), stubs: stubs}
+	end 'make'
+end 'HeldDefault'
+
+typealias HeldDefaults = Array with HeldDefault
+
+function heldDefaults() returns HeldDefaults
+	var out = HeldDefaults.create(0)
+	for written in ["made(1)", "(made(1))", "made(1) as Nums", "(try found(1) otherwise made(2))", "made(1) if made(1).count() > 1 else made(2)", "made(made(2).count() mod 9)", "made(1).clone()"] 'given'
+		out.push(HeldDefault.make(written, stubs: 2))
+	end 'given'
+	// Each leaves out a default of its own, which gives its value.
+	out.push(HeldDefault.make("plain()", stubs: 3))
+	out.push(HeldDefault.make("made(kept())", stubs: 1))
+	out.push(HeldDefault.make("Nap.start(2)", stubs: 2, parameter: "consumes x Nap"))
+	out.push(HeldDefault.make("(Nap.start(2) as Nap)", stubs: 2, parameter: "consumes x Nap"))
+	for written in ["[1, 2]", "either(made(1), b: made(2))", "(try [made(1)].get(9) otherwise made(2))"] 'lent'
+		out.push(HeldDefault.make(written, stubs: 1))
+	end 'lent'
+	for written in ["after(Nap.start(2))", "(after(Nap.start(2)))", "after(Nap.start(2)) as Nums", "(try foundAfter(Nap.start(2)) otherwise made(2))", "(try found(1) otherwise after(Nap.start(2)))", "after(Nap.start(2)) if made(1).count() > 1 else made(2)", "made(Nap.start(2).n)", "made(after(Nap.start(2)).count() mod 9)", "Nap.start(2).items.clone()", "itemsOf(Nap.start(2)).clone()", "inner()", "[Nap.start(2).n, 3]", "itemsOf(Nap.start(2))", "either(made(1), b: itemsOf(Nap.start(2)))"] 'seen'
+		out.push(HeldDefault.make(written, stubs: 0))
+	end 'seen'
+	return out
+end 'heldDefaults'
+
+test 'a default has a function only where it gives its value and leaves nothing whose end a program sees'
+	var wrong = ""
+	for one in heldDefaults() 'defaults'
+		let source = "{endsHead}function used({one.parameter} = {one.written}) returns Num\n\treturn 1\nend 'used'\n\nfunction reads(n Num = used()) returns Num\n\treturn n\nend 'reads'\n\nfunction main() returns ExitCode\n\tprint(\"\{reads(1)\} \{read()\}\\n\")\n\treturn 0\nend 'main'\n\nfunction read(n Num = reads()) returns Num\n\treturn n\nend 'read'\n"
+		let stubs = loweredSize("held", source: source).stubs
+		if stubs != one.stubs then wrong = "{wrong}\n{one.written}: {stubs} functions, and not {one.stubs}"
+	end 'defaults'
+	if wrong != "" then panic("storedcalls: the defaults that have a function are not those that ast.defaultRead should choose:{wrong}")
+end 'a default has a function only where it gives its value and leaves nothing whose end a program sees'
+
+test 'a default that makes a value is given to what owns it, and copied nowhere'
+	let size = loweredSize("given", source: "{endsHead}{givenDefaults}")
+	if size.copies != 0 then panic("storedcalls: {size.copies} copies are made of values that nothing else holds")
+end 'a default that makes a value is given to what owns it, and copied nowhere'

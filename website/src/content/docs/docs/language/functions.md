@@ -133,6 +133,10 @@ kept and returned like `s` itself, while an iterator is taken to borrow the argu
 a returned place with `.clone()`, or pass the argument a variable that holds the value (in a function that `returns borrowed`,
 a place that the function was lent).
 
+A coroutine that the statement does not await, a message and the factory of a service own the default that the call leaves out,
+for a `let` parameter too. One that makes a value gives it to them, whether or not its type can be copied, and one that lends a
+place gives them a copy of it.
+
 ## Caller-Location Defaults (`__line__`, `__file__`)
 
 `__line__` and `__file__` are legal **only** as a parameter's default value. They expand at each **call

@@ -325,7 +325,10 @@ release's version as its heading when the release is cut.
 - With `--target=wasm32-wasi`, `corpus` and `spec-test` use the checkout's `vendor/wasmtime/` when available, otherwise Wasmtime
   27.0.0 or later on `PATH`. `test` and `selftest` require `--compile-only` for this target.
 - The stack trace of a panic in the value of a constant that another constant, a raw value or a default reads lists a call for each
-  constant or case between it and the function that runs them, `export::limit value`, where it listed the function alone.
+  constant or case between it and the function that runs them, `export::limit value`, where it listed the function alone. So
+  does that of a panic in a default that gives its value and that another default, a constant or a raw value leaves out:
+  `export::connect.port value` for the default of the parameter `port` of `connect`, and `export::Point.x value` for that of a
+  field.
 
 ### Fixed
 
@@ -367,6 +370,11 @@ release's version as its heading when the release is cut.
 - A `Map` or `Set` holding about 900 or more keys that all gave one `hash()` value, or a handful of values, took memory
   without bound until the program ended with `out of memory`, and keys whose hashes were much alike left empty tables
   behind. Such keys now share a table that grows in place. A program needs no change.
+- A chain of defaults that each give a value and leave out the one before twice (`function f2(x Num = add(f1(), b: f1()))`)
+  doubled the time and the memory of the build at every link: 18 ran out of memory.
+- A default of a `consumes` parameter written with a cast to its own type, `consumes items Tags = made(1) as Tags`, leaked its value.
+- An interface value, or a value that is `is noncopyable`, that a default gives a coroutine that its statement does not await, a
+  message or the factory of a service ended the build with a panic.
 
 ## 0.7.0 — 2026-12-23
 

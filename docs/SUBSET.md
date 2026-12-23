@@ -4607,7 +4607,9 @@ through the defaults that the default leaves out in turn, and the statement ends
 that lies in the executable's data lasts, which is the one way an argument left out is judged otherwise than the value
 written there: a constant of the data written as the argument is no place of the function's caller, `E3926` where it is
 returned borrowed. The module that declares the default judges it
-(`ast.DefaultLends`), a field's too, which a record literal leaves out. It is typed against the parameter's type where
+(`ast.DefaultLends`), a field's too, which a record literal leaves out. The coroutine of an `async` call that its statement does not
+await, a message and the factory of a service own the default they are given for a `let` parameter: the value it makes, or a copy of
+the place it lends. It is typed against the parameter's type where
 the function is checked (ownership and ranges too, as the argument of a call), and the call keeps `0` in
 `CallInfo.ordered` for it, which lowering fills from `ParamSpec.defaultExpr`. What it may wait for and send is the
 reader's, and a default that is a function value is the

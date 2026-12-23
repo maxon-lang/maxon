@@ -109,8 +109,10 @@ function withOwned(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState,
 	return table.withArg(owned, place: place, places: places, wide: l.b.f.wideArgs)
 end 'withOwned'
 
-// functionLocals are the locals of the function whose body the lowerer is lowering, by handle.
+// functionLocals are the locals of the function whose body the lowerer is lowering, by handle: none for a value stub, whose
+// value declares its own (enterValue).
 function functionLocals(l Lowerer, p ast.Project, ms ast.ModuleState) returns ast.LocalIDList
+	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: l.origin).holds != 0 then return ast.LocalIDList.create(0)
 	let node = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: l.origin).nodeID
 	var hitSlot as Count
 	if p.typingAt(ast.modIndex(l.fnModule)).funcLocals.find(node as Count, slot: hitSlot) then return p.typingAt(ast.modIndex(l.fnModule)).funcLocals.valueAt(hitSlot).clone()
@@ -213,12 +215,36 @@ end 'lowerBody'
 
 // lowerHeldValue lowers the body of a value stub (ast.valueStub), as a function whose one statement returns the value at node.
 function lowerHeldValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID) returns IrFunction
+	let t = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: l.fn).retTy
+	let isDefault = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: l.fn).holdsDefault
 	pushScope(l, block: true)
-	let v = storedIn(l, p: p, ms: ms, e: ExprRef.make(l.module, node: node))
-	let result = placedResult(l, p: p, ms: ms, v: v, t: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: l.fn).retTy)
+	let v = heldDefault(l, p: p, ms: ms, node: node, t: t) if isDefault else storedIn(l, p: p, ms: ms, e: ExprRef.make(l.module, node: node))
+	let result = placedResult(l, p: p, ms: ms, v: v, t: t)
 	leaveReturn(l, p: p, ms: ms, value: Option.some(result), storeSlot: l.resultWords == 0)
 	return l.b.finish()
 end 'lowerHeldValue'
+
+// heldDefault is the default at node, of the type t, as its stub gives it.
+function heldDefault(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, t ast.TypeID) returns Reg
+	l.inStored = true
+	l.writtenElsewhere = true
+	let e = ExprRef.make(l.module, node: node)
+	enterExpr(l, p: p, e: e)
+	let locals = enterValue(l, p: p, ms: ms, e: e)
+	let v = takenDefault(l, p: p, ms: ms, e: node, t: t)
+	requireUnseen(l, p: p, ms: ms)
+	popPending(l, n: 0)
+	leaveValue(l, outer: locals)
+	return v
+end 'heldDefault'
+
+// requireUnseen holds that the scope of the stub of a default is left with nothing whose drop a program may see, which the stub
+// would end before its reader does: ast.leavesSeen, by which every reader chose to call the stub, found none in the text.
+function requireUnseen(l Lowerer, p ast.Project, mutates ms ast.ModuleState)
+	for d in l.scopeAt(table.predecessor(l.scopes.count())).drops 'drops'
+		if ast.releasesOnDrop(ms.types, reads: p.types, t: d.ty) then panic("lower: the default that {irSymbol(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, f: l.b.f)} gives leaves a {ast.typeName(ms.types, reads: p.types, t: d.ty)}, whose end a program sees and ast.leavesSeen did not find")
+	end 'drops'
+end 'requireUnseen'
 
 // lowerTestBody lowers the body of a test, which handles every error it raises (the check gives it that handler): a failure
 // that reaches that handler leaves the test with its report (leaveTest).

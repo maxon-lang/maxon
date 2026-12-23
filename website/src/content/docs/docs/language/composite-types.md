@@ -282,8 +282,6 @@ fill it.
   Ordering (`<`) on records with no usable `compare` is refused as `cannot compare Box with Box`.
 - `a == b` on two arrays of one type compares them element by element, through the element's own `equals`.
   It needs an element that is `Hashable` and `Equatable` (**E4006** otherwise).
-- `a is b` asks whether two names refer to the **same record**
-  (see [Reference Identity](/docs/language/expressions/#reference-identity-operators)).
 - A type whose fields are all cloneable gets `clone()` automatically, producing an independent deep copy
   (see [Memory Model](/docs/language/ownership-and-borrowing/#copies-clone)).
 
@@ -337,8 +335,6 @@ Because the value is a word and not a box:
   holds a scalar word: an initializer the compiler folds is baked in and nothing runs before `main`,
   while one it cannot fold runs its factory before `main` and stores the word into that slot.
 - `clone()` is the **identity** — the copy is the same word.
-- `is` and `is not` are refused with an error, the diagnostic every value gets: there is no record for
-  two names to share (see [Reference Identity](/docs/language/expressions/#reference-identity-operators)).
 - `==` is unchanged — it calls the type's own `equals`, and a type without one is **E3005**. `Hashable`
   and `Equatable` conformance is unchanged, so an inline record is a `Map` key like any other.
 

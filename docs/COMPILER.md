@@ -2859,7 +2859,7 @@ other:
 | a type | `export::Counter`, `export::Box with (geometry::Shape, Count=int(0 to 18446744073709551615))`, `stdlib::FixedArray with 3 Int=int(...)`, an instance of an interface `export::Source with String`, a float range `export::Ratio=float(...)`, a bit pattern `Octet=bits(8)`, a function type `export::Handler=function(let Count=int(...)) Count=int(...)`, after its typealias where that makes it a type of its own, with `mutating ` before `function` where it mutates its captures; a type argument at a position the generic never reads is `erased` (`export::Probe with erased`) |
 | a drop or copy routine | `drop export::Counter`, `copy stdlib::Array with export::Tree`, and `copy into export::Tree`, which copies a value of a type on a cycle into a place |
 | a stub that is called in place of a function | `export::Shelf.peek lent by value` (a load stub), `export::UpBag.createIterator widened by table export::UpCursor as export::Cursor with Integer by export` (a widening stub), `kinds::put[Small=int(0 to 200)] given the bytes 0` (a byte stub, with the places of its parameters): the function's link name and what the stub does besides, never the module that makes it |
-| a value stub, which gives the value of a constant or of a case (see "Constants in the data section") | `export::limit value`, `export::Op.add value`, `export::Crate.width value[bool]` of a static let of a generic type: the constant or the case, and the type arguments and the conformances that its value is given, as an instance has them |
+| a value stub, which gives the value of a constant or of a case, or a default (see "Constants in the data section") | `export::limit value`, `export::Op.add value`, `export::connect.port value` of the default of a parameter, `export::Point.x value` of a field's, `export::extension shapes::Point.size.unit value` of that of a method an extension of another module's type adds, `export::Crate.width value[bool]` of a static let of a generic type: what holds the code, and the type arguments and the conformances that the code is given, as an instance has them |
 | the table of an interface value | `table export::Square as shapes::Shape by export`, with the module of the conformance after `by`, and after `using` the module of each conformance it carries, as an instance's has them, where one is not of the module its type argument's link name says (`table stdlib::Array with shapes::Meter as Stringable by export using export`) |
 | the word that names a type at run time | `type export::Square` |
 | a constant of the data section | `const export::Table`, `const export::Pt.ORIGIN`, `raw export::Op.add` |
@@ -5219,22 +5219,40 @@ interpolated string, a map or a list, a function value or a closure, a value box
 conditional or a match, or an operator or a cast the checker does not fold. The raw values of an enum or a union are data
 only when every case's is, so a read has the same owner whatever the case.
 
-A function's own code builds such a value in place, in its own frame. Stored code (the value of a constant or a case, or a
-default) that reads one calls a **value stub** (`ast.valueStub`), a function of no parameters that builds the value and gives it
+A function's own code builds such a value in place, in its own frame, and so it does a default that it leaves out. Stored code
+(the value of a constant or a case, or a default) that reads one calls a **value stub** (`ast.valueStub`), a function of no parameters that builds the value and gives it
 to its caller to own. So each value is lowered once in place for each function that reads it and once as a stub, where built in
-place in one another a chain of constants that each read the one before twice would double the code at every link. Every read
-runs the value: one that prints prints at each, and a panic in it lists a call for each constant between it and the function.
+place in one another a chain of constants, or of defaults, that each read the one before twice would double the code at every
+link. Every read runs the value: one that prints prints at each, and a panic in it lists a call for each constant and default
+between it and the function.
 The search for instances makes the stubs in the reader's module (`ir.noteValueStub`), keyed by the module and the node of the
 value, its type arguments and its conformances, and the link keeps one of each name. A word, a datum, an integer that the check
 knows and that runs nothing (`ConstValue.known`) and a small value that runs and builds nothing (`ConstValue.inPlaceSize`,
-bounded so that a chain of them does not double) have no stub, and a default is built in place wherever it is left out:
-`ast.storedRead` says which, to the search for instances and to lowering alike. Whether a value runs where it is read, though
+bounded so that a chain of them does not double) have no stub, nor has a default that is one of these, that is `__line__` or
+`__file__`, or that does not give its value whole: `ast.storedRead` says which, and `ast.defaultRead` for a default, to the search
+for instances and to lowering alike. Whether a value runs where it is read, though
 the check knows what the read gives, is asked of a constant of any type (`ConstValue.runsWhereRead`): a conditional or a match
 runs only where something in it does (`ast.ConstantRuns`), and a part of a pair or a record that has to be built, `pair.0`,
 builds it.
 
 The constants stage also records what it knows of each part of a tuple or a record (`ConstValue.parts`, `check/constparts.maxon`),
 which every read of a part takes as a name of a constant takes the whole (`ast.constantHeld`).
+
+The stub of a default has the type of the parameter or the field that the default goes to, and gives a value as any function does.
+So a default has one only where making it gives a value that its reader may own (`ast.givesOwn`), of a type that borrows nothing,
+and leaves nothing else whose end a program may see (`ast.leavesSeen`: a value that is only lent there and holds a promise, a
+service or an interface value, or that has a drop of its own). What else making it left ends with the stub. Any other default, one
+that lends (a borrowed result, a view, an iterator, a part of what it made) among them, is built in place in the one that leaves it
+out, so what it makes ends where its reader ends what it makes itself, and a chain of such defaults doubles at every link.
+`ast.leavesSeen` reads the text of the default. The lowering of a stub holds its scope to that answer: a value left there whose
+end shows stops the compile (`ir.requireUnseen`), and an answer that says more than the lowering leaves only keeps a default in
+place.
+
+What a stub gives is moved to what takes it and never copied: to a field, a `consumes` parameter, or the coroutine of an `async` call
+and a service, which own what a `let` parameter would be lent. Where the place is only lent it, the statement owns it, or the
+binding that keeps anything of the default. A cast to the value's own type, parentheses or a `try` around a value hands it on
+(`ast.givenBy`), in a function's own code too.
+
 A module-level or `static let` that calls `create` of a `Set`, a `Map` or a `List` is refused with `E3220`, as maxon's
 initializer is (`specs/static-variables.md`); one made from a literal (`Names from ["a"]` of a `Set`) is built where it is read.
 
@@ -6437,6 +6455,8 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   record's address, as a tagged word, as its scalar, in a box of several payloads or as a record held in place, puts the
   union where the function may lend it or where it does not outlast the function; the caller writes over the stack and
   the freed heap between the lend and its use.
+  Every program ends with cases of defaults that leave out one another, one to three deep, each lent, copied, taken or read
+  late, and each made once or twice in the one around it (`maxon-bin/fuzz/nested.maxon`).
   One door holds a value in flight (computed for a call, a literal or a message that has not run), a value that
   cannot be dropped or an array, while a failure after it is handled, and leaves the handler each way, from a handler inside it and
   from the arguments of a call in it too, or keeps a borrow of the value past the handler (`maxon-bin/fuzz/flight.maxon`). One door gives variables lent tuples from pass to pass of a loop, by a call or by an await, some promises cancelled, some as a fallback that is a variable and some in another tuple, beside tuples that a `for mutates` changes (`maxon-bin/fuzz/carried.maxon`): the

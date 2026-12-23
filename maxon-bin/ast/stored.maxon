@@ -1,7 +1,7 @@
 // Stored code is an expression stored at a declaration that runs where it is read: the default of a parameter that a call leaves
 // out (a send's and a spawn's among them), the default of a field that a record literal leaves out, the value of a constant and
-// the raw value of a case, where a read builds or runs them. It runs in the reader's frame, but for a value that other stored
-// code reads, which runs in one of its own (valueStub).
+// the raw value of a case, where a read builds or runs them. It runs in the reader's frame, but where other stored code
+// reads it, which calls the function that holds it (valueStub).
 // storedCodeAt is the one place that says which stored code a site runs: the instance finder follows each to the instances it
 // needs, a lint past a failure to the refused declarations it reaches, the wait inference to what it may wait for and send,
 // and the settling of reads (check/reads.maxon) to the type parameters that it reads at the site's type arguments.
@@ -21,14 +21,23 @@ export type StoredCode
 	export var isValue as bool
 	export var known as Option with I128
 	export var computedInPlace as bool
+	// takenAs is, of a default that a site leaves out, the type of the parameter or the field that it goes to, as the declaration
+	// writes it, and none for any other code; owned is whether that place owns what it is given.
+	export var takenAs as TypeID
+	export var owned as bool
 
 	export static function make(module diag.ModuleID, node NodeID, consumes params TypeIDList, consumes args TypeIDList, declaredBy FuncID) returns StoredCode
-		return StoredCode{module: module, node: node, params: params, args: args, declaredBy: declaredBy, isValue: false, known: Option.none, computedInPlace: false}
+		return StoredCode{module: module, node: node, params: params, args: args, declaredBy: declaredBy, isValue: false, known: Option.none, computedInPlace: false, takenAs: noType, owned: false}
 	end 'make'
+
+	// isDefault is whether it is a default that a site leaves out.
+	export function isDefault() returns bool
+		return takenAs != noType
+	end 'isDefault'
 
 	// ofValue is the value node of a constant or of a case, which only a static let of a generic type gives type parameters.
 	export static function ofValue(module diag.ModuleID, node NodeID, consumes params TypeIDList, consumes args TypeIDList) returns StoredCode
-		return StoredCode{module: module, node: node, params: params, args: args, declaredBy: noFunc, isValue: true, known: Option.none, computedInPlace: false}
+		return StoredCode{module: module, node: node, params: params, args: args, declaredBy: noFunc, isValue: true, known: Option.none, computedInPlace: false, takenAs: noType, owned: false}
 	end 'ofValue'
 
 	// isSameText is whether other is this text at these type arguments.
@@ -257,9 +266,20 @@ function omittedDefaults(p Project, ms ModuleState, info CallInfo, mutates out S
 	if owner == diag.stdlibID then return
 	for i in 0 upto info.ordered.count() 'params'
 		if info.ordered.get(i) != 0 or info.paramSpecAt(i).defaultExpr == 0 or info.paramSpecAt(i).callerLocation != CallerLocation.none then continue 'params'
-		out.push(StoredCode.make(owner, node: info.paramSpecAt(i).defaultExpr, params: cloneTypeArgs(funcEntry(ms.funcs, funcReads: p.funcs, f: info.fn).generics), args: cloneTypeArgs(info.typeArgs), declaredBy: info.fn))
+		out.push(parameterDefault(p, ms: ms, info: info, place: i))
 	end 'params'
 end 'omittedDefaults'
+
+// parameterDefault is the default of the parameter at place, which the call info leaves out.
+export function parameterDefault(p Project, ms ModuleState, info CallInfo, place Count) returns StoredCode
+	let entry = funcEntry(ms.funcs, funcReads: p.funcs, f: info.fn)
+	var code = StoredCode.make(entry.module, node: info.paramSpecAt(place).defaultExpr, params: cloneTypeArgs(entry.generics), args: cloneTypeArgs(info.typeArgs), declaredBy: info.fn)
+	// An async call's coroutine may own what its let parameter is lent (Typing.asyncOwned): the declaration says what the default
+	// is made for, wherever it is left out, and one stub gives it.
+	code.takenAs = entry.paramAt(place).ty
+	code.owned = ownsValue(entry.paramAt(place).conv)
+	return code
+end 'parameterDefault'
 
 // leftFields are the defaults of the fields that the record literal lit leaves out, each with its type's parameters bound to
 // the literal's type arguments. An array's literal and a tuple's have no fields.
@@ -270,10 +290,68 @@ function leftFields(p Project, ms ModuleState, lit StructLitInfo, mutates out St
 	if declaring == diag.stdlibID then return
 	for i in 0 upto lit.ordered.count() 'fields'
 		if lit.ordered.get(i) != 0 or not typeEntry(ms.types, reads: p.types, t: origin).fieldAt(i).hasDefault then continue 'fields'
-		let params = cloneTypeArgs(typeEntry(ms.types, reads: p.types, t: origin).typeParams)
-		out.push(StoredCode.make(declaring, node: typeEntry(ms.types, reads: p.types, t: origin).fieldAt(i).defaultExpr, params: params, args: cloneTypeArgs(typeEntry(ms.types, reads: p.types, t: lit.ty).typeArgs), declaredBy: noFunc))
+		out.push(fieldDefault(p, ms: ms, lit: lit, place: i))
 	end 'fields'
 end 'leftFields'
+
+// fieldDefault is the default of the field at place, which the record literal lit leaves out.
+export function fieldDefault(p Project, ms ModuleState, lit StructLitInfo, place Count) returns StoredCode
+	let record = typeEntry(ms.types, reads: p.types, t: typeEntry(ms.types, reads: p.types, t: lit.ty).effectiveOrigin())
+	var code = StoredCode.make(record.decl.module, node: record.fieldAt(place).defaultExpr, params: cloneTypeArgs(record.typeParams), args: cloneTypeArgs(typeEntry(ms.types, reads: p.types, t: lit.ty).typeArgs), declaredBy: noFunc)
+	code.takenAs = record.fieldAt(place).ty
+	code.owned = true
+	return code
+end 'fieldDefault'
+
+// leavesSeen is whether making the default code leaves something beside the value it gives whose drop a program may see
+// (releasesOnDrop): a value that a call in it is only lent, or what a default that it leaves out in turn leaves. The lowering of
+// the default's stub holds this to what its scope is left with (ir.requireUnseen).
+function leavesSeen(p Project, mutates ms ModuleState, code StoredCode) returns bool
+	let key = storedKey(code)
+	let known = ms.defaultsLeaving.copied(key)
+	if known.isSome() then return known.unwrap()
+	// A default met inside its own making is refused (ir.refuseEndless), after the finder of instances asked here.
+	ms.defaultsLeaving.insert(key.clone(), value: false)
+	let leaves = findsSeen(p, ms: ms, code: code)
+	ms.defaultsLeaving.insert(key, value: leaves)
+	return leaves
+end 'leavesSeen'
+
+function findsSeen(p Project, mutates ms ModuleState, code StoredCode) returns bool
+	enterExpr(p, module: code.module, node: code.node)
+	let at = modIndex(code.module)
+	var nodes = NodeIDList.create(0)
+	nodesOutsideClosures(p.moduleAt(at).tree, root: code.node, out: nodes)
+	let given = givenBy(p.moduleAt(at).tree, typing: p.typingAt(at), e: code.node)
+	var left = StoredCodeList.create(0)
+	for node in nodes 'nodes'
+		storedCodeAt(p, ms: ms, tree: p.moduleAt(at).tree, typing: p.typingAt(at), site: node, out: left)
+		if node == code.node or node == given or p.typingAt(at).consumed.has(node as Count) then continue 'nodes'
+		if not releasesAt(p, ms: ms, code: code, t: nodeType(p.typingAt(at), node: node)) then continue 'nodes'
+		if isValueRead(p.moduleAt(at).tree, typing: p.typingAt(at), e: node) and not isStorage(p.moduleAt(at).tree, typing: p.typingAt(at), node: node) then return true
+	end 'nodes'
+	for nested in left 'defaults'
+		if not nested.isDefault() then continue 'defaults'
+		var bound = nested.clone()
+		bound.args = substituteTypes(ms.types, reads: p.types, ts: nested.args, params: code.params, args: code.args)
+		if argsNestTooDeep(ms.types, reads: p.types, args: bound.args) then continue 'defaults'
+		if not bound.owned and releasesAt(p, ms: ms, code: bound, t: bound.takenAs) then return true
+		if leavesSeen(p, ms: ms, code: bound) then return true
+	end 'defaults'
+	return false
+end 'findsSeen'
+
+// releasesAt is releasesOnDrop of a value of the type t, as code writes it.
+function releasesAt(p Project, mutates ms ModuleState, code StoredCode, t TypeID) returns bool
+	let bound = substituteType(ms.types, reads: p.types, t: t, params: code.params, args: code.args)
+	return releasesOnDrop(ms.types, reads: p.types, t: bound)
+end 'releasesAt'
+
+// isValueRead is whether e is no name of a type or of a function that a call names.
+function isValueRead(tree Tree, typing Typing, e NodeID) returns bool
+	let k = tree.kindOf(e)
+	return (k != NodeKind.nameExpr and k != NodeKind.memberExpr) or typing.names.has(e as Count) or typing.members.has(e as Count)
+end 'isValueRead'
 
 // constantRead is the value of the constant ref that site reads, where the read builds it.
 function constantRead(p Project, ms ModuleState, typing Typing, site NodeID, ref DeclRef, mutates out StoredCodeList)
