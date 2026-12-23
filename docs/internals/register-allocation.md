@@ -73,10 +73,11 @@ arm64, and Linux syscall conventions (`rax` on x64, `x8` on arm64) for kernel ca
   loop's code in the two forms, are in `docs/COMPILER.md`, "E5001 and the optimizations"). A point counts only where
   the program does work (`isProgramWork`): spilling's stores, reloads and restores, copies, constants, unconditional
   jumps and coverage counters only keep or pass on values, which count where an instruction of the program needs them.
-  `refuseHotLoops` (`maxon-bin/backend/pressure.maxon`) groups copy-connected values into `websOf`, greedily
-  removes webs reducing excess most (ties broken by fewest `readsInLoop`), and formats `PressureRefusal` at
-  the function's declaration. Where a hot loop of the optimized IR is over, `selectOrRefuse` (`isel.maxon`) selects
-  it once more with each instruction's origin (`HotLoops.trace`) and tests the source form, giving it the source
+  `refuseHotLoops` (`maxon-bin/backend/pressure.maxon`) makes one `PressureRefusal` per loop nest and class, reported at
+  the function's declaration: the message asks for at least as many values to be removed as there are registers over at
+  the worst point, which is seldom more than would do, and more may be asked once it is compiled again (see
+  "Liveness, spilling and E5001" in `docs/COMPILER.md`). Where a hot loop of the optimized IR is over, `selectOrRefuse`
+  (`isel.maxon`) selects it once more with each instruction's origin (`HotLoops.trace`) and tests the source form, giving it the source
   blocks of the code that was over (`HotLoops.test`), so that it judges the loops that hold that code and no other;
   where it refuses none, the optimized function is spilled as any other code.
   A value that only waits to be stored as a stacked argument is not part of the working set: at a point of a hot

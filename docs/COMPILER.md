@@ -7277,13 +7277,17 @@ into an x64 Linux executable and not run.
   to 5, a point of a loop's hot path over its class's whole pool where the program does work, in a loop that is over in both
   forms of the function (see "E5001 and the optimizations"). The loops refused are grouped by outermost loop, since a value must leave the whole nest,
   and the counts of values held and to be removed cover only loops that fit in neither form. The message names the function,
-  the target, the class's register count, the registers over at the worst point, and how many of the source's variables
-  (values joined by edges) must leave the loop: found by taking out, one at a time, the variable that relieves the most
-  excess, where a variable out of registers still needs one at each instruction that reads or writes it. That can be
-  more than the registers over: sixteen accumulators, a counter and a bound are 19 registers at the worst point, five
-  over x64's 14, yet six must go, since an accumulator in memory frees nothing at its own update. A fixed register, a
-  call or a two-address definition's register of its own never refuses (the test counts values, the larger of those
-  read last and defined); it is spilled around.
+  the target, the class's register count and the registers over at the worst point, which is also how many values it says
+  to remove, at least: a value out of registers frees at most one register at a point. It asks for no more than that,
+  since a variable the compiler keeps in memory is many values to it, one for each reload, so it cannot tell which of
+  them one variable's removal takes with it. Sixteen accumulators, a counter, a bound and what an update has in flight
+  are 19 registers, five over x64's 14, and with five accumulators gone the loop fits. More may be asked once it is
+  compiled again: where two loops of one nest each hold too many values of their own, the number is the worse loop's;
+  past the variables a header keeps in SSA (see "E5001 and the optimizations") the rest wait in memory, are not counted
+  and come back as others leave; and of a function's refusals only the first is reported. It can also be a value or two
+  more than would do, where removing the last of one kind of update removes the temporaries its statement computes
+  with. A fixed register, a call or a two-address definition's register of its own never refuses (the test counts values,
+  the larger of those read last and defined); it is spilled around.
 
 #### Colouring, constraints and SSA destruction
 

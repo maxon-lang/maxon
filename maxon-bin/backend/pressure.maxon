@@ -20,11 +20,10 @@
 type BlockScan
 	// A value that the walk of the block has met is live at the point the walk is at when its liveStamp is the block's
 	// liveMark, and not live when it is one more; any other value is live there when it is live out of the block, so a walk
-	// costs the block's instructions, however many values pass it. Only a scan that logs lists the live values.
+	// costs the block's instructions, however many values pass it.
 	var liveStamp as Array with Count
 	var liveMark as Count
 	var block as Count
-	var entered as project.CountList
 	var out as Array with bool
 	// dead is whether each value's restore further down the block closes a dead bracket, whose spill the walk has not met
 	// yet; deadOpen counts those values. deadCode is the spills and restores of the dead brackets of the blocks scanned
@@ -34,8 +33,6 @@ type BlockScan
 	var deadCode as project.CountList
 	var deadValues as project.CountList
 	var seen as Array with Count
-	var liveList as MRegList
-	var livePos as Array with Count
 	var liveCount as Array with Count
 	var outCount as Array with Count
 	var readCount as Array with Count
@@ -55,7 +52,7 @@ type BlockScan
 	var most as Array with Count
 	var fits as bool
 	// The log of the points whose values are over their class's whole pool, which the E5001 test reads: for each, its
-	// block, class and counts, and the values live across it, each with whether the instruction reads it.
+	// block, class and counts.
 	var logging as bool
 	var logBlock as Array with Count
 	var logClass as Array with Count
@@ -64,16 +61,12 @@ type BlockScan
 	var logT as Array with Count
 	var logD as Array with Count
 	var logF as Array with Count
-	var logStart as Array with Count
-	var logReg as MRegList
-	var logKind as Array with Count
-	var webs as Array with Count
 	// pools is the whole pool of each class, and classMasks its registers.
 	var pools as Array with Count
 	var classMasks as RegMaskList
 
 	static function new() returns BlockScan
-		return BlockScan{liveStamp: Array.create(0), liveMark: 0, block: 0, entered: project.CountList.create(0), out: Array.create(0), dead: Array.create(0), deadOpen: 0, deadCode: project.CountList.create(0), deadValues: project.CountList.create(0), seen: Array.create(0), liveList: MRegList.create(0), livePos: Array.create(0), liveCount: Array.create(0), outCount: Array.create(0), readCount: Array.create(0), writeCount: Array.create(0), liveWriteCount: Array.create(0), seenMark: 0, ops: Operands.new(), first: 0, demand: Array.create(0), kept: Array.create(0), physBefore: Array.create(0), physAfter: Array.create(0), written: Array.create(0), opens: Array.create(0), most: Array.create(0), fits: true, logging: false, logBlock: Array.create(0), logClass: Array.create(0), logAt: Array.create(0), logT: Array.create(0), logD: Array.create(0), logF: Array.create(0), logStart: Array.create(0), logReg: MRegList.create(0), logKind: Array.create(0), webs: Array.create(0), pools: Array.create(0), classMasks: RegMaskList.create(0)}
+		return BlockScan{liveStamp: Array.create(0), liveMark: 0, block: 0, out: Array.create(0), dead: Array.create(0), deadOpen: 0, deadCode: project.CountList.create(0), deadValues: project.CountList.create(0), seen: Array.create(0), liveCount: Array.create(0), outCount: Array.create(0), readCount: Array.create(0), writeCount: Array.create(0), liveWriteCount: Array.create(0), seenMark: 0, ops: Operands.new(), first: 0, demand: Array.create(0), kept: Array.create(0), physBefore: Array.create(0), physAfter: Array.create(0), written: Array.create(0), opens: Array.create(0), most: Array.create(0), fits: true, logging: false, logBlock: Array.create(0), logClass: Array.create(0), logAt: Array.create(0), logT: Array.create(0), logD: Array.create(0), logF: Array.create(0), pools: Array.create(0), classMasks: RegMaskList.create(0)}
 	end 'new'
 
 	// reset sizes the scan for a function's registers and empties the log.
@@ -86,8 +79,6 @@ type BlockScan
 		deadCode.clear()
 		deadValues.clear()
 		table.resetCounts(seen, n: regs)
-		table.resetCounts(livePos, n: regs)
-		liveList.clear()
 		table.resetCounts(liveCount, n: classCount)
 		table.resetCounts(outCount, n: classCount)
 		table.resetCounts(readCount, n: classCount)
@@ -107,53 +98,19 @@ type BlockScan
 		logT.clear()
 		logD.clear()
 		logF.clear()
-		logStart.clear()
-		logStart.push(0)
-		logReg.clear()
-		logKind.clear()
 	end 'reset'
 
 	function setLive(mutates self, fn MirFunction, lv Liveness, r MReg)
 		if self.isLive(lv, r: r) then return
 		let v = vregIndex(r)
 		try liveStamp.set(v, value: liveMark) otherwise panic("liveStamp: index out of range")
-		if logging then self.listLive(r)
 		table.countUp(liveCount, at: classIndex(fn.classAt(v)))
 	end 'setLive'
-
-	function listLive(mutates self, r MReg)
-		table.setItemAt(livePos, at: vregIndex(r), value: liveList.count())
-		liveList.push(r)
-	end 'listLive'
-
-	// listLeaving lists the values live out of block b in the order of its successors and of their registers, the order in
-	// which E5001 names values that rank alike.
-	function listLeaving(mutates self, g MirGraph, lv Liveness, b Count)
-		liveList.clear()
-		for e in g.graph.succ.rowStart(b) upto g.graph.succ.rowEnd(b) 'succs'
-			lv.enteringOf(g.graph.succ.entryAt(e), out: entered)
-			entered.sort()
-			for i in 0 upto entered.count() 'live'
-				let v = table.itemAt(entered, at: i)
-				if table.itemAt(liveStamp, at: v) == liveMark then continue 'live'
-				table.setItemAt(liveStamp, at: v, value: liveMark)
-				self.listLive(vregAt(v))
-			end 'live'
-		end 'succs'
-	end 'listLeaving'
 
 	function clearLive(mutates self, fn MirFunction, lv Liveness, r MReg)
 		if not self.isLive(lv, r: r) then return
 		let v = vregIndex(r)
 		try liveStamp.set(v, value: table.successor(liveMark)) otherwise panic("liveStamp: index out of range")
-		if logging 'listed'
-			let at = try livePos.get(v) otherwise panic("livePos: index out of range")
-			let last = try liveList.pop() otherwise panic("backend: an empty live set")
-			if last != r 'moved'
-				try liveList.set(at, value: last) otherwise panic("liveList: index out of range")
-				try livePos.set(vregIndex(last), value: at) otherwise panic("livePos: index out of range")
-			end 'moved'
-		end 'listed'
 		let c = classIndex(fn.classAt(v))
 		try liveCount.set(c, value: table.predecessor(try liveCount.get(c) otherwise panic("liveCount: index out of range"))) otherwise panic("liveCount: index out of range")
 	end 'clearLive'
@@ -176,7 +133,6 @@ type BlockScan
 		for c in 0 upto classCount 'leaving'
 			table.setItemAt(liveCount, at: c, value: lv.leavingCount(b, c: c))
 		end 'leaving'
-		if logging then self.listLeaving(g, lv: lv, b: b)
 		table.resetCounts(most, n: classCount)
 		fits = true
 		let n = try fn.blockAt(b).endAt - first otherwise panic("backend: a block that ends before it starts")
@@ -261,67 +217,19 @@ type BlockScan
 			try demand.set(at, value: addCounts(held, b: instrNeed(try readCount.get(c) otherwise panic("readCount: index out of range"), writes: try writeCount.get(c) otherwise panic("writeCount: index out of range"), shares: shares))) otherwise panic("demand: index out of range")
 			try kept.set(at, value: held) otherwise panic("kept: index out of range")
 			if logging and addCounts(held, b: maxOf(try readCount.get(c) otherwise panic("readCount: index out of range"), b: try writeCount.get(c) otherwise panic("writeCount: index out of range"))) > (try pools.get(c) otherwise panic("pools: index out of range")) 'over'
-				self.logPoint(fn, lv: lv, b: b, c: c, across: held, k: k)
+				self.logPoint(b, c: c, across: held, k: k)
 			end 'over'
 		end 'classes'
 	end 'point'
 
-	function logPoint(mutates self, fn MirFunction, lv Liveness, b Count, c Count, across Count, k Count)
+	function logPoint(mutates self, b Count, c Count, across Count, k Count)
 		logBlock.push(b)
 		logClass.push(c)
 		logAt.push(k)
 		logT.push(across)
 		logD.push(try readCount.get(c) otherwise panic("readCount: index out of range"))
 		logF.push(try writeCount.get(c) otherwise panic("writeCount: index out of range"))
-		for j in 0 upto liveList.count() 'live'
-			let r = liveList.get(j)
-			// A value out of its register in a bracket holds none here, as across does not count it.
-			if classIndex(fn.classAt(vregIndex(r))) != c or self.writes(r) or (try out.get(vregIndex(r)) otherwise panic("out: index out of range")) then continue 'live'
-			logReg.push(r)
-			logKind.push(acrossKind(self.readKind(fn, r: r, k: k)))
-		end 'live'
-		for u in 0 upto ops.readLen 'dying'
-			let r = ops.readAt(u)
-			if self.isLive(lv, r: r) or classIndex(fn.classAt(vregIndex(r))) != c or self.loggedHere(r) then continue 'dying'
-			logReg.push(r)
-			var kind = entryLast as Count
-			if self.readKind(fn, r: r, k: k) == readOnlyCarried then kind = entryLastCarried
-			logKind.push(kind)
-		end 'dying'
-		logStart.push(logReg.count())
 	end 'logPoint'
-
-	// loggedHere is whether the point being logged lists r already.
-	function loggedHere(r MReg) returns bool
-		for e in (try logStart.get(table.predecessor(logStart.count())) otherwise panic("logStart: index out of range")) upto logReg.count() 'entries'
-			if logReg.get(e) == r then return true
-		end 'entries'
-		return false
-	end 'loggedHere'
-
-	// readKind is how the instruction at k reads r: not at all, only as arguments of edges whose parameters are of r's
-	// variable (which would not be read at all were the variable in memory), or otherwise.
-	function readKind(fn MirFunction, r MReg, k Count) returns Count
-		var kind = readNone as Count
-		for u in 0 upto ops.readLen 'reads'
-			if ops.readAt(u) != r then continue 'reads'
-			let slot = ops.slotAt(u)
-			if slot < firstListUse or fn.instrAt(k).ref != MRef.edge then return readCounted
-			let edge = refIndex(fn.instrAt(k))
-			let target = fn.edgeAt(edge).target as Count
-			let param = fn.paramOf(fn.blockAt(target), i: slot - firstListUse)
-			if (try webs.get(vregIndex(param)) otherwise panic("webs: index out of range")) != (try webs.get(vregIndex(r)) otherwise panic("webs: index out of range")) then return readCounted
-			kind = readOnlyCarried
-		end 'reads'
-		return kind
-	end 'readKind'
-
-	function writes(r MReg) returns bool
-		for d in 0 upto ops.writeLen 'written'
-			if ops.writeAt(d) == r then return true
-		end 'written'
-		return false
-	end 'writes'
 
 	// step moves the live set from after the instruction x, the i-th of the block, to before it. The spill of a dead
 	// bracket goes with its restore, so it reads nothing: a bracket before it that only it read after its restore is dead
@@ -417,18 +325,6 @@ type BlockScan
 		return try logF.get(at) otherwise panic("BlockScan.logF: an index past the end")
 	end 'logFAt'
 
-	function logKindAt(at Count) returns borrowed Count
-		return try logKind.get(at) otherwise panic("BlockScan.logKind: an index past the end")
-	end 'logKindAt'
-
-	function logRegAt(at Count) returns borrowed MReg
-		return try logReg.get(at) otherwise panic("BlockScan.logReg: an index past the end")
-	end 'logRegAt'
-
-	function logStartAt(at Count) returns borrowed Count
-		return try logStart.get(at) otherwise panic("BlockScan.logStart: an index past the end")
-	end 'logStartAt'
-
 	function logTAt(at Count) returns borrowed Count
 		return try logT.get(at) otherwise panic("BlockScan.logT: an index past the end")
 	end 'logTAt'
@@ -471,33 +367,6 @@ end 'setOut'
 function pointSlots(i Count) returns Count
 	return try i * classCount otherwise panic("backend: more entries than memory")
 end 'pointSlots'
-
-// The kinds of the values a logged point lists, by what taking their variable out of registers across the loop does
-// there: one live across it and not read frees a register; one read (as an operand, or as an edge's argument for
-// another variable) still needs one, for the instruction alone; one only handed to its own variable's parameter frees
-// it outright; one read for the last time keeps its need; one read for the last time only by its own parameter frees
-// it.
-let entryIdle = 0
-
-let entryRead = 1
-
-let entryCarried = 2
-
-let entryLast = 3
-
-let entryLastCarried = 4
-
-let readNone = 0
-
-let readCounted = 1
-
-let readOnlyCarried = 2
-
-function acrossKind(read Count) returns Count
-	if read == readNone then return entryIdle
-	if read == readCounted then return entryRead
-	return entryCarried
-end 'acrossKind'
 
 // fullPool is how many registers of a class of an architecture a value can be given.
 function fullPool(arch ast.TargetArch, class RegClass) returns Count
@@ -718,22 +587,19 @@ end 'spillCodeCounts'
 
 // PressureRefusal is a hot loop whose values of one class cannot all be in registers, which E5001 reports: the header of
 // the innermost loop of its worst point, the registers the values there need (held) against the class's whole pool
-// (available), and the least number of values whose moving out of registers across the loop nest makes every point of
-// its hot path fit (needed), with those values in the order chosen. bound, held - available, is the least that any
-// choice can need, since a value out of registers frees at most one register at a point; needed is that unless no value
-// is live across all the worst points.
+// (available), and the registers over (over). That is also how many values E5001 asks to have removed, at least: a value
+// out of registers frees at most one register at a point. More would be a guess, as a variable kept in memory is many
+// values here, one for each reload of it.
 type PressureRefusal
 	var loopHeader as MBlockID
 	var class as RegClass
 	var held as Count
 	var available as Count
-	var needed as Count
-	var bound as Count
-	var values as MRegList
+	var over as Count
 
-	static function make(loopHeader MBlockID, class RegClass, held Count, available Count, needed Count, consumes values MRegList) returns PressureRefusal
-		let bound = try held - available otherwise panic("backend: a refusal under its pool")
-		return PressureRefusal{loopHeader: loopHeader, class: class, held: held, available: available, needed: needed, bound: bound, values: values}
+	static function make(loopHeader MBlockID, class RegClass, held Count, available Count) returns PressureRefusal
+		let over = try held - available otherwise panic("backend: a refusal under its pool")
+		return PressureRefusal{loopHeader: loopHeader, class: class, held: held, available: available, over: over}
 	end 'make'
 end 'PressureRefusal'
 
@@ -741,7 +607,7 @@ typealias PressureRefusalList = Array with PressureRefusal
 
 // pressureRefusalMessage is the text of E5001 for a refusal, with the place of the loop and the name of the target.
 function pressureRefusalMessage(r PressureRefusal, place String, target String) returns String
-	return diag.registerPressureLoop(place, over: "{r.bound}", held: "{r.held}", class: classDescription(r.class), target: target, available: "{r.available}", deficit: "{r.needed}")
+	return diag.registerPressureLoop(place, over: "{r.over}", held: "{r.held}", class: classDescription(r.class), target: target, available: "{r.available}")
 end 'pressureRefusalMessage'
 
 // OverOrigins is a set of pairs of a block of a function's source form and a register class: the code of the optimized
@@ -825,14 +691,11 @@ end 'judgeClassesOf'
 // refuseHotLoops finds the hot loops of fn over their pools, in the hot blocks over marks. Every point of a loop's hot path
 // whose values are over its class's whole pool is logged, and those where the program does work (isProgramWork) count: where
 // rule traces found gets where their code was written, and those of the loops that rule judges make one refusal for each
-// loop nest and class. How many values must go is found by taking out, one at a time, the value that relieves the most excess
-// over those points: out of registers across the loop, a value still needs one at an instruction that reads it, for that
-// instruction alone.
+// loop nest and class.
 function refuseHotLoops(fn MirFunction, g MirGraph, lv Liveness, mutates scan BlockScan, over BoolList, rule HotLoops, mutates found OverOrigins) returns PressureRefusalList
 	var refusals = PressureRefusalList.create(0)
 	if not anyOver(over) then return refusals
 	scan.reset(fn.vregCount(), arch: fn.arch, logs: true)
-	scan.webs = websOf(fn)
 	for o in 0 upto fn.order.count() 'blocks'
 		let b = fn.order.get(o) as Count
 		if (try over.get(b) otherwise panic("over: index out of range")) then scan.scan(fn, g: g, lv: lv, b: b)
@@ -869,13 +732,12 @@ function refuseHotLoops(fn MirFunction, g MirGraph, lv Liveness, mutates scan Bl
 	end 'points'
 	var members = table.Csr.new()
 	members.buildIndexes(groupOfPoint, nodes: groups)
-	var marks = WebMarks.make(fn.vregCount())
 	for n in 0 upto groups 'groups'
 		var group = project.CountList.create(0)
 		for e in members.rowStart(n) upto members.rowEnd(n) 'members'
 			group.push(table.itemAt(counted, at: members.entryAt(e)))
 		end 'members'
-		refusals.push(refusalOf(fn, g: g, lv: lv, scan: scan, group: group, marks: marks, stamp: table.successor(n)))
+		refusals.push(refusalOf(fn, g: g, scan: scan, group: group))
 	end 'groups'
 	return refusals
 end 'refuseHotLoops'
@@ -895,12 +757,6 @@ function instrNeed(dying Count, writes Count, shares bool) returns Count
 	return addCounts(dying, b: writes)
 end 'instrNeed'
 
-function excessOf(t Count, d Count, f Count, pool Count) returns Count
-	let need = addCounts(t, b: maxOf(d, b: f))
-	if need > pool then return need - pool
-	return 0
-end 'excessOf'
-
 function anyOver(over BoolList) returns bool
 	for b in 0 upto over.count() 'blocks'
 		if over.get(b) then return true
@@ -908,188 +764,9 @@ function anyOver(over BoolList) returns bool
 	return false
 end 'anyOver'
 
-// websOf is the variable of each virtual register of fn: the registers that edges join, an argument with the parameter it
-// becomes, are one variable of the source, which the programmer moves out of the loop as a whole.
-function websOf(fn MirFunction) returns project.CountList
-	var parent = table.placesUpTo(fn.vregCount())
-	for e in 0 upto fn.edges.count() 'edges'
-		let target = fn.edges.get(e).target as Count
-		for i in 0 upto fn.edges.get(e).argCount 'args'
-			let arg = fn.argOf(fn.edgeAt(e), i: i)
-			let param = fn.paramOf(fn.blockAt(target), i: i)
-			if isVirtual(arg) 'virtual'
-				let a = webRoot(parent, v: vregIndex(arg))
-				let b = webRoot(parent, v: vregIndex(param))
-				if a < b 'lower'
-					try parent.set(b, value: a) otherwise panic("parent: index out of range")
-				end 'lower' else if b < a 'higher'
-					try parent.set(a, value: b) otherwise panic("parent: index out of range")
-				end 'higher'
-			end 'virtual'
-		end 'args'
-	end 'edges'
-	for v in 0 upto fn.vregCount() 'flatten'
-		let r = webRoot(parent, v: v)
-		try parent.set(v, value: r) otherwise panic("parent: index out of range")
-	end 'flatten'
-	return parent
-end 'websOf'
-
-function webRoot(mutates parent project.CountList, v Count) returns Count
-	var r = v
-	while (try parent.get(r) otherwise panic("parent: index out of range")) != r 'up'
-		r = try parent.get(r) otherwise panic("parent: index out of range")
-	end 'up'
-	var x = v
-	while (try parent.get(x) otherwise panic("parent: index out of range")) != r 'compress'
-		let next = try parent.get(x) otherwise panic("parent: index out of range")
-		try parent.set(x, value: r) otherwise panic("parent: index out of range")
-		x = next
-	end 'compress'
-	return r
-end 'webRoot'
-
-// WebMarks is what the reading of one group's log has seen: the group that last listed each web and each virtual
-// register, and each web's candidate in that group. One serves every group of a function, each with its own stamp.
-type WebMarks
-	var webStamp as Array with Count
-	var candidate as Array with Count
-	var vregStamp as Array with Count
-
-	static function make(regs Count) returns WebMarks
-		var webStamp = project.CountList.create(0)
-		var candidate = project.CountList.create(0)
-		var vregStamp = project.CountList.create(0)
-		table.resetCounts(webStamp, n: regs)
-		table.resetCounts(candidate, n: regs)
-		table.resetCounts(vregStamp, n: regs)
-		return WebMarks{webStamp: webStamp, candidate: candidate, vregStamp: vregStamp}
-	end 'make'
-end 'WebMarks'
-
-// GroupWebs is one group's log by web. Its candidates are numbered in the order the log first lists them, with each
-// one's web and the reads of it in the loop; effects has one for each candidate and point that lists it, and byCandidate
-// the effects of each.
-type GroupWebs
-	var webs as Array with Count
-	var reads as Array with Count
-	var effects as WebEffectList
-	var byCandidate as table.Csr
-
-	static function make(g MirGraph, lv Liveness, scan BlockScan, group project.CountList, loop Count, mutates marks WebMarks, stamp Count) returns GroupWebs
-		var webs = project.CountList.create(0)
-		var reads = project.CountList.create(0)
-		var effects = WebEffectList.create(0)
-		var owners = project.CountList.create(0)
-		// For each candidate, the point after the one its latest effect is at, and that effect.
-		var seenBy = project.CountList.create(0)
-		var latest = project.CountList.create(0)
-		for i in 0 upto group.count() 'points'
-			let p = table.itemAt(group, at: i)
-			let writes = scan.logFAt(p)
-			for e in scan.logStartAt(p) upto scan.logStartAt(table.successor(p)) 'entries'
-				let v = vregIndex(scan.logRegAt(e))
-				let web = table.itemAt(scan.webs, at: v)
-				if table.itemAt(marks.webStamp, at: web) != stamp 'new'
-					table.setItemAt(marks.webStamp, at: web, value: stamp)
-					table.setItemAt(marks.candidate, at: web, value: webs.count())
-					webs.push(web)
-					reads.push(0)
-					seenBy.push(0)
-					latest.push(0)
-				end 'new'
-				let c = table.itemAt(marks.candidate, at: web)
-				if table.itemAt(marks.vregStamp, at: v) != stamp 'unread'
-					table.setItemAt(marks.vregStamp, at: v, value: stamp)
-					table.setItemAt(reads, at: c, value: addCounts(table.itemAt(reads, at: c), b: readsInLoop(g, lv: lv, v: v, loop: loop)))
-				end 'unread'
-				if table.itemAt(seenBy, at: c) != table.successor(i) 'first'
-					table.setItemAt(seenBy, at: c, value: table.successor(i))
-					table.setItemAt(latest, at: c, value: effects.count())
-					effects.push(WebEffect.none(i))
-					owners.push(c)
-				end 'first'
-				let kind = scan.logKindAt(e)
-				// The greedy choice of refusalOf stands on this (GroupPressure.gainOf).
-				if kind == entryLastCarried and writes > 0 then panic("backend: a value handed to a parameter by an instruction that writes a register")
-				(try effects.get(table.itemAt(latest, at: c)) otherwise panic("GroupWebs.effects: an index past the end")).add(kind)
-			end 'entries'
-		end 'points'
-		var byCandidate = table.Csr.new()
-		byCandidate.buildIndexes(owners, nodes: webs.count())
-		return GroupWebs{webs: webs, reads: reads, effects: effects, byCandidate: byCandidate}
-	end 'make'
-end 'GroupWebs'
-
-// GroupPressure is what each point of a group needs as webs are taken out of registers: the values it holds across it,
-// the registers its last reads take and the ones it defines, with how many points are still over the pool.
-type GroupPressure
-	var held as Array with Count
-	var dying as Array with Count
-	var writes as Array with Count
-	var pool as Count
-	var over as Count
-
-	static function make(scan BlockScan, group project.CountList, pool Count) returns GroupPressure
-		var held = project.CountList.create(0)
-		var dying = project.CountList.create(0)
-		var writes = project.CountList.create(0)
-		var over = 0 as Count
-		for i in 0 upto group.count() 'points'
-			let p = table.itemAt(group, at: i)
-			held.push(scan.logTAt(p))
-			dying.push(scan.logDAt(p))
-			writes.push(scan.logFAt(p))
-			if excessOf(scan.logTAt(p), d: scan.logDAt(p), f: scan.logFAt(p), pool: pool) > 0 then over = table.successor(over)
-		end 'points'
-		return GroupPressure{held: held, dying: dying, writes: writes, pool: pool, over: over}
-	end 'make'
-
-	function excessAt(i Count) returns Count
-		return excessOf(table.itemAt(held, at: i), d: table.itemAt(dying, at: i), f: table.itemAt(writes, at: i), pool: pool)
-	end 'excessAt'
-
-	// gainOf is how much excess over the pool taking the candidate c out of registers removes, which only falls as other
-	// webs are taken out. An instruction that writes no register needs what it holds plus what dies there, a sum a web
-	// lowers by the same amount whatever else is out. One that writes hands nothing to a parameter, so a web out only
-	// turns values it holds into values that die, or drops them: what the writes need beyond the dying only shrinks.
-	function gainOf(webs GroupWebs, c Count) returns Count
-		var gain = 0 as Count
-		for e in webs.byCandidate.rowStart(c) upto webs.byCandidate.rowEnd(c) 'effects'
-			let effect = table.itemAt(webs.effects, at: webs.byCandidate.entryAt(e))
-			if not effect.reduces() then continue 'effects'
-			let i = effect.point
-			let after = excessOf(effect.heldAfter(table.itemAt(held, at: i)), d: effect.dyingAfter(table.itemAt(dying, at: i)), f: table.itemAt(writes, at: i), pool: pool)
-			gain = addCounts(gain, b: try self.excessAt(i) - after otherwise panic("backend: a web out of registers adds to a point's need"))
-		end 'effects'
-		return gain
-	end 'gainOf'
-
-	function takeOut(mutates self, webs GroupWebs, c Count)
-		for e in webs.byCandidate.rowStart(c) upto webs.byCandidate.rowEnd(c) 'effects'
-			let effect = table.itemAt(webs.effects, at: webs.byCandidate.entryAt(e))
-			let i = effect.point
-			let was = self.excessAt(i)
-			table.setItemAt(held, at: i, value: effect.heldAfter(table.itemAt(held, at: i)))
-			table.setItemAt(dying, at: i, value: effect.dyingAfter(table.itemAt(dying, at: i)))
-			if was > 0 and self.excessAt(i) == 0 then over = table.predecessor(over)
-		end 'effects'
-	end 'takeOut'
-end 'GroupPressure'
-
-// webRankSpan bounds a web's gain and its reads in the loop, which webRank packs into one key.
-let webRankSpan = 2147483648
-
-// webRank is the order in which webs are taken out of registers, the least first: by the larger gain, then the fewer
-// reads. A heap breaks a tie with the candidate the log lists first. E5001 names the values in this order.
-function webRank(gain Count, reads Count) returns Count
-	return try (webRankSpan - gain) * webRankSpan + reads otherwise panic("backend: a web's gain or reads past its rank")
-end 'webRank'
-
-function refusalOf(fn MirFunction, g MirGraph, lv Liveness, scan BlockScan, group project.CountList, mutates marks WebMarks, stamp Count) returns PressureRefusal
+function refusalOf(fn MirFunction, g MirGraph, scan BlockScan, group project.CountList) returns PressureRefusal
 	let first = table.itemAt(group, at: 0)
 	let class = classAt(scan.logClassAt(first))
-	let pool = fullPool(fn.arch, class: class)
 	var worst = first
 	var held = 0 as Count
 	for p in group 'points'
@@ -1099,80 +776,6 @@ function refusalOf(fn MirFunction, g MirGraph, lv Liveness, scan BlockScan, grou
 			worst = p
 		end 'worse'
 	end 'points'
-	let webs = GroupWebs.make(g, lv: lv, scan: scan, group: group, loop: outermostLoop(g, b: scan.logBlockAt(first)), marks: marks, stamp: stamp)
-	var pressure = GroupPressure.make(scan, group: group, pool: pool)
-	var queue = KeyHeap.new()
-	for c in 0 upto webs.webs.count() 'each'
-		let gain = pressure.gainOf(webs, c: c)
-		if gain > 0 then queue.push(webRank(gain, reads: table.itemAt(webs.reads, at: c)), minor: c)
-	end 'each'
-	var chosen = MRegList.create(0)
-	// The queued gains are upper bounds (gainOf only falls), so a root whose rank still holds is the best web there is.
-	while pressure.over > 0 and not queue.isEmpty() 'choose'
-		let queued = queue.leastMajor()
-		let c = queue.leastMinor()
-		queue.pop()
-		let gain = pressure.gainOf(webs, c: c)
-		if gain == 0 then continue 'choose'
-		let rank = webRank(gain, reads: table.itemAt(webs.reads, at: c))
-		if rank < queued then panic("backend: a web gains more by being taken out than it did before another was")
-		if rank > queued 'stale'
-			queue.push(rank, minor: c)
-			continue 'choose'
-		end 'stale'
-		chosen.push(vregAt(table.itemAt(webs.webs, at: c)))
-		pressure.takeOut(webs, c: c)
-	end 'choose'
-	var left = 0 as Count
-	for i in 0 upto group.count() 'left'
-		left = maxOf(left, b: pressure.excessAt(i))
-	end 'left'
 	let header = g.loops.headerAt(countOfIndex(g.loops.loopOfAt(scan.logBlockAt(worst))))
-	return PressureRefusal.make(blockIdOf(header), class: class, held: held, available: pool, needed: addCounts(chosen.count(), b: left), values: chosen)
+	return PressureRefusal.make(blockIdOf(header), class: class, held: held, available: fullPool(fn.arch, class: class))
 end 'refusalOf'
-
-// WebEffect is what taking a web out of registers does at one point of its group: the registers it frees, the reads it
-// turns into loads, and the last reads it hands to its own parameters.
-type WebEffect
-	var point as Count
-	var freed as Count
-	var loaded as Count
-	var handed as Count
-
-	static function none(point Count) returns WebEffect
-		return WebEffect{point: point, freed: 0, loaded: 0, handed: 0}
-	end 'none'
-
-	// add takes in one value of the web that the point lists, of the given kind.
-	function add(mutates self, kind Count)
-		if kind == entryIdle or kind == entryRead or kind == entryCarried then self.freed = table.successor(self.freed)
-		if kind == entryRead then self.loaded = table.successor(self.loaded)
-		if kind == entryLastCarried then self.handed = table.successor(self.handed)
-	end 'add'
-
-	function reduces() returns bool
-		return freed > 0 or handed > 0
-	end 'reduces'
-
-	// heldAfter is how many values a point that holds held across it holds with the web out of registers.
-	function heldAfter(held Count) returns Count
-		return try held - freed otherwise panic("backend: a point frees more values than it holds")
-	end 'heldAfter'
-
-	// dyingAfter is how many registers a point whose last reads take dying needs for them with the web out of registers.
-	function dyingAfter(dying Count) returns Count
-		return try addCounts(dying, b: loaded) - handed otherwise panic("backend: a point hands on more values than die there")
-	end 'dyingAfter'
-end 'WebEffect'
-
-typealias WebEffectList = Array with WebEffect
-
-// readsInLoop is how many times the instructions of a loop read the virtual register with index v, which ranks the
-// values to move out of it: the one read least costs least in memory.
-function readsInLoop(g MirGraph, lv Liveness, v Count, loop Count) returns Count
-	var n = 0 as Count
-	for e in lv.usesOf.rowStart(v) upto lv.usesOf.rowEnd(v) 'uses'
-		if g.loops.holds(loop, node: g.blockAtAt(lv.recordAtAt(lv.usesOf.entryAt(e)))) then n = table.successor(n)
-	end 'uses'
-	return n
-end 'readsInLoop'

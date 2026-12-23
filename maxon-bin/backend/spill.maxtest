@@ -339,13 +339,6 @@ function refusalOfShape(label String, shape LoopShape) returns PressureRefusal
 	return onlyRefusal(label, fn: fn, rule: HotLoops.refuse)
 end 'refusalOfShape'
 
-function firstSpilled(fn MirFunction) returns MReg
-	for k in 0 upto fn.instrs.count() 'instrs'
-		if fn.instrAt(k).kind == MKind.spill then return fn.instrAt(k).a
-	end 'instrs'
-	panic("a function that spills nothing")
-end 'firstSpilled'
-
 // The fourteen general registers x64 gives values: rsp and rbp hold the stack and the frame.
 let x64Pool = 14
 
@@ -508,19 +501,19 @@ end 'testSpillCheckedLoop'
 
 function testSpillRefusal(mutates p ast.Project)
 	// Sixteen accumulators, the counter and the bound are eighteen, and the half makes nineteen at the worst point,
-	// five over x64's fourteen. An accumulator in memory still needs a register where it is read and where it is
-	// written, so at its own update it frees none: six must go, and five do not do.
+	// five over x64's fourteen. The loop with five accumulators gone fits, so no more than five can be asked for, though
+	// five kept in memory by their slots do not do: each still needs a register at its own update.
 	let shape = LoopShape.make(16, memory: 0, idle: 0)
 	let r = refusalOfShape("press", shape: shape)
 	expectCount("press", what: "registers held at the worst point", got: r.held, want: 19)
 	expectCount("press", what: "registers available", got: r.available, want: x64Pool)
-	expectCount("press", what: "values the lower bound asks for", got: r.bound, want: 5)
-	expectCount("press", what: "values that must go", got: r.needed, want: 6)
+	expectCount("press", what: "values to remove", got: r.over, want: 5)
+	_ = runSpilledLoop(p, label: "press5gone", shape: LoopShape.make(11, memory: 0, idle: 0), spills: 0, reloads: 0, hotSpills: 0, hotReloads: 0, restores: 0)
 	let text = pressureRefusalMessage(r, place: "press.maxon:3", target: "x64")
-	let want = "the loop at press.maxon:3 needs 5 more register(s) than are available: 19 values must be held in general-purpose registers at once inside this loop, but x64 has only 14; remove 6 of them from the loop, for example by holding them in an array that the loop indexes"
+	let want = "the loop at press.maxon:3 needs 5 more register(s) than are available: 19 values must be held in general-purpose registers at once inside this loop, but x64 has only 14; remove at least 5 of them from the loop, for example by holding them in an array that the loop indexes"
 	if text != want then panic("press: the message is '{text}'")
 	let short = refusalOfShape("press5", shape: LoopShape.make(16, memory: 5, idle: 0))
-	expectCount("press5", what: "values that must go", got: short.needed, want: 1)
+	expectCount("press5", what: "values to remove", got: short.over, want: 1)
 	// With six in memory it fits, and spilling adds nothing to the spill code written by hand: six stores before the
 	// loop and six in it, and per accumulator in memory two reloads in the loop and one after it.
 	let fits = runSpilledLoop(p, label: "press6", shape: LoopShape.make(16, memory: 6, idle: 0), spills: 12, reloads: 18, hotSpills: 6, hotReloads: 12, restores: 0)
@@ -529,21 +522,121 @@ function testSpillRefusal(mutates p ast.Project)
 end 'testSpillRefusal'
 
 test 'a refusal counts no register for a value its loop holds in memory'
-	// The press loop with its bound held in memory through the updates, eighteen at the worst point. There the bound
-	// takes no register, so taking it out of registers frees one only in the header, where five accumulators out
-	// relieve the excess too: five accumulators must go, and not the bound.
+	// The press loop with its bound held in memory through the updates, eighteen at the worst point, four over.
 	var shape = LoopShape.make(16, memory: 0, idle: 0)
 	shape.bracket = true
 	let r = refusalOfShape("bracket", shape: shape)
 	expectCount("bracket", what: "registers held at the worst point", got: r.held, want: 18)
-	expectCount("bracket", what: "values the lower bound asks for", got: r.bound, want: 4)
-	expectCount("bracket", what: "values that must go", got: r.needed, want: 5)
-	expectCount("bracket", what: "values named", got: r.values.count(), want: 5)
-	let bound = firstSpilled(mirShapedLoop("refused", shape: shape))
-	for k in 0 upto r.values.count() 'values'
-		if r.values.get(k) == bound then panic("bracket: the bound, out of its register in the loop, is named among the values that must go")
-	end 'values'
+	expectCount("bracket", what: "values to remove", got: r.over, want: 4)
 end 'a refusal counts no register for a value its loop holds in memory'
+
+// mirTurned is a counted loop that only turns values round, in as many sets as turns has sizes: each set's values move
+// one name down, the last taking the first's. After it, the sum of them all.
+function mirTurned(symbol String, turns project.CountList) returns MirFunction
+	var fn = newTestMir(symbol, arch: ast.TargetArch.x64)
+	let header = 1 as MBlockID
+	let body = 2 as MBlockID
+	let exit = 3 as MBlockID
+	let bound = mirValue(fn, n: spillIterations as FullRangeInt)
+	var args = MRegList from [mirConst(fn, value: 0)]
+	for size in turns 'sets'
+		for j in 0 upto size 'start'
+			args.push(mirValue(fn, n: accStart(j)))
+		end 'start'
+	end 'sets'
+	let head = CountedEntry.enter(fn, target: header, args: args)
+	mirSplitOnReg(fn, value: head.counter, bound: bound, cond: MCond.greaterEqual, target: exit, other: body)
+	var through = MRegList from [mirAddImm(fn, left: head.counter, imm: 1)]
+	var first = 0 as Count
+	for size in turns 'turned'
+		for j in 0 upto size 'turn'
+			through.push(try head.accs.get(addCounts(first, b: table.successor(j) mod size)) otherwise panic("accs: index out of range"))
+		end 'turn'
+		first = addCounts(first, b: size)
+	end 'turned'
+	mirJump(fn, target: header, args: through)
+	_ = fn.startBlock()
+	var total = mirConst(fn, value: 0)
+	for value in head.accs 'sum'
+		total = mirAdd(fn, left: total, right: value)
+	end 'sum'
+	mirReturnMasked(fn, value: total)
+	fn.endBlock()
+	return fn
+end 'mirTurned'
+
+// expectTurnRefused requires the turned loop of turns to be refused with held values at its worst point, of which over
+// are too many and are to be removed.
+function expectTurnRefused(label String, turns project.CountList, held Count, over Count)
+	var fn = mirTurned(label, turns: turns)
+	let r = onlyRefusal(label, fn: fn, rule: HotLoops.refuse)
+	expectCount(label, what: "registers held at the worst point", got: r.held, want: held)
+	expectCount(label, what: "values to remove", got: r.over, want: over)
+end 'expectTurnRefused'
+
+test 'a turn of values is told to remove as many values as it holds too many of'
+	// The counter, the bound and thirty-two turned values are thirty-four, twenty over x64's fourteen.
+	expectTurnRefused("turn", turns: project.CountList from [32], held: 34, over: 20)
+	expectTurnRefused("turns", turns: project.CountList from [10, 10], held: 22, over: 8)
+end 'a turn of values is told to remove as many values as it holds too many of'
+
+// How many loops the random test makes, and the sizes of their sets: three sets of the largest are within the values a
+// header takes as parameters.
+let randomTurns = 200
+
+let turnSets = 3
+
+let leastTurned = 3
+
+let turnedSizes = 8
+
+typealias Drawing = int(0 to 2147483647)
+
+// drawn is the next number of a fixed sequence, under below.
+function drawn(mutates state Drawing, below Count) returns Count
+	state = ((state * 1103515245 + 12345) mod 2147483648) as Drawing
+	if below == 0 then return 0
+	return (state / 65536) mod below
+end 'drawn'
+
+// removedFrom takes count values out of the sets of a turn, from sets drawn at random, leaving each at least two: a set
+// of one is turned no more, and its value may stay in memory.
+function removedFrom(turns project.CountList, count Count, mutates state Drawing) returns project.CountList
+	var left = turns.clone()
+	var gone = 0 as Count
+	while gone < count 'take'
+		let set = drawn(state, below: left.count())
+		let size = table.itemAt(left, at: set)
+		if size <= 2 then continue 'take'
+		table.setItemAt(left, at: set, value: table.predecessor(size))
+		gone = table.successor(gone)
+	end 'take'
+	return left
+end 'removedFrom'
+
+test 'a random turn of values is told of just the values too many, and fewer once some are removed'
+	// The counter and the bound take two of x64's registers, so a turn of more than twelve values is refused. With the
+	// values it is told of removed it fits, and with fewer of them removed it is told of as many fewer.
+	var state = 1 as Drawing
+	for _ in 0 upto randomTurns 'loops'
+		var turns = project.CountList.create(0)
+		var values = 0 as Count
+		while turns.count() < turnSets or values + 2 <= x64Pool 'sets'
+			if turns.count() == turnSets then turns.clear()
+			if turns.count() == 0 then values = 0
+			let size = leastTurned + drawn(state, below: turnedSizes)
+			turns.push(size)
+			values = values + size
+		end 'sets'
+		let over = try values + 2 - x64Pool otherwise panic("random: a turn that fits")
+		expectTurnRefused("random", turns: turns, held: values + 2, over: over)
+		let few = drawn(state, below: over)
+		if few > 0 then expectTurnRefused("fewer", turns: removedFrom(turns, count: few, state: state), held: values + 2 - few, over: over - few)
+		var fits = mirTurned("fits", turns: removedFrom(turns, count: over, state: state))
+		var s = Spiller.new(ast.Target.windowsX64())
+		_ = spillOn("fits", fn: fits, s: s, rule: HotLoops.refuse)
+	end 'loops'
+end 'a random turn of values is told of just the values too many, and fewer once some are removed'
 
 // nestedAccs is how many accumulators the inner loop of the nested test carries: with its counter, the outer counter
 // it reads, the half in flight and the outer-only value, fifteen values, one over x64's pool.
@@ -2247,7 +2340,7 @@ test 'the test of a source form refuses only the loop whose own code the optimiz
 		var fn = mirTwoLoops(nested)
 		let refusal = onlyRefusal(label, fn: fn, rule: HotLoops.test(over.clone()))
 		expectCount(label, what: "registers held at the worst point", got: refusal.held, want: alone.held)
-		expectCount(label, what: "values that must go", got: refusal.needed, want: alone.needed)
+		expectCount(label, what: "values to remove", got: refusal.over, want: alone.over)
 		var floats = OverOrigins.new()
 		floats.add(firstSource, c: classIndex(RegClass.xmm))
 		floats.add(secondSource, c: classIndex(RegClass.xmm))

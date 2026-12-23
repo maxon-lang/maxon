@@ -1704,7 +1704,7 @@ A loop holds more values at once than the target has registers of their class, s
 
 The compiler reports it as:
 
-- `the loop at {place} needs {over} more register(s) than are available: {held} values must be held in {class} registers at once inside this loop, but {target} has only {available}; remove {deficit} of them from the loop, for example by holding them in an array that the loop indexes`
+- `the loop at {place} needs {over} more register(s) than are available: {held} values must be held in {class} registers at once inside this loop, but {target} has only {available}; remove at least {over} of them from the loop, for example by holding them in an array that the loop indexes`
 
 ### E5900 — `vectorAcrossCall`
 
