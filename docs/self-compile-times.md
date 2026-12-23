@@ -1385,6 +1385,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-23 19:12:13 | 8c5e74c9 | The program of the test of made functions ends the service that its default spawns | 394421 | 7593 | 9109 | 8981 | 18187300 | 1611.0 | 1689.1 | eric-pc x64-windows | busy machine | 5519 | 92012 | 1.4 | 5.7 | 1.5 | 40582 | — | 198041828609 (index 100.042591, per 1000 lines) |
 | 2026-12-23 19:35:43 | 281bb77d | maxon run build works from any compiler of a checkout, and has the compiler that is there build the next one | 394525 | 6967 | 8237 | 8041 | 18192484 | 1615.3 | 1690.6 | eric-pc x64-windows | C2 +16.7% since 6bdddc27, Cached +37.9% since cf5def37, Peak MB +4.0% since 9fc50c13, Lint +130.8% since f6d02133 | 5517 | 92012 | 2.5 | 1.0 | 0.6 | 39132 | — | 198062862582 (index 100.031830, per 1000 lines) |
 | 2026-12-23 19:42:30 | f0c27df3 | The four sound ways to return a borrowed place are accepted | 396548 | 7441 | 8448 | 8491 | 18363300 | 1606.3 | 1681.0 | eric-pc x64-windows | C2 +22.7% since 6bdddc27, Cached +39.0% since cf5def37, Peak MB +3.0% since 9fc50c13, Lint +137.0% since f6d02133 | 5586 | 92011 | 4.2 | 5.2 | 1.6 | 40337 | — | 199639028617 (index 100.171692, 281bb77d) |
+| 2026-12-23 20:05:19 | 07287796 | A program that a run starts has the terminal of the one that started it, and execute and run end as their program does | 397083 | 6990 | 8482 | 8282 | 18379812 | 1610.8 | 1686.8 | eric-pc x64-windows | C2 +19.3% since 6bdddc27, Cached +39.1% since cf5def37, Peak MB +3.0% since 9fc50c13, Lint +132.4% since f6d02133 | 5604 | 92902 | 1.2 | 1.1 | 1.5 | 39679 | — | 199848441815 (index 99.984933, per 1000 lines) |
 
 ## Accepted rises
 
@@ -1929,6 +1930,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-23 19:12:13 | 8c5e74c9 | eric-pc x64-windows | 6 | 89085646 | 11448.6 | 13921 | 1213.8 | 2.020 | 2.47 | 1.86 | — | 64209817 | 2.025 |
 | 2026-12-23 19:35:43 | 281bb77d | eric-pc x64-windows | 6 | 89085646 | 11448.6 | 13218 | 1213.8 | 2.020 | 2.09 | 1.82 | — | 64209817 | 2.025 |
 | 2026-12-23 19:42:30 | f0c27df3 | eric-pc x64-windows | 6 | 89375522 | 11462.7 | 13437 | 1211.3 | 2.020 | 2.20 | 1.83 | — | 64447821 | 2.025 |
+| 2026-12-23 20:05:19 | 07287796 | eric-pc x64-windows | 6 | 89395619 | 11464.1 | 13296 | 1212.4 | 2.020 | 2.07 | 1.81 | — | 64447902 | 2.025 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
