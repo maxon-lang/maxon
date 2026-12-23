@@ -54,30 +54,43 @@ end 'verifyOwner'
 
 // Holder is what holds a part of a value: the expression whose part it is, or, for a field written bare in a method, the local
 // that holds it, the receiver. unread says what of the step from the part to it nothing reads, and lent is the type of the part
-// that such a step lends.
+// that such a step lends. copied is whether the part is a value of its own that was taken from what holds it, which may change
+// while the part lives, and binding is the statement or the pattern that bound the local that the step goes through, or 0.
 type Holder
 	export var found as bool
 	export var node as ast.NodeID
 	export var local as ast.LocalID
 	export var unread as Unread
 	export var lent as ast.TypeID
+	export var copied as bool
+	export var binding as ast.NodeID
 
 	static function none() returns Holder
-		return Holder{found: false, node: 0 as ast.NodeID, local: ast.noLocal, unread: Unread.nothing, lent: ast.noType}
+		return Holder{found: false, node: 0 as ast.NodeID, local: ast.noLocal, unread: Unread.nothing, lent: ast.noType, copied: false, binding: 0 as ast.NodeID}
 	end 'none'
 
 	static function at(node ast.NodeID) returns Holder
-		return Holder{found: true, node: node, local: ast.noLocal, unread: Unread.nothing, lent: ast.noType}
+		return Holder{found: true, node: node, local: ast.noLocal, unread: Unread.nothing, lent: ast.noType, copied: false, binding: 0 as ast.NodeID}
 	end 'at'
 
 	static function bare(local ast.LocalID) returns Holder
-		return Holder{found: true, node: 0 as ast.NodeID, local: local, unread: Unread.nothing, lent: ast.noType}
+		return Holder{found: true, node: 0 as ast.NodeID, local: local, unread: Unread.nothing, lent: ast.noType, copied: false, binding: 0 as ast.NodeID}
 	end 'bare'
 
 	// lending is the receiver node of a function that lends a place of the type lent somewhere in it, which only its body says.
 	static function lending(node ast.NodeID, lent ast.TypeID, unread Unread) returns Holder
-		return Holder{found: true, node: node, local: ast.noLocal, unread: unread, lent: lent}
+		return Holder{found: true, node: node, local: ast.noLocal, unread: unread, lent: lent, copied: false, binding: 0 as ast.NodeID}
 	end 'lending'
+
+	// copiedFrom is the value node that a copy, or an Option's unwrap, was taken from.
+	static function copiedFrom(node ast.NodeID) returns Holder
+		return Holder{found: true, node: node, local: ast.noLocal, unread: Unread.nothing, lent: ast.noType, copied: true, binding: 0 as ast.NodeID}
+	end 'copiedFrom'
+
+	// boundBy is this holder reached through a local that the statement or the pattern at by bound.
+	function boundBy(by ast.NodeID) returns Holder
+		return Holder{found: found, node: node, local: local, unread: unread, lent: lent, copied: copied, binding: by}
+	end 'boundBy'
 end 'Holder'
 
 // Unread is what of a step from a part to what holds it the walk does not read: an owner may lie between the two there
@@ -111,7 +124,7 @@ function holderOf(r Ranges, p ast.Project, ms ast.ModuleState, part ast.NodeID, 
 			if name.local != ast.noLocal then return Holder.bare(name.local)
 			return Holder.bare(ast.receiverLocal(p, ms: ms, f: r.fn))
 		end 'selfField'
-		if name.kind == ast.NameKind.nameLocal then return lentFrom(r, ms: ms, local: name.local)
+		if name.kind == ast.NameKind.nameLocal then return lentFrom(r, ms: ms, local: name.local).boundBy(r.typing.localAt(name.local as Count).definedAt)
 		return Holder.none()
 	end 'name'
 	if k != ast.NodeKind.callExpr then return Holder.none()
@@ -125,13 +138,14 @@ function holderOf(r Ranges, p ast.Project, ms ast.ModuleState, part ast.NodeID, 
 		return Holder.lending(receiver, lent: typeOf(r, e: e), unread: Unread.function)
 	end 'requirement'
 	if kind == ast.CallKind.callCopy 'copy'
-		if reads then return Holder.at(receiver)
+		if reads then return Holder.copiedFrom(receiver)
 		return Holder.none()
 	end 'copy'
 	let fn = r.typing.calls.valueAt(slot).fn
 	let lends = ast.lendsByAddress(p, typing: r.typing, module: r.modID, ft: ms.funcs, funcReads: p.funcs, f: fn)
 	let unwraps = isOptionUnwrap(p, ms: ms, fn: fn)
 	if not lends and not (reads and unwraps) then return Holder.none()
+	if not lends then return Holder.copiedFrom(receiver)
 	// A built-in lends an element of its receiver, and an unwrap the payload.
 	if unwraps or ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).intrinsic != ast.Intrinsic.intrNone then return Holder.at(receiver)
 	return Holder.lending(receiver, lent: typeOf(r, e: e), unread: Unread.place)
@@ -242,13 +256,28 @@ end 'tablePlaceOf'
 
 // ownerKeyTable is the place of the table every key of the type key that the expression e reads out of an owner is below the
 // count of: the table of the key of the nearest owner of the key that holds e, through fields, lent places, lets bound to a lend,
-// copies and an Option's unwrap, where the analysis follows it and no step may hide a nearer owner (rule 3 of the owners).
+// copies and an Option's unwrap, where the analysis follows it and no step may hide a nearer owner (rule 3 of the owners). A local
+// that lives in a copy holds nothing of the owner, so the owner may change beside it: only a loop that walks the copy itself, and
+// whose body never replaces the table, reads keys of it.
 function ownerKeyTable(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, key ast.TypeID) returns Option with Place
 	var h = holderOf(r, p: p, ms: ms, part: e, reads: true)
+	var bound = 0 as ast.NodeID
+	var steps = 0 as Count
+	var walks = ast.NodeIDList.create(0)
 	while h.found 'up'
+		steps = table.successor(steps)
+		if h.binding != 0 'bound'
+			bound = h.binding
+			steps = 0
+		end 'bound'
+		if h.copied and bound != 0 'copied'
+			if steps != 1 or ms.tree().kindOf(bound) != ast.NodeKind.forStmt then return Option.none
+			walks.push(bound)
+			bound = 0 as ast.NodeID
+		end 'copied'
 		if hiddenOwnersAt(r, p: p, ms: ms, h: h).hidesOwner(p, ms: ms, key: key) then return Option.none
 		match consumes ast.ownerTableField(p, ms: ms, t: holderType(r, h: h), key: key) 'owner'
-			some(f) then return tablePlaceOf(r, p: p, ms: ms, h: h, f: f)
+			some(f) then return keptThrough(r, p: p, ms: ms, table: tablePlaceOf(r, p: p, ms: ms, h: h, f: f), loops: walks)
 			none then break
 		end 'owner'
 		if h.node == 0 then return Option.none
@@ -256,6 +285,16 @@ function ownerKeyTable(mutates r Ranges, p ast.Project, ms ast.ModuleState, e as
 	end 'up'
 	return Option.none
 end 'ownerKeyTable'
+
+// keptThrough is the table at the place table where the body of none of the loops may replace it.
+function keptThrough(mutates r Ranges, p ast.Project, ms ast.ModuleState, consumes table Option with Place, loops ast.NodeIDList) returns Option with Place
+	if not table.isSome() then return table
+	let count = placeCount(table.clone().unwrap())
+	for loop in loops 'loops'
+		if not risesOnly(rangeLoopMoves(r, p: p, ms: ms, s: loop, q: count)) then return Option.none
+	end 'loops'
+	return table
+end 'keptThrough'
 
 // storedKeyTable is ownerKeyTable for an integer expression of a key type that a program with tables reads, or none.
 function storedKeyTable(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns Option with Place
@@ -288,7 +327,7 @@ end 'storedRunEnd'
 
 // StoreProof is a store into a part of an owner being judged: the key of the table it must name keys of, the place of that
 // table where the analysis follows it, whether a key may also be the table's count, as one in the element a push adds may, and
-// the count of the places written when the stored value began. followed is whether the value judged is the value a let was bound
+// the count of the places written when the value judged began, which unprovenStored moves on to that of each part. followed is whether the value judged is the value a let was bound
 // to, before the store: what it reads then is judged now only where it is a name of a let, whose value has not changed since.
 type StoreProof
 	export var key as ast.TypeID
@@ -301,6 +340,11 @@ type StoreProof
 		return StoreProof{key: key, table: table, inclusive: inclusive, since: since, followed: false}
 	end 'make'
 
+	// at is the proof of the part of the value that the walk came to when began places had been written.
+	function at(began Count) returns StoreProof
+		return StoreProof{key: key, table: table.clone(), inclusive: inclusive, since: began, followed: followed}
+	end 'at'
+
 	// throughLet is the proof of the value that a let the stored value names was bound to.
 	function throughLet() returns StoreProof
 		return StoreProof{key: key, table: table.clone(), inclusive: inclusive, since: since, followed: true}
@@ -312,9 +356,12 @@ end 'StoreProof'
 // count, a run that ends at or below it, and literals, union cases, a copy of a read and a static factory that returns a literal
 // whose parts are so, and a let bound to such a value, whose parts are judged where they are lets themselves (StoreProof.followed).
 // Anything else that holds a key, a var of a record among them, is unproven. place is the type of the part that e is stored in: a
-// number, and what is written of numbers alone, has no type that says it is a key, and is one where the part holds keys.
+// number, and what is written of numbers alone, has no type that says it is a key, and is one where the part holds keys. Each
+// part is judged against the table as the parts before it left it.
 function unprovenStored(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, place ast.TypeID, proof StoreProof) returns ast.NodeID
 	if e == 0 then return e
+	let began = partSince(r, e: e, since: proof.since)
+	if began != proof.since and not proof.followed then return unprovenStored(r, p: p, ms: ms, e: e, place: place, proof: proof.at(began))
 	let viewed = viewedValue(r, ms: ms, e: e)
 	if viewed != e then return unprovenStored(r, p: p, ms: ms, e: viewed, place: place, proof: proof)
 	if ast.rebrandsPlace(ms.tree(), typing: r.typing, e: e) and unprovenStored(r, p: p, ms: ms, e: ast.castExprE(ms.tree(), id: e), place: place, proof: proof) == 0 then return 0 as ast.NodeID
@@ -721,6 +768,8 @@ function rangeCheckLiteral(mutates r Ranges, p ast.Project, ms ast.ModuleState, 
 		table = Option.none
 		if tableValue != 0 and not isCallOf(r, ms: ms, e: tableValue, op: ast.Intrinsic.intrTableCreate) 'given'
 			table = rangePlaceOf(r, p: p, ms: ms, e: tableValue)
+			// The field holds the table as it was where the field's part ran.
+			if table.isSome() and tableReplaced(r, table: table.clone().unwrap(), since: partSince(r, e: tableValue, since: since)) then table = Option.none
 			let element = ast.typeArgAt(ms.types, reads: p.types, t: ast.contentType(ms.types, reads: p.types, t: (try fields.get(f) otherwise panic("ranges: a field past its record's")).ty), index: 0)
 			if ast.holdsKey(p, ms: ms, t: element, key: key) and not isEmptyTable(r, p: p, ms: ms, table: table) 'elements'
 				rangeRaise(r, p: p, ms: ms, node: tableValue, code: diag.errUncheckedFailure, msg: "'{exprText(ms.tree(), e: tableValue)}' gives '{nameOfType(p, ms: ms, t: ty)}' a table whose elements hold keys that no store into an owner proved are its own; make the owner with 'Table.create()' and push the elements into its table, which proves each")
@@ -779,46 +828,23 @@ function relateKeyBelow(mutates r Ranges, from Count, out Count, key Place, tabl
 	return to
 end 'relateKeyBelow'
 
-// StoreSince is the count of the places written when the values that a call may store in a part it is given began: began,
-// when the call did, but lent, after the part's own expression, where the part is what the call computes before all else, at
-// lead: the lend of that part changes what holds it before any of the values is read.
-type StoreSince
-	var began as Count
-	var lead as Count
-	var lent as Count
-
-	// after is the StoreSince of a call that computes the part at lead, an argument or ast.selfIndex, first, by lent.
-	static function after(lead Count, began Count, lent Count) returns StoreSince
-		return StoreSince{began: began, lead: lead, lent: lent}
-	end 'after'
-
-	// all is the StoreSince of a call whose receiver and arguments are walked as one.
-	static function all(since Count) returns StoreSince
-		return StoreSince{began: since, lead: ast.selfIndex, lent: since}
-	end 'all'
-
-	function of(index Count) returns Count
-		return lent if index == lead else began
-	end 'of'
-end 'StoreSince'
-
 // rangeCheckCallStores judges what a call may store in the parts of owners it is given to change, its receiver and the arguments
 // of its mutates and sets parameters: a built-in stores what it is given, so each key among its other arguments is proven one of
 // the owner's table (rule 2), and any other function is given such a part only where it is inferred to store no key there
 // (ParamFlag.storesNoKeys), and the owner's table itself only where it keeps it or the owner holds none of its keys elsewhere
 // (rule 4).
-function rangeCheckCallStores(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, info ast.CallInfo, receiver ast.NodeID, since StoreSince)
+function rangeCheckCallStores(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, info ast.CallInfo, receiver ast.NodeID, since Count)
 	if not rangeJudges(r) then return
 	if isGenericCode(r, p: p, ms: ms) then noteGenericCallStores(r, p: p, ms: ms, e: e, info: info, receiver: receiver)
 	if not r.tables then return
 	if receiverChanges(info, receiver: receiver) and rangeMentionsKey(r, p: p, ms: ms, t: typeOf(r, e: receiver)) 'receiver'
-		rangeCheckGiven(r, p: p, ms: ms, e: e, info: info, receiver: receiver, given: receiver, index: ast.selfIndex, since: since.of(ast.selfIndex))
+		rangeCheckGiven(r, p: p, ms: ms, e: e, info: info, receiver: receiver, given: receiver, index: ast.selfIndex, since: since)
 	end 'receiver'
 	for i in 0 upto info.ordered.count() 'args'
 		if r.failed then return
 		if not argumentChanges(info, i: i) then continue 'args'
 		let arg = info.ordered.get(i)
-		if rangeMentionsKey(r, p: p, ms: ms, t: typeOf(r, e: arg)) then rangeCheckGiven(r, p: p, ms: ms, e: e, info: info, receiver: receiver, given: arg, index: i, since: since.of(i))
+		if rangeMentionsKey(r, p: p, ms: ms, t: typeOf(r, e: arg)) then rangeCheckGiven(r, p: p, ms: ms, e: e, info: info, receiver: receiver, given: arg, index: i, since: since)
 	end 'args'
 end 'rangeCheckCallStores'
 

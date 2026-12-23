@@ -537,7 +537,7 @@ function rangeStructLit(mutates r Ranges, p ast.Project, ms ast.ModuleState, e a
 	let info = try r.typing.structLits.get(e as Count) otherwise panic("ranges: the record literal at node {e} was typed without a record of its fields")
 	let ordered = info.ordered.clone()
 	let since = r.written.count()
-	rangeArguments(r, p: p, ms: ms, values: ordered)
+	rangeArguments(r, p: p, ms: ms, values: ordered, since: since)
 	if r.typing.castLiterals.has(e as Count) then rangeLiteralConversions(r, p: p, ms: ms, e: e, elements: ordered)
 	rangeCheckLiteral(r, p: p, ms: ms, e: e, since: since)
 	return anySpan()
@@ -561,7 +561,9 @@ function rangeLiteralConversions(mutates r Ranges, p ast.Project, ms ast.ModuleS
 end 'rangeLiteralConversions'
 
 function rangeCollectionLit(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns Span
+	let since = r.written.count()
 	for part in ast.collectionParts(ms.tree(), e: e) 'parts'
+		rangeNoteStart(r, e: part, since: since)
 		_ = rangeEval(r, p: p, ms: ms, e: part)
 	end 'parts'
 	return anySpan()
@@ -579,17 +581,15 @@ function rangeCallExpr(mutates r Ranges, p ast.Project, ms ast.ModuleState, e as
 	let sinceArgs = r.written.count()
 	if receiver != 0 then _ = rangeEval(r, p: p, ms: ms, e: receiver)
 	if call.kind == ast.CallKind.callValue then _ = rangeEval(r, p: p, ms: ms, e: ast.callExprCallee(ms.tree(), id: e))
-	var stored = StoreSince.after(ast.selfIndex, began: sinceArgs, lent: r.written.count())
 	let runEnds = call.intrinsic == ast.Intrinsic.intrTableKeysFrom or call.intrinsic == ast.Intrinsic.intrTableKeysBetween
 	var first = anySpan()
 	var afterFirst = r.written.count()
 	var second = anySpan()
 	var afterSecond = r.written.count()
-	for (k, i) in ast.evaluationOrder(ms.tree(), parts: call.ordered).enumerated() 'args'
+	for i in ast.evaluationOrder(ms.tree(), parts: call.ordered) 'args'
 		if call.orderedAt(i) != 0 'given'
-			let span = rangeArgument(r, p: p, ms: ms, e: call.orderedAt(i))
+			let span = rangeArgument(r, p: p, ms: ms, e: call.orderedAt(i), since: sinceArgs)
 			if runEnds then rangeNoteValue(r, e: call.orderedAt(i))
-			if k == 0 and receiver == 0 then stored = StoreSince.after(i, began: sinceArgs, lent: r.written.count())
 			if i == 0 'first'
 				first = span
 				afterFirst = r.written.count()
@@ -599,7 +599,7 @@ function rangeCallExpr(mutates r Ranges, p ast.Project, ms ast.ModuleState, e as
 			end 'second'
 		end 'given'
 	end 'args'
-	rangeCallChecks(r, p: p, ms: ms, e: e, site: writtenSite(call), info: call, receiver: receiver, since: sinceArgs, stored: stored)
+	rangeCallChecks(r, p: p, ms: ms, e: e, site: writtenSite(call), info: call, receiver: receiver, since: sinceArgs)
 	var chosen = ast.Intrinsic.intrNone
 	var runs = ast.Intrinsic.intrNone
 	if receiver != 0 'receiver'
@@ -619,8 +619,10 @@ end 'rangeCallExpr'
 // rangeArgument walks the argument e of a call, or the value of a record literal's field, and gives its span. One whose own code
 // relates its value to a place is given to a place of its own, as a let bound to it before the call is, so that what is proven
 // of the argument is what is proven of the let. The place lasts until the statement ends (rangeStmt). A statement has at most
-// as many as a state has relations, which bounds what rangeOffsetOf looks through.
-function rangeArgument(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns Span
+// as many as a state has relations, which bounds what rangeOffsetOf looks through. since is how many places had been written when
+// the call or the literal began.
+function rangeArgument(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, since Count) returns Span
+	rangeNoteStart(r, e: e, since: since)
 	if r.fn == ast.noFunc or r.arguments.count() >= maxRelations or not relatesItsValue(r, p: p, ms: ms, e: e) then return rangeEval(r, p: p, ms: ms, e: e)
 	let v = rangeAssignValue(r, p: p, ms: ms, place: argumentValuePlace(r, e: e), value: e, t: typeOf(r, e: e))
 	r.arguments.push(e)
@@ -662,10 +664,10 @@ end 'rangeCallFailure'
 
 // rangeCallChecks holds the call e, which site makes, to what every call, written or made with no call syntax, proves where it
 // is made: the precondition of its function and the stores of keys into what it changes. since is where the places written
-// since its arguments began are, and stored where those written since each stored value began are.
-function rangeCallChecks(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, site CallSite, info ast.CallInfo, receiver ast.NodeID, since Count, stored StoreSince)
+// since its receiver and its arguments began are.
+function rangeCallChecks(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, site CallSite, info ast.CallInfo, receiver ast.NodeID, since Count)
 	rangeProvePreconditions(r, p: p, ms: ms, e: e, site: site, info: info, receiver: receiver, since: since)
-	rangeCheckCallStores(r, p: p, ms: ms, e: e, info: info, receiver: receiver, since: stored)
+	rangeCheckCallStores(r, p: p, ms: ms, e: e, info: info, receiver: receiver, since: since)
 end 'rangeCallChecks'
 
 // rangeCallEffects forgets what a call may change: each argument taken to change, and a receiver taken to change, by the count
@@ -690,7 +692,7 @@ end 'rangeArgumentEffects'
 // rangeImplicitCall walks a call that site makes with no call syntax, at the node e, whose arguments and receiver have been
 // walked since since: it proves and changes what a written call does.
 function rangeImplicitCall(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, site CallSite, info ast.CallInfo, receiver ast.NodeID, since Count)
-	rangeCallChecks(r, p: p, ms: ms, e: e, site: site, info: info, receiver: receiver, since: since, stored: StoreSince.all(since))
+	rangeCallChecks(r, p: p, ms: ms, e: e, site: site, info: info, receiver: receiver, since: since)
 	rangeCallEffects(r, p: p, ms: ms, info: info, receiver: receiver, chosen: ast.Intrinsic.intrNone)
 end 'rangeImplicitCall'
 
@@ -750,17 +752,17 @@ end 'rangeKnownCount'
 function rangeAsyncCall(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID)
 	let call = r.typing.calls.expect(e as Count, what: "async call").clone()
 	let sinceArgs = r.written.count()
-	rangeArguments(r, p: p, ms: ms, values: call.ordered)
-	rangeCallChecks(r, p: p, ms: ms, e: e, site: writtenSite(call), info: call, receiver: ast.callReceiver(ms.tree(), e: e, kind: call.kind), since: sinceArgs, stored: StoreSince.all(sinceArgs))
+	rangeArguments(r, p: p, ms: ms, values: call.ordered, since: sinceArgs)
+	rangeCallChecks(r, p: p, ms: ms, e: e, site: writtenSite(call), info: call, receiver: ast.callReceiver(ms.tree(), e: e, kind: call.kind), since: sinceArgs)
 	rangeArgumentEffects(r, p: p, ms: ms, info: call)
 end 'rangeAsyncCall'
 
 // rangeArguments walks each value given to a call or a record's fields, a value of 0 being one left out, in the order the
-// program computes them.
-function rangeArguments(mutates r Ranges, p ast.Project, ms ast.ModuleState, values ast.NodeIDList)
+// program computes them, from since on.
+function rangeArguments(mutates r Ranges, p ast.Project, ms ast.ModuleState, values ast.NodeIDList, since Count)
 	for i in ast.evaluationOrder(ms.tree(), parts: values) 'values'
 		let value = table.itemAt(values, at: i)
-		if value != 0 then _ = rangeArgument(r, p: p, ms: ms, e: value)
+		if value != 0 then _ = rangeArgument(r, p: p, ms: ms, e: value, since: since)
 	end 'values'
 end 'rangeArguments'
 
@@ -1234,8 +1236,10 @@ function rangeCondExpr(mutates r Ranges, p ast.Project, ms ast.ModuleState, e as
 end 'rangeCondExpr'
 
 // rangeArm walks an arm of a conditional expression and gives its span; where the expression's value goes to a place, the arm
-// is assigned to it too, an arm that is a conditional expression again through its own arms.
-function rangeArm(mutates r Ranges, p ast.Project, ms ast.ModuleState, arm ast.NodeID, target Option with Place, t ast.TypeID) returns Span
+// is assigned to it too, an arm that is a conditional expression again through its own arms. since is how many places had been
+// written when the conditional expression began.
+function rangeArm(mutates r Ranges, p ast.Project, ms ast.ModuleState, arm ast.NodeID, target Option with Place, t ast.TypeID, since Count) returns Span
+	rangeNoteStart(r, e: arm, since: since)
 	if not target.isSome() then return rangeEval(r, p: p, ms: ms, e: arm)
 	let bare = unwrapNeedless(r, ms: ms, e: arm)
 	if ms.tree().kindOf(bare) == ast.NodeKind.condExpr 'arms'
@@ -1254,11 +1258,12 @@ end 'rangeArm'
 // arm ends, as the branches of an 'if' that assign it are, so that what each arm says of how the place compares with others
 // (the place is 'at', or is 'size - 8') is what the join of the two keeps.
 function rangeCondValue(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, target Option with Place, t ast.TypeID) returns Span
+	let since = r.written.count()
 	let whenFalse = rangeFork(r, p: p, ms: ms, c: ast.condExprCond(ms.tree(), id: e))
-	let thenSpan = rangeArm(r, p: p, ms: ms, arm: ast.condExprThen(ms.tree(), id: e), target: target, t: t)
+	let thenSpan = rangeArm(r, p: p, ms: ms, arm: ast.condExprThen(ms.tree(), id: e), target: target, t: t, since: since)
 	let thenEnd = r.st
 	r.st = whenFalse
-	let els = rangeArm(r, p: p, ms: ms, arm: ast.condExprElse(ms.tree(), id: e), target: target, t: t)
+	let els = rangeArm(r, p: p, ms: ms, arm: ast.condExprElse(ms.tree(), id: e), target: target, t: t, since: since)
 	let elseEnd = r.st
 	r.st = r.states.joined(thenEnd, b: elseEnd)
 	if isDead(r, s: thenEnd) then return els

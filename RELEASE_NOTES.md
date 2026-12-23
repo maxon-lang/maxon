@@ -194,6 +194,11 @@ release's version as its heading when the release is cut.
   `for i in b to raised(b)` with `(i - b) as Count` in the body, where `raised` changes `b`. 0.7.0 then read past the end of
   the table, and gave a `Count` below 0.
   Fix: compute the part that changes the table or the variable into a variable before the literal or the loop.
+- A key read out of the variable of a `for` that walks a copy of an owner's part (`for link in g.links.clone()`, `enumerated()` of
+  it too) is a key of the owner's table only where the loop's body never replaces that table: with `g = Graph.make()`, or a call
+  that may replace `g` or its table, anywhere in the body, `g.rows.get(link.up.clone().unwrap())` and a store of the key into `g`
+  are `E3057`, and a call that ties the key to `g.rows` is `E3976`. 0.7.0 compiled these, and read past the end of the new table.
+  Fix: convert the key with `try g.rows.check(key) otherwise ...`, or replace the owner after the loop.
 - The value of an assignment is judged after the call in its target, which runs first: in
   `board.at(keep(name)).n = length(name)`, where `at` lends the place it gives and `keep` takes `name`, the value's `name` is
   `E3102`; and after `let seen = board.first()`, `board.emptied().name = seen.name.clone()`, where `emptied` takes

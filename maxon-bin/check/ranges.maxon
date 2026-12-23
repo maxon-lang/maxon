@@ -108,7 +108,8 @@ type Ranges
 	export var elementReads as ElementReads
 	export var readOrder as ast.NodeIDList
 	// valueReads says by node how many places were written when the walk last evaluated an end of a run of keys that a call
-	// names, or a push or a check of a table: what judges the value later reads the state after whatever ran since.
+	// names, or a push or a check of a table, and when it last began a part of a call, a literal or a conditional that others
+	// ran before (rangeNoteStart): what judges the value later reads the state after whatever ran since.
 	export var valueReads as ElementReads
 	// grown are the writes of written that only grow a table, in order.
 	export var grown as GrownTables
@@ -548,6 +549,21 @@ end 'rangeNoteValue'
 function valueSince(r Ranges, e ast.NodeID) returns Count
 	return r.valueReads.expect(e as Count, what: "a value whose evaluation the walk noted")
 end 'valueSince'
+
+// rangeNoteStart notes that the walk is about to evaluate e, a part of what began when since places had been written, where a part
+// before it wrote one. A note that a forgotten walk left (forgetWalked) is written over in any case: it may lie past the writes.
+function rangeNoteStart(mutates r Ranges, e ast.NodeID, since Count)
+	if r.written.count() > since or r.valueReads.has(e as Count) then rangeNoteValue(r, e: e)
+end 'rangeNoteStart'
+
+// partSince is how many places had been written when the walk came to e, a part of what began when since had been: whatever a
+// part before e wrote, e reads the places as that part left them.
+function partSince(r Ranges, e ast.NodeID, since Count) returns Count
+	var slot as Count
+	if not r.valueReads.find(e as Count, slot: slot) then return since
+	let noted = r.valueReads.valueAt(slot)
+	return noted if noted > since else since
+end 'partSince'
 
 // rangeTouch notes that a place changes, in a state of its own to change, and says whether a path reaches the change.
 function rangeTouch(mutates r Ranges, place Place) returns bool

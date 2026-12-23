@@ -32,6 +32,7 @@ enum OrderedTaker
 	assigned = "an assignment to a field of what a call lends"
 	keys = "a run of a table's keys"
 	owner = "the literal of a table and keys of it"
+	walked = "a loop over a copy of a part of a table's owner"
 	ended = "a default that reads what it makes and ends"
 
 	// keepsPlaces is whether the taker's parts stand in one order alone, none of them left out.
@@ -48,6 +49,7 @@ enum OrderedTaker
 			carton or
 			keys or
 			owner or
+			walked or
 			ended gives false
 			pairs or
 			exchanged or
@@ -77,6 +79,7 @@ enum OrderedTaker
 			message or
 			refused or
 			owner or
+			walked or
 			ended gives false
 		end 'taker'
 	end 'takesFailure'
@@ -630,6 +633,7 @@ function orderedText(mutates g OrderedGen, taker OrderedTaker, kind NestedKind, 
 		assigned gives orderedAssigned(g, kind: kind)
 		keys gives orderedKeys(g)
 		owner or
+		walked or
 		ended gives panic("fuzz: {taker.rawValue} takes no parts")
 	end 'taker'
 end 'orderedText'
@@ -658,19 +662,14 @@ function endedCase(mutates g OrderedGen) returns CaseText
 	return out
 end 'endedCase'
 
-function drawnAt(order project.CountList, of Count) returns ElementIndex
-	return try order.findFirst(of) otherwise panic("fuzz: a shuffle without one of its places")
-end 'drawnAt'
-
 // ownerCase makes a record that owns a table by a literal, which writes in any order a key that a push gives, in half of the cases a
 // run of the table's keys, and a number whose call puts a new table in its place or grows it. A key or a run that was given before the
-// table was replaced is E3057, and is past the table's end where nothing filled it again. Calmed, the call grows the table.
+// table was replaced is E3057, and is past the table's end where nothing filled it again; one given after it is the new table's.
+// Calmed, the call grows the table.
 function ownerCase(mutates g OrderedGen, calm bool) returns CaseText
 	let runs = g.rng.chance(halfTheTime)
 	let order = g.rng.shuffled(3)
-	// The check refuses a run that is given after the table was replaced too, though it is one of the new table, so no case has that.
-	let runLater = runs and drawnAt(order, of: 2) < drawnAt(order, of: 1)
-	let replaces = g.rng.chance(halfTheTime) and not runLater
+	let replaces = g.rng.chance(halfTheTime)
 	let changes = "{g.helper}Changes"
 	let owner = "{g.helper}Owner"
 	var held = [4] as project.CountList
@@ -689,12 +688,12 @@ function ownerCase(mutates g OrderedGen, calm bool) returns CaseText
 			key = held.count()
 			held.push(9)
 			rows = table.successor(rows)
-			past = rows
+			past = rows if rows > past else past
 			given = true
 		end 'key' else if at == 1 and runs 'run'
 			written.push("run: rows.keys()")
 			runEnd = held.count()
-			past = rows
+			past = rows if rows > past else past
 			given = true
 		end 'run' else if at == 2 'changed'
 			written.push("n: {changes}(rows)")
@@ -735,6 +734,44 @@ function ownerCase(mutates g OrderedGen, calm bool) returns CaseText
 	return out
 end 'ownerCase'
 
+// walkedCase reads the table of an owner by the key of each element that a loop lends from a copy of the owner's array, which holds
+// nothing of the owner: a call before the read, after it or in the read's own expression puts another owner in its place or grows
+// its table. A read in a loop that may replace the table is E3057, and past its end where a replacement came first. Calmed, the
+// call grows the table.
+function walkedCase(mutates g OrderedGen, calm bool) returns CaseText
+	let replaces = g.rng.chance(halfTheTime)
+	let links = g.rng.atLeast(1, extra: 2)
+	let place = g.rng.pick(3)
+	let changes = "{g.helper}Changes"
+	let owner = "{g.helper}Owner"
+	let link = "{g.helper}Link"
+	let list = "{g.helper}Links"
+	let makes = method("{kwStatic} {kwFunction} make({kwConsumes} up Option {kwWith} NodeKey) {kwReturns} Self", name: "make", body: ["{kwReturn} Self{braced("up: up")}"])
+	g.helpers.push(typeDeclaration("{kwType} {link}", name: link, fields: ["{kwVar} up {kwAs} Option {kwWith} NodeKey"], methods: [makes]))
+	g.helpers.push(["typealias {list} = Array {kwWith} {link}"])
+	let filled = method("{kwStatic} {kwFunction} make(n Tag) {kwReturns} Self", name: "make", body: joined(joined(["{kwVar} o = Self{braced("links: {list}.create(0), nodes: nodesOf(4)")}"], after: labelled("{kwFor} _ {kwIn} 0 {kwUpto} n", label: "fill", body: ["{kwLet} k = o.nodes.push(9)", "o.links.push({link}.make(Option.some(k)))"])), after: ["{kwReturn} o"]))
+	var walk = StringList.create(0)
+	if place == 0 then walk.push("got = mixed(got, worth: {changes}(o))")
+	let read = "o.nodes.get(link.up.clone().unwrap())"
+	walk.push("got = mixed({"mixed(got, worth: {changes}(o))" if place == 1 else "got"}, worth: {read})")
+	if place == 2 then walk.push("got = mixed(got, worth: {changes}(o))")
+	let sums = method("{kwStatic} {kwFunction} sum({kwMutates} o Self) {kwReturns} Tag", name: "sum", body: joined(joined(["{kwVar} got = 1 {kwAs} Tag"], after: labelled("{kwFor} link {kwIn} o.links.clone()", label: "walk", body: walk)), after: ["{kwReturn} got"]))
+	g.helpers.push(typeDeclaration("{kwType} {owner}", name: owner, fields: ["{kwVar} links {kwAs} {list}", "{kwVar} nodes {kwAs} Nodes"], methods: [filled, sums]))
+	let change = "o = {owner}.make(0)" if replaces and not calm else "_ = o.nodes.push(3)"
+	g.helpers.push(method("{kwFunction} {changes}({kwMutates} o {owner}) {kwReturns} Tag", name: changes, body: [change, "{kwReturn} 7"]))
+	var result = 1 as Count
+	for _ in 0 upto links 'read'
+		if place != 2 then result = mixedOf(result, worth: 7)
+		result = mixedOf(result, worth: 9)
+		if place == 2 then result = mixedOf(result, worth: 7)
+	end 'read'
+	let broken = replaces and (place != 2 or links > 1)
+	var out = CaseText.make(["{kwVar} o = {owner}.make({links})", printedText("{wantedLine}={result}"), "{printCall}{quoted("={braced("{owner}.sum(o)")}\\n")}{printClose}"], facts: "{OrderedTaker.walked.rawValue} beside a call that {"puts another in its place" if replaces else "grows its table"}")
+	out.helpers = g.helpers.clone()
+	out.judged(replaces, broken: broken, code: diag.errUncheckedFailure, shown: provenKinds())
+	return out
+end 'walkedCase'
+
 // orderedCase has a taker take parts that say when they are computed. One that reads the local after another moved it is E3102, which
 // breaks where the case computes both. Calmed, a copy is moved.
 function orderedCase(d CaseDraw, helper String, calm bool) returns CaseText
@@ -742,6 +779,7 @@ function orderedCase(d CaseDraw, helper String, calm bool) returns CaseText
 	let taker = chosen(g.rng, from: OrderedTaker.allCases)
 	if taker == OrderedTaker.ended then return endedCase(g)
 	if taker == OrderedTaker.owner then return ownerCase(g, calm: calm)
+	if taker == OrderedTaker.walked then return walkedCase(g, calm: calm)
 	let kind = chosen(g.rng, from: orderedKinds(taker))
 	if taker == OrderedTaker.pairs 'pairs'
 		let parts = orderedPairs(g, kind: kind)

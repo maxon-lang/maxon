@@ -208,7 +208,7 @@ function rangeProvePreconditions(mutates r Ranges, p ast.Project, ms ast.ModuleS
 		let x = callSide(r, p: p, ms: ms, side: term.x, info: info, receiver: receiver, site: site, since: since)
 		let y = callSide(r, p: p, ms: ms, side: term.y, info: info, receiver: receiver, site: site, since: since)
 		let compared = x.isSome() and y.isSome() and r.states.provesCompared(r.st, x: x.unwrap(), op: term.op, y: y.clone().unwrap())
-		if not compared and not provesStoredTie(r, p: p, ms: ms, term: term, info: info, y: y) 'unproven'
+		if not compared and not provesStoredTie(r, p: p, ms: ms, term: term, info: info, y: y, since: since) 'unproven'
 			rangeRefuseKnown(r, p: p, ms: ms, node: e, code: diag.errRequiresUnproven, msg: unprovenText(p, ms: ms, owner: owner, site: site, term: term, info: info, receiver: receiver))
 			return
 		end 'unproven'
@@ -216,8 +216,9 @@ function rangeProvePreconditions(mutates r Ranges, p ast.Project, ms ast.ModuleS
 end 'rangeProvePreconditions'
 
 // provesStoredTie is whether the comparison term is a key argument's tie to a table, 'k < t.count()', whose argument is a key read
-// out of the owner of the table that the side y is the count of, which every such key is below (rule 3 of the owners).
-function provesStoredTie(mutates r Ranges, p ast.Project, ms ast.ModuleState, term ast.RequireTerm, info ast.CallInfo, y Option with CompareSide) returns bool
+// out of the owner of the table that the side y is the count of, which every such key is below (rule 3 of the owners), and which
+// no argument computed after the key may have replaced.
+function provesStoredTie(mutates r Ranges, p ast.Project, ms ast.ModuleState, term ast.RequireTerm, info ast.CallInfo, y Option with CompareSide, since Count) returns bool
 	if term.op != "<" or not y.isSome() or not term.x.isPlace() or term.x.root != ast.RequireRoot.requireParam or term.x.depth != 0 or term.x.counted then return false
 	let side = y.clone().unwrap()
 	if not side.at.isSome() or not side.by.eq(ast.I128.zero()) or not sideMove(p, ms: ms, side: term.x).isSome() or not sideMove(p, ms: ms, side: term.x).unwrap().eq(ast.I128.zero()) then return false
@@ -226,11 +227,11 @@ function provesStoredTie(mutates r Ranges, p ast.Project, ms ast.ModuleState, te
 	let arg = orderedAt(info.ordered, i: term.x.param)
 	if arg == 0 then return false
 	let table = storedKeyTable(r, p: p, ms: ms, e: arg)
-	return table.isSome() and placeCount(table.unwrap()).same(count)
+	return table.isSome() and placeCount(table.clone().unwrap()).same(count) and not tableReplaced(r, table: table.unwrap(), since: partSince(r, e: arg, since: since))
 end 'provesStoredTie'
 
 // callSide is a side of the precondition of a call's function as the caller knows it: a constant's, or the place its argument
-// names, extended by the side's path and count, if the analysis follows it and nothing wrote it since the arguments began.
+// names, extended by the side's path and count, if the analysis follows it and nothing wrote it since that argument was computed.
 function callSide(mutates r Ranges, p ast.Project, ms ast.ModuleState, side ast.RequireSide, info ast.CallInfo, receiver ast.NodeID, site CallSite, since Count) returns Option with CompareSide
 	if not side.isPlace() then return constantCompareSide(p, ms: ms, side: side)
 	var arg = receiver
@@ -238,6 +239,7 @@ function callSide(mutates r Ranges, p ast.Project, ms ast.ModuleState, side ast.
 		if side.param >= info.ordered.count() then return Option.none
 		arg = info.ordered.get(side.param)
 	end 'param'
+	let began = partSince(r, e: arg, since: since)
 	var at as Place
 	if arg == 0 'implicit'
 		if side.root == ast.RequireRoot.requireParam or site == CallSite.siteCase then return Option.none
@@ -250,16 +252,16 @@ function callSide(mutates r Ranges, p ast.Project, ms ast.ModuleState, side ast.
 		let by = sideMove(p, ms: ms, side: side)
 		if not by.isSome() then return Option.none
 		var out = value.unwrap()
-		if out.at.isSome() and changedIn(out.place(), written: r.written, since: since) then return Option.none
+		if out.at.isSome() and changedIn(out.place(), written: r.written, since: began) then return Option.none
 		out.by = out.by.add(by.unwrap())
 		return Option.some(out)
 	end 'value' else 'place'
 		match consumes rangePlaceOf(r, p: p, ms: ms, e: arg) 'named'
 			some(q) then at = q
-			none then return runEndSide(r, p: p, ms: ms, side: side, arg: arg, since: since)
+			none then return runEndSide(r, p: p, ms: ms, side: side, arg: arg, since: began)
 		end 'named'
 	end 'place'
-	if changedIn(at, written: r.written, since: since) then return Option.none
+	if changedIn(at, written: r.written, since: began) then return Option.none
 	return placedSide(r, p: p, ms: ms, at: at, side: side)
 end 'callSide'
 

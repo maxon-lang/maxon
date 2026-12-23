@@ -1,0 +1,131 @@
+// The parts of a literal and of a call are computed as they are written, so a key, a run or a read out of an owner that comes after
+// a part that replaced the table is one of the table it left: in a literal, a nested one, a tuple, a union case, a conditional
+// expression, an array, an assignment, a call's arguments and beside a default left out.
+typealias Num = int(0 to 1000)
+
+typealias RowKey = int(0 to i64.max) implements TableKey
+
+typealias Rows = Table with (RowKey, Num)
+
+typealias RowKeys = Array with RowKey
+
+typealias Link = Option with RowKey
+
+union Ref
+	to(k RowKey)
+	none
+end 'Ref'
+
+type Pair
+	export var n as Num
+	export var k as RowKey
+
+	static function make(n Num, k RowKey) returns Pair
+		return Pair{n: n, k: k}
+	end 'make'
+end 'Pair'
+
+type Graph
+	export var n as Num
+	export var spare = 4 as Num
+	export var k as RowKey
+	export var run as KeyRange with RowKey
+	export var rows as Rows
+
+	static function make() returns Graph
+		var u = filled()
+		return Graph{n: replaced(u), k: u.push(9), run: u.keys(), rows: u}
+	end 'make'
+
+	static function reread() returns Graph
+		var o = Graph.make()
+		return Graph{n: remade(o), k: o.k, run: o.run, rows: o.rows}
+	end 'reread'
+
+	static function assigned() returns Graph
+		var g = Graph.make()
+		var u = filled()
+		g = Graph{n: replaced(u), k: u.push(8), run: u.keys(), rows: u}
+		return g
+	end 'assigned'
+
+	function sum() returns Num
+		var got = (n + spare + rows.get(k)) mod 1000
+		for at in run 'run'
+			got = (got * 3 + rows.get(at)) mod 1000
+		end 'run'
+		return got
+	end 'sum'
+end 'Graph'
+
+type Holder
+	export var pair as (Num, RowKey)
+	export var made as Pair
+	export var ref as Ref
+	export var link as Link
+	export var each as RowKeys
+	export var rows as Rows
+
+	static function make() returns Holder
+		var u = filled()
+		return Holder{pair: (replaced(u), u.push(1)), made: Pair.make(2, k: u.push(2)), ref: Ref.to(u.push(3)), link: Option.some(u.push(4)) if grown(u) == 1 else Option.none, each: [u.push(5), u.push(6)], rows: u}
+	end 'make'
+
+	function sum() returns Num
+		var got = (pair.0 + rows.get(pair.1) * 2 + rows.get(made.k) * 3) mod 1000
+		match ref 'ref'
+			to(k) then got = (got * 3 + rows.get(k)) mod 1000
+			none then panic("no key")
+		end 'ref'
+		match link 'link'
+			some(k) then got = (got * 3 + rows.get(k)) mod 1000
+			none then panic("no key")
+		end 'link'
+		for k in each 'each'
+			got = (got * 3 + rows.get(try rows.check(k) otherwise panic("no row"))) mod 1000
+		end 'each'
+		return got
+	end 'sum'
+end 'Holder'
+
+function filled() returns Rows
+	var u = Rows.create()
+	for i in 1 to 3 'rows'
+		_ = u.push(i as Num)
+	end 'rows'
+	return u
+end 'filled'
+
+function replaced(mutates t Rows) returns Num
+	t = Rows.create()
+	return 7
+end 'replaced'
+
+function grown(mutates t Rows) returns Num
+	_ = t.push(50)
+	return 1
+end 'grown'
+
+function remade(mutates g Graph) returns Num
+	g = Graph.assigned()
+	return 5
+end 'remade'
+
+function taken(n Num, k RowKey, t Rows, more Num = 2) returns Num
+	return (n + t.get(k) * more) mod 1000
+end 'taken'
+
+function main() returns ExitCode
+	print("{Graph.make().sum()} {Graph.reread().sum()} {Graph.assigned().sum()}\n")
+	print("{Holder.make().sum()}\n")
+	var u = filled()
+	print("{taken(replaced(u), k: u.push(6), t: u)}\n")
+	var g = Graph.make()
+	print("{taken(remade(g), k: g.k, t: g.rows)}\n")
+	return 0
+end 'main'
+
+//> 69 59 65
+//> 353
+//> 19
+//> 21

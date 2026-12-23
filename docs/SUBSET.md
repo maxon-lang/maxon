@@ -2021,8 +2021,10 @@ precondition `requires k < t.count()` that the function states with no line of i
 A key that a call's own argument gives, `t.get(try t.check(k) otherwise panic("no"))`, is known as one a `let` binds before
 the call is, and so is a conditional expression of integers written there, by what each of its arms is known to be: the
 argument has a place of its own until the statement ends (`check.rangeArgument`), so what the call makes of it, a run
-`t.keys(from: a, to: b)` or an `Option.some(k)` stored in an owner, is known by it. A later argument that may change the table
-ends what the call knows of the key.
+`t.keys(from: a, to: b)` or an `Option.some(k)` stored in an owner, is known by it. Each part of a call, a literal or a
+conditional expression is judged against the table as the parts before it left it, in the order they are computed: in
+`Self{n: replaced(rows), k: rows.push(9), run: rows.keys(), nodes: rows}` the key and the run are those of the table that `replaced`
+put in `rows`. A later part that may change the table ends what is known of the key.
 A requirement of an interface ties its key parameters from its own parameters in the same way, and a method that meets a
 requirement has the requirement's ties alone ("A function may state preconditions"). A message of a service has no tie to a
 table of the service's state, which no send can name: it converts such a key with `try self.t.check(k)`.
@@ -2083,7 +2085,9 @@ proves it at each store into an owner and knows it at each read out of one:
 - **A read knows its keys.** A key read out of an owner, through fields, a get's lent element, a method that lends a place in
   its receiver and hides no owner of its key (below), a let bound to such a lend, `clone()` and an `Option`'s `unwrap` or a
   `match` that binds its payload, is below the count of the nearest owner's table of its key where the analysis follows the
-  owner as a place, so a get by it has no test;
+  owner as a place, so a get by it has no test. A copy holds nothing of the owner, which may change while the copy lives: a key read
+  through the variable of a `for` that walks one (`for link in g.links.clone()`) is known only where the loop's body never replaces
+  the table, and one read through a `let` that is lent from a copy never is;
   a run of keys read out of one ends at most at the count, so a `for` over it gives keys of the table.
 - **A lend may hide the owner.** A call through a requirement, on a value of a type parameter or an interface, hides
   every owner. A method that lends a place, and is no built-in, hides the owners of a key `K` that its receiver's type
