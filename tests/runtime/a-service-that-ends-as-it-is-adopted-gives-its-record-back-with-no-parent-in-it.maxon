@@ -1,0 +1,100 @@
+// A service may end itself while another's message ends it as its owner (rt.service.adopt), at any point after the adoption has compared
+// its handle's generation. The adoption is held at each of its two points while the service ends and gives its record up:
+// - before the exchange by which it counts itself in the service (testHoldAdoptLooked), the service completes and its record lies on a
+//   free list, which links it through the word that a parent is written in: the adoption writes nothing, and the records that the table
+//   gives to new services after the grace period are never the live parent's;
+// - after it (testHoldAdoptCounted), the service cannot complete, and its record is on no list: the adoption publishes the parent and
+//   completes the service, which steps the parent's count back.
+// The adopting message keeps its processor while it is held, so one processor cannot hold the case.
+// with: runtime/calls
+// with: runtime/handservices
+//> an adoption held before its count wrote nothing, and one held after it completed the service
+
+// What a parent's message is given: the handle of the child it adopts, and the words it sets and waits for once it has.
+let adoptsChildOffset = 0 as Count
+
+let adoptsCalledOffset = 8 as Count
+
+let adoptsGoesOffset = 16 as Count
+
+let adoptsBytes = 24 as Count
+
+// The records that are taken after an adoption: more than the lists of records freed so far hold.
+let takesAfter = 8 as Count
+
+function main() returns ExitCode
+	let scheduler = schedulerOfThread()
+	if procCount(scheduler) >= 2 'held'
+		testHoldsChange(scheduler, clear: everyHold, add: testWatch or testHoldNoPreempt)
+		if not heldAdoption(scheduler, hold: testHoldAdoptLooked) then panic("a service that ended before its adoption counted itself did not complete")
+		if heldAdoption(scheduler, hold: testHoldAdoptCounted) then panic("a service that ended completed before its adoption, which counts itself in it, was over")
+		testHoldsChange(scheduler, clear: everyHold, add: 0)
+	end 'held'
+	print("an adoption held before its count wrote nothing, and one held after it completed the service\n")
+	return 0
+end 'main'
+
+// heldAdoption has a message of a parent adopt a child, which ends itself and drops its last hold while the adoption is held, as its last
+// behaviour does, and says whether the child completed meanwhile. It has completed once the adoption is over, and then the table gives
+// its record to a new service, and never the live parent's.
+function heldAdoption(scheduler Count, hold Count) returns bool
+	testHoldsChange(scheduler, clear: 0, add: hold)
+	let parent = newHandService()
+	let child = newHandService()
+	let handle = handleOf(child)
+	let given = alloc(adoptsBytes)
+	let called = newWord()
+	let goes = newWord()
+	__Raw.storeWord(given, offset: adoptsChildOffset, value: handle)
+	__Raw.storeWord(given, offset: adoptsCalledOffset, value: called)
+	__Raw.storeWord(given, offset: adoptsGoesOffset, value: goes)
+	let message = handRecord(parent, code: __Raw.codeAddress("adopts"))
+	__Raw.storeWord(message, offset: recordWordOffset(1), value: given)
+	_ = serviceReserve(handleOf(parent))
+	serviceAcquire(message, goesOn: unset)
+	enterBlocking()
+	holdUntil(scheduler, hold: hold, bits: testEndHeld, value: testEndHeld)
+	exitBlocking()
+	handClose(child)
+	serviceOwnEnded(child)
+	serviceFreed(child)
+	let meanwhile = not serviceLive(child, given: handle)
+	testHoldsChange(scheduler, clear: hold, add: 0)
+	testHoldsChange(scheduler, clear: testEndHeld, add: 0)
+	watchUntil(__Raw.codeAddress("wordIsSet"), argument: called)
+	if serviceLive(child, given: handle) then panic("a service that has ended was not completed once its adoption was over")
+	var childGiven = false
+	for i in 0 upto takesAfter 'takes'
+		let record = tableTake()
+		if record == child then childGiven = true
+		if record == parent then panic("the record of a live service was given to a new one")
+		if not childGiven then watchUntil(__Raw.codeAddress("graceOver"), argument: scheduler)
+	end 'takes'
+	if not childGiven then panic("the record of the adopted service was not given to a new one")
+	let ended = serviceStopped(handleOf(parent))
+	__Raw.storeRelease(goes, offset: 0, value: set)
+	testStateChanged(scheduler)
+	_ = asyncAwait(ended)
+	free(given)
+	free(called)
+	free(goes)
+	return meanwhile
+end 'heldAdoption'
+
+// adopts is the parent's one message: it adopts the child, and keeps the parent live until it is told to go.
+function adopts(record Count) returns Count
+	handStarts(record)
+	handClose(__Raw.loadWord(record, offset: recordWordOffset(0)))
+	let given = __Raw.loadWord(record, offset: recordWordOffset(1))
+	serviceAdopt(__Raw.loadWord(given, offset: adoptsChildOffset))
+	inCallUntilSet(__Raw.loadWord(given, offset: adoptsCalledOffset), goes: __Raw.loadWord(given, offset: adoptsGoesOffset))
+	handEnds(record)
+	return 0
+end 'adopts'
+
+// graceOver is whether the grace period of the table's sealed records has passed.
+function graceOver(scheduler Count) returns Count
+	return set if gracePassed(__Raw.loadWord(scheduler, offset: schedServiceTableOffset), scheduler: scheduler) else unset
+end 'graceOver'
+
+// unsupported-targets: wasm32-wasi

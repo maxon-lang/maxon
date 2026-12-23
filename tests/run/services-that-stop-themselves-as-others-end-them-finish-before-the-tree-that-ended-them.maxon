@@ -1,0 +1,120 @@
+// Trees of services that end one another as they stop themselves, at any point: a message, a factory or a finish, a coroutine of one or
+// a part of its loop, ends services that may be ending already, which ended services of their own. Each finish has run once by the end
+// of the tree's root, which waits for them all.
+//> every service of 40 trees finished before its tree's end
+
+let trees = 40 as N
+
+let deepest = 4 as N
+
+typealias N = int(0 to 1000000000)
+
+service Tally
+	var born as N
+	var dead as N
+
+	static function create() returns Self
+		return Self{born: 0, dead: 0}
+	end 'create'
+
+	export function bears(mutates self)
+		self.born = try self.born + 1 otherwise panic("too many services")
+	end 'bears'
+
+	export function buries(mutates self)
+		self.dead = try self.dead + 1 otherwise panic("too many services")
+	end 'buries'
+
+	export function even() returns bool
+		return self.born == self.dead and self.born > 0
+	end 'even'
+end 'Tally'
+
+function mixed(a N, b N) returns N
+	return ((a * 31 + b * 17 + 7) mod 1000003) as N
+end 'mixed'
+
+// acts has the code it runs in, by the number it is given, end a tree itself, in a coroutine beside another, in the parts of a loop, or
+// in a coroutine that is cancelled, or leave two services that end themselves.
+function acts(tally Tally.handle, seed N, depth N)
+	if depth == 0 then return
+	let below = (depth - 1) as N
+	let kind = seed mod 6
+	if kind == 0 'alone'
+		grows(tally, seed: seed, depth: below)
+	end 'alone' else if kind == 1 'both'
+		let other = async grows(tally, seed: seed, depth: below)
+		grows(tally, seed: mixed(seed, b: 3), depth: below)
+		await other
+	end 'both' else if kind == 2 'loop'
+		parallel i in 0 upto 3 'parts'
+			grows(tally, seed: mixed(seed, b: i as N), depth: below)
+		end 'parts'
+	end 'loop' else if kind == 3 'shots'
+		_ = spawn Node.create(tally.clone(), seed: mixed(seed, b: 5), depth: below)
+		_ = spawn Node.create(tally.clone(), seed: mixed(seed, b: 6), depth: below)
+	end 'shots' else if kind == 4 'cancelled'
+		let other = async grows(tally, seed: seed, depth: below)
+		other.cancel()
+	end 'cancelled'
+end 'acts'
+
+// grows makes a service, sends it messages that may stop it, and ends it as its owner.
+function grows(tally Tally.handle, seed N, depth N)
+	let node = spawn Node.create(tally.clone(), seed: mixed(seed, b: 1), depth: depth)
+	for i in 0 upto seed mod 5 'sends'
+		try node.works(mixed(seed, b: i as N)) otherwise ignore
+	end 'sends'
+	if seed mod 11 == 0 then Scheduler.yield()
+	node.shutdown()
+end 'grows'
+
+service Node implements Ends
+	let tally as Tally.handle
+	let seed as N
+	let depth as N
+
+	static function create(consumes tally Tally.handle, seed N, depth N) returns Self
+		try tally.bears() otherwise panic("the tally outlives the tree")
+		if seed mod 4 == 0 then acts(tally, seed: mixed(seed, b: 4), depth: depth)
+		return Self{tally: tally, seed: seed, depth: depth}
+	end 'create'
+
+	export function works(number N)
+		if number mod 3 == 0 then self.stop()
+		acts(self.tally, seed: number, depth: self.depth)
+	end 'works'
+
+	function finish(consumes self)
+		if self.seed mod 2 == 0 then acts(self.tally, seed: mixed(self.seed, b: 2), depth: self.depth)
+		try self.tally.buries() otherwise panic("the tally outlives the tree")
+	end 'finish'
+end 'Node'
+
+service Root
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function plants(consumes tally Tally.handle, seed N)
+		acts(tally, seed: seed, depth: deepest)
+		grows(tally, seed: seed, depth: deepest)
+	end 'plants'
+end 'Root'
+
+function main() returns ExitCode
+	for tree in 0 upto trees 'trees'
+		let tally = spawn Tally.create()
+		let root = spawn Root.create()
+		try root.plants(tally.handle, seed: (tree * 7919) as N) otherwise panic("a new service takes the send")
+		root.handle.shutdown()
+		root.wait()
+		if not (try await tally.even() otherwise false) then panic("tree {tree} ended before every service of it had finished")
+		tally.shutdown()
+	end 'trees'
+	print("every service of {trees} trees finished before its tree's end\n")
+	return 0
+end 'main'
+
+// schedules: 3
+// unsupported-targets: wasm32-wasi

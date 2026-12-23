@@ -57,6 +57,12 @@ generation steps, the watches of its stop are given and its parent's count steps
 `notifyStopped` come only after that. The record goes back to the table once it has completed and its last drop, which is
 always a behaviour thunk's in compiled code that knows the state's type, has run.
 
+An owner's end makes the service whose code runs it the parent (`serviceAdopt`). The child may end itself at the same moment,
+and the word that holds its parent is, once it has completed, the link of the table's free lists. So the adoption first counts
+itself in the child's `serviceChildrenOffset`, by a compare-exchange that fails once the child has completed, and writes nothing
+before it. While it is counted the child cannot complete: the adoption steps the parent's count, writes the parent, and takes its
+own count off in the step that sets `serviceParented`, completing the child where nothing else was left.
+
 ## A message is a behaviour
 
 A send lowers to two steps. First it takes a **place** in the mailbox, `rt.service.reserve` (`serviceReserve`), a

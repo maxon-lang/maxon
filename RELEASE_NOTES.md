@@ -375,6 +375,7 @@ release's version as its heading when the release is cut.
 - A default of a `consumes` parameter written with a cast to its own type, `consumes items Tags = made(1) as Tags`, leaked its value.
 - An interface value, or a value that is `is noncopyable`, that a default gives a coroutine that its statement does not await, a
   message or the factory of a service ended the build with a panic.
+- A service that stopped itself just as a message of another ended it as its owner could corrupt memory or hang the program.
 
 ## 0.7.0 — 2026-12-23
 

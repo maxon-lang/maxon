@@ -6564,8 +6564,9 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   `green-timers`, `scheduler`, `green-events`, `a-take-s-green-thread-put-with-no-processor-idle-is-run-by-the-thread-that-idles-one`,
   `a-deadline-on-an-event-wait-is-never-lost`,
   `a-cancel-of-a-coroutine-reaches-a-helper-of-a-parallel-loop-run-by-a-helper-of-its-parallel-loop`,
-  `a-semaphore-gives-each-unit-to-one-waiter-while-acquires-releases-deadlines-and-cancels-race` and
-  `the-close-of-a-record-ends-with-its-last-user-while-uses-race-it-and-its-memory-is-taken-again`, the lane's fixed set,
+  `a-semaphore-gives-each-unit-to-one-waiter-while-acquires-releases-deadlines-and-cancels-race`,
+  `the-close-of-a-record-ends-with-its-last-user-while-uses-race-it-and-its-memory-is-taken-again` and
+  `a-service-that-ends-as-it-is-adopted-gives-its-record-back-with-no-parent-in-it`, the lane's fixed set,
   `schedulerHarnesses`) on the machine model (see "The
   machine model") under the search of each seed from N up, M of them (`maxon-bin/driver/fuzzscheduler.maxon`). A harness decides
   its verdict from the runtime's own state, such as the state word of an event entry, and never from an upper bound on elapsed
