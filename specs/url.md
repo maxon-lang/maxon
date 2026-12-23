@@ -1037,7 +1037,8 @@ http://a/g
 ### A URL and its text are one
 
 RFC 3986 lets no path start with two slashes where there is no authority (section 3.3), since the text would name one, and
-`parse` leaves out the whitespace at the ends of its text. So where `resolve` meets such a path it writes `/.` before it,
+says nothing of what to write for one that resolving gives; `/.//a` is a valid path. `parse` leaves out the whitespace at the
+ends of its text. So where `resolve` meets such a path it writes `/.` before it,
 and the whitespace that a part left out had behind it goes with that part: the URL it gives is the one its text spells.
 
 <!-- test: url.resolve-gives-a-path-of-two-slashes-no-authority -->

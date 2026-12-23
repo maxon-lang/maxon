@@ -902,7 +902,7 @@ function finalResponseOf(head String) returns HttpResponse throws HttpError
 end 'finalResponseOf'
 
 function main() returns ExitCode
-	let response = try finalResponseOf("HTTP/1.1 200 OK\r\nVary: Accept\r\nContent-Length: 2\r\nSet-Cookie: a=1; Expires=Wed, 21 Oct 2026 07:28:00 GMT\r\nVARY: Origin\r\nSet-Cookie: b=2\r\nContent-Length: 2") otherwise return 1
+	let response = try finalResponseOf("HTTP/1.1 200 OK\r\nVary: Accept\r\nContent-Length: 2\r\nSet-Cookie: a=1; Expires=Wed, 21 Oct 2026 07:28:00 GMT\r\nVARY: Origin\r\nSet-Cookie: b=2") otherwise return 1
 	let vary = try response.header("vary") otherwise "absent"
 	let cookies = try response.header("set-cookie") otherwise "absent"
 	let length = try response.header("content-length") otherwise "absent"
@@ -1167,9 +1167,11 @@ Set-Cookie: b=2\r\n
 <!-- procs: 1 -->
 A response is read by the rules the server reads a request by, so no two readers take its fields or its end two ways: a
 status line that is not HTTP/1.x's or whose reason holds a control byte, a `Content-Length` beside a `Transfer-Encoding`,
-two lengths that differ or a list of them, a coding other than one `chunked`, `chunked` in HTTP/1.0, a line that ends in a
-bare CR or LF, a folded field line, and a chunk's extension or a trailer outside its grammar are each `invalidResponse` (RFC
-9112 §2.2, §4, §5.2, §6.1, §6.3, §7.1). A length sent twice with one value and a missing reason have one reading, and are read.
+two lengths or a list of them, equal or not, a coding other than one `chunked`, `chunked` in HTTP/1.0, a line that ends in a
+bare CR or LF, and a chunk's extension or a trailer outside its grammar are each `invalidResponse` (RFC 9112 §2.2, §4, §6.1,
+§6.3, §7.1). A missing reason has one reading, and is read. A field line folded over several is joined with a space before its
+value is read (§5.2), in the head and in the trailer section, and the value is then judged as any other: a length folded
+onto a second line that adds nothing to it is a length, and one that holds two numbers is none.
 ```maxon
 let RequestBytes = 4096
 
@@ -1218,11 +1220,16 @@ function main() returns ExitCode
 		("a bare LF in a field", "{Ok}X-A: 1\nX-B: 2\r\nContent-Length: 2\r\n\r\nhi"),
 		("a fold", "{Ok}X-A: 1\r\n 2\r\nContent-Length: 2\r\n\r\nhi"),
 		("a fold in a length", "{Ok}Content-Length: 2\r\n 2\r\n\r\nhi"),
+		("a fold before a length", "{Ok}Content-Length:\r\n\t2\r\n\r\nhi"),
+		("a fold before the first field", "{Ok} X-A: 1\r\nContent-Length: 2\r\n\r\nhi"),
+		("a fold in a coding", "{Ok}Transfer-Encoding: chunked\r\n , gzip\r\n\r\n2\r\nhi\r\n0\r\n\r\n"),
 		("a bare LF in an extension", "{Chunked}2;a\nb\r\nhi\r\n0\r\n\r\n"),
 		("an extension with no name", "{Chunked}2;=b\r\nhi\r\n0\r\n\r\n"),
 		("a trailer", "{Chunked}2\r\nhi\r\n0\r\nX-T: 1\r\n\r\n"),
 		("a trailer with no colon", "{Chunked}2\r\nhi\r\n0\r\nX-T\r\n\r\n"),
-		("a bare LF in a trailer", "{Chunked}2\r\nhi\r\n0\r\nX-T: 1\n\r\n\r\n")
+		("a bare LF in a trailer", "{Chunked}2\r\nhi\r\n0\r\nX-T: 1\n\r\n\r\n"),
+		("a fold in a trailer", "{Chunked}2\r\nhi\r\n0\r\nX-T: 1\r\n 2\r\n\r\n"),
+		("a fold before the first trailer", "{Chunked}2\r\nhi\r\n0\r\n X-T: 1\r\n\r\n")
 	]
 	for (name, reply) in replies 'eachReply'
 		print("{name}: {reading(listener, reply: reply)}\n")
@@ -1239,7 +1246,7 @@ another protocol: invalidResponse
 another major version: invalidResponse
 no reason: 200 [] [hi]
 a bare LF in the reason: invalidResponse
-one length twice: 200 [OK] [hi]
+one length twice: invalidResponse
 two lengths: invalidResponse
 a list of lengths: invalidResponse
 a length and a coding: invalidResponse
@@ -1249,20 +1256,78 @@ chunked, then an unknown coding: invalidResponse
 chunked twice: invalidResponse
 chunked in HTTP/1.0: invalidResponse
 a bare LF in a field: invalidResponse
-a fold: invalidResponse
+a fold: 200 [OK] [hi]
 a fold in a length: invalidResponse
+a fold before a length: 200 [OK] [hi]
+a fold before the first field: invalidResponse
+a fold in a coding: invalidResponse
 a bare LF in an extension: invalidResponse
 an extension with no name: invalidResponse
 a trailer: 200 [OK] [hi]
 a trailer with no colon: invalidResponse
 a bare LF in a trailer: invalidResponse
+a fold in a trailer: 200 [OK] [hi]
+a fold before the first trailer: invalidResponse
+```
+
+<!-- test: http-client.a-response-with-no-body-is-not-refused-for-its-framing -->
+<!-- tier: stdlib/net/http -->
+The answer to a HEAD, a 204 and a 304 end with their heads whatever their fields say of a body, and so does an interim
+response (RFC 9112 §6.3), so two framings in one are no reason to refuse it. The same fields are refused where there is a body.
+```maxon
+function reading(head String, method HttpMethod) returns String
+	let status = try httpResponseStatusOf(head) otherwise (e) 'refused'
+		return e.name
+	end 'refused'
+	match status 'status'
+		interim then return "interim"
+		final(response, facts) then return bodyOf(response, facts: facts, method: method)
+	end 'status'
+end 'reading'
+
+function bodyOf(response HttpResponse, facts FieldFacts, method HttpMethod) returns String
+	let framing = try httpResponseFramingOf(response, facts: facts, method: method) otherwise (e) 'refused'
+		return e.name
+	end 'refused'
+	return framing.name
+end 'bodyOf'
+
+function main() returns ExitCode
+	for fields in ["Content-Length: 1\r\nTransfer-Encoding: chunked", "Content-Length: 1\r\nContent-Length: 2", "Content-Length: none", "Transfer-Encoding: gzip"] 'eachFields'
+		let ok = "HTTP/1.1 200 OK\r\n{fields}"
+		print("[{fields.replace("\r\n", with: ", ")}]\n")
+		print("200: {reading(ok, method: HttpMethod.get)}, to a HEAD: {reading(ok, method: HttpMethod.head)}")
+		for code in ["204", "304", "103"] 'eachCode'
+			print(", {code}: {reading("HTTP/1.1 {code} X\r\n{fields}", method: HttpMethod.get)}")
+		end 'eachCode'
+		print("\n")
+	end 'eachFields'
+	let old = "HTTP/1.0 200 OK\r\nTransfer-Encoding: chunked"
+	print("chunked in HTTP/1.0: {reading(old, method: HttpMethod.get)}, to a HEAD: {reading(old, method: HttpMethod.head)}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+[Content-Length: 1, Transfer-Encoding: chunked]
+200: invalidResponse, to a HEAD: bodiless, 204: bodiless, 304: bodiless, 103: interim
+[Content-Length: 1, Content-Length: 2]
+200: invalidResponse, to a HEAD: bodiless, 204: bodiless, 304: bodiless, 103: interim
+[Content-Length: none]
+200: invalidResponse, to a HEAD: bodiless, 204: bodiless, 304: bodiless, 103: interim
+[Transfer-Encoding: gzip]
+200: invalidResponse, to a HEAD: bodiless, 204: bodiless, 304: bodiless, 103: interim
+chunked in HTTP/1.0: invalidResponse, to a HEAD: bodiless
 ```
 
 <!-- test: http-client.a-head-is-read-within-its-bounds -->
 <!-- procs: 1 -->
 A response's head has at most the 100 field lines that `HttpServer` takes of a request, and so has its trailer section, and
 the interim heads before it share its 64 KiB: a response past one of these is `invalidResponse`. The fields that came under
-one name keep the order they came in.
+one name keep the order they came in. A line folded onto another counts against the bytes of the head, and as no line of its
+own.
 ```maxon
 let RequestBytes = 4096
 
@@ -1296,6 +1361,14 @@ function lines(count Count) returns String
 	return text
 end 'lines'
 
+function folds(count Count) returns String
+	var text = ""
+	for _ in 0 upto count 'eachFold'
+		text = "{text} 1\r\n"
+	end 'eachFold'
+	return text
+end 'folds'
+
 function interim(bytes Count) returns String
 	var pad = "x"
 	while pad.byteLength() < bytes 'pad'
@@ -1309,6 +1382,8 @@ function main() returns ExitCode
 	let chunks = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nhi\r\n0\r\n"
 	print("100 lines: {reading(listener, reply: "{Ok}{lines(99)}\r\nhi")}\n")
 	print("101 lines: {reading(listener, reply: "{Ok}{lines(100)}\r\nhi")}\n")
+	print("100 lines, one of them folded over 200: {reading(listener, reply: "{Ok}{lines(98)}X-F: 1\r\n{folds(199)}\r\nhi")}\n")
+	print("64 KiB of folds: {reading(listener, reply: "{Ok}X-F: 1\r\n{folds(16384)}\r\nhi")}\n")
 	print("100 trailer lines: {reading(listener, reply: "{chunks}{lines(100)}\r\n")}\n")
 	print("101 trailer lines: {reading(listener, reply: "{chunks}{lines(101)}\r\n")}\n")
 	print("an interim head of 32 KiB: {reading(listener, reply: "{interim(32768)}{Ok}\r\nhi")}\n")
@@ -1323,6 +1398,8 @@ end 'main'
 ```stdout
 100 lines: 200 [hi] names: 8, x-1: 1, 8, 15, 22, 29, 36, 43, 50, 57, 64, 71, 78, 85, 92
 101 lines: invalidResponse
+100 lines, one of them folded over 200: 200 [hi] names: 9, x-1: 1, 8, 15, 22, 29, 36, 43, 50, 57, 64, 71, 78, 85, 92
+64 KiB of folds: invalidResponse
 100 trailer lines: 200 [hi] names: 1, x-1: none
 101 trailer lines: invalidResponse
 an interim head of 32 KiB: 200 [hi] names: 1, x-1: none
@@ -1401,7 +1478,7 @@ end 'main'
 ```
 ```stdout
 space-before-colon=invalidResponse
-folded=invalidResponse
+folded=accepted x-folded=[a b c]
 keeps-a-no-break-space=accepted x-folded=[a <nbsp>b<nbsp>]
 folded-with-nothing-to-continue=invalidResponse
 control=invalidResponse

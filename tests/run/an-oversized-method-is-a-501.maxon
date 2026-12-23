@@ -1,11 +1,9 @@
-// A head past any of ServerConfig's caps is a 431 and closes the connection (RFC 6585 §5): its whole size, its request line's
-// (RFC 9112 §3 lets a server answer a long one so) and its count of field lines. A head within them is answered.
-//> within the caps: HTTP/1.1 200 OK\r\nDate: <date>\r\nContent-Type: text/plain\r\nContent-Length: 16\r\nConnection: close\r\n\r\nGET /ok HTTP/1.1
-//> a long head: HTTP/1.1 431 Request Header Fields Too Large\r\nDate: <date>\r\nContent-Type: text/plain\r\nContent-Length: 0\r\nConnection: close\r\n\r\n
-//> a long request line: HTTP/1.1 431 Request Header Fields Too Large\r\nDate: <date>\r\nContent-Type: text/plain\r\nContent-Length: 0\r\nConnection: close\r\n\r\n
-//> too many fields: HTTP/1.1 431 Request Header Fields Too Large\r\nDate: <date>\r\nContent-Type: text/plain\r\nContent-Length: 0\r\nConnection: close\r\n\r\n
-//> trailers past the field cap: HTTP/1.1 431 Request Header Fields Too Large\r\nDate: <date>\r\nContent-Type: text/plain\r\nContent-Length: 0\r\nConnection: close\r\n\r\n
-//> trailers past the head cap: HTTP/1.1 431 Request Header Fields Too Large\r\nDate: <date>\r\nContent-Type: text/plain\r\nContent-Length: 0\r\nConnection: close\r\n\r\n
+// A request whose method runs past the longest a request may name is a 501 as soon as those bytes have come, and closes the
+// connection: it is longer than any method the server implements (RFC 9112 §3).
+// The 100,000-byte method is Http11Probe's (MAL-LONG-METHOD); the connection lingers and drops what is left of it. A method of
+// the longest length is read, and is a 501 as any method the server does not serve.
+//> 100,000 bytes: HTTP/1.1 501 Not Implemented\r\nDate: <date>\r\nContent-Type: text/plain\r\nContent-Length: 0\r\nConnection: close\r\n\r\n
+//> 34 bytes: HTTP/1.1 501 Not Implemented\r\nDate: <date>\r\nContent-Type: text/plain\r\nContent-Length: 0\r\nConnection: close\r\n\r\n
 //> stopped
 function shown(text String) returns String
 	return undated(text).replace("\r\n", with: "\\r\\n")
@@ -86,20 +84,24 @@ function methodName(method HttpMethod) returns String
 	end 'method'
 end 'methodName'
 
+// longMethod is a method of `bytes` bytes, each an A.
+function longMethod(bytes Count) returns String
+	var method = ""
+	for _ in 0 upto bytes 'each'
+		method = "{method}A"
+	end 'each'
+	return method
+end 'longMethod'
+
 function main() returns ExitCode
 	let server = try HttpServer.bind("127.0.0.1", port: 0) otherwise panic("a server on the loopback")
 	let port = server.port()
 	var config = ServerConfig.create()
-	config.maxHeadBytes = 80
-	config.maxRequestLineBytes = 40
-	config.maxHeaderCount = 3
 	let serving = server.serve(freeze(Echo.create()), config: config)
-	print("within the caps: {answerTo(port, request: "GET /ok HTTP/1.1\r\nHost: a\r\nConnection: close\r\nX-A: 1\r\n\r\n")}\n")
-	print("a long head: {answerTo(port, request: "GET / HTTP/1.1\r\nHost: a\r\nX-Long: 0123456789012345678901234567890123456789012345678901234567890123456789\r\n\r\n")}\n")
-	print("a long request line: {answerTo(port, request: "GET /0123456789012345678901234567890123456789 HTTP/1.1\r\nHost: a\r\n\r\n")}\n")
-	print("too many fields: {answerTo(port, request: "GET / HTTP/1.1\r\nHost: a\r\nX-A: 1\r\nX-B: 2\r\nX-C: 3\r\n\r\n")}\n")
-	print("trailers past the field cap: {answerTo(port, request: "POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n0\r\nX-A: 1\r\nX-B: 2\r\nX-C: 3\r\nX-D: 4\r\n\r\n")}\n")
-	print("trailers past the head cap: {answerTo(port, request: "POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n0\r\nX-Long: 0123456789012345678901234567890123456789012345678901234567890123456789012345\r\n\r\n")}\n")
+	let longest = "{longMethod(100000)} / HTTP/1.1\r\nHost: 127.0.0.1:18083\r\n\r\n"
+	let longestRead = "{longMethod(34)} / HTTP/1.1\r\nHost: a\r\n\r\n"
+	print("100,000 bytes: {answerTo(port, request: longest)}\n")
+	print("34 bytes: {answerTo(port, request: longestRead)}\n")
 	serving.stop(1000)
 	print("stopped\n")
 	return 0

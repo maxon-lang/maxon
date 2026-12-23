@@ -584,21 +584,23 @@ function readChunkedBody(mutates inbound HttpTransportReader, cap HttpBodyCap) r
 	return body
 end 'readChunkedBody'
 
-// discardTrailerSection reads the trailer fields after the last chunk and drops them, each held to a field line's grammar as
-// the server holds a request's, and to its cap on them.
+// discardTrailerSection reads the trailer section after the last chunk and drops it, its field lines read as a head's are, folded
+// ones among them, under the same caps.
 function discardTrailerSection(mutates inbound HttpTransportReader) throws HttpError
-	var trailerBytes = 0 as BytePos
-	var fields = 0 as Count
-	var line = try readWireLine(inbound)
-	while line.count() > HttpLineBreak.byteLength() 'eachTrailerField'
-		trailerBytes = try trailerBytes + line.count() otherwise panic("out of range")
-		if trailerBytes > MaxResponseHeadBytes or fields == DefaultMaxHeaderCount then throw HttpError.invalidResponse
-		fields = try fields + 1 otherwise panic("discardTrailerSection: past the cap")
-		match fieldLineOf(line, line: 0, lineEnd: line.count() - 1) 'field'
-			field then line = try readWireLine(inbound)
-			malformed then throw HttpError.invalidResponse
-		end 'field'
-	end 'eachTrailerField'
+	var section = ByteArray.create(0)
+	var more = true
+	while more 'lines'
+		let line = try readWireLine(inbound)
+		more = line.count() > HttpLineBreak.byteLength()
+		section.append(line)
+		if section.count() > MaxResponseHeadBytes then throw HttpError.invalidResponse
+	end 'lines'
+	unfoldFields(section, from: 0)
+	var trailers = TrailerLines.none()
+	var at = 0 as Count
+	let size = section.count()
+	let read = readFieldSection(section, line: at, capFrom: 0, maxHead: size, maxFields: DefaultMaxHeaderCount, fields: trailers)
+	if read != RequestPart.whole then throw HttpError.invalidResponse
 end 'discardTrailerSection'
 
 // readWireLine is the next line of a chunked body's framing with the CRLF that ends it, as the server's readers take one.

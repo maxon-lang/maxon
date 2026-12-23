@@ -7,9 +7,9 @@
 // It is strict where looseness lets two parsers read one message two ways (RFC 9112 §6.3, §11.2): a line ends with CRLF, and a
 // bare CR or LF is a 400; a field line that starts with whitespace (obs-fold) is a 400; a name holds token bytes only and runs
 // up to its colon; a value holds no control byte but a tab; two Content-Lengths, or one beside a Transfer-Encoding, are a 400;
-// an HTTP/1.1 request has exactly one Host, any request at most one, and its value is a host and a port alone, as an
-// absolute-form target's authority is; a method
-// past MostMethodBytes is a 400. Up to MostLeadingEmptyLines empty lines before the request line are skipped
+// a request of any version has at most one Host, one of HTTP/1.1 exactly one, and its value is a host and a port alone, as an
+// absolute-form target's authority is. A method past MostMethodBytes is a 501, a request line past its cap a 414 (RFC 9112
+// §3). Up to MostLeadingEmptyLines empty lines before the request line are skipped
 // (RFC 9112 §2.2).
 
 let CarriageReturn = 13 as Byte
@@ -62,9 +62,13 @@ let FieldLinesInPlace = 7 as Count
 // The most digits a Content-Length is read to: more than any body cap.
 let MostLengthDigits = 15 as Count
 
-// The longest method a request may name, twice the longest registered (UPDATEREDIRECTREF): a longer one is a 400 as soon as
-// its bytes have come, never a 431, since it is no head that the caps are for (RFC 9112 §3).
+// The longest method a request may name, twice the longest registered (UPDATEREDIRECTREF): a longer one is longer than any the
+// server implements, a 501 as soon as its bytes have come (RFC 9112 §3).
 let MostMethodBytes = 34 as Count
+
+// The empty members that the lists of one head may hold, in Connection and Expect, before the head is a 400: a few that a sender's
+// joining of values left are passed over (RFC 9110 §5.6.1).
+let MostEmptyMembers = 16 as Count
 
 // A head's fields, FieldWords words each.
 typealias FieldRanges = Array with Count
@@ -193,8 +197,11 @@ type FieldFacts
 	var length as Count
 	var transferEncodings as Count
 	var chunkedCodings as Count
-	// The empty members of the lists: a client passes over them (RFC 9110 §5.6.1), and the server refuses them.
+	// Whether the last coding that is not an empty member is chunked.
+	var chunkedLast as bool
+	// The empty members of the lists of codings, and of every other list.
 	var emptyCodings as Count
+	var emptyMembers as Count
 	var otherCodings as Count
 	var hosts as Count
 	var badHost as bool
@@ -205,8 +212,14 @@ type FieldFacts
 	var malformed as bool
 
 	static function none() returns FieldFacts
-		return FieldFacts{contentLengths: 0, length: 0, transferEncodings: 0, chunkedCodings: 0, emptyCodings: 0, otherCodings: 0, hosts: 0, badHost: false, closes: false, keepsAlive: false, expectsContinue: false, unknownExpectation: false, malformed: false}
+		return FieldFacts{contentLengths: 0, length: 0, transferEncodings: 0, chunkedCodings: 0, chunkedLast: false, emptyCodings: 0, emptyMembers: 0, otherCodings: 0, hosts: 0, badHost: false, closes: false, keepsAlive: false, expectsContinue: false, unknownExpectation: false, malformed: false}
 	end 'none'
+
+	// hasTwoReadings is whether the lengths and codings may be read two ways, on either side: a length that is none, a second
+	// one, equal or not, and one beside a coding (RFC 9112 §6.3, which lets a recipient take equal lengths as one).
+	function hasTwoReadings() returns bool
+		return self.malformed or self.contentLengths > 1 or (self.contentLengths > 0 and self.transferEncodings > 0)
+	end 'hasTwoReadings'
 end 'FieldFacts'
 
 /// The fields of a request's head as `parseRequestHead` reads them, kept from one request to the next: a connection holds one,
@@ -249,8 +262,8 @@ public type HeadFields implements FieldSink
 end 'HeadFields'
 
 /// Read a request's head out of `bytes`, from `from`, where the bytes before it are those of requests already read (a
-/// connection's pipelined requests are read in place, one after another): at most `maxHead` bytes of head, `maxLine` of
-/// request line and `maxFields` field lines, each past it a 431. `through` is where the head ends in `bytes`. The field
+/// connection's pipelined requests are read in place, one after another): at most `maxHead` bytes of head and `maxFields` field
+/// lines, each past it a 431, and `maxLine` of request line, past it a 414. `through` is where the head ends in `bytes`. The field
 /// lines are read into `fields`, whose room every parse into it reuses.
 public function parseRequestHead(bytes ByteArray, from Count, maxHead Count, maxLine Count, maxFields Count, mutates fields HeadFields) returns HeadParse
 	var start = from
@@ -260,17 +273,20 @@ public function parseRequestHead(bytes ByteArray, from Count, maxHead Count, max
 		skipped = skipped + 1
 	end 'leading'
 	let lineEnd = lineEndFrom(bytes, at: start)
-	// The method, a token up to one space, scanned to the bytes that have come so that a long one is a 400 before its line is
+	// The method, a token up to one space, scanned to the bytes that have come so that a long one is a 501 before its line is
 	// whole; in a whole line the CR stops the scan, so it ends where a scan to lineStop would.
 	let methodEnd = tokenEnd(bytes, start: start, upTo: lineEnd)
 	if (try methodEnd - start otherwise panic("out of range")) > MostMethodBytes 'longMethod'
-		return HeadParse.refused(StatusCode.badRequest)
+		return HeadParse.refused(StatusCode.notImplemented)
 	end 'longMethod'
-	let requestLine = headLineAt(bytes, line: start, lineEnd: lineEnd, capFrom: start, cap: maxLine)
+	// The carriage return that ends a line within the cap may have come without its line feed.
+	let cutAt = try maxLine + 1 otherwise maxLine
+	let requestLine = headLineAt(bytes, line: start, lineEnd: lineEnd, capFrom: start, cap: cutAt)
+	if requestLine == RequestPart.headTooLarge then return HeadParse.refused(StatusCode.other(TargetTooLongStatus))
 	if requestLine != RequestPart.whole then return unfinishedHead(requestLine)
 	let lineStop = try lineEnd - 1 otherwise panic("out of range")
 	if (try lineStop - start otherwise panic("out of range")) > maxLine 'longLine'
-		return HeadParse.refused(StatusCode.headerFieldsTooLarge)
+		return HeadParse.refused(StatusCode.other(TargetTooLongStatus))
 	end 'longLine'
 	if not isRunEndedBy(bytes, runStart: start, at: methodEnd, stop: lineStop, delimiter: Space) 'badMethod'
 		return HeadParse.refused(StatusCode.badRequest)
@@ -312,18 +328,20 @@ public function parseRequestHead(bytes ByteArray, from Count, maxHead Count, max
 	if (try through - start otherwise panic("out of range")) > maxHead 'longHead'
 		return HeadParse.refused(StatusCode.headerFieldsTooLarge)
 	end 'longHead'
-	if fields.facts.malformed or fields.facts.contentLengths > 1 or (fields.facts.contentLengths > 0 and fields.facts.transferEncodings > 0) 'framing'
-		return HeadParse.refused(StatusCode.badRequest)
-	end 'framing'
-	// A request's one transfer coding is chunked, which is its last (RFC 9112 §6.1): another coding, chunked twice and chunked
-	// in HTTP/1.0, which has none, are each a 400.
+	if fields.facts.hasTwoReadings() then return HeadParse.refused(StatusCode.badRequest)
+	// The last transfer coding is chunked, and once, or the body has no end that both sides know: a 400 (RFC 9112 §6.1, §6.3), as
+	// it is in HTTP/1.0, which has no codings. An empty member is a 400 here alone among lists: a proxy that does not pass over
+	// it frames `chunked,` otherwise, and Go refuses it too.
 	let chunked = fields.facts.transferEncodings > 0
-	if chunked and (fields.facts.otherCodings > 0 or fields.facts.emptyCodings > 0 or fields.facts.chunkedCodings != 1 or minor == 0) 'coded'
+	if chunked and (fields.facts.emptyCodings > 0 or fields.facts.chunkedCodings != 1 or not fields.facts.chunkedLast or minor == 0) 'coded'
 		return HeadParse.refused(StatusCode.badRequest)
 	end 'coded'
 	if fields.facts.badHost or fields.facts.hosts > 1 or (minor > 0 and fields.facts.hosts == 0) 'host'
 		return HeadParse.refused(StatusCode.badRequest)
 	end 'host'
+	if fields.facts.emptyMembers > MostEmptyMembers then return HeadParse.refused(StatusCode.badRequest)
+	// A coding before chunked is one this server does not know (RFC 9112 §6.1).
+	if fields.facts.otherCodings > 0 then return HeadParse.refused(StatusCode.notImplemented)
 	if fields.facts.unknownExpectation then return HeadParse.refused(StatusCode.other(ExpectationFailedStatus))
 	// The host of an absolute-form target is the request's, whatever its Host says (RFC 9112 §3.2.2).
 	match form 'targetHost'
@@ -519,7 +537,8 @@ function targetFormOf(bytes ByteArray, start Count, upTo Count, method HttpMetho
 end 'targetFormOf'
 
 // absoluteFormOf reads an absolute-form target: a scheme, "://" and an authority that is a host and an optional port, as a
-// Host is: no userinfo and no empty host (RFC 9110 §4.2.1, §4.2.4).
+// Host is: no empty host, which is invalid (RFC 9110 §4.2.1), and no userinfo, which a recipient should treat as an error in a
+// reference from an untrusted source (§4.2.4), as every target is.
 function absoluteFormOf(bytes ByteArray, start Count, upTo Count) returns TargetForm
 	var at = start
 	while at < upTo and isSchemeByte(try bytes.get(at) otherwise panic("bytes: index out of range")) 'scheme'
@@ -573,42 +592,84 @@ end 'knownFieldOf'
 function noteField(mutates facts FieldFacts, bytes ByteArray, known KnownField, valueStart Count, valueEnd Count)
 	match known 'known'
 		contentLength then noteLength(facts, bytes: bytes, start: valueStart, upTo: valueEnd)
-		transferEncoding then noteCodings(facts, bytes: bytes, start: valueStart, upTo: valueEnd)
 		host then noteHost(facts, bytes: bytes, start: valueStart, upTo: valueEnd)
-		connection then noteConnection(facts, bytes: bytes, start: valueStart, upTo: valueEnd)
-		expect then noteExpectation(facts, bytes: bytes, start: valueStart, upTo: valueEnd)
+		transferEncoding or
+		connection or
+		expect then noteList(facts, bytes: bytes, known: known, start: valueStart, upTo: valueEnd)
 		other then return
 	end 'known'
 end 'noteField'
 
-// noteCodings reads a Transfer-Encoding, a comma-separated list of codings, and counts chunked, its empty members and the
-// others: a coding with parameters counts as another.
-function noteCodings(mutates facts FieldFacts, bytes ByteArray, start Count, upTo Count)
-	facts.transferEncodings = try facts.transferEncodings + 1 otherwise panic("out of range")
+// memberOf is where the member of a comma-separated list at `at` starts and ends, its whitespace left out: an empty member
+// starts where it ends. It moves `at` past the comma after the member, and past `upTo` where there is none.
+function memberOf(bytes ByteArray, mutates at Count, upTo Count) returns (Count, Count)
+	var start = at
+	while start < upTo and isWhitespace(try bytes.get(start) otherwise panic("bytes: index out of range")) 'leading'
+		start = start + 1
+	end 'leading'
+	var comma = start
+	while comma < upTo and (try bytes.get(comma) otherwise panic("bytes: index out of range")) != Comma 'member'
+		comma = comma + 1
+	end 'member'
+	at = try comma + 1 otherwise panic("out of range")
+	var stop = comma
+	while stop > start and isWhitespace(try bytes.get(stop - 1) otherwise panic("bytes: index out of range")) 'trailing'
+		stop = stop - 1
+	end 'trailing'
+	return (start, stop)
+end 'memberOf'
+
+// noteList reads the members of a field that is a comma-separated list, and counts its empty ones, a list of codings' apart.
+function noteList(mutates facts FieldFacts, bytes ByteArray, known KnownField, start Count, upTo Count)
+	let coded = known == KnownField.transferEncoding
+	if coded then facts.transferEncodings = try facts.transferEncodings + 1 otherwise panic("out of range")
 	var at = start
-	while true 'codings'
-		while at < upTo and isWhitespace(try bytes.get(at) otherwise panic("bytes: index out of range")) 'leading'
-			at = at + 1
-		end 'leading'
-		let codingStart = at
-		while at < upTo and (try bytes.get(at) otherwise panic("bytes: index out of range")) != Comma 'coding'
-			at = at + 1
-		end 'coding'
-		var codingEnd = at
-		while codingEnd > codingStart and isWhitespace(try bytes.get(codingEnd - 1) otherwise panic("bytes: index out of range")) 'trailing'
-			codingEnd = codingEnd - 1
-		end 'trailing'
-		if codingEnd == codingStart 'empty'
+	while at <= upTo 'members'
+		let (memberStart, memberEnd) = memberOf(bytes, at: at, upTo: upTo)
+		if memberEnd > memberStart 'named'
+			noteMember(facts, bytes: bytes, known: known, start: memberStart, upTo: memberEnd)
+		end 'named' else if coded 'emptyCoding'
 			facts.emptyCodings = try facts.emptyCodings + 1 otherwise panic("out of range")
-		end 'empty' else if lowerBytesAre(bytes, start: codingStart, upTo: codingEnd, text: "chunked") 'chunked'
-			facts.chunkedCodings = try facts.chunkedCodings + 1 otherwise panic("out of range")
-		end 'chunked' else 'other'
-			facts.otherCodings = try facts.otherCodings + 1 otherwise panic("out of range")
-		end 'other'
-		if at == upTo then return
-		at = try at + 1 otherwise panic("out of range")
-	end 'codings'
-end 'noteCodings'
+		end 'emptyCoding' else 'empty'
+			facts.emptyMembers = try facts.emptyMembers + 1 otherwise panic("out of range")
+		end 'empty'
+	end 'members'
+end 'noteList'
+
+// noteMember records one member of a list.
+function noteMember(mutates facts FieldFacts, bytes ByteArray, known KnownField, start Count, upTo Count)
+	match known 'known'
+		transferEncoding then noteCoding(facts, chunked: lowerBytesAre(bytes, start: start, upTo: upTo, text: "chunked"))
+		connection then noteOption(facts, bytes: bytes, start: start, upTo: upTo)
+		expect then noteExpectation(facts, continues: lowerBytesAre(bytes, start: start, upTo: upTo, text: "100-continue"))
+		contentLength or
+		host or
+		other then panic("noteMember: a field that is no list")
+	end 'known'
+end 'noteMember'
+
+// noteCoding counts a transfer coding as chunked or as another, which one with parameters is.
+function noteCoding(mutates facts FieldFacts, chunked bool)
+	facts.chunkedLast = chunked
+	if chunked 'chunked'
+		facts.chunkedCodings = try facts.chunkedCodings + 1 otherwise panic("out of range")
+	end 'chunked' else 'another'
+		facts.otherCodings = try facts.otherCodings + 1 otherwise panic("out of range")
+	end 'another'
+end 'noteCoding'
+
+// noteOption reads an option of a Connection: close or keep-alive.
+function noteOption(mutates facts FieldFacts, bytes ByteArray, start Count, upTo Count)
+	if lowerBytesAre(bytes, start: start, upTo: upTo, text: "close") then facts.closes = true
+	if lowerBytesAre(bytes, start: start, upTo: upTo, text: "keep-alive") then facts.keepsAlive = true
+end 'noteOption'
+
+// noteExpectation records an expectation: 100-continue is the one that is defined (RFC 9110 §10.1.1), and any other is
+// answered 417.
+function noteExpectation(mutates facts FieldFacts, continues bool)
+	if continues then facts.expectsContinue = true
+	if not continues then facts.unknownExpectation = true
+end 'noteExpectation'
 
 // noteHost reads a Host: a uri-host and an optional port (RFC 9112 §3.2, RFC 3986 §3.2.2), so no userinfo, path, list or
 // whitespace, and not empty, since an authority-form target, whose Host alone may be empty, is not served.
@@ -632,8 +693,7 @@ function validHost(bytes ByteArray, start Count, upTo Count) returns bool
 	return not parsed.host.isEmpty()
 end 'validHost'
 
-// noteLength reads a Content-Length: one or more digits and nothing else (RFC 9110 §8.6); a list of lengths is malformed, and
-// so is a length other than the one before it.
+// noteLength reads a Content-Length: one or more digits and nothing else (RFC 9110 §8.6), so a list of lengths is malformed.
 function noteLength(mutates facts FieldFacts, bytes ByteArray, start Count, upTo Count)
 	facts.contentLengths = try facts.contentLengths + 1 otherwise panic("out of range")
 	if upTo == start or (try upTo - start otherwise panic("out of range")) > MostLengthDigits 'unread'
@@ -649,35 +709,8 @@ function noteLength(mutates facts FieldFacts, bytes ByteArray, start Count, upTo
 		end 'notDigit'
 		value = try value * 10 + (b - DigitZero) as Count otherwise panic("out of range")
 	end 'digits'
-	if facts.contentLengths > 1 and value != facts.length then facts.malformed = true
 	facts.length = value
 end 'noteLength'
-
-// noteConnection reads the options of a Connection field, a comma-separated list: close and keep-alive.
-function noteConnection(mutates facts FieldFacts, bytes ByteArray, start Count, upTo Count)
-	var at = start
-	while at < upTo 'options'
-		while at < upTo and (isWhitespace(try bytes.get(at) otherwise panic("bytes: index out of range")) or (try bytes.get(at) otherwise panic("bytes: index out of range")) == Comma) 'gap'
-			at = at + 1
-		end 'gap'
-		let optionStart = at
-		while at < upTo and (try bytes.get(at) otherwise panic("bytes: index out of range")) != Comma and not isWhitespace(try bytes.get(at) otherwise panic("bytes: index out of range")) 'option'
-			at = at + 1
-		end 'option'
-		if lowerBytesAre(bytes, start: optionStart, upTo: at, text: "close") then facts.closes = true
-		if lowerBytesAre(bytes, start: optionStart, upTo: at, text: "keep-alive") then facts.keepsAlive = true
-	end 'options'
-end 'noteConnection'
-
-// noteExpectation reads an Expect field: 100-continue is the one expectation (RFC 9110 §10.1.1), and any other is answered
-// 417.
-function noteExpectation(mutates facts FieldFacts, bytes ByteArray, start Count, upTo Count)
-	if lowerBytesAre(bytes, start: start, upTo: upTo, text: "100-continue") 'continue'
-		facts.expectsContinue = true
-		return
-	end 'continue'
-	facts.unknownExpectation = true
-end 'noteExpectation'
 
 // bytesAre is whether the bytes from start to upTo are the bytes of text.
 function bytesAre(bytes ByteArray, start Count, upTo Count, text String) returns bool

@@ -373,13 +373,19 @@ release's version as its heading when the release is cut.
 - `HttpFieldName from` and `HttpFieldValue from` panic for a literal that `of` refuses.
   Fix: write a literal that is a field's name (a token) or a field's value (no control byte but a tab).
 - `HttpClient` reads a response as strictly as `HttpServer` reads a request, and throws `HttpError.invalidResponse` for one
-  with both a `Content-Length` and a `Transfer-Encoding`, a transfer coding other than one `chunked`, `chunked` in HTTP/1.0, a
-  status line that is not HTTP/1.x's or whose reason holds a control byte, or a malformed chunk extension or trailer.
+  with both a `Content-Length` and a `Transfer-Encoding`, a `Content-Length` sent twice, also where the two are equal, a
+  transfer coding other than one `chunked`, `chunked` in HTTP/1.0, a status line that is not HTTP/1.x's or whose reason holds
+  a control byte, or a malformed chunk extension or trailer.
   Fix: have the server send one framing, `Content-Length` or `Transfer-Encoding: chunked`, as RFC 9112 section 6 gives it.
-- `HttpClient` throws `HttpError.invalidResponse` for a header that a server folds over more than one line, which it joined
-  before, for a head or a trailer section of more than 100 field lines, and for interim responses and a head of more than 64 KiB
-  together.
-  Fix: have the server write each header on one line, and send fewer or shorter ones.
+- `HttpClient` throws `HttpError.invalidResponse` for a head or a trailer section of more than 100 field lines, and for interim
+  responses and a head of more than 64 KiB together.
+  Fix: have the server send fewer or shorter headers.
+- `HttpServer` answers 414 where a request line is longer than `ServerConfig.maxRequestLineBytes`, which was a 431, and 501 for a
+  method of more than 34 bytes and for a transfer coding it does not know before a last `chunked`, which were each a 400.
+  `parseRequestHead` refuses with the same statuses.
+  Fix: a client, or a test, that looked for the old status looks for the new one.
+- `HttpServer` answers 400 to a request whose `Connection` and `Expect` lists hold more than 16 empty members together.
+  Fix: leave out the commas with nothing between them.
 - `HttpServer` answers 400 to an absolute-form request target whose authority is not a host and an optional port, such as one
   with a user name.
   Fix: send the target without the user name, and credentials in `Authorization`.
@@ -423,6 +429,7 @@ release's version as its heading when the release is cut.
 - `HttpExchange.respondFile` sends exactly the length that its head states where the file changes while it is sent, and ends the
   connection where the file no longer has that many bytes. A file whose size the system gives as 0, as those of Linux's `/proc`,
   is answered with an empty body: read such a file and answer with `respondWith`.
+- `HttpServer` reads `Expect` as the list it is: `100-continue` with an empty member beside it is no longer answered 417.
 - `URL.resolve` gives a URL whose text parses to it: a path that starts with two slashes, where there is no authority, has `/.`
   written before it.
 - `Random` throws `RandomError.unavailable` where the system refuses it random bytes, and so a TLS connection fails with

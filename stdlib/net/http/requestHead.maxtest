@@ -77,3 +77,83 @@ function parsedHead(text String) returns RequestHead
 		refused panic("the request parses: {text}")
 	end 'parse'
 end 'parsedHead'
+
+// statusOf is the status that refuses a head at the default limits, 200 for one that is read.
+function statusOf(head String) returns Count
+	var fields = HeadFields.create()
+	return match parseRequestHead(head.toByteArray(), from: 0, maxHead: DefaultMaxHeadBytes, maxLine: DefaultMaxRequestLineBytes as Count, maxFields: DefaultMaxHeaderCount, fields: fields) 'parse'
+		parsed gives 200 as Count
+		refused(status) gives status.number() as Count
+		needsMore gives 100 as Count
+	end 'parse'
+end 'statusOf'
+
+function checkStatus(head String, status Count)
+	let found = statusOf(head)
+	if found != status then panic("{found}, not {status}, for {head.sliceBytes(0, endPos: 200 if head.byteLength() > 200 else head.byteLength())}")
+end 'checkStatus'
+
+// A head and the status that it is given.
+typealias HeadStatus = (String, Count)
+
+typealias HeadStatuses = Array with HeadStatus
+
+// checkStatuses holds each of heads, between what starts the request and what ends it, to its status.
+function checkStatuses(heads HeadStatuses, after String, before String)
+	for (head, status) in heads 'each'
+		checkStatus("{after}{head}{before}", status: status)
+	end 'each'
+end 'checkStatuses'
+
+function repeated(text String, count Count) returns String
+	var all = ""
+	for _ in 0 upto count 'each'
+		all = "{all}{text}"
+	end 'each'
+	return all
+end 'repeated'
+
+test 'A request line past its cap is a 414, and a method longer than any served a 501'
+	// The line is `GET /aaa... HTTP/1.1`: 14 bytes and the target's a's.
+	let line = "GET /{repeated("a", count: 8178)} HTTP/1.1"
+	if line.byteLength() != 8192 then panic("a line of {line.byteLength()} bytes")
+	checkStatus("{line}\r\nHost: a\r\n\r\n", status: 200)
+	checkStatus("{line}\r", status: 100)
+	checkStatus("GET /a{repeated("a", count: 8178)} HTTP/1.1\r\nHost: a\r\n\r\n", status: 414)
+	checkStatus("GET /{repeated("a", count: 8200)}", status: 414)
+	checkStatus("{repeated("A", count: 35)}", status: 501)
+	checkStatus("{repeated("A", count: 35)} / HTTP/1.1\r\nHost: a\r\n\r\n", status: 501)
+	checkStatus("GET / HTTP/1.1\r\nHost: a\r\nX: {repeated("a", count: 32768)}\r\n\r\n", status: 431)
+end 'A request line past its cap is a 414, and a method longer than any served a 501'
+
+test 'A Host is one and a host in every version, and HTTP/1.0 alone may leave it out'
+	checkStatuses([("HTTP/1.0\r\n", 200), ("HTTP/1.1\r\n", 400), ("HTTP/1.0\r\nHost: a\r\n", 200), ("HTTP/1.0\r\nHost: a\r\nHost: a\r\n", 400), ("HTTP/1.0\r\nHost: a b\r\n", 400), ("HTTP/1.0\r\nHost:\r\n", 400)], after: "GET / ", before: "\r\n")
+end 'A Host is one and a host in every version, and HTTP/1.0 alone may leave it out'
+
+test 'An unknown coding before chunked is a 501, and a last coding that is not one chunked a 400'
+	checkStatuses([("chunked", 200), ("foo, chunked", 501), ("foo;a=1, chunked", 501), ("foo\r\nTransfer-Encoding: chunked", 501), ("foo", 400), ("chunked, foo", 400), ("chunked;a=1", 400), ("chunked, chunked", 400), ("foo, chunked, chunked", 400), ("", 400), ("chunked,", 400), (", chunked", 400), ("foo,, chunked", 400), ("foo, chunked\r\nContent-Length: 1", 400)], after: "POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: ", before: "\r\n\r\n")
+	checkStatus("POST / HTTP/1.0\r\nHost: a\r\nTransfer-Encoding: foo, chunked\r\n\r\n", status: 400)
+end 'An unknown coding before chunked is a 501, and a last coding that is not one chunked a 400'
+
+test 'Empty members of a Connection and of an Expect are passed over, up to a few'
+	var fields = HeadFields.create()
+	let head = "POST / HTTP/1.1\r\nHost: a\r\nConnection: , ,close,\r\nExpect: ,100-continue ,\t,\r\nContent-Length: 1\r\n\r\n"
+	let read = match parseRequestHead(head.toByteArray(), from: 0, maxHead: 1000, maxLine: 100, maxFields: 9, fields: fields) 'parse'
+		parsed(read, _) gives read.closes and read.expectsContinue
+		refused or
+		needsMore gives false
+	end 'parse'
+	if not read then panic("the members among empty ones are read")
+	checkStatuses([("Expect:", 200), ("Expect: 100-continue, other", 417), ("Expect: other,", 417), ("Connection: a{repeated(",", count: 16)}", 200), ("Connection: a{repeated(",", count: 17)}", 400), ("Expect: {repeated(",", count: 17)}", 400)], after: "GET / HTTP/1.1\r\nHost: a\r\n", before: "\r\n\r\n")
+end 'Empty members of a Connection and of an Expect are passed over, up to a few'
+
+test 'A chunk extension may have whitespace around its semicolon and its equals sign'
+	for line in ["2;a=b", "2 ;a=b", "2; a=b", "2;a =b", "2;a= b", "2 \t; a\t = \"b c\" ; d", "2;a"] 'read'
+		let taken = match sizeLineAt("{line}\r\n".toByteArray(), at: 0) 'line'
+			size(bytes, _) gives bytes == 2
+			needsMore or
+			malformed gives false
+		end 'line'
+		if not taken then panic("[{line}] is a size of 2")
+	end 'read'
+end 'A chunk extension may have whitespace around its semicolon and its equals sign'

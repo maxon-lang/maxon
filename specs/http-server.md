@@ -59,11 +59,12 @@ breaks one is answered on its connection, which is then closed, and goes no furt
 
 | condition | status |
 |---|---|
-| no request line, a header line with no `:`, no `Host`, a `Host` that is not a host and an optional port, or a `Content-Length` repeated with a different value | 400 |
+| no request line, a header line with no `:`, no `Host`, a `Host` that is not a host and an optional port, or a `Content-Length` that is repeated | 400 |
 | a head longer than `maxHeadBytes` | 431 |
+| a request line longer than `maxRequestLineBytes` | 414 |
 | `Content-Length` above `maxBodyBytes` | 413 |
 | a head or a body not arrived within `headDeadlineMs` or `bodyDeadlineMs` | 408 |
-| an unknown method | 501 |
+| an unknown method, or a transfer coding other than `chunked` before a last `chunked` | 501 |
 | an HTTP version other than 1 | 505 |
 
 A connection that sent no byte of a head by its deadline is closed with nothing sent. A connection that is refused leaves the

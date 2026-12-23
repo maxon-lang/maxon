@@ -628,7 +628,7 @@ ends at its head. Interim `1xx` responses before the final one are skipped, at m
 `HttpError.invalidResponse` is thrown for a `101 Switching Protocols`, response heads over 64 KiB, the interim ones and the
 final one together, a head or a trailer section of more than 100 field lines, a body over 1 TiB
 (`HttpLargestBodyBytes`), a connection that closes before the body is complete, and a response that two readers could
-end at two places: one with both a `Content-Length` and a `Transfer-Encoding`, two lengths that differ, a coding other
+end at two places: one with both a `Content-Length` and a `Transfer-Encoding`, two lengths, equal or not, a coding other
 than one `chunked`, `chunked` in HTTP/1.0, a status line that is not HTTP/1.x's, or a chunk line or trailer that is malformed.
 
 Every exchange has a deadline: `HttpClientLimits.timeoutMs`, 30000 by default, covers the whole exchange from
@@ -910,11 +910,11 @@ reading such a response throws `HttpError.invalidResponse`, and `HttpServer` ans
 
 A header that arrives more than once is read as one, its values joined by `, ` in arrival order.
 `Set-Cookie` values are joined by a line feed, since a cookie's own value can hold a comma.
-`Content-Length` repeated with a different value is malformed, and a repeat of the same value reads as one.
+`Content-Length` repeated is malformed, whether its values are equal or not.
 A request with more than one `Host` line is malformed.
 
-A line that opens with a space or tab, which once continued the header above it (obsolete line folding), is malformed in a
-response as in a request.
+A line that opens with a space or tab continues the header above it (obsolete line folding). In a response it is joined to that
+header with one space before the value is read, and the header still counts as one line. In a request it is malformed.
 
 A `Host` header set with `HttpRequest.setHeader` is sent as set, and is a host and an optional port alone: the URL's
 authority supplies `Host` only when the caller set none.
@@ -930,7 +930,7 @@ An HTTP/1.1 server over a listening socket, on the same green-thread scheduler `
 serving HTTPS when it is bound with `bindTls`. Its connections are services that read their sockets by readiness, so an
 idle connection holds no green thread. A connection is kept alive after an answer, and a request's body, framed by
 `Content-Length` or chunked, is read whole before the handler is called, up to the configured cap. Framing is strict: a
-request that breaks it is refused with the status the RFC names (400, 408, 413, 417, 431, 501 or 505) before the handler
+request that breaks it is refused with the status the RFC names (400, 408, 413, 414, 417, 431, 501 or 505) before the handler
 runs. Every answer carries a `Date` field.
 
 A handler answers through a linear exchange and returns the token the answer gives, so answering twice, or not at all, is
@@ -1007,7 +1007,7 @@ public and `var`.
 |-------|------|---------|---------|
 | `headDeadlineMs` | `SocketDeadlineMs` | 10000 | A request's head must have arrived this long after the connection opened, or after its first byte past an idle wait: 408 and a close otherwise. |
 | `maxHeadBytes` | `HttpByteCap` | 32768 | The most bytes of a request's head: 431 past it. |
-| `maxRequestLineBytes` | `HttpByteCap` | 8192 | The most bytes of a request line: 431 past it. |
+| `maxRequestLineBytes` | `HttpByteCap` | 8192 | The most bytes of a request line: 414 past it. |
 | `maxHeaderCount` | `Count` | 100 | The most header lines: 431 past it. |
 | `bodyDeadlineMs` | `SocketDeadlineMs` | 60000 | A request's body must have arrived this long after its head: 408 and a close otherwise. |
 | `maxBodyBytes` | `HttpByteCap` | 1048576 | The most bytes of a request's body: 413 and a close past it. |
@@ -1039,7 +1039,8 @@ a client presented, from [`exchange.security()`](#httpexchange).
 
 ### Requests
 
-A request line is `METHOD target HTTP/x.y`. An unknown method is 501, a version other than 1 is 505, and an expectation other
+A request line is `METHOD target HTTP/x.y`. An unknown method is 501, and so is one of more than 34 bytes, and a transfer
+coding other than `chunked` before a last `chunked`; a version other than 1 is 505, and an expectation other
 than `100-continue` is 417; `Expect: 100-continue` is answered `100 Continue` once the server would wait for the body, and not
 where any of it came with the head, however the reads split what came. The target is handed to
 the handler as it was sent, in `exchange.request.target()`. An absolute-form target (`http://example.com/a`) names the request's
@@ -1107,7 +1108,7 @@ The server reads each head with `parseRequestHead`, which a program can call on 
 
 | Function | Returns | Description |
 |----------|---------|-------------|
-| `parseRequestHead(bytes ByteArray, from Count, maxHead Count, maxLine Count, maxFields Count, mutates fields HeadFields)` | `HeadParse` | Read a request's head out of `bytes` from `from`, the bytes before it being those of requests already read: `parsed(head, through)`, where `through` is where the head ends; `needsMore`; or `refused(status)`, a 431 past `maxHead` bytes of head, `maxLine` of request line or `maxFields` field lines. Its field lines are read into `fields`, whose room each parse into it reuses, and the head keeps a copy of its own. |
+| `parseRequestHead(bytes ByteArray, from Count, maxHead Count, maxLine Count, maxFields Count, mutates fields HeadFields)` | `HeadParse` | Read a request's head out of `bytes` from `from`, the bytes before it being those of requests already read: `parsed(head, through)`, where `through` is where the head ends; `needsMore`; or `refused(status)`, a 431 past `maxHead` bytes of head or `maxFields` field lines and a 414 past `maxLine` of request line. Its field lines are read into `fields`, whose room each parse into it reuses, and the head keeps a copy of its own. |
 
 ### HeadFields
 

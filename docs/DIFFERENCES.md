@@ -2966,10 +2966,10 @@
   an obs-fold, whitespace before a colon, a control byte in a value, two Content-Lengths, Content-Length beside
   Transfer-Encoding, an HTTP/1.1 request with no Host, any request with two, a Host that is not a host and an optional port
   (userinfo, a path, a list, whitespace or an empty value: RFC 9112 §3.2), an absolute-form target whose authority is not
-  such a host, and a method longer than 34 bytes, which is
-  answered as soon as its bytes have come, are each a 400, and so are a transfer coding other than one chunked (another
-  coding before or after it, chunked twice) and chunked in HTTP/1.0 (RFC 9112 §6.1); an unknown method is a 501, a version
-  other than 1 a 505, an expectation other than 100-continue a 417, a head past its caps
+  such a host, and a last transfer coding that is not chunked, chunked twice and chunked in HTTP/1.0 (RFC 9112 §6.1, §6.3)
+  are each a 400; another coding before one chunked is a 501, as an unknown method is, and a method longer than 34 bytes, which
+  is answered as soon as its bytes have come; a version
+  other than 1 is a 505, an expectation other than 100-continue a 417, a request line past its cap a 414, a head past its caps
   a 431 and a body past its cap a 413, answered from the head. `Expect: 100-continue` is answered `100 Continue` once a read of the body
   would wait with none of it come, and the answer to a HEAD carries its head alone. A connection is kept alive after an answer (RFC 9112 §9.3), idle
   under `ServerConfig.idleTimeoutMs`, whose next request's head deadline runs from its first byte, and is armed only where
@@ -3015,8 +3015,15 @@
   still be one and a host, and `target()` is as it was sent. An HTTP/1.0 request with no Host line is given none.
 - **Where RFC 9110 and RFC 9112 say SHOULD or MAY, the server's choices** (the cases Http11Probe and h1spec raised; every
   MUST they test is met and has its test in `tests/run`):
-  - A transfer coding other than chunked is a 400, where §6.1 says SHOULD 501 (decided: it is malformed framing first).
-  - An unknown method is a 501 (RFC 9110 §9.1, SHOULD), but a method past 34 bytes a 400 (MAL-LONG-METHOD).
+  - A transfer coding that is not known is a 501 where chunked is last (RFC 9112 §6.1, SHOULD), and a 400 where it is not
+    (§6.3, MUST).
+  - An empty member of a Transfer-Encoding list is a 400, while a Connection and an Expect may hold 16 of them in one head
+    (RFC 9110 §5.6.1 asks for a few in every list): a proxy that does not pass over it frames `chunked,` otherwise, and Go
+    refuses it too.
+  - Two Content-Length lines, and a list of lengths, are a 400 also where the lengths are equal, which RFC 9112 §6.3 lets a
+    recipient read as one.
+  - An unknown method is a 501 (RFC 9110 §9.1, SHOULD), and so is a method past 34 bytes (RFC 9112 §3, SHOULD;
+    MAL-LONG-METHOD). A request line may have 8192 bytes, `maxRequestLineBytes` (§3 recommends 8000 at least).
   - Up to four empty lines before a request line are skipped (RFC 9112 §2.2: SHOULD ignore at least one; COMP-LEADING-CRLF).
   - A target is handed to the handler as it was sent: a fragment, a backslash and a percent-escape of NUL or CRLF are not
     refused, and no escape is decoded (RFC9112-3.2-FRAGMENT-IN-TARGET, MAL-URL-BACKSLASH, MAL-URL-PERCENT-NULL, -CRLF).
@@ -3027,33 +3034,34 @@
   - A body on GET, HEAD or OPTIONS is read by its framing and given to the handler (RFC 9110 §9.3.1, MAY;
     COMP-GET-WITH-CL-BODY, SMUG-HEAD-CL-BODY, SMUG-OPTIONS-CL-BODY). The bytes after a body are the next request's, so a byte
     past a `Content-Length: 0` begins it (SMUG-CL0-BODY-POISON: `XGET` is a 501).
-  - An HTTP/1.0 request with no Host is served (RFC 9112 §3.2 asks it of HTTP/1.1; COMP-HTTP10-NO-HOST), and HTTP/1.2 is
+  - An HTTP/1.0 request with no Host is served (RFC 9112 §3.2 asks it of HTTP/1.1; COMP-HTTP10-NO-HOST), but not one with two
+    or with one that is not a host, and HTTP/1.2 is
     served as HTTP/1.1 (RFC 9110 §2.5; COMP-HTTP12-VERSION).
   - A chunked body's trailer fields are dropped, never merged into the head (RFC 9112 §7.1.2, MAY; SMUG-TRAILER-CL, -TE,
     -HOST, -AUTH, -CONTENT-TYPE). `Expect: 100-continue` sends no 100 where the body came with the head (SMUG-EXPECT-100-CL).
   - The Date field is sent on every final answer, a 5xx included (RFC 9110 §6.6.1: MAY there), and not on a 100 Continue.
   - A bare LF is never a line end (RFC 9112 §2.2: a recipient MAY recognize one), not before the request line either, and a
     request target or a chunk extension holds only what its grammar allows (a non-ASCII byte in a target, `5;a=`, `5;=b`
-    are a 400); an HTTP/1.0 request with a Transfer-Encoding is a 400 and closes, as §6.1's faulty framing; `HTTP/0.9` is a
-    505; an HTTP/1.0 request that asks to be kept alive is (http-garden found most of gunicorn, waitress, nginx, hyper and
-    Go's net/http accepting, or answering otherwise, each of these).
+    are a 400), while whitespace around the extension's `;` and `=` is accepted (RFC 9110 §5.6.3, MUST); an HTTP/1.0
+    request with a Transfer-Encoding is a 400 and closes, as §6.1's faulty framing; `HTTP/0.9` is a 505; an HTTP/1.0
+    request that asks to be kept alive is (http-garden found most of gunicorn, waitress, nginx, hyper and Go's net/http
+    accepting, or answering otherwise, each of these).
   - What an answer says beyond its framing is the handler's: OPTIONS's Allow (COMP-OPTIONS-ALLOW), two Content-Types
     (COMP-DUPLICATE-CT), Accept (COMP-ACCEPT-NONSENSE), conditional requests (the CAP- cases), Range (MAL-RANGE-OVERLAPPING)
     and cookies (the COOK- cases, which ask an application to echo them). No upgrade is served, so an Upgrade is never a 101
     (WS-UPGRADE-INVALID-VER).
 - **The HTTP client reads a response by the rules the server reads a request by**, where maxon's client is lenient. Each of
   these is `invalidResponse` (RFC 9112 §2.2, §4, §6.1, §6.3, §7.1): a status line that is not HTTP/1.x's, or whose reason
-  holds a control byte; a `Content-Length` beside a `Transfer-Encoding`; a coding other than one `chunked`, whose bytes the
-  client would hand on still coded; `chunked` in HTTP/1.0; a folded field line; and a chunk extension or a trailer line
-  outside its grammar. A response's heads, the interim ones and the final one together, are at most 64 KiB, and a head and a
-  trailer section at most the 100 lines the server takes. Where
-  the client reads what the server refuses, the message still has one reading: a `Content-Length` sent twice with one value is
-  that length, an empty member of a `Transfer-Encoding` list is passed over
-  (RFC 9110 §5.6.1), a status line may leave out its reason, and up to four empty lines before it are skipped. A response to
-  a HEAD, a 204 and a 304 end at their heads whatever their fields say. **The refused fold is a deviation**: as the authors
-  remember RFC 9112 §5.2, not checked against its text, a user agent is to replace a fold with spaces. A reader that joins the
-  lines and one that does not see different fields, which may be the ones that say where the body ends, so one rule serves
-  both sides.
+  holds a control byte; a `Content-Length` beside a `Transfer-Encoding`; two `Content-Length` lines or a list of lengths,
+  equal or not, as at the server; a coding other than one `chunked`, whose bytes the client would hand on still coded;
+  `chunked` in HTTP/1.0; and a chunk extension or a trailer line outside its grammar. A response's heads, the interim ones
+  and the final one together, are at most 64 KiB, and a head and a trailer section at most the 100 lines the server takes.
+  Where the client reads what the server refuses, RFC 9110 and RFC 9112 ask it to: a field line folded over several is
+  joined with a space before its value is read and judged (RFC 9112 §5.2, MUST), its bytes counted and its lines counted
+  as one; up to 16 empty members of the `Transfer-Encoding` lists are passed over (RFC 9110 §5.6.1). A status line may
+  leave out its reason, and up to four empty lines before it are skipped. A response to a HEAD, a 204, a 304 and an
+  interim response end at their heads whatever their fields say (RFC 9112 §6.3), so a framing that is refused in another
+  response is not refused in them.
 - **Every line of an HTTP head has one writer** (`stdlib/net/http/headWriter.maxon`), a request's, a response's and an
   answer's, which takes values only: an `HttpMethod`, an `HttpRequestTarget` (a URL's path and query, visible ASCII), a
   `StatusCode`, an `HttpFieldName` and an `HttpFieldValue`. The predicate that makes each is the one the parser reads it by.
@@ -3196,7 +3204,8 @@
   opened and asked by its handle, so a dangling link is `notFound`, a drive's root (`C:\`) has an answer, and a system paging
   file, which refuses even a read of its attributes, is `busy`.
 - **`URL.resolve` gives the URL that its text parses to,** where maxon's could give a path of two slashes with no authority, whose
-  text names a host: such a path is written after a dot segment, `/.//a` (RFC 3986 §3.3). A test holds
+  text names a host: such a path is written after a dot segment, `/.//a`. RFC 3986 §3.3 forbids the first form and does not say
+  what to write for it; the second is a valid path. A test holds
   `URL.parse(u.toString())` to `u` over random texts (`specs/url.md`).
 - **An open file has a size and a position, which maxon's has not.** `__ManagedFile.size()` is the open file's size, by `fstat` on
   Linux and macOS and `GetFileSizeEx` on Windows, and `position()` where its next read starts, by `lseek` and `SetFilePointerEx`;
