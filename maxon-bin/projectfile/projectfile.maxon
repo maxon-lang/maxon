@@ -774,13 +774,19 @@ union ProgramRun
 	notRun(refusal Refusal)
 end 'ProgramRun'
 
+// descriptionPath is the file that the program at runner describes its build to, which is there from the program's description until
+// it is read back.
+export function descriptionPath(runner String) returns String
+	return "{runner}{buildDescriptionSuffix}"
+end 'descriptionPath'
+
 // runManifestProgram runs the program of the project file, compiled to runner, in the directory of base with the file to
 // describe its build to. Only the description is read back; what the program prints is its own, or its caller's where streams
 // captures it.
 function runManifestProgram(request RunRequest, runner String, streams ProgramStreams) returns ProgramRun
 	let file = ast.lastComponent(request.manifest).clone()
 	if request.kind == RunKind.built and streams.forwardsOutput() then print("Compiled the build runner ({file})\n")
-	let description = "{runner}{buildDescriptionSuffix}"
+	let description = descriptionPath(runner)
 	match consumes leftBehind(description) 'stale'
 		some(stale) then return ProgramRun.notRun(Refusal.saying(withLeftBehind(stale, path: runner)))
 		none then break
@@ -954,16 +960,33 @@ function forwardedEnd(status TerminationStatus, consumes retained String, path S
 	end 'status'
 end 'forwardedEnd'
 
+// forwardedRun runs a program with the compiler's own output and error. One that has the compiler's standard input too has the signals that
+// ask to end as well, for as long as it runs, and where one of them ended it this never returns: the compiler ends by the signal itself
+// (toolchild.CommandSignals).
 function forwardedRun(program FilePath, path String, arguments StringArray, consumes environment Environment, consumes directory WorkingDirectory, input ProgramInput, speaker String) returns ProgramExit
+	input.programStarts()
 	var child = try spawnForwarded(program, arguments: arguments, environment: environment, directory: directory, input: input) otherwise (e) 'unspawnable'
+		input.programEnded(Option.none)
 		return ProgramExit.refused(unrunnable(path, reason: e.displayReason(), speaker: speaker))
 	end 'unspawnable'
+	input.programRuns(child)
 	_ = try child.wait() otherwise (e) 'unwaited'
 		child.release()
+		input.programEnded(Option.none)
 		return ProgramExit.refused(Refusal.saying("{speaker}: {path} could not be waited for ({e.displayReason()})\n"))
 	end 'unwaited'
-	return ProgramExit.ended(takeEnd(child), retained: "")
+	let status = takeEnd(child)
+	input.programEnded(signalOf(status))
+	return ProgramExit.ended(status, retained: "")
 end 'forwardedRun'
+
+// signalOf is the signal that ended a program, none for one that exited.
+function signalOf(status TerminationStatus) returns Option with SignalNumber
+	return match status 'status'
+		signalled(number) gives Option.some(number as SignalNumber)
+		exited(_) gives Option.none
+	end 'status'
+end 'signalOf'
 
 // takeEnd is how a child that was waited for ended, which both a forwarded and a captured run read before they let go of it.
 function takeEnd(mutates child StreamingSubprocess) returns TerminationStatus
@@ -973,19 +996,43 @@ function takeEnd(mutates child StreamingSubprocess) returns TerminationStatus
 end 'takeEnd'
 
 // ProgramInput is what a program the compiler runs reads from its standard input: nothing, the compiler's own, or text the compiler
-// writes to it.
+// writes to it. One that reads the compiler's own is told of to signals (forwardedRun), which decides what a signal does meanwhile.
 export union ProgramInput
 	none
-	inherit
+	inherit(signals toolchild.CommandSignals.handle)
 	text(text String)
 
 	function streaming() returns StreamingInput
 		return match self 'input'
 			none gives StreamingInput.none
-			inherit gives StreamingInput.inherit
+			inherit(_) gives StreamingInput.inherit
 			text(_) gives StreamingInput.pipe
 		end 'input'
 	end 'streaming'
+
+	function programStarts()
+		match self 'input'
+			inherit(signals) then _ = await (try signals.programStarts() otherwise panic("manifest: the watch of the process's signals ended before the process"))
+			none then return
+			text(_) then return
+		end 'input'
+	end 'programStarts'
+
+	function programRuns(child StreamingSubprocess)
+		match self 'input'
+			inherit(signals) then _ = await (try signals.programRuns(try child.processId() otherwise panic("manifest: a program just started has no process id")) otherwise panic("manifest: the watch of the process's signals ended before the process"))
+			none then return
+			text(_) then return
+		end 'input'
+	end 'programRuns'
+
+	function programEnded(by Option with SignalNumber)
+		match self 'input'
+			inherit(signals) then _ = await (try signals.programEnded(by.clone()) otherwise panic("manifest: the watch of the process's signals ended before the process"))
+			none then return
+			text(_) then return
+		end 'input'
+	end 'programEnded'
 end 'ProgramInput'
 
 // spawnForwarded starts the program as a process handle, which no deadline bounds: its standard output and error are the compiler's
@@ -994,8 +1041,8 @@ export function spawnForwarded(program FilePath, arguments StringArray, consumes
 	let child = try StreamingSubprocess.spawnTraceable(Executable.path(program.clone()), arguments: arguments.clone(), workingDirectory: directory, environment: environment, traced: false, standardInput: input.streaming(), standardOutput: StreamingOutput.inherit, standardError: StreamingErrorOutput.inherit)
 	match input 'input'
 		text(text) then feedAndClose(child, text: text)
-		none or
-		inherit then break
+		none then break
+		inherit(_) then break
 	end 'input'
 	return child
 end 'spawnForwarded'

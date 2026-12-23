@@ -1,0 +1,63 @@
+// A program started with signals ignored, as a shell's `trap ''` starts one, hands on to its own children those that ask a process to end
+// or to stop, which it goes on ignoring itself. Any other is at its default in the child, as SIGUSR1 is here. SIGQUIT is never ignored:
+// the runtime takes it for its dump, whatever a program was started with. The program runs itself through a shell that ignores the
+// signals, and that child runs itself again, which says what it finds, twice: a parent that watches a signal hands it on at its default.
+// native-only: foreignProgram
+// unsupported-targets: x64-windows, wasm32-wasi
+//> a child: INT true, HUP true, TERM true, TSTP true, TTIN true, TTOU true, QUIT false, USR1 false
+//> a child whose parent watches TERM: INT true, HUP true, TERM false, TSTP true, TTIN true, TTOU true, QUIT false, USR1 false
+
+#if os(macOS)
+	let stopKey = 18
+
+	let userOne = 30
+#else
+	let stopKey = 20
+
+	let userOne = 10
+#endif
+
+let hangup = 1
+
+let interrupt = 2
+
+let quit = 3
+
+let terminate = 15
+
+let readBehind = 21
+
+let writeBehind = 22
+
+let ignoringScript = "trap '' INT HUP TERM TSTP TTIN TTOU QUIT USR1; exec \"$0\" starts"
+
+function says() returns ExitCode
+	print("INT {__Builtins.interruptIgnored(interrupt)}, HUP {__Builtins.interruptIgnored(hangup)}, TERM {__Builtins.interruptIgnored(terminate)}, TSTP {__Builtins.interruptIgnored(stopKey)}, TTIN {__Builtins.interruptIgnored(readBehind)}, TTOU {__Builtins.interruptIgnored(writeBehind)}, QUIT {__Builtins.interruptIgnored(quit)}, USR1 {__Builtins.interruptIgnored(userOne)}\n")
+	return 0
+end 'says'
+
+function outputOf(program Executable, arguments StringArray) returns String
+	let ran = try MxSubprocess.run(program, arguments: arguments, deadline: 30000) otherwise (e) 'unrun'
+		panic("the child could not be run: {e.displayReason()}")
+	end 'unrun'
+	return ran.stdout.clone()
+end 'outputOf'
+
+function starts(own Executable) returns ExitCode
+	print("a child: {outputOf(own, arguments: ["says"].clone())}")
+	let watch = try InterruptWatch.watch([Signal.terminate]) otherwise panic("terminate is watched on every host")
+	print("a child whose parent watches TERM: {outputOf(own, arguments: ["says"].clone())}")
+	watch.cancel()
+	return 0
+end 'starts'
+
+function main() returns ExitCode
+	let words = CommandLine.args()
+	let path = try Process.executablePath() otherwise panic("this program's path is known")
+	if words.count() < 2 'first'
+		print(outputOf(Executable.name("sh"), arguments: ["-c", ignoringScript, path.path].clone()))
+		return 0
+	end 'first'
+	if words.get(1) == "says" then return says()
+	return starts(Executable.path(path.clone()))
+end 'main'

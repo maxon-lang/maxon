@@ -174,22 +174,34 @@ export type ToolChild
 end 'ToolChild'
 
 // exitOnOrder is a child's side of the order: it ends every program this process started, closing the process to new starts
-// first, so that a runner whose run ended starts no next one; has scratches remove what it holds; and exits with endedCode, or,
+// first, so that a runner whose run ended starts no next one; has scratches remove what it holds; and ends the process by ending, or,
 // where a program could not be ended, with commandline.treeNotEndedExitCode after a line naming it. It never returns: a start
 // after the close waits for the exit, and the registry's last message exits. The registry is closed before the end, so that a
 // command whose run the end kills cannot finish (scratch.finished) and exit with that run's failure; a command that finished
 // first, or a registry its process's own exit has ended, exits as it would have, and the order waits for that exit.
-export function exitOnOrder(scratches scratch.Registry.handle, endedCode ExitCode)
+export function exitOnOrder(scratches scratch.Registry.handle, ending scratch.ProcessEnd)
 	try scratches.close() otherwise awaitExit()
-	var code = endedCode
+	var ended = ending.clone()
 	let unended = unendedOnExit()
 	if unended.isSome() 'unended'
 		printError("{commandline.programName}: {unended.unwrap()}\n")
-		code = commandline.treeNotEndedExitCode
+		ended = scratch.ProcessEnd.exited(commandline.treeNotEndedExitCode)
 	end 'unended'
-	try scratches.removeAllThenExit(code, lead: commandline.programName) otherwise awaitExit()
-	awaitExit()
+	exitAs(scratches, ending: ended)
 end 'exitOnOrder'
+
+// endAs ends the command as the program that it ran ended: scratches removes what it holds, and what the program left running runs on, as
+// it does past a program that exits by itself. It never returns.
+function endAs(scratches scratch.Registry.handle, ending scratch.ProcessEnd)
+	try scratches.close() otherwise awaitExit()
+	exitAs(scratches, ending: ending)
+end 'endAs'
+
+// exitAs is the last step of an end whose scratches are closed.
+function exitAs(scratches scratch.Registry.handle, ending scratch.ProcessEnd)
+	try scratches.removeAllThenExit(ending.clone(), lead: commandline.programName) otherwise awaitExit()
+	awaitExit()
+end 'exitAs'
 
 // awaitExit parks the green thread until another one exits the process.
 function awaitExit()
@@ -213,7 +225,7 @@ export service OrderWatch
 			let chunk = try reader.readBytes(orderReadBytes) otherwise break 'draining'
 			if chunk.isEmpty() then break 'draining'
 		end 'draining'
-		exitOnOrder(self.scratches, endedCode: commandline.orderEndedExitCode)
+		exitOnOrder(self.scratches, ending: scratch.ProcessEnd.exited(commandline.orderEndedExitCode))
 	end 'watch'
 end 'OrderWatch'
 

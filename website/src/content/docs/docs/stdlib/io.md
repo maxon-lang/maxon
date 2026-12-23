@@ -1264,6 +1264,55 @@ to wait for that process before the child exits, or to redirect the output of a 
 | `Subprocess.run(executable Executable, arguments StringArray, deadline WaitDeadlineMs)` | `CollectedOutput` | `SubprocessError` | Run `executable arguments...` in this process's working directory, and wait for it, terminating a child still running when `deadline` passes and then throwing `timeout`. A cancel of the coroutine that runs it ends the wait with `ioFailed` and leaves the child running. |
 | `Subprocess.runInDirectory(executable Executable, arguments StringArray, directory FilePath, deadline WaitDeadlineMs)` | `CollectedOutput` | `SubprocessError` | `run`, with the child started in `directory`, relative to this process's working directory. |
 
+### The terminal
+
+A child that a run starts can have the terminal of the program that starts it: it then reads what is typed as a program that a
+shell started does, and a key such as Ctrl-C reaches it and the program both. Which child has it is the host's:
+
+- **Linux:** the child is in the program's process group, as Go's `os/exec` leaves it. It reads the terminal whenever the
+  program may, from its standard input or from a `/dev/tty` that it opens, and the signals of the terminal's keys (Ctrl-C,
+  Ctrl-\, Ctrl-Z) reach both. A signal that either sends to its own group, as a shell's `kill 0` does, reaches both too.
+- **macOS:** the run's tree is a process group of its own, so the terminal is lent to it, for a child whose standard input is
+  the program's terminal (`InputSource.inherit` or `StreamingInput.inherit`, where the program's own is the terminal). The
+  keys' signals reach the child and are passed on to the program's job, and Ctrl-Z and `fg` stop and resume both. The program
+  has the terminal back once the child has ended. A program in a background job lends it once the job comes to the front. Of
+  several such children at once, one has the terminal at a time: another that reads it waits for that one to end, and a key
+  reaches the program and the child that has it, not the others. A child with any other standard input (a `Configuration`'s
+  default, `none`, is one) is lent nothing, and no key reaches it.
+- **Windows:** a child shares the program's console, and Ctrl-C at it reaches the child. One with a console of its own
+  (`windowsHideWindow`, a detached child, a child of a program that has no console) does not get it, and neither does one in a
+  process group of its own (`windowsCreateNewProcessGroup`).
+
+Ctrl-C ends a program that does not watch `interrupt`, and the trees of its runs end with it. A program whose child is to
+finish by itself after Ctrl-C watches `interrupt` ([`InterruptWatch`](/docs/stdlib/interrupts/#interruptwatch)) until the child has ended, and, where
+macOS lent that child no terminal, sends it the signal itself (`signal(Signal.interrupt)`).
+
+**A child that is to be spared the terminal's signals** is started with [`runDetached()`](#mxsubprocess): it leads a session of
+its own on Linux and macOS, and has a console of its own on Windows. It is then outside the program's tree too: no run collects
+its output or holds it to a deadline, and it outlives the program.
+
+On Linux, as in Go, a child that puts a group of its own in front of the terminal, as an interactive shell does, and is killed
+leaves the terminal with that group: the program's next read of the terminal reads the end of input, or stops its job under a
+shell.
+
+On macOS, where the terminal is lent:
+
+- A child whose standard input is not the terminal, and that opens `/dev/tty` to read it or to change its settings, as a
+  password prompt does, stops there: until its run's deadline, or for good under a handle with none. Give that run the
+  terminal as its standard input.
+- While a child has the terminal, the program's own read of it, or a change of its settings, stops the program's job, or,
+  where no shell could resume the job, fails (`Console.stdin()` then reads the end of input). Read before the child starts or
+  after it has ended, or give the child another standard input (`none`, `bytes` or a pipe), which lends it nothing.
+- A SIGSTOP sent to the child alone (`signal(Signal.stop)`) does not give the terminal back, so a read of the program's then
+  stops its job. Resume the child (`signal(Signal.resume)`) before the read, or stop the whole job with Ctrl-Z.
+- A program that ends while its child still has the terminal, as one killed with SIGKILL does, has it given back a moment after
+  its own end, well under a millisecond. What follows the program in a script may read first and find the terminal taken: the
+  shell stops the script, which `fg` continues, or the read fails. End such a program with a signal that it watches
+  (`terminate`), and have it end its child and wait for it before it exits.
+- A read of the terminal that a stop broke off (Ctrl-Z, or a read while the job is in the background) fails with `EINTR` once
+  `fg` resumes the job, as under bash and zsh. A Maxon program reads again by itself; a child that takes the error for the end
+  of its input has to read again.
+
 ### MxSubprocess
 
 `dumpGrace` asks a Maxon program for the dump of its runtime's state before the deadline ends it: with `within(ms)`, the
@@ -1510,7 +1559,7 @@ assign the fields you need, then run it. `ms` is the run's deadline, a `WaitDead
 |--------|---------|-------------|
 | `Configuration.create(executable Executable, deadline WaitDeadlineMs, workingDirectory WorkingDirectory = WorkingDirectory.inherit)` | `Configuration` | A configuration with an empty argument list, the given working directory, the inherited environment, no stdin, both output streams collected up to 16 MiB and the given deadline. |
 | `run()` | `MxCollectedOutput` | Run and collect. Throws `MxSubprocessError`. |
-| `runDetached()` | `ProcessHandle` | Start without waiting and return the child's handle, opened before the program lets go of the child, so it names the child however soon the child ends; the program closes it (the child outlives it), and `identity()` of it is what another process opens the child by. Its standard streams are those the configuration names: an output to `collect` is discarded, since nothing of this program reads it, and an input of `bytes` or `hold` throws `spawnFailed`, since nothing writes it. The process leads a tree of its own: a session on Linux and macOS, and on Windows a job object named `Local\maxon-tree-<pid>`, which it holds open until it ends. It and every process it starts are outside the tree of every child this program starts, and of any `killTree()`, and it outlives this program, as no process of an attached run's tree does: that tree ends with the program. It belongs to none of this program's runs, so no deadline or `endTree()` of theirs ends it. Where this program is itself of the tree of another program's run, the detach belongs to that tree on Windows and Linux and ends with that run's deadline or `endTree()` ([MxSubprocessError](#mxsubprocesserror)): on Windows through the run's job, and on Linux through the run's reaper even when the detach's parent has exited. On macOS a run's tree is the process groups the run holds, and the detach, which leads a session of its own, is outside it: that run's end leaves it running. Throws `MxSubprocessError`: `detachRefused` on Windows when the job this program runs in does not allow breakaway, `spawnFailed` on Linux when the child cannot start its own session, and `spawnFailed` for an input of `bytes` or `hold`. |
+| `runDetached()` | `ProcessHandle` | Start without waiting and return the child's handle, opened before the program lets go of the child, so it names the child however soon the child ends; the program closes it (the child outlives it), and `identity()` of it is what another process opens the child by. Its standard streams are those the configuration names: an output to `collect` is discarded, since nothing of this program reads it, and an input of `bytes` or `hold` throws `spawnFailed`, since nothing writes it. The process leads a tree of its own: a session on Linux and macOS, and on Windows a job object named `Local\maxon-tree-<pid>`, which it holds open until it ends. No signal of the keys of this program's terminal reaches it ([The terminal](#the-terminal)). It and every process it starts are outside the tree of every child this program starts, and of any `killTree()`, and it outlives this program, as no process of an attached run's tree does: that tree ends with the program. It belongs to none of this program's runs, so no deadline or `endTree()` of theirs ends it. Where this program is itself of the tree of another program's run, the detach belongs to that tree on Windows and Linux and ends with that run's deadline or `endTree()` ([MxSubprocessError](#mxsubprocesserror)): on Windows through the run's job, and on Linux through the run's reaper even when the detach's parent has exited. On macOS a run's tree is the process groups the run holds, and the detach, which leads a session of its own, is outside it: that run's end leaves it running. Throws `MxSubprocessError`: `detachRefused` on Windows when the job this program runs in does not allow breakaway, `spawnFailed` on Linux when the child cannot start its own session, and `spawnFailed` for an input of `bytes` or `hold`. |
 
 `endsTreeAtExit` ends the child's whole process tree the moment the run sees the child exit, before its output has ended, the
 tree a deadline ends (a Linux run's reaper's descendants, the Windows job, the process groups the run holds on macOS:
@@ -1526,7 +1575,8 @@ running and not named. `false` leaves what the child started running, as Go does
 
 ### PlatformOptions
 
-Knobs that only one OS reads. On Windows a child shares this program's console, and Ctrl+C at it reaches the child.
+Knobs that only one OS reads. On Windows a child shares this program's console, and Ctrl+C at it reaches the child
+([The terminal](#the-terminal)).
 
 | `PlatformOptions` member | Type | Description |
 |--------------------------|------|-------------|
@@ -1625,7 +1675,7 @@ What the child's standard input is.
 | InputSource | The child's stdin |
 |-------------|-------------------|
 | `none` | Closed; reads see end of input immediately |
-| `inherit` | This process's stdin |
+| `inherit` | This process's stdin; where that is the terminal, the child reads it ([The terminal](#the-terminal)) |
 | `bytes(data)` | `data` whole, NUL bytes included, then end of input. A child that exits or closes its stdin before reading all of it ends the feed, and the run reports the child's own exit status |
 | `file(path)` | The file's contents |
 | `hold` | A pipe that stays open and silent until the child exits, so a read blocks |
@@ -1772,7 +1822,9 @@ holds, and is outside the tree).
   stops the program with a message that says so.
 - **Linux:** each run has a reaper, a process of the runtime that this program starts for the run and that starts the
   child, so the reaper is the child's parent: the child's `getppid`, its `/proc/<pid>/status` and `ps` name the
-  reaper (`maxon-reaper`), not this program, and a run costs one process more. The reaper is a child subreaper, so
+  reaper (`maxon-reaper`), not this program, and a run costs one process more. The child is in this program's process group,
+  and the reaper leads a session of its own, so that no key of a terminal and no signal to that group ends or stops it before
+  it has ended the tree. The reaper is a child subreaper, so
   every process the child starts is its descendant, and so is every one of theirs whose parent has exited. An end walks
   down from the reaper; each process it finds is opened by a pidfd and its start time, stopped, killed and waited for
   through that identity, so that a process which took a listed id is never signalled, and each is ended however it was
@@ -1794,7 +1846,10 @@ holds, and is outside the tree).
   end reaches it. The tree is the live members of the process
   group the run holds, which its anchor holds for as long as it lives, so no signal reaches a process that took a freed
   id. When this program ends, however it ends, the anchor sees the end of its input, ends its group as a run's end
-  does, and exits; it also exits on its own once the start has finished and its group has no live member but itself. An end
+  does, and exits; it also exits on its own once the start has finished (where the child has the terminal, once the child has
+  ended) and its group has no live member but itself. An anchor ignores every signal but those of its own faults, so that a
+  child's `kill 0` leaves it to end the tree, and for a child that has the terminal it lends it and gives it back
+  ([The terminal](#the-terminal)). An end
   that kills a member waits for the anchors of the member's own runs to exit, so that their trees have ended when the end
   returns. An anchor is the program's own
   executable started again, a process a run costs: its standard input is a pipe from the program and its output the
@@ -2060,7 +2115,7 @@ end 'StreamingInput'
 ```
 
 What a streaming child's standard input is: a pipe the caller writes, none (the null device, whose first read sees end of input),
-or this process's own.
+or this process's own, which the child reads where it is the terminal ([The terminal](#the-terminal)).
 
 ### StreamingOutput
 

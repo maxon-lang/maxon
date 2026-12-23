@@ -52,19 +52,36 @@ test 'a finish after the close of an order is never answered'
 	registry.wait()
 end 'a finish after the close of an order is never answered'
 
-test 'an order after a finish neither removes nor exits'
+// orderRemovesNothing holds the exit that an order makes of a registry to neither removing what it holds nor exiting, a delivery being
+// under way where delivers, and else the process's command having finished first.
+function orderRemovesNothing(delivers bool) throws TestFailure
 	let registry = spawn Registry.create()
-	let kept = madeEntry("finished")
+	let kept = madeEntry("held")
 	registered(registry.handle, path: kept.path)
-	finished(registry.handle)
+	if delivers then placingBegun(registry.handle)
+	if not delivers then finished(registry.handle)
 	try registry.handle.close() otherwise panic("scratch test: the registry ended")
-	try registry.handle.removeAllThenExit(1, lead: "scratch test") otherwise panic("scratch test: the registry ended")
-	Expect.equal(await (try registry.handle.waiting() otherwise panic("scratch test: the registry ended")), expected: 0)
-	Expect.isTrue(File.exists(kept.join(entryFile)), message: "an order after a finish removed what the registry held")
+	if delivers 'settled'
+		try registry.handle.exitSettled(ProcessEnd.exited(1), lead: "scratch test") otherwise panic("scratch test: the registry ended")
+	end 'settled' else 'ordered'
+		try registry.handle.removeAllThenExit(ProcessEnd.exited(1), lead: "scratch test") otherwise panic("scratch test: the registry ended")
+	end 'ordered'
+	let parked = await (try registry.handle.waiting() otherwise panic("scratch test: the registry ended"))
+	let stays = File.exists(kept.join(entryFile))
 	_ = project.removeAfterRun(kept)
 	registry.handle.shutdown()
 	registry.wait()
+	try Expect.equal(parked, expected: 0)
+	try Expect.isTrue(stays, message: "the exit of an order removed what the registry held")
+end 'orderRemovesNothing'
+
+test 'an order after a finish neither removes nor exits'
+	try orderRemovesNothing(false)
 end 'an order after a finish neither removes nor exits'
+
+test 'the exit of an order removes nothing while a delivery is under way'
+	try orderRemovesNothing(true)
+end 'the exit of an order removes nothing while a delivery is under way'
 
 // expectParked holds the registry to having parked one request unanswered. A send that returned is in the registry's mailbox,
 // which it handles in order, so its answer to `waiting` comes after the request. It panics rather than throws: the caller

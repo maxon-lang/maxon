@@ -1,0 +1,68 @@
+// A program at a terminal that starts one run: `runner <input> <program> <argument>...` runs the program at its own outputs, with
+// its own input (`shared`) or none of it (`apart`), and says how the run ended. It watches the interrupt while it waits, since its
+// own death by it would end the run's tree; with `unwatched` it shares its input and dies so. `runner watches` is the child of a run
+// that waits for the interrupt and reads nothing.
+
+let SharedInput = "shared"
+
+let ApartInput = "apart"
+
+let UnwatchedInput = "unwatched"
+
+let WatchesWord = "watches"
+
+let CommandAt = 2
+
+let InterruptedExitCode = 5
+
+function inputOf(word String) returns StreamingInput
+	if word == SharedInput or word == UnwatchedInput then return StreamingInput.inherit
+	if word == ApartInput then return StreamingInput.none
+	panic("the runner takes `{SharedInput}`, `{ApartInput}` or `{UnwatchedInput}`, not {word}")
+end 'inputOf'
+
+function interruptWatch() returns InterruptWatch
+	return try InterruptWatch.watch([Signal.interrupt]) otherwise panic("interrupt is watched on every host")
+end 'interruptWatch'
+
+// watches takes the interrupt that comes at any moment after it says that it is ready.
+function watches() returns ExitCode
+	var watch = interruptWatch()
+	print("ready\n")
+	_ = watch.next()
+	watch.cancel()
+	print("interrupted\n")
+	return InterruptedExitCode
+end 'watches'
+
+function main() returns ExitCode
+	let words = CommandLine.args()
+	if words.count() == CommandAt and words.get(1) == WatchesWord then return watches()
+	if words.count() <= CommandAt then panic("the runner takes an input and a program")
+	var arguments = StringArray.create(0)
+	for at in CommandAt + 1 upto words.count() 'arguments'
+		arguments.push(words.get(at).clone())
+	end 'arguments'
+	let program = words.get(CommandAt).clone()
+	let input = inputOf(words.get(1))
+	if words.get(1) == UnwatchedInput 'unwatched'
+		_ = ranToItsEnd(program, arguments: arguments, input: input)
+		panic("the run of an unwatched runner ended before the interrupt")
+	end 'unwatched'
+	let watch = interruptWatch()
+	let code = ranToItsEnd(program, arguments: arguments, input: input)
+	watch.cancel()
+	print("the run ended with {code}\n")
+	return 0
+end 'main'
+
+function ranToItsEnd(program String, arguments StringArray, input StreamingInput) returns ExitInt
+	var run = try StreamingSubprocess.spawnTraceable(Executable.name(program.clone()), arguments: arguments, workingDirectory: WorkingDirectory.inherit, environment: Environment.inherit, traced: false, standardInput: input, standardOutput: StreamingOutput.inherit, standardError: StreamingErrorOutput.inherit) otherwise (e) 'unstarted'
+		panic("the run did not start: {e}")
+	end 'unstarted'
+	let code = try run.wait() otherwise (e) 'unended'
+		panic("the run was not waited for: {e}")
+	end 'unended'
+	run.release()
+	return code
+end 'ranToItsEnd'

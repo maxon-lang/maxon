@@ -66,13 +66,27 @@ function rearmsWatch(mutates b Fn, watch ir.Reg, record ir.Reg)
 	_ = b.runtime(ir.Rt.rtOsInterruptRearm, kind: ir.IrKind.kindScalar, args: ir.regs2(watch, b: record))
 end 'rearmsWatch'
 
+// ofSignal calls the row of a signal's number, and gives its answer.
+function ofSignal(mutates b Fn, row ir.Rt, number ir.Word) returns ir.Reg
+	let signal = b.konst(number)
+	return b.runtime(row, kind: ir.IrKind.kindScalar, args: ir.regs1(signal))
+end 'ofSignal'
+
+// asksIgnored writes whether the signal is ignored and a space.
+function asksIgnored(mutates b Fn, number ir.Word)
+	let answer = ofSignal(b, row: ir.Rt.rtOsInterruptIgnored, number: number)
+	b.writeAnswer(answer)
+end 'asksIgnored'
+
 // SignalStep is one thing a program does with the machine's process and a watch: it sends a signal, writes a text, calls next for
-// the milliseconds (0 for none), or takes the signals pending.
+// the milliseconds (0 for none), takes the signals pending, asks whether a signal is ignored, or ends the process by one.
 union SignalStep
 	send(number ir.Word)
 	say(text String)
 	next(ms ir.Word)
 	take
+	ignored(number ir.Word)
+	die(number ir.Word)
 end 'SignalStep'
 
 typealias SignalSteps = Array with SignalStep
@@ -85,6 +99,8 @@ function perform(mutates b Fn, handle ir.Reg, watch ir.Reg, steps SignalSteps)
 			say(text) then b.write(text)
 			next(ms) then waitsNext(b, watch: watch, ms: ms)
 			take then takesAll(b, watch: watch)
+			ignored(number) then asksIgnored(b, number: number)
+			die(number) then _ = ofSignal(b, row: ir.Rt.rtOsDieOfSignal, number: number)
 		end 'step'
 	end 'steps'
 end 'perform'
@@ -300,3 +316,11 @@ test 'on Windows the kill ends the run with 1 and another number is unsupported'
 	let out = runMain(p, main: main)
 	if out.violations.count() != 0 or out.stdout != "{unsupportedAnswer} " or out.exitCode != 1 then panic("exit {out.exitCode}, stdout {out.stdout}, stderr {out.stderr}")
 end 'on Windows the kill ends the run with 1 and another number is unsupported'
+
+// The machine's process is started with every signal at its default, and the row that ends it by a signal does so though a watch takes the
+// signal.
+test 'no signal is ignored, and the end by a signal asks no watch'
+	var p = ir.irProject(target: linuxMachine())
+	let main = watchedMain(p, mask: userOneBit, steps: SignalSteps from [SignalStep.ignored(userOne), SignalStep.die(userOne), SignalStep.say("after")])
+	expectKilled(runMain(p, main: main), stdout: "0 ", number: userOne as Count)
+end 'no signal is ignored, and the end by a signal asks no watch'

@@ -1,15 +1,17 @@
 // A case that ends a compiler while the program it runs is asleep: the program tells the test its identity and sleeps past
-// every bound of the case, so that only what the case does to the compiler ends either.
+// every bound of the case, so that only what the case does to the compiler ends either. A program that watches the signals that ask it
+// to end waits for one in the same way, and ends by itself then.
 
 // PidWaitMs bounds the wait for the program to tell its identity: the build of the program and its start.
 let PidWaitMs = 60000 as SocketDeadlineMs
 
 // OrderBoundMs bounds the wait for the compiler's exit once it is ended, and for its program's after that. Only a compiler
 // that ignores its end reaches it: it is past the child's end bound and exit allowance.
-let OrderBoundMs = 15000 as WaitDeadlineMs
+public let OrderBoundMs = 15000 as WaitDeadlineMs
 
 // CompilerEnding is how a case ends the compiler: by the order, the end of its standard input (ExitOnStdinEofFlag), which is
-// what the death of the parent that holds it gives, or by a signal, which no Windows process is sent.
+// what the death of the parent that holds it gives, or by a signal. The one signal of a Windows process is the interrupt, a Ctrl-Break
+// that its console gives to it and to its program both.
 public union CompilerEnding
 	inputClosed
 	signalled(signal Signal)
@@ -18,16 +20,42 @@ end 'CompilerEnding'
 // EndedCompiler is how a compiler ended while its program slept.
 public type EndedCompiler
 	public let code as ExitInt
+	public let status as TerminationStatus
 	// heldWhileRunning are the files of the case's temporary area while the program ran.
 	public let heldWhileRunning as FilePathArray
 	// outlived is whether the program still ran when the compiler had exited.
 	public let outlived as bool
 	public let errors as String
 
-	static function make(code ExitInt, consumes heldWhileRunning FilePathArray, outlived bool, errors String) returns Self
-		return Self{code: code, heldWhileRunning: heldWhileRunning, outlived: outlived, errors: errors.clone()}
+	static function make(code ExitInt, status TerminationStatus, consumes heldWhileRunning FilePathArray, outlived bool, errors String) returns Self
+		return Self{code: code, status: status.clone(), heldWhileRunning: heldWhileRunning, outlived: outlived, errors: errors.clone()}
 	end 'make'
 end 'EndedCompiler'
+
+// expectEndedBySignal holds a process that has ended to an end by signal, and not by an exit code that says the same. errors is what it
+// wrote on standard error.
+public function expectEndedBySignal(status TerminationStatus, signal Signal, errors String, what String) throws TestFailure
+	let number = match signal.number() 'number'
+		value(own) gives own as ExitInt
+		unsupported or
+		denied or
+		ended gives panic("harness: this host ends no process by {signal}")
+	end 'number'
+	let said = match status 'status'
+		signalled(by) gives "ended by the signal {by}"
+		exited(code) gives "exited {code}"
+	end 'status'
+	try Expect.equal(said, expected: "ended by the signal {number}", message: "{what} did not end by {signal}. It wrote to stderr: {errors}")
+end 'expectEndedBySignal'
+
+// statusOf is how a process that was waited for ended.
+public function statusOf(mutates process StreamingSubprocess, what String) returns TerminationStatus
+	return match process.pollTermination() 'termination'
+		ended(status) gives status.clone()
+		running or
+		reapedElsewhere gives panic("{what} was waited for, and has not ended")
+	end 'termination'
+end 'statusOf'
 
 // sleepingStatements tell the program's identity at the rendezvous on port and sleep. The program holds cameToSource().
 public function sleepingStatements(port NetworkPort) returns StringArray
@@ -44,6 +72,18 @@ public function sleepingProgram(port NetworkPort) returns String
 	return "{sourceText([functionSource("main", statements: statements), "", cameToSource()])}\n"
 end 'sleepingProgram'
 
+// watchingProgram is a program that tells its identity at the rendezvous on port once it watches signal, waits for it, works on for a
+// moment and exits with exitCode.
+public function watchingProgram(port NetworkPort, signal Signal, exitCode ExitCode) returns String
+	var statements = ["var watch = try InterruptWatch.watch([Signal.{signal}]) otherwise panic(\"the signal is not watched\")"]
+	statements.append(OwnIdentityStatements.clone())
+	statements.append(["if not cameTo(\"{port}\", said: ownIdentity, held: false) then panic(\"nobody came for the process id\")", "_ = watch.next()", "watch.cancel()", "sleep({WorksOnMs})", "return {exitCode}"])
+	return "{sourceText([functionSource("main", statements: statements), "", cameToSource()])}\n"
+end 'watchingProgram'
+
+// WorksOnMs is how long a watching program goes on after its signal: long enough that a compiler that ended at its own would be gone.
+let WorksOnMs = 300 as Milliseconds
+
 // endedWhileItsProgramSleeps runs the compiler on arguments, in staged's temporary area, waits for its sleeping program to tell
 // its identity at meeting, ends the compiler by ending and is how it ended. The program is gone when this returns.
 public function endedWhileItsProgramSleeps(staged CommandCase, arguments StringArray, ending CompilerEnding, consumes meeting Rendezvous, what String) returns EndedCompiler
@@ -53,7 +93,7 @@ public function endedWhileItsProgramSleeps(staged CommandCase, arguments StringA
 		signalled(_) then break
 	end 'flag'
 	words.append(arguments.clone())
-	var compiler = spawnServer(testedCompilerPath(), arguments: words, environment: staged.environment(), what: what)
+	var compiler = spawnedToEnd(words, staged: staged, what: what)
 	var met = meeting
 	let identity = toldIdentity(compiler, meeting: met, what: what)
 	met.close()
@@ -73,17 +113,28 @@ public function endedWhileItsProgramSleeps(staged CommandCase, arguments StringA
 		program.close()
 		panic("{what} did not exit within {OrderBoundMs} ms of its end: {e.displayReason()}")
 	end 'unended'
+	let status = statusOf(compiler, what: what)
 	let outlived = not (try program.hasEnded() otherwise panic("{what}: the program {identity} cannot be asked whether it has ended"))
 	if outlived then awaitEnd(program, identity: identity, what: what)
 	program.close()
 	// The program holds the compiler's standard error, so it is read once the program is gone.
 	let errors = serverErrors(compiler)
 	compiler.release()
-	return EndedCompiler.make(code, heldWhileRunning: held, outlived: outlived, errors: errors)
+	return EndedCompiler.make(code, status: status, heldWhileRunning: held, outlived: outlived, errors: errors)
 end 'endedWhileItsProgramSleeps'
 
+// spawnedToEnd starts the compiler in the tree of staged, where a command with no path finds its files, as the leader of a group that a
+// Windows console gives a Ctrl-Break to alone.
+function spawnedToEnd(words StringArray, staged CommandCase, what String) returns StreamingSubprocess
+	var options = PlatformOptions.defaults()
+	options.windowsCreateNewProcessGroup = true
+	return try StreamingSubprocess.spawnTraceable(Executable.path(testedCompilerPath()), arguments: words, workingDirectory: WorkingDirectory.at(staged.tree.clone()), environment: staged.environment(), traced: false, platformOptions: options) otherwise (e) 'spawnFailed'
+		panic("{spawnFailureMessage(what, failure: e)}")
+	end 'spawnFailed'
+end 'spawnedToEnd'
+
 // toldIdentity is the identity the sleeping program tells at meeting, waited for until the compiler that runs it ends.
-function toldIdentity(mutates compiler StreamingSubprocess, mutates meeting Rendezvous, what String) returns ProcessIdentity
+public function toldIdentity(mutates compiler StreamingSubprocess, mutates meeting Rendezvous, what String) returns ProcessIdentity
 	let pid = try compiler.processId() otherwise panic("{what} has no process id")
 	let told = try meeting.heardUnlessEnded(pid, boundMs: PidWaitMs) otherwise (e) 'untold'
 		_ = compiler.endTree()

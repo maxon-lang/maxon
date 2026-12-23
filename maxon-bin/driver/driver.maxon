@@ -188,6 +188,9 @@ type Options
 	var scratches as scratch.Registry.handle
 	// store is the process's one writer of the build cache (SegmentStore), which every compile that uses the cache puts through.
 	var store as Option with SegmentStore.handle
+	// signals is the process's one watch of the signals that ask it to end, which a program that has the compiler's standard input is
+	// told of to (programInput).
+	var signals as Option with toolchild.CommandSignals.handle
 	// ordered is whether the command's standard input carries the order alone (commandline.exitOnStdinEofFlag), which no program
 	// it runs may read: programInput.
 	var ordered as bool
@@ -203,7 +206,7 @@ type Options
 	// new is the options of a compile by the compiler whose home is home, the one the driver found when it started (run), in
 	// the process whose registry is scratches.
 	static function new(consumes home ast.Home, scratches scratch.Registry.handle) returns Options
-		return Options{scratches: scratches.clone(), store: Option.none, home: home, defines: projectfile.Defines.create(0), entry: ast.ProgramEntry.main(), keepsRunning: false, answersErrors: false, emitIr: false, irFunctions: ast.StringList.create(0), keepsIrText: false, verifyIr: false, emitMap: false, explainsInline: false, emitsReach: false, countAllocations: false, countsBoundsTests: false, coverage: false, sidecarFlag: Option.none, honoursHashEnvironment: false, attachable: false, runtimeSwitches: ast.RuntimeSwitches.none(), debugStream: false, bootstrap: false, debugInfo: false, debugInfoRefused: false, keepsLowered: false, plant: Option.none, missesLetFields: false, timings: false, metrics: "", trace: "", traceHold: Option.none, reversesModules: false, sourceOrder: ast.SourceOrder.forward, verifiesReads: false, holdsTests: false, runsTests: false, testsUnder: "", includesManual: false, minted: ast.StringList.create(0), stagedFrom: "", testsRoot: Option.none, compilesTestsOnly: false, checksTests: false, leavesOutTests: false, checksFrom: ast.StringList.create(0), generatesCode: false, cacheDir: "", usesCache: false, compiler: table.Digest.none(), verifiesCache: false, speculates: false, target: hostTarget(), stagesInLibrary: false, stagedModule: "", sharesLibrary: false, reportsAll: false, typesPastHalt: false, everyTarget: false, reportsOwners: false, reachesAlso: ast.StringList.create(0), checkedKeptBefore: 0, productVersion: project.CountList.create(0), recordedProject: ProjectRecord.unkept, checkedTier: diag.CodeTier.build, deliversBuild: false, rebuilds: false, buildRecord: BuildRecording.unkept, ordered: false, commandLine: StringArray.create(0), worker: Option.none, log: CompilerLog.new()}
+		return Options{scratches: scratches.clone(), store: Option.none, signals: Option.none, home: home, defines: projectfile.Defines.create(0), entry: ast.ProgramEntry.main(), keepsRunning: false, answersErrors: false, emitIr: false, irFunctions: ast.StringList.create(0), keepsIrText: false, verifyIr: false, emitMap: false, explainsInline: false, emitsReach: false, countAllocations: false, countsBoundsTests: false, coverage: false, sidecarFlag: Option.none, honoursHashEnvironment: false, attachable: false, runtimeSwitches: ast.RuntimeSwitches.none(), debugStream: false, bootstrap: false, debugInfo: false, debugInfoRefused: false, keepsLowered: false, plant: Option.none, missesLetFields: false, timings: false, metrics: "", trace: "", traceHold: Option.none, reversesModules: false, sourceOrder: ast.SourceOrder.forward, verifiesReads: false, holdsTests: false, runsTests: false, testsUnder: "", includesManual: false, minted: ast.StringList.create(0), stagedFrom: "", testsRoot: Option.none, compilesTestsOnly: false, checksTests: false, leavesOutTests: false, checksFrom: ast.StringList.create(0), generatesCode: false, cacheDir: "", usesCache: false, compiler: table.Digest.none(), verifiesCache: false, speculates: false, target: hostTarget(), stagesInLibrary: false, stagedModule: "", sharesLibrary: false, reportsAll: false, typesPastHalt: false, everyTarget: false, reportsOwners: false, reachesAlso: ast.StringList.create(0), checkedKeptBefore: 0, productVersion: project.CountList.create(0), recordedProject: ProjectRecord.unkept, checkedTier: diag.CodeTier.build, deliversBuild: false, rebuilds: false, buildRecord: BuildRecording.unkept, ordered: false, commandLine: StringArray.create(0), worker: Option.none, log: CompilerLog.new()}
 	end 'new'
 
 	// blank is the options of a compile by the same compiler in the same process: self's home, registry, order, command line,
@@ -252,6 +255,7 @@ type Options
 	function atHome(other ast.Home) returns Options
 		var options = Options.new(other.clone(), scratches: scratches)
 		options.store = store.clone()
+		options.signals = signals.clone()
 		options.ordered = ordered
 		options.commandLine = commandLine.clone()
 		options.sourceOrder = sourceOrder
@@ -289,7 +293,11 @@ type Options
 	// programInput is the standard input of a program the command runs as though it had been started by name: the compiler's
 	// own, unless that carries the order.
 	function programInput() returns projectfile.ProgramInput
-		return projectfile.ProgramInput.none if ordered else projectfile.ProgramInput.inherit
+		if ordered then return projectfile.ProgramInput.none
+		return match signals 'signals'
+			some(watch) gives projectfile.ProgramInput.inherit(watch.clone())
+			none panic("driver: a command runs a program at its own standard input with no watch of its signals (Options.signals)")
+		end 'signals'
 	end 'programInput'
 
 	// measuresCompile is whether a compile reports what it took, for --timings or --metrics=.
@@ -351,10 +359,11 @@ end 'RunImage'
 // first word that names a command is the command and the options may stand anywhere after the program's name; what follows the
 // word execute, or commandline.programArgumentsMark, is a program's. A line with an option that the command does not take, or
 // that no command takes, is refused before anything runs (commandline.refusesCommandLine).
-export function run(args Array with String, scratches scratch.Registry.handle, store SegmentStore.handle) returns ExitCode
+export function run(args Array with String, scratches scratch.Registry.handle, store SegmentStore.handle, signals toolchild.CommandSignals.handle) returns ExitCode
 	try scratches.settleBy(store.clone()) otherwise panic("driver: the registry ended before the command")
 	var options = Options.new(project.findHome(), scratches: scratches)
 	options.store = Option.some(store.clone())
+	options.signals = Option.some(signals.clone())
 	options.commandLine = args.clone()
 	var command = ""
 	var words = StringArray.create(0)
@@ -522,8 +531,11 @@ export function run(args Array with String, scratches scratch.Registry.handle, s
 	end 'metrics'
 	// A worker says nothing that its run has said.
 	if commandline.warnsOfUnmadeCache(command) and not options.worker.isSome() then warnOfUnmadeCache()
+	if options.ordered and readsInputAsData(command, rest: rest) then toolchild.exitOnOrder(options.scratches, ending: scratch.ProcessEnd.exited(dispatched(command, rest: rest, words: words, positionals: positionals, output: output, options: options)))
+	// A signal is the order for execute, whose files no later compile replaces, and for a command under the order, whose parent's Ctrl-C
+	// comes to it too.
+	if options.ordered or command == commandline.executeCommandName then _ = await (try signals.takeThroughout() otherwise panic("driver: the watch of the process's signals ended before its command"))
 	if not options.ordered then return dispatched(command, rest: rest, words: words, positionals: positionals, output: output, options: options)
-	if readsInputAsData(command, rest: rest) then toolchild.exitOnOrder(options.scratches, endedCode: dispatched(command, rest: rest, words: words, positionals: positionals, output: output, options: options))
 	let watch = toolchild.watchOrder(options.scratches)
 	let code = dispatched(command, rest: rest, words: words, positionals: positionals, output: output, options: options)
 	scratch.finished(options.scratches)
@@ -763,7 +775,10 @@ function describedAfterRunner(request projectfile.RunRequest, options Options, s
 			some(held) then held.programStarts()
 			none then break 'hold'
 		end 'hold'
+		let description = projectfile.descriptionPath(runner)
+		scratch.registered(options.scratches, path: description)
 		next = projectfile.stepAfterRun(request, runner: runner, streams: streams)
+		scratch.withdrawn(options.scratches, path: description)
 		temporary.removeBesideExecutable()
 	end 'built'
 	return describedThroughSteps(next, options: options, streams: streams, hold: hold)
@@ -815,7 +830,7 @@ end 'refusedWithoutSidecar'
 // runCommand is `run`: the task of the working directory's file of tasks that the first word names, with the words after it
 // as its arguments, or with none the list of its tasks (maxon-bin/projectfile). The first commandline.programArgumentsMark only ends the flags.
 function runCommand(rest StringArray, output String, options Options) returns ExitCode throws ast.OutputRefusal
-	match runByPinnedRelease() 'release'
+	match runByPinnedRelease(options) 'release'
 		some(code) then return code
 		none then break
 	end 'release'

@@ -1,0 +1,49 @@
+// A signal that a shell sends its job, or a terminal's end sends, goes to `maxon execute` and may go to its program: on Linux the two are
+// one group, and on macOS the program is in a group of its own.
+#if not os(Windows)
+	let JobHangupCommand = "kill -HUP %1\n"
+
+	let JobTerminateCommand = "kill -TERM %1\n"
+
+	// HangupText is what a shell says of a job that a hangup ended.
+	let HangupText = "Hangup"
+
+	// jobExitText is what a shell says of a job whose program ended by itself.
+	function jobExitText() returns String
+		return "Exit {ProgramExitCode}"
+	end 'jobExitText'
+
+	function watching(program String, signal Signal) returns String
+		return program.replace("Signal.interrupt", with: "Signal.{signal}")
+	end 'watching'
+
+	test 'the program of execute is told of a hangup of its job once'
+		try jobEndsAt("terminal-job-hangup", program: watching(CounterSource, signal: Signal.hangup), words: "execute main.maxon", command: JobHangupCommand, texts: [ToldOnceText, ToldNoMoreText, jobExitText()])
+	end 'the program of execute is told of a hangup of its job once'
+
+	test 'a hangup of its job ends execute as it ends its program'
+		try jobEndsAt("terminal-job-hung-up", program: SleeperSource, words: "execute main.maxon", command: JobHangupCommand, texts: [HangupText])
+	end 'a hangup of its job ends execute as it ends its program'
+
+	// The program may be told twice, by the shell and by the command.
+	test 'the program of execute is told of a SIGTERM of its job and works on'
+		try jobEndsAt("terminal-job-terminate", program: watching(CounterSource, signal: Signal.terminate), words: "execute main.maxon", command: JobTerminateCommand, texts: [ToldOnceText, jobExitText()])
+	end 'the program of execute is told of a SIGTERM of its job and works on'
+
+	// The command leads the terminal's session, and the system hangs up that leader alone.
+	test 'the end of a terminal whose session execute leads ends its program'
+		let what = "`maxon execute`, which leads the session of a terminal that is closed,"
+		let staged = compiledAt("terminal-closed", program: SleeperSource.replace("ready\\n", with: "program \{Process.id()\}\\n"), asTask: false)
+		let environment = staged.environmentWith([CompilerVariable: "{harness.testedCompilerPath().path}", "PROGRAM": "{staged.tree.join(harness.StagedProgramFileName).path}"])
+		var terminal = harness.Terminal.opened(["sh", "-c", "echo \"command $$\"; exec \"$MAXON\" execute \"$PROGRAM\""], environment: environment, what: what)
+		let command = try shownProcess(terminal, text: "command ")
+		let program = try shownProcess(terminal, text: "program ")
+		terminal.hangsUp()
+		let programEnded = endsInTime(program, what: "the program of {what}")
+		let commandEnded = endsInTime(command, what: what)
+		try Expect.isTrue(programEnded, message: "the program of {what} outlived the terminal")
+		try Expect.isTrue(commandEnded, message: "{what} outlived the terminal")
+		try staged.expectTemporaryAreaEmpty(what)
+		staged.discard()
+	end 'the end of a terminal whose session execute leads ends its program'
+#endif

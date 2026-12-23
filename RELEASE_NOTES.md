@@ -319,6 +319,26 @@ release's version as its heading when the release is cut.
   where the first file of the name was taken and its start refused as access denied. Where the process may execute none,
   the start is refused as before. An empty entry of `PATH` names no directory, where it named the root directory.
   Fix: name a file that must not be passed over by its path, `Executable.path`; write `/` in `PATH` to search the root.
+- On Linux and macOS, Ctrl-C and the terminal's other signal keys reach the programs that a program runs, where 0.7.0 gave
+  them to the program alone. On Linux every child of a run is in the program's process group, so a signal that a child sends
+  to its own group (`kill 0`) reaches the program too; on macOS the keys reach a child whose standard input is the terminal.
+  Fix: start a child that is to be spared with `runDetached()`, which also takes it out of the program's tree, so that no run
+  waits for it or collects its output. Where a child is to finish by itself after Ctrl-C, watch `interrupt`
+  (`InterruptWatch`) until it has ended. On Linux, start a child that signals its own group through `setsid`.
+- On macOS a child whose standard input is the terminal has the terminal while it runs, so the program's own read of it
+  meanwhile stops the program's job, where 0.7.0 left the terminal with the program.
+  Fix: read before the child starts or after it has ended, or give the child another standard input (`none`, `bytes` or a
+  pipe).
+- `maxon execute` (and `maxon <file>.maxon`) and `maxon run` leave Ctrl-C and SIGHUP to the program they run, pass SIGTERM
+  on to it and wait for it, and where SIGINT, SIGTERM or SIGHUP ended the program they end by that signal. 0.7.0 ended at
+  once at any of the three, and its program with it, and exited 1 after a message where a signal ended the program alone. A
+  program that takes the signal now runs on and gives the exit code.
+  Fix: to end a command and its program at once, send it SIGKILL; to ask them to end from a script, send SIGTERM, since on
+  Linux a SIGINT or SIGHUP sent to the command alone does nothing. Read a program's end by one of the three as the command's end by it (128
+  plus the signal in a shell).
+- On Linux and macOS a child of a program that was started with SIGTERM, SIGTSTP, SIGTTIN or SIGTTOU ignored, as after a
+  shell's `trap '' TERM`, starts with it ignored too, as with SIGINT and SIGHUP, where 0.7.0 gave the child the default action.
+  Fix: watch the signal (`InterruptWatch`) while the child starts, which gives the child the default action.
 
 #### Files
 
@@ -357,6 +377,8 @@ release's version as its heading when the release is cut.
   the same file twice and panic. The server now applies edits and closes to the same document under either spelling.
 - `Random` throws `RandomError.unavailable` where the system refuses it random bytes, and so a TLS connection fails with
   `entropyUnavailable`, where the program ended with a panic about a hash seed.
+- On Linux and macOS a program that read its terminal and that another program had started stopped for good: `maxon execute`
+  and `maxon run` of such a program, and a program's own runs, hung at the first read.
 - `maxon coverage` named each branch of a module that a `--coverage` build took from the build cache at line 1, column 1, and not where
   its `if` or `match` is.
 - `maxon build` panicked where a call through an interface left out a parameter whose requirement writes a default, which `E2015`

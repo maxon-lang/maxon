@@ -1,0 +1,287 @@
+// What a signal that asks a command to end does. While the command does its own work, it is the order to end (exitOnOrder), after which
+// the process ends by that signal. While a program that the command runs has the command's standard input, it is the program's: the
+// command waits for the program's end, as long as that takes, and ends as the program did. Go's `go run` waits so too
+// (cmd/go/internal/base: processSignals, RunStdin), but exits 1 after an interrupt and passes no other signal on.
+
+// SignalPhase is what a signal does now: it is the order, it waits for the start of a program, it is the program's, or it does nothing,
+// the program having ended.
+union SignalPhase
+	ordered
+	starting
+	left(program ProcessHandle)
+	over
+
+	function isStarting() returns bool
+		return match self 'phase'
+			ordered gives false
+			starting gives true
+			left(_) gives false
+			over gives false
+		end 'phase'
+	end 'isStarting'
+end 'SignalPhase'
+
+// SignalWatch is a watch of signals or none, since a watch is linear and has no Option.
+union SignalWatch
+	none
+	on(watch InterruptWatch)
+
+	function isOn() returns bool
+		return match self 'watch'
+			none gives false
+			on(_) gives true
+		end 'watch'
+	end 'isOn'
+end 'SignalWatch'
+
+// CommandSignals is the process's one watch of the signals that ask it to end. Until takeThroughout, or the start of a program,
+// nothing is watched, and each signal has the action the process was started with.
+//
+// No watch is made of a signal that the process ignores: `nohup` and a shell's `trap` start it so, and the program it runs is to ignore
+// the signal too, which a watched one would not (the runtime gives a child a watched signal's default).
+//
+// A watch keeps the scheduler from finding a deadlock, so only a command that needs one has it.
+export service CommandSignals implements Ends
+	var scratches as scratch.Registry.handle
+	var phase as SignalPhase
+	var ends as SignalWatch
+	// kept are the signals that came while a program was started.
+	var kept as Signals
+	// dump is the watch of SIGQUIT while a program runs, which is the program's: its runtime writes its own dump, and the command's own
+	// state is of no use beside it.
+	var dump as SignalWatch
+	var throughout as bool
+
+	export static function create(consumes scratches scratch.Registry.handle) returns Self
+		return Self{scratches: scratches, phase: SignalPhase.ordered, ends: SignalWatch.none, kept: Signals.create(0), dump: SignalWatch.none, throughout: false}
+	end 'create'
+
+	// takeThroughout makes each signal the order from now on, for a command that leaves files in a place of its own while it works, or
+	// whose parent takes its end for an order; what a program that it runs does then takes over as for any command.
+	export function takeThroughout(mutates self) returns bool
+		self.throughout = true
+		self.takeEnds(self.handle)
+		return true
+	end 'takeThroughout'
+
+	// programStarts is told before the start of a program that gets the command's standard input. A signal that comes from here on is kept
+	// until the start has answered: the program may run, and watch it, before its starter hears of it.
+	export function programStarts(mutates self) returns bool
+		self.takeEnds(self.handle)
+		// What came before is the order, or a key that ended the program before, and says nothing of this one: the program has what it is
+		// asked of (programHad) from here on.
+		for signal in groupSignals 'signals'
+			_ = programHad(signal)
+		end 'signals'
+		self.signalled()
+		letGo(exchange(self.phase, value: SignalPhase.starting))
+		#if not os(Windows)
+			cancelled(exchange(self.dump, value: SignalWatch.on(try InterruptWatch.notify([Signal.quit], message: self.handle.post(CommandSignals.Message.signalled)) otherwise panic("toolchild.CommandSignals: SIGQUIT is not watched"))))
+		#endif
+		return true
+	end 'programStarts'
+
+	// programRuns leaves the signals to the program of an id, which its starter has not waited for yet, those kept among them. A program
+	// that cannot be opened can be passed none, so they are the order.
+	export function programRuns(mutates self, pid Pid) returns bool
+		let program = try Process.open(pid) otherwise 'unopened'
+			letGo(exchange(self.phase, value: SignalPhase.ordered))
+			self.takesKept()
+			return false
+		end 'unopened'
+		for signal in self.kept 'kept'
+			passOn(signal, program: program)
+		end 'kept'
+		self.kept = Signals.create(0)
+		letGo(exchange(self.phase, value: SignalPhase.left(program)))
+		return true
+	end 'programRuns'
+
+	// programEnded is told of the end of the program, with the number of the signal that ended it, if one did, or of its start that failed,
+	// after which a signal is the order again. One of the signals that ask to end ends the command by itself too, and is then never
+	// answered.
+	export function programEnded(mutates self, by Option with SignalNumber) returns bool
+		self.takesKept()
+		letGo(exchange(self.phase, value: SignalPhase.ordered if self.phase.isStarting() else SignalPhase.over))
+		cancelled(exchange(self.dump, value: SignalWatch.none))
+		match by 'by'
+			some(number) then endedBy(self.scratches, number: number)
+			none then break
+		end 'by'
+		if self.throughout then return true
+		cancelled(exchange(self.ends, value: SignalWatch.none))
+		letGo(exchange(self.phase, value: SignalPhase.ordered))
+		return true
+	end 'programEnded'
+
+	// takesKept takes each signal that was kept as the order.
+	function takesKept(mutates self)
+		for signal in self.kept 'kept'
+			orderedBy(signal, scratches: self.scratches)
+		end 'kept'
+	end 'takesKept'
+
+	// signalled is the message that a watch posts when a signal comes. It takes what both hold: either may have posted it, and an armed
+	// watch that is armed again loses nothing.
+	export function signalled(mutates self)
+		var came = Signals.create(0)
+		let endsAgain = armedAgain(exchange(self.ends, value: SignalWatch.none), own: self.handle, came: came)
+		let dumpAgain = armedAgain(exchange(self.dump, value: SignalWatch.none), own: self.handle, came: came)
+		cancelled(exchange(self.ends, value: endsAgain))
+		cancelled(exchange(self.dump, value: dumpAgain))
+		for signal in came 'signals'
+			self.took(signal)
+		end 'signals'
+	end 'signalled'
+
+	// took does what the phase says for a signal that came.
+	function took(mutates self, signal Signal)
+		match self.phase 'phase'
+			ordered then orderedBy(signal, scratches: self.scratches)
+			starting then self.kept.push(signal)
+			left(program) then passOn(signal, program: program)
+			over then return
+		end 'phase'
+	end 'took'
+
+	function takeEnds(mutates self, own CommandSignals.handle)
+		let signals = unignoredEnds()
+		if self.ends.isOn() or signals.isEmpty() then return
+		cancelled(exchange(self.ends, value: SignalWatch.on(try InterruptWatch.notify(signals, message: own.post(CommandSignals.Message.signalled)) otherwise panic("toolchild.CommandSignals: a signal that asks to end is not watched"))))
+	end 'takeEnds'
+
+	function finish(consumes self)
+		letGo(self.phase)
+		cancelled(self.ends)
+		cancelled(self.dump)
+	end 'finish'
+end 'CommandSignals'
+
+// armedAgain is a watch armed for its next signal, once it has given what came to came.
+function armedAgain(consumes watch SignalWatch, own CommandSignals.handle, mutates came Signals) returns SignalWatch
+	return match consumes watch 'watch'
+		on(armed) gives takenFrom(armed, own: own, came: came)
+		none gives SignalWatch.none
+	end 'watch'
+end 'armedAgain'
+
+function takenFrom(consumes armed InterruptWatch, own CommandSignals.handle, mutates came Signals) returns SignalWatch
+	var watch = armed
+	came.append(watch.take())
+	watch.rearm(own.post(CommandSignals.Message.signalled))
+	return SignalWatch.on(watch)
+end 'takenFrom'
+
+function letGo(consumes phase SignalPhase)
+	match consumes phase 'phase'
+		left(program) then program.close()
+		ordered or
+		starting or
+		over then return
+	end 'phase'
+end 'letGo'
+
+function cancelled(consumes watch SignalWatch)
+	match consumes watch 'watch'
+		on(armed) then armed.cancel()
+		none then return
+	end 'watch'
+end 'cancelled'
+
+// signalsToEnd are the signals that ask a process to end and that this host gives one.
+#if os(Windows)
+	let signalsToEnd = [Signal.interrupt, Signal.terminate]
+#else
+	let signalsToEnd = [Signal.interrupt, Signal.terminate, Signal.hangup]
+#endif
+
+// groupSignals are those that a terminal's keys and its hangup, or a shell's, send to a whole group or console, so that a program there is
+// told of them itself. SIGTERM is none, though `kill %1` and `timeout` send it to a group too: whoever stops a service sends it to the
+// command alone, and nothing says which it was. Nor is Ctrl-Z: it stops the command with the program.
+let groupSignals = [Signal.interrupt, Signal.quit, Signal.hangup]
+
+// orderedBy takes a signal as the order, but SIGQUIT, which asks for a dump.
+function orderedBy(signal Signal, scratches scratch.Registry.handle)
+	if signal == Signal.quit then return
+	exitOnOrder(scratches, ending: endBy(signal))
+end 'orderedBy'
+
+function unignoredEnds() returns Signals
+	var taken = Signals.create(0)
+	for signal in signalsToEnd 'signals'
+		if not isIgnored(signal) then taken.push(signal)
+	end 'signals'
+	return taken
+end 'unignoredEnds'
+
+function isIgnored(signal Signal) returns bool
+	#if bootstrap(true)
+		return false
+	#else
+		return match hostNumber(signal) 'number'
+			some(number) gives __Builtins.interruptIgnored(number as Count)
+			none gives false
+		end 'number'
+	#endif
+end 'isIgnored'
+
+// endedBy ends the command by the signal that ended its program, where that is one that asks to end: another's end, a crash's among
+// them, is for the command to tell of.
+function endedBy(scratches scratch.Registry.handle, number SignalNumber)
+	let wanted = number
+	if not signalsToEnd.containsWhere(function(signal Signal) gives hasHostNumber(signal, number: wanted)) then return
+	endAs(scratches, ending: scratch.ProcessEnd.signalled(number))
+end 'endedBy'
+
+// passOn gives the program a signal that came to the command: one of groupSignals only where the program had none of its own (programHad),
+// and any other always, so that a SIGTERM to the whole group comes to the program twice. One that the program cannot be given, since it
+// has ended or is another user's now, changes nothing: the command waits for its end. On Windows the console tells the program of all
+// there are.
+function passOn(signal Signal, program ProcessHandle)
+	if not hostNumber(signal).isSome() then return
+	if groupSignals.contains(signal) and programHad(signal) then return
+	try program.signal(signal) otherwise ignore
+end 'passOn'
+
+// programHad is whether one of groupSignals that came to the command came to its program too, which the runtime knows: whether the program
+// was there, in the command's process group or lent the terminal. It is asked once for each signal.
+function programHad(signal Signal) returns bool
+	#if bootstrap(true)
+		return true
+	#else
+		return match hostNumber(signal) 'number'
+			some(number) gives __Builtins.interruptShared(number as Count)
+			none gives true
+		end 'number'
+	#endif
+end 'programHad'
+
+// endBy is the end of a process that a signal ended: by that signal, or on Windows, whose console has none, with the code that its default
+// ends a process with.
+function endBy(signal Signal) returns scratch.ProcessEnd
+	#if os(Windows)
+		return scratch.ProcessEnd.exited(target.controlCExit as ExitCode)
+	#else
+		return match hostNumber(signal) 'number'
+			some(number) gives scratch.ProcessEnd.signalled(number)
+			none panic("toolchild.endBy: this host has no number for {signal}")
+		end 'number'
+	#endif
+end 'endBy'
+
+function hasHostNumber(signal Signal, number SignalNumber) returns bool
+	return match hostNumber(signal) 'number'
+		some(own) gives own == number
+		none gives false
+	end 'number'
+end 'hasHostNumber'
+
+// hostNumber is the number that the host has for a signal, none on Windows.
+function hostNumber(signal Signal) returns Option with SignalNumber
+	return match signal.number() 'number'
+		value(number) gives Option.some(number)
+		unsupported or
+		denied or
+		ended gives Option.none
+	end 'number'
+end 'hostNumber'

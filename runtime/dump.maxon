@@ -651,6 +651,9 @@ function dumpKind(line Count, at Count, kind Count) returns Count
 		if kind == entryKindSocket then return dumpText(line, at: at, text: "socket")
 	#endif
 	if kind == entryKindExit then return dumpText(line, at: at, text: "exit")
+	#if os(Linux)
+		if kind == entryKindRelay then return dumpText(line, at: at, text: "relay of a run's reaper")
+	#endif
 	return dumpHex(line, at: dumpText(line, at: at, text: "illegal kind "), n: kind)
 end 'dumpKind'
 
@@ -671,6 +674,9 @@ end 'WatchedState'
 // events has not delivered.
 function dumpWatched(line Count, at Count, entry Count, kind Count) returns Count
 	#if os(Windows) or os(Linux) or os(macOS)
+		#if os(Linux)
+			if kind == entryKindRelay then return dumpRelay(line, at: at, entry: entry)
+		#endif
 		if kind != entryKindProcess and kind != entryKindExit then return at
 		var named = dumpText(line, at: at, text: ", process ")
 		if kind == entryKindProcess then named = dumpText(line, at: at, text: ", child ")
@@ -725,6 +731,17 @@ end 'dumpWatched'
 		if ready > 0 and __Raw.loadWord16(block, offset: linuxPollFdReventsOffset) != 0 then return WatchedState.ended
 		return WatchedState.noEndUnread
 	end 'watchedStateOf'
+
+	// dumpRelay writes, of an entry that waits for the word of a run's reaper, whether the relay holds one now, or the reaper's end.
+	function dumpRelay(line Count, at Count, entry Count) returns Count
+		return match watchedStateOf(entry, kind: entryKindRelay) 'state'
+			ended gives dumpText(line, at: at, text: ", a word of the reaper or its end unread")
+			noEndUnread gives dumpText(line, at: at, text: ", no word of the reaper unread")
+			running or
+			endTaken or
+			refused gives dumpText(line, at: at, text: ", what it holds unknown, the system refused the look")
+		end 'state'
+	end 'dumpRelay'
 #endif
 
 #if os(macOS)

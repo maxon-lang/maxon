@@ -1,0 +1,102 @@
+// A signal that asks `maxon execute` or `maxon run` to end while the program runs is the program's: the compiler waits for the
+// program, removes what it made and ends the same way.
+
+let SignalCaseDirName = "cli-execute-ends-as-its-program"
+
+let WatchedExitCode = 7 as ExitCode
+
+// taskOf is a file of tasks whose one task, `waits`, is the program.
+function taskOf(program String) returns String
+	return program.replace("function main()", with: "export function waits()").replace("end 'main'", with: "end 'waits'")
+end 'taskOf'
+
+// expectNothingLeft holds an ended compiler to having said nothing and left nothing, its program among them.
+function expectNothingLeft(staged harness.CommandCase, ended harness.EndedCompiler, what String) throws TestFailure
+	try Expect.isTrue(ended.heldWhileRunning.count() > 0, message: "{what} held no file while its program ran, so the case holds it to nothing")
+	try Expect.isFalse(ended.outlived, message: "{what} ended before its program")
+	try Expect.equal(harness.withoutCarriageReturns(ended.errors), expected: "", message: "{what} says nothing")
+	try staged.expectTemporaryAreaEmpty(what)
+	staged.discard()
+end 'expectNothingLeft'
+
+#if os(Windows)
+	// The exit code that the default action of a console's event ends a process with (STATUS_CONTROL_C_EXIT).
+	let ConsoleExitCode = 0xC000013A
+
+	test 'execute at a Ctrl-Break waits for its program and gives its exit code'
+		let what = "`maxon execute` of a program that watches the interrupt"
+		let meeting = harness.Rendezvous.open()
+		let staged = harness.CommandCase.stagedProgram("{SignalCaseDirName}-break-watched", program: harness.watchingProgram(meeting.port(), signal: Signal.interrupt, exitCode: WatchedExitCode))
+		let ended = harness.endedWhileItsProgramSleeps(staged, arguments: [harness.ExecuteCommandName, harness.StagedProgramFileName], ending: harness.CompilerEnding.signalled(Signal.interrupt), meeting: meeting, what: what)
+		try Expect.equal(ended.code, expected: WatchedExitCode as ExitInt, message: "{what} exits with its program's code. It wrote to stderr: {ended.errors}")
+		try expectNothingLeft(staged, ended: ended, what: what)
+	end 'execute at a Ctrl-Break waits for its program and gives its exit code'
+
+	test 'execute at a Ctrl-Break that ends its program gives the code of that end and leaves nothing'
+		let what = "`maxon execute` of a sleeping program"
+		let meeting = harness.Rendezvous.open()
+		let staged = harness.CommandCase.stagedProgram("{SignalCaseDirName}-break", program: harness.sleepingProgram(meeting.port()))
+		let ended = harness.endedWhileItsProgramSleeps(staged, arguments: [harness.ExecuteCommandName, harness.StagedProgramFileName], ending: harness.CompilerEnding.signalled(Signal.interrupt), meeting: meeting, what: what)
+		try Expect.equal(ended.code, expected: ConsoleExitCode, message: "{what} ends as its program did. It wrote to stderr: {ended.errors}")
+		try expectNothingLeft(staged, ended: ended, what: what)
+	end 'execute at a Ctrl-Break that ends its program gives the code of that end and leaves nothing'
+#else
+	// endsBy sends the compiler a signal while its program sleeps, and holds it to end by that signal with nothing left.
+	function endsBy(signal Signal, label String, tasks bool, words StringArray) throws TestFailure
+		let what = "`maxon {harness.joined(words, separator: " ")}`, sent {signal},"
+		let meeting = harness.Rendezvous.open()
+		let program = harness.sleepingProgram(meeting.port())
+		let caseDirName = "{SignalCaseDirName}-{label}"
+		let staged = harness.stagedTasks(caseDirName, source: taskOf(program)) if tasks else harness.CommandCase.stagedProgram(caseDirName, program: program)
+		let ended = harness.endedWhileItsProgramSleeps(staged, arguments: words, ending: harness.CompilerEnding.signalled(signal), meeting: meeting, what: what)
+		try harness.expectEndedBySignal(ended.status, signal: signal, errors: ended.errors, what: what)
+		try expectNothingLeft(staged, ended: ended, what: what)
+	end 'endsBy'
+
+	// endsAfter sends the compiler a signal that its program watches, and holds it to end with the program's code.
+	function endsAfter(signal Signal, label String, tasks bool, words StringArray) throws TestFailure
+		let what = "`maxon {harness.joined(words, separator: " ")}`, sent {signal} that its program watches,"
+		let meeting = harness.Rendezvous.open()
+		let program = harness.watchingProgram(meeting.port(), signal: signal, exitCode: WatchedExitCode)
+		let caseDirName = "{SignalCaseDirName}-{label}"
+		let staged = harness.stagedTasks(caseDirName, source: taskOf(program)) if tasks else harness.CommandCase.stagedProgram(caseDirName, program: program)
+		let ended = harness.endedWhileItsProgramSleeps(staged, arguments: words, ending: harness.CompilerEnding.signalled(signal), meeting: meeting, what: what)
+		try Expect.equal(ended.code, expected: WatchedExitCode as ExitInt, message: "{what} exits with its program's code. It wrote to stderr: {ended.errors}")
+		try expectNothingLeft(staged, ended: ended, what: what)
+	end 'endsAfter'
+
+	test 'execute passes SIGTERM on to its program, ends by it as the program does and leaves nothing'
+		try endsBy(Signal.terminate, label: "terminate", tasks: false, words: [harness.ExecuteCommandName, harness.StagedProgramFileName])
+	end 'execute passes SIGTERM on to its program, ends by it as the program does and leaves nothing'
+
+	#if os(macOS)
+		// On Linux a hangup goes to the whole group, the program among them, and one sent to the command alone does nothing: the cases of a
+		// job's hangup and of a terminal's are in tests/servers/terminal.
+		test 'execute passes SIGHUP on to its program, ends by it as the program does and leaves nothing'
+			try endsBy(Signal.hangup, label: "hangup", tasks: false, words: [harness.ExecuteCommandName, harness.StagedProgramFileName])
+		end 'execute passes SIGHUP on to its program, ends by it as the program does and leaves nothing'
+	#endif
+
+	test 'execute waits for a program that takes SIGTERM and exits with its code'
+		try endsAfter(Signal.terminate, label: "watched", tasks: false, words: [harness.ExecuteCommandName, harness.StagedProgramFileName])
+	end 'execute waits for a program that takes SIGTERM and exits with its code'
+
+	test 'run passes SIGTERM on to its task, ends by it as the task does and leaves nothing'
+		try endsBy(Signal.terminate, label: "run", tasks: true, words: [harness.RunCommandName, "waits"])
+	end 'run passes SIGTERM on to its task, ends by it as the task does and leaves nothing'
+
+	test 'run ended by SIGTERM leaves no description of the build that its task had described'
+		let what = "`maxon run waits`, whose task described a build,"
+		let meeting = harness.Rendezvous.open()
+		let source = taskOf(harness.sleepingProgram(meeting.port())).replace("function waits() returns ExitCode\n", with: "function waits() returns ExitCode\n\tBuild.build(\".\")\n")
+		let staged = harness.stagedTasks("{SignalCaseDirName}-run-described", source: source)
+		let ended = harness.endedWhileItsProgramSleeps(staged, arguments: [harness.RunCommandName, "waits"], ending: harness.CompilerEnding.signalled(Signal.terminate), meeting: meeting, what: what)
+		try harness.expectEndedBySignal(ended.status, signal: Signal.terminate, errors: ended.errors, what: what)
+		try Expect.equal(ended.heldWhileRunning.count(), expected: 3, message: "{what} held its program, the sidecar and the description while the program ran")
+		try expectNothingLeft(staged, ended: ended, what: what)
+	end 'run ended by SIGTERM leaves no description of the build that its task had described'
+
+	test 'run waits for a task that takes SIGTERM and exits with its code'
+		try endsAfter(Signal.terminate, label: "run-watched", tasks: true, words: [harness.RunCommandName, "waits"])
+	end 'run waits for a task that takes SIGTERM and exits with its code'
+#endif

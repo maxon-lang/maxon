@@ -29,7 +29,9 @@
 	// lock, the list of the watches, the hub's green thread (0 while none runs), the pipe's read end (macOS), whether the console's
 	// control handler is installed (Windows), a scratch record that a watch builds an action in under the lock, the buffer the hub's
 	// green thread drains the pipe into without it, the set of the signals whose handler is kept installed with no watch
-	// (actionGivenBack), the count of the watches of each signal, and the action found at each signal's first watch.
+	// (actionGivenBack), on Linux the set of the signals that came since each was last asked for and of those among them that came before
+	// the last start of a run (startNoted), and whether the process led its terminal's session then (leadsTerminal), the count of the
+	// watches of each signal, and the action found at each signal's first watch.
 	let hubLockOffset = 280 as Count
 
 	let hubWatchesOffset = 288 as Count
@@ -49,6 +51,12 @@
 	let hubDrainBytes = 64 as Count
 
 	let hubKeptOffset = 448 as Count
+
+	let hubCameOffset = 456 as Count
+
+	let hubEarlyOffset = 464 as Count
+
+	let hubLeadsOffset = 472 as Count
 
 	let hubCountsOffset = 512 as Count
 
@@ -429,6 +437,7 @@
 
 	// hubDelivers takes every signal's word that the handler set and gives each signal that came to every watch of it.
 	function hubDelivers(hub Count)
+		lock(hub, offset: hubLockOffset)
 		var came = 0 as Count
 		var signal = 1 as Count
 		while signal < interruptSignalLimit 'words'
@@ -436,8 +445,7 @@
 			if __Raw.loadAcquire(hub, offset: pending) != 0 and __Raw.atomicExchange(hub, offset: pending, value: 0) != 0 then came = came or signalBit(signal)
 			signal = signal + 1
 		end 'words'
-		if came == 0 then return
-		lock(hub, offset: hubLockOffset)
+		__Raw.storeWord(hub, offset: hubCameOffset, value: __Raw.loadWord(hub, offset: hubCameOffset) or came)
 		var watch = __Raw.loadWord(hub, offset: hubWatchesOffset)
 		while watch != 0 'watches'
 			let given = came and __Raw.loadWord(watch, offset: sigWatchMaskOffset)
@@ -593,6 +601,92 @@
 		unlock(hub, offset: hubLockOffset)
 		if dropped != 0 then postedQueue(dropped)
 	end 'interruptDisarm'
+
+	// osInterruptIgnored is whether the action of a signal is to ignore it, Go's signal.Ignored: as the process was started with it, or
+	// as a watch's last cancel gave it back. Windows' console has no action to ignore.
+	function osInterruptIgnored(signal Count) returns bool
+		#if os(Windows)
+			return false
+		#else
+			let found = __Raw.frameBuffer(sigactionBytes)
+			if failed(signalActionReadResult(signal, found: found)) then panic("the action of a signal could not be read")
+			return foundIgnored(found)
+		#endif
+	end 'osInterruptIgnored'
+
+	// osInterruptShared is whether the signal of a terminal or a shell to a group, such as a key's, that has come to this process came to
+	// the child of its last attached run as well, asked once for each signal that came: on Linux, where the child is in its process group,
+	// where the child was there by then (groupHad), on Windows, whose console tells every process of its own, always, and on macOS where the
+	// run's anchor passed it on (keyNoted).
+	function osInterruptShared(signal Count) returns bool
+		#if os(macOS)
+			return keyNoted(signal)
+		#endif
+		#if os(Linux)
+			return groupHad(signal)
+		#endif
+		#if os(Windows)
+			return true
+		#endif
+	end 'osInterruptShared'
+
+	#if os(Linux)
+		// startNoted notes, just before the clone of a run, the signals that came to this process since each was last asked for: the child is
+		// not there for them. They are those that the hub has given, those whose handler has run, and the set that no thread has taken yet,
+		// waiting.
+		function startNoted(waiting Count)
+			let hub = hubOf()
+			if hub == hubNone then return
+			lock(hub, offset: hubLockOffset)
+			var early = __Raw.loadWord(hub, offset: hubCameOffset)
+			for signal in 1 upto interruptSignalLimit 'untaken'
+				if (waiting and signalSetBit(signal)) != 0 or __Raw.loadAcquire(hub, offset: signalSlot(interruptPendingOffset, signal: signal, slotBytes: wordBytes)) != 0 then early = early or signalBit(signal)
+			end 'untaken'
+			__Raw.storeWord(hub, offset: hubEarlyOffset, value: early)
+			unlock(hub, offset: hubLockOffset)
+		end 'startNoted'
+
+		// leadNoted notes, as a run is about to start, whether this process leads the session of a terminal (groupHad).
+		function leadNoted()
+			let hub = hubOf()
+			if hub != hubNone then __Raw.storeWord(hub, offset: hubLeadsOffset, value: set if leadsTerminal() else unset)
+		end 'leadNoted'
+
+		// leadsTerminal is whether this process leads the session of a terminal.
+		function leadsTerminal() returns bool
+			if __Raw.syscall1(linuxSysGetsid, arg1: 0) != osProcessId() then return false
+			let terminal = openReading(controllingTerminalPath)
+			if failed(terminal) then return false
+			closeFd(terminal)
+			return true
+		end 'leadsTerminal'
+
+		// groupHad is whether a signal that came to this process's group came to its last run's child too, and takes what is noted of it. A
+		// terminal that is closed hangs up the leader of its session alone, whose terminal it is no more by then (tty_signal_session_leader),
+		// and the group only once that has ended.
+		function groupHad(signal Count) returns bool
+			let hub = hubOf()
+			if hub == hubNone then return true
+			lock(hub, offset: hubLockOffset)
+			let early = __Raw.loadWord(hub, offset: hubEarlyOffset)
+			__Raw.storeWord(hub, offset: hubEarlyOffset, value: early and not signalBit(signal))
+			__Raw.storeWord(hub, offset: hubCameOffset, value: __Raw.loadWord(hub, offset: hubCameOffset) and not signalBit(signal))
+			unlock(hub, offset: hubLockOffset)
+			if (early and signalBit(signal)) != 0 then return false
+			return signal != linuxSighup or wordAt(hub, offset: hubLeadsOffset) == unset or leadsTerminal()
+		end 'groupHad'
+	#endif
+
+	// osDieOfSignal ends the process by a signal (dieOfSignal), for a program that ends as the one that it ran, or as the signal would
+	// have ended it, and watches or ignores the signal itself.
+	function osDieOfSignal(signal Count)
+		#if os(Windows)
+			panic("an end by a signal is asked of Windows, which has none")
+		#else
+			flushStandardSlots()
+			dieOfSignal(signal, exitCode: __Raw.wrappingAdd(signalExitCodeBase, right: signal))
+		#endif
+	end 'osDieOfSignal'
 
 	// osProcessConsoleBreak sends Ctrl-Break to the process group that the open process of a word leads, which shares this process's
 	// console, and says whether the system took it. Linux and macOS never call it: their interrupt is a signal.

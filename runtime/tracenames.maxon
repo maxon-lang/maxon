@@ -11,8 +11,15 @@
 // noLine is namesLine's answer where nothing is to be listed again.
 let noLine = 0 as Count
 
-// namesRoomBytes is at most a page of any system.
-let namesRoomBytes = 4096 as Count
+// namesPageBytes is at most a page of any system.
+let namesPageBytes = 4096 as Count
+
+#if os(Windows)
+	// The executable's path is in the room too, and the system's longest is past a page.
+	let namesRoomBytes = namesPageBytes + imageFullPathUnits * wideUnitBytes
+#else
+	let namesRoomBytes = namesPageBytes
+#endif
 
 // A table's slot of the header is where the table starts, then how many records it has.
 let sidecarSlotBytes = 8 as Count
@@ -53,8 +60,8 @@ let namesStateOffset = namesLineOffset - wordBytes
 let namesPathBytes = namesRoomBytes - namesLineOffset - 2 * wordBytes
 
 // namesLineBytes is where the last name of a line ends at most: behind it go ` at `, two numbers of ten digits and a word that is
-// stored whole.
-let namesLineBytes = namesRoomBytes - namesLineOffset - 5 * wordBytes
+// stored whole. A line stays within the room's first page.
+let namesLineBytes = namesPageBytes - namesLineOffset - 5 * wordBytes
 
 // noBytesRead is no number of bytes that a read asks for.
 let noBytesRead = 0xFFFFFFFFFFFFFFFF as Count
@@ -209,16 +216,34 @@ end 'namesLine'
 
 	let sidecarSuffixEnd = 0x670062 as Count
 
-	// sidecarOpened is Linux's, by the kernel's name of the process's image, which it leaves empty where it fails, and no file has the
-	// name .mxdbg behind an empty path of so many units: GetModuleFileNameW takes the loader's lock, which a thread that the listing
-	// stopped may hold.
+	// extendedPrefixWord is extendedPrefix, and extendedShareEndWord the end of extendedSharePrefix, `UNC\`, as the UTF-16 units of
+	// a word.
+	let extendedPrefixWord = 0x005C003F005C005C as Count
+
+	let extendedShareEndWord = 0x005C0043004E0055 as Count
+
+	// sidecarOpened is Linux's, by the kernel's name of the process's image: GetModuleFileNameW takes the loader's lock, which a thread
+	// that the listing stopped may hold. The name is absolute, with backslashes and no `.` or `..`, so it takes the extended form as it
+	// is, without which CreateFileW opens no path of MAX_PATH units or more (Go's addExtendedPrefix): a drive's goes behind `\\?\`,
+	// a share's behind `\\?\UNC\` in place of the first of its backslashes, and one that begins `\\?` is in that form already.
 	function sidecarOpened(names Count, path Count) returns bool
-		var units = namesPathBytes / wideUnitBytes
-		_ = __Raw.callImport4("QueryFullProcessImageNameW", arg1: currentProcess, arg2: 0, arg3: path, arg4: __Raw.addressOf(units))
-		let past = __Raw.wrappingAdd(path, right: unitOffset(units))
+		// The system puts the name behind the room that the longer prefix takes.
+		let image = __Raw.wrappingAdd(path, right: unitOffset(extendedPrefixSlackUnits))
+		var units = namesPathBytes / wideUnitBytes - extendedPrefixSlackUnits
+		if dword(__Raw.callImport4("QueryFullProcessImageNameW", arg1: currentProcess, arg2: 0, arg3: image, arg4: __Raw.addressOf(units))) == 0 then return false
+		let past = __Raw.wrappingAdd(image, right: unitOffset(units))
 		__Raw.storeWord(past, offset: 0, value: sidecarSuffix)
 		__Raw.storeWord(past, offset: wordBytes, value: sidecarSuffixEnd)
-		let file = __Raw.callImport7("CreateFileW", arg1: path, arg2: genericRead, arg3: fileShareAll, arg4: noSecurity, arg5: openExisting, arg6: fileAttributeNormal, arg7: noTemplate)
+		var opened = image
+		if unitAt(image, index: 1) == driveColonByte 'drive'
+			opened = __Raw.wrappingSub(image, right: unitOffset(extendedPrefixUnits))
+			__Raw.storeWord(opened, offset: 0, value: extendedPrefixWord)
+		end 'drive' else if unitAt(image, index: 2) != questionMarkByte 'share'
+			opened = path
+			__Raw.storeWord(opened, offset: 0, value: extendedPrefixWord)
+			__Raw.storeWord(opened, offset: wordBytes, value: extendedShareEndWord)
+		end 'share'
+		let file = __Raw.callImport7("CreateFileW", arg1: opened, arg2: genericRead, arg3: fileShareAll, arg4: noSecurity, arg5: openExisting, arg6: fileAttributeNormal, arg7: noTemplate)
 		__Raw.storeWord(names, offset: namesFileOffset, value: file)
 		return file != invalidHandle
 	end 'sidecarOpened'

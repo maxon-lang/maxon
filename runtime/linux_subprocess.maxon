@@ -18,9 +18,11 @@
 // or ends its side, which is how the run lets it go (letRunGo); the reaper answers each that comes after STATUS with REAPED.
 // A wait for the run's tree asks the reaper to say once no process of it runs (CHILDLESS, treeAwaited).
 // The run waits on the relay through the event queue, and ends the tree by walking it from the reaper (endTree). A detached child
-// has no reaper: it belongs to no run, and the clone executes it directly. A run's reaper and its child each lead a process group of
-// their own, and a detached child a session of its own (execChild); a child's standard input is the run's, none (the null device),
-// a file or a fourth pipe, and its output and error are pipes, the null device, files or the run's own (subprocess.maxon).
+// has no reaper: it belongs to no run, and the clone executes it directly. A run's child is born in the process group of the program
+// that starts it, as Go's os/exec leaves a child: it is of the program's terminal job, so it may read the terminal whenever the program
+// may and gets the signals of its keys. Its reaper leaves that job for a session of its own (serveRun), and a detached child leads one
+// (execChild). A child's standard input is the run's, none (the null device), a file or a fourth pipe, and its output and error are
+// pipes, the null device, files or the run's own (subprocess.maxon).
 
 #if os(Linux)
 	// What a run keeps from runSystemOffset on Linux: the status pipe as pipe2 writes it (the read end then the write end, 32 bits
@@ -34,17 +36,23 @@
 
 	let runCloneMaskOffset = (runAllSignalsOffset + wordBytes) as Count
 
-	let runDefaultActionOffset = (runCloneMaskOffset + wordBytes) as Count
+	// The mask of the standard signals that the program had, which a reaper was given for its child, or everySignal in any other clone
+	// (startReaped, execMask), and the signals that waited for the process as it made the clone, blocked by then (handedSignals, startNoted).
+	let runGivenMaskOffset = (runCloneMaskOffset + wordBytes) as Count
 
-	// A struct sigaction that the child reads its own action of SIGHUP and SIGINT into (defaultActions).
+	let runWaitingOffset = (runGivenMaskOffset + wordBytes) as Count
+
+	let runDefaultActionOffset = (runWaitingOffset + wordBytes) as Count
+
+	// A struct sigaction that the child reads its own action of a signal into that may stay ignored (defaultActions).
 	let runFoundActionOffset = (runDefaultActionOffset + linuxSigactionBytes) as Count
 
-	// Whether the child leads a session of its own (a detached one) and not only a process group.
-	let runSessionOffset = (runFoundActionOffset + linuxSigactionBytes) as Count
+	// What the child of the clone leads (childLeadsNothing, childLeadsGroup, childLeadsSession).
+	let runLeadsOffset = (runFoundActionOffset + linuxSigactionBytes) as Count
 
 	// The open-file limit the child is given back before its execve, the scheduler's record of the one the process started with,
 	// or 0 where the process did not raise it (ulimit.maxon).
-	let runFileLimitOffset = (runSessionOffset + wordBytes) as Count
+	let runFileLimitOffset = (runLeadsOffset + wordBytes) as Count
 
 	// The id of the thread that makes the run's traced start, which seizes the child and is its tracer (tracedStart), or unset for a
 	// child not traced: the run's own, and its reaper's, whose reaped clone waits for that thread's trace before its execve
@@ -87,6 +95,14 @@
 
 	let launchReaped = 2 as Count
 
+	// A run's child and its reaper stay in the group of what clones them. The program of WSL's launcher leads a group, since the launcher
+	// passes it the signals that it is sent itself, which a group of both would give the program twice. A detached child leads a session.
+	let childLeadsNothing = 0 as Count
+
+	let childLeadsGroup = 1 as Count
+
+	let childLeadsSession = 2 as Count
+
 	// noKeptSignals is the set of a clone whose caller keeps no signal blocked past it (cloneExec).
 	let noKeptSignals = 0 as Count
 
@@ -99,10 +115,11 @@
 	let noUsage = 0
 
 	// reaperDecimalsBytes is the room in the reaper's arguments of its decimal numbers, each at most ten digits (an fd's 31 bits), and
-	// their terminators: the relay, the program's pidfd, the child's three streams and whether the child is traced.
+	// their terminators: the child's id, the relay, the program's pidfd, the child's three streams, whether the child is traced and the
+	// mask of the standard signals.
 	let fdDecimalBytes = 11 as Count
 
-	let reaperDecimalArguments = 6 as Count
+	let reaperDecimalArguments = 8 as Count
 
 	let reaperDecimalsBytes = (reaperDecimalArguments * fdDecimalBytes) as Count
 
@@ -130,7 +147,7 @@
 		let made = __Raw.syscall2(linuxSysPipe2, arg1: status, arg2: linuxOpenCloseOnExec)
 		if failed(made) then return pipeFailure(win32CodeOf(errnoOf(made)))
 		let detached = isDetached(request)
-		__Raw.storeWord(run, offset: runSessionOffset, value: set if detached else unset)
+		__Raw.storeWord(run, offset: runLeadsOffset, value: childLeadsSession if detached else childLeadsNothing)
 		__Raw.storeWord(run, offset: runTracedOffset, value: __Raw.syscall0(linuxSysGettid) if isTraced(request) else unset)
 		var image = path
 		var imageVector = vector
@@ -145,7 +162,8 @@
 			image = wordAt(arguments, offset: 0)
 			imageVector = fieldAt(arguments, offset: wordBytes)
 		end 'reaper'
-		prepareClone(run)
+		prepareClone(run, given: everySignal)
+		leadNoted()
 		enterBlocking()
 		let pid = cloneExec(run, path: image, vector: imageVector, directory: directory, envp: envp, writers: forkLock(), kept: noKeptSignals)
 		exitBlocking()
@@ -255,6 +273,8 @@
 		at = storedText(at, bytes: __Raw.stringBytes(reaperName), length: nameLength)
 		__Raw.storeWord(arguments, offset: startMarkerIndex * wordBytes, value: at)
 		at = storedMarker(at, name: reaperName)
+		__Raw.storeWord(arguments, offset: reaperChildIndex * wordBytes, value: at)
+		at = storedText(at, bytes: __Raw.stringBytes(childUnsaid), length: __Raw.stringLength(childUnsaid))
 		__Raw.storeWord(arguments, offset: reaperRelayIndex * wordBytes, value: at)
 		at = storedDecimal(at, value: relay)
 		__Raw.storeWord(arguments, offset: reaperPidfdIndex * wordBytes, value: at)
@@ -265,6 +285,9 @@
 		end 'streams'
 		__Raw.storeWord(arguments, offset: reaperTracedIndex * wordBytes, value: at)
 		at = storedDecimal(at, value: wordAt(run, offset: runTracedOffset))
+		__Raw.storeWord(arguments, offset: reaperMaskIndex * wordBytes, value: at)
+		_ = __Raw.syscall4(linuxSysRtSigprocmask, arg1: linuxSigBlock, arg2: 0, arg3: fieldAt(run, offset: runCloneMaskOffset), arg4: linuxSignalMaskBytes)
+		at = storedDecimal(at, value: wordAt(run, offset: runCloneMaskOffset) and standardSignals)
 		__Raw.storeWord(arguments, offset: reaperPathIndex * wordBytes, value: path)
 		for i in 0 upto argc 'arguments'
 			__Raw.storeWord(arguments, offset: wordsBytes(__Raw.wrappingAdd(reaperVectorIndex, right: i)), value: wordAt(vector, offset: wordsBytes(i)))
@@ -379,9 +402,11 @@
 	// cloneExec clones the process as vfork does, with every signal blocked, and has the child execute (execChild); it gives the
 	// child's pid or -errno once the child has executed or exited. The caller holds what orders the clone (the fork lock of the run's start).
 	// The caller keeps the signals of the set kept blocked from the clone on, with no moment between in which one could come, and
-	// the child executes with the mask the caller had before.
+	// the child executes with the mask the caller had before (but a reaper and its child: execChild).
 	function cloneExec(run Count, path Count, vector Count, directory Count, envp Count, writers Count, kept Count) returns Count
 		_ = __Raw.syscall4(linuxSysRtSigprocmask, arg1: linuxSigSetMask, arg2: fieldAt(run, offset: runAllSignalsOffset), arg3: fieldAt(run, offset: runCloneMaskOffset), arg4: linuxSignalMaskBytes)
+		_ = __Raw.syscall2(linuxSysRtSigpending, arg1: fieldAt(run, offset: runWaitingOffset), arg2: linuxSignalMaskBytes)
+		if wordAt(run, offset: runLaunchKindOffset) == launchReaper then startNoted(wordAt(run, offset: runWaitingOffset))
 		let pid = __Raw.syscall5(linuxSysClone, arg1: linuxCloneChildFlags, arg2: 0, arg3: 0, arg4: 0, arg5: 0)
 		if pid == 0 then execChild(run, path: path, vector: vector, directory: directory, envp: envp, writers: writers)
 		// The child has executed or exited (CLONE_VFORK), and no longer reads the mask it gave itself back.
@@ -390,9 +415,33 @@
 		return pid
 	end 'cloneExec'
 
+	// givenMask is whether a clone is a reaper's, whose child gets the mask that the program had, and the signals that waited for the reaper.
+	function givenMask(run Count) returns bool
+		return wordAt(run, offset: runGivenMaskOffset) != everySignal
+	end 'givenMask'
+
+	// execMask is the mask that the child of a clone executes with: its cloner's, but a reaper's has the standard signals blocked too, since
+	// it is in the program's group until its child is there (jobLeft), and the reaper's child has the program's.
+	function execMask(run Count, kind Count) returns Count
+		let mask = wordAt(run, offset: runCloneMaskOffset)
+		return mask or standardSignals if kind == launchReaper else mask and wordAt(run, offset: runGivenMaskOffset)
+	end 'execMask'
+
+	// handedSignals gives the child of a reaper's clone, to which they are blocked still, the signals that waited for the reaper: a key, or
+	// a signal to the program's group, that came before there was a child. One that came to the child as well is one signal of it. The
+	// program's starts have no process between in Go, whose child is in the group from its fork on. A signal between the look and the
+	// clone, two system calls, is lost to the child.
+	function handedSignals(run Count)
+		let own = osProcessId()
+		let waiting = wordAt(run, offset: runWaitingOffset)
+		for signal in 1 upto standardSignalCount 'signals'
+			if (waiting and signalSetBit(signal)) != 0 then _ = signalProcess(own, signal: signal)
+		end 'signals'
+	end 'handedSignals'
+
 	// execChild is the child of a clone: it closes its copy of each fd of the writers' list but the files of its own streams, a list
 	// that the fork lock that the run holds alone keeps as it is, before any step that may fail and end it (closeWriters,
-	// linux.maxon); it leads a process group of its own (a session of its own for a detached child), moves to the zero-terminated directory unless that is noDirectory, gives itself
+	// linux.maxon); it takes the lead of what the run names, if anything (runLeadsOffset), moves to the zero-terminated directory unless that is noDirectory, gives itself
 	// back the open-file limit the process started with where the process raised it (restoreFileLimit, as Go's child does), and
 	// executes with the environment that the vector of its entries is. The clone of the program, a detached child's or the reaper's
 	// or the launcher's, puts the fds that the run names in place of its standard streams (placeStreams); the clone of the reaper
@@ -408,7 +457,7 @@
 	// parent holds across the clone keeps its place on the child's path too), and its own frames are below the parent's stack pointer.
 	// Every signal is blocked from before the clone, so that no handler runs on the shared memory: the child gives the preemption
 	// signal and a watched interrupt, the signals with a handler, their default action, in its own table of actions, which clone
-	// without CLONE_SIGHAND copies, and gives itself the parent's mask back just before the execve, which keeps the mask, as a forked
+	// without CLONE_SIGHAND copies, and gives itself its mask (execMask) just before the execve, which keeps the mask, as a forked
 	// child had it.
 	function execChild(run Count, path Count, vector Count, directory Count, envp Count, writers Count)
 		let kind = wordAt(run, offset: runLaunchKindOffset)
@@ -416,11 +465,9 @@
 			closeWriters(writers, run: run)
 			defaultActions(run)
 		end 'run'
-		if wordAt(run, offset: runSessionOffset) != 0 'session'
-			failChildUnless(run, result: __Raw.syscall0(linuxSysSetsid))
-		end 'session' else 'group'
-			failChildUnless(run, result: __Raw.syscall2(linuxSysSetpgid, arg1: 0, arg2: 0))
-		end 'group'
+		let leads = wordAt(run, offset: runLeadsOffset)
+		if leads == childLeadsSession then failChildUnless(run, result: __Raw.syscall0(linuxSysSetsid))
+		if leads == childLeadsGroup then failChildUnless(run, result: __Raw.syscall2(linuxSysSetpgid, arg1: 0, arg2: 0))
 		if kind != launchReaper then placeStreams(run)
 		if kind != launchReaped 'started'
 			if directory != noDirectory 'directory'
@@ -438,20 +485,22 @@
 			end 'streams'
 		end 'kept'
 		if kind == launchReaped and wordAt(run, offset: runTracedOffset) != unset then awaitTracer(run)
-		failChildUnless(run, result: __Raw.syscall4(linuxSysRtSigprocmask, arg1: linuxSigSetMask, arg2: fieldAt(run, offset: runCloneMaskOffset), arg3: 0, arg4: linuxSignalMaskBytes))
+		if givenMask(run) then handedSignals(run)
+		var mask = execMask(run, kind: kind)
+		failChildUnless(run, result: __Raw.syscall4(linuxSysRtSigprocmask, arg1: linuxSigSetMask, arg2: __Raw.addressOf(mask), arg3: 0, arg4: linuxSignalMaskBytes))
 		let result = __Raw.syscall3(linuxSysExecve, arg1: path, arg2: vector, arg3: envp)
 		var errno = errnoOf(result)
 		if kind == launchReaper then errno = errno or reaperMark
 		failChild(run, errno: errno)
 	end 'execChild'
 
-	// defaultActions gives the child the default action of every signal but an ignored SIGHUP or SIGINT, in its own table of actions,
+	// defaultActions gives the child the default action of every signal but an ignored one that may stay so, in its own table of actions,
 	// which clone without CLONE_SIGHAND copies: the preemption signal and every watched interrupt, the ones with a handler, whose
 	// handler would otherwise run in the child, on the run's memory, for a signal that comes as the child lets its signals through
 	// before the execve; and every signal that this process was started with ignored, SIGPIPE above all, whose ignored action an
-	// execve would otherwise hand down. So a program the runtime starts gets the actions a program started by Go's os/exec gets,
-	// where the child gives every signal the runtime handles its default and keeps only an ignored SIGHUP or SIGINT ignored
-	// (Go's clearSignalHandlers), whatever this process inherited. A reaper or a launcher hands its child the actions it was started with.
+	// execve would otherwise hand down. So a program the runtime starts gets the actions a program started by Go's os/exec gets, where
+	// the child gives every signal the runtime handles its default (Go's clearSignalHandlers), but for SIGTERM (mayStayIgnored). A reaper
+	// or a launcher hands its child the actions it was started with.
 	function defaultActions(run Count)
 		var signal = 1 as Count
 		while signal <= linuxLastSignal 'signals'
@@ -462,10 +511,10 @@
 		end 'signals'
 	end 'defaultActions'
 
-	// keptIgnored is whether the child keeps a signal's action as it is: SIGHUP or SIGINT, ignored, as this process was started
+	// keptIgnored is whether the child keeps a signal's action as it is: one that may stay ignored, and is, as this process was started
 	// with it or as a watch's last cancel gave it back.
 	function keptIgnored(run Count, signal Count) returns bool
-		if signal != linuxSighup and signal != linuxSigint then return false
+		if not mayStayIgnored(signal) then return false
 		let found = fieldAt(run, offset: runFoundActionOffset)
 		failChildUnless(run, result: signalActionReadResult(signal, found: found))
 		return foundIgnored(found)
@@ -736,7 +785,7 @@
 		let run = runOfWait(wait)
 		let deadline = treeEndDeadline()
 		mutexLock(run, offset: runTreeLockOffset)
-		let watch = eventExitNew(relayFd(run, reaperEnd: false))
+		let watch = relayWatchNew(relayFd(run, reaperEnd: false))
 		storeEntryKey(run, offset: runTreeKeyOffset, entry: watch)
 		let came = treeWatched(wait, watch: watch, deadline: deadline)
 		storeEntryKey(run, offset: runTreeKeyOffset, entry: noEntry)
@@ -904,9 +953,11 @@
 	end 'finishRun'
 
 	// prepareClone fills what the clone and its child read of the run's record: the set of every signal, SIG_DFL's struct
-	// sigaction, and the open-file limit the process started with, where it raised it.
-	function prepareClone(run Count)
-		__Raw.storeWord(run, offset: runAllSignalsOffset, value: 0xFFFFFFFFFFFFFFFF as Count)
+	// sigaction, the open-file limit the process started with, where it raised it, and the mask that a reaper was given for its child, or
+	// everySignal.
+	function prepareClone(run Count, given Count)
+		__Raw.storeWord(run, offset: runAllSignalsOffset, value: everySignal)
+		__Raw.storeWord(run, offset: runGivenMaskOffset, value: given)
 		__Raw.storeWord(run, offset: runFileLimitOffset, value: startingFileLimit())
 		for at in 0 upto linuxSigactionBytes / wordBytes 'action'
 			__Raw.storeWord(fieldAt(run, offset: runDefaultActionOffset), offset: at * wordBytes, value: 0)

@@ -291,12 +291,21 @@
 	// open file description that epoll registers apart from the pidfd and from every other duplicate, and reports readable once the
 	// process has ended (a pidfd that is readable already reports at registration), or gives noEntry where the kernel refuses either.
 	function exitWatchNew(scheduler Count, process Count) returns Count
-		let copy = __Raw.syscall3(linuxSysFcntl, arg1: process, arg2: linuxFcntlDupCloseOnExec, arg3: 0)
+		return copyWatched(process, kind: entryKindExit)
+	end 'exitWatchNew'
+
+	// relayWatchNew is exitWatchNew of the relay of a run's reaper, whose event says that the reaper has sent something or ended.
+	function relayWatchNew(relay Count) returns Count
+		return copyWatched(relay, kind: entryKindRelay)
+	end 'relayWatchNew'
+
+	function copyWatched(fd Count, kind Count) returns Count
+		let copy = __Raw.syscall3(linuxSysFcntl, arg1: fd, arg2: linuxFcntlDupCloseOnExec, arg3: 0)
 		if failed(copy) then return noEntry
-		let entry = eventRegister(copy, kind: entryKindExit)
+		let entry = eventRegister(copy, kind: kind)
 		if entry == noEntry then closeFd(copy)
 		return entry
-	end 'exitWatchNew'
+	end 'copyWatched'
 
 	// exitWatchFree takes the duplicate off the event queue, closes it and gives the entry back.
 	function exitWatchFree(entry Count)

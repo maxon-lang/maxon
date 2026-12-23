@@ -1,0 +1,49 @@
+#if not os(Windows)
+	let DumpHeader = "maxon: SIGQUIT: runtime state"
+
+	test 'the program of execute reads a line typed at the terminal'
+		try readsAtTheTerminal("terminal-execute-reads", asTask: false, words: "execute main.maxon")
+	end 'the program of execute reads a line typed at the terminal'
+
+	test 'a task of run reads a line typed at the terminal'
+		try readsAtTheTerminal("terminal-run-reads", asTask: true, words: "run runs")
+	end 'a task of run reads a line typed at the terminal'
+
+	test 'Ctrl-C ends execute with its program, and the script above it'
+		try endsAtCtrlC("terminal-execute-interrupted", asTask: false, words: "execute main.maxon")
+	end 'Ctrl-C ends execute with its program, and the script above it'
+
+	test 'Ctrl-C ends run with its task, and the script above it'
+		try endsAtCtrlC("terminal-run-interrupted", asTask: true, words: "run runs")
+	end 'Ctrl-C ends run with its task, and the script above it'
+
+	test 'execute waits for a program that works on after Ctrl-C, and the script above it goes on'
+		try worksOnAfterCtrlC("terminal-execute-works-on", asTask: false, words: "execute main.maxon")
+	end 'execute waits for a program that works on after Ctrl-C, and the script above it goes on'
+
+	test 'run waits for a task that works on after Ctrl-C, and the script above it goes on'
+		try worksOnAfterCtrlC("terminal-run-works-on", asTask: true, words: "run runs")
+	end 'run waits for a task that works on after Ctrl-C, and the script above it goes on'
+
+	// dumpsOnce types the key that asks for a dump at `maxon execute` of a program that sleeps, whose words are a shell's, and holds the
+	// terminal to one dump: the key's signal comes to the compiler too, which writes none of its own.
+	function dumpsOnce(caseDirName String, words String) throws TestFailure
+		let staged = compiledAt(caseDirName, program: SleeperSource, asTask: false)
+		let environment = staged.environmentWith([CompilerVariable: "{harness.testedCompilerPath().path}", "PROGRAM": "{staged.tree.join(harness.StagedProgramFileName).path}"])
+		var terminal = harness.Terminal.opened(["sh", "-c", "exec \"$MAXON\" {words}"], environment: environment, what: "`maxon {words}` of a program that sleeps")
+		try terminal.shows(ReadyText)
+		try terminal.types(harness.CtrlBackslashKey)
+		let shown = try terminal.ended()
+		try Expect.equal(shown.split(DumpHeader).count(), expected: 2, message: "one dump is written. The terminal showed: {shown}")
+		try staged.expectTemporaryAreaEmpty("`maxon execute` whose program wrote its dump")
+		staged.discard()
+	end 'dumpsOnce'
+
+	test 'the dump that a key asks for is that of the program of execute alone'
+		try dumpsOnce("terminal-execute-dumps", words: "execute \"$PROGRAM\"")
+	end 'the dump that a key asks for is that of the program of execute alone'
+
+	test 'the dump that a key asks for is that of the program of execute alone with a file as its input'
+		try dumpsOnce("terminal-execute-dumps-file", words: "execute \"$PROGRAM\" < \"$PROGRAM\"")
+	end 'the dump that a key asks for is that of the program of execute alone with a file as its input'
+#endif

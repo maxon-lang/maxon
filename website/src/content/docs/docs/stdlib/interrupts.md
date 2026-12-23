@@ -162,5 +162,9 @@ end 'main'
 - **A child in a process group of its own** gets no Ctrl-C on Windows, only Ctrl-Break, as in Go.
 - **Signals whose default ignores them** (`resume`, `windowChange`) keep the runtime's handler after the last cancel on Linux and macOS, which drops
   what comes; the program cannot see the difference.
+- **What a child starts with.** On Linux and macOS a child of a run starts with the default action of every signal but those that ask a process
+  of a terminal to end or to stop (SIGINT, SIGTERM, SIGHUP, SIGTSTP, SIGTTIN and SIGTTOU): one of these that the program was started with
+  ignored, and that nothing watches, stays ignored in the child, as after a `nohup` or a shell's `trap '' TERM`. A watched one reaches the
+  child as its default.
 - **`quit` replaces the dump.** On Linux and macOS SIGQUIT asks a program that runs the scheduler for the dump of the runtime's state and ends it
   with exit code 2 ([CLI reference](/docs/cli/)); a watch of `quit` takes the signal instead, and the last cancel gives the dump back.

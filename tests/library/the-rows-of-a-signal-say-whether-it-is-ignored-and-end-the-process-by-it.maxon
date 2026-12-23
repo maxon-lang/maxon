@@ -1,0 +1,50 @@
+// The rows by which the compiler leaves its signals to the program that it runs: `interruptIgnored` is whether the process was started
+// with a signal ignored, which a watch of the signal replaces and its last cancel gives back, and `dieOfSignal` ends the process by a
+// signal, whatever watches or ignores it. Each child is this program run again, one by itself and one through a shell that ignores SIGINT,
+// and says what it finds.
+// native-only: foreignProgram
+// unsupported-targets: x64-windows, wasm32-wasi
+//> started at its default: interrupt false, terminate false, watched false, cancelled false; ended by the signal 2
+//> started ignored: interrupt true, terminate false, watched false, cancelled true; ended by the signal 2
+
+let interrupt = 2
+
+let terminate = 15
+
+let interruptBit = 4
+
+let noRecord = 0
+
+let ignoringScript = "trap '' INT; exec \"$0\" child"
+
+function child() returns ExitCode
+	let found = __Builtins.interruptIgnored(interrupt)
+	let other = __Builtins.interruptIgnored(terminate)
+	let watch = __Builtins.interruptWatch(interruptBit, noRecord)
+	let watched = __Builtins.interruptIgnored(interrupt)
+	__Builtins.interruptCancel(watch)
+	print("interrupt {found}, terminate {other}, watched {watched}, cancelled {__Builtins.interruptIgnored(interrupt)}")
+	_ = __Builtins.interruptWatch(interruptBit, noRecord)
+	__Builtins.dieOfSignal(interrupt)
+	print(", outlived it")
+	return 0
+end 'child'
+
+function told(name String, program Executable, arguments StringArray)
+	let ran = try MxSubprocess.run(program, arguments: arguments, deadline: 30000) otherwise (e) 'unrun'
+		panic("the child could not be run: {e.displayReason()}")
+	end 'unrun'
+	let ended = match ran.status 'status'
+		signalled(number) gives "ended by the signal {number}"
+		exited(code) gives "exited {code}"
+	end 'status'
+	print("{name}: {ran.stdout}; {ended}\n")
+end 'told'
+
+function main() returns ExitCode
+	if CommandLine.args().count() > 1 then return child()
+	let own = try Process.executablePath() otherwise panic("this program's path is known")
+	told("started at its default", program: Executable.path(own.clone()), arguments: ["child"].clone())
+	told("started ignored", program: Executable.name("sh"), arguments: ["-c", ignoringScript, own.path].clone())
+	return 0
+end 'main'

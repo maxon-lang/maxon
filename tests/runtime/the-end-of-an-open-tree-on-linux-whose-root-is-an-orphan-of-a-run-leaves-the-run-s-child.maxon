@@ -1,0 +1,64 @@
+// An open process's tree on Linux takes the children of a run's reaper only where the process is the run's own child: a process that the
+// child left, which the reaper has adopted, has the same parent and the same session, and nothing of the run is below it. The reaper
+// shows its child's id among its arguments, which is what tells the two (isRunChild).
+// model-gap: files
+// with: runtime/members
+// with: runtime/runs
+// with: runtime/ends
+// with: runtime/wakes
+// with: runtime/watches
+// with: runtime/trees
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// deadline-ms: 60000
+//> both are the reaper's children: true
+//> the reaper shows the run's child and no orphan: true
+//> the end is complete: true
+//> the orphan has ended: true
+//> the run's child has ended: false
+//> an orphan is no run's child once the child is reaped: true
+
+let childLine = "child"
+
+let orphanLine = "orphan"
+
+let orphanScript = "( \"$0\" await \"$1\" orphan & )"
+
+function main() returns ExitCode
+	if servedAsMember() then return 0
+	let rendezvous = rendezvousOpen()
+	let run = scriptRun("{orphanScript} ; exec \"$0\" await \"$1\" {childLine}", port: portOfRendezvous(rendezvous), output: spawnOutputDiscard)
+	let one = memberMet(rendezvous, step: "the first of the run's processes")
+	let other = memberMet(rendezvous, step: "the second of the run's processes")
+	let child = memberThatSaid(childLine, one: one, other: other)
+	let orphan = memberThatSaid(orphanLine, one: one, other: other)
+	let wait = runWaitOf(run)
+	let reaper = wordAt(wait, offset: waitReaperOffset)
+	let childOpen = opened(memberPid(child))
+	let orphanOpen = opened(memberPid(orphan))
+	print("both are the reaper's children: {parentOf(memberPid(child)) == reaper and parentOf(memberPid(orphan)) == reaper}\n")
+	print("the reaper shows the run's child and no orphan: {isRunChild(memberPid(child), parent: reaper) and not isRunChild(memberPid(orphan), parent: reaper)}\n")
+	print("the end is complete: {osProcessEndTree(orphanOpen) == 0}\n")
+	print("the orphan has ended: {openHasEnded(orphanOpen)}\n")
+	print("the run's child has ended: {openHasEnded(childOpen)}\n")
+	_ = signalProcess(memberPid(child), signal: killSignal)
+	osProcessClose(orphanOpen)
+	osProcessClose(childOpen)
+	memberLetGo(orphan)
+	memberLetGo(child)
+	subprocessReleaseHandle(run)
+	reapedRun(rendezvous)
+	rendezvousClose(rendezvous)
+	return 0
+end 'main'
+
+// reapedRun looks at the reaper of a run whose child has been waited for, which an orphan keeps.
+function reapedRun(rendezvous Count)
+	let run = scriptRun("{orphanScript} ; exit 0", port: portOfRendezvous(rendezvous), output: spawnOutputDiscard)
+	let orphan = heldMember(rendezvous, line: orphanLine, step: "the process that the child left")
+	let wait = runWaitOf(run)
+	exitSeen(wait)
+	let settled = childSettled(wait)
+	print("an orphan is no run's child once the child is reaped: {settled and not isRunChild(memberPid(orphan), parent: wordAt(wait, offset: waitReaperOffset))}\n")
+	memberLetEnd(orphan)
+	subprocessReleaseHandle(run)
+end 'reapedRun'

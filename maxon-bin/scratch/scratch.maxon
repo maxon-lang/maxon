@@ -15,6 +15,38 @@ enum RegistryState
 	finished
 end 'RegistryState'
 
+// ProcessEnd is how the registry ends the process: with an exit code, or by a signal of the host's number, as that signal would have
+// ended it. Whoever waits for the process tells the two apart: a shell script goes on after a command that exited 130, and stops at one
+// that Ctrl-C ended.
+export union ProcessEnd
+	exited(code ExitCode)
+	signalled(number SignalNumber)
+
+	// refusing is this end where an output was refused, which fails a code of success (ast.refusedCode).
+	function refusing() returns ProcessEnd
+		return match self 'ending'
+			exited(code) gives ProcessEnd.exited(ast.refusedCode(code))
+			signalled(number) gives ProcessEnd.signalled(number)
+		end 'ending'
+	end 'refusing'
+
+	// make ends the process.
+	function make()
+		match self 'ending'
+			exited(code) then Process.exit(code)
+			signalled(number) then dieOf(number)
+		end 'ending'
+	end 'make'
+end 'ProcessEnd'
+
+function dieOf(number SignalNumber)
+	#if bootstrap(true)
+		Process.exit(target.signalExitCode(number as Count))
+	#else
+		__Builtins.dieOfSignal(number as Count)
+	#endif
+end 'dieOf'
+
 // Registry holds every scratch directory and temporary executable that this process has made and not removed, so that the exit
 // an order makes (toolchild.exitOnOrder) removes them: a maker registers a path and awaits the answer before it makes it, and
 // withdraws it once it has removed it itself. An order closes the registry before it ends what the process started: a register
@@ -37,6 +69,11 @@ export service Registry
 	var closeWaits as Registrations
 	// heldExit is the exit of an order that came while the compile's own end wrote the trace, which traceWritten makes.
 	var heldExit as PendingExit
+	// placements is how many deliveries of files are under way (placing), and settledExit the process's exit that waits for them.
+	var placements as Count
+	var settledExit as PendingExit
+	// exiting is whether an order's exit began (removeAllThenExit): the input's end and a signal may both be the order.
+	var exiting as bool
 	// orderHold is the hold of the trace's compile at its order, a testing aid (OrderHold), where its compile asked for it.
 	var orderHold as Option with OrderHold
 	// holds are the files by which this process holds what a sweep of another must keep (the build cache's holders), which
@@ -47,7 +84,7 @@ export service Registry
 	var settler as Option with Settler.handle
 
 	export static function create() returns Self
-		return Self{paths: StringArray.create(0), state: RegistryState.open, unanswered: Registrations.create(0), trace: TraceSlot.none, unclaimed: TraceClaims.create(0), unstarted: TraceStarts.create(0), closeWaits: Registrations.create(0), heldExit: Option.none, orderHold: Option.none, holds: StringArray.create(0), settler: Option.none}
+		return Self{paths: StringArray.create(0), state: RegistryState.open, unanswered: Registrations.create(0), trace: TraceSlot.none, unclaimed: TraceClaims.create(0), unstarted: TraceStarts.create(0), closeWaits: Registrations.create(0), heldExit: Option.none, placements: 0, settledExit: Option.none, exiting: false, orderHold: Option.none, holds: StringArray.create(0), settler: Option.none}
 	end 'create'
 
 	// settleBy gives the registry the writer that the process's exit waits for, before the process runs its command.
@@ -62,7 +99,7 @@ export service Registry
 
 	// release removes every hold, naming after lead each that stayed: the end of a process whose command returned.
 	export function release(mutates self, lead String)
-		printUnremoved(removedEvery(exchange(holds, value: StringArray.create(0))), lead: lead)
+		printUnremoved(removedEvery(exchange(holds, value: StringArray.create(0)), ordered: false), lead: lead)
 	end 'release'
 
 	// releaseThenExit is the end of a process whose command has ended: main's, or a compile's that exits as it finishes, from a
@@ -76,24 +113,46 @@ export service Registry
 			finished then break
 		end 'state'
 		self.state = RegistryState.finished
-		self.settleThenExit(self.handle, code: code, lead: lead)
+		self.settleThenExit(self.handle, ending: ProcessEnd.exited(code), lead: lead)
 	end 'releaseThenExit'
 
 	// settleThenExit is the one way the registry ends the process: the settler takes its messages in order, so its settle runs
 	// after every write sent to it before, and only then does registry, this one, release the holds in exitSettled, which keep a
 	// sweep of another process from removing the directory being written, and exit.
-	function settleThenExit(registry Registry.handle, code ExitCode, lead String)
+	function settleThenExit(registry Registry.handle, ending ProcessEnd, lead String)
 		match settler 'settler'
-			some(writer) then try writer.settle(registry.clone(), code: code, lead: lead.clone()) otherwise panic("scratch.Registry: the settler ended before the process")
+			some(writer) then try writer.settle(registry.clone(), ending: ending.clone(), lead: lead.clone()) otherwise panic("scratch.Registry: the settler ended before the process")
 			none then panic("scratch.Registry: the process ends with no settler, which the command gives first (settleBy)")
 		end 'settler'
 	end 'settleThenExit'
 
-	// exitSettled is the settler's answer to settleThenExit: every write sent to it is made.
-	export function exitSettled(mutates self, code ExitCode, lead String)
-		self.release(lead)
-		Process.exit(code)
+	// exitSettled is the settler's answer to settleThenExit: every write sent to it is made. The exit waits for the deliveries under way,
+	// and only then does an order's remove the paths: a removal beside a delivery would leave what it makes after, or have it refused.
+	export function exitSettled(mutates self, ending ProcessEnd, lead String)
+		if self.placements > 0 'placing'
+			self.settledExit = PendingExit.some(HeldExit.make(ending, lead: lead))
+			return
+		end 'placing'
+		let ordered = self.state == RegistryState.ordered
+		if ordered then printUnremoved(removedEvery(exchange(paths, value: StringArray.create(0)), ordered: true), lead: lead)
+		printUnremoved(removedEvery(exchange(holds, value: StringArray.create(0)), ordered: ordered), lead: lead)
+		ending.make()
 	end 'exitSettled'
+
+	// placing is what a maker sends before it places files at paths registered, and placed once it has. The registry answers neither, since a
+	// compile's end awaits no reply: one that is sent after the process's exit is made by a maker that has written nothing.
+	export function placing(mutates self)
+		self.placements = try self.placements + 1 otherwise panic("scratch.Registry.placing: more deliveries than a count holds")
+	end 'placing'
+
+	export function placed(mutates self)
+		self.placements = try self.placements - 1 otherwise panic("scratch.Registry.placed: a delivery ended that never began")
+		if self.placements > 0 then return
+		match exchange(self.settledExit, value: PendingExit.none) 'held'
+			some(exit) then self.exitSettled(exit.ending, lead: exit.lead)
+			none then return
+		end 'held'
+	end 'placed'
 
 	// startTrace turns the run log on for a compile traced to path and holds its trace, begun, answering the clock it began at;
 	// the log and the trace of a compile before it that is done again are dropped. Once the registry is closed it never answers,
@@ -169,7 +228,7 @@ export service Registry
 		// process with its own code before the order's.
 		self.unanswered.push(asked)
 		let exit = held.unwrap()
-		self.writtenExiting(self.handle, code: exit.code, lead: exit.lead, refused: refused)
+		self.writtenExiting(self.handle, ending: exit.ending, lead: exit.lead, refused: refused)
 		return
 	end 'traceWritten'
 
@@ -216,6 +275,7 @@ export service Registry
 
 	// close is an order's first step: no register or finish is answered after it. A process that finished its command first
 	// exits by that, and the order does nothing.
+	@policy Keep
 	export function close(mutates self)
 		if self.state != RegistryState.open then return
 		self.state = RegistryState.ordered
@@ -240,37 +300,40 @@ export service Registry
 	// removeAll closes the registry, removes every path that is registered and every hold, and is the entries that stayed.
 	export function removeAll(mutates self) returns StringArray
 		self.close()
-		var stuck = removedEvery(exchange(paths, value: StringArray.create(0)))
-		stuck.append(removedEvery(exchange(holds, value: StringArray.create(0))))
+		var stuck = removedEvery(exchange(paths, value: StringArray.create(0)), ordered: false)
+		stuck.append(removedEvery(exchange(holds, value: StringArray.create(0)), ordered: false))
 		return stuck
 	end 'removeAll'
 
 	// removeAllThenExit is the last message of a process that an order closed (close): it writes the trace that no one claimed,
-	// removes every path that is registered, names after lead each entry that stayed, and exits with code. The exit is made
-	// here, where the paths and the trace are, because the order may be taken on a service's green thread, which can await no
-	// reply. A trace the compile's own end is writing holds the exit until it is written (traceWritten). After a finish it does
-	// nothing.
+	// removes every path that is registered, names after lead each entry that stayed, and ends the process by ending (exitSettled). The
+	// exit is made here, where the paths and the trace are, because the order may be taken on a service's green thread, which can await
+	// no reply. A trace the compile's own end is writing holds the exit until it is written (traceWritten). After a finish it does
+	// nothing, and neither does a second one: the first decides how the process ends.
 	//
 	// A trace held is written by a message sent after the log stops (writeThenExit), never by this one: a task the order added
 	// starts only once its extendTrace is queued, so every task record the stop kept was made by a task whose extendTrace is
 	// queued ahead of that message, which lays the trace with it. This message may be queued before them.
-	export function removeAllThenExit(mutates self, code ExitCode, lead String)
+	@policy Keep
+	export function removeAllThenExit(mutates self, ending ProcessEnd, lead String)
 		match state 'state'
 			ordered then break
 			finished then return
 			open then panic("scratch.Registry.removeAllThenExit: the order did not close the registry first")
 		end 'state'
+		if self.exiting then return
+		self.exiting = true
 		match trace 'slot'
-			none then self.removeAllExiting(self.handle, code: code, lead: lead)
-			held(_) then stopThenWrite(self.handle, code: code, lead: lead, hold: orderHold)
-			claimed then self.heldExit = PendingExit.some(HeldExit.make(code, lead: lead))
+			none then self.removeAllExiting(self.handle, ending: ending, lead: lead)
+			held(_) then stopThenWrite(self.handle, ending: ending, lead: lead, hold: orderHold)
+			claimed then self.heldExit = PendingExit.some(HeldExit.make(ending, lead: lead))
 		end 'slot'
 	end 'removeAllThenExit'
 
 	// writeThenExit is the order's exit with a trace held, whose log removeAllThenExit stopped: it writes the trace, then removes
 	// and exits as removeAllThenExit does. A trace it cannot write is printed as its error, and turns a code of success into that
 	// of a compile with errors.
-	export function writeThenExit(mutates self, code ExitCode, lead String)
+	export function writeThenExit(mutates self, ending ProcessEnd, lead String)
 		var layout as timeline.TraceLayout
 		match consumes exchange(self.trace, value: TraceSlot.none) 'slot'
 			held(taken) then layout = taken
@@ -278,27 +341,26 @@ export service Registry
 			claimed then panic("scratch.Registry.writeThenExit: the trace was claimed after the order's close")
 		end 'slot'
 		try layout.writeStopped() otherwise (refusal) 'refused'
-			self.writtenExiting(self.handle, code: code, lead: lead, refused: Option.some(refusal))
+			self.writtenExiting(self.handle, ending: ending, lead: lead, refused: Option.some(refusal))
 			return
 		end 'refused'
-		self.writtenExiting(self.handle, code: code, lead: lead, refused: Option.none)
+		self.writtenExiting(self.handle, ending: ending, lead: lead, refused: Option.none)
 	end 'writeThenExit'
 
 	// writtenExiting removes and exits as removeAllExiting does once the trace's write ended, which refused is the refusal of:
-	// printed as the process's error, it fails a code of success (ast.refusedCode).
-	function writtenExiting(mutates self, registry Registry.handle, code ExitCode, lead String, consumes refused Option with ast.OutputRefusal)
-		var ended = code
+	// printed as the process's error, it fails a code of success (ProcessEnd.refusing).
+	function writtenExiting(mutates self, registry Registry.handle, ending ProcessEnd, lead String, consumes refused Option with ast.OutputRefusal)
+		var ended = ending.clone()
 		if refused.isSome() 'refused'
 			printError(refused.unwrap().line())
-			ended = ast.refusedCode(code)
+			ended = ending.refusing()
 		end 'refused'
-		self.removeAllExiting(registry, code: ended, lead: lead)
+		self.removeAllExiting(registry, ending: ended, lead: lead)
 	end 'writtenExiting'
 
-	function removeAllExiting(mutates self, registry Registry.handle, code ExitCode, lead String)
+	function removeAllExiting(mutates self, registry Registry.handle, ending ProcessEnd, lead String)
 		self.close()
-		printUnremoved(removedEvery(exchange(paths, value: StringArray.create(0))), lead: lead)
-		self.settleThenExit(registry, code: code, lead: lead)
+		self.settleThenExit(registry, ending: ending, lead: lead)
 	end 'removeAllExiting'
 end 'Registry'
 
@@ -306,10 +368,10 @@ end 'Registry'
 // trace and exits (Registry.writeThenExit). The send cannot fail: only a shutdown closes the registry's mailbox, its one
 // shutdown is main's after driver.run returns, and a run whose registry an order closed never returns (its finish is never
 // answered, and a command that reads its input as data ends in the order's exit).
-function stopThenWrite(registry Registry.handle, code ExitCode, lead String, hold Option with OrderHold)
+function stopThenWrite(registry Registry.handle, ending ProcessEnd, lead String, hold Option with OrderHold)
 	heldAtOrder(hold)
 	timeline.stopped()
-	try registry.writeThenExit(code, lead: lead.clone()) otherwise panic("scratch.Registry.removeAllThenExit: the registry ended before its exit")
+	try registry.writeThenExit(ending.clone(), lead: lead.clone()) otherwise panic("scratch.Registry.removeAllThenExit: the registry ended before its exit")
 end 'stopThenWrite'
 
 // heldAtOrder holds an order's exit, where hold says so, until a task that the compile's order added has ended (OrderHold).
@@ -409,23 +471,24 @@ typealias TraceStart = stdlib.Reply with Count
 
 typealias TraceStarts = Array with TraceStart
 
-// HeldExit is the exit an order asked for while the compile's own end wrote the trace.
+// HeldExit is an exit that waits: an order's, while the compile's own end writes the trace, or the process's, while it places its files.
 type HeldExit
-	var code as ExitCode
+	var ending as ProcessEnd
 	var lead as String
 
-	static function make(code ExitCode, lead String) returns HeldExit
-		return HeldExit{code: code, lead: lead.clone()}
+	static function make(ending ProcessEnd, lead String) returns HeldExit
+		return HeldExit{ending: ending.clone(), lead: lead.clone()}
 	end 'make'
 end 'HeldExit'
 
 typealias PendingExit = Option with HeldExit
 
-// removedEvery removes every path of paths and is the entries that stayed.
-function removedEvery(consumes paths StringArray) returns StringArray
+// removedEvery removes every path of paths, at an order's exit where ordered, and is the entries that stayed.
+function removedEvery(consumes paths StringArray, ordered bool) returns StringArray
 	var stuck = StringArray.create(0)
 	for path in paths 'paths'
-		for entry in project.removeAfterRun(FilePath.init(path)) 'stuck'
+		let at = FilePath.init(path)
+		for entry in project.removeAtOrder(at) if ordered else project.removeAfterRun(at) 'stuck'
 			stuck.push(entry.path.clone())
 		end 'stuck'
 	end 'paths'
@@ -447,18 +510,27 @@ export function ended(registry Registry.handle, code ExitCode, lead String)
 end 'ended'
 
 // Settler is a writer whose writes must be made before the process ends (the build cache's store). Its settle, a message, runs
-// after every write sent to it before, then answers registry's exitSettled with code and lead. A panic does not settle: it ends
+// after every write sent to it before, then answers registry's exitSettled with ending and lead. A panic does not settle: it ends
 // the process in the runtime's fatal door, which runs no more of the program, from any thread, the settler's own included, so a
 // write still unmade is lost. That is the design: a panic is an internal error, and the build cache's writes it loses are records
 // left unindexed, which a later compile reads as misses.
 export interface Settler
-	function settle(mutates self, registry Registry.handle, code ExitCode, lead String)
+	function settle(mutates self, registry Registry.handle, ending ProcessEnd, lead String)
 end 'Settler'
 
 // finished is a command's own end, which returns only where no order has closed registry first (Registry.finish).
 export function finished(registry Registry.handle)
 	_ = try await registry.finish() otherwise panic("scratch: the registry ended before the process")
 end 'finished'
+
+// placingBegun has the process's exit wait for the files that its caller places from here on (Registry.placing), and placingEnded no more.
+export function placingBegun(registry Registry.handle)
+	try registry.placing() otherwise panic("scratch: the registry ended before the process")
+end 'placingBegun'
+
+export function placingEnded(registry Registry.handle)
+	try registry.placed() otherwise panic("scratch: the registry ended before the process")
+end 'placingEnded'
 
 // registered registers path with registry (Registry) before its maker makes it.
 export function registered(registry Registry.handle, path String)

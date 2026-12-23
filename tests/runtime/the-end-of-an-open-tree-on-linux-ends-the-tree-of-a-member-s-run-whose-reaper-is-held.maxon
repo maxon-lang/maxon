@@ -1,0 +1,57 @@
+// The end of an open process's tree on Linux leaves a process that leads a session, as a detached child does, but a run's reaper, which
+// leads one too: a run that a member of the tree made is of the tree. The reaper would end its run's tree by itself once its program is
+// killed, but perhaps after the end has returned, and here never, since the test traces it and has stopped it. The program
+// that made the run is detached, so it is the root of a tree that no run of this program holds.
+// model-gap: files
+// with: runtime/members
+// with: runtime/runs
+// with: runtime/ends
+// with: runtime/reapers
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// deadline-ms: 60000
+//> the end is complete: true
+//> the member of the program's run has ended: true
+//> the run's reaper has ended: true
+
+let middleMode = "middle"
+
+let innerLine = "inner"
+
+let madeLine = "made"
+
+// middle makes a run and says so once it has started, which its reaper has left the session for.
+function middle(port String) returns ExitCode
+	_ = memberRun(innerLine, port: port)
+	heldByTest(port, line: madeLine)
+	greenSleep(memberWithinMs * nanosPerMilli)
+	return 0
+end 'middle'
+
+function main() returns ExitCode
+	if servedAsMember() then return 0
+	if streq(ownArgument(1), right: middleMode) then return middle(ownArgument(2))
+	if not schedPin() then panic("main cannot keep its thread")
+	let rendezvous = rendezvousOpen()
+	let middleOpen = selfStarted(middleMode, second: portOfRendezvous(rendezvous), third: "", flags: spawnFlagDetach)
+	let one = memberMet(rendezvous, step: "the program that made a run, or its run")
+	let other = memberMet(rendezvous, step: "the other of the two")
+	let inner = memberThatSaid(innerLine, one: one, other: other)
+	let made = memberThatSaid(madeLine, one: one, other: other)
+	let innerOpen = opened(memberPid(inner))
+	let reaper = parentOf(memberPid(inner))
+	let reaperOpen = opened(reaper)
+	reaperHeld(reaper)
+	print("the end is complete: {osProcessEndTree(middleOpen) == 0}\n")
+	print("the member of the program's run has ended: {openHasEnded(innerOpen)}\n")
+	print("the run's reaper has ended: {openHasEnded(reaperOpen)}\n")
+	_ = signalProcess(memberPid(inner), signal: killSignal)
+	reaperAwaited(reaper)
+	osProcessClose(reaperOpen)
+	osProcessClose(innerOpen)
+	osProcessClose(middleOpen)
+	memberLetGo(inner)
+	memberLetGo(made)
+	rendezvousClose(rendezvous)
+	schedUnpin()
+	return 0
+end 'main'

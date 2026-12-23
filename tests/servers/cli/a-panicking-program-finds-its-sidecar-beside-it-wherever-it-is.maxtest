@@ -10,6 +10,11 @@ let SpacedDirName = "a dïr"
 
 let RenamedStem = "renamed"
 
+// A path of more than this is past what Windows opens in its plain form (MAX_PATH).
+let LongPathBytes = 300
+
+let LongDirName = "a-directory-with-a-name-long-enough-that-a-few-of-its-kind-take-a-path-past-the-limit-of-windows"
+
 test 'a panicking program started by a relative path names its calls once it has left that path with its sidecar'
 	let staged = StagedPanic.built("cli-a-panicking-program-started-by-a-relative-path")
 	let started = try staged.program.relativeTo(staged.caseDir) otherwise panic("the program is below its case directory")
@@ -157,12 +162,29 @@ end 'a panicking program renamed without its sidecar writes its offsets alone'
 
 test 'a panicking program in a directory with a space and a letter outside ASCII names its calls'
 	let staged = StagedPanic.built("cli-a-panicking-program-in-a-spaced-directory")
-	let spaced = harness.stagingDir("{staged.caseDir.join(SpacedDirName).path}").join(staged.program.filename())
-	try File.rename(staged.program, to: spaced) otherwise panic("the gate could not run — could not move {staged.program.path} to {spaced.path}")
-	try File.rename(staged.sidecar(), to: harness.debugInfoBeside(spaced)) otherwise panic("the gate could not run — could not move the sidecar beside {spaced.path}")
+	let spaced = movedInto(staged, dir: staged.caseDir.join(SpacedDirName))
 	try staged.expectNamed(staged.run(StringArray.create(0), executable: spaced), what: "a program in a directory named `{SpacedDirName}`")
 	staged.discard()
 end 'a panicking program in a directory with a space and a letter outside ASCII names its calls'
+
+test 'a panicking program whose path is longer than 300 bytes names its calls'
+	let staged = StagedPanic.built("cli-a-panicking-program-with-a-long-path")
+	var deep = staged.caseDir.clone()
+	while deep.path.byteLength() <= LongPathBytes 'deeper'
+		deep = deep.join(LongDirName)
+	end 'deeper'
+	let moved = movedInto(staged, dir: deep)
+	try staged.expectNamed(staged.run(StringArray.create(0), executable: moved), what: "a program whose path is {moved.path.byteLength()} bytes")
+	staged.discard()
+end 'a panicking program whose path is longer than 300 bytes names its calls'
+
+// movedInto moves the program and its sidecar into a directory, which it makes, and is where the program is then.
+function movedInto(staged StagedPanic, dir FilePath) returns FilePath
+	let moved = harness.stagingDir("{dir.path}").join(staged.program.filename())
+	try File.rename(staged.program, to: moved) otherwise panic("the gate could not run — could not move {staged.program.path} to {moved.path}")
+	try File.rename(staged.sidecar(), to: harness.debugInfoBeside(moved)) otherwise panic("the gate could not run — could not move the sidecar beside {moved.path}")
+	return moved
+end 'movedInto'
 
 // renamedIn is another name for the program, in its own directory.
 function renamedIn(staged StagedPanic) returns FilePath

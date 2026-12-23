@@ -1,0 +1,20 @@
+#if os(macOS)
+	// The anchor of a run leads its group, so the group's id is the anchor's: a child that stops its whole group stops the anchor too, which
+	// no process can ignore, and here the child stops the anchor alone. The program resumes it as it asks for the terminal back.
+	let StoppingScript = "echo ready; anchor=$(ps -o pgid= -p $$ | tr -d ' '); case \"$anchor\" in ''|0|1|*[!0-9]*) echo 'no anchor'; exit 3;; esac; if [ \"$anchor\" = $$ ]; then echo 'it leads its group'; exit 4; fi; kill -STOP \"$anchor\"; exit 0"
+
+	// AnchorAnswerMostMs is less than half the bound of the program's wait for an anchor that does not answer.
+	let AnchorAnswerMostMs = 4000
+
+	test 'a child that stops the anchor of its run does not hold the end of the run'
+		let staged = RunnerCase.make("terminal-stopped-anchor")
+		var terminal = staged.reading(SharedInput, script: StoppingScript)
+		try terminal.shows(ReadyText)
+		let begun = Clock.nowMs()
+		try terminal.shows(RunEndedText)
+		let took = Clock.nowMs() - begun
+		_ = try terminal.ended()
+		try Expect.isTrue(took < AnchorAnswerMostMs, message: "the run of a child that stopped its anchor ended {took} ms after the child was ready, want less than {AnchorAnswerMostMs}")
+		staged.discard()
+	end 'a child that stops the anchor of its run does not hold the end of the run'
+#endif

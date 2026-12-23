@@ -118,7 +118,8 @@ Windows, `was killed by signal 11 (segmentation violation)` elsewhere. A program
 `0xc0000142` or `0xc000013a`, which the system gives a program whose console went away or that Ctrl-C ended; elsewhere a kill by
 SIGKILL, SIGTERM, SIGHUP or SIGINT) did nothing wrong and is refused as `error: <file> was ended from outside before it described a
 build: exit code -1073741502 (0xc0000142 DLL initialization failed)` or `signal 9 (kill)`, with exit code 1. A task keeps its own exit
-code in both cases.
+code in both cases. Where a task's or a target's program has the command's standard input and SIGINT, SIGTERM or SIGHUP ends it, the
+command ends by that signal in place of either ([A program that a command runs](/docs/cli/#a-program-that-a-command-runs)).
 
 | Call | Meaning |
 |---|---|

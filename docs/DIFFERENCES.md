@@ -1191,7 +1191,9 @@
   `StreamingSubprocess.endTree`'s alone (its kill refused and no wait saw the child end, or the child released), never `killTree`'s. **Linux and macOS: success means that every process FOUND was
   ended, not that no descendant remains.** On Linux the shape that escapes: root, then a middle process that has exited, then a
   grandchild that was re-parented to init: it is ended only if it is in a process group that the root leads, and otherwise it is
-  left running and the answer is still `ended`; session leaders (`setsid`, a detached start) are exempt there. On macOS the tree is
+  left running and the answer is still `ended`. Under a root that is the child of a run of a Maxon program that grandchild is
+  re-parented to the run's reaper instead, and is of the tree where it is of the root's session. Session leaders (`setsid`, a
+  detached start) are exempt there, the reaper of a run made inside the tree excepted. On macOS the tree is
   the root and the live members of the process group it leads, while it holds that group, so every descendant in another group
   is left. On both the group's kill ends every member of the group, a process placed in it that does not descend from the root
   included, and a tree whose root has ended can no longer be found: `notFound`. **Windows**: the orphans of an ended root are still found (an
@@ -1456,7 +1458,10 @@
   `processOpen` already gives `-2` for another user's process, so a user
   meets the refusal there at the open), `-3` where it failed (its error is the last failure's) and `-4`
   for a number that the host has no signal for (Windows gives the kill, 9, which ends the process with the exit code 1 as
-  `TerminateProcess(…, 1)` does, and no other). Linux sends it with `pidfd_send_signal` on the pidfd of the open (`linuxSysPidfdSendSignal`,
+  `TerminateProcess(…, 1)` does, and no other). On Linux and macOS every signal the runtime sends goes through `signalProcess`,
+  which takes one process, or `signalGroup`, which takes one group: both refuse 0, any word that is no id, and for a group that
+  of process 1, before the system is asked, since `kill` takes such a word for the caller's own group or for every process. Linux
+  sends it with `pidfd_send_signal` on the pidfd of the open (`linuxSysPidfdSendSignal`,
   kernel 5.1, an `abi.tsv` const and no import), which names the process exactly, so that no process that took its id is signalled; a
   Linux with no pidfd signals by id once `/proc/<pid>/stat` gives the start time the open kept, a window of microseconds (the reuse of an
   id needs the kernel's counter to wrap in it), as Go's fallback does. **macOS has no pidfd and signals by id**: the call asks whether the
@@ -1477,10 +1482,14 @@
   listing of every process a round, indexed by parent), round after round and each stopped as found until a round finds
   none, then killed newest first, the root last with the process group it leads
   where it leads one (a kill of every member of the group, a process
-  placed in it that does not descend from the root included), and waited for, then walked again after the kills until a round finds
+  placed in it that does not descend from the root included; the group of process 1 has no signal, so a root that is it is signalled
+  alone), and waited for, then walked again after the kills until a round finds
   none, for what a fork that raced a stop made; there is no cap on the rounds, and an end that has not finished by the bound fails; a
-  descendant that leads a session of its own (`setsid`, a detached start) is exempt and so is what is below it, and a process whose
-  parent had ended before the end began is init's and no part of it. A process the listing names is a member only once it is
+  descendant that leads a session of its own (`setsid`, a detached start) is exempt and so is what is below it, but a run's
+  reaper, which leads one while its run is of the tree; and a process whose parent had ended before the end began is init's and no
+  part of it, but where the root is the child of a run (`isRunChild`, by the id that the reaper writes into its own arguments):
+  the run's reaper adopted it, and the end passes through that reaper (`endRooted`) and takes its other children of the root's
+  session. A process the listing names is a member only once it is
   opened (the pidfd and start time: `memberOpen`), is the child of a member that is alive (its parent by `/proc/<pid>/stat`, and
   started no earlier than the parent) and that parent has not ended since; it is then stopped, killed and waited for by that
   identity, so that an id taken meanwhile is never signalled. On macOS it is the process, stopped first, by its own identity, and
@@ -1498,7 +1507,8 @@
   root's middle process has exited** (root, then a middle process that exited, then its child re-parented to init or launchd): the
   members of a process group that the root leads are ended with its group kill, and a process that is in no such group is not linked
   (its parent is 1) and is left, because the host keeps no record of a process's tree beyond its parents and this end has no
-  reaper to hold it (a cgroup is out of scope). The tree of a run's child is not this one: a run on Linux has a reaper, the
+  reaper to hold it (a cgroup is out of scope), but on Linux under the child of a run, as above. The tree of a run's child, as a
+  deadline ends it, is not this one: a run on Linux has a reaper, the
   subreaper that every process of the run's tree descends from whatever became of its parents (the run's tree, below). The
   windows that remain are the host's: a kill by id where
   Linux has no pidfd and on macOS (microseconds after the identity was read, the counter of ids having to wrap in them), and the
@@ -1542,7 +1552,7 @@
   proc_bsdinfo macOS refuses to the user but whose unique id and parent's (flavor 17) read, so it is opened by those (`hostMemberOpen`)
   and ended; on Linux `pidfd_open` and `/proc/<pid>/stat` are open to the user whatever the process is, so no child is out of reach.
   A run child whose shell exits at once, leaving a process behind in its group (`sleep 151 & echo $!`), is reached
-  through the run's group, which the run's anchor holds, a zombie too. The orphans a
+  on macOS through the run's group, which the run's anchor holds, a zombie too. The orphans a
   Linux subreaper waits for (`reapAdoptedOrphans`) are waited for by id, which is
   safe: an ended child that only that wait takes holds its id until it is taken. The windows that remain are those of the tree end:
   a signal by id where Linux has no pidfd and on macOS (microseconds after the identity was read). Windows already acts by handle:
@@ -1566,7 +1576,16 @@
   lowest and gives its number, or `0` where the milliseconds (0 for none) passed first, `-1` where the coroutine was cancelled;
   `interruptTake(watch)` takes every pending signal and gives their set; `interruptRearm(watch, record)` arms the watch with a fresh
   record, posted at once where a signal is pending (a record it was armed with, or posted and not started, is dropped);
-  `interruptCancel(watch)` ends the watch and returns nothing: it is off the hub's list before it returns, so nothing is given to
+  `__Builtins.interruptIgnored(signal)` says
+  whether the action of the host's signal is to ignore it, Go's `signal.Ignored` (false on Windows, which has no such action, and
+  under the interpreter), `__Builtins.interruptShared(signal)` says whether the signal of a terminal's key that has come to this
+  process came to the child of its last run too, asked once for each that came (on Linux where the child was there by then, but for a
+  hangup of the terminal whose session the process leads, which comes to the leader alone; on macOS, where a run's child is in a group
+  of its own, where the anchor that relays a signal to this process noted it first: `runtime/macos_terminal.maxon`; always on Windows), and
+  `__Builtins.dieOfSignal(signal)` ends the process by the signal, Go's `dieFromSignal`, whatever
+  watches or ignores it (Windows panics). The three are the compiler's alone, by which `execute` and `run` leave their signals to
+  their program (CLI_REFERENCE.md, "A program that a command runs"): no library call gives any of them to a program. Go's `go run`
+  waits for its program too, but exits 1 after an interrupt and passes no other signal on. `interruptCancel(watch)` ends the watch and returns nothing: it is off the hub's list before it returns, so nothing is given to
   it or posted after (Go's `Stop`), and a message armed, or posted and not started, is dropped. **Nothing is installed until the
   first watch of a signal**: a program that watches nothing keeps the system's default and dies by the signal, as it did; the first
   watch makes `rt.interruptHandler` (a stub of the back end, `maxon-bin/backend/interrupt.maxon`) the signal's action with the preemption
@@ -1575,7 +1594,7 @@
   its default action where that default ignores it (SIGWINCH, SIGCONT, and on macOS SIGIO and SIGINFO): its handler stays after the
   last cancel and drops what comes, since giving such a signal its default back while it comes can kill a process of many threads on
   macOS, and Go keeps its handler for such signals; an exec gives a caught signal its default, so a child sees no difference for
-  these (SIGHUP and SIGINT in a child are below). A signal whose default ends the process gets its action back, so a program that
+  these (the signals that a child may keep ignored are below). A signal whose default ends the process gets its action back, so a program that
   cancels its watch is ended by the next Ctrl-C again. The
   handler runs on whatever thread the system chose, one that is not the runtime's among them, so it reaches the hub through
   `rt.mainContext`, whose word of the handler's address the entry writes (`contextInterruptHandlerOffset`, the main context's word of
@@ -1591,10 +1610,13 @@
   whose number a watch has, leaving the others to the system's default; a child started in a process group of its own has Ctrl-C
   disabled by the system, and a watch does not enable it again (the system's rule: `CREATE_NEW_PROCESS_GROUP` disables Ctrl-C for
   the group; a watch only adds a handler and leaves that setting alone, as Go does), so only Ctrl-Break reaches it. A POSIX child of a
-  run starts with the default action of every signal but SIGHUP and SIGINT (the Linux child gives them their default before its
-  `execve`, so the handler never runs in the child on the parent's memory; macOS's spawn has `POSIX_SPAWN_SETSIGDEF`). SIGHUP and
-  SIGINT keep an ignore that the parent has while nothing watches them, and a watched one, which is caught, reaches the child as its
-  default, even where the program was started with it ignored. `processConsoleBreak(handle)` sends Ctrl-Break to the process group
+  run starts with the default action of every signal but SIGHUP, SIGINT, SIGTERM, SIGTSTP, SIGTTIN and SIGTTOU (the Linux child gives
+  the others their default before its `execve`, so the handler never runs in the child on the parent's memory; macOS's spawn has
+  `POSIX_SPAWN_SETSIGDEF`). These six keep an ignore that the parent has while nothing watches them, and a watched one, which is
+  caught, reaches the child as its default, even where the program was started with it ignored. **It differs from Go** in SIGTERM
+  alone, whose ignore Go's runtime replaces with its handler as it starts, so that a child of a Go program has the default: a
+  Maxon program started with SIGTERM ignored goes on ignoring it (below), and so does what it starts. SIGQUIT is given its default,
+  as in Go, since the runtime of every Maxon program and of every Go program takes it. `processConsoleBreak(handle)` sends Ctrl-Break to the process group
   whose id is the open process's id, where the process was started in a group of its own (`CREATE_NEW_PROCESS_GROUP`) on this
   console, and to every process in it that shares this console (`GenerateConsoleCtrlEvent`); the system gives `0` where it took the
   event and `1` where it did not (for example a process that leads no group or has no console of this program's), and the runtime
@@ -1617,7 +1639,8 @@
   `entryBlockMake` keeps in the scheduler's record, with the gate and tail of the service an armed record posts to and, for an
   entry that waits for a process to end, what a look that waits for nothing finds of the process (`dumpWatched`: on Windows the
   handle its wait packet is tied to and the exit time `GetProcessTimes` gives; on Linux a zero-timeout `ppoll` of its pidfd or its
-  reaper's relay; on macOS `proc_pidinfo` of a child's pid or a `poll` of an open process's kqueue), and the calls of
+  reaper's relay; on macOS `proc_pidinfo` of a child's pid or a `poll` of an open process's kqueue; the entry of a wait for a
+  Linux run's tree is of a kind of its own, and says whether the relay holds a word of the reaper), and the calls of
   every green thread that has not finished, each that waits with how long since it parked (`greenParkedAtOffset`, Go's
   `g.waitsince`, which Go's traceback prints as minutes; here nanoseconds, from the scheduler's clock that the monitor writes each
   round and a park copies, as Go's mark copies `work.tstart`), as Go's `tracebackothers`, walked along the frame pointers from its switch record, or
@@ -2499,7 +2522,9 @@
   and held open by the process, which keeps it out of every walk of a tree by parent (`killTree`), and it stays in the run's outer
   job and ends with the run's tree, its deadline and `endTree`, as `Process.endDescendants` ends a detached descendant. **On Linux
   a run has a reaper**: the program's image started again from the clone child that the launch makes (an `execve` of
-  `/proc/self/exe`), which sets `PR_SET_CHILD_SUBREAPER`, starts the child as the launch did (the child leads a group of its own),
+  `/proc/self/exe`), which sets `PR_SET_CHILD_SUBREAPER`, starts the child as the launch did, born in the program's process group as Go's `os/exec`
+  leaves a child, then leaves that group for a session of its own (`setsid`, every signal kept blocked in it)
+  before it reports the start, writes the child's id into a reserved argument of its own,
   and watches the program's pidfd, so that when the program ends, however it ends, it ends the tree as an end does and then exits. Every process the child
   starts is a descendant of the reaper whatever became of its parents, and an end walks down from the reaper (the children of each
   member, `/proc/<pid>/task/<tid>/children`, as `Process.endDescendants` walks), opens each member by its pidfd and start time, and
@@ -2541,6 +2566,15 @@
   kills, lists the held groups again and repeats until each lists no live member other than its holders, within five seconds of its first kills, and
   then answers that the tree was not ended: a child that a stopped member was forking is in neither a listing nor the group's kill
   while the kernel creates it, and the held group keeps its id until the child is listed, which the end's next look then reaches.
+  **A child that a run starts is in its starter's terminal job, and only a detached child leaves it.** On Linux it is in the
+  starter's process group, Go's default, so it reads the terminal whenever the starter may, and the signals of the terminal's keys
+  reach both. On macOS, where the run's group is the tree, the group is lent the terminal for a child whose standard input is the
+  starter's terminal, with the run's anchor as the broker (`runtime/macos_terminal.maxon`): it puts the run's group in front before
+  the child starts where the starter's group is in front, passes the signals of the terminal on to the starter's group, gives the
+  terminal back as the child ends, as a key stops the job or once the starter has ended, and resumes the run as the shell resumes
+  the job. In the start pipe's place such an anchor has a socket, which the program keeps until the child has ended. Go's
+  `SysProcAttr.Foreground` is the model of the lend; Go takes nothing back, passes no key on and resumes nothing. A child with any
+  other standard input is lent nothing there.
   **A process that leaves its group is outside the tree**, as macOS has no subreaper and every name the kernel keeps for a process
   past its parent's end (its group, its session, its parent unique id) is one the process can leave by its own act: one that leads
   a group or a session of its own (`setsid`, `setpgid`, a detach made inside the tree, the child of a nested Maxon run, which leads
@@ -2552,7 +2586,9 @@
   scheduler, leads
   the run's group, which the child joins, reads a pipe from the program and writes to the null device, and when the pipe ends (the
   program has ended, however it ended) ends its group by the loop of a run's end and exits; it also exits once the start pipe has
-  ended (the program closes it once the child's spawn has returned) and its group has no live member but itself. It is ended with its group, and is answered by no end, as a Linux reaper is not. A run's end watches the child's end through the dump grace without reaping it, then
+  ended (the program closes it once the child's spawn has returned, or, for a broker of the terminal, once the child has ended) and
+  its group has no live member but itself. It ignores every signal but those of its own faults, so that a `kill 0` of the child
+  leaves it to end the tree. It is ended with its group, and is answered by no end, as a Linux reaper is not. A run's end watches the child's end through the dump grace without reaping it, then
   stops, kills and waits for every member, and reaps the child last (`runTreeEnded`). A start whose child ran but whose exit the
   kqueue refused to watch ends the child's tree by that one end and reaps it (`endAndReap`), then fails: `spawnFailed` where the end
   finished, and where it did not the runtime's -3, which the library throws as `treeNotEnded` with the cause
@@ -2649,9 +2685,8 @@
   `subprocessSendSignal` stay absent as built-ins, as in maxon, whose compiler does not provide them and whose library and spec tests
   call neither, and the bare `subp*` names stay unprovided; what ends or signals a process of any id is the rows `processSignal` and
   `processEndTree` below (`ProcessHandle.signal`, `kill` and `killTree`, which the library gives, a departure from maxon, which has
-  no handle of a process that is not its child: "Where it differs from Maxon"). On Windows and Linux a tree end reaches the processes
-  below each member of the child's group, as maxon's walks the session, so a member's own child that leads a group of its own is
-  ended too; on macOS the tree is the groups the run holds, and that child is left.
+  no handle of a process that is not its child: "Where it differs from Maxon"). On Windows and Linux a tree end reaches every process
+  the child started and theirs, as maxon's walks the session, so one that leads a group of its own is ended too; on macOS the tree is the groups the run holds, and that child is left.
   The pumps over a streaming child are maxon's `helpers/stream/childPump.maxon`, `stdinFeed.maxon`, `childRun.maxon` and
   `streamCapture.maxon`, written by hand in the module (`childPump.maxon`, `stdinFeed.maxon`, `childRun.maxon`,
   `streamCapture.maxon` of `stdlib/system/subprocess`; not converted, so not in `stdlib/files.txt`): `ChildPump` (`of`, `next`,

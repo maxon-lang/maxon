@@ -121,12 +121,12 @@ end 'profileWriteWord'
 // systems alone.
 #if os(Windows) or os(Linux) or os(macOS)
 	// osProcessSignal sends a POSIX signal to a process and gives 1 where the system took it, else 0, as maxon's
-	// debugProcessSignal does.
+	// debugProcessSignal does. The id is the caller's word, so one that is no process's is refused as a process that is not there.
 	function osProcessSignal(pid Count, signal Count) returns Count
 		#if os(Windows)
 			panic("a POSIX signal was asked of Windows, which has none")
 		#else
-			if failed(signalProcess(pid, signal: signal)) then return 0
+			if not isProcessId(pid) or failed(signalProcess(pid, signal: signal)) then return 0
 			return 1
 		#endif
 	end 'osProcessSignal'
@@ -304,8 +304,8 @@ end 'profileWriteWord'
 		#endif
 	end 'traceeRead'
 
-	// traceAwait waits at most a1 milliseconds for a traced thread to report, polling wait4 on the id a2 (a thread's id, and a
-	// negative one for a process's group), and gives the thread that reported, its status in the word at a0, or 0 where none did.
+	// traceAwait waits at most a1 milliseconds for a traced thread to report, polling wait4 on the id a2 (a thread's id, or a process's
+	// negated, any of whose threads may report), and gives the thread that reported, its status in the word at a0, or 0 where none did.
 	function traceAwait(a0 Count, a1 Count, a2 Count) returns Count
 		#if os(Linux)
 			let deadline = __Raw.wrappingAdd(monotonicNanos(), right: try a1 * nanosPerMilli otherwise panic("a wait for a traced thread past the clock"))
@@ -336,10 +336,32 @@ end 'profileWriteWord'
 
 		// tracedLooked is the look of traceAwait, which a refusal of the wait ends as a report does: none will come.
 		function tracedLooked(wait Count) returns Count
-			let reporter = __Raw.syscall4(linuxSysWait4, arg1: __Raw.loadWord(wait, offset: tracedIdOffset), arg2: __Raw.loadWord(wait, offset: tracedStatusAtOffset), arg3: traceWaitOptions, arg4: 0)
+			let id = __Raw.loadWord(wait, offset: tracedIdOffset)
+			let status = __Raw.loadWord(wait, offset: tracedStatusAtOffset)
+			let reporter = anyThreadReported(__Raw.wrappingSub(0, right: id), status: status) if isNegative(id, unsigned: false) else tracedReported(id, status: status)
 			__Raw.storeWord(wait, offset: tracedReporterOffset, value: reporter)
 			return unset if reporter == 0 else set
 		end 'tracedLooked'
+
+		function tracedReported(tid Count, status Count) returns Count
+			return __Raw.syscall4(linuxSysWait4, arg1: tid, arg2: status, arg3: traceWaitOptions, arg4: 0)
+		end 'tracedReported'
+
+		// anyThreadReported is the thread of a process whose report a wait4 gave, its status at an address, 0 where none has one, and
+		// -errno where none is traced: each is asked by its own id, since the process is in the group of the program that started it, as
+		// other children of the tracer are, whose ends are none of the trace's to take.
+		function anyThreadReported(pid Count, status Count) returns Count
+			let tids = taskIdsOf(pid)
+			if tids == noBox then return tracedReported(pid, status: status)
+			var reporter = __Raw.wrappingSub(0, right: linuxEchild)
+			for i in 0 upto idsCount(tids) 'threads'
+				let answered = tracedReported(__Raw.loadWord(idsAt(tids, index: i, each: wordBytes), offset: 0), status: status)
+				if not failed(answered) then reporter = answered
+				if not failed(answered) and answered != 0 then break
+			end 'threads'
+			freeUncounted(tids)
+			return reporter
+		end 'anyThreadReported'
 	#endif
 
 	// traceThreadSignal sends the signal a2 to the thread a1 of the process a0 (tgkill), 1 where it succeeded and 0 where it failed.

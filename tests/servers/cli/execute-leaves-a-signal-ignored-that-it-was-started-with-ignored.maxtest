@@ -1,0 +1,39 @@
+// `nohup` and a shell's `trap` start a program with a signal ignored, which is to end neither the compiler nor the program that it runs.
+
+#if not os(Windows)
+	let IgnoredCaseDirName = "cli-execute-started-with-signals-ignored"
+
+	let IgnoringScript = "trap '' INT HUP TERM; exec \"$@\""
+
+	let UntoldExitCode = 9 as ExitCode
+
+	test 'a signal ignored since the start of execute ends neither it nor its program'
+		let what = "`maxon execute` started with SIGINT, SIGHUP and SIGTERM ignored"
+		var meeting = harness.Rendezvous.open()
+		var statements = harness.OwnIdentityStatements.clone()
+		statements.append(["let letGo = cameTo(\"{meeting.port()}\", said: ownIdentity, held: true)", "return {UntoldExitCode} if letGo else 1"])
+		let program = "{harness.sourceText([harness.functionSource("main", statements: statements), "", harness.cameToSource()])}\n"
+		let staged = harness.CommandCase.stagedProgram(IgnoredCaseDirName, program: program)
+		let arguments = ["-c", IgnoringScript, "ignoring", "{harness.testedCompilerPath().path}", harness.ExecuteCommandName, "{staged.tree.join(harness.StagedProgramFileName).path}"]
+		var compiler = harness.spawnServer(try FilePath.from("/bin/sh") otherwise panic("a path with no NUL"), arguments: arguments, environment: staged.environment(), what: what)
+		let identity = harness.toldIdentity(compiler, meeting: meeting, what: what)
+		let running = try identity.open() otherwise panic("{what}: its program could not be opened")
+		for signal in [Signal.interrupt, Signal.hangup, Signal.terminate] 'signals'
+			// The terminal gives a key's signal to both.
+			try compiler.signal(signal) otherwise panic("{what} could not be sent {signal}")
+			try running.signal(signal) otherwise panic("{what}: its program could not be sent {signal}")
+		end 'signals'
+		running.close()
+		meeting.letGo()
+		let code = try compiler.wait(WaitDeadline.within(harness.OrderBoundMs)) otherwise (e) 'unended'
+			_ = compiler.endTree()
+			panic("{what} did not exit: {e.displayReason()}")
+		end 'unended'
+		meeting.close()
+		let errors = harness.serverErrors(compiler)
+		compiler.release()
+		try Expect.equal(code, expected: UntoldExitCode as ExitInt, message: "{what} ends with its program's code. It wrote to stderr: {errors}")
+		try staged.expectTemporaryAreaEmpty(what)
+		staged.discard()
+	end 'a signal ignored since the start of execute ends neither it nor its program'
+#endif

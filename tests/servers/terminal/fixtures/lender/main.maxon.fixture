@@ -1,0 +1,122 @@
+// A program at a terminal that shares its input with its runs, and reads the terminal itself once they are over, with nothing between:
+// `lender <mode>`, each mode a way for a run to end. The children are shells, which say when they are ready for a line.
+
+let ModeAt = 1
+
+// ArgumentAt is where a mode has an argument: `fifo` a pipe's path, and `nested` the program that it runs, whose mode follows it.
+let ArgumentAt = 2
+
+let NestedModeAt = 3
+
+let ReadingScript = "echo \"$0 ready\"; read -r line; echo \"$0 read $line\""
+
+// HeldScript reads a line and then the next, which never comes.
+let HeldScript = "echo \"$0 ready\"; read -r line; echo \"$0 read $line\" >&2; echo read; read -r line"
+
+// killingScript reads a line and kills this program, whose id the system gave it: no word of a shell's stands in for the id. It reads
+// no more, since on Linux the next line may be its own to take until the run's tree has ended, and goes on until then.
+function killingScript() returns String
+	return "echo \"$0 ready\"; read -r line; echo \"$0 read $line\"; kill -9 {Process.id()}; exec sleep 600"
+end 'killingScript'
+
+// PipeScript waits for a line of the pipe that its argument names, and uses no terminal meanwhile.
+let PipeScript = "echo \"$0 ready\"; read -r line <\"$1\"; echo \"$0 heard $line\""
+
+// IdleScript ends by the signal that a key sends it.
+let IdleScript = "echo \"$0 ready\"; while :; do sleep 600; done"
+
+let ShortestDeadlineMs = 1
+
+// started starts a program that shares this one's terminal.
+function started(program Executable, arguments StringArray, output StreamingOutput = StreamingOutput.inherit, directory WorkingDirectory = WorkingDirectory.inherit) returns StreamingSubprocess throws MxSubprocessError
+	return try StreamingSubprocess.spawnTraceable(program, arguments: arguments, workingDirectory: directory, environment: Environment.inherit, traced: false, standardInput: StreamingInput.inherit, standardOutput: output, standardError: StreamingErrorOutput.inherit)
+end 'started'
+
+function lenderRun(program String, mode String) returns StreamingSubprocess
+	return try started(Executable.name(program.clone()), arguments: [mode.clone()].clone()) otherwise (e) 'unstarted'
+		panic("the nested run did not start: {e}")
+	end 'unstarted'
+end 'lenderRun'
+
+function shellWords(script String, name String, own String = "") returns StringArray
+	return ["-c", script.clone(), name.clone(), own.clone()].clone()
+end 'shellWords'
+
+function run(script String, name String, own String = "", output StreamingOutput = StreamingOutput.inherit) returns StreamingSubprocess
+	return try started(Executable.name("sh"), arguments: shellWords(script, name: name, own: own), output: output) otherwise (e) 'unstarted'
+		panic("the run did not start: {e}")
+	end 'unstarted'
+end 'run'
+
+function finished(consumes child StreamingSubprocess)
+	var running = child
+	_ = try running.wait() otherwise (e) 'unended'
+		panic("the run was not waited for: {e}")
+	end 'unended'
+	running.release()
+end 'finished'
+
+function endsLate(mutates child StreamingSubprocess) returns bool
+	_ = try child.wait(WaitDeadline.within(ShortestDeadlineMs)) otherwise (e) 'late'
+		match e 'e'
+			timeout then return true
+			default panic("the wait past its deadline failed with {e.displayReason()}")
+		end 'e'
+	end 'late'
+	return false
+end 'endsLate'
+
+// lateRun ends its child by the deadline of a wait that begins once the child has read its line and reads on.
+function lateRun()
+	var child = run(HeldScript, name: "the child", output: StreamingOutput.pipe)
+	var said = try child.takeStdout() otherwise panic("the child's output is a pipe")
+	for line in 0 upto 2 'lines'
+		_ = try said.readLine() otherwise panic("the child's output could not be read")
+		if line == 0 then print("the child ready\n")
+	end 'lines'
+	if not endsLate(child) then panic("a child that reads on ended by itself")
+	child.release()
+end 'lateRun'
+
+function missedRun()
+	var child = try started(Executable.name("sh"), arguments: shellWords(ReadingScript, name: "the child"), directory: WorkingDirectory.at(try FilePath.from("/no/such/directory") otherwise panic("a path with no NUL"))) otherwise return
+	child.release()
+	panic("a run started in a directory that is not there")
+end 'missedRun'
+
+// readsItself reads the terminal as the program, in front of it again.
+function readsItself()
+	print("the program ready\n")
+	var input = Console.stdin()
+	let line = try input.readLine() otherwise panic("the program could not read its terminal")
+	let text = match line 'line'
+		line(typed) gives typed.clone()
+		ended gives "nothing: its terminal has ended"
+	end 'line'
+	print("the program read {text}\n")
+end 'readsItself'
+
+function argumentAt(at ElementIndex) returns String
+	return (try CommandLine.args().get(at) otherwise panic("this mode takes an argument")).clone()
+end 'argumentAt'
+
+function main() returns ExitCode
+	let words = CommandLine.args()
+	if words.count() <= ModeAt then panic("the lender takes a mode")
+	let mode = words.get(ModeAt).clone()
+	if mode == "ended" then finished(run(ReadingScript, name: "the child"))
+	if mode == "late" then lateRun()
+	if mode == "missed" then missedRun()
+	if mode == "two" 'two'
+		let first = run(ReadingScript, name: "one child")
+		let second = run(ReadingScript, name: "another child")
+		finished(first)
+		finished(second)
+	end 'two'
+	if mode == "killed" then finished(run(killingScript(), name: "the child"))
+	if mode == "fifo" then finished(run(PipeScript, name: "the child", own: argumentAt(ArgumentAt)))
+	if mode == "idle" then finished(run(IdleScript, name: "the child"))
+	if mode == "nested" then finished(lenderRun(argumentAt(ArgumentAt), mode: argumentAt(NestedModeAt)))
+	readsItself()
+	return 0
+end 'main'

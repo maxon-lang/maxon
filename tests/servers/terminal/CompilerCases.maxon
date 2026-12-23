@@ -1,0 +1,153 @@
+// The cases of the compiler at a terminal, with a program that it compiles and runs there.
+
+#if not os(Windows)
+	let CompilerVariable = "MAXON"
+
+	let ProgramExitCode = 5
+
+	// ReaderSource reads a line of its standard input, WatcherSource waits for Ctrl-C and works on for a moment, and SleeperSource sleeps.
+	let ReaderSource = "function main() returns ExitCode\n\tprint(\"ready\\n\")\n\tvar input = Console.stdin()\n\tlet read = try input.readLine() otherwise return 2\n\tlet line = match read 'read'\n\t\tline(text) gives text.clone()\n\t\tended gives \"nothing\"\n\tend 'read'\n\tprint(\"it read \{line\}\\n\")\n\treturn 0\nend 'main'\n"
+
+	let WatcherSource = "function main() returns ExitCode\n\tvar watch = try InterruptWatch.watch([Signal.interrupt]) otherwise return 2\n\tprint(\"ready\\n\")\n\t_ = watch.next()\n\twatch.cancel()\n\tsleep(300)\n\tprint(\"it worked on\\n\")\n\treturn 5\nend 'main'\n"
+
+	let SleeperSource = "function main() returns ExitCode\n\tprint(\"ready\\n\")\n\tsleep(600000)\n\treturn 0\nend 'main'\n"
+
+	// CounterSource counts the interrupts that one Ctrl-C gives it.
+	let CounterSource = "function main() returns ExitCode\n\tvar watch = try InterruptWatch.watch([Signal.interrupt]) otherwise return 2\n\tprint(\"ready\\n\")\n\t_ = watch.next()\n\tprint(\"it was told once\\n\")\n\tlet again = match watch.next(WaitDeadline.within(500)) 'again'\n\t\tvalue(_) gives true\n\t\tended gives false\n\t\tunsupported gives false\n\t\tdenied gives false\n\tend 'again'\n\twatch.cancel()\n\tprint(\"it was told again\\n\" if again else \"it was told no more\\n\")\n\treturn 5\nend 'main'\n"
+
+	let ToldOnceText = "it was told once"
+
+	let ToldNoMoreText = "it was told no more"
+
+	// NestingSource runs `maxon execute` of InnerFileName at its own terminal, and BehindSource a child that has no share in it.
+	let NestingSource = "function runsInner(path FilePath) returns ExitCode\n\tvar run = try StreamingSubprocess.spawnTraceable(Executable.path(path.clone()), arguments: [\"execute\", \"inner.maxon\"], workingDirectory: WorkingDirectory.inherit, environment: Environment.inherit, traced: false, standardInput: StreamingInput.inherit, standardOutput: StreamingOutput.inherit, standardError: StreamingErrorOutput.inherit) otherwise return 3\n\tlet code = try run.wait() otherwise return 4\n\trun.release()\n\treturn try code as ExitCode otherwise 6\nend 'runsInner'\n\nfunction main() returns ExitCode\n\tlet compiler = try Process.environmentVariable(\"MAXON\") otherwise return 2\n\tlet path = try FilePath.from(compiler) otherwise return 2\n\tvar watch = try InterruptWatch.watch([Signal.interrupt]) otherwise return 2\n\tlet code = runsInner(path)\n\twatch.cancel()\n\treturn code\nend 'main'\n"
+
+	let BehindSource = "function main() returns ExitCode\n\tvar run = try StreamingSubprocess.spawnTraceable(Executable.name(\"sh\"), arguments: [\"-c\", \"echo ready; exec sleep 600\"], workingDirectory: WorkingDirectory.inherit, environment: Environment.inherit, traced: false, standardInput: StreamingInput.none, standardOutput: StreamingOutput.inherit, standardError: StreamingErrorOutput.inherit) otherwise return 3\n\t_ = try run.wait() otherwise return 4\n\trun.release()\n\treturn 0\nend 'main'\n"
+
+	let InnerFileName = "inner.maxon"
+
+	let WorkedOnText = "it worked on"
+
+	// GoesOnText starts what a script says once the command before it is over: a shell that waited for a command that Ctrl-C ended ends too,
+	// and one whose command exited goes on, whatever the code.
+	let GoesOnText = "the script goes on after"
+
+	// compiledAt is a case of the program at main.maxon, or, where as a task, of a file of tasks whose one task, `runs`, is the program.
+	function compiledAt(caseDirName String, program String, asTask bool) returns harness.CommandCase
+		if asTask then return harness.stagedTasks(caseDirName, source: program.replace("function main()", with: "export function runs()").replace("end 'main'", with: "end 'runs'"))
+		return harness.CommandCase.stagedProgram(caseDirName, program: program)
+	end 'compiledAt'
+
+	// scriptedCompiler opens a terminal at which a script runs the compiler on words in the tree of staged, and goes on.
+	function scriptedCompiler(staged harness.CommandCase, words String) returns harness.Terminal
+		let environment = staged.environmentWith([CompilerVariable: "{harness.testedCompilerPath().path}", "TREE": "{staged.tree.path}"])
+		return harness.Terminal.opened(["bash", "-c", "cd \"$TREE\"; \"$MAXON\" {words}; echo \"{GoesOnText} $?\""], environment: environment, what: "a script that runs `maxon {words}`")
+	end 'scriptedCompiler'
+
+	// readsAtTheTerminal holds the program that the compiler runs to reading the line typed at it.
+	function readsAtTheTerminal(caseDirName String, asTask bool, words String) throws TestFailure
+		let staged = compiledAt(caseDirName, program: ReaderSource, asTask: asTask)
+		var terminal = scriptedCompiler(staged, words: words)
+		try terminal.shows(ReadyText)
+		try terminal.types(TypedLine)
+		try terminal.shows(ReadText)
+		try terminal.shows("{GoesOnText} 0")
+		_ = try terminal.ended()
+		staged.discard()
+	end 'readsAtTheTerminal'
+
+	// worksOnAfterCtrlC holds the compiler to waiting for a program that Ctrl-C does not end, and to its exit code.
+	function worksOnAfterCtrlC(caseDirName String, asTask bool, words String) throws TestFailure
+		let staged = compiledAt(caseDirName, program: WatcherSource, asTask: asTask)
+		var terminal = scriptedCompiler(staged, words: words)
+		try terminal.shows(ReadyText)
+		try terminal.types(harness.CtrlCKey)
+		try terminal.shows(WorkedOnText)
+		try terminal.shows("{GoesOnText} {ProgramExitCode}")
+		_ = try terminal.ended()
+		try staged.expectTemporaryAreaEmpty("`maxon {words}`")
+		staged.discard()
+	end 'worksOnAfterCtrlC'
+
+	// toldOnceOf types Ctrl-C at a script that runs the compiler on words, once the program of staged is ready, and holds that program to
+	// being told of it once, and the compiler to its exit code.
+	function toldOnceOf(staged harness.CommandCase, words String) throws TestFailure
+		var terminal = scriptedCompiler(staged, words: words)
+		try terminal.shows(ReadyText)
+		try terminal.types(harness.CtrlCKey)
+		let shown = try terminal.ended()
+		for text in [ToldOnceText, ToldNoMoreText, "{GoesOnText} {ProgramExitCode}"] 'texts'
+			try Expect.isTrue(shown.contains(text), message: "the program of `maxon {words}` is told of one Ctrl-C once and ends by itself: '{text}' is missing from {shown}")
+		end 'texts'
+		try staged.expectTemporaryAreaEmpty("`maxon {words}`")
+		staged.discard()
+	end 'toldOnceOf'
+
+	// FrontAsker is a job that asks the terminal which group is in front until the shell is not, and FrontAskerText and FrontText are what
+	// it says, spelt apart in the command: `fg` names its job before it gives it the terminal, and a key typed between is the shell's.
+	let FrontAsker = "perl -MPOSIX -e '$| = 1; $shell = tcgetpgrp(0); print \"it as\" . \"ks\\n\"; select(undef, undef, undef, 0.001) while tcgetpgrp(0) == $shell; print \"the job is in fr\" . \"ont\\n\"' &\n"
+
+	let FrontAskerText = "it asks"
+
+	let FrontText = "the job is in front"
+
+	// toldOnceBroughtToTheFront runs the compiler on words as a background job of an interactive shell, brings the job to the front and types
+	// Ctrl-C there, which a terminal that is lent may still be on its way from.
+	function toldOnceBroughtToTheFront(caseDirName String, words String) throws TestFailure
+		let staged = compiledAt(caseDirName, program: CounterSource, asTask: false)
+		var terminal = try jobOf(staged, words: words)
+		try terminal.types(FrontAsker)
+		try terminal.shows(FrontAskerText)
+		try terminal.types(ContinueCommand)
+		try terminal.shows(FrontText)
+		try terminal.types(harness.CtrlCKey)
+		try terminal.shows(ToldOnceText)
+		try terminal.shows(ToldNoMoreText)
+		try terminal.shows(PromptText)
+		try terminal.types("exit\n")
+		_ = try terminal.ended()
+		try staged.expectTemporaryAreaEmpty("`maxon {words}`")
+		staged.discard()
+	end 'toldOnceBroughtToTheFront'
+
+	// jobOf opens a terminal at which an interactive shell runs the compiler on words in the background, whose program is ready. The shell
+	// tells of its job's end as it comes (`set -b`).
+	function jobOf(staged harness.CommandCase, words String) returns harness.Terminal throws TestFailure
+		let environment = staged.environmentWith([CompilerVariable: "{harness.testedCompilerPath().path}", "TREE": "{staged.tree.path}", "HISTFILE": ""])
+		var terminal = harness.Terminal.opened(["bash", "--norc", "--noprofile", "--noediting", "-b", "-i"], environment: environment, what: "an interactive shell whose job is `maxon {words}`")
+		try terminal.types(PromptCommand)
+		try terminal.shows(PromptText)
+		try terminal.types("cd \"$TREE\"; \"$MAXON\" {words} &\n")
+		try terminal.shows(ReadyText)
+		return terminal
+	end 'jobOf'
+
+	// jobEndsAt has the shell send a signal to its job, the compiler on words with program, by command, and holds the terminal to showing
+	// each of texts then, the last of which is what the shell says of the job's end.
+	function jobEndsAt(caseDirName String, program String, words String, command String, texts StringArray) throws TestFailure
+		let staged = compiledAt(caseDirName, program: program, asTask: false)
+		var terminal = try jobOf(staged, words: words)
+		try terminal.types(command)
+		for text in texts 'texts'
+			try terminal.shows(text)
+		end 'texts'
+		try terminal.types("exit\n")
+		_ = try terminal.ended()
+		try staged.expectTemporaryAreaEmpty("`maxon {words}`")
+		staged.discard()
+	end 'jobEndsAt'
+
+	// endsAtCtrlC holds the compiler to ending by Ctrl-C with the program that it ends, so that the script above stops too, saying nothing
+	// and leaving nothing.
+	function endsAtCtrlC(caseDirName String, asTask bool, words String, program String = SleeperSource) throws TestFailure
+		let staged = compiledAt(caseDirName, program: program, asTask: asTask)
+		var terminal = scriptedCompiler(staged, words: words)
+		try terminal.shows(ReadyText)
+		try terminal.types(harness.CtrlCKey)
+		let shown = try terminal.ended()
+		let said = shown.replace(ReadyText, with: "").replace("^C", with: "").trim().clone()
+		try Expect.equal(said, expected: "", message: "`maxon {words}`, ended by Ctrl-C, says nothing, and the script that ran it does not go on")
+		try staged.expectTemporaryAreaEmpty("`maxon {words}`")
+		staged.discard()
+	end 'endsAtCtrlC'
+#endif

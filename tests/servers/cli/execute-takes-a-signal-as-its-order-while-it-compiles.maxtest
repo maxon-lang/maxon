@@ -1,0 +1,73 @@
+// The compile is held at one of the program's files: a pipe that the test holds open and writes nothing to. The pipe's writer opens it
+// once the compiler has it open to read, and says so.
+
+#if not os(Windows)
+	let CompilingCaseDirName = "cli-execute-ordered-while-it-compiles"
+
+	let HeldFileName = "held.maxon"
+
+	let PipeWriterScript = "exec 3>\"$1\"; echo open; exec sleep 600"
+
+	let PipeOpenLine = "open"
+
+	let ExitMostMs = 30000 as WaitDeadlineMs
+
+	function letGo(hold Option with harness.RemovalHold)
+		match hold 'hold'
+			some(held) then held.release()
+			none then return
+		end 'hold'
+	end 'letGo'
+
+	// orderedWhileItCompiles sends `maxon execute` a SIGINT while it compiles, and holds it to its end by the signal. Where holds, a file that
+	// it made cannot be removed, which it names, and leaves.
+	function orderedWhileItCompiles(caseDirName String, holds bool) throws TestFailure
+		let what = "`maxon execute` interrupted while it compiled"
+		let staged = harness.CommandCase.stagedProgram(caseDirName, program: harness.helloProgram())
+		let held = staged.tree.join(HeldFileName)
+		_ = harness.runSystemTool("mkfifo", arguments: ["{held.path}"], what: "mkfifo")
+		var compiler = harness.spawnServer(harness.testedCompilerPath(), arguments: [harness.ExecuteCommandName, "{staged.tree.path}"], environment: staged.environment(), what: what)
+		let pid = try compiler.processId() otherwise panic("{what} has no process id")
+		var writer = harness.spawnServer(try FilePath.from("/bin/sh") otherwise panic("a path with no NUL"), arguments: ["-c", PipeWriterScript, "writer", "{held.path}"], environment: Environment.inherit, what: "the writer of the held file")
+		var said = harness.serverOutput(writer, what: "the writer of the held file")
+		let line = match try said.readLine() otherwise panic("the writer of the held file could not be heard") 'line'
+			line(text) gives text.clone()
+			ended gives "nothing"
+		end 'line'
+		try Expect.equal(line, expected: PipeOpenLine, message: "{what} never opened {held.path}")
+		// What a build would have placed by now: the case can hold no build between its first file and its program's start.
+		let executable = harness.temporaryEntryOf(staged.temporaryArea, prefix: ExecutablePrefix, pid: pid, tail: "-{staged.tree.filename()}")
+		harness.writeStagedFile(executable, content: "an executable")
+		let entry = harness.stagingEntryOf(executable, pid: pid)
+		try Directory.createAll(entry) otherwise panic("could not make {entry.path}")
+		let stuck = entry.join("staged")
+		harness.writeStagedFile(stuck, content: "a staged file")
+		var hold = Option.none as Option with harness.RemovalHold
+		if holds then hold = Option.some(harness.RemovalHold.placedOn(stuck))
+		try compiler.signal(Signal.interrupt) otherwise panic("{what} could not be sent its signal")
+		_ = try compiler.wait(WaitDeadline.within(ExitMostMs)) otherwise (e) 'unended'
+			_ = compiler.endTree()
+			_ = writer.endTree()
+			letGo(hold)
+			panic("{what} did not exit within {ExitMostMs} ms: {e.displayReason()}")
+		end 'unended'
+		let status = harness.statusOf(compiler, what: what)
+		let errors = harness.serverErrors(compiler)
+		compiler.release()
+		_ = writer.endTree()
+		writer.release()
+		letGo(hold)
+		try harness.expectEndedBySignal(status, signal: Signal.interrupt, errors: errors, what: what)
+		try Expect.equal(errors, expected: "maxon: could not remove {stuck.path}, which this process made, at its exit\n" if holds else "", message: "{what} names what it leaves, and says nothing else")
+		if not holds then try staged.expectTemporaryAreaEmpty(what)
+		staged.discard()
+	end 'orderedWhileItCompiles'
+
+	test 'execute at a Ctrl-C while it compiles removes what it made and ends by the signal'
+		try orderedWhileItCompiles(CompilingCaseDirName, holds: false)
+	end 'execute at a Ctrl-C while it compiles removes what it made and ends by the signal'
+
+	test 'execute at a Ctrl-C ends by the signal though a file that it made cannot be removed, which it names'
+		try orderedWhileItCompiles("{CompilingCaseDirName}-stuck", holds: true)
+	end 'execute at a Ctrl-C ends by the signal though a file that it made cannot be removed, which it names'
+#endif

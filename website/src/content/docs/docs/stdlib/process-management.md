@@ -349,9 +349,11 @@ end 'Signal'
   it is `unsupported` for every process, a child of this program included: a child's status belongs to the wait that reaps it, and a spawned
   child's code is its `StreamingSubprocess.waitExit`'s.
 - **`killTree`.** On Linux and macOS, success means that every process FOUND was ended, not that no descendant remains. On Linux the
-  tree is the root and what descends from it by parent: a grandchild whose parent has exited was re-parented to init and is no part
-  of the tree unless it is in a process group the root leads, and a descendant that leads a session of its own (`setsid`, a
-  detached start) is exempt. On macOS the tree is the root and the live members of the process group the root leads, while the
+  tree is the root and what descends from it by parent. A process whose parent has exited descends from it no longer: where the
+  root is the child of a run of a Maxon program, the run's reaper keeps such a process, which is of the tree if it is of the
+  root's session; under any other root it is init's, and is ended only if it is in a process group that the root leads. A
+  descendant that leads a session of its own (`setsid`, a detached start) is exempt, but the tree of a run that a Maxon program
+  of the tree made is ended with the rest. On macOS the tree is the root and the live members of the process group the root leads, while the
   root holds that group, or, for the child of a run of this program, which leads no group, of its run's group, while the run's
   anchor holds it, a zombie too, as a run's tree is the groups the run holds ([MxSubprocessError](/docs/stdlib/io/#mxsubprocesserror)): a descendant in
   another group (one that leads a group or a session of its own, the child of a Maxon program's run among them) is left. A tree

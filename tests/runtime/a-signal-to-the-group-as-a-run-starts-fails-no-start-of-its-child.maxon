@@ -1,0 +1,48 @@
+// A signal that comes to a program's group while a run of it starts, as a key of its terminal does, fails no start: the run's reaper is in
+// that group until its child is there, with the signals blocked, and gives the child those that came before it (handedSignals). The
+// program, which watches the signal, is sent it at a later moment of each start, past the end of the last ones.
+// with: runtime/members
+// with: runtime/runs
+// with: runtime/wakes
+// with: runtime/watches
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// model-gap: processes
+//> every run started, and some of the children were ended by the signal: true
+
+let starts = 80 as Count
+
+// stepNanos is how much later in its start each run is sent the signal.
+let stepNanos = 50000 as Count
+
+function main() returns ExitCode
+	if servedAsMember() then return 0
+	if failed(__Raw.syscall2(linuxSysSetpgid, arg1: 0, arg2: 0)) then panic("the test cannot lead a group of its own, which it is to send a signal")
+	let watch = osInterruptWatch(signalBit(linuxSigint), record: 0)
+	var ended = 0 as Count
+	for at in 0 upto starts 'starts'
+		let sender = partySpawned(__Raw.codeAddress("signalledLater"), argument: __Raw.wrappingAdd(monotonicNanos(), right: at * stepNanos), cancelled: false)
+		let argv = bytesNew()
+		token(argv, text: "sleep")
+		token(argv, text: "600")
+		let run = runStarted(argv, argc: 2, output: spawnOutputDiscard, flags: 0)
+		if partyAnswered(sender, step: "the signal to the group") != 0 then panic("the group took no signal")
+		if osInterruptNext(watch, ms: 0) != linuxSigint then panic("the program was not told of the signal to its group")
+		subprocessDumpGrace(run, ms: 0)
+		_ = subprocessEndTree(run)
+		let result = subprocessWaitCollect(run, ms: 30000)
+		if subprocessResultStatusCode(result) == linuxSigint then ended = ended + 1
+		subprocessResultRelease(result)
+		subprocessReleaseHandle(run)
+	end 'starts'
+	osInterruptCancel(watch)
+	write(standardOutputStream, text: "every run started, and some of the children were ended by the signal: {ended > 0}\n")
+	return 0
+end 'main'
+
+// signalledLater sends SIGINT to the program's own group at a moment of its clock, and gives what the system answered.
+function signalledLater(moment Count) returns Count
+	while monotonicNanos() < moment 'waiting'
+		schedYield()
+	end 'waiting'
+	return signalGroup(osProcessId(), signal: linuxSigint)
+end 'signalledLater'
