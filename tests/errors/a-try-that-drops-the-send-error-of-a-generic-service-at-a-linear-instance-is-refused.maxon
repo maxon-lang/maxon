@@ -1,0 +1,64 @@
+// The send error of a generic service's message holds the arguments it gave back, so at an instance at a type with a
+// destructor a try that drops the error unnamed would drop a value that only its destructor may end.
+typealias Id = int(0 to 100)
+
+type Token
+	let id as Id
+
+	static function make(id Id) returns Self
+		return Self{id: id}
+	end 'make'
+
+	function end(destructs self)
+		print("token {self.id} ended\n")
+	end 'end'
+end 'Token'
+
+type Crate uses T
+	var item as T
+
+	static function make(consumes item T) returns Self
+		return Self{item: item}
+	end 'make'
+
+	function open(consumes self) returns T
+		return self.item
+	end 'open'
+end 'Crate'
+
+type Tag uses T
+	static function make() returns Self
+		return Self{}
+	end 'make'
+end 'Tag'
+
+service Keeper uses T
+	static function create(consumes like Tag with T) returns Self
+		return Self{}
+	end 'create'
+
+	export function take(consumes crate Crate with T) returns Crate with T
+		return crate
+	end 'take'
+end 'Keeper'
+
+typealias TokenTag = Tag with Token
+
+function main() returns ExitCode
+	let k = spawn Keeper.create(TokenTag.make())
+	let h = k.handle
+	h.shutdown()
+	k.wait()
+	let p = try h.take(Crate.make(Token.make(1))) otherwise 'gone'
+		print("send failed\n")
+		return 0
+	end 'gone'
+	let got = await p
+	got.open().end()
+	print("end\n")
+	return 0
+end 'main'
+
+// expect-error: E3919 at 52:10 containing this try drops the error it catches without naming it, but 'Keeper.take.sendError with Token' cannot be dropped ('Keeper.take.sendError with Token' holds 'Crate with Token' in the payload 'crate' of its case 'serviceStopped'; 'Crate with Token' holds 'Token' in its field 'item'; 'Token' has a destructor): name it, 'otherwise (e)', and end what it holds, as 'match consumes e' with an arm that ends the value
+
+// unsupported-targets: wasm32-wasi

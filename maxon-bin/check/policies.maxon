@@ -2,34 +2,6 @@
 // its kind while its service is behind. T implements the library's OverloadPolicy; Keep is what a kind with no policy does, so
 // it is recorded as none and compiles as one. A kind whose policy is a CoalescingPolicy gets a pending word of its type's.
 
-// holdsDestructor is whether a value of the type t cannot be dropped because it is, or holds, a value with a destructor: a linear
-// value (docs/SUBSET.md, "Services"). A promise lacks Droppable for another reason, and a message cannot take one.
-function holdsDestructor(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, t ast.TypeID) returns bool
-	let lacking = ast.lacksCap(p, ms: ms, search: c.caps, boundedFn: c.boundedFn, need: ast.CapNeed.droppable, t: t)
-	var reason = ast.LackReason.lackNone
-	for step in lacking.steps 'steps'
-		reason = step.reason
-	end 'steps'
-	return lacking.missing and reason == ast.LackReason.lackDestructor
-end 'holdsDestructor'
-
-// linearParam is the first parameter of the message kind f that takes a value that cannot be dropped (docs/SUBSET.md, "Services"): a
-// service that cannot handle such a message must still end the value, which only its handler may, so the kind is carried to
-// its handler or given back to its sender, and never dropped.
-function linearParam(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, f ast.FuncID) returns Option with ast.ParamSpec
-	let params = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).params.clone()
-	for param in params 'params'
-		if holdsDestructor(c, p: p, ms: ms, t: param.ty) then return Option.some(param.clone())
-	end 'params'
-	return Option.none
-end 'linearParam'
-
-// linearText says of the parameter param of a kind what makes it linear, for the error that refuses a way to lose its message:
-// "'token' of 'Token'".
-function linearText(p ast.Project, ms ast.ModuleState, param ast.ParamSpec) returns String
-	return "'{param.name}' of '{nameOfType(p, ms: ms, t: param.ty)}'"
-end 'linearText'
-
 // policyAnnotationWord is the one word an annotation before a function may be.
 let policyAnnotationWord = "policy"
 
@@ -47,6 +19,29 @@ end 'PendingPolicy'
 
 export typealias PendingPolicyList = Array with PendingPolicy
 
+// ResolvedPolicy is a '@policy' that names a policy other than Keep: the type it names, the field of the service that holds it,
+// noPolicyField where the annotation names the type, and where the policy is written.
+type ResolvedPolicy
+	var message as PendingPolicy
+	var policy as ast.TypeID
+	var field as Count
+	var at as diag.U32
+
+	static function make(consumes message PendingPolicy, policy ast.TypeID, field Count, at diag.U32) returns Self
+		return Self{message: message, policy: policy, field: field, at: at}
+	end 'make'
+end 'ResolvedPolicy'
+
+typealias ResolvedPolicyList = Array with ResolvedPolicy
+
+// namesPolicy is whether the message fid names a policy among policies.
+function namesPolicy(policies ResolvedPolicyList, fid ast.FuncID) returns bool
+	for each in policies 'policies'
+		if each.message.fid == fid then return true
+	end 'policies'
+	return false
+end 'namesPolicy'
+
 // placePolicy refuses an annotation that is no '@policy', or one before a function that is no message, and keeps the rest
 // for declarePolicies.
 function placePolicy(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, f ast.FuncDecl, fid ast.FuncID, nt ast.TypeID, mutates errs diag.ErrorList)
@@ -63,12 +58,25 @@ function placePolicy(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 	c.pendingPolicies.push(PendingPolicy.make(f.clone(), fid: fid, nt: nt))
 end 'placePolicy'
 
-// declarePolicies declares the policy of each message kept by placePolicy, in source order.
-function declarePolicies(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, mutates errs diag.ErrorList)
+// resolvePolicies reads the annotation of each message kept by placePolicy, in source order: the policy it names, which
+// decides what a send of the message fails with (declareSendErrors). Keep, and a refused annotation, are no policy.
+function resolvePolicies(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, mutates errs diag.ErrorList) returns ResolvedPolicyList
 	let pending = exchange(c.pendingPolicies, value: PendingPolicyList.create(0))
+	var policies = ResolvedPolicyList.create(0)
+	for each in pending 'each'
+		match consumes resolvePolicy(c, p: p, ms: ms, message: each, errs: errs) 'resolved'
+			some(policy) then policies.push(policy)
+			none then continue 'each'
+		end 'resolved'
+	end 'each'
+	return policies
+end 'resolvePolicies'
+
+// declarePolicies declares each of policies, once the send errors are made, which the parameters of a message may take.
+function declarePolicies(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, policies ResolvedPolicyList, mutates errs diag.ErrorList)
 	var numbers = ShedNumberings.new()
-	for i in 0 upto pending.count() 'each'
-		declarePolicy(c, p: p, ms: ms, f: pending.get(i).decl, fid: pending.get(i).fid, nt: pending.get(i).nt, numbers: numbers, errs: errs)
+	for each in policies 'each'
+		declarePolicy(c, p: p, ms: ms, resolved: each, numbers: numbers, errs: errs)
 	end 'each'
 end 'declarePolicies'
 

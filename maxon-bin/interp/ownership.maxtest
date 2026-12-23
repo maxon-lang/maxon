@@ -130,3 +130,113 @@ test 'a place that lent and then holds a word it does not lend is the place to g
 	let fragments = says("freeing its owner", b: "not that place's to give up", c: "", d: "")
 	expectViolation("relent", out: runMain(p, main: lentThenStored(b, owned: false)), kind: "ownership", fragments: fragments)
 end 'a place that lent and then holds a word it does not lend is the place to give it up'
+
+// A box of a type with a destructor is freed only by a destructor of that type.
+
+// destructedRecord is a record named name with a field of the type field, and its destructor.
+function destructedRecord(mutates p ast.Project, consumes name String, field ast.TypeID) returns (ast.TypeID, ast.FuncID)
+	let ty = ir.plainRecord(p, name: name, fields: ast.TypeIDList from [field])
+	var entry = ir.interpEntry(p, name: "end", convs: ir.convs0())
+	entry.isDestructor = true
+	entry.hasReceiver = true
+	entry.selfConv = ast.Convention.convDestructs
+	entry.ownerTy = ty
+	let destructor = ast.makeFunc(p, module: 0 as diag.ModuleID, f: entry)
+	var held = ir.openRootTypes(p)
+	held.openEntry(ty).dropFunc = destructor
+	ast.keepTypeSlot(p.types, held: held)
+	return (ty, destructor)
+end 'destructedRecord'
+
+function typedBox(mutates b Fn, ty ast.TypeID, words Count) returns ir.Reg
+	let box = b.reg(ir.IrKind.kindManaged)
+	let made = b.b.alloc(box, bytes: ir.wordOffset(words), ty: ty, drop: 0)
+	b.emit(made)
+	return box
+end 'typedBox'
+
+// Ending is main holding a box of a Token, a record with a destructor.
+type Ending
+	var p as ast.Project
+	var b as Fn
+	var ty as ast.TypeID
+	var endToken as ast.FuncID
+	var token as ir.Reg
+
+	static function holdingToken() returns Ending
+		var p = ir.irProject()
+		let (ty, endToken) = destructedRecord(p, name: "Token", field: p.builtins.countTy)
+		var b = Fn.main(p)
+		let token = typedBox(b, ty: ty, words: 1)
+		return Ending{p: p, b: b, ty: ty, endToken: endToken, token: token}
+	end 'holdingToken'
+
+	// run runs main, whose calls of the destructor run a body that drops the value it ends.
+	function run(mutates self, destructor ast.FuncID) returns Outcome
+		var body = Fn.of(p, decl: destructor)
+		let ended = body.param(0, kind: ir.IrKind.kindManaged)
+		body.drop(ended)
+		return runWith(p, main: b.idle(), others: others1(body.idle()), seed: 0, wantFrees: false)
+	end 'run'
+end 'Ending'
+
+function expectLostToken(label String, out Outcome, made String)
+	let fragments = says("`Token`{made}", b: "is dropped, and only its destructor may end it", c: "", d: "")
+	expectViolation(label, out: out, kind: "lost value", fragments: fragments)
+end 'expectLostToken'
+
+let madeFirstInMain = " (made at main b0 #0)"
+
+test 'a value with a destructor is not freed by a drop'
+	var t = Ending.holdingToken()
+	t.b.drop(t.token)
+	expectLostToken("dropped", out: t.run(t.endToken), made: madeFirstInMain)
+end 'a value with a destructor is not freed by a drop'
+
+test 'the destructor of a type frees what it ends'
+	var t = Ending.holdingToken()
+	t.b.call(t.endToken, args: ir.regs1(t.token))
+	expectClean("destructed", out: t.run(t.endToken), exit: 0)
+end 'the destructor of a type frees what it ends'
+
+test 'the destructor of another type does not free what it holds'
+	var t = Ending.holdingToken()
+	let (holder, endHolder) = destructedRecord(t.p, name: "Holder", field: t.ty)
+	let box = typedBox(t.b, ty: holder, words: 1)
+	t.b.storeField(box, src: t.token)
+	t.b.call(endHolder, args: ir.regs1(box))
+	expectLostToken("held", out: t.run(endHolder), made: madeFirstInMain)
+end 'the destructor of another type does not free what it holds'
+
+// Lowering marks the drop of a box that holds no value, a literal's while its fields are computed.
+test 'a box that holds no value of its type is given back by any code'
+	var t = Ending.holdingToken()
+	let dropped = t.b.b.drop(t.token, ty: t.ty, shell: true)
+	t.b.emit(dropped)
+	expectClean("shell", out: t.run(t.endToken), exit: 0)
+end 'a box that holds no value of its type is given back by any code'
+
+// testDropping runs main calling a test whose body drops a value with a destructor and then fails or returns.
+function testDropping(fails bool) returns Outcome
+	var p = ir.irProject()
+	let (ty, _) = destructedRecord(p, name: "Token", field: p.builtins.countTy)
+	var entry = ir.interpEntry(p, name: "drops", convs: ir.convs0())
+	entry.isTest = true
+	let test = ast.makeFunc(p, module: 0 as diag.ModuleID, f: entry)
+	var body = Fn.of(p, decl: test)
+	let token = typedBox(body, ty: ty, words: 1)
+	body.drop(token)
+	let last = body.b.newBlock()
+	body.b.terminate(body.cur, t: ir.newJump(last))
+	body.cur = last
+	let error = body.konst(1)
+	body.b.terminate(body.cur, t: ir.newThrow(error) if fails else ir.newRet(error))
+	var b = Fn.main(p)
+	b.call(test, args: ir.RegList.create(0))
+	return runWith(p, main: b.idle(), others: others1(body.b.finish()), seed: 0, wantFrees: false)
+end 'testDropping'
+
+test 'the body of a test that fails answers for nothing it leaves'
+	expectClean("failed", out: testDropping(true), exit: 0)
+	expectLostToken("passed", out: testDropping(false), made: "")
+end 'the body of a test that fails answers for nothing it leaves'

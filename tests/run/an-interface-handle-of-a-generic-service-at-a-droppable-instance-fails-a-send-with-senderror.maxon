@@ -1,0 +1,70 @@
+// A generic service at a type argument that can be dropped serves an interface handle whose requirement takes it through an
+// associated type: a send through the handle answers, then fails with SendError, and the service's own send error is that of
+// its own handle.
+//> through the interface: answered 3
+//> through the interface: serviceStopped
+//> given back 2
+typealias Id = int(0 to 100)
+
+type Crate uses T
+	var item as T
+
+	static function make(consumes item T) returns Self
+		return Self{item: item}
+	end 'make'
+
+	function open(consumes self) returns T
+		return self.item
+	end 'open'
+end 'Crate'
+
+interface Taker uses Item
+	function take(consumes crate Crate with Item) returns Crate with Item
+end 'Taker'
+
+type Tag uses T
+	static function make() returns Self
+		return Self{}
+	end 'make'
+end 'Tag'
+
+service Keeper uses T implements Taker with T
+	static function create(consumes like Tag with T) returns Self
+		return Self{}
+	end 'create'
+
+	export function take(consumes crate Crate with T) returns Crate with T
+		return crate
+	end 'take'
+end 'Keeper'
+
+typealias IdTag = Tag with Id
+
+function offer(h Taker.handle with Id, n Id) throws SendError
+	let p = try h.take(Crate.make(n))
+	let got = await p
+	print("through the interface: answered {got.open()}\n")
+end 'offer'
+
+function main() returns ExitCode
+	let k = spawn Keeper.create(IdTag.make())
+	let h = k.handle as Taker.handle with Id
+	let own = k.handle
+	try offer(h, n: 3) otherwise panic("offer")
+	own.shutdown()
+	k.wait()
+	try offer(h, n: 1) otherwise (e) 'late'
+		print("through the interface: {e.name}\n")
+	end 'late'
+	let p = try own.take(Crate.make(2)) otherwise (e) 'own'
+		match consumes e 'why'
+			serviceStopped(back) then print("given back {back.open()}\n")
+			cancelled(back) then print("given back {back.open()}\n")
+		end 'why'
+		return 0
+	end 'own'
+	let got = await p
+	return got.open()
+end 'main'
+
+// unsupported-targets: wasm32-wasi

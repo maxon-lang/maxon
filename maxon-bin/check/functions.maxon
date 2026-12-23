@@ -559,57 +559,71 @@ function mainFuncOf(c Checker, p ast.Project, ms ast.ModuleState, f ast.FuncDecl
 	panic("the entry function of module {c.modID} was not declared")
 end 'mainFuncOf'
 
-// declarePolicy records the policy of the message fid of the type nt, or refuses it: the type the annotation names, or the
-// type of the field of nt it names.
-function declarePolicy(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, f ast.FuncDecl, fid ast.FuncID, nt ast.TypeID, mutates numbers ShedNumberings, mutates errs diag.ErrorList)
+// resolvePolicy is the policy that the annotation of message names, the type it writes or the type of the field of its service
+// that it names, or none where that is Keep, which it records, or where it refuses the annotation.
+function resolvePolicy(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, message PendingPolicy, mutates errs diag.ErrorList) returns Option with ResolvedPolicy
+	let f = message.decl.clone()
+	let fid = message.fid
+	let nt = message.nt
 	let off = offsetOf(c, p: p, ms: ms, node: f.id)
 	let name = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).name.clone()
 	var policy = ast.noType
 	var field = ast.noPolicyField
 	var at = off
-	var holder = PathSteps.create(0)
 	let serviceName = nameOfType(p, ms: ms, t: nt)
 	let messages = ast.messageUnionOf(p, ms: ms, nt: nt)
 	if messages == ast.noType or not ast.hasMessageCase(ms.types, reads: p.types, u: messages, kind: name) 'outsideBody'
 		checkFail(c.modID, off: off, code: diag.errPolicyMisplaced, msg: "'@policy' names the policy of a message kind of '{serviceName}', a case of '{serviceName}.Message', which the body of '{serviceName}' declares: put '{name}' and its '@policy' in the body of '{serviceName}'", errs: errs)
-		return
+		return Option.none
 	end 'outsideBody'
 	if f.policyOfSelf 'field'
 		let found = ast.typeEntry(ms.types, reads: p.types, t: nt).findField(f.policyField)
 		if not found.isSome() 'missing'
 			let typeName = nameOfType(p, ms: ms, t: nt)
 			checkFail(c.modID, off: off, code: diag.errUnknownField, msg: "'{typeName}' has no field '{f.policyField}' to hold the policy of '{name}': declare one whose type implements 'OverloadPolicy', and set it in the factory", errs: errs)
-			return
+			return Option.none
 		end 'missing'
 		let i = found.unwrap()
 		policy = ast.typeEntry(ms.types, reads: p.types, t: nt).fieldAt(i).ty
 		field = table.successor(i)
-		holder.push(PathStep.fieldOf(nt, field: i))
 	end 'field' else 'type'
 		at = offsetOf(c, p: p, ms: ms, node: f.policy)
 		let own = atOwnParams(p, ms: ms, t: messages)
 		policy = policyTypeOf(c, p: p, ms: ms, tr: f.policy, messages: own, errs: errs)
 	end 'type'
-	if policy == ast.noType then return
+	if policy == ast.noType then return Option.none
 	let policyName = nameOfType(p, ms: ms, t: policy)
 	if not ast.reachesLibraryInterface(p, tt: ms.types, reads: p.types, have: policy, want: ast.LibraryInterface.named(ast.overloadPolicyName.clone())) 'notPolicy'
 		checkFail(c.modID, off: at, code: diag.errPolicyNotAPolicy, msg: "'{policyName}' is no overload policy: name one of Keep, Refuse, DropNewest, DropOldest, Latest and PerClientFair, or a type that implements 'OverloadPolicy with {writableName(p, ms: ms, name: serviceName.clone(), t: nt)}.Message'", errs: errs)
-		return
+		return Option.none
 	end 'notPolicy'
 	let read = ast.policyMessage(p, tt: ms.types, reads: p.types, t: policy)
 	let ownMessages = atOwnParams(p, ms: ms, t: messages)
 	if read != ownMessages 'otherMessages'
 		let readName = nameOfType(p, ms: ms, t: read)
 		checkFail(c.modID, off: at, code: diag.errPolicyReadsOtherMessages, msg: "'{policyName}' reads the messages '{readName}', and '{name}' is a message of '{serviceName}', whose policy is lent its own: implement the policy 'with {writableName(p, ms: ms, name: serviceName.clone(), t: nt)}.Message', or name a library policy bare, as '@policy DropOldest', which reads the messages of the type that names it", errs: errs)
-		return
+		return Option.none
 	end 'otherMessages'
 	if ast.isLibraryServiceType(p, tt: ms.types, reads: p.types, t: policy, name: ast.keepPolicyName) 'keep'
 		ms.funcs.openEntry(fid).policyUnsettled = false
-		return
+		return Option.none
 	end 'keep'
-	let linear = linearParam(c, p: p, ms: ms, f: fid)
+	return Option.some(ResolvedPolicy.make(message.clone(), policy: policy, field: field, at: at))
+end 'resolvePolicy'
+
+// declarePolicy records the resolved policy of its message, or refuses it.
+function declarePolicy(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, resolved ResolvedPolicy, mutates numbers ShedNumberings, mutates errs diag.ErrorList)
+	let fid = resolved.message.fid
+	let nt = resolved.message.nt
+	let policy = resolved.policy
+	let field = resolved.field
+	let at = resolved.at
+	let name = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).name.clone()
+	let serviceName = nameOfType(p, ms: ms, t: nt)
+	let policyName = nameOfType(p, ms: ms, t: policy)
+	let linear = ast.firstLost(p, ms: ms, search: c.caps, kind: fid, question: ast.LinearQuestion.declared)
 	if linear.isSome() 'linear'
-		checkFail(c.modID, off: at, code: diag.errLinearKindPolicy, msg: "'{policyName}' may throw away a message of '{name}' while '{serviceName}' is behind, and its parameter {linearText(p, ms: ms, param: linear.unwrap())} cannot be dropped, so a message thrown away would never end it: name '@policy Keep', the one policy that hands every message to its handler, or none", errs: errs)
+		checkFail(c.modID, off: at, code: diag.errLinearKindPolicy, msg: ast.droppingPolicyText(policyName, kind: name, serviceName: serviceName, linear: ast.linearText(p, ms: ms, param: linear.unwrap()), other: ""), errs: errs)
 		return
 	end 'linear'
 	let coalescing = ast.reachesLibraryInterface(p, tt: ms.types, reads: p.types, have: policy, want: ast.LibraryInterface.named(ast.coalescingPolicyName.clone()))
@@ -628,8 +642,11 @@ function declarePolicy(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 		checkFail(c.modID, off: at, code: diag.errPolicyStateNotHeld, msg: "'{policyName}' has state, which its shed changes, so a field of the service holds it: declare 'var name as {sourceOfType(p, ms: ms, t: policy)}', set it in the factory, and write '@policy self.name'", errs: errs)
 		return
 	end 'state'
+	var holder = PathSteps.create(0)
+	if field != ast.noPolicyField then holder.push(PathStep.fieldOf(nt, field: table.predecessor(field)))
 	if shedding and firstLetField(p, ms: ms, steps: holder).isSome() 'letHolder'
-		checkFailFixed(c.modID, off: at, code: diag.errAssignToImmutable, msg: "'{f.policyField}' is a let field, and the shed of '{policyName}' takes the field that holds it as 'mutates self'; declare it with 'var'", fix: letFieldFix(p, ms: ms, owner: nt, field: f.policyField), errs: errs)
+		let policyField = resolved.message.decl.policyField.clone()
+		checkFailFixed(c.modID, off: at, code: diag.errAssignToImmutable, msg: "'{policyField}' is a let field, and the shed of '{policyName}' takes the field that holds it as 'mutates self'; declare it with 'var'", fix: letFieldFix(p, ms: ms, owner: nt, field: policyField), errs: errs)
 		return
 	end 'letHolder'
 	var slot = ast.noPendingSlot
@@ -737,52 +754,36 @@ end 'sendKinds'
 
 // isSendRequirement is whether the requirement sig of the interface iface is a kind whose send may give its arguments back: an
 // instance requirement with no type parameters of its own, which a send through `iface.handle` reaches, whose parameters name
-// neither 'Self' nor an associated type of iface (boundParamOf), over which its error would differ for each binding.
+// neither 'Self' nor an associated type of iface (ast.boundParamOf), over which its error would differ for each binding.
 function isSendRequirement(p ast.Project, ms ast.ModuleState, iface ast.TypeID, sig ast.FuncID) returns bool
 	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig)
-	return not entry.isStatic and entry.generics.count() == 0 and not boundParamOf(p, ms: ms, iface: iface, sig: sig).isSome()
+	return not entry.isStatic and entry.generics.count() == 0 and not ast.boundParamOf(p, ms: ms, iface: iface, sig: sig).isSome()
 end 'isSendRequirement'
 
-// boundParamOf is the first parameter of the requirement sig of the interface iface whose type names 'Self' or an associated
-// type of iface, which a conformance binds.
-function boundParamOf(p ast.Project, ms ast.ModuleState, iface ast.TypeID, sig ast.FuncID) returns Option with BoundParam
-	return paramNaming(p, ms: ms, params: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).params, types: ast.requirementParams(ms.types, reads: p.types, iface: iface))
-end 'boundParamOf'
-
-// paramNaming is the first of params whose type names one of types, with its place and the type it names, or none.
-function paramNaming(p ast.Project, ms ast.ModuleState, params ast.ParamSpecList, types ast.TypeIDList) returns Option with BoundParam
-	for (at, param) in params.enumerated() 'params'
-		for t in types 'types'
-			if ast.mentionsType(ms.types, reads: p.types, t: param.ty, target: t) then return Option.some(BoundParam.make(param.clone(), at: at as Count, bound: t))
-		end 'types'
-	end 'params'
-	return Option.none
-end 'paramNaming'
-
-// BoundParam is the parameter at the place at of a function, whose type names bound.
-type BoundParam
-	var param as ast.ParamSpec
-	var at as Count
-	var bound as ast.TypeID
-
-	static function make(consumes param ast.ParamSpec, at Count, bound ast.TypeID) returns Self
-		return Self{param: param, at: at, bound: bound}
-	end 'make'
-end 'BoundParam'
+// givesBackOnSend is whether a send of kind, of the service or interface nt, gives its arguments back, which it does where one
+// of them cannot be dropped at some instance. A kind left open that names a policy, or whose service stops at once, does not:
+// it is spawned only where its arguments can be dropped (E3967, E3969).
+function givesBackOnSend(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, nt ast.TypeID, kind ast.FuncID, policies ResolvedPolicyList) returns bool
+	return match ast.kindLinearity(p, ms: ms, search: c.caps, kind: kind) 'linearity'
+		certain gives true
+		open gives not namesPolicy(policies, fid: kind) and not ast.stopsNow(p, tt: ms.types, reads: p.types, nt: nt)
+		droppable gives false
+	end 'linearity'
+end 'givesBackOnSend'
 
 // declareSendErrors makes the errors of the sends of the module's kinds that take a value that cannot be dropped, which give
 // the arguments back (docs/SUBSET.md, "Services"): of a service's messages and of an interface's requirements (sendKinds), once
 // every header of the module is declared, since a kind is known to take such a value only then. A header names such an error
 // as `Sink.take.sendError`, a type that exists from where it is named (sendErrorNamed). It is made with the module's other
 // declarations, so that a sender in another module reads it with the kind.
-function declareSendErrors(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, mutates errs diag.ErrorList)
+function declareSendErrors(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, policies ResolvedPolicyList, mutates errs diag.ErrorList)
 	let types = declaredTypes(c, p: p, ms: ms)
 	var made = true
 	while made 'passes'
 		made = false
 		for nt in types 'types'
 			for kind in sendKinds(p, ms: ms, nt: nt) 'kinds'
-				if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: kind).sendErrTy == ast.noType and linearParam(c, p: p, ms: ms, f: kind).isSome() 'gives'
+				if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: kind).sendErrTy == ast.noType and givesBackOnSend(c, p: p, ms: ms, nt: nt, kind: kind, policies: policies) 'gives'
 					declareSendError(c, p: p, ms: ms, nt: nt, fid: kind)
 					made = true
 				end 'gives'
@@ -1066,7 +1067,7 @@ end 'declaresRequirement'
 function declareSendError(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, nt ast.TypeID, fid ast.FuncID)
 	let f = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).clone()
 	let made = memberShell(c, p: p, ms: ms, nt: nt, message: f.name, member: ast.ServiceMember.sendError)
-	if ast.typeEntry(ms.types, reads: p.types, t: made).typeParams.count() == 0 and paramNaming(p, ms: ms, params: f.params, types: ast.typeEntry(ms.types, reads: p.types, t: nt).typeParams).isSome() 'unsound'
+	if ast.typeEntry(ms.types, reads: p.types, t: made).typeParams.count() == 0 and ast.paramNaming(p, ms: ms, params: f.params, types: ast.typeEntry(ms.types, reads: p.types, t: nt).typeParams).isSome() 'unsound'
 		panic("check: the send error of '{messageSpelling(p, ms: ms, nt: nt, fid: fid)}' was made without the type parameters its arguments name")
 	end 'unsound'
 	for name in ast.sendFailureCaseNames() 'cases'

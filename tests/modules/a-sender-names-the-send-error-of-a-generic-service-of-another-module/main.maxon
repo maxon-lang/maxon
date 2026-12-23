@@ -1,0 +1,34 @@
+// A sender in another module than a generic service names the send error of its message at the instance it sends to, in the
+// `throws` clause that propagates it and in the function that ends the value it gives back.
+//> token 1 ended
+//> token 2 ended
+typealias TokenTag = lib.Tag with lib.Token
+
+function offer(h lib.Keeper.handle with lib.Token, consumes token lib.Token) throws lib.Keeper.take.sendError with lib.Token
+	let p = try h.take(lib.Crate.make(token))
+	let got = await p
+	got.open().end()
+end 'offer'
+
+function settle(consumes refused lib.Keeper.take.sendError with lib.Token)
+	match consumes refused 'why'
+		serviceStopped(crate) then crate.open().end()
+		cancelled(crate) then crate.open().end()
+	end 'why'
+end 'settle'
+
+function main() returns ExitCode
+	let k = spawn lib.Keeper.create(TokenTag.make())
+	let h = k.handle
+	try offer(h, token: lib.Token.make(1)) otherwise (e) 'refused'
+		settle(e)
+	end 'refused'
+	h.shutdown()
+	k.wait()
+	try offer(h, token: lib.Token.make(2)) otherwise (e) 'late'
+		settle(e)
+	end 'late'
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

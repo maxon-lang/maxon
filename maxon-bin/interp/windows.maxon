@@ -110,6 +110,44 @@ function endWindows(mutates vm Vm)
 	end 'each'
 end 'endWindows'
 
+// successorsOf is the blocks that a run of the block b of f may go to next, a failed check's among them.
+function successorsOf(mutates successors ir.SuccessorVisitor, f ir.IrFunction, b Count) returns project.CountList
+	var next = project.CountList.create(0)
+	for k in f.blockAt(b).first upto f.blockAt(b).endAt 'instrs'
+		let target = ir.failTarget(f.instrAt(k))
+		if target != ir.noBlock then next.push(target as Count)
+	end 'instrs'
+	ir.visitBlock(successors, f: f, b: b)
+	for i in 0 upto successors.out.count() 'successors'
+		next.push(try successors.out.get(i) as Count otherwise panic("interp: a successor that does not exist"))
+	end 'successors'
+	return next
+end 'successorsOf'
+
+// failedBlocks is, of each block of a test's body, whether no path from it returns: the test has failed in a run that is there.
+function failedBlocks(f ir.IrFunction) returns BoolList
+	var failed = BoolList.filled(f.blocks.count(), value: true)
+	var successors = ir.SuccessorVisitor.new()
+	var spreading = true
+	while spreading 'spread'
+		spreading = false
+		var b = f.blocks.count()
+		while b > 0 'blocks'
+			b = b - 1
+			if not (try failed.get(b) otherwise panic("failed: index out of range")) then continue 'blocks'
+			var canReturn = f.blockAt(b).term.kind == ir.TermKind.termRet
+			let next = successorsOf(successors, f: f, b: b)
+			for i in 0 upto next.count() 'next'
+				if not (try failed.get(next.get(i)) otherwise panic("failed: index out of range")) then canReturn = true
+			end 'next'
+			if not canReturn then continue 'blocks'
+			try failed.set(b, value: false) otherwise panic("failed: index out of range")
+			spreading = true
+		end 'blocks'
+	end 'spread'
+	return failed
+end 'failedBlocks'
+
 // pathEnters is whether a path from the block start enters the block goal without entering the block avoid first.
 function pathEnters(f ir.IrFunction, start Count, goal Count, avoid Count) returns bool
 	if start == goal then return true
@@ -119,18 +157,7 @@ function pathEnters(f ir.IrFunction, start Count, goal Count, avoid Count) retur
 	try reached.set(start, value: true) otherwise panic("reached: index out of range")
 	var successors = ir.SuccessorVisitor.new()
 	while work.count() > 0 'walk'
-		let b = work.pop()
-		var next = project.CountList.create(0)
-		for k in f.blockAt(b).first upto f.blockAt(b).endAt 'instrs'
-			match consumes ir.instrFail(f.instrAt(k)) 'fail'
-				some(target) then next.push(try target as Count otherwise panic("interp: a failure block that does not exist"))
-				none then break
-			end 'fail'
-		end 'instrs'
-		ir.visitBlock(successors, f: f, b: b)
-		for i in 0 upto successors.out.count() 'successors'
-			next.push(try successors.out.get(i) as Count otherwise panic("interp: a successor that does not exist"))
-		end 'successors'
+		let next = successorsOf(successors, f: f, b: work.pop())
 		for i in 0 upto next.count() 'visit'
 			let n = next.get(i)
 			if not (try reached.get(n) otherwise panic("reached: index out of range")) and n != avoid 'unseen'

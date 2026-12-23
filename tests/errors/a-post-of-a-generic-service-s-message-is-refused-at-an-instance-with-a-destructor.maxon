@@ -1,0 +1,65 @@
+// A posted message is dropped, unhandled, when it is cancelled, so a kind whose arguments cannot be dropped at the instance
+// of the handle is not posted: neither written as its case nor as a value of the union that may be it.
+typealias Id = int(0 to 100)
+
+type Token
+	let id as Id
+
+	static function make(id Id) returns Self
+		return Self{id: id}
+	end 'make'
+
+	function end(destructs self)
+		print("token {self.id} ended\n")
+	end 'end'
+end 'Token'
+
+type Crate uses T
+	var item as T
+
+	static function make(consumes item T) returns Self
+		return Self{item: item}
+	end 'make'
+end 'Crate'
+
+type Tag uses T
+	static function make() returns Self
+		return Self{}
+	end 'make'
+end 'Tag'
+
+function spin(consumes crate Crate with U) uses U
+	panic("never drained")
+end 'spin'
+
+service Keeper uses T
+	static function create(consumes like Tag with T) returns Self
+		return Self{}
+	end 'create'
+
+	export function take(consumes crate Crate with T)
+		spin(crate)
+	end 'take'
+end 'Keeper'
+
+typealias TokenTag = Tag with Token
+
+typealias TokenKeeper = Keeper with Token
+
+function postOne(h Keeper.handle with Token, consumes message TokenKeeper.Message)
+	h.post(message).cancel()
+end 'postOne'
+
+function main() returns ExitCode
+	let k = spawn Keeper.create(TokenTag.make())
+	let posted = k.handle.post(TokenKeeper.Message.take(Crate.make(Token.make(1))))
+	posted.cancel()
+	k.handle.shutdown()
+	k.wait()
+	return 0
+end 'main'
+
+// expect-error: E3968 at 50:9 containing 'Keeper with Token.take', a kind the message may be, takes 'crate' of 'Crate with Token', which cannot be dropped, and a posted message is dropped, unhandled, when it is cancelled or when its service has ended before it fires: post a kind whose parameters can be dropped, and send the value to the service as a message of its own, whose send gives it back when the service has stopped
+// expect-error: E3968 at 55:49 containing 'Keeper with Token.take' takes 'crate' of 'Crate with Token', which cannot be dropped, and a posted message is dropped, unhandled, when it is cancelled or when its service has ended before it fires: post a kind whose parameters can be dropped, and send the value to the service as a message of its own, whose send gives it back when the service has stopped
+
+// unsupported-targets: wasm32-wasi

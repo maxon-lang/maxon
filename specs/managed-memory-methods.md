@@ -958,7 +958,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3991: <fragment>:13:12: 'launder(-1) as ElementIndex' fails with 'ArithmeticError' and 'xs.set(launder(-1) as ElementIndex, value: "a string refused for a negative index, long enough to allocate")' fails with 'ArrayError', but a 'try' handles one error type: pass one on with 'let v = try f()' and then 'try v as T otherwise ...', or handle it on its own with 'try (try f() otherwise ...) as T otherwise ...'
+error E3991: specs/managed-memory-methods/error.a-laundered-negative-index-cast-must-be-handled.maxon:13:12: 'launder(-1) as ElementIndex' fails with 'ArithmeticError' and 'xs.set(launder(-1) as ElementIndex, value: "a string refused for a negative index, long enough to allocate")' fails with 'ArrayError', but a 'try' handles one error type: give 'launder(-1) as ElementIndex' a 'try' of its own, with its own 'otherwise'
 ```
 
 <!-- test: set-through-a-viewed-owner-detaches-first -->

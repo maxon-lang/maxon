@@ -1,0 +1,67 @@
+// The send error of a generic kind has the same name and cases at every instance. Where the type argument can be dropped, the
+// error can be too, so a sender may ignore it, and one that matches it names both cases.
+//> ignored
+//> handled
+//> stopped with 8
+typealias Id = int(0 to 100)
+
+type Crate uses T
+	var item as T
+
+	static function make(consumes item T) returns Self
+		return Self{item: item}
+	end 'make'
+
+	function open(consumes self) returns T
+		return self.item
+	end 'open'
+end 'Crate'
+
+type Tag uses T
+	static function make() returns Self
+		return Self{}
+	end 'make'
+end 'Tag'
+
+function spin(consumes crate Crate with U) uses U
+	panic("the service handled a message sent after it stopped")
+end 'spin'
+
+service Keeper uses T
+	static function create(consumes like Tag with T) returns Self
+		return Self{}
+	end 'create'
+
+	export function take(consumes crate Crate with T) returns Crate with T
+		return crate
+	end 'take'
+
+	export function keep(consumes crate Crate with T)
+		spin(crate)
+	end 'keep'
+end 'Keeper'
+
+typealias IdTag = Tag with Id
+
+function main() returns ExitCode
+	let k = spawn Keeper.create(IdTag.make())
+	let h = k.handle
+	h.shutdown()
+	k.wait()
+	try h.keep(Crate.make(6)) otherwise ignore
+	print("ignored\n")
+	try h.keep(Crate.make(7)) otherwise 'gone'
+		print("handled\n")
+	end 'gone'
+	let p = try h.take(Crate.make(8)) otherwise (e) 'why'
+		match consumes e 'case'
+			serviceStopped(back) then print("stopped with {back.open()}\n")
+			cancelled(back) then print("cancelled with {back.open()}\n")
+		end 'case'
+		return 0
+	end 'why'
+	let got = await p
+	return got.open()
+end 'main'
+
+// unsupported-targets: wasm32-wasi

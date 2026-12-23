@@ -607,6 +607,7 @@ function free(mutates vm Vm, o Count) throws Halt
 			throw violation(vm, kind: countWrong, message: message)
 		end 'referenced'
 	end 'shared'
+	try requireDestructorDrops(vm, o: o)
 	if keepsRecord(vm, o: o) 'record'
 		vm.h.sharedAt(vm.h.oDataAt(o)).released = true
 	end 'record' else 'freed'
@@ -678,6 +679,17 @@ function free(mutates vm Vm, o Count) throws Halt
 	end 'reply'
 	panic("interp: unknown object kind {kind}")
 end 'free'
+
+// requireDestructorDrops goes on unless o is a box of a type with a destructor that is dropped outside every destructor of
+// that type and outside the body of a failed test, which answers for nothing it leaves.
+function requireDestructorDrops(mutates vm Vm, o Count) throws Halt
+	let m = vm.h.oTypeAt(o)
+	let t = vm.prog.places.destructedAt(m)
+	if t == ast.noType then return
+	if vm.top != 0 and (vm.prog.fnDestructsAt(vm.curFn) == t or vm.prog.failedTestAt(vm.curFn, block: vm.curBlock)) then return
+	let message = "`{vm.prog.places.nameAt(m)}` (made at {siteText(vm, site: vm.h.oAllocAt(o))}) is dropped, and only its destructor may end it"
+	throw violation(vm, kind: lostValue, message: message)
+end 'requireDestructorDrops'
 
 // markFreed is where an object stops being live, which every free of one goes through.
 function markFreed(mutates vm Vm, o Count)

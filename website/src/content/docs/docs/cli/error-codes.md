@@ -1165,7 +1165,7 @@ A frozen value, which every thread may read, holds what cannot cross between thr
 
 ### E3177 — `interfaceHandleImplementersDisagree`
 
-A service's handle becomes an interface handle while one of its messages takes, gives or fails with other than what the interface's requirement declares.
+A service's handle becomes an interface handle while one of its messages takes, gives or fails with other than what the interface's requirement declares. A message that takes a value that cannot be dropped where the requirement's send gives nothing back is one, of a generic service at the instance of the handle.
 
 ### E3178 — `aliasImplementsRangeDoesNotFit`
 
@@ -1537,19 +1537,19 @@ The runtime's 128-bit or 256-bit vector is a field, a union's payload, an elemen
 
 ### E3966 — `linearParamLent`
 
-A parameter of a message or a factory takes a value that cannot be dropped as a let, which lends it, where a message's values move into the service and a lent one could not be ended by it: it is declared consumes.
+A parameter of a message or a factory takes a value that cannot be dropped as a let, which lends it, where a message's values move into the service and a lent one could not be ended by it: it is declared consumes. A generic service's is told at the spawn of the instance whose type argument makes it one, or at a send of a message that only the sender's module gives the instance.
 
 ### E3967 — `linearKindPolicy`
 
-A message kind with a parameter that cannot be dropped names an overload policy that drops a message: only Keep, or none, hands the value to its handler.
+A message kind with a parameter that cannot be dropped names an overload policy that drops a message: only Keep, or none, hands the value to its handler. A generic service's is told at the spawn of the instance whose type argument makes it one, or at a send of a message that only the sender's module gives the instance, where `where T implements Droppable` on the message makes it no message of that instance.
 
 ### E3968 — `linearPosted`
 
-The kind of a message the runtime posts takes a value that cannot be dropped: a posted message that is cancelled, or fires after its service has ended, is dropped unhandled.
+The kind of a message the runtime posts takes a value that cannot be dropped, at the instance of the handle it is posted to: a posted message that is cancelled, or fires after its service has ended, is dropped unhandled.
 
 ### E3969 — `linearStopsNow`
 
-A service that implements StopsNow has a message kind with a parameter that cannot be dropped: stopNow drops the queued messages unhandled, and with them the value.
+A service that implements StopsNow has a message kind with a parameter that cannot be dropped: stopNow drops the queued messages unhandled, and with them the value. A generic service's is told at the spawn of the instance whose type argument makes it one, or at a send of a message that only the sender's module gives the instance, where `where T implements Droppable` on the message makes it no message of that instance.
 
 ### E3970 — `ambiguousLibraryModule`
 
@@ -1637,11 +1637,11 @@ A `for mutates` walks what it cannot lend writably: anything but an Array (or it
 
 ### E3991 — `tryCoversTwoErrors`
 
-A 'try' expression or an 'if try' covers failures of two error types, such as a call's error and a cast's or an operation's range, so its one handler would answer both. Handle one of them in a try of its own: bind the call's result with 'let v = try f()' and then cast or compute with 'try … otherwise', or give it its own 'try … otherwise'. A 'try' block whose handler names no error takes every error.
+A 'try' expression or an 'if try' covers failures of two error types, such as a call's error and a cast's or an operation's range, so its one handler would answer both. Handle one of them in a try of its own: give it its own 'try … otherwise', or put a 'throw' in a try block of its own. A 'try' block whose handler names no error takes every error.
 
 The compiler reports it as:
 
-- `{first} and {second}, but a 'try' handles one error type: pass one on with 'let v = try f()' and then 'try v as T otherwise ...', or handle it on its own with 'try (try f() otherwise ...) as T otherwise ...'{drop}`
+- `{first} and {second}, but a 'try' handles one error type: {remedy}{drop}`
 
 ### E3992 — `constantOperand`
 

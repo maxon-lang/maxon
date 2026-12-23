@@ -1,0 +1,63 @@
+// A type parameter bounded 'sendable' admits no type with a destructor, so what is built over it is left open by no
+// declaration: a generic service that stops now takes it, and posts it.
+//> took
+//> not sent: serviceStopped
+typealias Id = int(0 to 100)
+
+type Crate uses T
+	var item as T
+
+	static function make(consumes item T) returns Self
+		return Self{item: item}
+	end 'make'
+end 'Crate'
+
+type Tag uses T
+	static function make() returns Self
+		return Self{}
+	end 'make'
+end 'Tag'
+
+service Keeper uses T implements StopsNow where T implements sendable
+	static function create(consumes like Tag with T) returns Self
+		return Self{}
+	end 'create'
+
+	export function take(consumes crate Crate with T) returns Crate with T
+		return crate
+	end 'take'
+
+	export function keep(consumes crate Crate with T)
+		spin(crate)
+	end 'keep'
+
+	export function arm(consumes crate Crate with T)
+		self.handle.post(Self.Message.fired(crate)).cancel()
+	end 'arm'
+
+	export function fired(consumes crate Crate with T)
+		spin(crate)
+	end 'fired'
+end 'Keeper'
+
+typealias IdTag = Tag with Id
+
+function spin(consumes held X) uses X
+	panic("a message that is never run ran")
+end 'spin'
+
+function main() returns ExitCode
+	let k = spawn Keeper.create(IdTag.make())
+	let h = k.handle
+	_ = try await (try h.take(Crate.make(1)) otherwise panic("take")) otherwise panic("took")
+	print("took\n")
+	try h.arm(Crate.make(2)) otherwise panic("arm")
+	h.stopNow()
+	k.wait()
+	try h.keep(Crate.make(3)) otherwise (e) 'late'
+		print("not sent: {e.name}\n")
+	end 'late'
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

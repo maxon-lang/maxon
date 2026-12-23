@@ -1,0 +1,61 @@
+// A message whose own 'where' says its type argument is Droppable is no message of an instance that does not meet it, so it
+// is posted no more than it is sent: at a type with a destructor, and in generic code that does not bound its parameter.
+typealias Id = int(0 to 100)
+
+type Token
+	let id as Id
+
+	static function make(id Id) returns Self
+		return Self{id: id}
+	end 'make'
+
+	function end(destructs self)
+		print("token {self.id} ended\n")
+	end 'end'
+end 'Token'
+
+type Crate uses T
+	var item as T
+
+	static function make(consumes item T) returns Self
+		return Self{item: item}
+	end 'make'
+end 'Crate'
+
+type Tag uses T
+	static function make() returns Self
+		return Self{}
+	end 'make'
+end 'Tag'
+
+service Keeper uses T
+	static function create(consumes like Tag with T) returns Self
+		return Self{}
+	end 'create'
+
+	export function take(consumes crate Crate with T) where T implements Droppable
+		print("got\n")
+	end 'take'
+end 'Keeper'
+
+typealias TokenTag = Tag with Token
+
+typealias TokenKeeper = Keeper with Token
+
+function postAt(h Keeper.handle with U, consumes message Crate with U) uses U
+	h.post(Keeper.Message.take(message)).cancel()
+end 'postAt'
+
+function main() returns ExitCode
+	let k = spawn Keeper.create(TokenTag.make())
+	let posted = k.handle.post(TokenKeeper.Message.take(Crate.make(Token.make(1))))
+	posted.cancel()
+	k.handle.shutdown()
+	k.wait()
+	return 0
+end 'main'
+
+// expect-error: E3017 at 46:24 containing the type argument 'U' for 'T' must be Droppable, but the type parameter 'U' is not known to be Droppable: add the bound 'where U implements Droppable'
+// expect-error: E3017 at 51:49 containing the type argument 'Token' for 'T' must be Droppable, but 'Token' has a destructor: a 'Token' is ended only by calling one of its destructors; remove them if its values may be copied and dropped
+
+// unsupported-targets: wasm32-wasi

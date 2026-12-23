@@ -1,0 +1,181 @@
+// What E3991 says to do, for each pair of failures a 'try' can cover: a call and a call, a cast or an operation, a
+// 'throw' and another, and a send and the await of its reply, whose send error gives a linear value back.
+//> 1
+//> 1
+//> 1
+//> 1
+//> 1
+//> 2
+//> 10
+//> 10
+//> token 1 ended
+//> serviceStopped
+//> token 2 ended
+typealias Small = int(0 to 9)
+
+enum Oops implements Error
+	oops
+end 'Oops'
+
+enum Bad implements Error
+	bad
+end 'Bad'
+
+function inner(x Count) returns Count throws Oops
+	if x == 0 then throw Oops.oops
+	return x
+end 'inner'
+
+function outer(x Count) returns Count throws Bad
+	if x > 100 then throw Bad.bad
+	return x
+end 'outer'
+
+function number(x Count) returns Count
+	return x
+end 'number'
+
+function nested(x Count) returns Count
+	let v = try outer(try inner(x) otherwise 0) otherwise 'x'
+		print("failed\n")
+		return 0
+	end 'x'
+	return v
+end 'nested'
+
+function twoCalls(x Count)
+	try 'b'
+		let v = try inner(x) otherwise 0
+		let w = outer(v)
+		print("{w}\n")
+	end 'b' otherwise 'x'
+		print("failed\n")
+	end 'x'
+end 'twoCalls'
+
+function callAndCast(x Count)
+	let v = try (try inner(x) otherwise 0) as Small otherwise 'x'
+		print("failed\n")
+		return
+	end 'x'
+	print("{v}\n")
+end 'callAndCast'
+
+function throwThenCall(x Count)
+	try 'b'
+		if x == 0 then throw Bad.bad
+		let v = try inner(x) otherwise 0
+		print("{v}\n")
+	end 'b' otherwise 'x'
+		print("failed\n")
+	end 'x'
+end 'throwThenCall'
+
+function callThenThrow(x Count)
+	try 'b'
+		let v = try inner(x) otherwise 0
+		if v == 0 then throw Bad.bad
+		print("{v}\n")
+	end 'b' otherwise 'x'
+		print("failed\n")
+	end 'x'
+end 'callThenThrow'
+
+function twoThrows(x Count)
+	try 'b'
+		if x == 0 then throw Bad.bad
+		try 'own'
+			if x == 1 then throw Oops.oops
+		end 'own' otherwise 'y'
+			print("failed\n")
+		end 'y'
+		print("{x}\n")
+	end 'b' otherwise 'x'
+		print("failed\n")
+	end 'x'
+end 'twoThrows'
+
+function callThenDivide(x Count)
+	try 'b'
+		let v = try inner(x) otherwise 0
+		let w = 10 / number(v)
+		print("{w}\n")
+	end 'b' otherwise 'x'
+		print("failed\n")
+	end 'x'
+end 'callThenDivide'
+
+function divideThenCall(x Count)
+	try 'b'
+		let w = try 10 / number(x) otherwise 0
+		let v = inner(w)
+		print("{v}\n")
+	end 'b' otherwise 'x'
+		print("failed\n")
+	end 'x'
+end 'divideThenCall'
+
+type Token
+	let id as Count
+
+	static function make(id Count) returns Self
+		return Self{id: id}
+	end 'make'
+
+	function end(destructs self)
+		print("token {self.id} ended\n")
+	end 'end'
+end 'Token'
+
+service Keeper
+	var held as Count
+
+	static function create() returns Self
+		return Self{held: 0}
+	end 'create'
+
+	export function echo(consumes token Token) returns Token throws Oops
+		if self.held > 0 'never'
+			token.end()
+			throw Oops.oops
+		end 'never'
+		return token
+	end 'echo'
+end 'Keeper'
+
+function give(h Keeper.handle, id Count)
+	try 'b'
+		let p = try h.echo(Token.make(id)) otherwise (e) 'x'
+			print("{e.name}\n")
+			match consumes e 'y'
+				serviceStopped(back) then back.end()
+				cancelled(back) then back.end()
+			end 'y'
+			return
+		end 'x'
+		let got = await p
+		got.end()
+	end 'b' otherwise 'z'
+		print("failed\n")
+	end 'z'
+end 'give'
+
+function main() returns ExitCode
+	print("{nested(1)}\n")
+	twoCalls(1)
+	callAndCast(1)
+	throwThenCall(1)
+	callThenThrow(1)
+	twoThrows(2)
+	callThenDivide(1)
+	divideThenCall(1)
+	let k = spawn Keeper.create()
+	let h = k.handle
+	give(h, id: 1)
+	h.shutdown()
+	k.wait()
+	give(h, id: 2)
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

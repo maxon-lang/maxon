@@ -1787,11 +1787,12 @@
   never waits), unless the requirement's interface says
   `requires service`. A
   factory that throws runs on the spawner's green thread, where maxon's runs on the service's while the spawner waits.
-  A send's error is, for a kind that takes a value that cannot be dropped, maxon's `<Service>.<message>.sendError`, a union whose
+  A send's error is, for a kind that takes a value that cannot be dropped, at every instance of a generic service or at some, maxon's `<Service>.<message>.sendError`, a union whose
   case `serviceStopped` carries the arguments (see "Services" in SUBSET.md, "A linear kind"), and for every other kind the built-in `SendError`
   (`serviceStopped`), which gives the arguments no way back: they are dropped; where maxon names `<Service>.<message>.sendError` for every kind, here it names the error of a
   kind that gives its arguments back alone, and the name of any other is `E3011` ("Services", "A linear kind"). A message that takes a value that cannot be dropped must take it `consumes`, names no policy
-  but `Keep`, is not posted and is not in a service that implements `StopsNow`, where maxon, which drops a value of any type,
+  but `Keep`, is not posted and is not in a service that implements `StopsNow`, each judged of a generic service at the instance
+  where its declaration cannot tell, where maxon, which drops a value of any type,
   has none of these rules. A `Reply with T` is built in, the cell its sender awaits, where maxon's library declares a record that holds
   it, and the state of a service whose state can hold a Reply is dropped once a stop's queued messages have run, where any
   other's is dropped with the record's last hold (see "Deferred replies" in SUBSET.md). maxon has no hook that ends a service's state: a state
@@ -2121,7 +2122,7 @@
   depth of a `match` opens its block where a label ends the line there. A handler's label is the one straight after `otherwise` or
   `otherwise (e)`: a character literal that ends a line in any other place, after a value handler (`otherwise 7, b: 'a'`) or in an element
   (`[try f() otherwise 'z',` and `'b'` on the next line), is a value, and the break after it joins the next line.
-- **A message that takes a value that cannot be dropped through a binding, behind an `I.handle`.** A requirement that names an associated type or `Self` in a parameter has no error of its own for its send, which would differ for each binding, so a service whose message takes a value that cannot be dropped through such a binding does not become an `I.handle` (`E3177`): it is sent through the service's own handle, whose send gives the arguments back in the message's error (`check.givesBackAsRequired`).
+- **A message that takes a value that cannot be dropped through a binding, behind an `I.handle`.** A requirement that names an associated type or `Self` in a parameter has no error of its own for its send, which would differ for each binding, so a service whose message takes a value that cannot be dropped through such a binding, a generic service at an instance with a destructor among them, does not become an `I.handle` (`E3177`): it is sent through the service's own handle, whose send gives the arguments back in the message's error (`check.givesBackAsRequired`).
 - **`lsp-server`.** The language server is `maxon lsp`; there is no `lsp-server` command (#405).
 - **`dap-server`.** The Debug Adapter Protocol server is `maxon dap`; there is no `dap-server` command (#411).
 - **`mcp-server`.** The MCP server is `maxon mcp`; there is no `mcp-server` command (#407). It has no `--dev` and no `repoRoot`:

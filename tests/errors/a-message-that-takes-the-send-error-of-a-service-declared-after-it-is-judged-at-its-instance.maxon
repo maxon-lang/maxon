@@ -1,0 +1,74 @@
+// The send error of a generic service that is declared later holds what its message takes, at the instance too.
+typealias Id = int(0 to 100)
+
+type Token
+	let id as Id
+
+	static function make(id Id) returns Self
+		return Self{id: id}
+	end 'make'
+
+	function end(destructs self)
+		print("token {self.id} ended\n")
+	end 'end'
+end 'Token'
+
+type Crate uses T
+	var item as T
+
+	static function make(consumes item T) returns Self
+		return Self{item: item}
+	end 'make'
+
+	function open(consumes self) returns T
+		return self.item
+	end 'open'
+end 'Crate'
+
+type Tag uses T
+	static function make() returns Self
+		return Self{}
+	end 'make'
+end 'Tag'
+
+typealias TokenTag = Tag with Token
+
+typealias IdTag = Tag with Id
+
+function spin(consumes crate Crate with U) uses U
+	panic("spun")
+end 'spin'
+
+service Keeper uses T implements StopsNow
+	static function create(consumes like Tag with T) returns Self
+		return Self{}
+	end 'create'
+
+	export function hold(consumes why Zed.take.sendError with T)
+		match consumes why 'y'
+			serviceStopped(c) then spin(c)
+			cancelled(c) then spin(c)
+		end 'y'
+	end 'hold'
+end 'Keeper'
+
+service Zed uses T
+	static function create(consumes like Tag with T) returns Self
+		return Self{}
+	end 'create'
+
+	export function take(consumes crate Crate with T)
+		spin(crate)
+	end 'take'
+end 'Zed'
+
+function main() returns ExitCode
+	let k = spawn Keeper.create(TokenTag.make())
+	k.handle.shutdown()
+	k.wait()
+	return 0
+end 'main'
+
+// expect-error: E3969 at 66:10 containing 'Keeper with Token' implements StopsNow, so stopNow() drops the messages queued on it unhandled, and its message 'hold' takes 'why' of 'Zed.take.sendError with Token', which cannot be dropped: a message that never runs never ends it. An ordinary end, shutdown() or self.stop(), runs every message queued, so end the service with one of them, and remove 'implements StopsNow', or declare 'where T implements Droppable' on 'hold', which makes it no message of 'Keeper with Token'
+
+// unsupported-targets: wasm32-wasi

@@ -1,0 +1,199 @@
+// Every shape of a parameter over the type parameter of a generic service that neither stops now nor sheds is legal at a type
+// argument with a destructor: a reply hands the value back, and a send that fails gives it back.
+//> token 1 ended
+//> token 2 ended
+//> token 3 ended
+//> token 4 ended
+//> token 5 ended
+//> token 6 ended
+//> token 7 ended
+//> token 8 ended
+//> token 9 ended
+//> token 10 ended
+//> token 11 ended
+//> token 12 ended
+typealias Id = int(0 to 100)
+
+typealias Tokens = Array with Token
+
+type Crate uses T
+	var item as T
+
+	static function make(consumes item T) returns Self
+		return Self{item: item}
+	end 'make'
+
+	function open(consumes self) returns T
+		return self.item
+	end 'open'
+end 'Crate'
+
+type Token
+	let id as Id
+
+	static function make(id Id) returns Self
+		return Self{id: id}
+	end 'make'
+
+	function end(destructs self)
+		print("token {self.id} ended\n")
+	end 'end'
+end 'Token'
+
+type Tag uses T
+	static function make() returns Self
+		return Self{}
+	end 'make'
+end 'Tag'
+
+service Keeper uses T
+	static function create(consumes like Tag with T) returns Self
+		return Self{}
+	end 'create'
+
+	export function crate(consumes held Crate with T) returns Crate with T
+		return held
+	end 'crate'
+
+	export function nested(consumes held Crate with (Crate with T)) returns Crate with (Crate with T)
+		return held
+	end 'nested'
+
+	export function option(consumes held Option with T) returns Option with T
+		return held
+	end 'option'
+
+	export function array(consumes held Array with T) returns Array with T
+		return held
+	end 'array'
+
+	export function tuple(consumes held (T, T)) returns (T, T)
+		return held
+	end 'tuple'
+
+	export function crateAway(consumes held Crate with T)
+		spin(held)
+	end 'crateAway'
+
+	export function nestedAway(consumes held Crate with (Crate with T))
+		spin(held)
+	end 'nestedAway'
+
+	export function optionAway(consumes held Option with T)
+		spin(held)
+	end 'optionAway'
+
+	export function arrayAway(consumes held Array with T)
+		spin(held)
+	end 'arrayAway'
+
+	export function tupleAway(consumes held (T, T))
+		spin(held)
+	end 'tupleAway'
+end 'Keeper'
+
+typealias TokenTag = Tag with Token
+
+function spin(consumes held X) uses X
+	panic("a message without a reply ran")
+end 'spin'
+
+function endCrate(consumes held Crate with Token)
+	let token = held.open()
+	token.end()
+end 'endCrate'
+
+function endNested(consumes held Crate with (Crate with Token))
+	endCrate(held.open())
+end 'endNested'
+
+function endOption(consumes held Option with Token)
+	match consumes held 'o'
+		some(token) then token.end()
+		none then print("none\n")
+	end 'o'
+end 'endOption'
+
+function endArray(consumes held Tokens)
+	var left = held
+	while left.count() > 0 'left'
+		let token = left.pop()
+		token.end()
+	end 'left'
+	left.dropEmpty()
+end 'endArray'
+
+function endTuple(consumes held (Token, Token))
+	let (first, second) = held
+	first.end()
+	second.end()
+end 'endTuple'
+
+function crated(n Id) returns Crate with Token
+	return Crate.make(Token.make(n))
+end 'crated'
+
+function tokens(n Id) returns Tokens
+	var out = Tokens.create(0)
+	out.push(Token.make(n))
+	return out
+end 'tokens'
+
+function pair(first Id, second Id) returns (Token, Token)
+	return (Token.make(first), Token.make(second))
+end 'pair'
+
+function answered(h TokenKeeper)
+	endCrate(await (try h.crate(crated(1)) otherwise panic("crate")))
+	endNested(await (try h.nested(Crate.make(crated(2))) otherwise panic("nested")))
+	endOption(await (try h.option(Option.some(Token.make(3))) otherwise panic("option")))
+	endArray(await (try h.array(tokens(4)) otherwise panic("array")))
+	endTuple(await (try h.tuple(pair(5, second: 6)) otherwise panic("tuple")))
+end 'answered'
+
+function givenBack(h TokenKeeper)
+	try h.crateAway(crated(7)) otherwise (e) 'crate'
+		match consumes e 'why'
+			serviceStopped(back) then endCrate(back)
+			cancelled(back) then endCrate(back)
+		end 'why'
+	end 'crate'
+	try h.nestedAway(Crate.make(crated(8))) otherwise (e) 'nested'
+		match consumes e 'why'
+			serviceStopped(back) then endNested(back)
+			cancelled(back) then endNested(back)
+		end 'why'
+	end 'nested'
+	try h.optionAway(Option.some(Token.make(9))) otherwise (e) 'option'
+		match consumes e 'why'
+			serviceStopped(back) then endOption(back)
+			cancelled(back) then endOption(back)
+		end 'why'
+	end 'option'
+	try h.arrayAway(tokens(10)) otherwise (e) 'array'
+		match consumes e 'why'
+			serviceStopped(back) then endArray(back)
+			cancelled(back) then endArray(back)
+		end 'why'
+	end 'array'
+	try h.tupleAway(pair(11, second: 12)) otherwise (e) 'tuple'
+		match consumes e 'why'
+			serviceStopped(back) then endTuple(back)
+			cancelled(back) then endTuple(back)
+		end 'why'
+	end 'tuple'
+end 'givenBack'
+
+typealias TokenKeeper = Keeper.handle with Token
+
+function main() returns ExitCode
+	let k = spawn Keeper.create(TokenTag.make())
+	let h = k.handle
+	answered(h)
+	h.shutdown()
+	k.wait()
+	givenBack(h)
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

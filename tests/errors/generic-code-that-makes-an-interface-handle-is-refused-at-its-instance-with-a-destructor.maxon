@@ -1,0 +1,67 @@
+// Generic code that makes a generic service's handle an interface handle does so at each of its instances, and one at a type
+// with a destructor is refused there, at the cast.
+typealias Id = int(0 to 100)
+
+type Token
+	let id as Id
+
+	static function make(id Id) returns Self
+		return Self{id: id}
+	end 'make'
+
+	function end(destructs self)
+		print("token {self.id} ended\n")
+	end 'end'
+end 'Token'
+
+type Crate uses T
+	var item as T
+
+	static function make(consumes item T) returns Self
+		return Self{item: item}
+	end 'make'
+end 'Crate'
+
+interface Taker uses Item
+	function take(consumes crate Crate with Item) returns Crate with Item
+end 'Taker'
+
+type Tag uses T
+	static function make() returns Self
+		return Self{}
+	end 'make'
+end 'Tag'
+
+service Keeper uses T implements Taker with T
+	static function create(consumes like Tag with T) returns Self
+		return Self{}
+	end 'create'
+
+	export function take(consumes crate Crate with T) returns Crate with T
+		return crate
+	end 'take'
+end 'Keeper'
+
+function asTaker(h Keeper.handle with U) uses U returns Taker.handle with U
+	return h.clone() as Taker.handle with U
+end 'asTaker'
+
+typealias TokenTag = Tag with Token
+
+typealias IdTag = Tag with Id
+
+function main() returns ExitCode
+	let k = spawn Keeper.create(TokenTag.make())
+	let h = asTaker(k.handle)
+	k.handle.shutdown()
+	k.wait()
+	let other = spawn Keeper.create(IdTag.make())
+	let g = asTaker(other.handle)
+	other.handle.shutdown()
+	other.wait()
+	return 0
+end 'main'
+
+// expect-error: E3177 at 46:11 containing the message 'Keeper with Token.take' takes 'crate' of 'Crate with Token', a value that cannot be dropped, through the associated type 'Item' of 'Taker.take', so a failed send would hand back an error that differs for each binding of 'Taker': send it through 'Keeper.handle with Token', whose send gives the arguments back in 'Keeper.take.sendError with Token'
+
+// unsupported-targets: wasm32-wasi

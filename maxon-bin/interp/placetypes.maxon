@@ -22,8 +22,8 @@ let elementBoxRow = 3 as Count
 // elements of the array that a place holds, and words the rows of every map's words, one map after another. A map is by its
 // number: where its words start (first), how many it has (sizes), what it is of (names), the maps of the cases of a union held in a
 // box, which follow the union's own, whose only word is the case index (cases), whether its places may hold the address of a value
-// that is somewhere else (lends), as a closure's and an interface value's do, and whether it is the words of an element held in
-// place (inPlace).
+// that is somewhere else (lends), as a closure's and an interface value's do, whether it is the words of an element held in
+// place (inPlace), and, of a box of a type with a destructor, the origin of that type (destructed), noType otherwise.
 type PlaceMaps
 	var rows as ir.PlaceList
 	var elements as project.CountList
@@ -34,6 +34,7 @@ type PlaceMaps
 	var names as ast.StringList
 	var lends as BoolList
 	var inPlace as BoolList
+	var destructed as ast.TypeIDList
 	// boxes is the map of what a box that an Alloc of a type makes holds, copies what the copy of a value of a type does, an
 	// array's its elements', and byElement the map of an element of a type.
 	var boxes as table.IntMap with Count
@@ -43,7 +44,7 @@ type PlaceMaps
 	var faults as ast.StringList
 
 	static function new() returns PlaceMaps
-		var maps = PlaceMaps{rows: ir.PlaceList.create(0), elements: project.CountList.create(0), words: project.CountList.create(0), first: project.CountList.create(0), sizes: project.CountList.create(0), cases: project.CountList.create(0), names: ast.StringList.create(0), lends: BoolList.create(0), inPlace: BoolList.create(0), boxes: table.IntMap.new(), copies: table.IntMap.new(), byElement: table.IntMap.new(), faults: ast.StringList.create(0)}
+		var maps = PlaceMaps{rows: ir.PlaceList.create(0), elements: project.CountList.create(0), words: project.CountList.create(0), first: project.CountList.create(0), sizes: project.CountList.create(0), cases: project.CountList.create(0), names: ast.StringList.create(0), lends: BoolList.create(0), inPlace: BoolList.create(0), destructed: ast.TypeIDList.create(0), boxes: table.IntMap.new(), copies: table.IntMap.new(), byElement: table.IntMap.new(), faults: ast.StringList.create(0)}
 		maps.addRow(ir.Place.ofNoValue(ir.PlaceKind.placeOpaque))
 		maps.addRow(ir.Place.ofNoValue(ir.PlaceKind.placeRecord))
 		maps.addRow(ir.Place.ofNoValue(ir.PlaceKind.placeRecord))
@@ -66,6 +67,7 @@ type PlaceMaps
 		names.push(name)
 		lends.push(lending)
 		inPlace.push(false)
+		destructed.push(ast.noType)
 		return m
 	end 'open'
 
@@ -132,6 +134,10 @@ type PlaceMaps
 			oneMap(map) then self.addMap(t, name: name, map: map)
 			caseMaps(maps) then self.addCases(t, name: name, maps: maps)
 		end 'map'
+		let m = self.boxMapOf(t)
+		if m != untyped and ast.hasDestructor(tt, reads: p.types, t: t) 'ended'
+			try destructed.set(m, value: ast.originOf(tt, reads: p.types, t: t)) otherwise panic("PlaceMaps.destructed: an index past the end")
+		end 'ended'
 		self.findElements(tt, p: p, from: from)
 	end 'addBox'
 
@@ -246,6 +252,10 @@ type PlaceMaps
 	function inPlaceAt(at Count) returns borrowed bool
 		return try inPlace.get(at) otherwise panic("PlaceMaps.inPlace: an index past the end")
 	end 'inPlaceAt'
+
+	function destructedAt(at Count) returns borrowed ast.TypeID
+		return try destructed.get(at) otherwise panic("PlaceMaps.destructed: an index past the end")
+	end 'destructedAt'
 
 	function placeAt(row Count) returns borrowed ir.Place
 		return try rows.get(row) otherwise panic("PlaceMaps.rows: an index past the end")

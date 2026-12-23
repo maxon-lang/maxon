@@ -5367,7 +5367,7 @@ interpreter and native code free exactly there.
 |---|---|
 | `dropslot s2 T` | what slot `s2` owns, if anything, and leaves it empty: a local at the end of its block, on every way out of it (fallthrough, `return`, `break`, `continue`), and the old value of a local that is assigned |
 | `dropat %a T` | what the address holds, if anything: the old value of a field, an element or a `mutates` or `sets` parameter that is assigned |
-| `drop %r T` | the value in a register: a temporary that nothing took, an element removed and discarded, the value given to `array.filled` |
+| `drop %r T` | the value in a register: a temporary that nothing took, an element removed and discarded, the value given to `array.filled`. `shell` marks the drop of a box that holds no value of its type, a literal's while its fields are computed or one that a built-in took apart, which only the interpreter's destructor rule reads |
 | `%r = move s2` | reads a slot and leaves it empty: a whole local that moves (a binding, a `consumes` argument, a return, a field, a branch of a conditional) |
 | `%r = moveat %a` | reads the value at an address and leaves it empty: the payload that leaves the box of a union that `match consumes` takes apart, the String that leaves each element of the array `Directory.list` gives, for the `FilePath` made of it to take its place, and the value that `exchange` takes from a place |
 | `%r = takeat %a, %v` | owns, in `%r`, the value `%v` that was read from the place at address `%a`, and leaves in the place a word that nobody may read: where `moveat` reads the place and empties it, this one touches no memory, and is a register copy in machine code. The next store to the place overwrites the word with no drop. From the take to that store no path may read, lend, move, drop or free the place, copy what holds it, call what may reach it, or leave the function, a failing check's path included, and every path reaches exactly one such store: the ownership engine (`maxon-bin/opt/takenplaces.maxon`) reports a take that breaks this, and the interpreter ends the run with a use of a moved value. Copy elision makes it |
@@ -5735,9 +5735,16 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   box read through a reference made before it was given new contents), exclusivity (two argument
   words that reach one place where the callee changes or owns what one of them reaches, or a change to a place that a borrow a
   call is still waiting to use reaches), a proven access out of range, a read of an empty slot, a mistyped place (an access that is not of
-  what its place holds, or a layout that disagrees with itself), a change of a let field (above), and three that only threads can break (below). A violation in a program the checker
+  what its place holds, or a layout that disagrees with itself), a change of a let field (above), a lost value (below), and three that only threads can break (below). A violation in a program the checker
   accepted is a hole in the checker or in lowering. It stops the run; a leak is found at the end. A caller that judges a
   run takes the violations as data, each a kind and its text (`Outcome.violations`), and matches the kind.
+- **Destructors.** A box of a type with a destructor is freed only while a destructor of that type runs: a drop of one
+  anywhere else, or its release as part of what holds it (a record's field, an array, a queued message), is the violation
+  `lost value`, which names the type and where the value was made, though the box is freed once. A `drop` marked `shell`
+  gives back a box that holds no value, a literal's whose fields were not all computed or a `PostedMessage` that a
+  registration took, and asks no destructor of it (what a field already stored there holds is asked as any other value is).
+  The body of a test that has failed, a block of it from which no path returns, answers for nothing it leaves. A union with
+  a destructor whose value takes no box of the union (a case number, or its payload's own word or box) is not held to the rule.
 - **Exclusivity** at a call is decided by each word's access, from the one description of a function's parameter words
   (`maxon-bin/ir/access.maxon`): the lowering takes as many words as `ir.paramWords` counts, and `ir.paramWordAccess` gives the
   access of word i of a function (and `ir.paramWordParam` which declared parameter it is) from its declaration alone, so a pass can ask it at a call of a function of any module,

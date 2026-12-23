@@ -12182,7 +12182,7 @@ end 'main'
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
-error E3991: <fragment>:24:6: 'h.risky()' fails with 'SendError' and 'await h.risky()' fails with 'Halt', but a 'try' handles one error type: pass one on with 'let v = try f()' and then 'try v as T otherwise ...', or handle it on its own with 'try (try f() otherwise ...) as T otherwise ...'
+error E3991: specs/services/error.an-ambiguous-bare-arm-over-a-merged-reply-error-is-refused.maxon:24:6: 'h.risky()' fails with 'SendError' and 'await h.risky()' fails with 'Halt', but a 'try' handles one error type: give 'h.risky()' a 'try' of its own, with its own 'otherwise'
 ```
 
 <!-- test: shutdown-resolves-pending-replies -->

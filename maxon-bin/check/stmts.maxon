@@ -2176,24 +2176,50 @@ function handlerError(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 	let names = clashNames(c, p: p, ms: ms, a: caught.errors.get(0), b: caught.errors.get(1), aBrand: caught.brandAt(0), bBrand: caught.brandAt(1))
 	let first = caughtText(ms.tree(), source: caught.sourceAt(0), err: names.first)
 	let second = caughtText(ms.tree(), source: caught.sourceAt(1), err: names.second)
-	let droppable = binding.clone() if ms.tree().kindOf(s) == ast.NodeKind.tryStmt else ""
-	failAt(c, p: p, ms: ms, node: caught.sourceAt(1), code: diag.errTryCoversTwoErrors, msg: twoErrorsText(first, second: second, droppable: droppable), errs: errs)
+	var droppable = ""
+	if ms.tree().kindOf(s) == ast.NodeKind.tryStmt and allDroppable(c, p: p, ms: ms, errors: caught.errors) then droppable = binding.clone()
+	let remedy = partedRemedy(ms.tree(), first: caught.sourceAt(0), second: caught.sourceAt(1))
+	failAt(c, p: p, ms: ms, node: caught.sourceAt(1), code: diag.errTryCoversTwoErrors, msg: twoErrorsText(first, second: second, remedy: remedy, droppable: droppable), errs: errs)
 	return ast.noType
 end 'handlerError'
 
-// twoErrorsText is the refusal of a try that covers failures of two error types, first and second. droppable is the error
-// that the handler of a try block names, which it can drop to take every error, or "" for any other try.
-function twoErrorsText(first String, second String, droppable String) returns String
+// allDroppable is whether the code here may drop each of errors.
+function allDroppable(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, errors ast.TypeIDList) returns bool
+	for error in errors 'errors'
+		if ast.lacksCap(p, ms: ms, search: c.caps, boundedFn: c.boundedFn, need: ast.CapNeed.droppable, t: error).missing then return false
+	end 'errors'
+	return true
+end 'allDroppable'
+
+// twoErrorsText is the refusal of a try that covers failures of two error types, first and second, which remedy
+// (partedRemedy) parts. droppable is the error that the handler of a try block names, which it can drop to take every error,
+// or "" where it cannot or the try is no block.
+function twoErrorsText(first String, second String, remedy String, droppable String) returns String
 	var drop = ""
 	if droppable != "" then drop = ", or drop '({droppable})', since a 'try' block whose handler names no error takes every error"
-	return diag.tryCoversTwoErrors(first, second: second, drop: drop)
+	return diag.tryCoversTwoErrors(first, second: second, remedy: remedy, drop: drop)
 end 'twoErrorsText'
+
+// partedRemedy gives one of the two failures a 'try' of its own: the first where it is an expression, which runs before the
+// second, else the second. first is 0 where only the handler's binder says what it takes. A 'throw' is a statement, which a
+// block alone covers.
+function partedRemedy(t ast.Tree, first ast.NodeID, second ast.NodeID) returns String
+	var parted = second
+	if first != 0 and t.kindOf(first) != ast.NodeKind.throwStmt then parted = first
+	if t.kindOf(parted) == ast.NodeKind.throwStmt then return "put '{failingText(t, source: parted)}' in a 'try' block of its own, with its own 'otherwise'"
+	return "give '{failingText(t, source: parted)}' a 'try' of its own, with its own 'otherwise'"
+end 'partedRemedy'
 
 // caughtText names a failure that a try covers: the node that fails, as the source writes it, and its error.
 function caughtText(t ast.Tree, source ast.NodeID, err String) returns String
-	let text = "throw {exprText(t, e: ast.throwStmtValue(t, id: source))}" if t.kindOf(source) == ast.NodeKind.throwStmt else exprText(t, e: source)
-	return "'{text}' fails with '{err}'"
+	return "'{failingText(t, source: source)}' fails with '{err}'"
 end 'caughtText'
+
+// failingText is the node that fails, as the source writes it.
+function failingText(t ast.Tree, source ast.NodeID) returns String
+	if t.kindOf(source) == ast.NodeKind.throwStmt then return "throw {exprText(t, e: ast.throwStmtValue(t, id: source))}"
+	return exprText(t, e: source).clone()
+end 'failingText'
 
 // mergedAwaitError is the error that the handler of the try expression s binds where s covers one awaited send of a message
 // whose reply fails with an enum, and errors are the send's error, SendError or a policy's SendBusyError, and that enum: their

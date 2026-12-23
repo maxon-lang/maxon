@@ -1,0 +1,69 @@
+// A message of a generic service whose arguments are built from a type parameter nothing says is droppable has an error of
+// its own for its send, which holds them: at an instance whose type argument has a destructor, a failed send gives the value
+// back and the sender ends it.
+//> send failed
+//> token 1 ended
+typealias Id = int(0 to 100)
+
+type Token
+	let id as Id
+
+	static function make(id Id) returns Self
+		return Self{id: id}
+	end 'make'
+
+	function end(destructs self)
+		print("token {self.id} ended\n")
+	end 'end'
+end 'Token'
+
+type Crate uses T
+	var item as T
+
+	static function make(consumes item T) returns Self
+		return Self{item: item}
+	end 'make'
+
+	function open(consumes self) returns T
+		return self.item
+	end 'open'
+end 'Crate'
+
+type Tag uses T
+	static function make() returns Self
+		return Self{}
+	end 'make'
+end 'Tag'
+
+service Keeper uses T
+	static function create(consumes like Tag with T) returns Self
+		return Self{}
+	end 'create'
+
+	export function take(consumes crate Crate with T) returns Crate with T
+		return crate
+	end 'take'
+end 'Keeper'
+
+typealias TokenTag = Tag with Token
+
+function main() returns ExitCode
+	let k = spawn Keeper.create(TokenTag.make())
+	let h = k.handle
+	h.shutdown()
+	k.wait()
+	let p = try h.take(Crate.make(Token.make(1))) otherwise (e) 'gone'
+		print("send failed\n")
+		match consumes e 'why'
+			serviceStopped(back) then back.open().end()
+			cancelled(back) then back.open().end()
+		end 'why'
+		return 0
+	end 'gone'
+	let got = await p
+	got.open().end()
+	print("end\n")
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

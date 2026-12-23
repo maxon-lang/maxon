@@ -50,7 +50,8 @@ end 'tableStops'
 // handleTable is the table that the handle concrete, of the service's own type, is boxed with to be the interface handle
 // wanted, with the stubs of the conformance the module sees, which the verify stage held to the requirements, of the types as
 // the module writes them, written and writtenIface: a condition on a type parameter is met by what the parameter is bounded by.
-// It is none after it refused a conformance that the module does not see, or sees twice.
+// It is none after it refused a conformance that the module does not see, or sees twice, or a message whose arguments a send
+// through the handle would drop.
 function handleTable(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, written ast.TypeID, concrete ast.TypeID, writtenIface ast.TypeID, wanted ast.TypeID, mutates errs diag.ErrorList) returns Option with WitnessTable
 	let state = ast.serviceState(ms.types, reads: p.types, t: concrete)
 	let iface = ast.serviceState(ms.types, reads: p.types, t: wanted)
@@ -80,7 +81,7 @@ function handleTable(p ast.Project, mutates ms ast.ModuleState, module diag.Modu
 			none gives panic("ir: '{stateName}' has no message '{name}' after the verify stage held it to '{ifaceName}'")
 		end 'own'
 		let reply = stubReply(p, ms: ms, iface: iface, req: reqs.get(i))
-		let sendError = stubSendError(p, ms: ms, handler: handler, concrete: concrete, req: reqs.get(i), stateName: stateName)
+		let sendError = stubSendError(p, ms: ms, module: module, site: site, handler: handler, concrete: concrete, req: reqs.get(i), stateName: stateName, errs: errs)
 		let kept = ast.sendStub(ms.funcs, funcReads: p.funcs, tt: ms.types, reads: p.types, module: declaring, handler: handler, sendTy: concrete, ifaceHandle: wanted, reply: reply, sendError: sendError, name: "{name} as {ifaceLink}")
 		methods.push(kept)
 		if reply == p.builtins.voidTy 'noReply'
@@ -90,6 +91,7 @@ function handleTable(p ast.Project, mutates ms ast.ModuleState, module diag.Modu
 			discarding.push(ast.sendStub(ms.funcs, funcReads: p.funcs, tt: ms.types, reads: p.types, module: declaring, handler: handler, sendTy: concrete, ifaceHandle: wanted, reply: p.builtins.voidTy, sendError: sendError, name: "{name} as {ifaceLink} discarded"))
 		end 'replies'
 	end 'methods'
+	if errs.count() > mark then return Option.none
 	for stop in tableStops(p, ms: ms, iface: iface) 'stops'
 		let name = stopName(stop)
 		let method = match consumes ast.typeEntry(ms.types, reads: p.types, t: p.builtins.serviceOrigin).findMethod(name) 'handleMethod'
@@ -108,14 +110,25 @@ end 'handleTable'
 // fails with: what a send of req fails with (ast.sendErrorOf), the same for every service behind the interface handle. Where it
 // gives the arguments back, the message's send gives them back in an error of the same payload, since the conformance holds the
 // message's parameters to the requirement's (check.isSendRequirement leaves none that a conformance binds), and the stub builds
-// the requirement's error of its own arguments; a message that gives them back to a requirement that does not is E3177.
-function stubSendError(p ast.Project, mutates ms ast.ModuleState, handler ast.FuncID, concrete ast.TypeID, req ast.Requirement, stateName String) returns ast.TypeID
+// the requirement's error of its own arguments. A message that gives them back to a requirement that does not drops them where
+// the send fails, which is E3177 where one of them cannot be dropped at the instance.
+function stubSendError(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, handler ast.FuncID, concrete ast.TypeID, req ast.Requirement, stateName String, mutates errs diag.ErrorList) returns ast.TypeID
 	let required = ast.sendErrorOf(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, handler: req.sig, args: ast.TypeIDList.create(0))
 	let args = ast.stubTypeArgs(ms.funcs, funcReads: p.funcs, tt: ms.types, reads: p.types, handler: handler, sendTy: concrete)
 	let own = ast.sendErrorOf(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, handler: handler, args: args)
-	if ast.givesArgumentsBack(p, errTy: own) != ast.givesArgumentsBack(p, errTy: required) 'disagrees'
-		panic("ir: the send of '{stateName}.{ast.funcEntry(ms.funcs, funcReads: p.funcs, f: handler).name}' and of the requirement it meets disagree on giving the arguments back, after the verify stage held them to agree (E3177)")
-	end 'disagrees'
+	let ownGives = ast.givesArgumentsBack(p, errTy: own)
+	if ast.givesArgumentsBack(p, errTy: required) 'givesBack'
+		if not ownGives then panic("ir: a send of the requirement that '{stateName}.{ast.funcEntry(ms.funcs, funcReads: p.funcs, f: handler).name}' meets gives the arguments back, and its own does not")
+		return required
+	end 'givesBack'
+	if not ownGives then return required
+	var search = ast.CapSearch.new()
+	let question = ast.LinearQuestion.certainAt(args.clone())
+	let linear = ast.firstLost(p, ms: ms, search: search, kind: handler, question: question)
+	if linear.isSome() 'linear'
+		let state = ast.serviceState(ms.types, reads: p.types, t: concrete)
+		pushInstanceError(p, module: module, site: site, code: diag.errHandleImplementerDisagrees, message: ast.handleLosesArgumentsText(p, ms: ms, state: state, req: req, method: handler, linear: linear.unwrap()), errs: errs)
+	end 'linear'
 	return required
 end 'stubSendError'
 

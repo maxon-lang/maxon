@@ -1,0 +1,86 @@
+// A spawn in generic code that only the advance of an iterator calls, which a 'for' calls, is judged at its instance.
+typealias Id = int(0 to 100)
+
+type Token
+	let id as Id
+
+	static function make(id Id) returns Self
+		return Self{id: id}
+	end 'make'
+
+	function end(destructs self)
+		print("token {self.id} ended\n")
+	end 'end'
+end 'Token'
+
+type Crate uses T
+	var item as T
+
+	static function make(consumes item T) returns Self
+		return Self{item: item}
+	end 'make'
+
+	function open(consumes self) returns T
+		return self.item
+	end 'open'
+end 'Crate'
+
+type Tag uses T
+	static function make() returns Self
+		return Self{}
+	end 'make'
+end 'Tag'
+
+typealias TokenTag = Tag with Token
+
+typealias IdTag = Tag with Id
+
+function spin(consumes crate Crate with U) uses U
+	panic("spun")
+end 'spin'
+
+service Keeper uses T implements StopsNow
+	static function create(consumes like Tag with T) returns Self
+		return Self{}
+	end 'create'
+
+	export function take(consumes crate Crate with T) returns Crate with T
+		return crate
+	end 'take'
+end 'Keeper'
+
+function run(consumes tag Tag with U) uses U
+	let k = spawn Keeper.create(tag)
+	k.handle.shutdown()
+	k.wait()
+end 'run'
+
+type Steps uses U implements Iterator with Id
+	var held as Tag with U
+
+	static function make(consumes tag Tag with U) returns Self
+		return Self{held: tag, at: 1}
+	end 'make'
+	var at as Id
+
+	export function current() returns borrowed Id
+		return self.at
+	end 'current'
+
+	export function advance(mutates self) throws IterationError
+		let like = self.held.clone()
+		run(like)
+		throw IterationError.exhausted
+	end 'advance'
+end 'Steps'
+
+function main() returns ExitCode
+	for i in Steps.make(TokenTag.make()) 'all'
+		print("{i}")
+	end 'all'
+	return 0
+end 'main'
+
+// expect-error: E3969 at 53:23 containing 'Keeper with Token' implements StopsNow, so stopNow() drops the messages queued on it unhandled, and its message 'take' takes 'crate' of 'Crate with Token', which cannot be dropped: a message that never runs never ends it. An ordinary end, shutdown() or self.stop(), runs every message queued, so end the service with one of them, and remove 'implements StopsNow', or declare 'where T implements Droppable' on 'take', which makes it no message of 'Keeper with Token'
+
+// unsupported-targets: wasm32-wasi

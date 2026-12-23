@@ -1,0 +1,61 @@
+// A message's 'where' makes one of its two parameters droppable; the other is judged at the instance still.
+typealias Id = int(0 to 100)
+
+type Token
+	let id as Id
+
+	static function make(id Id) returns Self
+		return Self{id: id}
+	end 'make'
+
+	function end(destructs self)
+		print("token {self.id} ended\n")
+	end 'end'
+end 'Token'
+
+type Crate uses T
+	var item as T
+
+	static function make(consumes item T) returns Self
+		return Self{item: item}
+	end 'make'
+
+	function open(consumes self) returns T
+		return self.item
+	end 'open'
+end 'Crate'
+
+type Tag uses T
+	static function make() returns Self
+		return Self{}
+	end 'make'
+end 'Tag'
+
+typealias TokenTag = Tag with Token
+
+typealias IdTag = Tag with Id
+
+function spin(consumes crate Crate with U) uses U
+	panic("spun")
+end 'spin'
+
+service Keeper uses A, B implements StopsNow
+	static function create(consumes a Tag with A, consumes b Tag with B) returns Self
+		return Self{}
+	end 'create'
+
+	export function take(consumes a Crate with A, consumes b Crate with B) where A implements Droppable
+		panic("ran")
+	end 'take'
+end 'Keeper'
+
+function main() returns ExitCode
+	let k = spawn Keeper.create(IdTag.make(), b: TokenTag.make())
+	k.handle.shutdown()
+	k.wait()
+	return 0
+end 'main'
+
+// expect-error: E3969 at 53:10 containing 'Keeper with (Id, Token)' implements StopsNow, so stopNow() drops the messages queued on it unhandled, and its message 'take' takes 'b' of 'Crate with Token', which cannot be dropped: a message that never runs never ends it. An ordinary end, shutdown() or self.stop(), runs every message queued, so end the service with one of them, and remove 'implements StopsNow', or declare 'where B implements Droppable' on 'take', which makes it no message of 'Keeper with (Id, Token)'
+
+// unsupported-targets: wasm32-wasi

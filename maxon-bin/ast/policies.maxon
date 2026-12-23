@@ -136,6 +136,49 @@ export function messageOfCase(p Project, ms ModuleState, u TypeID, caseIndex Cou
 	return message
 end 'messageOfCase'
 
+// WrittenKind is the kind of a message union that a posted value is written as: one case, or any case of the union where the
+// value is written in no form that names one.
+export union WrittenKind
+	oneCase(index Count)
+	anyCase
+
+	export function isWritten() returns bool
+		return match self 'kind'
+			oneCase(_) gives true
+			anyCase gives false
+		end 'kind'
+	end 'isWritten'
+
+	export function first() returns Count
+		return match self 'kind'
+			oneCase(index) gives index
+			anyCase gives 0
+		end 'kind'
+	end 'first'
+
+	export function past(cases Count) returns Count
+		return match self 'kind'
+			oneCase(index) gives table.successor(index)
+			anyCase gives cases
+		end 'kind'
+	end 'past'
+end 'WrittenKind'
+
+// writtenCase is the case of a message union that the value e of the tree t is written as, `Sup.Message.childStopped(id)` or
+// a case with no payload, or any case for any other form, as typing, the types of its module, records it.
+export function writtenCase(typing Typing, t Tree, e NodeID) returns WrittenKind
+	let k = t.kindOf(e)
+	if k == NodeKind.callExpr and typing.calls.has(e as Count) 'call'
+		let info = (try typing.calls.get(e as Count) otherwise panic("table: no value was recorded for the key"))
+		if info.kind == CallKind.callUnionCtor then return WrittenKind.oneCase(info.unionCase)
+	end 'call'
+	if k == NodeKind.memberExpr and typing.members.has(e as Count) 'member'
+		let member = try typing.members.get(e as Count) otherwise panic("ast: a member that was recorded is missing")
+		if member.kind == MemberKind.memberUnionCase then return WrittenKind.oneCase(member.enumCase)
+	end 'member'
+	return WrittenKind.anyCase
+end 'writtenCase'
+
 // nestedTypeOf is the type that the parser declares for the type nt under the member name, its message union or its
 // companion, or noType where it declares none.
 export function nestedTypeOf(p Project, ms ModuleState, nt TypeID, member String) returns TypeID

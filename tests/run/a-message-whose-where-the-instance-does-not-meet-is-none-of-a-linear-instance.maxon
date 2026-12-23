@@ -1,0 +1,110 @@
+// A message whose own 'where' the instance does not meet is no message of it: an interface the type argument does not
+// implement, under StopsNow and under a shedding policy, and a capability it lacks, though no destructor is why.
+//> ping
+//> done
+typealias Id = int(0 to 100)
+
+type Token
+	let id as Id
+
+	static function make(id Id) returns Self
+		return Self{id: id}
+	end 'make'
+
+	function end(destructs self)
+		print("token {self.id} ended\n")
+	end 'end'
+end 'Token'
+
+type Crate uses T
+	var item as T
+
+	static function make(consumes item T) returns Self
+		return Self{item: item}
+	end 'make'
+
+	function open(consumes self) returns T
+		return self.item
+	end 'open'
+end 'Crate'
+
+type Tag uses T
+	static function make() returns Self
+		return Self{}
+	end 'make'
+end 'Tag'
+
+typealias TokenTag = Tag with Token
+
+typealias IdTag = Tag with Id
+
+function spin(consumes crate Crate with U) uses U
+	panic("spun")
+end 'spin'
+
+type Lone is noncopyable
+	let id as Id
+
+	static function make(id Id) returns Self
+		return Self{id: id}
+	end 'make'
+end 'Lone'
+
+typealias LoneTag = Tag with Lone
+
+interface Named
+	function name() returns String
+end 'Named'
+
+service Stopper uses T implements StopsNow
+	static function create(consumes like Tag with T) returns Self
+		return Self{}
+	end 'create'
+
+	export function take(consumes held Crate with T) where T implements Named
+		spin(held)
+	end 'take'
+end 'Stopper'
+
+service Shedder uses T
+	static function create(consumes like Tag with T) returns Self
+		return Self{}
+	end 'create'
+
+	@policy DropNewest
+	export function take(consumes held Crate with T) where T implements Named
+		spin(held)
+	end 'take'
+
+	export function ping()
+		print("ping\n")
+	end 'ping'
+end 'Shedder'
+
+service Keeper uses A, B implements StopsNow
+	static function create(consumes a Tag with A, consumes b Tag with B) returns Self
+		return Self{}
+	end 'create'
+
+	export function take(consumes a Crate with A, consumes b Crate with B) where A implements Copyable
+		spin(a)
+		spin(b)
+	end 'take'
+end 'Keeper'
+
+function main() returns ExitCode
+	let stopper = spawn Stopper.create(TokenTag.make())
+	stopper.handle.shutdown()
+	stopper.wait()
+	let shedder = spawn Shedder.create(TokenTag.make())
+	try shedder.handle.ping() otherwise panic("ping")
+	shedder.handle.shutdown()
+	shedder.wait()
+	let keeper = spawn Keeper.create(LoneTag.make(), b: TokenTag.make())
+	keeper.handle.shutdown()
+	keeper.wait()
+	print("done\n")
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

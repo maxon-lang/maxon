@@ -1,0 +1,92 @@
+// Senders in coroutines race the shutdown of a generic service at a linear type: each value comes back once, as the
+// reply or in the error of its send.
+//> back 400 of 400
+typealias Id = int(0 to 100)
+
+type Token
+	let id as Id
+
+	static function make(id Id) returns Self
+		return Self{id: id}
+	end 'make'
+
+	function end(destructs self)
+		if self.id > 100 then print("never\n")
+	end 'end'
+end 'Token'
+
+type Crate uses T
+	var item as T
+
+	static function make(consumes item T) returns Self
+		return Self{item: item}
+	end 'make'
+
+	function open(consumes self) returns T
+		return self.item
+	end 'open'
+end 'Crate'
+
+type Tag uses T
+	static function make() returns Self
+		return Self{}
+	end 'make'
+end 'Tag'
+
+typealias TokenTag = Tag with Token
+
+typealias IdTag = Tag with Id
+
+service Keeper uses T
+	static function create(consumes like Tag with T) returns Self
+		return Self{}
+	end 'create'
+
+	export function echo(consumes crate Crate with T) returns Crate with T
+		return crate
+	end 'echo'
+end 'Keeper'
+
+function give(h Keeper.handle with U, consumes crate Crate with U) uses U returns Crate with U throws Keeper.echo.sendError with U
+	let p = try h.echo(crate)
+	return await p
+end 'give'
+
+function sender(h Keeper.handle with Token) returns Count
+	var back = 0 as Count
+	for i in 0 upto 20 'all'
+		let id = i as Id
+		let got = try give(h, crate: Crate.make(Token.make(id))) otherwise (e) 'x'
+			match consumes e 'y'
+				serviceStopped(c) then c.open().end()
+				cancelled(c) then c.open().end()
+			end 'y'
+			back = try back + 1 otherwise panic("back")
+			continue 'all'
+		end 'x'
+		got.open().end()
+		back = try back + 1 otherwise panic("back")
+	end 'all'
+	return back
+end 'sender'
+
+function main() returns ExitCode
+	var back = 0 as Count
+	for round in 0 upto 10 'rounds'
+		let k = spawn Keeper.create(TokenTag.make())
+		let h = k.handle
+		let a = async sender(h)
+		let b = async sender(h)
+		if round > 5 'running'
+			let first = try give(h, crate: Crate.make(Token.make(0))) otherwise panic("a running service")
+			first.open().end()
+		end 'running'
+		h.shutdown()
+		k.wait()
+		back = try back + await a + await b otherwise panic("back")
+	end 'rounds'
+	print("back {back} of 400\n")
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

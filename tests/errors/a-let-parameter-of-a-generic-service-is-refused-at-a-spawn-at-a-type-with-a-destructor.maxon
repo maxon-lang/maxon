@@ -1,0 +1,94 @@
+// A let parameter lends its value, which a service could then never end, so at an instance at a type with a destructor a
+// message's parameter, and one of the factory the spawn calls, must be consumes. A factory the spawn does not call never
+// runs, and is not judged. A factory's own type parameters are judged at the spawn too, in a service that has none.
+typealias Id = int(0 to 100)
+
+type Token
+	let id as Id
+
+	static function make(id Id) returns Self
+		return Self{id: id}
+	end 'make'
+
+	function end(destructs self)
+		print("token {self.id} ended\n")
+	end 'end'
+end 'Token'
+
+type Crate uses T
+	var item as T
+
+	static function make(consumes item T) returns Self
+		return Self{item: item}
+	end 'make'
+end 'Crate'
+
+type Tag uses T
+	static function make() returns Self
+		return Self{}
+	end 'make'
+end 'Tag'
+
+service Keeper uses T
+	static function create(crate Crate with T) returns Self
+		return Self{}
+	end 'create'
+
+	static function bare(consumes like Tag with T) returns Self
+		return Self{}
+	end 'bare'
+
+	static function unused(crate Crate with T) returns Self
+		return Self{}
+	end 'unused'
+
+	export function take(crate Crate with T)
+		print("lent\n")
+	end 'take'
+end 'Keeper'
+
+service Maker
+	static function create(crate Crate with U) uses U returns Self
+		return Self{}
+	end 'create'
+end 'Maker'
+
+function makeAt(consumes crate Crate with U) uses U
+	let k = spawn Maker.create(crate)
+	k.handle.shutdown()
+	k.wait()
+end 'makeAt'
+
+typealias TokenTag = Tag with Token
+
+function lends()
+	let k = spawn Keeper.create(Crate.make(Token.make(1)))
+	k.handle.shutdown()
+	k.wait()
+end 'lends'
+
+function takes()
+	let other = spawn Keeper.bare(TokenTag.make())
+	other.handle.shutdown()
+	other.wait()
+end 'takes'
+
+function makes()
+	let maker = spawn Maker.create(Crate.make(Token.make(2)))
+	maker.handle.shutdown()
+	maker.wait()
+end 'makes'
+
+function main() returns ExitCode
+	lends()
+	takes()
+	makes()
+	return 0
+end 'main'
+
+// expect-error: E3966 at 65:10 containing the parameter 'crate' of the factory 'create' of 'Keeper with Token' takes a 'Crate with Token', which cannot be dropped, as a let, which only lends it, and a factory's arguments move into its service, which must end them: declare it 'consumes crate Crate with T'
+// expect-error: E3966 at 65:10 containing the parameter 'crate' of the message 'take' of 'Keeper with Token' takes a 'Crate with Token', which cannot be dropped, as a let, which only lends it, and a message's arguments move into its service, which must end them: declare it 'consumes crate Crate with T', or declare 'where T implements Droppable' on 'take', which makes it no message of 'Keeper with Token'
+// expect-error: E3966 at 71:14 containing the parameter 'crate' of the message 'take' of 'Keeper with Token' takes a 'Crate with Token', which cannot be dropped, as a let, which only lends it, and a message's arguments move into its service, which must end them: declare it 'consumes crate Crate with T', or declare 'where T implements Droppable' on 'take', which makes it no message of 'Keeper with Token'
+// expect-error: E3966 at 77:14 containing the parameter 'crate' of the factory 'create' of 'Maker' takes a 'Crate with Token', which cannot be dropped, as a let, which only lends it, and a factory's arguments move into its service, which must end them: declare it 'consumes crate Crate with U'
+
+// unsupported-targets: wasm32-wasi

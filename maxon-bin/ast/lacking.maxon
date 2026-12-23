@@ -93,6 +93,8 @@ export function lacksCap(p Project, mutates ms ModuleState, mutates search CapSe
 		droppable gives "D"
 		droppableButOwners gives "O"
 		oneOwner gives "M"
+		noDestructor gives "N"
+		boundedNoDestructor gives "B"
 	end 'tag'
 	if search.walk.has(t) then return LackInfo.ok()
 	let key = "{capTag}|{t}|{boundedFn}"
@@ -142,7 +144,10 @@ function paramLacks(p Project, ms ModuleState, boundedFn FuncID, need CapNeed, t
 		copyable gives boundLacks(p, ms: ms, boundedFn: boundedFn, t: t, wantCopy: true)
 		droppable or
 		droppableButOwners gives boundLacks(p, ms: ms, boundedFn: boundedFn, t: t, wantCopy: false)
-		oneOwner gives LackInfo.ok()
+		oneOwner or
+		noDestructor gives LackInfo.ok()
+		// `sendable` admits no type with a destructor (E3215).
+		boundedNoDestructor gives LackInfo.ok() if isSendableBoundParam(ms.types, reads: p.types, t: t) else boundLacks(p, ms: ms, boundedFn: boundedFn, t: t, wantCopy: false)
 	end 'need'
 end 'paramLacks'
 
@@ -193,3 +198,94 @@ export function lackWhyText(p Project, ms ModuleState, info LackInfo, capName St
 	end 'each'
 	return String.from(buf)
 end 'lackWhyText'
+
+// Linearity is what is known of whether a value of the type of a parameter can be dropped (docs/SUBSET.md, "Services").
+export enum Linearity
+	// certain is a type that is or holds a value with a destructor, whatever its type parameters are.
+	certain
+	// open is a type that can be dropped at some instances and not at others.
+	open
+	droppable
+end 'Linearity'
+
+// holdsDestructor is whether a value of t is or holds one with a destructor, whatever its type parameters are.
+function holdsDestructor(p Project, mutates ms ModuleState, mutates search CapSearch, t TypeID) returns bool
+	return lacksCap(p, ms: ms, search: search, boundedFn: noFunc, need: CapNeed.noDestructor, t: t).missing
+end 'holdsDestructor'
+
+// paramLinearity is the Linearity of t, the type of a parameter of the kind, a message, a requirement or a factory, whose own
+// 'where' bounds its type parameters. One that is a type parameter itself is never open: no spawn accepts it unbounded (E3217),
+// and `sendable` makes it droppable.
+function paramLinearity(p Project, mutates ms ModuleState, mutates search CapSearch, kind FuncID, t TypeID) returns Linearity
+	if holdsDestructor(p, ms: ms, search: search, t: t) then return Linearity.certain
+	if hasTypeKind(ms.types, reads: p.types, t: t, kind: TypeKind.typeParam) then return Linearity.droppable
+	if lacksCap(p, ms: ms, search: search, boundedFn: kind, need: CapNeed.boundedNoDestructor, t: t).missing then return Linearity.open
+	return Linearity.droppable
+end 'paramLinearity'
+
+// kindLinearity is the Linearity of the parameter of the kind that is closest to certain.
+export function kindLinearity(p Project, mutates ms ModuleState, mutates search CapSearch, kind FuncID) returns Linearity
+	var verdict = Linearity.droppable
+	let params = funcEntry(ms.funcs, funcReads: p.funcs, f: kind).params.clone()
+	for param in params 'params'
+		match paramLinearity(p, ms: ms, search: search, kind: kind, t: param.ty) 'param'
+			certain then return Linearity.certain
+			open then verdict = Linearity.open
+			droppable then continue 'params'
+		end 'param'
+	end 'params'
+	return verdict
+end 'kindLinearity'
+
+// LinearQuestion is which of the parameters of a kind that cannot be dropped a rule asks after.
+export union LinearQuestion
+	// declared are those that cannot be dropped at any instance, which the declaration tells.
+	declared
+	// leftOpen are those that the declaration left open and that cannot be dropped at args, an instance's type arguments.
+	leftOpen(args TypeIDList)
+	// certainAt are those that cannot be dropped at args, whether or not the declaration told it.
+	certainAt(args TypeIDList)
+end 'LinearQuestion'
+
+// LostParam is a parameter of a kind that cannot be dropped: its place among the kind's, and the parameter at its type there.
+export type LostParam
+	export var place as Count
+	export var param as ParamSpec
+
+	static function make(place Count, consumes param ParamSpec) returns Self
+		return Self{place: place, param: param}
+	end 'make'
+end 'LostParam'
+
+export typealias LostParams = Array with LostParam
+
+// lostParams are the parameters of the kind, a message or a factory, that question asks after.
+export function lostParams(p Project, mutates ms ModuleState, mutates search CapSearch, kind FuncID, question LinearQuestion) returns LostParams
+	let generics = cloneTypeArgs(funcEntry(ms.funcs, funcReads: p.funcs, f: kind).generics)
+	let params = funcEntry(ms.funcs, funcReads: p.funcs, f: kind).params.clone()
+	var lost = LostParams.create(0)
+	for (place, param) in params.enumerated() 'params'
+		var there = param.clone()
+		match question 'asked'
+			declared then break
+			leftOpen(args) then there.ty = leftOpenAt(p, ms: ms, search: search, kind: kind, t: param.ty, params: generics, args: args)
+			certainAt(args) then there.ty = substituteType(ms.types, reads: p.types, t: param.ty, params: generics, args: args)
+		end 'asked'
+		if there.ty == noType then continue 'params'
+		if holdsDestructor(p, ms: ms, search: search, t: there.ty) then lost.push(LostParam.make(place as Count, param: there))
+	end 'params'
+	return lost
+end 'lostParams'
+
+// leftOpenAt is t at args where the declaration of the kind left a parameter of it open, else noType.
+function leftOpenAt(p Project, mutates ms ModuleState, mutates search CapSearch, kind FuncID, t TypeID, params TypeIDList, args TypeIDList) returns TypeID
+	if paramLinearity(p, ms: ms, search: search, kind: kind, t: t) != Linearity.open then return noType
+	return substituteType(ms.types, reads: p.types, t: t, params: params, args: args)
+end 'leftOpenAt'
+
+// firstLost is the first of lostParams, or none.
+export function firstLost(p Project, mutates ms ModuleState, mutates search CapSearch, kind FuncID, question LinearQuestion) returns Option with ParamSpec
+	let lost = lostParams(p, ms: ms, search: search, kind: kind, question: question)
+	if lost.isEmpty() then return Option.none
+	return Option.some(lost.get(0).param.clone())
+end 'firstLost'

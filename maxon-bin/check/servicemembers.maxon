@@ -273,7 +273,7 @@ union NameRefusal
 end 'NameRefusal'
 
 // refuseMemberName refuses name, a member of a message that no type answers to, with the reason.
-function refuseMemberName(c Checker, p ast.Project, ms ast.ModuleState, name MessageMemberName, member ast.ServiceMember, mutates errs diag.ErrorList)
+function refuseMemberName(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, name MessageMemberName, member ast.ServiceMember, mutates errs diag.ErrorList)
 	let refusal = match member 'member'
 		handle or
 		owner or
@@ -321,16 +321,16 @@ end 'messageRefusal'
 
 // unknownSendError says why the kind of the service or interface nt named so has no error of its send to name: there is no
 // such message or requirement, or unmadeSendError's reason.
-function unknownSendError(c Checker, p ast.Project, ms ast.ModuleState, nt ast.TypeID, message String) returns NameRefusal
+function unknownSendError(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, nt ast.TypeID, message String) returns NameRefusal
 	let owner = nameOfType(p, ms: ms, t: nt)
 	if ast.typeEntry(ms.types, reads: p.types, t: nt).isService 'service'
 		return match consumes messageRefusal(p, ms: ms, nt: nt, message: message) 'message'
 			some(why) gives NameRefusal.unanswered(why)
-			none gives noErrorOfItsOwn(p, ms: ms, kind: methodNamed(p, ms: ms, t: nt, name: message), subject: "the kind '{owner}.{message}'")
+			none gives noErrorOfItsOwn(p, ms: ms, search: c.caps, kind: methodNamed(p, ms: ms, t: nt, name: message), subject: "the kind '{owner}.{message}'")
 		end 'message'
 	end 'service'
 	match consumes sendKindNamed(c, p: p, ms: ms, nt: nt, message: message) 'kind'
-		found(kind) then return unmadeSendError(p, ms: ms, nt: nt, kind: kind)
+		found(kind) then return unmadeSendError(p, ms: ms, search: c.caps, nt: nt, kind: kind)
 		undeclared(declaring) then return NameRefusal.unanswered("the requirement '{nameOfType(p, ms: ms, t: declaring)}.{message}' was refused where it is declared")
 		twice(first, second) then return NameRefusal.unanswered(requiredTwice(message, first: first, second: second, through: "it names the error of a send of"))
 		absent then break
@@ -340,30 +340,34 @@ end 'unknownSendError'
 
 // unmadeSendError says why kind, the requirement of the interface nt that the refused name names, made no error of its send:
 // no send through a handle reaches it, it takes a type that each conformance binds, or noErrorOfItsOwn's reason.
-function unmadeSendError(p ast.Project, ms ast.ModuleState, nt ast.TypeID, kind SendKind) returns NameRefusal
+function unmadeSendError(p ast.Project, mutates ms ast.ModuleState, mutates search ast.CapSearch, nt ast.TypeID, kind SendKind) returns NameRefusal
 	let owner = nameOfType(p, ms: ms, t: nt)
 	let message = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: kind.fid).name.clone()
 	let declaring = nameOfType(p, ms: ms, t: kind.owner)
 	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: kind.fid)
 	if entry.isStatic or entry.generics.count() > 0 then return NameRefusal.unanswered("no send through '{owner}.handle' reaches '{declaring}.{message}', which is static or has type parameters of its own")
-	match consumes boundParamOf(p, ms: ms, iface: kind.owner, sig: kind.fid) 'bound'
-		some(b) then return NameRefusal.unanswered("the requirement '{declaring}.{message}' takes '{b.param.name}' through {boundTypeText(p, ms: ms, iface: kind.owner, bound: b.bound)}, so the error of its send would differ for each binding of '{declaring}', and its send through '{owner}.handle' fails with 'SendError': send a value that cannot be dropped through the handle of a service, whose message's send gives the arguments back in an error of its own")
+	match consumes ast.boundParamOf(p, ms: ms, iface: kind.owner, sig: kind.fid) 'bound'
+		some(b) then return NameRefusal.unanswered("the requirement '{declaring}.{message}' takes '{b.param.name}' through {ast.boundTypeText(p, ms: ms, iface: kind.owner, bound: b.bound)}, so the error of its send would differ for each binding of '{declaring}', and its send through '{owner}.handle' fails with 'SendError': send a value that cannot be dropped through the handle of a service, whose message's send gives the arguments back in an error of its own")
 		none then break
 	end 'bound'
-	return noErrorOfItsOwn(p, ms: ms, kind: kind.fid, subject: "the requirement '{declaring}.{message}'")
+	return noErrorOfItsOwn(p, ms: ms, search: search, kind: kind.fid, subject: "the requirement '{declaring}.{message}'")
 end 'unmadeSendError'
 
-// noErrorOfItsOwn is why kind, which subject names and which takes nothing linear, has no error of its send: the send fails
-// with a built-in one, which for a kind that replies its policy decides, so that none is named while that is unsettled.
-function noErrorOfItsOwn(p ast.Project, ms ast.ModuleState, kind ast.FuncID, subject String) returns NameRefusal
-	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: ast.funcOrigin(ms.funcs, funcReads: p.funcs, f: kind))
+// noErrorOfItsOwn is why kind, which subject names, has no error of its send: it takes nothing that cannot be dropped, or
+// only what can be dropped wherever it runs. The send fails with a built-in one, which for a kind that replies its policy
+// decides, so that none is named while that is unsettled.
+function noErrorOfItsOwn(p ast.Project, mutates ms ast.ModuleState, mutates search ast.CapSearch, kind ast.FuncID, subject String) returns NameRefusal
+	let origin = ast.funcOrigin(ms.funcs, funcReads: p.funcs, f: kind)
+	let open = ast.kindLinearity(p, ms: ms, search: search, kind: origin) == ast.Linearity.open
+	let takes = "takes an argument that can be dropped at some instances alone, and its policy, or StopsNow, lets it run at those alone" if open else "takes nothing that cannot be dropped"
+	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: origin)
 	if entry.sendErrTy != ast.noType then panic("check: a send error refused where its kind's is made")
-	let onlyFor = "the compiler makes an error of its own only for a kind that takes one (a 'File', a 'Timer', an 'HttpExchange')"
+	let onlyFor = "the compiler makes an error of its own only for a kind that takes one (a 'TcpClient', a 'Timer', an 'HttpExchange')"
 	if entry.policyUnsettled and ast.hasReply(entry, voidTy: p.builtins.voidTy) 'unsettled'
-		return NameRefusal.unanswered("{subject} takes nothing that cannot be dropped, and {onlyFor}; which built-in error its send fails with is its policy's to say, and its annotation was refused where it is declared")
+		return NameRefusal.unanswered("{subject} {takes}, and {onlyFor}; which built-in error its send fails with is its policy's to say, and its annotation was refused where it is declared")
 	end 'unsettled'
 	let error = ast.builtinSendErrorOf(entry, voidTy: p.builtins.voidTy)
-	return NameRefusal.builtinAnswers("{subject} takes nothing that cannot be dropped, so its send fails with '{error.rawValue}', which gives its arguments no way back; {onlyFor}", error: error, mayFix: not entry.policyUnsettled)
+	return NameRefusal.builtinAnswers("{subject} {takes}, so its send fails with '{error.rawValue}', which gives its arguments no way back; {onlyFor}", error: error, mayFix: not entry.policyUnsettled)
 end 'noErrorOfItsOwn'
 
 // unknownAwaitError says why the message of the service or interface nt named so has no error of its await to name: an await
@@ -502,7 +506,7 @@ end 'allocMemberShell'
 
 // refuseUnmade refuses, once the pass of the kind member has run, every name of a member of that kind that it gave no case,
 // and drops the module's pending members of that kind.
-function refuseUnmade(mutates c Checker, p ast.Project, ms ast.ModuleState, member ast.ServiceMember, mutates errs diag.ErrorList)
+function refuseUnmade(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, member ast.ServiceMember, mutates errs diag.ErrorList)
 	var others = PendingMemberList.create(0)
 	for pending in exchange(c.pendingMembers, value: PendingMemberList.create(0)) 'pending'
 		if pending.member != member 'other'

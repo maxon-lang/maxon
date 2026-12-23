@@ -1,0 +1,85 @@
+// A spawn in a generic function that a message of a generic service calls is judged at the service's own instance.
+typealias Id = int(0 to 100)
+
+type Token
+	let id as Id
+
+	static function make(id Id) returns Self
+		return Self{id: id}
+	end 'make'
+
+	function end(destructs self)
+		print("token {self.id} ended\n")
+	end 'end'
+end 'Token'
+
+type Crate uses T
+	var item as T
+
+	static function make(consumes item T) returns Self
+		return Self{item: item}
+	end 'make'
+
+	function open(consumes self) returns T
+		return self.item
+	end 'open'
+end 'Crate'
+
+type Tag uses T
+	static function make() returns Self
+		return Self{}
+	end 'make'
+end 'Tag'
+
+typealias TokenTag = Tag with Token
+
+typealias IdTag = Tag with Id
+
+function spin(consumes crate Crate with U) uses U
+	panic("spun")
+end 'spin'
+
+service Keeper uses T implements StopsNow
+	static function create(consumes like Tag with T) returns Self
+		return Self{}
+	end 'create'
+
+	export function take(consumes crate Crate with T) returns Crate with T
+		return crate
+	end 'take'
+end 'Keeper'
+
+function run(consumes tag Tag with U) uses U
+	let k = spawn Keeper.create(tag)
+	k.handle.shutdown()
+	k.wait()
+end 'run'
+
+service Parent uses T
+	var tag as Tag with T
+
+	static function create(consumes like Tag with T) returns Self
+		return Self{tag: like}
+	end 'create'
+
+	export function start()
+		_ = run2(self.tag.clone())
+	end 'start'
+end 'Parent'
+
+function run2(consumes tag Tag with U) uses U returns Id
+	_ = spawn Keeper.create(tag)
+	return 1
+end 'run2'
+
+function main() returns ExitCode
+	let k = spawn Parent.create(TokenTag.make())
+	try k.start() otherwise panic("s")
+	k.handle.shutdown()
+	k.wait()
+	return 0
+end 'main'
+
+// expect-error: E3969 at 71:19 containing 'Keeper with Token' implements StopsNow, so stopNow() drops the messages queued on it unhandled, and its message 'take' takes 'crate' of 'Crate with Token', which cannot be dropped: a message that never runs never ends it. An ordinary end, shutdown() or self.stop(), runs every message queued, so end the service with one of them, and remove 'implements StopsNow', or declare 'where T implements Droppable' on 'take', which makes it no message of 'Keeper with Token'
+
+// unsupported-targets: wasm32-wasi

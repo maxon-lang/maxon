@@ -1,0 +1,96 @@
+// Code generic over a type argument names the send error of a generic service at it, and hands it on for its caller to end: at
+// a type with a destructor and at one without.
+//> token 1 ended
+//> token 2 ended
+//> given back 7
+//> given back 8
+typealias Id = int(0 to 100)
+
+type Token
+	let id as Id
+
+	static function make(id Id) returns Self
+		return Self{id: id}
+	end 'make'
+
+	function end(destructs self)
+		print("token {self.id} ended\n")
+	end 'end'
+end 'Token'
+
+type Crate uses T
+	var item as T
+
+	static function make(consumes item T) returns Self
+		return Self{item: item}
+	end 'make'
+
+	function open(consumes self) returns T
+		return self.item
+	end 'open'
+end 'Crate'
+
+type Tag uses T
+	static function make() returns Self
+		return Self{}
+	end 'make'
+end 'Tag'
+
+service Keeper uses T
+	static function create(consumes like Tag with T) returns Self
+		return Self{}
+	end 'create'
+
+	export function take(consumes crate Crate with T) returns Crate with T
+		return crate
+	end 'take'
+end 'Keeper'
+
+typealias TokenTag = Tag with Token
+
+typealias IdTag = Tag with Id
+
+function give(h Keeper.handle with U, consumes crate Crate with U) uses U returns Crate with U throws Keeper.take.sendError with U
+	let p = try h.take(crate)
+	return await p
+end 'give'
+
+function endToken(h Keeper.handle with Token, consumes token Token)
+	let got = try give(h, crate: Crate.make(token)) otherwise (e) 'back'
+		match consumes e 'why'
+			serviceStopped(crate) then crate.open().end()
+			cancelled(crate) then crate.open().end()
+		end 'why'
+		return
+	end 'back'
+	got.open().end()
+end 'endToken'
+
+function showId(h Keeper.handle with Id, n Id)
+	let got = try give(h, crate: Crate.make(n)) otherwise (e) 'back'
+		match consumes e 'why'
+			serviceStopped(crate) then print("given back {crate.open()}\n")
+			cancelled(crate) then print("given back {crate.open()}\n")
+		end 'why'
+		return
+	end 'back'
+	print("given back {got.open()}\n")
+end 'showId'
+
+function main() returns ExitCode
+	let tokens = spawn Keeper.create(TokenTag.make())
+	let t = tokens.handle
+	endToken(t, token: Token.make(1))
+	t.shutdown()
+	tokens.wait()
+	endToken(t, token: Token.make(2))
+	let ids = spawn Keeper.create(IdTag.make())
+	let i = ids.handle
+	showId(i, n: 7)
+	i.shutdown()
+	ids.wait()
+	showId(i, n: 8)
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

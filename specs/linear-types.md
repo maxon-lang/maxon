@@ -1826,7 +1826,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3991: <fragment>:45:8: 'thrv(1)' fails with 'Oops' and 's.take(r, extra: try thrv(1))' fails with 'Sink.take.sendError', but a 'try' handles one error type: pass one on with 'let v = try f()' and then 'try v as T otherwise ...', or handle it on its own with 'try (try f() otherwise ...) as T otherwise ...'
+error E3991: specs/linear-types/a-send-with-a-throwing-operand-while-a-linear-value-is-live-is-refused.maxon:45:8: 'thrv(1)' fails with 'Oops' and 's.take(r, extra: try thrv(1))' fails with 'Sink.take.sendError', but a 'try' handles one error type: give 'thrv(1)' a 'try' of its own, with its own 'otherwise'
 ```
 
 <!-- test: otherwise-ignore-on-a-failed-send-drops-the-linear-argument -->

@@ -842,6 +842,10 @@ let flagOwnedResult = 512 as FlagBits
 // flagFallible is on a CallWitness of a method that throws, whether or not a register receives its error.
 let flagFallible = 1024 as FlagBits
 
+// flagShell is on a Drop of a box that holds no value of its type, and only gives the box back: a literal's whose
+// fields were not all computed, or one whose value a built-in has taken. The interpreter asks no destructor of it.
+let flagShell = 2048 as FlagBits
+
 // flagIndexed is on a Switch whose cases are the consecutive values from the first one's, which native code makes an indexed
 // jump of.
 let flagIndexed = 1 as FlagBits
@@ -2202,10 +2206,11 @@ export function newIsType(dst Reg, src Reg, ty Index) returns Instr
 end 'newIsType'
 
 // Drop drops the value in Src, of type Ty.
-export function newDrop(src Reg, ty Index) returns Instr
+export function newDrop(src Reg, ty Index, shell bool) returns Instr
 	var r = Instr.make(Opcode.opDrop)
 	r.a = src
 	r.c = ty
+	if shell then r.flags = r.flags or flagShell
 	return r
 end 'newDrop'
 
@@ -3826,6 +3831,11 @@ export function dropTy(f IrFunction, x Instr) returns ast.TypeID
 	if x.op != Opcode.opDrop then wrongInstr("dropTy", found: x.op)
 	return f.typeAt(x.c)
 end 'dropTy'
+
+export function dropShell(x Instr) returns bool
+	if x.op != Opcode.opDrop then wrongInstr("dropShell", found: x.op)
+	return (x.flags and flagShell) != 0
+end 'dropShell'
 
 export function dropSlotSlot(x Instr) returns Count
 	if x.op != Opcode.opDropSlot then wrongInstr("dropSlotSlot", found: x.op)
@@ -7795,7 +7805,11 @@ export function instrText(p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, f
 	if x.op == Opcode.opIsType 'opIsType'
 		return "{resultText(x.dst)}istype %{isTypeSrc(x)} {ast.typeName(tt, reads: reads, t: isTypeTy(f, x: x))}"
 	end 'opIsType'
-	if x.op == Opcode.opDrop then return "drop %{dropSrc(x)} {ast.typeName(tt, reads: reads, t: dropTy(f, x: x))}"
+	if x.op == Opcode.opDrop 'opDrop'
+		var text = "drop %{dropSrc(x)} {ast.typeName(tt, reads: reads, t: dropTy(f, x: x))}"
+		if dropShell(x) then text = "{text} shell"
+		return text
+	end 'opDrop'
 	if x.op == Opcode.opDropSlot 'opDropSlot'
 		return "dropslot s{dropSlotSlot(x)} {ast.typeName(tt, reads: reads, t: dropSlotTy(f, x: x))}"
 	end 'opDropSlot'

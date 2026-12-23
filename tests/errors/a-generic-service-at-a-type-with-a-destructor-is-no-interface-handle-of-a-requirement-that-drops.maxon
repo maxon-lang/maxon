@@ -1,0 +1,57 @@
+// A requirement that takes its value through an associated type fails a send with SendError, which gives nothing back, so the
+// handle of a generic service at a type with a destructor does not become its interface handle.
+typealias Id = int(0 to 100)
+
+type Token
+	let id as Id
+
+	static function make(id Id) returns Self
+		return Self{id: id}
+	end 'make'
+
+	function end(destructs self)
+		print("token {self.id} ended\n")
+	end 'end'
+end 'Token'
+
+type Crate uses T
+	var item as T
+
+	static function make(consumes item T) returns Self
+		return Self{item: item}
+	end 'make'
+end 'Crate'
+
+interface Taker uses Item
+	function take(consumes crate Crate with Item) returns Crate with Item
+end 'Taker'
+
+type Tag uses T
+	static function make() returns Self
+		return Self{}
+	end 'make'
+end 'Tag'
+
+service Keeper uses T implements Taker with T
+	static function create(consumes like Tag with T) returns Self
+		return Self{}
+	end 'create'
+
+	export function take(consumes crate Crate with T) returns Crate with T
+		return crate
+	end 'take'
+end 'Keeper'
+
+typealias TokenTag = Tag with Token
+
+function main() returns ExitCode
+	let k = spawn Keeper.create(TokenTag.make())
+	let h = k.handle as Taker.handle with Token
+	k.handle.shutdown()
+	k.wait()
+	return 0
+end 'main'
+
+// expect-error: E3177 at 49:19 containing the message 'Keeper with Token.take' takes 'crate' of 'Crate with Token', a value that cannot be dropped, through the associated type 'Item' of 'Taker.take', so a failed send would hand back an error that differs for each binding of 'Taker': send it through 'Keeper.handle with Token', whose send gives the arguments back in 'Keeper.take.sendError with Token'
+
+// unsupported-targets: wasm32-wasi

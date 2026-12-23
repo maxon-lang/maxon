@@ -218,6 +218,10 @@ type Program
 	var fnEndsState as BoolList
 	// fnWaitName is what a deadlock report calls a thread that starts in a function (ir.waitName), which main's thread has as ir.mainWaitName.
 	var fnWaitName as ast.StringList
+	// fnDestructs is the origin of the type whose destructor a function is, noType for any other, and fnFailedBlocks the blocks
+	// of a test's body in which it has failed (failedBlocks), none for any other.
+	var fnDestructs as ast.TypeIDList
+	var fnFailedBlocks as Array with BoolList
 	var fnByFunc as table.IntMap with Count
 	// tables are the tables of the interface values that the program makes, by their symbols, and tableMethods the
 	// functions of each table's methods, and tableCopies whether the copy of a box of each table copies its value or traps.
@@ -251,7 +255,7 @@ type Program
 	var mainFn as Count
 
 	static function new() returns Program
-		var p = Program{symbols: ast.StringList.create(0), fnSlots: project.CountList.create(0), fnRegs: project.CountList.create(0), fnFrameBoxes: project.CountList.create(0), fnAccesses: Array.create(0), fnChildren: CountLists.create(0), fnTakesClosure: BoolList.create(0), fnCaptureOwned: Array.create(0), fnHasReceiver: BoolList.create(0), fnSelfByAddress: BoolList.create(0), fnPlacesResult: BoolList.create(0), fnHolder: Array.create(0), fnHook: BoolList.create(0), fnHookKey: ast.StringList.create(0), fnEndsState: BoolList.create(0), fnLendsResult: BoolList.create(0), fnWaitName: ast.StringList.create(0), fnByFunc: table.IntMap.new(), tables: table.StringMap.new(), tableMethods: CountLists.create(0), tableSources: ir.WitnessTableList.create(0), wordIdentities: ast.StringList.create(0), tableTypes: project.CountList.create(0), typeWords: table.IntMap.new(), wordsByLink: table.StringMap.new(), tableCopies: BoolList.create(0), places: PlaceMaps.new(), tableMaps: project.CountList.create(0), fnCaptureMap: project.CountList.create(0), roles: RoleList.create(0), fnFirstRole: project.CountList.create(0), infos: Infos.create(0), infoBuilt: BoolList.create(0), letFields: LetFields.create(0), registerSeals: project.CountList.filled(1, value: 0), fnFirstSeal: project.CountList.create(0), mainFn: 0}
+		var p = Program{symbols: ast.StringList.create(0), fnSlots: project.CountList.create(0), fnRegs: project.CountList.create(0), fnFrameBoxes: project.CountList.create(0), fnAccesses: Array.create(0), fnChildren: CountLists.create(0), fnTakesClosure: BoolList.create(0), fnCaptureOwned: Array.create(0), fnHasReceiver: BoolList.create(0), fnSelfByAddress: BoolList.create(0), fnPlacesResult: BoolList.create(0), fnHolder: Array.create(0), fnHook: BoolList.create(0), fnHookKey: ast.StringList.create(0), fnEndsState: BoolList.create(0), fnLendsResult: BoolList.create(0), fnWaitName: ast.StringList.create(0), fnDestructs: ast.TypeIDList.create(0), fnFailedBlocks: Array.create(0), fnByFunc: table.IntMap.new(), tables: table.StringMap.new(), tableMethods: CountLists.create(0), tableSources: ir.WitnessTableList.create(0), wordIdentities: ast.StringList.create(0), tableTypes: project.CountList.create(0), typeWords: table.IntMap.new(), wordsByLink: table.StringMap.new(), tableCopies: BoolList.create(0), places: PlaceMaps.new(), tableMaps: project.CountList.create(0), fnCaptureMap: project.CountList.create(0), roles: RoleList.create(0), fnFirstRole: project.CountList.create(0), infos: Infos.create(0), infoBuilt: BoolList.create(0), letFields: LetFields.create(0), registerSeals: project.CountList.filled(1, value: 0), fnFirstSeal: project.CountList.create(0), mainFn: 0}
 		p.add("", slots: 0, regs: 0, frameBoxes: 0, accesses: ir.ParamAccessList.create(0))
 		return p
 	end 'new'
@@ -275,6 +279,8 @@ type Program
 		fnLendsResult.push(false)
 		fnEndsState.push(false)
 		fnWaitName.push("")
+		fnDestructs.push(ast.noType)
+		fnFailedBlocks.push(BoolList.create(0))
 		fnCaptureMap.push(untyped)
 		fnFirstRole.push(0)
 		fnFirstSeal.push(0)
@@ -347,6 +353,17 @@ type Program
 	function fnWaitNameAt(at Count) returns borrowed String
 		return try fnWaitName.get(at) otherwise panic("Program.fnWaitName: an index past the end")
 	end 'fnWaitNameAt'
+
+	function fnDestructsAt(at Count) returns borrowed ast.TypeID
+		return try fnDestructs.get(at) otherwise panic("Program.fnDestructs: an index past the end")
+	end 'fnDestructsAt'
+
+	// failedTestAt is whether the block of the function at is one in which a test has failed.
+	function failedTestAt(at Count, block Count) returns bool
+		let failed = (try fnFailedBlocks.get(at) otherwise panic("Program.fnFailedBlocks: an index past the end")).count()
+		if block >= failed then return false
+		return try (try fnFailedBlocks.get(at) otherwise panic("Program.fnFailedBlocks: an index past the end")).get(block) otherwise panic("Program.fnFailedBlocks: a block past the end")
+	end 'failedTestAt'
 
 	function fnPlacesResultAt(at Count) returns borrowed bool
 		return try fnPlacesResult.get(at) otherwise panic("Program.fnPlacesResult: an index past the end")

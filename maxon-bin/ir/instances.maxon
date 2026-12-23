@@ -692,7 +692,8 @@ end 'noteByteStub'
 //
 // What crosses at a bare `sendable`-bounded parameter is judged here too, since the check leaves it to the bound (E3215),
 // which may never have been judged at the types these bindings give, and so is the state the service holds there
-// (ast.instanceStateRefusal). One of these is told, where nothing else refused the spawn.
+// (ast.instanceStateRefusal). One of these is told, where nothing else refused the spawn. So is what the instance makes
+// undroppable of what the declaration left open (ast.instanceLinearRefusals).
 function requireSpawnCrossing(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, info ast.CallInfo, bindParams ast.TypeIDList, bindArgs ast.TypeIDList, mutates errs diag.ErrorList) returns bool
 	if info.kind != ast.CallKind.callStatic or bindParams.count() == 0 then return true
 	let factory = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.fn).clone()
@@ -729,10 +730,64 @@ function requireSpawnCrossing(p ast.Project, mutates ms ast.ModuleState, module 
 	var search = ast.CapSearch.new()
 	match consumes ast.instanceStateRefusal(p, ms: ms, search: search, boundedFn: ast.noFunc, state: state) 'state'
 		some(refusal) then pushInstanceError(p, module: module, site: site, code: refusal.code.clone(), message: refusal.message.clone(), errs: errs)
-		none then return true
+		none then break
 	end 'state'
-	return false
+	var factoryArgs = ast.TypeIDList.create(0)
+	for arg in info.typeArgs 'factory'
+		factoryArgs.push(ast.substituteType(ms.types, reads: p.types, t: arg, params: bindParams, args: bindArgs))
+	end 'factory'
+	var present = ast.SpawnedKinds.create(0)
+	for each in ast.spawnedKinds(p, ms: ms, state: state, factory: info.fn, factoryArgs: factoryArgs) 'kinds'
+		if each.isFactory or meetsOwnWhere(p, ms: ms, module: module, kind: each.kind, args: each.args) then present.push(each.clone())
+	end 'kinds'
+	for refusal in ast.instanceLinearRefusals(p, ms: ms, search: search, state: state, kinds: present) 'linears'
+		pushInstanceError(p, module: module, site: site, code: refusal.code.clone(), message: refusal.message.clone(), errs: errs)
+	end 'linears'
+	return errs.count() == mark
 end 'requireSpawnCrossing'
+
+// meetsOwnWhere is whether args, the type arguments of an instance, meet the own 'where' of the kind, a message, where code
+// of module sees them: check.meetsOwnWhere's answer, which a spawn in generic code gets here.
+function meetsOwnWhere(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, kind ast.FuncID, args ast.TypeIDList) returns bool
+	var search = ast.CapSearch.new()
+	for bound in ast.boundsAt(p, ms: ms, kind: kind, args: args) 'bounds'
+		if not meetsBound(p, ms: ms, search: search, module: module, arg: bound.arg, iface: bound.iface) then return false
+	end 'bounds'
+	return true
+end 'meetsOwnWhere'
+
+// meetsBound is what check.requireConforms answers for a type argument that holds no type parameter: false where it refuses
+// with E3017, and true where it cannot judge, two conformances. It does not ask check.instanceWitnessLack of an integer type,
+// and takes the bound to be met there.
+function meetsBound(p ast.Project, mutates ms ast.ModuleState, mutates search ast.CapSearch, module diag.ModuleID, arg ast.TypeID, iface ast.TypeID) returns bool
+	let content = ast.contentType(ms.types, reads: p.types, t: arg)
+	if content == p.builtins.erasedTy then return true
+	if iface == p.builtins.awaitableTy then return ast.hasTypeKind(ms.types, reads: p.types, t: arg, kind: ast.TypeKind.builtinPromise)
+	let copies = ast.reachesInterface(ms.types, reads: p.types, have: iface, want: p.builtins.copyableTy)
+	let drops = copies or ast.reachesInterface(ms.types, reads: p.types, have: iface, want: p.builtins.droppableTy)
+	if drops and ast.partLacks(p, ms: ms, search: search, boundedFn: ast.noFunc, need: ast.CapNeed.of(copies), t: arg).missing then return false
+	if p.builtins.isCapability(iface) then return true
+	if ast.typeKind(ms.types, reads: p.types, t: arg) == ast.TypeKind.builtinFrozen and ast.frozenRefusal(p, ms: ms, iface: iface).isSome() then return false
+	if standsForInterface(p, ms: ms, t: content) then return ast.sameType(ms.types, reads: p.types, a: content, b: iface)
+	match consumes ast.conformanceSource(p, ms: ms, from: module, t: content, iface: iface) 'source'
+		found(conformance) then return meetsConditions(p, ms: ms, search: search, module: module, t: content, conditions: conformance.conditions)
+		ambiguous(_, _) then return true
+		absent then return false
+	end 'source'
+end 'meetsBound'
+
+// meetsConditions is whether t's type arguments meet the conditions of a conformance of t, capabilities among them, which
+// ast.conformanceSource leaves to the instance.
+function meetsConditions(p ast.Project, mutates ms ast.ModuleState, mutates search ast.CapSearch, module diag.ModuleID, t ast.TypeID, conditions ast.ParamBoundList) returns bool
+	let params = ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: t)).typeParams)
+	let args = ast.typeArgsOf(ms.types, reads: p.types, t: t)
+	for condition in conditions 'conditions'
+		let arg = ast.substituteType(ms.types, reads: p.types, t: condition.paramTy, params: params, args: args)
+		let iface = ast.substituteType(ms.types, reads: p.types, t: condition.ifaceTy, params: params, args: args)
+		if not meetsBound(p, ms: ms, search: search, module: module, arg: arg, iface: iface) then return false
+	end 'conditions'
+	return true
+end 'meetsConditions'
 
 // storedWitnesses are the conformances that the stored code, run at site with its parameters bound to args, is given: those
 // for the bounds of the declaration that holds it (storedBounds), decided where it is run from what code.args write there, as

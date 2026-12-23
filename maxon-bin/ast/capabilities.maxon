@@ -12,20 +12,40 @@ export enum CapNeed
 	// declared `noncopyable`, a destructor, a promise, a reply or an owner. An interface value and a closure that changes its
 	// captures share what they hold, which the share walk judges, and a type parameter is taken as a value.
 	oneOwner
+	// noDestructor is Droppable failing only where a value is or holds one with a destructor: a type parameter, a promise and
+	// the owner of a service are taken to have none. A type that lacks it can be dropped at no instance.
+	noDestructor
+	// boundedNoDestructor is noDestructor failing too for a type parameter that nothing says is Droppable: a type that lacks it
+	// and not noDestructor can be dropped at some instances and not at others.
+	boundedNoDestructor
 
 	export static function of(copies bool) returns CapNeed
 		return CapNeed.copyable if copies else CapNeed.droppable
 	end 'of'
 
-	// asksDrop is whether the test is of a drop, which a type gives where every part of it does, and else of a copy.
+	// asksDrop is whether the test is of a drop, which goes through a promise to what it gives.
 	export function asksDrop() returns bool
 		return match self 'need'
 			droppable or
 			droppableButOwners gives true
 			copyable or
-			oneOwner gives false
+			oneOwner or
+			noDestructor or
+			boundedNoDestructor gives false
 		end 'need'
 	end 'asksDrop'
+
+	// asksCopy is whether the test is of a copy, which a declared `noncopyable` and what has one owner refuse.
+	export function asksCopy() returns bool
+		return match self 'need'
+			copyable or
+			oneOwner gives true
+			droppable or
+			droppableButOwners or
+			noDestructor or
+			boundedNoDestructor gives false
+		end 'need'
+	end 'asksCopy'
 end 'CapNeed'
 
 export enum LackReason
@@ -66,12 +86,14 @@ end 'hasDestructor'
 
 // ownCap is what the type t's own kind and declaration say of need. copyable is the built-in interface Copyable.
 export function ownCap(tt TypeSlot, reads TypeTable, copyable TypeID, need CapNeed, t TypeID) returns OwnCap
-	let wantCopy = not need.asksDrop()
+	let wantCopy = need.asksCopy()
 	let shares = match need 'shares'
 		oneOwner gives true
 		copyable or
 		droppable or
-		droppableButOwners gives false
+		droppableButOwners or
+		noDestructor or
+		boundedNoDestructor gives false
 	end 'shares'
 	return match typeKind(tt, reads: reads, t: t) 'kind'
 		intRange or
@@ -96,7 +118,7 @@ export function ownCap(tt TypeSlot, reads TypeTable, copyable TypeID, need CapNe
 		invalid gives OwnCap.has
 		funcTy gives lackIf(wantCopy and not shares and isMutatingFunction(tt, reads: reads, t: t), reason: LackReason.lackMutatesCaptures)
 		typeParam gives OwnCap.param
-		builtinPromise gives OwnCap.lacks(LackReason.lackPromise)
+		builtinPromise gives promiseCap(need)
 		builtinReply gives lackIf(wantCopy, reason: LackReason.lackReply)
 		builtinOwner gives ownerCap(need)
 		interfaceTy gives lackIf(wantCopy and not shares and not reachesInterface(tt, reads: reads, have: t, want: copyable), reason: LackReason.lackInterface)
@@ -112,9 +134,22 @@ function ownerCap(need CapNeed) returns OwnCap
 		copyable or
 		droppable or
 		oneOwner gives OwnCap.lacks(LackReason.lackOwner)
-		droppableButOwners gives OwnCap.has
+		droppableButOwners or
+		noDestructor or
+		boundedNoDestructor gives OwnCap.has
 	end 'need'
 end 'ownerCap'
+
+function promiseCap(need CapNeed) returns OwnCap
+	return match need 'need'
+		copyable or
+		droppable or
+		droppableButOwners or
+		oneOwner gives OwnCap.lacks(LackReason.lackPromise)
+		noDestructor or
+		boundedNoDestructor gives OwnCap.has
+	end 'need'
+end 'promiseCap'
 
 function lackIf(lacking bool, reason LackReason) returns OwnCap
 	return OwnCap.lacks(reason) if lacking else OwnCap.has

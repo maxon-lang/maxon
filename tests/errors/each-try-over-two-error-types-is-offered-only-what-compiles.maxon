@@ -1,0 +1,128 @@
+// A 'try' over two error types is told to give one of them a 'try' of its own, or a 'throw' a block of its own. Dropping the
+// binder is offered only for a block whose errors may all be dropped, which the error of a send that gives a linear value
+// back may not be.
+typealias Id = int(0 to 100)
+
+type Token
+	let id as Id
+
+	static function make(id Id) returns Self
+		return Self{id: id}
+	end 'make'
+
+	function end(destructs self)
+		print("token {self.id} ended\n")
+	end 'end'
+end 'Token'
+
+type Crate uses T
+	var item as T
+
+	static function make(consumes item T) returns Self
+		return Self{item: item}
+	end 'make'
+end 'Crate'
+
+enum Oops implements Error
+	oops
+end 'Oops'
+
+enum Bad implements Error
+	bad
+end 'Bad'
+
+service Keeper uses T
+	var held as Count
+
+	static function create() returns Self
+		return Self{held: 0}
+	end 'create'
+
+	export function echo(consumes crate Crate with T) returns Crate with T throws Oops
+		if self.held > 0 then throw Oops.oops
+		return crate
+	end 'echo'
+
+	export function swallow(consumes crate Crate with T)
+		spin(crate)
+	end 'swallow'
+end 'Keeper'
+
+function inner(x Count) returns Count throws Oops
+	if x == 0 then throw Oops.oops
+	return x
+end 'inner'
+
+function outer(x Count) returns Count throws Bad
+	if x > 100 then throw Bad.bad
+	return x
+end 'outer'
+
+function spin(consumes crate Crate with U) uses U
+	panic("spun")
+end 'spin'
+
+function sendAndAwait(h Keeper.handle with U, consumes c Crate with U) uses U
+	try 'b'
+		let got = await h.echo(c)
+		spin(got)
+	end 'b' otherwise (e) 'x'
+		print("{e.name}\n")
+	end 'x'
+end 'sendAndAwait'
+
+function sendAndCall(h Keeper.handle with U, consumes c Crate with U) uses U
+	try 'b'
+		let p = h.echo(c)
+		print("{outer(1)}\n")
+		spin(await p)
+	end 'b' otherwise (e) 'x'
+		print("{e.name}\n")
+	end 'x'
+end 'sendAndCall'
+
+function sendAndDivide(h Keeper.handle with U, consumes c Crate with U, x Count) uses U
+	try 'b'
+		h.swallow(c)
+		print("{10 / x}\n")
+	end 'b' otherwise (e) 'x'
+		match consumes e 'y'
+			serviceStopped(back) then spin(back)
+			cancelled(back) then spin(back)
+		end 'y'
+	end 'x'
+end 'sendAndDivide'
+
+function callAndCall(x Count)
+	try 'b'
+		let v = inner(x)
+		let w = outer(v)
+		print("{w}\n")
+	end 'b' otherwise (e) 'x'
+		print("{e.name}\n")
+	end 'x'
+end 'callAndCall'
+
+function throwAndThrow(x Count)
+	try 'b'
+		if x == 0 then throw Bad.bad
+		if x == 1 then throw Oops.oops
+		print("{x}\n")
+	end 'b' otherwise (e) 'x'
+		print("{e.name}\n")
+	end 'x'
+end 'throwAndThrow'
+
+function main() returns ExitCode
+	callAndCall(1)
+	throwAndThrow(2)
+	return 0
+end 'main'
+
+// expect-error: E3991 at 67:13 containing 'h.echo(c)' fails with 'Keeper.echo.sendError with U' and 'await h.echo(c)' fails with 'Oops', but a 'try' handles one error type: give 'h.echo(c)' a 'try' of its own, with its own 'otherwise'
+// expect-error: E3991 at 77:11 containing 'h.echo(c)' fails with 'Keeper.echo.sendError with U' and 'outer(1)' fails with 'Bad', but a 'try' handles one error type: give 'h.echo(c)' a 'try' of its own, with its own 'otherwise'
+// expect-error: E3991 at 87:14 containing 'h.swallow(c)' fails with 'Keeper.swallow.sendError with U' and '10 / x' fails with 'ArithmeticError', but a 'try' handles one error type: give 'h.swallow(c)' a 'try' of its own, with its own 'otherwise'
+// expect-error: E3991 at 99:11 containing 'inner(x)' fails with 'Oops' and 'outer(v)' fails with 'Bad', but a 'try' handles one error type: give 'inner(x)' a 'try' of its own, with its own 'otherwise', or drop '(e)', since a 'try' block whose handler names no error takes every error
+// expect-error: E3991 at 109:18 containing 'throw Bad.bad' fails with 'Bad' and 'throw Oops.oops' fails with 'Oops', but a 'try' handles one error type: put 'throw Oops.oops' in a 'try' block of its own, with its own 'otherwise', or drop '(e)', since a 'try' block whose handler names no error takes every error
+
+// unsupported-targets: wasm32-wasi

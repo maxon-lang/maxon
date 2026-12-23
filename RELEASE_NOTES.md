@@ -173,6 +173,25 @@ release's version as its heading when the release is cut.
   keeps state, such as a count of what it shed, changes that `let` field while the service runs. A policy that only admits or
   refuses messages may stay in a `let` field.
   Fix: declare the field `var`, as `var sampler as KeepEveryThird`; `maxon fix` does it.
+- A message of a generic service that takes what nothing says is droppable, such as a `Crate with T`, has a send error of
+  its own at every type argument, `Keeper.take.sendError with X`, unless it names a policy other than `Keep` or its service
+  implements `StopsNow`. A function that sends it and says `throws SendError`, a `match` of its error's cases that binds no
+  payload, `otherwise ignore` in generic code over an unbounded `U`, and a `try await` whose one handler named the errors of
+  both the send and the reply (`E3991`) no longer compile.
+  Fix: write `throws Keeper.take.sendError with X`; bind each arm's payload and move it on; handle the send and the await
+  apart; or keep `SendError` with `where T implements Droppable` on the message, or `where U implements Droppable` on the
+  generic code.
+- A generic service is held at each instance to what only that instance can tell of a value that cannot be dropped. A spawn
+  is refused where a message or its factory takes one as a `let` (`E3966`), a message's policy may drop it (`E3967`) or the
+  service implements `StopsNow` (`E3969`), and so is a send of a message that only the sender's module gives the instance,
+  by a conformance the spawning module does not see; a post of such a message is `E3968`, and its handle becomes no
+  interface handle whose send would drop it (`E3177`). 0.7.0 compiled these and dropped the value without its destructor.
+  Fix: declare the parameter `consumes`, name `@policy Keep`, remove `implements StopsNow`, or add
+  `where T implements Droppable` to the message, which makes it no message of that instance; send the value instead of
+  posting it, and send through the service's own handle.
+- A post of a message whose `where` its service's instance does not meet is `E3017`, as a send of it is; a message posted
+  as a variable may be any case, so each kind's `where` must be met.
+  Fix: write the case in the post, or meet the bound.
 
 #### Promises, cancellation and parallel loops
 

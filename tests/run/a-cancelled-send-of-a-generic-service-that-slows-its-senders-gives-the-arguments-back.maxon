@@ -1,0 +1,98 @@
+// A send of a cancelled task that the service would slow takes no place, and gives back the value of the service's type
+// argument in its cancelled case.
+//> cancelled
+//> token 1 ended
+//> done
+typealias Id = int(0 to 100)
+
+let fillers = 100 as Count
+
+type Token
+	let id as Id
+
+	static function make(id Id) returns Self
+		return Self{id: id}
+	end 'make'
+
+	function end(destructs self)
+		print("token {self.id} ended\n")
+	end 'end'
+end 'Token'
+
+type Crate uses T
+	var item as T
+
+	static function make(consumes item T) returns Self
+		return Self{item: item}
+	end 'make'
+
+	function open(consumes self) returns T
+		return self.item
+	end 'open'
+end 'Crate'
+
+type Tag uses T
+	static function make() returns Self
+		return Self{}
+	end 'make'
+end 'Tag'
+
+service Keeper uses T
+	static function create(consumes like Tag with T) returns Self
+		return Self{}
+	end 'create'
+
+	export function pause()
+		sleep(200)
+	end 'pause'
+
+	export function fill()
+		return
+	end 'fill'
+
+	export function take(consumes crate Crate with T) returns Crate with T
+		return crate
+	end 'take'
+end 'Keeper'
+
+typealias TokenTag = Tag with Token
+
+function fillUp(h Keeper.handle with Token)
+	for _ in 0 upto fillers 'sends'
+		try h.fill() otherwise panic("the service stopped while it was filled")
+	end 'sends'
+end 'fillUp'
+
+function endCancelled(consumes crate Crate with Token)
+	print("cancelled\n")
+	crate.open().end()
+end 'endCancelled'
+
+function offer(h Keeper.handle with Token, id Id)
+	let p = try h.take(Crate.make(Token.make(id))) otherwise (e) 'back'
+		match consumes e 'why'
+			serviceStopped(back) then panic("the service runs")
+			cancelled(back) then endCancelled(back)
+		end 'why'
+		return
+	end 'back'
+	let got = await p
+	got.open().end()
+end 'offer'
+
+function main() returns ExitCode
+	let k = spawn Keeper.create(TokenTag.make())
+	try k.pause() otherwise panic("stopped")
+	let filler = async fillUp(k.handle)
+	sleep(20)
+	let sender = async offer(k.handle, id: 1)
+	sleep(20)
+	sender.cancel()
+	await filler
+	k.handle.shutdown()
+	k.wait()
+	print("done\n")
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

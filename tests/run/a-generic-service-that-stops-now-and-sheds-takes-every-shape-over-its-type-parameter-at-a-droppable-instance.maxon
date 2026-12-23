@@ -1,0 +1,150 @@
+// Every shape of a parameter over the type parameter of a generic service that stops now and sheds: at a type argument that
+// can be dropped each is a message like any other, with a reply and without one.
+//> crate 1
+//> nested 2
+//> option 3
+//> array 4
+//> tuple 5 6
+//> crate not sent: serviceStopped
+//> nested not sent: serviceStopped
+//> option not sent: serviceStopped
+//> array not sent: serviceStopped
+//> tuple not sent: serviceStopped
+typealias Id = int(0 to 100)
+
+typealias Ids = Array with Id
+
+type Crate uses T
+	var item as T
+
+	static function make(consumes item T) returns Self
+		return Self{item: item}
+	end 'make'
+
+	function open(consumes self) returns T
+		return self.item
+	end 'open'
+end 'Crate'
+
+type Tag uses T
+	static function make() returns Self
+		return Self{}
+	end 'make'
+end 'Tag'
+
+service Keeper uses T implements StopsNow
+	static function create(consumes like Tag with T) returns Self
+		return Self{}
+	end 'create'
+
+	@policy Refuse
+	export function crate(consumes held Crate with T) returns Crate with T
+		return held
+	end 'crate'
+
+	@policy Refuse
+	export function nested(consumes held Crate with (Crate with T)) returns Crate with (Crate with T)
+		return held
+	end 'nested'
+
+	@policy Refuse
+	export function option(consumes held Option with T) returns Option with T
+		return held
+	end 'option'
+
+	@policy Refuse
+	export function array(consumes held Array with T) returns Array with T
+		return held
+	end 'array'
+
+	@policy Refuse
+	export function tuple(consumes held (T, T)) returns (T, T)
+		return held
+	end 'tuple'
+
+	@policy DropNewest
+	export function crateAway(consumes held Crate with T)
+		spin(held)
+	end 'crateAway'
+
+	@policy DropNewest
+	export function nestedAway(consumes held Crate with (Crate with T))
+		spin(held)
+	end 'nestedAway'
+
+	@policy DropNewest
+	export function optionAway(consumes held Option with T)
+		spin(held)
+	end 'optionAway'
+
+	@policy DropNewest
+	export function arrayAway(consumes held Array with T)
+		spin(held)
+	end 'arrayAway'
+
+	@policy DropNewest
+	export function tupleAway(consumes held (T, T))
+		spin(held)
+	end 'tupleAway'
+end 'Keeper'
+
+typealias IdTag = Tag with Id
+
+typealias IdKeeper = Keeper.handle with Id
+
+function crated(n Id) returns Crate with Id
+	return Crate.make(n)
+end 'crated'
+
+function sendAway(h IdKeeper)
+	try h.crateAway(Crate.make(1)) otherwise (e) 'crate'
+		print("crate not sent: {e.name}\n")
+	end 'crate'
+	try h.nestedAway(Crate.make(crated(2))) otherwise (e) 'nested'
+		print("nested not sent: {e.name}\n")
+	end 'nested'
+	try h.optionAway(Option.some(3)) otherwise (e) 'option'
+		print("option not sent: {e.name}\n")
+	end 'option'
+	var away = Ids.create(0)
+	away.push(4)
+	try h.arrayAway(away) otherwise (e) 'array'
+		print("array not sent: {e.name}\n")
+	end 'array'
+	try h.tupleAway((5, 6)) otherwise (e) 'tuple'
+		print("tuple not sent: {e.name}\n")
+	end 'tuple'
+end 'sendAway'
+
+function spin(consumes held X) uses X
+	panic("a message without a reply ran")
+end 'spin'
+
+function main() returns ExitCode
+	let k = spawn Keeper.create(IdTag.make())
+	let one = try await (try k.handle.crate(Crate.make(1)) otherwise panic("crate")) otherwise panic("crate")
+	print("crate {one.open()}\n")
+	let two = try await (try k.handle.nested(Crate.make(crated(2))) otherwise panic("nested")) otherwise panic("nested")
+	let inner = two.open()
+	print("nested {inner.open()}\n")
+	let three = try await (try k.handle.option(Option.some(3)) otherwise panic("option")) otherwise panic("option")
+	match three 'o'
+		some(n) then print("option {n}\n")
+		none then print("none\n")
+	end 'o'
+	var sent = Ids.create(0)
+	sent.push(4)
+	let four = try await (try k.handle.array(sent) otherwise panic("array")) otherwise panic("array")
+	for n in four 'items'
+		print("array {n}\n")
+	end 'items'
+	let (first, second) = try await (try k.handle.tuple((5, 6)) otherwise panic("tuple")) otherwise panic("tuple")
+	print("tuple {first} {second}\n")
+	let h = k.handle
+	h.shutdown()
+	k.wait()
+	sendAway(h)
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

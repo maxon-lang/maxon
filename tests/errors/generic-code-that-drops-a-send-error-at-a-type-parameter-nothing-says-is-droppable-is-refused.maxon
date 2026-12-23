@@ -1,0 +1,57 @@
+// Code generic over a type argument is checked once, where nothing says the argument is droppable, so it may not drop the send
+// error of a generic service at it: it ends what the error gives back, hands it on, or bounds the parameter.
+typealias Id = int(0 to 100)
+
+type Crate uses T
+	var item as T
+
+	static function make(consumes item T) returns Self
+		return Self{item: item}
+	end 'make'
+end 'Crate'
+
+type Tag uses T
+	static function make() returns Self
+		return Self{}
+	end 'make'
+end 'Tag'
+
+service Keeper uses T
+	static function create(consumes like Tag with T) returns Self
+		return Self{}
+	end 'create'
+
+	export function take(consumes crate Crate with T) returns Id
+		spin(crate)
+		return 1
+	end 'take'
+end 'Keeper'
+
+function spin(consumes crate Crate with U) uses U
+	panic("never drained")
+end 'spin'
+
+function give(h Keeper.handle with U, consumes crate Crate with U) uses U returns Id
+	let p = try h.take(crate) otherwise return 0
+	return await p
+end 'give'
+
+function giveDroppable(h Keeper.handle with U, consumes crate Crate with U) uses U returns Id where U implements Droppable
+	let p = try h.take(crate) otherwise return 0
+	return await p
+end 'giveDroppable'
+
+typealias IdTag = Tag with Id
+
+function main() returns ExitCode
+	let k = spawn Keeper.create(IdTag.make())
+	let h = k.handle
+	h.shutdown()
+	k.wait()
+	print("{give(h, crate: Crate.make(1 as Id))} {giveDroppable(h, crate: Crate.make(2 as Id))}\n")
+	return 0
+end 'main'
+
+// expect-error: E3919 at 35:10 containing this try drops the error it catches without naming it, but 'Keeper.take.sendError with U' cannot be dropped ('Keeper.take.sendError with U' holds 'Crate with U' in the payload 'crate' of its case 'serviceStopped'; 'Crate with U' holds 'U' in its field 'item'; the type parameter 'U' is not known to be Droppable): add the bound 'where U implements Droppable', or name it, 'otherwise (e)', and end what it holds, as 'match consumes e' with an arm that ends the value
+
+// unsupported-targets: wasm32-wasi

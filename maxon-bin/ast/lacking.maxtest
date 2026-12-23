@@ -239,6 +239,35 @@ test 'lacksCap of random graphs answers as a search of every path does'
 	end 'graphs'
 end 'lacksCap of random graphs answers as a search of every path does'
 
+// crateOf is a generic record named name that holds its type argument and then held, and gives its type parameter too.
+function crateOf(mutates ms ModuleState, consumes name String, held TypeID) returns (TypeID, TypeID)
+	let (crate, param) = genericType(ms, kind: TypeKind.record, name: name)
+	holdField(ms, record: crate, held: param)
+	holdField(ms, record: crate, held: held)
+	return (crate, param)
+end 'crateOf'
+
+test 'a parameter is certain by a destructor after a part of a type parameter, and open by the parameter alone'
+	var p = Project.new("", home: Home.none(), target: Target.host())
+	var ms = lendProject(p)
+	var caps = CapSearch.new()
+	let lacking = Lacking.make(ms, at: 0)
+	let count = p.builtins.countTy
+	let outcomes = TypeIDList from [lacking.closing, lacking.closing]
+	let promise = instantiateType(ms.types, reads: p.types, origin: p.builtins.promiseOrigin, args: outcomes)
+	let (crate, param) = crateOf(ms, name: "Crate", held: count)
+	let (both, _) = crateOf(ms, name: "Both", held: lacking.closing)
+	let (promising, _) = crateOf(ms, name: "Promising", held: promise)
+	let (unshared, _) = crateOf(ms, name: "Unshared", held: lacking.lone)
+	let (shared, sendable) = crateOf(ms, name: "Shared", held: count)
+	ms.types.openEntry(sendable).regionBounds.push(RegionWord.sendable)
+	for (t, verdict) in [(count, Linearity.droppable), (param, Linearity.droppable), (lacking.lone, Linearity.droppable), (promise, Linearity.droppable), (shared, Linearity.droppable), (crate, Linearity.open), (promising, Linearity.open), (unshared, Linearity.open), (lacking.closing, Linearity.certain), (both, Linearity.certain)] 'verdicts'
+		let got = paramLinearity(p, ms: ms, search: caps, kind: noFunc, t: t)
+		if got != verdict then panic("{typeName(ms.types, reads: p.types, t: t)} is {got.name}, not {verdict.name}")
+	end 'verdicts'
+	giveBack(p, ms: ms)
+end 'a parameter is certain by a destructor after a part of a type parameter, and open by the parameter alone'
+
 test 'a drop of a type that nests without end by promises is refused after any number of other paths'
 	var p = Project.new("", home: Home.none(), target: Target.host())
 	var ms = lendProject(p)

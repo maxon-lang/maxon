@@ -833,7 +833,7 @@ end 'frozenBoxRefusal'
 // parameter that stands for 'Self' in it, and is none when it can; member is what the refusal calls f. It runs on the
 // contents, which are immutable and shared, so it reads its receiver, and 'Self', the frozen value's type where it is
 // called, is only a let parameter's type, whose contents it is lent: a result of it would be the contents' type. A
-// requirement is judged at the bound (check.frozenRefusal), and a method of an interface's extension, which no bound
+// requirement is judged at the bound (frozenRefusal), and a method of an interface's extension, which no bound
 // names, at each instance that calls it (ir.lendImplementer).
 export function frozenSelfRefusal(tt TypeSlot, reads TypeTable, ft FuncSlot, funcReads FuncTable, f FuncID, selfParam TypeID, member String) returns Option with String
 	let entry = funcEntry(ft, funcReads: funcReads, f: f)
@@ -853,6 +853,21 @@ export function frozenSelfRefusal(tt TypeSlot, reads TypeTable, ft FuncSlot, fun
 	end 'params'
 	return Option.none
 end 'frozenSelfRefusal'
+
+// frozenRefusal says why a frozen value cannot meet a bound of an interface that the type it holds implements, and is none
+// when it can. A call through the bound runs the method of the type it holds on its contents, so every requirement must
+// have contents to run on, which a static one has not, and leave them as they are (frozenSelfRefusal).
+export function frozenRefusal(p Project, ms ModuleState, iface TypeID) returns Option with String
+	let reqs = requirementsOf(ms.types, reads: p.types, iface: iface)
+	for i in 0 upto reqs.count() 'each'
+		let sig = reqs.get(i).sig
+		let entry = funcEntry(ms.funcs, funcReads: p.funcs, f: sig)
+		if entry.isStatic then return Option.some("its requirement '{entry.name}' is static")
+		let refusal = frozenSelfRefusal(ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, f: sig, selfParam: requirementSelfParam(ms.types, reads: p.types, req: reqs.get(i)), member: "requirement")
+		if refusal.isSome() then return refusal
+	end 'each'
+	return Option.none
+end 'frozenRefusal'
 
 // isServiceMessage is whether the function f is a message: an export or public instance method of a service that declares no
 // type parameters of its own, which maxon's is neither a message nor a factory (ServiceCompanions.maxon), only a method that
@@ -962,6 +977,274 @@ export function instanceStateRefusal(p Project, mutates ms ModuleState, mutates 
 	let stateName = unbrandedName(ms.types, reads: p.types, t: state)
 	return Option.some(CrossingRefusal.make(diag.errServiceStateNotEnded, message: "the state of the service '{stateName}' cannot be dropped ({why}), so the service cannot end it when it stops: declare '{typeDeclKeyword(true)} {name} implements Ends' and its 'function finish(consumes self)', which is given the state once the service has stopped, and end each such field there"))
 end 'instanceStateRefusal'
+
+// The refusals of a way to lose a value that cannot be dropped (docs/SUBSET.md, "Services"), each told at a declaration and,
+// for a parameter the declaration leaves open (Linearity), at each instance of a generic service (instanceLinearRefusals).
+
+// linearText says of the parameter param of a kind what makes it linear: "'token' of 'Token'".
+export function linearText(p Project, ms ModuleState, param ParamSpec) returns String
+	return "'{param.name}' of '{unbrandedName(ms.types, reads: p.types, t: param.ty)}'"
+end 'linearText'
+
+// lentLinearText is E3966 of the parameter param of what, a message or a factory, which takes a value of typeName as a let;
+// moves names what moves into the service, and remedy says what makes it legal.
+export function lentLinearText(param String, what String, typeName String, moves String, remedy String) returns String
+	return "the parameter '{param}' of {what} takes a '{typeName}', which cannot be dropped, as a let, which only lends it, and {moves} move into its service, which must end them: {remedy}"
+end 'lentLinearText'
+
+// droppingPolicyText is E3967 of the kind of serviceName whose policy policyName may throw away a message with the linear
+// parameter that linear says (linearText); other adds what else makes it legal.
+export function droppingPolicyText(policyName String, kind String, serviceName String, linear String, other String) returns String
+	return "'{policyName}' may throw away a message of '{kind}' while '{serviceName}' is behind, and its parameter {linear} cannot be dropped, so a message thrown away would never end it: name '@policy Keep', the one policy that hands every message to its handler, or none{other}"
+end 'droppingPolicyText'
+
+// stopsNowLinearText is E3969 of serviceName, whose message kind has the linear parameter that linear says; other adds what
+// else makes it legal.
+export function stopsNowLinearText(serviceName String, kind String, linear String, other String) returns String
+	return "'{serviceName}' implements StopsNow, so stopNow() drops the messages queued on it unhandled, and its message '{kind}' takes {linear}, which cannot be dropped: a message that never runs never ends it. An ordinary end, shutdown() or self.stop(), runs every message queued, so end the service with one of them, and remove 'implements StopsNow'{other}"
+end 'stopsNowLinearText'
+
+// postedKindPhrase names the kind of stateName that a post names, or may name where its message is written as no case.
+export function postedKindPhrase(stateName String, kind String, written bool) returns String
+	if written then return "'{stateName}.{kind}'"
+	return "'{stateName}.{kind}', a kind the message may be,"
+end 'postedKindPhrase'
+
+// postedLinearText is E3968 of the post of the kind that phrase names (postedKindPhrase), with the linear parameter that linear
+// says.
+export function postedLinearText(phrase String, linear String) returns String
+	return "{phrase} takes {linear}, which cannot be dropped, and a posted message is dropped, unhandled, when it is cancelled or when its service has ended before it fires: post a kind whose parameters can be dropped, and send the value to the service as a message of its own, whose send gives it back when the service has stopped"
+end 'postedLinearText'
+
+// handleLosesArgumentsText is E3177 of the handle of the state type state made an interface handle where the message method,
+// which meets the requirement req, gives its arguments back and a send of req does not: linear is the first parameter of
+// method that cannot be dropped at state.
+export function handleLosesArgumentsText(p Project, mutates ms ModuleState, state TypeID, req Requirement, method FuncID, linear ParamSpec) returns String
+	let iface = originOf(ms.types, reads: p.types, t: req.iface)
+	let q = Qualifiers.between(p, ms: ms, a: state, b: iface)
+	let stateName = typeName(ms.types, reads: p.types, t: state, q: q)
+	let ifaceName = typeName(ms.types, reads: p.types, t: iface, q: q)
+	let name = funcEntry(ms.funcs, funcReads: p.funcs, f: method).name.clone()
+	let bound = match consumes boundParamOf(p, ms: ms, iface: req.iface, sig: req.sig) 'bound'
+		some(b) gives b
+		none gives panic("ast: a requirement met by a message whose send gives its arguments back made no error of its own, yet takes no type a conformance binds")
+	end 'bound'
+	let through = boundTypeText(p, ms: ms, iface: req.iface, bound: bound.bound)
+	var atBound = (try funcEntry(ms.funcs, funcReads: p.funcs, f: method).params.get(bound.at) otherwise panic("ast: a message has fewer parameters than the requirement it meets, after the conformance held them equal")).clone()
+	let args = cloneTypeArgs(typeEntry(ms.types, reads: p.types, t: state).typeArgs)
+	let generics = cloneTypeArgs(funcEntry(ms.funcs, funcReads: p.funcs, f: method).generics)
+	atBound.ty = substituteType(ms.types, reads: p.types, t: atBound.ty, params: generics, args: args)
+	let handleArgs = TypeIDList from [state]
+	let handle = instantiateType(ms.types, reads: p.types, origin: p.builtins.serviceOrigin, args: handleArgs)
+	let handleName = typeName(ms.types, reads: p.types, t: handle, q: q)
+	let sendError = sendErrorOf(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, handler: method, args: args)
+	let sendErrorName = typeName(ms.types, reads: p.types, t: sendError, q: q)
+	var search = CapSearch.new()
+	var takes = "{linearText(p, ms: ms, param: atBound)}, a value that cannot be dropped, through {through} of '{ifaceName}.{name}'"
+	if not holdsDestructor(p, ms: ms, search: search, t: atBound.ty) 'elsewhere'
+		takes = "{linearText(p, ms: ms, param: linear)}, a value that cannot be dropped, and '{ifaceName}.{name}' takes '{bound.param.name}' through {through}"
+	end 'elsewhere'
+	return "the message '{stateName}.{name}' takes {takes}, so a failed send would hand back an error that differs for each binding of '{ifaceName}': send it through '{handleName}', whose send gives the arguments back in '{sendErrorName}'"
+end 'handleLosesArgumentsText'
+
+// boundTypeText names bound, the type of the interface iface that a conformance binds, in a sentence: 'Self' or an associated
+// type.
+export function boundTypeText(p Project, ms ModuleState, iface TypeID, bound TypeID) returns String
+	if bound == typeEntry(ms.types, reads: p.types, t: originOf(ms.types, reads: p.types, t: iface)).selfParam then return "'Self'"
+	return "the associated type '{unbrandedName(ms.types, reads: p.types, t: bound)}'"
+end 'boundTypeText'
+
+// boundParamOf is the first parameter of the requirement sig of the interface iface whose type names 'Self' or an associated
+// type of iface, which a conformance binds.
+export function boundParamOf(p Project, ms ModuleState, iface TypeID, sig FuncID) returns Option with BoundParam
+	return paramNaming(p, ms: ms, params: funcEntry(ms.funcs, funcReads: p.funcs, f: sig).params, types: requirementParams(ms.types, reads: p.types, iface: iface))
+end 'boundParamOf'
+
+// paramNaming is the first of params whose type names one of types, with its place and the type it names, or none.
+export function paramNaming(p Project, ms ModuleState, params ParamSpecList, types TypeIDList) returns Option with BoundParam
+	for (at, param) in params.enumerated() 'params'
+		for t in types 'types'
+			if mentionsType(ms.types, reads: p.types, t: param.ty, target: t) then return Option.some(BoundParam.make(param.clone(), at: at as Count, bound: t))
+		end 'types'
+	end 'params'
+	return Option.none
+end 'paramNaming'
+
+// BoundParam is the parameter at the place at of a function, whose type names bound.
+export type BoundParam
+	export var param as ParamSpec
+	export var at as Count
+	export var bound as TypeID
+
+	static function make(consumes param ParamSpec, at Count, bound TypeID) returns Self
+		return Self{param: param, at: at, bound: bound}
+	end 'make'
+end 'BoundParam'
+
+// SpawnedKind is a message of the instance of a service that a spawn starts, or the factory it starts it through, at its type
+// arguments.
+export type SpawnedKind
+	export var kind as FuncID
+	export var args as TypeIDList
+	export var isFactory as bool
+
+	export static function make(kind FuncID, consumes args TypeIDList, isFactory bool) returns Self
+		return Self{kind: kind, args: args, isFactory: isFactory}
+	end 'make'
+end 'SpawnedKind'
+
+export typealias SpawnedKinds = Array with SpawnedKind
+
+// spawnedKinds are the kinds of the service state that a spawn of it through factory at factoryArgs starts, where the state
+// or the factory, which may have type parameters of its own, takes type arguments; none other leaves anything open.
+export function spawnedKinds(p Project, mutates ms ModuleState, state TypeID, factory FuncID, factoryArgs TypeIDList) returns SpawnedKinds
+	var out = SpawnedKinds.create(0)
+	let args = cloneTypeArgs(typeEntry(ms.types, reads: p.types, t: state).typeArgs)
+	if args.count() == 0 and factoryArgs.count() == 0 then return out
+	for held in heldMethodsOf(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, state: originOf(ms.types, reads: p.types, t: state)) 'roots'
+		var isFactory = false
+		match held.root 'root'
+			message then break
+			factory then isFactory = true
+			finish then continue 'roots'
+			notRoot then panic("ast: heldMethodsOf gave a function that is no root")
+		end 'root'
+		if isFactory and held.fn != factory then continue 'roots'
+		out.push(SpawnedKind.make(held.fn, args: factoryArgs.clone() if isFactory else args.clone(), isFactory: isFactory))
+	end 'roots'
+	return out
+end 'spawnedKinds'
+
+// instanceLinearRefusals are the refusals, at state, an instance of a generic service, of kinds, those of spawnedKinds whose
+// own 'where' the instance meets as the spawn's code sees it. The check judges them at a spawn, and finding the instances at
+// a spawn in generic code (ir.requireSpawnCrossing). StopsNow is told once.
+export function instanceLinearRefusals(p Project, mutates ms ModuleState, mutates search CapSearch, state TypeID, kinds SpawnedKinds) returns CrossingRefusals
+	var out = CrossingRefusals.create(0)
+	var tellsStops = true
+	for each in kinds 'kinds'
+		for refusal in instanceKindRefusals(p, ms: ms, search: search, state: state, spawned: each, tellsStops: tellsStops) 'refusals'
+			if refusal.code == diag.errLinearStopsNow then tellsStops = false
+			out.push(refusal.clone())
+		end 'refusals'
+	end 'kinds'
+	return out
+end 'instanceLinearRefusals'
+
+// instanceKindRefusals are the refusals, at state, an instance of a generic service, of the kind spawned for what its
+// declaration left open (LinearQuestion.leftOpen) and the instance makes undroppable: a let parameter (E3966), and of a
+// message a policy that may drop it (E3967) and, where tellsStops, StopsNow (E3969), whose drop of the queue would lose it.
+export function instanceKindRefusals(p Project, mutates ms ModuleState, mutates search CapSearch, state TypeID, spawned SpawnedKind, tellsStops bool) returns CrossingRefusals
+	var out = CrossingRefusals.create(0)
+	let question = LinearQuestion.leftOpen(spawned.args.clone())
+	let lost = lostParams(p, ms: ms, search: search, kind: spawned.kind, question: question)
+	if lost.isEmpty() then return out
+	let args = cloneTypeArgs(typeEntry(ms.types, reads: p.types, t: state).typeArgs)
+	let params = cloneTypeArgs(typeEntry(ms.types, reads: p.types, t: originOf(ms.types, reads: p.types, t: state)).typeParams)
+	let stateName = unbrandedName(ms.types, reads: p.types, t: state)
+	let entry = funcEntry(ms.funcs, funcReads: p.funcs, f: spawned.kind).clone()
+	var remedy = ""
+	for (i, each) in lost.enumerated() 'lost'
+		var bounded = ""
+		if not spawned.isFactory 'message'
+			let declared = (try entry.params.get(each.place) otherwise panic("ast: a parameter that is lost is not the kind's")).ty
+			bounded = ", or declare 'where {undroppableParam(p, ms: ms, search: search, params: params, args: args, declared: declared)} implements Droppable' on '{entry.name}', which makes it no message of '{stateName}'"
+		end 'message'
+		if i == 0 then remedy = bounded.clone()
+		if each.param.conv != Convention.convLet then continue 'lost'
+		let what = "the {"factory" if spawned.isFactory else "message"} '{entry.name}' of '{stateName}'"
+		let moves = "a factory's arguments" if spawned.isFactory else "a message's arguments"
+		let consumed = consumedParamText(p, ms: ms, kind: spawned.kind, place: each.place)
+		out.push(CrossingRefusal.make(diag.errLinearParamLent, message: lentLinearText(each.param.name, what: what, typeName: unbrandedName(ms.types, reads: p.types, t: each.param.ty), moves: moves, remedy: "declare it '{consumed}'{bounded}")))
+	end 'lost'
+	if spawned.isFactory then return out
+	let linear = linearText(p, ms: ms, param: lost.get(0).param)
+	if entry.policy != noType 'policed'
+		let policy = atInstance(ms.types, reads: p.types, instance: state, t: entry.policy)
+		out.push(CrossingRefusal.make(diag.errLinearKindPolicy, message: droppingPolicyText(unbrandedName(ms.types, reads: p.types, t: policy), kind: entry.name, serviceName: stateName, linear: linear, other: remedy)))
+	end 'policed'
+	if tellsStops and stopsNow(p, tt: ms.types, reads: p.types, nt: state) 'stopped'
+		out.push(CrossingRefusal.make(diag.errLinearStopsNow, message: stopsNowLinearText(stateName, kind: entry.name, linear: linear, other: remedy)))
+	end 'stopped'
+	return out
+end 'instanceKindRefusals'
+
+// BoundAt is a bound of the own 'where' of a kind at type arguments: the argument it bounds, for the type parameter param, and
+// the interface it asks of it there.
+export type BoundAt
+	export var arg as TypeID
+	export var param as TypeID
+	export var iface as TypeID
+
+	static function make(arg TypeID, param TypeID, iface TypeID) returns Self
+		return Self{arg: arg, param: param, iface: iface}
+	end 'make'
+end 'BoundAt'
+
+export typealias BoundsAt = Array with BoundAt
+
+// boundsAt are the bounds of the own 'where' of the kind, a message or a factory, at args.
+export function boundsAt(p Project, mutates ms ModuleState, kind FuncID, args TypeIDList) returns BoundsAt
+	let generics = cloneTypeArgs(funcEntry(ms.funcs, funcReads: p.funcs, f: kind).generics)
+	var out = BoundsAt.create(0)
+	for bound in funcEntry(ms.funcs, funcReads: p.funcs, f: kind).bounds.clone() 'bounds'
+		let iface = substituteType(ms.types, reads: p.types, t: bound.ifaceTy, params: generics, args: args)
+		for (i, param) in generics.enumerated() 'params'
+			if param != bound.paramTy then continue 'params'
+			let arg = try args.get(i) otherwise panic("ast: a kind's instance has fewer type arguments than its type has parameters")
+			out.push(BoundAt.make(arg, param: param, iface: iface))
+		end 'params'
+	end 'bounds'
+	return out
+end 'boundsAt'
+
+// whereTurnsOnModule is whether the own 'where' of the kind asks an interface of a type argument that is no capability: one
+// module may see a conformance that another does not, so an instance has the kind for some modules alone, and its sends are
+// judged beside its spawn.
+export function whereTurnsOnModule(p Project, ms ModuleState, kind FuncID) returns bool
+	for bound in funcEntry(ms.funcs, funcReads: p.funcs, f: kind).bounds 'bounds'
+		if not p.builtins.isCapability(bound.ifaceTy) then return true
+	end 'bounds'
+	return false
+end 'whereTurnsOnModule'
+
+// consumedParamText is the parameter at place of the kind, a message or a factory of a service, written with 'consumes' as
+// the module that declares it writes its type.
+export function consumedParamText(p Project, ms ModuleState, kind FuncID, place Count) returns String
+	let entry = funcEntry(ms.funcs, funcReads: p.funcs, f: kind)
+	let owner = typeEntry(ms.types, reads: p.types, t: originOf(ms.types, reads: p.types, t: entry.ownerTy)).decl.clone()
+	let param = match moduleDecl(p, ref: owner) 'decl'
+		typeDecl(td) gives declaredParam(td, node: entry.nodeID, place: place)
+		funcDecl(_) gives panic("ast: a service declared by a function")
+		constDecl(_) gives panic("ast: a service declared by a constant")
+		enumDecl(_) gives panic("ast: a service declared by an enum")
+		unionDecl(_) gives panic("ast: a service declared by a union")
+		aliasDecl(_) gives panic("ast: a service declared by a typealias")
+		interfaceDecl(_) gives panic("ast: a service declared by an interface")
+		extensionDecl(_) gives panic("ast: a service declared by an extension")
+	end 'decl'
+	let tree = treeOf(p, ms: ms, module: entry.module)
+	let start = tree.startOf(param.typeRef) as Count
+	return "consumes {param.name} {tree.text.sliceBytes(start, endPos: typeEnd(tree, at: start))}"
+end 'consumedParamText'
+
+// declaredParam is the parameter at place of the function of td whose node is node.
+function declaredParam(td TypeDecl, node NodeID, place Count) returns Param
+	for i in 0 upto td.methods.count() 'methods'
+		if td.methodAt(i).id == node then return (try td.methodAt(i).params.get(place) otherwise panic("ast: a method declares fewer parameters than it has")).clone()
+	end 'methods'
+	panic("ast: a method of a service is not declared in it")
+end 'declaredParam'
+
+// undroppableParam is the name of the first of the type parameters params that the type declared names and whose argument of
+// args has a destructor.
+function undroppableParam(p Project, mutates ms ModuleState, mutates search CapSearch, params TypeIDList, args TypeIDList, declared TypeID) returns String
+	for (i, param) in params.enumerated() 'params'
+		if not mentionsType(ms.types, reads: p.types, t: declared, target: param) then continue 'params'
+		let arg = try args.get(i) otherwise panic("ast: an instance has fewer type arguments than its type has parameters")
+		if holdsDestructor(p, ms: ms, search: search, t: arg) then return typeEntry(ms.types, reads: p.types, t: param).name.clone()
+	end 'params'
+	panic("ast: {typeName(ms.types, reads: p.types, t: declared)} has no destructor at an instance through a type parameter of its service")
+end 'undroppableParam'
 
 // instanceResultCrossing adds to out the refusal under code of the reply or the error that a message gives back at the type
 // t, which args for params make one that does not cross; what, verb and advice word it (resultCrossingText). A type that

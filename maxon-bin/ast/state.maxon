@@ -59,9 +59,14 @@ export type ModuleState
 	// product: the state holds an empty one in its place.
 	export function tree() returns borrowed Tree
 		if sharesTree then return sharedTree
-		if lent != Lent.tree and lent != Lent.resolution then panic("ModuleState.tree: the task was lent no tree of module {module}: it reads its tree in the project")
+		if not holdsTree() then panic("ModuleState.tree: the task was lent no tree of module {module}: it reads its tree in the project")
 		return ownTree
 	end 'tree'
+
+	// holdsTree is whether the state holds a tree of its module, its own or one its stage shares.
+	export function holdsTree() returns bool
+		return sharesTree or lent == Lent.tree or lent == Lent.resolution
+	end 'holdsTree'
 
 	// ownsTree gives the state a copy of the tree its stage shares, which becomes the stage's product: a stage that reads its
 	// tree calls it before it writes a node, as the constants stage does for what the check rewrites in a closure.
@@ -948,12 +953,12 @@ export function requireReadable(p Project, module diag.ModuleID)
 	p.moduleAt(modIndex(module)).tables.requireHeld(module)
 end 'requireReadable'
 
-// treeOf is the tree of a module as the task of ms reads it: its own in its state, the standard library's and another module's
-// in the project.
+// treeOf is the tree of a module as the task of ms reads it: its own in its state where the task was lent it, the standard
+// library's, another module's and its own otherwise in the project.
 export function treeOf(p Project, ms ModuleState, module diag.ModuleID) returns borrowed Tree
-	if module == ms.module then return ms.tree()
+	if module == ms.module and ms.holdsTree() then return ms.tree()
 	if module == diag.stdlibID then return p.stdlib.tree
-	requireReadable(p, module: module)
+	if module != ms.module then requireReadable(p, module: module)
 	return p.moduleAt(modIndex(module)).tree
 end 'treeOf'
 

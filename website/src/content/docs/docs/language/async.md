@@ -554,6 +554,15 @@ Output: `total=7`.
   `Box.take.sendError with Small`, `Box.work.awaitError with Small`. Inside the service the member written bare is at
   the service's own parameters; outside it, bare, it is **E2056**. The [`unionCases`](/docs/language/enums-unions/#union-cases-discriminant-as-an-enum)
   of one of these unions takes no type argument and is written bare anywhere.
+- **A generic service never loses a value that cannot be dropped.** A parameter such as `Crate with T`, built from a type
+  parameter that nothing says is droppable, gives its message a send error of its own, the same union at every instance:
+  `Box.take.sendError with Token` gives the crate back, and at a type argument that can be dropped `otherwise ignore` is legal.
+  What a message may not do with a value that cannot be dropped is judged at the instance: a `let` parameter (**E3966**), a
+  policy other than `Keep` (**E3967**) and `StopsNow` (**E3969**) at the spawn, a post (**E3968**) and an interface handle
+  (**E3177**) at the instance of the handle. A message whose own `where` the instance does not meet is none of it; where
+  that `where` asks an interface only another module sees the type argument conform to, its send is judged too. A message with a policy or of a service that implements `StopsNow` fails its send
+  with `SendError` or `SendBusyError`, since it runs only where its arguments can be dropped. `where T implements Droppable`
+  on a message keeps it off every instance at a type with a destructor, and its send fails with `SendError`.
 - **A message may take these types too**, of its own service as of another. The request union holds what the messages take, so
   a message takes a request of its own service in a container, `consumes earlier Array with Store.request`, or directly
   where another message makes a request without one. Where no request can be made without another first, as where the one
@@ -670,7 +679,7 @@ where one of them never ends, neither does it.
 - **Every send is a throwing call**, written `try h.message(...)` with an `otherwise`, propagated, or inside a
   block-form `try`; a send without `try` where nothing catches is **E3057**. It fails, with `SendError`, as
   `serviceStopped` once the service has stopped, and as `cancelled` where a cancelled coroutine's send would park for
-  backpressure (see Cancellation and Dropped Promises). A message that takes a value that cannot be dropped (a `File`, a `Timer`) fails instead with an
+  backpressure (see Cancellation and Dropped Promises). A message that takes a value that cannot be dropped (a `TcpClient`, a `Timer`) fails instead with an
   error of its own, `Sink.take.sendError`, whose cases `serviceStopped` and `cancelled` each hold the arguments, in the order of the
   parameters, so the sender gets them back: `try h.take(file) otherwise (e)` ends them with `match consumes e`, and dropping
   the error is **E3919**. A function that propagates it names it, `throws Sink.take.sendError` (`lib.Sink.take.sendError`

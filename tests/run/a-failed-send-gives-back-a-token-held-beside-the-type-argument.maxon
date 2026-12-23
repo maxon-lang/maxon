@@ -1,0 +1,66 @@
+// A parameter that holds a value with a destructor beside one of the service's type parameter cannot be dropped at any
+// instance, so its failed send gives it back where the type argument can be dropped too.
+//> token 1 ended
+typealias Id = int(0 to 100)
+
+type Token
+	let id as Id
+
+	static function make(id Id) returns Self
+		return Self{id: id}
+	end 'make'
+
+	function end(destructs self)
+		print("token {self.id} ended\n")
+	end 'end'
+end 'Token'
+
+type Both uses T
+	var item as T
+	var token as Token
+
+	static function make(consumes item T, consumes token Token) returns Self
+		return Self{item: item, token: token}
+	end 'make'
+end 'Both'
+
+type Tag uses T
+	static function make() returns Self
+		return Self{}
+	end 'make'
+end 'Tag'
+
+service Keeper uses T
+	static function create(consumes like Tag with T) returns Self
+		return Self{}
+	end 'create'
+
+	export function take(consumes both Both with T) returns Both with T
+		return both
+	end 'take'
+end 'Keeper'
+
+typealias IdTag = Tag with Id
+
+function endToken(consumes both Both with Id)
+	both.token.end()
+end 'endToken'
+
+function main() returns ExitCode
+	let k = spawn Keeper.create(IdTag.make())
+	let h = k.handle
+	h.shutdown()
+	k.wait()
+	let p = try h.take(Both.make(3, token: Token.make(1))) otherwise (e) 'gone'
+		match consumes e 'why'
+			serviceStopped(back) then endToken(back)
+			cancelled(back) then endToken(back)
+		end 'why'
+		return 0
+	end 'gone'
+	let got = await p
+	endToken(got)
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

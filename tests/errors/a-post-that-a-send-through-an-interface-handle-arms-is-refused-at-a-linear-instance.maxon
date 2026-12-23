@@ -1,0 +1,93 @@
+// A post in a generic service is judged at its instance where only a send through an interface handle leads to it.
+typealias Id = int(0 to 100)
+
+type Token
+	let id as Id
+
+	static function make(id Id) returns Self
+		return Self{id: id}
+	end 'make'
+
+	function end(destructs self)
+		print("token {self.id} ended\n")
+	end 'end'
+end 'Token'
+
+type Crate uses T
+	var item as T
+
+	static function make(consumes item T) returns Self
+		return Self{item: item}
+	end 'make'
+
+	function open(consumes self) returns T
+		return self.item
+	end 'open'
+end 'Crate'
+
+type Tag uses T
+	static function make() returns Self
+		return Self{}
+	end 'make'
+end 'Tag'
+
+typealias TokenTag = Tag with Token
+
+typealias IdTag = Tag with Id
+
+function spin(consumes crate Crate with U) uses U
+	panic("spun")
+end 'spin'
+
+interface Arming
+	function arm(mutates self)
+end 'Arming'
+
+service Keeper uses T implements Arming, Ends
+	var held as Option with (Crate with T)
+
+	static function create(consumes crate Crate with T) returns Self
+		return Self{held: Option.some(crate)}
+	end 'create'
+
+	export function arm(mutates self)
+		self.shoot(self.handle)
+	end 'arm'
+
+	export function fired(consumes crate Crate with T)
+		spin(crate)
+	end 'fired'
+
+	function shoot(mutates self, h Keeper.handle with T)
+		var empty as Option with (Crate with T)
+		empty = Option.none
+		match consumes exchange(self.held, value: empty) 'h'
+			some(crate) then h.post(Self.Message.fired(crate)).cancel()
+			none then print("none\n")
+		end 'h'
+	end 'shoot'
+
+	function finish(consumes self)
+		leave(self.held)
+	end 'finish'
+end 'Keeper'
+
+function leave(consumes o Option with (Crate with U)) uses U
+	match consumes o 'h'
+		some(crate) then spin(crate)
+		none then print("none\n")
+	end 'h'
+end 'leave'
+
+function main() returns ExitCode
+	let k = spawn Keeper.create(Crate.make(Token.make(1)))
+	let a = k.handle as Arming.handle
+	try a.arm() otherwise panic("s")
+	k.handle.shutdown()
+	k.wait()
+	return 0
+end 'main'
+
+// expect-error: E3968 at 65:41 containing 'Keeper with Token.fired' takes 'crate' of 'Crate with Token', which cannot be dropped, and a posted message is dropped, unhandled, when it is cancelled or when its service has ended before it fires: post a kind whose parameters can be dropped, and send the value to the service as a message of its own, whose send gives it back when the service has stopped
+
+// unsupported-targets: wasm32-wasi

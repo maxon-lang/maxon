@@ -373,10 +373,22 @@ function noteServiceRuns(p ast.Project, mutates ms ast.ModuleState, module diag.
 	let acted = ast.substituteType(ms.types, reads: p.types, t: written, params: bindParams, args: bindArgs)
 	let stateTy = holderOf(p, ms: ms, t: acted)
 	let source = TypeSource.value(written)
-	if info.kind == ast.CallKind.callSend then notePolicies(p, ms: ms, module: module, site: site, handler: info.fn, stateTy: stateTy, found: found, errs: errs)
-	if info.intrinsic == ast.Intrinsic.intrServicePost then notePostedHandlers(p, ms: ms, module: module, site: site, stateTy: stateTy, source: source, found: found, errs: errs)
+	if info.kind == ast.CallKind.callSend 'send'
+		notePolicies(p, ms: ms, module: module, site: site, handler: info.fn, stateTy: stateTy, found: found, errs: errs)
+		if ast.whereTurnsOnModule(p, ms: ms, kind: info.fn) and ast.mentionsTypeParam(ms.types, reads: p.types, t: written) then requireSentLinears(p, ms: ms, module: module, site: site, kind: info.fn, stateTy: stateTy, errs: errs)
+	end 'send'
+	if info.intrinsic == ast.Intrinsic.intrServicePost then notePostedHandlers(p, ms: ms, module: module, site: site, info: info, stateTy: stateTy, source: source, found: found, errs: errs)
 	noteStateFinish(p, ms: ms, module: module, site: site, stateTy: stateTy, source: source, found: found, errs: errs)
 end 'noteServiceRuns'
+
+// requireSentLinears is check.requireSentLinears of a send in generic code, at site, at the instance stateTy of its service.
+function requireSentLinears(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, kind ast.FuncID, stateTy ast.TypeID, mutates errs diag.ErrorList)
+	let sent = ast.SpawnedKind.make(kind, args: ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: stateTy).typeArgs), isFactory: false)
+	var search = ast.CapSearch.new()
+	for refusal in ast.instanceKindRefusals(p, ms: ms, search: search, state: stateTy, spawned: sent, tellsStops: true) 'refusals'
+		pushInstanceError(p, module: module, site: site, code: refusal.code.clone(), message: refusal.message.clone(), errs: errs)
+	end 'refusals'
+end 'requireSentLinears'
 
 // actedOn is the type, as the code writes it, of what the call info at site acts on a service through: the state type of the
 // service that it spawns, or the handle or owner it is called on, and noType for any other call. A send through an interface
@@ -406,15 +418,61 @@ function noteStateCall(p ast.Project, mutates ms ast.ModuleState, module diag.Mo
 end 'noteStateCall'
 
 // notePostedHandlers notes the handlers that the behaviour of a message posted to the service of stateTy may call, which is
-// made where the post is (lowerPostedBody).
-function notePostedHandlers(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, stateTy ast.TypeID, source TypeSource, mutates found InstanceSet, mutates errs diag.ErrorList)
+// made where the post is (lowerPostedBody): those of the kinds the post info at site may name. Each is held to E3968 at the
+// instance, which the check left to it where the instance names a type parameter.
+function notePostedHandlers(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, info ast.CallInfo, stateTy ast.TypeID, source TypeSource, mutates found InstanceSet, mutates errs diag.ErrorList)
 	let decl = ast.typeEntry(ms.types, reads: p.types, t: stateTy).effectiveOrigin()
-	let methods = ast.typeEntry(ms.types, reads: p.types, t: decl).methods.clone()
-	for m in methods 'methods'
-		if not ast.isServiceMessage(ms.types, reads: p.types, f: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m.func)) or not postedKind(p, ms: ms, decl: decl, kind: m.name) then continue 'methods'
-		noteStateCall(p, ms: ms, module: module, site: site, method: m.func, stateTy: stateTy, source: source, found: found, errs: errs)
-	end 'methods'
+	let messages = messageUnionAt(p, ms: ms, stateTy: stateTy)
+	let question = ast.LinearQuestion.certainAt(ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: stateTy).typeArgs))
+	var search = ast.CapSearch.new()
+	var lost = false
+	for posted in postedCases(p, ms: ms, module: module, message: info.orderedAt(0), decl: decl, messages: messages) 'cases'
+		let method = postedMethod(p, ms: ms, decl: decl, kind: posted.kind)
+		noteStateCall(p, ms: ms, module: module, site: site, method: method, stateTy: stateTy, source: source, found: found, errs: errs)
+		if lost then continue 'cases'
+		let linear = ast.firstLost(p, ms: ms, search: search, kind: method, question: question)
+		if not linear.isSome() then continue 'cases'
+		lost = true
+		let phrase = ast.postedKindPhrase(ast.typeName(ms.types, reads: p.types, t: stateTy), kind: posted.kind, written: posted.written)
+		pushInstanceError(p, module: module, site: info.orderedAt(0), code: diag.errLinearPosted, message: ast.postedLinearText(phrase, linear: ast.linearText(p, ms: ms, param: linear.unwrap())), errs: errs)
+	end 'cases'
 end 'notePostedHandlers'
+
+// PostedCase is a case of a message union that a post may name: its index, the kind it delivers, and whether the post's
+// message is written as that case.
+type PostedCase
+	var index as Count
+	var kind as String
+	var written as bool
+
+	static function make(index Count, consumes kind String, written bool) returns Self
+		return Self{index: index, kind: kind, written: written}
+	end 'make'
+end 'PostedCase'
+
+typealias PostedCases = Array with PostedCase
+
+// postedCases are the cases of messages, the message union of the service type decl, that the post whose message is the node
+// message of module may name, of the kinds a post can name (postedKind). No post there makes any other: its kind may be none
+// of the instance, by its own 'where', and a replying kind's handler takes the cell of a reply no post has (E3955).
+function postedCases(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, message ast.NodeID, decl ast.TypeID, messages ast.TypeID) returns PostedCases
+	let declared = ast.originOf(ms.types, reads: p.types, t: messages)
+	let written = ast.writtenCase(p.typingAt(ast.modIndex(module)), t: p.moduleAt(ast.modIndex(module)).tree, e: message)
+	var out = PostedCases.create(0)
+	for i in written.first() upto written.past(ast.typeEntry(ms.types, reads: p.types, t: declared).cases.count()) 'cases'
+		let kind = ast.typeEntry(ms.types, reads: p.types, t: declared).caseAt(i).name.clone()
+		if postedKind(p, ms: ms, decl: decl, kind: kind) then out.push(PostedCase.make(i as Count, kind: kind, written: written.isWritten()))
+	end 'cases'
+	return out
+end 'postedCases'
+
+// postedMethod is the message of the service type decl that its message union's case named kind delivers.
+function postedMethod(p ast.Project, ms ast.ModuleState, decl ast.TypeID, kind String) returns ast.FuncID
+	return match ast.typeEntry(ms.types, reads: p.types, t: decl).findMethod(kind) 'method'
+		some(fid) gives fid
+		none gives panic("ir: the message union of a type has a case of no message")
+	end 'method'
+end 'postedMethod'
 
 // notePolicies notes the instances of the hooks of generic policies that a send of the message handler, to the service of
 // stateTy, runs (ast.sendPolicyHooks). A hook of any other policy needs none.
@@ -1278,7 +1336,6 @@ function lowerPostedBody(mutates l Lowerer, p ast.Project, mutates ms ast.Module
 	let state = applyType(l, p: p, ms: ms, t: ast.serviceState(ms.types, reads: p.types, t: watcherTy))
 	let decl = ast.typeEntry(ms.types, reads: p.types, t: state).effectiveOrigin()
 	let messages = messageUnionAt(p, ms: ms, stateTy: state)
-	let declared = ast.originOf(ms.types, reads: p.types, t: messages)
 	var inner = nestedLowerer(l, p: p, ms: ms, fn: c.info.body, name: behaviourBodyName(l, p: p, ms: ms))
 	let unionIndex = postedLinkWords + 2
 	inner.b.f.paramCount = unionIndex + 1
@@ -1299,21 +1356,17 @@ function lowerPostedBody(mutates l Lowerer, p ast.Project, mutates ms ast.Module
 	inner.b.terminate(inner.cur, t: newRet(zero))
 	inner.cur = run
 	let tag = tagReg(inner, p: p, ms: ms, t: messages, v: box)
-	let cases = ast.typeEntry(ms.types, reads: p.types, t: declared).cases.count()
-	for i in 0 upto cases 'cases'
-		let kind = ast.typeEntry(ms.types, reads: p.types, t: declared).caseAt(i).name.clone()
-		// Only a kind that gives no reply can be posted (E3955): a replying kind's handler takes the cell of a reply no post
-		// has, so it is never dispatched to, and its tag, which no post makes, falls to the drop past the cases.
-		if not postedKind(p, ms: ms, decl: decl, kind: kind) then continue 'cases'
+	for posted in postedCases(p, ms: ms, module: l.module, message: c.info.orderedAt(0), decl: decl, messages: messages) 'cases'
 		let handles = inner.b.newBlock()
 		let next = inner.b.newBlock()
-		let isCase = compareWith(inner, op: CmpOp.cmpEq, a: tag, value: i as Word, unsigned: false)
+		let tagged = try posted.index as Word otherwise panic("ir: a case of a message union past a word")
+		let isCase = compareWith(inner, op: CmpOp.cmpEq, a: tag, value: tagged, unsigned: false)
 		branch(inner, cond: isCase, ifTrue: handles, ifFalse: next, next: handles)
-		postedHandler(inner, l: l, p: p, ms: ms, stateTy: state, messages: messages, caseIndex: i, kind: kind, state: stateReg, box: box)
+		postedHandler(inner, l: l, p: p, ms: ms, stateTy: state, messages: messages, caseIndex: posted.index, kind: posted.kind, state: stateReg, box: box)
 		inner.b.terminate(inner.cur, t: newRet(zero))
 		inner.cur = next
 	end 'cases'
-	// A tag past the cases is no value of the union.
+	// A tag that names none of them is no value the post makes.
 	dropOuter(inner, l: l, p: p, ms: ms, v: box, t: messages)
 	let applied = applyType(l, p: p, ms: ms, t: watcherTy)
 	let owned = table.withArg(table.noArgs, place: unionIndex, places: table.successor(unionIndex), wide: inner.b.f.wideArgs)
@@ -1333,10 +1386,7 @@ end 'postedKind'
 // arguments the case's box holds, which move out of it before it is dropped, and the state.
 function postedHandler(mutates inner Lowerer, mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, stateTy ast.TypeID, messages ast.TypeID, caseIndex Count, kind String, state Reg, box Reg)
 	let decl = ast.typeEntry(ms.types, reads: p.types, t: stateTy).effectiveOrigin()
-	let declared = match ast.typeEntry(ms.types, reads: p.types, t: decl).findMethod(kind) 'method'
-		some(fid) gives fid
-		none panic("ir: the message union of a type has a case of no message")
-	end 'method'
+	let declared = postedMethod(p, ms: ms, decl: decl, kind: kind)
 	let handler = instanceCallee(inner, p: p, ms: ms, method: declared, stateTy: stateTy)
 	let fn = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: handler).clone()
 	var args = RegList.create(0)
@@ -1384,7 +1434,7 @@ function lowerServiceNotifyStopped(mutates l Lowerer, p ast.Project, mutates ms 
 	let offset = recordFieldOffset(ms.types, reads: p.types, owner: postedTy, index: 0 as Count)
 	let record = readField(l, obj: argAt(args, index: 0), offset: offset, kind: IrKind.kindScalar)
 	let drop = dropType(l, p: p, ms: ms, t: postedTy)
-	emitDropReg(l, p: p, ms: ms, src: argAt(args, index: 0), ty: drop)
+	emitDropReg(l, p: p, ms: ms, src: argAt(args, index: 0), ty: drop, shell: true)
 	let site = siteOf(l, p: p, node: c.node)
 	let handle = handleOf(l, p: p, ms: ms, c: c, recv: recv)
 	entryVoid(l, p: p, site: site, symbol: Rt.rtServiceNotifyStopped, args: argsOf2(handle, b: record))

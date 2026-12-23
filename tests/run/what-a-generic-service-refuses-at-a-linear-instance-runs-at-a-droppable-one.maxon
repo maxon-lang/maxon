@@ -1,0 +1,127 @@
+// A let parameter of a message or a factory, a policy that drops a message and StopsNow are all legal for a generic service
+// at a type argument that can be dropped.
+//> made from a lent crate
+//> lent 5
+//> policies ran
+//> done
+typealias Id = int(0 to 100)
+
+type Crate uses T
+	var item as T
+
+	static function make(consumes item T) returns Self
+		return Self{item: item}
+	end 'make'
+
+	function peek() returns Id
+		return 5
+	end 'peek'
+end 'Crate'
+
+type Tag uses T
+	static function make() returns Self
+		return Self{}
+	end 'make'
+end 'Tag'
+
+type OneClient uses M implements ClientKey with M
+	static function make() returns Self
+		return Self{}
+	end 'make'
+
+	function clientOf(message M) returns Count
+		return 0
+	end 'clientOf'
+end 'OneClient'
+
+type Queued uses M implements OverloadPolicy with M
+	static function admit(arrival Arrival, message M) returns Admission
+		return Admission.queue
+	end 'admit'
+end 'Queued'
+
+service Lender uses T
+	static function create(crate Crate with T) returns Self
+		print("made from a lent crate\n")
+		return Self{}
+	end 'create'
+
+	export function take(crate Crate with T)
+		print("lent {crate.peek()}\n")
+	end 'take'
+end 'Lender'
+
+service Shedder uses T implements StopsNow
+	typealias Single = OneClient with Shedder.Message
+	var fair as PerClientFair with (Shedder.Message, Single)
+	var ran as Id
+	var kept as Array with (Crate with T)
+
+	static function create(consumes like Tag with T) returns Self
+		return Self{fair: PerClientFair.create(Single.make()), ran: 0, kept: Array.create(0)}
+	end 'create'
+
+	@policy DropNewest
+	export function newest(mutates self, consumes crate Crate with T)
+		self.keep(crate)
+	end 'newest'
+
+	@policy DropOldest
+	export function oldest(mutates self, consumes crate Crate with T)
+		self.keep(crate)
+	end 'oldest'
+
+	@policy Latest
+	export function latest(mutates self, consumes crate Crate with T)
+		self.keep(crate)
+	end 'latest'
+
+	@policy Refuse
+	export function refused(mutates self, consumes crate Crate with T)
+		self.keep(crate)
+	end 'refused'
+
+	@policy self.fair
+	export function fairly(mutates self, consumes crate Crate with T)
+		self.keep(crate)
+	end 'fairly'
+
+	@policy Queued
+	export function own(mutates self, consumes crate Crate with T)
+		self.keep(crate)
+	end 'own'
+
+	function keep(mutates self, consumes crate Crate with T)
+		self.kept.push(crate)
+		self.ran = try self.ran + 1 otherwise 0
+	end 'keep'
+
+	export function count() returns Id
+		return self.ran
+	end 'count'
+end 'Shedder'
+
+typealias IdTag = Tag with Id
+
+function main() returns ExitCode
+	let lender = spawn Lender.create(Crate.make(1 as Id))
+	try lender.take(Crate.make(2 as Id)) otherwise panic("stopped")
+	lender.handle.shutdown()
+	lender.wait()
+	let shedder = spawn Shedder.create(IdTag.make())
+	try shedder.newest(Crate.make(1 as Id)) otherwise panic("stopped")
+	try shedder.oldest(Crate.make(2 as Id)) otherwise panic("stopped")
+	try shedder.latest(Crate.make(3 as Id)) otherwise panic("stopped")
+	try shedder.refused(Crate.make(4 as Id)) otherwise panic("stopped")
+	try shedder.fairly(Crate.make(5 as Id)) otherwise panic("stopped")
+	try shedder.own(Crate.make(6 as Id)) otherwise panic("stopped")
+	let p = try shedder.count() otherwise panic("stopped")
+	let ran = try await p otherwise panic("stopped")
+	if ran > 0 then print("policies ran\n")
+	shedder.handle.stopNow()
+	shedder.wait()
+	print("done\n")
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

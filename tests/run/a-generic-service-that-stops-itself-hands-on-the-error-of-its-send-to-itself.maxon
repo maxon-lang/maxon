@@ -1,0 +1,80 @@
+// A message that sends to its own service, which it has stopped, is given the arguments back with its type parameter unknown,
+// and hands the error on to its sender, which ends the value once.
+//> handed on
+//> token 1 ended
+//> done
+typealias Id = int(0 to 100)
+
+type Token
+	let id as Id
+
+	static function make(id Id) returns Self
+		return Self{id: id}
+	end 'make'
+
+	function end(destructs self)
+		print("token {self.id} ended\n")
+	end 'end'
+end 'Token'
+
+type Crate uses T
+	var item as T
+
+	static function make(consumes item T) returns Self
+		return Self{item: item}
+	end 'make'
+
+	function open(consumes self) returns T
+		return self.item
+	end 'open'
+end 'Crate'
+
+type Tag uses T
+	static function make() returns Self
+		return Self{}
+	end 'make'
+end 'Tag'
+
+function spin(consumes crate Crate with U) uses U
+	panic("the service handled a message sent after it stopped")
+end 'spin'
+
+service Keeper uses T
+	static function create(consumes like Tag with T) returns Self
+		return Self{}
+	end 'create'
+
+	export function take(consumes crate Crate with T) throws Keeper.again.sendError with T
+		self.stop()
+		try self.handle.again(crate)
+	end 'take'
+
+	export function again(consumes crate Crate with T)
+		spin(crate)
+	end 'again'
+end 'Keeper'
+
+typealias TokenTag = Tag with Token
+
+function main() returns ExitCode
+	let k = spawn Keeper.create(TokenTag.make())
+	let p = try k.take(Crate.make(Token.make(1))) otherwise (e) 'refused'
+		match consumes e 'why'
+			serviceStopped(crate) then crate.open().end()
+			cancelled(crate) then crate.open().end()
+		end 'why'
+		panic("a service that runs refused its first message")
+	end 'refused'
+	try await p otherwise (e) 'handed'
+		print("handed on\n")
+		match consumes e 'why'
+			serviceStopped(crate) then crate.open().end()
+			cancelled(crate) then crate.open().end()
+		end 'why'
+	end 'handed'
+	k.wait()
+	print("done\n")
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi
