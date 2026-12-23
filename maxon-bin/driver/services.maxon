@@ -9,6 +9,12 @@
 // policy that ran, and fails when a policy's never did (HookTally). An oracle that fails is an
 // internal error that names the seed and the graph, the program's standard input; a run that breaks a rule or does not end
 // with 0 is a failure of the lane. --count runs that many graphs, spread evenly over them, as the gate does.
+//
+// Every run also opens the program's door: services sent values with a destructor, plain or behind a type parameter of a
+// generic service, through their own handles and interface handles, and stopped before, among or after the sends. The runs
+// take each stop at each of those times in turn, each delay of a stop sent among them and each pair of the services. No oracle counts the calls of a destructor, so the program counts the ends of its tokens and
+// exits with a code of its own; the lane counts what was seen of the door's messages, those of sends that raced a stop apart,
+// and fails when a case never was (DoorTally).
 
 // laneServices is how many services a send graph has at most, which the program's standard input lays out.
 let laneServices = 4 as Count
@@ -32,6 +38,84 @@ let firstAskedPolicy = 1 as Count
 let firstSheddingPolicy = 4 as Count
 
 let laneProgramPath = "services.maxon"
+
+// The door's stops, times, delays of a stop sent among the sends and pairs of services, which the program's standard input
+// draws, a digit each.
+let doorStops = 3 as Count
+
+let doorTimings = 3 as Count
+
+let doorDelays = 4 as Count
+
+let doorPairs = 3 as Count
+
+let doorDraws = (doorStops * doorTimings * doorDelays * doorPairs) as Count
+
+// What the program counts of its door's messages is named by these, as the program's own enums name it; a raw value is how
+// the lane's reports say it.
+enum DoorStopCase
+	shutDown = "shutdown()"
+	stopSelf = "self.stop()"
+	stopAtOnce = "self.stopNow()"
+end 'DoorStopCase'
+
+enum DoorViaCase
+	own = "its own handle"
+	face = "an interface handle"
+end 'DoorViaCase'
+
+// What the value of a message is held in, in the program's order. A shape holds it behind a type parameter of a generic
+// service, which implements no StopsNow, and a Token so held goes through no interface handle (E3177).
+enum DoorHeldCase
+	bare = "no type parameter"
+	tokenRecord = "a Token in a record of T"
+	tokenNested = "a Token in a record of a record of T"
+	tokenOption = "a Token in an Option of T"
+	tokenList = "a Token in an Array of T"
+	tokenPair = "a Token in a tuple of T"
+	parcelRecord = "a Parcel in a record of T"
+	parcelNested = "a Parcel in a record of a record of T"
+	parcelOption = "a Parcel in an Option of T"
+	parcelList = "a Parcel in an Array of T"
+	parcelPair = "a Parcel in a tuple of T"
+end 'DoorHeldCase'
+
+// What was sent is whole only under the stop at once, which alone drops messages.
+enum DoorSeenCase
+	sent
+	handled
+	stopped
+	cancelled
+end 'DoorSeenCase'
+
+// A run's sends either race the stop, or each of them is ordered before or after it.
+enum DoorGroup
+	ordered
+	racing
+end 'DoorGroup'
+
+let doorCasesPrefix = "door cases "
+
+// doorReaches is whether the door sends a message with its value held so, through that handle, to a service under that stop.
+function doorReaches(held DoorHeldCase, stop DoorStopCase, via DoorViaCase) returns bool
+	return match held 'held'
+		bare gives true
+		tokenRecord or
+		tokenNested or
+		tokenOption or
+		tokenList or
+		tokenPair gives stop != DoorStopCase.stopAtOnce and via == DoorViaCase.own
+		parcelRecord or
+		parcelNested or
+		parcelOption or
+		parcelList or
+		parcelPair gives stop != DoorStopCase.stopAtOnce
+	end 'held'
+end 'doorReaches'
+
+function doorCaseName(held DoorHeldCase, stop DoorStopCase, via DoorViaCase, seen DoorSeenCase) returns String
+	return "{held.name}.{stop.name}.{via.name}.{seen.name}"
+end 'doorCaseName'
 
 // policyTypeName is the type of the policy numbered policy (the program's keeps to byHops), whose hooks the lane counts.
 function policyTypeName(policy Count) returns String
@@ -94,6 +178,109 @@ type HookTally
 		return text
 	end 'report'
 end 'HookTally'
+
+// doorCaseNames are the names that the program prints its cases by, in the order of a tally's counts.
+function doorCaseNames() returns ast.StringList
+	var names = ast.StringList.create(0)
+	for held in DoorHeldCase.allCases 'helds'
+		for stop in DoorStopCase.allCases 'stops'
+			for via in DoorViaCase.allCases 'vias'
+				for seen in DoorSeenCase.allCases 'seens'
+					names.push(doorCaseName(held, stop: stop, via: via, seen: seen))
+				end 'seens'
+			end 'vias'
+		end 'stops'
+	end 'helds'
+	return names
+end 'doorCaseNames'
+
+// DoorTally is what was seen of the door's messages over the runs: for each group of runs, stop that a service took and handle.
+type DoorTally
+	var names as ast.StringList
+	var counts as project.CountList
+
+	static function new() returns DoorTally
+		let names = doorCaseNames()
+		let cases = try names.count() * DoorGroup.allCases.count() otherwise panic("fuzz: more cases than a word")
+		return DoorTally{names: names, counts: project.CountList.filled(cases, value: 0)}
+	end 'new'
+
+	// add takes in the counts that a run of the program printed: the run's group and then every case, each by its name.
+	function add(mutates self, printed String)
+		for line in printed.split(newlineText) 'lines'
+			let listed = try line.cutPrefix(doorCasesPrefix) otherwise continue 'lines'
+			let words = listed.split(spaceText)
+			let groupName = try words.get(0) otherwise panic("fuzz: the services lane's program counted no group of runs")
+			let group = try DoorGroup.fromName(groupName.clone()) otherwise panic("fuzz: the services lane's program counts a group of runs the lane does not have: {listed}")
+			var taken = project.CountList.create(0)
+			for i in 1 upto words.count() 'words'
+				let parts = words.get(i).split("=")
+				if parts.count() != 2 then panic("fuzz: the services lane's program printed '{words.get(i)}' for a count of its door")
+				let at = (try names.findFirst(parts.get(0)) otherwise panic("fuzz: the services lane's program counts a case of its door the lane does not have: {parts.get(0)}")) as Count
+				if taken.contains(at) then panic("fuzz: the services lane's program counts {parts.get(0)} twice")
+				taken.push(at)
+				let count = parseCount(parts.get(1))
+				if not count.isSome() then panic("fuzz: the services lane's program printed '{words.get(i)}' for a count of its door")
+				let slot = try group.rawValue * names.count() + at otherwise panic("fuzz: a case past the door's")
+				let before = try counts.get(slot) otherwise panic("fuzz: a case past the door's")
+				let total = try before + count.unwrap() otherwise panic("fuzz: more messages than a word")
+				try counts.set(slot, value: total) otherwise panic("fuzz: a case past the door's")
+			end 'words'
+			return
+		end 'lines'
+		panic("fuzz: the services lane's program printed no counts of its door")
+	end 'add'
+
+	function inGroup(group DoorGroup, held DoorHeldCase, stop DoorStopCase, via DoorViaCase, seen DoorSeenCase) returns Count
+		let at = (try names.findFirst(doorCaseName(held, stop: stop, via: via, seen: seen)) otherwise panic("fuzz: a case past the door's")) as Count
+		let slot = try group.rawValue * names.count() + at otherwise panic("fuzz: a case past the door's")
+		return try counts.get(slot) otherwise panic("fuzz: a case past the door's")
+	end 'inGroup'
+
+	function seen(held DoorHeldCase, stop DoorStopCase, via DoorViaCase, what DoorSeenCase) returns Count
+		return try self.inGroup(DoorGroup.ordered, held: held, stop: stop, via: via, seen: what) + self.inGroup(DoorGroup.racing, held: held, stop: stop, via: via, seen: what) otherwise panic("fuzz: more messages than a word")
+	end 'seen'
+
+	// dropped is how many messages sent under the stop at once were neither handled nor refused.
+	function dropped(held DoorHeldCase, via DoorViaCase) returns Count
+		let refused = try self.seen(held, stop: DoorStopCase.stopAtOnce, via: via, what: DoorSeenCase.stopped) + self.seen(held, stop: DoorStopCase.stopAtOnce, via: via, what: DoorSeenCase.cancelled) otherwise panic("fuzz: more messages than a word")
+		return try self.seen(held, stop: DoorStopCase.stopAtOnce, via: via, what: DoorSeenCase.sent) - self.seen(held, stop: DoorStopCase.stopAtOnce, via: via, what: DoorSeenCase.handled) - refused otherwise panic("fuzz: more messages of the door were handled or refused than sent")
+	end 'dropped'
+
+	// starved names the first case that was never seen.
+	function starved() returns Option with String
+		for held in DoorHeldCase.allCases 'helds'
+			for stop in DoorStopCase.allCases 'stops'
+				for via in DoorViaCase.allCases 'vias'
+					if not doorReaches(held, stop: stop, via: via) then continue 'vias'
+					let under = "under {stop.rawValue} through {via.rawValue} with {held.rawValue}"
+					if self.seen(held, stop: stop, via: via, what: DoorSeenCase.handled) == 0 then return Option.some("a message handled {under}")
+					if self.seen(held, stop: stop, via: via, what: DoorSeenCase.stopped) == 0 then return Option.some("a send refused as stopped {under}")
+					if self.seen(held, stop: stop, via: via, what: DoorSeenCase.cancelled) == 0 then return Option.some("a send refused as cancelled {under}")
+					if stop == DoorStopCase.stopAtOnce and self.dropped(held, via: via) == 0 then return Option.some("a queued message dropped {under}")
+					if self.inGroup(DoorGroup.racing, held: held, stop: stop, via: via, seen: DoorSeenCase.handled) == 0 then return Option.some("a racing message handled {under}")
+					if self.inGroup(DoorGroup.racing, held: held, stop: stop, via: via, seen: DoorSeenCase.stopped) == 0 then return Option.some("a racing send refused as stopped {under}")
+				end 'vias'
+			end 'stops'
+		end 'helds'
+		return Option.none
+	end 'starved'
+
+	function report() returns String
+		var text = ""
+		for held in DoorHeldCase.allCases 'helds'
+			for stop in DoorStopCase.allCases 'stops'
+				for via in DoorViaCase.allCases 'vias'
+					if not doorReaches(held, stop: stop, via: via) then continue 'vias'
+					text = "{text}\n  {stop.rawValue} through {via.rawValue} with {held.rawValue}: {self.seen(held, stop: stop, via: via, what: DoorSeenCase.handled)} handled, {self.seen(held, stop: stop, via: via, what: DoorSeenCase.stopped)} refused as stopped, {self.seen(held, stop: stop, via: via, what: DoorSeenCase.cancelled)} refused as cancelled"
+					if stop == DoorStopCase.stopAtOnce then text = "{text}, {self.dropped(held, via: via)} dropped"
+					text = "{text}; of the racing sends {self.inGroup(DoorGroup.racing, held: held, stop: stop, via: via, seen: DoorSeenCase.handled)} handled, {self.inGroup(DoorGroup.racing, held: held, stop: stop, via: via, seen: DoorSeenCase.stopped)} refused as stopped"
+				end 'vias'
+			end 'stops'
+		end 'helds'
+		return text
+	end 'report'
+end 'DoorTally'
 
 // everyGraph is the count of a lane that runs every graph.
 let everyGraph = 1000000 as Count
@@ -176,15 +363,18 @@ type SendGraph
 	end 'make'
 
 	// input is the program's standard input for the graph, with main stopping service stop - 1 after its first start, or
-	// none for 0, and every walk sent as the kind of the policy numbered policy (the program's keeps to byHops).
-	function input(stop Count, policy Count) returns String
+	// none for 0, every walk sent as the kind of the policy numbered policy (the program's keeps to byHops), and the door's
+	// stop, time, delay and pair of services as the draw, below doorDraws, gives them.
+	function input(stop Count, policy Count, draw Count) returns String
 		var text = ""
 		for a in 0 upto laneServices 'from'
 			for b in 0 upto laneServices 'to'
 				text = "{text}{1 if hasEdge(mask, a: a, b: b) else 0}"
 			end 'to'
 		end 'from'
-		return "{text}{stop}{policy}"
+		let timed = draw / doorStops
+		let delayed = timed / doorTimings
+		return "{text}{stop}{policy}{draw mod doorStops}{timed mod doorTimings}{delayed mod doorDelays}{delayed / doorDelays}"
 	end 'input'
 end 'SendGraph'
 
@@ -255,6 +445,7 @@ function servicesLane(options FuzzOptions, program String) returns ExitCode
 	var runs = 0 as Count
 	var behaviours = 0 as Count
 	var hooks = HookTally.new()
+	var door = DoorTally.new()
 	for k in 0 upto last 'graphs'
 		// A count below every graph takes them evenly across the sizes, so a sample has graphs of four services too.
 		let g = try k * graphs.count() / last otherwise panic("fuzz: more graphs than a word")
@@ -271,10 +462,10 @@ function servicesLane(options FuzzOptions, program String) returns ExitCode
 				seed = stoppingSeed(g, schedules: options.schedules)
 			end 'stopping'
 			let policy = try (g + schedule) mod lanePolicies otherwise panic("fuzz: a policy past a word")
-			let input = graph.input(stop, policy: policy)
+			let input = graph.input(stop, policy: policy, draw: runs mod doorDraws)
 			let out = interpretGenerated(p, generated: generated, stepLimit: laneStepLimit, seed: seed, stdin: input, pins: options.pins)
 			if out.violations.count() > 0 or out.oracleFailures.count() > 0 or out.timedOut or out.exitCode != 0 'failed'
-				var report = "exit {out.exitCode}"
+				var report = "exit {out.exitCode}, the program printing\n{out.stdout}{out.stderr}"
 				if out.timedOut then report = "a timeout"
 				for i in 0 upto out.violations.count() 'each'
 					report = "{report}\n{out.violations.get(i).text}"
@@ -284,6 +475,7 @@ function servicesLane(options FuzzOptions, program String) returns ExitCode
 				return diagnosticsExitCode
 			end 'failed'
 			hooks.add(policy, out: out)
+			door.add(out.stdout)
 			runs = table.successor(runs)
 			behaviours = try behaviours + out.behaviours otherwise panic("fuzz: more behaviours than a word")
 		end 'schedules'
@@ -293,6 +485,11 @@ function servicesLane(options FuzzOptions, program String) returns ExitCode
 		printError("fuzz --services: {starved.unwrap()} never ran in {runs} runs of {last} send graphs, so the lane never had a service behind for it; the runs held{hooks.report()}\nRun more graphs with a larger --count\n")
 		return diagnosticsExitCode
 	end 'starved'
-	print("the services lane ran {last} send graphs of up to {laneServices} services, {runs} runs and {behaviours} behaviours, and the oracles of backpressure held; the policies' hooks ran{hooks.report()}\n")
+	let unseen = door.starved()
+	if unseen.isSome() 'unseen'
+		printError("fuzz --services: {unseen.unwrap()} was never seen in {runs} runs of {last} send graphs; the door's messages were{door.report()}\nRun more graphs with a larger --count\n")
+		return diagnosticsExitCode
+	end 'unseen'
+	print("the services lane ran {last} send graphs of up to {laneServices} services, {runs} runs and {behaviours} behaviours, and the oracles of backpressure held; the policies' hooks ran{hooks.report()}\nand the door's messages were{door.report()}\n")
 	return 0
 end 'servicesLane'

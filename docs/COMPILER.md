@@ -6365,9 +6365,29 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   under the seeds 0 to 3, one for each turn of 1 to 4, and once more with main stopping one service after its first start,
   so later sends to it fail "stopped"; the interpreter's oracles of backpressure check each run (see "Services" in SUBSET.md). The lane
   counts the runs of each policy's `admit` and `shed` (`Outcome.hookRuns`, over every graph it runs) and fails naming the first that never ran, the
-  `admit` of any policy but `Keep` and the `shed` of the policies that shed. All of them
-  take about four minutes (34,490 runs, ten million messages); the gate runs 200 graphs spread evenly over them
-  (`--count=200`).
+  `admit` of any policy but `Keep` and the `shed` of the policies that shed.
+
+  Every run then opens the program's door, which sends values with a destructor to a plain and a generic service that take
+  linear tokens, to a plain and a generic one that implement `StopsNow`, and to two instances of one generic service, the
+  Keeper, at a linear token and at a droppable record, whose values hold theirs behind the type parameter: in a record of
+  `T`, a record of a record of `T`, an `Option`, an `Array` and a tuple of `T` (a message that takes `T` itself is refused
+  for a linear one, `E3217`). Each value goes through the service's own handle and, where legal, an interface handle (a
+  Keeper of tokens has none, `E3177`), from main, a coroutine and a dropped coroutine, and, where its message has no
+  reply, from another service's message, which may not wait for one. The Keeper replies with a value or hands it on to a
+  service that keeps it until main takes it back, since generic code can do nothing else with a value that holds a `T`.
+  Each run draws a stop (`shutdown()`, `self.stop()` or `self.stopNow()`, which a service that does not implement
+  `StopsNow` answers with `self.stop()`), when it is sent (before every send, where main and the other service alone then
+  send, every send being refused; among them from another service; or after all of them), how long that service holds it
+  back, by every other such delay with the stopped service slowed first, and which two of the six services it sends to and
+  stops (one that takes tokens and one that implements `StopsNow`, or the two instances of the Keeper), taking each
+  combination in turn. A token that is not made once and ended once is an exit code of its own, since no oracle counts the
+  calls of a destructor; a droppable value that leaks or is freed twice is the interpreter's to report. For each way a
+  value is held, stop and handle the lane counts the messages handled, the sends refused as stopped and as cancelled, and
+  under `self.stopNow()` the queued messages dropped, and apart, for the runs whose stop is sent among the sends, the
+  messages handled and the sends refused as stopped. It fails naming the first of these that the door can send and that
+  never happened.
+
+  All of the graphs take about twelve minutes (34,490 runs); the gate runs 200 spread evenly over them (`--count=200`).
 - **`fuzz --scheduler [--seed=N] [--count=M]`** runs the tests of the runtime that exercise the scheduler (`tests/runtime`:
   `green-timers`, `scheduler`, `green-events`, `a-take-s-green-thread-put-with-no-processor-idle-is-run-by-the-thread-that-idles-one`,
   `a-deadline-on-an-event-wait-is-never-lost`,

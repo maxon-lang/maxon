@@ -19,7 +19,8 @@ let proofSampleFirst = 1 as Count
 
 let proofSampleCount = 5 as Count
 
-// servicesSampleGraphs is how many send graphs the test of the services lane runs, which are enough for every policy to be asked.
+// servicesSampleGraphs is how many send graphs the test of the services lane runs, which are enough for every policy to be asked
+// and every case of the program's door to be seen.
 let servicesSampleGraphs = 40 as Count
 
 let concurrentSampleFirst = 1 as Count
@@ -122,6 +123,59 @@ test 'the services lane names the first hook of a policy that never ran'
 	if tally.starved().isSome() then panic("fuzz: a tally of every hook run names {tally.starved().unwrap()}")
 end 'the services lane names the first hook of a policy that never ran'
 
+// doorLine is the counts of one group of runs as the lane's program prints them: every case seen, one message of each sent one
+// more than are accounted for, but the case named odd, which has oddCount.
+function doorLine(group String, odd String, oddCount Count) returns String
+	var line = "door cases {group}"
+	for name in doorCaseNames() 'cases'
+		var count = 1 as Count
+		if name.endsWith(".sent") then count = 4
+		if name == odd then count = oddCount
+		line = "{line} {name}={count}"
+	end 'cases'
+	return "walks passed on from places 0\n{line}\n"
+end 'doorLine'
+
+function doorNeverSaw(tally DoorTally) returns String
+	let unseen = tally.starved()
+	if not unseen.isSome() then panic("fuzz: a door with a case never seen names none")
+	return unseen.unwrap()
+end 'doorNeverSaw'
+
+test 'the services lane names the first case of its door that was never seen'
+	var tally = DoorTally.new()
+	// Under the stop at once, all that was sent through an interface handle was handled or refused.
+	tally.add(doorLine("ordered", odd: "bare.stopAtOnce.face.sent", oddCount: 3))
+	tally.add(doorLine("racing", odd: "bare.stopAtOnce.face.sent", oddCount: 3))
+	let named = doorNeverSaw(tally)
+	if named != "a queued message dropped under self.stopNow() through an interface handle with no type parameter" then panic("fuzz: the door's case never seen is {named}")
+end 'the services lane names the first case of its door that was never seen'
+
+test 'the services lane names a case of its door that no send racing the stop came to'
+	var handled = DoorTally.new()
+	handled.add(doorLine("ordered", odd: "", oddCount: 0))
+	handled.add(doorLine("racing", odd: "bare.stopSelf.own.handled", oddCount: 0))
+	let never = doorNeverSaw(handled)
+	if never != "a racing message handled under self.stop() through its own handle with no type parameter" then panic("fuzz: the door's case never seen is {never}")
+	var refused = DoorTally.new()
+	refused.add(doorLine("ordered", odd: "", oddCount: 0))
+	refused.add(doorLine("racing", odd: "bare.shutDown.face.stopped", oddCount: 0))
+	let named = doorNeverSaw(refused)
+	if named != "a racing send refused as stopped under shutdown() through an interface handle with no type parameter" then panic("fuzz: the door's case never seen is {named}")
+end 'the services lane names a case of its door that no send racing the stop came to'
+
+test 'the services lane asks for each value behind a type parameter and for no case its door cannot send'
+	var unseen = DoorTally.new()
+	unseen.add(doorLine("ordered", odd: "tokenList.stopSelf.own.cancelled", oddCount: 0))
+	unseen.add(doorLine("racing", odd: "tokenList.stopSelf.own.cancelled", oddCount: 0))
+	let named = doorNeverSaw(unseen)
+	if named != "a send refused as cancelled under self.stop() through its own handle with a Token in an Array of T" then panic("fuzz: the door's case never seen is {named}")
+	var unsent = DoorTally.new()
+	unsent.add(doorLine("ordered", odd: "tokenRecord.stopSelf.face.handled", oddCount: 0))
+	unsent.add(doorLine("racing", odd: "tokenRecord.stopSelf.face.handled", oddCount: 0))
+	if unsent.starved().isSome() then panic("fuzz: the door asks for {unsent.starved().unwrap()}, which it never sends")
+end 'the services lane asks for each value behind a type parameter and for no case its door cannot send'
+
 test 'the services lane runs the admit of every policy it asks and the shed of every policy that sheds'
 	let home = checkoutHome()
 	let program = libraryText(home, name: servicesProgramFileName)
@@ -135,7 +189,7 @@ test 'the services lane runs the admit of every policy it asks and the shed of e
 	process.ended()
 end 'the services lane runs the admit of every policy it asks and the shed of every policy that sheds'
 
-// PlacedRun is an input of the services lane whose run under the schedule of seed 0 prints the places it took its steps from.
+// PlacedRun is an input of the services lane whose run under the schedule of seed 0 prints first the places it took its steps from.
 type PlacedRun
 	export var input as String
 	export var printed as String
@@ -154,11 +208,11 @@ test 'named inputs of the services lane end the boss and its child from each pla
 	var p = ast.Project.new("", home: home.clone(), target: ast.Target.host())
 	let generated = loadServices(p, program: checkoutLibrary(options), options: options.base, errs: errs)
 	// The policy's digit draws the boss's two places; a service's edge to itself passes walks on from all four places.
-	let runs = [PlacedRun.make("000000000000000000", printed: "children ended from place 1: 1\nwalks passed on from places 0\n"), PlacedRun.make("000000000000000001", printed: "children ended from place 2: 1\nwalks passed on from places 0\n"), PlacedRun.make("000000000000000002", printed: "children ended from place 3: 1\nwalks passed on from places 0\n"), PlacedRun.make("100000000000000000", printed: "children ended from place 1: 1\nwalks passed on from places 15\n")]
+	let runs = [PlacedRun.make("0000000000000000000000", printed: "children ended from place 1: 1\nwalks passed on from places 0\n"), PlacedRun.make("0000000000000000010000", printed: "children ended from place 2: 1\nwalks passed on from places 0\n"), PlacedRun.make("0000000000000000020000", printed: "children ended from place 3: 1\nwalks passed on from places 0\n"), PlacedRun.make("1000000000000000000000", printed: "children ended from place 1: 1\nwalks passed on from places 15\n")]
 	for run in runs 'runs'
 		let out = interpretGenerated(p, generated: generated, stepLimit: laneStepLimit, seed: 0, stdin: run.input, pins: options.pins)
 		if out.exitCode != 0 or out.violations.count() > 0 or out.oracleFailures.count() > 0 or out.deadlocked then panic("fuzz: the input {run.input} ends with exit code {out.exitCode}: {interp.oracleFailuresText(out.oracleFailures)}")
-		if out.stdout != run.printed then panic("fuzz: the input {run.input} prints:\n{out.stdout}")
+		if not out.stdout.startsWith(run.printed) then panic("fuzz: the input {run.input} prints:\n{out.stdout}")
 	end 'runs'
 	process.ended()
 end 'named inputs of the services lane end the boss and its child from each place and pass walks on from each'
