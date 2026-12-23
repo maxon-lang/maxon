@@ -59,6 +59,8 @@ type BlockScan
 	var logging as bool
 	var logBlock as Array with Count
 	var logClass as Array with Count
+	// logAt is the instruction each logged point is at.
+	var logAt as Array with Count
 	var logT as Array with Count
 	var logD as Array with Count
 	var logF as Array with Count
@@ -71,7 +73,7 @@ type BlockScan
 	var classMasks as RegMaskList
 
 	static function new() returns BlockScan
-		return BlockScan{liveStamp: Array.create(0), liveMark: 0, block: 0, entered: project.CountList.create(0), out: Array.create(0), dead: Array.create(0), deadOpen: 0, deadCode: project.CountList.create(0), deadValues: project.CountList.create(0), seen: Array.create(0), liveList: MRegList.create(0), livePos: Array.create(0), liveCount: Array.create(0), outCount: Array.create(0), readCount: Array.create(0), writeCount: Array.create(0), liveWriteCount: Array.create(0), seenMark: 0, ops: Operands.new(), first: 0, demand: Array.create(0), kept: Array.create(0), physBefore: Array.create(0), physAfter: Array.create(0), written: Array.create(0), opens: Array.create(0), most: Array.create(0), fits: true, logging: false, logBlock: Array.create(0), logClass: Array.create(0), logT: Array.create(0), logD: Array.create(0), logF: Array.create(0), logStart: Array.create(0), logReg: MRegList.create(0), logKind: Array.create(0), webs: Array.create(0), pools: Array.create(0), classMasks: RegMaskList.create(0)}
+		return BlockScan{liveStamp: Array.create(0), liveMark: 0, block: 0, entered: project.CountList.create(0), out: Array.create(0), dead: Array.create(0), deadOpen: 0, deadCode: project.CountList.create(0), deadValues: project.CountList.create(0), seen: Array.create(0), liveList: MRegList.create(0), livePos: Array.create(0), liveCount: Array.create(0), outCount: Array.create(0), readCount: Array.create(0), writeCount: Array.create(0), liveWriteCount: Array.create(0), seenMark: 0, ops: Operands.new(), first: 0, demand: Array.create(0), kept: Array.create(0), physBefore: Array.create(0), physAfter: Array.create(0), written: Array.create(0), opens: Array.create(0), most: Array.create(0), fits: true, logging: false, logBlock: Array.create(0), logClass: Array.create(0), logAt: Array.create(0), logT: Array.create(0), logD: Array.create(0), logF: Array.create(0), logStart: Array.create(0), logReg: MRegList.create(0), logKind: Array.create(0), webs: Array.create(0), pools: Array.create(0), classMasks: RegMaskList.create(0)}
 	end 'new'
 
 	// reset sizes the scan for a function's registers and empties the log.
@@ -101,6 +103,7 @@ type BlockScan
 		logging = logs
 		logBlock.clear()
 		logClass.clear()
+		logAt.clear()
 		logT.clear()
 		logD.clear()
 		logF.clear()
@@ -266,6 +269,7 @@ type BlockScan
 	function logPoint(mutates self, fn MirFunction, lv Liveness, b Count, c Count, across Count, k Count)
 		logBlock.push(b)
 		logClass.push(c)
+		logAt.push(k)
 		logT.push(across)
 		logD.push(try readCount.get(c) otherwise panic("readCount: index out of range"))
 		logF.push(try writeCount.get(c) otherwise panic("writeCount: index out of range"))
@@ -547,6 +551,23 @@ function isSpillCode(x MInstr) returns bool
 	return x.kind == MKind.spill or x.kind == MKind.reload or x.kind == MKind.restore
 end 'isSpillCode'
 
+// isProgramWork is whether an instruction is work of the program, the only kind whose point can refuse a hot loop. Spill
+// code, a copy, a constant and a jump only keep or pass on values, which are counted again wherever an instruction of the
+// program reads them; a coverage counter is not the program's, and a build that counts judges as one that does not.
+function isProgramWork(x MInstr) returns bool
+	return match x.kind 'kind'
+		target gives not (isRematerializable(x) or isUnconditionalJump(x))
+		copy or
+		spill or
+		reload or
+		restore or
+		parallelCopy or
+		frameSetup or
+		frameTeardown or
+		counter gives false
+	end 'kind'
+end 'isProgramWork'
+
 // checkPlacement holds spill code to where its value is wanted: an instruction that moves a value between a register and
 // its slot is either in a cold block or in loops that each define or read, through some register of that slot, the value
 // it moves. A spill slot stands for one value, so the registers stored to it or loaded from it are that value's pieces; a
@@ -723,11 +744,91 @@ function pressureRefusalMessage(r PressureRefusal, place String, target String) 
 	return diag.registerPressureLoop(place, over: "{r.bound}", held: "{r.held}", class: classDescription(r.class), target: target, available: "{r.available}", deficit: "{r.needed}")
 end 'pressureRefusalMessage'
 
-// refuseHotLoops finds the hot loops of fn over their pools, in the hot blocks over marks. Every point of a loop's hot path whose values are over its
-// class's whole pool is logged; the points of one loop nest and class make one refusal. How many values must go is found
-// by taking out, one at a time, the value that relieves the most excess over those points: out of registers across the
-// loop, a value still needs one at an instruction that reads it, for that instruction alone.
-function refuseHotLoops(fn MirFunction, g MirGraph, lv Liveness, mutates scan BlockScan, over BoolList) returns PressureRefusalList
+// OverOrigins is a set of pairs of a block of a function's source form and a register class: the code of the optimized
+// function that is over the class's whole pool, by the block the instruction at each such point was written in.
+type OverOrigins
+	// pairs is a flag for each block and class, by classCount * block + class, as far as the last pair added.
+	var pairs as BoolList
+
+	static function new() returns OverOrigins
+		return OverOrigins{pairs: BoolList.create(0)}
+	end 'new'
+
+	function add(mutates self, block Count, c Count)
+		let at = addCounts(pointSlots(block), b: c)
+		if at >= pairs.count() then pairs.resize(table.successor(at))
+		try pairs.set(at, value: true) otherwise panic("OverOrigins.pairs: an index past the end")
+	end 'add'
+
+	function holds(block Count, c Count) returns bool
+		let at = addCounts(pointSlots(block), b: c)
+		if at >= pairs.count() then return false
+		return pairs.get(at)
+	end 'holds'
+end 'OverOrigins'
+
+// HotVerdict is what the test of a function's hot loops found: the loops it refuses, and where the function was over.
+type HotVerdict
+	var refusals as PressureRefusalList
+	var over as OverOrigins
+
+	static function make(consumes refusals PressureRefusalList, consumes over OverOrigins) returns HotVerdict
+		return HotVerdict{refusals: refusals, over: over}
+	end 'make'
+end 'HotVerdict'
+
+// originAt is the block of the source form that the instruction k of block b of fn was written in, in a function whose spans
+// hold that (HotLoops.trace). One with no origin of its own gives its block's.
+function originAt(fn MirFunction, b Count, k Count) returns Option with Count
+	if fn.spanAt(k) == ir.noSpan then return ir.sourceBlockOf(fn.blockAt(b).origin)
+	return Option.some(originOfSpan(fn.spanAt(k)))
+end 'originAt'
+
+function originOfSpan(span ir.Word) returns Count
+	return try span as Count otherwise panic("backend: a span that holds no origin where one is read")
+end 'originOfSpan'
+
+// judgedLoops is a flag for each loop and class, by classCount * loop + class: whether rule has refuseHotLoops count the
+// loop's points of the class. In a source form a loop is judged only where the optimized code was over in code of the loop
+// itself, so that a loop that fits there is not refused for what another loop needs (HotLoops.test).
+function judgedLoops(fn MirFunction, g MirGraph, rule HotLoops) returns BoolList
+	let slots = pointSlots(g.loops.loopCount())
+	return match rule 'rule'
+		refuse or
+		trace gives BoolList.filled(slots, value: true)
+		test(over) gives loopsOver(fn, g: g, over: over)
+		spill panic("backend: the hot loops of a function that is spilled as any other code are judged")
+	end 'rule'
+end 'judgedLoops'
+
+// loopsOver is judgedLoops of a source form: a flag for each loop and class that over names code of, a block whose
+// innermost loop it is having been written in a source block that over holds for the class.
+function loopsOver(fn MirFunction, g MirGraph, over OverOrigins) returns BoolList
+	var judged = BoolList.filled(pointSlots(g.loops.loopCount()), value: false)
+	for b in 0 upto fn.blocks.count() 'blocks'
+		let loop = g.loops.loopOfAt(b)
+		if not g.graph.reachedAt(b) or loop == ir.noLoop then continue 'blocks'
+		match consumes ir.sourceBlockOf(fn.blockAt(b).origin) 'origin'
+			some(block) then judgeClassesOf(block, loop: countOfIndex(loop), over: over, judged: judged)
+			none then break
+		end 'origin'
+	end 'blocks'
+	return judged
+end 'loopsOver'
+
+function judgeClassesOf(block Count, loop Count, over OverOrigins, mutates judged BoolList)
+	for c in 0 upto classCount 'classes'
+		if over.holds(block, c: c) then try judged.set(addCounts(pointSlots(loop), b: c), value: true) otherwise panic("judged: index out of range")
+	end 'classes'
+end 'judgeClassesOf'
+
+// refuseHotLoops finds the hot loops of fn over their pools, in the hot blocks over marks. Every point of a loop's hot path
+// whose values are over its class's whole pool is logged, and those where the program does work (isProgramWork) count: where
+// rule traces found gets where their code was written, and those of the loops that rule judges make one refusal for each
+// loop nest and class. How many values must go is found by taking out, one at a time, the value that relieves the most excess
+// over those points: out of registers across the loop, a value still needs one at an instruction that reads it, for that
+// instruction alone.
+function refuseHotLoops(fn MirFunction, g MirGraph, lv Liveness, mutates scan BlockScan, over BoolList, rule HotLoops, mutates found OverOrigins) returns PressureRefusalList
 	var refusals = PressureRefusalList.create(0)
 	if not anyOver(over) then return refusals
 	scan.reset(fn.vregCount(), arch: fn.arch, logs: true)
@@ -738,13 +839,28 @@ function refuseHotLoops(fn MirFunction, g MirGraph, lv Liveness, mutates scan Bl
 	end 'blocks'
 	let points = scan.logBlock.count()
 	if points == 0 then return refusals
-	// One group for each loop nest and class with a point, in the order the log first lists each.
+	let judged = judgedLoops(fn, g: g, rule: rule)
+	// One group for each loop nest and class with a counted point, in the order the log first lists each; counted is those
+	// points, and groupOfPoint the group of each.
 	var groupOfSlot = project.CountList.create(0)
 	table.resetCounts(groupOfSlot, n: pointSlots(g.loops.loopCount()))
+	var counted = project.CountList.create(0)
 	var groupOfPoint = project.CountList.create(0)
 	var groups = 0 as Count
 	for p in 0 upto points 'points'
-		let slot = addCounts(pointSlots(outermostLoop(g, b: scan.logBlockAt(p))), b: scan.logClassAt(p))
+		let at = table.itemAt(scan.logAt, at: p)
+		if not isProgramWork(fn.instrAt(at)) then continue 'points'
+		let b = scan.logBlockAt(p)
+		if rule.traces() 'traced'
+			match consumes originAt(fn, b: b, k: at) 'origin'
+				some(block) then found.add(block, c: scan.logClassAt(p))
+				none then break
+			end 'origin'
+		end 'traced'
+		let loop = countOfIndex(g.loops.loopOfAt(b))
+		if not (try judged.get(addCounts(pointSlots(loop), b: scan.logClassAt(p))) otherwise panic("judged: index out of range")) then continue 'points'
+		counted.push(p)
+		let slot = addCounts(pointSlots(outermostLoop(g, b: b)), b: scan.logClassAt(p))
 		if table.itemAt(groupOfSlot, at: slot) == 0 'first'
 			groups = table.successor(groups)
 			table.setItemAt(groupOfSlot, at: slot, value: groups)
@@ -757,7 +873,7 @@ function refuseHotLoops(fn MirFunction, g MirGraph, lv Liveness, mutates scan Bl
 	for n in 0 upto groups 'groups'
 		var group = project.CountList.create(0)
 		for e in members.rowStart(n) upto members.rowEnd(n) 'members'
-			group.push(members.entryAt(e))
+			group.push(table.itemAt(counted, at: members.entryAt(e)))
 		end 'members'
 		refusals.push(refusalOf(fn, g: g, lv: lv, scan: scan, group: group, marks: marks, stamp: table.successor(n)))
 	end 'groups'

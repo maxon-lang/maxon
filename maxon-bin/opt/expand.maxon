@@ -26,6 +26,11 @@ type Rewriting
 	// instruction is written as has its span.
 	var spans as ir.SpanList
 	var trapSpans as ir.SpanList
+	// origins is that of each old instruction reached, by its place, which what is written for it has where it is new;
+	// marked and markedTraps are how many of the instructions written and of the trap blocks' have been given one.
+	var origins as Array with ir.BlockOrigin
+	var marked as Count
+	var markedTraps as Count
 	// traps are the instructions of the trap blocks, each block's ending where trapEnds says.
 	var traps as ir.InstrList
 	var trapEnds as Array with Count
@@ -34,7 +39,7 @@ type Rewriting
 	var k as Count
 
 	static function new() returns Rewriting
-		return Rewriting{held: ir.InstrList.create(0), walk: ir.BlockWalk.new(), moves: ir.AnchorMoves.new(), spans: ir.SpanList.create(0), trapSpans: ir.SpanList.create(0), traps: ir.InstrList.create(0), trapEnds: Array.create(0), own: 0, k: 0}
+		return Rewriting{held: ir.InstrList.create(0), walk: ir.BlockWalk.new(), moves: ir.AnchorMoves.new(), spans: ir.SpanList.create(0), trapSpans: ir.SpanList.create(0), traps: ir.InstrList.create(0), trapEnds: Array.create(0), origins: Array.create(0), marked: 0, markedTraps: 0, own: 0, k: 0}
 	end 'new'
 
 	// begin moves the instructions of f out, for the caller to drain and write anew, and gives them. Nothing between begin
@@ -46,26 +51,31 @@ type Rewriting
 		trapSpans.clear()
 		traps.clear()
 		trapEnds.clear()
+		origins.clear()
+		marked = 0
+		markedTraps = 0
 		own = f.blocks.count()
 		k = 0
 		walk.begin(f, moves: moves)
 		return old
 	end 'begin'
 
-	// reach is the rewrite come to the old instruction k, before the caller writes it.
-	function reach(mutates self, mutates f ir.IrFunction)
+	// reach is the rewrite come to the old instruction k, x, before the caller writes it.
+	function reach(mutates self, mutates f ir.IrFunction, x ir.Instr)
+		origins.push(x.origin())
 		walk.reach(f, moves: moves, k: k, written: f.instrs.count())
 	end 'reach'
 
 	// next moves on from the old instruction k, once the caller has written it, and gives what it was written as its span.
-	function next(mutates self, f ir.IrFunction)
+	function next(mutates self, mutates f ir.IrFunction)
 		self.spanned(f, at: k)
 		k = table.successor(k)
 	end 'next'
 
-	// spanned gives what the old instruction at was written as, and the traps written since, the span of at, where f keeps
-	// spans.
-	function spanned(mutates self, f ir.IrFunction, at Count)
+	// spanned gives what the old instruction at was written as, and the traps written since, the origin of at where they have
+	// none, and its span where f keeps spans.
+	function spanned(mutates self, mutates f ir.IrFunction, at Count)
+		self.originate(f, at: at)
 		if not f.keepsSpans then return
 		while spans.count() < f.instrs.count() 'written'
 			spans.push(f.spanAt(at))
@@ -74,6 +84,18 @@ type Rewriting
 			trapSpans.push(f.spanAt(at))
 		end 'traps'
 	end 'spanned'
+
+	function originate(mutates self, mutates f ir.IrFunction, at Count)
+		let origin = try origins.get(at) otherwise panic("opt: a rewrite past the instructions it reached")
+		while marked < f.instrs.count() 'written'
+			if f.instrAt(marked).origin() == ir.originUnmarked then f.instrAt(marked).setOrigin(origin)
+			marked = table.successor(marked)
+		end 'written'
+		while markedTraps < traps.count() 'traps'
+			if traps.get(markedTraps).origin() == ir.originUnmarked then traps.get(markedTraps).setOrigin(origin)
+			markedTraps = table.successor(markedTraps)
+		end 'traps'
+	end 'originate'
 
 	// trapCall ends the trap block whose instructions traps holds past the last block's with a call of the entry symbol, on
 	// the arguments of f from argsStart, and gives the block, which a check fails to.
@@ -106,7 +128,7 @@ type Rewriting
 				if f.keepsSpans then spans.push(try trapSpans.get(i) otherwise panic("opt: a trap's span past the list"))
 			end 'instrs'
 			let span = (try trapSpans.get(table.predecessor(past)) otherwise panic("opt: a trap's span past the list")) if f.keepsSpans else ir.noSpan
-			f.blocks.push(ir.Block.make(first, endAt: f.instrs.count(), params: f.blockParams.count(), paramCount: 0, term: ir.withSpan(ir.newTrap(), span: span)))
+			f.blocks.push(ir.Block.make(first, endAt: f.instrs.count(), params: f.blockParams.count(), paramCount: 0, term: ir.withSpan(ir.newTrap(), span: span), origin: ir.originTrap))
 			from = past
 		end 'traps'
 		ir.takeSpans(f, laid: spans)
@@ -143,7 +165,7 @@ export type Expander
 		var old = rw.begin(f)
 		for x in old.drain() 'instrs'
 			if rw.walk.endsAt(f, k: rw.k) then self.flush(f)
-			rw.reach(f)
+			rw.reach(f, x: x)
 			if self.expandOne(f, x: x, k: rw.k, last: rw.walk.endsAt(f, k: table.successor(rw.k))) then f.instrs.push(x)
 			rw.next(f)
 		end 'instrs'

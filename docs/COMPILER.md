@@ -4704,9 +4704,10 @@ what a later pass such as reference counting or an optimization changes.
   for each loop an operation leaves) and remove 62,900, for about 150 ms of the build's task time (the analyses 50, rotation
   20, code motion 45, elimination 40), which the emit stage of the compiler they build gives back
   in part; the instruction selection's push also reads an array's length once when the index is that length.
-- **E5001 and the optimizations.** E5001 is a property of the program as written: a hot loop that needs more registers
-  than the target has with its calls as calls. An argument that the call's convention passes on the stack is not counted
-  while it only waits for its call (tier 5 of "Liveness, spilling and E5001"). A function compiles in one of two ways,
+- **E5001 and the optimizations.** E5001 is a property of the program, not of a search: it refuses a hot loop that needs
+  more registers than the target has with its calls as calls, and that the optimizations do not bring within them. An
+  argument that the call's convention passes on the stack is not counted while it only waits for its call (tier 5 of
+  "Liveness, spilling and E5001"). A function compiles in one of two ways,
   optimized or refused with E5001, and an optimization never makes a loop fail: with a call, the values live across it were in memory across it (the call
   tier of spilling), across a copy of a leaf or an expanded primitive they are not, a value moved out of a loop or merged
   with one before it lives across the loop, and a rule of `pressure.rules` holds one more value than the division it
@@ -4719,23 +4720,72 @@ what a later pass such as reference counting or an optimization changes.
     operation it took out, so a hoist or a merge that does not fit is undone in that loop alone, and the other loops and
     the straight-line code keep theirs. That decision is the allocator's own count of the machine code, so no estimate
     at the IR can disagree with it.
-  - Where a hot loop is still over its pool, its function's source form decides: the IR it had before the expansion,
-    the rules of `pressure.rules`, the copies and the passes after them, which `opt.sourceOf` makes where the emit asks
-    the driver for it (`backend.SourceForms`) by lowering the function again from its declaration and running the passes
-    before it, which never make an instruction hold more values at once than the code they replace
-    (`maxon-bin/opt/optimizer.maxon`) and give the IR they gave at the lower (a cache hit links a unit and runs no emit, so an
-    emit always has its module's checked state). The emit selects and spills the same body of it only as far as the
-    E5001 test, writing nothing (`HotLoops.test`, `selectOrRefuse`): where that refuses a loop, the refusal is the E5001
-    reported, which counts the program's own variables; where it does not, the optimized function is compiled with its
-    loops spilled as any other code (`HotLoops.spill`), which `--timings` counts as a function with hot loops spilled.
+  - Where a hot loop is still over its pool, E5001 is decided **for each loop and each class of registers**, by two forms of
+    its function: the optimized one and the **source form**, the IR it had before the expansion, the rules of
+    `pressure.rules`, the copies and the passes after them. **A hot loop is refused only where its own code is over the pool
+    in both forms.** A loop's own code is what the program wrote in the loop itself and not in a loop inside it: the source
+    form is over where a point of the loop is, and the optimized form where a point of code written there is. So a loop is
+    not refused for what another loop needs: two loops, in a row or inside one outer loop, of which one fits only optimized
+    and the other only as written, both compile. Another loop may still change what the optimizer makes of the function, and
+    with it what a loop needs, so a loop added or removed can change the verdict on the rest. A loop whose own code is over
+    optimized at one point and as written at another fits in neither form, and is refused.
+  - **A point counts only where the program does work** (`isProgramWork`), in both forms. A store, a reload or a restore that
+    spilling put there, a copy, a constant, an unconditional jump and a coverage counter only keep or pass on values, and a
+    value held at such a point that the program's code needs is held at the instruction that needs it, which counts. So an
+    outer loop that carries more values round its inner loops than there are registers, and reads none of them itself, is
+    not refused: they go from one round to the next through memory. Turning variables round is no work of a loop either: the
+    turn is the arguments of the jump that goes round, and where those are in memory, copies on the way. So a loop that
+    turns more values than there are registers compiles where they are in memory at its own instructions, as with a call or
+    an inner loop beside the turn, and is refused where they are still in registers at those of its counter.
 
-  So a function is refused only where its source form is refused by the same test (`refuseHotLoops`), and a program that
-  compiles without the optimizations compiles with them, optimized: no other form of a function is ever compiled, and
-  the invariant needs no check of its own. `tests/run/a-hot-loop-that-fits-with-its-calls-compiles-with-their-copies.maxon`
+    One limit: a loop's header that two edges enter keeps at most 32 of the variables the loop changes in SSA
+    (`maxBlockPhiArgs`, `opt/ssa.maxon`), and the rest stay in slots of the frame. A turn reads each of those into a register
+    before the loop's counter steps, where it is held beside the header's values that are in registers. So a loop of an inner
+    loop, a sum and 31 turned variables compiles, and one of 32 is refused.
+
+    `opt.sourceOf` makes the source form where the emit asks the driver for it (`backend.SourceForms`), by lowering the
+    function again from its declaration and running the passes before it, which never make an instruction hold more values
+    at once than the code they replace (`maxon-bin/opt/optimizer.maxon`) and give the IR they gave at the lower (a cache
+    hit links a unit and runs no emit, so an emit always has its module's checked state). A machine instruction keeps no
+    origin of its own, so where the optimized form is over and there is a source form, the emit selects the optimized one
+    once more with each instruction's origin where its span goes (`HotLoops.trace`), which gives the source block and class
+    of each point that is over. It then selects and spills the source form only as far as the E5001 test, writing nothing
+    (`HotLoops.test`, `selectOrRefuse`), given those: it judges a loop of the source form for a class where a block whose
+    innermost loop it is has its origin among them, and no other. Where that refuses a loop, the refusal is the E5001
+    reported, which counts the program's own variables; where it refuses none, the optimized function is compiled with its
+    loops spilled as any other code (`HotLoops.spill`), which `--timings` counts as a function with hot loops spilled.
+  - **Origins** (`ir.BlockOrigin`). Each instruction (`ir.Instr.origin`, held beside `sub`) and each block's terminator
+    (`ir.Block.origin`, and after selection `MBlock.origin`) has the block of the source form that wrote it. The end of
+    `optimizeFunction`, where the source form is finished, gives each block of the function and of its bodies, and each
+    instruction in it, the block's own number (`ir.markOrigins`); `opt.sourceOf` runs the same passes, so the two forms
+    number the blocks alike, and which loop a block is in is read from the source form's own graph, which only a compile
+    that asks for that form builds. A point belongs to the loop in which the program wrote the instruction there, wherever
+    a pass moved it: an instruction that is moved or copied keeps its own origin, and one that a pass makes takes that of
+    the one it stands for, in its place or before it (one added at a block's end, the terminator's). The copy of an inlined
+    callee, and the jump into it, has the origin of the call, and what follows the call keeps its own. A block the fold
+    merges from a run keeps each instruction's and takes the last block's for its terminator. A block that a pass adds takes
+    the origin of the code it is for: a preheader the header's of the loop it enters, a chained guard the block before it,
+    a write-back on an exit the loop's, a switch's blocks the block lowered, a counter's edge the block it leaves. So
+    unrolled copies and a remainder are the one loop of the program; a loop unrolled whole is still judged for its own code
+    while that code runs on a hot path, in the loop around it (with no loop around it, it is straight-line code); a
+    callee's loop belongs to the loop around the call (where there is none, it refuses nothing of the caller, and the callee
+    is judged on its own); and a guard that rotation copies out of a loop still counts as that loop's code. The terminators
+    that the program wrote no code for have no origin, each saying why: of the entry that only jumps to a loop at a
+    function's start, and of selection's prologue (`originEntry`); of a trap the expansion adds (`originTrap`); of the path a
+    check of `--sanitize` fails into (`originCheck`); and of a machine block that only carries an edge, the edge blocks and
+    preheaders of `prepareBlocks` (`originEdge`). A lost origin would have E5001 accept a loop that is to be refused, so
+    `--verify-ir` holds each instruction of optimized IR to an origin, and each block without one to the shape its reason is
+    for. The build cache stores a block's origin and not an instruction's, since a function read from it is never selected
+    again. A machine instruction that selection makes of two of the IR has the origin of the one it is selected for.
+
+  A function compiles only as optimized, so a program that compiles without the optimizations compiles with them, and the
+  invariant needs no check of its own. `tests/run/a-hot-loop-that-fits-with-its-calls-compiles-with-their-copies.maxon`
   is a loop whose copies of a leaf need more registers than the loop with its calls, and so is a loop of the `main` of
   `tests/run/array-methods.maxon`, which holds fifteen values once its element reads are expanded, and the loops of
   `tests/run/a-loop-at-the-pools-edge-divides-by-a-constant.maxon`, which fit with the division and not with its
   multiply: each is spilled where the source form fits. `maxon-bin` has such functions too: `--timings` counts them.
+  `tests/run/a-hot-loop-that-fits-only-as-written-compiles-beside-one-that-fits-only-optimized.maxon` holds two loops that
+  each fit in one form alone.
 - Every slot and register is `scalar` or `managed`, so a pass can find every reference to a heap object.
 - Checks are explicit, and only the ones the range analysis could not rule out are there (see "Checked arithmetic" in SUBSET.md): a range
   check, a divisor that may be 0 and a shift count that may be negative are each a `guard` with its bound, an index of an
@@ -5184,7 +5234,8 @@ runtime each implement the entries. The element is always visible in the call:
   are those of the call; none of the passes after inlining run on the interpreter's IR, so the `buffer`, `elemat`,
   `elemaddrat`, `byteat` and `wordat` that the split of the element accesses makes reach only the backend. A native build expands each function after the fold, before leaf inlining; with no call left in
   a loop, a loop that the call let compile may need more registers than x64 has, so the function's IR before the expansion
-  is its source form, whose loops decide E5001 (see "E5001 and the optimizations").
+  is its source form, by which, with the optimized form, E5001 is decided for each loop (see "E5001 and the
+  optimizations").
 - An array whose element is an integer that fits in a byte (`ByteArray`, `Array with Byte`) or an enum of at most 256 cases,
   whose value is its ordinal, packs one byte to an element, so it
   calls the `rt.bytes.*` entries instead of `rt.array.*`: `rt.bytes.get` and `rt.bytes.set` in place of the address of an
@@ -6990,7 +7041,9 @@ into an x64 Linux executable and not run.
   way of the move to a general register before its push, and a store at `sp` on arm64), and it is defined inside every loop around the point, since one from
   outside is live across the loop's call, which (3) limits. The convention passes it in memory whatever the program
   does, so it is no reason to refuse; (6) the E5001 test, which the caller may skip (`HotLoops.spill`) where it knows
-  that the loop as the program wrote it fits (see "E5001 and the optimizations"), or ask for alone (`HotLoops.test`);
+  that no loop is refused, or ask for alone: of a source form (`HotLoops.test`), with the source blocks that the optimized
+  form was over in, to judge the loops that hold them and no other, or of the optimized form again (`HotLoops.trace`), to
+  get those blocks (see "E5001 and the optimizations");
   (7) everywhere, a point still over its free registers spills by
   farthest next use, constants first, then values already stored or defined outside the loop; in a cold block, a value
   live across a call, or one the loop's hot path reads, is bracketed instead: stored before the point and restored into
@@ -7029,7 +7082,9 @@ into an x64 Linux executable and not run.
   a loop defines and reads after it is in a slot of its own and, if it is passed on to a memory parameter, in that one too.
 - **E5001** (`refuseHotLoops`, a `PressureRefusal` per loop nest and class, which the emit stage reports as a compile error
   at the function's declaration, since the IR keeps no place of a loop, and an instance's at its generic's): after tiers 1
-  to 5, a point of a loop's hot path over its class's whole pool. It names the loop,
+  to 5, a point of a loop's hot path over its class's whole pool where the program does work, in a loop that is over in both
+  forms of the function (see "E5001 and the optimizations"). The loops refused are grouped by outermost loop, since a value must leave the whole nest,
+  and the counts of values held and to be removed cover only loops that fit in neither form. The message names the function,
   the target, the class's register count, the registers over at the worst point, and how many of the source's variables
   (values joined by edges) must leave the loop: found by taking out, one at a time, the variable that relieves the most
   excess, where a variable out of registers still needs one at each instruction that reads or writes it. That can be

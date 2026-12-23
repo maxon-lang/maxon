@@ -22,10 +22,10 @@ checking, range proofs, and ownership and borrowing checks (`maxon-bin/check/own
    operands, applies `generic.rules` (and `pressure.rules` past source form), drops drops of known 0, and
    removes unreachable blocks, trivial or dead block parameters, and dead instructions.
 
-Hot loops whose live working set still exceeds the target's register pool are refused with `E5001`
-(`maxon-bin/backend/pressure.maxon`, `spill.maxon`). When an optimization lengthens a value enough to push a
-loop over the pool, `selectOrRefuse` (`maxon-bin/backend/isel.maxon`) re-tests the unoptimized IR so the
-overflow spills instead of issuing a false `E5001`.
+Hot loops whose own work still holds more values at once than the target's register pool are refused with `E5001`
+(`maxon-bin/backend/pressure.maxon`, `spill.maxon`). Where a loop of the optimized IR is over the pool,
+`selectOrRefuse` (`maxon-bin/backend/isel.maxon`) tests the same loop of the unoptimized IR, and refuses it
+only if it is over there too, so pressure an optimization adds spills instead of issuing a false `E5001`.
 
 ## Dense register numbering and IR representation
 

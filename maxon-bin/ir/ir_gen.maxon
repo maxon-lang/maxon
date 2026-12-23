@@ -1031,6 +1031,17 @@ export function opEffects(op Opcode) returns Count
 	panic("ir: an operation of no kind has no effects")
 end 'opEffects'
 
+// SubWord is an instruction's word of its sub code and its origin.
+export typealias SubWord = bits(64)
+
+// subCodeBits are the bits of the word that hold the sub code, and originShift is where the origin starts.
+let subCodeBits = 255 as SubWord
+
+let originShift = 8 as SubWord
+
+// originBias is what an origin is written plus: the least one is written 1, and 0 is no origin.
+let originBias = 6 as SubWord
+
 // Instr is one instruction, a record of fixed fields whose meaning its opcode says; what does not fit in it is in
 // the pools of its function, which c and a range of a and b index.
 export type Instr
@@ -1040,12 +1051,35 @@ export type Instr
 	export var b as Reg
 	export var c as Index
 	export var imm as Word
-	export var sub as Byte
+	export var subOrigin as SubWord
 	export var flags as FlagBits
 
 	export static function make(op Opcode) returns Instr
-		return Instr{op: op, dst: noReg, a: 0 as Reg, b: 0 as Reg, c: 0 as Index, imm: 0 as Word, sub: 0 as Byte, flags: 0 as FlagBits}
+		return Instr{op: op, dst: noReg, a: 0 as Reg, b: 0 as Reg, c: 0 as Index, imm: 0 as Word, subOrigin: 0 as SubWord, flags: 0 as FlagBits}
 	end 'make'
+
+	// sub is which variant of its operation the instruction is, as its opcode says.
+	export function sub() returns Byte
+		return (subOrigin and subCodeBits) as Byte
+	end 'sub'
+
+	export function setSub(mutates self, code Byte)
+		subOrigin = (subOrigin and not subCodeBits) or (code as SubWord)
+	end 'setSub'
+
+	// origin is where the program wrote the instruction's code, originUnmarked for one given no origin.
+	export function origin() returns BlockOrigin
+		let held = subOrigin shr originShift
+		if held == 0 then return originUnmarked
+		let written = (held - originBias) as Word
+		return try written as BlockOrigin otherwise panic("ir: an instruction's origin out of its range")
+	end 'origin'
+
+	export function setOrigin(mutates self, origin BlockOrigin)
+		var held = 0 as SubWord
+		if origin != originUnmarked then held = (origin as SubWord) + originBias
+		subOrigin = (subOrigin and subCodeBits) or (held shl originShift)
+	end 'setOrigin'
 end 'Instr'
 
 export typealias InstrList = Array with Instr
@@ -1231,7 +1265,7 @@ export function newLoadRaw(dst Reg, addr Reg, width RawWidth) returns Instr
 	var r = Instr.make(Opcode.opLoadRaw)
 	r.dst = dst
 	r.a = addr
-	r.sub = rawWidthCode(width)
+	r.setSub(rawWidthCode(width))
 	return r
 end 'newLoadRaw'
 
@@ -1240,7 +1274,7 @@ export function newStoreRaw(addr Reg, src Reg, width RawWidth) returns Instr
 	var r = Instr.make(Opcode.opStoreRaw)
 	r.a = addr
 	r.b = src
-	r.sub = rawWidthCode(width)
+	r.setSub(rawWidthCode(width))
 	return r
 end 'newStoreRaw'
 
@@ -1422,7 +1456,7 @@ end 'newBodyAddress'
 export function newBin(dst Reg, op BinOp, left Reg, right Reg, unsigned bool, fail BlockID) returns Instr
 	var r = Instr.make(Opcode.opBin)
 	r.dst = dst
-	r.sub = binOpCode(op)
+	r.setSub(binOpCode(op))
 	r.a = left
 	r.b = right
 	if unsigned then r.flags = r.flags or flagUnsigned
@@ -1435,7 +1469,7 @@ end 'newBin'
 export function newCmp(dst Reg, op CmpOp, left Reg, right Reg, unsigned bool) returns Instr
 	var r = Instr.make(Opcode.opCmp)
 	r.dst = dst
-	r.sub = cmpOpCode(op)
+	r.setSub(cmpOpCode(op))
 	r.a = left
 	r.b = right
 	if unsigned then r.flags = r.flags or flagUnsigned
@@ -1446,7 +1480,7 @@ end 'newCmp'
 function newFBin(dst Reg, op FBinOp, left Reg, right Reg) returns Instr
 	var r = Instr.make(Opcode.opFBin)
 	r.dst = dst
-	r.sub = fBinOpCode(op)
+	r.setSub(fBinOpCode(op))
 	r.a = left
 	r.b = right
 	return r
@@ -1457,7 +1491,7 @@ end 'newFBin'
 export function newFCmp(dst Reg, op CmpOp, left Reg, right Reg) returns Instr
 	var r = Instr.make(Opcode.opFCmp)
 	r.dst = dst
-	r.sub = cmpOpCode(op)
+	r.setSub(cmpOpCode(op))
 	r.a = left
 	r.b = right
 	return r
@@ -1467,7 +1501,7 @@ end 'newFCmp'
 function newFUnary(dst Reg, op FUnaryOp, src Reg) returns Instr
 	var r = Instr.make(Opcode.opFUnary)
 	r.dst = dst
-	r.sub = fUnaryOpCode(op)
+	r.setSub(fUnaryOpCode(op))
 	r.a = src
 	return r
 end 'newFUnary'
@@ -1549,7 +1583,7 @@ end 'newRotateLeft'
 export function newCarry(dst Reg, op CarryOp, argsStart Reg, argsCount Reg) returns Instr
 	var r = Instr.make(Opcode.opCarry)
 	r.dst = dst
-	r.sub = carryOpCode(op)
+	r.setSub(carryOpCode(op))
 	r.a = argsStart
 	r.b = argsCount
 	return r
@@ -1569,7 +1603,7 @@ end 'newRotateLeft32'
 export function newGuard(src Reg, kind GuardKind, bound Word, fail BlockID) returns Instr
 	var r = Instr.make(Opcode.opGuard)
 	r.a = src
-	r.sub = guardKindCode(kind)
+	r.setSub(guardKindCode(kind))
 	r.imm = bound
 	r.c = fail as Index
 	return r
@@ -1581,7 +1615,7 @@ export function newLength(dst Reg, src Reg, of Collection) returns Instr
 	var r = Instr.make(Opcode.opLength)
 	r.dst = dst
 	r.a = src
-	r.sub = collectionCode(of)
+	r.setSub(collectionCode(of))
 	return r
 end 'newLength'
 
@@ -1623,7 +1657,7 @@ export function newLoadByte(dst Reg, src Reg, index Reg, of Collection) returns 
 	r.dst = dst
 	r.a = src
 	r.b = index
-	r.sub = collectionCode(of)
+	r.setSub(collectionCode(of))
 	return r
 end 'newLoadByte'
 
@@ -1639,7 +1673,7 @@ export function newLoadWord(dst Reg, src Reg, index Reg, width Count, of Collect
 	r.a = src
 	r.b = index
 	r.imm = try width as Word otherwise panic("ir: loadWord width is out of range")
-	r.sub = collectionCode(of)
+	r.setSub(collectionCode(of))
 	return r
 end 'newLoadWord'
 
@@ -1711,7 +1745,7 @@ end 'newVecMatchMask'
 export function newVecBin(dst Reg, op VecBinOp, left Reg, right Reg) returns Instr
 	var r = Instr.make(Opcode.opVecBin)
 	r.dst = dst
-	r.sub = vecBinOpCode(op)
+	r.setSub(vecBinOpCode(op))
 	r.a = left
 	r.b = right
 	return r
@@ -1721,7 +1755,7 @@ end 'newVecBin'
 export function newVecShift(dst Reg, op VecShiftOp, src Reg, amount Count) returns Instr
 	var r = Instr.make(Opcode.opVecShift)
 	r.dst = dst
-	r.sub = vecShiftOpCode(op)
+	r.setSub(vecShiftOpCode(op))
 	r.a = src
 	r.imm = try amount as Word otherwise panic("ir: vecShift amount is out of range")
 	return r
@@ -1796,7 +1830,7 @@ end 'newVecPermute128'
 function newVecAes(dst Reg, op VecAesOp, state Reg, key Reg) returns Instr
 	var r = Instr.make(Opcode.opVecAes)
 	r.dst = dst
-	r.sub = vecAesOpCode(op)
+	r.setSub(vecAesOpCode(op))
 	r.a = state
 	r.b = key
 	return r
@@ -1815,7 +1849,7 @@ end 'newVecAesInvMix'
 function newVecAesArm(dst Reg, op VecAesArmOp, state Reg, key Reg) returns Instr
 	var r = Instr.make(Opcode.opVecAesArm)
 	r.dst = dst
-	r.sub = vecAesArmOpCode(op)
+	r.setSub(vecAesArmOpCode(op))
 	r.a = state
 	r.b = key
 	return r
@@ -1849,7 +1883,7 @@ end 'newVecClmul'
 function newVecSha(dst Reg, op VecShaOp, argsStart Reg, argsCount Reg) returns Instr
 	var r = Instr.make(Opcode.opVecSha)
 	r.dst = dst
-	r.sub = vecShaOpCode(op)
+	r.setSub(vecShaOpCode(op))
 	r.a = argsStart
 	r.b = argsCount
 	return r
@@ -1902,7 +1936,7 @@ export function newElemAt(dst Reg, data Reg, index Reg, shift Count, disp Word, 
 	r.dst = dst
 	r.a = data
 	r.b = index
-	r.sub = try shift as Byte otherwise panic("ir: elemAt shift is out of range")
+	r.setSub(try shift as Byte otherwise panic("ir: elemAt shift is out of range"))
 	r.imm = disp
 	if filled then r.flags = r.flags or flagFilled
 	return r
@@ -1915,7 +1949,7 @@ export function newElemAddrAt(dst Reg, data Reg, index Reg, shift Count, disp Wo
 	r.dst = dst
 	r.a = data
 	r.b = index
-	r.sub = try shift as Byte otherwise panic("ir: elemAddrAt shift is out of range")
+	r.setSub(try shift as Byte otherwise panic("ir: elemAddrAt shift is out of range"))
 	r.imm = disp
 	return r
 end 'newElemAddrAt'
@@ -1937,7 +1971,7 @@ export function newWordAt(dst Reg, data Reg, index Reg, width RawWidth, disp Wor
 	r.dst = dst
 	r.a = data
 	r.b = index
-	r.sub = rawWidthCode(width)
+	r.setSub(rawWidthCode(width))
 	r.imm = disp
 	return r
 end 'newWordAt'
@@ -2032,7 +2066,7 @@ export function newAlloc(dst Reg, bytes Count, ty Index, drop Count) returns Ins
 	r.dst = dst
 	r.imm = try bytes as Word otherwise panic("ir: alloc bytes is out of range")
 	r.c = ty
-	r.sub = try drop as Byte otherwise panic("ir: alloc drop is out of range")
+	r.setSub(try drop as Byte otherwise panic("ir: alloc drop is out of range"))
 	return r
 end 'newAlloc'
 
@@ -2181,7 +2215,7 @@ end 'newFrameWipe'
 export function newCallWitness(dst Reg, recv ReceiverConv, slot Count, argsStart Reg, argsCount Reg, errReg Reg, floatResult bool, lends bool, ownedResult bool, fallible bool) returns Instr
 	var r = Instr.make(Opcode.opCallWitness)
 	r.dst = dst
-	r.sub = receiverConvCode(recv)
+	r.setSub(receiverConvCode(recv))
 	r.c = try slot as Index otherwise panic("ir: callWitness slot is out of range")
 	r.a = argsStart
 	r.b = argsCount
@@ -2653,7 +2687,7 @@ end 'loadRawAddr'
 
 export function loadRawWidth(x Instr) returns RawWidth
 	if x.op != Opcode.opLoadRaw then wrongInstr("loadRawWidth", found: x.op)
-	return rawWidthOf(x.sub)
+	return rawWidthOf(x.sub())
 end 'loadRawWidth'
 
 export function storeRawAddr(x Instr) returns Reg
@@ -2668,7 +2702,7 @@ end 'storeRawSrc'
 
 export function storeRawWidth(x Instr) returns RawWidth
 	if x.op != Opcode.opStoreRaw then wrongInstr("storeRawWidth", found: x.op)
-	return rawWidthOf(x.sub)
+	return rawWidthOf(x.sub())
 end 'storeRawWidth'
 
 export function loadAcquireAddr(x Instr) returns Reg
@@ -2815,7 +2849,7 @@ end 'bodyAddressBody'
 
 export function binOp(x Instr) returns BinOp
 	if x.op != Opcode.opBin then wrongInstr("binOp", found: x.op)
-	return binOpOf(x.sub)
+	return binOpOf(x.sub())
 end 'binOp'
 
 export function binLeft(x Instr) returns Reg
@@ -2845,7 +2879,7 @@ end 'binFail'
 
 export function cmpOp(x Instr) returns CmpOp
 	if x.op != Opcode.opCmp then wrongInstr("cmpOp", found: x.op)
-	return cmpOpOf(x.sub)
+	return cmpOpOf(x.sub())
 end 'cmpOp'
 
 export function cmpLeft(x Instr) returns Reg
@@ -2865,7 +2899,7 @@ end 'cmpUnsigned'
 
 export function fBinOp(x Instr) returns FBinOp
 	if x.op != Opcode.opFBin then wrongInstr("fBinOp", found: x.op)
-	return fBinOpOf(x.sub)
+	return fBinOpOf(x.sub())
 end 'fBinOp'
 
 export function fBinLeft(x Instr) returns Reg
@@ -2880,7 +2914,7 @@ end 'fBinRight'
 
 export function fCmpOp(x Instr) returns CmpOp
 	if x.op != Opcode.opFCmp then wrongInstr("fCmpOp", found: x.op)
-	return cmpOpOf(x.sub)
+	return cmpOpOf(x.sub())
 end 'fCmpOp'
 
 export function fCmpLeft(x Instr) returns Reg
@@ -2895,7 +2929,7 @@ end 'fCmpRight'
 
 export function fUnaryOp(x Instr) returns FUnaryOp
 	if x.op != Opcode.opFUnary then wrongInstr("fUnaryOp", found: x.op)
-	return fUnaryOpOf(x.sub)
+	return fUnaryOpOf(x.sub())
 end 'fUnaryOp'
 
 export function fUnarySrc(x Instr) returns Reg
@@ -2970,7 +3004,7 @@ end 'rotateLeftAmount'
 
 export function carryOp(x Instr) returns CarryOp
 	if x.op != Opcode.opCarry then wrongInstr("carryOp", found: x.op)
-	return carryOpOf(x.sub)
+	return carryOpOf(x.sub())
 end 'carryOp'
 
 // carryArgsStart is where the args of a Carry start in their pool.
@@ -3002,7 +3036,7 @@ end 'guardSrc'
 
 export function guardKind(x Instr) returns GuardKind
 	if x.op != Opcode.opGuard then wrongInstr("guardKind", found: x.op)
-	return guardKindOf(x.sub)
+	return guardKindOf(x.sub())
 end 'guardKind'
 
 export function guardBound(x Instr) returns Word
@@ -3022,7 +3056,7 @@ end 'lengthSrc'
 
 export function lengthOf(x Instr) returns Collection
 	if x.op != Opcode.opLength then wrongInstr("lengthOf", found: x.op)
-	return collectionOf(x.sub)
+	return collectionOf(x.sub())
 end 'lengthOf'
 
 export function boundsIndex(x Instr) returns Reg
@@ -3087,7 +3121,7 @@ end 'loadByteIndex'
 
 export function loadByteOf(x Instr) returns Collection
 	if x.op != Opcode.opLoadByte then wrongInstr("loadByteOf", found: x.op)
-	return collectionOf(x.sub)
+	return collectionOf(x.sub())
 end 'loadByteOf'
 
 export function loadWordSrc(x Instr) returns Reg
@@ -3107,7 +3141,7 @@ end 'loadWordWidth'
 
 export function loadWordOf(x Instr) returns Collection
 	if x.op != Opcode.opLoadWord then wrongInstr("loadWordOf", found: x.op)
-	return collectionOf(x.sub)
+	return collectionOf(x.sub())
 end 'loadWordOf'
 
 export function vecLoadAddr(x Instr) returns Reg
@@ -3167,7 +3201,7 @@ end 'vecMatchMaskStride'
 
 export function vecBinOp(x Instr) returns VecBinOp
 	if x.op != Opcode.opVecBin then wrongInstr("vecBinOp", found: x.op)
-	return vecBinOpOf(x.sub)
+	return vecBinOpOf(x.sub())
 end 'vecBinOp'
 
 export function vecBinLeft(x Instr) returns Reg
@@ -3182,7 +3216,7 @@ end 'vecBinRight'
 
 export function vecShiftOp(x Instr) returns VecShiftOp
 	if x.op != Opcode.opVecShift then wrongInstr("vecShiftOp", found: x.op)
-	return vecShiftOpOf(x.sub)
+	return vecShiftOpOf(x.sub())
 end 'vecShiftOp'
 
 export function vecShiftSrc(x Instr) returns Reg
@@ -3277,7 +3311,7 @@ end 'vecPermute128Select'
 
 export function vecAesOp(x Instr) returns VecAesOp
 	if x.op != Opcode.opVecAes then wrongInstr("vecAesOp", found: x.op)
-	return vecAesOpOf(x.sub)
+	return vecAesOpOf(x.sub())
 end 'vecAesOp'
 
 export function vecAesState(x Instr) returns Reg
@@ -3297,7 +3331,7 @@ end 'vecAesInvMixSrc'
 
 export function vecAesArmOp(x Instr) returns VecAesArmOp
 	if x.op != Opcode.opVecAesArm then wrongInstr("vecAesArmOp", found: x.op)
-	return vecAesArmOpOf(x.sub)
+	return vecAesArmOpOf(x.sub())
 end 'vecAesArmOp'
 
 export function vecAesArmState(x Instr) returns Reg
@@ -3332,7 +3366,7 @@ end 'vecClmulSelect'
 
 export function vecShaOp(x Instr) returns VecShaOp
 	if x.op != Opcode.opVecSha then wrongInstr("vecShaOp", found: x.op)
-	return vecShaOpOf(x.sub)
+	return vecShaOpOf(x.sub())
 end 'vecShaOp'
 
 // vecShaArgsStart is where the args of a VecSha start in their pool.
@@ -3399,7 +3433,7 @@ end 'elemAtIndex'
 
 export function elemAtShift(x Instr) returns Count
 	if x.op != Opcode.opElemAt then wrongInstr("elemAtShift", found: x.op)
-	return x.sub as Count
+	return x.sub() as Count
 end 'elemAtShift'
 
 export function elemAtDisp(x Instr) returns Word
@@ -3424,7 +3458,7 @@ end 'elemAddrAtIndex'
 
 export function elemAddrAtShift(x Instr) returns Count
 	if x.op != Opcode.opElemAddrAt then wrongInstr("elemAddrAtShift", found: x.op)
-	return x.sub as Count
+	return x.sub() as Count
 end 'elemAddrAtShift'
 
 export function elemAddrAtDisp(x Instr) returns Word
@@ -3459,7 +3493,7 @@ end 'wordAtIndex'
 
 export function wordAtWidth(x Instr) returns RawWidth
 	if x.op != Opcode.opWordAt then wrongInstr("wordAtWidth", found: x.op)
-	return rawWidthOf(x.sub)
+	return rawWidthOf(x.sub())
 end 'wordAtWidth'
 
 export function wordAtDisp(x Instr) returns Word
@@ -3539,12 +3573,12 @@ end 'allocTy'
 
 export function allocHasDrop(x Instr) returns bool
 	if x.op != Opcode.opAlloc then wrongInstr("allocHasDrop", found: x.op)
-	return x.sub != 0
+	return x.sub() != 0
 end 'allocHasDrop'
 
 export function allocDrop(x Instr) returns Option with Count
 	if not allocHasDrop(x) then return Option.none
-	return Option.some(x.sub as Count)
+	return Option.some(x.sub() as Count)
 end 'allocDrop'
 
 export function callCallee(f IrFunction, x Instr) returns ast.FuncID
@@ -3762,7 +3796,7 @@ end 'frameWipeBox'
 
 export function callWitnessRecv(x Instr) returns ReceiverConv
 	if x.op != Opcode.opCallWitness then wrongInstr("callWitnessRecv", found: x.op)
-	return receiverConvOf(x.sub)
+	return receiverConvOf(x.sub())
 end 'callWitnessRecv'
 
 export function callWitnessSlot(x Instr) returns Count

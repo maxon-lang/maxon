@@ -324,13 +324,19 @@ function runSpilledLoop(mutates p ast.Project, label String, shape LoopShape, sp
 	return result
 end 'runSpilledLoop'
 
+// onlyRefusal spills fn for x64 by rule and gives its refusal, which it requires to be the one.
+function onlyRefusal(label String, mutates fn MirFunction, rule HotLoops) returns PressureRefusal
+	var s = Spiller.new(ast.Target.windowsX64())
+	let result = spillFunction(fn, s: s, rule: rule)
+	expectCount(label, what: "refusals", got: result.refusals.count(), want: 1)
+	let refusal = try result.refusals.get(0) otherwise panic("{label}: no refusal")
+	return refusal.clone()
+end 'onlyRefusal'
+
 // refusalOf spills a shape's loop and gives its refusal, which it requires there to be.
 function refusalOfShape(label String, shape LoopShape) returns PressureRefusal
 	var fn = mirShapedLoop("refused", shape: shape)
-	var s = Spiller.new(ast.Target.windowsX64())
-	let result = spillFunction(fn, s: s, rule: HotLoops.refuse)
-	if result.refusals.count() != 1 then panic("{label}: {result.refusals.count()} refusals, not one")
-	return result.refusals.get(0).clone()
+	return onlyRefusal(label, fn: fn, rule: HotLoops.refuse)
 end 'refusalOfShape'
 
 function firstSpilled(fn MirFunction) returns MReg
@@ -1938,10 +1944,7 @@ end 'mirCarriedLoop'
 // expectCarriedRefused requires a carried loop to be refused, one over x64's sixteen xmm registers, with no spill code
 // written for it: every carried value crosses the call in a register the call keeps.
 function expectCarriedRefused(label String, mutates fn MirFunction)
-	var s = Spiller.new(ast.Target.windowsX64())
-	let result = spillFunction(fn, s: s, rule: HotLoops.refuse)
-	expectCount(label, what: "refusals", got: result.refusals.count(), want: 1)
-	let refusal = try result.refusals.get(0) otherwise panic("{label}: no refusal")
+	let refusal = onlyRefusal(label, fn: fn, rule: HotLoops.refuse)
 	expectCount(label, what: "registers held at the worst point", got: refusal.held, want: 17)
 	expectCount(label, what: "registers available", got: refusal.available, want: 16)
 	expectSpillCode(label, fn: fn, spills: 0, reloads: 0, hotSpills: 0, hotReloads: 0, restores: 0)
@@ -2050,3 +2053,205 @@ test 'stacked arguments that only the other arm reads are stored and reloaded, w
 		runSpilledMir(p, fns: fns, entry: entry, name: "minimaxon_spill_{label}.exe", expectedCode: armsExpected(callFirst))
 	end 'orders'
 end 'stacked arguments that only the other arm reads are stored and reloaded, whichever arm comes first'
+
+// The accumulators that each of two loops carries: with its counter, each is over x64's pool, the second by one more.
+let crowdedFirst = 16 as Count
+
+let crowdedSecond = 17 as Count
+
+// The blocks of a source form that the two loops' bodies are written in.
+let firstSource = 10 as Count
+
+let secondSource = 20 as Count
+
+// mirOpenLoop appends to the block being written a loop of spillIterations counts that carries args past its counter, whose
+// body is the block after its header and whose exit is the block exitAfter past it, and writes on in the body.
+function mirOpenLoop(mutates fn MirFunction, args MRegList, exitAfter Count) returns CountedEntry
+	let first = fn.blocks.count()
+	let head = CountedEntry.enter(fn, target: blockIdOf(first), args: args)
+	mirSplitOnImm(fn, value: head.counter, imm: spillIterations, cond: MCond.greaterEqual, target: blockIdOf(addCounts(first, b: exitAfter)), other: blockIdOf(table.successor(first)))
+	return head
+end 'mirOpenLoop'
+
+// mirCrowdedLoop appends to the block being written a loop that carries accs values, each of which adds half of the next, and
+// writes on in the block after it. Its header, its body, written in the source block source, and its exit are the next three
+// blocks.
+function mirCrowdedLoop(mutates fn MirFunction, accs Count, source Count)
+	let header = fn.blocks.count()
+	let zero = mirConst(fn, value: 0)
+	let starts = accStartArgs(fn, first: MRegList from [zero], count: accs)
+	let head = mirOpenLoop(fn, args: starts, exitAfter: 2)
+	var carried = MRegList.create(0)
+	for j in 0 upto accs 'update'
+		let half = mirSar(fn, src: table.itemAt(head.accs, at: nextAcc(j, accs: accs)))
+		carried.push(mirAdd(fn, left: table.itemAt(head.accs, at: j), right: half))
+	end 'update'
+	mirStepBack(fn, header: blockIdOf(header), counter: head.counter, carried: carried)
+	fn.blockAt(table.successor(header)).origin = ir.originOfBlock(source)
+end 'mirCrowdedLoop'
+
+// mirTwoLoops is a function of the two crowded loops, one after the other, or both inside one loop where nested.
+function mirTwoLoops(nested bool) returns MirFunction
+	var fn = newTestMir("twoloops", arch: ast.TargetArch.x64)
+	if nested 'nest'
+		let header = fn.blocks.count()
+		let zero = mirConst(fn, value: 0)
+		// The outer body, then three blocks for each loop, then the exit.
+		let head = mirOpenLoop(fn, args: MRegList from [zero], exitAfter: 8)
+		mirBothCrowded(fn)
+		mirStepBack(fn, header: blockIdOf(header), counter: head.counter, carried: MRegList.create(0))
+	end 'nest' else 'row'
+		mirBothCrowded(fn)
+	end 'row'
+	mirReturnZero(fn)
+	return fn
+end 'mirTwoLoops'
+
+function mirBothCrowded(mutates fn MirFunction)
+	mirCrowdedLoop(fn, accs: crowdedFirst, source: firstSource)
+	mirCrowdedLoop(fn, accs: crowdedSecond, source: secondSource)
+end 'mirBothCrowded'
+
+// mirReturnZero ends a function with a return of 0.
+function mirReturnZero(mutates fn MirFunction)
+	let zero = mirConst(fn, value: 0)
+	mirReturnMasked(fn, value: zero)
+	fn.endBlock()
+end 'mirReturnZero'
+
+// judged is what spilling fn for x64 by rule finds.
+function judged(mutates fn MirFunction, rule HotLoops) returns SpillResult
+	var s = Spiller.new(ast.Target.windowsX64())
+	return spillFunction(fn, s: s, rule: rule)
+end 'judged'
+
+// firstAlone is the refusal of the first crowded loop in a function of its own.
+function firstAlone() returns PressureRefusal
+	var fn = newTestMir("alone", arch: ast.TargetArch.x64)
+	mirCrowdedLoop(fn, accs: crowdedFirst, source: firstSource)
+	mirReturnZero(fn)
+	return onlyRefusal("alone", fn: fn, rule: HotLoops.refuse)
+end 'firstAlone'
+
+// mirTracedLoop is one loop whose body holds little in code written in firstSource and then, in code written in
+// secondSource, more than x64's registers at once. It keeps a span for each instruction, the source block that wrote it,
+// as selection does for HotLoops.trace, and the body's block is firstSource's.
+function mirTracedLoop() returns MirFunction
+	var fn = newTestMir("traced", arch: ast.TargetArch.x64)
+	// The frame's set-up has no span.
+	fn.keepsSpans = true
+	fn.spans.push(ir.noSpan)
+	let zero = mirConst(fn, value: 0)
+	let one = mirConst(fn, value: 1)
+	let header = fn.blocks.count()
+	let head = mirOpenLoop(fn, args: mirArgs2(zero, b: one), exitAfter: 2)
+	fn.pos = firstSource as ir.Word
+	let first = table.itemAt(head.accs, at: 0)
+	let seed = mirAdd(fn, left: first, right: head.counter)
+	fn.pos = secondSource as ir.Word
+	var held = MRegList.create(0)
+	for _ in 0 upto crowdedFirst 'held'
+		held.push(mirAddImm(fn, left: seed, imm: 1))
+	end 'held'
+	let total = mirSum(fn, first: seed, values: held)
+	mirStepBack(fn, header: blockIdOf(header), counter: head.counter, carried: MRegList from [total])
+	fn.blockAt(table.successor(header)).origin = ir.originOfBlock(firstSource)
+	mirReturnZero(fn)
+	return fn
+end 'mirTracedLoop'
+
+test 'spilling gives where the code of the loops it finds over their pools was written, by each instruction'
+	var fn = mirTracedLoop()
+	let result = judged(fn, rule: HotLoops.trace)
+	expectCount("traced", what: "refusals", got: result.refusals.count(), want: 1)
+	let gpr = classIndex(RegClass.gpr)
+	if not result.over.holds(secondSource, c: gpr) then panic("traced: the source block of the code that is over is not given")
+	if result.over.holds(firstSource, c: gpr) then panic("traced: the source block of code that fits is given as over")
+	if result.over.holds(secondSource, c: classIndex(RegClass.xmm)) then panic("traced: a class that is not over is given as over")
+end 'spilling gives where the code of the loops it finds over their pools was written, by each instruction'
+
+// passingAccs is how many values the outer loop of mirPassingLoop carries, over x64's pool with its counter, and
+// passingWidth how many each of its inner loops takes, which fits with its counter and the half in flight.
+let passingAccs = 16
+
+let passingWidth = 12
+
+// mirPassingLoop is an outer loop that reads its counter alone, round two loops that update the first and the last
+// passingWidth of the values it carries. It is written as spilling leaves it: each value is stored to its slot at the
+// header, taken from there for an inner loop and put back after it, and in the block that jumps back reloaded and copied,
+// as the edge of a parameter in memory does.
+function mirPassingLoop() returns MirFunction
+	var fn = newTestMir("passing", arch: ast.TargetArch.x64)
+	fn.spillSlots = passingAccs
+	let zero = mirConst(fn, value: 0)
+	let starts = accStartArgs(fn, first: MRegList from [zero], count: passingAccs)
+	let header = fn.blocks.count()
+	let outer = CountedEntry.enter(fn, target: blockIdOf(header), args: starts)
+	for j in 0 upto passingAccs 'stored'
+		fn.emit(newSlotMove(MKind.spill, reg: table.itemAt(outer.accs, at: j), slot: passingSlot(j)))
+	end 'stored'
+	// A header, a body and an exit for each inner loop, then the block that jumps back and the outer exit.
+	mirInnerLoop(fn, from: 0)
+	mirInnerLoop(fn, from: passingAccs - passingWidth)
+	let step = mirAddImm(fn, left: outer.counter, imm: 1)
+	mirSplitOnImm(fn, value: step, imm: spillIterations, cond: MCond.greaterEqual, target: blockIdOf(addCounts(header, b: 8)), other: blockIdOf(addCounts(header, b: 7)))
+	var passed = MRegList from [step]
+	for j in 0 upto passingAccs 'loaded'
+		let loaded = mirSlotValue(fn, j: j)
+		let copied = mirGpr(fn)
+		fn.emit(newCopy(copied, src: loaded))
+		passed.push(copied)
+	end 'loaded'
+	mirJump(fn, target: blockIdOf(header), args: passed)
+	_ = fn.startBlock()
+	mirReturnMasked(fn, value: step)
+	fn.endBlock()
+	return fn
+end 'mirPassingLoop'
+
+// mirInnerLoop appends a loop over the passingWidth values from the slot `from` on, loaded before it and stored after it.
+function mirInnerLoop(mutates fn MirFunction, from Count)
+	var args = MRegList from [mirConst(fn, value: 0)]
+	for j in 0 upto passingWidth 'taken'
+		args.push(mirSlotValue(fn, j: addCounts(from, b: j)))
+	end 'taken'
+	let header = fn.blocks.count()
+	let inner = mirMixingLoop(fn, header: blockIdOf(header), body: blockIdOf(table.successor(header)), exit: blockIdOf(addCounts(header, b: 2)), args: args, adds: MRegList.create(0))
+	for j in 0 upto passingWidth 'left'
+		fn.emit(newSlotMove(MKind.spill, reg: table.itemAt(inner.accs, at: j), slot: passingSlot(addCounts(from, b: j))))
+	end 'left'
+end 'mirInnerLoop'
+
+// mirSlotValue is a register loaded from the slot j.
+function mirSlotValue(mutates fn MirFunction, j Count) returns MReg
+	let value = mirGpr(fn)
+	fn.emit(newSlotMove(MKind.reload, reg: value, slot: passingSlot(j)))
+	return value
+end 'mirSlotValue'
+
+function passingSlot(j Count) returns SpillSlot
+	return try j as SpillSlot otherwise panic("a slot past the frame")
+end 'passingSlot'
+
+test 'a loop that only the passing of its values puts over the registers is not refused'
+	var fn = mirPassingLoop()
+	expectCount("passing", what: "refusals", got: judged(fn, rule: HotLoops.refuse).refusals.count(), want: 0)
+end 'a loop that only the passing of its values puts over the registers is not refused'
+
+test 'the test of a source form refuses only the loop whose own code the optimized function was over in'
+	let alone = firstAlone()
+	for nested in BoolList from [false, true] 'shapes'
+		let label = "nest" if nested else "row"
+		var over = OverOrigins.new()
+		over.add(firstSource, c: classIndex(RegClass.gpr))
+		var fn = mirTwoLoops(nested)
+		let refusal = onlyRefusal(label, fn: fn, rule: HotLoops.test(over.clone()))
+		expectCount(label, what: "registers held at the worst point", got: refusal.held, want: alone.held)
+		expectCount(label, what: "values that must go", got: refusal.needed, want: alone.needed)
+		var floats = OverOrigins.new()
+		floats.add(firstSource, c: classIndex(RegClass.xmm))
+		floats.add(secondSource, c: classIndex(RegClass.xmm))
+		var other = mirTwoLoops(nested)
+		expectCount(label, what: "refusals for the other class", got: judged(other, rule: HotLoops.test(floats.clone())).refusals.count(), want: 0)
+	end 'shapes'
+end 'the test of a source form refuses only the loop whose own code the optimized function was over in'

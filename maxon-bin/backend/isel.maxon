@@ -2196,8 +2196,9 @@ end 'paramAtPosition'
 // allocated and encoded. A prologue block of its own comes first, so that a branch to the IR's first block does not
 // run it again; it copies the parameters out of the argument registers before it clears the slots, which writes some
 // of them. By rule, it gives the hot loops that need more registers than the target has (E5001), and writes nothing then,
-// or spills them as any other code.
-function selectFunction(mutates sel Selector, p ast.Project, mutates ms ast.ModuleState, f ir.IrFunction, symbol String, instance bool, closure bool, rule HotLoops) returns PressureRefusalList
+// or spills them as any other code. Where rule traces, the machine code's spans hold where each instruction's code was
+// written in place of its statement, and f keeps no spans, so that no debug entry is placed among them.
+function selectFunction(mutates sel Selector, p ast.Project, mutates ms ast.ModuleState, f ir.IrFunction, symbol String, instance bool, closure bool, rule HotLoops) returns HotVerdict
 	sel.prepare(p, ms: ms, f: f)
 	sel.fnSymbol = symbol.clone()
 	sel.closureBody = closure
@@ -2208,7 +2209,7 @@ function selectFunction(mutates sel Selector, p ast.Project, mutates ms ast.Modu
 	sel.mir.floatResult = sel.floatResult
 	sel.mir.stringResult = f.stringResult
 	sel.mir.level = sel.level
-	sel.mir.keepsSpans = f.keepsSpans
+	sel.mir.keepsSpans = f.keepsSpans or rule.traces()
 	sel.classes.choose(f, fn: sel.mir)
 	sel.mir.lengthened = f.lengthened.clone()
 	sel.pairStrings(f)
@@ -2218,9 +2219,11 @@ function selectFunction(mutates sel Selector, p ast.Project, mutates ms ast.Modu
 		wasm32 then panic("backend: wasm32 has no selectFunction")
 	end 'arch'
 	sel.mir.fixedSlots = try slotsWords(f) + f.frameBoxes * ifaceBoxWords otherwise panic("backend: a frame past memory")
-	for _ in 0 upto f.blocks.count() 'blocks'
+	for b in 0 upto f.blocks.count() 'blocks'
+		sel.mir.origin = f.blockAt(b).origin
 		_ = sel.mir.addBlock()
 	end 'blocks'
+	sel.mir.origin = ir.originEntry
 	let prologue = sel.mir.addBlock()
 	sel.mir.writeBlock(prologue)
 	sel.emit(newFrameSetup())
@@ -2241,16 +2244,17 @@ function selectFunction(mutates sel Selector, p ast.Project, mutates ms ast.Modu
 		if anchored then sel.anchors.note(sel.mir, at: first)
 		sel.zeroPlacedSlots(f, b: i)
 		sel.irBlock = i
+		sel.mir.origin = f.blockAt(i).origin
 		for k in first upto f.blocks.get(i).endAt 'instrs'
 			sel.irAt = k
 			if anchored and k > first then sel.anchors.note(sel.mir, at: k)
-			sel.mir.pos = ir.spanAt(f, k: k)
+			sel.mir.pos = originSpan(f.instrAt(k).origin()) if rule.traces() else ir.spanAt(f, k: k)
 			sel.makeDueWords(i, at: k)
 			selectInstruction(sel, fn: f, ins: f.instrAt(k))
 		end 'instrs'
 		sel.irAt = f.blocks.get(i).endAt
 		if anchored then sel.anchors.noteEnd(sel.mir, block: i)
-		sel.mir.pos = ir.termSpanAt(f, b: i)
+		sel.mir.pos = originSpan(f.blockAt(i).origin) if rule.traces() else ir.termSpanAt(f, b: i)
 		sel.makeDueWords(i, at: f.blocks.get(i).endAt)
 		if anchored then sel.anchors.openTerm(f, b: i)
 		selectTerminator(sel, fn: f, ins: f.blocks.get(i).term)
@@ -2284,8 +2288,8 @@ function selectFunction(mutates sel Selector, p ast.Project, mutates ms ast.Modu
 	sel.dead.remove(mir, moves: sel.allocator.spiller.moves)
 	if f.keepsSpans then followCopies(sel.harvest.named, dead: sel.dead)
 	sel.allocator.spiller.clock.lap(EmitPhase.selection)
-	let refusals = sel.allocator.allocate(mir, rule: rule)
-	if refusals.count() > 0 or rule == HotLoops.test then return refusals
+	let verdict = sel.allocator.allocate(mir, rule: rule)
+	if verdict.refusals.count() > 0 or rule.asksOnly() then return verdict
 	if f.keepsSpans 'sites'
 		if mir.spans.count() != mir.instrs.count() 'apart'
 			panic("backend: {symbol} keeps {mir.spans.count()} spans for {mir.instrs.count()} machine instructions")
@@ -2301,8 +2305,16 @@ function selectFunction(mutates sel Selector, p ast.Project, mutates ms ast.Modu
 	end 'locals'
 	sel.spareInstrs = exchange(mir.instrs, value: MInstrList.create(0))
 	sel.allocator.spiller.clock.lap(EmitPhase.encoding)
-	return refusals
+	return verdict
 end 'selectFunction'
+
+// originSpan is what the span column holds for code of origin in a selection that traces (HotLoops.trace).
+function originSpan(origin ir.BlockOrigin) returns ir.Word
+	return match consumes ir.sourceBlockOf(origin) 'origin'
+		some(block) gives try block as ir.Word otherwise panic("backend: a block past what a span holds")
+		none gives ir.noSpan
+	end 'origin'
+end 'originSpan'
 
 // siteCallees are the link names of the callees of f's inline sites.
 function siteCallees(p ast.Project, ms ast.ModuleState, sites ir.InlineSiteList) returns ast.StringList
@@ -2371,9 +2383,9 @@ end 'stackTaken'
 
 // SourceForms gives the emit of a module the source form of one of its functions: the IR it had before the expansion of
 // the primitives, leaf inlining and the passes after it, whose instructions hold no more values at once than the program
-// as written. The emit asks for it only where a hot loop of the optimized IR does not fit, since E5001 is whether the
-// program's own loop fits (docs/COMPILER.md, "E5001 and the optimizations"), so a module whose loops fit holds no second form of
-// its functions.
+// as written. The emit asks for it only where a hot loop of the optimized IR does not fit, since E5001 is whether a loop of
+// the program fits in neither form (docs/COMPILER.md, "E5001 and the optimizations"), so a module whose loops fit holds no
+// second form of its functions.
 export interface SourceForms
 	// sourceOf is the source form of the function at place at of the module's functions fns.
 	function sourceOf(mutates self, p ast.Project, mutates ms ast.ModuleState, fns ir.IrFunctionList, at Count) returns SourceForm
@@ -2420,9 +2432,10 @@ end 'Source'
 // selectOrRefuse writes the code of f, the body that path names of the function at place at of fns. Where a hot loop of f
 // needs more registers than the target has, with the values the optimizer lengthened reloaded in it, the loop as the
 // program wrote it decides: forms gives the function's source form the first time one of its bodies asks, and where the
-// same body of it refuses a hot loop too, that is E5001, reported at the function; otherwise f is written with its loops
-// spilled as any other code, which --timings counts. So a program that compiles without the optimizations compiles with
-// them, and a function compiles only as optimized (docs/COMPILER.md, "E5001 and the optimizations").
+// same body of it refuses a loop whose own code f was over in (HotLoops.test), that is E5001, reported at the function;
+// otherwise f is written with its loops spilled as any other code, which --timings counts. So a program that compiles
+// without the optimizations compiles with them, a function compiles only as optimized, and a loop is not refused for what
+// another loop needs (docs/COMPILER.md, "E5001 and the optimizations").
 function selectOrRefuse(mutates sel Selector, p ast.Project, mutates ms ast.ModuleState, fns ir.IrFunctionList, at Count, f ir.IrFunction, path project.CountList, mutates source Source, mutates forms F, symbol String, instance bool, closure bool, mutates errs diag.ErrorList) uses F where F implements SourceForms
 	var unrecorded = ast.TargetReads.none()
 	if p.targetReadBy(unrecorded).arch == ast.TargetArch.arm64 and holdsWideVector(f) 'wideVector'
@@ -2433,16 +2446,16 @@ function selectOrRefuse(mutates sel Selector, p ast.Project, mutates ms ast.Modu
 		reportVectorAcrossCall(p, ms: ms, f: f, errs: errs)
 		return
 	end 'vectorAcrossCall'
-	let refusals = selectFunction(sel, p: p, ms: ms, f: f, symbol: symbol, instance: instance, closure: closure, rule: HotLoops.refuse)
-	if refusals.count() == 0 then return
+	let optimized = selectFunction(sel, p: p, ms: ms, f: f, symbol: symbol, instance: instance, closure: closure, rule: HotLoops.refuse)
+	if optimized.refusals.count() == 0 then return
 	if not source.asked 'ask'
 		source.found = forms.sourceOf(p, ms: ms, fns: fns, at: at)
 		source.asked = true
 	end 'ask'
 	var written = PressureRefusalList.create(0)
 	match source.found 'found'
-		compiled then written = refusals.clone()
-		lowered(form) then written = selectBodyAt(sel, p: p, ms: ms, f: form, path: path, depth: 0, symbol: symbol, instance: instance, closure: closure)
+		compiled then written = optimized.refusals.clone()
+		lowered(form) then written = refusalsAsWritten(sel, p: p, ms: ms, f: f, form: form, path: path, optimized: optimized.refusals.count(), symbol: symbol, instance: instance, closure: closure)
 		straight then break
 	end 'found'
 	if written.count() > 0 'refused'
@@ -2453,13 +2466,25 @@ function selectOrRefuse(mutates sel Selector, p ast.Project, mutates ms ast.Modu
 	_ = selectFunction(sel, p: p, ms: ms, f: f, symbol: symbol, instance: instance, closure: closure, rule: HotLoops.spill)
 end 'selectOrRefuse'
 
+// refusalsAsWritten gives the hot loops of the source form that E5001 refuses, of the body f of the function that was over in
+// optimized loops: f is selected once more to find where the code over its pools was written, and the same body of form is
+// then tested for the loops that hold that code.
+function refusalsAsWritten(mutates sel Selector, p ast.Project, mutates ms ast.ModuleState, f ir.IrFunction, form ir.IrFunction, path project.CountList, optimized Count, symbol String, instance bool, closure bool) returns PressureRefusalList
+	var bare = f.clone()
+	bare.keepsSpans = false
+	let traced = selectFunction(sel, p: p, ms: ms, f: bare, symbol: symbol, instance: instance, closure: closure, rule: HotLoops.trace)
+	if traced.refusals.count() != optimized then panic("backend: the selection of {symbol} that traces refuses {traced.refusals.count()} loops, not {optimized}")
+	return selectBodyAt(sel, p: p, ms: ms, f: form, path: path, depth: 0, symbol: symbol, instance: instance, closure: closure, over: traced.over)
+end 'refusalsAsWritten'
+
 // selectBodyAt gives the hot loops refused in the body of f that path names from depth on, f itself past its end, writing
-// nothing.
-function selectBodyAt(mutates sel Selector, p ast.Project, mutates ms ast.ModuleState, f ir.IrFunction, path project.CountList, depth Count, symbol String, instance bool, closure bool) returns PressureRefusalList
+// nothing: of those whose code the optimized body was over in, over.
+function selectBodyAt(mutates sel Selector, p ast.Project, mutates ms ast.ModuleState, f ir.IrFunction, path project.CountList, depth Count, symbol String, instance bool, closure bool, over OverOrigins) returns PressureRefusalList
 	if depth == path.count() 'here'
-		return selectFunction(sel, p: p, ms: ms, f: f, symbol: symbol, instance: instance, closure: closure, rule: HotLoops.test)
+		let written = selectFunction(sel, p: p, ms: ms, f: f, symbol: symbol, instance: instance, closure: closure, rule: HotLoops.test(over.clone()))
+		return written.refusals.clone()
 	end 'here'
-	return selectBodyAt(sel, p: p, ms: ms, f: f.bodyAt(try path.get(depth) otherwise panic("path: index out of range")), path: path, depth: table.successor(depth), symbol: symbol, instance: instance, closure: closure)
+	return selectBodyAt(sel, p: p, ms: ms, f: f.bodyAt(try path.get(depth) otherwise panic("path: index out of range")), path: path, depth: table.successor(depth), symbol: symbol, instance: instance, closure: closure, over: over)
 end 'selectBodyAt'
 
 // reportRefusals reports each hot loop of f that E5001 refuses, at the function's declaration, since the IR keeps no

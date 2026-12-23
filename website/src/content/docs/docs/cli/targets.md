@@ -66,7 +66,7 @@ it. A program that the target cannot run says so with `// unsupported-targets: x
 test), and a run for that target prints it as `SKIP` and counts it as not supported; `os-io`, `subprocess`,
 `file-permission` and `conditional-compilation` are Windows', `os-io-on-linux`, `subprocess-on-linux` and
 `file-permission-on-linux` Linux's (which macOS runs too, its paths and programs being POSIX's), as
-`children-started-at-once-each-read-their-own-output-on-posix` is the twin of the cmd.exe one that WSL runs too, and the two
+`children-started-at-once-each-read-their-own-output-on-posix` is the twin of the cmd.exe one that WSL runs too, and the
 programs that E5001 refuses for x64's register count are not arm64's, which has more registers.
 A program that needs a capability of the machine it runs on says so with `// host: <capability>` (a spec test's
 `<!-- host: <capability> -->`): `ipv6`, `openssl` (OpenSSL 1.1.1 or later on `PATH`) or `submillisecond-wake` (kernel waits that end

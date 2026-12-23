@@ -1367,11 +1367,10 @@ type Allocator
 	// allocate gives every virtual register of fn a physical register, spilling first where the registers do not
 	// suffice, after which every operand is physical, no edge has arguments and no parallel copy is left. By rule, it
 	// gives the hot loops E5001 refuses instead, leaving fn unallocated, and only those when it tests.
-	function allocate(mutates self, mutates fn MirFunction, rule HotLoops) returns PressureRefusalList
+	function allocate(mutates self, mutates fn MirFunction, rule HotLoops) returns HotVerdict
 		var spilled = spillFunction(fn, s: spiller, rule: rule)
-		if spilled.refusals.count() > 0 or rule == HotLoops.test 'refused'
-			return exchange(spilled.refusals, value: PressureRefusalList.create(0))
-		end 'refused'
+		let verdict = HotVerdict.make(exchange(spilled.refusals, value: PressureRefusalList.create(0)), over: exchange(spilled.over, value: OverOrigins.new()))
+		if verdict.refusals.count() > 0 or rule.asksOnly() then return verdict
 		if verifies 'pressure'
 			var problems = verifyPressureUnder(fn, convs: spiller.convs)
 			problems.append(spiller.selectedFlags.check(fn))
@@ -1384,6 +1383,6 @@ type Allocator
 			if wrong.count() > 0 then panic("backend: {fn.symbol} is coloured wrong: {wrong.get(0)}")
 			spiller.clock.lap(EmitPhase.verification)
 		end 'colouring'
-		return PressureRefusalList.create(0)
+		return verdict
 	end 'allocate'
 end 'Allocator'

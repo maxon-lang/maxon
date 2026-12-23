@@ -692,7 +692,7 @@ export type Fold
 	function evaluateVector(mutates self, mutates f ir.IrFunction, k Count) returns bool
 		if not self.isKnown(ir.vecFromWordsLow(f.instrAt(k))) or not self.isKnown(ir.vecFromWordsHigh(f.instrAt(k))) then return false
 		let made = ir.newVecConst(f.instrAt(k).dst, low: ir.vecFromWordsLow(f.instrAt(k)), high: ir.vecFromWordsHigh(f.instrAt(k)))
-		_ = exchange(f.instrAt(k), value: made)
+		ir.putInstr(f, k: k, x: made)
 		return true
 	end 'evaluateVector'
 
@@ -747,7 +747,7 @@ export type Fold
 			try dead.set(k, value: true) otherwise panic("dead: index out of range")
 			return true
 		end 'unread'
-		_ = exchange(f.instrAt(k), value: ir.newConst(dst, value: v))
+		ir.putInstr(f, k: k, x: ir.newConst(dst, value: v))
 		self.learn(dst, v: v)
 		return true
 	end 'fold'
@@ -832,11 +832,11 @@ export type Fold
 			if ir.instrCanFail(rewrite.preAt(i)) 'fails'
 				panic("opt: a rule puts an instruction that can fail before another")
 			end 'fails'
-			let j = self.insert(f, x: rewrite.preAt(i).clone(), b: b, anchor: anchorOf(k), span: ir.spanAt(f, k: k))
+			let j = self.insert(f, x: rewrite.preAt(i).clone(), b: b, anchor: anchorOf(k), span: ir.spanAt(f, k: k), origin: f.instrAt(k).origin())
 			self.addUses(f, k: j)
 		end 'pre'
 		let lastPre = f.instrs.count()
-		_ = exchange(f.instrAt(k), value: rewrite.instr.clone())
+		ir.putInstr(f, k: k, x: rewrite.instr.clone())
 		let newFail = ir.failTarget(f.instrAt(k))
 		if newFail != oldFail 'moved'
 			if newFail != ir.noBlock then panic("opt: a rule sends the failure of an instruction to another block")
@@ -869,11 +869,13 @@ export type Fold
 	end 'growRegs'
 
 	// insert appends the instruction x, which defines a register, to the chain of anchor in block b, with the span of what
-	// it stands for, and gives its index.
-	function insert(mutates self, mutates f ir.IrFunction, consumes x ir.Instr, b Count, anchor Count, span ir.Word) returns Count
+	// it stands for and its origin, and gives its index.
+	function insert(mutates self, mutates f ir.IrFunction, consumes x ir.Instr, b Count, anchor Count, span ir.Word, origin ir.BlockOrigin) returns Count
 		let j = f.instrs.count()
 		let r = ir.regIndex(x.dst)
-		f.instrs.push(x)
+		var made = x
+		made.setOrigin(origin)
+		f.instrs.push(made)
 		ir.pushSpan(f, span: span)
 		put(dead, at: j, v: false)
 		put(instrBlock, at: j, v: b)
@@ -1199,7 +1201,9 @@ export type Fold
 		if not constant then return
 		try paramGone.set(e, value: true) otherwise panic("paramGone: index out of range")
 		paramsRemoved = table.successor(paramsRemoved)
-		_ = self.insert(f, x: ir.newConst(p, value: c), b: b, anchor: b, span: ir.noSpan)
+		// The constant stands where the block starts, so it is code of what the block starts with.
+		let starts = f.instrAt(f.blockAt(b).first).origin() if f.blockAt(b).first < f.blockAt(b).endAt else f.blockAt(b).origin
+		_ = self.insert(f, x: ir.newConst(p, value: c), b: b, anchor: b, span: ir.noSpan, origin: starts)
 		self.learn(p, v: c)
 	end 'visitParam'
 
@@ -1439,7 +1443,7 @@ export type Fold
 				last = next
 			end 'run'
 			let term = self.newTerm(f, t: f.blockAt(last).term.clone())
-			blockList.push(ir.Block.make(first, endAt: source.count(), params: firstParam, paramCount: blockParams.count() - firstParam, term: term))
+			blockList.push(ir.Block.make(first, endAt: source.count(), params: firstParam, paramCount: blockParams.count() - firstParam, term: term, origin: f.blockAt(last).origin))
 		end 'blocks'
 		if absorbedLaid != joined then panic("opt: {ir.panicName(f)} lays out {absorbedLaid} of the {joined} blocks it absorbs")
 		let kept = source.count()

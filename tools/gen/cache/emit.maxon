@@ -157,10 +157,12 @@ type Gen
 	var errs as StringArray
 	var table as Table
 	var only as FieldRows
+	// low is the type each field a low row names is stored as, by its key (derivedKey).
+	var low as SpecIndex
 	var keyTypes as SpecIndex
 
 	static function make(consumes w World, consumes table Table, consumes outside output.Outside) returns Gen
-		return Gen{w: w, types: RTypes.create(0), specs: Specs.create(0), specAt: SpecIndex.create(), exported: Keys.create(), exportedAt: Keys.create(), specOnly: Keys.create(), loaded: Keys.create(), outside: outside, errs: StringArray.create(0), table: table, only: FieldRows.create(), keyTypes: SpecIndex.create()}
+		return Gen{w: w, types: RTypes.create(0), specs: Specs.create(0), specAt: SpecIndex.create(), exported: Keys.create(), exportedAt: Keys.create(), specOnly: Keys.create(), loaded: Keys.create(), outside: outside, errs: StringArray.create(0), table: table, only: FieldRows.create(), low: SpecIndex.create(), keyTypes: SpecIndex.create()}
 	end 'make'
 
 	function ty(t Count) returns RType
@@ -531,7 +533,7 @@ type Gen
 		var size = 0 as FullRangeInt
 		for f in d.fields 'fields'
 			if table.derived.contains(derivedKey(d, f: f)) then return Option.none
-			let ft = try resolve(d.module, text: f.ty, subst: subst, place: fieldWhere(d, f: f)) otherwise return Option.none
+			let ft = try storedType(d, f: f, subst: subst) otherwise return Option.none
 			match fixedSize(ft) 'field'
 				some(fs) then size = try size + fs otherwise panic("cache: a record past a word")
 				none then return Option.none
@@ -645,6 +647,12 @@ type Gen
 		return "{b}\treturn m\nend '{load}'\n"
 	end 'mapBody'
 
+	// storedType is the type the field f of the record d is stored as: its own, or what a low row keeps of it.
+	function storedType(mutates self, d Decl, f Field, subst Subst) returns Count throws Problem
+		if low.contains(derivedKey(d, f: f)) then return try low.get(derivedKey(d, f: f)) otherwise panic("cache: a low field with no type")
+		return try resolve(d.module, text: f.ty, subst: subst, place: fieldWhere(d, f: f))
+	end 'storedType'
+
 	// fieldStores are the statements that store the fields of the record n, in module home, and its fields' types in fields,
 	// none for a field a derived row leaves out. A field a kept row names stores the parts its record's keeper keeps.
 	function fieldStores(mutates self, n Named, home String, mutates fields FieldTypes) returns String throws Problem
@@ -656,7 +664,7 @@ type Gen
 				fields.push(Option.none)
 				continue 'fields'
 			end 'derived'
-			let ft = try resolve(d.module, text: f.ty, subst: subst, place: fieldWhere(d, f: f))
+			let ft = try storedType(d, f: f, subst: subst)
 			fields.push(Option.some(ft))
 			match table.keeperOf(derivedKey(d, f: f)) 'kept'
 				some(keeper) then b = "{b}\t{try keptStore(ft, e: "v.{f.name}", keep: "v.{keeper}", home: home, place: fieldWhere(d, f: f))}\n"

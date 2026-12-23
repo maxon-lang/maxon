@@ -451,13 +451,16 @@ export type Licm
 		var last = ph
 		params.clear()
 		for g in (try guardFirst.get(l) otherwise panic("guardFirst: index out of range")) upto sum(try guardFirst.get(l) otherwise panic("guardFirst: index out of range"), b: try guardCount.get(l) otherwise panic("guardCount: index out of range")) 'guards'
-			let next = editor.addBlock(f, before: hb, params: params, start: 0, count: 0, t: f.blockAt(last).term.clone())
+			let guarded = try guardBlock.get(g) otherwise panic("guardBlock: index out of range")
+			let next = editor.addBlock(f, before: hb, params: params, start: 0, count: 0, t: f.blockAt(last).term.clone(), origin: f.blockAt(guarded).origin)
 			let on = ir.blockOf(next)
 			let branch = ir.newBranch(try guardCond.get(g) otherwise panic("guardCond: index out of range"), ifTrue: on, ifFalse: try guardFail.get(g) otherwise panic("guardFail: index out of range")) if (try guardContTrue.get(g) otherwise panic("guardContTrue: index out of range")) else ir.newBranch(try guardCond.get(g) otherwise panic("guardCond: index out of range"), ifTrue: try guardFail.get(g) otherwise panic("guardFail: index out of range"), ifFalse: on)
-			let guarded = try guardBlock.get(g) otherwise panic("guardBlock: index out of range")
 			let span = ir.aheadSpan(f.blockAt(guarded).term.span)
 			editor.retarget(f, b: last, t: branch)
 			f.blockAt(last).term.span = span
+			let origin = f.blockAt(guarded).origin
+			f.blockAt(last).origin = origin
+			f.blockAt(next).origin = origin
 			editor.retarget(f, b: guarded, t: ir.newJumpWith(try guardCont.get(g) otherwise panic("guardCont: index out of range"), argsStart: ir.indexOf(try guardArgsStart.get(g) otherwise panic("guardArgsStart: index out of range")), argsCount: ir.indexOf(try guardArgsCount.get(g) otherwise panic("guardArgsCount: index out of range"))))
 			chainBlock.push(next)
 			last = next
@@ -520,12 +523,17 @@ export type Licm
 	end 'copyAlong'
 
 	// preheaderOf is the block before the header of loop l that runs once each time the loop is entered: the one block
-	// that enters it, when its only edge is to the header, or a block made for it on the edges that enter it.
+	// that enters it, when its only edge is to the header, or a block made for it on the edges that enter it. Its terminator
+	// is code of the loop it enters (enterFrom).
 	function preheaderOf(mutates self, mutates f ir.IrFunction, l Count, analysis Analysis, facts LoopFacts) returns Count
-		let existing = facts.existingPreheader(f, l: l, flow: analysis.flow)
-		if existing.isSome() then return existing.unwrap()
 		let head = facts.loops.headerAt(l)
 		let hb = analysis.flow.segBlockAt(head)
+		let existing = facts.existingPreheader(f, l: l, flow: analysis.flow)
+		if existing.isSome() 'found'
+			let ph = existing.unwrap()
+			enterFrom(f, preheader: ph, header: hb)
+			return ph
+		end 'found'
 		let header = ir.blockOf(hb)
 		stack.clear()
 		var edges = 0 as Count
@@ -558,7 +566,7 @@ export type Licm
 			end 'find'
 			editor.storeEdges(f, b: pb)
 			params.clear()
-			return editor.addBlock(f, before: hb, params: params, start: 0, count: 0, t: ir.newJumpWith(header, argsStart: ir.indexOf(start), argsCount: ir.indexOf(count)))
+			return editor.addBlock(f, before: hb, params: params, start: 0, count: 0, t: ir.newJumpWith(header, argsStart: ir.indexOf(start), argsCount: ir.indexOf(count)), origin: f.blockAt(hb).origin)
 		end 'oneEdge'
 		params.clear()
 		for i in 0 upto f.blockAt(hb).paramCount 'params'
@@ -574,9 +582,16 @@ export type Licm
 			let pb = stack.get(j)
 			editor.retargetEdges(f, b: pb, from: header, to: made)
 		end 'enter'
-		return editor.addBlock(f, before: hb, params: params, start: 0, count: params.count(), t: ir.newJumpWith(header, argsStart: ir.indexOf(argsAt), argsCount: ir.indexOf(params.count())))
+		return editor.addBlock(f, before: hb, params: params, start: 0, count: params.count(), t: ir.newJumpWith(header, argsStart: ir.indexOf(argsAt), argsCount: ir.indexOf(params.count())), origin: f.blockAt(hb).origin)
 	end 'preheaderOf'
 end 'Licm'
+
+// enterFrom makes the terminator of the preheader code of the loop whose header is at header, not of what entered the loop:
+// which block that was is by the order of the edges, and a value reloaded in a preheader is the loop's.
+function enterFrom(mutates f ir.IrFunction, preheader Count, header Count)
+	let origin = f.blockAt(header).origin
+	f.blockAt(preheader).origin = origin
+end 'enterFrom'
 
 // boxRead is the array whose box x reads the header of, or ir.noReg.
 function boxRead(x ir.Instr) returns ir.Reg

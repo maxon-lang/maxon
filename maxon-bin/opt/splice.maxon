@@ -9,6 +9,10 @@ type Splicer
 	var writingAdded as bool
 	var writing as Count
 	var writingFirst as Count
+	// ownOrigin is that of the terminator of the own block being laid out, which the block that ends as it did has; callOrigin
+	// that of the call being copied, which the copy and the jump into it are code of.
+	var ownOrigin as ir.BlockOrigin
+	var callOrigin as ir.BlockOrigin
 	// ownBlocks is how many blocks the function has of its own, which the added ones are numbered after.
 	var ownBlocks as Count
 	// keepsSpans is whether the function being written keeps spans, and then headSpans and tailSpans are the spans of head
@@ -42,7 +46,7 @@ type Splicer
 	var resume as Count
 
 	static function new() returns Splicer
-		return Splicer{head: ir.InstrList.create(0), tail: ir.InstrList.create(0), added: ir.BlockList.create(0), writingAdded: false, writing: 0, writingFirst: 0, ownBlocks: 0, keepsSpans: false, headSpans: ir.SpanList.create(0), tailSpans: ir.SpanList.create(0), moves: ir.AnchorMoves.new(), owning: false, copying: false, ownBlock: 0, ownOffset: 0, copied: ir.AnchorMoves.new(), copiedBlock: 0, edge: ir.RegList.create(0), copy: ir.InlineCopy.make(0, site: ir.ownBody), arguments: ir.RegList.create(0), dst: ir.noReg, err: ir.noReg, noValue: ir.noReg, noError: ir.noReg, resume: 0}
+		return Splicer{head: ir.InstrList.create(0), tail: ir.InstrList.create(0), added: ir.BlockList.create(0), writingAdded: false, writing: 0, writingFirst: 0, ownOrigin: ir.originUnmarked, callOrigin: ir.originUnmarked, ownBlocks: 0, keepsSpans: false, headSpans: ir.SpanList.create(0), tailSpans: ir.SpanList.create(0), moves: ir.AnchorMoves.new(), owning: false, copying: false, ownBlock: 0, ownOffset: 0, copied: ir.AnchorMoves.new(), copiedBlock: 0, edge: ir.RegList.create(0), copy: ir.InlineCopy.make(0, site: ir.ownBody), arguments: ir.RegList.create(0), dst: ir.noReg, err: ir.noReg, noValue: ir.noReg, noError: ir.noReg, resume: 0}
 	end 'new'
 
 	// begin starts laying out f, which finish ends.
@@ -59,8 +63,9 @@ type Splicer
 		if keepsSpans then moves.begin(f)
 	end 'begin'
 
-	// startOwn makes the own block b the block being written.
-	function startOwn(mutates self, b Count)
+	// startOwn makes the own block b of f the block being written.
+	function startOwn(mutates self, f ir.IrFunction, b Count)
+		ownOrigin = f.blockAt(b).origin
 		writingAdded = false
 		writing = b
 		writingFirst = head.count()
@@ -87,10 +92,13 @@ type Splicer
 			if keepsSpans then moves.close(ownBlock, block: self.writingBlock(), to: self.writingOffset())
 			owning = false
 		end 'closes'
+		let origin = callOrigin if copying else ownOrigin
 		if writingAdded 'added'
 			(try added.get(writing) otherwise panic("added: index out of range")).endAt = tail.count()
 			(try added.get(writing) otherwise panic("added: index out of range")).term = t
+			(try added.get(writing) otherwise panic("added: index out of range")).origin = origin
 		end 'added' else 'own'
+			f.blockAt(writing).origin = origin
 			f.blockAt(writing).first = writingFirst
 			f.blockAt(writing).endAt = head.count()
 			ir.replaceTerm(f, b: writing, t: t, edges: ir.TermEdges.sameSlots, keepSpan: false)
@@ -101,9 +109,9 @@ type Splicer
 	// being written.
 	function startAdded(mutates self, index Count, params Count, count Count)
 		while added.count() <= index 'grow'
-			added.push(ir.Block.make(0, endAt: 0, params: 0, paramCount: 0, term: ir.newTrap()))
+			added.push(ir.Block.make(0, endAt: 0, params: 0, paramCount: 0, term: ir.newTrap(), origin: ownOrigin))
 		end 'grow'
-		added.set(index, value: ir.Block.make(tail.count(), endAt: tail.count(), params: params, paramCount: count, term: ir.newTrap()))
+		added.set(index, value: ir.Block.make(tail.count(), endAt: tail.count(), params: params, paramCount: count, term: ir.newTrap(), origin: ownOrigin))
 		writingAdded = true
 		writing = index
 	end 'startAdded'
@@ -137,6 +145,7 @@ type Splicer
 	function open(mutates self, mutates f ir.IrFunction, call ir.Instr, callee ir.IrFunction, span ir.Word) returns ir.RegList
 		self.skipOwn()
 		copying = true
+		callOrigin = call.origin()
 		dst = call.dst
 		copy = ir.InlineCopy.make(0, site: ir.ownBody)
 		if keepsSpans 'spans'
@@ -176,7 +185,9 @@ type Splicer
 		if not wanted or r == ir.noReg then return ir.noReg
 		let kind = f.regAt(ir.regIndex(r))
 		let zero = f.newReg(kind)
-		self.push(ir.newConst(zero, value: 0), span: span)
+		var made = ir.newConst(zero, value: 0)
+		made.setOrigin(callOrigin)
+		self.push(made, span: span)
 		return zero
 	end 'zeroFor'
 
@@ -208,6 +219,7 @@ type Splicer
 	function copyInstr(mutates self, callee ir.IrFunction, k Count, at ir.Relocation)
 		var x = callee.instrAt(k).clone()
 		ir.relocateInstr(x, at: at)
+		x.setOrigin(callOrigin)
 		self.reachCopied(k)
 		self.push(x, span: ir.movedSpan(ir.spanAt(callee, k: k), base: copy.origins))
 	end 'copyInstr'

@@ -4,7 +4,9 @@
 // its end (an instruction's `else`) passes none and is the only edge into the block it goes to. A debug entry that happens
 // on one edge names a slot of its block's terminator and is indexed for the next rewrite. In IR that the fold ran on,
 // no block but the entry has, as its one edge in, another block's jump. A debug definition names no register that some
-// path to its block does not define (strays).
+// path to its block does not define (strays). In optimized IR every instruction has an origin, and every block names the
+// block of the source form its terminator was written in or is one of the blocks that have none (BlockOrigin): code that
+// lost its origin would have E5001 accept a loop it is to refuse, with no other sign.
 //
 // Dominance is over the segments of Flow (flow.maxon), the blocks cut after each instruction that can fail.
 
@@ -39,6 +41,7 @@ function verifyInto(p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, b ast.B
 	if v.problems.count() == 0 then v.frameStaysHome(f, lends: lends)
 	if optimized and v.problems.count() == 0 then v.datumsStayFrozen(f, tt: tt, reads: reads, b: b, ft: ft, funcReads: funcReads, lends: lends)
 	if foldedHere and v.problems.count() == 0 then v.noLoneJumps(f)
+	if optimized and v.problems.count() == 0 then v.originsKept(f)
 	problems.append(v.problems)
 	for i in 0 upto f.bodies.count() 'bodies'
 		verifyInto(p, tt: tt, reads: reads, b: b, ft: ft, funcReads: funcReads, f: f.bodies.get(i), optimized: optimized, folded: foldedHere, problems: problems)
@@ -710,6 +713,23 @@ type Verifier
 			if lone.endsInLoneJump(f, b: b) then self.problem("b{blockIndex(jumpTarget(f.blockAt(b).term))} has one edge in, the jump of b{b}: the fold merges such a block into the block it follows")
 		end 'blocks'
 	end 'noLoneJumps'
+
+	// originsKept checks that each instruction of optimized IR has an origin, and that each block names a block of the source
+	// form or has the shape of the blocks that its reason for naming none is for.
+	function originsKept(mutates self, f IrFunction)
+		for b in 0 upto f.blocks.count() 'blocks'
+			for k in f.blockAt(b).first upto f.blockAt(b).endAt 'instrs'
+				if f.instrAt(k).origin() == originUnmarked then self.problem("instruction {k} of b{b}, a {opcodeName(f.instrAt(k).op)}, has no origin")
+			end 'instrs'
+			let origin = f.blockAt(b).origin
+			if origin >= 0 then continue 'blocks'
+			let ends = f.blockAt(b).term.kind
+			if origin == originEntry and b == 0 then continue 'blocks'
+			if origin == originTrap and ends == TermKind.termTrap then continue 'blocks'
+			if origin == originCheck and ends == TermKind.termJump then continue 'blocks'
+			self.problem("b{b} names no block of the source form (origin {origin}) and is none of the blocks that have none")
+		end 'blocks'
+	end 'originsKept'
 
 	// checkVectors checks that the operands of each vector operation agree in width: the operations that the 128-bit and the
 	// 256-bit vectors share take the width of their registers, so all of a shared operation's vector registers are of the one

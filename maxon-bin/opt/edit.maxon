@@ -120,7 +120,7 @@ export type Editor
 	export function uncheck(mutates self, mutates f ir.IrFunction, k Count)
 		let x = f.instrAt(k)
 		let plain = ir.newBin(x.dst, op: ir.binOp(x), left: ir.binLeft(x), right: ir.binRight(x), unsigned: ir.binUnsigned(x), fail: ir.noBlock)
-		_ = exchange(f.instrAt(k), value: plain)
+		ir.putInstr(f, k: k, x: plain)
 		changed = true
 		lostEdge = true
 	end 'uncheck'
@@ -135,7 +135,8 @@ export type Editor
 	end 'isRemoved'
 
 	// append puts x at the end of block b, after its instructions and what was appended to it before. span is the span of
-	// the instruction x is a copy of or moves (ir.spanAt).
+	// the instruction x is a copy of or moves (ir.spanAt), whose origin x has; an x with none is code of the block's
+	// terminator.
 	export function append(mutates self, b Count, consumes x ir.Instr, span ir.Word)
 		let link = self.extra(x)
 		extraSpans.push(span)
@@ -238,16 +239,16 @@ export type Editor
 		return table.successor(e)
 	end 'extra'
 
-	// addBlock adds a block with no instructions, the parameters params[start] on, count of them, and the terminator t,
-	// laid out right before block before, and gives its number.
-	export function addBlock(mutates self, mutates f ir.IrFunction, before Count, params ir.RegList, start Count, count Count, consumes t ir.Term) returns Count
+	// addBlock adds a block with no instructions, the parameters params[start] on, count of them, the terminator t and the
+	// origin of the code it is for, laid out right before block before, and gives its number.
+	export function addBlock(mutates self, mutates f ir.IrFunction, before Count, params ir.RegList, start Count, count Count, consumes t ir.Term, origin ir.BlockOrigin) returns Count
 		let b = f.blocks.count()
 		let first = f.blockParams.count()
 		for i in 0 upto count 'params'
 			let r = try params.get(sum(start, b: i)) otherwise panic("params: index out of range")
 			f.blockParams.push(r)
 		end 'params'
-		f.blocks.push(ir.Block.make(0, endAt: 0, params: first, paramCount: count, term: t))
+		f.blocks.push(ir.Block.make(0, endAt: 0, params: first, paramCount: count, term: t, origin: origin))
 		extraHead.push(noChain)
 		extraTail.push(noChain)
 		addedHead.push(noChain)
@@ -305,7 +306,7 @@ export type Editor
 				if anchored then self.reachPiece(f, b: b, from: first, past: cut, piece: piece)
 				let span = f.spanAt(table.predecessor(cut)) if anchored else ir.noSpan
 				let branch = ir.newBranch(table.itemAt(conds, at: i), ifTrue: ir.blockOf(sum(pieces, b: i)), ifFalse: ir.blockOf(table.successor(piece)))
-				blocks.push(ir.Block.make(first, endAt: cut, params: params, paramCount: paramCount, term: ir.withSpan(branch, span: span)))
+				blocks.push(ir.Block.make(first, endAt: cut, params: params, paramCount: paramCount, term: ir.withSpan(branch, span: span), origin: f.blockAt(b).origin))
 				cutBy.push(piece)
 				first = cut
 				params = f.blockParams.count()
@@ -318,7 +319,7 @@ export type Editor
 				moves.close(b, block: last, to: try stop - first otherwise panic("opt: a block that ends before it starts"))
 			end 'anchors'
 			let term = self.renumberTerm(f, t: f.blockAt(b).term.clone())
-			blocks.push(ir.Block.make(first, endAt: stop, params: params, paramCount: paramCount, term: term))
+			blocks.push(ir.Block.make(first, endAt: stop, params: params, paramCount: paramCount, term: term, origin: f.blockAt(b).origin))
 		end 'blocks'
 		for k in 0 upto f.instrs.count() 'fails'
 			self.renumberFail(f.instrs.get(k))
@@ -337,19 +338,24 @@ export type Editor
 	end 'reachPiece'
 
 	// appendCold adds the cold blocks of detour after the pieces that blocks holds, each jumping to the piece after the one
-	// its check cuts off, which cutBy gives, and their instructions at the end of f's, each with the span of the check.
+	// its check cuts off, which cutBy gives, and their instructions at the end of f's, each with the span and the origin of
+	// the check.
 	function appendCold(mutates self, mutates f ir.IrFunction, cuts Array with Count, cutBy Array with Count, cold ir.InstrList, coldEnds Array with Count)
 		var from = 0 as Count
 		for i in 0 upto cuts.count() 'cuts'
 			let first = f.instrs.count()
-			let span = f.spanAt(table.predecessor(table.itemAt(cuts, at: i))) if f.keepsSpans else ir.noSpan
+			let check = table.predecessor(table.itemAt(cuts, at: i))
+			let span = f.spanAt(check) if f.keepsSpans else ir.noSpan
+			let origin = f.instrAt(check).origin()
 			let past = table.itemAt(coldEnds, at: i)
 			for k in from upto past 'instrs'
-				f.instrs.push((try cold.get(k) otherwise panic("opt: a cold instruction past the list")).clone())
+				var made = (try cold.get(k) otherwise panic("opt: a cold instruction past the list")).clone()
+				made.setOrigin(origin)
+				f.instrs.push(made)
 				ir.pushSpan(f, span: span)
 			end 'instrs'
 			let back = ir.blockOf(table.successor(table.itemAt(cutBy, at: i)))
-			blocks.push(ir.Block.make(first, endAt: f.instrs.count(), params: f.blockParams.count(), paramCount: 0, term: ir.withSpan(ir.newJump(back), span: span)))
+			blocks.push(ir.Block.make(first, endAt: f.instrs.count(), params: f.blockParams.count(), paramCount: 0, term: ir.withSpan(ir.newJump(back), span: span), origin: ir.originCheck))
 			from = past
 		end 'cuts'
 	end 'appendCold'
@@ -586,19 +592,19 @@ export type Editor
 						ir.keepSpan(laidSpans, f: f, k: k)
 					end 'kept'
 					let instead = try insteadHead.get(k) otherwise panic("insteadHead: index out of range")
-					self.orderChain(f, head: instead, own: own, replaces: true, k: k)
+					self.orderChain(f, head: instead, own: own, replaces: true, k: k, b: b)
 				end 'instrs'
 			end 'own'
 			if anchored and b < original then moves.close(b, block: i, to: try order.count() - first otherwise panic("opt: a block that ends before it starts"))
 			if anchored and b >= original then moves.lay(b, block: i)
 			let appended = try extraHead.get(b) otherwise panic("extraHead: index out of range")
-			self.orderChain(f, head: appended, own: own, replaces: false, k: 0)
+			self.orderChain(f, head: appended, own: own, replaces: false, k: 0, b: b)
 			let firstParam = blockParams.count()
 			for j in 0 upto f.blockAt(b).paramCount 'params'
 				blockParams.push(f.blockParam(b, i: j))
 			end 'params'
 			let term = self.renumberTerm(f, t: f.blockAt(b).term.clone())
-			blocks.push(ir.Block.make(first, endAt: order.count(), params: firstParam, paramCount: f.blockAt(b).paramCount, term: term))
+			blocks.push(ir.Block.make(first, endAt: order.count(), params: firstParam, paramCount: f.blockAt(b).paramCount, term: term, origin: f.blockAt(b).origin))
 		end 'blocks'
 		ir.keepConstantsOutside(f, stays: order)
 		self.permute(f)
@@ -613,18 +619,23 @@ export type Editor
 		blocks = oldBlocks
 	end 'write'
 
-	// orderChain puts the instructions of a chain of added ones, own + their index in f, next in order, each with its span:
-	// what replaces instruction k has the span of k, and what is appended to a block its own.
-	function orderChain(mutates self, f ir.IrFunction, head Count, own Count, replaces bool, k Count)
+	// orderChain puts the instructions of a chain of added ones, own + their index in f, next in order, each with its span
+	// and origin: what replaces instruction k of block b has the span of k, and what is appended to b its own. One made here,
+	// which has no origin, takes that of k where it replaces k and of b's terminator where it is appended; a copy or a moved
+	// instruction keeps its own.
+	function orderChain(mutates self, mutates f ir.IrFunction, head Count, own Count, replaces bool, k Count, b Count)
 		var link = head
 		while link != noChain 'extras'
 			let e = link - 1
-			order.push(sum(own, b: e))
+			let added = sum(own, b: e)
+			order.push(added)
 			if replaces 'replaced'
 				ir.keepSpan(laidSpans, f: f, k: k)
 			end 'replaced' else 'appended'
 				ir.addSpan(laidSpans, f: f, span: try extraSpans.get(e) otherwise panic("extraSpans: index out of range"))
 			end 'appended'
+			let origin = f.instrAt(k).origin() if replaces else f.blockAt(b).origin
+			if f.instrAt(added).origin() == ir.originUnmarked then f.instrAt(added).setOrigin(origin)
 			link = try extraNext.get(e) otherwise panic("extraNext: index out of range")
 		end 'extras'
 	end 'orderChain'

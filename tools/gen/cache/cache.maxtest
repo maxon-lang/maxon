@@ -218,9 +218,25 @@ test 'a stored record is written with its fields and its load at a place'
 	if not got.contains("static function cacheLoadAt(r table.CacheReader, at Count) returns Pair") then panic("a record of a fixed size has no load at a place: {got}")
 end 'a stored record is written with its fields and its load at a place'
 
+test 'a field of a low row is stored and read as the narrower type it names'
+	let src = "typealias Wide = bits(64)\ntype Facts\n\tvar held as Wide\nend 'Facts'"
+	let w = try worldOf(src) otherwise panic("{output.quoted(src)} is refused")
+	let got = try generatedLayer(w, rows: "root\tast\tFacts\nlow\tast.Facts.held\tByte\n", module: "ast") otherwise (error) 'refused'
+		panic("the low row is refused: {error.text()}")
+	end 'refused'
+	if not got.contains("w.word8(v.held as Word64)") then panic("the store does not keep the low byte: {got}")
+	if not got.contains("r.word8() as Wide") then panic("the load does not read a byte: {got}")
+	let again = try worldOf(src) otherwise panic("{output.quoted(src)} is refused")
+	let wide = try generatedLayer(again, rows: "root\tast\tFacts\nlow\tast.Facts.held\tWide\n", module: "ast") otherwise (error) 'same'
+		Expect.equal(error.text(), expected: "maxon-bin/driver/cache.tsv:2: ast.Facts.held is no unsigned integer wider than Wide, whose bytes a low row keeps of it")
+		return
+	end 'same'
+	panic("a low row of the field's own width is taken: {wide}")
+end 'a field of a low row is stored and read as the narrower type it names'
+
 test 'a row of no kind of the table is refused at its line'
 	let taken = try readTable("# a comment\nroots\tast\tFacts\n") otherwise (problem) 'refused'
-		Expect.equal(problem.text(), expected: "maxon-bin/driver/cache.tsv:2: \"roots\" is none of its column's words: write root, derived, digest, basis, only, keys, option, kept or part")
+		Expect.equal(problem.text(), expected: "maxon-bin/driver/cache.tsv:2: \"roots\" is none of its column's words: write root, derived, digest, basis, only, low, keys, option, kept or part")
 		return
 	end 'refused'
 	panic("a row of no kind is read, with {taken.roots.count()} roots")

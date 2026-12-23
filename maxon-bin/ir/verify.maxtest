@@ -1,7 +1,14 @@
-// bpProblems is what the verifier says of f as the optimizer leaves it.
+// bpProblems is what the verifier says of f as the optimizer leaves it, each of its blocks its own block of the source form.
 function bpProblems(p ast.Project, f IrFunction) returns ast.StringList
-	return verifyIr(p, tt: ast.TypeSlot.none(), reads: p.types, b: p.builtins, ft: ast.FuncSlot.none(), funcReads: p.funcs, f: f, optimized: true)
+	var left = f.clone()
+	markOrigins(left)
+	return originProblems(p, f: left)
 end 'bpProblems'
+
+// originProblems is what the verifier says of f as the optimizer leaves it, with the origins it has.
+function originProblems(p ast.Project, f IrFunction) returns ast.StringList
+	return verifyIr(p, tt: ast.TypeSlot.none(), reads: p.types, b: p.builtins, ft: ast.FuncSlot.none(), funcReads: p.funcs, f: f, optimized: true)
+end 'originProblems'
 
 // bpRefused requires the verifier to refuse the function, first for the reason fragment names.
 function bpRefused(label String, p ast.Project, f IrFunction, fragment String)
@@ -264,7 +271,8 @@ test 'the chunk of a loop in a function that lends its result lends nothing'
 	var p = irProject()
 	let datum = chunkOfLender(p, datum: true)
 	bpRefused("a datum", p: p, f: datum, fragment: "b0 returns %0, a datum, from a function that lends nothing")
-	let number = chunkOfLender(p, datum: false)
+	var number = chunkOfLender(p, datum: false)
+	markOrigins(number)
 	expectVerified("a number", p: p, f: number, optimized: true)
 end 'the chunk of a loop in a function that lends its result lends nothing'
 
@@ -583,3 +591,70 @@ test 'a take gives a value that may be owned, whole, out of a place at an addres
 	let number = takes(p, place: IrKind.kindScalar, src: IrKind.kindScalar, given: IrKind.kindScalar)
 	bpRefused("a number", p: p, f: number, fragment: "instruction 2 takes the scalar %1 out of a place, and only a value that may own something is moved")
 end 'a take gives a value that may be owned, whole, out of a place at an address'
+
+// A block that lost its origin would have E5001 accept a loop it is to refuse, so the verifier refuses one that names no
+// block of the source form and is none of the blocks that have none.
+test 'a block of optimized IR that lost its origin is refused'
+	var p = irProject()
+	var b = FnBuilder.new(interpFunction(p, name: "main", convs: convs0()), name: "main", paramCount: 1 as Count)
+	let param = b.loadedParam(0)
+	b.finish(newBranch(param, ifTrue: 1 as BlockID, ifFalse: 2 as BlockID))
+	b.finish(newTrap())
+	b.finish(newRet(param))
+	// An entry, and a trap, each have a shape that says why they have no origin.
+	b.f.blockAt(0).origin = originEntry
+	b.f.blockAt(1).origin = originTrap
+	expectOrigins("the blocks that have none", p: p, f: b.f, refused: "")
+	for lost in [originUnmarked, originEntry, originCheck, originEdge] 'lost'
+		b.f.blockAt(1).origin = lost
+		expectOrigins("origin {lost}", p: p, f: b.f, refused: "b1 names no block of the source form")
+	end 'lost'
+	b.f.blockAt(1).origin = originTrap
+	b.f.blockAt(0).origin = originTrap
+	expectOrigins("a branch called a trap", p: p, f: b.f, refused: "b0 names no block of the source form")
+end 'a block of optimized IR that lost its origin is refused'
+
+// Each point over the pool is counted by its instruction's origin, so the verifier refuses an instruction with none.
+test 'an instruction of optimized IR that has no origin is refused'
+	var p = irProject()
+	var b = FnBuilder.new(interpFunction(p, name: "main", convs: convs0()), name: "main", paramCount: 1 as Count)
+	let param = b.loadedParam(0)
+	b.finish(newRet(param))
+	expectOrigins("marked", p: p, f: b.f, refused: "")
+	b.f.instrAt(0).setOrigin(originUnmarked)
+	expectOrigins("an instruction without one", p: p, f: b.f, refused: "instruction 0 of b0, a {opcodeName(b.f.instrAt(0).op)}, has no origin")
+end 'an instruction of optimized IR that has no origin is refused'
+
+// expectOrigins requires the verifier to keep f as it is where refused is empty, and to refuse it for that reason otherwise.
+function expectOrigins(label String, p ast.Project, f IrFunction, refused String)
+	let problems = originProblems(p, f: f)
+	if refused == "" 'kept'
+		if problems.count() > 0 then panic("{label}: {problems.get(0)}")
+		return
+	end 'kept'
+	if problems.count() == 0 then panic("{label}: the verifier accepts it")
+	if not table.contains(problems.get(0), fragment: refused) then panic("{label}: the verifier says {problems.get(0)}")
+end 'expectOrigins'
+
+// The build cache stores a function's blocks with their origins, so one read from it has those it was written with. An
+// instruction's origin stays behind: a function read from the cache is never selected again.
+test 'a function read from the build cache keeps the origins of its blocks, and not of its instructions'
+	var b = FnBuilder.new(0 as ast.FuncID, name: "stored", paramCount: 0 as Count)
+	let param = b.loadedParam(0)
+	b.finish(newJump(1 as BlockID))
+	b.finish(newJump(2 as BlockID))
+	b.finish(newRet(param))
+	b.f.instrAt(0).setOrigin(originOfBlock(5))
+	b.f.blockAt(0).origin = originEntry
+	b.f.blockAt(1).origin = originOfBlock(7)
+	b.f.blockAt(2).origin = originTrap
+	var w = table.CacheWriter.new()
+	storeIrFunction(w, v: b.f)
+	var r = table.CacheReader.of(String.from(w.finish()))
+	let loaded = IrFunction.cacheLoad(r)
+	for at in 0 upto b.f.blocks.count() 'blocks'
+		if loaded.blockAt(at).origin != b.f.blockAt(at).origin then panic("cache: block {at} has origin {loaded.blockAt(at).origin}, not {b.f.blockAt(at).origin}")
+	end 'blocks'
+	if loaded.instrAt(0).origin() != originUnmarked then panic("cache: an instruction read back has origin {loaded.instrAt(0).origin()}")
+	if loaded.instrAt(0).sub() != b.f.instrAt(0).sub() then panic("cache: an instruction read back has sub {loaded.instrAt(0).sub()}, not {b.f.instrAt(0).sub()}")
+end 'a function read from the build cache keeps the origins of its blocks, and not of its instructions'

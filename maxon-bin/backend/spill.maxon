@@ -18,7 +18,8 @@
 //    its definition and reloaded for it: the convention passes it in memory whatever the program does, so it is no
 //    reason to refuse;
 // 6. the E5001 test: a point of a loop's hot path still over its class's whole pool is refused, unless the caller
-//    knows that the loop as the program wrote it fits (E5001 and the optimizations), which then goes on to 7;
+//    knows that the loop as the program wrote it fits (E5001 and the optimizations), which then goes on to 7; in a source
+//    form, only in a loop that holds code the optimized function was over in (HotLoops.test);
 // 7. at every point still over the registers free there (a call keeps only the callee-saved ones, a division or a
 //    variable shift fixes rax, rdx or rcx, and code outside hot loops may simply hold too many values), values are
 //    spilled by farthest next use, constants first; in a cold block, a value live across a call, or one its loop's hot
@@ -107,12 +108,14 @@ type SpillResult
 	var callSteps as Count
 	// analysisSteps counts the instructions the analyses of the rounds have read, so that a test can hold them to linear.
 	var analysisSteps as Count
+	// over is where the code of the points over their pools was written, of every hot loop, as HotLoops.trace finds it.
+	var over as OverOrigins
 	// victimSteps counts the members of the sweeps' sets and heaps read to pick victims, so that a test can hold them to
 	// linear.
 	var victimSteps as Count
 
 	static function new() returns SpillResult
-		return SpillResult{refusals: PressureRefusalList.create(0), stores: 0, reloads: 0, remats: 0, brackets: 0, rounds: 0, walkSteps: 0, liveSteps: 0, enterSteps: 0, callSteps: 0, analysisSteps: 0, victimSteps: 0}
+		return SpillResult{refusals: PressureRefusalList.create(0), over: OverOrigins.new(), stores: 0, reloads: 0, remats: 0, brackets: 0, rounds: 0, walkSteps: 0, liveSteps: 0, enterSteps: 0, callSteps: 0, analysisSteps: 0, victimSteps: 0}
 	end 'new'
 end 'SpillResult'
 
@@ -1579,13 +1582,48 @@ end 'runSlots'
 
 // HotLoops is what spilling does with a hot loop that still needs more registers than the target has after the tiers that
 // cost its hot path nothing.
-enum HotLoops
+union HotLoops
 	// refuse: refuse it (E5001), and spill the function on only where none is refused.
 	refuse
-	// test: refuse it, and spill the function no further either way: the caller only asks whether it fits.
-	test
+	// trace: as refuse, of a function whose spans hold where each instruction's code was written (selectFunction): give
+	// where the code over the pools was written (OverOrigins), and spill the function no further either way.
+	trace
+	// test: fn is the source form of a function whose optimized code was over its pools in the code over names. Refuse a loop
+	// that holds, itself and not in a loop inside it, some of that code, for that code's class, and no other; spill the
+	// function no further either way, since the caller only asks which of its loops fit.
+	test(over OverOrigins)
 	// spill: spill it as any other code, since the caller knows that the loop as the program wrote it fits.
 	spill
+
+	// asksOnly is whether the function is left as the test found it, to be written by nobody.
+	function asksOnly() returns bool
+		return match self 'rule'
+			test(_) gives true
+			trace gives true
+			refuse or
+			spill gives false
+		end 'rule'
+	end 'asksOnly'
+
+	// judges is whether a hot loop over its pool is looked for at all.
+	function judges() returns bool
+		return match self 'rule'
+			refuse or
+			trace gives true
+			test(_) gives true
+			spill gives false
+		end 'rule'
+	end 'judges'
+
+	// traces is whether the function's spans hold where each instruction's code was written.
+	function traces() returns bool
+		return match self 'rule'
+			trace gives true
+			test(_) gives false
+			refuse or
+			spill gives false
+		end 'rule'
+	end 'traces'
 end 'HotLoops'
 
 // spillFunction spills fn, which instruction selection made and prepareBlocks has not yet seen, refusing by rule its hot
@@ -1615,15 +1653,15 @@ function spillFunction(mutates fn MirFunction, mutates s Spiller, rule HotLoops)
 	sweepRounds(fn, s: s, relief: Relief.calls)
 	if fn.lengthened.count() > 0 then sweepRounds(fn, s: s, relief: Relief.lengthened)
 	sweepRounds(fn, s: s, relief: Relief.stacked)
-	if rule != HotLoops.spill 'test'
+	if rule.judges() 'test'
 		s.analyze(fn)
 		var over = BoolList.create(fn.blocks.count())
 		for b in 0 upto fn.blocks.count() 'over'
 			try over.set(b, value: s.graph.graph.reachedAt(b) and s.graph.isHot(b) and s.overPool(b)) otherwise panic("over: index out of range")
 		end 'over'
-		s.result.refusals = refuseHotLoops(fn, g: s.graph, lv: s.lv, scan: s.scan, over: over)
+		s.result.refusals = refuseHotLoops(fn, g: s.graph, lv: s.lv, scan: s.scan, over: over, rule: rule, found: s.result.over)
 	end 'test'
-	if s.result.refusals.count() == 0 and rule != HotLoops.test then sweepRounds(fn, s: s, relief: Relief.all)
+	if s.result.refusals.count() == 0 and not rule.asksOnly() then sweepRounds(fn, s: s, relief: Relief.all)
 	fn.spillSlots = s.slots
 	s.clock.lap(EmitPhase.spilling)
 	return exchange(s.result, value: SpillResult.new())

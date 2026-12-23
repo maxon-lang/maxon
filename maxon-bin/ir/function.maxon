@@ -107,6 +107,59 @@ end 'SwitchCase'
 
 export typealias CaseList = Array with SwitchCase
 
+// BlockOrigin is where code was written: a block of the function's source form (opt.sourceOf), or why it is none of them.
+// An instruction has one (Instr.origin) and so has a block, for its terminator. E5001 tells the loops of the two forms of a
+// function apart by the instructions' origins, so a pass that makes an instruction or a block gives it that of the code it
+// stands for: an origin lost accepts a loop that is to be refused.
+export typealias BlockOrigin = int(-5 to 2147483647)
+
+// originUnmarked is the origin of all code before the source form is finished, and of none after.
+export let originUnmarked = -1 as BlockOrigin
+
+// originEntry, originTrap, originCheck and originEdge are the origins of the blocks that hold no code the program wrote: an
+// entry that only jumps on (the one given to a loop at a function's start, and a machine prologue), a trap the expansion adds,
+// the path a check of --sanitize fails into, and a machine block that only carries an edge. The verifier holds each of the
+// first three to its shape, and refuses the last, which the IR has none of.
+export let originEntry = -2 as BlockOrigin
+
+export let originTrap = -3 as BlockOrigin
+
+export let originCheck = -4 as BlockOrigin
+
+export let originEdge = -5 as BlockOrigin
+
+// originOfBlock is the origin of the code that block b of a source form holds.
+export function originOfBlock(b Count) returns BlockOrigin
+	return try b as BlockOrigin otherwise panic("ir: a function has more blocks than an origin can name")
+end 'originOfBlock'
+
+// markOrigins gives each block of f, a source form, and of its bodies, and each instruction in it, that block as origin.
+export function markOrigins(mutates f IrFunction)
+	for b in 0 upto f.blocks.count() 'blocks'
+		let origin = originOfBlock(b)
+		f.blockAt(b).origin = origin
+		for k in f.blockAt(b).first upto f.blockAt(b).endAt 'instrs'
+			f.instrAt(k).setOrigin(origin)
+		end 'instrs'
+	end 'blocks'
+	for i in 0 upto f.bodies.count() 'bodies'
+		markOrigins(f.bodies.get(i))
+	end 'bodies'
+end 'markOrigins'
+
+// putInstr makes the instruction k of f x, which stands for it: it keeps the span and the origin of k.
+export function putInstr(mutates f IrFunction, k Count, consumes x Instr)
+	var put = x
+	put.setOrigin(f.instrAt(k).origin())
+	try f.instrs.set(k, value: put) otherwise panic("ir: an instruction past the function's")
+end 'putInstr'
+
+// sourceBlockOf is the block of the source form that origin names, or none for a block that has none.
+export function sourceBlockOf(origin BlockOrigin) returns Option with Count
+	if origin < 0 then return Option.none
+	return Option.some(origin as Count)
+end 'sourceBlockOf'
+
 // Block is a run of instructions, instrs[first] up to but not including instrs[endAt], of its function, and how it ends. Its
 // parameters are blockParams[params] on, paramCount of them: registers that every edge into the block sets, all at once,
 // from the arguments it passes.
@@ -116,9 +169,10 @@ export type Block
 	export var params as Count
 	export var paramCount as Count
 	export var term as Term
+	export var origin as BlockOrigin
 
-	export static function make(first Count, endAt Count, params Count, paramCount Count, consumes term Term) returns Block
-		return Block{first: first, endAt: endAt, params: params, paramCount: paramCount, term: term}
+	export static function make(first Count, endAt Count, params Count, paramCount Count, consumes term Term, origin BlockOrigin) returns Block
+		return Block{first: first, endAt: endAt, params: params, paramCount: paramCount, term: term, origin: origin}
 	end 'make'
 end 'Block'
 

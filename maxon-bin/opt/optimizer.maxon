@@ -1,8 +1,9 @@
 // The optimizer's passes in the order a native build runs them, in two parts on either side of the source form of a
 // function (sourceOf), the IR it has between them, which holds no more values at once than the program as written: a pass
-// before it never makes an instruction hold more values at once than the code it replaces, and a pass after it may. The
-// backend tests the source form's loops where a hot loop of the optimized IR does not fit, since E5001 is whether the
-// program's own loop fits, and compiles the optimized IR either way (docs/COMPILER.md, "E5001 and the optimizations").
+// before it never makes an instruction hold more values at once than the code it replaces, and a pass after it may. Where a
+// hot loop of the optimized IR does not fit, the backend tests the source form's loops that hold the same code, which each
+// block's origin tells (ir.BlockOrigin), since E5001 is whether a loop of the program fits in neither form; it compiles the
+// optimized IR either way (docs/COMPILER.md, "E5001 and the optimizations").
 //
 // Before the source form, on each function (optimizeFunction): SSA construction, jump threading (thread.maxon), then the
 // fold pass with the rules of generic.rules.
@@ -154,13 +155,16 @@ export function optimizeModule(mutates o Optimizer, mutates fns ir.IrFunctionLis
 	end 'each'
 end 'optimizeModule'
 
-// optimizeFunction runs the passes before the source form on f.
+// optimizeFunction runs the passes before the source form on f, and gives each block its origin (ir.markOrigins), which
+// has to be last: a pass that changed the blocks past it, before the source form ends, would have the two forms of a
+// function number them apart.
 function optimizeFunction(mutates o Optimizer, mutates f ir.IrFunction)
 	// The copies of expanded functions that mutate a local reach it through its address, as the inliner's copies do, and
 	// SSA construction leaves a slot whose address is taken in the frame.
 	if o.addrs.promote(f) then o.checked(f, phase: OptPhase.slotAddresses)
 	construct(o, f: f)
 	threadAndFold(o, f: f, raises: false)
+	ir.markOrigins(f)
 end 'optimizeFunction'
 
 // construct puts f in SSA form again, after a pass left slots that it may keep in registers.

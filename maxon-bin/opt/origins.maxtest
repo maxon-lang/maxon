@@ -1,0 +1,190 @@
+// The origins (ir.BlockOrigin) that the passes past the source form keep, which E5001 tells the loops of a function's two
+// forms apart by: each instruction keeps the origin of the code that wrote it wherever a pass moves it, and a block keeps
+// one for its terminator.
+
+// expectOrigin requires block of f to hold code of the source block from.
+function expectOrigin(f ir.IrFunction, block Count, from Count, label String)
+	let origin = f.blockAt(block).origin
+	if origin != ir.originOfBlock(from) then panic("{label}: block {block} has origin {origin}, not that of block {from}")
+end 'expectOrigin'
+
+// expectCodeOf requires the instruction of f that defines r to be code of the source block from.
+function expectCodeOf(f ir.IrFunction, r ir.Reg, from Count, label String)
+	let (_, k) = definingPlace(f, r: r)
+	let origin = f.instrAt(k).origin()
+	if origin != ir.originOfBlock(from) then panic("{label}: the instruction has origin {origin}, not that of block {from}")
+end 'expectCodeOf'
+
+// invariantLoop makes the block at header a loop entered from the block at from, whose body adds to its parameter a sum
+// that the loop does not change, and gives the parameter and that sum.
+function invariantLoop(mutates c Counting, from Count, header Count, body Count, exit Count) returns (ir.Reg, ir.Reg)
+	let i = c.loop(from, header: header, body: body, exit: exit, start: c.zero)
+	let step = c.added(body, left: c.ten, right: c.ten)
+	let next = c.added(body, left: i, right: step)
+	c.jump(body, to: header, args: ir.regs1(next))
+	return (i, step)
+end 'invariantLoop'
+
+// hoisted runs code motion on f, which it requires to move something and to add made blocks, and gives the block that
+// now defines r.
+function hoisted(mutates f ir.IrFunction, c Counting, r ir.Reg, made Count) returns Count
+	let before = f.blocks.count()
+	var licm = Licm.new()
+	if not licm.hoist(f, analysis: c.analysis, facts: c.facts) then panic("licm: nothing moved out of the loop")
+	if f.blocks.count() != sum(before, b: made) then panic("licm: {f.blocks.count()} blocks, not {made} more than {before}")
+	let (block, _) = definingPlace(f, r: r)
+	return block
+end 'hoisted'
+
+test 'the source form numbers each block by itself, each instruction with it, and each block of a body by itself'
+	var b = ir.FnBuilder.new(0 as ast.FuncID, name: "outer", paramCount: 0)
+	let seven = b.constant(7)
+	b.finish(ir.newJump(1 as ir.BlockID))
+	b.finish(ir.newRet(seven))
+	var inner = ir.FnBuilder.new(0 as ast.FuncID, name: "inner", paramCount: 0)
+	inner.finish(ir.newJump(1 as ir.BlockID))
+	inner.finish(ir.newRet(ir.noReg))
+	b.f.bodies.push(inner.f.clone())
+	for i in 0 upto b.f.blocks.count() 'unmark'
+		b.f.blockAt(i).origin = ir.originUnmarked
+	end 'unmark'
+	b.f.instrAt(0).setOrigin(ir.originUnmarked)
+	b.f.bodyAt(0).blockAt(1).origin = ir.originUnmarked
+	ir.markOrigins(b.f)
+	expectOrigin(b.f, block: 1, from: 1, label: "the function")
+	expectCodeOf(b.f, r: seven, from: 0, label: "the function's instruction")
+	expectOrigin(b.f.bodyAt(0), block: 1, from: 1, label: "its body")
+end 'the source form numbers each block by itself, each instruction with it, and each block of a body by itself'
+
+test 'each copy of an unrolled body is code of the body'
+	var loop = TwiceLoop.open()
+	let body = ir.blockIndex(loop.body)
+	_ = countPlus(loop, right: loop.x)
+	let x = loop.x
+	let f = loop.unrolled()
+	let copies = addsOfRight(f, right: x)
+	if copies.count() < 2 then panic("unroll: {copies.count()} copies of the body, not one for each trip")
+	for added in copies 'copies'
+		expectCodeOf(f, r: added, from: body, label: "a copy of the body")
+	end 'copies'
+end 'each copy of an unrolled body is code of the body'
+
+test 'the preheader of a rotated loop is code of the loop it enters, and what is hoisted into it of the block that wrote it'
+	var p = ir.irProject()
+	var c = Counting.open(p, count: 4)
+	let (i, step) = invariantLoop(c, from: 0, header: 1, body: 2, exit: 3)
+	var f = c.found(3, result: i)
+	ir.markOrigins(f)
+	rotatedLoops(p, f: f, analysis: c.analysis, facts: c.facts, count: 1)
+	c.analysis.dominators(f)
+	c.facts.find(f, flow: c.analysis.flow)
+	let preheader = hoisted(f, c: c, r: step, made: 1)
+	let body = ir.blockIndex(ir.jumpTarget(f.blockAt(preheader).term))
+	expectOrigin(f, block: preheader, from: 2, label: "the preheader")
+	expectOrigin(f, block: body, from: 2, label: "the rotated body")
+	expectCodeOf(f, r: step, from: 2, label: "what was hoisted")
+end 'the preheader of a rotated loop is code of the loop it enters, and what is hoisted into it of the block that wrote it'
+
+test 'a preheader entered from two blocks is code of the header, whichever block entered it'
+	var p = ir.irProject()
+	var c = Counting.open(p, count: 7)
+	c.below(0, value: c.one, body: 1, exit: 2)
+	c.jump(1, to: 3, args: ir.RegList.create(0))
+	c.jump(2, to: 3, args: ir.RegList.create(0))
+	let (i, step) = invariantLoop(c, from: 3, header: 4, body: 5, exit: 6)
+	var f = c.found(6, result: i)
+	ir.markOrigins(f)
+	// The loop has a preheader already, so no block is made.
+	let preheader = hoisted(f, c: c, r: step, made: 0)
+	expectOrigin(f, block: preheader, from: 4, label: "the preheader")
+	expectCodeOf(f, r: step, from: 5, label: "what was hoisted")
+end 'a preheader entered from two blocks is code of the header, whichever block entered it'
+
+test 'two equal computations written in different blocks still merge into the first, which keeps its origin'
+	var p = ir.irProject()
+	var c = Counting.open(p, count: 2)
+	let first = c.added(0, left: c.ten, right: c.one)
+	c.jump(0, to: 1, args: ir.RegList.create(0))
+	let second = c.added(1, left: c.ten, right: c.one)
+	let sum = c.added(1, left: first, right: second)
+	var f = c.found(1, result: sum)
+	ir.markOrigins(f)
+	_ = eliminated(f)
+	let kept = addsOfRight(f, right: c.one).count()
+	if kept != 1 then panic("cse: {kept} sums of ten and one, not one")
+	expectCodeOf(f, r: first, from: 0, label: "the sum that is left")
+end 'two equal computations written in different blocks still merge into the first, which keeps its origin'
+
+test 'an inlined callee is code of the call that holds it, and what follows the call keeps its own'
+	// The callee: an entry, the header of its loop, the body and the exit.
+	var callee = ir.FnBuilder.new(1 as ast.FuncID, name: "looping", paramCount: 1)
+	let param = callee.loadedParam(0)
+	callee.finish(ir.newJump(1 as ir.BlockID))
+	callee.finish(ir.newBranch(param, ifTrue: 2 as ir.BlockID, ifFalse: 3 as ir.BlockID))
+	_ = callee.constant(9)
+	callee.finish(ir.newJump(1 as ir.BlockID))
+	callee.finish(ir.newRet(param))
+	// The caller calls it in its second block, which the fold has merged the call into from another block.
+	var caller = ir.FnBuilder.new(0 as ast.FuncID, name: "calling", paramCount: 0)
+	let argument = caller.constant(1)
+	caller.finish(ir.newJump(1 as ir.BlockID))
+	let result = caller.call(1 as ast.FuncID, args: ir.regs1(argument), errReg: ir.noReg)
+	let after = caller.constant(2)
+	caller.finish(ir.newRet(result))
+	var f = caller.f.clone()
+	let merged = ir.originOfBlock(7)
+	for k in f.blockAt(1).first upto f.blockAt(1).endAt 'call'
+		if f.instrAt(k).op == ir.Opcode.opCall then f.instrAt(k).setOrigin(merged)
+	end 'call'
+	var inliner = Inliner.new()
+	inliner.splicer.begin(f)
+	for b in 0 upto inliner.splicer.ownBlocks 'blocks'
+		let term = f.blockAt(b).term.clone()
+		inliner.splicer.startOwn(f, b: b)
+		for k in f.blockAt(b).first upto f.blockAt(b).endAt 'instrs'
+			if f.instrAt(k).op != ir.Opcode.opCall 'kept'
+				inliner.splicer.push(f.instrAt(k).clone(), span: ir.noSpan)
+				continue 'instrs'
+			end 'kept'
+			let call = f.instrAt(k).clone()
+			inliner.splice(f, call: call, callee: callee.f, span: ir.noSpan)
+		end 'instrs'
+		inliner.splicer.endBlock(f, t: term)
+	end 'blocks'
+	inliner.splicer.finish(f)
+	// The two blocks of the caller, a copy of each of the callee's four, and the block after the call.
+	if f.blocks.count() != 7 then panic("splice: {f.blocks.count()} blocks, not seven")
+	expectCodeOf(f, r: argument, from: 0, label: "what comes before the call")
+	expectCodeOf(f, r: after, from: 1, label: "what follows the call")
+	var copied = 0 as Count
+	for b in 0 upto f.blocks.count() 'blocks'
+		let (own, _) = definingPlace(f, r: after)
+		let from = 0 as Count if b == 0 else 1 as Count if b == own else 7 as Count
+		expectOrigin(f, block: b, from: from, label: "a block's terminator")
+		for k in f.blockAt(b).first upto f.blockAt(b).endAt 'instrs'
+			if f.instrAt(k).origin() == merged then copied = copied + 1
+		end 'instrs'
+	end 'blocks'
+	if copied != 1 then panic("splice: {copied} instructions are code of the call, not the one the callee has")
+end 'an inlined callee is code of the call that holds it, and what follows the call keeps its own'
+
+test 'a run of blocks the fold merges keeps the origin of each instruction, and takes that of its last block for the terminator'
+	var p = ir.irProject()
+	var c = Counting.open(p, count: 4)
+	// The entry branches to a run of two blocks and to the exit.
+	let param = c.bp.loadedParam(c.block(0), param: 0)
+	c.below(0, value: param, body: 1, exit: 3)
+	let early = c.added(1, left: param, right: param)
+	c.jump(1, to: 2, args: ir.RegList.create(0))
+	let sum = c.added(2, left: early, right: param)
+	c.bp.b.terminate(c.block(2), t: ir.newRet(sum))
+	var f = c.found(3, result: param)
+	ir.markOrigins(f)
+	var fold = Fold.new()
+	fold.foldFunction(f, raises: true)
+	if f.blocks.count() != 3 then panic("fold: {f.blocks.count()} blocks, not the three of the merged run")
+	let (block, _) = definingPlace(f, r: sum)
+	expectCodeOf(f, r: early, from: 1, label: "what the first block wrote")
+	expectCodeOf(f, r: sum, from: 2, label: "what the last block wrote")
+	expectOrigin(f, block: block, from: 2, label: "the merged run's terminator")
+end 'a run of blocks the fold merges keeps the origin of each instruction, and takes that of its last block for the terminator'

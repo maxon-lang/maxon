@@ -303,7 +303,7 @@ export type Ssa
 		end 'fails'
 		let moved = ir.blockOf(f.blocks.count())
 		let first = f.blockAt(0).first
-		let old = exchange(f.blockAt(0), value: ir.Block.make(first, endAt: first, params: 0, paramCount: 0, term: ir.newJump(moved)))
+		let old = exchange(f.blockAt(0), value: ir.Block.make(first, endAt: first, params: 0, paramCount: 0, term: ir.newJump(moved), origin: ir.originEntry))
 		f.blocks.push(old)
 		ir.moveAnchors(f, from: 0, to: ir.blockIndex(moved))
 		retargetFrom = 0 as ir.BlockID
@@ -824,7 +824,7 @@ export type Ssa
 			end 'empty'
 			// A dropslot's type is the index that a drop takes, in the same field.
 			let ty = f.instrAt(k).c
-			_ = exchange(f.instrAt(k), value: ir.newDrop(value, ty: ty, shell: false))
+			ir.putInstr(f, k: k, x: ir.newDrop(value, ty: ty, shell: false))
 			self.set(v, r: knownEmpty)
 		end 'drop' else if op == ir.Opcode.opSlotAddr 'address'
 			panic("opt: a slot whose address is taken was promoted")
@@ -1001,10 +1001,13 @@ function askedSlot(f ir.IrFunction, i Count) returns Count
 	return f.debugAt(f.debugAt(i).binding).slot if f.debugAt(i).reg == ir.noReg else ir.noBinding
 end 'askedSlot'
 
-// placeZero adds the instruction that puts 0 in r after f's instructions, and lists it next in order among those that stay.
+// placeZero adds the instruction that puts 0 in r after f's instructions, and lists it next in order among those that
+// stay, at the start of the entry, whose code it is.
 function placeZero(mutates order Array with Count, mutates spans ir.SpanList, mutates f ir.IrFunction, r ir.Reg)
 	order.push(f.instrs.count())
-	f.instrs.push(ir.newConst(r, value: 0))
+	var zero = ir.newConst(r, value: 0)
+	zero.setOrigin(f.blockAt(0).origin)
+	f.instrs.push(zero)
 	ir.addSpan(spans, f: f, span: ir.noSpan)
 end 'placeZero'
 

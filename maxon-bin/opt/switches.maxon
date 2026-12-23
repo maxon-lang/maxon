@@ -178,8 +178,10 @@ export type Switches
 	var runs as SwitchRuns
 	var regs as ir.RegList
 	var none as ir.RegList
-	// before is the block that the blocks the lowering adds are laid out before.
+	// before is the block that the blocks the lowering adds are laid out before, and origin that of the block being lowered,
+	// whose code they are.
 	var before as Count
+	var origin as ir.BlockOrigin
 	// counters are the blocks of the chain being lowered past its first that hold counters (ir.isCounter), in its order; and
 	// the edges whose paths count them that the lowering made a block for, and those blocks.
 	var counters as Array with Count
@@ -203,7 +205,7 @@ export type Switches
 	var listed as Array with Count
 
 	export static function new() returns Switches
-		return Switches{editor: Editor.new(), reads: Array.create(0), definedAt: Array.create(0), isConst: Array.create(0), constant: ir.WordList.create(0), entries: Array.create(0), pure: Array.create(0), inner: Array.create(0), testsReg: Array.create(0), value: ir.noReg, arms: SwitchEdges.create(0), pool: ir.RegList.create(0), fallback: SwitchEdge.make(ir.noBlock, start: 0, count: 0), caseValue: ir.WordList.create(0), caseArm: Array.create(0), order: Array.create(0), scratch: Array.create(0), runs: SwitchRuns.create(0), regs: ir.RegList.create(0), none: ir.RegList.create(0), before: 0, counters: Array.create(0), countedEdges: SwitchEdges.create(0), countedBlocks: Array.create(0), chain: Array.create(0), anchors: ir.PastAnchors.new(), heldEntry: Array.create(0), heldSlot: Array.create(0), outs: Array.create(0), yieldBody: ir.noBlock, outcomeArm: Array.create(0), armOutcomes: Array.create(0), armRan: Array.create(0), listed: Array.create(0)}
+		return Switches{editor: Editor.new(), reads: Array.create(0), definedAt: Array.create(0), isConst: Array.create(0), constant: ir.WordList.create(0), entries: Array.create(0), pure: Array.create(0), inner: Array.create(0), testsReg: Array.create(0), value: ir.noReg, arms: SwitchEdges.create(0), pool: ir.RegList.create(0), fallback: SwitchEdge.make(ir.noBlock, start: 0, count: 0), caseValue: ir.WordList.create(0), caseArm: Array.create(0), order: Array.create(0), scratch: Array.create(0), runs: SwitchRuns.create(0), regs: ir.RegList.create(0), none: ir.RegList.create(0), before: 0, origin: ir.originUnmarked, counters: Array.create(0), countedEdges: SwitchEdges.create(0), countedBlocks: Array.create(0), chain: Array.create(0), anchors: ir.PastAnchors.new(), heldEntry: Array.create(0), heldSlot: Array.create(0), outs: Array.create(0), yieldBody: ir.noBlock, outcomeArm: Array.create(0), armOutcomes: Array.create(0), armRan: Array.create(0), listed: Array.create(0)}
 	end 'new'
 
 	// lower lowers the chains and the switches of f. f is in SSA form, and is left as the edit makes it, with no fold after:
@@ -219,6 +221,7 @@ export type Switches
 			if table.itemAt(inner, at: b) then continue 'blocks'
 			if not self.collect(f, head: b) then continue 'blocks'
 			self.before = b
+			self.origin = f.blockAt(b).origin
 			if table.successor(b) < original then self.before = table.successor(b)
 			let tested = self.testOf(f, head: b)
 			if f.keepsSpans then self.holdEdges(f, head: b)
@@ -953,7 +956,7 @@ export type Switches
 			if self.sameEdge(countedEdges.get(i), other: e) then return plainEdge(table.itemAt(countedBlocks, at: i))
 		end 'made'
 		let start = self.pushArgs(f, e: e)
-		let b = editor.addBlock(f, before: before, params: none, start: 0, count: 0, t: ir.newJumpWith(e.target, argsStart: start, argsCount: ir.indexOf(e.count)))
+		let b = editor.addBlock(f, before: before, params: none, start: 0, count: 0, t: ir.newJumpWith(e.target, argsStart: start, argsCount: ir.indexOf(e.count)), origin: origin)
 		for i in 0 upto e.counted 'counters'
 			editor.appendCounters(f, from: table.itemAt(counters, at: i), into: b)
 		end 'counters'
@@ -992,7 +995,7 @@ export type Switches
 
 	// newBlock adds a block, laid out before the one the lowering is for, which the caller ends.
 	function newBlock(mutates self, mutates f ir.IrFunction) returns Count
-		return editor.addBlock(f, before: before, params: none, start: 0, count: 0, t: ir.newTrap())
+		return editor.addBlock(f, before: before, params: none, start: 0, count: 0, t: ir.newTrap(), origin: origin)
 	end 'newBlock'
 end 'Switches'
 

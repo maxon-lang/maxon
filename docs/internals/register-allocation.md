@@ -25,8 +25,8 @@ For each function, `selectFunction` (`maxon-bin/backend/isel.maxon`) runs:
      edges and multi-successor edges with arguments, inserts loop preheaders, computes loop depths and cold
      blocks in `liveness.maxon`) -> `paramsToMemory` -> `loopTier` -> `sweepRounds` (`constants`, `calls`,
      `lengthened` when `fn.lengthened` is non-empty, and `stacked`) -> `E5001` hot-loop check (`refuseHotLoops`,
-     when `rule != HotLoops.spill`) -> `sweepRounds(all)` (when unrefused and `rule != HotLoops.test`) -> sets
-     `fn.spillSlots`.
+     when `rule != HotLoops.spill`) -> `sweepRounds(all)` (when unrefused and `rule` asks for more than the
+     verdict, which `HotLoops.test` and `HotLoops.trace` do not) -> sets `fn.spillSlots`.
    - **Pressure verification (`--verify-ir`):** `verifyPressureUnder` (`maxon-bin/backend/pressure.maxon`).
    - **Colouring (`colourFunction`, `maxon-bin/backend/regalloc.maxon`):** `s.analyze` -> `c.start` ->
      `c.findHints` -> `c.survey` -> `c.sweepBlock` in RPO -> `c.rewrite` (physical rewrite + parallel-copy
@@ -68,11 +68,17 @@ arm64, and Linux syscall conventions (`rax` on x64, `x8` on arm64) for kernel ca
   the preheader of enclosing loops containing neither cut nor definition, so values idle across a loop add no
   spill traffic inside the loop body.
 - **Rule 3 (`E5001` hot-loop refusal).** `E5001` (`ErrRegisterPressure`, `maxon-bin/diag/codes.tsv`) is
-  reported only when a hot loop's live working set exceeds the target's full pool of one register class.
+  decided for each loop and register class: a hot loop is refused only where its own code is over the target's
+  full pool of the class in the optimized form and in the source form (the rule, and the origins that tell one
+  loop's code in the two forms, are in `docs/COMPILER.md`, "E5001 and the optimizations"). A point counts only where
+  the program does work (`isProgramWork`): spilling's stores, reloads and restores, copies, constants, unconditional
+  jumps and coverage counters only keep or pass on values, which count where an instruction of the program needs them.
   `refuseHotLoops` (`maxon-bin/backend/pressure.maxon`) groups copy-connected values into `websOf`, greedily
   removes webs reducing excess most (ties broken by fewest `readsInLoop`), and formats `PressureRefusal` at
-  the function's declaration. `selectOrRefuse` (`isel.maxon`) re-tests the unoptimized IR if an optimized hot
-  loop triggers `E5001`, so optimization-induced pressure spills instead of refusing compilation.
+  the function's declaration. Where a hot loop of the optimized IR is over, `selectOrRefuse` (`isel.maxon`) selects
+  it once more with each instruction's origin (`HotLoops.trace`) and tests the source form, giving it the source
+  blocks of the code that was over (`HotLoops.test`), so that it judges the loops that hold that code and no other;
+  where it refuses none, the optimized function is spilled as any other code.
   A value that only waits to be stored as a stacked argument is not part of the working set: at a point of a hot
   block over its pool, `Relief.stacked` splits each value defined inside the loop whose every hot use still ahead,
   one that a path from the point reaches with no edge back, puts it in an argument that the call's convention
@@ -89,7 +95,7 @@ arm64, and Linux syscall conventions (`rax` on x64, `x8` on arm64) for kernel ca
 
 `spillFunction` (`maxon-bin/backend/spill.maxon`) runs up to seven ordered stages (`loopTier`, `Relief.constants`,
 `Relief.calls`, `Relief.lengthened` when `fn.lengthened` is non-empty, `Relief.stacked`, `refuseHotLoops` when
-`rule != HotLoops.spill`, and `Relief.all` when unrefused and `rule != HotLoops.test`) with dirty-block
+`rule != HotLoops.spill`, and `Relief.all` when unrefused and the verdict alone is not asked) with dirty-block
 skipping and a safety cap `roundLimit(fn) = fn.blocks.count() + 64`. Victims are ranked by tier
 (`tierConstant`, `tierStored`, `tierPlain`, `tierHotInLoop`), breaking ties by farthest next use.
 
