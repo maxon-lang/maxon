@@ -1947,7 +1947,8 @@ end 'main'
   what it calls. A call that names no instance, from a function holding none to hand on, is **E3162** when
   the static needs an argument that nothing gives (below), and **E2015** when it needs the count.
 - A generic type whose methods reach an instance of itself through an ever-growing type argument
-  (`Node with (Pair with T)` inside `Node`) has no finite set of instances, and is **E2015**. So is a method
+  (`Node with (Pair with T)` inside `Node`) has no finite set of instances, and is **E3906** at the call that asks for one nested more
+  than 16 levels deep. So is a method
   that widens such an instance to an interface (`Gen with T` returned as a `Sink` inside `type Wrap uses T`)
   when the instance's methods reach the enclosing type again: give the type argument a concrete type, or pass
   the value it wraps as a type parameter of its own.
@@ -3718,10 +3719,10 @@ called `f(b: 2)` or `f(5, b: 2)`.
 
 A default is built by the code that leaves it out, so a default cannot need itself: one that omits its own
 argument (`function a(x Num = a())`), two that omit each other, or a field default that builds a record or
-reads a constant which needs that field's default again, is **E2012**, reported at the cycle's first
-default. Passing a value breaks the cycle, so `function a(x Num = a(1))` compiles. A default that no
+reads a constant which needs that field's default again, is **E2012**, reported at the default of the cycle
+whose name (`a.x`, `Type.field`) is the least. Passing a value breaks the cycle, so `function a(x Num = a(1))` compiles. A default that no
 compiled call leaves out is never built. A generic type's default that calls itself on an ever deeper type
-argument is **E2015**.
+argument is **E3906**.
 
 What a default makes ends with the statement of the call, as an argument made there does. A call that gives a place or an
 iterator out of a defaulted argument can be read in its own statement (`print("{longest().count()}\n")`), and binding, returning or

@@ -1,0 +1,59 @@
+// SiteHolder is the declaration that a place in a module stands in, as an order that hangs on no module and no declaration's place
+// names it: its declared name, a member's after its type's, and how many calls it writes before that place.
+export type SiteHolder
+	export var name as String
+	export var calls as Count
+	var declared as NodeID
+	var start as diag.U32
+
+	static function none() returns Self
+		return Self{name: "", calls: 0, declared: 0 as NodeID, start: 0}
+	end 'none'
+
+	// hold makes the declaration at node, a member of owner where that is not empty, the holder of the place at offset where it starts
+	// nearer before it than the holder does.
+	function hold(mutates self, t Tree, node NodeID, owner String, declaredName String, offset diag.U32)
+		let at = t.startOf(node)
+		if at > offset or (declared != 0 and at < start) then return
+		declared = node
+		start = at
+		self.name = declaredName.clone() if owner == "" else nestedAliasName(owner, name: declaredName)
+	end 'hold'
+
+	function holdMethods(mutates self, t Tree, owner String, methods FuncDeclList, statics ConstDeclList, offset diag.U32)
+		for method in methods 'methods'
+			hold(t, node: method.id, owner: owner, declaredName: method.name, offset: offset)
+		end 'methods'
+		for member in statics 'statics'
+			hold(t, node: member.id, owner: owner, declaredName: member.name, offset: offset)
+		end 'statics'
+	end 'holdMethods'
+end 'SiteHolder'
+
+// siteHolder is the declaration of m that the place at offset stands in.
+export function siteHolder(m Module, offset diag.U32) returns SiteHolder
+	var holder = SiteHolder.none()
+	for d in m.decls 'decls'
+		// A static let of a declaration's body is listed as one of its own too (syntax.staticMemberDecls).
+		if not isNestedAlias(d.name()) then holder.hold(m.tree, node: d.nodeID(), owner: "", declaredName: d.name(), offset: offset)
+		for held in memberCodeOf(d) 'members'
+			holder.hold(m.tree, node: held.declared, owner: d.name(), declaredName: held.name, offset: offset)
+		end 'members'
+		match d 'decl'
+			typeDecl(v) then holder.holdMethods(m.tree, owner: v.name, methods: v.methods, statics: v.statics, offset: offset)
+			enumDecl(v) then holder.holdMethods(m.tree, owner: v.name, methods: v.methods, statics: v.statics, offset: offset)
+			unionDecl(v) then holder.holdMethods(m.tree, owner: v.name, methods: v.methods, statics: v.statics, offset: offset)
+			extensionDecl(v) then holder.holdMethods(m.tree, owner: extendedTypeName(m.tree, xd: v), methods: v.methods, statics: v.statics, offset: offset)
+			funcDecl or
+			constDecl or
+			aliasDecl or
+			interfaceDecl then continue 'decls'
+		end 'decl'
+	end 'decls'
+	for n in table.successor(holder.declared as Count) upto m.tree.records.count() 'nodes'
+		let kind = m.tree.kindOf(nodeOf(n))
+		if isDeclarationKind(kind) then break 'nodes'
+		if kind == NodeKind.callExpr and m.tree.startOf(nodeOf(n)) < offset then holder.calls = table.successor(holder.calls)
+	end 'nodes'
+	return holder
+end 'siteHolder'

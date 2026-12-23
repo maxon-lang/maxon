@@ -366,16 +366,16 @@ end 'policyMethodOf'
 
 // noteServiceRuns notes what the call info at site runs besides the function it names, where it acts on a service or spawns
 // one: a send, the methods of its type's generic policies; a post, the handlers that the posted message may run; and any of
-// them, the finish of a generic service's state. It says whether the instances they need are finite.
-function noteServiceRuns(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, info ast.CallInfo, bindParams ast.TypeIDList, bindArgs ast.TypeIDList, mutates found InstanceSet, mutates errs diag.ErrorList) returns bool
+// them, the finish of a generic service's state.
+function noteServiceRuns(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, info ast.CallInfo, bindParams ast.TypeIDList, bindArgs ast.TypeIDList, mutates found InstanceSet, mutates errs diag.ErrorList)
 	let written = actedOn(p, ms: ms, module: module, site: site, info: info, bindParams: bindParams, bindArgs: bindArgs)
-	if written == ast.noType then return true
+	if written == ast.noType then return
 	let acted = ast.substituteType(ms.types, reads: p.types, t: written, params: bindParams, args: bindArgs)
 	let stateTy = holderOf(p, ms: ms, t: acted)
 	let source = TypeSource.value(written)
-	if info.kind == ast.CallKind.callSend and not notePolicies(p, ms: ms, module: module, site: site, handler: info.fn, stateTy: stateTy, found: found, errs: errs) then return false
-	if info.intrinsic == ast.Intrinsic.intrServicePost and not notePostedHandlers(p, ms: ms, module: module, site: site, stateTy: stateTy, source: source, found: found, errs: errs) then return false
-	return noteStateFinish(p, ms: ms, module: module, site: site, stateTy: stateTy, source: source, found: found, errs: errs)
+	if info.kind == ast.CallKind.callSend then notePolicies(p, ms: ms, module: module, site: site, handler: info.fn, stateTy: stateTy, found: found, errs: errs)
+	if info.intrinsic == ast.Intrinsic.intrServicePost then notePostedHandlers(p, ms: ms, module: module, site: site, stateTy: stateTy, source: source, found: found, errs: errs)
+	noteStateFinish(p, ms: ms, module: module, site: site, stateTy: stateTy, source: source, found: found, errs: errs)
 end 'noteServiceRuns'
 
 // actedOn is the type, as the code writes it, of what the call info at site acts on a service through: the state type of the
@@ -392,31 +392,34 @@ end 'actedOn'
 
 // noteStateFinish notes the instance of the finish of the state type stateTy of a generic service, which the code that spawns,
 // stops or runs a message of the service calls or registers. The use at site has the state's type arguments by source.
-function noteStateFinish(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, stateTy ast.TypeID, source TypeSource, mutates found InstanceSet, mutates errs diag.ErrorList) returns bool
-	if ast.typeEntry(ms.types, reads: p.types, t: stateTy).typeArgs.count() == 0 then return true
+function noteStateFinish(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, stateTy ast.TypeID, source TypeSource, mutates found InstanceSet, mutates errs diag.ErrorList)
+	if ast.typeEntry(ms.types, reads: p.types, t: stateTy).typeArgs.count() == 0 then return
 	let finish = declaredFinish(p, ms: ms, stateTy: stateTy)
-	if finish == ast.noFunc then return true
-	let info = instanceCall(p, ms: ms, method: finish, stateTy: stateTy)
-	return noteUnboundCall(p, ms: ms, module: module, site: site, info: info, source: source, found: found, errs: errs)
+	if finish == ast.noFunc then return
+	noteStateCall(p, ms: ms, module: module, site: site, method: finish, stateTy: stateTy, source: source, found: found, errs: errs)
 end 'noteStateFinish'
+
+// noteStateCall notes the instance of method, of the state type stateTy of a service, that the use at site runs.
+function noteStateCall(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, method ast.FuncID, stateTy ast.TypeID, source TypeSource, mutates found InstanceSet, mutates errs diag.ErrorList)
+	let info = instanceCall(p, ms: ms, method: method, stateTy: stateTy)
+	noteUnboundCall(p, ms: ms, module: module, site: site, info: info, source: source, found: found, errs: errs)
+end 'noteStateCall'
 
 // notePostedHandlers notes the handlers that the behaviour of a message posted to the service of stateTy may call, which is
 // made where the post is (lowerPostedBody).
-function notePostedHandlers(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, stateTy ast.TypeID, source TypeSource, mutates found InstanceSet, mutates errs diag.ErrorList) returns bool
+function notePostedHandlers(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, stateTy ast.TypeID, source TypeSource, mutates found InstanceSet, mutates errs diag.ErrorList)
 	let decl = ast.typeEntry(ms.types, reads: p.types, t: stateTy).effectiveOrigin()
 	let methods = ast.typeEntry(ms.types, reads: p.types, t: decl).methods.clone()
 	for m in methods 'methods'
 		if not ast.isServiceMessage(ms.types, reads: p.types, f: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m.func)) or not postedKind(p, ms: ms, decl: decl, kind: m.name) then continue 'methods'
-		let info = instanceCall(p, ms: ms, method: m.func, stateTy: stateTy)
-		if not noteUnboundCall(p, ms: ms, module: module, site: site, info: info, source: source, found: found, errs: errs) then return false
+		noteStateCall(p, ms: ms, module: module, site: site, method: m.func, stateTy: stateTy, source: source, found: found, errs: errs)
 	end 'methods'
-	return true
 end 'notePostedHandlers'
 
 // notePolicies notes the instances of the methods of generic policies that a send of the message handler, to the service of
 // stateTy, runs: its own policy's admit, and the shed of each shedding policy of its type, which the start of each of its
 // messages may call.
-function notePolicies(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, handler ast.FuncID, stateTy ast.TypeID, mutates found InstanceSet, mutates errs diag.ErrorList) returns bool
+function notePolicies(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, handler ast.FuncID, stateTy ast.TypeID, mutates found InstanceSet, mutates errs diag.ErrorList)
 	let decl = serviceDecl(p, ms: ms, handler: handler)
 	let methods = ast.typeEntry(ms.types, reads: p.types, t: decl).methods.clone()
 	for m in methods 'methods'
@@ -430,17 +433,15 @@ function notePolicies(p ast.Project, mutates ms ast.ModuleState, module diag.Mod
 		if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m.func).shedPolicy != ast.noShedPolicy then names.push(ast.shedName)
 		let applied = ast.atInstance(ms.types, reads: p.types, instance: stateTy, t: policy)
 		for name in names 'noted'
-			if not notePolicyMethod(p, ms: ms, module: module, site: site, home: home, policy: applied, name: name, found: found, errs: errs) then return false
+			notePolicyMethod(p, ms: ms, module: module, site: site, home: home, policy: applied, name: name, found: found, errs: errs)
 		end 'noted'
 	end 'methods'
-	return true
 end 'notePolicies'
 
-// notePolicyMethod notes the instance of the method named so of the generic policy type policy, and says whether the
-// instances it needs are finite.
-function notePolicyMethod(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, home diag.ModuleID, policy ast.TypeID, name String, mutates found InstanceSet, mutates errs diag.ErrorList) returns bool
+// notePolicyMethod notes the instance of the method named so of the generic policy type policy.
+function notePolicyMethod(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, home diag.ModuleID, policy ast.TypeID, name String, mutates found InstanceSet, mutates errs diag.ErrorList)
 	let method = policyMethodOf(p, ms: ms, module: module, site: site, home: home, policy: policy, name: name, errs: errs)
-	return noteInstance(p, ms: ms, module: module, site: site, target: method, source: TypeSource.concrete, found: found, errs: errs)
+	noteInstance(p, ms: ms, module: module, site: site, target: method, source: TypeSource.concrete, found: found, errs: errs)
 end 'notePolicyMethod'
 
 // arrivingMessage is the message a send of the kind handler lends its policy's admit, a value of its type's message union at

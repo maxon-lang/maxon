@@ -2978,7 +2978,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2015: <fragment>:28:10: Unsupported: 'Chain.go' is called on an instance of 'Chain' whose type arguments build on the type parameters of 'Chain', and whose methods reach 'Chain' again — so composing its layout descriptor at a concrete instantiation would build an unbounded chain of ever-deeper instances. Give that type argument a concrete type, or pass the value it wraps as a type parameter of its own
+error E3906: specs/regions-freeze/error.growth-through-a-parameter-read-only-deep-in-the-recursion-is-refused.maxon:28:19: 'Chain.go' is called at type arguments that nest more than 16 levels deep, and no instance of a generic is made that deep; where a generic calls itself with a larger type each time, pass the same type argument on or end the recursion, and otherwise nest the type less deeply
 ```
 
 <!-- test: a-bare-base-static-that-reads-only-a-bound-position-runs -->

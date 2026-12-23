@@ -1372,7 +1372,7 @@ An interface that cannot be the type of a value, since a requirement names Self 
 
 ### E3906 — `instantiationTooDeep`
 
-A generic function instantiates itself with a type argument that grows without end.
+A call needs an instance of a generic whose type arguments nest more than 16 levels deep: of a generic that calls itself with a larger type each time, or at a type written that deep. Pass the same type argument on or end the recursion, or nest the type less deeply.
 
 ### E3907 — `genericDeclaration`
 

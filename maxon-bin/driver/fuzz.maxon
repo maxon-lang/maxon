@@ -8,7 +8,8 @@
 // range analysis's proofs of access and arithmetic: each is fixed by the compiler's own fix pass, which removes the handler of an
 // access the analysis proves, and then every refusal is a hole in the generator, and an access the interpreter finds outside its
 // array, or an output that differs from the executable's, is a hole in a proof. With --modules each program is of several
-// modules and is judged against its one-module twin (fuzzmodules.maxon).
+// modules and is judged against its one-module twin (fuzzmodules.maxon). With --splits each program is written in several forms
+// that place its declarations into modules differently, which the checker must give one verdict (fuzzsplits.maxon).
 
 // programsPerWorker is how many seeds one worker process runs: what an internal compiler error costs is the other programs of its
 // chunk, run again.
@@ -134,20 +135,25 @@ type EditedProgram
 	end 'make'
 end 'EditedProgram'
 
-// SeedPrograms is what the generator of a lane writes for a seed: the program, and in the modules lane its one-module twin
-// and the program after its edit.
+// SeedPrograms is what the generator of a lane writes for a seed: the program, in the modules lane its one-module twin and the
+// program after its edit, and in the splits lane the other forms of it.
 type SeedPrograms
 	var program as fuzz.GeneratedProgram
 	var twin as Option with fuzz.GeneratedProgram
 	var edited as Option with EditedProgram
+	var others as FormPrograms
 
 	static function alone(consumes program fuzz.GeneratedProgram) returns SeedPrograms
-		return SeedPrograms{program: program, twin: Option.none, edited: Option.none}
+		return SeedPrograms{program: program, twin: Option.none, edited: Option.none, others: FormPrograms.create(0)}
 	end 'alone'
 
 	static function ofModules(consumes program fuzz.GeneratedProgram, consumes twin fuzz.GeneratedProgram, consumes edited EditedProgram) returns SeedPrograms
-		return SeedPrograms{program: program, twin: Option.some(twin), edited: Option.some(edited)}
+		return SeedPrograms{program: program, twin: Option.some(twin), edited: Option.some(edited), others: FormPrograms.create(0)}
 	end 'ofModules'
+
+	static function ofSplits(consumes program fuzz.GeneratedProgram, consumes others FormPrograms) returns SeedPrograms
+		return SeedPrograms{program: program, twin: Option.none, edited: Option.none, others: others}
+	end 'ofSplits'
 
 	// formPrograms are the programs of the seed, each with its form.
 	function formPrograms() returns FormPrograms
@@ -155,10 +161,11 @@ type SeedPrograms
 		all.push(FormProgram.make(SeedForm.written, program: program.clone()))
 		if twin.isSome() then all.push(FormProgram.make(SeedForm.twin, program: twin.clone().unwrap()))
 		if edited.isSome() then all.push(FormProgram.make(SeedForm.edited, program: edited.clone().unwrap().program.clone()))
+		all.append(others.clone())
 		return all
 	end 'formPrograms'
 
-	// forms are every program the seed writes, each of which the checker accepts.
+	// forms are every program the seed writes, each of which the checker accepts in every lane but splits.
 	function forms() returns GeneratedPrograms
 		var all = GeneratedPrograms.create(0)
 		for held in self.formPrograms() 'held'
@@ -178,6 +185,7 @@ function seedPrograms(options FuzzOptions, seed Count, library String) returns S
 		concurrent gives SeedPrograms.alone(fuzz.generateConcurrent(seed, library: library))
 		waits gives SeedPrograms.alone(waitsGenerated(seed, library: library))
 		ownership gives SeedPrograms.alone(ownershipGenerated(seed, library: library))
+		splits gives splitPrograms(fuzz.generateSplits(seed, library: library))
 		modules gives modulesPrograms(fuzz.generateModules(seed))
 		services or
 		scheduler panic("fuzz: the services and scheduler lanes write no program of a seed")
@@ -214,6 +222,9 @@ enum FuzzLane
 	// modules is the modules generator's programs (--modules), of several modules, each judged against its one-module twin
 	// (fuzzmodules.maxon).
 	modules
+	// splits is the splits generator's programs (--splits), each written in several forms that place its declarations into
+	// modules differently, which must get one verdict (fuzzsplits.maxon).
+	splits
 	// scheduler is the tests of the runtime that exercise the scheduler (--scheduler), run on the machine model under the
 	// search of each seed and judged as the corpus judges them (fuzzscheduler.maxon).
 	scheduler
@@ -228,6 +239,7 @@ enum FuzzLane
 			waits gives Option.some(commandline.fuzzWaitsFlag.clone())
 			ownership gives Option.some(commandline.fuzzOwnershipFlag.clone())
 			modules gives Option.some(commandline.fuzzModulesFlag.clone())
+			splits gives Option.some(commandline.fuzzSplitsFlag.clone())
 			scheduler gives Option.some(commandline.fuzzSchedulerFlag.clone())
 		end 'lane'
 	end 'flag'
@@ -240,7 +252,8 @@ enum FuzzLane
 			proofs gives Option.some(proofsLibraryFileName.clone())
 			services gives Option.some(servicesProgramFileName.clone())
 			concurrent gives Option.some(concurrentLibraryFileName.clone())
-			waits gives Option.some(waitsLibraryFileName.clone())
+			waits or
+			splits gives Option.some(waitsLibraryFileName.clone())
 			ownership gives Option.some(ownershipLibraryFileName.clone())
 			modules gives Option.none
 			scheduler panic("fuzz: the scheduler lane runs the tests of the runtime, which have no library of a generator")
@@ -257,6 +270,7 @@ enum FuzzLane
 			modules gives Option.none
 			services gives Option.some("{commandline.fuzzNativeFlag} does not apply to {commandline.fuzzServicesFlag}, whose send graphs run under the interpreter's oracles of backpressure, which no executable has")
 			waits gives Option.some("{commandline.fuzzNativeFlag} does not apply to {commandline.fuzzWaitsFlag}, whose verdicts are the checker's and the interpreter's held wait oracle, which no executable has")
+			splits gives Option.some("{commandline.fuzzNativeFlag} does not apply to {commandline.fuzzSplitsFlag}, whose verdicts are the checker's, which no executable has")
 			scheduler gives Option.some("{commandline.fuzzNativeFlag} does not apply to {commandline.fuzzSchedulerFlag}, whose runs are the machine model's, which no executable has: run it without {commandline.fuzzNativeFlag}")
 		end 'lane'
 	end 'nativeRefusal'
@@ -271,7 +285,8 @@ enum FuzzLane
 			waits or
 			ownership gives true
 			services or
-			modules gives false
+			modules or
+			splits gives false
 			scheduler panic("fuzz: the scheduler lane writes no program to stage")
 		end 'lane'
 	end 'stagesInLibrary'
@@ -286,7 +301,8 @@ enum FuzzLane
 			services or
 			waits or
 			ownership or
-			scheduler panic("fuzz: the programs of the services, waits, ownership and scheduler lanes are judged by their own lanes")
+			splits or
+			scheduler panic("fuzz: the programs of the services, waits, ownership, splits and scheduler lanes are judged by their own lanes")
 		end 'lane'
 	end 'fixesNeedlessTries'
 
@@ -299,6 +315,7 @@ enum FuzzLane
 			waits or
 			ownership gives "seed<N>.maxon, each variant of it that the lane compiled as seed<N>-variant<K>.maxon"
 			modules gives "the directory seed<N>/, with its one-module twin as seed<N>-joined.maxon and the program after its edit as the directory seed<N>-edited/"
+			splits gives "seed<N>.maxon, its one-module form, with the form that differs beside it under its name, as seed<N>-reversed or seed<N>-placement<K> (a directory where it has modules), and every form where its worker died"
 			services or
 			scheduler panic("fuzz: the services and scheduler lanes keep no program of a seed")
 		end 'lane'
@@ -418,7 +435,7 @@ function readFuzzOptions(args StringArray, given Options) returns Option with Fu
 	return Option.some(options)
 end 'readFuzzOptions'
 
-// fuzzCommand is `fuzz [--seed=N] [--count=N] [--schedules=N] [--keep=DIR] [--native] [--sanitize] [--proofs] [--concurrent] [--services] [--waits] [--ownership] [--modules] [--scheduler] [--dump]`: it runs
+// fuzzCommand is `fuzz [--seed=N] [--count=N] [--schedules=N] [--keep=DIR] [--native] [--sanitize] [--proofs] [--concurrent] [--services] [--waits] [--ownership] [--modules] [--splits] [--scheduler] [--dump]`: it runs
 // the programs of the seeds from --seed up, --count of them, and with --dump only prints the program of --seed; with --services
 // it runs the services lane instead.
 function fuzzCommand(args StringArray, given Options) returns ExitCode throws ast.OutputRefusal
@@ -959,7 +976,8 @@ function refusalFault(outcome GeneratedRun, options FuzzOptions) returns Option 
 		services or
 		waits or
 		ownership or
-		scheduler panic("fuzz: the programs of the services, waits, ownership and scheduler lanes are judged by their own lanes")
+		splits or
+		scheduler panic("fuzz: the programs of the services, waits, ownership, splits and scheduler lanes are judged by their own lanes")
 	end 'lane'
 end 'refusalFault'
 
@@ -1023,7 +1041,7 @@ end 'aimedRefusals'
 function fuzzWorker(options FuzzOptions, library String) returns ExitCode throws ast.OutputRefusal
 	var tally = FuzzTally.new()
 	let shared = nativeRuntime(options)
-	let libraries = prepareFixLibraries(knownTargetFlags(), programs: options.count, given: options.base)
+	let libraries = workerLibraries(options)
 	let last = try options.first + options.count otherwise panic("fuzz: the seeds pass the largest number")
 	var seed = options.first
 	while seed < last 'seeds'
@@ -1031,6 +1049,7 @@ function fuzzWorker(options FuzzOptions, library String) returns ExitCode throws
 		match options.lane 'lane'
 			waits then judgeWaits(options, seed: seed, library: library, tally: tally)
 			ownership then try judgeOwnership(options, seed: seed, library: library, shared: shared, tally: tally)
+			splits then judgeSplits(options, seed: seed, library: library, libraries: libraries, tally: tally)
 			modules then try judgeModules(options, seed: seed, programs: written, libraries: libraries, shared: shared, tally: tally)
 			standard or
 			proofs or
@@ -1043,6 +1062,22 @@ function fuzzWorker(options FuzzOptions, library String) returns ExitCode throws
 	print("{tally.line()}\n")
 	return 0
 end 'fuzzWorker'
+
+// workerLibraries are the libraries that the checks of a worker's programs share: every target's where the programs are fixed,
+// which is done for each, the host's where each program is only checked, and none where the lane compiles each program afresh.
+function workerLibraries(options FuzzOptions) returns FixLibraries
+	return match options.lane 'lane'
+		standard or
+		proofs or
+		concurrent gives prepareFixLibraries(knownTargetFlags(), programs: options.count, given: options.base)
+		splits gives splitLibraries(options.count, given: options.base)
+		waits or
+		ownership or
+		modules gives noFixLibraries()
+		services or
+		scheduler panic("fuzz: the services and scheduler lanes run no worker")
+	end 'lane'
+end 'workerLibraries'
 
 // judgeGeneratedProgram judges the program of a seed of a lane whose program is judged alone (judgedProgram), and adds what it
 // came to to the tally.
@@ -1236,7 +1271,7 @@ function fuzzSummary(mutates tally FuzzTally, options FuzzOptions) returns ExitC
 		print("{tally.compared} accepted programs also ran as executables with the same output and exit code, {tally.comparedConcurrent} of them scheduling behaviours, each run {nativeBehaviourRuns} times with {workerCountText()}\n")
 		if options.sanitizes then print("each executable was built with {commandline.sanitizeFlag} and ran with no report of the sanitizer\n")
 	end 'compared'
-	print("{options.count} programs: {tally.accepted} accepted and clean ({tally.trapped} of them with a nonzero exit code, {tally.timedOut} ran out of steps), {total} rejected by the checker [{parts.joined(separator: " ")}], {tally.failures} failed\n")
+	if options.lane != FuzzLane.splits then print("{options.count} programs: {tally.accepted} accepted and clean ({tally.trapped} of them with a nonzero exit code, {tally.timedOut} ran out of steps), {total} rejected by the checker [{parts.joined(separator: " ")}], {tally.failures} failed\n")
 	match options.lane 'lane'
 		proofs then print("{tally.accesses} accesses in the accepted programs, {tally.proven} of them proven by the analysis\n")
 		concurrent then print("{tally.accepted} accepted programs ran under {options.schedules} schedules each with one output, under the race oracle and the oracles of backpressure\n")
@@ -1244,6 +1279,7 @@ function fuzzSummary(mutates tally FuzzTally, options FuzzOptions) returns ExitC
 		ownership then print(ownershipSummary(tally, options: options))
 		standard then print("{tally.concurrent} of the accepted programs scheduled behaviours ({tally.behaviours} in all), each under {options.schedules} schedules\n")
 		modules then print(modulesSummary(tally, options: options))
+		splits then print(splitsSummary(tally, options: options))
 		services or
 		scheduler then panic("fuzz: the services and scheduler lanes print their own summaries")
 	end 'lane'

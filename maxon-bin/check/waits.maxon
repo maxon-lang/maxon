@@ -22,8 +22,8 @@
 // One walk serves every question (successorsOf gives what a function runs): its verdict, which stops at the first call
 // the check cannot see (waitingOf), and the sends of kinds with no policy it reaches, collected in full (sendsReached). It judges
 // each instance at its own type arguments, two instances of one generic apart, and stops at a call whose type arguments
-// would nest too deep, where it takes the function called at its own type parameters (pastdepth.maxon): a wait that it reaches there is
-// refused as any other, however the program is split into modules. The call itself is the instance finder's to refuse, for its
+// would nest too deep, where it takes the function called at its own type parameters (pastdepth.maxon): a held root is refused for a wait
+// that it reaches there as for any other, whether or not it has type parameters. The call itself is the instance finder's to refuse, for its
 // depth (E3906), where a program refused for nothing else builds it. Both take an instance's type arguments as ast.instanceArgs
 // gives them, which leaves out the positions its function does not read.
 //
@@ -80,6 +80,16 @@ export union WaitCall
 	stored(code ast.StoredCode, at ast.NodeID)
 	entry(symbol String, at ast.NodeID, construct Construct)
 	boxed(src ast.TypeID, iface ast.TypeID, at ast.NodeID)
+
+	export function site() returns ast.NodeID
+		return match self 'edge'
+			call(_, _, at) gives at
+			named(_, at) gives at
+			stored(_, at) gives at
+			entry(_, at, _) gives at
+			boxed(_, _, at) gives at
+		end 'edge'
+	end 'site'
 end 'WaitCall'
 
 export typealias WaitCallList = Array with WaitCall
@@ -108,19 +118,20 @@ enum WalkGoal
 	functions
 end 'WalkGoal'
 
-// isBuilt is whether the program builds the function f itself, which has no type parameter, so that a held root is judged by what it
-// reaches past the calls that nest too deep too (waitsPast). A generic one is not: it runs only as an instance that the finder
-// builds from a concrete function. That instance reaches such a call at type arguments at least as deep, and the finder refuses it
-// there (E3906), or, for the default of a field, at the method of the field's type that makes the value, whose type arguments are
-// the default's: no wait and no send of a program that compiles is hidden, and a generic that nothing makes is not refused.
-function isBuilt(p ast.Project, ms ast.ModuleState, f ast.FuncID) returns bool
-	return ast.isConcrete(ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, f: f)
-end 'isBuilt'
-
 // genericsOf are the type parameters of f, which a walk from f gives it as its type arguments.
 function genericsOf(p ast.Project, ms ast.ModuleState, f ast.FuncID) returns ast.TypeIDList
 	return ast.cloneTypeArgs(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).generics)
 end 'genericsOf'
+
+// WalkMark is where a walk begins what one call runs: how many calls it had left, and how many bound calls.
+type WalkMark
+	var left as Count
+	var unresolved as Count
+
+	static function of(walk WaitWalk) returns WalkMark
+		return WalkMark{left: walk.left.count(), unresolved: walk.unresolved.count()}
+	end 'of'
+end 'WalkMark'
 
 // WaitWalk is what the judging of functions keeps while it reads the facts: its goal; the first cause of a wait on another
 // party; each instance it reached (InstanceMemo), with what it may wait for; the parameters a function calls; the calls
@@ -139,6 +150,8 @@ type WaitWalk
 	var targets as BoundTargets
 	var roots as ast.TypeIDList
 	var unresolved as ast.BoundCallList
+	// unresolvedAfter is of each of unresolved how many calls the walk had left when it met it.
+	var unresolvedAfter as table.Places
 	var found as UnpolicedSends
 	var run as BoolIntMap
 	// metEntry is the first runtime entry the target lacks that a walk of the goal firstEntry met, by its symbol; where witnessOnly,
@@ -161,6 +174,11 @@ type WaitWalk
 	// readsPublished whether it takes the functions and the stored code of the module as it does those of another module, by what
 	// was published of them.
 	var gathers as bool
+	// root is the function that a publication's walk is from, or noFunc: what the walk leaves in any other that it follows is left as a
+	// call of that one (leaveBy).
+	var root as ast.FuncID
+	// judgesCycle is whether what the walk finds is found of every function of a cycle, whose calls it then leaves as they are.
+	var judgesCycle as bool
 	// endsAtWait is whether a walk for a verdict ends at the first wait on another party of any cause.
 	var endsAtWait as bool
 	var readsPublished as bool
@@ -170,7 +188,7 @@ type WaitWalk
 	var nesting as ast.TypeNesting
 
 	static function make(goal WalkGoal, looksPast bool, consumes why ast.PartyWhy, consumes paramUses ParamUses, consumes targets BoundTargets) returns WaitWalk
-		return WaitWalk{goal: goal, looksPast: looksPast, why: why, instances: InstanceMemo.new(), paramUses: paramUses, targets: targets, roots: ast.TypeIDList.create(0), unresolved: ast.BoundCallList.create(0), found: UnpolicedSends.create(0), run: BoolIntMap.new(), metEntry: Option.none, witnessOnly: false, witnessDepth: 0, settled: Settled.new(), metParamBound: false, left: PastCalls.create(0), leaves: BoolIntMap.new(), settles: false, boxes: false, gathers: false, endsAtWait: false, readsPublished: false, nestings: TypeNestings.new(), nesting: 0 as ast.TypeNesting}
+		return WaitWalk{goal: goal, looksPast: looksPast, why: why, instances: InstanceMemo.new(), paramUses: paramUses, targets: targets, roots: ast.TypeIDList.create(0), unresolved: ast.BoundCallList.create(0), unresolvedAfter: table.Places.create(0), found: UnpolicedSends.create(0), run: BoolIntMap.new(), metEntry: Option.none, witnessOnly: false, witnessDepth: 0, settled: Settled.new(), metParamBound: false, left: PastCalls.create(0), leaves: BoolIntMap.new(), settles: false, boxes: false, gathers: false, root: ast.noFunc, judgesCycle: false, endsAtWait: false, readsPublished: false, nestings: TypeNestings.new(), nesting: 0 as ast.TypeNesting}
 	end 'make'
 
 	// begin starts a publication's walk from one more root, whose type parameters are params: on a new epoch of the memo, with
@@ -183,6 +201,7 @@ type WaitWalk
 			self.roots.push(param)
 		end 'params'
 		self.unresolved.truncate(0)
+		self.unresolvedAfter.truncate(0)
 		self.found.truncate(0)
 		self.metEntry = Option.none
 		self.witnessOnly = false
@@ -192,6 +211,7 @@ type WaitWalk
 		self.settles = false
 		self.boxes = false
 		self.gathers = false
+		self.root = ast.noFunc
 		self.endsAtWait = false
 		self.nesting = 0 as ast.TypeNesting
 	end 'begin'
@@ -235,7 +255,9 @@ type WaitWalk
 	// leavesBound leaves for the publication a call of the requirement on the type t, once however many reach it.
 	function leavesBound(mutates self, t ast.TypeID, requirement ast.FuncID, consumes role ast.BoundRole)
 		let bound = ast.BoundCall.make(t, requirement: requirement, role: role)
-		if not holdsBoundCall(self.unresolved, bound: bound) then self.unresolved.push(bound)
+		if holdsBoundCall(self.unresolved, bound: bound) then return
+		self.unresolved.push(bound)
+		self.unresolvedAfter.push(self.left.count())
 	end 'leavesBound'
 
 	function noteNesting(mutates self, levels ast.TypeNesting)
@@ -659,11 +681,19 @@ function keepEdgesOf(mutates c Checker, consumes edges WaitCallList, readerFn as
 	end 'stored'
 end 'keepEdgesOf'
 
-// addEdges adds edges to the facts facts holds at key, where the check kept any.
+// addEdges adds edges to the facts facts holds at key, where the check kept any, each after those of the sites before its own: a walk
+// meets the calls of a function in the same order whichever of their callees are of another module.
 function addEdges(mutates facts WaitFacts, key Count, consumes edges WaitCallList)
 	if not facts.has(key) then return
 	var fact = facts.remove(key).unwrap()
-	fact.calls.append(edges)
+	for edge in edges 'edges'
+		let at = edge.site()
+		var place = fact.calls.count() as Count
+		while place > 0 and table.itemAt(fact.calls, at: table.predecessor(place)).site() > at 'place'
+			place = table.predecessor(place)
+		end 'place'
+		fact.calls.insert(place, value: edge.clone())
+	end 'edges'
 	facts.insert(key, value: fact)
 end 'addEdges'
 
@@ -1213,7 +1243,7 @@ function partyVerdict(c Checker, p ast.Project, mutates ms ast.ModuleState, f as
 	end 'given'
 	let entered = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).nodeID
 	let waits = not isPublishedFree(c, f: f) and reach(c, p: p, ms: ms, fn: f, args: ast.TypeIDList.create(0), at: entered, walk: walk) == ast.Waiting.waitsOnParty
-	if walk.stops() or not isBuilt(p, ms: ms, f: f) then return waits
+	if walk.stops() then return waits
 	return waitsPast(c, p: p, ms: ms, f: ast.funcOrigin(ms.funcs, funcReads: p.funcs, f: f), walk: walk) or waits
 end 'partyVerdict'
 
@@ -1226,8 +1256,8 @@ function isPublishedFree(c Checker, f ast.FuncID) returns bool
 end 'isPublishedFree'
 
 // walkSends is every send of a kind that names no policy that a call of f, a function of the module, runs (sendsReached), at its own
-// type parameters, each instance visited once however many of them reach it; and where the program builds f, the first that its
-// publication found past a call nested too deep.
+// type parameters, each instance visited once however many of them reach it; and the first that its publication found past a call
+// nested too deep.
 function walkSends(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, f ast.FuncID) returns UnpolicedSends
 	var found = UnpolicedSends.create(0)
 	if ast.unpolicedKindOf(c.typing, f: f) != ast.noFunc 'sends'
@@ -1236,7 +1266,6 @@ function walkSends(mutates c Checker, p ast.Project, mutates ms ast.ModuleState,
 		found = exchange(walk.found, value: UnpolicedSends.create(0))
 		giveWalk(c, walk: walk)
 	end 'sends'
-	if not isBuilt(p, ms: ms, f: f) then return found
 	var slot as Count
 	if c.pastSends.find(f as Count, slot: slot) then found.push(c.pastSends.valueAt(slot).clone())
 	return found
@@ -1325,11 +1354,7 @@ end 'functionsReached'
 // (instanceKey), and while it is judged it counts as waiting for nothing more, so a cycle that reaches no wait waits nowhere.
 function waitingOf(c Checker, p ast.Project, mutates ms ast.ModuleState, f ast.FuncID, args ast.TypeIDList, nesting ast.TypeNesting, entered ast.NodeID, mutates walk WaitWalk) returns ast.Waiting
 	let intrinsic = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).intrinsic
-	if intrinsic != ast.Intrinsic.intrNone 'builtIn'
-		let w = intrinsicWaiting(intrinsic)
-		if w == ast.Waiting.waitsOnParty then walk.why.note(ast.PartyCause.replyKept, place: f)
-		return w
-	end 'builtIn'
+	if intrinsic != ast.Intrinsic.intrNone then return noteBuiltIn(intrinsic, f: f, walk: walk)
 	let module = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).module
 	let taken = module != c.modID or walk.reachesSettled(f, levels: nesting)
 	var verdict = ast.Waiting.waitsNever
@@ -1344,11 +1369,20 @@ function waitingOf(c Checker, p ast.Project, mutates ms ast.ModuleState, f ast.F
 	let key = instanceKey(walk.instances, f: f, args: args)
 	var known as ast.Waiting
 	if not walk.instances.enters(key, verdict: known) then return known
+	let from = WalkMark.of(walk)
 	if not taken then verdict = ownWaiting(c, p: p, ms: ms, fid: f, args: args, walk: walk)
 	if not walk.stops() then verdict = mostOf(verdict, b: successorsOf(c, p: p, ms: ms, fid: f, given: args, entered: entered, walk: walk))
+	if not taken then leaveBy(p, ms: ms, f: f, args: args, at: entered, from: from, walk: walk)
 	walk.instances.mark(key, verdict: verdict)
 	return verdict
 end 'waitingOf'
+
+// noteBuiltIn is what the built-in f, op, may wait for, a wait on another party noted at f.
+function noteBuiltIn(op ast.Intrinsic, f ast.FuncID, mutates walk WaitWalk) returns ast.Waiting
+	let w = intrinsicWaiting(op)
+	if w == ast.Waiting.waitsOnParty then walk.why.note(ast.PartyCause.replyKept, place: f)
+	return w
+end 'noteBuiltIn'
 
 // notedPublished is publishedWaiting, a wait on another party noted at f.
 function notedPublished(p ast.Project, module diag.ModuleID, f ast.FuncID, mutates walk WaitWalk) returns ast.Waiting
@@ -1400,7 +1434,9 @@ end 'factWaiting'
 // nest nesting levels deep, not at all where the walk takes it (WaitWalk.takesSettled).
 function sendsReached(c Checker, p ast.Project, mutates ms ast.ModuleState, f ast.FuncID, args ast.TypeIDList, nesting ast.TypeNesting, entered ast.NodeID, mutates walk WaitWalk)
 	if not visitsFirst(c, p: p, ms: ms, f: f, args: args, nesting: nesting, entered: entered, walk: walk) then return
-	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).module != c.modID 'otherModule'
+	let from = WalkMark.of(walk)
+	let own = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).module == c.modID
+	if not own 'otherModule'
 		let kind = publishedKind(p, ms: ms, f: f)
 		if kind != ast.noFunc then walk.found.push(UnpolicedSend.make(entered, kind: kind, via: f))
 	end 'otherModule' else 'own'
@@ -1408,6 +1444,7 @@ function sendsReached(c Checker, p ast.Project, mutates ms ast.ModuleState, f as
 		if c.waits.find(f as Count, slot: slot) then walk.noteSends(c.waits.valueAt(slot).sends)
 	end 'own'
 	_ = successorsOf(c, p: p, ms: ms, fid: f, given: args, entered: entered, walk: walk)
+	if own then leaveBy(p, ms: ms, f: f, args: args, at: entered, from: from, walk: walk)
 end 'sendsReached'
 
 // visitsFirst is whether a walk that collects something other than a verdict goes on into a call of f, which is no instance, at
@@ -1565,14 +1602,18 @@ function storedWaitingOf(c Checker, p ast.Project, mutates ms ast.ModuleState, c
 	return verdict
 end 'storedWaitingOf'
 
+// noteStoredWait is what stored code of another module may wait for by itself, as its module published, a wait on another party noted.
+function noteStoredWait(p ast.Project, code ast.StoredCode, mutates walk WaitWalk) returns ast.Waiting
+	let waiting = typingOf(p, module: code.module).facts.storedWaiting.getOr(code.node as Count, fallback: ast.Waiting.waitsNever)
+	if waiting == ast.Waiting.waitsOnParty then walk.why.note(ast.PartyCause.callUnseen if typingOf(p, module: code.module).facts.storedUnseen.has(code.node as Count) else ast.PartyCause.otherModule, place: code.declaredBy)
+	return waiting
+end 'noteStoredWait'
+
 // publishedStoredWaiting is what stored code of another module may wait for, as its module published (CallFacts.storedWaiting),
 // a wait on another party noted at the function whose default it is; with the bound calls published of it, entered at at.
 function publishedStoredWaiting(c Checker, p ast.Project, mutates ms ast.ModuleState, code ast.StoredCode, args ast.TypeIDList, at ast.NodeID, mutates walk WaitWalk) returns ast.Waiting
-	let waiting = typingOf(p, module: code.module).facts.storedWaiting.getOr(code.node as Count, fallback: ast.Waiting.waitsNever)
-	if waiting == ast.Waiting.waitsOnParty 'party'
-		walk.why.note(ast.PartyCause.callUnseen if typingOf(p, module: code.module).facts.storedUnseen.has(code.node as Count) else ast.PartyCause.otherModule, place: code.declaredBy)
-		if walk.stops() then return waiting
-	end 'party'
+	let waiting = noteStoredWait(p, code: code, walk: walk)
+	if waiting == ast.Waiting.waitsOnParty and walk.stops() then return waiting
 	var slot as Count
 	if not typingOf(p, module: code.module).facts.storedBoundCalls.find(code.node as Count, slot: slot) then return waiting
 	return mostOf(waiting, b: publishedBounds(c, p: p, ms: ms, bounds: typingOf(p, module: code.module).facts.storedBoundCalls.valueAt(slot), generics: code.params, place: code.declaredBy, given: args, at: at, walk: walk))
@@ -1925,9 +1966,11 @@ end 'publishStored'
 function walkFirst(c Checker, p ast.Project, mutates ms ast.ModuleState, functions ast.FuncIDList, place Count, noArgs ast.TypeIDList, mutates walk WaitWalk, mutates found FirstFound, mutates graph PastGraph)
 	let f = table.itemAt(functions, at: place)
 	walk.begin(noArgs)
+	walk.root = f
 	_ = reach(c, p: p, ms: ms, fn: f, args: noArgs, at: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).nodeID, walk: walk)
 	if walk.finds() 'found'
 		found.keep(place, walk: walk)
+		graph.keepLeft(f, walk: walk)
 		return
 	end 'found'
 	if walk.metParamBound 'bounds'
@@ -1946,23 +1989,42 @@ function settleFirst(c Checker, f ast.FuncID, mutates walk WaitWalk)
 	if c.typing.facts.boundCalls.find(f as Count, slot: slot) then walk.settleBounds(f, verdict: ast.Waiting.waitsNever, bounds: c.typing.facts.boundCalls.valueAt(slot).clone())
 end 'settleFirst'
 
+// firstDeclared is the place in components, in the row, of the function whose declared name goes before those of the others
+// (declaredBefore), which one walk that judges them all is from: what it finds then does not turn on the order they are declared in.
+function firstDeclared(p ast.Project, ms ast.ModuleState, functions ast.FuncIDList, components table.Csr, row Count) returns Count
+	var first = components.rowStart(row)
+	for e in table.successor(first) upto components.rowEnd(row) 'members'
+		if declaredBefore(p, ms: ms, f: table.itemAt(functions, at: components.entryAt(e)), other: table.itemAt(functions, at: components.entryAt(first))) then first = e
+	end 'members'
+	return first
+end 'firstDeclared'
+
+// walkFirstOfRow is walkFirst for each function of the component row but the one at walked, which was walked, or noPlace.
+function walkFirstOfRow(c Checker, p ast.Project, mutates ms ast.ModuleState, functions ast.FuncIDList, components table.Csr, row Count, walked Count, noArgs ast.TypeIDList, mutates walk WaitWalk, mutates found FirstFound, mutates graph PastGraph)
+	for e in components.rowStart(row) upto components.rowEnd(row) 'members'
+		if e != walked then walkFirst(c, p: p, ms: ms, functions: functions, place: components.entryAt(e), noArgs: noArgs, walk: walk, found: found, graph: graph)
+	end 'members'
+end 'walkFirstOfRow'
+
 // walkFirstOfCycle is walkFirst for the functions of the component row, which judgesAsOne: a walk from its first reaches what each
 // reaches, so where it finds none, none of them reaches one, and where it does, each is walked on its own for the first it meets.
 function walkFirstOfCycle(c Checker, p ast.Project, mutates ms ast.ModuleState, functions ast.FuncIDList, components table.Csr, row Count, noArgs ast.TypeIDList, mutates walk WaitWalk, mutates found FirstFound, mutates graph PastGraph)
-	let first = components.rowStart(row)
+	let first = firstDeclared(p, ms: ms, functions: functions, components: components, row: row)
+	walk.judgesCycle = true
 	walkFirst(c, p: p, ms: ms, functions: functions, place: components.entryAt(first), noArgs: noArgs, walk: walk, found: found, graph: graph)
 	if not walk.finds() 'none'
 		let leaves = graph.left.has(table.itemAt(functions, at: components.entryAt(first)) as Count)
-		for e in table.successor(first) upto components.rowEnd(row) 'settled'
+		for e in components.rowStart(row) upto components.rowEnd(row) 'settled'
+			if e == first then continue 'settled'
 			let f = table.itemAt(functions, at: components.entryAt(e))
 			if leaves then leaveFirst(table.itemAt(functions, at: components.entryAt(first)), f: f, p: p, ms: ms, graph: graph, walk: walk)
 			if not walk.metParamBound then walk.settle(f, verdict: ast.Waiting.waitsNever)
 		end 'settled'
+		walk.judgesCycle = false
 		return
 	end 'none'
-	for e in table.successor(first) upto components.rowEnd(row) 'members'
-		walkFirst(c, p: p, ms: ms, functions: functions, place: components.entryAt(e), noArgs: noArgs, walk: walk, found: found, graph: graph)
-	end 'members'
+	walkFirstOfRow(c, p: p, ms: ms, functions: functions, components: components, row: row, walked: first, noArgs: noArgs, walk: walk, found: found, graph: graph)
+	walk.judgesCycle = false
 end 'walkFirstOfCycle'
 
 // walkFirstOfComponents walks each function of functions for its first, component by component in the order of components (callee
@@ -1974,9 +2036,7 @@ function walkFirstOfComponents(c Checker, p ast.Project, mutates ms ast.ModuleSt
 			walkFirstOfCycle(c, p: p, ms: ms, functions: functions, components: components, row: row, noArgs: noArgs, walk: walk, found: found, graph: graph)
 			continue 'components'
 		end 'one'
-		for e in components.rowStart(row) upto components.rowEnd(row) 'members'
-			walkFirst(c, p: p, ms: ms, functions: functions, place: components.entryAt(e), noArgs: noArgs, walk: walk, found: found, graph: graph)
-		end 'members'
+		walkFirstOfRow(c, p: p, ms: ms, functions: functions, components: components, row: row, walked: noPlace, noArgs: noArgs, walk: walk, found: found, graph: graph)
 	end 'components'
 end 'walkFirstOfComponents'
 
@@ -2002,10 +2062,12 @@ function publishFirst(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 		if walk.finds() 'found'
 			publishStored(c, node: code.node, walk: walk)
 			if goal == WalkGoal.firstSend then graph.storedSent.insert(code.node as Count, value: table.itemAt(walk.found, at: 0).clone())
+			graph.keepStoredLeft(code.node, walk: walk)
 			continue 'stored'
 		end 'found'
 		graph.keepStoredLeft(code.node, walk: walk)
 	end 'stored'
+	if not graph.isEmpty() then graph.cycles = PastCycles.of(functions, components: order.components)
 	publishPastSends(c, p: p, ms: ms, functions: functions, stored: stored, graph: graph, walk: walk)
 	c.storedCode = stored
 	giveWalk(c, walk: walk)
@@ -2045,6 +2107,7 @@ function judgeFunction(c Checker, p ast.Project, mutates ms ast.ModuleState, f a
 	let entered = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).nodeID
 	walk.begin(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).generics)
 	walk.gathers = walk.roots.count() > 0
+	walk.root = f
 	walk.endsAtWait = endsAtWait
 	let verdict = reach(c, p: p, ms: ms, fn: f, args: noArgs, at: entered, walk: walk) if walk.roots.count() == 0 else reach(c, p: p, ms: ms, fn: f, args: walk.roots.clone(), at: entered, walk: walk)
 	if not walk.stops() then graph.keepLeft(f, walk: walk)
@@ -2055,13 +2118,16 @@ end 'judgeFunction'
 // with no bound call left, since each reaches what the first does. Where that waits on another party, each is walked for the wait it
 // meets first, which is its cause but where the first's goes before it.
 function judgeCycle(c Checker, p ast.Project, mutates ms ast.ModuleState, functions ast.FuncIDList, components table.Csr, row Count, noArgs ast.TypeIDList, mutates walk WaitWalk, mutates found PublishedWaits, mutates graph PastGraph)
-	let first = components.rowStart(row)
+	let first = firstDeclared(p, ms: ms, functions: functions, components: components, row: row)
 	let judged = table.itemAt(functions, at: components.entryAt(first))
+	walk.judgesCycle = true
 	let verdict = judgeFunction(c, p: p, ms: ms, f: judged, noArgs: noArgs, endsAtWait: false, walk: walk, graph: graph)
+	walk.judgesCycle = false
 	let why = walk.why.clone()
 	walk.settle(judged, verdict: verdict)
 	found.keep(components.entryAt(first), verdict: verdict, walk: walk)
-	for e in table.successor(first) upto components.rowEnd(row) 'members'
+	for e in components.rowStart(row) upto components.rowEnd(row) 'members'
+		if e == first then continue 'members'
 		let f = table.itemAt(functions, at: components.entryAt(e))
 		if verdict == ast.Waiting.waitsOnParty 'waits'
 			_ = judgeFunction(c, p: p, ms: ms, f: f, noArgs: noArgs, endsAtWait: true, walk: walk, graph: graph)
@@ -2103,13 +2169,14 @@ function publishWaits(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 			found.keep(place, verdict: verdict, walk: walk)
 		end 'members'
 	end 'components'
+	let cycles = PastCycles.new() if found.bounds.isEmpty() else PastCycles.of(functions, components: order.components)
 	for (i, f) in functions.enumerated() 'functions'
 		if not c.waits.has(f as Count) then continue 'functions'
 		let place = i as Count
 		c.typing.facts.waiting.insert(f as Count, value: table.itemAt(found.waiting, at: place))
 		if table.itemAt(found.unseen, at: place) then c.typing.facts.unseen.insert(f as Count, value: true)
 		if mayCallParams(c, p: p, ms: ms, f: f) then publishParams(c, p: p, ms: ms, f: f, walk: walk)
-		if found.bounds.has(place) then c.typing.facts.boundCalls.insert(f as Count, value: found.bounds.remove(place).unwrap())
+		if found.bounds.has(place) then c.typing.facts.boundCalls.insert(f as Count, value: publishedOrder(p, ms: ms, f: f, cycles: cycles, bounds: found.bounds.remove(place).unwrap()))
 		if found.causes.has(place) then c.typing.partyCauses.insert(f as Count, value: found.causes.remove(place).unwrap())
 	end 'functions'
 	let stored = exchange(c.storedCode, value: ast.StoredCodeList.create(0))
@@ -2124,6 +2191,7 @@ function publishWaits(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 		settleBoxes(c, p: p, ms: ms, walk: walk, boxes: boxes, witnesses: witnesses)
 		if walk.unresolved.count() > 0 then c.typing.facts.storedBoundCalls.insert(code.node as Count, value: exchange(walk.unresolved, value: ast.BoundCallList.create(0)))
 	end 'stored'
+	if not graph.isEmpty() then graph.cycles = PastCycles.of(functions, components: order.components)
 	publishPastWaits(c, p: p, ms: ms, functions: functions, stored: stored, graph: graph, boxes: boxes, walk: walk, witnesses: witnesses)
 	c.storedCode = stored
 	giveWalk(c, walk: walk)

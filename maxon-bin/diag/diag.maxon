@@ -299,6 +299,26 @@ export enum ErrorCause
 	needsExpectedType
 end 'ErrorCause'
 
+// SearchRank is the place of a refusal of the search for instances among those of every module (refusalBefore). No part of it
+// hangs on how the program is split into modules or on the order of its declarations.
+export type SearchRank
+	// ofConstants is whether the refusal is of a constant with no value, which is told only where the searches refused nothing.
+	export var ofConstants as bool
+	// level is how many instances the code that was read stands in, one made for the next.
+	export var level as Count
+	// holder is the declared name of the declaration that the site stands in, and ordinal how many calls that one writes before it.
+	export var holder as String
+	export var ordinal as Count
+	// ends is whether the search reads nothing past the refusal, so that no refusal ranked after it is told.
+	export var ends as bool
+	// fault tells apart the refusals of one code at one site: two of one fault are the same, found twice.
+	export var fault as String
+
+	export static function make(ofConstants bool, level Count, consumes holder String, ordinal Count, ends bool, consumes fault String) returns Self
+		return Self{ofConstants: ofConstants, level: level, holder: holder, ordinal: ordinal, ends: ends, fault: fault}
+	end 'make'
+end 'SearchRank'
+
 export type CompileError
 	export var code as String
 	export var message as String
@@ -331,6 +351,8 @@ export type CompileError
 	export var unqualifiedAt as U32
 	export var fix as Fix
 	export var cause as ErrorCause
+	// rank is set of a refusal of the search for instances alone, as the search takes it.
+	export var rank as Option with SearchRank
 	// uncoded is whether no rule of the program decides the error: a flag of the command line refused against what the compile
 	// made, or an output the compiler cannot write. It has no code and no place, and is shown as `error: <message>`.
 	export var uncoded as bool
@@ -348,7 +370,7 @@ export type CompileError
 	end 'unplaced'
 
 	static function of(consumes code String, consumes message String, consumes file String, line Count, col Count, consumes site Site, located bool, placed bool) returns CompileError
-		return CompileError{code: code, message: message, file: file, line: line, col: col, site: site, located: located, placed: placed, consequence: false, goesOn: false, halts: false, recovered: false, provisional: false, unqualified: "", unqualifiedAt: 0 as U32, fix: Fix.none(), cause: ErrorCause.none, uncoded: false}
+		return CompileError{code: code, message: message, file: file, line: line, col: col, site: site, located: located, placed: placed, consequence: false, goesOn: false, halts: false, recovered: false, provisional: false, unqualified: "", unqualifiedAt: 0 as U32, fix: Fix.none(), cause: ErrorCause.none, rank: Option.none, uncoded: false}
 	end 'of'
 
 	export static function withoutCode(consumes message String) returns CompileError
@@ -511,16 +533,18 @@ function errorBefore(a CompileError, b CompileError) returns bool
 	return stringLess(a.message, b: b.message)
 end 'errorBefore'
 
-// errorOrder is the order of errorBefore, for the stable sort that keeps errors it does not order in the order they came.
-function errorOrder(a CompileError, b CompileError) returns Ordering
-	if errorBefore(a, b: b) then return Ordering.lessThan
-	if errorBefore(b, b: a) then return Ordering.greaterThan
+typealias ErrorPrecedence = function(CompileError, CompileError) returns bool
+
+// orderBy is the order that before gives, for the stable sort that keeps errors it does not order in the order they came.
+function orderBy(a CompileError, b CompileError, before ErrorPrecedence) returns Ordering
+	if before(a, b) then return Ordering.lessThan
+	if before(b, a) then return Ordering.greaterThan
 	return Ordering.equalTo
-end 'errorOrder'
+end 'orderBy'
 
 export function sortErrors(mutates errs ErrorList)
 	let n = errs.count()
-	errs.sortBy(function(a CompileError, b CompileError) gives errorOrder(a, b: b))
+	errs.sortBy(function(a CompileError, b CompileError) gives orderBy(a, b: b, before: errorBefore))
 	// Two stages that refuse one name at one place say the same thing once: the order makes them neighbours.
 	var kept = ErrorList.create(0)
 	for i in 0 upto n 'unique'
@@ -529,3 +553,50 @@ export function sortErrors(mutates errs ErrorList)
 	end 'unique'
 	if kept.count() != n then errs = kept
 end 'sortErrors'
+
+function rankOf(refusal CompileError) returns SearchRank
+	if not refusal.rank.isSome() then panic("diag: a refusal of the search for instances has no rank: {refusal.format()}")
+	return refusal.rank.clone().unwrap()
+end 'rankOf'
+
+// refusalBefore is the one order of the refusals of the searches for instances. The site tells apart what the rank does not: two
+// declarations of one name, whose module and place in it decide.
+function refusalBefore(a CompileError, b CompileError) returns bool
+	let first = rankOf(a)
+	let second = rankOf(b)
+	if first.ofConstants != second.ofConstants then return second.ofConstants
+	if first.level != second.level then return first.level < second.level
+	if first.holder != second.holder then return stringLess(first.holder, b: second.holder)
+	if first.ordinal != second.ordinal then return first.ordinal < second.ordinal
+	return errorBefore(a, b: b)
+end 'refusalBefore'
+
+typealias FaultsTold = table.StringMap with bool
+
+// standTogether is whether two refusals are of one site, read at one level.
+function standTogether(a CompileError, b CompileError) returns bool
+	return a.site.module == b.site.module and a.site.offset == b.site.offset and rankOf(a).level == rankOf(b).level
+end 'standTogether'
+
+// rankedRefusals are the refusals to tell of those that the searches of one module or of several found: from the least on, each
+// fault once, up to the first that ends a search, with the others at its site.
+export function rankedRefusals(found ErrorList) returns ErrorList
+	var ranked = found.clone()
+	ranked.sortBy(function(a CompileError, b CompileError) gives orderBy(a, b: b, before: refusalBefore))
+	var kept = ErrorList.create(0)
+	var told = FaultsTold.new()
+	var ended = false
+	for refusal in ranked 'refusals'
+		let rank = rankOf(refusal)
+		if kept.count() > 0 'beside'
+			let last = table.itemAt(kept, at: kept.count() - 1)
+			if rank.ofConstants != rankOf(last).ofConstants or (ended and not standTogether(last, b: refusal)) then break 'refusals'
+		end 'beside'
+		let fault = "{refusal.code}:{refusal.site.module}:{refusal.site.offset}:{rank.fault}"
+		if told.has(fault) then continue 'refusals'
+		told.insert(fault, value: true)
+		ended = ended or rank.ends
+		kept.push(refusal.clone())
+	end 'refusals'
+	return kept
+end 'rankedRefusals'

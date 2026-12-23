@@ -1,0 +1,905 @@
+// The splits generator writes programs that must get one verdict however their declarations lie in modules: chains of
+// generic functions whose type arguments nest about as deep as an instance of a generic is made, each from a root of its own
+// to a leaf that waits on another party, sends a kind that names no policy, calls through a bound of a type parameter or does
+// neither, or to a fork, whose two calls each nest too deep and find something of their own. Each program is written as one module in two declaration orders and as random placements of its declarations into
+// modules.
+//
+// A declaration is written once, with every name of a declaration marked by refMark, which each form writes as its module
+// reaches it. The leaves are the library's (waits.txt) where it has one.
+
+let splitPlacements = 4 as Count
+
+// splitDepthBound is how deep the type arguments of an instance may nest (ast.maxTypeDepth, which ast does not export).
+let splitDepthBound = 16 as Count
+
+// splitModuleRanks is how many modules a placement has at most, the root among them.
+let splitModuleRanks = 4 as Count
+
+// splitPlacementStream sets the draws of the forms apart from those of the program.
+let splitPlacementStream = 9176 as Count
+
+let splitMinLinks = 2 as Count
+
+let splitExtraLinks = 4 as Count
+
+let splitMinRoots = 1 as Count
+
+let splitExtraRoots = 3 as Count
+
+// splitConcreteRoots is how many concrete functions at most are roots of one program. Every other kind of root is at most one:
+// two methods that meet a requirement and reach one send are refused once by a module that holds both and once each apart, and a
+// function that makes two sends of kinds that name no policy publishes only the first, so no chain here makes two, and a fork makes
+// each past a call that nests too deep on its own, wherever its functions lie.
+let splitConcreteRoots = 2 as Count
+
+let splitDeepPercent = 55 as Count
+
+// splitExtraDepth is how far past the bound a deep chain nests at most, and splitShallowDepth how far short of it one that
+// stays within it.
+let splitExtraDepth = 4 as Count
+
+let splitShallowDepth = 5 as Count
+
+let splitForkPercent = 40 as Count
+
+let splitForkHopPercent = 40 as Count
+
+let splitForkLoopPercent = 15 as Count
+
+let splitStaticLinkPercent = 30 as Count
+
+let splitDeadPercent = 25 as Count
+
+let splitGenericPercent = 70 as Count
+
+let splitMovePercent = 55 as Count
+
+let refMark = "@"
+
+let tagType = "Tag"
+
+let wrapType = "Wrap"
+
+let tapInterface = "Tap"
+
+let calmTap = "Dot"
+
+let waitingTap = "Busy"
+
+let loggingTap = "Chatty"
+
+let notingTap = "Wordy"
+
+let routeInterface = "Route"
+
+let logService = "Log"
+
+let sendingLeaf = "logs"
+
+let noteService = "Notes"
+
+let notingLeaf = "jots"
+
+let parkingLeaf = "idles"
+
+let awaitingLeaf = "awaitPeer"
+
+function calmLeaves() returns StringList
+	return ["calm", "calmLater", "asksStop"] as StringList
+end 'calmLeaves'
+
+function libraryNames() returns StringList
+	var names = calmLeaves()
+	names.push(tagType)
+	names.push(awaitingLeaf)
+	return names
+end 'libraryNames'
+
+function moduleNames() returns StringList
+	return ["amber", "cedar", "delta", "flint", "east", "north", "south", "west"] as StringList
+end 'moduleNames'
+
+enum SplitLeaf
+	// awaits awaits a reply of a service, which is a send that names no policy too.
+	awaits
+	sends
+	parks
+	bound
+	calm
+end 'SplitLeaf'
+
+// forkLeaves are what one arm of a fork may end in, each as often as it is to be drawn: a leaf of a chain, or a call through the bound of
+// the fork's type parameter that on or also is of.
+function forkLeaves() returns StringList
+	let sends = "{refMark}{sendingLeaf}(n)"
+	let notes = "{refMark}{notingLeaf}(n)"
+	return [sends.clone(), sends, notes.clone(), notes, "{refMark}{awaitingLeaf}(n)", "{refMark}{parkingLeaf}(n)", "on.tap()", "also.tap()", "n"] as StringList
+end 'forkLeaves'
+
+// ForkArm is one of the two calls that a fork makes, each nested too deep on its own: of a function that ends in leaf, or, where hops,
+// calls so another one that does.
+type ForkArm
+	var name as String
+	// leaf is one of forkLeaves.
+	var leaf as String
+	var hops as bool
+	// loops is whether it calls the fork again before its leaf.
+	var loops as bool
+
+	static function make(consumes name String, consumes leaf String, hops bool, loops bool) returns ForkArm
+		return ForkArm{name: name, leaf: leaf, hops: hops, loops: loops}
+	end 'make'
+end 'ForkArm'
+
+typealias ForkArms = Array with ForkArm
+
+enum SplitRootKind
+	concreteFunction
+	requirementMethod
+	genericMessage
+	concreteMessage
+end 'SplitRootKind'
+
+typealias SplitRootKinds = Array with SplitRootKind
+
+enum SplitRootUse
+	// runs is a root that main runs.
+	runs
+	// made is a root whose instance or service main makes and never runs it on.
+	made
+	// unmade is a root that nothing calls or makes.
+	unmade
+end 'SplitRootUse'
+
+// SplitDecl is one declaration: the names it gives that another may use, its lines, and which of them are the body of which
+// function or method, counted from its first line.
+type SplitDecl
+	var names as StringList
+	var lines as StringList
+	var sites as SplitSiteList
+	// beside is the name of a declaration written before it, or its own, whose module it lies in, or empty where it may lie in any.
+	var beside as String
+
+	static function new() returns SplitDecl
+		return SplitDecl{names: StringList.create(0), lines: StringList.create(0), sites: SplitSiteList.create(0), beside: ""}
+	end 'new'
+
+	static function named(consumes name String) returns SplitDecl
+		var decl = SplitDecl.new()
+		decl.names.push(name)
+		return decl
+	end 'named'
+
+	function put(mutates self, consumes line String)
+		lines.push(line)
+	end 'put'
+
+	// body writes a function or a method at indent tabs, under the name a refusal inside it is judged by.
+	function body(mutates self, consumes site String, indent Count, header String, name String, statements StringList)
+		let first = lines.count()
+		lines.push("{tabs(indent)}{header}")
+		for statement in statements 'statements'
+			lines.push("{tabs(table.successor(indent))}{statement}")
+		end 'statements'
+		lines.push("{tabs(indent)}{kwEnd} '{name}'")
+		sites.push(SplitSite.make("", first: first, last: table.predecessor(lines.count()), name: site))
+	end 'body'
+
+	function topLevel(mutates self, header String, name String, statements StringList)
+		self.body(name.clone(), indent: 0, header: header, name: name, statements: statements)
+	end 'topLevel'
+
+	function method(mutates self, owner String, header String, name String, statements StringList)
+		lines.push("")
+		self.body("{owner}.{name}", indent: 1, header: header, name: name, statements: statements)
+	end 'method'
+
+	function close(mutates self, name String)
+		lines.push("{kwEnd} '{name}'")
+	end 'close'
+end 'SplitDecl'
+
+typealias SplitDeclList = Array with SplitDecl
+
+// SplitSite is the lines, counted from 1, of the file of a form that are a function's or a method's.
+export type SplitSite
+	export var file as String
+	export var first as Count
+	export var last as Count
+	export var name as String
+
+	static function make(consumes file String, first Count, last Count, consumes name String) returns SplitSite
+		return SplitSite{file: file, first: first, last: last, name: name}
+	end 'make'
+end 'SplitSite'
+
+export typealias SplitSiteList = Array with SplitSite
+
+// SplitForm is one writing of a program: its name for a report, its files, where its declarations lie in them and the
+// modules it has.
+export type SplitForm
+	export var name as String
+	export var program as GeneratedProgram
+	export var sites as SplitSiteList
+	export var modules as StringList
+
+	static function make(consumes name String, consumes program GeneratedProgram, consumes sites SplitSiteList, consumes modules StringList) returns SplitForm
+		return SplitForm{name: name, program: program, sites: sites, modules: modules}
+	end 'make'
+end 'SplitForm'
+
+export typealias SplitFormList = Array with SplitForm
+
+// SplitRoot is one root and the chain of generic functions from it to its leaf.
+type SplitRoot
+	var kind as SplitRootKind
+	var use as SplitRootUse
+	var leaf as SplitLeaf
+	// calm is which pure leaf a chain of SplitLeaf.calm ends in.
+	var calm as String
+	// generic is whether the type whose method meets the requirement has a type parameter.
+	var generic as bool
+	// dead is whether the root's call of the chain stands after code that always returns.
+	var dead as bool
+	// tap is the implementor of Tap that a concrete bound call is made on.
+	var tap as String
+	// wraps are how many times each call of the chain wraps the value it passes on, the root's call first: one call for each
+	// link, the last link calling the leaf.
+	var wraps as project.CountList
+	// statics are whether each link is a static method of a generic type, a free function otherwise.
+	var statics as project.CountList
+	// arms are the two calls of the fork that the root calls in place of a chain, in their order, or none.
+	var arms as ForkArms
+	var number as Count
+
+	static function make(kind SplitRootKind, use SplitRootUse, leaf SplitLeaf, consumes calm String, generic bool, dead bool, consumes tap String, consumes wraps project.CountList, consumes statics project.CountList, number Count) returns SplitRoot
+		return SplitRoot{kind: kind, use: use, leaf: leaf, calm: calm, generic: generic, dead: dead, tap: tap, wraps: wraps, statics: statics, arms: ForkArms.create(0), number: number}
+	end 'make'
+
+	function isStatic(link Count) returns bool
+		return (try statics.get(link) otherwise panic("fuzz: a chain has no link {link}")) != 0
+	end 'isStatic'
+
+	function forkName() returns String
+		return "fork{number}"
+	end 'forkName'
+
+	// forkCall is the call of a function of the root's fork that passes value, wrapped depth times, and what the others have.
+	function forkCall(name String, value String, depth Count, n String, on String, also String) returns String
+		var wrapped = value.clone()
+		for _ in 0 upto depth 'wraps'
+			wrapped = "{refMark}{wrapType}.make({wrapped})"
+		end 'wraps'
+		return "{refMark}{name}({wrapped}, n: {n}, on: {on}, also: {also})"
+	end 'forkCall'
+
+	function linkName(link Count) returns String
+		if self.isStatic(link) then return "Gen{number}link{link}"
+		return "chain{number}link{link}"
+	end 'linkName'
+
+	// call is the expression that passes value to the link, wrapped as the call to it wraps it, with n and, in a chain whose
+	// leaf calls through a bound, the value the bound call is made on.
+	function call(link Count, value String, n String, on String) returns String
+		var wrapped = value.clone()
+		for _ in 0 upto try wraps.get(link) otherwise panic("fuzz: a chain has no link {link}") 'wraps'
+			wrapped = "{refMark}{wrapType}.make({wrapped})"
+		end 'wraps'
+		var target = "{refMark}{self.linkName(link)}"
+		if self.isStatic(link) then target = "{target}.run"
+		if leaf == SplitLeaf.bound then return "{target}({wrapped}, n: {n}, on: {on})"
+		return "{target}({wrapped}, n: {n})"
+	end 'call'
+
+	// rootBody is the statements of the root's function or method: its call of the chain, after code that always returns
+	// where the call is dead.
+	function rootBody(n String, value String, on String) returns StringList
+		var statements = StringList.create(0)
+		if dead 'dead'
+			statements.push("{kwIf} {n} > 5 'big'")
+			statements.push("\t{kwReturn} 5")
+			statements.push("{kwEnd} 'big' {kwElse} 'small'")
+			statements.push("\t{kwReturn} {n}")
+			statements.push("{kwEnd} 'small'")
+		end 'dead'
+		if not arms.isEmpty() 'fork'
+			statements.push("{kwReturn} {self.forkCall(self.forkName(), value: value, depth: 0, n: n, on: on, also: "{refMark}{notingTap}.make()")}")
+			return statements
+		end 'fork'
+		statements.push("{kwReturn} {self.call(0, value: value, n: n, on: on)}")
+		return statements
+	end 'rootBody'
+end 'SplitRoot'
+
+typealias SplitRootList = Array with SplitRoot
+
+type SplitWriter
+	var rng as Rand
+	var roots as SplitRootList
+	var decls as SplitDeclList
+	// main are main's statements, one group for each root, and aliases the typealiases main writes them with.
+	var main as StringList
+	var aliases as StringList
+
+	static function new(seed Count) returns SplitWriter
+		return SplitWriter{rng: Rand.new(seed), roots: SplitRootList.create(0), decls: SplitDeclList.create(0), main: StringList.create(0), aliases: StringList.create(0)}
+	end 'new'
+
+	// ---- roots ----
+
+	function drawRoots(mutates self)
+		var free = [SplitRootKind.concreteFunction, SplitRootKind.requirementMethod, SplitRootKind.genericMessage, SplitRootKind.concreteMessage] as SplitRootKinds
+		var concrete = 0 as Count
+		let count = rng.atLeast(splitMinRoots, extra: splitExtraRoots)
+		for number in 0 upto count 'roots'
+			let at = rng.pick(free.count())
+			let kind = try free.get(at) otherwise panic("fuzz: no kind of root is left")
+			if kind == SplitRootKind.concreteFunction then concrete = table.successor(concrete)
+			if kind != SplitRootKind.concreteFunction or concrete == splitConcreteRoots 'taken'
+				_ = try free.remove(at) otherwise panic("fuzz: no kind of root at {at}")
+			end 'taken'
+			let root = self.drawFork(kind, number: number) if rng.chance(splitForkPercent) else self.drawRoot(kind, number: number)
+			roots.push(root)
+		end 'roots'
+	end 'drawRoots'
+
+	function drawLeaf(mutates self) returns SplitLeaf
+		return match rng.pick(20) 'leaf'
+			0 to 4 gives SplitLeaf.awaits
+			5 to 7 gives SplitLeaf.sends
+			8 to 9 gives SplitLeaf.parks
+			10 to 13 gives SplitLeaf.bound
+			default gives SplitLeaf.calm
+		end 'leaf'
+	end 'drawLeaf'
+
+	function drawUse(mutates self) returns SplitRootUse
+		return match rng.pick(4) 'use'
+			0 to 1 gives SplitRootUse.runs
+			2 gives SplitRootUse.made
+			default gives SplitRootUse.unmade
+		end 'use'
+	end 'drawUse'
+
+	function drawRoot(mutates self, kind SplitRootKind, number Count) returns SplitRoot
+		let leaf = self.drawLeaf()
+		let calm = (try calmLeaves().get(rng.pick(calmLeaves().count())) otherwise panic("fuzz: no pure leaf")).clone()
+		let generic = kind == SplitRootKind.genericMessage or (kind == SplitRootKind.requirementMethod and rng.chance(splitGenericPercent))
+		var use = self.drawUse()
+		if kind == SplitRootKind.concreteFunction and use == SplitRootUse.made then use = SplitRootUse.unmade
+		// A generic service whose type parameter has a constraint cannot be spawned.
+		if kind == SplitRootKind.genericMessage and leaf == SplitLeaf.bound then use = SplitRootUse.unmade
+		let dead = rng.chance(splitDeadPercent)
+		let tap = waitingTap if rng.chance(50) else calmTap
+		let links = rng.atLeast(splitMinLinks, extra: splitExtraLinks)
+		let wraps = self.drawWraps(links)
+		var statics = project.CountList.create(0)
+		for _ in 0 upto links 'links'
+			// A method of a generic type takes no type parameter of its own, which a bound chain needs.
+			let isStatic = rng.chance(splitStaticLinkPercent) and leaf != SplitLeaf.bound
+			statics.push(1 if isStatic else 0)
+		end 'links'
+		return SplitRoot.make(kind, use: use, leaf: leaf, calm: calm, generic: generic, dead: dead, tap: tap, wraps: wraps, statics: statics, number: number)
+	end 'drawRoot'
+
+	// drawFork draws a root that calls a fork. A root whose leaf is a bound call holds or passes the value that on is.
+	function drawFork(mutates self, kind SplitRootKind, number Count) returns SplitRoot
+		var root = self.drawRoot(kind, number: number)
+		root.leaf = SplitLeaf.bound
+		root.wraps = project.CountList.create(0)
+		root.statics = project.CountList.create(0)
+		if kind == SplitRootKind.genericMessage then root.use = SplitRootUse.unmade
+		if rng.chance(40) then root.tap = loggingTap
+		for side in ["first", "second"] as StringList 'arms'
+			let leaf = (try forkLeaves().get(rng.pick(forkLeaves().count())) otherwise panic("fuzz: no leaf of a fork")).clone()
+			root.arms.push(ForkArm.make("{root.forkName()}{side}", leaf: leaf, hops: rng.chance(splitForkHopPercent), loops: rng.chance(splitForkLoopPercent)))
+		end 'arms'
+		return root
+	end 'drawFork'
+
+	// drawWraps shares a chain's whole depth out among its calls, most of it on one call half the time, none past the bound.
+	function drawWraps(mutates self, links Count) returns project.CountList
+		var depth = try splitDepthBound - rng.pick(splitShallowDepth) otherwise panic("fuzz: a depth below 0")
+		if rng.chance(splitDeepPercent) then depth = rng.atLeast(table.successor(splitDepthBound), extra: splitExtraDepth)
+		var wraps = project.CountList.create(0)
+		for _ in 0 upto links 'calls'
+			wraps.push(0)
+		end 'calls'
+		let lumpy = rng.chance(50)
+		let lump = rng.pick(links)
+		for _ in 0 upto depth 'depth'
+			var at = rng.pick(links)
+			if lumpy and rng.chance(80) then at = lump
+			while (try wraps.get(at) otherwise panic("fuzz: no call {at}")) >= splitDepthBound 'full'
+				at = table.successor(at)
+				if at == links then at = 0
+			end 'full'
+			let held = try wraps.get(at) otherwise panic("fuzz: no call {at}")
+			try wraps.set(at, value: table.successor(held)) otherwise panic("fuzz: no call {at}")
+		end 'depth'
+		return wraps
+	end 'drawWraps'
+
+	// ---- declarations ----
+
+	// add keeps a declaration. Every declaration that names another is added before it, so that a placement can give each one a
+	// module no lower than those of all that name it.
+	function add(mutates self, consumes decl SplitDecl)
+		decls.push(decl)
+	end 'add'
+
+	function writeRoots(mutates self)
+		for root in roots.clone() 'roots'
+			match root.kind 'kind'
+				concreteFunction then self.writeConcreteFunction(root)
+				requirementMethod then self.writeRequirement(root)
+				genericMessage then self.writeService(root, name: "Holder")
+				concreteMessage then self.writeService(root, name: "Asker")
+			end 'kind'
+		end 'roots'
+	end 'writeRoots'
+
+	function writeConcreteFunction(mutates self, root SplitRoot)
+		let name = "top{root.number}"
+		var decl = SplitDecl.named(name.clone())
+		var statements = root.rootBody("n", value: "1 {kwAs} {refMark}{tagType}", on: self.held(root))
+		statements.insert(0, value: "{kwLet} n = 1 {kwAs} {refMark}{tagType}")
+		decl.topLevel("{kwExport} {kwFunction} {name}() {kwReturns} {refMark}{tagType}", name: name, statements: statements)
+		self.add(decl)
+		if root.use == SplitRootUse.runs then main.push(printed("{refMark}{name}()"))
+	end 'writeConcreteFunction'
+
+	// constraints are the constraints of the type parameter of a root's own type.
+	function constraints(root SplitRoot, parameter String) returns String
+		var text = "{parameter} {kwImplements} Droppable"
+		if root.leaf == SplitLeaf.bound then text = "{text}, {parameter} {kwImplements} {refMark}{tapInterface}"
+		return text
+	end 'constraints'
+
+	// held is the value a root passes for a bound call, which only a chain whose leaf makes one reads: the item of a generic
+	// type, which holds one wherever its leaf makes a bound call.
+	function held(root SplitRoot) returns String
+		if root.generic then return "{kwSelf}.item"
+		return "{refMark}{root.tap}.make()"
+	end 'held'
+
+	// instanceArgument is the type argument main makes an instance of a root's generic type at.
+	function instanceArgument(root SplitRoot) returns String
+		if root.leaf == SplitLeaf.bound then return "{refMark}{root.tap}"
+		return "{refMark}{tagType}"
+	end 'instanceArgument'
+
+	function itemValue(root SplitRoot) returns String
+		if root.leaf == SplitLeaf.bound then return "{refMark}{root.tap}.make()"
+		return "3"
+	end 'itemValue'
+
+	// receiver is how main names the root's type to make one of it: a generic one's instance by an alias main declares.
+	function receiver(mutates self, root SplitRoot, name String, argument String) returns String
+		if not root.generic then return "{refMark}{name}"
+		let alias = "{name}Of"
+		aliases.push("{kwTypealias} {alias} = {refMark}{name} {kwWith} {argument}")
+		return alias
+	end 'receiver'
+
+	// addRootType writes the static function that makes a root's type and the method of it that passes value to its chain, and
+	// keeps the type.
+	function addRootType(mutates self, consumes decl SplitDecl, name String, root SplitRoot, maker String, params String, inits String, header String, method String, value String)
+		var rootType = decl
+		rootType.method(name, header: "{kwExport} {kwStatic} {kwFunction} {maker}({params}) {kwReturns} Self", name: maker, statements: ["{kwReturn} Self{openBrace}{inits}{closeBrace}"] as StringList)
+		rootType.method(name, header: header, name: method, statements: root.rootBody(value, value: value, on: self.held(root)))
+		rootType.close(name)
+		self.add(rootType)
+	end 'addRootType'
+
+	function writeRequirement(mutates self, root SplitRoot)
+		let name = "Keeper" if root.generic else "Teller"
+		var decl = SplitDecl.named(name.clone())
+		var head = "{kwExport} {kwType} {name}"
+		if root.generic then head = "{head} {kwUses} U"
+		head = "{head} {kwImplements} {refMark}{routeInterface}"
+		if root.generic then head = "{head} {kwWhere} {self.constraints(root, parameter: "U")}"
+		decl.put(head)
+		if root.generic 'fields'
+			decl.put("\t{kwVar} item {kwAs} U")
+		end 'fields' else 'field'
+			decl.put("\t{kwVar} item {kwAs} {refMark}{tagType}")
+		end 'field'
+		let itemType = "U" if root.generic else "{refMark}{tagType}"
+		let take = "{kwConsumes} " if root.generic else ""
+		decl.method(name, header: "{kwExport} {kwFunction} other() {kwReturns} {refMark}{tagType}", name: "other", statements: ["{kwReturn} 7"] as StringList)
+		self.addRootType(decl, name: name, root: root, maker: "make", params: "{take}item {itemType}", inits: "item: item", header: "{kwExport} {kwFunction} handle(request {refMark}{tagType}) {kwReturns} {refMark}{tagType}", method: "handle", value: "request")
+		if root.use == SplitRootUse.unmade then return
+		let receiver = self.receiver(root, name: name, argument: self.instanceArgument(root))
+		let value = self.itemValue(root) if root.generic else "3"
+		main.push("{kwLet} keeper = {receiver}.make({value})")
+		let message = "handle(2)" if root.use == SplitRootUse.runs else "other()"
+		main.push(printed("keeper.{message}"))
+	end 'writeRequirement'
+
+	function writeService(mutates self, root SplitRoot, name String)
+		var decl = SplitDecl.named(name.clone())
+		var head = "{kwExport} {kwService} {name}"
+		let bounded = root.generic and root.leaf == SplitLeaf.bound
+		if root.generic then head = "{head} {kwUses} U"
+		if bounded then head = "{head} {kwWhere} {self.constraints(root, parameter: "U")}"
+		decl.put(head)
+		decl.put("\t{kwVar} n {kwAs} {refMark}{tagType}")
+		var params = ""
+		var inits = "n: 3"
+		if bounded 'bounded'
+			decl.put("\t{kwVar} item {kwAs} U")
+			params = "{kwConsumes} item U"
+			inits = "n: 3, item: item"
+		end 'bounded'
+		self.addRootType(decl, name: name, root: root, maker: "create", params: params, inits: inits, header: "{kwExport} {kwFunction} ask(mutates {kwSelf}) {kwReturns} {refMark}{tagType}", method: "ask", value: "{kwSelf}.n")
+		if root.use == SplitRootUse.unmade then return
+		let holder = name.toLower()
+		let receiver = self.receiver(root, name: name, argument: "{refMark}{tagType}")
+		main.push("{kwLet} {holder} = {kwSpawn} {receiver}.create()")
+		if root.use == SplitRootUse.runs then main.push(printed("{kwTry} {kwAwait} {holder}.ask() {kwOtherwise} 0"))
+		main.push("{holder}.shutdown()")
+	end 'writeService'
+
+	function writeLinks(mutates self)
+		for root in roots.clone() 'roots'
+			for link in 0 upto root.wraps.count() 'links'
+				self.add(self.linkDecl(root, link: link))
+			end 'links'
+		end 'roots'
+	end 'writeLinks'
+
+	// writeForks writes the functions of each root's fork: the one that calls both arms and those of the arms, all of whose type
+	// parameters are the fork's, x being passed on to one arm alone since each takes it.
+	function writeForks(mutates self)
+		for root in roots.clone() 'roots'
+			if root.arms.isEmpty() then continue 'roots'
+			let first = root.arms.get(0).clone()
+			let second = (try root.arms.get(1) otherwise panic("fuzz: a fork with one arm")).clone()
+			let closed = "1 {kwAs} {refMark}{tagType}"
+			let passesFirst = rng.chance(50)
+			let toFirst = "x" if passesFirst else closed.clone()
+			let toSecond = closed.clone() if passesFirst else "x"
+			self.addForkFunction(root.forkName(), beside: root, statements: ["{kwLet} r = {self.armCall(root, name: first.name, value: toFirst)}", "{kwReturn} r {kwIf} r == 1 {kwElse} {self.armCall(root, name: second.name, value: toSecond)}"] as StringList)
+			for arm in root.arms 'arms'
+				self.writeArm(root, arm: arm)
+			end 'arms'
+		end 'roots'
+	end 'writeForks'
+
+	function writeArm(mutates self, root SplitRoot, arm ForkArm)
+		var statements = StringList.create(0)
+		if arm.loops then statements.push("{kwIf} n > 900 {kwThen} {kwReturn} {self.armCall(root, name: root.forkName(), value: "1 {kwAs} {refMark}{tagType}")}")
+		if not arm.hops 'ends'
+			statements.push("{kwReturn} {arm.leaf}")
+			self.addForkFunction(arm.name, beside: root, statements: statements)
+			return
+		end 'ends'
+		let last = "{arm.name}End"
+		statements.push("{kwReturn} {self.armCall(root, name: last, value: "x")}")
+		self.addForkFunction(arm.name, beside: root, statements: statements)
+		self.addForkFunction(last, beside: root, statements: ["{kwReturn} {arm.leaf}"] as StringList)
+	end 'writeArm'
+
+	// armCall is a call that nests too deep whatever type the value is of.
+	function armCall(mutates self, root SplitRoot, name String, value String) returns String
+		return root.forkCall(name, value: value, depth: rng.atLeast(table.successor(splitDepthBound), extra: 2), n: "n", on: "on", also: "also")
+	end 'armCall'
+
+	// addForkFunction writes a function of the fork of root. Those of a fork that calls itself lie in one module, as a cycle must.
+	function addForkFunction(mutates self, name String, beside SplitRoot, statements StringList)
+		var decl = SplitDecl.named(name.clone())
+		for arm in beside.arms 'arms'
+			if arm.loops then decl.beside = beside.forkName()
+		end 'arms'
+		decl.topLevel("{kwExport} {kwFunction} {name}({kwConsumes} x T, n {refMark}{tagType}, on B, also C) {kwUses} T, B, C {kwReturns} {refMark}{tagType} {kwWhere} T {kwImplements} Droppable, B {kwImplements} {refMark}{tapInterface}, C {kwImplements} {refMark}{tapInterface}", name: name, statements: statements)
+		self.add(decl)
+	end 'addForkFunction'
+
+	function linkDecl(root SplitRoot, link Count) returns SplitDecl
+		let name = root.linkName(link)
+		var decl = SplitDecl.named(name.clone())
+		let bound = root.leaf == SplitLeaf.bound
+		var params = "{kwConsumes} x T, n {refMark}{tagType}"
+		var constraints = "T {kwImplements} Droppable"
+		var statement = ""
+		let next = table.successor(link)
+		if next < root.wraps.count() 'passes'
+			statement = "{kwReturn} {root.call(next, value: "x", n: "n", on: "on")}"
+		end 'passes' else 'leaf'
+			statement = "{kwReturn} {self.leafCall(root)}"
+		end 'leaf'
+		if bound then params = "{params}, on B"
+		if root.isStatic(link) 'method'
+			decl.put("{kwExport} {kwType} {name} {kwUses} T {kwWhere} {constraints}")
+			decl.body("{name}.run", indent: 1, header: "{kwExport} {kwStatic} {kwFunction} run({params}) {kwReturns} {refMark}{tagType}", name: "run", statements: [statement] as StringList)
+			decl.close(name)
+			return decl
+		end 'method'
+		var parameters = "T"
+		if bound 'bound'
+			parameters = "T, B"
+			constraints = "{constraints}, B {kwImplements} {refMark}{tapInterface}"
+		end 'bound'
+		decl.topLevel("{kwExport} {kwFunction} {name}({params}) {kwUses} {parameters} {kwReturns} {refMark}{tagType} {kwWhere} {constraints}", name: name, statements: [statement] as StringList)
+		return decl
+	end 'linkDecl'
+
+	function leafCall(root SplitRoot) returns String
+		return match root.leaf 'leaf'
+			awaits gives "{refMark}{awaitingLeaf}(n)"
+			sends gives "{refMark}{sendingLeaf}(n)"
+			parks gives "{refMark}{parkingLeaf}(n)"
+			bound gives "on.tap()"
+			calm gives "{refMark}{root.calm}(n)"
+		end 'leaf'
+	end 'leafCall'
+
+	// writeShared writes the declarations that the roots and the chains name, whatever the program draws of them.
+	function writeShared(mutates self)
+		let tag = "{refMark}{tagType}"
+		let returnsTag = "{kwReturns} {tag}"
+		self.writeTap(loggingTap, gives: "{refMark}{sendingLeaf}(1)")
+		self.writeTap(notingTap, gives: "{refMark}{notingLeaf}(1)")
+		self.writeSending(sendingLeaf, service: logService, tag: tag)
+		self.writeSending(notingLeaf, service: noteService, tag: tag)
+		var parks = SplitDecl.named(parkingLeaf.clone())
+		parks.topLevel("{kwExport} {kwFunction} {parkingLeaf}(n {tag}) {returnsTag}", name: parkingLeaf, statements: ["Scheduler.quiesce()", "{kwReturn} n"] as StringList)
+		self.add(parks)
+		self.writeTap(calmTap, gives: "1")
+		self.writeTap(waitingTap, gives: "{refMark}{awaitingLeaf}(1)")
+		var tap = SplitDecl.named(tapInterface.clone())
+		tap.put("{kwExport} {kwInterface} {tapInterface}")
+		tap.put("\t{kwFunction} tap() {returnsTag}")
+		tap.close(tapInterface)
+		self.add(tap)
+		var route = SplitDecl.named(routeInterface.clone())
+		route.put("{kwExport} {kwInterface} {routeInterface} {kwRequires} {kwService}")
+		route.put("\t{kwFunction} handle(request {tag}) {returnsTag}")
+		route.close(routeInterface)
+		self.add(route)
+		var wrap = SplitDecl.named(wrapType.clone())
+		wrap.put("{kwExport} {kwType} {wrapType} {kwUses} T")
+		wrap.put("\t{kwExport} {kwVar} inner {kwAs} T")
+		wrap.method(wrapType, header: "{kwExport} {kwStatic} {kwFunction} make({kwConsumes} inner T) {kwReturns} Self", name: "make", statements: ["{kwReturn} Self{openBrace}inner: inner{closeBrace}"] as StringList)
+		wrap.close(wrapType)
+		self.add(wrap)
+	end 'writeShared'
+
+	// writeSending writes a leaf that sends a kind with no policy to a service of its own, and the service.
+	function writeSending(mutates self, leaf String, service String, tag String)
+		var sends = SplitDecl.named(leaf.clone())
+		sends.topLevel("{kwExport} {kwFunction} {leaf}(n {tag}) {kwReturns} {tag}", name: leaf, statements: ["{kwLet} log = {kwSpawn} {refMark}{service}.create()", "{kwTry} log.record(n) {kwOtherwise} {kwIgnore}", "log.shutdown()", "{kwReturn} n"] as StringList)
+		self.add(sends)
+		self.addOneMethodType(service, header: "{kwService} {service}", field: "last {kwAs} {tag}", maker: "create", inits: "last: 0", methodHeader: "{kwExport} {kwFunction} record(mutates {kwSelf}, id {tag})", method: "record", statement: "{kwSelf}.last = id")
+	end 'writeSending'
+
+	function writeTap(mutates self, name String, gives String)
+		self.addOneMethodType(name, header: "{kwType} {name} {kwImplements} {refMark}{tapInterface}", field: "k {kwAs} {refMark}{tagType}", maker: "make", inits: "k: 1", methodHeader: "{kwExport} {kwFunction} tap() {kwReturns} {refMark}{tagType}", method: "tap", statement: "{kwReturn} {gives}")
+	end 'writeTap'
+
+	// addOneMethodType writes an exported type or service of one field, the static function that makes it and one method.
+	function addOneMethodType(mutates self, name String, header String, field String, maker String, inits String, methodHeader String, method String, statement String)
+		var decl = SplitDecl.named(name.clone())
+		decl.put("{kwExport} {header}")
+		decl.put("\t{kwVar} {field}")
+		decl.method(name, header: "{kwExport} {kwStatic} {kwFunction} {maker}() {kwReturns} Self", name: maker, statements: ["{kwReturn} Self{openBrace}{inits}{closeBrace}"] as StringList)
+		decl.method(name, header: methodHeader, name: method, statements: [statement.clone()] as StringList)
+		decl.close(name)
+		self.add(decl)
+	end 'addOneMethodType'
+
+	function mainDecl() returns SplitDecl
+		var decl = SplitDecl.new()
+		for alias in aliases 'aliases'
+			decl.put(alias.clone())
+		end 'aliases'
+		var statements = main.clone()
+		statements.push("{kwReturn} 0")
+		decl.topLevel("{kwFunction} main() {kwReturns} ExitCode", name: "main", statements: statements)
+		return decl
+	end 'mainDecl'
+end 'SplitWriter'
+
+// libraryDecl is the library's text as one declaration, each of its declarations exported so that another module reaches it.
+function libraryDecl(library String) returns SplitDecl
+	var decl = SplitDecl.new()
+	decl.names = libraryNames()
+	for line in library.split("\n") 'lines'
+		var exported = line.clone()
+		for word in [kwTypealias, kwFunction, kwService, kwLet] as StringList 'declaring'
+			if line.startsWith("{word} ") then exported = "{kwExport} {line}"
+		end 'declaring'
+		decl.put(exported)
+	end 'lines'
+	decl.sites.push(SplitSite.make("", first: 0, last: table.predecessor(decl.lines.count()), name: "the library"))
+	return decl
+end 'libraryDecl'
+
+// SplitPlacement is which module of a form holds each declaration, by the declaration's place: a rank, 0 for the root, and
+// the name of the module of each rank.
+type SplitPlacement
+	var ranks as project.CountList
+	var modules as StringList
+	// owners is the rank of the declaration of each name.
+	var owners as table.StringMap with Count
+
+	static function make(decls SplitDeclList, consumes ranks project.CountList, consumes modules StringList) returns SplitPlacement
+		var owners = StringMapOfCount.new()
+		for (at, decl) in decls.enumerated() 'decls'
+			for name in decl.names 'names'
+				owners.insert(name.clone(), value: try ranks.get(at) otherwise panic("fuzz: a declaration with no module"))
+			end 'names'
+		end 'decls'
+		return SplitPlacement{ranks: ranks, modules: modules, owners: owners}
+	end 'make'
+
+	// written is the line as the module of rank writes it, each marked name qualified where another module declares it.
+	function written(line String, rank Count) returns String
+		var out = ""
+		var first = true
+		for piece in line.split(refMark) 'pieces'
+			if first 'head'
+				out = piece.clone()
+				first = false
+				continue 'pieces'
+			end 'head'
+			let name = leadingName(piece)
+			let at = try owners.get(name) otherwise panic("fuzz: no declaration is named {name}")
+			let from = try modules.get(rank) otherwise panic("fuzz: no module of rank {rank}")
+			let of = try modules.get(at) otherwise panic("fuzz: no module of rank {at}")
+			out = "{out}{namedFrom(piece, module: of, at: from)}"
+		end 'pieces'
+		return out
+	end 'written'
+end 'SplitPlacement'
+
+typealias StringMapOfCount = table.StringMap with Count
+
+// leadingName is the identifier that text starts with.
+function leadingName(text String) returns String
+	var length = 0 as Count
+	while length < text.byteLength() and isNameByte(text.byteAt(length)) 'name'
+		length = table.successor(length)
+	end 'name'
+	return text.sliceBytes(0, endPos: length).clone()
+end 'leadingName'
+
+function isNameByte(b Byte) returns bool
+	return (b >= "a".byteAt(0) and b <= "z".byteAt(0)) or (b >= "A".byteAt(0) and b <= "Z".byteAt(0)) or (b >= "0".byteAt(0) and b <= "9".byteAt(0))
+end 'isNameByte'
+
+// writtenForm writes the declarations in order into the files of the placement's modules.
+function writtenForm(consumes name String, decls SplitDeclList, order project.CountList, placement SplitPlacement) returns SplitForm
+	var files = GeneratedFileList.create(0)
+	var sites = SplitSiteList.create(0)
+	var modules = StringList.create(0)
+	for (rank, module) in placement.modules.enumerated() 'modules'
+		let path = "main.maxon" if rank == 0 else moduleFile(module)
+		var lines = StringList.create(0)
+		for at in order 'order'
+			if (try placement.ranks.get(at) otherwise panic("fuzz: a declaration with no module")) != rank as Count then continue 'order'
+			let decl = try decls.get(at) otherwise panic("fuzz: no declaration {at}")
+			let first = table.successor(lines.count())
+			for site in decl.sites 'sites'
+				let from = try first + site.first otherwise panic("fuzz: a file past memory")
+				let to = try first + site.last otherwise panic("fuzz: a file past memory")
+				sites.push(SplitSite.make(path.clone(), first: from, last: to, name: site.name.clone()))
+			end 'sites'
+			for line in decl.lines 'lines'
+				lines.push(placement.written(line, rank: rank as Count))
+			end 'lines'
+			lines.push("")
+		end 'order'
+		if lines.isEmpty() then continue 'modules'
+		files.push(GeneratedFile.make(path, text: lines.joined(separator: "\n")))
+		if rank > 0 then modules.push(module.clone())
+	end 'modules'
+	return SplitForm.make(name, program: GeneratedProgram.make(files), sites: sites, modules: modules)
+end 'writtenForm'
+
+// oneModule is the placement that puts every declaration in the root.
+function oneModule(decls SplitDeclList) returns SplitPlacement
+	var ranks = project.CountList.create(0)
+	for _ in decls 'decls'
+		ranks.push(0)
+	end 'decls'
+	return SplitPlacement.make(decls, ranks: ranks, modules: [""] as StringList)
+end 'oneModule'
+
+// namedBy is whether the declaration names one of names.
+function namedBy(decl SplitDecl, names StringList) returns bool
+	for line in decl.lines 'lines'
+		var first = true
+		for piece in line.split(refMark) 'pieces'
+			if not first and names.contains(leadingName(piece)) then return true
+			first = false
+		end 'pieces'
+	end 'lines'
+	return false
+end 'namedBy'
+
+// joinedRank is the rank of the declaration that the one at at must lie beside, where that is another.
+function joinedRank(decls SplitDeclList, at Count, ranks project.CountList) returns Option with Count
+	let beside = (try decls.get(at) otherwise panic("fuzz: no declaration {at}")).beside.clone()
+	if beside.isEmpty() then return Option.none
+	for before in 0 upto at 'before'
+		if (try decls.get(before) otherwise panic("fuzz: no declaration {before}")).names.contains(beside) then return Option.some(try ranks.get(before) otherwise panic("fuzz: a declaration with no module"))
+	end 'before'
+	return Option.none
+end 'joinedRank'
+
+// drawPlacement gives each declaration, in the order written, which every declaration that names it comes before, a module no
+// lower than any of theirs, so that the modules form no cycle and none reaches into the root. main is the first and stays in
+// the root.
+function drawPlacement(decls SplitDeclList, mutates rng Rand) returns SplitPlacement
+	var ranks = project.CountList.create(0)
+	for (at, decl) in decls.enumerated() 'decls'
+		var floor = 0 as Count
+		var named = at == 0
+		for before in 0 upto at 'before'
+			let namer = try decls.get(before) otherwise panic("fuzz: no declaration {before}")
+			if not namedBy(namer, names: decl.names) then continue 'before'
+			named = true
+			let rank = try ranks.get(before) otherwise panic("fuzz: a declaration with no module")
+			if rank > floor then floor = rank
+		end 'before'
+		let joined = joinedRank(decls, at: at as Count, ranks: ranks)
+		if joined.isSome() 'beside'
+			ranks.push(joined.unwrap())
+			continue 'decls'
+		end 'beside'
+		let room = try splitModuleRanks - floor otherwise panic("fuzz: a rank past the last")
+		var rank = floor
+		if at > 0 and not named 'loose'
+			rank = rng.pick(splitModuleRanks)
+		end 'loose' else if at > 0 and room > 1 and rng.chance(splitMovePercent) 'moved'
+			rank = rng.atLeast(table.successor(floor), extra: table.predecessor(room))
+		end 'moved'
+		ranks.push(rank)
+	end 'decls'
+	var names = moduleNames()
+	var modules = [""] as StringList
+	for _ in 1 upto splitModuleRanks 'modules'
+		let at = rng.pick(names.count())
+		modules.push(try names.remove(at) otherwise panic("fuzz: no module name left"))
+	end 'modules'
+	return SplitPlacement.make(decls, ranks: ranks, modules: modules)
+end 'drawPlacement'
+
+// splitReversedName names the form of one module that declares in the reverse order.
+export let splitReversedName = "one module, declared in reverse"
+
+// splitPlacementName names the placement numbered number, from 1.
+export function splitPlacementName(number Count) returns String
+	return "placement {number}"
+end 'splitPlacementName'
+
+// generateSplits writes the program of the seed, whose library text is waits.txt's, in each of its forms: one module first,
+// then the same in the reverse order, then the placements.
+export function generateSplits(seed Count, library String) returns SplitFormList
+	var writer = SplitWriter.new(seed)
+	writer.drawRoots()
+	writer.writeRoots()
+	writer.writeLinks()
+	writer.writeForks()
+	writer.writeShared()
+	var decls = SplitDeclList.create(0)
+	decls.push(writer.mainDecl())
+	decls.append(writer.decls.clone())
+	decls.push(libraryDecl(library))
+	var rng = Rand.new(try seed + splitPlacementStream otherwise panic("fuzz: a seed past the largest number"))
+	let order = rng.shuffled(decls.count())
+	var reversed = project.CountList.create(0)
+	for i in 0 upto order.count() 'order'
+		reversed.push(try order.get(order.count() - i - 1) otherwise panic("fuzz: past an order"))
+	end 'order'
+	var forms = SplitFormList.create(0)
+	forms.push(writtenForm("one module", decls: decls, order: order, placement: oneModule(decls)))
+	forms.push(writtenForm(splitReversedName.clone(), decls: decls, order: reversed, placement: oneModule(decls)))
+	for number in 1 upto table.successor(splitPlacements) 'placements'
+		let placement = drawPlacement(decls, rng: rng)
+		forms.push(writtenForm(splitPlacementName(number), decls: decls, order: rng.shuffled(decls.count()), placement: placement))
+	end 'placements'
+	return forms
+end 'generateSplits'

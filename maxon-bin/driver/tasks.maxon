@@ -2134,8 +2134,10 @@ typealias ErrorLists = Array with diag.ErrorList
 typealias TaskStates = Array with TaskState
 
 // keepEarliestErrors keeps the errors that the list held at the start (earlier of them) and, in task order, those of the
-// tasks of the earliest phase that has any, by the state and the errors of each task; of a phase that reports the first
-// module only, those of the first module in module order that has any. A task that found only consequences of an error already
+// tasks of the earliest phase that has any, by the state and the errors of each task; of a phase that ranks its refusals
+// (ranksRefusals), those that its modules' searches tell together. A call that nests too deep is refused only of a program that
+// the check found clean: a module's own search tells nothing past an error of its check, so another module's tells no depth
+// either. A task that found only consequences of an error already
 // reported fails in no phase while another found one that is shown: it would hold back the findings of modules it has nothing
 // to do with, and show nothing in their place. A loop that the register allocator refuses in a
 // generic is refused once, however many modules' instances meet it. The syntax errors that a parse recovered from are kept
@@ -2168,30 +2170,26 @@ function keepEarliestErrors(graph TaskGraph, states TaskStates, errors ErrorList
 		end 'failed'
 	end 'phases'
 	if not failed and not recovered then return
-	var hasReported = false
-	var reported = 0 as Count
-	for t in 0 upto states.count() 'first'
-		if isReported(graph, states: states, task: t, phase: failedPhase, judges: judges) and reportsFirstModule(graph.taskAt(t).stage) 'candidate'
-			if not hasReported or graph.taskAt(t).module < graph.taskAt(reported).module 'earlier'
-				hasReported = true
-				reported = t
-			end 'earlier'
-		end 'candidate'
-	end 'first'
 	var kept = diag.ErrorList.create(0)
 	for i in 0 upto earlier 'earlier'
 		kept.push((try errs.get(i) otherwise panic("errs: index out of range")).clone())
 	end 'earlier'
+	var searched = diag.ErrorList.create(0)
 	for t in 0 upto states.count() 'tasks'
 		if not isReported(graph, states: states, task: t, phase: failedPhase, judges: judges) and states.get(t) != TaskState.recovered 'other'
 			continue 'tasks'
 		end 'other'
-		if reportsFirstModule(graph.taskAt(t).stage) and t != reported then continue 'tasks'
+		let ranked = ranksRefusals(graph.taskAt(t).stage)
 		for error in (try errors.get(t) otherwise panic("errors: index out of range")) 'errors'
+			if ranked 'searched'
+				if failedPhase == phaseOf(Stage.lower) or error.code != diag.errInstantiationTooDeep then searched.push(error.clone())
+				continue 'errors'
+			end 'searched'
 			let refusedAlready = error.code == diag.errRegisterPressure and diag.holdsSiteError(kept, code: error.code, message: error.message, module: error.site.module, offset: error.site.offset)
 			if not refusedAlready then kept.push(error.clone())
 		end 'errors'
 	end 'tasks'
+	if searched.count() > 0 then kept.append(diag.rankedRefusals(searched))
 	errs = kept
 end 'keepEarliestErrors'
 

@@ -1563,10 +1563,10 @@ end 'wrap'
   of the entry, and the order in which modules interned it is never visible in any output. An instance reads the declaration's fields, cases and
   methods and substitutes its arguments.
 - **Limits.** A generic type no value of which can exist is `E4014` at its declaration, whatever arguments it names itself
-  at, as any type is; one that holds itself with a larger type argument each time is `E3184`, and a
-  generic function may not call itself with ever larger type arguments (`E3906`, past a nesting depth of 16); a generic type
-  whose methods reach an instance of itself through such a growing argument is maxon's `E2015`, at the start of the call that
-  asks for the too deep instance, as maxon refuses it (its instances are as unbounded here as there). An instance of a generic
+  at, as any type is; one that holds itself with a larger type argument each time is `E3184`. No generic
+  function and no method of a generic type is called at type arguments that nest more than 16 levels deep (`E3906`, at the call),
+  whether it calls itself with a larger one each time, so that its instances have no end, or the type is written that deep. An
+  instance of a generic
   function is keyed by its type arguments at the positions its function reads, and a position it does not read is erased
   (`Builtins.erasedTy`) before the instance is interned, so a chain that grows only a parameter nothing reads is one
   instance and compiles; only growth through a read position has no finite set of instances. The check of the declaring
@@ -1584,16 +1584,28 @@ end 'wrap'
   that parameter mentions it to no effect (`readsParam`): a body that names the parameter nowhere else makes each message it
   holds itself, of values that name it neither. The reads are the least fixpoint of (e), so a cycle of
   calls with no direct read reads nothing; a function with no body, and one of the standard library, reads every position. Each module that
-  reaches such a function finds the runaway for itself, and the program gets one error: the one of the first module in module
-  order that has it, at the first call in its walk that asks for the too deep instance. That is
+  reaches such a function finds the runaway for itself, and the program gets one error, which hangs neither on its modules nor on the
+  order of its declarations. The search goes level by level, from the functions with no type parameters to the instances they
+  need, then to those that these need, and reads the level of a refusal whole: the error is at the call on the least level, then
+  in the declaration of the least name (`Owner.name`, a field's default being held by `Type.field`; a closure's call by the function that
+  writes it), then at the first such call of that declaration. The module decides only between two calls that agree in all three. That is
   the recursive call inside the generic whenever the growth is in one call, the case that one error covers however many modules use it.
+  Every refusal that the search makes is ranked so (`diag.rankedRefusals`): one that the search goes on past, as of a use that gives a
+  needed type parameter nothing (`E3162`), is reported with the others that rank before the first that ends the search.
   The check's walk of what a message, a factory or a finish runs, at each call's type arguments (the bullet "Holders never
   wait"), looks past such a call instead of refusing it: it takes the function called at its own type parameters, so a wait on
   another party that it reaches there is `E3221`, whichever modules the program is split into, and `E3906` is left for a program
   the check refused for nothing else. A function's published facts hold apart what it reaches only past such a call
-  (`CallFacts.past`). The walk from a root that has a type parameter (a message of a generic service, a method of a generic type
-  that meets a requirement) stops there silently: such a root runs only as an instance, which the finder builds
-  and refuses there, so a generic that grows its type argument and that nothing calls or instantiates is accepted.
+  (`CallFacts.past`). A root with type parameters (a message of a generic service, a method of a generic type that meets a
+  requirement) is judged so too, whether or not anything makes its type, sends it or calls it, or the call that nests too deep ever
+  runs: none of these excuses a wait within the depth, so deeper nesting may not. A call that it makes there through a bound of its
+  own type parameters is one the check cannot see. Of several sends or waits that a function reaches there, it is refused for the
+  first in the order of its calls: what a callee does by itself, and then what the type arguments given to it bring, in the order of
+  the callee's calls. A call back into a cycle that the function is in counts after its others. Where the module that refuses knows
+  that the wait or the send lies past such a call, the error says so, and names the call where it knows that too; one for a call
+  through an interface that the program declares (the bullet "Holders never wait") names the interface alone. The library calls that
+  a target cannot run (`E3104`) are looked for past such a call alike, in generic code too. The depth itself is refused only where
+  the finder builds the call, so a generic that grows its type argument, reaches none of these and is called by nothing is accepted.
 
 ### Interface values
 
@@ -4563,7 +4575,8 @@ expansion all ask it. Nothing marks such a function: its signature is the reason
 - **Refused uses.** An expanded function is called directly and nothing else: it is no function value and is passed to no
   function-typed parameter, has no address of its code (`__Raw.codeAddress`), is no message of a service and is started by
   no async call (`E3986`); no requirement of an interface, nor a method that meets one, is one (`E3988`); and one that
-  reaches itself through calls of expanded functions is `E3987`, found where the module that calls it finds its instances.
+  reaches itself through calls of expanded functions is `E3987`, found where the module that calls it finds its instances, at the call
+  of the cycle that ranks first (see "Generics", Limits).
 - **A vector in a signature.** No calling convention passes a vector, so a function with one in its signature exists only
   as its copies, which the expansion makes before anything else reads the caller (`opt/expanded.maxon`): an argument is the
   caller's own register, the result is the copy's, and a `mutates` vector parameter is the caller's local, which the copy

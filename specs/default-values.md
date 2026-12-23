@@ -825,7 +825,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2015: specs/default-values/default-values.error.an-omitted-default-that-builds-a-value-grows-the-recursion.maxon:32:10: Unsupported: 'Grow.go' is called on an instance of 'Grow' whose type arguments build on the type parameters of 'Grow', and whose methods reach 'Grow' again — so composing its layout descriptor at a concrete instantiation would build an unbounded chain of ever-deeper instances. Give that type argument a concrete type, or pass the value it wraps as a type parameter of its own
+error E3906: specs/default-values/default-values.error.an-omitted-default-that-builds-a-value-grows-the-recursion.maxon:32:14: 'Grow.go' is called at type arguments that nest more than 16 levels deep, and no instance of a generic is made that deep; where a generic calls itself with a larger type each time, pass the same type argument on or end the recursion, and otherwise nest the type less deeply
 ```
 
 <!-- test: default-values.error.an-omitted-default-that-builds-a-value-grows-the-recursion-across-modules -->
@@ -874,7 +874,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2015: specs/default-values/default-values.error.an-omitted-default-that-builds-a-value-grows-the-recursion-across-modules.maxon:34:10: Unsupported: 'Grow.go' is called on an instance of 'Grow' whose type arguments build on the type parameters of 'Grow', and whose methods reach 'Grow' again — so composing its layout descriptor at a concrete instantiation would build an unbounded chain of ever-deeper instances. Give that type argument a concrete type, or pass the value it wraps as a type parameter of its own
+error E3906: specs/default-values/default-values.error.an-omitted-default-that-builds-a-value-grows-the-recursion-across-modules.maxon:34:14: 'Grow.go' is called at type arguments that nest more than 16 levels deep, and no instance of a generic is made that deep; where a generic calls itself with a larger type each time, pass the same type argument on or end the recursion, and otherwise nest the type less deeply
 ```
 
 <!-- test: default-values.error.a-written-default-that-builds-a-value-grows-the-recursion -->
@@ -922,7 +922,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2015: specs/default-values/default-values.error.a-written-default-that-builds-a-value-grows-the-recursion.maxon:33:10: Unsupported: 'Grow.go' is called on an instance of 'Grow' whose type arguments build on the type parameters of 'Grow', and whose methods reach 'Grow' again — so composing its layout descriptor at a concrete instantiation would build an unbounded chain of ever-deeper instances. Give that type argument a concrete type, or pass the value it wraps as a type parameter of its own
+error E3906: specs/default-values/default-values.error.a-written-default-that-builds-a-value-grows-the-recursion.maxon:33:14: 'Grow.go' is called at type arguments that nest more than 16 levels deep, and no instance of a generic is made that deep; where a generic calls itself with a larger type each time, pass the same type argument on or end the recursion, and otherwise nest the type less deeply
 ```
 
 <!-- test: default-values.error.a-written-default-that-builds-a-value-grows-the-recursion-across-modules -->
@@ -972,7 +972,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2015: specs/default-values/default-values.error.a-written-default-that-builds-a-value-grows-the-recursion-across-modules.maxon:35:10: Unsupported: 'Grow.go' is called on an instance of 'Grow' whose type arguments build on the type parameters of 'Grow', and whose methods reach 'Grow' again — so composing its layout descriptor at a concrete instantiation would build an unbounded chain of ever-deeper instances. Give that type argument a concrete type, or pass the value it wraps as a type parameter of its own
+error E3906: specs/default-values/default-values.error.a-written-default-that-builds-a-value-grows-the-recursion-across-modules.maxon:35:14: 'Grow.go' is called at type arguments that nest more than 16 levels deep, and no instance of a generic is made that deep; where a generic calls itself with a larger type each time, pass the same type argument on or end the recursion, and otherwise nest the type less deeply
 ```
 
 <!-- test: default-values.error.an-omitted-default-that-reads-a-size-grows-the-recursion -->
@@ -1018,7 +1018,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2015: specs/default-values/default-values.error.an-omitted-default-that-reads-a-size-grows-the-recursion.maxon:31:10: Unsupported: 'Grow.go' is called on an instance of 'Grow' whose type arguments build on the type parameters of 'Grow', and whose methods reach 'Grow' again — so composing its layout descriptor at a concrete instantiation would build an unbounded chain of ever-deeper instances. Give that type argument a concrete type, or pass the value it wraps as a type parameter of its own
+error E3906: specs/default-values/default-values.error.an-omitted-default-that-reads-a-size-grows-the-recursion.maxon:31:14: 'Grow.go' is called at type arguments that nest more than 16 levels deep, and no instance of a generic is made that deep; where a generic calls itself with a larger type each time, pass the same type argument on or end the recursion, and otherwise nest the type less deeply
 ```
 
 <!-- test: default-values.error.an-omitted-default-that-reads-a-size-grows-the-recursion-across-modules -->
@@ -1066,7 +1066,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2015: specs/default-values/default-values.error.an-omitted-default-that-reads-a-size-grows-the-recursion-across-modules.maxon:33:10: Unsupported: 'Grow.go' is called on an instance of 'Grow' whose type arguments build on the type parameters of 'Grow', and whose methods reach 'Grow' again — so composing its layout descriptor at a concrete instantiation would build an unbounded chain of ever-deeper instances. Give that type argument a concrete type, or pass the value it wraps as a type parameter of its own
+error E3906: specs/default-values/default-values.error.an-omitted-default-that-reads-a-size-grows-the-recursion-across-modules.maxon:33:14: 'Grow.go' is called at type arguments that nest more than 16 levels deep, and no instance of a generic is made that deep; where a generic calls itself with a larger type each time, pass the same type argument on or end the recursion, and otherwise nest the type less deeply
 ```
 
 <!-- test: default-values.error.a-written-default-that-reads-a-size-grows-the-recursion -->
@@ -1113,7 +1113,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2015: specs/default-values/default-values.error.a-written-default-that-reads-a-size-grows-the-recursion.maxon:32:10: Unsupported: 'Grow.go' is called on an instance of 'Grow' whose type arguments build on the type parameters of 'Grow', and whose methods reach 'Grow' again — so composing its layout descriptor at a concrete instantiation would build an unbounded chain of ever-deeper instances. Give that type argument a concrete type, or pass the value it wraps as a type parameter of its own
+error E3906: specs/default-values/default-values.error.a-written-default-that-reads-a-size-grows-the-recursion.maxon:32:14: 'Grow.go' is called at type arguments that nest more than 16 levels deep, and no instance of a generic is made that deep; where a generic calls itself with a larger type each time, pass the same type argument on or end the recursion, and otherwise nest the type less deeply
 ```
 
 <!-- test: default-values.error.a-written-default-that-reads-a-size-grows-the-recursion-across-modules -->
@@ -1162,7 +1162,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2015: specs/default-values/default-values.error.a-written-default-that-reads-a-size-grows-the-recursion-across-modules.maxon:34:10: Unsupported: 'Grow.go' is called on an instance of 'Grow' whose type arguments build on the type parameters of 'Grow', and whose methods reach 'Grow' again — so composing its layout descriptor at a concrete instantiation would build an unbounded chain of ever-deeper instances. Give that type argument a concrete type, or pass the value it wraps as a type parameter of its own
+error E3906: specs/default-values/default-values.error.a-written-default-that-reads-a-size-grows-the-recursion-across-modules.maxon:34:14: 'Grow.go' is called at type arguments that nest more than 16 levels deep, and no instance of a generic is made that deep; where a generic calls itself with a larger type each time, pass the same type argument on or end the recursion, and otherwise nest the type less deeply
 ```
 
 <!-- test: default-values.a-default-that-reads-nothing-leaves-a-recursion-finite -->

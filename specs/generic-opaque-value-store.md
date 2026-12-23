@@ -613,7 +613,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2015: specs/generic-opaque-value-store/error.a-generic-type-reaching-itself-through-a-growing-argument-is-refused.maxon:16:11: Unsupported: 'Pair.create' is called on an instance of 'Pair' whose type arguments build on the type parameters of 'Pair', and whose methods reach 'Pair' again — so composing its layout descriptor at a concrete instantiation would build an unbounded chain of ever-deeper instances. Give that type argument a concrete type, or pass the value it wraps as a type parameter of its own
+error E3906: specs/generic-opaque-value-store/error.a-generic-type-reaching-itself-through-a-growing-argument-is-refused.maxon:16:24: 'Pair.create' is called at type arguments that nest more than 16 levels deep, and no instance of a generic is made that deep; where a generic calls itself with a larger type each time, pass the same type argument on or end the recursion, and otherwise nest the type less deeply
 ```
 
 <!-- test: mapping-a-map-of-records-releases-the-entry-tuples-it-built -->

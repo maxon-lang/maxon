@@ -401,8 +401,11 @@ it, so its first build with this release reports none of the changes below. `max
   Fix: give a type argument that meets the bound, add the bound to the generic's `where`, or declare the conformance in the
   module of the call.
 - Generic code is judged at each set of type arguments, not only at the first: a message that calls through a bound a method
-  that waits on another party is `E3221`, and a handler that reaches that way a send of a kind with no policy is `E3957`.
-  Fix: take the reply in another message, name a `@policy` on the kind sent, or leave the wait or send out of that method.
+  that waits on another party is `E3221`, and a handler that reaches that way a send of a kind with no policy is `E3957`. So is
+  a message of a generic service that reaches a method of its own type parameter through two or more nested conditional
+  conformances (`extension Wrap implements Tap where T implements Tap`), whose method the check cannot see.
+  Fix: take the reply in another message, name a `@policy` on the kind sent, or leave the wait or send out of that method;
+  call the type parameter's method outside the message, or bound it by an interface that `requires service`.
 - A type parameter's value bounded by one interface is not converted to another interface's value, even a parent's (`E3005`);
   0.6.0 could run the wrong method.
   Fix: pass the value as its own type, or bound the parameter by the interface it is put in.

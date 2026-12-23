@@ -18,16 +18,18 @@ union RefusedFor
 end 'RefusedFor'
 
 // A Frame is code whose type parameters a use binds: the use is at site, in the code of module, and around is the frame of the
-// code it stands in, a place in InstanceSet.frames, or none where that code has no type parameters.
+// code it stands in, a place in InstanceSet.frames, or none where that code has no type parameters. level is the search's where it
+// read the use (Refusals.level).
 type Frame
 	let code as FrameCode
 	let module as diag.ModuleID
 	let site as ast.NodeID
 	let source as TypeSource
 	let around as Option with Count
+	let level as Count
 
-	static function make(consumes code FrameCode, module diag.ModuleID, site ast.NodeID, consumes source TypeSource, consumes around Option with Count) returns Self
-		return Self{code: code, module: module, site: site, source: source, around: around}
+	static function make(consumes code FrameCode, module diag.ModuleID, site ast.NodeID, consumes source TypeSource, consumes around Option with Count, level Count) returns Self
+		return Self{code: code, module: module, site: site, source: source, around: around, level: level}
 	end 'make'
 end 'Frame'
 
@@ -45,7 +47,34 @@ type Chosen
 	end 'make'
 end 'Chosen'
 
-typealias ChosenUse = Option with Chosen
+// UngivenNeed is a need of code with type parameters whose argument at index nothing gives: the code of the frame at
+// place, whose fault blame says.
+type UngivenNeed
+	let need as Need
+	let place as Count
+	let index as Count
+	let blame as Blame
+
+	static function make(consumes need Need, place Count, index Count, consumes blame Blame) returns Self
+		return Self{need: need, place: place, index: index, blame: blame}
+	end 'make'
+end 'UngivenNeed'
+
+typealias UngivenNeeds = Array with UngivenNeed
+
+// EveryUse is what a search keeps to refuse each use that chose an erased argument, and not only the first that asked for the
+// instance that needs it: every use of each instance, by its frames, and the needs, which it follows out once it read them all
+// (refuseChosen). A search that meets such a need keeps nothing yet, and the module is searched again (findInstances).
+type EveryUse
+	var kept as bool
+	var ofInstance as table.IntMap with table.Places
+	var needs as UngivenNeeds
+	var missed as bool
+
+	static function new() returns Self
+		return Self{kept: false, ofInstance: table.IntMap.new(), needs: UngivenNeeds.create(0), missed: false}
+	end 'new'
+end 'EveryUse'
 
 // A Use is a call that a use makes: its record, and the value whose method it is as the code writes it, the node 0 for a call
 // of none.
@@ -214,39 +243,27 @@ end 'needText'
 // requireGiven is whether the type applied, which the code at site of module writes as written, answers need. Where nothing
 // gives it the argument that answers it, the use that chose the erased argument is refused (refuseUngiven). A search goes on
 // past the refusal, and skips only what needs the argument.
-function requireGiven(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, need Need, written ast.TypeID, applied ast.TypeID, mutates found InstanceSet, mutates errs diag.ErrorList) returns bool
+function requireGiven(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, need Need, written ast.TypeID, applied ast.TypeID, mutates found InstanceSet) returns bool
 	if not lacks(p, ms: ms, need: need, t: applied) then return true
-	refuseUngiven(p, ms: ms, module: module, site: site, need: need, t: written, found: found, errs: errs)
+	refuseUngiven(p, ms: ms, module: module, site: site, need: need, t: written, found: found)
 	return false
 end 'requireGiven'
 
 // refuseUngiven refuses the use that chose the erased argument for which the code at site of module lacks need of the type t,
-// written there: the first one, going out from that code, that writes the erased type itself, and site where its own code
-// does. One error stands for each such use and type parameter, however many needs lie behind it.
-function refuseUngiven(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, need Need, t ast.TypeID, mutates found InstanceSet, mutates errs diag.ErrorList)
-	var place = found.around.clone()
-	var chosen = ChosenUse.none
-	if place.isSome() 'generic'
+// written there: site where its own code writes the erased type itself, and otherwise each use that wrote it, going out from that
+// code (refuseChosen). One error stands for each such use and type parameter, however many needs lie behind it.
+function refuseUngiven(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, need Need, t ast.TypeID, mutates found InstanceSet)
+	if found.around.isSome() 'generic'
 		var blame = Blame.of(RefusedFor.ungiven(need.clone()))
-		var fault = causeIn(p, ms: ms, t: t, within: boundIn(p, ms: ms, found: found, place: place), blame: blame)
-		while fault.isSome() 'outward'
-			let at = place.clone().unwrap()
-			let index = fault.unwrap()
-			let frame = table.itemAt(found.frames, at: at).clone()
-			chosen = ChosenUse.some(Chosen.make(at, index: index, param: blame.param))
-			fault = faultAtUse(p, ms: ms, frame: frame, index: index, outer: boundIn(p, ms: ms, found: found, place: frame.around), blame: blame)
-			place = frame.around.clone()
-		end 'outward'
+		let fault = causeIn(p, ms: ms, t: t, within: boundIn(p, ms: ms, found: found, place: found.around), blame: blame)
+		if fault.isSome() 'passed'
+			found.every.missed = true
+			found.refusals.ended = found.refusals.ended or not found.every.kept
+			if found.every.kept then found.every.needs.push(UngivenNeed.make(need.clone(), place: found.around.clone().unwrap(), index: fault.unwrap(), blame: blame))
+			return
+		end 'passed'
 	end 'generic'
-	if chosen.isSome() 'use'
-		let at = chosen.unwrap()
-		let frame = table.itemAt(found.frames, at: at.frame).clone()
-		if not found.firstRefusal(frame.module, site: frame.site, param: Option.some(at.param)) then return
-		let text = ungivenText(p, ms: ms, chosen: at, need: need, found: found)
-		pushInstanceError(p, module: frame.module, site: frame.site, code: diag.errBareGenericSubjectUnbound, message: text, errs: errs)
-		return
-	end 'use'
-	if not found.firstRefusal(module, site: site, param: RefusedParam.none) then return
+	if not found.lesserRefusal(module, site: site, param: RefusedParam.none, level: found.refusals.level) then return
 	let outer = boundIn(p, ms: ms, found: found, place: found.around)
 	let applied = ast.substituteType(ms.types, reads: p.types, t: t, params: outer.params, args: outer.args)
 	let reading = found.reading.clone()
@@ -255,8 +272,91 @@ function refuseUngiven(p ast.Project, mutates ms ast.ModuleState, module diag.Mo
 	expressions.push(site)
 	let named = erasedParamIn(p, ms: ms, t: applied)
 	let message = needingText(p, ms: ms, module: module, expressions: expressions, callee: codeName(p, ms: ms, code: reading.unwrap()), need: need, named: named)
-	pushInstanceError(p, module: module, site: site, code: diag.errBareGenericSubjectUnbound, message: message, errs: errs)
+	refuseNeed(p, found: found, module: module, site: site, param: RefusedParam.none, level: found.refusals.level, message: message)
 end 'refuseUngiven'
+
+// refuseNeed adds the refusal of the use at site for the type parameter param, which is one fault in every module that finds it,
+// whatever needs the argument there.
+function refuseNeed(p ast.Project, mutates found InstanceSet, module diag.ModuleID, site ast.NodeID, param RefusedParam, level Count, consumes message String)
+	let refusal = diag.CompileError.atSite(diag.errBareGenericSubjectUnbound, message: message, site: diag.Site.make(module, offset: p.moduleAt(ast.modIndex(module)).tree.reportStartOf(site)))
+	addRefusal(p, found: found, refusal: refusal, level: level, ends: false, fault: refusedParamText(param))
+end 'refuseNeed'
+
+// A FaultPassed is a type parameter that some code passes on what is refused in, the one at index of the code of the frame at
+// place, and hops how many instances lie between that code and the need.
+type FaultPassed
+	let place as Count
+	let index as Count
+	let hops as Count
+	let blame as Blame
+
+	static function make(place Count, index Count, hops Count, consumes blame Blame) returns Self
+		return Self{place: place, index: index, hops: hops, blame: blame}
+	end 'make'
+end 'FaultPassed'
+
+typealias FaultsPassed = Array with FaultPassed
+
+// refuseChosen refuses each use that chose the erased argument of the needs that the search kept: those that write the erased type
+// themselves, going out from the code of the need through every use of each instance on the way.
+function refuseChosen(p ast.Project, mutates ms ast.ModuleState, mutates found InstanceSet)
+	for met in found.every.needs.clone() 'needs'
+		var nearest = LevelsMet.new()
+		var passed = FaultsPassed.create(0)
+		passed.push(FaultPassed.make(met.place, index: met.index, hops: 0, blame: met.blame.clone()))
+		var next = 0 as Count
+		while next < passed.count() 'outward'
+			let fault = table.itemAt(passed, at: next).clone()
+			next = table.successor(next)
+			let hops = table.successor(fault.hops) if isInstance(table.itemAt(found.frames, at: fault.place).code) else fault.hops
+			for at in usesOf(found, place: fault.place) 'uses'
+				let frame = table.itemAt(found.frames, at: at).clone()
+				var blame = fault.blame.clone()
+				let param = blame.param
+				let further = faultAtUse(p, ms: ms, frame: frame, index: fault.index, outer: boundIn(p, ms: ms, found: found, place: frame.around), blame: blame)
+				if not further.isSome() 'chosen'
+					refuseUse(p, ms: ms, found: found, chosen: Chosen.make(at, index: fault.index, param: param), need: met.need, level: try frame.level + hops otherwise panic("ir: a search past the levels that a Count holds"))
+					continue 'uses'
+				end 'chosen'
+				let outer = frame.around.clone().unwrap()
+				let index = further.unwrap()
+				let key = "{outer}:{index}"
+				if not lowers(nearest, key: key, level: hops) then continue 'uses'
+				passed.push(FaultPassed.make(outer, index: index, hops: hops, blame: blame))
+			end 'uses'
+		end 'outward'
+	end 'needs'
+end 'refuseChosen'
+
+function isInstance(code FrameCode) returns bool
+	return match code 'code'
+		instance(_) gives true
+		stored(_) gives false
+	end 'code'
+end 'isInstance'
+
+// usesOf are the frames of every use of the code of the frame at place: of an instance, those that the search kept, and of stored
+// code, which is read again at each site that runs it, its own.
+function usesOf(found InstanceSet, place Count) returns table.Places
+	var own = table.Places.create(0)
+	own.push(place)
+	return match table.itemAt(found.frames, at: place).code 'code'
+		instance(fn) gives found.every.ofInstance.expect(fn as Count, what: "uses of an instance").clone()
+		stored(_) gives own
+	end 'code'
+end 'usesOf'
+
+function refuseUse(p ast.Project, mutates ms ast.ModuleState, mutates found InstanceSet, chosen Chosen, need Need, level Count)
+	let frame = table.itemAt(found.frames, at: chosen.frame).clone()
+	let param = Option.some(chosen.param) as RefusedParam
+	if not found.lesserRefusal(frame.module, site: frame.site, param: param, level: level) then return
+	let text = ungivenText(p, ms: ms, chosen: chosen, need: need, found: found)
+	refuseNeed(p, found: found, module: frame.module, site: frame.site, param: param, level: level, message: text)
+end 'refuseUse'
+
+function refusedParamText(param RefusedParam) returns String
+	return "{param.clone().unwrap()}" if param.isSome() else "written"
+end 'refusedParamText'
 
 // madeUseOf is the call by which a use has its types, none for a use that is no call.
 function madeUseOf(source TypeSource) returns MadeUse
@@ -445,7 +545,9 @@ end 'codeName'
 
 function writtenName(p ast.Project, ms ast.ModuleState, fn ast.FuncID) returns String
 	let name = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).name.clone()
-	let owner = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).ownerTy
+	let extended = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).extendedIface
+	// A method that an extension of an interface adds has the type that implements it for its owner.
+	let owner = extended if extended != ast.noType else ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).ownerTy
 	return name if owner == ast.noType else "{ast.typeName(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: owner))}.{name}"
 end 'writtenName'
 

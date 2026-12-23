@@ -1,6 +1,22 @@
 // RefusedParam is the type parameter at fault in a refusal of an erased argument, none where the refused site writes the type.
 typealias RefusedParam = Option with ast.TypeID
 
+// LevelsMet is the least level that each key was met at.
+typealias LevelsMet = table.StringMap with Count
+
+// lowers notes that key was met at level, and says whether it never was at that level or a lesser one.
+function lowers(mutates levels LevelsMet, key String, level Count) returns bool
+	var slot as Count
+	if levels.find(key, slot: slot) and levels.valueAt(slot) <= level then return false
+	levels.insert(key.clone(), value: level)
+	return true
+end 'lowers'
+
+function isSamePlace(a Option with Count, b Option with Count) returns bool
+	if a.isSome() != b.isSome() then return false
+	return not a.isSome() or a.clone().unwrap() == b.clone().unwrap()
+end 'isSamePlace'
+
 // InstanceSet is the instances one module needs, in the order they were found.
 export type InstanceSet
 	export var list as ast.FuncIDList
@@ -32,10 +48,13 @@ export type InstanceSet
 	// reading is the code whose uses the search is at.
 	var reading as Option with FrameCode
 	// refused are the uses that a refusal of an erased argument stands for already, each with the type parameter where one is
-	// at fault (firstRefusal).
-	var refused as table.StringMap with bool
+	// at fault, by the level it was met at (lesserRefusal).
+	var refused as LevelsMet
+	var every as EveryUse
 	// keyMentions says by type whether a value of it names a table's key (ast.mentionsKey).
 	var keyMentions as ast.TypeFlagMap
+	// refusals are what the search refused, and the level it is at.
+	var refusals as Refusals
 	// heldTypes are the types, as the code at the site writes them, of what each stub of the table being noted there boxes.
 	var heldTypes as table.IntMap with ast.TypeID
 	// reads are what the lowering read whose answer another target gives otherwise (ast.TargetRead), which each lowered function
@@ -43,7 +62,7 @@ export type InstanceSet
 	export var reads as ast.TargetReads
 
 	export static function new() returns InstanceSet
-		return InstanceSet{list: ast.FuncIDList.create(0), found: table.IntMap.new(), expanded: ast.FuncIDList.create(0), expanding: ast.FuncIDList.create(0), recordsCalls: false, marksLets: false, soundOnly: false, discarding: table.IntMap.new(), calls: CallRecord.new(), stored: ast.StoredWalk.new(), frames: FrameList.create(0), keyMentions: ast.TypeFlagMap.new(), frameOf: table.IntMap.new(), around: Option.none, reading: Option.none, refused: table.StringMap.new(), heldTypes: table.IntMap.new(), reads: ast.TargetReads.none()}
+		return InstanceSet{list: ast.FuncIDList.create(0), found: table.IntMap.new(), expanded: ast.FuncIDList.create(0), expanding: ast.FuncIDList.create(0), recordsCalls: false, marksLets: false, soundOnly: false, discarding: table.IntMap.new(), calls: CallRecord.new(), stored: ast.StoredWalk.new(), frames: FrameList.create(0), keyMentions: ast.TypeFlagMap.new(), frameOf: table.IntMap.new(), around: Option.none, reading: Option.none, refused: LevelsMet.new(), every: EveryUse.new(), refusals: Refusals.new(), heldTypes: table.IntMap.new(), reads: ast.TargetReads.none()}
 	end 'new'
 
 	// hasExpanded is whether the module found the expanded function f.
@@ -74,23 +93,29 @@ export type InstanceSet
 		return found.has(instance as Count)
 	end 'has'
 
-	// firstRefusal notes that the use at site of module is refused for the erased argument of the parameter param, or of the
-	// type that the site writes where there is none, and says whether no refusal did before.
-	function firstRefusal(mutates self, module diag.ModuleID, site ast.NodeID, param RefusedParam) returns bool
-		let parameter = "{param.clone().unwrap()}" if param.isSome() else "written"
-		let key = "{module}:{site}:{parameter}"
-		if refused.has(key) then return false
-		refused.insert(key, value: true)
-		return true
-	end 'firstRefusal'
+	// lesserRefusal notes that the use at site of module is refused, at level, for the erased argument of the parameter param, or of
+	// the type that the site writes where there is none, and says whether no refusal did before at that level or a lesser one.
+	function lesserRefusal(mutates self, module diag.ModuleID, site ast.NodeID, param RefusedParam, level Count) returns bool
+		return lowers(refused, key: "{module}:{site}:{refusedParamText(param)}", level: level)
+	end 'lesserRefusal'
 
 	// asked notes that the use at site of module asks for the instance target, whose type arguments it has by source, where none
-	// did before.
+	// did before, or no such use where the search keeps every one.
 	function asked(mutates self, target ast.FuncID, module diag.ModuleID, site ast.NodeID, source TypeSource)
-		if frameOf.has(target as Count) then return
-		frameOf.insert(target as Count, value: frames.count())
-		frames.push(Frame.make(FrameCode.instance(target), module: module, site: site, source: source.clone(), around: around.clone()))
+		let known = frameOf.has(target as Count)
+		if known and (not every.kept or self.keepsUse(target, module: module, site: site)) then return
+		if not known then frameOf.insert(target as Count, value: frames.count())
+		if every.kept then table.pushPlace(every.ofInstance, key: target as Count, place: frames.count())
+		frames.push(Frame.make(FrameCode.instance(target), module: module, site: site, source: source.clone(), around: around.clone(), level: refusals.level))
 	end 'asked'
+
+	function keepsUse(target ast.FuncID, module diag.ModuleID, site ast.NodeID) returns bool
+		for at in every.ofInstance.expect(target as Count, what: "uses of an instance") 'uses'
+			let frame = table.itemAt(frames, at: at)
+			if frame.module == module and frame.site == site and isSamePlace(frame.around, b: around) then return true
+		end 'uses'
+		return false
+	end 'keepsUse'
 
 	// enterStored puts the search in the stored code that site of module runs, whose type arguments it writes as written, and
 	// gives the place of the code around it, which leaveStored takes. by is the call that left the code out, where one did.
@@ -100,24 +125,28 @@ export type InstanceSet
 		around = Option.none
 		if code.params.count() == 0 then return outer
 		around = Option.some(frames.count())
-		frames.push(Frame.make(FrameCode.stored(code.clone()), module: module, site: site, source: TypeSource.written(written, by: by), around: outer.clone()))
+		frames.push(Frame.make(FrameCode.stored(code.clone()), module: module, site: site, source: TypeSource.written(written, by: by), around: outer.clone(), level: refusals.level))
 		return outer
 	end 'enterStored'
 
 	function leaveStored(mutates self, consumes outer Option with Count)
 		_ = try stored.inside.pop() otherwise panic("ir: the search left stored code it had not entered")
-		// A frame that no instance was asked for in is not read again.
-		if around.isSome() and table.successor(around.clone().unwrap()) == frames.count() 'unasked'
+		// A frame that no instance was asked for in is not read again, but where a need met in it is followed out at the end.
+		if not every.kept and around.isSome() and table.successor(around.clone().unwrap()) == frames.count() 'unasked'
 			_ = try frames.pop() otherwise panic("ir: the search left stored code that has no frame")
 		end 'unasked'
 		around = outer
 	end 'leaveStored'
 
+	// forget makes the next use of the instance be read as its first.
+	function forget(mutates self, instance ast.FuncID)
+		_ = found.remove(instance as Count)
+	end 'forget'
+
 	// rollBack forgets the instances found from the one at toListed on, and the expanded functions from the one at toExpanded on.
 	function rollBack(mutates self, toListed Count, toExpanded Count)
 		while list.count() > toListed 'instances'
-			let instance = list.pop()
-			_ = found.remove(instance as Count)
+			forget(list.pop())
 		end 'instances'
 		while expanded.count() > toExpanded 'expanded'
 			_ = expanded.pop()
@@ -159,41 +188,41 @@ end 'resolveTarget'
 
 // requireBoundReceiver is whether the call info at site has a value that answers it where it goes through a bound: one of the
 // erased type has no conformance for it (requireAtInstance).
-function requireBoundReceiver(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, info ast.CallInfo, bindParams ast.TypeIDList, bindArgs ast.TypeIDList, mutates found InstanceSet, mutates errs diag.ErrorList) returns bool
+function requireBoundReceiver(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, info ast.CallInfo, bindParams ast.TypeIDList, bindArgs ast.TypeIDList, mutates found InstanceSet) returns bool
 	if info.kind != ast.CallKind.callBound then return true
 	let need = Need.conformance(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.method).ownerTy)
-	return requireAtInstance(p, ms: ms, module: module, site: site, need: need, written: info.receiverTy, bindParams: bindParams, bindArgs: bindArgs, found: found, errs: errs)
+	return requireAtInstance(p, ms: ms, module: module, site: site, need: need, written: info.receiverTy, bindParams: bindParams, bindArgs: bindArgs, found: found)
 end 'requireBoundReceiver'
 
 // requireSizedQuery refuses a sizeof at site of a type parameter whose argument nothing gives (requireAtInstance): the size of
 // any type that is built over one is a word.
-function requireSizedQuery(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, bindParams ast.TypeIDList, bindArgs ast.TypeIDList, mutates found InstanceSet, mutates errs diag.ErrorList)
+function requireSizedQuery(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, bindParams ast.TypeIDList, bindArgs ast.TypeIDList, mutates found InstanceSet)
 	if ast.typeQueryExprOp(p.moduleAt(ast.modIndex(module)).tree, id: site) != "sizeof" then return
 	let written = exprType(p, module: module, node: ast.typeQueryExprType(p.moduleAt(ast.modIndex(module)).tree, id: site))
-	_ = requireAtInstance(p, ms: ms, module: module, site: site, need: Need.layout, written: written, bindParams: bindParams, bindArgs: bindArgs, found: found, errs: errs)
+	_ = requireAtInstance(p, ms: ms, module: module, site: site, need: Need.layout, written: written, bindParams: bindParams, bindArgs: bindArgs, found: found)
 end 'requireSizedQuery'
 
 // requireSizedElement refuses the size of an element of an array whose element type nothing gives (requireAtInstance).
-function requireSizedElement(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, info ast.CallInfo, bindParams ast.TypeIDList, bindArgs ast.TypeIDList, mutates found InstanceSet, mutates errs diag.ErrorList)
+function requireSizedElement(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, info ast.CallInfo, bindParams ast.TypeIDList, bindArgs ast.TypeIDList, mutates found InstanceSet)
 	let receiver = ast.callReceiver(p.moduleAt(ast.modIndex(module)).tree, e: site, kind: info.kind)
 	let written = match consumes arrayElement(ms.types, reads: p.types, t: exprType(p, module: module, node: receiver)) 'element'
 		some(element) gives element
 		none panic("ir: the size of an element is asked of a value that is no array")
 	end 'element'
-	_ = requireAtInstance(p, ms: ms, module: module, site: site, need: Need.layout, written: written, bindParams: bindParams, bindArgs: bindArgs, found: found, errs: errs)
+	_ = requireAtInstance(p, ms: ms, module: module, site: site, need: Need.layout, written: written, bindParams: bindParams, bindArgs: bindArgs, found: found)
 end 'requireSizedElement'
 
 // requireAtInstance is requireGiven of the type that written is with the code's type parameters bound.
-function requireAtInstance(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, need Need, written ast.TypeID, bindParams ast.TypeIDList, bindArgs ast.TypeIDList, mutates found InstanceSet, mutates errs diag.ErrorList) returns bool
+function requireAtInstance(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, need Need, written ast.TypeID, bindParams ast.TypeIDList, bindArgs ast.TypeIDList, mutates found InstanceSet) returns bool
 	let applied = ast.substituteType(ms.types, reads: p.types, t: written, params: bindParams, args: bindArgs)
-	return requireGiven(p, ms: ms, module: module, site: site, need: need, written: written, applied: applied, found: found, errs: errs)
+	return requireGiven(p, ms: ms, module: module, site: site, need: need, written: written, applied: applied, found: found)
 end 'requireAtInstance'
 
 // requireRecoverable refuses a recovery, at site, of an interface value as a type that names the erased type (requireGiven): no
 // box holds a value of it. A conversion that is no recovery passes.
-function requireRecoverable(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, src ast.TypeID, target ast.TypeID, bindParams ast.TypeIDList, bindArgs ast.TypeIDList, mutates found InstanceSet, mutates errs diag.ErrorList)
+function requireRecoverable(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, src ast.TypeID, target ast.TypeID, bindParams ast.TypeIDList, bindArgs ast.TypeIDList, mutates found InstanceSet)
 	match castFormAt(p, ms: ms, src: src, target: target, bindParams: bindParams, bindArgs: bindArgs) 'form'
-		recovery then _ = requireAtInstance(p, ms: ms, module: module, site: site, need: Need.identity, written: target, bindParams: bindParams, bindArgs: bindArgs, found: found, errs: errs)
+		recovery then _ = requireAtInstance(p, ms: ms, module: module, site: site, need: Need.identity, written: target, bindParams: bindParams, bindArgs: bindArgs, found: found)
 		rebrand or
 		interfaceBox or
 		handleWidening or
@@ -232,11 +261,11 @@ end 'lendImplementer'
 
 // requireGivenWriter is whether a log sink's write at site has a writer to call: one that is a type parameter whose argument
 // nothing gives has no conformance for it (requireAtInstance). Any other writer is judged where its write is found.
-function requireGivenWriter(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, info ast.CallInfo, bindParams ast.TypeIDList, bindArgs ast.TypeIDList, mutates found InstanceSet, mutates errs diag.ErrorList) returns bool
+function requireGivenWriter(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, info ast.CallInfo, bindParams ast.TypeIDList, bindArgs ast.TypeIDList, mutates found InstanceSet) returns bool
 	let written = try info.typeArgs.get(0) otherwise panic("a log sink's write has no writer type")
 	if ast.typeKind(ms.types, reads: p.types, t: written) != ast.TypeKind.typeParam then return true
 	let need = Need.conformance(writerBound(p, ms: ms, found: found, param: written))
-	return requireAtInstance(p, ms: ms, module: module, site: site, need: need, written: written, bindParams: bindParams, bindArgs: bindArgs, found: found, errs: errs)
+	return requireAtInstance(p, ms: ms, module: module, site: site, need: need, written: written, bindParams: bindParams, bindArgs: bindArgs, found: found)
 end 'requireGivenWriter'
 
 // writerBound is the interface that requires a write among those that bound the type parameter param in the code that the
@@ -533,7 +562,7 @@ end 'indexOfParam'
 
 // visitUses finds the instances that the calls a function records need, a for's calls of the iteration protocol among them,
 // with the type parameters of the code bound and the conformances it was given.
-function visitUses(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, fn ast.FuncID, bindParams ast.TypeIDList, bindArgs ast.TypeIDList, bindWitnesses ast.WitnessList, mutates found InstanceSet, mutates errs diag.ErrorList) returns bool
+function visitUses(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, fn ast.FuncID, bindParams ast.TypeIDList, bindArgs ast.TypeIDList, bindWitnesses ast.WitnessList, mutates found InstanceSet, mutates errs diag.ErrorList)
 	ast.enterBody(p, ms: ms, f: fn)
 	let node = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).nodeID
 	var recorded = ast.NodeIDList.create(0)
@@ -544,109 +573,116 @@ function visitUses(p ast.Project, mutates ms ast.ModuleState, module diag.Module
 	end 'foundRecorded'
 	let outer = found.reading.clone()
 	found.reading = Option.some(FrameCode.instance(fn))
-	let finite = visitSites(p, ms: ms, module: module, recorded: recorded, bindParams: bindParams, bindArgs: bindArgs, bindWitnesses: bindWitnesses, found: found, errs: errs)
+	visitSites(p, ms: ms, module: module, recorded: recorded, bindParams: bindParams, bindArgs: bindArgs, bindWitnesses: bindWitnesses, found: found, errs: errs)
 	found.reading = outer
-	return finite
 end 'visitUses'
 
 // visitSites finds the instances that the uses recorded at the sites of a module need, those of the stored code each site
 // runs among them (visitStored).
-function visitSites(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, recorded ast.NodeIDList, bindParams ast.TypeIDList, bindArgs ast.TypeIDList, bindWitnesses ast.WitnessList, mutates found InstanceSet, mutates errs diag.ErrorList) returns bool
-	for i in 0 upto recorded.count() 'each'
-		let site = recorded.get(i)
-		if p.moduleAt(ast.modIndex(module)).tree.kindOf(site) == ast.NodeKind.asyncExpr 'async'
-			if not noteByteStub(p, ms: ms, module: module, site: site, bindParams: bindParams, bindArgs: bindArgs, bindWitnesses: bindWitnesses, found: found, errs: errs) then return false
-			continue 'each'
-		end 'async'
-		if not visitStored(p, ms: ms, module: module, site: site, bindParams: bindParams, bindArgs: bindArgs, bindWitnesses: bindWitnesses, found: found, errs: errs) then return false
-		if p.moduleAt(ast.modIndex(module)).tree.kindOf(site) == ast.NodeKind.typeQueryExpr then requireSizedQuery(p, ms: ms, module: module, site: site, bindParams: bindParams, bindArgs: bindArgs, found: found, errs: errs)
-		if p.typingAt(ast.modIndex(module)).parallelCrossings.has(site as Count) 'parallel'
-			// A parallel loop walks no iteration protocol.
-			requireParallelCrossings(p, ms: ms, module: module, loop: site, bindParams: bindParams, bindArgs: bindArgs, errs: errs)
-			continue 'each'
-		end 'parallel'
-		if p.moduleAt(ast.modIndex(module)).tree.kindOf(site) == ast.NodeKind.forStmt 'loop'
-			let calls = iterationInfoAt(p, module: module, node: site).calls()
-			for j in 0 upto calls.count() 'calls'
-				if dispatchedInterface(p, ms: ms, info: calls.get(j), bindParams: bindParams, bindArgs: bindArgs) != ast.noType 'dispatched'
-					continue 'calls'
-				end 'dispatched'
-				if not requireBoundReceiver(p, ms: ms, module: module, site: site, info: calls.get(j), bindParams: bindParams, bindArgs: bindArgs, found: found, errs: errs) then continue 'calls'
-				let target = resolveTarget(p, ms: ms, module: module, site: site, receiver: 0 as ast.NodeID, info: calls.get(j), bindParams: bindParams, bindArgs: bindArgs, bindWitnesses: bindWitnesses, errs: errs)
-				let collection = ast.forStmtFrom(p.moduleAt(ast.modIndex(module)).tree, id: site)
-				if not noteInstance(p, ms: ms, module: module, site: site, target: target, source: TypeSource.call(Use.make(calls.get(j).clone(), receiver: collection)), found: found, errs: errs) 'deepLoop'
-					return false
-				end 'deepLoop'
-			end 'calls'
-			continue 'each'
-		end 'loop'
-		if p.typingAt(ast.modIndex(module)).hooks.has(site as Count) 'hook'
-			// The part is recorded for its own call, if it is one, and again for the call its interpolation makes.
-			let hook = hookInfoAt(p, module: module, node: site)
-			if dispatchedInterface(p, ms: ms, info: hook, bindParams: bindParams, bindArgs: bindArgs) == ast.noType and requireBoundReceiver(p, ms: ms, module: module, site: site, info: hook, bindParams: bindParams, bindArgs: bindArgs, found: found, errs: errs) 'static'
-				let target = resolveTarget(p, ms: ms, module: module, site: site, receiver: 0 as ast.NodeID, info: hook, bindParams: bindParams, bindArgs: bindArgs, bindWitnesses: bindWitnesses, errs: errs)
-				if not noteInstance(p, ms: ms, module: module, site: site, target: target, source: TypeSource.call(Use.make(hook.clone(), receiver: site)), found: found, errs: errs) 'deepHook'
-					return false
-				end 'deepHook'
-			end 'static'
-		end 'hook'
-		let boxed = ast.boxedTo(p.typingAt(ast.modIndex(module)), node: site)
-		let boxedTy = ast.substituteType(ms.types, reads: p.types, t: boxedSource(p, ms: ms, module: module, node: site), params: bindParams, args: bindArgs)
-		if boxed != ast.noType 'box'
-			if not standsForInterface(p, ms: ms, t: ast.contentType(ms.types, reads: p.types, t: boxedTy)) and not requireFrozenHeld(p, ms: ms, module: module, site: site, iface: boxed, bindParams: bindParams, bindArgs: bindArgs, errs: errs) then return false
-			if not noteTable(p, ms: ms, module: module, site: site, src: boxedSource(p, ms: ms, module: module, node: site), iface: boxed, lent: not isConsumed(p, module: module, node: site), bindParams: bindParams, bindArgs: bindArgs, bindWitnesses: bindWitnesses, found: found, errs: errs) 'deepTable'
-				return false
-			end 'deepTable'
-		end 'box'
-		if not noteCastTables(p, ms: ms, module: module, site: site, bindParams: bindParams, bindArgs: bindArgs, bindWitnesses: bindWitnesses, found: found, errs: errs) then return false
-		if p.typingAt(ast.modIndex(module)).closures.has(site as Count) then requireNoPromiseOwned(p, ms: ms, module: module, site: site, bindParams: bindParams, bindArgs: bindArgs, errs: errs)
-		if not p.typingAt(ast.modIndex(module)).calls.has(site as Count) then continue 'each'
-		let info = callInfoAt(p, module: module, node: site)
-		if not noteServiceRuns(p, ms: ms, module: module, site: site, info: info, bindParams: bindParams, bindArgs: bindArgs, found: found, errs: errs) then return false
-		if info.intrinsic == ast.Intrinsic.intrFreeze 'shared'
-			requireShareable(p, ms: ms, module: module, site: site, info: info, bindParams: bindParams, bindArgs: bindArgs, errs: errs)
-			continue 'each'
-		end 'shared'
-		if info.intrinsic == ast.Intrinsic.intrArrayElementSize 'sized'
-			requireSizedElement(p, ms: ms, module: module, site: site, info: info, bindParams: bindParams, bindArgs: bindArgs, found: found, errs: errs)
-			continue 'each'
-		end 'sized'
-		if not runsFunction(info.kind) then continue 'each'
-		if witnessInterface(p, ms: ms, module: module, receiver: ast.callReceiver(p.moduleAt(ast.modIndex(module)).tree, e: site, kind: info.kind), info: info, bindParams: bindParams, bindArgs: bindArgs) != ast.noType 'dispatched'
-			continue 'each'
-		end 'dispatched'
-		// A custom log sink's write calls its writer's write directly, whose instance it needs.
-		if info.intrinsic == ast.Intrinsic.intrLogSinkWrite 'logSink'
-			if not requireGivenWriter(p, ms: ms, module: module, site: site, info: info, bindParams: bindParams, bindArgs: bindArgs, found: found, errs: errs) then continue 'each'
-			let writer = logSinkWriter(p, ms: ms, module: module, site: site, info: info, bindParams: bindParams, bindArgs: bindArgs, bindWitnesses: bindWitnesses, errs: errs)
-			if not noteInstance(p, ms: ms, module: module, site: site, target: writer, source: TypeSource.value(info.typeArgAt(0)), found: found, errs: errs) then return false
-			continue 'each'
-		end 'logSink'
-		// A built-in is lowered in place and has no instance; its call is at a recorded site only for another use of the
-		// node, as an interpolated part whose own call is one is recorded for the call its interpolation makes.
-		if info.intrinsic != ast.Intrinsic.intrNone then continue 'each'
-		if not requireBoundReceiver(p, ms: ms, module: module, site: site, info: info, bindParams: bindParams, bindArgs: bindArgs, found: found, errs: errs) then continue 'each'
-		if not requireSpawnCrossing(p, ms: ms, module: module, site: site, info: info, bindParams: bindParams, bindArgs: bindArgs, errs: errs) then return false
-		let target = resolveCall(p, ms: ms, module: module, node: site, info: info, bindParams: bindParams, bindArgs: bindArgs, bindWitnesses: bindWitnesses, errs: errs)
-		if not noteInstance(p, ms: ms, module: module, site: site, target: target, source: TypeSource.call(Use.written(p, module: module, node: site, info: info.clone())), found: found, errs: errs) 'deep'
-			return false
-		end 'deep'
+function visitSites(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, recorded ast.NodeIDList, bindParams ast.TypeIDList, bindArgs ast.TypeIDList, bindWitnesses ast.WitnessList, mutates found InstanceSet, mutates errs diag.ErrorList)
+	for site in recorded 'each'
+		let around = found.refusals.atSite
+		found.refusals.atSite = 0
+		visitSite(p, ms: ms, module: module, site: site, bindParams: bindParams, bindArgs: bindArgs, bindWitnesses: bindWitnesses, found: found, errs: errs)
+		takeRefusals(p, ms: ms, found: found, ends: false, errs: errs)
+		found.refusals.atSite = around
 	end 'each'
-	return true
 end 'visitSites'
+
+// visitSite finds the instances that the use at site of module needs. What it needs besides a part that is refused is read all
+// the same (takeRefusals).
+function visitSite(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, bindParams ast.TypeIDList, bindArgs ast.TypeIDList, bindWitnesses ast.WitnessList, mutates found InstanceSet, mutates errs diag.ErrorList)
+	if p.moduleAt(ast.modIndex(module)).tree.kindOf(site) == ast.NodeKind.asyncExpr 'async'
+		noteByteStub(p, ms: ms, module: module, site: site, bindParams: bindParams, bindArgs: bindArgs, bindWitnesses: bindWitnesses, found: found, errs: errs)
+		return
+	end 'async'
+	visitStored(p, ms: ms, module: module, site: site, bindParams: bindParams, bindArgs: bindArgs, bindWitnesses: bindWitnesses, found: found, errs: errs)
+	if p.moduleAt(ast.modIndex(module)).tree.kindOf(site) == ast.NodeKind.typeQueryExpr then requireSizedQuery(p, ms: ms, module: module, site: site, bindParams: bindParams, bindArgs: bindArgs, found: found)
+	if p.typingAt(ast.modIndex(module)).parallelCrossings.has(site as Count) 'parallel'
+		// A parallel loop walks no iteration protocol.
+		requireParallelCrossings(p, ms: ms, module: module, loop: site, bindParams: bindParams, bindArgs: bindArgs, errs: errs)
+		return
+	end 'parallel'
+	if p.moduleAt(ast.modIndex(module)).tree.kindOf(site) == ast.NodeKind.forStmt 'loop'
+		let calls = iterationInfoAt(p, module: module, node: site).calls()
+		for j in 0 upto calls.count() 'calls'
+			if dispatchedInterface(p, ms: ms, info: calls.get(j), bindParams: bindParams, bindArgs: bindArgs) != ast.noType 'dispatched'
+				continue 'calls'
+			end 'dispatched'
+			if not requireBoundReceiver(p, ms: ms, module: module, site: site, info: calls.get(j), bindParams: bindParams, bindArgs: bindArgs, found: found) then continue 'calls'
+			let target = resolveTarget(p, ms: ms, module: module, site: site, receiver: 0 as ast.NodeID, info: calls.get(j), bindParams: bindParams, bindArgs: bindArgs, bindWitnesses: bindWitnesses, errs: errs)
+			let collection = ast.forStmtFrom(p.moduleAt(ast.modIndex(module)).tree, id: site)
+			noteInstance(p, ms: ms, module: module, site: site, target: target, source: TypeSource.call(Use.make(calls.get(j).clone(), receiver: collection)), found: found, errs: errs)
+		end 'calls'
+		return
+	end 'loop'
+	if p.typingAt(ast.modIndex(module)).hooks.has(site as Count) 'hook'
+		// The part is recorded for its own call, if it is one, and again for the call its interpolation makes.
+		let hook = hookInfoAt(p, module: module, node: site)
+		if dispatchedInterface(p, ms: ms, info: hook, bindParams: bindParams, bindArgs: bindArgs) == ast.noType and requireBoundReceiver(p, ms: ms, module: module, site: site, info: hook, bindParams: bindParams, bindArgs: bindArgs, found: found) 'static'
+			let target = resolveTarget(p, ms: ms, module: module, site: site, receiver: 0 as ast.NodeID, info: hook, bindParams: bindParams, bindArgs: bindArgs, bindWitnesses: bindWitnesses, errs: errs)
+			noteInstance(p, ms: ms, module: module, site: site, target: target, source: TypeSource.call(Use.make(hook.clone(), receiver: site)), found: found, errs: errs)
+		end 'static'
+	end 'hook'
+	let boxed = ast.boxedTo(p.typingAt(ast.modIndex(module)), node: site)
+	let boxedTy = ast.substituteType(ms.types, reads: p.types, t: boxedSource(p, ms: ms, module: module, node: site), params: bindParams, args: bindArgs)
+	if boxed != ast.noType 'box'
+		let keeps = standsForInterface(p, ms: ms, t: ast.contentType(ms.types, reads: p.types, t: boxedTy)) or requireFrozenHeld(p, ms: ms, module: module, site: site, iface: boxed, bindParams: bindParams, bindArgs: bindArgs, errs: errs)
+		takeRefusals(p, ms: ms, found: found, ends: not keeps, errs: errs)
+		if keeps then noteTable(p, ms: ms, module: module, site: site, src: boxedSource(p, ms: ms, module: module, node: site), iface: boxed, lent: not isConsumed(p, module: module, node: site), bindParams: bindParams, bindArgs: bindArgs, bindWitnesses: bindWitnesses, found: found, errs: errs)
+	end 'box'
+	noteCastTables(p, ms: ms, module: module, site: site, bindParams: bindParams, bindArgs: bindArgs, bindWitnesses: bindWitnesses, found: found, errs: errs)
+	if p.typingAt(ast.modIndex(module)).closures.has(site as Count) then requireNoPromiseOwned(p, ms: ms, module: module, site: site, bindParams: bindParams, bindArgs: bindArgs, errs: errs)
+	takeRefusals(p, ms: ms, found: found, ends: false, errs: errs)
+	if not p.typingAt(ast.modIndex(module)).calls.has(site as Count) then return
+	let info = callInfoAt(p, module: module, node: site)
+	noteServiceRuns(p, ms: ms, module: module, site: site, info: info, bindParams: bindParams, bindArgs: bindArgs, found: found, errs: errs)
+	if info.intrinsic == ast.Intrinsic.intrFreeze 'shared'
+		requireShareable(p, ms: ms, module: module, site: site, info: info, bindParams: bindParams, bindArgs: bindArgs, errs: errs)
+		return
+	end 'shared'
+	if info.intrinsic == ast.Intrinsic.intrArrayElementSize 'sized'
+		requireSizedElement(p, ms: ms, module: module, site: site, info: info, bindParams: bindParams, bindArgs: bindArgs, found: found)
+		return
+	end 'sized'
+	if not runsFunction(info.kind) then return
+	if witnessInterface(p, ms: ms, module: module, receiver: ast.callReceiver(p.moduleAt(ast.modIndex(module)).tree, e: site, kind: info.kind), info: info, bindParams: bindParams, bindArgs: bindArgs) != ast.noType 'dispatched'
+		return
+	end 'dispatched'
+	// A custom log sink's write calls its writer's write directly, whose instance it needs.
+	if info.intrinsic == ast.Intrinsic.intrLogSinkWrite 'logSink'
+		if not requireGivenWriter(p, ms: ms, module: module, site: site, info: info, bindParams: bindParams, bindArgs: bindArgs, found: found) then return
+		let writer = logSinkWriter(p, ms: ms, module: module, site: site, info: info, bindParams: bindParams, bindArgs: bindArgs, bindWitnesses: bindWitnesses, errs: errs)
+		noteInstance(p, ms: ms, module: module, site: site, target: writer, source: TypeSource.value(info.typeArgAt(0)), found: found, errs: errs)
+		return
+	end 'logSink'
+	// A built-in is lowered in place and has no instance; its call is at a recorded site only for another use of the
+	// node, as an interpolated part whose own call is one is recorded for the call its interpolation makes.
+	if info.intrinsic != ast.Intrinsic.intrNone then return
+	if not requireBoundReceiver(p, ms: ms, module: module, site: site, info: info, bindParams: bindParams, bindArgs: bindArgs, found: found) then return
+	if not requireSpawnCrossing(p, ms: ms, module: module, site: site, info: info, bindParams: bindParams, bindArgs: bindArgs, errs: errs) 'crossing'
+		takeRefusals(p, ms: ms, found: found, ends: true, errs: errs)
+		return
+	end 'crossing'
+	let target = resolveCall(p, ms: ms, module: module, node: site, info: info, bindParams: bindParams, bindArgs: bindArgs, bindWitnesses: bindWitnesses, errs: errs)
+	noteInstance(p, ms: ms, module: module, site: site, target: target, source: TypeSource.call(Use.written(p, module: module, node: site, info: info.clone())), found: found, errs: errs)
+end 'visitSite'
 
 // noteByteStub notes the stub that the coroutine of the async call site runs where the call gives its function a place one
 // byte wide at the instance's types (startedFunction).
-function noteByteStub(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, bindParams ast.TypeIDList, bindArgs ast.TypeIDList, bindWitnesses ast.WitnessList, mutates found InstanceSet, mutates errs diag.ErrorList) returns bool
+function noteByteStub(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, bindParams ast.TypeIDList, bindArgs ast.TypeIDList, bindWitnesses ast.WitnessList, mutates found InstanceSet, mutates errs diag.ErrorList)
 	let call = ast.asyncExprCall(p.moduleAt(ast.modIndex(module)).tree, id: site)
 	let info = callInfoAt(p, module: module, node: call).clone()
 	let bytes = lentByteParams(p, ms: ms, module: module, info: info, bindParams: bindParams, bindArgs: bindArgs)
-	if bytes.count() == 0 or not requireBoundReceiver(p, ms: ms, module: module, site: call, info: info, bindParams: bindParams, bindArgs: bindArgs, found: found, errs: errs) then return true
+	if bytes.count() == 0 or not requireBoundReceiver(p, ms: ms, module: module, site: call, info: info, bindParams: bindParams, bindArgs: bindArgs, found: found) then return
 	let target = resolveCall(p, ms: ms, module: module, node: call, info: info, bindParams: bindParams, bindArgs: bindArgs, bindWitnesses: bindWitnesses, errs: errs)
-	if not target.isSome() then return false
+	if not target.isSome() 'refused'
+		takeRefusals(p, ms: ms, found: found, ends: true, errs: errs)
+		return
+	end 'refused'
 	let started = startedFunction(p, ms: ms, target: target.unwrap(), bytes: bytes)
 	let use = Use.written(p, module: module, node: call, info: info.clone())
-	return noteFound(p, ms: ms, module: module, site: call, target: started, source: TypeSource.call(use), found: found, errs: errs)
+	noteFound(p, ms: ms, module: module, site: call, target: started, source: TypeSource.call(use), found: found, errs: errs)
 end 'noteByteStub'
 
 // requireSpawnCrossing judges a spawn at site in generic code, whose factory's call names the type parameters of that code,
@@ -738,42 +774,38 @@ end 'neededConditions'
 // its type parameters bound to what the site binds them to as the reader's bindings give them: lowering lowers it there so.
 // Lowering builds it inside the code that runs it, so code met inside itself at the same type arguments is refused
 // (refuseEndless), and so is a parameter's default whose type arguments nest without end, which never meets itself again.
-function visitStored(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, bindParams ast.TypeIDList, bindArgs ast.TypeIDList, bindWitnesses ast.WitnessList, mutates found InstanceSet, mutates errs diag.ErrorList) returns bool
+function visitStored(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, bindParams ast.TypeIDList, bindArgs ast.TypeIDList, bindWitnesses ast.WitnessList, mutates found InstanceSet, mutates errs diag.ErrorList)
 	let from = found.stored.read.count()
 	ast.storedCodeAt(p, ms: ms, tree: p.moduleAt(ast.modIndex(module)).tree, typing: p.typingAt(ast.modIndex(module)), site: site, out: found.stored.read)
-	var finite = true
 	for k in from upto found.stored.read.count() 'each'
 		var code = (try found.stored.read.get(k) otherwise panic("stored code past what the search read")).clone()
 		let written = code.args.clone()
 		let args = ast.substituteTypes(ms.types, reads: p.types, ts: code.args, params: bindParams, args: bindArgs)
 		let witnesses = storedWitnesses(p, ms: ms, module: module, site: site, code: code, args: args, enclosing: bindWitnesses, errs: errs)
+		takeRefusals(p, ms: ms, found: found, ends: false, errs: errs)
 		if not witnesses.isSome() then continue 'each'
 		code.args = args
-		let again = found.stored.placeOf(code)
-		if again.isSome() 'endless'
-			refuseEndless(p, ms: ms, inside: found.stored.inside, from: again.unwrap(), errs: errs)
-			finite = false
-			break 'each'
+		if found.stored.placeOf(code).isSome() 'endless'
+			let cycle = storedCycle(p, ms: ms, code: code, witnesses: witnesses.clone().unwrap())
+			refuseEndless(p, ms: ms, cycle: cycle, errs: errs)
+			takeRefusals(p, ms: ms, found: found, ends: true, errs: errs)
+			continue 'each'
 		end 'endless'
 		if code.declaredBy != ast.noFunc and not requireFinite(p, ms: ms, module: module, site: site, origin: code.declaredBy, args: code.args, errs: errs) 'growing'
-			finite = false
-			break 'each'
+			takeRefusals(p, ms: ms, found: found, ends: true, errs: errs)
+			continue 'each'
 		end 'growing'
+		if found.refusals.any() and found.refusals.readsAgain(code, witnesses: witnesses.clone().unwrap()) then continue 'each'
 		ast.enterExpr(p, module: code.module, node: code.node)
 		let recorded = try p.typingAt(ast.modIndex(code.module)).fieldUses.get(code.node as Count) otherwise continue 'each'
 		let outer = found.enterStored(code, module: module, site: site, written: written, by: useRunning(p, module: module, site: site, declaredBy: code.declaredBy))
 		let reading = found.reading.clone()
 		found.reading = Option.some(FrameCode.stored(code.clone()))
-		let followed = visitSites(p, ms: ms, module: code.module, recorded: recorded, bindParams: code.params, bindArgs: code.args, bindWitnesses: witnesses.unwrap(), found: found, errs: errs)
+		visitSites(p, ms: ms, module: code.module, recorded: recorded, bindParams: code.params, bindArgs: code.args, bindWitnesses: witnesses.unwrap(), found: found, errs: errs)
 		found.reading = reading
 		found.leaveStored(outer)
-		if not followed 'deep'
-			finite = false
-			break 'each'
-		end 'deep'
 	end 'each'
 	found.stored.read.truncate(from)
-	return finite
 end 'visitStored'
 
 // useRunning is the call at site of module that runs a default of the function declaredBy, by leaving its argument out, and
@@ -796,28 +828,34 @@ function useRunning(p ast.Project, module diag.ModuleID, site ast.NodeID, declar
 	panic("ir: a site runs a parameter's default and records no call of its function")
 end 'useRunning'
 
-// refuseEndless refuses the stored code of inside from the one at from on, each built inside the one before it and the first
-// again inside the last. It is reported at the one written first and names them from it, so every search that meets the cycle
-// says the same thing at the same place.
-function refuseEndless(p ast.Project, ms ast.ModuleState, inside ast.StoredCodeList, from Count, mutates errs diag.ErrorList)
-	var first = from
-	for i in table.successor(from) upto inside.count() 'later'
-		let code = inside.get(i).clone()
-		let held = (try inside.get(first) otherwise panic("inside: index out of range")).clone()
-		if code.module < held.module or (code.module == held.module and code.node < held.node) then first = i
+// refuseEndless refuses the stored code of cycle, each built inside the one before it and the first again inside the last. It is
+// reported at the one of the least name and names them from it, so every search that meets the cycle says the same thing at the
+// same place.
+function refuseEndless(p ast.Project, ms ast.ModuleState, cycle ast.StoredCodeList, mutates errs diag.ErrorList)
+	var first = 0 as Count
+	for i in 1 upto cycle.count() 'later'
+		if storedBefore(p, ms: ms, a: table.itemAt(cycle, at: i), b: table.itemAt(cycle, at: first)) then first = i
 	end 'later'
 	var names = ast.StringList.create(0)
-	for i in first upto inside.count() 'fromFirst'
-		names.push(storedName(p, ms: ms, code: inside.get(i)))
+	for i in first upto cycle.count() 'fromFirst'
+		names.push(storedName(p, ms: ms, code: table.itemAt(cycle, at: i)))
 	end 'fromFirst'
-	for i in from upto first 'around'
-		names.push(storedName(p, ms: ms, code: try inside.get(i) otherwise panic("inside: index out of range")))
+	for i in 0 upto table.successor(first) 'around'
+		names.push(storedName(p, ms: ms, code: table.itemAt(cycle, at: i)))
 	end 'around'
-	names.push((try names.get(0) otherwise panic("a cycle of stored code has no member")).clone())
-	let head = (try inside.get(first) otherwise panic("inside: index out of range")).clone()
+	let head = table.itemAt(cycle, at: first).clone()
 	let message = diag.circularDefaults(names.joined(separator: " → "))
 	diag.pushSiteError(errs, code: diag.errDependsOnItself, message: message, module: head.module, offset: p.moduleAt(ast.modIndex(head.module)).tree.reportStartOf(head.node))
 end 'refuseEndless'
+
+// storedBefore is whether the stored code a is named before b, or, where one name stands for both, written before it.
+function storedBefore(p ast.Project, ms ast.ModuleState, a ast.StoredCode, b ast.StoredCode) returns bool
+	let nameA = storedName(p, ms: ms, code: a)
+	let nameB = storedName(p, ms: ms, code: b)
+	if nameA != nameB then return diag.stringLess(nameA, b: nameB)
+	if a.module != b.module then return a.module < b.module
+	return a.node < b.node
+end 'storedBefore'
 
 // storedName is how a diagnostic names stored code: a parameter's default by its function and the parameter, a field's by its
 // type and the field, a raw value by its type and the case, and a constant by its name.
@@ -1030,172 +1068,182 @@ end 'requireSameInterface'
 // noteCastTables notes the tables of the boxes that a cast at site makes element by element at the instance's types: a tuple
 // cast's, and those of the elements of a tuple literal cast to its type that are tuples converted by their elements. A box
 // that an element of the literal is put in itself is recorded at the element.
-function noteCastTables(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, bindParams ast.TypeIDList, bindArgs ast.TypeIDList, bindWitnesses ast.WitnessList, mutates found InstanceSet, mutates errs diag.ErrorList) returns bool
+function noteCastTables(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, bindParams ast.TypeIDList, bindArgs ast.TypeIDList, bindWitnesses ast.WitnessList, mutates found InstanceSet, mutates errs diag.ErrorList)
 	if p.moduleAt(ast.modIndex(module)).tree.kindOf(site) == ast.NodeKind.castExpr 'cast'
 		let operand = ast.castExprE(p.moduleAt(ast.modIndex(module)).tree, id: site)
-		return noteConversion(p, ms: ms, module: module, site: site, src: exprType(p, module: module, node: operand), target: exprType(p, module: module, node: site), bindParams: bindParams, bindArgs: bindArgs, bindWitnesses: bindWitnesses, found: found, errs: errs)
+		noteConversion(p, ms: ms, module: module, site: site, src: exprType(p, module: module, node: operand), target: exprType(p, module: module, node: site), bindParams: bindParams, bindArgs: bindArgs, bindWitnesses: bindWitnesses, found: found, errs: errs)
+		return
 	end 'cast'
-	if not p.typingAt(ast.modIndex(module)).castLiterals.has(site as Count) then return true
+	if not p.typingAt(ast.modIndex(module)).castLiterals.has(site as Count) then return
 	let elements = structLitInfoAt(p, module: module, node: site).ordered.clone()
 	let target = exprType(p, module: module, node: site)
 	for i in 0 upto elements.count() 'each'
 		let a = exprType(p, module: module, node: elements.get(i))
 		let b = ast.typeEntry(ms.types, reads: p.types, t: target).typeArgAt(i)
-		if not noteConversion(p, ms: ms, module: module, site: site, src: a, target: b, bindParams: bindParams, bindArgs: bindArgs, bindWitnesses: bindWitnesses, found: found, errs: errs) then return false
+		noteConversion(p, ms: ms, module: module, site: site, src: a, target: b, bindParams: bindParams, bindArgs: bindArgs, bindWitnesses: bindWitnesses, found: found, errs: errs)
 	end 'each'
-	return true
 end 'noteCastTables'
 
 // noteConversion notes the tables of the conversion of a value of the type src to the type target at site, one written there as
 // a whole: that of a tuple by its elements (noteElementTables), and of any other value only what it recovers.
-function noteConversion(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, src ast.TypeID, target ast.TypeID, bindParams ast.TypeIDList, bindArgs ast.TypeIDList, bindWitnesses ast.WitnessList, mutates found InstanceSet, mutates errs diag.ErrorList) returns bool
+function noteConversion(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, src ast.TypeID, target ast.TypeID, bindParams ast.TypeIDList, bindArgs ast.TypeIDList, bindWitnesses ast.WitnessList, mutates found InstanceSet, mutates errs diag.ErrorList)
 	if ast.isTupleType(ms.types, reads: p.types, t: src) and ast.isTupleType(ms.types, reads: p.types, t: target) 'tuple'
-		return noteElementTables(p, ms: ms, module: module, site: site, src: src, target: target, bindParams: bindParams, bindArgs: bindArgs, bindWitnesses: bindWitnesses, found: found, errs: errs)
+		noteElementTables(p, ms: ms, module: module, site: site, src: src, target: target, bindParams: bindParams, bindArgs: bindArgs, bindWitnesses: bindWitnesses, found: found, errs: errs)
+		return
 	end 'tuple'
-	requireRecoverable(p, ms: ms, module: module, site: site, src: src, target: target, bindParams: bindParams, bindArgs: bindArgs, found: found, errs: errs)
-	return true
+	requireRecoverable(p, ms: ms, module: module, site: site, src: src, target: target, bindParams: bindParams, bindArgs: bindArgs, found: found)
 end 'noteConversion'
 
 // noteElementTables notes the tables of the boxes that the conversion of a tuple of the type src to the tuple type target at
 // site puts its elements in, at any depth (ir.movedTuple). Both are as the code writes them, by which noteTable decides a
 // conformance; what an element's conversion is depends on its types at the instance.
-function noteElementTables(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, src ast.TypeID, target ast.TypeID, bindParams ast.TypeIDList, bindArgs ast.TypeIDList, bindWitnesses ast.WitnessList, mutates found InstanceSet, mutates errs diag.ErrorList) returns bool
+function noteElementTables(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, src ast.TypeID, target ast.TypeID, bindParams ast.TypeIDList, bindArgs ast.TypeIDList, bindWitnesses ast.WitnessList, mutates found InstanceSet, mutates errs diag.ErrorList)
 	for i in 0 upto ast.typeEntry(ms.types, reads: p.types, t: target).typeArgs.count() 'each'
 		let a = ast.typeEntry(ms.types, reads: p.types, t: src).typeArgAt(i)
 		let b = ast.typeEntry(ms.types, reads: p.types, t: target).typeArgAt(i)
-		requireRecoverable(p, ms: ms, module: module, site: site, src: a, target: b, bindParams: bindParams, bindArgs: bindArgs, found: found, errs: errs)
-		let noted = match castFormAt(p, ms: ms, src: a, target: b, bindParams: bindParams, bindArgs: bindArgs) 'form'
+		requireRecoverable(p, ms: ms, module: module, site: site, src: a, target: b, bindParams: bindParams, bindArgs: bindArgs, found: found)
+		match castFormAt(p, ms: ms, src: a, target: b, bindParams: bindParams, bindArgs: bindArgs) 'form'
 			interfaceBox or
-			handleWidening gives noteTable(p, ms: ms, module: module, site: site, src: a, iface: b, lent: false, bindParams: bindParams, bindArgs: bindArgs, bindWitnesses: bindWitnesses, found: found, errs: errs)
-			tuple(_) gives noteElementTables(p, ms: ms, module: module, site: site, src: a, target: b, bindParams: bindParams, bindArgs: bindArgs, bindWitnesses: bindWitnesses, found: found, errs: errs)
+			handleWidening then noteTable(p, ms: ms, module: module, site: site, src: a, iface: b, lent: false, bindParams: bindParams, bindArgs: bindArgs, bindWitnesses: bindWitnesses, found: found, errs: errs)
+			tuple(_) then noteElementTables(p, ms: ms, module: module, site: site, src: a, target: b, bindParams: bindParams, bindArgs: bindArgs, bindWitnesses: bindWitnesses, found: found, errs: errs)
 			rebrand or
 			integerFit or
 			integerToFloat or
 			floatFit or
 			recovery or
-			family gives true
+			family then break
 		end 'form'
-		if not noted then return false
 	end 'each'
-	return true
 end 'noteElementTables'
 
 // noteTable notes the instances that the methods of the table of a value of the type src boxed at site run: none where it
 // holds an interface value already, which has its table (requireSameInterface).
-function noteTable(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, src ast.TypeID, iface ast.TypeID, lent bool, bindParams ast.TypeIDList, bindArgs ast.TypeIDList, bindWitnesses ast.WitnessList, mutates found InstanceSet, mutates errs diag.ErrorList) returns bool
+function noteTable(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, src ast.TypeID, iface ast.TypeID, lent bool, bindParams ast.TypeIDList, bindArgs ast.TypeIDList, bindWitnesses ast.WitnessList, mutates found InstanceSet, mutates errs diag.ErrorList)
 	let applied = ast.substituteType(ms.types, reads: p.types, t: src, params: bindParams, args: bindArgs)
 	let wanted = ast.substituteType(ms.types, reads: p.types, t: iface, params: bindParams, args: bindArgs)
 	let asItIs = requireSameInterface(p, ms: ms, module: module, site: site, t: applied, iface: wanted, lent: lent, errs: errs)
-	if asItIs.isSome() then return asItIs.unwrap()
+	if asItIs.isSome() 'interfaceValue'
+		takeRefusals(p, ms: ms, found: found, ends: not asItIs.unwrap(), errs: errs)
+		return
+	end 'interfaceValue'
 	// The search goes on past a refusal of an erased argument or of a crossing, to find the other ones.
-	if not requireBoxable(p, ms: ms, module: module, site: site, iface: wanted, t: applied, written: src, found: found, errs: errs) then return true
-	var methods = ast.FuncIDList.create(0)
+	if not requireBoxable(p, ms: ms, module: module, site: site, iface: wanted, t: applied, written: src, found: found, errs: errs) then return
 	var held = HeldTables.new(bindParams, args: bindArgs, witnesses: bindWitnesses)
-	match consumes witnessTableHolding(p, ms: ms, module: module, site: site, src: src, iface: iface, lent: lent, held: held, errs: errs) 'table'
-		some(made) then methods = made.table.methods.clone()
-		none then return false
-	end 'table'
+	let made = witnessTableHolding(p, ms: ms, module: module, site: site, src: src, iface: iface, lent: lent, held: held, errs: errs)
+	takeRefusals(p, ms: ms, found: found, ends: not made.isSome(), errs: errs)
+	if not made.isSome() then return
+	let methods = made.unwrap().table.methods.clone()
 	let around = exchange(found.heldTypes, value: held.boxes)
-	let noted = noteMethods(p, ms: ms, module: module, site: site, methods: methods, source: TypeSource.value(src), found: found, errs: errs)
+	noteMethods(p, ms: ms, module: module, site: site, methods: methods, source: TypeSource.value(src), found: found, errs: errs)
 	found.heldTypes = around
-	return noted
 end 'noteTable'
 
 // noteMethods notes the instances that the methods of a table made at site run, those of a value whose type source gives.
-function noteMethods(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, methods ast.FuncIDList, source TypeSource, mutates found InstanceSet, mutates errs diag.ErrorList) returns bool
+function noteMethods(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, methods ast.FuncIDList, source TypeSource, mutates found InstanceSet, mutates errs diag.ErrorList)
 	for method in methods 'methods'
-		if not noteFound(p, ms: ms, module: module, site: site, target: method, source: source, found: found, errs: errs) then return false
+		noteFound(p, ms: ms, module: module, site: site, target: method, source: source, found: found, errs: errs)
 	end 'methods'
-	return true
 end 'noteMethods'
 
 // noteAdapter adds what a stub of a table (ast.FuncEntry.adapts) runs to those found: the method it calls, and for a
 // widening stub the methods of the table it boxes that method's result with.
-function noteAdapter(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, stub ast.FuncID, source TypeSource, mutates found InstanceSet, mutates errs diag.ErrorList) returns bool
+function noteAdapter(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, stub ast.FuncID, source TypeSource, mutates found InstanceSet, mutates errs diag.ErrorList)
 	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: stub).clone()
-	if not noteFound(p, ms: ms, module: module, site: site, target: entry.adapts, source: source, found: found, errs: errs) 'deep'
-		return false
-	end 'deep'
-	if entry.widenedFrom == ast.noType then return true
+	noteFound(p, ms: ms, module: module, site: site, target: entry.adapts, source: source, found: found, errs: errs)
+	if entry.widenedFrom == ast.noType then return
 	let written = found.heldTypes.expect(stub as Count, what: "type a stub boxes")
-	if not requireBoxable(p, ms: ms, module: module, site: site, iface: entry.retTy, t: entry.widenedFrom, written: written, found: found, errs: errs) then return true
-	return noteMethods(p, ms: ms, module: module, site: site, methods: entry.widenedMethods, source: TypeSource.value(written), found: found, errs: errs)
+	if not requireBoxable(p, ms: ms, module: module, site: site, iface: entry.retTy, t: entry.widenedFrom, written: written, found: found, errs: errs) then return
+	noteMethods(p, ms: ms, module: module, site: site, methods: entry.widenedMethods, source: TypeSource.value(written), found: found, errs: errs)
 end 'noteAdapter'
 
 // requireBoxable is whether a value of the type t, which the code writes as written, may be put in a value of the interface
 // iface at site: its type names no erased argument (requireGiven), and its box crosses (requireBoxCrossing).
 function requireBoxable(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, iface ast.TypeID, t ast.TypeID, written ast.TypeID, mutates found InstanceSet, mutates errs diag.ErrorList) returns bool
-	if not requireGiven(p, ms: ms, module: module, site: site, need: Need.identity, written: written, applied: t, found: found, errs: errs) then return false
+	if not requireGiven(p, ms: ms, module: module, site: site, need: Need.identity, written: written, applied: t, found: found) then return false
 	return requireBoxCrossing(p, ms: ms, module: module, site: site, iface: iface, t: t, written: written, found: found, errs: errs)
 end 'requireBoxable'
 
 // noteInstance adds the instance a call at site runs, whose type arguments the call has by source, to those found, when it is a
-// new one, and says whether its type arguments are finite. A target that is none was refused already.
-function noteInstance(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, consumes target Option with ast.FuncID, source TypeSource, mutates found InstanceSet, mutates errs diag.ErrorList) returns bool
-	if not target.isSome() then return false
-	return noteFound(p, ms: ms, module: module, site: site, target: target.unwrap(), source: source, found: found, errs: errs)
+// new one. A target that is none was refused already.
+function noteInstance(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, consumes target Option with ast.FuncID, source TypeSource, mutates found InstanceSet, mutates errs diag.ErrorList)
+	if not target.isSome() 'refused'
+		takeRefusals(p, ms: ms, found: found, ends: true, errs: errs)
+		return
+	end 'refused'
+	noteFound(p, ms: ms, module: module, site: site, target: target.unwrap(), source: source, found: found, errs: errs)
 end 'noteInstance'
 
 // noteUnboundCall notes the instance that the call info runs at site, whose types are bound already: a call that no code of
 // the source writes, as a send stub's send or a generic service's finish. The use at site has those types by source.
-function noteUnboundCall(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, info ast.CallInfo, source TypeSource, mutates found InstanceSet, mutates errs diag.ErrorList) returns bool
+function noteUnboundCall(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, info ast.CallInfo, source TypeSource, mutates found InstanceSet, mutates errs diag.ErrorList)
 	let unbound = ast.TypeIDList.create(0)
 	let target = resolveTarget(p, ms: ms, module: module, site: site, receiver: 0 as ast.NodeID, info: info, bindParams: unbound.clone(), bindArgs: unbound.clone(), bindWitnesses: ast.WitnessList.create(0), errs: errs)
-	return noteInstance(p, ms: ms, module: module, site: site, target: target, source: source, found: found, errs: errs)
+	noteInstance(p, ms: ms, module: module, site: site, target: target, source: source, found: found, errs: errs)
 end 'noteUnboundCall'
 
-function noteFound(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, target ast.FuncID, source TypeSource, mutates found InstanceSet, mutates errs diag.ErrorList) returns bool
-	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).genericOrigin != ast.noFunc then found.asked(target, module: module, site: site, source: source)
+// noteFound notes target, which the use at site of module runs at the type arguments it has by source: the instance, and what it
+// runs itself where it is a stub or is copied into its calls. A target that is refused is none of those found, so that each use of
+// it is refused.
+function noteFound(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, target ast.FuncID, source TypeSource, mutates found InstanceSet, mutates errs diag.ErrorList)
+	let origin = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).genericOrigin
+	if origin != ast.noFunc then found.asked(target, module: module, site: site, source: source)
 	let expansion = ast.expandedBy(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target), tt: ms.types, reads: p.types)
-	if expansion != ast.Expansion.notExpanded 'expanded'
-		if not readsSound(p, ms: ms, found: found, target: target) or not noteExpanded(p, ms: ms, module: module, site: site, target: target, expansion: expansion, found: found, errs: errs) then return false
-	end 'expanded'
-	if not ast.isLinkedOnce(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target)) or found.has(target) 'known'
-		return true
-	end 'known'
-	if not readsSound(p, ms: ms, found: found, target: target) then return false
+	if expansion == ast.Expansion.notExpanded and (not ast.isLinkedOnce(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target)) or found.has(target)) then return
+	// The copies of a function that is copied into its calls are read at once, each inside the one that calls it.
+	if not readsSound(p, ms: ms, found: found, target: target) or not requireFinite(p, ms: ms, module: module, site: site, origin: origin, args: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).typeArgs, errs: errs) 'refused'
+		takeRefusals(p, ms: ms, found: found, ends: true, errs: errs)
+		return
+	end 'refused'
+	if expansion != ast.Expansion.notExpanded then noteExpanded(p, ms: ms, module: module, site: site, target: target, found: found, errs: errs)
+	if not ast.isLinkedOnce(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target)) or found.has(target) then return
 	found.add(target)
+	let refused = found.refusals.errs.count()
+	let needs = found.every.needs.count()
+	noteStub(p, ms: ms, module: module, site: site, target: target, source: source, found: found, errs: errs)
+	takeRefusals(p, ms: ms, found: found, ends: false, errs: errs)
+	if found.refusals.errs.count() > refused or found.every.needs.count() > needs then found.forget(target)
+	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).module == diag.stdlibID 'std'
+		panic("{funcSymbol(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, fid: target)} is a generic of the standard library, which has no body to lower")
+	end 'std'
+end 'noteFound'
+
+// noteStub notes what target runs where it is a stub, which the use at site of module runs: a send stub, or one of a table (noteAdapter).
+function noteStub(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, target ast.FuncID, source TypeSource, mutates found InstanceSet, mutates errs diag.ErrorList)
 	let sends = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).sendsTo
 	if sends != ast.noFunc 'stub'
 		// A send stub runs its message, at the instance of a generic service its handle names, and the instances of the message's
 		// generic policies, as a send through the service's own handle does; a stop's stub and a send's may end the state.
 		let stateTy = ast.serviceState(ms.types, reads: p.types, t: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).ownerTy)
-		if not noteStateFinish(p, ms: ms, module: module, site: site, stateTy: stateTy, source: source, found: found, errs: errs) then return false
-		if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sends).intrinsic != ast.Intrinsic.intrNone then return true
+		noteStateFinish(p, ms: ms, module: module, site: site, stateTy: stateTy, source: source, found: found, errs: errs)
+		if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sends).intrinsic != ast.Intrinsic.intrNone then return
 		let send = stubSend(p, ms: ms, stub: target)
-		return noteUnboundCall(p, ms: ms, module: module, site: site, info: send, source: source, found: found, errs: errs) and notePolicies(p, ms: ms, module: module, site: site, handler: sends, stateTy: stateTy, found: found, errs: errs)
+		noteUnboundCall(p, ms: ms, module: module, site: site, info: send, source: source, found: found, errs: errs)
+		notePolicies(p, ms: ms, module: module, site: site, handler: sends, stateTy: stateTy, found: found, errs: errs)
+		return
 	end 'stub'
-	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).adapts != ast.noFunc 'adapter'
-		return noteAdapter(p, ms: ms, module: module, site: site, stub: target, source: source, found: found, errs: errs)
-	end 'adapter'
-	if not requireFinite(p, ms: ms, module: module, site: site, origin: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).genericOrigin, args: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).typeArgs, errs: errs) then return false
-	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).module == diag.stdlibID 'std'
-		panic("{funcSymbol(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, fid: target)} is a generic of the standard library, which has no body to lower")
-	end 'std'
-	return true
-end 'noteFound'
+	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).adapts != ast.noFunc then noteAdapter(p, ms: ms, module: module, site: site, stub: target, source: source, found: found, errs: errs)
+end 'noteStub'
 
-// noteExpanded notes target, an expanded function that the call at site of module calls, which expansion says why, and
-// follows the calls in its body, which its copy at the call makes: the instances they need, and the expanded functions they
-// call, among which target again is a recursion that no copy ends (E3987). It is false where it refused one.
-function noteExpanded(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, target ast.FuncID, expansion ast.Expansion, mutates found InstanceSet, mutates errs diag.ErrorList) returns bool
+// noteExpanded notes target, an expanded function that the call at site of module calls, and follows the calls in its body, which
+// its copy at the call makes: the instances they need, and the expanded functions they call, among which target again is a
+// recursion that no copy ends (refuseCopies).
+function noteExpanded(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, target ast.FuncID, mutates found InstanceSet, mutates errs diag.ErrorList)
+	if found.expanding.count() > 0 then found.refusals.copies.push(CopyCall.make(found.expanding.get(found.expanding.count() - 1), callee: target, module: module, site: site))
 	if found.isExpanding(target) 'recursion'
-		let name = funcSymbol(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, fid: target)
-		diag.pushSiteError(errs, code: diag.errExpansionRecursion, message: "'{name}' {expansion.reason()}, so each call of it is a copy of its body, and this call reaches it again, which no copy would end: end the recursion in a function that is not copied into its calls, or {expansion.remedy()} in one of the functions of the cycle", module: module, offset: p.moduleAt(ast.modIndex(module)).tree.startOf(site))
-		return false
+		found.refusals.copiesEndlessly = true
+		found.refusals.ended = true
+		return
 	end 'recursion'
-	if found.hasExpanded(target) then return true
+	if found.hasExpanded(target) then return
+	takeRefusals(p, ms: ms, found: found, ends: false, errs: errs)
 	found.expanded.push(target)
 	found.expanding.push(target)
-	let origin = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).genericOrigin
-	var followed as bool
-	if origin == ast.noFunc 'plain'
-		followed = visitPlain(p, ms: ms, fn: target, found: found, errs: errs)
+	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).genericOrigin == ast.noFunc 'plain'
+		visitPlain(p, ms: ms, fn: target, found: found, errs: errs)
 	end 'plain' else 'instance'
-		followed = visitInstanceUses(p, ms: ms, instance: target, found: found, errs: errs)
+		visitInstanceUses(p, ms: ms, instance: target, found: found, errs: errs)
 	end 'instance'
 	_ = try found.expanding.pop() otherwise panic("ir: an expanded function's calls ended twice")
-	return followed
 end 'noteExpanded'
 
 // findInstances finds the instances of generic functions that one module needs, which is the code that lowering has to
@@ -1207,15 +1255,31 @@ end 'noteExpanded'
 // modules lower at once.
 //
 // callers are the module's functions that call a generic or go through a bound, as the check pass recorded them. Where the
-// search refused nothing, the constants of the module that have no value are then refused (refuseEndlessConstants).
+// search refused nothing, the constants of the module that have no value are then refused (refuseEndlessConstants). errs gets
+// what the module refuses, each with its rank, for the driver to rank among those of the other modules (diag.rankedRefusals).
 export function findInstances(p ast.Project, mutates ms ast.ModuleState, callers ast.FuncIDList, mutates errs diag.ErrorList) returns InstanceSet
-	var found = InstanceSet.new()
-	for fn in callers 'callers'
-		if ast.isConcrete(ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, f: fn) and not visitPlain(p, ms: ms, fn: fn, found: found, errs: errs) then return found
-	end 'callers'
-	if followInstances(p, ms: ms, found: found, from: 0, errs: errs) and errs.count() == 0 then refuseEndlessConstants(p, ms: ms, errs: errs)
+	var found = searchFrom(p, ms: ms, callers: callers, keepsUses: false)
+	if found.every.missed then found = searchFrom(p, ms: ms, callers: callers, keepsUses: true)
+	if found.refusals.errs.count() > 0 then errs.append(diag.rankedRefusals(found.refusals.errs))
 	return found
 end 'findInstances'
+
+function searchFrom(p ast.Project, mutates ms ast.ModuleState, callers ast.FuncIDList, keepsUses bool) returns InstanceSet
+	var found = InstanceSet.new()
+	found.every.kept = keepsUses
+	var met = diag.ErrorList.create(0)
+	for fn in callers 'callers'
+		if ast.isConcrete(ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, f: fn) then visitPlain(p, ms: ms, fn: fn, found: found, errs: met)
+	end 'callers'
+	followInstances(p, ms: ms, found: found, from: 0, errs: met)
+	if keepsUses then refuseChosen(p, ms: ms, found: found)
+	if found.refusals.copiesEndlessly then refuseCopies(p, ms: ms, found: found)
+	if found.refusals.any() then return found
+	found.refusals.judgeConstants()
+	refuseEndlessConstants(p, ms: ms, errs: met)
+	takeRefusals(p, ms: ms, found: found, ends: false, errs: met)
+	return found
+end 'searchFrom'
 
 // findSoundInstances is findInstances for a lint past a failure of the check, which lowers bodies for their facts alone: it
 // searches from one of callers at a time, and leaves out a caller whose search fails or reaches a body the check did not find
@@ -1231,8 +1295,12 @@ function findSoundInstances(p ast.Project, mutates ms ast.ModuleState, functions
 		let expanded = found.expanded.count()
 		var errs = diag.ErrorList.create(0)
 		// A refusal of a caller that was left out stands in no error that is kept.
-		found.refused = table.StringMap.new()
-		if visitPlain(p, ms: ms, fn: fn, found: found, errs: errs) and followInstances(p, ms: ms, found: found, from: listed, errs: errs) and errs.count() == 0 then continue 'callers'
+		found.refused = LevelsMet.new()
+		found.refusals = Refusals.new()
+		found.every = EveryUse.new()
+		visitPlain(p, ms: ms, fn: fn, found: found, errs: errs)
+		followInstances(p, ms: ms, found: found, from: listed, errs: errs)
+		if not found.refusals.any() then continue 'callers'
 		found.rollBack(listed, toExpanded: expanded)
 		left.insert(fn as Count, value: true)
 	end 'callers'
@@ -1244,14 +1312,13 @@ function findSoundInstances(p ast.Project, mutates ms ast.ModuleState, functions
 end 'findSoundInstances'
 
 // visitPlain follows the uses in the body of fn, a function that is not generic, in the module that declares it.
-function visitPlain(p ast.Project, mutates ms ast.ModuleState, fn ast.FuncID, mutates found InstanceSet, mutates errs diag.ErrorList) returns bool
+function visitPlain(p ast.Project, mutates ms ast.ModuleState, fn ast.FuncID, mutates found InstanceSet, mutates errs diag.ErrorList)
 	let unbound = ast.TypeIDList.create(0)
 	let owner = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).module
 	let around = found.around.clone()
 	found.around = Option.none
-	let finite = visitUses(p, ms: ms, module: owner, fn: fn, bindParams: unbound.clone(), bindArgs: unbound.clone(), bindWitnesses: ast.WitnessList.create(0), found: found, errs: errs)
+	visitUses(p, ms: ms, module: owner, fn: fn, bindParams: unbound.clone(), bindArgs: unbound.clone(), bindWitnesses: ast.WitnessList.create(0), found: found, errs: errs)
 	found.around = around
-	return finite
 end 'visitPlain'
 
 // hasSoundBody is whether the check found the body of f clean, or that of the generic f is an instance of: no error stands in
@@ -1425,36 +1492,41 @@ function readsSound(p ast.Project, ms ast.ModuleState, found InstanceSet, target
 end 'readsSound'
 
 // followInstances finds the instances that the instances of found from the one at from on need, and those that those need in
-// turn, until no new one turns up. It is false where the type arguments of one grow without end, which errs then holds.
-function followInstances(p ast.Project, mutates ms ast.ModuleState, mutates found InstanceSet, from Count, mutates errs diag.ErrorList) returns bool
+// turn, level by level (Refusals), until no new one turns up or a level ended the search.
+function followInstances(p ast.Project, mutates ms ast.ModuleState, mutates found InstanceSet, from Count, mutates errs diag.ErrorList)
 	var next = from
-	while next < found.list.count() 'follow'
-		let instance = found.list.get(next)
-		if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: instance).sendsTo != ast.noFunc or ast.funcEntry(ms.funcs, funcReads: p.funcs, f: instance).adapts != ast.noFunc 'stub'
-			next = next + 1
-			continue 'follow'
-		end 'stub'
-		if not visitInstanceUses(p, ms: ms, instance: instance, found: found, errs: errs) then return false
-		next = next + 1
-	end 'follow'
-	return true
+	while next < found.list.count() and not found.refusals.ended 'levels'
+		let levelEnd = found.list.count()
+		found.refusals.level = table.successor(found.refusals.level)
+		while next < levelEnd 'level'
+			let instance = table.itemAt(found.list, at: next)
+			next = table.successor(next)
+			if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: instance).sendsTo != ast.noFunc or ast.funcEntry(ms.funcs, funcReads: p.funcs, f: instance).adapts != ast.noFunc then continue 'level'
+			visitInstanceUses(p, ms: ms, instance: instance, found: found, errs: errs)
+		end 'level'
+	end 'levels'
 end 'followInstances'
 
 // visitInstanceUses follows the uses in the body of the generic that the instance is made from, with its type parameters
 // bound to the instance's arguments and witnesses, in the module that declares the generic.
-function visitInstanceUses(p ast.Project, mutates ms ast.ModuleState, instance ast.FuncID, mutates found InstanceSet, mutates errs diag.ErrorList) returns bool
+function visitInstanceUses(p ast.Project, mutates ms ast.ModuleState, instance ast.FuncID, mutates found InstanceSet, mutates errs diag.ErrorList)
 	let origin = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: instance).genericOrigin
 	let params = ast.cloneTypeArgs(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: origin).generics)
 	let args = ast.cloneTypeArgs(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: instance).typeArgs)
 	let owner = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: origin).module
 	let witnesses = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: instance).witnesses.clone()
-	if p.typingAt(ast.modIndex(owner)).genericStores.has(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: origin).nodeID as Count) then requireGenericStores(p, ms: ms, instance: instance, found: found, errs: errs)
 	let place = found.frameOf.expect(instance as Count, what: "instance")
 	let around = found.around.clone()
 	found.around = Option.some(place)
-	let finite = visitUses(p, ms: ms, module: owner, fn: origin, bindParams: params, bindArgs: args, bindWitnesses: witnesses, found: found, errs: errs)
+	if p.typingAt(ast.modIndex(owner)).genericStores.has(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: origin).nodeID as Count) 'stores'
+		let atSite = found.refusals.atSite
+		found.refusals.atSite = 0
+		requireGenericStores(p, ms: ms, instance: instance, found: found, errs: errs)
+		takeRefusals(p, ms: ms, found: found, ends: false, errs: errs)
+		found.refusals.atSite = atSite
+	end 'stores'
+	visitUses(p, ms: ms, module: owner, fn: origin, bindParams: params, bindArgs: args, bindWitnesses: witnesses, found: found, errs: errs)
 	found.around = around
-	return finite
 end 'visitInstanceUses'
 
 // instancesOf are the instances among fns, the functions that lowerModule lowered for a module: every one it found, which
@@ -1467,12 +1539,10 @@ export function instancesOf(p ast.Project, ms ast.ModuleState, fns IrFunctionLis
 	return found
 end 'instancesOf'
 
-// requireFinite refuses, at site, the function origin run at the type arguments args where they nest without end: a generic
-// function that calls itself with a larger type each time, or a default that does, would otherwise never run out. Every
-// module that reaches such a call refuses it there, so which module found it first does not matter.
+// requireFinite refuses, at site, the function origin run at the type arguments args where they nest too deep: a generic
+// function that calls itself with a larger type each time, or a default that does, would otherwise never run out.
 function requireFinite(p ast.Project, ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, origin ast.FuncID, args ast.TypeIDList, mutates errs diag.ErrorList) returns bool
 	if not ast.argsNestTooDeep(ms.types, reads: p.types, args: args) then return true
-	let symbol = funcSymbol(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, fid: origin)
-	ast.refuseTooDeep(ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, module: module, tree: p.moduleAt(ast.modIndex(module)).tree, site: site, origin: origin, symbol: symbol, errs: errs)
+	ast.refuseTooDeep(module, tree: p.moduleAt(ast.modIndex(module)).tree, site: site, symbol: writtenName(p, ms: ms, fn: origin), errs: errs)
 	return false
 end 'requireFinite'

@@ -650,7 +650,8 @@ end 'main'
   what it calls. A call that names no instance, from a function holding none to hand on, is **E3162** when
   the static needs an argument that nothing gives (below), and **E2015** when it needs the count.
 - A generic type whose methods reach an instance of itself through an ever-growing type argument
-  (`Node with (Pair with T)` inside `Node`) has no finite set of instances, and is **E2015**. So is a method
+  (`Node with (Pair with T)` inside `Node`) has no finite set of instances, and is **E3906** at the call that asks for one nested more
+  than 16 levels deep. So is a method
   that widens such an instance to an interface (`Gen with T` returned as a `Sink` inside `type Wrap uses T`)
   when the instance's methods reach the enclosing type again: give the type argument a concrete type, or pass
   the value it wraps as a type parameter of its own.

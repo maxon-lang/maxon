@@ -1,0 +1,203 @@
+// The order of the calls that a function makes through the bounds of its type parameters, which is that of what a type argument brings
+// (pastfirst.maxon): as following the calls of the function in their order meets them, whichever of its callees are of another module and
+// however deep each nests. What a walk met short of the calls it left and what lies past those do not say it apart, since which side one
+// lies on hangs on the split into modules, so a publication that found any past them publishes them all in it (ast.PastFacts).
+//
+// Those of a function that is in a cycle, or whose calls lead to a cycle that a call through a bound or stored code closes, have no such
+// order that does not hang on where the following began: they go by name (boundBefore).
+
+// ShortBounds are the bound calls that the walk of a function met short of the calls it left, and of each how many it had left before.
+type ShortBounds
+	var calls as ast.BoundCallList
+	var after as table.Places
+
+	static function none() returns ShortBounds
+		return ShortBounds{calls: ast.BoundCallList.create(0), after: table.Places.create(0)}
+	end 'none'
+
+	static function of(walk WaitWalk) returns ShortBounds
+		return ShortBounds{calls: walk.unresolved.clone(), after: walk.unresolvedAfter.clone()}
+	end 'of'
+end 'ShortBounds'
+
+typealias ShortBoundsMap = table.IntMap with ShortBounds
+
+// CalleeBounds is the calls that a callee makes through the bounds of its type parameters params, in their order, and of each whether it
+// lies past a call nested too deep.
+type CalleeBounds
+	var params as ast.TypeIDList
+	var calls as ast.BoundCallList
+	var past as Marks
+	// lies is where those that lie past such a call do.
+	var lies as ast.CallDepth
+
+	// of are calls, those of short short of such a call.
+	static function of(consumes params ast.TypeIDList, calls ast.BoundCallList, short ast.BoundCallList) returns CalleeBounds
+		var past = Marks.create(0)
+		for bound in calls 'calls'
+			past.push(not holdsBoundCall(short, bound: bound))
+		end 'calls'
+		return CalleeBounds{params: params, calls: calls.clone(), past: past, lies: ast.CallDepth.pastUnnamed}
+	end 'of'
+
+	// published are those that a module published at key.
+	static function published(consumes params ast.TypeIDList, key Count, short table.IntMap with ast.BoundCallList, deep ast.PastFactsMap) returns CalleeBounds
+		let none = ast.BoundCallList.create(0)
+		var slot as Count
+		if deep.find(key, slot: slot) and deep.valueAt(slot).boundCalls.count() > 0 then return CalleeBounds.of(params, calls: deep.valueAt(slot).boundCalls, short: short.getOr(key, fallback: none))
+		return CalleeBounds.of(params, calls: short.getOr(key, fallback: none), short: short.getOr(key, fallback: none))
+	end 'published'
+end 'CalleeBounds'
+
+function boundsOfNode(c Checker, p ast.Project, mutates ms ast.ModuleState, g Count, mutates graph PastGraph, mutates walk WaitWalk) returns CalleeBounds
+	_ = ordersBounds(c, p: p, ms: ms, g: g, graph: graph, walk: walk)
+	let direct = table.itemAt(graph.nodes, at: g).direct
+	var short = ast.BoundCallList.create(0)
+	for i in 0 upto direct 'short'
+		short.push(table.itemAt(table.itemAt(graph.nodes, at: g).bounds, at: i).clone())
+	end 'short'
+	var bounds = CalleeBounds.of(table.itemAt(graph.nodes, at: g).params.clone(), calls: table.itemAt(graph.nodes, at: g).order, short: short)
+	if table.itemAt(graph.nodes, at: g).bounds.count() > direct then bounds.lies = pastOfAll(p, ms: ms, left: table.itemAt(graph.nodes, at: g).left, first: table.itemAt(graph.nodes, at: g).begun, walk: walk)
+	return bounds
+end 'boundsOfNode'
+
+// boundsPublished is boundsOfNode for the callee of call, by what its module published of it.
+function boundsPublished(c Checker, p ast.Project, ms ast.ModuleState, call PastCall) returns CalleeBounds
+	return match call 'call'
+		own(_, _, _, _) gives panic("check: a call of the module has no node")
+		other(fn, _, _, _) gives boundsOfFunction(c, p: p, ms: ms, fn: fn)
+		stored(code, _, _, _) gives CalleeBounds.published(code.params.clone(), key: code.node as Count, short: publishedFacts(c, p: p, module: code.module).storedBoundCalls, deep: publishedFacts(c, p: p, module: code.module).storedPast)
+	end 'call'
+end 'boundsPublished'
+
+function boundsOfFunction(c Checker, p ast.Project, ms ast.ModuleState, fn ast.FuncID) returns CalleeBounds
+	let module = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).module
+	let params = genericsOf(p, ms: ms, f: fn)
+	let none = ast.BoundCallList.create(0)
+	if module == diag.stdlibID then return CalleeBounds.of(params, calls: none, short: none)
+	return CalleeBounds.published(params, key: fn as Count, short: publishedFacts(c, p: p, module: module).boundCalls, deep: publishedFacts(c, p: p, module: module).past)
+end 'boundsOfFunction'
+
+// ordersBounds gives the node g of a settled graph its bound calls in their order, and is whether its calls lead to a cycle that the
+// module's functions do not close themselves.
+function ordersBounds(c Checker, p ast.Project, mutates ms ast.ModuleState, g Count, mutates graph PastGraph, mutates walk WaitWalk) returns bool
+	match table.itemAt(graph.nodes, at: g).ordering 'ordering'
+		ordered then return false
+		looped or
+		started then return true
+		unordered then break
+	end 'ordering'
+	let params = table.itemAt(graph.nodes, at: g).params.clone()
+	let found = table.itemAt(graph.nodes, at: g).bounds.clone()
+	var state = BoundOrdering.ordered
+	var order = found.clone()
+	if found.count() > 1 and table.itemAt(graph.nodes, at: g).cycle != noPlace 'cycle'
+		order = sortedBounds(p, ms: ms, params: params, bounds: found)
+	end 'cycle' else if found.count() > 1 and table.itemAt(graph.nodes, at: g).begun > 0 'left'
+		graph.nodeToChange(g).ordering = BoundOrdering.started
+		order = ast.BoundCallList.create(0)
+		let loops = followBounds(c, p: p, ms: ms, g: g, order: order, graph: graph, walk: walk)
+		if loops 'loops'
+			state = BoundOrdering.looped
+			order = ast.BoundCallList.create(0)
+		end 'loops'
+		for bound in sortedBounds(p, ms: ms, params: params, bounds: found) 'rest'
+			if not holdsBoundCall(order, bound: bound) then order.push(bound.clone())
+		end 'rest'
+	end 'left'
+	graph.nodeToChange(g).order = order
+	graph.nodeToChange(g).ordering = state
+	return state == BoundOrdering.looped
+end 'ordersBounds'
+
+// followBounds adds to order the bound calls of the node g as following its calls meets them, and is ordersBounds.
+function followBounds(c Checker, p ast.Project, mutates ms ast.ModuleState, g Count, mutates order ast.BoundCallList, mutates graph PastGraph, mutates walk WaitWalk) returns bool
+	let short = table.itemAt(graph.nodes, at: g).shortBounds.clone()
+	var search = PastSearch.make(table.itemAt(graph.nodes, at: g).params.clone(), witnessOnly: true, cycle: noPlace)
+	var loops = false
+	var next = 0 as Count
+	for i in 0 upto table.itemAt(graph.nodes, at: g).begun 'left'
+		while next < short.calls.count() and table.itemAt(short.after, at: next) <= i 'short'
+			keepInOrder(order, bound: table.itemAt(short.calls, at: next))
+			next = table.successor(next)
+		end 'short'
+		let call = table.itemAt(table.itemAt(graph.nodes, at: g).left, at: i).clone()
+		if followBoundsOf(c, p: p, ms: ms, call: call, order: order, search: search, graph: graph, walk: walk) then loops = true
+	end 'left'
+	for i in next upto short.calls.count() 'rest'
+		keepInOrder(order, bound: table.itemAt(short.calls, at: i))
+	end 'rest'
+	return loops
+end 'followBounds'
+
+function keepInOrder(mutates order ast.BoundCallList, bound ast.BoundCall)
+	if not bound.role.isBoxed() and not holdsBoundCall(order, bound: bound) then order.push(bound.clone())
+end 'keepInOrder'
+
+// followBoundsOf adds to order those of the search's own bound calls that the ones of call's callee come to at the type arguments it gives.
+function followBoundsOf(c Checker, p ast.Project, mutates ms ast.ModuleState, call PastCall, mutates order ast.BoundCallList, mutates search PastSearch, mutates graph PastGraph, mutates walk WaitWalk) returns bool
+	if not search.meets(pastCallKey(walk.instances, call: call)) then return false
+	let node = nodeOfCall(c, p: p, ms: ms, call: call, graph: graph, walk: walk)
+	var loops = false
+	if node != noPlace then loops = ordersBounds(c, p: p, ms: ms, g: node, graph: graph, walk: walk)
+	let bounds = boundsOfNode(c, p: p, ms: ms, g: node, graph: graph, walk: walk) if node != noPlace else boundsPublished(c, p: p, ms: ms, call: call)
+	let ran = ranBy(call)
+	for bound in bounds.calls 'bounds'
+		if bound.role.isBoxed() then continue 'bounds'
+		search.starts(false, walk: walk)
+		walk.gathers = true
+		let left = reachAt(c, p: p, ms: ms, bound: bound, params: bounds.params, ran: ran, walk: walk)
+		for own in walk.unresolved 'own'
+			keepInOrder(order, bound: own)
+		end 'own'
+		for next in left 'left'
+			if followBoundsOf(c, p: p, ms: ms, call: next, order: order, search: search, graph: graph, walk: walk) then loops = true
+		end 'left'
+	end 'bounds'
+	return loops
+end 'followBoundsOf'
+
+// boundBefore is whether bound stands before other, of the calls that a function makes through the bounds of its type parameters params,
+// by name: by the type parameter, then by the interface and the requirement as they are declared, then by what the call hands
+// over. Neither the order the walks met them in nor a handle, which the split into modules changes, has a part in it.
+function boundBefore(p ast.Project, ms ast.ModuleState, params ast.TypeIDList, bound ast.BoundCall, other ast.BoundCall) returns bool
+	let place = placeOfParam(bound.param, params: params)
+	let otherPlace = placeOfParam(other.param, params: params)
+	if place != otherPlace then return place < otherPlace
+	if bound.requirement != other.requirement then return declaredBefore(p, ms: ms, f: bound.requirement, other: other.requirement)
+	return bound.role.goesBefore(other.role)
+end 'boundBefore'
+
+function placeOfParam(param ast.TypeID, params ast.TypeIDList) returns Count
+	for i in 0 upto params.count() 'params'
+		if params.get(i) == param then return i as Count
+	end 'params'
+	return params.count()
+end 'placeOfParam'
+
+// declaredBefore is whether f stands before other in the order of the names they are declared with: the type's that has each, then its
+// own.
+function declaredBefore(p ast.Project, ms ast.ModuleState, f ast.FuncID, other ast.FuncID) returns bool
+	let title = funcTitle(p, ms: ms, f: f)
+	let otherTitle = funcTitle(p, ms: ms, f: other)
+	return title < otherTitle if title != otherTitle else f < other
+end 'declaredBefore'
+
+// sortedBounds are bounds, the calls found of a function whose type parameters are params, by name (boundBefore).
+function sortedBounds(p ast.Project, ms ast.ModuleState, params ast.TypeIDList, bounds ast.BoundCallList) returns ast.BoundCallList
+	var sorted = ast.BoundCallList.create(0)
+	for bound in bounds 'bounds'
+		var at = sorted.count() as Count
+		while at > 0 and boundBefore(p, ms: ms, params: params, bound: bound, other: table.itemAt(sorted, at: table.predecessor(at))) 'place'
+			at = table.predecessor(at)
+		end 'place'
+		sorted.insert(at, value: bound.clone())
+	end 'bounds'
+	return sorted
+end 'sortedBounds'
+
+// publishedOrder is bounds, those that the walk of the function f met, in the order they are published in.
+function publishedOrder(p ast.Project, ms ast.ModuleState, f ast.FuncID, cycles PastCycles, consumes bounds ast.BoundCallList) returns ast.BoundCallList
+	if bounds.count() < 2 or not cycles.numbers.has(f as Count) then return bounds
+	return sortedBounds(p, ms: ms, params: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).generics, bounds: bounds)
+end 'publishedOrder'

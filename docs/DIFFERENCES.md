@@ -3194,7 +3194,8 @@
   declaration never contests the library's, and the bare name keeps meaning the compiler's type, so a static the program declares on its own `String` is refused as `E2073`. Maxon's `E4015`, a program's declaration named as a symbol the
   compiler emits (`mrt_start`), does not arise either: every link name starts with its module (see "Link names" in COMPILER.md).
   A generic type whose methods reach an instance of itself through an ever-growing type argument that its function reads is the
-  one exception: it has no finite set of instances here either, so it is refused with maxon's `E2015`; a chain that grows only a
+  one exception: it has no finite set of instances here either, so it is refused, with `E3906` as a growing generic function is, where
+  maxon has `E2015`: it is one fault, and a type written past the depth has it too; a chain that grows only a
   parameter nothing reads is one instance and compiles, as in maxon (see "Generics" in SUBSET.md, Limits).
 - **A parameter is read more coarsely than a descriptor is.** Maxon keys an instance of a function by the type parameters that
   its layout descriptors read (`DescriptorDependence`, `InstantiationGraph` in its `LowerMaxonToStd`), so a chain over a parameter

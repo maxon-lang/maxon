@@ -1,0 +1,110 @@
+// The refusals of the search for instances. A search reads the program level by level: the functions with no type parameters first, then
+// the instances they need, then those that these need. It ends after the level that a refusal ends, read whole, and each module's
+// search tells its refusals from the least on (diag.rankedRefusals), so what a program is told hangs neither on its modules nor
+// on the order of its declarations.
+
+// CopyCall is a call, at site of module, of an expanded function in the body of another, which the copy of the caller makes again.
+type CopyCall
+	let caller as ast.FuncID
+	let callee as ast.FuncID
+	let module as diag.ModuleID
+	let site as ast.NodeID
+
+	static function make(caller ast.FuncID, callee ast.FuncID, module diag.ModuleID, site ast.NodeID) returns Self
+		return Self{caller: caller, callee: callee, module: module, site: site}
+	end 'make'
+end 'CopyCall'
+
+typealias CopyCallList = Array with CopyCall
+
+// Refusals is what a search refused so far, and where it is.
+type Refusals
+	var errs as diag.ErrorList
+	// ofConstants is whether the search is over, and what is judged are the module's constants, at no level (judgeConstants).
+	var ofConstants as bool
+	var level as Count
+	// ended is whether the search ends with the level it is at.
+	var ended as bool
+	// atSite is how many refusals this reading of the site that the search is at met: two readings of one site, with its code bound
+	// alike, meet the same ones in one order, which tells each fault from the others there.
+	var atSite as Count
+	// read is the stored code entered since the first refusal, which is not read again: a branch that is refused ends no
+	// branch beside it, and defaults that each run several others are read as often as there are ways through them.
+	var read as EvalGraph
+	// copies are the calls among the expanded functions, and copiesEndlessly whether one was met inside itself.
+	var copies as CopyCallList
+	var copiesEndlessly as bool
+
+	static function new() returns Self
+		return Self{errs: diag.ErrorList.create(0), ofConstants: false, level: 0, ended: false, atSite: 0, read: EvalGraph.new(), copies: CopyCallList.create(0), copiesEndlessly: false}
+	end 'new'
+
+	function judgeConstants(mutates self)
+		ofConstants = true
+		level = 0
+	end 'judgeConstants'
+
+	function any() returns bool
+		return ended or errs.count() > 0
+	end 'any'
+
+	// readsAgain is whether the search, which refused something, enters the stored code again.
+	function readsAgain(mutates self, code ast.StoredCode, witnesses ast.WitnessList) returns bool
+		let entered = self.read.steps.count()
+		return self.read.storedStep(code.clone(), witnesses: witnesses.clone()) < entered
+	end 'readsAgain'
+end 'Refusals'
+
+// takeRefusals takes the errors that the reading of the use that the search is at made, and leaves errs empty. ends is whether the
+// search ends with the level it is at, for these or for a body that it may not read.
+function takeRefusals(p ast.Project, ms ast.ModuleState, mutates found InstanceSet, ends bool, mutates errs diag.ErrorList)
+	if ends then found.refusals.ended = true
+	if errs.count() == 0 then return
+	let args = boundIn(p, ms: ms, found: found, place: found.around).args.clone()
+	for error in errs 'errors'
+		// A call that nests too deep and a cycle are one fault whatever the code around them is bound to.
+		let once = error.code == diag.errInstantiationTooDeep or error.code == diag.errExpansionRecursion or error.code == diag.errDependsOnItself
+		let fault = "" if once else "{args.joined(separator: ",")}:{found.refusals.atSite}"
+		found.refusals.atSite = table.successor(found.refusals.atSite)
+		addRefusal(p, found: found, refusal: error.clone(), level: found.refusals.level, ends: ends, fault: fault)
+	end 'errors'
+	errs = diag.ErrorList.create(0)
+end 'takeRefusals'
+
+// addRefusal adds refusal, met at level, to those of the search.
+function addRefusal(p ast.Project, mutates found InstanceSet, consumes refusal diag.CompileError, level Count, ends bool, consumes fault String)
+	var ranked = refusal
+	let holder = ast.siteHolder(p.moduleAt(ast.modIndex(ranked.site.module)), offset: ranked.site.offset)
+	ranked.rank = Option.some(diag.SearchRank.make(found.refusals.ofConstants, level: level, holder: holder.name.clone(), ordinal: holder.calls, ends: ends, fault: fault))
+	found.refusals.errs.push(ranked)
+end 'addRefusal'
+
+// refuseCopies refuses each call among expanded functions that some copy reaches inside itself, which no copy ends (E3987).
+function refuseCopies(p ast.Project, ms ast.ModuleState, mutates found InstanceSet)
+	var places = FuncPlaces.new()
+	var edges = table.NodeEdges.create(0)
+	for i in 0 upto found.expanded.count() 'functions'
+		places.insert(found.expanded.get(i) as Count, value: i)
+		edges.push(table.Places.create(0))
+	end 'functions'
+	for call in found.refusals.copies 'calls'
+		let caller = placeOf(places, f: call.caller)
+		let callee = placeOf(places, f: call.callee)
+		(try edges.get(caller) otherwise panic("ir: an expanded function has no place")).push(callee)
+	end 'calls'
+	let component = table.componentsOf(edges)
+	var errs = diag.ErrorList.create(0)
+	for call in found.refusals.copies 'refused'
+		if table.itemAt(component, at: placeOf(places, f: call.caller)) != table.itemAt(component, at: placeOf(places, f: call.callee)) then continue 'refused'
+		let expansion = ast.expandedBy(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: call.callee), tt: ms.types, reads: p.types)
+		let message = "'{writtenName(p, ms: ms, fn: call.callee)}' {expansion.reason()}, so each call of it is a copy of its body, and this call reaches it again, which no copy would end: end the recursion in a function that is not copied into its calls, or {expansion.remedy()} in one of the functions of the cycle"
+		diag.pushSiteError(errs, code: diag.errExpansionRecursion, message: message, module: call.module, offset: p.moduleAt(ast.modIndex(call.module)).tree.startOf(call.site))
+	end 'refused'
+	takeRefusals(p, ms: ms, found: found, ends: true, errs: errs)
+end 'refuseCopies'
+
+typealias FuncPlaces = table.IntMap with Count
+
+function placeOf(places FuncPlaces, f ast.FuncID) returns Count
+	return places.expect(f as Count, what: "place of an expanded function")
+end 'placeOf'

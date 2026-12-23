@@ -759,6 +759,46 @@ export enum PartyCause
 	otherModule
 end 'PartyCause'
 
+// CallDepth is where a walk of what a function runs found something: past no call whose type arguments nest too deep for an instance
+// (nestsTooDeep), or only past one, of callee where the module knows which.
+export union CallDepth
+	within
+	past(callee FuncID)
+	pastUnnamed
+
+	// orOf is where what lies at one of the two lies: past the call that both name, or past one that is not named.
+	export function orOf(other CallDepth) returns CallDepth
+		return match self 'depth'
+			past(callee) gives CallDepth.past(callee) if other.isPast(callee) else CallDepth.pastUnnamed
+			within or
+			pastUnnamed gives CallDepth.pastUnnamed
+		end 'depth'
+	end 'orOf'
+
+	export function isPast(callee FuncID) returns bool
+		return match self 'depth'
+			past(named) gives named == callee
+			within or
+			pastUnnamed gives false
+		end 'depth'
+	end 'isPast'
+
+	// before is where what lies at inner from a call lies from the caller, the call itself being at this depth: the call nested too deep
+	// that a walk from the caller meets first is the one named.
+	export function before(inner CallDepth) returns CallDepth
+		return match self 'depth'
+			within gives inner.clone()
+			past(callee) gives CallDepth.past(callee)
+			pastUnnamed gives CallDepth.pastUnnamed
+		end 'depth'
+	end 'before'
+end 'CallDepth'
+
+// tooDeepWords are an error's words for the type arguments of a call that nest too deep.
+export function tooDeepWords() returns String
+	return "type arguments that nest more than {maxTypeDepth} levels deep"
+end 'tooDeepWords'
+
 // PartyWhy is the first cause the wait inference found since it was cleared, but a call the check cannot see before any other, so
 // that the refusal of a function does not turn on what a walk of it meets first; the function it was found in, and for a call
 // the check cannot see that goes through an interface, that interface: a method that meets a requirement of an interface
@@ -768,31 +808,48 @@ export type PartyWhy
 	export var cause as PartyCause
 	export var at as FuncID
 	export var via as TypeID
+	export var depth as CallDepth
 
 	export static function none() returns PartyWhy
-		return PartyWhy{cause: PartyCause.noCause, at: noFunc, via: noType}
+		return PartyWhy{cause: PartyCause.noCause, at: noFunc, via: noType, depth: CallDepth.within}
 	end 'none'
 
 	export function note(mutates self, found PartyCause, place FuncID)
-		self.noteVia(found, place: place, through: noType)
+		self.hold(found, place: place, through: noType, lies: CallDepth.within)
 	end 'note'
 
+	// noteAt is note for a cause that lies where lies says.
+	export function noteAt(mutates self, found PartyCause, place FuncID, consumes lies CallDepth)
+		self.hold(found, place: place, through: noType, lies: lies)
+	end 'noteAt'
+
 	export function noteVia(mutates self, found PartyCause, place FuncID, through TypeID)
+		self.hold(found, place: place, through: through, lies: CallDepth.within)
+	end 'noteVia'
+
+	export function noteFrom(mutates self, other PartyWhy)
+		self.noteCallee(other, called: CallDepth.within)
+	end 'noteFrom'
+
+	// noteCallee is noteFrom for the cause of what a call at the depth called runs.
+	export function noteCallee(mutates self, other PartyWhy, called CallDepth)
+		if other.cause != PartyCause.noCause then self.hold(other.cause, place: other.at, through: other.via, lies: called.before(other.depth))
+	end 'noteCallee'
+
+	function hold(mutates self, found PartyCause, place FuncID, through TypeID, consumes lies CallDepth)
 		if self.cause == PartyCause.noCause or (found == PartyCause.callUnseen and self.cause != PartyCause.callUnseen) 'first'
 			self.cause = found
 			self.at = place
 			self.via = through
+			self.depth = lies
 		end 'first'
-	end 'noteVia'
-
-	export function noteFrom(mutates self, other PartyWhy)
-		if other.cause != PartyCause.noCause then self.noteVia(other.cause, place: other.at, through: other.via)
-	end 'noteFrom'
+	end 'hold'
 
 	export function clear(mutates self)
 		self.cause = PartyCause.noCause
 		self.at = noFunc
 		self.via = noType
+		self.depth = CallDepth.within
 	end 'clear'
 end 'PartyWhy'
 
@@ -862,6 +919,19 @@ export union BoundRole
 			given(_) gives false
 		end 'role'
 	end 'isBoxed'
+
+	// goesBefore is whether the role stands before other in the order of the roles that the calls of one requirement may have.
+	export function goesBefore(other BoundRole) returns bool
+		return match self 'role'
+			call gives not other.isCall()
+			boxed gives not other.isCall() and not other.isBoxed()
+			given(place) gives match other 'other'
+				given(at) gives place < at
+				call or
+				boxed gives false
+			end 'other'
+		end 'role'
+	end 'goesBefore'
 
 	export function isSame(other BoundRole) returns bool
 		return match self 'role'
@@ -1111,9 +1181,11 @@ export type CallFacts
 end 'CallFacts'
 
 // PastFacts are what a function whose body the module checked, or its stored code, reaches only past a call whose type arguments
-// nest too deep (argsNestTooDeep), which waiting, boundCalls and unpoliced leave out: whether it waits on another party, and
-// whether that is a call the check cannot see (unseen), the calls through the bounds of its type parameters, and a message kind
-// that names no policy, or noFunc. The walks of waiting from a root that the program builds read them (check/waits.maxon).
+// nest too deep (argsNestTooDeep), which waiting, boundCalls and unpoliced of CallFacts leave out: whether it waits on another party, and
+// whether that is a call the check cannot see (unseen). Two of them are not told from what it reaches short of such a call, since they are
+// kept for their order: where it makes any call through a bound of its type parameters only there, boundCalls are all it makes, in the
+// order of its calls (check/boundorder.maxon); and unpoliced is the message kind with no policy that it sends first of all, or noFunc where
+// that is the one of CallFacts. The walks of waiting from every held root read them (check/waits.maxon).
 export type PastFacts
 	export var waits as bool
 	export var unseen as bool

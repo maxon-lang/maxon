@@ -1,0 +1,131 @@
+// The splits lane's judge, and what its generator reaches: a sample of its programs, each in its one-module form.
+
+// splitsSampleCount is how many seeds from the first reach every rule the lane aims at, several times over.
+let splitsSampleCount = 30 as Count
+
+function splitsLaneOptions(process TestProcess) returns FuzzOptions
+	var options = FuzzOptions.new(process.options(checkoutHome()))
+	options.lane = FuzzLane.splits
+	return options
+end 'splitsLaneOptions'
+
+test 'a sample of the splits generator reaches every rule the lane aims at, and programs it accepts'
+	var process = TestProcess.start()
+	let options = splitsLaneOptions(process)
+	let library = checkoutLibrary(options)
+	let libraries = splitLibraries(splitsSampleCount, given: options.base)
+	var accepted = false
+	var reached = ast.StringList.create(0)
+	for seed in 1 upto splitsSampleCount + 1 'seeds'
+		let forms = fuzz.generateSplits(seed, library: library)
+		let form = try forms.get(0) otherwise panic("fuzz: a program of no form")
+		let verdict = splitVerdict(options, form: form, libraries: libraries)
+		if verdict.refusals.isEmpty() then accepted = true
+		for code in verdict.codes 'codes'
+			if not reached.contains(code) then reached.push(code.clone())
+		end 'codes'
+	end 'seeds'
+	process.ended()
+	if not accepted then panic("fuzz: no seed up to {splitsSampleCount} writes a program the checker accepts")
+	for code in splitAimedCodes() 'aimed'
+		if not reached.contains(code) then panic("fuzz: no seed up to {splitsSampleCount} writes a program refused with {code}, and they reach {reached.joined(separator: " ")}")
+	end 'aimed'
+end 'a sample of the splits generator reaches every rule the lane aims at, and programs it accepts'
+
+// requireSubjects panics where the names that the message keeps are not wanted, joined by spaces.
+function requireSubjects(message String, wanted String)
+	let modules = ["cedar"] as fuzz.StringList
+	let names = subjectNames(message, modules: modules).joined(separator: " ")
+	if names != wanted then panic("fuzz: the subjects of '{message}' are '{names}', not '{wanted}'")
+end 'requireSubjects'
+
+test 'a verdict keeps the subjects of a refusal and leaves out how its cause was found'
+	requireSubjects("the message 'ask' may wait on another party while holding its own service: it calls 'entry', which may wait; send the request", wanted: "ask")
+	requireSubjects("'cedar.Keeper.handle' meets 'Route.handle', a requirement, so a message may call it and it may not wait on another party, which it does (it calls 'entry', which may wait); take the reply", wanted: "Keeper.handle Route.handle")
+	requireSubjects("'Keeper.handle' meets 'Route.handle', a requirement, so a message may call it, but it calls what the check cannot see, in 'park', which it calls", wanted: "Keeper.handle Route.handle")
+	requireSubjects("'Keeper.handle' meets 'Route.handle', and it sends 'Log.record', in a send that 'entry' makes, which names no policy, so 'Log' must say. Put one of these on the line above 'export function record': the kernel's buffers fill", wanted: "Keeper.handle Route.handle Log.record Log")
+	requireSubjects("'Keeper.handle' meets 'Route.handle', and it sends 'Log.record', in a send past a call of 'relay' at type arguments that nest more than 16 levels deep, which names no policy, so 'Log' must say", wanted: "Keeper.handle Route.handle Log.record Log")
+	requireSubjects("'Keeper.handle' meets 'Route.handle', and it sends 'Log.record', in a send that 'entry' makes past a call of 'relay' at type arguments that nest more than 16 levels deep, which names no policy, so 'Log' must say", wanted: "Keeper.handle Route.handle Log.record Log")
+end 'a verdict keeps the subjects of a refusal and leaves out how its cause was found'
+
+function verdictOfForm(form String, consumes refusals ast.StringList, consumes codes ast.StringList) returns FormVerdict
+	return FormVerdict.holding(form.clone(), refusals: refusals, codes: codes, syntax: false, text: "text")
+end 'verdictOfForm'
+
+function refusedForm(form String, code String) returns FormVerdict
+	return verdictOfForm(form, refusals: [code.clone()] as ast.StringList, codes: [code.clone()] as ast.StringList)
+end 'refusedForm'
+
+// requireSplitFault panics where the verdicts of two forms do not fail a run with a report that holds needle.
+function requireSplitFault(consumes first FormVerdict, consumes second FormVerdict, needle String)
+	var verdicts = FormVerdicts.create(0)
+	verdicts.push(first)
+	verdicts.push(second)
+	let fault = splitFault(verdicts)
+	if not fault.isSome() then panic("fuzz: no fault where '{needle}' is wanted")
+	let why = fault.unwrap()
+	if not why.message.contains(needle) then panic("fuzz: the fault does not say '{needle}': {why.message}")
+end 'requireSplitFault'
+
+test 'the splits lane fails forms that differ, a rule it never aims at and a depth refused under another code'
+	let wait = diag.errHolderMayWait
+	requireSplitFault(refusedForm("one module", code: wait), second: refusedForm("placement 1", code: diag.errCapabilityConversion), needle: "placement 1: {diag.errCapabilityConversion}")
+	requireSplitFault(refusedForm("one module", code: wait), second: refusedForm("placement 1", code: diag.errTypeMismatch), needle: "never aims at")
+	requireSplitFault(refusedForm("one module", code: diag.errUnsupportedFeature), second: refusedForm("placement 1", code: diag.errUnsupportedFeature), needle: "{diag.errInstantiationTooDeep} alone")
+	var alike = FormVerdicts.create(0)
+	alike.push(refusedForm("one module", code: wait))
+	alike.push(refusedForm("placement 1", code: wait))
+	if splitFault(alike).isSome() then panic("fuzz: two forms of one verdict fail the run")
+end 'the splits lane fails forms that differ, a rule it never aims at and a depth refused under another code'
+
+test 'the splits lane is chosen by its flag, has no executable and is one lane of a run'
+	requireFlagChooses(commandline.fuzzSplitsFlag, lane: FuzzLane.splits)
+	if FuzzLane.splits.stagesInLibrary() then panic("fuzz: the splits lane stages its programs in the library")
+	if not readRefused(["fuzz", commandline.fuzzSplitsFlag, commandline.fuzzNativeFlag], sanitizes: false) then panic("fuzz: --splits --native is read as a run")
+	if not readRefused(["fuzz", commandline.fuzzSplitsFlag, commandline.fuzzWaitsFlag], sanitizes: false) then panic("fuzz: --splits --waits is read as a run")
+	if readRefused(["fuzz", commandline.fuzzSplitsFlag, "{commandline.fuzzCountFlag}1"], sanitizes: false) then panic("fuzz: --splits alone is refused")
+end 'the splits lane is chosen by its flag, has no executable and is one lane of a run'
+
+// formText is the files of a program, each by its path and text, in the order of their paths.
+function formText(program fuzz.GeneratedProgram) returns String
+	var files = ast.StringList.create(0)
+	for file in program.files 'files'
+		files.push("{file.path}\n{file.text}")
+	end 'files'
+	files.sort()
+	return files.joined(separator: "\n")
+end 'formText'
+
+// splitsKeptSeed is a seed whose placements are of several modules.
+let splitsKeptSeed = 252 as Count
+
+// splitsKeptForm is the place among a program's forms of the one that the test says differs.
+let splitsKeptForm = 3 as Count
+
+test 'a split program is recorded in every form before it is judged, and a fault keeps the one-module form and the form that differs'
+	var process = TestProcess.start()
+	var options = splitsLaneOptions(process)
+	options.record = recordDirectory("splits-record")
+	let library = checkoutLibrary(options)
+	_ = writtenAndRecorded(options, seed: splitsKeptSeed, library: library)
+	let forms = fuzz.generateSplits(splitsKeptSeed, library: library)
+	let recorded = recordedPrograms(options.record)
+	if recorded.count() != forms.count() then panic("fuzz: the record holds {recorded.count()} forms of {forms.count()}")
+	for (i, held) in recorded.enumerated() 'recorded'
+		let form = try forms.get(i) otherwise panic("fuzz: no form {i}")
+		if formText(held.program) != formText(form.program) then panic("fuzz: the record's program {i} is not the form {form.name}")
+		if i > 0 and held.heading != "\n// {form.name}\n" then panic("fuzz: the form {form.name} is listed under {held.heading}")
+	end 'recorded'
+	recordSplitFault(options.record, at: splitsKeptForm)
+	let dir = recordDirectory("splits-kept")
+	keepPrograms(dir, stem: "seed{splitsKeptSeed}", programs: recordedPrograms(options.record))
+	for (i, held) in recorded.enumerated() 'kept'
+		let kept = keptProgram(dir, stem: "seed{splitsKeptSeed}{held.suffix}")
+		let wanted = i == 0 or i as Count == splitsKeptForm
+		if kept.isSome() != wanted then panic("fuzz: seed{splitsKeptSeed}{held.suffix} is kept where it should not be, or not kept")
+		if wanted and formText(kept.clone().unwrap()) != formText(held.program) then panic("fuzz: seed{splitsKeptSeed}{held.suffix} holds another program")
+	end 'kept'
+	removeKept(options.record)
+	removeKept(dir)
+	process.ended()
+end 'a split program is recorded in every form before it is judged, and a fault keeps the one-module form and the form that differs'

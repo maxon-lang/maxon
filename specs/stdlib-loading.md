@@ -740,6 +740,422 @@ end 'main'
 error E3104: specs/stdlib-loading/stdlib-loading.a-value-widened-past-a-call-nested-too-deep-reaches-an-entry-from-another-module.maxon:48:9: 'entry' lowers to the runtime entry 'rt.os.processId', which has no wasm32-wasi implementation
 ```
 
+<!-- test: stdlib-loading.a-generic-functions-calls-past-a-call-nested-too-deep-reach-an-entry -->
+<!-- tier: stdlib -->
+<!-- unsupported-targets: x64-windows, x64-linux, arm64-linux, arm64-macos -->
+`brings` gives `entry` a type whose method reaches a refused entry past a call nested too deep, and `runsLibrary` calls a function of the library that reaches one at a type that nests too deep. Each has a type parameter and nothing calls it, and each call is refused.
+```maxon
+// --- stdlib-overlay: system/process/Process.maxon
+public interface Probed
+	function probe() returns bool
+end 'Probed'
+
+public enum Kind implements Probed
+	only
+
+	public function probe() returns bool
+		return Process.id() > 0
+	end 'probe'
+end 'Kind'
+
+public type Prober uses T
+	export var item as T
+
+	public static function make(consumes item T) returns Self
+		return Self{item: item}
+	end 'make'
+
+	public function runs() returns bool
+		return Process.id() > 0
+	end 'runs'
+end 'Prober'
+
+// --- file: main.maxon
+export type Wrap uses T
+	export var inner as T
+
+	export static function make(consumes inner T) returns Self
+		return Self{inner: inner}
+	end 'make'
+end 'Wrap'
+
+extension Wrap implements Probed where T implements Probed
+	export function probe() returns bool
+		return self.inner.probe()
+	end 'probe'
+end 'Wrap'
+
+export function settle(consumes x T) uses T returns bool where T implements Droppable, T implements Probed
+	return park(Wrap.make(Wrap.make(x)))
+end 'settle'
+
+export function park(consumes x T) uses T returns bool where T implements Droppable, T implements Probed
+	return x.probe()
+end 'park'
+
+export function entry(consumes x T) uses T returns bool where T implements Droppable, T implements Probed
+	return settle(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(x))))))))))))))))
+end 'entry'
+
+export function brings(consumes y U) uses U returns bool where U implements Droppable
+	return entry(Kind.only)
+end 'brings'
+
+export function runsLibrary(consumes y U) uses U returns bool where U implements Droppable
+	let p = Prober.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(y))))))))))))))))))
+	return p.runs()
+end 'runsLibrary'
+
+function main() returns ExitCode
+	print("neither is called\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3104: specs/stdlib-loading/stdlib-loading.a-generic-functions-calls-past-a-call-nested-too-deep-reach-an-entry.maxon:55:9: 'entry' lowers to the runtime entry 'rt.os.processId', which has no wasm32-wasi implementation
+error E3104: specs/stdlib-loading/stdlib-loading.a-generic-functions-calls-past-a-call-nested-too-deep-reach-an-entry.maxon:60:11: 'p.runs' lowers to the runtime entry 'rt.os.processId', which has no wasm32-wasi implementation
+```
+
+<!-- test: stdlib-loading.a-generic-functions-calls-past-a-call-nested-too-deep-reach-an-entry-within -->
+<!-- tier: stdlib -->
+<!-- unsupported-targets: x64-windows, x64-linux, arm64-linux, arm64-macos -->
+The program above with the calls within the depth.
+```maxon
+// --- stdlib-overlay: system/process/Process.maxon
+public interface Probed
+	function probe() returns bool
+end 'Probed'
+
+public enum Kind implements Probed
+	only
+
+	public function probe() returns bool
+		return Process.id() > 0
+	end 'probe'
+end 'Kind'
+
+public type Prober uses T
+	export var item as T
+
+	public static function make(consumes item T) returns Self
+		return Self{item: item}
+	end 'make'
+
+	public function runs() returns bool
+		return Process.id() > 0
+	end 'runs'
+end 'Prober'
+
+// --- file: main.maxon
+export type Wrap uses T
+	export var inner as T
+
+	export static function make(consumes inner T) returns Self
+		return Self{inner: inner}
+	end 'make'
+end 'Wrap'
+
+extension Wrap implements Probed where T implements Probed
+	export function probe() returns bool
+		return self.inner.probe()
+	end 'probe'
+end 'Wrap'
+
+export function settle(consumes x T) uses T returns bool where T implements Droppable, T implements Probed
+	return park(Wrap.make(Wrap.make(x)))
+end 'settle'
+
+export function park(consumes x T) uses T returns bool where T implements Droppable, T implements Probed
+	return x.probe()
+end 'park'
+
+export function entry(consumes x T) uses T returns bool where T implements Droppable, T implements Probed
+	return settle(Wrap.make(x))
+end 'entry'
+
+export function brings(consumes y U) uses U returns bool where U implements Droppable
+	return entry(Kind.only)
+end 'brings'
+
+export function runsLibrary(consumes y U) uses U returns bool where U implements Droppable
+	let p = Prober.make(Wrap.make(Wrap.make(Wrap.make(y))))
+	return p.runs()
+end 'runsLibrary'
+
+function main() returns ExitCode
+	print("neither is called\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3104: specs/stdlib-loading/stdlib-loading.a-generic-functions-calls-past-a-call-nested-too-deep-reach-an-entry-within.maxon:55:9: 'entry' lowers to the runtime entry 'rt.os.processId', which has no wasm32-wasi implementation
+error E3104: specs/stdlib-loading/stdlib-loading.a-generic-functions-calls-past-a-call-nested-too-deep-reach-an-entry-within.maxon:60:11: 'p.runs' lowers to the runtime entry 'rt.os.processId', which has no wasm32-wasi implementation
+```
+
+<!-- test: stdlib-loading.a-generic-functions-calls-past-a-call-nested-too-deep-reach-an-entry-from-another-module -->
+<!-- tier: stdlib -->
+<!-- unsupported-targets: x64-windows, x64-linux, arm64-linux, arm64-macos -->
+The first program in two modules.
+```maxon
+// --- stdlib-overlay: system/process/Process.maxon
+public interface Probed
+	function probe() returns bool
+end 'Probed'
+
+public enum Kind implements Probed
+	only
+
+	public function probe() returns bool
+		return Process.id() > 0
+	end 'probe'
+end 'Kind'
+
+public type Prober uses T
+	export var item as T
+
+	public static function make(consumes item T) returns Self
+		return Self{item: item}
+	end 'make'
+
+	public function runs() returns bool
+		return Process.id() > 0
+	end 'runs'
+end 'Prober'
+
+// --- file: lib/lib.maxon
+export type Wrap uses T
+	export var inner as T
+
+	export static function make(consumes inner T) returns Self
+		return Self{inner: inner}
+	end 'make'
+end 'Wrap'
+
+extension Wrap implements Probed where T implements Probed
+	export function probe() returns bool
+		return self.inner.probe()
+	end 'probe'
+end 'Wrap'
+
+export function settle(consumes x T) uses T returns bool where T implements Droppable, T implements Probed
+	return park(Wrap.make(Wrap.make(x)))
+end 'settle'
+
+export function park(consumes x T) uses T returns bool where T implements Droppable, T implements Probed
+	return x.probe()
+end 'park'
+
+// --- file: main.maxon
+export function entry(consumes x T) uses T returns bool where T implements Droppable, T implements Probed
+	return lib.settle(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(x))))))))))))))))
+end 'entry'
+
+export function brings(consumes y U) uses U returns bool where U implements Droppable
+	return entry(Kind.only)
+end 'brings'
+
+export function runsLibrary(consumes y U) uses U returns bool where U implements Droppable
+	let p = Prober.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(lib.Wrap.make(y))))))))))))))))))
+	return p.runs()
+end 'runsLibrary'
+
+function main() returns ExitCode
+	print("neither is called\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3104: specs/stdlib-loading/stdlib-loading.a-generic-functions-calls-past-a-call-nested-too-deep-reach-an-entry-from-another-module.maxon:56:9: 'entry' lowers to the runtime entry 'rt.os.processId', which has no wasm32-wasi implementation
+error E3104: specs/stdlib-loading/stdlib-loading.a-generic-functions-calls-past-a-call-nested-too-deep-reach-an-entry-from-another-module.maxon:61:11: 'p.runs' lowers to the runtime entry 'rt.os.processId', which has no wasm32-wasi implementation
+```
+
+<!-- test: stdlib-loading.a-functions-calls-of-two-methods-of-a-type-argument-past-calls-nested-too-deep-reach-an-entry -->
+<!-- tier: stdlib -->
+<!-- unsupported-targets: x64-windows, x64-linux, arm64-linux, arm64-macos -->
+`fork` calls two methods of its type parameter past two calls nested too deep, the first past one more, and `Kind` reaches another refused entry in each. That of the first call is named.
+```maxon
+// --- stdlib-overlay: system/process/Process.maxon
+public interface Probed
+	function probe() returns bool
+end 'Probed'
+
+public interface Asked
+	function asks() returns bool
+end 'Asked'
+
+public enum Kind implements Probed, Asked
+	only
+
+	public function probe() returns bool
+		return Process.id() > 0
+	end 'probe'
+
+	public function asks() returns bool
+		return Clock.threadCpuTicks() > 0
+	end 'asks'
+end 'Kind'
+
+// --- file: main.maxon
+export typealias Num = int(0 to 9)
+
+export type Wrap uses T
+	export var inner as T
+
+	export static function make(consumes inner T) returns Self
+		return Self{inner: inner}
+	end 'make'
+end 'Wrap'
+
+export function probes(consumes x T, on B) uses T, B returns bool where T implements Droppable, B implements Probed, B implements Asked
+	return probesEnd(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(x))))))))))))))))), on: on)
+end 'probes'
+
+export function probesEnd(consumes x T, on B) uses T, B returns bool where T implements Droppable, B implements Probed, B implements Asked
+	return on.probe()
+end 'probesEnd'
+
+export function asks(consumes x T, on B) uses T, B returns bool where T implements Droppable, B implements Probed, B implements Asked
+	return on.asks()
+end 'asks'
+
+export function fork(consumes x T, on B) uses T, B returns bool where T implements Droppable, B implements Probed, B implements Asked
+	return probes(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(x))))))))))))))))), on: on) or asks(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(1 as Num))))))))))))))))), on: on)
+end 'fork'
+
+function main() returns ExitCode
+	if fork(1 as Num, on: Kind.only) then return 1
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3104: specs/stdlib-loading/stdlib-loading.a-functions-calls-of-two-methods-of-a-type-argument-past-calls-nested-too-deep-reach-an-entry.maxon:51:5: 'fork' lowers to the runtime entry 'rt.os.processId', which has no wasm32-wasi implementation
+```
+
+<!-- test: stdlib-loading.a-functions-calls-of-two-methods-of-a-type-argument-past-calls-nested-too-deep-reach-an-entry-reversed -->
+<!-- tier: stdlib -->
+<!-- unsupported-targets: x64-windows, x64-linux, arm64-linux, arm64-macos -->
+The program above with its declarations in the reverse order.
+```maxon
+// --- stdlib-overlay: system/process/Process.maxon
+public interface Probed
+	function probe() returns bool
+end 'Probed'
+
+public interface Asked
+	function asks() returns bool
+end 'Asked'
+
+public enum Kind implements Probed, Asked
+	only
+
+	public function probe() returns bool
+		return Process.id() > 0
+	end 'probe'
+
+	public function asks() returns bool
+		return Clock.threadCpuTicks() > 0
+	end 'asks'
+end 'Kind'
+
+// --- file: main.maxon
+function main() returns ExitCode
+	if fork(1 as Num, on: Kind.only) then return 1
+	return 0
+end 'main'
+
+export function fork(consumes x T, on B) uses T, B returns bool where T implements Droppable, B implements Probed, B implements Asked
+	return probes(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(x))))))))))))))))), on: on) or asks(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(1 as Num))))))))))))))))), on: on)
+end 'fork'
+
+export function asks(consumes x T, on B) uses T, B returns bool where T implements Droppable, B implements Probed, B implements Asked
+	return on.asks()
+end 'asks'
+
+export function probesEnd(consumes x T, on B) uses T, B returns bool where T implements Droppable, B implements Probed, B implements Asked
+	return on.probe()
+end 'probesEnd'
+
+export function probes(consumes x T, on B) uses T, B returns bool where T implements Droppable, B implements Probed, B implements Asked
+	return probesEnd(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(x))))))))))))))))), on: on)
+end 'probes'
+
+export type Wrap uses T
+	export var inner as T
+
+	export static function make(consumes inner T) returns Self
+		return Self{inner: inner}
+	end 'make'
+end 'Wrap'
+
+export typealias Num = int(0 to 9)
+```
+```maxoncstderr
+error E3104: specs/stdlib-loading/stdlib-loading.a-functions-calls-of-two-methods-of-a-type-argument-past-calls-nested-too-deep-reach-an-entry-reversed.maxon:25:5: 'fork' lowers to the runtime entry 'rt.os.processId', which has no wasm32-wasi implementation
+```
+
+<!-- test: stdlib-loading.a-functions-calls-of-two-methods-of-a-type-argument-past-calls-nested-too-deep-reach-an-entry-from-another-module -->
+<!-- tier: stdlib -->
+<!-- unsupported-targets: x64-windows, x64-linux, arm64-linux, arm64-macos -->
+The first program in two modules.
+```maxon
+// --- stdlib-overlay: system/process/Process.maxon
+public interface Probed
+	function probe() returns bool
+end 'Probed'
+
+public interface Asked
+	function asks() returns bool
+end 'Asked'
+
+public enum Kind implements Probed, Asked
+	only
+
+	public function probe() returns bool
+		return Process.id() > 0
+	end 'probe'
+
+	public function asks() returns bool
+		return Clock.threadCpuTicks() > 0
+	end 'asks'
+end 'Kind'
+
+// --- file: lib/lib.maxon
+export typealias Num = int(0 to 9)
+
+export type Wrap uses T
+	export var inner as T
+
+	export static function make(consumes inner T) returns Self
+		return Self{inner: inner}
+	end 'make'
+end 'Wrap'
+
+export function probes(consumes x T, on B) uses T, B returns bool where T implements Droppable, B implements Probed, B implements Asked
+	return probesEnd(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(x))))))))))))))))), on: on)
+end 'probes'
+
+export function probesEnd(consumes x T, on B) uses T, B returns bool where T implements Droppable, B implements Probed, B implements Asked
+	return on.probe()
+end 'probesEnd'
+
+export function asks(consumes x T, on B) uses T, B returns bool where T implements Droppable, B implements Probed, B implements Asked
+	return on.asks()
+end 'asks'
+
+export function fork(consumes x T, on B) uses T, B returns bool where T implements Droppable, B implements Probed, B implements Asked
+	return probes(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(x))))))))))))))))), on: on) or asks(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(1 as Num))))))))))))))))), on: on)
+end 'fork'
+
+// --- file: main.maxon
+function main() returns ExitCode
+	if lib.fork(1 as lib.Num, on: Kind.only) then return 1
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3104: specs/stdlib-loading/stdlib-loading.a-functions-calls-of-two-methods-of-a-type-argument-past-calls-nested-too-deep-reach-an-entry-from-another-module.maxon:52:9: 'fork' lowers to the runtime entry 'rt.os.processId', which has no wasm32-wasi implementation
+```
+
 <!-- test: stdlib-loading.what-a-type-argument-brings-past-a-wait-reaches-an-entry -->
 <!-- tier: stdlib -->
 <!-- unsupported-targets: x64-windows, x64-linux, arm64-linux, arm64-macos -->

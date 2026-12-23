@@ -118,10 +118,10 @@ called `f(b: 2)` or `f(5, b: 2)`.
 
 A default is built by the code that leaves it out, so a default cannot need itself: one that omits its own
 argument (`function a(x Num = a())`), two that omit each other, or a field default that builds a record or
-reads a constant which needs that field's default again, is **E2012**, reported at the cycle's first
-default. Passing a value breaks the cycle, so `function a(x Num = a(1))` compiles. A default that no
+reads a constant which needs that field's default again, is **E2012**, reported at the default of the cycle
+whose name (`a.x`, `Type.field`) is the least. Passing a value breaks the cycle, so `function a(x Num = a(1))` compiles. A default that no
 compiled call leaves out is never built. A generic type's default that calls itself on an ever deeper type
-argument is **E2015**.
+argument is **E3906**.
 
 What a default makes ends with the statement of the call, as an argument made there does. A call that gives a place or an
 iterator out of a defaulted argument can be read in its own statement (`print("{longest().count()}\n")`), and binding, returning or

@@ -184,7 +184,7 @@ function refuseCycle(p ast.Project, ms ast.ModuleState, cycle EvalSteps, mutates
 		for step in cycle 'steps'
 			stored.push(step.code.clone().unwrap())
 		end 'steps'
-		refuseEndless(p, ms: ms, inside: stored, from: 0, errs: errs)
+		refuseEndless(p, ms: ms, cycle: stored, errs: errs)
 		return
 	end 'stored'
 	let mi = ast.modIndex(ms.module)
@@ -401,3 +401,59 @@ end 'givesOpen'
 function functionOr(consumes found Option with ast.FuncID) returns ast.FuncID
 	return found.unwrap() if found.isSome() else ast.noFunc
 end 'functionOr'
+
+// storedCycle is a cycle of stored code through code, which is read again inside itself, given witnesses: a shortest one through the
+// one of the least name (storedBefore) among all that lead to each other with it, whichever of them the search entered first.
+function storedCycle(p ast.Project, mutates ms ast.ModuleState, code ast.StoredCode, witnesses ast.WitnessList) returns ast.StoredCodeList
+	var walk = ast.StoredWalk.new()
+	var given = WitnessLists.create(0)
+	var edges = table.NodeEdges.create(0)
+	walk.inside.push(code.clone())
+	given.push(witnesses.clone())
+	while edges.count() < walk.inside.count() 'codes'
+		edges.push(storedReads(p, ms: ms, walk: walk, given: given, at: edges.count()))
+	end 'codes'
+	let component = table.componentsOf(edges)
+	var least = 0 as Count
+	for i in 1 upto component.count() 'others'
+		if table.itemAt(component, at: i) == table.itemAt(component, at: 0) and storedBefore(p, ms: ms, a: table.itemAt(walk.inside, at: i), b: table.itemAt(walk.inside, at: least)) then least = i
+	end 'others'
+	var cycle = ast.StoredCodeList.create(0)
+	for at in table.cycleThrough(edges, component: component, node: least) 'cycle'
+		cycle.push(table.itemAt(walk.inside, at: at).clone())
+	end 'cycle'
+	if cycle.isEmpty() then panic("ir: stored code that is read again inside itself is on no cycle")
+	return cycle
+end 'storedCycle'
+
+typealias WitnessLists = Array with ast.WitnessList
+
+// storedReads are the places in walk.inside of the stored code that the one at at runs, which it adds, with what each is given,
+// where they are new. What nests too deep is run by none (requireFinite).
+function storedReads(p ast.Project, mutates ms ast.ModuleState, mutates walk ast.StoredWalk, mutates given WitnessLists, at Count) returns table.Places
+	let code = table.itemAt(walk.inside, at: at).clone()
+	let enclosing = table.itemAt(given, at: at).clone()
+	let mi = ast.modIndex(code.module)
+	var reads = table.Places.create(0)
+	for site in p.typingAt(mi).fieldUses.expect(code.node as Count, what: "uses of stored code") 'sites'
+		var codes = ast.StoredCodeList.create(0)
+		ast.storedCodeAt(p, ms: ms, tree: p.moduleAt(mi).tree, typing: p.typingAt(mi), site: site, out: codes)
+		for read in codes 'codes'
+			var run = read.clone()
+			run.args = ast.substituteTypes(ms.types, reads: p.types, ts: read.args, params: code.params, args: code.args)
+			if ast.argsNestTooDeep(ms.types, reads: p.types, args: run.args) or not p.typingAt(ast.modIndex(run.module)).fieldUses.has(run.node as Count) then continue 'codes'
+			let known = walk.placeOf(run)
+			if known.isSome() 'known'
+				reads.push(known.unwrap())
+				continue 'codes'
+			end 'known'
+			var refused = diag.ErrorList.create(0)
+			let witnesses = storedWitnesses(p, ms: ms, module: code.module, site: site, code: read, args: run.args, enclosing: enclosing, errs: refused)
+			if not witnesses.isSome() then continue 'codes'
+			reads.push(walk.inside.count())
+			walk.inside.push(run)
+			given.push(witnesses.unwrap())
+		end 'codes'
+	end 'sites'
+	return reads
+end 'storedReads'

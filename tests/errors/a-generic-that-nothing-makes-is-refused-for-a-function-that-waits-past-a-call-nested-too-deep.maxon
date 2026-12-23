@@ -1,0 +1,65 @@
+// A method of a generic type that nothing makes meets a requirement of an interface that requires service and calls a generic whose
+// only wait on another party, and only send of a kind with no policy, lie past a call nested too deep: the method is held to the rule
+// as it is where the generic stands in another module.
+typealias Tag = int(0 to 1000000)
+
+service Peer
+	var n as Tag
+
+	static function create() returns Self
+		return Self{n: 1}
+	end 'create'
+
+	export function value() returns Tag
+		return self.n
+	end 'value'
+end 'Peer'
+
+type Wrap uses T
+	var inner as T
+
+	static function make(consumes inner T) returns Self
+		return Self{inner: inner}
+	end 'make'
+end 'Wrap'
+
+// entry reaches settle only at a type argument nested fifteen deep, where settle's call of park would nest too deep; park
+// awaits a reply of a Peer.
+function entry(consumes x T, peer Peer.handle) uses T returns Tag where T implements Droppable
+	return settle(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(Wrap.make(x))))))))))))))), peer: peer)
+end 'entry'
+
+function settle(consumes x T, peer Peer.handle) uses T returns Tag where T implements Droppable
+	return park(Wrap.make(Wrap.make(x)), peer: peer)
+end 'settle'
+
+function park(consumes x T, peer Peer.handle) uses T returns Tag where T implements Droppable
+	return try await peer.value() otherwise 0
+end 'park'
+
+interface Route requires service
+	function handle(request Tag) returns Tag
+end 'Route'
+
+type Keeper uses T implements Route where T implements Droppable
+	var item as T
+	var peer as Peer.handle
+
+	static function make(consumes item T, consumes peer Peer.handle) returns Self
+		return Self{item: item, peer: peer}
+	end 'make'
+
+	function handle(request Tag) returns Tag
+		return entry(request, peer: self.peer)
+	end 'handle'
+end 'Keeper'
+
+function main() returns ExitCode
+	print("never made\n")
+	return 0
+end 'main'
+
+// expect-error: E3957 at 37:24
+// expect-error: E3210 at 52:2
+
+// unsupported-targets: wasm32-wasi
