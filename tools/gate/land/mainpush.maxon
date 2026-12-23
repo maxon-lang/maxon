@@ -1,6 +1,9 @@
 // How commits of a checkout reach main of origin, which a landing (land.maxon) and the follow (follow.maxon) share: a rebase onto
 // origin/main with the conflicts that a tool merges resolved, and the one reading of a push that did not say it succeeded.
 
+// conflictFix is what to do about a conflict with main that stops a landing.
+let conflictFix = ": rebase the branch onto origin/main, resolve the conflicts, and run `gate land` again"
+
 // PushOutcome is how a round ended when it did not fail: pushed, stopped for a dry run, or refused because main moved.
 enum PushOutcome
 	pushed
@@ -46,7 +49,7 @@ type MainPush
 
 	// rebase rebases the checkout onto main, and leaves it as it was when that conflicts in a file that no tool merges. It gives the files
 	// whose conflicts a tool resolved.
-	function rebase(conflictFix String, mutates pause P) uses P returns StringArray throws sys.Failure where P implements HeldFilePause
+	function rebase(fix String, mutates pause P) uses P returns StringArray throws sys.Failure where P implements HeldFilePause
 		let rebased = try repo.rebase(pause) otherwise (error) 'failed'
 			throw sys.fail(self.stopped(" at the rebase onto {mainName}: {error.text()}", fix: ""))
 		end 'failed'
@@ -56,7 +59,10 @@ type MainPush
 			clean(files) then resolved = files.clone()
 			conflicted(files) then conflicts = files.clone()
 		end 'rebased'
-		if conflicts.count() > 0 then throw sys.fail(self.stopped(" at the rebase onto {mainName}, which conflicts in {conflicts.joined(separator: ", ")} and is aborted", fix: conflictFix))
+		if conflicts.count() > 0 'conflicting'
+			let main = try repo.abbreviated(fetchedMain)
+			throw sys.fail(self.stopped(" at the rebase onto {mainName} ({main}), which conflicts in {conflicts.joined(separator: ", ")} and is aborted", fix: fix))
+		end 'conflicting'
 		return resolved
 	end 'rebase'
 

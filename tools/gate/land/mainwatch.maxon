@@ -1,0 +1,105 @@
+// Whether the branch still replays over main (Repo.replayed), which a landing asks before each rebase, to stop with the commit of
+// main that brought a conflict, and between the steps of a gate, after a fetch, to end the gate with it.
+
+// questionNanos is how long after a question of a gate the next one waits.
+let questionNanos = 60000000000 as sys.Nanos
+
+// questionDeadlineMs is how long each git command of a question's fetch may run: a dead network holds a step for no longer.
+let questionDeadlineMs = 20000 as WaitDeadlineMs
+
+// The oldest git whose merge-tree writes the tree of a merge (--write-tree).
+let replayingMajor = 2 as Count
+
+let replayingMinor = 38 as Count
+
+// canReplay is whether what `git --version` said names a git that a replay runs on.
+function canReplay(said String) returns bool
+	let words = said.splitOn()
+	if words.count() < 3 then return false
+	let numbers = words.get(2).split(".")
+	if numbers.count() < 2 then return false
+	let major = try Count.fromString(numbers.get(0)) otherwise return false
+	let minor = try Count.fromString(numbers.get(1)) otherwise return false
+	return major > replayingMajor or (major == replayingMajor and minor >= replayingMinor)
+end 'canReplay'
+
+// mainConflict is what the branch conflicts with the fetched main in, as the failure of a landing says it, none where it
+// replays clean.
+function mainConflict(repo Repo) returns Option with String throws sys.Failure
+	let main = try repo.git("rev-parse {fetchedMain}")
+	match try repo.replayed(main) 'replayed'
+		clean then return Option.none
+		conflicted(files) then return Option.some("main's commit {try repo.named(try repo.bringer(main, files: files))} conflicts with the branch in {files.joined(separator: ", ")}{conflictFix}")
+	end 'replayed'
+end 'mainConflict'
+
+// MainWatch is the questions of one landing. None of them stops it for failing: the first failure is said, and the rebases
+// find what a question did not.
+type MainWatch
+	var everyNanos as sys.Nanos
+	var askedAt as sys.Nanos
+	var replays as bool
+	// clean is the commit of main that the last question found no conflict with.
+	var clean as Option with String
+	var failed as bool
+	// said are the NOTE lines printed.
+	export var said as StringArray
+
+	static function make() returns MainWatch
+		return MainWatch{everyNanos: questionNanos, askedAt: sys.now(), replays: true, clean: Option.none, failed: false, said: StringArray.create(0)}
+	end 'make'
+
+	// start takes what `git --version` said, and counts the time to the first question of a gate from now.
+	function start(mutates self, version String)
+		askedAt = sys.now()
+		replays = canReplay(version)
+		if not replays then self.note("\"{version}\" is not git {replayingMajor}.{replayingMinor} or newer: a conflict with {mainName} is found by the rebase before the gate and in each round, not while the gate runs")
+	end 'start'
+
+	// between is the question before a step of a gate, asked when one is due: failed, with the conflict, where main has one now.
+	function between(mutates self, repo Repo) returns sys.StepVerdict
+		if not replays or sys.since(askedAt) < everyNanos then return sys.StepVerdict.passed
+		askedAt = sys.now()
+		let found = try self.asked(repo) otherwise (error) 'unread'
+			self.unread(error.text())
+			return sys.StepVerdict.passed
+		end 'unread'
+		return match found 'found'
+			some(conflict) gives sys.StepVerdict.failed(conflict.clone())
+			none gives sys.StepVerdict.passed
+		end 'found'
+	end 'between'
+
+	function asked(mutates self, repo Repo) returns Option with String throws sys.Failure
+		var near = Repo.within(repo.dir, deadlineMs: questionDeadlineMs)
+		try near.fetchMain()
+		if (try repo.isAncestor(fetchedMain, of: head)) then return Option.none
+		let main = try repo.git("rev-parse {fetchedMain}")
+		if clean.holds(main) then return Option.none
+		let found = try mainConflict(repo)
+		if not found.isSome() then clean = Option.some(main.clone())
+		return found
+	end 'asked'
+
+	// ofFetched is the conflict with the main that the caller fetched, none also where it cannot be told.
+	function ofFetched(mutates self, repo Repo) returns Option with String
+		if not replays then return Option.none
+		let found = try mainConflict(repo) otherwise (error) 'unread'
+			self.unread(error.text())
+			return Option.none
+		end 'unread'
+		return found
+	end 'ofFetched'
+
+	function unread(mutates self, why String)
+		if failed then return
+		failed = true
+		self.note("whether {mainName} conflicts with the branch is not read: {sys.firstLine(why)}")
+	end 'unread'
+
+	function note(mutates self, what String)
+		let line = "NOTE: {what}"
+		print("{line}\n")
+		said.push(line.clone())
+	end 'note'
+end 'MainWatch'

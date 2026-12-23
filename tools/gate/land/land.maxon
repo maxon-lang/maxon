@@ -1,7 +1,8 @@
 // `gate land` (docs/COMPILER.md "Tests", .claude/skills/land) is the landing of a branch on main for agents on several machines that push
 // there: a rebase onto origin/main, the focused gate on the rebased branch, one comparison of its self compile time with its base's
 // (tools/gate/selfcompile), then rounds. A round rebases onto origin/main, runs the checks that what main gained
-// calls for (tier.maxon) and pushes fast-forward. Origin refuses that push unless main is still the commit the round rebased onto, which
+// calls for (tier.maxon) and pushes fast-forward. A conflict with main is looked for before each rebase and between the steps
+// of a gate (mainwatch.maxon). Origin refuses that push unless main is still the commit the round rebased onto, which
 // is what serialises landings that race: a push refused because main moved starts the next round, and any other refusal or a failing
 // step ends the command with it named, and nothing is pushed after it. With --gated the tip that a passing focused gate is recorded
 // for is taken as it stands, and only the rounds rebase it.
@@ -161,11 +162,12 @@ type Landing
 	var leftToCI as Option with String
 	// selfCompileLines are the lines that the landing printed of the self compile time.
 	export var selfCompileLines as StringArray
+	var watch as MainWatch
 
 	static function make(repo Repo, opts Options, consumes checks Checks) returns Landing
 		let clock = WorkClock.start()
 		let began = clock.mark()
-		return Landing{repo: repo.clone(), opts: opts.clone(), checks: checks, branch: "", push: MainPush.of(repo, what: "landing"), built: "", tier: Tier.none, clock: clock, began: began, times: suites.Times.create(), gated: Option.none, ran: StringArray.create(0), landedText: Option.none, leftToCI: Option.none, selfCompileLines: StringArray.create(0)}
+		return Landing{repo: repo.clone(), opts: opts.clone(), checks: checks, branch: "", push: MainPush.of(repo, what: "landing"), built: "", tier: Tier.none, clock: clock, began: began, times: suites.Times.create(), gated: Option.none, ran: StringArray.create(0), landedText: Option.none, leftToCI: Option.none, selfCompileLines: StringArray.create(0), watch: MainWatch.make()}
 	end 'make'
 
 	// run lands the branch, and fails saying why it did not.
@@ -177,6 +179,7 @@ type Landing
 			none then break
 		end 'found'
 		try self.requireClean("the checkout")
+		watch.start(try repo.git("--version"))
 		built = try repo.headTree()
 		branch = try repo.currentBranch()
 		if branch == "" then branch = "detached"
@@ -491,8 +494,13 @@ type Landing
 	// rebaseOnto rebases the branch onto the fetched main, stops where that moved the running gate's sources, and gives what a check
 	// of the rebased tip runs over.
 	function rebaseOnto(mutates self, gain Gain) returns check.Rebased throws sys.Failure
+		// Before the rebase, which would write the checkout's files to find the same.
+		match watch.ofFetched(repo) 'main'
+			some(conflict) then throw sys.fail(push.stopped(": {conflict}", fix: ""))
+			none then break
+		end 'main'
 		var pause = TimedPause.make()
-		let resolved = try push.rebase(": rebase the branch yourself, resolve them, gate it and land again", pause: pause)
+		let resolved = try push.rebase(conflictFix, pause: pause)
 		print("Rebased onto {mainName}, over {gain.over.count()} changed files of main\n")
 		sayResolved(resolved)
 		// The rebase drops the commits whose changes main holds under other names.
@@ -611,12 +619,13 @@ type Landing
 		end 'line'
 	end 'focusedGate'
 
-	// ranSteps runs the steps, each timed, and gives their verdict.
+	// ranSteps runs the steps, each timed, and gives their verdict. A conflict with main ends them as a failed step does.
 	function ranSteps(mutates self, mutates run check.Focused, steps check.Candidates) returns sys.StepVerdict
 		let started = sys.now()
 		var own = suites.Times.create()
 		for c in steps 'steps'
-			let verdict = run.ranOne(c, times: own)
+			var verdict = watch.between(repo)
+			if verdict.isPassed() then verdict = run.ranOne(c, times: own)
 			if not verdict.isPassed() 'failed'
 				times.addAll(own)
 				return verdict
@@ -685,6 +694,10 @@ type Landing
 				none then break
 			end 'pushing'
 		end 'branch'
+		match watch.between(repo) 'main'
+			passed then break
+			failed(why) then throw sys.fail(why)
+		end 'main'
 		var own = Option.none as Option with String
 		if reach.unavailability().isSome() then own = Option.some(suites.vsCodeTasks())
 		let left = check.leftAfter(ranDriverTasks, left: own, earlier: leftToCI)

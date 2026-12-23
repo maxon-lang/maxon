@@ -113,7 +113,15 @@ type Repos
 		makeRunnable(hook)
 	end 'refuseMain'
 
-	// refusals are how many pushes to main origin refused (refuseMain).
+	// failFetches has the two fetches of the work checkout with the numbers, counted from its next, fail as one of an origin that
+	// is not reached does, each counted as a refusal.
+	function failFetches(first Count, and Count)
+		let script = "#!/bin/sh\ndir=$(dirname \"$0\")\necho fetch >> \"$dir/fetches\"\ncase $(($(wc -l < \"$dir/fetches\"))) in\n{first}|{and})\n\techo refused >> \"$dir/origin.git/{refusalsFile}\"\n\techo \"origin is not reached\" >&2\n\texit 1\n\t;;\nesac\nexec git upload-pack \"$@\"\n"
+		try sys.writeText(FilePath.joinedSpelling(dir, name: failingFetchFile), text: script) otherwise panic("cannot write the script")
+		git(work, args: ["config", "remote.origin.uploadpack", "sh ../{failingFetchFile}"])
+	end 'failFetches'
+
+	// refusals are how many pushes to main (refuseMain) or fetches (failFetches) origin refused.
 	function refusals() returns Count
 		let said = try sys.readText(FilePath.joinedSpelling(origin, name: refusalsFile)) otherwise ""
 		return said.lines().count()
@@ -132,6 +140,8 @@ type Repos
 		if not File.exists(try sys.pathOf(marker) otherwise panic("no path")) then panic("no fetch met the worktree's")
 	end 'expectRaced'
 end 'Repos'
+
+let failingFetchFile = "fetch.sh"
 
 let racingHookFile = "race.sh"
 
@@ -387,16 +397,109 @@ function behindMain(path String, text String) returns Repos
 	return r
 end 'behindMain'
 
-test 'a branch that conflicts with main in a file no tool merges stops before any step, as it was'
-	let r = conflicting()
+let whatToDo = "rebase the branch onto origin/main, resolve the conflicts, and run `gate land` again"
+
+// conflictSaid is what a landing says of the commit of the other checkout, a move of main in the file at path, that the branch
+// conflicts with in that file.
+function conflictSaid(r Repos, commit String, path String) returns String
+	let hash = says(r.other, command: "rev-parse --short=8 {commit}")
+	return "main's commit {hash} (main moves in {path}) conflicts with the branch in {path}: {whatToDo}"
+end 'conflictSaid'
+
+// headMoves are the moves of HEAD that git logged, which a rebase adds to even when it is aborted.
+function headMoves(repo Repo) returns String
+	return says(repo, command: "reflog show --format=%gs HEAD")
+end 'headMoves'
+
+// expectStopsUnrebased runs a landing of the conflicting branch, and fails unless it stops saying the conflict with the commit
+// of main at HEAD of the other checkout before any step, with no rebase tried.
+function expectStopsUnrebased(r Repos, path String)
 	let tip = tipOf(r.work)
+	let moves = headMoves(r.work)
 	var l = landing(r, gated: false, failing: "")
-	expectStops(r, l: l, saying: "which conflicts in a.txt and is aborted")
+	expectStops(r, l: l, saying: "landing stopped: {conflictSaid(r, commit: "HEAD", path: path)}")
 	if l.ran.count() != 0 then panic("the checks ran {l.ran.joined(separator: ", ")}")
 	if tipOf(r.work) != tip or says(r.work, command: "branch --show-current") != "feature" then panic("the landing moved the branch or the checkout")
+	if headMoves(r.work) != moves then panic("the landing moved HEAD:\n{headMoves(r.work)}")
 	expectAtRest(r.work)
+end 'expectStopsUnrebased'
+
+test 'a branch that conflicts with main in a file no tool merges stops before any step, as it was'
+	let r = conflicting()
+	expectStopsUnrebased(r, path: "a.txt")
 	r.remove()
 end 'a branch that conflicts with main in a file no tool merges stops before any step, as it was'
+
+// twoCommitsOfA is a branch with two commits of a.txt, the second over the lines of the first.
+function twoCommitsOfA() returns Repos
+	let r = branch()
+	commitFile(r.work, path: "a.txt", text: "one\n", message: "the first a")
+	commitFile(r.work, path: "a.txt", text: "two\n", message: "the second a")
+	return r
+end 'twoCommitsOfA'
+
+// A merge of the two tips would report a conflict, which the rebase, leaving out the commit that main holds, does not have.
+test 'a branch whose first commit main holds, edited further by its second, lands'
+	let r = twoCommitsOfA()
+	r.pushOther("a.txt", text: "one\n")
+	try r.work.fetchMain() otherwise panic("main is not fetched")
+	stopsAt(r.work, command: ["merge-tree", "--write-tree", "origin/main", "HEAD"])
+	var l = landing(r, gated: false, failing: "")
+	expectLands(r, l: l, ran: "focused")
+	if textIn(r.work, path: "a.txt") != "two\n" then panic("a.txt holds {textIn(r.work, path: "a.txt")}")
+	r.remove()
+end 'a branch whose first commit main holds, edited further by its second, lands'
+
+test 'a branch of two commits that conflicts in its first stops before any step'
+	let r = twoCommitsOfA()
+	r.pushOther("a.txt", text: "main\n")
+	expectStopsUnrebased(r, path: "a.txt")
+	r.remove()
+end 'a branch of two commits that conflicts in its first stops before any step'
+
+// refusedLandingRebase is what the rebase of a landing that fails says.
+function refusedLandingRebase(repo Repo) returns String
+	var push = MainPush.of(repo, what: "landing")
+	var pause = ScriptedPause.none()
+	_ = try push.rebase(conflictFix, pause: pause) otherwise (error) 'failed'
+		return error.text().clone()
+	end 'failed'
+	panic("the rebase went through")
+end 'refusedLandingRebase'
+
+// The rebase itself is what finds a conflict where git cannot replay the branch without it.
+test 'a rebase that conflicts is aborted, naming main\'s commit, the files and what to do'
+	let r = conflicting()
+	let said = refusedLandingRebase(r.work)
+	let main = says(r.other, command: "rev-parse --short=8 HEAD")
+	let want = "landing stopped at the rebase onto origin/main ({main}), which conflicts in a.txt and is aborted: {whatToDo}"
+	if said != want then panic("the rebase said \"{said}\", want \"{want}\"")
+	expectAtRest(r.work)
+	r.remove()
+end 'a rebase that conflicts is aborted, naming main\'s commit, the files and what to do'
+
+let spacedPath = "é b.txt"
+
+// spacedLines is a file of lines far enough apart for a change of the first and one of the last to merge.
+function spacedLines(first String, last String) returns String
+	return "{first}\n2\n3\n4\n5\n6\n7\n8\n{last}\n"
+end 'spacedLines'
+
+test 'a file whose name has a space and a letter outside ASCII is one file by that name, merged or in conflict'
+	let merged = Repos.make()
+	commitOnMain(merged, path: spacedPath, text: spacedLines("1", last: "9"), message: "spaced")
+	commitFile(merged.work, path: spacedPath, text: spacedLines("landing", last: "9"), message: "the landing")
+	recordPassed(merged)
+	merged.pushOther(spacedPath, text: spacedLines("1", last: "main"))
+	var l = landing(merged, gated: true, failing: "")
+	expectLands(merged, l: l, ran: "rebased (overlap: {spacedPath})")
+	merged.remove()
+	let conflicted = branch()
+	commitFile(conflicted.work, path: spacedPath, text: "branch\n", message: "the branch's spaced")
+	conflicted.pushOther(spacedPath, text: "main\n")
+	expectStopsUnrebased(conflicted, path: spacedPath)
+	conflicted.remove()
+end 'a file whose name has a space and a letter outside ASCII is one file by that name, merged or in conflict'
 
 test 'a branch behind main is gated once, on the rebased tip, and lands'
 	let r = behindMain("maxon-bin/y.maxon", text: "y\n")
@@ -454,17 +557,27 @@ test 'a main that moved while the branch was gated is rebased over and rechecked
 	r.remove()
 end 'a main that moved while the branch was gated is rebased over and rechecked in the first round, and the landing pushes'
 
-// expectGateMoved runs the landing, and fails unless it stops because its rebase moved the gate's sources, having run the checks
-// named, with the branch rebased onto main and nothing of it pushed.
-function expectGateMoved(r Repos, mutates l Landing, ran String)
+// stoppedSaying runs the landing, and fails unless it stops having run the checks named. It gives what it said.
+function stoppedSaying(mutates l Landing, ran String) returns String
 	var said = ""
 	try l.run() otherwise (error) 'stopped'
 		said = error.text().clone()
 	end 'stopped'
-	let main = says(r.work, command: "rev-parse --short=8 origin/main")
-	let want = "landing stopped: the gate's sources moved at {main}, which the branch is rebased onto: land again, without --gated, so that the gate built from them gates the rebased tip"
-	if said != want then panic("the landing said \"{said}\", want \"{want}\"")
+	if said == "" then panic("the landing went on, where it should stop")
 	if l.ran.joined(separator: ", ") != ran then panic("the checks ran {l.ran.joined(separator: ", ")}, want {ran}")
+	return said
+end 'stoppedSaying'
+
+function expectSaid(said String, want String)
+	if said != want then panic("the landing said \"{said}\", want \"{want}\"")
+end 'expectSaid'
+
+// expectGateMoved runs the landing, and fails unless it stops because its rebase moved the gate's sources, having run the checks
+// named, with the branch rebased onto main and nothing of it pushed.
+function expectGateMoved(r Repos, mutates l Landing, ran String)
+	let said = stoppedSaying(l, ran: ran)
+	let main = says(r.work, command: "rev-parse --short=8 origin/main")
+	expectSaid(said, want: "landing stopped: the gate's sources moved at {main}, which the branch is rebased onto: land again, without --gated, so that the gate built from them gates the rebased tip")
 	if r.subjectsOfMain().contains("the landing") then panic("the landing is on main")
 	if not (try r.work.isAncestor("origin/main", of: "HEAD") otherwise panic("no history")) then panic("the branch is not rebased onto main")
 end 'expectGateMoved'
@@ -603,10 +716,10 @@ test 'a landing whose own gate or recheck leaves a task to CI ends its line with
 	rechecked.remove()
 end 'a landing whose own gate or recheck leaves a task to CI ends its line with it'
 
-// mainMovingAtGate is a script whose focused gate on the branch has main move under it: the other checkout adds the file at path
-// and pushes it then, so that the first round rebases.
-function mainMovingAtGate(r Repos, reach suites.VSCodeReach, path String) returns Script
-	r.commitOther(path, text: "y\n")
+// mainMovingAtGate is a script whose focused gate on the branch has main move under it: the other checkout commits the text at
+// path and pushes it then, with what it had committed before, so that the first round rebases.
+function mainMovingAtGate(r Repos, reach suites.VSCodeReach, path String, text String = "y\n") returns Script
+	r.commitOther(path, text: text)
 	var script = Script.make("", reach: reach, figures: unmeasured(), writes: StringArray.create(0))
 	script.pushing = Option.some(r.other.clone())
 	return script
@@ -695,34 +808,142 @@ end 'releaseNotes'
 
 let oldBullet = "- An old change.\n  Fix: the old fix.\n"
 
-// notesInConflict is the repositories of a test whose branch and main both changed the release notes of main, the branch to the
-// landing's bullets.
-function notesInConflict(landingBullets String, mainBullets String) returns Repos
+let mineBullet = "- A change of the landing.\n  Fix: its fix.\n"
+
+let secondBullet = "- Another change of the landing.\n  Fix: that fix.\n"
+
+let theirsBullet = "- A change of main.\n  Fix: the other fix.\n"
+
+let generatedPath = "maxon-bin/ir/ops_gen.maxon"
+
+// notesOnBranch is the repositories of a test whose branch changed the release notes of main to the landing's bullets.
+function notesOnBranch(landingBullets String) returns Repos
 	let r = Repos.make()
 	commitOnMain(r, path: check.releaseNotesPath, text: releaseNotes(oldBullet), message: "the notes")
 	commitFile(r.work, path: check.releaseNotesPath, text: releaseNotes(landingBullets), message: "the landing")
+	return r
+end 'notesOnBranch'
+
+let rewordedBullet = "- An old change, reworded.\n  Fix: the old fix.\n"
+
+// notesInConflict is the repositories of a test whose branch and main both changed the release notes of main, the branch to the
+// landing's bullets.
+function notesInConflict(landingBullets String, mainBullets String) returns Repos
+	let r = notesOnBranch(landingBullets)
 	recordPassed(r)
 	r.pushOther(check.releaseNotesPath, text: releaseNotes(mainBullets))
 	return r
 end 'notesInConflict'
 
 test 'a conflict in the release notes where both sides added a bullet is resolved to both, main\'s first'
-	let mine = "- A change of the landing.\n  Fix: its fix.\n"
-	let theirs = "- A change of main.\n  Fix: the other fix.\n"
-	let r = notesInConflict("{mine}{oldBullet}", mainBullets: "{theirs}{oldBullet}")
+	let r = notesInConflict("{mineBullet}{oldBullet}", mainBullets: "{theirsBullet}{oldBullet}")
 	var l = landing(r, gated: true, failing: "")
 	expectLands(r, l: l, ran: "regenerate, rebased (overlap: RELEASE_NOTES.md; a generator change: RELEASE_NOTES.md)")
-	let merged = try sys.readText(FilePath.joinedSpelling(r.work.dir, name: check.releaseNotesPath)) otherwise panic("no notes")
-	if merged != releaseNotes("{theirs}{mine}{oldBullet}") then panic("the notes were merged as {merged}")
+	let merged = textIn(r.work, path: check.releaseNotesPath)
+	if merged != releaseNotes("{theirsBullet}{mineBullet}{oldBullet}") then panic("the notes were merged as {merged}")
 	r.remove()
 end 'a conflict in the release notes where both sides added a bullet is resolved to both, main\'s first'
 
 test 'a conflict in the release notes where a side edited a bullet stops the landing, naming the file'
-	let r = notesInConflict("- A change of the landing.\n  Fix: its fix.\n{oldBullet}", mainBullets: "- An old change, reworded.\n  Fix: the old fix.\n")
+	let r = notesInConflict("- A change of the landing.\n  Fix: its fix.\n{oldBullet}", mainBullets: rewordedBullet)
 	var l = landing(r, gated: true, failing: "")
-	expectStops(r, l: l, saying: "which conflicts in RELEASE_NOTES.md and is aborted")
+	expectStops(r, l: l, saying: "landing stopped: {conflictSaid(r, commit: "HEAD", path: check.releaseNotesPath)}")
 	r.remove()
 end 'a conflict in the release notes where a side edited a bullet stops the landing, naming the file'
+
+// asking is a landing of the checkout whose watch of main asks before every step.
+function asking(repo Repo, consumes script Script) returns Landing
+	var l = Landing.make(repo, opts: options(false), checks: Checks.scripted(script))
+	l.watch.everyNanos = 0
+	return l
+end 'asking'
+
+// expectConflictAsMainMoves runs the landing of the checkout in repo, whose gate on the branch main moves under, and fails unless
+// it stops saying exactly want after that one gate, with nothing of the branch on main and the checkout as it was.
+function expectConflictAsMainMoves(r Repos, repo Repo, mutates l Landing, want String, ran String = "focused")
+	let tip = tipOf(repo)
+	let branched = says(repo, command: "branch --show-current")
+	expectSaid(stoppedSaying(l, ran: ran), want: want)
+	if not r.mainOfOrigin().startsWith(tipOf(r.other)) then panic("main of origin is not what the other checkout pushed")
+	if tipOf(repo) != tip or says(repo, command: "branch --show-current") != branched then panic("the landing moved the branch or the checkout")
+	if (try repo.stoppedRebase() otherwise panic("no state")).isSome() then panic("a rebase is under way")
+	let changed = try repo.trackedChanges() otherwise panic("no status")
+	if changed != "" then panic("the checkout is left with {changed}")
+end 'expectConflictAsMainMoves'
+
+let atBranchGate = "landing stopped at the focused gate on the branch: "
+
+// branchOfA is a branch that changed a.txt, which main has not.
+function branchOfA() returns Repos
+	let r = branch()
+	commitFile(r.work, path: "a.txt", text: "branch\n", message: "the branch's a")
+	return r
+end 'branchOfA'
+
+// The commit after the one that conflicts changes the same file, and the one after that another.
+test 'a main that moves into a conflict during the gate ends it, naming the commit that brought the conflict'
+	let r = branchOfA()
+	r.commitOther("a.txt", text: "main\n")
+	r.commitOther("a.txt", text: "main\nmore\n")
+	var l = asking(r.work, script: mainMovingAtGate(r, reach: suites.VSCodeReach.reachable, path: "maxon-bin/y.maxon"))
+	expectConflictAsMainMoves(r, repo: r.work, l: l, want: "{atBranchGate}{conflictSaid(r, commit: "HEAD~2", path: "a.txt")}")
+	if l.watch.said.count() != 0 then panic("the watch said {l.watch.said.joined(separator: "\n")}")
+	r.remove()
+end 'a main that moves into a conflict during the gate ends it, naming the commit that brought the conflict'
+
+test 'a main that moves without a conflict during a gate that asks lands as one that is not asked about'
+	let r = branch()
+	var l = asking(r.work, script: mainMovingAtGate(r, reach: suites.VSCodeReach.reachable, path: "maxon-bin/y.maxon"))
+	expectLands(r, l: l, ran: "focused, rebased (disjoint)")
+	if l.watch.said.count() != 0 then panic("the watch said {l.watch.said.joined(separator: "\n")}")
+	r.remove()
+end 'a main that moves without a conflict during a gate that asks lands as one that is not asked about'
+
+// Each of the branch's two commits adds a bullet beside main's, so the replay goes on through two stops that a tool settles.
+test 'a conflict during the gate in files that a tool merges does not end it'
+	let r = Repos.make()
+	commitOnMain(r, path: generatedPath, text: "base\n", message: "generated")
+	commitOnMain(r, path: check.releaseNotesPath, text: releaseNotes(oldBullet), message: "the notes")
+	commitFile(r.work, path: check.releaseNotesPath, text: releaseNotes("{mineBullet}{oldBullet}"), message: "the landing")
+	writeFile(r.work, path: "maxon-bin/ir/ops.tsv", text: "an input\n")
+	commitFile(r.work, path: generatedPath, text: "landing\n", message: "the landing's generated")
+	commitFile(r.work, path: check.releaseNotesPath, text: releaseNotes("{secondBullet}{mineBullet}{oldBullet}"), message: "the landing's second bullet")
+	r.commitOther(check.releaseNotesPath, text: releaseNotes("{theirsBullet}{oldBullet}"))
+	var l = asking(r.work, script: mainMovingAtGate(r, reach: suites.VSCodeReach.reachable, path: generatedPath, text: "main\n"))
+	expectLands(r, l: l, ran: "regenerate, focused, regenerate, rebased (overlap: {check.releaseNotesPath}, {generatedPath}; a generator change: {check.releaseNotesPath}, maxon-bin/ir/ops.tsv, {generatedPath})")
+	let notes = textIn(r.work, path: check.releaseNotesPath)
+	if notes != releaseNotes("{theirsBullet}{secondBullet}{mineBullet}{oldBullet}") then panic("the notes were merged as {notes}")
+	if l.watch.said.count() != 0 then panic("the watch said {l.watch.said.joined(separator: "\n")}")
+	r.remove()
+end 'a conflict during the gate in files that a tool merges does not end it'
+
+test 'a conflict during the gate in release notes where a side edited a bullet ends it'
+	let r = notesOnBranch("{mineBullet}{oldBullet}")
+	var l = asking(r.work, script: mainMovingAtGate(r, reach: suites.VSCodeReach.reachable, path: check.releaseNotesPath, text: releaseNotes(rewordedBullet)))
+	// The branch's notes are an input of a generator, so the files are written again before the gate.
+	expectConflictAsMainMoves(r, repo: r.work, l: l, want: "{atBranchGate}{conflictSaid(r, commit: "HEAD", path: check.releaseNotesPath)}", ran: "regenerate, focused")
+	r.remove()
+end 'a conflict during the gate in release notes where a side edited a bullet ends it'
+
+// The fetches of the landing are its first, the question of the branch's gate, the round's and the question of its recheck.
+test 'a fetch that fails during a gate does not stop the landing, and is said once'
+	let r = branch()
+	r.failFetches(2, and: 4)
+	var l = asking(r.work, script: mainMovingAtGate(r, reach: suites.VSCodeReach.reachable, path: "maxon-bin/y.maxon"))
+	expectLands(r, l: l, ran: "focused, rebased (disjoint)")
+	if r.refusals() != 2 then panic("origin refused {r.refusals()} fetches, want 2")
+	let said = l.watch.said.joined(separator: "\n")
+	if l.watch.said.count() != 1 or not said.startsWith("NOTE: whether origin/main conflicts with the branch is not read: git fetch ") then panic("the watch said \"{said}\"")
+	r.remove()
+end 'a fetch that fails during a gate does not stop the landing, and is said once'
+
+// The conflict that the gate is not asked about is found by the first round.
+test 'within its interval the watch asks nothing during the gate'
+	let r = branchOfA()
+	var l = Landing.make(r.work, opts: options(false), checks: Checks.scripted(mainMovingAtGate(r, reach: suites.VSCodeReach.reachable, path: "a.txt", text: "main\n")))
+	expectConflictAsMainMoves(r, repo: r.work, l: l, want: "landing stopped: {conflictSaid(r, commit: "HEAD", path: "a.txt")}")
+	r.remove()
+end 'within its interval the watch asks nothing during the gate'
 
 test 'a failing step pushes nothing'
 	let r = branch()
@@ -792,15 +1013,11 @@ function stopsOutOfRounds(rounds Count, want String, ran String) returns Repos
 	recordPassed(r)
 	r.moveMainAtPush("maxon-bin/y.maxon", text: "y\n", every: true)
 	var l = gatedLanding(r.work, rounds: rounds, failing: "")
-	try l.run() otherwise (error) 'stopped'
-		if error.text() != want then panic("the landing stopped saying \"{error.text()}\", want \"{want}\"")
-		if r.subjectsOfMain().contains("the landing") then panic("the landing is on main")
-		r.expectMainMoved(rounds)
-		if l.ran.joined(separator: ", ") != ran then panic("the checks ran {l.ran.joined(separator: ", ")}, want {ran}")
-		sys.remove(r.prePushHook())
-		return r
-	end 'stopped'
-	panic("the landing went on, where it should stop after its rounds")
+	expectSaid(stoppedSaying(l, ran: ran), want: want)
+	if r.subjectsOfMain().contains("the landing") then panic("the landing is on main")
+	r.expectMainMoved(rounds)
+	sys.remove(r.prePushHook())
+	return r
 end 'stopsOutOfRounds'
 
 // A tip that no round rebased keeps the key its pass was recorded for, which a landing again with --gated reads as gated; a tip that a
@@ -970,6 +1187,10 @@ test 'a conflict in a generated file that main deleted is resolved by deleting i
 	git(r.other, args: ["commit", "--quiet", "-m", "main deletes it"])
 	git(r.other, args: ["push", "--quiet", "origin", "HEAD:main"])
 	try r.work.fetchMain() otherwise panic("main is not fetched")
+	match try r.work.replayed(fetchedMain) otherwise panic("no replay") 'replayed'
+		clean then break
+		conflicted(files) then panic("the replay conflicted in {files.joined(separator: " ")}")
+	end 'replayed'
 	var pause = ScriptedPause.none()
 	rebasedClean(r.work, pause: pause)
 	if not (try r.work.isGone("maxon-bin/ir/ops_gen.maxon") otherwise panic("no path")) then panic("the deleted file is back")
@@ -1063,13 +1284,7 @@ function expectRefused(r Repos, repo Repo, state String)
 		var o = options(false)
 		o.dryRun = dry
 		var l = Landing.make(repo, opts: o, checks: scriptedChecks("", reach: suites.VSCodeReach.reachable))
-		var said = ""
-		try l.run() otherwise (error) 'stopped'
-			said = error.text().clone()
-		end 'stopped'
-		let want = "landing stopped: the checkout {state}, then land again"
-		if said != want then panic("the landing said \"{said}\", want \"{want}\"")
-		if l.ran.count() != 0 then panic("the checks ran {l.ran.joined(separator: ", ")}")
+		expectSaid(stoppedSaying(l, ran: ""), want: "landing stopped: the checkout {state}, then land again")
 	end 'runs'
 	if (try repo.git("rev-parse origin/main") otherwise panic("no main")) != fetched then panic("the landing fetched main")
 	if tipOf(repo) != tip or r.mainOfOrigin() != main then panic("the landing moved the checkout or main")
@@ -1169,6 +1384,17 @@ test 'a landing in the middle of a rebase of a worktree is refused'
 	expectRefused(r, repo: tree, state: rebaseState)
 	r.remove()
 end 'a landing in the middle of a rebase of a worktree is refused'
+
+test 'a conflict during the gate of a worktree leaves its untracked files'
+	let r = branchOfA()
+	let tree = worktreeOf(r)
+	writeFile(tree, path: "notes.txt", text: "kept\n")
+	var l = asking(tree, script: mainMovingAtGate(r, reach: suites.VSCodeReach.reachable, path: "a.txt", text: "main\n"))
+	expectConflictAsMainMoves(r, repo: tree, l: l, want: "{atBranchGate}{conflictSaid(r, commit: "HEAD", path: "a.txt")}")
+	let untracked = try tree.paths(untrackedListing) otherwise panic("no status")
+	if untracked.joined(separator: " ") != "notes.txt" or textIn(tree, path: "notes.txt") != "kept\n" then panic("the worktree's untracked files are {untracked.joined(separator: " ")}")
+	r.remove()
+end 'a conflict during the gate of a worktree leaves its untracked files'
 
 test 'a worktree with nothing under way lands'
 	let r = branch()

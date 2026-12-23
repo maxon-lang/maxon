@@ -68,7 +68,8 @@ nothing there: a rebase, `git am`, a merge, a cherry-pick or a revert (between i
 once, before it fetches, checks or takes the machine's lock, naming which and the command that ends it. It runs, in order:
 
 1. without `--gated`, a fetch, `--squash` if asked, and where the branch lacks a part of `origin/main` a rebase onto it, as in
-   2.1: a conflict that no tool merges stops the landing before any step, naming the files, with the checkout as it was, and the
+   2.1: a conflict that no tool merges stops the landing before any step, with the checkout untouched, naming the commit of main
+   that brought it, the files and what to do ("A conflict with main", below), and the
    generated files are written again (`gate generate`) and amended into your commit when the rebase calls for it (a tool resolved a
    conflict, or either side changed a generator, a file one reads or a `*_gen.*` file), or with no rebase to make when the branch
    itself changed one of those. Then one focused gate over the whole
@@ -87,7 +88,7 @@ once, before it fetches, checks or takes the machine's lock, naming which and th
 2. at most `--rounds` rounds (default 5). A round:
    1. fetches, and where the branch lacks a part of `origin/main` rebases onto it. A rebase that leaves the branch no commit that main lacks, main holding its changes already, stops the landing. A rebase that stops on no conflict (a file that another program holds) is put
       back and tried again, up to five times; an abort that fails is said as none, with what the checkout is left as. A conflict
-      in a file that no tool merges aborts the rebase and exits 1, naming the files. It prints the **tier** and why: **none** when main has not moved since the tip
+      in a file that no tool merges exits 1 before the rebase is made ("A conflict with main", below). It prints the **tier** and why: **none** when main has not moved since the tip
       was checked, or gained only rows of `docs/self-compile-times.md`; **rebased** for anything else. A rebased tip is
       rechecked over what the rebase calls for (`check.rebasedPaths`): the exact paths that both your commits and main's
       change, the files whose conflict a tool resolved, and whether either side changed a generator, a file one reads or a
@@ -115,6 +116,14 @@ once, before it fetches, checks or takes the machine's lock, naming which and th
 3. when the rounds run out, nothing is pushed and it exits 1 with `landing stopped: main moved before the push in each of <n> rounds:
    land again`, followed by ` with --gated` exactly when the tip's pass is recorded (so the next landing runs no gate but what its
    rounds call for). Land again, with `--rounds` raised if main is busy.
+
+**A conflict with main** is found by replaying the branch over it in git's object store, which touches no file, branch or index of
+the checkout: before each rebase, and between the steps of a gate (the branch's and a round's recheck) when a minute has gone by
+since the last question, after a fetch of main. It exits 1 with `main's commit <hash> (<subject>) conflicts with the branch in
+<files>: rebase the branch onto origin/main, resolve the conflicts, and run `gate land` again`: during a gate the gate ends at once,
+nothing is pushed and the branch is as it was, so rebase, resolve and land again. A conflict that a tool merges does not end it. A
+fetch or a replay that fails stops nothing and is said once as a `NOTE:` line. The replay needs **git 2.38**: with an older one a
+landing says so in a `NOTE:` at its start, and finds a conflict only by the rebase before the gate and in each round.
 
 **If either rebase changes the seed pin or `tools/gate/`**, the landing stops with the branch rebased, before regeneration,
 checks or a push. Run `gate land` again without `--gated` to rebuild the gate and check the rebased tip.

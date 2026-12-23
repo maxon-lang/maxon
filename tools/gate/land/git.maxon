@@ -15,11 +15,11 @@ let head = "HEAD"
 
 // The commands that list the files of a checkout that git does not track, those tracked whose content is not HEAD's, and those
 // that a merge left in conflict.
-let untrackedListing = "ls-files --others --exclude-standard"
+let untrackedListing = "ls-files -z --others --exclude-standard"
 
-let differingListing = "diff --name-only --no-renames HEAD"
+let differingListing = "diff -z --name-only --no-renames HEAD"
 
-let unmergedListing = "diff --name-only --diff-filter=U"
+let unmergedListing = "diff -z --name-only --diff-filter=U"
 
 // tipAbbrev is how many digits of a commit the landing's lines give.
 let tipAbbrev = "8"
@@ -84,6 +84,119 @@ function inTheMiddleOf(what String, command String) returns String
 	return "the checkout is in the middle of {what}: finish it with `{command} --continue`, or leave it with `{command} --abort`"
 end 'inTheMiddleOf'
 
+// Side is one side's copy of a file that a merge left unmerged, as git holds it.
+type Side
+	export var mode as String
+	export var oid as String
+
+	static function make(mode String, oid String) returns Side
+		return Side{mode: mode.clone(), oid: oid.clone()}
+	end 'make'
+end 'Side'
+
+// Unmerged is a file that a merge left unmerged, with the sides that have it: the common ancestor's, main's (the side a rebase
+// is onto) and the replayed commit's.
+type Unmerged
+	export var path as String
+	export var base as Option with Side
+	export var onMain as Option with Side
+	export var landing as Option with Side
+
+	static function make(path String) returns Unmerged
+		return Unmerged{path: path.clone(), base: Option.none, onMain: Option.none, landing: Option.none}
+	end 'make'
+
+	// add takes the side of the stage that git numbers it by.
+	function add(mutates self, stage String, side Side) throws sys.Failure
+		if stage == baseStage 'ancestor'
+			base = Option.some(side.clone())
+		end 'ancestor' else if stage == mainStage 'main'
+			onMain = Option.some(side.clone())
+		end 'main' else if stage == landingStage 'replayed'
+			landing = Option.some(side.clone())
+		end 'replayed' else 'unknown'
+			throw sys.fail("git lists a stage {stage} of {path}")
+		end 'unknown'
+	end 'add'
+end 'Unmerged'
+
+typealias UnmergedFiles = Array with Unmerged
+
+// unmergedFiles are the files of the records "<mode> <object> <stage>\t<path>" that `ls-files --unmerged` and `merge-tree` write,
+// one for each side of a file, those of a file next to each other.
+function unmergedFiles(records StringArray) returns UnmergedFiles throws sys.Failure
+	var files = UnmergedFiles.create(0)
+	for record in records 'records'
+		let columns = (try record.split("\t").get(0) otherwise panic("land: a split with no part")).clone()
+		let path = try record.cutPrefix("{columns}\t").clone() otherwise throw sys.fail("git lists an unmerged file as {record}")
+		let fields = columns.splitOn()
+		if fields.count() != 3 then throw sys.fail("git lists an unmerged file as {record}")
+		let mode = fields.get(0)
+		let oid = fields.get(1)
+		let stage = fields.get(2)
+		var file = Unmerged.make(path)
+		if files.count() > 0 and files.last().path == path then file = files.pop()
+		try file.add(stage, side: Side.make(mode, oid: oid))
+		files.push(file)
+	end 'records'
+	return files
+end 'unmergedFiles'
+
+function pathsOf(files UnmergedFiles) returns StringArray
+	var paths = StringArray.create(0)
+	for file in files 'files'
+		paths.push(file.path.clone())
+	end 'files'
+	return paths
+end 'pathsOf'
+
+// Settlement is what a tool makes of a file that a merge left unmerged, byHand where none does.
+union Settlement
+	// mainCopy keeps main's copy, which the landing writes again from the merged inputs.
+	mainCopy(path String, side Side)
+	gone(path String)
+	text(path String, mode String, content String)
+	byHand
+
+	function isByHand() returns bool
+		return match self 'settlement'
+			byHand gives true
+			mainCopy(_, _) gives false
+			gone(_) gives false
+			text(_, _, _) gives false
+		end 'settlement'
+	end 'isByHand'
+end 'Settlement'
+
+typealias Settlements = Array with Settlement
+
+// keptOfMain is the settlement of a generated file: main's copy, or none where main deleted it.
+function keptOfMain(file Unmerged) returns Settlement
+	return match file.onMain 'main'
+		some(side) gives Settlement.mainCopy(file.path.clone(), side: side.clone())
+		none gives Settlement.gone(file.path.clone())
+	end 'main'
+end 'keptOfMain'
+
+// MergedTree is the tree that a merge of two commits writes, and the files that it left unmerged.
+type MergedTree
+	export var tree as String
+	export var unmerged as UnmergedFiles
+
+	static function make(tree String, consumes unmerged UnmergedFiles) returns MergedTree
+		return MergedTree{tree: tree.clone(), unmerged: unmerged}
+	end 'make'
+end 'MergedTree'
+
+// Replayed is what a replay of the branch over a commit ends in: every commit merged, or the files that it first conflicts in.
+union Replayed
+	clean
+	conflicted(files StringArray)
+end 'Replayed'
+
+// replayIndexFile is the index, in the gate's records of the checkout, that a replay writes its trees through.
+let replayIndexFile = "replay.index"
+
 // Rebased is what a rebase did: the files whose conflicts a tool resolved, or the files it conflicted in by hand, when it was aborted.
 union Rebased
 	clean(resolved StringArray)
@@ -146,17 +259,17 @@ type Repo
 		return Repo{dir: dir.clone(), deadlineMs: deadlineMs}
 	end 'within'
 
-	// ran runs git with the environment and gives what it wrote and how it ended; a git that runs past the deadline is ended and
-	// fails.
-	function ran(args StringArray, env EnvMap) returns sys.Ran throws sys.Failure
+	// ran runs git with the environment and the input and gives what it wrote and how it ended; a git that runs past the
+	// deadline is ended and fails.
+	function ran(args StringArray, env EnvMap, input String = "") returns sys.Ran throws sys.Failure
 		var all = env.clone()
 		all.upsert("GIT_TERMINAL_PROMPT", value: "0")
-		return try sys.ranWithin(dir, env: all, name: "git", args: args, deadline: deadlineMs)
+		return try sys.ranWithin(dir, env: all, name: "git", args: args, deadline: deadlineMs, input: input)
 	end 'ran'
 
 	// outRaw is what git wrote to its standard output, as it is; a failure says what it wrote to its standard error.
-	function outRaw(args StringArray) returns String throws sys.Failure
-		let out = try self.ran(args, env: sys.noEnvironment())
+	function outRaw(args StringArray, env EnvMap = sys.noEnvironment(), input String = "") returns String throws sys.Failure
+		let out = try self.ran(args, env: env, input: input)
 		if not out.succeeded then throw sys.fail("git {args.joined(separator: " ")}: {out.ending}: {out.output.trim()}")
 		return out.standardOutput.clone()
 	end 'outRaw'
@@ -217,7 +330,7 @@ type Repo
 
 	// changedPaths are the files that differ between the commit base and to (HEAD or main), which descend from it.
 	export function changedPaths(base String, to String) returns StringArray throws sys.Failure
-		return (try self.git("diff --name-only --no-renames {base} {to}")).splitOn()
+		return try self.paths("diff -z --name-only --no-renames {base} {to}")
 	end 'changedPaths'
 
 	// commits are the commits of the first-parent history of the revision or range, the newest first.
@@ -246,6 +359,168 @@ type Repo
 	export function textOnMain(path String) returns String throws sys.Failure
 		return try self.outRaw(words("show", then: "{fetchedMain}:{path}"))
 	end 'textOnMain'
+
+	// named is the commit's abbreviated hash and its subject, as a failure names a commit of main.
+	function named(commit String) returns String throws sys.Failure
+		var args = "log -1 --abbrev={tipAbbrev}".splitOn()
+		args.append(["--format=%h (%s)", commit.clone()])
+		return try self.out(args)
+	end 'named'
+
+	// replayed is what the rebase of HEAD onto the commit would end in, found without touching the checkout: each commit that a
+	// rebase replays is merged onto the tree of those before it, the conflicts that a tool merges settled as the rebase settles
+	// them.
+	function replayed(onto String) returns Replayed throws sys.Failure
+		var tree = try self.git("rev-parse {onto}^\{tree\}")
+		let commits = try self.git("rev-list --reverse --topo-order --no-merges --cherry-pick --right-only {onto}...{head}")
+		for commit in commits.lines() 'commits'
+			// A commit of the tree whose parent is the replayed one's makes that parent their merge base, which merge-tree takes no
+			// option for before git 2.40.
+			let under = try self.git("commit-tree {tree} -p {commit}^ -m replay")
+			let merged = try self.mergedTree(under, theirs: commit)
+			tree = merged.tree.clone()
+			if merged.unmerged.count() == 0 then continue 'commits'
+			match try self.settlements(merged.unmerged) 'settled'
+				some(settled) then tree = try self.settledTree(tree, settled: settled)
+				none then return Replayed.conflicted(pathsOf(merged.unmerged))
+			end 'settled'
+		end 'commits'
+		return Replayed.clean
+	end 'replayed'
+
+	// bringer is the commit of main that brought the branch's conflict in the files: of the first-parent commits since the merge
+	// base that touch them, or of all of those where none does, the oldest of the newest ones that the replay conflicts onto.
+	function bringer(main String, files StringArray) returns String throws sys.Failure
+		let range = "{try self.git("merge-base {main} {head}")}..{main}"
+		var args = "rev-list --first-parent".splitOn()
+		args.append([range.clone(), "--"])
+		args.append(files.clone())
+		var candidates = (try self.out(args)).lines()
+		if candidates.count() == 0 then candidates = try self.commits(range)
+		var brought = main.clone()
+		for commit in candidates 'candidates'
+			match try self.replayed(commit) 'replayed'
+				clean then break 'candidates'
+				conflicted(_) then brought = commit.clone()
+			end 'replayed'
+		end 'candidates'
+		return brought
+	end 'bringer'
+
+	// mergedTree merges the two commits into a tree, writing to the object store alone.
+	function mergedTree(ours String, theirs String) returns MergedTree throws sys.Failure
+		var args = "merge-tree --write-tree --no-messages -z".splitOn()
+		args.append([ours.clone(), theirs.clone()])
+		let out = try self.ran(args, env: sys.noEnvironment())
+		if not out.succeeded and not out.exitedWith(1) then throw sys.fail("git merge-tree: {out.ending}: {out.output.trim()}")
+		var records = sys.nulRecords(out.standardOutput)
+		let tree = try records.remove(0) otherwise throw sys.fail("git merge-tree wrote no tree")
+		var unmerged = try unmergedFiles(records)
+		if not out.succeeded and unmerged.count() == 0 then throw sys.fail("git merge-tree exited 1 and lists no unmerged file: {out.output.trim()}")
+		return MergedTree.make(tree, unmerged: unmerged)
+	end 'mergedTree'
+
+	// settlements is what each of the files comes to, none where any of them is merged by hand.
+	function settlements(files UnmergedFiles) returns Option with Settlements throws sys.Failure
+		// Before any is read: a merge of rows that fails does not hide a conflict by hand.
+		for file in files 'named'
+			if resolutionOf(file.path) == Resolution.byHand then return Option.none
+		end 'named'
+		var all = Settlements.create(0)
+		for file in files 'files'
+			let settled = try self.settlement(file)
+			if settled.isByHand() then return Option.none
+			all.push(settled)
+		end 'files'
+		return Option.some(all)
+	end 'settlements'
+
+	// settlement is the one decision of what a conflict in a file comes to. A file that one side deleted has nothing to unite, and
+	// release notes that a side did more to than add bullets are merged by hand.
+	function settlement(file Unmerged) returns Settlement throws sys.Failure
+		let resolution = resolutionOf(file.path)
+		return match resolution 'resolution'
+			byHand gives Settlement.byHand
+			// Main's copy stays for the regeneration to overwrite, and a file that main deleted goes, to be made again if it is to exist.
+			regenerate gives keptOfMain(file)
+			rowsSorted or
+			selfTimes or
+			bulletsUnited gives try self.united(resolution, file: file)
+		end 'resolution'
+	end 'settlement'
+
+	// united is the settlement of a file whose sides are merged.
+	function united(resolution Resolution, file Unmerged) returns Settlement throws sys.Failure
+		var mains as Side
+		match file.onMain 'main'
+			some(side) then mains = side.clone()
+			none then return Settlement.byHand
+		end 'main'
+		var landing = ""
+		match file.landing 'replayed'
+			some(side) then landing = try self.blob(side)
+			none then return Settlement.byHand
+		end 'replayed'
+		// A file that both sides added has no common ancestor: rows are united over none, and bullets are merged by hand.
+		if resolution == Resolution.bulletsUnited and not file.base.isSome() then return Settlement.byHand
+		var base = ""
+		match file.base 'ancestor'
+			some(side) then base = try self.blob(side)
+			none then break
+		end 'ancestor'
+		let onMain = try self.blob(mains)
+		let merged = try mergedSides(resolution, path: file.path, base: base, onMain: onMain, landing: landing) otherwise (error) 'refused'
+			throw sys.fail("{file.path}: {error.text()}")
+		end 'refused'
+		return match merged 'merged'
+			some(content) gives Settlement.text(file.path.clone(), mode: mains.mode.clone(), content: content.clone())
+			none gives Settlement.byHand
+		end 'merged'
+	end 'united'
+
+	function blob(side Side) returns String throws sys.Failure
+		return try self.outRaw(words("cat-file blob", then: side.oid))
+	end 'blob'
+
+	// settledTree is the tree with each file as it was settled, written through an index of the replay's own, never the
+	// checkout's.
+	function settledTree(tree String, settled Settlements) returns String throws sys.Failure
+		let index = try sys.gateRecordPath(dir, file: replayIndexFile)
+		try sys.makeDirectories(try sys.directoryOf(index))
+		// A git that was ended while it held the index leaves its lock, which would refuse every later write of it.
+		sys.remove("{index}.lock")
+		let written = try self.writtenTree(tree, settled: settled, index: index) otherwise (error) 'unwritten'
+			sys.remove(index)
+			throw error
+		end 'unwritten'
+		sys.remove(index)
+		return written
+	end 'settledTree'
+
+	function writtenTree(tree String, settled Settlements, index String) returns String throws sys.Failure
+		var env = EnvMap.create()
+		env.upsert("GIT_INDEX_FILE", value: index.clone())
+		_ = try self.outRaw(words("read-tree", then: tree), env: env)
+		for settlement in settled 'settled'
+			match settlement 'settlement'
+				mainCopy(path, side) then try self.enter(path, mode: side.mode, oid: side.oid, env: env)
+				gone(path) then _ = try self.outRaw(words("update-index --force-remove --", then: path), env: env)
+				text(path, mode, content) then try self.enter(path, mode: mode, oid: try self.written(content, env: env), env: env)
+				byHand then panic("land: a file that no tool merges has no tree")
+			end 'settlement'
+		end 'settled'
+		return (try self.outRaw("write-tree".splitOn(), env: env)).trim().clone()
+	end 'writtenTree'
+
+	// written is the object that the content is written to.
+	function written(content String, env EnvMap) returns String throws sys.Failure
+		return (try self.outRaw("hash-object -w --stdin".splitOn(), env: env, input: content)).trim().clone()
+	end 'written'
+
+	// enter puts the object at the path in the index of env.
+	function enter(path String, mode String, oid String, env EnvMap) throws sys.Failure
+		_ = try self.outRaw(words("update-index --add --cacheinfo", then: "{mode},{oid},{path}"), env: env)
+	end 'enter'
 
 	// squash makes the commits since base one commit, whose message is the file's.
 	export function squash(base String, messageFile String) throws sys.Failure
@@ -280,23 +555,18 @@ type Repo
 		var resolved = StringArray.create(0)
 		var out = try self.ran("rebase --quiet {fetchedMain}".splitOn(), env: sys.noEnvironment())
 		while not out.succeeded 'stops'
-			let files = try self.paths(unmergedListing)
-			if files.count() == 0 'unconflicted'
+			let unmerged = try unmergedFiles(try self.paths("ls-files -z --unmerged"))
+			if unmerged.count() == 0 'unconflicted'
 				let said = "{out.ending}: {out.output.trim()}"
 				try self.putBack("git rebase {mainName} stopped: {said}", onto: fetchedMain, untracked: untracked, pause: pause)
 				return RebaseTry.unconflicted(said)
 			end 'unconflicted'
-			var mechanical = true
-			for path in files 'files'
-				if resolutionOf(path) == Resolution.byHand then mechanical = false
-			end 'files'
-			if mechanical 'resolve'
-				mechanical = try self.resolveConflicts(files) otherwise (error) 'unresolved'
-					let why = "the conflicts in {files.joined(separator: ", ")} could not be resolved: {error.text()}"
-					try self.putBack(why, onto: fetchedMain, untracked: untracked, pause: pause)
-					throw sys.fail("{why}; the rebase is aborted")
-				end 'unresolved'
-			end 'resolve'
+			let files = pathsOf(unmerged)
+			let mechanical = try self.resolveConflicts(unmerged) otherwise (error) 'unresolved'
+				let why = "the conflicts in {files.joined(separator: ", ")} could not be resolved: {error.text()}"
+				try self.putBack(why, onto: fetchedMain, untracked: untracked, pause: pause)
+				throw sys.fail("{why}; the rebase is aborted")
+			end 'unresolved'
 			if not mechanical 'abort'
 				try self.putBack("it conflicts in {files.joined(separator: ", ")}", onto: fetchedMain, untracked: untracked, pause: pause)
 				return RebaseTry.done(Rebased.conflicted(files))
@@ -392,9 +662,9 @@ type Repo
 		return Option.some(StoppedRebase.make(onto.trim(), tip: tip.trim()))
 	end 'stoppedRebase'
 
-	// paths are the files that the git command lists, a line each.
+	// paths are what the git command, run with -z, lists, each with the name of its file as it is.
 	export function paths(command String) returns StringArray throws sys.Failure
-		return (try self.git(command)).lines()
+		return sys.nulRecords(try self.outRaw(command.splitOn()))
 	end 'paths'
 
 	// isGone is whether the checkout has no file at the path.
@@ -451,53 +721,40 @@ type Repo
 		return Option.none
 	end 'putBackOnce'
 
-	// resolveConflicts resolves each file and stages it, and tells whether it could: false is a conflict by hand, as for a file
-	// that one side deleted, which has nothing to unite, and for release notes that a side did more to than add bullets.
-	function resolveConflicts(files StringArray) returns bool throws sys.Failure
-		for path in files 'files'
-			if not try self.resolveConflict(path) then return false
-		end 'files'
+	// resolveConflicts settles each file in the checkout that a rebase stopped in and stages it, and tells whether it could: false
+	// is a conflict by hand.
+	function resolveConflicts(files UnmergedFiles) returns bool throws sys.Failure
+		match try self.settlements(files) 'settled'
+			some(settled) then try self.resolve(settled)
+			none then return false
+		end 'settled'
 		return true
 	end 'resolveConflicts'
 
-	function resolveConflict(path String) returns bool throws sys.Failure
-		let resolution = resolutionOf(path)
-		let listed = try self.out(words("ls-files --unmerged --", then: path))
-		var stages = StringArray.create(0)
-		for line in listed.lines() 'lines'
-			let fields = line.splitOn()
-			if fields.count() >= 3 then stages.push(fields.get(2).clone())
-		end 'lines'
-		if resolution == Resolution.regenerate 'regenerate'
-			// Main's copy stays for the regeneration to overwrite, and a file that main deleted goes, to be made again if it is to exist.
-			if stages.contains(mainStage) 'kept'
-				_ = try self.out(words("checkout --ours --", then: path))
-				_ = try self.out(words("add --", then: path))
-			end 'kept' else 'deleted'
-				_ = try self.out(words("rm --quiet --force --", then: path))
-			end 'deleted'
-			return true
-		end 'regenerate'
-		if not stages.contains(mainStage) or not stages.contains(landingStage) then return false
-		// A file that both sides added has no common ancestor: rows are united over none, and bullets are merged by hand.
-		var base = ""
-		if stages.contains(baseStage) 'ancestor'
-			base = try self.outRaw(words("show", then: ":{baseStage}:{path}"))
-		end 'ancestor' else if resolution == Resolution.bulletsUnited 'bothAdded'
-			return false
-		end 'bothAdded'
-		let onMain = try self.outRaw(words("show", then: ":{mainStage}:{path}"))
-		let landing = try self.outRaw(words("show", then: ":{landingStage}:{path}"))
-		let merged = try mergedSides(resolution, path: path, base: base, onMain: onMain, landing: landing) otherwise (error) 'refused'
-			throw sys.fail("{path}: {error.text()}")
-		end 'refused'
-		match merged 'merged'
-			some(text) then try sys.writeText(sys.inRoot(dir, path: path), text: text)
-			none then return false
-		end 'merged'
+	function resolve(settled Settlements) throws sys.Failure
+		for settlement in settled 'files'
+			match settlement 'settlement'
+				mainCopy(path, _) then try self.takeMains(path)
+				gone(path) then _ = try self.out(words("rm --quiet --force --", then: path))
+				text(path, _, content) then try self.takeText(path, content: content)
+				byHand then panic("land: a file that no tool merges is not resolved")
+			end 'settlement'
+		end 'files'
+	end 'resolve'
+
+	function takeMains(path String) throws sys.Failure
+		_ = try self.out(words("checkout --ours --", then: path))
+		try self.stage(path)
+	end 'takeMains'
+
+	function takeText(path String, content String) throws sys.Failure
+		try sys.writeText(sys.inRoot(dir, path: path), text: content)
+		try self.stage(path)
+	end 'takeText'
+
+	function stage(path String) throws sys.Failure
 		_ = try self.out(words("add --", then: path))
-		return true
-	end 'resolveConflict'
+	end 'stage'
 
 	// commitRegenerated adds what the regeneration wrote to the tip's own commit: the tracked files that differ from it. It makes no
 	// commit when nothing differs.
