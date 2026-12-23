@@ -1351,6 +1351,120 @@ end 'main'
 sorted within the bound
 ```
 
+<!-- test: pdqsort-survives-a-quicksort-adversary -->
+The unstable sort against the same adversary. It makes the partitions uneven until pdqsort gives them up for its heapsort, so
+the order that the heapsort leaves is checked here. It may ask for 96 comparisons per item: up to two for each of the 26 uneven
+levels it allows, and the heapsort's own `2 * log2(8192)`, with some to spare.
+```maxon
+typealias Integer = int(i64.min to i64.max)
+
+typealias IntArray = Array with Integer
+
+let Items = 8192
+
+let ComparesPerItemBound = 96
+
+let RunBreakerStride = 8
+
+service Adversary
+	var values as IntArray
+	var solid as Integer
+	var candidate as Integer
+	var calls as Integer
+
+	static function create(items Integer) returns Self
+		var values = IntArray.create(0)
+		var solid = 0 as Integer
+
+		for i in 0 upto items 'fill'
+			if i mod RunBreakerStride == RunBreakerStride - 1 'breaksARun'
+				values.push(solid)
+				solid = try solid + 1 otherwise panic("a few solid values")
+			end 'breaksARun' else 'undecided'
+				values.push(items)
+			end 'undecided'
+		end 'fill'
+
+		return Self{values: values, solid: solid, candidate: 0, calls: 0}
+	end 'create'
+
+	function valueOf(item Integer) returns Integer
+		return try self.values.get(try item as ElementIndex otherwise panic("an item is an index")) otherwise panic("every item the sort holds is one this adversary numbered")
+	end 'valueOf'
+
+	export function compare(mutates self, x Integer, y Integer) returns Ordering
+		self.calls = try self.calls + 1 otherwise panic("a count of calls fits")
+
+		if self.valueOf(x) == Items and self.valueOf(y) == Items 'bothUndecided'
+			let victim = x if x == self.candidate else y
+			try self.values.set(try victim as ElementIndex otherwise panic("an item is an index"), value: self.solid) otherwise panic("every item the sort holds is one this adversary numbered")
+			self.solid = try self.solid + 1 otherwise panic("a few solid values")
+		end 'bothUndecided'
+
+		if self.valueOf(x) == Items 'xUndecided'
+			self.candidate = x
+		end 'xUndecided' else if self.valueOf(y) == Items 'yUndecided'
+			self.candidate = y
+		end 'yUndecided'
+
+		return self.valueOf(x).compare(self.valueOf(y))
+	end 'compare'
+
+	export function outOfOrder(consumes order IntArray) returns Integer
+		var count = 0 as Integer
+
+		for i in 1 upto order.count() 'walk'
+			if self.valueOf(order.get(i - 1)) > self.valueOf(order.get(i)) 'misordered'
+				count = try count + 1 otherwise panic("a few pairs")
+			end 'misordered'
+		end 'walk'
+
+		return count
+	end 'outOfOrder'
+
+	export function compares() returns Integer
+		return self.calls
+	end 'compares'
+end 'Adversary'
+
+function ask(x Integer, y Integer, adversary Adversary.handle) returns Ordering
+	let answer = try adversary.compare(x, y: y) otherwise panic("the adversary is running")
+	return await answer
+end 'ask'
+
+function main() returns ExitCode
+	let adversary = spawn Adversary.create(Items)
+	let handle = adversary.handle
+	let asker = adversary.handle
+	var items = IntArray.create(0)
+
+	for i in 0 upto Items 'fill'
+		items.push(i)
+	end 'fill'
+
+	items.sortUnstableBy(function(x Integer, y Integer) gives ask(x, y: y, adversary: asker))
+	let unordered = try await handle.outOfOrder(items) otherwise panic("the adversary answers")
+	let calls = try await handle.compares() otherwise panic("the adversary answers")
+	let bound = ComparesPerItemBound * Items
+
+	if unordered == 0 and calls >= Items and calls <= bound 'withinTheBound'
+		print("sorted within the bound\n")
+	end 'withinTheBound' else 'overTheBound'
+		print("unordered={unordered} compares={calls} perItem={calls / Items}\n")
+	end 'overTheBound'
+
+	adversary.handle.shutdown()
+	adversary.wait()
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+sorted within the bound
+```
+
 <!-- test: sort-by-agrees-with-a-plain-insertion-sort-on-thousands-of-arrays -->
 `sortBy` against a plain stable insertion sort, the one reference simple enough to trust, written out
 in the case. Every length from 0 to 300, then 700 and 4097 (past the `n > 4096` switch to
@@ -1780,6 +1894,145 @@ end 'main'
 ```
 ```stdout
 unsorted arrays: 0
+```
+
+<!-- test: every-sort-orders-few-distinct-keys-in-every-shape -->
+Each of the four sorts on arrays of 0 to 400 elements over 1 to 8 distinct keys, in four shapes: random, ascending,
+descending, and ascending with one element out of its place. The result is ordered and holds the elements it was given, each
+once, and the stable sorts leave equal keys in arrival order.
+```maxon
+typealias SortKey = int(0 to 100)
+
+typealias Tally = int(0 to u64.max)
+
+typealias Length = int(0 to 1000)
+
+typealias KeyCount = int(1 to 8)
+
+typealias Flags = Array with bool
+
+let DenseLengths = 70
+
+let LongestLength = 400
+
+let LengthStep = 47
+
+enum Shape
+	random
+	ascending
+	descending
+	oneMisplaced
+end 'Shape'
+
+enum Sorter
+	stable
+	stableBy
+	unstable
+	unstableBy
+end 'Sorter'
+
+type Ticket implements Comparable
+	export var key as SortKey
+	export var arrival as Length
+
+	static function create(key SortKey, arrival Length) returns Self
+		return Self{key: key, arrival: arrival}
+	end 'create'
+
+	export function compare(other Self) returns Ordering
+		return key.compare(other.key)
+	end 'compare'
+end 'Ticket'
+
+typealias Tickets = Array with Ticket
+
+function byKey(a Ticket, b Ticket) returns Ordering
+	return a.key.compare(b.key)
+end 'byKey'
+
+function nextSeed(seed Tally) returns Tally
+	return try (seed * 1103515245 + 12345) mod 2147483648 otherwise panic("a 31-bit generator")
+end 'nextSeed'
+
+function keyAt(shape Shape, i Length, n Length, keys KeyCount, draw Tally, misplaced Tally) returns SortKey
+	let rising = (i as Tally) * (keys as Tally) / ((n as Tally) + 1)
+	let key = match shape 'shape'
+		random gives draw mod (keys as Tally)
+		ascending gives rising
+		descending gives try (keys as Tally) - 1 - rising otherwise panic("a rising key is below the count of keys")
+		oneMisplaced gives draw mod (keys as Tally) if (i as Tally) == misplaced else rising
+	end 'shape'
+	return try key as SortKey otherwise panic("a key is below the count of keys")
+end 'keyAt'
+
+function sortWith(sorter Sorter, mutates entries Tickets)
+	match sorter 'sorter'
+		stable then entries.sort()
+		stableBy then entries.sortBy(byKey)
+		unstable then entries.sortUnstable()
+		unstableBy then entries.sortUnstableBy(byKey)
+	end 'sorter'
+end 'sortWith'
+
+function isStable(sorter Sorter) returns bool
+	return sorter == Sorter.stable or sorter == Sorter.stableBy
+end 'isStable'
+
+function holds(entries Tickets, n Length, stable bool) returns bool
+	if entries.count() != (n as Count) then return false
+	var seen = Flags.create(0)
+	for _ in 0 upto n 'clear'
+		seen.push(false)
+	end 'clear'
+	var previousKey = 0 as SortKey
+	var previousArrival = 0 as Length
+	for (iter, entry) in entries.enumerated() 'walk'
+		if entry.key < previousKey then return false
+		if stable and iter > 0 and entry.key == previousKey and entry.arrival < previousArrival then return false
+		if (try seen.get(entry.arrival as ElementIndex) otherwise true) then return false
+		try seen.set(entry.arrival as ElementIndex, value: true) otherwise return false
+		previousKey = entry.key
+		previousArrival = entry.arrival
+	end 'walk'
+	return true
+end 'holds'
+
+function main() returns ExitCode
+	var seed = 11 as Tally
+	var checked = 0 as Tally
+	var wrong = 0 as Tally
+	var n = 0 as Length
+	while n <= LongestLength 'eachLength'
+		for keys in 1 to 8 'eachKeys'
+			for shape in Shape.allCases 'eachShape'
+				var given = Tickets.create(0)
+				seed = nextSeed(seed)
+				let misplaced = (seed shr 16) mod ((n as Tally) + 1)
+				for i in 0 upto n 'fill'
+					seed = nextSeed(seed)
+					given.push(Ticket.create(keyAt(shape, i: i, n: n, keys: keys, draw: seed shr 16, misplaced: misplaced), arrival: i))
+				end 'fill'
+				for sorter in Sorter.allCases 'eachSorter'
+					var entries = given.clone()
+					sortWith(sorter, entries: entries)
+					checked = try checked + 1 otherwise panic("a few thousand sorts")
+					if not holds(entries, n: n, stable: isStable(sorter)) then wrong = try wrong + 1 otherwise panic("a few thousand sorts")
+				end 'eachSorter'
+			end 'eachShape'
+		end 'eachKeys'
+		n = n + (1 if n < DenseLengths else LengthStep)
+	end 'eachLength'
+	print("sorts checked: {checked}\n")
+	print("wrong results: {wrong}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+sorts checked: 9984
+wrong results: 0
 ```
 
 <!-- test: sort-duplicate-heavy-arrays-keep-equal-keys-in-arrival-order -->

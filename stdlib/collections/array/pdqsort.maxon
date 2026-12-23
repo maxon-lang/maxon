@@ -72,13 +72,13 @@ export extension Array
 
 	// Partition [lo, hi) around the value at `pivotIndex`. Returns the new
 	// position of the pivot (call it `p`) such that:
-	//   * arr[lo..p)   has all elements < pivot
+	//   * arr[lo..p)   has all elements <= pivot
 	//   * arr[p]       == pivot
 	//   * arr[p+1..hi) has all elements >= pivot
 	//
-	// The `equalToPivotOnLeft` flag tracks whether every element placed in
-	// the < region was strictly less; when partition finishes with a left
-	// region that's all-equal to the pivot, callers skip recursing left.
+	// The flag beside it says whether the left region holds an element strictly
+	// less than the pivot. Only a left region without one is all equal to the
+	// pivot, and so sorted already.
 	//
 	// Algorithm: classic Hoare-style with the pivot swapped to lo, then a
 	// two-pointer sweep. Branchless-ness is a future optimization — today
@@ -88,7 +88,7 @@ export extension Array
 		// Move pivot to the front of the slice (unconditional swap).
 		// After this `lo` holds the pivot value for the rest of the pass.
 		self.swap(lo, j: pivotIndex)
-		var leftAllStrictlyLess = true
+		var leftHoldsLess = false
 		var i = try lo + 1 otherwise panic("out of range")
 		var j = try hi - 1 otherwise panic("out of range")
 		while i <= j 'sweep'
@@ -98,6 +98,7 @@ export extension Array
 			let vi = try self.managed.get(i) otherwise panic("partition: get OOB at i")
 			let cmpI = cmp(vi, pv)
 			if cmpI == core.Ordering.lessThan 'iAdvance'
+				leftHoldsLess = true
 				i = try i + 1 otherwise panic("out of range")
 				continue
 			end 'iAdvance'
@@ -112,17 +113,15 @@ export extension Array
 			// arr[i] >= pivot and arr[j] <= pivot — swap them.
 			if i > j then break
 			self.swap(i, j: j)
-			// Element placed at i was the old arr[j]. It was <= pivot;
-			// if it was equal (not strictly less), record that.
-			if cmpJ != core.Ordering.lessThan then leftAllStrictlyLess = false
+			if cmpJ == core.Ordering.lessThan then leftHoldsLess = true
 			i = try i + 1 otherwise panic("out of range")
 			if j == lo then break
 			j = try j - 1 otherwise panic("out of range")
 		end 'sweep'
-		// `j` now sits at the rightmost position of the < region.
+		// `j` now sits at the rightmost position of the left region.
 		// Swap the pivot from lo into its final slot at j.
 		self.swap(lo, j: j)
-		return (j, leftAllStrictlyLess)
+		return (j, leftHoldsLess)
 	end 'partition'
 
 	// Heapsort sift-down: restore max-heap invariant rooted at `start`
@@ -206,7 +205,7 @@ export extension Array
 					continue
 				end 'commonHit'
 			end 'tryCommonPrefix'
-			let (pivotPos, leftAllStrictlyLess) = self.partition(curLo, hi: curHi, pivotIndex: pivotIndex, cmp: cmp)
+			let (pivotPos, leftHoldsLess) = self.partition(curLo, hi: curHi, pivotIndex: pivotIndex, cmp: cmp)
 			let leftSize = try pivotPos - curLo otherwise panic("out of range")
 			let rightSize = try curHi - pivotPos - 1 otherwise panic("out of range")
 			let smaller = leftSize if leftSize < rightSize else rightSize
@@ -214,10 +213,9 @@ export extension Array
 			if smaller < n / 8 'skewed'
 				if allowance > 0 then allowance = allowance - 1
 			end 'skewed'
-			// Equal-elements fast path: when partition's left half is all
-			// elements that were NOT strictly less than the pivot, we have
-			// a run of equal elements on the left. Skip recursing on it.
-			if not leftAllStrictlyLess 'equalLeft'
+			// Equal-elements fast path: with nothing strictly less than the
+			// pivot, the left half is a run of equal elements, sorted already.
+			if not leftHoldsLess 'equalLeft'
 				curLo = try pivotPos + 1 otherwise panic("out of range")
 				prevSame = true
 				continue

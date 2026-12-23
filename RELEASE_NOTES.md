@@ -414,6 +414,8 @@ release's version as its heading when the release is cut.
 
 ### Fixed
 
+- `Array.sortUnstable` and `Array.sortUnstableBy` left an array of more than 32 elements out of order where values repeat.
+  `sort` and `sortBy` were right.
 - On a file system that ignores case, opening `Main.maxon` as `main.maxon` could make the language server count
   the same file twice and panic. The server now applies edits and closes to the same document under either spelling.
 - `HttpClientLimits.timeoutMs` ends an exchange also where the server never stops sending, and so does the read deadline of a
