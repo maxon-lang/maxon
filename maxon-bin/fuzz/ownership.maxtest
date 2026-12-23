@@ -158,6 +158,12 @@ function doorCanBreak(door OwnershipDoor) returns bool
 		destructs or
 		borrowReturned or
 		payloadReturned or
+		returnedBranch or
+		returnedBinding or
+		returnedVar or
+		returnedView or
+		returnedCursor or
+		returnedTupleItem or
 		lentParameter or
 		heldPart or
 		heldOperand or
@@ -222,6 +228,12 @@ function doorHasTwin(door OwnershipDoor) returns bool
 		destructs or
 		borrowReturned or
 		payloadReturned or
+		returnedBranch or
+		returnedBinding or
+		returnedVar or
+		returnedView or
+		returnedCursor or
+		returnedTupleItem or
 		lentParameter or
 		heldPart or
 		heldOperand or
@@ -323,6 +335,12 @@ function doorCanRefuse(door OwnershipDoor) returns bool
 		destructs or
 		borrowReturned or
 		payloadReturned or
+		returnedBranch or
+		returnedBinding or
+		returnedVar or
+		returnedView or
+		returnedCursor or
+		returnedTupleItem or
 		lentParameter or
 		heldPart or
 		heldOperand or
@@ -389,6 +407,12 @@ function doorCanAccept(door OwnershipDoor) returns bool
 		destructs or
 		borrowReturned or
 		payloadReturned or
+		returnedBranch or
+		returnedBinding or
+		returnedVar or
+		returnedView or
+		returnedCursor or
+		returnedTupleItem or
 		lentParameter or
 		heldPart or
 		heldOperand or
@@ -611,6 +635,85 @@ test 'every taker, catch, exit, place and read of a value in flight is drawn'
 	shapes.append(crossed(["a var given what an array lent, read after a break", "an error that borrows what an array lent"], between: ", the array ", rights: ["in flight", "not in flight"]))
 	requireShapes(rng, door: OwnershipDoor.valueInFlight, shapes: shapes)
 end 'every taker, catch, exit, place and read of a value in flight is drawn'
+
+test 'every shape of the doors of a returned place is drawn'
+	var rng = Rand.new(1)
+	var branches = StringList.create(0)
+	for form in BranchForm.allCases 'forms'
+		for nest in BranchNest.allCases 'nests'
+			branches.push("{form.rawValue} {nest.rawValue}, takes")
+		end 'nests'
+	end 'forms'
+	for leaf in BranchLeaf.allCases 'leaves'
+		if leaf != BranchLeaf.noValue then branches.push("takes {leaf.rawValue}")
+		branches.push("beside {leaf.rawValue}")
+	end 'leaves'
+	requireShapes(rng, door: OwnershipDoor.returnedBranch, shapes: branches, draws: returnedDraws)
+	var bindings = StringList.create(0)
+	for shape in BoundShape.allCases 'shapes'
+		for source in ReturnedSource.allCases 'sources'
+			bindings.push("{shape.rawValue} of {BoundElement.text.rawValue} from {source.rawValue}")
+		end 'sources'
+		for element in BoundElement.allCases 'elements'
+			bindings.push("{shape.rawValue} of {element.rawValue} from {ReturnedSource.parameter.rawValue}")
+		end 'elements'
+	end 'shapes'
+	requireShapes(rng, door: OwnershipDoor.returnedBinding, shapes: bindings, draws: returnedDraws)
+	var vars = StringList.create(0)
+	for store in VarStore.allCases 'stores'
+		for place in VarPlace.allCases 'places'
+			vars.push("stored with {store.rawValue} {place.rawValue}")
+		end 'places'
+	end 'stores'
+	for init in VarInit.allCases 'inits'
+		vars.push("a var bound to {init.rawValue}")
+	end 'inits'
+	requireShapes(rng, door: OwnershipDoor.returnedVar, shapes: vars, draws: returnedDraws)
+	var views = ["another source stored in it"]
+	for source in ReturnedSource.allCases 'sources'
+		for reslice in ViewReslice.allCases 'reslices'
+			views.push("a view of {source.rawValue} sliced again {reslice.rawValue}")
+		end 'reslices'
+	end 'sources'
+	requireShapes(rng, door: OwnershipDoor.returnedView, shapes: views, draws: returnedDraws)
+	var cursors = StringList.create(0)
+	for shape in [CursorShape.letCursor, CursorShape.chained, CursorShape.advanced, CursorShape.viewRecord] 'shapes'
+		for source in ReturnedSource.allCases 'sources'
+			cursors.push("{shape.rawValue} of {source.rawValue}")
+		end 'sources'
+	end 'shapes'
+	cursors.append(crossed([CursorShape.changedScalar.rawValue], between: ", ", rights: ["of its own field", "of a record of its own"]))
+	cursors.append(crossed([CursorShape.readScalar.rawValue], between: ", ", rights: ["of a parameter", "of a record of its own"]))
+	cursors.push(CursorShape.besideScalar.rawValue)
+	for by in TupleHolder.allCases 'holders'
+		for use in TupleUse.allCases 'uses'
+			// Only a cursor moves on.
+			let moves = use != TupleUse.advanced or by == TupleHolder.cursor or by == TupleHolder.nested
+			if moves then cursors.push("{by.rawValue}, {use.rawValue}")
+		end 'uses'
+	end 'holders'
+	requireShapes(rng, door: OwnershipDoor.returnedCursor, shapes: cursors, draws: returnedDraws)
+	var items = StringList.create(0)
+	for shape in [ItemShape.text, ItemShape.nestedText] 'shapes'
+		for source in ReturnedSource.allCases 'sources'
+			let tuple = "a nested tuple" if shape == ItemShape.nestedText else "a tuple"
+			for through in ["", " through a let"] 'lets'
+				items.push("{tuple}{through}, of {source.rawValue}")
+			end 'lets'
+		end 'sources'
+	end 'shapes'
+	for shape in [ItemShape.view, ItemShape.nestedView, ItemShape.wholeView] 'views'
+		for through in ["", " through a let"] 'lets'
+			items.push("of {shape.rawValue}{through}, returned as borrowed")
+			items.push("of {shape.rawValue}{through}, returned as a value")
+		end 'lets'
+	end 'views'
+	for shape in [ItemShape.arrayView, ItemShape.heldArrayView] 'arrays'
+		items.push("the result of {shape.rawValue}, returned as borrowed")
+		items.push("the result of {shape.rawValue}, returned as a value")
+	end 'arrays'
+	requireShapes(rng, door: OwnershipDoor.returnedTupleItem, shapes: items, draws: returnedDraws)
+end 'every shape of the doors of a returned place is drawn'
 
 // returnedDraws is how many cases of the door of a returned payload are drawn for every shape of it to be written, the rarest
 // being one draw in hundreds.

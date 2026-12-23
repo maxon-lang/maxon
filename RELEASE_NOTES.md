@@ -43,6 +43,11 @@ release's version as its heading when the release is cut.
   a static one too: with `let db = Database.create()`, whose body is `return Self{n: 7}`, `try db.n as ExitCode otherwise 1`
   is `E3944`.
   Fix: remove the `try` and its handler, or run `maxon fix`; index inside the array.
+- A conditional or a `match` that joins an integer range and a float, or a float range and a number outside it,
+  keeps the bounds of both, so a `try` around a cast of it to a type that holds them is `E3944`, as the cast cannot fail.
+  With `let joined = a if first else b`, where `a` is an `int(0 to 10)` and `b` a `float(0.0 to 1.0)`,
+  `try joined as Wide otherwise 0.0` into a `float(-1000.0 to 1000.0)` is one. 0.7.0 compiled it.
+  Fix: remove the `try` and its handler, or run `maxon fix`.
 - A value keeps the brand its header writes in places that dropped it, so a value of one typealias of a generic instance is
   `E3005` where another of the instance is wanted (with `typealias Ys = Array with Count` beside `Xs`): what an `await` gives
   of a message's reply or of an `async` call, held in a local, a tuple, a collection, a field or a payload too; a name bound
@@ -146,6 +151,11 @@ release's version as its heading when the release is cut.
   the service was never ended.
   Fix: declare the parameter `consumes` and end the owner in the function, or leave the default out and have each caller
   spawn and end it.
+- A function that `returns borrowed` does not return a view that a tuple lent by a call holds, nor the view that a call is lent
+  of a whole array (`E3926`): `return two(p).0`, where `two` returns `borrowed (Part, Part)` and `Part` is an
+  `ArrayView with String`, and `return same(names)`, where `same` lends back its `Part` and `names` is an array. 0.7.0
+  compiled both, and the caller read the view's words in a frame that had ended.
+  Fix: return the view from where it lies, `return p`, or declare `returns Part`, which gives a view of its own.
 
 #### Loops, iterators and views
 

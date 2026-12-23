@@ -7280,7 +7280,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3926: specs/borrow-liveness/a-function-cannot-return-a-borrow-of-a-let-that-keeps-a-fallback-temporary.maxon:35:19: 'x' lies in the local 'x', which ends when 'pickFrom' returns; return a place in a let or a 'mutates' parameter or in 'self', or declare 'returns T' to give a value
+error E3926: specs/borrow-liveness/a-function-cannot-return-a-borrow-of-a-let-that-keeps-a-fallback-temporary.maxon:35:19: 'x' lies in what it is given: 'pickFrom' returns a borrowed place, and what its 'try' falls back to is a value made here, which nothing owns once it returns; leave on a failure, as 'otherwise panic(..)' does, or fall back to a parameter, or a field or an element of one, or declare 'returns T' to give a value
 ```
 
 <!-- test: a-view-given-a-borrow-of-an-inner-var-that-keeps-a-built-constant-cannot-outlive-it -->

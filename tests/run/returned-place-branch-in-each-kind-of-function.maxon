@@ -1,0 +1,151 @@
+// Pins a returned conditional and match in a method of an extension, in the default method of an interface, reached through an
+// interface value and through a bound, and in a generic function and a generic type at a String, an integer, an interface value
+// and a record held in place. A closure beside them that returns a conditional gives a value of its own.
+// with: overwrites
+//> 7 a in text of its own that is long enough to lie on the heap
+//> b in text of its own that is long enough to lie on the heap
+//> a in text of its own that is long enough to lie on the heap
+//> b in text of its own that is long enough to lie on the heap
+//> 7 a in text of its own that is long enough to lie on the heap, 11, tag a in text of its own that is long enough to lie on the heap, 1 2
+//> 7 b in text of its own that is long enough to lie on the heap, 12, tag b in text of its own that is long enough to lie on the heap, 3 4
+//> 7 a in text of its own that is long enough to lie on the heap, 11, tag a in text of its own that is long enough to lie on the heap, 1 2
+//> 7 b in text of its own that is long enough to lie on the heap, 12, tag b in text of its own that is long enough to lie on the heap, 3 4
+//> 7 a in text of its own that is long enough to lie on the heap b in text of its own that is long enough to lie on the heap
+
+interface Shown
+	function shown() returns String
+end 'Shown'
+
+type Tag implements Shown
+	export var text as String
+
+	static function make(name String) returns Self
+		return Self{text: long("tag {name}")}
+	end 'make'
+
+	function shown() returns String
+		return text.clone()
+	end 'shown'
+end 'Tag'
+
+interface Sided
+	function left() returns borrowed String
+	function right() returns borrowed String
+end 'Sided'
+
+extension Sided
+	function side(first bool) returns borrowed String
+		return self.left() if first else self.right()
+	end 'side'
+end 'Sided'
+
+type Shelf implements Sided
+	export var a as String
+	export var b as String
+
+	static function make() returns Self
+		return Self{a: long("a"), b: long("b")}
+	end 'make'
+
+	function left() returns borrowed String
+		return a
+	end 'left'
+
+	function right() returns borrowed String
+		return b
+	end 'right'
+end 'Shelf'
+
+extension Shelf
+	function added(first bool) returns borrowed String
+		return match first 'which'
+			true gives a
+			false gives b
+		end 'which'
+	end 'added'
+end 'Shelf'
+
+function throughABound(sides S, first bool) uses S returns borrowed String where S implements Sided
+	return sides.side(first)
+end 'throughABound'
+
+function pick(a T, b T, first bool) uses T returns borrowed T
+	return a if first else b
+end 'pick'
+
+type Two uses T where T implements Droppable
+	var a as T
+	var b as T
+
+	static function of(consumes a T, consumes b T) returns Self
+		return Self{a: a, b: b}
+	end 'of'
+
+	function get(first bool) returns borrowed T
+		return match first 'which'
+			true gives a
+			false gives b
+		end 'which'
+	end 'get'
+end 'Two'
+
+function showMethods()
+	let shelf = Shelf.make()
+	let sided = Shelf.make() as Sided
+	let one = shelf.added(true)
+	let two = shelf.side(false)
+	let three = sided.side(true)
+	let four = throughABound(shelf, first: false)
+	let mixed = overwrite()
+	print("{mixed} {one}\n{two}\n{three}\n{four}\n")
+end 'showMethods'
+
+function showFunctions(first bool)
+	let a = long("a")
+	let b = long("b")
+	let m = 11 as Word
+	let n = 12 as Word
+	let s = Tag.make("a") as Shown
+	let t = Tag.make("b") as Shown
+	let p = Point.make(1, y: 2)
+	let q = Point.make(3, y: 4)
+	let text = pick(a, b: b, first: first)
+	let number = pick(m, b: n, first: first)
+	let tag = pick(s, b: t, first: first)
+	let point = pick(p, b: q, first: first)
+	let mixed = overwrite()
+	print("{mixed} {text}, {number}, {tag.shown()}, {point.x} {point.y}\n")
+end 'showFunctions'
+
+function showTypes(first bool)
+	let texts = Two.of(long("a"), b: long("b"))
+	let numbers = Two.of(11 as Word, b: 12 as Word)
+	let tags = Two.of(Tag.make("a") as Shown, b: Tag.make("b") as Shown)
+	let points = Two.of(Point.make(1, y: 2), b: Point.make(3, y: 4))
+	let text = texts.get(first)
+	let number = numbers.get(first)
+	let tag = tags.get(first)
+	let point = points.get(first)
+	let mixed = overwrite()
+	print("{mixed} {text}, {number}, {tag.shown()}, {point.x} {point.y}\n")
+end 'showTypes'
+
+function besideAClosure(a String, b String, first bool) returns borrowed String
+	let made = function(c bool) gives a.clone() if c else b.clone()
+	return a if made(first) == a else b
+end 'besideAClosure'
+
+function main() returns ExitCode
+	showMethods()
+	showFunctions(true)
+	showFunctions(false)
+	showTypes(true)
+	showTypes(false)
+	let a = long("a")
+	let b = long("b")
+	let one = besideAClosure(a, b: b, first: true)
+	let two = besideAClosure(a, b: b, first: false)
+	let mixed = overwrite()
+	print("{mixed} {one} {two}\n")
+	return 0
+end 'main'

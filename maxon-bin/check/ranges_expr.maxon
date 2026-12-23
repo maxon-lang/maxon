@@ -20,6 +20,21 @@ union Unchecked
 	returned(ty ast.TypeID, value ast.NodeID)
 	// thrown is a throw, which needs no try: no error names it.
 	thrown
+
+	// isReturned is whether it is the conversion that a return makes, which Typing.returnedNumbers records.
+	function isReturned() returns bool
+		return match self 'why'
+			returned(_, _) gives true
+			call(_) gives false
+			index(_, _) gives false
+			access(_, _, _, _, _, _) gives false
+			run(_, _, _, _, _, _, _) gives false
+			operation(_, _, _, _) gives false
+			cast(_) gives false
+			recovered(_, _) gives false
+			thrown gives false
+		end 'why'
+	end 'isReturned'
 end 'Unchecked'
 
 // rangeCondition evaluates a condition, and gives where the places it changes begin in written.
@@ -406,8 +421,9 @@ function rangeEval(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.No
 	let since = r.written.count()
 	let span = rangeExprSpan(r, p: p, ms: ms, e: e)
 	rangeNodeCalls(r, p: p, ms: ms, e: e, since: since)
-	if span.same(anySpan()) then return typedSpan(p, ms: ms, t: typeOf(r, e: e))
-	return span
+	let known = typedSpan(p, ms: ms, t: typeOf(r, e: e)) if span.same(anySpan()) else span.clone()
+	if r.returning and r.typing.returnedNumbers.has(e as Count) and not isDead(r, s: r.st) then r.returned.push(ReturnedNumber.make(e, span: known.clone()))
+	return known
 end 'rangeEval'
 
 // rangeExprSpan walks the expression e, but for the calls it makes with no call syntax (rangeNodeCalls).
@@ -1850,12 +1866,19 @@ end 'provenText'
 function rangeFail(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, fails ConversionFails, why Unchecked)
 	if fails.anywhere == ast.failNone or isDead(r, s: r.st) then return
 	if fails.here == ast.failNone and r.handlers.count() == 0 then return
-	if not r.probing and fails.here != ast.failNone then setFails(r, e: e, fails: fails.here)
+	if not r.probing and fails.here != ast.failNone then setFails(r, e: e, fails: fails.here, returned: why.isReturned())
 	rangeFallible(r, p: p, ms: ms, site: e, err: p.builtins.arithmeticErrorTy, why: why)
 end 'rangeFail'
 
-// setFails records how an operation can fail, for the lowering, which checks only that.
-function setFails(mutates r Ranges, e ast.NodeID, fails Byte)
+// setFails records how an operation, or the conversion of a returned number, can fail, for the lowering, which checks only
+// that.
+function setFails(mutates r Ranges, e ast.NodeID, fails Byte, returned bool)
+	if returned 'number'
+		var number = r.typing.returnedNumbers.expect(e as Count, what: "returned number").clone()
+		number.fails = fails
+		r.typing.returnedNumbers.insert(e as Count, value: number)
+		return
+	end 'number'
 	var info = arithOf(r, e: e).clone()
 	info.fails = fails
 	r.typing.arith.insert(e as Count, value: info)

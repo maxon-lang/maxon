@@ -209,8 +209,39 @@ function checkFloatNegation(p ast.Project, mutates ms ast.ModuleState, t ast.Typ
 	end 'constant'
 	let lo = ast.floatNegate(ast.floatHighBits(ms.types, reads: p.types, t: t))
 	let hi = ast.floatNegate(ast.floatLowBits(ms.types, reads: p.types, t: t))
-	return ast.internFloatRange(ms.types, reads: p.types, aliasName: "", lo: lo, hi: hi)
+	return ast.internFloatRange(ms.types, reads: p.types, aliasName: "", lo: lo, hi: hi, inferred: ast.isSpannedFloat(ms.types, reads: p.types, t: t))
 end 'checkFloatNegation'
+
+// FloatEnds are the bits of the least and the greatest double that a number becomes where it is used as a float.
+type FloatEnds
+	export let lo as Count
+	export let hi as Count
+
+	static function of(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns Self
+		if ast.isFloatType(ms.types, reads: p.types, t: t) then return Self{lo: ast.floatLowBits(ms.types, reads: p.types, t: t), hi: ast.floatHighBits(ms.types, reads: p.types, t: t)}
+		return Self{lo: ast.floatFromInt(heldLo(ms.types, reads: p.types, t: t)), hi: ast.floatFromInt(heldHi(ms.types, reads: p.types, t: t))}
+	end 'of'
+
+	// isBounded is whether both ends are numbers, as the ends of the range of a type are.
+	function isBounded() returns bool
+		return not (ast.floatIsInfinite(lo) or ast.floatIsNaN(lo) or ast.floatIsInfinite(hi) or ast.floatIsNaN(hi))
+	end 'isBounded'
+end 'FloatEnds'
+
+// spanningFloat is the float range of the doubles that the numbers of the types a and b become between them, or the whole
+// float where no range holds them all. Two constants span the whole float: a cast of the one chosen may be written with a
+// 'try' (specs/float-type.md, a-float-merge-of-literals-is-range-known).
+function spanningFloat(p ast.Project, mutates ms ast.ModuleState, a ast.TypeID, b ast.TypeID) returns ast.TypeID
+	if ast.isNumberConstant(ms.types, reads: p.types, t: a) and ast.isNumberConstant(ms.types, reads: p.types, t: b) then return p.builtins.anonFloatTy
+	let ea = FloatEnds.of(p, ms: ms, t: a)
+	let eb = FloatEnds.of(p, ms: ms, t: b)
+	let full = p.builtins.anonFloatTy
+	if not ea.isBounded() or not eb.isBounded() then return full
+	let lo = eb.lo if ast.floatCompare(eb.lo, b: ea.lo) == ast.FloatOrder.less else ea.lo
+	let hi = eb.hi if ast.floatCompare(eb.hi, b: ea.hi) == ast.FloatOrder.greater else ea.hi
+	if lo == ast.floatLowBits(ms.types, reads: p.types, t: full) and hi == ast.floatHighBits(ms.types, reads: p.types, t: full) then return full
+	return ast.internFloatRange(ms.types, reads: p.types, aliasName: "", lo: lo, hi: hi, inferred: true)
+end 'spanningFloat'
 
 // convertsFloat is whether a value of src is converted to the float range dst where it is returned, as an 'as' would:
 // an integer or another float, which the range analysis checks.

@@ -40,6 +40,15 @@ function expectElement(label String, p ast.Project, t ast.TypeID, words Count, w
 	expectMap(label, map: map, words: words, want: ast.StringList from [want.clone()])
 end 'expectElement'
 
+// expectKept holds the map of a value of the type t, as a capture and as a payload keep it, to one place of one word, want.
+function expectKept(label String, p ast.Project, t ast.TypeID, want String)
+	var tt = ast.TypeSlot.scratch()
+	let captured = valueMap(tt, reads: p.types, b: p.builtins, t: t, holder: Holder.inCapture)
+	expectMap("{label} captured", map: captured, words: 1, want: ast.StringList from [want.clone()])
+	let carried = valueMap(tt, reads: p.types, b: p.builtins, t: t, holder: Holder.inPayload)
+	expectMap("{label} carried", map: carried, words: 1, want: ast.StringList from [want.clone()])
+end 'expectKept'
+
 function score(mutates p ast.Project) returns ast.TypeID
 	return rangeType(p, name: "Score", low: ast.I128.zero(), high: ast.I128.fromCount(10))
 end 'score'
@@ -132,6 +141,26 @@ test 'a cursor and a view borrow what they walk'
 	expectBox("a String's cursor", p: p, t: p.builtins.stringCursorTy, words: 4, want: ast.StringList from ["0+2 a String", "2+1 {count}", "3+1 {count}"])
 	expectBox("a view", p: p, t: view, words: 3, want: ast.StringList from ["0+1 the address of an array it borrows", "1+1 {count}", "2+1 {count}"])
 end 'a cursor and a view borrow what they walk'
+
+test 'a capture and a payload keep the address of the words of a value held in place'
+	var p = irProject()
+	let bounded = score(p)
+	let elements = ast.TypeIDList from [p.builtins.stringTy]
+	let view = instanceOf(p, origin: p.builtins.arrayViewOrigin, args: elements)
+	let walker = instanceOf(p, origin: p.builtins.managedMemoryCursorOrigin, args: elements)
+	let window = plainRecord(p, name: "Window", fields: ast.TypeIDList from [view])
+	let point = plainRecord(p, name: "Point", fields: ast.TypeIDList from [bounded])
+	let named = plainRecord(p, name: "Named", fields: ast.TypeIDList from [view, p.builtins.stringTy])
+	let words = "0+1 the address of a record's words"
+	let box = "0+1 the address of a box"
+	expectKept("a view", p: p, t: view, want: words)
+	expectKept("a record of a view", p: p, t: window, want: words)
+	expectKept("a record of numbers", p: p, t: point, want: words)
+	expectKept("a record of a view and a String", p: p, t: named, want: box)
+	expectKept("a buffer's cursor", p: p, t: walker, want: box)
+	expectKept("a String's cursor", p: p, t: p.builtins.stringCursorTy, want: box)
+	expectKept("a number", p: p, t: bounded, want: "0+1 an integer from 0 to 10, in a byte")
+end 'a capture and a payload keep the address of the words of a value held in place'
 
 // No layout that is sound shows a fault, so the predicate is asked itself.
 test 'a member that takes other words than its layout leaves it is a fault'

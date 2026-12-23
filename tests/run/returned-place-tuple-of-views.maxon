@@ -1,0 +1,90 @@
+// Pins that a lent tuple of views holds the words of each view, not the address of the view it was given: it outlives the
+// view, made in the call, held in a let or a field of a record, and lies in what the view borrows, beside a scalar and at any
+// depth.
+// with: overwrites
+//> 7 alpha in text of its own that is long enough to lie on the heap
+//> beta in text of its own that is long enough to lie on the heap
+//> beta in text of its own that is long enough to lie on the heap
+//> alpha in text of its own that is long enough to lie on the heap
+//> 4 alpha in text of its own that is long enough to lie on the heap
+//> 5 alpha in text of its own that is long enough to lie on the heap
+//> 4 true beta in text of its own that is long enough to lie on the heap
+
+typealias Part = ArrayView with String
+
+typealias Two = (Part, Part)
+
+typealias Counted = (Word, Part)
+
+typealias Nested = (Counted, bool, Part)
+
+type Window
+	export var view as Part
+	export var n as Word
+
+	static function make(view Part) returns Self
+		return Self{view: view, n: 5}
+	end 'make'
+
+	function counted() returns borrowed Counted
+		return (n, view)
+	end 'counted'
+end 'Window'
+
+function whole(names Names) returns Part
+	return try names.slice(0, endIndex: 2) otherwise panic("range")
+end 'whole'
+
+function at(part Part, i ElementIndex) returns borrowed String
+	return try part.get(i) otherwise panic("range")
+end 'at'
+
+function two(p Part, q Part) returns borrowed Two
+	return (p, q)
+end 'two'
+
+function counted(p Part) returns borrowed Counted
+	return (4, p)
+end 'counted'
+
+function nested(p Part) returns borrowed Nested
+	return (counted(p), true, p)
+end 'nested'
+
+function ofTemporaries(names Names) returns borrowed Two
+	return two(whole(names), q: whole(names))
+end 'ofTemporaries'
+
+function ofALet(names Names) returns borrowed Two
+	let p = whole(names)
+	return two(p, q: p)
+end 'ofALet'
+
+function countedOfALet(names Names) returns borrowed Counted
+	let p = whole(names)
+	return counted(p)
+end 'countedOfALet'
+
+function countedOfARecord(names Names) returns borrowed Counted
+	let window = Window.make(whole(names))
+	return window.counted()
+end 'countedOfARecord'
+
+function nestedOfALet(names Names) returns borrowed Nested
+	let p = whole(names)
+	return nested(p)
+end 'nestedOfALet'
+
+function main() returns ExitCode
+	let names = [long("alpha"), long("beta")] as Names
+	let here = two(whole(names), q: whole(names))
+	let one = ofTemporaries(names)
+	let other = ofALet(names)
+	let four = countedOfALet(names)
+	let five = countedOfARecord(names)
+	let three = nestedOfALet(names)
+	let mixed = overwrite()
+	print("{mixed} {at(here.0, i: 0)}\n{at(one.1, i: 1)}\n{at(other.0, i: 1)}\n{at(other.1, i: 0)}\n")
+	print("{four.0} {at(four.1, i: 0)}\n{five.0} {at(five.1, i: 0)}\n{three.0.0} {three.1} {at(three.2, i: 1)}\n")
+	return 0
+end 'main'

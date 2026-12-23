@@ -128,6 +128,10 @@ type Ranges
 	// unfitArms are the values of the arms of a match that a return converts which may not fit the function's type, while
 	// the conversion is checked: the fix of its failure converts each of them.
 	export var unfitArms as ast.U32List
+	// returning is whether the operand being walked is that of a return whose branches are each converted, and returned the
+	// branches among them that a path reached, which the return converts once the walk has left every try in its operand.
+	export var returning as bool
+	export var returned as ReturnedNumberList
 	// keyMentions says by type whether a value of it names a table's key type anywhere (mentionsKey): what the rules of the
 	// owners of tables ask first.
 	export var keyMentions as ast.TypeFlagMap
@@ -149,7 +153,7 @@ type Ranges
 
 	// lentBy is a walk of the module that c checks, holding its typing and the members of its declarations until handBack.
 	static function lentBy(mutates c Checker) returns Ranges
-		return Ranges{modID: c.modID, modIdx: c.modIdx, reads: exchange(c.reads, value: ast.TargetReads.none()), typing: exchange(c.typing, value: ast.Typing.new(c.modID)), errs: diag.ErrorList.create(0), needless: diag.ErrorList.create(0), failed: false, fn: ast.noFunc, declared: ast.noFunc, base: 0 as Count, slots: 0 as Count, locals: ast.LocalIDList.create(0), mutable: ByteArray.create(0), st: deadState, handlers: RangeHandlerList.create(0), frames: RangeFrameList.create(0), behaviour: false, written: PlaceList.create(0), elementReads: ElementReads.new(), readOrder: ast.NodeIDList.create(0), valueReads: ElementReads.new(), grown: GrownTables.create(0), arguments: ast.NodeIDList.create(0), states: States.new(), bounds: AccBoundList.create(0), probing: false, probe: LoopProbe.new(), scans: LoopScans.new(), wide: SpanList.create(0), unfitArms: ast.U32List.create(0), keyMentions: ast.TypeFlagMap.new(), hiddenOwners: KnownHiddenList.create(0), tables: c.tables, declMembers: exchange(c.declMembers, value: ast.DeclMembersByDecl.new()), needlessTries: NeedlessTries.new(), steps: 0 as Count, constantRuns: ast.ConstantRuns.new(), constantUses: ConstantUses.new()}
+		return Ranges{modID: c.modID, modIdx: c.modIdx, reads: exchange(c.reads, value: ast.TargetReads.none()), typing: exchange(c.typing, value: ast.Typing.new(c.modID)), errs: diag.ErrorList.create(0), needless: diag.ErrorList.create(0), failed: false, fn: ast.noFunc, declared: ast.noFunc, base: 0 as Count, slots: 0 as Count, locals: ast.LocalIDList.create(0), mutable: ByteArray.create(0), st: deadState, handlers: RangeHandlerList.create(0), frames: RangeFrameList.create(0), behaviour: false, written: PlaceList.create(0), elementReads: ElementReads.new(), readOrder: ast.NodeIDList.create(0), valueReads: ElementReads.new(), grown: GrownTables.create(0), arguments: ast.NodeIDList.create(0), states: States.new(), bounds: AccBoundList.create(0), probing: false, probe: LoopProbe.new(), scans: LoopScans.new(), wide: SpanList.create(0), unfitArms: ast.U32List.create(0), returning: false, returned: ReturnedNumberList.create(0), keyMentions: ast.TypeFlagMap.new(), hiddenOwners: KnownHiddenList.create(0), tables: c.tables, declMembers: exchange(c.declMembers, value: ast.DeclMembersByDecl.new()), needlessTries: NeedlessTries.new(), steps: 0 as Count, constantRuns: ast.ConstantRuns.new(), constantUses: ConstantUses.new()}
 	end 'lentBy'
 
 	// handBack gives c back what lentBy took, and into the errors the walk found.
@@ -1363,28 +1367,65 @@ function rangeThrowStmt(mutates r Ranges, p ast.Project, ms ast.ModuleState, s a
 	r.st = deadState
 end 'rangeThrowStmt'
 
+// ReturnedNumber is a branch of a return that is a number the return converts, with the span it has where the branch gives it.
+type ReturnedNumber
+	export let node as ast.NodeID
+	export let span as Span
+
+	static function make(node ast.NodeID, consumes span Span) returns Self
+		return Self{node: node, span: span}
+	end 'make'
+end 'ReturnedNumber'
+
+typealias ReturnedNumberList = Array with ReturnedNumber
+
 function rangeReturnStmt(mutates r Ranges, p ast.Project, ms ast.ModuleState, s ast.NodeID)
 	let value = ast.returnStmtValue(ms.tree(), id: s)
 	if value != 0 'value'
-		if not r.typing.arith.has(s as Count) 'same'
-			_ = rangeEval(r, p: p, ms: ms, e: value)
-			r.st = deadState
-			return
-		end 'same'
-		let ret = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: r.fn).retTy
-		var unfit = ast.U32List.create(0)
-		var v as Span
-		if ms.tree().kindOf(value) == ast.NodeKind.matchExpr and not r.failed 'arms'
-			v = rangeMatch(r, p: p, ms: ms, core: ast.matchExprMatch(ms.tree(), id: value), converts: ret, unfit: unfit)
-		end 'arms' else 'whole'
-			v = rangeEval(r, p: p, ms: ms, e: value)
-		end 'whole'
-		r.unfitArms = unfit
-		_ = rangeConverted(r, p: p, ms: ms, e: s, v: v, src: typeOf(r, e: value), ty: ret, why: Unchecked.returned(ret, value: value))
-		r.unfitArms = ast.U32List.create(0)
+		// A return in a handler of the operand of another is walked while that one is.
+		let outer = r.returning
+		let outerReturned = exchange(r.returned, value: ReturnedNumberList.create(0))
+		r.returning = false
+		rangeReturned(r, p: p, ms: ms, value: value)
+		r.returning = outer
+		r.returned = outerReturned
 	end 'value'
 	r.st = deadState
 end 'rangeReturnStmt'
+
+// rangeReturned walks value, the operand of a return, and judges the conversion of each number that the return converts: of
+// value, or of the branches that are each returned by themselves.
+function rangeReturned(mutates r Ranges, p ast.Project, ms ast.ModuleState, value ast.NodeID)
+	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: r.fn)
+	let ret = entry.retTy
+	if r.typing.returnedNumbers.has(value as Count) 'whole'
+		var unfit = ast.U32List.create(0)
+		var v as Span
+		if ms.tree().kindOf(value) == ast.NodeKind.matchExpr and ast.isIntType(ms.types, reads: p.types, t: ret) and not r.failed 'arms'
+			v = rangeMatch(r, p: p, ms: ms, core: ast.matchExprMatch(ms.tree(), id: value), converts: ret, unfit: unfit)
+		end 'arms' else 'one'
+			v = rangeEval(r, p: p, ms: ms, e: value)
+		end 'one'
+		r.unfitArms = unfit
+		rangeConvertReturned(r, p: p, ms: ms, e: value, v: v, ret: ret)
+		r.unfitArms = ast.U32List.create(0)
+		return
+	end 'whole'
+	if entry.result == ast.ResultConv.resultBorrowed 'branches'
+		for branch in ast.returnedValues(ms.tree(), typing: r.typing, e: value) 'each'
+			if r.typing.returnedNumbers.has(branch as Count) then r.returning = true
+		end 'each'
+	end 'branches'
+	_ = rangeEval(r, p: p, ms: ms, e: value)
+	for number in exchange(r.returned, value: ReturnedNumberList.create(0)) 'numbers'
+		rangeConvertReturned(r, p: p, ms: ms, e: number.node, v: number.span, ret: ret)
+	end 'numbers'
+end 'rangeReturned'
+
+// rangeConvertReturned judges the conversion of the returned number e, of the span v, to the declared result ret.
+function rangeConvertReturned(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, v Span, ret ast.TypeID)
+	_ = rangeConverted(r, p: p, ms: ms, e: e, v: v, src: typeOf(r, e: e), ty: ret, why: Unchecked.returned(ret, value: e))
+end 'rangeConvertReturned'
 
 function rangeBreakStmt(mutates r Ranges, s ast.NodeID)
 	let target = r.typing.jumps.expect(s as Count, what: "jump target")

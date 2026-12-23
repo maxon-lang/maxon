@@ -418,9 +418,12 @@ function lendsInSelf(mutates c Checker, p ast.Project, ms ast.ModuleState, f ast
 		let id = n as ast.NodeID
 		if ms.tree().kindOf(id) != ast.NodeKind.returnStmt then continue 'nodes'
 		let value = ast.returnStmtValue(ms.tree(), id: id)
-		if value == 0 or not placeInSelf(c, p: p, ms: ms, e: value, owner: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).ownerTy, calls: calls) then return Option.none
-		if not writableAs(p, ms: ms, t: ast.nodeType(c.typing, node: value), want: declared, targetReads: c.reads) then return Option.none
-		lent = try lent + 1 otherwise lent
+		if value == 0 then return Option.none
+		for given in ast.returnedValues(ms.tree(), typing: c.typing, e: value) 'values'
+			if not placeInSelf(c, p: p, ms: ms, e: given, owner: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).ownerTy, calls: calls) then return Option.none
+			if not writableAs(p, ms: ms, t: ast.nodeType(c.typing, node: given), want: declared, targetReads: c.reads) then return Option.none
+			lent = try lent + 1 otherwise lent
+		end 'values'
 	end 'nodes'
 	if lent == 0 then return Option.none
 	return Option.some(calls)
@@ -461,6 +464,12 @@ end 'everyOneLends'
 function lendsReceiverByAddress(c Checker, p ast.Project, ms ast.ModuleState, info ast.CallInfo) returns bool
 	return info.kind != ast.CallKind.callBound and ast.lendsByAddress(p, typing: c.typing, module: c.modID, ft: ms.funcs, funcReads: p.funcs, f: info.fn)
 end 'lendsReceiverByAddress'
+
+// lendsAtAddress is whether the call of info gives the address of a place in its receiver: it lends to be changed
+// (ast.lendsToChange), or lends by address (lendsReceiverByAddress).
+function lendsAtAddress(c Checker, p ast.Project, ms ast.ModuleState, info ast.CallInfo) returns bool
+	return ast.lendsToChange(info.result, selfConv: info.selfConv) or lendsReceiverByAddress(c, p: p, ms: ms, info: info)
+end 'lendsAtAddress'
 
 // placeInSelf is whether e is a place inside self that has a word of its own and that no let field leads to: a field of
 // self, a type owner, or of such a place, or what a call of a method gives of one, where that method, which it adds to

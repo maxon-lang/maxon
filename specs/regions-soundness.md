@@ -3777,7 +3777,7 @@ end 'main'
 ```
 
 <!-- test: error.an-element-from-an-iterator-over-a-lent-array-is-not-moved-out -->
-An element an iterator over a lent array field hands out, by `current` or by a loop, is a place that is not moved into a consuming parameter (E3901, E3900).
+An element an iterator over a lent array field hands out, by `current` or by a loop, is a place that is not moved into a consuming parameter (E3900).
 
 ```maxon
 typealias Byte = int(0 to u8.max)
@@ -3825,7 +3825,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3901: <fragment>:26:15: 'current' returns a place it borrows from its arguments, not a value of its own, so it cannot be moved into parameter 'value'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
+error E3900: <fragment>:26:15: 'current' returns a place it borrows from its arguments, not a value of its own, so it cannot be moved into parameter 'value'; copy it with '.clone()' when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 error E3900: <fragment>:31:13: 'blob' is borrowed, not owned, so it cannot be moved into parameter 'value'; use 'blob.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back
 ```
 

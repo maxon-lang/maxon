@@ -41,8 +41,9 @@ end 'checkContent'
 
 // checkExpecting types an expression whose context needs a value of want; want is none where the context needs none in
 // particular. The expectation reaches only the expression itself, and the branches that give its value. isHint is whether
-// want is that of a sibling the value joins (Checker.expectIsHint), which counts only where it holds messages.
-function checkExpecting(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, want ast.TypeID, mutates errs diag.ErrorList, brand ast.Brand = ast.noBrand, isHint bool = false) returns ast.TypeID
+// want is that of a sibling the value joins (Checker.expectIsHint), which counts only where it holds messages, and returned
+// whether e is what a return of a borrowed place gives (Checker.returned).
+function checkExpecting(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, want ast.TypeID, mutates errs diag.ErrorList, brand ast.Brand = ast.noBrand, isHint bool = false, returned bool = false) returns ast.TypeID
 	if not c.partsKnown.isEmpty() 'known'
 		match consumes c.partsKnown.remove(e as Count) 'part'
 			some(part) then return readStated(c, p: p, ms: ms, part: part, errs: errs)
@@ -53,8 +54,10 @@ function checkExpecting(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 	let outer = c.expect
 	let outerBrand = c.expectBrand
 	let outerIsHint = c.expectIsHint
+	let outerReturned = c.returned
 	c.expect = want
 	c.expectBrand = brand
+	c.returned = returned
 	let hinted = isHint and holdsMessages(p, ms: ms, t: want)
 	c.expectIsHint = hinted
 	let mark = errs.count()
@@ -65,6 +68,7 @@ function checkExpecting(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 	c.expect = outer
 	c.expectBrand = outerBrand
 	c.expectIsHint = outerIsHint
+	c.returned = outerReturned
 	if recalled then endRecalled(c, e: e)
 	if c.partsStated.count() > stated 'joined'
 		if not recalled and t != ast.noType and not failedSince(errs, mark: mark) then noteJoin(c, p: p, ms: ms, e: e, from: stated, stores: stores, expected: Expected.make(want, brand: brand, isHint: hinted))
@@ -81,6 +85,13 @@ function checkExpecting(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 	noteDroppedTemporary(c, p: p, ms: ms, e: e, t: t)
 	return t
 end 'checkExpecting'
+
+// checkPart types value, which gives the value of the expression being typed or that of a branch of it, where a value of want
+// is expected, or a sibling's where hinted (Checker.expectIsHint). A part of what a return gives is returned by itself, as of
+// the brand that the return needs.
+function checkPart(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, value ast.NodeID, want ast.TypeID, hinted bool, mutates errs diag.ErrorList) returns ast.TypeID
+	return checkExpecting(c, p: p, ms: ms, e: value, want: want, errs: errs, brand: c.expectBrand if c.returned else ast.noBrand, isHint: hinted, returned: c.returned)
+end 'checkPart'
 
 // recordType keeps the type of an expression that has one. One that has none was refused, by an error of its body or by one
 // that refused a declaration it reads, which the body may not have reported (noteReachesRefused).
@@ -634,8 +645,12 @@ end 'checkedFold'
 // setOperand records the arithmetic of an operator or a cast, which every one that types has, so that the lowering finds
 // it; the range analysis then says how the operation can fail.
 function setOperand(mutates c Checker, node ast.NodeID, operand ast.TypeID)
-	c.typing.arith.insert(node as Count, value: ast.ArithInfo.make(operand, word: operand, fails: ast.failNone, unreached: false, checkedFail: false))
+	c.typing.arith.insert(node as Count, value: operationOver(operand))
 end 'setOperand'
+
+function operationOver(operand ast.TypeID) returns ast.ArithInfo
+	return ast.ArithInfo.make(operand, word: operand, fails: ast.failNone, unreached: false, checkedFail: false)
+end 'operationOver'
 
 // checkBinary types an operator. A chain of operators nests to the left, so the chain is walked innermost first with a
 // loop: each operator is checked once the type of its left operand is known, which is what visiting the left operand
@@ -1273,7 +1288,8 @@ function checkCond(mutates c Checker, p ast.Project, mutates ms ast.ModuleState,
 	let thenGiven = branchGiven(c, p: p, ms: ms, parts: parts, before: 0 as Count, value: thenNode, t: thenTy, expect: expected, errs: errs)
 	let elseGiven = branchGiven(c, p: p, ms: ms, parts: parts, before: beforeElse, value: elseNode, t: elseTy, expect: expected, errs: errs)
 	let joined = joinTypes(c, p: p, ms: ms, off: off, clash: Clash.branches, a: thenGiven, b: elseGiven, errs: errs)
-	if joined == ast.noType or not closeAt(c, p: p, ms: ms, parts: parts, joined: joined, site: JoinSite.branches(Clash.branches, off: off), errs: errs) or refusesJoinedBrand(c, p: p, ms: ms, joined: brandOf(c, p: p, ms: ms, e: thenNode), other: ast.nodeType(c.typing, node: thenNode), value: elseNode, at: joined, clash: Clash.branches, off: off, errs: errs) 'refused'
+	if joined == ast.noType or not closeAt(c, p: p, ms: ms, parts: parts, joined: joined, site: JoinSite.branches(Clash.branches, off: off), errs: errs) then return ast.noType
+	if not c.returned and refusesJoinedBrand(c, p: p, ms: ms, joined: brandOf(c, p: p, ms: ms, e: thenNode), other: ast.nodeType(c.typing, node: thenNode), value: elseNode, at: joined, clash: Clash.branches, off: off, errs: errs) 'refused'
 		return ast.noType
 	end 'refused'
 	var values = ast.NodeIDList.create(0)
@@ -1283,13 +1299,12 @@ function checkCond(mutates c Checker, p ast.Project, mutates ms ast.ModuleState,
 	return joined
 end 'checkCond'
 
-// checkBranch types value, one of the values that a branching expression joins, which is where a value of want is expected, or a
-// sibling's where hinted (Checker.expectIsHint), and adds it to parts. joins is whether the values before it may join
+// checkBranch types value, one of the values that a branching expression joins, as checkPart does, and adds it to parts. joins is whether the values before it may join
 // messages with it. A value that a place states the type of is read as that alone.
 function checkBranch(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, mutates parts JoinedParts, value ast.NodeID, want ast.TypeID, hinted bool, joins bool, mutates errs diag.ErrorList) returns ast.TypeID
 	let marks = marksBefore(c, ms: ms, node: value, joins: joins and (hinted or want == ast.noType))
 	let mark = errs.count()
-	let t = checkExpecting(c, p: p, ms: ms, e: value, want: want, errs: errs, isHint: hinted)
+	let t = checkPart(c, p: p, ms: ms, value: value, want: want, hinted: hinted, errs: errs)
 	notePart(c, p: p, ms: ms, parts: parts, node: value, t: t, marks: marks, erred: failedSince(errs, mark: mark))
 	return t
 end 'checkBranch'
@@ -1720,7 +1735,10 @@ function checkTry(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 	end 'passing' else 'catching'
 		beginCatching(c, names: names)
 	end 'catching'
-	let result = checkExpecting(c, p: p, ms: ms, e: guarded, want: want, errs: errs, isHint: c.expectIsHint)
+	// A try that gives another value on a failure is returned whole, and what a failure runs is no part of the return.
+	c.returned = c.returned and failure.transparent(ms.tree())
+	let result = checkPart(c, p: p, ms: ms, value: guarded, want: want, hinted: c.expectIsHint, errs: errs)
+	c.returned = false
 	if propagates 'passed'
 		c.passing = table.predecessor(c.passing)
 	end 'passed' else 'caught'

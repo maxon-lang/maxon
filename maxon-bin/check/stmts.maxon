@@ -1606,7 +1606,9 @@ end 'recordKeptAlias'
 // integer alias is of that alias, as in maxon, where the range the arithmetic computes is inside it ('var w = i mod 7' over
 // a Count i is a Count). Any other value keeps its type.
 function varAlias(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, isVar bool, initNode ast.NodeID, t ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
-	if not isVar or not typeIsAnonInt(ms.types, reads: p.types, t: t) then return t
+	if not isVar then return t
+	if ast.isSpannedFloat(ms.types, reads: p.types, t: t) then return storedType(p, ms: ms, t: t)
+	if not typeIsAnonInt(ms.types, reads: p.types, t: t) then return t
 	let alias = operandAlias(c, p: p, ms: ms, e: initNode)
 	if alias == ast.noType or not intRangeCovers(ms.types, reads: p.types, dst: alias, src: t, targetReads: c.reads) then return t
 	if not coerce(c, p: p, ms: ms, node: initNode, at: offsetOf(c, p: p, ms: ms, node: initNode), src: t, target: alias, wrong: Mismatch.expectedGot, errs: errs) 'unfit'
@@ -1754,6 +1756,7 @@ function checkAssign(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 	let placeBrand = brandOf(c, p: p, ms: ms, e: targetNode)
 	let value = checkExpecting(c, p: p, ms: ms, e: valueNode, want: target, errs: errs, brand: placeBrand)
 	if value == ast.noType then return
+	if k == ast.NodeKind.nameExpr and not deferredField then noteStore(c, p: p, ms: ms, target: targetNode, value: valueNode)
 	let at = ms.tree().nameExprStart(targetNode) if deferredField else placeOffset(c, p: p, ms: ms, place: targetNode)
 	let held = k == ast.NodeKind.nameExpr and not namesAssignable(c, node: targetNode)
 	var misfits = diag.ErrorList.create(0)
@@ -1766,6 +1769,18 @@ function checkAssign(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 		errs.append(misfits)
 	end 'reported'
 end 'checkAssign'
+
+// noteStore records that an assignment to the name target stores value in its variable (VarStores), and where a
+// closure's capture is the target, in each variable it is captured from, which the closure may write when it is called.
+function noteStore(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, target ast.NodeID, value ast.NodeID)
+	let name = nameInfoOf(c.typing, node: target).clone()
+	if name.kind != ast.NameKind.nameLocal or not ast.lendsPlace(ms.types, reads: p.types, t: c.typing.localAt(name.local as Count).ty) then return
+	var local = name.local
+	while local != ast.noLocal 'captures'
+		c.varStores.note(local, value: value)
+		local = capturedFrom(c, inner: local)
+	end 'captures'
+end 'noteStore'
 
 // refusesConstantTarget refuses the assignment s to targetNode, typed already, where that is a name of a constant or a static
 // let, however the static's type is written before it, and is whether it did.
@@ -1917,28 +1932,37 @@ function checkReturn(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 		return
 	end 'inferred'
 	// A closure's return has the closure as c.fn, which returns no borrowed place.
-	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.fn).result == ast.ResultConv.resultBorrowed then c.lentReturns.push(LentReturn.make(c.fn, value: value))
+	let lends = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.fn).result == ast.ResultConv.resultBorrowed
+	if lends then c.lentReturns.push(LentReturn.make(c.fn, value: value))
 	let retBrand = heldBrand(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.fn).retBrand)
-	let t = checkExpecting(c, p: p, ms: ms, e: value, want: ret, errs: errs, brand: retBrand)
-	if t == ast.noType then return
-	if refusesRefusedConstant(c, p: p, ms: ms, node: value, at: offsetOf(c, p: p, ms: ms, node: s), src: t, target: ret, errs: errs) then return
+	let t = checkExpecting(c, p: p, ms: ms, e: value, want: ret, errs: errs, brand: retBrand, returned: lends)
+	_ = returnedAs(c, p: p, ms: ms, node: value, at: offsetOf(c, p: p, ms: ms, node: s), t: t, errs: errs)
+end 'checkReturn'
+
+// returnedAs is the type of the value of node, of type t, once a return of the function being checked gives it: the declared
+// type, which it is converted to at node, none for a value that never comes, or noType after it refused at at one that goes
+// to no value of the declared type. A return whose branches are each returned by themselves asks it of each of them
+// (expectedGiven), and then of the whole.
+function returnedAs(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, at diag.U32, t ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
+	if t == ast.noType or t == p.builtins.neverTy then return t
+	let ret = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.fn).retTy
+	if refusesRefusedConstant(c, p: p, ms: ms, node: node, at: at, src: t, target: ret, errs: errs) then return ast.noType
 	if convertsInteger(p, ms: ms, src: t, dst: ret, targetReads: c.reads) or convertsFloat(p, ms: ms, src: t, dst: ret) 'converts'
-		setOperand(c, node: s, operand: t)
-		return
+		c.typing.returnedNumbers.insert(node as Count, value: operationOver(t))
+		return ret
 	end 'converts'
 	if typeHasKind(p, ms: ms, t: t, kind: ast.TypeKind.funcTy) and typeHasKind(p, ms: ms, t: ret, kind: ast.TypeKind.funcTy) 'function'
 		// A return re-brands a function value of the right shape, as in maxon.
-		if not shapeFits(p, ms: ms, src: t, dst: ret, targetReads: c.reads) 'shape'
-			let names = clashNames(c, p: p, ms: ms, a: ret, b: t)
-			failAt(c, p: p, ms: ms, node: s, code: diag.errTypeMismatch, msg: diag.functionShapeReturned(names.first, got: names.second), errs: errs)
-		end 'shape'
-		return
+		if shapeFits(p, ms: ms, src: t, dst: ret, targetReads: c.reads) then return ret
+		let names = clashNames(c, p: p, ms: ms, a: ret, b: t)
+		checkFail(c.modID, off: at, code: diag.errTypeMismatch, msg: diag.functionShapeReturned(names.first, got: names.second), errs: errs)
+		return ast.noType
 	end 'function'
-	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.fn).result == ast.ResultConv.resultBorrowed and lendsContents(p, ms: ms, t: t, want: ret) 'contents'
-		return
-	end 'contents'
-	_ = coerce(c, p: p, ms: ms, node: value, at: offsetOf(c, p: p, ms: ms, node: s), src: t, target: ret, wrong: Mismatch.returned, errs: errs, brand: retBrand)
-end 'checkReturn'
+	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.fn)
+	if entry.result == ast.ResultConv.resultBorrowed and lendsContents(p, ms: ms, t: t, want: ret) then return ret
+	let brand = heldBrand(entry.retBrand)
+	return ret if coerce(c, p: p, ms: ms, node: node, at: at, src: t, target: ret, wrong: Mismatch.returned, errs: errs, brand: brand) else ast.noType
+end 'returnedAs'
 
 // inferReturned types value, which the return s of a closure that names no result gives, and with it the result. A value that
 // goes where the closure's hint says, and joins nothing there, is converted to it as to a stated result.

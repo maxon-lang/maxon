@@ -176,11 +176,73 @@ literal is made.
 
 `returns borrowed T` gives the caller a place inside what it lent the function, rather than a value the caller owns.
 Every `return` names a place rooted in a `let` or `mutates` parameter or in `self`: a field or an element at any
-depth, or the result of another such call. A local, a value made in the function or a `consumes` parameter is
-**E3926**. A method with a read-only receiver lends a place the caller may change only if the caller may change the
-receiver and no `return` of the method reaches its place through a `let` field; a `mutates self` method lends a place
-to be changed. A string literal, a cast, a conditional and a `try` that gives a value on a failure give what is only
-read, so a `mutates self` method returns none of them (**E3926**).
+depth, or the result of another such call. A value made in the function or a `consumes` parameter is **E3926**, and so
+is a local but where it stands for a place the caller lent (below). A method with a read-only
+receiver lends a place the caller may change only if the caller may change the receiver and no `return` of the method
+reaches its place through a `let` field; a `mutates self` method lends a place to be changed. A string literal, a cast
+and a `try` that gives a value on a failure give what is only read, so a `mutates self` method returns none of them
+(**E3926**).
+
+A conditional or a `match` that a `return` gives is a `return` of each of its branches, nested ones too, and each
+branch is held to these rules by itself: it is converted to the result type by itself, so the branches need no common
+type, a value made in it is **E3926** there, and a branch that panics or throws gives nothing. Anywhere else, such as a
+`let`'s initializer or an argument, a conditional or a `match` moves the value of the branch it takes. A `try` that
+gives a value on a failure makes a conditional or a `match` inside it one value, which is **E3926**: write the
+conditional or the `match` outside the `try`, and give each branch that can fail a `try` of its own.
+
+```maxon
+typealias Names = Array with String
+
+function either(names Names, first bool) returns borrowed String
+	return (try names.get(0) otherwise panic("empty")) if first else (try names.get(1) otherwise panic("short"))
+end 'either'
+
+function main() returns ExitCode
+	let names = ["alpha", "beta"] as Names
+	print("{either(names, first: false)}\n") // beta
+	return 0
+end 'main'
+```
+
+A local stands for a place the caller lent, and is returned where that place could be:
+
+- a `let` bound to a borrowed result, for what lends it;
+- the variable of a `for`, for an element of what the loop walks, where the element lies there;
+- a `var` bound to a borrowed result, for its initializer and every value stored in it.
+
+A cursor, a view, or a record that only borrows, such as one that holds a view, stands for what it borrows: a place it
+gives may be returned though the cursor is a local, but not inside a result that holds the cursor itself.
+
+```maxon
+typealias Names = Array with String
+
+function longest(names Names) returns borrowed String
+	var best = try names.get(0) otherwise panic("empty")
+	for i in 1 upto names.count() 'each'
+		if names.get(i).byteLength() > best.byteLength() then best = names.get(i)
+	end 'each'
+	return best
+end 'longest'
+
+function main() returns ExitCode
+	let names = ["a", "three", "bc"] as Names
+	print("{longest(names)}\n") // three
+	return 0
+end 'main'
+```
+
+Returning any other local is **E3926**, whose message says what to write. A local that holds a copy of what was lent is
+the function's own, whatever it is bound to: an interface value, an `ArrayView`, a scalar, a value of a type parameter's
+type, or a tuple that holds an interface value, a view or a value of a type parameter's type. So is the variable of a
+`for mutates`, and so is every local in a method that lends a place to be changed: return the call itself, or the element
+where it lies, by its index.
+
+A tuple that a call lends holds each item as its lender does, so a function returns such a tuple, or an item of it
+(`return pair(b).0`). A view in it is the exception: the tuple holds a copy of the view's words, which ends with the
+function that called, so returning it is **E3926** (`return two(v).0`), also after it has been passed to a call that
+lends it back, and so is an item of a type parameter's type, which may be a view. So is the view that a call makes of a
+whole array it is passed, and lends back. Return the view from where it lies, or declare `returns T`, which gives a
+view of its own.
 
 A binding of a `match` that does not consume its subject owns nothing, it stands for a part of the subject. So it, a
 field of it or an element of it is returned where a place of the subject could be, however deep the matches nest. A
@@ -256,8 +318,9 @@ The contents of a [frozen value](#frozen-values) selected from a lent place are 
 
 The caller's place borrows only what the function may return a place of, which the compiler reads from the function's
 body: `s.trim(chars)` borrows `s` and not `chars`, so `chars` may be a temporary, or change while the result is used.
-Through an interface or a type parameter, and where a `return` cannot be followed (a place in a view that is held in a
-`var`, say), the result borrows every argument that could hold it. A function whose body starts to return a place in
+Where branches or the values stored in a `var` lie in different parameters, the result borrows each of those. Through an
+interface or a type parameter, and where a `return` cannot be followed (a place in a view that a destructuring declares,
+say), the result borrows every argument that could hold it. A function whose body starts to return a place in
 another of its parameters can so make a caller of it fail to compile. A result that holds a borrow, such as an iterator,
 is judged by the signature, and borrows every argument that could hold it, whatever the body does.
 

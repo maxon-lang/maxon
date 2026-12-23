@@ -581,7 +581,7 @@ function visitStmt(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState,
 		return
 	end 'whileStmt'
 	if k == ast.NodeKind.matchStmt 'matchStmt'
-		_ = lowerMatch(l, p: p, ms: ms, core: ast.matchStmtMatch(p.moduleAt(l.mi).tree, id: s), resultType: ast.noType)
+		_ = lowerMatch(l, p: p, ms: ms, core: ast.matchStmtMatch(p.moduleAt(l.mi).tree, id: s), gives: ArmsGive.nothing)
 		return
 	end 'matchStmt'
 	if k == ast.NodeKind.returnStmt 'returnStmt'
@@ -746,6 +746,62 @@ function visitReturnStmt(mutates l Lowerer, p ast.Project, mutates ms ast.Module
 		l.cur = l.b.newBlock()
 		return
 	end 'none'
+	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: l.fn).result == ast.ResultConv.resultBorrowed 'lent'
+		lowerLentReturn(l, p: p, ms: ms, s: s, e: value)
+		return
+	end 'lent'
+	returnValue(l, p: p, ms: ms, s: s, value: value)
+end 'visitReturnStmt'
+
+// lowerLentReturn lowers the return s of e in a function that returns a borrowed place, where e is the return's operand or
+// a branch of one (ast.returnedForm). Each branch returns what it gives by the path a return of that alone takes, so
+// nothing joins the branches, and each way out drops what the scopes around it hold. The scopes it opens are the ones that
+// the ownership pass does (check.lentReturnOwn).
+function lowerLentReturn(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, e ast.NodeID)
+	match ast.returnedForm(p.moduleAt(l.mi).tree, typing: p.typingAt(l.mi), e: e) 'form'
+		value then returnValue(l, p: p, ms: ms, s: s, value: e)
+		never then _ = lowerExpr(l, p: p, ms: ms, e: e)
+		conditional then returnBranches(l, p: p, ms: ms, s: s, e: e)
+		matched(core) then _ = lowerMatch(l, p: p, ms: ms, core: core, gives: ArmsGive.returned(s))
+		tried then _ = lowerThrough(l, p: p, ms: ms, t: e, gives: Covered.coveredReturn(s))
+		rebranded(inner) then lowerLentReturn(l, p: p, ms: ms, s: s, e: inner)
+	end 'form'
+end 'lowerLentReturn'
+
+// returnBranches is lowerLentReturn of the conditional e: the 'if' whose either side returns.
+function returnBranches(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, e ast.NodeID)
+	let first = l.b.newBlock()
+	let second = l.b.newBlock()
+	let cond = condition(l, p: p, ms: ms, e: ast.condExprCond(p.moduleAt(l.mi).tree, id: e))
+	branch(l, cond: cond, ifTrue: first, ifFalse: second, next: first)
+	returnBranch(l, p: p, ms: ms, s: s, e: ast.condExprThen(p.moduleAt(l.mi).tree, id: e))
+	l.cur = second
+	returnBranch(l, p: p, ms: ms, s: s, e: ast.condExprElse(p.moduleAt(l.mi).tree, id: e))
+end 'returnBranches'
+
+// returnBranch is lowerLentReturn of a side of a conditional, in a block of its own, which owns what holds the fallback of
+// a lent try there, and the scope of the statement in it.
+function returnBranch(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, e ast.NodeID)
+	let around = placeWritten(l, p: p, node: e)
+	pushScope(l, block: true)
+	pushScope(l, block: false)
+	lowerLentReturn(l, p: p, ms: ms, s: s, e: e)
+	popScope(l, p: p, ms: ms)
+	popScope(l, p: p, ms: ms)
+	l.b.pos = around
+end 'returnBranch'
+
+// lowerReturned lowers value, which the return s gives: the return's operand, or a branch of it, which is converted to the
+// operand's type first, as the conditional or the match around it would convert it.
+function lowerReturned(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, value ast.NodeID) returns Reg
+	if convertsAtReturn(p, module: l.module, node: value) then return convertReturned(l, p: p, ms: ms, s: s, value: value)
+	let operand = ast.returnStmtValue(p.moduleAt(l.mi).tree, id: s)
+	if value == operand then return lowerExpr(l, p: p, ms: ms, e: value)
+	return lowerConverted(l, p: p, ms: ms, e: value, target: exprType(p, module: l.module, node: operand))
+end 'lowerReturned'
+
+// returnValue returns value, which the return s gives (lowerReturned), from the function.
+function returnValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, value ast.NodeID)
 	if l.lentElements > 0 'lentTuple'
 		let area = lentTuple(l, p: p, ms: ms, value: value)
 		leaveReturn(l, p: p, ms: ms, value: Option.some(area), storeSlot: true)
@@ -771,20 +827,17 @@ function visitReturnStmt(mutates l Lowerer, p ast.Project, mutates ms ast.Module
 		returnPlaced(l, p: p, ms: ms, s: s, value: value)
 		return
 	end 'inPlace' else 'some'
-		v = lowerExpr(l, p: p, ms: ms, e: value)
+		v = lowerReturned(l, p: p, ms: ms, s: s, value: value)
 		if l.b.f.lendsResult 'lent'
-			let have = appliedTypeOf(l, p: p, ms: ms, node: value)
+			let have = appliedTypeOf(l, p: p, ms: ms, node: ast.returnStmtValue(p.moduleAt(l.mi).tree, id: s))
 			let declared = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: l.fn).retTy
 			let want = applyType(l, p: p, ms: ms, t: declared)
 			v = contentsLent(l, p: p, ms: ms, e: value, v: v, have: have, want: want)
 		end 'lent'
-		if convertsAtReturn(p, module: l.module, node: s) 'converts'
-			v = convertReturned(l, p: p, ms: ms, s: s, value: value, v: v)
-		end 'converts'
 	end 'some'
 	leaveReturn(l, p: p, ms: ms, value: Option.some(v), storeSlot: true)
 	l.cur = l.b.newBlock()
-end 'visitReturnStmt'
+end 'returnValue'
 
 // returnPlaced returns value, what the return s gives, from a function whose result is held in place (resultWords): its
 // words go to the area the caller passed, every caller passing one, and the function returns the area. A literal of the
@@ -792,12 +845,10 @@ end 'visitReturnStmt'
 // words are written before the scopes end, whose drops may free the box they are read from.
 function returnPlaced(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, value ast.NodeID)
 	let area = paramReg(l, index: table.predecessor(l.b.f.paramCount), kind: IrKind.kindScalar)
-	let converts = convertsAtReturn(p, module: l.module, node: s)
-	if not converts and placesLiteral(l, p: p, ms: ms, e: value) 'literal'
+	if placesLiteral(l, p: p, ms: ms, e: value) 'literal'
 		writeLiteral(l, p: p, ms: ms, e: value, area: area)
 	end 'literal' else 'made'
-		var v = lowerExpr(l, p: p, ms: ms, e: value)
-		if converts then v = convertReturned(l, p: p, ms: ms, s: s, value: value, v: v)
+		let v = lowerReturned(l, p: p, ms: ms, s: s, value: value)
 		copyWords(l, dst: area, src: v, words: l.resultWords)
 	end 'made'
 	leaveReturn(l, p: p, ms: ms, value: Option.some(area), storeSlot: false)
@@ -840,9 +891,11 @@ function lentTuple(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState,
 	return area
 end 'lentTuple'
 
-// convertReturned converts the value of a return to the declared type of the function as the cast 'value as T' does.
-function convertReturned(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, value ast.NodeID, v Reg) returns Reg
-	let fails = arithInfoAt(p, module: l.module, node: s).fails
+// convertReturned lowers value, a number that the return s gives (lowerReturned), and converts it to the declared type of
+// the function as the cast 'value as T' does.
+function convertReturned(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, value ast.NodeID) returns Reg
+	let v = lowerExpr(l, p: p, ms: ms, e: value)
+	let fails = p.typingAt(l.mi).returnedNumbers.expect(value as Count, what: "returned number").fails
 	let target = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: l.fn).retTy
 	if ast.typeKind(ms.types, reads: p.types, t: target) == ast.TypeKind.floatRange 'float'
 		return floatConverted(l, p: p, ms: ms, v: v, e: value, target: target, fails: fails, at: s)

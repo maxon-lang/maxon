@@ -167,7 +167,10 @@ included; only two different aliases are `E3005`. An arithmetic operator or a co
 be negative with one whose type may pass i64.max computes in the unsigned word, and is `E3005` unless the range analysis
 proves the first not negative where the operation runs, by the conditions that guard it: `left + first` of a `Count` and
 `let first = column - top if column > top else 0` is accepted, as maxon accepts it. The branches of a conditional or a `match` with no type to
-take give their alias when both are of it, or one is and holds the other, and otherwise a range that holds both. A
+take give their alias when both are of it, or one is and holds the other, and otherwise a range that holds both. Where
+one is a float, that range is a float range that holds what each may give, an integer range among them
+(`check.spanningFloat`), so the value goes to any float alias that holds them all with no cast; two constants give
+`FullRangeFloat`, and a `var`, a collection or a type argument that starts from such a value takes any float. A
 `try` is that of the call when its fallback is a literal, as in maxon, where a literal outside the alias of the call's
 result is `E3005` (`try score() otherwise 101` of an `int(0 to 100)`); any other fallback of an integer joins with the
 result as a conditional's branch does.
@@ -736,7 +739,8 @@ type-parameter type has one owner; every other access is a borrow that cannot ou
   earlier pass, or an earlier run of the condition, moved, as a move in the body does; a body that leaves by `break` on
   every path runs it once. A scalar is copied and never
   moves, and a fresh value (a call, a literal) needs no move. A conditional's or a match's value is always a fresh
-  one, so a place in a branch is moved even where the whole expression is only borrowed.
+  one, so a place in a branch is moved even where the whole expression is only borrowed, except where a function that
+  returns a borrowed place returns the conditional or the match: that `return` is one of each branch (below).
 - **Moving fields out.** A field of an owned value (a local, a `consumes` parameter, `consumes self`, or `self` in a
   destructor) is moved out like a whole one, at any depth through fields (`a.b.c`). The local is then partly moved: a fact
   about it lists the fields that are gone. Using it as a whole, and moving or reading a field that overlaps a gone one,
@@ -784,17 +788,31 @@ type-parameter type has one owner; every other access is a borrow that cannot ou
   Every `return` of such a function names a place in what the caller lent it: a `let` or `mutates` parameter or a `self`
   that is not `consumes`, a field or an element of one at any depth, or a call of another such function whose lenders,
   those it may return a place of, are such places (a scalar argument lends nothing to a place that is not a scalar, and
-  a place lent from a view, of any element type, lies in what the view borrows, which must then be such a place; a
-  built-in's lend lies in its receiver alone, so its index lends nothing). The place may be a frozen value
+  a place lent from a view or a cursor, which holds a borrow and owns nothing, lies in what it borrows, which must then
+  be such a place; a built-in's lend lies in its receiver alone, so its index lends nothing). The place may be a frozen value
   that holds a `T` (`frozen with T`, at any depth): the function returns its contents, a read-only place rooted where
   the frozen value lies, as a `let` parameter and a `let` receiver read the contents of a frozen value they are given
   (one rule: `check.lendsContents`, and `ir.contentsLent` in lowering, the word `rt.frozen.get` gives). A binding of a
   `match` that does not consume its subject owns nothing, it stands for a part of the subject, so it, a field of it or an
   element of it is returned exactly where a place of the subject could be, however deep the matches nest: `some(w) then
   return w.name` is legal where the subject is a field of `self` or a `let` or `mutates` parameter, and `E3926` where it is
-  a local. A local, the variable of a for, a binding of `match consumes`, a value made in the function (a call, a literal,
-  a string with parts, a conditional), a `consumes` or `sets` parameter, and a place that would be boxed to be an interface
-  it returns are `E3926`. A `mutates self` method lends through a binding only where the binding is written `mutates`, and
+  a local that owns its value. A `return` of a conditional or a `match` expression is a `return` of each of its branches,
+  nested ones too (`ast.returnedForm`, which the law, the summary of what a result lies in and the lowering ask): `return
+  a if c else b` is judged and lowered as two returns, a value made in a branch is `E3926` at that branch, and a branch
+  that panics or throws gives nothing. Each branch is converted to the declared result by itself, and refused at the
+  branch where it cannot be, so the branches need no common type. A conditional or a `match` inside a `try` that gives a
+  value on a failure, as its operand or its fallback, is one value and no `return` of each branch (`E3926`): it is
+  written outside the `try`, and each branch that can fail has a `try` of its own. A local is followed to what it stands for (`check.standingOf`): a `let` bound to a
+  borrowed result to its initializer, the variable of a `for` to an element of what the loop walks, where the element
+  lies there, and a `var` bound to a borrowed result to its initializer and every value stored in it. A value that holds
+  a borrow and owns nothing, a view, a cursor or a record of them, stands for what it borrows, so a place it lends is
+  returned though a local holds it, unless the result holds the value itself, as a tuple with a cursor in it does. Any
+  other local is the function's own: a copy in the frame (`ast.lentCopied`: an interface value, a value of a type
+  parameter's type, a tuple that holds one of these or a view), a view or a scalar held in a local, the variable of a
+  `for mutates`, a name that a destructuring declares, and every local in a method that lends a place to be changed. So
+  is a binding of `match consumes`, a value made in the function (a call's own result, a record, a String with parts), a
+  `consumes` or `sets` parameter, and a place that would be boxed to be an interface it returns. Each is `E3926`, whose
+  message says what to write. A `mutates self` method lends through a binding only where the binding is written `mutates`, and
   lends what lies behind the payload, a field or an element of it; the payload itself only where its type names no type
   parameter and is held in place (`E3926`: a union may hold any other payload in a form with no place of the payload's
   type, a tagged word or a niche). A miss inside, such as an index out of range, traps as it does anywhere. It may be a
@@ -827,16 +845,16 @@ type-parameter type has one owner; every other access is a borrow that cannot ou
   with the function's other facts (`ast.lendsFrom`, `check/lentplaces.maxon`), so the result borrows those of the
   arguments given to its `let` and `mutates` parameters, the receiver among them, for as long as the caller uses it.
   Where no body decides (a call through a bound or an interface value) or the proof cannot follow a `return` (a view
-  held in a `var`, or taken from a destructuring or a `for` variable), it borrows each of them, as a
+  taken from a destructuring), it borrows each of them, as a
   `let` projection in Hylo borrows its `let` arguments. The body decides for a returned place alone: a value that holds
   a borrow, an error, what a call may store in a `mutates` argument and what the coroutine of an `async` call holds are
   judged by the signature. Everywhere a place is held (an argument while later ones are evaluated, an operand, a for
   over it, a match binding of it) the result holds each of those, and an argument passed `mutates`, `consumes` or `sets`
   beside it that overlaps one is `E3186`. A built-in that lends borrows its receiver alone, so `v.get(i)` of a view
   borrows nothing of `i`. A scalar
-  argument lends nothing to a result that is not a scalar. A view is no scalar: it lends, and a result lent from it lies in
-  what the view borrows (`check.standsForBorrows`; a view that the call lends may be the argument's own words, which lie in
-  the argument), which a managed result then holds, so
+  argument lends nothing to a result that is not a scalar. A view or a cursor is no scalar: it lends, and a result lent from
+  it lies in what it borrows (`check.standsForBorrows`; one that the call lends may be the argument's own words, which lie
+  in the argument, as does a scalar that a record gives at its address), which a managed result then holds, so
   `firstOf(names.slice(0, endIndex: 1))` holds `names` and a change of `names` while the result is used is `E3186`, and a
   scalar is read as a value and holds nothing after the read. A
   value that holds a borrow, made in the statement and held there (an argument while later ones are evaluated), holds what
@@ -886,9 +904,9 @@ type-parameter type has one owner; every other access is a borrow that cannot ou
   a place that another `mutates self` method lends is one (`h.inner().first().n = 7`), and so is an element of a
   collection that lies in `self` (`self.cells.get(0)`). A `let` field or frozen contents selected from a place that
   another method lends are refused the same way. A place lent to be changed is changed at its address, so a String
-  literal, a cast or a conditional of
-  function values, a copy of a reference, and a try that gives a value on a failure are none (`E3926`); a try that leaves on a
-  failure gives the place it lends. The place is of the declared result's type, held alike and with its range
+  literal, a cast of a
+  function value, a copy of a reference, and a try that gives a value on a failure are none (`E3926`), returned alone or
+  by a branch of a conditional or a `match`; a try that leaves on a failure gives the place it lends. The place is of the declared result's type, held alike and with its range
   (`check.writableAs`, `check.requireLentAsDeclared`): one that the return would convert, or a subtype's that it would
   widen, is `E3926`, which names both types, and the fix is to declare the result with the place's type. No tuple is lent
   to be changed (`ast.lendsTupleToChange`), since a tuple is lent as a box of borrows, which are read-only: a `mutates
@@ -1866,7 +1884,11 @@ end 'main'
   too. An element that `get`, `first`, `last` or `for` lends out of an array or a view, and a match's payload, are read where
   they lie, and the variable of a `for mutates` or of a
   `parallel` loop is the element itself, as a `mutates` match binding is the payload, which a write through it changes. A tuple in a lent tuple, which another call lends (`return (turned(p), n)`), has an area of its own inside the
-  caller's (`maxon-bin/ir/lenttuples.maxon`), which the function fills too, at every depth. A record literal of lent places is
+  caller's (`maxon-bin/ir/lenttuples.maxon`), which the function fills too, at every depth. A view's words in such an area are
+  a copy that ends with the function that called (`ast.copiedInTuple`), so that function does not return the view as a borrowed
+  place (`E3926`), nor what another call lends from those words, and the same holds of an item of a type parameter's type,
+  which may be a view; every other item is the lender's own word, and is returned. The
+  view that a call makes of a whole array it passes (`ast.lendsAsView`) is such a copy too. A record literal of lent places is
   not lent: a borrowed record is one a parameter holds.
 
 A value that must be ended in one of several ways (a transaction that commits or rolls back, a socket, a reply token) is

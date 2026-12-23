@@ -1,5 +1,13 @@
-// lowerMatch lowers a match, as a statement when resultType is none and as an expression of that type otherwise.
-function lowerMatch(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, core ast.NodeID, resultType ast.TypeID) returns Reg
+// ArmsGive is what the arms of a match give a value to: nothing, for a match statement, the value of a match expression of
+// the type ty, or the return s of a function that returns a borrowed place, which every arm makes for itself.
+union ArmsGive
+	nothing
+	value(ty ast.TypeID)
+	returned(s ast.NodeID)
+end 'ArmsGive'
+
+// lowerMatch lowers a match whose arms give their values as gives says, and is the match's value where it has one.
+function lowerMatch(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, core ast.NodeID, gives ArmsGive) returns Reg
 	let subjectNode = ast.matchCoreSubject(p.moduleAt(l.mi).tree, id: core)
 	let st = boundContent(p, ms: ms, t: exprType(p, module: l.module, node: subjectNode), params: l.bindParams, args: l.bindArgs)
 	// A `Self` of an extension of the integers is compared as the comparison of one is: in the word of the instance, whose
@@ -21,13 +29,14 @@ function lowerMatch(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState
 	popPending(l, n: mark)
 	let join = l.b.newBlock()
 	// The join of a match expression reads the value its arms give, so no break goes there.
-	pushJumps(l, node: core, brk: join if resultType == ast.noType else noBlock, cont: noBlock)
-	var hasResult = false
-	var result = 0 as Count
-	if resultType != ast.noType 'valued'
-		hasResult = true
-		result = l.b.f.newSlot(kindOf(l, p: p, ms: ms, t: resultType))
-	end 'valued'
+	var brk = noBlock
+	var result = noSlot
+	match gives 'gives'
+		nothing then brk = join
+		value(ty) then result = indexOf(l.b.f.newSlot(kindOf(l, p: p, ms: ms, t: ty)))
+		returned then break
+	end 'gives'
+	pushJumps(l, node: core, brk: brk, cont: noBlock)
 	let takesApart = ast.matchCoreConsumes(p.moduleAt(l.mi).tree, id: core)
 	let armsRef = ast.matchCoreArmsRef(p.moduleAt(l.mi).tree, id: core)
 	// carried is the body of the next arm, once the arm before it falls through into it.
@@ -79,10 +88,15 @@ function lowerMatch(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState
 		if form == ast.ArmKind.armThen 'then'
 			lowerStmt(l, p: p, ms: ms, s: ast.matchArmAction(p.moduleAt(l.mi).tree, id: arm))
 		end 'then' else if form == ast.ArmKind.armGives 'gives'
+			let value = ast.matchArmValue(p.moduleAt(l.mi).tree, id: arm)
 			// The value's conversion and drops are its line's, as a then arm's are its statement's.
-			let around = placeWritten(l, p: p, node: ast.matchArmValue(p.moduleAt(l.mi).tree, id: arm))
+			let around = placeWritten(l, p: p, node: value)
 			pushScope(l, block: false)
-			storeConverted(l, p: p, ms: ms, slot: result, e: ast.matchArmValue(p.moduleAt(l.mi).tree, id: arm), target: resultType)
+			match gives 'given'
+				nothing panic("lower: an arm of a match statement gives a value")
+				value(ty) then storeConverted(l, p: p, ms: ms, slot: slotIndex(result), e: value, target: ty)
+				returned(s) then lowerLentReturn(l, p: p, ms: ms, s: s, e: value)
+			end 'given'
 			popScope(l, p: p, ms: ms)
 			l.b.pos = around
 		end 'gives' else if form == ast.ArmKind.armPanic 'panics'
@@ -105,8 +119,8 @@ function lowerMatch(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState
 	if not l.b.terminated(l.cur) then l.b.terminate(l.cur, t: newTrap())
 	popJumps(l)
 	l.cur = join
-	if not hasResult then return konst(l, value: 0 as Word)
-	return fetch(l, slot: result)
+	if result == noSlot then return konst(l, value: 0 as Word)
+	return fetch(l, slot: slotIndex(result))
 end 'lowerMatch'
 
 // closedSubject is whether a match on a value of type st that has no default arm names every value st can hold, which the

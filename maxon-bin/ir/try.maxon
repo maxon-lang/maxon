@@ -603,12 +603,14 @@ function lentTry(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e
 end 'lentTry'
 
 // Covered is what lowerThrough gives of the expression a try covers: its value; the place a call takes by address
-// (address), which may be a slot of this frame that holds a byte of an array until the call returns; or the place a
-// function lends by address (wordPlace), which outlives the frame and so is never such a slot.
-enum Covered
+// (address), which may be a slot of this frame that holds a byte of an array until the call returns; the place a
+// function lends by address (wordPlace), which outlives the frame and so is never such a slot; or nothing, where each
+// branch of the expression makes the return s (lowerLentReturn).
+union Covered
 	coveredValue
 	coveredPlace
 	coveredLent
+	coveredReturn(s ast.NodeID)
 end 'Covered'
 
 // lowerThrough lowers a try whose value is its expression's, which passes a failure on or leaves the try with a
@@ -748,11 +750,13 @@ end 'lowerLeavingHandler'
 // coveredBy is what gives says of the expression the try t covers.
 function coveredBy(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.NodeID, gives Covered) returns Reg
 	let covered = ast.tryExprE(p.moduleAt(l.mi).tree, id: t)
-	return match gives 'gives'
-		coveredValue gives lowerExpr(l, p: p, ms: ms, e: covered)
-		coveredPlace gives address(l, p: p, ms: ms, e: covered)
-		coveredLent gives wordPlace(l, p: p, ms: ms, e: covered)
+	match gives 'gives'
+		coveredValue then return lowerExpr(l, p: p, ms: ms, e: covered)
+		coveredPlace then return address(l, p: p, ms: ms, e: covered)
+		coveredLent then return wordPlace(l, p: p, ms: ms, e: covered)
+		coveredReturn(s) then lowerLentReturn(l, p: p, ms: ms, s: s, e: covered)
 	end 'gives'
+	return noReg
 end 'coveredBy'
 
 // TrySaved is what code that runs after a failure sets aside: the values in flight where the failure happened, how many of

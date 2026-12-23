@@ -1,17 +1,19 @@
 // What the borrowed result of each function of a module lies in (ast.CallFacts.lentFrom, ast.lendsFrom): the positions of
 // what a call passes that some return of the function may give a place of. A return is followed as placeBases follows a
-// place, and through a view to what the view borrows, and one it cannot follow lies in every position. The walk runs before
+// place, through a view or a cursor to what it borrows, and through a local to what it stands for (standingOf), and one it
+// cannot follow lies in every position. The walk runs before
 // the ownership pass of any function, so it asks nothing that the pass finds: in particular it never judges a default
 // (defaultLends), whose judgement is kept, so it would be kept from facts that are not final.
 
 // LentFound is what the walk of one return finds: the positions the place may lie in, and every where it lies in what the
-// walk cannot follow, which is every position.
+// walk cannot follow, which is every position. followed are the locals the walk has gone through.
 type LentFound
 	var positions as ast.LentPositions
 	var every as bool
+	var followed as Followed
 
 	static function new() returns LentFound
-		return LentFound{positions: ast.LentPositions.create(0), every: false}
+		return LentFound{positions: ast.LentPositions.create(0), every: false, followed: Followed.new()}
 	end 'new'
 end 'LentFound'
 
@@ -37,7 +39,7 @@ function decideLentPlaces(mutates o Ownership, p ast.Project, mutates ms ast.Mod
 		for r in returned 'each'
 			o.fn = r.fn
 			var found = LentFound.new()
-			returnedPositions(o, p: p, ms: ms, value: r.value, found: found)
+			returnedPositions(o, p: p, ms: ms, e: r.value, found: found)
 			if noteLent(o, p: p, ms: ms, f: r.fn, found: found) then grew = true
 		end 'each'
 	end 'passes'
@@ -95,11 +97,18 @@ function passedByCaller(entry ast.LocalEntry) returns bool
 	return entry.isSelf or (entry.isParam and not entry.isLazy)
 end 'passedByCaller'
 
-// returnedPositions adds what value, which a return gives, lies in, as returnStmtOwn judges it: a tuple is lent element by
-// element, and what an element that is no place borrows is not followed.
-function returnedPositions(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, value ast.NodeID, mutates found LentFound)
+// returnedPositions adds what a return of the operand e lies in: what each value it may give does.
+function returnedPositions(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, mutates found LentFound)
+	for value in ast.returnedValues(ms.tree(), typing: o.c.typing, e: e) 'values'
+		returnedValuePositions(o, p: p, ms: ms, value: value, found: found)
+	end 'values'
+end 'returnedPositions'
+
+// returnedValuePositions adds what value, which a return gives, lies in, as lentValueOwn judges it: a tuple is lent element
+// by element, and what an element that is no place borrows is not followed.
+function returnedValuePositions(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, value ast.NodeID, mutates found LentFound)
 	if ms.tree().kindOf(value) != ast.NodeKind.tupleExpr 'place'
-		placePositions(o, p: p, ms: ms, e: value, found: found)
+		addressPositions(o, p: p, ms: ms, e: value, found: found)
 		return
 	end 'place'
 	let lit = try o.c.typing.structLits.get(value as Count) otherwise panic("check: the tuple at node {value} was not typed")
@@ -110,7 +119,14 @@ function returnedPositions(mutates o Ownership, p ast.Project, mutates ms ast.Mo
 			found.every = true
 		end 'borrows'
 	end 'elements'
-end 'returnedPositions'
+end 'returnedValuePositions'
+
+// addressPositions adds what e lies in where its address is what is returned or lent on, as requireAddressLent judges it: a
+// copy in the frame lies in nothing that the walk can follow.
+function addressPositions(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, mutates found LentFound)
+	if copiedHere(o, p: p, ms: ms, e: e) != 0 then found.every = true
+	placePositions(o, p: p, ms: ms, e: e, found: found)
+end 'addressPositions'
 
 // placePositions adds what the place of e lies in.
 function placePositions(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, mutates found LentFound)
@@ -127,21 +143,29 @@ end 'placePositions'
 // does. The default of an argument it leaves out lies in no position of this function.
 function lentCallPositions(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, mutates found LentFound)
 	let result = ownType(o, node: call)
+	let info = ownCall(o, node: call).clone()
 	for lender in lenders(o, p: p, ms: ms, call: call) 'lenders'
-		let view = standsForBorrows(o, p: p, ms: ms, result: result, lender: lender)
+		let view = standsForBorrows(o, p: p, ms: ms, info: info, result: result, lender: lender)
 		match lender 'lender'
-			written(value) then writtenPositions(o, p: p, ms: ms, e: value, view: view, found: found)
+			written(value) then argumentPlacePositions(o, p: p, ms: ms, call: call, e: value, view: view, found: found)
 			omitted(_, _) then break
 		end 'lender'
 	end 'lenders'
 end 'lentCallPositions'
+
+// argumentPlacePositions is lentCallPositions of the argument e that the call writes, as requireWrittenLent judges it.
+function argumentPlacePositions(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, e ast.NodeID, view bool, mutates found LentFound)
+	let info = ownCall(o, node: call).clone()
+	if lentFromCopy(o, p: p, ms: ms, info: info, result: ownType(o, node: call), e: e) then found.every = true
+	writtenPositions(o, p: p, ms: ms, e: e, view: view, found: found)
+end 'argumentPlacePositions'
 
 // writtenPositions is lentCallPositions of the argument e, which view says stands for what it borrows.
 function writtenPositions(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, view bool, mutates found LentFound)
 	if view 'view'
 		viewPositions(o, p: p, ms: ms, e: e, found: found)
 	end 'view' else 'place'
-		placePositions(o, p: p, ms: ms, e: e, found: found)
+		addressPositions(o, p: p, ms: ms, e: e, found: found)
 	end 'place'
 end 'writtenPositions'
 
@@ -153,50 +177,70 @@ function valuePositions(mutates o Ownership, p ast.Project, mutates ms ast.Modul
 		if not outlivesStatement(o, p: p, ms: ms, e: e) then found.every = true
 		return
 	end 'fresh'
-	let root = o.c.typing.localAt(path.root as Count).clone()
-	let subject = boundSubject(o.c.typing, root: root)
-	if subject != 0 'bound'
-		placePositions(o, p: p, ms: ms, e: subject, found: found)
-		return
-	end 'bound'
-	if not passedByCaller(root) 'local'
-		found.every = true
-		return
-	end 'local'
-	found.positions.push(lentPosition(o, p: p, ms: ms, root: root))
+	standingPositions(o, p: p, ms: ms, local: path.root, asked: Asked.place, found: found)
 end 'valuePositions'
 
-// viewPositions adds what e, a value that holds a borrow, borrows, as valueBorrows finds it in the pass: a parameter
-// borrows what the caller's argument does, a `let` what its initialiser gave, a name that a match binds what its subject
-// does, and a call's value what each argument of the call does, by the signature alone, since a value that holds a borrow
-// is judged by it. A name that a tuple is taken apart into is not followed to its element.
+// standingPositions adds what the local, which asked asks of, lies in or borrows, through what it stands for (standingOf).
+function standingPositions(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, local ast.LocalID, asked Asked, mutates found LentFound)
+	match standingOf(o, p: p, ms: ms, local: local, asked: asked) 'stands'
+		itself then rootPositions(o, p: p, ms: ms, local: local, found: found)
+		payload(subject) then writtenPositions(o, p: p, ms: ms, e: subject, view: asked == Asked.borrows, found: found)
+		element(source) then elementPositions(o, p: p, ms: ms, local: local, source: source, asked: asked, found: found)
+		given(values) then givenPositions(o, p: p, ms: ms, local: local, values: values, asked: asked, found: found)
+	end 'stands'
+end 'standingPositions'
+
+// rootPositions adds what a place in the local, or what its value borrows, lies in, where the local stands for itself: the
+// position the caller passes it at, and every one for a local of the function.
+function rootPositions(o Ownership, p ast.Project, ms ast.ModuleState, local ast.LocalID, mutates found LentFound)
+	let root = o.c.typing.localAt(local as Count).clone()
+	if passedByCaller(root) 'passed'
+		found.positions.push(lentPosition(o, p: p, ms: ms, root: root))
+	end 'passed' else 'local'
+		found.every = true
+	end 'local'
+end 'rootPositions'
+
+// givenPositions adds what the local, which asked asks of, takes from values, as requireGivenLent judges it.
+function givenPositions(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, local ast.LocalID, values ast.NodeIDList, asked Asked, mutates found LentFound)
+	if not found.followed.first(local, asked: asked) then return
+	for value in values 'values'
+		writtenPositions(o, p: p, ms: ms, e: value, view: asked == Asked.borrows, found: found)
+	end 'values'
+end 'givenPositions'
+
+// elementPositions adds what the local, which asked asks of and which is an element of source, takes from it, as
+// requireElementLent judges it.
+function elementPositions(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, local ast.LocalID, source ast.NodeID, asked Asked, mutates found LentFound)
+	if not found.followed.first(local, asked: asked) then return
+	if liesBesideBorrows(o, p: p, ms: ms, e: source, found: found) then placePositions(o, p: p, ms: ms, e: source, found: found)
+end 'elementPositions'
+
+// liesBesideBorrows adds what e borrows, where it holds a borrow, and is whether what is lent from e may lie in e itself too:
+// it does in a value that borrows nothing, and in one that owns storage beside its borrows.
+function liesBesideBorrows(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, mutates found LentFound) returns bool
+	let t = ownType(o, node: e)
+	if not holdsBorrowOf(o, p: p, ms: ms, t: t) then return true
+	viewPositions(o, p: p, ms: ms, e: e, found: found)
+	return ownsLendableOf(o, p: p, ms: ms, t: t)
+end 'liesBesideBorrows'
+
+// viewPositions adds what e, a value that holds a borrow, borrows, as valueBorrows finds it in the pass: a local borrows what
+// it stands for does (standingOf), which for a var is a superset of what the pass holds it to (requireHeldBy), a parameter
+// what the caller's argument does, and a call's value what each argument of the call does, by the signature alone, since a
+// value that holds a borrow is judged by it.
 function viewPositions(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, mutates found LentFound)
 	let n = placeThrough(o, ms: ms, e: e)
 	let path = pathOf(o, p: p, ms: ms, e: n)
 	if path.isPlace() 'named'
-		let root = o.c.typing.localAt(path.root as Count).clone()
-		let subject = boundSubject(o.c.typing, root: root)
-		if subject != 0 'bound'
-			viewPositions(o, p: p, ms: ms, e: subject, found: found)
-			return
-		end 'bound'
-		if passedByCaller(root) 'passed'
-			found.positions.push(lentPosition(o, p: p, ms: ms, root: root))
-			return
-		end 'passed'
-		let init = ast.letInit(ms.tree(), entry: root)
-		if init == 0 or o.c.elementLocals.has(path.root as Count) 'unbound'
-			found.every = true
-			return
-		end 'unbound'
-		viewPositions(o, p: p, ms: ms, e: init, found: found)
+		standingPositions(o, p: p, ms: ms, local: path.root, asked: Asked.borrows, found: found)
 		return
 	end 'named'
 	let k = ms.tree().kindOf(n)
 	if k == ast.NodeKind.castExpr 'cast'
 		viewPositions(o, p: p, ms: ms, e: ast.castExprE(ms.tree(), id: n), found: found)
 	end 'cast' else if k == ast.NodeKind.condExpr or k == ast.NodeKind.matchExpr 'branching'
-		for branch in branchValues(ms, e: n) 'branches'
+		for branch in ast.branchValues(ms.tree(), e: n) 'branches'
 			viewPositions(o, p: p, ms: ms, e: branch, found: found)
 		end 'branches'
 	end 'branching' else if k == ast.NodeKind.tryExpr 'try'
@@ -233,10 +277,6 @@ end 'madeByCallPositions'
 // argumentPositions is viewPositions of what a value that a call makes may borrow through the argument arg, taken as conv
 // says: what it borrows itself, and the place it is (lendsArgumentPlace), as addArgumentBorrows finds both.
 function argumentPositions(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, arg ast.NodeID, conv ast.Convention, mutates found LentFound)
-	let t = ownType(o, node: arg)
-	if holdsBorrowOf(o, p: p, ms: ms, t: t) 'holds'
-		viewPositions(o, p: p, ms: ms, e: arg, found: found)
-		if not ownsLendableOf(o, p: p, ms: ms, t: t) then return
-	end 'holds'
+	if not liesBesideBorrows(o, p: p, ms: ms, e: arg, found: found) then return
 	if lendsArgumentPlace(o, p: p, ms: ms, arg: arg, conv: conv) then placePositions(o, p: p, ms: ms, e: arg, found: found)
 end 'argumentPositions'

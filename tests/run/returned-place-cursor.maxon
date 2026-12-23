@@ -1,0 +1,101 @@
+// Pins that what a cursor gives lies in what the cursor borrows: a cursor in a let, one in a var that has moved on, one
+// moved on in a loop, one of a call chain, one returned from without a name, one made from what a match binds, and a record
+// of a view, which is a cursor of the program's own.
+// with: overwrites
+//> 7 alpha in text of its own that is long enough to lie on the heap
+//> alpha in text of its own that is long enough to lie on the heap
+//> beta in text of its own that is long enough to lie on the heap
+//> beta in text of its own that is long enough to lie on the heap
+//> alpha in text of its own that is long enough to lie on the heap
+//> a b a
+//> 0 0 0 0 0
+
+typealias Part = ArrayView with String
+
+union Held
+	some(value Names)
+	nothing
+end 'Held'
+
+type Window
+	export var view as Part
+	export var at as ElementIndex
+
+	static function make(view Part) returns Self
+		return Self{view: view, at: 1}
+	end 'make'
+
+	function current() returns borrowed String
+		return try view.get(at) otherwise panic("range")
+	end 'current'
+end 'Window'
+
+function ofALet(names Names) returns StringIterator
+	let w = try names.cursor() otherwise panic("empty")
+	return try w.current().createIterator() otherwise panic("empty")
+end 'ofALet'
+
+function ofAVar(names Names) returns StringIterator
+	var w = try names.cursor() otherwise panic("empty")
+	try w.advance() otherwise panic("end")
+	return try w.current().createIterator() otherwise panic("empty")
+end 'ofAVar'
+
+function ofAChain(names Names) returns StringIterator
+	return try (try names.cursor() otherwise panic("empty")).current().createIterator() otherwise panic("empty")
+end 'ofAChain'
+
+function currentOfALet(names Names, unused Names) returns borrowed String
+	let w = try names.cursor() otherwise panic("empty")
+	return w.current()
+end 'currentOfALet'
+
+function currentOfATemporary(names Names, unused Names) returns borrowed String
+	return (try names.cursor() otherwise panic("empty")).current()
+end 'currentOfATemporary'
+
+function currentAfterALoop(names Names, unused Names) returns borrowed String
+	var w = try names.cursor() otherwise panic("empty")
+	while true 'walk'
+		try w.advance() otherwise break
+	end 'walk'
+	return w.current()
+end 'currentAfterALoop'
+
+function currentOfARecord(names Names, unused Names) returns borrowed String
+	let window = Window.make(try names.slice(0, endIndex: 2) otherwise panic("range"))
+	return window.current()
+end 'currentOfARecord'
+
+function currentOfABinding(held Held, unused Names) returns borrowed String
+	match held 'held'
+		some(n) then return (try n.cursor() otherwise panic("empty")).current()
+		nothing then panic("nothing")
+	end 'held'
+end 'currentOfABinding'
+
+function main() returns ExitCode
+	let names = [long("alpha"), long("beta")] as Names
+	var first = [long("unused")] as Names
+	var second = [long("unused")] as Names
+	var third = [long("unused")] as Names
+	var fourth = [long("unused")] as Names
+	var fifth = [long("unused")] as Names
+	let held = Held.some([long("alpha")])
+	let one = currentOfALet(names, unused: first)
+	let two = currentOfATemporary(names, unused: second)
+	let looped = currentAfterALoop(names, unused: third)
+	let windowed = currentOfARecord(names, unused: fourth)
+	let bound = currentOfABinding(held, unused: fifth)
+	first.clear()
+	second.clear()
+	third.clear()
+	fourth.clear()
+	fifth.clear()
+	let three = ofALet(names)
+	let four = ofAVar(names)
+	let five = ofAChain(names)
+	let mixed = overwrite()
+	print("{mixed} {one}\n{two}\n{looped}\n{windowed}\n{bound}\n{three.current()} {four.current()} {five.current()}\n{first.count()} {second.count()} {third.count()} {fourth.count()} {fifth.count()}\n")
+	return 0
+end 'main'

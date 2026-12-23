@@ -1,0 +1,92 @@
+// Pins a returned conditional or match in a loop of which some branches give a place and others leave: by 'continue', 'break',
+// 'return', a throw or a panic. What the condition or the subject makes is dropped once on every path.
+// with: overwrites
+//> 7 a zero in text of its own that is long enough to lie on the heap
+//> 7 a zero in text of its own that is long enough to lie on the heap
+//> 7 b zero in text of its own that is long enough to lie on the heap
+//> 7 went back, in constant text
+//> 7 halted
+//> 7 b zero in text of its own that is long enough to lie on the heap
+//> 7 b zero in text of its own that is long enough to lie on the heap
+//> 7 a one in text of its own that is long enough to lie on the heap
+//> 7 b zero in text of its own that is long enough to lie on the heap
+//> 7 b zero in text of its own that is long enough to lie on the heap
+//> 7 b zero in text of its own that is long enough to lie on the heap
+//> 7 a zero in text of its own that is long enough to lie on the heap
+
+typealias Turns = int(0 to 100)
+
+union Step
+	give(text String)
+	skip
+	stop
+	back
+	fail
+end 'Step'
+
+union Halt implements Error
+	halt
+end 'Halt'
+
+// stepAt is a subject that the match owns: its payload is on the heap.
+function stepAt(i Turns) returns Step
+	match i 'at'
+		0 then return Step.skip
+		1 then return Step.give(long("given {i}"))
+		2 then return Step.stop
+		3 then return Step.back
+		4 then return Step.fail
+		default then panic("no step at {i}")
+	end 'at'
+end 'stepAt'
+
+function walk(a Names, b Names, from Turns) returns borrowed String throws Halt
+	for i in from upto 5 'turns'
+		return match stepAt(i) 'step'
+			give(_) gives try a.get(0) otherwise panic("range")
+			skip gives try a.get(9) otherwise continue 'turns'
+			stop gives try a.get(9) otherwise break 'turns'
+			back gives try a.get(9) otherwise return "went back, in constant text"
+			fail throws Halt.halt
+		end 'step'
+	end 'turns'
+	return try b.get(0) otherwise panic("range")
+end 'walk'
+
+function choose(a Names, b Names, from Turns) returns borrowed String
+	for i in from upto 4 'turns'
+		return (try a.get(i as ElementIndex) otherwise continue 'turns') if long("turn {i}") != long("turn 0") else (try b.get(9) otherwise break 'turns')
+	end 'turns'
+	return try b.get(0) otherwise panic("range")
+end 'choose'
+
+function orElse(a Names, first bool) returns borrowed String
+	return (try a.get(0) otherwise panic("range")) if long("flag {first}") == long("flag true") else panic("no {long("flag")}")
+end 'orElse'
+
+function showWalk(a Names, b Names, from Turns)
+	let got = try walk(a, b: b, from: from) otherwise "halted"
+	let mixed = overwrite()
+	print("{mixed} {got}\n")
+end 'showWalk'
+
+function showChoose(a Names, b Names, from Turns)
+	let got = choose(a, b: b, from: from)
+	let mixed = overwrite()
+	print("{mixed} {got}\n")
+end 'showChoose'
+
+function main() returns ExitCode
+	let a = [long("a zero"), long("a one")] as Names
+	let b = [long("b zero")] as Names
+	for from in 0 upto 6 'walks'
+		showWalk(a, b: b, from: from)
+	end 'walks'
+	for from in 0 upto 5 'chooses'
+		showChoose(a, b: b, from: from)
+	end 'chooses'
+	let got = orElse(a, first: true)
+	let mixed = overwrite()
+	print("{mixed} {got}\n")
+	return 0
+end 'main'

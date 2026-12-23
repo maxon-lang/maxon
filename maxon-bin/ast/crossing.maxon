@@ -127,6 +127,39 @@ export function ownsLendable(mutates tt TypeSlot, reads TypeTable, t TypeID) ret
 	return walk.metBorrowless()
 end 'ownsLendable'
 
+// placeLiesWithin is whether a place of the type place that is lent from a value of the type t, which holds a borrow and owns
+// nothing (ownsLendable), may lie in the words of the value itself rather than in what it borrows: the place is the value or a
+// part of it. A tuple is lent as the borrows of its elements, so each is a place of its own, but for a view, whose words the
+// tuple holds: a copy, which names no word of the value. A view that is lent alone is the address of its words.
+export function placeLiesWithin(mutates tt TypeSlot, reads TypeTable, t TypeID, place TypeID) returns bool
+	if isTupleType(tt, reads: reads, t: place) 'elements'
+		for element in typeArgsOf(tt, reads: reads, t: place) 'each'
+			if hasTypeKind(tt, reads: reads, t: element, kind: TypeKind.builtinView) then continue 'each'
+			if placeLiesWithin(tt, reads: reads, t: t, place: element) then return true
+		end 'each'
+		return false
+	end 'elements'
+	// A part of such a value that holds no borrow is a scalar, which is lent as its value: any other would own storage.
+	if not holdsBorrow(tt, reads: reads, t: place) then return false
+	// What a type parameter stands for may be any part.
+	if hasTypeKind(tt, reads: reads, t: place, kind: TypeKind.typeParam) then return true
+	var visiting = TypesWalked.new()
+	return holdsOrigin(tt, reads: reads, t: t, origin: originOf(tt, reads: reads, t: place), visiting: visiting)
+end 'placeLiesWithin'
+
+// holdsOrigin is whether a value of the type t is of an instance of origin, or holds one among its parts at any depth, but for
+// what it borrows. The arguments do not tell two instances apart: a cast that re-brands a place lends the place itself.
+function holdsOrigin(mutates tt TypeSlot, reads TypeTable, t TypeID, origin TypeID, mutates visiting TypesWalked) returns bool
+	if t == noType or not visiting.enters(t) then return false
+	if originOf(tt, reads: reads, t: t) == origin then return true
+	let k = typeKind(tt, reads: reads, t: t)
+	if k != TypeKind.record and k != TypeKind.unionTy then return false
+	for part in partTypes(tt, reads: reads, t: t) 'parts'
+		if holdsOrigin(tt, reads: reads, t: part, origin: origin, visiting: visiting) then return true
+	end 'parts'
+	return false
+end 'holdsOrigin'
+
 // LendingWalk is ownsLendable's walk of the records and unions that a value holds: for each it met, those that hold it, and
 // which of them hold a borrow. A record or a union that holds none is managed, so it owns storage, and which hold none is
 // known once all are met: a part may lead back to the record it is met in.

@@ -1,0 +1,86 @@
+// Pins that each branch of a returned conditional or match is converted to the declared result by itself: the owner of a
+// service to a handle, beside another owner or a handle.
+// unsupported-targets: wasm32-wasi
+// with: overwrites
+//> 7 1 2 1 2
+//> 7 1 2 1 2
+//> 7 1 2 3 1
+
+service Teller
+	var id as Word
+
+	static function create(id Word) returns Self
+		return Self{id: id}
+	end 'create'
+
+	export function tag() returns Word
+		return id
+	end 'tag'
+end 'Teller'
+
+typealias Small = int(0 to 10)
+
+function owners(a Teller.owner, b Teller.owner, first bool) returns borrowed Teller.handle
+	return a if first else b
+end 'owners'
+
+function matchOwners(a Teller.owner, b Teller.owner, first bool) returns borrowed Teller.handle
+	return match first 'which'
+		true gives a
+		false gives b
+	end 'which'
+end 'matchOwners'
+
+function ownerOrHandle(a Teller.owner, b Teller.handle, first bool) returns borrowed Teller.handle
+	return a if first else b
+end 'ownerOrHandle'
+
+function matchOwnerOrHandle(a Teller.owner, b Teller.handle, first bool) returns borrowed Teller.handle
+	return match first 'which'
+		true gives a
+		false gives b
+	end 'which'
+end 'matchOwnerOrHandle'
+
+function nested(a Teller.owner, b Teller.handle, c Teller.owner, at Small) returns borrowed Teller.handle
+	return match at 'which'
+		0 gives a
+		1 gives b
+		2 gives c if at > 1 else panic("no")
+		default gives (b if at > 5 else a) if at > 2 else c
+	end 'which'
+end 'nested'
+
+function askOf(it Teller.handle) returns Word
+	return try await it.tag() otherwise 0
+end 'askOf'
+
+function handles()
+	let a = spawn Teller.create(1)
+	let b = spawn Teller.create(2)
+	let c = spawn Teller.create(3)
+	let one = owners(a, b: b, first: true)
+	let two = owners(a, b: b, first: false)
+	let three = matchOwners(a, b: b, first: true)
+	let four = matchOwners(a, b: b, first: false)
+	print("{overwrite()} {askOf(one)} {askOf(two)} {askOf(three)} {askOf(four)}\n")
+	let handle = b.handle
+	let five = ownerOrHandle(a, b: handle, first: true)
+	let six = ownerOrHandle(a, b: handle, first: false)
+	let seven = matchOwnerOrHandle(a, b: handle, first: true)
+	let eight = matchOwnerOrHandle(a, b: handle, first: false)
+	print("{overwrite()} {askOf(five)} {askOf(six)} {askOf(seven)} {askOf(eight)}\n")
+	let nine = nested(a, b: handle, c: c, at: 0)
+	let ten = nested(a, b: handle, c: c, at: 1)
+	let eleven = nested(a, b: handle, c: c, at: 2)
+	let twelve = nested(a, b: handle, c: c, at: 3)
+	print("{overwrite()} {askOf(nine)} {askOf(ten)} {askOf(eleven)} {askOf(twelve)}\n")
+	a.shutdown()
+	b.shutdown()
+	c.shutdown()
+end 'handles'
+
+function main() returns ExitCode
+	handles()
+	return 0
+end 'main'

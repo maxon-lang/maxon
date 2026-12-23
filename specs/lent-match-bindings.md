@@ -12,8 +12,9 @@ category: ownership
 A binding of a `match` that does not consume its subject owns nothing: it stands for a part of the subject. A
 `returns borrowed T` function returns a binding, or a place inside one, where it may return a place of the subject.
 
-- **The subject** is a place the caller lent. A local, a value made in the function, a `consumes` parameter and the variable
-  of a `for` end with the function (`E3926`), and so does what `match consumes` binds.
+- **The subject** is a place the caller lent. A local, a value made in the function and a `consumes` parameter end with the
+  function (`E3926`), and so does what `match consumes` binds. A `let` or a `var` bound to a borrowed result, and the variable
+  of a `for`, stand for what lends them, unless the function lends a place to be changed.
 - **A `mutates self` method** lends through a binding written `mutates`, of a subject that lies in `self`, and lends what lies
   behind the payload: a field or an element. It lends the payload itself only where its type names no type parameter and is
   held in place.
@@ -103,8 +104,8 @@ error E3926: specs/lent-match-bindings/error.the-subject-is-a-consumes-parameter
 ```
 
 <!-- test: error.the-subject-is-a-for-variable -->
-### The subject is the variable of a `for`
-The variable of a `for` is no place the function was lent.
+### The subject is the variable of a `for` over a local
+The variable stands for an element of what the loop walks, which ends with the function.
 
 ```maxon
 union Text
@@ -114,32 +115,24 @@ end 'Text'
 
 typealias Texts = Array with Text
 
-type Page
-	var texts as Texts
-
-	static function make() returns Self
-		return Self{texts: [Text.words("a")]}
-	end 'make'
-
-	function first() returns borrowed String
-		for text in texts 'each'
-			match text 'held'
-				words(w) then return w
-				blank then print("blank\n")
-			end 'held'
-		end 'each'
-		panic("no words")
-	end 'first'
-end 'Page'
+function first() returns borrowed String
+	let texts = [Text.blank, Text.words("a")] as Texts
+	for text in texts 'each'
+		match text 'held'
+			words(w) then return w
+			blank then print("blank\n")
+		end 'held'
+	end 'each'
+	panic("no words")
+end 'first'
 
 function main() returns ExitCode
-	let page = Page.make()
-	print("{page.first()}\n")
+	print("{first()}\n")
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3926: specs/lent-match-bindings/error.the-subject-is-a-for-variable.maxon:19:26: 'w' is part of the subject of its 'match': 'text' lies in the local 'text', which ends when 'first' returns; return a place in a let or a 'mutates' parameter or in 'self', or declare 'returns T' to give a value
+error E3926: specs/lent-match-bindings/error.the-subject-is-a-for-variable.maxon:13:25: 'w' is part of the subject of its 'match': 'texts' lies in the local 'texts', which ends when 'first' returns; return a place in a let or a 'mutates' parameter or in 'self', or declare 'returns T' to give a value
 ```
 
 <!-- test: error.a-binding-of-a-consuming-match -->
@@ -241,8 +234,8 @@ error E3926: specs/lent-match-bindings/error.a-binding-returned-as-an-interface-
 ```
 
 <!-- test: error.a-cursor-made-from-a-binding -->
-### A cursor made from a binding
-The cursor is made in the function, so what its `current` lends ends with it.
+### A cursor made from a binding of a local
+What a cursor's `current` lends lies in what the cursor borrows, here a binding of a union that ends with the function.
 
 ```maxon
 typealias Names = Array with String
@@ -252,21 +245,21 @@ union Held
 	nothing
 end 'Held'
 
-function firstOf(held Held) returns borrowed String
+function first() returns borrowed String
+	let held = Held.some(["a"])
 	match held 'held'
 		some(n) then return (try n.cursor() otherwise panic("empty")).current()
 		nothing then panic("nothing")
 	end 'held'
-end 'firstOf'
+end 'first'
 
 function main() returns ExitCode
-	let held = Held.some(["a"])
-	print("{firstOf(held)}\n")
+	print("{first()}\n")
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3926: specs/lent-match-bindings/error.a-cursor-made-from-a-binding.maxon:11:24: 'firstOf' returns a borrowed place, and this is a value made here, which nothing owns once it returns; return a parameter, or a field or an element of one, or declare 'returns T' to give a value
+error E3926: specs/lent-match-bindings/error.a-cursor-made-from-a-binding.maxon:12:65: 'n' is part of the subject of its 'match': 'held' lies in the local 'held', which ends when 'first' returns; return a place in a let or a 'mutates' parameter or in 'self', or declare 'returns T' to give a value
 ```
 
 <!-- test: error.a-plain-binding-returned-from-a-method-that-lends-to-be-changed -->
@@ -863,8 +856,9 @@ error E3186: specs/lent-match-bindings/error.the-lender-is-changed-while-the-res
 ```
 
 <!-- test: error.a-match-expression-gives-what-lies-behind-a-binding -->
-### A `match` expression that gives a borrowed place
-What a `match` expression gives is a value of its own, which a borrowed place is not.
+### A `match` expression bound to a `let` gives a borrowed place
+A `match` that a `return` gives is each of its arms returned. What any other `match` expression gives is a value of its own,
+which a borrowed place is not.
 
 ```maxon
 typealias Names = Array with String
@@ -874,11 +868,12 @@ union Held
 	nothing
 end 'Held'
 
-function firstOf(held Held) returns borrowed String
-	return match held 'held'
+function firstOf(held Held) returns String
+	let first = match held 'held'
 		some(n) gives try n.get(0) otherwise panic("range")
 		nothing gives panic("nothing")
 	end 'held'
+	return first
 end 'firstOf'
 
 function main() returns ExitCode
@@ -1230,8 +1225,8 @@ error E3926: specs/lent-match-bindings/error.a-frozen-payload-itself-is-lent-to-
 ```
 
 <!-- test: error.the-subject-is-a-let-bound-to-a-borrowed-result -->
-### The subject is a `let` bound to a borrowed result
-A match on the call itself is judged by what the call lends from.
+### The subject is a `let` bound to a borrowed result, lent to be changed
+A `let` holds what the call lends to be read. A match on the call itself is judged by what the call lends from.
 
 ```maxon
 type Rec
@@ -1258,14 +1253,6 @@ type Holder
 		return held
 	end 'all'
 
-	function read() returns borrowed String
-		let it = self.all()
-		match it 'held'
-			some(r) then return r.label
-			nothing then panic("nothing")
-		end 'held'
-	end 'read'
-
 	function changed(mutates self) returns borrowed String
 		let it = self.all()
 		match it 'held'
@@ -1277,13 +1264,12 @@ end 'Holder'
 
 function main() returns ExitCode
 	var holder = Holder.make()
-	print("{holder.read()}\n")
+	print("{holder.changed()}\n")
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3926: specs/lent-match-bindings/error.the-subject-is-a-let-bound-to-a-borrowed-result.maxon:29:26: 'r' is part of the subject of its 'match': 'it' lies in the local 'it', which ends when 'read' returns; match on the call that 'it' is bound to in place of 'it', or declare 'returns T' to give a value
-error E3926: specs/lent-match-bindings/error.the-subject-is-a-let-bound-to-a-borrowed-result.maxon:37:26: 'r' is part of the subject of its 'match': 'changed' lends a place to be changed, which lies in 'self', and 'it' lies in 'it'; match on the call that 'it' is bound to in place of 'it', or declare 'returns T' to give a value
+error E3926: specs/lent-match-bindings/error.the-subject-is-a-let-bound-to-a-borrowed-result.maxon:29:26: 'r' is part of the subject of its 'match': 'changed' lends a place to be changed, which lies in 'self', and 'it' lies in 'it'; match on the call that 'it' is bound to in place of 'it', or declare 'returns T' to give a value
 ```
 
 <!-- test: error.a-tuple-that-only-an-instance-makes-is-lent-to-be-changed -->

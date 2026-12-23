@@ -253,6 +253,78 @@ end 'main'
 1
 ```
 
+<!-- test: ternary-expression.error.a-joined-float-that-may-not-fit -->
+An integer range and a float range meet at a float that keeps the bounds of both, so it goes to a type that holds them
+all, and one that does not hold those of either branch refuses it.
+```maxon
+typealias Small = int(0 to 10)
+
+typealias Ratio = float(0.0 to 1.0)
+
+typealias Low = float(-5.0 to 5.0)
+
+typealias High = float(0.5 to 20.0)
+
+function byIf(a Small, b Ratio, first bool) returns Low
+	return a if first else b
+end 'byIf'
+
+function byMatch(a Small, b Ratio, first bool) returns High
+	return match first 'which'
+		true gives a
+		false gives b
+	end 'which'
+end 'byMatch'
+
+function takeLow(x Low)
+	print("{x}\n")
+end 'takeLow'
+
+function passed(a Small, b Ratio, first bool)
+	takeLow(a if first else b)
+	let joined = b if first else a
+	takeLow(joined)
+end 'passed'
+
+function cast(a Small, b Ratio, first bool) returns Low
+	let joined = a if first else b
+	return joined as Low
+end 'cast'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3057: specs/ternary-expression/ternary-expression.error.a-joined-float-that-may-not-fit.maxon:11:11: the value may not fit Low (-5 to 5); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/ternary-expression/ternary-expression.error.a-joined-float-that-may-not-fit.maxon:15:9: the value may not fit High (0.5 to 20); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3005: specs/ternary-expression/ternary-expression.error.a-joined-float-that-may-not-fit.maxon:26:2: argument type mismatch for 'x': expected 'Low', got 'float(0 to 10)' — 'Low' does not hold every value of 'float(0 to 10)': cast it with 'as Low', which fails or converts a value outside 'Low', or give it a type that 'Low' holds
+error E3005: specs/ternary-expression/ternary-expression.error.a-joined-float-that-may-not-fit.maxon:28:2: argument type mismatch for 'x': expected 'Low', got 'float(0 to 10)' — 'Low' does not hold every value of 'float(0 to 10)': cast it with 'as Low', which fails or converts a value outside 'Low', or give it a type that 'Low' holds
+error E3057: specs/ternary-expression/ternary-expression.error.a-joined-float-that-may-not-fit.maxon:33:16: the value may not fit Low (-5 to 5); handle the failure with 'try', or check the operands first with an 'if' that rules it out
+```
+
+<!-- test: ternary-expression.error.a-try-for-a-joined-float-that-fits -->
+The bounds of both branches fit, so the cast cannot fail and its 'try' handles nothing.
+```maxon
+typealias Small = int(0 to 10)
+
+typealias Ratio = float(0.0 to 1.0)
+
+typealias Wide = float(-1000.0 to 1000.0)
+
+function pick(a Small, b Ratio, first bool) returns Wide
+	let joined = a if first else b
+	return try joined as Wide otherwise 0.0
+end 'pick'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3944: specs/ternary-expression/ternary-expression.error.a-try-for-a-joined-float-that-fits.maxon:10:9: 'joined as Wide' cannot fail here, so this 'try' handles a failure that never happens; remove the 'try' and its handler
+```
+
 <!-- test: ternary-expression.with-bools -->
 ```maxon
 function main() returns ExitCode

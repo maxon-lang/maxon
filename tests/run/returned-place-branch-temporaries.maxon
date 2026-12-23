@@ -1,0 +1,93 @@
+// Pins that what a returned conditional or match makes, in its condition or subject and in an operand of a branch, is dropped
+// once on every path, by a branch that gives a place, by a throw and by a jump, and not before the branch's place is read. The
+// locals of the blocks around the return end with it as at any other. A leak and a second drop are the sanitizer's to report.
+// with: overwrites
+//> 7 a in text of its own that is long enough to lie on the heap
+//> 7 b in text of its own that is long enough to lie on the heap
+//> 7 a in text of its own that is long enough to lie on the heap
+//> 7 b in text of its own that is long enough to lie on the heap
+//> 7 no element in text of its own that is long enough to lie on the heap
+//> 7 b in text of its own that is long enough to lie on the heap
+//> 7 no case in text of its own that is long enough to lie on the heap
+//> 7 b in text of its own that is long enough to lie on the heap
+
+typealias Turns = int(0 to 100)
+
+union Miss implements Error
+	miss(what String)
+end 'Miss'
+
+union Held
+	at(key String, i Turns)
+	other(key String)
+	failing(key String)
+	leaving(key String)
+end 'Held'
+
+// heldAt is a subject that the match owns, whose payload is on the heap.
+function heldAt(n Turns) returns Held
+	match n 'which'
+		0 then return Held.at(long("zero"), i: 0)
+		1 then return Held.at(long("one"), i: 1)
+		2 then return Held.at(long("two"), i: 9)
+		3 then return Held.other(long("three"))
+		4 then return Held.failing(long("four"))
+		default then return Held.leaving(long("five"))
+	end 'which'
+end 'heldAt'
+
+// element lends the element i of all, and reads what its caller made for it.
+function element(all Names, i Turns, key String) returns borrowed String throws Miss
+	if key.byteLength() == 0 then throw Miss.miss(long("empty"))
+	return try all.get(i as ElementIndex) otherwise throw Miss.miss(long("no element"))
+end 'element'
+
+function byCondition(all Names, first bool) returns borrowed String
+	let local = long("local")
+	if local.byteLength() > 0 'block'
+		let inner = [long("inner")] as Names
+		return (try element(all, i: 0, key: long("made for {first}")) otherwise panic("none")) if long("flag {first}") == long("flag true") and inner.count() == 1 else (try element(all, i: 1, key: long("made here")) otherwise panic("none"))
+	end 'block'
+	panic("empty")
+end 'byCondition'
+
+function byMatch(all Names, n Turns) returns borrowed String throws Miss
+	let local = long("local")
+	for turn in 0 upto 2 'turns'
+		let inner = "{local} {turn}"
+		return match heldAt(n) 'held'
+			at(key, i) gives try element(all, i: i, key: "{key} {inner}")
+			other(key) gives (try element(all, i: 1, key: "{key} once more")) if key.byteLength() > 0 else panic("empty")
+			failing(_) throws Miss.miss(long("no case"))
+			leaving(key) gives try element(all, i: 9, key: "{key} and more") otherwise break 'turns'
+		end 'held'
+	end 'turns'
+	return try element(all, i: 1, key: local)
+end 'byMatch'
+
+function showMatch(all Names, n Turns)
+	let got = try byMatch(all, n: n) otherwise (e) 'missed'
+		match e 'why'
+			miss(what) then print("{overwrite()} {what}\n")
+		end 'why'
+		return
+	end 'missed'
+	let mixed = overwrite()
+	print("{mixed} {got}\n")
+end 'showMatch'
+
+function showCondition(all Names, first bool)
+	let got = byCondition(all, first: first)
+	let mixed = overwrite()
+	print("{mixed} {got}\n")
+end 'showCondition'
+
+function main() returns ExitCode
+	let all = [long("a"), long("b")] as Names
+	showCondition(all, first: true)
+	showCondition(all, first: false)
+	for n in 0 upto 6 'cases'
+		showMatch(all, n: n)
+	end 'cases'
+	return 0
+end 'main'

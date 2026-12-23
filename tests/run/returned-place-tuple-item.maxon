@@ -1,0 +1,173 @@
+// Pins what a tuple that a call lends does not hold as a copy, so a function returns it on: a String, a record, an array, an
+// interface value, a scalar and a nested tuple, each the lender's own; a view in a record that the tuple holds, or in a tuple
+// that a parameter holds; and what a view that the tuple holds, or one of a whole array, is lent from. A view among the items
+// leaves as a value, or in the tuple that is returned.
+// with: overwrites
+//> 7 label in text of its own that is long enough to lie on the heap 42 listed in text of its own that is long enough to lie on the heap 41 43
+//> label in text of its own that is long enough to lie on the heap 43
+//> zeroth in text of its own that is long enough to lie on the heap zeroth in text of its own that is long enough to lie on the heap
+//> zeroth in text of its own that is long enough to lie on the heap oneth in text of its own that is long enough to lie on the heap
+//> zeroth in text of its own that is long enough to lie on the heap oneth in text of its own that is long enough to lie on the heap
+//> zeroth in text of its own that is long enough to lie on the heap zeroth in text of its own that is long enough to lie on the heap zeroth in text of its own that is long enough to lie on the heap
+
+typealias Part = ArrayView with String
+
+typealias Two = (Part, Part)
+
+typealias Nested = (Two, Word)
+
+interface Shows
+	function shows() returns Word
+end 'Shows'
+
+type Plain implements Shows
+	export var n as Word
+
+	static function make(n Word) returns Self
+		return Self{n: n}
+	end 'make'
+
+	function shows() returns Word
+		return n
+	end 'shows'
+end 'Plain'
+
+type Window
+	export var view as Part
+	export var both as Two
+
+	static function make(view Part) returns Self
+		return Self{view: view, both: (view, view)}
+	end 'make'
+end 'Window'
+
+typealias Label = (String, Word)
+
+typealias Items = (Label, Plain, Names, Shows, Word)
+
+typealias Windowed = (Window, Word)
+
+type Box
+	var text as String
+	var plain as Plain
+	var names as Names
+	var shown as Shows
+	var n as Word
+
+	static function make() returns Self
+		return Self{text: long("label"), plain: Plain.make(42), names: [long("listed")], shown: Plain.make(41), n: 43}
+	end 'make'
+
+	function label() returns borrowed Label
+		return (text, n)
+	end 'label'
+
+	function items() returns borrowed Items
+		return (self.label(), plain, names, shown, n)
+	end 'items'
+end 'Box'
+
+function text(box Box) returns borrowed String
+	return box.items().0.0
+end 'text'
+
+function plain(box Box) returns borrowed Plain
+	return box.items().1
+end 'plain'
+
+function names(box Box) returns borrowed Names
+	return box.items().2
+end 'names'
+
+function shown(box Box) returns borrowed Shows
+	return box.items().3
+end 'shown'
+
+function n(box Box) returns borrowed Word
+	return box.items().4
+end 'n'
+
+function label(box Box) returns borrowed Label
+	return box.items().0
+end 'label'
+
+function whole(names Names) returns Part
+	return try names.slice(0, endIndex: names.count() as ElementIndex) otherwise panic("range")
+end 'whole'
+
+function at(part Part, i ElementIndex) returns borrowed String
+	return try part.get(i) otherwise panic("range")
+end 'at'
+
+function two(p Part) returns borrowed Two
+	return (p, p)
+end 'two'
+
+function nested(p Part) returns borrowed Nested
+	return (two(p), 1)
+end 'nested'
+
+function windowed(w Window) returns borrowed Windowed
+	return (w, 1)
+end 'windowed'
+
+function inRecord(w Window) returns borrowed Part
+	return windowed(w).0.view
+end 'inRecord'
+
+function inField(w Window) returns borrowed Part
+	return windowed(w).0.both.1
+end 'inField'
+
+function second(t Two) returns borrowed Part
+	return t.1
+end 'second'
+
+function ofField(w Window) returns borrowed Part
+	return second(w.both)
+end 'ofField'
+
+function through(p Part) returns borrowed String
+	return at(nested(p).0.1, i: 0)
+end 'through'
+
+function throughArray(names Names) returns borrowed String
+	return at(names, i: 1)
+end 'throughArray'
+
+function again(p Part) returns borrowed Two
+	return (nested(p).0.0, two(p).1)
+end 'again'
+
+function inner(p Part) returns borrowed Two
+	return nested(p).0
+end 'inner'
+
+function value(p Part) returns Part
+	return two(p).0
+end 'value'
+
+function main() returns ExitCode
+	let box = Box.make()
+	let all = [long("zeroth"), long("oneth")] as Names
+	let window = Window.make(whole(all))
+	let words = text(box)
+	let number = plain(box)
+	let list = names(box)
+	let shows = shown(box)
+	let count = n(box)
+	let labelled = label(box)
+	let record = inRecord(window)
+	let field = inField(window)
+	let passed = ofField(window)
+	let one = through(window.view)
+	let other = throughArray(all)
+	let pair = again(window.view)
+	let lent = inner(window.view)
+	let own = value(window.view)
+	let mixed = overwrite()
+	print("{mixed} {words} {number.n} {at(list, i: 0)} {shows.shows()} {count}\n{labelled.0} {labelled.1}\n")
+	print("{at(record, i: 0)} {at(field, i: 0)}\n{one} {other}\n{at(pair.0, i: 0)} {at(pair.1, i: 1)}\n")
+	print("{at(lent.1, i: 0)} {at(own, i: 0)} {at(passed, i: 0)}\n")
+	return 0
+end 'main'

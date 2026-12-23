@@ -1,0 +1,110 @@
+// Pins that a branch of a returned conditional or match may be a plain String literal, a case of an enum
+// read as its number, or give nothing: a panic or a throw. A return of a panic alone gives nothing either.
+// with: overwrites
+//> 7 a in text of its own that is long enough to lie on the heap
+//> constant text that is quite long enough for the heap
+//> literal first
+//> a in text of its own that is long enough to lie on the heap
+//> one constant that is quite long enough for the heap
+//> two
+//> a in text of its own that is long enough to lie on the heap
+//> a in text of its own that is long enough to lie on the heap
+//> a in text of its own that is long enough to lie on the heap
+//> b in text of its own that is long enough to lie on the heap
+//> 7 a in text of its own that is long enough to lie on the heap
+//> 7 stopped
+//> 3 70 3 70
+
+typealias Turns = int(0 to 100)
+
+enum Level
+	low = 3
+	high = 70
+end 'Level'
+
+union Stop implements Error
+	stop
+end 'Stop'
+
+function orLiteral(a String, first bool) returns borrowed String
+	return a if first else "constant text that is quite long enough for the heap"
+end 'orLiteral'
+
+function literalFirst(a String, first bool) returns borrowed String
+	return "literal first" if first else a
+end 'literalFirst'
+
+function twoLiterals(first bool) returns borrowed String
+	return "one constant that is quite long enough for the heap" if first else "two"
+end 'twoLiterals'
+
+function orPanic(a String, first bool) returns borrowed String
+	return a if first else panic("no")
+end 'orPanic'
+
+function onlyPanics(names Names) returns borrowed String
+	return panic("none of {names.count()}")
+end 'onlyPanics'
+
+function matchPanic(a String, first bool) returns borrowed String
+	return match first 'which'
+		true gives a
+		false panic("no")
+	end 'which'
+end 'matchPanic'
+
+function matchThrows(a String, first bool) returns borrowed String throws Stop
+	return match first 'which'
+		true gives a
+		false throws Stop.stop
+	end 'which'
+end 'matchThrows'
+
+function matchDefault(a String, b String, at Turns) returns borrowed String
+	return match at 'which'
+		0 gives a
+		1 gives b
+		default panic("no")
+	end 'which'
+end 'matchDefault'
+
+function numbered(a Level, b Level, first bool) returns borrowed Turns
+	return a if first else b
+end 'numbered'
+
+function matchNumbered(a Level, b Level, first bool) returns borrowed Turns
+	return match first 'which'
+		true gives a
+		false gives b
+	end 'which'
+end 'matchNumbered'
+
+function throwing(a String, first bool)
+	let got = try matchThrows(a, first: first) otherwise "stopped"
+	let mixed = overwrite()
+	print("{mixed} {got}\n")
+end 'throwing'
+
+function main() returns ExitCode
+	let a = long("a")
+	let b = long("b")
+	let one = orLiteral(a, first: true)
+	let two = orLiteral(a, first: false)
+	let three = literalFirst(a, first: true)
+	let four = literalFirst(a, first: false)
+	let five = twoLiterals(true)
+	let six = twoLiterals(false)
+	let seven = orPanic(a, first: true)
+	let eight = matchPanic(a, first: true)
+	let nine = matchDefault(a, b: b, at: 0)
+	let ten = matchDefault(a, b: b, at: 1)
+	if six.count() > 3 then print("{onlyPanics([a.clone()])}\n")
+	let mixed = overwrite()
+	print("{mixed} {one}\n{two}\n{three}\n{four}\n{five}\n{six}\n")
+	print("{seven}\n{eight}\n{nine}\n{ten}\n")
+	throwing(a, first: true)
+	throwing(a, first: false)
+	print("{numbered(Level.low, b: Level.high, first: true)} {numbered(Level.low, b: Level.high, first: false)} ")
+	print("{matchNumbered(Level.low, b: Level.high, first: true)} {matchNumbered(Level.low, b: Level.high, first: false)}\n")
+	return 0
+end 'main'
