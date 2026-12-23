@@ -1548,6 +1548,18 @@ which runs a batch of 16 seeds of a harness on the processors and prints their l
 20, with the steps of every run the same as alone). `scheduler`, whose two waves make millions of behaviours, is the lane's
 cost: 2,000 seeds of it are about 13 hours one at a time and about 3 hours as it is.
 
+**2026-12-23 — `fuzz --scheduler`: THE LANE IN THE GATE AND THE NIGHTLY.** The lane's harnesses are the tests of the runtime that
+carry a `// model-harness:` line, each seed runs one of them, the model probes the scheduler wherever every thread waits and
+moves its clock 100 ns for each step of the IR.
+
+Measurement 1, the time of a run of each harness (8 seeds each, with each one's `steps`): to be recorded.
+
+Measurement 2, the probes, on against off (8 seeds of each harness): to be recorded.
+
+Measurement 3, the wall time of the gate's step `fuzz scheduler` on the x64-linux CI runner: to be recorded.
+
+Measurement 4, the time of one shard of the nightly job `fuzz-scheduler`: to be recorded.
+
 ## Bugs this uncovered
 
 Removing the dummy exposed a leak it had been half-hiding, and the leak in turn exposed a hole in the
