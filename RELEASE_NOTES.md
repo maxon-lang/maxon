@@ -82,7 +82,8 @@ it, so its first build with this release reports none of the changes below. `max
   Fix: use a type that holds the number, subtract the base meant (`c - 'a'`), or guard with `if` or `try ... otherwise`.
 - A `try` around something that cannot fail is `E3944` in more places: in a constant, `static let` or raw value
   (`(try 5 mod 3 otherwise 8) as Tag`), around a cast of a float constant its alias holds (`try 0.5 as Ratio`, which 0.6.0
-  refused without `try`), and around arithmetic on a `try ... otherwise panic(...)`, whose result 0.6.0 widened to include 0.
+  refused without `try`), around arithmetic on a `try ... otherwise panic(...)`, whose result 0.6.0 widened to include 0, and
+  around a `get` or `set` at a conditional expression whose arms are both proven inside (`try xs.get(a if a > b else b)`).
   Fix: remove the `try` and its handler, or run `maxon fix`.
 - A `try` whose expression can fail with two error types, such as `try parse(s) as Byte otherwise panic("out of range")`,
   is `E3991`: its one handler answered both.
@@ -956,6 +957,9 @@ it, so its first build with this release reports none of the changes below. `max
 
 ### Fixed
 
+- A key checked in a call's own argument, `t.get(try t.check(k) otherwise panic("no"))`, was `E3057` where the same key bound by
+  a `let` before the call compiled. What a conditional expression written as an argument has proven by its arms
+  (`xs.get(a if a > b else b)`) is known too.
 - A slice or other view read from a field of a temporary (`labelled(tags).seen`) read freed memory where a conditional, a `match`
   or the fallback of a `try` gave it.
 - At a stop in optimized code, the debugger's `locals` and `print` now read the locals of an inlined function, and show an array's

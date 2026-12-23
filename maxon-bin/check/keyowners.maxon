@@ -325,7 +325,7 @@ function unprovenStored(mutates r Ranges, p ast.Project, ms ast.ModuleState, e a
 	let current = not proof.followed or isLetName(r, ms: ms, e: uncast(ms.tree(), e: e))
 	if current and readsSameTable(r, p: p, ms: ms, e: e, proof: proof) then return 0 as ast.NodeID
 	let content = ast.contentType(ms.types, reads: p.types, t: t)
-	if ast.isGrowOnlyTable(p, ms: ms, t: content) and (isNewTable(r, ms: ms, e: e) or (current and isEmptyTable(r, p: p, ms: ms, table: rangePlaceOf(r, p: p, ms: ms, e: e)))) then return 0 as ast.NodeID
+	if ast.isGrowOnlyTable(p, ms: ms, t: content) and (isCallOf(r, ms: ms, e: e, op: ast.Intrinsic.intrTableCreate) or (current and isEmptyTable(r, p: p, ms: ms, table: rangePlaceOf(r, p: p, ms: ms, e: e)))) then return 0 as ast.NodeID
 	if content == proof.key 'key'
 		if current and storedKeyProven(r, p: p, ms: ms, e: e, proof: proof) then return 0 as ast.NodeID
 		return e
@@ -710,7 +710,7 @@ function rangeCheckLiteral(mutates r Ranges, p ast.Project, ms ast.ModuleState, 
 		let tableValue = orderedAt(ordered, i: f)
 		var table as Option with Place
 		table = Option.none
-		if tableValue != 0 and not isNewTable(r, ms: ms, e: tableValue) 'given'
+		if tableValue != 0 and not isCallOf(r, ms: ms, e: tableValue, op: ast.Intrinsic.intrTableCreate) 'given'
 			table = rangePlaceOf(r, p: p, ms: ms, e: tableValue)
 			let element = ast.typeArgAt(ms.types, reads: p.types, t: ast.contentType(ms.types, reads: p.types, t: (try fields.get(f) otherwise panic("ranges: a field past its record's")).ty), index: 0)
 			if ast.holdsKey(p, ms: ms, t: element, key: key) and not isEmptyTable(r, p: p, ms: ms, table: table) 'elements'
@@ -769,13 +769,6 @@ function relateKeyBelow(mutates r Ranges, from Count, out Count, key Place, tabl
 	r.states.listAt(to).relate(placeCount(table), lo: key, gap: ast.I128.one())
 	return to
 end 'relateKeyBelow'
-
-// isNewTable is whether e makes an empty table, Table.create().
-function isNewTable(r Ranges, ms ast.ModuleState, e ast.NodeID) returns bool
-	if ms.tree().kindOf(e) != ast.NodeKind.callExpr then return false
-	var slot as Count
-	return r.typing.calls.find(e as Count, slot: slot) and r.typing.calls.valueAt(slot).intrinsic == ast.Intrinsic.intrTableCreate
-end 'isNewTable'
 
 // StoreSince is the count of the places written when the values that a call may store in a part it is given began: after the
 // part's own expression, whose lend changes what holds it before any of them is read, for a receiver and for the first

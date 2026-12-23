@@ -105,6 +105,8 @@ type Ranges
 	// get lent (elementMoved).
 	export var elementReads as ElementReads
 	export var readOrder as ast.NodeIDList
+	// arguments are the arguments met in the statements being walked whose values have places of their own (rangeArgument).
+	export var arguments as ast.NodeIDList
 	export var states as States
 	// bounds are the accumulators of the loops being walked, which keep a span through every loop inside theirs.
 	export var bounds as AccBoundList
@@ -134,7 +136,7 @@ type Ranges
 
 	// lentBy is a walk of the module that c checks, holding its typing and the members of its declarations until handBack.
 	static function lentBy(mutates c Checker) returns Ranges
-		return Ranges{modID: c.modID, modIdx: c.modIdx, reads: exchange(c.reads, value: ast.TargetReads.none()), typing: exchange(c.typing, value: ast.Typing.new(c.modID)), errs: diag.ErrorList.create(0), needless: diag.ErrorList.create(0), failed: false, fn: ast.noFunc, declared: ast.noFunc, base: 0 as Count, slots: 0 as Count, locals: ast.LocalIDList.create(0), mutable: ByteArray.create(0), st: deadState, handlers: RangeHandlerList.create(0), frames: RangeFrameList.create(0), behaviour: false, written: PlaceList.create(0), elementReads: ElementReads.new(), readOrder: ast.NodeIDList.create(0), states: States.new(), bounds: AccBoundList.create(0), probing: false, probe: LoopProbe.new(), scans: LoopScans.new(), wide: SpanList.create(0), unfitArms: ast.U32List.create(0), keyMentions: ast.TypeFlagMap.new(), hiddenOwners: KnownHiddenList.create(0), tables: c.tables, declMembers: exchange(c.declMembers, value: ast.DeclMembersByDecl.new()), needlessTries: NeedlessTries.new()}
+		return Ranges{modID: c.modID, modIdx: c.modIdx, reads: exchange(c.reads, value: ast.TargetReads.none()), typing: exchange(c.typing, value: ast.Typing.new(c.modID)), errs: diag.ErrorList.create(0), needless: diag.ErrorList.create(0), failed: false, fn: ast.noFunc, declared: ast.noFunc, base: 0 as Count, slots: 0 as Count, locals: ast.LocalIDList.create(0), mutable: ByteArray.create(0), st: deadState, handlers: RangeHandlerList.create(0), frames: RangeFrameList.create(0), behaviour: false, written: PlaceList.create(0), elementReads: ElementReads.new(), readOrder: ast.NodeIDList.create(0), arguments: ast.NodeIDList.create(0), states: States.new(), bounds: AccBoundList.create(0), probing: false, probe: LoopProbe.new(), scans: LoopScans.new(), wide: SpanList.create(0), unfitArms: ast.U32List.create(0), keyMentions: ast.TypeFlagMap.new(), hiddenOwners: KnownHiddenList.create(0), tables: c.tables, declMembers: exchange(c.declMembers, value: ast.DeclMembersByDecl.new()), needlessTries: NeedlessTries.new()}
 	end 'lentBy'
 
 	// handBack gives c back what lentBy took, and into the errors the walk found.
@@ -492,7 +494,8 @@ end 'rangeAffect'
 function rangeTouch(mutates r Ranges, place Place) returns bool
 	if isDead(r, s: r.st) then return false
 	rangeOwn(r)
-	r.written.push(place.clone())
+	// An argument has its value from its own walk and never another, so nothing read since then has changed.
+	if not place.isArgument(r.slots) then r.written.push(place.clone())
 	if r.probing and place.depth == 0 then r.probe.noteWrite(place.root)
 	return true
 end 'rangeTouch'
@@ -631,7 +634,15 @@ function rangeSpanAt(r Ranges, p ast.Project, ms ast.ModuleState, s Count, place
 	end 'known'
 end 'rangeSpanAt'
 
+// rangeStmt walks the statement s, whose end is the end of the places of its arguments: what a call makes of an argument, as a
+// run between two keys or a value that holds a key, is judged where the statement uses it.
 function rangeStmt(mutates r Ranges, p ast.Project, ms ast.ModuleState, s ast.NodeID)
+	let outerArguments = r.arguments.count()
+	rangeStmtOfKind(r, p: p, ms: ms, s: s)
+	rangeEndArguments(r, outer: outerArguments)
+end 'rangeStmt'
+
+function rangeStmtOfKind(mutates r Ranges, p ast.Project, ms ast.ModuleState, s ast.NodeID)
 	let k = ms.tree().kindOf(s)
 	if k == ast.NodeKind.letStmt 'let'
 		rangeLetStmt(r, p: p, ms: ms, s: s)
@@ -700,7 +711,7 @@ function rangeStmt(mutates r Ranges, p ast.Project, ms ast.ModuleState, s ast.No
 	// The function's preconditions are known from its entry on (rangeAssumeRequires).
 	if k == ast.NodeKind.requiresStmt then return
 	panic("ranges: the node {s} of kind {k.name} is no statement")
-end 'rangeStmt'
+end 'rangeStmtOfKind'
 
 function rangeLetStmt(mutates r Ranges, p ast.Project, ms ast.ModuleState, s ast.NodeID)
 	let local = match consumes nodeLocalOf(r, node: s) 'local'
@@ -711,7 +722,7 @@ function rangeLetStmt(mutates r Ranges, p ast.Project, ms ast.ModuleState, s ast
 	let init = ast.letStmtInit(ms.tree(), id: s)
 	let place = Place.local(slotOf(r, local: local))
 	if init != 0 'init'
-		rangeAssignValue(r, p: p, ms: ms, place: place, value: init, t: ty)
+		_ = rangeAssignValue(r, p: p, ms: ms, place: place, value: init, t: ty)
 		return
 	end 'init'
 	rangeWrite(r, p: p, ms: ms, place: place, s: typedSpan(p, ms: ms, t: ty), t: ty)
@@ -745,22 +756,27 @@ function rangeAssignPlace(mutates r Ranges, p ast.Project, ms ast.ModuleState, p
 	// The get that a target through an element reads is evaluated before the value, as for any target the analysis does not
 	// follow (rangeAssignOther), so that its index is judged.
 	if place.crossesElement() then _ = rangeEval(r, p: p, ms: ms, e: target)
-	rangeAssignValue(r, p: p, ms: ms, place: place, value: value, t: typeOf(r, e: target))
+	_ = rangeAssignValue(r, p: p, ms: ms, place: place, value: value, t: typeOf(r, e: target))
 end 'rangeAssignPlace'
 
 // rangeAssignValue walks the expression value and gives it to a place of the type t. A conditional expression of integers is
 // given to the place by each of its arms, as the branches of an 'if' that assign it are: 'let window = at if at + 8 <= size
-// else size - 8' leaves the window as far below the size as each arm does.
-function rangeAssignValue(mutates r Ranges, p ast.Project, ms ast.ModuleState, place Place, value ast.NodeID, t ast.TypeID)
+// else size - 8' leaves the window as far below the size as each arm does. It gives the value's span.
+function rangeAssignValue(mutates r Ranges, p ast.Project, ms ast.ModuleState, place Place, value ast.NodeID, t ast.TypeID) returns Span
 	let bare = unwrapNeedless(r, ms: ms, e: value)
-	if ms.tree().kindOf(bare) == ast.NodeKind.condExpr and ast.isIntType(ms.types, reads: p.types, t: t) and not ast.isBitPattern(ms.types, reads: p.types, t: t) 'arms'
+	if givenByArms(p, ms: ms, bare: bare, t: t) 'arms'
 		rangePassTries(r, p: p, ms: ms, e: value)
-		_ = rangeCondValue(r, p: p, ms: ms, e: bare, target: Option.some(place.clone()), t: t)
-		return
+		return rangeCondValue(r, p: p, ms: ms, e: bare, target: Option.some(place.clone()), t: t)
 	end 'arms'
 	let v = rangeEval(r, p: p, ms: ms, e: value)
 	rangeAssignTo(r, p: p, ms: ms, place: place, value: unwrapNeedless(r, ms: ms, e: value), v: v, t: t)
+	return v
 end 'rangeAssignValue'
+
+// givenByArms is whether the expression bare, a value of the type t, is given to a place by each of its arms.
+function givenByArms(p ast.Project, ms ast.ModuleState, bare ast.NodeID, t ast.TypeID) returns bool
+	return ms.tree().kindOf(bare) == ast.NodeKind.condExpr and ast.isIntType(ms.types, reads: p.types, t: t) and not ast.isBitPattern(ms.types, reads: p.types, t: t)
+end 'givenByArms'
 
 // rangeAssignTo gives a place of the type t the value of the expression value, which has the span v. Where the value is a
 // place moved by a constant and the sum is exact, the place is that much above it afterwards: 'n = xs.count()' leaves n equal
@@ -777,7 +793,7 @@ function rangeAssignTo(mutates r Ranges, p ast.Project, ms ast.ModuleState, plac
 	end 'run'
 	if not ast.isIntType(ms.types, reads: p.types, t: t) or ast.isBitPattern(ms.types, reads: p.types, t: t) 'other'
 		rangeWrite(r, p: p, ms: ms, place: place, s: v, t: t)
-		if isNewTable(r, ms: ms, e: value) and not isDead(r, s: r.st) 'empty'
+		if isCallOf(r, ms: ms, e: value, op: ast.Intrinsic.intrTableCreate) and not isDead(r, s: r.st) 'empty'
 			let st = r.st
 			r.states.refine(st, p: placeCount(place), v: Span.exactly(ast.I128.zero()))
 		end 'empty'
@@ -813,13 +829,18 @@ end 'rangeAssignKey'
 // tableCalled is the table that the call e of the intrinsic made is on, where e is such a call and the analysis follows the
 // table.
 function tableCalled(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, made ast.Intrinsic) returns Option with Place
-	if e == 0 or ms.tree().kindOf(e) != ast.NodeKind.callExpr then return Option.none
-	var slot as Count
-	if not r.typing.calls.find(e as Count, slot: slot) or r.typing.calls.valueAt(slot).intrinsic != made then return Option.none
+	if e == 0 or not isCallOf(r, ms: ms, e: e, op: made) then return Option.none
 	let callee = ast.memberCallee(ms.tree(), call: e)
 	if not callee.isSome() then return Option.none
 	return rangePlaceOf(r, p: p, ms: ms, e: ast.memberExprObj(ms.tree(), id: callee.unwrap()))
 end 'tableCalled'
+
+// isCallOf is whether the expression e is a written call of the intrinsic op.
+function isCallOf(r Ranges, ms ast.ModuleState, e ast.NodeID, op ast.Intrinsic) returns bool
+	if ms.tree().kindOf(e) != ast.NodeKind.callExpr then return false
+	var slot as Count
+	return r.typing.calls.find(e as Count, slot: slot) and r.typing.calls.valueAt(slot).intrinsic == op
+end 'isCallOf'
 
 // rangeAssignComputed gives a place a value computed some other way, which a proven midpoint relates to its two sides.
 function rangeAssignComputed(mutates r Ranges, p ast.Project, ms ast.ModuleState, place Place, value ast.NodeID, v Span, t ast.TypeID)

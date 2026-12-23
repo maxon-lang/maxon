@@ -1881,6 +1881,11 @@ ends them.
 that leaves on a failure, in the body of a `for` over a run of its keys (below), and in a function whose receiver, parameters and
 their fields, to the depth the analysis follows, hold exactly one table of a key parameter's type: the parameter is tied to it, a
 precondition `requires k < t.count()` that the function states with no line of its own and every call proves (`E3976`).
+A key that a call's own argument gives, `t.get(try t.check(k) otherwise panic("no"))`, is known as one a `let` binds before
+the call is, and so is a conditional expression of integers written there, by what each of its arms is known to be: the
+argument has a place of its own until the statement ends (`check.rangeArgument`), so what the call makes of it, a run
+`t.keys(from: a, to: b)` or an `Option.some(k)` stored in an owner, is known by it. A later argument that may change the table
+ends what the call knows of the key.
 A requirement of an interface ties its key parameters from its own parameters in the same way, and a method that meets a
 requirement has the requirement's ties alone ("A function may state preconditions"). A message of a service has no tie to a
 table of the service's state, which no send can name: it converts such a key with `try self.t.check(k)`.

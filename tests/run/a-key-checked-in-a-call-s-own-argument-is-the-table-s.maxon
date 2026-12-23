@@ -1,0 +1,108 @@
+// A key that a call's own argument checks is the table's as one bound by a let before the call is: in a get, a set, a side
+// table's get and a key parameter's tie, in a match subject, an interpolation and an assignment, and from each arm of a
+// conditional expression. What a call makes of the key, a run or an Option, is known by it to the end of the statement.
+typealias Number = int(0 to 99)
+
+typealias NodeKey = int(0 to i64.max) implements TableKey
+
+type Node
+	export var kind as Count
+	export var parent as NodeKey
+
+	static function make(kind Count, parent NodeKey) returns Node
+		return Node{kind: kind, parent: parent}
+	end 'make'
+end 'Node'
+
+typealias Nodes = Table with (NodeKey, Node)
+
+function kindAt(t Nodes, k NodeKey) returns Count
+	return t.get(k).kind
+end 'kindAt'
+
+function kindOr(t Nodes, n Number) returns Count
+	return t.get(try t.check(n as NodeKey) otherwise return 0).kind
+end 'kindOr'
+
+function kindsIn(t Nodes, r KeyRange with NodeKey) returns Count
+	var sum = 0 as Count
+	for k in r 'each'
+		sum = try sum + t.get(k).kind otherwise 0
+	end 'each'
+	return sum
+end 'kindsIn'
+
+type Tree
+	export var nodes as Nodes
+	export var last as Option with NodeKey
+
+	static function new() returns Tree
+		return Tree{nodes: Nodes.create(), last: Option.none}
+	end 'new'
+
+	function mark(mutates self, n Number)
+		last = Option.some((try nodes.check(n as NodeKey) otherwise panic("no key")) if n > 0 else (try nodes.check(0 as NodeKey) otherwise panic("no first")))
+	end 'mark'
+end 'Tree'
+
+function kindOfKey(k NodeKey, t Nodes) returns Count
+	return t.get(k).kind
+end 'kindOfKey'
+
+// A failure that leaves changes nothing where the key is used.
+function kindOrEmptied(mutates t Nodes, n Number) returns Count
+	return kindOfKey(try t.check(n as NodeKey) otherwise 'none'
+		t = Nodes.create()
+		return 0
+	end 'none', t: t)
+end 'kindOrEmptied'
+
+function main() returns ExitCode
+	var t = Nodes.create()
+	let root = t.push(Node.make(7, parent: 0 as NodeKey))
+	_ = t.push(Node.make(9, parent: root))
+	let k = 1 as NodeKey
+	print("{t.get(try t.check(k) otherwise panic("no key")).kind} {kindAt(t, k: try t.check(k) otherwise panic("no key"))}\n")
+	print("{kindOr(t, n: 1)} {kindOr(t, n: 5)}\n")
+	match t.get(try t.check(k) otherwise panic("no key")).kind 'kind'
+		9 then print("nine\n")
+		default then print("other\n")
+	end 'kind'
+	t.get(try t.check(k) otherwise panic("no key")).kind = t.get(try t.check(root) otherwise panic("no root")).kind
+	print("{t.get(try t.check(k) otherwise panic("no key")).kind}\n")
+	t.set(try t.check(k) otherwise panic("no key"), value: Node.make(3, parent: k))
+	print("{t.get((try t.check(k) otherwise panic("no key")) if t.count() > 1 else root).kind}\n")
+	let marks = t.side(5 as Count)
+	print("{marks.get(try t.check(k) otherwise panic("no key"))}\n")
+	for i in 0 upto 3 'each'
+		print("{t.get(try t.check(k) otherwise panic("no key")).kind} ")
+		_ = t.push(Node.make(i, parent: root))
+	end 'each'
+	print("{t.count()}\n")
+	print("{kindsIn(t, r: t.keys(from: 0 as NodeKey, to: try t.check(1 as NodeKey) otherwise panic("no key")))}\n")
+	for q in t.keys(from: 0 as NodeKey, to: try t.check(1 as NodeKey) otherwise panic("no key")) 'before'
+		print("{t.get(q).kind}\n")
+	end 'before'
+	var tree = Tree.new()
+	_ = tree.nodes.push(Node.make(1, parent: 0 as NodeKey))
+	_ = tree.nodes.push(Node.make(8, parent: 0 as NodeKey))
+	tree.mark(1)
+	match tree.last 'last'
+		some(last) then print("{tree.nodes.get(last).kind}\n")
+		none then print("none\n")
+	end 'last'
+	print("{kindOrEmptied(t, n: 1)} {kindOrEmptied(t, n: 9)} {t.count()}\n")
+	return 0
+end 'main'
+
+//> 9 9
+//> 9 0
+//> nine
+//> 7
+//> 3
+//> 5
+//> 3 3 3 5
+//> 7
+//> 7
+//> 8
+//> 3 0 0

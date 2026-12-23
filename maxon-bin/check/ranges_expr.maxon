@@ -148,6 +148,9 @@ function rangeOffsetOf(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID
 		some(place) then return Option.some(Offset.make(place, node: e, by: ast.I128.zero(), exact: true))
 		none then break
 	end 'place'
+	for argument in r.arguments 'arguments'
+		if unwrapNeedless(r, ms: ms, e: argument) == bare then return Option.some(Offset.make(argumentValuePlace(r, e: argument), node: e, by: ast.I128.zero(), exact: true))
+	end 'arguments'
 	if ms.tree().kindOf(bare) != ast.NodeKind.binaryExpr or not r.typing.arith.has(bare as Count) then return Option.none
 	let op = ast.binaryExprOp(ms.tree(), id: bare)
 	if op != "+" and op != "-" then return Option.none
@@ -483,7 +486,7 @@ function rangeStructLit(mutates r Ranges, p ast.Project, ms ast.ModuleState, e a
 	let info = try r.typing.structLits.get(e as Count) otherwise panic("ranges: the record literal at node {e} was typed without a record of its fields")
 	let ordered = info.ordered.clone()
 	let since = r.written.count()
-	rangeEvalEach(r, p: p, ms: ms, values: ordered)
+	rangeArguments(r, p: p, ms: ms, values: ordered)
 	if r.typing.castLiterals.has(e as Count) then rangeLiteralConversions(r, p: p, ms: ms, e: e, elements: ordered)
 	rangeCheckLiteral(r, p: p, ms: ms, e: e, since: since)
 	return anySpan()
@@ -537,7 +540,7 @@ function rangeCallExpr(mutates r Ranges, p ast.Project, ms ast.ModuleState, e as
 	var afterSecond = r.written.count()
 	for i in 0 upto call.ordered.count() 'args'
 		if call.ordered.get(i) != 0 'given'
-			let span = rangeEval(r, p: p, ms: ms, e: call.ordered.get(i))
+			let span = rangeArgument(r, p: p, ms: ms, e: call.ordered.get(i))
 			if i == 0 'first'
 				first = span
 				afterFirst = r.written.count()
@@ -562,6 +565,43 @@ function rangeCallExpr(mutates r Ranges, p ast.Project, ms ast.ModuleState, e as
 	rangeCallFailure(r, p: p, ms: ms, e: e, info: call)
 	return rangeCountOrTyped(r, p: p, ms: ms, e: e)
 end 'rangeCallExpr'
+
+// rangeArgument walks the argument e of a call, or the value of a record literal's field, and gives its span. One whose own code
+// relates its value to a place is given to a place of its own, as a let bound to it before the call is, so that what is proven
+// of the argument is what is proven of the let. The place lasts until the statement ends (rangeStmt). A statement has at most
+// as many as a state has relations, which bounds what rangeOffsetOf looks through.
+function rangeArgument(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns Span
+	if r.fn == ast.noFunc or r.arguments.count() >= maxRelations or not relatesItsValue(r, p: p, ms: ms, e: e) then return rangeEval(r, p: p, ms: ms, e: e)
+	let v = rangeAssignValue(r, p: p, ms: ms, place: argumentValuePlace(r, e: e), value: e, t: typeOf(r, e: e))
+	r.arguments.push(e)
+	return v
+end 'rangeArgument'
+
+// rangeEndArguments forgets the places of the arguments of a statement that ends, those past the outer statements' first.
+function rangeEndArguments(mutates r Ranges, outer Count)
+	while r.arguments.count() > outer 'ended'
+		let ended = r.arguments.pop()
+		let place = argumentValuePlace(r, e: ended)
+		if isDead(r, s: r.st) then continue 'ended'
+		rangeOwn(r)
+		let st = r.st
+		r.states.listAt(st).drop(Gone.overlapping(place))
+	end 'ended'
+end 'rangeEndArguments'
+
+// argumentValuePlace is the place of the value of the argument e.
+function argumentValuePlace(r Ranges, e ast.NodeID) returns Place
+	return Place.ofArgument(e as Count, slots: r.slots)
+end 'argumentValuePlace'
+
+// relatesItsValue is whether the code of the expression e, which is no place moved by a constant, may relate its value to a
+// place: a conditional expression, by its arms, or a key that a push or a check of a table gives.
+function relatesItsValue(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns bool
+	if givenByArms(p, ms: ms, bare: unwrapNeedless(r, ms: ms, e: e), t: typeOf(r, e: e)) then return true
+	if not r.tables then return false
+	let call = ast.through(ms.tree(), e: e)
+	return isCallOf(r, ms: ms, e: call, op: ast.Intrinsic.intrTablePush) or isCallOf(r, ms: ms, e: call, op: ast.Intrinsic.intrTableCheck)
+end 'relatesItsValue'
 
 // rangeCallFailure holds the call e, written or made with no call syntax, to a try around it where what it runs throws.
 function rangeCallFailure(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, info ast.CallInfo)
@@ -660,17 +700,17 @@ end 'rangeKnownCount'
 function rangeAsyncCall(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID)
 	let call = r.typing.calls.expect(e as Count, what: "async call").clone()
 	let sinceArgs = r.written.count()
-	rangeEvalEach(r, p: p, ms: ms, values: call.ordered)
+	rangeArguments(r, p: p, ms: ms, values: call.ordered)
 	rangeCallChecks(r, p: p, ms: ms, e: e, site: writtenSite(call), info: call, receiver: ast.callReceiver(ms.tree(), e: e, kind: call.kind), since: sinceArgs, stored: StoreSince.all(sinceArgs))
 	rangeArgumentEffects(r, p: p, ms: ms, info: call)
 end 'rangeAsyncCall'
 
-// rangeEvalEach walks each value given, a value of 0 being one left out.
-function rangeEvalEach(mutates r Ranges, p ast.Project, ms ast.ModuleState, values ast.NodeIDList)
+// rangeArguments walks each value given to a call or a record's fields, a value of 0 being one left out.
+function rangeArguments(mutates r Ranges, p ast.Project, ms ast.ModuleState, values ast.NodeIDList)
 	for i in 0 upto values.count() 'values'
-		if values.get(i) != 0 then _ = rangeEval(r, p: p, ms: ms, e: values.get(i))
+		if values.get(i) != 0 then _ = rangeArgument(r, p: p, ms: ms, e: values.get(i))
 	end 'values'
-end 'rangeEvalEach'
+end 'rangeArguments'
 
 // argumentChanges is whether a call may change what its argument i names: an argument given to a parameter taken mutates
 // or sets. The walk and the scan of a loop's body both ask it.
@@ -1183,6 +1223,8 @@ function rangeTryExpr(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast
 	let h = rangeLeaveTry(r)
 	if h.propagates then return v
 	let ended = rangeKeep(r)
+	let written = r.written.count()
+	let reads = r.readOrder.count()
 	r.st = h.entry
 	var other = anySpan()
 	match failure 'failure'
@@ -1198,7 +1240,11 @@ function rangeTryExpr(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast
 	end 'failure'
 	let failed = r.st
 	r.st = r.states.joined(ended, b: failed)
-	if isDead(r, s: failed) then return v
+	if isDead(r, s: failed) 'left'
+		// What a failure that leaves changed is not changed where the value is used.
+		forgetWalked(r, written: written, reads: reads)
+		return v
+	end 'left'
 	if isDead(r, s: ended) then return other
 	return v.unionWith(other)
 end 'rangeTryExpr'
@@ -1672,13 +1718,21 @@ function accessText(t ast.Tree, call ast.NodeID, receiver ast.NodeID, index ast.
 	let count = "{held}.{measure}"
 	let needs = match requirement 'requirement'
 		requiresNone gives panic("ranges: an access with no precondition")
-		requiresIndexBelow gives "{exprText(t, e: index)} < {count}"
+		requiresIndexBelow gives "{comparedText(t, e: index)} < {count}"
 		requiresNonEmpty gives "{count} > 0"
-		requiresRoom gives "{exprText(t, e: index)} + {width} <= {count}"
+		requiresRoom gives "{comparedText(t, e: index)} + {width} <= {count}"
 		requiresRange gives panic("ranges: a run's error is runText's")
 	end 'requirement'
 	return needsText(written, needs: needs, held: held, guardable: guardable)
 end 'accessText'
+
+// comparedText is the text of the expression e as an operand of a comparison or a sum: a conditional expression or a try,
+// which would take the operator into its last part, in parentheses.
+function comparedText(t ast.Tree, e ast.NodeID) returns String
+	let k = t.kindOf(e)
+	if k == ast.NodeKind.condExpr or k == ast.NodeKind.tryExpr then return "({exprText(t, e: e)})"
+	return exprText(t, e: e)
+end 'comparedText'
 
 // needsText is the error for the access written whose precondition needs, on the count of the collection held, is not known
 // where no try covers it. A guard is offered only where guardable says the analysis follows that count: a guard on a count
@@ -1695,8 +1749,8 @@ end 'needsText'
 function runText(t ast.Tree, call ast.NodeID, receiver ast.NodeID, start ast.NodeID, endIndex ast.NodeID, ordered bool, within bool, measure String, guardable bool) returns String
 	let held = receiverText(t, call: call, receiver: receiver)
 	let count = "{held}.{measure}"
-	let order = "{exprText(t, e: start)} <= {exprText(t, e: endIndex)}"
-	let inside = "{exprText(t, e: endIndex)} <= {count}"
+	let order = "{comparedText(t, e: start)} <= {comparedText(t, e: endIndex)}"
+	let inside = "{comparedText(t, e: endIndex)} <= {count}"
 	var needs = "{order} and {inside}"
 	if ordered then needs = inside
 	if within and not ordered then needs = order
