@@ -394,6 +394,8 @@ export enum ParamFlag
 	// bareBase is a parameter written with the bare name of the generic type that declares it: it fits every instance, whatever
 	// its brands.
 	bareBase
+	// writesDefault is a parameter whose declaration writes a default, which a copy of the parameter says too (ParamSpec.copied).
+	writesDefault
 end 'ParamFlag'
 
 export typealias ParamFlags = bits(64)
@@ -413,8 +415,9 @@ export type ParamSpec
 	export var name as String
 	export var ty as TypeID
 	export var conv as Convention
-	// defaultExpr is the node of the parameter's default in the tree of the module that declares the function, or 0.
-	export var defaultExpr as NodeID
+	// defaultExpr is the node of the parameter's default in the tree of the module that declares the function, or 0: none in a
+	// copy (copied), whose default defaultOf finds through the declaration.
+	var defaultExpr as NodeID
 	// callerLocation is which of `__line__` and `__file__` the default is, which a call that leaves the argument out gives its own
 	// position for; none for any other default.
 	export var callerLocation as CallerLocation
@@ -431,7 +434,7 @@ export type ParamSpec
 	end 'make'
 
 	export static function withDefault(consumes name String, ty TypeID, conv Convention, defaultExpr NodeID, callerLocation CallerLocation) returns ParamSpec
-		return ParamSpec{name: name, ty: ty, conv: conv, defaultExpr: defaultExpr, callerLocation: callerLocation, defaultCase: 0, flags: noParamFlags, brand: noBrand}
+		return ParamSpec{name: name, ty: ty, conv: conv, defaultExpr: defaultExpr, callerLocation: callerLocation, defaultCase: 0, flags: noParamFlags if defaultExpr == 0 else paramFlag(ParamFlag.writesDefault), brand: noBrand}
 	end 'withDefault'
 
 	export static function withCaseDefault(consumes name String, ty TypeID, conv Convention, defaultCase Count) returns ParamSpec
@@ -464,8 +467,26 @@ export type ParamSpec
 
 	// hasDefault is whether a call may leave the argument out.
 	export function hasDefault() returns bool
-		return self.defaultExpr != 0 or self.has(ParamFlag.hasCaseDefault)
+		return self.has(ParamFlag.writesDefault) or self.has(ParamFlag.hasCaseDefault)
 	end 'hasDefault'
+
+	// ownDefault is the node of the default that the declaration of the parameter writes, or 0.
+	export function ownDefault() returns NodeID
+		if defaultExpr == 0 and self.has(ParamFlag.writesDefault) then panic("ast: a copy of the parameter '{name}' is asked for the node of its default")
+		return defaultExpr
+	end 'ownDefault'
+
+	// copied is the parameter as an entry made from its function's, or the record of a call, holds it: with no node.
+	export function copied() returns ParamSpec
+		var spec = self.clone()
+		spec.dropDefault()
+		return spec
+	end 'copied'
+
+	// dropDefault makes the parameter, a copy of one, hold no node (copied).
+	function dropDefault(mutates self)
+		defaultExpr = 0 as NodeID
+	end 'dropDefault'
 
 	// has is whether the parameter has the yes-or-no fact flag.
 	export function has(flag ParamFlag) returns bool
@@ -575,39 +596,50 @@ end 'ExtConform'
 
 export typealias ExtConformList = Array with ExtConform
 
-// AssociatedRegionBound is an instance that an extension of the interface iface writes over iface's associated types, whose
-// argument arg the parameter param bounds by word, at off of the extension's module: a written instance for each conformer of
-// iface, which a module that sees both the extension and the conformer judges, whichever modules declare them.
-export type AssociatedRegionBound
+// AssociatedInstance is an instance over the associated types of the interface iface, whose argument arg the parameter param
+// bounds by word.
+export type AssociatedInstance
 	export var iface as TypeID
 	export var param as TypeID
 	export var arg as TypeID
 	export var word as RegionWord
-	export var off as diag.U32
 
-	export static function make(iface TypeID, param TypeID, arg TypeID, word RegionWord, off diag.U32) returns AssociatedRegionBound
-		return AssociatedRegionBound{iface: iface, param: param, arg: arg, word: word, off: off}
+	export static function make(iface TypeID, param TypeID, arg TypeID, word RegionWord) returns Self
+		return Self{iface: iface, param: param, arg: arg, word: word}
+	end 'make'
+end 'AssociatedInstance'
+
+// AssociatedRegionBound is an instance that an extension of its interface writes, at off of the extension's module: a written
+// instance for each conformer of the interface, which a module that sees both the extension and the conformer judges, whichever
+// modules declare them.
+export type AssociatedRegionBound
+	export var instance as AssociatedInstance
+	export var off as TextOffset
+
+	export static function make(consumes instance AssociatedInstance, off diag.U32) returns Self
+		return Self{instance: instance, off: off as TextOffset}
 	end 'make'
 end 'AssociatedRegionBound'
 
 export typealias AssociatedRegionBoundList = Array with AssociatedRegionBound
 
 // MemberRegionBound is a region bound that every call of method holds, a method that an extension of an interface adds, at arg,
-// which is over the associated types of that interface that the call's receiver binds. written is the bound where the module
-// writes it: in the method, in a typealias that it names, or in an added method that it calls, whose interface may be another.
+// which is over the associated types of that interface that the call's receiver binds. written is the instance that the module
+// writes: in the method, in a typealias that it names, or in an added method that it calls, whose interface may be another. Where
+// it is written is not said: a report of it stands at the call, and the module may be another one.
 export type MemberRegionBound
 	export var method as FuncID
 	export var arg as TypeID
-	export var written as AssociatedRegionBound
+	export var written as AssociatedInstance
 	export var module as diag.ModuleID
 
-	export static function make(method FuncID, arg TypeID, consumes written AssociatedRegionBound, module diag.ModuleID) returns MemberRegionBound
+	export static function make(method FuncID, arg TypeID, consumes written AssociatedInstance, module diag.ModuleID) returns MemberRegionBound
 		return MemberRegionBound{method: method, arg: arg, written: written, module: module}
 	end 'make'
 
-	// writesAs is whether other is the same bound of the source.
+	// writesAs is whether other is a bound of the same instance, which every type is judged alike by.
 	export function writesAs(other MemberRegionBound) returns bool
-		return self.module == other.module and self.written.off == other.written.off and self.written.param == other.written.param and self.written.arg == other.written.arg and self.written.word == other.written.word
+		return self.module == other.module and self.written.param == other.written.param and self.written.arg == other.written.arg and self.written.word == other.written.word
 	end 'writesAs'
 end 'MemberRegionBound'
 
@@ -964,7 +996,7 @@ export type TypeEntry
 	end 'typeParamAt'
 end 'TypeEntry'
 
-typealias TypeEntryList = Array with TypeEntry
+export typealias TypeEntryList = Array with TypeEntry
 
 typealias TypeEntryLists = Array with TypeEntryList
 
@@ -1095,7 +1127,7 @@ export type FuncEntry
 	export var hasDecl as bool
 	export var decl as DeclRef
 	export var module as diag.ModuleID
-	export var nodeID as NodeID
+	var nodeID as NodeID
 	export var isStatic as bool
 	export var isDestructor as bool
 	export var hasReceiver as bool
@@ -1152,10 +1184,10 @@ export type FuncEntry
 	export var witnesses as WitnessList
 	export var intrinsic as Intrinsic
 	export var linkName as String
-	export var bodyRef as diag.U32
+	var bodyRef as diag.U32
 	// endNode is the node of the `end` of a declared function: its nodes, those of its closures included, are the ones from
 	// nodeID to it. It is 0 for a function with no declaration of its own, and for one a syntax error kept by name.
-	export var endNode as NodeID
+	var endNode as NodeID
 	// isTest is whether the function is a test, which is checked but never compiled into a program.
 	export var isTest as bool
 	// extendedIface is, for a method that an extension of an interface adds, that interface's declaration: the method is
@@ -1177,9 +1209,9 @@ export type FuncEntry
 	export var widenedTable as String
 	export var widenedMethods as FuncIDList
 	export var byteParams as ParamIndexList
-	// holds is, for a value stub (valueStub), the stored code whose value it gives, by its node in the function's module, and 0
-	// for every other function; heldParams are the type parameters that code may name, which typeArgs binds.
-	export var holds as NodeID
+	// holds is, for a value stub (valueStub), what holds the stored code whose value it gives, and none for every other function;
+	// heldParams are the type parameters that code may name, which typeArgs binds.
+	export var holds as HeldValue
 	export var heldParams as TypeIDList
 	// holdsDefault is whether that code is a default, which goes to a parameter or a field of the type retTy.
 	export var holdsDefault as bool
@@ -1210,7 +1242,7 @@ export type FuncEntry
 	end 'selfMarked'
 
 	export static function make(consumes name String, consumes visibility String, module diag.ModuleID, nodeID NodeID) returns FuncEntry
-		return FuncEntry{id: noFunc, name: name, visibility: visibility, hasDecl: false, decl: DeclRef.make(module, ordinal: 0 as DeclOrdinal), module: module, nodeID: nodeID, isStatic: false, isDestructor: false, hasReceiver: false, isClosure: false, ownerTy: noType, selfConv: Convention.convLet, generics: TypeIDList.create(0), bounds: ParamBoundList.create(0), params: ParamSpecList.create(0), paramTypes: TypeIDList.create(0), retTy: noType, retBrand: noBrand, result: ResultConv.resultOwned, lendsPlace: false, errTy: noType, errBrand: noBrand, policy: noType, policyWritten: false, policyUnsettled: false, pendingSlot: noPendingSlot, policyField: noPolicyField, shedPolicy: noShedPolicy, awaitErrTy: noType, sendErrTy: noType, genericOrigin: noFunc, typeArgs: TypeIDList.create(0), witnesses: WitnessList.create(0), intrinsic: Intrinsic.intrNone, linkName: "", bodyRef: 0 as diag.U32, endNode: 0 as NodeID, isTest: false, extendedIface: noType, conditionalBounds: 0 as Count, sendsTo: noFunc, adapts: noFunc, widenedFrom: noType, widenedTable: "", widenedMethods: FuncIDList.create(0), byteParams: ParamIndexList.create(0), holds: 0 as NodeID, heldParams: TypeIDList.create(0), holdsDefault: false, refused: false, boundsRefused: false, paramsKnown: false, facts: FuncFacts.none(), throwsUndeclared: false, preconditions: RequireTermList.create(0), paramNames: MemberRoster.new()}
+		return FuncEntry{id: noFunc, name: name, visibility: visibility, hasDecl: false, decl: DeclRef.make(module, ordinal: 0 as DeclOrdinal), module: module, nodeID: nodeID, isStatic: false, isDestructor: false, hasReceiver: false, isClosure: false, ownerTy: noType, selfConv: Convention.convLet, generics: TypeIDList.create(0), bounds: ParamBoundList.create(0), params: ParamSpecList.create(0), paramTypes: TypeIDList.create(0), retTy: noType, retBrand: noBrand, result: ResultConv.resultOwned, lendsPlace: false, errTy: noType, errBrand: noBrand, policy: noType, policyWritten: false, policyUnsettled: false, pendingSlot: noPendingSlot, policyField: noPolicyField, shedPolicy: noShedPolicy, awaitErrTy: noType, sendErrTy: noType, genericOrigin: noFunc, typeArgs: TypeIDList.create(0), witnesses: WitnessList.create(0), intrinsic: Intrinsic.intrNone, linkName: "", bodyRef: 0 as diag.U32, endNode: 0 as NodeID, isTest: false, extendedIface: noType, conditionalBounds: 0 as Count, sendsTo: noFunc, adapts: noFunc, widenedFrom: noType, widenedTable: "", widenedMethods: FuncIDList.create(0), byteParams: ParamIndexList.create(0), holds: HeldValue.none(), heldParams: TypeIDList.create(0), holdsDefault: false, refused: false, boundsRefused: false, paramsKnown: false, facts: FuncFacts.none(), throwsUndeclared: false, preconditions: RequireTermList.create(0), paramNames: MemberRoster.new()}
 	end 'make'
 
 	// declaredOn is the type or the interface that the function is a member of as a program writes it: for a method that
@@ -1218,6 +1250,33 @@ export type FuncEntry
 	export function declaredOn() returns TypeID
 		return extendedIface if extendedIface != noType else ownerTy
 	end 'declaredOn'
+
+	// declNode is the node of the declaration, declEnd the one its `end` stands at and declBody the list of its statements, each 0
+	// where the function has none, as one that the compiler makes has none. An instance is no declaration: a reader asks the generic
+	// function that it is made from.
+	export function declNode() returns NodeID
+		self.requireDeclared()
+		return nodeID
+	end 'declNode'
+
+	export function declEnd() returns NodeID
+		self.requireDeclared()
+		return endNode
+	end 'declEnd'
+
+	export function declBody() returns diag.U32
+		self.requireDeclared()
+		return bodyRef
+	end 'declBody'
+
+	export function setBody(mutates self, body diag.U32, end_ NodeID)
+		bodyRef = body
+		endNode = end_
+	end 'setBody'
+
+	function requireDeclared()
+		if genericOrigin != noFunc then panic("ast: '{name}', an instance, is asked for a node of its declaration, which its generic function holds")
+	end 'requireDeclared'
 
 	export function addParam(mutates self, consumes spec ParamSpec)
 		paramNames.push(spec.name)
@@ -1580,7 +1639,7 @@ export type Inputs
 end 'Inputs'
 
 // everySegment is the count of segments that reads a slot whole.
-let everySegment = 4294967295 as Count
+export let everySegment = 4294967295 as Count
 
 // A nominal type's handle and every function's name the slot that holds its entry, in the bits from handleSlotShift, the
 // list of the slot it is in, in the bits from handleListShift, and its place in that list, in the bits below: sharedSlot is
@@ -1911,8 +1970,16 @@ end 'indexOwnShapes'
 
 // importShapes makes the index of the slot tt, whose task begins, find the shapes of the segments of each slot it reads that
 // the task waited on (inputs) and that it did not find already, so that one probe finds any shape the task reads. A
-// segment is complete once its stage ended, so it is taken in whole and once. A word the index finds already keeps its place.
+// segment is complete once its stage ended, so it is taken in whole and once. A word the index finds already keeps its place, so
+// the segments before the bodies are taken in first, of every slot: where such a stage made a shape is what the index says of it,
+// whichever later stage of another module made it too (HeldPlaces.judgeType).
 function importShapes(mutates tt TypeSlot, reads TypeTable, inputs Inputs)
+	importSegments(tt, reads: reads, inputs: inputs, upTo: basisEnd.ordinal)
+	if tt.phase >= basisEnd.ordinal then importSegments(tt, reads: reads, inputs: inputs, upTo: everySegment)
+end 'importShapes'
+
+// importSegments is importShapes of the segments before upTo.
+function importSegments(mutates tt TypeSlot, reads TypeTable, inputs Inputs, upTo Count)
 	let n = readCount(tt, reads: reads)
 	for k in 1 upto n 'slots'
 		let r = readAt(tt, k: k)
@@ -1921,7 +1988,8 @@ function importShapes(mutates tt TypeSlot, reads TypeTable, inputs Inputs)
 			tt.imported.push(0 as Count)
 		end 'mark'
 		let from = tt.imported.get(k)
-		let waited = inputs.of(r, present: reads.slotAt(r).segments())
+		var waited = inputs.of(r, present: reads.slotAt(r).segments())
+		if waited > upTo then waited = upTo
 		for g in from upto waited 'segments'
 			let list = segmentList(g, kind: shapeTypes)
 			for i in 0 upto reads.slotAt(r).listLength(list) 'shapes'
@@ -1931,7 +1999,7 @@ function importShapes(mutates tt TypeSlot, reads TypeTable, inputs Inputs)
 		end 'segments'
 		if waited > from then tt.imported.set(k, value: waited)
 	end 'slots'
-end 'importShapes'
+end 'importSegments'
 
 // addSlots makes the slots of a module added to the project, which come after those of the modules before it.
 function addSlots(mutates tt TypeTable, mutates ft FuncTable)
@@ -2089,19 +2157,19 @@ end 'funcListsSeen'
 
 // baseTypes is the type table of the work that ran before a compile of the modules compiled, which every task of the
 // compile reads whole: the kept slots, sealed when the compile began (sealTables), shared, at their places (baseSlot).
-function baseTypes(tt TypeTable, compiled CompiledSet) returns TypeTable
+function baseTypes(tt TypeTable, compiled CompiledSet, waited Count) returns TypeTable
 	var slots = TypeSlots.create(0)
 	for s in 0 upto viewSlots(compiled) 'slots'
-		if keptSlot(compiled, slot: s) then slots.push(TypeSlot.seen(s, lists: typeListsSeen(tt.slotAt(s), waited: everySegment)))
+		if keptSlot(compiled, slot: s) then slots.push(TypeSlot.seen(s, lists: typeListsSeen(tt.slotAt(s), waited: everySegment if s == sharedSlot else waited)))
 	end 'slots'
 	return TypeTable.view(slots, views: TaskViews.create(0))
 end 'baseTypes'
 
 // baseFuncs is the function table of the work that ran before a compile, as baseTypes is the type table.
-function baseFuncs(ft FuncTable, compiled CompiledSet) returns FuncTable
+function baseFuncs(ft FuncTable, compiled CompiledSet, waited Count) returns FuncTable
 	var slots = FuncSlots.create(0)
 	for s in 0 upto viewSlots(compiled) 'slots'
-		if keptSlot(compiled, slot: s) then slots.push(FuncSlot.seen(s, lists: funcListsSeen(ft.slotAt(s), waited: everySegment)))
+		if keptSlot(compiled, slot: s) then slots.push(FuncSlot.seen(s, lists: funcListsSeen(ft.slotAt(s), waited: everySegment if s == sharedSlot else waited)))
 	end 'slots'
 	return FuncTable.view(slots, views: TaskViews.create(0))
 end 'baseFuncs'
@@ -2681,12 +2749,46 @@ typealias BrandColumnList = Array with BrandColumn
 // (ModuleTables.composeParts).
 let composedNodes = 2147483648 as Count
 
-// composedIndex is the place in a module's tables of the composed parts that node numbers, or none where it is a node of a
-// tree.
+// composedStageShift places, in the number of composed parts, the stage that composed them above their place in that stage's
+// part of the tables, so that the number of those of a stage before the bodies, which other modules hold, is one that no body
+// moves.
+let composedStageShift = 27 as Count
+
+let composedPlaceMask = 134217727 as Count
+
+// composedNumber is the number of the composed parts at place at of those that stage composed.
+function composedNumber(stage Count, at Count) returns Count
+	if at > composedPlaceMask then panic("ast: a stage of a module composes too many brands")
+	return (try stage shl composedStageShift otherwise panic("ast: a stage past the numbers of composed brands")) or at
+end 'composedNumber'
+
+function composedStage(number Count) returns Count
+	return number shr composedStageShift
+end 'composedStage'
+
+function composedPlace(number Count) returns Count
+	return number and composedPlaceMask
+end 'composedPlace'
+
+// composedNode is the node number that names the composed parts of number.
+function composedNode(number Count) returns NodeID
+	return try (composedNodes + number) as NodeID otherwise panic("ast: the composed parts {number} have no node number")
+end 'composedNode'
+
+// composedIndex is the number of the composed parts that node names (composedNumber), or none where it is a node of a tree.
 export function composedIndex(node NodeID) returns Option with Count
 	if (node as Count) < composedNodes then return Option.none
 	return Option.some(try (node as Count) - composedNodes otherwise panic("ast: the node {node} numbers no composed brand"))
 end 'composedIndex'
+
+// brandsHash is the process-seeded fold of the brands of parts.
+function brandsHash(parts BrandColumn) returns Count
+	var hash = table.WordHash.start()
+	for brand in parts 'parts'
+		hash.add(brand as Count)
+	end 'parts'
+	return hash.finish()
+end 'brandsHash'
 
 // isBrandBetween is whether b is one of the brands of a kind, which are those from the bit of its span up to the next's.
 function isBrandBetween(b Brand, low Count, high Count) returns bool
@@ -2698,9 +2800,9 @@ end 'isBrandBetween'
 // typealias.
 let partsSpan = 2305843009213693952 as Count
 
-// partsBrandOf is the brand of the parts that module records at node: of a tuple type, a promise type or the arguments of
-// an instance written there, of a tuple literal, of the promise that a send or an `async` call makes there, or of parts
-// that the check composed.
+// partsBrandOf is the brand of the parts that module composed under the number node (ModuleTables.composeParts), or, within the
+// check of the module alone, of those given at node: the items of a tuple literal, or of the promise that a send or an `async`
+// call makes there.
 export function partsBrandOf(module diag.ModuleID, node NodeID) returns Brand
 	let shifted = (module + 2) as Count
 	return (partsSpan + (shifted * brandSpan) + (node as Count)) as Brand
@@ -4160,6 +4262,41 @@ function funcParamOwnerIn(slot FuncSlot, param TypeID) returns Option with Strin
 	return Option.none
 end 'funcParamOwnerIn'
 
+// deriveEntry is the one maker of an entry made from another's, whose parameters are params with generics bound to args: it holds
+// no node and no body, and its parameters are copies (ParamSpec.copied), so that a state that names another module's function by
+// it names no place in that module.
+function deriveEntry(mutates tt TypeSlot, reads TypeTable, consumes name String, consumes visibility String, module diag.ModuleID, params ParamSpecList, generics TypeIDList, args TypeIDList) returns FuncEntry
+	var entry = FuncEntry.make(name, visibility: visibility, module: module, nodeID: 0 as NodeID)
+	for param in params 'params'
+		var spec = param.copied()
+		spec.ty = substituteType(tt, reads: reads, t: spec.ty, params: generics, args: args)
+		entry.paramTypes.push(spec.ty)
+		entry.addParam(spec)
+	end 'params'
+	return entry
+end 'deriveEntry'
+
+// declaredEntry is the function whose declaration the entry f is made from, by any number of steps, and f where it is declared.
+function declaredEntry(ft FuncSlot, funcReads FuncTable, f FuncID) returns FuncID
+	var at = f
+	while isLinkedOnce(funcEntry(ft, funcReads: funcReads, f: at)) 'made'
+		let entry = funcEntry(ft, funcReads: funcReads, f: at)
+		if entry.genericOrigin != noFunc 'instance'
+			at = entry.genericOrigin
+		end 'instance' else 'stub'
+			at = entry.sendsTo if entry.sendsTo != noFunc else entry.adapts
+		end 'stub'
+	end 'made'
+	return at
+end 'declaredEntry'
+
+// defaultOf is the node of the default that the declaration of f writes for its parameter at place, in the tree of f's module, or
+// 0 where it writes none: neither an instance nor the record of a call holds it.
+export function defaultOf(ft FuncSlot, funcReads FuncTable, f FuncID, place Count) returns NodeID
+	if f == noFunc then return 0 as NodeID
+	return funcEntry(ft, funcReads: funcReads, f: declaredEntry(ft, funcReads: funcReads, f: f)).paramAt(place).ownDefault()
+end 'defaultOf'
+
 // instantiateFunc is the instance of the generic function origin at the type arguments args, given the conformances
 // witnesses for its bounds: one instance for each in the slot of the module whose stage asks for it, since no two
 // modules compare their instances and the link keeps one definition of each link name.
@@ -4171,8 +4308,8 @@ export function instantiateFunc(mutates ft FuncSlot, funcReads FuncTable, mutate
 	let origName = funcEntry(ft, funcReads: funcReads, f: origin).name.clone()
 	let origVis = funcEntry(ft, funcReads: funcReads, f: origin).visibility.clone()
 	let origMod = funcEntry(ft, funcReads: funcReads, f: origin).module
-	let origNode = funcEntry(ft, funcReads: funcReads, f: origin).nodeID
-	var inst = FuncEntry.make(origName, visibility: origVis, module: origMod, nodeID: origNode)
+	let origParams = cloneTypeArgs(funcEntry(ft, funcReads: funcReads, f: origin).generics)
+	var inst = deriveEntry(tt, reads: reads, name: origName, visibility: origVis, module: origMod, params: funcEntry(ft, funcReads: funcReads, f: origin).params, generics: origParams, args: args)
 	inst.hasDecl = funcEntry(ft, funcReads: funcReads, f: origin).hasDecl
 	inst.decl = funcEntry(ft, funcReads: funcReads, f: origin).decl.clone()
 	inst.isStatic = funcEntry(ft, funcReads: funcReads, f: origin).isStatic
@@ -4188,19 +4325,11 @@ export function instantiateFunc(mutates ft FuncSlot, funcReads FuncTable, mutate
 	inst.extendedIface = funcEntry(ft, funcReads: funcReads, f: origin).extendedIface
 	inst.typeArgs = cloneTypeArgs(args)
 	inst.witnesses = witnesses.clone()
-	let origParams = cloneTypeArgs(funcEntry(ft, funcReads: funcReads, f: origin).generics)
 	if funcEntry(ft, funcReads: funcReads, f: origin).ownerTy != noType 'own'
 		inst.ownerTy = substituteType(tt, reads: reads, t: funcEntry(ft, funcReads: funcReads, f: origin).ownerTy, params: origParams, args: args)
 	end 'own'
 	inst.retTy = substituteType(tt, reads: reads, t: funcEntry(ft, funcReads: funcReads, f: origin).retTy, params: origParams, args: args)
 	inst.errTy = substituteType(tt, reads: reads, t: funcEntry(ft, funcReads: funcReads, f: origin).errTy, params: origParams, args: args)
-	for param in funcEntry(ft, funcReads: funcReads, f: origin).params 'eachP'
-		let pTy = substituteType(tt, reads: reads, t: param.ty, params: origParams, args: args)
-		var spec = param.clone()
-		spec.ty = pTy
-		inst.addParam(spec)
-		inst.paramTypes.push(pTy)
-	end 'eachP'
 	let id = allocFuncIn(ft, f: inst)
 	ft.instCache.insert(key, value: id)
 	return id
@@ -5002,20 +5131,16 @@ export function sendStub(mutates ft FuncSlot, funcReads FuncTable, mutates tt Ty
 	if ft.instCache.find(key, slot: slot) then return ft.instCache.valueAt(slot)
 	let generics = cloneTypeArgs(funcEntry(ft, funcReads: funcReads, f: handler).generics)
 	let args = stubTypeArgs(ft, funcReads: funcReads, tt: tt, reads: reads, handler: handler, sendTy: sendTy)
-	var stub = FuncEntry.make(name, visibility: "export", module: module, nodeID: 0 as NodeID)
+	var stub = deriveEntry(tt, reads: reads, name: name, visibility: "export", module: module, params: funcEntry(ft, funcReads: funcReads, f: handler).params, generics: generics, args: args)
+	for i in 0 upto stub.params.count() 'moved'
+		stub.params.get(i).conv = Convention.convConsumes
+	end 'moved'
 	stub.hasReceiver = true
 	stub.selfConv = Convention.convLet
 	stub.ownerTy = sendTy
 	stub.sendsTo = handler
 	stub.retTy = reply
 	stub.errTy = sendError
-	for param in funcEntry(ft, funcReads: funcReads, f: handler).params.clone() 'params'
-		var spec = param.clone()
-		spec.conv = Convention.convConsumes
-		spec.ty = substituteType(tt, reads: reads, t: spec.ty, params: generics, args: args)
-		stub.paramTypes.push(spec.ty)
-		stub.addParam(spec)
-	end 'params'
 	let id = allocFuncIn(ft, f: stub)
 	ft.instCache.insert(key, value: id)
 	return id
@@ -5087,19 +5212,13 @@ function adapterStub(p Project, mutates ft FuncSlot, funcReads FuncTable, mutate
 		generics = cloneTypeArgs(funcEntry(ft, funcReads: funcReads, f: m.genericOrigin).generics)
 	end 'instance'
 	let name = "{funcLinkNameIn(p, tt: tt, reads: reads, ft: ft, funcReads: funcReads, fid: method)} {does}"
-	var stub = FuncEntry.make(name, visibility: "export", module: m.module, nodeID: 0 as NodeID)
+	var stub = deriveEntry(tt, reads: reads, name: name, visibility: "export", module: m.module, params: m.params, generics: generics, args: m.typeArgs)
 	stub.hasReceiver = m.hasReceiver
 	stub.selfConv = m.selfConv
 	stub.ownerTy = owner
 	stub.adapts = method
 	stub.retTy = substituteType(tt, reads: reads, t: m.retTy, params: generics, args: m.typeArgs)
 	stub.errTy = substituteType(tt, reads: reads, t: m.errTy, params: generics, args: m.typeArgs)
-	for param in m.params 'params'
-		var spec = param.clone()
-		spec.ty = substituteType(tt, reads: reads, t: spec.ty, params: generics, args: m.typeArgs)
-		stub.paramTypes.push(spec.ty)
-		stub.addParam(spec)
-	end 'params'
 	let id = allocFuncIn(ft, f: stub)
 	ft.instCache.insert(key, value: id)
 	return id
@@ -5108,11 +5227,12 @@ end 'adapterStub'
 // valueStub is the function that gives the value of code, the stored code of a constant, a case or a default, of the type t:
 // other stored code that reads it calls this function, where a function's own code has the value in place, so that a chain of
 // values that each read the one before again is lowered once a link. It takes nothing, and each call makes a value, which its
-// caller owns. holder is what holds code, and code.args and witnesses what its type parameters are bound to and given. There is one
+// caller owns. holder is what holds code, whose name is name, and its nodes are found through it (declaredAt, heldMember); and code.args
+// and witnesses are what its type parameters are bound to and given. There is one
 // for each in the slot of the module whose stage asks for it, as an instance is.
-export function valueStub(mutates ft FuncSlot, code StoredCode, witnesses WitnessList, holder MemberCode, t TypeID) returns FuncID
-	var stub = FuncEntry.make("{holder.name} value", visibility: "export", module: code.module, nodeID: holder.declared)
-	stub.holds = code.node
+export function valueStub(mutates ft FuncSlot, code StoredCode, witnesses WitnessList, holder HeldValue, name String, t TypeID) returns FuncID
+	var stub = FuncEntry.make("{name} value", visibility: "export", module: code.module, nodeID: 0 as NodeID)
+	stub.holds = holder.clone()
 	stub.heldParams = code.params.clone()
 	stub.typeArgs = code.args.clone()
 	stub.witnesses = witnesses.clone()
@@ -5139,7 +5259,7 @@ end 'storedKey'
 
 // isStub is whether f is a function that the compiler makes in the place of one: a send stub, an adapter's or a value's.
 export function isStub(f FuncEntry) returns bool
-	return f.sendsTo != noFunc or f.adapts != noFunc or f.holds != 0
+	return f.sendsTo != noFunc or f.adapts != noFunc or f.holds.isSome()
 end 'isStub'
 
 // isLinkedOnce is whether the code of a function is made by every module that needs it, as an instance's or a stub's is, so

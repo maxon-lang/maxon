@@ -1,0 +1,147 @@
+// The checked-state store after an edit that moves the declarations of a module among one another: what the store keeps of the modules
+// that name them holds their places as the last check had them, and nothing of the next check may read one of those against the
+// declarations of now. And after an edit of what a module hides from all but those staged in it. Each step is held to a fresh check
+// (EditSequence.step).
+
+let boxText = "export type Box uses T\n\texport var held as T\n\n\texport static function of(consumes held T) returns Self\n\t\treturn Self\{held: held\}\n\tend 'of'\nend 'Box'\n"
+
+let functionAbove = "export function first() returns Count\n\treturn 1\nend 'first'\n"
+
+let aliasAbove = "export typealias Pad = int(0 to 9)\n"
+
+// declaredKinds are the declarations of the module names that the module user names, one of each kind.
+let declaredKinds = ["export typealias CountBox = low.Box with Count\n", "export typealias Outer = low.Box with CountBox\n", "export typealias Small = int(0 to 100)\n", "export typealias Step = function(Count) returns Count\n", "export type Kind\n\texport var n as Count\n\n\texport static function make(n Count) returns Self\n\t\treturn Self\{n: n\}\n\tend 'make'\nend 'Kind'\n", "export type Pair uses A, B\n\texport var a as A\n\texport var b as B\n\n\texport static function of(consumes a A, consumes b B) returns Self\n\t\treturn Self\{a: a, b: b\}\n\tend 'of'\nend 'Pair'\n", "export enum Tone\n\tsoft\n\tloud\nend 'Tone'\n", "export union Held\n\tone(n Count)\n\tnothing\nend 'Held'\n", "export interface Told\n\tfunction told() returns Count\nend 'Told'\n", "extension low.Box\n\texport function kept(n Count) returns Count\n\t\treturn n\n\tend 'kept'\nend 'Box'\n", "export let limit = 7 as Count\n", "export function plain(n Count, by Count = 3, step Step = function(k) gives k) returns Count\n\treturn step(n) if by > 1 else by\nend 'plain'\n", "export function same(consumes x T) uses T returns T\n\treturn x\nend 'same'\n", "export service Cell drains\n\tvar held as Count\n\n\texport static function create(held Count) returns Self\n\t\treturn Self\{held: held\}\n\tend 'create'\n\n\texport function next(n Count) returns Count\n\t\treturn n if held > 0 else held\n\tend 'next'\nend 'Cell'\n"]
+
+let kindsUser = "type Own\n\tvar n as Count\n\n\tstatic function make(n Count) returns Self\n\t\treturn Self\{n: n\}\n\tend 'make'\nend 'Own'\n\nextension Own implements names.Told\n\tfunction told() returns Count\n\t\treturn n\n\tend 'told'\nend 'Own'\n\nfunction asked(of T) uses T returns Count where T implements names.Told\n\treturn of.told()\nend 'asked'\n\nfunction applied(step names.Step, n Count) returns Count\n\treturn step(n)\nend 'applied'\n\nfunction made(n Count) returns names.CountBox\n\treturn low.Box.of(n)\nend 'made'\n\nexport function run(n Count) returns String\n\tlet outer = names.Outer.of(names.CountBox.of(n))\n\tlet small = try n as names.Small otherwise 1\n\tlet tone = names.Tone.loud if n > 1 else names.Tone.soft\n\tlet toned = match tone 'tone'\n\t\tsoft gives 1\n\t\tloud gives n\n\tend 'tone'\n\tlet held = names.Held.one(n) if n > 1 else names.Held.nothing\n\tlet first = match held 'held'\n\t\tone(k) gives k\n\t\tnothing gives 0\n\tend 'held'\n\tlet cell = spawn names.Cell.create(1)\n\tlet answer = try await cell.next(n) otherwise 0\n\tcell.stop()\n\treturn \"\{outer.held.held\} \{small\} \{toned\} \{first\} \{answer\} \{applied(function(k) gives k, n: n)\} \{names.Kind.make(n).n\} \{names.Pair.of(n, b: \"b\").a\} \{asked(Own.make(n))\} \{low.Box.of(\"b\").kept(n)\} \{names.limit\} \{names.plain(n)\} \{names.same(n)\} \{made(n).held\}\"\nend 'run'\n"
+
+function requireMoved(mutates s EditSequence, what String, texts StringArray)
+	s.put("names", file: "names.maxon", text: texts.joined(separator: "\n"))
+	s.step(what, rechecked: ",names,user".split(commaText))
+end 'requireMoved'
+
+// kindsSequence is a program whose module user, whose text is using, names what the module names declares, texts, checked once.
+function kindsSequence(using String, texts StringArray) returns EditSequence
+	var s = EditSequence.at(checkoutHome(), tier: diag.CodeTier.build)
+	s.put("", file: "main.maxon", text: "function main() returns ExitCode\n\tprint(\"\{user.run(2)\}\\n\")\n\treturn 0\nend 'main'\n")
+	s.put("user", file: "user.maxon", text: using)
+	s.put("low", file: "low.maxon", text: boxText)
+	s.put("names", file: "names.maxon", text: texts.joined(separator: "\n"))
+	s.step("the first check", rechecked: ",low,names,user".split(commaText))
+	if s.said != "" then panic("the first check reports\n{s.said}")
+	return s
+end 'kindsSequence'
+
+// The typealias of an instance is the one declaration of the module that user names, whose reach the order reads by its place.
+test 'a typealias of an instance that a kept module names alone moves among its module\'s declarations'
+	let alias = declaredKinds.get(0).clone()
+	var s = kindsSequence("export function run(n Count) returns Count\n\tlet box = names.CountBox.of(n)\n\treturn box.held\nend 'run'\n", texts: [alias.clone()])
+	requireMoved(s, what: "a function above", texts: [functionAbove, alias.clone()])
+	requireMoved(s, what: "a typealias above that", texts: [aliasAbove, functionAbove, alias.clone()])
+	requireMoved(s, what: "the two above taken out", texts: [alias.clone()])
+	requireMoved(s, what: "taken out", texts: [functionAbove])
+	requireMoved(s, what: "written below", texts: [functionAbove, alias.clone()])
+	requireMoved(s, what: "the two reordered", texts: [alias.clone(), functionAbove])
+	requireMoved(s, what: "the module emptied", texts: ["// Nothing.\n"])
+	requireMoved(s, what: "written again", texts: [alias])
+	s.ended()
+end 'a typealias of an instance that a kept module names alone moves among its module\'s declarations'
+
+test 'declarations of each kind that a kept module names move among their module\'s declarations'
+	var s = kindsSequence(kindsUser, texts: declaredKinds)
+	var above = [functionAbove, aliasAbove]
+	above.append(declaredKinds.clone())
+	requireMoved(s, what: "a function and a typealias above", texts: above)
+	requireMoved(s, what: "the two taken out", texts: declaredKinds)
+	var turned = declaredKinds.clone()
+	table.reverse(turned)
+	requireMoved(s, what: "the declarations reversed", texts: turned)
+	requireMoved(s, what: "turned back", texts: declaredKinds)
+	for i in 0 upto declaredKinds.count() 'each'
+		var fewer = StringArray.create(0)
+		for (k, declared) in declaredKinds.enumerated() 'others'
+			if k != i then fewer.push(declared.clone())
+		end 'others'
+		requireMoved(s, what: "declaration {i} taken out", texts: fewer)
+	end 'each'
+	requireMoved(s, what: "every one written again", texts: declaredKinds)
+	s.ended()
+end 'declarations of each kind that a kept module names move among their module\'s declarations'
+
+// asciiSpec is a spec file of one case, staged in the library's module text/ascii.
+function asciiSpec(program String) returns String
+	return "---\nfeature: staged\n---\n# Staged\n\n## Tests\n\n<!-- test: ascii -->\n<!-- {project.tierDirective}: stdlib/text/ascii -->\n```maxon\n{program}```\n```exitcode\n0\n```\n"
+end 'asciiSpec'
+
+let stagedInAscii = "function asked(n Count) returns Count\n\tif n > 3 then return 1\n\thiddenStop()\nend 'asked'\n\nfunction kept(texts Array with String) returns Count\n\tvar held = texts.clone()\n\treturn try hiddenCount(held) + hiddenLimit otherwise 0\nend 'kept'\n\nfunction main() returns ExitCode\n\tprint(\"\{asked(4)\} \{kept([\"a\"])\}\\n\")\n\treturn 0\nend 'main'\n"
+
+let hiddenText = "let hiddenLimit = 1 as Count\n\nfunction hiddenStop()\n\tpanic(\"stop\")\nend 'hiddenStop'\n\nfunction hiddenCount(mutates texts Array with String) returns Count\n\ttexts.push(\"a\")\n\treturn texts.count()\nend 'hiddenCount'\n\npublic function shown() returns Count\n\treturn hiddenLimit\nend 'shown'\n"
+
+// The store keeps the staged program by the source of the module that it is staged in, as a build does, so that each fact of what the module
+// hides is held at once: that a function ends, what it does of its arguments, and what it calls of another module.
+test 'an edit of what a library module hides checks again the program staged in it, which sees every declaration of it'
+	var made = TestDirectory.make("store", of: "staged-aside")
+	let home = asideHome(made, nearText: "public function nearStop()\n\tpanic(\"near\")\nend 'nearStop'\n")
+	let library = made.root.join("stdlib")
+	table.madeDirectory(library.join("text"))
+	table.madeDirectory(library.join("text").join("ascii"))
+	writtenSettled(library.join("text").join("ascii").join("Ascii.maxon"), text: hiddenText)
+	let hider = library.join("text").join("ascii").join("Ascii.maxon").path.clone()
+	let near = library.join("near").join("Near.maxon").path.clone()
+	writtenSettled(made.root.join("specs").join("first.md"), text: asciiSpec(stagedInAscii))
+	var s = EditSequence.at(home, tier: diag.CodeTier.lint)
+	s.put("", file: "main.maxon", text: "function main() returns ExitCode\n\treturn 0 if shown() == 1 else 1\nend 'main'\n")
+	s.putAt(hider, text: hiddenText)
+	s.putAt(near, text: "public function nearStop()\n\tpanic(\"near\")\nend 'nearStop'\n")
+	let staged = stagedPathOf(s)
+	s.putAt(hider, text: hiddenText.replace("\tpanic(\"stop\")\n", with: "\tprint(\"\")\n\tpanic(\"stop\")\n"))
+	s.step("a longer hidden body", rechecked: [staged.clone()])
+	if s.said.contains("E3013") then panic("the staged program is refused a function that ends:\n{s.said}")
+	s.putAt(hider, text: hiddenText.replace("\tpanic(\"stop\")\n", with: "\tprint(\"\")\n"))
+	s.step("a hidden function that goes on", rechecked: [staged.clone()])
+	if not s.said.contains("E3013") then panic("the staged program is told nothing of the function that goes on:\n{s.said}")
+	s.putAt(hider, text: hiddenText.replace("\tpanic(\"stop\")\n", with: "\tnear.nearStop()\n"))
+	s.step("a hidden function that ends in another module", rechecked: ["", staged.clone()])
+	s.putAt(near, text: "public function nearStop()\n\tprint(\"\")\nend 'nearStop'\n")
+	s.step("the other module's function goes on", rechecked: ["", staged.clone()])
+	if not s.said.contains("E3013") then panic("the staged program is told nothing of the function that another module's has go on:\n{s.said}")
+	s.putAt(near, text: "public function nearStop()\n\tpanic(\"near\")\nend 'nearStop'\n")
+	s.step("the other module's function ends", rechecked: ["", staged.clone()])
+	s.putAt(hider, text: hiddenText.replace("\ttexts.push(\"a\")\n", with: ""))
+	s.step("a hidden function that writes nothing", rechecked: ["", staged.clone()])
+	s.putAt(hider, text: hiddenText.replace("let hiddenLimit = 1 as Count\n\n", with: "").replace("return hiddenLimit", with: "return 1"))
+	s.step("a hidden constant taken out", rechecked: ["", staged.clone()])
+	s.putAt(hider, text: "{hiddenText}\nlet hiddenOther = 2 as Count\n")
+	s.step("a hidden constant more", rechecked: ["", staged.clone()])
+	s.ended()
+	made.ended()
+end 'an edit of what a library module hides checks again the program staged in it, which sees every declaration of it'
+
+// stagedPathOf is the path of the one case that the store's first check stages.
+function stagedPathOf(mutates s EditSequence) returns String
+	let snapshot = s.checkTexts()
+	let staged = StagedCases.of(snapshot).staged.clone()
+	if staged == "" or staged.contains(", ") then panic("the store stages [{staged}], not one case")
+	return staged.sliceBytes(1, endPos: table.predecessor(staged.byteLength())).clone()
+end 'stagedPathOf'
+
+// A check that compiled a module of the program twice would name it among those it checked again.
+test 'an edit of a private body of a library module checks no module of the program again, below lint and in it'
+	for tier in [diag.CodeTier.build, diag.CodeTier.lint] 'tiers'
+		var made = TestDirectory.make("store", of: "library-body")
+		let home = asideHome(made, nearText: "// Nothing is declared here.\n")
+		let aside = made.root.join("stdlib").join("aside").join("Aside.maxon").path.clone()
+		try File.delete(made.root.join("specs").join("first.md")) otherwise panic("the spec file of the library cannot be deleted")
+		var s = EditSequence.at(home, tier: tier)
+		s.put("", file: "main.maxon", text: "function main() returns ExitCode\n\treturn 0 if user.run() == 1 else 1\nend 'main'\n")
+		s.put("user", file: "user.maxon", text: fn("run", header: "() returns Count", body: "\treturn shown(Kind.one)\n", exported: true))
+		let text = "public enum Kind\n\tone\n\ttwo\nend 'Kind'\n\nfunction inner(kind Kind) returns Count\n\treturn 1 if kind == Kind.one else 2\nend 'inner'\n\npublic function shown(kind Kind) returns Count\n\treturn inner(kind)\nend 'shown'\n"
+		s.putAt(aside, text: text)
+		s.step("the first check for {tier.name}", rechecked: ",user".split(commaText))
+		s.reported("the first check for {tier.name}", places: StringArray.create(0))
+		s.putAt(aside, text: text.replace("\treturn 1 if", with: "\tlet asked = kind\n\treturn 1 if asked == kind and"))
+		s.step("a longer private body for {tier.name}", rechecked: StringArray.create(0))
+		s.reported("a longer private body for {tier.name}", places: StringArray.create(0))
+		s.ended()
+		made.ended()
+	end 'tiers'
+end 'an edit of a private body of a library module checks no module of the program again, below lint and in it'

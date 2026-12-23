@@ -248,11 +248,14 @@ end 'namedAlike'
 
 // settleTask settles module m, once every module that it names for either target is. One that the program reaches and that reads the
 // target otherwise, or names a module that moved, is checked again (checkedAgain); any other is the first target's from here on, where
-// that target's check ran, and one that moved and that the program does not reach is what its resolve left.
+// that target's check ran, and one that moved and that the program does not reach is what its resolve left. A module kept may name a
+// type that the bodies of one it reaches composed for the first target alone, and takes no copy of it as the store's modules do
+// (adoptShapes): one that did not move is read as the first target left it, its bodies' types included, checked again or not
+// (settledLower), and one that moved moves every module that reaches it, so none of those is kept.
 function settleTask(c Compile, mutates work ModuleWork, m Count, known Known, reader String) returns Option with frozen with Product
 	let first = firstOf(c)
 	let settling = settlingOf(work)
-	let view = taskView(c, known: known, reader: reader, held: ast.noneSlot, rule: readRule(c.options, stage: Stage.settle))
+	let view = taskView(c, known: known, reader: reader, held: ast.noneSlot, stage: Stage.settle)
 	let moved = settling.changed or namesMoved(c, first: first, view: view, known: known, m: m)
 	if work.reach == Reach.whole and (settling.checks or moved) then return checkedAgain(c, work: work, settling: settling, m: m, known: known, reader: reader)
 	let own = known.at(c.compiled.slotOf(m))
@@ -290,14 +293,14 @@ end 'anyMoved'
 // compile ends (ModuleWork.cutsShort).
 function checkedAgain(c Compile, mutates work ModuleWork, settling Settling, m Count, known Known, reader String) returns Option with frozen with Product
 	work.remade = true
-	if not work.home.namesStandIn(taskView(c, known: known, reader: reader, held: ast.noneSlot, rule: readRule(c.options, stage: Stage.settle))) 'elsewhere'
+	if not work.home.namesStandIn(taskView(c, known: known, reader: reader, held: ast.noneSlot, stage: Stage.settle)) 'elsewhere'
 		if not resolvedAgain(c, work: work, m: m, known: known, names: settling.names, reader: reader) 'otherwise'
 			work.cutsShort = true
 			return Option.none
 		end 'otherwise'
 	end 'elsewhere'
 	let resolved = work.product(segmentsUpTo(Stage.resolve))
-	let view = taskView(c, known: knownWith(c, known: known, m: m, product: resolved), reader: reader, held: ast.moduleSlot(work.home.module), rule: readRule(c.options, stage: Stage.settle))
+	let view = taskView(c, known: knownWith(c, known: known, m: m, product: resolved), reader: reader, held: ast.moduleSlot(work.home.module), stage: Stage.settle)
 	work.home.noteNamedAgain(view)
 	work.home.setShapeReads(ast.moduleReads(view, m: m))
 	return Option.some(work.product(segmentsUpTo(Stage.resolve)))
@@ -336,7 +339,7 @@ end 'resolvedAgain'
 // names moved, with the facts that the audits read of it for this target.
 function settledLower(c Compile, work ModuleWork, m Count, known Known, consumes lowered frozen with Product) returns frozen with Product
 	let first = firstOf(c)
-	let view = taskView(c, known: known, reader: "the end of the check of module {m}", held: ast.noneSlot, rule: readRule(c.options, stage: Stage.settle))
+	let view = taskView(c, known: known, reader: "the end of the check of module {m}", held: ast.noneSlot, stage: Stage.settle)
 	var moved = settlingOf(work).changed or namesMoved(c, first: first, view: view, known: known, m: m)
 	var settled = share(lowered)
 	if first.kept.ran(m) and not moved 'ran'

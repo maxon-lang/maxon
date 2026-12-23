@@ -1,0 +1,298 @@
+// What a stored state of a module may hold of another module (docs/COMPILER.md, "Build cache"): a function or a nominal type
+// that a stage before the bodies made, a structural type that the state itself holds or that such a stage of a module it reaches
+// made, and a brand of a declaration or of parts that such a stage composed. Everything else is a place that an edit of one of the
+// other module's bodies moves, so a state that held it would name something else by it. The generated stores judge every place
+// they write.
+
+// PlacesOf is whose the nodes, the locals and the offsets are that a store writes: the module's own; those of an entry made from
+// another entry, which holds none; or another module's.
+enum PlacesOf
+	own
+	derived
+	foreign
+end 'PlacesOf'
+
+// PlaceFaultKind is why a stored state may not hold a place.
+export enum PlaceFaultKind
+	laterFunction
+	laterType
+	unheldShape
+	derivedPlace
+	foreignPlace
+	brandNode
+	laterBrand
+
+	function says() returns String
+		return match self 'kind'
+			laterFunction gives "a function that the bodies of another module or a later stage made"
+			laterType gives "a type that the bodies of another module or a later stage made"
+			unheldShape gives "a structural type that neither the module holds nor a stage before the bodies of a module it reaches made"
+			derivedPlace gives "a place in an entry made from another, which its readers find through that one"
+			foreignPlace gives "a place of another module"
+			brandNode gives "a brand that names a node of another module"
+			laterBrand gives "a brand that the bodies of another module composed"
+		end 'kind'
+	end 'says'
+end 'PlaceFaultKind'
+
+// PlaceFault is a place that a stored field may not hold, of the module of slot, and how many times the state holds one alike.
+export type PlaceFault
+	export var field as String
+	export var kind as PlaceFaultKind
+	export var slot as Count
+	export var times as Count
+
+	static function make(consumes field String, kind PlaceFaultKind, slot Count) returns PlaceFault
+		return PlaceFault{field: field, kind: kind, slot: slot, times: 1}
+	end 'make'
+
+	export function text() returns String
+		return "{field} holds {kind.says()}"
+	end 'text'
+end 'PlaceFault'
+
+export typealias PlaceFaults = Array with PlaceFault
+
+// LaterShapes are the lists of the slot of a module that its bodies and the stages after them wrote, first the list at first.
+type LaterShapes
+	var slot as Count
+	var first as Count
+	var lists as SealedTypeLists
+
+	// of are those among sealed, the lists of slot.
+	static function of(slot Count, sealed SealedTypeLists) returns Self
+		let first = firstLaterList(slot)
+		var lists = SealedTypeLists.create(0)
+		for l in first upto sealed.count() 'later'
+			lists.push(share(sealed.get(l)))
+		end 'later'
+		return Self{slot: slot, first: first, lists: lists}
+	end 'of'
+end 'LaterShapes'
+
+typealias LaterShapesList = Array with LaterShapes
+
+// firstLaterSegment is the first segment of slot whose entries a stored value may not name by their places: of a module's, that of
+// its bodies; and of sharedSlot, the first that a task of the project writes, which turns on what else the compile makes, and which
+// no key says anything of. What is before it, the built-ins', is the compiler's.
+function firstLaterSegment(slot Count) returns Count
+	return Phase.project.ordinal if slot == sharedSlot else basisEnd.ordinal
+end 'firstLaterSegment'
+
+// firstLaterList is the first list of the types of that segment.
+function firstLaterList(slot Count) returns Count
+	return segmentList(firstLaterSegment(slot), kind: nominalTypes)
+end 'firstLaterList'
+
+// HeldPlaces judges the places that the stores of one module's state write (storeFuncPlace, storeTypePlace, storeBrandPlace,
+// storePlace), and holds what it finds against them. shapes is where the module finds each structural type it reads. A type that only
+// the later lists of a module it reads hold (later) is one that an edit of that module's bodies may leave out: a state that takes
+// what it needs (adopting) holds a copy of its entry in adopted, and of the entries of the types that one names, and any other
+// value that names it is refused. One that is written alike whatever the bodies of the others composed (takesOwn) takes those of its
+// own later lists so too: which of its shapes stand there turns on which of them such a body left it to make.
+export type HeldPlaces
+	export var slot as Count
+	var shapes as ShapeIndex
+	var reads as SlotList
+	var takes as bool
+	var takesOwn as bool
+	var later as LaterShapesList
+	var adopted as TypeEntryList
+	var whose as PlacesOf
+	// origin is the slot of the module of the entry that a fault of a place written now names.
+	var origin as Count
+	export var faults as PlaceFaults
+
+	// of judges a value of the module of home, as its slot of the types is now.
+	export static function of(home ModuleHome) returns HeldPlaces
+		return HeldPlaces.make(moduleSlot(home.module), shapes: home.types.shapeIndex.clone(), reads: home.types.reads.clone())
+	end 'of'
+
+	// adopting judges the state of the module of home, which takes what it needs of the later lists of the slots it reads, as reads
+	// holds them.
+	export static function adopting(home ModuleHome, reads TypeTable) returns HeldPlaces
+		var held = HeldPlaces.of(home)
+		held.takes = true
+		var slots = SlotList from [sharedSlot]
+		slots.append(held.reads.clone())
+		for slot in slots 'reads'
+			held.later.push(LaterShapes.of(slot, sealed: reads.slotAt(slot).sealed))
+		end 'reads'
+		return held
+	end 'adopting'
+
+	// writing judges the state of the module of home that a build keeps (ModuleLater), which holds none of the shapes of its later lists
+	// but as it takes them.
+	export static function writing(home ModuleHome, reads TypeTable) returns HeldPlaces
+		var held = HeldPlaces.adopting(home, reads: reads)
+		held.takesOwn = true
+		held.later.push(LaterShapes.of(held.slot, sealed: home.types.sealed))
+		return held
+	end 'writing'
+
+	// untyped judges a value of module that holds no type.
+	export static function untyped(module diag.ModuleID) returns HeldPlaces
+		return HeldPlaces.make(moduleSlot(module), shapes: ShapeIndex.empty(), reads: SlotList.create(0))
+	end 'untyped'
+
+	static function make(slot Count, consumes shapes ShapeIndex, consumes reads SlotList) returns HeldPlaces
+		return HeldPlaces{slot: slot, shapes: shapes, reads: reads, takes: false, takesOwn: false, later: LaterShapesList.create(0), adopted: TypeEntryList.create(0), whose: PlacesOf.own, origin: sharedSlot, faults: PlaceFaults.create(0)}
+	end 'make'
+
+	// enter has the places written from now be of next, and is what they were, which leave gives back.
+	function enter(mutates self, next PlacesOf) returns PlacesOf
+		return exchange(whose, value: next)
+	end 'enter'
+
+	function leave(mutates self, before PlacesOf)
+		whose = before
+	end 'leave'
+
+	function ofModule(mutates self, module diag.ModuleID) returns PlacesOf
+		origin = moduleSlot(module)
+		return PlacesOf.own if origin == slot else PlacesOf.foreign
+	end 'ofModule'
+
+	// ofFunction is whose the places of the entry f are: none where it is an instance, a send stub or an adapter.
+	function ofFunction(mutates self, f FuncEntry) returns PlacesOf
+		let places = self.ofModule(f.module)
+		if isLinkedOnce(f) then return PlacesOf.derived
+		return places
+	end 'ofFunction'
+
+	// ofCall is whose the places of the parameters that the call info copies are: of the function that declares them.
+	function ofCall(mutates self, info CallInfo) returns PlacesOf
+		origin = funcSlotOf(info.method if info.fn == noFunc else info.fn)
+		return PlacesOf.derived
+	end 'ofCall'
+
+	// ofType is whose the places of the entry t are: none where it is of a structural type, which any module may make alike.
+	function ofType(mutates self, t TypeEntry) returns PlacesOf
+		origin = slot
+		return PlacesOf.derived if ((t.id as Count) and structuralBit) != 0 else PlacesOf.own
+	end 'ofType'
+
+	function fault(mutates self, field String, kind PlaceFaultKind, of Count)
+		for i in 0 upto faults.count() 'faults'
+			if faults.get(i).kind == kind and faults.get(i).slot == of and faults.get(i).field == field 'alike'
+				faults.get(i).times = table.successor(faults.get(i).times)
+				return
+			end 'alike'
+		end 'faults'
+		faults.push(PlaceFault.make(field.clone(), kind: kind, slot: of))
+	end 'fault'
+
+	function judgeFunc(mutates self, h Count, field String)
+		let of = handleSlot(h)
+		if of != slot and handleList(h) >= firstLaterSegment(of) then self.fault(field, kind: PlaceFaultKind.laterFunction, of: of)
+	end 'judgeFunc'
+
+	function judgeType(mutates self, t TypeID, field String)
+		let h = t as Count
+		if (h and structuralBit) == 0 'nominal'
+			if handleSlot(h) != slot and handleList(h) >= firstLaterList(handleSlot(h)) then self.fault(field, kind: PlaceFaultKind.laterType, of: handleSlot(h))
+			return
+		end 'nominal'
+		let at = shapes.probe(h)
+		if not shapes.holds(at, word: h) 'unread'
+			self.fault(field, kind: PlaceFaultKind.unheldShape, of: noneSlot)
+			return
+		end 'unread'
+		let place = shapes.placeAt(at)
+		let of = handleSlot(place)
+		let isOwn = of == slot
+		if isOwn and not (takesOwn and handleList(place) >= firstLaterList(of)) then return
+		let isRead = of == sharedSlot or reads.contains(of)
+		// The stages before the bodies of a module make their shapes from its declarations and those of the modules it reaches
+		// alone. The key of the module judged covers the declarations of every module that it reaches, and of no other: a shape that
+		// such a stage of one of those made is made again by every compile that finds the state, and nothing says so of a shape of any
+		// other module.
+		if isRead and handleList(place) < firstLaterList(of) then return
+		if isOwn or takes and isRead 'taken'
+			self.adopt(h, place: place)
+			return
+		end 'taken'
+		self.fault(field, kind: PlaceFaultKind.unheldShape, of: of)
+	end 'judgeType'
+
+	// adopt takes the entry of the structural type h at place, in a later list of a slot that the module reads.
+	function adopt(mutates self, h Count, place Count)
+		for from in later 'reads'
+			if from.slot != handleSlot(place) then continue 'reads'
+			let list = try handleList(place) - from.first otherwise panic("ast: a list before the later ones of slot {from.slot} is read as one of them")
+			let entries = try from.lists.get(list) otherwise panic("ast: a type of the list {handleList(place)} of slot {from.slot}, which holds {from.lists.count()} later lists, is read")
+			shapes.repoint(h, place: handleWord(slot, list: 0, index: adopted.count()))
+			adopted.push((try entries.get(handleIndex(place)) otherwise panic("ast: a type past the end of the list {handleList(place)} of slot {from.slot}")).clone())
+			return
+		end 'reads'
+		panic("ast: a type of slot {handleSlot(place)}, which the slot {slot} does not read, is adopted")
+	end 'adopt'
+
+	function judgeBrand(mutates self, b Brand, field String)
+		let viewed = viewedBrand(b)
+		if not isPartsBrand(viewed) then return
+		let of = moduleSlot(partsBrandModule(viewed))
+		if of == slot then return
+		let stable = match composedIndex(partsBrandNode(viewed)) 'composed'
+			some(number) gives composedStage(number) < firstLaterSegment(of)
+			none gives of == sharedSlot
+		end 'composed'
+		if not stable then self.fault(field, kind: PlaceFaultKind.laterBrand if composedIndex(partsBrandNode(viewed)).isSome() else PlaceFaultKind.brandNode, of: of)
+	end 'judgeBrand'
+end 'HeldPlaces'
+
+// storeAdopted stores the entries of the types that the state written before it takes of the later lists of other modules, and
+// those of the types that these name in turn: a state writes it last. loadAdopted reads them back, for ModuleHome.holdShapes.
+export function storeAdopted(mutates w table.CacheWriter, mutates held HeldPlaces)
+	var next = 0 as Count
+	while next < held.adopted.count() 'adopted'
+		let entry = held.adopted.get(next).clone()
+		w.flag(true)
+		storeTypeEntry(w, held: held, v: entry)
+		next = next + 1
+	end 'adopted'
+	w.flag(false)
+end 'storeAdopted'
+
+export function loadAdopted(mutates r table.CacheReader) returns TypeEntryList
+	var entries = TypeEntryList.create(0)
+	while r.flag() 'adopted'
+		entries.push(TypeEntry.cacheLoad(r))
+	end 'adopted'
+	return entries
+end 'loadAdopted'
+
+// storeFuncPlace stores the function v, which the field field holds.
+export function storeFuncPlace(mutates w table.CacheWriter, mutates held HeldPlaces, v FuncID, field String)
+	held.judgeFunc(v as Count, field: field)
+	w.word64(v as Word64)
+end 'storeFuncPlace'
+
+// judgeFuncKeys and judgeTypeKeys judge the keys of map, functions or types, which the field field holds and its store wrote.
+function judgeFuncKeys(map table.IntMap with V, mutates held HeldPlaces, field String) uses V
+	for i in map.inTableOrder() 'keys'
+		held.judgeFunc(map.keyAt(i), field: field)
+	end 'keys'
+end 'judgeFuncKeys'
+
+function judgeTypeKeys(map table.IntMap with V, mutates held HeldPlaces, field String) uses V
+	for i in map.inTableOrder() 'keys'
+		held.judgeType(try map.keyAt(i) as TypeID otherwise panic("ast: a map keyed by types holds no type's handle"), field: field)
+	end 'keys'
+end 'judgeTypeKeys'
+
+export function storeTypePlace(mutates w table.CacheWriter, mutates held HeldPlaces, v TypeID, field String)
+	if v != noType then held.judgeType(v, field: field)
+	w.word64(v as Word64)
+end 'storeTypePlace'
+
+function storeBrandPlace(mutates w table.CacheWriter, mutates held HeldPlaces, v Brand, field String)
+	if v != noBrand then held.judgeBrand(v, field: field)
+	w.word64(v as Word64)
+end 'storeBrandPlace'
+
+// storePlace stores v, a node, a local, an offset of a text or a word that may be one, where 0 is none.
+export function storePlace(mutates w table.CacheWriter, mutates held HeldPlaces, v Count, field String)
+	if held.whose != PlacesOf.own and v != 0 then held.fault(field, kind: PlaceFaultKind.derivedPlace if held.whose == PlacesOf.derived else PlaceFaultKind.foreignPlace, of: held.origin)
+	w.word32(v as Word64)
+end 'storePlace'

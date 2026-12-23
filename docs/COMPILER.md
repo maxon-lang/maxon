@@ -3532,14 +3532,25 @@ or changes a record without naming the store's layout. None of the four makes a 
   entries; an array, or a map's entries, of values that each take the same bytes (integers, flags, enums and records of only
   those) is one block that its load finds room for once and reads each value of at its place, `cacheLoadAt`, every field
   still checked against its type's range, into an array made with room for them all),
-  and loaded as the same frozen values the stages publish. A handle names a module by its place, and a node of another
-  module by its place in that module's tree, which an edit of a body that module's summary does not show moves, so the key
-  adds to the module's key the paths of the modules before the compiled ones, the place and path of the module and of each
-  module it reaches, which are its slot's with the module's slot, and the source digest of each compiled module it reaches
-  (`checkedNameOf`): a state is read back only where
-  every place it holds and every source it reached are the same, and it is never relocated or checked after it is read;
-  adding or removing a module moves the places after it, and a module whose layout moved, or one of whose reached modules'
-  source changed, runs its check again. Two fields are no
+  and loaded as the same frozen values the stages publish. **A state holds no place that an edit of another module's body moves** (`ast.HeldPlaces`):
+  of another module it names a function or a nominal type that a stage before the bodies made, and a brand of a declaration or one that
+  such a stage composed, and it holds no node and no offset of another module: an entry made from another (an instance, a send stub, an
+  adapter: `deriveEntry`) holds none, and its readers find the declaration through the entry it was made from (`declaredEntry`,
+  `defaultOf`), and a value of another module's field, parameter, constant or case is named by the declaration that holds it (`ast.DefaultSite`,
+  `ast.KeptValue`, and `ast.HeldValue` of a value stub). The generated writers judge every place they write, and one of any other kind stops the compile with an internal error
+  naming the field (`holdPlaces`); `tools/gen/cache` refuses a field that may hold a place and has no row in
+  `cache.tsv` that says whose it is. Of the structural types, which any module may compose alike, a state names those that a stage before the bodies of a module it
+  reaches made, and it takes the entries of all the others that it names, and of those that they name in turn, of its own later lists and of
+  those of the modules it reaches alike (`HeldPlaces.writing`, `storeAdopted`): which of the two held one follows from the other bodies, and
+  the state may not. A leaf or a body that copies or calls a function that another module's bodies made is no part of the state either
+  (`Leaves.sharesLeaf`).
+  So the checked key adds to the module's key only the paths of the modules before the compiled ones and, for the module and each module it
+  reaches, its path and place, which its slot and its handles are made of, and what that module *publishes* (`Published`, `addReach`,
+  `checkedNameOf`): its **outline**, the digest of the text of its declarations and of the bodies that other modules' stages read
+  (`ast.SurfaceDraft.addOutline`), which decides every place of what its stages before the bodies made, and its summary. An edit of a private body
+  changes neither, so the modules above it are restored by a later build that needs them, and adding or removing a module, or a declaration
+  of a module that is reached, has them check again. A module that is reached through typealiases alone may have no summary yet where the key
+  is made, and the state then has no name: it is neither looked up nor kept. Two fields are no
   part of the state, as their values are no function of the key: a slot's index of shapes and what it imported, which also
   hold the shapes of the slots its tasks waited on as that compile made them; the loaded slot indexes the shapes of the
   segments it restored (`ast.indexOwnShapes`). A tree's text is the module's source, which its parse read. Any other module's emit computes its key once
@@ -3595,18 +3606,29 @@ and the compiler's side of it, which the server asks for a check, is `driver/ser
   spelling and sending changes or a close for the other updates one document. The project lists the file once,
   with its spelling on disk, and reads the editor's text until the document closes. The server and its relay ask
   `project.Places.sameEntry` about case variants. Distinct entries and different paths through links stay separate.
-- **The store keeps what a check found.** Each module of the project is *fresh* when its reach part (the path, the index and the
-  source digest of the module and of every module it reaches) is the one it was checked under, and its check ran whole. The
+- **The store keeps what a check found.** Each module of the project is *fresh* when its check ran whole and its own source is the one it
+  was checked under, and so is the source of each module whose places its errors name: where they stand, in an edit of their code fixes, or
+  in their text (`KeptChecks.namedPlaces`, `ast.placeText`, which records the module it words a place of). The
   next check compiles a `ast.CompiledSet` of the fresh modules, whose tasks give what each found when it last ran
-  (`KeptChecks`) instead of running again, and it holds each kept module's order part (`CheckInputs.orderPart`: what the
-  modules before it in the order made of it) to the one it was checked under. Whether a module is broken or reaches a broken one
+  (`KeptChecks`) instead of running again, and holds each of them to what it was checked under, twice. At the order it holds it first to
+  the outlines of the modules it reaches (`movedOutlines`, over the reach part of the build's checked key, `addReach`): what the module
+  recorded names the declarations of others by their places, and nothing before that reads any of it but which modules it names, since a
+  module it names may have other declarations now. Then it holds it to its order part (`CheckInputs.orderPart`: what the
+  modules before it in the order made of it). A module that sees every declaration of another, as a program staged in a module of the
+  library does (`ast.seesUnexported`), is held to that one's source too, as its keys are in a build (`addSeenSource`, which both call): what
+  the outline and the facts leave out as hidden, it may read. Whether a module is broken or reaches a broken one
   is part of that (`refusedModules`, see "Errors"), so a syntax error, or its mend, changes the order part of only the modules
   that reach the module it is in, and every other module is kept. A name the resolve refuses records the dependency it states,
   so a module whose qualified name is missing or hidden is checked again when the module it names changes. A kept module must also write none of the names that a
   compiled one gives otherwise than when the module was checked (`ast.RenamedNames`): a declaration may take a name from another
-  module that its writer never came to name, so reach does not tell. Where either fails, the compile ends at that
-  order and the store checks once more with those modules, and every module that reaches them, compiled too: a re-check is
-  one compile, or two. A module of the library that the check read no text of, as no word of the program reaches it, gives no names to
+  module that its writer never came to name, so reach does not tell. Where any of these fails, the compile ends at that
+  order, giving those modules and nothing else (`CompileEnd.stale`), and the store checks once more with those modules, and every module that reaches them, compiled too. At its end the check holds the
+  kept modules to the facts that the bodies of the modules they reach gave (`movedFacts`: `ast.exportedFacts`, what a build has in a summary):
+  where an edit of a body changes one, or leaves its module an error, which gives it no facts, it checks once more in the same way. So an
+  edit of a private body, of the program or of the library that it reaches (`resolvesModule`), checks its module alone, in one compile, and a re-check is one compile, or two, or three where an edit changes both
+  a name and a fact. A kept module holds the structural types it names, as a checked state does (`ast.ModuleHome.adoptShapes`), and a task sees of it
+  only what the stages it waits on would have made (`CompileBase.cutAt`), so that a check that keeps modules finds what a whole one
+  finds. A module of the library that the check read no text of, as no word of the program reaches it, gives no names to
   compare: where its source changes, a scan of it gives the words that reach it now, and the modules that write one are compiled with
   what reaches them (`writersOfNewWords`), so that a call refused as unknown is judged again once the library makes its name public. A module's tables are indexed by `NodeID`, which depends only on its text, so a kept module's results
   stay valid beside a compiled neighbour's. The modules that a check of a library it judges whole adds for the uses it reads
@@ -6701,7 +6723,10 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   build that takes no module of the program from the cache, or builds no module again, fails the seed, as does an edit whose
   executable prints and exits as that of the program before it does. An edit that adds nodes, or that moves lines no program text
   tells, must print the same, and its warm build must lower the edited module alone; one inside the block that ends a constant closure prints the same too, and moves a line that another module is compiled with. The executables of one seed in four are built with `--coverage`, whose points a warm build names in modules that it takes from the cache. The edited programs are not run under the
-  interpreter.
+  interpreter. Of every fourth seed, the language server's store checks the split program, and again after each of three edits that move declarations: one
+  written above another, two exchanged, or one taken out (`maxon-bin/fuzz/moveddecls.maxon`, `maxon-bin/driver/fuzzstore.maxon`). They
+  may leave the program refused, and what the last check finds must be what a store that keeps nothing finds. So that the order has an ordinal
+  of another module's typealias to look up, relay names a module `listed` by one alone.
 
   After those the seed makes one edit more, which the checker refuses: a side gains an interface whose requirement writes a default, with a call through it that
   omits the argument (`E2015`), or renames the function that relay calls (`E2073`), or makes the constant that relay reads a `String` (`E2004`). The warm

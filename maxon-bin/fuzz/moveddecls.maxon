@@ -1,0 +1,85 @@
+// The edits that move the declarations of a generated program's modules among one another: one written above another, two exchanged, one
+// taken out. A program of them is what an editor sends while its author works, refused or not, so no build is asked of it: the modules
+// lane checks it with the language server's store, which keeps the modules that the edit leaves as they are (driver, judgeStoreChecks).
+
+// moveSeedOffset keeps the draws of these edits apart from every other draw of the seed.
+let moveSeedOffset = 15485863 as Count
+
+// movesOfSeed is how many such edits a seed's program takes, each of the program after the one before.
+let movesOfSeed = 3 as Count
+
+// MoveKind is what an edit does to the declarations of one file.
+enum MoveKind
+	above
+	exchanged
+	takenOut
+end 'MoveKind'
+
+// MovedProgram is a program after an edit that moves declarations, and what the edit did, for a report.
+export type MovedProgram
+	export var files as GeneratedFileList
+	export var what as String
+
+	static function make(consumes files GeneratedFileList, consumes what String) returns MovedProgram
+		return MovedProgram{files: files, what: what}
+	end 'make'
+end 'MovedProgram'
+
+export typealias MovedProgramList = Array with MovedProgram
+
+// movedPrograms are the program of files after each of the edits that seed draws.
+export function movedPrograms(seed Count, files GeneratedFileList) returns MovedProgramList
+	var rng = Rand.new(wrapAdd(seed, b: moveSeedOffset))
+	var programs = MovedProgramList.create(0)
+	var now = files.clone()
+	for i in 0 upto movesOfSeed 'moves'
+		let at = rng.pick(now.count())
+		let kind = chosen(rng, from: MoveKind.allCases.clone())
+		let file = (try now.get(at) otherwise panic("fuzz: a draw past the files of a program")).clone()
+		var declarations = declarationsOf(file.text)
+		let place = rng.pick(declarations.count())
+		match kind 'kind'
+			above then declarations.insert(place, value: spareDeclaration(i, typed: rng.chance(50)))
+			exchanged then exchangeWithNext(declarations, at: place)
+			takenOut then _ = try declarations.remove(place) otherwise panic("fuzz: a draw past the declarations of a file")
+		end 'kind'
+		try now.set(at, value: GeneratedFile.make(file.path.clone(), text: declarations.joined(separator: ""))) otherwise panic("fuzz: a draw past the files of a program")
+		programs.push(MovedProgram.make(now.clone(), what: "{kind.name} at declaration {place} of {file.path}"))
+	end 'moves'
+	return programs
+end 'movedPrograms'
+
+// spareDeclaration is a declaration that nothing names: a typealias where typed, or a function, numbered i.
+function spareDeclaration(i Count, typed bool) returns String
+	if typed then return "{kwExport} {kwTypealias} SpareMoved{i} = int(0 to 9)\n\n"
+	return countFunction("spareMoved{i}", parameters: "n Count", body: "\t{kwReturn} n\n")
+end 'spareDeclaration'
+
+// exchangeWithNext exchanges the declaration at at with the one after it, or, of the last, with the one before.
+function exchangeWithNext(mutates declarations StringList, at Count)
+	if declarations.count() < 2 then return
+	let first = at if wrapAdd(at, b: 1) < declarations.count() else declarations.count() - 2
+	let moved = try declarations.remove(first) otherwise panic("fuzz: a draw past the declarations of a file")
+	declarations.insert(wrapAdd(first, b: 1), value: moved)
+end 'exchangeWithNext'
+
+// declarationsOf are the declarations at the top of text, each with the comments above it and what stands before the next: a line starts
+// one where it is indented by nothing and neither ends a declaration nor continues what comments began. There is one at least.
+function declarationsOf(text String) returns StringList
+	var declarations = StringList.create(0)
+	var held = ""
+	var begun = false
+	for line in text.split("\n") 'lines'
+		let starts = line != "" and not line.startsWith("\t") and not line.startsWith("{kwEnd} ")
+		let comments = line.startsWith("//")
+		if starts and begun 'next'
+			declarations.push(held)
+			held = ""
+			begun = false
+		end 'next'
+		if starts and not comments then begun = true
+		held = "{held}{line}\n"
+	end 'lines'
+	declarations.push(held)
+	return declarations
+end 'declarationsOf'

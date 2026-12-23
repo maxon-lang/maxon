@@ -17,7 +17,7 @@ function begin(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, fn 
 	l.fnModule = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).module
 	let own = l.fnModule
 	setModule(l, m: own)
-	let declaration = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: l.origin).nodeID
+	let declaration = ast.declaredAt(p, ft: ms.funcs, f: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: l.origin))
 	let declared = p.moduleAt(l.mi).tree.startOf(declaration)
 	// A row of an arm's span is that arm's code and loses its statement and line-entry flags, so no declaration may carry one;
 	// a statement's may, as the return a closure's body is and the function it makes share a span.
@@ -78,7 +78,7 @@ function refuseInstanceLendingTuple(mutates l Lowerer, p ast.Project, mutates ms
 	if not ast.lendsToChange(entry.result, selfConv: entry.selfConv) or ast.lentTupleElements(ms.types, reads: p.types, result: entry.result, t: entry.retTy) > 0 then return
 	let name = entry.name.clone()
 	let result = entry.retTy
-	let at = p.moduleAt(l.mi).tree.reportStartOf(entry.nodeID)
+	let at = p.moduleAt(l.mi).tree.reportStartOf(entry.declNode())
 	let declaredSelf = selfType(l, p: p, ms: ms)
 	let receiver = applyType(l, p: p, ms: ms, t: declaredSelf)
 	let lent = applyType(l, p: p, ms: ms, t: result)
@@ -114,8 +114,8 @@ end 'withOwned'
 // functionLocals are the locals of the function whose body the lowerer is lowering, by handle: none for a value stub, whose
 // value declares its own (enterValue).
 function functionLocals(l Lowerer, p ast.Project, ms ast.ModuleState) returns ast.LocalIDList
-	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: l.origin).holds != 0 then return ast.LocalIDList.create(0)
-	let node = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: l.origin).nodeID
+	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: l.origin).holds.isSome() then return ast.LocalIDList.create(0)
+	let node = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: l.origin).declNode()
 	var hitSlot as Count
 	if p.typingAt(ast.modIndex(l.fnModule)).funcLocals.find(node as Count, slot: hitSlot) then return p.typingAt(ast.modIndex(l.fnModule)).funcLocals.valueAt(hitSlot).clone()
 	return ast.LocalIDList.create(0)
@@ -208,7 +208,7 @@ end 'declareBindings'
 function lowerBody(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState) returns IrFunction
 	pushScope(l, block: true)
 	adoptParams(l, p: p, ms: ms)
-	let bodyRef = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: l.origin).bodyRef
+	let bodyRef = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: l.origin).declBody()
 	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: l.origin).isTest 'test'
 		lowerTestBody(l, p: p, ms: ms, ref: bodyRef)
 	end 'test' else 'function'
@@ -1592,8 +1592,8 @@ export function lowerFunction(p ast.Project, mutates ms ast.ModuleState, fn ast.
 	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).adapts != ast.noFunc 'adapter'
 		return lowerAdapterStub(p, ms: ms, fn: fn, instances: instances)
 	end 'adapter'
-	let holds = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).holds
-	if holds == 0 then ast.enterBody(p, ms: ms, f: fn)
+	let holds = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).holds.clone()
+	if not holds.isSome() then ast.enterBody(p, ms: ms, f: fn)
 	var l = Lowerer.new(exchange(instances, value: InstanceSet.new()))
 	var bindParams = ast.TypeIDList.create(0)
 	var bindArgs = ast.TypeIDList.create(0)
@@ -1601,12 +1601,12 @@ export function lowerFunction(p ast.Project, mutates ms ast.ModuleState, fn ast.
 	if origin != ast.noFunc 'instance'
 		bindParams = ast.cloneTypeArgs(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: origin).generics)
 		bindArgs = ast.cloneTypeArgs(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).typeArgs)
-	end 'instance' else if holds != 0 'value'
+	end 'instance' else if holds.isSome() 'value'
 		bindParams = ast.cloneTypeArgs(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).heldParams)
 		bindArgs = ast.cloneTypeArgs(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).typeArgs)
 	end 'value'
 	begin(l, p: p, ms: ms, fn: fn, bindParams: bindParams, bindArgs: bindArgs, bindWitnesses: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).witnesses.clone(), name: "")
-	var f = lowerBody(l, p: p, ms: ms) if holds == 0 else lowerHeldValue(l, p: p, ms: ms, node: holds)
+	var f = lowerHeldValue(l, p: p, ms: ms, node: ast.heldMember(p, ft: ms.funcs, held: holds).node) if holds.isSome() else lowerBody(l, p: p, ms: ms)
 	let sig = funcSignature(p, ms: ms, fid: fn, wide: f.wideArgs)
 	f.takeSignature(sig)
 	f.linkReplaced = linkReplacedRuntime(p, ms: ms, fn: fn, module: l.fnModule)

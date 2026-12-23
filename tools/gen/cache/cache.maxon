@@ -4,9 +4,11 @@
 // module's cache_gen.maxon. Its source of truth is the Maxon declarations themselves, so a field added to a stored or digested
 // type is covered without a word here, and a field of a type it cannot store or digest fails generation, naming it. The
 // table maxon-bin/driver/cache.tsv names the stored types (its roots), the fields a stored value leaves out (derived), the
-// digested types (digest), the records whose digest is that of what their store writes (basis), the one field a digest of a
-// record writes (only), the fields a stored value keeps the low bytes of (low), the keys of a digested map (keys), the fields
-// a checked state holds in part (kept) and how each field of a record held in part places its places (part).
+// digested types (digest), the records whose digest is that of what their store writes (basis), the types whose store judges
+// their places alone (judged), the one field a digest of a record writes (only), the fields a stored value keeps the low bytes of
+// (low), the keys of a digested map (keys), the fields a checked state holds in part (kept), how each field of a record held in part
+// places its places (part), whose the places of a stored field are (place), and the records and fields that hold another module's,
+// or an entry's made from another's (within).
 
 let tablePath = "maxon-bin/driver/cache.tsv"
 
@@ -26,13 +28,36 @@ enum RowKind
 	derived = tsv.Shape.of(3)
 	digest = tsv.Shape.of(3)
 	basis = tsv.Shape.of(3)
+	judged = tsv.Shape.of(3)
 	only = tsv.Shape.of(3)
 	low = tsv.Shape.of(3)
 	keys = tsv.Shape.of(3)
 	option = tsv.Shape.of(5)
 	kept = tsv.Shape.of(3)
 	part = tsv.Shape.of(4)
+	place = tsv.Shape.of(3)
+	within = tsv.Shape.of(3)
+	keyed = tsv.Shape.of(3)
 end 'RowKind'
+
+// KeyClass is what a keyed row says the keys of a stored map are: functions or types, by their handles; or numbers, a node, a local or
+// an ordinal of the module that stores it, or a module by its index, none of which an edit of another module's bodies moves.
+enum KeyClass
+	functions
+	types
+	numbers
+
+	// judge is the function of ast that judges the keys of a map of the class (ast.HeldPlaces), none of keys that need none.
+	function judge() returns Option with String
+		return match self 'class'
+			functions gives Option.some("judgeFuncKeys")
+			types gives Option.some("judgeTypeKeys")
+			numbers gives Option.none
+		end 'class'
+	end 'judge'
+end 'KeyClass'
+
+typealias KeyedRows = Map with String, KeyClass
 
 // PartBy is how a part row places each place of its field (ast.KeptBy): whole, the field as it is; parts, a record held in
 // part by its own part rows; or one of the kinds of place a KeptParts keeps.
@@ -209,6 +234,10 @@ export union Problem implements Error
 	keeperNotDerived(line Count, field String, keeper String)
 	unplaced(place String, record String)
 	badPart(line Count, field String, by String, ty String)
+	unclassifiedPlace(place String, field String, kind String)
+	badPlaceClass(line Count, field String, class String, kind String)
+	unclassifiedKeys(place String, field String)
+	unusedPlaceRow(line Count, field String)
 
 	export function text() returns String
 		return match self 'problem'
@@ -250,6 +279,10 @@ export union Problem implements Error
 			keeperNotDerived(line, field, keeper) gives "{tablePath}:{line}: {field} is held in part by the field {keeper} of its record, which no derived row leaves out of what is stored"
 			unplaced(place, record) gives "{place}: a field of {record}, which a checked state holds in part, has no part row saying how each of its places is placed: whole, parts (a record held in part), or a place of ast.KeptBy, with the hole a place left out loads as for an array placed by its index"
 			badPart(line, field, by, ty) gives "{tablePath}:{line}: {field} is of the type {ty}, which a part row of {by} does not place: whole takes any, parts a record, and a place a table.IntMap by its key or an array by its index (with its hole) or by a field of its elements (.field)"
+			unclassifiedPlace(place, field, kind) gives "{place}: a stored field whose values are places of a module ({kind}) has no place row: add one to {tablePath} that says whose they are: own, the module's own; derived, its own and zero in an entry made from another's; anchored, a brand, whose bits say that no body of another module moves it; or for a diag.U32 that is no place, count (an offset of a text is an ast.TextOffset)"
+			badPlaceClass(line, field, class, kind) gives "{tablePath}:{line}: {field} holds places of the kind {kind}, whose row is not {class}: a brand's is anchored, a node's, a local's and an offset's own or derived, and a diag.U32's count, or own or derived where the field is one integer"
+			unclassifiedKeys(place, field) gives "{place}: a stored field that is or holds a table.IntMap has no row that says what the keys are: add a keyed row for {field} to {tablePath}: functions or types, whose handles the store judges, or numbers, a node, a local or an ordinal of the module, or a module"
+			unusedPlaceRow(line, field) gives "{tablePath}:{line}: no stored field or record is {field}, which holds places that a place or a within row speaks of, or a map that a keyed row does"
 		end 'problem'
 	end 'text'
 end 'Problem'
@@ -327,12 +360,26 @@ typealias FieldRowList = Array with FieldRow
 
 typealias FieldRows = Map with String, FieldRow
 
-// Table is what the table says: the stored roots, the digested ones and the bases, the only, low and keys rows, each in its
+// PlaceRow is a place row: its field, a record's (module.Type.field) or a payload's (module.Type.case.part), and whose its places are.
+type PlaceRow
+	var field as String
+	var class as PlaceClass
+	var line as Count
+
+	static function make(consumes field String, class PlaceClass, line Count) returns PlaceRow
+		return PlaceRow{field: field, class: class, line: line}
+	end 'make'
+end 'PlaceRow'
+
+typealias PlaceRows = Map with String, PlaceRow
+
+// Table is what the table says: the stored roots, the digested ones, the bases and the judged ones, the only, low and keys rows, each in its
 // order, and the derived fields.
 type Table
 	var roots as Roots
 	var digests as Roots
 	var bases as Roots
+	var judged as Roots
 	var only as FieldRowList
 	var low as FieldRowList
 	var keys as FieldRowList
@@ -340,9 +387,15 @@ type Table
 	var options as OptionRows
 	var kept as FieldRowList
 	var parts as PartRows
+	// keyed are the keyed rows by their field. places are the place rows by their field, within the expressions of the within rows by their record or field, and placeRows
+	// both, in their order.
+	var places as PlaceRows
+	var within as Derived
+	var keyed as KeyedRows
+	var placeRows as FieldRowList
 
 	static function new() returns Table
-		return Table{roots: Roots.create(0), digests: Roots.create(0), bases: Roots.create(0), only: FieldRowList.create(0), low: FieldRowList.create(0), keys: FieldRowList.create(0), derived: Derived.create(), options: OptionRows.create(0), kept: FieldRowList.create(0), parts: PartRows.create()}
+		return Table{roots: Roots.create(0), digests: Roots.create(0), bases: Roots.create(0), judged: Roots.create(0), only: FieldRowList.create(0), low: FieldRowList.create(0), keys: FieldRowList.create(0), derived: Derived.create(), options: OptionRows.create(0), kept: FieldRowList.create(0), parts: PartRows.create(), places: PlaceRows.create(), within: Derived.create(), keyed: KeyedRows.create(), placeRows: FieldRowList.create(0)}
 	end 'new'
 
 	// keeperOf is the field of its record whose KeptParts place what a checked state keeps of field, none for a field held whole.
@@ -407,6 +460,7 @@ function readTable(src String) returns Table throws Problem
 			root then table.roots.append(try rootsOf(row))
 			digest then table.digests.append(try rootsOf(row))
 			basis then table.bases.append(try rootsOf(row))
+			judged then table.judged.append(try rootsOf(row))
 			derived then table.derived.upsert(row.column(1), value: (try fieldOf(named, row: row, kind: kind)).value.clone())
 			only then table.only.push(try fieldOf(named, row: row, kind: kind))
 			low then table.low.push(try fieldOf(named, row: row, kind: kind))
@@ -414,6 +468,9 @@ function readTable(src String) returns Table throws Problem
 			option then table.options.push(try optionOf(named, row: row))
 			kept then table.kept.push(try fieldOf(named, row: row, kind: kind))
 			part then table.parts.upsert(row.column(1), value: try partOf(named, row: row))
+			place or
+			keyed or
+			within then try addPlaceRow(table, named: named, row: row, kind: kind)
 		end 'kind'
 	end 'rows'
 	try holdKeepers(table)
@@ -426,6 +483,24 @@ function partOf(mutates named Keys, row tsv.Row) returns PartRow throws Problem
 	let by = try PartBy.fromName(row.column(2)) otherwise throw Problem.cell(row.notWord(2, words: PartBy.allCaseNames))
 	return PartRow.make(field, by: by, hole: row.optional(3), line: row.line)
 end 'partOf'
+
+// addPlaceRow adds to table the place, the within or the keyed row row, which no row of its kind above it names.
+function addPlaceRow(mutates table Table, mutates named Keys, row tsv.Row, kind RowKind) throws Problem
+	let key = "{kind.name} {row.column(1)}"
+	if named.contains(key) then throw Problem.namedTwice(row.line, field: row.column(1), kind: kind.name)
+	named.insert(key)
+	table.placeRows.push(FieldRow.make(row.column(1), value: row.column(2), line: row.line))
+	if kind == RowKind.within 'within'
+		table.within.upsert(row.column(1), value: row.column(2))
+		return
+	end 'within'
+	if kind == RowKind.keyed 'keyed'
+		table.keyed.upsert(row.column(1), value: try KeyClass.fromName(row.column(2)) otherwise throw Problem.cell(row.notWord(2, words: KeyClass.allCaseNames)))
+		return
+	end 'keyed'
+	let class = try PlaceClass.fromName(row.column(2)) otherwise throw Problem.cell(row.notWord(2, words: PlaceClass.allCaseNames))
+	table.places.upsert(row.column(1), value: PlaceRow.make(row.column(1), class: class, line: row.line))
+end 'addPlaceRow'
 
 // holdKeepers holds each kept row to a keeper that a derived row of its record leaves out: what places the parts it keeps is no
 // part of what is stored.
@@ -508,18 +583,22 @@ extension Gen
 		let roots = table.roots.clone()
 		let digests = table.digests.clone()
 		let bases = table.bases.clone()
+		let judged = table.judged.clone()
 		for m in layers() 'layers'
-			try claimRoots(roots, module: m, kind: SpecKind.store)
-			try claimRoots(digests, module: m, kind: SpecKind.digest)
-			try claimRoots(bases, module: m, kind: SpecKind.basis)
+			try claimRoots(roots, module: m, kind: SpecKind.store, row: RowKind.root)
+			try claimRoots(digests, module: m, kind: SpecKind.digest, row: RowKind.digest)
+			try claimRoots(bases, module: m, kind: SpecKind.basis, row: RowKind.basis)
+			try claimRoots(judged, module: m, kind: SpecKind.store, row: RowKind.judged)
 		end 'layers'
 		// A spec's body claims what its load calls only once the spec is loaded, which a later body may find: the bodies are
 		// written again until no spec and no load is added.
 		var written = 0 as Count
 		var loads = 0 as Count
-		while written < specs.count() or loads < loaded.count() 'rounds'
+		var places = 0 as Count
+		while written < specs.count() or loads < loaded.count() or places < placed.count() 'rounds'
 			written = specs.count()
 			loads = loaded.count()
+			places = placed.count()
 			var next = 0 as Count
 			while next < specs.count() 'queue'
 				let at = next
@@ -530,6 +609,7 @@ extension Gen
 				end 'refused'
 			end 'queue'
 		end 'rounds'
+		self.holdPlaceRows()
 		if errs.count() > 0 'refused'
 			var sorted = StringArray.create(0)
 			for e in errs 'once'
@@ -567,23 +647,18 @@ extension Gen
 		return files
 	end 'run'
 
-	// claimRoots claims the specs of kind of the roots of module, which another module may call.
-	function claimRoots(mutates self, roots Roots, module String, kind SpecKind) throws CacheError
-		let row = match kind 'kind'
-			store gives RowKind.root.name
-			digest gives RowKind.digest.name
-			basis gives RowKind.basis.name
-			kept panic("cache: a root of a kept spec, which only a kept row claims")
-		end 'kind'
+	// claimRoots claims the specs of kind of the roots of module that the rows row name, which another module may call. A judged
+	// root's store has no load.
+	function claimRoots(mutates self, roots Roots, module String, kind SpecKind, row RowKind) throws CacheError
 		for r in roots 'roots'
 			if r.module != module then continue 'roots'
 			let found = w.find(module, name: r.name)
 			if not found.isSome() then throw CacheError.problem(Problem.rootUndeclared(r.line, module: module.clone(), name: r.name.clone()))
-			let t = try named(found.unwrap(), args: TypeIDs.create(0), place: "{tablePath}:{r.line}: {row} {module}.{r.name}") otherwise (problem) 'refused'
+			let t = try named(found.unwrap(), args: TypeIDs.create(0), place: "{tablePath}:{r.line}: {row.name} {module}.{r.name}") otherwise (problem) 'refused'
 				throw CacheError.problem(problem)
 			end 'refused'
 			_ = claim(t, from: module, kind: kind)
-			if kind == SpecKind.store then loaded.insert(storeKey(t, from: module))
+			if row == RowKind.root then loaded.insert(storeKey(t, from: module))
 		end 'roots'
 	end 'claimRoots'
 

@@ -438,7 +438,7 @@ function refuseLibraryRequirementsMet(mutates c Checker, p ast.Project, mutates 
 			if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: entry.func).refused or bodyDeclares(p, ms: ms, owner: entry.owner, name: entry.name) then continue 'each'
 			let met = ast.libraryRequirementNamed(p, tt: ms.types, reads: p.types, t: entry.owner, name: entry.name)
 			if not met.isSome() then continue 'each'
-			let off = offsetOf(c, p: p, ms: ms, node: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: entry.func).nodeID)
+			let off = offsetOf(c, p: p, ms: ms, node: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: entry.func).declNode())
 			refuseDeclaredPart(c, p: p, ms: ms, part: DeclaredPart.requirement(entry.name.clone(), iface: nameOfType(p, ms: ms, t: met.unwrap())), t: entry.owner, off: off, errs: errs)
 			refused.push(entry.func)
 		end 'each'
@@ -576,22 +576,23 @@ type MemberSite
 
 	static function ofMethod(p ast.Project, ms ast.ModuleState, fid ast.FuncID, inBody bool) returns MemberSite
 		let f = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid)
-		return MemberSite.make(methodKind(f.isStatic), node: f.nodeID, module: f.module, inBody: inBody)
+		return MemberSite.make(methodKind(f.isStatic), node: f.declNode(), module: f.module, inBody: inBody)
 	end 'ofMethod'
 end 'MemberSite'
 
 // memberLocation is where a member is declared: the file, line and column of the program's own, and the file alone of the library's,
 // below the library's root, so that a diagnostic reads alike wherever the compiler is installed.
-function memberLocation(p ast.Project, ms ast.ModuleState, module diag.ModuleID, node ast.NodeID) returns String
+function memberLocation(mutates c Checker, p ast.Project, ms ast.ModuleState, module diag.ModuleID, node ast.NodeID) returns String
 	let off = ast.treeOf(p, ms: ms, module: module).reportStartOf(node)
 	let m = p.moduleAt(ast.modIndex(module))
-	if ast.isLibraryModule(p, modID: module) then return "{ast.stdlibQualifier}/{ast.callerFilePath(m, offset: off)}"
-	return ast.placeText(m, offset: off)
+	if not ast.isLibraryModule(p, modID: module) then return ast.placeText(m, offset: off, named: c.placesNamed)
+	c.placesNamed.note(module)
+	return "{ast.stdlibQualifier}/{ast.callerFilePath(m, offset: off)}"
 end 'memberLocation'
 
-function duplicateMethodAt(c Checker, p ast.Project, ms ast.ModuleState, owner ast.TypeID, name String, off diag.U32, prior ast.FuncID, mutates errs diag.ErrorList)
+function duplicateMethodAt(mutates c Checker, p ast.Project, ms ast.ModuleState, owner ast.TypeID, name String, off diag.U32, prior ast.FuncID, mutates errs diag.ErrorList)
 	let f = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: prior)
-	let place = memberLocation(p, ms: ms, module: f.module, node: f.nodeID)
+	let place = memberLocation(c, p: p, ms: ms, module: f.module, node: f.declNode())
 	let message = diag.duplicateMethod(name, typeName: nameOfExtended(p, ms: ms, t: owner))
 	checkFail(c.modID, off: off, code: diag.errDuplicateDefinition, msg: "{message}, first declared at {place}", errs: errs)
 end 'duplicateMethodAt'
@@ -647,13 +648,13 @@ function precedesMember(p ast.Project, ms ast.ModuleState, a MemberSite, b Membe
 	return ast.memberPrecedes(p.moduleAt(ast.modIndex(a.module)).files, aInBody: a.inBody, a: ast.treeOf(p, ms: ms, module: a.module).startOf(a.node), bInBody: b.inBody, b: ast.treeOf(p, ms: ms, module: b.module).startOf(b.node))
 end 'precedesMember'
 
-function duplicateAt(c Checker, p ast.Project, ms ast.ModuleState, owner String, name String, first MemberSite, second MemberSite, mutates errs diag.ErrorList)
+function duplicateAt(mutates c Checker, p ast.Project, ms ast.ModuleState, owner String, name String, first MemberSite, second MemberSite, mutates errs diag.ErrorList)
 	var taken = "a built-in {ast.declaredNoun(first.kind)}"
 	var place = ""
 	if ast.givenMember(first.kind) 'given'
 		taken = ast.takenBy(first.kind, owner: owner, declaredBy: "")
 	end 'given' else if first.node != 0 and first.module != diag.stdlibID 'written'
-		place = memberLocation(p, ms: ms, module: first.module, node: first.node)
+		place = memberLocation(c, p: p, ms: ms, module: first.module, node: first.node)
 		let held = project.declaredPlace(owner, otherInBody: first.inBody, faultInBody: second.inBody, otherFile: place)
 		taken = ast.takenBy(first.kind, owner: owner, declaredBy: held)
 	end 'written'
@@ -826,7 +827,7 @@ function refuseExtensionAlias(mutates c Checker, p ast.Project, ms ast.ModuleSta
 	if alias.isSome() and ast.declKindOf(p, ref: alias.clone().unwrap()) == ast.DeclKind.aliasDecl 'declared'
 		let owner = nameOfType(p, ms: ms, t: key)
 		let ref = alias.unwrap()
-		let site = memberLocation(p, ms: ms, module: ref.module, node: ast.declNodeID(p, ref: ref))
+		let site = memberLocation(c, p: p, ms: ms, module: ref.module, node: ast.declNodeID(p, ref: ref))
 		checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: a.id), code: diag.errDuplicateTypeAlias, msg: diag.duplicateTypeAlias(a.name, qualified: ast.nestedAliasName(owner, name: a.name), declaredBy: "in the body of `{owner}` at {site}"), errs: errs)
 		return true
 	end 'declared'

@@ -265,7 +265,7 @@ function omittedDefaults(p Project, ms ModuleState, info CallInfo, mutates out S
 	let owner = funcEntry(ms.funcs, funcReads: p.funcs, f: info.fn).module
 	if owner == diag.stdlibID then return
 	for i in 0 upto info.ordered.count() 'params'
-		if info.ordered.get(i) != 0 or info.paramSpecAt(i).defaultExpr == 0 or info.paramSpecAt(i).callerLocation != CallerLocation.none then continue 'params'
+		if info.ordered.get(i) != 0 or not info.paramSpecAt(i).has(ParamFlag.writesDefault) or info.paramSpecAt(i).callerLocation != CallerLocation.none then continue 'params'
 		out.push(parameterDefault(p, ms: ms, info: info, place: i))
 	end 'params'
 end 'omittedDefaults'
@@ -273,7 +273,7 @@ end 'omittedDefaults'
 // parameterDefault is the default of the parameter at place, which the call info leaves out.
 export function parameterDefault(p Project, ms ModuleState, info CallInfo, place Count) returns StoredCode
 	let entry = funcEntry(ms.funcs, funcReads: p.funcs, f: info.fn)
-	var code = StoredCode.make(entry.module, node: info.paramSpecAt(place).defaultExpr, params: cloneTypeArgs(entry.generics), args: cloneTypeArgs(info.typeArgs), declaredBy: info.fn)
+	var code = StoredCode.make(entry.module, node: defaultOf(ms.funcs, funcReads: p.funcs, f: info.fn, place: place), params: cloneTypeArgs(entry.generics), args: cloneTypeArgs(info.typeArgs), declaredBy: info.fn)
 	// An async call's coroutine may own what its let parameter is lent (Typing.asyncOwned): the declaration says what the default
 	// is made for, wherever it is left out, and one stub gives it.
 	code.takenAs = entry.paramAt(place).ty
@@ -400,6 +400,96 @@ export type MemberCode
 end 'MemberCode'
 
 export typealias MemberCodeList = Array with MemberCode
+
+// HeldValue is what holds stored code: a constant, or a member of a type, by its place, up from 1, among those of the declaration that
+// do (codeMembers); or a parameter, by its place, up from 1, among those of the function that declares it; or none, at place 0. It
+// names no node, which an edit of a body of the declaration's module moves.
+export type HeldValue
+	var decl as DeclRef
+	var function_ as FuncID
+	var place as Count
+
+	static function make(consumes decl DeclRef, place Count) returns Self
+		return Self{decl: decl, function_: noFunc, place: place}
+	end 'make'
+
+	static function ofParameter(f FuncID, place Count) returns Self
+		return Self{decl: DeclRef.make(0 as diag.ModuleID, ordinal: 0 as DeclOrdinal), function_: f, place: place}
+	end 'ofParameter'
+
+	static function none() returns Self
+		return Self.make(DeclRef.make(0 as diag.ModuleID, ordinal: 0 as DeclOrdinal), place: 0)
+	end 'none'
+
+	export function isSome() returns bool
+		return place > 0
+	end 'isSome'
+end 'HeldValue'
+
+// heldValueOf is the constant, the parameter, the field or the case that holds code, which a stage reads through ft.
+export function heldValueOf(p Project, ft FuncSlot, code StoredCode) returns HeldValue
+	if code.declaredBy != noFunc 'parameter'
+		let declared = declaredEntry(ft, funcReads: p.funcs, f: code.declaredBy)
+		for (i, param) in funcEntry(ft, funcReads: p.funcs, f: declared).params.enumerated() 'params'
+			if param.ownDefault() == code.node then return HeldValue.ofParameter(declared, place: table.successor(i as Count))
+		end 'params'
+		panic("ast: a function's stored code is the default of none of its parameters")
+	end 'parameter'
+	for (at, decl) in p.moduleAt(modIndex(code.module)).decls.enumerated() 'decls'
+		for (place, member) in codeMembers(decl).enumerated() 'members'
+			if member.node == code.node then return HeldValue.make(DeclRef.make(code.module, ordinal: try at as DeclOrdinal otherwise panic("too many declarations")), place: table.successor(place as Count))
+		end 'members'
+	end 'decls'
+	panic("ast: stored code that no declaration of its module holds")
+end 'heldValueOf'
+
+// heldMember is the member that held is, with its nodes and the name that a diagnostic gives it: a parameter its own.
+export function heldMember(p Project, ft FuncSlot, held HeldValue) returns MemberCode
+	if held.function_ != noFunc 'parameter'
+		let entry = funcEntry(ft, funcReads: p.funcs, f: held.function_)
+		let param = entry.paramAt(table.predecessor(held.place))
+		return MemberCode.make(param.name.clone(), declared: entry.declNode(), node: param.ownDefault())
+	end 'parameter'
+	let decl = p.moduleAt(modIndex(held.decl.module)).declAt(held.decl.ordinal as Count).clone()
+	let member = (try codeMembers(decl).get(table.predecessor(held.place)) otherwise panic("ast: a declaration holds less stored code than it did")).clone()
+	return match decl 'decl'
+		constDecl gives member
+		typeDecl or
+		enumDecl or
+		unionDecl or
+		funcDecl or
+		aliasDecl or
+		interfaceDecl or
+		extensionDecl gives MemberCode.make("{decl.name()}.{member.name}", declared: member.declared, node: member.node)
+	end 'decl'
+end 'heldMember'
+
+// declaredAt is the node that the function f is declared at: its own, and for a value stub that of what holds its code.
+export function declaredAt(p Project, ft FuncSlot, f FuncEntry) returns NodeID
+	return heldMember(p, ft: ft, held: f.holds).declared if f.holds.isSome() else f.declNode()
+end 'declaredAt'
+
+// holdsCode is whether decl or a member of it holds the stored code node.
+export function holdsCode(decl Decl, node NodeID) returns bool
+	for member in codeMembers(decl) 'members'
+		if member.node == node then return true
+	end 'members'
+	return false
+end 'holdsCode'
+
+// codeMembers are the members of decl that hold stored code, a constant itself among them.
+function codeMembers(decl Decl) returns MemberCodeList
+	return match decl 'decl'
+		constDecl(cd) gives MemberCodeList from [MemberCode.make(cd.name.clone(), declared: cd.id, node: cd.value)]
+		typeDecl or
+		enumDecl or
+		unionDecl or
+		funcDecl or
+		aliasDecl or
+		interfaceDecl or
+		extensionDecl gives memberCodeOf(decl)
+	end 'decl'
+end 'codeMembers'
 
 // memberCodeOf are the members of the declaration that hold stored code, none for a declaration that is no type.
 export function memberCodeOf(decl Decl) returns MemberCodeList

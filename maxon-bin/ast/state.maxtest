@@ -26,11 +26,12 @@ end 'homeWith'
 // a checked state stores it.
 function storedOn(words Array with Count) returns String
 	var home = homeWith(words)
-	let basis = home.basisDigest()
+	var held = HeldPlaces.of(home)
+	let basis = home.basisDigest(held)
 	home.types.phase = Phase.bodies.ordinal
 	_ = allocType(home.types, module: restoredModule, e: TypeEntry.make(TypeKind.record, name: "Box"))
 	var w = table.CacheWriter.new()
-	storeModuleLater(w, v: ModuleLater.of(home, basis: basis, reads: TypeTable.new()))
+	storeModuleLater(w, held: held, v: ModuleLater.of(home, basis: basis, reads: TypeTable.new()))
 	return String.from(w.finish())
 end 'storedOn'
 
@@ -50,16 +51,35 @@ test 'a checked state restored on its own basis adds what the bodies made, and o
 	var same = homeWith(declared)
 	let made = listNames(same.types, l: declareShapes)
 	var r = table.CacheReader.of(storedOn(declared))
-	try same.loadChecked(r, basis: same.basisDigest(), key: table.Digest.none()) otherwise (fault) 'refused'
+	var sameHeld = HeldPlaces.of(same)
+	try same.loadChecked(r, basis: same.basisDigest(sameHeld), key: table.Digest.none()) otherwise (fault) 'refused'
 		panic("a state made on this compile's basis is refused: {fault.text()}")
 	end 'refused'
 	table.assertEqStr(listNames(same.types, l: declareShapes), expected: made, label: "the shapes this compile's declare made")
 	table.assertEqStr(listNames(same.types, l: bodiesTypes), expected: "Box", label: "the types the bodies made")
 	var grown = homeWith(Array from [11 as Count, 12 as Count])
 	var other = table.CacheReader.of(storedOn(declared))
-	try grown.loadChecked(other, basis: grown.basisDigest(), key: table.Digest.none()) otherwise (fault) 'fault'
+	var grownHeld = HeldPlaces.of(grown)
+	try grown.loadChecked(other, basis: grown.basisDigest(grownHeld), key: table.Digest.none()) otherwise (fault) 'fault'
 		if not fault.text().contains("of module {restoredPath} was made on another basis") then panic("the fault does not name the module: {fault.text()}")
 		return
 	end 'fault'
 	panic("a state made on a declare with one shape fewer is restored")
 end 'a checked state restored on its own basis adds what the bodies made, and one made on another is a fault of its key'
+
+test 'the number of what a stage before the bodies composes stays where the bodies compose more, and a brand composed twice is one'
+	var tables = ModuleTables.new()
+	tables.phase = Phase.aliases.ordinal
+	let early = tables.composeParts(BrandColumn from [1, 2])
+	tables.phase = Phase.constants.ordinal
+	let constant = tables.composeParts(BrandColumn from [2, 1])
+	tables.phase = Phase.bodies.ordinal
+	let body = tables.composeParts(BrandColumn from [3])
+	if tables.composeParts(BrandColumn from [1, 2]) != early or tables.composeParts(BrandColumn from [2, 1]) != constant or tables.composeParts(BrandColumn from [3]) != body then panic("a brand composed twice is two")
+	tables.sealAll()
+	let seen = tables.viewOf(Phase.bodies.ordinal)
+	table.assertEqStr("{seen.partBrand(early, index: 1)} {tables.partBrand(constant, index: 1)} {tables.partBrand(body, index: 0)}", expected: "2 1 3", label: "the brands composed")
+	for stage in [early, constant] 'published'
+		if composedStage(composedIndex(stage).unwrap()) >= basisEnd.ordinal then panic("a brand composed before the bodies is one of the bodies")
+	end 'published'
+end 'the number of what a stage before the bodies composes stays where the bodies compose more, and a brand composed twice is one'

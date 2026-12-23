@@ -108,7 +108,7 @@ export type SurfaceDraft
 
 	function addPanics(mutates self, t Tree)
 		for record in t.records 'records'
-			if record.kind == NodeKind.panicExpr and holding(placed, at: record.start as Count).isSome() then panics.push(record.start)
+			if record.kind == NodeKind.panicExpr and holding(placed, at: record.start as Count).isSome() then panics.push(record.start as diag.U32)
 		end 'records'
 	end 'addPanics'
 
@@ -249,6 +249,16 @@ export type SurfaceDraft
 			end 'holder'
 		end 'uses'
 	end 'nameUses'
+
+	// addOutline adds to h the outline of the module whose tree is t and whose files are files: its text but for what no other module
+	// reads whatever names what, so every declaration of it, those that no other module can name among them, and every body but
+	// those that stay in the module. It is what the module's stages before its bodies make its entries from, but for what the check
+	// infers of a body (exportedFacts), so where it stands every place among them stands (driver.addReach). It holds no place of a
+	// line and no line of comments, but the comment at the end of a line that it holds.
+	export function addOutline(mutates h table.Hasher, t Tree, files FileSpanList)
+		let all = Surface.make(omitted, hidden: Extents.create(0), placed: Extents.create(0), shown: ShownLines.holding(U32List.create(0)), members: StringList.create(0))
+		all.addText(h, t: t, files: files, places: KeyedPlaces.unspanned())
+	end 'addOutline'
 
 	// closed is the surface of the module among the modules whose names are names, where language are the members that the
 	// compiler calls or answers without their names being written, and t is its tree. A hideable another module can name shows, and
@@ -461,7 +471,7 @@ end 'holdPlaceToShown'
 // whose declaration surface, the module's, hides, or a closure in it or an instance of it.
 export function hidesFunction(p Project, ms ModuleState, module diag.ModuleID, surface Surface, f FuncID) returns bool
 	let entry = funcEntry(ms.funcs, funcReads: p.funcs, f: funcOrigin(ms.funcs, funcReads: p.funcs, f: f))
-	return entry.module == module and entry.nodeID != 0 and hidesNode(p, module: module, surface: surface, node: entry.nodeID)
+	return entry.module == module and entry.declNode() != 0 and hidesNode(p, module: module, surface: surface, node: entry.declNode())
 end 'hidesFunction'
 
 // hidesNode is whether node of the module belongs to a declaration that surface, the module's, hides.
@@ -526,7 +536,7 @@ end 'requireFoundByText'
 export function requireMethodFoundByText(p Project, ms ModuleState, f FuncID)
 	if not readsShownOnly(p.views) then return
 	let entry = listedFuncEntry(ms.funcs, funcReads: p.funcs, f: f)
-	if entry.isStatic and entry.nodeID != 0 then requireFoundByText(p, module: entry.module, name: entry.name)
+	if entry.isStatic and entry.declNode() != 0 then requireFoundByText(p, module: entry.module, name: entry.name)
 end 'requireMethodFoundByText'
 
 // hidesAcross is whether the surface of another module hides the function f from the task that reads p.
@@ -538,7 +548,7 @@ end 'hidesAcross'
 // an instance of, where it hides it.
 function hidingModule(view TaskView, entry FuncEntry) returns Option with diag.ModuleID
 	if entry.genericOrigin == noFunc 'declared'
-		if entry.nodeID != 0 and hidesNodeFrom(view, module: entry.module, node: entry.nodeID) then return Option.some(entry.module)
+		if entry.declNode() != 0 and hidesNodeFrom(view, module: entry.module, node: entry.declNode()) then return Option.some(entry.module)
 		return Option.none
 	end 'declared'
 	let h = entry.genericOrigin as Count

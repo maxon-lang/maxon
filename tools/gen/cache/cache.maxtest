@@ -143,8 +143,8 @@ end 'a position in a digest is refused, naming its record and field'
 
 test 'a basis writes a position as its store does, which a digest of the same record refuses'
 	let src = "typealias NodeID = int(0 to 4294967295)\ntype Facts\n\tvar diverges as bool\n\tvar node as NodeID\nend 'Facts'"
-	let got = digested(src, rows: "basis\tast\tFacts")
-	Expect.contains(got, needle: "function basisFacts(v Facts) returns table.Digest\n\tvar w = table.CacheWriter.new()\n\tw.flag(v.diverges)\n\tw.word32(v.node as Word64)\n")
+	let got = digested(src, rows: "basis\tast\tFacts\nplace\tast.Facts.node\town")
+	Expect.contains(got, needle: "function basisFacts(mutates held HeldPlaces, v Facts) returns table.Digest\n\tvar w = table.CacheWriter.new()\n\tw.flag(v.diverges)\n\tstorePlace(w, held: held, v: v.node as Count, field: \"ast.Facts.node\")\n")
 	Expect.contains(got, needle: "\th.addBytes(w.finish())\n\treturn h.digest()\nend 'basisFacts'")
 	expectDigestRefusal(src, rows: "digest\tast\tFacts", says: "maxon-bin/ast/test.maxon:4: ast.Facts.node: the type NodeID is a position")
 	expectDigestRefusal("union U\n\tone\nend 'U'", rows: "basis\tast\tU", says: "the basis U is no record")
@@ -181,7 +181,7 @@ test 'a map keyed by stored code is written in the order of its names, and no ot
 end 'a map keyed by stored code is written in the order of its names, and no other position names keys'
 
 test 'a map is stored as its count and its entries in key order, and loaded into a map sized for its count'
-	let got = digested("type Holder\n\tvar counts as table.IntMap with Count\n\tvar names as table.StringMap with Count\n\tvar texts as table.IntMap with String\nend 'Holder'", rows: "root\tast\tHolder")
+	let got = digested("type Holder\n\tvar counts as table.IntMap with Count\n\tvar names as table.StringMap with Count\n\tvar texts as table.IntMap with String\nend 'Holder'", rows: "root\tast\tHolder\nkeyed\tast.Holder.counts\tnumbers\nkeyed\tast.Holder.texts\tnumbers")
 	Expect.contains(got, needle: "function storeIntMapOfCount(mutates w table.CacheWriter, v table.IntMap with Count)\n\tw.word64(v.count() as Word64)\n\tfor i in v.inKeyOrder() 'entries'\n\t\tw.word64(v.keyAt(i) as Word64)\n\t\tw.word64(v.valueAt(i) as Word64)\n\tend 'entries'\nend 'storeIntMapOfCount'")
 	Expect.contains(got, needle: "function storeStringMapOfCount(mutates w table.CacheWriter, v table.StringMap with Count)\n\tw.word64(v.count() as Word64)\n\tfor i in v.inKeyOrder() 'entries'\n\t\tw.text(v.keyAt(i))\n\t\tw.word64(v.valueAt(i) as Word64)\n\tend 'entries'\nend 'storeStringMapOfCount'")
 	Expect.contains(got, needle: "\tlet first = r.block(16, count: length)\n\tif r.broken then return table.IntMap.new()\n\tvar m as table.IntMap with Count\n\tm = table.IntMap.sized(length)\n")
@@ -191,6 +191,19 @@ test 'a map is stored as its count and its entries in key order, and loaded into
 		if got.contains(walk) then panic("a generated map store or load walks the table's slots ({walk}): {got}")
 	end 'walks'
 end 'a map is stored as its count and its entries in key order, and loaded into a map sized for its count'
+
+test 'every stored map has a row that says what its keys are, and its keys are judged where they are functions or types'
+	let src = "typealias FuncID = int(0 to 9223372036854775807)\ntype Holder\n\tvar calls as table.IntMap with bool\n\tvar rows as Array with table.IntMap with bool\nend 'Holder'"
+	let numbers = "root\tast\tHolder\nkeyed\tast.Holder.rows\tnumbers\n"
+	expectDigestRefusal(src, rows: numbers, says: "maxon-bin/ast/test.maxon:3: ast.Holder.calls: a stored field that is or holds a table.IntMap has no row that says what the keys are")
+	Expect.contains(digested(src, rows: "{numbers}keyed\tast.Holder.calls\tfunctions"), needle: "\tstoreIntMapOfBool(w, v: v.calls)\n\tjudgeFuncKeys(v.calls, held: held, field: \"ast.Holder.calls\")\n")
+	Expect.contains(digested(src, rows: "{numbers}keyed\tast.Holder.calls\ttypes"), needle: "\tjudgeTypeKeys(v.calls, held: held, field: \"ast.Holder.calls\")\n")
+	if digested(src, rows: "{numbers}keyed\tast.Holder.calls\tnumbers").contains("judge") then panic("keys that are numbers are judged")
+	// The keys row of a digest says them too, and a map in an array has no one place its keys are judged at.
+	Expect.contains(digested(src, rows: "{numbers}keys\tast.Holder.calls\tFuncID"), needle: "\tjudgeFuncKeys(v.calls, held: held, field: \"ast.Holder.calls\")\n")
+	expectDigestRefusal(src, rows: "root\tast\tHolder\nkeyed\tast.Holder.calls\tnumbers\nkeyed\tast.Holder.rows\ttypes", says: "maxon-bin/ast/test.maxon:4: ast.Holder.rows: a stored field that is or holds")
+	expectDigestRefusal(src, rows: "{numbers}keyed\tast.Holder.calls\tnumbers\nkeyed\tast.Holder.gone\tnumbers", says: "maxon-bin/driver/cache.tsv:4: no stored field or record is ast.Holder.gone")
+end 'every stored map has a row that says what its keys are, and its keys are judged where they are functions or types'
 
 test 'the store of a case of a union that another module stores is read by the union s file alone'
 	var w = try worldOf("type Holder\n\tvar held as table.Held\nend 'Holder'") otherwise panic("the holder is refused")
@@ -236,7 +249,7 @@ end 'a field of a low row is stored and read as the narrower type it names'
 
 test 'a row of no kind of the table is refused at its line'
 	let taken = try readTable("# a comment\nroots\tast\tFacts\n") otherwise (problem) 'refused'
-		Expect.equal(problem.text(), expected: "maxon-bin/driver/cache.tsv:2: \"roots\" is none of its column's words: write root, derived, digest, basis, only, low, keys, option, kept or part")
+		Expect.equal(problem.text(), expected: "maxon-bin/driver/cache.tsv:2: \"roots\" is none of its column's words: write root, derived, digest, basis, judged, only, low, keys, option, kept, part, place, within or keyed")
 		return
 	end 'refused'
 	panic("a row of no kind is read, with {taken.roots.count()} roots")
@@ -350,3 +363,45 @@ test 'the runtime options carry exactly the options of the runtime rows'
 	end 'programRefused'
 	Expect.contains(program, needle: "function carryRuntimeKeys(mutates runtime Options, from Options)\n\truntime.cacheName = from.cacheName.clone()\n\truntime.order = from.order\nend 'carryRuntimeKeys'")
 end 'the runtime options carry exactly the options of the runtime rows'
+
+// placeSource is a record of ast that holds places: one node, a list of brands and a diag.U32, in a record that another holds.
+let placeSource = "typealias NodeID = int(0 to 4294967295)\ntypealias FuncID = int(0 to 9223372036854775807)\ntypealias Brand = int(0 to u64.max)\ntypealias Words = Array with diag.U32\ntype Entry\n\tvar node as NodeID\n\tvar brands as Array with Brand\n\tvar size as diag.U32\n\tvar calls as Array with FuncID\nend 'Entry'\ntype Holder\n\tvar entries as Array with Entry\n\tvar words as Words\n\tvar count as Count\nend 'Holder'"
+
+let placeRows = "place\tast.Entry.node\tderived\nplace\tast.Entry.brands\tanchored\nplace\tast.Entry.size\tcount\nplace\tast.Holder.words\tcount\n"
+
+// placed is what the generator says of placeSource under rows: the file of ast, or its refusal.
+function placed(rows String) returns String
+	var w = try digestWorld(placeSource) otherwise panic("the records are refused")
+	try readFile(w, module: "diag", file: "maxon-bin/diag/test.maxon", lines: "typealias U32 = int(0 to 4294967295)".lines()) otherwise panic("diag is refused")
+	return try generatedLayer(w, rows: "root\tast\tHolder\n{rows}", module: "ast") otherwise (error) 'refused'
+		return error.text()
+	end 'refused'
+end 'placed'
+
+test 'every stored field of places has one row that says whose they are, and its store judges each place by the name of the field'
+	let got = placed("{placeRows}within\tast.Entry\theld.ofEntry(v)\n")
+	Expect.contains(got, needle: "function storeEntry(mutates w table.CacheWriter, mutates held HeldPlaces, v Entry)\n\tlet next = held.ofEntry(v)\n\tlet around = held.enter(next)\n\tstorePlace(w, held: held, v: v.node as Count, field: \"ast.Entry.node\")\n\tstoreArrayOfBrand(w, held: held, v: v.brands, field: \"ast.Entry.brands\")\n\tw.word32(v.size as Word64)\n\tstoreArrayOfFuncID(w, held: held, v: v.calls, field: \"ast.Entry.calls\")\n\theld.leave(around)\nend 'storeEntry'")
+	Expect.contains(got, needle: "function storeArrayOfBrand(mutates w table.CacheWriter, mutates held HeldPlaces, v Array with Brand, field String)\n")
+	Expect.contains(got, needle: "function storeArrayOfDiagU32(mutates w table.CacheWriter, v Array with diag.U32)\n")
+	Expect.contains(placed("place\tast.Entry.brands\tanchored\nplace\tast.Entry.size\tcount\n"), needle: "maxon-bin/ast/test.maxon:6: ast.Entry.node: a stored field whose values are places of a module (node) has no place row")
+	Expect.contains(placed("place\tast.Entry.brands\tanchored\n"), needle: "ast.Holder.words: a stored field whose values are places of a module (word) has no place row")
+	let judged = placed(placeRows.replace("ast.Entry.size\tcount", with: "ast.Entry.size\town"))
+	Expect.contains(judged, needle: "\tstorePlace(w, held: held, v: v.size as Count, field: \"ast.Entry.size\")\n")
+	Expect.contains(placed(placeRows.replace("derived", with: "anchored")), needle: "maxon-bin/driver/cache.tsv:2: ast.Entry.node holds places of the kind node, whose row is not anchored")
+	Expect.contains(placed("{placeRows}place\tast.Holder.count\tcount\n"), needle: "maxon-bin/driver/cache.tsv:6: no stored field or record is ast.Holder.count, which holds places")
+	Expect.contains(placed("{placeRows}within\tast.Gone\tx\n"), needle: "maxon-bin/driver/cache.tsv:6: no stored field or record is ast.Gone")
+end 'every stored field of places has one row that says whose they are, and its store judges each place by the name of the field'
+
+test 'a stored brand has a row that says it is anchored, however a field holds it'
+	let head = "typealias Brand = int(0 to u64.max)\ntypealias Mark = Brand\nunion Maybe uses V\n\tnone\n\tsome(value V)\nend 'Maybe'\ntype Holder\n\tvar held as "
+	for (i, held) in ["Brand", "Mark", "Array with Brand", "table.IntMap with Brand", "table.StringMap with Array with Mark", "Maybe with Brand"].enumerated() 'fields'
+		let src = "{head}{held}\nend 'Holder'"
+		let field = "ast.Maybe.some.value" if held.contains("Maybe") else "ast.Holder.held"
+		let keys = "keyed\tast.Holder.held\tnumbers\n" if held.contains("IntMap") else ""
+		expectDigestRefusal(src, rows: "root\tast\tHolder\n{keys}", says: "{field}: a stored field whose values are places of a module (brand) has no place row")
+		for class in ["own", "derived", "count"] 'classes'
+			expectDigestRefusal(src, rows: "root\tast\tHolder\n{keys}place\t{field}\t{class}", says: "{field} holds places of the kind brand, whose row is not {class}")
+		end 'classes'
+		Expect.contains(digested(src, rows: "root\tast\tHolder\n{keys}place\t{field}\tanchored"), needle: "storeBrandPlace(w, held: held, v: ", message: "the store of field {i}")
+	end 'fields'
+end 'a stored brand has a row that says it is anchored, however a field holds it'

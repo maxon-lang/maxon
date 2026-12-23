@@ -29,31 +29,32 @@ end 'writesParts'
 // carries one, and is the brand of those parts then (ast.partsBrandOf): an item, an element or what an await gives, read out
 // of a value of it, carries its brand, and a value of other brands does not go where it is declared. They are recorded at
 // the node at, the written type's own or the declaration of a typealias of it (aliasPartBrand), each at its place among the
-// type's arguments.
+// type's arguments. The brand is of composed parts and names no node: other modules hold it, and the nodes of the module move
+// with its bodies (#454).
 function declarePartsBrand(p ast.Project, mutates ms ast.ModuleState, tr ast.NodeID, t ast.TypeID, at ast.NodeID) returns ast.Brand
 	let parts = ast.innerTypesRef(ms.tree(), tr: tr)
 	let count = ms.tree().listLen(parts)
 	let held = partTypeCount(p, ms: ms, t: t)
 	if count > held then return ast.noBrand
+	var brands = ast.BrandColumn.create(0)
+	brands.resize(held)
+	var carried = false
 	for i in 0 upto count 'parts'
 		let written = ms.tree().listAt(parts, index: i) as ast.NodeID
 		// A function type written as an argument carries no brand of its own (declareFuncAliasBrands).
 		if ms.tree().kindOf(written) != ast.NodeKind.typeRef then continue 'parts'
 		let place = ast.writtenArgPlace(ms.types, reads: p.types, t: t, written: i)
 		let b = brandOfDeclaredType(p, ms: ms, tr: written, t: partType(p, ms: ms, t: t, index: place), nested: false)
-		if b != ast.noBrand then ms.tables.setPartBrand(at, index: place, b: b)
+		if b == ast.noBrand then continue 'parts'
+		carried = true
+		ms.tables.setPartBrand(at, index: place, b: b)
+		try brands.set(place, value: b) otherwise panic("check: a part is written past those of its type")
 	end 'parts'
-	return recordedPartsBrand(p, ms: ms, node: at, count: held)
+	if not carried then return ast.noBrand
+	let whole = ast.partsBrandOf(ms.module, node: ms.tables.composeParts(brands))
+	ms.tables.setPartBrand(at, index: wholePart, b: whole)
+	return whole
 end 'declarePartsBrand'
-
-// recordedPartsBrand is the brand of the parts recorded at node of the module being checked, of which there are at most
-// count, and noBrand where none of them carries one.
-function recordedPartsBrand(p ast.Project, ms ast.ModuleState, node ast.NodeID, count Count) returns ast.Brand
-	for i in 0 upto count 'parts'
-		if ast.recordedPartBrand(p, ms: ms, module: ms.module, node: node, index: i) != ast.noBrand then return ast.partsBrandOf(ms.module, node: node)
-	end 'parts'
-	return ast.noBrand
-end 'recordedPartsBrand'
 
 // recordPromiseBrand records that the promise which the send or the `async` call at node makes gives a value of brand gives
 // and fails with one of brand fails. It is the one record of what such a promise carries (brandOf), written where the node is
@@ -65,7 +66,10 @@ end 'recordPromiseBrand'
 
 // madePromiseBrand is the brand of the promise that the send or the `async` call at node makes (recordPromiseBrand).
 function madePromiseBrand(p ast.Project, ms ast.ModuleState, node ast.NodeID) returns ast.Brand
-	return recordedPartsBrand(p, ms: ms, node: node, count: madePromiseParts)
+	for i in 0 upto madePromiseParts 'parts'
+		if ast.recordedPartBrand(p, ms: ms, module: ms.module, node: node, index: i) != ast.noBrand then return ast.partsBrandOf(ms.module, node: node)
+	end 'parts'
+	return ast.noBrand
 end 'madePromiseBrand'
 
 // promisedPart is the part of a promise that is what it gives, the first type argument of its type, and failedPart the one
@@ -190,7 +194,7 @@ function brandOfWrittenType(p ast.Project, ms ast.ModuleState, tr ast.NodeID, t 
 	if writesSelf(ms.tree(), tr: tr) then return ast.ownerBrand()
 	if tr == 0 or not ast.mayCarryBrand(ms.types, reads: p.types, t: t) then return ast.noBrand
 	// The parts of a type written with arguments are recorded where it is declared or cast to (declarePartsBrand).
-	if writesParts(p, ms: ms, tr: tr, t: t) then return recordedPartsBrand(p, ms: ms, node: tr, count: partTypeCount(p, ms: ms, t: t))
+	if writesParts(p, ms: ms, tr: tr, t: t) then return ast.recordedPartBrand(p, ms: ms, module: ms.module, node: tr, index: wholePart)
 	if ms.tree().listLen(ast.typeRefTypeArgsRef(ms.tree(), id: tr)) > 0 then return ast.noBrand
 	if ast.isInstanceMember(ms.types, reads: p.types, t: t) then return writtenMemberBrand(p, ms: ms, tr: tr, t: t)
 	match ast.nodeDecl(p, ms: ms, node: tr as Count) 'decl'
@@ -204,7 +208,7 @@ end 'brandOfWrittenType'
 // declares outside a field, the brand of the parts it writes (declareAliasBrands).
 function brandOfAliasWritten(p ast.Project, ms ast.ModuleState, ref ast.DeclRef, nested bool) returns ast.Brand
 	let own = brandOfAlias(p, ms: ms, ref: ref, nested: nested)
-	if own != ast.noBrand or not ast.declIsAlias(p, ref: ref) then return own
+	if own != ast.noBrand or not ast.declIsAlias(p, ref: ref) or not ast.isNestedAlias(ast.declName(p, ref: ref)) then return own
 	return ast.recordedPartBrand(p, ms: ms, module: ref.module, node: ast.declNodeID(p, ref: ref), index: wholePart)
 end 'brandOfAliasWritten'
 
@@ -423,7 +427,7 @@ function recordUseBrand(c Checker, p ast.Project, mutates ms ast.ModuleState, e 
 end 'recordUseBrand'
 
 // usedPart and wholePart are places beside the parts of a node's (ModuleTables.partBrands): the brand a use composed at a
-// call or a read, and that of the whole of a typealias of a tuple or an instance that a type's body declares.
+// call or a read, and that of the whole of a tuple or an instance written there, or named by a typealias declared there.
 let usedPart = 2 as Count
 
 let wholePart = 4294967295 as Count
@@ -660,17 +664,7 @@ function declareAliasBrands(p ast.Project, mutates ms ast.ModuleState, ad ast.Al
 		some(t) gives t
 		none gives ast.noType
 	end 'declared'
-	if not writesParts(p, ms: ms, tr: ad.instance, t: declared) then return
-	let written = declarePartsBrand(p, ms: ms, tr: ad.instance, t: declared, at: ad.id)
-	// One that a type's body declares brands no place but a field, so elsewhere it is read as the parts it writes.
-	if written != ast.noBrand and ast.isNestedAlias(ast.declName(p, ref: ref)) 'nested'
-		var parts = ast.BrandColumn.create(0)
-		for i in 0 upto partTypeCount(p, ms: ms, t: declared) 'items'
-			parts.push(aliasPartBrand(p, ms: ms, ref: ref, index: i))
-		end 'items'
-		let whole = ast.partsBrandOf(ms.module, node: ms.tables.composeParts(parts))
-		ms.tables.setPartBrand(ad.id, index: wholePart, b: whole)
-	end 'nested'
+	if writesParts(p, ms: ms, tr: ad.instance, t: declared) then _ = declarePartsBrand(p, ms: ms, tr: ad.instance, t: declared, at: ad.id)
 end 'declareAliasBrands'
 
 // declareFuncAliasBrands records, for the typealias ad of a function type that is a brand, the brands of the tuples that its
@@ -1234,7 +1228,8 @@ function partCount(p ast.Project, ms ast.ModuleState, b ast.Brand) returns Count
 	return partTypeCount(p, ms: ms, t: brandTarget(p, ms: ms, b: bare))
 end 'partCount'
 
-// partsBrandCount is the number of parts written or given at the node that the parts brand b names, of a module's tree.
+// partsBrandCount is the number of parts of the parts brand b: those composed, or, where it names a node of the module being
+// checked, those given there.
 function partsBrandCount(p ast.Project, ms ast.ModuleState, b ast.Brand) returns Count
 	let module = ast.partsBrandModule(b)
 	let node = ast.partsBrandNode(b)
@@ -1242,16 +1237,12 @@ function partsBrandCount(p ast.Project, ms ast.ModuleState, b ast.Brand) returns
 		some(composed) then return ast.composedCountOf(p, ms: ms, module: module, index: composed)
 		none then break
 	end 'composed'
-	if module == ms.module 'own'
-		let k = ms.tree().kindOf(node)
-		if k == ast.NodeKind.tupleExpr then return ms.tree().listLen(ast.tupleExprElemsRef(ms.tree(), id: node))
-		// A send or an `async` call makes a promise, of which what it gives and fails with are recorded (recordPromiseBrand).
-		if k == ast.NodeKind.callExpr or k == ast.NodeKind.asyncExpr then return madePromiseParts
-		return ms.tree().listLen(ast.innerTypesRef(ms.tree(), tr: node))
-	end 'own'
-	if module == diag.stdlibID then return p.stdlib.tree.listLen(ast.innerTypesRef(p.stdlib.tree, tr: node))
-	let index = ast.modIndex(module)
-	return p.moduleAt(index).tree.listLen(ast.innerTypesRef(p.moduleAt(index).tree, tr: node))
+	if module != ms.module then panic("check: a brand names a node of another module")
+	let k = ms.tree().kindOf(node)
+	if k == ast.NodeKind.tupleExpr then return ms.tree().listLen(ast.tupleExprElemsRef(ms.tree(), id: node))
+	// A send or an `async` call makes a promise, of which what it gives and fails with are recorded (recordPromiseBrand).
+	if k == ast.NodeKind.callExpr or k == ast.NodeKind.asyncExpr then return madePromiseParts
+	panic("check: a brand names a node that gives no parts")
 end 'partsBrandCount'
 
 // literalTupleBrand is the brand of the tuple literal e where an item carries one, which names the literal itself: a value

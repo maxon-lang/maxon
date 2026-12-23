@@ -1,0 +1,95 @@
+// The checked-state store after an edit of a private body: what the module publishes stays, so that the modules which reach it are kept,
+// but where what the store keeps of one says more of the edited module than what that one publishes. Each step is held to a fresh check
+// (EditSequence.step).
+
+// mid is refused for a call through the interface of low, which a code fix writes at the interface of low, so that the fix stands
+// elsewhere after an edit above it. apart is refused for what it returns, and names low as well. The root reaches a refused module,
+// of which no facts are kept.
+test 'an edit of a private body checks again a module whose finding names a place of the edited one, and no module whose finding names none'
+	var s = EditSequence.ofModules("type Plain\n\tlet by as Count\n\n\tstatic function create(by Count) returns Self\n\t\treturn Self\{by: by\}\n\tend 'create'\nend 'Plain'\n\nextension Plain implements low.Stepper\n\tfunction stepFrom(n Count) returns Count\n\t\treturn n\n\tend 'stepFrom'\nend 'Plain'\n\nfunction main() returns ExitCode\n\tlet cell = spawn mid.Cell.create(mid.Holder.create(Plain.create(1)))\n\tlet answer = try await cell.run(1) otherwise 0\n\tprint(\"\{answer\} \{apart.wrong()\}\\n\")\n\tcell.stop()\n\treturn 0\nend 'main'\n", modules: [("mid", "export type Holder\n\tlet item as low.Stepper\n\n\texport static function create(consumes item low.Stepper) returns Self\n\t\treturn Self\{item: item\}\n\tend 'create'\n\n\texport function run(n Count) returns Count\n\t\treturn self.item.stepFrom(low.use(n))\n\tend 'run'\nend 'Holder'\n\nexport service Cell drains\n\tlet held as Holder\n\n\texport static function create(consumes held Holder) returns Self\n\t\treturn Self\{held: held\}\n\tend 'create'\n\n\texport function run(n Count) returns Count\n\t\treturn self.held.run(n)\n\tend 'run'\nend 'Cell'\n"), ("low", "function hidden(n Count) returns Count\n\tlet m = n\n\treturn m\nend 'hidden'\n\nexport function use(n Count) returns Count\n\treturn hidden(n)\nend 'use'\n\nexport interface Stepper\n\tfunction stepFrom(n Count) returns Count\nend 'Stepper'\n"), ("apart", "export function wrong() returns Count\n\tprint(\"\{low.use(1)\}\")\n\treturn \"text\"\nend 'wrong'\n")])
+	s.follow([("low", "\tlet m = n\n", "\t// longer\n\tlet m = n\n", "a longer private body above the interface", ",low,mid"), ("low", "\t// longer\n\tlet m = n\n\treturn m\n", "\treturn n\n", "a shorter one", ",low,mid")])
+	s.ended()
+end 'an edit of a private body checks again a module whose finding names a place of the edited one, and no module whose finding names none'
+
+// No facts are kept of a module that is refused, and whether a module names a table decides what the checks of those that reach it skip.
+test 'an edit of a private body that is refused, or that begins to name a table, checks again the modules that reach its module'
+	var s = EditSequence.start()
+	s.put("mid", file: "mid.maxon", text: "function held(n Count) returns Count\n\treturn low.pick(n)\nend 'held'\n\n{midText}")
+	s.step("the first check", rechecked: everyModule.split(commaText))
+	s.follow([("low", "\tlet m = n\n", "\tlet m = \"n\"\n", "a body that is refused", ",low,mid,top"), ("low", "\tlet m = \"n\"\n", "\tlet m = n\n", "the body as it was", ",low,mid,top"), ("mid", "\treturn low.pick(n)\nend 'held'", "\tlet f = function(t Table with (low.Key, Count)) gives t.count()\n\treturn try f(low.Weights.create()) + low.pick(n) otherwise n\nend 'held'", "a body that names a table", ",mid,top"), ("mid", "\treturn try f", "\tlet k = n\n\treturn try f", "a body that goes on naming it", "mid")])
+	s.ended()
+end 'an edit of a private body that is refused, or that begins to name a table, checks again the modules that reach its module'
+
+// mid holds the shape of seven parts that the private body of low alone composes until the edit.
+test 'a check after an edit of a private body that composes a shape fewer finds the parts of the shape in the module that holds it'
+	var s = EditSequence.ofModules("function main() returns ExitCode\n\tprint(\"\{top.run(5)\}\\n\")\n\treturn 0\nend 'main'\n", modules: [("top", "export function run(n low.Num) returns low.Num\n\treturn mid.many(\"s\", n: n)\nend 'run'\n"), ("mid", "export function many(consumes x T, n low.Num) uses T returns low.Num where T implements Droppable\n\tlet t = (x, n, n, n, low.use(n), n, n)\n\treturn t.4\nend 'many'\n"), ("low", "export typealias Num = int(0 to 1000)\n\nfunction hidden(n Num) returns Num\n\tlet t = (n, n, n, n, n, n, n)\n\treturn t.3\nend 'hidden'\n\nexport function use(n Num) returns Num\n\tlet m = hidden(n)\n\treturn m\nend 'use'\n")])
+	s.follow([("low", "\tlet t = (n, n, n, n, n, n, n)\n\treturn t.3\n", "\treturn n\n", "a private body that composes no shape", "low"), ("top", "end 'run'\n", "end 'run'\n// a comment\n", "a comment in the module on top", "top"), ("mid", "\treturn t.4\n", "\tlet k = t.4\n\treturn k\n", "an edit of the module that holds the shape", ",mid,top")])
+	s.ended()
+end 'a check after an edit of a private body that composes a shape fewer finds the parts of the shape in the module that holds it'
+
+// top calls a method of the type of low, whose brand names gives and mid returns: with an end to it, top may end with no value.
+test 'an edit of whether a method ends checks again a module that reaches its type through a typealias alone'
+	var s = EditSequence.ofModules("function main() returns ExitCode\n\tprint(\"\{top.also(5)\}\\n\")\n\treturn 0\nend 'main'\n", modules: [("top", "export function also(n Count) returns Count\n\tlet box = mid.made(n)\n\tif n > 9 then return 1\n\t_ = box.ending(7)\nend 'also'\n"), ("mid", "export function made(n Count) returns names.NumBox\n\treturn names.NumBox.of(3)\nend 'made'\n"), ("names", "export typealias NumBox = low.Box with low.Num\n"), ("low", "export typealias Num = int(0 to 1000000)\n\nfunction inner(n Num) returns Num\n\treturn n\nend 'inner'\n\nexport type Box uses T\n\texport var held as T\n\n\texport static function of(consumes held T) returns Self\n\t\treturn Self\{held: held\}\n\tend 'of'\n\n\texport function ending(n Num) returns Num\n\t\tpanic(\"stop \{n\}\")\n\tend 'ending'\nend 'Box'\n")])
+	s.follow([("low", "\treturn n\nend 'inner'", "\tlet k = (n, n)\n\treturn k.0\nend 'inner'", "a longer private body", "low"), ("low", "\t\tpanic(\"stop \{n\}\")\n", "\t\treturn inner(n)\n", "a method that ends", ",low,mid,names,top")])
+	if not s.said.contains("top.maxon") then panic("the store reports no function of top that ends with no value:\n{s.said}")
+	s.ended()
+end 'an edit of whether a method ends checks again a module that reaches its type through a typealias alone'
+
+test 'a private edit keeps the modules that hold a generic type, a default closure and a conformance of the edited one, and a declaration that is moved, written twice or taken out checks them again'
+	var s = EditSequence.ofModules("function main() returns ExitCode\n\tprint(\"\{top.all(5)\}\\n\")\n\treturn 0\nend 'main'\n", modules: [("top", "export function all(n low.Num) returns String\n\tlet (a, b) = low.pair(n)\n\tlet box = mid.made(low.twice(a))\n\tlet tag = low.Box.of(mid.Tag.of())\n\treturn \"\{b\} \{box.held\} \{low.named(tag)\} \{mid.toned(\"loud\")\} \{low.bounded(1, top: 2)\} \{low.applied(n, by: 2)\}\"\nend 'all'\n"), ("mid", "export type Unused\n\tvar n as low.Num\nend 'Unused'\n\nexport typealias NumBox = low.Box with low.Num\n\nexport type Tag\n\texport var n as low.Num\n\n\texport static function of(n low.Num = low.applied(2)) returns Self\n\t\treturn Self\{n: n\}\n\tend 'of'\nend 'Tag'\n\nextension Tag implements low.Named\n\tfunction label() returns String\n\t\treturn \"tag \{n\}\"\n\tend 'label'\nend 'Tag'\n\nexport function toned(name String) returns String\n\tlet tone = try low.Tone.fromName(name) otherwise low.Tone.soft\n\treturn tone.name\nend 'toned'\n\nexport function made(n low.Num) returns NumBox\n\treturn NumBox.of(low.twice(low.applied(n)))\nend 'made'\n"), ("low", "export typealias Num = int(0 to 1000000)\n\nexport typealias Step = function(Num) returns Num\n\nexport enum Tone\n\tsoft\n\tloud\nend 'Tone'\n\nexport interface Named\n\tfunction label() returns String\nend 'Named'\n\nexport type Box uses T\n\texport var held as T\n\n\texport static function of(consumes held T) returns Self\n\t\treturn Self\{held: held\}\n\tend 'of'\nend 'Box'\n\nfunction quiet(n Num) returns Num\n\tlet m = n\n\treturn m\nend 'quiet'\n\nexport function same(consumes x T) uses T returns T\n\treturn x\nend 'same'\n\nexport function twice(consumes x T) uses T returns T\n\treturn same(same(x))\nend 'twice'\n\nexport function applied(n Num, by Num = 3, step Step = function(k) gives k) returns Num\n\treturn step(try quiet(n) * by otherwise n)\nend 'applied'\n\nexport function bounded(n Num, top Num) returns Num\n\trequires n <= top\n\tlet m = quiet(n)\n\treturn m\nend 'bounded'\n\nexport function pair(n Num) returns (Num, String)\n\treturn (quiet(n), \"p\")\nend 'pair'\n\nexport function named(x T) uses T returns String where T implements Named\n\treturn \"<\{x.label()\}>\"\nend 'named'\n\nextension Box implements Named where T implements Named\n\tfunction label() returns String\n\t\treturn \"box \{held.label()\}\"\n\tend 'label'\nend 'Box'\n")])
+	s.follow([("low", "\tlet m = n\n\treturn m\nend 'quiet'", "\tlet k = [(n, \"a\")]\n\tif k.isEmpty() then return 0\n\treturn n\nend 'quiet'", "a longer private body", "low"), ("top", "\"loud\"", "\"soft\"", "an edit of the module on top", "top"), ("low", "export function same(", "function again(n Num) returns Num\n\treturn quiet(n)\nend 'again'\n\nexport function same(", "a private function more", ",low,mid,top"), ("low", "function again(n Num) returns Num\n\treturn quiet(n)\nend 'again'\n\nexport function same(consumes x T) uses T returns T\n\treturn x\nend 'same'\n\n", "export function same(consumes x T) uses T returns T\n\treturn x\nend 'same'\n\nfunction again(n Num) returns Num\n\treturn quiet(n)\nend 'again'\n\n", "the function moved", ",low,mid,top"), ("low", "function again(n Num) returns Num\n\treturn quiet(n)\nend 'again'\n\n", "function same(n Num) returns Num\n\treturn quiet(n)\nend 'same'\n\n", "the function given the name of another", ",low,mid,top"), ("low", "function same(n Num) returns Num\n\treturn quiet(n)\nend 'same'\n\n", "", "the function taken out", ",low,mid,top")])
+	s.ended()
+end 'a private edit keeps the modules that hold a generic type, a default closure and a conformance of the edited one, and a declaration that is moved, written twice or taken out checks them again'
+
+// top composes the shape that the private body of low composed first, and mid, which stands between them, names neither.
+test 'a check after an edit of a private body that composes another shape names the types of the modules above it as a whole one does'
+	var s = EditSequence.ofModules("function main() returns ExitCode\n\tprint(\"\{top.run(2)\}\\n\")\n\treturn 0\nend 'main'\n", modules: [("top", "export function run(n Count) returns Count\n\tlet s = (n, n, n, n, mid.through(n), n, n)\n\treturn s.4\nend 'run'\n"), ("mid", "export function through(n Count) returns Count\n\tlet m = low.use(n)\n\treturn m\nend 'through'\n"), ("low", "function hidden(n Count) returns Count\n\tlet t = (n, n, n, n, n, n, n)\n\treturn t.3\nend 'hidden'\n\nexport function use(n Count) returns Count\n\treturn hidden(n)\nend 'use'\n")])
+	s.follow([("low", "\tlet t = (n, n, n, n, n, n, n)\n", "\tlet t = (n, \"a\", true, n)\n", "a private body that composes another shape", "low"), ("mid", "\tlet m = low.use(n)\n", "\tlet m = low.use(try n + 1 otherwise n)\n", "an edit of the module between", "mid")])
+	s.ended()
+end 'a check after an edit of a private body that composes another shape names the types of the modules above it as a whole one does'
+
+// user gives the type of low a member that low declares, and is told where.
+test 'an edit of a private body checks again a module whose finding words a place of the edited one'
+	var s = EditSequence.ofModules("function main() returns ExitCode\n\tprint(\"\{user.told()\} \{low.use(1)\}\\n\")\n\treturn 0\nend 'main'\n", modules: [("user", "extension low.Kind\n\tfunction depth() returns Count\n\t\treturn 1\n\tend 'depth'\nend 'Kind'\n\nexport function told() returns Count\n\treturn 2\nend 'told'\n"), ("low", "function hidden(n Count) returns Count\n\tlet m = n\n\treturn m\nend 'hidden'\n\nexport function use(n Count) returns Count\n\treturn hidden(n)\nend 'use'\n\nexport type Kind\n\texport var held as Count\n\n\texport function depth() returns Count\n\t\treturn held\n\tend 'depth'\nend 'Kind'\n")])
+	s.follow([("low", "\tlet m = n\n", "\t// longer\n\tlet m = n\n", "a longer private body", ",low,user")])
+	if not s.said.contains("first declared at <edits>/low/low.maxon:14:18") then panic("the store reports no place of the member of low:\n{s.said}")
+	s.ended()
+end 'an edit of a private body checks again a module whose finding words a place of the edited one'
+
+// How a service ends is part of its declaration, so the outline tells it: the module that spawns one at a value which nothing can drop is
+// refused where the service discards its messages. The body that runs in place of a dropped message is private as any is.
+test 'an edit of how a service ends checks again the module that spawns it, and one of what a dropped message runs does not'
+	var s = EditSequence.ofModules("function main() returns ExitCode\n\tprint(\"\{top.run()\}\\n\")\n\treturn 0\nend 'main'\n", modules: [("low", "export type Token\n\tlet id as Count\n\n\texport static function make(id Count) returns Self\n\t\treturn Self\{id: id\}\n\tend 'make'\n\n\texport function end(destructs self)\n\t\tprint(\"token \{self.id\}\\n\")\n\tend 'end'\nend 'Token'\n\nexport type Crate uses T\n\tvar item as T\n\n\texport static function make(consumes item T) returns Self\n\t\treturn Self\{item: item\}\n\tend 'make'\n\n\texport function open(consumes self) returns T\n\t\treturn self.item\n\tend 'open'\nend 'Crate'\n\nexport type Tag uses T\n\texport static function make() returns Self\n\t\treturn Self\{\}\n\tend 'make'\nend 'Tag'\n\nexport service Keeper drains uses T\n\texport static function create(consumes like Tag with T) returns Self\n\t\treturn Self\{\}\n\tend 'create'\n\n\texport function take(consumes crate Crate with T) returns Crate with T\n\t\treturn crate\n\tend 'take'\nend 'Keeper'\n\nexport service Sink discards\n\tvar kept as Count\n\n\texport static function create() returns Self\n\t\treturn Self\{kept: 0\}\n\tend 'create'\n\n\texport function put(mutates self, text String)\n\t\tself.kept = try self.kept + text.count() otherwise 0\n\tend 'put' unrun 'dropped'\n\t\tself.kept = try self.kept + 1 otherwise 0\n\tend 'dropped'\n\n\texport function held() returns Count\n\t\treturn self.kept\n\tend 'held'\nend 'Sink'\n"), ("top", "typealias TokenTag = low.Tag with low.Token\n\nexport function run() returns Count\n\tlet keeper = spawn low.Keeper.create(TokenTag.make())\n\tkeeper.stop()\n\tlet sink = spawn low.Sink.create()\n\ttry sink.put(\"a\") otherwise return 0\n\tsink.stop()\n\treturn 1\nend 'run'\n")])
+	if s.said.contains("E3958") then panic("the spawn of a service that drains is refused:\n{s.said}")
+	s.follow([("low", "Keeper drains", "Keeper discards", "a service that discards", ",low,top")])
+	if not s.said.contains("E3958") then panic("the spawn of a service that discards is told nothing:\n{s.said}")
+	s.follow([("low", "export function take(consumes crate Crate with T) returns Crate with T\n\t\treturn crate\n\tend 'take'", "export function take(consumes crate Crate with T) where T implements Droppable\n\t\t_ = crate.open()\n\tend 'take' unrun 'dropped'\n\t\tprint(\"lost\")\n\tend 'dropped'", "a message with an unrun body", ",low,top"), ("low", "\t\tprint(\"lost\")\n", "\t\tlet lost = \"lost\"\n\t\tprint(lost)\n", "a longer unrun body of a generic service, which its instances copy", ",low,top"), ("low", "\t\tself.kept = try self.kept + 1 otherwise 0\n\tend 'dropped'", "\t\tlet more = 1 as Count\n\t\tself.kept = try self.kept + more otherwise 0\n\tend 'dropped'", "a longer unrun body of another", "low"), ("low", "Keeper discards", "Keeper drains", "a service that drains, whose unrun body nothing runs", ",low,top")])
+	if not s.said.contains("E3959") then panic("the unrun body that nothing runs is told nothing:\n{s.said}")
+	s.ended()
+end 'an edit of how a service ends checks again the module that spawns it, and one of what a dropped message runs does not'
+
+test 'a task of a check that keeps a module sees of its typing nothing before the stage that waits on its verify, as of a module compiled'
+	var s = EditSequence.checkedWithLib(countingMainText, lib: countingLibText)
+	s.replace("", file: "main.maxon", was: "// one", now: "// two")
+	let snapshot = s.checkTexts()
+	s.ended()
+	var marks = Placed.create(0)
+	var lib = 0 as Count
+	for m in 0 upto snapshot.project.moduleCount() 'modules'
+		marks.push(snapshot.project.moduleAt(m).path != "lib")
+		if snapshot.project.moduleAt(m).path == "lib" then lib = m
+	end 'modules'
+	let compiled = ast.CompiledSet.of(marks)
+	let request = spawn projectfile.StopRequest.create()
+	let taker = EndTaker.recheck(Recheck.make(1, stop: request.handle))
+	let base = ast.CompileBase.of(snapshot.project, compiled: compiled, names: freeze(ast.ProjectNames.unbuilt()), mixes: false, settles: true)
+	let cuts = baseCuts(snapshot.project, compiled: compiled, base: base, taker: taker)
+	request.handle.shutdown()
+	request.wait()
+	for stage in [Stage.aliases, Stage.declare, Stage.constants, Stage.bodies, Stage.verify, Stage.lower] 'stages'
+		let cut = try cuts.get(segmentsRead(stage)) otherwise panic("a check that keeps modules has no base for the tasks of the {stage}")
+		let view = ast.viewFrom(share(cut), models: Known.none().trie(), held: ast.noneSlot, reader: "the test", rule: ast.ReadRule.free, names: freeze(ast.ProjectNames.unbuilt()))
+		let seen = view.typingAt(lib).calls.count()
+		if (seen > 0) != (stage == Stage.verify or stage == Stage.lower) then panic("a task of the {stage} sees {seen} calls of a module that is kept")
+	end 'stages'
+end 'a task of a check that keeps a module sees of its typing nothing before the stage that waits on its verify, as of a module compiled'

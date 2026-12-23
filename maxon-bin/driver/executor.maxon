@@ -420,6 +420,16 @@ service ProjectStation
 		end 'products' else if homes != ctx.compile.compiled.count() 'some'
 			panic("driver: the compile ends with {homes} of the modules' homes")
 		end 'some'
+		// A check of the store that a kept module does not stand in gives that alone: what it found, the names that the retry looks for
+		// among it, may be of what the module was kept under. One that ended at its order found such modules there already.
+		if ctx.compile.taker.rechecks() 'kept'
+			if stale.isEmpty() then stale = movedFacts(ctx.compile, p: p, known: known)
+			if not stale.isEmpty() 'stale'
+				_ = self.endedTimings(ctx, shown: true)
+				answer(ctx, given: CompileEnd.moved(exchange(stale, value: project.CountList.create(0))))
+				return
+			end 'stale'
+		end 'kept'
 		// The retry reads the errors of every task, of every stage, before the compile keeps those of the earliest.
 		if ctx.compile.options.reachesAlso.isEmpty() and ctx.compile.begun == 0 and earlier == 0 'retry'
 			let reaches = hiddenModules(p, errs: errs, found: errors)
@@ -434,7 +444,7 @@ service ProjectStation
 			end 'again'
 		end 'retry'
 		var kept = KeptChecks.none()
-		if ctx.compile.taker.rechecks() or ctx.compile.taker.takesVerdict() then kept = KeptChecks.of(ctx.graph, states: states, errors: errors, modules: p.moduleCount(), orderParts: exchange(orderParts, value: OrderParts.create(0)), facts: everyModuleFacts(ctx.compile, known: known, reached: reached))
+		if ctx.compile.taker.rechecks() or ctx.compile.taker.takesVerdict() then kept = KeptChecks.of(ctx.graph, states: states, errors: errors, modules: p.moduleCount(), orderParts: exchange(orderParts, value: OrderParts.create(0)), facts: everyModuleFacts(ctx.compile, known: known, reached: reached), published: publishedIn(ctx.compile, known: known))
 		keepEarliestErrors(ctx.graph, states: states, errors: errors, earlier: earlier, options: ctx.compile.options, judges: judgesDiscards(ctx.compile.goal, options: ctx.compile.options), errs: errs)
 		let undelivered = self.endedTimings(ctx, shown: true)
 		placeLinked(ctx.compile, pending: pending, errs: errs)
@@ -458,7 +468,7 @@ service ProjectStation
 	// stateLeft is what the compile leaves to its caller (CheckedState), taken out of the service.
 	function stateLeft(mutates self, ctx frozen with Context, consumes kept KeptChecks, consumes products KnownProducts) returns CheckedState
 		let left = exchange(p, value: ast.Project.new("", home: ast.Home.none(), target: ctx.compile.options.target.clone()))
-		return CheckedState.make(left, kept: kept, stale: exchange(stale, value: project.CountList.create(0)), compiled: ctx.compile.compiled.clone(), reached: exchange(reached, value: ReachedModules.none), products: products, ran: not endedAtOrder and not states.contains(TaskState.skipped))
+		return CheckedState.make(left, kept: kept, compiled: ctx.compile.compiled.clone(), reached: exchange(reached, value: ReachedModules.none), products: products, ran: not endedAtOrder and not states.contains(TaskState.skipped))
 	end 'stateLeft'
 
 	// answerCheck answers a check of the store with its checked state, and with what the tasks that kept (kept) found.
@@ -577,6 +587,9 @@ type CompileEnd
 	var tests as Count
 	// reachesAlso are the library modules a failed compile is to be done again with (hiddenModules), or none.
 	var reachesAlso as ast.StringList
+	// stale are the kept modules that a check of the store found not to stand as they are kept (Ordered.stale, where it ended at the
+	// order, and movedFacts), which gives nothing else, and none for any other compile.
+	var stale as project.CountList
 	// checked is what a check of the store ended with (EndTaker.recheck), and none for any other compile.
 	var checked as CheckedEnd
 	// wasStopped is whether the compile, a check of the store, was stopped before it ended whole.
@@ -588,27 +601,33 @@ type CompileEnd
 	var verdict as Option with CompileVerdict
 
 	static function of(consumes built PathBuild, tests Count) returns CompileEnd
-		return CompileEnd{again: false, built: built, tests: tests, reachesAlso: ast.StringList.create(0), checked: Option.none, wasStopped: false, checkedKept: 0, verdict: Option.none}
+		return CompileEnd{again: false, built: built, tests: tests, reachesAlso: ast.StringList.create(0), stale: project.CountList.create(0), checked: Option.none, wasStopped: false, checkedKept: 0, verdict: Option.none}
 	end 'of'
 
 	static function redo(checkedKept Count) returns CompileEnd
-		return CompileEnd{again: true, built: PathBuild.ended(0), tests: 0, reachesAlso: ast.StringList.create(0), checked: Option.none, wasStopped: false, checkedKept: checkedKept, verdict: Option.none}
+		return CompileEnd{again: true, built: PathBuild.ended(0), tests: 0, reachesAlso: ast.StringList.create(0), stale: project.CountList.create(0), checked: Option.none, wasStopped: false, checkedKept: checkedKept, verdict: Option.none}
 	end 'redo'
 
 	static function retry(consumes reaches ast.StringList, checkedKept Count) returns CompileEnd
-		return CompileEnd{again: false, built: PathBuild.ended(0), tests: 0, reachesAlso: reaches, checked: Option.none, wasStopped: false, checkedKept: checkedKept, verdict: Option.none}
+		return CompileEnd{again: false, built: PathBuild.ended(0), tests: 0, reachesAlso: reaches, stale: project.CountList.create(0), checked: Option.none, wasStopped: false, checkedKept: checkedKept, verdict: Option.none}
 	end 'retry'
 
+	static function moved(consumes stale project.CountList) returns CompileEnd
+		var ended = CompileEnd.of(PathBuild.ended(0), tests: 0)
+		ended.stale = stale
+		return ended
+	end 'moved'
+
 	static function ofCheck(code ExitCode, consumes run CheckedRun) returns CompileEnd
-		return CompileEnd{again: false, built: PathBuild.ended(code), tests: 0, reachesAlso: ast.StringList.create(0), checked: Option.some(run), wasStopped: false, checkedKept: 0, verdict: Option.none}
+		return CompileEnd{again: false, built: PathBuild.ended(code), tests: 0, reachesAlso: ast.StringList.create(0), stale: project.CountList.create(0), checked: Option.some(run), wasStopped: false, checkedKept: 0, verdict: Option.none}
 	end 'ofCheck'
 
 	static function ofVerdict(consumes verdict CompileVerdict) returns CompileEnd
-		return CompileEnd{again: false, built: PathBuild.ended(0), tests: 0, reachesAlso: ast.StringList.create(0), checked: Option.none, wasStopped: false, checkedKept: 0, verdict: Option.some(verdict)}
+		return CompileEnd{again: false, built: PathBuild.ended(0), tests: 0, reachesAlso: ast.StringList.create(0), stale: project.CountList.create(0), checked: Option.none, wasStopped: false, checkedKept: 0, verdict: Option.some(verdict)}
 	end 'ofVerdict'
 
 	static function stopped() returns CompileEnd
-		return CompileEnd{again: false, built: PathBuild.ended(0), tests: 0, reachesAlso: ast.StringList.create(0), checked: Option.none, wasStopped: true, checkedKept: 0, verdict: Option.none}
+		return CompileEnd{again: false, built: PathBuild.ended(0), tests: 0, reachesAlso: ast.StringList.create(0), stale: project.CountList.create(0), checked: Option.none, wasStopped: true, checkedKept: 0, verdict: Option.none}
 	end 'stopped'
 end 'CompileEnd'
 

@@ -1,0 +1,166 @@
+// What the generated stores say of a place that an edit of a body of another module moves, one of each kind (PlaceFaultKind), and
+// of the same place where it is the module's own or a stage before the bodies made it.
+
+let judgedModule = 2 as diag.ModuleID
+
+let otherModule = 3 as diag.ModuleID
+
+// otherHandle is the handle of the first entry of the list of the slot of otherModule.
+function otherHandle(list Count) returns Count
+	return handleWord(moduleSlot(otherModule), list: list, index: 0)
+end 'otherHandle'
+
+function saidOf(held HeldPlaces) returns String
+	var texts = StringList.create(0)
+	for fault in held.faults 'faults'
+		texts.push("{fault.field}: {fault.kind.name} of slot {fault.slot}")
+	end 'faults'
+	return texts.joined(separator: "; ")
+end 'saidOf'
+
+function saidOfFunction(f FuncEntry) returns String
+	var w = table.CacheWriter.judging()
+	var held = HeldPlaces.untyped(judgedModule)
+	storeFuncEntry(w, held: held, v: f)
+	return saidOf(held)
+end 'saidOfFunction'
+
+function saidOfType(t TypeID, held HeldPlaces) returns String
+	var w = table.CacheWriter.judging()
+	var judging = held.clone()
+	storeParamBound(w, held: judging, v: ParamBound.make(t, ifaceTy: noType))
+	return saidOf(judging)
+end 'saidOfType'
+
+function saidOfParam(spec ParamSpec) returns String
+	var f = plainEntry(judgedModule)
+	f.addParam(spec.clone())
+	return saidOfFunction(f)
+end 'saidOfParam'
+
+function plainEntry(module diag.ModuleID) returns FuncEntry
+	return FuncEntry.make("f", visibility: "", module: module, nodeID: 0 as NodeID)
+end 'plainEntry'
+
+test 'a function of another module is one that a stage before its bodies made'
+	var f = plainEntry(judgedModule)
+	f.widenedMethods.push(otherHandle(Phase.declare.ordinal) as FuncID)
+	table.assertEqStr(saidOfFunction(f), expected: "", label: "a declared function")
+	f.widenedMethods.push(otherHandle(Phase.lower.ordinal) as FuncID)
+	table.assertEqStr(saidOfFunction(f), expected: "ast.FuncEntry.widenedMethods: laterFunction of slot 4", label: "an instance that a lower made")
+	var shared = plainEntry(judgedModule)
+	shared.widenedMethods.push(handleWord(sharedSlot, list: Phase.builtins.ordinal, index: 0) as FuncID)
+	table.assertEqStr(saidOfFunction(shared), expected: "", label: "a built-in function")
+	shared.widenedMethods.push(handleWord(sharedSlot, list: Phase.project.ordinal, index: 0) as FuncID)
+	table.assertEqStr(saidOfFunction(shared), expected: "ast.FuncEntry.widenedMethods: laterFunction of slot {sharedSlot}", label: "one that a task of the project made")
+end 'a function of another module is one that a stage before its bodies made'
+
+test 'a type of another module is of a stage before its bodies, and a shape is of a module reached or held'
+	var home = homeWith(Array from [11 as Count])
+	let held = HeldPlaces.of(home)
+	table.assertEqStr(saidOfType(otherHandle(segmentList(Phase.declare.ordinal, kind: nominalTypes)) as TypeID, held: held), expected: "", label: "a declared type")
+	table.assertEqStr(saidOfType(otherHandle(segmentList(Phase.bodies.ordinal, kind: nominalTypes)) as TypeID, held: held), expected: "ast.ParamBound.paramTy: laterType of slot 4", label: "a type that the bodies made")
+	let shape = shapeID(shapeWordOf(TypeKind.record, h: 5))
+	table.assertEqStr(saidOfType(shape, held: held), expected: "ast.ParamBound.paramTy: unheldShape of slot {noneSlot}", label: "a shape that no slot holds")
+	home.types.shapeIndex.include(shape as Count, place: otherHandle(segmentList(Phase.declare.ordinal, kind: shapeTypes)))
+	table.assertEqStr(saidOfType(shape, held: HeldPlaces.of(home)), expected: "ast.ParamBound.paramTy: unheldShape of slot 4", label: "a shape that the declare of a module it does not reach made")
+	home.setShapeReads(SlotList from [moduleSlot(otherModule)])
+	table.assertEqStr(saidOfType(shape, held: HeldPlaces.of(home)), expected: "", label: "one that the declare of a module it reaches made")
+	let unheld = "ast.ParamBound.paramTy: unheldShape of slot"
+	let builtin = handleWord(sharedSlot, list: segmentList(Phase.builtins.ordinal, kind: shapeTypes), index: 0)
+	let ofProject = handleWord(sharedSlot, list: segmentList(Phase.project.ordinal, kind: shapeTypes), index: 0)
+	for (place, said, label) in [(otherHandle(segmentList(Phase.verify.ordinal, kind: shapeTypes)), "{unheld} 4", "one that only the verify of a module it reaches made"), (builtin, "", "a shape of the built-ins"), (ofProject, "{unheld} {sharedSlot}", "one that a task of the project made"), (handleWord(moduleSlot(judgedModule), list: 1, index: 0), "", "a shape that the slot holds")] 'places'
+		home.types.shapeIndex.repoint(shape as Count, place: place)
+		table.assertEqStr(saidOfType(shape, held: HeldPlaces.of(home)), expected: said, label: label)
+	end 'places'
+end 'a type of another module is of a stage before its bodies, and a shape is of a module reached or held'
+
+// verifiedShapes is the table of the types whose slot of otherModule holds, as its verify left them, a record of the word inner and
+// an instance of it of the word outer, and the slot.
+function verifiedShapes(inner Count, outer Count) returns TypeTable
+	var slot = TypeSlot.make(moduleSlot(otherModule))
+	slot.phase = Phase.verify.ordinal
+	let part = allocShape(slot, e: TypeEntry.make(TypeKind.record, name: "Part"), word: inner)
+	var whole = TypeEntry.make(TypeKind.record, name: "Whole")
+	whole.typeArgs.push(part)
+	_ = allocShape(slot, e: whole, word: outer)
+	slot.seal(segmentList(Phase.lower.ordinal, kind: nominalTypes))
+	var types = TypeTable.new()
+	for at in 0 to moduleSlot(otherModule) 'slots'
+		if types.slotCount() <= at then types.slots.push(TypeSlot.make(at))
+	end 'slots'
+	try types.slots.set(moduleSlot(otherModule), value: slot) otherwise panic("slots: index out of range")
+	return types
+end 'verifiedShapes'
+
+test 'a state takes the shapes that only the verify of a module it reaches made, and the shapes that those name'
+	let inner = shapeWordOf(TypeKind.record, h: 5)
+	let outer = shapeWordOf(TypeKind.record, h: 6)
+	let types = verifiedShapes(inner, outer: outer)
+	var home = homeWith(Array from [11 as Count])
+	home.setShapeReads(SlotList from [moduleSlot(otherModule)])
+	home.types.phase = Phase.verify.ordinal
+	importShapes(home.types, reads: types, inputs: Inputs.new())
+	home.types.seal(segmentList(Phase.lower.ordinal, kind: nominalTypes))
+	var held = HeldPlaces.adopting(home, reads: types)
+	var w = table.CacheWriter.new()
+	storeParamBound(w, held: held, v: ParamBound.make(shapeID(outer), ifaceTy: shapeID(outer)))
+	storeAdopted(w, held: held)
+	table.assertEqStr(saidOf(held), expected: "", label: "the faults of the state")
+	var r = table.CacheReader.of(String.from(w.finish()))
+	if r.word64() != outer as Word64 or r.word64() != outer as Word64 or r.word64() != noBrand as Word64 then panic("a state holds another type than the one stored")
+	let entries = loadAdopted(r)
+	if not r.atEnd() then panic("a state holds more than the shapes it takes")
+	home.holdShapes(entries)
+	let list = segmentList(Phase.bodies.ordinal, kind: shapeTypes)
+	table.assertEqStr(listNames(home.types, l: list), expected: "Whole Part", label: "the shapes that the module holds then")
+	for word in [inner, outer] 'held'
+		table.assertEqStr(saidOfType(shapeID(word), held: HeldPlaces.of(home)), expected: "", label: "a shape taken")
+	end 'held'
+	home.reindexShapes()
+	table.assertEqStr(saidOfType(shapeID(inner), held: HeldPlaces.of(home)), expected: "", label: "a shape taken, once the slot finds its own alone")
+end 'a state takes the shapes that only the verify of a module it reaches made, and the shapes that those name'
+
+test 'an entry made from another holds no node, nor does the copy of a parameter that a call keeps'
+	var f = plainEntry(judgedModule)
+	f.nodeID = 7
+	table.assertEqStr(saidOfFunction(f), expected: "", label: "an entry of the module's own declaration")
+	f.genericOrigin = otherHandle(Phase.declare.ordinal) as FuncID
+	table.assertEqStr(saidOfFunction(f), expected: "ast.FuncEntry.nodeID: derivedPlace of slot 3", label: "an instance")
+	var spec = ParamSpec.make("n", ty: noType, conv: Convention.convLet)
+	spec = ParamSpec.withDefault("n", ty: noType, conv: Convention.convLet, defaultExpr: 9, callerLocation: CallerLocation.none)
+	table.assertEqStr(saidOfParam(spec), expected: "", label: "a parameter's own default")
+	var info = CallInfo.make(CallKind.callFunction, fn: otherHandle(Phase.declare.ordinal) as FuncID, receiverTy: noType)
+	info.paramSpecs.push(spec.clone())
+	var w = table.CacheWriter.judging()
+	var held = HeldPlaces.untyped(judgedModule)
+	storeCallInfo(w, held: held, v: info)
+	table.assertEqStr(saidOf(held), expected: "ast.ParamSpec.defaultExpr: derivedPlace of slot 4", label: "a call's copy of a parameter")
+end 'an entry made from another holds no node, nor does the copy of a parameter that a call keeps'
+
+test 'a node in the entry of a function that another module declares is a fault'
+	var f = plainEntry(otherModule)
+	table.assertEqStr(saidOfFunction(f), expected: "", label: "an entry that says no node")
+	f.nodeID = 7
+	table.assertEqStr(saidOfFunction(f), expected: "ast.FuncEntry.nodeID: foreignPlace of slot 4", label: "one that does")
+end 'a node in the entry of a function that another module declares is a fault'
+
+test 'a brand of another module names a declaration, or parts that a stage before its bodies composed'
+	var spec = ParamSpec.make("n", ty: noType, conv: Convention.convLet)
+	for (brand, said, label) in [(brandOfDecl(DeclRef.make(otherModule, ordinal: 1)), "", "a typealias's"), (partsBrandOf(otherModule, node: composedNode(composedNumber(Phase.constants.ordinal, at: 0))), "", "parts that the constants composed"), (partsBrandOf(judgedModule, node: 5), "", "of a node of the module's own"), (viewBrand(partsBrandOf(otherModule, node: 5)), "ast.ParamSpec.brand: brandNode of slot 4", "of a node"), (partsBrandOf(otherModule, node: composedNode(composedNumber(Phase.bodies.ordinal, at: 0))), "ast.ParamSpec.brand: laterBrand of slot 4", "of parts that the bodies composed")] 'brands'
+		spec.brand = brand
+		table.assertEqStr(saidOfParam(spec), expected: said, label: label)
+	end 'brands'
+end 'a brand of another module names a declaration, or parts that a stage before its bodies composed'
+
+test 'the home that the language server keeps is judged by the stores, which write nothing of it'
+	var home = homeWith(Array from [11 as Count])
+	home.funcs.phase = Phase.bodies.ordinal
+	var instance = plainEntry(otherModule)
+	instance.nodeID = 7
+	instance.genericOrigin = otherHandle(Phase.declare.ordinal) as FuncID
+	_ = allocFuncIn(home.funcs, f: instance)
+	var held = HeldPlaces.of(home)
+	judgeHome(held, home: home)
+	table.assertEqStr(saidOf(held), expected: "ast.FuncEntry.nodeID: derivedPlace of slot 4", label: "the faults of a kept home")
+end 'the home that the language server keeps is judged by the stores, which write nothing of it'

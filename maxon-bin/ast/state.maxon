@@ -46,6 +46,9 @@ export type ModuleState
 	// testsMet is what the task's stage met of what files of tests declare, which returnHome adds to the module's record
 	// (Module.testsMet).
 	export var testsMet as TestsMet
+	// placesNamed are the modules whose places the diagnostics of the task's stage name, which returnHome adds to the module's record
+	// (Module.placesNamed).
+	export var placesNamed as PlacesNamed
 	// dropsSettling is, for each type the module's lowering drops, what dropSettles answered. The lowering alone keeps it,
 	// once every type is complete, so an answer holds whatever was asked before it.
 	export var dropsSettling as table.IntMap with bool
@@ -55,7 +58,7 @@ export type ModuleState
 
 	// idle is the state of a module between its tasks, which holds none of its parts.
 	export static function idle(module diag.ModuleID) returns ModuleState
-		return ModuleState{module: module, lent: Lent.none, types: TypeSlot.none(), funcs: FuncSlot.none(), tables: ModuleTables.lentOut(), resolution: Resolution.new(module), ownTree: Tree.new(module, text: "", lineTable: LineTable.empty()), sharedTree: freeze(Tree.new(module, text: "", lineTable: LineTable.empty())), sharesTree: false, source: Module.new(module, path: "", files: FileSpanList.create(0)), parsed: ParsedModule.new(module, files: FileSpanList.create(0)), seen: ExtensionsSeen.unbuilt(), targetReads: TargetReads.none(), testsMet: TestsMet.nothing, dropsSettling: table.IntMap.new(), defaultsLeaving: table.StringMap.new()}
+		return ModuleState{module: module, lent: Lent.none, types: TypeSlot.none(), funcs: FuncSlot.none(), tables: ModuleTables.lentOut(), resolution: Resolution.new(module), ownTree: Tree.new(module, text: "", lineTable: LineTable.empty()), sharedTree: freeze(Tree.new(module, text: "", lineTable: LineTable.empty())), sharesTree: false, source: Module.new(module, path: "", files: FileSpanList.create(0)), parsed: ParsedModule.new(module, files: FileSpanList.create(0)), seen: ExtensionsSeen.unbuilt(), targetReads: TargetReads.none(), testsMet: TestsMet.nothing, placesNamed: PlacesNamed.none(), dropsSettling: table.IntMap.new(), defaultsLeaving: table.StringMap.new()}
 	end 'idle'
 
 	// tree is the module's tree as the task's stage reads it. A task lent no tree reads it in the project, as its stage's
@@ -147,6 +150,11 @@ export type ModuleHome
 		record.targetReads.merge(reads)
 	end 'noteTargetReads'
 
+	// notePlacesNamed adds the modules whose places the diagnostics of a stage of the module name to its record.
+	export function notePlacesNamed(mutates self, named PlacesNamed)
+		record.placesNamed.merge(named)
+	end 'notePlacesNamed'
+
 	// noteTestsMet adds what the module met of what files of tests declare to its record (Module.testsMet).
 	export function noteTestsMet(mutates self, met TestsMet)
 		record.testsMet = record.testsMet.with(met)
@@ -226,10 +234,10 @@ export type ModuleHome
 		return thaw(typing)
 	end 'startTyping'
 
-	// basisDigest is the digest of the module's basis, which its stages up to its constants made: taken before its bodies
-	// replace the resolve's tree.
-	export function basisDigest() returns table.Digest
-		return basisModuleBasis(ModuleBasis.of(self))
+	// basisDigest is the digest of the module's basis, which its stages up to its constants made, whose places held judges: taken
+	// before its bodies replace the resolve's tree.
+	export function basisDigest(mutates held HeldPlaces) returns table.Digest
+		return basisModuleBasis(held, v: ModuleBasis.of(self))
 	end 'basisDigest'
 
 	// loadChecked adds what a checked state stored of the home (ModuleLater) to what this compile's stages up to the constants
@@ -258,6 +266,38 @@ export type ModuleHome
 		typing = exchange(later.typing, value: freeze(Typing.new(module)))
 		record.targetReads.merge(later.targetReads)
 	end 'loadChecked'
+
+	// holdShapes adds entries, those of the types that the module names and that only the later lists of other modules held
+	// (HeldPlaces.adopted), to the shapes of its bodies: a module that reads what its bodies made reads them too, and one that reads a
+	// later stage of it reads that of its bodies.
+	export function holdShapes(mutates self, entries TypeEntryList)
+		if entries.isEmpty() then return
+		let list = segmentList(basisEnd.ordinal, kind: shapeTypes)
+		if list >= types.sealed.count() then panic("ast: module {module} takes types of other modules before its bodies ended")
+		var grown = thaw(share(types.sealed.get(list)))
+		for entry in entries 'entries'
+			types.shapeIndex.repoint(entry.id as Count, place: handleWord(types.slot, list: list, index: grown.count()))
+			grown.push(entry.clone())
+		end 'entries'
+		types.sealed.set(list, value: freeze(grown))
+	end 'holdShapes'
+
+	// adoptShapes has the module's slot hold every type that the home names, and those that held took of what else is kept with it,
+	// so that all of it stands without the later lists of other modules: the language server's store keeps the home past them.
+	export function adoptShapes(mutates self, mutates held HeldPlaces)
+		var w = table.CacheWriter.judging()
+		storeTypedHome(w, held: held, v: TypedHome.of(self))
+		storeAdopted(w, held: held)
+		self.holdShapes(held.adopted)
+	end 'adoptShapes'
+
+	// reindexShapes has the module's slot find its own shapes alone: those that its index found in the slots it reads may stand at
+	// other places now, and a task that is lent the slot finds them again (importShapes).
+	export function reindexShapes(mutates self)
+		types.shapeIndex = ShapeIndex.new()
+		types.imported = SlotList.create(0)
+		indexOwnShapes(types, first: 0)
+	end 'reindexShapes'
 end 'ModuleHome'
 
 // basisEnd is the first stage whose products a module's checked state holds. The stages before it, up to the constants, made
@@ -343,7 +383,9 @@ end 'ModuleBasis'
 // stored later, off the link's path, so what the home holds frozen it shares: the typing, which a restore installs as it
 // loads it. The tree is copied, as a restore gives it the module's text and lines before it freezes it. The instances those
 // stages made are looked up only by the module's own stages, which a restore never runs: none is held (cache.tsv). Of the tree
-// and the typing it holds what kept keeps (KeptParts), which a load holds whole.
+// and the typing it holds what kept keeps (KeptParts), which a load holds whole. Of the structural types it holds none in its lists: a
+// shape that the module composes stands there or in the later lists of a module it reaches, as the bodies of that one composed it or
+// not, so all that the state names are written after it, in the order it names them (HeldPlaces.writing, storeAdopted).
 export type ModuleLater
 	var typeSealed as SealedTypeLists
 	var typeOpen as TypeEntryLists
@@ -370,7 +412,7 @@ export type ModuleLater
 		let typeLists = segmentList(basisEnd.ordinal, kind: nominalTypes)
 		var typeSealed = SealedTypeLists.create(0)
 		for l in typeLists upto home.types.sealed.count() 'typeSealed'
-			typeSealed.push(share(home.types.sealed.get(l)))
+			typeSealed.push(freeze(TypeEntryList.create(0)) if l mod listsPerSegment == shapeTypes else share(home.types.sealed.get(l)))
 		end 'typeSealed'
 		var shells = ShellList.create(0)
 		for shell in home.types.shells 'shells'
@@ -387,6 +429,51 @@ export type ModuleLater
 		return ModuleLater{typeSealed: typeSealed, typeOpen: home.types.lists.clone(), shells: shells, typePhase: home.types.phase, funcSealed: funcSealed, funcOpen: home.funcs.lists.clone(), instances: FuncInstances.create(0), funcPhase: home.funcs.phase, tablesSealed: tablesSealed, tablesOpen: home.tables.open.clone(), tablesPhase: home.tables.phase, tree: thaw(home.record.tree), typing: share(home.typing), basis: basis.clone(), kept: KeptParts.of(home, reads: reads), targetReads: home.record.targetReads.clone()}
 	end 'of'
 end 'ModuleLater'
+
+// WholeHome is all that the stages of a module made of its home, as the language server's store keeps it from one check to the
+// next, which judgeHome alone writes.
+type WholeHome
+	var typeSealed as SealedTypeLists
+	var typeOpen as TypeEntryLists
+	var shells as ShellList
+	var funcSealed as SealedFuncLists
+	var funcOpen as FuncEntryLists
+	var instances as FuncInstances
+	var tablesSealed as SealedTablesParts
+	var tablesOpen as TablesParts
+	var resolution as frozen with Resolution
+	var tree as frozen with Tree
+	var typing as frozen with Typing
+	// causes are the typing's partyCauses, which a checked state leaves out of a typing.
+	var causes as PartyCauses
+
+	static function of(home ModuleHome) returns WholeHome
+		return WholeHome{typeSealed: home.types.sealed.clone(), typeOpen: home.types.lists.clone(), shells: home.types.shells.clone(), funcSealed: home.funcs.sealed.clone(), funcOpen: home.funcs.lists.clone(), instances: instancesOf(home.funcs, first: Phase.project.ordinal), tablesSealed: home.tables.sealed.clone(), tablesOpen: home.tables.open.clone(), resolution: share(home.resolution), tree: share(home.record.tree), typing: share(home.typing), causes: home.typing.partyCauses.clone()}
+	end 'of'
+end 'WholeHome'
+
+// TypedHome is what of a module's home names types (WholeHome).
+type TypedHome
+	var typeSealed as SealedTypeLists
+	var typeOpen as TypeEntryLists
+	var shells as ShellList
+	var funcSealed as SealedFuncLists
+	var funcOpen as FuncEntryLists
+	var tablesSealed as SealedTablesParts
+	var tablesOpen as TablesParts
+	var typing as frozen with Typing
+	var causes as PartyCauses
+
+	static function of(home ModuleHome) returns TypedHome
+		return TypedHome{typeSealed: home.types.sealed.clone(), typeOpen: home.types.lists.clone(), shells: home.types.shells.clone(), funcSealed: home.funcs.sealed.clone(), funcOpen: home.funcs.lists.clone(), tablesSealed: home.tables.sealed.clone(), tablesOpen: home.tables.open.clone(), typing: share(home.typing), causes: home.typing.partyCauses.clone()}
+	end 'of'
+end 'TypedHome'
+
+// judgeHome has held judge the places of all that home holds.
+export function judgeHome(mutates held HeldPlaces, home ModuleHome)
+	var w = table.CacheWriter.judging()
+	storeWholeHome(w, held: held, v: WholeHome.of(home))
+end 'judgeHome'
 
 // takeHome takes what the tasks of module write out of the project, which keeps empty parts in its place.
 export function takeHome(mutates p Project, module diag.ModuleID) returns ModuleHome
@@ -473,6 +560,7 @@ export function returnHome(mutates home ModuleHome, consumes ms ModuleState)
 	// After the source is back in place: a stage lent the source holds the module's record, and a read merged before is lost.
 	home.record.targetReads.merge(held.targetReads)
 	home.record.testsMet = home.record.testsMet.with(held.testsMet)
+	home.record.placesNamed.merge(held.placesNamed)
 	if held.lent == Lent.none then return
 	if (held.lent == Lent.tree or held.lent == Lent.resolution) and not held.sharesTree 'tree'
 		home.record.tree = freeze(exchange(held.ownTree, value: Tree.new(held.module, text: "", lineTable: LineTable.empty())))
@@ -539,11 +627,11 @@ end 'ModuleProducts'
 // publish is the products of the module's stages that ended, up to the first segments.
 export function publish(home ModuleHome, segments Count) returns ModuleProducts
 	let module = home.module
-	let record = home.record.viewOf(share(home.record.tree), parsed: segments >= Phase.resolve.ordinal, viewTables: home.tables.viewOf(segments))
+	let record = home.record.viewOf(share(home.record.tree), parsed: showsParse(segments), viewTables: home.tables.viewOf(segments))
 	var resolution = freeze(Resolution.new(module))
-	if segments >= Phase.aliases.ordinal then resolution = share(home.resolution)
+	if showsResolution(segments) then resolution = share(home.resolution)
 	var typing = freeze(Typing.new(module))
-	if segments >= Phase.lower.ordinal then typing = share(home.typing)
+	if showsTyping(segments) then typing = share(home.typing)
 	var lent = record.clone()
 	lent.tables = ModuleTables.lentOut()
 	let slot = moduleSlot(module)
@@ -551,6 +639,20 @@ export function publish(home ModuleHome, segments Count) returns ModuleProducts
 	let funcs = freeze(FuncSlot.seen(slot, lists: funcListsSeen(home.funcs, waited: segments)))
 	return ModuleProducts.make(segments, types: types, funcs: funcs, record: record, lent: lent, resolution: resolution, typing: typing)
 end 'publish'
+
+// showsParse, showsResolution and showsTyping are whether what a task sees of a module, whose first segments segments it waited on,
+// holds what the module's parse, its resolve and its verify made.
+function showsParse(segments Count) returns bool
+	return segments >= Phase.resolve.ordinal
+end 'showsParse'
+
+function showsResolution(segments Count) returns bool
+	return segments >= Phase.aliases.ordinal
+end 'showsResolution'
+
+function showsTyping(segments Count) returns bool
+	return segments >= Phase.lower.ordinal
+end 'showsTyping'
 
 // placeProducts makes the record of the module of products, as its stages made it, and its resolution the project's: what places a
 // diagnostic in the module's files reads, and what a compile that ended at the order answers a later one. The record names no
@@ -569,6 +671,8 @@ end 'placeProducts'
 export type CompileBase
 	var project as Project
 	var compiled as CompiledSet
+	// waited is how many of the segments of a kept module a task sees whose view is made of the base.
+	var waited as Count
 	// places are, by slot, where every view reads it but the one whose task holds it: made once per compile, so that a view
 	// decides a slot's place with one get and is made in constant time.
 	var places as ViewPlaces
@@ -583,11 +687,22 @@ export type CompileBase
 	// names are the names of a compile of modules parsed already (ProjectNames); a compile that parses makes them at `parsed`.
 	export var names as frozen with ProjectNames
 
-	// of is the base whose compiled modules are read from their products, where mixes says whether it may hold two versions of one.
-	export static function of(p Project, compiled CompiledSet, consumes names frozen with ProjectNames, mixes bool) returns CompileBase
-		if not mixes then requireOneVersion(p, compiled: compiled)
-		return CompileBase{project: baseOf(p, compiled: compiled), compiled: compiled.clone(), places: viewPlaces(compiled), heldPlace: ViewPlace.make(ViewSource.held, at: noneSlot), mixes: mixes, noTypes: TypeSlot.none(), noFuncs: FuncSlot.none(), names: names}
+	// of is the base whose compiled modules are read from their products, where mixes says whether it may hold two versions of one,
+	// and settles whether the compile holds the modules that it keeps to what those it compiles publish, and is done again with each
+	// that does not stand (driver.movedFacts): only then may a kept module name one that is made again.
+	export static function of(p Project, compiled CompiledSet, consumes names frozen with ProjectNames, mixes bool, settles bool) returns CompileBase
+		if not mixes then requireOneVersion(p, compiled: compiled, settles: settles)
+		return CompileBase{project: baseOf(p, compiled: compiled, waited: everySegment), compiled: compiled.clone(), waited: everySegment, places: viewPlaces(compiled), heldPlace: ViewPlace.make(ViewSource.held, at: noneSlot), mixes: mixes, noTypes: TypeSlot.none(), noFuncs: FuncSlot.none(), names: names}
 	end 'of'
+
+	// cutAt is the base for the tasks that wait on the first segments segments of the modules they read: they see of a module of p that
+	// the compile keeps what they would of one that it compiles (publish), so a check that keeps modules finds what a whole one does.
+	export function cutAt(p Project, segments Count) returns CompileBase
+		var cut = self.clone()
+		cut.project = baseOf(p, compiled: compiled, waited: segments)
+		cut.waited = segments
+		return cut
+	end 'cutAt'
 
 	function placeAt(slot Count) returns borrowed ViewPlace
 		return try places.get(slot) otherwise panic("CompileBase.places: a slot past the project's")
@@ -619,37 +734,41 @@ end 'requireNamedVersions'
 
 // requireVersionsOf is requireNamedVersions of module, a module of p.
 export function requireVersionsOf(p Project, module Module)
-	let other = otherVersionIn(p, module: module)
-	if other.isSome() then panic("ast: {other.unwrap()}")
+	for named in module.namedFor 'named'
+		let other = otherVersionOf(p, module: module, named: named)
+		if other.isSome() then panic("ast: {other.unwrap()}")
+	end 'named'
 end 'requireVersionsOf'
 
-// otherVersionIn is the first module of which p holds another version than the one module names, in words, or none.
-function otherVersionIn(p Project, module Module) returns Option with String
-	for named in module.namedFor 'named'
-		let held = p.moduleAt(modIndex(named.module))
-		if not named.stands(held) then return Option.some("{module.display()} is kept, and the compile reads another version of {held.display()} than the one it names")
-	end 'named'
-	return Option.none
-end 'otherVersionIn'
+// otherVersionOf says that p holds another version of the module that named names than the one that module was made against, or is none.
+function otherVersionOf(p Project, module Module, named ModuleVersion) returns Option with String
+	let held = p.moduleAt(modIndex(named.module))
+	if named.stands(held) then return Option.none
+	return Option.some("{module.display()} is kept, and the compile reads another version of {held.display()} than the one it names")
+end 'otherVersionOf'
 
-// requireOneVersion stops the compile where a module of p that compiled does not hold names another that compiled holds, or a version of it
-// that p does not hold (Module.namedFor). What such a module holds are places in the version it named, and one that was looked up in
-// another may stand for another declaration there, which no check would notice.
-function requireOneVersion(p Project, compiled CompiledSet)
-	let mixed = mixedVersions(p, compiled: compiled)
+// requireOneVersion stops the compile where a module of p that compiled does not hold names another that compiled holds, unless settles, or
+// a version of it that p does not hold (Module.namedFor). What such a module holds are places in the version it named, and one that was
+// looked up in another may stand for another declaration there, which no check would notice, but for a compile that settles what the
+// two publish: the places are of what is published alike (HeldPlaces).
+function requireOneVersion(p Project, compiled CompiledSet, settles bool)
+	let mixed = mixedVersions(p, compiled: compiled, settles: settles)
 	if mixed.isSome() then panic("ast: {mixed.unwrap()}")
 end 'requireOneVersion'
 
 // mixedVersions is the first module that requireOneVersion stops the compile for, with the other it names, in words, or none.
-function mixedVersions(p Project, compiled CompiledSet) returns Option with String
+function mixedVersions(p Project, compiled CompiledSet, settles bool) returns Option with String
 	for m in 0 upto p.moduleCount() 'modules'
 		if compiled.compiles(m) then continue 'modules'
 		for named in p.moduleAt(m).namedFor 'named'
 			let d = modIndex(named.module)
-			if compiled.compiles(d) and not named.hides then return Option.some("{p.moduleAt(m).display()} is kept, and the compile makes {p.moduleAt(d).display()}, which it names, again")
+			if compiled.compiles(d) 'again'
+				if named.hides or settles then continue 'named'
+				return Option.some("{p.moduleAt(m).display()} is kept, and the compile makes {p.moduleAt(d).display()}, which it names, again")
+			end 'again'
+			let other = otherVersionOf(p, module: p.moduleAt(m), named: named)
+			if other.isSome() then return other
 		end 'named'
-		let other = otherVersionIn(p, module: p.moduleAt(m))
-		if other.isSome() then return other
 	end 'modules'
 	return Option.none
 end 'mixedVersions'
@@ -829,11 +948,11 @@ type TaskView
 		end 'from'
 	end 'funcSlotAt'
 
-	// segmentsOf is how many of the segments of slot, which has present, the task waited on: a kept slot is read whole.
+	// segmentsOf is how many of the segments of slot, which has present, the task waited on: sharedSlot is read whole.
 	function segmentsOf(slot Count, present Count) returns Count
 		let place = placeOf(self, slot: slot)
 		let waited = match place.from 'from'
-			kept gives present
+			kept gives present if slot == sharedSlot else base.waited
 			held gives heldModel().segments
 			product gives models.modelAt(place.at).segments
 		end 'from'

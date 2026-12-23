@@ -81,8 +81,8 @@ end 'publishMemberBounds'
 function publishWrittenBounds(p ast.Project, mutates ms ast.ModuleState, method ast.FuncID)
 	let iface = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).extendedIface
 	if ast.typeEntry(ms.types, reads: p.types, t: iface).typeParams.isEmpty() then return
-	let first = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).nodeID
-	let last = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).endNode
+	let first = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).declNode()
+	let last = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).declEnd()
 	publishBoundsWithin(p, ms: ms, method: method, module: ms.module, first: ms.tree().startOf(first), last: ms.tree().startOf(last))
 	var aliases = DeclRefList.create(0)
 	for i in (first as Count) to (last as Count) 'nodes'
@@ -154,17 +154,19 @@ end 'noteAlias'
 // first to last.
 function publishBoundsWithin(p ast.Project, mutates ms ast.ModuleState, method ast.FuncID, module diag.ModuleID, first diag.U32, last diag.U32)
 	let iface = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).extendedIface
-	var written = ast.AssociatedRegionBoundList.create(0)
+	var written = AssociatedInstanceList.create(0)
 	collectBoundsWithin(ast.tablesOf(p, ms: ms, module: module), iface: iface, first: first, last: last, out: written)
-	for bound in written 'written'
-		ms.tables.pushMemberBound(ast.MemberRegionBound.make(method, arg: bound.arg, written: bound.clone(), module: module))
+	for instance in written 'written'
+		ms.tables.pushMemberBound(ast.MemberRegionBound.make(method, arg: instance.arg, written: instance.clone(), module: module))
 	end 'written'
 end 'publishBoundsWithin'
 
-function collectBoundsWithin(tables ast.ModuleTables, iface ast.TypeID, first diag.U32, last diag.U32, mutates out ast.AssociatedRegionBoundList)
+typealias AssociatedInstanceList = Array with ast.AssociatedInstance
+
+function collectBoundsWithin(tables ast.ModuleTables, iface ast.TypeID, first diag.U32, last diag.U32, mutates out AssociatedInstanceList)
 	for k in 0 upto tables.partCount() 'parts'
 		for written in tables.associatedBoundsAt(k) 'bounds'
-			if written.iface == iface and written.off >= first and written.off <= last then out.push(written.clone())
+			if written.instance.iface == iface and written.off as diag.U32 >= first and written.off as diag.U32 <= last then out.push(written.instance.clone())
 		end 'bounds'
 	end 'parts'
 end 'collectBoundsWithin'
@@ -256,7 +258,7 @@ function conformerReports(mutates c Checker, p ast.Project, mutates ms ast.Modul
 	if not regionBoundRefusal(c, p: p, ms: ms, word: held.written.word, param: held.written.param, t: arg).isSome() then return false
 	let conformer = ast.originOf(ms.types, reads: p.types, t: receiver)
 	for judge in conformerJudges(c, p: p, ms: ms, writer: held.module, conformer: conformer) 'judges'
-		for open in conformerArgs(p, ms: ms, from: judge, conformer: conformer, bound: held.written) 'bindings'
+		for open in conformerArgs(p, ms: ms, from: judge, conformer: conformer, instance: held.written) 'bindings'
 			let bound = ast.atInstance(ms.types, reads: p.types, instance: receiver, t: open)
 			if not ast.sameType(ms.types, reads: p.types, a: bound, b: arg) then continue 'bindings'
 			if regionBoundRefusal(c, p: p, ms: ms, word: held.written.word, param: held.written.param, t: open).isSome() then return true

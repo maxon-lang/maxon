@@ -1,6 +1,7 @@
 // The addition that the program of a seed of the modules generator takes, which the lane's warm build (--native) edits:
 // functions of one name in left and right, with an enum or a union and a service of one name, the module relay whose thin functions call
-// them, the module apart that names none, and a line
+// them, the module apart that names none, the module listed that relay names by a typealias of an instance alone, whose stages relay's
+// then wait on none of (ast.stageReads), and a line
 // of main that prints what the two modules' functions give. It is written for both forms, and for the split program after each of the drawn edits, one after the other.
 
 // moduleEditSeedOffset keeps the edit's draws apart from those of the seed's shapes and of their bodies.
@@ -15,6 +16,11 @@ let relayModule = "relay"
 let apartModule = "apart"
 
 let apartFunction = "editApart"
+
+// listedModule declares listedAlias and nothing else, and no edit of the warm builds changes it.
+let listedModule = "listed"
+
+let listedAlias = "EditNumbers"
 
 // editArgument is what main gives every function of relay, past the end of the recursion of a side's tally.
 let editArgument = 3 as Count
@@ -72,6 +78,8 @@ let asksStem = "Asks"
 
 let renamedStem = "Renamed"
 
+let spareStem = "Spare"
+
 // pastArgument is a number that no argument of a function of the addition reaches: what is asked of a larger one never runs.
 let pastArgument = 900 as Count
 
@@ -125,6 +133,11 @@ export enum ModuleEditKind
 	// handlerLine adds a line inside the block that ends a side's constant guarded, after which its code says whether the number of its
 	// line is even. Such a block ends in a panic, so relay calls the function where it never comes.
 	handlerLine
+	// addedInstance has it ask, where it never comes, for an instance of shown at a tuple that no other body composes.
+	addedInstance
+	// addedDeclaration puts a function that nothing calls, and no other module can name, in the place of the lines of a comment above
+	// a side's other functions: the declarations below it are numbered anew, and no line moves.
+	addedDeclaration
 
 	// prints is whether the program, which tells its lines or not, prints otherwise after the edit.
 	function prints(tells bool) returns bool
@@ -141,6 +154,8 @@ export enum ModuleEditKind
 			shiftedLines or
 			addedComment gives tells
 			addedNodes or
+			addedInstance or
+			addedDeclaration or
 			handlerLine gives false
 		end 'kind'
 	end 'prints'
@@ -187,6 +202,8 @@ type SideValues
 	var raws as Count
 	var picked as Count
 	var handled as Count
+	var instances as Count
+	var spares as Count
 
 	static function drawn(mutates rng Rand, offset Count) returns SideValues
 		let step = drawnValue(rng, least: leastStep, offset: offset)
@@ -195,7 +212,7 @@ type SideValues
 		let weight = drawnValue(rng, least: leastWeight, offset: offset)
 		let reply = drawnValue(rng, least: leastReply, offset: offset)
 		let picked = drawnValue(rng, least: leastPicked, offset: offset)
-		return SideValues{step: step, lift: lift, pad: pad, weight: weight, lines: 0, comments: 0, letters: 0, conditions: 0, defers: rng.chance(50), reply: reply, raws: 0, picked: picked, handled: 0}
+		return SideValues{step: step, lift: lift, pad: pad, weight: weight, lines: 0, comments: 0, letters: 0, conditions: 0, defers: rng.chance(50), reply: reply, raws: 0, picked: picked, handled: 0, instances: 0, spares: 0}
 	end 'drawn'
 
 	// take makes the change of an edit drawn for this side.
@@ -214,6 +231,8 @@ type SideValues
 			rawLine then self.raws = wrapAdd(self.raws, b: 1)
 			headerValue then self.picked = wrapAdd(self.picked, b: edit.change)
 			handlerLine then self.handled = wrapAdd(self.handled, b: 1)
+			addedInstance then self.instances = wrapAdd(self.instances, b: 1)
+			addedDeclaration then self.spares = wrapAdd(self.spares, b: 1)
 		end 'kind'
 	end 'take'
 
@@ -285,16 +304,35 @@ function linesText(values SideValues, each Owner, form Form, tells bool) returns
 	let telling = countFunction(told, parameters: "line Count = __line__", body: "\t{kwReturn} line\n")
 	let first = countFunction(above, parameters: "", body: "\t{kwReturn} {told}()\n")
 	let condition = "n > {pastArgument}{" {kwAnd} n > {pastArgument}".repeated(values.conditions)}"
-	let body = "\t{kwIf} {condition} {kwThen} {kwReturn} {noted}(n - 1)\n{"\t{printCall}\"\"{printClose}\n".repeated(notedPrints)}{"\t// a line\n".repeated(values.comments)}{"\t{printCall}\"\"{printClose}\n".repeated(values.lines)}\t{printCall}\"noted{"d".repeated(values.letters)} \"{printClose}\n\t{kwReturn} n\n"
+	let given = "{shown}((n, \"a\"{", n".repeated(values.instances)}), n: 1)" if values.instances > 0 else "1"
+	let instance = "\t{kwIf} n > {pastArgument} {kwThen} {kwReturn} {given}\n"
+	let body = "\t{kwIf} {condition} {kwThen} {kwReturn} {noted}(n - 1)\n{instance}{"\t{printCall}\"\"{printClose}\n".repeated(notedPrints)}{"\t// a line\n".repeated(values.comments)}{"\t{printCall}\"\"{printClose}\n".repeated(values.lines)}\t{printCall}\"noted{"d".repeated(values.letters)} \"{printClose}\n\t{kwReturn} n\n"
 	let apart = "{kwTry} {told}() - {above}() {kwOtherwise} panic(\"a line above\")" if tells else "n"
 	let last = "{kwExport} {kwFunction} {shown}(x T, n Count) {kwUses} T {kwReturns} Count\n\t{kwIf} n > {pastArgument} {kwThen} {kwReturn} {shown}(x, n: 1)\n\t_ = {noted}(n)\n\t{kwReturn} {apart}\n{kwEnd} '{shown}'\n\n"
 	return "{telling}{first}{kwFunction} {noted}(n Count) {kwReturns} Count\n{body}{kwEnd} '{noted}'\n\n{last}"
 end 'linesText'
 
+// sparesText are the places of as many declarations as the edits of a seed may add above the functions of the side each
+// (addedDeclaration), of which the first made hold one: each takes as many lines as the comment that stands there before.
+function sparesText(made Count, each Owner, form Form) returns String
+	var text = ""
+	for i in 0 upto editsOfSeed 'places'
+		let spare = "{declaredAs(spareStem, side: each, form: form)}{i}"
+		let declared = "{kwFunction} {spare}(n Count) {kwReturns} Count\n\t{kwReturn} {spare}(n)\n{kwEnd} '{spare}'\n\n"
+		text = "{text}{declared if i < made else "// a line\n// a line\n// a line\n\n"}"
+	end 'places'
+	return text
+end 'sparesText'
+
 // apartText is the declaration of apart, the same in both forms and after every edit.
 function apartText() returns String
 	return countFunction(apartFunction, parameters: "n Count", body: "\t{kwIf} n > {pastArgument} {kwThen} {kwReturn} {apartFunction}(1)\n\t{kwReturn} n\n")
 end 'apartText'
+
+// listedText is the declaration of listed, the same in both forms.
+function listedText() returns String
+	return "{kwExport} {kwTypealias} {listedAlias} = Array {kwWith} Count\n\n"
+end 'listedText'
 
 // moduleFile is the path of the one file of the module of that name, which is not main.
 function moduleFile(name String) returns String
@@ -485,6 +523,7 @@ type ModuleEdit
 			if not written.contains(each) then files.push(GeneratedFile.make(moduleFile(each.name), text: self.sideFileText(each, made: made)))
 		end 'missing'
 		files.push(GeneratedFile.make(moduleFile(apartModule), text: "{trimTrailingNewlines(apartText())}\n"))
+		files.push(GeneratedFile.make(moduleFile(listedModule), text: "{trimTrailingNewlines(listedText())}\n"))
 		files.push(GeneratedFile.make(moduleFile(relayModule), text: "{trimTrailingNewlines(self.relayText(Form.split, made: made))}\n"))
 		return files
 	end 'splitFiles'
@@ -498,7 +537,7 @@ type ModuleEdit
 	function joinedText() returns String
 		let left = self.sideText(Owner.left, form: Form.joined, made: 0)
 		let right = self.sideText(Owner.right, form: Form.joined, made: 0)
-		return "{trimTrailingNewlines("{left}{right}{apartText()}{self.relayText(Form.joined, made: 0)}")}\n"
+		return "{trimTrailingNewlines("{left}{right}{apartText()}{listedText()}{self.relayText(Form.joined, made: 0)}")}\n"
 	end 'joinedText'
 
 	// mainStatement is the line of the body of main, the same after every edit, that prints what each function of
@@ -541,12 +580,12 @@ type ModuleEdit
 		// An edit of the teller moves lines, which relay is compiled with where they are those of the declarations it holds code of.
 		let teller = tellerText(values, each: each, form: form) if self.sends() else ""
 		let asked = refused.text() if refuses and refused.side == each else ""
-		return "{constant}{looped}{leaf}{defaulted}{storedText(values, each: each, form: form)}{linesText(values, each: each, form: form, tells: tells)}{teller}{asked}"
+		return "{constant}{sparesText(values.spares, each: each, form: form)}{looped}{leaf}{defaulted}{storedText(values, each: each, form: form)}{linesText(values, each: each, form: form, tells: tells)}{teller}{asked}"
 	end 'sideText'
 
 	// relayFunctions are two thin calls of a side's tally, whose sides the edit of a moved call exchanges, and for each side
 	// the functions that call its lifted, its padded and its picked, read its constant, await the reply of its teller, tell how far
-	// apart the raw values of its step stand and call its guarded.
+	// apart the raw values of its step stand and call its guarded, after one that makes a list of listed's type.
 	function relayFunctions(form Form, made Count) returns RelayFunctionList
 		var exchanged = false
 		for at in 0 upto made 'steps'
@@ -556,6 +595,7 @@ type ModuleEdit
 		let other = Owner.left if exchanged else Owner.right
 		var functions = RelayFunctionList.create(0)
 		functions.push(RelayFunction.giving("relayPicked", value: "{calledAs(tallyStem, side: picked, form: form)}(n)"))
+		functions.push(RelayFunction.giving("relayListed", value: addingFailed("n + {listedAlias if form == Form.joined else "{listedModule}.{listedAlias}"}.create(n).count()")))
 		functions.push(RelayFunction.giving("relayOther", value: "{calledAs(tallyStem, side: other, form: form)}(n)"))
 		for each in [Owner.left, Owner.right] as OwnerList 'sides'
 			functions.push(RelayFunction.giving(sided("relayLifted", side: each), value: "{calledAs(liftedStem, side: each, form: form)}(n)"))

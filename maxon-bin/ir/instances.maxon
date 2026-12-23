@@ -608,7 +608,7 @@ end 'indexOfParam'
 // with the type parameters of the code bound and the conformances it was given.
 function visitUses(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, fn ast.FuncID, bindParams ast.TypeIDList, bindArgs ast.TypeIDList, bindWitnesses ast.WitnessList, mutates found InstanceSet, mutates errs diag.ErrorList)
 	ast.enterBody(p, ms: ms, f: fn)
-	let node = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).nodeID
+	let node = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).declNode()
 	var recorded = ast.NodeIDList.create(0)
 	var recordedSlot as Count
 	if p.typingAt(ast.modIndex(module)).funcUses.find(node as Count, slot: recordedSlot) 'foundRecorded'
@@ -989,9 +989,10 @@ function valueStubOf(p ast.Project, mutates ms ast.ModuleState, code ast.StoredC
 	end 'made'
 	let written = code.takenAs if code.isDefault() else ast.nodeType(p.typingAt(ast.modIndex(code.module)), node: code.node)
 	let t = ast.substituteType(ms.types, reads: p.types, t: written, params: code.params, args: code.args)
-	var holder = codeHolder(p, ms: ms, code: code)
-	if code.declaredBy != ast.noFunc then holder.name = "{ast.nameInModule(p, ms: ms, f: code.declaredBy)}.{holder.name}"
-	return ast.valueStub(ms.funcs, code: code, witnesses: witnesses, holder: holder, t: t)
+	let holder = ast.heldValueOf(p, ft: ms.funcs, code: code)
+	var name = ast.heldMember(p, ft: ms.funcs, held: holder).name.clone()
+	if code.declaredBy != ast.noFunc then name = "{ast.nameInModule(p, ms: ms, f: code.declaredBy)}.{name}"
+	return ast.valueStub(ms.funcs, code: code, witnesses: witnesses, holder: holder, name: name, t: t)
 end 'valueStubOf'
 
 // useRunning is the call at site of module that runs a default of the function declaredBy, by leaving its argument out, and
@@ -1046,45 +1047,10 @@ end 'storedBefore'
 // storedName is how a diagnostic names stored code: a parameter's default by its function and the parameter, a field's by its
 // type and the field, a raw value by its type and the case, and a constant by its name.
 function storedName(p ast.Project, ms ast.ModuleState, code ast.StoredCode) returns String
-	let name = codeHolder(p, ms: ms, code: code).name.clone()
+	let name = ast.heldMember(p, ft: ms.funcs, held: ast.heldValueOf(p, ft: ms.funcs, code: code)).name.clone()
 	if code.declaredBy == ast.noFunc then return name
 	return "{funcSymbol(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, fid: code.declaredBy)}.{name}"
 end 'storedName'
-
-// codeHolder is the constant, the parameter, the field or the case that holds code: a parameter by its own name, and any other
-// as a diagnostic names it.
-function codeHolder(p ast.Project, ms ast.ModuleState, code ast.StoredCode) returns ast.MemberCode
-	if code.declaredBy != ast.noFunc 'parameter'
-		let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: code.declaredBy)
-		for param in entry.params 'params'
-			if param.defaultExpr == code.node then return ast.MemberCode.make(param.name.clone(), declared: entry.nodeID, node: code.node)
-		end 'params'
-		panic("ir: a function's stored code is the default of none of its parameters")
-	end 'parameter'
-	for decl in p.moduleAt(ast.modIndex(code.module)).decls 'decls'
-		let held = heldAt(decl, node: code.node)
-		if held.isSome() then return held.unwrap()
-	end 'decls'
-	panic("ir: stored code that no declaration of its module holds")
-end 'codeHolder'
-
-// heldAt is the constant decl, or its field or case, whose stored code is the node, if decl holds it.
-function heldAt(decl ast.Decl, node ast.NodeID) returns Option with ast.MemberCode
-	match decl 'decl'
-		constDecl(cd) then return Option.some(ast.MemberCode.make(cd.name.clone(), declared: cd.id, node: node)) if cd.value == node else Option.none
-		typeDecl or
-		enumDecl or
-		unionDecl or
-		funcDecl or
-		aliasDecl or
-		interfaceDecl or
-		extensionDecl then break
-	end 'decl'
-	for held in ast.memberCodeOf(decl) 'members'
-		if held.node == node then return Option.some(ast.MemberCode.make("{decl.name()}.{held.name}", declared: held.declared, node: node))
-	end 'members'
-	return Option.none
-end 'heldAt'
 
 // requireShareable refuses, in an instance of generic code, the value that a freeze at site is given when it
 // cannot cross between threads at the instance's type arguments: the check judged every other such value where it was
@@ -1135,7 +1101,7 @@ end 'requireParallelCrossings'
 function requireGenericStores(p ast.Project, mutates ms ast.ModuleState, instance ast.FuncID, mutates found InstanceSet, mutates errs diag.ErrorList)
 	let origin = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: instance).genericOrigin
 	let module = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: origin).module
-	let body = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: origin).nodeID
+	let body = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: origin).declNode()
 	let bindParams = ast.cloneTypeArgs(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: origin).generics)
 	let bindArgs = ast.cloneTypeArgs(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: instance).typeArgs)
 	for store in p.typingAt(ast.modIndex(module)).genericStores.expect(body as Count, what: "generic store").clone() 'stores'
@@ -1148,7 +1114,8 @@ function requireGenericStores(p ast.Project, mutates ms ast.ModuleState, instanc
 			if key == ast.noType then continue 'lends'
 			let placeName = ast.typeName(ms.types, reads: p.types, t: place)
 			let keyName = ast.typeName(ms.types, reads: p.types, t: key)
-			let message = "this may store a key of '{keyName}' in '{store.part}' where '{ast.funcEntry(ms.funcs, funcReads: p.funcs, f: origin).name}' runs with {boundText(p, ms: ms, params: bindParams, args: bindArgs)}, as {callText(p, instance: instance, found: found)} needs it: that part is then of the type '{placeName}' and '{ast.typeName(ms.types, reads: p.types, t: receiver)}' is or holds the owner of a table of that key, and the lend hides which table the key must be of, so nothing proves that the key is one of that table's; store it by a requirement that takes the '{placeName}', which the owner meets with a store of what 'try self.t.check(k)' gives, where 't' is its table"
+			let use = callText(p, ms: ms, instance: instance, found: found)
+			let message = "this may store a key of '{keyName}' in '{store.part}' where '{ast.funcEntry(ms.funcs, funcReads: p.funcs, f: origin).name}' runs with {boundText(p, ms: ms, params: bindParams, args: bindArgs)}, as {use} needs it: that part is then of the type '{placeName}' and '{ast.typeName(ms.types, reads: p.types, t: receiver)}' is or holds the owner of a table of that key, and the lend hides which table the key must be of, so nothing proves that the key is one of that table's; store it by a requirement that takes the '{placeName}', which the owner meets with a store of what 'try self.t.check(k)' gives, where 't' is its table"
 			pushInstanceError(p, module: module, site: store.at, code: diag.errUncheckedFailure, message: message, errs: errs)
 			found.refusals.startUse(module, node: store.at)
 			takeRefusals(p, ms: ms, found: found, ends: false, errs: errs)
@@ -1168,13 +1135,13 @@ function boundText(p ast.Project, ms ast.ModuleState, params ast.TypeIDList, arg
 end 'boundText'
 
 // callText names the use, in code with no type parameters, by which the search came to the instance.
-function callText(p ast.Project, instance ast.FuncID, found InstanceSet) returns String
+function callText(p ast.Project, mutates ms ast.ModuleState, instance ast.FuncID, found InstanceSet) returns String
 	var frame = table.itemAt(found.frames, at: found.frameOf.expect(instance as Count, what: "instance")).clone()
 	while frame.around.isSome() 'outward'
 		frame = table.itemAt(found.frames, at: frame.around.clone().unwrap()).clone()
 	end 'outward'
 	let m = p.moduleAt(ast.modIndex(frame.module))
-	return "the call at {ast.placeText(m, offset: m.tree.reportStartOf(frame.site))}"
+	return "the call at {ast.placeText(m, offset: m.tree.reportStartOf(frame.site), named: ms.placesNamed)}"
 end 'callText'
 
 // requireBoxCrossing is whether a value of the type t, which the code writes as written, put in a value of iface at site, crosses
@@ -1622,8 +1589,8 @@ function reachesRefused(p ast.Project, ms ast.ModuleState, module diag.ModuleID,
 	for t in ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).paramTypes 'params'
 		if typeReachesRefused(p, ms: ms, module: module, t: t) then return true
 	end 'params'
-	let first = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).nodeID
-	let last = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).endNode
+	let first = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).declNode()
+	let last = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).declEnd()
 	if last == 0 then return false
 	for n in (first as Count) upto (last as Count) + 1 'nodes'
 		if nodeReachesRefused(p, ms: ms, module: module, node: n as ast.NodeID, walk: walk) then return true
@@ -1770,7 +1737,7 @@ function visitInstanceUses(p ast.Project, mutates ms ast.ModuleState, instance a
 	let place = found.frameOf.expect(instance as Count, what: "instance")
 	let around = found.around.clone()
 	found.around = Option.some(place)
-	if p.typingAt(ast.modIndex(owner)).genericStores.has(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: origin).nodeID as Count) 'stores'
+	if p.typingAt(ast.modIndex(owner)).genericStores.has(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: origin).declNode() as Count) 'stores'
 		requireGenericStores(p, ms: ms, instance: instance, found: found, errs: errs)
 	end 'stores'
 	visitUses(p, ms: ms, module: owner, fn: origin, bindParams: params, bindArgs: args, bindWitnesses: witnesses, found: found, errs: errs)

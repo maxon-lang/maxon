@@ -86,19 +86,108 @@ function aliasLink(module String, name String) returns Link
 	return Link.byValue
 end 'aliasLink'
 
-// Scalar is a stored integer: how the source names its type, the bytes it takes, and how it is read back.
+// PlaceKind is what of a module a stored integer names: a function, a type, a node, a local, a brand or an offset of a text; or
+// word, an integer of diag.U32, which may be any of the last ones or a count, as a place row says (PlaceClass).
+enum PlaceKind
+	functionHandle
+	typeHandle
+	node
+	local
+	brand
+	offset
+	word
+
+	// store is the function of ast that stores such a place and judges it (ast.HeldPlaces).
+	function store() returns String
+		return match self 'kind'
+			functionHandle gives "storeFuncPlace"
+			typeHandle gives "storeTypePlace"
+			brand gives "storeBrandPlace"
+			node or
+			local or
+			offset or
+			word gives "storePlace"
+		end 'kind'
+	end 'store'
+
+	// needsRow is whether a stored field of the kind has a place row: a function's and a type's handle say themselves whose they
+	// are and which stage made them.
+	function needsRow() returns bool
+		return match self 'kind'
+			functionHandle or
+			typeHandle gives false
+			node or
+			local or
+			brand or
+			offset or
+			word gives true
+		end 'kind'
+	end 'needsRow'
+
+	// isPlain is whether storePlace, which judges a place only by the entry that holds it, stores the kind.
+	function isPlain() returns bool
+		return match self 'kind'
+			functionHandle or
+			typeHandle or
+			brand gives false
+			node or
+			local or
+			offset or
+			word gives true
+		end 'kind'
+	end 'isPlain'
+
+	// takes is whether a place row of a field of the kind may be of class.
+	function takes(class PlaceClass) returns bool
+		return match class 'class'
+			own or
+			derived gives self != PlaceKind.brand and self.needsRow()
+			anchored gives self == PlaceKind.brand
+			count gives self == PlaceKind.word
+		end 'class'
+	end 'takes'
+end 'PlaceKind'
+
+// PlaceClass is what a place row says of the places of a field: own, of the module that stores it; derived, the same, and zero in
+// an entry that is made from another's; anchored, a place that names its module, whose bits say that no body of another module
+// moves it; or count, no place but a number.
+enum PlaceClass
+	own
+	derived
+	anchored
+	count
+end 'PlaceClass'
+
+// placeKindOf is what of a module the integers of the alias name of module name, none for any other alias.
+function placeKindOf(module String, name String) returns Option with PlaceKind
+	if module == "diag" and name == "U32" then return Option.some(PlaceKind.word)
+	if module != linkModule then return Option.none
+	if name == "FuncID" then return Option.some(PlaceKind.functionHandle)
+	if name == "TypeID" then return Option.some(PlaceKind.typeHandle)
+	if name == storedCodeKey then return Option.some(PlaceKind.node)
+	if name == "LocalID" then return Option.some(PlaceKind.local)
+	if name == "Brand" then return Option.some(PlaceKind.brand)
+	if name == "TextOffset" then return Option.some(PlaceKind.offset)
+	return Option.none
+end 'placeKindOf'
+
+// Scalar is a stored integer: how the source names its type, the bytes it takes, how it is read back, and what of a module it
+// names, by the first alias of its type that says so.
 type Scalar
 	var name as ScalarName
 	var width as Width
 	var read as ReadMode
+	var place as Option with PlaceKind
 
 	static function make(consumes name ScalarName, width Width, read ReadMode) returns Scalar
-		return Scalar{name: name, width: width, read: read}
+		return Scalar{name: name, width: width, read: read, place: Option.none}
 	end 'make'
 
 	// renamed is the scalar named by the alias label of module.
 	function renamed(module String, label String) returns Scalar
-		return Scalar.make(ScalarName.alias(module.clone(), name: label.clone()), width: width, read: read)
+		var renamed = Scalar.make(ScalarName.alias(module.clone(), name: label.clone()), width: width, read: read)
+		renamed.place = place.clone() if place.isSome() else placeKindOf(module, name: label)
+		return renamed
 	end 'renamed'
 end 'Scalar'
 
@@ -146,6 +235,23 @@ union RType
 			stringMap gives Option.none
 		end 'kind'
 	end 'scalarOf'
+
+	// elementOf is the type of the elements of an array, a frozen value or a map, none for a type of another kind.
+	function elementOf() returns Option with Count
+		return match self 'kind'
+			array(elem) gives Option.some(elem)
+			frozen(elem) gives Option.some(elem)
+			intMap(elem, _) gives Option.some(elem)
+			stringMap(elem) gives Option.some(elem)
+			scalar or
+			flag or
+			text or
+			bytes or
+			record or
+			union or
+			enum gives Option.none
+		end 'kind'
+	end 'elementOf'
 
 	// keyedBy is the map with its keys of type key, which a keys row names only of an IntMap.
 	function keyedBy(key Count) returns RType

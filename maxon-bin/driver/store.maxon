@@ -1,10 +1,13 @@
 // The checked-state store: the checked state of a project kept from one check to the next, so that a check compiles again
-// only the modules whose freshness changed. A module is fresh when its reach part (addReach: the path, the index and the source
-// of it and of every module it reaches) is the one it was checked under, and its check ran whole. The compile keeps the fresh
-// modules (ast.CompiledSet): each of their tasks gives what it found when it last ran (KeptChecks), and the order holds each
-// kept module's order part (CheckInputs.orderPart) to the one it was checked under, and to the names that the modules it compiles
-// give otherwise now (renamedIn), ending the compile there where a part changed or a kept module writes such a name, which the store
-// then checks once more with those modules, and every module that reaches them, compiled too.
+// only the modules that an edit may have changed something for. A module is fresh when its check ran whole and its source, and that
+// of each module whose places its errors name (namedPlaces), is the one it was checked under. The compile keeps the fresh modules
+// (ast.CompiledSet): each of their tasks gives what it found when it last ran (KeptChecks). It holds them to what they were checked
+// under, twice. At the order, before anything else reads what they recorded of other modules: to the names that the modules it compiles
+// give otherwise now (renamedIn), and to the outlines of the modules they reach (addReach); then to their order part
+// (CheckInputs.orderPart), ending there where one of them changed. And at its end,
+// to the facts that the checks of those modules inferred of their bodies: a module with an error has none, and stands for one whose
+// facts changed. Where a kept module does not stand, the compile gives nothing else (CompileEnd.stale), and the store checks once more
+// with it, and every module that reaches it, compiled too: a check is one compile, or two, or three where both change something.
 
 // KeptTask is what a module's task of one stage found when it ran: what became of it, and its errors, as the task found them,
 // before the compile kept those of the earliest phase.
@@ -58,12 +61,14 @@ end 'ModuleFacts'
 
 // KeptChecks are what the tasks of a compile found, by module, the order part of each module whose check ran whole
 // (OrderParts), and the facts of each module (everyModuleFacts): what a later compile that keeps a module gives in place of its tasks,
-// holds its order part to, and judges the discards and the unused declarations of the program by. A module is kept only while none of
-// the modules it reaches changed, so its facts, which name the functions it calls in them, still hold.
+// holds its order part to, and judges the discards and the unused declarations of the program by. A module is kept only while
+// each module it reaches publishes the same (Published), so its facts, which name the functions it calls in them, still hold.
 type KeptChecks
 	var tasks as Array with KeptStages
 	var orderParts as OrderParts
 	var facts as ModuleFacts
+	// published is what each module published, by module, the facts its outward (Published), as the check found them.
+	var published as PublishedList
 	// from is the project of the check they are of, in what a compile of another keeps (keeping): what the modules it compiles gave
 	// the others is read there (renamedIn).
 	var from as HeldProject
@@ -71,12 +76,12 @@ type KeptChecks
 	static function none() returns KeptChecks
 		var tasks as Array with KeptStages
 		tasks = Array.create(0)
-		return KeptChecks{tasks: tasks, orderParts: OrderParts.create(0), facts: ModuleFacts.none(), from: Option.none}
+		return KeptChecks{tasks: tasks, orderParts: OrderParts.create(0), facts: ModuleFacts.none(), published: PublishedList.create(0), from: Option.none}
 	end 'none'
 
 	// of is what the tasks of graph found, as states and errors hold them by task, of a project of the count modules, with the
-	// order parts the order decided.
-	static function of(graph TaskGraph, states TaskStates, errors ErrorLists, modules Count, consumes orderParts OrderParts, consumes facts ModuleFacts) returns KeptChecks
+	// order parts the order decided and what the modules published.
+	static function of(graph TaskGraph, states TaskStates, errors ErrorLists, modules Count, consumes orderParts OrderParts, consumes facts ModuleFacts, consumes published PublishedList) returns KeptChecks
 		var tasks as Array with KeptStages
 		tasks = Array.create(0)
 		for _ in 0 upto modules 'modules'
@@ -94,7 +99,7 @@ type KeptChecks
 			end 'first'
 			try tasks.get(m).set(stage.ordinal, value: KeptTask.make(states.get(t), errors: (try errors.get(t) otherwise panic("errors: index out of range")).clone())) otherwise panic("driver: a stage past the stages")
 		end 'tasks'
-		return KeptChecks{tasks: tasks, orderParts: orderParts, facts: facts, from: Option.none}
+		return KeptChecks{tasks: tasks, orderParts: orderParts, facts: facts, published: published, from: Option.none}
 	end 'of'
 
 	// holds is whether the tasks of module m are kept.
@@ -119,7 +124,29 @@ type KeptChecks
 		return (try orderParts.get(m) otherwise panic("driver: module {m} is past the order parts")).clone()
 	end 'orderPartOf'
 
-	// keeping is what these, found in project, hold of the modules kept, by module, alone.
+	// publishedOf is what the check found module m to publish, none of a module it had no task of.
+	function publishedOf(m Count) returns Published
+		if m >= published.count() then return Published.none()
+		return published.get(m).clone()
+	end 'publishedOf'
+
+	// namedPlaces are the modules whose places the errors of module m of project name, by where they stand, by an edit that their fix
+	// makes, or in their text (ast.PlacesNamed): an edit of one moves the place, whatever the module publishes.
+	function namedPlaces(project ast.Project, m Count) returns ast.PlacesNamed
+		var named = project.moduleAt(m).placesNamed.clone()
+		for task in (try tasks.get(m) otherwise panic("driver: module {m} is past the modules kept")) 'tasks'
+			for e in task.errors 'errors'
+				if e.placed and not e.located then named.note(e.site.module)
+				for each in e.fix.edits 'edits'
+					named.note(each.module)
+				end 'edits'
+			end 'errors'
+		end 'tasks'
+		return named
+	end 'namedPlaces'
+
+	// keeping is what these, found in project, hold of the modules kept, by module, alone, but for what every module published, which
+	// the kept ones are held to.
 	function keeping(kept Placed, consumes project frozen with ast.Project) returns KeptChecks
 		var held as Array with KeptStages
 		held = Array.create(0)
@@ -136,7 +163,7 @@ type KeptChecks
 				ofKept.addNone(m as Count)
 			end 'compiled'
 		end 'modules'
-		return KeptChecks{tasks: held, orderParts: parts, facts: ofKept, from: Option.some(project)}
+		return KeptChecks{tasks: held, orderParts: parts, facts: ofKept, published: published.clone(), from: Option.some(project)}
 	end 'keeping'
 end 'KeptChecks'
 
@@ -155,6 +182,72 @@ function renamedIn(p ast.Project, kept KeptChecks, compiled ast.CompiledSet) ret
 	return renamed
 end 'renamedIn'
 
+// movedOutlines are the modules that compile c keeps for which a module they reach gives another outline in p, whose resolves made what
+// known holds, than in the check that kept them, or, where they see its every declaration, has another source, and those that write a
+// name that a module compiled gives otherwise (renamedIn). Of what a kept module recorded it reads which modules it names alone.
+function movedOutlines(c Compile, p ast.Project, known Known) returns project.CountList
+	var moved = movedFor(c, p: p, now: outlinesOnly(publishedIn(c, known: known)), before: outlinesOnly(c.keeping.checks.published))
+	let renamed = renamedIn(p, kept: c.keeping.checks, compiled: c.compiled)
+	for m in 0 upto c.compiled.moduleCount() 'kept'
+		if not c.compiled.compiles(m) and c.hasTasks(m) and not moved.contains(m) and renamed.writtenBy(p.moduleAt(m)) then moved.push(m)
+	end 'kept'
+	return moved
+end 'movedOutlines'
+
+// movedFacts are those that c keeps for which a module they reach publishes otherwise in p, whose check found what known holds: the
+// facts of a module compiled that has an error are none, and stand for no others.
+function movedFacts(c Compile, p ast.Project, known Known) returns project.CountList
+	var now = publishedIn(c, known: known)
+	for m in 0 upto now.count() 'compiled'
+		if not c.compiled.compiles(m) then continue 'compiled'
+		let erred = now.get(m).outward.equals(table.Digest.none()) and not now.get(m).outline.equals(table.Digest.none())
+		if erred then now.get(m).outward = table.digestOfBytes(erredFactsMark.toByteArray())
+	end 'compiled'
+	return movedFor(c, p: p, now: now, before: c.keeping.checks.published)
+end 'movedFacts'
+
+let erredFactsMark = "no facts of a module with an error"
+
+// movedFor are the modules that c keeps whose reach part (addReach), made of now in p, is not the one made of before in the project
+// of the check that kept them.
+function movedFor(c Compile, p ast.Project, now PublishedList, before PublishedList) returns project.CountList
+	var moved = project.CountList.create(0)
+	if not c.keeping.checks.from.isSome() then return moved
+	let from = c.keeping.checks.from.clone().unwrap()
+	for m in 0 upto c.compiled.moduleCount() 'kept'
+		if c.compiled.compiles(m) or not c.hasTasks(m) then continue 'kept'
+		if not reachPart(p, m: m, published: now).equals(reachPart(from, m: m, published: before)) then moved.push(m)
+	end 'kept'
+	return moved
+end 'movedFor'
+
+// publishedIn is what every module publishes in compile c: those it compiles as known holds it, and those it keeps as the check that
+// kept them found.
+function publishedIn(c Compile, known Known) returns PublishedList
+	var published = PublishedList.create(0)
+	for m in 0 upto c.compiled.moduleCount() 'modules'
+		if not c.compiled.compiles(m) 'kept'
+			published.push(c.keeping.checks.publishedOf(m))
+			continue 'modules'
+		end 'kept'
+		let product = known.at(c.compiled.slotOf(m))
+		published.push(Published.make(product.digests.outline.clone(), outward: product.digests.facts.clone(), source: product.digests.source.clone()))
+	end 'modules'
+	return published
+end 'publishedIn'
+
+// outlinesOnly are published without what follows from the bodies, which the order knows of no module compiled.
+function outlinesOnly(published PublishedList) returns PublishedList
+	return published.map(function(of Published) gives Published.make(of.outline.clone(), outward: table.Digest.none(), source: of.source.clone()))
+end 'outlinesOnly'
+
+// reachPart is the reach part of module m of p, whose modules publish published (addReach).
+function reachPart(p ast.Project, m Count, published PublishedList) returns table.Digest
+	var names = NameHasher.new()
+	addReach(names, p: p, m: m, reached: reachedInOrder(p, m: m), published: published)
+	return names.name().key.clone()
+end 'reachPart'
+
 // Recheck is what a check of the store asks of a compile (EndTaker.recheck): the version of the texts it checks, and the request
 // that stops it. It is the one value that makes a
 // compile stoppable: no other compile has a stop.
@@ -168,20 +261,18 @@ type Recheck
 end 'Recheck'
 
 // CheckedState is what a compile leaves that a later one may keep modules of: the project as its last task left it, what each of its
-// tasks found (KeptChecks), the kept modules whose order part changed (Ordered.stale), where it ended at the order, the modules it
-// compiled, those it reaches, what its stages made of each module it compiled, by slot (products), and whether it ran every task of
+// tasks found (KeptChecks), the modules it compiled, those it reaches, what its stages made of each module it compiled, by slot (products), and whether it ran every task of
 // the check (ran): it did not end at its order, and skipped none.
 type CheckedState
 	var project as ast.Project
 	var kept as KeptChecks
-	var stale as project.CountList
 	var compiled as ast.CompiledSet
 	var reached as ReachedModules
 	var products as KnownProducts
 	var ran as bool
 
-	static function make(consumes project ast.Project, consumes kept KeptChecks, consumes stale project.CountList, consumes compiled ast.CompiledSet, consumes reached ReachedModules, consumes products KnownProducts, ran bool) returns CheckedState
-		return CheckedState{project: project, kept: kept, stale: stale, compiled: compiled, reached: reached, products: products, ran: ran}
+	static function make(consumes project ast.Project, consumes kept KeptChecks, consumes compiled ast.CompiledSet, consumes reached ReachedModules, consumes products KnownProducts, ran bool) returns CheckedState
+		return CheckedState{project: project, kept: kept, compiled: compiled, reached: reached, products: products, ran: ran}
 	end 'make'
 
 	// productOf is what the compile's stages made of module m, or none where it did not compile the module.
@@ -206,24 +297,32 @@ end 'CheckedRun'
 // CheckedEnd is what a compile ended with of a check of the store (CompileEnd.checked).
 typealias CheckedEnd = Option with CheckedRun
 
-// StoredCheck is what the store keeps of its last check: the modules' paths, the project, with the sources each module's
-// freshness was made of, each module's reach part, made with that project's resolutions, and what each module's tasks found.
+// StoredCheck is what the store keeps of its last check: the modules' paths, the project, with the source of each module, and what
+// each module's tasks found.
 type StoredCheck
 	var paths as ast.StringList
 	var project as frozen with ast.Project
 	var sources as ModuleSources
-	var reaches as Array with table.Digest
 	var kept as KeptChecks
 
-	static function make(consumes paths ast.StringList, consumes project frozen with ast.Project, consumes sources ModuleSources, consumes reaches Array with table.Digest, consumes kept KeptChecks) returns StoredCheck
-		return StoredCheck{paths: paths, project: project, sources: sources, reaches: reaches, kept: kept}
+	static function make(consumes paths ast.StringList, consumes project frozen with ast.Project, consumes sources ModuleSources, consumes kept KeptChecks) returns StoredCheck
+		return StoredCheck{paths: paths, project: project, sources: sources, kept: kept}
 	end 'make'
 
-	// fresh is whether module m is fresh for a check whose sources are now: its check ran whole and its reach part, made with
-	// the stored project's resolutions, is the stored one.
+	// fresh is whether module m is fresh for a check whose sources are now: its check ran whole, and neither its source nor that of
+	// a module whose places its errors name is another.
 	function fresh(m Count, now ModuleSources) returns bool
-		return kept.ran(m) and reachPart(project, m: m, sources: now).equals(try reaches.get(m) otherwise panic("reaches: index out of range"))
+		if not kept.ran(m) or not self.asRead(m, now: now) then return false
+		for module in kept.namedPlaces(project, m: m).modules 'named'
+			if module != diag.stdlibID and not self.asRead(ast.modIndex(module), now: now) then return false
+		end 'named'
+		return true
 	end 'fresh'
+
+	// asRead is whether the source of module m among now is the one that the check read.
+	function asRead(m Count, now ModuleSources) returns bool
+		return (try sources.get(m) otherwise panic("sources: index out of range")).equals(try now.get(m) otherwise panic("sources: index out of range"))
+	end 'asRead'
 
 	// transplant puts into p the homes of the modules kept, as this check left them, and is what their tasks found.
 	function transplant(mutates p ast.Project, keeps Placed) returns KeptChecks
@@ -289,10 +388,13 @@ function writesStatic(text String, words ast.StringList) returns bool
 end 'writesStatic'
 
 // putKeptHomes puts into p a copy of the home that from, an earlier compile's project of the same modules, holds of each module that
-// keeps marks.
+// keeps marks, whose slot finds its own shapes alone there (ast.ModuleHome.reindexShapes).
 function putKeptHomes(mutates p ast.Project, from ast.Project, keeps Placed)
 	for (m, keepsModule) in keeps.enumerated() 'homes'
-		if keepsModule then ast.putHome(p, home: ast.copyHome(from, module: try m as diag.ModuleID otherwise panic("driver: a module past the handles")))
+		if not keepsModule then continue 'homes'
+		var home = ast.copyHome(from, module: try m as diag.ModuleID otherwise panic("driver: a module past the handles"))
+		home.reindexShapes()
+		ast.putHome(p, home: home)
 	end 'homes'
 end 'putKeptHomes'
 
@@ -344,15 +446,8 @@ type Basis
 	end 'transplant'
 end 'Basis'
 
-// reachPart is the reach part of module m of p, whose modules' sources are sources (addReach).
-function reachPart(p ast.Project, m Count, sources ModuleSources) returns table.Digest
-	var names = NameHasher.new()
-	addReach(names, p: p, m: m, sources: sources)
-	return names.name().key.clone()
-end 'reachPart'
-
 // LoadLap is one lap of a check's load: what the lap starts from (the root, the options, the gates, the texts, the basis, the
-// modules added and the kept modules whose order part the lap before found changed), the walk through whose view of the disk
+// modules added and the kept modules that the lap before found not to stand), the walk through whose view of the disk
 // record its steps read, and what they have found so far.
 type LoadLap
 	var root as String
@@ -465,8 +560,8 @@ service StoreWork
 	// tasks found.
 	export function conclude(consumes loaded LoadLap, consumes checked frozen with ast.Project, consumes kept KeptChecks) returns StoredCheck
 		var held = loaded
-		let reaches = reachesOf(checked, sources: held.sources)
-		return StoredCheck.make(exchange(held.paths, value: ast.StringList.create(0)), project: checked, sources: exchange(held.sources, value: ModuleSources.create(0)), reaches: reaches, kept: kept)
+		if held.options.holdsReads() then judgeKept(checked, compiled: held.marks, kept: kept)
+		return StoredCheck.make(exchange(held.paths, value: ast.StringList.create(0)), project: checked, sources: exchange(held.sources, value: ModuleSources.create(0)), kept: kept)
 	end 'conclude'
 
 	// prepareCheck is the compile of the modules of p that compiled holds, of a lap's load, prepared (prepareCompile).
@@ -484,7 +579,7 @@ end 'StoreWork'
 
 // CheckStore is the checked state of the project at root, checked with options, from one check to the next: a check
 // discovers the project afresh, as `maxon check` does, with the files given lying over the disk, and compiles the modules
-// that are not fresh (StoredCheck.fresh), as one compile, or two where a kept module's order part changed. A changed list of
+// that are not fresh (StoredCheck.fresh), as one compile, and once more where a kept module does not stand. A changed list of
 // modules empties it. Its diagnostics are those `maxon lint` prints for the same texts with the same options.
 type CheckStore implements lsp.Checker
 	var root as lsp.ProjectRoot
@@ -556,6 +651,10 @@ type CheckStore implements lsp.Checker
 				stored = exchange(basis.held, value: HeldCheck.none)
 				return lsp.CheckAnswer.stopped
 			end 'stoppedCompile'
+			if not ended.stale.isEmpty() 'again'
+				stale = exchange(ended.stale, value: project.CountList.create(0))
+				continue 'runs'
+			end 'again'
 			if not ended.reachesAlso.isEmpty() 'retry'
 				// The compile failed on names that modules it did not reach hide: it is done again with them, once, compiling
 				// every module (hiddenModules), and what it reaches is no check's but its own, so the store keeps none of it.
@@ -567,10 +666,6 @@ type CheckStore implements lsp.Checker
 				some(checked) gives checked
 				none panic("driver: a check of the store ended with no checked state")
 			end 'checked'
-			if not run.state.stale.isEmpty() 'again'
-				stale = exchange(run.state.stale, value: project.CountList.create(0))
-				continue 'runs'
-			end 'again'
 			let snapshotProject = freeze(exchange(run.state.project, value: ast.Project.new("", home: ast.Home.none(), target: options.target.clone())))
 			let rechecked = compiledModules(run.state.compiled)
 			if reaches.isEmpty() 'keep'
@@ -654,23 +749,13 @@ function readSource(module ast.Module, files project.SourceFiles, mutates walk p
 	end 'read'
 end 'readSource'
 
-// reachesOf are the reach parts of the modules of p, by module, whose sources are sources.
-function reachesOf(p ast.Project, sources ModuleSources) returns Array with table.Digest
-	var reaches as Array with table.Digest
-	reaches = Array.create(0)
-	for m in 0 upto p.moduleCount() 'modules'
-		reaches.push(reachPart(p, m: m, sources: sources))
-	end 'modules'
-	return reaches
-end 'reachesOf'
-
-// addReachers adds to added, in the order of the modules, the modules stale, whose order part changed, and every module that
+// addReachers adds to added, in the order of the modules, the modules stale, which do not stand as they are kept, and every module that
 // reaches one of them, in the stored project, whose modules' resolutions are those of each kept module.
 function addReachers(stored Option with StoredCheck, stale project.CountList, mutates added project.CountList)
 	if stale.isEmpty() then return
 	let p = match stored 's'
 		some(held) gives share(held.project)
-		none panic("driver: a kept module's order part changed in a check that kept none")
+		none panic("driver: a kept module does not stand in a check that kept none")
 	end 's'
 	var reaching = reachersOf(stale, among: Graphs from [project.newGraph(p)], count: p.moduleCount())
 	for a in added 'added'
@@ -687,6 +772,21 @@ function learnedOf(consumes lap LoadLap, records lsp.DiskRecords.handle) returns
 	try records.learn(ended.walk.view.learning()) otherwise panic("driver: the record of the disk ended before its check")
 	return ended
 end 'learnedOf'
+
+// judgeKept holds the home of each module of p that this check compiled and a later one may keep, and what its check found, to
+// holding no place that an edit of a body of another module moves (holdPlaces).
+function judgeKept(p ast.Project, compiled Placed, kept KeptChecks)
+	for (m, compiles) in compiled.enumerated() 'modules'
+		if not compiles or not kept.ran(m as Count) then continue 'modules'
+		let home = ast.copyHome(p, module: try m as diag.ModuleID otherwise panic("driver: a module past the handles"))
+		var held = ast.HeldPlaces.of(home)
+		ast.judgeHome(held, home: home)
+		var w = table.CacheWriter.judging()
+		opt.storeModuleEffects(w, held: held, v: table.itemAt(kept.facts.effects, at: m as Count))
+		check.storeModuleReferences(w, held: held, v: table.itemAt(kept.facts.references, at: m as Count))
+		holdPlaces(held, path: home.path(), what: "home")
+	end 'modules'
+end 'judgeKept'
 
 // compiledModules are the modules compiled compiles, in module order.
 function compiledModules(compiled ast.CompiledSet) returns ast.SlotList

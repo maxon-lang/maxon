@@ -494,7 +494,7 @@ function requireImplements(mutates c Checker, p ast.Project, mutates ms ast.Modu
 	if not sigStatic and not mStatic and sigConv == ast.Convention.convMutates and mConv == ast.Convention.convLet and witnessMatches(c, p: p, ms: ms, m: m, own: own, at: WitnessAt.declaration, want: want, wantResult: sigResult, wantConv: sigConv) == WitnessFit.fits 'receiver'
 		var fix = diag.Fix.none()
 		if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).module == c.modID 'here'
-			fix = mutatesSelfFix(ms.tree(), method: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).nodeID)
+			fix = mutatesSelfFix(ms.tree(), method: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).declNode())
 		end 'here'
 		lacks.addWrong("{sigName}() does not declare 'mutates self' (expected {sigName}(mutates self), as {ifaceName} declares it)", fix: fix)
 		return true
@@ -504,7 +504,7 @@ function requireImplements(mutates c Checker, p ast.Project, mutates ms ast.Modu
 	if mStatic == sigStatic and (sigStatic or mConv == sigConv) and sigResult == ast.ResultConv.resultBorrowed and mResult == ast.ResultConv.resultOwned and witnessMatches(c, p: p, ms: ms, m: m, own: own, at: WitnessAt.declaration, want: want, wantResult: mResult, wantConv: sigConv) == WitnessFit.fits 'lends'
 		var fix = diag.Fix.none()
 		if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).module == c.modID 'here'
-			fix = borrowedResultFix(ms.tree(), method: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).nodeID)
+			fix = borrowedResultFix(ms.tree(), method: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m).declNode())
 		end 'here'
 		lacks.addWrong("{sigName}() gives a value where {ifaceName} lends a place (expected {pair.second}): declare it 'returns borrowed', or drop 'borrowed' from {ifaceName}'s requirement", fix: fix)
 		return true
@@ -933,7 +933,7 @@ end 'requireCarried'
 function requireRegionBound(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, bound PendingBound, mutates judged ast.StringList, mutates errs diag.ErrorList)
 	let word = bound.regionWord.clone().unwrap()
 	match consumes associatedOwner(p, ms: ms, t: bound.argTy) 'associated'
-		some(iface) then publishAssociatedBound(c, p: p, ms: ms, written: ast.AssociatedRegionBound.make(iface, param: bound.paramTy, arg: bound.argTy, word: word, off: bound.off), judged: judged, errs: errs)
+		some(iface) then publishAssociatedBound(c, p: p, ms: ms, written: ast.AssociatedRegionBound.make(ast.AssociatedInstance.make(iface, param: bound.paramTy, arg: bound.argTy, word: word), off: bound.off), judged: judged, errs: errs)
 		none then judgeRegionArgument(c, p: p, ms: ms, word: word, param: bound.paramTy, arg: bound.argTy, at: c.modID, off: bound.off, site: "", judged: judged, errs: errs)
 	end 'associated'
 end 'requireRegionBound'
@@ -1014,19 +1014,19 @@ end 'associatedOwner'
 function requireConformerRegionBounds(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, bound ast.AssociatedRegionBound, at diag.ModuleID, conformers ast.TypeIDList, mutates judged ast.StringList, mutates errs diag.ErrorList)
 	for conformer in conformers 'conformers'
 		let site = conformerSite(p, ms: ms, bound: bound, at: at, conformer: conformer)
-		for arg in conformerArgs(p, ms: ms, from: c.modID, conformer: conformer, bound: bound) 'args'
-			judgeRegionArgument(c, p: p, ms: ms, word: bound.word, param: bound.param, arg: arg, at: at, off: bound.off, site: site, judged: judged, errs: errs)
+		for arg in conformerArgs(p, ms: ms, from: c.modID, conformer: conformer, instance: bound.instance) 'args'
+			judgeRegionArgument(c, p: p, ms: ms, word: bound.instance.word, param: bound.instance.param, arg: arg, at: at, off: bound.off as diag.U32, site: site, judged: judged, errs: errs)
 		end 'args'
 	end 'conformers'
 end 'requireConformerRegionBounds'
 
-// conformerArgs are what the argument of bound is for the type conformer: one at each binding of the interface that the module
+// conformerArgs are what the argument of instance is for the type conformer: one at each binding of the interface that the module
 // from sees it given.
-function conformerArgs(p ast.Project, mutates ms ast.ModuleState, from diag.ModuleID, conformer ast.TypeID, bound ast.AssociatedRegionBound) returns ast.TypeIDList
+function conformerArgs(p ast.Project, mutates ms ast.ModuleState, from diag.ModuleID, conformer ast.TypeID, instance ast.AssociatedInstance) returns ast.TypeIDList
 	var out = ast.TypeIDList.create(0)
-	let params = ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: bound.iface).typeParams)
-	for binding in ast.seenBindings(p, ms: ms, from: from, t: conformer, origin: bound.iface) 'bindings'
-		out.push(ast.substituteType(ms.types, reads: p.types, t: bound.arg, params: params, args: ast.typeArgsOf(ms.types, reads: p.types, t: binding.reached)))
+	let params = ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: instance.iface).typeParams)
+	for binding in ast.seenBindings(p, ms: ms, from: from, t: conformer, origin: instance.iface) 'bindings'
+		out.push(ast.substituteType(ms.types, reads: p.types, t: instance.arg, params: params, args: ast.typeArgsOf(ms.types, reads: p.types, t: binding.reached)))
 	end 'bindings'
 	return out
 end 'conformerArgs'
@@ -1035,7 +1035,7 @@ end 'conformerArgs'
 // `Conformer.Name` where the report points at an alias's name, and the conformer anywhere else in the extension.
 function conformerSite(p ast.Project, ms ast.ModuleState, bound ast.AssociatedRegionBound, at diag.ModuleID, conformer ast.TypeID) returns String
 	let shown = nameOfType(p, ms: ms, t: conformer)
-	return match consumes ast.extensionAliasAt(p, ms: ms, module: at, owner: bound.iface, off: bound.off) 'alias'
+	return match consumes ast.extensionAliasAt(p, ms: ms, module: at, owner: bound.instance.iface, off: bound.off as diag.U32) 'alias'
 		some(name) gives "in '{shown}.{name}', "
 		none gives "for the conformer '{shown}', "
 	end 'alias'

@@ -59,7 +59,7 @@ function crossToService(mutates info ast.CallInfo)
 		spec.conv = ast.Convention.convConsumes
 		moved.push(spec)
 	end 'specs'
-	info.paramSpecs = moved
+	info.takeSpecs(moved)
 	info.selfConv = ast.Convention.convLet
 	if info.kind == ast.CallKind.callSend then info.result = ast.ResultConv.resultOwned
 end 'crossToService'
@@ -358,7 +358,7 @@ end 'checkPostedMessage'
 // typed already, and the behaviour of the posted message as its body.
 function recordMethodCall(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, handle ast.TypeID, own ast.FuncID, specs ast.ParamSpecList, posts bool, mutates errs diag.ErrorList) returns ast.TypeID
 	var info = ast.CallInfo.make(ast.CallKind.callMethod, fn: own, receiverTy: handle)
-	info.paramSpecs = specs.clone()
+	info.takeSpecs(specs)
 	info.intrinsic = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: own).intrinsic
 	bindCallArguments(p, ms: ms, info: info, args: ast.typeEntry(ms.types, reads: p.types, t: handle).typeArgs.clone())
 	if posts then info.body = serviceBody(c, p: p, ms: ms, node: call)
@@ -675,7 +675,7 @@ function requireUnreservedNames(mutates c Checker, p ast.Project, mutates ms ast
 		end 'ofHandle' else 'free'
 			continue 'methods'
 		end 'free'
-		checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).nodeID), code: diag.errServiceReservedName, msg: "the service '{td.name}' declares '{name}', the name of {hider}: rename the method", errs: errs)
+		checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).declNode()), code: diag.errServiceReservedName, msg: "the service '{td.name}' declares '{name}', the name of {hider}: rename the method", errs: errs)
 	end 'methods'
 end 'requireUnreservedNames'
 
@@ -693,7 +693,7 @@ function requireLinearsConsumed(mutates c Checker, p ast.Project, mutates ms ast
 			finish then continue 'roots'
 			notRoot then panic("check: ast.heldMethodsOf gave a function that is no root")
 		end 'root'
-		let node = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: held.fn).nodeID
+		let node = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: held.fn).declNode()
 		requireLinearsConsumedOf(c, p: p, ms: ms, decl: declOfMethod(td, node: node), fid: held.fn, isFactory: isFactory, errs: errs)
 	end 'roots'
 end 'requireLinearsConsumed'
@@ -757,9 +757,9 @@ function missingUnrun(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 		if lost.param.name == "_" or not endings.add(c, p: p, ms: ms, name: lost.param.name, t: lost.param.ty, depth: 0) then endsEach = false
 	end 'params'
 	var fix = diag.Fix.none()
-	if endsEach then fix = unrunBodyFix(ms.tree(), method: declOfMethod(td, node: entry.nodeID), service: td.name, calls: endings.calls, sole: endings.sole)
+	if endsEach then fix = unrunBodyFix(ms.tree(), method: declOfMethod(td, node: entry.declNode()), service: td.name, calls: endings.calls, sole: endings.sole)
 	let msg = ast.missingUnrunText(stateName, kind: entry.name, linear: ast.linearText(p, ms: ms, param: linear), other: ast.unnamedRemedy(lostOf))
-	checkFailFixed(c.modID, off: offsetOf(c, p: p, ms: ms, node: entry.nodeID), code: diag.errMissingUnrun, msg: msg, fix: fix, errs: errs)
+	checkFailFixed(c.modID, off: offsetOf(c, p: p, ms: ms, node: entry.declNode()), code: diag.errMissingUnrun, msg: msg, fix: fix, errs: errs)
 end 'missingUnrun'
 
 // requireServiceState refuses a service whose state holds the state of a service (E3972), at the field, or holds a promise
@@ -785,7 +785,7 @@ end 'requireServiceState'
 function requireMessages(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, state ast.TypeID, mutates errs diag.ErrorList)
 	let roots = ast.heldMethodsOf(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, state: state)
 	for held in roots 'roots'
-		let site = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: held.fn).nodeID
+		let site = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: held.fn).declNode()
 		match held.root 'root'
 			message then requireMessage(c, p: p, ms: ms, e: site, method: held.fn, errs: errs)
 			unrun or
@@ -956,11 +956,11 @@ function verifyHoldersOf(mutates c Checker, p ast.Project, mutates ms ast.Module
 		if why.cause == ast.PartyCause.callUnseen and via != ast.noType 'interface'
 			let name = nameOfType(p, ms: ms, t: via)
 			let chain = inFunction(p, tt: ms.types, ft: ms.funcs, method: method, at: why.at)
-			checkFailFixed(c.modID, off: ms.tree().startOf(entry.nodeID), code: diag.errHolderMayWait, msg: "{held}: it calls through the interface '{name}', whose conformers the check cannot see{chain}; declare the interface 'requires service' (after its 'extends' and 'where' clauses), which holds every method that meets its requirements to a message's rules, or send the request with this service's handle and handle the reply in another message", fix: requiresServiceFix(p, ms: ms, iface: via), errs: errs)
+			checkFailFixed(c.modID, off: ms.tree().startOf(entry.declNode()), code: diag.errHolderMayWait, msg: "{held}: it calls through the interface '{name}', whose conformers the check cannot see{chain}; declare the interface 'requires service' (after its 'extends' and 'where' clauses), which holds every method that meets its requirements to a message's rules, or send the request with this service's handle and handle the reply in another message", fix: requiresServiceFix(p, ms: ms, iface: via), errs: errs)
 			continue 'methods'
 		end 'interface'
 		let fix = "send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may wait for"
-		checkFail(c.modID, off: ms.tree().startOf(entry.nodeID), code: diag.errHolderMayWait, msg: "{held}: {partyWaitText(p, tt: ms.types, ft: ms.funcs, method: method, why: why)}; {fix}", errs: errs)
+		checkFail(c.modID, off: ms.tree().startOf(entry.declNode()), code: diag.errHolderMayWait, msg: "{held}: {partyWaitText(p, tt: ms.types, ft: ms.funcs, method: method, why: why)}; {fix}", errs: errs)
 	end 'methods'
 end 'verifyHoldersOf'
 

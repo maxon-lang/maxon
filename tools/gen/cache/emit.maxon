@@ -160,9 +160,16 @@ type Gen
 	// low is the type each field a low row names is stored as, by its key (derivedKey).
 	var low as SpecIndex
 	var keyTypes as SpecIndex
+	// writing is the spec whose functions are being written, and placed the specs whose stores take the places a value may hold
+	// (ast.HeldPlaces), as they store a place or call a store that does: a round after the one that found the last writes
+	// every signature and call alike.
+	var writing as String
+	var placed as Keys
+	// spokenOf are the place and within rows that a stored field or record read.
+	var spokenOf as Keys
 
 	static function make(consumes w World, consumes table Table, consumes outside output.Outside) returns Gen
-		return Gen{w: w, types: RTypes.create(0), specs: Specs.create(0), specAt: SpecIndex.create(), exported: Keys.create(), exportedAt: Keys.create(), specOnly: Keys.create(), loaded: Keys.create(), outside: outside, errs: StringArray.create(0), table: table, only: FieldRows.create(), low: SpecIndex.create(), keyTypes: SpecIndex.create()}
+		return Gen{w: w, types: RTypes.create(0), specs: Specs.create(0), specAt: SpecIndex.create(), exported: Keys.create(), exportedAt: Keys.create(), specOnly: Keys.create(), loaded: Keys.create(), outside: outside, errs: StringArray.create(0), table: table, only: FieldRows.create(), low: SpecIndex.create(), keyTypes: SpecIndex.create(), writing: "", placed: Keys.create(), spokenOf: Keys.create()}
 	end 'make'
 
 	function ty(t Count) returns RType
@@ -436,23 +443,219 @@ type Gen
 		end 'names'
 	end 'outsideOf'
 
-	// storeStmt is the statement that stores the value at e, of type t, in module home.
-	function storeStmt(mutates self, t Count, e String, home String) returns String
+	// storeStmt is the statement that stores the value at e, of type t, in module home. field is the expression that names the
+	// field that holds the value, which a fault of a place in it names.
+	function storeStmt(mutates self, t Count, e String, field String, home String) returns String
 		let rt = ty(t)
 		return match rt 'kind'
-			scalar(s) gives "w.word{8 * s.width}({e} as {wordType})"
+			scalar(s) gives storeScalar(s, e: e, field: field, home: home)
 			flag gives "w.flag({e})"
 			text gives "w.text({e})"
 			bytes gives "w.run({e})"
 			enum(_, width) gives "w.word{8 * width}({e}.ordinal as {wordType})"
-			frozen(elem) gives storeStmt(elem, e: e, home: home)
+			frozen(elem) gives storeStmt(elem, e: e, field: field, home: home)
 			array or
 			record or
 			union or
 			intMap or
-			stringMap gives "{claim(t, from: home, kind: SpecKind.store).with("store")}(w, v: {e})"
+			stringMap gives "{claim(t, from: home, kind: SpecKind.store).with("store")}(w, {placesPassed(t, from: home, kind: SpecKind.store)}v: {e}{fieldPassed(t, field: field)})"
 		end 'kind'
 	end 'storeStmt'
+
+	function storeScalar(mutates self, s Scalar, e String, field String, home String) returns String
+		let word = "w.word{8 * s.width}({e} as {wordType})"
+		return match s.place 'place'
+			some(kind) gives word if kind == PlaceKind.word else placeStmt(kind, e: e, field: field, home: home)
+			none gives word
+		end 'place'
+	end 'storeScalar'
+
+	// placeStmt is the statement that stores the place at e, of kind, and judges it.
+	function placeStmt(mutates self, kind PlaceKind, e String, field String, home String) returns String
+		placed.insert(writing.clone())
+		let value = "{e} as Count" if kind.isPlain() else e.clone()
+		return "{qual(linkModule, home: home)}{kind.store()}(w, {placesArgument}v: {value}, field: {field})"
+	end 'placeStmt'
+
+	// placesPassed is the argument that passes the places to the store of kind of t that module from calls, where it takes them.
+	function placesPassed(mutates self, t Count, from String, kind SpecKind) returns String
+		let h = host(t, from: from)
+		if not placed.contains(specKey(h, name: mangle(t, home: h), kind: kind)) then return ""
+		placed.insert(writing.clone())
+		return placesArgument
+	end 'placesPassed'
+
+	// placesTaken is the parameter that takes the places in the store being written, whose code is code: where the code uses them.
+	function placesTaken(code String, home String) returns String
+		if not code.contains(placesArgument) then return ""
+		return ", mutates {placesName} {qual(linkModule, home: home)}{placesType}"
+	end 'placesTaken'
+
+	// fieldPassed is the argument that names the field to the store of the array or the map t, where its elements are places.
+	function fieldPassed(t Count, field String) returns String
+		return match elementPlace(t) 'place'
+			some(kind) gives "" if kind == PlaceKind.word or isElement(ty(t)) else ", field: {field}"
+			none gives ""
+		end 'place'
+	end 'fieldPassed'
+
+	// fieldTaken is the parameter that takes the name of the field in the store of an array or a map of elements elem.
+	function fieldTaken(elem Count) returns String
+		return match elementPlace(elem) 'place'
+			some(kind) gives "" if kind == PlaceKind.word else ", {elementField} String"
+			none gives ""
+		end 'place'
+	end 'fieldTaken'
+
+	// elementPlace is the kind of the places that t is, itself or by the elements of its arrays and maps, none where it is or
+	// holds none so.
+	function elementPlace(t Count) returns Option with PlaceKind
+		let rt = ty(t)
+		return match rt.elementOf() 'element'
+			some(elem) gives elementPlace(elem)
+			none gives placeOf(rt)
+		end 'element'
+	end 'elementPlace'
+
+	// fieldStmt is the statement that stores the field key, of type ft, of the value at e, in module home, where place is: held to
+	// its place row, and within the places that a within row says.
+	function fieldStmt(mutates self, ft Count, e String, key String, home String, place String) returns String
+		let field = "\"{key}\""
+		// A diag.U32 that its row says is a place is judged as one, which its type does not say.
+		let judged = match classOf(ft, key: key, place: place) 'class'
+			some(class) gives class != PlaceClass.count and isWord(ty(ft))
+			none gives false
+		end 'class'
+		var stmt = placeStmt(PlaceKind.word, e: e, field: field, home: home) if judged else storeStmt(ft, e: e, field: field, home: home)
+		if holdsMap(ft) then stmt = "{stmt}{keysStmt(ft, e: e, key: key, home: home, place: place)}"
+		let within = withinOf(key)
+		if not within.isSome() then return stmt
+		let around = "around{output.upperFirst((try key.split(".").last() otherwise panic("cache: a field of no name")))}"
+		let next = "next{output.upperFirst((try key.split(".").last() otherwise panic("cache: a field of no name")))}"
+		return "let {next} = {within.unwrap()}\n\tlet {around} = {placesName}.enter({next})\n\t{stmt}\n\t{placesName}.leave({around})"
+	end 'fieldStmt'
+
+	// holdsMap is whether t is a table.IntMap, or arrays or maps of them.
+	function holdsMap(t Count) returns bool
+		let rt = ty(t)
+		return match rt 'kind'
+			intMap gives true
+			array(elem) gives holdsMap(elem)
+			frozen(elem) gives holdsMap(elem)
+			stringMap(elem) gives holdsMap(elem)
+			scalar or
+			flag or
+			text or
+			bytes or
+			record or
+			union or
+			enum gives false
+		end 'kind'
+	end 'holdsMap'
+
+	// keysStmt is the statement that judges the keys of the map at e, of type ft, which the field key holds, after the one that
+	// stores it: nothing where they are numbers (KeyClass). A field that no row says the keys of is a problem found, and so is one
+	// whose keys are to be judged and that holds the map in an array.
+	function keysStmt(mutates self, ft Count, e String, key String, home String, place String) returns String
+		let class = keyClassOf(key)
+		if not class.isSome() then return unjudged(key, place: place)
+		return match class.unwrap().judge() 'judge'
+			some(judge) gives "\n\t{qual(linkModule, home: home)}{judge}({e}, {judgedArgument()}field: \"{key}\")" if isMap(ft) else unjudged(key, place: place)
+			none gives ""
+		end 'judge'
+	end 'keysStmt'
+
+	// keyClassOf is what a row says the keys of the map that the field key holds are, none where none says it: its keyed row; a part
+	// row that places the map's entries by its keys, nodes or locals of the module; or the keys row of a digest.
+	function keyClassOf(mutates self, key String) returns Option with KeyClass
+		if table.keyed.contains(key) 'keyed'
+			spokenOf.insert(key.clone())
+			return Option.some(try table.keyed.get(key) otherwise panic("cache: a keyed row that the table has not"))
+		end 'keyed'
+		if keyTypes.contains(key) 'digested'
+			let scalar = ty(try keyTypes.get(key) otherwise panic("cache: keys the map holds are not there")).scalarOf()
+			return Option.some(KeyClass.functions if scalar.unwrap().name.link() == Link.byFunctionName else KeyClass.numbers)
+		end 'digested'
+		if not table.parts.contains(key) then return Option.none
+		return match (try table.parts.get(key) otherwise panic("cache: a part row that the table has not")).by 'by'
+			node or
+			body or
+			word or
+			string or
+			local gives Option.some(KeyClass.numbers)
+			whole or
+			parts gives Option.none
+		end 'by'
+	end 'keyClassOf'
+
+	function judgedArgument(mutates self) returns String
+		placed.insert(writing.clone())
+		return placesArgument
+	end 'judgedArgument'
+
+	function unjudged(mutates self, key String, place String) returns String
+		errs.push(Problem.unclassifiedKeys(place.clone(), field: key.clone()).text())
+		return ""
+	end 'unjudged'
+
+	// isMap is whether t is a table.IntMap.
+	function isMap(t Count) returns bool
+		let rt = ty(t)
+		return match rt 'kind'
+			intMap gives true
+			frozen(elem) gives isMap(elem)
+			scalar or
+			flag or
+			text or
+			bytes or
+			array or
+			record or
+			union or
+			enum or
+			stringMap gives false
+		end 'kind'
+	end 'isMap'
+
+	// classOf is the class that the place row of the field key says, whose type ft holds places a row says the class of, none
+	// where it holds none. A field without its row, or whose row is of a class its places cannot be, is a problem found.
+	function classOf(mutates self, ft Count, key String, place String) returns Option with PlaceClass
+		var kind as PlaceKind
+		match elementPlace(ft) 'place'
+			some(found) then kind = found
+			none then return Option.none
+		end 'place'
+		if not kind.needsRow() then return Option.none
+		if not table.places.contains(key) 'unsaid'
+			errs.push(Problem.unclassifiedPlace(place.clone(), field: key.clone(), kind: kind.name).text())
+			return Option.none
+		end 'unsaid'
+		let row = (try table.places.get(key) otherwise panic("cache: a place row that the table has not")).clone()
+		spokenOf.insert(key.clone())
+		if not kind.takes(row.class) then errs.push(Problem.badPlaceClass(row.line, field: key.clone(), class: row.class.name, kind: kind.name).text())
+		return Option.some(row.class)
+	end 'classOf'
+
+	// withinOf is the expression of the within row of a field or a record, none where it has none.
+	function withinOf(mutates self, key String) returns Option with String
+		if not table.within.contains(key) then return Option.none
+		spokenOf.insert(key.clone())
+		return Option.some((try table.within.get(key) otherwise panic("cache: a within row that the table has not")).clone())
+	end 'withinOf'
+
+	// withinRecord is stores, the statements that store the fields of the record d, within the places that its within row says.
+	function withinRecord(mutates self, d Decl, stores String) returns String
+		return match withinOf("{d.module}.{d.name}") 'within'
+			some(expr) gives "\tlet next = {expr}\n\tlet around = {placesName}.enter(next)\n{stores}\t{placesName}.leave(around)\n"
+			none gives stores.clone()
+		end 'within'
+	end 'withinRecord'
+
+	// holdPlaceRows refuses a place or a within row that no stored field or record read.
+	function holdPlaceRows(mutates self)
+		for row in table.placeRows 'rows'
+			if not spokenOf.contains(row.field) then errs.push(Problem.unusedPlaceRow(row.line, field: row.field.clone()).text())
+		end 'rows'
+	end 'holdPlaceRows'
 
 	// scalarRead is how the scalar s, which module home writes name, is read back from the place from.
 	function scalarRead(s Scalar, name String, from ReadPlace) returns String
@@ -566,6 +769,7 @@ type Gen
 		let t = spec.t
 		let typeText = render(t, home: home)
 		let name = mangle(t, home: home)
+		writing = specKey(home, name: name, kind: spec.kind)
 		if spec.kind == SpecKind.digest then return try digestBody(t, home: home, typeText: typeText, name: specName(name, kind: spec.kind))
 		if spec.kind == SpecKind.kept 'kept'
 			return try keptBody(t, home: home, typeText: typeText, name: specName(name, kind: spec.kind)) otherwise (problem) 'refused'
@@ -603,10 +807,15 @@ type Gen
 		end 'kind'
 	end 'storedBody'
 
+	// countedStore begins the store of an array or a map, whose items each are stored by stmt: its signature and the count.
+	function countedStore(store String, stmt String, elem Count, home String, typeText String, writer String) returns String
+		return "function {store}(mutates w {writer}{placesTaken(stmt, home: home)}, v {typeText}{fieldTaken(elem)})\n\tw.word64(v.count() as {wordType})\n"
+	end 'countedStore'
+
 	function arrayBody(mutates self, elem Count, home String, typeText String, store String, loadName Option with String, writer String, reader String) returns String
-		var b = "function {store}(mutates w {writer}, v {typeText})\n"
-		b = "{b}\tw.word64(v.count() as {wordType})\n"
-		b = "{b}\tfor item in v 'items'\n\t\t{storeStmt(elem, e: "item", home: home)}\n\tend 'items'\nend '{store}'\n\n"
+		let stmt = storeStmt(elem, e: "item", field: elementField, home: home)
+		var b = countedStore(store, stmt: stmt, elem: elem, home: home, typeText: typeText, writer: writer)
+		b = "{b}\tfor item in v 'items'\n\t\t{stmt}\n\tend 'items'\nend '{store}'\n\n"
 		if not loadName.isSome() then return storeOnly(b)
 		let load = loadName.clone().unwrap()
 		b = "{b}function {load}(mutates r {reader}) returns {typeText}\n"
@@ -627,8 +836,9 @@ type Gen
 		let keyStore = "w.text(v.keyAt(i))" if strings else "w.word64(v.keyAt(i) as {wordType})"
 		let keyLoad = "r.text()" if strings else "r.word64() as Count"
 		let mapType = "{qual("table", home: home)}StringMap" if strings else "{qual("table", home: home)}IntMap"
-		var b = "function {store}(mutates w {writer}, v {typeText})\n"
-		b = "{b}\tw.word64(v.count() as {wordType})\n\tfor i in v.inKeyOrder() 'entries'\n\t\t{keyStore}\n\t\t{storeStmt(elem, e: "v.valueAt(i)", home: home)}\n\tend 'entries'\nend '{store}'\n\n"
+		let stmt = storeStmt(elem, e: "v.valueAt(i)", field: elementField, home: home)
+		var b = countedStore(store, stmt: stmt, elem: elem, home: home, typeText: typeText, writer: writer)
+		b = "{b}\tfor i in v.inKeyOrder() 'entries'\n\t\t{keyStore}\n\t\t{stmt}\n\tend 'entries'\nend '{store}'\n\n"
 		if not loadName.isSome() then return storeOnly(b)
 		let load = loadName.clone().unwrap()
 		b = "{b}function {load}(mutates r {reader}) returns {typeText}\n\tlet length = r.items()\n"
@@ -668,10 +878,10 @@ type Gen
 			fields.push(Option.some(ft))
 			match table.keeperOf(derivedKey(d, f: f)) 'kept'
 				some(keeper) then b = "{b}\t{try keptStore(ft, e: "v.{f.name}", keep: "v.{keeper}", home: home, place: fieldWhere(d, f: f))}\n"
-				none then b = "{b}\t{storeStmt(ft, e: "v.{f.name}", home: home)}\n"
+				none then b = "{b}\t{fieldStmt(ft, e: "v.{f.name}", key: derivedKey(d, f: f), home: home, place: fieldWhere(d, f: f))}\n"
 			end 'kept'
 		end 'fields'
-		return b
+		return withinRecord(d, stores: b)
 	end 'fieldStores'
 
 	// fieldLoad is the expression that loads the field f of the record d, of type ft, in module home, as fieldStores stored it.
@@ -686,7 +896,7 @@ type Gen
 		let rt = ty(t)
 		return match rt 'kind'
 			frozen(elem) gives try keptStore(elem, e: e, keep: keep, home: home, place: place)
-			record gives "{claim(t, from: home, kind: SpecKind.kept).with("store{keptPart}")}(w, v: {e}, keep: {keep})"
+			record gives "{claim(t, from: home, kind: SpecKind.kept).with("store{keptPart}")}(w, {placesPassed(t, from: home, kind: SpecKind.kept)}v: {e}, keep: {keep})"
 			scalar or
 			flag or
 			text or
@@ -758,19 +968,20 @@ type Gen
 			let row = (try table.parts.get(key) otherwise throw Problem.unplaced(fieldWhere(d, f: f), record: "{d.module}.{d.name}")).clone()
 			let ft = try resolve(d.module, text: f.ty, subst: subst, place: fieldWhere(d, f: f))
 			let code = match row.by 'by'
-				whole gives KeptField.make(storeStmt(ft, e: "v.{f.name}", home: home), load: loadExpr(ft, home: home, from: ReadPlace.stream), helper: "")
+				whole gives KeptField.make(fieldStmt(ft, e: "v.{f.name}", key: key, home: home, place: fieldWhere(d, f: f)), load: loadExpr(ft, home: home, from: ReadPlace.stream), helper: "")
 				parts gives try partsField(ft, row: row, key: key, field: f.name, place: fieldWhere(d, f: f), home: home)
 				node or
 				body or
 				word or
 				string or
-				local gives try placedField(ft, row: row, key: key, field: f.name, name: name, home: home, keepType: keepType, writer: writer, reader: reader)
+				local gives try placedField(ft, row: row, key: key, field: f.name, place: fieldWhere(d, f: f), name: name, home: home, keepType: keepType, writer: writer, reader: reader)
 			end 'by'
 			stores = "{stores}\t{code.store}\n"
 			loads = "{loads}\t\tlet {localName(f.name)} = {code.load}\n"
 			helpers = "{helpers}{code.helper}"
 		end 'fields'
-		var b = "function store{name}(mutates w {writer}, v {typeText}, keep {keepType})\n{stores}end 'store{name}'\n\n"
+		let within = withinRecord(d, stores: stores)
+		var b = "function store{name}(mutates w {writer}{placesTaken(within, home: home)}, v {typeText}, keep {keepType})\n{within}end 'store{name}'\n\n"
 		b = "{b}extension {n.name}\n\tstatic function {keptLoad}(mutates r {reader}) returns {typeText}\n{loads}"
 		b = "{b}\t\treturn {typeText}\{{output.joined(inits, separator: ", ")}\}\n\tend '{keptLoad}'\nend '{n.name}'\n"
 		return "{b}{helpers}"
@@ -785,13 +996,15 @@ type Gen
 
 	// placedField stores a field its part row places by a kind of place, through the helpers placedBody writes; one filtered by
 	// a field of its elements loads as the array's own load does.
-	function placedField(mutates self, ft Count, row PartRow, key String, field String, name String, home String, keepType String, writer String, reader String) returns KeptField throws Problem
+	function placedField(mutates self, ft Count, row PartRow, key String, field String, place String, name String, home String, keepType String, writer String, reader String) returns KeptField throws Problem
+		_ = classOf(ft, key: key, place: place)
 		let helper = "{name}{output.upperFirst(field)}"
 		let body = try placedBody(ft, row: row, field: key, home: home, helper: helper, keepType: keepType, writer: writer, reader: reader)
 		specOnly.insert("{home}.store{helper}")
 		specOnly.insert("{home}.load{helper}")
 		let load = loadExpr(ft, home: home, from: ReadPlace.stream) if row.keyField().isSome() else "load{helper}(r)"
-		return KeptField.make("store{helper}(w, v: v.{field}, keep: keep)", load: load, helper: "\n{body}")
+		let places = placesArgument if body.contains(placesArgument) else ""
+		return KeptField.make("store{helper}(w, {places}v: v.{field}, keep: keep)", load: load, helper: "\n{body}")
 	end 'placedField'
 
 	// placedBody writes the store and the load, named for helper, of the field of a kept record that row places by a kind of place
@@ -803,7 +1016,7 @@ type Gen
 		let by = "{qual("ast", home: home)}KeptBy.{row.by.name}"
 		let rt = ty(t)
 		return match rt 'kind'
-			intMap(elem, _) gives mapPlaced(elem, typeText: typeText, by: by, home: home, helper: helper, keepType: keepType, writer: writer, reader: reader)
+			intMap(elem, _) gives mapPlaced(elem, typeText: typeText, field: field, by: by, home: home, helper: helper, keepType: keepType, writer: writer, reader: reader)
 			array(elem) gives try arrayPlaced(elem, row: row, field: field, typeText: typeText, by: by, home: home, helper: helper, keepType: keepType, writer: writer, reader: reader)
 			scalar or
 			flag or
@@ -819,40 +1032,43 @@ type Gen
 
 	function arrayPlaced(mutates self, elem Count, row PartRow, field String, typeText String, by String, home String, helper String, keepType String, writer String, reader String) returns String throws Problem
 		let key = row.keyField()
-		if key.isSome() then return keyedPlaced(elem, typeText: typeText, by: by, key: tsv.held(key, what: "key field of a part row"), home: home, helper: helper, keepType: keepType, writer: writer)
+		if key.isSome() then return keyedPlaced(elem, typeText: typeText, field: field, by: by, key: tsv.held(key, what: "key field of a part row"), home: home, helper: helper, keepType: keepType, writer: writer)
 		return match row.hole 'hole'
-			some(hole) gives indexPlaced(elem, typeText: typeText, by: by, hole: hole, home: home, helper: helper, keepType: keepType, writer: writer, reader: reader)
+			some(hole) gives indexPlaced(elem, typeText: typeText, field: field, by: by, hole: hole, home: home, helper: helper, keepType: keepType, writer: writer, reader: reader)
 			none throws Problem.badPart(row.line, field: field.clone(), by: row.by.name, ty: typeText.clone())
 		end 'hole'
 	end 'arrayPlaced'
 
 	// mapPlaced stores the entries of the keys a KeptParts keeps, in the order inKeyOrder gives, and loads them into a map sized
 	// for their count.
-	function mapPlaced(mutates self, elem Count, typeText String, by String, home String, helper String, keepType String, writer String, reader String) returns String
+	function mapPlaced(mutates self, elem Count, typeText String, field String, by String, home String, helper String, keepType String, writer String, reader String) returns String
 		let kept = "keep.keeps({by}, at: v.keyAt(i))"
-		var b = "function store{helper}(mutates w {writer}, v {typeText}, keep {keepType})\n\tvar kept = 0 as Count\n\tlet order = v.inKeyOrder()\n"
+		let stmt = storeStmt(elem, e: "v.valueAt(i)", field: "\"{field}\"", home: home)
+		var b = "function store{helper}(mutates w {writer}{placesTaken(stmt, home: home)}, v {typeText}, keep {keepType})\n\tvar kept = 0 as Count\n\tlet order = v.inKeyOrder()\n"
 		b = "{b}\tfor i in order 'count'\n\t\tif {kept} then kept = try kept + 1 otherwise panic(\"cache: more kept entries than memory\")\n\tend 'count'\n"
 		b = "{b}\tw.word64(kept as {wordType})\n\tfor i in order 'entries'\n\t\tif {kept} 'kept'\n"
-		b = "{b}\t\t\tw.word64(v.keyAt(i) as {wordType})\n\t\t\t{storeStmt(elem, e: "v.valueAt(i)", home: home)}\n\t\tend 'kept'\n\tend 'entries'\nend 'store{helper}'\n\n"
+		b = "{b}\t\t\tw.word64(v.keyAt(i) as {wordType})\n\t\t\t{stmt}\n\t\tend 'kept'\n\tend 'entries'\nend 'store{helper}'\n\n"
 		b = "{b}function load{helper}(mutates r {reader}) returns {typeText}\n\tlet n = r.items()\n"
 		b = "{b}\tvar m as {typeText}\n\tm = {qual("table", home: home)}IntMap.sized(n)\n\tfor _ in 0 upto n 'entries'\n"
 		b = "{b}\t\tlet key = r.word64() as Count\n\t\tm.insert(key, value: {loadExpr(elem, home: home, from: ReadPlace.stream)})\n\tend 'entries'\n\treturn m\nend 'load{helper}'\n"
 		return b
 	end 'mapPlaced'
 
-	function keyedPlaced(mutates self, elem Count, typeText String, by String, key String, home String, helper String, keepType String, writer String) returns String
+	function keyedPlaced(mutates self, elem Count, typeText String, field String, by String, key String, home String, helper String, keepType String, writer String) returns String
 		let kept = "keep.keeps({by}, at: item.{key} as Count)"
-		var b = "function store{helper}(mutates w {writer}, v {typeText}, keep {keepType})\n\tvar kept = 0 as Count\n"
+		let stmt = storeStmt(elem, e: "item", field: "\"{field}\"", home: home)
+		var b = "function store{helper}(mutates w {writer}{placesTaken(stmt, home: home)}, v {typeText}, keep {keepType})\n\tvar kept = 0 as Count\n"
 		b = "{b}\tfor item in v 'count'\n\t\tif {kept} then kept = try kept + 1 otherwise panic(\"cache: more kept entries than memory\")\n\tend 'count'\n"
-		b = "{b}\tw.word64(kept as {wordType})\n\tfor item in v 'items'\n\t\tif {kept} then {storeStmt(elem, e: "item", home: home)}\n\tend 'items'\nend 'store{helper}'\n"
+		b = "{b}\tw.word64(kept as {wordType})\n\tfor item in v 'items'\n\t\tif {kept} then {stmt}\n\tend 'items'\nend 'store{helper}'\n"
 		return b
 	end 'keyedPlaced'
 
-	function indexPlaced(mutates self, elem Count, typeText String, by String, hole String, home String, helper String, keepType String, writer String, reader String) returns String
-		var b = "function store{helper}(mutates w {writer}, v {typeText}, keep {keepType})\n\tw.word64(v.count() as {wordType})\n"
+	function indexPlaced(mutates self, elem Count, typeText String, field String, by String, hole String, home String, helper String, keepType String, writer String, reader String) returns String
+		let stmt = storeStmt(elem, e: "(try v.get(i) otherwise panic(\"cache: a kept run past its array\"))", field: "\"{field}\"", home: home)
+		var b = "function store{helper}(mutates w {writer}{placesTaken(stmt, home: home)}, v {typeText}, keep {keepType})\n\tw.word64(v.count() as {wordType})\n"
 		b = "{b}\tlet runs = keep.runsOf({by}, count: v.count())\n\tw.word64(runs.count() as {wordType})\n\tfor run in runs 'runs'\n"
 		b = "{b}\t\tw.word64(run.from as {wordType})\n\t\tw.word64(run.length() as {wordType})\n"
-		b = "{b}\t\tfor i in run.from upto run.until 'items'\n\t\t\t{storeStmt(elem, e: "(try v.get(i) otherwise panic(\"cache: a kept run past its array\"))", home: home)}\n\t\tend 'items'\n\tend 'runs'\nend 'store{helper}'\n\n"
+		b = "{b}\t\tfor i in run.from upto run.until 'items'\n\t\t\t{stmt}\n\t\tend 'items'\n\tend 'runs'\nend 'store{helper}'\n\n"
 		b = "{b}function load{helper}(mutates r {reader}) returns {typeText}\n\tlet n = r.word64() as Count\n"
 		b = "{b}\tvar a as {typeText}\n\ta = Array.create(0)\n\ta.reserve(n)\n\tfor _ in 0 upto n 'holes'\n\t\ta.push({hole})\n\tend 'holes'\n"
 		b = "{b}\tlet runs = r.items()\n\tfor _ in 0 upto runs 'runs'\n\t\tlet from = r.word64() as Count\n\t\tlet length = r.items()\n"
@@ -867,7 +1083,7 @@ type Gen
 		let d = w.at(n.decl)
 		var fields = FieldTypes.create(0)
 		let stores = try fieldStores(n, home: home, fields: fields)
-		var b = "function {store}(mutates w {writer}, v {typeText})\n{stores}end '{store}'\n\n"
+		var b = "function {store}(mutates w {writer}{placesTaken(stores, home: home)}, v {typeText})\n{stores}end '{store}'\n\n"
 		if not loads and not loadsAt then return storeOnly(b)
 		b = "{b}extension {n.name}\n"
 		var inits = StringArray.create(0)
@@ -922,7 +1138,8 @@ type Gen
 		end 'kind'
 		var fields = FieldTypes.create(0)
 		let stores = try fieldStores(n, home: home, fields: fields)
-		var b = "function {name}(v {typeText}) returns {tableQual}Digest\n\tvar w = {tableQual}CacheWriter.new()\n{stores}"
+		let places = "mutates {placesName} {qual(linkModule, home: home)}{placesType}, " if stores.contains(placesArgument) else ""
+		var b = "function {name}({places}v {typeText}) returns {tableQual}Digest\n\tvar w = {tableQual}CacheWriter.new()\n{stores}"
 		return "{b}\tvar h = {tableQual}Hasher.new()\n\th.addBytes(w.finish())\n\treturn h.digest()\nend '{name}'\n"
 	end 'basisBody'
 
@@ -941,7 +1158,18 @@ type Gen
 			end 'payload'
 		end 'cases'
 		let tagBits = 8 * tagWidth(d.cases.count())
-		var b = "function {store}(mutates w {writer}, v {typeText})\n\tmatch v 'v'\n"
+		// The store of each case's payload, none for a case that has none.
+		var caseStores = StringArray.create(0)
+		for (i, c) in d.cases.enumerated() 'payloads'
+			var stmts = ""
+			for (j, p) in c.payload.enumerated() 'parts'
+				let part = try (try firsts.get(i) otherwise panic("cache: a case with no payload's place")) + j otherwise panic("cache: a part with no type")
+				let key = "{d.module}.{d.name}.{c.name}.{p.name}"
+				stmts = "{stmts}\t{fieldStmt(try cases.get(part) otherwise panic("cache: a part with no type"), e: "p{j}", key: key, home: home, place: "{d.file}:{p.line}: {key}")}\n"
+			end 'parts'
+			caseStores.push(stmts)
+		end 'payloads'
+		var b = "function {store}(mutates w {writer}{placesTaken(output.joined(caseStores, separator: ""), home: home)}, v {typeText})\n\tmatch v 'v'\n"
 		for (i, c) in d.cases.enumerated() 'stores'
 			if c.payload.count() == 0 'bare'
 				b = "{b}\t\t{c.name} then w.word{tagBits}({i} as {wordType})\n"
@@ -953,7 +1181,8 @@ type Gen
 				names.push("p{j}")
 				args.push("p{j}: p{j}")
 			end 'parts'
-			b = "{b}\t\t{c.name}({output.joined(names, separator: ", ")}) then {store}{output.upperFirst(c.name)}(w, {output.joined(args, separator: ", ")})\n"
+			let places = placesArgument if (try caseStores.get(i) otherwise panic("cache: a case with no store")).contains(placesArgument) else ""
+			b = "{b}\t\t{c.name}({output.joined(names, separator: ", ")}) then {store}{output.upperFirst(c.name)}(w, {places}{output.joined(args, separator: ", ")})\n"
 		end 'stores'
 		b = "{b}\tend 'v'\nend '{store}'\n\n"
 		for (i, c) in d.cases.enumerated() 'caseStores'
@@ -965,11 +1194,8 @@ type Gen
 			end 'params'
 			let caseStore = "{store}{output.upperFirst(c.name)}"
 			specOnly.insert("{home}.{caseStore}")
-			b = "{b}function {caseStore}(mutates w {writer}, {output.joined(params, separator: ", ")})\n\tw.word{tagBits}({i} as {wordType})\n"
-			for j in 0 upto c.payload.count() 'parts'
-				b = "{b}\t{storeStmt(try cases.get(try first + j otherwise panic("cache: a part with no type")) otherwise panic("cache: a part with no type"), e: "p{j}", home: home)}\n"
-			end 'parts'
-			b = "{b}end '{caseStore}'\n\n"
+			let stmts = (try caseStores.get(i) otherwise panic("cache: a case with no store")).clone()
+			b = "{b}function {caseStore}(mutates w {writer}{placesTaken(stmts, home: home)}, {output.joined(params, separator: ", ")})\n\tw.word{tagBits}({i} as {wordType})\n{stmts}end '{caseStore}'\n\n"
 		end 'caseStores'
 		if not loadName.isSome() then return storeOnly(b)
 		let load = loadName.clone().unwrap()
@@ -998,6 +1224,39 @@ type Gen
 		return "{b}\tpanic(\"cache: a stored {n.name} has no case \{tag\}\")\nend '{load}'\n"
 	end 'unionBody'
 end 'Gen'
+
+// placesName is the local by which a generated store holds the places of the module whose state it writes, of placesType, and
+// placesArgument how it passes them on.
+let placesName = "held"
+
+let placesType = "HeldPlaces"
+
+let placesArgument = "held: held, "
+
+// elementField is the parameter by which the store of an array or a map whose elements are places takes the name of the field
+// that holds it.
+let elementField = "field"
+
+// placeOf is the kind of the place that a value of rt is, none for one that is none.
+function placeOf(rt RType) returns Option with PlaceKind
+	return match rt.scalarOf() 'scalar'
+		some(s) gives s.place.clone()
+		none gives Option.none
+	end 'scalar'
+end 'placeOf'
+
+// isWord is whether rt is one integer of diag.U32.
+function isWord(rt RType) returns bool
+	return match placeOf(rt) 'place'
+		some(kind) gives kind == PlaceKind.word
+		none gives false
+	end 'place'
+end 'isWord'
+
+// isElement is whether rt is no array, frozen value or map.
+function isElement(rt RType) returns bool
+	return not rt.elementOf().isSome()
+end 'isElement'
 
 // isRecordType is whether rt is a record, the one type a part row of parts places by its own rows.
 function isRecordType(rt RType) returns bool

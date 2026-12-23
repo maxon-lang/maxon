@@ -8,19 +8,19 @@ export type TopDecl
 	// test, a method of the library that the compiler calls in place of a built-in (ast.reachedThroughBuiltin), or a module's anchor
 	// in the library (ast.isModuleAnchor).
 	export var entered as bool
-	export var nameAt as diag.U32
-	export var exportBegin as diag.U32
-	export var exportUntil as diag.U32
+	export var nameAt as ast.TextOffset
+	export var exportBegin as ast.TextOffset
+	export var exportUntil as ast.TextOffset
 	// memberExports are the `export` words that open the lines of its members: no other module sees the members of a type it
 	// does not see, so E3092's repair unexports them with it, where a member left exported that names the type is E3167.
 	export var memberExports as ExportWords
-	export var linesBegin as diag.U32
-	export var linesUntil as diag.U32
+	export var linesBegin as ast.TextOffset
+	export var linesUntil as ast.TextOffset
 	// A generator writes this file. Only the audit knows which other declarations need a check for comments.
 	export var staysWhenDead as bool
 
 	static function make(consumes name String, kind ast.DeclKind, level ast.Visibility, entered bool, nameAt diag.U32, exportBegin diag.U32, exportUntil diag.U32, consumes memberExports ExportWords, linesBegin diag.U32, linesUntil diag.U32) returns TopDecl
-		return TopDecl{name: name, kind: kind, level: level, entered: entered, nameAt: nameAt, exportBegin: exportBegin, exportUntil: exportUntil, memberExports: memberExports, linesBegin: linesBegin, linesUntil: linesUntil, staysWhenDead: false}
+		return TopDecl{name: name, kind: kind, level: level, entered: entered, nameAt: nameAt as ast.TextOffset, exportBegin: exportBegin as ast.TextOffset, exportUntil: exportUntil as ast.TextOffset, memberExports: memberExports, linesBegin: linesBegin as ast.TextOffset, linesUntil: linesUntil as ast.TextOffset, staysWhenDead: false}
 	end 'make'
 end 'TopDecl'
 
@@ -28,11 +28,11 @@ export typealias TopDeclList = Array with TopDecl
 
 // ExportWord is where an `export` and the space after it stand in a module's text.
 export type ExportWord
-	export var begin as diag.U32
-	export var until as diag.U32
+	export var begin as ast.TextOffset
+	export var until as ast.TextOffset
 
 	static function make(begin diag.U32, until diag.U32) returns ExportWord
-		return ExportWord{begin: begin, until: until}
+		return ExportWord{begin: begin as ast.TextOffset, until: until as ast.TextOffset}
 	end 'make'
 end 'ExportWord'
 
@@ -72,17 +72,17 @@ export typealias InactiveReferences = Array with frozen with TopRefList
 // stands on, alone where nothing but blanks shares them. Which repair it takes is the verdict on its value (UnreadVerdict).
 export type UnreadLocal
 	export var name as String
-	export var nameAt as diag.U32
+	export var nameAt as ast.TextOffset
 	export var statement as ast.NodeID
 	export var releasesNothing as bool
-	export var bindBegin as diag.U32
-	export var valueBegin as diag.U32
+	export var bindBegin as ast.TextOffset
+	export var valueBegin as ast.TextOffset
 	export var alone as bool
-	export var linesBegin as diag.U32
-	export var linesUntil as diag.U32
+	export var linesBegin as ast.TextOffset
+	export var linesUntil as ast.TextOffset
 
 	static function make(consumes name String, nameAt diag.U32, statement ast.NodeID, releasesNothing bool, bindBegin diag.U32, valueBegin diag.U32, alone bool, linesBegin diag.U32, linesUntil diag.U32) returns UnreadLocal
-		return UnreadLocal{name: name, nameAt: nameAt, statement: statement, releasesNothing: releasesNothing, bindBegin: bindBegin, valueBegin: valueBegin, alone: alone, linesBegin: linesBegin, linesUntil: linesUntil}
+		return UnreadLocal{name: name, nameAt: nameAt as ast.TextOffset, statement: statement, releasesNothing: releasesNothing, bindBegin: bindBegin as ast.TextOffset, valueBegin: valueBegin as ast.TextOffset, alone: alone, linesBegin: linesBegin as ast.TextOffset, linesUntil: linesUntil as ast.TextOffset}
 	end 'make'
 end 'UnreadLocal'
 
@@ -291,7 +291,7 @@ type ReferenceWalk
 		if entry.isClosure then return
 		if entry.hasDecl then self.addDecl(p, site: site, ref: entry.decl)
 		if not entry.hasDecl and entry.module != diag.stdlibID 'method'
-			match consumes self.extensionMethod(p, declaredBy: entry.module, node: entry.nodeID) 'extension'
+			match consumes self.extensionMethod(p, declaredBy: entry.module, node: entry.declNode()) 'extension'
 				some(name) then self.addNamed(site, declaredIn: p.moduleAt(ast.modIndex(entry.module)).path, name: name)
 				none then break
 			end 'extension'
@@ -406,7 +406,7 @@ function enterSupport(mutates decls TopDeclList, module ast.Module)
 	if module.tier.supportFiles == 0 and not module.tier.isSupportFile then return
 	for i in 0 upto decls.count() 'decls'
 		let offered = module.tier.isSupportFile and decls.get(i).level == ast.Visibility.exported
-		if offered or module.inSupportFile(decls.get(i).nameAt) then decls.get(i).entered = true
+		if offered or module.inSupportFile(decls.get(i).nameAt as diag.U32) then decls.get(i).entered = true
 	end 'decls'
 end 'enterSupport'
 
@@ -416,7 +416,7 @@ function leaveGenerated(mutates decls TopDeclList, module ast.Module, t ast.Tree
 	for file in module.files 'files'
 		if not project.isGeneratedSource(t.text.sliceBytes(file.start as Count, endPos: file.endOff as Count).clone()) then continue 'files'
 		for i in 0 upto decls.count() 'decls'
-			if decls.get(i).nameAt >= file.start and decls.get(i).nameAt < file.endOff then decls.get(i).staysWhenDead = true
+			if decls.get(i).nameAt as diag.U32 >= file.start and decls.get(i).nameAt as diag.U32 < file.endOff then decls.get(i).staysWhenDead = true
 		end 'decls'
 	end 'files'
 end 'leaveGenerated'
@@ -568,7 +568,7 @@ function placedDecl(t ast.Tree, consumes name String, kind ast.DeclKind, level a
 	let own = exportAt(t, at: header.lead)
 	let linesBegin = ast.textOffset(header.linesBegin)
 	let linesUntil = ast.textOffset(until)
-	return TopDecl.make(name, kind: kind, level: level, entered: entered, nameAt: ast.textOffset(nameStart(t, at: start)), exportBegin: own.begin, exportUntil: own.until, memberExports: memberExportsOf(t, kind: kind, begin: begin, until: until), linesBegin: linesBegin, linesUntil: linesUntil)
+	return TopDecl.make(name, kind: kind, level: level, entered: entered, nameAt: ast.textOffset(nameStart(t, at: start)), exportBegin: own.begin as diag.U32, exportUntil: own.until as diag.U32, memberExports: memberExportsOf(t, kind: kind, begin: begin, until: until), linesBegin: linesBegin, linesUntil: linesUntil)
 end 'placedDecl'
 
 // exportAt is the `export` at at with the blanks after it, empty at at where none stands there.
@@ -934,7 +934,7 @@ function reportUnusedExports(facts ModuleReferencesList, judged Marks, index Ref
 			if decl.level != ast.Visibility.exported or decl.entered or nestedIn(decl.kind, name: decl.name) then continue 'decls'
 			if (try credited.get(index.flatOf(m as Count, d: d as Count)) otherwise panic("check: a declaration past the credits")) then continue 'decls'
 			match consumes exportNoun(decl.kind) 'noun'
-				some(noun) then diag.pushFixedError(errs, code: diag.errUnusedExportedSymbol, message: diag.unusedExportedSymbol(noun, name: shownName(decl, path: module.path)), module: module.module, offset: decl.nameAt, fix: unexportFix(module.module, decl: decl))
+				some(noun) then diag.pushFixedError(errs, code: diag.errUnusedExportedSymbol, message: diag.unusedExportedSymbol(noun, name: shownName(decl, path: module.path)), module: module.module, offset: decl.nameAt as diag.U32, fix: unexportFix(module.module, decl: decl))
 				none then continue 'decls'
 			end 'noun'
 		end 'decls'
@@ -1021,7 +1021,7 @@ function reportUnusedDeclarations(p ast.Project, facts ModuleReferencesList, jud
 		let unjudged = not (try judged.get(m) otherwise panic("check: a module past the judged"))
 		for decl in module.decls 'decls'
 			let dead = not table.itemAt(live, at: kept.count())
-			kept.push(dead and (unjudged or decl.staysWhenDead or ast.takesComment(p.moduleAt(ast.modIndex(module.module)).tree, edits: editsOf(module.module, begin: decl.linesBegin, until: decl.linesUntil, text: ""), deletesDeclaration: true)))
+			kept.push(dead and (unjudged or decl.staysWhenDead or ast.takesComment(p.moduleAt(ast.modIndex(module.module)).tree, edits: editsOf(module.module, begin: decl.linesBegin as diag.U32, until: decl.linesUntil as diag.U32, text: ""), deletesDeclaration: true)))
 		end 'decls'
 	end 'modules'
 	spreadMarks(facts, index: index, marks: kept, spread: MarkSpread.life)
@@ -1035,10 +1035,10 @@ function reportUnusedDeclarations(p ast.Project, facts ModuleReferencesList, jud
 				some(word) gives word
 				none panic("check: a declaration the audit does not judge is not live")
 			end 'noun'
-			diag.pushFixedError(errs, code: diag.errUnusedUnexportedDeclaration, message: diag.unusedUnexportedDeclaration(noun, name: decl.name.clone()), module: module.module, offset: decl.nameAt, fix: judgedFix(module.module, kind: diag.FixKind.deleteUnused, begin: decl.linesBegin, until: decl.linesUntil, text: "", rule: diag.FixRule.namedByNoneKept, holds: not table.itemAt(kept, at: flat)))
+			diag.pushFixedError(errs, code: diag.errUnusedUnexportedDeclaration, message: diag.unusedUnexportedDeclaration(noun, name: decl.name.clone()), module: module.module, offset: decl.nameAt as diag.U32, fix: judgedFix(module.module, kind: diag.FixKind.deleteUnused, begin: decl.linesBegin as diag.U32, until: decl.linesUntil as diag.U32, text: "", rule: diag.FixRule.namedByNoneKept, holds: not table.itemAt(kept, at: flat)))
 		end 'decls'
 		for local in module.unread 'locals'
-			diag.pushFixedError(errs, code: diag.errUnusedUnexportedDeclaration, message: diag.unreadLocal(local.name.clone()), module: module.module, offset: local.nameAt, fix: unreadFix(module.module, local: local, verdicts: values))
+			diag.pushFixedError(errs, code: diag.errUnusedUnexportedDeclaration, message: diag.unreadLocal(local.name.clone()), module: module.module, offset: local.nameAt as diag.U32, fix: unreadFix(module.module, local: local, verdicts: values))
 		end 'locals'
 	end 'modules'
 end 'reportUnusedDeclarations'
@@ -1046,9 +1046,9 @@ end 'reportUnusedDeclarations'
 // unexportFix is E3092's repair of decl of module: its `export` and its members' deleted.
 function unexportFix(module diag.ModuleID, decl TopDecl) returns diag.Fix
 	var edits = diag.FixEdits.create(0)
-	edits.push(diag.FixEdit.make(module, begin: decl.exportBegin, until: decl.exportUntil, text: ""))
+	edits.push(diag.FixEdit.make(module, begin: decl.exportBegin as diag.U32, until: decl.exportUntil as diag.U32, text: ""))
 	for word in decl.memberExports 'members'
-		edits.push(diag.FixEdit.make(module, begin: word.begin, until: word.until, text: ""))
+		edits.push(diag.FixEdit.make(module, begin: word.begin as diag.U32, until: word.until as diag.U32, text: ""))
 	end 'members'
 	return diag.Fix.make(diag.FixKind.unexport, edits: edits)
 end 'unexportFix'
@@ -1074,9 +1074,9 @@ function unreadFix(module diag.ModuleID, local UnreadLocal, verdicts VerdictValu
 	let verdict = verdicts.copied(ast.nodeWideKey(ast.modIndex(module), low: local.statement as Count))
 	if not verdict.isSome() then return diag.Fix.none()
 	return match verdict.unwrap() 'value'
-		erased gives deletedLinesFix(module, begin: local.linesBegin, until: local.linesUntil) if local.alone else diag.Fix.none()
+		erased gives deletedLinesFix(module, begin: local.linesBegin as diag.U32, until: local.linesUntil as diag.U32) if local.alone else diag.Fix.none()
 		kept gives diag.Fix.none()
-		discarded gives judgedFix(module, kind: diag.FixKind.discardUnread, begin: local.bindBegin, until: local.valueBegin, text: unreadDiscard, rule: diag.FixRule.releasesNothing, holds: local.releasesNothing)
+		discarded gives judgedFix(module, kind: diag.FixKind.discardUnread, begin: local.bindBegin as diag.U32, until: local.valueBegin as diag.U32, text: unreadDiscard, rule: diag.FixRule.releasesNothing, holds: local.releasesNothing)
 	end 'value'
 end 'unreadFix'
 

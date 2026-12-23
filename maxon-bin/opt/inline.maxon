@@ -50,9 +50,9 @@
 // Whether a function has no loop is decided on the function as it entered inlining, so a loop that one round's copy brings
 // leaves the code around it straight for the next, and a nest that a round copies into that code is counted there over every round. The copies
 // may hold calls, of bodies whose arguments are now constants or which are now in a loop, so a function is planned again
-// after its copies are folded, up to maxInlineRounds times, and copies at most maxCopiedOps in all. A body that calls code
-// of the program is copied by another module only where each function it names has its handle from declarations alone
-// (stableCallee), so that the IR of the body that the build cache restores names the functions it named (driver, cache.maxon).
+// after its copies are folded, up to maxInlineRounds times, and copies at most maxCopiedOps in all. A leaf or a body that names
+// code of the program is copied by another module only where each function it names has its handle from declarations alone
+// (stableCallee), so that the IR that the build cache restores names the functions it named (driver, cache.maxon).
 // Every decision is the program's: the bodies, the arguments and the loops.
 // maxLeafOps is the most instructions and terminators the hot path of a leaf with no cold block has: maxon's measured
 // budget, which admits accessors and small helpers and keeps the code a copy adds small.
@@ -133,7 +133,8 @@ typealias PlaceLists = Array with PlaceList
 // Leaves are the leaves of one module's lowered functions: by the list of the slot of the function table that holds the
 // module's entries and the index of a function's entry in that list (two functions of different lists share an index), its
 // place in the module's list plus 1, or noPlace; and its bodies the same way, and in unshared those that only the module's
-// own code copies: those that name a function whose handle another compile may give another function (stableCallee). framed
+// own code copies, leaves and bodies: those that name a function whose handle another compile may give another function
+// (stableCallee). framed
 // are, the same way, the parameters of each function that leave an array where it is, a table.ArgSet of framedWide of their
 // places among its IR's parameters (paramframes.maxon), as a word.
 export type Leaves
@@ -180,10 +181,14 @@ export type Leaves
 		return ast.funcSlotOf(f) == slot and placeIn(bodies, f: f) != noPlace
 	end 'holdsBody'
 
-	// holdsSharedBody is whether the function f is one of the bodies that another module may copy.
-	export function holdsSharedBody(f ast.FuncID) returns bool
+	// sharesLeaf is whether the function f is one of the leaves that another module may copy, and sharesBody one of the bodies.
+	export function sharesLeaf(f ast.FuncID) returns bool
+		return self.holds(f) and placeIn(unshared, f: f) == noPlace
+	end 'sharesLeaf'
+
+	export function sharesBody(f ast.FuncID) returns bool
 		return self.holdsBody(f) and placeIn(unshared, f: f) == noPlace
-	end 'holdsSharedBody'
+	end 'sharesBody'
 
 	// placeOf is the place of the leaf f in its module's list.
 	export function placeOf(f ast.FuncID) returns Count
@@ -203,11 +208,14 @@ export type Leaves
 		putPlace(bodies, f: f, value: noPlace)
 	end 'add'
 
-	// addBody makes the function f, at place in its module's list, one of the bodies, which another module may copy where
-	// shared says so.
-	function addBody(mutates self, f ast.FuncID, place Count, shared bool)
-		putPlace(bodies, f: f, value: table.successor(place))
+	// share sets whether another module may copy the function f, a leaf or a body.
+	function share(mutates self, f ast.FuncID, shared bool)
 		putPlace(unshared, f: f, value: noPlace if shared else table.successor(noPlace))
+	end 'share'
+
+	// addBody makes the function f, at place in its module's list, one of the bodies.
+	function addBody(mutates self, f ast.FuncID, place Count)
+		putPlace(bodies, f: f, value: table.successor(place))
 	end 'addBody'
 
 	// dropBody makes the function f no body.
@@ -219,9 +227,10 @@ export type Leaves
 	function classify(mutates self, f ir.IrFunction, place Count, kind InlineKind)
 		match kind 'kind'
 			leaf then self.add(f.decl, place: place)
-			body then self.addBody(f.decl, place: place, shared: namesStableCallees(f))
+			body then self.addBody(f.decl, place: place)
 			neither then self.dropBody(f.decl)
 		end 'kind'
+		if kind != InlineKind.neither then self.share(f.decl, shared: namesStableCallees(f))
 	end 'classify'
 end 'Leaves'
 
@@ -565,7 +574,8 @@ function instrOps(x ir.Instr, inCold bool) returns Count
 	return 1
 end 'instrOps'
 
-// namesStableCallees is whether every function that f names, by a call, a value or a witness table, is a stableCallee.
+// namesStableCallees is whether every function that f names, by a call, a value or a witness table, is a stableCallee. The site
+// of a copy names the function that it copied too, and is no call of the code: nameSites settles it.
 function namesStableCallees(f ir.IrFunction) returns bool
 	for i in 0 upto f.callees.count() 'callees'
 		if not stableCallee(f.callees.get(i)) then return false
@@ -578,9 +588,27 @@ function namesStableCallees(f ir.IrFunction) returns bool
 	return true
 end 'namesStableCallees'
 
+// nameSites has each function of fns that another module may copy (leaves) say by its link name, where it holds a copy of a function
+// that is no stableCallee, what it copied: the site then names the declared function that it is made from, or none. Only what a build keeps
+// needs it, and the debug info is the same without it.
+export function nameSites(p ast.Project, ms ast.ModuleState, mutates fns ir.IrFunctionList, leaves Leaves)
+	for place in 0 upto fns.count() 'functions'
+		let decl = fns.get(place).decl
+		if not fns.get(place).keepsSpans or not (leaves.sharesLeaf(decl) or leaves.sharesBody(decl)) then continue 'functions'
+		for i in 0 upto fns.get(place).debug.count() 'sites'
+			if fns.get(place).debugAt(i).kind != ir.DebugKind.debugSite or fns.get(place).debugAt(i).name != "" then continue 'sites'
+			let callee = fns.get(place).debugAt(i).callee
+			if stableCallee(callee) then continue 'sites'
+			let origin = ast.funcOrigin(ms.funcs, funcReads: p.funcs, f: callee)
+			fns.get(place).debug.get(i).name = ast.funcLinkNameIn(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, fid: callee)
+			fns.get(place).debug.get(i).callee = origin if stableCallee(origin) else ast.noFunc
+		end 'sites'
+	end 'functions'
+end 'nameSites'
+
 // stableCallee is whether the function g has its handle in every compile that restores the state of a module that names it: a
 // built-in or one of the standard library's, made before any task, or a function that the stages of a module up to its
-// constants made, from its declarations, whose source the key of that state holds (driver, addReach). A function that its bodies,
+// constants made, from its declarations, whose text the key of that state holds as the module's outline (driver, addReach). A function that its bodies,
 // its lower or a task of the project made, such as an instance or a closure, is numbered by what those made before it.
 function stableCallee(g ast.FuncID) returns bool
 	if not ast.isModuleSlot(ast.funcSlotOf(g)) then return ast.funcListOf(g) < ast.Phase.project.ordinal
@@ -714,11 +742,11 @@ function findInlinee(x ir.Instr, f ir.IrFunction, own Leaves, named NamedModules
 	var at as Count
 	if not named.readsAt(callee, at: at) then return InlineKind.neither
 	list = at
-	if named.leavesAt(list).holds(callee) 'leaf'
+	if named.leavesAt(list).sharesLeaf(callee) 'leaf'
 		place = named.leavesAt(list).placeOf(callee)
 		return InlineKind.leaf
 	end 'leaf'
-	if named.leavesAt(list).holdsSharedBody(callee) 'body'
+	if named.leavesAt(list).sharesBody(callee) 'body'
 		place = named.leavesAt(list).bodyPlaceOf(callee)
 		return InlineKind.body
 	end 'body'

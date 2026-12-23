@@ -10,6 +10,10 @@ export function nodeWideKey(high Count, low Count) returns Count
 	return try high * nodeSpan + low otherwise panic("ast: a key's high part {high} is past the keys")
 end 'nodeWideKey'
 
+// TextOffset is a place in the text of a module that a stored record holds, by its bytes: another module's moves with any edit
+// above it.
+export typealias TextOffset = int(0 to 4294967295)
+
 export typealias U16 = int(0 to 65535)
 
 export typealias U32List = Array with diag.U32
@@ -24,19 +28,19 @@ export type Record
 	export var kind as NodeKind
 	export var flags as Byte
 	export var aux as U16
-	export var start as diag.U32
+	export var start as TextOffset
 	export var a as diag.U32
 	export var b as diag.U32
 
 	export static function make(kind NodeKind, start diag.U32) returns Record
-		return Record{kind: kind, flags: 0 as Byte, aux: 0 as U16, start: start, a: 0 as diag.U32, b: 0 as diag.U32}
+		return Record{kind: kind, flags: 0 as Byte, aux: 0 as U16, start: start as TextOffset, a: 0 as diag.U32, b: 0 as diag.U32}
 	end 'make'
 
 	// hole stands for a node that a checked state leaves out (KeptParts). Its kind is that of no node, which holds() asks and no test
 	// for a kind accepts, and its words are past every node, list and text, so that reading through one stops at the bounds check
 	// there.
 	export static function hole() returns Record
-		return Record{kind: NodeKind.none, flags: 0 as Byte, aux: 0 as U16, start: unreadable, a: unreadable, b: unreadable}
+		return Record{kind: NodeKind.none, flags: 0 as Byte, aux: 0 as U16, start: unreadable as TextOffset, a: unreadable, b: unreadable}
 	end 'hole'
 end 'Record'
 
@@ -62,13 +66,17 @@ export typealias LineSpans = Array with LineSpan
 export type GroupedNode
 	export var node as NodeID
 	export var depth as Count
-	export var opens as Count
-	export var closes as Count
+	export var opens as TextOffset
+	export var closes as TextOffset
 
 	export static function make(node NodeID, depth Count, opens Count, closes Count) returns GroupedNode
-		return GroupedNode{node: node, depth: depth, opens: opens, closes: closes}
+		return GroupedNode{node: node, depth: depth, opens: groupedAt(opens), closes: groupedAt(closes)}
 	end 'make'
 end 'GroupedNode'
+
+function groupedAt(at Count) returns TextOffset
+	return try at as TextOffset otherwise panic("ast: a parenthesis past the bytes of a text")
+end 'groupedAt'
 
 export typealias GroupedNodes = Array with GroupedNode
 
@@ -280,7 +288,7 @@ export type Tree
 		let at = self.groupedFrom(id)
 		if not self.holdsAt(at, id: id) then return Option.none
 		let held = try grouped.get(at) otherwise panic("grouped: index out of range")
-		return Option.some(GroupedNode.make(held.node, depth: held.depth, opens: held.opens, closes: held.closes))
+		return Option.some(GroupedNode.make(held.node, depth: held.depth, opens: held.opens as Count, closes: held.closes as Count))
 	end 'parenthesesOf'
 
 	// group records that the expression id is written in one more pair of parentheses, which stand from opens until closes
@@ -303,7 +311,7 @@ export type Tree
 		let at = self.groupedFrom(by)
 		if self.holdsAt(at, id: by) then panic("regroup: the node {by} that the check made is written in parentheses of its own")
 		let held = parentheses.unwrap()
-		grouped.insert(at, value: GroupedNode.make(by, depth: held.depth, opens: held.opens, closes: held.closes))
+		grouped.insert(at, value: GroupedNode.make(by, depth: held.depth, opens: held.opens as Count, closes: held.closes as Count))
 	end 'regroup'
 
 	export function refusesBody(id NodeID) returns bool
@@ -396,7 +404,7 @@ export type Tree
 
 	// castKeywordStart is where the 'as' before a cast's type starts, which the layout puts a fixed number of bytes before it.
 	export function castKeywordStart(id NodeID) returns diag.U32
-		return try (try records.get(id as Count) otherwise panic("records: index out of range")).start - asKeywordToType otherwise panic("a cast's type starts before its 'as'")
+		return try (try records.get(id as Count) otherwise panic("records: index out of range")).start as diag.U32 - asKeywordToType otherwise panic("a cast's type starts before its 'as'")
 	end 'castKeywordStart'
 
 	// labelStart is where a block's label starts, which is where a diagnostic about a reused label points.
@@ -445,7 +453,7 @@ export type Tree
 	end 'memberNameStart'
 
 	export function posOf(id NodeID) returns diag.Site
-		return diag.Site.make(module, offset: (try records.get(id as Count) otherwise panic("records: index out of range")).start)
+		return diag.Site.make(module, offset: (try records.get(id as Count) otherwise panic("records: index out of range")).start as diag.U32)
 	end 'posOf'
 
 	export function wordAt(id NodeID, word Count) returns diag.U32
@@ -540,13 +548,13 @@ export type Tree
 
 	export function becomeName(mutates self, target NodeID, head NodeID)
 		let nameRef = (try records.get(target as Count) otherwise panic("records: index out of range")).b
-		let headStart = (try records.get(head as Count) otherwise panic("records: index out of range")).start
+		let headStart = (try records.get(head as Count) otherwise panic("records: index out of range")).start as diag.U32
 		self.becomeNameAt(target, start: headStart, nameRef: nameRef)
 	end 'becomeName'
 
 	// becomeSelfName makes the 'self' at target a name, which a closure captures as it does any other.
 	export function becomeSelfName(mutates self, target NodeID)
-		let start = (try records.get(target as Count) otherwise panic("records: index out of range")).start
+		let start = (try records.get(target as Count) otherwise panic("records: index out of range")).start as diag.U32
 		self.becomeNameAt(target, start: start, nameRef: try start + 1 otherwise panic("AST name offset overflow"))
 	end 'becomeSelfName'
 
@@ -572,7 +580,7 @@ export type Tree
 	export function appendCaptureRefs(mutates self, useNode NodeID, depth Count)
 		let first = try records.count() as diag.U32 otherwise panic("AST node count overflow")
 		let nRef = (try records.get(useNode as Count) otherwise panic("records: index out of range")).a
-		let st = (try records.get(useNode as Count) otherwise panic("records: index out of range")).start
+		let st = (try records.get(useNode as Count) otherwise panic("records: index out of range")).start as diag.U32
 		for _ in 0 upto depth 'cap'
 			let cID = self.alloc(NodeKind.nameExpr, start: st)
 			(try records.get(cID as Count) otherwise panic("records: index out of range")).a = nRef

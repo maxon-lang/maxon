@@ -194,9 +194,12 @@ export type ModuleTables
 	// lent is whether these are the tables a project holds while a task of the module holds the module's own: no stage reads
 	// them, as the task reads its module's tables in its state.
 	var lent as bool
+	// composedAt finds the number of the composed parts that the module's own stages made (composeParts), by the hash of their
+	// brands or the next one free. A view and a checked state hold none, as nothing composes in them.
+	var composedAt as table.IntMap with Count
 
 	export static function new() returns Self
-		return Self{sealed: Array.create(0), open: Array.create(0), phase: Phase.builtins.ordinal, lent: false}
+		return Self{sealed: Array.create(0), open: Array.create(0), phase: Phase.builtins.ordinal, lent: false, composedAt: table.IntMap.new()}
 	end 'new'
 
 	export static function lentOut() returns Self
@@ -554,48 +557,29 @@ export type ModuleTables
 	// composeParts is the node number of the composed parts whose brands are parts, adding them where the tables hold none
 	// alike (composedIndex).
 	export function composeParts(mutates self, consumes parts BrandColumn) returns NodeID
-		var at = 0 as Count
-		var held = false
-		for k in 0 upto partCount() 'parts'
-			for i in 0 upto part(k).composedParts.count() 'composed'
-				if part(k).composedPartsAt(i).equals(parts) 'alike'
-					held = true
-					break 'parts'
-				end 'alike'
-				at = table.successor(at)
-			end 'composed'
-		end 'parts'
-		if not held 'added'
-			let k = written()
-			(try open.get(k) otherwise panic("open: index out of range")).composedParts.push(parts)
-		end 'added'
-		return try (composedNodes + at) as NodeID otherwise panic("ast: a module composes too many brands")
+		var hash = brandsHash(parts)
+		var slot as Count
+		while composedAt.find(hash, slot: slot) 'probe'
+			let held = composedAt.valueAt(slot)
+			if self.composedBrands(held).equals(parts) then return composedNode(held)
+			hash = table.successor(hash)
+		end 'probe'
+		let k = written()
+		let number = composedNumber(phase, at: (try open.get(k) otherwise panic("open: index out of range")).composedParts.count())
+		(try open.get(k) otherwise panic("open: index out of range")).composedParts.push(parts)
+		composedAt.insert(hash, value: number)
+		return composedNode(number)
 	end 'composeParts'
 
-	// composedCount is the number of the parts of the composed parts at place index (composeParts).
-	export function composedCount(index Count) returns Count
-		var at = index
-		for k in 0 upto partCount() 'parts'
-			let held = part(k).composedParts.count()
-			if at < held then return part(k).composedPartsAt(at).count()
-			at = at - held
-		end 'parts'
-		panic("ast: no composed parts at place {index}")
-	end 'composedCount'
-
-	function composedBrand(index Count, part Count) returns Brand
-		var at = index
-		for k in 0 upto partCount() 'parts'
-			let held = self.part(k).composedParts.count()
-			if at < held then return try self.part(k).composedPartsAt(at).get(part) otherwise noBrand
-			at = at - held
-		end 'parts'
-		panic("ast: no composed parts at place {index}")
-	end 'composedBrand'
+	// composedBrands are the brands of the composed parts of number (composedNumber).
+	function composedBrands(number Count) returns borrowed BrandColumn
+		if composedStage(number) >= partCount() then panic("ast: a read of the brands that a stage composes before it ran")
+		return part(composedStage(number)).composedPartsAt(composedPlace(number))
+	end 'composedBrands'
 
 	export function partBrand(node NodeID, index Count) returns Brand
 		match composedIndex(node) 'composed'
-			some(composed) then return composedBrand(composed, part: index)
+			some(composed) then return try self.composedBrands(composed).get(index) otherwise noBrand
 			none then break
 		end 'composed'
 		let key = nodeWideKey(node as Count, low: index)
@@ -833,7 +817,7 @@ type TablesPart
 	// share the type as they share an instance.
 	var partBrands as OrdinalBrandMap
 	// composedParts are the brands of parts that the module's uses compose of a member's declaration and the brand of the
-	// instance it is seen through, each by its place (composedIndex).
+	// instance it is seen through, each by its place (composedNumber).
 	var composedParts as BrandColumnList
 	// refusedDecls are the declarations, by their ordinal, whose type or value the stage refused, which reported why: a
 	// typealias left without a type, a constant without a value. A read of what such a declaration lacks is a consequence of
@@ -936,9 +920,9 @@ export function partBrandOf(p Project, ms ModuleState, b Brand, index Count) ret
 	return recordedPartBrand(p, ms: ms, module: partsBrandModule(b), node: partsBrandNode(b), index: index)
 end 'partBrandOf'
 
-// composedCountOf is the number of the parts of the composed parts at place index of the tables of module.
+// composedCountOf is how many brands the composed parts of number index of the tables of module hold.
 export function composedCountOf(p Project, ms ModuleState, module diag.ModuleID, index Count) returns Count
-	return tablesOf(p, ms: ms, module: module).composedCount(index)
+	return tablesOf(p, ms: ms, module: module).composedBrands(index).count()
 end 'composedCountOf'
 
 // recordedPartBrand is the brand that module recorded for the part at index at node (ModuleTables.partBrands).
@@ -1611,9 +1595,10 @@ end 'Project'
 // baseOf is what every task of a compile of the modules compiled reads of the work that ran before it, which nothing writes
 // while the compile runs: the built-ins, the standard library, the index of paths, and the kept modules, in module order
 // without the compiled ones between them, with their slots of the tables after sharedSlot, sealed when the compile began
-// (sealProject), each shared. A task's view of the project is made of it and of the products of the stages it waited on
-// (viewFrom), which puts each back at its module's place.
-function baseOf(p Project, compiled CompiledSet) returns Project
+// (sealProject), each shared, as a task sees them that waited on their first waited segments (publish). Their trees are those that
+// their bodies left, whatever waited is: no other is kept. A task's view of the project is made of it and of the products of the
+// stages it waited on (viewFrom), which puts each back at its module's place.
+function baseOf(p Project, compiled CompiledSet, waited Count) returns Project
 	let stdlib = p.stdlib.viewOf(share(p.stdlib.tree), parsed: true, viewTables: p.stdlib.tables.viewOf(everySegment))
 	var modules = ModuleList.create(0)
 	var resolutions as Array with frozen with Resolution
@@ -1622,12 +1607,12 @@ function baseOf(p Project, compiled CompiledSet) returns Project
 	typings = Array.create(0)
 	for a in 0 upto p.moduleCount() 'kept'
 		if not compiled.compiles(a) 'read'
-			modules.push(p.moduleAt(a).viewOf(share(p.moduleAt(a).tree), parsed: true, viewTables: p.moduleAt(a).tables.viewOf(everySegment)))
-			resolutions.push(share(p.resolutionAt(a)))
-			typings.push(share(p.typingAt(a)))
+			modules.push(p.moduleAt(a).viewOf(share(p.moduleAt(a).tree), parsed: showsParse(waited), viewTables: p.moduleAt(a).tables.viewOf(waited)))
+			resolutions.push(share(p.resolutionAt(a)) if showsResolution(waited) else freeze(Resolution.new(p.moduleAt(a).id)))
+			typings.push(share(p.typingAt(a)) if showsTyping(waited) else freeze(Typing.new(p.moduleAt(a).id)))
 		end 'read'
 	end 'kept'
-	var base = Project.view(p.root.clone(), home: p.home.clone(), minted: p.minted.clone(), stagedFrom: p.stagedFrom.clone(), target: p.target.clone(), entry: p.entry.clone(), checksStrings: p.checksStrings, countsBoundsTests: p.countsBoundsTests, coverage: p.coverage, switches: p.switches.clone(), debugStream: p.debugStream, bootstrap: p.bootstrap, sourceOrder: p.sourceOrder, keepsSpans: p.keepsSpans, reportsReach: p.reportsReach, missesLetFields: p.missesLetFields, rootModule: p.rootModule, library: p.library.clone(), scriptlib: p.scriptlib.clone(), stdlib: stdlib, types: baseTypes(p.types, compiled: compiled), funcs: baseFuncs(p.funcs, compiled: compiled), builtins: share(p.builtins), views: TaskViews.create(0))
+	var base = Project.view(p.root.clone(), home: p.home.clone(), minted: p.minted.clone(), stagedFrom: p.stagedFrom.clone(), target: p.target.clone(), entry: p.entry.clone(), checksStrings: p.checksStrings, countsBoundsTests: p.countsBoundsTests, coverage: p.coverage, switches: p.switches.clone(), debugStream: p.debugStream, bootstrap: p.bootstrap, sourceOrder: p.sourceOrder, keepsSpans: p.keepsSpans, reportsReach: p.reportsReach, missesLetFields: p.missesLetFields, rootModule: p.rootModule, library: p.library.clone(), scriptlib: p.scriptlib.clone(), stdlib: stdlib, types: baseTypes(p.types, compiled: compiled, waited: waited), funcs: baseFuncs(p.funcs, compiled: compiled, waited: waited), builtins: share(p.builtins), views: TaskViews.create(0))
 	base.modules = modules
 	base.resolutions = resolutions
 	base.typings = typings

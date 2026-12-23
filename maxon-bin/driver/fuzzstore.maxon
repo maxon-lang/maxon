@@ -1,0 +1,79 @@
+// The checks of the modules lane's programs by the language server's store (--native): a store checks the split program and then the
+// program after each edit that moves its declarations (fuzz.movedPrograms), and the last check gives what one of a store that keeps
+// nothing gives, which costs more than all of the others. The edits leave some programs refused, which is what a server checks while their author writes. The store reads a
+// program of the edits alone: an edit of what a module of the library hides, which a program staged in it sees, is no edit of a
+// generated program, so none is drawn.
+
+// storedRoot is where a program checked by a store stands: at no place of the disk.
+let storedRoot = "<fuzz>"
+
+// generatedStore is a store of generated programs, which holds what it keeps to the places it may name (Options.holdsReads).
+function generatedStore(options FuzzOptions) returns CheckStore
+	var store = CheckStore.make(lsp.ProjectRoot.directory(storedRoot, settings: projectfile.Settings.undescribed()), options: options.base.blank(), gates: project.WorkGates.none())
+	store.options.verifiesReads = true
+	return store
+end 'generatedStore'
+
+// checkedGenerated is what the store's check of files, as their version, tells: its findings and what their fixes write.
+function checkedGenerated(mutates store CheckStore, files fuzz.GeneratedFileList, version Count) returns String
+	var texts = project.SourceFileList.create(0)
+	for file in files 'files'
+		texts.push(project.SourceFile.make(FilePath.joinedSpelling(storedRoot, name: file.path), text: file.text.clone()))
+	end 'files'
+	let snapshot = checkedBy(store, files: project.SourceFiles.overDisk(texts), version: version)
+	return "{joinErrors(snapshot.errors)}\n{writtenFixes(snapshot.errors)}"
+end 'checkedGenerated'
+
+// One seed of storeCheckedSeeds, the second of each run of them, is checked by the store: the checks of one cost as much as its builds.
+let storeCheckedSeeds = 4 as Count
+
+// judgeStoreChecks adds why the checks of the split program of seed and of its moves fail the seed, where the store checks the seed.
+function judgeStoreChecks(options FuzzOptions, seed Count, split fuzz.GeneratedProgram, mutates faults ast.StringList)
+	if seed mod storeCheckedSeeds != 2 then return
+	var store = generatedStore(options)
+	var version = 1 as Count
+	var kept = checkedGenerated(store, files: split.files, version: version)
+	var files = split.files.clone()
+	var made = ast.StringList.create(0)
+	for moved in fuzz.movedPrograms(seed, files: split.files) 'moves'
+		version = table.successor(version)
+		kept = checkedGenerated(store, files: moved.files, version: version)
+		files = moved.files.clone()
+		made.push(moved.what.clone())
+	end 'moves'
+	var fresh = generatedStore(options)
+	let told = checkedGenerated(fresh, files: files, version: version)
+	if kept != told then faults.push("the language server's check of the {splitForm} after the moves {made.joined(separator: ", ")} tells\n{kept}\nwhere a check that keeps nothing tells\n{told}")
+end 'judgeStoreChecks'
+
+// checkedBy is the snapshot of a check of the store whose stop never ends, which reads the disk through a record of its own.
+function checkedBy(mutates store CheckStore, files project.SourceFiles, version Count) returns frozen with lsp.Snapshot
+	let records = spawn lsp.DiskRecords.create(project.WorkGates.none(), home: ast.Home.none())
+	let snapshot = checkedThrough(store, files: files, version: version, records: records.handle)
+	records.handle.shutdown()
+	records.wait()
+	return snapshot
+end 'checkedBy'
+
+// checkedThrough is the snapshot of a check of the store whose stop never ends, which reads the disk through records.
+function checkedThrough(mutates store CheckStore, files project.SourceFiles, version Count, records lsp.DiskRecords.handle) returns frozen with lsp.Snapshot
+	let request = spawn projectfile.StopRequest.create()
+	let answer = store.check(files.clone(), version: version, stop: request.handle, records: records)
+	request.handle.shutdown()
+	request.wait()
+	return match consumes answer 'answer'
+		checked(snapshot) gives snapshot
+		stopped panic("store: a check whose stop never ended was stopped")
+	end 'answer'
+end 'checkedThrough'
+
+// writtenFixes are the edits of the code fixes of errs, a line each: where each stands and what it writes there.
+function writtenFixes(errs diag.ErrorList) returns String
+	var lines = ast.StringList.create(0)
+	for e in errs 'errors'
+		for edit in e.fix.edits 'edits'
+			lines.push("{e.code}: {edit.file}:{edit.fileBegin}-{edit.fileUntil} {edit.text}")
+		end 'edits'
+	end 'errors'
+	return lines.joined(separator: "\n")
+end 'writtenFixes'

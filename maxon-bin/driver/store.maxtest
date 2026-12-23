@@ -65,6 +65,20 @@ type EditSequence
 		return s
 	end 'start'
 
+	// ofModules is the sequence of a program whose root is main and whose modules are modules, each of one file, checked once.
+	static function ofModules(main String, modules StoreModules) returns EditSequence
+		var s = EditSequence.empty()
+		s.put("", file: "main.maxon", text: main)
+		var every = [""]
+		for (name, text) in modules 'modules'
+			s.put(name, file: "{name}.maxon", text: text)
+			every.push(name.clone())
+		end 'modules'
+		every.sort()
+		s.step("the first check", rechecked: every)
+		return s
+	end 'ofModules'
+
 	// checkedWithLib is a root module and a module lib that it names, checked once.
 	static function checkedWithLib(root String, lib String) returns EditSequence
 		var s = EditSequence.empty()
@@ -133,6 +147,10 @@ type EditSequence
 		let got = formattedErrors(snapshot.errors)
 		let want = formattedErrors(expected.errors)
 		if got != want then panic("{what}: the store reports\n{got}\nwhere a fresh check reports\n{want}")
+		let gotFixes = writtenFixes(snapshot.errors)
+		let wantFixes = writtenFixes(expected.errors)
+		if gotFixes != wantFixes then panic("{what}: the store fixes\n{gotFixes}\nwhere a fresh check fixes\n{wantFixes}")
+		if not refusesBuild(snapshot.errors) and localsText(snapshot) != localsText(expected) then panic("{what}: the store holds the locals\n{localsText(snapshot)}\nwhere a fresh check holds\n{localsText(expected)}")
 		said = got
 		let checked = programModules(snapshot)
 		if checked != listed(rechecked) then panic("{what}: the store checked again [{checked}], not [{listed(rechecked)}]")
@@ -143,6 +161,13 @@ type EditSequence
 		replace(module, file: file, was: was, now: now)
 		step(what, rechecked: rechecked)
 	end 'edited'
+
+	// follow makes edits, each of the one file of its module, one after another (edited).
+	function follow(mutates self, edits StoreEdits)
+		for (module, was, now, what, rechecked) in edits 'edits'
+			self.edited(module, file: "{module}.maxon", was: was, now: now, what: what, rechecked: rechecked.split(commaText))
+		end 'edits'
+	end 'follow'
 
 	// reported holds what the last step reported to one error at each of the places, which are written with `/`, and to no other.
 	function reported(what String, places StringArray)
@@ -186,10 +211,21 @@ function directoryStore(directory String, process TestProcess, home ast.Home) re
 	return CheckStore.make(lsp.ProjectRoot.directory(directory.clone(), settings: projectfile.Settings.undescribed()), options: process.options(home.clone(), cache: TestCache.cold), gates: project.WorkGates.none())
 end 'directoryStore'
 
+// StoreModules are modules, each by its name and the text of its one file; StoreEdits edits, each by its module, what is written there and
+// what it is replaced by, what the edit does and the modules checked after it, with a comma between them.
+typealias StoreModules = Array with StoreModule
+
+typealias StoreModule = (String, String)
+
+typealias StoreEdits = Array with StoreEdit
+
+typealias StoreEdit = (String, String, String, String, String)
+
 // editStore is a store of the edited project, compiled at home for the codes of tier.
 function editStore(process TestProcess, home ast.Home, tier diag.CodeTier) returns CheckStore
 	var store = directoryStore(editRoot, process: process, home: home.clone())
 	store.options.checkedTier = tier
+	store.options.verifiesReads = true
 	return store
 end 'editStore'
 
@@ -202,27 +238,6 @@ function recordedCheck(mutates store CheckStore, consumes files project.SourceFi
 	return answer
 end 'recordedCheck'
 
-// checkedBy is the snapshot of a check of the store whose stop never ends, which reads the disk through a record of its own.
-function checkedBy(mutates store CheckStore, files project.SourceFiles, version Count) returns frozen with lsp.Snapshot
-	let records = spawn lsp.DiskRecords.create(project.WorkGates.none(), home: ast.Home.none())
-	let snapshot = checkedThrough(store, files: files, version: version, records: records.handle)
-	records.handle.shutdown()
-	records.wait()
-	return snapshot
-end 'checkedBy'
-
-// checkedThrough is the snapshot of a check of the store whose stop never ends, which reads the disk through records.
-function checkedThrough(mutates store CheckStore, files project.SourceFiles, version Count, records lsp.DiskRecords.handle) returns frozen with lsp.Snapshot
-	let request = spawn projectfile.StopRequest.create()
-	let answer = store.check(files.clone(), version: version, stop: request.handle, records: records)
-	request.handle.shutdown()
-	request.wait()
-	return match consumes answer 'answer'
-		checked(snapshot) gives snapshot
-		stopped panic("store: a check whose stop never ended was stopped")
-	end 'answer'
-end 'checkedThrough'
-
 function formattedErrors(errs diag.ErrorList) returns String
 	var text = ""
 	for e in errs 'errors'
@@ -230,6 +245,19 @@ function formattedErrors(errs diag.ErrorList) returns String
 	end 'errors'
 	return text
 end 'formattedErrors'
+
+// localsText are the locals of each of the program's modules, each with the name of its type as the server's answers read it: in no slot of
+// a module, so that a structural type is found in whichever slot tells of it first.
+function localsText(snapshot frozen with lsp.Snapshot) returns String
+	var lines = ast.StringList.create(0)
+	for m in 0 upto snapshot.project.moduleCount() 'modules'
+		if snapshot.project.moduleAt(m).tier.isLibrary then continue 'modules'
+		for local in snapshot.project.typingAt(m).locals 'locals'
+			lines.push("{snapshot.project.moduleAt(m).path}: {local.name} {ast.typeName(ast.TypeSlot.none(), reads: snapshot.project.types, t: local.ty)}")
+		end 'locals'
+	end 'modules'
+	return lines.joined(separator: "\n")
+end 'localsText'
 
 // programModules are the paths of the program's modules that the store checked for the snapshot, the library's left out.
 function programModules(snapshot frozen with lsp.Snapshot) returns String
@@ -252,7 +280,7 @@ let lowAndUp = ",low,mid,top"
 test 'the store checks again exactly the edited modules and those that reach them, as a fresh check reports'
 	var s = EditSequence.start()
 	s.step("the first check", rechecked: everyModule.split(commaText))
-	s.edited("low", file: "low.maxon", was: "\tlet m = n\n", now: "\tlet m = n\n\tlet unused = m\n", what: "a body edit", rechecked: lowAndUp.split(commaText))
+	s.edited("low", file: "low.maxon", was: "\tlet m = n\n", now: "\tlet m = n\n\tlet unused = m\n", what: "a body edit", rechecked: "low".split(commaText))
 	s.edited("mid", file: "mid.maxon", was: "twice(n Count)", now: "twice(n Count, by Count)", what: "a signature edit", rechecked: ",mid,top".split(commaText))
 	s.edited("mid", file: "mid.maxon", was: "twice(n Count, by Count)", now: "twice(n Count)", what: "a signature edit undone", rechecked: ",mid,top".split(commaText))
 	s.edited("mid", file: "mid.maxon", was: "\treturn x\n", now: "\tlet y = x\n\treturn y\n", what: "a generic body edit", rechecked: ",mid,top".split(commaText))
@@ -270,15 +298,15 @@ test 'the store checks again exactly the edited modules and those that reach the
 	s.edited("low", file: "low.maxon", was: "\tprint(\"stopped\")\n", now: "\tpanic(\"stopped\")\n", what: "diverges flipped back", rechecked: lowAndUp.split(commaText))
 	s.edited("low", file: "low.maxon", was: "\t_ = t.push(w)\n", now: "\tlet kept = w\n", what: "a body edit that flips a keeps or stores fact", rechecked: lowAndUp.split(commaText))
 	s.edited("low", file: "low.maxon", was: "export function scaled", now: "function above() returns Count\n\treturn 1\nend 'above'\n\nexport function scaled", what: "a node added above a function with a default", rechecked: lowAndUp.split(commaText))
-	s.edited("low", file: "low.maxon", was: "\tlet unused = m\n", now: "\tlet spare = m\n", what: "a body edit that changes no fact", rechecked: lowAndUp.split(commaText))
+	s.edited("low", file: "low.maxon", was: "\tlet unused = m\n", now: "\tlet spare = m\n", what: "a body edit that changes no fact", rechecked: "low".split(commaText))
 	s.edited("side", file: "side.maxon", was: "\treturn n\n", now: "\treturn n +\n", what: "a syntax error in a module that no other reaches", rechecked: "side".split(commaText))
 	s.edited("side", file: "side.maxon", was: "\treturn n +\n", now: "\treturn n\n", what: "the syntax error fixed", rechecked: "side".split(commaText))
 	s.put("side", file: "side.maxon", text: "{sideText}\n{fn("main", header: "() returns ExitCode", body: "\treturn 0\n", exported: false)}")
 	s.step("a second main in an unrelated module", rechecked: "side".split(commaText))
 	s.put("side", file: "side.maxon", text: sideText)
 	s.step("the second main removed", rechecked: "side".split(commaText))
-	s.edited("low", file: "low.maxon", was: "\tlet spare = m\n", now: "\tlet other = m\n", what: "an edit of the low module", rechecked: lowAndUp.split(commaText))
-	s.edited("top", file: "top.maxon", was: "\tlow.add(t, w: 5)\n", now: "\tlow.add(t, w: 6)\n", what: "then an edit of the top module, the middle one kept from the check before", rechecked: ",top".split(commaText))
+	s.edited("low", file: "low.maxon", was: "\tlet spare = m\n", now: "\tlet other = m\n", what: "an edit of the low module", rechecked: "low".split(commaText))
+	s.edited("top", file: "top.maxon", was: "\tlow.add(t, w: 5)\n", now: "\tlow.add(t, w: 6)\n", what: "then an edit of the top module, the middle one kept from the check before", rechecked: "top".split(commaText))
 	s.edited("", file: "main.maxon", was: "\treturn 0\n", now: "\tlet named = __DebugStream.nameId(\"r\")\n\treturn 0\n", what: "a name that moves the id of the name that k writes, which no check reads", rechecked: [""])
 	s.edited("", file: "main.maxon", was: "nameId(\"r\")\n", now: "nameId(\"r\") +\n", what: "a syntax error that loses the name", rechecked: [""])
 	s.edited("", file: "main.maxon", was: "nameId(\"r\") +\n", now: "nameId(\"r\")\n", what: "the name read again", rechecked: [""])
@@ -351,7 +379,7 @@ test 'a check stopped before it begins leaves the store as it was, and the next 
 	s.step("the first check", rechecked: everyModule.split(commaText))
 	s.replace("low", file: "low.maxon", was: "\tlet m = n\n", now: "\tlet m = n\n\tlet unused = m\n")
 	s.stoppedStep("a body edit, stopped")
-	s.step("the body edit checked, keeping what the first check kept", rechecked: lowAndUp.split(commaText))
+	s.step("the body edit checked, keeping what the first check kept", rechecked: "low".split(commaText))
 	s.ended()
 end 'a check stopped before it begins leaves the store as it was, and the next check reports what a fresh check reports'
 

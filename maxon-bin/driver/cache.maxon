@@ -393,10 +393,11 @@ function cacheSetupOf(p ast.Project, compiled ast.CompiledSet, options Options) 
 end 'cacheSetupOf'
 
 // ModuleDigests are what a module's key and summary are made from: its source and the place of its directory, which its parse
-// makes, its public text, which its resolve makes (closeSurface), the facts its check inferred from bodies (ast.exportedFacts),
+// makes, its outline (ast.SurfaceDraft.addOutline), its parse's too, its public text, which its resolve makes (closeSurface), the facts its check inferred from bodies (ast.exportedFacts),
 // which its verify makes, and its summary, which its lower makes or the entry it was compiled from holds.
 type ModuleDigests
 	var source as table.Digest
+	var outline as table.Digest
 	var shown as table.Digest
 	var place as CachePlace
 	var summary as table.Digest
@@ -408,7 +409,7 @@ type ModuleDigests
 	var words as table.Digest
 
 	static function none() returns ModuleDigests
-		return ModuleDigests{source: table.Digest.none(), shown: table.Digest.none(), place: CachePlace.unkept, summary: table.Digest.none(), facts: table.Digest.none(), files: SourceReads.create(0), words: table.Digest.none()}
+		return ModuleDigests{source: table.Digest.none(), outline: table.Digest.none(), shown: table.Digest.none(), place: CachePlace.unkept, summary: table.Digest.none(), facts: table.Digest.none(), files: SourceReads.create(0), words: table.Digest.none()}
 	end 'none'
 end 'ModuleDigests'
 
@@ -499,6 +500,13 @@ function publicDigest(path String, tree ast.Tree, files ast.FileSpanList, surfac
 	return h.digest()
 end 'publicDigest'
 
+// outlineDigest is the digest of the outline of a module whose parse left draft, tree and files (ast.SurfaceDraft.addOutline).
+function outlineDigest(draft ast.SurfaceDraft, tree ast.Tree, files ast.FileSpanList) returns table.Digest
+	var h = table.Hasher.new()
+	draft.addOutline(h, t: tree, files: files)
+	return h.digest()
+end 'outlineDigest'
+
 // leafDigest is the digest of the code another module may copy into its own of fns, a module's functions as its lower ended,
 // whose surface is surface: the IR of each leaf and each shared body (addCopied), and the parameters of each function that leave
 // an array where it is, since a module that names it makes frame areas of the arrays it passes them (opt.ParamFrames).
@@ -525,7 +533,7 @@ function leafDigest(p ast.Project, ms ast.ModuleState, fns ir.IrFunctionList, le
 		if ast.hidesFunction(p, ms: ms, module: ms.module, surface: surface, f: fid) then addSignature(h, p: p, ms: ms, fid: fid)
 		let set = leaves.framedArgs(fid)
 		if set != table.noArgs then h.addText("framed {ast.funcLinkNameIn(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, fid: fid)} {table.argsText(set, wide: leaves.framedWide)}")
-		if not (leaves.holds(fid) or leaves.holdsSharedBody(fid)) then continue 'named'
+		if not (leaves.sharesLeaf(fid) or leaves.sharesBody(fid)) then continue 'named'
 		let place = places.expect(fid as Count, what: "a leaf of the module's functions")
 		if place >= fns.count() then panic("driver: a leaf past the module's functions")
 		addCopied(h, p: p, ms: ms, f: fns.get(place))
@@ -563,9 +571,9 @@ type CopiedDeclarations
 	// the module's: that module's summary holds its text.
 	function add(mutates self, p ast.Project, ms ast.ModuleState, f ir.IrFunction)
 		let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: ast.funcOrigin(ms.funcs, funcReads: p.funcs, f: f.decl))
-		if entry.module != ms.module or entry.nodeID == 0 then return
+		if entry.module != ms.module or entry.declNode() == 0 then return
 		let m = ast.modIndex(ms.module)
-		let anchor = p.moduleAt(m).anchors.anchorOf(p.moduleAt(m).tree.startOf(entry.nodeID))
+		let anchor = p.moduleAt(m).anchors.anchorOf(p.moduleAt(m).tree.startOf(entry.declNode()))
 		if noted.has(anchor) then return
 		noted.insert(anchor, value: true)
 		let shows = f.showsPlace
@@ -704,7 +712,7 @@ function addSpanPlaces(mutates h table.Hasher, p ast.Project, f ir.IrFunction)
 end 'addSpanPlaces'
 
 function addDebugSite(mutates h table.Hasher, p ast.Project, ms ast.ModuleState, entry ir.DebugEntry)
-	h.addText(ast.funcLinkNameIn(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, fid: entry.callee))
+	h.addText(entry.name.clone() if entry.name != "" else ast.funcLinkNameIn(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, fid: entry.callee))
 	addSpan(h, span: entry.call)
 end 'addDebugSite'
 
@@ -805,6 +813,10 @@ type CacheName
 	static function make(consumes key table.Digest) returns CacheName
 		return CacheName{key: key}
 	end 'make'
+
+	function isNone() returns bool
+		return key.equals(table.Digest.none())
+	end 'isNone'
 end 'CacheName'
 
 // NameHasher makes a CacheName of one list of inputs.
@@ -943,8 +955,7 @@ end 'unitNaming'
 
 // addNamedSummaries adds to h the summaries of the modules whose stages those of module m wait on, and the public text of each
 // module that m names by typealiases of instances alone (ast.stageReads), which is all m's code reads of it, shown holding
-// those of the modules the compile compiles. A module that sees another's unexported declarations too, as one staged in it
-// does (ast.isVisibleFrom), reads all of that one's source.
+// those of the modules the compile compiles; and the source of each whose every declaration m sees (addSeenSource).
 function addNamedSummaries(mutates h table.Hasher, c Compile, p ast.Project, m Count, digests D) uses D where D implements NamedDigests
 	var reads = ast.ModuleIndexes.create(0)
 	var alone = ast.ModuleIndexes.create(0)
@@ -953,7 +964,7 @@ function addNamedSummaries(mutates h table.Hasher, c Compile, p ast.Project, m C
 		if c.compiled.compiles(d) and d != m 'compiled'
 			h.addText(p.moduleAt(d).path)
 			h.addDigest(digests.summaryAt(c.compiled.slotOf(d)))
-			if ast.isVisibleFrom(p, v: ast.Visibility.unexported, owner: p.moduleAt(d).id, from: p.moduleAt(m).id) then h.addDigest(digests.sourceAt(c.compiled.slotOf(d)))
+			addSeenSource(h, p: p, m: m, d: d, source: digests.sourceAt(c.compiled.slotOf(d)))
 		end 'compiled'
 	end 'deps'
 	if alone.isEmpty() then return
@@ -962,6 +973,15 @@ function addNamedSummaries(mutates h table.Hasher, c Compile, p ast.Project, m C
 		if c.compiled.compiles(d) then h.addDigest(digests.shownAt(c.compiled.slotOf(d)))
 	end 'aliased'
 end 'addNamedSummaries'
+
+// addSeenSource adds source, the digest of the source of module d of p, to h where module m sees every declaration of d
+// (ast.seesUnexported), as one staged in it does: m may name any of them and read any body, so what the public text, the outline, the
+// facts and the summary of d leave out is an input of m's too. What the hidden bodies of d turn on besides their text, the modules
+// that d reaches tell, which m reaches through it. The keys of the build and what the check of the store holds a kept module to
+// both take it from here.
+function addSeenSource(mutates h table.Hasher, p ast.Project, m Count, d Count, source table.Digest)
+	if ast.seesUnexported(p.moduleAt(d), from: p.moduleAt(m)) then addPublished(h, digest: source)
+end 'addSeenSource'
 
 // aliasedModulesMark separates in a key the summaries of the modules a module reads from the public texts of those it names by
 // typealiases alone, where there are any: the key of a module that names none, the runtime's among them, is the one that
@@ -1063,8 +1083,10 @@ function writeEntry(setup CacheSetup, p ast.Project, own diag.ModuleID, name Cac
 	var body = table.ByteWriter.new()
 	backend.writeUnit(unit, w: body, modules: setup.modules, p: p, own: own)
 	var facts = table.CacheWriter.new()
-	opt.storeModuleEffects(facts, v: effects)
-	check.storeModuleReferences(facts, v: references)
+	var places = ast.HeldPlaces.untyped(own)
+	opt.storeModuleEffects(facts, held: places, v: effects)
+	check.storeModuleReferences(facts, held: places, v: references)
+	holdPlaces(places, path: p.moduleAt(ast.modIndex(own)).path, what: "facts")
 	var held = table.CacheWriter.new()
 	ast.storeTargetReads(held, v: reads)
 	var contents = table.ByteWriter.new()
@@ -1227,7 +1249,7 @@ function planModules(c Compile, p ast.Project, order check.ModuleOrder, known Kn
 	end 'modules'
 	if not c.cache.enabled() then return plans
 	var digests = PlannedDigests.none(c.compiled.count(), known: known)
-	let checkedBase = checkedKeyBase(c, p: p, known: known)
+	var checkedBase = checkedKeyBase(c, p: p, digests: digests)
 	var settled = Placed.create(0)
 	for _ in 0 upto c.compiled.count() 'none'
 		settled.push(false)
@@ -1245,14 +1267,17 @@ function planModules(c Compile, p ast.Project, order check.ModuleOrder, known Kn
 			end 'name'
 			takeSpeculated(c, p: p, m: m, plans: plans, taken: taken)
 			(try plans.get(slot) otherwise panic("plans: index out of range")).entryName = name.clone()
-			(try plans.get(slot) otherwise panic("plans: index out of range")).checkedName = checkedNameOf(checkedBase, p: p, m: m, unit: name)
+			(try plans.get(slot) otherwise panic("plans: index out of range")).checkedName = checkedNameOf(c, base: checkedBase, p: p, m: m, unit: name)
+			if not (try plans.get(slot) otherwise panic("plans: index out of range")).checkedName.isNone() then takeReached(c, p: p, m: m, plans: plans, taken: taken)
 			(try plans.get(slot) otherwise panic("plans: index out of range")).found = readEntry(c.cache, name: name, check: c.cache.entryCheck())
 			if (try plans.get(slot) otherwise panic("plans: index out of range")).found.isSome() 'hit'
 				try settled.set(slot, value: true) otherwise panic("settled: index out of range")
-				try digests.summaries.set(slot, value: foundSummary((try plans.get(slot) otherwise panic("plans: index out of range")).found)) otherwise panic("summaries: index out of range")
+				let summary = foundSummary((try plans.get(slot) otherwise panic("plans: index out of range")).found)
+				checkedBase.publishes(m, summary: summary)
+				try digests.summaries.set(slot, value: summary) otherwise panic("summaries: index out of range")
 			end 'hit' else if c.cache.speculates 'speculate'
 				match readSpeculation(c.cache, key: speculationKeyOf(c, p: p, m: m, own: known.at(slot).digests, digests: digests, order: try orders.get(m) otherwise panic("orders: index out of range")), m: p.moduleAt(m), keepsSpans: p.keepsSpans) 'last'
-					some(summary) then speculate(try plans.get(slot) otherwise panic("plans: index out of range"), summaries: digests.summaries, slot: slot, summary: summary)
+					some(summary) then speculate(try plans.get(slot) otherwise panic("plans: index out of range"), summaries: digests.summaries, base: checkedBase, slot: slot, m: m, summary: summary)
 					none then break
 				end 'last'
 			end 'speculate'
@@ -1291,16 +1316,6 @@ function markNamedClosure(c Compile, p ast.Project, mutates marked Placed, mutat
 	end 'mark'
 end 'markNamedClosure'
 
-// markOnce marks module d in marked, by place among the modules the compile compiles, and adds it to pending, where the compile
-// compiles it and it is not marked yet.
-function markOnce(c Compile, d Count, mutates marked Placed, mutates pending TaskIDs)
-	if not c.compiled.compiles(d) then return
-	let slot = c.compiled.slotOf(d)
-	if (try marked.get(slot) otherwise panic("marked: index out of range")) then return
-	try marked.set(slot, value: true) otherwise panic("marked: index out of range")
-	pending.push(d)
-end 'markOnce'
-
 // namedSettled is whether every module that module m of p names, and the compile compiles, is settled, or is taken to make the
 // summary it made the last time.
 function namedSettled(c Compile, p ast.Project, m Count, settled Placed, plans Array with CachePlan) returns bool
@@ -1325,13 +1340,23 @@ function namedCompiled(c Compile, p ast.Project, m Count) returns ast.ModuleInde
 end 'namedCompiled'
 
 // takeSpeculated marks in taken, by place among the modules the compile compiles, each module that module m of p names whose
-// summary the order speculated, once m's keys are made of it.
+// summary the order speculated, once the keys of m's unit are made of it, and takeReached each that m reaches, once the key of m's
+// checked state is.
 function takeSpeculated(c Compile, p ast.Project, m Count, plans Array with CachePlan, mutates taken Placed)
-	for d in namedCompiled(c, p: p, m: m) 'deps'
+	takeEach(c, modules: namedCompiled(c, p: p, m: m), plans: plans, taken: taken)
+end 'takeSpeculated'
+
+function takeReached(c Compile, p ast.Project, m Count, plans Array with CachePlan, mutates taken Placed)
+	takeEach(c, modules: ast.reachOf(p, m: m, fence: ast.EveryModule.new()), plans: plans, taken: taken)
+end 'takeReached'
+
+function takeEach(c Compile, modules ast.ModuleIndexes, plans Array with CachePlan, mutates taken Placed)
+	for d in modules 'deps'
+		if not c.compiled.compiles(d) then continue 'deps'
 		let slot = c.compiled.slotOf(d)
 		if (try plans.get(slot) otherwise panic("plans: index out of range")).speculated then try taken.set(slot, value: true) otherwise panic("taken: index out of range")
 	end 'deps'
-end 'takeSpeculated'
+end 'takeEach'
 
 // dropUntaken takes back each speculated summary that no module's key was made of, which no module of the compile then reads
 // before the module's inline makes its own: a lower that makes another summary than that one has nothing done again.
@@ -1374,7 +1399,8 @@ end 'withCache'
 
 // speculate takes summary, which a module made the last time its shown text, the text of what other modules copy of it and the
 // summaries of the modules it names were what they are, for the summary the module at slot will make.
-function speculate(mutates plan CachePlan, mutates summaries Summaries, slot Count, summary table.Digest)
+function speculate(mutates plan CachePlan, mutates summaries Summaries, mutates base CheckedKeyBase, slot Count, m Count, summary table.Digest)
+	base.publishes(m, summary: summary)
 	plan.speculated = true
 	plan.summary = summary.clone()
 	try summaries.set(slot, value: summary.clone()) otherwise panic("summaries: index out of range")
@@ -2355,77 +2381,121 @@ function cacheRootCure() returns String
 	return "set {cacheRootVariable} to a writable directory"
 end 'cacheRootCure'
 
-// The checked state of a module is kept in the store under its key, the places of the modules whose handles it holds and
-// their sources (checkedNameOf): a handle names a module by its place, and a node of another module by its place in that
-// module's tree, which an edit of a body the module's summary does not show moves, so a state is read back only where every
-// place it names and every source it reached is the same, and nothing in it is ever relocated or checked after.
+// The checked state of a module is kept in the store under its key and what the modules it reaches publish (checkedNameOf): it
+// names an entry of another module by its place, which the outline of that module decides (ast.HeldPlaces refuses any other), and
+// what it holds of what another module's check inferred or lowered follows from that module's summary. A state is read back only
+// where both are the same, and nothing in it is ever relocated or checked after.
 let checkedMagic = "maxon module cache checked state"
 
-let checkedFormat = 12 as Count
+let checkedFormat = 13 as Count
 
-// CheckedKeyBase is what the checked key of every module of one compile holds alike, made once for the compile: the places of
-// the kept modules, by their paths, which the base holds, and the source of each module, as its parse in known gave it, or
-// none for a kept one.
+// CheckedKeyBase is what the checked keys of the modules of one compile are made of beside their units' keys, made once for the
+// compile: the places of the kept modules, by their paths, which the base holds, and what each module publishes, by module, as far
+// as it is known: none of a kept one.
 type CheckedKeyBase
 	var kept as table.Digest
-	var sources as ModuleSources
+	var published as PublishedList
 
-	static function make(consumes kept table.Digest, consumes sources ModuleSources) returns CheckedKeyBase
-		return CheckedKeyBase{kept: kept, sources: sources}
+	static function make(consumes kept table.Digest, consumes published PublishedList) returns CheckedKeyBase
+		return CheckedKeyBase{kept: kept, published: published}
 	end 'make'
+
+	// publishes makes summary what the module m tells of its bodies.
+	function publishes(mutates self, m Count, summary table.Digest)
+		(try published.get(m) otherwise panic("published: index out of range")).outward = summary.clone()
+	end 'publishes'
 end 'CheckedKeyBase'
 
-function checkedKeyBase(c Compile, p ast.Project, known Known) returns CheckedKeyBase
+// checkedKeyBase is that of the compile, whose modules' outlines and summaries are digests'.
+function checkedKeyBase(c Compile, p ast.Project, digests D) uses D returns CheckedKeyBase where D implements NamedDigests
 	var h = table.Hasher.new()
-	var sources = ModuleSources.create(0)
+	var published = PublishedList.create(0)
 	for a in 0 upto p.moduleCount() 'modules'
 		if not c.compiled.compiles(a) 'kept'
 			h.addText(p.moduleAt(a).path)
-			sources.push(table.Digest.none())
-		end 'kept' else 'compiled'
-			sources.push(known.at(c.compiled.slotOf(a)).digests.source.clone())
-		end 'compiled'
+			published.push(Published.none())
+			continue 'modules'
+		end 'kept'
+		let slot = c.compiled.slotOf(a)
+		published.push(Published.make(digests.outlineAt(slot).clone(), outward: digests.summaryAt(slot).clone(), source: digests.sourceAt(slot).clone()))
 	end 'modules'
-	return CheckedKeyBase.make(h.digest(), sources: sources)
+	return CheckedKeyBase.make(h.digest(), published: published)
 end 'checkedKeyBase'
 
 // checkedNameOf is the name of the checked state of module m of p, whose unit's name is unit: the unit's key, what base
-// holds, and the places and the sources of the reach part of m (addReach).
-function checkedNameOf(base CheckedKeyBase, p ast.Project, m Count, unit CacheName) returns CacheName
+// holds, and the reach part of m (addReach). There is none where the summary of a module that m reaches is not known: one that m
+// names by typealiases alone, whose lower the stages of m do not wait on (ast.stageReads).
+function checkedNameOf(c Compile, base CheckedKeyBase, p ast.Project, m Count, unit CacheName) returns CacheName
+	let reached = reachedInOrder(p, m: m)
+	for d in reached 'reached'
+		if d != m and c.compiled.compiles(d) and (try base.published.get(d) otherwise panic("published: index out of range")).outward.equals(table.Digest.none()) then return CacheName.none()
+	end 'reached'
 	var names = NameHasher.new()
 	names.key.addDigest(unit.key)
 	names.key.addText(checkedMagic)
 	names.key.addDigest(base.kept)
-	addReach(names, p: p, m: m, sources: base.sources)
+	addReach(names, p: p, m: m, reached: reached, published: base.published)
 	return names.name()
 end 'checkedNameOf'
 
 // ModuleSources are the digests of the modules' sources, by module, or none where no parse made one.
 typealias ModuleSources = Array with table.Digest
 
-// addReach adds to names the reach part of the freshness of module m of p: the path and the index of m and of every module it
-// reaches, and the source of each (sources).
-function addReach(mutates names NameHasher, p ast.Project, m Count, sources ModuleSources)
+// Published is what another module may take of a module: outline, the text of its declarations and of the bodies that others read
+// (ast.SurfaceDraft.addOutline), which decides the places of what its stages before its bodies made; and outward, what follows
+// from its bodies: its summary in a build, which its code is keyed by too, and in a check of the store the digest of the facts that
+// its check inferred (ast.exportedFacts), as no code is made. source is the digest of its source, for the modules that see every
+// declaration of it (addSeenSource). Each is none where nothing made it.
+type Published
+	var outline as table.Digest
+	var outward as table.Digest
+	var source as table.Digest
+
+	static function make(consumes outline table.Digest, consumes outward table.Digest, consumes source table.Digest) returns Self
+		return Self{outline: outline, outward: outward, source: source}
+	end 'make'
+
+	static function none() returns Self
+		return Self.make(table.Digest.none(), outward: table.Digest.none(), source: table.Digest.none())
+	end 'none'
+end 'Published'
+
+typealias PublishedList = Array with Published
+
+// reachedInOrder are module m of p and the modules it reaches, in the order of the modules.
+function reachedInOrder(p ast.Project, m Count) returns ast.ModuleIndexes
 	var reached = ast.reachOf(p, m: m, fence: ast.EveryModule.new())
 	reached.sort()
+	return reached
+end 'reachedInOrder'
+
+// addReach adds to names the reach part of module m of p, which what is kept of m stands on (reached, reachedInOrder): the path and
+// the index of m and of every module it reaches, what each of those publishes (published), and the source of each whose every
+// declaration m sees (addSeenSource). What m itself is made from is not in
+// it: its source is in the key of its unit, and the store compares it.
+function addReach(mutates names NameHasher, p ast.Project, m Count, reached ast.ModuleIndexes, published PublishedList)
 	for d in reached 'reached'
 		names.key.addText(p.moduleAt(d).path)
 		names.key.addCount(d)
-		addSourceDigest(names.key, source: try sources.get(d) otherwise panic("sources: index out of range"))
+		if d == m then continue 'reached'
+		let of = try published.get(d) otherwise panic("published: index out of range")
+		addPublished(names.key, digest: of.outline)
+		addPublished(names.key, digest: of.outward)
+		addSeenSource(names.key, p: p, m: m, d: d, source: of.source)
 	end 'reached'
 end 'addReach'
 
-// addSourceDigest adds source to h, or a mark of its own where the module's parse made no digest: a
-// compile that starts from modules parsed already (runStages from a later stage) has none.
-function addSourceDigest(mutates h table.Hasher, source table.Digest)
-	if source.equals(table.Digest.none()) 'unparsed'
-		h.addText(unparsedSourceMark)
+// addPublished adds digest to h, or a mark of its own where the module published none: a module that the compile keeps, and a
+// compile that starts from modules parsed already (runStages from a later stage), have none.
+function addPublished(mutates h table.Hasher, digest table.Digest)
+	if digest.equals(table.Digest.none()) 'unpublished'
+		h.addText(unpublishedMark)
 		return
-	end 'unparsed'
-	h.addDigest(source)
-end 'addSourceDigest'
+	end 'unpublished'
+	h.addDigest(digest)
+end 'addPublished'
 
-let unparsedSourceMark = "unparsed"
+let unpublishedMark = "unpublished"
 
 // CheckedFile is the places of the records of the checked state that the order found under a module's checked key, which the
 // module's bodies read and load, on the module's own core; FoundChecked is it, or none.
@@ -2448,6 +2518,7 @@ end 'readChecked'
 // and load (restoreChecked): the order, which every module waits on, reads none of the states' bytes but where a copy forward is
 // due (staleCopies), which it makes here, so that no trim of another compile can take the state before the bodies read it.
 function findChecked(setup CacheSetup, name CacheName) returns FoundChecked
+	if name.isNone() then return FoundChecked.none
 	let at = setup.index.locatorsOf(SealedKind.checked, key: name.key)
 	if at.isEmpty() then return FoundChecked.none
 	if staleCopies(at, now: setup.now) then _ = readChecked(setup, name: name)
@@ -2458,6 +2529,17 @@ end 'findChecked'
 function writeChecked(setup CacheSetup, name CacheName, payload ByteArray)
 	setup.put(SealedKind.checked, key: name.key, contents: payload)
 end 'writeChecked'
+
+// holdPlaces stops the compile where what of the module at path, which held judged, holds a place that an edit of a body of another
+// module moves: a fault of the compiler, since what is kept of it would name something else by that place.
+function holdPlaces(held ast.HeldPlaces, path String, what String)
+	if held.faults.isEmpty() then return
+	var said = ast.StringList.create(0)
+	for fault in held.faults 'faults'
+		said.push("{fault.text()}, of slot {fault.slot}, {fault.times} times")
+	end 'faults'
+	panic("driver: the {what} of module '{path}' is kept past the bodies of the modules that it reaches, and {said.joined(separator: "; ")}")
+end 'holdPlaces'
 
 // CheckedParts are what the stages of a module after its constants made, as its lower left them, taken where its inline ends:
 // its home's parts, what its check ended with, its leaves, facts and code, and where the module is, which names it in a fault.
@@ -2473,31 +2555,35 @@ type CheckedParts
 	var references as frozen with check.ModuleReferences
 	var code as frozen with ir.IrFunctionList
 	var path as String
+	// held judges the places of the parts, by the types that the home holds as its lower left them.
+	var held as ast.HeldPlaces
 
 	static function of(work ModuleWork, reads ast.TypeTable) returns CheckedParts
-		return CheckedParts{later: ast.ModuleLater.of(work.home, basis: work.basis, reads: reads), checked: work.checked.clone(), leaves: share(work.leaves), effects: share(work.effects), references: share(work.references), code: share(work.inlineSource), path: work.home.path()}
+		return CheckedParts{later: ast.ModuleLater.of(work.home, basis: work.basis, reads: reads), checked: work.checked.clone(), leaves: share(work.leaves), effects: share(work.effects), references: share(work.references), code: share(work.inlineSource), path: work.home.path(), held: ast.HeldPlaces.writing(work.home, reads: reads)}
 	end 'of'
 end 'CheckedParts'
 
 // checkedState is the checked state of parts: its leaves and the bodies another module may copy with their code; any other
-// function of its code is kept as the place it holds, since what reads the code of a module it names reads those alone.
-function checkedState(parts CheckedParts) returns ByteArray
+// function of its code is kept as the place it holds, since what reads the code of a module it names reads those alone. Last are
+// the types it names that only the later lists of other modules hold (ast.storeAdopted).
+function checkedState(mutates held ast.HeldPlaces, parts CheckedParts) returns ByteArray
 	var w = table.CacheWriter.new()
-	ast.storeModuleLater(w, v: parts.later)
-	check.storeModuleChecked(w, v: parts.checked)
+	ast.storeModuleLater(w, held: held, v: parts.later)
+	check.storeModuleChecked(w, held: held, v: parts.checked)
 	opt.storeLeaves(w, v: parts.leaves)
-	opt.storeModuleEffects(w, v: parts.effects)
-	check.storeModuleReferences(w, v: parts.references)
+	opt.storeModuleEffects(w, held: held, v: parts.effects)
+	check.storeModuleReferences(w, held: held, v: parts.references)
 	w.word64(parts.code.count() as Word64)
 	for i in 0 upto parts.code.count() 'functions'
-		if parts.leaves.holds(parts.code.get(i).decl) or parts.leaves.holdsSharedBody(parts.code.get(i).decl) 'leaf'
+		if parts.leaves.sharesLeaf(parts.code.get(i).decl) or parts.leaves.sharesBody(parts.code.get(i).decl) 'leaf'
 			w.flag(true)
-			ir.storeIrFunction(w, v: parts.code.get(i))
+			ir.storeIrFunction(w, held: held, v: parts.code.get(i))
 		end 'leaf' else 'other'
 			w.flag(false)
 			w.word64(parts.code.get(i).decl as Word64)
 		end 'other'
 	end 'functions'
+	ast.storeAdopted(w, held: held)
 	return w.finish()
 end 'checkedState'
 
@@ -2555,6 +2641,7 @@ function restoreChecked(mutates work ModuleWork) returns bool
 			code.push(ir.IrFunction.new(decl, name: "", paramCount: 0 as Count))
 		end 'other'
 	end 'functions'
+	work.home.holdShapes(ast.loadAdopted(r))
 	if r.broken or not r.atEnd() then panic("driver: the build cache's entry {path} holds the bytes it was written with and does not load as a checked state")
 	references.module = work.home.module
 	work.restored = Restored.make(checked, code: code, leaves: leaves, effects: effects, references: references)
@@ -2563,12 +2650,15 @@ end 'restoreChecked'
 
 // keepChecked keeps the checked state of parts under name, and is whether it wrote it; where the compile verifies the cache, a
 // state found under that name is held to: a difference is a fault of the key, which leaves out something the state is made from.
-function keepChecked(c Compile, name CacheName, parts CheckedParts) returns bool
-	let state = checkedState(parts)
+function keepChecked(c Compile, name CacheName, consumes parts CheckedParts) returns bool
+	var taken = parts
+	var held = exchange(taken.held, value: ast.HeldPlaces.untyped(diag.stdlibID))
+	let state = checkedState(held, parts: taken)
+	holdPlaces(held, path: taken.path, what: "checked state")
 	if c.cache.verifies 'verify'
 		let found = readChecked(c.cache, name: name)
 		match found 'found'
-			some(file) then holdToChecked(file, state: state, path: parts.path)
+			some(file) then holdToChecked(file, state: state, path: taken.path)
 			none then break
 		end 'found'
 		if found.isSome() then return false

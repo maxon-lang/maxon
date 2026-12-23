@@ -76,13 +76,15 @@ end 'remadeText'
 // effectBytes and referenceBytes are the facts of one module as the build cache writes them, which hold no handle.
 function effectBytes(facts opt.ModuleEffects) returns ByteArray
 	var w = table.CacheWriter.new()
-	opt.storeModuleEffects(w, v: facts)
+	var held = ast.HeldPlaces.untyped(facts.module)
+	opt.storeModuleEffects(w, held: held, v: facts)
 	return w.finish()
 end 'effectBytes'
 
 function referenceBytes(facts check.ModuleReferences) returns ByteArray
 	var w = table.CacheWriter.new()
-	check.storeModuleReferences(w, v: facts)
+	var held = ast.HeldPlaces.untyped(facts.module)
+	check.storeModuleReferences(w, held: held, v: facts)
 	return w.finish()
 end 'referenceBytes'
 
@@ -386,3 +388,11 @@ test 'a module that names a changed one on the first target alone is remade with
 	requireFirstNames("first-call", pick: boxSource(), first: "return pick.Box.make().held\n")
 	requireFirstNames("first-type", pick: onLinux("export typealias Few = int(0 to 5)\n", other: "export typealias Few = int(0 to 9)\n"), first: "let n = 1 as pick.Few\nreturn n as Count\n")
 end 'a module that names a changed one on the first target alone is remade without it'
+
+// The private body of pick composes a shape of seven parts for the first target alone, and mid, which that target checked, names it.
+test 'a module kept for a later target that names a shape which a private body composes for the first target alone finds it for that one too'
+	let hidden = onLinux("return n\n", other: "let t = (n, n, n, n, n, n, n)\nreturn t.3\n")
+	let pick = "function hidden(n Count) returns Count\n{indented(hidden)}end 'hidden'\n\nexport function word() returns Count\n\treturn hidden(1)\nend 'word'\n"
+	let mid = "export function many(consumes x T, n Count) uses T returns Count where T implements Droppable\n\tlet t = (x, n, n, n, pick.word(), n, n)\n\tlet s = (n, n, n, n, pick.word(), n, n)\n\treturn try t.4 + s.4 otherwise n\nend 'many'\n"
+	requireLater("shape", files: [LaterFile.of("pick", text: pick), LaterFile.of("mid", text: mid), LaterFile.of("top", text: topSource().replace("pick.word()", with: "mid.many(2, n: 3)")), LaterFile.of("", text: printing("top.shown()"))], remade: "x64-linux: pick, top", codes: noCodes())
+end 'a module kept for a later target that names a shape which a private body composes for the first target alone finds it for that one too'

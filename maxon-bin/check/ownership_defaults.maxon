@@ -38,9 +38,9 @@ type OmittedValue
 	var unsound as bool
 	var count as Count
 
-	// ofParameter is the value of the parameter spec of a call of the function home declares.
-	static function ofParameter(spec ast.ParamSpec, home diag.ModuleID, unsound bool, count Count) returns Self
-		let expr = spec.defaultExpr if spec.callerLocation == ast.CallerLocation.none else 0 as ast.NodeID
+	// ofParameter is the value of the parameter spec, whose default is written, of a call of the function home declares.
+	static function ofParameter(spec ast.ParamSpec, written ast.NodeID, home diag.ModuleID, unsound bool, count Count) returns Self
+		let expr = written if spec.callerLocation == ast.CallerLocation.none else 0 as ast.NodeID
 		return Self{home: home, expr: expr, ty: spec.ty, conv: spec.conv, unsound: unsound, count: count}
 	end 'ofParameter'
 
@@ -56,10 +56,10 @@ function omittedValue(o Ownership, p ast.Project, mutates ms ast.ModuleState, si
 	let info = ownCall(o, node: site).clone()
 	let spec = info.paramSpecAt(place)
 	// A call through an interface names no function: its requirement declares no default that a check judged, as one is refused (E2015).
-	if info.fn == ast.noFunc then return OmittedValue.ofParameter(spec, home: o.c.modID, unsound: true, count: info.ordered.count())
+	if info.fn == ast.noFunc then return OmittedValue.ofParameter(spec, written: 0 as ast.NodeID, home: o.c.modID, unsound: true, count: info.ordered.count())
 	let home = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.fn).module
 	let unsound = home == o.c.modID and o.c.typing.unsoundBodies.has(ast.funcOrigin(ms.funcs, funcReads: p.funcs, f: info.fn) as Count)
-	return OmittedValue.ofParameter(spec, home: home, unsound: unsound, count: info.ordered.count())
+	return OmittedValue.ofParameter(spec, written: ast.defaultOf(ms.funcs, funcReads: p.funcs, f: info.fn, place: place), home: home, unsound: unsound, count: info.ordered.count())
 end 'omittedValue'
 
 // omittedField is omittedValue of the field at place of the record literal lit, which owns the value.
@@ -98,7 +98,7 @@ end 'defaultName'
 // can keep it.
 function defaultKeeps(o Ownership, p ast.Project, mutates ms ast.ModuleState, site ast.NodeID, place Count) returns ast.DefaultKeeps
 	let omitted = omittedValue(o, p: p, ms: ms, site: site, place: place)
-	let published = o.c.typing.defaultKeeps.copied(omitted.expr as Count) if omitted.home == o.c.modID else p.typingAt(ast.modIndex(omitted.home)).defaultKeeps.copied(omitted.expr as Count)
+	let published = o.c.typing.facts.defaultKeeps.copied(omitted.expr as Count) if omitted.home == o.c.modID else p.typingAt(ast.modIndex(omitted.home)).facts.defaultKeeps.copied(omitted.expr as Count)
 	if not published.isSome() then panic("check: module {omitted.home} published nothing that a binding keeps of {defaultName(o, p: p, ms: ms, site: site, place: place)}")
 	return published.unwrap()
 end 'defaultKeeps'
@@ -115,10 +115,11 @@ function judgedDefault(mutates o Ownership, p ast.Project, mutates ms ast.Module
 	let judging = exchange(o.judging, value: true)
 	let judged = exchange(o.judged, value: ast.KeptValues.none())
 	var made = ast.DefaultLends.lasting()
-	var keeps = ast.DefaultKeeps.none()
+	var place = ast.KeptValues.none()
+	var borrows = ast.KeptValues.none()
 	// A scalar's word is its value, which a box of it holds: nothing lies in its place.
-	if ast.lendsPlace(ms.types, reads: p.types, t: ownType(o, node: e)) then made.place = lentLife(o, p: p, ms: ms, e: e, borrows: false, keeps: keeps.place)
-	if holdsBorrowOf(o, p: p, ms: ms, t: ownType(o, node: e)) then made.borrows = lentLife(o, p: p, ms: ms, e: e, borrows: true, keeps: keeps.borrows)
+	if ast.lendsPlace(ms.types, reads: p.types, t: ownType(o, node: e)) then made.place = lentLife(o, p: p, ms: ms, e: e, borrows: false, keeps: place)
+	if holdsBorrowOf(o, p: p, ms: ms, t: ownType(o, node: e)) then made.borrows = lentLife(o, p: p, ms: ms, e: e, borrows: true, keeps: borrows)
 	// A default names no local of a function, so what it lies in or borrows is a hold of its own.
 	made.held = lentPaths(o, p: p, ms: ms, e: e).count() > 0
 	made.capturesNothing = capturesNothing(o, p: p, ms: ms, e: e)
@@ -126,9 +127,9 @@ function judgedDefault(mutates o Ownership, p ast.Project, mutates ms ast.Module
 	o.judging = judging
 	o.judged = judged
 	o.c.typing.facts.defaultLends.insert(e as Count, value: made.clone())
-	keeps.placeHoldsBorrows = holdsValues(o, p: p, ms: ms, held: keeps.place, values: keeps.borrows)
-	keeps.borrowsHoldPlace = holdsValues(o, p: p, ms: ms, held: keeps.borrows, values: keeps.place)
-	o.c.typing.defaultKeeps.insert(e as Count, value: keeps)
+	let placeHoldsBorrows = holdsValues(o, p: p, ms: ms, held: place, values: borrows)
+	let borrowsHoldPlace = holdsValues(o, p: p, ms: ms, held: borrows, values: place)
+	o.c.typing.facts.defaultKeeps.insert(e as Count, value: ast.DefaultKeeps.make(ast.KeptPlaces.of(place, root: e), borrows: ast.KeptPlaces.of(borrows, root: e), placeHoldsBorrows: placeHoldsBorrows, borrowsHoldPlace: borrowsHoldPlace))
 	return made
 end 'judgedDefault'
 
