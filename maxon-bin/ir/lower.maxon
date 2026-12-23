@@ -11,7 +11,7 @@ function begin(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, fn 
 	l.b.keepsSpans = p.keepsSpans
 	l.b.start(fn, name: name, paramCount: paramCount)
 	l.b.f.takesArea = ast.takesResultArea(ms.types, reads: p.types, result: result, t: given)
-	l.b.f.lendsResult = result == ast.ResultConv.resultBorrowed and (l.lentElements > 0 or not ast.lendsByAddress(p, typing: p.typingAt(l.mi), module: l.module, ft: ms.funcs, funcReads: p.funcs, f: fn))
+	l.b.f.lendsResult = result == ast.ResultConv.resultBorrowed and not ast.lendsByAddress(p, typing: p.typingAt(l.mi), module: l.module, ft: ms.funcs, funcReads: p.funcs, f: fn)
 	l.fn = fn
 	l.origin = ast.funcOrigin(ms.funcs, funcReads: p.funcs, f: fn)
 	l.fnModule = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).module
@@ -810,12 +810,6 @@ end 'lowerReturned'
 
 // returnValue returns value, which the return s gives (lowerReturned), from the function.
 function returnValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, value ast.NodeID)
-	if l.lentElements > 0 'lentTuple'
-		let area = lentTuple(l, p: p, ms: ms, value: value)
-		leaveReturn(l, p: p, ms: ms, value: Option.some(area), storeSlot: true)
-		l.cur = l.b.newBlock()
-		return
-	end 'lentTuple'
 	var v = noReg
 	if ast.lendsByAddress(p, typing: p.typingAt(l.mi), module: l.module, ft: ms.funcs, funcReads: p.funcs, f: l.fn) 'changing'
 		// A place lent to be changed is the address of its word, in 'self' (check.requireLentToChange), or for a value held
@@ -831,7 +825,9 @@ function returnValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleStat
 			heldInline(_) gives panic("ir: a variable that holds words of its own or a byte of a buffer")
 			heldPacked gives panic("ir: a variable that holds words of its own or a byte of a buffer")
 		end 'holding'
-	end 'changing' else if l.resultWords > 0 'inPlace'
+	end 'changing' else if l.lentElements > 0 'lentTuple'
+		v = lentTuple(l, p: p, ms: ms, value: value)
+	end 'lentTuple' else if l.resultWords > 0 'inPlace'
 		returnPlaced(l, p: p, ms: ms, s: s, value: value)
 		return
 	end 'inPlace' else 'some'
@@ -1536,7 +1532,7 @@ function protocolCall(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 	// A protocol call takes the value of what it is lent, which the call may give by address: the table gives it in the form of
 	// the requirement, whatever method it runs (witnessTable), and a direct call in the form of the method.
 	var place = noReg
-	if dst != noReg and resultTy != ast.noType and lendsAsAddress(p, ms: ms, target: info.method if dispatched else target, t: given) then place = newReg(l, kind: IrKind.kindScalar)
+	if dst != noReg and resultTy != ast.noType and lendsByAddressIn(p, ms: ms, f: info.method if dispatched else target) then place = newReg(l, kind: IrKind.kindScalar)
 	let result = dst if place == noReg else place
 	fillPlaces(l, mark: places)
 	if dispatched 'table'

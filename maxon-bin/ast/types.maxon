@@ -4603,9 +4603,10 @@ export function rangeTypeName(inclusive bool) returns String
 end 'rangeTypeName'
 
 // lentTupleElements is how many elements the tuple has that a function lends whose result is result, of the type t, 0 for one
-// that lends no tuple. A tuple it lends is a box of borrows laid out as the tuple's own box, in the caller's frame: the caller
-// passes its address after the parameters, and the function writes the borrows there and returns it (docs/SUBSET.md,
-// "Tuples"). An instance has its types substituted, so every call of it and its own body read the same layout.
+// that lends no tuple. The caller passes the address of a box in its frame after the parameters. The function writes the
+// borrows there and returns that address unless it lends a place by address (lendsByAddress), in which case it returns
+// the place's address and leaves the box unwritten. An instance has its types substituted, so every call of it and its
+// own body read the same layout.
 export function lentTupleElements(tt TypeSlot, reads TypeTable, result ResultConv, t TypeID) returns Count
 	if result != ResultConv.resultBorrowed or not isTupleType(tt, reads: reads, t: t) then return 0
 	return typeEntry(tt, reads: reads, t: t).typeArgs.count()
@@ -4850,15 +4851,13 @@ export function awaitedLend(typing Typing, at NodeID) returns NodeID
 	return typing.awaitedLends.getOr(at as Count, fallback: 0 as NodeID)
 end 'awaitedLend'
 
-// lendsToChange is whether a function of a result convention and a receiver convention lends a place that the caller may
-// change: one that returns a borrowed place and takes `mutates self`, as Hylo's inout accessor does. Any other borrowed
-// result is a place to be read.
+// lendsToChange is whether the signature alone says that the function lends a place to be changed. A method with a let
+// receiver may also lend a place with its caller's access to the receiver (lendsByAddress).
 export function lendsToChange(result ResultConv, selfConv Convention) returns bool
 	return result == ResultConv.resultBorrowed and selfConv == Convention.convMutates
 end 'lendsToChange'
 
-// lendsTupleToChange is whether a function whose result is of the type t would lend a tuple to be changed, which none may: a
-// tuple is lent as a box of borrows, so a write through it reaches no place.
+// lendsTupleToChange is whether a method with a mutates receiver declares a borrowed tuple result, which is forbidden.
 export function lendsTupleToChange(tt TypeSlot, reads TypeTable, result ResultConv, selfConv Convention, t TypeID) returns bool
 	return lendsToChange(result, selfConv: selfConv) and lentTupleElements(tt, reads: reads, result: result, t: t) > 0
 end 'lendsTupleToChange'

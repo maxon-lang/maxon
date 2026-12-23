@@ -159,11 +159,10 @@ function witnessTableHolding(p ast.Project, mutates ms ast.ModuleState, module d
 			none then return Option.none
 		end 'method'
 		// A call through the table cannot know which method it runs, so the table holds what gives the requirement's form.
-		let given = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).retTy
 		let asked = lendsByAddressIn(p, ms: ms, f: reqs.get(i).sig)
-		if lendsAsAddress(p, ms: ms, target: method, t: given) 'address'
+		if lendsByAddressIn(p, ms: ms, f: method) 'address'
 			if not asked then method = ast.loadStub(p, ft: ms.funcs, funcReads: p.funcs, tt: ms.types, reads: p.types, method: method, owner: concrete)
-		end 'address' else if asked and not ast.isTupleType(ms.types, reads: p.types, t: given) 'value'
+		end 'address' else if asked 'value'
 			panic("lower: '{name}' gives a value where its requirement lends a place to be changed (check.meetsResult)")
 		end 'value'
 		methods.push(method)
@@ -413,13 +412,6 @@ function interfaceOfReceiver(p ast.Project, mutates ms ast.ModuleState, t ast.Ty
 	return ast.noType
 end 'interfaceOfReceiver'
 
-// lendsAsAddress is whether a call of target, whose result is of the type t at its instance, is given the address of the
-// place target lends: as lendsByAddressIn says, but for a tuple, whose elements' borrows go in a frame area of the caller's
-// whatever the generic it is an instance of lends.
-function lendsAsAddress(p ast.Project, ms ast.ModuleState, target ast.FuncID, t ast.TypeID) returns bool
-	return lendsByAddressIn(p, ms: ms, f: target) and not ast.isTupleType(ms.types, reads: p.types, t: t)
-end 'lendsAsAddress'
-
 // lentValueAt is the value, as a borrow, at addr, the address that a function gave of a place of the type t that it lends.
 // Of a value held in place the address is the value.
 function lentValueAt(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, addr Reg, t ast.TypeID) returns Reg
@@ -485,6 +477,7 @@ function lowerAdapterStub(p ast.Project, mutates ms ast.ModuleState, fn ast.Func
 	end 'same' else if loads 'load'
 		// Only after the failure is passed on: a method that failed gave no address.
 		result = lentValueAt(l, p: p, ms: ms, addr: v, t: stub.retTy)
+		if l.lentElements > 0 then result = placedResult(l, p: p, ms: ms, v: result, t: stub.retTy)
 	end 'load' else 'box'
 		let made = widenedTable(p, ms: ms, stub: stub)
 		let checked = checkedTable(l, p: p, ms: ms, t: made)
