@@ -3259,6 +3259,9 @@ maxon's surface, on the green threads of the runtime (see "Green threads" in COM
     array given to a `let` view parameter is lent as a whole view. A temporary array given there belongs to the
     coroutine (`content: bytes.clone()`), which drops the array after the call and at a cancel before the start. A result
     that holds a borrow stays `E2015`;
+  - a view is words in the frame that starts the coroutine, which gets a copy of those it reads out of a record, so a promise whose
+    call was given one at a `let` parameter is tied also where the view borrows a constant (`E3212`). A `consumes` parameter
+    takes a view in a box that the coroutine owns;
   - a local `var` or a `mutates` parameter, or a field of one, passed to a `mutates` parameter is lent to be changed
     until the await: any use is `E3102`, maxon's message. A parameter is lent as maxon lends a parameter's cell: its
     promise is tied, so it is awaited before the function returns, while the function's caller still lends it the

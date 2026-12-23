@@ -853,7 +853,8 @@ it, so its first build with this release reports none of the changes below. `max
   makes a program that runs the scheduler write the state of its processors, threads and green threads, and exit with 2.
 - **`h.isStopRequested()`** says, without waiting, whether a service was asked to stop, so a long message can end early.
 - **`PendingView.age(i)`** gives a shedding policy how long a queued message has waited.
-- **An `async` call takes a view**, such as a slice of an array. What the view borrows is lent until the `await`.
+- **An `async` call takes a view**, such as a slice of an array. What the view borrows is lent until the `await`. The promise
+  of a call that takes one at a `let` parameter stays in the scope that starts it (`E3212`).
 - **Values that cannot be dropped cross interface handles.** A `File` or another such value is sent through `I.handle`, and
   a failed send gives it back.
 - **The types a service makes can be named**, such as `Worker.work.awaitError` and, for a generic service,
@@ -929,6 +930,8 @@ it, so its first build with this release reports none of the changes below. `max
 
 ### Fixed
 
+- A slice or other view read from a field of a temporary (`labelled(tags).seen`) read freed memory where a conditional, a `match`
+  or the fallback of a `try` gave it.
 - At a stop in optimized code, the debugger's `locals` and `print` now read the locals of an inlined function, and show an array's
   current elements inside a loop that keeps them in registers.
 - A build from the build cache could accept a program that `maxon check` refuses, as when an edit in one module stopped a

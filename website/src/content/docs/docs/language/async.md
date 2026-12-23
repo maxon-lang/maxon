@@ -214,7 +214,9 @@ error E3212: this exit leaves 'p' neither awaited nor cancelled, and the corouti
 ```
 
 So every coroutine ends before the frames that lent it anything do. A call that lends nothing, one given only scalars
-and values it consumes, gives an untied promise, which may be returned and stored.
+and values it consumes, gives an untied promise, which may be returned and stored. A view, such as a slice, given to a `let` parameter ties the
+promise whatever it borrows, a constant too, since its words lie in the function that starts the coroutine: give the coroutine an array of its own,
+`.toArray()`, to hand the promise on.
 
 ## Promises in Collections and Fields
 

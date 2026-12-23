@@ -1,0 +1,159 @@
+// A view read from a field of a value that the statement makes and drops keeps its own words where a branch gives it, a conditional,
+// a match and either side of a try, and where an async call is given it: the record that held them ends first.
+// unsupported-targets: wasm32-wasi
+//> conditional 2 5
+//> bound 2 5
+//> match 2 5
+//> fallback 2 2
+//> tried 2 5
+//> nested 2 5 8
+//> record 2 5
+//> returned 2 5
+//> started 2
+//> started by a branch 2 5
+//> started in a loop 2 2 2
+//> cancelled
+//> handed on 7
+//> of a default 7
+//> owned 7 2 7 7
+typealias Tag = int(0 to 1000000)
+
+typealias Tags = Array with Tag
+
+typealias TagsView = ArrayView with Tag
+
+let fixed = [6, 7, 8] as Tags
+
+enum Missing implements Error
+	odd
+end 'Missing'
+
+type Labelled
+	let label as String
+	let seen as TagsView
+
+	static function make(consumes label String, seen TagsView) returns Self
+		return Self{label: label, seen: seen}
+	end 'make'
+end 'Labelled'
+
+function part(tags Tags) returns TagsView
+	return try tags.slice(0, endIndex: 2) otherwise panic("the run lies in the array")
+end 'part'
+
+function labelled(tags Tags) returns Labelled
+	return Labelled.make("n{tags.count()}", seen: part(tags))
+end 'labelled'
+
+function found(tags Tags, ok bool) returns Labelled throws Missing
+	if not ok then throw Missing.odd
+	return labelled(tags)
+end 'found'
+
+function second(seen TagsView) returns Tag
+	return try seen.get(1) otherwise panic("a view of two")
+end 'second'
+
+function later(seen TagsView) returns Tag
+	sleep(1)
+	return second(seen)
+end 'later'
+
+function returned(tags Tags, more Tags, first bool) returns TagsView
+	return labelled(tags).seen if first else labelled(more).seen
+end 'returned'
+
+function orFixed(seen TagsView = labelled(fixed).seen) returns Tag
+	sleep(1)
+	return second(seen)
+end 'orFixed'
+
+function owned(consumes seen TagsView) returns Tag
+	sleep(1)
+	return second(seen)
+end 'owned'
+
+// A view that the coroutine owns lies in a box of its own, so this promise may leave the frame.
+function ownedHandedOn() returns Promise with Tag
+	return async owned(part(fixed))
+end 'ownedHandedOn'
+
+function handedOn() returns Promise with Tag
+	return async later(part(fixed).toArray())
+end 'handedOn'
+
+function branches(tags Tags, more Tags, last Tags)
+	print("conditional")
+	for first in [true, false] 'conditional'
+		print(" {second(labelled(tags).seen if first else labelled(more).seen)}")
+	end 'conditional'
+	print("\nbound")
+	for first in [true, false] 'bound'
+		let seen = labelled(tags).seen if first else part(more)
+		print(" {second(seen)}")
+	end 'bound'
+	print("\nmatch")
+	for n in 1 to 2 'match'
+		let seen = match n 'which'
+			1 gives labelled(tags).seen
+			default gives labelled(more).seen
+		end 'which'
+		print(" {second(seen)}")
+	end 'match'
+	print("\nfallback")
+	for ok in [true, false] 'fallback'
+		let seen = try found(tags, ok: ok).seen otherwise labelled(tags).seen
+		print(" {second(seen)}")
+	end 'fallback'
+	print("\ntried")
+	for ok in [true, false] 'tried'
+		print(" {second(try found(tags, ok: ok).seen otherwise labelled(more).seen)}")
+	end 'tried'
+	print("\nnested")
+	for n in 1 to 3 'nested'
+		print(" {second(labelled(tags).seen if n == 1 else (labelled(more).seen if n == 2 else labelled(last).seen))}")
+	end 'nested'
+	print("\nrecord")
+	for first in [true, false] 'record'
+		let held = Labelled.make("of a branch", seen: labelled(tags).seen if first else labelled(more).seen)
+		print(" {second(held.seen)}")
+	end 'record'
+	print("\nreturned {second(returned(tags, more: more, first: true))} {second(returned(tags, more: more, first: false))}\n")
+end 'branches'
+
+function starts(mutates tags Tags, more Tags)
+	let p1 = async later(labelled(tags).seen)
+	print("started {await p1}\n")
+	print("started by a branch")
+	for first in [true, false] 'branch'
+		let p2 = async later(labelled(tags).seen if first else labelled(more).seen)
+		print(" {await p2}")
+	end 'branch'
+	print("\nstarted in a loop")
+	for _ in 0 upto 3 'passes'
+		let p3 = async later(labelled(tags).seen)
+		print(" {await p3}")
+	end 'passes'
+	let p4 = async later(labelled(tags).seen)
+	p4.cancel()
+	let p5 = async later(labelled(tags).seen)
+	sleep(5)
+	p5.cancel()
+	tags.push(4)
+	print("\ncancelled\n")
+	print("handed on {await handedOn()}\n")
+	let p6 = async orFixed()
+	print("of a default {await p6}\n")
+	let p7 = async owned(labelled(fixed).seen)
+	let p8 = async owned(labelled(tags).seen)
+	print("owned {await p7} {await p8} {await ownedHandedOn()} {await async owned(labelled(fixed).seen)}\n")
+end 'starts'
+
+function main() returns ExitCode
+	var tags = Tags from [1, 2, 3]
+	let more = Tags from [4, 5, 6]
+	let last = Tags from [7, 8, 9]
+	branches(tags, more: more, last: last)
+	starts(tags, more: more)
+	return 0
+end 'main'

@@ -1,0 +1,65 @@
+// A view is words in the frame that starts the coroutine, so the promise of an async call that was given one stays there also where
+// the view borrows a constant, which outlives the frame: written, read from a record, given by a branch or left to a default.
+// unsupported-targets: wasm32-wasi
+typealias Tag = int(0 to 1000000)
+
+typealias Tags = Array with Tag
+
+typealias TagsView = ArrayView with Tag
+
+let fixed = [6, 7, 8] as Tags
+
+type Labelled
+	let label as String
+	let seen as TagsView
+
+	static function make(consumes label String, seen TagsView) returns Self
+		return Self{label: label, seen: seen}
+	end 'make'
+end 'Labelled'
+
+function part(tags Tags) returns TagsView
+	return try tags.slice(0, endIndex: 2) otherwise panic("the run lies in the array")
+end 'part'
+
+function later(seen TagsView) returns Count
+	sleep(1)
+	return seen.count()
+end 'later'
+
+function orFixed(seen TagsView = part(fixed)) returns Count
+	sleep(1)
+	return seen.count()
+end 'orFixed'
+
+function returned() returns Promise with Count
+	return async later(part(fixed))
+end 'returned'
+
+function returnedOfRecord() returns Promise with Count
+	return async later(Labelled.make("fixed", seen: part(fixed)).seen)
+end 'returnedOfRecord'
+
+function returnedOfBranch(first bool) returns Promise with Count
+	return async later(part(fixed) if first else part(fixed))
+end 'returnedOfBranch'
+
+function returnedOfDefault() returns Promise with Count
+	return async orFixed()
+end 'returnedOfDefault'
+
+function listed()
+	let promises = [async later(part(fixed))]
+	print("{promises.count()}\n")
+end 'listed'
+
+function main() returns ExitCode
+	listed()
+	return 0
+end 'main'
+
+// expect-error: E3212 at 36:9
+// expect-error: E3212 at 40:9
+// expect-error: E3212 at 44:9
+// expect-error: E3212 at 48:9
+// expect-error: E3212 at 52:18
