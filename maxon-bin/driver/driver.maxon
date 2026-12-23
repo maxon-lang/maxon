@@ -153,8 +153,8 @@ type Options
 	var checkedKeptBefore as Count
 	// entry is the function the program starts in: main, or the target of a project file that a build runs (maxon-bin/projectfile).
 	var entry as ast.ProgramEntry
-	// keepsRunning makes a build return to its caller when it ends, where it would exit at once: a build that a build of a
-	// project file runs before or after it.
+	// keepsRunning makes a build return to its caller when it ends, where it would exit at once: execute's, whose program runs
+	// next, and a build that a build of a project file runs before or after it.
 	var keepsRunning as bool
 	// answersErrors makes a build give its errors back to its caller, located and unprinted (PathBuild.settled), and return to it
 	// where it would exit: the build of a project file's program, whose errors are a refusal of its resolution.
@@ -278,6 +278,11 @@ type Options
 		return projectfile.ProgramStreams.forwarded(programInput())
 	end 'forwardedStreams'
 
+	// deliveryTo is what a compile with these options places at output.
+	function deliveryTo(output String) returns ast.Delivery
+		return ast.Delivery.of(output, debugInfo: debugInfo, mapsSymbols: emitMap)
+	end 'deliveryTo'
+
 	// programInput is the standard input of a program the command runs as though it had been started by name: the compiler's
 	// own, unless that carries the order.
 	function programInput() returns projectfile.ProgramInput
@@ -296,14 +301,14 @@ type Options
 
 	// buildsFor makes these the options of the programs that command builds: a runner and execute build theirs to run them
 	// themselves (buildsToRun); build and run deliver theirs, whatever they then run, and no other command runs what it builds.
-	// Build, run and test write the debug info of the program they build unless asked for none (--no-debug-info), and any other
-	// command only where asked for it (--debug-info, which corpus takes); a WebAssembly program has none. They take the build
-	// cache where the command's row of the roster says (usesCache). Only build delivers its program (deliversBuild).
+	// Build, run, execute and test write the debug info of the program they build unless asked for none (--no-debug-info), and
+	// any other command only where asked for it (--debug-info, which corpus takes); a WebAssembly program has none. They take
+	// the build cache where the command's row of the roster says (usesCache). Only build delivers its program (deliversBuild).
 	function buildsFor(mutates self, command String, asked DebugInfoAsk)
 		usesCache = commandline.takesBuildCache(command)
 		deliversBuild = command == commandline.buildCommandName
 		let writes = match asked 'asked'
-			unsaid gives command == commandline.buildCommandName or command == commandline.runCommandName or command == commandline.testCommandName
+			unsaid gives command == commandline.buildCommandName or command == commandline.runCommandName or command == commandline.executeCommandName or command == commandline.testCommandName
 			wanted gives true
 			unwanted gives false
 		end 'asked'
@@ -512,7 +517,7 @@ export function run(args Array with String, scratches scratch.Registry.handle, s
 		end 'refused'
 	end 'metrics'
 	// A worker says nothing that its run has said.
-	if options.usesCache and not options.worker.isSome() then warnOfUnmadeCache()
+	if commandline.warnsOfUnmadeCache(command) and not options.worker.isSome() then warnOfUnmadeCache()
 	if not options.ordered then return dispatched(command, rest: rest, words: words, positionals: positionals, output: output, options: options)
 	if readsInputAsData(command) then toolchild.exitOnOrder(options.scratches, endedCode: dispatched(command, rest: rest, words: words, positionals: positionals, output: output, options: options))
 	let watch = toolchild.watchOrder(options.scratches)
@@ -728,15 +733,15 @@ function describedAfterRunner(request projectfile.RunRequest, options Options, s
 	runnerOptions.keepsRunning = true
 	runnerOptions.answersErrors = true
 	runnerOptions.usesCache = options.usesCache
-	scratch.registered(options.scratches, path: runner)
+	let temporary = TemporaryExecutable.registered(options.scratches, exe: runner, options: runnerOptions)
 	var built as PathBuild
 	match consumes buildPath(request.manifest, output: runner, options: runnerOptions, hold: hold) 'built'
 		built(ended) then built = ended
-		stopped then return stoppedWithout(options.scratches, runner: runner)
+		stopped then return stoppedWithout(temporary)
 	end 'built'
 	var next as projectfile.Step
 	if built.code != 0 'unbuilt'
-		removeTemporaryExecutable(options.scratches, exe: runner)
+		temporary.remove()
 		next = projectfile.unbuiltRunner(request, diagnostics: exchange(built.errors, value: diag.ErrorList.create(0)))
 	end 'unbuilt' else 'built'
 		match hold 'hold'
@@ -744,14 +749,14 @@ function describedAfterRunner(request projectfile.RunRequest, options Options, s
 			none then break 'hold'
 		end 'hold'
 		next = projectfile.stepAfterRun(request, runner: runner, streams: streams)
-		scratch.withdrawn(options.scratches, path: runner)
+		temporary.withdraw()
 	end 'built'
 	return describedThroughSteps(next, options: options, streams: streams, hold: hold)
 end 'describedAfterRunner'
 
-// stoppedWithout is the end of a build that hold stopped while it compiled the runner, once runner is removed.
-function stoppedWithout(scratches scratch.Registry.handle, runner String) returns StepsEnd
-	removeTemporaryExecutable(scratches, exe: runner)
+// stoppedWithout is the end of a build that hold stopped while it compiled the runner, once temporary, the runner, is removed.
+function stoppedWithout(temporary TemporaryExecutable) returns StepsEnd
+	temporary.remove()
 	return StepsEnd.stopped
 end 'stoppedWithout'
 
@@ -907,19 +912,56 @@ function executeProgram(path String, arguments StringArray, options Options) ret
 		none then break
 	end 'refused'
 	let exe = try temporaryExecutable(path, suffix: executableExtension(options.target), command: commandline.executeCommandName)
-	scratch.registered(options.scratches, path: exe)
-	var code = compilePath(path, output: exe, options: options)
-	if code == 0 then code = exitOf(projectfile.forwarded(exe, arguments: arguments, input: options.programInput()))
-	removeTemporaryExecutable(options.scratches, exe: exe)
+	let temporary = TemporaryExecutable.registered(options.scratches, exe: exe, options: options)
+	var building = options.clone()
+	building.keepsRunning = true
+	var code = buildPath(path, output: exe, options: building, hold: Option.none).unstopped().code
+	if code == 0 'compiled'
+		let ran = projectfile.forwarded(exe, arguments: arguments, input: options.programInput())
+		// An order ends the program too, and the command says nothing of that end: after one, this waits for the order's exit.
+		scratch.finished(options.scratches)
+		code = exitOf(ran)
+	end 'compiled'
+	temporary.remove()
 	return code
 end 'executeProgram'
 
-// removeTemporaryExecutable removes exe, which scratches holds and then lets go of, whether or not a compile made it.
-function removeTemporaryExecutable(scratches scratch.Registry.handle, exe String)
-	let exePath = try FilePath.from(exe) otherwise panic("driver: the temporary executable {exe} has no path")
-	if project.removeAfterRun(exePath).count() > 0 then panic("driver: cannot delete {exe}")
-	scratch.withdrawn(scratches, path: exe)
-end 'removeTemporaryExecutable'
+// TemporaryExecutable is an executable the compiler builds in its temporary directory to run itself, with what its compile
+// places with it and the staging directory they are placed through, all of which the registry holds from before the compile.
+type TemporaryExecutable
+	var delivery as ast.Delivery
+	var scratches as scratch.Registry.handle
+
+	static function registered(scratches scratch.Registry.handle, exe String, options Options) returns Self
+		let temporary = Self{delivery: options.deliveryTo(exe), scratches: scratches.clone()}
+		for path in temporary.paths() 'paths'
+			scratch.registered(scratches, path: path)
+		end 'paths'
+		return temporary
+	end 'registered'
+
+	// remove removes them, whether or not a compile made them, and lets go of them.
+	function remove()
+		for path in self.paths() 'paths'
+			let at = try FilePath.from(path) otherwise panic("driver: the temporary file {path} has no path")
+			if project.removeAfterRun(at).count() > 0 then panic("driver: cannot delete {path}")
+		end 'paths'
+		self.withdraw()
+	end 'remove'
+
+	// withdraw lets go of them, which their maker has removed.
+	function withdraw()
+		for path in self.paths() 'paths'
+			scratch.withdrawn(scratches, path: path)
+		end 'paths'
+	end 'withdraw'
+
+	function paths() returns ast.StringList
+		var paths = delivery.files()
+		paths.push(delivery.staging().path.clone())
+		return paths
+	end 'paths'
+end 'TemporaryExecutable'
 
 // wordsFrom is the arguments of rest from the index first on.
 function wordsFrom(rest StringArray, first Count) returns StringArray

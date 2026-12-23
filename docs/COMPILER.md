@@ -2170,8 +2170,8 @@ thread's context is `tpidr_el0`.
 ## Pipeline
 
 `maxon-bin/driver/compile.maxon` runs the pipeline for `build`, `execute`, `check`, the interpreter and the test runner as the task graph
-of "The modules phase" (`maxon-bin/driver/graph.maxon`): the `build`, `check`, `lint` and `fix` commands as messages of services, on every core
-(`buildPath` and `driver.coresVerdict`, `maxon-bin/driver/executor.maxon`), and `execute`, the interpreter, the test runner and the tools that read the compile's
+of "The modules phase" (`maxon-bin/driver/graph.maxon`): the `build`, `execute`, `check`, `lint` and `fix` commands as messages of services, on every core
+(`buildPath` and `driver.coresVerdict`, `maxon-bin/driver/executor.maxon`), and the interpreter, the test runner and the tools that read the compile's
 result on one thread (`execute`; the test runner runs many such compiles at once, one per test, as behaviours, and `fix` of spec files and of the corpus runs its checks so on the lanes of its own: see "Tests");
 both make the same executable and the same diagnostics, whatever the number of workers. For one program, target, options and
 command, a build writes the same executable and debug information, and reports the same diagnostics, under every worker count
@@ -2461,10 +2461,10 @@ copy routines make their shapes in a segment of slot 0 of their own.
 
 Two executors run the graph. `execute` (`maxon-bin/driver/graph.maxon`) runs the tasks on one thread, one at a time, in the order
 they were added: stage by stage, and within a stage in the module order (the dependency order from the check on, module order
-for parse, resolve and emit), so every task's inputs have run when it starts; the interpreter, `execute`, the test runner (whose
+for parse, resolve and emit), so every task's inputs have run when it starts; the interpreter, the test runner (whose
 tests run at once, each its own execute) and the tools that read what a compile made (`frontEnd`, `lowerLoaded`) use it, since
 they go on from the compile's result. The `build`,
-`check`, `lint` and `fix` commands run the tasks as messages of services (`maxon-bin/driver/executor.maxon`), on every core; a `lint` or a
+`execute`, `check`, `lint` and `fix` commands run the tasks as messages of services (`maxon-bin/driver/executor.maxon`), on every core; a `lint` or a
 `fix` of programs takes the end of the compile as a verdict (`driver.CompileVerdict`: the errors located in the files, what the compile read
 of the target, the timings it did not yet report, and the state that the checks of later targets keep modules of, see "Later targets"), where a build takes the errors to settle them and a check answers its state. The
 `fix` of spec files and of the corpus runs each check as an `execute` on its own lane, since it runs on lanes already (`driver.CheckLanes`). The compile is
@@ -2991,7 +2991,7 @@ returns 1, which `main` returns. Two other places end the process, both only in 
 once when it is done (`finishCompile`), which the options a host always sets (`keepsRunning`, `answersErrors`) never take, and the
 tool child's ordered exit (`scratch.Registry`), which prints a trace that its write refused and fails a code of success.
 
-`build` and `test <module dir>` keep each module's code unit on disk under a key that holds everything the unit is made from
+`build`, `run`, `execute` and `test <module dir>` keep each module's code unit on disk under a key that holds everything the unit is made from
 (`maxon-bin/driver/cache.maxon`), so that a module whose key did not change is linked from what an earlier compile made. The cache is
 the directory `compilers` of maxon's cache root, which is the first of these whose variable is set and not empty, and the only one
 every read and write of the cache takes (`cacheRoot`): `<MAXON_RUN_CACHE_ROOT>/maxon`, `<USERPROFILE>\.maxon\cache` on Windows and
@@ -3002,17 +3002,18 @@ default such as `/tmp`, which every user of the machine can write. maxon's own c
 commands and its library cache (`build`, `run`, `project`, `library`), so `compilers` collides with none of them, and an entry starts with
 a magic of its own (`maxon module cache entry`) and its key holds the compiler's own identity, so neither compiler takes the other's files. A host where no row's
 variable is set, or whose `compilers` cannot be made in the first root, compiles without the cache, as maxon's library cache does, and `maxon cache` names the variables to set.
-Which commands' programs take the cache is a column of the command roster (`commandline.takesBuildCache`: `build`, `check`, `fix`,
-`lsp`, `qualify`, `rename`, `run`, `selftest` and `test`), which the command's options carry to every compile it makes, a project
+Which commands' programs take the cache is a column of the command roster (`commandline.takesBuildCache`: `build`, `check`, `execute`,
+`fix`, `lsp`, `qualify`, `rename`, `run`, `selftest` and `test`), which the command's options carry to every compile it makes, a project
 file's runners included (`Options.usesCache`); a compile takes the cache only where they do and it makes a program (`withCache`),
 so `check`'s own compile takes none and the runners of the project file it reads do. Where the first root's `compilers` cannot be
-made, a command whose options carry it says so once, as it starts (`warnOfUnmadeCache`), in one line on standard error, `warning: the build cache is off:
+made, a command whose options carry it says so once, as it starts (`warnOfUnmadeCache`; all but `execute`, which says nothing
+of its build: `commandline.warnsOfUnmadeCache`), in one line on standard error, `warning: the build cache is off:
 cannot make <directory> (from <variable>): <reason>`, the reason naming the directory of the path that could not be made: one that is
 there and is not a directory, or one the system did not create. The builds, the record of the project's release and a language
 server's runners that take the directory again in that process find it unmade and say nothing more, and `maxon cache` refuses with
 the same words where a file is at the root or a directory above it.
 `MAXON_RUN_CACHE_ROOT=off`, a value that names no root, compiles without the cache, for the compiler's development (the gate,
-`selfab` and CI's cross-builds set it; `selftouch` and the cache's test name a root of their own). A frozen compiler never reads or writes a build cache: the seed is frozen at an older commit, so its keys can miss a change that a later compiler's keys cover, and a cache shared between the trees and edits it builds could then restore a checked state that does not belong to the compile, which panics or gives a wrong compiler. Every build the gate runs with the seed sets `MAXON_RUN_CACHE_ROOT=off`. One directory serves every project, since a key names what made its entry. `check`'s own compile, `execute`, the corpus runner and a compile with `--emit-ir`, which needs every module's IR, use none. A compile with `--verify-ir` has entries of its own (its key holds the flag), each written only after the verifier passed every function of the module, since the program stage, which verifies the optimized IR, runs before every emit: a module it takes from the cache was verified when it was made. The spec runner keeps a cache of its own in the run's directory (`.spec-run-<space>-<pid>/.build-cache`, emptied at the run's start and removed at its end, `MAXON_RUN_CACHE_ROOT=off` turns it off), for the compiles that the run's shared library does not serve (see "Tests").
+`selfab` and CI's cross-builds set it; `selftouch` and the cache's test name a root of their own). A frozen compiler never reads or writes a build cache: the seed is frozen at an older commit, so its keys can miss a change that a later compiler's keys cover, and a cache shared between the trees and edits it builds could then restore a checked state that does not belong to the compile, which panics or gives a wrong compiler. Every build the gate runs with the seed sets `MAXON_RUN_CACHE_ROOT=off`. One directory serves every project, since a key names what made its entry. `check`'s own compile, the corpus runner and a compile with `--emit-ir`, which needs every module's IR, use none. A compile with `--verify-ir` has entries of its own (its key holds the flag), each written only after the verifier passed every function of the module, since the program stage, which verifies the optimized IR, runs before every emit: a module it takes from the cache was verified when it was made. The spec runner keeps a cache of its own in the run's directory (`.spec-run-<space>-<pid>/.build-cache`, emptied at the run's start and removed at its end, `MAXON_RUN_CACHE_ROOT=off` turns it off), for the compiles that the run's shared library does not serve (see "Tests").
 
 **Each compiler's entries are a directory of their own, and a superseded compiler's are deleted** (`maxon-bin/driver/lineage.maxon`).
 Every key holds the compiler's identity (its build ID, or the digest of its executable), so a compiler hits only what a compiler of
@@ -3533,7 +3534,7 @@ where each local is, `debug --symbolize` and `--dump-info`, which read it, and t
 Target facts both the code generator and the debugger read live in `target`, generated from targets.tsv and abi.tsv where a
 table owns them; `debugger` never names `backend`, which keeps its inline off the build's critical path.
 
-- **Unless `--no-debug-info`.** `build`, `run` and `test` write `<out>.mxdbg` (`foo.exe.mxdbg`, maxon's name) and an executable byte for
+- **Unless `--no-debug-info`.** `build`, `run`, `execute` (beside its temporary executable, which it removes with it) and `test` write `<out>.mxdbg` (`foo.exe.mxdbg`, maxon's name) and an executable byte for
   byte the one a `--no-debug-info` build makes: every input of the sidecar is an observation of code already laid out, and
   nothing of it reaches the code, the data or the headers, so no pass makes a block, a register or a slot, or decides
   anything, by what the debug list holds. `corpus --compare-debug-info` holds that over the corpus: it compiles the standard

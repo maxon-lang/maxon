@@ -1,0 +1,85 @@
+let CachedExecuteCaseDirName = "cli-execute-keeps-its-build-in-the-cache"
+
+let CachedExecuteMetricsName = "metrics.tsv"
+
+// The directory of another compiler's entries. A lineage names it, so that no sweep of the superseded compilers takes it,
+// and only a trim or the bound of the store deletes what it holds.
+let OtherIdentity = "0123456789abcdef0123456789abcdef"
+
+let OtherLineageName = "fedcba9876543210fedcba9876543210"
+
+let OtherExecutable = "/opt/other/maxon"
+
+let UnusedSegmentName = "compilers/0123456789abcdef0123456789abcdef/unused.seg"
+
+let UsedSegmentName = "compilers/0123456789abcdef0123456789abcdef/used.seg"
+
+// A file of HugeSegmentBytes, 11 GiB, is past the 10 GiB that the store is held to.
+let HugeSegmentBytes = 11811160064 as Count
+
+// executedHello runs `maxon execute` of staged's program, with flags before the command, and holds it to the program's output
+// and exit code and to nothing of its own.
+function executedHello(staged harness.CommandCase, flags StringArray, what String) throws TestFailure
+	var arguments = flags.clone()
+	arguments.push(harness.ExecuteCommandName)
+	arguments.push(harness.StagedProgramFileName)
+	try staged.expectRun(staged.run(arguments), exitCode: 0, stdout: "{harness.HelloGreeting}\n", stderr: "", what: what)
+end 'executedHello'
+
+// expectExecuteKept holds the cache of staged to the entries an execute keeps: records that a second execute of the program
+// takes, lowering no module.
+function expectExecuteKept(staged harness.CommandCase, what String) throws TestFailure
+	let records = try harness.cacheRecords(staged.cacheRoot, what: what)
+	try Expect.isTrue(harness.recordsOfKind(records, kind: harness.EntryKind).count() > 0, message: "{what} kept no entry in the cache root {staged.cacheRoot.path}")
+	let metrics = staged.root.join(CachedExecuteMetricsName)
+	let again = "the next `maxon execute` after {what}"
+	try executedHello(staged, flags: ["{harness.MetricsFlagPrefix}{metrics.path}"], what: again)
+	try Expect.equal(try harness.countOf(metrics, name: harness.ModulesLoweredCount, what: again), expected: 0, message: "{again} lowered modules that the cache holds")
+end 'expectExecuteKept'
+
+// otherCompilerFiles are the files of another compiler's directory of the cache, with the lineage that keeps it.
+function otherCompilerFiles(segments StringArray) returns harness.TreeFileArray
+	var files = harness.TreeFileArray.create(0)
+	files.push(lineageFile(OtherLineageName, identity: OtherIdentity, executable: OtherExecutable))
+	for name in segments 'segments'
+		files.push(cacheFile(name, content: "segment"))
+	end 'segments'
+	return files
+end 'otherCompilerFiles'
+
+test 'execute keeps its build in the cache root the environment names, and the next execute of the program takes it'
+	let staged = harness.CommandCase.stagedProgram("{CachedExecuteCaseDirName}-kept", program: harness.helloProgram())
+	let what = "`maxon execute` over an empty cache root"
+	try executedHello(staged, flags: StringArray.create(0), what: what)
+	try expectExecuteKept(staged, what: what)
+	staged.discard()
+end 'execute keeps its build in the cache root the environment names, and the next execute of the program takes it'
+
+test 'an execute whose trim of the cache root is due deletes what was unused for five days'
+	let staged = harness.CommandCase.stagedProgram("{CachedExecuteCaseDirName}-trimmed", program: harness.helloProgram())
+	harness.stageTree(staged.cacheRoot, files: otherCompilerFiles([UnusedSegmentName, UsedSegmentName]))
+	let unused = compilersDirIn(staged.cacheRoot).join(FilePath.fromSlash(UnusedSegmentName))
+	harness.backdatedToTheYear2000(unused)
+	let what = "`maxon execute` over a cache root never trimmed"
+	try executedHello(staged, flags: StringArray.create(0), what: what)
+	try Expect.isFalse(File.exists(unused), message: "{what} left {unused.path}, unused for five days, so it trimmed nothing.")
+	try Expect.isTrue(File.exists(compilersDirIn(staged.cacheRoot).join(FilePath.fromSlash(UsedSegmentName))), message: "{what} deleted {UsedSegmentName}, which was just written")
+	staged.discard()
+end 'an execute whose trim of the cache root is due deletes what was unused for five days'
+
+#if not os(Windows)
+	// The huge segment is sparse, which dd makes on Linux and macOS by writing its last byte alone.
+	test 'an execute holds the store of the cache to its size bound'
+		let staged = harness.CommandCase.stagedProgram("{CachedExecuteCaseDirName}-bounded", program: harness.helloProgram())
+		harness.stageTree(staged.cacheRoot, files: otherCompilerFiles([UsedSegmentName]))
+		let huge = compilersDirIn(staged.cacheRoot).join(FilePath.fromSlash(UsedSegmentName))
+		_ = harness.runSystemTool("dd", arguments: ["if=/dev/zero", "of={huge.path}", "bs=1", "count=1", "seek={HugeSegmentBytes - 1}"], what: "making {huge.path} a sparse file of {HugeSegmentBytes} bytes")
+		let made = try File.info(huge) otherwise panic("the gate could not run — {huge.path} has no size")
+		try Expect.equal(made.size as Count, expected: HugeSegmentBytes, message: "the planted segment has not the size the case needs")
+		let what = "`maxon execute` over a store of more than 10 GiB"
+		try executedHello(staged, flags: StringArray.create(0), what: what)
+		try Expect.isFalse(File.exists(huge), message: "{what} left {huge.path}: it did not hold the store to its bound.")
+		try expectExecuteKept(staged, what: what)
+		staged.discard()
+	end 'an execute holds the store of the cache to its size bound'
+#endif

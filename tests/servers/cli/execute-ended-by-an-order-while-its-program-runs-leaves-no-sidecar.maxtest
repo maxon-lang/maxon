@@ -1,0 +1,29 @@
+let OrderedExecuteCaseDirName = "cli-execute-ended-by-an-order"
+
+// The code of a command that the order ended.
+let OrderedExecuteExitCode = 130
+
+test 'execute whose input closes, as its parent dies, leaves no sidecar'
+	let what = "`maxon --exit-on-stdin-eof execute` whose input closed"
+	let meeting = harness.Rendezvous.open()
+	let staged = harness.CommandCase.stagedProgram(OrderedExecuteCaseDirName, program: harness.sleepingProgram(meeting.port()))
+	let arguments = [harness.ExecuteCommandName, "{staged.tree.join(harness.StagedProgramFileName).path}"]
+	let ended = harness.endedWhileItsProgramSleeps(staged, arguments: arguments, ending: harness.CompilerEnding.inputClosed, meeting: meeting, what: what)
+	try Expect.equal(ended.code, expected: OrderedExecuteExitCode, message: "{what} exits with the order's code. It wrote to stderr: {ended.errors}")
+	try Expect.isFalse(ended.outlived, message: "{what} ended its program before it exited")
+	try staged.expectTemporaryAreaEmpty(what)
+	var sidecars = FilePathArray.create(0)
+	for file in ended.heldWhileRunning 'held'
+		if not file.path.endsWith(harness.DebugInfoSuffix) then continue 'held'
+		sidecars.push(file.clone())
+		let executable = file.path.sliceBytes(0, endPos: try file.path.byteLength() - harness.DebugInfoSuffix.byteLength() otherwise panic("a sidecar's path is longer than its suffix"))
+		var found = false
+		for other in ended.heldWhileRunning 'others'
+			if other.path == executable then found = true
+		end 'others'
+		try Expect.isTrue(found, message: "{what}: the sidecar {file.path} lies beside no executable")
+	end 'held'
+	try Expect.equal(sidecars.count(), expected: 1, message: "{what} ran its program with {sidecars.count()} sidecars in its temporary area")
+	try Expect.equal(ended.errors, expected: "", message: "{what} says nothing")
+	staged.discard()
+end 'execute whose input closes, as its parent dies, leaves no sidecar'

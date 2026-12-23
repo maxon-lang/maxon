@@ -87,7 +87,7 @@
   made. Where it cannot be made, each command whose
   programs take the cache (`build`, `check`, `fix`, `lsp`, `qualify`, `rename`, `run`, `selftest` and `test`) prints one line on
   standard error as it starts, `warning: the build cache is off: cannot make <directory> (from <variable>): <reason>`, and
-  compiles without it. A host with no root compiles without it, as
+  compiles without it, as `execute`, whose program takes the cache too and which says nothing of its build, does silently. A host with no root compiles without it, as
   maxon's library cache does, rather than refusing the build. `MAXON_RUN_CACHE_ROOT=off`, which names no root, turns
   the cache off, where maxon would take `off` for a relative directory.
 - **Lazy parameters.** maxon has none and evaluates every argument before the call; here `lazy message String` makes the
@@ -919,7 +919,7 @@
 - **The debugger drives a Windows program through the library's `DebugPort`**, as maxon's does, and a `DebugPort` moves a
   read or a write of any length, a window of its scratch region at a time, where maxon's refuses one past 512 bytes. It holds
   a thread it suspends by the thread's id, never by the value of the handle that named it, and `resumeAll` lets every one go.
-- **The debug info sidecar**, which `build`, `run` and `test` write unless `--no-debug-info` (see "Debug info" in COMPILER.md),
+- **The debug info sidecar**, which `build`, `run`, `execute` and `test` write unless `--no-debug-info` (see "Debug info" in COMPILER.md),
   is maxon's format, version 16. A `--coverage` build fills its coverage points, where a point that no code carries is
   eliminated only while code of its function is live: a function that no code is left of reads as never run, where maxon's
   read it as eliminated. The globals are this runtime's words

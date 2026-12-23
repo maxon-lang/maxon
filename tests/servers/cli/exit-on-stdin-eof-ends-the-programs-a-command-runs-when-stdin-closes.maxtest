@@ -2,108 +2,33 @@ let OrderCaseDirName = "cli-exit-on-stdin-eof"
 
 let SleepingTestFileName = "sleeps.maxtest"
 
-// PidWaitMs bounds the wait for the program to tell its identity: the build of the program and its start.
-let PidWaitMs = 60000 as SocketDeadlineMs
-
-// orderBoundMs bounds the wait for the command's exit after its input closes. Only a command that ignores the order reaches it:
-// it is past the child's end bound and exit allowance.
-let OrderBoundMs = 15000 as WaitDeadlineMs
-
 let OrderEndedExitCode = 130
 
-// OrderedCase is a case's own directory: the program or tests it runs, and the temporary area the command runs in, which it must
-// leave as empty as it found it.
-type OrderedCase
-	var dir as FilePath
-	var temporaryArea as FilePath
-
-	static function stage(name String) returns OrderedCase
-		let dir = harness.freshCaseDir("{OrderCaseDirName}-{name}")
-		let temporaryArea = dir.join(harness.TemporaryAreaDirName)
-		try Directory.createAll(temporaryArea) otherwise panic("the gate could not run — could not make {temporaryArea.path}.")
-		return OrderedCase{dir: dir, temporaryArea: temporaryArea}
-	end 'stage'
-
-	// ordered runs the compiler on arguments, given the order's flag ahead of them, waits for its sleeping program to tell its
-	// identity at meeting, closes the compiler's input and holds the compiler to exiting with the order's code, its program and its
-	// temporary files gone with it.
-	function ordered(arguments StringArray, consumes meeting harness.Rendezvous, what String) throws TestFailure
-		var words = [harness.ExitOnStdinEofFlag]
-		words.append(arguments.clone())
-		var environment = EnvMap.create()
-		harness.nameTemporaryArea(environment, dir: self.temporaryArea)
-		var compiler = harness.spawnServer(harness.testedCompilerPath(), arguments: words, environment: Environment.inheritUpdating(environment), what: what)
-		var met = meeting
-		let identity = toldIdentity(compiler, meeting: met, what: what)
-		met.close()
-		let program = try identity.open() otherwise (e) 'unopened'
-			compiler.closeStdin()
-			compiler.release()
-			panic("{what}: its program {identity} had ended or could not be opened as soon as its identity was known ({e})")
-		end 'unopened'
-		compiler.closeStdin()
-		let code = try compiler.wait(WaitDeadline.within(OrderBoundMs)) otherwise (e) 'unended'
-			// On macOS the program leads a group of its own, which no end of this test's tree reaches.
-			_ = endedIfAlive(program, identity: identity, what: what)
-			program.close()
-			panic("{what} did not exit within {OrderBoundMs} ms of the close of its input: {e.displayReason()}")
-		end 'unended'
-		compiler.release()
-		let left = endedIfAlive(program, identity: identity, what: what)
-		program.close()
-		try Expect.equal(code, expected: OrderEndedExitCode, message: "{what} exits with the order's code")
-		try Expect.isFalse(left, message: "{what} ended its program {identity} before it exited")
-		try Expect.equal(harness.filesUnder(self.temporaryArea).count(), expected: 0, message: "{what} leaves no file in its temporary area {self.temporaryArea.path}")
-		harness.discardStagedDir(self.dir)
-	end 'ordered'
-end 'OrderedCase'
-
-// sleepingStatements tell the program's identity at the rendezvous on port and sleep far past every bound of the case, so only the
-// order's end stops it. The program holds harness.cameToSource().
-function sleepingStatements(port NetworkPort) returns StringArray
-	var statements = harness.OwnIdentityStatements.clone()
-	statements.push("if not cameTo(\"{port}\", said: ownIdentity, held: false) then panic(\"nobody came for the process id\")")
-	statements.push("sleep(600000)")
-	return statements
-end 'sleepingStatements'
-
-// toldIdentity is the identity the sleeping program tells at meeting, waited for until the compiler that runs it ends.
-function toldIdentity(mutates compiler StreamingSubprocess, mutates meeting harness.Rendezvous, what String) returns ProcessIdentity
-	let pid = try compiler.processId() otherwise panic("{what} has no process id")
-	let told = try meeting.heardUnlessEnded(pid, boundMs: PidWaitMs) otherwise (e) 'untold'
-		_ = compiler.endTree()
-		let report = harness.serverErrors(compiler)
-		compiler.release()
-		panic("{what}'s program told no identity: {e.explained()}. The compiler wrote to stderr: {report}")
-	end 'untold'
-	return try ProcessIdentity.fromString(told) otherwise panic("{what}'s program told '{told}', which is no process identity")
-end 'toldIdentity'
-
-// endedIfAlive ends the program of an open handle where it still runs, and says whether it did.
-function endedIfAlive(program ProcessHandle, identity ProcessIdentity, what String) returns bool
-	let ended = try program.hasEnded() otherwise panic("{what}: the program {identity} cannot be asked whether it has ended")
-	if ended then return false
-	try program.kill() otherwise panic("{what}: the program {identity} outlived it and cannot be ended")
-	return true
-end 'endedIfAlive'
+// expectOrderTaken holds a compiler whose input was closed to exiting with the order's code, its program and its temporary
+// files gone with it.
+function expectOrderTaken(staged harness.CommandCase, ended harness.EndedCompiler, what String) throws TestFailure
+	try Expect.equal(ended.code, expected: OrderEndedExitCode, message: "{what} exits with the order's code. It wrote to stderr: {ended.errors}")
+	try Expect.isFalse(ended.outlived, message: "{what} ended its program before it exited")
+	try staged.expectTemporaryAreaEmpty(what)
+	staged.discard()
+end 'expectOrderTaken'
 
 test 'execute with the order flag ends its program and exits 130 when its input closes'
-	let staged = OrderedCase.stage("execute")
 	let meeting = harness.Rendezvous.open()
-	let program = staged.dir.join(harness.StagedProgramFileName)
-	var statements = sleepingStatements(meeting.port())
-	statements.push("return 0")
-	harness.writeStagedFile(program, content: "{harness.sourceText([harness.functionSource("main", statements: statements), "", harness.cameToSource()])}\n")
-	try staged.ordered(["execute", "{program.path}"], meeting: meeting, what: "maxon execute")
+	let staged = harness.CommandCase.stagedProgram("{OrderCaseDirName}-execute", program: harness.sleepingProgram(meeting.port()))
+	let arguments = [harness.ExecuteCommandName, "{staged.tree.join(harness.StagedProgramFileName).path}"]
+	let ended = harness.endedWhileItsProgramSleeps(staged, arguments: arguments, ending: harness.CompilerEnding.inputClosed, meeting: meeting, what: "maxon execute")
+	try expectOrderTaken(staged, ended: ended, what: "maxon execute")
 end 'execute with the order flag ends its program and exits 130 when its input closes'
 
 test 'test with the order flag ends the test it runs and exits 130 when its input closes'
-	let staged = OrderedCase.stage("test")
 	let meeting = harness.Rendezvous.open()
 	var source = "test 'sleeps'\n"
-	for statement in sleepingStatements(meeting.port()) 'statements'
+	for statement in harness.sleepingStatements(meeting.port()) 'statements'
 		source = "{source}\t{statement}\n"
 	end 'statements'
-	harness.writeStagedFile(staged.dir.join(SleepingTestFileName), content: "{source}end 'sleeps'\n\n{harness.cameToSource()}")
-	try staged.ordered(["test", "{staged.dir.join(SleepingTestFileName).path}"], meeting: meeting, what: "maxon test")
+	let staged = harness.CommandCase.stagedIn("{OrderCaseDirName}-test", files: [harness.TreeFile.make(SleepingTestFileName, content: "{source}end 'sleeps'\n\n{harness.cameToSource()}")])
+	let arguments = ["test", "{staged.tree.join(SleepingTestFileName).path}"]
+	let ended = harness.endedWhileItsProgramSleeps(staged, arguments: arguments, ending: harness.CompilerEnding.inputClosed, meeting: meeting, what: "maxon test")
+	try expectOrderTaken(staged, ended: ended, what: "maxon test")
 end 'test with the order flag ends the test it runs and exits 130 when its input closes'

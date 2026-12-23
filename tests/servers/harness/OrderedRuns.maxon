@@ -1,0 +1,111 @@
+// A case that ends a compiler while the program it runs is asleep: the program tells the test its identity and sleeps past
+// every bound of the case, so that only what the case does to the compiler ends either.
+
+// PidWaitMs bounds the wait for the program to tell its identity: the build of the program and its start.
+let PidWaitMs = 60000 as SocketDeadlineMs
+
+// OrderBoundMs bounds the wait for the compiler's exit once it is ended, and for its program's after that. Only a compiler
+// that ignores its end reaches it: it is past the child's end bound and exit allowance.
+let OrderBoundMs = 15000 as WaitDeadlineMs
+
+// CompilerEnding is how a case ends the compiler: by the order, the end of its standard input (ExitOnStdinEofFlag), which is
+// what the death of the parent that holds it gives, or by a signal, which no Windows process is sent.
+public union CompilerEnding
+	inputClosed
+	signalled(signal Signal)
+end 'CompilerEnding'
+
+// EndedCompiler is how a compiler ended while its program slept.
+public type EndedCompiler
+	public let code as ExitInt
+	// heldWhileRunning are the files of the case's temporary area while the program ran.
+	public let heldWhileRunning as FilePathArray
+	// outlived is whether the program still ran when the compiler had exited.
+	public let outlived as bool
+	public let errors as String
+
+	static function make(code ExitInt, consumes heldWhileRunning FilePathArray, outlived bool, errors String) returns Self
+		return Self{code: code, heldWhileRunning: heldWhileRunning, outlived: outlived, errors: errors.clone()}
+	end 'make'
+end 'EndedCompiler'
+
+// sleepingStatements tell the program's identity at the rendezvous on port and sleep. The program holds cameToSource().
+public function sleepingStatements(port NetworkPort) returns StringArray
+	var statements = OwnIdentityStatements.clone()
+	statements.push("if not cameTo(\"{port}\", said: ownIdentity, held: false) then panic(\"nobody came for the process id\")")
+	statements.push("sleep(600000)")
+	return statements
+end 'sleepingStatements'
+
+// sleepingProgram is a program whose main is sleepingStatements.
+public function sleepingProgram(port NetworkPort) returns String
+	var statements = sleepingStatements(port)
+	statements.push("return 0")
+	return "{sourceText([functionSource("main", statements: statements), "", cameToSource()])}\n"
+end 'sleepingProgram'
+
+// endedWhileItsProgramSleeps runs the compiler on arguments, in staged's temporary area, waits for its sleeping program to tell
+// its identity at meeting, ends the compiler by ending and is how it ended. The program is gone when this returns.
+public function endedWhileItsProgramSleeps(staged CommandCase, arguments StringArray, ending CompilerEnding, consumes meeting Rendezvous, what String) returns EndedCompiler
+	var words = StringArray.create(0)
+	match ending 'flag'
+		inputClosed then words.push(ExitOnStdinEofFlag)
+		signalled(_) then break
+	end 'flag'
+	words.append(arguments.clone())
+	var compiler = spawnServer(testedCompilerPath(), arguments: words, environment: staged.environment(), what: what)
+	var met = meeting
+	let identity = toldIdentity(compiler, meeting: met, what: what)
+	met.close()
+	let program = try identity.open() otherwise (e) 'unopened'
+		_ = compiler.endTree()
+		compiler.release()
+		panic("{what}: its program {identity} had ended or could not be opened as soon as its identity was known ({e})")
+	end 'unopened'
+	var held = filesUnder(staged.temporaryArea)
+	match ending 'end'
+		inputClosed then compiler.closeStdin()
+		signalled(signal) then try compiler.signal(signal) otherwise panic("{what} could not be sent its signal")
+	end 'end'
+	let code = try compiler.wait(WaitDeadline.within(OrderBoundMs)) otherwise (e) 'unended'
+		// On macOS the program leads a group of its own, which no end of this test's tree reaches.
+		_ = endedIfAlive(program, identity: identity, what: what)
+		program.close()
+		panic("{what} did not exit within {OrderBoundMs} ms of its end: {e.displayReason()}")
+	end 'unended'
+	let outlived = not (try program.hasEnded() otherwise panic("{what}: the program {identity} cannot be asked whether it has ended"))
+	if outlived then awaitEnd(program, identity: identity, what: what)
+	program.close()
+	// The program holds the compiler's standard error, so it is read once the program is gone.
+	let errors = serverErrors(compiler)
+	compiler.release()
+	return EndedCompiler.make(code, heldWhileRunning: held, outlived: outlived, errors: errors)
+end 'endedWhileItsProgramSleeps'
+
+// toldIdentity is the identity the sleeping program tells at meeting, waited for until the compiler that runs it ends.
+function toldIdentity(mutates compiler StreamingSubprocess, mutates meeting Rendezvous, what String) returns ProcessIdentity
+	let pid = try compiler.processId() otherwise panic("{what} has no process id")
+	let told = try meeting.heardUnlessEnded(pid, boundMs: PidWaitMs) otherwise (e) 'untold'
+		_ = compiler.endTree()
+		let report = serverErrors(compiler)
+		compiler.release()
+		panic("{what}'s program told no identity: {e.explained()}. The compiler wrote to stderr: {report}")
+	end 'untold'
+	return try ProcessIdentity.fromString(told) otherwise panic("{what}'s program told '{told}', which is no process identity")
+end 'toldIdentity'
+
+// awaitEnd waits for the program of an open handle to end, and ends it where it does not.
+function awaitEnd(program ProcessHandle, identity ProcessIdentity, what String)
+	_ = try program.waitExit(WaitDeadline.within(OrderBoundMs)) otherwise 'stillRuns'
+		_ = endedIfAlive(program, identity: identity, what: what)
+		return
+	end 'stillRuns'
+end 'awaitEnd'
+
+// endedIfAlive ends the program of an open handle where it still runs, and says whether it did.
+function endedIfAlive(program ProcessHandle, identity ProcessIdentity, what String) returns bool
+	let ended = try program.hasEnded() otherwise panic("{what}: the program {identity} cannot be asked whether it has ended")
+	if ended then return false
+	try program.kill() otherwise panic("{what}: the program {identity} outlived it and cannot be ended")
+	return true
+end 'endedIfAlive'
