@@ -852,7 +852,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:19:2: Cannot return 'ItemIndex' from function declared to return 'frozen with (Map with (Key, Array with Key))'
+error E3005: specs/static-variables/error.top-level-let-field-returned-as-a-frozen-result-is-refused.maxon:19:2: Cannot return 'ItemIndex' from function declared to return 'frozen with ItemIndex'
 ```
 
 <!-- test: error.top-level-let-field-accessor-result-write -->
@@ -885,8 +885,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:19:2: Cannot return 'ItemIndex' from function declared to return 'frozen with (Map with (Key, Array with Key))'
-error E3197: <fragment>:24:4: 'upsert' takes its receiver as mutates, and the contents of a frozen value are immutable and owned by it; call it on a copy: 'thaw(x).upsert(...)' gives an owned value
+error E3005: specs/static-variables/error.top-level-let-field-accessor-result-write.maxon:19:2: Cannot return 'ItemIndex' from function declared to return 'frozen with ItemIndex'
+error E3197: specs/static-variables/error.top-level-let-field-accessor-result-write.maxon:24:4: 'upsert' takes its receiver as mutates, and the contents of a frozen value are immutable and owned by it; call it on a copy: 'thaw(x).upsert(...)' gives an owned value
 ```
 
 <!-- test: top-level-let-array-picked-by-a-ternary-into-a-var-is-a-copy -->
@@ -1357,7 +1357,7 @@ end 'main'
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
-error E3005: specs/static-variables/error.let-global-alias-captured-by-a-closure.maxon:9:2: Cannot return 'Array with String' from function declared to return 'frozen with (Array with String)'
+error E3005: specs/static-variables/error.let-global-alias-captured-by-a-closure.maxon:9:2: Cannot return 'Array with String' from function declared to return 'frozen with Names'
 error E3197: specs/static-variables/error.let-global-alias-captured-by-a-closure.maxon:22:42: the mutates parameter 'xs' of 'grow' would change or keep the contents of a frozen value, which are immutable and shared; pass an owned copy: 'thaw(...)'
 ```
 
@@ -1390,8 +1390,8 @@ end 'main'
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
-error E3005: <fragment>:7:2: Cannot return 'Array with String' from function declared to return 'frozen with (Array with String)'
-error E3005: <fragment>:18:3: cannot assign a value of type 'frozen with (Array with String)' to variable 'b', which holds 'Array with String'
+error E3005: specs/static-variables/error.a-frozen-result-is-not-assigned-to-a-var-in-a-branch.maxon:7:2: Cannot return 'Array with String' from function declared to return 'frozen with Names'
+error E3005: specs/static-variables/error.a-frozen-result-is-not-assigned-to-a-var-in-a-branch.maxon:18:3: cannot assign a value of type 'frozen with Names' to variable 'b', which holds 'Array with String'
 ```
 
 <!-- test: error.a-frozen-result-is-not-assigned-to-a-var-in-a-loop -->
@@ -1423,8 +1423,8 @@ end 'main'
 typealias Integer = int(i64.min to i64.max)
 ```
 ```maxoncstderr
-error E3005: <fragment>:7:2: Cannot return 'Array with String' from function declared to return 'frozen with (Array with String)'
-error E3005: <fragment>:18:3: cannot assign a value of type 'frozen with (Array with String)' to variable 'b', which holds 'Array with String'
+error E3005: specs/static-variables/error.a-frozen-result-is-not-assigned-to-a-var-in-a-loop.maxon:7:2: Cannot return 'Array with String' from function declared to return 'frozen with Names'
+error E3005: specs/static-variables/error.a-frozen-result-is-not-assigned-to-a-var-in-a-loop.maxon:18:3: cannot assign a value of type 'frozen with Names' to variable 'b', which holds 'Array with String'
 ```
 
 <!-- test: error.top-level-array-empty -->

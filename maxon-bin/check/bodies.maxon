@@ -5,9 +5,17 @@ function checkBodies(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 	for i in 0 upto declared.count() 'mark'
 		isDeclared.insert(declared.get(i) as Count, value: true)
 	end 'mark'
+	// A field that writes no type takes its brand from its default, so those are typed before anything that reads one.
+	var refusedDefaults = BoolIntMap.new()
+	for i in 0 upto p.moduleAt(c.modIdx).decls.count() 'untyped'
+		let ord = try i as ast.DeclOrdinal otherwise panic("too many declarations")
+		let mark = errs.count()
+		checkUntypedDefaults(c, p: p, ms: ms, ord: ord, errs: errs)
+		if failedSince(errs, mark: mark) then refusedDefaults.insert(i, value: true)
+	end 'untyped'
 	for i in 0 upto p.moduleAt(c.modIdx).decls.count() 'types'
 		let ord = try i as ast.DeclOrdinal otherwise panic("too many declarations")
-		checkDeclBody(c, p: p, ms: ms, ord: ord, errs: errs)
+		checkDeclBody(c, p: p, ms: ms, ord: ord, refusedDefault: refusedDefaults.has(i), errs: errs)
 	end 'types'
 	checkExtensionConformances(c, p: p, ms: ms, errs: errs)
 	for i in 0 upto p.moduleAt(c.modIdx).decls.count() 'functions'
@@ -17,11 +25,26 @@ function checkBodies(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 	reportPendingDefaults(c, errs: errs)
 end 'checkBodies'
 
-// checkDeclBody checks what a type, a union or an enum declares beyond its signatures.
-function checkDeclBody(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, ord ast.DeclOrdinal, mutates errs diag.ErrorList)
+// checkUntypedDefaults types the defaults of the fields that write no type of the record at ord, if it is one.
+function checkUntypedDefaults(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, ord ast.DeclOrdinal, mutates errs diag.ErrorList)
 	let ref = ast.DeclRef.make(c.modID, ordinal: ord)
 	match p.moduleAt(c.modIdx).declAt(ord as Count).clone() 'k'
-		typeDecl(td) then checkRecordBody(c, p: p, ms: ms, td: td, tid: declTypeOf(p, ms: ms, ref: ref), errs: errs)
+		typeDecl(td) then checkFieldDefaults(c, p: p, ms: ms, td: td, tid: declTypeOf(p, ms: ms, ref: ref), written: false, errs: errs)
+		unionDecl(_) then break
+		enumDecl(_) then break
+		funcDecl(_) then break
+		constDecl(_) then break
+		aliasDecl(_) then break
+		interfaceDecl(_) then break
+		extensionDecl(_) then break
+	end 'k'
+end 'checkUntypedDefaults'
+
+// checkDeclBody checks what a type, a union or an enum declares beyond its signatures.
+function checkDeclBody(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, ord ast.DeclOrdinal, refusedDefault bool, mutates errs diag.ErrorList)
+	let ref = ast.DeclRef.make(c.modID, ordinal: ord)
+	match p.moduleAt(c.modIdx).declAt(ord as Count).clone() 'k'
+		typeDecl(td) then checkRecordBody(c, p: p, ms: ms, td: td, tid: declTypeOf(p, ms: ms, ref: ref), refusedDefault: refusedDefault, errs: errs)
 		unionDecl(ud) then checkNominalBody(c, p: p, ms: ms, id: ud.id, tid: declTypeOf(p, ms: ms, ref: ref), errs: errs)
 		enumDecl(ed) then checkEnumBody(c, p: p, ms: ms, ed: ed, tid: declTypeOf(p, ms: ms, ref: ref), errs: errs)
 		funcDecl(_) then break
@@ -34,11 +57,11 @@ end 'checkDeclBody'
 
 // checkRecordBody checks a type: its fields' defaults and the whole of it (checkNominalBody), then, where it is a `service`
 // and all of that left no error on it, the rules of a service, once, here (checkServiceDecl).
-function checkRecordBody(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, td ast.TypeDecl, tid ast.TypeID, mutates errs diag.ErrorList)
+function checkRecordBody(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, td ast.TypeDecl, tid ast.TypeID, refusedDefault bool, mutates errs diag.ErrorList)
 	let mark = errs.count()
-	checkFieldDefaults(c, p: p, ms: ms, tid: tid, errs: errs)
+	checkFieldDefaults(c, p: p, ms: ms, td: td, tid: tid, written: true, errs: errs)
 	checkNominalBody(c, p: p, ms: ms, id: td.id, tid: tid, errs: errs)
-	if td.isService and not failedSince(errs, mark: mark) 'service'
+	if td.isService and not refusedDefault and not failedSince(errs, mark: mark) 'service'
 		checkServiceDecl(c, p: p, ms: ms, td: td, tid: tid, errs: errs)
 	end 'service'
 end 'checkRecordBody'
@@ -104,20 +127,24 @@ function checkWhenDeclared(mutates c Checker, p ast.Project, mutates ms ast.Modu
 	if failedSince(errs, mark: mark) then c.typing.unsoundBodies.insert(fid as Count, value: true)
 end 'checkWhenDeclared'
 
-// checkFieldDefaults types the default of each field of a record as a value of the field's type.
-function checkFieldDefaults(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, tid ast.TypeID, mutates errs diag.ErrorList)
+// checkFieldDefaults types the default of each field of a record that writes a type (written), or of each that writes none,
+// as a value of the field's type.
+function checkFieldDefaults(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, td ast.TypeDecl, tid ast.TypeID, written bool, mutates errs diag.ErrorList)
 	let selfTy = ast.selfType(ms.types, reads: p.types, declTy: tid)
 	for i in 0 upto ast.typeEntry(ms.types, reads: p.types, t: tid).fields.count() 'each'
 		if not ast.typeEntry(ms.types, reads: p.types, t: tid).fieldAt(i).hasDefault then continue 'each'
 		let defaultExpr = ast.typeEntry(ms.types, reads: p.types, t: tid).fieldAt(i).defaultExpr
 		let fieldTy = ast.typeEntry(ms.types, reads: p.types, t: tid).fieldAt(i).ty
 		if fieldTy == ast.noType then continue 'each'
+		let field = try td.fields.get(i) otherwise panic("a type holds a field that it does not declare")
+		if (field.typeRef != 0) != written then continue 'each'
 		enterContext(c, p: p, ms: ms, code: fieldDefault(p, ms: ms, tid: tid, field: i), owner: selfTy, calls: true)
 		c.defaultNode = defaultExpr
 		c.defaultAt = fieldNameOffset(c, p: p, ms: ms, defaultExpr: defaultExpr, name: ast.typeEntry(ms.types, reads: p.types, t: tid).fieldAt(i).name)
 		c.defaultOwner = tid
 		c.defaultField = i
 		checkDefaultAs(c, p: p, ms: ms, defaultExpr: defaultExpr, params: ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: tid).typeParams), of: DefaultOf.field, ty: fieldTy, errs: errs)
+		if not written then keepDefaultBrand(c, p: p, ms: ms, defaultExpr: defaultExpr)
 		c.defaultNode = 0 as ast.NodeID
 	end 'each'
 end 'checkFieldDefaults'
@@ -163,9 +190,9 @@ end 'checkDefaultAs'
 
 // refuseDefaultBrand refuses the default of the parameter spec, of the type ty, that carries another brand than the
 // parameter, as an argument written there is refused.
-function refuseDefaultBrand(mutates c Checker, p ast.Project, ms ast.ModuleState, defaultExpr ast.NodeID, consumes spec ast.ParamSpec, ty ast.TypeID, mutates errs diag.ErrorList)
+function refuseDefaultBrand(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, defaultExpr ast.NodeID, consumes spec ast.ParamSpec, ty ast.TypeID, mutates errs diag.ErrorList)
 	if isLiteralOfNoBrand(ms, e: defaultExpr, expected: spec.brand) 'literal'
-		_ = refusesLiteralElements(c, p: p, ms: ms, literal: defaultExpr, taken: spec, owner: ast.noBrand, place: ty, errs: errs)
+		_ = refusesLiteralElements(c, p: p, ms: ms, literal: defaultExpr, taken: spec, through: Through.typealiased(ast.noBrand), place: ty, errs: errs)
 		return
 	end 'literal'
 	_ = refusesBrand(c, p: p, ms: ms, e: defaultExpr, expected: spec.brand, place: ty, wrong: Mismatch.argument(argumentLabel(spec.name), element: false), at: offsetOf(c, p: p, ms: ms, node: defaultExpr), errs: errs)
@@ -523,7 +550,7 @@ function declareReceiverAndParams(mutates c Checker, p ast.Project, mutates ms a
 			var entry = ast.LocalEntry.make(f.params.get(i).name.clone(), ty: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).paramTypeAt(i), isVar: false, isParam: true, conv: ast.parseConvention(f.params.get(i).convention), definedAt: f.params.get(i).id)
 			entry.paramIndex = index
 			entry.isLazy = f.params.get(i).lazy != ""
-			entry.brand = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).paramAt(i).brand
+			entry.brand = heldBrand(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).paramAt(i).brand)
 			let id = bindLocal(c, p: p, ms: ms, entry: entry, off: offsetOf(c, p: p, ms: ms, node: f.params.get(i).id), errs: errs)
 			if id == ast.noLocal then return
 			ast.pushParamLocal(ms, f: fid, l: id)

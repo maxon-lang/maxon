@@ -38,9 +38,11 @@ export type ConstValue
 	export var caseIndex as Count
 	// brand is the brand that the value carries, which each read of the constant has.
 	export var brand as Brand
+	// fn is the named function that the value is, or noFunc (bindFunction).
+	var fn as FuncID
 
 	export static function make(ty TypeID, consumes number ConstNumber) returns ConstValue
-		return ConstValue{ty: ty, number: number, hasFolded: false, folded: FoldedValue.ofInteger(I128.zero()), instanceOf: noType, form: ConstForm.built, runsCode: false, runsWhereRead: false, known: false, namesCase: false, caseIndex: 0, brand: noBrand}
+		return ConstValue{ty: ty, number: number, hasFolded: false, folded: FoldedValue.ofInteger(I128.zero()), instanceOf: noType, form: ConstForm.built, runsCode: false, runsWhereRead: false, known: false, namesCase: false, caseIndex: 0, brand: noBrand, fn: noFunc}
 	end 'make'
 
 	// mayBeBuilt is whether a read of the constant may build it, or runs code all the same.
@@ -48,6 +50,19 @@ export type ConstValue
 		if known then return runsCode
 		return runsCode or instanceOf != noType or form.mayBeBuilt()
 	end 'mayBeBuilt'
+
+	export function boundFunction() returns FuncID
+		return fn
+	end 'boundFunction'
+
+	// bindFunction records that the value is the function f, which is one that declare made: the value is stored, and the
+	// handle of any other function, as a closure's, moves when a body before it is edited.
+	export function bindFunction(mutates self, p Project, ms ModuleState, f FuncID)
+		if not funcEntry(ms.funcs, funcReads: p.funcs, f: f).hasDecl then panic("ast: a constant is bound to a function that no declaration makes")
+		let declared = declFunc(p, ms: ms, ref: funcEntry(ms.funcs, funcReads: p.funcs, f: f).decl)
+		if not declared.isSome() or declared.unwrap() != f then panic("ast: a constant is bound to a function that declare did not make")
+		fn = f
+	end 'bindFunction'
 end 'ConstValue'
 
 export function declKey(ref DeclRef) returns Count

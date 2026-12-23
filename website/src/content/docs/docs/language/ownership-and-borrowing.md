@@ -687,7 +687,8 @@ conformances of `T` for requirements that only read their receiver, so a `Map` t
 ## Constant Data
 
 A top-level `let` and a `static let` are constants: their initializer calls nothing but a literal factory (a static
-`create`-style function whose body is one `return Self{...}`, `create` of an `Array` or a `FixedArray`, or a union
+`create`-style function whose body is one `return Self{...}`, where neither it nor its type is generic and it throws
+nothing, `create` of an `Array` or a `FixedArray`, or a union
 case), and anything else is **E3220**. The type such a call is made on is judged as the type, however it is written:
 by its name, by a typealias or as `Owner.member` (`Catalog.Items.create(0)`). A constant that is a box known before
 the program runs lies in the executable's read-only data; `let x = CONST` lends it, so the local owns nothing, and a `var`, a `consumes` argument or `.clone()`

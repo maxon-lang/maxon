@@ -1,0 +1,115 @@
+// A conditional conformance judges the brand its condition writes where a value is put in the interface and where it meets a
+// bound, and a method of it may ask no other brand than the condition gives.
+typealias Xs = Array with Count
+
+typealias Ys = Array with Count
+
+interface Source uses E
+	function next() returns E
+end 'Source'
+
+interface Sized
+	function size() returns Count
+end 'Sized'
+
+type XSrc implements Source with Xs
+	function next() returns Xs
+		return [1]
+	end 'next'
+
+	static function create() returns Self
+		return Self{}
+	end 'create'
+end 'XSrc'
+
+type YSrc implements Source with Ys
+	function next() returns Ys
+		return [1]
+	end 'next'
+
+	static function create() returns Self
+		return Self{}
+	end 'create'
+end 'YSrc'
+
+type Shelf uses S
+	var src as S
+
+	static function create(consumes src S) returns Self
+		return Self{src: src}
+	end 'create'
+end 'Shelf'
+
+extension Shelf implements Sized where S implements Source with Xs
+	function size() returns Count
+		return self.src.next().count()
+	end 'size'
+end 'Shelf'
+
+type Box uses T implements Source with T where T implements Copyable
+	var v as T
+
+	static function create(consumes v T) returns Self
+		return Self{v: v}
+	end 'create'
+
+	function next() returns T
+		return self.v.clone()
+	end 'next'
+end 'Box'
+
+type Rack uses S
+	var src as S
+
+	static function create(consumes src S) returns Self
+		return Self{src: src}
+	end 'create'
+end 'Rack'
+
+extension Rack implements Sized where S implements Source with Xs
+end 'Rack'
+
+extension Rack where S implements Source with Ys
+	function size() returns Count
+		return self.src.next().count()
+	end 'size'
+end 'Rack'
+
+typealias YBoxShelf = Shelf with (Box with Ys)
+
+function sizeOf(s Sized) returns Count
+	return s.size()
+end 'sizeOf'
+
+function bounded(s S) uses S returns Count where S implements Sized
+	return s.size()
+end 'bounded'
+
+typealias XShelf = Shelf with XSrc
+
+typealias YShelf = Shelf with YSrc
+
+function boxed()
+	print("{sizeOf(YBoxShelf.create(Box.create(Ys from [1])))}\n")
+end 'boxed'
+
+function direct()
+	print("{sizeOf(XShelf.create(XSrc.create()))}\n")
+	print("{sizeOf(YShelf.create(YSrc.create()))}\n")
+end 'direct'
+
+function viaBound()
+	print("{bounded(YBoxShelf.create(Box.create(Ys from [1])))}\n")
+end 'viaBound'
+
+function main() returns ExitCode
+	boxed()
+	direct()
+	viaBound()
+	return 0
+end 'main'
+
+// expect-error: E3016 at 69:11 containing 'Rack' says it implements Sized where S implements Source with Xs, but its method 'size' is added where S implements Source with Ys
+// expect-error: E3005 at 93:10 containing 'Box with Ys' implements 'Source with Ys', where 'Source with Xs' is wanted
+// expect-error: E3005 at 98:10 containing 'YSrc' implements 'Source with Ys', where 'Source with Xs' is wanted
+// expect-error: E3005 at 102:10 containing 'Box with Ys' implements 'Source with Ys', where 'Source with Xs' is wanted

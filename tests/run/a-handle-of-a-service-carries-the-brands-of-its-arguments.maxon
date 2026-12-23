@@ -1,0 +1,103 @@
+// A handle of a service carries the brands of the arguments of its type, however the type is written, so what has them
+// meets its messages.
+// unsupported-targets: wasm32-wasi
+//> 0 2
+//> 1
+//> 2 1 2
+
+typealias Xs = Array with Count
+
+typealias Ys = Array with Count
+
+typealias Rows = Array with Xs
+
+function takesXs(xs Xs) returns Count
+	return xs.count()
+end 'takesXs'
+
+function takesRows(r Rows) returns Count
+	return r.count()
+end 'takesRows'
+
+service Box uses T
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function many() returns Array with T
+		return Array.create(0)
+	end 'many'
+
+	export function keep(items Array with T) returns Count
+		return items.count()
+	end 'keep'
+end 'Box'
+
+typealias XBox = Box with Xs
+
+typealias XH = Box.handle with Xs
+
+function made(b XH) returns Count
+	return takesRows(try await b.many() otherwise return 9)
+end 'made'
+
+function given(b XH, consumes r Rows) returns Count
+	return try await b.keep(r) otherwise 9
+end 'given'
+
+function takesBox(b Box.handle with Xs) returns Count
+	b.shutdown()
+	return 1
+end 'takesBox'
+
+function gives(consumes b Box.handle with Xs) returns Count
+	return takesBox(b)
+end 'gives'
+
+interface Src uses E
+	function next() returns E
+	function take(item E) returns Count
+	function takeAll(items Array with E) returns Count
+end 'Src'
+
+service Feed implements Src with Xs
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function next() returns Xs
+		return [1, 2]
+	end 'next'
+
+	export function take(item Xs) returns Count
+		return item.count()
+	end 'take'
+
+	export function takeAll(items Array with Xs) returns Count
+		return items.count()
+	end 'takeAll'
+end 'Feed'
+
+function wanted(f Src.handle with Xs) returns Count
+	return takesXs(try await f.next() otherwise return 9)
+end 'wanted'
+
+function through(f Src.handle with Xs, consumes xs Xs) returns Count
+	return try await f.take(xs) otherwise 9
+end 'through'
+
+function throughAll(f Src.handle with Xs, consumes r Rows) returns Count
+	return try await f.takeAll(r) otherwise 9
+end 'throughAll'
+
+function main() returns ExitCode
+	let box = spawn XBox.create()
+	print("{made(box.handle)} {given(box.handle, r: [[1], [2]])}\n")
+	print("{gives(box.handle)}\n")
+	box.wait()
+	let f = spawn Feed.create()
+	print("{wanted(f)} {through(f.handle, xs: [1])} {throughAll(f.handle, r: [[1], [2]])}\n")
+	f.handle.shutdown()
+	f.wait()
+	return 0
+end 'main'

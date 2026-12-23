@@ -424,7 +424,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:6:15: cannot assign a value of type 'ByteArray' to field 'value' of 'Tok', which holds 'frozen with (Array with Byte)'
+error E3005: specs/immutable-constants/error.a-plain-value-is-refused-by-a-frozen-field-until-it-is-frozen.maxon:6:15: cannot assign a value of type 'ByteArray' to field 'value' of 'Tok', which holds 'frozen with ByteArray'
 ```
 
 <!-- test: a-slice-of-a-frozen-source-is-copied-and-frozen-into-a-frozen-field -->
@@ -1522,7 +1522,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:17:9: argument type mismatch for 'name': expected 'frozen with (Array with Byte)', got 'ByteArray'
+error E3005: specs/immutable-constants/error.a-mutable-field-read-passed-to-a-frozen-parameter-is-refused.maxon:17:9: argument type mismatch for 'name': expected 'frozen with ByteArray', got 'ByteArray'
 ```
 
 <!-- test: an-immutable-element-fills-an-immutable-struct-field -->
@@ -1866,7 +1866,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:11:16: argument type mismatch for 'name': expected 'frozen with (Array with Byte)', got 'ByteArray'
+error E3005: specs/immutable-constants/error.a-plain-parameter-is-refused-by-a-frozen-parameter.maxon:11:16: argument type mismatch for 'name': expected 'frozen with ByteArray', got 'ByteArray'
 ```
 
 <!-- test: a-match-expression-with-a-panic-arm-returns-a-declared-immutable-result -->

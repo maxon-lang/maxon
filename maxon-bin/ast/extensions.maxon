@@ -801,17 +801,28 @@ end 'seesInterfaceAlias'
 // A Conformance is a declaration that says a type implements an interface: the type's own, in its module, or an extension
 // of a module, with the conditions of its 'where' (ExtConform.conditions), and reached, the instance of the interface it
 // reaches: where code asks for a bare interface, a declaration of the type at one binding and another at another are
-// two conformances that no order chooses between.
+// two conformances that no order chooses between. head is the interface its clause writes, over the parameters of the type's
+// declaration, and headBrand the brand of the parts it writes (ParamBound.brand).
 export type Conformance
 	export var module as diag.ModuleID
 	export var inBody as bool
 	export var conditions as ParamBoundList
 	export var reached as TypeID
+	export var head as TypeID
+	export var headBrand as Brand
 
-	export static function make(module diag.ModuleID, inBody bool, consumes conditions ParamBoundList, reached TypeID) returns Conformance
-		return Conformance{module: module, inBody: inBody, conditions: conditions, reached: reached}
+	export static function make(module diag.ModuleID, inBody bool, consumes conditions ParamBoundList, reached TypeID, head TypeID = noType, headBrand Brand = noBrand) returns Conformance
+		return Conformance{module: module, inBody: inBody, conditions: conditions, reached: reached, head: head, headBrand: headBrand}
 	end 'make'
 end 'Conformance'
+
+// headBrandAt is the brand of the parts that the declaration of the type or interface origin writes of the interface at place
+// among those it says it implements or extends.
+export function headBrandAt(p Project, ms ModuleState, origin TypeID, place Count) returns Brand
+	if not typeEntry(ms.types, reads: p.types, t: origin).hasDecl then return noBrand
+	let decl = typeEntry(ms.types, reads: p.types, t: origin).decl.clone()
+	return recordedPartBrand(p, ms: ms, module: decl.module, node: declNodeID(p, ref: decl), index: place)
+end 'headBrandAt'
 
 export typealias ConformanceList = Array with Conformance
 
@@ -868,15 +879,18 @@ end 'conformanceSource'
 // conformanceSourceAsking is conformanceSource as one of the questions of asked, which are all of the module from.
 export function conformanceSourceAsking(p Project, mutates ms ModuleState, from diag.ModuleID, t TypeID, iface TypeID, mutates asked BoundsAsked) returns ConformanceLookup
 	var seen = ConformanceList.create(0)
-	if declaresConformance(p, ms: ms, t: t, iface: iface) 'body'
-		seen.push(Conformance.make(declaringModuleIn(ms.types, reads: p.types, t: t), inBody: true, conditions: ParamBoundList.create(0), reached: reachedInstance(p, ms: ms, t: t, written: declaredInterfaces(p, ms: ms, t: t), iface: iface)))
+	let declared = declaredHead(p, ms: ms, t: t, iface: iface)
+	if declared.isSome() 'body'
+		let at = declared.unwrap()
+		let origin = originOf(ms.types, reads: p.types, t: t)
+		seen.push(Conformance.make(declaringModuleIn(ms.types, reads: p.types, t: t), inBody: true, conditions: ParamBoundList.create(0), reached: reachedInstance(p, ms: ms, t: t, written: declaredInterfaces(p, ms: ms, t: t), iface: iface), head: typeEntry(ms.types, reads: p.types, t: origin).conformAt(at), headBrand: headBrandAt(p, ms: ms, origin: origin, place: at)))
 	end 'body'
 	let written = conformsSeen(p, ms: ms, from: from, t: t, orphans: false)
 	for entry in written 'extensions'
 		if lastGivenBy(seen, module: entry.module) then continue 'extensions'
 		if not conformanceHolds(p, ms: ms, from: from, conform: entry.conform, t: t, iface: iface, asked: asked) then continue 'extensions'
 		meetGiver(p, ms: ms, from: from, giver: entry.module)
-		seen.push(Conformance.make(entry.module, inBody: false, conditions: entry.conform.conditions.clone(), reached: reachedInstance(p, ms: ms, t: t, written: oneType(entry.conform.iface), iface: iface)))
+		seen.push(Conformance.make(entry.module, inBody: false, conditions: entry.conform.conditions.clone(), reached: reachedInstance(p, ms: ms, t: t, written: oneType(entry.conform.iface), iface: iface), head: entry.conform.iface, headBrand: entry.conform.brand))
 	end 'extensions'
 	return settledBinding(seen)
 end 'conformanceSourceAsking'
@@ -1256,18 +1270,19 @@ function widenedResults(p Project, mutates ms ModuleState, t TypeID, wantOrig Ty
 	return WidenedResults.widened(Widening.make(noType, source: Conformance.make(diag.stdlibID, inBody: false, conditions: ParamBoundList.create(0), reached: noType), from: results, heldAt: heldAt))
 end 'widenedResults'
 
-// declaresConformance is whether the declaration of t says it implements iface, with t's type arguments in what it binds.
-function declaresConformance(p Project, mutates ms ModuleState, t TypeID, iface TypeID) returns bool
+// declaredHead is the place, among the interfaces that the declaration of t says it implements, of the first that is or extends
+// iface with t's type arguments in what it binds.
+function declaredHead(p Project, mutates ms ModuleState, t TypeID, iface TypeID) returns Option with Count
 	let orig = originOf(ms.types, reads: p.types, t: t)
 	let conforms = cloneTypeArgs(typeEntry(ms.types, reads: p.types, t: orig).conforms)
 	let params = cloneTypeArgs(typeEntry(ms.types, reads: p.types, t: orig).typeParams)
 	let args = typeArgsOf(ms.types, reads: p.types, t: t)
 	for i in 0 upto conforms.count() 'each'
 		let have = substituteType(ms.types, reads: p.types, t: conforms.get(i), params: params, args: args)
-		if extendsInterface(ms.types, reads: p.types, have: have, want: iface) then return true
+		if extendsInterface(ms.types, reads: p.types, have: have, want: iface) then return Option.some(i as Count)
 	end 'each'
-	return false
-end 'declaresConformance'
+	return Option.none
+end 'declaredHead'
 
 // describeConformance names a conformance of the type typeName in a message.
 function describeConformance(p Project, c Conformance, typeName String) returns String
@@ -1345,14 +1360,16 @@ end 'Requirement'
 export typealias RequirementList = Array with Requirement
 
 // RequirementAt is a requirement's signature where a type implements its interface (requirementAt): what it takes, gives and
-// throws there.
+// throws there, and the brands of what it gives and throws.
 export type RequirementAt
 	export var specs as ParamSpecList
 	export var result as TypeID
 	export var thrown as TypeID
+	export var resultBrand as Brand
+	export var thrownBrand as Brand
 
-	static function make(consumes specs ParamSpecList, result TypeID, thrown TypeID) returns Self
-		return Self{specs: specs, result: result, thrown: thrown}
+	static function make(consumes specs ParamSpecList, result TypeID, thrown TypeID, resultBrand Brand, thrownBrand Brand) returns Self
+		return Self{specs: specs, result: result, thrown: thrown, resultBrand: resultBrand, thrownBrand: thrownBrand}
 	end 'make'
 end 'RequirementAt'
 
@@ -1375,7 +1392,7 @@ export function requirementAt(ft FuncSlot, funcReads FuncTable, mutates tt TypeS
 	let specs = substituteSpecs(tt, reads: reads, specs: funcEntry(ft, funcReads: funcReads, f: req.sig).params, params: params, args: args)
 	let result = substituteType(tt, reads: reads, t: funcEntry(ft, funcReads: funcReads, f: req.sig).retTy, params: params, args: args)
 	let thrown = substituteType(tt, reads: reads, t: funcEntry(ft, funcReads: funcReads, f: req.sig).errTy, params: params, args: args)
-	return RequirementAt.make(specs, result: result, thrown: thrown)
+	return RequirementAt.make(specs, result: result, thrown: thrown, resultBrand: funcEntry(ft, funcReads: funcReads, f: req.sig).retBrand, thrownBrand: funcEntry(ft, funcReads: funcReads, f: req.sig).errBrand)
 end 'requirementAt'
 
 // requirementsOf are the methods an interface requires, its own and then those of the interfaces it extends, each once.

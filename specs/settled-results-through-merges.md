@@ -412,7 +412,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:8:15: argument type mismatch for 'name': expected 'frozen with (Array with Byte)', got 'ByteArray'
+error E3005: specs/settled-results-through-merges/error.a-frozen-result-choosing-a-parameter-or-a-constant-refuses-mutable-data.maxon:8:15: argument type mismatch for 'name': expected 'frozen with ByteArray', got 'ByteArray'
 ```
 
 <!-- test: error.a-frozen-result-rebinding-a-parameter-in-a-loop-refuses-mutable-data -->
@@ -435,7 +435,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:12:15: argument type mismatch for 'name': expected 'frozen with (Array with Byte)', got 'ByteArray'
+error E3005: specs/settled-results-through-merges/error.a-frozen-result-rebinding-a-parameter-in-a-loop-refuses-mutable-data.maxon:12:15: argument type mismatch for 'name': expected 'frozen with ByteArray', got 'ByteArray'
 ```
 
 <!-- test: an-immutable-result-choosing-a-parameter-accepts-frozen-data-through-a-branch-and-a-loop -->

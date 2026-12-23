@@ -17,9 +17,11 @@ export type PendingBox
 	export var refusal as String
 	// scope is set where a declaration of a conditional extension put the value there, outside its methods.
 	export var scope as Option with ExtensionScope
+	// brand is that of the value put there, whose arguments a bound of a conditional conformance is judged at.
+	export var brand as ast.Brand
 
-	export static function make(off diag.U32, src ast.TypeID, iface ast.TypeID, withinFn ast.FuncID, rootFn ast.FuncID, consumes code String, consumes refusal String) returns PendingBox
-		return PendingBox{off: off, src: src, iface: iface, withinFn: withinFn, rootFn: rootFn, code: code, refusal: refusal, scope: Option.none}
+	export static function make(off diag.U32, src ast.TypeID, iface ast.TypeID, withinFn ast.FuncID, rootFn ast.FuncID, consumes code String, consumes refusal String, brand ast.Brand = ast.noBrand) returns PendingBox
+		return PendingBox{off: off, src: src, iface: iface, withinFn: withinFn, rootFn: rootFn, code: code, refusal: refusal, scope: Option.none, brand: brand}
 	end 'make'
 end 'PendingBox'
 
@@ -151,7 +153,8 @@ function boxValue(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 	let root = c.rootFn
 	if not holdable(c, p: p, ms: ms, at: at, src: src, iface: iface, fn: root, errs: errs) then return false
 	if not queue then return true
-	pushPendingBox(c, box: PendingBox.make(at, src: src, iface: iface, withinFn: c.boundedFn, rootFn: c.rootFn, code: diag.errTypeMismatch, refusal: wrong.conformWords(names.first, iface: names.second)))
+	let brand = brandOf(c, p: p, ms: ms, e: node)
+	pushPendingBox(c, box: PendingBox.make(at, src: src, iface: iface, withinFn: c.boundedFn, rootFn: c.rootFn, code: diag.errTypeMismatch, refusal: wrong.conformWords(names.first, iface: names.second), brand: brand))
 	noteBox(c, p: p, ms: ms, at: ast.through(ms.tree(), e: node), src: src, iface: iface)
 	return true
 end 'boxValue'
@@ -226,7 +229,7 @@ function requireBoxConforms(mutates c Checker, p ast.Project, mutates ms ast.Mod
 	let src = box.src
 	if isFrozenType(p, ms: ms, t: src) 'frozen'
 		// A frozen value lent to a let parameter is boxed with the table of the type it holds, by its conformance.
-		requireBoxConforms(c, p: p, ms: ms, box: PendingBox.make(box.off, src: ast.contentType(ms.types, reads: p.types, t: src), iface: box.iface, withinFn: box.withinFn, rootFn: box.rootFn, code: box.code.clone(), refusal: box.refusal.clone()), asked: asked, errs: errs)
+		requireBoxConforms(c, p: p, ms: ms, box: PendingBox.make(box.off, src: ast.contentType(ms.types, reads: p.types, t: src), iface: box.iface, withinFn: box.withinFn, rootFn: box.rootFn, code: box.code.clone(), refusal: box.refusal.clone(), brand: box.brand), asked: asked, errs: errs)
 		return
 	end 'frozen'
 	if typeHasKind(p, ms: ms, t: src, kind: ast.TypeKind.typeParam) 'parameter'
@@ -252,7 +255,7 @@ function requireBoxedInstance(mutates c Checker, p ast.Project, mutates ms ast.M
 		checkFail(c.modID, off: box.off, code: box.code.clone(), msg: "{box.refusal}: {lack.unwrap()}", errs: errs)
 		return
 	end 'lacks'
-	requireParamConditionsAsking(c, p: p, ms: ms, off: box.off, arg: box.src, conditions: conditions, inFn: box.rootFn, asked: asked, errs: errs)
+	requireParamConditionsAsking(c, p: p, ms: ms, off: box.off, arg: box.src, conditions: conditions, inFn: box.rootFn, asked: asked, errs: errs, instanceBrand: box.brand)
 end 'requireBoxedInstance'
 
 // requireWidened checks a value put in an interface value that no declaration says its type implements: its type binds the
@@ -325,7 +328,7 @@ end 'refuseDisagreement'
 // value its methods give for a held associated type, which is put in a value of the interface it is held at. One that asked holds was
 // held to it is not held again, as in requireInstanceBound.
 function requireHoldable(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, box PendingBox, widening ast.Widening, mutates asked ast.BoundsAsked, mutates errs diag.ErrorList)
-	requireParamConditionsAsking(c, p: p, ms: ms, off: box.off, arg: box.src, conditions: widening.source.conditions, inFn: box.rootFn, asked: asked, errs: errs)
+	requireParamConditionsAsking(c, p: p, ms: ms, off: box.off, arg: box.src, conditions: widening.source.conditions, inFn: box.rootFn, asked: asked, errs: errs, instanceBrand: box.brand)
 	for i in 0 upto widening.from.count() 'each'
 		let from = widening.from.get(i)
 		let heldAt = try widening.heldAt.get(i) otherwise panic("check: a widening's interfaces past their count")
@@ -373,10 +376,16 @@ end 'witnessCall'
 // type receiver reaches through a bound or an interface, and is false where its arguments were refused.
 function recordsRequirementCall(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, callee String, sig ast.FuncID, receiver ast.TypeID, at ast.RequirementAt, mutates errs diag.ErrorList) returns bool
 	let info = requirementCall(p, ms: ms, sig: sig, receiver: receiver, specs: dispatchedSpecs(at.specs.clone()))
-	// Recorded before the arguments are typed, whose brands paramBrand reads from the requirement's declaration.
-	c.typing.calls.insert(call as Count, value: info.clone())
+	seenThroughInterface(c, p: p, ms: ms, call: call, info: info, sig: sig, receiver: receiver)
 	return recordsCall(c, p: p, ms: ms, call: call, callee: callee, info: info, names: ParamNames.declared(sig), argsChecked: false, sends: false, errs: errs)
 end 'recordsRequirementCall'
+
+// seenThroughInterface records the call of the requirement sig on a value of the type receiver before its arguments are
+// typed, whose brands paramBrand reads from the requirement's declaration, seen through what receiver gives the interface.
+function seenThroughInterface(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, info ast.CallInfo, sig ast.FuncID, receiver ast.TypeID)
+	c.typing.calls.insert(call as Count, value: info.clone())
+	noteInterfaceThrough(c, p: p, ms: ms, call: call, want: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).ownerTy, receiver: receiver)
+end 'seenThroughInterface'
 
 // requirementReached sets sig to the requirement that call reaches through a value of iface, or through a handle of it where
 // handle says so, and at to its signature at iface's binding: the one of named, the requirements of that name, which hold at

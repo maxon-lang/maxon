@@ -254,6 +254,7 @@ function enterClosure(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 	entry.retTy = result
 	entry.isClosure = true
 	entry.facts.mutatesCaptures = mutating
+	entry.retBrand = brandOfTypeRef(p, ms: ms, tr: ast.closureExprReturns(ms.tree(), id: e), t: result)
 	let fid = ast.allocFunc(ms.funcs, module: c.modID, f: entry)
 	c.bodiesMade = table.successor(c.bodiesMade)
 	let frame = enterNested(c, fid: fid)
@@ -263,7 +264,10 @@ function enterClosure(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 	for i in 0 upto types.count() 'params'
 		let param = ms.tree().listAt(paramsRef, index: i) as ast.NodeID
 		let name = ast.closureParamName(ms.tree(), id: param).clone()
-		ms.funcs.openEntry(fid).addParam(ast.ParamSpec.make(name.clone(), ty: types.get(i), conv: try convs.get(i) otherwise panic("convs: index out of range")))
+		var spec = ast.ParamSpec.make(name.clone(), ty: types.get(i), conv: try convs.get(i) otherwise panic("convs: index out of range"))
+		spec.brand = brandOfTypeRef(p, ms: ms, tr: ast.closureParamType(ms.tree(), id: param), t: types.get(i))
+		let brand = heldBrand(spec.brand)
+		ms.funcs.openEntry(fid).addParam(spec)
 		ms.funcs.openEntry(fid).paramTypes.push(types.get(i))
 		if name == "_" 'anonymous'
 			ast.pushParamLocal(ms, f: fid, l: ast.noLocal)
@@ -271,6 +275,7 @@ function enterClosure(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 		end 'anonymous'
 		var local = ast.LocalEntry.make(name, ty: types.get(i), isVar: false, isParam: true, conv: try convs.get(i) otherwise panic("convs: index out of range"), definedAt: param)
 		local.paramIndex = i + 1
+		local.brand = brand
 		let id = bindLocal(c, p: p, ms: ms, entry: local, off: offsetOf(c, p: p, ms: ms, node: param), errs: errs)
 		ast.pushParamLocal(ms, f: fid, l: id)
 		if id == ast.noLocal then failedParam = true
@@ -431,7 +436,7 @@ function callValue(mutates c Checker, p ast.Project, mutates ms ast.ModuleState,
 		return ast.noType
 	end 'notFunction'
 	let n = ast.funcParamCount(ms.types, reads: p.types, t: t)
-	let named = functionOfValue(c, p: p, ms: ms, e: callee)
+	let named = calledFunction(c, p: p, ms: ms, e: callee)
 	var specs = ast.ParamSpecList.create(0)
 	for i in 0 upto n 'params'
 		specs.push(paramOfType(p, ms: ms, t: t, index: i))

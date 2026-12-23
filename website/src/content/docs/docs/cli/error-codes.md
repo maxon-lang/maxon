@@ -584,6 +584,7 @@ The compiler reports it as:
 - `argument type mismatch for {label}: type '{got}' does not implement interface '{iface}'`
 - `cannot assign to {place}: type '{got}' does not implement interface '{iface}'`
 - `return type mismatch: type '{got}' does not implement interface '{iface}'`
+- `'{typeName}' implements '{head}', where '{wanted}' is wanted`
 - `Cannot return '{got}' from function declared to return '{expected}'`
 - `type mismatch: '{name}' declares no return type, so it cannot return a value`
 - `Value {value} is outside the range of '{alias}' (float({low} to {high}))`

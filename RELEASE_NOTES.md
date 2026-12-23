@@ -62,6 +62,31 @@ release's version as its heading when the release is cut.
   is `E3005` too.
   Fix: drop the head, or write the place's (`Rows from [[1]]`, `Rows from [A from [1]]`); `maxon fix` writes the place's.
   A default of another brand that has no head is re-branded with `as`.
+- A type written with arguments carries their brands, so it no longer fits every brand of its shape: a value written
+  `Array with Ys` where an `Xs` or a `Rows` (`Array with Xs`) is wanted is `E3005` (`rows(rowsOfYs())`), as are a result
+  that is a generic type at other arguments (`p.flip()`, which returns `Pair with (B, A)`) where another typealias is
+  wanted, a literal entry at a parameter written `Map with (String, Xs)` that carries another brand, and a method that
+  gives `Array with Ys` where its interface requires `Rows` (`E3016`). A written `Self` is the brand of what the member is
+  seen through, in a payload, a field or an `Array with Self` too. A `Table` holds its elements to the brand its typealias
+  writes for them. So do the messages of a handle of a service, and a store into a field seen through an instance.
+  Fix: re-brand the value with `as` (`rowsOfYs() as Rows`, `p.flip() as XY`), which `maxon fix` writes for most of these, or
+  write the place's brand in the type.
+- A bound (`where S implements Source with Xs`), the head of a conformance and an interface written with arguments carry
+  their brands, so a type whose head writes another brand (`implements Source with Ys`) is `E3005` where it is bound to the
+  parameter, put where the interface is wanted or joined with a value of it, a generic body gets what it calls on the
+  parameter with the bound's brand (`takesYs(s.next())` is `E3005`), and a method whose brands differ from those its head
+  gives the requirement is `E3016`. A member that an extension of the interface adds is seen the same way, on a conformer
+  as on a bounded parameter, and a call that infers a parameter holds its bound at every brand that its arguments bring.
+  Fix: write the wanted brand in the head of the conformance (`implements Source with Xs`) or in the bound, or re-brand
+  what a body gets with `as`.
+- A type written where no value is yet carries its brand: a variable declared without one (`var a as Xs`, `var t as
+  (Xs, Ys)`), the parameters and result that a closure writes, and a field that writes a default and no type, which takes
+  its default's. So `a = ys`, a call of a closure, where it is written or through a `let` bound to it, and a store into such
+  a field are `E3005` with another brand.
+  Fix: re-brand the value with `as` (`a = ys as Xs`), or write the type the value has.
+- A module-level or `static` `let` bound to a named function gives what the function declares where it is called, so
+  `Taker(ys)` for `let Taker = takesXs` is `E3005`.
+  Fix: re-brand the argument with `as`, or call a function of the brand you have.
 - A module-level `let` and a `static let` carry the brand of their value, as a local does, so `ys(g)` after
   `let g = Xs from [1]` is `E3005`. The elements of a literal passed to an array parameter written `Array with Xs`, through
   a typealias of the type's body, or as `Array with Element` of an instance are held to that brand.

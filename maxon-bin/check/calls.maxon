@@ -1416,15 +1416,23 @@ function interfaceExtensionCall(mutates c Checker, p ast.Project, mutates ms ast
 end 'interfaceExtensionCall'
 
 function callExtensionWith(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, method ast.FuncID, args ast.TypeIDList, mutates errs diag.ErrorList) returns ast.TypeID
+	match consumes calleeObject(ms, call: call) 'receiver'
+		some(object) then noteInterfaceThrough(c, p: p, ms: ms, call: call, want: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).extendedIface, receiver: ast.contentType(ms.types, reads: p.types, t: ast.nodeType(c.typing, node: object)))
+		none then break
+	end 'receiver'
 	// A method with type parameters of its own is typed as a generic call that infers them, which queues every bound.
-	if not ast.hasOwnTypeParams(p, ms: ms, fid: method) then queueExtensionBounds(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: call), method: method, args: args)
+	if not ast.hasOwnTypeParams(p, ms: ms, fid: method) 'bounded'
+		let arguments = givenArgumentsBrand(c, p: p, ms: ms, call: call, method: method)
+		queueExtensionBounds(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: call), method: method, args: args, arguments: arguments)
+	end 'bounded'
 	return callFunction(c, p: p, ms: ms, call: call, kind: ast.CallKind.callMethod, target: method, hasGiven: true, given: args, errs: errs)
 end 'callExtensionWith'
 
 // queueExtensionBounds queues the interface bounds that a call at off of the method that an extension of an interface adds holds
-// of the type arguments args. Its region bounds are queued where the call is recorded (queueAddedCall).
-function queueExtensionBounds(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, off diag.U32, method ast.FuncID, args ast.TypeIDList)
-	queueInstanceChecks(c, p: p, ms: ms, off: off, callee: method, params: ast.cloneTypeArgs(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).generics), args: args)
+// of the type arguments args, whose brand arguments is (queueInstanceChecks). Its region bounds are queued where the call
+// is recorded (queueAddedCall).
+function queueExtensionBounds(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, off diag.U32, method ast.FuncID, args ast.TypeIDList, arguments ast.Brand = ast.noBrand)
+	queueInstanceChecks(c, p: p, ms: ms, off: off, callee: method, params: ast.cloneTypeArgs(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).generics), args: args, arguments: arguments)
 end 'queueExtensionBounds'
 
 // requireNotFrozenChange refuses a call that would change or consume the contents of a frozen value.
@@ -1677,11 +1685,18 @@ function callGeneric(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 		if ast.awaitedLend(c.typing, at: call) != 0 then try dropped.set(0, value: p.builtins.erasedTy) otherwise panic("check: a promise with no result type")
 		queueMethodBounds(c, p: p, ms: ms, off: off, method: target, args: dropped)
 	end 'cancel' else if instanced 'given'
-		queueInstanceBounds(c, p: p, ms: ms, off: off, method: target, args: args)
+		let arguments = givenArgumentsBrand(c, p: p, ms: ms, call: call, method: target)
+		queueInstanceBounds(c, p: p, ms: ms, off: off, method: target, args: args, arguments: arguments)
 	end 'given' else 'checks'
-		queueInstanceChecks(c, p: p, ms: ms, off: off, callee: target, params: generics, args: args)
+		let receiver = givenArgumentsBrand(c, p: p, ms: ms, call: call, method: target) if fills else ast.noBrand
+		let layers = inferredArguments(c, p: p, ms: ms, params: generics, specs: declared, ordered: ordered, receiver: receiver, bindsFirst: given.count() if fills else 0)
+		for arguments in layers 'checked'
+			queueInstanceChecks(c, p: p, ms: ms, off: off, callee: target, params: generics, args: args, arguments: arguments)
+		end 'checked'
 		noteMadeInstance(c, p: p, ms: ms, method: target, args: args)
-		queueMethodBounds(c, p: p, ms: ms, off: off, method: target, args: args)
+		for arguments in layers 'bounded'
+			queueMethodBounds(c, p: p, ms: ms, off: off, method: target, args: args, arguments: arguments)
+		end 'bounded'
 		specs = ast.substituteSpecs(ms.types, reads: p.types, specs: declared, params: generics, args: args)
 	end 'checks'
 	var info = signatureCall(p, ms: ms, kind: kind, fn: target, sig: target, receiver: ast.noType, specs: specs)
@@ -2060,7 +2075,7 @@ function payloadSpecs(p ast.Project, mutates ms ast.ModuleState, ut ast.TypeID, 
 		let name = ast.payloadName(ms.types, reads: p.types, owner: ut, caseIndex: caseIndex, index: i)
 		let t = ast.payloadType(ms.types, reads: p.types, owner: ut, caseIndex: caseIndex, index: i)
 		var spec = ast.ParamSpec.make(name, ty: t, conv: ast.Convention.convConsumes)
-		spec.brand = payloadBrand(p, ms: ms, union_: orig, caseIndex: caseIndex, index: i, owner: owner)
+		spec.brand = payloadBrand(p, ms: ms, union_: orig, caseIndex: caseIndex, index: i, through: Through.make(owner, ty: ut))
 		specs.push(spec)
 	end 'each'
 	return specs

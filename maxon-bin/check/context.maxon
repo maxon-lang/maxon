@@ -85,6 +85,21 @@ end 'LentReturn'
 
 export typealias LentReturnList = Array with LentReturn
 
+// BoundBrands are the brands of a type argument and of the interface that a bound holds it to (ast.ParamBound.brand), each as
+// the code that binds the argument sees it.
+export type BoundBrands
+	export var argument as ast.Brand
+	export var bound as ast.Brand
+
+	export static function make(argument ast.Brand, bound ast.Brand) returns BoundBrands
+		return BoundBrands{argument: argument, bound: bound}
+	end 'make'
+
+	export static function none() returns BoundBrands
+		return BoundBrands{argument: ast.noBrand, bound: ast.noBrand}
+	end 'none'
+end 'BoundBrands'
+
 export type PendingBound
 	export var modID as diag.ModuleID
 	export var off as diag.U32
@@ -117,9 +132,11 @@ export type PendingBound
 	export var used as Option with MemberUse
 	// scope is set where a declaration of a conditional extension left the check, outside its methods.
 	export var scope as Option with ExtensionScope
+	// brands are those of argTy and ifaceTy, and for a carried bound that of the instance, as argument.
+	export var brands as BoundBrands
 
 	export static function make(modID diag.ModuleID, off diag.U32, paramTy ast.TypeID, argTy ast.TypeID, ifaceTy ast.TypeID, withinFn ast.FuncID, inFn ast.FuncID, hasMethod bool, methodFn ast.FuncID, callee ast.FuncID) returns PendingBound
-		return PendingBound{modID: modID, off: off, paramTy: paramTy, argTy: argTy, ifaceTy: ifaceTy, withinFn: withinFn, inFn: inFn, hasMethod: hasMethod, methodFn: methodFn, callee: callee, receiverTy: ast.noType, regionWord: Option.none, carried: false, memberArgs: ast.TypeIDList.create(0), form: AddedCallForm.written, used: Option.none, scope: Option.none, inStored: Option.none}
+		return PendingBound{modID: modID, off: off, paramTy: paramTy, argTy: argTy, ifaceTy: ifaceTy, withinFn: withinFn, inFn: inFn, hasMethod: hasMethod, methodFn: methodFn, callee: callee, receiverTy: ast.noType, regionWord: Option.none, carried: false, memberArgs: ast.TypeIDList.create(0), form: AddedCallForm.written, used: Option.none, scope: Option.none, inStored: Option.none, brands: BoundBrands.none()}
 	end 'make'
 
 	export static function carriedBy(modID diag.ModuleID, off diag.U32, instance ast.TypeID, withinFn ast.FuncID, inFn ast.FuncID, consumes inStored Option with ast.StoredCode) returns PendingBound
@@ -1437,7 +1454,7 @@ end 'nameOfType'
 
 // isNamedByBrand is whether a value or place of the type t and the brand b is named by its brand.
 function isNamedByBrand(p ast.Project, ms ast.ModuleState, t ast.TypeID, b ast.Brand) returns bool
-	return b != ast.noBrand and not ast.isHandleBrand(b) and ast.originOf(ms.types, reads: p.types, t: t) != p.builtins.arrayViewOrigin
+	return b != ast.noBrand and not ast.isOwnerBrand(b) and not ast.isHandleBrand(b) and ast.originOf(ms.types, reads: p.types, t: t) != p.builtins.arrayViewOrigin
 end 'isNamedByBrand'
 
 // nameOfExtended is nameOfType of a type that members or a conformance are declared of. A number's family, which
@@ -1967,9 +1984,11 @@ export type HeldInstance
 	export var params as ast.TypeIDList
 	export var args as ast.TypeIDList
 	export var scope as Option with ExtensionScope
+	// arguments is the brand of the arguments args as the instance is written.
+	export var arguments as ast.Brand
 
-	export static function make(off diag.U32, callee ast.FuncID, consumes params ast.TypeIDList, consumes args ast.TypeIDList, scope Option with ExtensionScope) returns Self
-		return Self{off: off, callee: callee, params: params, args: args, scope: scope.clone()}
+	export static function make(off diag.U32, callee ast.FuncID, consumes params ast.TypeIDList, consumes args ast.TypeIDList, scope Option with ExtensionScope, arguments ast.Brand) returns Self
+		return Self{off: off, callee: callee, params: params, args: args, scope: scope.clone(), arguments: arguments}
 	end 'make'
 end 'HeldInstance'
 
@@ -1983,7 +2002,7 @@ function queueHeldBounds(mutates c Checker, p ast.Project, mutates ms ast.Module
 	let held = exchange(c.heldInstances, value: HeldInstances.create(0))
 	for each in held 'held'
 		c.extensionScope = each.scope.clone()
-		queueBounds(c, p: p, ms: ms, off: each.off, callee: each.callee, params: each.params, args: each.args)
+		queueBounds(c, p: p, ms: ms, off: each.off, callee: each.callee, params: each.params, args: each.args, arguments: each.arguments)
 	end 'held'
 	c.extensionScope = Option.none
 end 'queueHeldBounds'
@@ -1995,25 +2014,28 @@ function pushPendingBound(mutates c Checker, consumes bound PendingBound)
 end 'pushPendingBound'
 
 // queueInstanceChecks queues what the verify stage holds the arguments args of the generic with the parameters params to: that
-// the borrow-free parameters take no borrow, and the bounds.
-function queueInstanceChecks(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, off diag.U32, callee ast.FuncID, params ast.TypeIDList, args ast.TypeIDList)
+// the borrow-free parameters take no borrow, and the bounds. arguments is the brand of args, a brand of parts in the order of
+// params, where the code that gives them writes or carries one.
+function queueInstanceChecks(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, off diag.U32, callee ast.FuncID, params ast.TypeIDList, args ast.TypeIDList, arguments ast.Brand = ast.noBrand)
 	queueBorrowFree(c, p: p, ms: ms, off: off, params: params, args: args)
 	if c.boundsOpen 'open'
 		let at = c.aliasAt if c.declaringAlias else off
-		c.heldInstances.push(HeldInstance.make(at, callee: callee, params: params.clone(), args: args.clone(), scope: c.extensionScope))
+		c.heldInstances.push(HeldInstance.make(at, callee: callee, params: params.clone(), args: args.clone(), scope: c.extensionScope, arguments: arguments))
 		return
 	end 'open'
-	queueBounds(c, p: p, ms: ms, off: off, callee: callee, params: params, args: args)
+	queueBounds(c, p: p, ms: ms, off: off, callee: callee, params: params, args: args, arguments: arguments)
 end 'queueInstanceChecks'
 
 // typeParamBound is the bound that a call of callee gives a type argument at off, against ifaceTy, none for a region bound.
-function typeParamBound(c Checker, off diag.U32, paramTy ast.TypeID, argTy ast.TypeID, ifaceTy ast.TypeID, callee ast.FuncID) returns PendingBound
-	return PendingBound.make(c.modID, off: off, paramTy: paramTy, argTy: argTy, ifaceTy: ifaceTy, withinFn: c.boundedFn, inFn: c.rootFn, hasMethod: false, methodFn: ast.noFunc, callee: callee)
+function typeParamBound(c Checker, off diag.U32, paramTy ast.TypeID, argTy ast.TypeID, ifaceTy ast.TypeID, callee ast.FuncID, brands BoundBrands = BoundBrands.none()) returns PendingBound
+	var out = PendingBound.make(c.modID, off: off, paramTy: paramTy, argTy: argTy, ifaceTy: ifaceTy, withinFn: c.boundedFn, inFn: c.rootFn, hasMethod: false, methodFn: ast.noFunc, callee: callee)
+	out.brands = brands.clone()
+	return out
 end 'typeParamBound'
 
 // queueBounds queues the check of each type argument against its parameter's bounds, which are read at the arguments: a
 // bound may bind an interface's associated type to another of the parameters.
-function queueBounds(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, off diag.U32, callee ast.FuncID, params ast.TypeIDList, args ast.TypeIDList, inherited ast.TypeIDList = ast.TypeIDList.create(0))
+function queueBounds(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, off diag.U32, callee ast.FuncID, params ast.TypeIDList, args ast.TypeIDList, inherited ast.TypeIDList = ast.TypeIDList.create(0), arguments ast.Brand = ast.noBrand)
 	let at = c.aliasAt if c.declaringAlias else off
 	for i in 0 upto params.count() 'each'
 		// An erased argument meets no bound: the code it is erased in never reads it (inferRest).
@@ -2025,9 +2047,11 @@ function queueBounds(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 		// Step 0 is the parameter's own interface bound, the rest are its declared bounds.
 		for bi in 0 upto bCount + 1 'eachB'
 			var iface = stdB
+			var brands = BoundBrands.none()
 			if bi == 0 and stdB == ast.noType then continue 'eachB'
 			if bi > 0 'declared'
 				let declared = ast.typeEntry(ms.types, reads: p.types, t: pid).boundAt(bi - 1).ifaceTy
+				brands = boundBrands(p, ms: ms, t: declared, declared: ast.typeEntry(ms.types, reads: p.types, t: pid).boundAt(bi - 1).brand, params: params, arguments: arguments, index: i)
 				// takesInheritedBounds gives a parent's bound to the child's parameter. Compare before substitution
 				// at the conformance, where distinct parameters may have been given the same type.
 				if i > 0 and i < inherited.count() 'parent'
@@ -2039,7 +2063,7 @@ function queueBounds(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 				end 'parent'
 				iface = ast.substituteType(ms.types, reads: p.types, t: declared, params: params, args: args)
 			end 'declared'
-			pushPendingBound(c, bound: typeParamBound(c, off: at, paramTy: pid, argTy: arg, ifaceTy: iface, callee: callee))
+			pushPendingBound(c, bound: typeParamBound(c, off: at, paramTy: pid, argTy: arg, ifaceTy: iface, callee: callee, brands: brands))
 		end 'eachB'
 		for word in ast.typeEntry(ms.types, reads: p.types, t: pid).regionBounds 'regions'
 			var region = typeParamBound(c, off: at, paramTy: pid, argTy: arg, ifaceTy: ast.noType, callee: callee)
@@ -2052,13 +2076,16 @@ end 'queueBounds'
 // queueInstanceBounds queues what a call of method on an instance of its generic type at args holds where the call is, as
 // the instance of the method that the call runs is given a conformance there for each bound of the type's declaration
 // (ir.instantiateWith): the code that made the instance met them where it saw other declarations. Then the method's own
-// 'where'. An interface extension's method is held by its implementer's bound at the call (queueExtensionBounds).
-function queueInstanceBounds(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, off diag.U32, method ast.FuncID, args ast.TypeIDList)
-	match consumes ownerInstance(p, ms: ms, method: method, args: args) 'instance'
-		some(instance) then pushPendingBound(c, bound: PendingBound.carriedBy(c.modID, off: off, instance: instance, withinFn: c.boundedFn, inFn: c.rootFn, inStored: c.storedNow.clone()))
-		none then break
-	end 'instance'
-	queueMethodBounds(c, p: p, ms: ms, off: off, method: method, args: args)
+// 'where'. An interface extension's method is held by its implementer's bound at the call (queueExtensionBounds). arguments is
+// the brand of args (queueInstanceChecks).
+function queueInstanceBounds(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, off diag.U32, method ast.FuncID, args ast.TypeIDList, arguments ast.Brand = ast.noBrand)
+	let instance = ownerInstance(p, ms: ms, method: method, args: args)
+	if instance.isSome() 'held'
+		var carried = PendingBound.carriedBy(c.modID, off: off, instance: instance.unwrap(), withinFn: c.boundedFn, inFn: c.rootFn, inStored: c.storedNow.clone())
+		carried.brands = BoundBrands.make(arguments, bound: ast.noBrand)
+		pushPendingBound(c, bound: carried)
+	end 'held'
+	queueMethodBounds(c, p: p, ms: ms, off: off, method: method, args: args, arguments: arguments)
 end 'queueInstanceBounds'
 
 // ownerInstance is the instance of the generic type that declares method that args, which begin with that type's, make; none
@@ -2085,7 +2112,7 @@ function noteMadeInstance(mutates c Checker, p ast.Project, mutates ms ast.Modul
 	end 'instance'
 end 'noteMadeInstance'
 
-function queueMethodBounds(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, off diag.U32, method ast.FuncID, args ast.TypeIDList)
+function queueMethodBounds(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, off diag.U32, method ast.FuncID, args ast.TypeIDList, arguments ast.Brand = ast.noBrand)
 	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).bounds.count() == 0 then return
 	let bCount = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).bounds.count()
 	let generics = ast.cloneTypeArgs(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).generics)
@@ -2093,9 +2120,11 @@ function queueMethodBounds(mutates c Checker, p ast.Project, mutates ms ast.Modu
 		let pTy = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).boundAt(bi).paramTy
 		let declared = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).boundAt(bi).ifaceTy
 		let iface = ast.substituteType(ms.types, reads: p.types, t: declared, params: generics, args: args)
+		let written = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).boundAt(bi).brand
 		for gi in 0 upto generics.count() 'findG'
 			if generics.get(gi) == pTy and gi < args.count() and args.get(gi) != p.builtins.erasedTy 'hit'
 				var bound = PendingBound.make(c.modID, off: off, paramTy: pTy, argTy: args.get(gi), ifaceTy: iface, withinFn: c.boundedFn, inFn: c.rootFn, hasMethod: true, methodFn: method, callee: method)
+				bound.brands = boundBrands(p, ms: ms, t: declared, declared: written, params: generics, arguments: arguments, index: gi)
 				if bi < ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).conditionalBounds 'conditional'
 					bound.receiverTy = receiverOf(p, ms: ms, method: method, args: args)
 				end 'conditional'
@@ -2119,12 +2148,12 @@ function leavesErrorOut(p ast.Project, base ast.TypeID, supplied Count) returns 
 	return base == p.builtins.promiseOrigin and supplied == 1
 end 'leavesErrorOut'
 
-function instantiateGeneric(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, off diag.U32, orig ast.TypeID, args ast.TypeIDList, mutates errs diag.ErrorList) returns ast.TypeID
+function instantiateGeneric(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, off diag.U32, orig ast.TypeID, args ast.TypeIDList, mutates errs diag.ErrorList, written ast.NodeID = 0) returns ast.TypeID
 	let base = ast.originOf(ms.types, reads: p.types, t: orig)
 	if leavesErrorOut(p, base: base, supplied: args.count()) 'unthrowing'
 		var both = ast.cloneTypeArgs(args)
 		both.push(p.builtins.voidTy)
-		return instantiateGeneric(c, p: p, ms: ms, off: off, orig: orig, args: both, errs: errs)
+		return instantiateGeneric(c, p: p, ms: ms, off: off, orig: orig, args: both, errs: errs, written: written)
 	end 'unthrowing'
 	if refusesArity(c, p: p, ms: ms, off: off, name: ast.typeEntry(ms.types, reads: p.types, t: base).name, params: ast.typeEntry(ms.types, reads: p.types, t: base).typeParams, supplied: args.count(), errs: errs) then return ast.noType
 	if base == p.builtins.tableOrigin or base == p.builtins.sideTableOrigin then return instantiateTable(c, p: p, ms: ms, off: off, base: base, written: args)
@@ -2136,7 +2165,7 @@ function instantiateGeneric(mutates c Checker, p ast.Project, mutates ms ast.Mod
 			return ast.noType
 		end 'badF'
 	end 'fr'
-	return boundInstance(c, p: p, ms: ms, off: off, base: base, args: args)
+	return boundInstance(c, p: p, ms: ms, off: off, base: base, args: args, written: written)
 end 'instantiateGeneric'
 
 // instantiateOver is the instance of the generic orig over the one type argument arg.
@@ -2195,11 +2224,14 @@ function instantiateTable(mutates c Checker, p ast.Project, mutates ms ast.Modul
 	return boundInstance(c, p: p, ms: ms, off: off, base: base, args: args)
 end 'instantiateTable'
 
-// boundInstance is the instance of base at args, whose borrow-free parameters and bounds the verify stage holds args to.
-function boundInstance(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, off diag.U32, base ast.TypeID, args ast.TypeIDList) returns ast.TypeID
+// boundInstance is the instance of base at args, whose borrow-free parameters and bounds the verify stage holds args to, as
+// written at written, where code writes it.
+function boundInstance(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, off diag.U32, base ast.TypeID, args ast.TypeIDList, written ast.NodeID = 0) returns ast.TypeID
 	let params = ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: base).typeParams)
-	queueInstanceChecks(c, p: p, ms: ms, off: off, callee: ast.noFunc, params: params, args: args)
 	let instance = ast.instantiateType(ms.types, reads: p.types, origin: base, args: args)
+	var arguments = ast.noBrand
+	if written != 0 then arguments = brandOfTypeRef(p, ms: ms, tr: written, t: instance)
+	queueInstanceChecks(c, p: p, ms: ms, off: off, callee: ast.noFunc, params: params, args: args, arguments: arguments)
 	c.madeInstances.insert(instance as Count, value: true)
 	return instance
 end 'boundInstance'
@@ -2535,9 +2567,9 @@ function writtenInstance(mutates c Checker, p ast.Project, mutates ms ast.Module
 	end 'arity'
 	let count = ast.typeRefCount(ms.tree(), id: tr)
 	if count == 0 'uncounted'
-		return instantiateGeneric(c, p: p, ms: ms, off: off, orig: target, args: resolvedArgs, errs: errs)
+		return instantiateGeneric(c, p: p, ms: ms, off: off, orig: target, args: resolvedArgs, errs: errs, written: tr)
 	end 'uncounted'
-	let unsized = instantiateGeneric(c, p: p, ms: ms, off: off, orig: target, args: resolvedArgs, errs: errs)
+	let unsized = instantiateGeneric(c, p: p, ms: ms, off: off, orig: target, args: resolvedArgs, errs: errs, written: tr)
 	if unsized == ast.noType then return ast.noType
 	return countedInstance(c, p: p, ms: ms, unsized: unsized, count: count, errs: errs)
 end 'writtenInstance'

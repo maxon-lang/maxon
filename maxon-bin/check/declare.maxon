@@ -216,8 +216,9 @@ function whereBounds(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 			let iface = resolveBoundTypeRef(c, p: p, ms: ms, tr: tr, selfTy: ast.noType, errs: errs)
 			if failedSince(errs, mark: mark) then return false
 			let off = offsetOf(c, p: p, ms: ms, node: tr)
+			let bound = ast.ParamBound.make(constrained, ifaceTy: iface, brand: brandOfTypeRef(p, ms: ms, tr: tr, t: iface))
 			var arriving = BoundArrivals.create(0)
-			arriving.push(BoundArrival.make(ast.ParamBound.make(constrained, ifaceTy: iface), givenBy: ast.noType, off: off))
+			arriving.push(BoundArrival.make(bound.clone(), givenBy: ast.noType, off: off))
 			arriving.append(impliedBounds(p, ms: ms, owner: constrained, iface: iface, off: off))
 			for arrival in arriving 'arriving'
 				if deferred 'later'
@@ -229,7 +230,7 @@ function whereBounds(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 				if refusesBoundAtTwoBindings(c, p: p, ms: ms, arrival: arrival, earlier: earlier, errs: errs) then return false
 				held.push(arrival.clone())
 			end 'arriving'
-			bounds.push(ast.ParamBound.make(constrained, ifaceTy: iface))
+			bounds.push(bound)
 		end 'bounds'
 	end 'each'
 	return true
@@ -410,13 +411,15 @@ function declareBounds(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 	var bounds = ast.ParamBoundList.create(0)
 	_ = whereBounds(c, p: p, ms: ms, constraints: constraints, site: site, bounds: bounds, errs: errs)
 	for bound in bounds 'declare'
-		declareParamBound(p, ms: ms, param: bound.paramTy, iface: bound.ifaceTy)
+		declareParamBound(p, ms: ms, bound: bound.clone())
 	end 'declare'
 end 'declareBounds'
 
-// declareParamBound gives the type parameter param the bound iface, and the bounds that iface implies.
-function declareParamBound(p ast.Project, mutates ms ast.ModuleState, param ast.TypeID, iface ast.TypeID)
-	addBound(p, ms: ms, bound: ast.ParamBound.make(param, ifaceTy: iface))
+// declareParamBound gives the parameter of bound that bound, and the bounds that its interface implies.
+function declareParamBound(p ast.Project, mutates ms ast.ModuleState, consumes bound ast.ParamBound)
+	let param = bound.paramTy
+	let iface = bound.ifaceTy
+	addBound(p, ms: ms, bound: bound)
 	declareImpliedBounds(p, ms: ms, owner: param, iface: iface)
 end 'declareParamBound'
 
@@ -463,7 +466,7 @@ function impliedByLink(p ast.Project, mutates ms ast.ModuleState, owner ast.Type
 		let stated = ast.typeEntry(ms.types, reads: p.types, t: associated.get(k)).bounds.clone()
 		for b in 0 upto stated.count() 'bounds'
 			let implied = ast.substituteType(ms.types, reads: p.types, t: stated.get(b).ifaceTy, params: params, args: args)
-			out.push(BoundArrival.make(ast.ParamBound.make(held, ifaceTy: implied), givenBy: link.origin, off: off))
+			out.push(BoundArrival.make(ast.ParamBound.make(held, ifaceTy: implied, brand: stated.get(b).brand), givenBy: link.origin, off: off))
 		end 'bounds'
 	end 'each'
 	return out
@@ -618,11 +621,23 @@ function declareConforms(mutates c Checker, p ast.Project, mutates ms ast.Module
 		let at = try places.get(i) otherwise panic("declareConforms: a conformance without its place")
 		_ = refusesEndsOffService(c, p: p, ms: ms, t: nt, iface: iface, at: at, errs: errs)
 	end 'ends'
+	declareHeadBrands(p, ms: ms, nt: nt, decl: decl, named: named, places: places)
 	ms.types.openEntry(nt).conforms.append(named)
 	if recorded then return true
 	ms.types.openEntry(nt).refusedParts.merge(refusedClauses(p, ms: ms, interfaces: interfaces))
 	return false
 end 'declareConforms'
+
+// declareHeadBrands records, for each of named that the clause of the declaration decl is about to give nt, the brand of the
+// parts that it writes at places (ast.headBrandAt).
+function declareHeadBrands(p ast.Project, mutates ms ast.ModuleState, nt ast.TypeID, decl ast.NodeID, named ast.TypeIDList, places ast.NodeIDList)
+	let held = ast.typeEntry(ms.types, reads: p.types, t: nt).conforms.count()
+	for i in 0 upto named.count() 'heads'
+		let tr = try places.get(i) otherwise panic("check: a conformance without its place")
+		let b = brandOfTypeRef(p, ms: ms, tr: tr, t: named.get(i))
+		if b != ast.noBrand then ms.tables.setPartBrand(decl, index: held + i, b: b)
+	end 'heads'
+end 'declareHeadBrands'
 
 // refusedClauses is what the clause at interfaces, which an error refused, may have given: the interfaces it names, or any
 // where an entry of it names none.
@@ -809,8 +824,7 @@ function paramSpec(mutates c Checker, p ast.Project, mutates ms ast.ModuleState,
 	end 'byAddress'
 	var spec = ast.ParamSpec.withDefault(prm.name.clone(), ty: t, conv: conv, defaultExpr: prm.defaultRef, callerLocation: ast.callerLocationOfDefault(ms.tree(), e: prm.defaultRef))
 	spec.brand = brandOfTypeRef(p, ms: ms, tr: prm.typeRef, t: t)
-	spec.elemBrand = elemBrandOfTypeRef(p, ms: ms, tr: prm.typeRef, t: t)
-	spec.set(ast.ParamFlag.takesSelf, on: writesSelf(ms.tree(), tr: prm.typeRef))
+	spec.set(ast.ParamFlag.bareBase, on: t == selfTy and writesBareName(ms.tree(), tr: prm.typeRef))
 	spec.set(ast.ParamFlag.lazy, on: prm.lazy != "")
 	spec.set(ast.ParamFlag.discard, on: prm.name == "_")
 	return spec

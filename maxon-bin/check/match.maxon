@@ -372,11 +372,17 @@ function joinArm(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, v
 		state.refusedValue = true
 		return
 	end 'none'
-	if refusesJoinedBrand(c, p: p, ms: ms, joined: state.brand, value: value, clash: Clash.arms, off: state.at, errs: errs) 'brands'
+	// The arms join at an interface where one side only implements the other's, and their brand is that of it.
+	let at = state.result if isConformerAt(p, ms: ms, place: state.result, valueType: t) else t
+	if refusesJoinedBrand(c, p: p, ms: ms, joined: state.brand, other: state.result, value: value, at: at, clash: Clash.arms, off: state.at, errs: errs) 'brands'
 		state.clashed = true
 		return
 	end 'brands'
-	if isInertBrand(c, p: p, ms: ms, b: state.brand) then state.brand = adoptedBrand(state.brand, given: brandOf(c, p: p, ms: ms, e: value))
+	if state.result != ast.noType then state.brand = brandAs(c, p: p, ms: ms, t: state.result, own: state.brand, at: at)
+	if isInertBrand(c, p: p, ms: ms, b: state.brand) 'adopts'
+		let valueType = ast.nodeType(c.typing, node: value)
+		state.brand = adoptedBrand(state.brand, given: brandAs(c, p: p, ms: ms, t: valueType, own: brandOf(c, p: p, ms: ms, e: value), at: at))
+	end 'adopts'
 	if state.result == ast.noType 'first'
 		state.result = t
 		return
@@ -565,7 +571,7 @@ function bindCase(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 		// A payload lent to be changed is the subject's, a scalar too: a copy of one would take the change and lose it.
 		(try c.typing.locals.get(id as Count) otherwise panic("check: no element {id} in locals")).projected = (lent or ast.isManagedType(ms.types, reads: p.types, t: payloadTy)) and not owned
 		if ast.mayCarryBrand(ms.types, reads: p.types, t: payloadTy) 'branded'
-			let brand = payloadBrand(p, ms: ms, union_: ast.originOf(ms.types, reads: p.types, t: st), caseIndex: caseIdx, index: i, owner: through)
+			let brand = payloadBrand(p, ms: ms, union_: ast.originOf(ms.types, reads: p.types, t: st), caseIndex: caseIdx, index: i, through: Through.make(through, ty: st))
 			(try c.typing.locals.get(id as Count) otherwise panic("check: no element {id} in locals")).brand = brand
 		end 'branded'
 		locals.push(id)

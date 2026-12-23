@@ -356,7 +356,6 @@ export typealias CaseInfoList = Array with CaseInfo
 //   array's, as maxon's hardware crypto routines and hashBytes take either;
 // - takesView: a built-in's let parameter of an array takes an ArrayView of its element as well, a row with a span entry
 //   (Spans), whose lowering gives the view as a span;
-// - takesSelf: the parameter's type is written `Self`, which takes the brand of the value the method is called on;
 // - refused: an error refused the parameter's type, which ty then lacks, so an argument for it is checked against nothing
 //   and a call keeps only the errors that do not depend on it;
 // - lazy: a call passes the argument as an expression of its own that runs where the callee reads the parameter, so the
@@ -369,7 +368,6 @@ export enum ParamFlag
 	hasCaseDefault
 	byteBuffer
 	takesView
-	takesSelf
 	refused
 	lazy
 	anyArray
@@ -384,6 +382,9 @@ export enum ParamFlag
 	storesNoKeys
 	// A positional-only built-in parameter has a name for its signature but accepts no argument label.
 	positionalOnly
+	// bareBase is a parameter written with the bare name of the generic type that declares it: it fits every instance, whatever
+	// its brands.
+	bareBase
 end 'ParamFlag'
 
 export typealias ParamFlags = bits(64)
@@ -412,47 +413,44 @@ export type ParamSpec
 	// flags are the parameter's facts that are yes or no, a bit each (ParamFlag): one word of the record for all of them, read
 	// with has and written with set.
 	export var flags as ParamFlags
-	// brand is the typealias of a generic instance that the parameter's type is written with (Brand), or noBrand, and takesSelf
-	// whether the type is written `Self`, which takes the brand of the value the method is called on.
+	// brand is what the parameter's type is written with (Brand): a typealias, the parts of a tuple or an instance, `Self`
+	// (ownerBrand), or noBrand.
 	export var brand as Brand
-	// elemBrand is the brand that the type written for an array parameter writes for its elements, through a typealias
-	// or written out, or noBrand.
-	export var elemBrand as Brand
 
 	export static function make(consumes name String, ty TypeID, conv Convention) returns ParamSpec
-		return ParamSpec{name: name, ty: ty, conv: conv, defaultExpr: 0 as NodeID, callerLocation: CallerLocation.none, defaultCase: 0, flags: noParamFlags, brand: noBrand, elemBrand: noBrand}
+		return ParamSpec{name: name, ty: ty, conv: conv, defaultExpr: 0 as NodeID, callerLocation: CallerLocation.none, defaultCase: 0, flags: noParamFlags, brand: noBrand}
 	end 'make'
 
 	export static function withDefault(consumes name String, ty TypeID, conv Convention, defaultExpr NodeID, callerLocation CallerLocation) returns ParamSpec
-		return ParamSpec{name: name, ty: ty, conv: conv, defaultExpr: defaultExpr, callerLocation: callerLocation, defaultCase: 0, flags: noParamFlags, brand: noBrand, elemBrand: noBrand}
+		return ParamSpec{name: name, ty: ty, conv: conv, defaultExpr: defaultExpr, callerLocation: callerLocation, defaultCase: 0, flags: noParamFlags, brand: noBrand}
 	end 'withDefault'
 
 	export static function withCaseDefault(consumes name String, ty TypeID, conv Convention, defaultCase Count) returns ParamSpec
-		return ParamSpec{name: name, ty: ty, conv: conv, defaultExpr: 0 as NodeID, callerLocation: CallerLocation.none, defaultCase: defaultCase, flags: paramFlag(ParamFlag.hasCaseDefault), brand: noBrand, elemBrand: noBrand}
+		return ParamSpec{name: name, ty: ty, conv: conv, defaultExpr: 0 as NodeID, callerLocation: CallerLocation.none, defaultCase: defaultCase, flags: paramFlag(ParamFlag.hasCaseDefault), brand: noBrand}
 	end 'withCaseDefault'
 
 	export static function labelledFirst(consumes name String, ty TypeID, conv Convention) returns ParamSpec
-		return ParamSpec{name: name, ty: ty, conv: conv, defaultExpr: 0 as NodeID, callerLocation: CallerLocation.none, defaultCase: 0, flags: paramFlag(ParamFlag.labelled), brand: noBrand, elemBrand: noBrand}
+		return ParamSpec{name: name, ty: ty, conv: conv, defaultExpr: 0 as NodeID, callerLocation: CallerLocation.none, defaultCase: 0, flags: paramFlag(ParamFlag.labelled), brand: noBrand}
 	end 'labelledFirst'
 
 	export static function ofByteBuffer(consumes name String, ty TypeID, conv Convention) returns ParamSpec
-		return ParamSpec{name: name, ty: ty, conv: conv, defaultExpr: 0 as NodeID, callerLocation: CallerLocation.none, defaultCase: 0, flags: paramFlag(ParamFlag.byteBuffer), brand: noBrand, elemBrand: noBrand}
+		return ParamSpec{name: name, ty: ty, conv: conv, defaultExpr: 0 as NodeID, callerLocation: CallerLocation.none, defaultCase: 0, flags: paramFlag(ParamFlag.byteBuffer), brand: noBrand}
 	end 'ofByteBuffer'
 
 	export static function ofByteBufferView(consumes name String, ty TypeID, conv Convention) returns ParamSpec
-		return ParamSpec{name: name, ty: ty, conv: conv, defaultExpr: 0 as NodeID, callerLocation: CallerLocation.none, defaultCase: 0, flags: paramFlag(ParamFlag.byteBuffer) or paramFlag(ParamFlag.takesView), brand: noBrand, elemBrand: noBrand}
+		return ParamSpec{name: name, ty: ty, conv: conv, defaultExpr: 0 as NodeID, callerLocation: CallerLocation.none, defaultCase: 0, flags: paramFlag(ParamFlag.byteBuffer) or paramFlag(ParamFlag.takesView), brand: noBrand}
 	end 'ofByteBufferView'
 
 	export static function ofAnyArray(consumes name String, ty TypeID, conv Convention) returns ParamSpec
-		return ParamSpec{name: name, ty: ty, conv: conv, defaultExpr: 0 as NodeID, callerLocation: CallerLocation.none, defaultCase: 0, flags: paramFlag(ParamFlag.anyArray), brand: noBrand, elemBrand: noBrand}
+		return ParamSpec{name: name, ty: ty, conv: conv, defaultExpr: 0 as NodeID, callerLocation: CallerLocation.none, defaultCase: 0, flags: paramFlag(ParamFlag.anyArray), brand: noBrand}
 	end 'ofAnyArray'
 
 	export static function viewable(consumes name String, ty TypeID, conv Convention) returns ParamSpec
-		return ParamSpec{name: name, ty: ty, conv: conv, defaultExpr: 0 as NodeID, callerLocation: CallerLocation.none, defaultCase: 0, flags: paramFlag(ParamFlag.takesView), brand: noBrand, elemBrand: noBrand}
+		return ParamSpec{name: name, ty: ty, conv: conv, defaultExpr: 0 as NodeID, callerLocation: CallerLocation.none, defaultCase: 0, flags: paramFlag(ParamFlag.takesView), brand: noBrand}
 	end 'viewable'
 
 	export static function omittingLabel(consumes name String, ty TypeID, conv Convention) returns ParamSpec
-		return ParamSpec{name: name, ty: ty, conv: conv, defaultExpr: 0 as NodeID, callerLocation: CallerLocation.none, defaultCase: 0, flags: paramFlag(ParamFlag.mayOmitLabel), brand: noBrand, elemBrand: noBrand}
+		return ParamSpec{name: name, ty: ty, conv: conv, defaultExpr: 0 as NodeID, callerLocation: CallerLocation.none, defaultCase: 0, flags: paramFlag(ParamFlag.mayOmitLabel), brand: noBrand}
 	end 'omittingLabel'
 
 	// hasDefault is whether a call may leave the argument out.
@@ -480,9 +478,11 @@ export typealias ParamSpecList = Array with ParamSpec
 export type ParamBound
 	export var paramTy as TypeID
 	export var ifaceTy as TypeID
+	// brand is the brand of the parts of ifaceTy as the 'where' writes it.
+	export var brand as Brand
 
-	export static function make(paramTy TypeID, ifaceTy TypeID) returns ParamBound
-		return ParamBound{paramTy: paramTy, ifaceTy: ifaceTy}
+	export static function make(paramTy TypeID, ifaceTy TypeID, brand Brand = noBrand) returns ParamBound
+		return ParamBound{paramTy: paramTy, ifaceTy: ifaceTy, brand: brand}
 	end 'make'
 end 'ParamBound'
 
@@ -556,9 +556,11 @@ export type ExtConform
 	// conditions are the bounds of the extension's 'where', over the parameters of the extended type: the conformance is
 	// of the instances whose type arguments meet them, maxon's conditional conformance.
 	export var conditions as ParamBoundList
+	// brand is the brand of the parts of iface as the head writes it.
+	export var brand as Brand
 
-	export static function make(owner TypeID, iface TypeID, site NodeID, consumes conditions ParamBoundList) returns ExtConform
-		return ExtConform{owner: owner, iface: iface, site: site, conditions: conditions}
+	export static function make(owner TypeID, iface TypeID, site NodeID, consumes conditions ParamBoundList, brand Brand) returns ExtConform
+		return ExtConform{owner: owner, iface: iface, site: site, conditions: conditions, brand: brand}
 	end 'make'
 end 'ExtConform'
 
@@ -1197,6 +1199,12 @@ export type FuncEntry
 	export static function make(consumes name String, consumes visibility String, module diag.ModuleID, nodeID NodeID) returns FuncEntry
 		return FuncEntry{id: noFunc, name: name, visibility: visibility, hasDecl: false, decl: DeclRef.make(module, ordinal: 0 as DeclOrdinal), module: module, nodeID: nodeID, isStatic: false, isDestructor: false, hasReceiver: false, isClosure: false, ownerTy: noType, selfConv: Convention.convLet, generics: TypeIDList.create(0), bounds: ParamBoundList.create(0), params: ParamSpecList.create(0), paramTypes: TypeIDList.create(0), retTy: noType, retBrand: noBrand, result: ResultConv.resultOwned, lendsPlace: false, errTy: noType, errBrand: noBrand, policy: noType, policyWritten: false, policyUnsettled: false, pendingSlot: noPendingSlot, policyField: noPolicyField, shedPolicy: noShedPolicy, awaitErrTy: noType, sendErrTy: noType, genericOrigin: noFunc, typeArgs: TypeIDList.create(0), witnesses: WitnessList.create(0), intrinsic: Intrinsic.intrNone, linkName: "", bodyRef: 0 as diag.U32, endNode: 0 as NodeID, isTest: false, extendedIface: noType, conditionalBounds: 0 as Count, sendsTo: noFunc, adapts: noFunc, widenedFrom: noType, widenedTable: "", widenedMethods: FuncIDList.create(0), byteParams: ParamIndexList.create(0), holds: 0 as NodeID, heldParams: TypeIDList.create(0), refused: false, boundsRefused: false, paramsKnown: false, facts: FuncFacts.none(), throwsUndeclared: false, preconditions: RequireTermList.create(0), paramNames: MemberRoster.new()}
 	end 'make'
+
+	// declaredOn is the type or the interface that the function is a member of as a program writes it: for a method that
+	// an extension of an interface adds, the interface, and ownerTy otherwise.
+	export function declaredOn() returns TypeID
+		return extendedIface if extendedIface != noType else ownerTy
+	end 'declaredOn'
 
 	export function addParam(mutates self, consumes spec ParamSpec)
 		paramNames.push(spec.name)
@@ -2589,11 +2597,26 @@ end 'substituteSpecs'
 
 // A Brand is the typealias of a generic instance that a value carries, as in maxon: two typealiases of one instance are one
 // type under two brands, and a value of one goes into a place of the other only through `as`. It names the typealias's
-// declaration (brandOfDecl), and noBrand is a value that carries none, as a literal and an instance written out do. The check
-// alone knows brands: the type table, the IR and the code see the instance.
+// declaration (brandOfDecl), or for a type written with arguments the brands of those (partsBrandOf), and noBrand is a
+// value that carries none, as a literal and a type whose arguments name no typealias do. The check alone knows brands: the
+// type table, the IR and the code see the instance.
 export typealias Brand = int(0 to u64.max)
 
 export let noBrand = 0 as Brand
+
+// ownerBrandValue is below the brand of every declaration (brandOfDecl).
+let ownerBrandValue = 1 as Brand
+
+// ownerBrand is the brand that a declaration writes with `Self`: that of whatever the member is seen through, which a use
+// reads in its place. No value carries it.
+export function ownerBrand() returns Brand
+	return ownerBrandValue
+end 'ownerBrand'
+
+// isOwnerBrand is whether b is the brand `Self` writes (ownerBrand).
+export function isOwnerBrand(b Brand) returns bool
+	return b == ownerBrandValue
+end 'isOwnerBrand'
 
 // brandSpan is how many declarations a module's brands tell apart, one for each declaration ordinal.
 let brandSpan = 4294967296 as Count
@@ -2646,12 +2669,14 @@ function isBrandBetween(b Brand, low Count, high Count) returns bool
 	return (b as Count) >= low and (b as Count) < high
 end 'isBrandBetween'
 
-// partsSpan sets the bit that tells the brand of parts that carry brands, a tuple's items or what a promise gives, which
-// names the node of its module that records them (partsBrandOf), from the brand of a typealias.
+// partsSpan sets the bit that tells the brand of parts that carry brands, a tuple's items, what a promise gives or an
+// instance's arguments, which names the node of its module that records them (partsBrandOf), from the brand of a
+// typealias.
 let partsSpan = 2305843009213693952 as Count
 
-// partsBrandOf is the brand of the parts that module records at node: of a tuple or promise type written there, of a tuple
-// literal, or of the promise that a send or an `async` call makes there.
+// partsBrandOf is the brand of the parts that module records at node: of a tuple type, a promise type or the arguments of
+// an instance written there, of a tuple literal, of the promise that a send or an `async` call makes there, or of parts
+// that the check composed.
 export function partsBrandOf(module diag.ModuleID, node NodeID) returns Brand
 	let shifted = (module + 2) as Count
 	return (partsSpan + (shifted * brandSpan) + (node as Count)) as Brand
@@ -2684,7 +2709,7 @@ let memberSpan = 1152921504606846976 as Count
 // isDeclBrand is whether b is the brand of a typealias, as brandOfDecl gives it: no view's, no parts', no member's and no
 // handle's.
 export function isDeclBrand(b Brand) returns bool
-	return b != noBrand and (b as Count) < handleSpan
+	return isBrandBetween(b, low: brandSpan, high: handleSpan)
 end 'isDeclBrand'
 
 // handleBrandOf is the brand of a handle or an owner of a service spawned through the typealias of the brand instance. It
@@ -3676,18 +3701,39 @@ end 'writeName'
 
 function writeServiceName(tt TypeSlot, reads TypeTable, t TypeID, q Qualifiers, records bool, mutates out ByteArray)
 	let state = typeEntry(tt, reads: reads, t: t).typeArgAt(0)
-	let base = "{q.ofType(tt, reads: reads, t: state, name: typeEntry(tt, reads: reads, t: state).name)}.{serviceMemberOf(tt, reads: reads, t: t)}"
+	let base = writtenBaseName(tt, reads: reads, t: t, q: q)
 	writeInstanceName(tt, reads: reads, base: base, of: state, arguments: typeEntry(tt, reads: reads, t: state).typeArgs.count(), q: q, records: records, out: out)
 end 'writeServiceName'
 
-// writeInstanceName writes base over the first arguments of the arguments of the instance of. A Table is written key first.
+// writtenBaseName is what a program writes before the arguments of t: its generic type's name, and for a handle or an
+// owner of a service the service's and the member's (`Box.handle`).
+export function writtenBaseName(tt TypeSlot, reads TypeTable, t TypeID, q Qualifiers) returns String
+	if not isServiceName(tt, reads: reads, t: t) then return typeName(tt, reads: reads, t: originOf(tt, reads: reads, t: t), q: q)
+	let state = argumentsType(tt, reads: reads, t: t)
+	let name = q.ofType(tt, reads: reads, t: state, name: typeEntry(tt, reads: reads, t: state).name)
+	return "{name}.{serviceMemberOf(tt, reads: reads, t: t)}"
+end 'writtenBaseName'
+
+// argumentsType is the type whose arguments are those a program writes for t: the state of a handle or an owner of a
+// service, and t itself otherwise.
+export function argumentsType(tt TypeSlot, reads TypeTable, t TypeID) returns TypeID
+	return typeArgAt(tt, reads: reads, t: t, index: 0) if isServiceName(tt, reads: reads, t: t) else t
+end 'argumentsType'
+
+// writtenArgPlace is the place among the type arguments of t of the one written at written: a Table and a SideTable are
+// written key first and held element first, and every other type in the order it is written. The exchange is its own
+// inverse, so it also gives the place in the text of the argument held at written.
+export function writtenArgPlace(tt TypeSlot, reads TypeTable, t TypeID, written Count) returns Count
+	if written > 1 or not isTableType(tt, reads: reads, t: t) then return written
+	return 1 if written == 0 else 0
+end 'writtenArgPlace'
+
+// writeInstanceName writes base over the first arguments of the arguments of the instance of.
 function writeInstanceName(tt TypeSlot, reads TypeTable, base String, of TypeID, arguments Count, q Qualifiers, records bool, mutates out ByteArray)
-	let keyed = isTableType(tt, reads: reads, t: of)
 	let wraps = opensInstance(out, base: base, arguments: arguments)
 	for i in 0 upto arguments 'arguments'
 		separates(out, item: i)
-		var argument = typeEntry(tt, reads: reads, t: of).typeArgAt(i)
-		if keyed then argument = tableKeyType(tt, reads: reads, t: of) if i == 0 else typeArgAt(tt, reads: reads, t: of, index: 0)
+		let argument = typeArgAt(tt, reads: reads, t: of, index: writtenArgPlace(tt, reads: reads, t: of, written: i))
 		writeNamePart(tt, reads: reads, part: argument, q: q, wraps: wraps, records: records, out: out)
 	end 'arguments'
 	closesInstance(out, arguments: arguments)

@@ -4660,7 +4660,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: specs/generic-type-nested-array-typealias/error.a-member-array-of-self-is-not-another-instances.maxon:25:17: argument type mismatch for 'bs': expected 'Array with (Box with bool)', got 'Array with (Box with Integer)'
+error E3005: specs/generic-type-nested-array-typealias/error.a-member-array-of-self-is-not-another-instances.maxon:25:17: argument type mismatch for 'bs': expected 'Array with FlagBox', got 'Array with IntBox'
 ```
 
 <!-- test: a-user-generic-of-self-takes-and-hands-back-self -->

@@ -794,22 +794,38 @@ function checkForEach(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 end 'checkForEach'
 
 // walkedBrand is the brand of the elements, of type elem, that the for s walks collection for: where it walks through a
-// cursor, the one the current() of the cursor declares, seen through the collection (seenBrand), and else the collection's
-// elements' (elemBrand).
+// cursor, the one recordWalk recorded, and else the collection's elements' (elemBrand).
 function walkedBrand(c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, collection ast.NodeID, elem ast.TypeID) returns ast.Brand
 	if not c.typing.iterations.has(s as Count) then return elemBrand(c, p: p, ms: ms, collection: collection, elem: elem)
-	let walk = iterationOf(c, s: s)
-	let current = declaredFunc(p, ms: ms, fn: walk.current.signature())
-	var given = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: current).retTy
-	// The cursor that a factory makes is written over the collection's own type parameters, which current() is then read at.
-	if walk.hasFactory 'made'
-		let made = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: declaredFunc(p, ms: ms, fn: walk.factory.signature())).retTy
-		given = ast.atInstance(ms.types, reads: p.types, instance: made, t: given)
-	end 'made'
-	let written = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: current).retBrand
-	let owner = brandOf(c, p: p, ms: ms, e: collection)
-	return composedSeenBrand(p, ms: ms, t: given, declared: written, owner: owner)
+	return ast.recordedPartBrand(p, ms: ms, module: ms.module, node: s, index: usedPart)
 end 'walkedBrand'
+
+// recordWalk records the brand of the elements that the for s walks through a cursor, and gives that of the cursor. source
+// is what the loop's source is seen through: the cursor itself, or what factory is called on to give or lend it.
+function recordWalk(c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, source Through, factory ProtocolCall, current ProtocolCall) returns ast.Brand
+	let method = current.info.signature()
+	var cursor = source.brand
+	var cursorTy = source.ty
+	var bounded = Option.none as Option with Through
+	if factory.found 'made'
+		cursor = calledBrand(c, p: p, ms: ms, method: factory.info.signature(), receiver: source)
+		cursorTy = factory.result
+		// A cursor that a bound's factory makes is read through the bound that its interface puts on it, where there is one.
+		if factory.info.kind == ast.CallKind.callBound 'bound'
+			let want = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: declaredFunc(p, ms: ms, fn: method)).ownerTy
+			bounded = madeCursorThrough(c, p: p, ms: ms, collection: source, factory: declaredFunc(p, ms: ms, fn: factory.info.signature()), want: want)
+		end 'bound'
+	end 'made'
+	var element = ast.noBrand
+	if bounded.isSome() 'throughBound'
+		let declared = declaredFunc(p, ms: ms, fn: method)
+		element = composedSeenBrand(p, ms: ms, t: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: declared).retTy, declared: writtenResultBrand(p, ms: ms, declared: declared), through: bounded.unwrap())
+	end 'throughBound' else 'throughCursor'
+		element = calledBrand(c, p: p, ms: ms, method: method, receiver: Through.make(cursor, ty: cursorTy))
+	end 'throughCursor'
+	if element != ast.noBrand then ms.tables.setPartBrand(s, index: usedPart, b: element)
+	return cursor
+end 'recordWalk'
 
 // forElement types the collection source that the for s walks and gives the type of the element each pass binds, or none,
 // with an error, where the for cannot walk it. It sets lent where the element is lent to the variable rather than owned by
@@ -948,6 +964,8 @@ end 'checkEnumerated'
 function checkIteration(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, t ast.TypeID, typed ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
 	var cursor = t
 	var factory = ProtocolCall.none()
+	// Read before walkLentCursor replaces the source with the call of its factory.
+	let walked = brandOf(c, p: p, ms: ms, e: ast.forStmtFrom(ms.tree(), id: s))
 	// What the type declares outranks what its extensions add: its own factory is called though an extension makes it a cursor.
 	let own = protocolCallTaking(c, p: p, ms: ms, t: t, name: createIteratorMethod, takesText: false)
 	if not isCursor(c, p: p, ms: ms, t: t, extended: false) and (own.found or not isCursor(c, p: p, ms: ms, t: t, extended: true)) 'factory'
@@ -1003,9 +1021,10 @@ function checkIteration(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 	if lends and not walkLentCursor(c, p: p, ms: ms, s: s, factory: factory, errs: errs) then return ast.noType
 	if not recordCall(c, p: p, ms: ms, at: s, record: RecordedCall.iteration(info), errs: errs) then return ast.noType
 	let off = offsetOf(c, p: p, ms: ms, node: s)
-	queueProtocolBounds(c, p: p, ms: ms, off: off, call: factory)
-	queueProtocolBounds(c, p: p, ms: ms, off: off, call: current)
-	queueProtocolBounds(c, p: p, ms: ms, off: off, call: advance)
+	queueProtocolBounds(c, p: p, ms: ms, off: off, call: factory, own: walked)
+	let cursorBrand = recordWalk(c, p: p, ms: ms, s: s, source: Through.make(walked, ty: t), factory: factory, current: current)
+	queueProtocolBounds(c, p: p, ms: ms, off: off, call: current, own: cursorBrand)
+	queueProtocolBounds(c, p: p, ms: ms, off: off, call: advance, own: cursorBrand)
 	if generic then recordUse(c, call: s)
 	return current.result
 end 'checkIteration'
@@ -1257,6 +1276,8 @@ end 'extendedProtocolCall'
 function addedProtocolCall(p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, method ast.FuncID, consumes args ast.TypeIDList) returns ProtocolCall
 	var call = ownProtocolCall(p, ms: ms, t: t, method: method)
 	bindCallArguments(p, ms: ms, info: call.info, args: args)
+	let generics = ast.cloneTypeArgs(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).generics)
+	call.result = ast.substituteType(ms.types, reads: p.types, t: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).retTy, params: generics, args: call.info.typeArgs)
 	return call
 end 'addedProtocolCall'
 
@@ -1295,11 +1316,17 @@ end 'takesOneText'
 
 // queueProtocolBounds queues what a for or an interpolation holds where it is written for its call of a protocol method: a
 // type's own method on an instance of its generic type holds what a written call of it does (queueInstanceBounds), and so does one
-// that an extension of an interface adds (queueExtensionBounds).
-function queueProtocolBounds(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, off diag.U32, call ProtocolCall)
+// that an extension of an interface adds (queueExtensionBounds). own is the brand of the value the method is called on.
+function queueProtocolBounds(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, off diag.U32, call ProtocolCall, own ast.Brand)
 	if not call.found or call.fn == ast.noFunc then return
-	if isGeneric(p, ms: ms, f: call.fn) then queueInstanceBounds(c, p: p, ms: ms, off: off, method: call.fn, args: call.info.typeArgs)
-	if isAddedMethod(p, ms: ms, f: call.fn) then queueExtensionBounds(c, p: p, ms: ms, off: off, method: call.fn, args: call.info.typeArgs)
+	let added = isAddedMethod(p, ms: ms, f: call.fn)
+	var arguments = own
+	if added 'implementer'
+		let receiver = try call.info.typeArgs.get(0) otherwise panic("check: a method that an extension adds with no implementer")
+		arguments = addedArgumentsBrand(c, p: p, ms: ms, method: call.fn, receiver: receiver, own: own)
+	end 'implementer'
+	if isGeneric(p, ms: ms, f: call.fn) then queueInstanceBounds(c, p: p, ms: ms, off: off, method: call.fn, args: call.info.typeArgs, arguments: arguments)
+	if added then queueExtensionBounds(c, p: p, ms: ms, off: off, method: call.fn, args: call.info.typeArgs, arguments: arguments)
 end 'queueProtocolBounds'
 
 function isGeneric(p ast.Project, ms ast.ModuleState, f ast.FuncID) returns bool
@@ -1377,7 +1404,8 @@ function checkLet(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 			bindLet(c, p: p, ms: ms, s: s, name: name, t: ast.noType, isVar: isVar, off: off, errs: errs)
 			return
 		end 'badType'
-		bindLet(c, p: p, ms: ms, s: s, name: name, t: declared, isVar: isVar, off: off, errs: errs)
+		let local = declareLet(c, p: p, ms: ms, s: s, name: name, t: declared, isVar: isVar, off: off, errs: errs)
+		if local != ast.noLocal then c.typing.localAt(local as Count).brand = heldBrand(brandOfTypeRef(p, ms: ms, tr: ast.letStmtType(ms.tree(), id: s), t: declared))
 		return
 	end 'declaredOnly'
 	let acts = c.acts
@@ -1664,7 +1692,7 @@ function declareLet(mutates c Checker, p ast.Project, ms ast.ModuleState, s ast.
 	if ms.tree().kindOf(s) == ast.NodeKind.letStmt 'let'
 		(try c.typing.locals.get(local as Count) otherwise panic("check: no element {local} in locals")).brand = brandOf(c, p: p, ms: ms, e: ast.letStmtInit(ms.tree(), id: s))
 		if not isVar 'fn'
-			(try c.typing.locals.get(local as Count) otherwise panic("check: no element {local} in locals")).fn = functionOfValue(c, p: p, ms: ms, e: ast.letStmtInit(ms.tree(), id: s))
+			(try c.typing.locals.get(local as Count) otherwise panic("check: no element {local} in locals")).fn = calledFunction(c, p: p, ms: ms, e: ast.letStmtInit(ms.tree(), id: s))
 		end 'fn'
 	end 'let' else if ms.tree().kindOf(s) == ast.NodeKind.ifTryStmt 'ifTry'
 		(try c.typing.locals.get(local as Count) otherwise panic("check: no element {local} in locals")).brand = brandOf(c, p: p, ms: ms, e: ast.ifTryStmtCall(ms.tree(), id: s))
@@ -1895,7 +1923,7 @@ function checkReturn(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 	end 'inferred'
 	// A closure's return has the closure as c.fn, which returns no borrowed place.
 	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.fn).result == ast.ResultConv.resultBorrowed then c.lentReturns.push(LentReturn.make(c.fn, value: value))
-	let retBrand = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.fn).retBrand
+	let retBrand = heldBrand(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.fn).retBrand)
 	let t = checkExpecting(c, p: p, ms: ms, e: value, want: ret, errs: errs, brand: retBrand)
 	if t == ast.noType then return
 	if refusesRefusedConstant(c, p: p, ms: ms, node: value, at: offsetOf(c, p: p, ms: ms, node: s), src: t, target: ret, errs: errs) then return

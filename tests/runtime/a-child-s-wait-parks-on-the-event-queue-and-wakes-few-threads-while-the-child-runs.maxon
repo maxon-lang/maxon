@@ -1,0 +1,63 @@
+// A child's wait is a park on the event queue, where the child's exit is a source of its own (a pidfd, a kqueue's exit
+// filter or a wait packet of the completion port), and the second the child runs wakes few threads, where a wait that a
+// poll period bounds would wake about a thousand. Neither fact stands alone: a wait that blocks a thread on the child is
+// quiet and never parks, and a wait can park and still be woken on a period.
+// The test waits for the runtime to count the park (awaitReading), which no yield or sleep proves to have happened: a
+// green thread of the run's own makes the wait, and its first look at the child is a blocking call, whose processor the
+// monitor may hand on meanwhile. The count of wakes ends before the flag that ends the child is written, so it holds none
+// of the write or of the exit.
+// with: runtime/watches
+// unsupported-targets: wasm32-wasi
+// model-gap: files
+//> the child's wait is parked on the event queue
+//> the second the child ran woke few threads: true
+//> the wait came to the child's end: true
+
+// The child ends once this file is there.
+let flagName = "parked-child.flag"
+
+let childRunsNanos = 1000000000 as Count
+
+// Far under the thousand of a wait that is woken each millisecond, and over what the sleep that measures them costs.
+let quietWakes = 8 as Count
+
+function main() returns ExitCode
+	flagDeleted()
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: testWatch)
+	let parks = schedCounter(schedCounterNetpollBlocks)
+	let runner = greenSpawn(__Raw.codeAddress("childRunner"))
+	greenReady(runner)
+	awaitReading(__Raw.codeAddress("parkedPast"), subject: parks, value: set)
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: 0)
+	print("the child's wait is parked on the event queue\n")
+	let wakes = schedCounter(schedCounterParkWakes)
+	greenSleep(childRunsNanos)
+	print("the second the child ran woke few threads: {__Raw.wrappingSub(schedCounter(schedCounterParkWakes), right: wakes) <= quietWakes}\n")
+	var refused = 0 as Count
+	osWriteTextMode(flagName, content: "go", executable: false, errorAddress: __Raw.addressOf(refused))
+	if refused != 0 then panic("the flag that ends the child could not be written")
+	print("the wait came to the child's end: {greenAwait(runner) == set}\n")
+	flagDeleted()
+	return 0
+end 'main'
+
+// parkedPast is whether a green thread has parked on the event queue since its count of parks was parks.
+function parkedPast(parks Count) returns Count
+	return set if schedCounter(schedCounterNetpollBlocks) > parks else unset
+end 'parkedPast'
+
+function childRunner(g Count) returns Count
+	#if os(Windows)
+		let line = "cmd /c for /l %i in (1,1,100000) do @if exist {flagName} (exit 0) else (ping -n 2 127.0.0.1 >nul)"
+	#else
+		let line = "while [ ! -f {flagName} ]; do sleep 0.05; done"
+	#endif
+	var error = 0 as Count
+	_ = osRunCommandLine(line, errorAddress: __Raw.addressOf(error))
+	return set if error == 0 else unset
+end 'childRunner'
+
+function flagDeleted()
+	var absent = 0 as Count
+	osDelete(flagName, errorAddress: __Raw.addressOf(absent))
+end 'flagDeleted'

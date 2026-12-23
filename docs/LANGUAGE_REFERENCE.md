@@ -1089,6 +1089,27 @@ Integer` and `typealias Ys = Array with Integer` are one instance (one layout, o
 **brands**: an `Xs` does not flow into a `Ys` slot unless you write `xs as Ys`, which re-brands the value at
 no cost, and `return` re-brands implicitly.
 
+- A type written with arguments carries the brands of those arguments, wherever it is written: on a parameter, a field, a
+  payload, a result, a variable declared without a value, a closure's parameter or result and the target of a cast. So
+  `Array with Xs` is not `Array with Ys`, a `Pair with (Xs, Ys)` is not a `Pair with (Ys, Xs)`, and a typealias of an
+  instance meets the instance written out argument by argument. An instance written out whose arguments carry no brand
+  (`Array with Integer`) has none, so any value of its shape fits it. A `Table` is held to the brands of its key type and
+  its element type alike.
+- A bound, the head of a conformance, an `extends` and a place of an interface carry the brands of the arguments they
+  write. A type that implements an interface has at it the brand that its head writes, so with
+  `type YSrc implements Source with Ys` a `YSrc` is **E3005** where `where S implements Source with Xs` binds it, where a
+  `Source with Xs` (or a typealias of it) is wanted, and where it is joined with one. What counts is what the head writes,
+  read at the instance (`type Box uses T implements Source with T` gives the brand of `T`), never the arguments that the
+  type itself is written with. In a generic body a member called on a value of a bounded parameter is seen through the
+  bound, and a method meets a requirement only with the brands that the head gives it (**E3016**). A member that an
+  extension of the interface adds is seen the same way, on a conformer as on a bounded parameter, and the extension's
+  `where` is held at those brands. A call that infers a bounded parameter holds the bound at every brand that its
+  arguments bring it.
+- A head, an `extends` and a bound count by the brands of their arguments alone, however they are written: with
+  `typealias SA = Source with Xs` and `typealias SB = Source with Xs`, a type that `implements SA` meets `SB` as a place
+  and as a bound, since it is no value of either and none can be re-branded to the other. A value whose own type is the
+  interface's instance keeps the brand of its typealias.
+
 - A `[...]` literal with no head carries no brand and fits either. An `Alias from` head names the literal's brand
   wherever the literal stands (an element, an argument, a field, a parameter's default), so `Ys from [1]` where an
   `Xs` is wanted is **E3005**; `return` re-brands it as it does any value.
@@ -1098,15 +1119,18 @@ no cost, and `return` re-brands implicitly.
 - A brand travels with the value: through a tuple element (`(Xs, Item)` and `(Ys, Item)` are two types),
   a destructuring, a merge, a read of a `var`, and a module-level or `static` `let`, which carries the brand of its
   value. The arms of a merge holding two brands are refused.
-- A literal passed to an array parameter has each element held to the brand that the parameter's type writes for its
-  elements, through a typealias or written out (`Array with Xs`), or that the instance binds its type parameter to
-  (`Array with Element`).
+- A literal passed to an array or map parameter has each element (each key and value of a map) held to the brand that the
+  parameter's type writes for it, through a typealias or written out (`Array with Xs`, `Map with (String, Xs)`), or that
+  the instance binds its type parameter to (`Array with Element`).
 - An unbranded `var` takes the brand of the first branded value stored into it, and keeps it: a later
-  store of another brand is **E3005** (see [Variables](#rules)).
+  store of another brand is **E3005** (see [Variables](#rules)). One declared without a value (`var a as Xs`) has the
+  brand of its written type, and a field that writes a default and no type has that of its default's value.
 - Comparing values of two brands (`xs == ys`) is **E3005**: a `Self` parameter, as `equals`' operand is,
   takes the receiver's brand. Inside a generic type, a parameter spelled with the bare base (`other Box`)
   fits every brand of the instance.
-- A closure literal or a declared function carries no brand and fits any function alias of its shape.
+- A closure literal or a declared function carries no brand and fits any function alias of its shape. The parameters and
+  result that a closure writes carry their brands, so its body, a call of it where it is written and a call of a `let`
+  bound to it are held to them.
 - A function alias declared **inside a type or extension body** carries no brand either, in both
   directions: `Array.SortComparator` spells the shared body's signature over the type's own parameters,
   and a brand is a file-scope name an author chose to distinguish two shapes. A value of any other alias
@@ -1130,10 +1154,10 @@ no cost, and `return` re-brands implicitly.
   `Box uses T` declares as a `T` is an `Xs` through an `XsBox`: a field, a parameter, a result, an item of a tuple, a
   payload, an element of a collection (`Slots with Xs`, `Map with (String, Xs)`) and an error, also through a typealias
   of a generic interface. A tuple's `Idx` items are `IntPool.Idx` through `IntPool`, and a payload of `IntPool.request`
-  is that instance's. A method gives the typealias of what it is called on where it returns `Self`, or the type at its
-  own parameters in order. An instance written out (`Array with Xs` as a type, or a result that is the generic type at
-  other arguments or in another order, as `flip() returns Pair with (B, A)`), a function value's type and a closure give
-  no brand.
+  is that instance's. A written `Self` (a result, a parameter, a field, a payload, an element of `Array with Self`), or a
+  result that is the type at its own parameters in order, is of what the member is seen through. A result that is the
+  generic type at other arguments or in another order (`flip() returns Pair with (B, A)`) carries the brands of those
+  arguments, read at the instance. A function value's type gives no brand.
 - An error that is an instance of a generic type keeps the brand its `throws` writes. `throw` does not re-brand as
   `return` does: an error of another brand thrown is **E3005** until `as` re-brands it, one that a `try` would pass on is
   **E3059**, and a `try` block that names its error takes one brand of it (**E3991**).
@@ -7848,7 +7872,8 @@ conformances of `T` for requirements that only read their receiver, so a `Map` t
 ### Constant Data
 
 A top-level `let` and a `static let` are constants: their initializer calls nothing but a literal factory (a static
-`create`-style function whose body is one `return Self{...}`, `create` of an `Array` or a `FixedArray`, or a union
+`create`-style function whose body is one `return Self{...}`, where neither it nor its type is generic and it throws
+nothing, `create` of an `Array` or a `FixedArray`, or a union
 case), and anything else is **E3220**. The type such a call is made on is judged as the type, however it is written:
 by its name, by a typealias or as `Owner.member` (`Catalog.Items.create(0)`). A constant that is a box known before
 the program runs lies in the executable's read-only data; `let x = CONST` lends it, so the local owns nothing, and a `var`, a `consumes` argument or `.clone()`

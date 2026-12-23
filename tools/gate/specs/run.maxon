@@ -454,10 +454,14 @@ function failedRun(output String, ending String, counts String) returns sys.Fail
 	return sys.fail("{lost.joined(separator: "\n")}\nspecs: {counts}")
 end 'failedRun'
 
-// scopedCount is the count of the scoped rows of specs/passed.txt as it is.
-function scopedCount(root String) returns String throws sys.Failure
-	return passedrows.scopedCount(try passedrows.read(root, path: passedPath()))
-end 'scopedCount'
+// recordedLine is the line of a run that wrote specs/passed.txt: the rows that the list gained and lost since it held before.
+// The rows are compared because the runner names a new pass only in a run that is held to the list, and names no row of a
+// test that is gone.
+function recordedLine(counts String, before passedrows.Rows, after passedrows.Rows) returns String
+	let added = passedrows.testsNotIn(after, other: before).count()
+	let dropped = passedrows.testsNotIn(before, other: after).count()
+	return "specs: {counts}; {added} added to and {dropped} dropped from specs/passed.txt; {passedrows.scopedCount(after)}"
+end 'recordedLine'
 
 // required is the spec step: it runs every spec test (or replays the results of an earlier run of the same inputs, specRun), and
 // fails when a test that specs/passed.txt lists does not pass (the line "LOST file.md: test: what"). The tests that pass and are
@@ -468,8 +472,9 @@ export function required(root String, compiler String, recording bool, sanitize 
 	var flags = StringArray.create(0)
 	flags.push(requireFlag.clone())
 	if recording then flags.push(recordPassedFlag.clone())
+	let before = try passedrows.read(root, path: passedPath())
 	let run = try specRun(root, compiler: compiler, sanitize: sanitize, classifying: flags)
-	try requiredOf(root, run: run, compiler: compiler, set: SpecSet.every, recording: recording, namesScoped: namesScoped) otherwise (error) 'failed'
+	try requiredOf(root, run: run, compiler: compiler, set: SpecSet.every, before: before, recording: recording, namesScoped: namesScoped) otherwise (error) 'failed'
 		if run.replayed != "" then print("{run.replayed}\n")
 		throw error
 	end 'failed'
@@ -491,7 +496,8 @@ export function requiredOn(root String, compiler String, target String) throws s
 	print("specs on {target}: {counts}; {recordsStarting(out.output, prefix: "NEW ").count()} new, to add to the list of {target} with: maxon spec-test specs {targetFlag}{target} {recordPassedFlag}\n")
 end 'requiredOn'
 
-function requiredOf(root String, run SpecRun, compiler String, set SpecSet, recording bool, namesScoped bool) throws sys.Failure
+// requiredOf judges a run that was held to the list, whose rows were before.
+function requiredOf(root String, run SpecRun, compiler String, set SpecSet, before passedrows.Rows, recording bool, namesScoped bool) throws sys.Failure
 	let out = run.ran.output.clone()
 	match toolsLine(out) 'tools'
 		some(tools) then print("{tools}\n")
@@ -502,14 +508,12 @@ function requiredOf(root String, run SpecRun, compiler String, set SpecSet, reco
 		none throws noCount(run.ran)
 	end 'counts'
 	if not run.ran.succeeded then throw failedRun(out, ending: run.ran.endText(), counts: counts)
-	let news = recordsStarting(out, prefix: "NEW ").count()
 	if recording then try recordOnLinux(root, compiler: compiler, set: set)
 	let rows = try passedrows.read(root, path: passedPath())
-	let scoped = passedrows.scopedCount(rows)
 	if recording 'recording'
-		print("specs: {counts}; {news} added to and {recordsStarting(out, prefix: "DROPPED ").count()} dropped from specs/passed.txt; {scoped}\n")
+		print("{recordedLine(counts, before: before, after: rows)}\n")
 	end 'recording' else 'requiring'
-		print("specs: {counts}; {news} new, to add to specs/passed.txt with: {recordCommand}; {scoped}\n")
+		print("specs: {counts}; {recordsStarting(out, prefix: "NEW ").count()} new, to add to specs/passed.txt with: {recordCommand}; {passedrows.scopedCount(rows)}\n")
 	end 'requiring'
 	let names = passedrows.scopedNames(rows)
 	if namesScoped and names.count() > 0 then print("{passedrows.scopedHeading}\n{names.joined(separator: "\n")}\n")
@@ -527,8 +531,9 @@ export function selected(root String, compiler String, files StringArray) throws
 	let set = SpecSet.only(files.clone())
 	var flags = StringArray.create(0)
 	flags.append([requireFlag, recordPassedFlag, noSharedLibraryFlag])
+	let before = try passedrows.read(root, path: passedPath())
 	let run = try setRun(root, compiler: compiler, set: set, sanitize: true, classifying: flags)
-	try requiredOf(root, run: run, compiler: compiler, set: set, recording: true, namesScoped: false)
+	try requiredOf(root, run: run, compiler: compiler, set: set, before: before, recording: true, namesScoped: false)
 end 'selected'
 
 // setRun runs the tests of the set: every test, replayed when it can be (specRun), or the named files' alone, run afresh.
@@ -557,6 +562,7 @@ function record(root String, set SpecSet, table hosts.Targets) throws sys.Failur
 	let compiler = try compilers.Builder.make(root).current(table)
 	var flags = StringArray.create(0)
 	flags.push(recordPassedFlag.clone())
+	let before = try passedrows.read(root, path: passedPath())
 	let run = try setRun(root, compiler: compiler, set: set, sanitize: true, classifying: flags)
 	if run.replayed != "" then print("{run.replayed}\n")
 	if not run.ran.succeeded 'failed'
@@ -564,8 +570,8 @@ function record(root String, set SpecSet, table hosts.Targets) throws sys.Failur
 		throw runFailure(run.ran)
 	end 'failed'
 	try recordOnLinux(root, compiler: compiler, set: set)
-	let out = run.ran.output.clone()
-	print("specs: {countsShown(out)}; {recordsStarting(out, prefix: "NEW ").count()} added to and {recordsStarting(out, prefix: "DROPPED ").count()} dropped from specs/passed.txt; {try scopedCount(root)}\n")
+	let after = try passedrows.read(root, path: passedPath())
+	print("{recordedLine(countsShown(run.ran.output), before: before, after: after)}\n")
 end 'record'
 
 // assertWsl fails unless WSL can run a Linux program: wsl.exe is installed and its default distribution starts one.

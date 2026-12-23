@@ -216,7 +216,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:28:9: argument type mismatch for 'value': expected 'frozen with (Array with Byte)', got 'ByteArray'
+error E3005: specs/deep-let-read-only-call-results/error.a-writable-element-read-through-a-method-is-refused-by-a-container-of-frozen-elements.maxon:28:9: argument type mismatch for 'value': expected 'frozen with ByteArray', got 'ByteArray'
 ```
 
 <!-- test: a-module-let-returned-by-a-function-is-kept-by-a-let-field -->
@@ -425,7 +425,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: <fragment>:34:39: argument type mismatch for 'name': expected 'frozen with (Array with Byte)', got 'ByteArray'
+error E3005: specs/deep-let-read-only-call-results/error.a-writable-value-is-refused-where-a-lookup-or-the-argument-takes-frozen-data.maxon:34:39: argument type mismatch for 'name': expected 'frozen with ByteArray', got 'ByteArray'
 ```
 
 <!-- test: error.a-lookup-or-the-argument-joins-fresh-and-frozen-data -->

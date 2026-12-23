@@ -1,0 +1,176 @@
+// A written instance goes where its arguments agree with the typealias's, either way, `as` re-brands it, and a value or an
+// argument written with no typealias of its own fits every brand.
+//> 2
+//> 2 2
+//> 2
+//> 2 1
+//> 1 1
+//> 1
+//> 2 1
+//> 2
+//> 4 3
+//> 2 1
+//> 2 6 3
+//> 5 2
+//> 1 1 2
+//> 1 1
+typealias Xs = Array with Count
+
+typealias Ys = Array with Count
+
+typealias Rows = Array with Xs
+
+function takesXs(xs Xs) returns Count
+	return xs.count()
+end 'takesXs'
+
+function takesYs(ys Ys) returns Count
+	return ys.count()
+end 'takesYs'
+
+function takesRows(r Rows) returns Count
+	return r.count()
+end 'takesRows'
+
+function takesBare(a Array with Count) returns Count
+	return a.count()
+end 'takesBare'
+
+type Pair uses A, B
+	typealias Back = Pair with (B, A)
+	export var first as A
+	export var second as B
+
+	static function create(consumes first A, consumes second B) returns Self
+		return Self{first: first, second: second}
+	end 'create'
+
+	static function flipped(consumes first A, consumes second B) returns Pair with (B, A)
+		return Back.create(second, second: first)
+	end 'flipped'
+
+	function flip() returns Pair with (B, A) where A implements Cloneable, B implements Cloneable
+		return Back.create(self.second.clone(), second: self.first.clone())
+	end 'flip'
+
+	function back() returns Back where A implements Cloneable, B implements Cloneable
+		return Back.create(self.second.clone(), second: self.first.clone())
+	end 'back'
+end 'Pair'
+
+union U uses T, V
+	one(t T)
+	two(v V)
+
+	function other() returns U with (V, T) where T implements Cloneable, V implements Cloneable
+		return match self 'side'
+			one(t) gives U.two(t.clone())
+			two(v) gives U.one(v.clone())
+		end 'side'
+	end 'other'
+end 'U'
+
+union Fail uses T implements Error
+	bad(v T)
+end 'Fail'
+
+type Held
+	export var rows as Array with Xs
+
+	static function create() returns Self
+		return Self{rows: [[1], [2]]}
+	end 'create'
+end 'Held'
+
+union Wrap
+	rows(inner Array with Xs)
+end 'Wrap'
+
+typealias XY = Pair with (Xs, Ys)
+
+typealias YX = Pair with (Ys, Xs)
+
+typealias UY = U with (Ys, Xs)
+
+typealias XFail = Fail with Xs
+
+function takesXY(p XY) returns Count
+	return p.first.count()
+end 'takesXY'
+
+function takesYX(p YX) returns Count
+	return p.first.count()
+end 'takesYX'
+
+function takesWritten(p Pair with (Ys, Xs)) returns Count
+	return p.second.count()
+end 'takesWritten'
+
+function takesUY(u UY) returns Count
+	match u 'side'
+		one(t) then return t.count()
+		two(v) then return v.count()
+	end 'side'
+end 'takesUY'
+
+function takesFail(f XFail) returns Count
+	match f 'f'
+		bad(v) then return takesXs(v)
+	end 'f'
+end 'takesFail'
+
+function givesWritten() returns Pair with (Xs, Ys)
+	return XY.create([1], second: [2, 3])
+end 'givesWritten'
+
+function givesRows() returns Array with Ys
+	return [[1], [2], [3]]
+end 'givesRows'
+
+function givesXsRows() returns Array with Xs
+	return [[1], [2], [3], [4]]
+end 'givesXsRows'
+
+function bare() returns Array with Count
+	return [1, 2, 3, 4, 5]
+end 'bare'
+
+function fails() returns Count throws Fail with Xs
+	throw XFail.bad([1, 2, 3, 4, 5, 6])
+end 'fails'
+
+function caught() returns Count
+	return try fails() otherwise (e) 'failed'
+		return takesFail(e)
+	end 'failed'
+end 'caught'
+
+function matched() returns Count
+	match Wrap.rows([[1], [2], [3]]) 'w'
+		rows(inner) then return takesRows(inner)
+	end 'w'
+end 'matched'
+
+function main() returns ExitCode
+	let p = XY.create([1], second: [2, 3])
+	let turned = YX.create([1, 2, 3], second: [4])
+	let h = Held.create()
+	var kept = XY.create([1], second: [2, 3])
+	print("{takesYs(p.flip().first)}\n")
+	print("{takesYX(p.flip())} {takesYX(p.back())}\n")
+	print("{takesYX(XY.flipped([1], second: [2, 3]))}\n")
+	print("{takesUY(UY.two([1, 2]))} {takesUY(UY.one([3]))}\n")
+	print("{takesWritten(turned)} {takesWritten(p.flip())}\n")
+	print("{takesXY(givesWritten())}\n")
+	print("{takesXY(p.flip() as XY)} {takesYX(p as Pair with (Ys, Xs))}\n")
+	print("{takesXs(p.flip().first as Xs)}\n")
+	print("{takesRows(givesXsRows())} {takesRows(givesRows() as Rows)}\n")
+	print("{takesRows(h.rows)} {takesRows([[1]])}\n")
+	kept = p.flip() as XY
+	print("{takesXY(kept)} {caught()} {matched()}\n")
+	print("{takesXs(bare())} {takesRows([bare(), [1]])}\n")
+	print("{takesBare(p.first)} {takesBare(try h.rows.get(0) otherwise panic("row"))} {takesBare(p.flip().first)}\n")
+	let loose = p as Pair with (Array with Count, Array with Count)
+	print("{takesXY(loose)} {takesYX(loose)}\n")
+	return 0
+end 'main'

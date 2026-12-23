@@ -1,0 +1,175 @@
+// A member that an extension of an interface adds is seen through what gives the interface: the head of a conformance,
+// a bound or the interface's own arguments. A `Self` it writes is the receiver's own, and the extension's `where` is
+// held at the brands the interface was given.
+typealias Xs = Array with Count
+
+typealias Ys = Array with Count
+
+function takesXs(xs Xs) returns Count
+	return xs.count()
+end 'takesXs'
+
+interface Source uses E
+	function next() returns E
+end 'Source'
+
+extension Source
+	function again() returns E
+		return self.next()
+	end 'again'
+
+	function takes(item E) returns Count
+		return 1
+	end 'takes'
+end 'Source'
+
+type YSrc implements Source with Ys
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	function next() returns Ys
+		return [1, 2]
+	end 'next'
+end 'YSrc'
+
+function bounded(s S) uses S returns Count where S implements Source with Ys
+	return takesXs(s.again())
+end 'bounded'
+
+function held(s Source with Ys) returns Count
+	return takesXs(s.again())
+end 'held'
+
+interface Sized
+	function size() returns Count
+end 'Sized'
+
+extension Sized
+	function twice(other Self) returns Count
+		return other.size()
+	end 'twice'
+end 'Sized'
+
+type Rec uses T implements Sized
+	export var t as T
+
+	static function create(consumes t T) returns Self
+		return Self{t: t}
+	end 'create'
+
+	function size() returns Count
+		return 1
+	end 'size'
+end 'Rec'
+
+typealias XRec = Rec with Xs
+
+typealias YRec = Rec with Ys
+
+function mixed(x XRec, y YRec) returns Count
+	return x.twice(y)
+end 'mixed'
+
+type Box uses T implements Source with T where T implements Copyable
+	var v as T
+
+	static function create(consumes v T) returns Self
+		return Self{v: v}
+	end 'create'
+
+	function next() returns T
+		return self.v.clone()
+	end 'next'
+end 'Box'
+
+typealias XsBox = Box with Xs
+
+typealias YsBox = Box with Ys
+
+interface Holder uses E
+	function count() returns Count
+end 'Holder'
+
+extension Holder where E implements Source with Xs
+	function pulled() returns Count
+		return self.count()
+	end 'pulled'
+
+	function pulledBeside(other U) uses U returns Count where U implements Source with Xs
+		print("{self.count()}")
+		return takesXs(other.next())
+	end 'pulledBeside'
+end 'Holder'
+
+type YsHolder implements Holder with YsBox
+	var held as Count
+
+	static function create() returns Self
+		return Self{held: 1}
+	end 'create'
+
+	function count() returns Count
+		return self.held
+	end 'count'
+end 'YsHolder'
+
+function viaBound(h H) uses H returns Count where H implements Holder with YsBox
+	return h.pulled()
+end 'viaBound'
+
+function viaInterface(h Holder with YsBox) returns Count
+	return h.pulled()
+end 'viaInterface'
+
+function viaOwnParameter(h Holder with YsBox) returns Count
+	return h.pulledBeside(XsBox.create([1]))
+end 'viaOwnParameter'
+
+function viaConformer() returns Count
+	return YsHolder.create().pulled()
+end 'viaConformer'
+
+interface Labelled uses E
+	function label() returns Count
+end 'Labelled'
+
+extension Labelled where E implements Source with Xs
+	function toString() returns String
+		return "{self.label()}"
+	end 'toString'
+end 'Labelled'
+
+type YsLabelled implements Labelled with YsBox
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	function label() returns Count
+		return 1
+	end 'label'
+end 'YsLabelled'
+
+function viaInterpolation()
+	print("{YsLabelled.create()}")
+end 'viaInterpolation'
+
+function main() returns ExitCode
+	let xs = Xs from [1]
+	print("{takesXs(YSrc.create().again())}\n")
+	print("{YSrc.create().takes(xs)}\n")
+	print("{viaConformer()}\n")
+	viaInterpolation()
+	return 0
+end 'main'
+
+// expect-error: E3005 at 37:9 containing argument type mismatch for 'xs': expected 'Xs', got 'Ys'
+// expect-error: E3005 at 41:9 containing argument type mismatch for 'xs': expected 'Xs', got 'Ys'
+// expect-error: E3005 at 71:11 containing argument type mismatch for 'other': expected 'XRec', got 'YRec'
+// expect-error: E3005 at 118:11 containing 'YsBox' implements 'Source with Ys', where 'Source with Xs' is wanted
+// expect-error: E3005 at 122:11 containing 'YsBox' implements 'Source with Ys', where 'Source with Xs' is wanted
+// expect-error: E3005 at 126:11 containing 'YsBox' implements 'Source with Ys', where 'Source with Xs' is wanted
+// expect-error: E3005 at 130:27 containing 'YsBox' implements 'Source with Ys', where 'Source with Xs' is wanted
+// expect-error: E3005 at 154:21 containing 'YsBox' implements 'Source with Ys', where 'Source with Xs' is wanted
+// expect-error: E3005 at 159:10 containing argument type mismatch for 'xs': expected 'Xs', got 'Ys'
+// expect-error: E3005 at 160:24 containing argument type mismatch for 'item': expected 'Ys', got 'Xs'

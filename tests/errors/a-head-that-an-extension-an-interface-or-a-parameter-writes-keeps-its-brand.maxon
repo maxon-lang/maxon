@@ -1,0 +1,194 @@
+// The head of a conformance keeps the brand it writes where an extension writes it, where an interface passes it on to the one
+// it extends, where an interface fixes it for the one it extends, and where it names the type's own parameter. A bound holds it
+// at a free function and at a method.
+typealias Xs = Array with Count
+
+typealias Ys = Array with Count
+
+function takesXs(xs Xs) returns Count
+	return xs.count()
+end 'takesXs'
+
+function takesYs(ys Ys) returns Count
+	return ys.count()
+end 'takesYs'
+
+interface Source uses E
+	function next() returns E
+end 'Source'
+
+interface Sub uses F extends Source with F
+	function twice() returns Count
+end 'Sub'
+
+interface Fixed extends Source with Ys
+	function twice() returns Count
+end 'Fixed'
+
+type Plain
+	var v as Ys
+
+	static function create() returns Self
+		return Self{v: [1, 2]}
+	end 'create'
+end 'Plain'
+
+extension Plain implements Source with Ys
+	function next() returns Ys
+		return self.v.clone()
+	end 'next'
+end 'Plain'
+
+type Heir implements Sub with Ys
+	var v as Ys
+
+	static function create() returns Self
+		return Self{v: [1, 2]}
+	end 'create'
+
+	function next() returns Ys
+		return self.v.clone()
+	end 'next'
+
+	function twice() returns Count
+		return 2
+	end 'twice'
+end 'Heir'
+
+type Settled implements Fixed
+	var v as Ys
+
+	static function create() returns Self
+		return Self{v: [1, 2]}
+	end 'create'
+
+	function next() returns Ys
+		return self.v.clone()
+	end 'next'
+
+	function twice() returns Count
+		return 2
+	end 'twice'
+end 'Settled'
+
+type Box uses T implements Source with T where T implements Copyable
+	var v as T
+
+	static function create(consumes v T) returns Self
+		return Self{v: v}
+	end 'create'
+
+	function next() returns T
+		return self.v.clone()
+	end 'next'
+end 'Box'
+
+type Puller
+	static function pick(s S) uses S returns Count where S implements Source with Xs
+		return takesXs(s.next())
+	end 'pick'
+end 'Puller'
+
+type Odd implements Sub with Ys
+	function next() returns Xs
+		return [1]
+	end 'next'
+
+	function twice() returns Count
+		return 2
+	end 'twice'
+end 'Odd'
+
+type Bare
+	var v as Ys
+end 'Bare'
+
+extension Bare implements Source with Ys
+	function next() returns Xs
+		return [1]
+	end 'next'
+end 'Bare'
+
+type XSrc implements Source with Xs
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	function next() returns Xs
+		return [1]
+	end 'next'
+end 'XSrc'
+
+typealias XsBox = Box with Xs
+
+typealias YsBox = Box with Ys
+
+function wanted(s Source with Xs) returns Count
+	return takesXs(s.next())
+end 'wanted'
+
+function viaSub(s S) uses S returns Count where S implements Sub with Xs
+	return takesYs(s.next())
+end 'viaSub'
+
+function extended()
+	print("{wanted(Plain.create())}\n")
+end 'extended'
+
+function heir()
+	print("{wanted(Heir.create())}\n")
+end 'heir'
+
+function settled()
+	print("{wanted(Settled.create())}\n")
+end 'settled'
+
+function ownParameter()
+	print("{wanted(XsBox.create([1]))}\n")
+	print("{wanted(YsBox.create([1]))}\n")
+end 'ownParameter'
+
+function bounded()
+	print("{Puller.pick(Plain.create())}\n")
+	print("{Puller.pick(Heir.create())}\n")
+	print("{Puller.pick(Settled.create())}\n")
+	print("{Puller.pick(XsBox.create([1]))}\n")
+	print("{Puller.pick(YsBox.create([1]))}\n")
+end 'bounded'
+
+typealias SourceOfXs = Source with Xs
+
+// Two conformers join at the interface that the result writes, each as its head has it.
+function chosen(flag bool) returns SourceOfXs
+	return XSrc.create() if flag else Plain.create()
+end 'chosen'
+
+function matched(flag bool) returns SourceOfXs
+	return match flag 'flag'
+		true gives XSrc.create()
+		false gives Plain.create()
+	end 'flag'
+end 'matched'
+
+function main() returns ExitCode
+	extended()
+	heir()
+	settled()
+	ownParameter()
+	bounded()
+	return 0
+end 'main'
+
+// expect-error: E3016 at 92:6 containing Partial interface implementation: type 'Odd' has 1 method(s) with wrong signature
+// expect-error: E3016 at 106:11 containing Partial interface implementation: type 'Bare' has 1 method(s) with wrong signature
+// expect-error: E3005 at 131:9 containing argument type mismatch for 'ys': expected 'Ys', got 'Xs'
+// expect-error: E3005 at 135:10 containing 'Plain' implements 'Source with Ys', where 'Source with Xs' is wanted
+// expect-error: E3005 at 139:10 containing 'Heir' implements 'Source with Ys', where 'Source with Xs' is wanted
+// expect-error: E3005 at 143:10 containing 'Settled' implements 'Source with Ys', where 'Source with Xs' is wanted
+// expect-error: E3005 at 148:10 containing 'YsBox' implements 'Source with Ys', where 'Source with Xs' is wanted
+// expect-error: E3005 at 152:17 containing 'Plain' implements 'Source with Ys', where 'Source with Xs' is wanted
+// expect-error: E3005 at 153:17 containing 'Heir' implements 'Source with Ys', where 'Source with Xs' is wanted
+// expect-error: E3005 at 154:17 containing 'Settled' implements 'Source with Ys', where 'Source with Xs' is wanted
+// expect-error: E3005 at 156:17 containing 'YsBox' implements 'Source with Ys', where 'Source with Xs' is wanted
+// expect-error: E2028 at 163:23 containing ternary expression type mismatch: true branch is 'Source with Xs' but false branch is 'Source with Ys'
+// expect-error: E3005 at 167:9 containing match arms give incompatible types: 'Source with Ys' vs 'Source with Xs'

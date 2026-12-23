@@ -1,0 +1,207 @@
+// A conformer goes to a bound and to an interface of its own brand, a head written over no typealias fits every brand, a
+// bound's body gives and takes the bound's brand and `as` re-brands it, and a method meets a requirement under arguments
+// that agree with the head's.
+//> 2 3
+//> 2 3
+//> 2 2
+//> 1 2
+//> 2 1
+//> 2 2
+//> 2 2
+//> 2 1
+//> 1 2
+
+typealias Xs = Array with Count
+
+typealias Ys = Array with Count
+
+typealias Rows = Array with Xs
+
+function takesXs(xs Xs) returns Count
+	return xs.count()
+end 'takesXs'
+
+function takesYs(ys Ys) returns Count
+	return ys.count()
+end 'takesYs'
+
+interface Source uses E
+	function next() returns E
+	function take(item E) returns Count
+end 'Source'
+
+interface Rowed
+	function rows() returns Rows
+end 'Rowed'
+
+type XSrc implements Source with Xs
+	var v as Xs
+
+	static function create() returns Self
+		return Self{v: [1, 2]}
+	end 'create'
+
+	function next() returns Xs
+		return self.v.clone()
+	end 'next'
+
+	function take(item Xs) returns Count
+		return item.count()
+	end 'take'
+end 'XSrc'
+
+type YSrc implements Source with Ys
+	var v as Ys
+
+	static function create() returns Self
+		return Self{v: [1, 2, 3]}
+	end 'create'
+
+	function next() returns Ys
+		return self.v.clone()
+	end 'next'
+
+	function take(item Ys) returns Count
+		return item.count()
+	end 'take'
+end 'YSrc'
+
+type BareSrc implements Source with (Array with Count)
+	var v as Ys
+
+	static function create() returns Self
+		return Self{v: [1]}
+	end 'create'
+
+	function next() returns Ys
+		return self.v.clone()
+	end 'next'
+
+	function take(item Xs) returns Count
+		return item.count()
+	end 'take'
+end 'BareSrc'
+
+type Written implements Rowed
+	var v as Xs
+
+	static function create() returns Self
+		return Self{v: [1]}
+	end 'create'
+
+	function rows() returns Array with Xs
+		return [self.v.clone()]
+	end 'rows'
+end 'Written'
+
+type Named implements Rowed
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	function rows() returns Rows
+		return [[1], [2]]
+	end 'rows'
+end 'Named'
+
+function pull(s S) uses S returns Count where S implements Source with Xs
+	return takesXs(s.next())
+end 'pull'
+
+function pullYs(s S) uses S returns Count where S implements Source with Ys
+	return takesYs(s.next())
+end 'pullYs'
+
+function body(s S) uses S returns Count where S implements Source with Xs
+	return takesYs(s.next() as Ys)
+end 'body'
+
+function given(s S, ys Ys) uses S returns Count where S implements Source with Xs
+	return s.take(ys as Xs)
+end 'given'
+
+function literal(s S) uses S returns Count where S implements Source with Xs
+	return s.take([1])
+end 'literal'
+
+function counted(r R) uses R returns Count where R implements Rowed
+	return r.rows().count()
+end 'counted'
+
+type Holder uses S where S implements Source with Xs
+	var src as S
+
+	static function create(consumes src S) returns Self
+		return Self{src: src}
+	end 'create'
+
+	function pull() returns Count
+		return takesXs(self.src.next())
+	end 'pull'
+
+	function body() returns Count
+		return takesYs(self.src.next() as Ys)
+	end 'body'
+end 'Holder'
+
+type Shelf uses S
+	export var src as S
+
+	static function create(consumes src S) returns Self
+		return Self{src: src}
+	end 'create'
+end 'Shelf'
+
+extension Shelf where S implements Source with Xs
+	function pulled() returns Count
+		return takesXs(self.src.next())
+	end 'pulled'
+
+	function extended() returns Count
+		return takesYs(self.src.next() as Ys)
+	end 'extended'
+end 'Shelf'
+
+typealias SX = Source with Xs
+
+typealias SY = Source with Ys
+
+function viaNamed(s SX) returns Count
+	return takesXs(s.next())
+end 'viaNamed'
+
+function viaNamedYs(s SY) returns Count
+	return takesYs(s.next())
+end 'viaNamedYs'
+
+function viaWritten(s Source with Xs) returns Count
+	return takesXs(s.next())
+end 'viaWritten'
+
+typealias XHolder = Holder with XSrc
+
+typealias BareHolder = Holder with BareSrc
+
+typealias XShelf = Shelf with XSrc
+
+typealias BareShelf = Shelf with BareSrc
+
+function main() returns ExitCode
+	print("{pull(XSrc.create())} {pullYs(YSrc.create())}\n")
+	print("{viaNamed(XSrc.create())} {viaNamedYs(YSrc.create())}\n")
+	print("{viaWritten(XSrc.create())} {body(XSrc.create())}\n")
+	print("{pull(BareSrc.create())} {viaNamed(XSrc.create())}\n")
+	let h = XHolder.create(XSrc.create())
+	let bare = BareHolder.create(BareSrc.create())
+	print("{h.pull()} {bare.pull()}\n")
+	let shelf = XShelf.create(XSrc.create())
+	print("{h.body()} {shelf.pulled()}\n")
+	print("{shelf.extended()} {given(XSrc.create(), ys: Ys from [1, 2])}\n")
+	let plain = BareShelf.create(BareSrc.create())
+	print("{counted(Named.create())} {plain.pulled()}\n")
+	print("{literal(XSrc.create())} {counted(Named.create())}\n")
+	_ = counted(Written.create())
+	_ = viaNamed(BareSrc.create())
+	_ = viaNamedYs(BareSrc.create())
+	return 0
+end 'main'

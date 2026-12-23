@@ -1,0 +1,148 @@
+// A bound and a conformance head keep the brand they write. A conformer over another brand is refused where the type
+// argument is bound and where it is used as the interface, a bound's body sees members through the bound, and a method
+// meets a requirement under the head's brand alone.
+typealias Xs = Array with Count
+
+typealias Ys = Array with Count
+
+typealias Rows = Array with Xs
+
+function takesXs(xs Xs) returns Count
+	return xs.count()
+end 'takesXs'
+
+function takesYs(ys Ys) returns Count
+	return ys.count()
+end 'takesYs'
+
+interface Source uses E
+	function next() returns E
+	function take(item E) returns Count
+end 'Source'
+
+interface Rowed
+	function rows() returns Rows
+end 'Rowed'
+
+type YSrc implements Source with Ys
+	var v as Ys
+
+	static function create() returns Self
+		return Self{v: [1, 2]}
+	end 'create'
+
+	function next() returns Ys
+		return self.v.clone()
+	end 'next'
+
+	function take(item Ys) returns Count
+		return item.count()
+	end 'take'
+end 'YSrc'
+
+type ZSrc implements Source with Xs
+	var v as Ys
+
+	function next() returns Ys
+		return self.v.clone()
+	end 'next'
+
+	function take(item Xs) returns Count
+		return item.count()
+	end 'take'
+end 'ZSrc'
+
+type Wrong implements Rowed
+	var v as Ys
+
+	function rows() returns Array with Ys
+		return [self.v.clone()]
+	end 'rows'
+end 'Wrong'
+
+function pull(s S) uses S returns Count where S implements Source with Xs
+	return takesXs(s.next())
+end 'pull'
+
+function body(s S) uses S returns Count where S implements Source with Xs
+	return takesYs(s.next())
+end 'body'
+
+function given(s S, ys Ys) uses S returns Count where S implements Source with Xs
+	return s.take(ys)
+end 'given'
+
+type Holder uses S where S implements Source with Xs
+	var src as S
+
+	static function create(consumes src S) returns Self
+		return Self{src: src}
+	end 'create'
+
+	function pull() returns Count
+		return takesXs(self.src.next())
+	end 'pull'
+
+	function body() returns Count
+		let got = self.src.next()
+		return takesYs(got)
+	end 'body'
+end 'Holder'
+
+type Shelf uses S
+	export var src as S
+
+	static function create(consumes src S) returns Self
+		return Self{src: src}
+	end 'create'
+end 'Shelf'
+
+extension Shelf where S implements Source with Xs
+	function pulled() returns Count
+		return takesXs(self.src.next())
+	end 'pulled'
+
+	function extended() returns Count
+		return takesYs(self.src.next())
+	end 'extended'
+end 'Shelf'
+
+typealias SX = Source with Xs
+
+function viaNamed(s SX) returns Count
+	return takesXs(s.next())
+end 'viaNamed'
+
+function viaWritten(s Source with Xs) returns Count
+	return takesXs(s.next())
+end 'viaWritten'
+
+typealias BadHolder = Holder with YSrc
+
+typealias YShelf = Shelf with YSrc
+
+// A function whose own values are refused is not judged for its bounds, so these uses stand apart from 'main'.
+function asSource()
+	print("{viaNamed(YSrc.create())}\n")
+	print("{viaWritten(YSrc.create())}\n")
+end 'asSource'
+
+function main() returns ExitCode
+	let shelf = YShelf.create(YSrc.create())
+	print("{pull(YSrc.create())}\n")
+	print("{shelf.pulled()}\n")
+	asSource()
+	return 0
+end 'main'
+
+// expect-error: E3016 at 43:6 containing Partial interface implementation: type 'ZSrc' has 1 method(s) with wrong signature
+// expect-error: E3016 at 55:6 containing Partial interface implementation: type 'Wrong' has 1 method(s) with wrong signature
+// expect-error: E3005 at 68:9 containing argument type mismatch for 'ys': expected 'Ys', got 'Xs'
+// expect-error: E3005 at 72:11 containing argument type mismatch for 'item': expected 'Xs', got 'Ys'
+// expect-error: E3005 at 88:10 containing argument type mismatch for 'ys': expected 'Ys', got 'Xs'
+// expect-error: E3005 at 106:10 containing argument type mismatch for 'ys': expected 'Ys', got 'Xs'
+// expect-error: E3005 at 120:11 containing 'YSrc' implements 'Source with Ys', where 'Source with Xs' is wanted
+// expect-error: E3005 at 126:10 containing 'YSrc' implements 'Source with Ys', where 'SX' is wanted
+// expect-error: E3005 at 127:10 containing 'YSrc' implements 'Source with Ys', where 'Source with Xs' is wanted
+// expect-error: E3005 at 132:10 containing 'YSrc' implements 'Source with Ys', where 'Source with Xs' is wanted
+// expect-error: E3005 at 133:16 containing 'YSrc' implements 'Source with Ys', where 'Source with Xs' is wanted

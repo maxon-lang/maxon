@@ -779,10 +779,10 @@ function loadArrayOfParamBound(mutates r table.CacheReader) returns Array with P
 	var a as Array with ParamBound
 	a = Array.create(0)
 	a.reserve(n)
-	let first = r.block(16, count: n)
+	let first = r.block(24, count: n)
 	if r.broken then return a
 	for i in 0 upto n 'items'
-		let at = try first + i * 16 otherwise panic("cache: a place past memory")
+		let at = try first + i * 24 otherwise panic("cache: a place past memory")
 		a.push(ParamBound.cacheLoadAt(r, at: at))
 	end 'items'
 	return a
@@ -1312,6 +1312,7 @@ function storeConstValue(mutates w table.CacheWriter, v ConstValue)
 	w.flag(v.namesCase)
 	w.word64(v.caseIndex as Word64)
 	w.word64(v.brand as Word64)
+	w.word64(v.fn as Word64)
 end 'storeConstValue'
 
 extension ConstValue
@@ -1328,7 +1329,8 @@ extension ConstValue
 		let theNamesCase = r.flag()
 		let theCaseIndex = r.word64() as Count
 		let theBrand = r.word64() as Brand
-		return ConstValue{ty: theTy, number: theNumber, hasFolded: theHasFolded, folded: theFolded, instanceOf: theInstanceOf, form: theForm, runsCode: theRunsCode, runsWhereRead: theRunsWhereRead, known: theKnown, namesCase: theNamesCase, caseIndex: theCaseIndex, brand: theBrand}
+		let theFn = try (r.word64() as FuncID) otherwise panic("cache: a stored FuncID is out of its range")
+		return ConstValue{ty: theTy, number: theNumber, hasFolded: theHasFolded, folded: theFolded, instanceOf: theInstanceOf, form: theForm, runsCode: theRunsCode, runsWhereRead: theRunsWhereRead, known: theKnown, namesCase: theNamesCase, caseIndex: theCaseIndex, brand: theBrand, fn: theFn}
 	end 'cacheLoad'
 end 'ConstValue'
 
@@ -1471,6 +1473,7 @@ function storeExtConform(mutates w table.CacheWriter, v ExtConform)
 	w.word64(v.iface as Word64)
 	w.word32(v.site as Word64)
 	storeArrayOfParamBound(w, v: v.conditions)
+	w.word64(v.brand as Word64)
 end 'storeExtConform'
 
 extension ExtConform
@@ -1479,7 +1482,8 @@ extension ExtConform
 		let theIface = try (r.word64() as TypeID) otherwise panic("cache: a stored TypeID is out of its range")
 		let theSite = try (r.word32() as NodeID) otherwise panic("cache: a stored NodeID is out of its range")
 		let theConditions = loadArrayOfParamBound(r)
-		return ExtConform{owner: theOwner, iface: theIface, site: theSite, conditions: theConditions}
+		let theBrand = r.word64() as Brand
+		return ExtConform{owner: theOwner, iface: theIface, site: theSite, conditions: theConditions, brand: theBrand}
 	end 'cacheLoad'
 end 'ExtConform'
 
@@ -3839,13 +3843,15 @@ end 'loadParallelPart'
 function storeParamBound(mutates w table.CacheWriter, v ParamBound)
 	w.word64(v.paramTy as Word64)
 	w.word64(v.ifaceTy as Word64)
+	w.word64(v.brand as Word64)
 end 'storeParamBound'
 
 extension ParamBound
 	static function cacheLoadAt(r table.CacheReader, at Count) returns ParamBound
 		let theParamTy = try (r.word64At(at, offset: 0) as TypeID) otherwise panic("cache: a stored TypeID is out of its range")
 		let theIfaceTy = try (r.word64At(at, offset: 8) as TypeID) otherwise panic("cache: a stored TypeID is out of its range")
-		return ParamBound{paramTy: theParamTy, ifaceTy: theIfaceTy}
+		let theBrand = r.word64At(at, offset: 16) as Brand
+		return ParamBound{paramTy: theParamTy, ifaceTy: theIfaceTy, brand: theBrand}
 	end 'cacheLoadAt'
 end 'ParamBound'
 
@@ -3871,7 +3877,6 @@ function storeParamSpec(mutates w table.CacheWriter, v ParamSpec)
 	w.word64(v.defaultCase as Word64)
 	w.word64(v.flags as Word64)
 	w.word64(v.brand as Word64)
-	w.word64(v.elemBrand as Word64)
 end 'storeParamSpec'
 
 extension ParamSpec
@@ -3884,8 +3889,7 @@ extension ParamSpec
 		let theDefaultCase = r.word64() as Count
 		let theFlags = r.word64() as ParamFlags
 		let theBrand = r.word64() as Brand
-		let theElemBrand = r.word64() as Brand
-		return ParamSpec{name: theName, ty: theTy, conv: theConv, defaultExpr: theDefaultExpr, callerLocation: theCallerLocation, defaultCase: theDefaultCase, flags: theFlags, brand: theBrand, elemBrand: theElemBrand}
+		return ParamSpec{name: theName, ty: theTy, conv: theConv, defaultExpr: theDefaultExpr, callerLocation: theCallerLocation, defaultCase: theDefaultCase, flags: theFlags, brand: theBrand}
 	end 'cacheLoad'
 end 'ParamSpec'
 
