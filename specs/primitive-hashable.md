@@ -26,24 +26,19 @@ Returns an integer hash value for the primitive.
 ```maxon
 let x = 42
 
-let h = x.hash() // returns 42
+let h = x.hash() // the same for every 42 of one process
 
 let f = 3.14
 
-let fh = f.hash() // both halves of the bit pattern, folded: 300063655
+let fh = f.hash()
 ```
 
 **Notes:**
-- `int.hash()` is `(self xor (wide * 0x9E3779B1)) and 0xFFFFFFFF`, where
-  `wide = (self shr 32) - (self shr 63)`. `wide` is 0 from -2^32 up to 2^32 (exclusive), so there the
-  hash is the low 32 bits of the value. Two values with the same low 32 bits hash alike only when both
-  lie in that range, so a `Map` keyed by wide or packed ints separates keys that differ above bit 31
-- `float.hash()` folds the WHOLE 64-bit IEEE-754 pattern into 32 bits:
-  `(bits xor (bits shr 32)) and 0xFFFFFFFF`. Both halves contribute, so floats that differ only in the
-  high half — the sign, the exponent, the top of the mantissa — hash differently: `2.5` and `5.0` differ,
-  and so do `-3.14` and `3.14`
-- `0.0.hash()` and `(-0.0).hash()` both return `0`, because `0.0 == -0.0` and equal values must hash
-  alike
+- `int.hash()` and `float.hash()` fold the value's 64 bits, starting from the process's seed, and keep the low 32
+  bits: the hash a `Hasher` finalizes after it has combined those bits. Each process draws a seed, so a number's
+  hash differs between runs, and nobody can tell before a process runs which numbers share one
+- Within a process, values with the same 64 bits hash alike, whatever integer type holds them
+- `0.0.hash()` and `(-0.0).hash()` are equal, because `0.0 == -0.0` and equal values must hash alike
 
 ## equals(other)
 
@@ -69,15 +64,29 @@ end 'check'
 ## Tests
 
 <!-- test: int.hash -->
+Two equal values hash alike. The hash is not the value: the process's seed makes 42 its own hash once in about
+4 billion runs.
 ```maxon
+typealias Integer = int(i64.min to i64.max)
+
+typealias Integers = Array with Integer
+
 function main() returns ExitCode
-	let i = 42
-	let h = i.hash()
-	return try h as ExitCode otherwise panic("h is not an exit code")
+	let written = 42
+	let held = Integers from [42]
+	let read = try held.get(0) otherwise return 1
+	let h = written.hash()
+	if h != read.hash() 'differ'
+		return 2
+	end 'differ'
+	if h == 42 'unhashed'
+		return 3
+	end 'unhashed'
+	return 0
 end 'main'
 ```
 ```exitcode
-42
+0
 ```
 
 <!-- test: int.hash.chained -->
@@ -86,20 +95,23 @@ dispatch, and so are `.equals`/`.compare` on a binding that holds one. `HashValu
 int alias (`stdlib/Interfaces.maxon`), so the receiver classifier reduces it to `int` through the alias
 registry like any other ranged alias.
 ```maxon
+typealias Integer = int(i64.min to i64.max)
+
 function main() returns ExitCode
 	let i = 42
 	let once = i.hash()
 	let twice = i.hash().hash()
-	if once != twice 'chainDiffers'
+	let number = once as Integer
+	if twice != number.hash() 'chainDiffers'
 		return 1
 	end 'chainDiffers'
-	if not once.equals(42) 'hashValueEquals'
+	if not once.equals(once) 'hashValueEquals'
 		return 2
 	end 'hashValueEquals'
-	match once.compare(41) 'cmp'
+	match once.compare(once) 'cmp'
 		lessThan then return 3
-		equalTo then return 4
-		greaterThan then return 0
+		equalTo then return 0
+		greaterThan then return 4
 	end 'cmp'
 end 'main'
 ```
@@ -107,26 +119,28 @@ end 'main'
 0
 ```
 
-<!-- test: int.hash.values-within-32-bits-keep-their-low-half -->
-Every value in `[-2^32, 2^32)` hashes to its low 32 bits, signed or unsigned.
+<!-- test: int.hash.all-64-bits-decide -->
+The hash folds all 64 bits of the value, so two values that agree in their low 32 bits are two values to it. Each
+pair here shares a hash once in about 4 billion runs.
 ```maxon
+typealias Integer = int(i64.min to i64.max)
+
 function main() returns ExitCode
-	let small = 42
-	let negative = -1
-	let top = 4294967295
-	let bottom = -4294967296
-	if small.hash() != 42 'small'
+	let negative = -1 as Integer
+	let top = 4294967295 as Integer
+	let small = 42 as Integer
+	let wide = 4294967338 as Integer
+	let bottom = -4294967296 as Integer
+	let zero = 0 as Integer
+	if negative.hash() == top.hash() 'signLost'
 		return 1
-	end 'small'
-	if negative.hash() != 4294967295 'negative'
+	end 'signLost'
+	if small.hash() == wide.hash() 'highHalfLost'
 		return 2
-	end 'negative'
-	if top.hash() != 4294967295 'top'
+	end 'highHalfLost'
+	if bottom.hash() == zero.hash() 'onlyHighHalf'
 		return 3
-	end 'top'
-	if bottom.hash() != 0 'bottom'
-		return 4
-	end 'bottom'
+	end 'onlyHighHalf'
 	return 0
 end 'main'
 ```
@@ -136,7 +150,8 @@ end 'main'
 
 <!-- test: int.hash.a-wide-value-and-its-high-half-complement-hash-apart -->
 `4294967303` is `2^32 + 7` and `-8589934585` is `-2^33 + 7`: the same low half, and high halves that are
-complements of each other. A fold that took the magnitude of the high half would hash them alike.
+complements of each other. A fold that took the magnitude of the high half would hash them alike. The two hash
+alike, and `up` hashes as `7` does, each once in about 4 billion runs.
 ```maxon
 function main() returns ExitCode
 	let up = 4294967303
@@ -144,7 +159,8 @@ function main() returns ExitCode
 	if up.hash() == down.hash() 'twins'
 		return 1
 	end 'twins'
-	if up.hash() == 7 'lowHalfOnly'
+	let low = 7
+	if up.hash() == low.hash() 'lowHalfOnly'
 		return 2
 	end 'lowHalfOnly'
 	return 0
@@ -155,62 +171,123 @@ end 'main'
 ```
 
 <!-- test: int.hash.negative -->
-A negative `int` hashes to a value inside `HashValue`'s range like any other.
+A negative `int` hashes apart from its positive and from the other negatives. Each of these six pairs shares a
+hash once in about 4 billion runs.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
 function main() returns ExitCode
 	let minusOne = -1 as Integer
+	let one = 1 as Integer
 	let minusFive = -5 as Integer
+	let five = 5 as Integer
 	let wideNegative = -0x100000005 as Integer
-	print("{minusOne.hash()} {minusFive.hash()} {wideNegative.hash()}\n")
-	return 0
-end 'main'
-```
-```stdout
-4294967295 4294967291 2654435764
-```
-
-<!-- test: int.hash.at-the-edges-of-the-word -->
-The bits of the word decide the hash, whatever alias holds them: the ends of the signed and the unsigned word, and a pattern.
-```maxon
-typealias Word = int(i64.min to i64.max)
-
-typealias Full = int(0 to u64.max)
-
-typealias Pattern = bits(64)
-
-function show(v Word)
-	print("{v.hash()}\n")
-end 'show'
-
-function main() returns ExitCode
-	show(i64.min)
-	show(i64.min + 1)
-	show(i64.max)
-	show(4294967296)
-	show(-4294967297)
-	show(-2147483649)
-	show(1234567890123456789)
-	let top = u64.max as Full
-	let half = 9223372036854775808 as Full
-	let pattern = u64.max as Pattern
-	print("{top.hash()} {half.hash()} {pattern.hash()}\n")
+	let wide = 0x100000005 as Integer
+	if minusOne.hash() == one.hash() 'one'
+		return 1
+	end 'one'
+	if minusFive.hash() == five.hash() 'five'
+		return 2
+	end 'five'
+	if wideNegative.hash() == wide.hash() 'wide'
+		return 3
+	end 'wide'
+	if minusOne.hash() == minusFive.hash() 'oneAndFive'
+		return 4
+	end 'oneAndFive'
+	if minusOne.hash() == wideNegative.hash() 'oneAndWide'
+		return 5
+	end 'oneAndWide'
+	if minusFive.hash() == wideNegative.hash() 'fiveAndWide'
+		return 6
+	end 'fiveAndWide'
 	return 0
 end 'main'
 ```
 ```exitcode
 0
 ```
-```stdout
-506952113
-506952112
-506952112
-2654435761
-2654435760
-2147483647
-1393855905
-4294967295 506952113 4294967295
+
+<!-- test: int.hash.at-the-edges-of-the-word -->
+The bits of the word decide the hash, whatever alias holds them: the ends of the signed and the unsigned word, and a
+pattern. Some two of the seven edges share a hash once in about 200 million runs.
+```maxon
+typealias Word = int(i64.min to i64.max)
+
+typealias Words = Array with Word
+
+typealias Full = int(0 to u64.max)
+
+typealias Pattern = bits(64)
+
+typealias Hashes = Set with HashValue
+
+function main() returns ExitCode
+	let edges = Words from [i64.min, i64.min + 1, i64.max, 4294967296, -4294967297, -2147483649, 1234567890123456789]
+	var hashes = Hashes.create()
+	for edge in edges 'eachEdge'
+		hashes.insert(edge.hash())
+	end 'eachEdge'
+	if hashes.count() != edges.count() 'shared'
+		return 1
+	end 'shared'
+	let minusOne = -1 as Word
+	let top = u64.max as Full
+	if top.hash() != minusOne.hash() 'unsignedTop'
+		return 2
+	end 'unsignedTop'
+	let pattern = u64.max as Pattern
+	if pattern.hash() != minusOne.hash() 'allOnes'
+		return 3
+	end 'allOnes'
+	let bottom = i64.min as Word
+	let half = 9223372036854775808 as Full
+	if half.hash() != bottom.hash() 'signBit'
+		return 4
+	end 'signBit'
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+
+<!-- test: hash.is-the-seeded-fold-of-all-64-bits -->
+A number's `hash()` is the `Hasher` fold of its 64 bits: it starts from the process's seed, takes in every bit of
+the value and keeps the low 32 bits of the result. `-0.0` folds as `0.0`.
+```maxon
+typealias Word = int(i64.min to i64.max)
+
+typealias Words = Array with Word
+
+typealias Reals = Array with FullRangeFloat
+
+function folded(word HashDigest) returns HashValue
+	var hasher = Hasher.create()
+	hasher.combine(word)
+	return hasher.finalize()
+end 'folded'
+
+function main() returns ExitCode
+	for value in Words from [0, 1, -1, 42, 4294967296, -4294967297, i64.min, i64.max] 'eachWord'
+		if value.hash() != folded(value as HashDigest) 'word'
+			return 1
+		end 'word'
+	end 'eachWord'
+	for real in Reals from [0.0, 1.5, -2.5, 5.0, 1.0e300] 'eachReal'
+		if real.hash() != folded(Math.bitsOf(real) as HashDigest) 'real'
+			return 2
+		end 'real'
+	end 'eachReal'
+	let negativeZero = -0.0
+	if negativeZero.hash() != folded(0) 'negativeZero'
+		return 3
+	end 'negativeZero'
+	return 0
+end 'main'
+```
+```exitcode
+0
 ```
 
 <!-- test: int.hash.map-keyed-by-packed-words -->
@@ -247,6 +324,7 @@ end 'main'
 ```
 
 <!-- test: float.hash.nonzero -->
+A float's hash is 0 once in about 4 billion runs.
 ```maxon
 function main() returns ExitCode
 	let f = 3.14
@@ -326,20 +404,21 @@ end 'main'
 <!-- test: float.hash.chained -->
 `float.hash()` returns a `HashValue` exactly as `int.hash()` does, so a hash of a hash is an ordinary
 chained dispatch that leaves the float domain after the first hop: the second `.hash()` dispatches
-`int.hash`, whose low-32 mask is the identity on a value already inside `HashValue`'s range. The pinned
-number is `3.14`'s IEEE-754 pattern `0x40091EB851EB851F` folded: the low half `0x51EB851F` xor the high
-half `0x40091EB8` is `0x11E29BA7`, i.e. `300063655`.
+`int.hash`, and answers the hash of the same number held in a variable.
 ```maxon
+typealias Integer = int(i64.min to i64.max)
+
 function main() returns ExitCode
 	let f = 3.14
 	let once = f.hash()
 	let twice = f.hash().hash()
-	if once != twice 'chainDiffers'
+	let number = once as Integer
+	if twice != number.hash() 'chainDiffers'
 		return 1
 	end 'chainDiffers'
-	if once != 300063655 'pinned'
+	if not once.equals(once) 'hashValueEquals'
 		return 2
-	end 'pinned'
+	end 'hashValueEquals'
 	return 0
 end 'main'
 ```
@@ -349,26 +428,16 @@ end 'main'
 
 <!-- test: float.hash.high-half-contributes -->
 ⭐ **THE HIGH HALF OF THE BIT PATTERN REACHES THE HASH.** `2.5` is `0x4004000000000000` and `5.0` is
-`0x4014000000000000`: both low halves are ZERO, so a hash that kept only the low 32 bits answers `0` for
-both — and for every float whose mantissa fits in its top 20 bits, which is every small integer-valued
-or half-integer float a program is likely to key a map with. Folded, each hash is its high half:
-`0x40040000` = `1074003968` and `0x40140000` = `1075052544`.
+`0x4014000000000000`: both low halves are ZERO, as they are for every small integer-valued or half-integer
+float a program is likely to key a map with. The whole pattern is folded, so the two hash apart, except once in
+about 4 billion runs.
 ```maxon
 function main() returns ExitCode
 	let small = 2.5
 	let large = 5.0
-	if small.hash() == 0 'lowHalfOnly'
-		return 1
-	end 'lowHalfOnly'
 	if small.hash() == large.hash() 'collide'
-		return 2
+		return 1
 	end 'collide'
-	if small.hash() != 1074003968 'pinnedSmall'
-		return 3
-	end 'pinnedSmall'
-	if large.hash() != 1075052544 'pinnedLarge'
-		return 4
-	end 'pinnedLarge'
 	return 0
 end 'main'
 ```
@@ -395,11 +464,8 @@ end 'main'
 ```
 
 <!-- test: float.hash.negative -->
-⭐ **A NEGATIVE FLOAT DOES NOT HASH TO ITS POSITIVE TWIN'S VALUE.** IEEE-754's sign is bit 63, in the
-high half, and the fold brings the high half down onto the low one: `-3.14` is `0xC0091EB851EB851F`,
-whose high half `0xC0091EB8` xor its low half `0x51EB851F` is `0x91E29BA7`, i.e. `2447547303` — `3.14`'s
-`300063655` plus `2^31`, the sign landing on bit 31. Whether `shr` fills the vacated word with the sign or
-with zeros does not move the answer, because the final mask discards that word.
+⭐ **A NEGATIVE FLOAT DOES NOT HASH TO ITS POSITIVE TWIN'S VALUE.** IEEE-754's sign is bit 63, and the hash
+folds the whole pattern, so `-3.14` and `3.14` hash apart, except once in about 4 billion runs.
 ```maxon
 function main() returns ExitCode
 	let pos = 3.14
@@ -407,9 +473,6 @@ function main() returns ExitCode
 	if neg.hash() == pos.hash() 'signLost'
 		return 1
 	end 'signLost'
-	if neg.hash() != 2447547303 'pinned'
-		return 2
-	end 'pinned'
 	return 0
 end 'main'
 ```
@@ -420,15 +483,7 @@ end 'main'
 <!-- test: float.hash.nan -->
 ⭐ **NaN IS DELIBERATELY NOT NORMALIZED — only `-0.0` is — and the reason is that `float.equals` is
 plain IEEE.** `NaN.equals(NaN)` is FALSE, so no two `equals`-equal values can differ in hash however a
-NaN hashes, and the `Hashable` contract is untouched. `stdlib/PrimitiveExtensions.maxon` folds the bits
-and special-cases `-0.0` alone, and this case pins the fold so a later reader cannot "fix" the absence of
-a NaN branch.
-
-`inf - inf` yields the platform's default quiet NaN, and the platforms disagree on its SIGN: x64 produces
-`0xFFF8000000000000`, arm64 `0x7FF8000000000000`, and wasm leaves the sign unspecified. The fold is
-therefore `0xFFF80000` on one lane and `0x7FF80000` on another, and only bits 0-30 are the same
-everywhere: `h and 0x7FFFFFFF` is `0x7FF80000` = `2146959360` on every lane — the all-ones exponent and
-the quiet bit, reaching the hash from the high half. NaN is built by overflow rather than `0.0 / 0.0` for
+NaN hashes, and the `Hashable` contract is untouched. NaN is built by overflow rather than `0.0 / 0.0` for
 `primitive-comparable`'s reason: a literal zero divisor is a compile error.
 ```maxon
 function main() returns ExitCode
@@ -438,9 +493,9 @@ function main() returns ExitCode
 	if nan.equals(nan) 'ieeeEquals'
 		return 1
 	end 'ieeeEquals'
-	if (h and 0x7FFFFFFF) != 2146959360 'pinned'
+	if h != nan.hash() 'unstable'
 		return 2
-	end 'pinned'
+	end 'unstable'
 	return 0
 end 'main'
 ```

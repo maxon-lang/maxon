@@ -2673,8 +2673,13 @@ error E3976: specs/value-range-analysis/error.r3.maxon:28:39: this call of 'a2' 
 
 <!-- test: h1 -->
 A program of the review of constant fits, `review-num/rel/h1.maxon`: it compiles, and runs as the interpreter runs it.
+A constant's hash is the hash of the same value read at run time.
 ```maxon
 typealias Word = int(i64.min to i64.max)
+
+typealias Words = Array with Word
+
+typealias Hashes = Array with HashValue
 
 function main() returns ExitCode
 	let a = 5 as Word
@@ -2682,7 +2687,14 @@ function main() returns ExitCode
 	let c = 1099511627776 as Word
 	let d = i64.min as Word
 	let e = -1099511627777 as Word
-	print("{a.hash()} {b.hash()} {c.hash()} {d.hash()} {e.hash()}\n")
+	let constants = Hashes from [a.hash(), b.hash(), c.hash(), d.hash(), e.hash()]
+	var held = Words from [a, b, c, d, e]
+	for at in 0 upto 5 'eachHeld'
+		let constant = try constants.get(at) otherwise return 1
+		let value = try held.get(at) otherwise return 2
+		print("{constant == value.hash()} ")
+	end 'eachHeld'
+	print("\n")
 	return 0
 end 'main'
 ```
@@ -2690,7 +2702,7 @@ end 'main'
 0
 ```
 ```stdout
-5 4294967291 930722048 506952113 930722047
+true true true true true 
 ```
 
 <!-- test: error.p1 -->

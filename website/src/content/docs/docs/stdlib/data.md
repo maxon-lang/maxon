@@ -1252,8 +1252,9 @@ Output: `invalidCertificate`.
 
 `Hasher` is the process's seeded hash, in the shape of Go's `hash/maphash`, for hash tables and in-process
 keys, and it is not cryptographic. It folds from a seed the process draws at startup, and its result is a
-`HashValue`, so it differs from run to run. `String.hash()`, `Character.hash()` and `Array.hash()` are this
-fold, and so is a type's own `hash()` that folds its fields with a `Hasher`.
+`HashValue`, so it differs from run to run. `String.hash()`, `Character.hash()`, `Array.hash()` and an
+integer's or a float's `hash()` are seeded folds, and so is a type's own `hash()` that folds its fields with a
+`Hasher`.
 
 | Member | Returns | Description |
 |--------|---------|-------------|
@@ -1266,10 +1267,8 @@ Each step's state seeds the next, so the steps are delimited: `"ab"` then `"c"` 
 and from `"a"` then `"bc"`. Two folds through the same steps reach one hash within a process.
 
 The seed is what keeps keys chosen to collide from crowding one slot of a [`Map`](/docs/stdlib/collections/#map) or [`Set`](/docs/stdlib/collections/#set).
-That resistance covers `String`, `Character` and `Array` keys and keys whose `hash()` is built with
-`Hasher`. Integer and float keys hash without the seed ([Primitive Extensions](/docs/stdlib/runtime/#primitive-extensions)),
-and mixing the seed into the table itself is
-[maxon-lang/maxon#79](https://github.com/maxon-lang/maxon/issues/79).
+That resistance covers `String`, `Character`, `Array`, integer and float keys
+([Primitive Extensions](/docs/stdlib/runtime/#primitive-extensions)) and keys whose `hash()` is built with `Hasher`.
 
 The tier is chosen once, before `main`: `aes` (`AESENC` on x64, `AESE` and `AESMC` on arm64) when the CPU
 has AES, else `software`, which is one function on every target.

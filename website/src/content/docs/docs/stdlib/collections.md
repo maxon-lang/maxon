@@ -208,9 +208,9 @@ Output: `2 3` and `1 2`.
 
 `Map` is a hash table from keys to values. The key type must be `Hashable` and `Equatable`. Maps are built
 with `create()` or a dictionary literal `["a": 1, "b": 2]`, and iterate as `(key, value)` tuples in table
-order, which is unspecified and, for keys that hash through the process seed, differs from run to run.
-The seed's resistance to keys chosen to collide covers `String`, `Character` and `Array` keys and keys
-whose `hash()` is built with [`Hasher`](/docs/stdlib/data/#hasher); integer and float keys hash without it. A table
+order, which is unspecified; a table places keys under the process's seed, so the order of a map past a few
+entries differs from run to run. The seed's resistance to keys chosen to collide covers `String`, `Character`,
+`Array`, integer and float keys and keys whose `hash()` is built with [`Hasher`](/docs/stdlib/data/#hasher). A table
 resizes when its entries and removals fill seven eighths of it. Keys whose hashes are equal, or too alike
 to tell tables apart by, share a table that grows in place, so the map's memory stays linear in its
 entries; a lookup among keys of one hash compares with each of them.
@@ -283,12 +283,11 @@ Output: `ann is already present`, `32 true true 1`, `ann: 32`.
 
 `Set` is a hash set. The element type must be `Hashable` and `Equatable`. Build one with `create()`,
 `Set from [1, 2, 3]`, an array literal; an `Array` value after `from` is refused (`E3005`), and a set is filled from
-one by inserting each element. Iteration order is unspecified and, for
-elements that hash through the process seed, differs from run to run. The seed's resistance to elements
-chosen to collide covers `String`, `Character` and `Array` elements and elements whose `hash()` is built
-with [`Hasher`](/docs/stdlib/data/#hasher); integer and float elements hash without it. Elements whose hashes are equal, or
-too alike to tell tables apart by, share a table that grows in place, so the set's memory stays linear in
-its members; a lookup among elements of one hash compares with each of them.
+one by inserting each element. Iteration order is unspecified, and that of a set past a few elements differs
+from run to run. The seed's resistance to elements chosen to collide covers `String`, `Character`, `Array`,
+integer and float elements and elements whose `hash()` is built with [`Hasher`](/docs/stdlib/data/#hasher). Elements whose hashes
+are equal, or too alike to tell tables apart by, share a table that grows in place, so the set's memory stays
+linear in its members; a lookup among elements of one hash compares with each of them.
 
 | Member | Returns | Description |
 |--------|---------|-------------|
@@ -846,7 +845,7 @@ end 'Ordering'
 
 | Function | Returns | Description |
 |----------|---------|-------------|
-| `spreadHash(hash HashValue)` | `HashValue` | Mix a hash's bits (the MurmurHash3 32-bit finalizer). `Map` and `Set` apply it before choosing a slot, so keys with regular structure do not cluster. A `hash()` implementation does not need to call it. |
+| `spreadHash(hash HashValue)` | `HashValue` | Mix a hash's bits (the MurmurHash3 32-bit finalizer), for a table of your own that picks a slot by a hash's low bits. A `hash()` implementation does not need to call it, nor does a key of a `Map` or `Set`. |
 
 ### Default methods
 

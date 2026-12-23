@@ -2744,11 +2744,15 @@ typealias H = Holder with Integer
 
 function main() returns ExitCode
 	let h = H.of(41)
-	return try h.digest() as ExitCode otherwise panic("h.digest() is not an exit code")
+	let value = 41 as Integer
+	if h.digest() != value.hash() 'differs'
+		return 1
+	end 'differs'
+	return 0
 end 'main'
 ```
 ```exitcode
-41
+0
 ```
 
 ### A static that does not return `Self` takes its tables from its call site
@@ -2853,7 +2857,7 @@ true
 ### A closure calling a static that dispatches through the type's bound
 
 <!-- test: where-clauses.a-closure-calling-a-witness-only-static-hashes-through-the-types-bound -->
-`hashOf` dispatches through `Holder`'s constraints, and `viaClosure` calls it from a closure over `x`: the call reaches the value's own hash and prints it.
+`hashOf` dispatches through `Holder`'s constraints, and `viaClosure` calls it from a closure over `x`: the call reaches the value's own hash, which is the direct call's.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -2879,7 +2883,7 @@ typealias H = Holder with Integer
 function main() returns ExitCode
 	let value = 41 as Integer
 	let h = H.make(value)
-	print("{h.viaClosure(value)}\n")
+	print("{h.viaClosure(value) == value.hash()}\n")
 	return 0
 end 'main'
 ```
@@ -2887,7 +2891,7 @@ end 'main'
 0
 ```
 ```stdout
-41
+true
 ```
 
 ### Error: an array of an unconstrained type parameter is not `Hashable`

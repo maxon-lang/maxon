@@ -602,8 +602,8 @@ Output: `0.0 1.0 3.0 1024.0` and `0.7853981633974483 true`.
 
 | Type | Conforms to | Notes |
 |------|-------------|-------|
-| `int` | `Hashable`, `Equatable`, `Comparable`, `Stringable`, `Cloneable` | `hash()` is `(self xor (wide * 0x9E3779B1)) and 0xFFFFFFFF`, where `wide = (self shr 32) - (self shr 63)`. `wide` is 0 from -2^32 up to 2^32 (exclusive), so there the hash is the low 32 bits of the value; outside it the high half reaches the hash too. |
-| `float` | `Hashable`, `Equatable`, `Comparable`, `Stringable`, `Cloneable` | `compare` is a total order: NaN equals NaN and sorts below every other value. `hash()` folds the 64-bit IEEE-754 pattern into 32 bits, `(bits xor (bits shr 32)) and 0xFFFFFFFF`, except that `-0.0` hashes as `0.0` does (`0`). |
+| `int` | `Hashable`, `Equatable`, `Comparable`, `Stringable`, `Cloneable` | `hash()` is the [`Hasher`](/docs/stdlib/data/#hasher) fold of the value's 64 bits, so it differs between processes. Within one, values with the same 64 bits hash alike, whatever their type. |
+| `float` | `Hashable`, `Equatable`, `Comparable`, `Stringable`, `Cloneable` | `compare` is a total order: NaN equals NaN and sorts below every other value. `hash()` is the [`Hasher`](/docs/stdlib/data/#hasher) fold of the 64-bit IEEE-754 pattern, so it differs between processes; `-0.0` hashes as `0.0` does. |
 | `bool` | `Equatable`, `Comparable`, `Stringable`, `Cloneable` | `false` sorts before `true`. |
 
 Each conformance is a public method of the type, listed per type. `clone()` of each type answers the value itself.
@@ -616,14 +616,14 @@ Each conformance is a public method of the type, listed per type. `clone()` of e
 
 | `float` member | Returns | Description |
 |----------------|---------|-------------|
-| `hash()` | `HashValue` | Through `Hashable`: the folded IEEE-754 pattern, with `-0.0` hashing as `0.0` does. |
+| `hash()` | `HashValue` | Through `Hashable`: the seeded fold of the IEEE-754 pattern, with `-0.0` hashing as `0.0` does. |
 | `equals(other Self)` | `bool` | Through `Equatable`: `==`, so NaN differs from every value, itself included. |
 | `compare(other Self)` | `Ordering` | Through `Comparable`: a total order in which NaN equals NaN and sorts below every other value. |
 | `toString()` | `String` | Through `Stringable`: the same text as interpolation. |
 
 | `int` member | Returns | Description |
 |--------------|---------|-------------|
-| `hash()` | `HashValue` | Through `Hashable`: the low 32 bits of the value, with the high half folded in outside -2^32 to 2^32. |
+| `hash()` | `HashValue` | Through `Hashable`: the seeded fold of the value's 64 bits. |
 | `equals(other Self)` | `bool` | Through `Equatable`. |
 | `compare(other Self)` | `Ordering` | Through `Comparable`. |
 | `toString()` | `String` | Through `Stringable`: the same text as interpolation. |
@@ -635,9 +635,9 @@ function main() returns ExitCode
 	let five = 5
 	let half = 2.5
 	let yes = true
-	print("{five.compare(3)} {five.hash()} {half.compare(2.5)} {yes.compare(false)} {five.toString()}\n")
+	print("{five.compare(3)} {half.compare(2.5)} {yes.compare(false)} {five.toString()}\n")
 	return 0
 end 'main'
 ```
 
-Output: `greaterThan 5 equalTo greaterThan 5`.
+Output: `greaterThan equalTo greaterThan 5`.

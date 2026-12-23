@@ -15,6 +15,14 @@ release's version as its heading when the release is cut.
 
 ### Breaking changes
 
+#### Hashing
+
+- `int.hash()` and `float.hash()` are seeded, as `String.hash()` is: each process draws a seed at startup, so `5.hash()`
+  is no longer 5 and differs between runs, and no one can tell before a program runs which number keys of its `Map` or
+  `Set` share a hash.
+  Fix: compare hashes only within one process. Where the number itself was wanted, use the value. For a digest that is
+  the same everywhere use `sha256`.
+
 #### Syntax
 
 - Every line of an `#if` branch is indented deeper than its `#if`, and `#else` and `#endif` are no deeper than it

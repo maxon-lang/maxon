@@ -995,9 +995,9 @@ Output: `2 3` and `1 2`.
 
 `Map` is a hash table from keys to values. The key type must be `Hashable` and `Equatable`. Maps are built
 with `create()` or a dictionary literal `["a": 1, "b": 2]`, and iterate as `(key, value)` tuples in table
-order, which is unspecified and, for keys that hash through the process seed, differs from run to run.
-The seed's resistance to keys chosen to collide covers `String`, `Character` and `Array` keys and keys
-whose `hash()` is built with [`Hasher`](#hasher); integer and float keys hash without it. A table
+order, which is unspecified; a table places keys under the process's seed, so the order of a map past a few
+entries differs from run to run. The seed's resistance to keys chosen to collide covers `String`, `Character`,
+`Array`, integer and float keys and keys whose `hash()` is built with [`Hasher`](#hasher). A table
 resizes when its entries and removals fill seven eighths of it. Keys whose hashes are equal, or too alike
 to tell tables apart by, share a table that grows in place, so the map's memory stays linear in its
 entries; a lookup among keys of one hash compares with each of them.
@@ -1070,12 +1070,11 @@ Output: `ann is already present`, `32 true true 1`, `ann: 32`.
 
 `Set` is a hash set. The element type must be `Hashable` and `Equatable`. Build one with `create()`,
 `Set from [1, 2, 3]`, an array literal; an `Array` value after `from` is refused (`E3005`), and a set is filled from
-one by inserting each element. Iteration order is unspecified and, for
-elements that hash through the process seed, differs from run to run. The seed's resistance to elements
-chosen to collide covers `String`, `Character` and `Array` elements and elements whose `hash()` is built
-with [`Hasher`](#hasher); integer and float elements hash without it. Elements whose hashes are equal, or
-too alike to tell tables apart by, share a table that grows in place, so the set's memory stays linear in
-its members; a lookup among elements of one hash compares with each of them.
+one by inserting each element. Iteration order is unspecified, and that of a set past a few elements differs
+from run to run. The seed's resistance to elements chosen to collide covers `String`, `Character`, `Array`,
+integer and float elements and elements whose `hash()` is built with [`Hasher`](#hasher). Elements whose hashes
+are equal, or too alike to tell tables apart by, share a table that grows in place, so the set's memory stays
+linear in its members; a lookup among elements of one hash compares with each of them.
 
 | Member | Returns | Description |
 |--------|---------|-------------|
@@ -1633,7 +1632,7 @@ end 'Ordering'
 
 | Function | Returns | Description |
 |----------|---------|-------------|
-| `spreadHash(hash HashValue)` | `HashValue` | Mix a hash's bits (the MurmurHash3 32-bit finalizer). `Map` and `Set` apply it before choosing a slot, so keys with regular structure do not cluster. A `hash()` implementation does not need to call it. |
+| `spreadHash(hash HashValue)` | `HashValue` | Mix a hash's bits (the MurmurHash3 32-bit finalizer), for a table of your own that picks a slot by a hash's low bits. A `hash()` implementation does not need to call it, nor does a key of a `Map` or `Set`. |
 
 ### Default methods
 
@@ -7815,8 +7814,9 @@ Output: `invalidCertificate`.
 
 `Hasher` is the process's seeded hash, in the shape of Go's `hash/maphash`, for hash tables and in-process
 keys, and it is not cryptographic. It folds from a seed the process draws at startup, and its result is a
-`HashValue`, so it differs from run to run. `String.hash()`, `Character.hash()` and `Array.hash()` are this
-fold, and so is a type's own `hash()` that folds its fields with a `Hasher`.
+`HashValue`, so it differs from run to run. `String.hash()`, `Character.hash()`, `Array.hash()` and an
+integer's or a float's `hash()` are seeded folds, and so is a type's own `hash()` that folds its fields with a
+`Hasher`.
 
 | Member | Returns | Description |
 |--------|---------|-------------|
@@ -7829,10 +7829,8 @@ Each step's state seeds the next, so the steps are delimited: `"ab"` then `"c"` 
 and from `"a"` then `"bc"`. Two folds through the same steps reach one hash within a process.
 
 The seed is what keeps keys chosen to collide from crowding one slot of a [`Map`](#map) or [`Set`](#set).
-That resistance covers `String`, `Character` and `Array` keys and keys whose `hash()` is built with
-`Hasher`. Integer and float keys hash without the seed ([Primitive Extensions](#primitive-extensions)),
-and mixing the seed into the table itself is
-[maxon-lang/maxon#79](https://github.com/maxon-lang/maxon/issues/79).
+That resistance covers `String`, `Character`, `Array`, integer and float keys
+([Primitive Extensions](#primitive-extensions)) and keys whose `hash()` is built with `Hasher`.
 
 The tier is chosen once, before `main`: `aes` (`AESENC` on x64, `AESE` and `AESMC` on arm64) when the CPU
 has AES, else `software`, which is one function on every target.
@@ -8513,8 +8511,8 @@ Output: `0.0 1.0 3.0 1024.0` and `0.7853981633974483 true`.
 
 | Type | Conforms to | Notes |
 |------|-------------|-------|
-| `int` | `Hashable`, `Equatable`, `Comparable`, `Stringable`, `Cloneable` | `hash()` is `(self xor (wide * 0x9E3779B1)) and 0xFFFFFFFF`, where `wide = (self shr 32) - (self shr 63)`. `wide` is 0 from -2^32 up to 2^32 (exclusive), so there the hash is the low 32 bits of the value; outside it the high half reaches the hash too. |
-| `float` | `Hashable`, `Equatable`, `Comparable`, `Stringable`, `Cloneable` | `compare` is a total order: NaN equals NaN and sorts below every other value. `hash()` folds the 64-bit IEEE-754 pattern into 32 bits, `(bits xor (bits shr 32)) and 0xFFFFFFFF`, except that `-0.0` hashes as `0.0` does (`0`). |
+| `int` | `Hashable`, `Equatable`, `Comparable`, `Stringable`, `Cloneable` | `hash()` is the [`Hasher`](#hasher) fold of the value's 64 bits, so it differs between processes. Within one, values with the same 64 bits hash alike, whatever their type. |
+| `float` | `Hashable`, `Equatable`, `Comparable`, `Stringable`, `Cloneable` | `compare` is a total order: NaN equals NaN and sorts below every other value. `hash()` is the [`Hasher`](#hasher) fold of the 64-bit IEEE-754 pattern, so it differs between processes; `-0.0` hashes as `0.0` does. |
 | `bool` | `Equatable`, `Comparable`, `Stringable`, `Cloneable` | `false` sorts before `true`. |
 
 Each conformance is a public method of the type, listed per type. `clone()` of each type answers the value itself.
@@ -8527,14 +8525,14 @@ Each conformance is a public method of the type, listed per type. `clone()` of e
 
 | `float` member | Returns | Description |
 |----------------|---------|-------------|
-| `hash()` | `HashValue` | Through `Hashable`: the folded IEEE-754 pattern, with `-0.0` hashing as `0.0` does. |
+| `hash()` | `HashValue` | Through `Hashable`: the seeded fold of the IEEE-754 pattern, with `-0.0` hashing as `0.0` does. |
 | `equals(other Self)` | `bool` | Through `Equatable`: `==`, so NaN differs from every value, itself included. |
 | `compare(other Self)` | `Ordering` | Through `Comparable`: a total order in which NaN equals NaN and sorts below every other value. |
 | `toString()` | `String` | Through `Stringable`: the same text as interpolation. |
 
 | `int` member | Returns | Description |
 |--------------|---------|-------------|
-| `hash()` | `HashValue` | Through `Hashable`: the low 32 bits of the value, with the high half folded in outside -2^32 to 2^32. |
+| `hash()` | `HashValue` | Through `Hashable`: the seeded fold of the value's 64 bits. |
 | `equals(other Self)` | `bool` | Through `Equatable`. |
 | `compare(other Self)` | `Ordering` | Through `Comparable`. |
 | `toString()` | `String` | Through `Stringable`: the same text as interpolation. |
@@ -8546,12 +8544,12 @@ function main() returns ExitCode
 	let five = 5
 	let half = 2.5
 	let yes = true
-	print("{five.compare(3)} {five.hash()} {half.compare(2.5)} {yes.compare(false)} {five.toString()}\n")
+	print("{five.compare(3)} {half.compare(2.5)} {yes.compare(false)} {five.toString()}\n")
 	return 0
 end 'main'
 ```
 
-Output: `greaterThan 5 equalTo greaterThan 5`.
+Output: `greaterThan equalTo greaterThan 5`.
 
 ## Testing
 

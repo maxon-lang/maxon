@@ -1,30 +1,14 @@
-// `HashValue` is 32 bits wide, so every hash here ends by keeping the low 32 bits.
-let hashLow32Mask = 0xFFFFFFFF
-
-// How far a hash shifts a 64-bit pattern to bring its high half down onto its low half.
-let hashHalfShift = 32
-
-let intHashSignShift = 63
-
-// Odd, so `wide * M` is injective mod 2^32; below 2^32, so with `wide` under 2^31 in magnitude the
-// product cannot overflow.
-let intHashHighHalfMultiplier = 0x9E3779B1
-
 // `-0.0`'s IEEE-754 pattern: the sign bit alone.
 let floatNegativeZeroBits = i64.min
 
 /// Extension methods for primitive types implementing core interfaces.
 extension int implements Hashable, Equatable, Comparable, Stringable, Cloneable
+	// The fold starts from the process's seed and takes in all 64 bits of the value, whatever its range, so which values
+	// share a hash is not known before the process runs. A seed mixed into the result of a fold that has none would
+	// leave the values that share one in every process.
 	public function hash() returns HashValue
-		// `signed` is the receiver's 64 bits read as a signed word, whatever its range, so every type hashes a value by its bits;
-		// the arithmetic is in the word, where no step can overflow, so its wrapping changes no bit.
-		// `wide` is 0 exactly on [-2^32, 2^32), so those values hash to their low 32 bits.
-		// `signed xor (signed shr 63)` in place of the subtraction would collide every wide key with
-		// `signed xor 0xFFFFFFFF00000000`.
-		let bits = self as Word64
-		let signed = bits as FullRangeInt
-		let wide = ((signed shr hashHalfShift) as Word64) - ((signed shr intHashSignShift) as Word64)
-		return (bits xor (wide * intHashHighHalfMultiplier)) and hashLow32Mask
+		let word = self as HashDigest
+		return hashValueOfDigest(__Builtins.hashWord(word, processFoldStart()))
 	end 'hash'
 
 	public function equals(other Self) returns bool
@@ -43,13 +27,12 @@ extension int implements Hashable, Equatable, Comparable, Stringable, Cloneable
 end 'int'
 
 extension float implements Hashable, Equatable, Comparable, Stringable, Cloneable
-	// Folds the whole IEEE-754 pattern so the sign, the exponent and the top of the mantissa all reach the
-	// hash. `-0.0 == 0.0`, so `-0.0` must answer `+0.0`'s hash — and the fold would carry its sign bit down
-	// to bit 31. `BuiltinConformanceRuntime.buildFloatHash` is the compiler's twin of this body.
+	// `int`'s fold over the IEEE-754 pattern. `-0.0 == 0.0`, so `-0.0` folds as `0.0` does.
 	public function hash() returns HashValue
 		let bits = __Builtins.floatToBits(self)
-		if bits == floatNegativeZeroBits then return 0
-		return ((bits xor (bits shr hashHalfShift)) and hashLow32Mask) as HashValue
+		var word = bits as HashDigest
+		if bits == floatNegativeZeroBits then word = 0
+		return hashValueOfDigest(__Builtins.hashWord(word, processFoldStart()))
 	end 'hash'
 
 	public function equals(other Self) returns bool

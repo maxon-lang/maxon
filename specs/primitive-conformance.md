@@ -13,9 +13,8 @@ The primitive `int` conforms to the `Hashable` and `Equatable` protocol interfac
 type-side twin of the synthesized `Hashable`/`Equatable` interfaces. A ranged int alias (`Integer =
 int(0 to u32.max)`) conforms through its primitive, so `Box with Integer where T is Hashable` is legal.
 
-- `int.hash()` returns a `HashValue = int(0 to u32.max)`: the low 32 bits of a value from -2^32 up to
-  2^32 (exclusive) — identity for a value that already fits `u32` — and, for a wider value, those bits
-  xored with its high half scattered by an odd multiplier (`primitive-hashable.md` gives the formula).
+- `int.hash()` returns a `HashValue = int(0 to u32.max)`: the value's 64 bits folded from the process's seed,
+  so it differs between processes (`primitive-hashable.md`).
 - `int.equals(other)` returns `self == other`.
 - `byte` (`int(0 to u8.max)`) rides `int`'s conformance, since it IS a ranged int.
 
@@ -50,9 +49,9 @@ their own specs — `comparable.md`, `primitive-hashable.md` and `primitive-comp
 
 ## Tests
 
-<!-- test: primitive-conformance.hash-identity -->
-An `int` argument's `Hashable` witness dispatches `element.hash()` to the synthesized `int.hash` — identity
-for a value inside `u32`.
+<!-- test: primitive-conformance.hash-through-the-bound -->
+An `int` argument's `Hashable` witness dispatches `element.hash()` to the synthesized `int.hash`, so the hash
+through the bound is the direct call's.
 ```maxon
 typealias Integer = int(0 to u32.max)
 
@@ -72,7 +71,8 @@ typealias IntBox = Box with Integer
 
 function main() returns ExitCode
 	let b = IntBox.create(97)
-	if b.itemHash() == 97 'ok'
+	let direct = 97 as Integer
+	if b.itemHash() == direct.hash() 'ok'
 		return 0
 	end 'ok'
 	return 1
@@ -83,10 +83,9 @@ end 'main'
 ```
 
 <!-- test: primitive-conformance.hash-folds-the-high-half -->
-`int.hash()` is the low 32 bits for every value that fits 32 bits, signed or unsigned (`42` -> `42`, `-1` ->
-`4294967295`), and folds a wider value's high half in: `4294967303` (`2^32 + 7`) hashes to `7` xor
-`2654435761` (`0x9E3779B1`, the scatter of its high half `1`), which is `2654435766`; `-4294967297` has the signed high half `-1` and
-hashes to `2654435760`.
+The hash through the bound is the direct call's for a value that fits 32 bits and for a wider one, signed or
+unsigned. `4294967303` is `2^32 + 7`: its high half is folded in, so it hashes as `7` does only once in about
+4 billion runs.
 ```maxon
 typealias Wide = int(i64.min to i64.max)
 
@@ -105,22 +104,30 @@ end 'Box'
 typealias WideBox = Box with Wide
 
 function main() returns ExitCode
-	let a = WideBox.create(42)
-	if a.itemHash() != 42 'p1'
+	let small = 42 as Wide
+	let a = WideBox.create(small)
+	if a.itemHash() != small.hash() 'p1'
 		return 1
 	end 'p1'
-	let b = WideBox.create(4294967303)
-	if b.itemHash() != 2654435766 'p2'
+	let wide = 4294967303 as Wide
+	let b = WideBox.create(wide)
+	if b.itemHash() != wide.hash() 'p2'
 		return 2
 	end 'p2'
-	let c = WideBox.create(-1)
-	if c.itemHash() != 4294967295 'p3'
+	let negative = -1 as Wide
+	let c = WideBox.create(negative)
+	if c.itemHash() != negative.hash() 'p3'
 		return 3
 	end 'p3'
-	let d = WideBox.create(-4294967297)
-	if d.itemHash() != 2654435760 'p4'
+	let wideNegative = -4294967297 as Wide
+	let d = WideBox.create(wideNegative)
+	if d.itemHash() != wideNegative.hash() 'p4'
 		return 4
 	end 'p4'
+	let low = 7 as Wide
+	if b.itemHash() == low.hash() 'lowHalfOnly'
+		return 5
+	end 'lowHalfOnly'
 	return 0
 end 'main'
 ```
@@ -188,7 +195,8 @@ typealias IntKey = Key with Integer
 
 function main() returns ExitCode
 	let k = IntKey.create(7)
-	if k.digest() != 7 'h'
+	let direct = 7 as Integer
+	if k.digest() != direct.hash() 'h'
 		return 1
 	end 'h'
 	if not k.matches(7) 'e1'

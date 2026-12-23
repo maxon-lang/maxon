@@ -3857,7 +3857,8 @@ error E3005: specs/char-literal-to-int/error.match-range-mixed.maxon:38:10: Valu
 ```
 
 <!-- test: method-on-const -->
-A program of the review of constant fits, `review-char/k11/method-on-const.maxon`: it compiles, and runs as the interpreter runs it.
+A program of the review of constant fits, `review-char/k11/method-on-const.maxon`: it compiles, and runs as the
+interpreter runs it. A constant's hash is the hash of the same value through any alias.
 ```maxon
 typealias Index = int(0 to 3)
 
@@ -3882,7 +3883,10 @@ typealias Words = Array with Word
 typealias MakeIndex = function() returns Index
 
 function main() returns ExitCode
-	print("{('a' + 1).hash()} {('a' + 1).toString()} {('a' + 1).compare(98) == Ordering.equalTo}\n")
+	let word = 98 as Word
+	let byte = 98 as Byt
+	let folded = ('a' + 1).hash()
+	print("{folded == word.hash()} {folded == byte.hash()} {('a' + 1).toString()} {('a' + 1).compare(98) == Ordering.equalTo}\n")
 	return 0
 end 'main'
 ```
@@ -3890,7 +3894,7 @@ end 'main'
 0
 ```
 ```stdout
-98 98 true
+true true 98 true
 ```
 
 <!-- test: error.op-compare -->
@@ -9374,7 +9378,8 @@ end 'main'
 ```
 
 <!-- test: const-iface -->
-A program of the review of constant fits, `review-char/k6/const-iface.maxon`: it compiles, and runs as the interpreter runs it.
+A program of the review of constant fits, `review-char/k6/const-iface.maxon`: it compiles, and runs as the
+interpreter runs it. `2^63` hashes as the pattern it is, under the signed alias and under the unsigned one.
 ```maxon
 typealias Index = int(0 to 3)
 
@@ -9400,7 +9405,9 @@ typealias MakeIndex = function() returns Index
 
 function main() returns ExitCode
 	let z = 0 - i64.min
-	print("{z.toString()} {z.hash()}\n")
+	let signed = i64.min as Word
+	let unsigned = 9223372036854775808 as Full
+	print("{z.toString()} {z.hash() == signed.hash()} {z.hash() == unsigned.hash()}\n")
 	return 0
 end 'main'
 ```
@@ -9408,7 +9415,7 @@ end 'main'
 0
 ```
 ```stdout
-9223372036854775808 506952113
+9223372036854775808 true true
 ```
 
 <!-- test: const-neg-print -->
@@ -11736,7 +11743,8 @@ error E3057: specs/char-literal-to-int/error.hash-map.maxon:39:5: throwing funct
 ```
 
 <!-- test: hash -->
-A program of the review of constant fits, `review-char/k8/hash.maxon`: it compiles, and runs as the interpreter runs it.
+A program of the review of constant fits, `review-char/k8/hash.maxon`: it compiles, and runs as the interpreter runs it. One value
+hashes alike through every alias and as a constant.
 ```maxon
 typealias Index = int(0 to 3)
 
@@ -11760,34 +11768,40 @@ typealias Words = Array with Word
 
 typealias MakeIndex = function() returns Index
 
-function h(v Word)
-	print("{v} {v.hash()}\n")
+function h(constant HashValue, v Word)
+	print("{v} {constant == v.hash()}\n")
 end 'h'
 
 function main() returns ExitCode
-	h(0)
-	h(1)
-	h(-1)
-	h(i64.min)
-	h(i64.min + 1)
-	h(i64.max)
-	h(4294967295)
-	h(4294967296)
-	h(4294967297)
-	h(-4294967296)
-	h(-4294967297)
-	h(-4294967295)
-	h(2147483647)
-	h(-2147483648)
-	h(-2147483649)
-	h(1234567890123456789)
-	h(-1234567890123456789)
-	h(6148914691236517205)
+	h((0 as Word).hash(), v: 0)
+	h((1 as Word).hash(), v: 1)
+	h((-1 as Word).hash(), v: -1)
+	h((i64.min as Word).hash(), v: i64.min)
+	h((i64.min + 1 as Word).hash(), v: i64.min + 1)
+	h((i64.max as Word).hash(), v: i64.max)
+	h((4294967295 as Word).hash(), v: 4294967295)
+	h((4294967296 as Word).hash(), v: 4294967296)
+	h((4294967297 as Word).hash(), v: 4294967297)
+	h((-4294967296 as Word).hash(), v: -4294967296)
+	h((-4294967297 as Word).hash(), v: -4294967297)
+	h((-4294967295 as Word).hash(), v: -4294967295)
+	h((2147483647 as Word).hash(), v: 2147483647)
+	h((-2147483648 as Word).hash(), v: -2147483648)
+	h((-2147483649 as Word).hash(), v: -2147483649)
+	h((1234567890123456789 as Word).hash(), v: 1234567890123456789)
+	h((-1234567890123456789 as Word).hash(), v: -1234567890123456789)
+	h((6148914691236517205 as Word).hash(), v: 6148914691236517205)
 	let f = u64.max as Full
 	let g = 9223372036854775808 as Full
 	let b = 250 as Byt
 	let p = u64.max as Pat
-	print("{f.hash()} {g.hash()} {b.hash()} {p.hash()} {98.hash()} {(2 as Index).hash()}\n")
+	let minusOne = -1 as Word
+	let lowest = i64.min as Word
+	let byteValue = 250 as Word
+	let character = 98 as Word
+	let index = 2 as Word
+	print("{f.hash() == minusOne.hash()} {g.hash() == lowest.hash()} {b.hash() == byteValue.hash()} ")
+	print("{p.hash() == minusOne.hash()} {98.hash() == character.hash()} {(2 as Index).hash() == index.hash()}\n")
 	return 0
 end 'main'
 ```
@@ -11795,25 +11809,25 @@ end 'main'
 0
 ```
 ```stdout
-0 0
-1 1
--1 4294967295
--9223372036854775808 506952113
--9223372036854775807 506952112
-9223372036854775807 506952112
-4294967295 4294967295
-4294967296 2654435761
-4294967297 2654435760
--4294967296 0
--4294967297 2654435760
--4294967295 1
-2147483647 2147483647
--2147483648 2147483648
--2147483649 2147483647
-1234567890123456789 1393855905
--1234567890123456789 1393855911
-6148914691236517205 1976400272
-4294967295 506952113 250 4294967295 98 2
+0 true
+1 true
+-1 true
+-9223372036854775808 true
+-9223372036854775807 true
+9223372036854775807 true
+4294967295 true
+4294967296 true
+4294967297 true
+-4294967296 true
+-4294967297 true
+-4294967295 true
+2147483647 true
+-2147483648 true
+-2147483649 true
+1234567890123456789 true
+-1234567890123456789 true
+6148914691236517205 true
+true true true true true true
 ```
 
 <!-- test: mixed-char -->
@@ -13331,7 +13345,8 @@ error E3005: specs/char-literal-to-int/error.conditional-constant.maxon:39:10: V
 ```
 
 <!-- test: int-hash-edges -->
-A program of the review of constant fits, `review-char/keep/int-hash-edges.maxon`: it compiles, and runs as the interpreter runs it.
+A program of the review of constant fits, `review-char/keep/int-hash-edges.maxon`: it compiles, and runs as the interpreter runs it. One value
+hashes alike through every alias and as a constant.
 ```maxon
 typealias Index = int(0 to 3)
 
@@ -13355,34 +13370,40 @@ typealias Words = Array with Word
 
 typealias MakeIndex = function() returns Index
 
-function h(v Word)
-	print("{v} {v.hash()}\n")
+function h(constant HashValue, v Word)
+	print("{v} {constant == v.hash()}\n")
 end 'h'
 
 function main() returns ExitCode
-	h(0)
-	h(1)
-	h(-1)
-	h(i64.min)
-	h(i64.min + 1)
-	h(i64.max)
-	h(4294967295)
-	h(4294967296)
-	h(4294967297)
-	h(-4294967296)
-	h(-4294967297)
-	h(-4294967295)
-	h(2147483647)
-	h(-2147483648)
-	h(-2147483649)
-	h(1234567890123456789)
-	h(-1234567890123456789)
-	h(6148914691236517205)
+	h((0 as Word).hash(), v: 0)
+	h((1 as Word).hash(), v: 1)
+	h((-1 as Word).hash(), v: -1)
+	h((i64.min as Word).hash(), v: i64.min)
+	h((i64.min + 1 as Word).hash(), v: i64.min + 1)
+	h((i64.max as Word).hash(), v: i64.max)
+	h((4294967295 as Word).hash(), v: 4294967295)
+	h((4294967296 as Word).hash(), v: 4294967296)
+	h((4294967297 as Word).hash(), v: 4294967297)
+	h((-4294967296 as Word).hash(), v: -4294967296)
+	h((-4294967297 as Word).hash(), v: -4294967297)
+	h((-4294967295 as Word).hash(), v: -4294967295)
+	h((2147483647 as Word).hash(), v: 2147483647)
+	h((-2147483648 as Word).hash(), v: -2147483648)
+	h((-2147483649 as Word).hash(), v: -2147483649)
+	h((1234567890123456789 as Word).hash(), v: 1234567890123456789)
+	h((-1234567890123456789 as Word).hash(), v: -1234567890123456789)
+	h((6148914691236517205 as Word).hash(), v: 6148914691236517205)
 	let f = u64.max as Full
 	let g = 9223372036854775808 as Full
 	let b = 250 as Byt
 	let p = u64.max as Pat
-	print("{f.hash()} {g.hash()} {b.hash()} {p.hash()} {98.hash()} {(2 as Index).hash()}\n")
+	let minusOne = -1 as Word
+	let lowest = i64.min as Word
+	let byteValue = 250 as Word
+	let character = 98 as Word
+	let index = 2 as Word
+	print("{f.hash() == minusOne.hash()} {g.hash() == lowest.hash()} {b.hash() == byteValue.hash()} ")
+	print("{p.hash() == minusOne.hash()} {98.hash() == character.hash()} {(2 as Index).hash() == index.hash()}\n")
 	return 0
 end 'main'
 ```
@@ -13390,25 +13411,25 @@ end 'main'
 0
 ```
 ```stdout
-0 0
-1 1
--1 4294967295
--9223372036854775808 506952113
--9223372036854775807 506952112
-9223372036854775807 506952112
-4294967295 4294967295
-4294967296 2654435761
-4294967297 2654435760
--4294967296 0
--4294967297 2654435760
--4294967295 1
-2147483647 2147483647
--2147483648 2147483648
--2147483649 2147483647
-1234567890123456789 1393855905
--1234567890123456789 1393855911
-6148914691236517205 1976400272
-4294967295 506952113 250 4294967295 98 2
+0 true
+1 true
+-1 true
+-9223372036854775808 true
+-9223372036854775807 true
+9223372036854775807 true
+4294967295 true
+4294967296 true
+4294967297 true
+-4294967296 true
+-4294967297 true
+-4294967295 true
+2147483647 true
+-2147483648 true
+-2147483649 true
+1234567890123456789 true
+-1234567890123456789 true
+6148914691236517205 true
+true true true true true true
 ```
 
 <!-- test: error.loop-counter-and-literal -->

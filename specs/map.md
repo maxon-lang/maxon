@@ -1435,9 +1435,11 @@ end 'main'
 
 ## Keys that differ only above bit 32
 
-A key's hash is 32 bits wide, so the bits of a 64-bit key above bit 31 reach the table only through how `int.hash()` folds them in. A hash that kept the low half alone would give every key below the same hash, and the table would degrade to one probe chain as it grew.
+A key's hash is 32 bits wide, and `int.hash()` folds all 64 bits of the key into it, so the bits above bit 31 reach the table. A hash that kept the low half alone would give every key below the same hash, and the table would degrade to one probe chain as it grew.
 
 <!-- test: high-bits.keys-differing-above-bit-32-hash-apart -->
+Two of these 4096 keys share a 32-bit hash by chance in about 1 run in 500, and more than six of them fail to have
+one of their own less than once in 10^20 runs.
 ```maxon
 typealias Tally = int(0 to u64.max)
 
@@ -1453,7 +1455,7 @@ function main() returns ExitCode
 		let key = k shl HighShift
 		hashes.insert(key.hash() as Tally)
 	end 'eachKey'
-	return 7 if hashes.count() == 4096 else 1
+	return 7 if hashes.count() >= 4090 else 1
 end 'main'
 ```
 ```exitcode
@@ -2199,4 +2201,73 @@ end 'main'
 1000 of one hash put in last: 41000 keys, 1000 clashing and 40000 others found, at most 8 slots a key true
 5000 of one hash put in first: 45000 keys, 5000 clashing and 40000 others found, at most 8 slots a key true
 5000 of one hash put in last: 45000 keys, 5000 clashing and 40000 others found, at most 8 slots a key true
+```
+
+## Number keys under the process's seed
+
+A number's `hash()` starts from the seed that its process draws, so which number keys share a hash, and where a map puts them, is not known before the process runs.
+
+<!-- test: number-keys.an-int-keys-hash-is-the-processes-own -->
+<!-- unsupported-targets: wasm32-wasi -->
+The program runs itself as a child three times, twice under one `MAXON_HASH_SEED` and once under another. The pins
+are fixed, so the run's own seed decides nothing here.
+```maxon
+typealias Key = int(i64.min to i64.max)
+
+typealias Keys = Array with Key
+
+typealias Line = int(0 to 1000)
+
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
+// The child's standard output: the hash of each int key, a line for each.
+function printHashes() returns ExitCode
+	for key in Keys from [0, 1, -1, 42, 4294967296, -4294967297, i64.min, i64.max] 'eachKey'
+		print("{key.hash()}\n")
+	end 'eachKey'
+	return 0
+end 'printHashes'
+
+// What the child prints under the seed that `pin` names.
+function hashesUnder(pin String) returns String
+	let me = try Process.executablePath() otherwise panic("the program has no path of its own")
+	var argv = StringArray.create(0)
+	argv.push("child")
+	var config = Configuration.create(Executable.path(me), deadline: childRunDeadlineMs)
+	config.arguments = argv
+	config.environment = Environment.inheritUpdating(["MAXON_HASH_SEED": pin.clone()])
+	let run = try MxSubprocess.runConfiguration(config) otherwise panic("the child did not run")
+	return run.stdout.clone()
+end 'hashesUnder'
+
+function main() returns ExitCode
+	if CommandLine.args().count() > 1 'iAmTheChild'
+		return printHashes()
+	end 'iAmTheChild'
+	let first = hashesUnder("0123456789abcdef")
+	let again = hashesUnder("0123456789abcdef")
+	let other = hashesUnder("fedcba9876543210").split("\n")
+	var at = 0 as Line
+	var hashes = 0 as Line
+	var differing = 0 as Line
+	for line in first.split("\n") 'eachLine'
+		if line.byteLength() > 0 'aHash'
+			hashes = try hashes + 1 otherwise panic("more hashes than lines")
+			if line != try other.get(at as ElementIndex) otherwise "" 'another'
+				differing = try differing + 1 otherwise panic("more differences than lines")
+			end 'another'
+		end 'aHash'
+		at = try at + 1 otherwise panic("more lines than a child prints")
+	end 'eachLine'
+	print("one pin, one answer: {first == again}\n")
+	print("{hashes} hashes, {differing} of them another under another pin\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+one pin, one answer: true
+8 hashes, 8 of them another under another pin
 ```

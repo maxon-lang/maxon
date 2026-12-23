@@ -576,7 +576,7 @@ beta lessThan
 
 <!-- test: comparable.ranged-alias-over-owned-name-is-legal -->
 A program's own RANGED typealias named `HashValue` is an alias of an integer range, and the
-`Hashable` witness keeps working through it, so `b.itemHash()` still reads `97`.
+`Hashable` witness keeps working through it, so `b.itemHash()` still answers `97`'s hash.
 ```maxon
 typealias HashValue = int(0 to u32.max)
 
@@ -598,7 +598,8 @@ typealias IntBox = Box with Integer
 
 function main() returns ExitCode
 	let b = IntBox.create(97)
-	if b.itemHash() == 97 'ok'
+	let direct = 97 as Integer
+	if b.itemHash() == direct.hash() as HashValue 'ok'
 		return 0
 	end 'ok'
 	return 1

@@ -84,10 +84,10 @@ compared with the Go arm that runs the same kind of hash: `aes` with `go`, Go as
 with `go-software`, the same Go binary run with `GODEBUG=cpu.aes=off`, so Go's runtime hash (maps,
 `hash/maphash`) is its portable code. `MAXON_HASH_TIER` changes Maxon's seeded hash only, and `cpu.aes=off`
 does not touch SHA-256, so the two Maxon cells of `sha256-1m` and its two Go cells each differ by noise
-alone. Maxon's `int` hash is not seeded and has no tier, so the two Maxon cells of `set-int-*` differ by
-noise too, but Go's `map[int]` hashes with the runtime's `memhash64`, which follows `cpu.aes`: its two Go
-cells, and so the two ratios, differ. `arm` names the Maxon compiler (`slot`, `ref@<sha>`, or a
-`--label`); `tree` is whether the harness's checkout was clean.""",
+alone. Maxon's `int` hash is the seeded fold of a word, which is the same on every tier, so the two Maxon
+cells of `set-int-*` differ by noise too, but Go's `map[int]` hashes with the runtime's `memhash64`, which
+follows `cpu.aes`: its two Go cells, and so the two ratios, differ. `arm` names the Maxon compiler (`slot`,
+`ref@<sha>`, or a `--label`); `tree` is whether the harness's checkout was clean.""",
     LOG_COLUMNS)
 
 

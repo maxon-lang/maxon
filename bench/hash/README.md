@@ -125,8 +125,8 @@ names the Go arm it divides by. `go-software` is the knob that makes Go's own ha
 
 - `sha256-1m` runs on SHA-NI where the CPU has it on both sides, whatever the tier. Each tier's row divides by that
   tier's Go arm, and since neither knob touches SHA-256 the two Maxon cells and the two Go cells each differ by noise.
-- `set-int-insert` and `set-int-contains` hash an `int` with Maxon's own multiplicative `hash()`, which is not seeded and
-  has no tier, so their two Maxon cells differ by noise. Go's `map[int]struct{}` is different: it hashes with the
+- `set-int-insert` and `set-int-contains` hash an `int` with Maxon's `hash()`, the seeded fold of a word, which is the same
+  on every tier, so their two Maxon cells differ by noise. Go's `map[int]struct{}` is different: it hashes with the
   runtime's `memhash64`, which checks the same AES flag `cpu.aes=off` clears, so its two Go cells, and with them the
   two ratios, are not the same measurement.
 

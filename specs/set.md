@@ -977,3 +977,92 @@ clone filled again: 2000 members, 2000 found
 its source: 1000 members, 0 even
 churned: 2000 members, 2000 found, capacity kept true
 ```
+
+## Float members under the process's seed
+
+A float's `hash()` folds all 64 bits of its pattern from the seed that its process draws, so which float members share a hash is not known before the process runs.
+
+<!-- test: float-members.a-float-members-hash-is-the-processes-own -->
+<!-- unsupported-targets: wasm32-wasi -->
+The program runs itself as a child three times, twice under one `MAXON_HASH_SEED` and once under another. The pins
+are fixed, so the run's own seed decides nothing here.
+```maxon
+typealias Members = Array with FullRangeFloat
+
+typealias Line = int(0 to 1000)
+
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
+// The child's standard output: the hash of each float member, a line for each.
+function printHashes() returns ExitCode
+	for member in Members from [0.0, 1.0, -1.0, 2.5, 5.0, 4294967296.0, 1.0e300, -1.0e300] 'eachMember'
+		print("{member.hash()}\n")
+	end 'eachMember'
+	return 0
+end 'printHashes'
+
+// What the child prints under the seed that `pin` names.
+function hashesUnder(pin String) returns String
+	let me = try Process.executablePath() otherwise panic("the program has no path of its own")
+	var argv = StringArray.create(0)
+	argv.push("child")
+	var config = Configuration.create(Executable.path(me), deadline: childRunDeadlineMs)
+	config.arguments = argv
+	config.environment = Environment.inheritUpdating(["MAXON_HASH_SEED": pin.clone()])
+	let run = try MxSubprocess.runConfiguration(config) otherwise panic("the child did not run")
+	return run.stdout.clone()
+end 'hashesUnder'
+
+function main() returns ExitCode
+	if CommandLine.args().count() > 1 'iAmTheChild'
+		return printHashes()
+	end 'iAmTheChild'
+	let first = hashesUnder("0123456789abcdef")
+	let again = hashesUnder("0123456789abcdef")
+	let other = hashesUnder("fedcba9876543210").split("\n")
+	var at = 0 as Line
+	var hashes = 0 as Line
+	var differing = 0 as Line
+	for line in first.split("\n") 'eachLine'
+		if line.byteLength() > 0 'aHash'
+			hashes = try hashes + 1 otherwise panic("more hashes than lines")
+			if line != try other.get(at as ElementIndex) otherwise "" 'another'
+				differing = try differing + 1 otherwise panic("more differences than lines")
+			end 'another'
+		end 'aHash'
+		at = try at + 1 otherwise panic("more lines than a child prints")
+	end 'eachLine'
+	print("one pin, one answer: {first == again}\n")
+	print("{hashes} hashes, {differing} of them another under another pin\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+one pin, one answer: true
+8 hashes, 8 of them another under another pin
+```
+
+<!-- test: float-members.whole-numbers-hash-apart -->
+Every whole float below 4096 has 32 zero bits at the bottom of its pattern, so they differ in the high half alone. Two
+of them share a 32-bit hash by chance in about 1 run in 500, and more than six of them fail to have one of their own
+less than once in 10^20 runs.
+```maxon
+typealias Whole = float(0.0 to 4096.0)
+
+typealias Hashes = Set with HashValue
+
+function main() returns ExitCode
+	var hashes = Hashes.create()
+	for i in 0 upto 4096 'eachNumber'
+		let number = i as Whole
+		hashes.insert(number.hash())
+	end 'eachNumber'
+	return 7 if hashes.count() >= 4090 else 1
+end 'main'
+```
+```exitcode
+7
+```

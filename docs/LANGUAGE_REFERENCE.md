@@ -1819,10 +1819,10 @@ end 'main'
 Payload-free enums are `Hashable` and `Equatable` automatically; unions are not (see
 [Unions](#comparing-union-values)).
 
-`String.hash()`, `Character.hash()` and `Array.hash()` are folds of the standard library's
-[`Hasher`](STDLIB_REFERENCE.md#hasher), and a type's own `hash()` folds its fields with one, as `Cell`'s does.
-Every process draws its own seed at startup, so a hash value is a property of one process: it differs between
-runs, and a `Map`'s or `Set`'s iteration order with it. A digest the program keeps is a
+The `hash()` of an integer, a float, a `String`, a `Character` or an `Array` is a seeded fold, and a type's own
+`hash()` folds its fields with the standard library's [`Hasher`](STDLIB_REFERENCE.md#hasher), as `Cell`'s does.
+Every process draws its own seed at startup, so such a hash value is a property of one process: it differs
+between runs, and a `Map`'s or `Set`'s iteration order with it. A digest the program keeps is a
 [`KeyedHasher`](STDLIB_REFERENCE.md#keyedhasher) fold from a `HashSeed` of its own, and a value that must be
 the same in every process is a SHA-256 digest (`sha256`).
 

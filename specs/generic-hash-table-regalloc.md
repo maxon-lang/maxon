@@ -150,7 +150,7 @@ end 'main'
 ```
 
 <!-- test: generic-hash-table-regalloc.witness-dispatch-inside-a-pressured-loop -->
-The same shape with the loop actually running, so the answer is checked. Twelve accumulators, the loop counter, `key`, and both forwarded parameters are nineteen values live at once inside a loop that calls `bump` every iteration, more than the registers there are, and every one of them is live across that call. The dispatches on `key` are inside the loop deliberately: moved outside it, they are used at loop depth 0 and the program stops testing anything. `a1..a12` start at `1..12`; each gains `bump(i) + key.hash()` = `(i + 1) + 5` for `i = 0,1,2`, that is `+21`, so they end at `22..33`, summing to 330.
+The same shape with the loop actually running, so the answer is checked. Twelve accumulators, the loop counter, `key`, and both forwarded parameters are nineteen values live at once inside a loop that calls `bump` every iteration, more than the registers there are, and every one of them is live across that call. The dispatches on `key` are inside the loop deliberately: moved outside it, they are used at loop depth 0 and the program stops testing anything. `a1..a12` start at `1..12`; each gains `bump(i) + key.hash()` = `(i + 1) + h` for `i = 0,1,2`, `h` being the key's hash, so they sum to `150 + 36 * h`.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -210,7 +210,10 @@ typealias IntMixer = Mixer with IntKey
 
 function main() returns ExitCode
 	let m = IntMixer.create(0)
-	if m.mix(5 as IntKey) != 330 'wrongSum'
+	let key = 5 as IntKey
+	let h = key.hash() as Integer
+	let sum = 150 + 36 * h
+	if m.mix(key) != sum 'wrongSum'
 		return 90
 	end 'wrongSum'
 	return 0
