@@ -2599,7 +2599,7 @@ extension of it, which is called as the written call is, a `lazy` parameter and 
 `FilePath from "a/b"` is `FilePath.from` that stops the program with "FilePath: invalid path" where `FilePath.from` would
 throw. The `init` need not be visible where the literal is written, as in maxon, whose `from` names no function
 the author wrote (an array literal's `init` neither): so a type whose `init` is its own keeps every other caller out of it,
-and its literal is the only door to what `init` makes without a check (`HttpFieldName from "X-Made-By"`, while a
+and its literal is the only door to what `init` makes without throwing (`HttpFieldName from "X-Made-By"`, while a
 program's `HttpFieldName.init(text)` is a call of an undefined function, `E3004`). As in maxon, a module-level `let` may be written from a literal whatever its `init`
 runs (`let path = FilePath from "a/b"`). The literal has no interpolated part (`E3971`, see "Where it differs from Maxon" in DIFFERENCES.md).
 
@@ -2705,7 +2705,8 @@ taken out; a library slot array's (`__SlotArray`) makes no test, as the slot tab
   `MapError.keyNotFound`), `contains`, `remove`, `count()`, `getCapacity()` and `createIterator()`. A key's 32-bit `hash()` is
   spread to 64 bits under the map's seed (`__Builtins.hashSeed()`, which `MAXON_HASH_SEED` pins in a program built with
   `--hash-env`). A map of at most eight entries is
-  one group; past that it is tables, each a `__GroupMemory with (K, V)` (see the table above) of groups of a
+  one group, where an entry takes the first free slot from the one its hash names, going round the group, so the order of a
+  walk follows the seed at every size; past that it is tables, each a `__GroupMemory with (K, V)` (see the table above) of groups of a
   control word and eight pairs of a key and its value, and the directory names, for the hash's top bits, the table that holds
   the key. A lookup reads one control word, matches the low seven bits of the hash against its eight bytes at once by word
   arithmetic, and compares the key of each match; a probe goes on through the groups in triangular order until a group with

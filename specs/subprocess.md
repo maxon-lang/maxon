@@ -2237,6 +2237,56 @@ spawn failed: two names in the environment are the variable 'maxon_spec_env_fold
 0
 ```
 
+<!-- test: subprocess-the-variables-of-a-map-reach-the-child-in-name-order -->
+<!-- unsupported-targets: wasm32-wasi -->
+The variables an `EnvMap` gives a child are written in name order, since the map's own order differs between runs: all of
+them under `Environment.custom`, and under `inheritUpdating` those this process does not have, after the inherited ones.
+The program re-runs itself with five names, and the child prints those of its entries in the order it holds them.
+```maxon
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
+let Prefix = "MAXON_SPEC_NAMED_"
+
+function outcomeOf(environment Environment) returns String
+	let me = try Process.executablePath() otherwise panic("the running program has a path")
+	var argv = StringArray.create(0)
+	argv.push("child")
+	var config = Configuration.create(Executable.path(me), deadline: childRunDeadlineMs)
+	config.arguments = argv
+	config.environment = environment.clone()
+	let result = try config.run() otherwise panic("the child could not be spawned")
+	return result.stdout.clone()
+end 'outcomeOf'
+
+function printNamed() returns ExitCode
+	let entries = try Process.currentEnvironmentEntries() otherwise return 2
+	var named = StringArray.create(0)
+	for entry in entries 'each'
+		if entry.startsWith(Prefix) then named.push(entry.replace(Prefix, with: ""))
+	end 'each'
+	print(named.joined(separator: " "))
+	return 0
+end 'printNamed'
+
+function main() returns ExitCode
+	if CommandLine.args().count() > 1 then return printNamed()
+	var vars = EnvMap.create()
+	for (i, name) in ["ZETA", "ALPHA", "MID", "BETA", "OMEGA"].enumerated() 'eachName'
+		vars.upsert("{Prefix}{name}", value: "{i}")
+	end 'eachName'
+	print("custom: {outcomeOf(Environment.custom(vars.clone()))}\n")
+	print("updating: {outcomeOf(Environment.inheritUpdating(vars.clone()))}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+custom: ALPHA=1 BETA=3 MID=2 OMEGA=4 ZETA=0
+updating: ALPHA=1 BETA=3 MID=2 OMEGA=4 ZETA=0
+```
+
 <!-- test: subprocess-pathext-shim-a-name-with-no-extension-is-tried-only-with-pathext -->
 <!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
 ⭐ **ON WINDOWS A NAME WITH NO EXTENSION IS TRIED ONLY WITH EACH `PATHEXT` EXTENSION.** Windows never runs
@@ -3550,6 +3600,35 @@ end 'main'
 value: refused spawnFailed
 name: refused spawnFailed
 custom: refused spawnFailed
+```
+
+<!-- test: subprocess-the-variable-a-refusal-names-is-the-first-in-name-order -->
+<!-- unsupported-targets: wasm32-wasi -->
+Of several variables of a map that a spawn refuses, the refusal names the first in name order, whatever order the map
+walks them in, so one environment is refused in the same words on every run.
+```maxon
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
+function main() returns ExitCode
+	var vars = EnvMap.create()
+	for name in ["MAXON_SPEC_NUL_E", "MAXON_SPEC_NUL_B", "MAXON_SPEC_NUL_G", "MAXON_SPEC_NUL_A", "MAXON_SPEC_NUL_F", "MAXON_SPEC_NUL_C", "MAXON_SPEC_NUL_H", "MAXON_SPEC_NUL_D"] 'eachName'
+		vars.upsert(name.clone(), value: "a\0b")
+	end 'eachName'
+	var config = Configuration.create(Executable.path(try Process.executablePath() otherwise return 2), deadline: childRunDeadlineMs)
+	config.environment = Environment.custom(vars)
+	_ = try config.run() otherwise (e) 'refused'
+		print("{e.displayReason()}\n")
+		return 0
+	end 'refused'
+	print("ran\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+spawn failed: the value of environment variable 'MAXON_SPEC_NUL_A' holds a NUL byte, which no operating system passes to a child intact
 ```
 
 <!-- test: subprocess-a-working-directory-holding-a-nul-is-refused-before-the-spawn -->

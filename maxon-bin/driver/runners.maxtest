@@ -887,6 +887,71 @@ test 'an interpreted run that fails names the pins it ran under, and its rerun c
 	if again != printed then panic("runners: the rerun under the note's pins printed\n{again}where the failed run printed\n{printed}")
 end 'an interpreted run that fails names the pins it ran under, and its rerun command prints the same'
 
+// failingBuildCaseSource is a build case whose command prints no line that it expects.
+let failingBuildCaseSource = "// maxon: version\n// expect-stdout: no version line holds this\nfunction main() returns ExitCode\n\treturn 0\nend 'main'\n"
+
+// corpusStdout is the standard output of the compiler given the words of a corpus run, under the assignments and pins.
+function corpusStdout(arguments StringArray, assignments StringArray, pins HashPins) returns String
+	let compiler = try TestCompiler.path() otherwise panic("runners: the test runs under no maxon test")
+	let run = runExecutable(compiler.path, runner: TargetRunner.native, directory: inheritedDirectory, environment: assignments, arguments: arguments, input: StandardInput.text(""), deadlineMs: testRunDeadlineMs, pins: pins, serial: 0, runEnd: Option.none)
+	return match consumes run 'run'
+		ran(out) gives out.stdout
+		leftRunning(_, running) gives panic("runners: the corpus run left {running.joined(separator: ", ")} running")
+		cannotStart(reason) gives panic("runners: the corpus run did not start: {reason}")
+		timedOut(report) gives panic("runners: the corpus run timed out: {report}")
+	end 'run'
+end 'corpusStdout'
+
+// rerunNoteIn is the note of the first line of stdout that has a rerun command, from its `(` to its `)`.
+function rerunNoteIn(stdout String) returns String
+	for line in stdout.split("\n") 'lines'
+		if not findText(line, needle: rerunMarker).isSome() then continue 'lines'
+		let start = findText(line, needle: " (").unwrap()
+		let finish = try (findText(line, needle: "): ").unwrap() + 1) otherwise panic("runners: a note past a word")
+		return line.sliceBytes(start, endPos: finish).clone()
+	end 'lines'
+	panic("runners: no line names a rerun:\n{stdout}")
+end 'rerunNoteIn'
+
+// expectCorpusRerun runs the corpus words over path under a pinned seed, and holds the failure's note to naming those words
+// and the path, and the command of the note to printing what the run printed.
+function expectCorpusRerun(words StringArray, path String)
+	var arguments = words.clone()
+	arguments.push(path.clone())
+	let failed = corpusStdout(arguments, assignments: StringArray.create(0), pins: HashPins.pinned(firstPinnedSeed, namedTier: "", hostTier: ir.hashTierSoftwareName))
+	let note = rerunNoteIn(failed)
+	let pinned = "{ir.hashSeedVariable}={firstPinnedSeed} {ir.hashTierVariable}={ir.hashTierSoftwareName}"
+	if note != " ({pinned}; rerun: {pinned} maxon {words.joined(separator: " ")} {path})" then panic("runners: the note of the failure of {path} is{note}")
+	let again = corpusStdout(rerunArguments(note), assignments: rerunAssignments(note), pins: HashPins.forRun())
+	table.assertEqStr(again, expected: failed, label: "what the rerun of the failure of {path} prints")
+end 'expectCorpusRerun'
+
+// placedForRerun is the path of place below the directory made, with the directories above it made.
+function placedForRerun(made TestDirectory, place String) returns String
+	let path = FilePath.joinedSpelling(made.path, name: place)
+	try Directory.createAll(FilePath.init(project.parentDir(path))) otherwise panic("runners: the directory of {path} cannot be made")
+	return path
+end 'placedForRerun'
+
+test 'a build case that fails names the pins it ran under, and its rerun command fails the same'
+	var made = TestDirectory.make("build-case-pins", of: "rerun")
+	let file = placedForRerun(made, place: "tests/modules/a-failing-build-case/main.maxon")
+	try File.writeText(FilePath.init(file), content: failingBuildCaseSource) otherwise panic("runners: {file} cannot be written")
+	expectCorpusRerun([commandline.corpusCommandName.clone()], path: project.parentDir(file))
+	made.ended()
+end 'a build case that fails names the pins it ran under, and its rerun command fails the same'
+
+// wasiFailingSource is a program that compiles for every target but WebAssembly's.
+let wasiFailingSource = "function main() returns ExitCode\n#if os(Wasi)\n\tmissing()\n#endif\n\treturn 0\nend 'main'\n"
+
+test 'a case of another target that fails names the corpus of that target, and its rerun command fails the same'
+	var made = TestDirectory.make("foreign-target-pins", of: "rerun")
+	let file = placedForRerun(made, place: "tests/run/fails-for-wasi.maxon")
+	try File.writeText(FilePath.init(file), content: wasiFailingSource) otherwise panic("runners: {file} cannot be written")
+	expectCorpusRerun([commandline.corpusCommandName.clone(), "{commandline.targetFlag}wasm32-wasi", commandline.compileOnlyFlag.clone()], path: file)
+	made.ended()
+end 'a case of another target that fails names the corpus of that target, and its rerun command fails the same'
+
 // sleeperStatements give a program `sleeper` and `sleeperArguments`, a program that runs for a minute on every system.
 let sleeperStatements = "\t#if os(Windows)\n\t\tlet sleeper = Executable.name(\"ping\")\n\t\tvar sleeperArguments = StringArray.create(0)\n\t\tsleeperArguments.push(\"-n\")\n\t\tsleeperArguments.push(\"60\")\n\t\tsleeperArguments.push(\"127.0.0.1\")\n\t#else\n\t\tlet sleeper = Executable.path(try FilePath.from(\"/bin/sleep\") otherwise panic(\"/bin/sleep is not a path\"))\n\t\tvar sleeperArguments = StringArray.create(0)\n\t\tsleeperArguments.push(\"60\")\n\t#endif\n"
 

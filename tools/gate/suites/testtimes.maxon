@@ -7,7 +7,7 @@ let passedState = "passed"
 let slowestTests = 5
 
 // TestTimes are the tests that a run of `maxon test --json` passed, each by its file and name with its time, and the text of the
-// tests that did not pass.
+// tests that did not pass, each with the line that runs rerun, the command of the run, again under its hash pins.
 type TestTimes
 	var names as StringArray
 	var spans as Spans
@@ -15,7 +15,7 @@ type TestTimes
 	var compileMs as Count
 	var runMs as Count
 
-	static function read(report String, command String) returns TestTimes throws sys.Failure
+	static function read(report String, command String, rerun String) returns TestTimes throws sys.Failure
 		let doc = try Json.parse(report) otherwise throw notReport(command)
 		var times = TestTimes{names: StringArray.create(0), spans: Spans.create(0), failed: StringArray.create(0), compileMs: 0, runMs: 0}
 		let compileMs = try doc.getInt(doc.root, key: "compileMs") otherwise throw notReport(command)
@@ -28,7 +28,9 @@ type TestTimes
 			let label = "{try doc.getString(row, key: "file") otherwise throw notReport(command)}: {try doc.getString(row, key: "name") otherwise throw notReport(command)}"
 			let state = try doc.getString(row, key: "state") otherwise throw notReport(command)
 			if state != passedState 'failed'
-				times.failed.push("{label}: {state}\n{(try doc.getString(row, key: "output") otherwise "")}")
+				let seed = try doc.getString(row, key: "hashSeed") otherwise throw notReport(command)
+				let tier = try doc.getString(row, key: "hashTier") otherwise throw notReport(command)
+				times.failed.push("{label}: {state}\n{(try doc.getString(row, key: "output") otherwise "")}\nrerun: MAXON_HASH_SEED={seed} MAXON_HASH_TIER={tier} {rerun}")
 				continue 'results'
 			end 'failed'
 			let nanos = try doc.getInt(row, key: "nanos") otherwise throw notReport(command)
@@ -60,7 +62,7 @@ function timedTests(root String, compiler String, env EnvMap, args StringArray) 
 	all.push(jsonFlag.clone())
 	let command = sys.commandText(compiler, args: all)
 	let out = try sys.ran(root, env: env, name: compiler, args: all)
-	let times = try TestTimes.read(out.standardOutput, command: command) otherwise throw sys.fail("{command}: {out.ending}\n{out.output}")
+	let times = try TestTimes.read(out.standardOutput, command: command, rerun: sys.commandText(compiler, args: args)) otherwise throw sys.fail("{command}: {out.ending}\n{out.output}")
 	if not out.succeeded or times.failed.count() > 0 then throw sys.fail("{command}: {out.ending}\n{times.failed.joined(separator: "\n")}\n{out.output}")
 	print("maxon {args.joined(separator: " ")}: compile {times.compileMs} ms, run {times.runMs} ms; its slowest tests:\n{times.slowest().joined(separator: "\n")}\n")
 end 'timedTests'

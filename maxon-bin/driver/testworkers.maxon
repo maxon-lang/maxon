@@ -24,6 +24,7 @@ type TestRun implements SupervisedRun
 	static function corpus(options CorpusOptions) returns TestRun
 		var tally = CorpusTally.make(0, slowest: options.slowest, copies: options.copies, pins: options.pins.clone())
 		tally.compilerRerun = rerunWords(options.base.commandLine, command: commandline.corpusCommandName, dropped: [commandline.scheduledDirFlag])
+		tally.runsForeignTarget = options.target.name() != hostTarget().name()
 		return TestRun{jobs: Jobs.create(0), unlisted: Tally.corpus(tally), ledger: Ledger.make(0, tally: Tally.none), commandWord: commandline.corpusCommandName.clone(), carried: WorkerSettings.create(0), rerun: "", pins: options.pins.clone(), paths: ast.StringList.create(0)}
 	end 'corpus'
 
@@ -78,11 +79,24 @@ type TestRun implements SupervisedRun
 	end 'startCase'
 
 	function tookResult(mutates self, serial Count, mutates fields FieldReader) returns bool
-		let result = try parsedResult(fields) otherwise return false
+		var result = try parsedResult(fields) otherwise return false
+		if result.ranProgram then result.detail = "{result.detail}\n{self.specRerunLineOf(serial)}"
 		ledger.store(serial, result: result)
 		ledger.takeReady(jobs)
 		return true
 	end 'tookResult'
+
+	// specRerunLineOf is the line of the spec test of the case that runs it again under the run's pins.
+	function specRerunLineOf(serial Count) returns String
+		match (try jobs.get(serial) otherwise panic("jobs: index out of range")) 'job'
+			corpus(_) then panic("{commandWord}: a program of the corpus says its program ran as a spec test's does")
+			spec(value) then return "rerun: {rerunCommand(pins.reportLine(), command: specRerunWords(value, rerun: rerun), file: self.specPath(value))}"
+		end 'job'
+	end 'specRerunLineOf'
+
+	function specPath(job SpecJob) returns String
+		return (try paths.get(job.file) otherwise panic("spec-test: a case of no spec file")).clone()
+	end 'specPath'
 
 	function holds(serial Count) returns bool
 		return ledger.holds(serial)
@@ -97,7 +111,7 @@ type TestRun implements SupervisedRun
 	function takeDeath(mutates self, serial Count, death WorkerDeath)
 		let note = match (try jobs.get(serial) otherwise panic("jobs: index out of range")) 'job'
 			corpus(_) gives ""
-			spec(value) gives specRerunNote(value, rerun: rerun, pins: pins, path: try paths.get(value.file) otherwise panic("spec-test: a case of no spec file"))
+			spec(value) gives hashPinNote(self.specPath(value), pins: pins, run: FailedRun.compiler, compilerRerun: specRerunWords(value, rerun: rerun))
 		end 'job'
 		ledger.store(serial, result: TestResult.failedIn(FailedRun.compiler, detail: death.described(note)))
 	end 'takeDeath'
@@ -135,9 +149,7 @@ end 'listedLedger'
 
 // supervisedTests runs the cases of run in workers, which are given seed, the run's hash seed, and gives the run's code.
 function supervisedTests(consumes run TestRun, consumes runScratch Scratch, seed String, commandLine StringArray) returns ExitCode
-	var pinned = EnvMap.create()
-	pinned.upsert(ir.hashSeedVariable.clone(), value: seed.clone())
-	return supervised(run, runScratch: runScratch, environment: Environment.inheritUpdating(pinned), commandLine: commandLine)
+	return supervised(run, runScratch: runScratch, environment: workerEnvironment(seed), commandLine: commandLine)
 end 'supervisedTests'
 
 function reportPresent(honours RunHonours)
@@ -221,6 +233,7 @@ function resultFields(result TestResult) returns StringArray
 	fields.count(result.interpretedNanos)
 	fields.flag(result.startsHostProcess)
 	fields.flag(result.forRunOrHost)
+	fields.flag(result.ranProgram)
 	fields.text(result.detail)
 	fields.edits(result.mint)
 	return fields.fields.clone()
@@ -235,6 +248,7 @@ function parsedResult(mutates fields FieldReader) returns TestResult throws Fiel
 	result.interpretedNanos = try fields.count()
 	result.startsHostProcess = try fields.flag()
 	result.forRunOrHost = try fields.flag()
+	result.ranProgram = try fields.flag()
 	result.detail = try fields.text()
 	result.mint = try fields.edits()
 	return result

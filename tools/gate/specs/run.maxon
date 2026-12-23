@@ -2,23 +2,9 @@
 // `gate specstep`, the gate's spec step, which holds the tests of the list to passing. Every run is replayed when it can (specRun), and on Windows a run that records also runs, under WSL, the
 // tests that another host's pass leaves for x64-linux to record (recordOnLinux).
 
-// hashSeedPin is the hash seed of every program a test runner starts, as maxon's harness hands the programs of a run its own:
-// a program whose output follows a hash, such as a map's order, then prints the same natively, sanitized and on
-// every run, and the spec results are kept under a stamp that holds the seed, so a run under another one is not the run that
-// the gate replays.
-let hashSeedPin = "1111111111111111"
-
-// hashTierPin is the hash tier of every program a test runner starts, as maxon's harness pins one beside the seed.
-let hashTierPin = "software"
-
-let hashSeedVariable = "MAXON_HASH_SEED"
-
-let hashTierVariable = "MAXON_HASH_TIER"
-
-// wslVariable names the variables that WSL passes on to the Linux programs it starts.
-let wslVariable = "WSLENV"
-
-// stampEnvironment is the environment that a test inherits and a result can follow.
+// stampEnvironment is the environment that a test inherits and a result can follow. The stamp holds what the caller set, empty
+// when none, and not the hash's seed and tier that the runner draws where none is set: a run under a set pair never replays
+// another's, and a drawn run replays.
 let stampEnvironment = ["MAXON_MAX_PROCS", "MAXON_HASH_SEED", "MAXON_HASH_TIER", selftouch.cacheVariable]
 
 let sanitizeFlag = "--sanitize"
@@ -209,24 +195,6 @@ type SpecRun
 	end 'make'
 end 'SpecRun'
 
-// environment is what the gate's environment gains for every program a run starts: the pins of the hash's seed and tier, unless
-// the gate's environment sets them, and their names in WSLENV, which WSL passes on.
-export function environment() returns EnvMap
-	var env = EnvMap.create()
-	pinUnlessSet(env, name: hashSeedVariable, value: hashSeedPin)
-	pinUnlessSet(env, name: hashTierVariable, value: hashTierPin)
-	var wsl = try Process.environmentVariable(wslVariable) otherwise ""
-	wsl = wslVariables(wsl, name: hashSeedVariable)
-	wsl = wslVariables(wsl, name: hashTierVariable)
-	env.upsert(wslVariable.clone(), value: wsl)
-	return env
-end 'environment'
-
-// pinUnlessSet gives the variable the value unless the gate's environment sets it.
-function pinUnlessSet(mutates env EnvMap, name String, value String)
-	if (try Process.environmentVariable(name) otherwise "") == "" then env.upsert(name.clone(), value: value.clone())
-end 'pinUnlessSet'
-
 // wslVariables is the value of WSLENV that names the variables of have and name.
 export function wslVariables(have String, name String) returns String
 	if have.split(":").contains(name) then return have.clone()
@@ -234,17 +202,11 @@ export function wslVariables(have String, name String) returns String
 	return "{have}:{name}"
 end 'wslVariables'
 
-// variable is the value a program the run starts gets for the name.
-function variable(env EnvMap, name String) returns String
-	if env.contains(name) then return (try env.get(name) otherwise panic("gate: a held variable has no value")).clone()
-	return try Process.environmentVariable(name) otherwise ""
-end 'variable'
-
 // stampOf is the text a spec run's results are kept under, equal texts being equal inputs: the compiler, which holds the runner
 // and finds the runtime and the library beside itself, the spec files, whose skips are lines of them, the sources that every
 // test is compiled with, and the environment. The list of the tests that passed is
 // read again by every run, which is why it is left out, and the list of wasm32-wasi, which no run of this host's target reads.
-function stampOf(root String, compiler String, runFlags StringArray, env EnvMap) returns String throws sys.Failure
+function stampOf(root String, compiler String, runFlags StringArray) returns String throws sys.Failure
 	let compilerDigest = try stamp.fileDigest(root, path: compiler)
 	var inputs = StringArray.create(0)
 	inputs.append(["specs", "runtime", "stdlib"])
@@ -254,7 +216,7 @@ function stampOf(root String, compiler String, runFlags StringArray, env EnvMap)
 	let inputsDigest = try stamp.pathsDigest(root, paths: inputs, omit: stamp.Omitted.make(passed, suffixes: StringArray.create(0)))
 	var values = StringArray.create(0)
 	for name in stampEnvironment 'names'
-		values.push("{name}={variable(env, name: name)}")
+		values.push("{name}={try Process.environmentVariable(name) otherwise ""}")
 	end 'names'
 	return "compiler {compilerDigest}\ninputs {inputsDigest}\nflags {runFlags.joined(separator: " ")}\nenvironment {values.joined(separator: " ")}"
 end 'stampOf'
@@ -297,10 +259,9 @@ end 'inScratch'
 // was, which fails nothing (the tests that are not supported yet are over a tenth of the run, and would otherwise be compiled
 // again by every gate). The run keeps the results of every test again (--save-results=).
 function specRun(root String, compiler String, sanitize bool, classifying StringArray) returns SpecRun throws sys.Failure
-	let env = environment()
 	var runFlags = StringArray.create(0)
 	if sanitize then runFlags.push(sanitizeFlag.clone())
-	let stampText = try stampOf(root, compiler: compiler, runFlags: runFlags, env: env)
+	let stampText = try stampOf(root, compiler: compiler, runFlags: runFlags)
 	let results = try sys.absolute(root, path: resultsPath())
 	var args = try specTestArgs(root, flags: runFlags)
 	args.push("{saveFlag}{results}")
@@ -310,9 +271,9 @@ function specRun(root String, compiler String, sanitize bool, classifying String
 		sys.remove(sys.inRoot(root, path: resultsStampPath()))
 		var replaying = args.clone()
 		replaying.push("{replayFlag}{results}")
-		let out = try inScratch(root, compiler: compiler, args: replaying, env: env)
+		let out = try inScratch(root, compiler: compiler, args: replaying, env: sys.noEnvironment())
 		if not refusedReplay(out.status) 'replayed'
-			try keepResults(root, out: out, compiler: compiler, runFlags: runFlags, env: env, stampText: stampText)
+			try keepResults(root, out: out, compiler: compiler, runFlags: runFlags, stampText: stampText)
 			let replayed = "replayed: the results of the run that stamp {stamp.stampID(stampText)} was written for, kept in {resultsPath()}, but for the tests of specs/passed.txt that did not pass, which ran again"
 			return SpecRun.make(out, replayed: replayed)
 		end 'replayed'
@@ -321,8 +282,8 @@ function specRun(root String, compiler String, sanitize bool, classifying String
 	sys.remove(sys.inRoot(root, path: resultsStampPath()))
 	sys.remove(sys.inRoot(root, path: resultsPath()))
 	try sys.makeDirectories(sys.inRoot(root, path: compilers.binDirectory))
-	let out = try inScratch(root, compiler: compiler, args: args, env: env)
-	try keepResults(root, out: out, compiler: compiler, runFlags: runFlags, env: env, stampText: stampText)
+	let out = try inScratch(root, compiler: compiler, args: args, env: sys.noEnvironment())
+	try keepResults(root, out: out, compiler: compiler, runFlags: runFlags, stampText: stampText)
 	return SpecRun.make(out, replayed: "")
 end 'specRun'
 
@@ -336,9 +297,9 @@ end 'refusedReplay'
 
 // keepResults keeps the results that a run of the spec tests wrote under the stamp it began with, when it ended and nothing it
 // depends on changed while it ran. The results of a run that ended hold the tests that failed, and the next run runs them again.
-function keepResults(root String, out sys.Ran, compiler String, runFlags StringArray, env EnvMap, stampText String) throws sys.Failure
+function keepResults(root String, out sys.Ran, compiler String, runFlags StringArray, stampText String) throws sys.Failure
 	if endedAsARun(out.status) and File.exists(try sys.pathOf(sys.inRoot(root, path: resultsPath()))) 'ended'
-		let after = try stampOf(root, compiler: compiler, runFlags: runFlags, env: env) otherwise ""
+		let after = try stampOf(root, compiler: compiler, runFlags: runFlags) otherwise ""
 		if after == stampText 'same'
 			try sys.writeText(sys.inRoot(root, path: resultsStampPath()), text: stampText)
 			return
@@ -487,7 +448,7 @@ end 'required'
 // which any host that runs the target's executables can make.
 export function requiredOn(root String, compiler String, target String) throws sys.Failure
 	let args = try specTestArgs(root, flags: ["{targetFlag}{target}", requireFlag])
-	let out = try inScratch(root, compiler: compiler, args: args, env: environment())
+	let out = try inScratch(root, compiler: compiler, args: args, env: sys.noEnvironment())
 	let counts = try match countsOf(out.output) 'counts'
 		some(c) gives c.clone()
 		none throws noCount(out)
@@ -545,19 +506,16 @@ function setRun(root String, compiler String, set SpecSet, sanitize bool, classi
 end 'setRun'
 
 function selectedRun(root String, compiler String, set SpecSet, sanitize bool, classifying StringArray) returns sys.Ran throws sys.Failure
-	let env = environment()
 	var flags = StringArray.create(0)
 	if sanitize then flags.push(sanitizeFlag.clone())
 	flags.append(classifying.clone())
 	var args = try specTestArgs(root, flags: flags)
 	args.append(set.flags())
-	return try inScratch(root, compiler: compiler, args: args, env: env)
+	return try inScratch(root, compiler: compiler, args: args, env: sys.noEnvironment())
 end 'selectedRun'
 
 // record writes specs/passed.txt again from a run of the spec tests of the set as specs/ are (`gate specs --record [<file.md>...]`),
-// under the pins of the hash's seed and tier and sanitized, so that what it records is what the gate's spec step
-// requires. A run of `maxon spec-test specs --record-passed` by hand has none of the pins, and records what passes under the
-// processor's own hash tier.
+// sanitized, so that what it records is what the gate's spec step requires.
 function record(root String, set SpecSet, table hosts.Targets) throws sys.Failure
 	let compiler = try compilers.Builder.make(root).current(table)
 	var flags = StringArray.create(0)
@@ -592,14 +550,19 @@ function linuxArgs(root String, set SpecSet, flags StringArray) returns StringAr
 	return args
 end 'linuxArgs'
 
+// linuxRun is the run for x64-linux of the arguments (linuxArgs), which fails the step where it does not succeed.
+function linuxRun(root String, compiler String, args StringArray) returns sys.Ran throws sys.Failure
+	let out = try inScratch(root, compiler: compiler, args: args, env: sys.noEnvironment())
+	if not out.succeeded then throw sys.fail("{out.output}\n{linuxStep}: {sys.commandText(compiler, args: args)}: {out.ending}")
+	return out
+end 'linuxRun'
+
 // linuxSelected is how many tests of the set the runner's run for x64-linux records (selectedIn), asked of the runner's listing,
 // which runs no test and starts no Linux program.
-function linuxSelected(root String, compiler String, set SpecSet, env EnvMap) returns Count throws sys.Failure
+function linuxSelected(root String, compiler String, set SpecSet) returns Count throws sys.Failure
 	var listing = StringArray.create(0)
 	listing.append([listFlag, jsonFlag])
-	let args = try linuxArgs(root, set: set, flags: listing)
-	let out = try inScratch(root, compiler: compiler, args: args, env: env)
-	if not out.succeeded then throw sys.fail("{out.output}\n{linuxStep}: {sys.commandText(compiler, args: args)}: {out.ending}")
+	let out = try linuxRun(root, compiler: compiler, args: try linuxArgs(root, set: set, flags: listing))
 	return try selectedIn(out.standardOutput)
 end 'linuxSelected'
 
@@ -626,8 +589,7 @@ function recordOnLinux(root String, compiler String, set SpecSet) throws sys.Fai
 	if hosts.target() != "x64-windows" then return
 	let start = sys.now()
 	let before = try passedrows.read(root, path: passedPath())
-	let env = environment()
-	let selected = try linuxSelected(root, compiler: compiler, set: set, env: env)
+	let selected = try linuxSelected(root, compiler: compiler, set: set)
 	if selected == 0 'none'
 		print("{linuxStep}: the runner selects no test of the spec files for {linuxTarget}\n")
 		return
@@ -638,9 +600,7 @@ function recordOnLinux(root String, compiler String, set SpecSet) throws sys.Fai
 	end 'noWsl'
 	var recording = StringArray.create(0)
 	recording.push(recordPassedFlag.clone())
-	let args = try linuxArgs(root, set: set, flags: recording)
-	let out = try inScratch(root, compiler: compiler, args: args, env: env)
-	if not out.succeeded then throw sys.fail("{out.output}\n{linuxStep}: {sys.commandText(compiler, args: args)}: {out.ending}")
+	let out = try linuxRun(root, compiler: compiler, args: try linuxArgs(root, set: set, flags: recording))
 	let after = try passedrows.read(root, path: passedPath())
 	let gained = passedrows.gainedTarget(before, after: after, target: linuxTarget)
 	let took = sys.durationText(sys.roundedTo(sys.since(start), unit: sys.tenthOfASecond))

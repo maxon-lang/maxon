@@ -76,3 +76,35 @@ test 'the tests that the runner selects for x64-linux are those of its listing t
 	if (try selectedIn(allOut) otherwise panic("the listing is refused")) != 0 then panic("a listing that leaves every test out selects a test")
 	if (try selectedIn("not json") otherwise 99) != 99 then panic("text that is no JSON is a listing")
 end 'the tests that the runner selects for x64-linux are those of its listing that it does not leave out'
+
+function stampNow() returns String
+	return try stampOf(repositoryRoot, compiler: "tools/gate.sh", runFlags: StringArray.create(0)) otherwise panic("no stamp")
+end 'stampNow'
+
+function setVariable(name String, value String)
+	if value == "" 'unset'
+		try Process.removeEnvironmentVariable(name) otherwise panic("{name} was not removed")
+		return
+	end 'unset'
+	try Process.setEnvironmentVariable(name, value: value) otherwise panic("{name} was not set")
+end 'setVariable'
+
+// setPins sets the hash seed and tier of this process, "" removing one.
+function setPins(seed String, tier String)
+	setVariable("MAXON_HASH_SEED", value: seed)
+	setVariable("MAXON_HASH_TIER", value: tier)
+end 'setPins'
+
+// `maxon test` sets the pair for its own tests, so the test takes it away to be a caller that sets none.
+test 'the stamp holds the seed and tier that the caller set, and nothing drawn'
+	let seed = try Process.environmentVariable("MAXON_HASH_SEED") otherwise ""
+	let tier = try Process.environmentVariable("MAXON_HASH_TIER") otherwise ""
+	setPins("", tier: "")
+	let unset = stampNow()
+	if stampNow() != unset then panic("two stamps with no pins set differ")
+	if not unset.contains(" MAXON_HASH_SEED= MAXON_HASH_TIER= ") then panic("the stamp of a run with no pins is\n{unset}")
+	setPins("0123456789abcdef", tier: "software")
+	let pinned = stampNow()
+	if not pinned.contains(" MAXON_HASH_SEED=0123456789abcdef MAXON_HASH_TIER=software ") then panic("the stamp of a run under a set pair is\n{pinned}")
+	setPins(seed, tier: tier)
+end 'the stamp holds the seed and tier that the caller set, and nothing drawn'

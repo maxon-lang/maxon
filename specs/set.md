@@ -1066,3 +1066,70 @@ end 'main'
 ```exitcode
 7
 ```
+
+## The order of a walk
+
+A walk follows where the members lie, which the process's hash seed decides, a set of few members as much as a large one.
+
+<!-- test: a-small-sets-order-of-a-walk-is-the-seeds -->
+<!-- tier: stdlib -->
+The program re-executes itself under eight pins on the software tier, and each child prints the members of a set of four
+strings in the order it walks them. The eight children do not all walk one order, and one pin walks one order twice. Not
+on `wasm32-wasi`, where the subprocess band is refused at compile time.
+```maxon
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
+typealias Words = Set with String
+
+typealias Orders = Set with String
+
+typealias Pins = Array with String
+
+function child() returns ExitCode
+	let words = Words from ["alpha", "beta", "gamma", "delta"]
+	for word in words 'eachWord'
+		print("{word} ")
+	end 'eachWord'
+	return 0
+end 'child'
+
+function orderUnder(me FilePath, pin String) returns String
+	var argv = StringArray.create(0)
+	argv.push("child")
+	var config = Configuration.create(Executable.path(me.clone()), deadline: childRunDeadlineMs)
+	config.arguments = argv
+	config.environment = Environment.inheritUpdating(["MAXON_HASH_SEED": pin.clone(), "MAXON_HASH_TIER": "software"])
+	let run = try MxSubprocess.runConfiguration(config) otherwise panic("the child could not be spawned")
+	if run.exitCode() != 0 then panic("the child failed: {run.stderr}")
+	return run.stdout.clone()
+end 'orderUnder'
+
+function holdsAllFour(order String) returns bool
+	return order.byteLength() == 23 and order.contains("alpha ") and order.contains("beta ") and order.contains("gamma ") and order.contains("delta ")
+end 'holdsAllFour'
+
+function main() returns ExitCode
+	if CommandLine.args().count() > 1 then return child()
+	let me = try Process.executablePath() otherwise return 2
+	let pins = Pins from ["0000000000000001", "0123456789abcdef", "fedcba9876543210", "1111111111111111", "deadbeefcafef00d", "0f0f0f0f0f0f0f0f", "8000000000000000", "5a5a5a5a5a5a5a5a"]
+	var orders = Orders.create()
+	var whole = true
+	for pin in pins 'eachPin'
+		let order = orderUnder(me, pin: pin)
+		whole = whole and holdsAllFour(order)
+		orders.insert(order)
+	end 'eachPin'
+	print("every walk holds the four: {whole}\n")
+	print("eight pins give more than one order: {orders.count() > 1}\n")
+	print("one pin gives one order: {orderUnder(me, pin: "0123456789abcdef") == orderUnder(me, pin: "0123456789abcdef")}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+every walk holds the four: true
+eight pins give more than one order: true
+one pin gives one order: true
+```

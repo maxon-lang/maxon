@@ -82,23 +82,34 @@ public type SameOutputBuilds
 	public let caseDir as FilePath
 	public let output as FilePath
 	public let metrics as FilePath
+	// writesDebugInfo is whether a build writes a sidecar beside its output; a component of wasm32-wasi has none.
+	let writesDebugInfo as bool
 	let keptDir as FilePath
 	let caseVariables as EnvMap
 	var kept as KeptBuildArray
 
 	// uncached builds with the build cache off, so that every build compiles every module.
 	public static function uncached(caseDir FilePath) returns SameOutputBuilds
-		return Self.with(caseDir, variables: cacheOffOverrides(stagingDir("{caseDir.join(RootsDirName).path}")))
+		return Self.with(caseDir, output: executableIn(caseDir, stem: OutputFileStem), writesDebugInfo: true, variables: Self.cacheOff(caseDir))
 	end 'uncached'
+
+	// uncachedComponent is uncached for builds that write output, a component of wasm32-wasi.
+	public static function uncachedComponent(caseDir FilePath, output FilePath) returns SameOutputBuilds
+		return Self.with(caseDir, output: output, writesDebugInfo: false, variables: Self.cacheOff(caseDir))
+	end 'uncachedComponent'
+
+	static function cacheOff(caseDir FilePath) returns EnvMap
+		return cacheOffOverrides(stagingDir("{caseDir.join(RootsDirName).path}"))
+	end 'cacheOff'
 
 	public static function cachedAt(caseDir FilePath, cacheRoot FilePath) returns SameOutputBuilds
 		var variables = EnvMap.create()
 		variables.upsert(CacheRootVariable, value: "{cacheRoot.path}")
-		return Self.with(caseDir, variables: variables)
+		return Self.with(caseDir, output: executableIn(caseDir, stem: OutputFileStem), writesDebugInfo: true, variables: variables)
 	end 'cachedAt'
 
-	static function with(caseDir FilePath, variables EnvMap) returns SameOutputBuilds
-		return Self{caseDir: caseDir.clone(), output: executableIn(caseDir, stem: OutputFileStem), metrics: caseDir.join(MetricsFileName), keptDir: stagingDir("{caseDir.join(KeptDirName).path}"), caseVariables: variables.clone(), kept: KeptBuildArray.create(0)}
+	static function with(caseDir FilePath, output FilePath, writesDebugInfo bool, variables EnvMap) returns SameOutputBuilds
+		return Self{caseDir: caseDir.clone(), output: output.clone(), metrics: caseDir.join(MetricsFileName), writesDebugInfo: writesDebugInfo, keptDir: stagingDir("{caseDir.join(KeptDirName).path}"), caseVariables: variables.clone(), kept: KeptBuildArray.create(0)}
 	end 'with'
 
 	public function sidecar() returns FilePath
@@ -137,9 +148,12 @@ public type SameOutputBuilds
 		let executable = executableIn(self.keptDir, stem: "{at}")
 		let sidecar = debugInfoBeside(executable)
 		let image = try written(self.output, what: "the '{run.label}' build")
-		let debugInfo = try written(self.sidecar(), what: "the '{run.label}' build")
 		writeStagedBytes(executable, content: image)
-		writeStagedBytes(sidecar, content: debugInfo)
+		if self.writesDebugInfo 'debugInfo'
+			writeStagedBytes(sidecar, content: try written(self.sidecar(), what: "the '{run.label}' build"))
+		end 'debugInfo' else 'none'
+			try Expect.isFalse(File.exists(self.sidecar()), message: "the '{run.label}' build wrote {self.sidecar().path}, debug information that its target has none of. {said}")
+		end 'none'
 		self.kept.push(KeptBuild.make(run.label, executable: executable, sidecar: sidecar, rows: rows, stderr: withoutCarriageReturns(built.stderr), metered: run.isMetered()))
 	end 'keep'
 
@@ -159,7 +173,7 @@ public type SameOutputBuilds
 			let other = self.keptAt(at)
 			let pair = "the '{other.label}' build and the '{first.label}' build"
 			try expectSameBytes(fileBytes(first.executable), second: fileBytes(other.executable), firstName: "the executable of the '{first.label}' build", secondName: "the executable of the '{other.label}' build", why: "{pair} wrote different executables")
-			try expectSameBytes(fileBytes(first.sidecar), second: fileBytes(other.sidecar), firstName: "the debug information of the '{first.label}' build", secondName: "the debug information of the '{other.label}' build", why: "{pair} wrote different debug information")
+			if self.writesDebugInfo then try expectSameBytes(fileBytes(first.sidecar), second: fileBytes(other.sidecar), firstName: "the debug information of the '{first.label}' build", secondName: "the debug information of the '{other.label}' build", why: "{pair} wrote different debug information")
 			try Expect.equal(other.stderr, expected: first.stderr, message: "{pair} wrote different diagnostics")
 			if metered then try Expect.equal(rowsSpelling(other.rows), expected: rowsSpelling(first.rows), message: "{pair}, each at one worker with preemption off, made different allocations")
 		end 'kept'

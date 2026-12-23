@@ -346,6 +346,43 @@ release's version as its heading when the release is cut.
   `ReplaceError.unwritten(FileWriteError.alreadyExists)`.
   Fix: use `File.writeBinary` to truncate an existing file or `File.replace` to publish the new bytes atomically.
 
+#### Maps, sets and HTTP
+
+- A `Map` or `Set` of at most eight entries no longer iterates in the order of insertion: its order differs between runs, as
+  a larger one's does.
+  Fix: sort the keys, or keep an `Array` beside the map, where an order is needed.
+- The fields of an HTTP head are written in name order, without regard to case, those of one name in the order they were
+  added: the request of `HttpClient.send`, after its `Host` line, which leads also where the caller set it; the head of
+  `httpBuildResponseHead`; and the `HttpFields` of an `HttpAnswer`, which were sent in the order they were added. A common
+  name is sent as it is usually spelled (`Content-Type`) and any other as it was set, where the first two sent each in lower case.
+  Fix: read a field by its name, not by where it stands in the head.
+- `HttpHeaders.set` and `HttpRequest.setHeader` throw `HttpFieldError`: `invalidName` for a name that is no token, such as
+  one with a space or a colon, and `invalidValue` for a value that holds a control byte other than a tab, or a `Host` that is
+  not a host and an optional port.
+  Fix: `try` the call, `try request.setHeader("X-Name", value: v) otherwise (e) 'refused'`, and answer the refusal.
+- The map `HttpHeaders.headers` and its type `HttpHeaders.CaseInsensitiveHeaders` are gone.
+  Fix: use `set`, `get`, `has`, `remove` and `names()`.
+- `HttpRequest.create` throws `HttpError.invalidUrl` for a URL whose path or query holds a space, a control byte or a byte
+  that is not ASCII, and `HttpClient.send` for one whose host is empty or holds a comma.
+  Fix: percent-encode the byte, as `%20` for a space and `%C3%A9` for `é`.
+- A `Transfer-Encoding` set on a request or on the headers of `httpBuildResponseHead` is left out of the head, as a
+  `Content-Length` is: the head states the length of its body itself.
+  Fix: give the body as it is, without the coding's framing.
+- `HttpFieldValue.of` throws `invalidValue` for every control byte but a tab.
+  Fix: take the byte out, or send the text encoded, as in Base64.
+- `HttpFieldName from` and `HttpFieldValue from` panic for a literal that `of` refuses.
+  Fix: write a literal that is a field's name (a token) or a field's value (no control byte but a tab).
+- `HttpClient` reads a response as strictly as `HttpServer` reads a request, and throws `HttpError.invalidResponse` for one
+  with both a `Content-Length` and a `Transfer-Encoding`, a transfer coding other than one `chunked`, `chunked` in HTTP/1.0, a
+  status line that is not HTTP/1.x's or whose reason holds a control byte, or a malformed chunk extension or trailer.
+  Fix: have the server send one framing, `Content-Length` or `Transfer-Encoding: chunked`, as RFC 9112 section 6 gives it.
+- `HttpServer` answers 400 to an absolute-form request target whose authority is not a host and an optional port, such as one
+  with a user name.
+  Fix: send the target without the user name, and credentials in `Authorization`.
+- In a request with an absolute-form target, `http://example.com/a`, the `Host` that a handler reads from its `RequestHead` is
+  the target's authority, and no longer the `Host` field that was sent.
+  Fix: a handler that took the host from `target()` in this case reads `Host` alone. A client sends the same host in both.
+
 ### Added
 
 - `File.replace(path, content: bytes, guarantee: FileGuarantee.atomic)` creates or replaces a file in one rename.
@@ -375,6 +412,11 @@ release's version as its heading when the release is cut.
 
 - On a file system that ignores case, opening `Main.maxon` as `main.maxon` could make the language server count
   the same file twice and panic. The server now applies edits and closes to the same document under either spelling.
+- `HttpExchange.respondFile` sends exactly the length that its head states where the file changes while it is sent, and ends the
+  connection where the file no longer has that many bytes. A file whose size the system gives as 0, as those of Linux's `/proc`,
+  is answered with an empty body: read such a file and answer with `respondWith`.
+- `URL.resolve` gives a URL whose text parses to it: a path that starts with two slashes, where there is no authority, has `/.`
+  written before it.
 - `Random` throws `RandomError.unavailable` where the system refuses it random bytes, and so a TLS connection fails with
   `entropyUnavailable`, where the program ended with a panic about a hash seed.
 - On Linux and macOS a program that read its terminal and that another program had started stopped for good: `maxon execute`

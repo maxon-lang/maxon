@@ -3,16 +3,27 @@ let HashSeedsCaseDirName = "cli-build-under-three-hash-seeds-and-each-tier"
 // AesUnavailableTail ends the refusal of a compiler under MAXON_HASH_TIER=aes on a host without the instructions (runtime hash).
 let AesUnavailableTail = " is not available on this host: its best hash tier is software\n"
 
-// expectSameUnderHashes builds the program of three modules uncached with the compiler's hash pinned to the first pair and to the
-// second, holds the two builds to the same executable and debug information, and runs what they wrote.
+// keepUnderHashes builds the staged program with extraArguments, with the compiler's hash pinned to the first pair and to the
+// second, and holds the two builds to the same output.
+function keepUnderHashes(mutates builds harness.SameOutputBuilds, staged harness.TreeCase, first harness.HashPair, second harness.HashPair, extraArguments StringArray = StringArray.create(0)) throws TestFailure
+	try expectTheCompilerReadsTheHashSeed(builds, program: "{staged.tree.path}")
+	for pair in [first.clone(), second.clone()] 'pairs'
+		try builds.keep(harness.BuildRun.of(pair.spelling(), workingDir: staged.root, program: "{staged.tree.path}", overrides: pair.overrides(), extraArguments: extraArguments))
+	end 'pairs'
+	try builds.expectSame()
+end 'keepUnderHashes'
+
+// keepUnderTwoSeeds is keepUnderHashes of a build with targetOption, under two seeds on the software tier.
+function keepUnderTwoSeeds(mutates builds harness.SameOutputBuilds, staged harness.TreeCase, targetOption String) throws TestFailure
+	try keepUnderHashes(builds, staged: staged, first: harness.HashPair.make(harness.PinnedHashSeed, tier: harness.HashTierSoftware), second: harness.HashPair.make(SeedB, tier: harness.HashTierSoftware), extraArguments: [targetOption.clone()])
+end 'keepUnderTwoSeeds'
+
+// expectSameUnderHashes holds uncached builds of the program of three modules under the two pairs to the same executable and
+// debug information, and runs what they wrote.
 function expectSameUnderHashes(caseDirName String, first harness.HashPair, second harness.HashPair) throws TestFailure
 	let staged = harness.TreeCase.staged(caseDirName, files: modulesProgramFiles())
 	var builds = harness.SameOutputBuilds.uncached(staged.root)
-	try expectTheCompilerReadsTheHashSeed(builds, program: "{staged.tree.path}")
-	for pair in [first.clone(), second.clone()] 'pairs'
-		try builds.keep(harness.BuildRun.of(pair.spelling(), workingDir: staged.root, program: "{staged.tree.path}", overrides: pair.overrides()))
-	end 'pairs'
-	try builds.expectSame()
+	try keepUnderHashes(builds, staged: staged, first: first, second: second)
 	try expectModulesProgramRuns(builds.output, staged: staged.root, what: "the program built under {second.spelling()}")
 	staged.discard()
 end 'expectSameUnderHashes'
@@ -30,3 +41,19 @@ test 'a program that hashes, built under a third hash seed on each hash tier, wr
 	end 'noAes'
 	try expectSameUnderHashes("{HashSeedsCaseDirName}-tiers", first: harness.HashPair.make(SeedC, tier: harness.HashTierSoftware), second: aes)
 end 'a program that hashes, built under a third hash seed on each hash tier, writes the same executable and debug information and runs'
+
+test 'a program built for arm64-linux under two hash seeds of the compiler writes the same executable and debug information'
+	let staged = harness.TreeCase.staged("{HashSeedsCaseDirName}-arm64-linux", files: modulesProgramFiles())
+	var builds = harness.SameOutputBuilds.uncached(staged.root)
+	try keepUnderTwoSeeds(builds, staged: staged, targetOption: "--target=arm64-linux")
+	staged.discard()
+end 'a program built for arm64-linux under two hash seeds of the compiler writes the same executable and debug information'
+
+test 'a program built for wasm32-wasi under two hash seeds of the compiler writes the same component'
+	let staged = harness.TreeCase.staged("{HashSeedsCaseDirName}-wasm32-wasi", files: modulesProgramFiles())
+	let output = staged.root.join("{harness.OutputFileStem}{WasmSuffix}")
+	var builds = harness.SameOutputBuilds.uncachedComponent(staged.root, output: output)
+	try keepUnderTwoSeeds(builds, staged: staged, targetOption: WasmTargetOption)
+	try expectComponentAt(output, said: "the build was given {WasmTargetOption}")
+	staged.discard()
+end 'a program built for wasm32-wasi under two hash seeds of the compiler writes the same component'

@@ -467,7 +467,8 @@ while the program is its parent, and not once its parent has ended.
 
 Every program a run starts is handed the run's drawn `MAXON_HASH_SEED` and its `MAXON_HASH_TIER`, the build with
 `--sanitize` of a case included, unless the run or the case names one. The report of a case that fails after its program has run ends with the pair the program ran under (a compile failure has
-run nothing and names none; [`maxon spec-test`](CLI_REFERENCE.md#commands)). The report of a wrong exit code, a crash or a timeout shows each
+run nothing and names none; [`maxon spec-test`](CLI_REFERENCE.md#commands)), and its record goes on with a `rerun:`
+line that runs the case again under that pair. The report of a wrong exit code, a crash or a timeout shows each
 stream, and of a long one its first 20 lines and its last 20, each part at most 2000 bytes, with `...` between them. A case whose output follows a hash, such as a map's
 iteration order, differs from run to run; a case whose subject is one seed or one tier pins it with
 `<!-- env: MAXON_HASH_SEED=<16 hex digits> -->` or `<!-- env: MAXON_HASH_TIER=<tier> -->`.

@@ -15,7 +15,7 @@ HTTP/1.1 client for making HTTP requests over TCP connections.
 - `HttpClient` — stateless HTTP client with static methods for making requests
 - `HttpRequest` — represents an HTTP request with method, URL, headers, body
 - `HttpResponse` — represents an HTTP response with status code, headers, body
-- `HttpHeaders` — case-insensitive header map
+- `HttpHeaders` — a head's fields by name, without regard to case; `set` refuses a name or a value that would end its line
 - `HttpMethod` — enum of HTTP methods (get, post, put, delete, head, patch)
 - `HttpError` — error union for HTTP operations: `invalidUrl`, `connectFailed`, `sendFailed`, `recvFailed`,
   `invalidResponse`, `unsupportedScheme`, `timedOut`, `bodyTooLarge`, and `tlsFailed(error TlsError)` for a TLS
@@ -39,7 +39,7 @@ end 'fetchData'
 ```text
 function postData() returns ExitCode throws HttpError
   var request = try HttpRequest.create(HttpMethod.post, url: "http://httpbin.org/post")
-  request.setHeader("content-type", value: "application/json")
+  try request.setHeader("content-type", value: "application/json") otherwise return 1
   request.setBody("hello=world")
   let response = try HttpClient.send(request)
   print(response.statusCode().number())
@@ -158,7 +158,7 @@ end 'connectionLines'
 function main() returns ExitCode
 	let plain = try HttpRequest.create(HttpMethod.get, url: "http://example.com/") otherwise return 1
 	var chosen = try HttpRequest.create(HttpMethod.get, url: "http://example.com/") otherwise return 2
-	chosen.setHeader("Connection", value: "keep-alive")
+	try chosen.setHeader("Connection", value: "keep-alive") otherwise panic("the choice is a field a head may carry")
 	print("default={connectionLines(plain)} chosen={connectionLines(chosen)}\n")
 	return 0
 end 'main'
@@ -338,7 +338,7 @@ end 'answerAndHold'
 
 function fetch(port NetworkPort, method HttpMethod) returns String
 	var request = try HttpRequest.create(method, url: "http://127.0.0.1:{port}/") otherwise return "bad-url"
-	request.setHeader("Connection", value: "keep-alive")
+	try request.setHeader("Connection", value: "keep-alive") otherwise panic("the choice is a field a head may carry")
 	let response = try HttpClient.send(request) otherwise (e) 'failed'
 		return e.name
 	end 'failed'
@@ -621,8 +621,8 @@ close-delimited-at-the-cap=[0123456789] peer=answered
 <!-- procs: 1 -->
 **A `Transfer-Encoding: chunked` BODY IS DECODED, AND IT ENDS AT THE LAST CHUNK.** Each chunk is a hex size, any
 extensions after a `;` ignored, the data and a CRLF; a zero size ends the body, and the trailer fields after it
-are read and discarded. `Transfer-Encoding` overrides a `Content-Length` sent beside it (RFC 9112 section 6.3),
-so the length says nothing about the body. The peer holds the connection open after a kept-alive answer until the
+are read and discarded. A `Content-Length` sent beside it gives the body two ends, and is an invalid response (RFC 9112
+section 6.3). The peer holds the connection open after a kept-alive answer until the
 client leaves, with no deadline of its own, so a client that read to the close would wait for a peer that waits for
 it, until its own deadline ended the exchange with `timedOut`; a size that is not hex is an invalid response, and the
 client leaves at once.
@@ -657,7 +657,7 @@ end 'answer'
 
 function fetch(port NetworkPort) returns String
 	var request = try HttpRequest.create(HttpMethod.get, url: "http://127.0.0.1:{port}/") otherwise return "bad-url"
-	request.setHeader("Connection", value: "keep-alive")
+	try request.setHeader("Connection", value: "keep-alive") otherwise panic("the choice is a field a head may carry")
 	let response = try HttpClient.send(request) otherwise (e) 'failed'
 		return e.name
 	end 'failed'
@@ -693,7 +693,7 @@ end 'main'
 ```
 ```stdout
 chunked=200 [hello world] peer=closed
-chunked-with-length=200 [hello world] peer=closed
+chunked-with-length=invalidResponse peer=closed
 chunked-kept-alive=200 [hello world] peer=connectionClosed
 chunked-with-an-empty-element=200 [hello world] peer=connectionClosed
 bad-size=invalidResponse peer=connectionClosed
@@ -806,8 +806,8 @@ function exchangeOver(mutates listener TcpListener) returns ExitCode
 		peer.cancel()
 		return 2
 	end 'cancelled16'
-	request.setHeader("Connection", value: "Upgrade")
-	request.setHeader("Upgrade", value: "websocket")
+	try request.setHeader("Connection", value: "Upgrade") otherwise panic("the choice is a field a head may carry")
+	try request.setHeader("Upgrade", value: "websocket") otherwise panic("the protocol is a field a head may carry")
 	let outcome = try HttpClient.send(request) otherwise (e) 'refused'
 		print("client={e.name} peer={await peer}\n")
 		return 0
@@ -896,7 +896,7 @@ client=invalidResponse peer=stoppedEarly=true
 ```maxon
 function finalResponseOf(head String) returns HttpResponse throws HttpError
 	match try httpResponseStatusOf(head) 'status'
-		final(response) then return response.clone()
+		final(response, _) then return response.clone()
 		interim then throw HttpError.invalidResponse
 	end 'status'
 end 'finalResponseOf'
@@ -924,6 +924,338 @@ length=2
 ```
 ```exitcode
 0
+```
+
+<!-- test: http-client.a-head-of-the-same-fields-is-the-same-bytes -->
+<!-- tier: stdlib/net/http -->
+A head's fields are written in name order, whatever order they were set in: a request's after `Host`, which leads them,
+and the fields the client states itself, and a response's after those its head states. Names are ordered without regard
+to case. The program builds a request and a response with their fields set in one order and in the reverse, and prints
+one of each with each CRLF written out.
+```maxon
+typealias Names = Array with String
+
+function requestHead(names Names) returns String
+	var request = try HttpRequest.create(HttpMethod.get, url: "http://example.com/") otherwise panic("the URL is one")
+	request.setBody("hi")
+	for name in names 'eachName'
+		var lowered = name.clone()
+		lowered = lowered.toLower()
+		try request.setHeader(name, value: "of-{lowered}") otherwise panic("the name is a field a head may carry")
+	end 'eachName'
+	let target = try httpConnectTargetOf(request.url()) otherwise panic("the target is one")
+	return httpBuildRequest(request, target: target)
+end 'requestHead'
+
+function responseHead(names Names) returns String
+	var headers = HttpHeaders.create()
+	for name in names 'eachName'
+		var lowered = name.clone()
+		lowered = lowered.toLower()
+		try headers.set(name, value: "of-{lowered}") otherwise panic("the name is a field a head may carry")
+	end 'eachName'
+	let response = HttpResponse.create(StatusCode.ok, reasonPhrase: "OK", responseHeaders: headers, responseBody: "hi")
+	return try httpBuildResponseHead(response) otherwise panic("the response is sendable")
+end 'responseHead'
+
+function reversed(names Names) returns Names
+	var back = Names.create(0)
+	for name in names 'eachName'
+		back.insert(0, value: name.clone())
+	end 'eachName'
+	return back
+end 'reversed'
+
+function shown(head String) returns String
+	return head.replace("\r\n", with: "\\r\\n\n")
+end 'shown'
+
+function main() returns ExitCode
+	let requestNames = Names from ["X-Beta", "Accept", "x-alpha", "User-Agent", "Host", "X-Alpha-2"]
+	let request = requestHead(requestNames)
+	print("request heads are the same bytes: {request == requestHead(reversed(requestNames))}\n")
+	print(shown(request))
+	print("\n")
+	let responseNames = Names from ["Vary", "x-kind", "Content-Type", "Set-Cookie", "ETag", "X-Kin"]
+	let response = responseHead(responseNames)
+	print("response heads are the same bytes: {response == responseHead(reversed(responseNames))}\n")
+	print(shown(response))
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+request heads are the same bytes: true
+GET / HTTP/1.1\r\n
+Host: of-host\r\n
+Connection: close\r\n
+Content-Length: 2\r\n
+Accept: of-accept\r\n
+User-Agent: of-user-agent\r\n
+x-alpha: of-x-alpha\r\n
+X-Alpha-2: of-x-alpha-2\r\n
+X-Beta: of-x-beta\r\n
+\r\n
+hi
+response heads are the same bytes: true
+HTTP/1.1 200 OK\r\n
+Content-Length: 2\r\n
+Connection: close\r\n
+Content-Type: of-content-type\r\n
+ETag: of-etag\r\n
+Set-Cookie: of-set-cookie\r\n
+Vary: of-vary\r\n
+X-Kin: of-x-kin\r\n
+x-kind: of-x-kind\r\n
+\r\n
+```
+
+<!-- test: http-client.a-field-or-a-url-that-would-end-its-line-is-refused -->
+`HttpHeaders.set` and `HttpRequest.setHeader` refuse a name that is no token and a value that holds a control byte but a
+tab, and `HttpRequest.create` refuses a URL whose path or query holds a byte a request's target cannot: a space, a control
+byte or one that is not ASCII. So nothing a program gives ends a line of a head early. A colon or a tab in a value is the
+value's own. A `Host` is a host and an optional port alone, by the rule `HttpServer` reads one by.
+```maxon
+function refusalOfSet(name String, value String) returns String
+	var headers = HttpHeaders.create()
+	try headers.set(name, value: value) otherwise (e) 'refused'
+		return e.name
+	end 'refused'
+	return "set"
+end 'refusalOfSet'
+
+function refusalOfSetHeader(name String, value String) returns String
+	var request = try HttpRequest.create(HttpMethod.get, url: "http://example.com/") otherwise panic("the URL is one")
+	try request.setHeader(name, value: value) otherwise (e) 'refused'
+		return e.name
+	end 'refused'
+	return "set"
+end 'refusalOfSetHeader'
+
+function refusalOfUrl(url String) returns String
+	let request = try HttpRequest.create(HttpMethod.get, url: url) otherwise (e) 'refused'
+		return e.name
+	end 'refused'
+	return "made, path {request.url().path}"
+end 'refusalOfUrl'
+
+function shown(text String) returns String
+	return text.replace("\r", with: "\\r").replace("\n", with: "\\n").replace("\t", with: "\\t").replace("\x00", with: "\\0").replace("\x7f", with: "\\x7f")
+end 'shown'
+
+typealias Field = (String, String)
+
+typealias Fields = Array with Field
+
+function main() returns ExitCode
+	let fields = Fields from [("X-A", "1\r\nb"), ("X-A", "1\nb"), ("X-A", "1\rb"), ("X-A", "a\x00b"), ("X-A\r\nX-B", "1"), ("Content-Length: 0", "1"), ("X A", "1"), ("", "1"), ("X-A", "a: b\tc"), ("Host", "h:81"), ("host", "h, i"), ("Host", "u@h"), ("Host", "h/p"), ("Host", "")]
+	for (name, value) in fields 'eachField'
+		print("[{shown(name)}] [{shown(value)}] {refusalOfSet(name, value: value)} {refusalOfSetHeader(name, value: value)}\n")
+	end 'eachField'
+	for url in ["http://h/a\r\nb", "http://h/a b", "http://h/?q=1\nx", "http://h/a?q=\x7f", "http://h/\u00e9", "http://h/%0d%0a?q=%20"] 'eachUrl'
+		print("[{shown(url)}] {refusalOfUrl(url)}\n")
+	end 'eachUrl'
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+[X-A] [1\r\nb] invalidValue invalidValue
+[X-A] [1\nb] invalidValue invalidValue
+[X-A] [1\rb] invalidValue invalidValue
+[X-A] [a\0b] invalidValue invalidValue
+[X-A\r\nX-B] [1] invalidName invalidName
+[Content-Length: 0] [1] invalidName invalidName
+[X A] [1] invalidName invalidName
+[] [1] invalidName invalidName
+[X-A] [a: b\tc] set set
+[Host] [h:81] set set
+[host] [h, i] invalidValue invalidValue
+[Host] [u@h] invalidValue invalidValue
+[Host] [h/p] invalidValue invalidValue
+[Host] [] invalidValue invalidValue
+[http://h/a\r\nb] invalidUrl
+[http://h/a b] invalidUrl
+[http://h/?q=1\nx] invalidUrl
+[http://h/a?q=\x7f] invalidUrl
+[http://h/é] invalidUrl
+[http://h/%0d%0a?q=%20] made, path /%0d%0a
+```
+
+<!-- test: http-client.a-head-states-its-length-once -->
+<!-- tier: stdlib/net/http -->
+A field is one by its name in any case, so a caller's `Content-Length`, `Connection` or `Transfer-Encoding` never stands
+beside the head's own statement: a length or a coding the caller gives is left out, a request's `Connection` takes the
+place of the client's, and a response states its own. `names` lists what is held, and `remove` takes a field by any
+spelling. A response read with two `Set-Cookie` lines gives them joined by a line feed, which `set` refuses, and sends
+each on a line of its own.
+```maxon
+typealias Field = (String, String)
+
+typealias Fields = Array with Field
+
+function responseOf(head String) returns HttpResponse throws HttpError
+	match try httpResponseStatusOf(head) 'status'
+		final(response, _) then return response.clone()
+		interim then throw HttpError.invalidResponse
+	end 'status'
+end 'responseOf'
+
+function shown(head String) returns String
+	return head.replace("\r\n", with: "\\r\\n\n")
+end 'shown'
+
+function main() returns ExitCode
+	let fields = Fields from [("content-length", "0"), ("Content-Length", "7"), ("CONNECTION", "keep-alive"), ("Transfer-Encoding", "chunked"), ("X-Kept", "1"), ("x-gone", "2")]
+	var headers = HttpHeaders.create()
+	var request = try HttpRequest.create(HttpMethod.post, url: "http://example.com/") otherwise panic("the URL is one")
+	request.setBody("hi")
+	for (name, value) in fields 'eachField'
+		try headers.set(name, value: value) otherwise panic("a field a head may carry")
+		try request.setHeader(name, value: value) otherwise panic("a field a head may carry")
+	end 'eachField'
+	print("names: {headers.names().joined(separator: ", ")}\n")
+	print("has Content-LENGTH: {headers.has("Content-LENGTH")}, removed X-Gone: {headers.remove("X-Gone")}, again: {headers.remove("x-gone")}\n")
+	let response = HttpResponse.create(StatusCode.ok, reasonPhrase: "OK", responseHeaders: headers, responseBody: "hello")
+	print(shown(try httpBuildResponseHead(response) otherwise panic("the response is sendable")))
+	let target = try httpConnectTargetOf(request.url()) otherwise panic("the target is one")
+	print(shown(httpBuildRequest(request, target: target)))
+	print("\n")
+	let read = try responseOf("HTTP/1.1 200 OK\r\nSet-Cookie: a=1\r\nSet-Cookie: b=2\r\n\r\n") otherwise panic("a response")
+	let cookies = try read.header("set-cookie") otherwise panic("it has cookies")
+	var again = HttpHeaders.create()
+	try again.set("set-cookie", value: cookies) otherwise (e) 'refused'
+		print("set of the joined cookies: {e.name}\n")
+	end 'refused'
+	print(shown(try httpBuildResponseHead(read) otherwise panic("the response read is sendable")))
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+names: connection, content-length, transfer-encoding, x-gone, x-kept
+has Content-LENGTH: true, removed X-Gone: true, again: false
+HTTP/1.1 200 OK\r\n
+Content-Length: 5\r\n
+Connection: close\r\n
+X-Kept: 1\r\n
+\r\n
+POST / HTTP/1.1\r\n
+Host: example.com\r\n
+Content-Length: 2\r\n
+Connection: keep-alive\r\n
+x-gone: 2\r\n
+X-Kept: 1\r\n
+\r\n
+hi
+set of the joined cookies: invalidValue
+HTTP/1.1 200 OK\r\n
+Content-Length: 0\r\n
+Connection: close\r\n
+Set-Cookie: a=1\r\n
+Set-Cookie: b=2\r\n
+\r\n
+```
+
+<!-- test: http-client.a-response-with-two-readings-is-refused -->
+<!-- procs: 1 -->
+A response is read by the rules the server reads a request by, so no two readers take its fields or its end two ways: a
+status line that is not HTTP/1.x's or whose reason holds a control byte, a `Content-Length` beside a `Transfer-Encoding`,
+two lengths that differ or a list of them, a coding other than one `chunked`, `chunked` in HTTP/1.0, a line that ends in a
+bare CR or LF, and a chunk's extension or a trailer outside its grammar are each `invalidResponse` (RFC 9112 §2.2, §4, §6.1,
+§6.3, §7.1). A length sent twice with one value, a folded field line and a missing reason have one reading, and are read.
+```maxon
+let RequestBytes = 4096
+
+let Ok = "HTTP/1.1 200 OK\r\n"
+
+let Chunked = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
+
+function answer(mutates listener TcpListener, reply String)
+	var conn = try listener.accept() otherwise panic("the client connects")
+	_ = try conn.readSome(RequestBytes) otherwise panic("the client sends its request")
+	_ = try conn.send(reply) otherwise 0
+	try conn.close() otherwise ignore
+end 'answer'
+
+function reading(mutates listener TcpListener, reply String) returns String
+	let port = listener.port()
+	let peer = async answer(listener, reply: reply)
+	let response = try HttpClient.get("http://127.0.0.1:{port}/") otherwise (e) 'refused'
+		await peer
+		return e.name
+	end 'refused'
+	await peer
+	return "{response.statusCode().number()} [{response.reason()}] [{response.body()}]"
+end 'reading'
+
+typealias Reply = (String, String)
+
+typealias Replies = Array with Reply
+
+function main() returns ExitCode
+	var listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise return 1
+	let replies = Replies from [
+		("another protocol", "ICY 200 OK\r\nContent-Length: 2\r\n\r\nhi"),
+		("another major version", "HTTP/2.0 200 OK\r\nContent-Length: 2\r\n\r\nhi"),
+		("no reason", "HTTP/1.1 200\r\nContent-Length: 2\r\n\r\nhi"),
+		("a bare LF in the reason", "HTTP/1.1 200 a\nb\r\nContent-Length: 2\r\n\r\nhi"),
+		("one length twice", "{Ok}Content-Length: 2\r\nContent-Length: 2\r\n\r\nhi"),
+		("two lengths", "{Ok}Content-Length: 2\r\nContent-Length: 1\r\n\r\nhi"),
+		("a list of lengths", "{Ok}Content-Length: 2, 2\r\n\r\nhi"),
+		("a length and a coding", "{Ok}Content-Length: 1\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nhi\r\n0\r\n\r\n"),
+		("an unknown coding", "{Ok}Transfer-Encoding: gzip\r\n\r\nhi"),
+		("an unknown coding, then chunked", "{Ok}Transfer-Encoding: gzip, chunked\r\n\r\n2\r\nhi\r\n0\r\n\r\n"),
+		("chunked, then an unknown coding", "{Ok}Transfer-Encoding: chunked, gzip\r\n\r\n2\r\nhi\r\n0\r\n\r\n"),
+		("chunked twice", "{Ok}Transfer-Encoding: chunked\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nhi\r\n0\r\n\r\n"),
+		("chunked in HTTP/1.0", "HTTP/1.0 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nhi\r\n0\r\n\r\n"),
+		("a bare LF in a field", "{Ok}X-A: 1\nX-B: 2\r\nContent-Length: 2\r\n\r\nhi"),
+		("a fold", "{Ok}X-A: 1\r\n 2\r\nContent-Length: 2\r\n\r\nhi"),
+		("a fold in a length", "{Ok}Content-Length: 2\r\n 2\r\n\r\nhi"),
+		("a bare LF in an extension", "{Chunked}2;a\nb\r\nhi\r\n0\r\n\r\n"),
+		("an extension with no name", "{Chunked}2;=b\r\nhi\r\n0\r\n\r\n"),
+		("a trailer", "{Chunked}2\r\nhi\r\n0\r\nX-T: 1\r\n\r\n"),
+		("a trailer with no colon", "{Chunked}2\r\nhi\r\n0\r\nX-T\r\n\r\n"),
+		("a bare LF in a trailer", "{Chunked}2\r\nhi\r\n0\r\nX-T: 1\n\r\n\r\n")
+	]
+	for (name, reply) in replies 'eachReply'
+		print("{name}: {reading(listener, reply: reply)}\n")
+	end 'eachReply'
+	try listener.close() otherwise ignore
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+another protocol: invalidResponse
+another major version: invalidResponse
+no reason: 200 [] [hi]
+a bare LF in the reason: invalidResponse
+one length twice: 200 [OK] [hi]
+two lengths: invalidResponse
+a list of lengths: invalidResponse
+a length and a coding: invalidResponse
+an unknown coding: invalidResponse
+an unknown coding, then chunked: invalidResponse
+chunked, then an unknown coding: invalidResponse
+chunked twice: invalidResponse
+chunked in HTTP/1.0: invalidResponse
+a bare LF in a field: invalidResponse
+a fold: 200 [OK] [hi]
+a fold in a length: invalidResponse
+a bare LF in an extension: invalidResponse
+an extension with no name: invalidResponse
+a trailer: 200 [OK] [hi]
+a trailer with no colon: invalidResponse
+a bare LF in a trailer: invalidResponse
 ```
 
 <!-- test: http-client.conflicting-repeated-singleton-headers-are-refused -->
@@ -960,7 +1292,7 @@ length-conflicting=refused 400
 ```maxon
 function finalResponseOf(head String) returns HttpResponse throws HttpError
 	match try httpResponseStatusOf(head) 'status'
-		final(response) then return response.clone()
+		final(response, _) then return response.clone()
 		interim then throw HttpError.invalidResponse
 	end 'status'
 end 'finalResponseOf'

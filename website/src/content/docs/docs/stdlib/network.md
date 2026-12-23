@@ -621,13 +621,14 @@ out the port when it is the default of the URL's scheme, 80 for `http` and 443 f
 URL (`http://[::1]:8080/`) is connected to, and verified against a certificate, as the bare address `::1`, and
 `Host` carries it bracketed: `Host: [::1]:8080`.
 
-A response body is framed by `Transfer-Encoding` when the response has one: a final `chunked` coding is
-decoded (a chunk extension after `;` is ignored, and the trailer section is discarded), and any other coding
-is read until the server closes the connection. Without `Transfer-Encoding` the body is `Content-Length`
-bytes, or is read until the close when that is absent too. A response to `HEAD`, and a `204` or `304`,
+A response body is `Content-Length` bytes, or a `Transfer-Encoding: chunked` one, which is decoded (a chunk
+extension after `;` is ignored, and the trailer section is discarded), or is read until the server closes the
+connection where the response has neither. A response to `HEAD`, and a `204` or `304`,
 ends at its head. Interim `1xx` responses before the final one are skipped, at most 8 of them.
 `HttpError.invalidResponse` is thrown for a `101 Switching Protocols`, a response head over 64 KiB, a body over 1 TiB
-(`HttpLargestBodyBytes`), and a connection that closes before the body is complete.
+(`HttpLargestBodyBytes`), a connection that closes before the body is complete, and a response that two readers could
+end at two places: one with both a `Content-Length` and a `Transfer-Encoding`, two lengths that differ, a coding other
+than one `chunked`, `chunked` in HTTP/1.0, a status line that is not HTTP/1.x's, or a chunk line or trailer that is malformed.
 
 Every exchange has a deadline: `HttpClientLimits.timeoutMs`, 30000 by default, covers the whole exchange from
 connect to the last body byte, and throws `HttpError.timedOut` when it passes. A body longer than
@@ -635,7 +636,9 @@ connect to the last body byte, and throws `HttpError.timedOut` when it passes. A
 `HttpBodyCap.unbounded`.
 
 Limitations: a URL whose scheme is neither `http` nor `https` throws `HttpError.unsupportedScheme` before any
-connection is attempted. A 3xx is returned as is, across `http` and `https` too, and the whole response is held in
+connection is attempted. A 3xx is returned as is, across `http` and `https` too, so a request's `Authorization`, `Cookie`
+and `Host` go only to the server its own URL names; a program that follows a `Location` makes a new request and chooses
+which of them it carries. A user name and password in a URL are not sent: set `Authorization`. The whole response is held in
 memory. The URL's port defaults to 80 for `http` and 443 for `https`. Every request is its own connection, over
 TLS as over TCP.
 
@@ -729,8 +732,8 @@ end 'fetch'
 
 | Member | Returns | Description |
 |--------|---------|-------------|
-| `HttpRequest.create(method HttpMethod, url String)` | `HttpRequest` | Throws `HttpError.invalidUrl`. |
-| `setHeader(name String, value String)` | — | Set a header. |
+| `HttpRequest.create(method HttpMethod, url String)` | `HttpRequest` | Throws `HttpError.invalidUrl` where the URL does not parse, or its path or query holds a byte a request's target cannot: a space, a control byte, or one that is not ASCII. Write such a byte percent-encoded. |
+| `setHeader(name String, value String)` | — | Set a header, as `HttpHeaders.set` does: throws `HttpFieldError`. |
 | `setBody(body String)` | — | Set the body. |
 | `method()` | `HttpMethod` | |
 | `url()` | `URL` | |
@@ -750,17 +753,17 @@ end 'fetch'
 
 ### HttpHeaders
 
-A case-insensitive header map; names are stored lowercased. The underlying map is the public `headers`
-field.
+The fields of a head, in name order, a value to a name. A name is one in any case, and no name or value that `set` takes
+can end its line or its head.
 
 | Member | Returns | Description |
 |--------|---------|-------------|
-| `HttpHeaders.create()` | `HttpHeaders` | An empty map. |
-| `set(name String, value String)` | — | Set a header. |
-| `get(name String)` | `String` | Throws `HttpError` when absent. |
+| `HttpHeaders.create()` | `HttpHeaders` | No fields. |
+| `set(name String, value String)` | — | Set a field, replacing the one of its name in any case. Throws `HttpFieldError`: `invalidName` where the name is no token (RFC 9110 section 5.1), `invalidValue` where the value holds a control byte other than a tab, or where a `Host` is not a host and an optional port. |
+| `get(name String)` | `String` | The field's value; those of a field that came on several lines joined by `, `, and `Set-Cookie`'s by a line feed. Throws `HttpError` when absent. |
 | `has(name String)` | `bool` | Presence test. |
-| `CaseInsensitiveHeaders` | — | The type of the `headers` field: `Map with String, String`. |
-| `headers` | `CaseInsensitiveHeaders` | The map itself, keyed by lowercased name. |
+| `remove(name String)` | `bool` | Remove the field; true when there was one. |
+| `names()` | `StringArray` | The names of the fields, in lower case and in name order. |
 
 ```maxon
 function serveOnce(mutates listener TcpListener)
@@ -826,7 +829,7 @@ end 'HttpError'
 
 | Case | Meaning |
 |------|---------|
-| `invalidUrl` | The URL does not parse, or has no host. |
+| `invalidUrl` | The URL does not parse, has no host, or holds a byte that a request's head cannot. |
 | `unsupportedScheme` | The URL's scheme is neither `http` nor `https`. |
 | `connectFailed` | The connection could not be made: the host did not resolve, or the connection was refused. |
 | `sendFailed` | The request could not be sent: the peer closed the connection or the transport failed. |
@@ -912,8 +915,13 @@ A request with more than one `Host` line is malformed.
 A response line that opens with a space or tab continues the header above it (obsolete line folding), and
 `HttpClient` joins the two with one space. In a request that line is malformed.
 
-A `Host` header set with `HttpRequest.setHeader` is sent as set: the URL's authority supplies `Host` only
-when the caller set none.
+A `Host` header set with `HttpRequest.setHeader` is sent as set, and is a host and an optional port alone: the URL's
+authority supplies `Host` only when the caller set none.
+
+A request's `Host` line leads its head, and the fields the client states itself follow it. The caller's other fields
+are written in name order, by the names' bytes without regard to case, whatever order they were set in; so are a
+response's, after those its head states. A head states its body's length itself, so a caller's `Content-Length` and
+`Transfer-Encoding` are left out of it: give the body as it is, unframed.
 
 ## HttpServer
 
@@ -1033,7 +1041,8 @@ a client presented, from [`exchange.security()`](#httpexchange).
 A request line is `METHOD target HTTP/x.y`. An unknown method is 501, a version other than 1 is 505, and an expectation other
 than `100-continue` is 417; `Expect: 100-continue` is answered `100 Continue` once the server would wait for the body, and not
 where any of it came with the head, however the reads split what came. The target is handed to
-the handler as it was sent, in `exchange.request.target()`; an absolute-form target and the `Host` are each handed as sent.
+the handler as it was sent, in `exchange.request.target()`. An absolute-form target (`http://example.com/a`) names the request's
+host itself (RFC 9112 section 3.2.2): the value of the head's `Host` is then the target's authority, whatever `Host` came.
 Up to four empty lines ahead of the request line are skipped. Header lines follow [Header parsing](#header-parsing).
 
 HTTP/1.1 requires exactly one `Host` field. HTTP/1.0 permits it to be absent. The value must contain a nonempty
@@ -1054,7 +1063,7 @@ A request's head, over its bytes: the handler reads it from `exchange.request`.
 | `expectsContinue` | `bool` | Whether the request asked to be told to send its body. |
 | `target()` | `String` | The request target, as it was sent. |
 | `fieldCount()`, `fieldName(at)`, `fieldValue(at)` | `Count`, `HttpFieldName`, `HttpFieldValue` | The field lines in the order they came, walked with `for i in 0 upto head.fieldCount()`; nothing is allocated until a name or value is asked for. |
-| `field(name HttpFieldName)` | `FieldLookup` | `found(value)`, the values of its lines joined by `, `, or `absent`. The name is matched without regard to case. |
+| `field(name HttpFieldName)` | `FieldLookup` | `found(value)`, the values of its lines joined by `, `, or `absent`. The name is matched without regard to case. `Host` is the authority of an absolute-form target. |
 | `hasField(name HttpFieldName)` | `bool` | Whether the head has a field of that name; allocates nothing. |
 
 ### BodyFraming
@@ -1120,7 +1129,7 @@ throws nothing.
 | `respond(consumes self, answer HttpAnswer)` | `HttpAnswered` | Answer with `answer`: its status, with the status's reason, its fields and its body. The connection states the body's length and whether the connection is kept. A body on a status that has none (204, 304) is left out, as the answer to a `HEAD` leaves out every body. |
 | `respondWith(consumes self, code StatusCode, body String, contentType HttpFieldValue)` | `HttpAnswered` | Answer with `code`, its reason phrase and `body` of the type `contentType`. |
 | `fail(consumes self, code StatusCode)` | `HttpAnswered` | Answer with `code` and no body: `return exchange.fail(StatusCode.internalServerError)`. |
-| `respondFile(consumes self, consumes opened FileStreamReader, contentType HttpFieldValue)` | `HttpAnswered` | Answer 200 with the rest of an open file, sent by the system's file send, its length read from the open file. The file is closed within the call. |
+| `respondFile(consumes self, consumes opened FileStreamReader, contentType HttpFieldValue)` | `HttpAnswered` | Answer 200 with the rest of an open file, sent by the system's file send, its length read from the open file. Exactly that many bytes are sent, whatever becomes of the file meanwhile: of one that grows no more goes, and one that has become shorter ends the connection after what it had. A file whose size the system gives as 0, as those of Linux's `/proc`, is answered with an empty body. The file is closed within the call. |
 | `abandon(consumes self)` | `HttpAnswered` | Close the connection with no answer. |
 | `respondLater(consumes self)` | `(HttpResponder, HttpAnswered)` | Defer the answer: the handler returns the `HttpAnswered`, and whoever holds the `HttpResponder` answers later. The connection reads nothing more until then. |
 
@@ -1153,12 +1162,13 @@ A server's answer to a request: a final status, its fields and its body. Its rea
 
 ### HttpFields
 
-The fields of an answer, in the order they were added, each sent as one line.
+The fields of an answer, each sent as one line, in name order (by the names' bytes, without regard to case), those of
+one name in the order they were added.
 
 | Member | Returns | Throws | Description |
 |--------|---------|--------|-------------|
 | `HttpFields.create()` | `HttpFields` | — | No fields. |
-| `add(mutates self, name HttpFieldName, value HttpFieldValue)` | — | `HttpFieldError` | Add a field after those added before it; `statedByTheConnection` for `Content-Length`, `Connection`, `Transfer-Encoding` and `Date`, which the connection states as the answer, its keep-alive and its clock say. |
+| `add(mutates self, name HttpFieldName, value HttpFieldValue)` | — | `HttpFieldError` | Add a field, after those of its name added before it; `statedByTheConnection` for `Content-Length`, `Connection`, `Transfer-Encoding` and `Date`, which the connection states as the answer, its keep-alive and its clock say. |
 
 ### HttpFieldError
 
@@ -1175,12 +1185,12 @@ end 'HttpFieldError'
 | Case | Meaning |
 |------|---------|
 | `invalidName` | A field's name holds a byte that is no token's (RFC 9110 section 5.1), or none. |
-| `invalidValue` | A field's value holds a CR, an LF or a NUL, which would end its line or the head (RFC 9110 section 5.5). |
+| `invalidValue` | A field's value holds a control byte other than a tab (RFC 9110 section 5.5), or a `Host` is not a host and an optional port (section 7.2). |
 | `statedByTheConnection` | The field is one the connection states itself: `Content-Length`, `Connection`, `Transfer-Encoding` or `Date`. |
 
 ### HttpFieldName
 
-A field's name (RFC 9110 section 5.1): a common one, or `custom` with its text. It implements `Equatable`, `Hashable` and `InitableFromStringLiteral`, so `HttpFieldName from "X-Made-By"` is the door of a literal, which is not checked. Either door gives the common case for text that spells one in any case, so `HttpFieldName from "content-type"` is `HttpFieldName.contentType`, and a custom name equals another and hashes as it does whatever their case.
+A field's name (RFC 9110 section 5.1): a common one, or `custom` with its text. It implements `Equatable`, `Hashable` and `InitableFromStringLiteral`, so `HttpFieldName from "X-Made-By"` is the door of a literal, which panics where `of` would throw. Either door gives the common case for text that spells one in any case, so `HttpFieldName from "content-type"` is `HttpFieldName.contentType`, and a custom name equals another and hashes as it does whatever their case.
 
 ```maxon fragment
 union HttpFieldName implements Equatable, Hashable, InitableFromStringLiteral
@@ -1227,7 +1237,7 @@ Each common case is the field of its name as RFC 9110 spells it: `accept` is `Ac
 
 ### HttpFieldValue
 
-A field's value (RFC 9110 section 5.5): a common one, the content types each with its usual charset, or `text` with its text. It implements `Equatable`, `Hashable` and `InitableFromStringLiteral`; `HttpFieldValue from "max-age=60"` is the door of a literal, which is not checked, and either door gives the common case for text that is a common value exactly.
+A field's value (RFC 9110 section 5.5): a common one, the content types each with its usual charset, or `text` with its text. It implements `Equatable`, `Hashable` and `InitableFromStringLiteral`; `HttpFieldValue from "max-age=60"` is the door of a literal, which panics where `of` would throw, and either door gives the common case for text that is a common value exactly.
 
 ```maxon fragment
 union HttpFieldValue implements Equatable, Hashable, InitableFromStringLiteral
@@ -1332,7 +1342,7 @@ The head of a response, for a program that serves HTTP over a transport of its o
 
 | Function | Returns | Throws | Description |
 |----------|---------|--------|-------------|
-| `httpBuildResponseHead(response HttpResponse)` | `String` | `HttpServerError` | The head of `response` as it is sent: `HTTP/1.1`, its status and reason, `Content-Length` where the status has a body, `Connection: close`, and its fields, then the empty line. `invalidResponse` where it cannot be sent. |
+| `httpBuildResponseHead(response HttpResponse)` | `String` | `HttpServerError` | The head of `response` as it is sent: `HTTP/1.1`, its status and reason, `Content-Length` where the status has a body, `Connection: close`, and its fields in name order, then the empty line. `invalidResponse` where it cannot be sent. |
 
 ## URL
 
@@ -1342,7 +1352,7 @@ The head of a response, for a program that serves HTTP over a transport of its o
 | Member | Returns | Throws | Description |
 |--------|---------|--------|-------------|
 | `URL.parse(input String)` | `URL` | `URLError` | Parse an absolute URL or a relative reference. |
-| `URL.resolve(base URL, reference String)` | `URL` | `URLError` | Resolve `reference` against `base` (RFC 3986 section 5). |
+| `URL.resolve(base URL, reference String)` | `URL` | `URLError` | Resolve `reference` against `base` (RFC 3986 section 5). The URL is the one its `toString()` parses to: a path that starts with two slashes and has no authority before it, which the text would name, is given `/.` before it (`/.//a`). |
 | `scheme` | `String` | — | A field: `""` for a relative reference. |
 | `path` | `String` | — | A field: always present, possibly empty. |
 | `host()` | `String` | `URLError.fieldNotPresent` | The host with an IP literal's brackets removed: `::1` for `http://[::1]/`, the address a socket connects to. |
@@ -1378,7 +1388,7 @@ end 'URLError'
 | `invalidEncoding` | Malformed percent-encoding, such as `%GG` |
 | `relativeWithoutBase` | `resolve` was given a schemeless base |
 | `fieldNotPresent` | An accessor was called for a component the URL lacks |
-| `invalidPath` | Raised while `HttpServer` reads a request target, for a path that must open with `/` and opens with something else |
+| `invalidPath` | A path that must open with `/` and opens with something else. No call throws it |
 
 ```maxon
 function main() returns ExitCode

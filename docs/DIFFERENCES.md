@@ -259,7 +259,8 @@
   `self.stopNow()`, which maxon does not have, act on the service whose code runs. What a program uses without a service, or
   two services share, is a `type`.
 - **A type is written from a string literal with no interpolation.** `Type from "text"` takes a literal whose text the
-  source states, which the type's `init` takes as valid with no check (`HttpFieldName from "X-Made-By"`); one with an
+  source states, which the type's `init` answers for, stopping the program where the text is not valid
+  (`HttpFieldName from "X-Made-By"`); one with an
   interpolated part (`FilePath from "log-{n}.txt"`) is `E3971` at the literal, where maxon builds the text at run time and
   passes it to `init`. Text made at run time goes through the type's checked constructor (`FilePath.from`,
   `HttpFieldName.of`).
@@ -2964,7 +2965,8 @@
   says whether there is one, compared the same way, and allocates nothing. Framing is strict: a bare CR or LF,
   an obs-fold, whitespace before a colon, a control byte in a value, two Content-Lengths, Content-Length beside
   Transfer-Encoding, an HTTP/1.1 request with no Host, any request with two, a Host that is not a host and an optional port
-  (userinfo, a path, a list, whitespace or an empty value: RFC 9112 §3.2), and a method longer than 34 bytes, which is
+  (userinfo, a path, a list, whitespace or an empty value: RFC 9112 §3.2), an absolute-form target whose authority is not
+  such a host, and a method longer than 34 bytes, which is
   answered as soon as its bytes have come, are each a 400, and so are a transfer coding other than one chunked (another
   coding before or after it, chunked twice) and chunked in HTTP/1.0 (RFC 9112 §6.1); an unknown method is a 501, a version
   other than 1 a 505, an expectation other than 100-continue a 417, a head past its caps
@@ -2998,7 +3000,7 @@
   `runtime/httpdate.maxon`), copied out of the running processor's own Date field, which that processor formats again only on
   its first answer of a new second, from the clock read the answer makes (on Linux a raw `clock_gettime` into a timespec of the reading
   function's frame): no String and no allocation for it, no timer refreshes it and no connection holds one for it. An answer is
-  written into the buffer the connection's `Wire` keeps (`exchange.maxon`, `writeAnswerHead`): its head, of literals, the
+  written into the buffer the connection's `Wire` keeps (`headWriter.maxon`, `writeAnswerHead`): its head, of literals, the
   code's digits and the reason, and its body behind it where that is at most 16 KiB (`MostCopiedBodyBytes`), so it leaves in
   one send from one buffer and writing it makes no String; a longer body is sent from its own bytes behind the head, in one
   vectored send. A connection that closes after an answer lingers first (RFC 9112 §9.6): it shuts its sending and reads and
@@ -3007,15 +3009,17 @@
   is read whole before the handler is called and a refusal from the head closes, so no answer leaves a body unread; the drain
   comes with bodies streamed to the handler. maxon's `accept()`, `HttpServerLimits`, `HttpServeEnd` and accept deadline (`setAcceptDeadline`, ending `serve` as `acceptDeadlinePassed`) are not provided.
 - **The HTTP server's deferred speed-ups** (the vDSO clock read, a byte-view append, further allocation work, `zeroRange` removal) are not made (#435).
+- **An absolute-form target decides a request's host** (RFC 9112 §3.2.2; SMUG-ABSOLUTE-URI-HOST-MISMATCH). The parser makes the
+  target's authority the value of the head's Host line, by moving the line's range to it, so `field`, `hasField` and
+  `fieldValue(i)` give one host, the target's, and the request that has another target pays nothing. The Host that came must
+  still be one and a host, and `target()` is as it was sent. An HTTP/1.0 request with no Host line is given none.
 - **Where RFC 9110 and RFC 9112 say SHOULD or MAY, the server's choices** (the cases Http11Probe and h1spec raised; every
   MUST they test is met and has its test in `tests/run`):
   - A transfer coding other than chunked is a 400, where §6.1 says SHOULD 501 (decided: it is malformed framing first).
   - An unknown method is a 501 (RFC 9110 §9.1, SHOULD), but a method past 34 bytes a 400 (MAL-LONG-METHOD).
   - Up to four empty lines before a request line are skipped (RFC 9112 §2.2: SHOULD ignore at least one; COMP-LEADING-CRLF).
   - A target is handed to the handler as it was sent: a fragment, a backslash and a percent-escape of NUL or CRLF are not
-    refused, and no escape is decoded (RFC9112-3.2-FRAGMENT-IN-TARGET, MAL-URL-BACKSLASH, MAL-URL-PERCENT-NULL, -CRLF). An
-    absolute-form target and the Host are each handed as sent (RFC 9112 §3.2.2 has the target's authority win; the handler
-    reads both; SMUG-ABSOLUTE-URI-HOST-MISMATCH).
+    refused, and no escape is decoded (RFC9112-3.2-FRAGMENT-IN-TARGET, MAL-URL-BACKSLASH, MAL-URL-PERCENT-NULL, -CRLF).
   - A Content-Length with leading zeros is its decimal value (RFC 9110 §8.6 is `1*DIGIT`), and whitespace around any field
     value is not part of it (RFC 9110 §5.5) (SMUG-CL-LEADING-ZEROS, -DOUBLE-ZERO, -LEADING-ZEROS-OCTAL, -TRAILING-SPACE,
     -EXTRA-LEADING-SP, MAL-CL-TAB-BEFORE-VALUE). A field named `Transfer_Encoding` is not Transfer-Encoding, so a request with it
@@ -3037,6 +3041,19 @@
     (COMP-DUPLICATE-CT), Accept (COMP-ACCEPT-NONSENSE), conditional requests (the CAP- cases), Range (MAL-RANGE-OVERLAPPING)
     and cookies (the COOK- cases, which ask an application to echo them). No upgrade is served, so an Upgrade is never a 101
     (WS-UPGRADE-INVALID-VER).
+- **The HTTP client reads a response by the rules the server reads a request by**, where maxon's client is lenient. Each of
+  these is `invalidResponse` (RFC 9112 §2.2, §4, §6.1, §6.3, §7.1): a status line that is not HTTP/1.x's, or whose reason
+  holds a control byte; a `Content-Length` beside a `Transfer-Encoding`; a coding other than one `chunked`, whose bytes the
+  client would hand on still coded; `chunked` in HTTP/1.0; and a chunk extension or a trailer line outside its grammar. Where
+  the client reads what the server refuses, the message still has one reading: a `Content-Length` sent twice with one value is
+  that length, a folded line is joined with a space (§5.2), an empty member of a `Transfer-Encoding` list is passed over
+  (RFC 9110 §5.6.1), a status line may leave out its reason, and up to four empty lines before it are skipped. A response to
+  a HEAD, a 204 and a 304 end at their heads whatever their fields say.
+- **Every line of an HTTP head has one writer** (`stdlib/net/http/headWriter.maxon`), a request's, a response's and an
+  answer's, which takes values only: an `HttpMethod`, an `HttpRequestTarget` (a URL's path and query, visible ASCII), a
+  `StatusCode`, an `HttpFieldName` and an `HttpFieldValue`. The predicate that makes each is the one the parser reads it by.
+  `HttpHeaders` holds the same names and values, so a field is sent spelled as `HttpFieldName` spells it, and a response read
+  with several `Set-Cookie` lines is sent with as many.
 - **A handler answers through a linear exchange and returns the token the answer gives** (`stdlib/net/http/exchange.maxon`).
   The connection calls `admit(head RequestHead) returns HttpAdmission` on the parsed head before checking the body length,
   sending `100 Continue` or reading the body. A handler returns `accepted` or `refused(answer HttpAnswer)`. After sending
@@ -3048,7 +3065,8 @@
   which the connection moves out of its state for the call; each way to answer, `respond(answer)`,
   `respondWith(code, body:, contentType:)`, `fail(code)`, `respondFile(opened, contentType:)` (the rest of an open file, by
   the system's file send, its length stated from the open file's size and position, so the connection is kept, and the file
-  closed within the call) `abandon()` (a close with no answer) and `respondLater()`, consumes it and gives the
+  closed within the call; at most the stated length is sent, on a plain connection and under TLS, and a file that ends short of
+  it breaks the connection, since another program may change the file while it goes) `abandon()` (a close with no answer) and `respondLater()`, consumes it and gives the
   one `HttpAnswered`, linear, which only the library makes, and from which the connection takes the `Wire` back. So
   answering twice is a use after a move (`E3102`), and a handler that does not answer has no value to return: maxon's
   run-time stage checks (`alreadyResponded`), its 500 in the handler's place and its report of an unanswered request are not
@@ -3073,15 +3091,15 @@
   `HttpFieldValue`, a union of the common values (`plainText`, `html`, `css` and `javascript`, each with `charset=utf-8`,
   `json`, `octetStream`, `formUrlEncoded`, `noCache`, `noStore`) and `text(value HttpCustomValue)`. The custom types are
   opaque and have no public constructor: only `of` makes one from run-time text, `HttpFieldName.of(text)` (token bytes only)
-  and `HttpFieldValue.of(text)` (no CR, LF or NUL), which throw `HttpFieldError` where the handler makes the part and can
-  answer otherwise, and `from` from a literal, `HttpFieldName from "X-Made-By"`, which checks nothing and throws nothing.
+  and `HttpFieldValue.of(text)` (no control byte but a tab), which throw `HttpFieldError` where the handler makes the part and can
+  answer otherwise, and `from` from a literal, `HttpFieldName from "X-Made-By"`, which panics where `of` would throw.
   Each has one representation: text that spells a common name in any case is its case (`HttpFieldName from
   "Content-Type"` is `.contentType`), and a value that is a common one exactly is its case, so a part compares by `equals`
   (`Equatable`; `==` of union values is `E3066`, as in maxon) and hashes (`Hashable`), a custom name without regard to
   case, so either is a key of a `Map`. `name()` and `value()` give a common case's literal, which allocates nothing, or the custom text; the head
   writer writes those bytes. A module-level `let` holds a common case (`let Kind = HttpFieldName.contentType`) or a part written
   from a literal (`let MadeBy = HttpFieldName from "X-Made-By"`), which maxon's `from` allows there whatever `init` runs, so
-  a handler names its parts as constants of its module. `HttpFields` keeps its fields in the order they were added and refuses, by the case, Content-Length,
+  a handler names its parts as constants of its module. `HttpFields` sends its fields in name order, without regard to case, those of one name in the order they were added, and refuses, by the case, Content-Length,
   Connection, Transfer-Encoding and Date at `add` (`statedByTheConnection`), which the connection states; there is no
   custom reason, an answer's reason being its status's (`reasonPhraseOf`); `respondWith`'s and `respondFile`'s
   `contentType` is an `HttpFieldValue`; and a body given with a status that has none (204, 304) is left out, the head sent
@@ -3172,6 +3190,9 @@
   old size, and a link gives its own times and a size of 0. Here it is `GetFileAttributesExW`, and for a link the file it names
   opened and asked by its handle, so a dangling link is `notFound`, a drive's root (`C:\`) has an answer, and a system paging
   file, which refuses even a read of its attributes, is `busy`.
+- **`URL.resolve` gives the URL that its text parses to,** where maxon's could give a path of two slashes with no authority, whose
+  text names a host: such a path is written after a dot segment, `/.//a` (RFC 3986 §3.3). A test holds
+  `URL.parse(u.toString())` to `u` over random texts (`specs/url.md`).
 - **An open file has a size and a position, which maxon's has not.** `__ManagedFile.size()` is the open file's size, by `fstat` on
   Linux and macOS and `GetFileSizeEx` on Windows, and `position()` where its next read starts, by `lseek` and `SetFilePointerEx`;
   each throws `__ManagedFileError.readFailed` where the system refuses it. maxon's `File.info` stats a path. A server states the

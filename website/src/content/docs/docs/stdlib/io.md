@@ -1656,7 +1656,8 @@ What environment the child sees.
 `EnvMap` is `Map with String, String`. On Windows variable names compare as `Process.envNameKey` folds
 them, ignoring case: an override replaces the inherited variable of any spelling and the child sees the
 override's spelling, and a map that names one variable in two spellings makes the spawn throw
-`SubprocessError.spawnFailed`.
+`SubprocessError.spawnFailed`. The variables a map gives a child, all of `custom`'s and those `inheritUpdating` adds,
+are written in name order.
 
 ### InputSource
 

@@ -1,0 +1,178 @@
+// HttpExchange.respondFile sends exactly the length that its head stated (RFC 9112 §6.3) over TLS, whatever becomes of the file while it
+// is sent, so the next answer starts where the client looks for it. Of a file that grows, the bytes past the stated length are
+// not sent; a file that shrinks ends the connection after what it had left, so the client reads a body cut short; a file whose
+// size the system gives as 0, as it does those of Linux's /proc, is answered with an empty body. Each connection asks for the
+// file and, pipelined behind it, for a short answer; the file changes once the head has come.
+// The certificate is the one of the https run tests.
+// Not interpreted: its handshakes are some 30 million interpreted instructions each, which pass the interpreter's step limit.
+// native-only: steps
+//> a file that keeps its size: the stated length came whole: true, then: 200 next
+//> a file that grows: the stated length came whole: true, then: 200 next
+//> a file that shrinks: the stated length came whole: false, then: the end
+//> a file of size 0: the stated length came whole: true, then: 200 next
+let certificatePem = "-----BEGIN CERTIFICATE-----\nMIIBkzCCATmgAwIBAgIUUX5yjTL3RSZtOlG/Yq7GT8tLxE0wCgYIKoZIzj0EAwIw\nFDESMBAGA1UEAwwJbG9jYWxob3N0MB4XDTI2MTEyOTIzNDQwMFoXDTM2MTEyNjIz\nNDQwMFowFDESMBAGA1UEAwwJbG9jYWxob3N0MFkwEwYHKoZIzj0CAQYIKoZIzj0D\nAQcDQgAE2Qcu+yuZrVuUFtwWqqbnCRS2H8GnZ66X8msbq0y0rvmKxABwKsjFdsvS\nBd6i2Yjt/lX0nxJCbdTwArEZz/A1xKNpMGcwHQYDVR0OBBYEFGKkvqLUj1wk2Ux2\nkYqxKJDzEcjBMB8GA1UdIwQYMBaAFGKkvqLUj1wk2Ux2kYqxKJDzEcjBMA8GA1Ud\nEwEB/wQFMAMBAf8wFAYDVR0RBA0wC4IJbG9jYWxob3N0MAoGCCqGSM49BAMCA0gA\nMEUCIGiwHUVtv/fClWLaZy+CRmfnOjKgvhTj8QDCGIrc83RNAiEAxttY7HZRGnRZ\nCVLt9PLC0mWuP874+vTlvYIaG4ZGJDo=\n-----END CERTIFICATE-----\n"
+
+let keyPem = "-----BEGIN PRIVATE KEY-----\nMIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgH4xmdjJfSf2hrFQA\nEdZTnRRgs1RryC+4qNlGvMb/yR2hRANCAATZBy77K5mtW5QW3BaqpucJFLYfwadn\nrpfyaxurTLSu+YrEAHAqyMV2y9IF3qLZiO3+VfSfEkJt1PACsRnP8DXE\n-----END PRIVATE KEY-----\n"
+
+let certificateHex = "3082019330820139a0030201020214517e728d32f745266d3a51bf62aec64fcb4bc44d300a06082a8648ce3d04030230143112301006035504030c096c6f63616c686f7374301e170d3236313132393233343430305a170d3336313132363233343430305a30143112301006035504030c096c6f63616c686f73743059301306072a8648ce3d020106082a8648ce3d03010703420004d9072efb2b99ad5b9416dc16aaa6e70914b61fc1a767ae97f26b1bab4cb4aef98ac400702ac8c576cbd205dea2d988edfe55f49f12426dd4f002b119cff035c4a3693067301d0603551d0e0416041462a4bea2d48f5c24d94c76918ab12890f311c8c1301f0603551d2304183016801462a4bea2d48f5c24d94c76918ab12890f311c8c1300f0603551d130101ff040530030101ff30140603551d11040d300b82096c6f63616c686f7374300a06082a8648ce3d0403020348003045022068b01d456dbff7c29562da672f824667e73a32a0be14e3f100c2188adcf3744d022100c6db58ec76511a74590952edf4f2c2d265ae3fcef8faf4e5bd821a1b8646243a"
+
+// Inside the certificates' windows: 2027-01-01T00:00:00Z.
+let verificationTime = 1798761600
+
+function digit(symbol Byte) returns Byte
+	if symbol >= 0x61 then return symbol - 0x57
+	return try symbol - 0x30 otherwise panic("out of range")
+end 'digit'
+
+function fromHex(hex String) returns ByteArray
+	var bytes = ByteArray.create(0)
+	var high = 0 as Byte
+	var isHigh = true
+	for symbol in hex.bytes() 'eachSymbol'
+		if isHigh 'first'
+			high = digit(symbol)
+		end 'first' else 'second'
+			bytes.push(try high * 16 + digit(symbol) otherwise panic("out of range"))
+		end 'second'
+		isHigh = not isHigh
+	end 'eachSymbol'
+	return bytes
+end 'fromHex'
+
+// More than the sockets between the two ends hold, so the server is still sending the file when its client has the head.
+let FileBytes = 25165824
+
+let PlainText = HttpFieldValue from "text/plain"
+
+type Files implements HttpHandler
+	let path as String
+
+	static function create(path String) returns Self
+		return Self{path: path.clone()}
+	end 'create'
+
+	function admit(head RequestHead) returns HttpAdmission
+		return HttpAdmission.accepted
+	end 'admit'
+
+	function handle(consumes exchange HttpExchange) returns HttpAnswered
+		if exchange.request.target() == "/next" then return exchange.respondWith(StatusCode.ok, body: "next", contentType: PlainText)
+		let opened = try File.openRead(pathOf(self.path)) otherwise return exchange.fail(StatusCode.notFound)
+		return exchange.respondFile(opened, contentType: PlainText)
+	end 'handle'
+end 'Files'
+
+enum Change
+	none
+	grows
+	shrinks
+	empty
+end 'Change'
+
+function pathOf(text String) returns FilePath
+	return try FilePath.from(text) otherwise panic("the text is a path")
+end 'pathOf'
+
+function apply(change Change, path String)
+	match change 'change'
+		none or
+		empty then return
+		grows then append(path)
+		shrinks then try File.writeBinary(pathOf(path), content: ByteArray.filled(4, value: 7 as Byte)) otherwise panic("the file is written again")
+	end 'change'
+end 'apply'
+
+function append(path String)
+	var writer = try FileWriter.openAppend(pathOf(path)) otherwise panic("the file opens at its end")
+	try writer.write("more".toByteArray()) otherwise panic("the file grows")
+	try writer.close() otherwise panic("the file closes")
+end 'append'
+
+// statedLength is what the head's Content-Length says.
+function statedLength(head String) returns BytePos
+	for line in head.split("\r\n") 'lines'
+		if line.startsWith("Content-Length: ") then return try BytePos.fromString(line.sliceBytes(16, endPos: line.byteLength())) otherwise panic("a length is digits")
+	end 'lines'
+	panic("the head states its length")
+end 'statedLength'
+
+function headOf(mutates reader StreamReader with Source) uses Source returns String where Source implements ByteSource
+	let read = try reader.readUntil("\r\n\r\n", cap: 65536) otherwise return ""
+	return match read 'read'
+		line(head) gives head.clone()
+		ended or
+		pastTheCap gives ""
+	end 'read'
+end 'headOf'
+
+function endsInNext(body ByteArray) returns bool
+	return String.from(body).endsWith("next")
+end 'endsInNext'
+
+// observed reads the answer to the first request, changing the file once its length has been stated, and then the next answer.
+function observed(mutates reader StreamReader with Source, change Change, path String) uses Source returns String where Source implements ByteSource
+	let stated = statedLength(headOf(reader))
+	apply(change, path: path)
+	let body = try reader.readBytes(stated) otherwise ByteArray.create(0)
+	let whole = body.count() as BytePos == stated
+	if not whole then return "the stated length came whole: false, then: {"the next answer in its place" if endsInNext(body) else "the end"}"
+	let next = headOf(reader)
+	if next.isEmpty() then return "the stated length came whole: true, then: the end"
+	let text = try reader.readBytes(4) otherwise ByteArray.create(0)
+	return "the stated length came whole: true, then: {next.sliceBytes(9, endPos: 12)} {String.from(text)}"
+end 'observed'
+
+let Requests = "GET /file HTTP/1.1\r\nHost: localhost\r\n\r\nGET /next HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+
+function named(change Change) returns String
+	return match change 'change'
+		none gives "a file that keeps its size"
+		grows gives "a file that grows"
+		shrinks gives "a file that shrinks"
+		empty gives "a file of size 0"
+	end 'change'
+end 'named'
+
+// pathFor is the file a change is made to: on Linux the file of size 0 is one of the system's that has bytes all the same.
+function pathFor(change Change) returns String
+	let name = "maxon_respond_file_tls_{Process.id()}.bin"
+	if change != Change.empty 'filled'
+		try File.writeBinary(pathOf(name), content: ByteArray.filled(FileBytes, value: 7 as Byte)) otherwise panic("the file is written")
+		return name
+	end 'filled'
+	#if os(Linux)
+		return "/proc/version"
+	#else
+		try File.writeBinary(pathOf(name), content: ByteArray.create(0)) otherwise panic("the file is written")
+		return name
+	#endif
+end 'pathFor'
+
+function talk(port NetworkPort, options TlsClientOptions, change Change, path String) returns String
+	var client = try TlsClient.connect("127.0.0.1", port: port, options: options) otherwise panic("a session with the server")
+	_ = try client.send(Requests) otherwise panic("the requests are sent")
+	var reader = StreamReader.over(client)
+	let answer = observed(reader, change: change, path: path)
+	reader.source.close()
+	return answer
+end 'talk'
+
+function main() returns ExitCode
+	let identity = try TlsIdentity.fromPem(certificatePem, key: keyPem) otherwise panic("the case's identity")
+	var options = TlsClientOptions.create()
+	options.setVerificationTime(verificationTime)
+	try options.setTrustedRoots(RootCertificates from [fromHex(certificateHex)]) otherwise panic("the case's root was refused")
+	try options.setServerName("localhost") otherwise panic("the case's server name was refused")
+	for change in Change.allCases 'each'
+		let path = pathFor(change)
+		let server = try HttpServer.bindTls("127.0.0.1", port: 0, options: TlsServerOptions.create(identity)) otherwise panic("a server on the loopback")
+		let port = server.port()
+		let serving = server.serve(freeze(Files.create(path)))
+		print("{named(change)}: {talk(port, options: options, change: change, path: path)}\n")
+		serving.stop(1000)
+		if not path.startsWith("/") then try File.delete(pathOf(path)) otherwise panic("the file is deleted")
+	end 'each'
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

@@ -22,20 +22,6 @@ let ReadChunkBytes = 16384
 // idle wait (ServerConfig.idleTimeoutMs, of which it is a part, and which it never lengthens).
 let IdleBufferGraceMs = 1000
 
-// An informational status (1xx, RFC 9110 §15.2), which only the connection sends, ahead of the answer: StatusCode, an
-// answer's status, holds final statuses alone. Its one case is the 100 Continue sent where a request asked to be told to send
-// its body (RFC 9110 §10.1.1).
-enum Informational
-	toContinue
-
-	// line is the status's head, which carries no field.
-	function line() returns String
-		return match self 'status'
-			toContinue gives "HTTP/1.1 100 Continue\r\n\r\n"
-		end 'status'
-	end 'line'
-end 'Informational'
-
 // Where the connection's Wire is: in its state, or lent to the exchange of the handler's call.
 union WireSlot
 	held(wire Wire)
@@ -516,14 +502,14 @@ service Conn implements services.Ends
 	// which the caller closes.
 	function answerStatus(mutates self, code StatusCode) returns bool
 		var wire = self.takeWire()
-		let dateAt = writeBodilessHead(wire.out, code: code, carries: true, field: ClosingField)
+		let dateAt = writeBodilessHead(wire.out, code: code, carries: true, connection: ConnectionStatement.closing)
 		return self.sendWritten(wire, dateAt: dateAt)
 	end 'answerStatus'
 
 	function sendContinue(mutates self) returns bool
 		var wire = self.takeWire()
 		wire.out.truncate(0)
-		writeText(wire.out, text: Informational.toContinue.line())
+		writeText(wire.out, text: ContinueHead)
 		return self.sendWritten(wire, dateAt: NoDateField)
 	end 'sendContinue'
 

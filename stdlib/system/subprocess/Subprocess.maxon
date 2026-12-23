@@ -1142,9 +1142,20 @@ function requireNamedWorkingDirectory(path filepath.FilePath) throws MxSubproces
 	try requireNulFree(path.path, operand: "the working directory")
 end 'requireNamedWorkingDirectory'
 
+// A map's own order differs between runs, and a refusal of one of its variables names the same one for the same map.
+function namesInOrder(vars EnvMap) returns StringArray
+	var ordered = StringArray.create(0)
+	for (name, _) in vars 'eachVar'
+		ordered.push(name.clone())
+	end 'eachVar'
+	ordered.sort()
+	return ordered
+end 'namesInOrder'
+
 function requireNulFreeEnvironment(vars EnvMap) throws MxSubprocessError
-	for (name, value) in vars 'eachVariable'
+	for name in namesInOrder(vars) 'eachVariable'
 		try requireNulFree(name, operand: "an environment variable name")
+		let value = try vars.get(name) otherwise panic("requireNulFreeEnvironment: '{name}' was read out of the very map it is looked up in")
 		try requireNulFree(value, operand: "the value of environment variable '{name}'")
 	end 'eachVariable'
 end 'requireNulFreeEnvironment'
@@ -1242,17 +1253,24 @@ end 'appendInheritedEntries'
 // Two spellings of one Windows variable are refused: which one Windows would keep is undefined.
 function namesByKey(vars EnvMap) returns EnvMap throws MxSubprocessError
 	var names = EnvMap.create()
-	for (name, _) in vars 'eachVar'
+	for name in namesInOrder(vars) 'eachVar'
 		let key = Process.envNameKey(name)
 		try names.insert(key.clone(), value: name.clone()) otherwise throw MxSubprocessError.spawnFailed("two names in the environment are the variable '{key}', and Windows reads a variable name without regard to case")
 	end 'eachVar'
 	return names
 end 'namesByKey'
 
+// The entries are written in name order: a map's own order differs between runs, and a child's block is the same for the
+// same map.
 function appendEnvEntries(mutates out ByteArray, vars EnvMap, names EnvMap)
+	var ordered = StringArray.create(0)
 	for (_, name) in names 'eachName'
-		appendEnvEntry(out, vars: vars, name: name)
+		ordered.push(name.clone())
 	end 'eachName'
+	ordered.sort()
+	for name in ordered 'eachEntry'
+		appendEnvEntry(out, vars: vars, name: name)
+	end 'eachEntry'
 end 'appendEnvEntries'
 
 function appendEnvEntry(mutates out ByteArray, vars EnvMap, name String)
@@ -2129,3 +2147,6 @@ end 'streamName'
 
 function filepathAnchor(anchored filepath.PathResolveError)
 end 'filepathAnchor'
+
+function arrayAnchor(anchored array.ArraySearchError)
+end 'arrayAnchor'

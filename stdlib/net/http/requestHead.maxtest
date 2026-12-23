@@ -8,14 +8,72 @@ test 'Host requires a nonempty name or IP literal and a port in range'
 	end 'invalid'
 end 'Host requires a nonempty name or IP literal and a port in range'
 
+test 'An absolute-form target names a host, as a Host does'
+	var fields = HeadFields.create()
+	for target in ["http://x", "http://x/a", "http://x:80?q", "https://[::1]:8080/a@b"] 'valid'
+		checkRequest("GET {target} HTTP/1.1\r\nHost: x\r\n\r\n", target: target, accepted: true, fields: fields)
+	end 'valid'
+	for target in ["http://", "http:///a", "http://user@x/a", "http://x:y/a", "http://a,b/", "http:x"] 'invalid'
+		checkRequest("GET {target} HTTP/1.1\r\nHost: x\r\n\r\n", target: target, accepted: false, fields: fields)
+	end 'invalid'
+end 'An absolute-form target names a host, as a Host does'
+
 function checkHost(host String, accepted bool, mutates fields HeadFields)
-	let request = "GET / HTTP/1.1\r\nHost: {host}\r\n\r\n".toByteArray()
+	checkRequest("GET / HTTP/1.1\r\nHost: {host}\r\n\r\n", target: "/", accepted: accepted, fields: fields)
+end 'checkHost'
+
+function checkRequest(head String, target String, accepted bool, mutates fields HeadFields)
+	let request = head.toByteArray()
 	let size = request.count()
 	let result = parseRequestHead(request, from: 0, maxHead: size, maxLine: size, maxFields: 1, fields: fields)
 	let correct = match result 'parse'
-		parsed(head, through) gives accepted and through == size and head.target() == "/"
+		parsed(head, through) gives accepted and through == size and head.target() == target
 		refused(status) gives not accepted and status.number() == StatusCode.badRequest.number()
-		needsMore panic("incomplete request for Host: {host}")
+		needsMore panic("incomplete request: {head}")
 	end 'parse'
-	if not correct then panic("unexpected parse for Host: {host}")
-end 'checkHost'
+	if not correct then panic("unexpected parse of {head}")
+end 'checkRequest'
+
+test 'The Host of a request is the authority of its absolute-form target, by every reader'
+	// The target, and the Host that is read of a request for it whose Host line says `sent.example`.
+	for (target, host) in [("/a", "sent.example"), ("*", "sent.example"), ("http://target.example/a", "target.example"), ("HTTP://Target.example:81?q", "Target.example:81"), ("https://[::1]:8080", "[::1]:8080")] 'eachTarget'
+		let head = parsedHead("OPTIONS {target} HTTP/1.1\r\nX-A: 1\r\nhOST: sent.example\r\nX-B: 2\r\n\r\n")
+		let named = match head.field(HttpFieldName.host) 'field'
+			found(value) gives value.clone()
+			absent gives "absent"
+		end 'field'
+		if not head.hasField(HttpFieldName.host) or named != host then panic("field of {target}: {named}")
+		if head.fieldCount() != 3 or not head.fieldName(1).equals(HttpFieldName.host) then panic("the lines of {target} keep their places")
+		if head.fieldValue(1).value() != host then panic("fieldValue of {target}: {head.fieldValue(1).value()}")
+		if head.fieldValue(0).value() != "1" or head.fieldValue(2).value() != "2" then panic("the other lines of {target} keep their values")
+		if head.target() != target then panic("the target is as it was sent: {head.target()}")
+	end 'eachTarget'
+	// HTTP/1.0 asks for no Host, and a head with none is given none.
+	let old = parsedHead("GET http://target.example/a HTTP/1.0\r\nX-A: 1\r\n\r\n")
+	if old.hasField(HttpFieldName.host) or old.fieldCount() != 1 then panic("a head with no Host has none")
+end 'The Host of a request is the authority of its absolute-form target, by every reader'
+
+test 'A pipelined request with an absolute-form target reads the authority of its own'
+	var fields = HeadFields.create()
+	let first = "GET /first HTTP/1.1\r\nHost: sent.example\r\n\r\n"
+	let both = "{first}GET http://target.example/second HTTP/1.1\r\nHost: sent.example\r\n\r\n".toByteArray()
+	match consumes parseRequestHead(both, from: first.byteLength(), maxHead: 1000, maxLine: 1000, maxFields: 9, fields: fields) 'parse'
+		parsed(head, _) then checkHostValue(head, host: "target.example")
+		needsMore or
+		refused then panic("the second request parses")
+	end 'parse'
+end 'A pipelined request with an absolute-form target reads the authority of its own'
+
+function checkHostValue(head RequestHead, host String)
+	if head.fieldValue(0).value() != host then panic("Host is {head.fieldValue(0).value()}")
+end 'checkHostValue'
+
+function parsedHead(text String) returns RequestHead
+	var fields = HeadFields.create()
+	let size = text.byteLength()
+	return match consumes parseRequestHead(text.toByteArray(), from: 0, maxHead: size, maxLine: size, maxFields: 9, fields: fields) 'parse'
+		parsed(head, _) gives head
+		needsMore or
+		refused panic("the request parses: {text}")
+	end 'parse'
+end 'parsedHead'

@@ -1,8 +1,8 @@
 // maxon's stdlib/HttpClient.maxon, written here. A socket and a TLS stream are linear values here, which every path closes,
 // where maxon's close when they die: send closes its transport on each path, and secureTransportOver hands the connection to
 // the handshake, which closes it where it fails (TlsClient.over). An informational status (1xx) is never a response's here,
-// so HttpStatusNumber starts at 200, where maxon's starts at 100 (docs/DIFFERENCES.md, "Where it differs from Maxon"). The names, the
-// behaviour and the messages are maxon's.
+// so HttpStatusNumber starts at 200, where maxon's starts at 100 (docs/DIFFERENCES.md, "Where it differs from Maxon"), and
+// a response is read by the server's rules, where maxon's client is lenient. The names and the messages are maxon's.
 
 /// HTTP/1.1 client for making HTTP and HTTPS requests.
 /// @category Network
@@ -30,59 +30,98 @@ public enum HttpMethod
 	options
 end 'HttpMethod'
 
-/// Case-insensitive HTTP header map.
+/// The fields of an HTTP head, in name order, a value to a name; a response's `Set-Cookie` lines are held each on its own. A
+/// name is one in any case, and no name or value that `set` takes can end its line or its head.
 public type HttpHeaders
-	public typealias CaseInsensitiveHeaders = map.Map with String, String
-	public var headers as CaseInsensitiveHeaders
+	var fields as HttpFieldList
 
 	public static function create() returns HttpHeaders
-		return HttpHeaders{headers: CaseInsensitiveHeaders.create()}
+		return HttpHeaders{fields: HttpFieldList.create(0)}
 	end 'create'
 
-	/// Set a header (name is lowercased for case-insensitive storage).
-	public function set(mutates self, name String, value String)
-		let key = name.clone()
-		headers.upsert(key.toLower(), value: value.clone())
+	/// Set a field, replacing the one of its name in any case; `invalidName` where the name is no token (RFC 9110 §5.1),
+	/// `invalidValue` where the value holds a control byte other than a tab, or where a `Host` is no host and optional port.
+	public function set(mutates self, name String, value String) throws HttpFieldError
+		let named = try HttpFieldName.of(name)
+		let held = (try hostValueOf(value)) if named.equals(HttpFieldName.host) else (try HttpFieldValue.of(value))
+		_ = self.remove(name)
+		self.hold(named, value: held)
 	end 'set'
 
-	/// Get a header value by name. Throws if not present.
+	// hold places a field, beside those of its name.
+	function hold(mutates self, consumes name HttpFieldName, consumes value HttpFieldValue)
+		placeField(self.fields, field: HttpField.of(name, value: value))
+	end 'hold'
+
+	/// Get a field's value by name, the values of one that came more than once joined by `, `, and those of `Set-Cookie`, whose
+	/// own text holds commas, by a line feed. Throws if not present.
 	public function get(name String) returns String throws HttpError
-		let key = name.toLower()
-		let val = try headers.get(key) otherwise 'notFound'
-			throw HttpError.invalidResponse
-		end 'notFound'
-		return val.clone()
+		var joined = ""
+		var seen = false
+		for field in self.fields 'eachField'
+			if not field.isNamed(name) then continue
+			let separator = RepeatedLineSeparator if field.name.equals(HttpFieldName.setCookie) else RepeatedListSeparator
+			joined = "{joined}{separator}{field.value.value()}" if seen else field.value.value()
+			seen = true
+		end 'eachField'
+		if not seen then throw HttpError.invalidResponse
+		return joined
 	end 'get'
 
 	/// Check if a header is present.
 	public function has(name String) returns bool
-		let key = name.clone()
-		return headers.contains(key.toLower())
+		for field in self.fields 'eachField'
+			if field.isNamed(name) then return true
+		end 'eachField'
+		return false
 	end 'has'
+
+	/// Remove the field of a name, in any case; true when there was one.
+	public function remove(mutates self, name String) returns bool
+		var removed = false
+		var at = self.fields.count()
+		while at > 0 'eachField'
+			at = at - 1
+			let field = try self.fields.get(at) otherwise panic("HttpHeaders.remove: a field before the last")
+			if not field.isNamed(name) then continue
+			_ = try self.fields.remove(at) otherwise panic("HttpHeaders.remove: a field before the last")
+			removed = true
+		end 'eachField'
+		return removed
+	end 'remove'
+
+	/// The names of the fields, in lower case and in name order.
+	public function names() returns StringArray
+		var names = StringArray.create(0)
+		for field in self.fields 'eachField'
+			let name = field.name.name().toLower()
+			if names.isEmpty() or names.last() != name then names.push(name)
+		end 'eachField'
+		return names
+	end 'names'
 end 'HttpHeaders'
 
 /// An HTTP request with method, URL, headers, and body.
 public type HttpRequest
 	var httpMethod as HttpMethod
 	var requestUrl as url.URL
+	let target as HttpRequestTarget
 	var requestHeaders as HttpHeaders
 	var requestBody as String
 
-	/// Create a request from a method and URL string.
+	/// Create a request from a method and URL string; `invalidUrl` where the URL does not parse, or its path or query holds
+	/// a byte a request's target cannot: a space, a control byte, or one that is not ASCII. Write such a byte percent-encoded.
 	public static function create(method HttpMethod, url String) returns HttpRequest throws HttpError
 		let parsed = try url.URL.parse(url) otherwise 'badUrl'
 			throw HttpError.invalidUrl
 		end 'badUrl'
-		return HttpRequest.parsed(method, url: parsed, headers: HttpHeaders.create())
+		let target = try HttpRequestTarget.of(parsed)
+		return HttpRequest{httpMethod: method, requestUrl: parsed, target: target, requestHeaders: HttpHeaders.create(), requestBody: ""}
 	end 'create'
 
-	export static function parsed(method HttpMethod, url url.URL, headers HttpHeaders) returns HttpRequest
-		return HttpRequest{httpMethod: method, requestUrl: url.clone(), requestHeaders: headers.clone(), requestBody: ""}
-	end 'parsed'
-
-	/// Set a request header.
-	public function setHeader(mutates self, name String, value String)
-		requestHeaders.set(name, value: value)
+	/// Set a request header, as `HttpHeaders.set` does.
+	public function setHeader(mutates self, name String, value String) throws HttpFieldError
+		try requestHeaders.set(name, value: value)
 	end 'setHeader'
 
 	/// Set the request body.
@@ -300,8 +339,8 @@ public type HttpClientLimits
 end 'HttpClientLimits'
 
 /// Stateless HTTP/1.1 client. All methods are static.
-/// A response body is framed by `Transfer-Encoding`, then `Content-Length`, and is otherwise read
-/// until the server closes the connection; over TLS that close must be a close_notify.
+/// A response body is framed by a chunked `Transfer-Encoding` or by `Content-Length`, never both, and is otherwise read until
+/// the server closes the connection; over TLS that close must be a close_notify. A redirect is returned, not followed.
 public type HttpClient
 	/// Send an HTTP request and return the response. Throws `timedOut` past `limits.timeoutMs` and
 	/// `bodyTooLarge` past `limits.maxBodyBytes`. An https URL is fetched over TLS under `tls`, and
@@ -338,7 +377,7 @@ public type HttpClient
 	public static function post(url String, body String) returns HttpResponse throws HttpError
 		var request = try HttpRequest.create(HttpMethod.post, url: url)
 		request.setBody(body)
-		request.setHeader(HttpContentTypeHeaderName, value: FormContentType)
+		try request.setHeader(HttpContentTypeHeaderName, value: FormContentType) otherwise panic("HttpClient.post: a form's content type is a field a head may carry")
 		return try send(request)
 	end 'post'
 
@@ -361,14 +400,6 @@ let MaxResponseHeadBytes = 65536
 let MaxChunkLineBytes = 4096
 
 let MostInterimResponses = 8
-
-let ChunkSizeRadix = 16 as parsable.Radix
-
-let ChunkBlankBytes = " \t"
-
-let ChunkExtensionIntroducer = ";"
-
-let ChunkSizeEndBytes = " \t;"
 
 // A close here ends a message before its framing does, so it is a truncated response. The close
 // that ends a close-delimited body is a short read in `readUntilClosed` and never reaches this mapping.
@@ -473,7 +504,7 @@ function receiveResponse(mutates inbound HttpTransportReader, method HttpMethod,
 	for _ in 0 to MostInterimResponses 'eachHead'
 		let head = try readResponseHead(inbound)
 		match try httpResponseStatusOf(head) 'status'
-			final(response) then return try withFramedBody(inbound, response: response, method: method, cap: cap)
+			final(response, facts) then return try withFramedBody(inbound, response: response, facts: facts, method: method, cap: cap)
 			interim then continue
 		end 'status'
 	end 'eachHead'
@@ -502,8 +533,8 @@ function clientTextOf(read stream.LineRead) returns String throws HttpError
 	end 'read'
 end 'clientTextOf'
 
-function withFramedBody(mutates inbound HttpTransportReader, response HttpResponse, method HttpMethod, cap HttpBodyCap) returns HttpResponse throws HttpError
-	let body = match try httpResponseFramingOf(response, method: method) 'framing'
+function withFramedBody(mutates inbound HttpTransportReader, response HttpResponse, facts FieldFacts, method HttpMethod, cap HttpBodyCap) returns HttpResponse throws HttpError
+	let body = match try httpResponseFramingOf(response, facts: facts, method: method) 'framing'
 		bodiless gives ""
 		declared(length) gives try readCappedDeclaredBody(inbound, length: length, cap: cap)
 		chunked gives try readChunkedBody(inbound, cap: cap)
@@ -543,7 +574,7 @@ end 'readUntilClosed'
 function readChunkedBody(mutates inbound HttpTransportReader, cap HttpBodyCap) returns String throws HttpError
 	var body = ""
 	var bodyBytes = 0 as BytePos
-	var size = try chunkSizeOf(try readChunkLine(inbound))
+	var size = try readChunkSize(inbound)
 	while size > 0 'eachChunk'
 		if size > (try HttpLargestBodyBytes - bodyBytes otherwise panic("out of range")) then throw HttpError.invalidResponse
 		bodyBytes = try bodyBytes + size otherwise panic("out of range")
@@ -551,41 +582,51 @@ function readChunkedBody(mutates inbound HttpTransportReader, cap HttpBodyCap) r
 		body = "{body}{try readDeclaredBody(inbound, length: size)}"
 		let dataEnd = try readChunkLine(inbound)
 		if not dataEnd.isEmpty() then throw HttpError.invalidResponse
-		size = try chunkSizeOf(try readChunkLine(inbound))
+		size = try readChunkSize(inbound)
 	end 'eachChunk'
 	try discardTrailerSection(inbound)
 	return body
 end 'readChunkedBody'
 
+// discardTrailerSection reads the trailer fields after the last chunk and drops them, each held to a field line's grammar as
+// the server holds a request's.
 function discardTrailerSection(mutates inbound HttpTransportReader) throws HttpError
 	var trailerBytes = 0 as BytePos
-	var field = try readChunkLine(inbound)
-	while not field.isEmpty() 'eachTrailerField'
-		trailerBytes = try trailerBytes + field.byteLength() + HttpLineBreak.byteLength() otherwise panic("out of range")
+	var line = try readWireLine(inbound)
+	while line.count() > HttpLineBreak.byteLength() 'eachTrailerField'
+		trailerBytes = try trailerBytes + line.count() otherwise panic("out of range")
 		if trailerBytes > MaxResponseHeadBytes then throw HttpError.invalidResponse
-		field = try readChunkLine(inbound)
+		match fieldLineOf(line, line: 0, lineEnd: line.count() - 1) 'field'
+			field then line = try readWireLine(inbound)
+			malformed then throw HttpError.invalidResponse
+		end 'field'
 	end 'eachTrailerField'
 end 'discardTrailerSection'
 
-function chunkSizeOf(line String) returns BytePos throws HttpError
-	let sizeEnd = urlsyntax.urlFirstOfBytes(line, from: 0, until: line.byteLength() as BytePos, bytes: ChunkSizeEndBytes)
-	let digits = line.sliceBytes(0, endPos: sizeEnd as Count)
-	let size = try BytePos.fromDigits(digits, base: ChunkSizeRadix) otherwise throw HttpError.invalidResponse
-	if size > HttpLargestBodyBytes then throw HttpError.invalidResponse
-	if sizeEnd < line.byteLength() and not extensionFollows(line, from: sizeEnd) then throw HttpError.invalidResponse
-	return size
-end 'chunkSizeOf'
+// readWireLine is the next line of a chunked body's framing with the CRLF that ends it, as the server's readers take one.
+function readWireLine(mutates inbound HttpTransportReader) returns ByteArray throws HttpError
+	return "{try readChunkLine(inbound)}{HttpLineBreak}".toByteArray()
+end 'readWireLine'
 
-function extensionFollows(line String, from BytePos) returns bool
-	var pos = from
-	while pos < line.byteLength() and urlsyntax.urlByteIsOneOf(line.byteAtOrPanic(pos as Count), bytes: ChunkBlankBytes) 'eachBlank'
-		pos = pos + 1
-	end 'eachBlank'
-	return pos < line.byteLength() and urlsyntax.urlByteIsOneOf(line.byteAtOrPanic(pos as Count), bytes: ChunkExtensionIntroducer)
-end 'extensionFollows'
+// readChunkSize reads a chunk's size line by the server's rule (sizeLineAt).
+function readChunkSize(mutates inbound HttpTransportReader) returns BytePos throws HttpError
+	match sizeLineAt(try readWireLine(inbound), at: 0) 'line'
+		size(bytes, _) then return try chunkBytesOf(bytes)
+		needsMore or
+		malformed then throw HttpError.invalidResponse
+	end 'line'
+end 'readChunkSize'
+
+function chunkBytesOf(size Count) returns BytePos throws HttpError
+	if size > HttpLargestBodyBytes as Count then throw HttpError.invalidResponse
+	return size as BytePos
+end 'chunkBytesOf'
 
 function stringAnchor(anchored string.GraphemeIndex)
 end 'stringAnchor'
 
 function parsableAnchor(anchored parsable.ParseError)
 end 'parsableAnchor'
+
+function arrayAnchor(anchored array.ArraySearchError)
+end 'arrayAnchor'

@@ -276,6 +276,13 @@ end 'TcpClient'
 // The most bytes of a file one sendfile is asked for: the system sends what the socket takes of it.
 let SendFileSliceBytes = 1048576 as Count
 
+// AnyFileBytes is the bound of a file's send that has none: more than any file holds.
+let AnyFileBytes = u64.max as BytePos
+
+function atMost(bytes BytePos, most BytePos) returns BytePos
+	return bytes if bytes < most else most
+end 'atMost'
+
 /// What a read into a lent buffer found: bytes, now after the buffer's own, nothing yet, or the end of the peer's sending.
 public union ReadInto
 	read(count Count)
@@ -333,25 +340,32 @@ public extension TcpClient
 	/// not cut while one that stops reading is. Throws `timedOut` past a slice's deadline, `connectionClosed` where the peer is
 	/// gone and `sendFailed` otherwise.
 	public function sendFile(mutates self, consumes reader file.FileStreamReader, deadlineMs SocketDeadlineMs) returns BytePos throws NetworkError
+		return try self.sendFileUpTo(reader, most: AnyFileBytes, deadlineMs: deadlineMs)
+	end 'sendFile'
+
+	// sendFileUpTo is sendFile of at most `most` bytes, for a caller that has stated how many it sends (stdlib/net/http,
+	// exchange.maxon): a file that grows is sent no further, and one that ends sooner gives a count below `most`.
+	export function sendFileUpTo(mutates self, consumes reader file.FileStreamReader, most BytePos, deadlineMs SocketDeadlineMs) returns BytePos throws NetworkError
 		var reading = reader
-		let sent = try self.sendFileFrom(reading, deadlineMs: deadlineMs) otherwise (e) 'failed'
+		let sent = try self.sendFileFrom(reading, most: most, deadlineMs: deadlineMs) otherwise (e) 'failed'
 			try reading.source.close() otherwise ignore
 			throw e
 		end 'failed'
 		try reading.source.close() otherwise ignore
 		return sent
-	end 'sendFile'
+	end 'sendFileUpTo'
 
-	// sendFileFrom sends what the reader holds unread, then the file.
-	function sendFileFrom(mutates self, mutates reader file.FileStreamReader, deadlineMs SocketDeadlineMs) returns BytePos throws NetworkError
-		let unread = reader.unreadBytes()
+	// sendFileFrom sends what the reader holds unread, then the file, `most` bytes at the most.
+	function sendFileFrom(mutates self, mutates reader file.FileStreamReader, most BytePos, deadlineMs SocketDeadlineMs) returns BytePos throws NetworkError
+		let unread = atMost(reader.unreadBytes(), most: most)
 		var held = 0 as BytePos
 		if unread > 0 'buffered'
 			let bytes = try reader.readBytes(unread) otherwise throw NetworkError.sendFailed
 			try self.setWriteDeadline(deadlineMs)
 			held = try self.sendAll(bytes)
 		end 'buffered'
-		let rest = try self.sendFileRest(reader.source, deadlineMs: deadlineMs)
+		let left = try most - held otherwise panic("sendFile: no more was read of the reader than was asked")
+		let rest = try self.sendFileRest(reader.source, most: left, deadlineMs: deadlineMs)
 		return try held + rest otherwise panic("sendFile: a file longer than a position")
 	end 'sendFileFrom'
 
@@ -377,11 +391,12 @@ public extension TcpClient
 		return NetworkError.timedOut if socket.timedOut() else NetworkError.sendFailed
 	end 'sendFailure'
 
-	function sendFileRest(mutates self, mutates source file.FileSource, deadlineMs SocketDeadlineMs) returns BytePos throws NetworkError
+	function sendFileRest(mutates self, mutates source file.FileSource, most BytePos, deadlineMs SocketDeadlineMs) returns BytePos throws NetworkError
 		var total = 0 as BytePos
-		while true 'slices'
+		while total < most 'slices'
 			try self.setWriteDeadline(deadlineMs)
-			let sent = try source.file.sendOn(socket.word, count: SendFileSliceBytes) otherwise throw self.sendFailure()
+			let slice = atMost(most - total, most: SendFileSliceBytes as BytePos)
+			let sent = try source.file.sendOn(socket.word, count: slice as Count) otherwise throw self.sendFailure()
 			if sent == 0 then return total
 			total = try total + sent otherwise panic("sendFile: a file longer than a position")
 		end 'slices'

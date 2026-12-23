@@ -7,7 +7,8 @@
 // It is strict where looseness lets two parsers read one message two ways (RFC 9112 §6.3, §11.2): a line ends with CRLF, and a
 // bare CR or LF is a 400; a field line that starts with whitespace (obs-fold) is a 400; a name holds token bytes only and runs
 // up to its colon; a value holds no control byte but a tab; two Content-Lengths, or one beside a Transfer-Encoding, are a 400;
-// an HTTP/1.1 request has exactly one Host, any request at most one, and its value is a host and a port alone; a method
+// an HTTP/1.1 request has exactly one Host, any request at most one, and its value is a host and a port alone, as an
+// absolute-form target's authority is; a method
 // past MostMethodBytes is a 400. Up to MostLeadingEmptyLines empty lines before the request line are skipped
 // (RFC 9112 §2.2).
 
@@ -25,6 +26,8 @@ let Slash = 47 as Byte
 
 let Asterisk = 42 as Byte
 
+let SchemeMark = "://"
+
 let Dot = 46 as Byte
 
 let Hyphen = 45 as Byte
@@ -32,6 +35,17 @@ let Hyphen = 45 as Byte
 let DigitZero = 48 as Byte
 
 let DigitNine = 57 as Byte
+
+let VersionPrefix = "HTTP/"
+
+// Where a version's parts lie from its start, and how long it is: `HTTP/1.1`.
+let VersionMajorAt = 5 as Count
+
+let VersionDotAt = 6 as Count
+
+let VersionMinorAt = 7 as Count
+
+let VersionBytes = 8 as Count
 
 // Ored into an ASCII letter, it gives the letter's lowercase, and leaves '-' and the digits as they are.
 let LowercaseBit = 32 as Byte
@@ -78,7 +92,9 @@ public union FieldLookup
 	absent
 end 'FieldLookup'
 
-/// A request's head, over its bytes. The target and the fields' values are made into strings when they are asked for.
+/// A request's head, over its bytes. The target and the fields' values are made into strings when they are asked for. The value
+/// of its `Host` is the authority of an absolute-form target where the target is one, whatever the `Host` that came said: the
+/// target decides (RFC 9112 §3.2.2).
 public type RequestHead
 	public let method as HttpMethod
 	/// The minor version of HTTP/1: 0 or 1. A minor version above 1 is read as 1 (RFC 9110 §2.5).
@@ -120,7 +136,7 @@ public type RequestHead
 	/// made when it is asked for: the common case where it is a common value exactly, or `text` with its text. A field of
 	/// several lines gives each line's value at its own index, in order.
 	public function fieldValue(at Count) returns HttpFieldValue
-		// The parser let no CR, LF or NUL into a value, so it is a field value as HttpFieldValue.of would make it.
+		// The parser let no control byte but a tab into a value, so it is a field value as HttpFieldValue.of would make it.
 		return valueAt(self.bytes, start: self.fieldWord(at, word: 2), upTo: self.fieldWord(at, word: 3))
 	end 'fieldValue'
 
@@ -177,6 +193,8 @@ type FieldFacts
 	var length as Count
 	var transferEncodings as Count
 	var chunkedCodings as Count
+	// The empty members of the lists: a client passes over them (RFC 9110 §5.6.1), and the server refuses them.
+	var emptyCodings as Count
 	var otherCodings as Count
 	var hosts as Count
 	var badHost as bool
@@ -187,7 +205,7 @@ type FieldFacts
 	var malformed as bool
 
 	static function none() returns FieldFacts
-		return FieldFacts{contentLengths: 0, length: 0, transferEncodings: 0, chunkedCodings: 0, otherCodings: 0, hosts: 0, badHost: false, closes: false, keepsAlive: false, expectsContinue: false, unknownExpectation: false, malformed: false}
+		return FieldFacts{contentLengths: 0, length: 0, transferEncodings: 0, chunkedCodings: 0, emptyCodings: 0, otherCodings: 0, hosts: 0, badHost: false, closes: false, keepsAlive: false, expectsContinue: false, unknownExpectation: false, malformed: false}
 	end 'none'
 end 'FieldFacts'
 
@@ -214,6 +232,20 @@ public type HeadFields implements FieldSink
 	function lines() returns Count
 		return self.ranges.count() / FieldWords
 	end 'lines'
+
+	// hostIs makes the bytes from start to upTo, a part of the head, the value of its Host line, where it has one. A line's
+	// value is only read through its range, so every reader of the head is given them.
+	function hostIs(mutates self, bytes ByteArray, start Count, upTo Count)
+		let lines = self.ranges.count() / FieldWords
+		for f in 0 upto lines 'each'
+			let at = f * FieldWords
+			let nameStart = try self.ranges.get(at) otherwise panic("HeadFields.hostIs: a line's words")
+			let nameEnd = try self.ranges.get(at + 1) otherwise panic("HeadFields.hostIs: a line's words")
+			if knownFieldOf(bytes, start: nameStart, upTo: nameEnd) != KnownField.host then continue
+			try self.ranges.set(at + 2, value: start) otherwise panic("HeadFields.hostIs: a line's words")
+			try self.ranges.set(at + 3, value: upTo) otherwise panic("HeadFields.hostIs: a line's words")
+		end 'each'
+	end 'hostIs'
 end 'HeadFields'
 
 /// Read a request's head out of `bytes`, from `from`, where the bytes before it are those of requests already read (a
@@ -255,20 +287,21 @@ public function parseRequestHead(bytes ByteArray, from Count, maxHead Count, max
 	let targetEnd = at
 	// The version, HTTP/1.x and the line's upTo.
 	let versionStart = try at + 1 otherwise panic("out of range")
-	if (try lineStop - versionStart otherwise panic("out of range")) != 8 or not isVersionPrefix(bytes, at: versionStart) or (try bytes.get(try versionStart + 6 otherwise panic("out of range")) otherwise panic("bytes: index out of range")) != Dot or not isDigit(try bytes.get(try versionStart + 5 otherwise panic("out of range")) otherwise panic("bytes: index out of range")) or not isDigit(try bytes.get(try versionStart + 7 otherwise panic("out of range")) otherwise panic("bytes: index out of range")) 'badVersion'
-		return HeadParse.refused(StatusCode.badRequest)
-	end 'badVersion'
-	if (try bytes.get(try versionStart + 5 otherwise panic("out of range")) otherwise panic("bytes: index out of range")) != DigitZero + 1 'otherMajor'
+	if not isVersion(bytes, start: versionStart, upTo: lineStop) then return HeadParse.refused(StatusCode.badRequest)
+	if versionDigit(bytes, start: versionStart, at: VersionMajorAt) != 1 'otherMajor'
 		return HeadParse.refused(StatusCode.httpVersionNotSupported)
 	end 'otherMajor'
-	let minor = try ((try bytes.get(try versionStart + 7 otherwise panic("out of range")) otherwise panic("bytes: index out of range")) - DigitZero) as Count otherwise panic("out of range")
+	let minor = versionDigit(bytes, start: versionStart, at: VersionMinorAt)
 	var method = HttpMethod.get
 	match methodOf(bytes, start: start, upTo: methodEnd) 'method'
 		known(m) then method = m
 		unknown then return HeadParse.refused(StatusCode.notImplemented)
 	end 'method'
-	if not targetFits(bytes, start: targetStart, upTo: targetEnd, method: method) 'targetForm'
-		return HeadParse.refused(StatusCode.badRequest)
+	let form = targetFormOf(bytes, start: targetStart, upTo: targetEnd, method: method)
+	match form 'targetForm'
+		malformed then return HeadParse.refused(StatusCode.badRequest)
+		local or
+		absolute then break
 	end 'targetForm'
 	// The field lines, up to the empty line, read into room kept from the head before.
 	fields.ranges.clear()
@@ -285,13 +318,19 @@ public function parseRequestHead(bytes ByteArray, from Count, maxHead Count, max
 	// A request's one transfer coding is chunked, which is its last (RFC 9112 §6.1): another coding, chunked twice and chunked
 	// in HTTP/1.0, which has none, are each a 400.
 	let chunked = fields.facts.transferEncodings > 0
-	if chunked and (fields.facts.otherCodings > 0 or fields.facts.chunkedCodings != 1 or minor == 0) 'coded'
+	if chunked and (fields.facts.otherCodings > 0 or fields.facts.emptyCodings > 0 or fields.facts.chunkedCodings != 1 or minor == 0) 'coded'
 		return HeadParse.refused(StatusCode.badRequest)
 	end 'coded'
 	if fields.facts.badHost or fields.facts.hosts > 1 or (minor > 0 and fields.facts.hosts == 0) 'host'
 		return HeadParse.refused(StatusCode.badRequest)
 	end 'host'
 	if fields.facts.unknownExpectation then return HeadParse.refused(StatusCode.other(ExpectationFailedStatus))
+	// The host of an absolute-form target is the request's, whatever its Host says (RFC 9112 §3.2.2).
+	match form 'targetHost'
+		absolute(authorityStart, authorityEnd) then fields.hostIs(bytes, start: authorityStart, upTo: authorityEnd)
+		local or
+		malformed then break
+	end 'targetHost'
 	var framing = BodyFraming.length(fields.facts.length) if fields.facts.contentLengths > 0 and fields.facts.length > 0 else BodyFraming.none
 	if chunked then framing = BodyFraming.chunked
 	let closes = fields.facts.closes or (minor == 0 and not fields.facts.keepsAlive)
@@ -462,28 +501,56 @@ function methodOf(bytes ByteArray, start Count, upTo Count) returns MethodRead
 	return MethodRead.unknown
 end 'methodOf'
 
-// targetFits is whether a target has a form the method may send (RFC 9112 §3.2): origin-form, absolute-form, or the asterisk
-// of an OPTIONS. The authority-form is CONNECT's, which is not served.
-function targetFits(bytes ByteArray, start Count, upTo Count, method HttpMethod) returns bool
-	if (try bytes.get(start) otherwise panic("bytes: index out of range")) == Slash then return true
-	if (try upTo - start otherwise panic("out of range")) == 1 and (try bytes.get(start) otherwise panic("bytes: index out of range")) == Asterisk 'asterisk'
-		return method == HttpMethod.options
-	end 'asterisk'
-	return isAbsoluteForm(bytes, start: start, upTo: upTo)
-end 'targetFits'
+// The form of a request's target (RFC 9112 §3.2): a path or the asterisk of an OPTIONS, which name no host; an absolute one,
+// with where its authority starts and ends; or none the method may send. The authority-form is CONNECT's, which is not served.
+union TargetForm
+	local
+	absolute(authorityStart Count, authorityEnd Count)
+	malformed
+end 'TargetForm'
 
-// isAbsoluteForm is whether a target is a scheme followed by "://".
-function isAbsoluteForm(bytes ByteArray, start Count, upTo Count) returns bool
+function targetFormOf(bytes ByteArray, start Count, upTo Count, method HttpMethod) returns TargetForm
+	let first = try bytes.get(start) otherwise panic("bytes: index out of range")
+	if first == Slash then return TargetForm.local
+	if first == Asterisk and (try upTo - start otherwise panic("out of range")) == 1 'asterisk'
+		return TargetForm.local if method == HttpMethod.options else TargetForm.malformed
+	end 'asterisk'
+	return absoluteFormOf(bytes, start: start, upTo: upTo)
+end 'targetFormOf'
+
+// absoluteFormOf reads an absolute-form target: a scheme, "://" and an authority that is a host and an optional port, as a
+// Host is: no userinfo and no empty host (RFC 9110 §4.2.1, §4.2.4).
+function absoluteFormOf(bytes ByteArray, start Count, upTo Count) returns TargetForm
 	var at = start
 	while at < upTo and isSchemeByte(try bytes.get(at) otherwise panic("bytes: index out of range")) 'scheme'
 		at = at + 1
 	end 'scheme'
-	return at > start and (try at + 3 otherwise panic("out of range")) <= upTo and (try bytes.get(at) otherwise panic("bytes: index out of range")) == Colon and (try bytes.get(try at + 1 otherwise panic("out of range")) otherwise panic("bytes: index out of range")) == Slash and (try bytes.get(try at + 2 otherwise panic("out of range")) otherwise panic("bytes: index out of range")) == Slash
-end 'isAbsoluteForm'
+	if at == start then return TargetForm.malformed
+	let mark = try at + SchemeMark.byteLength() otherwise panic("out of range")
+	if mark > upTo or not bytesAre(bytes, start: at, upTo: mark, text: SchemeMark) then return TargetForm.malformed
+	var authorityEnd = mark
+	while authorityEnd < upTo and not urlsyntax.urlByteIsOneOf(try bytes.get(authorityEnd) otherwise panic("bytes: index out of range"), bytes: urlsyntax.AuthorityEndBytes) 'authority'
+		authorityEnd = authorityEnd + 1
+	end 'authority'
+	if not validHost(bytes, start: mark, upTo: authorityEnd) then return TargetForm.malformed
+	return TargetForm.absolute(mark, authorityEnd: authorityEnd)
+end 'absoluteFormOf'
 
-function isVersionPrefix(bytes ByteArray, at Count) returns bool
-	return (try bytes.get(at) otherwise panic("bytes: index out of range")) == 72 and (try bytes.get(try at + 1 otherwise panic("out of range")) otherwise panic("bytes: index out of range")) == 84 and (try bytes.get(try at + 2 otherwise panic("out of range")) otherwise panic("bytes: index out of range")) == 84 and (try bytes.get(try at + 3 otherwise panic("out of range")) otherwise panic("bytes: index out of range")) == 80 and (try bytes.get(try at + 4 otherwise panic("out of range")) otherwise panic("bytes: index out of range")) == Slash
-end 'isVersionPrefix'
+// isVersion is whether the bytes from start to upTo are an HTTP version (RFC 9112 §2.3): `HTTP/`, a digit, a dot and a digit.
+function isVersion(bytes ByteArray, start Count, upTo Count) returns bool
+	if (try upTo - start otherwise panic("out of range")) != VersionBytes then return false
+	if not bytesAre(bytes, start: start, upTo: try start + VersionMajorAt otherwise panic("out of range"), text: VersionPrefix) then return false
+	return isDigit(byteFrom(bytes, start: start, at: VersionMajorAt)) and byteFrom(bytes, start: start, at: VersionDotAt) == Dot and isDigit(byteFrom(bytes, start: start, at: VersionMinorAt))
+end 'isVersion'
+
+// versionDigit is the digit at `at` of the version that starts at start.
+function versionDigit(bytes ByteArray, start Count, at Count) returns Count
+	return try (byteFrom(bytes, start: start, at: at) - DigitZero) as Count otherwise panic("versionDigit: a version's digit")
+end 'versionDigit'
+
+function byteFrom(bytes ByteArray, start Count, at Count) returns Byte
+	return try bytes.get(try start + at otherwise panic("out of range")) otherwise panic("bytes: index out of range")
+end 'byteFrom'
 
 // knownFieldOf is which of the fields the connection acts on a name is, by its length and then its bytes.
 function knownFieldOf(bytes ByteArray, start Count, upTo Count) returns KnownField
@@ -514,8 +581,8 @@ function noteField(mutates facts FieldFacts, bytes ByteArray, known KnownField, 
 	end 'known'
 end 'noteField'
 
-// noteCodings reads a Transfer-Encoding, a comma-separated list of codings, and counts chunked and the others: an empty
-// member, or a coding with parameters, counts as another.
+// noteCodings reads a Transfer-Encoding, a comma-separated list of codings, and counts chunked, its empty members and the
+// others: a coding with parameters counts as another.
 function noteCodings(mutates facts FieldFacts, bytes ByteArray, start Count, upTo Count)
 	facts.transferEncodings = try facts.transferEncodings + 1 otherwise panic("out of range")
 	var at = start
@@ -531,7 +598,9 @@ function noteCodings(mutates facts FieldFacts, bytes ByteArray, start Count, upT
 		while codingEnd > codingStart and isWhitespace(try bytes.get(codingEnd - 1) otherwise panic("bytes: index out of range")) 'trailing'
 			codingEnd = codingEnd - 1
 		end 'trailing'
-		if lowerBytesAre(bytes, start: codingStart, upTo: codingEnd, text: "chunked") 'chunked'
+		if codingEnd == codingStart 'empty'
+			facts.emptyCodings = try facts.emptyCodings + 1 otherwise panic("out of range")
+		end 'empty' else if lowerBytesAre(bytes, start: codingStart, upTo: codingEnd, text: "chunked") 'chunked'
 			facts.chunkedCodings = try facts.chunkedCodings + 1 otherwise panic("out of range")
 		end 'chunked' else 'other'
 			facts.otherCodings = try facts.otherCodings + 1 otherwise panic("out of range")
@@ -563,7 +632,8 @@ function validHost(bytes ByteArray, start Count, upTo Count) returns bool
 	return not parsed.host.isEmpty()
 end 'validHost'
 
-// noteLength reads a Content-Length: one or more digits and nothing else (RFC 9110 §8.6); a list of lengths is malformed.
+// noteLength reads a Content-Length: one or more digits and nothing else (RFC 9110 §8.6); a list of lengths is malformed, and
+// so is a length other than the one before it.
 function noteLength(mutates facts FieldFacts, bytes ByteArray, start Count, upTo Count)
 	facts.contentLengths = try facts.contentLengths + 1 otherwise panic("out of range")
 	if upTo == start or (try upTo - start otherwise panic("out of range")) > MostLengthDigits 'unread'
@@ -579,6 +649,7 @@ function noteLength(mutates facts FieldFacts, bytes ByteArray, start Count, upTo
 		end 'notDigit'
 		value = try value * 10 + (b - DigitZero) as Count otherwise panic("out of range")
 	end 'digits'
+	if facts.contentLengths > 1 and value != facts.length then facts.malformed = true
 	facts.length = value
 end 'noteLength'
 

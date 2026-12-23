@@ -281,7 +281,7 @@ end 'TagHandler'
 
 function tagged(boundPort NetworkPort) returns String
 	var request = try HttpRequest.create(HttpMethod.get, url: "http://127.0.0.1:{boundPort}/tagged") otherwise return "the request was refused\n"
-	request.setHeader("X-Maxon-Tag", value: "mixed")
+	try request.setHeader("X-Maxon-Tag", value: "mixed") otherwise panic("the tag is a field a head may carry")
 	let response = try HttpClient.send(request) otherwise (e) 'failed'
 		return "failed {e.name}\n"
 	end 'failed'
@@ -1679,8 +1679,8 @@ status=200 body=2048
 
 ### Absolute-form and `OPTIONS *`
 
-An absolute-form target and the `Host` are each handed to the handler as they were sent (RFC 9112 §3.2.2 has the
-target's authority win, and the handler reads both). `OPTIONS *` reaches the handler as a request whose target is
+An absolute-form target is handed to the handler as it was sent, and its authority is the request's host: the `Host` the
+handler reads is the target's, whatever `Host` came with it (RFC 9112 §3.2.2). `OPTIONS *` reaches the handler as a request whose target is
 `*`; the asterisk with any other method is malformed.
 
 <!-- test: http-server.absolute-form-and-options-asterisk -->
@@ -1750,11 +1750,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```stdout
-status=200 [get http://origin.example:8080/p?q=1 host=ignored.example]
-status=200 [get HTTP://Origin.example host=ignored.example]
-status=200 [get https://origin.example/p host=x]
+status=200 [get http://origin.example:8080/p?q=1 host=origin.example:8080]
+status=200 [get HTTP://Origin.example host=Origin.example]
+status=200 [get https://origin.example/p host=origin.example]
 status=400
-status=200 [get http://user@origin.example/p host=x]
+status=400
 status=400
 status=400
 status=413
@@ -1847,8 +1847,107 @@ status=400
 ### A response is held to what its status and its fields allow
 
 A `204` and a `304` carry no content and no `Content-Length` (RFC 9110 §8.6, §15.4.5), so a body offered
-with one is not sent. A field name must be a token, and a field value may carry no CR, LF or other control,
+with one is not sent. A field name must be a token, and a field value may carry no control byte but a tab,
 or one response could be read as two: such a name or value is refused where it is made.
+
+<!-- test: http-server.a-literal-that-is-no-field-panics -->
+<!-- tier: stdlib -->
+A name or a value written from a literal is checked as one of run-time text is, and `from` cannot throw, so a literal that
+would end its line panics where it is made. The program re-runs itself for each literal and prints how the child ended.
+Not on `wasm32-wasi`, where the subprocess band is refused at compile time.
+```maxon
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
+function make(which String) returns String
+	if which == "value" then return (HttpFieldValue from "1\r\n").value()
+	return (HttpFieldName from "X-A: 1").name()
+end 'make'
+
+function outcomeOf(which String) returns String
+	let me = try Process.executablePath() otherwise panic("the running program has a path")
+	var argv = StringArray.create(0)
+	argv.push(which.clone())
+	var config = Configuration.create(Executable.path(me), deadline: childRunDeadlineMs)
+	config.arguments = argv
+	let run = try MxSubprocess.runConfiguration(config) otherwise panic("the child could not be spawned")
+	let said = run.stderr.contains("Http{"FieldValue" if which == "value" else "FieldName"} from a literal")
+	return "exit {run.exitCode()}, stdout [{run.stdout}], names the literal's door: {said}"
+end 'outcomeOf'
+
+function main() returns ExitCode
+	let args = CommandLine.args()
+	if args.count() > 1 'child'
+		print(make(args.get(1)))
+		return 0
+	end 'child'
+	print("value: {outcomeOf("value")}\n")
+	print("name: {outcomeOf("name")}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+value: exit 2, stdout [], names the literal's door: true
+name: exit 2, stdout [], names the literal's door: true
+```
+
+<!-- test: http-server.an-answers-fields-are-sent-in-name-order -->
+<!-- tier: stdlib/net/http -->
+An answer's fields are sent in name order, without regard to case, and those of one name in the order they were added, so
+answers whose fields were added in two orders that agree within each name are the same bytes.
+```maxon
+function addTo(mutates fields HttpFields, name String, value String)
+	let named = try HttpFieldName.of(name) otherwise panic("a token names a field")
+	let held = try HttpFieldValue.of(value) otherwise panic("the text is a field's value")
+	try fields.add(named, value: held) otherwise panic("the handler may state the field")
+end 'addTo'
+
+function written(fields HttpFields) returns String
+	var out = ByteArray.create(0)
+	fields.writeLines(out)
+	return String.from(out)
+end 'written'
+
+function main() returns ExitCode
+	var one = HttpFields.create()
+	addTo(one, name: "X-Tag", value: "first")
+	addTo(one, name: "Set-Cookie", value: "b=2")
+	addTo(one, name: "Vary", value: "Accept")
+	addTo(one, name: "x-tag", value: "second")
+	addTo(one, name: "content-type", value: "text/plain")
+	addTo(one, name: "Set-Cookie", value: "a=1")
+	addTo(one, name: "x-Alpha", value: "only")
+	addTo(one, name: "X-TAG", value: "third")
+	var two = HttpFields.create()
+	addTo(two, name: "x-Alpha", value: "only")
+	addTo(two, name: "Set-Cookie", value: "b=2")
+	addTo(two, name: "X-Tag", value: "first")
+	addTo(two, name: "x-tag", value: "second")
+	addTo(two, name: "Set-Cookie", value: "a=1")
+	addTo(two, name: "X-TAG", value: "third")
+	addTo(two, name: "content-type", value: "text/plain")
+	addTo(two, name: "Vary", value: "Accept")
+	print("the two are the same bytes: {written(one) == written(two)}\n")
+	print(written(one).replace("\r\n", with: "\n"))
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+the two are the same bytes: true
+Content-Type: text/plain
+Set-Cookie: b=2
+Set-Cookie: a=1
+Vary: Accept
+x-Alpha: only
+X-Tag: first
+x-tag: second
+X-TAG: third
+```
 
 <!-- test: http-server.a-response-is-held-to-what-its-status-and-fields-allow -->
 <!-- procs: 1 -->
@@ -1944,6 +2043,8 @@ function main() returns ExitCode
 	serving.stop(1000)
 	print("name with a space: {refusedName("x bad")}\n")
 	print("value with a line break: {refusedValue("a\r\nSet-Cookie: stolen=1")}\n")
+	print("value with a control byte: {refusedValue("a\x01b")}\n")
+	print("value with a tab: {refusedValue("a\tb")}\n")
 	return 0
 end 'main'
 ```
@@ -1954,6 +2055,8 @@ status=204 content-length=false bytes=98
 status=304 content-length=false bytes=100
 name with a space: invalidName
 value with a line break: invalidValue
+value with a control byte: invalidValue
+value with a tab: made a	b
 ```
 ```exitcode
 0

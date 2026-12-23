@@ -414,11 +414,13 @@ type CorpusTally
 	var slowest as Slowest
 	// copies is how many runs of each program the run was asked for (--repeat=N), or 1 when it was not.
 	var copies as Count
-	// compilerRerun is the command and flags that run a case again on which the compiler died.
+	// compilerRerun is the command and flags that run a case again on which the compiler died, or any case of a run whose
+	// target is foreign, not the host's (runsForeignTarget).
 	var compilerRerun as String
+	var runsForeignTarget as bool
 
 	static function make(tests Count, slowest Count, copies Count, consumes pins HashPins) returns CorpusTally
-		return CorpusTally{tests: tests, failures: ast.StringList.create(0), unsupported: 0, leftOut: 0, byHand: ast.StringList.create(0), forRunOrHost: ast.StringList.create(0), pins: pins, slowest: Slowest.make(slowest), copies: copies, compilerRerun: commandline.corpusCommandName.clone()}
+		return CorpusTally{tests: tests, failures: ast.StringList.create(0), unsupported: 0, leftOut: 0, byHand: ast.StringList.create(0), forRunOrHost: ast.StringList.create(0), pins: pins, slowest: Slowest.make(slowest), copies: copies, compilerRerun: commandline.corpusCommandName.clone(), runsForeignTarget: false}
 	end 'make'
 
 	// take counts the result of the test of job and prints its line, unless the run left it out.
@@ -434,7 +436,7 @@ type CorpusTally
 		var status = "PASS"
 		if result.outcome == TestOutcome.testFailed 'failed'
 			status = "FAIL"
-			failures.push("{job.name}{hashPinNote(job.file, pins: pins, run: result.failedRun, compilerRerun: compilerRerun)}: {result.detail}")
+			failures.push("{job.name}{hashPinNote(job.file, pins: pins, run: result.failedRun, compilerRerun: compilerRerun, runsForeignTarget: runsForeignTarget)}: {result.detail}")
 		end 'failed' else if result.outcome == TestOutcome.testUnsupported 'unsupported'
 			status = "SKIP"
 			if result.forRunOrHost 'named'
@@ -480,18 +482,21 @@ end 'CorpusTally'
 
 // hashPinNote is what the line of a failed program says of the hash pins it ran under, with the command that runs it again
 // under them: the run's pins and `execute` for its executable, and with `--sanitize` for its sanitized build, or the interpreted
-// pins and `interp` for the interpreter's run, or `interp` with the model's target for the machine model's, or compilerRerun
-// for a death of the compiler. A build flag goes before the command word: `execute` takes the word after it as
-// the program's path.
-function hashPinNote(file String, pins HashPins, run FailedRun, compilerRerun String = commandline.corpusCommandName) returns String
+// pins and `interp` for the interpreter's run, or `interp` with the model's target for the machine model's, or `corpus` for a
+// build case, whose command only the corpus runs, or compilerRerun for a death of the compiler. A build flag goes before the
+// command word: `execute` takes the word after it as the program's path. `execute` and `interp` run for the host, so a run
+// for a foreign target has compilerRerun too, but the model's line, which names its own target.
+function hashPinNote(file String, pins HashPins, run FailedRun, compilerRerun String = commandline.corpusCommandName, runsForeignTarget bool = false) returns String
 	let pinned = pins.interpreted().reportLine() if run == FailedRun.interpreted else pins.reportLine()
-	let command = match run 'command'
+	var command = match run 'command'
 		native gives "{commandline.hashEnvironmentFlag} {commandline.executeCommandName}"
 		sanitized gives "{commandline.hashEnvironmentFlag} {commandline.sanitizeFlag} {commandline.executeCommandName}"
 		interpreted gives "{commandline.hashEnvironmentFlag} {commandline.interpCommandName}"
 		modelled gives modelCommand(Option.none)
+		buildCase gives commandline.corpusCommandName.clone()
 		compiler gives compilerRerun.clone()
 	end 'command'
+	if runsForeignTarget and run != FailedRun.modelled then command = compilerRerun.clone()
 	return " ({pinned}; rerun: {rerunCommand(pinned, command: command, file: file)})"
 end 'hashPinNote'
 
@@ -1246,8 +1251,7 @@ end 'ranSpecTest'
 // the native runs and the interpreter's.
 function interpretedAfter(native TestResult, compiled CompiledProgram, expect Expectation, pins HashPins) returns TestResult
 	let started = Clock.nowNanos() as Count
-	var result = keepingTimes(runInterpreted(compiled, expect: expect, pins: pins), earlier: native)
-	if result.outcome == TestOutcome.testFailed then result.failedRun = FailedRun.interpreted
+	var result = keepingTimes(runInterpreted(compiled, expect: expect, pins: pins).failingAs(FailedRun.interpreted), earlier: native)
 	result.interpretedNanos = elapsedSince(started)
 	return result
 end 'interpretedAfter'

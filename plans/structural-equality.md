@@ -18,14 +18,14 @@ last stage.
 
 | Done | Stage | Rule it establishes | Waits on | Not beside | Needs a ruling |
 |---|---|---|---|---|---|
-| [ ] | 1 | MAXON_HASH_SEED's reference states both consequences of a pin: no collision resistance, and predictable HashSeed.random() seeds |  |  |  |
+| [x] | 1 | MAXON_HASH_SEED's reference states both consequences of a pin: no collision resistance, and predictable HashSeed.random() seeds |  |  |  |
 | [ ] | 2 | The compiler supplies structural equality: one memoised verdict per type answers == , equals, the Equatable conformance, where checks and diagnostics | [map-string-cost](map-string-cost.md) 2 | [map-string-cost](map-string-cost.md) 2 |  |
 | [ ] | 3 | The compiler supplies structural ordering from the same walk: compare and the ordering operators, lexicographic in declaration order | 2 | 4 |  |
 | [ ] | 4 | Hashable is hash(sink HashSink), supplied structurally or written by the type; the process fold, HashValue and spreadHash are removed (the flip) | 2, 3 | 3 |  |
 | [ ] | 5 | Each Map and Set draws its own seed at creation from the hash runtime's one seed-draw door; a clone keeps its source's seed | 4 |  |  |
 | [ ] | 6 | One library hash: Hasher, seeded by default with a fresh random HashSeed, with seed(), reset(), combineValue and a 64-bit HashDigest | 5 |  |  |
 | [ ] | 7 | FilePath's equals and hash fold case unit by unit without allocating the lower-cased comparison spelling | 4 |  |  |
-| [ ] | 8 | clone is the verdict's fourth answer: Cloneable follows the 11a.5 clause rules and the clone refusal reads the verdict's reason path | 2 |  | Is clone accepted into the verdict now (open question 1: accept as the verdict's fourth answer with the 11a.5 clause rules, or leave it on the Backlog and keep three answers)? Needs a ruling on #78. |
+| deferred | 8 | clone is the verdict's fourth answer: Cloneable follows the 11a.5 clause rules and the clone refusal reads the verdict's reason path | 2 |  | Is clone accepted into the verdict now (open question 1: accept as the verdict's fourth answer with the 11a.5 clause rules, or leave it on the Backlog and keep three answers)? Needs a ruling on #78. |
 
 ## Problem
 
@@ -117,6 +117,7 @@ Each stage is one `/land` commit, green alone. A stage whose library calls a mem
    - Shown by: an allocation census spec: a lookup in a `Map` keyed by `FilePath` allocates nothing, on a case-insensitive host as on a case-sensitive one.
 
 8. **`clone` is the verdict's fourth answer.** Starts only after open question 1 is ruled.
+   - *Deferred:* it waits on #111, which is on the Backlog, not yet accepted. Stages 1 to 7 do not wait for it.
    - Changes: `Cloneable` follows the clause rules of 11a.5; the clone refusal reads the verdict's reason path.
    - Area: the verdict, the `__clone_<T>` synthesis site, `ConformanceCheck.maxon`, `specs/`, `docs/`.
    - Depends on: stage 2, and the ruling.

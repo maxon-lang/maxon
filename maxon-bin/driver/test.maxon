@@ -266,13 +266,16 @@ type TestResult
 	// failedRun is the run of the program whose failure this is, which says the pins it ran under and the command that runs it
 	// again (hashPinNote).
 	var failedRun as FailedRun
+	// ranProgram is whether the failure is of a spec test's program that ran, under the pins the detail ends with: the run gives
+	// it the command that runs the test again (TestRun.tookResult), which only the run's supervisor can spell.
+	var ranProgram as bool
 	// mint is the edits of the test's spec file that give its maxoncstderr block the compiler's text, on a result whose failure
 	// is only that text (errorsMint).
 	var mint as syntax.Edits
 
 	// of is a result of the outcome with what to say of it, which one that passed, was left out or is run by hand has not.
 	static function of(outcome TestOutcome, consumes detail String = "") returns TestResult
-		return TestResult{outcome: outcome, detail: detail, runNanos: 0, runs: 0, interpretedNanos: 0, startsHostProcess: false, forRunOrHost: false, failedRun: FailedRun.native, mint: syntax.Edits.create(0)}
+		return TestResult{outcome: outcome, detail: detail, runNanos: 0, runs: 0, interpretedNanos: 0, startsHostProcess: false, forRunOrHost: false, failedRun: FailedRun.native, ranProgram: false, mint: syntax.Edits.create(0)}
 	end 'of'
 
 	static function failed(consumes detail String) returns TestResult
@@ -284,6 +287,13 @@ type TestResult
 		result.failedRun = run
 		return result
 	end 'failedIn'
+
+	// failingAs is the result, whose failure, where it is one, is of the run.
+	function failingAs(consumes self, run FailedRun) returns TestResult
+		var result = self
+		if result.outcome == TestOutcome.testFailed then result.failedRun = run
+		return result
+	end 'failingAs'
 
 	static function unsupported(consumes reason String) returns TestResult
 		return TestResult.of(TestOutcome.testUnsupported, detail: reason)
@@ -297,12 +307,13 @@ type TestResult
 end 'TestResult'
 
 // FailedRun is which run of a program failed: its executable's, the sanitized build's (--sanitize), the interpreter's or the
-// machine model's; or the compiler's own, which died on the program (workers.maxon).
+// machine model's, or the command of a build case; or the compiler's own, which died on the program (workers.maxon).
 enum FailedRun
 	native
 	sanitized
 	interpreted
 	modelled
+	buildCase
 	compiler
 end 'FailedRun'
 
@@ -1607,7 +1618,8 @@ function stageCommandCase(shared SharedRuntime, job CorpusJob, index Count, opti
 	if options.target.name() != hostTarget().name() then return Staged.done(TestResult.unsupported("a build case runs the host's build: {hostTarget().name()}, not {options.target.name()}"))
 	let compiler = options.compiler.clone()
 	if not compiler.isSome() then panic("test: a command case in a run that made no copy of the compiler")
-	return Staged.done(runBuildCase(shared.scratches, compiler: compiler.unwrap(), dir: job.file, expect: job.expect, index: index, pins: options.pins))
+	let result = runBuildCase(shared.scratches, compiler: compiler.unwrap(), dir: job.file, expect: job.expect, index: index, pins: options.pins)
+	return Staged.done(result.failingAs(FailedRun.buildCase))
 end 'stageCommandCase'
 
 // stageKept takes the program of job from the directory dir, in place of compiling it: it runs the executable that the

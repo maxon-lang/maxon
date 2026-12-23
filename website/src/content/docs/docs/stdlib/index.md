@@ -141,7 +141,7 @@ string's codepoint and UTF-16 views return `Count`. `String.count()` returns a `
 view's `count()` a `BytePos`.
 
 The inner typealiases that a program may write qualified are `Array.ElementArray`, `List.ElementArray`,
-`Iterable.ElementArray` (each `Array with Element`) and `HttpHeaders.CaseInsensitiveHeaders`. The other inner typealiases of
+`Iterable.ElementArray` (each `Array with Element`). The other inner typealiases of
 the library's collections and iterators (`Map.Entry`, `Array.ElementKeep`, `List.ListIter` and the like) belong to the
 library: a program passes a function or a tuple where one is asked, and it holds an iterator by inference.
 

@@ -567,14 +567,14 @@ child exit=1
 ```
 
 <!-- test: a-pinned-seed-is-the-process-seed-in-every-process -->
-`MAXON_HASH_SEED` set to 16 hexadecimal digits is the process seed instead of a random draw: the digits are
-read as the seed's 8 bytes in order, upper case as well as lower. The program re-executes itself with the
-seed pinned, and each child prints its `Hasher` fold of `"abc"` under its process seed, which a program can
-observe where it cannot read the seed, and whether that fold is `"abc".hash()`. Two children pinned to
-`0123456789ABCDEF` and `0123456789abcdef` print one hash: the pin is the process seed, whatever case it is
-written in, so one seed, one tier and one program reproduce one hash in every process. A child pinned to
-`fedcba9876543210` prints another. The parent prints the hashes only as equalities, because the tier, and with
-it the hash, differs between hosts. Not on `wasm32-wasi`, where the subprocess band is refused at compile time.
+`MAXON_HASH_SEED` set to 16 hexadecimal digits, upper case as well as lower, pins the process seed instead of a
+random draw. The program re-executes itself with the seed pinned, and each child prints its `Hasher` fold of
+`"abc"` under its process seed, which a program can observe where it cannot read the seed, and whether that fold is
+`"abc".hash()`. Two children pinned to `0123456789ABCDEF` and `0123456789abcdef` print one hash: the case of the
+digits is no part of the pin, so one seed, one tier and one program reproduce one hash in every process. A child
+pinned to `fedcba9876543210` prints another. The parent prints the hashes only as equalities, because the tier, and
+with it the hash, differs between hosts. Not on `wasm32-wasi`, where the subprocess band is refused at compile
+time.
 ```maxon
 let childRunDeadlineMs = 60000 as WaitDeadlineMs
 
@@ -710,10 +710,8 @@ MAXON_HASH_TIER=sha is not a hash tier: expected aes or software
 <!-- env: MAXON_HASH_SEED=0123456789abcdef -->
 <!-- env: MAXON_HASH_TIER=software -->
 `MAXON_HASH_SEED` pins the process seed on every lane, `wasm32-wasi` included, and on the software tier,
-which every lane can run. The harness launches the program with the seed in lower case, so the process
-seed's 8 bytes are the digits read in order and the little-endian word they spell is `0xefcdab8967452301`.
-A `Hasher` that has folded nothing answers neither half of that word, `0x67452301` or `0xefcdab89`: a program
-that prints it would print part of the seed.
+which every lane can run. A `Hasher` that has folded nothing answers neither half of the little-endian word the
+pin's digits spell, `0x67452301` or `0xefcdab89`: a fold that answered its seed would print a part of it.
 ```maxon
 function main() returns ExitCode
 	let created = Hasher.create().finalize()
@@ -1888,10 +1886,9 @@ no two draws repeat a seed: true
 <!-- test: a-pinned-draw-is-not-the-pin -->
 <!-- env: MAXON_HASH_SEED=0123456789abcdef -->
 A pin fixes the sequence of draws, and no draw is the pin itself, on every lane, `wasm32-wasi` included. Under the
-pin `0123456789abcdef`, whose 8 bytes `01 23 45 67 89 AB CD EF` are the process seed, two draws differ from each
-other and from the pin's bytes, and key empty states different from each other and from the one the pin's own
-seed keys. The pin's own seed keys the process fold: the 32-bit hash of `"abc"` under it is `"abc".hash()`. That
-control is what lets the next line fail: neither draw keys the process fold. The pin's bytes are spelled because
+pin `0123456789abcdef`, two draws differ from each other and from the 8 bytes `01 23 45 67 89 AB CD EF` the pin
+spells, and key empty states different from each other and from the one a seed of those bytes keys. Neither draw
+keys the process fold: the 32-bit hash of `"abc"` under it is not `"abc".hash()`. The pin's bytes are spelled because
 the case sets them; no draw's bytes are, since how a pin maps to its seeds is unspecified. Under a pin every line
 is the same on every run, so an answer that is wrong is wrong on every run.
 ```maxon
@@ -1913,7 +1910,6 @@ function main() returns ExitCode
 	print("the second is not the pin: {not second.toBytes().equals(spelled)}\n")
 	print("the draws key different folds: {KeyedHasher.empty(first) != KeyedHasher.empty(second)}\n")
 	print("no draw keys the pinned fold: {KeyedHasher.empty(first) != KeyedHasher.empty(pinned) and KeyedHasher.empty(second) != KeyedHasher.empty(pinned)}\n")
-	print("the pin keys the process fold: {keysTheProcessFold(pinned)}\n")
 	print("no draw keys the process fold: {not keysTheProcessFold(first) and not keysTheProcessFold(second)}\n")
 	return 0
 end 'main'
@@ -1927,6 +1923,5 @@ the first is not the pin: true
 the second is not the pin: true
 the draws key different folds: true
 no draw keys the pinned fold: true
-the pin keys the process fold: true
 no draw keys the process fold: true
 ```

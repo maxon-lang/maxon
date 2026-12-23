@@ -42,8 +42,11 @@ function compilerError(stderr String) returns String
 end 'compilerError'
 
 #if bootstrap(true)
-	function watchedRun(executable Executable, arguments StringArray, record String, count Count, limits WorkerLimits) returns WorkerRun throws WorkerRefusal
-		let result = try Subprocess.run(executable, arguments: arguments) otherwise throw WorkerRefusal.unrunnable("no worker of {count} seeds, recorded in {record} and limited to {limits.setupMs} ms and then {limits.seedMs} ms a seed, can be started")
+	function watchedRun(executable Executable, arguments StringArray, record String, count Count, limits WorkerLimits, environment Environment = Environment.inherit) returns WorkerRun throws WorkerRefusal
+		var config = Configuration.create(executable)
+		config.arguments = arguments.clone()
+		config.environment = environment.clone()
+		let result = try config.run() otherwise throw WorkerRefusal.unrunnable("no worker of {count} seeds, recorded in {record} and limited to {limits.setupMs} ms and then {limits.seedMs} ms a seed, can be started")
 		return WorkerRun.ofExit(result.stdout.clone(), death: compilerError(result.stderr))
 	end 'watchedRun'
 #else
@@ -91,7 +94,7 @@ end 'compilerError'
 
 	// watchedRun runs a worker of count seeds, which records them in record, and ends it where its setup or one of its seeds
 	// takes longer than limits give.
-	function watchedRun(executable Executable, arguments StringArray, record String, count Count, limits WorkerLimits) returns WorkerRun throws WorkerRefusal
+	function watchedRun(executable Executable, arguments StringArray, record String, count Count, limits WorkerLimits, environment Environment = Environment.inherit) returns WorkerRun throws WorkerRefusal
 		let lookMs = limits.seedMs / looksPerLimit
 		// The deadline of the run is a backstop above what the watch lets count seeds take. The watch sees a limit passed up to a
 		// look late, and the seed more than count is room for looks that are themselves late.
@@ -99,6 +102,7 @@ end 'compilerError'
 		let ender = spawn RunEnd.create()
 		var config = Configuration.create(executable, deadline: backstopMs)
 		config.arguments = arguments.clone()
+		config.environment = environment.clone()
 		// A process that a dead worker left would hold its output open, and its death would be taken for a hang.
 		config.endsTreeAtExit = true
 		config.runEnd = Option.some(ender.handle.clone())

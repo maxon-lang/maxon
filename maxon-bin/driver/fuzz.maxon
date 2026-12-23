@@ -894,9 +894,9 @@ function fail(mutates tally FuzzTally, options FuzzOptions, seed Count, message 
 	let programs = recordedPrograms(options.record)
 	keepPrograms(options.keep, stem: "seed{seed}", programs: programs)
 	if tally.failures <= maxReportedFailures 'whole'
-		print("seed {seed}: {message}\n{seedListing(listedPrograms(programs), numbers: true)}\n")
+		print("seed {seed}: {message}\n{fuzzRerunNote(options, first: seed, count: 1)}\n{seedListing(listedPrograms(programs), numbers: true)}\n")
 	end 'whole' else 'brief'
-		print("seed {seed}: {message}\n")
+		print("seed {seed}: {message}\n{fuzzRerunNote(options, first: seed, count: 1)}\n")
 	end 'brief'
 end 'fail'
 
@@ -1151,19 +1151,32 @@ end 'supervisedChunks'
 
 // workerArguments are the arguments of a worker for the seeds from first, count of them.
 function workerArguments(options FuzzOptions, first Count, count Count) returns StringArray
-	var args = StringArray.create(0)
-	args.push("fuzz")
+	var args = seedArguments(options, first: first, count: count)
 	args.push("{commandline.fuzzWorkerFlag}{options.record}")
+	if options.keep != "" then args.push("{commandline.fuzzKeepFlag}{options.keep}")
+	return args
+end 'workerArguments'
+
+// seedArguments are the arguments of a run of the options' lane over the seeds from first, count of them.
+function seedArguments(options FuzzOptions, first Count, count Count) returns StringArray
+	var args = StringArray.create(0)
+	args.push(commandline.fuzzCommandName)
 	args.push("{commandline.fuzzSeedFlag}{first}")
 	args.push("{commandline.fuzzCountFlag}{count}")
 	args.push("{commandline.fuzzSchedulesFlag}{options.schedules}")
-	if options.keep != "" then args.push("{commandline.fuzzKeepFlag}{options.keep}")
 	if options.native then args.push(commandline.fuzzNativeFlag)
 	if options.sanitizes then args.push(commandline.sanitizeFlag)
 	let laneFlag = options.lane.flag()
 	if laneFlag.isSome() then args.push(laneFlag.unwrap())
 	return args
-end 'workerArguments'
+end 'seedArguments'
+
+// fuzzRerunNote is what a failure says of the hash pins it ran under, with the command that runs the seeds from first, count of
+// them, again under them. The command names a tier only where the run was named one: a named tier binds the interpreter too,
+// which runs no other than software.
+function fuzzRerunNote(options FuzzOptions, first Count, count Count) returns String
+	return "({options.pins.reportLine()}; rerun: {options.pins.settingLine()} {commandline.programName} {seedArguments(options, first: first, count: count).joined(separator: " ")})"
+end 'fuzzRerunNote'
 
 // fuzzSeedDeadlineMs is the longest a worker has for one seed before its supervisor ends it: far above what a seed takes. The
 // shard runner gives a shard twice this for each of its seeds, so that this fires first.
@@ -1190,7 +1203,7 @@ type CompilerWorkers implements ChunkWorkers
 
 	function ranWorker(options FuzzOptions, first Count, count Count) returns WorkerRun throws WorkerRefusal
 		let limits = WorkerLimits.of(fuzzSetupDeadlineMs, seedMs: fuzzSeedDeadlineMs)
-		return try watchedRun(Executable.path(compiler.clone()), arguments: workerArguments(options, first: first, count: count), record: options.record, count: count, limits: limits)
+		return try watchedRun(Executable.path(compiler.clone()), arguments: workerArguments(options, first: first, count: count), record: options.record, count: count, limits: limits, environment: workerEnvironment(options.pins.seed))
 	end 'ranWorker'
 end 'CompilerWorkers'
 

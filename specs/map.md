@@ -2271,3 +2271,108 @@ end 'main'
 one pin, one answer: true
 8 hashes, 8 of them another under another pin
 ```
+
+## Where a small map's entries lie
+
+A map of at most eight entries is one group of eight slots, and an entry takes the first free slot from the one its
+hash names, going round the group. Lookup, removal and iteration do not depend on where an entry lies.
+
+<!-- test: a-small-map-finds-removes-and-walks-its-entries-wherever-they-lie -->
+Many maps of eight entries each, whose keys differ from map to map, so their entries start at every slot of the group and
+go round it. Each map is filled, searched and walked; half its keys are removed, searched for and walked without, and put
+back. An absent key ends its search in a group with no empty slot.
+```maxon
+typealias Base = int(0 to 100000)
+
+typealias Sum = int(0 to 1000000000)
+
+typealias Words = Map with (String, String)
+
+typealias Numbers = Map with (Sum, Sum)
+
+let Maps = 500
+
+let Entries = 8
+
+// Each fault is one wrong answer: a key missed, found when removed, or walked a wrong number of times.
+function searchFaults(m Numbers, base Base, halved bool) returns Sum
+	var faults = 0 as Sum
+	var held = 0 as Sum
+	var expected = 0 as Sum
+	for i in 0 upto Entries 'eachKey'
+		let key = (base + i) as Sum
+		let removed = halved and i mod 2 == 1
+		if m.contains(key) == removed then faults = try faults + 1 otherwise panic("a fault too many")
+		if not removed 'kept'
+			let value = try m.get(key) otherwise 0 as Sum
+			if value as Count != key as Count * 2 then faults = try faults + 1 otherwise panic("a fault too many")
+			held = try held + 1 otherwise panic("a key too many")
+			expected = try (expected as Count + key as Count * 3) as Sum otherwise panic("a sum past the sums")
+		end 'kept'
+	end 'eachKey'
+	if m.contains((base + Entries) as Sum) then faults = try faults + 1 otherwise panic("a fault too many")
+	var walked = 0 as Sum
+	var sum = 0 as Sum
+	for (key, value) in m 'walk'
+		walked = try walked + 1 otherwise panic("a walk too long")
+		sum = try (sum as Count + key as Count + value as Count) as Sum otherwise panic("a sum past the sums")
+	end 'walk'
+	if walked != held or sum != expected or m.count() as Count != held as Count then faults = try faults + 1 otherwise panic("a fault too many")
+	return faults
+end 'searchFaults'
+
+function numberFaults(base Base) returns Count
+	var m = Numbers.create()
+	for i in 0 upto Entries 'fill'
+		let key = (base + i) as Sum
+		try m.insert(key, value: (key as Count * 2) as Sum) otherwise panic("a key of its own")
+	end 'fill'
+	var faults = searchFaults(m, base: base, halved: false) as Count
+	for i in 0 upto Entries 'remove'
+		let key = (base + i) as Sum
+		if i mod 2 == 1 and not m.remove(key) then faults = faults + 1
+	end 'remove'
+	let halved = searchFaults(m, base: base, halved: true)
+	for i in 0 upto Entries 'putBack'
+		let key = (base + i) as Sum
+		m.upsert(key, value: (key as Count * 2) as Sum)
+	end 'putBack'
+	let whole = searchFaults(m, base: base, halved: false)
+	return faults + halved as Count + whole as Count
+end 'numberFaults'
+
+function wordFaults(base Base) returns Count
+	var m = Words.create()
+	for i in 0 upto Entries 'fill'
+		m.upsert("key {base + i}", value: "value {base + i}")
+	end 'fill'
+	var faults = 0 as Count
+	for i in 0 upto Entries 'eachKey'
+		if (try m.get("key {base + i}") otherwise "") != "value {base + i}" then faults = faults + 1
+		if i mod 2 == 1 and not m.remove("key {base + i}") then faults = faults + 1
+	end 'eachKey'
+	var walked = 0 as Count
+	for (key, value) in m 'walk'
+		if value.replace("value", with: "key") != key then faults = try faults + 1 otherwise panic("a fault too many")
+		walked = try walked + 1 otherwise panic("a walk too long")
+	end 'walk'
+	if walked != Entries / 2 then faults = try faults + 1 otherwise panic("a fault too many")
+	return faults
+end 'wordFaults'
+
+function main() returns ExitCode
+	var faults = 0 as Count
+	for n in 0 upto Maps 'eachMap'
+		let base = (n * (Entries + 1)) as Base
+		faults = try faults + numberFaults(base) + wordFaults(base) otherwise panic("a fault too many")
+	end 'eachMap'
+	print("{Maps} maps of {Entries}: {faults} faults\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+500 maps of 8: 0 faults
+```

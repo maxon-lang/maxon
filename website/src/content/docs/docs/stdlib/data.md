@@ -1,6 +1,6 @@
 ---
 title: Data, Encoding & Crypto
-description: JSON, Base64, PEM, the SHA-2 hash functions, HMAC, HKDF, and FNV-1a hashing.
+description: JSON, Base64, PEM, the SHA-2 hash functions, HMAC, HKDF, and seeded hashing.
 sidebar:
   order: 6
 ---

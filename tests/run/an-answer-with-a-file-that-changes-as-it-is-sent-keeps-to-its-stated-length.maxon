@@ -1,0 +1,144 @@
+// HttpExchange.respondFile sends exactly the length that its head stated (RFC 9112 §6.3), whatever becomes of the file while it
+// is sent, so the next answer starts where the client looks for it. Of a file that grows, the bytes past the stated length are
+// not sent; a file that shrinks ends the connection after what it had left, so the client reads a body cut short; a file whose
+// size the system gives as 0, as it does those of Linux's /proc, is answered with an empty body. Each connection asks for the
+// file and, pipelined behind it, for a short answer; the file changes once the head has come.
+// Not interpreted: the files that the interpreter opens are its own, and on Linux the one of size 0 is the system's.
+// native-only: outsideMachine
+//> a file that keeps its size: the stated length came whole: true, then: 200 next
+//> a file that grows: the stated length came whole: true, then: 200 next
+//> a file that shrinks: the stated length came whole: false, then: the end
+//> a file of size 0: the stated length came whole: true, then: 200 next
+
+// More than the sockets between the two ends hold, so the server is still sending the file when its client has the head.
+let FileBytes = 25165824
+
+let PlainText = HttpFieldValue from "text/plain"
+
+type Files implements HttpHandler
+	let path as String
+
+	static function create(path String) returns Self
+		return Self{path: path.clone()}
+	end 'create'
+
+	function admit(head RequestHead) returns HttpAdmission
+		return HttpAdmission.accepted
+	end 'admit'
+
+	function handle(consumes exchange HttpExchange) returns HttpAnswered
+		if exchange.request.target() == "/next" then return exchange.respondWith(StatusCode.ok, body: "next", contentType: PlainText)
+		let opened = try File.openRead(pathOf(self.path)) otherwise return exchange.fail(StatusCode.notFound)
+		return exchange.respondFile(opened, contentType: PlainText)
+	end 'handle'
+end 'Files'
+
+enum Change
+	none
+	grows
+	shrinks
+	empty
+end 'Change'
+
+function pathOf(text String) returns FilePath
+	return try FilePath.from(text) otherwise panic("the text is a path")
+end 'pathOf'
+
+function apply(change Change, path String)
+	match change 'change'
+		none or
+		empty then return
+		grows then append(path)
+		shrinks then try File.writeBinary(pathOf(path), content: ByteArray.filled(4, value: 7 as Byte)) otherwise panic("the file is written again")
+	end 'change'
+end 'apply'
+
+function append(path String)
+	var writer = try FileWriter.openAppend(pathOf(path)) otherwise panic("the file opens at its end")
+	try writer.write("more".toByteArray()) otherwise panic("the file grows")
+	try writer.close() otherwise panic("the file closes")
+end 'append'
+
+// statedLength is what the head's Content-Length says.
+function statedLength(head String) returns BytePos
+	for line in head.split("\r\n") 'lines'
+		if line.startsWith("Content-Length: ") then return try BytePos.fromString(line.sliceBytes(16, endPos: line.byteLength())) otherwise panic("a length is digits")
+	end 'lines'
+	panic("the head states its length")
+end 'statedLength'
+
+function headOf(mutates reader StreamReader with Source) uses Source returns String where Source implements ByteSource
+	let read = try reader.readUntil("\r\n\r\n", cap: 65536) otherwise return ""
+	return match read 'read'
+		line(head) gives head.clone()
+		ended or
+		pastTheCap gives ""
+	end 'read'
+end 'headOf'
+
+function endsInNext(body ByteArray) returns bool
+	return String.from(body).endsWith("next")
+end 'endsInNext'
+
+// observed reads the answer to the first request, changing the file once its length has been stated, and then the next answer.
+function observed(mutates reader StreamReader with Source, change Change, path String) uses Source returns String where Source implements ByteSource
+	let stated = statedLength(headOf(reader))
+	apply(change, path: path)
+	let body = try reader.readBytes(stated) otherwise ByteArray.create(0)
+	let whole = body.count() as BytePos == stated
+	if not whole then return "the stated length came whole: false, then: {"the next answer in its place" if endsInNext(body) else "the end"}"
+	let next = headOf(reader)
+	if next.isEmpty() then return "the stated length came whole: true, then: the end"
+	let text = try reader.readBytes(4) otherwise ByteArray.create(0)
+	return "the stated length came whole: true, then: {next.sliceBytes(9, endPos: 12)} {String.from(text)}"
+end 'observed'
+
+let Requests = "GET /file HTTP/1.1\r\nHost: localhost\r\n\r\nGET /next HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+
+function named(change Change) returns String
+	return match change 'change'
+		none gives "a file that keeps its size"
+		grows gives "a file that grows"
+		shrinks gives "a file that shrinks"
+		empty gives "a file of size 0"
+	end 'change'
+end 'named'
+
+// pathFor is the file a change is made to: on Linux the file of size 0 is one of the system's that has bytes all the same.
+function pathFor(change Change) returns String
+	let name = "maxon_respond_file_plain_{Process.id()}.bin"
+	if change != Change.empty 'filled'
+		try File.writeBinary(pathOf(name), content: ByteArray.filled(FileBytes, value: 7 as Byte)) otherwise panic("the file is written")
+		return name
+	end 'filled'
+	#if os(Linux)
+		return "/proc/version"
+	#else
+		try File.writeBinary(pathOf(name), content: ByteArray.create(0)) otherwise panic("the file is written")
+		return name
+	#endif
+end 'pathFor'
+
+function talk(port NetworkPort, change Change, path String) returns String
+	var client = try TcpClient.connect("127.0.0.1", port: port) otherwise panic("a connection to the server")
+	_ = try client.send(Requests) otherwise panic("the requests are sent")
+	var reader = StreamReader.over(client)
+	let answer = observed(reader, change: change, path: path)
+	try reader.source.close() otherwise ignore
+	return answer
+end 'talk'
+
+function main() returns ExitCode
+	for change in Change.allCases 'each'
+		let path = pathFor(change)
+		let server = try HttpServer.bind("127.0.0.1", port: 0) otherwise panic("a server on the loopback")
+		let port = server.port()
+		let serving = server.serve(freeze(Files.create(path)))
+		print("{named(change)}: {talk(port, change: change, path: path)}\n")
+		serving.stop(1000)
+		if not path.startsWith("/") then try File.delete(pathOf(path)) otherwise panic("the file is deleted")
+	end 'each'
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

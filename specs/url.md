@@ -1033,3 +1033,108 @@ end 'main'
 ```stdout
 http://a/g
 ```
+
+### A URL and its text are one
+
+RFC 3986 lets no path start with two slashes where there is no authority (section 3.3), since the text would name one, and
+`parse` leaves out the whitespace at the ends of its text. So where `resolve` meets such a path it writes `/.` before it,
+and the whitespace that a part left out had behind it goes with that part: the URL it gives is the one its text spells.
+
+<!-- test: url.resolve-gives-a-path-of-two-slashes-no-authority -->
+```maxon
+function shown(base String, reference String) returns String
+	let from = try URL.parse(base) otherwise panic("the base parses")
+	let url = try URL.resolve(from, reference: reference) otherwise panic("the reference resolves")
+	let host = try url.host() otherwise "no host"
+	let again = try URL.parse(url.toString()) otherwise panic("the text parses")
+	return "[{url}] path [{url.path}], {host}, the same again: {again.equals(url)}"
+end 'shown'
+
+function main() returns ExitCode
+	print("{shown("x:/a/b", reference: "/..//h/p")}\n")
+	print("{shown("x:/a/b", reference: "..//h")}\n")
+	print("{shown("x:/a", reference: "y:/.//h")}\n")
+	print("{shown("x://o/a", reference: "/..//h/p")}\n")
+	print("{shown("x:/a #f", reference: "")}\n")
+	print("{shown("x:/a", reference: "/.//h")}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+[x:/.//h/p] path [/.//h/p], no host, the same again: true
+[x:/.//h] path [/.//h], no host, the same again: true
+[y:/.//h] path [/.//h], no host, the same again: true
+[x://o//h/p] path [//h/p], o, the same again: true
+[x:/a] path [/a], no host, the same again: true
+[x:/.//h] path [/.//h], no host, the same again: true
+```
+
+<!-- test: url.the-text-of-a-url-parses-to-the-url -->
+Random texts of the pieces a URL's grammar turns on, a fixed sequence of them: each that parses, and each reference that
+resolves against the last base, gives a URL whose text parses to the same URL, and resolves nothing to another host than its
+text names.
+```maxon
+typealias State = int(0 to 2147483647)
+
+typealias Pieces = Array with String
+
+type Draws
+	var state as State
+
+	static function from(state State) returns Draws
+		return Draws{state: state}
+	end 'from'
+
+	// upTo draws a number below `bound`, by a linear congruence whose high bits are taken.
+	function upTo(mutates self, bound Count) returns Count
+		let next = (self.state as Count * 1103515245 + 12345) mod 2147483648
+		self.state = next as State
+		return try (next / 65536) mod bound otherwise panic("a draw below nothing")
+	end 'upTo'
+
+	function text(mutates self, pieces Pieces, most Count) returns String
+		var made = ""
+		for _ in 0 to self.upTo(most) 'piece'
+			let piece = try pieces.get(self.upTo(pieces.count())) otherwise panic("a draw below the count")
+			made = "{made}{piece}"
+		end 'piece'
+		return made
+	end 'text'
+end 'Draws'
+
+function parsesToItself(url URL) returns bool
+	let again = try URL.parse(url.toString()) otherwise return url.toString().isEmpty()
+	return again.equals(url)
+end 'parsesToItself'
+
+function main() returns ExitCode
+	let pieces = Pieces from ["x:", "http:", ":", "/", "/", "//", "/.", "/..", "..", ".", "@", "h", "a", "[::1]", ":81", ":0", "?", "#", "%41", " ", "\t", "\n", "\u0301", "é", "\\"]
+	var draws = Draws.from(602)
+	var base = try URL.parse("x:/a/b") otherwise panic("the first base parses")
+	var parsed = 0 as Count
+	var resolved = 0 as Count
+	for _ in 0 upto 200000 'texts'
+		let text = draws.text(pieces, most: 7)
+		if let url = try URL.parse(text) 'parses'
+			parsed = parsed + 1
+			if not parsesToItself(url) then print("parse of [{text}] gives [{url}]\n")
+			if not url.scheme.isEmpty() and draws.upTo(4) == 0 then base = url.clone()
+		end 'parses'
+		if let url = try URL.resolve(base, reference: text) 'resolves'
+			resolved = resolved + 1
+			if not parsesToItself(url) then print("[{text}] against [{base}] gives [{url}]\n")
+		end 'resolves'
+	end 'texts'
+	print("many of each: {parsed > 50000} {resolved > 50000}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+many of each: true true
+```

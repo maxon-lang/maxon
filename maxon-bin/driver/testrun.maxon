@@ -572,7 +572,7 @@ function runSubject(subject TestSubject, options Options, flags TestFlags) retur
 		recordAfter(flags.recordedProject, code: 0)
 		return 0
 	end 'compileOnly'
-	let code = runBuiltTests(exe, root: subject.root, groups: discovery.groups, selected: selected, leftOut: leftOut, flags: flags, color: color, compileMs: Clock.elapsedMs(compileStarted) as Count, manual: manual, pins: HashPins.forRun(), scratch: scratch)
+	let code = runBuiltTests(exe, root: subject.root, groups: discovery.groups, selected: selected, leftOut: leftOut, flags: flags, color: color, compileMs: Clock.elapsedMs(compileStarted) as Count, manual: manual, pins: HashPins.forRun(), commandLine: options.commandLine, scratch: scratch)
 	recordAfter(flags.recordedProject, code: code)
 	return code
 end 'runSubject'
@@ -2232,7 +2232,7 @@ end 'testCacheDirectory'
 // isolated file), at once on the processors the runtime has (Scheduler.processorCount), where maxon runs them one after
 // another; a file that runs alone (TestGroup.alone) runs after the others, one process at a time. Each file's block is
 // printed once every file before it in report order has run, and then the summary, maxon's runBuiltTests.
-function runBuiltTests(exe String, root String, groups TestGroups, selected Selection, leftOut Count, flags TestFlags, color bool, compileMs Count, manual String, pins HashPins, scratch RunScratch) returns ExitCode
+function runBuiltTests(exe String, root String, groups TestGroups, selected Selection, leftOut Count, flags TestFlags, color bool, compileMs Count, manual String, pins HashPins, commandLine StringArray, scratch RunScratch) returns ExitCode
 	let runStarted = Clock.nowMs()
 	var shards = ShardList.create(0)
 	var shardGroup = Indices.create(0)
@@ -2291,7 +2291,7 @@ function runBuiltTests(exe String, root String, groups TestGroups, selected Sele
 	if flags.json 'json'
 		print("{runJson(report.files, root: root, flags: flags, reason: "", compileMs: compileMs, runMs: runMs, bailed: report.bailed, leftOut: leftOut, pins: pins)}\n")
 	end 'json' else 'text'
-		print(testRunSummary(report.files, color: color, showTiming: flags.showTiming, compileMs: compileMs, runMs: runMs, bailed: report.bailed, leftOut: leftOut, pins: pins))
+		print(testRunSummary(report.files, color: color, showTiming: flags.showTiming, compileMs: compileMs, runMs: runMs, bailed: report.bailed, leftOut: leftOut, pins: pins, rerun: testRerunCommand(commandLine, pins: pins)))
 		if manual != "" then print("{manual}\n")
 	end 'text'
 	for file in report.files 'files'
@@ -2346,7 +2346,7 @@ function testFileBlock(file UnitResultFile, color bool, showTiming bool) returns
 	return block
 end 'testFileBlock'
 
-function testRunSummary(files UnitResultFiles, color bool, showTiming bool, compileMs Count, runMs Count, bailed bool, leftOut Count, pins HashPins) returns String
+function testRunSummary(files UnitResultFiles, color bool, showTiming bool, compileMs Count, runMs Count, bailed bool, leftOut Count, pins HashPins, rerun String) returns String
 	var summary = ""
 	for file in files 'files'
 		for result in file.results 'results'
@@ -2360,6 +2360,7 @@ function testRunSummary(files UnitResultFiles, color bool, showTiming bool, comp
 	if bailed then summary = "{summary} {painted(bailedNote, code: sgrYellow, color: color)}\n"
 	summary = "{summary}\n{testCountLine(total, files: files.count(), leftOut: leftOut, mark: leftOutMark)}"
 	if showTiming then summary = "{summary}   compile {compileMs}ms, run {runMs}ms"
+	if failed > 0 then summary = "{summary}\nrerun: {rerun}"
 	return "{summary}\n"
 end 'testRunSummary'
 
@@ -2395,6 +2396,16 @@ function failureDetail(display String, result UnitResult, color bool, pins HashP
 	end 'silent'
 	return "{detail}{reportIndent}{pins.reportLine()}\n"
 end 'failureDetail'
+
+// testRerunCommand runs the whole run again under the pins, with the run's own words, so that it takes the same tests in the
+// same processes.
+function testRerunCommand(commandLine StringArray, pins HashPins) returns String
+	var words = ast.StringList.create(0)
+	for word in givenWords(commandLine) 'words'
+		words.push(shellWord(word))
+	end 'words'
+	return "{pins.reportLine()} {commandline.programName} {words.joined(separator: " ")}"
+end 'testRerunCommand'
 
 // runJson is the report of a run as one JSON document, maxon's testRunJson; reason is why nothing ran, or empty, and leftOut the
 // selected tests that `#if` left out of the build, counted where there are any.

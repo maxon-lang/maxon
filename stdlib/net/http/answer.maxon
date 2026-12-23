@@ -1,10 +1,11 @@
 // What a server's answer is made of, each part sendable by its type (docs/DIFFERENCES.md, "Where it differs from Maxon"): a field's name
-// is a token, a field's value holds no CR, LF or NUL, the fields leave to the connection what it states itself, and a status
+// is a token, a field's value holds no control byte but a tab, the fields leave to the connection what it states itself, and a status
 // is a final one, its reason the status's own. A constructor that can fail fails where the handler makes the part, which can
 // answer something else; once made, an answer always reaches the connection whole, so answering it has no failure of its own.
 //
 // A field's name and a field's value are unions: a case for each common one, and a case of other text, which only `of`, which
-// checks the text, and `init`, the door of a literal (`HttpFieldName from "X-Made-By"`), make. Each has one representation:
+// checks the text, and `init`, the door of a literal (`HttpFieldName from "X-Made-By"`), which checks it as `of` does, make.
+// Each has one representation:
 // text that spells a common name, in any case, or a common value exactly, is that case, so a name or a value compares by its
 // case, and a common one is written from a literal with no allocation.
 
@@ -12,13 +13,12 @@
 public enum HttpFieldError implements Error
 	/// A field's name holds a byte that is no token's (RFC 9110 §5.1), or none.
 	invalidName
-	/// A field's value holds a CR, an LF or a NUL, which would end its line or the head (RFC 9110 §5.5).
+	/// A field's value holds a control byte other than a tab (RFC 9110 §5.5), or a `Host` is no host and optional port
+	/// (RFC 9110 §7.2).
 	invalidValue
 	/// The field is one the connection states itself: Content-Length, Connection, Transfer-Encoding or Date.
 	statedByTheConnection
 end 'HttpFieldError'
-
-let NulByte = 0 as Byte
 
 /// The text of a field's name that is no common one: token bytes only, as it is sent, compared and hashed without regard to
 /// case. Only `HttpFieldName.of` and `HttpFieldName from` make one.
@@ -31,8 +31,8 @@ public type HttpCustomName
 end 'HttpCustomName'
 
 /// A field's name (RFC 9110 §5.1): a common one, or `custom` with its text. `HttpFieldName.of(text)` checks run-time text;
-/// `HttpFieldName from "X-Made-By"` is the door of a literal, which is not checked. Either gives the common case for text that
-/// spells one in any case, so `HttpFieldName from "content-type"` is `HttpFieldName.contentType`, and a custom name equals
+/// `HttpFieldName from "X-Made-By"` is the door of a literal, which panics where `of` would throw. Either gives the common
+/// case for text that spells one in any case, so `HttpFieldName from "content-type"` is `HttpFieldName.contentType`, and a custom name equals
 /// another and hashes as it does whatever their case.
 public union HttpFieldName implements core.Equatable, core.Hashable, InitableFromStringLiteral
 	/// `Accept`.
@@ -98,14 +98,14 @@ public union HttpFieldName implements core.Equatable, core.Hashable, InitableFro
 	/// a common name, in any case.
 	public static function of(name String) returns HttpFieldName throws HttpFieldError
 		if not isToken(name) then throw HttpFieldError.invalidName
-		return HttpFieldName.init(name)
+		let bytes = name.toByteArray()
+		return nameAt(bytes, start: 0, upTo: bytes.count())
 	end 'of'
 
-	// init is the door of a literal, `HttpFieldName from "X-Made-By"`: the text is not checked, and the common case is given
-	// where it spells a common name.
+	// init is the door of a literal, `HttpFieldName from "X-Made-By"`, which cannot throw: a literal that is no name is the
+	// program's error.
 	static function init(value String) returns Self
-		let bytes = value.toByteArray()
-		return nameAt(bytes, start: 0, upTo: bytes.count())
+		return try HttpFieldName.of(value) otherwise panic("HttpFieldName from a literal that is no token (RFC 9110 §5.1)")
 	end 'init'
 
 	/// The name as it is sent: a common one's usual spelling, a custom one's text.
@@ -359,11 +359,10 @@ end 'nameAt'
 
 // sameName is whether two names are the same without regard to case.
 function sameName(name String, other String) returns bool
-	let bytes = other.toByteArray()
-	return namesMatch(bytes, start: 0, upTo: bytes.count(), name: name)
+	return compareFieldNames(name, other: other) == core.Ordering.equalTo
 end 'sameName'
 
-/// The text of a field's value that is no common one: no CR, LF or NUL. Only `HttpFieldValue.of` and `HttpFieldValue from`
+/// The text of a field's value that is no common one: no control byte but a tab. Only `HttpFieldValue.of` and `HttpFieldValue from`
 /// make one.
 public type HttpCustomValue
 	let text as String
@@ -374,8 +373,8 @@ public type HttpCustomValue
 end 'HttpCustomValue'
 
 /// A field's value (RFC 9110 §5.5): a common one, the content types each with its usual charset, or `text` with its text.
-/// `HttpFieldValue.of(text)` checks run-time text; `HttpFieldValue from "max-age=60"` is the door of a literal, which is not
-/// checked. Either gives the common case for text that is a common value exactly, so a value compares and hashes by its case.
+/// `HttpFieldValue.of(text)` checks run-time text; `HttpFieldValue from "max-age=60"` is the door of a literal, which
+/// panics where `of` would throw. Either gives the common case for text that is a common value exactly, so a value compares and hashes by its case.
 public union HttpFieldValue implements core.Equatable, core.Hashable, InitableFromStringLiteral
 	/// `text/plain; charset=utf-8`.
 	plainText
@@ -398,19 +397,18 @@ public union HttpFieldValue implements core.Equatable, core.Hashable, InitableFr
 	/// A value that is no common one.
 	text(value HttpCustomValue)
 
-	/// The value `value`, or `invalidValue` where it holds a CR, an LF or a NUL; the common case where it is a common value.
+	/// The value `value`, or `invalidValue` where it holds a control byte other than a tab; the common case where it is a
+	/// common value.
 	public static function of(value String) returns HttpFieldValue throws HttpFieldError
-		for b in value.bytes() 'eachByte'
-			if b == CarriageReturn or b == LineFeed or b == NulByte then throw HttpFieldError.invalidValue
-		end 'eachByte'
-		return HttpFieldValue.init(value)
-	end 'of'
-
-	// init is the door of a literal, `HttpFieldValue from "max-age=60"`: the text is not checked, and the common case is given
-	// where it is a common value exactly.
-	static function init(value String) returns Self
+		if not isFieldContent(value) then throw HttpFieldError.invalidValue
 		let bytes = value.toByteArray()
 		return valueAt(bytes, start: 0, upTo: bytes.count())
+	end 'of'
+
+	// init is the door of a literal, `HttpFieldValue from "max-age=60"`, which cannot throw: a literal that is no value is the
+	// program's error.
+	static function init(value String) returns Self
+		return try HttpFieldValue.of(value) otherwise panic("HttpFieldValue from a literal that holds a control byte (RFC 9110 §5.5)")
 	end 'init'
 
 	/// The value as it is sent.
@@ -521,14 +519,47 @@ type HttpField
 	let name as HttpFieldName
 	let value as HttpFieldValue
 
-	static function of(name HttpFieldName, value HttpFieldValue) returns HttpField
-		return HttpField{name: name.clone(), value: value.clone()}
+	static function of(consumes name HttpFieldName, consumes value HttpFieldValue) returns HttpField
+		return HttpField{name: name, value: value}
 	end 'of'
+
+	// isNamed is whether the field's name is `spelled`, in any case.
+	function isNamed(spelled String) returns bool
+		return sameName(self.name.name(), other: spelled)
+	end 'isNamed'
 end 'HttpField'
 
 typealias HttpFieldList = Array with HttpField
 
-/// The fields of an answer, in the order they were added, each sent as one line.
+// placeField keeps the fields in the order they are sent in, so writing a head neither sorts nor allocates: a field goes
+// after every one whose name does not come after its own.
+function placeField(mutates fields HttpFieldList, consumes field HttpField)
+	let name = field.name.name()
+	var at = fields.count()
+	while at > 0 'earlier'
+		let before = try fields.get(at - 1) otherwise panic("placeField: a field before the last")
+		if compareFieldNames(before.name.name(), other: name) != core.Ordering.greaterThan then break 'earlier'
+		at = at - 1
+	end 'earlier'
+	fields.insert(at, value: field)
+end 'placeField'
+
+// compareFieldNames is the order a head's fields are written in, by name, as Go's `Header.Write` sorts them: by the names'
+// bytes with ASCII letters in lower case, since case does not tell names apart (RFC 9110 §5.1).
+function compareFieldNames(name String, other String) returns core.Ordering
+	let length = name.byteLength()
+	let otherLength = other.byteLength()
+	let shared = length if length < otherLength else otherLength
+	for i in 0 upto shared 'bytes'
+		let mine = lowerOf(name.byteAt(i))
+		let theirs = lowerOf(other.byteAt(i))
+		if mine != theirs then return core.Ordering.lessThan if mine < theirs else core.Ordering.greaterThan
+	end 'bytes'
+	return length.compare(otherLength)
+end 'compareFieldNames'
+
+/// The fields of an answer, each sent as one line, in name order (by the bytes of the names, without regard to case),
+/// those of one name in the order they were added.
 public type HttpFields
 	var fields as HttpFieldList
 
@@ -537,8 +568,8 @@ public type HttpFields
 		return HttpFields{fields: HttpFieldList.create(0)}
 	end 'create'
 
-	/// Add a field, after those added before it; `statedByTheConnection` for Content-Length, Connection, Transfer-Encoding
-	/// and Date, which the connection states as the answer, its keep-alive and its clock say.
+	/// Add a field, after those of its name added before it; `statedByTheConnection` for Content-Length, Connection,
+	/// Transfer-Encoding and Date, which the connection states as the answer, its keep-alive and its clock say.
 	public function add(mutates self, name HttpFieldName, value HttpFieldValue) throws HttpFieldError
 		match name 'stated'
 			contentLength or
@@ -569,17 +600,14 @@ public type HttpFields
 			userAgent or
 			vary or
 			xForwardedFor or
-			custom then self.fields.push(HttpField.of(name, value: value))
+			custom then placeField(self.fields, field: HttpField.of(name.clone(), value: value.clone()))
 		end 'stated'
 	end 'add'
 
 	// writeLines writes the fields as the lines of a head at the end of `out`.
 	function writeLines(mutates out ByteArray)
 		for field in self.fields 'each'
-			field.name.writeTo(out)
-			writeText(out, text: HeaderNameValueSeparator)
-			field.value.writeTo(out)
-			writeText(out, text: HttpLineBreak)
+			writeField(out, name: field.name, value: field.value)
 		end 'each'
 	end 'writeLines'
 end 'HttpFields'

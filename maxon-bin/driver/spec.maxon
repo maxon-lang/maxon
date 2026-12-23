@@ -2455,13 +2455,23 @@ let caseReportSubject = "case"
 // checkSpecRun runs the compiled program through the runner of the run's target, in the run's directory (madeRunDirectory), with
 // the arguments, the standard input and the environment its directives give it (environmentOf), as the program the run numbers
 // serial, and checks its exit code, when the test gives one, and its output, which must be what the blocks of the run's target say
-// or else nothing; build is what its compile says of it. A failure ends with the hash pins the program ran under.
+// or else nothing; build is what its compile says of it. A failure names the hash pins the program ran under (ranUnderPins).
 function checkSpecRun(test SpecTest, text String, exe String, serial Count, build SpecBuild, deadlineMs Count, options CorpusOptions) returns TestResult
 	let environment = environmentOf(test)
-	var result = checkTracedRun(test, text: text, exe: exe, serial: serial, build: build, deadlineMs: deadlineMs, options: options, environment: environment) if tracesLog(test) else checkedSpecRun(test, text: text, run: runSpecProgram(test, exe: exe, serial: serial, deadlineMs: deadlineMs, options: options, environment: environment, directory: options.workingDirectory), options: options, build: build, traced: TestResult.of(TestOutcome.testPassed))
-	if result.outcome == TestOutcome.testFailed then result.detail = "{result.detail}; {options.pins.under(environment).reportLine()}"
-	return result
+	let result = checkTracedRun(test, text: text, exe: exe, serial: serial, build: build, deadlineMs: deadlineMs, options: options, environment: environment) if tracesLog(test) else checkedSpecRun(test, text: text, run: runSpecProgram(test, exe: exe, serial: serial, deadlineMs: deadlineMs, options: options, environment: environment, directory: options.workingDirectory), options: options, build: build, traced: TestResult.of(TestOutcome.testPassed))
+	return ranUnderPins(result, environment: environment, pins: options.pins)
 end 'checkSpecRun'
+
+// ranUnderPins is the result of a spec test's program that ran with the assignments of environment: a failure ends with the hash
+// pins it ran under, and is one whose test the run gives a rerun command (TestResult.ranProgram).
+function ranUnderPins(consumes result TestResult, environment StringArray, pins HashPins) returns TestResult
+	var ran = result
+	if ran.outcome == TestOutcome.testFailed 'failed'
+		ran.detail = "{ran.detail}; {pins.under(environment).reportLine()}"
+		ran.ranProgram = true
+	end 'failed'
+	return ran
+end 'ranUnderPins'
 
 // runSpecProgram runs the test's program with the assignments of environment, in directory, for no longer than deadlineMs.
 function runSpecProgram(test SpecTest, exe String, serial Count, deadlineMs Count, options CorpusOptions, environment StringArray, directory String) returns ExecutableRun
@@ -2479,10 +2489,9 @@ function sanitizedSpecRun(runtimes RunRuntimes, test SpecTest, text String, exe 
 	let environment = environmentOf(test)
 	var hold = SanitizedHold.none()
 	hold.leaks = expectsLeakExit(test, text: text, target: options.target)
-	var result = sanitizedRun(runSpecProgram(test, exe: exe, serial: serial, deadlineMs: runDeadlineMs(options.deadlineMs, startsHostProcess: build.startsHostProcess), options: options, environment: environment, directory: options.sanitizedDirectory), hold: hold)
+	let result = sanitizedRun(runSpecProgram(test, exe: exe, serial: serial, deadlineMs: runDeadlineMs(options.deadlineMs, startsHostProcess: build.startsHostProcess), options: options, environment: environment, directory: options.sanitizedDirectory), hold: hold)
 	_ = project.deleteFile(exe)
-	if result.outcome == TestOutcome.testFailed then result.detail = "{result.detail}; {options.pins.under(environment).reportLine()}"
-	return result
+	return ranUnderPins(result, environment: environment, pins: options.pins)
 end 'sanitizedSpecRun'
 
 // checkedSpecRun is the result of the test whose program ran as run says: a program that ended by itself is held to traced, the

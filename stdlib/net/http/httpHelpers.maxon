@@ -4,11 +4,11 @@ typealias IgnoredLineTally = int(0 to 4)
 
 typealias StatusNumber = int(i64.min to i64.max)
 
+let StatusCodeDigits = 3 as Count
+
 let HttpContentTypeHeaderName = "content-type"
 
 let HttpReadChunkBytes = 8192
-
-let HttpLineBreak = "\r\n"
 
 let HttpLargestBodyBytes = 1099511627776 as BytePos
 
@@ -24,43 +24,9 @@ let NoContentStatus = 204
 
 let NotModifiedStatus = 304
 
-let StatusCodeDigits = 3
-
-let ChunkedCoding = "chunked"
-
-let CodingListSeparator = ","
-
-let HeaderNameTerminator = ":"
-
-let HeaderNameValueSeparator = ": "
-
-let StartLineSeparator = " "
-
-let HeadBlockTerminator = "\r\n\r\n"
-
-let HostHeaderName = "host"
-
-let ConnectionHeaderName = "connection"
-
-let ContentLengthHeaderName = "content-length"
-
-let TransferEncodingHeaderName = "transfer-encoding"
-
-let SetCookieHeaderName = "set-cookie"
-
-let SentHostName = "Host"
-
-let SentConnectionName = "Connection"
-
-let SentContentLengthName = "Content-Length"
-
-let ClosingConnection = "close"
-
 let RepeatedListSeparator = ", "
 
 let RepeatedLineSeparator = "\n"
-
-let ObsFoldReplacement = " "
 
 let DefaultHttpPort = 80
 
@@ -72,31 +38,11 @@ let HttpsScheme = "https"
 
 let HttpApplicationProtocol = "http/1.1"
 
-let HttpSentVersion = "HTTP/1.1"
-
-let FieldWhitespaceBytes = " \t"
-
 let HorizontalTab = 9
 
 let FirstPrintableByte = 32
 
 let DeleteByte = 127
-
-enum HeaderBlockFault implements Error
-	malformed
-end 'HeaderBlockFault'
-
-enum HttpMessageSide
-	request
-	response
-end 'HttpMessageSide'
-
-enum HeaderRepeatRule
-	refused
-	mustAgree
-	joinedByLine
-	joinedByComma
-end 'HeaderRepeatRule'
 
 enum HttpUrlScheme
 	http
@@ -117,20 +63,43 @@ function httpDefaultPortOf(scheme HttpUrlScheme) returns NetworkPort
 	end 'scheme'
 end 'httpDefaultPortOf'
 
+// Where a request's connection goes, and the authority its Host names: the host and port of its URL, held to a Host's grammar.
 type HttpConnectTarget
 	public let host as String
-	public let authorityHost as String
+	public let authority as HttpFieldValue
 	public let port as NetworkPort
 	public let scheme as HttpUrlScheme
 
-	static function create(host String, authorityHost String, port NetworkPort, scheme HttpUrlScheme) returns HttpConnectTarget
-		return HttpConnectTarget{host: host.clone(), authorityHost: authorityHost.clone(), port: port, scheme: scheme}
+	static function create(consumes host String, authorityHost String, port NetworkPort, scheme HttpUrlScheme) returns HttpConnectTarget throws HttpError
+		let authority = authorityHost.clone() if port == httpDefaultPortOf(scheme) else "{authorityHost}:{port}"
+		return HttpConnectTarget{host: host, authority: try hostValueOf(authority) otherwise throw HttpError.invalidUrl, port: port, scheme: scheme}
 	end 'create'
-
-	public function authority() returns String
-		return self.authorityHost.clone() if self.port == httpDefaultPortOf(self.scheme) else "{self.authorityHost}:{self.port}"
-	end 'authority'
 end 'HttpConnectTarget'
+
+// hostValueOf is the value of a Host field (RFC 9110 §7.2): a host and an optional port alone, by the rule the server reads
+// one by.
+function hostValueOf(text String) returns HttpFieldValue throws HttpFieldError
+	let bytes = text.toByteArray()
+	if not validHost(bytes, start: 0, upTo: bytes.count()) then throw HttpFieldError.invalidValue
+	return valueAt(bytes, start: 0, upTo: bytes.count())
+end 'hostValueOf'
+
+// The target a request's line asks for (RFC 9112 §3.2.1): a URL's path and query, by the rule the server reads one by. Only
+// `of` makes one.
+type HttpRequestTarget
+	let text as String
+
+	static function of(address url.URL) returns HttpRequestTarget throws HttpError
+		var text = address.path.clone() if not address.path.isEmpty() else urlsyntax.UrlOriginFormRoot
+		if let query = try address.query() 'hasQuery'
+			text = "{text}?{query}"
+		end 'hasQuery'
+		for b in text.bytes() 'eachByte'
+			if not isTargetByte(b) then throw HttpError.invalidUrl
+		end 'eachByte'
+		return HttpRequestTarget{text: text}
+	end 'of'
+end 'HttpRequestTarget'
 
 function httpMethodToString(method HttpMethod) returns String
 	return method.name.toUpper()
@@ -148,30 +117,13 @@ function httpConnectTargetOf(url url.URL) returns HttpConnectTarget throws HttpE
 	let host = try url.host() otherwise throw HttpError.invalidUrl
 	let authorityHost = try url.authorityHost() otherwise throw HttpError.invalidUrl
 	let port = try url.port() otherwise httpDefaultPortOf(scheme)
-	return HttpConnectTarget.create(host, authorityHost: authorityHost, port: port, scheme: scheme)
+	return try HttpConnectTarget.create(host, authorityHost: authorityHost, port: port, scheme: scheme)
 end 'httpConnectTargetOf'
 
 function httpBuildRequest(request HttpRequest, target HttpConnectTarget) returns String
-	let address = request.url()
-	var path = request.url().path.clone()
-	if path.isEmpty() then path = urlsyntax.UrlOriginFormRoot
-	if let query = try address.query() 'hasQuery'
-		path = "{path}?{query}"
-	end 'hasQuery'
-	var raw = ""
-	raw = "{raw}{httpMethodToString(request.method())} {path} {HttpSentVersion}{HttpLineBreak}"
-	if not request.headers().has(HostHeaderName) 'addHost'
-		appendHeaderLine(raw, name: SentHostName, value: target.authority())
-	end 'addHost'
-	if not request.headers().has(ConnectionHeaderName) 'addConn'
-		appendHeaderLine(raw, name: SentConnectionName, value: ClosingConnection)
-	end 'addConn'
-	let bodyLen = request.body().byteLength()
-	if bodyLen > 0 then appendHeaderLine(raw, name: SentContentLengthName, value: "{bodyLen}")
-	appendHeaderLines(raw, headers: request.headers(), skipping: ContentLengthHeaderName)
-	raw = "{raw}{HttpLineBreak}"
-	raw = "{raw}{request.body()}"
-	return raw
+	var head = ByteArray.create(HeadRoomBytes, zeroed: false)
+	writeRequestHead(head, request: request, target: target)
+	return "{String.from(head)}{request.requestBody}"
 end 'httpBuildRequest'
 
 function httpStatusAllowsContent(code StatusCode) returns bool
@@ -179,44 +131,15 @@ function httpStatusAllowsContent(code StatusCode) returns bool
 	return number > LastInterimStatus and number != NoContentStatus and number != NotModifiedStatus
 end 'httpStatusAllowsContent'
 
-function httpRequireSendableResponse(response HttpResponse) throws HttpServerError
-	if not httpStatusAllowsContent(response.statusCode()) and not response.body().isEmpty() 'bodyOnABodilessStatus'
+public function httpBuildResponseHead(response HttpResponse) returns String throws HttpServerError
+	if not httpStatusAllowsContent(response.code) and not response.responseBody.isEmpty() 'bodyOnABodilessStatus'
 		throw HttpServerError.invalidResponse
 	end 'bodyOnABodilessStatus'
-	if not isFieldContent(response.reason()) then throw HttpServerError.invalidResponse
-	// A CR or LF in a handler's header would end its line early and let the text forge more of the
-	// response.
-	for (name, value) in response.headers().headers 'eachHeader'
-		if not isToken(name) or not isFieldContent(value) then throw HttpServerError.invalidResponse
-	end 'eachHeader'
-end 'httpRequireSendableResponse'
-
-public function httpBuildResponseHead(response HttpResponse) returns String throws HttpServerError
-	try httpRequireSendableResponse(response)
-	return httpBuildSendableResponseHead(response)
+	let reason = try HttpFieldValue.of(response.reasonPhrase) otherwise throw HttpServerError.invalidResponse
+	var head = ByteArray.create(HeadRoomBytes, zeroed: false)
+	writeResponseHead(head, response: response, reason: reason)
+	return String.from(head)
 end 'httpBuildResponseHead'
-
-function httpBuildSendableResponseHead(response HttpResponse) returns String
-	let carriesContent = httpStatusAllowsContent(response.statusCode())
-	var raw = ""
-	raw = "{raw}{HttpSentVersion} {response.statusCode().number()} {response.reason()}{HttpLineBreak}"
-	if carriesContent then appendHeaderLine(raw, name: SentContentLengthName, value: "{response.body().byteLength()}")
-	appendHeaderLine(raw, name: SentConnectionName, value: ClosingConnection)
-	appendHeaderLines(raw, headers: response.headers(), skipping: ConnectionHeaderName)
-	raw = "{raw}{HttpLineBreak}"
-	return raw
-end 'httpBuildSendableResponseHead'
-
-function appendHeaderLine(mutates raw String, name String, value String)
-	raw = "{raw}{name}{HeaderNameValueSeparator}{value}{HttpLineBreak}"
-end 'appendHeaderLine'
-
-function appendHeaderLines(mutates raw String, headers HttpHeaders, skipping String)
-	for (name, value) in headers.headers 'eachHeader'
-		if name == skipping or name == ContentLengthHeaderName then continue
-		appendHeaderLine(raw, name: name, value: value)
-	end 'eachHeader'
-end 'appendHeaderLines'
 
 typealias HttpTransportReader = stream.StreamReader with HttpTransport
 
@@ -239,22 +162,6 @@ function httpReadDeclared(mutates reader HttpTransportReader, length BytePos) re
 	return String.from(body)
 end 'httpReadDeclared'
 
-union DeclaredLength
-	undeclared
-	notADecimal(spelled String)
-	aboveTheBound
-	value(length BytePos)
-end 'DeclaredLength'
-
-function declaredLengthOf(headers HttpHeaders, bound urlsyntax.UrlDecimalBound) returns DeclaredLength
-	let spelled = try headers.get(ContentLengthHeaderName) otherwise return DeclaredLength.undeclared
-	return match urlsyntax.urlDecimalWithin(spelled, from: 0, until: spelled.byteLength() as BytePos, bound: bound) 'declared'
-		value(length) gives DeclaredLength.value(length as BytePos)
-		notADecimal gives DeclaredLength.notADecimal(spelled)
-		aboveTheBound gives DeclaredLength.aboveTheBound
-	end 'declared'
-end 'declaredLengthOf'
-
 union HttpResponseFraming
 	bodiless
 	declared(length BytePos)
@@ -262,93 +169,119 @@ union HttpResponseFraming
 	closeDelimited
 end 'HttpResponseFraming'
 
-function httpResponseFramingOf(response HttpResponse, method HttpMethod) returns HttpResponseFraming throws HttpError
-	if method == HttpMethod.head or not httpStatusAllowsContent(response.statusCode()) 'noContent'
-		return HttpResponseFraming.bodiless
-	end 'noContent'
-	// Asked before `Content-Length`: a response carrying both is framed by its coding (RFC 9112
-	// section 6.3), and reading the declared length instead would end the body at the wrong byte.
-	if response.headers().has(TransferEncodingHeaderName) 'transferCoded'
-		return HttpResponseFraming.chunked if finalCodingIsChunked(response.headers()) else HttpResponseFraming.closeDelimited
+// httpResponseFramingOf is where a response's body ends (RFC 9112 §6.3), by what its fields say. A length beside a coding, and a
+// coding other than one chunked, are refused: another reader may take the other for the body's end, and a coding this client
+// does not undo would reach the caller as the body.
+function httpResponseFramingOf(response HttpResponse, facts FieldFacts, method HttpMethod) returns HttpResponseFraming throws HttpError
+	if method == HttpMethod.head or not httpStatusAllowsContent(response.code) then return HttpResponseFraming.bodiless
+	if facts.transferEncodings > 0 'transferCoded'
+		if facts.contentLengths > 0 or facts.otherCodings > 0 or facts.chunkedCodings != 1 then throw HttpError.invalidResponse
+		return HttpResponseFraming.chunked
 	end 'transferCoded'
-	match declaredLengthOf(response.headers(), bound: HttpLargestBodyBytes as urlsyntax.UrlDecimalBound) 'declared'
-		undeclared then return HttpResponseFraming.closeDelimited
-		value(length) then return HttpResponseFraming.declared(length)
-		notADecimal or
-		aboveTheBound then throw HttpError.invalidResponse
-	end 'declared'
+	if facts.contentLengths == 0 then return HttpResponseFraming.closeDelimited
+	let length = facts.length as BytePos
+	if length > HttpLargestBodyBytes then throw HttpError.invalidResponse
+	return HttpResponseFraming.declared(length)
 end 'httpResponseFramingOf'
-
-function finalCodingIsChunked(headers HttpHeaders) returns bool
-	let codings = (try headers.get(TransferEncodingHeaderName) otherwise panic("finalCodingIsChunked: `{TransferEncodingHeaderName}` was just found present")).split(CodingListSeparator)
-	var finalCoding = ""
-	for element in codings 'eachElement'
-		let coding = withoutFieldWhitespaceEnds(element, from: 0)
-		if not coding.isEmpty() then finalCoding = coding.toLower()
-	end 'eachElement'
-	return finalCoding == ChunkedCoding
-end 'finalCodingIsChunked'
 
 union HttpResponseStatus
 	interim
-	final(response HttpResponse)
+	final(response HttpResponse, facts FieldFacts)
 end 'HttpResponseStatus'
 
+// The fields of a response's head as it is read: the headers its caller is given, and what they say of its body.
+type ResponseFields implements FieldSink
+	var headers as HttpHeaders
+	var facts as FieldFacts
+
+	static function none() returns ResponseFields
+		return ResponseFields{headers: HttpHeaders.create(), facts: FieldFacts.none()}
+	end 'none'
+
+	function keep(mutates self, bytes ByteArray, line Count, nameEnd Count, valueStart Count, valueEnd Count)
+		let known = knownFieldOf(bytes, start: line, upTo: nameEnd)
+		noteField(self.facts, bytes: bytes, known: known, valueStart: valueStart, valueEnd: valueEnd)
+		// A length repeated is one length: noteField refuses another value.
+		if known == KnownField.contentLength and self.facts.contentLengths > 1 then return
+		self.headers.hold(nameAt(bytes, start: line, upTo: nameEnd), value: valueAt(bytes, start: valueStart, upTo: valueEnd))
+	end 'keep'
+
+	function lines() returns Count
+		return self.headers.fields.count()
+	end 'lines'
+end 'ResponseFields'
+
+// httpResponseStatusOf reads a response's head, given without the empty line that ends it, by the rules the server reads a
+// request's by, but for a folded line, which a client joins to the one before it (RFC 9112 §5.2).
 function httpResponseStatusOf(head String) returns HttpResponseStatus throws HttpError
-	let lines = head.split(HttpLineBreak)
-	let statusLine = try lines.get(0) otherwise panic("httpResponseStatusOf: a split answers at least one part")
-	let afterVersion = try statusLine.findFirst(StartLineSeparator) otherwise throw HttpError.invalidResponse
-	let codeStart = try statusLine.indexAfter(afterVersion) otherwise panic("httpResponseStatusOf: a space the search found has an index after it")
-	let codeAndReason = statusLine.slice(codeStart, endIndex: statusLine.endIndex()).clone()
-	let codeEnd = try codeAndReason.findFirst(StartLineSeparator) otherwise codeAndReason.endIndex()
-	let codeText = codeAndReason.slice(codeAndReason.startIndex(), endIndex: codeEnd).clone()
-	let reason = urlsyntax.urlByteRange(codeAndReason, from: try codeEnd.bytePos() + 1 otherwise panic("out of range"), until: codeAndReason.byteLength() as BytePos)
-	if not isStatusCodeText(codeText) then throw HttpError.invalidResponse
-	let codeInt = (try int.fromString(codeText) otherwise panic("httpResponseStatusOf: three decimal digits parse as an integer")) as StatusNumber
-	var headers = HttpHeaders.create()
-	try parseHeaderLines(lines, from: 1, into: headers, side: HttpMessageSide.response) otherwise throw HttpError.invalidResponse
+	var bytes = "{head}{HeadBlockTerminator}".toByteArray()
+	let lineEnd = lineEndFrom(bytes, at: 0)
+	if not endsInCrlf(bytes, line: 0, lineEnd: lineEnd) then throw HttpError.invalidResponse
+	let lineStop = try lineEnd - 1 otherwise panic("httpResponseStatusOf: the line ends in CRLF")
+	let (code, reason, minor) = try statusLineOf(bytes, stop: lineStop)
+	var line = try lineEnd + 1 otherwise panic("out of range")
+	unfoldFields(bytes, from: line)
+	var fields = ResponseFields.none()
+	let size = bytes.count()
+	let section = readFieldSection(bytes, line: line, capFrom: 0, maxHead: size, maxFields: size, fields: fields)
+	// Chunked in HTTP/1.0, which has no codings, is a framing that cannot be trusted (RFC 9112 §6.1).
+	if section != RequestPart.whole or fields.facts.malformed or (minor == 0 and fields.facts.transferEncodings > 0) 'unread'
+		throw HttpError.invalidResponse
+	end 'unread'
 	// Asked before the interim range, which holds 101: the bytes after a 101 are another protocol's,
 	// and skipping it would parse them as the next response head.
-	if codeInt == SwitchingProtocolsStatus then throw HttpError.invalidResponse
-	if codeInt >= FirstInterimStatus and codeInt <= LastInterimStatus then return HttpResponseStatus.interim
-	if codeInt < FirstInterimStatus then throw HttpError.invalidResponse
-	return HttpResponseStatus.final(HttpResponse.create(statusCodeOf(try codeInt as HttpStatusNumber otherwise panic("out of range")), reasonPhrase: reason, responseHeaders: headers, responseBody: ""))
+	if code == SwitchingProtocolsStatus or code < FirstInterimStatus then throw HttpError.invalidResponse
+	if code <= LastInterimStatus then return HttpResponseStatus.interim
+	let status = statusCodeOf(try code as HttpStatusNumber otherwise panic("out of range"))
+	return HttpResponseStatus.final(HttpResponse.create(status, reasonPhrase: reason, responseHeaders: fields.headers, responseBody: ""), facts: fields.facts)
 end 'httpResponseStatusOf'
 
-function parseHeaderLines(lines StringArray, from ElementIndex, mutates into HttpHeaders, side HttpMessageSide) throws HeaderBlockFault
-	let fieldLines = try unfoldedFieldLines(lines, from: from, side: side)
-	for line in fieldLines 'eachLine'
-		let colon = try line.findFirst(HeaderNameTerminator) otherwise throw HeaderBlockFault.malformed
-		let name = line.slice(line.startIndex(), endIndex: colon).clone()
-		if not isToken(name) then throw HeaderBlockFault.malformed
-		let value = try fieldValueOf(line, from: try colon.bytePos() + 1 otherwise panic("out of range"))
-		try appendHeaderField(into, name: name, value: value, side: side)
-	end 'eachLine'
-end 'parseHeaderLines'
+// statusLineOf reads a status line (RFC 9112 §4), the bytes before `stop`: HTTP/1.x, a space, three digits, and a reason after
+// another space, which a server that has none may leave out with its reason.
+function statusLineOf(bytes ByteArray, stop Count) returns (StatusNumber, String, Count) throws HttpError
+	let codeStart = VersionBytes + 1
+	let codeEnd = codeStart + StatusCodeDigits
+	if stop < codeEnd or not isVersion(bytes, start: 0, upTo: VersionBytes) or versionDigit(bytes, start: 0, at: VersionMajorAt) != 1 'noVersion'
+		throw HttpError.invalidResponse
+	end 'noVersion'
+	if byteFrom(bytes, start: 0, at: VersionBytes) != Space then throw HttpError.invalidResponse
+	var code = 0 as StatusNumber
+	for i in codeStart upto codeEnd 'digits'
+		let b = byteFrom(bytes, start: 0, at: i)
+		if not isDigit(b) then throw HttpError.invalidResponse
+		code = try code * 10 + (b - DigitZero) as StatusNumber otherwise panic("statusLineOf: three digits")
+	end 'digits'
+	let minor = versionDigit(bytes, start: 0, at: VersionMinorAt)
+	if stop == codeEnd then return (code, "", minor)
+	if byteFrom(bytes, start: 0, at: codeEnd) != Space then throw HttpError.invalidResponse
+	let reasonStart = codeEnd + 1
+	for i in reasonStart upto stop 'reason'
+		if not isFieldContentByte(byteFrom(bytes, start: 0, at: i)) then throw HttpError.invalidResponse
+	end 'reason'
+	let reason = try bytes.slice(reasonStart as ElementIndex, endIndex: stop as ElementIndex) otherwise panic("statusLineOf: the reason lies in the line")
+	return (code, String.from(reason), minor)
+end 'statusLineOf'
 
-function unfoldedFieldLines(lines StringArray, from ElementIndex, side HttpMessageSide) returns StringArray throws HeaderBlockFault
-	var logical = StringArray.create(0)
-	var lineIdx = from
-	while lineIdx < lines.count() 'eachLine'
-		let line = lines.get(lineIdx)
-		if line.isEmpty() then break
-		if urlsyntax.urlByteIsOneOf(line.byteAtOrPanic(0), bytes: FieldWhitespaceBytes) 'foldedOrIndented'
-			try unfoldInto(logical, continuation: line, side: side)
-		end 'foldedOrIndented' else 'aFieldLine'
-			logical.push(line.clone())
-		end 'aFieldLine'
-		lineIdx = lineIdx + 1
-	end 'eachLine'
-	return logical
-end 'unfoldedFieldLines'
-
-// RFC 9112 section 5.2: a server refuses obs-fold in a request, and a client reading a response replaces
-// each fold with a space.
-function unfoldInto(mutates logical StringArray, continuation String, side HttpMessageSide) throws HeaderBlockFault
-	if side == HttpMessageSide.request then throw HeaderBlockFault.malformed
-	let folded = try logical.pop() otherwise throw HeaderBlockFault.malformed
-	logical.push("{folded}{ObsFoldReplacement}{withoutFieldWhitespaceEnds(continuation, from: 0)}")
-end 'unfoldInto'
+// unfoldFields joins each folded line (obs-fold) of the field lines from `from` to the line before it with one space, in
+// place. A first line that starts with whitespace has none before it, and stays for the field reader to refuse.
+function unfoldFields(mutates bytes ByteArray, from Count)
+	let count = bytes.count()
+	var kept = from
+	var at = from
+	while at < count 'each'
+		let b = bytes.get(at)
+		let next = at + 2
+		if b == CarriageReturn and isCrlfAt(bytes, at: at) and next < count and isWhitespace(bytes.get(next)) 'fold'
+			at = pastWhitespace(bytes, at: next)
+			try bytes.set(kept, value: Space) otherwise panic("bytes: index out of range")
+		end 'fold' else 'kept'
+			if kept != at then try bytes.set(kept, value: b) otherwise panic("bytes: index out of range")
+			at = at + 1
+		end 'kept'
+		kept = try kept + 1 otherwise panic("out of range")
+	end 'each'
+	bytes.truncate(kept as ElementIndex)
+end 'unfoldFields'
 
 function isToken(text String) returns bool
 	if text.isEmpty() then return false
@@ -358,68 +291,15 @@ function isToken(text String) returns bool
 	return true
 end 'isToken'
 
-function isStatusCodeText(text String) returns bool
-	if text.byteLength() != StatusCodeDigits then return false
-	for b in text.bytes() 'eachByte'
-		if not urlsyntax.urlIsDigit(b) then return false
-	end 'eachByte'
-	return true
-end 'isStatusCodeText'
-
 // isFieldContentByte is whether a byte may be in a field's value (RFC 9110 §5.5): a visible byte, a space, a tab or
 // obs-text.
 function isFieldContentByte(b Byte) returns bool
 	return (b >= FirstPrintableByte or b == HorizontalTab) and b != DeleteByte
 end 'isFieldContentByte'
 
-function isFieldContent(text String, from BytePos = 0) returns bool
-	for pos in from upto text.byteLength() 'eachByte'
-		if not isFieldContentByte(text.byteAtOrPanic(pos as Count)) then return false
+function isFieldContent(text String) returns bool
+	for b in text.bytes() 'eachByte'
+		if not isFieldContentByte(b) then return false
 	end 'eachByte'
 	return true
 end 'isFieldContent'
-
-function fieldValueOf(line String, from BytePos) returns String throws HeaderBlockFault
-	if not isFieldContent(line, from: from) then throw HeaderBlockFault.malformed
-	return withoutFieldWhitespaceEnds(line, from: from)
-end 'fieldValueOf'
-
-function withoutFieldWhitespaceEnds(line String, from BytePos) returns String
-	let len = line.byteLength()
-	var first = len
-	var last = from
-	for pos in from upto len 'eachByte'
-		if not urlsyntax.urlByteIsOneOf(line.byteAtOrPanic(pos as Count), bytes: FieldWhitespaceBytes) 'content'
-			first = (pos if first == len else first) as Count
-			last = pos + 1
-		end 'content'
-	end 'eachByte'
-	return urlsyntax.urlByteRange(line, from: first as BytePos, until: last)
-end 'withoutFieldWhitespaceEnds'
-
-function headerRepeatRuleOf(lowered String, side HttpMessageSide) returns HeaderRepeatRule
-	if lowered == HostHeaderName and side == HttpMessageSide.request then return HeaderRepeatRule.refused
-	if lowered == ContentLengthHeaderName then return HeaderRepeatRule.mustAgree
-	// A `Set-Cookie` value carries commas of its own (an `Expires` date), so a comma cannot separate two.
-	if lowered == SetCookieHeaderName then return HeaderRepeatRule.joinedByLine
-	return HeaderRepeatRule.joinedByComma
-end 'headerRepeatRuleOf'
-
-function appendHeaderField(mutates headers HttpHeaders, name String, value String, side HttpMessageSide) throws HeaderBlockFault
-	let lowered = name.toLower()
-	if not headers.has(lowered) 'firstLine'
-		headers.set(lowered, value: value)
-		return
-	end 'firstLine'
-	let earlier = try headers.get(lowered) otherwise panic("appendHeaderField: `{lowered}` was just found present")
-	match headerRepeatRuleOf(lowered, side: side) 'rule'
-		refused then throw HeaderBlockFault.malformed
-		mustAgree then try requireAgreeingRepeat(earlier, value: value)
-		joinedByLine then headers.set(lowered, value: "{earlier}{RepeatedLineSeparator}{value}")
-		joinedByComma then headers.set(lowered, value: "{earlier}{RepeatedListSeparator}{value}")
-	end 'rule'
-end 'appendHeaderField'
-
-function requireAgreeingRepeat(earlier String, value String) throws HeaderBlockFault
-	if not earlier.equals(value) then throw HeaderBlockFault.malformed
-end 'requireAgreeingRepeat'

@@ -1,0 +1,187 @@
+// The one door into a head: every line of a request's head, of a response's and of an answer's is written here, from values
+// that only their own predicate makes: an HttpMethod, an HttpRequestTarget, a StatusCode, an HttpFieldName and an
+// HttpFieldValue, whose bytes neither end a line nor start one. A function that writes a line takes no String of a caller's.
+
+let HttpLineBreak = "\r\n"
+
+let HeadBlockTerminator = "\r\n\r\n"
+
+let HeaderNameValueSeparator = ": "
+
+let StartLineSeparator = " "
+
+let HttpSentVersion = "HTTP/1.1"
+
+// The room a head is written into where it has no buffer of its own, more than most heads take.
+let HeadRoomBytes = 512
+
+// The head of a 100 Continue, which only the connection sends, ahead of the answer, where a request asked to be told to send its
+// body (RFC 9110 §10.1.1): StatusCode, an answer's status, holds final statuses alone. It carries no field.
+let ContinueHead = "HTTP/1.1 100 Continue\r\n\r\n"
+
+let DateFieldStart = "Date: "
+
+// DatePlaceholder holds the 29 bytes of the Date field's value in a head until its send writes the second over them.
+let DatePlaceholder = "Thu, 01 Jan 1970 00:00:00 GMT"
+
+// NoDateField is the dateAt of a head that carries no Date field: a 100 Continue.
+let NoDateField = 0 as Count
+
+// The fields of type and length of an answer that has no body of the handler's: the connection's refusals and fail.
+let BodilessFields = "Content-Type: text/plain\r\nContent-Length: 0\r\n"
+
+let KeptAliveField = "Connection: keep-alive\r\n"
+
+let ClosingField = "Connection: close\r\n"
+
+// What a head says of its connection itself: nothing where an HTTP/1.1 connection is kept, which is its default; keep-alive
+// where an HTTP/1.0 one is, which it is not (RFC 9112 §9.3); close where the connection closes after it.
+enum ConnectionStatement
+	unstated
+	keptAlive
+	closing
+end 'ConnectionStatement'
+
+function connectionStatementOf(keeps bool, minorVersion Count) returns ConnectionStatement
+	if not keeps then return ConnectionStatement.closing
+	return ConnectionStatement.keptAlive if minorVersion == 0 else ConnectionStatement.unstated
+end 'connectionStatementOf'
+
+// writeText writes the bytes of `text` at the end of `out`, which grows where it must: from one answer to the next, it does
+// not. Outside this file it writes the constant ContinueHead, a body behind its head, and the text of a name or a value
+// (HttpFieldName.writeTo).
+function writeText(mutates out ByteArray, text String)
+	for b in text.bytes() 'each'
+		out.push(b)
+	end 'each'
+end 'writeText'
+
+function writeField(mutates out ByteArray, name HttpFieldName, value HttpFieldValue)
+	name.writeTo(out)
+	writeText(out, text: HeaderNameValueSeparator)
+	value.writeTo(out)
+	writeText(out, text: HttpLineBreak)
+end 'writeField'
+
+function writeLengthField(mutates out ByteArray, length Count)
+	HttpFieldName.contentLength.writeTo(out)
+	writeText(out, text: HeaderNameValueSeparator)
+	writeText(out, text: "{length}")
+	writeText(out, text: HttpLineBreak)
+end 'writeLengthField'
+
+function writeConnection(mutates out ByteArray, statement ConnectionStatement)
+	match statement 'statement'
+		unstated then return
+		keptAlive then writeText(out, text: KeptAliveField)
+		closing then writeText(out, text: ClosingField)
+	end 'statement'
+end 'writeConnection'
+
+// writeCallerFields writes the fields a caller set, in name order, without the one the head states itself, `stated`, and
+// without a Content-Length and a Transfer-Encoding: the head states its body's length itself, and a second statement would
+// be read by some peers in its place.
+function writeCallerFields(mutates out ByteArray, headers HttpHeaders, stated HttpFieldName)
+	for field in headers.fields 'each'
+		if field.name.equals(stated) or field.name.equals(HttpFieldName.contentLength) or field.name.equals(HttpFieldName.transferEncoding) then continue
+		writeField(out, name: field.name, value: field.value)
+	end 'each'
+end 'writeCallerFields'
+
+// hostOf is what a request's Host says: the caller's where one is set, and otherwise the authority of its URL.
+function hostOf(request HttpRequest, target HttpConnectTarget) returns HttpFieldValue
+	for field in request.requestHeaders.fields 'each'
+		if field.name.equals(HttpFieldName.host) then return field.value.clone()
+	end 'each'
+	return target.authority.clone()
+end 'hostOf'
+
+function writeRequestHead(mutates out ByteArray, request HttpRequest, target HttpConnectTarget)
+	writeText(out, text: httpMethodToString(request.httpMethod))
+	writeText(out, text: StartLineSeparator)
+	writeText(out, text: request.target.text)
+	writeText(out, text: StartLineSeparator)
+	writeText(out, text: HttpSentVersion)
+	writeText(out, text: HttpLineBreak)
+	// Host leads the fields, the caller's where one is set (RFC 9110 §7.2), as Go writes it.
+	writeField(out, name: HttpFieldName.host, value: hostOf(request, target: target))
+	if not request.requestHeaders.has(HttpFieldName.connection.name()) then writeConnection(out, statement: ConnectionStatement.closing)
+	let length = request.requestBody.byteLength()
+	if length > 0 then writeLengthField(out, length: length as Count)
+	writeCallerFields(out, headers: request.requestHeaders, stated: HttpFieldName.host)
+	writeText(out, text: HttpLineBreak)
+end 'writeRequestHead'
+
+// writeStatusStart writes a status line up to its reason.
+function writeStatusStart(mutates out ByteArray, code StatusCode)
+	writeText(out, text: HttpSentVersion)
+	writeText(out, text: StartLineSeparator)
+	writeText(out, text: "{code.number()}")
+	writeText(out, text: StartLineSeparator)
+end 'writeStatusStart'
+
+// writeResponseHead writes the head of a response a program sends itself, with a reason of its own, whose grammar is a
+// field value's (RFC 9112 §4, RFC 9110 §5.5).
+function writeResponseHead(mutates out ByteArray, response HttpResponse, reason HttpFieldValue)
+	writeStatusStart(out, code: response.code)
+	reason.writeTo(out)
+	writeText(out, text: HttpLineBreak)
+	if httpStatusAllowsContent(response.code) then writeLengthField(out, length: response.responseBody.byteLength() as Count)
+	writeConnection(out, statement: ConnectionStatement.closing)
+	writeCallerFields(out, headers: response.responseHeaders, stated: HttpFieldName.connection)
+	writeText(out, text: HttpLineBreak)
+end 'writeResponseHead'
+
+// writeStatusLine writes an answer's status line and its Date field at the end of `out`, and gives where the field's value
+// begins in it. Every answer of a server with a clock carries the field (RFC 9110 §6.6.1): the second it is sent in, as an
+// IMF-fixdate, which the running processor formats once a second and keeps (runtime/httpdate.maxon). The line holds
+// DatePlaceholder, and the send writes the field over it in the buffer the head is sent from (Wire.send, at the place this
+// gives), so no String is made for it and no timer refreshes it.
+function writeStatusLine(mutates out ByteArray, code StatusCode) returns Count
+	writeStatusStart(out, code: code)
+	writeText(out, text: reasonOf(code))
+	writeText(out, text: HttpLineBreak)
+	writeText(out, text: DateFieldStart)
+	let dateAt = out.count()
+	writeText(out, text: DatePlaceholder)
+	writeText(out, text: HttpLineBreak)
+	return dateAt
+end 'writeStatusLine'
+
+// writeFieldsHead writes over `out` the head of an answer of `code` that carries a handler's `fields`, its body of `length`
+// bytes, and gives where its Date field's value begins: a status that has no body (1xx, 204, 304) states no length (RFC 9110
+// §8.6).
+function writeFieldsHead(mutates out ByteArray, code StatusCode, fields HttpFields, length Count, carries bool, connection ConnectionStatement) returns Count
+	out.truncate(0)
+	let dateAt = writeStatusLine(out, code: code)
+	if carries then writeLengthField(out, length: length)
+	writeConnection(out, statement: connection)
+	fields.writeLines(out)
+	writeText(out, text: HttpLineBreak)
+	return dateAt
+end 'writeFieldsHead'
+
+// writeAnswerHead writes over `out` the head of an answer of `code` whose body has `length` bytes of `contentType`, as
+// writeFieldsHead does.
+function writeAnswerHead(mutates out ByteArray, code StatusCode, contentType HttpFieldValue, length Count, carries bool, connection ConnectionStatement) returns Count
+	out.truncate(0)
+	let dateAt = writeStatusLine(out, code: code)
+	if carries 'typed'
+		writeField(out, name: HttpFieldName.contentType, value: contentType)
+		writeLengthField(out, length: length)
+	end 'typed'
+	writeConnection(out, statement: connection)
+	writeText(out, text: HttpLineBreak)
+	return dateAt
+end 'writeAnswerHead'
+
+// writeBodilessHead writes over `out` the head of an answer of `code` with no body, as writeAnswerHead does, its type plain
+// text: a refusal of the connection's, or a handler's fail.
+function writeBodilessHead(mutates out ByteArray, code StatusCode, carries bool, connection ConnectionStatement) returns Count
+	out.truncate(0)
+	let dateAt = writeStatusLine(out, code: code)
+	if carries then writeText(out, text: BodilessFields)
+	writeConnection(out, statement: connection)
+	writeText(out, text: HttpLineBreak)
+	return dateAt
+end 'writeBodilessHead'

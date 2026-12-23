@@ -77,38 +77,6 @@ public type URL implements core.Equatable, core.Stringable
 		return URL{scheme: parts.scheme, path: parts.path, storedUserinfo: parts.userinfo, storedHost: parts.host, storedPort: parts.port, storedQuery: parts.query, storedFragment: parts.fragment}
 	end 'parse'
 
-	export static function forOriginForm(scheme String, authority String, target String) returns URL throws URLError
-		let host = try urlsyntax.urlHostAuthorityOf(authority) otherwise (failure) 'refusedHost'
-			throw urlErrorOf(failure)
-		end 'refusedHost'
-		let path = try urlsyntax.urlOriginFormOf(target) otherwise (failure) 'refusedPath'
-			throw urlErrorOf(failure)
-		end 'refusedPath'
-		return URL.ofRequestTarget(scheme, host: urlsyntax.UrlOptionalPart.some(host.host.clone()), port: host.port, path: path)
-	end 'forOriginForm'
-
-	export static function forHostlessOriginForm(scheme String, target String) returns URL throws URLError
-		let path = try urlsyntax.urlOriginFormOf(target) otherwise (failure) 'refusedPath'
-			throw urlErrorOf(failure)
-		end 'refusedPath'
-		return URL.ofRequestTarget(scheme, host: urlsyntax.UrlOptionalPart.none, port: urlsyntax.UrlOptionalPort.none, path: path)
-	end 'forHostlessOriginForm'
-
-	export static function forAbsoluteForm(scheme String, target String) returns URL throws URLError
-		let prefix = "{scheme}{SchemeAuthorityMark}"
-		if not target.toLower().startsWith(prefix) then throw URLError.invalidScheme
-		let afterScheme = urlsyntax.urlByteRange(target, from: prefix.byteLength() as BytePos, until: target.byteLength() as BytePos)
-		let authorityEnd = urlsyntax.urlFirstOfBytes(afterScheme, from: 0, until: afterScheme.byteLength() as BytePos, bytes: urlsyntax.AuthorityEndBytes)
-		let authority = urlsyntax.urlByteRange(afterScheme, from: 0, until: authorityEnd)
-		let rest = urlsyntax.urlByteRange(afterScheme, from: authorityEnd, until: afterScheme.byteLength() as BytePos)
-		let originTarget = rest if rest.startsWith(urlsyntax.UrlOriginFormRoot) else "{urlsyntax.UrlOriginFormRoot}{rest}"
-		return try URL.forOriginForm(scheme, authority: authority, target: originTarget)
-	end 'forAbsoluteForm'
-
-	static function ofRequestTarget(scheme String, host urlsyntax.UrlOptionalPart, port urlsyntax.UrlOptionalPort, path urlsyntax.URLOriginForm) returns URL
-		return URL{scheme: scheme.clone(), path: path.path.clone(), storedUserinfo: urlsyntax.UrlOptionalPart.none, storedHost: host.clone(), storedPort: port.clone(), storedQuery: path.query.clone(), storedFragment: urlsyntax.UrlOptionalPart.none}
-	end 'ofRequestTarget'
-
 	static function withNoParts() returns URL
 		return URL{scheme: "", path: "", storedUserinfo: urlsyntax.UrlOptionalPart.none, storedHost: urlsyntax.UrlOptionalPart.none, storedPort: urlsyntax.UrlOptionalPort.none, storedQuery: urlsyntax.UrlOptionalPart.none, storedFragment: urlsyntax.UrlOptionalPart.none}
 	end 'withNoParts'
@@ -134,7 +102,7 @@ public type URL implements core.Equatable, core.Stringable
 		// RFC 3986 5.2.2: a reference with a scheme or an authority keeps its own authority, path and query.
 		if not r.scheme.isEmpty() or r.storedHost.isSome() 'refAuthority'
 			let scheme = r.scheme.clone() if not r.scheme.isEmpty() else base.scheme.clone()
-			return URL{scheme: scheme, path: urlsyntax.urlRemoveDotSegments(r.path), storedUserinfo: r.storedUserinfo, storedHost: r.storedHost, storedPort: r.storedPort, storedQuery: r.storedQuery, storedFragment: r.storedFragment}
+			return URL{scheme: scheme, path: urlPathAsRead(urlsyntax.urlRemoveDotSegments(r.path), hasAuthority: r.storedHost.isSome()), storedUserinfo: r.storedUserinfo, storedHost: r.storedHost, storedPort: r.storedPort, storedQuery: r.storedQuery, storedFragment: r.storedFragment}
 		end 'refAuthority'
 		var path as String
 		var query as urlsyntax.UrlOptionalPart
@@ -148,7 +116,10 @@ public type URL implements core.Equatable, core.Stringable
 			path = urlsyntax.urlRemoveDotSegments(urlsyntax.urlMergeBasePath(base.path, hasAuthority: base.storedHost.isSome(), refPath: r.path))
 			query = r.storedQuery
 		end 'relativePath'
-		return URL{scheme: base.scheme.clone(), path: path, storedUserinfo: base.storedUserinfo.clone(), storedHost: base.storedHost.clone(), storedPort: base.storedPort.clone(), storedQuery: query, storedFragment: r.storedFragment}
+		let resolved = URL{scheme: base.scheme.clone(), path: urlPathAsRead(path, hasAuthority: base.storedHost.isSome()), storedUserinfo: base.storedUserinfo.clone(), storedHost: base.storedHost.clone(), storedPort: base.storedPort.clone(), storedQuery: query, storedFragment: r.storedFragment}
+		// The base without its fragment may end in whitespace that the fragment had before it, which the text's reading leaves out.
+		if reference.isEmpty() then return try URL.parse(resolved.toString()) otherwise panic("URL.resolve: parts that parsed make a text that parses")
+		return resolved
 	end 'resolve'
 
 	// --- Equatable ---
@@ -187,7 +158,15 @@ function urlHolds(part core.Option with Part, value Part) uses Part returns bool
 	end 'part'
 end 'urlHolds'
 
-let SchemeAuthorityMark = "://"
+let DoubleSlash = "//"
+
+let DotSegment = "/."
+
+// urlPathAsRead is a path as a URL holds it: where there is no authority, one that starts with two slashes would be read as
+// naming one (RFC 3986 §3.3), and says the same path with a dot segment before it.
+function urlPathAsRead(consumes path String, hasAuthority bool) returns String
+	return "{DotSegment}{path}" if not hasAuthority and path.startsWith(DoubleSlash) else path
+end 'urlPathAsRead'
 
 // urlErrorOf is the URLError of the name of what the syntax of a URL refuses.
 function urlErrorOf(failure urlsyntax.UrlSyntaxError) returns URLError

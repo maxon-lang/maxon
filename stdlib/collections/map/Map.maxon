@@ -2,7 +2,9 @@
 /// tells which of its slots hold a key, the keys and their values side by side, and tables found through a directory by
 /// the top bits of the hash, so the map grows one table at a time. A table splits only where that parts its entries, so
 /// keys whose hashes are too alike to part share a table that grows as large as they need, and a map's memory is linear in
-/// its entries whatever `hash()` returns.
+/// its entries whatever `hash()` returns. A walk of a map follows where its entries lie, which the process's hash seed
+/// decides, so its order is not that of insertion and differs between runs: sort the keys, or keep an `Array` beside the
+/// map, where an order is needed.
 /// @category Collections
 // A map literal makes a Map by its static `init`, which the compiler finds by name (BuiltinDictionaryLiteral).
 
@@ -137,6 +139,11 @@ end 'firstMatch'
 function withoutFirst(hits ControlWord) returns ControlWord
 	return hits and (hits - 1)
 end 'withoutFirst'
+
+// atOrAfter is the slots of a set of hits from slot on.
+function atOrAfter(hits ControlWord, slot SlotInGroup) returns ControlWord
+	return hits and not ((1 as ControlWord shl (slot * controlByteBits)) - 1)
+end 'atOrAfter'
 
 function controlAt(group ControlWord, slot SlotInGroup) returns ControlWord
 	return (group shr (slot * controlByteBits)) and controlByteMask
@@ -279,6 +286,17 @@ export type MapTable uses Key, Value where Key implements core.Hashable and core
 		panic("Map: a probe ends")
 	end 'vacancy'
 
+	// smallVacancy is the slot an insert takes in the one group of a map of at most groupSlots entries, which is not full:
+	// the first free slot from the one the hash names by the bits that choose a group in a larger table, going round the
+	// group. So the order of a walk of a small map varies with the seed, as a larger map's does. Lookup, removal and
+	// iteration of a small map do not depend on where an entry lies.
+	function smallVacancy(hash MapHash) returns TableSlot
+		let open = matchEmptyOrDeleted(control(0))
+		let named = ((hash shr h1Shift) and slotInGroupMask) as SlotInGroup
+		let onward = atOrAfter(open, slot: named)
+		return slotAt(0, index: firstMatch(onward if onward != 0 else open))
+	end 'smallVacancy'
+
 	function isDeleted(slot TableSlot) returns bool
 		return controlAt(control(groupOf(slot)), slot: slotInGroup(slot)) == deletedControl
 	end 'isDeleted'
@@ -415,8 +433,7 @@ export type MapTable uses Key, Value where Key implements core.Hashable and core
 		var g = (from / groupSlots) as Count
 		if g > mask then throw IterationError.exhausted
 		let group = g as GroupIndex
-		let below = (from and slotInGroupMask) * controlByteBits
-		var full = matchFull(control(group)) and not ((1 as ControlWord shl below) - 1)
+		var full = atOrAfter(matchFull(control(group)), slot: (from and slotInGroupMask) as SlotInGroup)
 		if full != 0 then return slotAt(group, index: firstMatch(full))
 		g = g + 1
 		while g <= mask 'groups'
@@ -592,7 +609,7 @@ public type Map uses Key, Value implements core.Iterable with (Entry, MapIterato
 			let t = tableOf(hash)
 			if isSmall() 'small'
 				if (try tables.get(t) otherwise panic("tables: index out of range")).used < groupSlots 'fits'
-					(try tables.get(t) otherwise panic("tables: index out of range")).place((try tables.get(t) otherwise panic("tables: index out of range")).vacancy(hash), key: key, value: value, hash: hash)
+					(try tables.get(t) otherwise panic("tables: index out of range")).place((try tables.get(t) otherwise panic("tables: index out of range")).smallVacancy(hash), key: key, value: value, hash: hash)
 					storedCount = try storedCount + 1 otherwise panic("Map: more entries than slots")
 					return
 				end 'fits'

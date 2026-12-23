@@ -298,16 +298,17 @@ test 'a part over its budget is warned of with its lanes by wall and the fix'
 	if budgetTimes().budgetText(Budget.of(Option.some("run"), cap: 40), total: seconds(1800)).contains("::warning") then panic("a part at its budget is warned of")
 end 'a part over its budget is warned of with its lanes by wall and the fix'
 
-// The gate's tests name their slowest tests from the report of `maxon test --json`, and name each test that did not pass.
+// The gate's tests name their slowest tests from the report of `maxon test --json`, and name each test that did not pass, with the
+// command that runs the run again under its hash pins.
 test 'a report of tests gives the slowest first and the tests that did not pass'
-	let report = "\{\"root\":\"r\",\"total\":4,\"passed\":3,\"failed\":1,\"files\":1,\"compiled\":true,\"compileMs\":1200,\"runMs\":34000,\"results\":[\{\"file\":\"a.maxtest\",\"name\":\"quick\",\"state\":\"passed\",\"nanos\":1000000\},\{\"file\":\"a.maxtest\",\"name\":\"slow\",\"state\":\"passed\",\"nanos\":86000000000\},\{\"file\":\"b.maxtest\",\"name\":\"middle\",\"state\":\"passed\",\"nanos\":5500000000\},\{\"file\":\"b.maxtest\",\"name\":\"broken\",\"state\":\"failed\",\"output\":\"boom\"\}]\}"
-	let times = try TestTimes.read(report, command: "maxon test") otherwise panic("the report is refused")
+	let report = "\{\"root\":\"r\",\"total\":4,\"passed\":3,\"failed\":1,\"files\":1,\"compiled\":true,\"compileMs\":1200,\"runMs\":34000,\"results\":[\{\"file\":\"a.maxtest\",\"name\":\"quick\",\"state\":\"passed\",\"nanos\":1000000\},\{\"file\":\"a.maxtest\",\"name\":\"slow\",\"state\":\"passed\",\"nanos\":86000000000\},\{\"file\":\"b.maxtest\",\"name\":\"middle\",\"state\":\"passed\",\"nanos\":5500000000\},\{\"file\":\"b.maxtest\",\"name\":\"broken\",\"state\":\"failed\",\"output\":\"boom\",\"hashSeed\":\"0123456789abcdef\",\"hashTier\":\"aes\"\}]\}"
+	let times = try TestTimes.read(report, command: "maxon test", rerun: "maxon test a") otherwise panic("the report is refused")
 	if times.compileMs != 1200 or times.runMs != 34000 then panic("the times are {times.compileMs} and {times.runMs}")
 	let slowest = times.slowest()
 	if slowest.count() != 3 then panic("{slowest.count()} tests are named")
 	if not slowest.get(0).contains("86.0 s  a.maxtest: slow") or not slowest.get(2).contains("0.0 s  a.maxtest: quick") then panic("the slowest tests are {slowest.joined(separator: "|")}")
-	if times.failed.count() != 1 or not times.failed.get(0).contains("b.maxtest: broken: failed\nboom") then panic("the failed tests are {times.failed.joined(separator: "|")}")
-	let refused = try TestTimes.read("not json", command: "maxon test") otherwise (error) 'refused'
+	if times.failed.count() != 1 or times.failed.get(0) != "b.maxtest: broken: failed\nboom\nrerun: MAXON_HASH_SEED=0123456789abcdef MAXON_HASH_TIER=aes maxon test a" then panic("the failed tests are {times.failed.joined(separator: "|")}")
+	let refused = try TestTimes.read("not json", command: "maxon test", rerun: "maxon test a") otherwise (error) 'refused'
 		return
 	end 'refused'
 	panic("a report that is no JSON was read, as one of {refused.compileMs} ms of compile")
@@ -456,3 +457,42 @@ test 'the corpus step verifies source positions on a cross-built host alone'
 		if args != want then panic("{h.target}: the corpus step runs \"{args}\", want \"{want}\"")
 	end 'hosts'
 end 'the corpus step verifies source positions on a cross-built host alone'
+
+// pinsSeen is the hash seed and tier that a program the suite starts sees.
+function pinsSeen(suite Suite) returns String
+	return try sys.capture(repositoryRoot, env: suite.env, name: "git", args: ["-c", "alias.pins=!echo $MAXON_HASH_SEED $MAXON_HASH_TIER", "pins"]) otherwise panic("git did not say the pins")
+end 'pinsSeen'
+
+function setVariable(name String, value String)
+	if value == "" 'unset'
+		try Process.removeEnvironmentVariable(name) otherwise panic("{name} was not removed")
+		return
+	end 'unset'
+	try Process.setEnvironmentVariable(name, value: value) otherwise panic("{name} was not set")
+end 'setVariable'
+
+// setPins sets the hash seed and tier of this process, "" removing one.
+function setPins(seed String, tier String)
+	setVariable("MAXON_HASH_SEED", value: seed)
+	setVariable("MAXON_HASH_TIER", value: tier)
+end 'setPins'
+
+// suiteUnder is a suite of the host made by a caller whose hash seed and tier are those given.
+function suiteUnder(seed String, tier String) returns Suite
+	setPins(seed, tier: tier)
+	return Suite.make(repositoryRoot, host: Host.of(hosts.target(), table: hosts.fixtureTargets(), hostOnly: false, part: Option.none), compiler: "maxon")
+end 'suiteUnder'
+
+// `maxon test` sets the pair for its own tests, so the test takes it away to be a caller that sets none.
+test 'a suite gives its programs no hash seed or tier of its own, and those of its caller reach them'
+	let seed = try Process.environmentVariable("MAXON_HASH_SEED") otherwise ""
+	let tier = try Process.environmentVariable("MAXON_HASH_TIER") otherwise ""
+	let unset = suiteUnder("", tier: "")
+	for name in ["MAXON_HASH_SEED", "MAXON_HASH_TIER"] 'names'
+		if unset.env.contains(name) then panic("the suite gives its programs {name}")
+	end 'names'
+	if pinsSeen(unset).trim() != "" then panic("a program of a suite whose caller set no pins sees {pinsSeen(unset)}")
+	let pinned = suiteUnder("0123456789abcdef", tier: "software")
+	if pinsSeen(pinned).trim() != "0123456789abcdef software" then panic("a program of the suite sees {pinsSeen(pinned)}")
+	setPins(seed, tier: tier)
+end 'a suite gives its programs no hash seed or tier of its own, and those of its caller reach them'
