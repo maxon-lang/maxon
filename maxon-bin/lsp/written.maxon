@@ -655,14 +655,19 @@ function addStaticOwners(p ast.Project, module Count, file ModuleFile, mutates i
 	end 'names'
 end 'addStaticOwners'
 
-// declarationNameStart is where the name that the node id declares starts, past the annotation line a method may have above
-// its header.
+// declarationNameStart is where the name that the node id declares starts, past the attribute a method may have above its
+// header.
 function declarationNameStart(tree ast.Tree, id ast.NodeID) returns Count
 	let start = tree.startOf(id) as Count
 	if tree.text.byteAt(start) != AnnotationByte then return tree.declNameStart(id) as Count
-	var at = ast.skipSpace(tree, at: tree.lineTable.afterOf(start))
-	while tree.text.sliceBytes(at, endPos: ast.wordEnd(tree.text, at: at)) != FunctionWord 'header'
-		at = wordAfter(tree, at: at)
+	// The attribute may share the function's line, which the parser refuses with the declaration in the tree, so the keyword
+	// is searched for past whatever the attribute writes.
+	var at = start
+	var after = ast.wordEnd(tree.text, at: at)
+	while tree.text.sliceBytes(at, endPos: after) != FunctionWord 'header'
+		if at >= tree.text.byteLength() then panic("lsp: an annotated function with no '{FunctionWord}'")
+		at = ast.skipSpace(tree, at: after if after > at else table.successor(at))
+		after = ast.wordEnd(tree.text, at: at)
 	end 'header'
 	return wordAfter(tree, at: at)
 end 'declarationNameStart'

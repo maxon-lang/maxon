@@ -76,7 +76,7 @@ function checkBlock(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 	popScope(c)
 end 'checkBlock'
 
-// checkStmts types the statements of a block. Each stops at its first error and the ones after it are typed all the same,
+// checkStmts types the statements of a block. Each stops at its first error and the ones after it are checked all the same,
 // until an error halts the body (haltsBody).
 function checkStmts(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, body diag.U32, mutates errs diag.ErrorList)
 	ms.ownsTree()
@@ -87,9 +87,14 @@ function checkStmts(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 	var leading = body == c.functionBody
 	for i in 0 upto count 'each'
 		if errs.count() != seen 'failed'
-			if haltsBody(c, errs: errs, mark: seen) then break 'each'
+			if haltsBody(c, errs: errs, mark: seen) and not c.typesPastHalt then break 'each'
 			seen = errs.count()
 		end 'failed'
+		if c.halted and c.typesPastHalt 'past'
+			c.soleStatement = count == 1 and body != c.functionBody
+			typePastHalt(c, p: p, ms: ms, s: ms.tree().listAt(body, index: i) as ast.NodeID)
+			continue 'each'
+		end 'past'
 		if (i + 1) < count then failUnreachable(c, p: p, ms: ms, body: body, index: i, errs: errs)
 		c.dead = outer or i >= live
 		c.soleStatement = count == 1 and body != c.functionBody
@@ -114,6 +119,24 @@ function haltsBody(mutates c Checker, errs diag.ErrorList, mark Count) returns b
 	if not c.halted and not c.reportsAll and diag.haltsSince(errs, mark: mark) then c.halted = true
 	return c.halted
 end 'haltsBody'
+
+// typePastHalt types the statement s of a halted body and reports nothing of it: its errors are dropped, and its code is
+// dead, so it makes no instance. What it adds to the lists that the end of the function and the verify read is put back, or it
+// could add to what a build reports or take from it: a use here would admit a wide literal that the build refuses. What it
+// leaves pending for the verify goes with the rest of the body's (dropPendingSince).
+function typePastHalt(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID)
+	let wideLets = c.wideLets.clone()
+	let brandLinks = c.brandLinks.count()
+	let brandStores = c.brandStores.count()
+	let lentReturns = c.lentReturns.count()
+	c.dead = true
+	var untold = diag.ErrorList.create(0)
+	checkStmt(c, p: p, ms: ms, s: s, errs: untold)
+	c.wideLets = wideLets
+	c.brandLinks.truncate(brandLinks)
+	c.brandStores.truncate(brandStores)
+	c.lentReturns.truncate(lentReturns)
+end 'typePastHalt'
 
 // checkDiscard types a discard '_ = e', whose value must be made by doing something: a call, a send, an await, an async
 // call, a spawn or a panic in it, outside the body of a closure. A value that is or holds the owner of a service is never
