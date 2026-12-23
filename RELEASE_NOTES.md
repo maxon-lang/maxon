@@ -470,6 +470,11 @@ it, so its first build with this release reports none of the changes below. `max
   argument, and `PerClientFair.Key` is gone.
   Fix: declare `type ByClient implements ClientKey with Api.Message` with a `clientOf(message Api.Message) returns Count`,
   then write `PerClientFair with (Api.Message, ByClient)` and `PerClientFair.create(ByClient.make())`.
+- `@policy self.field` needs a `var` field for a policy that sheds (`PerClientFair`, or a `SheddingPolicy` of your own): a `let`
+  one is `E2013`, because `shed` takes its policy as `mutates self`. 0.6.0 and 0.7.0 accept the `let`, and there a policy that
+  keeps state, such as a count of what it shed, changes that `let` field while the service runs. A policy that only admits or
+  refuses messages may stay in a `let` field.
+  Fix: declare the field `var`, as `var sampler as KeepEveryThird`; `maxon fix` does it.
 - A program built with `--count-allocations`, as every `maxon test` program is, now waits as `main` returns for green
   threads that are in a blocking call (a read of standard input, a file operation, a file lock), where it exited with 99.
   A call that never returns keeps the program running.

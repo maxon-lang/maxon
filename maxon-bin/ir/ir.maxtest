@@ -413,6 +413,66 @@ test 'a copy keeps the values its function lengthened'
 	if dest.isLengthened(regIndex(renamedReg(names, r: short))) or dest.isLengthened(regIndex(before)) then panic("a value no pass lengthened is lengthened in the copy")
 end 'a copy keeps the values its function lengthened'
 
+// expectLetField holds r of f to selecting the field at want of its record, which is a let field, or none.
+function expectLetField(f IrFunction, r Reg, want Option with Count, what String)
+	let got = match consumes f.letFieldAt(regIndex(r)) 'let'
+		some(field) gives "field {field.field}"
+		none gives "no let field"
+	end 'let'
+	let wanted = match want 'want'
+		some(at) gives "field {at}"
+		none gives "no let field"
+	end 'want'
+	if got != wanted then panic("{what}: %{r} selects {got}, not {wanted}")
+end 'expectLetField'
+
+test 'lowering marks the registers that select a let field, only where the interpreter runs the IR'
+	var p = irProject()
+	let inner = plainRecord(p, name: "Inner", fields: ast.TypeIDList from [p.builtins.countTy])
+	var entry = ast.TypeEntry.make(ast.TypeKind.record, name: "Holder")
+	entry.addField("kept", ty: p.builtins.countTy, isVar: false, exported: true)
+	entry.addField("changed", ty: p.builtins.countTy, isVar: true, exported: true)
+	entry.addField("box", ty: inner, isVar: false, exported: true)
+	let holder = allocRootType(p, entry: entry)
+	let marks = irFunction(p, name: "marks", params: 1 as Count)
+	var ms = ast.lendProject(p)
+	var l = loweringOf(p, ms: ms, fn: marks)
+	let obj = paramReg(l, index: 0 as Count, kind: IrKind.kindManaged)
+	let unmarked = fieldAddr(l, p: p, ms: ms, obj: obj, owner: holder, index: 0 as Count)
+	let unread = loadField(l, p: p, ms: ms, obj: obj, owner: holder, index: 0 as Count, t: p.builtins.countTy, moves: false)
+	l.instances.marksLets = true
+	let lent = fieldAddr(l, p: p, ms: ms, obj: obj, owner: holder, index: 0 as Count)
+	let read = loadField(l, p: p, ms: ms, obj: obj, owner: holder, index: 0 as Count, t: p.builtins.countTy, moves: false)
+	let varLent = fieldAddr(l, p: p, ms: ms, obj: obj, owner: holder, index: 1 as Count)
+	let varRead = loadField(l, p: p, ms: ms, obj: obj, owner: holder, index: 1 as Count, t: p.builtins.countTy, moves: false)
+	let borrowed = loadField(l, p: p, ms: ms, obj: obj, owner: holder, index: 2 as Count, t: inner, moves: false)
+	let taken = loadField(l, p: p, ms: ms, obj: obj, owner: holder, index: 2 as Count, t: inner, moves: true)
+	let three = konst(l, value: 3 as Word)
+	storeField(l, p: p, ms: ms, obj: obj, owner: holder, index: 0 as Count, t: p.builtins.countTy, v: three)
+	storeField(l, p: p, ms: ms, obj: obj, owner: holder, index: 1 as Count, t: p.builtins.countTy, v: three)
+	let f = finishReturning(l, p: p, ms: ms, value: three, openScopes: 1 as Count)
+	expectLetField(f, r: unmarked, want: Option.none, what: "an address lent for no interpreter")
+	expectLetField(f, r: unread, want: Option.none, what: "a read for no interpreter")
+	expectLetField(f, r: lent, want: Option.some(0 as Count), what: "a let field lent by address")
+	expectLetField(f, r: read, want: Option.some(0 as Count), what: "a let field read")
+	expectLetField(f, r: varLent, want: Option.none, what: "a var field lent by address")
+	expectLetField(f, r: varRead, want: Option.none, what: "a var field read")
+	expectLetField(f, r: borrowed, want: Option.some(2 as Count), what: "a let field's box, borrowed")
+	expectLetField(f, r: taken, want: Option.none, what: "a value moved out of a let field")
+	var stored = StringArray.create(0)
+	for k in 0 upto f.instrs.count() 'instrs'
+		let x = f.instrAt(k).clone()
+		if x.op != Opcode.opStoreField then continue 'instrs'
+		let through = match consumes f.letFieldAt(regIndex(storeFieldObj(x))) 'let'
+			some(field) gives "through field {field.field}"
+			none gives "into the box"
+		end 'let'
+		stored.push(through)
+	end 'instrs'
+	let got = stored.joined(separator: ", ")
+	if got != "through field 0, into the box" then panic("the stores of a let field and of a var field go {got}")
+end 'lowering marks the registers that select a let field, only where the interpreter runs the IR'
+
 // bytesOf is the String of the bytes that digits write in hexadecimal, which may not be well-formed UTF-8.
 function bytesOf(digits String) returns String
 	return String.from(try Hex.decode(digits) otherwise panic("the test's bytes are hexadecimal"))

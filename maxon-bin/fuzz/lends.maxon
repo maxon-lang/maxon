@@ -1063,9 +1063,9 @@ function sealedUseText(use SealedUse) returns String
 end 'sealedUseText'
 
 // lendSealedCase lends a place that one of seals makes read-only, reads it, changes it and reads it again. A change through a
-// let field is E2013 and one of a frozen value's contents E3197, which breaks; a 'mutates self' method that lends through a
-// let field is E3926 at its return, whatever its caller does. Calmed, the field is a 'var' that holds no frozen value and the
-// method lends the place to be changed.
+// let field is E2013 and one of a frozen value's contents E3197, and either breaks. A 'mutates self' method that lends through
+// a let field is E3926 at its return, whatever its caller does, and breaks nothing where the caller only reads. Calmed, the
+// field is a 'var' that holds no frozen value and the method lends the place to be changed.
 function lendSealedCase(d CaseDraw, number Count, calm bool, seals LentSeals) returns CaseText
 	var s = d.lent.clone()
 	s.seal = try seals.get(s.formOf(seals.count())) otherwise panic("fuzz: a form past the seals")
@@ -1083,7 +1083,6 @@ function lendSealedCase(d CaseDraw, number Count, calm bool, seals LentSeals) re
 	let changes = use != SealedUse.read
 	let lenderRefused = s.mutating and s.crossesLet()
 	let ruled = changes or lenderRefused
-	let breaks = changes and s.seal == LentSeal.frozen
 	var code = diag.errFrozenChange if s.seal == LentSeal.frozen else diag.errAssignToImmutable
 	if lenderRefused then code = diag.errBorrowedReturn
 	if ruled and calm 'calmed'
@@ -1099,8 +1098,8 @@ function lendSealedCase(d CaseDraw, number Count, calm bool, seals LentSeals) re
 		read gives StringList.create(0)
 	end 'write'
 	let lines = joined(joined(read, after: write), after: read)
-	var out = LendUse.coded(lines, facts: "{sealText(s.seal)}, {sealedUseText(use)}", ruled: ruled, breaks: breaks, code: code)
-	if breaks then out.kinds = [ir.immutabilityViolation]
+	var out = LendUse.coded(lines, facts: "{sealText(s.seal)}, {sealedUseText(use)}", ruled: ruled, breaks: changes, code: code)
+	if changes then out.kinds = [ir.immutabilityViolation if s.seal == LentSeal.frozen else ir.letFieldViolation]
 	return staged(l, use: out)
 end 'lendSealedCase'
 

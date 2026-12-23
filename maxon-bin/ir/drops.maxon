@@ -565,15 +565,21 @@ function dropAt(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, ad
 end 'dropAt'
 
 // storeField assigns v to the field at index, of the type t, of obj, a box of the record owner, dropping its old value
-// first; a field whose words are the record's own is given a copy of v's words, and holds nothing to drop.
+// first; a field whose words are the record's own is given a copy of v's words, and holds nothing to drop. In IR that
+// the interpreter runs a let field is stored through its address, which marks the store as one through the field.
 function storeField(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, obj Reg, owner ast.TypeID, index Count, t ast.TypeID, v Reg)
-	let offset = fieldAt(l, p: p, ms: ms, owner: owner, index: index)
+	var box = obj
+	var offset = fieldAt(l, p: p, ms: ms, owner: owner, index: index)
+	if l.instances.marksLets and letFieldRecord(l, p: p, ms: ms, owner: owner, index: index).isSome() 'let'
+		box = fieldAddr(l, p: p, ms: ms, obj: obj, owner: owner, index: index)
+		offset = 0
+	end 'let'
 	match fieldHeld(l, p: p, ms: ms, owner: owner, index: index, t: t) 'holding'
-		heldInline(words) then copyWordsAt(l, dst: obj, at: offset, src: v, words: words)
+		heldInline(words) then copyWordsAt(l, dst: box, at: offset, src: v, words: words)
 		heldWord or
 		heldString or
 		heldBox or
-		heldTagged then storeOwnField(l, p: p, ms: ms, obj: obj, offset: offset, t: t, v: v)
+		heldTagged then storeOwnField(l, p: p, ms: ms, obj: box, offset: offset, t: t, v: v)
 		heldAddress(_) panic("ir: a field that holds the address of words elsewhere or a byte of a buffer")
 		heldPacked panic("ir: a field that holds the address of words elsewhere or a byte of a buffer")
 	end 'holding'

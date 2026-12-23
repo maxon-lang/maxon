@@ -1,0 +1,167 @@
+// Read-only is a property of the reference. The register that lowering marks as selecting a let field
+// (ir.IrFunction.letFieldAt) holds a sealed reference, whose number word names the field (sealOf), and so is every reference
+// read or taken through a sealed one. What a frozen value holds is reached by a sealed reference too. A write through a sealed
+// reference breaks the rule that its seal names. The object itself says nothing: the same box is changed freely before it is
+// stored in the field and after it has left it.
+//
+// derivedWord is the one place that gives a reference a seal, and requireUnsealed the one that asks for it. A read of a place and
+// an address of it must seal alike: a write through the address and one through the value read change the same thing. So whatever
+// gives a register, or a call, a reference that it found through another passes derivedWord the number word of that one, or
+// frozenContents() for what a frozen value holds.
+
+// frozenSeal is the seal of what a frozen value holds. Each one after it is a marked register's (Program.letFields).
+let frozenSeal = 1 as Count
+
+// frozenContents is the number word of the reference that what a frozen value holds is read through.
+function frozenContents() returns ir.Word
+	return sealedWord(0, seal: frozenSeal)
+end 'frozenContents'
+
+typealias LetFields = Array with ir.LetField
+
+// noteLetFields gives the function fi its place in the program's seals where it has a marked register.
+function noteLetFields(mutates prog Program, f ir.IrFunction, fi Count)
+	var seals = project.CountList.create(0)
+	for r in 0 upto f.regs.count() 'regs'
+		match consumes f.letFieldAt(r) 'let'
+			some(field) then seals.push(newSeal(prog, field: field))
+			none then seals.push(0)
+		end 'let'
+	end 'regs'
+	if not marksAny(seals) then return
+	try prog.fnFirstSeal.set(fi, value: prog.registerSeals.count()) otherwise panic("Program.fnFirstSeal: an index past the end")
+	prog.registerSeals.append(seals)
+end 'noteLetFields'
+
+function marksAny(seals project.CountList) returns bool
+	for seal in seals 'seals'
+		if seal != 0 then return true
+	end 'seals'
+	return false
+end 'marksAny'
+
+function newSeal(mutates prog Program, consumes field ir.LetField) returns Count
+	prog.letFields.push(field)
+	return frozenSeal + prog.letFields.count()
+end 'newSeal'
+
+// registerSeal is the seal of the field that the register r of the function that runs selects, or 0.
+function registerSeal(vm Vm, r ir.Reg) returns Count
+	let first = try vm.prog.fnFirstSeal.get(vm.curFn) otherwise panic("Program.fnFirstSeal: an index past the end")
+	if first == 0 then return 0
+	return try vm.prog.registerSeals.get(try first + ir.regIndex(r) otherwise panic("interp: a register past memory")) otherwise panic("Program.registerSeals: an index past the end")
+end 'registerSeal'
+
+// takesSeal is whether the object o is changed in place through a reference to it. A handle of a service, a promise and a
+// reply reach what is no part of their holder, and a String and the empty case are never changed. A frozen value's own seal
+// is frozenSeal, which a read of what it holds gives.
+function takesSeal(vm Vm, o Count) returns bool
+	let kind = vm.h.oKindAt(o)
+	return kind == kindBox or kind == kindArray or kind == kindBytes or kind == kindClosure
+end 'takesSeal'
+
+// derivedWord is the number word of a reference given to the register dst (ir.noReg for none), whose words are n and r, by a
+// read or an address through a reference of the number word through: the seal of through, which names the field nearest the
+// root, else the one of dst, else the one that n has. A borrowed word, one that its place lends or the address of a place that
+// it holds, keeps what it has: the place that holds it does not own what it names.
+function derivedWord(vm Vm, dst ir.Reg, n ir.Word, r ir.Word, borrowed bool, through ir.Word) returns ir.Word
+	if r == 0 or borrowed then return n
+	let sealed = isSealed(through)
+	if not sealed and dst == ir.noReg then return n
+	let seal = sealOf(through) if sealed else registerSeal(vm, r: dst)
+	if seal == 0 or (r > 0 and not takesSeal(vm, o: r as Count)) then return n
+	return sealedWord(n, seal: seal)
+end 'derivedWord'
+
+// readWord is derivedWord of the words n and r that a place holds, which lends what they name where lent says so.
+function readWord(vm Vm, dst ir.Reg, n ir.Word, r ir.Word, lent bool, through ir.Word) returns ir.Word
+	return derivedWord(vm, dst: dst, n: n, r: r, borrowed: lent or r < 0, through: through)
+end 'readWord'
+
+// retag gives the register dst the reference that the register at at of the thread's words holds, with key for its number: the
+// tagged word of a payload, or, where key is 0, the payload of a tagged word.
+function retag(mutates vm Vm, dst ir.Reg, at Count, key ir.Word)
+	let r = vm.regRAt(at)
+	let word = derivedWord(vm, dst: dst, n: key, r: r, borrowed: false, through: vm.regNAt(at))
+	vm.setWordsAt(vm.regAt(dst), n: word, w: r, lent: vm.regLentAt(at))
+end 'retag'
+
+// requireUnsealed goes on when the reference of the number word word has no seal, and else is the violation of a change, which
+// what names, of the region c, o through it.
+function requireUnsealed(mutates vm Vm, word ir.Word, c Count, o Count, what String) throws Halt
+	if not isSealed(word) then return
+	let seal = sealOf(word)
+	if seal == frozenSeal then throw frozenChange(vm, c: c, o: o)
+	let halt = violation(vm, kind: letFieldChange, message: "{what} changes a place in ")
+	vm.violationAt(table.predecessor(vm.violations.count())).seal = seal
+	throw halt
+end 'requireUnsealed'
+
+function frozenChange(mutates vm Vm, c Count, o Count) returns Halt
+	return violation(vm, kind: immutability, message: "{regionText(vm, c: c, o: o)} is part of a frozen value, which nothing may change")
+end 'frozenChange'
+
+// SealedArgument is a sealed reference that the runtime entry that runs was given: what it names, a cell or an object, and its
+// number word.
+type SealedArgument
+	var cell as Count
+	var obj as Count
+	var word as ir.Word
+
+	static function make(cell Count, obj Count, word ir.Word) returns SealedArgument
+		return SealedArgument{cell: cell, obj: obj, word: word}
+	end 'make'
+end 'SealedArgument'
+
+typealias SealedArguments = Array with SealedArgument
+
+// holdSealed keeps the word of the register at at, an argument of the runtime entry about to run, where it is a sealed
+// reference (requireOutsideSealed).
+function holdSealed(mutates vm Vm, at Count)
+	let word = vm.regNAt(at)
+	if not isSealed(word) then return
+	let r = vm.regRAt(at)
+	if r != 0 then vm.sealedArguments.push(SealedArgument.make(addressedCell(r), obj: objectOf(r), word: word))
+end 'holdSealed'
+
+// letGoSealed ends what holdSealed kept, which almost no entry is given.
+function letGoSealed(mutates vm Vm)
+	if vm.sealedArguments.count() > 0 then vm.sealedArguments.clear()
+end 'letGoSealed'
+
+// requireOutsideSealed refuses a change of the region c, o by the runtime entry that runs where one of its sealed arguments
+// reaches it.
+function requireOutsideSealed(mutates vm Vm, c Count, o Count) throws Halt
+	for i in 0 upto vm.sealedArguments.count() 'arguments'
+		let given = (try vm.sealedArguments.get(i) otherwise panic("Vm.sealedArguments: an index past the end")).clone()
+		if vm.h.isPartOf(c, o: o, wholeCell: given.cell, wholeObject: given.obj) then try requireUnsealed(vm, word: given.word, c: c, o: o, what: "a runtime entry")
+	end 'arguments'
+end 'requireOutsideSealed'
+
+// letFieldText names the field of the seal, for a report: the field, its type, and where the project's source declares it. A
+// built-in type is declared in no file, and the runtime of a runner's project keeps none of its source.
+function letFieldText(p ast.Project, prog Program, seal Count) returns String
+	let place = try seal - frozenSeal - 1 otherwise panic("interp: a report of a seal that names no field")
+	let field = try prog.letFields.get(place) otherwise panic("Program.letFields: an index past the end")
+	let none = ast.TypeSlot.none()
+	let entry = ast.typeEntry(none, reads: p.types, t: ast.originOf(none, reads: p.types, t: field.owner))
+	let name = "the let field '{entry.fieldAt(field.field).name}' of '{ast.typeName(none, reads: p.types, t: field.owner)}'"
+	if not entry.hasDecl or entry.decl.module == diag.stdlibID then return name
+	let m = ast.modIndex(entry.decl.module)
+	if p.moduleAt(m).files.count() == 0 then return name
+	return "{name}, declared at {ast.panicLocation(p.moduleAt(m), offset: letFieldOffset(p.moduleAt(m), ordinal: entry.decl.ordinal as Count, field: field.field))}"
+end 'letFieldText'
+
+// letFieldOffset is where the module declares the field at index field of the type of its declaration ordinal.
+function letFieldOffset(m ast.Module, ordinal Count, field Count) returns diag.U32
+	match m.declAt(ordinal) 'declared'
+		typeDecl(td) then return m.tree.startOf((try td.fields.get(field) otherwise panic("interp: a let field past those that its type declares")).id)
+		funcDecl or
+		constDecl or
+		enumDecl or
+		unionDecl or
+		aliasDecl or
+		interfaceDecl or
+		extensionDecl panic("interp: a let field of a declaration that is no type")
+	end 'declared'
+end 'letFieldOffset'

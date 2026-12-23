@@ -46,9 +46,11 @@ end 'keepInRuntime'
 // runEntryHeld runs the call x of a runtime entry, and holds what it did with the objects it was given, and the one it
 // gives, to the table of entries.
 function runEntryHeld(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	letGoSealed(vm)
 	let before = givenObjects(vm, f: f, x: x)
 	vm.kept.clear()
 	try runtimeEntry(vm, f: f, x: x)
+	letGoSealed(vm)
 	// An entry that parks leaves the thread switched, and runs again from the start once it goes on: the run that completes
 	// is the one held.
 	if vm.switched then return
@@ -67,10 +69,12 @@ function runEntryHeld(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	requireResult(vm, f: f, x: x, symbol: symbol)
 end 'runEntryHeld'
 
-function givenObjects(vm Vm, f ir.IrFunction, x ir.Instr) returns GivenList
+// givenObjects are the arguments of the call x that hold an object. Its sealed ones are held while it runs (holdSealed).
+function givenObjects(mutates vm Vm, f ir.IrFunction, x ir.Instr) returns GivenList
 	var out = GivenList.create(0)
 	for i in 0 upto ir.callRuntimeArgsCount(x) 'args'
 		let r = ir.callRuntimeArg(f, x: x, i: i)
+		holdSealed(vm, at: vm.regAt(r))
 		if not isManaged(f, r: r) then continue 'args'
 		let o = vm.ref(r)
 		if o == 0 or vm.h.oImmortalAt(o) or vm.h.oFrameAreaAt(o) then continue 'args'

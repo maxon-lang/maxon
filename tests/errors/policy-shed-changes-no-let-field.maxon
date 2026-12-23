@@ -1,0 +1,58 @@
+// A shedding policy's shed takes its receiver `mutates`, so the field that `@policy self.field` names for one is a `var`.
+// A policy that only admits is never changed, and a `let` field holds it.
+export typealias Amount = int(0 to 1000000)
+
+type Counting implements SheddingPolicy with Sampler.Message
+	var seen as Amount
+
+	static function create() returns Self
+		return Self{seen: 0}
+	end 'create'
+
+	static function admit(arrival Arrival, message Sampler.Message) returns Admission
+		return Admission.queue
+	end 'admit'
+
+	function shed(mutates self, pending PendingView with Sampler.Message)
+		for _ in 0 upto pending.count 'each'
+			self.seen = try self.seen + 1 otherwise 0
+		end 'each'
+	end 'shed'
+end 'Counting'
+
+type Admitting implements OverloadPolicy with Sampler.Message
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	static function admit(arrival Arrival, message Sampler.Message) returns Admission
+		return Admission.queue
+	end 'admit'
+end 'Admitting'
+
+service Sampler
+	let sampler as Counting
+	let gate as Admitting
+
+	static function create(consumes sampler Counting, consumes gate Admitting) returns Self
+		return Self{sampler: sampler, gate: gate}
+	end 'create'
+
+	@policy self.sampler
+	export function sample(n Amount)
+		print("{n}\n")
+	end 'sample'
+
+	@policy self.gate
+	export function admitted(n Amount)
+		print("{n}\n")
+	end 'admitted'
+end 'Sampler'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+
+// expect-error: E2013 at 41:2 containing 'sampler' is a let field, and the shed of 'Counting' takes the field that holds it as 'mutates self'; declare it with 'var'
+
+// unsupported-targets: wasm32-wasi

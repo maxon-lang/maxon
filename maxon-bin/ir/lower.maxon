@@ -351,8 +351,27 @@ function fieldAddr(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState,
 	let d = newReg(l, kind: IrKind.kindScalar)
 	let offset = fieldAt(l, p: p, ms: ms, owner: owner, index: index)
 	emit(l, i: newFieldAddr(d, obj: obj, offset: offset))
+	markLetField(l, p: p, ms: ms, d: d, owner: owner, index: index)
 	return d
 end 'fieldAddr'
+
+// letFieldRecord is the record that declares the field at index of a box of the record owner, a type the body names, as a
+// let field, or none where the field is var.
+function letFieldRecord(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, owner ast.TypeID, index Count) returns Option with ast.TypeID
+	let record = boundContent(p, ms: ms, t: owner, params: l.bindParams, args: l.bindArgs)
+	if ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: record)).fieldAt(index).isVar then return Option.none
+	return Option.some(record)
+end 'letFieldRecord'
+
+// markLetField records that d, which reads or lends the field at index of a box of the record owner, selects a let field
+// where the field is one, in IR that the interpreter runs.
+function markLetField(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, d Reg, owner ast.TypeID, index Count)
+	if not l.instances.marksLets then return
+	match letFieldRecord(l, p: p, ms: ms, owner: owner, index: index) 'let'
+		some(record) then l.b.f.markLetField(d, field: LetField.make(record, field: index))
+		none then break
+	end 'let'
+end 'markLetField'
 
 function selfReg(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState) returns Reg
 	if l.selfOwner != noSlot then return load(l, slot: slotIndex(l.selfOwner))
@@ -1528,8 +1547,9 @@ end 'settledTarget'
 // module declares them, each lowered to be copied into its calls (docs/SUBSET.md, "Expanded functions"), in the order they were
 // found. Where recordsCalls holds, calls gets the record of the calls that the lowering made (CallRecord), the closures' bodies'
 // among them. Where soundOnly holds, as in a lint past a failure of the check, it lowers only what is sound to lower: the bodies
-// the check found clean, and the instances of their search that reaches no other (findSoundInstances).
-export function lowerModule(p ast.Project, mutates ms ast.ModuleState, functions ast.FuncIDList, callers ast.FuncIDList, soundOnly bool, recordsCalls bool, mutates calls CallRecord, mutates copies IrFunctionList, mutates errs diag.ErrorList) returns IrFunctionList
+// the check found clean, and the instances of their search that reaches no other (findSoundInstances). Where marksLets
+// holds, the registers that select a let field are marked (InstanceSet.marksLets).
+export function lowerModule(p ast.Project, mutates ms ast.ModuleState, functions ast.FuncIDList, callers ast.FuncIDList, soundOnly bool, recordsCalls bool, marksLets bool, mutates calls CallRecord, mutates copies IrFunctionList, mutates errs diag.ErrorList) returns IrFunctionList
 	var lowered = IrFunctionList.create(0)
 	var lowers as ast.FuncIDList
 	var instances as InstanceSet
@@ -1541,6 +1561,7 @@ export function lowerModule(p ast.Project, mutates ms ast.ModuleState, functions
 	end 'all'
 	if errs.count() > 0 then return lowered
 	instances.recordsCalls = recordsCalls
+	instances.marksLets = marksLets
 	if recordsCalls 'discarding'
 		for site in p.typingAt(ast.modIndex(ms.module)).discards 'sites'
 			if not instances.discarding.has(site.statement as Count) then instances.discarding.insert(site.statement as Count, value: site.firstLocal)

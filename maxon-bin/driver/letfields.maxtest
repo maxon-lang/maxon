@@ -1,0 +1,356 @@
+// The cases of the spec file of let fields through lends, run by the interpreter. Options.missesLetFields makes the checker
+// take every let field for a var, so the programs it refuses compile and their writes happen, and the interpreter reports
+// each as a change of a let field. A run stops at its first violation, so a case whose main writes several times is one
+// program for each write. The tests here run a program for each kind of write; letfields.manual.maxtest runs them all.
+
+let letLendsSpecName = "let-fields-through-lends.md"
+
+// LetWrite is what a report of a write names: the let field and its type, and the line of the source that declares it.
+type LetWrite
+	var owner as String
+	var field as String
+	var line as Count
+
+	static function of(owner String, field String, line Count) returns LetWrite
+		return LetWrite{owner: owner.clone(), field: field.clone(), line: line}
+	end 'of'
+
+	function named(path String) returns String
+		return "in the let field '{field}' of '{owner}', declared at {path}:{line},"
+	end 'named'
+end 'LetWrite'
+
+typealias LetWrites = Array with LetWrite
+
+// LendsCase is a case of the spec file by its name, and what each program it makes (writePrograms) is reported for, in order.
+type LendsCase
+	var name as String
+	var writes as LetWrites
+
+	static function of(name String) returns LendsCase
+		return LendsCase{name: name.clone(), writes: LetWrites.create(0)}
+	end 'of'
+end 'LendsCase'
+
+typealias LendsCases = Array with LendsCase
+
+// refusedLendsCases are the cases of the rows of letfields.tsv.
+function refusedLendsCases() returns LendsCases
+	var cases = LendsCases.create(0)
+	for line in readText(FilePath.joinedSpelling(foundTier(checkoutHome().compiler), name: "driver/letfields.tsv")).lines() 'rows'
+		if line == "" or line.startsWith("#") then continue 'rows'
+		let cells = line.split("\t")
+		if cells.count() != 5 then panic("let fields: a row of {cells.count()} columns: {line}")
+		let name = cells.get(0)
+		let write = LetWrite.of(cells.get(1), field: cells.get(2), line: countCell(cells.get(3)))
+		if cases.count() == 0 or cases.last().name != name then cases.push(LendsCase.of(name))
+		var writes = cases.pop()
+		for _ in 0 upto countCell(cells.get(4)) 'programs'
+			writes.writes.push(write.clone())
+		end 'programs'
+		cases.push(writes)
+	end 'rows'
+	return cases
+end 'refusedLendsCases'
+
+function countCell(cell String) returns Count
+	return match consumes parseCount(cell) 'count'
+		some(count) gives count
+		none gives panic("let fields: '{cell}' is no count")
+	end 'count'
+end 'countCell'
+
+// sampledCaseNames are the refused cases whose first programs hold between them a write of each kind: of a field, through an
+// address, by a runtime entry, by the advance of a for's cursor, through a witness call and by a closure.
+let sampledCaseNames = ["error.a-mutates-self-method-lends-no-let-field", "error.a-mutates-self-method-lends-no-let-union", "error.a-mutates-self-method-lends-no-let-array", "error.a-for-over-a-collection-moves-no-let-cursor", "error.a-requirement-that-lends-to-change-is-met-by-no-let-field", "error.a-closure-changes-no-let-field-of-a-lent-place"]
+
+function legalLendsCaseNames() returns ast.StringList
+	return ["run.a-let-receiver-method-lends-a-let-field-to-be-read", "run.a-let-receiver-method-lends-a-var-field-to-be-changed", "run.a-type-builds-its-let-fields", "run.a-destructor-changes-what-left-a-let-field", "run.a-generic-take-gives-a-value-to-change", "run.a-record-of-let-fields-is-replaced-whole"]
+end 'legalLendsCaseNames'
+
+// LendsSpec is the spec file as the runner reads it, which holds the cases of the two lists and no other.
+type LendsSpec
+	var text as String
+	var tests as SpecTests
+
+	static function read() returns LendsSpec
+		let path = FilePath.joinedSpelling(foundTier(checkoutHome().specs), name: letLendsSpecName)
+		let text = readText(path)
+		let tests = match consumes parseSpec(text, grantsStaging: false) 'parsed'
+			ok(found) gives found
+			malformed(line, reason) panic("let fields: {path}:{line}: {reason}")
+		end 'parsed'
+		let named = refusedLendsCases().count() + legalLendsCaseNames().count()
+		if tests.count() != named then panic("let fields: {path} holds {tests.count()} cases and {named} are listed here")
+		return LendsSpec{text: text, tests: tests}
+	end 'read'
+
+	// sourceOf is the block of source of the case called name.
+	function sourceOf(name String) returns String
+		for test in tests 'tests'
+			if test.name != name then continue 'tests'
+			if not test.hasSource then panic("let fields: {name} has no maxon block")
+			return text.sliceBytes(test.sourceStart, endPos: test.sourceFinish).clone()
+		end 'tests'
+		panic("let fields: {letLendsSpecName} holds no case called {name}")
+	end 'sourceOf'
+
+	// programsOf are the programs of a refused case, one for each write it lists.
+	function programsOf(refused LendsCase) returns ast.StringList
+		let programs = writePrograms(self.sourceOf(refused.name))
+		if programs.count() != refused.writes.count() then panic("let fields: {refused.name} makes {programs.count()} programs, not {refused.writes.count()}")
+		return programs
+	end 'programsOf'
+end 'LendsSpec'
+
+let mainOpening = "function main() returns ExitCode"
+
+let mainClosing = "end 'main'"
+
+// How the statements of the cases' mains start that write nothing: each other statement is a write.
+let writelessStarts = ["var ", "let ", "print(", "return "]
+
+// writesNothing is whether the statement of main that the line starts is no write.
+function writesNothing(line String) returns bool
+	let statement = line.trim()
+	for start in writelessStarts 'starts'
+		if statement.startsWith(start) then return true
+	end 'starts'
+	return false
+end 'writesNothing'
+
+// writePrograms are the programs that source makes: source itself where its main writes at most once, and otherwise one for
+// each write, each without the other writes. A statement of main starts on a line one tab deep that closes no block, and
+// holds the lines up to the next.
+function writePrograms(source String) returns ast.StringList
+	var lines = ast.StringList.create(0)
+	// writeOf is the number of the write that each line belongs to, from 1, or 0 for a line of none.
+	var writeOf = project.CountList.create(0)
+	var writes = 0 as Count
+	var inMain = false
+	var writing = false
+	for line in source.lines() 'lines'
+		if line == mainClosing then inMain = false
+		let starts = line.startsWith("\t") and not line.startsWith("\t\t") and not line.startsWith("\tend ")
+		if not inMain or starts 'statement'
+			writing = inMain and not writesNothing(line)
+			if writing then writes = table.successor(writes)
+		end 'statement'
+		lines.push(line.clone())
+		writeOf.push(writes if writing else 0 as Count)
+		if line == mainOpening then inMain = true
+	end 'lines'
+	var programs = ast.StringList.create(0)
+	if writes <= 1 'whole'
+		programs.push(source.clone())
+		return programs
+	end 'whole'
+	for kept in 1 to writes 'writes'
+		var program = ""
+		for i in 0 upto lines.count() 'lines'
+			let write = try writeOf.get(i) otherwise panic("let fields: a line with no write number")
+			if write == 0 or write == kept then program = "{program}{lines.get(i)}\n"
+		end 'lines'
+		programs.push(program)
+	end 'writes'
+	return programs
+end 'writePrograms'
+
+// LendsCompiler checks and lowers the programs of the cases as `maxon interp` does, with no runtime and no back end.
+type LendsCompiler
+	var process as TestProcess
+
+	static function start() returns LendsCompiler
+		return LendsCompiler{process: TestProcess.start()}
+	end 'start'
+
+	// lowered is source, the program name, lowered for the interpreter, its let fields taken for vars where missesLetFields
+	// says; what refuses it is in errs.
+	function lowered(name String, source String, missesLetFields bool, mutates errs diag.ErrorList) returns CompiledProgram
+		var options = process.options(checkoutHome())
+		options.missesLetFields = missesLetFields
+		var p = projectFor(options)
+		project.loadSourceInto(p, path: "{name}{sourceExtension}", text: source, errs: errs)
+		if errs.count() > 0 then return CompiledProgram.make(p, generated: Generated.nothing())
+		let generated = lowerForInterpreter(p, options: options, errs: errs)
+		return CompiledProgram.make(p, generated: generated)
+	end 'lowered'
+
+	// runOf is the interpreter's run of source, the program name, lowered as lowered says, which must not refuse it.
+	function runOf(name String, source String, missesLetFields bool) returns interp.Outcome
+		var errs = diag.ErrorList.create(0)
+		let program = self.lowered(name, source: source, missesLetFields: missesLetFields, errs: errs)
+		if errs.count() > 0 then panic("let fields: {name} does not compile: {joinErrors(errs)}")
+		return interpretedRun(program)
+	end 'runOf'
+
+	// refusalFault is why the case is not refused as it stands, or empty where it is.
+	function refusalFault(spec LendsSpec, refused LendsCase) returns String
+		var errs = diag.ErrorList.create(0)
+		_ = self.lowered(refused.name, source: spec.sourceOf(refused.name), missesLetFields: false, errs: errs)
+		if errs.count() > 0 then return ""
+		return "\n{refused.name} is not refused"
+	end 'refusalFault'
+
+	// reportFaults is what keeps the first count programs of the case from being reported for their writes where the checker
+	// takes a let field for a var.
+	function reportFaults(spec LendsSpec, refused LendsCase, count Count) returns String
+		var faults = ""
+		let programs = spec.programsOf(refused)
+		for i in 0 upto count 'programs'
+			let name = "{refused.name}-{i}"
+			let out = self.runOf(name, source: try programs.get(i) otherwise panic("let fields: a case of no program"), missesLetFields: true)
+			let write = try refused.writes.get(i) otherwise panic("let fields: a program of no write")
+			match consumes unreported(name, write: write, out: out) 'fault'
+				some(fault) then faults = "{faults}\n{fault}"
+				none then continue 'programs'
+			end 'fault'
+		end 'programs'
+		return faults
+	end 'reportFaults'
+end 'LendsCompiler'
+
+function departureText(out interp.Outcome) returns String
+	return "exit {interpretedExitCode(out)}:\n{interp.violationReportsText(out.violations, separator: newlineText)}{interp.oracleFailuresText(out.oracleFailures)}{out.stderr}"
+end 'departureText'
+
+// unreported is how the run of the program name departs from one report of a change of the let field of write, none where
+// it does not.
+function unreported(name String, write LetWrite, out interp.Outcome) returns Option with String
+	let named = write.named("{name}{sourceExtension}")
+	if out.violations.count() == 1 'one'
+		let report = out.violations.get(0)
+		if report.kind == ir.letFieldViolation and report.text.contains(named) then return Option.none
+	end 'one'
+	return Option.some("{name} is not reported as one change {named} but ends with {departureText(out)}")
+end 'unreported'
+
+// uncleanRun is how the run of the program name departs from a clean one, none where it is clean.
+function uncleanRun(name String, out interp.Outcome) returns Option with String
+	let code = interpretedExitCode(out)
+	if code == 0 and out.stderr == "" and out.violations.count() == 0 and out.oracleFailures.count() == 0 and not out.timedOut and not out.deadlocked and not out.unmodelled.isSome() then return Option.none
+	return Option.some("{name} does not run clean: {departureText(out)}")
+end 'uncleanRun'
+
+// sampledCases are the refused cases that sampledCaseNames names.
+function sampledCases() returns LendsCases
+	var sampled = LendsCases.create(0)
+	for refused in refusedLendsCases() 'cases'
+		if sampledCaseNames.contains(refused.name) then sampled.push(refused.clone())
+	end 'cases'
+	if sampled.count() != sampledCaseNames.count() then panic("let fields: {sampled.count()} of the {sampledCaseNames.count()} sampled cases are listed as refused")
+	return sampled
+end 'sampledCases'
+
+test 'a write of each kind through a let field is reported where the checker takes a let field for a var'
+	let spec = LendsSpec.read()
+	let compiler = LendsCompiler.start()
+	var faults = ""
+	for refused in sampledCases() 'cases'
+		faults = "{faults}{compiler.reportFaults(spec, refused: refused, count: 1)}"
+	end 'cases'
+	compiler.process.ended()
+	if faults != "" then panic("let fields:{faults}")
+end 'a write of each kind through a let field is reported where the checker takes a let field for a var'
+
+test 'a sampled case of let fields through lends is refused, and each case makes a program for each write it lists'
+	let spec = LendsSpec.read()
+	for refused in refusedLendsCases() 'cases'
+		_ = spec.programsOf(refused)
+	end 'cases'
+	let compiler = LendsCompiler.start()
+	var faults = ""
+	for refused in sampledCases() 'cases'
+		faults = "{faults}{compiler.refusalFault(spec, refused: refused)}"
+	end 'cases'
+	compiler.process.ended()
+	if faults != "" then panic("let fields:{faults}")
+end 'a sampled case of let fields through lends is refused, and each case makes a program for each write it lists'
+
+// A service that is behind sheds as its next message starts, and the interpreter's turn is a few messages: the first
+// message sleeps while more than a turn of samples queue behind it, so a sample that starts sheds, whatever the seed.
+let shedSource = "typealias Amount = int(0 to 1000000)\n\ntype Counting implements SheddingPolicy with Sampler.Message\n\tvar seen as Amount\n\n\tstatic function create() returns Self\n\t\treturn Self\{seen: 0\}\n\tend 'create'\n\n\tstatic function admit(arrival Arrival, message Sampler.Message) returns Admission\n\t\treturn Admission.queue\n\tend 'admit'\n\n\tfunction shed(mutates self, pending PendingView with Sampler.Message)\n\t\tself.seen = try self.seen + 1 otherwise 0\n\tend 'shed'\nend 'Counting'\n\nservice Sampler\n\tlet sampler as Counting\n\n\tstatic function create(consumes sampler Counting) returns Self\n\t\treturn Self\{sampler: sampler\}\n\tend 'create'\n\n\texport function hold()\n\t\tsleep(10)\n\tend 'hold'\n\n\t@policy self.sampler\n\texport function sample(n Amount)\n\t\tprint(\"\{n\}\\n\")\n\tend 'sample'\nend 'Sampler'\n\nfunction main() returns ExitCode\n\tlet s = spawn Sampler.create(Counting.create())\n\ttry s.hold() otherwise ignore\n\tfor i in 1 to 10 'send'\n\t\ttry s.sample(i) otherwise ignore\n\tend 'send'\n\ts.handle.shutdown()\n\ts.wait()\n\treturn 0\nend 'main'\n"
+
+test 'the shed of a policy that a let field holds is reported where the checker takes a let field for a var'
+	let compiler = LendsCompiler.start()
+	let out = compiler.runOf("policy", source: shedSource, missesLetFields: true)
+	compiler.process.ended()
+	match consumes unreported("policy", write: LetWrite.of("Sampler", field: "sampler", line: 20), out: out) 'fault'
+		some(fault) then panic("let fields:\n{fault}")
+		none then return
+	end 'fault'
+end 'the shed of a policy that a let field holds is reported where the checker takes a let field for a var'
+
+// legalFaults is what keeps each legal case from running clean, the checker taking a let field for a var where
+// missesLetFields says.
+function legalFaults(missesLetFields bool) returns String
+	let spec = LendsSpec.read()
+	let compiler = LendsCompiler.start()
+	var faults = ""
+	for name in legalLendsCaseNames() 'cases'
+		match consumes uncleanRun(name, out: compiler.runOf(name, source: spec.sourceOf(name), missesLetFields: missesLetFields)) 'fault'
+			some(fault) then faults = "{faults}\n{fault}"
+			none then continue 'cases'
+		end 'fault'
+	end 'cases'
+	compiler.process.ended()
+	return faults
+end 'legalFaults'
+
+test 'a legal case of let fields through lends runs clean where the checker takes a let field for a var'
+	let faults = legalFaults(true)
+	if faults != "" then panic("let fields:{faults}")
+end 'a legal case of let fields through lends runs clean where the checker takes a let field for a var'
+
+test 'a legal case of let fields through lends runs clean where the checker reads its let fields'
+	let faults = legalFaults(false)
+	if faults != "" then panic("let fields:{faults}")
+end 'a legal case of let fields through lends runs clean where the checker reads its let fields'
+
+// The name of the field of Options and of ast.Project that is the switch.
+let lendsSwitchName = "missesLetFields"
+
+// switchValues are what the statement sets the switch to, at each place that it sets it: by an assignment, a literal's field
+// or a labelled argument.
+function switchValues(statement String) returns ast.StringList
+	var values = ast.StringList.create(0)
+	var rest = statement.clone()
+	while true 'places'
+		var at as Count
+		match findText(rest, needle: lendsSwitchName) 'found'
+			some(found) then at = found
+			none then break 'places'
+		end 'found'
+		rest = rest.sliceBytes(try at + lendsSwitchName.byteLength() otherwise panic("let fields: a line past a word"), endPos: rest.byteLength()).clone()
+		for setting in [" = ", ": "] 'settings'
+			if not rest.startsWith(setting) then continue 'settings'
+			var value = rest.sliceBytes(setting.byteLength(), endPos: rest.byteLength()).clone()
+			for terminator in [",", "\}", ")"] 'ends'
+				value = (try value.split(terminator).get(0) otherwise panic("let fields: a split with no part")).clone()
+			end 'ends'
+			values.push(value)
+		end 'settings'
+	end 'places'
+	return values
+end 'switchValues'
+
+test 'no command line option and no environment variable sets the switch that takes a let field for a var'
+	var errs = diag.ErrorList.create(0)
+	let files = project.sourceFiles(foundTier(checkoutHome().compiler), errs: errs)
+	if errs.count() > 0 then panic("let fields: {joinErrors(errs)}")
+	var copies = 0 as Count
+	for file in files 'files'
+		let text = readText(file)
+		if not text.contains(lendsSwitchName) then continue 'files'
+		for line in text.lines() 'lines'
+			let statement = line.trim()
+			if statement.startsWith("//") then continue 'lines'
+			for value in switchValues(statement) 'values'
+				if value == "false" then continue 'values'
+				if value != lendsSwitchName and not value.endsWith(".{lendsSwitchName}") then panic("let fields: {file} sets {lendsSwitchName} to `{value}`, where a source may only copy it or set false, so that only a test turns it on: {statement}")
+				copies = table.successor(copies)
+			end 'values'
+		end 'lines'
+	end 'files'
+	if copies == 0 then panic("let fields: no source copies {lendsSwitchName}, so the scan reads none of the doors it is held to")
+end 'no command line option and no environment variable sets the switch that takes a let field for a var'

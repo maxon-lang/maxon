@@ -4,13 +4,18 @@ function slotCell(vm Vm, slot Count) returns Count
 end 'slotCell'
 
 // copyToReg gives a register the value that a place holds, which must be of what the register is for, and whether its word lends what
-// it names. version is that of the reference the place is reached through (numberRead), or 0.
-function copyToReg(mutates vm Vm, f ir.IrFunction, dst ir.Reg, c Count, version ir.Word, what String) throws Halt
+// it names. through is the number word of the reference the place is reached through, for its version (numberRead) and its seal
+// (derivedWord), or 0.
+function copyToReg(mutates vm Vm, f ir.IrFunction, dst ir.Reg, c Count, through ir.Word, what String) throws Halt
 	// A stale word is reported before anything judges what it holds now.
-	let number = try numberRead(vm, c: c, version: version, what: what)
+	let number = try numberRead(vm, c: c, through: through, what: what)
 	try requireReads(vm, f: f, dst: dst, c: c, what: what)
 	try requirePlaceHeld(vm, c: c, what: "a read")
-	vm.setWordsAt(vm.regAt(dst), n: number, w: vm.h.cellWords.rAt(c), lent: vm.h.cellWords.lentAt(c))
+	let r = vm.h.cellWords.rAt(c)
+	let lent = vm.h.cellWords.lentAt(c)
+	var word = number
+	if r != 0 then word = readWord(vm, dst: dst, n: number, r: r, lent: lent, through: through)
+	vm.setWordsAt(vm.regAt(dst), n: word, w: r, lent: lent)
 end 'copyToReg'
 
 // copyFromReg gives a cell the value that a register holds, as it is: the cell owns nothing it did not own before, and lends
@@ -67,7 +72,7 @@ function execLoadSlot(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	raceCell(vm, c: c, write: false)
 	try requirePlaceHeld(vm, c: c, what: "a read")
 	if holdsObject(f.slotAt(slot)) then _ = try live(vm, o: vm.h.refOf(c), what: "a read of the slot")
-	try copyToReg(vm, f: f, dst: x.dst, c: c, version: 0, what: "a read of the slot")
+	try copyToReg(vm, f: f, dst: x.dst, c: c, through: 0, what: "a read of the slot")
 end 'execLoadSlot'
 
 function execStoreSlot(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
@@ -125,14 +130,16 @@ function execLoadField(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let what = "a field read"
 	let c = try fieldOf(vm, obj: ir.loadFieldObj(x), offset: ir.loadFieldOffset(x), what: what)
 	raceCell(vm, c: c, write: false)
-	try copyToReg(vm, f: f, dst: x.dst, c: c, version: vm.num(ir.loadFieldObj(x)), what: what)
+	try copyToReg(vm, f: f, dst: x.dst, c: c, through: vm.num(ir.loadFieldObj(x)), what: what)
 end 'execLoadField'
 
 function execStoreField(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let c = try fieldOf(vm, obj: ir.storeFieldObj(x), offset: ir.storeFieldOffset(x), what: "a field write")
 	raceCell(vm, c: c, write: true)
+	let through = vm.num(ir.storeFieldObj(x))
+	if isSealed(through) then try requireUnsealed(vm, word: through, c: c, o: 0, what: "a field write")
 	try changed(vm, c: c, o: 0)
-	stampWrite(vm, c: c, version: vm.num(ir.storeFieldObj(x)), stored: vm.ref(ir.storeFieldSrc(x)))
+	stampWrite(vm, c: c, through: through, stored: vm.ref(ir.storeFieldSrc(x)))
 	if ir.storeFieldBorrow(x) 'lends'
 		try lendToCell(vm, f: f, c: c, src: ir.storeFieldSrc(x), what: "a value a field borrows")
 		return
@@ -144,7 +151,8 @@ function execFieldAddr(mutates vm Vm, x ir.Instr) throws Halt
 	let what = "taking the address of a field"
 	let c = try fieldOf(vm, obj: ir.fieldAddrObj(x), offset: ir.fieldAddrOffset(x), what: what)
 	try requireAddressed(vm, c: c, what: what)
-	vm.setAddress(x.dst, c: c, version: addressVersion(vm, c: c, through: vm.num(ir.fieldAddrObj(x))))
+	let through = vm.num(ir.fieldAddrObj(x))
+	giveAddress(vm, dst: x.dst, c: c, version: addressVersion(vm, c: c, through: through), through: through)
 end 'execFieldAddr'
 
 // addressVersion is the version of an address of the cell c taken through a reference whose number is through: an address
@@ -156,28 +164,28 @@ end 'addressVersion'
 
 // addressIsValid is whether the cell an address names is still there: the structure that holds it must be alive and unchanged
 // since the address was taken, and the frame of a slot must not have returned.
-function addressIsValid(vm Vm, c Count, version ir.Word) returns bool
+function addressIsValid(vm Vm, c Count, through ir.Word) returns bool
 	let holder = vm.h.cellHolderAt(c)
 	if holder != 0 'held'
-		if holderFaultOf(vm, holder: holder, version: versionOf(version)) != HolderFault.sound then return false
+		if holderFaultOf(vm, holder: holder, version: versionOf(through)) != HolderFault.sound then return false
 	end 'held'
-	return slotHolds(vm, c: c, version: version)
+	return slotHolds(vm, c: c, through: through)
 end 'addressIsValid'
 
-// slotHolds is whether the cell c, if it is a slot, is still the slot that an address with the version was taken of: its
-// frame has not returned, and its block of slots was not given to another frame of its function since, whose epoch differs.
-function slotHolds(vm Vm, c Count, version ir.Word) returns bool
+// slotHolds is whether the cell c, if it is a slot, is still the slot that an address of the number word through was taken of:
+// its frame has not returned, and its block of slots was not given to another frame of its function since, whose epoch differs.
+function slotHolds(vm Vm, c Count, through ir.Word) returns bool
 	if vm.h.cellFrameAt(c) == 0 then return true
 	let frame = slotFrame(vm, c: c)
-	return frame != 0 and (try vm.fr.epochAt(frame) as ir.Word otherwise panic("interp: an epoch past a word")) == version
+	return frame != 0 and vm.fr.epochAt(frame) == versionOf(through)
 end 'slotHolds'
 
-function requireValid(mutates vm Vm, c Count, version ir.Word, what String) throws Halt
+function requireValid(mutates vm Vm, c Count, through ir.Word, what String) throws Halt
 	let holder = vm.h.cellHolderAt(c)
 	if holder != 0 'held'
-		try requireHolder(vm, holder: holder, version: versionOf(version), borrow: "an address into", what: what)
+		try requireHolder(vm, holder: holder, version: versionOf(through), borrow: "an address into", what: what)
 	end 'held'
-	if not slotHolds(vm, c: c, version: version) 'returned'
+	if not slotHolds(vm, c: c, through: through) 'returned'
 		let message = "{what} uses the address of a slot of {vm.prog.symbolAt(slotFunction(vm, c: c))}, which has returned"
 		throw violation(vm, kind: staleBorrow, message: message)
 	end 'returned'
@@ -187,8 +195,8 @@ end 'requireValid'
 function target(mutates vm Vm, addr ir.Reg, what String) returns Count throws Halt
 	let a = vm.address(addr)
 	if a == 0 then throw violation(vm, kind: movedUse, message: "{what} uses an address that was never taken")
-	let version = vm.num(addr)
-	if not addressIsValid(vm, c: a, version: version) then try requireValid(vm, c: a, version: version, what: what)
+	let through = vm.num(addr)
+	if not addressIsValid(vm, c: a, through: through) then try requireValid(vm, c: a, through: through, what: what)
 	if vm.tracking then try requireReachableCell(vm, c: a, what: what)
 	return a
 end 'target'
@@ -199,7 +207,7 @@ function execLoadAt(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	try requireWord(vm, c: c, what: what)
 	raceCell(vm, c: c, write: false)
 	if ir.loadAtFilled(x) then try requireFilledCell(vm, c: c, what: ir.accessName(ir.AccessKind.elementReadThroughAddress))
-	try copyToReg(vm, f: f, dst: x.dst, c: c, version: vm.num(ir.loadAtAddr(x)), what: what)
+	try copyToReg(vm, f: f, dst: x.dst, c: c, through: vm.num(ir.loadAtAddr(x)), what: what)
 end 'execLoadAt'
 
 function execStoreAt(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
@@ -207,8 +215,10 @@ function execStoreAt(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let c = try target(vm, addr: ir.storeAtAddr(x), what: what)
 	try requireWord(vm, c: c, what: what)
 	raceCell(vm, c: c, write: true)
+	let through = vm.num(ir.storeAtAddr(x))
+	if isSealed(through) then try requireUnsealed(vm, word: through, c: c, o: 0, what: what)
 	try changed(vm, c: c, o: 0)
-	stampWrite(vm, c: c, version: vm.num(ir.storeAtAddr(x)), stored: vm.ref(ir.storeAtSrc(x)))
+	stampWrite(vm, c: c, through: through, stored: vm.ref(ir.storeAtSrc(x)))
 	try store(vm, f: f, c: c, src: ir.storeAtSrc(x), what: "the store")
 end 'execStoreAt'
 
@@ -226,7 +236,7 @@ function execLoadByteAt(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	end 'buffer'
 	raceCell(vm, c: c, write: false)
 	try requireByteSized(vm, c: c, what: what)
-	try copyToReg(vm, f: f, dst: x.dst, c: c, version: vm.num(ir.loadByteAtAddr(x)), what: what)
+	try copyToReg(vm, f: f, dst: x.dst, c: c, through: vm.num(ir.loadByteAtAddr(x)), what: what)
 end 'execLoadByteAt'
 
 // execStoreByteAt writes the low byte of a word to a place of a byte-sized type that a call lent, as execLoadByteAt reads
@@ -234,6 +244,8 @@ end 'execLoadByteAt'
 function execStoreByteAt(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let what = "a write of a byte through an address"
 	let c = try target(vm, addr: ir.storeByteAtAddr(x), what: what)
+	let through = vm.num(ir.storeByteAtAddr(x))
+	if isSealed(through) then try requireUnsealed(vm, word: through, c: c, o: 0, what: what)
 	let n = vm.num(ir.storeByteAtSrc(x))
 	let holder = vm.h.cellHolderAt(c)
 	if holder != 0 and vm.h.oKindAt(holder) == kindBytes 'buffer'
@@ -246,7 +258,7 @@ function execStoreByteAt(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	try requireByteSized(vm, c: c, what: what)
 	_ = try storedByte(vm, b: 0, n: n, what: what)
 	try changed(vm, c: c, o: 0)
-	stampWrite(vm, c: c, version: vm.num(ir.storeByteAtAddr(x)), stored: vm.ref(ir.storeByteAtSrc(x)))
+	stampWrite(vm, c: c, through: through, stored: vm.ref(ir.storeByteAtSrc(x)))
 	try store(vm, f: f, c: c, src: ir.storeByteAtSrc(x), what: "the store")
 end 'execStoreByteAt'
 
@@ -276,12 +288,12 @@ end 'execBin'
 function execCmp(mutates vm Vm, x ir.Instr)
 	var a = vm.num(x.a)
 	var b = vm.num(x.b)
-	let objectA = nullOf(vm, o: vm.ref(x.a))
-	let objectB = nullOf(vm, o: vm.ref(x.b))
-	if objectA != 0 or objectB != 0 'objects'
-		a = handleWord(objectA)
-		b = handleWord(objectB)
-	end 'objects'
+	let referenceA = comparedReference(vm, r: x.a)
+	let referenceB = comparedReference(vm, r: x.b)
+	if referenceA != 0 or referenceB != 0 'references'
+		a = referenceA
+		b = referenceB
+	end 'references'
 	vm.setNum(x.dst, n: 1 if ir.evalCmp(ir.cmpOp(x), a: a, b: b, unsigned: ir.cmpUnsigned(x)) else 0)
 end 'execCmp'
 
@@ -346,7 +358,7 @@ function execCopy(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 		return
 	end 'vacant'
 	let o = try live(vm, o: vm.ref(ir.copySrc(x)), what: "a copy")
-	let copy = try copyObject(vm, o: o, version: vm.num(ir.copySrc(x)))
+	let copy = try copyObject(vm, o: o, through: vm.num(ir.copySrc(x)))
 	try giveCopyType(vm, o: copy, t: ir.copyTy(f, x: x), what: "a copy")
 	let key = keyOf(vm, f: f, r: ir.copySrc(x))
 	vm.setWords(x.dst, n: key, w: handleWord(copy))
@@ -364,38 +376,39 @@ function execDropAt(mutates vm Vm, x ir.Instr) throws Halt
 	try requireOwning(vm, c: c, what: what)
 	raceCell(vm, c: c, write: true)
 	// A drop of a place that holds nothing writes nothing.
-	if vm.h.refOf(c) != 0 then stampWrite(vm, c: c, version: vm.num(ir.dropAtAddr(x)), stored: 0)
+	if vm.h.refOf(c) != 0 then stampWrite(vm, c: c, through: vm.num(ir.dropAtAddr(x)), stored: 0)
 	try dropCell(vm, c: c)
 end 'execDropAt'
 
 // moveOut reads the value of a place that owns one and leaves the place empty: the value is in flight until whatever receives
 // it takes it.
-function moveOut(mutates vm Vm, f ir.IrFunction, c Count, dst ir.Reg, version ir.Word, what String) throws Halt
+function moveOut(mutates vm Vm, f ir.IrFunction, c Count, dst ir.Reg, through ir.Word, what String) throws Halt
 	try requirePlaceHeld(vm, c: c, what: what)
 	if vm.h.refOf(c) == 0 'empty'
 		throw violation(vm, kind: movedUse, message: "{what}, which holds no value: it was moved out already or never assigned")
 	end 'empty'
-	try handOver(vm, f: f, c: c, dst: dst, version: version, what: what)
+	try handOver(vm, f: f, c: c, dst: dst, through: through, what: what)
 end 'moveOut'
 
-// handOver gives the value that the place c owns to the register dst, and leaves c with none. version is that of the
-// reference the place is reached through, or 0.
-function handOver(mutates vm Vm, f ir.IrFunction, c Count, dst ir.Reg, version ir.Word, what String) throws Halt
+// handOver gives the value that the place c owns to the register dst, and leaves c with none. through is the number word of
+// the reference the place is reached through, or 0. The value is no part of what that reference reached any more, so it takes
+// no seal of it.
+function handOver(mutates vm Vm, f ir.IrFunction, c Count, dst ir.Reg, through ir.Word, what String) throws Halt
 	raceCell(vm, c: c, write: true)
 	try changed(vm, c: c, o: 0)
-	try copyToReg(vm, f: f, dst: dst, c: c, version: version, what: what)
-	stampWrite(vm, c: c, version: version, stored: 0)
+	try copyToReg(vm, f: f, dst: dst, c: c, through: unsealed(through), what: what)
+	stampWrite(vm, c: c, through: through, stored: 0)
 	_ = try release(vm, c: c, what: what)
 end 'handOver'
 
 function execMoveSlot(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let c = slotCell(vm, slot: ir.moveSlotSlot(x))
-	try moveOut(vm, f: f, c: c, dst: x.dst, version: 0, what: "a move out of the slot")
+	try moveOut(vm, f: f, c: c, dst: x.dst, through: 0, what: "a move out of the slot")
 end 'execMoveSlot'
 
 function execMoveAt(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let c = try target(vm, addr: ir.moveAtAddr(x), what: "a move through an address")
-	try moveOut(vm, f: f, c: c, dst: x.dst, version: vm.num(ir.moveAtAddr(x)), what: "a move out of the place")
+	try moveOut(vm, f: f, c: c, dst: x.dst, through: vm.num(ir.moveAtAddr(x)), what: "a move out of the place")
 end 'execMoveAt'
 
 // execTakeAt gives the value that the register read from the place to the result, and leaves the place to the write that
@@ -406,11 +419,11 @@ function execTakeAt(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let c = try target(vm, addr: ir.takeAtAddr(x), what: what)
 	try requirePlaceHeld(vm, c: c, what: what)
 	let o = vm.ref(src)
-	if o != vm.h.refOf(c) or keyOf(vm, f: f, r: src) != vm.h.cellWords.nAt(c) 'other'
+	if o != vm.h.refOf(c) or keyOf(vm, f: f, r: src) != unsealed(vm.h.cellWords.nAt(c)) 'other'
 		throw violation(vm, kind: ownership, message: "{what}: {cellText(vm, c: c)} does not hold the value the register read")
 	end 'other'
 	if o == 0 and not holdsVacant(vm, f: f, r: src) then throw violation(vm, kind: movedUse, message: "{what}, which holds no value: it was moved out already or never assigned")
-	try handOver(vm, f: f, c: c, dst: x.dst, version: vm.num(ir.takeAtAddr(x)), what: what)
+	try handOver(vm, f: f, c: c, dst: x.dst, through: vm.num(ir.takeAtAddr(x)), what: what)
 	vm.h.cellWords.take(c)
 end 'execTakeAt'
 
@@ -420,10 +433,10 @@ function checkArgument(mutates vm Vm, f ir.IrFunction, callee Count, i Count, r 
 	let word = vm.regRAt(at)
 	if word < 0 'address'
 		let c = try (0 - word) as Count otherwise panic("interp: an address past a word")
-		let version = vm.regNAt(at)
-		if not addressIsValid(vm, c: c, version: version) 'stale'
+		let through = vm.regNAt(at)
+		if not addressIsValid(vm, c: c, through: through) 'stale'
 			let what = "argument {i} of the call to {vm.prog.symbolAt(callee)}"
-			try requireValid(vm, c: c, version: version, what: what)
+			try requireValid(vm, c: c, through: through, what: what)
 		end 'stale'
 		return
 	end 'address'
@@ -521,8 +534,10 @@ end 'execCall'
 
 // passAddress passes the address of the cell c, a word of a box, as the next argument of the call being made.
 function passAddress(mutates vm Vm, c Count, through ir.Word)
-	vm.argN.push(versionWord(addressVersion(vm, c: c, through: through)))
-	vm.argR.push(addressWord(c))
+	let word = addressWord(c)
+	let version = versionWord(addressVersion(vm, c: c, through: through))
+	vm.argN.push(derivedWord(vm, dst: ir.noReg, n: version, r: word, borrowed: false, through: through))
+	vm.argR.push(word)
 end 'passAddress'
 
 // passArguments passes the arguments of the pool from start + from up to start + count after the arguments already passed,
@@ -652,8 +667,8 @@ end 'frameRecord'
 function renewFrameBox(mutates vm Vm, box Count, index Count, stored Count) returns (Count, Count)
 	let o = frameRecord(vm, at: box, words: ir.ifaceBoxBytes / wordBytes, area: false)
 	let version = vm.h.nextVersion()
-	stampWrite(vm, c: vm.h.field(o, i: boxTableWord), version: versionWord(version), stored: 0)
-	stampWrite(vm, c: vm.h.field(o, i: boxValueWord), version: versionWord(version), stored: stored)
+	stampWrite(vm, c: vm.h.field(o, i: boxTableWord), through: versionWord(version), stored: 0)
+	stampWrite(vm, c: vm.h.field(o, i: boxValueWord), through: versionWord(version), stored: stored)
 	setBoxTable(vm, o: o, index: index)
 	return (o, version)
 end 'renewFrameBox'
@@ -674,6 +689,17 @@ function execFrameBox(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	vm.nameRecord(x.dst, o: o, version: version)
 end 'execFrameBox'
 
+// heldWords are the number and the reference word of the value in the place c, which an interface value holds, as a read through
+// the reference of the number word through gives them to the register dst (ir.noReg for an argument). moves is whether the read
+// takes the value out of its place.
+function heldWords(mutates vm Vm, dst ir.Reg, c Count, through ir.Word, moves bool, what String) returns (ir.Word, ir.Word) throws Halt
+	try requirePlaceHeld(vm, c: c, what: what)
+	raceCell(vm, c: c, write: moves)
+	let number = try numberRead(vm, c: c, through: through, what: what)
+	let r = vm.h.cellWords.rAt(c)
+	return (readWord(vm, dst: dst, n: number, r: r, lent: vm.h.cellWords.lentAt(c), through: through), r)
+end 'heldWords'
+
 // execFrameCopy fills a frame box of the frame that runs with what another interface value's box holds, read through its
 // reference, and lends what that box does.
 function execFrameCopy(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
@@ -681,12 +707,9 @@ function execFrameCopy(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let src = ir.frameCopySrc(x)
 	let from = try live(vm, o: vm.ref(src), what: what)
 	let through = vm.num(src)
-	let table = try tableOf(vm, o: from, version: through, what: what)
+	let table = try tableOf(vm, o: from, through: through, what: what)
 	let held = vm.h.field(from, i: boxValueWord)
-	try requirePlaceHeld(vm, c: held, what: what)
-	raceCell(vm, c: held, write: false)
-	let n = try numberRead(vm, c: held, version: through, what: what)
-	let r = vm.h.cellWords.rAt(held)
+	let (n, r) = try heldWords(vm, dst: x.dst, c: held, through: through, moves: false, what: what)
 	// The source may be the box that is filled, so it is read before either word is stamped.
 	let (o, version) = renewFrameBox(vm, box: ir.frameCopyBox(x), index: table, stored: vm.h.refOf(held))
 	let c = vm.h.field(o, i: boxValueWord)
@@ -713,12 +736,12 @@ function endFrameBoxes(mutates vm Vm, serial Count)
 	end 'boxes'
 end 'endFrameBoxes'
 
-// tableOf is the index among the program's tables of the table that the interface value o names, read through a reference of
-// the version.
-function tableOf(mutates vm Vm, o Count, version ir.Word, what String) returns Count throws Halt
+// tableOf is the index among the program's tables of the table that the interface value o names, read through the reference
+// of the number word through.
+function tableOf(mutates vm Vm, o Count, through ir.Word, what String) returns Count throws Halt
 	let c = vm.h.field(o, i: boxTableWord)
 	raceCell(vm, c: c, write: false)
-	let number = try numberRead(vm, c: c, version: version, what: what)
+	let number = try numberRead(vm, c: c, through: through, what: what)
 	return try number as Count otherwise panic("interp: an interface value with no table")
 end 'tableOf'
 
@@ -730,8 +753,8 @@ function execCallWitness(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let count = ir.callWitnessArgsCount(x)
 	let what = "a call through an interface value"
 	let o = try live(vm, o: vm.ref(f.argAt(start)), what: what)
-	let version = vm.num(f.argAt(start))
-	let index = try tableOf(vm, o: o, version: version, what: what)
+	var through = vm.num(f.argAt(start))
+	let index = try tableOf(vm, o: o, through: through, what: what)
 	let callee = try vm.prog.tableMethodAt(index).get(ir.callWitnessSlot(x)) otherwise panic("tableMethodAt: index out of range")
 	var c = vm.h.field(o, i: boxValueWord)
 	let conv = ir.callWitnessRecv(x)
@@ -741,19 +764,20 @@ function execCallWitness(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 		if conv == ir.ReceiverConv.receiverMoved then panic("interp: a call through an interface value moves the contents of the frozen value it holds")
 		let held = try shared(vm, o: vm.h.refOf(c), kind: kindFrozen, what: "a call through an interface value that holds a frozen value")
 		c = vm.h.field(held, i: 0)
+		through = frozenContents()
 	end 'frozen'
 	requireReceiverStated(vm, f: f, x: x, callee: callee, moved: conv == ir.ReceiverConv.receiverMoved, object: vm.h.refOf(c) != 0)
 	requireCallOwnership(vm, f: f, x: x, callee: callee, start: start, from: 1 as Count, unpassed: 0 as Count, count: count)
 	clearArguments(vm)
-	try requirePlaceHeld(vm, c: c, what: what)
-	raceCell(vm, c: c, write: conv == ir.ReceiverConv.receiverMoved)
 	if vm.prog.fnSelfByAddressAt(callee) 'place'
+		try requirePlaceHeld(vm, c: c, what: what)
+		raceCell(vm, c: c, write: conv == ir.ReceiverConv.receiverMoved)
 		try requireAddressed(vm, c: c, what: what)
-		passAddress(vm, c: c, through: version)
+		passAddress(vm, c: c, through: through)
 	end 'place' else 'value'
-		let number = try numberRead(vm, c: c, version: version, what: what)
-		vm.argN.push(number)
-		vm.argR.push(vm.h.cellWords.rAt(c))
+		let (n, r) = try heldWords(vm, dst: ir.noReg, c: c, through: through, moves: conv == ir.ReceiverConv.receiverMoved, what: what)
+		vm.argN.push(n)
+		vm.argR.push(r)
 	end 'value'
 	if conv == ir.ReceiverConv.receiverMoved 'moved'
 		if vm.h.refOf(c) != 0 'object'
@@ -772,7 +796,7 @@ end 'execCallWitness'
 function execIsType(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let what = "a cast of an interface value"
 	let o = try live(vm, o: vm.ref(ir.isTypeSrc(x)), what: what)
-	let index = try tableOf(vm, o: o, version: vm.num(ir.isTypeSrc(x)), what: what)
+	let index = try tableOf(vm, o: o, through: vm.num(ir.isTypeSrc(x)), what: what)
 	if vm.prog.tableTypeAt(index) == vm.prog.typeWordAt(ir.isTypeTy(f, x: x)) 'same'
 		vm.setNum(x.dst, n: 1)
 	end 'same' else 'other'

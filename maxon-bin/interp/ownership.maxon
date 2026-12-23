@@ -189,31 +189,33 @@ function requireHolder(mutates vm Vm, holder Count, version Count, borrow String
 end 'requireHolder'
 
 // stampWrite stamps the word c of a frame area or a frame box before it is given the object stored, or 0 where it is given
-// no object, through a reference of the version. The address of the area that the word holds already is no new contents.
-// Version 0 is that of no reference to a frame area or a frame box, which the write of any other place is told by with no
-// lookup.
-function stampWrite(mutates vm Vm, c Count, version ir.Word, stored Count)
+// no object, through the reference of the number word through. The address of the area that the word holds already is no new
+// contents. A version of 0 is that of no reference to a frame area or a frame box, which the write of any other place is told
+// by with no lookup.
+function stampWrite(mutates vm Vm, c Count, through ir.Word, stored Count)
+	if through == 0 then return
+	let version = versionOf(through)
 	if version == 0 then return
 	let at = vm.h.stampsOf(c)
 	if at == 0 then return
-	let through = versionOf(version)
-	vm.h.stamps.noteStore(at, version: through)
+	vm.h.stamps.noteStore(at, version: version)
 	if stored != 0 and stored == vm.h.refOf(c) and vm.h.oStampsAt(stored) != 0 then return
 	let site = vm.site()
-	vm.h.stamps.noteContents(at, version: through, where: site)
+	vm.h.stamps.noteContents(at, version: version, where: site)
 end 'stampWrite'
 
-// numberRead is the number that a read of the word c through a reference of the version gives, which every read of a word
-// of a frame area or a frame box asks: a word given new contents since the reference was made is a stale borrow. A word
-// that holds the area's own inner area, stored again since, gives it at a version no newer than the reference's. Version 0 is
-// that of no reference to a frame area or a frame box (stampWrite).
-function numberRead(mutates vm Vm, c Count, version ir.Word, what String) returns ir.Word throws Halt
+// numberRead is the number that a read of the word c through the reference of the number word through gives, which every read of
+// a word of a frame area or a frame box asks: a word given new contents since the reference was made is a stale borrow. A word
+// that holds the area's own inner area, stored again since, gives it at a version no newer than the reference's. A version of 0
+// is that of no reference to a frame area or a frame box (stampWrite).
+function numberRead(mutates vm Vm, c Count, through ir.Word, what String) returns ir.Word throws Halt
 	let number = vm.h.cellWords.nAt(c)
+	if through == 0 then return number
+	let version = versionOf(through)
 	if version == 0 then return number
 	let at = vm.h.stampsOf(c)
 	if at == 0 then return number
-	let through = versionOf(version)
-	if vm.h.stamps.sinceAt(at) > through 'stale'
+	if vm.h.stamps.sinceAt(at) > version 'stale'
 		let holder = vm.h.cellHolderAt(c)
 		let record = "area" if vm.h.oFrameAreaAt(holder) else "box"
 		let owner = vm.prog.symbolAt(siteFn(vm.h.oAllocAt(holder))).clone()
@@ -222,7 +224,7 @@ function numberRead(mutates vm Vm, c Count, version ir.Word, what String) return
 		let tail = "` at {siteText(vm, site: writer)}"
 		throw violationQuoting(vm, kind: staleBorrow, prefix: prefix, quoted: writer, tail: tail)
 	end 'stale'
-	if vm.h.stamps.writtenAt(at) > through and number > version then return version
+	if vm.h.stamps.writtenAt(at) > version and versionOf(number) > version then return sealedWord(versionWord(version), seal: sealOf(number))
 	return number
 end 'numberRead'
 
@@ -407,11 +409,12 @@ function noneObject(mutates vm Vm) returns Count
 	return vm.h.none
 end 'noneObject'
 
-// nullOf is the handle a comparison sees of the object o: 0 for the empty case, which native code holds as 0.
-function nullOf(vm Vm, o Count) returns Count
-	if isNone(vm, o: o) then return 0
-	return o
-end 'nullOf'
+// comparedReference is what a comparison sees of the reference that the register r holds, or 0 where it holds none or the
+// empty case, which native code holds as 0. The number word beside a reference is never compared: it has a version and a seal.
+function comparedReference(vm Vm, r ir.Reg) returns ir.Word
+	if isNone(vm, o: vm.ref(r)) then return 0
+	return vm.regRAt(vm.regAt(r))
+end 'comparedReference'
 
 // isNone is whether o is the object of kindNone.
 function isNone(vm Vm, o Count) returns bool
@@ -435,7 +438,8 @@ end 'ownsLive'
 // adopt stores an object into a place that owns what it holds. The value must be in flight, owned by no one: a value that has
 // an owner is moved first, and one that is stored twice would be freed twice. What the place held must be gone already, or it
 // is leaked. n is the number the place keeps beside the object: a tagged word's key, which every move of the word from
-// one place to another carries, and 0 otherwise.
+// one place to another carries, and 0 otherwise. A seal is of the road that a reference was reached by, so the place that owns
+// the object keeps none.
 function adopt(mutates vm Vm, c Count, o Count, n ir.Word, what String) throws Halt
 	let old = vm.h.refOf(c)
 	if ownsLive(vm, c: c, o: old) 'lost'
@@ -458,7 +462,7 @@ function adopt(mutates vm Vm, c Count, o Count, n ir.Word, what String) throws H
 			try vm.h.oOwner.set(o, value: c) otherwise panic("Heap.oOwner: an index past the end")
 		end 'owned'
 	end 'mortal'
-	vm.h.cellWords.set(c, n: n, r: handleWord(o), lent: false)
+	vm.h.cellWords.set(c, n: unsealed(n), r: handleWord(o), lent: false)
 end 'adopt'
 
 // isManaged is whether a register holds an object, as against a scalar or an address.
@@ -487,7 +491,7 @@ end 'zeroIsNone'
 
 // keyOf is the number that a register that holds an object keeps beside it: a tagged word's key, and 0 for any other.
 function keyOf(vm Vm, f ir.IrFunction, r ir.Reg) returns ir.Word
-	return vm.num(r) if f.kindAt(r) == ir.IrKind.kindTagged else 0 as ir.Word
+	return unsealed(vm.num(r)) if f.kindAt(r) == ir.IrKind.kindTagged else 0 as ir.Word
 end 'keyOf'
 
 // holdsVacant is whether the register r holds the vacant tagged word, 0, which the drop and the copy routine of its union pass

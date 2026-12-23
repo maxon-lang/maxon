@@ -1,5 +1,6 @@
-// Which parameters the lowering of a program says a function owns (ir.IrFunction.ownedParams), which the ownership verifier
-// follows from the function's entry whether or not anything loads them.
+// What the lowering of a program says of its functions' parameters and registers: which parameters a function owns
+// (ir.IrFunction.ownedParams), which the ownership verifier follows from the function's entry whether or not anything loads
+// them, and which registers select a let field (ir.IrFunction.letFieldAt), which the interpreter holds unchanging.
 
 // owningSource declares a function for each way a parameter is taken or not.
 let owningSource = "type Held\n\tvar text as String\n\n\tstatic function make(consumes text String) returns Self\n\t\treturn Self\{text: text\}\n\tend 'make'\n\n\tfunction ended(consumes self, by Count) returns Count\n\t\treturn try text.count() + by otherwise 0\n\tend 'ended'\n\n\tfunction read() returns Count\n\t\treturn text.count()\n\tend 'read'\n\n\tfunction changed(mutates self, consumes next String)\n\t\ttext = next\n\tend 'changed'\nend 'Held'\n\nfunction unread(consumes _ String, by Count) returns Count\n\treturn by\nend 'unread'\n\nfunction mixed(first String, consumes second String, mutates third String, consumes fourth Count, consumes fifth Held)\n\tthird = \"\{first\}\{second\}\{fourth\}\{fifth.read()\}\"\nend 'mixed'\n\nfunction main() returns ExitCode\n\tvar held = Held.make(\"a\")\n\theld.changed(\"b\")\n\tvar third = \"c\"\n\tmixed(\"d\", second: \"e\", third: third, fourth: 1, fifth: Held.make(\"f\"))\n\tprint(\"\{third\}\{unread(\"g\", by: 1)\}\{held.ended(2)\}\\n\")\n\treturn 0\nend 'main'\n"
@@ -31,3 +32,37 @@ test 'a function owns the parameters that it consumes and that may own something
 	table.assertEqStr(ownedOf(compiled, name: "read"), expected: "[]", label: "a receiver that is read")
 	table.assertEqStr(ownedOf(compiled, name: "changed"), expected: "[1]", label: "a parameter after a receiver")
 end 'a function owns the parameters that it consumes and that may own something, loaded or not'
+
+// selectingSource reads let and var fields, directly, around an array element's expansion, through a lazy argument that two
+// paths read and in the body of an expanded function, and moves one out.
+let selectingSource = "typealias Counts = Array with Count\n\ntype Point\n\texport var x as Count\n\n\tstatic function make(x Count) returns Self\n\t\treturn Self\{x: x\}\n\tend 'make'\nend 'Point'\n\ntype Box\n\texport var n as Count\n\texport var seen as Counts\n\n\tstatic function make(n Count) returns Self\n\t\treturn Self\{n: n, seen: [n]\}\n\tend 'make'\nend 'Box'\n\ntypealias Boxes = Array with Box\n\ntype Holder\n\texport let kept as Box\n\texport var spare as Box\n\texport let items as Boxes\n\texport let at as Point\n\n\tstatic function make() returns Self\n\t\treturn Self\{kept: Box.make(1), spare: Box.make(2), items: [Box.make(3)], at: Point.make(4)\}\n\tend 'make'\nend 'Holder'\n\nfunction readKept(h Holder) returns Count\n\treturn h.kept.n\nend 'readKept'\n\nfunction readSpare(h Holder) returns Count\n\treturn h.spare.n\nend 'readSpare'\n\nfunction readAt(h Holder) returns Count\n\treturn h.at.x\nend 'readAt'\n\nfunction readItem(h Holder) returns Count\n\treturn (try h.items.get(0) otherwise panic(\"no item\")).n\nend 'readItem'\n\nfunction twice(first bool, lazy value Count) returns Count\n\tif first 'first'\n\t\treturn value\n\tend 'first'\n\treturn value\nend 'twice'\n\nfunction lazyKept(h Holder) returns Count\n\treturn twice(true, value: h.kept.n)\nend 'lazyKept'\n\nfunction keptOr(h Holder, lazy other Count) returns Count\n\tif h.kept.n > 0 then return h.kept.n\n\treturn other\nend 'keptOr'\n\nfunction callsKeptOr(h Holder) returns Count\n\treturn keptOr(h, other: 7)\nend 'callsKeptOr'\n\nfunction takeKept(consumes h Holder) returns Box\n\treturn h.kept\nend 'takeKept'\n\nfunction main() returns ExitCode\n\tlet h = Holder.make()\n\tprint(\"\{readKept(h)\}\{readSpare(h)\}\{readAt(h)\}\{readItem(h)\}\{lazyKept(h)\}\{callsKeptOr(h)\}\{takeKept(Holder.make()).n\}\\n\")\n\treturn 0\nend 'main'\n"
+
+// selectedOf is, for each instruction of the function name of compiled that makes a register selecting a let field, its
+// operation and the field's name.
+function selectedOf(compiled CompiledProgram, name String) returns String
+	let f = loweredFunction(compiled, name: name)
+	let ms = ast.ModuleState.ofProject()
+	var selected = StringArray.create(0)
+	for k in 0 upto f.instrs.count() 'instrs'
+		let x = f.instrAt(k).clone()
+		if x.dst == ir.noReg then continue 'instrs'
+		match consumes f.letFieldAt(ir.regIndex(x.dst)) 'let'
+			some(marked) then selected.push("{x.op.name} {ast.typeEntry(ms.types, reads: compiled.p.types, t: ast.originOf(ms.types, reads: compiled.p.types, t: marked.owner)).fieldAt(marked.field).name}")
+			none then continue 'instrs'
+		end 'let'
+	end 'instrs'
+	return selected.joined(separator: ", ")
+end 'selectedOf'
+
+test 'the lowering that the interpreter runs marks every register that selects a let field, and no other'
+	var made = TestDirectory.make("ownedparams", of: "let-fields")
+	let compiled = loweredForInterpreter(made, file: FilePath.joinedSpelling(made.path, name: "selecting.maxon"), source: selectingSource, what: "ownedparams")
+	made.ended()
+	table.assertEqStr(selectedOf(compiled, name: "readKept"), expected: "opLoadField kept", label: "a let field read")
+	table.assertEqStr(selectedOf(compiled, name: "readSpare"), expected: "", label: "a var field read")
+	table.assertEqStr(selectedOf(compiled, name: "readAt"), expected: "opFieldAddr at", label: "a let field lent by address")
+	table.assertEqStr(selectedOf(compiled, name: "readItem"), expected: "opLoadField items", label: "a let field under an expanded primitive")
+	table.assertEqStr(selectedOf(compiled, name: "lazyKept"), expected: "opLoadField kept, opLoadField kept", label: "a lazy argument read on two paths")
+	table.assertEqStr(selectedOf(compiled, name: "callsKeptOr"), expected: "opLoadField kept, opLoadField kept", label: "the reads in the body of an expanded function")
+	table.assertEqStr(selectedOf(compiled, name: "takeKept"), expected: "", label: "a value moved out of a let field")
+end 'the lowering that the interpreter runs marks every register that selects a let field, and no other'

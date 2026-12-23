@@ -36,16 +36,23 @@ function giveFlag(mutates vm Vm, x ir.Instr, b bool)
 	end 'no'
 end 'giveFlag'
 
-// giveCell gives the value that a place holds.
-function giveCell(mutates vm Vm, f ir.IrFunction, x ir.Instr, c Count, what String) throws Halt
-	try copyToReg(vm, f: f, dst: result(x), c: c, version: 0, what: what)
+// giveCell gives the value that a place holds. through is the number word of the argument that the place is a part of, or 0
+// for a value that leaves its place.
+function giveCell(mutates vm Vm, f ir.IrFunction, x ir.Instr, c Count, through ir.Word, what String) throws Halt
+	try copyToReg(vm, f: f, dst: result(x), c: c, through: through, what: what)
 end 'giveCell'
 
-// addressOf is the address of an element, valid until its structure changes.
-function giveAddress(mutates vm Vm, x ir.Instr, c Count)
-	let version = vm.h.oVersionAt(vm.h.cellHolderAt(c))
-	vm.setAddress(result(x), c: c, version: version)
+// giveAddress gives the register dst the address of the place c, taken at the version through a reference of the number word
+// through.
+function giveAddress(mutates vm Vm, dst ir.Reg, c Count, version Count, through ir.Word)
+	let word = addressWord(c)
+	vm.setWords(dst, n: derivedWord(vm, dst: dst, n: versionWord(version), r: word, borrowed: false, through: through), w: word)
 end 'giveAddress'
+
+// elementVersion is the version of an address of the element c of a collection, which is valid until its structure changes.
+function elementVersion(vm Vm, c Count) returns Count
+	return vm.h.oVersionAt(vm.h.cellHolderAt(c))
+end 'elementVersion'
 
 // textIndex is where the contents of a string that must exist and be live are, and so the door of every read of a String: a
 // view of another String's bytes is held to that String there (collection), whichever entry reads it.
@@ -388,7 +395,7 @@ end 'functionOf'
 
 function entryFrozenGet(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let o = try shared(vm, o: argRef(vm, f: f, x: x, i: 0), kind: kindFrozen, what: "reading a frozen value")
-	try giveCell(vm, f: f, x: x, c: vm.h.field(o, i: 0), what: "reading a frozen value")
+	try giveCell(vm, f: f, x: x, c: vm.h.field(o, i: 0), through: frozenContents(), what: "reading a frozen value")
 end 'entryFrozenGet'
 
 function entryShare(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
@@ -425,7 +432,7 @@ end 'moveIn'
 
 // moveOutOfCollection gives an element to the caller and empties its place.
 function moveOutOfCollection(mutates vm Vm, f ir.IrFunction, x ir.Instr, c Count, what String) throws Halt
-	try giveCell(vm, f: f, x: x, c: c, what: what)
+	try giveCell(vm, f: f, x: x, c: c, through: 0, what: what)
 	_ = try release(vm, c: c, what: what)
 end 'moveOutOfCollection'
 
@@ -571,19 +578,19 @@ function execElemAddr(mutates vm Vm, x ir.Instr) throws Halt
 		if i >= vm.h.byteCountAt(vm.h.oDataAt(b)) 'outside'
 			panic("interp: a byte address at an index that no check let through")
 		end 'outside'
-		giveByteAddress(vm, x: x, b: b, i: i)
+		giveByteAddress(vm, x: x, b: b, i: i, arr: ir.elemAddrArr(x))
 		return
 	end 'byte'
 	let c = try elementCell(vm, arr: ir.elemAddrArr(x), index: ir.elemAddrIndex(x), what: ir.accessName(ir.AccessKind.elementAddress))
-	giveAddress(vm, x: x, c: c)
+	giveAddress(vm, dst: result(x), c: c, version: elementVersion(vm, c: c), through: vm.num(ir.elemAddrArr(x)))
 end 'execElemAddr'
 
 // giveByteAddress gives the address of the byte at i of the byte array b, which reads the array's structure as taking the
 // address of an element does.
-function giveByteAddress(mutates vm Vm, x ir.Instr, b Count, i Count)
+function giveByteAddress(mutates vm Vm, x ir.Instr, b Count, i Count, arr ir.Reg)
 	raceStructure(vm, o: b, write: false)
 	let c = byteCell(vm, b: b, i: i)
-	giveAddress(vm, x: x, c: c)
+	giveAddress(vm, dst: result(x), c: c, version: elementVersion(vm, c: c), through: vm.num(arr))
 end 'giveByteAddress'
 
 // byteCell is a cell that stands for the byte at index i of the byte array b, which a place of a byte-sized type lent by
@@ -612,7 +619,7 @@ function execElemLoad(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	end 'filled'
 	if vm.tracking then try requireReachableCell(vm, c: c, what: what)
 	raceCell(vm, c: c, write: false)
-	try copyToReg(vm, f: f, dst: x.dst, c: c, version: 0, what: what)
+	try copyToReg(vm, f: f, dst: x.dst, c: c, through: vm.num(ir.elemLoadArr(x)), what: what)
 end 'execElemLoad'
 
 // execLoadByte reads a byte of a byte array or of a string, as entryBytesGet and entryStrByteAt do in range.
@@ -752,7 +759,7 @@ end 'requireMovedOut'
 
 function entryArrayElem(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let element = try indexedElement(vm, f: f, x: x)
-	giveAddress(vm, x: x, c: element)
+	giveAddress(vm, dst: result(x), c: element, version: elementVersion(vm, c: element), through: argNum(vm, f: f, x: x, i: 0))
 end 'entryArrayElem'
 
 function entryArrayInsert(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
@@ -783,7 +790,7 @@ function entryStrsOpen(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let (a, i) = try checkedIndex(vm, f: f, x: x, kind: kindArray, room: IndexRoom.insertion, what: "an insert")
 	let e = try openCell(vm, a: a, i: i)
 	growCapacity(vm, a: a)
-	giveAddress(vm, x: x, c: e)
+	giveAddress(vm, dst: result(x), c: e, version: elementVersion(vm, c: e), through: argNum(vm, f: f, x: x, i: 0))
 end 'entryStrsOpen'
 
 // entryStrsFill appends count empty cells.
@@ -801,7 +808,7 @@ end 'entryStrsFill'
 // element's words; an address of the element is that box, whose words the code copies in and out.
 function entryRecsElem(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let element = try indexedElement(vm, f: f, x: x)
-	try giveCell(vm, f: f, x: x, c: element, what: ir.accessName(ir.AccessKind.elementAddress))
+	try giveCell(vm, f: f, x: x, c: element, through: argNum(vm, f: f, x: x, i: 0), what: ir.accessName(ir.AccessKind.elementAddress))
 end 'entryRecsElem'
 
 // entryRecsOpen puts a cell at an index, which may be the length, that owns a new box of the element's words, 0, and gives
@@ -810,7 +817,7 @@ function entryRecsOpen(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let (a, i) = try checkedIndex(vm, f: f, x: x, kind: kindArray, room: IndexRoom.insertion, what: "an insert")
 	let e = try openRecord(vm, a: a, i: i, words: recordWords(vm, f: f, x: x))
 	growCapacity(vm, a: a)
-	try giveCell(vm, f: f, x: x, c: e, what: "an insert")
+	try giveCell(vm, f: f, x: x, c: e, through: argNum(vm, f: f, x: x, i: 0), what: "an insert")
 end 'entryRecsOpen'
 
 // recordBytes is the bytes of an element of an array of records, which are argument 2.
@@ -966,7 +973,7 @@ end 'entryBytesGet'
 
 function entryBytesElem(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let (b, i) = try checkedIndex(vm, f: f, x: x, kind: kindBytes, room: IndexRoom.element, what: ir.accessName(ir.AccessKind.byteAddress))
-	giveByteAddress(vm, x: x, b: b, i: i)
+	giveByteAddress(vm, x: x, b: b, i: i, arr: ir.callRuntimeArg(f, x: x, i: 0))
 end 'entryBytesElem'
 
 function entryBytesSet(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
@@ -1054,7 +1061,7 @@ function entryArrayAppendSpan(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws
 	let cells = readCells(vm, a: other, start: start, count: count)
 	for i in 0 upto count 'elements'
 		let dst = elementPlace(vm, a: a)
-		try copyCell(vm, dst: dst, source: try cells.get(i) otherwise panic("cells: index out of range"), version: 0, owns: false)
+		try copyCell(vm, dst: dst, source: try cells.get(i) otherwise panic("cells: index out of range"), through: 0, owns: false)
 		pushCell(vm, a: a, c: dst)
 	end 'elements'
 	growCapacity(vm, a: a)
@@ -1146,12 +1153,12 @@ end 'spanBytes'
 
 // copyObject is a deep copy of an object: a new object for each one inside it, in the same order. A string literal is never
 // freed, so it is shared; a view of another String's bytes is copied as the native copy copies them, after its lender is
-// found unchanged. version is that of the reference o is reached through, or 0.
-function copyObject(mutates vm Vm, o Count, version ir.Word) returns Count throws Halt
+// found unchanged. through is the number word of the reference o is reached through, or 0.
+function copyObject(mutates vm Vm, o Count, through ir.Word) returns Count throws Halt
 	try requireLive(vm, o: o, what: "copied")
 	// A frame box taken anew since the reference was made is a stale borrow before the table that it names now allows or
 	// refuses a copy.
-	if vm.h.oStampsAt(o) != 0 then _ = try numberRead(vm, c: vm.h.field(o, i: 0), version: version, what: "a copy")
+	if vm.h.oStampsAt(o) != 0 then _ = try numberRead(vm, c: vm.h.field(o, i: 0), through: through, what: "a copy")
 	if vm.h.oTrapsCopyAt(o) then throw trapInstruction(vm)
 	if isSharedBox(vm, o: o) then return o
 	let kind = vm.h.oKindAt(o)
@@ -1186,10 +1193,10 @@ function copyObject(mutates vm Vm, o Count, version ir.Word) returns Count throw
 			let source = vm.h.field(o, i: i)
 			let dst = vm.h.field(out, i: i)
 			if interfaceValue and addressedCell(vm.h.cellWords.rAt(source)) != 0 'record'
-				try copyHeldRecord(vm, dst: dst, box: o, source: source, version: version)
+				try copyHeldRecord(vm, dst: dst, box: o, source: source, through: through)
 				continue 'fields'
 			end 'record'
-			try copyCell(vm, dst: dst, source: source, version: version, owns: owns)
+			try copyCell(vm, dst: dst, source: source, through: through, owns: owns)
 		end 'fields'
 		return out
 	end 'box'
@@ -1199,7 +1206,7 @@ function copyObject(mutates vm Vm, o Count, version ir.Word) returns Count throw
 		vm.h.setType(out, m: vm.h.oTypeAt(o))
 		for source in cells 'elements'
 			let dst = vm.h.newCell(out)
-			try copyCell(vm, dst: dst, source: source, version: 0, owns: false)
+			try copyCell(vm, dst: dst, source: source, through: 0, owns: false)
 			vm.h.changingElementsAt(vm.h.oDataAt(out)).push(dst)
 		end 'elements'
 		return out
@@ -1208,30 +1215,30 @@ function copyObject(mutates vm Vm, o Count, version ir.Word) returns Count throw
 end 'copyObject'
 
 // copyCell fills a new place with a copy of what another place holds: a scalar as it is, and an object as a new one that the
-// place owns, but a lent one as the word is, unless owns says that the copy owns what its source lends. version is that of
-// the reference source is reached through, or 0.
-function copyCell(mutates vm Vm, dst Count, source Count, version ir.Word, owns bool) throws Halt
-	let number = try numberRead(vm, c: source, version: version, what: "a copy")
+// place owns, but a lent one as the word is, unless owns says that the copy owns what its source lends. through is the
+// number word of the reference source is reached through, or 0.
+function copyCell(mutates vm Vm, dst Count, source Count, through ir.Word, owns bool) throws Halt
+	let number = try numberRead(vm, c: source, through: through, what: "a copy")
 	let ref = vm.h.refOf(source)
 	if ref == 0 or (not owns and vm.h.cellWords.lentAt(source)) 'word'
 		try copyWords(vm, dst: dst, source: source, number: number)
 		return
 	end 'word'
-	let copy = try copyObject(vm, o: ref, version: number)
+	let copy = try copyObject(vm, o: ref, through: number)
 	// The copy of a frame area is a record, which no version names.
 	let kept = 0 as ir.Word if vm.h.oStampsAt(ref) != 0 else number
 	try adopt(vm, c: dst, o: copy, n: kept, what: "the copy")
 end 'copyCell'
 
 // copyHeldRecord gives dst, the value word of the copy of the interface value box, a record of its own: a copy of the one
-// whose words box holds the address of in source, a field of another record or of a frame area. version is that of the
-// reference box is reached through, or 0.
-function copyHeldRecord(mutates vm Vm, dst Count, box Count, source Count, version ir.Word) throws Halt
+// whose words box holds the address of in source, a field of another record or of a frame area. through is the
+// number word of the reference box is reached through, or 0.
+function copyHeldRecord(mutates vm Vm, dst Count, box Count, source Count, through ir.Word) throws Halt
 	let first = addressedCell(vm.h.cellWords.rAt(source))
 	if vm.h.cellHolderAt(first) == 0 then panic("interp: an interface value holds the address of a slot, not of a record's words")
 	let number = vm.h.cellWords.nAt(source)
-	try requireValid(vm, c: first, version: number, what: "a copy")
-	let index = try tableOf(vm, o: box, version: version, what: "a copy")
+	try requireValid(vm, c: first, through: number, what: "a copy")
+	let index = try tableOf(vm, o: box, through: through, what: "a copy")
 	let witness = try vm.prog.tableSources.get(index) otherwise panic("Program.tableSources: an index past the end")
 	let m = vm.prog.places.boxMapOf(witness.concrete)
 	if m == untyped then panic("interp: an interface value holds the address of a value with no layout")
@@ -1242,7 +1249,7 @@ function copyHeldRecord(mutates vm Vm, dst Count, box Count, source Count, versi
 	for i in 0 upto size 'words'
 		let word = try first + i otherwise panic("interp: a word past memory")
 		raceCell(vm, c: word, write: false)
-		try copyCell(vm, dst: vm.h.field(record, i: i), source: word, version: number, owns: owns)
+		try copyCell(vm, dst: vm.h.field(record, i: i), source: word, through: number, owns: owns)
 	end 'words'
 	try adopt(vm, c: dst, o: record, n: 0, what: "the copy")
 end 'copyHeldRecord'

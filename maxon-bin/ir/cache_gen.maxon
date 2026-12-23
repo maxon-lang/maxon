@@ -264,6 +264,27 @@ function loadArrayOfIrKind(mutates r table.CacheReader) returns Array with IrKin
 	return a
 end 'loadArrayOfIrKind'
 
+function storeArrayOfLetField(mutates w table.CacheWriter, v Array with LetField)
+	w.word64(v.count() as Word64)
+	for item in v 'items'
+		storeLetField(w, v: item)
+	end 'items'
+end 'storeArrayOfLetField'
+
+function loadArrayOfLetField(mutates r table.CacheReader) returns Array with LetField
+	let n = r.items()
+	var a as Array with LetField
+	a = Array.create(0)
+	a.reserve(n)
+	let first = r.block(16, count: n)
+	if r.broken then return a
+	for i in 0 upto n 'items'
+		let at = try first + i * 16 otherwise panic("cache: a place past memory")
+		a.push(LetField.cacheLoadAt(r, at: at))
+	end 'items'
+	return a
+end 'loadArrayOfLetField'
+
 function storeArrayOfRefusal(mutates w table.CacheWriter, v Array with Refusal)
 	w.word64(v.count() as Word64)
 	for item in v 'items'
@@ -663,6 +684,8 @@ export function storeIrFunction(mutates w table.CacheWriter, v IrFunction)
 	storeArrayOfCount(w, v: v.edgeEntries)
 	w.word64(v.inlineSites as Word64)
 	storeArrayOfBool(w, v: v.lengthened)
+	storeArrayOfCount(w, v: v.letReads)
+	storeArrayOfLetField(w, v: v.letFields)
 	storeArrayOfInstr(w, v: v.removedConstants)
 	storeLoweredForm(w, v: v.loweredAs)
 end 'storeIrFunction'
@@ -719,11 +742,26 @@ extension IrFunction
 		let theEdgeEntries = loadArrayOfCount(r)
 		let theInlineSites = r.word64() as Count
 		let theLengthened = loadArrayOfBool(r)
+		let theLetReads = loadArrayOfCount(r)
+		let theLetFields = loadArrayOfLetField(r)
 		let theRemovedConstants = loadArrayOfInstr(r)
 		let theLoweredAs = loadLoweredForm(r)
-		return IrFunction{decl: theDecl, name: theName, declIsEnclosing: theDeclIsEnclosing, paramCount: theParamCount, slots: theSlots, regs: theRegs, frameBoxes: theFrameBoxes, instrs: theInstrs, blocks: theBlocks, args: theArgs, blockParams: theBlockParams, types: theTypes, callees: theCallees, strings: theStrings, cases: theCases, tables: theTables, datums: theDatums, refusals: theRefusals, lazyRegions: theLazyRegions, usesArrays: theUsesArrays, usesBytes: theUsesBytes, usesOs: theUsesOs, bodies: theBodies, captureTypes: theCaptureTypes, captureOwned: theCaptureOwned, serviceType: theServiceType, borrowsReply: theBorrowsReply, endsState: theEndsState, threadStart: theThreadStart, linkReplaced: theLinkReplaced, level: theLevel, lendsResult: theLendsResult, takesArea: theTakesArea, floatParams: theFloatParams, floatResult: theFloatResult, stringParams: theStringParams, stringResult: theStringResult, ownedParams: theOwnedParams, callStarts: theCallStarts, callMasks: theCallMasks, wideArgs: theWideArgs, failStarts: theFailStarts, failTexts: theFailTexts, keepsSpans: theKeepsSpans, spans: theSpans, origins: theOrigins, debug: theDebug, edgeEntries: theEdgeEntries, inlineSites: theInlineSites, lengthened: theLengthened, removedConstants: theRemovedConstants, loweredAs: theLoweredAs}
+		return IrFunction{decl: theDecl, name: theName, declIsEnclosing: theDeclIsEnclosing, paramCount: theParamCount, slots: theSlots, regs: theRegs, frameBoxes: theFrameBoxes, instrs: theInstrs, blocks: theBlocks, args: theArgs, blockParams: theBlockParams, types: theTypes, callees: theCallees, strings: theStrings, cases: theCases, tables: theTables, datums: theDatums, refusals: theRefusals, lazyRegions: theLazyRegions, usesArrays: theUsesArrays, usesBytes: theUsesBytes, usesOs: theUsesOs, bodies: theBodies, captureTypes: theCaptureTypes, captureOwned: theCaptureOwned, serviceType: theServiceType, borrowsReply: theBorrowsReply, endsState: theEndsState, threadStart: theThreadStart, linkReplaced: theLinkReplaced, level: theLevel, lendsResult: theLendsResult, takesArea: theTakesArea, floatParams: theFloatParams, floatResult: theFloatResult, stringParams: theStringParams, stringResult: theStringResult, ownedParams: theOwnedParams, callStarts: theCallStarts, callMasks: theCallMasks, wideArgs: theWideArgs, failStarts: theFailStarts, failTexts: theFailTexts, keepsSpans: theKeepsSpans, spans: theSpans, origins: theOrigins, debug: theDebug, edgeEntries: theEdgeEntries, inlineSites: theInlineSites, lengthened: theLengthened, letReads: theLetReads, letFields: theLetFields, removedConstants: theRemovedConstants, loweredAs: theLoweredAs}
 	end 'cacheLoad'
 end 'IrFunction'
+
+function storeLetField(mutates w table.CacheWriter, v LetField)
+	w.word64(v.owner as Word64)
+	w.word64(v.field as Word64)
+end 'storeLetField'
+
+extension LetField
+	static function cacheLoadAt(r table.CacheReader, at Count) returns LetField
+		let theOwner = try (r.word64At(at, offset: 0) as ast.TypeID) otherwise panic("cache: a stored ast.TypeID is out of its range")
+		let theField = r.word64At(at, offset: 8) as Count
+		return LetField{owner: theOwner, field: theField}
+	end 'cacheLoadAt'
+end 'LetField'
 
 function storeLoweredForm(mutates w table.CacheWriter, v LoweredForm)
 	match v 'v'

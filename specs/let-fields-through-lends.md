@@ -1111,6 +1111,475 @@ end 'main'
 error E2013: specs/let-fields-through-lends/error.a-closure-changes-no-let-field-of-a-lent-place.maxon:45:41: 'letField' is a let field and cannot be changed in place; declare it with 'var'
 ```
 
+<!-- test: error.an-interface-value-that-a-let-field-holds-is-not-changed -->
+### An interface value that a `let` field holds is not changed
+`step` takes `mutates self`, and `inner` holds the value it would change.
+
+```maxon
+typealias Num = int(0 to 1000)
+
+interface Stepper
+	function step(mutates self)
+	function value() returns Num
+end 'Stepper'
+
+type Word implements Stepper
+	var at as Num
+
+	static function create() returns Self
+		return Self{at: 1}
+	end 'create'
+
+	function step(mutates self)
+		self.at = 7
+	end 'step'
+
+	function value() returns Num
+		return self.at
+	end 'value'
+end 'Word'
+
+type Holder
+	export let inner as Stepper
+
+	static function create() returns Self
+		return Self{inner: Word.create()}
+	end 'create'
+end 'Holder'
+
+function main() returns ExitCode
+	var h = Holder.create()
+	h.inner.step()
+	print("{h.inner.value()}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E2013: specs/let-fields-through-lends/error.an-interface-value-that-a-let-field-holds-is-not-changed.maxon:35:4: 'inner' is a let field and cannot be changed in place; declare it with 'var'
+```
+
+<!-- test: error.a-cursor-that-a-let-field-holds-is-not-advanced -->
+### A cursor that a `let` field holds is not advanced
+`advance` would move the cursor over `items` that the `let` field `cursor` holds.
+
+```maxon
+typealias Num = int(0 to 1000)
+
+typealias Nums = Array with Num
+
+typealias NumCursor = ArrayIterator with Num
+
+type Walk
+	export let cursor as NumCursor
+
+	static function create(consumes cursor NumCursor) returns Self
+		return Self{cursor: cursor}
+	end 'create'
+end 'Walk'
+
+function main() returns ExitCode
+	let items = [1, 2, 3] as Nums
+	var walk = Walk.create(try items.createIterator() otherwise panic("no item"))
+	try walk.cursor.advance() otherwise panic("one item")
+	print("{walk.cursor.current()}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E2013: specs/let-fields-through-lends/error.a-cursor-that-a-let-field-holds-is-not-advanced.maxon:19:11: 'cursor' is a let field and cannot be changed in place; declare it with 'var'
+```
+
+<!-- test: error.a-generic-method-grows-no-let-array-of-its-type-parameter -->
+### A generic method grows no `let` array of its type parameter
+`add` pushes onto `items`, a `let` field, in every instance of `Stack`.
+
+```maxon
+typealias Num = int(0 to 1000)
+
+type Word
+	export var at as Num
+
+	static function create(at Num) returns Self
+		return Self{at: at}
+	end 'create'
+end 'Word'
+
+type Stack uses T
+	export let items as Array with T
+
+	static function create(consumes first T) returns Self
+		return Self{items: [first]}
+	end 'create'
+
+	function add(mutates self, consumes item T)
+		self.items.push(item)
+	end 'add'
+end 'Stack'
+
+typealias Words = Stack with Word
+
+function main() returns ExitCode
+	var words = Words.create(Word.create(1))
+	words.add(Word.create(2))
+	print("{words.items.count()}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E2013: specs/let-fields-through-lends/error.a-generic-method-grows-no-let-array-of-its-type-parameter.maxon:20:8: 'items' is a let field and cannot be changed in place; declare it with 'var'
+```
+
+<!-- test: error.a-handler-changes-no-let-field-of-its-service -->
+### A handler changes no `let` field of its service
+The service's own message writes into `word`, a `let` field of its state.
+
+```maxon
+typealias Num = int(0 to 1000)
+
+type Word
+	export var at as Num
+
+	static function create(at Num) returns Self
+		return Self{at: at}
+	end 'create'
+end 'Word'
+
+service Keeper
+	let word as Word
+
+	static function create() returns Self
+		return Self{word: Word.create(1)}
+	end 'create'
+
+	export function bump(mutates self) returns Num
+		self.word.at = 7
+		return self.word.at
+	end 'bump'
+end 'Keeper'
+
+function bumped() returns Num
+	let keeper = spawn Keeper.create()
+	let at = try await keeper.bump() otherwise panic("a running service answers")
+	keeper.handle.shutdown()
+	keeper.wait()
+	return at
+end 'bumped'
+
+function main() returns ExitCode
+	print("{bumped()}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E2013: specs/let-fields-through-lends/error.a-handler-changes-no-let-field-of-its-service.maxon:20:3: 'word' is a let field and cannot be changed in place; declare it with 'var'
+```
+
+<!-- test: error.a-destructor-changes-no-let-field -->
+### A destructor changes no `let` field
+`finish` ends the value and writes into `word` on the way.
+
+```maxon
+typealias Num = int(0 to 1000)
+
+type Word
+	export var at as Num
+
+	static function create(at Num) returns Self
+		return Self{at: at}
+	end 'create'
+end 'Word'
+
+type Last
+	export let word as Word
+
+	static function create() returns Self
+		return Self{word: Word.create(1)}
+	end 'create'
+
+	function finish(destructs self) returns Num
+		self.word.at = 7
+		return self.word.at
+	end 'finish'
+end 'Last'
+
+function main() returns ExitCode
+	print("{Last.create().finish()}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E2013: specs/let-fields-through-lends/error.a-destructor-changes-no-let-field.maxon:20:3: 'word' is a let field and cannot be changed in place; declare it with 'var'
+```
+
+<!-- test: error.a-coroutine-is-lent-no-let-field-to-change -->
+### A coroutine is lent no `let` field to change
+`bump` would write into `word` after it waits, and the `await` gives the coroutine the time.
+
+```maxon
+typealias Num = int(0 to 1000)
+
+type Word
+	export var at as Num
+
+	static function create(at Num) returns Self
+		return Self{at: at}
+	end 'create'
+end 'Word'
+
+type Holder
+	export let word as Word
+
+	static function create() returns Self
+		return Self{word: Word.create(1)}
+	end 'create'
+end 'Holder'
+
+function bump(mutates w Word)
+	sleep(1)
+	w.at = 7
+end 'bump'
+
+function main() returns ExitCode
+	var h = Holder.create()
+	await async bump(h.word)
+	print("{h.word.at}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E2013: specs/let-fields-through-lends/error.a-coroutine-is-lent-no-let-field-to-change.maxon:27:21: 'word' is a let field and cannot be changed in place; declare it with 'var'
+```
+
+<!-- test: error.a-parallel-loop-changes-no-element-of-a-let-array -->
+### A parallel loop changes no element of a `let` array
+The loop assigns each element of `cells`, a `let` field.
+
+```maxon
+typealias Num = int(0 to 1000)
+
+typealias Nums = Array with Num
+
+type Row
+	export let cells as Nums
+
+	static function create() returns Self
+		return Self{cells: [1, 2, 3, 4]}
+	end 'create'
+
+	function fill(mutates self)
+		parallel (_, c) in self.cells.enumerated() 'each'
+			c = 5
+		end 'each'
+	end 'fill'
+end 'Row'
+
+function main() returns ExitCode
+	var row = Row.create()
+	row.fill()
+	print("{row.cells.count()}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E2013: specs/let-fields-through-lends/error.a-parallel-loop-changes-no-element-of-a-let-array.maxon:15:4: 'cells' is a let field and cannot be changed in place; declare it with 'var'
+```
+
+<!-- test: error.a-value-in-a-let-map-is-not-changed -->
+### A value in a `let` map is not changed
+`get` lends the value where it lies, inside the map that `words` holds.
+
+```maxon
+typealias Num = int(0 to 1000)
+
+type Word
+	export var at as Num
+
+	static function create(at Num) returns Self
+		return Self{at: at}
+	end 'create'
+end 'Word'
+
+typealias Words = Map with (Num, Word)
+
+type Index
+	export let words as Words
+
+	static function create() returns Self
+		var words = Words.create()
+		words.upsert(1, value: Word.create(1))
+		return Self{words: words}
+	end 'create'
+end 'Index'
+
+function main() returns ExitCode
+	var index = Index.create()
+	(try index.words.get(1) otherwise panic("missing")).at = 7
+	print("{index.words.count()}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E2013: specs/let-fields-through-lends/error.a-value-in-a-let-map-is-not-changed.maxon:26:2: 'get' lends with the access its caller has to 'index.words', which may only be read here, so what it gives cannot be assigned; call it on a 'var' or a 'mutates' parameter to change what it lends
+```
+
+<!-- test: error.a-let-field-of-a-record-held-in-an-array-is-not-reassigned -->
+### A `let` field of a record that lies in an array is not reassigned
+A `Point` lies in the array itself, and its `x` is a `let` field there too.
+
+```maxon
+typealias Num = int(0 to 1000)
+
+type Point
+	export let x as Num
+	export let y as Num
+
+	static function create(x Num, y Num) returns Self
+		return Self{x: x, y: y}
+	end 'create'
+end 'Point'
+
+typealias Points = Array with Point
+
+function main() returns ExitCode
+	var points = [Point.create(1, y: 2), Point.create(3, y: 4)] as Points
+	(try points.get(1) otherwise panic("two points")).x = 7
+	print("{points.count()}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E2013: specs/let-fields-through-lends/error.a-let-field-of-a-record-held-in-an-array-is-not-reassigned.maxon:17:2: 'x' is a let field and cannot be reassigned
+```
+
+<!-- test: error.a-match-arm-changes-no-payload-of-a-let-union -->
+### A match arm changes no payload of a `let` union
+Each arm would change what the `let` field `shape` holds: a record's field, and a scalar payload itself.
+
+```maxon
+typealias Num = int(0 to 1000)
+
+type Word
+	export var at as Num
+
+	static function create(at Num) returns Self
+		return Self{at: at}
+	end 'create'
+end 'Word'
+
+union Shape
+	box(w Word)
+	count(n Num)
+end 'Shape'
+
+type Holder
+	export let shape as Shape
+
+	static function create(consumes shape Shape) returns Self
+		return Self{shape: shape}
+	end 'create'
+end 'Holder'
+
+function touch(mutates h Holder)
+	match h.shape 'shape'
+		box(mutates w) then w.at = 7
+		count(mutates n) then n = 7
+	end 'shape'
+end 'touch'
+
+function main() returns ExitCode
+	var first = Holder.create(Shape.box(Word.create(1)))
+	var second = Holder.create(Shape.count(1))
+	touch(first)
+	touch(second)
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E2013: specs/let-fields-through-lends/error.a-match-arm-changes-no-payload-of-a-let-union.maxon:27:7: 'shape' is a let field and cannot be changed in place; declare it with 'var'
+error E2013: specs/let-fields-through-lends/error.a-match-arm-changes-no-payload-of-a-let-union.maxon:27:23: 'shape' is a let field and cannot be changed in place; declare it with 'var'
+error E2013: specs/let-fields-through-lends/error.a-match-arm-changes-no-payload-of-a-let-union.maxon:28:9: 'shape' is a let field and cannot be changed in place; declare it with 'var'
+error E2013: specs/let-fields-through-lends/error.a-match-arm-changes-no-payload-of-a-let-union.maxon:28:25: 'shape' is a let field and cannot be changed in place; declare it with 'var'
+```
+
+<!-- test: error.a-union-in-a-let-interface-value-changes-no-payload -->
+### A union in a `let` interface value changes no payload
+`turn` takes the union by address and would change the payload that lies in the `let` field `lamp`.
+
+```maxon
+typealias Num = int(0 to 1000)
+
+interface Turned
+	function turn(mutates self)
+end 'Turned'
+
+union Lamp implements Turned
+	lit(level Num)
+	off
+
+	function turn(mutates self)
+		match self 'lamp'
+			lit(mutates level) then level = 7
+			off then return
+		end 'lamp'
+	end 'turn'
+end 'Lamp'
+
+type Holder
+	export let lamp as Turned
+
+	static function create() returns Self
+		return Self{lamp: Lamp.lit(1)}
+	end 'create'
+end 'Holder'
+
+function main() returns ExitCode
+	var h = Holder.create()
+	h.lamp.turn()
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E2013: specs/let-fields-through-lends/error.a-union-in-a-let-interface-value-changes-no-payload.maxon:30:4: 'lamp' is a let field and cannot be changed in place; declare it with 'var'
+```
+
+<!-- test: error.an-interpolation-changes-no-let-field -->
+### An interpolation changes no `let` field
+`toString` of `Tally` takes `mutates self`, so writing `tally` into a string would change it.
+
+```maxon
+typealias Num = int(0 to 1000)
+
+type Tally
+	var shown as Num
+
+	static function create() returns Self
+		return Self{shown: 0}
+	end 'create'
+
+	function toString(mutates self) returns String
+		self.shown = 1
+		return "tally {self.shown}"
+	end 'toString'
+end 'Tally'
+
+type Holder
+	export let tally as Tally
+
+	static function create() returns Self
+		return Self{tally: Tally.create()}
+	end 'create'
+end 'Holder'
+
+function main() returns ExitCode
+	var h = Holder.create()
+	print("{h.tally}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E2013: specs/let-fields-through-lends/error.an-interpolation-changes-no-let-field.maxon:27:12: 'tally' is a let field and cannot be changed in place; declare it with 'var'
+```
+
 <!-- test: run.a-let-receiver-method-lends-a-let-field-to-be-read -->
 ### A `let` field lent to be read is read
 A lend that is only to be read serves a read, a plain `for`, a `let` parameter and a `match` on a lent union, on a
@@ -1281,4 +1750,137 @@ end 'main'
 ```stdout
 2 rebuilt as number 2
 3
+```
+
+<!-- test: run.a-destructor-changes-what-left-a-let-field -->
+### A destructor changes the value that left a `let` field
+`finish` ends the record that `word` held, which is the destructor's own to change.
+
+```maxon
+typealias Num = int(0 to 1000)
+
+type Word
+	export var at as Num
+
+	static function create(at Num) returns Self
+		return Self{at: at}
+	end 'create'
+
+	function finish(destructs self) returns Num
+		self.at = 7
+		return self.at
+	end 'finish'
+end 'Word'
+
+type Holder
+	export let word as Word
+
+	static function create() returns Self
+		return Self{word: Word.create(1)}
+	end 'create'
+end 'Holder'
+
+function main() returns ExitCode
+	let holder = Holder.create()
+	print("{holder.word.finish()}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+7
+```
+
+<!-- test: run.a-generic-take-gives-a-value-to-change -->
+### What a generic type gives out of its `let` field is changed
+`take` consumes the box, so what `item` held is its caller's.
+
+```maxon
+typealias Num = int(0 to 1000)
+
+type Word
+	export var at as Num
+
+	static function create(at Num) returns Self
+		return Self{at: at}
+	end 'create'
+end 'Word'
+
+type Box uses T
+	export let item as T
+
+	static function create(consumes item T) returns Self
+		return Self{item: item}
+	end 'create'
+
+	function take(consumes self) returns T
+		return self.item
+	end 'take'
+end 'Box'
+
+typealias WordBox = Box with Word
+
+function main() returns ExitCode
+	var word = WordBox.create(Word.create(1)).take()
+	word.at = 7
+	print("{word.at}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+7
+```
+
+<!-- test: run.a-record-of-let-fields-is-replaced-whole -->
+### A record of `let` fields is replaced as a whole
+`point` is a `var` field, so a `mutates` parameter and `exchange` through a lend give it another record.
+
+```maxon
+typealias Num = int(0 to 1000)
+
+type Point
+	export let x as Num
+	export let y as Num
+
+	static function create(x Num, y Num) returns Self
+		return Self{x: x, y: y}
+	end 'create'
+end 'Point'
+
+type Holder
+	export var point as Point
+
+	static function create() returns Self
+		return Self{point: Point.create(1, y: 2)}
+	end 'create'
+
+	function lend(mutates self) returns borrowed Point
+		return self.point
+	end 'lend'
+end 'Holder'
+
+function replace(mutates p Point)
+	p = Point.create(9, y: 9)
+end 'replace'
+
+function main() returns ExitCode
+	var h = Holder.create()
+	replace(h.point)
+	print("{h.point.x} {h.point.y}\n")
+	_ = exchange(h.lend(), value: Point.create(3, y: 4))
+	print("{h.point.x} {h.point.y}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+9 9
+3 4
 ```

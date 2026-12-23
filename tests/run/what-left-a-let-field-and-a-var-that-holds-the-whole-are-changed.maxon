@@ -1,0 +1,150 @@
+// Nothing changes what a let field holds, and each change here is of something else: a new value, one that left its field
+// by a consumed holder or a thawed copy, a copy, or a var place that holds the whole.
+typealias Num = int(0 to 100000)
+
+typealias Words = Array with Word
+
+typealias Points = Array with Point
+
+typealias MaybeWord = Option with Word
+
+typealias Nums = Array with Num
+
+typealias Shelves = Map with (String, Shelf)
+
+typealias Step = function(Num) returns Num
+
+type Word
+	export var at as Num
+	export var note as String
+
+	static function make(at Num) returns Self
+		return Self{at: at, note: "w{at}"}
+	end 'make'
+
+	function step(mutates self)
+		self.at = try self.at + 1 otherwise 0
+		self.note = "{self.note}+"
+	end 'step'
+end 'Word'
+
+// Held in place: its words lie in its holder's.
+type Point
+	export let x as Num
+	export let y as Num
+
+	static function make(x Num, y Num) returns Self
+		return Self{x: x, y: y}
+	end 'make'
+end 'Point'
+
+type Inner
+	export let word as Word
+	export let nums as Nums
+
+	static function make(n Num) returns Self
+		return Self{word: Word.make(n), nums: [n, 2, 3]}
+	end 'make'
+end 'Inner'
+
+type Shelf
+	export let words as Words
+	export let maybe as MaybeWord
+	export let inner as Inner
+	export let point as Point
+	export var spare as Point
+
+	static function make(n Num) returns Self
+		return Self{words: [Word.make(n), Word.make(1)], maybe: MaybeWord.some(Word.make(n)), inner: Inner.make(n), point: Point.make(n, y: 1), spare: Point.make(1, y: 2)}
+	end 'make'
+
+	function given(consumes self) returns Words
+		return self.words
+	end 'given'
+
+	function deep(consumes self) returns Word
+		return self.inner.word
+	end 'deep'
+
+	function taken(consumes self) returns Num
+		return match consumes self.maybe 'maybe'
+			some(w) gives stepped(w).at
+			none gives 0
+		end 'maybe'
+	end 'taken'
+
+	function sum(consumes self) returns Num
+		var total = 0 as Num
+		var all = self.words
+		for word in all.drain() 'words'
+			var own = word
+			own.step()
+			total = try total + own.at otherwise 0
+		end 'words'
+		return total
+	end 'sum'
+end 'Shelf'
+
+function stepped(consumes w Word) returns Word
+	var own = w
+	own.step()
+	return own
+end 'stepped'
+
+type Machine
+	export let step as Step
+
+	static function make(by Num) returns Self
+		return Self{step: function(n Num) gives try n + by otherwise 0}
+	end 'make'
+end 'Machine'
+
+function main() returns ExitCode
+	var words = Shelf.make(5).given()
+	words.push(Word.make(9))
+	for mutates word in words 'each'
+		word.step()
+	end 'each'
+	var deep = Shelf.make(6).deep()
+	deep.step()
+	print("{words.count()} {deep.at} {deep.note} {Shelf.make(7).taken()} {Shelf.make(8).sum()}\n")
+	// The whole of a var place is replaced, in place and in a box.
+	var shelf = Shelf.make(1)
+	for i in 2 to 4 'again'
+		shelf = Shelf.make(i as Num)
+		shelf.spare = Point.make(i as Num, y: 3)
+		let old = exchange(shelf, value: Shelf.make(3))
+		print("{old.inner.word.at} {old.spare.x} {shelf.point.x}\n")
+	end 'again'
+	var points = [Point.make(3, y: 1), Point.make(1, y: 2), Point.make(2, y: 3)] as Points
+	try points.set(0, value: Point.make(7, y: 7)) otherwise panic("set")
+	points.swap(0, j: 2)
+	points.push((try points.get(1) otherwise panic("get")).clone())
+	var point = points.get(0).clone()
+	point = Point.make(4, y: 4)
+	print("{points.get(0).x} {(try points.get(1) otherwise panic("get")).x} {(try points.get(2) otherwise panic("get")).x} {points.count()} {point.y}\n")
+	var copy = shelf.words.clone()
+	(try copy.get(0) otherwise panic("get")).step()
+	var held = shelf.inner.word.clone()
+	held.step()
+	let frozen = freeze(shelf)
+	var warm = thaw(frozen)
+	warm.spare = Point.make(9, y: 9)
+	var numbers = warm.inner.nums.clone()
+	numbers.push(4)
+	print("{(try copy.get(0) otherwise panic("get")).note} {held.note} {frozen.words.count()} {warm.spare.x} {numbers.count()}\n")
+	var shelves = Shelves.create()
+	try shelves.insert("a", value: Shelf.make(2)) otherwise ignore
+	try shelves.insert("a", value: Shelf.make(4)) otherwise ignore
+	let machine = Machine.make(10)
+	print("{shelves.count()} {machine.step(5)}\n")
+	return 0
+end 'main'
+
+//> 3 7 w6+ 8 11
+//> 2 2 3
+//> 3 3 3
+//> 4 4 3
+//> 2 1 7 4 4
+//> w3+ w3+ 2 9 4
+//> 1 15

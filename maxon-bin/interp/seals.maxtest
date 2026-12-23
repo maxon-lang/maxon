@@ -1,0 +1,561 @@
+// A reference that lowering made by selecting a let field carries the field's seal to whatever it reaches (seals.maxon). Each
+// program here is hand-made IR of a holder whose one field, kept, owns what the program changes: with the field's register
+// marked as a let field's the change is reported, and with none it runs clean, as the same program of a var field does.
+
+// Road is how a reference to what the field holds comes to the instruction that changes it.
+enum Road
+	fieldAddress
+	byteOfField
+	fieldOfPlace
+	loadedAtAddress
+	slot
+	call
+	result
+	blockArgument
+	closure
+	coroutine
+	taggedPayload
+	taggedAgain
+	arrayEntry
+	elementEntry
+	elementAddress
+	elementRead
+	recordElement
+	byteAddress
+	byteEntry
+	namedByteEntry
+	osEntry
+	receiver
+	copiedReceiver
+end 'Road'
+
+// Holding is a program in the making: main with the box of a holder in the slot s, whose field kept holds content.
+type Holding
+	var p as ast.Project
+	var b as Fn
+	var others as ir.IrFunctionList
+	var s as Count
+	var box as ir.Reg
+	var kept as ir.LetField
+	var marks as bool
+
+	static function start(marks bool) returns Holding
+		var p = ir.irProject()
+		var entry = ast.TypeEntry.make(ast.TypeKind.record, name: "Holder")
+		entry.addField("kept", ty: p.builtins.countTy, isVar: false, exported: true)
+		let holder = ir.allocRootType(p, entry: entry)
+		var b = Fn.main(p)
+		let s = b.boxedSlot()
+		let box = b.load(s)
+		return Holding{p: p, b: b, others: ir.IrFunctionList.create(0), s: s, box: box, kept: ir.LetField.make(holder, field: 0), marks: marks}
+	end 'start'
+
+	// mark says that r selects the field, where the program's field is a let one.
+	function mark(mutates self, r ir.Reg)
+		if marks then b.b.f.markLetField(r, field: kept.clone())
+	end 'mark'
+
+	// selected is what the field holds, of the kind, as a read of the field lends it.
+	function selected(mutates self, kind ir.IrKind) returns ir.Reg
+		let r = partWord(b, obj: box, offset: 0, kind: kind)
+		self.mark(r)
+		return r
+	end 'selected'
+
+	function address(mutates self) returns ir.Reg
+		let r = firstWordAddress(b, obj: box)
+		self.mark(r)
+		return r
+	end 'address'
+
+	// keep makes the field own content.
+	function keep(mutates self, content ir.Reg)
+		b.storeField(box, src: content)
+	end 'keep'
+
+	// lentBox makes the field own a new box, and gives that box as the field lends it.
+	function lentBox(mutates self) returns ir.Reg
+		let content = b.alloc(1)
+		self.keep(content)
+		return self.selected(ir.IrKind.kindManaged)
+	end 'lentBox'
+
+	// writer adds a function of one let word that writes through it, and gives its declaration.
+	function writer(mutates self) returns ast.FuncID
+		var body = Fn.new(p, name: "writer", convs: convs1(ast.Convention.convLet))
+		let given = body.param(0, kind: ir.IrKind.kindManaged)
+		putNumber(body, obj: given, offset: 0, n: 9)
+		others.push(body.idle())
+		return body.decl
+	end 'writer'
+
+	// outcome drops the slot and runs main.
+	function outcome(mutates self) returns Outcome
+		return runWith(p, main: b.endWith(s), others: others, seed: 0, wantFrees: false)
+	end 'outcome'
+end 'Holding'
+
+// arrayHolding is an array of one new box, which the array owns.
+function arrayHolding(mutates b Fn) returns ir.Reg
+	let a = b.newArray()
+	let element = b.alloc(1)
+	b.insertFront(a, v: element)
+	return a
+end 'arrayHolding'
+
+function storeNine(mutates b Fn, at ir.Reg)
+	let nine = b.konst(9)
+	b.emit(ir.newStoreAt(at, src: nine))
+end 'storeNine'
+
+// closureOver is a closure that captures v, owning it where owned says so, and whose body writes through what it captured.
+function closureOver(mutates p ast.Project, mutates b Fn, v ir.Reg, owned bool) returns ir.Reg
+	let decl = oneLetFunction(p, name: "main.closure", result: ast.noType, mutatingClosure: false)
+	let captured = ir.plainRecord(p, name: "Captured", fields: ast.TypeIDList from [p.builtins.countTy])
+	var entry = ast.funcEntry(ast.FuncSlot.none(), funcReads: p.funcs, f: decl).clone()
+	entry.isClosure = true
+	let closureDecl = ast.makeFunc(p, module: 0 as diag.ModuleID, f: entry)
+	var body = Fn.of(p, decl: closureDecl)
+	let own = body.param(0, kind: ir.IrKind.kindManaged)
+	let held = partWord(body, obj: own, offset: try captureWord(0) * wordBytes otherwise panic("a capture past memory"), kind: ir.IrKind.kindManaged)
+	putNumber(body, obj: held, offset: 0, n: 9)
+	var made = body.idle()
+	made.captureTypes.push(captured)
+	made.captureOwned.push(owned)
+	return closureOf(b, body: made, v: v)
+end 'closureOver'
+
+function callClosure(mutates b Fn, closure ir.Reg)
+	let calling = b.b.callValueInstr(ir.noReg, target: closure, args: ir.RegList.create(0), sig: ir.FloatSignature.words(), owns: table.noArgs)
+	b.emit(calling)
+end 'callClosure'
+
+// interfaceBox is an interface value on the heap that owns v and whose one method is the function method.
+function interfaceBox(p ast.Project, mutates b Fn, method ast.FuncID, v ir.Reg, concrete ast.TypeID) returns ir.Reg
+	let table = ir.WitnessTable.make("table boxed", concrete: concrete, iface: p.builtins.copyableTy, methods: ast.FuncIDList from [method])
+	let boxed = b.reg(ir.IrKind.kindManaged)
+	let made = b.b.box(boxed, t: table, src: v)
+	b.emit(made)
+	return boxed
+end 'interfaceBox'
+
+// boxedReceiver makes the field own an interface value of a new box, whose method writes to its receiver, and gives the
+// interface value as the field lends it.
+function boxedReceiver(mutates h Holding) returns ir.Reg
+	let method = h.writer()
+	let inner = ir.plainRecord(h.p, name: "Inner", fields: ast.TypeIDList from [h.p.builtins.countTy])
+	let value = h.b.alloc(1)
+	let content = interfaceBox(h.p, b: h.b, method: method, v: value, concrete: inner)
+	h.keep(content)
+	return h.selected(ir.IrKind.kindManaged)
+end 'boxedReceiver'
+
+function fieldAddressRoad(mutates h Holding)
+	let at = h.address()
+	storeNine(h.b, at: at)
+end 'fieldAddressRoad'
+
+function byteOfFieldRoad(mutates h Holding)
+	let at = h.address()
+	let nine = h.b.konst(9)
+	h.b.emit(ir.newStoreByteAt(at, src: nine))
+end 'byteOfFieldRoad'
+
+function fieldOfPlaceRoad(mutates h Holding)
+	let inner = h.lentBox()
+	let at = firstWordAddress(h.b, obj: inner)
+	storeNine(h.b, at: at)
+end 'fieldOfPlaceRoad'
+
+function loadedAtAddressRoad(mutates h Holding)
+	let content = h.b.alloc(1)
+	h.keep(content)
+	let at = h.address()
+	let inner = h.b.loadAt(at, kind: ir.IrKind.kindManaged)
+	putNumber(h.b, obj: inner, offset: 0, n: 9)
+end 'loadedAtAddressRoad'
+
+function slotRoad(mutates h Holding)
+	let inner = h.lentBox()
+	let held = h.b.slot(ir.IrKind.kindManaged)
+	h.b.emit(ir.newStoreSlot(held, src: inner, borrow: true))
+	let again = h.b.load(held)
+	putNumber(h.b, obj: again, offset: 0, n: 9)
+end 'slotRoad'
+
+function callRoad(mutates h Holding)
+	let inner = h.lentBox()
+	let target = h.writer()
+	h.b.call(target, args: ir.regs1(inner))
+end 'callRoad'
+
+function resultRoad(mutates h Holding)
+	let lent = lender(h.p, conv: ast.Convention.convLet, makes: false)
+	h.others.push(lent.clone())
+	let inner = h.lentBox()
+	let given = h.b.reg(ir.IrKind.kindManaged)
+	let calling = h.b.b.call(given, target: lent.decl, args: ir.regs1(inner), area: ir.noReg, err: ir.noReg, sig: ir.FloatSignature.words())
+	h.b.emit(calling)
+	putNumber(h.b, obj: given, offset: 0, n: 9)
+end 'resultRoad'
+
+function blockArgumentRoad(mutates h Holding)
+	let inner = h.lentBox()
+	let next = h.b.b.newBlock()
+	let param = h.b.b.blockParam(next, kind: ir.IrKind.kindManaged)
+	let edge = h.b.b.jumpWith(next, args: ir.regs1(inner))
+	h.b.b.terminate(h.b.cur, t: edge)
+	h.b.cur = next
+	putNumber(h.b, obj: param, offset: 0, n: 9)
+end 'blockArgumentRoad'
+
+function closureRoad(mutates h Holding)
+	let inner = h.lentBox()
+	let closure = closureOver(h.p, b: h.b, v: inner, owned: false)
+	callClosure(h.b, closure: closure)
+	h.b.drop(closure)
+end 'closureRoad'
+
+function coroutineRoad(mutates h Holding)
+	let inner = h.lentBox()
+	let target = h.writer()
+	let promise = startAsync(h.b, target: target, args: ir.regs1(inner))
+	awaitPromise(h.b, promise: promise)
+end 'coroutineRoad'
+
+function taggedPayloadRoad(mutates h Holding)
+	let content = taggedBox(h.b, key: 3)
+	h.keep(content)
+	let word = h.selected(ir.IrKind.kindTagged)
+	writePayload(h.b, word: word, key: 3)
+end 'taggedPayloadRoad'
+
+function taggedAgainRoad(mutates h Holding)
+	let inner = h.lentBox()
+	let word = h.b.tag(inner, key: 4)
+	writePayload(h.b, word: word, key: 4)
+end 'taggedAgainRoad'
+
+function arrayEntryRoad(mutates h Holding)
+	let content = h.b.newArray()
+	h.keep(content)
+	let items = h.selected(ir.IrKind.kindManaged)
+	let nine = h.b.konst(9)
+	h.b.insertFront(items, v: nine)
+end 'arrayEntryRoad'
+
+function elementEntryRoad(mutates h Holding)
+	let content = h.b.arrayOfWord(1)
+	h.keep(content)
+	let items = h.selected(ir.IrKind.kindManaged)
+	let at = h.b.elementAddress(items)
+	storeNine(h.b, at: at)
+end 'elementEntryRoad'
+
+function elementAddressRoad(mutates h Holding)
+	let content = h.b.arrayOfWord(1)
+	h.keep(content)
+	let items = h.selected(ir.IrKind.kindManaged)
+	let zero = h.b.konst(0)
+	let at = h.b.reg(ir.IrKind.kindScalar)
+	h.b.emit(ir.newElemAddr(at, arr: items, index: zero, shift: ir.wordElementShift))
+	storeNine(h.b, at: at)
+end 'elementAddressRoad'
+
+function elementReadRoad(mutates h Holding)
+	let content = arrayHolding(h.b)
+	h.keep(content)
+	let items = h.selected(ir.IrKind.kindManaged)
+	let zero = h.b.konst(0)
+	let element = h.b.reg(ir.IrKind.kindManaged)
+	h.b.emit(ir.newElemLoad(element, arr: items, index: zero, shift: ir.wordElementShift, filled: false))
+	putNumber(h.b, obj: element, offset: 0, n: 9)
+end 'elementReadRoad'
+
+function recordElementRoad(mutates h Holding)
+	let content = arrayHolding(h.b)
+	h.keep(content)
+	let items = h.selected(ir.IrKind.kindManaged)
+	let zero = h.b.konst(0)
+	let bytes = h.b.konst(8)
+	let element = h.b.runtime(ir.Rt.rtRecsElem, kind: ir.IrKind.kindManaged, args: regs3(items, b: zero, c: bytes))
+	putNumber(h.b, obj: element, offset: 0, n: 9)
+end 'recordElementRoad'
+
+// writesFirstByte writes the first byte of a byte array that the field owns, in the way, after its address was taken where
+// named says so, which gives the byte a place of its own.
+function writesFirstByte(mutates h Holding, way ByteWrite, named bool)
+	let content = bytesOfZeros(h.b, count: 2)
+	h.keep(content)
+	let bytes = h.selected(ir.IrKind.kindManaged)
+	let zero = h.b.konst(0)
+	if named then readsByte(h.b, bytes: bytes, at: zero, way: ByteRead.address)
+	writesByte(h.b, bytes: bytes, at: zero, way: way)
+end 'writesFirstByte'
+
+function osEntryRoad(mutates h Holding)
+	let at = h.address()
+	let name = h.b.text("MAXON_INTERP_TEST_UNSET")
+	_ = h.b.runtime(ir.Rt.rtOsEnvironmentVariable, kind: ir.IrKind.kindString, args: ir.regs2(name, b: at))
+end 'osEntryRoad'
+
+function receiverRoad(mutates h Holding)
+	let boxed = boxedReceiver(h)
+	callThrough(h.b, boxed: boxed)
+end 'receiverRoad'
+
+function copiedReceiverRoad(mutates h Holding)
+	let boxed = boxedReceiver(h)
+	let copied = h.b.reg(ir.IrKind.kindManaged)
+	let room = h.b.b.f.newFrameBoxes(1)
+	h.b.emit(ir.newFrameCopy(copied, src: boxed, box: room))
+	callThrough(h.b, boxed: copied)
+end 'copiedReceiverRoad'
+
+// changedBy is the run of the program that changes what the field holds by the road.
+function changedBy(road Road, marks bool) returns Outcome
+	var h = Holding.start(marks)
+	match road 'road'
+		fieldAddress then fieldAddressRoad(h)
+		byteOfField then byteOfFieldRoad(h)
+		fieldOfPlace then fieldOfPlaceRoad(h)
+		loadedAtAddress then loadedAtAddressRoad(h)
+		slot then slotRoad(h)
+		call then callRoad(h)
+		result then resultRoad(h)
+		blockArgument then blockArgumentRoad(h)
+		closure then closureRoad(h)
+		coroutine then coroutineRoad(h)
+		taggedPayload then taggedPayloadRoad(h)
+		taggedAgain then taggedAgainRoad(h)
+		arrayEntry then arrayEntryRoad(h)
+		elementEntry then elementEntryRoad(h)
+		elementAddress then elementAddressRoad(h)
+		elementRead then elementReadRoad(h)
+		recordElement then recordElementRoad(h)
+		byteAddress then writesFirstByte(h, way: ByteWrite.address, named: false)
+		byteEntry then writesFirstByte(h, way: ByteWrite.set, named: false)
+		namedByteEntry then writesFirstByte(h, way: ByteWrite.set, named: true)
+		osEntry then osEntryRoad(h)
+		receiver then receiverRoad(h)
+		copiedReceiver then copiedReceiverRoad(h)
+	end 'road'
+	return h.outcome()
+end 'changedBy'
+
+// writePayload writes through the payload of a tagged word.
+function writePayload(mutates b Fn, word ir.Reg, key Count)
+	let payload = b.reg(ir.IrKind.kindManaged)
+	b.emit(ir.newUntagWord(payload, word: word, key: key))
+	putNumber(b, obj: payload, offset: 0, n: 9)
+end 'writePayload'
+
+function expectLetChange(label String, out Outcome)
+	expectViolation(label, out: out, kind: "change of a let field", fragments: says("changes a place in the let field 'kept' of 'Holder', which nothing changes once its object is made", b: "", c: "", d: ""))
+end 'expectLetChange'
+
+test 'a change of what a let field holds is reported by whatever road the reference came, and a change of what a var field holds is not'
+	var silent = ""
+	for road in Road.allCases 'roads'
+		expectClean("a var field, {road.name}", out: changedBy(road, marks: false), exit: 0)
+		let out = changedBy(road, marks: true)
+		if out.violations.count() == 0 'silent'
+			silent = "{silent} {road.name}"
+			continue 'roads'
+		end 'silent'
+		expectLetChange("a let field, {road.name}", out: out)
+	end 'roads'
+	if silent != "" then panic("no report of the change by:{silent}")
+end 'a change of what a let field holds is reported by whatever road the reference came, and a change of what a var field holds is not'
+
+test 'a value moved out of a let field is changed and stored elsewhere with no report'
+	var h = Holding.start(true)
+	let content = h.b.alloc(1)
+	h.keep(content)
+	let at = h.address()
+	let moved = h.b.reg(ir.IrKind.kindManaged)
+	h.b.emit(ir.newMoveAt(moved, addr: at))
+	putNumber(h.b, obj: moved, offset: 0, n: 1)
+	let elsewhere = h.b.slot(ir.IrKind.kindManaged)
+	h.b.store(elsewhere, v: moved)
+	let again = h.b.load(elsewhere)
+	putNumber(h.b, obj: again, offset: 0, n: 2)
+	h.b.dropSlot(elsewhere)
+	expectClean("moved out", out: h.outcome(), exit: 0)
+end 'a value moved out of a let field is changed and stored elsewhere with no report'
+
+test 'a value taken out of a let field is changed with no report'
+	var h = Holding.start(true)
+	let read = h.lentBox()
+	let at = h.address()
+	let taken = takenFrom(h.b, at: at, src: read)
+	putNumber(h.b, obj: taken, offset: 0, n: 1)
+	h.b.drop(taken)
+	let content = h.b.alloc(1)
+	h.keep(content)
+	expectClean("taken", out: h.outcome(), exit: 0)
+end 'a value taken out of a let field is changed with no report'
+
+test 'a drop of what a let field holds is no change of it'
+	var h = Holding.start(true)
+	let content = h.b.alloc(1)
+	h.keep(content)
+	let at = h.address()
+	let ty = h.b.b.typed(ast.noType)
+	h.b.emit(ir.newDropAt(at, ty: ty))
+	expectClean("dropped", out: h.outcome(), exit: 0)
+end 'a drop of what a let field holds is no change of it'
+
+test 'a copy of what a let field holds, and of a lent tuple of it, is changed with no report'
+	var h = Holding.start(true)
+	let part = h.lentBox()
+	let direct = copyOf(h.b, src: part)
+	putNumber(h.b, obj: direct, offset: 0, n: 1)
+	h.b.drop(direct)
+	let room = areaBoxes(h.b, words: 1)
+	let area = namedArea(h.b, box: room, words: 1)
+	putInArea(h.b, obj: area, offset: 0, src: part)
+	let tuple = copyOf(h.b, src: area)
+	let inside = managedAt(h.b, obj: tuple)
+	putNumber(h.b, obj: inside, offset: 0, n: 2)
+	h.b.drop(tuple)
+	expectClean("copied", out: h.outcome(), exit: 0)
+end 'a copy of what a let field holds, and of a lent tuple of it, is changed with no report'
+
+test 'a runtime entry that reads what a let field holds and changes something else reports nothing'
+	var h = Holding.start(true)
+	let content = h.b.arrayOfWord(1)
+	h.keep(content)
+	let items = h.selected(ir.IrKind.kindManaged)
+	let zero = h.b.konst(0)
+	let one = h.b.konst(1)
+	appendsSpan(h.b, ofBytes: false, array: items, start: zero, count: one)
+	expectClean("read by an entry", out: h.outcome(), exit: 0)
+end 'a runtime entry that reads what a let field holds and changes something else reports nothing'
+
+// Borrowed is how a let field borrows what it does not own: the value itself, or the address of the place that holds it.
+enum Borrowed
+	value
+	address
+end 'Borrowed'
+
+function valueBorrowed(mutates h Holding, owner Count)
+	let lent = h.b.load(owner)
+	h.b.emit(ir.newStoreField(h.box, offset: 0, src: lent, borrow: true))
+	let through = h.selected(ir.IrKind.kindManaged)
+	putNumber(h.b, obj: through, offset: 0, n: 1)
+end 'valueBorrowed'
+
+function addressBorrowed(mutates h Holding, owner Count)
+	let place = h.b.load(owner)
+	let at = firstWordAddress(h.b, obj: place)
+	h.keep(at)
+	let through = h.selected(ir.IrKind.kindScalar)
+	storeNine(h.b, at: through)
+end 'addressBorrowed'
+
+test 'what a let field only borrows is changed through it with no report'
+	for how in Borrowed.allCases 'ways'
+		var h = Holding.start(true)
+		let owner = h.b.boxedSlot()
+		match how 'how'
+			value then valueBorrowed(h, owner: owner)
+			address then addressBorrowed(h, owner: owner)
+		end 'how'
+		// The field borrows no more once its lender is gone.
+		let content = h.b.konst(0)
+		h.keep(content)
+		h.b.dropSlot(owner)
+		expectClean("borrowed {how.name}", out: h.outcome(), exit: 0)
+	end 'ways'
+end 'what a let field only borrows is changed through it with no report'
+
+test 'the state of a service whose handle a let field holds is changed by its message with no report'
+	var h = Holding.start(true)
+	let handle = h.b.service(1)
+	h.keep(handle)
+	let lent = h.selected(ir.IrKind.kindScalar)
+	var body = message(h.p, name: "body", convs: convs1(ast.Convention.convMutates))
+	let state = body.param(0, kind: ir.IrKind.kindScalar)
+	let held = body.loadAt(state, kind: ir.IrKind.kindManaged)
+	putNumber(body, obj: held, offset: 0, n: 1)
+	h.b.send(body.idle(), handle: lent, captures: ir.RegList.create(0))
+	shutDown(h.p, b: h.b, handle: lent)
+	expectClean("a service's state", out: h.outcome(), exit: 0)
+end 'the state of a service whose handle a let field holds is changed by its message with no report'
+
+test 'an area that is filled again after a let field of it was read reports nothing'
+	var h = Holding.start(true)
+	let room = areaBoxes(h.b, words: 1)
+	let first = filledArea(h.b, box: room, n: 1)
+	let at = firstWordAddress(h.b, obj: first)
+	h.mark(at)
+	_ = h.b.loadAt(at, kind: ir.IrKind.kindScalar)
+	_ = filledArea(h.b, box: room, n: 2)
+	expectClean("filled again", out: h.outcome(), exit: 0)
+end 'an area that is filled again after a let field of it was read reports nothing'
+
+// frozenClosure is a frozen box whose field owns a closure that owns the box it captured and writes to it. No owner that the
+// box in the closure has leads to the frozen value, since a closure is a value of many owners.
+function frozenClosure(mutates p ast.Project, mutates b Fn) returns ir.Reg
+	let captured = b.alloc(1)
+	let closure = closureOver(p, b: b, v: captured, owned: true)
+	let holder = b.alloc(1)
+	b.storeField(holder, src: closure)
+	return b.frozenOf(holder)
+end 'frozenClosure'
+
+function expectFrozenChange(label String, out Outcome)
+	expectViolation(label, out: out, kind: "change to a frozen value", fragments: says("is part of a frozen value, which nothing may change", b: "", c: "", d: ""))
+end 'expectFrozenChange'
+
+test 'a write of what a closure in a frozen value captured is a change to the frozen value'
+	var p = ir.irProject()
+	var b = Fn.main(p)
+	let frozen = frozenClosure(p, b: b)
+	let inner = b.frozenGet(frozen)
+	let closure = managedAt(b, obj: inner)
+	callClosure(b, closure: closure)
+	b.drop(frozen)
+	expectFrozenChange("a frozen closure", out: runMain(p, main: b.idle()))
+end 'a write of what a closure in a frozen value captured is a change to the frozen value'
+
+test 'a write of what a closure in a frozen value captured is a change to it through an interface value that holds the frozen value'
+	var p = ir.irProject()
+	var method = Fn.new(p, name: "method", convs: convs1(ast.Convention.convLet))
+	let receiver = method.param(0, kind: ir.IrKind.kindManaged)
+	let closure = managedAt(method, obj: receiver)
+	callClosure(method, closure: closure)
+	let methodFn = method.idle()
+	let inner = ir.plainRecord(p, name: "Inner", fields: ast.TypeIDList from [p.builtins.countTy])
+	var b = Fn.main(p)
+	let frozen = frozenClosure(p, b: b)
+	let boxed = interfaceBox(p, b: b, method: methodFn.decl, v: frozen, concrete: inner)
+	callThrough(b, boxed: boxed)
+	b.drop(boxed)
+	expectFrozenChange("a frozen receiver", out: runAlone(p, main: b.idle(), other: methodFn))
+end 'a write of what a closure in a frozen value captured is a change to it through an interface value that holds the frozen value'
+
+test 'of two let fields that a reference went through, the report names the outer one'
+	var h = Holding.start(true)
+	let outer = h.lentBox()
+	var entry = ast.TypeEntry.make(ast.TypeKind.record, name: "Inner")
+	entry.addField("deep", ty: h.p.builtins.countTy, isVar: false, exported: true)
+	let inner = ir.allocRootType(h.p, entry: entry)
+	let at = firstWordAddress(h.b, obj: outer)
+	h.b.b.f.markLetField(at, field: ir.LetField.make(inner, field: 0))
+	storeNine(h.b, at: at)
+	expectLetChange("two let fields", out: h.outcome())
+end 'of two let fields that a reference went through, the report names the outer one'
+
+test 'two addresses of one place compare equal where only one went through a let field'
+	var h = Holding.start(true)
+	let sealed = h.address()
+	let plain = firstWordAddress(h.b, obj: h.box)
+	let same = h.b.reg(ir.IrKind.kindScalar)
+	h.b.emit(ir.newCmp(same, op: ir.CmpOp.cmpEq, left: sealed, right: plain, unsigned: true))
+	h.b.writeNumber(same)
+	let out = h.outcome()
+	expectClean("compared", out: out, exit: 0)
+	if out.stdout != "1" then panic("the addresses compare as {out.stdout}")
+end 'two addresses of one place compare equal where only one went through a let field'

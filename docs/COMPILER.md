@@ -2863,7 +2863,8 @@ working directory finds the files the earlier one read. Every field of the drive
 `maxon-bin/driver/cache.tsv` that says whether it is a key input, a link input, changes neither the output nor which files the
 build reads, or changes nothing of the output while it asks for what only the compile produces, a report, a file or a check (`observe`: `--emit-ir`, `--emit-ir-function=`,
 `--explain-inline`, `--timings`, `--metrics=`, `--trace=`, `--verify-cache`, `--verify-reads`, `--reverse-modules`), or changes the
-program, as only a test asks, while no key holds it (`uncached`: the defect a test of `--sanitize` plants), and `tools/gen/cache` fails on
+program, as only a test asks, while no key holds it (`uncached`: the defect a test of `--sanitize` plants, and the `let` fields that a test
+of the interpreter has the checker miss), and `tools/gen/cache` fails on
 a field with none. A `key` row also says its scope, which compiles are made with the option: `runtime`, the runtime's own compile
 and every program's, or `program`, the program's alone (`--coverage`, which counts only the program's modules, and the lint tier,
 a check of the program's source); every other row says `-` there, and the generator fails, naming the row, on a key row with no
@@ -5596,6 +5597,21 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   part of a parallel loop), an array that no typed place has held, a scalar that a call passes by value, and a declared type that names a type parameter (a
   closure's in the body of an instance) or an erased argument. The IR says nothing of integers against floats where a value is
   read, so an integer place read as a float is not seen.
+- **Let fields.** A `let` field is read-only on the road to a value, not in the value, so it is the reference that carries it
+  (`seals.maxon`). A reference that lowering makes by selecting a `let` field (`ir.IrFunction.letFieldAt`; an assignment to one
+  selects it the same way) is **sealed**: its number word names the field above the version, and every reference read or taken
+  through it is sealed with the same name, the outermost field winning. The seal travels with the reference through registers,
+  slots, arguments, results, captures and coroutines. Inside the field is everything it owns, at any depth: an element, a
+  payload, a field, the value in an interface value, the captures a closure owns. What the field only borrows (a lent word, the
+  address of a place) is not inside, and a service, a promise, a reply and a String take no seal (a String changes only once it
+  is moved out, so the store back is what is reported). A store through a sealed reference, and a runtime entry that changes
+  what a sealed argument reaches, is the violation `change of a let field`, which names the write, the field, its type and
+  where it is declared. A move (a `pop` and a `remove` among them) and a drop are exempt, and a value that left its field,
+  moved out or copied, has no seal, so its new owner changes it. What a frozen value holds is sealed too, so a write through it
+  is a change to a frozen value even behind a second shared box, such as a closure's captures. A write through a reference made
+  before the value was moved into the field is not reported: that is a borrow that outlives a move. `Options.missesLetFields`,
+  which no command line sets, makes the checker take every `let` field for a `var`, so that a test runs under the interpreter
+  the programs the checker refuses (`driver/letfields.maxtest`).
 - **Violations**, each reported with the function, the block, the instruction and what happened: a use after free, a double free,
   a leak (a value still live when the program ends, or a slot that owns a value when its function returns), use of a moved value
   (a slot that was moved out of or never assigned, read again), a value with two owners or one that is freed or returned while
@@ -5603,7 +5619,7 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   box read through a reference made before it was given new contents), exclusivity (two argument
   words that reach one place where the callee changes or owns what one of them reaches, or a change to a place that a borrow a
   call is still waiting to use reaches), a proven access out of range, a read of an empty slot, a mistyped place (an access that is not of
-  what its place holds, or a layout that disagrees with itself), and three that only threads can break (below). A violation in a program the checker
+  what its place holds, or a layout that disagrees with itself), a change of a let field (above), and three that only threads can break (below). A violation in a program the checker
   accepted is a hole in the checker or in lowering. It stops the run; a leak is found at the end. A caller that judges a
   run takes the violations as data, each a kind and its text (`Outcome.violations`), and matches the kind.
 - **Exclusivity** at a call is decided by each word's access, from the one description of a function's parameter words

@@ -523,6 +523,28 @@ test 'the ownership lane fails a case that breaks the rule and is accepted, unle
 	waitsFaultSays("a hole whose program the check refuses once the others are calmed", fault: Option.some(holeVerdictOf(rejected, hole: hole, seed: seed)), fragment: "moves its verdict on another")
 end 'the ownership lane fails a case that breaks the rule and is accepted, unless the interpreter confirms it'
 
+test 'a change through a let field that the checker accepts is a hole of the ownership lane that the interpreter confirms'
+	let library = ownershipLibrary()
+	for seed in 1 upto 400 'seeds'
+		let program = fuzz.generateOwnership(seed, library: library, calmed: project.CountList.create(0))
+		for hole in program.cases 'cases'
+			if not hole.expectedKinds().contains(ir.letFieldViolation) then continue 'cases'
+			var process = TestProcess.start()
+			let alone = fuzz.generateOwnership(seed, library: library, calmed: everyCaseBut(program.cases, number: hole.unitNumber()))
+			var errs = diag.ErrorList.create(0)
+			var p = loadedGenerated(fuzz.GeneratedProgram.oneFile(alone.source.clone()), lane: FuzzLane.ownership, home: checkoutHome(), errs: errs)
+			// The checker that misses the change is the one that takes every let field for a var.
+			p.missesLetFields = true
+			var outcome = GeneratedRun.new()
+			runLoaded(p, schedules: 1, runs: true, options: process.options(checkoutHome()), pins: interpreterPins(), outcome: outcome, errs: errs)
+			process.ended()
+			waitsFaultSays("a change through a let field", fault: Option.some(holeVerdictOf(outcome, hole: hole, seed: seed)), fragment: "the interpreter confirms it")
+			return
+		end 'cases'
+	end 'seeds'
+	panic("fuzz: no seed of the ownership generator changes through a let field")
+end 'a change through a let field that the checker accepts is a hole of the ownership lane that the interpreter confirms'
+
 test 'the ownership lane fails a refusal of a case that breaks nothing through a door it sees, and one with another code'
 	let library = ownershipLibrary()
 	let seed = ownershipSeedOf(library, breaking: false)

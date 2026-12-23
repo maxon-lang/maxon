@@ -565,6 +565,7 @@ function declarePolicy(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 	var policy = ast.noType
 	var field = ast.noPolicyField
 	var at = off
+	var holder = PathSteps.create(0)
 	let serviceName = nameOfType(p, ms: ms, t: nt)
 	let messages = ast.messageUnionOf(p, ms: ms, nt: nt)
 	if messages == ast.noType or not ast.hasMessageCase(ms.types, reads: p.types, u: messages, kind: name) 'outsideBody'
@@ -581,6 +582,7 @@ function declarePolicy(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 		let i = found.unwrap()
 		policy = ast.typeEntry(ms.types, reads: p.types, t: nt).fieldAt(i).ty
 		field = table.successor(i)
+		holder.push(PathStep.fieldOf(nt, field: i))
 	end 'field' else 'type'
 		at = offsetOf(c, p: p, ms: ms, node: f.policy)
 		let own = atOwnParams(p, ms: ms, t: messages)
@@ -624,6 +626,10 @@ function declarePolicy(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 		checkFail(c.modID, off: at, code: diag.errPolicyStateNotHeld, msg: "'{policyName}' has state, which its shed changes, so a field of the service holds it: declare 'var name as {sourceOfType(p, ms: ms, t: policy)}', set it in the factory, and write '@policy self.name'", errs: errs)
 		return
 	end 'state'
+	if shedding and firstLetField(p, ms: ms, steps: holder).isSome() 'letHolder'
+		checkFailFixed(c.modID, off: at, code: diag.errAssignToImmutable, msg: "'{f.policyField}' is a let field, and the shed of '{policyName}' takes the field that holds it as 'mutates self'; declare it with 'var'", fix: letFieldFix(p, ms: ms, owner: nt, field: f.policyField), errs: errs)
+		return
+	end 'letHolder'
 	var slot = ast.noPendingSlot
 	if coalescing 'pending'
 		slot = table.successor(ast.pendingWords(ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, nt: nt))
