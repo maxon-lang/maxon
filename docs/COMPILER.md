@@ -8002,18 +8002,21 @@ instruction `fatal error: trace trap at …` and `fatal error: illegal instructi
 the panic code, so a program, the compiler among them, never dies without a word; an exception that reaches `rt.lastFault`, which
 no handler took, ends it as `fatal error: exception 0x<code> at rip=0x<address> diag_base=0x<address>` and a line
 `module=<file of the faulting address> thread=<green, system or foreign>`, with 2. `rt.lastFault` is the top-level filter too,
-which an exception the system unwinds to a thread's own start meets instead of a continue handler. The first thread through the
-door takes `g.faultThread`; an exception on that thread inside the door, Go's "panic during panic", writes
-`fatal error: exception 0x<code> during the fatal path at …` and the same where line, calls nothing of the runtime, and ends the
-process with `TerminateProcess` and 2. On Linux the entry
+which an exception the system unwinds to a thread's own start meets instead of a continue handler. The door counts the faults of
+each thread in its context (`contextDyingOffset`, Go's `m.dying`; the threads without a context share `g.contextlessFaults`): the
+second on a thread, which is inside the door, Go's "panic during panic", writes
+`fatal error: exception 0x<code> during the fatal path at …`, calls nothing of the runtime, and ends the process with
+`TerminateProcess` and 2, and a third ends it with no line. A first fault once the program's ending has begun (`g.fatalBegun`, set
+before the trace lists and names a call), as one that naming the calls after a panic makes, writes its own line and ends the process
+the same way. Nothing the door calls up to there takes memory from the process's heap, which may be what failed. On Linux the entry
 makes the handler (`rt.fault` of `entry_linux.maxon`) the action, as Go's `initsig` makes `sighandler` the action of each signal
 that throws or panics, of every `signal` row of `maxon-bin/backend/abi.tsv` (Go's `sigtable` flags) that has `panic` or `throw`:
 `SIGSEGV`, `SIGBUS` and `SIGFPE` write `panic: <words> at …`, and `SIGILL`, `SIGTRAP`, `SIGABRT`, `SIGSYS`, `SIGQUIT` and
 `SIGSTKFLT` (`SIGEMT` on macOS) write `fatal error: <words> at …` with the words of the row (the scheduler's dump handler takes
 `SIGQUIT`'s action over when it starts), each then writing a stack
 trace and exiting with 2 (`emitFaultExit`; `rt_sigaction`, with `SA_ONSTACK` and the
-restorer `rt.sigreturn` that x86-64 requires). The door's gate is Windows', by the thread's id (Go's `m.procid`: `gettid`, and
-`pthread_self` on macOS): the thread that takes `g.faultThread` lets the caught signals through (Go's `unblocksig`), which the
+restorer `rt.sigreturn` that x86-64 requires). The door's gate is Windows', with `exit_group` or `_exit` for `TerminateProcess`: a
+thread's first fault lets the caught signals through (Go's `unblocksig`), which the
 handler runs with its own blocked, so a fault of that thread inside the door, anywhere up to its end, re-enters the handler and
 writes `fatal error: signal 0x<number> during the fatal path at …` and exits with 2, calling nothing of the runtime. Each thread maps a signal stack of the same 32 KB (`sigaltstack`) with a
 `PROT_NONE` guard page below it, a signal stack that cannot be mapped ending the program with a line; a

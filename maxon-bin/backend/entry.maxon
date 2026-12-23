@@ -97,11 +97,11 @@ end 'entryStubOf'
 // unit's data.
 function runtimeGlobals(stub EntryStub) returns ir.RtList
 	return match stub 'stub'
-		x64Windows gives [ir.Rt.rtHeap, ir.Rt.rtStdin, ir.Rt.rtStdout, ir.Rt.rtStderr, ir.Rt.rtTlsOffset, ir.Rt.rtMainContext, ir.Rt.rtFaultThread] as ir.RtList
-		x64Linux gives [ir.Rt.rtStdin, ir.Rt.rtStdout, ir.Rt.rtStderr, ir.Rt.rtTlsSlot, ir.Rt.rtMainContext, ir.Rt.rtProcessStart, ir.Rt.rtFaultThread] as ir.RtList
-		arm64Linux gives [ir.Rt.rtStdin, ir.Rt.rtStdout, ir.Rt.rtStderr, ir.Rt.rtMainContext, ir.Rt.rtProcessStart, ir.Rt.rtFaultThread] as ir.RtList
-		arm64Macos gives [ir.Rt.rtStdin, ir.Rt.rtStdout, ir.Rt.rtStderr, ir.Rt.rtMainContext, ir.Rt.rtProcessStart, ir.Rt.rtTlsOffset, ir.Rt.rtFaultThread] as ir.RtList
-		wasm32Wasi gives [ir.Rt.rtStdin, ir.Rt.rtStdout, ir.Rt.rtStderr, ir.Rt.rtMainContext, ir.Rt.rtProcessStart, ir.Rt.rtFaultThread] as ir.RtList
+		x64Windows gives [ir.Rt.rtHeap, ir.Rt.rtStdin, ir.Rt.rtStdout, ir.Rt.rtStderr, ir.Rt.rtTlsOffset, ir.Rt.rtMainContext, ir.Rt.rtContextlessFaults] as ir.RtList
+		x64Linux gives [ir.Rt.rtStdin, ir.Rt.rtStdout, ir.Rt.rtStderr, ir.Rt.rtTlsSlot, ir.Rt.rtMainContext, ir.Rt.rtProcessStart, ir.Rt.rtContextlessFaults] as ir.RtList
+		arm64Linux gives [ir.Rt.rtStdin, ir.Rt.rtStdout, ir.Rt.rtStderr, ir.Rt.rtMainContext, ir.Rt.rtProcessStart, ir.Rt.rtContextlessFaults] as ir.RtList
+		arm64Macos gives [ir.Rt.rtStdin, ir.Rt.rtStdout, ir.Rt.rtStderr, ir.Rt.rtMainContext, ir.Rt.rtProcessStart, ir.Rt.rtTlsOffset, ir.Rt.rtContextlessFaults] as ir.RtList
+		wasm32Wasi gives [ir.Rt.rtStdin, ir.Rt.rtStdout, ir.Rt.rtStderr, ir.Rt.rtMainContext, ir.Rt.rtProcessStart, ir.Rt.rtContextlessFaults] as ir.RtList
 	end 'stub'
 end 'runtimeGlobals'
 
@@ -614,7 +614,7 @@ export let faultContextSlot = 128
 // A handler's frame goes on past faultFrameSize: the exception code, or the signal's number, at faultCodeSlot, which a call does
 // not keep in a register, then a room at faultRoomSlot, for the MEMORY_BASIC_INFORMATION of the program's code that rt.fault asks
 // VirtualQuery for, or the line rt.lastFault or the last-chance path writes (RoomLine), then, on Windows, the faulting module's
-// name, which K32GetMappedFileNameA writes at faultNameSlot. A signal handler's frame ends at faultNameSlot. Both sizes keep rsp
+// name, which K32GetMappedFileNameW writes at faultNameSlot. A signal handler's frame ends at faultNameSlot. Both sizes keep rsp
 // 16-byte aligned at each call, as faultFrameSize does.
 export let faultCodeSlot = 136
 
@@ -622,9 +622,9 @@ export let faultRoomSlot = 144
 
 let faultNameSlot = 232
 
-let faultNameBytes = 272
+let faultNameUnits = 272
 
-let windowsFaultFrameSize = 504
+let windowsFaultFrameSize = 776
 
 export let signalFaultFrameSize = 232
 
@@ -646,9 +646,6 @@ export type RoomLine
 		return RoomLine{textAt: textAt, digitsAt: digitsAt, closingAt: closingAt, length: length as FullRangeInt}
 	end 'layout'
 end 'RoomLine'
-
-// tebThreadIdOffset is where the TEB holds the running thread's id (CLIENT_ID.UniqueThread).
-let tebThreadIdOffset = 0x48
 
 // faultRipKey and faultBaseKey name the fault line's two addresses, which `debug --symbolize` takes as they are printed: it maps
 // the first against the second alone, since macOS and a DYNAMIC_BASE PE load the image anywhere.
@@ -844,51 +841,46 @@ export function caughtSignalSet(system ast.TargetSystem) returns FullRangeInt
 	return set
 end 'caughtSignalSet'
 
-// emitFatalDoorGate takes rt.faultThread for the running thread (emitThreadId) when no thread has it, and goes to the last-chance
-// path (emitLastChance) when the running thread has it already: the fault is one inside the door, Go's startpanic_m when m.dying
-// is set, whose second pass through the door would meet the fault again until the stack was spent. A signal handler runs with
-// its signal blocked, which would end the process at a fault inside the door with the signal and no word, so the thread that
-// takes rt.faultThread lets the caught signals through (emitUnblockFaults); one that finds another thread there keeps them
-// blocked, since a fault of its own in the door would not meet the gate.
+// firstDoorFault is the count of faults on a thread that has faulted in the fatal door once.
+export let firstDoorFault = 1
+
+// emitFatalDoorGate counts the fault among the running thread's (Go's m.dying): in its context, or in rt.contextlessFaults, which
+// the threads without one share, since each of those ends the process at once. The first goes on through the door; the second is
+// one inside it, which writes the last-chance line, and any later one is of that line's, so both end the process at once: Go's
+// startpanic_m, whose pass through the door would meet the fault again until the stack was spent. The count is a thread's own, since
+// a second thread may be in the door, and hold the exit claim that the first waits for. A signal handler runs with its signal
+// blocked, which would end the process at a fault inside the door with the signal and no word, so the first fault lets the caught
+// signals through (emitUnblockFaults).
 function emitFatalDoorGate(mutates u CodeUnit, system ast.TargetSystem)
-	let inside = u.asm.newLabel()
+	let contextless = u.asm.newLabel()
+	let counted = u.asm.newLabel()
 	let first = u.asm.newLabel()
-	emitThreadId(u, system: system)
-	u.asm.loadSymbol(r11, symbol: ir.rtSymbol(ir.Rt.rtFaultThread))
-	u.asm.cmp(r10, right: r11)
-	u.asm.jcc(MCond.equal, label: inside)
-	u.asm.movImm(rax, imm: 0)
-	u.asm.leaSymbol(r11, symbol: ir.rtSymbol(ir.Rt.rtFaultThread))
-	u.asm.lockCmpxchg(r11, disp: 0, src: r10)
-	u.asm.jcc(MCond.notEqual, label: first)
-	if system != ast.TargetSystem.windows then emitUnblockFaults(u)
-	u.asm.jmp(first)
-	u.asm.bind(inside)
-	emitLastChance(u, system: system)
-	u.asm.bind(first)
-end 'emitFatalDoorGate'
-
-// emitThreadId reads the running thread's id into r10, Go's m.procid: the TEB's on Windows, gettid's on Linux.
-function emitThreadId(mutates u CodeUnit, system ast.TargetSystem)
-	if system == ast.TargetSystem.windows 'teb'
-		u.asm.movImm(r10, imm: 0)
-		u.asm.loadGs(r10, base: r10, disp: imm32Of(tebThreadIdOffset))
-		return
-	end 'teb'
-	if system != ast.TargetSystem.linux then panic("backend: x64 has no entry stub for macOS")
-	stubSyscall(u, number: linuxSysGettid)
-	u.asm.mov(r10, src: rax)
-end 'emitThreadId'
-
-// emitLastChance writes the last-chance line, `fatal error: <exception 0x<code> | signal 0x<number>> during the fatal path at
-// rip=0x<address> diag_base=0x<code start>`, on Windows the where line after it, and ends the process with the door's code, Go's
-// exit from startpanic_m's second level: it calls nothing of the runtime, and on Windows nothing of the system that runs the
-// process's code (TerminateProcess).
-function emitLastChance(mutates u CodeUnit, system ast.TargetSystem)
+	let ending = u.asm.newLabel()
+	emitLoadContext(u, system: system, dst: r11)
+	u.asm.jumpIfZero(r11, label: contextless)
+	u.asm.addImm(r11, imm: imm32Of(contextDyingOffset))
+	u.asm.jmp(counted)
+	u.asm.bind(contextless)
+	u.asm.leaSymbol(r11, symbol: ir.rtSymbol(ir.Rt.rtContextlessFaults))
+	u.asm.bind(counted)
+	u.asm.load(r10, base: r11, disp: 0)
+	u.asm.lea(rax, base: r10, disp: 1)
+	u.asm.store(r11, disp: 0, src: rax)
+	u.asm.jumpIfZero(r10, label: first)
+	u.asm.cmpImm(r10, imm: firstDoorFault)
+	u.asm.jcc(MCond.notEqual, label: ending)
 	emitRoomLine(u, system: system, closing: insideClosing())
 	emitFaultReport(u, system: system)
+	u.asm.bind(ending)
+	emitEndAtOnce(u, system: system)
+	u.asm.bind(first)
+	if system != ast.TargetSystem.windows then emitUnblockFaults(u)
+end 'emitFatalDoorGate'
+
+// emitEndAtOnce ends the process with the door's code and runs nothing of the process's: on Windows TerminateProcess, since
+// ExitProcess has every DLL run its detach, on a heap and under locks that may be what failed.
+function emitEndAtOnce(mutates u CodeUnit, system ast.TargetSystem)
 	if system == ast.TargetSystem.windows 'terminate'
-		emitWhereLine(u)
 		u.asm.movImm(rcx, imm: currentProcess)
 		u.asm.movImm(rdx, imm: fatalExitCode)
 		u.asm.callImport(ast.HostImport.terminateProcess)
@@ -896,11 +888,12 @@ function emitLastChance(mutates u CodeUnit, system ast.TargetSystem)
 	end 'terminate'
 	u.asm.movImm(x64SystemArg(system, index: 0), imm: fatalExitCode)
 	emitExit(u, system: system)
-end 'emitLastChance'
+end 'emitEndAtOnce'
 
 // emitWhereLine writes `module=<file of the faulting address> thread=<kind>` and a newline after an unconverted exception's
-// line: the module's name is what K32GetMappedFileNameA, a system call that takes no lock of the loader, gives, or - for an
-// address no file maps; the kind is foreign for a thread with no context of the runtime's, green for one that runs a green
+// line: the module's name is what K32GetMappedFileNameW gives, or - for an address no file maps. It takes no lock of the loader and
+// no memory, where its A form takes a buffer from the process's heap, which may be what failed; so the units are narrowed here
+// (emitNarrowName). The kind is foreign for a thread with no context of the runtime's, green for one that runs a green
 // thread (Go's m.curg), and system for one that runs its scheduler, the monitor or the entry.
 function emitWhereLine(mutates u CodeUnit)
 	let unnamed = u.asm.newLabel()
@@ -912,11 +905,12 @@ function emitWhereLine(mutates u CodeUnit)
 	u.asm.movImm(rcx, imm: currentProcess)
 	u.asm.load(rdx, base: rsp, disp: faultAddressSlot)
 	u.asm.lea(r8, base: rsp, disp: faultNameSlot)
-	u.asm.movImm(r9, imm: faultNameBytes)
-	u.asm.callImport(ast.HostImport.k32GetMappedFileNameA)
+	u.asm.movImm(r9, imm: faultNameUnits)
+	u.asm.callImport(ast.HostImport.k32GetMappedFileNameW)
 	u.asm.storeWord32(rsp, disp: faultFifthArgSlot, src: rax)
 	u.asm.loadWord32(r8, base: rsp, disp: faultFifthArgSlot)
 	u.asm.jumpIfZero(r8, label: unnamed)
+	emitNarrowName(u)
 	u.asm.lea(rdx, base: rsp, disp: faultNameSlot)
 	emitWriteFile(u)
 	u.asm.jmp(named)
@@ -937,6 +931,33 @@ function emitWhereLine(mutates u CodeUnit)
 	u.asm.bind(written)
 end 'emitWhereLine'
 
+// firstWideUnit is the first UTF-16 unit that is not ASCII, and unshownUnit the ? written for it.
+let firstWideUnit = 0x80
+
+let unshownUnit = 0x3F
+
+let wideUnitBytes = 2
+
+// emitNarrowName makes the r8 units at faultNameSlot as many bytes there, a ? for each that is not ASCII, and keeps r8.
+function emitNarrowName(mutates u CodeUnit)
+	let next = u.asm.newLabel()
+	let shown = u.asm.newLabel()
+	u.asm.lea(rdx, base: rsp, disp: faultNameSlot)
+	u.asm.mov(rcx, src: rdx)
+	u.asm.mov(r10, src: r8)
+	u.asm.bind(next)
+	u.asm.loadWord16(r11, base: rdx, disp: 0)
+	u.asm.cmpImm(r11, imm: firstWideUnit)
+	u.asm.jcc(MCond.below, label: shown)
+	u.asm.movImm(r11, imm: unshownUnit)
+	u.asm.bind(shown)
+	u.asm.storeByte(rcx, disp: 0, src: r11)
+	u.asm.addImm(rdx, imm: wideUnitBytes)
+	u.asm.addImm(rcx, imm: 1)
+	u.asm.subImm(r10, imm: 1)
+	u.asm.jumpIfNotZero(r10, label: next)
+end 'emitNarrowName'
+
 // emitDataWrite writes a text of the data to standard error with WriteFile.
 function emitDataWrite(mutates u CodeUnit, text String)
 	u.asm.leaData(rax, dataOffset: u.data.countedTextOffset(text))
@@ -956,7 +977,8 @@ end 'emitCopyText'
 // first (rt.exitClaim), so that no other failure's line and no exit of main's comes between, then the panic line whose opening rax
 // holds and the faulting address, then the listing of the green threads from the fault's registers and the end (rt.fatalEnd). A
 // thread with no context yet has no runtime to run the door's code, nor a monitor to wait out: it writes the line and ends the
-// process at once with the door's code. The door's gate comes first (emitFatalDoorGate), and whereLine writes the where line after
+// process at once with the door's code, and so does one that faults once the program's ending has begun (g.fatalBegun, which
+// endFatally sets before it lists and names a call), since the ending may be what failed. The door's gate comes first (emitFatalDoorGate), and whereLine writes the where line after
 // the line (emitWhereLine).
 function emitFaultExit(mutates u CodeUnit, system ast.TargetSystem, whereLine bool)
 	let unclaimed = u.asm.newLabel()
@@ -973,11 +995,12 @@ function emitFaultExit(mutates u CodeUnit, system ast.TargetSystem, whereLine bo
 	if whereLine then emitWhereLine(u)
 	u.asm.load(r11, base: rsp, disp: faultContextSlot)
 	u.asm.jumpIfZero(r11, label: alone)
+	u.asm.loadSymbol(r11, symbol: ir.rtSymbol(ir.Rt.rtFatalBegun))
+	u.asm.jumpIfNotZero(r11, label: alone)
 	u.asm.load(argWord(), base: rsp, disp: faultRegistersSlot)
 	u.asm.callSymbol(ir.rtSymbol(ir.Rt.rtFatalEnd))
 	u.asm.bind(alone)
-	u.asm.movImm(x64SystemArg(system, index: 0), imm: fatalExitCode)
-	emitExit(u, system: system)
+	emitEndAtOnce(u, system: system)
 end 'emitFaultExit'
 
 // emitFaultReport writes the panic line whose opening rax holds, counted, and the fault line's tail after it to standard

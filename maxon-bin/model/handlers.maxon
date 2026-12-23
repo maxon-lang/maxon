@@ -282,28 +282,27 @@ function faultOf(mutates m Machine, signal Count, info Count, signalContext Coun
 	return target.Fault.stackOverflow if target.isStackOverflow(address, stackPointer: sp, guards: guards) else target.Fault.accessViolation
 end 'faultOf'
 
-// fatalDoorGate takes g.faultThread for the running thread where no thread has it, and lets the caught signals through for it;
-// where the running thread has it already, the fault is one in the door, and it writes the last-chance line and ends the process,
-// and is false.
+// fatalDoorGate counts the fault among the running thread's, in its context or in g.contextlessFaults, and lets the caught signals
+// through at its first; a later one is in the door, and ends the process, the second with the last-chance line, and is false.
 function fatalDoorGate(mutates m Machine, frame Count) returns bool
-	let tid = m.syscall(linuxSysGettid, args: Words.create(0)).unwrap()
-	let slot = m.resolve(ir.rtSymbol(ir.Rt.rtFaultThread))
-	let holder = m.loadWord(slot)
-	if holder == tid 'inside'
-		lastChance(m, frame: frame)
+	let context = m.threadContext()
+	let slot = ir.wrapAdd(context, b: contextDyingOffset) if context != 0 else m.resolve(ir.rtSymbol(ir.Rt.rtContextlessFaults))
+	let before = m.loadWord(slot)
+	m.storeWord(slot, value: ir.wrapAdd(before, b: 1))
+	if before != 0 'inside'
+		if before == backend.firstDoorFault as Count then lastChanceLine(m, frame: frame)
+		_ = m.syscall(linuxSysExitGroup, args: [fatalExitCode] as Words)
 		return false
 	end 'inside'
-	if holder != 0 then return true
-	m.storeWord(slot, value: tid)
 	let set = ir.wrapAdd(frame, b: backend.faultDigitsSlot)
 	m.storeWord(set, value: ir.bitsOfWord(backend.caughtSignalSet(ast.TargetSystem.linux) as ir.Word))
 	_ = m.syscall(linuxSysRtSigprocmask, args: [linuxSigUnblock, set, 0, linuxSignalMaskBytes] as Words)
 	return true
 end 'fatalDoorGate'
 
-// lastChance writes `fatal error: signal 0x<number> during the fatal path at rip=0x<address> diag_base=0x<code start>`, counted
-// in the frame's room (backend.RoomLine), and ends the process with the door's code.
-function lastChance(mutates m Machine, frame Count)
+// lastChanceLine writes `fatal error: signal 0x<number> during the fatal path at rip=0x<address> diag_base=0x<code start>`, counted
+// in the frame's room (backend.RoomLine).
+function lastChanceLine(mutates m Machine, frame Count)
 	let line = backend.RoomLine.layout(ast.TargetSystem.linux, closing: backend.insideClosing())
 	copyText(m, text: backend.codeOpening(ast.TargetSystem.linux), at: ir.wrapAdd(frame, b: line.textAt))
 	let code = m.loadWord(ir.wrapAdd(frame, b: backend.faultCodeSlot))
@@ -312,17 +311,17 @@ function lastChance(mutates m Machine, frame Count)
 	let room = ir.wrapAdd(frame, b: backend.faultRoomSlot)
 	m.storeWord(room, value: ir.bitsOfWord(line.length as ir.Word))
 	writeLine(m, frame: frame, opening: room)
-	_ = m.syscall(linuxSysExitGroup, args: [fatalExitCode] as Words)
-end 'lastChance'
+end 'lastChanceLine'
 
 // faultReport writes the line, and ends through rt.fatalEnd with the fault's registers, or ends the process where the thread
-// has no context.
+// has no context or the program's ending has begun.
 function faultReport(mutates m Machine, start Count)
 	let frame = m.thread.regs.sp()
 	let opening = m.loadWord(ir.wrapAdd(frame, b: backend.faultOpeningSlot))
 	writeLine(m, frame: frame, opening: opening)
 	if m.halted() then return
-	if m.loadWord(ir.wrapAdd(frame, b: backend.faultContextSlot)) == 0 'alone'
+	let begun = m.resolve(ir.rtSymbol(ir.Rt.rtFatalBegun))
+	if m.loadWord(ir.wrapAdd(frame, b: backend.faultContextSlot)) == 0 or m.loadWord(begun) != 0 'alone'
 		_ = m.syscall(linuxSysExitGroup, args: [fatalExitCode] as Words)
 		return
 	end 'alone'

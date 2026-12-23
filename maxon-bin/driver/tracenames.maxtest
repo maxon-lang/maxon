@@ -226,10 +226,25 @@ end 'each green thread that lists calls is named after every list'
 // dumpedSource is a test of the runtime that asks for its own dump.
 let dumpedSource = "function main() returns ExitCode\n\tsleepMs(0)\n\tif not askDump(osProcessId()) then panic(\"no dump asked\")\n\twhile true 'dumped'\n\t\tfreezeWait()\n\tend 'dumped'\n\treturn 1\nend 'main'\n"
 
-test 'a dump names its threads before its footer'
+let dumpEnding = "maxon: SIGQUIT: end of runtime state\n"
+
+test 'a dump names the calls of the thread its signal stopped before its footer'
+	// On Windows the monitor writes the dump, and no signal stops the thread that asks.
+	if hostTarget().system == ast.TargetSystem.windows then return
 	let program = NamingProgram.ofRuntime("dump", source: dumpedSource)
-	_ = requireCallsNamed(program, stderr: program.stderr("a dump"), what: "a dump", rest: "maxon: SIGQUIT: end of runtime state\n")
+	_ = requireCallsNamed(program, stderr: program.stderr("a dump"), what: "a dump", rest: dumpEnding)
 	program.ended()
+end 'a dump names the calls of the thread its signal stopped before its footer'
+
+// parkedDumpSource is a test of the runtime whose dump is asked for once main has parked, by a green thread that then runs on: a
+// thread that parks after the ask may still run at the freeze.
+let parkedDumpSource = "function main() returns ExitCode\n\tsleepMs(0)\n\tlet asker = greenSpawn(__Raw.codeAddress(\"asks\"))\n\tgreenSetArgument(asker, index: 0, value: __Raw.loadWord(__Raw.threadContext(), offset: contextGreenOffset))\n\tgreenReady(asker)\n\tsleepMs(3600000)\n\treturn 1\nend 'main'\n\nfunction asks(g Count) returns Count\n\tlet waits = greenArgument(g, index: 0)\n\twhile __Raw.loadAcquire(waits, offset: greenStatusOffset) != greenWaiting 'parks'\n\t\tsleepMs(1)\n\tend 'parks'\n\tif not askDump(osProcessId()) then panic(\"no dump asked\")\n\twhile true 'dumped'\n\t\tfreezeWait()\n\tend 'dumped'\n\treturn 0\nend 'asks'\n"
+
+test 'a dump names its threads before its footer'
+	let program = NamingProgram.ofRuntime("parked", source: parkedDumpSource)
+	let names = requireCallsNamed(program, stderr: program.stderr("a dump of a parked thread"), what: "a dump of a parked thread", rest: dumpEnding)
+	program.ended()
+	requireInOrder(names, parts: [" ns ago or less:\n", "::main at ", "parked.maxon:6:2\n"], what: "the names of a parked thread")
 end 'a dump names its threads before its footer'
 
 // framedReturn is a test of the runtime that faults in a function which has made its frame and saved a register that holds an
@@ -619,6 +634,19 @@ test 'a fault while the calls are named after a real fault ends the program with
 	end 'programs'
 end 'a fault while the calls are named after a real fault ends the program with 2'
 
+// doorFaultsSource is a test of the runtime that faults on a thread whose fault handler has counted faults in the fatal door already.
+function doorFaultsSource(counted Count) returns String
+	return "function main() returns ExitCode\n\tlet context = __Raw.threadContext()\n\t__Raw.storeWord(context, offset: contextDyingOffset, value: {counted})\n\tlet nowhere = __Raw.wrappingSub(__Raw.loadWord(context, offset: contextDyingOffset), right: {counted})\n\treturn 0 if __Raw.loadWord(nowhere, offset: 0) == 0 else 1\nend 'main'\n"
+end 'doorFaultsSource'
+
+test 'a fault inside the fatal door writes one line, and a fault of that line none'
+	expectOneLine(probeRun("door-second", source: doorFaultsSource(1), sanitizes: false, options: ""), exit: backend.fatalExitCode, start: "fatal error: ")
+	let program = NamingProgram.ofRuntime("door-third", source: doorFaultsSource(2))
+	let stderr = program.stderr("a fault of the last-chance line")
+	program.ended()
+	table.assertEqStr(stderr, expected: "", label: "what a fault of the last-chance line writes")
+end 'a fault inside the fatal door writes one line, and a fault of that line none'
+
 // brokenHeapSource is a test of the runtime for Windows that writes over the header of the process's own heap, which the open of a
 // file may use, and panics.
 let brokenHeapSource = "function main() returns ExitCode\n\tlet heap = __Raw.callImport0(\"GetProcessHeap\")\n\tfor word in 0 upto 64 'words'\n\t\t__Raw.storeWord(heap, offset: frameWordsBytes(word), value: 0x4141414141414141)\n\tend 'words'\n\tpanic(\"the heap is broken\")\nend 'main'\n"
@@ -629,6 +657,10 @@ test 'a panic with a broken process heap ends with 2'
 	let stderr = program.stderr("a panic with a broken process heap")
 	program.ended()
 	requireInOrder(stderr, parts: [": the heap is broken\nstack trace, build ", "\nmain thread: 0x"], what: "a panic with a broken process heap")
+	// The naming may do without the heap; where it faults, the fault's report is whole and the last.
+	let faults = stderr.split("fatal error: ")
+	if faults.count() > 2 then panic("trace names: a panic with a broken process heap writes {faults.count()} parts, not a panic and at most one fault: {stderr}")
+	if faults.count() == 2 and (not faults.get(1).contains("\nmodule=") or not stderr.endsWith(" thread=system\n")) then panic("trace names: the fault of a broken process heap is not whole: {stderr}")
 end 'a panic with a broken process heap ends with 2'
 
 test 'a program built with --sanitize, --coverage or --heap-profile names its calls and writes its files'

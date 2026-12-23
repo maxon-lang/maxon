@@ -31,7 +31,6 @@ enum Arm64StubCall
 	stubSignalStack
 	stubSignalAction
 	stubSignalMask
-	stubThreadId
 end 'Arm64StubCall'
 
 // emitArm64StubCall makes a call of the system with the words in x0 to x5; its result is in x0.
@@ -63,7 +62,6 @@ function arm64LinuxStubNumber(call Arm64StubCall) returns FullRangeInt
 		stubSignalStack gives arm64LinuxSysSigaltstack
 		stubSignalAction gives arm64LinuxSysRtSigaction
 		stubSignalMask gives arm64LinuxSysRtSigprocmask
-		stubThreadId gives arm64LinuxSysGettid
 	end 'call'
 end 'arm64LinuxStubNumber'
 
@@ -480,6 +478,8 @@ function emitArm64FaultExit(mutates u CodeUnit, system ast.TargetSystem, line ta
 	let alone = u.asm.newLabel()
 	u.asm.arm64Load(stubFourth, base: target.Arm64Register.sp, disp: faultContextSlot)
 	u.asm.arm64BranchIfZero(stubFourth, label: alone)
+	u.asm.arm64LoadSymbol(stubFourth, symbol: ir.rtSymbol(ir.Rt.rtFatalBegun))
+	u.asm.arm64BranchIfNotZero(stubFourth, label: alone)
 	emitArm64CallWithStackWord(u, entry: ir.Rt.rtFatalEnd, disp: faultRegistersSlot)
 	u.asm.bind(alone)
 	u.asm.arm64MovImm(arm64StubArg(0), value: fatalExitCode)
@@ -505,29 +505,34 @@ function emitArm64FaultReport(mutates u CodeUnit, system ast.TargetSystem, line 
 	emitArm64StderrWrite(u, system: system)
 end 'emitArm64FaultReport'
 
-// emitArm64FatalDoorGate is x64's emitFatalDoorGate: the running thread's id (pthread_self on macOS, Go's m.procid there) taken
-// into rt.faultThread by a compare-and-swap, the caught signals let through on the thread that took it, and the last-chance
-// path for a fault on the thread that holds it.
+// emitArm64FatalDoorGate is x64's emitFatalDoorGate: the fault counted among the running thread's, the caught signals let through at
+// its first, and the last-chance path for a later one.
 function emitArm64FatalDoorGate(mutates u CodeUnit, system ast.TargetSystem)
-	let inside = u.asm.newLabel()
+	let contextless = u.asm.newLabel()
+	let counted = u.asm.newLabel()
 	let first = u.asm.newLabel()
-	let thread = stubThird
-	// casal compares with x0 and leaves the word it found there.
-	let found = target.Arm64Register.x0
-	emitArm64StubCall(u, system: system, call: Arm64StubCall.stubThreadId)
-	u.asm.arm64Mov(thread, src: arm64LinuxSyscallResult)
-	u.asm.arm64LoadSymbol(stubTemp, symbol: ir.rtSymbol(ir.Rt.rtFaultThread))
-	u.asm.arm64Cmp(thread, right: stubTemp)
-	u.asm.arm64BranchIf(MCond.equal, label: inside)
-	u.asm.arm64MovImm(found, value: 0)
-	u.asm.arm64Address(stubTemp, symbol: ir.rtSymbol(ir.Rt.rtFaultThread))
-	encodeArm64CasalX0(u.asm.code, src: thread, base: stubTemp)
-	u.asm.arm64BranchIfNotZero(found, label: first)
-	emitArm64UnblockFaults(u, system: system)
-	u.asm.arm64Jump(first)
-	u.asm.bind(inside)
-	emitArm64LastChance(u, system: system)
+	let ending = u.asm.newLabel()
+	let faults = stubSecond
+	let before = stubThird
+	emitArm64LoadContext(u, system: system, dst: faults)
+	u.asm.arm64BranchIfZero(faults, label: contextless)
+	u.asm.arm64AddImm(faults, src: faults, value: contextDyingOffset)
+	u.asm.arm64Jump(counted)
+	u.asm.bind(contextless)
+	u.asm.arm64Address(faults, symbol: ir.rtSymbol(ir.Rt.rtContextlessFaults))
+	u.asm.bind(counted)
+	u.asm.arm64Load(before, base: faults, disp: 0)
+	u.asm.arm64AddImm(stubFourth, src: before, value: 1)
+	u.asm.arm64Store(faults, disp: 0, src: stubFourth)
+	u.asm.arm64BranchIfZero(before, label: first)
+	u.asm.arm64CmpImm(before, value: firstDoorFault)
+	u.asm.arm64BranchIf(MCond.notEqual, label: ending)
+	emitArm64LastChanceLine(u, system: system)
+	u.asm.bind(ending)
+	u.asm.arm64MovImm(arm64StubArg(0), value: fatalExitCode)
+	emitArm64Exit(u, system: system)
 	u.asm.bind(first)
+	emitArm64UnblockFaults(u, system: system)
 end 'emitArm64FatalDoorGate'
 
 // emitArm64UnblockFaults is x64's emitUnblockFaults: rt_sigprocmask on Linux, pthread_sigmask on macOS, whose sigset_t is the
@@ -538,9 +543,8 @@ function emitArm64UnblockFaults(mutates u CodeUnit, system ast.TargetSystem)
 	emitArm64SignalCall(u, system: system, call: Arm64StubCall.stubSignalMask, first: Arm64SignalLayout.of(system).unblock, record: imm32Of(faultDigitsSlot))
 end 'emitArm64UnblockFaults'
 
-// emitArm64LastChance is x64's emitLastChance: the last-chance line built in the handler's room (RoomLine), then the exit with
-// the door's code.
-function emitArm64LastChance(mutates u CodeUnit, system ast.TargetSystem)
+// emitArm64LastChanceLine writes the last-chance line, built in the handler's room as x64's emitRoomLine does (RoomLine).
+function emitArm64LastChanceLine(mutates u CodeUnit, system ast.TargetSystem)
 	let closing = insideClosing()
 	let line = RoomLine.layout(system, closing: closing)
 	emitArm64CopyText(u, text: codeOpening(system), at: line.textAt)
@@ -550,9 +554,7 @@ function emitArm64LastChance(mutates u CodeUnit, system ast.TargetSystem)
 	u.asm.arm64Store(target.Arm64Register.sp, disp: faultRoomSlot, src: stubTemp)
 	u.asm.arm64AddImm(stubSecond, src: target.Arm64Register.sp, value: faultRoomSlot)
 	emitArm64FaultReport(u, system: system, line: stubSecond)
-	u.asm.arm64MovImm(arm64StubArg(0), value: fatalExitCode)
-	emitArm64Exit(u, system: system)
-end 'emitArm64LastChance'
+end 'emitArm64LastChanceLine'
 
 // emitArm64CopyText copies the bytes of a text of the data into the handler's frame from at, with x10 and x12, as x64's
 // emitCopyText does.
