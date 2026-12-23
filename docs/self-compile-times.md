@@ -1324,6 +1324,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-23 03:45:28 | 15625e11 | A cached build sees a message start or stop deferring its reply | 366837 | 6445 | 7209 | 7332 | 16652580 | 1485.0 | 1547.3 | eric-pc x64-windows | C2 +13.2% since a255eb91, Cached +26.6% since a255eb91, Lint +11.1% since 110dad17 | 4759 | 90231 | 1.0 | 2.5 | 0.8 | 17694 | — |
 | 2026-12-23 04:00:34 | d7ec39e3 | A service's message union is made from its messages, not read as a union that the source wrote | 366851 | 6284 | 7116 | 7150 | 16652516 | 1493.6 | 1556.9 | eric-pc x64-windows | C2 +10.4% since a255eb91, Cached +26.8% since a255eb91, Peak MB +2.3% since 9fc50c13, Lint +8.2% since 110dad17 | 4768 | 90231 | 1.1 | 1.2 | 0.5 | 17229 | — |
 | 2026-12-23 04:15:09 | 369950d6 | Distinguish equally named types in diagnostic pairs | 366943 | 6318 | 7148 | 7069 | 16652388 | 1495.2 | 1557.4 | eric-pc x64-windows | C2 +9.2% since a255eb91, Cached +26.8% since a255eb91, Peak MB +2.4% since 9fc50c13, Lint +6.7% since 110dad17 | 4766 | 90231 | 2.6 | 1.0 | 0.3 | 16991 | — |
+| 2026-12-23 04:19:10 | c069ddf6 | The test of an unreleased compiler's breaking changes holds for any number of releases | 366943 | 6285 | 7131 | 7097 | 16652388 | 1499.6 | 1562.8 | eric-pc x64-windows | C2 +9.6% since a255eb91, Cached +26.8% since a255eb91, Peak MB +2.7% since 9fc50c13, Lint +8.9% since 110dad17 | 4766 | 90231 | 0.9 | 0.6 | 0.5 | 17345 | — |
 
 ## Accepted rises
 
@@ -1819,6 +1820,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-23 03:45:28 | 15625e11 | eric-pc x64-windows | 6 | 81333280 | 11856.2 | 14421 | 1252.3 | 2.022 | 2.27 | 1.95 | — | 59714341 | 2.027 |
 | 2026-12-23 04:00:34 | d7ec39e3 | eric-pc x64-windows | 6 | 81333274 | 11856.2 | 14125 | 1248.3 | 2.022 | 2.29 | 1.94 | — | 59714335 | 2.027 |
 | 2026-12-23 04:15:09 | 369950d6 | eric-pc x64-windows | 6 | 81333542 | 11856.2 | 14109 | 1245.9 | 2.022 | 2.22 | 1.93 | — | 59714603 | 2.027 |
+| 2026-12-23 04:19:10 | c069ddf6 | eric-pc x64-windows | 6 | 81333542 | 11856.2 | 14156 | 1243.7 | 2.022 | 2.29 | 1.94 | — | 59714603 | 2.027 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
