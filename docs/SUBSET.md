@@ -535,21 +535,25 @@ end 'sums'
 - `maxon fix` covers an operation that can fail where no `try` covers it with a `try` that passes the failure to the
   caller where the function throws that failure's error itself, as the program would write, and otherwise with one that
   panics (`otherwise panic("out of range")`), a failure the program did not expect.
-- A failure leaves what it interrupts, as a jump out of it would: the temporaries of the statement and the locals of
-  the blocks it leaves are dropped, and so are the values computed for a call, a record or a union that never runs
-  (`ir.Lowerer.pending`). A handler's `throw` that a `try` around it in the same expression catches leaves that expression
-  running, so what was computed before that `try` is still taken. The ownership pass follows each failure to its handler, so a value moved before a failure may
-  be gone in the handler (`E3102`), and a value that cannot be dropped may not be in flight where something can fail
-  (`E3919`). A handler runs where its expression failed, so what that expression would have given is not in flight there,
+- A failure leaves behind only what lies between it and where it is caught: the temporaries and locals made there are
+  dropped, and so are the values computed there for a call, a record or a union that never runs (`ir.Lowerer.pending`).
+  Where the `try` that takes the failure goes on with its statement or after it, `otherwise <value>`,
+  `otherwise ignore`, the handler of a `try` block and `if try`, what was computed before that `try` began is still
+  taken. So it is where an `otherwise throw` fails such a `try` around it in the same expression. Any other failure, one
+  that leaves the function or one whose `otherwise` returns, breaks, continues, panics or runs a block, is held to drop
+  every value computed for what has not run, a block that only throws to such a `try` included. The ownership pass follows each failure to where it lands, so a value moved
+  before a failure may be gone in the handler (`E3102`), and a value that cannot be dropped may not be one the failure
+  drops (`E3919`, `OwnCatch.flight`): in `take(Token.make(), n: try risky() otherwise 0)` the token is still taken.
+  A handler runs where its expression failed, so what that expression would have given is not in flight there,
   and the arms of a `match consumes` take its subject apart, so the subject is not in flight in them: the handler of
   `let b = try open(2) otherwise ...` may end an `a` opened before it with a destructor that can fail.
   In a `test`'s body, a failure that no handler catches, a bare call's, a `try`'s or a `throw`'s, ends the test and
   asks nothing of what it leaves, no `E3919`, `E3212` or `E3213`, nor of what its error borrows, no `E3927`, since a failed
-  test is the last that its process runs. In the body of a `parallel` loop a failure ends its iteration, and the ones
+  test is the last that its process runs; an `otherwise throw` is held to `E3919` for a value in flight all the same. In the body of a `parallel` loop a failure ends its iteration, and the ones
   below it run on: what the iteration began is checked as in a function, for a bare call, a `try` and a `throw` alike,
-  and what the test began before the loop is asked nothing. A `try`'s or a `throw`'s error there is also held to `E3927`
-  as in a function (`check.enterParallel`), and the error of any failure that no handler catches must be `Droppable`
-  (`E3919` at the loop, `check.requireLoopError`; see "The parallel loop").
+  and what the test began before the loop is asked nothing. The iteration drops the error of a failure that no handler
+  catches before its locals end, so that error may borrow them, and it must be `Droppable` (`E3919` at the loop,
+  `check.requireLoopError`; see "The parallel loop").
 
 **Guards.** The range analysis (`maxon-bin/check/ranges*.maxon`, with `spans.maxon` and `accumulators.maxon`) proves most operations safe, and those need no `try` and
 compile to no check at all: lowering emits only the checks it leaves (`ArithInfo.fails`). It is one walk over each function,
@@ -921,8 +925,8 @@ type-parameter type has one owner; every other access is a borrow that cannot ou
   `continue`. A loop that ends by itself ends where `advance` failed, ahead of the next `current`. A `for mutates` or a
   parallel loop changes an element where the body changes the variable, through the array that the variable's element
   lies in, and what an iteration of a parallel loop leaves stale is stale at the top of every iteration. A move into an
-  argument waits for its call as any change does, but a failure before the call drops the value in flight, so what it lent is
-  stale where the failure goes (`check.withFlightEnded`); the subject of a `match consumes` is taken before its arms. Each place lent must outlive the statement: one made there, such as `name().trim()`, is `E3927`, fixed the
+  argument waits for its call as any change does, but a failure that goes past the value in flight leaves what it lent
+  stale where it goes, and any handler that leaves its `try` counts as one that does (`check.withFlightEnded`); the subject of a `match consumes` is taken before its arms. Each place lent must outlive the statement: one made there, such as `name().trim()`, is `E3927`, fixed the
   same way; a literal and a constant outlive it. A result lent from such a `let` lies in what the `let` holds, so it holds
   that in its place (`check.boundPaths`).
 - **A try over a call that lends a place (a managed one or a view, `ast.lendsPlace`), with a value on a failure, lends one
@@ -1628,7 +1632,7 @@ end 'main'
   it, so the `otherwise` of `try x as Square otherwise ...` may read it, move it (put it back where it came from) or let it
   die at the end of its scope, and a `try x as Square` that passes the failure on drops it as the failure leaves; after
   the statement, on the path where the cast succeeded, `x` is moved. A cast of any other operand, a call's result or a
-  field, drops the interface value where the cast fails, as any value in flight is dropped where an operation fails.
+  field, drops the interface value where the cast fails, as any value in flight that a failure goes past is dropped.
 - **Built-in methods.** A table has no code to call for a built-in method, so a value whose requirement a built-in meets
   (an Array's `get`) is put in no interface value (`E9000`): call it on the value, or through a bound of a type parameter.
 - **Which interfaces.** One whose requirement names `Self`, or is static, is a bound and nothing else (`E3905`, in the

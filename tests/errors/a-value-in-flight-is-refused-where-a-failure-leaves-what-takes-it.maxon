@@ -1,0 +1,69 @@
+// A failure that goes past what takes a value made for it drops that value: a handler that leaves the statement does, a
+// throw with no try around it does, and so does a throw to a try that began after the value was made.
+typealias Count = int(0 to 1000)
+
+enum Boom implements Error
+	bang
+end 'Boom'
+
+type Token
+	var id as Count
+
+	static function make() returns Self
+		return Self{id: 1}
+	end 'make'
+
+	function end(destructs self)
+		print("ended {self.id}\n")
+	end 'end'
+end 'Token'
+
+function risky(fail bool) returns Count throws Boom
+	if fail then throw Boom.bang
+	return 7
+end 'risky'
+
+function take(consumes t Token, n Count)
+	print("{n}\n")
+	t.end()
+end 'take'
+
+function number(consumes t Token, n Count) returns Count
+	t.end()
+	return n
+end 'number'
+
+function continues()
+	for i in 0 upto 2 'each'
+		take(Token.make(), n: try risky(i == 1) otherwise continue 'each')
+	end 'each'
+end 'continues'
+
+function panics()
+	take(Token.make(), n: try risky(true) otherwise panic("risky"))
+end 'panics'
+
+function handles()
+	take(Token.make(), n: try risky(true) otherwise (e) 'failed'
+		print("{e}\n")
+		return
+	end 'failed')
+end 'handles'
+
+function throwsToTheCaller() throws Boom
+	take(Token.make(), n: try risky(true) otherwise throw Boom.bang)
+end 'throwsToTheCaller'
+
+function throwsToATryBegunAfterTheValue()
+	take(Token.make(), n: try number(Token.make(), n: try risky(true) otherwise throw Boom.bang) otherwise 0)
+end 'throwsToATryBegunAfterTheValue'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+
+// expect-error: E3919 at 38:14 containing a failure at line 38
+// expect-error: E3919 at 43:13 containing a failure at line 43
+// expect-error: E3919 at 47:13 containing a failure at line 47
+// expect-error: E3919 at 54:13 containing a failure at line 54
+// expect-error: E3919 at 58:41 containing a failure at line 58

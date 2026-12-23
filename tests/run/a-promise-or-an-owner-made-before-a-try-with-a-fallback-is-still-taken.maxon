@@ -1,0 +1,110 @@
+//> took 0
+//> fin 1
+//> took 7
+//> fin 2
+//> took 0
+//> fin 3
+//> worker 4 works
+//> ended 4 after 0
+//> worker 5 works
+//> ended 5 after 7
+//> worker 6 works
+//> ended 6 after 0
+//> took 0
+//> ended 7
+//> took 0
+//> fin 8
+// A promise and the owner of a service are never dropped. One made before a try for what takes them both is still taken
+// where the try's failure lands on a fallback.
+typealias Count = int(0 to 1000)
+
+enum Boom implements Error
+	bang
+end 'Boom'
+
+type Resp
+	var code as Count
+
+	static function create(code Count) returns Self
+		return Self{code: code}
+	end 'create'
+
+	function fin(destructs self)
+		print("fin {self.code}\n")
+	end 'fin'
+end 'Resp'
+
+type Token
+	var id as Count
+
+	static function make(id Count) returns Self
+		return Self{id: id}
+	end 'make'
+
+	function end(destructs self)
+		print("ended {self.id}\n")
+	end 'end'
+end 'Token'
+
+typealias PendingResp = Promise with Resp
+
+service Worker
+	var id as Count
+
+	static function create(id Count) returns Self
+		return Self{id: id}
+	end 'create'
+
+	export function work()
+		print("worker {self.id} works\n")
+	end 'work'
+end 'Worker'
+
+function make(code Count) returns Resp
+	return Resp.create(code)
+end 'make'
+
+function risky(fail bool) returns Count throws Boom
+	if fail then throw Boom.bang
+	return 7
+end 'risky'
+
+function later(fail bool) returns Count throws Boom
+	sleep(1)
+	return try risky(fail)
+end 'later'
+
+function take(consumes pending PendingResp, n Count)
+	print("took {n}\n")
+	(await pending).fin()
+end 'take'
+
+function takeToken(consumes t Token, n Count)
+	print("took {n}\n")
+	t.end()
+end 'takeToken'
+
+function release(consumes worker Worker.owner, id Count, n Count)
+	try worker.work() otherwise ignore
+	worker.handle.shutdown()
+	worker.wait()
+	print("ended {id} after {n}\n")
+end 'release'
+
+function main() returns ExitCode
+	take(async make(1), n: try risky(true) otherwise 0)
+	take(async make(2), n: try risky(false) otherwise 0)
+	let pending = async make(3)
+	take(pending, n: try risky(true) otherwise 0)
+	release(spawn Worker.create(4), id: 4, n: try risky(true) otherwise 0)
+	release(spawn Worker.create(5), id: 5, n: try risky(false) otherwise 0)
+	let worker = spawn Worker.create(6)
+	release(worker, id: 6, n: try risky(true) otherwise 0)
+	let failing = async later(true)
+	takeToken(Token.make(7), n: try await failing otherwise 0)
+	let also = async later(true)
+	take(async make(8), n: try await also otherwise 0)
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

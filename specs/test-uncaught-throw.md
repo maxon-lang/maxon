@@ -1961,7 +1961,9 @@ error E3919: specs/test-uncaught-throw/error.an-iteration-of-a-test-s-parallel-l
 error E3919: specs/test-uncaught-throw/error.an-iteration-of-a-test-s-parallel-loop-ends-what-its-try-and-throw-leave.maxon:34:18: 't' still holds its value where this can fail, and a failure leaves its scope, which drops it, but 'Token' cannot be dropped ('Token' has a destructor); a 'Token' is ended only by calling one of its destructors; remove them if its values may be copied and dropped, or end it with one of its destructors or move it on
 ```
 
-<!-- test: error.a-throw-in-a-test-s-parallel-loop-borrows-nothing-of-its-iteration -->
+<!-- test: a-test-s-parallel-loop-may-fail-with-an-error-that-borrows-what-its-iteration-declares -->
+An iteration drops the error it fails with before its locals end, so the error of a `throw` or a `try`, as of a bare call,
+may borrow one of them.
 ```maxon
 // --- file: suite.maxtest
 typealias Integer = int(i64.min to i64.max)
@@ -1977,6 +1979,11 @@ function walk(items Ints) returns Walk
 	return try items.createIterator() otherwise panic("it")
 end 'walk'
 
+function check(items Ints, i Integer) returns Integer throws Bad
+	if i > 2 then throw Bad.held(walk(items))
+	return i
+end 'check'
+
 test 'parallel throw borrows an iteration local'
 	parallel i in 0 upto 8 'each'
 		let items = [7, 8] as Ints
@@ -1984,13 +1991,61 @@ test 'parallel throw borrows an iteration local'
 	end 'each'
 end 'parallel throw borrows an iteration local'
 
+test 'parallel try borrows an iteration local'
+	parallel i in 0 upto 8 'each'
+		let items = [7, 8] as Ints
+		let n = try check(items, i: i)
+		print("{n}\n")
+	end 'each'
+end 'parallel try borrows an iteration local'
+
+// --- file: main.maxon
+function main() returns ExitCode
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+
+<!-- test: error.a-handler-in-a-test-s-parallel-loop-names-no-error-that-borrows-what-its-try-declares -->
+The handler reads the error once the locals of its `try` block have ended, in a loop of a test as in any function.
+```maxon
+// --- file: suite.maxtest
+typealias Integer = int(i64.min to i64.max)
+typealias Ints = Array with Integer
+typealias Walk = ArrayIterator with Integer
+
+union Bad implements Error
+	plain
+	held(w Walk)
+end 'Bad'
+
+function walk(items Ints) returns Walk
+	return try items.createIterator() otherwise panic("it")
+end 'walk'
+
+test 'a named handler in a parallel loop'
+	parallel i in 0 upto 8 'each'
+		try 'body'
+			let items = [7, 8] as Ints
+			if i > 2 then throw Bad.held(walk(items))
+		end 'body' otherwise (e) 'failed'
+			match e 'error'
+				plain then print("plain\n")
+				held(w) then print("{w.current()}\n")
+			end 'error'
+		end 'failed'
+	end 'each'
+end 'a named handler in a parallel loop'
+
 // --- file: main.maxon
 function main() returns ExitCode
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3927: specs/test-uncaught-throw/error.a-throw-in-a-test-s-parallel-loop-borrows-nothing-of-its-iteration.maxon:19:27: this value borrows 'items', which ends when the function returns, so it cannot be passed on to the caller as an error: it would outlive what it borrows; make it from a parameter the caller lends, or use it where 'items' lives
+error E3927: specs/test-uncaught-throw/error.a-handler-in-a-test-s-parallel-loop-names-no-error-that-borrows-what-its-try-declares.maxon:20:28: the thrown error borrows 'items', which ends before the handler that names the error runs; declare what it borrows before the 'try', handle the failure inside the scope of 'items', or leave the error unnamed where the handler does not read it
 ```
 
 <!-- test: error.a-bare-call-in-a-test-s-parallel-loop-leaves-no-lock-held -->

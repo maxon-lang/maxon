@@ -5433,7 +5433,8 @@ declares is reported as `stdlib.ParseError.invalidFormat`.
   `return`, a scope's end, an overwrite and a failure that a handler catches are checked as in any function.
 - In the body of a `parallel` loop a failure ends its iteration while the ones below it run on, so what the iteration
   began is checked as in any function, for a bare failing call, a `try` and a `throw` alike, and what the test began
-  before the loop may be left. A `try`'s or a `throw`'s error there is also held to **E3927** as in any function.
+  before the loop may be left. The iteration drops the error before its locals end, so the error may borrow what the
+  iteration declares, and it must be one that can be dropped (**E3919**).
 - The rule applies to the test body only. In an ordinary function a throwing call without `try` is still
   **E3057** and a bare `try` on another error type is still **E3059**, and a closure written inside a test
   is an ordinary function.
@@ -6241,8 +6242,8 @@ Output: `35`. The checker proves the body safe from the borrow rules, with no ru
 - What it reads from around it must be able to cross between threads: a promise or an OS handle is **E3963**, and so
   is an array of them walked by the loop. The error of a failure that leaves the body crosses back where a handler
   that names it or the function's caller takes it, so one whose type may hold either, or the owner of a service, is **E3963** too: handle it in the
-  body. It may borrow what outlives the loop, as any error may (**E3927**). Under a `try` block whose handler names no error, or in a test, each iteration drops its own error, which may hold
-  a promise. Generic code is checked at each instance.
+  body. It may borrow what outlives the loop, as any error may (**E3927**). Under a `try` block whose handler names no error, or in a test, each iteration drops its own error before its locals
+  end, so that error may borrow them and may hold a promise. Generic code is checked at each instance.
 - The loop throws the error of one iteration and drops those of the others, so an error that leaves the body to such a
   handler or to the caller must be one that can be dropped: one that holds a value with a destructor is **E3919** at the
   loop. End it in the body with a handler of its own, or throw one that can be dropped. An error over a type parameter
@@ -7192,8 +7193,8 @@ A loop changes what it walks where the calls it makes would, and what was lent b
   run beside one another, so a change that one makes counts for every other.
 
 A value moved out of a place takes effect the same way: the arms of a `match consumes` do not read what its subject
-lent. A value moved into an argument, or into an element of a literal, is dropped where a later one fails, so the code
-that handles that failure does not read what it lent either.
+lent. A value moved into an argument, or into an element of a literal, is dropped by a later failure that goes past it, so the
+code that handles that failure does not read what it lent either.
 
 ### Returning a Borrowed Place
 
@@ -7387,6 +7388,13 @@ ended by calling one of its destructors, which moves the receiver in and ends it
 Ending a scope, overwriting it or discarding it without either is **E3919**. A type with destructors is taken apart
 (a field moved out) only inside its own destructors (**E3922**), and is not put in an interface value, which would drop
 it (**E3919**). A destructor is how a type makes sure that something is done, such as a commit or a close.
+
+A value made for something that takes it, an argument or a part of a literal, is dropped by a failure that goes past it
+before the taker runs, which is **E3919** for such a value. A failure goes no further back than the `try` that takes it
+where that `try` gives a fallback value, ignores the failure or is a `try` block with a handler or an `if try`: in
+`take(Token.make(), n: try count() otherwise 0)` the token is still taken. An `otherwise throw` that such a `try` around
+it catches goes no further back than that one. Any other failure counts as one that drops every value waiting to be taken, a
+handler block's too, so compute what can fail first, into a variable.
 
 ```maxon
 typealias Code = int(0 to 999)

@@ -1,0 +1,205 @@
+//> took 0
+//> ended 1
+//> took 7
+//> ended 2
+//> took 0
+//> ended 3
+//> two 9
+//> ended 4
+//> ended 5
+//> text made 6
+//> ended 6
+//> text fallback 7
+//> ended 7
+//> ended 8
+//> ended 9
+//> ended 10
+//> ended 11
+//> closed 0
+//> ended 12
+//> held 0
+//> ended 13
+//> drained
+//> ended 14
+//> ended 15
+//> took 0
+//> ended 16
+//> peeked none
+//> ended 17
+//> took 0
+//> ended 18
+//> digit 3
+//> ended 19
+//> took 0
+//> ended 20
+//> took 100
+//> ended 21
+//> took 2
+//> ended 22
+//> result 130
+//> result 38
+//> result 132
+//> result 40
+// A failure that lands on a fallback drops only what was computed since its try began, so a value that cannot be dropped,
+// made before the try for what takes them both, is still taken.
+typealias Count = int(0 to 1000)
+
+typealias Digit = int(0 to 9)
+
+typealias Tokens = Array with Token
+
+typealias Counts = Array with Count
+
+typealias Words = Array with String
+
+enum Boom implements Error
+	bang
+end 'Boom'
+
+type Token
+	var id as Count
+
+	static function make(id Count) returns Self
+		return Self{id: id}
+	end 'make'
+
+	function end(destructs self)
+		print("ended {self.id}\n")
+	end 'end'
+
+	function endWith(destructs self, n Count)
+		print("took {n}\n")
+		print("ended {self.id}\n")
+	end 'endWith'
+
+	function number(destructs self) returns Count
+		return self.id
+	end 'number'
+end 'Token'
+
+type Box
+	var token as Token
+	var n as Count
+
+	static function hold(consumes token Token, n Count) returns Self
+		return Self{token: token, n: n}
+	end 'hold'
+
+	function close(destructs self)
+		print("closed {self.n}\n")
+		self.token.end()
+	end 'close'
+end 'Box'
+
+union Holder
+	held(token Token, n Count)
+	none
+end 'Holder'
+
+function risky(fail bool) returns Count throws Boom
+	if fail then throw Boom.bang
+	return 7
+end 'risky'
+
+function name(fail bool, id Count) returns String throws Boom
+	if fail then throw Boom.bang
+	return "made {id}"
+end 'name'
+
+function zero() returns Digit
+	return 0
+end 'zero'
+
+function fallbackName(id Count) returns String
+	return "fallback {id}"
+end 'fallbackName'
+
+function token(fail bool, id Count) returns Token throws Boom
+	if fail then throw Boom.bang
+	return Token.make(id)
+end 'token'
+
+function take(consumes t Token, n Count)
+	print("took {n}\n")
+	t.end()
+end 'take'
+
+function takeTwo(consumes a Token, consumes b Token, n Count)
+	print("two {n}\n")
+	a.end()
+	b.end()
+end 'takeTwo'
+
+function takeText(consumes t Token, text String)
+	print("text {text}\n")
+	t.end()
+end 'takeText'
+
+function takeTokens(consumes a Token, consumes b Token)
+	a.end()
+	b.end()
+end 'takeTokens'
+
+function takeDigit(consumes t Token, digit Digit)
+	print("digit {digit}\n")
+	t.end()
+end 'takeDigit'
+
+function peek(consumes t Token, word String)
+	print("peeked {word}\n")
+	t.end()
+end 'peek'
+
+function quiet(consumes t Token, n Count) returns Count
+	return try t.number() + n otherwise panic("small")
+end 'quiet'
+
+function endHeld(consumes t Token, n Count)
+	print("held {n}\n")
+	t.end()
+end 'endHeld'
+
+function unhold(consumes holder Holder)
+	match consumes holder 'holder'
+		held(t, n) then endHeld(t, n: n)
+		none then print("none\n")
+	end 'holder'
+end 'unhold'
+
+function main() returns ExitCode
+	take(Token.make(1), n: try risky(true) otherwise 0)
+	take(Token.make(2), n: try risky(false) otherwise 0)
+	let moved = Token.make(3)
+	take(moved, n: try risky(true) otherwise 0)
+	takeTwo(Token.make(4), b: Token.make(5), n: try risky(true) otherwise 9)
+	takeText(Token.make(6), text: try name(false, id: 6) otherwise fallbackName(6))
+	takeText(Token.make(7), text: try name(true, id: 7) otherwise fallbackName(7))
+	takeTokens(Token.make(8), b: try token(true, id: 0) otherwise Token.make(9))
+	takeTokens(Token.make(10), b: try token(false, id: 11) otherwise Token.make(0))
+	Box.hold(Token.make(12), n: try risky(true) otherwise 0).close()
+	unhold(Holder.held(Token.make(13), n: try risky(true) otherwise 0))
+	var pair = [Token.make(14), try token(true, id: 0) otherwise Token.make(15)] as Tokens
+	print("drained\n")
+	for t in pair.drain() 'pair'
+		t.end()
+	end 'pair'
+	pair.dropEmpty()
+	Token.make(16).endWith(try risky(true) otherwise 0)
+	let words = ["one"] as Words
+	peek(Token.make(17), word: try words.get(9) otherwise "none")
+	take(Token.make(18), n: try 7 / zero() otherwise 0)
+	takeDigit(Token.make(19), digit: try (try risky(true) otherwise 3) as Digit otherwise 0)
+	for i in 0 upto 3 'loop'
+		let n = 0 if i == 0 else 100 if i == 1 else 2
+		take(Token.make(20 + i), n: try risky(true) otherwise n)
+	end 'loop'
+	var results = Counts.filled(4, value: 0)
+	parallel (i, slot) in results.enumerated() 'each'
+		let id = try (try 30 + i otherwise panic("small")) as Count otherwise panic("small")
+		slot = quiet(Token.make(id), n: try risky(i == 0 or i == 2) otherwise 100)
+	end 'each'
+	for result in results 'results'
+		print("result {result}\n")
+	end 'results'
+	return 0
+end 'main'

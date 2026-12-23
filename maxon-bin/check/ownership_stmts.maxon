@@ -530,7 +530,7 @@ function assignStmtOwn(mutates o Ownership, p ast.Project, mutates ms ast.Module
 	let written = ast.assignStmtTarget(ms.tree(), id: st)
 	if ms.tree().kindOf(written) == ast.NodeKind.tryExpr 'try'
 		// `try p.get(k).n = v` passes the target's failure on (check.checkAssign), before anything is written.
-		let added = enterTry(o, p: p, ms: ms, handles: false, start: offsetOfOwn(o, p: p, ms: ms, node: written), binds: 0 as ast.NodeID)
+		let added = enterPassingTry(o, p: p, ms: ms, node: written)
 		let out = assignToOwn(o, p: p, ms: ms, st: st, target: ast.tryExprE(ms.tree(), id: written), s: s)
 		_ = leaveTryCaught(o, added: added)
 		return out
@@ -743,7 +743,8 @@ end 'walkHandler'
 function tryStmtOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, st ast.NodeID, consumes s OwnState) returns OwnState
 	let handles = ast.tryStmtHasOtherwise(ms.tree(), id: st)
 	let body = ast.tryStmtBodyRef(ms.tree(), id: st)
-	if not enterTry(o, p: p, ms: ms, handles: handles, start: offsetOfOwn(o, p: p, ms: ms, node: st), binds: st) then return walk(o, p: p, ms: ms, body: body, s: s)
+	let flight = o.inFlight.count() if handles else 0 as Count
+	if not enterTry(o, p: p, ms: ms, handles: handles, flight: flight, start: offsetOfOwn(o, p: p, ms: ms, node: st), binds: st) then return walk(o, p: p, ms: ms, body: body, s: s)
 	let after = walk(o, p: p, ms: ms, body: body, s: s)
 	let c = leaveTry(o)
 	if not handles then return after
@@ -758,7 +759,7 @@ function ifTryStmtOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleS
 	let name = ast.ifTryStmtName(ms.tree(), id: st).clone()
 	let binds = ast.ifTryStmtBinds(ms.tree(), id: st)
 	let mark = o.inFlight.count()
-	let added = enterTry(o, p: p, ms: ms, handles: true, start: offsetOfOwn(o, p: p, ms: ms, node: st), binds: call)
+	let added = enterTry(o, p: p, ms: ms, handles: true, flight: mark, start: offsetOfOwn(o, p: p, ms: ms, node: st), binds: call)
 	var after = s
 	if binds 'binds'
 		if holdsBorrowOf(o, p: p, ms: ms, t: ownType(o, node: call)) 'borrows'
@@ -786,32 +787,52 @@ function ifTryStmtOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleS
 end 'ifTryStmtOwn'
 
 // enterTry starts the try written at start: one with a handler catches what it covers, and one without passes it to the
-// try around it, or with none around it to the caller. binds is the node that binds the name a handler gives the error, or 0
-// for a try with no handler. It gives whether the try added a catch.
+// try around it, or with none around it to the caller. flight is the handler's (OwnCatch.flight), and binds is the node that
+// binds the name it gives the error, or 0 for a try with no handler. It gives whether the try added a catch.
 // With no catch around it in a test's body, a try with no handler adds none, so its failure is judged as a bare call's:
 // it ends the test, and a failed test is the last that its process runs, so what it leaves need not be ended.
-function enterTry(mutates o Ownership, p ast.Project, ms ast.ModuleState, handles bool, start diag.U32, binds ast.NodeID) returns bool
+function enterTry(mutates o Ownership, p ast.Project, ms ast.ModuleState, handles bool, flight Count, start diag.U32, binds ast.NodeID) returns bool
 	if not handles and not addsPassingCatch(o, p: p, ms: ms) then return false
 	let obliged = o.obliged.count()
 	let names = handles and o.c.typing.nodeLocals.has(binds as Count)
 	let scopes = o.scopes.count()
 	let kind = OwnCatchKind.catchHandled if handles else OwnCatchKind.catchPassedOn
-	o.catches.push(OwnCatch.make(kind, obliged: obliged, start: start, scopes: scopes, names: names, stale: o.stale.count()))
+	o.catches.push(OwnCatch.make(kind, obliged: obliged, flight: flight, start: start, scopes: scopes, names: names, stale: o.stale.count()))
 	return true
 end 'enterTry'
 
-// addsPassingCatch is whether a try or a throw with no handler here adds a catch that passes its error on. Over an
-// iteration's catch it does: a bare call's error is dropped where the call failed, but a try's or a throw's is judged as
-// one that is passed on (E3927).
+// enterPassingTry is enterTry for what node writes with no handler to pass its failure on: a try on a target, or a throw.
+function enterPassingTry(mutates o Ownership, p ast.Project, ms ast.ModuleState, node ast.NodeID) returns bool
+	return enterTry(o, p: p, ms: ms, handles: false, flight: 0 as Count, start: offsetOfOwn(o, p: p, ms: ms, node: node), binds: 0 as ast.NodeID)
+end 'enterPassingTry'
+
+// addsPassingCatch is whether a try or a throw with no handler here adds a catch that passes its error on. Under an
+// iteration's catch it adds none: the iteration drops the error before its locals end, as a bare call's.
 function addsPassingCatch(o Ownership, p ast.Project, ms ast.ModuleState) returns bool
-	if o.catches.isEmpty() then return not inTestBody(o, p: p, ms: ms)
-	return o.catchAt(table.predecessor(o.catches.count())).kind == OwnCatchKind.catchIteration
+	return o.catches.isEmpty() and not inTestBody(o, p: p, ms: ms)
 end 'addsPassingCatch'
 
 // enterTryExpr is enterTry for the try expression e, which does failure where its expression fails.
 function enterTryExpr(mutates o Ownership, p ast.Project, ms ast.ModuleState, e ast.NodeID, failure ast.TryFailure) returns bool
-	return enterTry(o, p: p, ms: ms, handles: failure.handles(), start: offsetOfOwn(o, p: p, ms: ms, node: e), binds: e)
+	return enterTry(o, p: p, ms: ms, handles: failure.handles(), flight: flightLeftBy(o, failure: failure), start: offsetOfOwn(o, p: p, ms: ms, node: e), binds: e)
 end 'enterTryExpr'
+
+// flightLeftBy is OwnCatch.flight of the try about to begin whose expression's failure does what failure says. A throw goes
+// to the catch around the try and drops what that one would. Any other way out counts as one that drops every value, a handler
+// block too, which may leave in several ways.
+function flightLeftBy(o Ownership, failure ast.TryFailure) returns Count
+	return match failure 'failure'
+		ignores or
+		value gives o.inFlight.count()
+		throws gives 0 as Count if o.catches.isEmpty() else o.catchAt(table.predecessor(o.catches.count())).flight
+		passes or
+		panics or
+		handler or
+		returns or
+		breaks or
+		continues gives 0 as Count
+	end 'failure'
+end 'flightLeftBy'
 
 // inTestBody is whether the pass checks a test's body, which a closure written in one is not.
 function inTestBody(o Ownership, p ast.Project, ms ast.ModuleState) returns bool
@@ -826,21 +847,18 @@ end 'leaveTry'
 // leaveTryCaught ends the try of a try expression and gives what its handler starts with: where the try added no catch, a
 // state that no path reaches.
 function leaveTryCaught(mutates o Ownership, added bool) returns OwnCatch
-	if not added then return OwnCatch.make(OwnCatchKind.catchPassedOn, obliged: 0 as Count, start: 0 as diag.U32, scopes: 0 as Count, names: false, stale: 0 as Count)
+	if not added then return OwnCatch.make(OwnCatchKind.catchPassedOn, obliged: 0 as Count, flight: 0 as Count, start: 0 as diag.U32, scopes: 0 as Count, names: false, stale: 0 as Count)
 	return leaveTry(o)
 end 'leaveTryCaught'
 
 // failure is a place where the operation just checked can fail: the state there goes to the innermost try's handler, out
 // of the function, or out of an iteration of a test's parallel loop. Each way the scopes the failure leaves are dropped,
-// and so is what is in flight.
+// and so is what is in flight past the catch's flight.
 function failure(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, s OwnState)
 	if s.dead or o.catches.count() == 0 then return
 	let site = offsetOfOwn(o, p: p, ms: ms, node: e)
 	let innermost = table.predecessor(o.catches.count())
-	// A passing catch over another is one over an iteration's (addsPassingCatch), which says what is left.
-	let onIteration = innermost > 0 and o.catchAt(innermost).kind == OwnCatchKind.catchPassedOn
-	let taker = table.predecessor(innermost) if onIteration else innermost
-	if o.inFlight.count() > o.catchAt(taker).flight 'inFlight'
+	if o.inFlight.count() > o.catchAt(innermost).flight 'inFlight'
 		let e = o.inFlight.get(o.inFlight.count() - 1)
 		if lacksOnlyByOwners(o.c, p: p, ms: ms, t: ownType(o, node: e)) 'owner'
 			ownerDropped(o, p: p, site: offsetOfOwn(o, p: p, ms: ms, node: e), msg: "a failure at line {lineOf(o, p: p, ms: ms, site: site)} would drop this value before what takes it runs, but '{nameOfType(p, ms: ms, t: ownType(o, node: e))}' is or holds the owner of a service, which is never dropped; compute what can fail first, into a variable")
@@ -848,29 +866,29 @@ function failure(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState,
 			failUndroppable(o, p: p, ms: ms, e: e, what: "a failure at line {lineOf(o, p: p, ms: ms, site: site)} would drop this value before what takes it runs", advice: "compute what can fail first, into a variable")
 		end 'linear'
 	end 'inFlight'
-	match o.catchAt(innermost).kind 'error'
+	let kind = o.catchAt(innermost).kind
+	match kind 'error'
 		catchHandled then requireBorrowsStay(o, p: p, ms: ms, e: e, dest: OwnDest.of(OwnDestKind.destCaught), s: s)
 		catchPassedOn then requireBorrowsStay(o, p: p, ms: ms, e: e, dest: OwnDest.of(OwnDestKind.destPassedOn), s: s)
-		// A bare failing call passes no error on: it is dropped where the call failed.
+		// The iteration drops the error before its locals end, so nothing reads what it borrows.
 		catchIteration then break
 	end 'error'
-	let kind = o.catchAt(taker).kind
 	var from = 0 as Count
 	var drains = 0 as Count
 	if kind != OwnCatchKind.catchPassedOn 'within'
-		from = o.catchAt(taker).obliged
-		drains = drainsLeftByFailure(o, catch: taker)
+		from = o.catchAt(innermost).obliged
+		drains = drainsLeftByFailure(o, catch: innermost)
 	end 'within'
 	leaveDrains(o, p: p, ms: ms, from: drains, s: s, site: site)
 	if kind != OwnCatchKind.catchHandled 'outward'
 		requireEnded(o, p: p, ms: ms, from: from, drains: drains, s: s, site: site, kind: OwnDropKind.dropFailure)
 		return
 	end 'outward'
-	let ended = withFlightEnded(o, mark: o.catchAt(taker).stale, s: s.clone())
+	let ended = withFlightEnded(o, mark: o.catchAt(innermost).stale, s: s.clone())
 	let left = leave(o, p: p, ms: ms, from: from, drains: drains, s: ended, site: site, kind: OwnDropKind.dropFailure)
-	let entry = exchange(o.catchAt(taker).entry, value: OwnState.unreachable())
+	let entry = exchange(o.catchAt(innermost).entry, value: OwnState.unreachable())
 	let joined = join(o, p: p, ms: ms, a: entry, b: left)
-	o.catchAt(taker).entry = joined
+	o.catchAt(innermost).entry = joined
 end 'failure'
 
 // land forgets the values in flight since mark: what took them has run.
@@ -1313,7 +1331,7 @@ function throwStmtOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleS
 	let mark = o.inFlight.count()
 	let out = consume(o, p: p, ms: ms, e: ast.throwStmtValue(ms.tree(), id: st), dest: OwnDest.of(OwnDestKind.destThrow), s: s)
 	land(o, mark: mark)
-	let added = enterTry(o, p: p, ms: ms, handles: false, start: offsetOfOwn(o, p: p, ms: ms, node: st), binds: 0 as ast.NodeID)
+	let added = enterPassingTry(o, p: p, ms: ms, node: st)
 	failure(o, p: p, ms: ms, e: st, s: out)
 	_ = leaveTryCaught(o, added: added)
 	return OwnState.unreachable()

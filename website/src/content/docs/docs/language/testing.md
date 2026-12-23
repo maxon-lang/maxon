@@ -156,7 +156,8 @@ declares is reported as `stdlib.ParseError.invalidFormat`.
   `return`, a scope's end, an overwrite and a failure that a handler catches are checked as in any function.
 - In the body of a `parallel` loop a failure ends its iteration while the ones below it run on, so what the iteration
   began is checked as in any function, for a bare failing call, a `try` and a `throw` alike, and what the test began
-  before the loop may be left. A `try`'s or a `throw`'s error there is also held to **E3927** as in any function.
+  before the loop may be left. The iteration drops the error before its locals end, so the error may borrow what the
+  iteration declares, and it must be one that can be dropped (**E3919**).
 - The rule applies to the test body only. In an ordinary function a throwing call without `try` is still
   **E3057** and a bare `try` on another error type is still **E3059**, and a closure written inside a test
   is an ordinary function.
