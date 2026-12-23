@@ -400,10 +400,7 @@ end 'foldedLines'
 
 // Constants that hold and read one another, whole and by a part. The one effect that the value of a constant has is a line of
 // output, so what a read of one runs is what the program prints there: an `init` prints its number, and the program prints the
-// line that the generator computed, after foldedWanted, before the line of the reads themselves (foldedDiffers).
-
-// foldedWanted starts the line that says what the line after it has to be.
-let foldedWanted = "folded-wanted "
+// line that the generator computed, after wantedLine, before the line of the reads themselves (foldedDiffers).
 
 let foldedConstantsOffset = 350377 as Count
 
@@ -565,8 +562,10 @@ type FoldedConstantGen
 	end 'pair'
 
 	function record(mutates self, name String, mutates out StringList) returns FoldedConstant
-		let a = self.read(1 as FoldedDepth)
-		let b = self.read(1 as FoldedDepth)
+		// One of two literals is data to the check, and is built for the field it leaves out.
+		let plain = self.rng.chance(50)
+		let a = self.literal() if plain else self.read(1 as FoldedDepth)
+		let b = self.literal() if plain else self.read(1 as FoldedDepth)
 		out.push("{kwLet} {name} = FoldedInfo.of({a.typed()}, b: {b.typed()})")
 		var made = FoldedConstant.make(name, log: "{a.log}{b.log}")
 		made.holds(".a", value: a.value, known: a.known)
@@ -634,16 +633,114 @@ type FoldedConstantGen
 	// shownLines print what two reads of the constant made have to run and give, and then the reads.
 	function shownLines(mutates self, made FoldedConstant, mutates checks StringList)
 		if made.parts.count() == 0 'whole'
-			checks.push("{tabs(1)}{printedText("{foldedWanted}{made.log}|{made.text}")}")
+			checks.push("{tabs(1)}{printedText("{wantedLine}{made.log}|{made.text}")}")
 			checks.push("{tabs(1)}{printedText("|{braced(made.shown)}")}")
 			return
 		end 'whole'
 		let a = self.part(made)
 		let b = self.part(made)
-		checks.push("{tabs(1)}{printedText("{foldedWanted}{made.log}{made.log}|{a.value} {b.value}")}")
+		checks.push("{tabs(1)}{printedText("{wantedLine}{made.log}{made.log}|{a.value} {b.value}")}")
 		checks.push("{tabs(1)}{printedText("|{braced("{made.name}{a.suffix}")} {braced("{made.name}{b.suffix}")}")}")
+		if not made.name.startsWith("FoldedRaw") then self.boundLines(made, checks: checks)
 	end 'shownLines'
+
+	// boundLines bind the constant whole on each pass of a loop, which runs its value once, and read two parts of what they bound.
+	function boundLines(mutates self, made FoldedConstant, mutates checks StringList)
+		let a = self.part(made)
+		let b = self.part(made)
+		let passes = self.rng.pick(3)
+		if passes == 0 then return
+		let body = [printedText("{wantedLine}{made.log}|{a.value} {b.value}"), "{kwLet} held = {made.name}", printedText("|{braced("held{a.suffix}")} {braced("held{b.suffix}")}")]
+		checks.append(indented(labelled("{kwFor} _ {kwIn} 0 {kwUpto} {passes}", label: "held_{made.name}", body: body)))
+	end 'boundLines'
+
+	// heldCase is a case of owner, whose cases but the first take a number where takes.
+	function heldCase(mutates self, owner String, takes bool) returns FoldedHeld
+		let at = self.rng.pick(foldedCaseNames.count())
+		return FoldedHeld.make(at, text: "{owner}.{table.itemAt(foldedCaseNames, at: at)}{"(1)" if takes and at > 0 else ""}")
+	end 'heldCase'
+
+	// casesLines declare an enum, or a union, whose raw values are records that are built where they are read, and
+	// `foldedCases`, which gives a variable of it one case after another, each in a way of its own, and reads the raw value after each.
+	function casesLines(mutates self, mutates out StringList)
+		let owner = "FoldedCases"
+		let takes = self.rng.chance(30)
+		var logs = StringList.create(0)
+		var values = project.CountList.create(0)
+		out.push("{kwUnion if takes else "enum"} {owner}")
+		for (at, name) in foldedCaseNames.enumerated() 'cases'
+			let a = self.read(1 as FoldedDepth)
+			out.push("{tabs(1)}{name}{"(n FoldedArgument)" if takes and at > 0 else ""} = FoldedInfo{braced("a: {a.typed()}, b: {at} {kwIf} foldedBase > 2 {kwElse} 9")}")
+			logs.push(a.log.clone())
+			values.push(a.value)
+		end 'cases'
+		out.push("{kwEnd} '{owner}'")
+		out.push("")
+		out.push("{kwFunction} foldedGive({kwMutates} held {owner}, {kwConsumes} next {owner})")
+		out.push("{tabs(1)}held = next")
+		out.push("{kwEnd} 'foldedGive'")
+		out.push("")
+		out.push("{kwTypealias} FoldedAct = {kwFunction}() {kwMutates} {kwCaptures}")
+		out.push("")
+		out.push("{kwFunction} foldedRun({kwMutates} act FoldedAct)")
+		out.push("{tabs(1)}act()")
+		out.push("{kwEnd} 'foldedRun'")
+		out.push("")
+		out.push("{kwFunction} foldedCases()")
+		var held = self.heldCase(owner, takes: takes)
+		out.push("{tabs(1)}{kwVar} count = 0 {kwAs} FoldedArgument")
+		out.push("{tabs(1)}{kwVar} held = {held.text}")
+		for step in 0 upto foldedSteps 'steps'
+			if step > 0 then held = self.changed(held, owner: owner, takes: takes, out: out)
+			let read = "held" if self.rng.chance(60) else "copy{step}"
+			if read != "held" then out.push("{tabs(1)}{kwLet if self.rng.chance(50) else kwVar} {read} = held{".clone()" if takes else ""}")
+			let log = table.itemAt(logs, at: held.at).clone()
+			out.push("{tabs(1)}{printedText("{wantedLine}{log}{log}|{table.itemAt(values, at: held.at)} {held.at}")}")
+			out.push("{tabs(1)}{printedText("|{braced("{read}.rawValue.a")} {braced("{read}.rawValue.b")}")}")
+		end 'steps'
+		out.push("{tabs(1)}{printed("count")}")
+		out.push("{kwEnd} 'foldedCases'")
+		out.push("")
+	end 'casesLines'
+
+	// changed gives the variable another case: by an assignment, a call, a closure, an exchange, a tuple, an arm or a loop.
+	function changed(mutates self, held FoldedHeld, owner String, takes bool, mutates out StringList) returns FoldedHeld
+		let next = self.heldCase(owner, takes: takes)
+		let label = "'to{out.count()}'"
+		match self.rng.pick(7) 'way'
+			0 then out.push("{tabs(1)}held = {next.text}")
+			1 then out.push("{tabs(1)}foldedGive(held, next: {next.text})")
+			2 then out.push("{tabs(1)}foldedRun({kwFunction}() {kwGives} foldedGive(held, next: {next.text}))")
+			3 then out.push("{tabs(1)}_ = exchange(held, value: {next.text})")
+			4 then out.push("{tabs(1)}(held, count) = ({next.text}, 1)")
+			5 then return self.changedUnder("{kwIf} foldedBase {"<" if self.rng.chance(50) else ">"} 2 {label}", next: next, held: held, label: label, out: out)
+			default then return self.changedUnder("{kwFor} _ {kwIn} 0 {kwUpto} {self.rng.pick(3)} {label}", next: next, held: held, label: label, out: out)
+		end 'way'
+		return next
+	end 'changed'
+
+	// changedUnder gives the variable next under header, which runs its body unless it is false or counts no pass.
+	function changedUnder(header String, next FoldedHeld, held FoldedHeld, label String, mutates out StringList) returns FoldedHeld
+		out.append(["{tabs(1)}{header}", "{tabs(2)}held = {next.text}", "{tabs(1)}{kwEnd} {label}"])
+		let skipped = containsText(header, needle: " < 2 ") or containsText(header, needle: "{kwUpto} 0 ")
+		return held.clone() if skipped else next.clone()
+	end 'changedUnder'
 end 'FoldedConstantGen'
+
+let foldedCaseNames = ["first", "second", "third"]
+
+// foldedSteps is how many times `foldedCases` reads the variable, before each of which but the first it is given a case.
+let foldedSteps = 3 as Count
+
+// FoldedHeld is the case that the variable of `foldedCases` holds, by its place, and the expression that gives it.
+type FoldedHeld
+	var at as Count
+	var text as String
+
+	static function make(at Count, consumes text String) returns Self
+		return Self{at: at, text: text}
+	end 'make'
+end 'FoldedHeld'
 
 // foldedConstantLines are the constants of the seed and `foldedConstants`, which reads each in main's frame.
 function foldedConstantLines(seed Count) returns StringList
@@ -665,6 +762,7 @@ function foldedConstantLines(seed Count) returns StringList
 	out.push("{kwType} FoldedInfo")
 	out.push("{tabs(1)}{kwExport} {kwVar} a {kwAs} FoldedArgument")
 	out.push("{tabs(1)}{kwExport} {kwVar} b {kwAs} FoldedArgument")
+	out.push("{tabs(1)}{kwExport} {kwVar} text = (\"built\" {kwIf} foldedBase > 2 {kwElse} \"left\") {kwAs} String")
 	out.push("{tabs(1)}{kwStatic} {kwFunction} of(a FoldedArgument, b FoldedArgument) {kwReturns} Self")
 	out.push("{tabs(2)}{kwReturn} Self{braced("a: a, b: b")}")
 	out.push("{tabs(1)}{kwEnd} 'of'")
@@ -674,7 +772,9 @@ function foldedConstantLines(seed Count) returns StringList
 		gen.constant(out)
 		out.push("")
 	end 'constants'
+	gen.casesLines(out)
 	out.push("{kwFunction} foldedConstants()")
+	out.push("{tabs(1)}foldedCases()")
 	for made in gen.constants.clone() 'reads'
 		gen.shownLines(made, checks: out)
 	end 'reads'
@@ -686,15 +786,5 @@ end 'foldedConstantLines'
 // foldedDiffers is whether output says that an expression of one constant, or a read of a constant, gave or ran anything but
 // what the generator computed.
 export function foldedDiffers(output String) returns bool
-	if containsText(output, needle: foldedWrong) then return true
-	var wanted = Option.none as Option with String
-	for line in output.split("\n") 'lines'
-		if wanted.isSome() 'answer'
-			if line != wanted.unwrap() then return true
-			wanted = Option.none
-			continue 'lines'
-		end 'answer'
-		if line.startsWith(foldedWanted) then wanted = Option.some(line.sliceBytes(foldedWanted.byteLength(), endPos: line.byteLength()).clone())
-	end 'lines'
-	return wanted.isSome()
+	return containsText(output, needle: foldedWrong) or wantedDiffers(output)
 end 'foldedDiffers'

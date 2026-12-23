@@ -374,6 +374,150 @@ function serviceRead(created String, asked String, answer String, n Count, holde
 	return NestedRead.make(read, want: n, helpers: [served, [aliased(asking, to: "{kwFunction}({holder}.handle) {kwReturns} Tag")], ends])
 end 'serviceRead'
 
+// lentPartOffset keeps the draws of a part of a lent tuple apart from those of the case.
+let lentPartOffset = 611953 as Count
+
+let lentPartPercent = 40 as Count
+
+// lentPartOf is made, of the kind, as a call lends it out of a tuple that another call lends: the tuple is one or two deep, and may be
+// passed on, copied whole by a function, or taken apart by a call of a call.
+function lentPartOf(mutates rng Rand, kind NestedKind, made String, helper String, mutates helpers Blocks) returns String
+	let typeName = kind.typeName()
+	let first = rng.chance(halfTheTime)
+	let pair = "{helper}Pair"
+	helpers.push([aliased(pair, to: "({typeName}, Tags)" if first else "(Tags, {typeName})")])
+	let lender = "{helper}Lent"
+	helpers.push(method("{kwFunction} {lender}(x {typeName}, t Tags) {kwReturns} {kwBorrowed} {pair}", name: lender, body: ["{kwReturn} ({"x, t" if first else "t, x"})"]))
+	var tuple = pair.clone()
+	var part = "0" if first else "1"
+	var given = "{lender}({made}, t: tagsOf(3))"
+	if rng.chance(halfTheTime) 'deep'
+		tuple = "{helper}Deep"
+		helpers.push([aliased(tuple, to: "({pair}, Texts)")])
+		let deeper = "{helper}LentDeep"
+		helpers.push(method("{kwFunction} {deeper}(p {pair}, w Texts) {kwReturns} {kwBorrowed} {tuple}", name: deeper, body: ["{kwReturn} (p, w)"]))
+		given = "{deeper}({given}, w: textsOf(3))"
+		part = "0.{part}"
+	end 'deep'
+	let passes = "{helper}Passes"
+	if rng.chance(halfTheTime) 'passed'
+		helpers.push(method("{kwFunction} {passes}(p {tuple}) {kwReturns} {kwBorrowed} {tuple}", name: passes, body: ["{kwReturn} (p.0, p.1)"]))
+		given = "{passes}({given})"
+	end 'passed'
+	if kind.isCopied() and rng.chance(halfTheTime) 'whole'
+		let whole = "{helper}Whole"
+		helpers.push(method("{kwFunction} {whole}() {kwReturns} {tuple}", name: whole, body: ["{kwReturn} {given}.clone()"]))
+		given = "{whole}()"
+	end 'whole'
+	let takes = "{helper}Part"
+	helpers.push(method("{kwFunction} {takes}(p {tuple}) {kwReturns} {kwBorrowed} {typeName}", name: takes, body: ["{kwReturn} p.{part}"]))
+	if not rng.chance(halfTheTime) then return "{takes}({given})"
+	let on = "{helper}PartOn"
+	helpers.push(method("{kwFunction} {on}(p {tuple}) {kwReturns} {kwBorrowed} {typeName}", name: on, body: ["{kwReturn} {takes}(p)"]))
+	return "{on}({given})"
+end 'lentPartOf'
+
+// Undroppable is a value that cannot be dropped: the owner of a service, a value with a destructor, and what holds one.
+enum Undroppable
+	owner
+	ticket
+	slip
+	record
+	list
+	pair
+	option
+
+	// typeName is its type, holder being a record that the case declares.
+	function typeName(holder String) returns String
+		return match self 'kind'
+			owner gives "Depot.owner"
+			ticket gives "Ticket"
+			slip gives "TicketSlip"
+			record gives holder.clone()
+			list gives "Array {kwWith} Depot.owner"
+			pair gives "(Depot.owner, Tag)"
+			option gives "Option {kwWith} Depot.owner"
+		end 'kind'
+	end 'typeName'
+
+	// value makes one.
+	function value(holder String) returns String
+		let owner = "{kwSpawn} Depot.create()"
+		return match self 'kind'
+			owner gives owner
+			ticket gives "Ticket.make(1)"
+			slip gives "TicketSlip.make(Ticket.make(1), n: 1)"
+			record gives "{holder}.make({owner})"
+			list gives "[{owner}]"
+			pair gives "({owner}, 1)"
+			option gives "Option.some({owner})"
+		end 'kind'
+	end 'value'
+
+	// ends are the lines that end d, which owns one.
+	function ends() returns StringList
+		let owner = ["one.handle.shutdown()", "one.wait()"]
+		return match self 'kind'
+			owner gives joined(["{kwLet} one = d"], after: owner)
+			ticket gives ["{kwVar} ended = 0 {kwAs} Tag", "_ = d.punch(ended)"]
+			slip gives ["{kwVar} ended = 0 {kwAs} Tag", "d.open(ended)"]
+			record gives ["d.close()"]
+			list gives ["{kwVar} all = d", "{kwFor} one {kwIn} all.drain() 'each'", "\tendDepot(one)", "{kwEnd} 'each'"]
+			pair gives joined(["{kwLet} (one, _) = d"], after: owner)
+			option gives ["{kwMatch} {kwConsumes} d 'd'", "\tsome(one) {kwThen} endDepot(one)", "\tnone {kwThen} {kwBreak}", "{kwEnd} 'd'"]
+		end 'kind'
+	end 'ends'
+end 'Undroppable'
+
+// DroppedReach is what a default that makes such a value is of, or lies within.
+enum DroppedReach
+	parameter = "a parameter"
+	late = "a lazy parameter"
+	within = "a call in the default of a parameter"
+	withinTaken = "a call in the default of a parameter that consumes it"
+	withinField = "a call in the default of a field"
+end 'DroppedReach'
+
+// droppedDefaultCase calls a function that leaves out a default that makes a value that cannot be dropped. A parameter that only
+// reads it would drop it, which is E3919 where the default is written. Calmed, and in the twin, the parameter consumes it and ends it.
+function droppedDefaultCase(d CaseDraw, helper String, calm bool) returns CaseText
+	var rng = Rand.new(d.parts)
+	let kind = chosen(rng, from: Undroppable.allCases)
+	let reach = chosen(rng, from: DroppedReach.allCases)
+	let refused = d.changes
+	let ends = calm or not refused
+	let holder = "{helper}Holder"
+	let made = kind.value(holder)
+	var helpers = Blocks.create(0)
+	if kind == Undroppable.record 'record'
+		let makes = factory("{kwConsumes} keep Depot.owner", fields: "keep: keep")
+		let closes = method("{kwFunction} close({kwDestructs} {kwSelf})", name: "close", body: ["endDepot({kwSelf}.keep)"])
+		helpers.push(typeDeclaration("{kwType} {holder}", name: holder, fields: ["{kwVar} keep {kwAs} Depot.owner"], methods: [makes, closes]))
+	end 'record'
+	let reads = "{helper}Reads"
+	let direct = reach == DroppedReach.parameter or reach == DroppedReach.late
+	var convention = "{kwConsumes} " if ends else ""
+	if reach == DroppedReach.late and not ends then convention = "{kwLazy} "
+	var body = kind.ends() if ends else StringList.create(0)
+	body.push("{kwReturn} 5")
+	helpers.push(method("{kwFunction} {reads}({convention}d {kind.typeName(holder)}{" = {made}" if direct else ""}) {kwReturns} Tag", name: reads, body: body))
+	let outer = "{helper}Outer"
+	var call = "{reads}()"
+	if reach == DroppedReach.within or reach == DroppedReach.withinTaken 'within'
+		helpers.push(method("{kwFunction} {outer}({"{kwConsumes} " if reach == DroppedReach.withinTaken else ""}n Tag = {reads}({made})) {kwReturns} Tag", name: outer, body: ["{kwReturn} n"]))
+		call = "{outer}()"
+	end 'within' else if reach == DroppedReach.withinField 'field'
+		let makes = method("{kwStatic} {kwFunction} make() {kwReturns} Self", name: "make", body: ["{kwReturn} Self{braced("")}"])
+		helpers.push(typeDeclaration("{kwType} {outer}", name: outer, fields: ["{kwVar} n = {reads}({made}) {kwAs} Tag"], methods: [makes]))
+		call = "{outer}.make().n"
+	end 'field'
+	var out = CaseText.make([mustBeWorth(call, n: 5)], facts: "{kind.name}, made for {reach.rawValue}{writtenText(refused, what: "drop of it")}")
+	out.helpers = helpers
+	out.judged(refused, broken: false, code: diag.errNotDroppable, shown: freedKinds())
+	if refused then out.stage = RefusalStage.drop
+	return out
+end 'droppedDefaultCase'
+
 // nestedDefaultCase calls a function that leaves out a default nested a drawn number deep, twice in a loop where the case is, and
 // reads what it gives where a drawn reach says, in the function's own code or in the default of one more function, or through a
 // binding that keeps it as the fallback of a lent try, after what was freed is written over.
@@ -393,6 +537,23 @@ function nestedDefaultCase(d CaseDraw, helper String) returns CaseText
 		lends = true
 		facts = "{facts} of lent parts"
 	end 'parts'
+	// Of a stream of its own, since the draws of rng are those of a case with no such part.
+	var apart = Rand.new(wrapAdd(d.parts, b: lentPartOffset))
+	if not lends and not kind.views() and apart.chance(lentPartPercent) 'part'
+		// A record that lies in another one is lent by its address there.
+		let given = "Line.make({n}).to" if kind == NestedKind.dot and apart.chance(halfTheTime) else called.clone()
+		let part = lentPartOf(apart, kind: kind, made: given, helper: helper, helpers: helpers)
+		called = part.clone()
+		lends = true
+		facts = "{facts}, a part of a lent tuple"
+		if kind.isCopied() and apart.chance(halfTheTime) 'copied'
+			let copies = "{helper}Copied"
+			helpers.push(method("{kwFunction} {copies}() {kwReturns} {kind.typeName()}", name: copies, body: ["{kwReturn} {part}.clone()"]))
+			called = "{copies}()"
+			lends = false
+			facts = "{facts} that a function copies"
+		end 'copied'
+	end 'part'
 	for depth in 0 upto rng.pick(nestedDeepest + 1) 'depths'
 		let twice = rng.chance(halfTheTime)
 		chooses = chooses or twice

@@ -68,6 +68,12 @@ let proofTrapPercent = 3 as Count
 // the loop's invariant keeps at most the array's count.
 let proofClampedPercent = 30 as Count
 
+// proofEndsPercent is how often a scenario ends in a walk whose one end changes what the other was read from (walkEnds).
+let proofEndsPercent = 30 as Count
+
+// proofEndsOffset keeps the draws of those walks apart from the program's own.
+let proofEndsOffset = 433494 as Count
+
 // proofFixedCount is how many elements the fixed array of the library has.
 let proofFixedCount = 4 as Count
 
@@ -154,6 +160,8 @@ type ProofGen
 	var condFocused as bool
 	var condArray as Count
 	var condPlace as String
+	// ends draws the walks of walkEnds.
+	var ends as Rand
 
 	static function new(seed Count) returns ProofGen
 		var arrays = ProofArrays.create(0)
@@ -175,7 +183,7 @@ type ProofGen
 		readable.push("c.n")
 		readable.push("m")
 		readable.push("n")
-		return ProofGen{rng: Rand.new(seed), out: StringList.create(0), indent: 0, names: 0, labels: 0, budget: 0, arrays: arrays, cursors: cursors, readable: readable, loops: StringList.create(0), focusArrays: project.CountList.create(0), focusPlaces: StringList.create(0), condFocused: false, condArray: 0, condPlace: ""}
+		return ProofGen{rng: Rand.new(seed), out: StringList.create(0), indent: 0, names: 0, labels: 0, budget: 0, arrays: arrays, cursors: cursors, readable: readable, loops: StringList.create(0), focusArrays: project.CountList.create(0), focusPlaces: StringList.create(0), condFocused: false, condArray: 0, condPlace: "", ends: Rand.new(wrapAdd(seed, b: proofEndsOffset))}
 	end 'new'
 
 	function arrayAt(at Count) returns borrowed ProofArray
@@ -1319,6 +1327,35 @@ type ProofGen
 		self.convertStatement()
 	end 'statement'
 
+	// walkEnds walks from a place that the end, which is computed after it, raises, or a run of a table's keys to a place that the start,
+	// written after it, lowers. It reads an array at the place where the counter is below its count, or says so (foldedWrong) where
+	// the end is more than all the keys past a key, which a difference below 0 that the check took for a count is.
+	function walkEnds(mutates self)
+		let label = self.label()
+		self.line("xs = fresh(idx({self.ends.atLeast(1, extra: 4)}), salt: {self.ends.pick(20)})")
+		if self.ends.chance(50) 'counted'
+			let place = (try cursors.get(self.ends.pick(cursors.count())) otherwise panic("cursors: index out of range")).clone()
+			let word = kwTo if self.ends.chance(50) else kwUpto
+			self.line("{place} = idx({self.ends.pick(4)})")
+			self.line("{kwFor} at {kwIn} {place} {word} bump({place}) {label}")
+			self.line("\t{kwIf} at < xs.count() {kwThen} acc = mix(acc, v: {proofHandled("xs.get({place})", fallback: proofReadFallback)})")
+			self.line("{kwEnd} {label}")
+			return
+		end 'counted'
+		let key = self.fresh("key")
+		let nodes = self.fresh("t")
+		let last = self.ends.atLeast(1, extra: 3)
+		let guarded = self.label()
+		let lowered = "0 {kwIf} lowerKey({key}) == 0 {kwElse} 0"
+		self.line("{kwLet} {nodes} = nodesOf({last})")
+		self.line("{kwVar} {key} = idx({last}) {kwAs} NodeKey")
+		self.line("{kwIf} {nodes}.count() >= {last} {kwAnd} {key} <= {last} {guarded}")
+		self.line("\t{kwFor} at {kwIn} {nodes}.keys(to: {key}, from: {lowered}) {label}")
+		self.line("\t\t{kwIf} ({proofHandled("({key} - at) {kwAs} Count", fallback: "0")}) > {last} {kwThen} {printedText("{foldedWrong} walk")}")
+		self.line("\t{kwEnd} {label}")
+		self.line("{kwEnd} {guarded}")
+	end 'walkEnds'
+
 	// scenario writes a function that declares the arrays, the index variables and the records, then a block over them.
 	function scenario(mutates self, number Count)
 		self.line("{kwFunction} s{number}() {kwReturns} Count")
@@ -1349,6 +1386,7 @@ type ProofGen
 		budget = proofBudget
 		let size = self.pickFrom(5, n: 5)
 		self.block(proofDepth, statements: size)
+		if self.ends.chance(proofEndsPercent) then self.walkEnds()
 		self.line("{kwReturn} acc")
 		self.indentLess()
 		self.line("{kwEnd} 's{number}'")

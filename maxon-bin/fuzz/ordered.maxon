@@ -1,0 +1,779 @@
+// The door of the ownership lane that asks in what order a program computes the parts of an expression (docs/SUBSET.md, "Ownership";
+// ast.evaluationOrder): what takes them, the places they are written at, the ones left to a default, the types they have and the
+// one that throws are drawn. Each part prints its number, so the program prints before a case the line that the case has to print
+// (wantedLine). A part may move a local that another reads, which is refused where the read comes after the move.
+
+// droppedPercent is how often the last case of a program is of a default that makes what cannot be dropped, and not of this door.
+let droppedPercent = 20 as Count
+
+let orderedMost = 4 as Count
+
+// orderedReceiver is the number that the receiver of a method prints, above that of every part.
+let orderedReceiver = 90 as Count
+
+// orderedFallback is what a case gives where a part throws, or where a service refuses its message.
+let orderedFallback = 7 as Count
+
+let orderedNames = ["a", "b", "c", "d"]
+
+// OrderedTaker is what takes the parts of a case.
+enum OrderedTaker
+	called = "a function"
+	method = "a method of a receiver that is made there"
+	typeMethod = "a static method"
+	coroutine = "an async call"
+	factory = "the factory of a service"
+	message = "a message"
+	refused = "a message to a service that has stopped"
+	record = "a record literal"
+	carton = "a union case"
+	pairs = "a map literal"
+	exchanged = "an exchange"
+	assigned = "an assignment to a field of what a call lends"
+	keys = "a run of a table's keys"
+	owner = "the literal of a table and keys of it"
+	ended = "a default that reads what it makes and ends"
+
+	// keepsPlaces is whether the taker's parts stand in one order alone, none of them left out.
+	function keepsPlaces() returns bool
+		return match self 'taker'
+			called or
+			method or
+			typeMethod or
+			coroutine or
+			factory or
+			message or
+			refused or
+			record or
+			carton or
+			keys or
+			owner or
+			ended gives false
+			pairs or
+			exchanged or
+			assigned gives true
+		end 'taker'
+	end 'keepsPlaces'
+
+	// ownsParts is whether the taker takes every part over, so that none is lent or lazy.
+	function ownsParts() returns bool
+		return self == OrderedTaker.record or self == OrderedTaker.carton or self == OrderedTaker.keys or self.keepsPlaces()
+	end 'ownsParts'
+
+	// takesFailure is whether the part at a place may throw: not where a try of the taker's own, a send's or an index's, covers it too.
+	function takesFailure(at Count) returns bool
+		return match self 'taker'
+			called or
+			method or
+			typeMethod or
+			coroutine or
+			factory or
+			record or
+			carton or
+			pairs or
+			assigned or
+			keys gives true
+			exchanged gives at == 1
+			message or
+			refused or
+			owner or
+			ended gives false
+		end 'taker'
+	end 'takesFailure'
+end 'OrderedTaker'
+
+let sendingTakers = [OrderedTaker.factory, OrderedTaker.message, OrderedTaker.refused]
+
+// lazyTakers are those whose parameters may be lazy, which no coroutine and no message takes.
+let lazyTakers = [OrderedTaker.called, OrderedTaker.method, OrderedTaker.typeMethod]
+
+let tupleKinds = [NestedKind.pair, NestedKind.dotAndWorth, NestedKind.worthInside]
+
+// OrderedConv is how a part is taken: lent, given, or read late, where the callee reads it.
+enum OrderedConv
+	lent
+	given
+	late
+end 'OrderedConv'
+
+// LocalUse is what a part does with the local of the case.
+enum LocalUse
+	nothing
+	reads
+	moves
+end 'LocalUse'
+
+typealias OrderedKinds = Array with NestedKind
+
+// OrderedPart is a part: its number, its type, a number's where it has no kind, and what it is made of. inner is what
+// computing it prints before its own number.
+type OrderedPart
+	var id as Count
+	var kind as Option with NestedKind
+	var n as Count
+	var conv as OrderedConv
+	// optional is whether its parameter or field has a default, and written whether the case writes it all the same.
+	var optional as bool
+	var written as bool
+	// risked is whether it is a call that can throw, and fails whether it does.
+	var risked as bool
+	var fails as bool
+	var use as LocalUse
+	var value as String
+	var inner as String
+
+	function typeName() returns String
+		return self.kind.clone().unwrap().typeName() if self.kind.isSome() else "Tag"
+	end 'typeName'
+
+	static function make(id Count, consumes kind Option with NestedKind, n Count, conv OrderedConv) returns Self
+		let value = kind.clone().unwrap().value(n) if kind.isSome() else "{n}"
+		return Self{id: id, kind: kind, n: n, conv: conv, optional: false, written: true, risked: false, fails: false, use: LocalUse.nothing, value: value, inner: ""}
+	end 'make'
+
+	// made is a value of its type of the number from.
+	function made(from Count) returns String
+		return self.kind.clone().unwrap().value(from) if self.kind.isSome() else "{from}"
+	end 'made'
+
+	function worth(e String) returns String
+		return self.kind.clone().unwrap().worth(e, n: self.n) if self.kind.isSome() else e.clone()
+	end 'worth'
+
+	function expression() returns String
+		return "{kwTry} saidOr({id}, fails: {fails}, value: {value})" if risked else "said({id}, value: {value})"
+	end 'expression'
+
+	// omitted is the default of its parameter or field, which for a part that is written makes another value.
+	function omitted() returns String
+		return "said({id}, value: {self.made(1) if written else value.clone()})"
+	end 'omitted'
+
+	function log() returns String
+		return "{inner}{id};"
+	end 'log'
+end 'OrderedPart'
+
+typealias OrderedParts = Array with OrderedPart
+
+// OrderedTrace is what a taker prints and gives.
+type OrderedTrace
+	var log as String
+	var result as Count
+	// ran are the parts that were computed before one threw, in their order.
+	var ran as project.CountList
+	var threw as bool
+
+	static function new() returns Self
+		return Self{log: "", result: 0, ran: project.CountList.create(0), threw: false}
+	end 'new'
+end 'OrderedTrace'
+
+// OrderedLocal is the local that parts read and move, which kind.isCopied.
+type OrderedLocal
+	var kind as NestedKind
+	var n as Count
+
+	static function make(kind NestedKind, n Count) returns Self
+		return Self{kind: kind, n: n}
+	end 'make'
+end 'OrderedLocal'
+
+// mixedModulus is the digestModulus of ownership.txt.
+let mixedModulus = 997 as Count
+
+// mixedOf is what the program's `mixed` gives.
+function mixedOf(got Count, worth Count) returns Count
+	let grown = try got * 31 + worth otherwise panic("fuzz: a mixed number past memory")
+	return grown mod mixedModulus
+end 'mixedOf'
+
+// orderedKinds are the kinds of the parts of a taker. No parameter that takes over a value takes a view, a service is sent no String
+// behind an interface, which may wait (E3221), a map's values are read by a copy, and
+// an exchange finds no address of an element that is a tuple, with which the compiler panics.
+function orderedKinds(taker OrderedTaker) returns OrderedKinds
+	var out = OrderedKinds.create(0)
+	for kind in NestedKind.allCases 'kinds'
+		if kind.views() or (sendingTakers.contains(taker) and kind == NestedKind.shown) or (taker == OrderedTaker.pairs and not kind.isCopied()) or (taker == OrderedTaker.exchanged and tupleKinds.contains(kind)) then continue 'kinds'
+		out.push(kind)
+	end 'kinds'
+	return out
+end 'orderedKinds'
+
+function copiedKinds() returns OrderedKinds
+	return orderedKinds(OrderedTaker.pairs)
+end 'copiedKinds'
+
+type OrderedGen
+	var rng as Rand
+	var helper as String
+	var helpers as Blocks
+	var parts as OrderedParts
+	// order is the places of the parts written, as they are written.
+	var order as project.CountList
+	var local as Option with OrderedLocal
+
+	static function new(seed Count, helper String) returns Self
+		return Self{rng: Rand.new(seed), helper: helper.clone(), helpers: Blocks.create(0), parts: OrderedParts.create(0), order: project.CountList.create(0), local: Option.none}
+	end 'new'
+
+	function number(mutates self) returns Count
+		return self.rng.atLeast(1, extra: nestedNumbers)
+	end 'number'
+
+	// drawn is a part of a call or a literal, one in three of them a number, which may be what a call of parts of its own gives.
+	function drawn(mutates self, id Count, taker OrderedTaker, nests bool) returns OrderedPart
+		var conv = OrderedConv.given
+		if not taker.ownsParts() then conv = chosen(self.rng, from: OrderedConv.allCases)
+		if conv == OrderedConv.late and not lazyTakers.contains(taker) then conv = OrderedConv.lent
+		let n = self.number()
+		if self.rng.pick(3) > 0 then return OrderedPart.make(id, kind: Option.some(chosen(self.rng, from: orderedKinds(taker))), n: n, conv: conv)
+		var out = OrderedPart.make(id, kind: Option.none, n: n, conv: conv)
+		if nests and self.rng.chance(halfTheTime) then self.nest(out)
+		return out
+	end 'drawn'
+
+	// nest makes part what a call of parts of its own gives.
+	function nest(mutates self, mutates part OrderedPart)
+		let base = try part.id * 10 otherwise panic("fuzz: the number of a part past memory")
+		var inner = OrderedGen.new(self.rng.uint64(), helper: "{self.helper}In{part.id}")
+		inner.drawParts(OrderedTaker.called, from: base, nests: false)
+		let name = "{inner.helper}Of"
+		self.helpers.push(inner.functionOf(name, head: "{kwFunction}"))
+		let trace = inner.trace(OrderedTaker.called)
+		part.value = "{name}({inner.arguments()})"
+		part.inner = trace.log.clone()
+		part.n = trace.result
+	end 'nest'
+
+	// drawParts draws the parts of a call or a literal, which of them are left out and the order of the others. The first parameter is
+	// written first where it has no default, since it cannot be named.
+	function drawParts(mutates self, taker OrderedTaker, from Count, nests bool)
+		let count = self.rng.atLeast(2, extra: orderedMost - 1)
+		for at in 0 upto count 'parts'
+			var part = self.drawn(try from + at + 1 otherwise panic("fuzz: the number of a part past memory"), taker: taker, nests: nests)
+			part.optional = taker != OrderedTaker.carton and self.rng.chance(60)
+			part.written = not part.optional or self.rng.chance(halfTheTime)
+			self.parts.push(part)
+		end 'parts'
+		for at in self.rng.shuffled(count) 'order'
+			if table.itemAt(self.parts, at: at).written then self.order.push(at)
+		end 'order'
+		if taker == OrderedTaker.record or table.itemAt(self.parts, at: 0).optional then return
+		var after = [0] as project.CountList
+		for at in self.order 'after'
+			if at != 0 then after.push(at)
+		end 'after'
+		self.order = after
+	end 'drawParts'
+
+	// fixedParts takes the parts of a taker that has one place for each.
+	function fixedParts(mutates self, consumes given OrderedParts)
+		for at in 0 upto given.count() 'order'
+			self.order.push(at)
+		end 'order'
+		self.parts = given
+	end 'fixedParts'
+
+	// eager are the places of the parts written that the taker computes itself.
+	function eager() returns project.CountList
+		var out = project.CountList.create(0)
+		for at in self.order 'order'
+			if table.itemAt(self.parts, at: at).conv != OrderedConv.late then out.push(at)
+		end 'order'
+		return out
+	end 'eager'
+
+	// drawFailure makes some parts calls that can throw, one of which may.
+	function drawFailure(mutates self, taker OrderedTaker)
+		var failed = false
+		for at in self.eager() 'parts'
+			if not self.rng.chance(30) or not taker.takesFailure(at) then continue 'parts'
+			let fails = not failed and self.rng.chance(60)
+			failed = failed or fails
+			for mutates part in self.parts 'part'
+				if part.id != table.itemAt(self.parts, at: at).id then continue 'part'
+				part.risked = true
+				part.fails = fails
+			end 'part'
+		end 'parts'
+	end 'drawFailure'
+
+	// drawLocal gives the case a local that one part moves and others read. calm has a copy moved.
+	function drawLocal(mutates self, calm bool)
+		let eager = self.eager()
+		if eager.count() < 2 then return
+		let mover = chosen(self.rng, from: eager)
+		var held = OrderedLocal.make(chosen(self.rng, from: copiedKinds()), n: self.number())
+		let taken = table.itemAt(self.parts, at: mover).clone()
+		let whole = taken.kind.isSome() and taken.kind.clone().unwrap().isCopied() and taken.conv == OrderedConv.given and self.rng.chance(halfTheTime)
+		if whole then held = OrderedLocal.make(taken.kind.clone().unwrap(), n: taken.n)
+		let eats = "{self.helper}Eats"
+		if not whole then self.helpers.push(method("{kwFunction} {eats}({kwConsumes} x {held.kind.typeName()}) {kwReturns} Tag", name: eats, body: ["{kwReturn} {held.kind.worth("x", n: held.n)}"]))
+		let moved = "kept.clone()" if calm else "kept"
+		for at in eager 'parts'
+			var part = table.itemAt(self.parts, at: at).clone()
+			if at == mover 'moves'
+				part.use = LocalUse.moves
+				part.value = moved.clone() if whole else self.probed(part, probe: "{eats}({moved})", held: held)
+			end 'moves' else if self.rng.chance(60) 'reads'
+				part.use = LocalUse.reads
+				part.value = self.probed(part, probe: held.kind.worth("kept", n: held.n), held: held)
+			end 'reads'
+			try self.parts.set(at, value: part) otherwise panic("fuzz: a part past the last")
+		end 'parts'
+		self.local = Option.some(held)
+	end 'drawLocal'
+
+	// probed is the value of part, which it has only where probe, a read of the local, gives what the local is worth.
+	function probed(part OrderedPart, probe String, held OrderedLocal) returns String
+		return "({part.value} {kwIf} {probe} == {held.n} {kwElse} {part.made(1)})"
+	end 'probed'
+
+	// arguments are the parts written, each but the first of a call by its name.
+	function arguments(named bool = false) returns String
+		var out = StringList.create(0)
+		for at in self.order 'order'
+			let label = "" if at == 0 and out.count() == 0 and not named else "{table.itemAt(orderedNames, at: at)}: "
+			out.push("{label}{table.itemAt(self.parts, at: at).expression()}")
+		end 'order'
+		return out.joined(separator: ", ")
+	end 'arguments'
+
+	function parameters() returns String
+		var out = StringList.create(0)
+		for (at, part) in self.parts.enumerated() 'parts'
+			let conv = match part.conv 'conv'
+				lent gives ""
+				given gives "{kwConsumes} "
+				late gives "{kwLazy} "
+			end 'conv'
+			let fallback = " = {part.omitted()}" if part.optional else ""
+			out.push("{conv}{table.itemAt(orderedNames, at: at as Count)} {part.typeName()}{fallback}")
+		end 'parts'
+		return out.joined(separator: ", ")
+	end 'parameters'
+
+	// reads are the lines that mix what each part is worth into got, which starts as first says, and return it.
+	function reads(first String, prefix String) returns StringList
+		var out = ["{kwVar} got = {first} {kwAs} Tag"]
+		for (at, part) in self.parts.enumerated() 'parts'
+			out.push("got = mixed(got, worth: {part.worth("{prefix}{table.itemAt(orderedNames, at: at as Count)}")})")
+		end 'parts'
+		out.push("{kwReturn} got")
+		return out
+	end 'reads'
+
+	// functionOf is a function of the parts, which says when it begins.
+	function functionOf(name String, head String, first String = "0") returns StringList
+		var body = ["{printCall}{quoted("in;")}{printClose}"]
+		body.append(self.reads(first, prefix: ""))
+		return method("{head} {name}({self.parameters()}) {kwReturns} Tag", name: name, body: body)
+	end 'functionOf'
+
+	// trace is what the taker prints and gives: the parts written as they are written, the defaults of the rest in the order they are
+	// declared, and what is read late where the callee reads it.
+	function trace(taker OrderedTaker) returns OrderedTrace
+		var out = OrderedTrace.new()
+		if taker == OrderedTaker.method then out.log = "{orderedReceiver};"
+		for at in self.eager() 'written'
+			out.log = "{out.log}{table.itemAt(self.parts, at: at).log()}"
+			out.ran.push(at)
+			if table.itemAt(self.parts, at: at).fails 'thrown'
+				out.threw = true
+				out.result = orderedFallback
+				return out
+			end 'thrown'
+		end 'written'
+		for part in self.parts 'omitted'
+			if not part.written and part.conv != OrderedConv.late then out.log = "{out.log}{part.log()}"
+		end 'omitted'
+		if taker == OrderedTaker.refused 'refused'
+			out.result = orderedFallback
+			return out
+		end 'refused'
+		if not taker.ownsParts() then out.log = "{out.log}in;"
+		for part in self.parts 'worths'
+			if part.conv == OrderedConv.late then out.log = "{out.log}{part.log()}"
+			out.result = mixedOf(out.result, worth: part.n)
+		end 'worths'
+		return out
+	end 'trace'
+
+	// readsMoved is whether a part reads the local after one moved it, of the parts at places.
+	function readsMoved(places project.CountList) returns bool
+		var moved = false
+		for at in places 'order'
+			if table.itemAt(self.parts, at: at).use == LocalUse.reads and moved then return true
+			if table.itemAt(self.parts, at: at).use == LocalUse.moves then moved = true
+		end 'order'
+		return false
+	end 'readsMoved'
+
+	function riskedPart() returns bool
+		for part in self.parts 'parts'
+			if part.risked then return true
+		end 'parts'
+		return false
+	end 'riskedPart'
+
+	// kept is the line that declares the local, where the case has one.
+	function kept() returns StringList
+		if not self.local.isSome() then return StringList.create(0)
+		let held = self.local.clone().unwrap()
+		return ["{kwLet} kept = {held.kind.value(held.n)}"]
+	end 'kept'
+
+	// first and second are the expressions of the two parts of a taker that has a place for each.
+	function first() returns String
+		return table.itemAt(self.parts, at: 0).expression()
+	end 'first'
+
+	function second() returns String
+		return table.itemAt(self.parts, at: 1).expression()
+	end 'second'
+end 'OrderedGen'
+
+// OrderedText is the body of the function that has the taker take the parts, without the line of the local, and what it gives.
+type OrderedText
+	var lines as StringList
+	var result as Count
+
+	static function make(consumes lines StringList, result Count) returns Self
+		return Self{lines: lines, result: result}
+	end 'make'
+end 'OrderedText'
+
+// orderedService declares the service that takes the parts, in its factory or in a message, and gives the lines that ask it.
+function orderedService(mutates g OrderedGen, taker OrderedTaker) returns StringList
+	let name = "{g.helper}Service"
+	let made = taker == OrderedTaker.factory
+	var create = method("{kwStatic} {signature("create", receiver: "", parameters: "", result: "Self")}", name: "create", body: ["{kwReturn} Self{braced("kept: 0")}"])
+	var ask = g.functionOf("ask", head: "{kwExport} {kwFunction}")
+	if made 'factory'
+		var body = ["{printCall}{quoted("in;")}{printClose}", "{kwVar} got = 0 {kwAs} Tag"]
+		for (at, part) in g.parts.enumerated() 'parts'
+			body.push("got = mixed(got, worth: {part.worth(table.itemAt(orderedNames, at: at as Count))})")
+		end 'parts'
+		body.push("{kwReturn} Self{braced("kept: got")}")
+		create = method("{kwStatic} {signature("create", receiver: "", parameters: g.parameters(), result: "Self")}", name: "create", body: body)
+		ask = method("{kwExport} {signature("ask", receiver: "", parameters: "", result: "Tag")}", name: "ask", body: ["{kwReturn} kept"])
+	end 'factory'
+	g.helpers.push(typeDeclaration("{kwService} {name}", name: name, fields: ["{kwVar} kept {kwAs} Tag"], methods: [create, ask]))
+	var out = ["{kwLet} keep = {kwSpawn} {name}.create({g.arguments() if made else ""})"]
+	if taker == OrderedTaker.refused then out.push("keep.handle.shutdown()")
+	out.push("{kwLet} answer = {tried("{kwAwait} keep.ask({"" if made else g.arguments()})", fallback: "{orderedFallback}")}")
+	if taker != OrderedTaker.refused then out.push("keep.handle.shutdown()")
+	out.append(["keep.wait()", "{kwReturn} answer"])
+	return out
+end 'orderedService'
+
+// orderedRecord declares the record whose literal takes the parts, and gives the lines that make one and read it.
+function orderedRecord(mutates g OrderedGen) returns StringList
+	let name = "{g.helper}Record"
+	var fields = StringList.create(0)
+	for (at, part) in g.parts.enumerated() 'parts'
+		let held = " = {part.omitted()} {kwAs} {part.typeName()}" if part.optional else " {kwAs} {part.typeName()}"
+		fields.push("{kwVar} {table.itemAt(orderedNames, at: at as Count)}{held}")
+	end 'parts'
+	let throwing = " {kwThrows} Boom" if g.riskedPart() else ""
+	let made = method("{kwStatic} {kwFunction} made() {kwReturns} Self{throwing}", name: "made", body: joined(g.kept(), after: ["{kwReturn} Self{braced(g.arguments(named: true))}"]))
+	let taken = method("{kwStatic} {kwFunction} taken({kwConsumes} one Self) {kwReturns} Tag", name: "taken", body: g.reads("0", prefix: "one."))
+	g.helpers.push(typeDeclaration("{kwType} {name}", name: name, fields: fields, methods: [made, taken]))
+	g.local = Option.none
+	return ["{kwReturn} {name}.taken({"{kwTry} " if g.riskedPart() else ""}{name}.made())"]
+end 'orderedRecord'
+
+function orderedCarton(mutates g OrderedGen) returns StringList
+	let name = "{g.helper}Union"
+	var payloads = StringList.create(0)
+	var names = StringList.create(0)
+	for (at, part) in g.parts.enumerated() 'parts'
+		payloads.push("{table.itemAt(orderedNames, at: at as Count)} {part.typeName()}")
+		names.push(table.itemAt(orderedNames, at: at as Count).clone())
+	end 'parts'
+	let bound = names.joined(separator: ", ")
+	g.helpers.push(block("{kwUnion} {name}", label: name, body: ["full({payloads.joined(separator: ", ")})", "empty"]))
+	let reader = "{g.helper}Full"
+	var parameters = StringList.create(0)
+	for part in payloads 'parameters'
+		parameters.push("{kwConsumes} {part}")
+	end 'parameters'
+	g.helpers.push(method("{kwFunction} {reader}({parameters.joined(separator: ", ")}) {kwReturns} Tag", name: reader, body: g.reads("0", prefix: "")))
+	var given = StringList.create(0)
+	for (at, bare) in names.enumerated() 'given'
+		given.push(bare.clone() if at == 0 else "{bare}: {bare}")
+	end 'given'
+	return joined(["{kwLet} one = {name}.full({g.arguments()})"], after: joined(labelled("{kwReturn} {kwMatch} {kwConsumes} one", label: "one", body: ["full({bound}) {kwGives} {reader}({given.joined(separator: ", ")})", "empty {kwGives} 0"]), after: StringList.create(0)))
+end 'orderedCarton'
+
+// pairKeys are the keys of a map literal, in the order of its pairs.
+let pairKeys = [2, 9, 16] as project.CountList
+
+// orderedPairs is a map literal of one to three pairs, each key a part and each value one.
+function orderedPairs(mutates g OrderedGen, kind NestedKind) returns OrderedParts
+	var parts = OrderedParts.create(0)
+	let count = g.rng.atLeast(1, extra: pairKeys.count())
+	for key in pairKeys 'pairs'
+		if parts.count() / 2 == count then break 'pairs'
+		parts.push(OrderedPart.make(table.successor(parts.count()), kind: Option.none, n: key, conv: OrderedConv.given))
+		let n = g.number()
+		parts.push(OrderedPart.make(table.successor(parts.count()), kind: Option.some(kind), n: n, conv: OrderedConv.given))
+	end 'pairs'
+	return parts
+end 'orderedPairs'
+
+function orderedPairsText(mutates g OrderedGen, kind NestedKind) returns OrderedText
+	let name = "{g.helper}Map"
+	g.helpers.push([aliased(name, to: "Map {kwWith} (Tag, {kind.typeName()})")])
+	var written = StringList.create(0)
+	var reads = StringList.create(0)
+	var result = 0 as Count
+	var at = 0 as Count
+	while at < g.parts.count() 'pairs'
+		let key = table.itemAt(g.parts, at: at)
+		let value = table.itemAt(g.parts, at: table.successor(at))
+		at = at + 2
+		written.push("{key.expression()}: {value.expression()}")
+		reads.push("got = mixed(got, worth: {value.worth("({tried("held.get({key.n})", fallback: panicking("no pair"))})")})")
+		result = mixedOf(result, worth: value.n)
+	end 'pairs'
+	var lines = ["{kwLet} held = [{written.joined(separator: ", ")}] {kwAs} {name}", "{kwVar} got = 0 {kwAs} Tag"]
+	lines.append(reads)
+	lines.push("{kwReturn} got")
+	return OrderedText.make(lines, result: result)
+end 'orderedPairsText'
+
+// orderedExchange gives an element of an array of two values of the kind another value.
+function orderedExchange(mutates g OrderedGen, kind NestedKind) returns OrderedText
+	let name = "{g.helper}Rows"
+	g.helpers.push([aliased(name, to: "Array {kwWith} {kind.typeName()}")])
+	// What reads a row does not know how many there are.
+	let reader = "{g.helper}RowAt"
+	g.helpers.push(method("{kwFunction} {reader}(rows {name}, at ElementIndex) {kwReturns} {kwBorrowed} {kind.typeName()}", name: reader, body: ["{kwReturn} {tried("rows.get(at)", fallback: panicking("no row"))}"]))
+	let at = table.itemAt(g.parts, at: 0).n
+	let given = table.itemAt(g.parts, at: 1).n
+	var held = [g.number(), g.number()] as project.CountList
+	var lines = ["{kwVar} rows = [{kind.value(table.itemAt(held, at: 0))}, {kind.value(table.itemAt(held, at: 1))}] {kwAs} {name}", "{kwVar} got = 0 {kwAs} Tag"]
+	var result = 0 as Count
+	let was = table.itemAt(held, at: at)
+	lines.push("{kwLet} was = exchange({tried("rows.get({g.first()})", fallback: panicking("no row"))}, value: {g.second()})")
+	lines.push("got = mixed(got, worth: {kind.worth("was", n: was)})")
+	result = mixedOf(result, worth: was)
+	table.setItemAt(held, at: at, value: given)
+	for (place, n) in held.enumerated() 'rows'
+		lines.push("got = mixed(got, worth: {kind.worth("{reader}(rows, at: {place})", n: n)})")
+		result = mixedOf(result, worth: n)
+	end 'rows'
+	lines.push("{kwReturn} got")
+	return OrderedText.make(lines, result: result)
+end 'orderedExchange'
+
+// orderedAssigned gives a field of a record that a call lends the second part, where the first is the call's argument.
+function orderedAssigned(mutates g OrderedGen, kind NestedKind) returns OrderedText
+	let cell = "{g.helper}Cell"
+	let rack = "{g.helper}Rack"
+	let old = g.number()
+	let at = table.itemAt(g.parts, at: 0).n
+	let given = table.itemAt(g.parts, at: 1).n
+	let makes = method("{kwStatic} {kwFunction} make() {kwReturns} Self", name: "make", body: ["{kwReturn} Self{braced("held: {kind.value(old)}")}"])
+	g.helpers.push(typeDeclaration("{kwType} {cell}", name: cell, fields: ["{kwExport} {kwVar} held {kwAs} {kind.typeName()}"], methods: [makes]))
+	let rackMakes = method("{kwStatic} {kwFunction} make() {kwReturns} Self", name: "make", body: ["{kwReturn} Self{braced("left: {cell}.make(), right: {cell}.make()")}"])
+	let lends = method("{kwFunction} at({kwMutates} {kwSelf}, n Tag) {kwReturns} {kwBorrowed} {cell}", name: "at", body: ["{kwIf} n == 0 {kwThen} {kwReturn} {kwSelf}.left", "{kwReturn} {kwSelf}.right"])
+	g.helpers.push(typeDeclaration("{kwType} {rack}", name: rack, fields: ["{kwVar} left {kwAs} {cell}", "{kwVar} right {kwAs} {cell}"], methods: [rackMakes, lends]))
+	let left = given if at == 0 else old
+	let right = old if at == 0 else given
+	let lines = ["{kwVar} rack = {rack}.make()", "rack.at({g.first()}).held = {g.second()}", "{kwLet} got = {kind.worth("rack.left.held", n: left)}", "{kwReturn} mixed(got, worth: {kind.worth("rack.right.held", n: right)})"]
+	return OrderedText.make(lines, result: mixedOf(left, worth: right))
+end 'orderedAssigned'
+
+// orderedKeys walks a run of the keys of a table of three rows from the first, whose ends are written in either order.
+function orderedKeys(mutates g OrderedGen) returns OrderedText
+	let ends = table.itemAt(g.parts, at: 1).n
+	var lines = ["{kwVar} nodes = nodesOf(1)"]
+	var result = 0 as Count
+	for at in 1 to 2 'rows'
+		lines.push("_ = nodes.push({at + 1})")
+	end 'rows'
+	lines.push("{kwLet} last = {tried("nodes.check({ends})", fallback: panicking("no row"))}")
+	lines.push("{kwVar} got = 0 {kwAs} Tag")
+	var written = StringList.create(0)
+	for at in g.order 'order'
+		let part = table.itemAt(g.parts, at: at)
+		let key = "0" if at == 0 else "last"
+		written.push("{"from" if at == 0 else "to"}: {key} {kwIf} ({part.expression()}) == {part.n} {kwElse} {key}")
+	end 'order'
+	lines.append(labelled("{kwFor} key {kwIn} nodes.keys({written.joined(separator: ", ")})", label: "keys", body: ["got = mixed(got, worth: nodes.get(key))"]))
+	lines.push("{kwReturn} got")
+	for at in 0 upto ends 'run'
+		result = mixedOf(result, worth: table.successor(at))
+	end 'run'
+	return OrderedText.make(lines, result: result)
+end 'orderedKeys'
+
+// orderedText has the taker take the parts of g.
+function orderedText(mutates g OrderedGen, taker OrderedTaker, kind NestedKind, result Count) returns OrderedText
+	let name = "{g.helper}Of"
+	let owner = "{g.helper}Type"
+	return match taker 'taker'
+		called gives orderedCall(g, result: result, declared: g.functionOf(name, head: kwFunction), call: "{name}({g.arguments()})")
+		coroutine gives orderedCall(g, result: result, declared: g.functionOf(name, head: kwFunction), call: "{kwAwait} {kwAsync} {name}({g.arguments()})")
+		method gives orderedCall(g, result: result, declared: typeDeclaration("{kwType} {owner}", name: owner, fields: ["{kwVar} by {kwAs} Tag"], methods: [factory("by Tag", fields: "by: by"), g.functionOf("take", head: kwFunction, first: "by")]), call: "said({orderedReceiver}, value: {owner}.make(0)).take({g.arguments()})")
+		typeMethod gives orderedCall(g, result: result, declared: typeDeclaration("{kwType} {owner}", name: owner, fields: ["{kwVar} by {kwAs} Tag"], methods: [g.functionOf("take", head: "{kwStatic} {kwFunction}")]), call: "{owner}.take({g.arguments()})")
+		factory or
+		message or
+		refused gives OrderedText.make(orderedService(g, taker: taker), result: result)
+		record gives OrderedText.make(orderedRecord(g), result: result)
+		carton gives OrderedText.make(orderedCarton(g), result: result)
+		pairs gives orderedPairsText(g, kind: kind)
+		exchanged gives orderedExchange(g, kind: kind)
+		assigned gives orderedAssigned(g, kind: kind)
+		keys gives orderedKeys(g)
+		owner or
+		ended gives panic("fuzz: {taker.rawValue} takes no parts")
+	end 'taker'
+end 'orderedText'
+
+function orderedCall(mutates g OrderedGen, result Count, declared StringList, call String) returns OrderedText
+	g.helpers.push(declared.clone())
+	return OrderedText.make(["{kwReturn} {call}"], result: result)
+end 'orderedCall'
+
+// endedCase prints a number read out of a Nap, whose end prints, through one to three calls that leave a default out: the Nap that a
+// default makes ends with the statement of the call, whatever reads it there.
+function endedCase(mutates g OrderedGen) returns CaseText
+	let n = g.number()
+	let made = "Nap.start({n})"
+	let lent = ["napTag({made})", "lentNap({made}).n", "({tried("lentNaps([{made}] {kwAs} Naps).get(0)", fallback: "Nap.start(1)")}).n"]
+	var called = chosen(g.rng, from: lent)
+	let facts = "a chain of defaults around {called}"
+	for depth in 0 upto g.rng.atLeast(1, extra: 3) 'depths'
+		let name = "{g.helper}Ends{depth}"
+		g.helpers.push(method("{kwFunction} {name}(x Tag = {called}) {kwReturns} Tag", name: name, body: ["{kwReturn} x"]))
+		called = "{name}()"
+	end 'depths'
+	var out = CaseText.make([printedText("{wantedLine}={n};end {n};next"), "{printCall}{quoted("={braced(called)};")}{printClose}", printedText("next")], facts: facts)
+	out.helpers = g.helpers.clone()
+	out.judged(false, broken: false, code: diag.errUseAfterMove, shown: movedKinds())
+	return out
+end 'endedCase'
+
+function drawnAt(order project.CountList, of Count) returns ElementIndex
+	return try order.findFirst(of) otherwise panic("fuzz: a shuffle without one of its places")
+end 'drawnAt'
+
+// ownerCase makes a record that owns a table by a literal, which writes in any order a key that a push gives, in half of the cases a
+// run of the table's keys, and a number whose call puts a new table in its place or grows it. A key or a run that was given before the
+// table was replaced is E3057, and is past the table's end where nothing filled it again. Calmed, the call grows the table.
+function ownerCase(mutates g OrderedGen, calm bool) returns CaseText
+	let runs = g.rng.chance(halfTheTime)
+	let order = g.rng.shuffled(3)
+	// The check refuses a run that is given after the table was replaced too, though it is one of the new table, so no case has that.
+	let runLater = runs and drawnAt(order, of: 2) < drawnAt(order, of: 1)
+	let replaces = g.rng.chance(halfTheTime) and not runLater
+	let changes = "{g.helper}Changes"
+	let owner = "{g.helper}Owner"
+	var held = [4] as project.CountList
+	var written = StringList.create(0)
+	var log = ""
+	var key = 0 as Count
+	var runEnd = 0 as Count
+	var given = false
+	var refused = false
+	// past is the first index that no key given may have as the case is drawn, and rows how many rows the table has then.
+	var past = 0 as Count
+	var rows = 1 as Count
+	for at in order 'fields'
+		if at == 0 'key'
+			written.push("key: rows.push(9)")
+			key = held.count()
+			held.push(9)
+			rows = table.successor(rows)
+			past = rows
+			given = true
+		end 'key' else if at == 1 and runs 'run'
+			written.push("run: rows.keys()")
+			runEnd = held.count()
+			past = rows
+			given = true
+		end 'run' else if at == 2 'changed'
+			written.push("n: {changes}(rows)")
+			log = "2;"
+			refused = replaces and given
+			rows = 0 if replaces else table.successor(rows)
+			if replaces and not calm 'replaced'
+				held = project.CountList.create(0)
+			end 'replaced' else 'grown'
+				held.push(3)
+			end 'grown'
+		end 'changed'
+	end 'fields'
+	written.push("nodes: rows")
+	let broken = past > rows
+	// A program that breaks runs only alone, to show the violation.
+	let reads = key < held.count() and runEnd <= held.count()
+	var result = 7 as Count
+	if reads then result = mixedOf(result, worth: table.itemAt(held, at: key))
+	for at in 0 upto runEnd 'run'
+		if reads then result = mixedOf(result, worth: table.itemAt(held, at: at))
+	end 'run'
+	let change = "rows = Nodes.create()" if replaces and not calm else "_ = rows.push(3)"
+	g.helpers.push(method("{kwFunction} {changes}({kwMutates} rows Nodes) {kwReturns} Tag", name: changes, body: ["{printCall}{quoted("2;")}{printClose}", change, "{kwReturn} 7"]))
+	var fields = ["{kwVar} key {kwAs} NodeKey", "{kwVar} n {kwAs} Tag", "{kwVar} nodes {kwAs} Nodes"]
+	var body = ["{kwVar} got = mixed({kwSelf}.n, worth: {kwSelf}.nodes.get({kwSelf}.key))"]
+	if runs 'runs'
+		fields.push("{kwVar} run {kwAs} KeyRange {kwWith} NodeKey")
+		body.append(labelled("{kwFor} at {kwIn} {kwSelf}.run", label: "run", body: ["got = mixed(got, worth: {kwSelf}.nodes.get(at))"]))
+	end 'runs'
+	body.push("{kwReturn} got")
+	let makes = method("{kwStatic} {kwFunction} make() {kwReturns} Self", name: "make", body: ["{kwVar} rows = nodesOf(4)", "{kwReturn} Self{braced(written.joined(separator: ", "))}"])
+	g.helpers.push(typeDeclaration("{kwType} {owner}", name: owner, fields: fields, methods: [makes, method("{kwFunction} read() {kwReturns} Tag", name: "read", body: body)]))
+	let changing = "puts another in its place" if replaces else "grows it"
+	var out = CaseText.make([printedText("{wantedLine}{log}={result}"), "{printCall}{quoted("={braced("{owner}.make().read()")}\\n")}{printClose}"], facts: "{OrderedTaker.owner.rawValue}{", a run of them among them" if runs else ""}, beside a call that {changing}{" after a key was given" if refused else ""}")
+	out.helpers = g.helpers.clone()
+	out.judged(refused, broken: refused and broken, code: diag.errUncheckedFailure, shown: provenKinds())
+	return out
+end 'ownerCase'
+
+// orderedCase has a taker take parts that say when they are computed. One that reads the local after another moved it is E3102, which
+// breaks where the case computes both. Calmed, a copy is moved.
+function orderedCase(d CaseDraw, helper String, calm bool) returns CaseText
+	var g = OrderedGen.new(d.parts, helper: helper)
+	let taker = chosen(g.rng, from: OrderedTaker.allCases)
+	if taker == OrderedTaker.ended then return endedCase(g)
+	if taker == OrderedTaker.owner then return ownerCase(g, calm: calm)
+	let kind = chosen(g.rng, from: orderedKinds(taker))
+	if taker == OrderedTaker.pairs 'pairs'
+		let parts = orderedPairs(g, kind: kind)
+		g.fixedParts(parts)
+	end 'pairs' else if taker.keepsPlaces() 'slotted'
+		let at = g.rng.pick(2)
+		let n = g.number()
+		g.fixedParts([OrderedPart.make(1, kind: Option.none, n: at, conv: OrderedConv.given), OrderedPart.make(2, kind: Option.some(kind), n: n, conv: OrderedConv.given)])
+	end 'slotted' else if taker == OrderedTaker.keys 'keys'
+		let ends = g.rng.pick(3)
+		g.fixedParts([OrderedPart.make(1, kind: Option.none, n: 0, conv: OrderedConv.given), OrderedPart.make(2, kind: Option.none, n: ends, conv: OrderedConv.given)])
+		if g.rng.chance(halfTheTime) then g.order = [1, 0] as project.CountList
+	end 'keys' else 'called'
+		g.drawParts(taker, from: 0, nests: true)
+	end 'called'
+	if d.same or (taker.keepsPlaces() and g.rng.chance(halfTheTime)) then g.drawLocal(calm)
+	if d.fails then g.drawFailure(taker)
+	let trace = g.trace(taker)
+	let refused = g.readsMoved(g.eager())
+	let broken = g.readsMoved(trace.ran)
+	let risked = g.riskedPart()
+	let has = g.local.isSome()
+	let text = orderedText(g, taker: taker, kind: kind, result: trace.result)
+	let runs = "{helper}Runs"
+	g.helpers.push(method("{kwFunction} {runs}() {kwReturns} Tag{" {kwThrows} Boom" if risked else ""}", name: runs, body: joined(g.kept(), after: text.lines)))
+	let result = trace.result if trace.threw else text.result
+	let call = tried("{runs}()", fallback: "{orderedFallback}") if risked else "{runs}()"
+	var facts = "{taker.rawValue} takes {g.parts.count()} parts, {g.order.count()} of them written"
+	if trace.threw then facts = "{facts}, one of which throws"
+	if has then facts = "{facts}, one of which moves what others read{" after it" if refused else ""}"
+	var out = CaseText.make([printedText("{wantedLine}{trace.log}={result}"), "{printCall}{quoted("={braced(call)}\\n")}{printClose}"], facts: facts)
+	out.helpers = g.helpers.clone()
+	out.judged(refused, broken: broken, code: diag.errUseAfterMove, shown: movedKinds())
+	return out
+end 'orderedCase'
