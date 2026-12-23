@@ -45,20 +45,23 @@ end 'expectText'
 function expectAnalysis(label String, p ast.Project, f ir.IrFunction, rpo String, idom String, front String, depth String, counts String)
 	ir.expectVerified(label, p: p, f: f, optimized: false)
 	var a = Analysis.new()
-	a.analyze(f)
-	expectOrderFrontDepth(label, a: a, which: "", rpo: rpo, front: front, depth: depth)
+	var loops = ir.GraphLoops.new()
+	expectOrderFrontDepth(label, f: f, a: a, loops: loops, which: "", rpo: rpo, front: front, depth: depth)
 	expectText(label, what: "immediate dominators", got: idomText(a.flow), want: idom)
-	expectText(label, what: "use counts", got: countsText(a.useCount), want: counts)
-	// A second function on the same analysis finds the same, so nothing of the first is left in it.
-	a.analyze(f)
-	expectOrderFrontDepth(label, a: a, which: " again", rpo: rpo, front: front, depth: depth)
+	var reads = project.CountList.create(0)
+	var regs = ir.RegList.create(0)
+	ir.countReads(f, counts: reads, scratch: regs)
+	expectText(label, what: "use counts", got: countsText(reads), want: counts)
+	// Reusing both analyses must leave no state from the first walk.
+	expectOrderFrontDepth(label, f: f, a: a, loops: loops, which: " again", rpo: rpo, front: front, depth: depth)
 end 'expectAnalysis'
 
-// expectOrderFrontDepth requires an analysis's reverse postorder, dominance frontiers and loop depths, which `which` qualifies in the message.
-function expectOrderFrontDepth(label String, a Analysis, which String, rpo String, front String, depth String)
+function expectOrderFrontDepth(label String, f ir.IrFunction, mutates a Analysis, mutates loops ir.GraphLoops, which String, rpo String, front String, depth String)
+	a.dominance(f)
+	loops.find(a.flow.graph)
 	expectText(label, what: "reverse postorder{which}", got: countsText(a.flow.graph.order), want: rpo)
 	expectText(label, what: "dominance frontiers{which}", got: frontText(a), want: front)
-	expectText(label, what: "loop depths{which}", got: countsText(a.loopDepth), want: depth)
+	expectText(label, what: "loop depths{which}", got: countsText(loops.depth), want: depth)
 end 'expectOrderFrontDepth'
 
 test 'analysis of a diamond'

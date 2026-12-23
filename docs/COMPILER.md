@@ -4840,9 +4840,9 @@ what a later pass such as reference counting or an optimization changes.
   rows (`maxon-bin/table/csr.maxon`, the one compressed-row type the compiler builds and walks), the reverse postorder with the
   retreating edges of the same walk, and the immediate dominators (Lengauer and Tarjan, over the walk's preorder; queried by `commonDominatorOf` and
   `dominates`). The backend's block graph (`MirGraph`) and its slot zeroing hold the same `ir.Graph`, and `ir.GraphLoops`
-  finds the natural loops of any of them. Its arrays are reused from one function to the next. `opt.Analysis` adds the dominator tree, the dominance frontiers, the loop nesting depth of each
-  segment (natural loops from the retreating edges, each of which must go to a segment that dominates its source: lowering
-  makes no irreducible flow, having no goto) and how often each register is read. `selftest` runs the verifier on IR built by hand
+  finds the natural loops of any of them. Its arrays are reused from one function to the next. `opt.Analysis` adds the dominator tree and
+  dominance frontiers. `opt.LoopFacts` uses `ir.GraphLoops` on the segment graph for loop membership and nesting depth.
+  Each retreating edge must go to a segment that dominates its source. Lowering produces reducible flow. `selftest` runs the verifier on IR built by hand
   (`maxon-bin/interp/verify.maxtest`), and `--verify-ir` on everything a build lowers, before SSA construction and after the fold pass, and on the optimized IR of every function before code is generated. The interpreter and the backend read every
   argument of an edge before they set a parameter: colouring copies an edge's arguments to the target's parameters as one
   parallel copy.
