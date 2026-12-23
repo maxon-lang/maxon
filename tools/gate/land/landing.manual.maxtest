@@ -201,7 +201,7 @@ end 'options'
 
 // unmeasured are the figures of a second measurement in a test that asks for none.
 function unmeasured() returns compilers.Remeasure
-	return compilers.Remeasure.scripted(6000, tip: 6000)
+	return compilers.Remeasure.scripted(selfcompile.Sample.make(6000), tip: selfcompile.Sample.make(6000))
 end 'unmeasured'
 
 // scriptedChecks are the checks of a test: they fail at failing ("" for none), and the probe of VS Code answers reach.
@@ -1186,10 +1186,10 @@ test 'the fetch of a landing brings origin/main up with it'
 end 'the fetch of a landing brings origin/main up with it'
 
 // The comparison of the self compile time, on recorded figures. A commit's row is in the table of the work checkout.
-function recordFigure(r Repos, repo Repo, revision String, millis selfcompile.Millis)
+function recordFigure(r Repos, repo Repo, revision String, millis selfcompile.Millis, throttled bool = false)
 	let tree = says(repo, command: "rev-parse {revision}^\{tree\}")
 	let setup = try compilers.selfCompileSetup(r.work.dir) otherwise panic("no setup of this machine")
-	try selfcompile.record(r.work.dir, tree: tree, setup: setup, millis: millis) otherwise panic("the figure is not recorded")
+	try selfcompile.record(r.work.dir, tree: tree, setup: setup, sample: selfcompile.Sample.make(millis, throttled: throttled)) otherwise panic("the figure is not recorded")
 end 'recordFigure'
 
 // recordPair records the figures of the base and of the tip of the work checkout.
@@ -1254,7 +1254,7 @@ function heldLine(mergeBase String) returns String
 end 'heldLine'
 
 function heldAgain() returns compilers.Remeasure
-	return compilers.Remeasure.scripted(6000, tip: 7500)
+	return compilers.Remeasure.scripted(selfcompile.Sample.make(6000), tip: selfcompile.Sample.make(7500))
 end 'heldAgain'
 
 let unusedLine = "self compile: --accept-rise= is not used, as no rise held"
@@ -1291,9 +1291,22 @@ test 'a rise that a second measurement of both sides does not hold lands'
 	let r = timedBranch(6000, tip: 7500)
 	let mergeBase = shortOf(r, revision: "origin/main")
 	let again = "self compile, measured again: base 6100 ms ({mergeBase}), tip 7000 ms, +900 ms (+14.8%): the rise did not hold"
-	expectCompared(r, o: options(false), figures: compilers.Remeasure.scripted(6100, tip: 7000), ran: "focused", lines: [risenLine(mergeBase), again], message: "the landing")
+	expectCompared(r, o: options(false), figures: compilers.Remeasure.scripted(selfcompile.Sample.make(6100), tip: selfcompile.Sample.make(7000)), ran: "focused", lines: [risenLine(mergeBase), again], message: "the landing")
 	r.remove()
 end 'a rise that a second measurement of both sides does not hold lands'
+
+test 'a throttled tip or confirmation never stops a landing'
+	let skipped = "self compile: the machine was throttled, so nothing is compared"
+	let r = timedBranch(6000, tip: 7500)
+	recordFigure(r, repo: r.work, revision: "HEAD", millis: 7500, throttled: true)
+	expectCompared(r, o: options(false), figures: heldAgain(), ran: "focused", lines: [skipped.clone()], message: "the landing")
+	r.remove()
+	let fresh = timedBranch(6000, tip: 7500)
+	let confirmation = compilers.Remeasure.scripted(selfcompile.Sample.make(6000, throttled: true), tip: selfcompile.Sample.make(7500))
+	let rise = risenLine(shortOf(fresh, revision: "origin/main"))
+	expectCompared(fresh, o: options(false), figures: confirmation, ran: "focused", lines: [rise, skipped], message: "the landing")
+	fresh.remove()
+end 'a throttled tip or confirmation never stops a landing'
 
 test 'a rise that held stops the landing before the push, naming both figures and both ways on, a dry run too'
 	for dry in [false, true] 'runs'
@@ -1366,7 +1379,7 @@ test 'the comparison\'s base is the main the branch was rebased onto'
 	recordFigure(r, repo: r.other, revision: "HEAD", millis: 6000)
 	let main = says(r.other, command: "rev-parse --short=8 HEAD")
 	var script = Script.make("", reach: suites.VSCodeReach.reachable, figures: heldAgain(), writes: StringArray.create(0))
-	script.tipFigure = Option.some(7500 as selfcompile.Millis)
+	script.tipFigure = Option.some(selfcompile.Sample.make(7500))
 	var l = Landing.make(r.work, opts: accepting("the cost"), checks: Checks.scripted(script))
 	expectLands(r, l: l, ran: "focused")
 	expectLines(l, want: [risenLine(main), heldLine(main), acceptedLine("the cost")])

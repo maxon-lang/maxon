@@ -11,7 +11,7 @@ if ($PSVersionTable.PSEdition -eq 'Desktop') { $env:PSModulePath = "$env:SystemR
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
 $gate = '.\bin\gate.exe'
-$stamp = '.\bin\gate.exe.fingerprint'
+$stamp = Join-Path $root 'bin\gate.exe.fingerprint'
 
 # Get-GateInputs are the names, from the root and with forward slashes, of what a build of tools/gate/ reads: the seed and the files of
 # tools/gate/ and of the seed's runtime/ and stdlib/ but those below a directory whose name starts with a dot, which holds no module
@@ -44,10 +44,87 @@ function Get-GateListing($inputs) {
 
 # Get-GateContent is the digest of the inputs' names and bytes, which decides whether the gate is built: a file written again as it was
 # (the step `curve tables` puts the library's tables back) moves the listing and not this. It is the digest of a line `<name> <SHA-256>`
-# for each input, which tools/gate.sh writes as well, so that the two scripts keep one stamp of bin\gate.exe.
+# for each input.
 function Get-GateContent($inputs) {
 	$lines = foreach ($name in $inputs) { "$name $(Get-Digest ([IO.File]::ReadAllBytes((Join-Path $root $name))))`n" }
 	return Get-Digest ([Text.Encoding]::UTF8.GetBytes(-join $lines))
+}
+
+# Readers of the fast path must let a builder invalidate the stamp while they read it.
+function Get-GateStamp {
+	try {
+		$stream = [IO.File]::Open($stamp, 'Open', 'Read', [IO.FileShare]::Read -bor [IO.FileShare]::Delete)
+		try {
+			$reader = [IO.StreamReader]::new($stream)
+			try { return @([string]$reader.ReadLine(), [string]$reader.ReadLine()) } finally { $reader.Dispose() }
+		} finally { $stream.Dispose() }
+	} catch [IO.IOException], [UnauthorizedAccessException] {
+		return @('', '')
+	}
+}
+
+function Get-GateState {
+	$inputs = Get-GateInputs
+	# The listing precedes the content read so a write during the build invalidates the next check.
+	$listing = Get-GateListing $inputs
+	$kept = Get-GateStamp
+	$built = Test-Path -LiteralPath $gate
+	return @{ Inputs = $inputs; Listing = $listing; Current = $built -and $kept[0] -eq $listing; Built = $built; Content = $kept[1] }
+}
+
+# Only an open handle owns the lock. An interrupted build leaves the file free for the next launcher.
+function Enter-GateBuildLock {
+	$lock = Join-Path $root '.bootstrap\gate.exe.lock'
+	$sharingViolation = 32
+	$pollMilliseconds = 50
+	while ($true) {
+		try {
+			return [IO.File]::Open($lock, 'OpenOrCreate', 'ReadWrite', 'None')
+		} catch [IO.IOException] {
+			if (($_.Exception.GetBaseException().HResult -band 0xffff) -ne $sharingViolation) { throw }
+			Start-Sleep -Milliseconds $pollMilliseconds
+		}
+	}
+}
+
+function Update-GateBinary {
+	$state = Get-GateState
+	if ($state.Current) { return }
+	$listing = $state.Listing
+	$content = Get-GateContent $state.Inputs
+	[void](New-Item -ItemType Directory -Force bin)
+	# A reader may still have the old stamp open. Rename it first so its pending deletion cannot hide the new name.
+	$previous = Join-Path $root ".bootstrap\gate.exe.fingerprint.$([Guid]::NewGuid())"
+	try {
+		[IO.File]::Move($stamp, $previous)
+	} catch [IO.FileNotFoundException] {
+		# A cold build has no stamp.
+	}
+	[IO.File]::Delete($previous)
+	if (-not $state.Built -or $state.Content -ne $content) {
+		# The seed runs with the build cache off, for this run alone: a frozen compiler never reads or writes one (docs/COMPILER.md, "Build cache").
+		$cacheRoot = $env:MAXON_RUN_CACHE_ROOT
+		$env:MAXON_RUN_CACHE_ROOT = 'off'
+		try { $build = Invoke-Native (Join-Path $root $seed) @('build', 'tools/gate', '--no-debug-info', '--bootstrap', "--output=$gate") -Capture } finally { $env:MAXON_RUN_CACHE_ROOT = $cacheRoot }
+		if ($build.ExitCode -ne 0) {
+			foreach ($line in $build.Output) { "$line" }
+			$seedTag = "$(& "$PSScriptRoot\scripts\fetch-seed.ps1" -PrintRecord -Output $seed)".Trim()
+			if (-not $seedTag) { $seedTag = 'none' }
+			"tools/gate.ps1: $seed build tools/gate failed (exit $($build.ExitCode), seed $seedTag)"
+			exit 1
+		}
+		$inputs = Get-GateInputs
+		$listing = Get-GateListing $inputs
+		# A source changed while tools/gate/ was built leaves no stamp, so the next run builds it again.
+		if ((Get-GateContent $inputs) -ne $content) { return }
+	}
+	$pending = Join-Path $root ".bootstrap\gate.exe.fingerprint.$([Guid]::NewGuid())"
+	try {
+		[IO.File]::WriteAllText($pending, "$listing`n$content")
+		[IO.File]::Move($pending, $stamp)
+	} finally {
+		[IO.File]::Delete($pending)
+	}
 }
 
 # Windows PowerShell turns a native command's first stderr line into a terminating error under
@@ -106,36 +183,18 @@ try {
 	# Started under a running gate (a step of it runs this script, as the gate's own tests do), the gate is the executable that runs, which
 	# a build would write over: it is run as it is.
 	if ($runningGates -notcontains $gatePath) {
-		$inputs = Get-GateInputs
-		$kept = @(if (Test-Path -LiteralPath $stamp) { [IO.File]::ReadAllLines((Join-Path $root $stamp)) }) + @('', '')
-		$built = Test-Path -LiteralPath $gate
-		# The listing is taken before the content is read, so that a file written from then on is a change of the listing the stamp keeps.
-		$listing = Get-GateListing $inputs
-		if (-not $built -or $kept[0] -ne $listing) {
-			$content = Get-GateContent $inputs
-			if (-not $built -or $kept[1] -ne $content) {
-				[void](New-Item -ItemType Directory -Force bin)
-				if (Test-Path -LiteralPath $stamp) { Remove-Item -LiteralPath $stamp }
-				# The seed runs with the build cache off, for this run alone: a frozen compiler never reads or writes one (docs/COMPILER.md, "Build cache").
-				$cacheRoot = $env:MAXON_RUN_CACHE_ROOT
-				$env:MAXON_RUN_CACHE_ROOT = 'off'
-				try { $build = Invoke-Native (Join-Path $root $seed) @('build', 'tools/gate', '--no-debug-info', '--bootstrap', "--output=$gate") -Capture } finally { $env:MAXON_RUN_CACHE_ROOT = $cacheRoot }
-				if ($build.ExitCode -ne 0) {
-					foreach ($line in $build.Output) { "$line" }
-					$seedTag = "$(& "$PSScriptRoot\scripts\fetch-seed.ps1" -PrintRecord -Output $seed)".Trim()
-					if (-not $seedTag) { $seedTag = 'none' }
-					"tools/gate.ps1: $seed build tools/gate failed (exit $($build.ExitCode), seed $seedTag)"
-					exit 1
-				}
-				$inputs = Get-GateInputs
-				$listing = Get-GateListing $inputs
-				# A source changed while tools/gate/ was built leaves no stamp, so the next run builds it again.
-				if ((Get-GateContent $inputs) -ne $content) { $content = $null }
+		if (-not (Get-GateState).Current) {
+			$buildLock = Enter-GateBuildLock
+			try {
+				Update-GateBinary
+			} finally {
+				$buildLock.Dispose()
 			}
-			if ($content) { [IO.File]::WriteAllText((Join-Path $root $stamp), "$listing`n$content") }
 		}
 	}
 	$words = @(Get-LaunchWords $args)
+	# The MSYS launcher prepares this same executable here and passes the original argument vector itself.
+	if ($words.Count -eq 1 -and $words[0] -ceq '--prepare-gate-only') { exit 0 }
 	& $gate @words
 	exit $LASTEXITCODE
 } finally {

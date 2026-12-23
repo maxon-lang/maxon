@@ -6,13 +6,13 @@ let worktreePrefix = "minimaxon-selfcompile-"
 // Remeasure is how both sides are measured: by builds, or scripted for a test of what stands on the figures.
 export union Remeasure
 	builds(table hosts.Targets)
-	scripted(base selfcompile.Millis, tip selfcompile.Millis)
+	scripted(base selfcompile.Sample, tip selfcompile.Sample)
 
 	// pair is the figures of the merge base and of the tip of the checkout at root.
 	export function pair(root String, mergeBase String) returns selfcompile.Pair throws sys.Failure
 		return match self 'remeasure'
 			builds(table) gives try builtPair(root, mergeBase: mergeBase, table: table)
-			scripted(base, tip) gives selfcompile.Pair.make(selfcompile.Base.make(mergeBase, millis: base), tip: tip)
+			scripted(base, tip) gives selfcompile.Pair.observed(mergeBase, base: base, tip: tip)
 		end 'remeasure'
 	end 'pair'
 end 'Remeasure'
@@ -32,12 +32,12 @@ type Side
 	end 'built'
 
 	// timed is the self compile time of the tree, after which its compilers go.
-	function timed() returns selfcompile.Millis throws sys.Failure
+	function timed() returns selfcompile.Sample throws sys.Failure
 		let c2 = named("c2")
 		let build = try builder.timedSelfBuild(c1, path: c2, what: "self compile: the build of {builder.root}")
 		sys.remove(c1)
 		sys.remove(sys.inRoot(builder.root, path: c2))
-		return build.millis
+		return build.sample.clone()
 	end 'timed'
 end 'Side'
 
@@ -56,7 +56,7 @@ end 'builtPair'
 function pairOf(root String, commit String, baseTree String, table hosts.Targets) returns selfcompile.Pair throws sys.Failure
 	let base = try Side.built(baseTree, seed: try seedFor(root, tree: baseTree, table: table))
 	let tip = try Side.built(root, seed: try seedFor(root, tree: repositoryTree, table: table))
-	let baseMillis = try base.timed()
-	let tipMillis = try tip.timed()
-	return selfcompile.Pair.make(selfcompile.Base.make(commit, millis: baseMillis), tip: tipMillis)
+	let first = try base.timed()
+	let second = try tip.timed()
+	return selfcompile.Pair.observed(commit, base: first, tip: second)
 end 'pairOf'

@@ -1,0 +1,76 @@
+function expectPower(reading Power, expected Power)
+	if reading != expected then panic("expected {expected.text()}, got {reading.text()}")
+end 'expectPower'
+
+test 'the Windows power flag marks energy saving even on AC'
+	expectPower(windowsPower("1 128 255 0\r\n"), expected: Power.normal)
+	expectPower(windowsPower("0 4 2 0"), expected: Power.normal)
+	expectPower(windowsPower("0 2 19 1"), expected: Power.throttled)
+	expectPower(windowsPower("1 1 80 1"), expected: Power.throttled)
+	expectPower(windowsPower("255 255 255 255"), expected: Power.unknown)
+	expectPower(windowsPower(""), expected: Power.unknown)
+end 'the Windows power flag marks energy saving even on AC'
+
+test 'pmset reports current power mode and thermal limits separately'
+	let low = "Now drawing from 'Battery Power'\n -InternalBattery-0 (id=123)\t2%; discharging; (no estimate) present: true\n"
+	let ac = "Now drawing from 'AC Power'\n"
+	let noLimit = "Note: No thermal warning level has been recorded\nNote: No CPU power status has been recorded\n"
+	let full = "CPU Power notify\n\tCPU_Scheduler_Limit = 100\n\tCPU_Speed_Limit = 100\n"
+	expectPower(macPower(" lowpowermode 1\n", thermal: full, battery: ac), expected: Power.throttled)
+	expectPower(macPower(" powermode 1\n", thermal: noLimit, battery: low), expected: Power.throttled)
+	expectPower(macPower(" lowpowermode 0\n", thermal: "CPU_Speed_Limit = 55\n", battery: ac), expected: Power.throttled)
+	expectPower(macPower("", thermal: "CPU_Scheduler_Limit = 80\n", battery: ac), expected: Power.throttled)
+	expectPower(macPower("", thermal: full, battery: low), expected: Power.normal)
+	expectPower(macPower("", thermal: noLimit, battery: ac), expected: Power.normal)
+	expectPower(macPower("", thermal: noLimit, battery: low), expected: Power.throttled)
+	expectPower(macPower("", thermal: noLimit, battery: low.replace("2%", with: "20%")), expected: Power.normal)
+	expectPower(macPower("", thermal: "", battery: ""), expected: Power.unknown)
+end 'pmset reports current power mode and thermal limits separately'
+
+test 'Linux falls back to the charge of a discharging system battery when no profile is reported'
+	let low = "POWER_SUPPLY_NAME=BAT0\nPOWER_SUPPLY_TYPE=Battery\nPOWER_SUPPLY_STATUS=Discharging\nPOWER_SUPPLY_CAPACITY=19\n"
+	let mains = "POWER_SUPPLY_TYPE=Mains\nPOWER_SUPPLY_ONLINE=1\n"
+	expectPower(linuxPower("low-power", supplies: [mains.clone()]), expected: Power.throttled)
+	expectPower(linuxPower("balanced", supplies: [low.clone()]), expected: Power.normal)
+	expectPower(linuxPower("custom", supplies: [low.clone()]), expected: Power.throttled)
+	expectPower(linuxPower("invalid", supplies: [low.clone()]), expected: Power.throttled)
+	expectPower(linuxPower("custom", supplies: StringArray.create(0)), expected: Power.unknown)
+	expectPower(linuxPower("invalid", supplies: StringArray.create(0)), expected: Power.unknown)
+	expectPower(linuxPower("", supplies: [mains.clone(), low.clone()]), expected: Power.normal)
+	expectPower(linuxPower("", supplies: [low.clone(), mains]), expected: Power.normal)
+	expectPower(linuxPower("", supplies: [low.clone()]), expected: Power.throttled)
+	expectPower(linuxPower("", supplies: [low.replace("19", with: "20")]), expected: Power.normal)
+	expectPower(linuxPower("", supplies: [low.replace("19", with: "255")]), expected: Power.unknown)
+	expectPower(linuxPower("", supplies: [low.replace("Discharging", with: "Charging")]), expected: Power.normal)
+	expectPower(linuxPower("", supplies: ["{low}POWER_SUPPLY_PRESENT=0\n"]), expected: Power.unknown)
+	expectPower(linuxPower("", supplies: ["{low}POWER_SUPPLY_SCOPE=Device\n"]), expected: Power.unknown)
+	expectPower(linuxPower("", supplies: StringArray.create(0)), expected: Power.unknown)
+end 'Linux falls back to the charge of a discharging system battery when no profile is reported'
+
+test 'a limit at either end of the measurement takes precedence over missing information'
+	for state in Power.allCases 'states'
+		expectPower(state.combined(Power.normal), expected: state)
+		expectPower(Power.normal.combined(state), expected: state)
+		expectPower(state.combined(Power.throttled), expected: Power.throttled)
+		expectPower(Power.throttled.combined(state), expected: Power.throttled)
+	end 'states'
+	if Power.unknown.text() != "not known" then panic("an unavailable power reading must say so")
+end 'a limit at either end of the measurement takes precedence over missing information'
+
+#if os(Windows)
+	test 'the Windows host reports its power state'
+		let status = windowsPowerStatus()
+		let reading = windowsPower(status)
+		if status.isEmpty() 'unavailable'
+			expectPower(reading, expected: Power.unknown)
+		end 'unavailable' else 'reported'
+			let bytes = status.splitOn()
+			if bytes.count() != 4 then panic("expected the four status bytes of GetSystemPowerStatus, got {status}")
+			for word in bytes 'bytes'
+				let value = try Count.fromString(word) otherwise panic("invalid status byte in {status}")
+				if value > 255 then panic("out-of-range status byte in {status}")
+			end 'bytes'
+			if reading == Power.unknown then panic("unexpected SystemStatusFlag in {status}")
+		end 'reported'
+	end 'the Windows host reports its power state'
+#endif

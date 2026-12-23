@@ -24,13 +24,18 @@ end 'launchCommands'
 // noSeedAnswer is what tools/gate.sh says to every command but `suites` on a host with no seed (arm64 Linux).
 let noSeedAnswer = "has no seed to build tools/gate/ with"
 
-// launched runs the command in the directory with args after its words and gives how it ended.
-function launched(dir String, command StringArray, args StringArray) returns sys.Ran
+function launchArguments(command StringArray, args StringArray) returns StringArray
 	var all = StringArray.create(0)
 	for (i, word) in command.enumerated() 'words'
 		if i > 0 then all.push(word.clone())
 	end 'words'
 	all.append(args.clone())
+	return all
+end 'launchArguments'
+
+// launched runs the command in the directory with args after its words and gives how it ended.
+function launched(dir String, command StringArray, args StringArray) returns sys.Ran
+	let all = launchArguments(command, args: args)
 	let program = try command.get(0) otherwise panic("a command of no program")
 	return try sys.ran(dir, env: sys.noEnvironment(), name: program, args: all) otherwise (error) 'unstarted'
 		panic("{error.text()}")
@@ -105,11 +110,7 @@ let lockedDeadlineMs = 600000 as WaitDeadlineMs
 
 // lockedLaunched runs gate locked through the launcher, with the script run by the host's shell as its program.
 function lockedLaunched(command StringArray, script String) returns sys.Ran
-	var all = StringArray.create(0)
-	for (i, word) in command.enumerated() 'words'
-		if i > 0 then all.push(word.clone())
-	end 'words'
-	all.append(["locked", "--"])
+	var all = launchArguments(command, args: ["locked", "--"])
 	#if os(Windows)
 		all.append(["powershell", "-NoProfile", "-Command", script.clone()])
 	#else
@@ -353,18 +354,24 @@ function seededTree(tree String, seed String, staged String) throws sys.Failure
 	try sys.copyFile(sys.inRoot(repositoryRoot, path: staged), to: FilePath.joinedSpelling(tree, name: staged))
 end 'seededTree'
 
-test 'a launcher builds the gate against the library of the seed release and refuses a release that staged none'
-	// A host with no seed builds no gate: the cases above hold what its launcher says.
-	if not hostHasSeed() then return
+function stagedLauncher(sets staged String) returns String
 	let table = hosts.fixtureTargets()
 	let pin = try compilers.pinnedSeedRelease(repositoryRoot) otherwise panic("no {compilers.seedPinFile}")
 	let seed = try table.seedPath(hosts.target()) otherwise panic("{hosts.target()} has a seed and no path of it")
-	let staged = try table.librarySeedPath(hosts.target(), release: pin) otherwise panic("{hosts.target()} has a seed and no staging of its library")
+	staged = try table.librarySeedPath(hosts.target(), release: pin) otherwise panic("{hosts.target()} has a seed and no staging of its library")
 	let tree = try sys.temporaryDirectory("maxon-launchlibrary-") otherwise panic("no directory")
 	try launchTree(tree, seed: seed, staged: staged) otherwise (error) 'unmade'
 		sys.removeTree(tree)
 		panic("{error.text()}")
 	end 'unmade'
+	return tree
+end 'stagedLauncher'
+
+test 'a launcher builds the gate against the library of the seed release and refuses a release that staged none'
+	// A host with no seed builds no gate: the cases above hold what its launcher says.
+	if not hostHasSeed() then return
+	var staged as String
+	let tree = stagedLauncher(staged)
 	var gateWords = StringArray.create(0)
 	gateWords.push("run")
 	let commands = launchCommands()
@@ -379,3 +386,68 @@ test 'a launcher builds the gate against the library of the seed release and ref
 	sys.removeTree(tree)
 	if refused.succeeded or not refused.output.contains(renewalAnswer) then panic("{command.joined(separator: " ")} with a staging of only its record: {refused.ending}\n{refused.output}")
 end 'a launcher builds the gate against the library of the seed release and refuses a release that staged none'
+
+let staleLauncher = "launcher-stale"
+
+let buildingGate = "launcher-building"
+
+let abandonedBuild = 93 as ExitInt
+
+// Only the staged launcher pauses. EOF ends the builder without running its cleanup.
+function pauseStagedBuild(tree String) throws sys.Failure
+	#if os(Windows)
+		let path = FilePath.joinedSpelling(tree, name: "tools/gate.ps1")
+		let enter = "$buildLock = Enter-GateBuildLock"
+		let build = "$build = Invoke-Native"
+		let announce = "[Console]::WriteLine('{staleLauncher}'); "
+		let pause = "[Console]::WriteLine('{buildingGate}'); if ($null -eq [Console]::ReadLine()) \{ [Environment]::Exit({abandonedBuild}) \}; "
+	#else
+		let path = FilePath.joinedSpelling(tree, name: "tools/gate.sh")
+		let enter = "mkdir -p .bootstrap"
+		let build = "build_status=0"
+		let announce = "echo {staleLauncher}; "
+		let pause = "echo {buildingGate}; read -r line || exec sh -c 'exit {abandonedBuild}'; "
+	#endif
+	let source = try sys.readText(path)
+	if not source.contains(enter) or not source.contains(build) then panic("cannot stage the gate build in {path}")
+	try sys.writeText(path, text: source.replace(enter, with: "{announce}{enter}").replace(build, with: "{pause}{build}"))
+end 'pauseStagedBuild'
+
+function startLauncher(tree String, command StringArray) returns StreamingSubprocess
+	let program = try command.get(0) otherwise panic("a command of no program")
+	let args = launchArguments(command, args: ["--help"])
+	let root = try FilePath.from(tree) otherwise panic("the staged tree is not a path")
+	return try StreamingSubprocess.spawnWithCwd(Executable.name(program.clone()), arguments: args, workingDirectory: WorkingDirectory.at(root)) otherwise (error) 'failed'
+		panic("{program}: {error.displayReason()}")
+	end 'failed'
+end 'startLauncher'
+
+test 'a stale gate is built once across concurrent launchers even after a builder dies'
+	if not hostHasSeed() then return
+	var staged as String
+	let tree = stagedLauncher(staged)
+	try pauseStagedBuild(tree) otherwise (error) 'unmade'
+		sys.removeTree(tree)
+		panic("{error.text()}")
+	end 'unmade'
+	let commands = launchCommands()
+	let command = try commands.get(0) otherwise panic("no launcher for {hosts.target()}")
+	let abandoned = launched(tree, command: command, args: ["--help"])
+	if not abandoned.exitedWith(abandonedBuild) then panic("the builder did not stop before publishing: {abandoned.output}")
+	var builder = startLauncher(tree, command: command)
+	var building = try builder.takeStdout() otherwise panic("no output of the builder")
+	if firstLineOf(building) != staleLauncher or firstLineOf(building) != buildingGate then panic("the next launcher did not reach the build")
+	var waiter = startLauncher(tree, command: command)
+	var waiting = try waiter.takeStdout() otherwise panic("no output of the waiter")
+	if firstLineOf(waiting) != staleLauncher then panic("the waiter did not see a stale gate")
+	waiter.closeStdin()
+	try builder.writeStdinLine("build") otherwise panic("the builder could not be released")
+	let built = exitOfLocked(builder)
+	let reused = firstLineOf(waiting)
+	let waited = exitOfLocked(waiter)
+	let current = launched(tree, command: command, args: ["--help"])
+	sys.removeTree(tree)
+	if built != 0 or waited != 0 then panic("the builder ended {built} and the waiter {waited}")
+	if reused != stagedGateOutput then panic("the second launcher did not reuse the first build: {reused}")
+	if not current.succeeded or current.standardOutput.trim() != stagedGateOutput then panic("the current gate should run without taking the build lock: {current.output}")
+end 'a stale gate is built once across concurrent launchers even after a builder dies'

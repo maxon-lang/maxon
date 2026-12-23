@@ -343,25 +343,25 @@ end 'selfCompileSetup'
 
 // TimedBuild is what a timed build of maxon-bin/ took and wrote.
 export type TimedBuild
-	export var millis as selfcompile.Millis
+	export var sample as selfcompile.Sample
 	export var output as String
 
-	static function make(millis selfcompile.Millis, consumes output String) returns TimedBuild
-		return TimedBuild{millis: millis, output: output}
+	static function make(consumes sample selfcompile.Sample, consumes output String) returns TimedBuild
+		return TimedBuild{sample: sample, output: output}
 	end 'make'
 end 'TimedBuild'
 
 // Figure is the self compile time that a build took, with the recording that keeps it.
 type Figure
 	var recording as selfcompile.Recording
-	var millis as selfcompile.Millis
+	var sample as selfcompile.Sample
 
-	static function make(consumes recording selfcompile.Recording, millis selfcompile.Millis) returns Figure
-		return Figure{recording: recording, millis: millis}
+	static function make(consumes recording selfcompile.Recording, consumes sample selfcompile.Sample) returns Figure
+		return Figure{recording: recording, sample: sample}
 	end 'make'
 
 	function keep(root String) throws sys.Failure
-		try recording.keep(try selfCompileSetup(root), millis: millis)
+		try recording.keep(try selfCompileSetup(root), sample: sample)
 	end 'keep'
 end 'Figure'
 
@@ -428,16 +428,20 @@ export type Builder
 	function timedForRecord(c1 String, path String, consumes recording selfcompile.Recording) returns Figure throws sys.Failure
 		let build = try self.timedSelfBuild(c1, path: path, what: "gate: C1's build of {path}")
 		printError(build.output)
-		return Figure.make(recording, millis: build.millis)
+		return Figure.make(recording, sample: build.sample.clone())
 	end 'timedForRecord'
 
 	// timedSelfBuild has c1, the C1 of these sources, build maxon-bin/ to path with the cache off: the one build whose wall time
 	// is a self compile time, so that every such figure is of the same work. what names it in a failure.
 	export function timedSelfBuild(c1 String, path String, what String) returns TimedBuild throws sys.Failure
 		let args = try self.selfBuildArgs(c1, path: path, extra: StringArray.create(0))
+		let before = quiet.hostPower()
 		let start = sys.now()
 		let output = try succeededBuild(root, env: cacheOffEnvironment(), compiler: c1, args: args, what: what)
-		return TimedBuild.make(selfcompile.millisOf(sys.since(start)), output: output)
+		let millis = selfcompile.millisOf(sys.since(start))
+		let power = before.combined(quiet.hostPower())
+		if power == quiet.Power.unknown then print("self compile: host power {power.text()}\n")
+		return TimedBuild.make(selfcompile.Sample.make(millis, throttled: power == quiet.Power.throttled), output: output)
 	end 'timedSelfBuild'
 
 	// build makes the day-to-day compiler, unless it is already built from the sources as they are.

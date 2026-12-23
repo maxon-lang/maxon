@@ -1,0 +1,128 @@
+export enum Power
+	unknown
+	normal
+	throttled
+
+	export function text() returns String
+		return match self 'power'
+			unknown gives "not known"
+			normal gives "normal"
+			throttled gives "throttled"
+		end 'power'
+	end 'text'
+
+	export function combined(other Power) returns Power
+		if self == Power.throttled or other == Power.throttled then return Power.throttled
+		if self == Power.unknown or other == Power.unknown then return Power.unknown
+		return Power.normal
+	end 'combined'
+end 'Power'
+
+let lowCharge = 20
+
+let fullPercent = 100
+
+// Charge is only a proxy on systems with no reading of the actual limit.
+function onBattery(percent String) returns Power
+	let charge = try Count.fromString(percent) otherwise return Power.unknown
+	if charge > fullPercent then return Power.unknown
+	return Power.throttled if charge < lowCharge else Power.normal
+end 'onBattery'
+
+// The fourth byte of SYSTEM_POWER_STATUS is SystemStatusFlag, the system's battery saver setting.
+function windowsPower(status String) returns Power
+	let bytes = status.splitOn()
+	if bytes.count() != 4 then return Power.unknown
+	if bytes.get(3) == "1" then return Power.throttled
+	if bytes.get(3) == "0" then return Power.normal
+	return Power.unknown
+end 'windowsPower'
+
+function macPower(settings String, thermal String, battery String) returns Power
+	var state = Power.unknown
+	for line in settings.split("\n") 'settings'
+		let words = line.splitOn()
+		if words.count() != 2 then continue 'settings'
+		if words.get(0) != "lowpowermode" and words.get(0) != "powermode" then continue 'settings'
+		if words.get(1) == "1" then return Power.throttled
+		if words.get(1) == "0" or (words.get(0) == "powermode" and words.get(1) == "2") then state = Power.normal
+	end 'settings'
+	for line in thermal.split("\n") 'limits'
+		let words = line.replace("=", with: " ").splitOn()
+		if words.count() != 2 then continue 'limits'
+		if words.get(0) != "CPU_Speed_Limit" and words.get(0) != "CPU_Scheduler_Limit" then continue 'limits'
+		let limit = try Count.fromString(words.get(1)) otherwise continue 'limits'
+		if limit < fullPercent then return Power.throttled
+		if limit == fullPercent then state = Power.normal
+	end 'limits'
+	if state != Power.unknown then return state
+	if battery.contains("'AC Power'") then return Power.normal
+	if not battery.contains("'Battery Power'") then return Power.unknown
+	for word in battery.replace(";", with: " ").splitOn() 'charge'
+		let value = try word.cutSuffix("%") otherwise continue 'charge'
+		return onBattery(value)
+	end 'charge'
+	return Power.unknown
+end 'macPower'
+
+function linuxPower(profile String, supplies StringArray) returns Power
+	if profile == "low-power" then return Power.throttled
+	// A custom profile can mean the platform drivers disagree.
+	let normal = ["cool", "quiet", "balanced", "balanced-performance", "performance"]
+	if normal.contains(profile) then return Power.normal
+	var state = Power.unknown
+	for supply in supplies 'supplies'
+		let fields = supply.split("\n")
+		if fields.contains("POWER_SUPPLY_SCOPE=Device") or fields.contains("POWER_SUPPLY_PRESENT=0") then continue 'supplies'
+		if fields.contains("POWER_SUPPLY_ONLINE=1") then return Power.normal
+		if not fields.contains("POWER_SUPPLY_TYPE=Battery") then continue 'supplies'
+		if fields.contains("POWER_SUPPLY_STATUS=Charging") or fields.contains("POWER_SUPPLY_STATUS=Full") then return Power.normal
+		if not fields.contains("POWER_SUPPLY_STATUS=Discharging") then continue 'supplies'
+		for field in fields 'capacity'
+			let charge = try field.cutPrefix("POWER_SUPPLY_CAPACITY=") otherwise continue 'capacity'
+			let reading = onBattery(charge)
+			if reading == Power.throttled or state == Power.unknown then state = reading
+		end 'capacity'
+	end 'supplies'
+	return state
+end 'linuxPower'
+
+#if os(Windows) or os(macOS)
+	let powerDeadlineMs = 4000 as WaitDeadlineMs
+
+	function powerOutput(name String, args StringArray) returns String
+		let out = try sys.ranWithin(".", env: sys.noEnvironment(), name: name, args: args, deadline: powerDeadlineMs) otherwise return ""
+		return out.standardOutput.clone() if out.succeeded else ""
+	end 'powerOutput'
+#endif
+
+#if os(Windows)
+	function windowsPowerStatus() returns String
+		let script = "Add-Type -Namespace Gate -Name Power -MemberDefinition '[DllImport(\"kernel32.dll\")] public static extern bool GetSystemPowerStatus([Out] byte[] status);'; $status = [byte[]]::new(12); if ([Gate.Power]::GetSystemPowerStatus($status)) \{ $status[0..3] -join ' ' \}"
+		return powerOutput("powershell.exe", args: ["-NoProfile", "-NonInteractive", "-Command", script])
+	end 'windowsPowerStatus'
+#endif
+
+export function hostPower() returns Power
+	#if os(Windows)
+		return windowsPower(windowsPowerStatus())
+	#endif
+	#if os(macOS)
+		let pmset = "/usr/bin/pmset"
+		return macPower(powerOutput(pmset, args: ["-g"]), thermal: powerOutput(pmset, args: ["-g", "therm"]), battery: powerOutput(pmset, args: ["-g", "batt"]))
+	#endif
+	#if os(Linux)
+		let profile = try sys.readText("/sys/firmware/acpi/platform_profile") otherwise ""
+		let root = "/sys/class/power_supply"
+		let entries = try sys.sortedNames(root) otherwise StringArray.create(0)
+		var supplies = StringArray.create(0)
+		for entry in entries 'supplies'
+			let status = try sys.readText("{root}/{entry}/uevent") otherwise continue 'supplies'
+			supplies.push(status)
+		end 'supplies'
+		return linuxPower(profile.trim(), supplies: supplies)
+	#endif
+	#if os(Wasi)
+		return Power.unknown
+	#endif
+end 'hostPower'

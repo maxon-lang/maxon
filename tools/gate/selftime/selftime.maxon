@@ -278,7 +278,10 @@ function acceptRise(text String, request AcceptRequest) returns AcceptedRise thr
 	let row = found.unwrap()
 	let sha = row.commit.clone()
 	let host = row.host.clone()
-	if row.perturbed then throw sys.fail("selftime: the row of {sha} on {host} was measured on a busy or unsettled machine, at which no base begins")
+	if row.state != RowState.quietHost 'perturbed'
+		let state = throttledCell if row.state == RowState.throttled else "busy or unsettled"
+		throw sys.fail("selftime: the row of {sha} on {host} was measured on a {state} machine, at which no base begins")
+	end 'perturbed'
 	for figure in figures 'has'
 		if not sampleOf(figure, row: row).isSome() then throw sys.fail("selftime: the row of {sha} on {host} has no {figure.cellName()}")
 	end 'has'
@@ -315,7 +318,7 @@ typealias Replays = Array with Replay
 
 // controllable is whether the row is quiet and, for every figure it has, in the figure's base or judged within it.
 function controllable(row Row, replays Replays) returns bool
-	if row.perturbed then return false
+	if row.state != RowState.quietHost then return false
 	var held = false
 	for each in replays 'figures'
 		if not sampleOf(each.figure, row: row).isSome() then continue 'figures'
@@ -361,6 +364,7 @@ end 'Controlled'
 
 // addControl writes the record into the file's text as a control that follows the host's last row of the builds.
 function addControl(text String, record Record) returns Controlled throws sys.Failure
+	if record.power == quiet.Power.throttled then throw sys.fail("selftime: the control was throttled: nothing is written, run it again")
 	if record.busy != "" or record.unsettled != "" 'perturbed'
 		let why = record.busy.clone() if record.busy != "" else record.unsettled.clone()
 		throw sys.fail("selftime: the control was measured on a busy or unsettled machine ({why}): nothing is written, run it again")
@@ -541,7 +545,7 @@ end 'noteBuild'
 // busyWords say that a timed build of the attempt was made on a busy machine, and what comes of it.
 function busyWords(what String, busy String, attempt Count) returns String
 	if attempt < quiet.busyAttempts then return "the machine was busy during {what} ({busy}): it is timed again"
-	return "the machine was busy during {what} ({busy}) in all {quiet.busyAttempts} attempts: the row is marked {busyCell}"
+	return "the machine was busy during {what} ({busy}) in all {quiet.busyAttempts} attempts: the row is excluded from comparisons"
 end 'busyWords'
 
 // Timing is the seed's build of maxon-bin/ into C1, C1's into C2, C2's builds of it, the median of which is the row's, and C2's
@@ -558,13 +562,11 @@ type Timing
 	var log as quiet.Log
 	var record as Record
 
-	function runIn(mutates self, root String, mutates held sys.MachineHold) throws sys.Failure
+	function runIn(mutates self, root String, seed String, mutates machine QuietMachine, mutates held sys.MachineHold) throws sys.Failure
 		let exe = hosts.executableSuffix()
-		let seed = try compilers.seedFor(repository, tree: tree, table: table)
 		let c1 = FilePath.joinedSpelling(root, name: "c1{exe}")
 		let c2 = FilePath.joinedSpelling(root, name: "c2{exe}")
 		let c3 = FilePath.joinedSpelling(root, name: "c3{exe}")
-		var machine = QuietMachine.make(try quiet.takeBaseline(log), log: log)
 		try nextRun(machine, held: held, step: "the seed's build of maxon-bin/")
 		let bySeed = try build(tree, compiler: seed, output: c1, extra: [compilers.bootstrapFlag]) otherwise (error) 'seed'
 			throw sys.fail("selftime: the seed does not build maxon-bin/: {error.text()}")
@@ -614,7 +616,12 @@ type Timing
 	// timed gives the stamped record, which names the commit and the machine, with the builds' figures and the ladder's put in.
 	static function timed(root String, tree String, table hosts.Targets, work String, log quiet.Log, consumes stamped Record, mutates held sys.MachineHold) returns Record throws sys.Failure
 		var timing = Timing{repository: root.clone(), tree: tree.clone(), table: table.clone(), log: log, record: stamped}
-		try timing.runIn(work, held: held)
+		let seed = try compilers.seedFor(root, tree: tree, table: table)
+		var machine = QuietMachine.make(try quiet.takeBaseline(log), log: log)
+		try timing.runIn(work, seed: seed, machine: machine, held: held)
+		if machine.needsReading then machine.readPower()
+		timing.record.power = machine.power
+		if machine.power == quiet.Power.unknown then quiet.say(log, line: "selftime: power state {machine.power.text()}")
 		return timing.record
 	end 'timed'
 end 'Timing'
@@ -771,35 +778,51 @@ type QuietMachine implements Machine
 	var baseline as quiet.Baseline
 	var log as quiet.Log
 	var bracket as Option with quiet.Bracket
+	var power as quiet.Power
+	var needsReading as bool
 
 	static function make(baseline quiet.Baseline, log quiet.Log) returns QuietMachine
-		return QuietMachine{baseline: baseline.clone(), log: log, bracket: Option.none}
+		return QuietMachine{baseline: baseline.clone(), log: log, bracket: Option.none, power: quiet.hostPower(), needsReading: true}
 	end 'make'
 
 	function letOthersIn(mutates self, mutates held sys.MachineHold) returns bool throws sys.Failure
-		return try held.letOthersIn()
+		let disturbed = try held.letOthersIn()
+		if disturbed then needsReading = true
+		return disturbed
 	end 'letOthersIn'
 
 	function settle(mutates self, what String) returns quiet.Settled throws sys.Failure
+		needsReading = true
 		return try quiet.settle(what, baseline: baseline, log: log)
 	end 'settle'
 
+	function readPower(mutates self)
+		if power != quiet.Power.throttled then power = power.combined(quiet.hostPower())
+	end 'readPower'
+
 	function open(mutates self) throws sys.Failure
+		// The probe can start a process. Its processor time must stay outside the bracket.
+		if needsReading then self.readPower()
+		needsReading = true
 		bracket = Option.some(try quiet.Bracket.open())
 	end 'open'
 
 	function busyDuring(mutates self, children sys.Nanos, what String) returns String throws sys.Failure
 		let opened = exchange(bracket, value: Option.none as Option with quiet.Bracket)
-		match consumes opened 'opened'
-			some(b) then return try b.verdict(children, baseline: baseline, what: what, log: log)
-			none then panic("selftime: a run was judged that no reading was taken before")
+		let result = match consumes opened 'opened'
+			some(b) gives try b.verdict(children, baseline: baseline, what: what, log: log)
+			none panic("selftime: a run was judged that no reading was taken before")
 		end 'opened'
+		self.readPower()
+		needsReading = false
+		return result
 	end 'busyDuring'
 end 'QuietMachine'
 
 // nextRun lets others in before a run that no watch reads, and names that run as the holder's step.
-function nextRun(mutates machine M, mutates held sys.MachineHold, step String) uses M throws sys.Failure where M implements Machine
+function nextRun(mutates machine QuietMachine, mutates held sys.MachineHold, step String) throws sys.Failure
 	_ = try machine.letOthersIn(held)
+	machine.needsReading = true
 	held.beginRun(step)
 end 'nextRun'
 

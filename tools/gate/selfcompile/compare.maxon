@@ -4,6 +4,15 @@
 // Millis is the wall time of a build, in milliseconds.
 export typealias Millis = int(1 to i64.max)
 
+export type Sample
+	export var millis as Millis
+	export var throttled as bool
+
+	export static function make(millis Millis, throttled bool = false) returns Sample
+		return Sample{millis: millis, throttled: throttled}
+	end 'make'
+end 'Sample'
+
 // millisOf is the figure of a build that took the span.
 export function millisOf(span sys.Nanos) returns Millis
 	return try (sys.roundedTo(span, unit: sys.millisecond) / sys.millisecond) as Millis otherwise panic("self compile: a build of under half a millisecond")
@@ -40,10 +49,15 @@ end 'Base'
 export type Pair
 	export var base as Base
 	export var tip as Millis
+	var throttled as bool
 
-	export static function make(consumes base Base, tip Millis) returns Pair
-		return Pair{base: base, tip: tip}
+	static function make(consumes base Base, tip Millis, throttled bool = false) returns Pair
+		return Pair{base: base, tip: tip, throttled: throttled}
 	end 'make'
+
+	export static function observed(commit String, base Sample, tip Sample) returns Pair
+		return Pair.make(Base.make(commit, millis: base.millis), tip: tip.millis, throttled: base.throttled or tip.throttled)
+	end 'observed'
 
 	function percent() returns FullRangeFloat
 		return sys.percentOver(tip as FullRangeFloat, base: base.millis as FullRangeFloat)
@@ -78,6 +92,7 @@ end 'plusSign'
 // Comparison is what two figures come to. A rise of the recorded figures is no verdict: both sides are built again, and that second
 // pair alone decides, as held or not.
 export union Comparison
+	throttled
 	noBase
 	within(pair Pair)
 	risen(pair Pair)
@@ -87,6 +102,7 @@ export union Comparison
 	// text is the one line that says it.
 	export function text() returns String
 		return match self 'comparison'
+			throttled gives "self compile: the machine was throttled, so nothing is compared"
 			noBase gives "self compile: no base is recorded"
 			within(pair) gives "self compile: {pair.words()}"
 			risen(pair) gives "self compile: {pair.words()}: over the {riseLimitPercent:.0}% line, so both are measured again"
@@ -97,9 +113,10 @@ export union Comparison
 end 'Comparison'
 
 // compared is what the recorded figures come to: the tip's against its base's, where a base is recorded.
-export function compared(consumes base Option with Base, tip Millis) returns Comparison
+export function compared(consumes base Option with Base, tip Sample) returns Comparison
+	if tip.throttled then return Comparison.throttled
 	match consumes base 'base'
-		some(found) then return judged(Pair.make(found, tip: tip))
+		some(found) then return judged(Pair.make(found, tip: tip.millis))
 		none then return Comparison.noBase
 	end 'base'
 end 'compared'
@@ -111,6 +128,7 @@ end 'judged'
 
 // measuredAgain is what the figures of both sides, built back to back, come to.
 export function measuredAgain(consumes pair Pair) returns Comparison
+	if pair.throttled then return Comparison.throttled
 	if pair.rose() then return Comparison.held(pair)
 	return Comparison.didNotHold(pair)
 end 'measuredAgain'

@@ -11,7 +11,6 @@ MINIMAXON_LAUNCH_DIR=$(pwd)
 export MINIMAXON_LAUNCH_DIR
 cd "$(dirname "$0")/.."
 
-exe=
 builder=
 builder_env=
 # builder_flags gives a build by the seed --bootstrap (docs/COMPILER.md, "Use"), and a build by another compiler nothing.
@@ -22,14 +21,19 @@ library=
 case "$(uname -s)/$(uname -m)" in
 	Linux/x86_64) seed_target=x64-linux ;;
 	Darwin/arm64) seed_target=arm64-macos ;;
-	MINGW*|MSYS*) seed_target=x64-windows exe=.exe ;;
+	MINGW*|MSYS*)
+		# Both Windows launchers build the same executable. PowerShell holds its build lock and reads its stamp,
+		# but the shell passes the user's arguments directly to the gate.
+		powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/gate.ps1 --prepare-gate-only
+		exec bin/gate.exe "$@"
+		;;
 esac
 if [ -n "$seed_target" ]; then
 	bash tools/scripts/fetch-seed.sh --if-stale || { echo "tools/gate.sh: tools/scripts/fetch-seed.sh failed (exit $?)" >&2; exit 1; }
 	# The copy of the seed that tools/scripts/fetch-seed.sh stages beside its release's library builds the gate, never the slot's seed, which
 	# compiles against the tree's: the generators must write the tree's generated files from its tables whatever the tree's runtime reads.
 	library=.bootstrap/lib-$(tr -d '[:space:]' < tools/scripts/seed-tag)-$seed_target
-	builder=$library/maxon$exe
+	builder=$library/maxon
 	if [ ! -f "$builder" ]; then
 		printf '%s\n' "tools/gate.sh: the pinned seed carries no runtime/ and stdlib/ ($library holds only its record), and tools/gate/ is built against no other library: renew the seed, ./tools/seed.sh (.\\tools\\seed.ps1 on Windows)" >&2
 		exit 1
@@ -50,22 +54,15 @@ if [ -z "$builder" ] || [ ! -f "$builder" ]; then
 	exit 1
 fi
 
-gate=bin/gate$exe
+gate=bin/gate
 # Each executable has its stamp: a checkout that both Windows and WSL run has two gates.
 stamp=$gate.fingerprint
-# The gate names itself by the path the system gives its executable: a physical one, and on Windows a Windows path, whose case the
-# system ignores.
+# The gate names itself by the physical path the system gives its executable.
 gate_path=$(pwd -P)/$gate
 running_gates=${MINIMAXON_RUNNING_GATE:-}
-gates_separator=:
-if [ -n "$exe" ]; then
-	gate_path=$(cygpath -w "$gate_path" | tr '[:upper:]' '[:lower:]')
-	running_gates=$(printf '%s' "$running_gates" | tr '[:upper:]' '[:lower:]')
-	gates_separator=';'
-fi
 under_gate=
-case "$gates_separator$running_gates$gates_separator" in
-	*"$gates_separator$gate_path$gates_separator"*) under_gate=1 ;;
+case ":$running_gates:" in
+	*":$gate_path:"*) under_gate=1 ;;
 esac
 
 # inputs lists what a build of tools/gate/ reads, but a directory whose name starts with a dot, which holds no module (`maxon test`
@@ -79,27 +76,33 @@ sha256=$(sha256_command)
 
 # content is the digest of the inputs' names and bytes, which decides whether the gate is built: a file written again as it was (the
 # step `curve tables` puts the library's tables back) is newer than the stamp and is no change. It is the digest of a line `<name>
-# <SHA-256>` for each input in the order of their names, which tools/gate.ps1 writes as well, so that on Windows the two scripts keep
-# one stamp of bin/gate.exe.
+# <SHA-256>` for each input in the order of their names.
 content() {
 	inputs | LC_ALL=C sort | tr '\n' '\0' | xargs -0 $sha256 | sed 's/^\([0-9a-f]*\) [ *]\(.*\)$/\2 \1/' | $sha256 | cut -c1-64
 }
 
-# Started under a running gate (a step of it runs this script, as the gate's own tests do), the gate is the executable that runs, which
-# a build would write over: it is run as it is.
-if [ -z "$under_gate" ]; then
-	# The listing, the inputs' names, and no input newer than the stamp say that nothing changed, at no measurable cost.
+gate_current() {
 	listing=$( { echo "$gate $builder"; inputs | LC_ALL=C sort; } | cksum)
 	kept_listing=
 	kept_content=
-	if [ -f "$stamp" ]; then
-		{ read -r kept_listing || true; read -r kept_content || true; } < "$stamp"
-	fi
-	if [ ! -x "$gate" ] || [ "$kept_listing" != "$listing" ] || [ -n "$(inputs -newer "$stamp" | head -n 1)" ]; then
+	# A builder can invalidate the stamp during the unlocked check.
+	[ -x "$gate" ] || return 1
+	{ read -r kept_listing && read -r kept_content; } 2>/dev/null < "$stamp" || return 1
+	[ "$kept_listing" = "$listing" ] || return 1
+	newer=$(inputs -newer "$stamp" 2>/dev/null) || return 1
+	[ -z "$newer" ]
+}
+
+prepare_gate() {
+	# Descriptor 9 stays open in this shell after the locking process exits, only until the stamp is published.
+	case "$(uname -s)" in
+		Darwin) /usr/bin/perl -e 'flock(STDIN, 2) or die "flock: $!"' <&9 ;;
+		*) flock -x 9 ;;
+	esac
+	if ! gate_current; then
 		mkdir -p bin
-		# The stamp is dated from before the content is read, so that a file written from then on is newer than it. The time is UTC's,
-		# which no change of the clocks moves.
-		read_at=$(TZ=UTC0 date '+%Y%m%d%H%M.%S')
+		# Only the holder touches the lock. Its timestamp dates the stamp from before the content read, at filesystem precision.
+		touch "$gate_lock"
 		built=$(content)
 		if [ ! -x "$gate" ] || [ "$kept_content" != "$built" ]; then
 			rm -f "$stamp"
@@ -115,9 +118,20 @@ if [ -z "$under_gate" ]; then
 			[ "$(content)" = "$built" ] || built=
 		fi
 		if [ -n "$built" ]; then
-			printf '%s\n%s\n' "$listing" "$built" > "$stamp"
-			TZ=UTC0 touch -t "$read_at" "$stamp"
+			pending=$(mktemp "$stamp.XXXXXXXX")
+			trap 'rm -f "$pending"' EXIT
+			printf '%s\n%s\n' "$listing" "$built" > "$pending"
+			touch -r "$gate_lock" "$pending"
+			mv -f "$pending" "$stamp"
+			trap - EXIT
 		fi
 	fi
+}
+
+# A nested gate already runs this executable. A current one can start without waiting for another reader.
+if [ -z "$under_gate" ] && ! gate_current; then
+	mkdir -p .bootstrap
+	gate_lock=.bootstrap/gate.lock
+	prepare_gate 9>>"$gate_lock"
 fi
 exec "$gate" "$@"

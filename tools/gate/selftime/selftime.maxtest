@@ -440,7 +440,7 @@ test 'a record that did not settle is compared, reads as possibly perturbed, and
 	unsettled.watch = w.cell.clone()
 	expectLeftOutOfMedians(unsettled)
 	let row = parseRow(unsettled.row()).unwrap()
-	if not row.perturbed then panic("an unsettled row is read as quiet")
+	if row.state != RowState.unsettled then panic("an unsettled row is read as quiet")
 	let merged = try union(emptyTable(), ours: tableOf(repeated(unsettled, times: 1)), theirs: tableOf(repeated(quietRecord(), times: 1))) otherwise panic("the union failed")
 	if not merged.contains("unsettled, C2 +50.0%") then panic("the union lost the unsettled row")
 end 'a record that did not settle is compared, reads as possibly perturbed, and its row is in no later median'
@@ -454,6 +454,26 @@ test 'a record of a busy machine is not compared, and its row is in no later med
 	busy.watch = busyCell.clone()
 	expectLeftOutOfMedians(busy)
 end 'a record of a busy machine is not compared, and its row is in no later median'
+
+test 'a throttled measurement cannot start a watch, confirm it or become a base'
+	var slow = slowRecord()
+	let history = repeated(quietRecord(), times: 5)
+	if not watched(slow, history: history).fresh() then panic("a quiet rise is not marked")
+	slow.power = quiet.Power.unknown
+	if not watched(slow, history: history).fresh() then panic("a missing power reading blocks a comparison")
+	slow.power = quiet.Power.throttled
+	let result = watched(slow, history: history)
+	if result.marked() or result.gain != "" or result.cell != throttledCell then panic("a throttled rise was judged: {result.text()}")
+	slow.watch = result.cell.clone()
+	expectLeftOutOfMedians(slow)
+	let first = repeated(slow, times: 3)
+	if watched(quietRecord(), history: first).gain != "" then panic("a throttled row began the base")
+	let text = tableOf(first)
+	let rows = try History.read(text) otherwise panic("cannot read the throttled rows")
+	if replay(rows, host: coordinator, figure: Watched.c2).judgementOf("c0").isSome() then panic("the replay compared a throttled row")
+	expectUnaccepted(text, commit: "c0", figures: ["C2"], reason: "why", words: "throttled machine")
+	expectNoControl(tableOf(history), record: named(slow, commit: "c4"), words: "the control was throttled")
+end 'a throttled measurement cannot start a watch, confirm it or become a base'
 
 // runOf is a watched run of a build with its wall time and its peak of resident memory in milliseconds and megabytes.
 function runOf(ms Count, megabytes Count) returns Build

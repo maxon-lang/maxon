@@ -117,6 +117,8 @@ let bytesPerMegabyte = 1048576
 // are kept as a record, compared with nothing, and never counted in the medians of later rows.
 let busyCell = "busy machine"
 
+let throttledCell = "throttled"
+
 // unsettledCell begins the Watch cell of a row with a timed build that the machine did not settle before (quiet.maxon): its figures are
 // compared, what rose follows the mark and reads as possibly perturbed, and the row is never counted in the medians of later rows.
 let unsettledCell = "unsettled"
@@ -171,6 +173,7 @@ export type Record
 	export var spreads as Spreads
 	// busy says what the machine did beside a build whose every attempt was on a busy machine (busyVerdict), "" when none was.
 	export var busy as String
+	var power as quiet.Power
 	// settled is how long the timed builds waited for the machine to settle, past the windows that every wait takes; unsettled is what
 	// a wait said that reached settleBound, "" when none did.
 	export var settled as sys.Nanos
@@ -179,7 +182,7 @@ export type Record
 	export var growth as GrowthOutcome
 
 	export static function empty() returns Record
-		return Record{date: "", commit: "", note: "", host: "", lines: 0, library: 0, seed: 0, c1: 0, c2: 0, textBytes: 0, peakResident: 0, peakCommit: 0, watch: "", cached: 0, lint: 0, spreads: Spreads.none(), busy: "", settled: 0, unsettled: "", growth: GrowthOutcome.unmeasured}
+		return Record{date: "", commit: "", note: "", host: "", lines: 0, library: 0, seed: 0, c1: 0, c2: 0, textBytes: 0, peakResident: 0, peakCommit: 0, watch: "", cached: 0, lint: 0, spreads: Spreads.none(), busy: "", power: quiet.Power.normal, settled: 0, unsettled: "", growth: GrowthOutcome.unmeasured}
 	end 'empty'
 
 	// row is the line of the table that holds the record.
@@ -263,6 +266,20 @@ function readHostCell(cell String) returns String
 	return cell.clone()
 end 'readHostCell'
 
+enum RowState
+	quietHost
+	unsettled
+	busy
+	throttled
+
+	static function read(watch String) returns RowState
+		if watch == throttledCell then return RowState.throttled
+		if watch == busyCell then return RowState.busy
+		if watch.startsWith(unsettledCell) then return RowState.unsettled
+		return RowState.quietHost
+	end 'read'
+end 'RowState'
+
 // Row is a row of a table as it is read: what the union and the watch go by.
 type Row
 	export var text as String
@@ -282,16 +299,14 @@ type Row
 	// peak is the Peak MB cell, 0 for a row without it.
 	export var peak as FullRangeFloat
 	export var spreads as Spreads
-	// perturbed is whether the row was measured on a busy machine (busyCell) or one that did not settle (unsettledCell), which the
-	// watch leaves out.
-	export var perturbed as bool
+	var state as RowState
 	// fullWidth is whether the row has every column through Lint spread %, without which it is in no base of the watch.
 	export var fullWidth as bool
 	// after is a control's After cell, the commit of the row of the builds that the control follows, "" for any other row.
 	export var after as String
 
-	static function make(consumes text String, consumes date String, consumes commit String, consumes host String, lines Count, library Count, c2 FullRangeFloat, cached FullRangeFloat, lint FullRangeFloat, peak FullRangeFloat, consumes spreads Spreads, perturbed bool) returns Row
-		return Row{text: text, date: date, commit: commit, host: host, lines: lines, library: library, c2: c2, cached: cached, lint: lint, peak: peak, spreads: spreads, perturbed: perturbed, fullWidth: false, after: ""}
+	static function make(consumes text String, consumes date String, consumes commit String, consumes host String, lines Count, library Count, c2 FullRangeFloat, cached FullRangeFloat, lint FullRangeFloat, peak FullRangeFloat, consumes spreads Spreads, state RowState) returns Row
+		return Row{text: text, date: date, commit: commit, host: host, lines: lines, library: library, c2: c2, cached: cached, lint: lint, peak: peak, spreads: spreads, state: state, fullWidth: false, after: ""}
 	end 'make'
 
 	// sameMeasurement is whether two rows are of one commit measured on one machine (the whole Host cell) at one place: a commit's
@@ -355,8 +370,7 @@ function parseRow(line String) returns Option with Row
 	let peak = figureAt(cells, at: cellPeak)
 	let spreads = Spreads.make(figureAt(cells, at: cellC2Spread), cached: figureAt(cells, at: cellCachedSpread), peak: figureAt(cells, at: cellPeakSpread), lint: figureAt(cells, at: cellLintSpread))
 	let watch = cells.get(cellWatch).clone() if cells.count() > cellWatch else ""
-	let perturbed = watch == busyCell or watch.startsWith(unsettledCell)
-	var row = Row.make(line.clone(), date: cells.get(cellDate).clone(), commit: cells.get(cellCommit).clone(), host: readHostCell(hostText), lines: countAt(cells, at: cellLines), library: countAt(cells, at: cellLibrary), c2: figure(cells.get(cellC2)), cached: cached, lint: figureAt(cells, at: cellLint), peak: peak, spreads: spreads, perturbed: perturbed)
+	var row = Row.make(line.clone(), date: cells.get(cellDate).clone(), commit: cells.get(cellCommit).clone(), host: readHostCell(hostText), lines: countAt(cells, at: cellLines), library: countAt(cells, at: cellLibrary), c2: figure(cells.get(cellC2)), cached: cached, lint: figureAt(cells, at: cellLint), peak: peak, spreads: spreads, state: RowState.read(watch))
 	if row.date == "" or row.commit == "" then return Option.none
 	row.fullWidth = cells.count() > cellLintSpread
 	return Option.some(row)
@@ -383,7 +397,7 @@ function parseDatedRow(line String, last Count) returns Option with Row
 	let date = cells.get(datedCellDate)
 	let commit = try cells.get(datedCellCommit) otherwise return Option.none
 	let host = try cells.get(datedCellHost) otherwise return Option.none
-	let row = Row.make(line.clone(), date: date.clone(), commit: commit.clone(), host: host.clone(), lines: 0, library: 0, c2: 0.0, cached: 0.0, lint: 0.0, peak: 0.0, spreads: Spreads.none(), perturbed: false)
+	let row = Row.make(line.clone(), date: date.clone(), commit: commit.clone(), host: host.clone(), lines: 0, library: 0, c2: 0.0, cached: 0.0, lint: 0.0, peak: 0.0, spreads: Spreads.none(), state: RowState.quietHost)
 	if row.date == "" or row.commit == "" then return Option.none
 	return Option.some(row)
 end 'parseDatedRow'

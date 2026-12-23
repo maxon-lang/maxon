@@ -363,9 +363,10 @@ type Base
 	end 'judge'
 
 	// take judges the row's figure, and then moves the base: to the row where its rise is accepted, and else takes the row in where
-	// there is room and it is not past the line. A perturbed row is judged and moves nothing.
+	// there is room and it is not past the line. Of the perturbed rows only an unsettled one is judged, and moves nothing.
 	function take(mutates self, figure Watched, row Row, accepted bool) returns Option with Judgement
 		if accepted then accepting = true
+		if row.state == RowState.throttled or row.state == RowState.busy then return Option.none
 		match consumes sampleOf(figure, row: row) 'sample'
 			some(sample) then return Option.some(self.place(sample, row: row))
 			none then return Option.none
@@ -374,7 +375,7 @@ type Base
 
 	function place(mutates self, sample Sample, row Row) returns Judgement
 		var judged = self.judge(sample, commit: row.commit)
-		if row.perturbed then return judged
+		if row.state != RowState.quietHost then return judged
 		match judged.outcome 'run'
 			rose then self.stand(judged, level: sample.perKiloline)
 			within then self.settle(sample, line: judged.line())
@@ -411,7 +412,7 @@ type Base
 	// takeControl judges a control's figure against that of the row of its commit, and begins the base at the control where they
 	// differ by more than the line: the machine moved.
 	function takeControl(mutates self, figure Watched, control Row, measured Row) returns Option with ControlJudgement
-		if control.perturbed or measured.perturbed or window.count() == 0 then return Option.none
+		if control.state != RowState.quietHost or measured.state != RowState.quietHost or window.count() == 0 then return Option.none
 		let again = sampleOf(figure, row: control)
 		let original = sampleOf(figure, row: measured)
 		if not again.isSome() or not original.isSome() then return Option.none
@@ -639,11 +640,16 @@ end 'comparison'
 // watchRecord replays the table of the text with the record's row in its place, and says of each figure what the replay says of that
 // row: a new rise, one that stands since an earlier row, or a gain.
 //
-// A record measured on a busy machine is not compared: its cell is busyCell, and the rows that have it are in no base. A record with a
+// A record measured on a busy or throttled machine is not compared, and its row is in no base. A record with a
 // build that the machine did not settle before is compared, but its cell begins with unsettledCell, what it says reads as possibly
 // perturbed, and its row is in no base either.
 function watchRecord(text String, record Record) returns Watch throws sys.Failure
-	if record.busy != "" then return Watch.make(busyCell.clone(), note: "{busyCell}: {record.busy}; the row is compared with nothing, and no later row is compared with it")
+	if record.power == quiet.Power.throttled or record.busy != "" 'excluded'
+		let throttled = record.power == quiet.Power.throttled
+		let cell = throttledCell if throttled else busyCell
+		let why = throttledCell if throttled else "{busyCell}: {record.busy}"
+		return Watch.make(cell.clone(), note: "{why}; the row is compared with nothing, and no later row is compared with it")
+	end 'excluded'
 	var probe = record.clone()
 	if record.unsettled != "" then probe.watch = unsettledCell.clone()
 	let history = try History.read(try withLine(text, kind: Kind.builds, line: probe.row()))

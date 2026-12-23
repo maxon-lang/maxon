@@ -3,21 +3,11 @@
 let baseCommit = "1234567890abcdef1234567890abcdef12345678"
 
 function comparedWith(baseMillis Millis, tip Millis) returns Comparison
-	return compared(Option.some(Base.make(baseCommit, millis: baseMillis)), tip: tip)
+	return compared(Option.some(Base.make(baseCommit, millis: baseMillis)), tip: Sample.make(tip))
 end 'comparedWith'
 
-function verdictName(c Comparison) returns String
-	return match c 'comparison'
-		noBase gives "noBase"
-		within gives "within"
-		risen gives "risen"
-		didNotHold gives "didNotHold"
-		held gives "held"
-	end 'comparison'
-end 'verdictName'
-
 function expectComparison(got Comparison, verdict String, text String)
-	if verdictName(got) != verdict then panic("the comparison is {verdictName(got)}, want {verdict}")
+	if got.name != verdict then panic("the comparison is {got.name}, want {verdict}")
 	if got.text() != text then panic("the line is \"{got.text()}\", want \"{text}\"")
 end 'expectComparison'
 
@@ -41,8 +31,17 @@ test 'a second pair over the line held, and names both figures and both ways on'
 	expectComparison(again, verdict: "held", text: "self compile, measured again: base 6000 ms (12345678), tip 7500 ms, +1500 ms (+25.0%): the rise past 20% held. Find the cause, or land with --accept-rise=<reason>")
 end 'a second pair over the line held, and names both figures and both ways on'
 
+test 'either throttled side of a confirming measurement prevents a verdict'
+	for baseLimited in [true, false] 'sides'
+		let base = Sample.make(6000, throttled: baseLimited)
+		let tip = Sample.make(7500, throttled: not baseLimited)
+		let again = measuredAgain(Pair.observed(baseCommit, base: base, tip: tip))
+		expectComparison(again, verdict: "throttled", text: "self compile: the machine was throttled, so nothing is compared")
+	end 'sides'
+end 'either throttled side of a confirming measurement prevents a verdict'
+
 test 'where no base is recorded the line says so'
-	expectComparison(compared(Option.none, tip: 7000), verdict: "noBase", text: "self compile: no base is recorded")
+	expectComparison(compared(Option.none, tip: Sample.make(7000)), verdict: "noBase", text: "self compile: no base is recorded")
 end 'where no base is recorded the line says so'
 
 // Checkout is a repository of a test's own, with the files a build of the compiler reads and one it does not.
@@ -124,7 +123,7 @@ function here() returns Setup
 end 'here'
 
 function recordRow(dir String, tree String, setup Setup, millis Millis)
-	try record(dir, tree: tree, setup: setup, millis: millis) otherwise (error) 'refused'
+	try record(dir, tree: tree, setup: setup, sample: Sample.make(millis)) otherwise (error) 'refused'
 		panic("not recorded: {error.text()}")
 	end 'refused'
 end 'recordRow'
@@ -145,7 +144,7 @@ function figureText(dir String, tree String) returns String
 		panic("no figure is read: {error.text()}")
 	end 'refused'
 	return match figure 'figure'
-		some(ms) gives "{ms}"
+		some(sample) gives "{sample.millis}"
 		none gives "none"
 	end 'figure'
 end 'figureText'
@@ -190,6 +189,23 @@ test 'the base is the nearest ancestor of the merge base with a row, the merge b
 	expectBaseOnce(c, recorded: third, millis: 3000, mergeBase: third, what: "the base with a row of the merge base")
 	c.remove()
 end 'the base is the nearest ancestor of the merge base with a row, the merge base itself among them'
+
+test 'a throttled row replaces a prior figure but cannot be compared or become a base'
+	let c = Checkout.make()
+	let first = c.commit("maxon-bin/a.maxon", text: "1\n")
+	let second = c.commit("maxon-bin/a.maxon", text: "2\n")
+	let tree = c.treeOf(second)
+	recordRow(c.dir, tree: tree, setup: here(), millis: 5000)
+	try record(c.dir, tree: tree, setup: here(), sample: Sample.make(20000, throttled: true)) otherwise panic("the throttled figure was not recorded")
+	expectText(baseText(c.dir, mergeBase: second, setup: here()), want: "none", what: "the only row was throttled")
+	expectBaseOnce(c, recorded: first, millis: 6000, mergeBase: second, what: "nearest unthrottled ancestor")
+	let base = try baseOf(c.dir, mergeBase: first, setup: here()) otherwise panic("no base")
+	let tip = try figureOf(c.dir, tree: tree, setup: here()) otherwise panic("cannot read the figure")
+	if not tip.isSome() then panic("the throttled row is missing")
+	expectComparison(compared(base, tip: tip.unwrap()), verdict: "throttled", text: "self compile: the machine was throttled, so nothing is compared")
+	expectBaseOnce(c, recorded: second, millis: 5100, mergeBase: second, what: "the same tree after a quiet build")
+	c.remove()
+end 'a throttled row replaces a prior figure but cannot be compared or become a base'
 
 // That no clean of bin/ reaches the table is held in bindir's tests.
 test 'a row written in one worktree is found from another'
@@ -239,12 +255,12 @@ test 'a malformed table is refused with what to do, by a reader and by a writer'
 	let c = Checkout.make()
 	recordRow(c.dir, tree: treeNumbered(1), setup: here(), millis: 1000)
 	let path = tableOf(c.dir)
-	for bad in ["{treeNumbered(2)} seed-a x64-windows eric-pc", "{treeNumbered(2)} seed-a x64-windows eric-pc soon", "{treeNumbered(2)} seed-a x64-windows eric-pc 0", ""] 'bad'
+	for bad in ["{treeNumbered(2)} seed-a x64-windows eric-pc", "{treeNumbered(2)} seed-a x64-windows eric-pc soon", "{treeNumbered(2)} seed-a x64-windows eric-pc 0", "{treeNumbered(2)} seed-a x64-windows eric-pc 1000 typo", ""] 'bad'
 		try sys.writeText(path, text: "{rowNumbered(1)}{bad}\n") otherwise panic("the table is not written")
 		_ = try figureOf(c.dir, tree: treeNumbered(1), setup: here()) otherwise (error) 'refused'
 			let said = error.text()
 			if not said.contains("self-compile.txt, line 2") or not said.contains("remove the line, or delete the file") then panic("the refusal of \"{bad}\" does not say what to do: {said}")
-			try record(c.dir, tree: treeNumbered(3), setup: here(), millis: 1000) otherwise continue 'bad'
+			try record(c.dir, tree: treeNumbered(3), setup: here(), sample: Sample.make(1000)) otherwise continue 'bad'
 			panic("a row is written over a malformed table")
 		end 'refused'
 		panic("the malformed line \"{bad}\" is read")
@@ -269,7 +285,7 @@ end 'expectRecording'
 
 function keep(recording Option with Recording, millis Millis)
 	match recording 'recording'
-		some(r) then try r.keep(here(), millis: millis) otherwise panic("the figure was not kept")
+		some(r) then try r.keep(here(), sample: Sample.make(millis)) otherwise panic("the figure was not kept")
 		none then panic("there is no recording to keep")
 	end 'recording'
 end 'keep'
