@@ -34,7 +34,24 @@ directory or with a signal mask in an `#if arch(arm64)` at their place. `maxon c
 compiles each test for Linux and runs its executable through WSL as the library's `Wsl.maxonRun` does (`wsl.exe --exec /bin/sh -c "exec '<path under /mnt/>' \"$(printf '\001maxon-launch-deadline')\" '<token>' <deadline ms> <dump grace ms> '<path under /mnt/>' '<argument>'..."`
 in the default distribution, each argument in POSIX single quotes so that an empty one, which `wsl.exe` refuses, reaches
 the executable, and `exec` leaving no shell in its process tree), as maxon's `targets.tsv` names a runner for each target. WSL counts as that runner only once a probe has run a program in its default distribution (`Wsl.readiness`, asked once by a run that starts executables and never by `--compile-only`): a host whose `wsl.exe` starts and runs nothing, as one with no distribution installed, has no runner for `x64-linux`, and the run is refused as for any target with no runner, naming why and the fix (`test: no runner on x64-windows starts the executables of x64-linux: WSL's default distribution did not run a program (wsl.exe exited <code>): install one (wsl --install -d Ubuntu) and start it once`). And `--target=arm64-linux` on a host that is not arm64 Linux refuses, as a target with no runner does
-(its executables run only on an arm64 Linux host). `--target=wasm32-wasi` runs on every host that has the wasmtime that `tools/scripts/fetch-vendor.sh` places in `vendor/wasmtime/` of the compiler's checkout (found from the compiler's own directory upward): `wasmtime run -S cli-exit-with-code=y`, one `--env NAME=VALUE` for each variable the run gives the program (wasmtime passes it none of its own), then the component and its arguments, with the module's path in a trap's report replaced by `<module>`. A host without it refuses as for a target with no runner, naming the fix (`test: no runner on x64-linux starts the executables of wasm32-wasi: vendor/wasmtime is absent: run tools/scripts/fetch-vendor.sh`). `spec-test --target=wasm32-wasi` holds the tests to `specs/passed.wasm32-wasi.txt`, the target's own list of unscoped rows, which its `--record-passed` writes, on any host that runs the target. The executable starts as its runtime's launcher (`runtime/README.md`,
+(its executables run only on an arm64 Linux host).
+
+`test` and `selftest` run module tests only on the host target. For another target, pass `--compile-only`
+with `--target=<arch>-<os>` to build the tests without running them.
+
+To run `corpus` or `spec-test` with `--target=wasm32-wasi`, install Wasmtime 27.0.0 or later and put
+`wasmtime` on `PATH`. A compiler running from a checkout looks first in the checkout's `vendor/wasmtime/`
+and falls back to `PATH`. Only a checkout compiler suggests running `tools/scripts/fetch-vendor.sh wasmtime`
+when it finds no runner. The gate and CI use the pinned copy in `vendor/wasmtime/`.
+
+Maxon checks the version of `wasmtime` found on `PATH` and reports both the version it found and the minimum
+if the tool is too old for `-S cli-exit-with-code=y`. It calls `wasmtime run -S cli-exit-with-code=y` with
+one `--env NAME=VALUE` for each variable the run gives the program, then the component and its arguments.
+Wasmtime passes the program none of its own variables. Maxon replaces the module's path in a trap report with
+`<module>`. `spec-test --target=wasm32-wasi` checks the tests against `specs/passed.wasm32-wasi.txt`, the
+target's own list of unscoped rows, which `--record-passed` writes on any host that runs the target.
+
+Under WSL the executable starts as its runtime's launcher (`runtime/README.md`,
 `linux_reaper.maxon`), which starts it again as the program, passes it every signal, and ends as it ended, by its exit code
 or its signal: WSL's `Relay`, which can lose the last output of a process it reaps among orphans it adopted, then has one
 child, and every orphan of the program's tree is the launcher's, so the program's parent is `maxon-launch` under WSL as it is
@@ -127,5 +144,5 @@ imports have no function for is refused at compile time with **E3104**, at the c
 implementation of, or where that code names as a value a function of the library that does, and the message names the entry (`'File.readText(...)' lowers to the runtime entry '<symbol>', which has no wasm32-wasi implementation`): files and
 directories, standard input, process identity and the path of the executable, `Subprocess`, sockets (`TcpClient`, `TcpListener` and what is built on them, TLS and HTTP), shared memory, the processor count and the
 threads' clocks, and the scheduler: green threads, `async`, `parallel` loops, `spawn`, services and their messages, behaviours and the scheduler's queries. The runtime's own source, which shares its files with the other systems, is not refused; a call there of what the system
-does not lower is a trap where it is reached. A program that drops or clones a type that leads back to itself (a linked list) uses WebAssembly's tail calls (`return_call`), so an engine without them cannot run it. Run a component with the wasmtime of `vendor/wasmtime` (`tools/scripts/fetch-vendor.sh`; `vendor/wasmtime/wasmtime run -S cli-exit-with-code=y <file>.wasm`), as the
-runner of `test`, `corpus` and `spec-test` does (above).
+does not lower is a trap where it is reached. A program that drops or clones a type that leads back to itself (a linked list) uses WebAssembly's tail calls (`return_call`), so an engine without them cannot run it. To run a component directly, use `wasmtime run -S cli-exit-with-code=y <file>.wasm`, as the
+runner of `corpus` and `spec-test` does (above).

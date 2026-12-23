@@ -163,8 +163,7 @@ type TestFlags
 	var bailAfter as Count
 	var timeoutMs as Count
 	var showTiming as bool
-	// color is 0 for auto, 1 for always and 2 for never, maxon's ReportColorMode.
-	var color as Count
+	var color as TestColor
 	var compilesOnly as bool
 	var includesManual as bool
 	// recordedProject is the project directory whose record of the compiler release the run reports from and keeps
@@ -174,7 +173,7 @@ type TestFlags
 	var command as String
 
 	static function new(consumes command String) returns TestFlags
-		return TestFlags{filters: ast.StringList.create(0), listOnly: false, build: false, json: false, isolate: false, bails: false, bailAfter: 0, timeoutMs: commandline.defaultTestTimeoutMs, showTiming: true, color: 0, compilesOnly: false, includesManual: false, recordedProject: ProjectRecord.unkept, command: command}
+		return TestFlags{filters: ast.StringList.create(0), listOnly: false, build: false, json: false, isolate: false, bails: false, bailAfter: 0, timeoutMs: commandline.defaultTestTimeoutMs, showTiming: true, color: TestColor.auto, compilesOnly: false, includesManual: false, recordedProject: ProjectRecord.unkept, command: command}
 	end 'new'
 end 'TestFlags'
 
@@ -211,15 +210,7 @@ function projectTestCommand(rest StringArray, given Options) returns ExitCode
 			flags.timeoutMs = n
 		end 'timeout' else if arg.startsWith(commandline.testColorFlagPrefix) 'color'
 			let mode = afterPrefix(arg, prefix: commandline.testColorFlagPrefix)
-			if mode == "auto" 'auto'
-				flags.color = 0
-			end 'auto' else if mode == "always" 'always'
-				flags.color = 1
-			end 'always' else if mode == "never" 'never'
-				flags.color = 2
-			end 'never' else 'bad'
-				return refusedTestOptionValue(arg, command: flags.command)
-			end 'bad'
+			flags.color = try TestColor.fromName(mode) otherwise return refusedTestOptionValue(arg, command: flags.command)
 		end 'color' else if arg == commandline.compileOnlyFlag 'compileOnly'
 			flags.compilesOnly = true
 		end 'compileOnly' else if arg == commandline.manualFlag 'manual'
@@ -643,10 +634,18 @@ function refuseTestRun(problem String, command String) returns ExitCode
 	return commandline.refusedExitCodeOf(command)
 end 'refuseTestRun'
 
-function colorEnabled(mode Count) returns bool
-	if mode == 1 then return true
-	if mode == 2 then return false
-	return Console.stdoutWantsColor()
+enum TestColor
+	auto
+	always
+	never
+end 'TestColor'
+
+function colorEnabled(mode TestColor) returns bool
+	return match mode 'color'
+		auto gives Console.stdoutWantsColor()
+		always gives true
+		never gives false
+	end 'color'
 end 'colorEnabled'
 
 function painted(text String, code String, color bool) returns String

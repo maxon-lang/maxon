@@ -104,24 +104,57 @@ test 'the vendored wasmtime is the runner of the WebAssembly target where a dire
 	let tool = vendoredWasmtimeIn(FilePath.joinedSpelling(made.path, name: "checkout"))
 	writeTestFile(tool, text: "")
 	let wasm = wasmTargetOfTheCompiler()
-	let foundPath = wasmtimePathOf(wasmtimeRunner(project.vendoredToolFrom(below, name: wasmtimeName)))
-	let missing = wasmtimeRunner(project.vendoredToolFrom(sibling, name: wasmtimeName))
+	let home = checkoutHome()
+	let foundPath = wasmtimePathOf(wasmtimeRunner(home, vendored: project.vendoredToolFrom(below, name: wasmtimeName), search: ""))
+	let missing = wasmtimeRunner(home, vendored: project.vendoredToolFrom(sibling, name: wasmtimeName), search: "")
 	made.ended()
 	if foundPath != tool then panic("runners: the wasmtime found is {foundPath} when it is {tool}")
 	if missing.runner().isSome() then panic("runners: a search from a directory with no vendor directory above it found a wasmtime")
 	if missing.isElsewhere() then panic("runners: a missing wasmtime is a run on another host")
 	let refusal = noRunnerText(wasm, choice: missing)
-	if not refusal.endsWith(": vendor/wasmtime is absent: run tools/scripts/fetch-vendor.sh") or not findText(refusal, needle: "the executables of wasm32-wasi").isSome() then panic("runners: the refusal of a run with no wasmtime is {refusal}")
+	if not refusal.endsWith("the executables of wasm32-wasi: wasmtime was not found: install wasmtime and put it on PATH, or run tools/scripts/fetch-vendor.sh wasmtime in the checkout") then panic("runners: the refusal of a run with no wasmtime is {refusal}")
 end 'the vendored wasmtime is the runner of the WebAssembly target where a directory above the search holds it, and its absence refuses naming the fetch'
+
+test 'an installed compiler finds wasmtime on PATH and gives only installation advice when it is absent'
+	var made = TestDirectory.make(runnerUse, of: "wasmtime-path")
+	let directory = (try FilePath.from(made.path) otherwise panic("runners: no scratch path")).resolve(Directory.currentPath())
+	let tool = directory.join("{wasmtimeName}{ast.executableSuffix(hostTarget().system)}")
+	try File.writeText(tool, content: "", mode: FilePermission.executable) otherwise panic("runners: cannot plant wasmtime on PATH")
+	let home = ast.Home.none()
+	let installed = wasmtimeOnPath(directory.path)
+	let vendor = vendoredWasmtimeIn(made.path)
+	let preferred = wasmtimePathOf(wasmtimeRunner(checkoutHome(), vendored: Option.some(vendor.clone()), search: directory.path))
+	let missing = wasmtimeRunner(home, vendored: Option.some(vendor.clone()), search: "")
+	made.ended()
+	if not installed.isSome() or installed.unwrap() != tool.path then panic("runners: wasmtime on PATH was not found")
+	if preferred != vendor then panic("runners: wasmtime on PATH displaced the checkout's")
+	let refusal = noRunnerText(wasmTargetOfTheCompiler(), choice: missing)
+	if not refusal.endsWith("the executables of wasm32-wasi: wasmtime was not found: install wasmtime and put it on PATH") then panic("runners: an installed compiler said {refusal}")
+end 'an installed compiler finds wasmtime on PATH and gives only installation advice when it is absent'
+
+test 'wasmtime on PATH must support the component exit code setting'
+	let old = wasmtimeRefusal("wasmtime 26.0.1 (build)\n")
+	if not old.isSome() or old.unwrap() != "found wasmtime 26.0.1 on PATH: -S cli-exit-with-code=y requires wasmtime 27.0.0 or later" then panic("runners: the refusal must name both versions and the setting")
+	if wasmtimeRefusal("wasmtime 27.0.0 (build)\r\n").isSome() then panic("runners: the first supported wasmtime was refused")
+	if wasmtimeRefusal("wasmtime 28.0.0").isSome() then panic("runners: a newer wasmtime was refused")
+	if not wasmtimeRefusal("wasmtime unknown").isSome() then panic("runners: an unknown version was accepted")
+end 'wasmtime on PATH must support the component exit code setting'
 
 test 'a run for the WebAssembly target has a runner where the compiler finds a vendored wasmtime and says how to fetch it where it finds none'
 	let choice = runnerFor(wasmTargetOfTheCompiler())
 	let vendored = project.vendoredTool(wasmtimeName)
-	if choice.runner().isSome() != vendored.isSome() then panic("runners: the runner of wasm32-wasi is there exactly where the vendored wasmtime is")
-	if vendored.isSome() 'found'
+	let home = project.findHome()
+	if home.inCheckout() and vendored.isSome() 'found'
 		if wasmtimePathOf(choice) != vendored.unwrap() then panic("runners: the runner of wasm32-wasi is not the vendored wasmtime")
 	end 'found' else 'missing'
-		if not noRunnerText(wasmTargetOfTheCompiler(), choice: choice).endsWith(": vendor/wasmtime is absent: run tools/scripts/fetch-vendor.sh") then panic("runners: the refusal of a run with no wasmtime does not name the fetch")
+		let search = try Process.environmentVariable(linuxSearchPathVariable) otherwise ""
+		let expected = wasmtimeRunner(home, vendored: Option.none, search: search)
+		if expected.runner().isSome() 'onPath'
+			if wasmtimePathOf(choice) != wasmtimePathOf(expected) then panic("runners: the runner of wasm32-wasi is not the wasmtime on PATH")
+		end 'onPath' else 'absent'
+			let refusal = noRunnerText(wasmTargetOfTheCompiler(), choice: choice)
+			if refusal != noRunnerText(wasmTargetOfTheCompiler(), choice: expected) then panic("runners: unexpected wasmtime refusal {refusal}")
+		end 'absent'
 	end 'missing'
 end 'a run for the WebAssembly target has a runner where the compiler finds a vendored wasmtime and says how to fetch it where it finds none'
 

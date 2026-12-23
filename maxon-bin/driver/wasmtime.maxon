@@ -1,0 +1,56 @@
+let wasmtimeName = "wasmtime"
+
+let executeBits = 0x49
+
+let firstWasmtimeWithExitCode = "27.0.0"
+
+let wasmtimeVersionFlag = "--version"
+
+// A run can change working directory before starting a component. Resolve the tool against the compiler's PATH once.
+function wasmtimeOnPath(search String) returns Option with String
+	let name = "{wasmtimeName}{ast.executableSuffix(hostTarget().system)}"
+	let separator = windowsSearchPathSeparator if hostIsWindows() else linuxSearchPathSeparator
+	for entry in search.split(separator) 'entries'
+		if entry.isEmpty() then continue 'entries'
+		let directory = try FilePath.from(entry) otherwise continue 'entries'
+		let tool = directory.resolve(Directory.currentPath()).join(name)
+		let mode = try File.mode(tool) otherwise continue 'entries'
+		if mode.kind != FileKind.regular then continue 'entries'
+		let executable = match mode.permissions 'permissions'
+			bits(value) gives (value and executeBits) != 0
+			notReported gives true
+		end 'permissions'
+		if executable then return Option.some(tool.path.clone())
+	end 'entries'
+	return Option.none
+end 'wasmtimeOnPath'
+
+function wasmtimeRefusal(report String) returns Option with String
+	let required = "{wasmtimeSettingFlag} {wasmtimeExitCodeSetting} requires wasmtime {firstWasmtimeWithExitCode} or later"
+	let words = report.trim().split(" ")
+	if words.count() < 2 or words.get(0) != wasmtimeName then return Option.some("unrecognized wasmtime version '{report}': {required}")
+	let version = words.get(1)
+	let found = try ReleaseRank.ofRelease(version) otherwise return Option.some("unrecognized wasmtime version '{version}': {required}")
+	if trustedRank(firstWasmtimeWithExitCode).isAfter(found) then return Option.some("found wasmtime {version} on PATH: {required}")
+	return Option.none
+end 'wasmtimeRefusal'
+
+function wasmtimeRunner(home ast.Home, vendored Option with String, search String) returns RunnerChoice
+	if home.inCheckout() and vendored.isSome() then return RunnerChoice.runs(TargetRunner.wasmtime(vendored.clone().unwrap()))
+	let tool = wasmtimeOnPath(search)
+	if tool.isSome() 'path'
+		let path = tool.unwrap()
+		let version = try table.runTool(path, arguments: [wasmtimeVersionFlag.clone()]) otherwise 'failed'
+			return RunnerChoice.toolMissing("could not run {path} {wasmtimeVersionFlag} to check the Wasmtime version")
+		end 'failed'
+		if version.exitCode() != 0 'refused'
+			return RunnerChoice.toolMissing("{path} {wasmtimeVersionFlag} exited with {version.exitCode()}: {version.stderr.trim()}")
+		end 'refused'
+		let refusal = wasmtimeRefusal(version.stdout)
+		if refusal.isSome() then return RunnerChoice.toolMissing(refusal.unwrap())
+		return RunnerChoice.runs(TargetRunner.wasmtime(path))
+	end 'path'
+	let advice = "wasmtime was not found: install wasmtime and put it on PATH"
+	if home.inCheckout() then return RunnerChoice.toolMissing("{advice}, or run tools/scripts/fetch-vendor.sh wasmtime in the checkout")
+	return RunnerChoice.toolMissing(advice)
+end 'wasmtimeRunner'

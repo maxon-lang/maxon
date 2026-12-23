@@ -39,7 +39,7 @@ end 'hostTarget'
 // targets.tsv names a runner for each target: itself when the target is the host's, a Linux executable on Windows
 // through WSL, in its default distribution, as the library's Wsl starts a Maxon program there (an x64 one: no target of
 // another architecture has a runner, since no host starts an executable through an emulator), and a WebAssembly component
-// through the wasmtime at path, which every host that has the vendored one runs (wasmtimeRunner).
+// through the wasmtime at path.
 union TargetRunner
 	native
 	wsl
@@ -48,7 +48,7 @@ end 'TargetRunner'
 
 // RunnerChoice is the runner of a target's executables on the system the compiler runs on, or why there is none: no runner
 // exists here for the target, WSL would run it and its default distribution runs no program (Wsl.readiness), or the tool that
-// runs it is not fetched (toolMissing, which says how to).
+// runs it is missing (toolMissing, which says how to install it).
 union RunnerChoice
 	runs(runner TargetRunner)
 	absent
@@ -75,27 +75,17 @@ union RunnerChoice
 	end 'isElsewhere'
 end 'RunnerChoice'
 
-// wasmtimeName is the vendored tool that runs the executables of a WebAssembly target.
-let wasmtimeName = "wasmtime"
-
-// wasmtimeMissingText is what a run for a WebAssembly target says where the vendored wasmtime is not there.
-let wasmtimeMissingText = "vendor/wasmtime is absent: run tools/scripts/fetch-vendor.sh"
-
-// wasmtimeRunner is the runner of the WebAssembly target's executables where the vendored wasmtime was found at a path, and the
-// refusal that says how to fetch it where it was not.
-function wasmtimeRunner(consumes found Option with String) returns RunnerChoice
-	if not found.isSome() then return RunnerChoice.toolMissing(wasmtimeMissingText.clone())
-	return RunnerChoice.runs(TargetRunner.wasmtime(found.unwrap()))
-end 'wasmtimeRunner'
-
 // runnerFor is the runner of the target's executables on the system the compiler runs on. WSL counts only once its probe has
 // run a program, since wsl.exe without a distribution starts and fails every command; the probe starts a process, so it is
 // asked once per run, and only by a run that starts executables. A WebAssembly target's executables run on every host, through
-// the wasmtime that the compiler's checkout vendors.
+// the checkout's wasmtime or one on PATH.
 function runnerFor(target ast.Target) returns RunnerChoice
 	let host = hostTarget()
 	if target.arch == host.arch and target.system == host.system then return RunnerChoice.runs(TargetRunner.native)
-	if target.system == ast.TargetSystem.wasi then return wasmtimeRunner(project.vendoredTool(wasmtimeName))
+	if target.system == ast.TargetSystem.wasi 'wasm'
+		let search = try Process.environmentVariable(linuxSearchPathVariable) otherwise ""
+		return wasmtimeRunner(project.findHome(), vendored: project.vendoredTool(wasmtimeName), search: search)
+	end 'wasm'
 	return match host.system 'host'
 		windows gives runnerOnWindows(target)
 		linux or

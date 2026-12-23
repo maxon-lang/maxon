@@ -843,8 +843,9 @@ it, so its first build with this release reports none of the changes below. `max
   with its exit code. A call of what the target lacks is refused with `E3104`, at the call: files and directories, standard input,
   processes and `Subprocess`, sockets, shared memory, green threads, `async`, `parallel` loops, `spawn` and services. `os(Wasi)` and
   `arch(wasm32)` hold in such a build. A build for it takes no build cache and writes no debug information, and refuses `--coverage`,
-  `--heap-profile`, `--debugstream`, `--emit-map` and `--fast-preemption`. `maxon test --target=wasm32-wasi` runs the tests where a
-  wasmtime is in `vendor/wasmtime/` in or above the compiler's directory.
+  `--heap-profile`, `--debugstream`, `--emit-map` and `--fast-preemption`. With `--target=wasm32-wasi`, `corpus` and `spec-test`
+  use the checkout's `vendor/wasmtime/` when available, otherwise Wasmtime 27.0.0 or later on `PATH`.
+  `test` and `selftest` require `--compile-only` for this target.
 - **Float patterns in `match`.** A float value or range is an arm's pattern (`0.0 upto 0.5 then ...`, `0.5 then ...`).
 - **`if let _ = try f()`** runs its block when the call succeeds and drops the result.
 - **Cases written as their raw value.** An enum or union case may be a string or character literal alone (`"North"`,

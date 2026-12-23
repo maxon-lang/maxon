@@ -8,6 +8,35 @@ let programEndedMessage = "the program has ended; there is nothing left to ask i
 
 let alreadyLaunchedMessage = "this adapter has already launched its program; one adapter debugs one launch"
 
+enum DapOperation
+	initialize = "initialize"
+	launch = "launch"
+	setBreakpoints = "setBreakpoints"
+	setFunctionBreakpoints = "setFunctionBreakpoints"
+	configurationDone = "configurationDone"
+	threads = "threads"
+	stackTrace = "stackTrace"
+	scopes = "scopes"
+	variables = "variables"
+	evaluate = "evaluate"
+	completions = "completions"
+	resume = "continue"
+	next = "next"
+	stepIn = "stepIn"
+	stepOut = "stepOut"
+	pause = "pause"
+	terminate = "terminate"
+	disconnect = "disconnect"
+end 'DapOperation'
+
+function dapRequestNames() returns String
+	var names = StringArray.create(0)
+	for operation in DapOperation.allCases 'operations'
+		names.push(operation.rawValue)
+	end 'operations'
+	return quotedNames(names)
+end 'dapRequestNames'
+
 // unservedRequests are the requests the adapter refuses by name.
 let unservedRequests = ["attach", "restart", "setVariable", "stepBack", "reverseContinue", "disassemble", "dataBreakpointInfo", "setDataBreakpoints", "setExceptionBreakpoints", "setInstructionBreakpoints", "gotoTargets", "goto", "restartFrame", "stepInTargets", "setExpression", "readMemory", "writeMemory", "loadedSources", "modules"]
 
@@ -334,11 +363,11 @@ type DapServer implements debugger.SessionClient
 		let command = request.command.clone()
 		if unservedRequests.contains(command) 'unserved'
 			self.refuse(request, message: "`{command}` is not served by `maxon dap`")
-		end 'unserved' else if command == "initialize" 'initialize'
+		end 'unserved' else if command == DapOperation.initialize.rawValue 'initialize'
 			self.initialize(request)
-		end 'initialize' else if command == "launch" 'launch'
+		end 'initialize' else if command == DapOperation.launch.rawValue 'launch'
 			self.launchRequested(request)
-		end 'launch' else if command == "disconnect" 'disconnect'
+		end 'launch' else if command == DapOperation.disconnect.rawValue 'disconnect'
 			self.disconnect(request)
 		end 'disconnect' else if phase == DapPhase.unlaunched or phase == DapPhase.launching 'unlaunched'
 			self.refuse(request, message: noProgramMessage)
@@ -399,50 +428,56 @@ type DapServer implements debugger.SessionClient
 
 	// live translates a request on a launched program into its asks, or answers it at once.
 	function live(mutates self, consumes request DapRequest, state debugger.ProgramState)
-		let command = request.command.clone()
-		if command == "configurationDone" 'configured'
-			if launch.clone().unwrap().stopOnEntry 'entry'
-				self.respond(request, body: "\{\}")
-				self.event("stopped", body: stoppedBody(entryReason, threadId: mainThreadId, fault: "", hits: project.CountList.create(0)))
-				return
-			end 'entry'
-			self.ask(request, ask: debugger.SessionAsk.perform(debugger.DebugCommand.run))
-		end 'configured' else if command == "continue" 'continue'
-			self.ask(request, ask: debugger.SessionAsk.perform(debugger.DebugCommand.resume))
-		end 'continue' else if command == "next" 'next'
-			self.ask(request, ask: debugger.SessionAsk.perform(debugger.DebugCommand.stepOver))
-		end 'next' else if command == "stepIn" 'stepIn'
-			self.ask(request, ask: debugger.SessionAsk.perform(debugger.DebugCommand.stepInto))
-		end 'stepIn' else if command == "stepOut" 'stepOut'
-			// The request names a thread, not a frame: the frame that scopes or variables selected last is not the one to finish.
-			asks.push(debugger.SessionAsk.perform(debugger.DebugCommand.frame(0)))
-			self.ask(request, ask: debugger.SessionAsk.perform(debugger.DebugCommand.finish))
-		end 'stepOut' else if command == "pause" 'pause'
-			self.ask(request, ask: debugger.SessionAsk.perform(debugger.DebugCommand.pause))
-		end 'pause' else if command == "terminate" 'terminate'
-			self.ask(request, ask: debugger.SessionAsk.terminate)
-		end 'terminate' else if command == "threads" 'threads'
-			self.ask(request, ask: debugger.SessionAsk.perform(debugger.DebugCommand.threads))
-		end 'threads' else if command == "stackTrace" and state == debugger.ProgramState.parked 'parked'
-			self.respond(request, body: stackTraceBody(StringArray.create(0), total: 0))
-		end 'parked' else if command == "stackTrace" 'stack'
-			let green = greenOfThreadId(request.numberOr("threadId", absent: mainThreadId))
-			let walked = (debugger.DebugCommand.backtrace if self.onStoppedThread(green) else debugger.DebugCommand.greenBacktrace(green))
-			self.ask(request, ask: debugger.SessionAsk.perform(walked))
-		end 'stack' else if command == "scopes" 'scopes'
-			self.scopes(request)
-		end 'scopes' else if command == "variables" 'variables'
-			self.variables(request)
-		end 'variables' else if command == "evaluate" 'evaluate'
-			self.evaluate(request)
-		end 'evaluate' else if command == "completions" 'completions'
-			self.completions(request)
-		end 'completions' else if command == "setBreakpoints" or command == "setFunctionBreakpoints" 'breakpoints'
-			self.setBreakpoints(request)
-		end 'breakpoints' else 'unsupported'
-			self.refuse(request, message: "unsupported request: {command}")
+		let operation = try DapOperation.fromRawValue(request.command) otherwise 'unsupported'
+			self.refuse(request, message: "unsupported request: {request.command}")
+			return
 		end 'unsupported'
+		match operation 'operation'
+			initialize or
+			launch or
+			disconnect then panic("dap: {operation} reached the live program")
+			configurationDone then self.configured(request)
+			resume then self.ask(request, ask: debugger.SessionAsk.perform(debugger.DebugCommand.resume))
+			next then self.ask(request, ask: debugger.SessionAsk.perform(debugger.DebugCommand.stepOver))
+			stepIn then self.ask(request, ask: debugger.SessionAsk.perform(debugger.DebugCommand.stepInto))
+			stepOut then self.stepOut(request)
+			pause then self.ask(request, ask: debugger.SessionAsk.perform(debugger.DebugCommand.pause))
+			terminate then self.ask(request, ask: debugger.SessionAsk.terminate)
+			threads then self.ask(request, ask: debugger.SessionAsk.perform(debugger.DebugCommand.threads))
+			stackTrace then self.stackTrace(request, state: state)
+			scopes then self.scopes(request)
+			variables then self.variables(request)
+			evaluate then self.evaluate(request)
+			completions then self.completions(request)
+			setBreakpoints or
+			setFunctionBreakpoints then self.setBreakpoints(request)
+		end 'operation'
 	end 'live'
+
+	function configured(mutates self, consumes request DapRequest)
+		if launch.clone().unwrap().stopOnEntry 'entry'
+			self.respond(request, body: "\{\}")
+			self.event("stopped", body: stoppedBody(entryReason, threadId: mainThreadId, fault: "", hits: project.CountList.create(0)))
+			return
+		end 'entry'
+		self.ask(request, ask: debugger.SessionAsk.perform(debugger.DebugCommand.run))
+	end 'configured'
+
+	function stepOut(mutates self, consumes request DapRequest)
+		// The request names a thread, not a frame: the frame that scopes or variables selected last is not the one to finish.
+		asks.push(debugger.SessionAsk.perform(debugger.DebugCommand.frame(0)))
+		self.ask(request, ask: debugger.SessionAsk.perform(debugger.DebugCommand.finish))
+	end 'stepOut'
+
+	function stackTrace(mutates self, consumes request DapRequest, state debugger.ProgramState)
+		if state == debugger.ProgramState.parked 'parked'
+			self.respond(request, body: stackTraceBody(StringArray.create(0), total: 0))
+			return
+		end 'parked'
+		let green = greenOfThreadId(request.numberOr("threadId", absent: mainThreadId))
+		let walked = (debugger.DebugCommand.backtrace if self.onStoppedThread(green) else debugger.DebugCommand.greenBacktrace(green))
+		self.ask(request, ask: debugger.SessionAsk.perform(walked))
+	end 'stackTrace'
 
 	// onStoppedThread is whether a thread's frames are the stopped thread's own walk: main's, or the green thread it stopped on.
 	function onStoppedThread(green Option with Count) returns bool
@@ -541,7 +576,7 @@ type DapServer implements debugger.SessionClient
 	// setBreakpoints replaces the editor's breakpoints of one source, or its function breakpoints: the previous ones are cleared,
 	// any other key's breakpoint whose trap a clear lifted is armed again, then the asked ones are armed.
 	function setBreakpoints(mutates self, consumes request DapRequest)
-		let functions = request.command == "setFunctionBreakpoints"
+		let functions = request.command == DapOperation.setFunctionBreakpoints.rawValue
 		var key = functionBreakpointsKey
 		if not functions 'source'
 			let source = request.node("source")
@@ -624,27 +659,27 @@ type DapServer implements debugger.SessionClient
 		let replies = exchange(collected, value: debugger.DebugReplies.create(0))
 		let sorted = Collected.of(replies)
 		let command = request.command.clone()
-		if command == "setBreakpoints" or command == "setFunctionBreakpoints" 'breakpoints'
+		if command == DapOperation.setBreakpoints.rawValue or command == DapOperation.setFunctionBreakpoints.rawValue 'breakpoints'
 			self.answerBreakpoints(request, sorted: sorted, sources: sources)
-		end 'breakpoints' else if command == "threads" 'threads'
+		end 'breakpoints' else if command == DapOperation.threads.rawValue 'threads'
 			self.respond(request, body: threadsBody(sorted.threads, sources: sources))
-		end 'threads' else if command == "disconnect" 'disconnect'
+		end 'threads' else if command == DapOperation.disconnect.rawValue 'disconnect'
 			self.respond(request, body: "\{\}")
 			self.end(dapSuccessExit)
-		end 'disconnect' else if command == "terminate" 'terminate'
+		end 'disconnect' else if command == DapOperation.terminate.rawValue 'terminate'
 			self.respond(request, body: "\{\}")
 			if phase != DapPhase.ended then self.ended(Option.none, crashed: false)
-		end 'terminate' else if command == "evaluate" and request.textOr("context", absent: replContext) == replContext 'repl'
+		end 'terminate' else if command == DapOperation.evaluate.rawValue and request.textOr("context", absent: replContext) == replContext 'repl'
 			self.respond(request, body: evaluateBody(transcript(replies, sources: sources), typeName: "", reference: 0))
 		end 'repl' else if sorted.failure.isSome() 'failed'
 			self.refuse(request, message: sorted.failure.unwrap())
-		end 'failed' else if command == "continue" 'continue'
+		end 'failed' else if command == DapOperation.resume.rawValue 'continue'
 			self.respond(request, body: "\{\"allThreadsContinued\":true\}")
-		end 'continue' else if command == "stackTrace" 'stack'
+		end 'continue' else if command == DapOperation.stackTrace.rawValue 'stack'
 			self.answerStack(request, sorted: sorted, sources: sources)
-		end 'stack' else if command == "variables" 'variables'
+		end 'stack' else if command == DapOperation.variables.rawValue 'variables'
 			self.answerVariables(request, sorted: sorted)
-		end 'variables' else if command == "evaluate" 'evaluate'
+		end 'variables' else if command == DapOperation.evaluate.rawValue 'evaluate'
 			self.answerValue(request, sorted: sorted)
 		end 'evaluate' else 'motion'
 			self.respond(request, body: "\{\}")
@@ -906,11 +941,11 @@ end 'Collected'
 
 // endedBody is the empty answer to a question about a program that has ended, none for a request that asks it to act.
 function endedBody(command String) returns Option with String
-	if command == "threads" then return Option.some("\{\"threads\":[]\}")
-	if command == "stackTrace" then return Option.some(stackTraceBody(StringArray.create(0), total: 0))
-	if command == "scopes" then return Option.some("\{\"scopes\":[]\}")
-	if command == "variables" then return Option.some("\{\"variables\":[]\}")
-	if command == "terminate" then return Option.some("\{\}")
+	if command == DapOperation.threads.rawValue then return Option.some("\{\"threads\":[]\}")
+	if command == DapOperation.stackTrace.rawValue then return Option.some(stackTraceBody(StringArray.create(0), total: 0))
+	if command == DapOperation.scopes.rawValue then return Option.some("\{\"scopes\":[]\}")
+	if command == DapOperation.variables.rawValue then return Option.some("\{\"variables\":[]\}")
+	if command == DapOperation.terminate.rawValue then return Option.some("\{\}")
 	return Option.none
 end 'endedBody'
 

@@ -186,13 +186,14 @@ type NativeOnlyMarker
 	end 'line'
 
 	// departureNote says why this marker does not hold after the departure, and the line to write instead.
-	function departureNote(departure Departure) returns String
+	function departureNote(departure Departure, home ast.Home) returns String
 		let marked = "the program says `{line()}`"
+		let advice = "model it, or make it halt with a reason row of maxon-bin/ir/runtime_entries.tsv" if home.inCheckout() else "report the discrepancy with a reproducing program"
 		return match departure 'departure'
 			violated(_) gives "{marked}, and a violation of the memory model is no reason a program is not run by the interpreter: fix the program or the interpreter"
 			timedOut(_) gives "{marked}, but the interpreter's run ends at its step limit: write `{lineSaying(RunnerWord.steps.rawValue)}`"
 			halted(why, _) gives "{marked}, but the interpreter's run halts for {why.rawValue}: write `{lineSaying(why.rawValue)}`"
-			differed(_) gives "{marked}, but the interpreter's run gives another exit code or output than the executable's, which only these words of the runner's name: {differentOutputWords()}. Write the one that names what the program depends on; where it depends on none, the interpreter does not model something the program uses: model it, or make it halt with a reason row of maxon-bin/ir/runtime_entries.tsv"
+			differed(_) gives "{marked}, but the interpreter's run gives another exit code or output than the executable's, which only these words of the runner's name: {differentOutputWords()}. Write the one that names what the program depends on; where it depends on none, the interpreter does not model something the program uses: {advice}"
 		end 'departure'
 	end 'departureNote'
 end 'NativeOnlyMarker'
@@ -315,11 +316,11 @@ function refuseRuntimeMarkers(mutates expect Expectation, file String)
 end 'refuseRuntimeMarkers'
 
 // departureResult is the result of an interpreted run that left passing: a failure, unless the marker names the way it left.
-function departureResult(departure Departure, marker Option with NativeOnlyMarker) returns TestResult
+function departureResult(departure Departure, marker Option with NativeOnlyMarker, home ast.Home) returns TestResult
 	if not marker.isSome() then return TestResult.failed(departure.detail())
 	let held = marker.clone().unwrap()
 	if held.word.holdsAfter(departure) then return TestResult.of(TestOutcome.testPassed)
-	return TestResult.failed("{departure.detail()}\n{held.departureNote(departure)}")
+	return TestResult.failed("{departure.detail()}\n{held.departureNote(departure, home: home)}")
 end 'departureResult'
 
 // unneededMarkerResult is the result of an interpreted run that passed under every schedule it was given.

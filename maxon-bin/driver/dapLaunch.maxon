@@ -1,27 +1,21 @@
 // What `maxon dap`'s `launch` asks for, read from its arguments, and the start of it: the host that serves the session, the
 // program built into the adapter's scratch directory where it is a source, and its sidecar.
 
-let programArgument = "program"
-
-let testArgument = "test"
+enum DapLaunchArgument
+	program
+	test
+	args
+	env
+	cwd
+	stopOnEntry
+	trace
+	maxProcs
+	stopTimeoutSeconds
+end 'DapLaunchArgument'
 
 let testPathField = "path"
 
 let testSelectField = "select"
-
-let argsArgument = "args"
-
-let envArgument = "env"
-
-let cwdArgument = "cwd"
-
-let stopOnEntryArgument = "stopOnEntry"
-
-let traceArgument = "trace"
-
-let maxProcsArgument = "maxProcs"
-
-let stopTimeoutArgument = "stopTimeoutSeconds"
 
 let sourceSuffix = ".maxon"
 
@@ -53,10 +47,10 @@ type DapLaunch
 
 	// of reads a launch request's arguments, or why they cannot be launched, naming the argument.
 	static function of(request DapRequest) returns DapLaunchRead
-		let hasProgram = request.has(programArgument)
-		let hasTest = request.has(testArgument)
-		if hasProgram and hasTest then return DapLaunchRead.refused("`launch` takes `{programArgument}` or `{testArgument}`, not both")
-		if not hasProgram and not hasTest then return DapLaunchRead.refused("`launch` needs the argument `{programArgument}` or `{testArgument}`")
+		let hasProgram = request.has(DapLaunchArgument.program.name)
+		let hasTest = request.has(DapLaunchArgument.test.name)
+		if hasProgram and hasTest then return DapLaunchRead.refused("`launch` takes `{DapLaunchArgument.program.name}` or `{DapLaunchArgument.test.name}`, not both")
+		if not hasProgram and not hasTest then return DapLaunchRead.refused("`launch` needs the argument `{DapLaunchArgument.program.name}` or `{DapLaunchArgument.test.name}`")
 		var target as LaunchTarget
 		if hasTest 'test'
 			match consumes readTestTarget(request) 'read'
@@ -64,44 +58,44 @@ type DapLaunch
 				refused(reason) then return DapLaunchRead.refused(reason)
 			end 'read'
 		end 'test' else 'program'
-			let spelled = request.text(programArgument)
-			if not spelled.isSome() then return DapLaunchRead.refused(wrongType(programArgument))
+			let spelled = request.text(DapLaunchArgument.program.name)
+			if not spelled.isSome() then return DapLaunchRead.refused(wrongType(DapLaunchArgument.program.name))
 			target = LaunchTarget.program(spelled.unwrap())
 		end 'program'
 		var launch = debugger.ProgramLaunch.make("", arguments: StringArray.create(0))
-		let arguments = request.texts(argsArgument)
-		if not arguments.isSome() then return DapLaunchRead.refused(wrongType(argsArgument))
+		let arguments = request.texts(DapLaunchArgument.args.name)
+		if not arguments.isSome() then return DapLaunchRead.refused(wrongType(DapLaunchArgument.args.name))
 		launch.arguments = arguments.unwrap()
-		let assignments = request.assignments(envArgument)
-		if not assignments.isSome() then return DapLaunchRead.refused(wrongType(envArgument))
+		let assignments = request.assignments(DapLaunchArgument.env.name)
+		if not assignments.isSome() then return DapLaunchRead.refused(wrongType(DapLaunchArgument.env.name))
 		for spelling in assignments.unwrap() 'env'
 			let refusal = launch.assign(spelling)
-			if refusal.isSome() then return DapLaunchRead.refused("`{envArgument}`: {refusal.unwrap()}")
+			if refusal.isSome() then return DapLaunchRead.refused("`{DapLaunchArgument.env.name}`: {refusal.unwrap()}")
 		end 'env'
-		if request.has(maxProcsArgument) 'workers'
-			let count = request.number(maxProcsArgument)
+		if request.has(DapLaunchArgument.maxProcs.name) 'workers'
+			let count = request.number(DapLaunchArgument.maxProcs.name)
 			if not count.isSome() or not debugger.isRequestedWorkers(count.clone().unwrap()) 'refused'
-				return DapLaunchRead.refused("`{maxProcsArgument}` is a count of workers from {debugger.fewestWorkers} to {debugger.mostWorkers}")
+				return DapLaunchRead.refused("`{DapLaunchArgument.maxProcs.name}` is a count of workers from {debugger.fewestWorkers} to {debugger.mostWorkers}")
 			end 'refused'
 			_ = launch.assign(debugger.maxProcsAddition(count.clone().unwrap()))
 		end 'workers'
-		if request.has(cwdArgument) 'cwd'
-			let directory = request.text(cwdArgument)
-			if not directory.isSome() then return DapLaunchRead.refused(wrongType(cwdArgument))
+		if request.has(DapLaunchArgument.cwd.name) 'cwd'
+			let directory = request.text(DapLaunchArgument.cwd.name)
+			if not directory.isSome() then return DapLaunchRead.refused(wrongType(DapLaunchArgument.cwd.name))
 			let absolute = absolutePath(directory.unwrap())
-			if not absolute.isSome() or not isDirectory(absolute.clone().unwrap()) then return DapLaunchRead.refused("`{cwdArgument}` is not a directory")
+			if not absolute.isSome() or not isDirectory(absolute.clone().unwrap()) then return DapLaunchRead.refused("`{DapLaunchArgument.cwd.name}` is not a directory")
 			launch.workingDirectory = absolute
 		end 'cwd'
 		var budgetMs = debugger.defaultStopTimeoutMs
-		if request.has(stopTimeoutArgument) 'timeout'
-			let seconds = request.number(stopTimeoutArgument)
-			if not seconds.isSome() then return DapLaunchRead.refused(wrongType(stopTimeoutArgument))
+		if request.has(DapLaunchArgument.stopTimeoutSeconds.name) 'timeout'
+			let seconds = request.number(DapLaunchArgument.stopTimeoutSeconds.name)
+			if not seconds.isSome() then return DapLaunchRead.refused(wrongType(DapLaunchArgument.stopTimeoutSeconds.name))
 			let ms = debugger.stopTimeoutMs("{seconds.unwrap()}")
-			if not ms.isSome() then return DapLaunchRead.refused("`{stopTimeoutArgument}` is not a number of seconds from 0.001 to {debugger.mostStopTimeoutSeconds}")
+			if not ms.isSome() then return DapLaunchRead.refused("`{DapLaunchArgument.stopTimeoutSeconds.name}` is not a number of seconds from 0.001 to {debugger.mostStopTimeoutSeconds}")
 			budgetMs = ms.unwrap()
 		end 'timeout'
-		let stopOnEntry = request.flag(stopOnEntryArgument, absent: false)
-		let traced = request.flag(traceArgument, absent: false)
+		let stopOnEntry = request.flag(DapLaunchArgument.stopOnEntry.name, absent: false)
+		let traced = request.flag(DapLaunchArgument.trace.name, absent: false)
 		return DapLaunchRead.read(DapLaunch{target: target, program: launch, stopOnEntry: stopOnEntry, traced: traced, budgetMs: budgetMs})
 	end 'of'
 end 'DapLaunch'
@@ -112,14 +106,14 @@ union TestTargetRead
 end 'TestTargetRead'
 
 function readTestTarget(request DapRequest) returns TestTargetRead
-	let at = request.node(testArgument)
-	if not at.isSome() then return TestTargetRead.refused(wrongType(testArgument))
+	let at = request.node(DapLaunchArgument.test.name)
+	if not at.isSome() then return TestTargetRead.refused(wrongType(DapLaunchArgument.test.name))
 	let obj = at.unwrap()
-	if request.doc.get(obj).kind != JsonKind.jsonObject then return TestTargetRead.refused(wrongType(testArgument))
-	let path = try request.doc.getString(obj, key: testPathField) otherwise return TestTargetRead.refused("`{testArgument}.{testPathField}` must be a string")
-	if path == "" then return TestTargetRead.refused("`{testArgument}.{testPathField}` must not be empty")
-	let select = try request.doc.getString(obj, key: testSelectField) otherwise return TestTargetRead.refused("`{testArgument}.{testSelectField}` must be a string")
-	if select == "" then return TestTargetRead.refused("`{testArgument}.{testSelectField}` must not be empty")
+	if request.doc.get(obj).kind != JsonKind.jsonObject then return TestTargetRead.refused(wrongType(DapLaunchArgument.test.name))
+	let path = try request.doc.getString(obj, key: testPathField) otherwise return TestTargetRead.refused("`{DapLaunchArgument.test.name}.{testPathField}` must be a string")
+	if path == "" then return TestTargetRead.refused("`{DapLaunchArgument.test.name}.{testPathField}` must not be empty")
+	let select = try request.doc.getString(obj, key: testSelectField) otherwise return TestTargetRead.refused("`{DapLaunchArgument.test.name}.{testSelectField}` must be a string")
+	if select == "" then return TestTargetRead.refused("`{DapLaunchArgument.test.name}.{testSelectField}` must not be empty")
 	return TestTargetRead.read(LaunchTarget.test(path.clone(), select: select.clone()))
 end 'readTestTarget'
 
@@ -163,12 +157,12 @@ function startProgramLaunch(spelled String, launch DapLaunch, host debugger.Host
 	let refusal = programPathRefusal(commandline.dapCommandName, path: spelled, home: project.findHome())
 	if refusal.isSome() then return StartedLaunch.refused(refusal.unwrap())
 	let absolute = absolutePath(spelled)
-	if not absolute.isSome() then return StartedLaunch.refused("`{programArgument}` '{spelled}' is not a path")
+	if not absolute.isSome() then return StartedLaunch.refused("`{DapLaunchArgument.program.name}` '{spelled}' is not a path")
 	var executable = absolute.unwrap()
 	if executable.endsWith(sourceSuffix) or isDirectory(executable) 'source'
 		match consumes builtDebuggee(executable, scratch: scratch, traced: launch.traced) 'built'
 			built(output) then executable = output
-			failed(problem) then return StartedLaunch.refused("`{programArgument}` '{spelled}' did not build: {problem}")
+			failed(problem) then return StartedLaunch.refused("`{DapLaunchArgument.program.name}` '{spelled}' did not build: {problem}")
 		end 'built'
 	end 'source'
 	var program = launch.program.clone()
@@ -181,11 +175,11 @@ end 'startProgramLaunch'
 
 function startTestLaunch(spelled String, select String, launch DapLaunch, host debugger.HostKind, scratch DapScratch) returns StartedLaunch
 	let absolute = absolutePath(spelled)
-	if not absolute.isSome() then return StartedLaunch.refused("`{testArgument}.{testPathField}` '{spelled}' is not a path")
+	if not absolute.isSome() then return StartedLaunch.refused("`{DapLaunchArgument.test.name}.{testPathField}` '{spelled}' is not a path")
 	var debuggee as TestDebuggee
 	match consumes builtTestDebuggee(absolute.unwrap(), select: select, scratch: scratch, traced: launch.traced) 'built'
 		built(made) then debuggee = made
-		failed(problem) then return StartedLaunch.refused("`{testArgument}` '{spelled}' did not build: {problem}")
+		failed(problem) then return StartedLaunch.refused("`{DapLaunchArgument.test.name}` '{spelled}' did not build: {problem}")
 	end 'built'
 	let executable = debuggee.executable.clone()
 	var program = launch.program.clone()

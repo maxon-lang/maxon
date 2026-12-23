@@ -1715,7 +1715,7 @@ maxon spec-test              # Run spec fragment tests (the COMPILER's own suite
 
 `maxon lsp` serves the Language Server Protocol on standard input and output, `maxon dap` the Debug Adapter Protocol (on x64
 Windows and arm64 macOS), and `maxon mcp` the Model Context Protocol. `maxon build --coverage` and `maxon coverage run|report` measure which
-lines and branch arms a program runs, `maxon profile run` where its CPU time goes, and `maxon build --heap-profile` and `maxon heap run|report` which stacks allocate its heap. `maxon build --target=wasm32-wasi` writes a WebAssembly component (see [CLI_REFERENCE.md](CLI_REFERENCE.md#targets)), which `vendor/wasmtime` runs. `profile` returns in a later release.
+lines and branch arms a program runs, `maxon profile run` where its CPU time goes, and `maxon build --heap-profile` and `maxon heap run|report` which stacks allocate its heap. `maxon build --target=wasm32-wasi` writes a WebAssembly component (see [CLI_REFERENCE.md](CLI_REFERENCE.md#targets)), which Wasmtime runs.
 See [CLI_REFERENCE.md](CLI_REFERENCE.md#commands) for every command and flag.
 
 ### Unit tests

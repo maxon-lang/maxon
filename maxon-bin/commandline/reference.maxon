@@ -39,13 +39,41 @@ export function versionCommand(target String) returns ExitCode
 	return 0
 end 'versionCommand'
 
-// helpCommand is `help [<command>]`: the whole reference, or one command's part of it. targets are the names of the targets,
-// which the option that names one lists.
-export function helpCommand(words Array with String, targets String) returns ExitCode
+// Only the driver can see the rosters of the commands it runs. Parsing needs their flags but never their descriptions.
+export type Help
+	export var targets as String
+	export var debugHosts as String
+	export var dumpSections as String
+	export var functionCommands as String
+	export var protocol as String
+	export var tools as String
+	export var logLevels as String
+	export var logCategories as String
+	export var testColors as String
+	export var heapViews as String
+	export var heapMeanings as String
+	export var allocated as String
+	export var lanes as String
+	export var dapRequests as String
+	export var launchInputs as String
+	export var fmtKinds as String
+	export var dupeKinds as String
+	export var waitKinds as String
+
+	export static function make(consumes targets String, consumes debugHosts String, consumes dumpSections String, consumes functionCommands String, consumes protocol String, consumes tools String, consumes logLevels String, consumes logCategories String, consumes testColors String, consumes heapViews String, consumes heapMeanings String, consumes allocated String, consumes lanes String, consumes dapRequests String, consumes launchInputs String, consumes fmtKinds String, consumes dupeKinds String, consumes waitKinds String) returns Self
+		return Self{targets: targets, debugHosts: debugHosts, dumpSections: dumpSections, functionCommands: functionCommands, protocol: protocol, tools: tools, logLevels: logLevels, logCategories: logCategories, testColors: testColors, heapViews: heapViews, heapMeanings: heapMeanings, allocated: allocated, lanes: lanes, dapRequests: dapRequests, launchInputs: launchInputs, fmtKinds: fmtKinds, dupeKinds: dupeKinds, waitKinds: waitKinds}
+	end 'make'
+
+	static function unlisted() returns Self
+		return Self{targets: "", debugHosts: "", dumpSections: "", functionCommands: "", protocol: "", tools: "", logLevels: "", logCategories: "", testColors: "", heapViews: "", heapMeanings: "", allocated: "", lanes: "", dapRequests: "", launchInputs: "", fmtKinds: "", dupeKinds: "", waitKinds: ""}
+	end 'unlisted'
+end 'Help'
+
+export function helpCommand(words Array with String, data Help) returns ExitCode
 	if words.count() == 0 'whole'
 		print("Usage: {programName} <command> [options]\n")
-		printReferenceRun(false, heading: "", targets: targets)
-		printReferenceRun(true, heading: compilerWorkHeading, targets: targets)
+		printReferenceRun(false, heading: "", data: data)
+		printReferenceRun(true, heading: compilerWorkHeading, data: data)
 		return 0
 	end 'whole'
 	let named = words.get(0)
@@ -54,26 +82,27 @@ export function helpCommand(words Array with String, targets String) returns Exi
 		printCommandList()
 		return refusedExitCode
 	end 'unknown'
-	printCommandSection(named, targets: targets)
+	print(helpSection(named, data: data))
 	return 0
 end 'helpCommand'
 
 // printReferenceRun prints the sections of the commands for using the compiler, or for working on it, under the heading.
-function printReferenceRun(forTheCompiler bool, heading String, targets String)
+function printReferenceRun(forTheCompiler bool, heading String, data Help)
 	if heading != "" then print("\n{heading}\n")
 	for entry in commandEntries() 'entries'
 		if entry.forTheCompiler == forTheCompiler 'audience'
 			print("\n")
-			printCommandSection(entry.word, targets: targets)
+			print(helpSection(entry.word, data: data))
 		end 'audience'
 	end 'entries'
 end 'printReferenceRun'
 
-// printCommandSection prints a command's description and each option it takes, so that `help <command>` is its whole surface.
-function printCommandSection(command String, targets String)
-	let entry = entryOf(command)
-	printEntry(entry.label(), text: entry.description())
-	for option in optionEntries(targets) 'options'
-		if option.listed and option.commands.contains(command) then printEntry("  {option.label()}", text: option.description)
+export function helpSection(command String, data Help) returns String
+	let entry = entryOf(command, data: data)
+	var rows = StringArray.create(0)
+	rows.push(entryText(entry.label(), text: entry.description()))
+	for option in optionEntries(data) 'options'
+		if option.listed and option.commands.contains(command) then rows.push(entryText("  {option.label()}", text: option.description))
 	end 'options'
-end 'printCommandSection'
+	return rows.joined(separator: "")
+end 'helpSection'

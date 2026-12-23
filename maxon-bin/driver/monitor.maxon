@@ -1,8 +1,6 @@
 // `maxon monitor`, maxon's Debug/MonitorCommand.maxon: it runs a program with the debug stream on and prints the events of the
 // families its filter takes as the ring gives them, through the stream's reader (debugger's stream.maxon).
 
-let traceFilterPrefix = "--filter="
-
 // monitorFailedExitCode is the exit code of a monitor that could not publish the segment, run the program or read what it left,
 // where the program's own exit code is the monitor's otherwise.
 let monitorFailedExitCode = 2 as ExitCode
@@ -17,15 +15,13 @@ let tracePollMs = 5
 // The program's standard input is input.
 function monitorCommand(args StringArray, consumes input projectfile.ProgramInput) returns ExitCode
 	var at = 1 as Count
-	var filter = debugger.TraceFilter.all
-	while at < args.count() and args.get(at).startsWith(traceFilterPrefix) 'filters'
-		let family = try args.get(at).cutPrefix(traceFilterPrefix) otherwise panic("monitor: the argument begins with the filter prefix")
-		let named = traceFilterNamed(family)
-		if not named.isSome() 'unknown'
+	var filter = commandline.TraceFilter.all
+	while at < args.count() and args.get(at).startsWith(commandline.filterFlag) 'filters'
+		let family = try args.get(at).cutPrefix(commandline.filterFlag) otherwise panic("monitor: the argument begins with the filter prefix")
+		filter = try commandline.TraceFilter.fromName(family) otherwise 'unknown'
 			printError("Unknown --filter value '{family}'.\n{commandline.usageBlock(commandline.monitorCommandName)}")
 			return commandline.refusedExitCodeOf(commandline.monitorCommandName)
 		end 'unknown'
-		filter = named.unwrap()
 		at = at + 1
 	end 'filters'
 	if at >= args.count() 'noExecutable'
@@ -109,7 +105,7 @@ function refusedTrace(fault debugger.TraceFault) returns ExitCode
 end 'refusedTrace'
 
 // endTrace drains what the program left in the ring once it ended and prints the summary, or gives why it could not.
-function endTrace(mutates segment SharedSegment, names StringArray, filter debugger.TraceFilter) returns Option with debugger.TraceFault
+function endTrace(mutates segment SharedSegment, names StringArray, filter commandline.TraceFilter) returns Option with debugger.TraceFault
 	let last = try debugger.drainTrace(segment, names: names, ended: true, filter: filter) otherwise (e) 'undrained'
 		return Option.some(e)
 	end 'undrained'
@@ -120,14 +116,6 @@ function endTrace(mutates segment SharedSegment, names StringArray, filter debug
 	if summary.isSome() then printError("{summary.unwrap()}\n")
 	return Option.none
 end 'endTrace'
-
-// traceFilterNamed is the filter a --filter= value names, maxon's families, or none for a value that names none.
-function traceFilterNamed(family String) returns Option with debugger.TraceFilter
-	if family == "log" then return Option.some(debugger.TraceFilter.log)
-	if family == "sched" then return Option.some(debugger.TraceFilter.sched)
-	if family == "all" then return Option.some(debugger.TraceFilter.all)
-	return Option.none
-end 'traceFilterNamed'
 
 function printTraceLines(lines ast.StringList)
 	for line in lines 'lines'

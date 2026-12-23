@@ -10,14 +10,49 @@ enum SourceKinds
 	codeWithGenerated
 end 'SourceKinds'
 
+type SourceSelection
+	var endings as StringArray
+	var descriptions as StringArray
+
+	static function ofKinds(kinds SourceKinds) returns SourceSelection
+		var selection = SourceSelection{endings: StringArray.create(0), descriptions: StringArray.create(0)}
+		selection.add("a Maxon source", suffixes: [project.sourceExtension])
+		selection.add("a file of tests", suffixes: [ast.testFileExtension])
+		match kinds 'files'
+			code or
+			codeWithGenerated then return selection
+			laidOut or
+			run then selection.add("a driver file", suffixes: [project.projectFileExtension, project.taskFileExtension])
+		end 'files'
+		if kinds == SourceKinds.run 'fixtures'
+			let count = selection.endings.count()
+			for i in 0 upto count 'endings'
+				let stored = "{selection.endings.get(i)}{project.storedFixtureExtension}"
+				selection.endings.push(stored)
+			end 'endings'
+			selection.descriptions.push("one of these stored as a fixture ({project.storedFixtureExtension})")
+		end 'fixtures'
+		selection.add("a spec file" if kinds == SourceKinds.run else "a Markdown document", suffixes: [project.markdownExtension])
+		return selection
+	end 'ofKinds'
+
+	function add(mutates self, description String, consumes suffixes StringArray)
+		descriptions.push("{description} ({suffixes.joined(separator: " or ")})")
+		endings.append(suffixes)
+	end 'add'
+end 'SourceSelection'
+
 function readsFile(kinds SourceKinds, path String) returns bool
-	return match kinds 'kinds'
-		laidOut gives project.isLaidOutFile(path)
-		run gives project.isLaidOutFile(path) or project.isStoredFixture(path)
-		code gives project.isSourceFile(path) and not isGeneratedOnDisk(path)
-		codeWithGenerated gives project.isSourceFile(path)
-	end 'kinds'
+	return project.hasTextEnding(path, endings: SourceSelection.ofKinds(kinds).endings) and readsGenerated(kinds, path: path)
 end 'readsFile'
+
+function readsGenerated(kinds SourceKinds, path String) returns bool
+	return kinds != SourceKinds.code or not isGeneratedOnDisk(path)
+end 'readsGenerated'
+
+function fileKinds(kinds SourceKinds) returns String
+	return quotedNames(SourceSelection.ofKinds(kinds).endings)
+end 'fileKinds'
 
 // isGeneratedOnDisk is whether the file at path can be read and is one a generator writes (project.isGeneratedSource): a file that
 // cannot be read is reported where its text is read.
@@ -30,12 +65,9 @@ end 'isGeneratedOnDisk'
 
 // readKindsText names the kinds in the refusal of a file named that is none of them.
 function readKindsText(kinds SourceKinds) returns String
-	return match kinds 'kinds'
-		laidOut gives "a Maxon source (.maxon), a file of tests (.maxtest), a driver file (.maxproj or .maxtasks) or a Markdown document (.md)"
-		run gives "a Maxon source (.maxon), a file of tests (.maxtest), a driver file (.maxproj or .maxtasks), one of these stored as a fixture (.fixture) or a spec file (.md)"
-		code or
-		codeWithGenerated gives "a Maxon source (.maxon) or a file of tests (.maxtest)"
-	end 'kinds'
+	var selection = SourceSelection.ofKinds(kinds)
+	let last = try selection.descriptions.pop() otherwise panic("a source walk reads no kind of file")
+	return "{selection.descriptions.joined(separator: ", ")} or {last}"
 end 'readKindsText'
 
 // collectSourceFiles adds to files the files of the kinds at path, a file or a directory to search, less those of a directory
@@ -53,8 +85,8 @@ function collectSourceFiles(path String, kinds SourceKinds, mutates files ast.St
 		return
 	end 'file'
 	var walk = project.Walk.new()
-	for file in project.maxonTextUnder(path, walk: walk, errs: errs) 'walked'
-		if readsFile(kinds, path: file) then files.push(file.clone())
+	for file in project.maxonTextUnder(path, endings: SourceSelection.ofKinds(kinds).endings, walk: walk, errs: errs) 'walked'
+		if readsGenerated(kinds, path: file) then files.push(file.clone())
 	end 'walked'
 end 'collectSourceFiles'
 

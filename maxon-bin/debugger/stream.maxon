@@ -129,29 +129,6 @@ export union TraceFault implements Error
 	end 'text'
 end 'TraceFault'
 
-// TraceFilter is the families a drain decodes into lines, `maxon monitor`'s --filter.
-export enum TraceFilter
-	log
-	sched
-	all
-
-	function decodesLog() returns bool
-		return match self 'filter'
-			log or
-			all gives true
-			sched gives false
-		end 'filter'
-	end 'decodesLog'
-
-	function decodesSched() returns bool
-		return match self 'filter'
-			sched or
-			all gives true
-			log gives false
-		end 'filter'
-	end 'decodesSched'
-end 'TraceFilter'
-
 // TraceDrain is what one drain of the ring found: the lines of the events it decoded, and the entries a producer that
 // ended left uncommitted, which the drain stepped over.
 export type TraceDrain
@@ -213,7 +190,7 @@ end 'traceNowMs'
 // ended, when no producer will commit it: that one is stepped over and counted as abandoned. The segment is the reader's
 // own, of traceSegmentBytes, so a word of its header and an entry, which starts inside the ring and is at most a 16-bit size
 // long, lie inside it: the reserve after the ring is as long as the longest entry.
-export function drainTrace(mutates segment SharedSegment, names StringArray, ended bool, filter TraceFilter) returns TraceDrain throws TraceFault
+export function drainTrace(mutates segment SharedSegment, names StringArray, ended bool, filter commandline.TraceFilter) returns TraceDrain throws TraceFault
 	let version = try segment.readWord(traceOffProducerVersion) otherwise panic("debugger: the debug stream's header lies past its segment")
 	if version != 0 and version != traceSchemaVersion then throw TraceFault.otherSchema(version)
 	var drain = TraceDrain.make()
@@ -269,7 +246,7 @@ function paddedDigits(n Count, width Count) returns String
 end 'paddedDigits'
 
 // traceLine is the line of an entry of a type of a family filter takes, or none for one it does not.
-function traceLine(eventType Count, entry ByteArray, names StringArray, filter TraceFilter) returns Option with String throws TraceFault
+function traceLine(eventType Count, entry ByteArray, names StringArray, filter commandline.TraceFilter) returns Option with String throws TraceFault
 	if filter.decodesLog() 'log'
 		let line = try traceLogLine(eventType, entry: entry, names: names)
 		if line.isSome() then return line
@@ -614,7 +591,7 @@ type TraceRing
 	// entry. A fault stops every later drain, and `trace` answers it.
 	function drain(mutates self, ended bool)
 		if fault.isSome() then return
-		let drained = try drainTrace(segment, names: names, ended: ended, filter: TraceFilter.all) otherwise (e) 'refused'
+		let drained = try drainTrace(segment, names: names, ended: ended, filter: commandline.TraceFilter.all) otherwise (e) 'refused'
 			fault = Option.some(e)
 			return
 		end 'refused'
