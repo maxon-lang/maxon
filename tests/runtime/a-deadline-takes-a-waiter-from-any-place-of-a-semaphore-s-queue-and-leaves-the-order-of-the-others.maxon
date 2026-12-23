@@ -1,0 +1,114 @@
+// A waiter of a semaphore whose deadline comes leaves the queue from wherever it is in it, the first, one between, the last or the only one,
+// and answers that it has no unit; the others are given their units in the order they came, one that asked to be first before them. Each deadline is far off until the case makes it due, once every waiter is parked.
+// with: runtime/watches
+//> the first of 4 left: 2 3 4
+//> the second of 4 left: 1 3 4
+//> the last of 4 left: 1 2 3
+//> the only one left
+//> one that came last to be first: 4 1 2 3
+
+let testMostWaiters = 4 as Count
+
+// noExpiry is the number of the waiter whose deadline comes where none does.
+let noExpiry = 0 as Count
+
+// The shared record: the semaphore, the semaphore of what each given waiter answers, and the numbers of the waiters given a unit, a
+// decimal digit each, the first the highest.
+let testSemOffset = 0 as Count
+
+let testAnswerOffset = 8 as Count
+
+let testOrderOffset = 16 as Count
+
+let testSharedBytes = 24 as Count
+
+let farNanos = 600000000000 as Count
+
+function main() returns ExitCode
+	let started = greenSpawn(__Raw.codeAddress("testCoordinator"))
+	greenReady(started)
+	_ = greenAwait(started)
+	return 0
+end 'main'
+
+function testCoordinator(g Count) returns Count
+	let scheduler = schedulerOfThread()
+	testHoldsChange(scheduler, clear: everyHold, add: testWatch)
+	testQueue(4, expires: 1, order: 234, lifo: false)
+	testWrite("the first of 4 left: 2 3 4\n")
+	testQueue(4, expires: 2, order: 134, lifo: false)
+	testWrite("the second of 4 left: 1 3 4\n")
+	testQueue(4, expires: 4, order: 123, lifo: false)
+	testWrite("the last of 4 left: 1 2 3\n")
+	testQueue(1, expires: 1, order: 0, lifo: false)
+	testWrite("the only one left\n")
+	testQueue(4, expires: noExpiry, order: 4123, lifo: true)
+	testWrite("one that came last to be first: 4 1 2 3\n")
+	testHoldsChange(scheduler, clear: everyHold, add: 0)
+	return 0
+end 'testCoordinator'
+
+// testQueue parks a number of waiters one behind another, the last of them before the others where lifo, has the deadline of one come,
+// and gives the others a unit each, which must take them in the order whose digits order holds.
+function testQueue(count Count, expires Count, order Count, lifo bool)
+	let shared = alloc(testSharedBytes)
+	for word in 0 upto testSharedBytes / wordBytes 'clear'
+		__Raw.storeWord(shared, offset: word * wordBytes, value: 0)
+	end 'clear'
+	let waiters = __Raw.frameBuffer(testMostWaiters * wordBytes)
+	for i in 0 upto count 'park'
+		let number = __Raw.wrappingAdd(i, right: 1)
+		let waiter = greenSpawn(__Raw.codeAddress("testTimed") if not lifo or number != count else __Raw.codeAddress("testFirst"))
+		greenSetArgument(waiter, index: 0, value: shared)
+		greenSetArgument(waiter, index: 1, value: number)
+		__Raw.storeWord(waiters, offset: frameWordsBytes(i), value: waiter)
+		greenReady(waiter)
+		awaitParked(waiter)
+	end 'park'
+	var given = count
+	if expires != noExpiry 'due'
+		let expired = __Raw.loadWord(waiters, offset: frameWordsBytes(__Raw.wrappingSub(expires, right: 1)))
+		lockEntry(expired)
+		greenTimerMove(schedulerOfThread(), g: expired, due: nanotime(__Raw.threadContext()))
+		if greenAwait(expired) != unset then panic("a waiter whose deadline came was given a unit")
+		given = __Raw.wrappingSub(given, right: 1)
+	end 'due'
+	for _ in 0 upto given 'give'
+		greenSemRelease(__Raw.wrappingAdd(shared, right: testSemOffset), handoff: false)
+		greenSemAcquire(__Raw.wrappingAdd(shared, right: testAnswerOffset), lifo: false, greenThread: true, reason: semaphoreWaitReason, subject: noParkSubject)
+	end 'give'
+	for i in 0 upto count 'end'
+		if __Raw.wrappingAdd(i, right: 1) != expires and greenAwait(__Raw.loadWord(waiters, offset: frameWordsBytes(i))) != set then panic("a waiter that was given a unit says it was not")
+	end 'end'
+	let took = __Raw.loadWord(shared, offset: testOrderOffset)
+	if took != order then panic("the units went in the order {took}")
+	if __Raw.loadWord(shared, offset: testSemOffset) != 0 then panic("a unit is left that a waiter was to take")
+	free(shared)
+end 'testQueue'
+
+function testTimed(g Count) returns Count
+	let shared = greenArgument(g, index: 0)
+	let deadline = __Raw.wrappingAdd(nanotime(__Raw.threadContext()), right: farNanos)
+	if not greenSemAcquireUntil(__Raw.wrappingAdd(shared, right: testSemOffset), deadline: deadline, greenThread: true, reason: semaphoreWaitReason, subject: noParkSubject) then return unset
+	testAnswer(g)
+	return set
+end 'testTimed'
+
+function testFirst(g Count) returns Count
+	greenSemAcquire(__Raw.wrappingAdd(greenArgument(g, index: 0), right: testSemOffset), lifo: true, greenThread: true, reason: semaphoreWaitReason, subject: noParkSubject)
+	testAnswer(g)
+	return set
+end 'testFirst'
+
+function testAnswer(g Count)
+	let shared = greenArgument(g, index: 0)
+	let order = __Raw.loadWord(shared, offset: testOrderOffset)
+	__Raw.storeWord(shared, offset: testOrderOffset, value: __Raw.wrappingAdd(try order * 10 otherwise panic("more waiters than a word has digits"), right: greenArgument(g, index: 1)))
+	greenSemRelease(__Raw.wrappingAdd(shared, right: testAnswerOffset), handoff: false)
+end 'testAnswer'
+
+function testWrite(text String)
+	write(standardOutputStream, text: text)
+end 'testWrite'
+
+// unsupported-targets: wasm32-wasi

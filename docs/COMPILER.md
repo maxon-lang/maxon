@@ -1078,7 +1078,7 @@ its own), the reply of a service. These support files bring the rest to one:
 | `runtime/ends` | An end of the program's descendants (`endBegun`), or of an open process's tree (`treeEndBegun`), on a green thread of its own, while the test answers the hold it is stopped at; `endReturned` and what the end answered (`endAnswer`, `endIsComplete`, `endReport`, `endNames`). `namesAlone` is whether a report names one process and no other, and writes the answer and the report to the test's output where it does not; `descendantsEnded` is an end with no hold, and gives its report. With it what a test asks of the processes such an end meets: `opened`, `openHasEnded`, on Linux `parentOf`, on macOS `killedWhole`, which returns once a killed process's exit is over. Named with `runtime/members`. |
 | `runtime/runs` | The runs that a test of the runtime waits for by their handle: `runStarted`, `runOutput` (a run that does not exit 0 fails the test with what it wrote to its errors), `runEnded` (the kind of a run's result and the streams it names held), `memberRun` (a run that is a member, `runtime/members`), `scriptRun` on Linux and macOS, and `shellRun`, `middleOutput` (this program again, with a console of its own) and `listedChildren` (the children of a process, as the system lists them) on Windows. Named with `runtime/members`. |
 | `runtime/cancelledruns` | A green thread that collects a run and that the test cancels (`newCollector`, `startCollector`), the states of the run that the test puts the cancel at (`awaitExitWaited`, `awaitOutputWaited`), what the collect gave (`runResult`), and what became of the child it left: `leftRunning`, a member that still runs, and `reapedText`, its reap once it has exited. Named with `runtime/members`, `runtime/runs`, `runtime/looks` and `runtime/watches`. |
-| `runtime/watches` | The states of the runtime that its tests wait for most, each a `watchUntil` (below): `awaitParked`, a green thread waits in a park; `awaitGreenHeld`, a green thread that a debugger holds (`holdGreen`, which writes the hold and lifts it) is off the run queues; `awaitReadWaits`, one waits for an event entry to become readable; `awaitStreamRead`, a reader waits on the pipe of a run's stream; and `awaitCount`, a count that the test's own green threads step with `countTold` has come to a value. |
+| `runtime/watches` | The states of the runtime that its tests wait for most, each a `watchUntil` (below): `awaitParked`, a green thread waits in a park; `awaitGreenHeld`, a green thread that a debugger holds (`holdGreen`, which writes the hold and lifts it) is off the run queues; `awaitReadWaits`, one waits for an event entry to become readable; `awaitStreamRead`, a reader waits on the pipe of a run's stream; and `awaitCount`, a count that the test's own green threads step with `countTold` has come to a value. `requireHeldQuietly` fails the test where a wait that it holds yields, or wakes threads again and again. |
 | `runtime/drains` | The parties of a test of the drain's end: main holds the event queue's claim (`claimQueue`, `giveClaimBack`), so that no thread takes an event before the test says who does, also with a green thread that waits for a user event (`claimedWaiter`); `startParty` starts a green thread, `awaitPlaced` returns once every one is at its place, and `takeIsHeld` and `onlyTwoRunPastMain` are conditions of a watch (`watchUntil`, `watchOnThread`). |
 | `runtime/outlasting` | A blocking call that outlasts `main`'s return and that only another green thread ends (`callUntilWoken`, `endCall`), and the test's thread that acts once the drain's end has been asked over the call (`afterAsk`, `signalsAfterAsk`). |
 | `runtime/keepers` | The green threads that keep every processor busy as `main` returns, none of which parks or is preempted (`newKeepers`, `keepProcessors`), until `letKeepersGo` ends them; `outlastsMain` and `yieldUntilLetGo` are the waits of the one that shares main's processor. |
@@ -6337,8 +6337,10 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   (`--count=200`).
 - **`fuzz --scheduler [--seed=N] [--count=M]`** runs the tests of the runtime that exercise the scheduler (`tests/runtime`:
   `green-timers`, `scheduler`, `green-events`, `a-take-s-green-thread-put-with-no-processor-idle-is-run-by-the-thread-that-idles-one`,
-  `a-deadline-on-an-event-wait-is-never-lost` and
-  `a-cancel-of-a-coroutine-reaches-a-helper-of-a-parallel-loop-run-by-a-helper-of-its-parallel-loop`, the lane's fixed set,
+  `a-deadline-on-an-event-wait-is-never-lost`,
+  `a-cancel-of-a-coroutine-reaches-a-helper-of-a-parallel-loop-run-by-a-helper-of-its-parallel-loop`,
+  `a-semaphore-gives-each-unit-to-one-waiter-while-acquires-releases-deadlines-and-cancels-race` and
+  `the-close-of-a-record-ends-with-its-last-user-while-uses-race-it-and-its-memory-is-taken-again`, the lane's fixed set,
   `schedulerHarnesses`) on the machine model (see "The
   machine model") under the search of each seed from N up, M of them (`maxon-bin/driver/fuzzscheduler.maxon`). A harness decides
   its verdict from the runtime's own state, such as the state word of an event entry, and never from an upper bound on elapsed
@@ -7422,7 +7424,7 @@ reason says what it names, in the green thread's record (`greenParkReasonOffset`
 scheduler marks it waiting, and nothing clears them: they are read of a green thread whose status is `greenWaiting` and of
 none else. The subject is the awaited record for `awaits` and `drops`, the selector for `awaitsAny` (whose
 `selectorArrayOffset` word holds the array in its order), the loop's job for `joins`, the mutex, the receiver of a slowed
-send, and the strand's root, and `noParkSubject` where the reason names nothing. A reply's cell (`rt.reply.new`) holds the
+send, the strand's root, and for `semaphore` the record its caller names, and `noParkSubject` where the reason names nothing. A reply's cell (`rt.reply.new`) holds the
 record of the service its message goes to and the code address of its behaviour (`bodyaddr` of the behaviour's body, which
 for a behaviour body is its thunk, the code its record runs), in `greenReplyServiceOffset` and `greenReplyBodyOffset`.
 The settle routine of a dropped promise waits through `rt.async.dropWait`, which parks for `drops` where an await parks for `awaits`.
@@ -7547,7 +7549,7 @@ so the code at `run` must have released and freed what the behaviour holds by th
   `drainScheduler`), so `ExitProcess` never meets a suspended thread (Go's
   suspendLock). The dump of the runtime's state ends the process without it: its writer is the monitor, and a stuck thread may hold
   the claim for good.
-- **Timers and the event queue.** A sleeping green thread (`greenSleep`) is on one heap under the scheduler's lock; the thread
+- **Timers and the event queue.** A sleeping green thread (`greenSleep`) is on the heap of the processor it slept on, under that heap's lock; the thread
   that waits in the event queue waits until the earliest timer, ended at that timer's time and not at a whole millisecond or a
   tick of the system's timer (Windows' high-resolution waitable timer, Linux's timerfd, macOS's critical kqueue timer: `runtime/README.md`),
   and a new earlier one breaks its wait. The event queue is a
@@ -7568,7 +7570,8 @@ so the code at `run` must have released and freed what the behaviour holds by th
   holds its tree, and its messages, whose delivery Windows does not promise, are never the exit; the program stops on a system
   without wait packets, as it does on a Linux without `pidfd_open`), or an open process's exit
   (`eventExitNew`), one entry for each wait for the end of a process that a program opened, whoever started it: a duplicate of
-  the process's pidfd registered as a handle on Linux, a kqueue of its own that holds `EVFILT_PROC` with `NOTE_EXIT` (one filter
+  the process's pidfd registered as a handle on Linux (a wait for a run's tree on Linux has one too, of the relay of the
+  run's reaper in the place of a pidfd, whose event is a record or the reaper's end), a kqueue of its own that holds `EVFILT_PROC` with `NOTE_EXIT` (one filter
   for a pid is all a kqueue holds, so one in the event queue's own kqueue would serve one wait only) and that the event queue's kqueue
   reports readable, on macOS (the entry registers the read filter alone, and its unregister deletes that one filter and no other,
   where a handle's deletes both: `kevent` stops a changelist at its first error; the kqueue reports the exit once, so the entry's
@@ -7644,7 +7647,8 @@ do not. `Scheduler.counters()` is a witness of its own (`rt.schedCounter`): aski
 as maxon's does, so a program that only prints and asks counts its print's bracket. The single-thread forms (the substitutes) are the blocking call's bracket (`enterBlocking`, `exitBlocking`), the preemption point (`preemptionPoint`), the
 exit claim (`takeExitClaim`), each a routine that does nothing (`rt.unbracketed`) since no other thread can take a
 processor or stop one, `Process.setExitCode`, which keeps its code in the stub's `g.exitCode` (`rt.setExitCodeAlone`)
-rather than in the scheduler's record, and the pins (`rt.pinAlone`, `rt.unpinAlone`, `rt.pinDepthAlone`), which count the
+rather than in the scheduler's record, the semaphores' doors (`rt.sem.acquireAlone`, `rt.sem.acquireUntilAlone`,
+`rt.sem.releaseAlone`), whose one thread nobody else gives a unit, and the pins (`rt.pinAlone`, `rt.unpinAlone`, `rt.pinDepthAlone`), which count the
 one thread's pins in the stub's `g.pinDepth`, an unpin with none being the fatal error the scheduler's is; `exitBlocking` may switch to the scheduler, so without its substitute every program
 that prints would reach the witness. The link chooses the routine rather than the runtime testing a mode on each call: the
 bracket costs a call to a `ret` around a write, and the scheduler's code is not in the executable at all. The entry calls

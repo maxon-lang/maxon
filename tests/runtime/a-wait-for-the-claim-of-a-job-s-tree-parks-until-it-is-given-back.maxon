@@ -1,0 +1,51 @@
+// The claim of a job's tree is the unit of a semaphore (treeClaimed): a wait that finds it held parks, waking no thread, until it is
+// given back or its own deadline comes, and one that does not wait passes a held tree by (treeClaimTried), as a sweep does. Giving it
+// back hands the unit to the parked wait, which nothing takes before it.
+// with: runtime/wakes
+// with: runtime/watches
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+//> a new tree's claim is free: true
+//> a held claim is not taken again: true
+//> a wait for it wakes no thread: true
+//> a wait whose deadline comes first answers so: true
+//> and leaves the other waiting: true
+//> the claim given back goes to the waiting one: true
+//> and is held by it: true
+//> given back once more, it is free: true
+
+// The deadline of a wait that is to pass while the claim is held.
+let shortNanos = 50 * nanosPerMilli
+
+function main() returns ExitCode
+	let scheduler = schedulerOfThread()
+	testHoldsChange(scheduler, clear: everyHold, add: testWatch)
+	var inner = 0 as Count
+	let tree = jobsMade(jobKillOnClose, innerAddress: __Raw.addressOf(inner), holdsSelf: false)
+	if tree == 0 then panic("the system made no jobs for a tree")
+	say("a new tree's claim is free: {treeClaimTried(tree)}\n")
+	say("a held claim is not taken again: {not treeClaimTried(tree)}\n")
+	let waiting = partyStarted(__Raw.codeAddress("claimAwaited"), argument: tree, cancelled: false)
+	say("a wait for it wakes no thread: {heldQuietly()}\n")
+	let taken = treeClaimed(tree, deadline: __Raw.wrappingAdd(monotonicNanos(), right: shortNanos), greenThread: true)
+	say("a wait whose deadline comes first answers so: {not taken}\n")
+	say("and leaves the other waiting: {partyParked(waiting)}\n")
+	treeLetGo(tree)
+	say("the claim given back goes to the waiting one: {partyAnswered(waiting, step: "the wait for the claim") == set}\n")
+	say("and is held by it: {not treeClaimTried(tree)}\n")
+	treeLetGo(tree)
+	say("given back once more, it is free: {treeClaimTried(tree)}\n")
+	treeLetGo(tree)
+	treeClosed(tree)
+	closeHandle(inner)
+	testHoldsChange(scheduler, clear: everyHold, add: 0)
+	return 0
+end 'main'
+
+// claimAwaited is a party's wait for the claim of a tree, with no deadline, set where it took it.
+function claimAwaited(tree Count) returns Count
+	return set if treeClaimed(tree, deadline: eventNoDeadline, greenThread: true) else unset
+end 'claimAwaited'
+
+function say(text String)
+	write(standardOutputStream, text: text)
+end 'say'

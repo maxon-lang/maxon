@@ -1,6 +1,9 @@
-// A Linux run of a shell and its tree, as a test holds them. A test that names this file names runtime/members and runtime/runs too.
+// A Linux run of a shell whose tree a test waits for (treeAwaited). A test that names this file names runtime/members, runtime/runs,
+// runtime/wakes and runtime/watches too.
 // with: runtime/members
 // with: runtime/runs
+// with: runtime/wakes
+// with: runtime/watches
 
 #if os(Linux)
 	// shellStarted starts /bin/sh on a script as a run of its own with no output, and gives its handle.
@@ -12,14 +15,10 @@
 		return runStarted(argv, argc: 3, output: spawnOutputDiscard, flags: 0)
 	end 'shellStarted'
 
-	// runWaitOf is the wait of the run that a handle names, which stays while the handle does.
-	export function runWaitOf(handle Count) returns Count
-		let child = childHold(handle)
-		if child == 0 then panic("the run to wait for has no record")
-		let wait = waitOf(wordAt(child, offset: childRunOffset))
-		childDrop(child)
-		return wait
-	end 'runWaitOf'
+	// treeAwaits is a party's wait for a run's tree (runtime/wakes): set where the tree came to its end, unset where it did not.
+	export function treeAwaits(wait Count) returns Count
+		return set if treeAwaited(wait) else unset
+	end 'treeAwaits'
 
 	// groupKilled kills the process group of a run's child, the child and what it started there, which the child, unreaped or a
 	// zombie that its reaper holds, keeps the id of.
@@ -32,4 +31,12 @@
 	export function exitSeen(wait Count)
 		_ = waitForRun(wait, deadline: eventNoDeadline, until: untilExitSeen, cancelledWith: noGreen)
 	end 'exitSeen'
+
+	// relayFilled waits until the relay of a run holds a record that nobody has read, on a watch of the test's own.
+	export function relayFilled(wait Count)
+		let watch = eventExitNew(relayFd(runOfWait(wait), reaperEnd: false))
+		if watch == noEntry then panic("the relay was not watched")
+		endedByWatchdog(watch, step: "the reaper's answer to come")
+		eventExitFree(watch)
+	end 'relayFilled'
 #endif

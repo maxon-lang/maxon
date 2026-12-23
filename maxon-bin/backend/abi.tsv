@@ -623,7 +623,7 @@ const	schedProcessListBytesOffset	88	words	runtime	-	where the scheduler's recor
 const	schedProcessKernelBytesOffset	89	words	runtime	-	where the scheduler's record holds, on Windows, the bytes that NtQuerySystemInformation gave the last listing of the processes, 0 until the first, so that the next listing's one call has room for what the kernel answers.
 const	schedIdleThreadCountOffset	90	words	runtime	-	where the scheduler's record holds how many threads wait on the list of idle threads (Go's sched.nmidle), stepped under the lock by the list's three doors, so it is the list's length.
 const	schedLockedThreadCountOffset	91	words	runtime	-	where the scheduler's record holds how many threads are counted as waiting for what only another thread can give them (Go's sched.nmidlelocked): a thread that waits for its pinned green thread, and the bracket of a party that holds a processor or events outside every thread (the monitor's retake and take), stepped under the lock.
-const	schedInterruptsOffset	92	words	runtime backend model	-	where the scheduler's record holds the address of the interrupts' hub (the interrupt rows below), 0 until the first watch of an interrupt, which makes it for the life of the process, and 1 while that watch makes it: the handler reaches it through rt.mainContext and its scheduler, never a thread's own context, since the system may run it on a thread that is not the runtime's; the record is the runtime's, so the word needs nothing of the layout the compiler emits.
+const	schedInterruptsOffset	92	words	runtime backend model	-	where the scheduler's record holds the address of the interrupts' hub (the interrupt rows below), 0 until the first watch of an interrupt, which makes it for the life of the process and stores its address once it is whole: the handler reaches it through rt.mainContext and its scheduler, never a thread's own context, since the system may run it on a thread that is not the runtime's; the record is the runtime's, so the word needs nothing of the layout the compiler emits.
 const	schedEntryPagesOffset	93	words	runtime	-	where the scheduler's record holds the newest page of event entries, each page linked to the one before it through its first entry's room (entryBlockMake), stored with a release under the lock and read with an acquire by the dump, which walks every entry; a page is never freed.
 const	schedDumpEventOffset	94	words	runtime	-	where the scheduler's record holds, on Windows, the named event Local\maxon-dump-<pid> that another process sets to ask for the dump of the runtime's state (runtime/dump.maxon), which makeScheduler makes before it starts the monitor and every sleep of the monitor waits on with its timer.
 const	schedMainGreenOffset	95	words	runtime	-	where the scheduler's record holds main's green thread, written once as runMainGreen makes it, which the dump of the runtime's state (runtime/dump.maxon) names; 0 before.
@@ -754,7 +754,9 @@ const	schedLateClaimantOffset	139	words	runtime	-	where the scheduler's record h
 const	schedClaimWaitCodeOffset	140	words	runtime	-	where the scheduler's record holds the address of the wait for the exit claim in a blocking call (exitClaimWait), which takeExitClaim calls through it, stored as the scheduler is made: the call's end reaches the fatal door, which takes the claim again, a cycle the link refuses a stack depth through.
 const	schedMainEndedOffset	138	words	runtime	-	where the scheduler's record holds 1 once main has returned in an executable that counts its allocations: no message starts after it, and what has started goes on; and drainDecided once the end of the main thread's run of the scheduler is decided, which comes with every processor idle and no green thread in a blocking call, and after which nothing runs.
 const	schedTestEndOffset	141	words	runtime	-	where the scheduler's record holds, in an executable of tests started with a token, the address of the record that the exit door writes last (testEndMake): its count of bytes, then the bytes; 0 in every other process.
+const	schedSemTableOffset	142	words	runtime	-	where the scheduler's record holds the table of what waits for a semaphore (sema.maxon, Go's semtable), written once as the scheduler is made and read by every wait and release of one.
 const	schedForkLockOffset	144	words	runtime	-	where the scheduler's record holds the fork lock (Go's syscall.ForkLock), which a run's start holds alone from the creation of its pipes to the close of its child's ends: on Linux a futex word, how many opens and closes of a file open for writing hold it shared, with forkHeldBit set while a start holds it or waits to; on macOS a mutex of green threads, of mutexWords words.
+const	schedInterruptsLockOffset	146	words	runtime	-	where the scheduler's record holds the interrupts' mutex (interrupts.maxon), of mutexWords words, which the first watch makes the hub under, a watch starts the hub's green thread under and a cancel holds until that thread has ended where it was the last.
 const	schedProcessorsOffset	152	words	runtime	-	where the scheduler's record holds the address of each processor (Go's allp), a word each, by its id, 0 until it is made.
 
 # A processor (Go's P): what a thread must hold to run green threads, its local run queue (a ring that its owner puts
@@ -872,7 +874,7 @@ const	greenPinsOffset	59	words	runtime	-	where a green thread holds how many pin
 const	greenCpuKeptOffset	60	words	runtime	-	where a green thread holds 1 once it has read its CPU clock, from when each switch keeps greenCpuClockOffset; only its own thread reads and writes it.
 const	greenCpuClockOffset	61	words	runtime	-	where a green thread holds what its CPU clock adds to the CPU time of the thread it runs on: the time of the threads it ran on before, less what the thread it runs on had used when it came to it; only its own thread reads and writes it.
 const	greenTimerIndexOffset	62	words	runtime	-	where a green thread holds its index in the timers' heap it is on, under that heap's lock, so it is taken off in a logarithmic time.
-const	greenEventOffset	63	words	runtime	-	where a green thread holds the address of the state word of the event entry it waits on, 0 while it waits on none: a timer that falls due for it and a cancel claim its wake there.
+const	greenEventOffset	63	words	runtime	-	where a green thread holds the address of the state word of the event entry it waits on, 0 while it waits on none: a timer that falls due for it and a cancel claim its wake there, the cancel only where the address does not carry the mark of a wait that no cancel ends (eventKeptFromCancel).
 # What a green thread that runs behaviours knows of backpressure (service.maxon).
 const	greenServiceOffset	64	words	runtime	-	where a green thread holds the service whose message it runs, which the message's start names, 0 while it runs none.
 const	greenMuteOffset	65	words	runtime	-	where a task readied from a list of slowed senders holds the entries its wake goes on to unmute; 0 otherwise.
@@ -881,7 +883,7 @@ const	greenSendOnOffset	79	words	runtime	-	where a task parked at a send holds t
 const	greenTimerHeapOffset	67	words	runtime	-	where a green thread holds the processor whose timers' heap holds its timer, live or dead (Go's t.ts), 0 while it is on none, written under that processor's timers' lock and the green thread's timer lock.
 const	greenTimerLockOffset	68	words	runtime	-	where a green thread holds the lock of its timer (Go's t.mu): 1 while a thread holds it. It guards its wake (greenWhenOffset) and the when its slot says (greenTimerKeyedOffset), and the clear of its state word's address after a wait with a deadline, against the claim of the deadline's wake; it comes after the lock of the heap its timer is on.
 const	greenTimerKeyedOffset	69	words	runtime	-	where a green thread holds when the slot of its timer on a heap says it is due, written under that heap's lock and its timer lock.
-const	greenMutexNextOffset	70	words	runtime	-	where a green thread parked on a mutex's semaphore holds the next of the green threads parked there (mutex.maxon), under the semaphore's lock; read only while it is on that queue.
+const	greenSemTimedOffset	70	words	runtime	-	where a green thread that waits for a semaphore until a deadline holds the semaphore's address, 0 in every other wait: its timer then takes it off the semaphore's queue in place of readying a sleeper, and a cancel leaves the timer. It is written before the timer is armed and cleared under the timer lock (greenTimerLockOffset).
 # What a debugger reads of every green thread (docs/COMPILER.md, "Green threads"): the list of every record ever carved, the
 # record's id and its hold.
 const	greenIdOffset	71	words	runtime debugger	-	where a green thread holds its id, which newGreen takes from its processor's batch (procGreenIdNextOffset) before it stores the status, so a record that is reused gets a new one; noGreenId in a record that has never held a green thread.
@@ -891,7 +893,7 @@ const	greenAllNextOffset	73	words	runtime debugger	-	where a green thread's reco
 # what, the walk's mark, and, in the cell of a reply, the message it answers. A record that is reused holds the last green
 # thread's words until each is written again.
 const	greenParkReasonOffset	74	words	runtime	-	where a green thread holds why it parked, a waitReason word (Go's g.waitreason), written by park before the park, which the report of a deadlock reads while the green thread waits.
-const	greenParkSubjectOffset	75	words	runtime	-	where a green thread holds what its park waits on, a word whose meaning its greenParkReasonOffset says (the awaited record, the selector, the receiver, the strand's root, the mutex, the loop), written by park with the reason.
+const	greenParkSubjectOffset	75	words	runtime	-	where a green thread holds what its park waits on, a word whose meaning its greenParkReasonOffset says (the awaited record, the selector, the receiver, the strand's root, the mutex, the record a semaphore's waiter names, the loop), written by park with the reason.
 const	greenWalkOffset	76	words	runtime	-	where a green thread holds the mark and the parent link of the walk of the report of a deadlock, which runs with the world stopped: 0 while the walk has not reached it, else the green thread it was reached from, or walkRoot for one the walk starts at, with walkFinished added once the walk has left it.
 const	greenReplyServiceOffset	77	words	runtime	-	where the cell of a reply holds the record of the service whose behaviour it answers, written by replyNew when the cell is made, which the report of a deadlock reads to find the holder of the reply. It is a word of its own, since greenServiceOffset is what isWatch reads to tell a stop watch's cell from a reply's.
 const	greenReplyBodyOffset	78	words	runtime	-	where the cell of a reply holds the code address of the body of the behaviour it answers, written by replyNew when the cell is made, which the report of a deadlock names the reply by.
@@ -917,7 +919,17 @@ const	greenDropTailOffset	90	words	runtime	-	where a green thread holds the last
 const	greenDropLinkOffset	91	words	runtime	-	where a dropped promise's record holds the next of the queue it is on, 0 (noGreen) for the last.
 const	greenDropSettleOffset	92	words	runtime	-	where a dropped promise's record holds the address of the settle routine of the promise's type, which asyncSettleDrops calls with the promise.
 const	greenPartOffset	93	words	runtime	-	where a green thread holds the part of the parallel loop whose chunk it runs, or that the green thread that started it as a coroutine ran, 0 for none: where its reports go (writeReport).
-const	greenBytes	94	words	runtime debugger	-	the size of a green thread's record.
+const	greenSemWaiterOffset	94	words	runtime	-	where a green thread holds its entry in the queue of a semaphore (the semWaiter rows up to the note, which only a thread's has).
+const	greenBytes	99	words	runtime debugger	-	the size of a green thread's record.
+
+# A waiter of a semaphore (runtime/sema.maxon, Go's sudog): in a green thread's record, or, for a thread that runs no green thread, in
+# its block, with a note after it. While it is queued its words but the green thread's are the root's, under the root's lock.
+const	semWaiterAddressOffset	0	words	runtime	-	where a waiter holds the address of the semaphore whose queue it is on (Go's sudog.elem), and once it is off it what took it off: semGranted or semExpired.
+const	semWaiterNextOffset	1	words	runtime	-	where a waiter holds the next waiter of the same address (Go's sudog.waitlink), 0 for the last.
+const	semWaiterTailOffset	2	words	runtime	-	where the first waiter of an address holds the last (Go's sudog.waittail), itself where it is alone.
+const	semWaiterOtherOffset	3	words	runtime	-	where the first waiter of an address holds the first of the root's next address, 0 for the last.
+const	semWaiterGreenOffset	4	words	runtime	-	where a waiter holds the green thread that waits (Go's sudog.g), 0 (noGreen) where it is a thread's.
+const	semWaiterNoteOffset	5	words	runtime	-	where a thread's waiter holds the note the thread sleeps on.
 
 # A green thread's status (greenStatusOffset), its hold (greenHoldOffset) and its id (greenIdOffset).
 const	greenIdle	0	plain	runtime debugger	-	the status of a green thread that newGreen made and nothing has readied yet.
@@ -1009,7 +1021,8 @@ const	threadBlockSemaMutexOffset	299	words	runtime	-	where a thread's block hold
 const	threadBlockSemaCondOffset	307	words	runtime	-	where a thread's block holds its sleep's pthread_cond_t on macOS, macosPthreadCondBytes.
 const	threadBlockWaitNextOffset	313	words	runtime	-	where a thread's block holds the next of the waiters it is among while it sleeps (Go's mWaitList.next): a lock's, a published word's or a test's hold's, 0 for none.
 const	threadBlockParkOffset	314	words	runtime	-	where a thread's block holds the note it parks on while it has no processor (Go's m.park).
-const	threadBlockBytes	315	words	runtime	-	the size of a thread's block: room for eventSlots events of windowsEntryBytes each, the larger of the two systems', the pinned green thread, the changes of one call, the thread's number, its sleep, its wait link and its park note.
+const	threadBlockSemWaiterOffset	315	words	runtime	-	where a thread's block holds the entry and the note by which the thread waits for a semaphore while it runs no green thread (the semWaiter rows).
+const	threadBlockBytes	321	words	runtime	-	the size of a thread's block: room for eventSlots events of windowsEntryBytes each, the larger of the two systems', the pinned green thread, the changes of one call, the thread's number, its sleep, its wait link, its park note and its entry in the queue of a semaphore.
 
 # An event entry's layout differs by system (runtime/eventqueue.maxon).
 
@@ -1866,7 +1879,7 @@ entry	entryHandleOffset	1	1	where an event entry holds its handle: the fd or the
 entry	entryWriteStateOffset	2	2	where an event entry holds the state of a wait to write, as entryReadStateOffset's.
 entry	entryKindOffset	3	3	where an event entry holds what it is: free, a user event, or a handle.
 entry	entryClosingOffset	4	4	where an event entry holds 1 once it is evicted, so its waits end and a wait after ends at once.
-entry	entryWaitingOffset	5	5	where an event entry holds how many green threads are in a wait on it, stepped atomically: a close waits until none is.
+entry	entryWaitingOffset	5	5	where an event entry holds how many green threads are in a wait on it, stepped atomically, and the mark of a close, which waits until none is (users.maxon).
 entry	entryLinkOffset	6	6	where a free event entry holds the next of the scheduler's free list, and an entry of a wait for an open process's end the next of the entries that the open process lists (process.maxon's waiterAdd).
 entry	entryReadOverlappedOffset	7	-	where an event entry holds the OVERLAPPED of a read of its handle, four words, whose completion readies the wait to read; only Windows' entry has it.
 entry	entryWriteOverlappedOffset	11	-	where an event entry holds the OVERLAPPED of a write of its handle, four words, whose completion readies the wait to write; only Windows' entry has it.
@@ -1874,6 +1887,7 @@ entry	entryOrphanOffset	15	7	where a process's event entry holds the pid of the 
 entry	entrySequenceOffset	16	8	where an event entry holds its sequence, which entryGive advances, above the count of the takes that are delivering an event of it, stepped atomically: the key the system reports the entry's events with holds the low bits of the sequence it was made at, and a take counts itself in and drops an event whose key's sequence is not the entry's, as Go's netpoll does with fdseq.
 entry	entryGiveNoteOffset	17	9	where an event entry holds the context of the thread whose release of the entry (entryGive) waits for the takes that deliver an event of it, 0 for none: the take that leaves the count at 0 wakes it.
 entry	entryEventErrOffset	18	10	where an event entry holds 1 while the latest event the system reported for it was an error and no more (Go's pollEventErr): a wait to read then fails (eventNotPollable) instead of parking. Only Linux and macOS take events that set it.
+entry	entryCloseSemOffset	19	11	where an event entry holds the semaphore of its close (users.maxon), a count of units: the last wait to end gives the one unit that the close takes.
 entry	eventEntryBytes	24	16	the size of an event entry: three lines on Windows, two on Linux and macOS.
 
 # The libSystem functions a macOS executable may call.
@@ -2352,6 +2366,7 @@ waitReason	logSink	10	waits for the lock of a log sink	waits for the lock of a l
 waitReason	mutex	11	waits for a mutex	waits for the semaphore of a mutex that another green thread holds; its subject is the mutex.
 waitReason	strand	12	waits for the strand's turn	waits for its turn in a strand, whose member holds it; its subject is the strand's root.
 waitReason	processExit	13	waits for a process to exit	waits for the process it started to exit, which a latch holds a start for.
+waitReason	semaphore	14	waits for a semaphore	waits for a unit of a semaphore of the runtime's; its subject is the record that the wait names, 0 for none.
 
 # The kinds of box, in the order of their numbers: the interpreter's kinds keep the numbers it gave them, then the kinds only the
 # native code makes. A place no kind holds is written - for its text.

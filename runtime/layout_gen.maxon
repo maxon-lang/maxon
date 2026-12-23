@@ -1005,7 +1005,7 @@ let schedIdleThreadCountOffset = 720 as Count
 // schedLockedThreadCountOffset is where the scheduler's record holds how many threads are counted as waiting for what only another thread can give them (Go's sched.nmidlelocked): a thread that waits for its pinned green thread, and the bracket of a party that holds a processor or events outside every thread (the monitor's retake and take), stepped under the lock.
 let schedLockedThreadCountOffset = 728 as Count
 
-// schedInterruptsOffset is where the scheduler's record holds the address of the interrupts' hub (the interrupt rows below), 0 until the first watch of an interrupt, which makes it for the life of the process, and 1 while that watch makes it: the handler reaches it through rt.mainContext and its scheduler, never a thread's own context, since the system may run it on a thread that is not the runtime's; the record is the runtime's, so the word needs nothing of the layout the compiler emits.
+// schedInterruptsOffset is where the scheduler's record holds the address of the interrupts' hub (the interrupt rows below), 0 until the first watch of an interrupt, which makes it for the life of the process and stores its address once it is whole: the handler reaches it through rt.mainContext and its scheduler, never a thread's own context, since the system may run it on a thread that is not the runtime's; the record is the runtime's, so the word needs nothing of the layout the compiler emits.
 let schedInterruptsOffset = 736 as Count
 
 // schedEntryPagesOffset is where the scheduler's record holds the newest page of event entries, each page linked to the one before it through its first entry's room (entryBlockMake), stored with a release under the lock and read with an acquire by the dump, which walks every entry; a page is never freed.
@@ -1128,8 +1128,14 @@ let schedMainEndedOffset = 1104 as Count
 // schedTestEndOffset is where the scheduler's record holds, in an executable of tests started with a token, the address of the record that the exit door writes last (testEndMake): its count of bytes, then the bytes; 0 in every other process.
 let schedTestEndOffset = 1128 as Count
 
+// schedSemTableOffset is where the scheduler's record holds the table of what waits for a semaphore (sema.maxon, Go's semtable), written once as the scheduler is made and read by every wait and release of one.
+let schedSemTableOffset = 1136 as Count
+
 // schedForkLockOffset is where the scheduler's record holds the fork lock (Go's syscall.ForkLock), which a run's start holds alone from the creation of its pipes to the close of its child's ends: on Linux a futex word, how many opens and closes of a file open for writing hold it shared, with forkHeldBit set while a start holds it or waits to; on macOS a mutex of green threads, of mutexWords words.
 let schedForkLockOffset = 1152 as Count
+
+// schedInterruptsLockOffset is where the scheduler's record holds the interrupts' mutex (interrupts.maxon), of mutexWords words, which the first watch makes the hub under, a watch starts the hub's green thread under and a cancel holds until that thread has ended where it was the last.
+let schedInterruptsLockOffset = 1168 as Count
 
 // schedProcessorsOffset is where the scheduler's record holds the address of each processor (Go's allp), a word each, by its id, 0 until it is made.
 let schedProcessorsOffset = 1216 as Count
@@ -1353,7 +1359,7 @@ let greenCpuClockOffset = 488 as Count
 // greenTimerIndexOffset is where a green thread holds its index in the timers' heap it is on, under that heap's lock, so it is taken off in a logarithmic time.
 let greenTimerIndexOffset = 496 as Count
 
-// greenEventOffset is where a green thread holds the address of the state word of the event entry it waits on, 0 while it waits on none: a timer that falls due for it and a cancel claim its wake there.
+// greenEventOffset is where a green thread holds the address of the state word of the event entry it waits on, 0 while it waits on none: a timer that falls due for it and a cancel claim its wake there, the cancel only where the address does not carry the mark of a wait that no cancel ends (eventKeptFromCancel).
 let greenEventOffset = 504 as Count
 
 // greenServiceOffset is where a green thread holds the service whose message it runs, which the message's start names, 0 while it runs none.
@@ -1377,8 +1383,8 @@ let greenTimerLockOffset = 544 as Count
 // greenTimerKeyedOffset is where a green thread holds when the slot of its timer on a heap says it is due, written under that heap's lock and its timer lock.
 let greenTimerKeyedOffset = 552 as Count
 
-// greenMutexNextOffset is where a green thread parked on a mutex's semaphore holds the next of the green threads parked there (mutex.maxon), under the semaphore's lock; read only while it is on that queue.
-let greenMutexNextOffset = 560 as Count
+// greenSemTimedOffset is where a green thread that waits for a semaphore until a deadline holds the semaphore's address, 0 in every other wait: its timer then takes it off the semaphore's queue in place of readying a sleeper, and a cancel leaves the timer. It is written before the timer is armed and cleared under the timer lock (greenTimerLockOffset).
+let greenSemTimedOffset = 560 as Count
 
 // greenIdOffset is where a green thread holds its id, which newGreen takes from its processor's batch (procGreenIdNextOffset) before it stores the status, so a record that is reused gets a new one; noGreenId in a record that has never held a green thread.
 let greenIdOffset = 568 as Count
@@ -1392,7 +1398,7 @@ let greenAllNextOffset = 584 as Count
 // greenParkReasonOffset is where a green thread holds why it parked, a waitReason word (Go's g.waitreason), written by park before the park, which the report of a deadlock reads while the green thread waits.
 let greenParkReasonOffset = 592 as Count
 
-// greenParkSubjectOffset is where a green thread holds what its park waits on, a word whose meaning its greenParkReasonOffset says (the awaited record, the selector, the receiver, the strand's root, the mutex, the loop), written by park with the reason.
+// greenParkSubjectOffset is where a green thread holds what its park waits on, a word whose meaning its greenParkReasonOffset says (the awaited record, the selector, the receiver, the strand's root, the mutex, the record a semaphore's waiter names, the loop), written by park with the reason.
 let greenParkSubjectOffset = 600 as Count
 
 // greenWalkOffset is where a green thread holds the mark and the parent link of the walk of the report of a deadlock, which runs with the world stopped: 0 while the walk has not reached it, else the green thread it was reached from, or walkRoot for one the walk starts at, with walkFinished added once the walk has left it.
@@ -1446,8 +1452,29 @@ let greenDropSettleOffset = 736 as Count
 // greenPartOffset is where a green thread holds the part of the parallel loop whose chunk it runs, or that the green thread that started it as a coroutine ran, 0 for none: where its reports go (writeReport).
 let greenPartOffset = 744 as Count
 
+// greenSemWaiterOffset is where a green thread holds its entry in the queue of a semaphore (the semWaiter rows up to the note, which only a thread's has).
+let greenSemWaiterOffset = 752 as Count
+
 // greenBytes is the size of a green thread's record.
-let greenBytes = 752 as Count
+let greenBytes = 792 as Count
+
+// semWaiterAddressOffset is where a waiter holds the address of the semaphore whose queue it is on (Go's sudog.elem), and once it is off it what took it off: semGranted or semExpired.
+let semWaiterAddressOffset = 0 as Count
+
+// semWaiterNextOffset is where a waiter holds the next waiter of the same address (Go's sudog.waitlink), 0 for the last.
+let semWaiterNextOffset = 8 as Count
+
+// semWaiterTailOffset is where the first waiter of an address holds the last (Go's sudog.waittail), itself where it is alone.
+let semWaiterTailOffset = 16 as Count
+
+// semWaiterOtherOffset is where the first waiter of an address holds the first of the root's next address, 0 for the last.
+let semWaiterOtherOffset = 24 as Count
+
+// semWaiterGreenOffset is where a waiter holds the green thread that waits (Go's sudog.g), 0 (noGreen) where it is a thread's.
+let semWaiterGreenOffset = 32 as Count
+
+// semWaiterNoteOffset is where a thread's waiter holds the note the thread sleeps on.
+let semWaiterNoteOffset = 40 as Count
 
 // greenIdle is the status of a green thread that newGreen made and nothing has readied yet.
 let greenIdle = 0 as Count
@@ -1629,8 +1656,11 @@ let threadBlockWaitNextOffset = 2504 as Count
 // threadBlockParkOffset is where a thread's block holds the note it parks on while it has no processor (Go's m.park).
 let threadBlockParkOffset = 2512 as Count
 
-// threadBlockBytes is the size of a thread's block: room for eventSlots events of windowsEntryBytes each, the larger of the two systems', the pinned green thread, the changes of one call, the thread's number, its sleep, its wait link and its park note.
-let threadBlockBytes = 2520 as Count
+// threadBlockSemWaiterOffset is where a thread's block holds the entry and the note by which the thread waits for a semaphore while it runs no green thread (the semWaiter rows).
+let threadBlockSemWaiterOffset = 2520 as Count
+
+// threadBlockBytes is the size of a thread's block: room for eventSlots events of windowsEntryBytes each, the larger of the two systems', the pinned green thread, the changes of one call, the thread's number, its sleep, its wait link, its park note and its entry in the queue of a semaphore.
+let threadBlockBytes = 2568 as Count
 
 // windowsEntryKeyOffset is where an OVERLAPPED_ENTRY holds the completion key.
 let windowsEntryKeyOffset = 0 as Count
@@ -3261,7 +3291,7 @@ let entryKindOffset = 24 as Count
 // entryClosingOffset is where an event entry holds 1 once it is evicted, so its waits end and a wait after ends at once.
 let entryClosingOffset = 32 as Count
 
-// entryWaitingOffset is where an event entry holds how many green threads are in a wait on it, stepped atomically: a close waits until none is.
+// entryWaitingOffset is where an event entry holds how many green threads are in a wait on it, stepped atomically, and the mark of a close, which waits until none is (users.maxon).
 let entryWaitingOffset = 40 as Count
 
 // entryLinkOffset is where a free event entry holds the next of the scheduler's free list, and an entry of a wait for an open process's end the next of the entries that the open process lists (process.maxon's waiterAdd).
@@ -3583,6 +3613,9 @@ let linuxSig64 = 64 as Count
 	// entryEventErrOffset is where an event entry holds 1 while the latest event the system reported for it was an error and no more (Go's pollEventErr): a wait to read then fails (eventNotPollable) instead of parking. Only Linux and macOS take events that set it.
 	let entryEventErrOffset = 144 as Count
 
+	// entryCloseSemOffset is where an event entry holds the semaphore of its close (users.maxon), a count of units: the last wait to end gives the one unit that the close takes.
+	let entryCloseSemOffset = 152 as Count
+
 	// eventEntryBytes is the size of an event entry: three lines on Windows, two on Linux and macOS.
 	let eventEntryBytes = 192 as Count
 #else
@@ -3597,6 +3630,9 @@ let linuxSig64 = 64 as Count
 
 	// entryEventErrOffset is where an event entry holds 1 while the latest event the system reported for it was an error and no more (Go's pollEventErr): a wait to read then fails (eventNotPollable) instead of parking. Only Linux and macOS take events that set it.
 	let entryEventErrOffset = 80 as Count
+
+	// entryCloseSemOffset is where an event entry holds the semaphore of its close (users.maxon), a count of units: the last wait to end gives the one unit that the close takes.
+	let entryCloseSemOffset = 88 as Count
 
 	// eventEntryBytes is the size of an event entry: three lines on Windows, two on Linux and macOS.
 	let eventEntryBytes = 128 as Count
@@ -4512,6 +4548,9 @@ let strandWaitReason = 12 as Count
 // processExitWaitReason is the park reason of a green thread that waits for the process it started to exit, which a latch holds a start for.
 let processExitWaitReason = 13 as Count
 
+// semaphoreWaitReason is the park reason of a green thread that waits for a unit of a semaphore of the runtime's; its subject is the record that the wait names, 0 for none.
+let semaphoreWaitReason = 14 as Count
+
 // waitReasonText is the text of a park reason that follows the green thread's name in a line of the report of a deadlock.
 function waitReasonText(reason Count) returns String
 	return match reason 'reason'
@@ -4528,6 +4567,7 @@ function waitReasonText(reason Count) returns String
 		11 gives "waits for a mutex"
 		12 gives "waits for the strand's turn"
 		13 gives "waits for a process to exit"
+		14 gives "waits for a semaphore"
 		default gives panic("runtime: {reason} is no park reason")
 	end 'reason'
 end 'waitReasonText'

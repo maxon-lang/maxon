@@ -1,0 +1,84 @@
+// A watch of interrupts that comes while the last cancel ends the hub's green thread waits parked for that end, on the interrupts' mutex,
+// which the cancel holds. A debugger's hold keeps the hub's green thread from running, so the cancel waits for it and the watch for the
+// cancel, and neither yields nor wakes a thread. The hold is lifted, the cancel returns, and the watch has a hub's green thread of its own.
+// Then green threads watch and cancel beside each other, so that a watch is the first or meets a last cancel again and again: one hub is
+// made, and the last cancel leaves it with no watch, no signal watched and no green thread.
+// with: runtime/watches
+// with: runtime/lots
+//> the watch waits for the cancel parked
+//> the watch has a green thread of the hub's of its own: true
+//> the last cancel left the hub idle: true
+
+// testSignal is Ctrl-C's on every host, which any host lets a program watch.
+let testSignal = 2 as Count
+
+let testWatchers = 4 as Count
+
+let testRounds = 8 as Count
+
+function main() returns ExitCode
+	let started = greenSpawn(__Raw.codeAddress("testCoordinator"))
+	greenReady(started)
+	_ = greenAwait(started)
+	return 0
+end 'main'
+
+function testCoordinator(g Count) returns Count
+	let scheduler = schedulerOfThread()
+	testHoldsChange(scheduler, clear: everyHold, add: testWatch)
+	_ = lotAwaited(lotStarted(__Raw.codeAddress("testWatches"), argument: 1, count: testWatchers), count: testWatchers)
+	let first = osInterruptWatch(signalBit(testSignal), record: 0)
+	let hub = hubOf()
+	let serving = __Raw.loadAcquire(hub, offset: hubGreenOffset)
+	awaitParked(serving)
+	holdGreen(scheduler, g: serving, held: true)
+	let canceller = testGreen(__Raw.codeAddress("testCancels"), argument: first)
+	awaitGreenHeld(serving)
+	let watcher = testGreen(__Raw.codeAddress("testWatchesOnce"), argument: 0)
+	requireHeldQuietly("a watch of interrupts")
+	testWrite("the watch waits for the cancel parked\n")
+	holdGreen(scheduler, g: serving, held: false)
+	_ = greenAwait(canceller)
+	let second = greenAwait(watcher)
+	let anew = __Raw.loadAcquire(hub, offset: hubGreenOffset)
+	testWrite("the watch has a green thread of the hub's of its own: {second != interruptRefused and anew != 0}\n")
+	osInterruptCancel(second)
+	_ = lotAwaited(lotStarted(__Raw.codeAddress("testWatches"), argument: testRounds, count: testWatchers), count: testWatchers)
+	let idle = __Raw.loadAcquire(hub, offset: hubGreenOffset) == 0 and __Raw.loadWord(hub, offset: hubWatchesOffset) == 0 and __Raw.loadAcquire(hub, offset: interruptWatchedOffset) == 0
+	testWrite("the last cancel left the hub idle: {idle and hubOf() == hub}\n")
+	testHoldsChange(scheduler, clear: everyHold, add: 0)
+	return 0
+end 'testCoordinator'
+
+function testGreen(code Count, argument Count) returns Count
+	let g = greenSpawn(code)
+	greenSetArgument(g, index: 0, value: argument)
+	greenReady(g)
+	return g
+end 'testGreen'
+
+function testCancels(g Count) returns Count
+	osInterruptCancel(greenArgument(g, index: 0))
+	return 0
+end 'testCancels'
+
+function testWatchesOnce(g Count) returns Count
+	return osInterruptWatch(signalBit(testSignal), record: 0)
+end 'testWatchesOnce'
+
+// testWatches watches and cancels as many times as its argument says, and finds the hub's green thread there while it watches.
+function testWatches(g Count) returns Count
+	for _ in 0 upto greenArgument(g, index: 0) 'rounds'
+		let watch = osInterruptWatch(signalBit(testSignal), record: 0)
+		if watch == interruptRefused then panic("the host refused a watch of the interrupt")
+		if __Raw.loadAcquire(hubOf(), offset: hubGreenOffset) == 0 then panic("the hub has a watch and no green thread")
+		osInterruptCancel(watch)
+	end 'rounds'
+	return 0
+end 'testWatches'
+
+function testWrite(text String)
+	write(standardOutputStream, text: text)
+end 'testWrite'
+
+// unsupported-targets: wasm32-wasi

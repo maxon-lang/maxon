@@ -1,0 +1,73 @@
+// A wait for a run's tree that passes its bound says that the tree did not come to its end, having woken few threads, and leaves its
+// request with the reaper, which answers once the tree has ended, with nobody waiting any more. That answer is never read as another:
+// the reap of the child and the release of the run each read their own REAPED past it, and the release, told that the reaper has no
+// child left, returns with the reaper gone. The bound is the short one (testShortTreeEnd).
+// with: runtime/members
+// with: runtime/runs
+// with: runtime/wakes
+// with: runtime/watches
+// with: runtime/trees
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// model-gap: files
+//> a wait past its bound said the tree ran on: true
+//> it woke few threads meanwhile: true
+//> a reap after it was answered: true
+//> the release left no reaper: true
+//> a second wait past its bound said the tree ran on: true
+//> a release after it left no reaper: true
+
+// The signal that asks only whether a process is there, a zombie too.
+let probeSignal = 0 as Count
+
+function main() returns ExitCode
+	reapedAfter()
+	releasedAfter()
+	return 0
+end 'main'
+
+// reapedAfter has the run's reap, asked after the wait gave up, find the reaper's late answer ahead of its own.
+function reapedAfter()
+	let handle = shellStarted("sleep 600 & exit 0")
+	let wait = runWaitOf(handle)
+	exitSeen(wait)
+	let wakes = schedCounter(schedCounterParkWakes)
+	let came = shortAwaited(wait)
+	let woken = __Raw.wrappingSub(schedCounter(schedCounterParkWakes), right: wakes)
+	say("a wait past its bound said the tree ran on: {not came}\n")
+	say("it woke few threads meanwhile: {woken <= mostHeldWakes}\n")
+	groupKilled(wait)
+	relayFilled(wait)
+	say("a reap after it was answered: {childSettled(wait)}\n")
+	say("the release left no reaper: {releaseLeftNoReaper(handle, wait: wait)}\n")
+end 'reapedAfter'
+
+// releasedAfter has the child reaped first, while the tree runs, and the release find the reaper's late answer ahead of its own.
+function releasedAfter()
+	let handle = shellStarted("sleep 600 & exit 0")
+	let wait = runWaitOf(handle)
+	_ = waitForRun(wait, deadline: eventNoDeadline, until: untilExitWatched, cancelledWith: noGreen)
+	say("a second wait past its bound said the tree ran on: {not shortAwaited(wait)}\n")
+	groupKilled(wait)
+	relayFilled(wait)
+	say("a release after it left no reaper: {releaseLeftNoReaper(handle, wait: wait)}\n")
+end 'releasedAfter'
+
+// shortAwaited is treeAwaited with the short bound.
+function shortAwaited(wait Count) returns bool
+	let scheduler = schedulerOfThread()
+	testHoldsChange(scheduler, clear: everyHold, add: testShortTreeEnd)
+	let came = treeAwaited(wait)
+	testHoldsChange(scheduler, clear: everyHold, add: 0)
+	return came
+end 'shortAwaited'
+
+// releaseLeftNoReaper releases a run and says whether its reaper has ended and been waited for by the time the release returns.
+function releaseLeftNoReaper(handle Count, wait Count) returns bool
+	let reaper = wordAt(wait, offset: waitReaperOffset)
+	subprocessReleaseHandle(handle)
+	return failed(signalProcess(reaper, signal: probeSignal))
+end 'releaseLeftNoReaper'
+
+function say(text String)
+	write(standardOutputStream, text: text)
+end 'say'

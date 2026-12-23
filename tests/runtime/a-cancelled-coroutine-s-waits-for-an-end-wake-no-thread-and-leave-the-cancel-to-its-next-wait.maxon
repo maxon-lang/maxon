@@ -1,0 +1,112 @@
+// No cancel ends a wait of an end: for a run's tree (treeAwaited), for a member the end waits for (memberEnded), and for a child
+// asked for its dump (askedForDump). A green thread cancelled while parked in one is not woken, and one cancelled before it gets
+// there parks as any other does; each wait comes to its end as it would have, and the next wait that a cancel ends sees the cancel.
+// with: runtime/members
+// with: runtime/runs
+// with: runtime/wakes
+// with: runtime/watches
+// with: runtime/trees
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// model-gap: files
+//> the wait for a tree, cancelled while parked, slept on: true
+//> and came to its end with the cancel left to the next wait: true
+//> the wait for a tree of a cancelled green thread slept on: true
+//> and came to its end with the cancel left to the next wait: true
+//> the wait for a member, cancelled while parked, slept on: true
+//> and came to its end with the cancel left to the next wait: true
+//> the wait for a member of a cancelled green thread slept on: true
+//> and came to its end with the cancel left to the next wait: true
+//> the wait for a dump, cancelled while parked, slept on: true
+//> and came to its end with the cancel left to the next wait: true
+//> the wait for a dump of a cancelled green thread slept on: true
+//> and came to its end with the cancel left to the next wait: true
+
+// The line the member that is waited for says.
+let waitedLine = "waited"
+
+// A grace and a member's bound far longer than the watchdog, so that neither wait ends by its own bound.
+let longGraceMs = 60000 as Count
+
+let memberBoundNanos = 60000 * nanosPerMilli
+
+function main() returns ExitCode
+	if servedAsMember() then return 0
+	let scheduler = schedulerOfThread()
+	testHoldsChange(scheduler, clear: everyHold, add: testWatch)
+	treeHeld(false)
+	treeHeld(true)
+	memberHeld(false)
+	memberHeld(true)
+	dumpHeld(false)
+	dumpHeld(true)
+	testHoldsChange(scheduler, clear: everyHold, add: 0)
+	return 0
+end 'main'
+
+function treeHeld(cancelledFirst bool)
+	runHeld("tree", code: __Raw.codeAddress("treeThenNext"), handle: shellStarted("exec sleep 600"), cancelledFirst: cancelledFirst)
+end 'treeHeld'
+
+function memberHeld(cancelledFirst bool)
+	let rendezvous = rendezvousOpen()
+	_ = spawnMember(waitedLine, rendezvous: rendezvous)
+	let member = heldMember(rendezvous, line: waitedLine, step: "the member that is waited for")
+	var refused = 0 as Count
+	let record = memberOpen(memberPid(member), answerAddress: __Raw.addressOf(refused))
+	if record == noMember then panic("the member did not open: {refused}")
+	let party = partyStarted(__Raw.codeAddress("memberThenNext"), argument: record, cancelled: cancelledFirst)
+	saySlept("member", party: party, cancelledFirst: cancelledFirst)
+	memberLetGo(member)
+	sayCame(party, step: "the wait for a member")
+	memberRelease(record)
+	rendezvousClose(rendezvous)
+end 'memberHeld'
+
+function dumpHeld(cancelledFirst bool)
+	runHeld("dump", code: __Raw.codeAddress("dumpThenNext"), handle: deafRunStarted(longGraceMs), cancelledFirst: cancelledFirst)
+end 'dumpHeld'
+
+// runHeld holds a party's wait for a run whose processes all stand in its child's group, then kills them and releases the run.
+function runHeld(name String, code Count, handle Count, cancelledFirst bool)
+	let wait = runWaitOf(handle)
+	let party = partyStarted(code, argument: wait, cancelled: cancelledFirst)
+	saySlept(name, party: party, cancelledFirst: cancelledFirst)
+	groupKilled(wait)
+	sayCame(party, step: "the wait for a {name}")
+	subprocessReleaseHandle(handle)
+end 'runHeld'
+
+// saySlept says whether a party's wait sleeps on (partySleptOn).
+function saySlept(name String, party Count, cancelledFirst bool)
+	let which = " of a cancelled green thread" if cancelledFirst else ", cancelled while parked,"
+	say("the wait for a {name}{which} slept on: {partySleptOn(party, cancelledFirst: cancelledFirst)}\n")
+end 'saySlept'
+
+function sayCame(party Count, step String)
+	say("and came to its end with the cancel left to the next wait: {partyAnswered(party, step: step) == set}\n")
+end 'sayCame'
+
+// treeThenNext, memberThenNext and dumpThenNext are a party's waits, each set where it came to its end and the next wait saw the
+// cancel.
+function treeThenNext(wait Count) returns Count
+	let came = treeAwaited(wait)
+	let seen = cancelSeen()
+	return set if came and seen else unset
+end 'treeThenNext'
+
+function memberThenNext(record Count) returns Count
+	let came = memberEnded(record, deadline: __Raw.wrappingAdd(monotonicNanos(), right: memberBoundNanos), greenThread: greenWalk())
+	let seen = cancelSeen()
+	return set if came and seen else unset
+end 'memberThenNext'
+
+function dumpThenNext(wait Count) returns Count
+	askedForDump(wait)
+	let came = endedNow(wait)
+	let seen = cancelSeen()
+	return set if came and seen else unset
+end 'dumpThenNext'
+
+function say(text String)
+	write(standardOutputStream, text: text)
+end 'say'

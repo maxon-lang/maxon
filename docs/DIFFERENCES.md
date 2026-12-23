@@ -1643,8 +1643,8 @@
   close of the console. The interpreter halts on the rows.
 - **`__Builtins.subprocessDumpGrace(handle, ms)` gives a child a dump grace**, an addition beyond maxon: the deadline of a wait for
   it (`subprocessWaitCollect`, `subprocessWaitExit`) and `subprocessEndTree` first ask it for its dump (`askedForDump`, the one place
-  both come through: a child that has exited is not asked, since its id may be another's by then) and look every millisecond, with a
-  green sleep, for up to `ms` for it to exit, and only then end its tree; the run stays one that the deadline ended. The streams of
+  both come through: a child that has exited is not asked, since its id may be another's by then) and wait up to `ms` for it to
+  exit, parked on the child's exit, and only then end its tree; the run stays one that the deadline ended. The streams of
   the run read until the deadline and the grace (`streamDeadline`), so the dump the child writes is collected. 0 is no grace, and a
   word that names no live child is skipped. The interpreter keeps the grace, and ends the run at the collect of a child it cuts under one.
 - **`__Builtins.subprocessLauncherRoute(handle, argv, argc)` gives a child a launcher route**, an addition beyond maxon: the `argc`
@@ -2510,7 +2510,9 @@
   `Subprocess.run` and the other collecting runs, `StreamingSubprocess.wait`, a poll that sees the end) asks the reaper to reap the
   child, as Go's `Process.Wait` reaps it, by a record of its own on the pair; the reaper reaps it and answers with a record that says
   whether it has a child left, and stays the subreaper of the run's tree, so that an end of the tree after the wait still reaches
-  every process of it. A run whose status was read is let go by a shutdown of its end of the pair for writing; the reaper answers
+  every process of it. A wait for the tree to end by itself (a launcher route's transport, and the wait after an end of the tree)
+  asks the reaper on the same pair to say once no process of the tree runs, and parks until it does or the bound passes; macOS has
+  no such word of a process group and looks again every millisecond. A run whose status was read is let go by a shutdown of its end of the pair for writing; the reaper answers
   again whether it has a child left and exits at once where it has none, which the program waits for, so when the call that lets go
   of a waited run returns, if the run left no descendant running, no process of it remains. A run released before (`release()` of a
   child that still runs) closes its end, and the reaper reaps the child when it ends; a close that leaves the status unread on the

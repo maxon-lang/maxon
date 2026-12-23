@@ -32,7 +32,8 @@
 // own, taken in that order after it let its own go (lockForArm, Go's maybeAdd).
 //
 // The order of the locks is a service's armed list's lock, then one processor's timers' lock, never two at once, then an entry's own
-// lock (a timer's or a green thread's timer lock), Go's timers < timer, then the page heap's lock, which growTimers takes. An
+// lock (a timer's or a green thread's timer lock), Go's timers < timer, then the page heap's lock, which growTimers takes, or
+// the lock of a root of the semaphores' table, which a deadline's wake takes (deadlineWakes). An
 // entry's lock is also taken alone, and under it a thread may change another processor's dead count and earliest modified
 // when, which are atomic words and no lock; no thread takes a timers' lock while it holds an entry's. No thread takes the
 // scheduler's lock while it holds a timers' or an entry's lock, or either while it holds the scheduler's, and none takes an
@@ -224,8 +225,8 @@ function greenTimerArm(context Count, g Count, due Count, checkCancel bool) retu
 end 'greenTimerArm'
 
 // greenTimerClear is the clear of the timer of the running green thread g, whose wake came another way (an event before
-// its deadline): a timer still due is marked dead where it is, and the state word's address is cleared under g's timer
-// lock, which runTimers holds while it claims the wake, so after any claim.
+// its deadline): a timer still due is marked dead where it is, and the address of what the wait was on, a state word or a semaphore,
+// is cleared under g's timer lock, which runTimers holds while it claims the wake, so after any claim.
 function greenTimerClear(g Count)
 	lockEntry(g)
 	if __Raw.loadWord(g, offset: greenWhenOffset) != noTimer 'live'
@@ -233,6 +234,7 @@ function greenTimerClear(g Count)
 		countDead(entryHeap(g), change: 1)
 	end 'live'
 	__Raw.storeWord(g, offset: greenEventOffset, value: 0)
+	__Raw.storeWord(g, offset: greenSemTimedOffset, value: 0)
 	unlockEntry(g)
 end 'greenTimerClear'
 
@@ -287,21 +289,28 @@ function sleepTill(context Count, wake Count, checkCancel bool)
 end 'sleepTill'
 
 // expireSleep makes the sleep of g, if it has one due later, due now, as Go's modtimer moves a timer earlier, under g's
-// timer lock alone: the heap's earliest modified when is lowered, and the next search for work on any processor readies g.
+// timer lock alone: the heap's earliest modified when is lowered, and the next search for work on any processor readies g. The
+// deadline of a wait that no cancel ends stays: one for a semaphore, or of the event queue (waitsThroughCancel).
 function expireSleep(context Count, g Count)
 	let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
 	if scheduler == noScheduler then return
 	let now = nanotime(context)
 	lockEntry(g)
 	let wake = __Raw.loadWord(g, offset: greenWhenOffset)
-	if wake == noTimer or wake <= now 'notSleeping'
+	if wake == noTimer or wake <= now or __Raw.loadWord(g, offset: greenSemTimedOffset) != 0 or waitsThroughCancel(g) 'notSleeping'
 		unlockEntry(g)
 		return
 	end 'notSleeping'
-	let lowered = modifyEntry(g, due: now)
-	unlockEntry(g)
-	if lowered then wakeEventQueue(scheduler, at: now)
+	greenTimerMove(scheduler, g: g, due: now)
 end 'expireSleep'
+
+// greenTimerMove moves the live timer of g to due, under g's timer lock, which it lets go, and has whoever waits for the timers look
+// again where the timer is now due before the rest of its heap's.
+function greenTimerMove(scheduler Count, g Count, due Count)
+	let lowered = modifyEntry(g, due: due)
+	unlockEntry(g)
+	if lowered then wakeEventQueue(scheduler, at: due)
+end 'greenTimerMove'
 
 // wakeEventQueue is Go's wakeNetPoller for a timer due at when: the thread that waits in the event queue is woken when it waits
 // past when, and when none waits a thread is woken for an idle processor, which waits for the timer in its turn.
@@ -393,12 +402,20 @@ function runTimers(context Count, proc Count)
 	runTimersAt(context, proc: proc, now: now, own: true)
 end 'runTimers'
 
+// deadlineWakes is whether a timer that fell due readies its green thread g, under g's timer lock: not where what g waits for until the
+// deadline came first (semDeadlineClaimed, claimEventWake).
+function deadlineWakes(g Count) returns bool
+	let semaphore = __Raw.loadWord(g, offset: greenSemTimedOffset)
+	if semaphore != 0 then return semDeadlineClaimed(g, address: semaphore)
+	return claimEventWake(g, claim: eventClaimedByDeadline)
+end 'deadlineWakes'
+
 // runTimersAt is runTimers at a time now on a processor's heap, its own (own) or another's: the moved entries are put in
 // their places (timersAdjust) when one of them may be due, then the top of the heap is looked at until it is not due,
 // under its lock and each top entry's: a dead entry is taken off, one due at another time than its slot says is put back
-// at its true when, and one due fires. The timer of a deadline of a wait on an event entry readies its green thread only
-// when it claims the wake before the entry's event does (claimEventWake), under the green thread's timer lock, which the
-// clear of its state word's address takes too (greenTimerClear). The timers that were let go of last as they came off are
+// at its true when, and one due fires. The timer of a deadline readies its green thread only when it claims the
+// wake before what the green thread waits for does (deadlineWakes), under the green thread's timer lock, which the clear of what
+// the wait is on takes too (greenTimerClear). The timers that were let go of last as they came off are
 // freed once the heap's lock is let go.
 function runTimersAt(context Count, proc Count, now Count, own bool)
 	var due = noGreen
@@ -438,7 +455,7 @@ function runTimersAt(context Count, proc Count, now Count, own bool)
 			fired = record
 			continue 'top'
 		end 'timer'
-		let claimed = claimEventWake(entry, claim: eventClaimedByDeadline)
+		let claimed = deadlineWakes(entry)
 		timerRemove(proc, entry: entry)
 		__Raw.storeWord(entry, offset: greenWhenOffset, value: noTimer)
 		unlockEntry(entry)

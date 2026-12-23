@@ -1,0 +1,152 @@
+// An end of the descendants that waits for the starts on their way (startsAwaited) parks until the last of them comes off the count.
+// With a start held (testHoldStartOnWay) and two ends waiting, no thread is woken. A wait whose deadline comes first answers so and
+// leaves the two ends' waits as they were. A wait that a start's end takes off the list as its deadline comes waits for the unit that
+// is on its way, so none is left over: the test takes it off as the last start does and gives the unit late. A wait made as the
+// exit's gate makes it, asleep on a thread of its own, answers at its
+// deadline, and another once the start lets go. Both ends then go on and end the child, and no wait is left listed. The child is a
+// member (runtime/members).
+// model-gap: processes
+// with: runtime/members
+// with: runtime/ends
+// with: runtime/wakes
+// with: runtime/watches
+// with: runtime/threads
+// unsupported-targets: wasm32-wasi
+//> two ends that wait for a start on its way wake no thread: true
+//> a wait whose deadline comes first answers so: true
+//> and leaves the two ends' waits as they were: true
+//> a wait taken off the list as its deadline comes waits for its unit: true
+//> and answers that its deadline passed: true
+//> a wait on a thread of its own answers at its deadline: true
+//> and another once the start lets go: true
+//> both ends went on and were complete: true
+//> and no wait is left listed: true
+
+// The deadline of a wait that is to pass while the start is held.
+let shortNanos = 50 * nanosPerMilli
+
+// The deadline of the wait that the test takes off the list, far enough for it to be listed first, and how long past it the test
+// gives the wait its unit.
+let takenNanos = 500 * nanosPerMilli
+
+let unitLateNanos = 1000 * nanosPerMilli
+
+// The record that the waiting thread shares with main: the tracking, how many of its waits have answered, and what each answered,
+// set for no start on its way.
+let threadTrackingOffset = 0 as Count
+
+let threadAnsweredOffset = 8 as Count
+
+let threadEarlyOffset = 16 as Count
+
+let threadLateOffset = 24 as Count
+
+let threadBytes = 32 as Count
+
+function main() returns ExitCode
+	if servedAsMember() then return 0
+	let scheduler = schedulerOfThread()
+	let tracking = trackingToEnd()
+	let rendezvous = rendezvousOpen()
+	let starter = startHeld(__Raw.codeAddress("startRunner"), argument: rendezvous, holds: testHoldStartOnWay, step: "the start on its way")
+	testHoldsChange(scheduler, clear: 0, add: testWatch)
+	let firstReport = reportNew()
+	let secondReport = reportNew()
+	let first = partyStarted(__Raw.codeAddress("endedComplete"), argument: firstReport, cancelled: false)
+	let second = partyStarted(__Raw.codeAddress("endedComplete"), argument: secondReport, cancelled: false)
+	awaitReading(__Raw.codeAddress("listed"), subject: tracking, value: 2)
+	say("two ends that wait for a start on its way wake no thread: {heldQuietly()}\n")
+	var begun = 0 as Count
+	let quiet = startsAwaited(tracking, deadline: __Raw.wrappingAdd(monotonicNanos(), right: shortNanos), greenThread: true, begunAddress: __Raw.addressOf(begun))
+	say("a wait whose deadline comes first answers so: {not quiet}\n")
+	say("and leaves the two ends' waits as they were: {listed(tracking) == 2}\n")
+	takenAtDeadline(tracking)
+	let waits = alloc(threadBytes)
+	__Raw.storeWord(waits, offset: threadTrackingOffset, value: tracking)
+	__Raw.storeWord(waits, offset: threadAnsweredOffset, value: 0)
+	_ = startTestThread(scheduler, code: __Raw.codeAddress("threadWaits"), argument: waits)
+	awaitCount(waits, offset: threadAnsweredOffset, count: 1)
+	say("a wait on a thread of its own answers at its deadline: {__Raw.loadWord(waits, offset: threadEarlyOffset) == unset}\n")
+	awaitReading(__Raw.codeAddress("listed"), subject: tracking, value: 3)
+	// The start's green thread clears every hold as it ends (startHeld), so the watch is set after it.
+	testHoldsChange(scheduler, clear: everyHold, add: 0)
+	_ = greenAwait(starter)
+	testHoldsChange(scheduler, clear: 0, add: testWatch)
+	awaitCount(waits, offset: threadAnsweredOffset, count: 2)
+	say("and another once the start lets go: {__Raw.loadWord(waits, offset: threadLateOffset) == set}\n")
+	let firstComplete = partyAnswered(first, step: "the first end") == set
+	let secondComplete = partyAnswered(second, step: "the second end") == set
+	say("both ends went on and were complete: {firstComplete and secondComplete}\n")
+	say("and no wait is left listed: {listed(tracking) == 0}\n")
+	testHoldsChange(scheduler, clear: everyHold, add: 0)
+	dropBytes(firstReport)
+	dropBytes(secondReport)
+	free(waits)
+	rendezvousClose(rendezvous)
+	return 0
+end 'main'
+
+// startRunner starts a member of the rendezvous that its argument names, on its own green thread.
+function startRunner(g Count) returns Count
+	_ = spawnMember("started", rendezvous: greenArgument(g, index: 0))
+	return 0
+end 'startRunner'
+
+// takenAtDeadline has a wait listed, takes it off the list as the end of the last start would, and gives it its unit only once its
+// deadline has passed.
+function takenAtDeadline(tracking Count)
+	let late = partyStarted(__Raw.codeAddress("startsWaited"), argument: tracking, cancelled: false)
+	awaitReading(__Raw.codeAddress("listed"), subject: tracking, value: 3)
+	lock(tracking, offset: trackHostLockOffset)
+	let taken = listPop(tracking, head: trackStartsWaitersOffset, link: startsWaiterNextOffset)
+	unlock(tracking, offset: trackHostLockOffset)
+	greenSleep(unitLateNanos)
+	say("a wait taken off the list as its deadline comes waits for its unit: {partyParked(late)}\n")
+	greenSemRelease(__Raw.wrappingAdd(taken, right: startsWaiterSemOffset), handoff: false)
+	say("and answers that its deadline passed: {partyAnswered(late, step: "the wait that was taken off") == unset}\n")
+end 'takenAtDeadline'
+
+// startsWaited is a party's wait for the starts on their way, set where it found none.
+function startsWaited(tracking Count) returns Count
+	var begun = 0 as Count
+	let quiet = startsAwaited(tracking, deadline: __Raw.wrappingAdd(monotonicNanos(), right: takenNanos), greenThread: true, begunAddress: __Raw.addressOf(begun))
+	return set if quiet else unset
+end 'startsWaited'
+
+// endedComplete is a party's end of the descendants, with its report, set where the end was complete.
+function endedComplete(report Count) returns Count
+	return set if descendantsEndComplete(osEndDescendants(report, capacity: reportRoom)) else unset
+end 'endedComplete'
+
+// threadWaits makes the two waits of a thread with no scheduler's green thread, as the exit's gate makes its own.
+function threadWaits(context Count) returns Count
+	setThreadIdentity(context)
+	let waits = testThreadArgument(context)
+	threadWaited(waits, deadline: __Raw.wrappingAdd(monotonicNanos(), right: shortNanos), answer: threadEarlyOffset)
+	threadWaited(waits, deadline: eventNoDeadline, answer: threadLateOffset)
+	endTestThread(context)
+	return 0
+end 'threadWaits'
+
+function threadWaited(waits Count, deadline Count, answer Count)
+	var begun = 0 as Count
+	let quiet = startsAwaited(__Raw.loadWord(waits, offset: threadTrackingOffset), deadline: deadline, greenThread: false, begunAddress: __Raw.addressOf(begun))
+	__Raw.storeWord(waits, offset: answer, value: set if quiet else unset)
+	countTold(waits, offset: threadAnsweredOffset)
+end 'threadWaited'
+
+// listed is how many waits for the starts are listed on a tracking. It reads the list without its lock, where the test has every
+// listed wait parked.
+function listed(tracking Count) returns Count
+	var count = 0 as Count
+	var at = __Raw.loadAcquire(tracking, offset: trackStartsWaitersOffset)
+	while at != 0 'waits'
+		count = __Raw.wrappingAdd(count, right: 1)
+		at = __Raw.loadAcquire(at, offset: startsWaiterNextOffset)
+	end 'waits'
+	return count
+end 'listed'
+
+function say(text String)
+	write(standardOutputStream, text: text)
+end 'say'

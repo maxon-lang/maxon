@@ -532,7 +532,7 @@ entry	DescendantsEnded	rt.descendantsEnded	Source	internal	change	other	-	-	-	wa
 entry	GreenWalk	rt.greenWalk	Source	internal	change	other	-	-	-	wasi	() -> bool: true, the greenThread of every end of a tree or walk of children that runs on a green thread, whose reach links rt.descendantGreenPause (runtime/Process.maxon)
 entry	DescendantGreenPause	rt.descendantGreenPause	Source	internal	change	other	-	-	-	wasi	(): the wait between two looks at a process of a green thread, which parks it and so reaches the scheduler; the link puts rt.descendantThreadPause in its place where nothing reaches rt.greenWalk
 entry	DescendantThreadPause	rt.descendantThreadPause	Source	internal	change	other	-	-	-	wasi	(): the wait between two looks at a process by the thread's own sleep, which the gate and WSL's launcher use and which stands in place of rt.descendantGreenPause where no green thread ends a tree
-entry	RootParked	rt.rootParked	Source	internal	change	other	-	-	-	wasi	(record Count, deadline Count): the pause of an end of a tree, on a green thread, while its root runs, parked on the event queue, which reaches the scheduler; the link puts rt.rootLooked in its place where nothing reaches rt.greenWalk
+entry	RootParked	rt.rootParked	Source	internal	change	other	-	-	-	wasi	(record Count, deadline Count): the pause of an end of a tree, on a green thread, while a process it waits for runs, parked on the event queue, which reaches the scheduler; the link puts rt.rootLooked in its place where nothing reaches rt.greenWalk
 entry	RootLooked	rt.rootLooked	Source	internal	change	other	-	-	-	wasi	(record Count, deadline Count): no pause, which leaves the pauses to the end's own looks (rt.descendantPause)
 entry	WaiterAdd	rt.waiterAdd	Source	internal	change	other	-	-	-	wasi	(record Count, entry Count) -> bool: lists the entry of a wait parked on a process's end among those of its record, whose reach links rt.kickWaiters
 entry	KickWaiters	rt.kickWaiters	Source	internal	change	other	-	-	-	wasi	(record Count, own Count): wakes the waits parked on a record when its process is seen to end, which the link puts rt.unbracketed in place of where nothing reaches rt.waiterAdd, since no wait is then ever parked
@@ -725,6 +725,12 @@ entry	LogTake	rt.log.take	Os	call	change	other	lent	result	-	-	(id) -> writer: e
 entry	LogEnter	rt.log.enter	Os	call	change	other	lent	-	-	-	(id) -> writer: the sink's lock taken and the box of its custom writer lent, or 0 where the write is dropped and counted (the sink has ended, or its holder writes again); called only by the lowering of __LogSink.write, before its direct call of the writer's write
 entry	LogLeave	rt.log.leave	Os	call	change	other	-	-	-	-	(id): the lock that rt.log.enter took given back, after the writer's write
 entry	LogStandardWrite	rt.log.standardWrite	Source	internal	change	other	-	-	-	-	(stream, data, length): a write to a standard stream under its log sink's lock, which print and writeStandard call once a logger has joined them to it; the link puts rt.unbracketed in its place in a program without the scheduler, which has no log sink
+entry	GreenSemAcquire	rt.sem.acquire	Source	internal	change	other	-	-	-	-	(address, lifo, greenThread, reason, subject): takes a unit of the semaphore whose word is at an address, waiting for one where none is there, as the running green thread or as the thread itself; the link puts rt.sem.acquireAlone in its place in a program without the scheduler
+entry	GreenSemAcquireUntil	rt.sem.acquireUntil	Source	internal	change	other	-	-	-	-	(address, deadline, greenThread, reason, subject) -> bool: rt.sem.acquire for at most until a deadline, which says whether it took a unit; the link puts rt.sem.acquireUntilAlone in its place in a program without the scheduler
+entry	GreenSemRelease	rt.sem.release	Source	internal	change	other	-	-	-	-	(address, handoff): gives a unit of the semaphore whose word is at an address to its first waiter, or adds it to the word; the link puts rt.sem.releaseAlone in its place in a program without the scheduler
+entry	SemAcquireAlone	rt.sem.acquireAlone	Source	internal	change	other	-	-	-	-	(address, lifo, greenThread, reason, subject): rt.sem.acquire on a program's one thread, which takes the unit that is there and otherwise ends the program, as nobody can give one
+entry	SemAcquireUntilAlone	rt.sem.acquireUntilAlone	Source	internal	change	other	-	-	-	-	(address, deadline, greenThread, reason, subject) -> bool: rt.sem.acquireUntil on a program's one thread, which says at once whether a unit was there
+entry	SemReleaseAlone	rt.sem.releaseAlone	Source	internal	change	other	-	-	-	-	(address, handoff): rt.sem.release on a program's one thread, which adds the unit to the word
 entry	ScratchBytes	rt.bytes.scratch	Bytes	call	read	other	lent	result	-	-	() -> ByteArray: the running OS thread's kept scratch bytes, empty, or a new byte array with room for scratchRoomBytes where it keeps none
 entry	ReturnScratchBytes	rt.bytes.returnScratch	Bytes	call	change	other	-	0	-	-	(ByteArray): the scratch bytes given back, kept by the running OS thread where it keeps none and their room is at most scratchRoomBytes, freed otherwise
 entry	OsStdoutWantsColor	rt.os.stdoutWantsColor	Os	call	change	other	-	-	-	-	() -> bool: whether standard output is a character device, NO_COLOR is unset and TERM is not dumb
@@ -1320,6 +1326,12 @@ function	LogTake	logTake(id Count) Count
 function	LogEnter	logEnter(id Count) Count
 function	LogLeave	logLeave(id Count)
 function	LogStandardWrite	logStandardWrite(stream Count, data Count, length Count)
+function	GreenSemAcquire	greenSemAcquire(address Count, lifo Bool, greenThread Bool, reason Count, subject Count)
+function	GreenSemAcquireUntil	greenSemAcquireUntil(address Count, deadline Count, greenThread Bool, reason Count, subject Count) Bool
+function	GreenSemRelease	greenSemRelease(address Count, handoff Bool)
+function	SemAcquireAlone	semAcquireAlone(address Count, lifo Bool, greenThread Bool, reason Count, subject Count)
+function	SemAcquireUntilAlone	semAcquireUntilAlone(address Count, deadline Count, greenThread Bool, reason Count, subject Count) Bool
+function	SemReleaseAlone	semReleaseAlone(address Count, handoff Bool)
 function	ScratchBytes	scratchBytes() Count
 function	ReturnScratchBytes	returnScratchBytes(bytes Count)
 function	OsStdoutWantsColor	osStdoutWantsColor() Bool

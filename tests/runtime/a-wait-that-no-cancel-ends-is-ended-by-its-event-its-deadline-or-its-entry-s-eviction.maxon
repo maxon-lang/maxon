@@ -1,0 +1,99 @@
+// eventWaitUncancelled is a wait on an event entry that no cancel ends. A green thread cancelled while parked in one is not woken:
+// its event, its deadline or the eviction of its entry ends it, none of them any sooner for the cancel, and its next wait that a
+// cancel ends sees the cancel at once. A green thread cancelled before it waits parks as any other does.
+// with: runtime/wakes
+// with: runtime/watches
+// unsupported-targets: wasm32-wasi
+//> a wait cancelled while parked slept on: true
+//> its event ended it, and the next wait saw the cancel: true
+//> a wait cancelled while parked slept until its deadline: true
+//> a wait cancelled while parked was ended by the eviction of its entry: true
+//> a wait begun by a cancelled green thread slept on: true
+//> its event ended it, and the next wait saw the cancel: true
+
+// The record of one such wait: its entry, its deadline, and whether the next wait saw the cancel, set or unset.
+let heldEntryOffset = 0 as Count
+
+let heldDeadlineOffset = 8 as Count
+
+let heldSeenOffset = 16 as Count
+
+let heldBytes = 24 as Count
+
+// What waitHeld answers beside the wait's status: the wait ended before the deadline it was given.
+let endedEarly = 16 as Count
+
+// A deadline past the watcher's window, so that the wait is still parked when the window ends, and well inside the watchdog.
+let heldDeadlineNanos = 500 * nanosPerMilli
+
+function main() returns ExitCode
+	let scheduler = schedulerOfThread()
+	testHoldsChange(scheduler, clear: everyHold, add: testWatch)
+	signalled(false)
+	expired()
+	evictedWhileHeld()
+	signalled(true)
+	testHoldsChange(scheduler, clear: everyHold, add: 0)
+	return 0
+end 'main'
+
+// signalled has a wait ended by its event, that of a green thread cancelled before it waits where cancelledFirst.
+function signalled(cancelledFirst bool)
+	let wait = heldNew(eventNoDeadline)
+	let party = partyStarted(__Raw.codeAddress("waitHeld"), argument: wait, cancelled: cancelledFirst)
+	let which = "begun by a cancelled green thread" if cancelledFirst else "cancelled while parked"
+	say("a wait {which} slept on: {partySleptOn(party, cancelledFirst: cancelledFirst)}\n")
+	eventSignal(__Raw.loadWord(wait, offset: heldEntryOffset))
+	let status = partyAnswered(party, step: "the wait that its event is to end")
+	let seen = seenAndGiven(wait)
+	say("its event ended it, and the next wait saw the cancel: {status == eventReady and seen}\n")
+end 'signalled'
+
+function expired()
+	let wait = heldNew(eventDeadline(heldDeadlineNanos))
+	let party = partyStarted(__Raw.codeAddress("waitHeld"), argument: wait, cancelled: false)
+	let slept = partySleptThroughCancel(party)
+	let status = partyAnswered(party, step: "the wait that its deadline is to end")
+	let seen = seenAndGiven(wait)
+	say("a wait cancelled while parked slept until its deadline: {slept and status == eventExpired and seen}\n")
+end 'expired'
+
+function evictedWhileHeld()
+	let wait = heldNew(eventNoDeadline)
+	let party = partyStarted(__Raw.codeAddress("waitHeld"), argument: wait, cancelled: false)
+	let slept = partySleptThroughCancel(party)
+	eventEvict(__Raw.loadWord(wait, offset: heldEntryOffset))
+	let status = partyAnswered(party, step: "the wait that its entry's eviction is to end")
+	let seen = seenAndGiven(wait)
+	say("a wait cancelled while parked was ended by the eviction of its entry: {slept and status == eventClosed and seen}\n")
+end 'evictedWhileHeld'
+
+// heldNew is a new record of a wait on a user event of its own with a deadline.
+function heldNew(deadline Count) returns Count
+	let wait = alloc(heldBytes)
+	__Raw.storeWord(wait, offset: heldEntryOffset, value: eventUserNew())
+	__Raw.storeWord(wait, offset: heldDeadlineOffset, value: deadline)
+	__Raw.storeWord(wait, offset: heldSeenOffset, value: unset)
+	return wait
+end 'heldNew'
+
+// waitHeld is a party's wait, and then its next wait that a cancel ends.
+function waitHeld(wait Count) returns Count
+	let deadline = __Raw.loadWord(wait, offset: heldDeadlineOffset)
+	var status = eventWaitUncancelled(__Raw.loadWord(wait, offset: heldEntryOffset), mode: eventRead, deadline: deadline)
+	if deadline != eventNoDeadline and monotonicNanos() < deadline then status = __Raw.wrappingAdd(status, right: endedEarly)
+	__Raw.storeWord(wait, offset: heldSeenOffset, value: set if cancelSeen() else unset)
+	return status
+end 'waitHeld'
+
+// seenAndGiven is whether the next wait saw the cancel, and gives the record and its entry back.
+function seenAndGiven(wait Count) returns bool
+	let seen = __Raw.loadWord(wait, offset: heldSeenOffset) == set
+	eventUserFree(__Raw.loadWord(wait, offset: heldEntryOffset))
+	free(wait)
+	return seen
+end 'seenAndGiven'
+
+function say(text String)
+	write(standardOutputStream, text: text)
+end 'say'

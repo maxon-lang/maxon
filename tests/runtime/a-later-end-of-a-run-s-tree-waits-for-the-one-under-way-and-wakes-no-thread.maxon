@@ -1,0 +1,49 @@
+// An end of a run's tree made while another is under way waits for it parked on the end's mutex (endClaim): with the first end inside
+// the dump grace of a child that ignores the ask, no thread is woken while several wait, and a cancel of one leaves it parked. Each
+// then finds the end made: one made as the run's end (subprocessEndRunTree) leaves the run's answer to the first.
+// with: runtime/members
+// with: runtime/runs
+// with: runtime/wakes
+// with: runtime/watches
+// unsupported-targets: x64-windows, wasm32-wasi
+// model-gap: files
+//> the ends that wait for the first wake no thread: true
+//> one of them cancelled is left waiting: true
+//> the first end ended the tree: true
+//> each later end found it ended: true
+//> and left the run's answer to the first: true
+
+// A grace long enough for the two windows the ends are watched over, and well inside the watchdog that each answer is taken under.
+let graceMs = 1500 as Count
+
+function main() returns ExitCode
+	if servedAsMember() then return 0
+	let scheduler = schedulerOfThread()
+	testHoldsChange(scheduler, clear: everyHold, add: testWatch)
+	let run = deafRunStarted(graceMs)
+	let first = partyStarted(__Raw.codeAddress("subprocessEndTree"), argument: run, cancelled: false)
+	let second = laterEnd(run)
+	let third = laterEnd(run)
+	let fourth = laterEnd(run)
+	say("the ends that wait for the first wake no thread: {heldQuietly()}\n")
+	say("one of them cancelled is left waiting: {partySleptThroughCancel(second)}\n")
+	say("the first end ended the tree: {partyAnswered(first, step: "the first end") == 0}\n")
+	let secondFound = partyAnswered(second, step: "the second end") == 0
+	let thirdFound = partyAnswered(third, step: "the third end") == 0
+	let fourthFound = partyAnswered(fourth, step: "the fourth end") == 0
+	say("each later end found it ended: {secondFound and thirdFound and fourthFound}\n")
+	let result = subprocessWaitCollect(run, ms: 0)
+	say("and left the run's answer to the first: {subprocessResultStatusKind(result) != resultTimedOut}\n")
+	subprocessResultRelease(result)
+	subprocessReleaseHandle(run)
+	testHoldsChange(scheduler, clear: everyHold, add: 0)
+	return 0
+end 'main'
+
+function laterEnd(run Count) returns Count
+	return partyStarted(__Raw.codeAddress("subprocessEndRunTree"), argument: run, cancelled: false)
+end 'laterEnd'
+
+function say(text String)
+	write(standardOutputStream, text: text)
+end 'say'

@@ -1,0 +1,70 @@
+// An attached run's collect closes the end of its tree before it lets the run go (closeEnd), and an end that waits for the end's mutex
+// meanwhile finds it closed: it answers as for a run whose wait has given its result. The test holds the end while a child that has
+// exited is collected and then ended, so that the close and the end wait for it in that order, and no thread is woken while they do.
+// with: runtime/members
+// with: runtime/runs
+// with: runtime/wakes
+// with: runtime/watches
+// unsupported-targets: x64-windows, wasm32-wasi
+// model-gap: files
+//> the collect and the end that wait for a held end wake no thread: true
+//> the collect closed it and gave its result: true
+//> the end that waited found it closed: true
+
+function main() returns ExitCode
+	let scheduler = schedulerOfThread()
+	testHoldsChange(scheduler, clear: everyHold, add: testWatch)
+	let run = shRun("exit 0")
+	let wait = runWaitOf(run)
+	let state = endClaim(wait)
+	let collecting = partyStarted(__Raw.codeAddress("collected"), argument: run, cancelled: false)
+	awaitReading(__Raw.codeAddress("queued"), subject: wait, value: 1)
+	let ending = partyStarted(__Raw.codeAddress("endedClosed"), argument: run, cancelled: false)
+	awaitReading(__Raw.codeAddress("queued"), subject: wait, value: 2)
+	say("the collect and the end that wait for a held end wake no thread: {heldQuietly()}\n")
+	endGiven(wait, state: state)
+	say("the collect closed it and gave its result: {partyAnswered(collecting, step: "the collect") != noHandle}\n")
+	say("the end that waited found it closed: {partyAnswered(ending, step: "the end") == set}\n")
+	subprocessReleaseHandle(run)
+	testHoldsChange(scheduler, clear: everyHold, add: 0)
+	return 0
+end 'main'
+
+function shRun(script String) returns Count
+	let argv = bytesNew()
+	token(argv, text: "sh")
+	token(argv, text: "-c")
+	token(argv, text: script)
+	return runStarted(argv, argc: 3, output: spawnOutputDiscard, flags: 0)
+end 'shRun'
+
+// collected is a party's collect of a run, which gives its result's handle once it has given it back.
+function collected(run Count) returns Count
+	let result = subprocessWaitCollect(run, ms: 0)
+	if result != noHandle then subprocessResultRelease(result)
+	return result
+end 'collected'
+
+// endedClosed is a party's end of a run's tree, set where it is answered as an end of a run whose wait has given its result.
+function endedClosed(run Count) returns Count
+	let refused = subprocessEndTree(run) == noHandle
+	return set if refused and failureCodeOf(subprocessLastErrorCode()) == codeInvalidHandle else unset
+end 'endedClosed'
+
+// queued is how many green threads are queued for the semaphore of the mutex of a run's end, which another holds: an unlock wakes
+// them in that order. The mutex's count of waiters is stepped before each queues, and so says no order. Only these wait for it, so
+// the list is read without its lock.
+function queued(wait Count) returns Count
+	let semaphore = __Raw.wrappingAdd(wait, right: __Raw.wrappingAdd(waitEndLockOffset, right: mutexSemOffset))
+	var at = semFirst(semRoot(semaphore), address: semaphore)
+	var count = 0 as Count
+	while at != noSemWaiter 'waiters'
+		count = __Raw.wrappingAdd(count, right: 1)
+		at = __Raw.loadWord(at, offset: semWaiterNextOffset)
+	end 'waiters'
+	return count
+end 'queued'
+
+function say(text String)
+	write(standardOutputStream, text: text)
+end 'say'

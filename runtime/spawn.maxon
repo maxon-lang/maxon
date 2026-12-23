@@ -338,7 +338,9 @@
 
 	let childWatcherOffset = 64 as Count
 
-	let childBytes = 72 as Count
+	let childCloseSemOffset = 72 as Count
+
+	let childBytes = 80 as Count
 
 	// A child's mode: whether its output is collected by a wait (the attached run's), or read on demand while the child goes on and its
 	// input written by calls (the streaming child's).
@@ -511,14 +513,14 @@
 	let holdNothing = 0xFFFFFFFFFFFFFFFF as Count
 
 	// childHold is the record of a child that a word names, or 0, with one more user of it, which the caller gives back (childDrop)
-	// when it has done: a lookup that counts the user under the table's lock, so that a release that has taken the child out of the
-	// table and finds no users left has no call that holds it.
+	// when it has done: a lookup that counts the user under the table's lock, so that no user comes once a release has taken the child
+	// out of the table (awaitNoUsers).
 	function childHold(word Count) returns Count
 		return handleFindHolding(word, kind: childKind, remove: false, hold: childUsersOffset)
 	end 'childHold'
 
 	function childDrop(child Count)
-		_ = __Raw.atomicAdd(child, offset: childUsersOffset, value: stepDown)
+		usersLeft(child, users: childUsersOffset, sem: childCloseSemOffset)
 	end 'childDrop'
 
 	// resultHold is the record of a result that a word names, or 0, with one more hold on it, which the caller gives back (resultDrop).
@@ -537,12 +539,10 @@
 		freeUncounted(result)
 	end 'resultDrop'
 
-	// awaitNoUsers waits until no call holds a child that a release has taken out of the table (childHold), so that none uses what the
-	// release frees.
+	// awaitNoUsers waits, parked, until no call holds a child that a release has taken out of the table (childHold), so that none uses
+	// what the release frees.
 	function awaitNoUsers(child Count)
-		while __Raw.atomicAdd(child, offset: childUsersOffset, value: 0) != 0 'users'
-			greenYield()
-		end 'users'
+		usersClosed(child, users: childUsersOffset, sem: childCloseSemOffset)
 	end 'awaitNoUsers'
 
 	// handleFindHolding is handleFind that adds one to the word of the record at the offset hold where it finds one, under the lock.
@@ -1141,7 +1141,7 @@
 			if refused != 0 'refused'
 				// Taken back before the end is given back: a run that no end was made of ends as it would have.
 				if makesRunEnd then __Raw.storeRelease(wait, offset: waitRunEndedOffset, value: unset)
-				__Raw.storeRelease(wait, offset: waitKilledOffset, value: endNotMade)
+				endGiven(wait, state: endNotMade)
 				setLastError(systemFailure(failureStepProgram, code: win32CodeOf(refused)))
 				return noHandle
 			end 'refused'
@@ -1153,7 +1153,7 @@
 			answer = endTreeSurvived
 			if makesRunEnd then __Raw.storeRelease(wait, offset: waitRunEndedOffset, value: runEndedSurvived)
 		end 'survived'
-		__Raw.storeRelease(wait, offset: waitKilledOffset, value: endMade)
+		endGiven(wait, state: endMade)
 		// The caller's end is the run's although a process outside its tree may hold its pipes (closeRunEnds).
 		closeRunEnds(wait)
 		return answer

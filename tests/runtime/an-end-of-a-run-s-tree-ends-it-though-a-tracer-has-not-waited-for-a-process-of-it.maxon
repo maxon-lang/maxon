@@ -1,0 +1,29 @@
+// An end of a run's tree one of whose processes a tracer outside the tree holds answers that the tree ended: the process is a zombie
+// that only its tracer may wait for, so the run's reaper can neither reap it nor be told of its end, and it runs no more.
+// with: runtime/members
+// with: runtime/runs
+// with: runtime/reapers
+// with: runtime/wakes
+// with: runtime/watches
+// with: runtime/trees
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// model-gap: files
+//> the end answered: 0
+
+function main() returns ExitCode
+	if servedAsMember() then return 0
+	// The tracer of a process is a thread.
+	if not schedPin() then panic("main cannot keep its thread")
+	let rendezvous = rendezvousOpen()
+	let run = scriptRun("\"$0\" await \"$1\" held & exit 0", port: portOfRendezvous(rendezvous), output: spawnOutputDiscard)
+	let member = heldMember(rendezvous, line: "held", step: "the grandchild")
+	exitSeen(runWaitOf(run))
+	let pid = memberPid(member)
+	reaperHeld(pid)
+	write(standardOutputStream, text: "the end answered: {subprocessEndTree(run)}\n")
+	reaperAwaited(pid)
+	memberLetGo(member)
+	subprocessReleaseHandle(run)
+	rendezvousClose(rendezvous)
+	return 0
+end 'main'

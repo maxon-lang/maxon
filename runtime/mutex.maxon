@@ -1,4 +1,4 @@
-// The runtime's mutex of green threads, Go's sync.Mutex over its runtime semaphore (sync/mutex.go, runtime/sema.go): a lock
+// The runtime's mutex of green threads, Go's sync.Mutex (internal/sync/mutex.go) over a semaphore (sema.maxon): a lock
 // that a green thread which finds it held waits for parked, never holding its thread, so a holder that blocks in a system
 // call or is preempted keeps no thread from running other green threads. It is the runtime's own: a record of the runtime
 // holds it in mutexWords words at an offset, and no program names it.
@@ -10,23 +10,16 @@
 // trying. The waiter that takes it while it waits for no longer than the threshold, or is the last, turns it back to normal.
 // A lock is a compare-exchange where nothing contends, and an unlock an atomic add.
 //
-// The semaphore (Go's sema) is a count and a queue of parked green threads, linked through greenMutexNextOffset, under a
-// runtime lock of its own (lock2) held for a few loads and stores. A release with a waiter queued hands its unit to the first
-// waiter and readies it; one with none adds it to the count. A waiter that has waited before (a woken waiter that lost to an arrival)
-// queues at the front, as Go's LIFO acquire does, so it does not lose its place.
+// A waiter that has waited before (a woken waiter that lost to an arrival) queues on the semaphore at the front, as Go's does, so it
+// does not lose its place.
 
 let mutexStateOffset = 0 as Count
 
-let mutexCountOffset = 8 as Count
-
-let mutexQueueLockOffset = 16 as Count
-
-let mutexHeadOffset = 24 as Count
-
-let mutexTailOffset = 32 as Count
+// mutexSemOffset is where a mutex holds its semaphore, Go's Mutex.sema.
+let mutexSemOffset = 8 as Count
 
 // mutexWords is how many words a mutex takes in the record that holds it, from its offset on, all 0 for one that is free.
-let mutexWords = 5 as Count
+let mutexWords = 2 as Count
 
 let mutexLocked = 1 as Count
 
@@ -60,6 +53,15 @@ function mutexLock(record Count, offset Count)
 	if __Raw.compareExchange(state, offset: mutexStateOffset, expected: 0, desired: mutexLocked) == 0 then return
 	mutexLockSlow(state)
 end 'mutexLock'
+
+// mutexTryLock is Go's (*Mutex).TryLock: it takes the mutex at offset of record where no green thread holds it and it is not in
+// starvation mode, without waiting, and says whether it did.
+function mutexTryLock(record Count, offset Count) returns bool
+	let state = __Raw.wrappingAdd(record, right: offset)
+	let old = __Raw.loadAcquire(state, offset: mutexStateOffset)
+	if (old and (mutexLocked or mutexStarving)) != 0 then return false
+	return __Raw.compareExchange(state, offset: mutexStateOffset, expected: old, desired: old or mutexLocked) == old
+end 'mutexTryLock'
 
 // mutexLockSlow is Go's lockSlow, on the mutex whose words begin at m.
 function mutexLockSlow(m Count)
@@ -99,7 +101,7 @@ function mutexLockSlow(m Count)
 		if (old and (mutexLocked or mutexStarving)) == 0 then return
 		let lifo = waitStart != 0
 		if waitStart == 0 then waitStart = monotonicNanos()
-		semAcquire(m, lifo: lifo)
+		greenSemAcquire(__Raw.wrappingAdd(m, right: mutexSemOffset), lifo: lifo, greenThread: true, reason: mutexWaitReason, subject: m)
 		starving = starving or __Raw.wrappingSub(monotonicNanos(), right: waitStart) > starvationNanos
 		old = __Raw.loadAcquire(m, offset: mutexStateOffset)
 		if (old and mutexStarving) != 0 'handed'
@@ -129,8 +131,9 @@ function mutexUnlockSlow(m Count, next Count)
 	if (__Raw.wrappingAdd(next, right: mutexLocked) and mutexLocked) == 0 then runtimeFatal("unlock of an unlocked mutex")
 	if (next and mutexStarving) != 0 'handoff'
 		// Starvation mode: the first waiter takes the mutex, still unlocked in the word and so not taken by an arrival, which
-		// sees the starving bit and queues.
-		semRelease(m)
+		// sees the starving bit and queues. The unlock yields to it, so that it runs at once on the rest of this slice: a contended
+		// mutex then keeps the processor to no one green thread (Go's semrelease1).
+		greenSemRelease(__Raw.wrappingAdd(m, right: mutexSemOffset), handoff: true)
 		return
 	end 'handoff'
 	var old = next
@@ -139,68 +142,24 @@ function mutexUnlockSlow(m Count, next Count)
 		if (old shr mutexWaiterShift) == 0 or (old and (mutexLocked or mutexWoken or mutexStarving)) != 0 then return
 		let woken = __Raw.wrappingSub(old, right: mutexWaiter) or mutexWoken
 		if __Raw.compareExchange(m, offset: mutexStateOffset, expected: old, desired: woken) == old 'claimed'
-			semRelease(m)
+			greenSemRelease(__Raw.wrappingAdd(m, right: mutexSemOffset), handoff: false)
 			return
 		end 'claimed'
 		old = __Raw.loadAcquire(m, offset: mutexStateOffset)
 	end 'wake'
 end 'mutexUnlockSlow'
 
-// canSpin is Go's sync_runtime_canSpin: a few rounds, only with other processors running work and none of this processor's
-// green threads waiting to run, since the holder is then running on another processor and spinning beats parking.
+// canSpin is Go's sync_runtime_canSpin: a few rounds, only on a machine of more than one processor (schedSpinOffset, Go's
+// numCPUStartup), with other processors running work and none of this processor's green threads waiting to run, since the holder is
+// then running on another processor and spinning beats parking.
 function canSpin(iteration Count) returns bool
 	if iteration >= activeSpins then return false
 	let context = __Raw.threadContext()
 	let scheduler = schedulerOf(context)
+	if __Raw.loadWord(scheduler, offset: schedSpinOffset) == 0 then return false
 	let procs = __Raw.loadAcquire(scheduler, offset: schedProcsOffset)
 	let others = __Raw.wrappingAdd(__Raw.wrappingAdd(__Raw.loadAcquire(scheduler, offset: schedIdleProcCountOffset), right: __Raw.loadAcquire(scheduler, offset: schedSpinningOffset)), right: 1)
 	if procs <= others then return false
 	let proc = __Raw.loadWord(context, offset: contextProcOffset)
 	return proc != 0 and runqEmpty(proc)
 end 'canSpin'
-
-// semAcquire takes a unit of the semaphore of the mutex whose words begin at m, parking the running green thread until a
-// release hands it one; lifo queues it at the front.
-function semAcquire(m Count, lifo bool)
-	let count = __Raw.loadAcquire(m, offset: mutexCountOffset)
-	if count > 0 and __Raw.compareExchange(m, offset: mutexCountOffset, expected: count, desired: count - 1) == count then return
-	let g = greenCurrent()
-	lock(m, offset: mutexQueueLockOffset)
-	// A release adds to the count under the lock, but the fast path above takes from it without: so does this, by a
-	// compare-exchange, until it takes a unit or finds none, after which no release can add one before this waiter is queued.
-	var held = __Raw.loadAcquire(m, offset: mutexCountOffset)
-	while held > 0 'unit'
-		if __Raw.compareExchange(m, offset: mutexCountOffset, expected: held, desired: held - 1) == held 'taken'
-			unlock(m, offset: mutexQueueLockOffset)
-			return
-		end 'taken'
-		held = __Raw.loadAcquire(m, offset: mutexCountOffset)
-	end 'unit'
-	if lifo and __Raw.loadWord(m, offset: mutexHeadOffset) != noGreen 'front'
-		listPush(m, head: mutexHeadOffset, item: g, link: greenMutexNextOffset)
-	end 'front' else 'back'
-		__Raw.storeWord(g, offset: greenMutexNextOffset, value: noGreen)
-		fifoAppend(m, head: mutexHeadOffset, tail: mutexTailOffset, first: g, last: g, link: greenMutexNextOffset)
-	end 'back'
-	unlock(m, offset: mutexQueueLockOffset)
-	// A release that dequeued this green thread readies it; one that comes before the park leaves a permit the park takes.
-	schedTraceBlock(traceGoBlockSync)
-	park(__Raw.threadContext(), reason: mutexWaitReason, subject: m)
-end 'semAcquire'
-
-// semRelease gives a unit to the semaphore of the mutex whose words begin at m: to its first waiter, which it readies, or,
-// with none queued, to its count.
-function semRelease(m Count)
-	lock(m, offset: mutexQueueLockOffset)
-	let head = __Raw.loadWord(m, offset: mutexHeadOffset)
-	if head == noGreen 'none'
-		_ = __Raw.atomicAdd(m, offset: mutexCountOffset, value: 1)
-		unlock(m, offset: mutexQueueLockOffset)
-		return
-	end 'none'
-	let rest = __Raw.loadWord(head, offset: greenMutexNextOffset)
-	__Raw.storeWord(m, offset: mutexHeadOffset, value: rest)
-	if rest == noGreen then __Raw.storeWord(m, offset: mutexTailOffset, value: noGreen)
-	unlock(m, offset: mutexQueueLockOffset)
-	ready(__Raw.threadContext(), g: head)
-end 'semRelease'

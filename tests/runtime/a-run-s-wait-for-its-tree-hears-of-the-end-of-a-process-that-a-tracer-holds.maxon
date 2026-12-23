@@ -1,0 +1,64 @@
+// A wait for a run's tree hears of the end of a process of it that a tracer outside the tree holds, of which the run's reaper is told
+// by no signal: the wait goes on while what such a process had started still runs, and ends once nothing of the tree does.
+// with: runtime/members
+// with: runtime/runs
+// with: runtime/reapers
+// with: runtime/wakes
+// with: runtime/watches
+// with: runtime/trees
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// model-gap: files
+//> the wait goes on while what a traced process started runs: true
+//> and ends with it: true
+//> a traced process that is the last of the tree ends the wait: true
+
+// How long the reaper is given to read what the wait asks of it, or to hear of an end.
+let heardNanos = 200 * nanosPerMilli
+
+function main() returns ExitCode
+	if servedAsMember() then return 0
+	// The tracer of a process is a thread.
+	if not schedPin() then panic("main cannot keep its thread")
+	let scheduler = schedulerOfThread()
+	testHoldsChange(scheduler, clear: everyHold, add: testWatch)
+	tracedAndKilled("sh -c '\"$0\" await \"$1\" child & exec sleep 600' \"$0\" \"$1\" & exit 0", line: "child", tracesStarter: true)
+	tracedAndKilled("\"$0\" await \"$1\" held & exit 0", line: "held", tracesStarter: false)
+	testHoldsChange(scheduler, clear: everyHold, add: 0)
+	return 0
+end 'main'
+
+// tracedAndKilled starts a run of script, holds the member of it that says line, traces a process of the tree and kills it under a
+// wait for the tree. Where tracesStarter, the process traced is the one that started the member, which then runs on alone; else it
+// is the member itself, the last of the tree.
+function tracedAndKilled(script String, line String, tracesStarter bool)
+	let rendezvous = rendezvousOpen()
+	let run = scriptRun(script, port: portOfRendezvous(rendezvous), output: spawnOutputDiscard)
+	let member = heldMember(rendezvous, line: line, step: "the member of the traced tree")
+	let wait = runWaitOf(run)
+	exitSeen(wait)
+	let traced = parentOf(memberPid(member)) if tracesStarter else memberPid(member)
+	reaperHeld(traced)
+	let party = partyStarted(__Raw.codeAddress("treeAwaits"), argument: wait, cancelled: false)
+	greenSleep(heardNanos)
+	if failed(signalProcess(traced, signal: killSignal)) then panic("the traced process {traced} was not killed")
+	if tracesStarter 'starter'
+		greenSleep(heardNanos)
+		write(standardOutputStream, text: "the wait goes on while what a traced process started runs: {partyParked(party)}\n")
+	end 'starter'
+	memberLetGo(member)
+	let ending = "and ends with it" if tracesStarter else "a traced process that is the last of the tree ends the wait"
+	write(standardOutputStream, text: "{ending}: {partyAnswered(party, step: ending) == set}\n")
+	reaperAwaited(traced)
+	subprocessReleaseHandle(run)
+	rendezvousClose(rendezvous)
+end 'tracedAndKilled'
+
+// parentOf is the parent that the stat of a process names.
+function parentOf(pid Count) returns Count
+	let scratch = alloc(statScratchBytes)
+	let read = statRead(pid, scratch: scratch)
+	if not statHas(read, wanted: statBitParent) then panic("the parent of the process {pid} was not read")
+	let parent = __Raw.loadWord(fieldAt(scratch, offset: detailsStatBytes), offset: statParentOffset)
+	free(scratch)
+	return parent
+end 'parentOf'

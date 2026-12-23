@@ -1,0 +1,37 @@
+// A run collects the status that its reaper relayed though the reaper ends with a request of the run's unread, at which the kernel
+// reports an error ahead of what was sent. The test holds the reaper once it has sent STATUS, sends it a request it does not read,
+// and kills it.
+// with: runtime/members
+// with: runtime/runs
+// with: runtime/reapers
+// with: runtime/wakes
+// with: runtime/watches
+// with: runtime/trees
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// model-gap: files
+//> without a request: kind 0 code 7
+//> with a request unread: kind 0 code 7
+
+function main() returns ExitCode
+	// The tracer of a process is a thread.
+	if not schedPin() then panic("main cannot keep its thread")
+	collected("without a request", asks: false)
+	collected("with a request unread", asks: true)
+	return 0
+end 'main'
+
+function collected(label String, asks bool)
+	let run = shellStarted("exit 7")
+	let wait = runWaitOf(run)
+	let reaper = wordAt(wait, offset: waitReaperOffset)
+	relayFilled(wait)
+	reaperHeld(reaper)
+	if asks then relayAsk(relayFd(runOfWait(wait), reaperEnd: false), request: relayAskedChildless)
+	if failed(signalProcess(reaper, signal: killSignal)) then panic("the reaper was not killed")
+	// The reaper has ended, and so closed its end of the relay, once it can be waited for.
+	holdUntilEnded(reaper)
+	let result = subprocessWaitCollect(run, ms: 0)
+	write(standardOutputStream, text: "{label}: kind {subprocessResultStatusKind(result)} code {subprocessResultStatusCode(result)}\n")
+	subprocessResultRelease(result)
+	subprocessReleaseHandle(run)
+end 'collected'

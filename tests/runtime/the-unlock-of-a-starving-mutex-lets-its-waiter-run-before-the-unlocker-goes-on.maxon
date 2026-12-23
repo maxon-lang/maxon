@@ -1,0 +1,97 @@
+// The unlock of a mutex in starvation mode yields to the waiter it hands the mutex to (Go's semrelease1 and goyield): the waiter has
+// had the mutex, and given it back, when the unlock returns, and need not wait for the unlocker to park. The two run on one processor,
+// since a green thread that never waits keeps each of the others from the start until the case has its answer, so nothing else can run the waiter.
+// The holder keeps the mutex past the threshold of 1 ms with the waiter parked, gives it back and takes it again, and waits until the
+// waiter, woken in vain, has marked the mutex starving and parked again.
+// with: runtime/watches
+//> the waiter had the mutex before the unlock returned
+
+// The shared record: the mutex, whether the waiter has had it, how many keepers of processors run and whether they may end.
+let testMutexOffset = 0 as Count
+
+let testHadOffset = mutexWords * wordBytes
+
+let testKeepingOffset = testHadOffset + wordBytes
+
+let testReleasedOffset = testKeepingOffset + wordBytes
+
+let testSharedBytes = testReleasedOffset + wordBytes
+
+// testHoldNanos is how long the holder keeps the mutex while the waiter is parked: past starvationNanos.
+let testHoldNanos = starvationNanos * 2
+
+function main() returns ExitCode
+	let started = greenSpawn(__Raw.codeAddress("testHolder"))
+	greenReady(started)
+	_ = greenAwait(started)
+	return 0
+end 'main'
+
+function testHolder(g Count) returns Count
+	let scheduler = schedulerOfThread()
+	testHoldsChange(scheduler, clear: everyHold, add: testWatch or testHoldNoPreempt)
+	let shared = alloc(testSharedBytes)
+	for word in 0 upto testSharedBytes / wordBytes 'clear'
+		__Raw.storeWord(shared, offset: word * wordBytes, value: 0)
+	end 'clear'
+	let keepers = __Raw.wrappingSub(procCount(scheduler), right: 1)
+	let keeping = alloc(try procCount(scheduler) * wordBytes otherwise panic("too many processors for memory"))
+	for i in 0 upto keepers 'keep'
+		let keeper = testGreen(__Raw.codeAddress("testKeeper"), shared: shared)
+		__Raw.storeWord(keeping, offset: try i * wordBytes otherwise panic("too many processors for memory"), value: keeper)
+	end 'keep'
+	awaitCount(shared, offset: testKeepingOffset, count: keepers)
+	mutexLock(shared, offset: testMutexOffset)
+	let waiter = testGreen(__Raw.codeAddress("testWaiter"), shared: shared)
+	awaitParked(waiter)
+	greenSleep(testHoldNanos)
+	mutexUnlock(shared, offset: testMutexOffset)
+	mutexLock(shared, offset: testMutexOffset)
+	if __Raw.loadAcquire(shared, offset: testHadOffset) == set then panic("the waiter ran while the holder had the one processor left")
+	watchUntil(__Raw.codeAddress("testStarving"), argument: shared)
+	awaitParked(waiter)
+	mutexUnlock(shared, offset: testMutexOffset)
+	let had = __Raw.loadAcquire(shared, offset: testHadOffset) == set
+	__Raw.storeRelease(shared, offset: testReleasedOffset, value: set)
+	if not had then panic("the unlock of a starving mutex went on before its waiter ran")
+	_ = greenAwait(waiter)
+	for i in 0 upto keepers 'ended'
+		_ = greenAwait(__Raw.loadWord(keeping, offset: try i * wordBytes otherwise panic("too many processors for memory")))
+	end 'ended'
+	free(keeping)
+	free(shared)
+	testHoldsChange(scheduler, clear: everyHold, add: 0)
+	write(standardOutputStream, text: "the waiter had the mutex before the unlock returned\n")
+	return 0
+end 'testHolder'
+
+function testGreen(code Count, shared Count) returns Count
+	let g = greenSpawn(code)
+	greenSetArgument(g, index: 0, value: shared)
+	greenReady(g)
+	return g
+end 'testGreen'
+
+// testStarving is whether the mutex is in starvation mode, which the waiter marks before it parks again.
+function testStarving(shared Count) returns Count
+	return set if (__Raw.loadAcquire(shared, offset: testMutexOffset) and mutexStarving) != 0 else unset
+end 'testStarving'
+
+function testKeeper(g Count) returns Count
+	let shared = greenArgument(g, index: 0)
+	countTold(shared, offset: testKeepingOffset)
+	while __Raw.loadAcquire(shared, offset: testReleasedOffset) == unset 'keep'
+		__Raw.spinPause()
+	end 'keep'
+	return 0
+end 'testKeeper'
+
+function testWaiter(g Count) returns Count
+	let shared = greenArgument(g, index: 0)
+	mutexLock(shared, offset: testMutexOffset)
+	__Raw.storeRelease(shared, offset: testHadOffset, value: set)
+	mutexUnlock(shared, offset: testMutexOffset)
+	return 0
+end 'testWaiter'
+
+// unsupported-targets: wasm32-wasi

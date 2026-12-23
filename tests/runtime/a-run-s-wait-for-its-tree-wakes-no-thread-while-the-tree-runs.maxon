@@ -1,0 +1,72 @@
+// A wait for a Linux run's tree (treeAwaited) parks until the run's reaper says that no process of the tree runs: it wakes no thread
+// while the tree runs, whether the child runs, or has ended and left processes of its own, or the reaper was killed and only the
+// child is left to wait for. It returns once the last process has ended, and every wait that is there at once returns, one behind
+// the other.
+// with: runtime/members
+// with: runtime/runs
+// with: runtime/wakes
+// with: runtime/watches
+// with: runtime/trees
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// model-gap: files
+//> while the child ran, the wait woke few threads: true
+//> it came to the end once the child was killed: true
+//> while the processes the child left ran, two waits woke few threads: true
+//> both came to the end once they were killed: true
+//> while the child of a killed reaper ran, the wait woke few threads: true
+//> it came to the end once the child was killed: true
+
+function main() returns ExitCode
+	let scheduler = schedulerOfThread()
+	testHoldsChange(scheduler, clear: everyHold, add: testWatch)
+	childRuns()
+	leftRuns()
+	reaperKilled()
+	testHoldsChange(scheduler, clear: everyHold, add: 0)
+	return 0
+end 'main'
+
+function childRuns()
+	let handle = shellStarted("exec sleep 600")
+	let wait = runWaitOf(handle)
+	let party = partyStarted(__Raw.codeAddress("treeAwaits"), argument: wait, cancelled: false)
+	say("while the child ran, the wait woke few threads: {heldQuietly()}\n")
+	groupKilled(wait)
+	say("it came to the end once the child was killed: {partyAnswered(party, step: "the wait for a tree whose child was killed") == set}\n")
+	subprocessReleaseHandle(handle)
+end 'childRuns'
+
+function leftRuns()
+	let handle = shellStarted("sleep 600 & sleep 600 & exit 0")
+	let wait = runWaitOf(handle)
+	exitSeen(wait)
+	let first = partyStarted(__Raw.codeAddress("treeAwaits"), argument: wait, cancelled: false)
+	let second = partyStarted(__Raw.codeAddress("treeAwaits"), argument: wait, cancelled: false)
+	say("while the processes the child left ran, two waits woke few threads: {heldQuietly()}\n")
+	groupKilled(wait)
+	let firstCame = partyAnswered(first, step: "the first wait for the processes the child left") == set
+	let secondCame = partyAnswered(second, step: "the second wait for the processes the child left") == set
+	say("both came to the end once they were killed: {firstCame and secondCame}\n")
+	subprocessReleaseHandle(handle)
+end 'leftRuns'
+
+function reaperKilled()
+	let handle = shellStarted("exec sleep 600")
+	let wait = runWaitOf(handle)
+	let party = partyStarted(__Raw.codeAddress("treeAwaits"), argument: wait, cancelled: false)
+	if failed(signalProcess(wordAt(wait, offset: waitReaperOffset), signal: killSignal)) then panic("the reaper was not killed")
+	watchUntil(__Raw.codeAddress("statusWasLost"), argument: wait)
+	say("while the child of a killed reaper ran, the wait woke few threads: {heldQuietly()}\n")
+	groupKilled(wait)
+	say("it came to the end once the child was killed: {partyAnswered(party, step: "the wait for the child of a killed reaper") == set}\n")
+	subprocessReleaseHandle(handle)
+end 'reaperKilled'
+
+// statusWasLost is whether a look has found the reaper ended before the child's status, a watch's condition.
+function statusWasLost(wait Count) returns Count
+	return set if __Raw.loadAcquire(wait, offset: waitLostKeyOffset) != noEntry else unset
+end 'statusWasLost'
+
+function say(text String)
+	write(standardOutputStream, text: text)
+end 'say'

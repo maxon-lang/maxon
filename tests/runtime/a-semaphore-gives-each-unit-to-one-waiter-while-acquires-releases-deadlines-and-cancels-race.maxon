@@ -1,0 +1,369 @@
+// The runtime's semaphores (greenSemAcquire, greenSemAcquireUntil, greenSemRelease) lose no unit and no wake, and give none twice,
+// while acquires, releases, deadlines and cancels race. A scheduler harness of `fuzz --scheduler`.
+//
+// First the last user of a record: the waiter that gets the unit makes a new record of its memory at once and waits on it until a
+// deadline for a unit that nobody gives, so a release that touches the record once its unit can be taken shows, as a unit or a word overwritten.
+// Then three semaphores, two of one root and one of another, each with a strand of four waiters (last in the queue, first in it,
+// two with deadlines about as long as the race), a giver, for one of them a thread with no processor, and a green thread that
+// cancels each waiter: whatever the order, each unit was taken by one wait or is in the word, no wait leaves a permit or a timer for the
+// next, and nothing is left queued. Then a thread with no processor waits again and again until deadlines close by, each unit given at about
+// the deadline of one: a wake on its way as a wait's deadline comes ends that wait and no later one, and no wait answers that its
+// deadline passed where its unit was there before. Last a cancel of a waiter that is parked, which leaves it queued with its deadline until a release
+// gives it the unit.
+// with: runtime/threads
+// with: runtime/watches
+//> each last user had the record's memory to itself once it had the unit
+//> each unit given was taken by one wait or is in its semaphore's word
+//> a thread took each unit given at about a deadline of its waits
+//> a cancelled waiter waits on until it is given a unit
+
+let reuseRounds = 32 as Count
+
+// The record of the first part and the last: a semaphore that the giver waits for its turn by, the record's semaphore, a guard that nothing
+// but the record's owner writes, and whether its unit is given yet.
+let recordTurnOffset = 0 as Count
+
+let recordSemOffset = 8 as Count
+
+let recordGuardOffset = 16 as Count
+
+let recordGivenOffset = 24 as Count
+
+let recordBytes = 32 as Count
+
+let recordGuard = 0x5EA11E57 as Count
+
+// reuseNanos is how long the last user waits on its new record: more than the steps of a wait on the machine model, where one takes a
+// microsecond, so that it parks there.
+let reuseNanos = 400000 as Count
+
+let testSemaphores = 3 as Count
+
+// rootSpan is how far apart two addresses are that share a root.
+let rootSpan = semTableRoots * wordBytes
+
+let semaphoresBytes = rootSpan + wordBytes
+
+// raceEndedOffset is where the first semaphore's block holds the one that its giver, a thread, ends the race by.
+let raceEndedOffset = 16 as Count
+
+// The waiters of a semaphore by their number, and how many units each asks for, one after another.
+let waiterLast = 0 as Count
+
+let waiterFirst = 1 as Count
+
+let testWaiters = 4 as Count
+
+let testTurns = 3 as Count
+
+// deadlineStepNanos spaces the deadlines from less than the steps of a wait to more than those of the whole race on the machine model,
+// where a step takes a microsecond.
+let deadlineStepNanos = 97000 as Count
+
+let farNanos = 600000000000 as Count
+
+// The record that a thread and its giver share: the semaphore, the one that the thread ends by, the deadline of its wait, how many units
+// it has taken, and when the last unit was there and how many were by then.
+let tradeSemOffset = 0 as Count
+
+let tradeEndedOffset = 8 as Count
+
+let tradeDeadlineOffset = 16 as Count
+
+let tradeTakenOffset = 24 as Count
+
+let tradeGivenAtOffset = 32 as Count
+
+let tradeGivenOffset = 40 as Count
+
+let tradeBytes = 48 as Count
+
+let tradeUnits = 32 as Count
+
+// tradeNanos is how long the thread waits at most, about the steps on the machine model that bring it to its sleep.
+let tradeNanos = 100000 as Count
+
+// The giver gives a unit up to tradeLeads - 1 steps of tradeLeadNanos before the deadline.
+let tradeLeads = 6 as Count
+
+let tradeLeadNanos = 8000 as Count
+
+function main() returns ExitCode
+	let started = greenSpawn(__Raw.codeAddress("testCoordinator"))
+	greenReady(started)
+	_ = greenAwait(started)
+	return 0
+end 'main'
+
+function testCoordinator(g Count) returns Count
+	testReuse()
+	testWrite("each last user had the record's memory to itself once it had the unit\n")
+	testRace()
+	testWrite("each unit given was taken by one wait or is in its semaphore's word\n")
+	testTrade()
+	testWrite("a thread took each unit given at about a deadline of its waits\n")
+	let scheduler = schedulerOfThread()
+	testHoldsChange(scheduler, clear: everyHold, add: testWatch)
+	testCancelled(false, deadline: 0)
+	testCancelled(true, deadline: 0)
+	testCancelled(false, deadline: __Raw.wrappingAdd(nanotime(__Raw.threadContext()), right: farNanos))
+	testHoldsChange(scheduler, clear: everyHold, add: 0)
+	testWrite("a cancelled waiter waits on until it is given a unit\n")
+	return 0
+end 'testCoordinator'
+
+function testAcquire(address Count)
+	greenSemAcquire(address, lifo: false, greenThread: true, reason: semaphoreWaitReason, subject: noParkSubject)
+end 'testAcquire'
+
+function testReuse()
+	let record = testRecord()
+	let user = testGreen(__Raw.codeAddress("lastUser"), argument: record)
+	let giver = testGreen(__Raw.codeAddress("lastGiver"), argument: record)
+	_ = greenAwait(user)
+	_ = greenAwait(giver)
+	free(record)
+end 'testReuse'
+
+function testGreen(code Count, argument Count) returns Count
+	let g = greenSpawn(code)
+	greenSetArgument(g, index: 0, value: argument)
+	greenReady(g)
+	return g
+end 'testGreen'
+
+function testRecord() returns Count
+	let record = alloc(recordBytes)
+	__Raw.storeWord(record, offset: recordTurnOffset, value: 0)
+	__Raw.storeWord(record, offset: recordSemOffset, value: 0)
+	__Raw.storeWord(record, offset: recordGuardOffset, value: recordGuard)
+	__Raw.storeWord(record, offset: recordGivenOffset, value: unset)
+	return record
+end 'testRecord'
+
+function lastUser(g Count) returns Count
+	let record = greenArgument(g, index: 0)
+	let semaphore = __Raw.wrappingAdd(record, right: recordSemOffset)
+	for _ in 0 upto reuseRounds 'rounds'
+		greenSemRelease(__Raw.wrappingAdd(record, right: recordTurnOffset), handoff: false)
+		testAcquire(semaphore)
+		// The memory is a new record's from here on, whose semaphore nobody knows.
+		__Raw.storeWord(record, offset: recordSemOffset, value: 0)
+		let deadline = __Raw.wrappingAdd(nanotime(__Raw.threadContext()), right: reuseNanos)
+		if greenSemAcquireUntil(semaphore, deadline: deadline, greenThread: true, reason: semaphoreWaitReason, subject: noParkSubject) then panic("a waiter was given a unit that nobody gave")
+		if __Raw.loadAcquire(record, offset: recordSemOffset) != 0 or __Raw.loadWord(record, offset: recordGuardOffset) != recordGuard then panic("a release touched a record that its unit's taker had let go of")
+	end 'rounds'
+	return 0
+end 'lastUser'
+
+function lastGiver(g Count) returns Count
+	let record = greenArgument(g, index: 0)
+	let turn = __Raw.wrappingAdd(record, right: recordTurnOffset)
+	// Where another processor can run the user meanwhile the giver keeps its own, so that its release races the acquire: parked, it would run
+	// only once the user has parked too.
+	let races = procCount(schedulerOfThread()) > 1
+	for _ in 0 upto reuseRounds 'rounds'
+		while races and __Raw.loadAcquire(turn, offset: 0) == 0 'spin'
+			__Raw.spinPause()
+		end 'spin'
+		testAcquire(turn)
+		greenSemRelease(__Raw.wrappingAdd(record, right: recordSemOffset), handoff: false)
+	end 'rounds'
+	return 0
+end 'lastGiver'
+
+// raceAddress is the address of a semaphore of the race: the first two share a root.
+function raceAddress(block Count, index Count) returns Count
+	if index == 2 then return __Raw.wrappingAdd(block, right: wordBytes)
+	return __Raw.wrappingAdd(block, right: rootSpan) if index == 1 else block
+end 'raceAddress'
+
+function testRace()
+	let block = alloc(semaphoresBytes)
+	for word in 0 upto semaphoresBytes / wordBytes 'clear'
+		__Raw.storeWord(block, offset: word * wordBytes, value: 0)
+	end 'clear'
+	if semRoot(raceAddress(block, index: 0)) != semRoot(raceAddress(block, index: 1)) then panic("two addresses of the race share no root")
+	let races = __Raw.frameBuffer(testSemaphores * wordBytes)
+	for i in 0 upto testSemaphores 'start'
+		let race = greenSpawn(__Raw.codeAddress("raceStrand"))
+		greenSetArgument(race, index: 0, value: raceAddress(block, index: i))
+		greenSetArgument(race, index: 1, value: set if i == 0 else unset)
+		__Raw.storeWord(races, offset: i * wordBytes, value: race)
+		greenReady(race)
+	end 'start'
+	for i in 0 upto testSemaphores 'end'
+		let address = raceAddress(block, index: i)
+		let taken = greenAwait(__Raw.loadWord(races, offset: i * wordBytes))
+		if __Raw.wrappingAdd(taken, right: __Raw.loadAcquire(address, offset: 0)) != testWaiters * testTurns then panic("a semaphore lost a unit or gave one twice")
+		if semFirst(semRoot(address), address: address) != noSemWaiter then panic("a semaphore keeps a waiter whose wait is over")
+	end 'end'
+	free(block)
+end 'testRace'
+
+// raceStrand runs the race of a semaphore: its waiters are coroutines of its strand, and it gives how many units they took.
+function raceStrand(g Count) returns Count
+	let address = greenArgument(g, index: 0)
+	let waiters = alloc(testWaiters * wordBytes)
+	for i in 0 upto testWaiters 'waiters'
+		let waiter = asyncNew(__Raw.codeAddress("raceWaiter"))
+		greenSetArgument(waiter, index: 0, value: address)
+		greenSetArgument(waiter, index: 1, value: i)
+		__Raw.storeWord(waiters, offset: i * wordBytes, value: waiter)
+		asyncStart(waiter)
+	end 'waiters'
+	let canceller = testGreen(__Raw.codeAddress("raceCanceller"), argument: waiters)
+	if greenArgument(g, index: 1) == set 'thread'
+		_ = startTestThread(schedulerOfThread(), code: __Raw.codeAddress("raceThread"), argument: address)
+	end 'thread' else 'green'
+		_ = greenAwait(testGreen(__Raw.codeAddress("raceGiver"), argument: address))
+	end 'green'
+	_ = greenAwait(canceller)
+	if greenArgument(g, index: 1) == set then testAcquire(__Raw.wrappingAdd(address, right: raceEndedOffset))
+	var taken = 0 as Count
+	for i in 0 upto testWaiters 'ended'
+		taken = __Raw.wrappingAdd(taken, right: asyncAwait(__Raw.loadWord(waiters, offset: i * wordBytes)))
+	end 'ended'
+	free(waiters)
+	return taken
+end 'raceStrand'
+
+function raceWaiter(g Count) returns Count
+	let address = greenArgument(g, index: 0)
+	let number = greenArgument(g, index: 1)
+	var taken = 0 as Count
+	for turn in 0 upto testTurns 'turns'
+		var got = true
+		if number == waiterLast or number == waiterFirst 'untimed'
+			greenSemAcquire(address, lifo: number == waiterFirst, greenThread: true, reason: semaphoreWaitReason, subject: address)
+		end 'untimed' else 'timed'
+			let deadline = __Raw.wrappingAdd(nanotime(__Raw.threadContext()), right: raceMargin(turn, number: number))
+			got = greenSemAcquireUntil(address, deadline: deadline, greenThread: true, reason: semaphoreWaitReason, subject: address)
+		end 'timed'
+		if got then taken = __Raw.wrappingAdd(taken, right: 1)
+		if __Raw.atomicAdd(g, offset: greenStatusOffset, value: 0) != greenRunning then panic("a wait for a semaphore left a permit")
+		if __Raw.loadWord(g, offset: greenWhenOffset) != noTimer or __Raw.loadWord(g, offset: greenSemTimedOffset) != 0 then panic("a wait for a semaphore left its timer")
+	end 'turns'
+	return taken
+end 'raceWaiter'
+
+// raceMargin is how far off the deadline of a waiter's turn is, another for each turn of each waiter.
+function raceMargin(turn Count, number Count) returns Count
+	let place = try turn * testWaiters + number otherwise panic("more turns than a word counts")
+	return try place * deadlineStepNanos otherwise panic("a deadline past the end of the clock")
+end 'raceMargin'
+
+function raceGive(address Count)
+	for i in 0 upto testWaiters * testTurns 'units'
+		greenSemRelease(address, handoff: i mod 2 == 0)
+	end 'units'
+end 'raceGive'
+
+function raceGiver(g Count) returns Count
+	raceGive(greenArgument(g, index: 0))
+	return 0
+end 'raceGiver'
+
+function raceThread(context Count) returns Count
+	setThreadIdentity(context)
+	let address = testThreadArgument(context)
+	raceGive(address)
+	greenSemRelease(__Raw.wrappingAdd(address, right: raceEndedOffset), handoff: false)
+	endTestThread(context)
+	return 0
+end 'raceThread'
+
+function raceCanceller(g Count) returns Count
+	let waiters = greenArgument(g, index: 0)
+	for i in 0 upto testWaiters 'cancels'
+		asyncCancel(__Raw.loadWord(waiters, offset: i * wordBytes))
+	end 'cancels'
+	return 0
+end 'raceCanceller'
+
+function testTrade()
+	let trade = alloc(tradeBytes)
+	for word in 0 upto tradeBytes / wordBytes 'clear'
+		__Raw.storeWord(trade, offset: word * wordBytes, value: 0)
+	end 'clear'
+	let semaphore = __Raw.wrappingAdd(trade, right: tradeSemOffset)
+	_ = startTestThread(schedulerOfThread(), code: __Raw.codeAddress("tradeTaker"), argument: trade)
+	for i in 0 upto tradeUnits 'units'
+		// The giver keeps its processor: parked, it would come back far from the deadline.
+		while not tradeDue(trade, taken: i) 'spin'
+			__Raw.spinPause()
+		end 'spin'
+		greenSemRelease(semaphore, handoff: false)
+		__Raw.storeRelease(trade, offset: tradeGivenAtOffset, value: nanotime(__Raw.threadContext()))
+		__Raw.storeRelease(trade, offset: tradeGivenOffset, value: i + 1)
+	end 'units'
+	testAcquire(__Raw.wrappingAdd(trade, right: tradeEndedOffset))
+	if __Raw.loadWord(semaphore, offset: 0) != 0 or semFirst(semRoot(semaphore), address: semaphore) != noSemWaiter then panic("a thread's waits lost a unit or left one queued")
+	free(trade)
+end 'testTrade'
+
+// tradeDue is whether the thread has taken a number of units and the deadline of the wait it is in is as near as the next one's is to be.
+function tradeDue(trade Count, taken Count) returns bool
+	if __Raw.loadAcquire(trade, offset: tradeTakenOffset) != taken or __Raw.loadAcquire(trade, offset: tradeDeadlineOffset) == 0 then return false
+	let lead = taken mod tradeLeads * tradeLeadNanos
+	return __Raw.wrappingAdd(nanotime(__Raw.threadContext()), right: lead) >= __Raw.loadAcquire(trade, offset: tradeDeadlineOffset)
+end 'tradeDue'
+
+function tradeTaker(context Count) returns Count
+	setThreadIdentity(context)
+	let trade = testThreadArgument(context)
+	var taken = 0 as Count
+	while taken < tradeUnits 'waits'
+		let deadline = __Raw.wrappingAdd(nanotime(context), right: tradeNanos)
+		// The deadline first: the giver reads it once it has read the count.
+		__Raw.storeRelease(trade, offset: tradeDeadlineOffset, value: deadline)
+		__Raw.storeRelease(trade, offset: tradeTakenOffset, value: taken)
+		if greenSemAcquireUntil(__Raw.wrappingAdd(trade, right: tradeSemOffset), deadline: deadline, greenThread: false, reason: semaphoreWaitReason, subject: noParkSubject) 'taken'
+			taken = __Raw.wrappingAdd(taken, right: 1)
+		end 'taken' else if __Raw.loadAcquire(trade, offset: tradeGivenOffset) > taken and __Raw.loadAcquire(trade, offset: tradeGivenAtOffset) < deadline 'late'
+			panic("a wait answered that its deadline passed with a unit there that came in time")
+		end 'late'
+	end 'waits'
+	greenSemRelease(__Raw.wrappingAdd(trade, right: tradeEndedOffset), handoff: false)
+	endTestThread(context)
+	return 0
+end 'tradeTaker'
+
+// testCancelled cancels a waiter before it waits, or once it is parked, and finds it queued still, with its deadline where it has one,
+// until the release that gives it its unit.
+function testCancelled(before bool, deadline Count)
+	let record = testRecord()
+	let address = __Raw.wrappingAdd(record, right: recordSemOffset)
+	let waiter = greenSpawn(__Raw.codeAddress("cancelledWaiter"))
+	greenSetArgument(waiter, index: 0, value: record)
+	greenSetArgument(waiter, index: 1, value: deadline)
+	if before then asyncCancel(waiter)
+	greenReady(waiter)
+	awaitParked(waiter)
+	if not before then asyncCancel(waiter)
+	if not waitsInPark(waiter) or semFirst(semRoot(address), address: address) != __Raw.wrappingAdd(waiter, right: greenSemWaiterOffset) then panic("a cancel ended a wait for a semaphore")
+	if __Raw.loadAcquire(waiter, offset: greenWhenOffset) != deadline then panic("a cancel moved the deadline of a wait for a semaphore")
+	__Raw.storeRelease(record, offset: recordGivenOffset, value: set)
+	greenSemRelease(address, handoff: false)
+	_ = greenAwait(waiter)
+	free(record)
+end 'testCancelled'
+
+function cancelledWaiter(g Count) returns Count
+	let record = greenArgument(g, index: 0)
+	let deadline = greenArgument(g, index: 1)
+	let address = __Raw.wrappingAdd(record, right: recordSemOffset)
+	if deadline == noTimer 'untimed'
+		testAcquire(address)
+	end 'untimed' else 'timed'
+		if not greenSemAcquireUntil(address, deadline: deadline, greenThread: true, reason: semaphoreWaitReason, subject: noParkSubject) then panic("a wait whose deadline is far ended with no unit")
+	end 'timed'
+	if __Raw.loadAcquire(record, offset: recordGivenOffset) != set then panic("a cancelled wait ended before its unit was given")
+	return 0
+end 'cancelledWaiter'
+
+function testWrite(text String)
+	write(standardOutputStream, text: text)
+end 'testWrite'
+
+// unsupported-targets: wasm32-wasi

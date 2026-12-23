@@ -1,0 +1,66 @@
+// eventForget waits parked for the waits on the entry that its eviction ended, as Go's FD.Close waits for the last user of an fd
+// (runtime_Semacquire of csema). The wait to read that the eviction ends is held off its processor by a debugger's hold, so it is still in
+// progress while the close waits, which neither yields nor wakes a thread. A wait to write that comes meanwhile is counted too, ends at
+// once, and does not end the close. The hold is lifted, and the close returns once the wait to read has.
+// model-gap: files
+// with: runtime/watches
+//> the close waits parked
+//> a wait that comes while the close waits ends closed, and the close waits on: true
+//> the evicted wait ended closed, and then the close: true
+
+function main() returns ExitCode
+	let started = greenSpawn(__Raw.codeAddress("testCoordinator"))
+	greenReady(started)
+	_ = greenAwait(started)
+	return 0
+end 'main'
+
+function testCoordinator(g Count) returns Count
+	let scheduler = schedulerOfThread()
+	testHoldsChange(scheduler, clear: everyHold, add: testWatch)
+	let ends = allocUncounted(pipeEndBytes)
+	if eventChildPipe(ends, childWrites: true) != 0 then panic("cannot make a pipe")
+	let reader = endOf(ends, writeEnd: false)
+	let entry = eventRegister(reader, kind: entryKindHandle)
+	if entry == noEntry then panic("cannot register a pipe")
+	let waiter = testGreen(__Raw.codeAddress("testWaits"), argument: entry)
+	awaitParked(waiter)
+	holdGreen(scheduler, g: waiter, held: true)
+	let closer = testGreen(__Raw.codeAddress("testForgets"), argument: entry)
+	awaitGreenHeld(waiter)
+	requireHeldQuietly("the close of an event entry")
+	testWrite("the close waits parked\n")
+	awaitParked(closer)
+	let late = eventWait(entry, mode: eventWrite, deadline: eventNoDeadline) == eventClosed
+	testWrite("a wait that comes while the close waits ends closed, and the close waits on: {late and waitsInPark(closer)}\n")
+	holdGreen(scheduler, g: waiter, held: false)
+	_ = greenAwait(closer)
+	testWrite("the evicted wait ended closed, and then the close: {greenAwait(waiter) == eventClosed}\n")
+	closeSystemHandle(reader)
+	closeSystemHandle(endOf(ends, writeEnd: true))
+	freeUncounted(ends)
+	testHoldsChange(scheduler, clear: everyHold, add: 0)
+	return 0
+end 'testCoordinator'
+
+function testGreen(code Count, argument Count) returns Count
+	let g = greenSpawn(code)
+	greenSetArgument(g, index: 0, value: argument)
+	greenReady(g)
+	return g
+end 'testGreen'
+
+function testWaits(g Count) returns Count
+	return eventWait(greenArgument(g, index: 0), mode: eventRead, deadline: eventNoDeadline)
+end 'testWaits'
+
+function testForgets(g Count) returns Count
+	eventForget(greenArgument(g, index: 0))
+	return 0
+end 'testForgets'
+
+function testWrite(text String)
+	write(standardOutputStream, text: text)
+end 'testWrite'
+
+// unsupported-targets: wasm32-wasi

@@ -5,8 +5,9 @@
 // containerd-shim's subreapers do: it relays the child's id and the errno of its exec (a START record), then the child's status and
 // usage read with WNOWAIT (a STATUS record), which leaves the child a zombie that keeps its id until the program lets the run go
 // by ending its side of the relay, and it reaps every other child at once. Once let go it reaps the child as soon as it has ended
-// and says so (a REAPED record), with whether it has a child left. It exits when the program ends, once it has ended the tree, and
-// once it is let go and has no child left.
+// and says so (a REAPED record), with whether it has a child left. A run that waits for its tree asks to be told once no process
+// of it runs (a CHILDLESS record). It exits when the program ends, once it has ended the tree, and once it is let go and has no
+// child left.
 //
 // WSL's launcher is a program whose code reaches the library's Wsl.serveLaunch, started under WSL by Wsl.maxonRun with the marker's
 // second form, which starts the program named after the launch's token and serves it in place of WSL's Relay. Relay, the parent of
@@ -163,9 +164,13 @@
 
 	// The relay's records, one SEQPACKET message each, from the reaper to the program: START is the child's id and the errno of its exec
 	// (0 once it executed), STATUS the child's wait status, encoded as wait4 encodes it, then the struct rusage that waitid filled,
-	// REAPED whether the reaper has no child left once it has reaped the child, set or unset. The run reads each by its length. The
-	// program sends one record, REAP, a word, which asks the reaper to reap the child whose STATUS the run has read; its close or its
-	// shutdown of its side is the run's release. A traced run's child, before its execve and so before START, sends HELD, its id, and
+	// REAPED whether the reaper has no child left once it has reaped the child, set or unset, and CHILDLESS, whose content says
+	// nothing, that no process of the run's tree runs. The run reads each by its length. The program sends requests, a word each:
+	// REAP (relayAskedReap) asks the reaper to reap the child whose STATUS the run has read, and CHILDLESS (relayAskedChildless)
+	// asks to be told once no child of the reaper runs, the child it holds having ended: at once where none does, after STATUS, and
+	// once for all the requests made before the answer. The program's close or shutdown of its side is the run's release, which
+	// drops a request not yet answered; a CHILDLESS may still be on its way then, so every read of an answer passes it by
+	// (linux_subprocess.maxon: relayAnswer). A traced run's child, before its execve and so before START, sends HELD, its id, and
 	// the program answers it TRACED, the errno of the trace it made of the child, 0 for none (linux_subprocess.maxon: awaitTracer).
 	let relayStartBytes = 16 as Count
 
@@ -175,7 +180,9 @@
 
 	let relayReapedBytes = 8 as Count
 
-	let relayReapBytes = 8 as Count
+	let relayRequestBytes = 8 as Count
+
+	let relayChildlessBytes = 4 as Count
 
 	let relayStatusRusageOffset = 8 as Count
 
@@ -183,14 +190,25 @@
 
 	let relayErrnoOffset = 8 as Count
 
-	// The reaper's poll: the program's pidfd, the relay, the signalfd of SIGCHLD, a struct pollfd each.
+	// The reaper's poll: the program's pidfd, the relay, the signalfd of SIGCHLD and, while a CHILDLESS is asked for, the pidfd of one child
+	// that runs, a struct pollfd each.
 	let reaperPollProgram = 0 as Count
 
 	let reaperPollRelay = 1 as Count
 
 	let reaperPollSignals = 2 as Count
 
-	let reaperPollCount = 3 as Count
+	let reaperPollChild = 3 as Count
+
+	let reaperPollCount = 4 as Count
+
+	// What a listing notes of the children that it leaves (noteUnreaped): how many have ended that no wait gives, and one that runs, 0
+	// for none.
+	let unreapedEndedOffset = 0 as Count
+
+	let unreapedRunningOffset = 8 as Count
+
+	let unreapedBytes = 16 as Count
 
 	let unpolledFd = 0xFFFFFFFFFFFFFFFF as Count
 
@@ -413,13 +431,20 @@
 	// (REAP, sent by the wait that took the status) or is let go, then says REAPED with whether it has a child left, to the REAP and
 	// once to the release: REAPED comes after that count, since a run that read STATUS waits for REAPED at its release, and then for the
 	// reaper's exit where it has none, so that no process of the run remains when its release returns. The reaper stays the subreaper
-	// of the run's tree after a REAP, until the release and its last child's end.
+	// of the run's tree after a REAP, until the release and its last child's end. A CHILDLESS request is answered before a REAPED
+	// of the same wake, so that the read of that REAPED takes it too.
 	//
-	// Each turn lists and reaps the reaper's children once (reapOthers) and then asks whether it is childless, which the kernel says
-	// (noChildLeft) and no listing does: proc_pid_children(5) promises a whole listing only of children that are stopped or frozen,
-	// and a reap between two reads of the file moves the entries the next read goes on from. A listing that reaped and found none
-	// but the pinned child is made again at once, after a look at what else has come, so that children that go on ending and
-	// starting never keep the loop from the program's end or the relay.
+	// Each turn lists and reaps the reaper's children once (reapOthers). REAPED and the reaper's exit wait until the kernel says the
+	// reaper has no child (noChildLeft), so every one is reaped. CHILDLESS asks only that none runs: a child that a tracer outside the
+	// tree holds is a zombie that no wait of the reaper's gives, and whose end sends it no SIGCHLD, until the tracer has waited for
+	// it. The kernel cannot say that of the children, so the listing does, and only one that is taken as whole: proc_pid_children(5)
+	// promises a whole listing only of children that are stopped or frozen, and a reap between two reads of the file moves the
+	// entries the next read goes on from, so it is one that reaped nothing. A process is a zombie only once its own children have
+	// been handed to the reaper, perhaps behind the place a listing has read to, so it is also one that found no more ended than
+	// the listing before it did. While a CHILDLESS is asked for, the loop watches the pidfd of one child that runs, which tells of
+	// the end of a traced one too, and lists again then; where no pidfd can be had, or a listing could not say, it lists again after
+	// a short while. A listing that reaped and left no child that runs is made again at once, after a look at what else has come, so
+	// that children that go on ending and starting never keep the loop from the program's end or the relay.
 	//
 	// The program's end, however it came (a SIGKILL leaves the program no code to run), ends the run's tree before the reaper exits,
 	// by the one end of a Linux tree (belowEnded), whether or not the run was let go: a release leaves the tree to the program's life.
@@ -434,11 +459,17 @@
 		var released = false
 		var reapAsked = false
 		var releaseAnswered = false
+		var childlessAsked = false
 		var pinned = child
 		var relayed = false
 		let atOnce = allocUncounted(linuxTimespecBytes)
 		__Raw.storeWord(atOnce, offset: 0, value: 0)
 		__Raw.storeWord(atOnce, offset: wordBytes, value: 0)
+		let shortly = allocUncounted(linuxTimespecBytes)
+		__Raw.storeWord(shortly, offset: 0, value: 0)
+		__Raw.storeWord(shortly, offset: wordBytes, value: descendantPauseMicros * nanosPerMicro)
+		let unreaped = allocUncounted(unreapedBytes)
+		var endedBefore = 0 as Count
 		while true 'serve'
 			if not relayed and childStatusRelayed(scratch, relay: relay, child: child) then relayed = true
 			if (released or reapAsked) and relayed and pinned != 0 'reap'
@@ -446,16 +477,48 @@
 				pinned = 0
 			end 'reap'
 			var taken = 0 as Count
-			let listed = reapOthers(pinned, takenAddress: __Raw.addressOf(taken))
-			let childless = noChildLeft()
+			__Raw.storeWord(unreaped, offset: unreapedEndedOffset, value: 0)
+			__Raw.storeWord(unreaped, offset: unreapedRunningOffset, value: 0)
+			let listed = reapOthers(pinned, takenAddress: __Raw.addressOf(taken), unreapedAddress: unreaped if childlessAsked else 0)
+			let ended = __Raw.loadWord(unreaped, offset: unreapedEndedOffset)
+			let newlyEnded = ended != endedBefore
+			endedBefore = ended
+			let onlyEnded = listed == __Raw.wrappingAdd(childrenHeld(pinned), right: ended)
+			let childless = pinned == 0 and noChildLeft()
+			// A held child whose STATUS is sent has ended: it is no process of the tree that runs. With it reaped and nothing
+			// ended left, only the kernel's word counts, never an empty listing.
+			let noneRuns = childless or (relayed and taken == 0 and onlyEnded and not newlyEnded and (pinned != 0 or ended != 0))
+			if childlessAsked and noneRuns 'childless'
+				relaySend(relay, record: scratch, length: relayChildlessBytes)
+				childlessAsked = false
+			end 'childless'
 			if reapAsked or (released and pinned == 0 and not releaseAnswered) 'answer'
 				relayReaped(scratch, relay: relay, childless: childless)
 				reapAsked = false
 				releaseAnswered = released
 			end 'answer'
 			if released and pinned == 0 and childless then exitProcess(0)
-			let timeout = atOnce if taken != 0 and listed == childrenHeld(pinned) else noTimeout
+			var timeout = atOnce if taken != 0 and onlyEnded else noTimeout
+			var watch = unpolledFd
+			// Where the held child still runs, its SIGCHLD wakes the loop.
+			if childlessAsked and relayed 'awaited'
+				let running = __Raw.loadWord(unreaped, offset: unreapedRunningOffset)
+				if taken != 0 or newlyEnded 'relist'
+					timeout = atOnce
+				end 'relist' else if running != 0 'runs'
+					let opened = __Raw.syscall2(linuxSysPidfdOpen, arg1: running, arg2: 0)
+					if failed(opened) 'unwatched'
+						timeout = shortly
+					end 'unwatched' else 'watched'
+						watch = opened
+					end 'watched'
+				end 'runs' else 'unsaid'
+					timeout = shortly
+				end 'unsaid'
+			end 'awaited'
+			pollSet(polls, index: reaperPollChild, fd: watch)
 			let ready = __Raw.syscall5(linuxSysPpoll, arg1: polls, arg2: reaperPollCount, arg3: timeout, arg4: 0, arg5: linuxSignalMaskBytes)
+			if watch != unpolledFd then closeFd(watch)
 			if not failed(ready) 'woken'
 				if pollAnswered(polls, index: reaperPollProgram) 'programEnded'
 					_ = belowEnded(osProcessId(), errors: noFd, token: noToken, eachFramed: false)
@@ -465,8 +528,10 @@
 				if pollAnswered(polls, index: reaperPollRelay) 'asked'
 					let asked = relayAsked(relay, buffer: scratch)
 					if asked == relayAskedReap then reapAsked = true
+					if asked == relayAskedChildless then childlessAsked = true
 					if asked == relayAskedRelease 'released'
 						released = true
+						childlessAsked = false
 						pollSet(polls, index: reaperPollRelay, fd: unpolledFd)
 					end 'released'
 				end 'asked'
@@ -504,22 +569,29 @@
 	end 'relayReaped'
 
 	// What a read of the relay found the program asking (relayAsked): nothing yet (a read that a signal interrupted or that found no
-	// record), REAP, or the run's release, which a close or a shutdown for writing of its side is. Either reads as the end here, but a
-	// close with a record of the reaper's still unread on the program's side (the STATUS of a run let go before a wait read it) reads
-	// once as ECONNRESET first.
+	// record), REAP, CHILDLESS, or the run's release, which a close or a shutdown for writing of its side is. Either reads as the
+	// end here, but a close with a record of the reaper's still unread on the program's side (the STATUS of a run let go before a
+	// wait read it, or a CHILDLESS that no wait read) reads once as ECONNRESET first. The word of a request is the answer that the
+	// read gives for it.
 	let relayAskedNothing = 0 as Count
 
 	let relayAskedReap = 1 as Count
 
 	let relayAskedRelease = 2 as Count
 
+	let relayAskedChildless = 3 as Count
+
 	function relayAsked(relay Count, buffer Count) returns Count
 		let got = __Raw.syscall3(linuxSysRead, arg1: relay, arg2: buffer, arg3: relayStatusBytes)
 		if interrupted(got) or (failed(got) and errnoOf(got) == eagain) then return relayAskedNothing
-		if got == relayReapBytes then return relayAskedReap
+		if got == relayRequestBytes 'request'
+			let asked = __Raw.loadWord(buffer, offset: 0)
+			if asked != relayAskedReap and asked != relayAskedChildless then panic("maxon-reaper: the program sent the relay a request of no kind")
+			return asked
+		end 'request'
 		if got == 0 or (failed(got) and errnoOf(got) == linuxEconnreset) then return relayAskedRelease
 		if failed(got) then panic("maxon-reaper: the read of the relay failed")
-		panic("maxon-reaper: the program sent the relay a record that is not REAP")
+		panic("maxon-reaper: the program sent the relay a record that is no request")
 	end 'relayAsked'
 
 	// childStatusRelayed relays STATUS where the child has ended, its status and usage read by waitid with WNOWAIT, which leaves it
@@ -771,7 +843,7 @@
 				endAsProgram(run, status: status)
 			end 'ended'
 			var taken = 0 as Count
-			_ = reapOthers(program, takenAddress: __Raw.addressOf(taken))
+			_ = reapOthers(program, takenAddress: __Raw.addressOf(taken), unreapedAddress: 0)
 			if look == WaitLook.spent 'due'
 				if not dumpAsked and graceMs != noDumpGrace and not failed(signalProcess(program, signal: dumpSignal)) 'dump'
 					dumpAsked = true
@@ -784,7 +856,7 @@
 				bound = eventNoDeadline
 				continue 'serve'
 			end 'due'
-			if not signalAwaited(signals, bound: bound) then continue 'serve'
+			if not readableBy(signals, bound: bound) then continue 'serve'
 			let got = __Raw.syscall3(linuxSysRead, arg1: signals, arg2: info, arg3: linuxSiginfoBytes)
 			if failed(got) and not interrupted(got) then panic("the launcher's signalfd refused a read")
 			let signal = __Raw.loadWord32(info, offset: linuxSignalfdSignoOffset)
@@ -804,12 +876,12 @@
 		return set if childEnded(__Raw.loadWord(pair, offset: lookedFirstOffset), info: __Raw.loadWord(pair, offset: lookedSecondOffset), options: noWaitOptions, usage: noUsage) else unset
 	end 'programLooked'
 
-	// signalAwaited is whether a signal is ready on the launcher's signalfd, waited for until a bound of the monotonic clock, ppoll's,
-	// or for as long as it takes where it has none; a wait that the bound ended has none ready.
-	function signalAwaited(signals Count, bound Count) returns bool
+	// readableBy is whether an fd is ready to be read, waited for on the calling thread itself, ppoll's, until a bound of the monotonic
+	// clock, or for as long as it takes where it has none; a wait that the bound or a signal ended has nothing ready.
+	function readableBy(fd Count, bound Count) returns bool
 		let poll = __Raw.frameBuffer(linuxPollFdBytes)
 		let time = __Raw.frameBuffer(linuxTimespecBytes)
-		pollSet(poll, index: 0, fd: signals)
+		pollSet(poll, index: 0, fd: fd)
 		var timeout = noTimeout
 		if bound != eventNoDeadline 'bounded'
 			let left = leftUntil(bound, now: monotonicNanos())
@@ -819,7 +891,7 @@
 		end 'bounded'
 		let ready = __Raw.syscall5(linuxSysPpoll, arg1: poll, arg2: 1, arg3: timeout, arg4: 0, arg5: linuxSignalMaskBytes)
 		return not failed(ready) and ready > 0
-	end 'signalAwaited'
+	end 'readableBy'
 
 	// deadlineEnded ends the tree below the launcher at its program's deadline, the program among them, and then, given a token, frames
 	// the deadline (launchDeadlineReport) on the error stream of errors after the line of an end that was not complete: the processes
@@ -915,9 +987,10 @@
 	end 'noChildLeft'
 
 	// reapOthers lists the reaper's children once, reaps each that has ended but the pinned one, by its id (P_PID, never P_ALL, which
-	// would answer the pinned zombie for ever), adding it to the word at an address, and gives how many are left, the pinned one
-	// included. A listing that could not be read has one more child than the reaper keeps.
-	function reapOthers(pinned Count, takenAddress Count) returns Count
+	// would answer the pinned zombie for ever), adding it to the word at takenAddress, and gives how many are left, the pinned one
+	// included. A listing that could not be read has one more child than the reaper keeps. What it leaves but the pinned one is noted
+	// at unreapedAddress, unless that is 0 (noteUnreaped).
+	function reapOthers(pinned Count, takenAddress Count, unreapedAddress Count) returns Count
 		let fd = openPath(childrenPath, flags: linuxOpenReadOnly, mode: 0)
 		if failed(fd) then return __Raw.wrappingAdd(childrenHeld(pinned), right: 1)
 		let text = allocUncounted(childrenFileBytes)
@@ -934,25 +1007,42 @@
 					if isDigit(byte) 'digit'
 						child = decimalStep(child, digit: byte)
 					end 'digit' else if child != 0 'id'
-						left = __Raw.wrappingAdd(left, right: childLeft(child, pinned: pinned, takenAddress: takenAddress))
+						left = __Raw.wrappingAdd(left, right: childLeft(child, pinned: pinned, takenAddress: takenAddress, unreapedAddress: unreapedAddress))
 						child = 0
 					end 'id'
 				end 'bytes'
 			end 'read'
 		end 'reads'
-		if child != 0 then left = __Raw.wrappingAdd(left, right: childLeft(child, pinned: pinned, takenAddress: takenAddress))
+		if child != 0 then left = __Raw.wrappingAdd(left, right: childLeft(child, pinned: pinned, takenAddress: takenAddress, unreapedAddress: unreapedAddress))
 		freeUncounted(text)
 		closeFd(fd)
 		return left
 	end 'reapOthers'
 
-	// childLeft reaps a listed child that has ended, unless it is the pinned one, adding it to the word at an address, and gives how
+	// childLeft reaps a listed child that has ended, unless it is the pinned one, adding it to the word at takenAddress, and gives how
 	// many it leaves: 1, or 0 once reaped.
-	function childLeft(child Count, pinned Count, takenAddress Count) returns Count
-		if child == pinned or not reaped(child, options: waitNoHang) then return 1
-		__Raw.storeWord(takenAddress, offset: 0, value: __Raw.wrappingAdd(__Raw.loadWord(takenAddress, offset: 0), right: 1))
-		return 0
+	function childLeft(child Count, pinned Count, takenAddress Count, unreapedAddress Count) returns Count
+		if child == pinned then return 1
+		if reaped(child, options: waitNoHang) 'taken'
+			__Raw.storeWord(takenAddress, offset: 0, value: __Raw.wrappingAdd(__Raw.loadWord(takenAddress, offset: 0), right: 1))
+			return 0
+		end 'taken'
+		if unreapedAddress != 0 then noteUnreaped(child, unreapedAddress: unreapedAddress)
+		return 1
 	end 'childLeft'
+
+	// noteUnreaped notes at unreapedAddress a child that no wait gave: one whose stat says it has ended, which a tracer outside the
+	// tree holds, is counted, and any other runs.
+	function noteUnreaped(child Count, unreapedAddress Count)
+		let scratch = allocUncounted(statScratchBytes)
+		let read = statRead(child, scratch: scratch)
+		if statShowsEnded(fieldAt(scratch, offset: detailsStatBytes), read: read) 'ended'
+			__Raw.storeWord(unreapedAddress, offset: unreapedEndedOffset, value: __Raw.wrappingAdd(__Raw.loadWord(unreapedAddress, offset: unreapedEndedOffset), right: 1))
+		end 'ended' else 'runs'
+			__Raw.storeWord(unreapedAddress, offset: unreapedRunningOffset, value: child)
+		end 'runs'
+		freeUncounted(scratch)
+	end 'noteUnreaped'
 
 	// reaped waits for a child of the reaper by its id with wait4's options, and says whether it took it: raw, since the runtime's
 	// waits note a reaped child in the scheduler's tracking, which the reaper has not.

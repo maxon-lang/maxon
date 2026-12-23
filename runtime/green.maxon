@@ -2,7 +2,7 @@
 // stack while it does not run, and a stack from a pool, taken when it first runs and given back when it finishes, so a
 // green thread that is made and queued holds no stack. A thread runs one by switching from its scheduler's stack onto the
 // green thread's (execute), and the green thread comes back by switching to its thread's scheduler with what it asks of
-// it (the context's intent): to park it, to requeue it (a yield, or a preemption), to take it off a processor it lost in a
+// it (the context's intent): to park it, to requeue it (a yield, a preemption, or a goyield), to take it off a processor it lost in a
 // blocking call, or to finish it. The scheduler does that on its own stack, once the green thread's registers are saved,
 // so a green thread is never queued or readied while it still runs on its stack, as Go's mcall has it.
 //
@@ -47,6 +47,8 @@ let intentPreempted = 3 as Count
 let intentFinish = 4 as Count
 
 let intentNoProc = 5 as Count
+
+let intentGoyield = 6 as Count
 
 // A processor keeps up to freeGreensKept free green threads' records and freeStacksKept free stacks, and sends half of
 // them to the scheduler's lists when it has more, as Go's gfput does. A green thread's record is kept for good, as Go keeps
@@ -190,6 +192,13 @@ function greenYield()
 	if root != noGreen and strandYield(context, root: root, g: g) then return
 	switchToScheduler(context, intent: intentYield)
 end 'greenYield'
+
+// goyield is Go's goyield: the running green thread goes to the tail of its own processor's run queue, so one that it has just readied,
+// in runnext, runs first. It keeps its strand, which greenYield gives to a member that waits: it yields within a call of the runtime's
+// that the program's code does not see as a wait, so no other member may run meanwhile.
+function goyield(context Count)
+	switchToScheduler(context, intent: intentGoyield)
+end 'goyield'
 
 // greenAwait waits for a green thread that greenSpawn made to finish, gives back the word its code gave back, and frees
 // its record. The finish exchanges greenFinished into the waiter after it stored the result, so either the waiter is
@@ -345,6 +354,21 @@ end 'greenTake'
 function ready(context Count, g Count)
 	if queueReady(context, g: g) then wakeProc(__Raw.loadWord(context, offset: contextSchedulerOffset))
 end 'ready'
+
+// readyUnowned is ready by a thread that holds no processor: the green thread goes on the global run queue, as what the monitor's take
+// of events readies does (injectGreenList), and it says whether it queued it. The thread counts as one that runs until it has (Go's
+// incidlelocked round injectglist), since it may be none that the scheduler counts, which would find a deadlock between the two.
+function readyUnowned(scheduler Count, g Count) returns bool
+	decidleLocked(scheduler)
+	let queued = markReady(g)
+	if queued 'queue'
+		setEntryLink(g, next: noGreen)
+		lock(scheduler, offset: schedLockOffset)
+		injectGreenList(scheduler, proc: noProc, list: g)
+	end 'queue'
+	incidleLocked(scheduler)
+	return queued
+end 'readyUnowned'
 
 // queueReady is ready but for the wake: it queues a parked or new green thread on runnext of the running thread's
 // processor, and says whether it did. mainRun readies main's green thread with it alone, as Go's newproc wakes no thread
@@ -587,7 +611,12 @@ function execute(context Count, entry Count, inherit bool)
 		end 'yield' else if intent == intentPreempted 'preempted'
 			schedTrace(traceGoPreempt, subject: g)
 			requeue(thread, g: g)
-		end 'preempted' else if intent == intentNoProc 'noProc'
+		end 'preempted' else if intent == intentGoyield 'goyield'
+			// Go's goyield_m, which traces it as a preemption and wakes no thread: this one looks for work at once.
+			schedTrace(traceGoPreempt, subject: g)
+			runnableAgain(g)
+			runqPut(held, g: g, next: false)
+		end 'goyield' else if intent == intentNoProc 'noProc'
 			schedTrace(traceGoSysBlock, subject: g)
 			let idle = idleProcOrQueued(scheduler, g: g)
 			lostWakeHold(scheduler, mark: testRequeueDone, waitFor: 0)

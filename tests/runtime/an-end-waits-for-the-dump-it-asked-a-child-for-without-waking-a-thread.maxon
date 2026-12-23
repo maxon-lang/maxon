@@ -1,0 +1,50 @@
+// An end of a child's tree that has asked the child for its dump parks on the child's exit for the dump's grace (askedForDump): it
+// wakes no thread while the child runs on, ends the tree once the grace has passed, and goes on at once where the child ends by the
+// ask. The first child ignores the signal of the ask, and says so before it is ended; the second ends by it, under a grace far
+// longer than the watchdog.
+// with: runtime/members
+// with: runtime/runs
+// with: runtime/wakes
+// with: runtime/watches
+// unsupported-targets: x64-windows, wasm32-wasi
+// model-gap: files
+//> while the grace ran, the end woke few threads: true
+//> the end after the grace was complete: true
+//> the end of a child that ended at the ask was complete: true
+
+let heldGraceMs = 1000 as Count
+
+let longGraceMs = 60000 as Count
+
+function main() returns ExitCode
+	if servedAsMember() then return 0
+	let scheduler = schedulerOfThread()
+	testHoldsChange(scheduler, clear: everyHold, add: testWatch)
+	graceHeld()
+	endedAtTheAsk()
+	testHoldsChange(scheduler, clear: everyHold, add: 0)
+	return 0
+end 'main'
+
+function graceHeld()
+	let handle = deafRunStarted(heldGraceMs)
+	let ending = partyStarted(__Raw.codeAddress("subprocessEndTree"), argument: handle, cancelled: false)
+	say("while the grace ran, the end woke few threads: {heldQuietly()}\n")
+	say("the end after the grace was complete: {partyAnswered(ending, step: "the end after the grace") == 0}\n")
+	subprocessReleaseHandle(handle)
+end 'graceHeld'
+
+function endedAtTheAsk()
+	let argv = bytesNew()
+	token(argv, text: "sleep")
+	token(argv, text: "600")
+	let handle = runStarted(argv, argc: 2, output: spawnOutputDiscard, flags: 0)
+	subprocessDumpGrace(handle, ms: longGraceMs)
+	let ending = partyStarted(__Raw.codeAddress("subprocessEndTree"), argument: handle, cancelled: false)
+	say("the end of a child that ended at the ask was complete: {partyAnswered(ending, step: "the end of a child that ended at the ask") == 0}\n")
+	subprocessReleaseHandle(handle)
+end 'endedAtTheAsk'
+
+function say(text String)
+	write(standardOutputStream, text: text)
+end 'say'

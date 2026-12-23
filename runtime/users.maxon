@@ -1,0 +1,53 @@
+// The users of a record that its owner gives up while they may still be at it, Go's fdMutex (internal/poll/fd_mutex.go) with its
+// references alone: a word of the record counts the users, and the mark of its close is in the same word, so of all the drops exactly
+// one brings a closing word to no users. That one gives the unit of the record's semaphore (Go's csema), and the closer always takes
+// it (FD.Close), also where it found no user: the unit, and not the count, says that the last user has touched the record for the
+// last time. A closer that looked at the count instead would free the record, or give it to another owner, while that user's release
+// is still to come.
+
+// usersClosing is the mark of the close, above any count of users.
+let usersClosing = 0x100000000 as Count
+
+let usersMask = (usersClosing - 1) as Count
+
+// usersCount is how many users a word counts.
+function usersCount(record Count, users Count) returns Count
+	return __Raw.atomicAdd(record, offset: users, value: 0) and usersMask
+end 'usersCount'
+
+// usersEntered counts one more user, and says whether it did: not once a close has seen the last one off, after which the record is
+// another's. Go's incref refuses one as soon as the close begins. Here one is counted for as long as the close waits, since a wait
+// on Windows follows an operation under way, which it must cancel before the closer gives the entry back (eventWait).
+function usersEntered(record Count, users Count) returns bool
+	return countedUnless(record, offset: users, over: usersClosing)
+end 'usersEntered'
+
+// countedUnless adds one to a count of a record's unless the word holds over, after which no hold is taken any more, and says whether it
+// did.
+function countedUnless(record Count, offset Count, over Count) returns bool
+	var seen = __Raw.loadAcquire(record, offset: offset)
+	while seen != over 'count'
+		let found = __Raw.compareExchange(record, offset: offset, expected: seen, desired: __Raw.wrappingAdd(seen, right: 1))
+		if found == seen then return true
+		seen = found
+	end 'count'
+	return false
+end 'countedUnless'
+
+// usersLeft is Go's decref: a user is done with the record, which it touches no more. It runs on a thread that may ready a green
+// thread (greenSemRelease).
+function usersLeft(record Count, users Count, sem Count)
+	let before = __Raw.atomicAdd(record, offset: users, value: stepDown)
+	if (before and usersMask) == 0 then panic("runtime: a record has more users done with it than it had")
+	if before == usersClosing + 1 then greenSemRelease(__Raw.wrappingAdd(record, right: sem), handoff: false)
+end 'usersLeft'
+
+// usersClosed is what Go's FD.Close does with its fdMutex (increfAndClose, decref, then the wait for csema): it marks the record as
+// closing and waits, parked, until no user is at it. The closer counts as a user meanwhile, so that the drop that ends the close is
+// one drop, its own where there is no other. The word keeps the mark until the record's next owner clears it.
+function usersClosed(record Count, users Count, sem Count)
+	let before = __Raw.atomicAdd(record, offset: users, value: usersClosing + 1)
+	if before >= usersClosing then panic("runtime: a record is closed twice")
+	usersLeft(record, users: users, sem: sem)
+	greenSemAcquire(__Raw.wrappingAdd(record, right: sem), lifo: false, greenThread: true, reason: semaphoreWaitReason, subject: record)
+end 'usersClosed'

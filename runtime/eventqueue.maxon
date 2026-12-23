@@ -83,6 +83,10 @@ let eventClaimedByClose = 3 as Count
 
 let eventClaimedByCancel = 4 as Count
 
+// The mark beside the address of a state word in a green thread's greenEventOffset, in the address's lowest bit, of a wait that
+// no cancel ends (eventWaitUncancelled).
+let eventKeptFromCancel = 1 as Count
+
 // The statuses of a wait.
 let eventReady = 0 as Count
 
@@ -120,7 +124,8 @@ let entryKindProcess = 3 as Count
 // An open process's exit's entry. On Windows its readiness is the completion of a wait packet, and the entry has the free list of a
 // process's (freeListOf): a packet that the system has signalled and not yet delivered may arrive after the entry is free. On macOS it
 // is a kqueue's descriptor that holds the read filter alone (macos_green.maxon), which its unregister must know to take off that
-// filter and no other. On Linux it is a duplicate of the process's pidfd, which the event queue reports as a handle's.
+// filter and no other. On Linux it is a duplicate of the process's pidfd, or, for a wait for a run's tree (treeAwaited), of the
+// relay of the run's reaper, which the event queue reports as a handle's either way.
 let entryKindExit = 5 as Count
 
 let nanosPerMilli = 1000000 as Count
@@ -142,13 +147,11 @@ function eventRegister(handle Count, kind Count) returns Count
 	#endif
 end 'eventRegister'
 
-// eventForget evicts a handle's entry that other green threads may be waiting on, waits until no wait on it is in progress,
-// and releases it (eventRelease). The handle is the caller's to close after.
+// eventForget evicts a handle's entry that other green threads may be waiting on, waits parked until no wait on it is in progress
+// (usersClosed), and releases it (eventRelease). The handle is the caller's to close after.
 function eventForget(entry Count)
 	eventEvict(entry)
-	while __Raw.atomicAdd(entry, offset: entryWaitingOffset, value: 0) != 0 'waits'
-		greenYield()
-	end 'waits'
+	usersClosed(entry, users: entryWaitingOffset, sem: entryCloseSemOffset)
 	eventRelease(entry)
 end 'eventForget'
 
@@ -157,7 +160,7 @@ end 'eventForget'
 // close after.
 function eventRelease(entry Count)
 	#if os(Windows) or os(Linux) or os(macOS)
-		if __Raw.atomicAdd(entry, offset: entryWaitingOffset, value: 0) != 0 'waiting'
+		if usersCount(entry, users: entryWaitingOffset) != 0 'waiting'
 			panic("runtime: an event entry is released while a wait on it is in progress")
 		end 'waiting'
 		let scheduler = schedulerOf(__Raw.threadContext())
@@ -242,7 +245,8 @@ end 'eventProcessFree'
 // or exitGone where the host refuses to watch a process that has begun to end (macOS). The process is named as the host holds it for
 // this: its handle on Windows, its pidfd on Linux (which the entry duplicates), its pid on macOS, which the caller has asked the host
 // about after the entry was made, so that a pid that was taken by another process meanwhile is seen. eventExitFree gives the entry
-// back, once no wait on it is in progress.
+// back, once no wait on it is in progress. A wait for a Linux run's tree (treeAwaited) gives the relay of the run's reaper in the
+// place of a pidfd: its event says that the reaper has sent something or ended, and no process's end.
 function eventExitNew(process Count) returns Count
 	#if os(Windows) or os(Linux) or os(macOS)
 		return exitWatchNew(schedulerOf(__Raw.threadContext()), process: process)
@@ -458,12 +462,26 @@ end 'eventProcessOrphan'
 // eventWait parks the running green thread until an event of a mode of the entry, its deadline (eventNoDeadline for
 // none), its eviction or its coroutine's cancel, and gives which.
 function eventWait(entry Count, mode Count, deadline Count) returns Count
+	return eventWaited(entry, mode: mode, deadline: deadline, cancels: true)
+end 'eventWait'
+
+// eventWaitUncancelled is eventWait that no cancel ends, as greenPause is a greenSleep that a cancelled coroutine makes all the
+// same: such a coroutine parks as any green thread does, one that is cancelled while it is parked is not woken, and its next
+// eventWait ends at once. It is for a wait that a cancelled coroutine must still make, such as that of an end of a tree. Go's
+// netpollblock (netpoll.go) waits for an event, a deadline or a close and knows of no context, and a context's cancel does not end
+// os.Process.Wait.
+function eventWaitUncancelled(entry Count, mode Count, deadline Count) returns Count
+	return eventWaited(entry, mode: mode, deadline: deadline, cancels: false)
+end 'eventWaitUncancelled'
+
+// eventWaited is eventWait, ended by a cancel where cancels.
+function eventWaited(entry Count, mode Count, deadline Count, cancels bool) returns Count
 	let context = __Raw.threadContext()
 	let g = greenCurrent()
 	let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
-	_ = __Raw.atomicAdd(entry, offset: entryWaitingOffset, value: 1)
+	if not usersEntered(entry, users: entryWaitingOffset) then return eventClosed
 	_ = __Raw.atomicAdd(scheduler, offset: schedEventWaitersOffset, value: 1)
-	var status = eventWaitOnce(scheduler, g: g, entry: entry, mode: mode, deadline: deadline, ending: true)
+	var status = eventWaitOnce(scheduler, g: g, entry: entry, mode: mode, deadline: deadline, closes: true, cancels: cancels)
 	#if os(Windows)
 		if status != eventReady and __Raw.loadWord(entry, offset: entryKindOffset) == entryKindHandle 'pending'
 			status = cancelPending(scheduler, g: g, entry: entry, mode: mode, status: status)
@@ -473,20 +491,18 @@ function eventWait(entry Count, mode Count, deadline Count) returns Count
 		end 'unwanted'
 	#endif
 	eventWaiterDone(scheduler)
-	_ = __Raw.atomicAdd(entry, offset: entryWaitingOffset, value: stepDown)
+	usersLeft(entry, users: entryWaitingOffset, sem: entryCloseSemOffset)
 	return status
-end 'eventWait'
+end 'eventWaited'
 
-// eventWaitOnce is one wait of eventWait: an event already kept is taken at once; otherwise the green thread is the state
-// word's, with a timer for its deadline, until an event readies it or a claim of its wake does. Where ending, an
-// eviction and a cancel end it too, as they do before it parks; the wait for a cancelled operation's completion is not
-// ended so.
-function eventWaitOnce(scheduler Count, g Count, entry Count, mode Count, deadline Count, ending bool) returns Count
+// eventWaitOnce is one wait of eventWaited: an event already kept is taken at once; otherwise the green thread is the state
+// word's, with a timer for its deadline, until an event readies it or a claim of its wake does. Where closes, an eviction
+// ends it too, and where cancels a cancel does, as each does before it parks; the wait for a cancelled operation's
+// completion is ended by neither.
+function eventWaitOnce(scheduler Count, g Count, entry Count, mode Count, deadline Count, closes bool, cancels bool) returns Count
 	var context = __Raw.threadContext()
-	if ending 'early'
-		if __Raw.loadAcquire(entry, offset: entryClosingOffset) == set then return eventClosed
-		if isCancelled(g) then return eventCancelled
-	end 'early'
+	if closes and __Raw.loadAcquire(entry, offset: entryClosingOffset) == set then return eventClosed
+	if cancels and isCancelled(g) then return eventCancelled
 	// Go's netpollcheckerr: after a closing and a deadline that has passed, before any event is taken; only a read fails, a write's
 	// call gives the more specific error.
 	if mode == eventRead and __Raw.loadAcquire(entry, offset: entryEventErrOffset) == set 'errored'
@@ -501,11 +517,13 @@ function eventWaitOnce(scheduler Count, g Count, entry Count, mode Count, deadli
 	end 'kept'
 	if deadline != eventNoDeadline and deadline <= nanotime(context) then return eventExpired
 	#if os(Windows)
-		if ending and __Raw.loadWord(entry, offset: entryKindOffset) == entryKindSocket and not pollWant(entry, mode: mode) 'unpolled'
+		if closes and __Raw.loadWord(entry, offset: entryKindOffset) == entryKindSocket and not pollWant(entry, mode: mode) 'unpolled'
 			return eventClosed
 		end 'unpolled'
 	#endif
-	_ = __Raw.atomicExchange(g, offset: greenEventOffset, value: __Raw.wrappingAdd(entry, right: mode))
+	// The mark is published with the state word's address, before the timer is armed, which a cancel reads both of.
+	let kept = 0 if cancels else eventKeptFromCancel
+	_ = __Raw.atomicExchange(g, offset: greenEventOffset, value: __Raw.wrappingAdd(__Raw.wrappingAdd(entry, right: mode), right: kept))
 	if deadline != eventNoDeadline then _ = greenTimerArm(context, g: g, due: deadline, checkCancel: false)
 	if __Raw.compareExchange(entry, offset: mode, expected: eventNobody, desired: g) == eventNobody 'wait'
 		if testHeld(scheduler, bits: testHoldPublishedWaiter) 'held'
@@ -515,9 +533,9 @@ function eventWaitOnce(scheduler Count, g Count, entry Count, mode Count, deadli
 		// An eviction, a cancel or a deadline that came before the state word was the green thread's found no waiter to
 		// ready, and is seen now: the green thread claims its own wake, or parks for the ready of the claim that came first.
 		var claim = eventNobody
-		if ending and __Raw.loadAcquire(entry, offset: entryClosingOffset) == set 'closed'
+		if closes and __Raw.loadAcquire(entry, offset: entryClosingOffset) == set 'closed'
 			claim = eventClaimedByClose
-		end 'closed' else if ending and isCancelled(g) 'cancelled'
+		end 'closed' else if cancels and isCancelled(g) 'cancelled'
 			claim = eventClaimedByCancel
 		end 'cancelled' else if deadline != eventNoDeadline and deadline <= nanotime(context) 'expired'
 			claim = eventClaimedByDeadline
@@ -543,11 +561,16 @@ function eventWaitOnce(scheduler Count, g Count, entry Count, mode Count, deadli
 	// An event that came is in the word whatever claimed the wake before or after it (it replaces the claim), and a wait that took
 	// it reports it, cancelled or not: a cancel that came after the event must not turn its completion into a cancel, which
 	// no completion would follow.
-	if state == eventQueued then return eventTaken(entry, mode: mode, g: g, ending: ending)
-	if ending and isCancelled(g) then return eventCancelled
+	if state == eventQueued then return eventTaken(entry, mode: mode, g: g, cancels: cancels)
+	if cancels and isCancelled(g) then return eventCancelled
 	if state == eventClaimedByDeadline then return eventExpired
 	if state == eventClaimedByClose then return eventClosed
-	if state == eventClaimedByCancel then return eventCancelled
+	if state == eventClaimedByCancel 'claimed'
+		if cancels then return eventCancelled
+		// A cancel that read the word of an earlier wait of this green thread's in the same state word claimed this one's wake: no
+		// event came, and the wait goes on.
+		return eventWaitOnce(scheduler, g: g, entry: entry, mode: mode, deadline: deadline, closes: closes, cancels: false)
+	end 'claimed'
 	return eventReady
 end 'eventWaitOnce'
 
@@ -577,14 +600,14 @@ end 'heldUntilDelivered'
 // completion is owed. Where it is an edge (Linux, macOS, and a socket, user event or process on Windows) a cancelled wait does not
 // make the call the edge says may succeed, so the edge it took is put back for the next wait, as the call it would have made
 // has not been made: a wait takes it at once and its caller makes the call.
-function eventTaken(entry Count, mode Count, g Count, ending bool) returns Count
+function eventTaken(entry Count, mode Count, g Count, cancels bool) returns Count
 	#if os(Windows)
 		if __Raw.loadWord(entry, offset: entryKindOffset) == entryKindHandle 'completion'
 			completionTaken(entry, mode: mode)
 			return eventReady
 		end 'completion'
 	#endif
-	if ending and isCancelled(g) 'cancelled'
+	if cancels and isCancelled(g) 'cancelled'
 		_ = __Raw.compareExchange(entry, offset: mode, expected: eventNobody, desired: eventQueued)
 		return eventCancelled
 	end 'cancelled'
@@ -604,10 +627,17 @@ end 'parkOnEvent'
 // Its state word's address is read plainly: a waiter with a deadline writes it before its timer is pushed and clears it
 // after its timer is cleared, both under its timer lock (greenTimerArm, greenTimerClear).
 function claimEventWake(g Count, claim Count) returns bool
-	let slot = __Raw.loadWord(g, offset: greenEventOffset)
-	if slot == 0 then return true
+	let published = __Raw.loadWord(g, offset: greenEventOffset)
+	if published == 0 then return true
+	let slot = __Raw.wrappingSub(published, right: published and eventKeptFromCancel)
 	return __Raw.compareExchange(slot, offset: 0, expected: g, desired: claim) == g
 end 'claimEventWake'
+
+// waitsThroughCancel is whether g waits on an event entry in a wait that no cancel ends (eventWaitUncancelled), whose deadline a
+// cancel leaves as it is (expireSleep). The caller holds g's timer lock, so a wait whose timer it finds armed is marked already.
+function waitsThroughCancel(g Count) returns bool
+	return (__Raw.loadAcquire(g, offset: greenEventOffset) and eventKeptFromCancel) != 0
+end 'waitsThroughCancel'
 
 // claimWaiter readies the green thread that waits in a state word, once the claim of its wake is in it.
 function claimWaiter(context Count, slot Count, claim Count)
@@ -619,7 +649,7 @@ end 'claimWaiter'
 // cancelEventWait ends the wait of a cancelled coroutine on an event entry, if it waits on one (asyncCancel).
 function cancelEventWait(context Count, g Count)
 	let slot = __Raw.atomicAdd(g, offset: greenEventOffset, value: 0)
-	if slot == 0 then return
+	if slot == 0 or (slot and eventKeptFromCancel) != 0 then return
 	if __Raw.compareExchange(slot, offset: 0, expected: g, desired: eventClaimedByCancel) == g then ready(context, g: g)
 end 'cancelEventWait'
 
@@ -1462,9 +1492,9 @@ end 'tookBreak'
 		let overlapped = overlappedOf(entry, mode: mode)
 		_ = __Raw.atomicAdd(scheduler, offset: schedOwedOffset, value: 1)
 		_ = __Raw.callImport2("CancelIoEx", arg1: __Raw.loadWord(entry, offset: entryHandleOffset), arg2: overlapped)
-		var completed = eventWaitOnce(scheduler, g: g, entry: entry, mode: mode, deadline: eventNoDeadline, ending: false)
+		var completed = eventWaitOnce(scheduler, g: g, entry: entry, mode: mode, deadline: eventNoDeadline, closes: false, cancels: false)
 		while completed != eventReady 'completion'
-			completed = eventWaitOnce(scheduler, g: g, entry: entry, mode: mode, deadline: eventNoDeadline, ending: false)
+			completed = eventWaitOnce(scheduler, g: g, entry: entry, mode: mode, deadline: eventNoDeadline, closes: false, cancels: false)
 		end 'completion'
 		_ = __Raw.atomicAdd(scheduler, offset: schedOwedOffset, value: stepDown)
 		if dword(__Raw.loadWord(overlapped, offset: 0)) == statusCancelled then return status

@@ -26,31 +26,29 @@
 
 #if os(Windows) or os(Linux) or os(macOS)
 	// The hub's words of the runtime's own, after those the handler reads (interruptPendingOffset to interruptWatchedOffset): the
-	// lock, the list of the watches, the hub's green thread (0 while none runs), whether the last cancel is ending it, the pipe's read
-	// end (macOS), whether the console's control handler is installed (Windows), a scratch record that a watch builds an action in under
-	// the lock, the buffer the hub's green thread drains the pipe into without it, the set of the signals whose handler is kept installed
-	// with no watch (actionGivenBack), the count of the watches of each signal, and the action found at each signal's first watch.
+	// lock, the list of the watches, the hub's green thread (0 while none runs), the pipe's read end (macOS), whether the console's
+	// control handler is installed (Windows), a scratch record that a watch builds an action in under the lock, the buffer the hub's
+	// green thread drains the pipe into without it, the set of the signals whose handler is kept installed with no watch
+	// (actionGivenBack), the count of the watches of each signal, and the action found at each signal's first watch.
 	let hubLockOffset = 280 as Count
 
 	let hubWatchesOffset = 288 as Count
 
 	let hubGreenOffset = 296 as Count
 
-	let hubEndingOffset = 304 as Count
+	let hubReaderOffset = 304 as Count
 
-	let hubReaderOffset = 312 as Count
+	let hubConsoleOffset = 312 as Count
 
-	let hubConsoleOffset = 320 as Count
-
-	let hubScratchOffset = 328 as Count
+	let hubScratchOffset = 320 as Count
 
 	let hubScratchBytes = 64 as Count
 
-	let hubDrainOffset = 392 as Count
+	let hubDrainOffset = 384 as Count
 
 	let hubDrainBytes = 64 as Count
 
-	let hubKeptOffset = 456 as Count
+	let hubKeptOffset = 448 as Count
 
 	let hubCountsOffset = 512 as Count
 
@@ -61,10 +59,8 @@
 
 	let hubBytes = 1792 as Count
 
-	// What the scheduler's word of the hub holds before the first watch has made it, and while it does.
+	// hubNone is what the scheduler's word of the hub holds until the first watch has made it.
 	let hubNone = 0 as Count
-
-	let hubMaking = 1 as Count
 
 	// A watch: its link on the hub's list, its set, its pending set, its event entry, the record it is armed with or whose message is
 	// posted and not started (or 0), which of the two that record is, and its holds.
@@ -147,20 +143,14 @@
 		return handler
 	end 'interruptHandlerAddress'
 
-	// hubMade is the hub, which the first caller makes.
-	function hubMade() returns Count
-		let scheduler = schedulerOf(__Raw.threadContext())
-		while true 'made'
-			let hub = __Raw.loadAcquire(scheduler, offset: schedInterruptsOffset)
-			if hub > hubMaking then return hub
-			if hub == hubNone and __Raw.compareExchange(scheduler, offset: schedInterruptsOffset, expected: hubNone, desired: hubMaking) == hubNone 'make'
-				let made = hubMake()
-				__Raw.storeRelease(scheduler, offset: schedInterruptsOffset, value: made)
-				return made
-			end 'make'
-			greenYield()
-		end 'made'
-		panic("hubMade's loop left without a return")
+	// hubMade is the hub, which the first watch makes, Go's sync.Once (doSlow) under the interrupts' mutex, which the caller holds. The
+	// handler and a thread that starts look at the word with no lock, so it holds the hub only once all of it is made.
+	function hubMade(scheduler Count) returns Count
+		let hub = __Raw.loadWord(scheduler, offset: schedInterruptsOffset)
+		if hub != hubNone then return hub
+		let made = hubMake()
+		__Raw.storeRelease(scheduler, offset: schedInterruptsOffset, value: made)
+		return made
 	end 'hubMade'
 
 	// hubMake makes the hub's record and its entry with what the handler wakes it by.
@@ -193,28 +183,25 @@
 		let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
 		if scheduler == noScheduler then return 0
 		let hub = __Raw.loadAcquire(scheduler, offset: schedInterruptsOffset)
-		if hub <= hubMaking then return 0
+		if hub == hubNone then return 0
 		return __Raw.loadAcquire(hub, offset: interruptWatchedOffset)
 	end 'interruptsWatched'
 
 	// osInterruptWatch watches the signals of a set, armed with a posted record or 0, and gives the word of the watch; where the host
-	// refuses an action it gives interruptRefused, with nothing armed and the record dropped.
+	// refuses an action it gives interruptRefused, with nothing armed and the record dropped. It holds the interrupts' mutex, so it waits
+	// parked for a last cancel to end the hub's green thread, which a new one may not wait beside on the hub's entry.
 	function osInterruptWatch(mask Count, record Count) returns Count
 		requireWatchable(mask)
 		_ = interruptHandlerAddress()
-		let hub = hubMade()
+		let scheduler = schedulerOf(__Raw.threadContext())
+		mutexLock(scheduler, offset: schedInterruptsLockOffset)
+		let hub = hubMade(scheduler)
 		let watch = allocUncounted(sigWatchBytes)
 		__Raw.storeWord(watch, offset: sigWatchMaskOffset, value: mask)
 		__Raw.storeWord(watch, offset: sigWatchEntryOffset, value: eventUserNew())
 		__Raw.storeWord(watch, offset: sigWatchHoldsOffset, value: 1)
 		let listed = record != 0 and recordListed(watch, record: record)
 		lock(hub, offset: hubLockOffset)
-		while __Raw.loadWord(hub, offset: hubEndingOffset) == set 'ending'
-			// The last cancel is ending the hub's green thread, which a new one may not wait beside on the hub's entry.
-			unlock(hub, offset: hubLockOffset)
-			greenYield()
-			lock(hub, offset: hubLockOffset)
-		end 'ending'
 		if not actionsTaken(hub, mask: mask) 'refused'
 			var dropped = 0 as Count
 			if listed 'drop'
@@ -224,6 +211,7 @@
 			end 'drop'
 			let last = sigWatchLetGo(watch)
 			unlock(hub, offset: hubLockOffset)
+			mutexUnlock(scheduler, offset: schedInterruptsLockOffset)
 			if dropped != 0 then postedQueue(dropped)
 			eventUserFree(__Raw.loadWord(watch, offset: sigWatchEntryOffset))
 			if last then freeUncounted(watch)
@@ -242,6 +230,7 @@
 			greenReady(g)
 		end 'start'
 		unlock(hub, offset: hubLockOffset)
+		mutexUnlock(scheduler, offset: schedInterruptsLockOffset)
 		return watch
 	end 'osInterruptWatch'
 
@@ -549,11 +538,15 @@
 
 	// osInterruptCancel ends a watch, Go's Stop: it is off the hub's list before this returns, so nothing is given to it or posted by it
 	// after; its record is dropped; the last watch of a signal gives it its action back (actionsGivenBack); and the last watch ends the
-	// hub's green thread, which this awaits, so that a program that watches nothing more is held to the deadlock again.
+	// hub's green thread, which this awaits, so that a program that watches nothing more is held to the deadlock again. It holds the
+	// interrupts' mutex until that thread has ended (osInterruptWatch), and takes it before it can know that it is the last, since no
+	// green thread may wait for a mutex under the hub's lock.
 	function osInterruptCancel(watch Count)
 		let hub = hubOf()
 		let entry = __Raw.loadWord(watch, offset: sigWatchEntryOffset)
-		if __Raw.atomicAdd(entry, offset: entryWaitingOffset, value: 0) != 0 then panic("a watch of interrupts is cancelled while a next waits on it")
+		if usersCount(entry, users: entryWaitingOffset) != 0 then panic("a watch of interrupts is cancelled while a next waits on it")
+		let scheduler = schedulerOf(__Raw.threadContext())
+		mutexLock(scheduler, offset: schedInterruptsLockOffset)
 		lock(hub, offset: hubLockOffset)
 		let listed = listRemove(hub, head: hubWatchesOffset, item: watch, link: sigWatchNextOffset)
 		if not listed then panic("a watch of interrupts is cancelled that the hub does not hold")
@@ -566,18 +559,13 @@
 		if __Raw.loadWord(hub, offset: hubWatchesOffset) == 0 'last'
 			ended = __Raw.loadWord(hub, offset: hubGreenOffset)
 			__Raw.storeRelease(hub, offset: hubGreenOffset, value: 0)
-			__Raw.storeWord(hub, offset: hubEndingOffset, value: set)
 			eventKick(hubEntry(hub))
 		end 'last'
 		let last = sigWatchLetGo(watch)
 		unlock(hub, offset: hubLockOffset)
 		if dropped != 0 then postedQueue(dropped)
-		if ended != 0 'ending'
-			_ = greenAwait(ended)
-			lock(hub, offset: hubLockOffset)
-			__Raw.storeWord(hub, offset: hubEndingOffset, value: unset)
-			unlock(hub, offset: hubLockOffset)
-		end 'ending'
+		if ended != 0 then _ = greenAwait(ended)
+		mutexUnlock(scheduler, offset: schedInterruptsLockOffset)
 		eventUserFree(entry)
 		if last then freeUncounted(watch)
 	end 'osInterruptCancel'

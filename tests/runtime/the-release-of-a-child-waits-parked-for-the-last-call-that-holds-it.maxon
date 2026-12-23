@@ -1,0 +1,79 @@
+// The release of a child waits parked for the calls that hold its record (awaitNoUsers), as Go's FD.Close waits for the last user of an
+// fd (runtime_Semacquire of csema). The record is one of the test's own that no process belongs to, in the handle table as a child's is:
+// two calls hold it (childHold) as the release takes its word out of the table, waits and frees it (subprocessReleaseHandle). The
+// release neither yields nor wakes a thread while it waits, goes on waiting once the first call is done with the record, and returns once
+// the second is. A release of a child that no call holds returns with no wait.
+// with: runtime/watches
+//> the release waits parked
+//> the release waits on for the second call: true
+//> both releases returned
+
+// The record of a release: the word of the child, and how many steps the release has told of.
+let releaseWordOffset = 0 as Count
+
+let releaseStepsOffset = 8 as Count
+
+let releaseBytes = 16 as Count
+
+function main() returns ExitCode
+	let started = greenSpawn(__Raw.codeAddress("testCoordinator"))
+	greenReady(started)
+	_ = greenAwait(started)
+	return 0
+end 'main'
+
+function testCoordinator(g Count) returns Count
+	let scheduler = schedulerOfThread()
+	testHoldsChange(scheduler, clear: everyHold, add: testWatch)
+	let held = testRelease()
+	let child = childHold(__Raw.loadWord(held, offset: releaseWordOffset))
+	if childHold(__Raw.loadWord(held, offset: releaseWordOffset)) != child then panic("a word named two children")
+	let releaser = testReleaser(held)
+	awaitCount(held, offset: releaseStepsOffset, count: 1)
+	requireHeldQuietly("the release of a child")
+	testWrite("the release waits parked\n")
+	awaitParked(releaser)
+	childDrop(child)
+	testWrite("the release waits on for the second call: {waitsInPark(releaser)}\n")
+	childDrop(child)
+	_ = greenAwait(releaser)
+	let unheld = testRelease()
+	_ = greenAwait(testReleaser(unheld))
+	free(held)
+	free(unheld)
+	testHoldsChange(scheduler, clear: everyHold, add: 0)
+	testWrite("both releases returned\n")
+	return 0
+end 'testCoordinator'
+
+// testRelease is the record of a release of a new child.
+function testRelease() returns Count
+	let child = allocUncounted(childBytes)
+	__Raw.storeWord(child, offset: childKindOffset, value: childKind)
+	let release = alloc(releaseBytes)
+	__Raw.storeWord(release, offset: releaseWordOffset, value: handleInsert(child))
+	__Raw.storeWord(release, offset: releaseStepsOffset, value: 0)
+	return release
+end 'testRelease'
+
+function testReleaser(release Count) returns Count
+	let g = greenSpawn(__Raw.codeAddress("testReleases"))
+	greenSetArgument(g, index: 0, value: release)
+	greenReady(g)
+	return g
+end 'testReleaser'
+
+function testReleases(g Count) returns Count
+	let release = greenArgument(g, index: 0)
+	let child = handleTake(__Raw.loadWord(release, offset: releaseWordOffset), kind: childKind)
+	countTold(release, offset: releaseStepsOffset)
+	awaitNoUsers(child)
+	freeUncounted(child)
+	return 0
+end 'testReleases'
+
+function testWrite(text String)
+	write(standardOutputStream, text: text)
+end 'testWrite'
+
+// unsupported-targets: wasm32-wasi

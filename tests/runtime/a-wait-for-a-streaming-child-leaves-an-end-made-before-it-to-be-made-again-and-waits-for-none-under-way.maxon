@@ -1,0 +1,48 @@
+// A wait for a streaming child's exit leaves an end of its tree made before it to be made again, so that the wait's deadline may end
+// what of the tree survived, and it does not wait for an end that is under way, which stays its maker's: the wait of a child that has
+// exited answers while the test holds the end.
+// with: runtime/members
+// with: runtime/runs
+// with: runtime/wakes
+// with: runtime/watches
+// unsupported-targets: x64-windows, wasm32-wasi
+// model-gap: files
+//> a wait made after an end leaves the end to be made again: true
+//> a wait made while an end is under way answers without it: true
+
+function main() returns ExitCode
+	let scheduler = schedulerOfThread()
+	testHoldsChange(scheduler, clear: everyHold, add: testWatch)
+	let run = streamingShRun("exit 0")
+	let wait = runWaitOf(run)
+	if subprocessWaitExit(run, ms: 0) != 0 then panic("the child did not exit with 0")
+	if subprocessEndTree(run) != 0 then panic("the tree of an exited child did not end")
+	_ = subprocessWaitExit(run, ms: 0)
+	let state = endClaim(wait)
+	say("a wait made after an end leaves the end to be made again: {state == endNotMade}\n")
+	let waiting = partySpawned(__Raw.codeAddress("exitAwaited"), argument: run, cancelled: false)
+	say("a wait made while an end is under way answers without it: {partyAnswered(waiting, step: "the wait") == 0}\n")
+	endGiven(wait, state: state)
+	subprocessReleaseHandle(run)
+	testHoldsChange(scheduler, clear: everyHold, add: 0)
+	return 0
+end 'main'
+
+function streamingShRun(script String) returns Count
+	let argv = bytesNew()
+	token(argv, text: "sh")
+	token(argv, text: "-c")
+	token(argv, text: script)
+	let run = subprocessSpawnStreaming(argv, argc: 3, cwd: "", flags: 0, env: 0, envInherit: spawnEnvironmentParent)
+	dropBytes(argv)
+	if run == noHandle then panic("a run of the test did not start")
+	return run
+end 'streamingShRun'
+
+function exitAwaited(run Count) returns Count
+	return subprocessWaitExit(run, ms: 0)
+end 'exitAwaited'
+
+function say(text String)
+	write(standardOutputStream, text: text)
+end 'say'

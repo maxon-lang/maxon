@@ -1,0 +1,201 @@
+// The close of a record waits for its last user (usersClosed), while users come and go, and touches nothing of it after (usersEntered,
+// usersLeft). A scheduler harness of `fuzz --scheduler`.
+//
+// A closer publishes a record, takes it back under the lock that users find it by, as the handle table's words are taken, closes it,
+// and makes a new record of its memory at once, round after round. Green threads, and a thread with no processor, use what they find:
+// each counts itself in, sometimes sleeps, counts itself in once more, which may come after the close has begun as a wait on an event entry
+// does, and leaves twice. A record that is taken again while a user is at it, a unit that a close leaves, and one that a late drop gives
+// the next owner each stop the test. Then a close races the only user's drop, again and again, each started by the other. Last, a user that
+// comes once the close is over is refused, and gives no second unit.
+// with: runtime/threads
+// with: runtime/watches
+// with: runtime/lots
+//> each close ended with the last user of its record
+//> each close that raced its last user's drop waited for it
+//> a user that comes after the close is refused, and gives no unit
+
+// The record: the count of its users with the mark of its close, the semaphore of its close, how many users are at it by the test's own
+// count, and whose it is, a number that no two owners share.
+let recordUsersOffset = 0 as Count
+
+let recordSemOffset = 8 as Count
+
+let recordBusyOffset = 16 as Count
+
+let recordOwnerOffset = 24 as Count
+
+let recordBytes = 32 as Count
+
+// Where the users find the record: a lock, the record or 0, how many of the test's threads with no processor have ended, and the semaphore
+// that a user waits for its turn to drop by.
+let placeLockOffset = 0 as Count
+
+let placeRecordOffset = 8 as Count
+
+let placeEndedOffset = 16 as Count
+
+let placeTurnOffset = 24 as Count
+
+let placeBytes = 32 as Count
+
+let closeRounds = 24 as Count
+
+let dropRounds = 64 as Count
+
+let testUsers = 3 as Count
+
+let useRounds = 24 as Count
+
+// stepNanos is how long a user sleeps where it does, a few of the steps that a wait takes on the machine model, where one takes a microsecond.
+let stepNanos = 30000 as Count
+
+// spinRounds is how long the thread with no processor stays at the record, which it cannot sleep at.
+let spinRounds = 40 as Count
+
+function main() returns ExitCode
+	let started = greenSpawn(__Raw.codeAddress("testCoordinator"))
+	greenReady(started)
+	_ = greenAwait(started)
+	return 0
+end 'main'
+
+function testCoordinator(g Count) returns Count
+	let scheduler = schedulerOfThread()
+	testHoldsChange(scheduler, clear: everyHold, add: testWatch)
+	let place = alloc(placeBytes)
+	__Raw.storeWord(place, offset: placeLockOffset, value: 0)
+	__Raw.storeWord(place, offset: placeRecordOffset, value: 0)
+	__Raw.storeWord(place, offset: placeEndedOffset, value: 0)
+	__Raw.storeWord(place, offset: placeTurnOffset, value: 0)
+	let users = lotStarted(__Raw.codeAddress("testUser"), argument: place, count: testUsers)
+	_ = startTestThread(scheduler, code: __Raw.codeAddress("testThread"), argument: place)
+	let record = alloc(recordBytes)
+	for owner in 0 upto closeRounds 'rounds'
+		testOwn(record, owner: owner)
+		testPublish(place, record: record)
+		if owner mod 3 != 0 then greenSleep(stepNanos * (owner mod 3))
+		testPublish(place, record: 0)
+		testClose(record)
+	end 'rounds'
+	_ = lotAwaited(users, count: testUsers)
+	awaitCount(place, offset: placeEndedOffset, count: 1)
+	testWrite("each close ended with the last user of its record\n")
+	testDrops(place, record: record)
+	testWrite("each close that raced its last user's drop waited for it\n")
+	testOwn(record, owner: closeRounds)
+	testClose(record)
+	if usersEntered(record, users: recordUsersOffset) 'late'
+		usersLeft(record, users: recordUsersOffset, sem: recordSemOffset)
+		panic("a user was counted in once the close was over, and its drop left {__Raw.loadAcquire(record, offset: recordSemOffset)} units")
+	end 'late'
+	testWrite("a user that comes after the close is refused, and gives no unit\n")
+	free(record)
+	free(place)
+	testHoldsChange(scheduler, clear: everyHold, add: 0)
+	return 0
+end 'testCoordinator'
+
+// testOwn makes a new record of the memory, whose last owner has closed it.
+function testOwn(record Count, owner Count)
+	__Raw.storeWord(record, offset: recordUsersOffset, value: 0)
+	__Raw.storeWord(record, offset: recordSemOffset, value: 0)
+	__Raw.storeWord(record, offset: recordBusyOffset, value: 0)
+	__Raw.storeWord(record, offset: recordOwnerOffset, value: owner)
+end 'testOwn'
+
+function testPublish(place Count, record Count)
+	lock(place, offset: placeLockOffset)
+	__Raw.storeWord(place, offset: placeRecordOffset, value: record)
+	unlock(place, offset: placeLockOffset)
+end 'testPublish'
+
+function testClose(record Count)
+	usersClosed(record, users: recordUsersOffset, sem: recordSemOffset)
+	if usersCount(record, users: recordUsersOffset) != 0 or __Raw.loadAcquire(record, offset: recordBusyOffset) != 0 then panic("a record was closed while a user was at it")
+	if __Raw.loadAcquire(record, offset: recordSemOffset) != 0 then panic("the close of a record left a unit")
+end 'testClose'
+
+// testDrops closes a record as its only user drops it, round after round: the closer counts the user in, gives it its turn and closes.
+function testDrops(place Count, record Count)
+	testPublish(place, record: record)
+	let user = lotStarted(__Raw.codeAddress("testDropper"), argument: place, count: 1)
+	for round in 0 upto dropRounds 'rounds'
+		testOwn(record, owner: round)
+		if not usersEntered(record, users: recordUsersOffset) then panic("a new record is closed")
+		greenSemRelease(__Raw.wrappingAdd(place, right: placeTurnOffset), handoff: false)
+		testClose(record)
+	end 'rounds'
+	_ = lotAwaited(user, count: 1)
+	testPublish(place, record: 0)
+end 'testDrops'
+
+function testDropper(g Count) returns Count
+	let place = greenArgument(g, index: 0)
+	let record = __Raw.loadAcquire(place, offset: placeRecordOffset)
+	// Where another processor can run the closer meanwhile the user keeps its own, so that its drop races the close: parked, it would run
+	// only once the closer has parked too.
+	let races = procCount(schedulerOfThread()) > 1
+	for _ in 0 upto dropRounds 'rounds'
+		while races and __Raw.loadAcquire(place, offset: placeTurnOffset) == 0 'spin'
+			__Raw.spinPause()
+		end 'spin'
+		greenSemAcquire(__Raw.wrappingAdd(place, right: placeTurnOffset), lifo: false, greenThread: true, reason: semaphoreWaitReason, subject: noParkSubject)
+		usersLeft(record, users: recordUsersOffset, sem: recordSemOffset)
+	end 'rounds'
+	return 0
+end 'testDropper'
+
+// testFind counts a user in at the record that is published, and gives it, or 0 where none is.
+function testFind(place Count) returns Count
+	lock(place, offset: placeLockOffset)
+	let record = __Raw.loadWord(place, offset: placeRecordOffset)
+	if record != 0 and not usersEntered(record, users: recordUsersOffset) then panic("a record that is published is closed")
+	unlock(place, offset: placeLockOffset)
+	return record
+end 'testFind'
+
+// testUse uses the record that is published, staying at it for nanos where a green thread is to sleep there, and spinning where not.
+function testUse(place Count, nanos Count)
+	let record = testFind(place)
+	if record == 0 then return
+	let owner = __Raw.loadAcquire(record, offset: recordOwnerOffset)
+	_ = __Raw.atomicAdd(record, offset: recordBusyOffset, value: 1)
+	if nanos != 0 'sleeps'
+		greenSleep(nanos)
+	end 'sleeps' else 'spins'
+		for _ in 0 upto spinRounds 'pauses'
+			__Raw.spinPause()
+		end 'pauses'
+	end 'spins'
+	if not usersEntered(record, users: recordUsersOffset) then panic("a close did not wait for a user that came before it")
+	usersLeft(record, users: recordUsersOffset, sem: recordSemOffset)
+	if __Raw.loadAcquire(record, offset: recordOwnerOffset) != owner then panic("a record was taken again while a user was at it")
+	_ = __Raw.atomicAdd(record, offset: recordBusyOffset, value: stepDown)
+	usersLeft(record, users: recordUsersOffset, sem: recordSemOffset)
+end 'testUse'
+
+function testUser(g Count) returns Count
+	let place = greenArgument(g, index: 0)
+	for round in 0 upto useRounds 'rounds'
+		testUse(place, nanos: stepNanos if round mod 2 == 0 else 0)
+		greenSleep(stepNanos)
+	end 'rounds'
+	return 0
+end 'testUser'
+
+function testThread(context Count) returns Count
+	setThreadIdentity(context)
+	let place = testThreadArgument(context)
+	for _ in 0 upto useRounds 'rounds'
+		testUse(place, nanos: 0)
+	end 'rounds'
+	countTold(place, offset: placeEndedOffset)
+	endTestThread(context)
+	return 0
+end 'testThread'
+
+function testWrite(text String)
+	write(standardOutputStream, text: text)
+end 'testWrite'
+
+// unsupported-targets: wasm32-wasi

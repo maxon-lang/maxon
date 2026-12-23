@@ -1,0 +1,32 @@
+// An end waits for a member it killed by the event of the member's end (memberEnded): while a member runs on, it parks until its
+// bound and wakes no thread. A member that outlives the end is met by having the end of the descendants send its members no kill
+// (testMembersOutlive), which also shortens its bound. A second end, the bit cleared, ends the child. The child is a member
+// (runtime/members).
+// model-gap: processes
+// with: runtime/members
+// with: runtime/ends
+// with: runtime/wakes
+// with: runtime/watches
+// unsupported-targets: x64-windows, wasm32-wasi
+//> the end failed with a survivor: true
+//> it woke few threads meanwhile: true
+//> a second end answered the child alone: true
+
+function main() returns ExitCode
+	if servedAsMember() then return 0
+	let rendezvous = rendezvousOpen()
+	let report = reportNew()
+	let child = spawnMember("outlives", rendezvous: rendezvous)
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: testMembersOutlive)
+	let wakes = schedCounter(schedCounterParkWakes)
+	let failed = osEndDescendants(report, capacity: reportRoom)
+	let woken = __Raw.wrappingSub(schedCounter(schedCounterParkWakes), right: wakes)
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: 0)
+	print("the end failed with a survivor: {failed == descendantsEndSurvived}\n")
+	print("it woke few threads meanwhile: {woken <= mostHeldWakes}\n")
+	let answer = osEndDescendants(report, capacity: reportRoom)
+	print("a second end answered the child alone: {namesAlone(reportOf(report, needed: answer), answer: answer, pid: child)}\n")
+	dropBytes(report)
+	rendezvousClose(rendezvous)
+	return 0
+end 'main'

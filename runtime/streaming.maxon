@@ -399,7 +399,10 @@
 		let wait = childWait(child)
 		__Raw.storeWord(wait, offset: waitCutOffset, value: cutByNothing)
 		// An end made before this wait leaves its deadline free to end what of the tree survived; one under way stays its maker's.
-		_ = __Raw.compareExchange(wait, offset: waitKilledOffset, expected: endMade, desired: endNotMade)
+		if mutexTryLock(wait, offset: waitEndLockOffset) 'idle'
+			let state = wordAt(wait, offset: waitKilledOffset)
+			endGiven(wait, state: endNotMade if state == endMade else state)
+		end 'idle'
 		__Raw.storeWord(wait, offset: waitSurvivedOffset, value: unset)
 		var answer = noHandle
 		if waitForRun(wait, deadline: runDeadline(ms), until: untilSettled, cancelledWith: noGreen) or cancelJudged(wait) 'judged'
@@ -417,7 +420,8 @@
 	// way is waited out, as an attached run's is (closeEnd), since a refused one takes its mark of the run's end back.
 	function cancelJudged(wait Count) returns bool
 		if not isCancelled(greenCurrent()) then return false
-		__Raw.storeRelease(wait, offset: waitKilledOffset, value: endClaim(wait))
+		let state = endClaim(wait)
+		if state != endClosed then endGiven(wait, state: state)
 		if not childSettled(wait) and wordAt(wait, offset: waitCutOffset) == cutByNothing 'running'
 			__Raw.storeWord(wait, offset: waitCutOffset, value: cutByCancel)
 		end 'running'

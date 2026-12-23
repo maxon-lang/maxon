@@ -30,7 +30,8 @@ let restRunning = 2 as Count
 let partyRunning = 3 as Count
 
 // The record a watch shares with the party it watches: the word or the green thread it looks at, whether it has looked, the note
-// that its first look wakes, the note that the store wakes, and whether the party has started.
+// that its first look wakes, the note that the store wakes, whether the party has started, and the note that the storer wakes as it is
+// ready to store.
 let spanWatchedOffset = 0 as Count
 
 let spanHasLookedOffset = 8 as Count
@@ -41,7 +42,9 @@ let spanStoredNoteOffset = 24 as Count
 
 let spanStartedOffset = 32 as Count
 
-let spanRecordBytes = 40 as Count
+let spanReadyNoteOffset = 40 as Count
+
+let spanRecordBytes = 48 as Count
 
 function main() returns ExitCode
 	let scheduler = schedulerOfThread()
@@ -56,7 +59,10 @@ function main() returns ExitCode
 	print("a thread waits in the event queue: {sleepWaitedFor(sleep) == set}\n")
 	let stored = spanNew()
 	let storer = startParty(__Raw.codeAddress("storer"), argument: stored)
-	watchUntil(__Raw.codeAddress("wordStored"), argument: stored)
+	enterBlocking()
+	notesleep(stored, offset: spanReadyNoteOffset)
+	watchOnThread(__Raw.codeAddress("wordStored"), argument: stored)
+	exitBlocking()
 	print("the store in the span was seen: {__Raw.loadAcquire(stored, offset: spanWatchedOffset) == set}\n")
 	_ = greenAwait(storer)
 	free(stored)
@@ -85,9 +91,7 @@ function main() returns ExitCode
 	free(leaves)
 	let now = nanotime(__Raw.threadContext())
 	lockEntry(sleeper)
-	_ = modifyEntry(sleeper, due: now)
-	unlockEntry(sleeper)
-	wakeEventQueue(scheduler, at: now)
+	greenTimerMove(scheduler, g: sleeper, due: now)
 	_ = greenAwait(sleeper)
 	free(sleep)
 	testHoldsChange(scheduler, clear: everyHold, add: 0)
@@ -101,6 +105,7 @@ function spanNew() returns Count
 	__Raw.storeWord(span, offset: spanStartedOffset, value: unset)
 	noteclear(span, offset: spanLookedNoteOffset)
 	noteclear(span, offset: spanStoredNoteOffset)
+	noteclear(span, offset: spanReadyNoteOffset)
 	return span
 end 'spanNew'
 
@@ -114,7 +119,9 @@ function sleepWaitedFor(sleep Count) returns Count
 	return set if until == __Raw.loadWord(sleep, offset: sleepDueOffset) else unset
 end 'sleepWaitedFor'
 
-// wordStored gives the word as it was before the first look let the storer store it.
+// wordStored gives the word as it was before the first look let the storer store it. It waits for the storer under the lock that every
+// thread that tells of a change takes, as each that stops or hands a processor on does, so the storer has to have its processor by then
+// and to need no other thread until the store is made.
 function wordStored(span Count) returns Count
 	let word = __Raw.loadAcquire(span, offset: spanWatchedOffset)
 	if firstLook(span) then notesleep(span, offset: spanStoredNoteOffset)
@@ -151,13 +158,12 @@ function firstLook(span Count) returns bool
 	return true
 end 'firstLook'
 
-// storer stores the word once the watch has looked at it, and tells of the store as a test's own thread does. It sleeps until then in
-// a blocking call, so that one processor runs both parties.
+// storer stores the word once the watch has looked at it, and tells of the store as a test's own thread does. It says that it is ready by
+// a note, and keeps its processor until the store is made (wordStored).
 function storer(g Count) returns Count
 	let span = greenArgument(g, index: 0)
-	enterBlocking()
+	notewakeup(span, offset: spanReadyNoteOffset)
 	notesleep(span, offset: spanLookedNoteOffset)
-	exitBlocking()
 	__Raw.storeRelease(span, offset: spanWatchedOffset, value: set)
 	notewakeup(span, offset: spanStoredNoteOffset)
 	testStateChanged(schedulerOfThread())

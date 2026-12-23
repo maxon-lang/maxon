@@ -1,0 +1,69 @@
+// Green threads that wait for the runtime's mutex take it in the order they came to wait, and one that is cancelled as it waits, a
+// coroutine whose promise was dropped, takes it in its turn all the same: a holder of a lock may not go on without it. The holder keeps the mutex until
+// each waiter is parked behind the one before, cancels the second, and gives the mutex back once.
+// with: runtime/watches
+//> the waiters took the mutex in the order 1 2 3 4, the second cancelled, and it ended free
+
+let testWaiters = 4 as Count
+
+// testCancelledWaiter is the number of the waiter that is cancelled, in the middle of the queue.
+let testCancelledWaiter = 2 as Count
+
+// The shared record: the mutex, then the numbers of the waiters that took it, a decimal digit each, the first the highest.
+let testMutexOffset = 0 as Count
+
+let testOrderOffset = mutexWords * wordBytes
+
+let testSharedBytes = testOrderOffset + wordBytes
+
+let testOrder = 1234 as Count
+
+function main() returns ExitCode
+	let started = greenSpawn(__Raw.codeAddress("testHolder"))
+	greenReady(started)
+	_ = greenAwait(started)
+	return 0
+end 'main'
+
+function testHolder(g Count) returns Count
+	let scheduler = schedulerOfThread()
+	testHoldsChange(scheduler, clear: everyHold, add: testWatch)
+	let shared = alloc(testSharedBytes)
+	mutexInit(shared, offset: testMutexOffset)
+	__Raw.storeWord(shared, offset: testOrderOffset, value: 0)
+	let waiters = __Raw.frameBuffer(testWaiters * wordBytes)
+	mutexLock(shared, offset: testMutexOffset)
+	for i in 0 upto testWaiters 'park'
+		let waiter = greenSpawn(__Raw.codeAddress("testWaiter"))
+		greenSetArgument(waiter, index: 0, value: shared)
+		greenSetArgument(waiter, index: 1, value: i + 1)
+		__Raw.storeWord(waiters, offset: i * wordBytes, value: waiter)
+		greenReady(waiter)
+		awaitParked(waiter)
+	end 'park'
+	let cancelled = __Raw.loadWord(waiters, offset: (testCancelledWaiter - 1) * wordBytes)
+	asyncCancel(cancelled)
+	if not waitsInPark(cancelled) then panic("a cancel ended the wait for a mutex")
+	mutexUnlock(shared, offset: testMutexOffset)
+	for i in 0 upto testWaiters 'end'
+		_ = greenAwait(__Raw.loadWord(waiters, offset: i * wordBytes))
+	end 'end'
+	let order = __Raw.loadWord(shared, offset: testOrderOffset)
+	if order != testOrder then panic("the waiters took the mutex in the order {order}")
+	if __Raw.loadWord(shared, offset: testMutexOffset) != 0 then panic("the mutex did not end free")
+	free(shared)
+	testHoldsChange(scheduler, clear: everyHold, add: 0)
+	write(standardOutputStream, text: "the waiters took the mutex in the order 1 2 3 4, the second cancelled, and it ended free\n")
+	return 0
+end 'testHolder'
+
+function testWaiter(g Count) returns Count
+	let shared = greenArgument(g, index: 0)
+	mutexLock(shared, offset: testMutexOffset)
+	let order = __Raw.loadWord(shared, offset: testOrderOffset)
+	__Raw.storeWord(shared, offset: testOrderOffset, value: __Raw.wrappingAdd(try order * 10 otherwise panic("more waiters than a word has digits"), right: greenArgument(g, index: 1)))
+	mutexUnlock(shared, offset: testMutexOffset)
+	return 0
+end 'testWaiter'
+
+// unsupported-targets: wasm32-wasi

@@ -1,0 +1,105 @@
+// What the tests of a wait that parks share. A party is a green thread that makes the wait, whose answer the test takes under a
+// watchdog well inside the bound of that wait, so that a lost wake fails the step and names itself instead of passing at the bound.
+// While the party waits, the test counts how often a thread of the program is woken: a wait that looked again and again with a
+// pause would wake one at each look. A test that names this file names runtime/watches too.
+// with: runtime/watches
+
+#if os(Windows) or os(Linux) or os(macOS)
+	let watchdogNanos = (3000 as Count) * nanosPerMilli
+
+	// The record of a party: the code it runs and the argument it runs it with, the user event it signals once it has the answer, and
+	// the answer, its green thread, and whether its coroutine is cancelled before it runs the code, set or unset.
+	let partyCodeOffset = 0 as Count
+
+	let partyArgumentOffset = 8 as Count
+
+	let partyDoneOffset = 16 as Count
+
+	let partyAnswerOffset = 24 as Count
+
+	let partyGreenOffset = 32 as Count
+
+	let partySelfCancelOffset = 40 as Count
+
+	let partyBytes = 48 as Count
+
+	// endedByWatchdog waits for a user event that a party signals as it ends, and fails, naming the step, where the watchdog passes
+	// first.
+	export function endedByWatchdog(done Count, step String)
+		if eventWait(done, mode: eventRead, deadline: eventDeadline(watchdogNanos)) != eventReady then panic("{step}: nothing woke it inside the watchdog")
+	end 'endedByWatchdog'
+
+	// partyStarted is partySpawned that gives the party's record once it has parked.
+	export function partyStarted(code Count, argument Count, cancelled bool) returns Count
+		let party = partySpawned(code, argument: argument, cancelled: cancelled)
+		awaitParked(__Raw.loadWord(party, offset: partyGreenOffset))
+		return party
+	end 'partyStarted'
+
+	// partySpawned starts a party that runs a code of one argument and answer, its coroutine cancelled first where cancelled, and
+	// gives its record. It is for a party that may answer without parking.
+	export function partySpawned(code Count, argument Count, cancelled bool) returns Count
+		let party = alloc(partyBytes)
+		__Raw.storeWord(party, offset: partyCodeOffset, value: code)
+		__Raw.storeWord(party, offset: partyArgumentOffset, value: argument)
+		__Raw.storeWord(party, offset: partyDoneOffset, value: eventUserNew())
+		__Raw.storeWord(party, offset: partySelfCancelOffset, value: set if cancelled else unset)
+		let green = greenSpawn(__Raw.codeAddress("partyMain"))
+		__Raw.storeWord(party, offset: partyGreenOffset, value: green)
+		greenSetArgument(green, index: 0, value: party)
+		greenReady(green)
+		return party
+	end 'partySpawned'
+
+	// partyCancel cancels the coroutine of a party while it waits (cancelWaits), and partyParked is whether it waits on.
+	export function partyCancel(party Count)
+		_ = cancelWaits(__Raw.threadContext(), g: __Raw.loadWord(party, offset: partyGreenOffset))
+	end 'partyCancel'
+
+	export function partyParked(party Count) returns bool
+		return waitsInPark(__Raw.loadWord(party, offset: partyGreenOffset))
+	end 'partyParked'
+
+	// partySleptThroughCancel cancels the coroutine of a parked party and says whether that left it as it was: still parked, having
+	// parked on no event entry anew, so never woken, and with few threads woken.
+	export function partySleptThroughCancel(party Count) returns bool
+		let parks = schedCounter(schedCounterNetpollBlocks)
+		partyCancel(party)
+		let few = heldQuietly()
+		return few and partyParked(party) and schedCounter(schedCounterNetpollBlocks) == parks
+	end 'partySleptThroughCancel'
+
+	// partySleptOn is whether a party's wait sleeps on: that of a party whose coroutine was cancelled before it got there, or else
+	// that of one cancelled now that it is parked (partySleptThroughCancel).
+	export function partySleptOn(party Count, cancelledFirst bool) returns bool
+		if cancelledFirst then return heldQuietly() and partyParked(party)
+		return partySleptThroughCancel(party)
+	end 'partySleptOn'
+
+	// cancelSeen is whether the running green thread's next wait that a cancel ends does so at once.
+	export function cancelSeen() returns bool
+		let entry = eventUserNew()
+		let seen = eventWait(entry, mode: eventRead, deadline: eventDeadline(watchdogNanos)) == eventCancelled
+		eventUserFree(entry)
+		return seen
+	end 'cancelSeen'
+
+	function partyMain(g Count) returns Count
+		let party = greenArgument(g, index: 0)
+		if __Raw.loadWord(party, offset: partySelfCancelOffset) == set then _ = cancelWaits(__Raw.threadContext(), g: g)
+		let answer = __Raw.callCode1(__Raw.loadWord(party, offset: partyCodeOffset), arg1: __Raw.loadWord(party, offset: partyArgumentOffset))
+		__Raw.storeWord(party, offset: partyAnswerOffset, value: answer)
+		eventSignal(__Raw.loadWord(party, offset: partyDoneOffset))
+		return 0
+	end 'partyMain'
+
+	// partyAnswered waits, under the watchdog, for a party's answer, gives its record back and gives the answer.
+	export function partyAnswered(party Count, step String) returns Count
+		let done = __Raw.loadWord(party, offset: partyDoneOffset)
+		endedByWatchdog(done, step: step)
+		eventUserFree(done)
+		let answer = __Raw.loadWord(party, offset: partyAnswerOffset)
+		free(party)
+		return answer
+	end 'partyAnswered'
+#endif

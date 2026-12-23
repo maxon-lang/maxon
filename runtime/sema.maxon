@@ -1,0 +1,286 @@
+// Semaphores of green threads, Go's runtime semaphores (runtime/sema.go): any word of the runtime's records, a count of units, 0
+// for none. An acquire takes a unit or waits parked for one (greenSemAcquire, and greenSemAcquireUntil with a deadline), and a
+// release gives one (greenSemRelease). What waits is in no record of the semaphore's but in a table of the scheduler's, Go's
+// semtable, whose roots are kept for good and found by the word's address: so a release needs nothing of the semaphore's record
+// once the unit it gives can be taken, after which whoever took it may free the record.
+//
+// A waiter's entry (the semWaiter words) is in its green thread's record, which is never freed, or for a thread that waits
+// itself, asleep, in the thread's block. While it is queued it is its root's, under the root's lock, and whoever takes it off the queue there,
+// a release or the waiter's deadline, owns the one wake it is owed: a party that finds it gone never readies it. The waiter always
+// takes that wake by its park, even where its entry has left the queue before it parks, or the wake would end its next wait.
+//
+// A cancel of a waiting coroutine leaves it queued, as Go's semaphores know no cancel: it holds a lock next, or frees what it waited
+// for the last user of, so it must have the unit. A cancel ends no deadline either (expireSleep).
+//
+// A root's lock is taken last: after a timers' lock and an entry's (semDeadlineClaimed), with no lock and no wake under it.
+
+// semTableRoots is how many roots the table has, Go's semTabSize: a prime, so that the addresses' pattern meets none of the table's.
+let semTableRoots = 251 as Count
+
+let semTableBytes = semTableRoots * sharingBytes
+
+// A root (Go's semaRoot): its lock, and the first of the distinct addresses that something waits for there, each by its oldest waiter.
+let semRootLockOffset = 0 as Count
+
+let semRootFirstOffset = 8 as Count
+
+// noSemWaiter is the end of a root's list and of an address's chain.
+let noSemWaiter = 0 as Count
+
+// What a waiter's address word holds once it is off its queue, no semaphore's address: a release gave it a unit, or its deadline came.
+let semGranted = 0 as Count
+
+let semExpired = 1 as Count
+
+// newSemTable makes the scheduler's table: zeroed, each root's lock is free and its list empty.
+function newSemTable(scheduler Count)
+	__Raw.storeWord(scheduler, offset: schedSemTableOffset, value: keepApart(semTableBytes))
+end 'newSemTable'
+
+// semRoot is the root of a semaphore's address, Go's rootFor.
+function semRoot(address Count) returns Count
+	let table = __Raw.loadWord(schedulerOfThread(), offset: schedSemTableOffset)
+	return __Raw.wrappingAdd(table, right: (address / wordBytes) mod semTableRoots * sharingBytes)
+end 'semRoot'
+
+// semTaken is Go's cansemacquire: whether a unit was there, which it takes.
+function semTaken(address Count) returns bool
+	var units = __Raw.loadAcquire(address, offset: 0)
+	while units > 0 'units'
+		let seen = __Raw.compareExchange(address, offset: 0, expected: units, desired: units - 1)
+		if seen == units then return true
+		units = seen
+	end 'units'
+	return false
+end 'semTaken'
+
+// The three doors below are the scheduler's: the link puts the forms after them in their place in a program without one
+// (maxon-bin/ir/linkswaps.maxon), and they use those themselves on a thread with none, as the main thread's is before the first green
+// thread and in a process started to serve a role.
+
+// greenSemAcquire is Go's semacquire1: it takes a unit of the semaphore at an address, or waits for the release that hands it one,
+// queued last, or first where lifo. The caller says what waits: the running green thread (greenThread), whose park has the reason and the
+// subject, or the thread itself, asleep (semWaiter). Neither may hold a lock of the runtime's.
+function greenSemAcquire(address Count, lifo bool, greenThread bool, reason Count, subject Count)
+	if semTaken(address) then return
+	if schedulerOfThread() == noScheduler 'alone'
+		semAcquireAlone(address, lifo: lifo, greenThread: greenThread, reason: reason, subject: subject)
+		return
+	end 'alone'
+	let waiter = semWaiter(greenThread)
+	if semQueued(address, waiter: waiter, lifo: lifo) then semSleep(waiter, reason: reason, subject: subject)
+end 'greenSemAcquire'
+
+// greenSemAcquireUntil is greenSemAcquire for at most until a deadline on nanotime's clock, eventNoDeadline for none, which says whether
+// it took a unit. Go's semaphores have no deadline: this one is an event entry's (eventWaitOnce), the green thread's own timer. It reads
+// the clock before it looks at the word, as looked does: a thread kept from its processor between the two would otherwise answer that
+// the deadline passed with a unit there that came in time.
+function greenSemAcquireUntil(address Count, deadline Count, greenThread bool, reason Count, subject Count) returns bool
+	if deadline == eventNoDeadline 'untimed'
+		greenSemAcquire(address, lifo: false, greenThread: greenThread, reason: reason, subject: subject)
+		return true
+	end 'untimed'
+	let passed = deadline <= monotonicNanos()
+	if semTaken(address) then return true
+	if passed then return false
+	if schedulerOfThread() == noScheduler then return semAcquireUntilAlone(address, deadline: deadline, greenThread: greenThread, reason: reason, subject: subject)
+	let waiter = semWaiter(greenThread)
+	if not semQueued(address, waiter: waiter, lifo: false) then return true
+	if not greenThread then return semSleptUntil(waiter, address: address, deadline: deadline)
+	let g = __Raw.loadWord(waiter, offset: semWaiterGreenOffset)
+	// Armed only once the waiter is queued: a deadline that came before would find nothing to end and leave the wait with none.
+	__Raw.storeWord(g, offset: greenSemTimedOffset, value: address)
+	_ = greenTimerArm(__Raw.threadContext(), g: g, due: deadline, checkCancel: false)
+	semSleep(waiter, reason: reason, subject: subject)
+	greenTimerClear(g)
+	return __Raw.loadWord(waiter, offset: semWaiterAddressOffset) == semGranted
+end 'greenSemAcquireUntil'
+
+// greenSemRelease is Go's semrelease1: it gives a unit of the semaphore at an address to its first waiter, which it wakes, or adds it
+// to the word. With handoff the releaser then yields to that waiter, as Go's does (semWoken). Go adds the unit first and then reads
+// whether something waits, and its collector keeps the semaphore's record until it is done. Here a unit in the word may be taken at
+// once, by an acquire that then frees the record, so the release looks for a waiter first, under the root's lock, and the add is its
+// last touch of the record. A hand-over to a waiter touches no word there at all.
+//
+// It is not for a green thread in a blocking call (enterBlocking), which may have lost its processor.
+function greenSemRelease(address Count, handoff bool)
+	if schedulerOfThread() == noScheduler 'alone'
+		semReleaseAlone(address, handoff: handoff)
+		return
+	end 'alone'
+	let root = semRoot(address)
+	lock(root, offset: semRootLockOffset)
+	let first = semFirst(root, address: address)
+	if first == noSemWaiter 'nobody'
+		_ = __Raw.atomicAdd(address, offset: 0, value: 1)
+		unlock(root, offset: semRootLockOffset)
+		return
+	end 'nobody'
+	semUnqueue(root, waiter: first, left: semGranted)
+	unlock(root, offset: semRootLockOffset)
+	semWoken(first, handoff: handoff)
+end 'greenSemRelease'
+
+// The doors of a thread with no scheduler, the only one there is: no other holds a unit or waits for one, so an acquire finds the unit there
+// or never will, whatever its deadline, and a release only adds. Their parameters are the doors', which the link puts them in place of.
+
+let semNobodyGives = "a wait for a semaphore in a program of one thread, which nobody gives a unit of"
+
+function semAcquireAlone(address Count, lifo bool, greenThread bool, reason Count, subject Count)
+	if not semTaken(address) then runtimeFatal(semNobodyGives)
+end 'semAcquireAlone'
+
+function semAcquireUntilAlone(address Count, deadline Count, greenThread bool, reason Count, subject Count) returns bool
+	if semTaken(address) then return true
+	if deadline == eventNoDeadline then runtimeFatal(semNobodyGives)
+	return false
+end 'semAcquireUntilAlone'
+
+function semReleaseAlone(address Count, handoff bool)
+	_ = __Raw.atomicAdd(address, offset: 0, value: 1)
+end 'semReleaseAlone'
+
+// semWaiter is the entry that a wait is queued by: the running green thread's, or the one of the thread's block, whose green word stays
+// noGreen and whose note the thread sleeps on. A thread that sleeps keeps the processor it has, so none that runs the scheduler may,
+// but for one at the process's end, which waits for what is still under way there (descendantsGate), on main's green thread or past the
+// drain, with nothing of its own processor's left to run.
+function semWaiter(greenThread bool) returns Count
+	if greenThread 'green'
+		let g = greenCurrent()
+		let waiter = __Raw.wrappingAdd(g, right: greenSemWaiterOffset)
+		__Raw.storeWord(waiter, offset: semWaiterGreenOffset, value: g)
+		return waiter
+	end 'green'
+	let context = __Raw.threadContext()
+	if __Raw.loadWord(context, offset: contextProcOffset) != noProc and not exitUnderWay(schedulerOfThread()) then panic("a thread that runs the scheduler sleeps on a semaphore")
+	let waiter = __Raw.wrappingAdd(semaBlock(context), right: threadBlockSemWaiterOffset)
+	noteclear(waiter, offset: semWaiterNoteOffset)
+	return waiter
+end 'semWaiter'
+
+// semQueued queues a waiter for a semaphore and says so, or takes a unit instead: the word is looked at again under the root's lock,
+// under which every unit is added, so after a look that finds none no release can miss the waiter. A test is told of the queued waiter
+// here, since a thread's never parks.
+function semQueued(address Count, waiter Count, lifo bool) returns bool
+	let root = semRoot(address)
+	lock(root, offset: semRootLockOffset)
+	let taken = semTaken(address)
+	if not taken then semQueue(root, address: address, waiter: waiter, lifo: lifo)
+	unlock(root, offset: semRootLockOffset)
+	if not taken then testStateChanged(schedulerOfThread())
+	return not taken
+end 'semQueued'
+
+// semSleep waits for the wake of a queued waiter, the running thread's.
+function semSleep(waiter Count, reason Count, subject Count)
+	if __Raw.loadWord(waiter, offset: semWaiterGreenOffset) == noGreen 'thread'
+		notesleep(waiter, offset: semWaiterNoteOffset)
+	end 'thread' else 'green'
+		schedTraceBlock(traceGoBlockSync)
+		park(__Raw.threadContext(), reason: reason, subject: subject)
+	end 'green'
+	if __Raw.loadWord(waiter, offset: semWaiterAddressOffset) > semExpired then panic("a waiter of a semaphore was woken while it is queued")
+end 'semSleep'
+
+// semSleptUntil is the wait of a queued waiter that is a thread for at most until a deadline, and says whether a release gave it a
+// unit. One that gave it as the deadline came has its wake on the way, which must not be left for the thread's next wait.
+function semSleptUntil(waiter Count, address Count, deadline Count) returns bool
+	let left = leftUntil(deadline, now: nanotime(__Raw.threadContext()))
+	if notetsleep(waiter, offset: semWaiterNoteOffset, nanos: left) then return true
+	if semWithdrawn(waiter, address: address) then return false
+	notesleep(waiter, offset: semWaiterNoteOffset)
+	return true
+end 'semSleptUntil'
+
+// semDeadlineClaimed is whether the deadline of a green thread's wait for the semaphore at an address ends the wait, for which the
+// caller, the timer, then readies it: not where a release took it off the queue first. The timer calls it under the green thread's timer
+// lock, which the end of the wait takes to clear the timer (greenTimerClear), so no deadline outlives its wait.
+function semDeadlineClaimed(g Count, address Count) returns bool
+	return semWithdrawn(__Raw.wrappingAdd(g, right: greenSemWaiterOffset), address: address)
+end 'semDeadlineClaimed'
+
+// semWithdrawn takes a waiter off the queue of the semaphore at an address as its deadline comes, and says whether it was there.
+function semWithdrawn(waiter Count, address Count) returns bool
+	let root = semRoot(address)
+	lock(root, offset: semRootLockOffset)
+	let queued = __Raw.loadWord(waiter, offset: semWaiterAddressOffset) == address
+	if queued then semUnqueue(root, waiter: waiter, left: semExpired)
+	unlock(root, offset: semRootLockOffset)
+	return queued
+end 'semWithdrawn'
+
+// semWoken gives a waiter taken off its queue its one wake. A releaser that hands over goes behind it on its own processor (Go's
+// goyield), where it is a green thread that holds no lock of the runtime's, so the waiter runs at once on the rest of its slice.
+function semWoken(waiter Count, handoff bool)
+	let g = __Raw.loadWord(waiter, offset: semWaiterGreenOffset)
+	if g == noGreen 'thread'
+		notewakeup(waiter, offset: semWaiterNoteOffset)
+		return
+	end 'thread'
+	let context = __Raw.threadContext()
+	if __Raw.loadWord(context, offset: contextProcOffset) == noProc 'unowned'
+		_ = readyUnowned(schedulerOfThread(), g: g)
+		return
+	end 'unowned'
+	ready(context, g: g)
+	if handoff and __Raw.loadWord(context, offset: contextGreenOffset) != noGreen and __Raw.loadWord(context, offset: contextLocksOffset) == 0 then goyield(context)
+end 'semWoken'
+
+// The queue of a root, under its lock: a list of the distinct addresses waited for, each by its oldest waiter (semWaiterOtherOffset),
+// which heads the chain of the address's others (semWaiterNextOffset) and knows its last (semWaiterTailOffset), so that many waiters
+// of one address slow no other's. Go keeps the addresses in a balanced tree (a treap), for the many semaphores of a program; these are
+// the runtime's own, of which few are waited for at once.
+
+// semFirst is the oldest waiter for an address, or noSemWaiter.
+function semFirst(root Count, address Count) returns Count
+	var at = __Raw.loadWord(root, offset: semRootFirstOffset)
+	while at != noSemWaiter and __Raw.loadWord(at, offset: semWaiterAddressOffset) != address 'find'
+		at = __Raw.loadWord(at, offset: semWaiterOtherOffset)
+	end 'find'
+	return at
+end 'semFirst'
+
+// semQueue is Go's semaRoot.queue: it puts a waiter at the end of its address's chain, or where lifo at its start.
+function semQueue(root Count, address Count, waiter Count, lifo bool)
+	__Raw.storeWord(waiter, offset: semWaiterAddressOffset, value: address)
+	__Raw.storeWord(waiter, offset: semWaiterNextOffset, value: noSemWaiter)
+	let first = semFirst(root, address: address)
+	if first != noSemWaiter and not lifo 'last'
+		__Raw.storeWord(__Raw.loadWord(first, offset: semWaiterTailOffset), offset: semWaiterNextOffset, value: waiter)
+		__Raw.storeWord(first, offset: semWaiterTailOffset, value: waiter)
+		return
+	end 'last'
+	var tail = waiter
+	if first != noSemWaiter 'before'
+		tail = __Raw.loadWord(first, offset: semWaiterTailOffset)
+		__Raw.storeWord(waiter, offset: semWaiterNextOffset, value: first)
+		_ = listRemove(root, head: semRootFirstOffset, item: first, link: semWaiterOtherOffset)
+	end 'before'
+	semHead(root, waiter: waiter, tail: tail)
+end 'semQueue'
+
+// semHead makes a waiter the first of its address's chain, whose last is tail, in the root's list, which no other waiter of it is in.
+function semHead(root Count, waiter Count, tail Count)
+	__Raw.storeWord(waiter, offset: semWaiterTailOffset, value: tail)
+	listPush(root, head: semRootFirstOffset, item: waiter, link: semWaiterOtherOffset)
+end 'semHead'
+
+// semUnqueue is Go's semaRoot.dequeue, of any waiter and not the first alone, for a deadline: it takes a queued waiter off its chain and
+// leaves in its address word what took it off.
+function semUnqueue(root Count, waiter Count, left Count)
+	let first = semFirst(root, address: __Raw.loadWord(waiter, offset: semWaiterAddressOffset))
+	let next = __Raw.loadWord(waiter, offset: semWaiterNextOffset)
+	let tail = __Raw.loadWord(first, offset: semWaiterTailOffset)
+	if first == waiter 'first'
+		_ = listRemove(root, head: semRootFirstOffset, item: waiter, link: semWaiterOtherOffset)
+		if next != noSemWaiter then semHead(root, waiter: next, tail: tail)
+	end 'first' else 'inner'
+		var before = first
+		while __Raw.loadWord(before, offset: semWaiterNextOffset) != waiter 'find'
+			before = __Raw.loadWord(before, offset: semWaiterNextOffset)
+		end 'find'
+		__Raw.storeWord(before, offset: semWaiterNextOffset, value: next)
+		if tail == waiter then __Raw.storeWord(first, offset: semWaiterTailOffset, value: before)
+	end 'inner'
+	__Raw.storeWord(waiter, offset: semWaiterAddressOffset, value: left)
+end 'semUnqueue'

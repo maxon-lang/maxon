@@ -100,11 +100,22 @@ end 'endHold'
 
 	let trackLatchHeldOffset = 104 as Count
 
+	// The list of the waits for the starts on their way (startsAwaited), under the tracking's lock.
+	let trackStartsWaitersOffset = 112 as Count
+
 	// The account of the tracking's last end of the descendants (endAccountKept), which a test prints where an end failed. The
 	// tracking's lock guards it.
-	let trackLastEndOffset = 112 as Count
+	let trackLastEndOffset = 120 as Count
 
 	let trackRecordBytes = (trackLastEndOffset + accountBytes) as Count
+
+	// A wait for the starts on their way, in the frame of its waiter: its link in the tracking's list and the semaphore that it alone
+	// waits for, whose one unit whoever takes it off the list for the starts' end gives.
+	let startsWaiterNextOffset = 0 as Count
+
+	let startsWaiterSemOffset = 8 as Count
+
+	let startsWaiterBytes = 16 as Count
 
 	// The account of an end on Linux and macOS, which its walk keeps (walkAccount), a word each: its bound, the rounds it made and when
 	// the last ended, how many stops it confirmed (confirmStopped) with how many looks in all, the most of one and the longest one, how
@@ -291,8 +302,18 @@ end 'endHold'
 			let slot = trackedSlot(tracking, listOffset: trackHostOffset, countOffset: trackHostCountOffset, capacityOffset: trackHostCapacityOffset, each: startedEntryBytes)
 			copyBytes(entry, target: slot, count: startedEntryBytes)
 		end 'record'
-		_ = addWord(tracking, offset: trackHostStartingOffset, change: stepDown)
+		var waiter = 0 as Count
+		if addWord(tracking, offset: trackHostStartingOffset, change: stepDown) == 0 'none'
+			waiter = __Raw.loadWord(tracking, offset: trackStartsWaitersOffset)
+			__Raw.storeWord(tracking, offset: trackStartsWaitersOffset, value: 0)
+		end 'none'
 		unlock(tracking, offset: trackHostLockOffset)
+		while waiter != 0 'waiters'
+			// The waiter leaves its frame once it has its unit, so its link is read before.
+			let next = __Raw.loadWord(waiter, offset: startsWaiterNextOffset)
+			greenSemRelease(__Raw.wrappingAdd(waiter, right: startsWaiterSemOffset), handoff: false)
+			waiter = next
+		end 'waiters'
 		freeUncounted(entry)
 	end 'descendantsAfterStart'
 
@@ -318,26 +339,49 @@ end 'endHold'
 	// read under the tracking's lock.
 	function startsOnTheirWay(tracking Count, begunAddress Count) returns Count
 		lock(tracking, offset: trackHostLockOffset)
-		let starting = __Raw.loadWord(tracking, offset: trackHostStartingOffset)
-		__Raw.storeWord(begunAddress, offset: 0, value: __Raw.loadWord(tracking, offset: trackStartsBegunOffset))
+		let starting = startsCounted(tracking, begunAddress: begunAddress)
 		unlock(tracking, offset: trackHostLockOffset)
 		return starting
 	end 'startsOnTheirWay'
 
-	// startsAwaited waits until no start of the process is on its way, at most until the deadline (the event queue's clock, in
-	// nanoseconds), stores at an address how many starts had begun then, which startsQuiet compares after a round, and says whether
-	// none was on its way by the deadline (lookedUntil). The end of a tree (no tracking) waits for none.
+	// startsCounted is startsOnTheirWay under the tracking's lock.
+	function startsCounted(tracking Count, begunAddress Count) returns Count
+		__Raw.storeWord(begunAddress, offset: 0, value: __Raw.loadWord(tracking, offset: trackStartsBegunOffset))
+		return __Raw.loadWord(tracking, offset: trackHostStartingOffset)
+	end 'startsCounted'
+
+	// startsAwaited waits, parked, until no start of the process is on its way, at most until the deadline (the event queue's clock,
+	// in nanoseconds), stores at an address how many starts had begun, read in the same look, which startsQuiet compares after a
+	// round, and says whether none was on its way. The end of a tree (no tracking) waits for none. Each wait lists itself under the
+	// tracking's lock in the look that finds a start on its way, so the start that leaves none finds it there, takes the whole list and
+	// gives each wait its unit (descendantsAfterStart). A wait whose deadline comes takes itself off the list, or finds itself taken
+	// off and takes the unit that is given to it: every unit is taken by the wait it is for, before that wait's frame is left, so none
+	// is left for a later one. A start may begin again before a woken wait looks, which then waits again. Go has no counterpart: it
+	// ends no process tree.
 	function startsAwaited(tracking Count, deadline Count, greenThread bool, begunAddress Count) returns bool
 		if tracking == trackOff then return true
-		let pair = lookedPair(__Raw.frameBuffer(lookedPairBytes), first: tracking, second: begunAddress)
-		return lookedUntil(__Raw.codeAddress("startsLooked"), subject: pair, deadline: deadline, greenThread: greenThread)
+		let waiter = __Raw.frameBuffer(startsWaiterBytes)
+		let unit = __Raw.wrappingAdd(waiter, right: startsWaiterSemOffset)
+		while true 'look'
+			let passed = deadlinePassed(deadline, now: monotonicNanos())
+			lock(tracking, offset: trackHostLockOffset)
+			let quiet = startsCounted(tracking, begunAddress: begunAddress) == 0
+			if not quiet and not passed 'list'
+				__Raw.storeWord(unit, offset: 0, value: 0)
+				listPush(tracking, head: trackStartsWaitersOffset, item: waiter, link: startsWaiterNextOffset)
+			end 'list'
+			unlock(tracking, offset: trackHostLockOffset)
+			if quiet then return true
+			if passed then return false
+			if not greenSemAcquireUntil(unit, deadline: deadline, greenThread: greenThread, reason: semaphoreWaitReason, subject: tracking) 'expired'
+				lock(tracking, offset: trackHostLockOffset)
+				let listed = listRemove(tracking, head: trackStartsWaitersOffset, item: waiter, link: startsWaiterNextOffset)
+				unlock(tracking, offset: trackHostLockOffset)
+				if not listed then greenSemAcquire(unit, lifo: false, greenThread: greenThread, reason: semaphoreWaitReason, subject: tracking)
+			end 'expired'
+		end 'look'
+		panic("a wait for the starts on their way left the loop that only its answers leave")
 	end 'startsAwaited'
-
-	// startsLooked is the look of startsAwaited, at the pair of the tracking and the address of the count of the begun.
-	function startsLooked(pair Count) returns Count
-		let starting = startsOnTheirWay(__Raw.loadWord(pair, offset: lookedFirstOffset), begunAddress: __Raw.loadWord(pair, offset: lookedSecondOffset))
-		return set if starting == 0 else unset
-	end 'startsLooked'
 
 	// startsQuiet is whether no start is on its way and none has begun since startsAwaited stored how many had: a round that ran
 	// meanwhile found every child already started, recorded where the host records them, and may be the end's last.
@@ -981,7 +1025,7 @@ end 'endHold'
 	end 'waitAnswerOf'
 
 	// waitOnEntry parks the running green thread on the event entry of a wait for the end of a record's process until the process has
-	// ended, the deadline has passed, the entry is evicted (the close of the record) or the coroutine is cancelled. A wake says only that
+	// ended, the deadline has passed, the entry is evicted (the close of the record) or, where cancels, the coroutine is cancelled. A wake says only that
 	// the process may have ended, and a process that has ended is asked about, here and before every park, so that an end that came
 	// before the entry was made is not waited for. The record's mark is asked first, which another wait may have made and woken this one
 	// for, and the exit event of a host that reports it before it can be asked about (eventExitSeen) comes before the host: an event that
@@ -990,12 +1034,12 @@ end 'endHold'
 	// child once it has taken its status, and a watch armed before then posts, as a wait answers. An expiry is the answer only after a
 	// look that the deadline came before (looked): in a program that did not run for a while its timer and the exit are due together, and
 	// the timer may be taken first.
-	function waitOnEntry(record Count, entry Count, deadline Count) returns Count
+	function waitOnEntry(record Count, entry Count, deadline Count, cancels bool) returns Count
 		let pair = lookedPair(__Raw.frameBuffer(lookedPairBytes), first: record, second: entry)
 		while true 'wait'
 			let look = looked(__Raw.codeAddress("endLooked"), subject: pair, deadline: deadline, greenThread: true)
 			if look == WaitLook.seen then return processSeenEnded(record, own: entry)
-			let status = eventWait(entry, mode: eventRead, deadline: deadline)
+			let status = eventWaited(entry, mode: eventRead, deadline: deadline, cancels: cancels)
 			if status == eventReady or (status == eventExpired and look == WaitLook.again) then continue 'wait'
 			if status == eventClosed and endSeen(record, entry: entry) then return processSeenEnded(record, own: entry)
 			return waitAnswerOf(status)
@@ -1020,13 +1064,13 @@ end 'endHold'
 	// (hostWatch), so that any number of waits may be parked on one process; a host that refuses to watch a process that has begun to
 	// end (exitGone) says it has ended. A wait that finds the record closed before it lists its entry answers the end where the close
 	// marked it, as a parked one does.
-	function waitForEnd(record Count, deadline Count) returns Count
+	function waitForEnd(record Count, deadline Count, cancels bool) returns Count
 		let entry = watchUntilEnd(record)
 		if entry == exitGone then return processSeenEnded(record, own: 0)
 		if entry == noEntry then return processWaitUnsupported
 		var answer = processWaitClosed
 		if waiterAdd(record, entry: entry) 'listed'
-			answer = waitOnEntry(record, entry: entry, deadline: deadline)
+			answer = waitOnEntry(record, entry: entry, deadline: deadline, cancels: cancels)
 			waiterRemove(record, entry: entry)
 		end 'listed' else if __Raw.loadAcquire(record, offset: openEndedOffset) != unset 'marked'
 			answer = processWaitEnded
@@ -1042,7 +1086,7 @@ end 'endHold'
 	function osProcessWait(handle Count, ms Count) returns Count
 		let record = processHold(handle)
 		if record == 0 then return processWaitNoProcess
-		let answer = waitForEnd(record, deadline: runDeadline(ms))
+		let answer = waitForEnd(record, deadline: runDeadline(ms), cancels: true)
 		processDrop(record)
 		return answer
 	end 'osProcessWait'
@@ -1316,7 +1360,7 @@ end 'endHold'
 		let watch = greenArgument(g, index: 0)
 		let open = __Raw.loadWord(watch, offset: notifyOpenOffset)
 		let entry = __Raw.loadWord(watch, offset: notifyEntryOffset)
-		let answer = waitOnEntry(open, entry: entry, deadline: eventNoDeadline)
+		let answer = waitOnEntry(open, entry: entry, deadline: eventNoDeadline, cancels: true)
 		var posting = false
 		lock(watch, offset: notifyLockOffset)
 		if __Raw.loadWord(watch, offset: notifyStateOffset) == notifyArmed 'settle'
@@ -1516,11 +1560,12 @@ end 'endHold'
 		sleepMicros(__Raw.threadContext(), micros: descendantPauseMicros)
 	end 'descendantThreadPause'
 
-	// rootParked is the pause of an end of a tree while its root runs: it parks on the event queue until the event of the root's end or the
-	// deadline, and what it was woken by is no answer, which the looks after it give (rootEnded). Where nothing reaches greenWalk the link
-	// puts rootLooked in its place, which leaves the pauses to those looks: an end that runs on a thread of its own has no event queue.
+	// rootParked is the pause of an end of a tree while a process it waits for runs: it parks on the event queue until the event of that
+	// process's end or the deadline, which no cancel ends, and what it was woken by is no answer, which the looks after it give
+	// (memberEnded). Where nothing reaches greenWalk the link puts rootLooked in its place, which leaves the pauses to those looks: an
+	// end that runs on a thread of its own has no event queue.
 	function rootParked(record Count, deadline Count)
-		_ = waitForEnd(record, deadline: deadline)
+		_ = waitForEnd(record, deadline: deadline, cancels: false)
 	end 'rootParked'
 
 	function rootLooked(record Count, deadline Count)
@@ -2044,7 +2089,7 @@ end 'endHold'
 
 		// endedAnew is whether a listed child has ended and the walk had not found it ended before. A child that ended after the listing of
 		// its parent was read gave what it started to the nearest subreaper above it, which that listing or an earlier one may not name, so
-		// only a listing read after this look finds them (walkRound, treeLive). A child that stays a zombie is found anew once.
+		// only a listing read after this look finds them (walkRound). A child that stays a zombie is found anew once.
 		function endedAnew(walk Count, listed Count) returns bool
 			return __Raw.loadWord(listed, offset: listedEndedOffset) != 0 and walkNoted(walk, offset: walkEndedOffset, pid: __Raw.loadWord(listed, offset: listedPidOffset))
 		end 'endedAnew'
@@ -2140,7 +2185,7 @@ end 'endHold'
 					cause = causeKept(cause, next: leftSurvived)
 					if not membersOutlive(tracking) then list = awaitedEnded(tracking, walk: walk, found: list, from: ended, leavers: leavers, greenThread: greenThread)
 				end 'ranOn'
-				if killing and not rootEnded(root, deadline: until, greenThread: greenThread) 'rootRan'
+				if killing and not memberEnded(root, deadline: until, greenThread: greenThread) 'rootRan'
 					noteUnended(unendedAddress, pid: wordAt(root, offset: openPidOffset))
 					survivorNoted(walk, record: root)
 					cause = causeKept(cause, next: leftSurvived)
@@ -2215,10 +2260,22 @@ end 'endHold'
 		end 'killFound'
 
 		// memberEnded waits until the process of a record has ended, by the record's identity, which an id that another process has taken
-		// is not, at most until the deadline (the event queue's clock, in nanoseconds), and says whether it has (lookedUntil). Ended is what
-		// hostEnded says, as every later open's details say it: on macOS the exit's event comes before the process is a zombie, so an end
-		// that answered from the event would report a process that an open still finds running.
+		// is not, at most until the deadline (the event queue's clock, in nanoseconds), and says whether it has. Ended is what hostEnded
+		// says, as every later open's details say it. A process that the first look finds running is waited for by the event of its end
+		// (rootParked, or on a thread of its own hostExitPolled), and then looked at again with pauses (lookedUntil): a park that the
+		// event, the deadline or a host that watches no process ended says nothing, and on macOS the event is the start of the exit,
+		// before the process is a zombie, so an end that answered from it would report a process that an open still finds running, and
+		// only the zombie holds the group an end's root leads for the next round (adoptRound). No cancel ends the wait: a cancelled
+		// coroutine still ends the trees it asks to end. There is no Go counterpart: Go waits only for its own children, and no process
+		// group of Go's is held by a zombie.
 		function memberEnded(record Count, deadline Count, greenThread bool) returns bool
+			let first = looked(__Raw.codeAddress("memberLooked"), subject: record, deadline: deadline, greenThread: greenThread)
+			if first != WaitLook.again then return first == WaitLook.seen
+			if greenThread 'green'
+				rootParked(record, deadline: deadline)
+			end 'green' else 'thread'
+				hostExitPolled(record, deadline: deadline)
+			end 'thread'
 			return lookedUntil(__Raw.codeAddress("memberLooked"), subject: record, deadline: deadline, greenThread: greenThread)
 		end 'memberEnded'
 
@@ -2591,17 +2648,6 @@ end 'endHold'
 			end 'group'
 			_ = signalOpen(record, number: killSignal)
 		end 'killRoot'
-
-		// rootEnded is memberEnded of the root of an end, whose first pause is parked on the event queue (rootParked). A park that the event of
-		// the end, the deadline, a cancel or a host that watches no process ended says nothing: on macOS the event is the start of the exit,
-		// before the root is a zombie, and only the zombie holds the group the root leads for the end's next round (adoptRound). There is no
-		// Go counterpart: Go waits only for its own children, and no process group of Go's is held by a zombie.
-		function rootEnded(record Count, deadline Count, greenThread bool) returns bool
-			let first = looked(__Raw.codeAddress("memberLooked"), subject: record, deadline: deadline, greenThread: greenThread)
-			if first != WaitLook.again then return first == WaitLook.seen
-			rootParked(record, deadline: deadline)
-			return memberEnded(record, deadline: deadline, greenThread: greenThread)
-		end 'rootEnded'
 
 		// hostEndOpenTree ends the open process of a record and what descends from it by parent, as the end of a child's tree does, and
 		// gives 0, -1 where the root has ended (or its id is another process's: nothing was touched, since what is below an id is of
@@ -3832,6 +3878,14 @@ end 'endHold'
 			return eventExitNew(host)
 		end 'hostWatch'
 
+		// hostExitPolled waits on the calling thread itself, for a wait with no event queue, until the process of a record has ended or
+		// the deadline has passed, as its pidfd's becoming readable tells it (readableBy); a record with no pidfd leaves the wait to the
+		// looks.
+		function hostExitPolled(record Count, deadline Count)
+			let host = wordAt(record, offset: openHostOffset)
+			if host != noPidfd then _ = readableBy(host, bound: deadline)
+		end 'hostExitPolled'
+
 		// hostExitStatus is none: the kernel gives the status of a child of this process alone, to the wait that reaps it.
 		function hostExitStatus(record Count) returns Count
 			return processExitUnknown
@@ -4676,6 +4730,10 @@ end 'endHold'
 			return eventExitNew(wordAt(record, offset: openPidOffset))
 		end 'hostWatch'
 
+		// hostExitPolled waits for nothing: a wait with no event queue pauses between its looks on macOS.
+		function hostExitPolled(record Count, deadline Count)
+		end 'hostExitPolled'
+
 		// hostExitStatus is none: the system gives the status of a child of this process alone, to the wait that reaps it.
 		function hostExitStatus(record Count) returns Count
 			return processExitUnknown
@@ -5383,7 +5441,7 @@ end 'endHold'
 
 		let noMemberHandle = 0 as Count
 
-		// The record of the tree of a job (treeMade): the job, its completion port, the claim of its members (treeClaimed), whether this
+		// The record of the tree of a job (treeMade): the job, its completion port, the semaphore that claims its members (treeClaimed), whether this
 		// process is a member of its own (the tracking's tree, hostTrack), and its members, kept as a list of the record's (trackedSlot)
 		// with its count and its room.
 		let treeJobOffset = 0 as Count
@@ -5404,9 +5462,8 @@ end 'endHold'
 
 		let treeFirstCapacity = 16 as Count
 
-		let treeClaimFree = 0 as Count
-
-		let treeClaimHeld = 1 as Count
+		// How many units the semaphore of a tree's claim holds while nobody has the claim.
+		let treeClaimUnits = 1 as Count
 
 		// JobObjectAssociateCompletionPortInformation, whose JOBOBJECT_ASSOCIATE_COMPLETION_PORT holds the key of the job's messages and
 		// the port, a word each. The key is never read: the port is the tree's alone.
@@ -5455,6 +5512,7 @@ end 'endHold'
 			let tree = keep(treeRecordBytes)
 			__Raw.storeWord(tree, offset: treeJobOffset, value: job)
 			__Raw.storeWord(tree, offset: treePortOffset, value: port)
+			__Raw.storeWord(tree, offset: treeClaimOffset, value: treeClaimUnits)
 			__Raw.storeWord(tree, offset: treeHoldsSelfOffset, value: set if holdsSelf else unset)
 			__Raw.storeWord(tree, offset: treeMembersOffset, value: keep(entriesBytes(treeFirstCapacity, each: heldBytes)))
 			__Raw.storeWord(tree, offset: treeMembersCapacityOffset, value: treeFirstCapacity)
@@ -5510,26 +5568,30 @@ end 'endHold'
 
 		// treeClaimed takes the claim of a tree's members, which one wait or end of the tree holds at a time, so that none closes a
 		// handle another waits on; a sweep that finds it held passes the tree by (treeSwept). The claim is held across waits on the
-		// members, up to an end's bound, so a caller that finds it held pauses as an end does between two looks (descendantPause) and
-		// never sleeps its thread on a runtime lock. It says whether it took the claim by the caller's deadline (the event queue's clock,
-		// in nanoseconds; lookedUntil): a holder may keep it to its own deadline, later than the caller's. Go has no counterpart: it ends no
+		// members, up to an end's bound, so it is the unit of a semaphore: a caller that finds it held waits for it parked, or asleep
+		// where it runs no green thread. It says whether it took the claim by the caller's deadline (the event queue's clock, in
+		// nanoseconds): a holder may keep it to its own deadline, later than the caller's. The record outlives the last release
+		// (treeLetGo), which may touch it until it returns: a run's waits and ends of its tree have returned before the run lets the
+		// tree go (processWatchClose), a sweep of a run's tree holds the lock of the program's runs' trees, under which alone such a
+		// tree is closed, until it has given the claim back, and the tracking's tree is never closed. Go has no counterpart: it ends no
 		// process tree.
 		function treeClaimed(tree Count, deadline Count, greenThread bool) returns bool
-			return lookedUntil(__Raw.codeAddress("claimLooked"), subject: tree, deadline: deadline, greenThread: greenThread)
+			return greenSemAcquireUntil(treeClaim(tree), deadline: deadline, greenThread: greenThread, reason: semaphoreWaitReason, subject: tree)
 		end 'treeClaimed'
 
-		// claimLooked is the look of treeClaimed, which takes the claim where it finds it free.
-		function claimLooked(tree Count) returns Count
-			return set if treeClaimTried(tree) else unset
-		end 'claimLooked'
-
+		// treeClaimTried is treeClaimed that does not wait.
 		function treeClaimTried(tree Count) returns bool
-			return __Raw.compareExchange(tree, offset: treeClaimOffset, expected: treeClaimFree, desired: treeClaimHeld) == treeClaimFree
+			return semTaken(treeClaim(tree))
 		end 'treeClaimTried'
 
 		function treeLetGo(tree Count)
-			__Raw.storeRelease(tree, offset: treeClaimOffset, value: treeClaimFree)
+			greenSemRelease(treeClaim(tree), handoff: false)
 		end 'treeLetGo'
+
+		// treeClaim is the semaphore of a tree's claim.
+		function treeClaim(tree Count) returns Count
+			return __Raw.wrappingAdd(tree, right: treeClaimOffset)
+		end 'treeClaim'
 
 		// treeMessagesTaken takes every message the port of a tree holds, without waiting, and where holds is set holds the member that
 		// each names (treeMemberHeld); the job's other messages say nothing of which members it has. Its exit's message opens a member

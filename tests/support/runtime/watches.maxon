@@ -130,6 +130,31 @@
 		return set if counted == __Raw.loadWord(watched, offset: watchedCountOffset) else unset
 	end 'countReached'
 
+	// The record of a watched reading, on the stack of the green thread that waits: the code of the function that reads, what it
+	// reads and what it is to give.
+	let readingCodeOffset = 0 as Count
+
+	let readingSubjectOffset = 8 as Count
+
+	let readingValueOffset = 16 as Count
+
+	let readingBytes = 24 as Count
+
+	// awaitReading sleeps until the function at code, one of the test's that reads of a subject what the runtime tells a watch of,
+	// gives value. The function is a watch's condition (watchUntil): it takes no lock.
+	export function awaitReading(code Count, subject Count, value Count)
+		let watched = __Raw.frameBuffer(readingBytes)
+		__Raw.storeWord(watched, offset: readingCodeOffset, value: code)
+		__Raw.storeWord(watched, offset: readingSubjectOffset, value: subject)
+		__Raw.storeWord(watched, offset: readingValueOffset, value: value)
+		watchUntil(__Raw.codeAddress("readingReached"), argument: watched)
+	end 'awaitReading'
+
+	function readingReached(watched Count) returns Count
+		let reading = __Raw.callCode1(__Raw.loadWord(watched, offset: readingCodeOffset), arg1: __Raw.loadWord(watched, offset: readingSubjectOffset))
+		return set if reading == __Raw.loadWord(watched, offset: readingValueOffset) else unset
+	end 'readingReached'
+
 	// globalPushesOverSleep is how many green threads went on the global run queue while the caller slept for nanos. Every green thread
 	// is held unstopped meanwhile (testHoldNoPreempt), since a stop goes there too: the caller, readied from its sleep on a slice it ran
 	// out before it slept, would stop as its park returns (honourAsk) and count among them.
@@ -141,4 +166,22 @@
 		testHoldsChange(scheduler, clear: testHoldNoPreempt, add: 0)
 		return pushes
 	end 'globalPushesOverSleep'
+
+	// How long a held wait is watched, and the most threads woken in that time: the watcher's own sleep, and what the host adds.
+	export let heldWindowNanos = 200000000 as Count
+
+	export let mostHeldWakes = 30 as Count
+
+	// heldQuietly is whether the waits that a test holds yield nothing and wake few threads while the caller sleeps for
+	// heldWindowNanos: a wait that looks, sleeps and looks again wakes a thread at each look.
+	export function heldQuietly() returns bool
+		let before = schedCounter(schedCounterParkWakes)
+		let yields = globalPushesOverSleep(schedulerOfThread(), nanos: heldWindowNanos)
+		return yields == 0 and __Raw.wrappingSub(schedCounter(schedCounterParkWakes), right: before) <= mostHeldWakes
+	end 'heldQuietly'
+
+	// requireHeldQuietly fails, naming the wait that the test holds, unless it is heldQuietly.
+	export function requireHeldQuietly(held String)
+		if not heldQuietly() then panic("{held} yielded or woke threads again and again while the test held it")
+	end 'requireHeldQuietly'
 #endif

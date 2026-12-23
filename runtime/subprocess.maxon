@@ -171,8 +171,9 @@
 	// the id of a process it did not end), the launcher route of the child (subprocessLauncherRoute: a record of its program and
 	// arguments, 0 for none) and whether the end it made was incomplete (routeEnded), the key of the user entry that a wait for the run
 	// parks on (waitForRun), kicked once the run is settled and once each output stream has ended (noEntry where no such wait can come),
-	// the mutexes that the settle is made under (settleRun) and that a look at the child is made under (waitLookLockOffset), what the
-	// reap that took the child's status measured of it (a usage), and a record for each of the two output streams and for the input.
+	// the mutexes that the settle is made under (settleRun), that a look at the child is made under (waitLookLockOffset) and that the
+	// end of the child's tree is held by (endClaim), what the reap that took the child's status measured of it (a usage), and a record
+	// for each of the two output streams and for the input.
 	let waitProcessKeyOffset = 0
 
 	let waitChildOffset = 8
@@ -225,7 +226,14 @@
 	// closed. A look may block in the system (the reaper's answer to REAP), so another waits for it parked.
 	let waitLookLockOffset = (waitSettleLockOffset + mutexWords * wordBytes) as Count
 
-	let waitUsageOffset = (waitLookLockOffset + mutexWords * wordBytes) as Count
+	// The end of the child's tree is made, and what it left read, by one green thread at a time, under the wait's end mutex (endClaim). A
+	// green thread that takes more than one of a run's mutexes takes them in this order, and none twice: the settle
+	// (waitSettleLockOffset), the end, on Linux the wait for the tree (runTreeLockOffset), then the look. A stream's claim
+	// (streamClaimOffset) is taken under none of them. Every user of the end mutex holds the run's record until its unlock has
+	// returned: a call by its hold on the child (childHold), and a green thread of the run by being awaited before the record is freed.
+	let waitEndLockOffset = (waitLookLockOffset + mutexWords * wordBytes) as Count
+
+	let waitUsageOffset = (waitEndLockOffset + mutexWords * wordBytes) as Count
 
 	let waitOutputOffset = waitUsageOffset + usageBytes
 
@@ -818,15 +826,13 @@
 		return helper
 	end 'startHelper'
 
-	// The states of the end of a child's tree (waitKilledOffset): not made; made; held by the one green thread that makes it or reads
-	// what it left (endClaim); and closed, an attached run whose wait has given its result, after which what an end reads is let go.
+	// The states of the end of a child's tree (waitKilledOffset), read and written under the end's mutex (waitEndLockOffset): not made;
+	// made; and closed, an attached run whose wait has given its result, after which what an end reads is let go.
 	let endNotMade = 0 as Count
 
 	let endMade = 1 as Count
 
-	let endHeld = 2 as Count
-
-	let endClosed = 3 as Count
+	let endClosed = 2 as Count
 
 	// What an end of the child's run (subprocessEndRunTree) left in its wait (waitRunEndedOffset): unset for none, the tree ended, or
 	// part of it still running after the end. No wait resets it, since a later wait of a streaming child answers it.
@@ -834,19 +840,22 @@
 
 	let runEndedSurvived = 2 as Count
 
-	// endClaim makes the caller the one green thread that ends the child's tree or reads what its end left, once no other is, and gives
-	// the state it took the end from, endNotMade or endMade; or gives endClosed, and takes nothing, once the attached run's wait has given
-	// its result. The deadline, an end that the caller asks for (endTreeOf) and the close of the end (closeEnd) may come at once from
-	// green threads of their own; the caller gives the end back with the state it leaves it in.
+	// endClaim makes the caller the one green thread that ends the child's tree or reads what its end left, parked until no other is, and
+	// gives the state it took the end in, endNotMade or endMade; or gives endClosed, and takes nothing, once the attached run's wait has
+	// given its result. The deadline, an end that the caller asks for (endTreeOf) and the close of the end (closeEnd) may come at once
+	// from green threads of their own; the caller gives the end back with the state it leaves it in (endGiven). No cancel ends the wait.
 	function endClaim(wait Count) returns Count
-		while true 'claim'
-			let state = __Raw.loadAcquire(wait, offset: waitKilledOffset)
-			if state == endClosed then return endClosed
-			if state != endHeld and __Raw.compareExchange(wait, offset: waitKilledOffset, expected: state, desired: endHeld) == state then return state
-			descendantPause(greenWalk())
-		end 'claim'
-		panic("the claim of the end of a child's tree left the loop that only its answers leave")
+		mutexLock(wait, offset: waitEndLockOffset)
+		let state = wordAt(wait, offset: waitKilledOffset)
+		if state == endClosed then mutexUnlock(wait, offset: waitEndLockOffset)
+		return state
 	end 'endClaim'
+
+	// endGiven gives back the end that the caller holds (endClaim), in a state.
+	function endGiven(wait Count, state Count)
+		__Raw.storeWord(wait, offset: waitKilledOffset, value: state)
+		mutexUnlock(wait, offset: waitEndLockOffset)
+	end 'endGiven'
 
 	// endRun is the end that a run's deadline makes once it has said so in the wait (deadlineEnd): it asks a child with a dump grace for
 	// its dump and ends the child's tree, where no end has been made, and ends the tree again where the end made was the one at the
@@ -862,7 +871,7 @@
 		end 'unmade' else if exitEndMade(wait) 'exited'
 			_ = endTree(wait, names: false)
 		end 'exited'
-		__Raw.storeRelease(wait, offset: waitKilledOffset, value: endMade)
+		endGiven(wait, state: endMade)
 	end 'endRun'
 
 	// What the end of a run's tree at the child's exit stands at (waitLeftVerdictOffset): not asked, the run's flag (endsTreeAtExit) not
@@ -932,10 +941,10 @@
 			end 'ended' else 'ending'
 				_ = endTree(wait, names: true)
 			end 'ending'
-			__Raw.storeRelease(wait, offset: waitKilledOffset, value: endMade)
+			endGiven(wait, state: endMade)
 			return
 		end 'unmade'
-		__Raw.storeRelease(wait, offset: waitKilledOffset, value: state)
+		endGiven(wait, state: state)
 	end 'exitEnd'
 
 	// noteLeft keeps in a wait the report of what the end at the child's exit ended (foundReport: a line of the id and the name of each),
@@ -960,7 +969,7 @@
 	// end that is under way is waited out, and none is made after.
 	function closeEnd(wait Count)
 		if endClaim(wait) == endClosed then panic("the end of a run's tree is closed twice")
-		__Raw.storeRelease(wait, offset: waitKilledOffset, value: endClosed)
+		endGiven(wait, state: endClosed)
 	end 'closeEnd'
 
 	// noDumpGrace is the dump grace of a child that is not asked for its dump.
@@ -969,8 +978,8 @@
 	// askedForDump is where the end of a child's tree at a deadline, and an end of it that the caller asks for (endTreeOf), ask a child
 	// that has a dump grace (subprocessDumpGrace) for the dump of its runtime's state (askDump) and give it that long to exit before the
 	// tree is ended; the run stays one that the deadline ended. A child that has ended is not asked, since its id may be another's by
-	// then, and one that cannot be asked, a Windows process that runs no Maxon scheduler, is given no grace. The look at the child is a
-	// green sleep, as the end of the tree's is, so the run's streams go on reading what the child writes of its dump. A child with a
+	// then, and one that cannot be asked, a Windows process that runs no Maxon scheduler, is given no grace. The wait for the exit parks
+	// the green thread (exitParked) and then looks, so the run's streams go on reading what the child writes of its dump. A child with a
 	// launcher route is asked through it (routeAnswered), the grace starting once the route's program has exited: the child's own process
 	// is no Maxon scheduler, and its program runs where the child's id names nothing.
 	function askedForDump(wait Count)
@@ -983,12 +992,41 @@
 			asked = routeAnswered(wait, verb: routeDumpVerb)
 		end 'routed'
 		if not asked then return
-		_ = lookedUntil(__Raw.codeAddress("exitLooked"), subject: wait, deadline: runDeadline(grace), greenThread: greenWalk())
+		let deadline = runDeadline(grace)
+		exitParked(wait, deadline: deadline)
+		_ = lookedUntil(__Raw.codeAddress("exitLooked"), subject: wait, deadline: deadline, greenThread: greenWalk())
 	end 'askedForDump'
 
 	function exitLooked(wait Count) returns Count
 		return set if endedNow(wait) else unset
 	end 'exitLooked'
+
+	// exitParked parks until the child of a wait has ended or the deadline has passed, on a watch of the child's exit of its own, since
+	// the run's entry may have a waiter; no cancel ends the park (a cancelled coroutine still gives a child its dump grace), and it
+	// parks not at all for a child whose status is taken, of which the host gives no watch (Linux's, a child that has no pidfd) or
+	// whose exit only a look brings about (exitOwedToLooks). What woke it says nothing: the caller looks. The watch is made under the
+	// look at the child, whose taking of the status takes what the watch is made by, the pid (macOS) or the handle (Windows). Go waits
+	// for its child in a blocking wait that takes no deadline and no context (os/pidfd_linux.go pidfdWait, os/exec_unix.go pidWait,
+	// os/exec_windows.go Process.wait), so a context's cancel does not end it either; its Cmd ends a child by a kill and waits on.
+	function exitParked(wait Count, deadline Count)
+		var watch = noEntry
+		mutexLock(wait, offset: waitLookLockOffset)
+		if not isReaped(wait) 'running'
+			#if os(Windows)
+				watch = eventExitNew(wordAt(wait, offset: waitChildOffset))
+			#endif
+			#if os(Linux)
+				if not exitOwedToLooks(wait) then watch = hostWatch(wordAt(wait, offset: waitChildOffset))
+			#endif
+			#if os(macOS)
+				watch = eventExitNew(wordAt(wait, offset: waitPidOffset))
+			#endif
+		end 'running'
+		mutexUnlock(wait, offset: waitLookLockOffset)
+		if watch == noEntry or watch == exitGone then return
+		_ = eventWaitUncancelled(watch, mode: eventRead, deadline: deadline)
+		eventExitFree(watch)
+	end 'exitParked'
 
 	// noRoute is the launcher route of a child that is reached by its own process.
 	let noRoute = 0 as Count
@@ -2746,16 +2784,6 @@
 	#endif
 
 	#if os(Linux) or os(macOS)
-		// treeAwaited waits, as long as an end of a tree's bound (treeEndDeadline), until no process of the child's tree runs (treeRuns, each
-		// system's), ending none, and says whether it came to.
-		function treeAwaited(wait Count) returns bool
-			return lookedUntil(__Raw.codeAddress("treeLooked"), subject: wait, deadline: treeEndDeadline(), greenThread: greenWalk())
-		end 'treeAwaited'
-
-		function treeLooked(wait Count) returns Count
-			return unset if treeRuns(wait) else set
-		end 'treeLooked'
-
 		// forkLockMade is the address of the fork lock, the scheduler's word (schedForkLockOffset), which it makes when there is none yet:
 		// a spawn's, and on Linux an open's or a close's of a file open for writing, whose fd must be on the list a later clone reads.
 		function forkLockMade() returns Count

@@ -1,0 +1,130 @@
+// A thread of the program's that holds no processor and runs no green thread waits for a semaphore asleep, by the entry and the note of
+// its block, and a green thread's release wakes it: with no deadline, with one that the release comes before, and with one that comes
+// first, after which it is no longer queued and the next unit given is its next wait's. Such a thread also gives units:
+// to a green thread that is parked, which it can put on no processor's queue, and to one that waits until a deadline.
+// with: runtime/threads
+// with: runtime/watches
+//> a thread was given a unit it slept for
+//> a thread's deadline came first and the unit given after was its next
+//> a thread was given a unit before its deadline
+//> a thread gave a unit to each of two parked green threads
+
+// The shared record: the semaphore the thread waits for, the one it gives units of, how many steps it has told of, each of which it goes
+// on from only once it is given a unit, whether its first deadline came and whether it had a unit before its second.
+let threadSemOffset = 0 as Count
+
+let greenSemOffset = 8 as Count
+
+let threadStageOffset = 16 as Count
+
+let threadExpiredOffset = 24 as Count
+
+let threadTimedOffset = 32 as Count
+
+let sharedBytes = 40 as Count
+
+let farNanos = 600000000000 as Count
+
+let nearNanos = 1000000 as Count
+
+function main() returns ExitCode
+	let started = greenSpawn(__Raw.codeAddress("testCoordinator"))
+	greenReady(started)
+	_ = greenAwait(started)
+	return 0
+end 'main'
+
+function testCoordinator(g Count) returns Count
+	let scheduler = schedulerOfThread()
+	testHoldsChange(scheduler, clear: everyHold, add: testWatch)
+	let shared = alloc(sharedBytes)
+	for word in 0 upto sharedBytes / wordBytes 'clear'
+		__Raw.storeWord(shared, offset: word * wordBytes, value: 0)
+	end 'clear'
+	let thread = startTestThread(scheduler, code: __Raw.codeAddress("testThread"), argument: shared)
+	let waiter = __Raw.wrappingAdd(threadBlockSwitch(thread), right: threadBlockSemWaiterOffset)
+	watchUntil(__Raw.codeAddress("testQueued"), argument: waiter)
+	if __Raw.loadAcquire(shared, offset: threadStageOffset) != 0 then panic("a thread went on with no unit")
+	greenSemRelease(__Raw.wrappingAdd(shared, right: threadSemOffset), handoff: true)
+	awaitCount(shared, offset: threadStageOffset, count: 1)
+	testWrite("a thread was given a unit it slept for\n")
+	if __Raw.loadWord(shared, offset: threadExpiredOffset) != set then panic("a thread got a unit that nobody gave")
+	greenSemRelease(__Raw.wrappingAdd(shared, right: threadSemOffset), handoff: false)
+	awaitCount(shared, offset: threadStageOffset, count: 2)
+	testWrite("a thread's deadline came first and the unit given after was its next\n")
+	watchUntil(__Raw.codeAddress("testQueued"), argument: waiter)
+	greenSemRelease(__Raw.wrappingAdd(shared, right: threadSemOffset), handoff: false)
+	awaitCount(shared, offset: threadStageOffset, count: 3)
+	if __Raw.loadWord(shared, offset: threadTimedOffset) != set then panic("a thread was given a unit before its deadline and says it was not")
+	testWrite("a thread was given a unit before its deadline\n")
+	let untimed = testGreen(__Raw.codeAddress("testUntimed"), shared: shared)
+	let timed = testGreen(__Raw.codeAddress("testTimed"), shared: shared)
+	awaitParked(untimed)
+	awaitParked(timed)
+	greenSemRelease(__Raw.wrappingAdd(shared, right: threadSemOffset), handoff: false)
+	_ = greenAwait(untimed)
+	if greenAwait(timed) != set then panic("a green thread was given a unit before its deadline and says it was not")
+	awaitCount(shared, offset: threadStageOffset, count: 4)
+	free(shared)
+	testHoldsChange(scheduler, clear: everyHold, add: 0)
+	testWrite("a thread gave a unit to each of two parked green threads\n")
+	return 0
+end 'testCoordinator'
+
+// testQueued is whether a waiter is queued for a semaphore, whose address its word then holds.
+function testQueued(waiter Count) returns Count
+	return set if __Raw.loadAcquire(waiter, offset: semWaiterAddressOffset) > semExpired else unset
+end 'testQueued'
+
+function testThread(context Count) returns Count
+	setThreadIdentity(context)
+	let shared = testThreadArgument(context)
+	let mine = __Raw.wrappingAdd(shared, right: threadSemOffset)
+	let greens = __Raw.wrappingAdd(shared, right: greenSemOffset)
+	testAcquire(mine, greenThread: false)
+	let expired = not testAcquireWithin(mine, nanos: nearNanos, greenThread: false)
+	if semFirst(semRoot(mine), address: mine) != noSemWaiter then panic("a thread whose deadline came is still queued")
+	__Raw.storeWord(shared, offset: threadExpiredOffset, value: set if expired else unset)
+	countTold(shared, offset: threadStageOffset)
+	testAcquire(mine, greenThread: false)
+	countTold(shared, offset: threadStageOffset)
+	__Raw.storeWord(shared, offset: threadTimedOffset, value: set if testAcquireWithin(mine, nanos: farNanos, greenThread: false) else unset)
+	countTold(shared, offset: threadStageOffset)
+	testAcquire(mine, greenThread: false)
+	greenSemRelease(greens, handoff: true)
+	greenSemRelease(greens, handoff: false)
+	countTold(shared, offset: threadStageOffset)
+	endTestThread(context)
+	return 0
+end 'testThread'
+
+function testAcquire(address Count, greenThread bool)
+	greenSemAcquire(address, lifo: false, greenThread: greenThread, reason: semaphoreWaitReason, subject: noParkSubject)
+end 'testAcquire'
+
+function testAcquireWithin(address Count, nanos Count, greenThread bool) returns bool
+	let deadline = __Raw.wrappingAdd(nanotime(__Raw.threadContext()), right: nanos)
+	return greenSemAcquireUntil(address, deadline: deadline, greenThread: greenThread, reason: semaphoreWaitReason, subject: noParkSubject)
+end 'testAcquireWithin'
+
+function testGreen(code Count, shared Count) returns Count
+	let g = greenSpawn(code)
+	greenSetArgument(g, index: 0, value: __Raw.wrappingAdd(shared, right: greenSemOffset))
+	greenReady(g)
+	return g
+end 'testGreen'
+
+function testUntimed(g Count) returns Count
+	testAcquire(greenArgument(g, index: 0), greenThread: true)
+	return set
+end 'testUntimed'
+
+function testTimed(g Count) returns Count
+	return set if testAcquireWithin(greenArgument(g, index: 0), nanos: farNanos, greenThread: true) else unset
+end 'testTimed'
+
+function testWrite(text String)
+	write(standardOutputStream, text: text)
+end 'testWrite'
+
+// unsupported-targets: wasm32-wasi

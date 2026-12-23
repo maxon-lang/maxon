@@ -1,0 +1,25 @@
+// A program that uses the runtime's semaphores and nothing else of the scheduler's is linked without it, and its one thread takes a unit it
+// has given and is told at once, whatever the deadline, that none is there: nobody else could give it.
+// expect-scheduler: none
+//> a unit given was taken, with no deadline and with one
+//> a wait for a unit that nobody gives ended at once
+
+let farNanos = 600000000000 as Count
+
+function main() returns ExitCode
+	let semaphore = alloc(wordBytes)
+	__Raw.storeWord(semaphore, offset: 0, value: 0)
+	greenSemRelease(semaphore, handoff: true)
+	greenSemRelease(semaphore, handoff: false)
+	greenSemAcquire(semaphore, lifo: false, greenThread: false, reason: semaphoreWaitReason, subject: noParkSubject)
+	if not testAcquireUntil(semaphore, deadline: eventNoDeadline) then panic("a unit that was given was not taken")
+	write(standardOutputStream, text: "a unit given was taken, with no deadline and with one\n")
+	if testAcquireUntil(semaphore, deadline: __Raw.wrappingAdd(monotonicNanos(), right: farNanos)) then panic("a unit was taken that nobody gave")
+	write(standardOutputStream, text: "a wait for a unit that nobody gives ended at once\n")
+	free(semaphore)
+	return 0
+end 'main'
+
+function testAcquireUntil(semaphore Count, deadline Count) returns bool
+	return greenSemAcquireUntil(semaphore, deadline: deadline, greenThread: false, reason: semaphoreWaitReason, subject: noParkSubject)
+end 'testAcquireUntil'

@@ -1,0 +1,32 @@
+// A reap of a run's child reads the reaper's answers from the relay, and so may read what the reaper said to the wait for the run's
+// tree (CHILDLESS) before the event queue has told that wait of it: the reap then wakes the wait itself. The test takes the wait's
+// watch of the relay off the event queue once the wait is parked, so that no edge can wake it, ends the processes of the tree, and
+// reaps the child once the reaper has answered. The wait is to end long before its own bound.
+// with: runtime/members
+// with: runtime/runs
+// with: runtime/wakes
+// with: runtime/watches
+// with: runtime/trees
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// model-gap: files
+//> the reap read the answer: true
+//> the wait for the tree was woken: true
+
+function main() returns ExitCode
+	let scheduler = schedulerOfThread()
+	testHoldsChange(scheduler, clear: everyHold, add: testWatch)
+	let handle = shellStarted("sleep 600 & exit 0")
+	let wait = runWaitOf(handle)
+	exitSeen(wait)
+	let party = partyStarted(__Raw.codeAddress("treeAwaits"), argument: wait, cancelled: false)
+	let run = runOfWait(wait)
+	entryUnregister(scheduler, entry: entryOfWord(run, offset: runTreeKeyOffset))
+	groupKilled(wait)
+	relayFilled(wait)
+	let reaped = childSettled(wait)
+	write(standardOutputStream, text: "the reap read the answer: {reaped and __Raw.loadWord(run, offset: runChildlessOffset) == set}\n")
+	write(standardOutputStream, text: "the wait for the tree was woken: {partyAnswered(party, step: "the wait whose answer a reap read") == set}\n")
+	subprocessReleaseHandle(handle)
+	testHoldsChange(scheduler, clear: everyHold, add: 0)
+	return 0
+end 'main'
