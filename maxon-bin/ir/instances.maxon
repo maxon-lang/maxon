@@ -156,16 +156,17 @@ function lendImplementer(p ast.Project, mutates ms ast.ModuleState, module diag.
 end 'lendImplementer'
 
 // requireErasable refuses a call at site that leaves a type parameter of a generic type erased (check.inferRest) where the
-// static it calls reads that parameter (check/reads.maxon): such a static needs the layout that no instance gives it, as maxon
-// refuses one that needs a layout descriptor which the bare base cannot hand it (E3162). A call that erases only what the
-// static does not read passes, and so does one whose signature names the parameter: a type it takes or gives chose the
-// erased argument, that of a message union a case of which leaves it open (check.openParams).
+// static it calls, or a default it leaves an argument to, reads that parameter (check/reads.maxon): that needs the layout
+// that no instance gives it, as maxon refuses one that needs a layout descriptor which the bare base cannot hand it (E3162).
+// A call that erases only what neither reads stands, and so does one whose signature alone names the parameter: a type it
+// takes or gives chose the erased argument, that of a message union a case of which leaves it open (check.openParams).
 function requireErasable(p ast.Project, ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, info ast.CallInfo, mutates errs diag.ErrorList) returns bool
 	let generics = ast.cloneTypeArgs(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.fn).generics)
 	for i in 0 upto info.typeArgs.count() 'args'
-		if info.typeArgs.get(i) != p.builtins.erasedTy or not ast.readsPosition(p, ms: ms, ownModule: module, own: p.typingAt(ast.modIndex(module)).facts, origin: info.fn, position: i) then continue 'args'
+		if info.typeArgs.get(i) != p.builtins.erasedTy then continue 'args'
 		let open = try generics.get(i) otherwise panic("generics: index out of range")
-		if ast.signatureMentions(ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, f: info.fn, target: open) then continue 'args'
+		let reads = ast.readsPosition(p, ms: ms, ownModule: module, own: p.typingAt(ast.modIndex(module)).facts, origin: info.fn, position: i) and not ast.signatureMentions(ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, f: info.fn, target: open)
+		if not reads and not omittedDefaultReads(p, ms: ms, module: module, site: site, fn: info.fn, position: i) then continue 'args'
 		let owner = ast.originOf(ms.types, reads: p.types, t: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.fn).ownerTy)
 		let base = ast.typeName(ms.types, reads: p.types, t: owner)
 		let param = ast.typeName(ms.types, reads: p.types, t: open)
@@ -175,6 +176,17 @@ function requireErasable(p ast.Project, ms ast.ModuleState, module diag.ModuleID
 	end 'args'
 	return true
 end 'requireErasable'
+
+// omittedDefaultReads is whether a default of a parameter of fn that the call at site leaves out reads its type parameter
+// at position.
+function omittedDefaultReads(p ast.Project, ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, fn ast.FuncID, position Count) returns bool
+	var ran = ast.StoredCodeList.create(0)
+	ast.storedCodeAt(p, ms: ms, tree: p.moduleAt(ast.modIndex(module)).tree, typing: p.typingAt(ast.modIndex(module)), site: site, out: ran)
+	for code in ran 'ran'
+		if code.declaredBy == fn and ast.readsStored(p, ownModule: module, own: p.typingAt(ast.modIndex(module)).facts, module: code.module, node: code.node, position: position) then return true
+	end 'ran'
+	return false
+end 'omittedDefaultReads'
 
 // logSinkWriter is the method that a call of __LogSink.write at site calls on its writer, at the type arguments the code of the
 // call is bound to: the writer type's own write (check.checkLogSinkWriteArgs held it to the sink's signature, or its bound

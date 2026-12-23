@@ -581,22 +581,41 @@ export function methodConcealed(p Project, ms ModuleState, f FuncID, from diag.M
 	return rawMemberHidden(p.builtins, owner: originOf(ms.types, reads: p.types, t: entry.ownerTy), name: entry.name)
 end 'methodConcealed'
 
-// witnessingMethod is the method that a call of the requirement name through a bound of iface runs on a value of the type t: the
-// one that the module finds which states t's conformance to iface, as code of the module from sees it (ir.witnessFor), so
-// under a name that the program and the library both give a type, the library's conformance runs the library's method and the
-// program's its own. Where from sees no conformance, it is the one from finds. It is none where no one method answers.
-export function witnessingMethod(p Project, mutates ms ModuleState, from diag.ModuleID, t TypeID, iface TypeID, name String) returns Option with FuncID
-	var view = from
-	match consumes conformanceSource(p, ms: ms, from: from, t: contentType(ms.types, reads: p.types, t: t), iface: iface) 'source'
-		found(conformance) then view = conformance.module
-		absent then break
-		ambiguous(_, _) then return Option.none
-	end 'source'
-	return match consumes methodLookup(p, ms: ms, from: view, t: t, name: name) 'lookup'
-		found(fid) gives Option.some(fid)
+// WitnessingMethod is the method that meets a requirement for a type, and the module whose view of the type finds it.
+export type WitnessingMethod
+	export var method as FuncID
+	export var view as diag.ModuleID
+
+	static function make(method FuncID, view diag.ModuleID) returns WitnessingMethod
+		return WitnessingMethod{method: method, view: view}
+	end 'make'
+end 'WitnessingMethod'
+
+// witnessingMethod is the method that a call of the requirement through a bound runs on a value of the type t: the one that the
+// module finds which states t's conformance, as code of the module from sees it (ir.witnessFor), so under a name that the
+// program and the library both give a type, the library's conformance runs the library's method and the program's its own.
+// Where from sees no conformance, it is the one from finds. It is none where no one method answers, or where conformances that
+// bind the interface otherwise run methods of their own.
+export function witnessingMethod(p Project, mutates ms ModuleState, from diag.ModuleID, t TypeID, requirement FuncID) returns Option with WitnessingMethod
+	let name = funcEntry(ms.funcs, funcReads: p.funcs, f: requirement).name.clone()
+	let iface = originOf(ms.types, reads: p.types, t: funcEntry(ms.funcs, funcReads: p.funcs, f: requirement).ownerTy)
+	let seen = seenBindings(p, ms: ms, from: from, t: t, origin: iface)
+	let view = seen.get(0).module if seen.count() > 0 else from
+	let method = match consumes methodLookup(p, ms: ms, from: view, t: t, name: name) 'lookup'
+		found(fid) gives fid
 		absent or
-		ambiguous gives Option.none
+		ambiguous gives noFunc
 	end 'lookup'
+	if method == noFunc then return Option.none
+	for i in 1 upto seen.count() 'others'
+		let same = match consumes methodLookup(p, ms: ms, from: seen.get(i).module, t: t, name: name) 'lookup'
+			found(fid) gives fid == method
+			absent or
+			ambiguous gives false
+		end 'lookup'
+		if not same then return Option.none
+	end 'others'
+	return Option.some(WitnessingMethod.make(method, view: view))
 end 'witnessingMethod'
 
 export typealias MethodNames = Array with String

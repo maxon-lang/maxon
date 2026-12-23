@@ -9,77 +9,116 @@
 //       the value is built at the read, with them bound;
 //   (c) it calls through a bound on a type that mentions it;
 //   (d) it calls a built-in, or a function with no body, at type arguments that mention it;
-//   (e) it calls a generic function g at type arguments whose position j mentions it, where g reads position j.
+//   (e) it calls a generic function g, or runs stored code (ast.storedCodeAt), at type arguments whose position j mentions it,
+//       where g, or that code, reads position j.
 // The reads are the least fixpoint of (e): a cycle with no direct read reads nothing. A function that ast.tracksReads not, with
 // no body or of the standard library, reads every position, and so does one of another module that published none. The functions of a module are settled together, each
 // reading the published reads of the modules it names.
+// A parameter's default of such a function is stored code whose reads are settled with them: those of the calls it makes,
+// by (c) to (e), since a call that leaves the argument out runs it at the call's own type arguments. What the default's own
+// expressions name stands in the declaration of its function, which reads it by (b). Any other stored code reads every
+// position: (b) reads already the type arguments of the value that its site builds.
 
-// ReadEdge is a call of the generic callee whose type argument at position mentions the type parameters of the caller that
-// from holds, each as its place in the marks of the functions being settled (ReadFacts.marks).
+// ReadCallee is what a site runs at its type arguments: a generic function, or the stored code at node of module.
+union ReadCallee
+	function(fn ast.FuncID)
+	stored(module diag.ModuleID, node ast.NodeID)
+end 'ReadCallee'
+
+// ReadEdge is a run of callee whose type argument at position mentions the type parameters of the code it is run from that
+// from holds, each as its place in the marks of what is being settled (ReadFacts.marks).
 type ReadEdge
-	var callee as ast.FuncID
+	var callee as ReadCallee
 	var position as Count
 	var from as ast.ReadPositions
 
-	static function make(callee ast.FuncID, position Count, consumes from ast.ReadPositions) returns ReadEdge
+	static function make(consumes callee ReadCallee, position Count, consumes from ast.ReadPositions) returns ReadEdge
 		return ReadEdge{callee: callee, position: position, from: from}
 	end 'make'
 end 'ReadEdge'
 
 typealias ReadEdges = Array with ReadEdge
 
-// ReadFacts are the functions of a module whose reads are settled together, the mark of each type parameter of each (set where
-// it is read), and the calls (ReadEdge) that carry a read from a callee to a caller.
+// SettledReads is a function, by its FuncID, or a parameter's default, by its node, whose count marks begin at start.
+type SettledReads
+	var key as Count
+	var start as Count
+	var count as Count
+
+	static function make(key Count, start Count, count Count) returns SettledReads
+		return SettledReads{key: key, start: start, count: count}
+	end 'make'
+end 'SettledReads'
+
+typealias SettledReadsList = Array with SettledReads
+
+// ReadFacts are the functions of a module whose reads are settled together and the defaults of their parameters, the mark of
+// each type parameter of each (set where it is read), and the runs (ReadEdge) that carry a read from a callee to its caller.
 type ReadFacts
-	var functions as ast.FuncIDList
-	// starts is where the marks of each function begin among marks, by its place among functions.
-	var starts as ast.ReadPositions
+	var functions as SettledReadsList
+	var defaults as SettledReadsList
 	var marks as Marks
 	var edges as ReadEdges
-	var places as KeyPlaces
+	// functionPlaces is where each function stands among functions, and defaultPlaces each default among defaults.
+	var functionPlaces as KeyPlaces
+	var defaultPlaces as KeyPlaces
+	// ran holds the stored code of the site being collected.
+	var ran as ast.StoredCodeList
 
 	static function new() returns ReadFacts
-		return ReadFacts{functions: ast.FuncIDList.create(0), starts: ast.ReadPositions.create(0), marks: Marks.create(0), edges: ReadEdges.create(0), places: KeyPlaces.new()}
+		return ReadFacts{functions: SettledReadsList.create(0), defaults: SettledReadsList.create(0), marks: Marks.create(0), edges: ReadEdges.create(0), functionPlaces: KeyPlaces.new(), defaultPlaces: KeyPlaces.new(), ran: ast.StoredCodeList.create(0)}
 	end 'new'
+
+	function addMarks(mutates self, key Count, count Count, read bool) returns SettledReads
+		let start = self.marks.count()
+		for _ in 0 upto count 'marks'
+			self.marks.push(read)
+		end 'marks'
+		return SettledReads.make(key, start: start, count: count)
+	end 'addMarks'
+
+	function positionsRead(settled SettledReads) returns ast.ReadPositions
+		var read = ast.ReadPositions.create(0)
+		for k in 0 upto settled.count 'positions'
+			if table.itemAt(self.marks, at: markPlace(settled.start, position: k)) then read.push(k)
+		end 'positions'
+		return read
+	end 'positionsRead'
 end 'ReadFacts'
 
 // publishReads keeps in the module's typing, for each generic function of functions with a body, the positions of its type
-// parameters that it reads (ast.CallFacts.readPositions). It runs before publishWaits, whose walks key an instance by them.
+// parameters that it reads (ast.CallFacts.readPositions), and for each default of its parameters those that the default reads
+// (ast.CallFacts.storedReadPositions). It runs before publishWaits, whose walks key an instance by them.
 function publishReads(mutates c Checker, p ast.Project, ms ast.ModuleState, functions ast.FuncIDList)
 	var facts = ReadFacts.new()
 	for f in functions 'collect'
 		if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).generics.count() > 0 then collectReads(c, p: p, ms: ms, f: f, facts: facts)
 	end 'collect'
 	settleReads(c, p: p, ms: ms, facts: facts)
-	for place in 0 upto facts.functions.count() 'publish'
-		let f = table.itemAt(facts.functions, at: place)
-		let start = table.itemAt(facts.starts, at: place)
-		var read = ast.ReadPositions.create(0)
-		for k in 0 upto ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).generics.count() 'positions'
-			if table.itemAt(facts.marks, at: markPlace(start, position: k)) then read.push(k)
-		end 'positions'
-		c.typing.facts.readPositions.insert(f as Count, value: read)
-	end 'publish'
+	for settled in facts.functions 'functions'
+		c.typing.facts.readPositions.insert(settled.key, value: facts.positionsRead(settled))
+	end 'functions'
+	for settled in facts.defaults 'defaults'
+		c.typing.facts.storedReadPositions.insert(settled.key, value: facts.positionsRead(settled))
+	end 'defaults'
 end 'publishReads'
 
 function markPlace(start Count, position Count) returns Count
 	return try start + position otherwise panic("reads: more type parameters than a count holds")
 end 'markPlace'
 
-// collectReads adds f, a generic function of the module, to facts: its marks for what it reads by itself ((a) to (d)) and the
-// edges of its calls of other generic functions ((e)).
+// collectReads adds f, a generic function of the module, to facts, with the defaults of its parameters: its marks for what it
+// reads by itself ((a) to (d)) and the edges of what it runs ((e)).
 function collectReads(c Checker, p ast.Project, ms ast.ModuleState, f ast.FuncID, mutates facts ReadFacts)
 	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f)
 	let generics = ast.cloneTypeArgs(entry.generics)
-	let start = facts.marks.count()
-	facts.places.insert(f as Count, value: facts.functions.count())
-	facts.functions.push(f)
-	facts.starts.push(start)
 	let tracked = ast.tracksReads(p, ms: ms, f: f)
-	for _ in 0 upto generics.count() 'marks'
-		facts.marks.push(not tracked)
-	end 'marks'
+	let settled = facts.addMarks(f as Count, count: generics.count(), read: not tracked)
+	let start = settled.start
+	facts.functionPlaces.insert(f as Count, value: facts.functions.count())
+	facts.functions.push(settled)
 	if not tracked then return
+	collectDefaultReads(c, p: p, ms: ms, f: f, facts: facts)
 	markSignature(p, ms: ms, t: entry.retTy, generics: generics, start: start, marks: facts.marks)
 	markSignature(p, ms: ms, t: entry.errTy, generics: generics, start: start, marks: facts.marks)
 	for t in entry.paramTypes 'params'
@@ -101,17 +140,47 @@ function collectReads(c Checker, p ast.Project, ms ast.ModuleState, f ast.FuncID
 			end 'params'
 		end 'bareConstant'
 	end 'nodes'
-	var usesSlot as Count
-	if not c.typing.funcUses.find(entry.nodeID as Count, slot: usesSlot) then return
-	for site in c.typing.funcUses.valueAt(usesSlot) 'uses'
-		collectSiteReads(c, p: p, ms: ms, site: site, generics: generics, start: start, facts: facts)
-	end 'uses'
+	collectUsesReads(c, p: p, ms: ms, uses: c.typing.funcUses, node: entry.nodeID, generics: generics, start: start, facts: facts)
 end 'collectReads'
 
-// collectSiteReads notes what the calls the node site makes read: a call, an interpolation's call of its part, and a for's calls
-// of the iteration protocol.
+// collectDefaultReads adds each default of the parameters of f to facts, with what the sites of its own calls read.
+function collectDefaultReads(c Checker, p ast.Project, ms ast.ModuleState, f ast.FuncID, mutates facts ReadFacts)
+	for param in ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).params 'params'
+		if param.defaultExpr == 0 then continue 'params'
+		let generics = ast.cloneTypeArgs(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).generics)
+		let settled = facts.addMarks(param.defaultExpr as Count, count: generics.count(), read: false)
+		let start = settled.start
+		facts.defaultPlaces.insert(param.defaultExpr as Count, value: facts.defaults.count())
+		facts.defaults.push(settled)
+		collectUsesReads(c, p: p, ms: ms, uses: c.typing.fieldUses, node: param.defaultExpr, generics: generics, start: start, facts: facts)
+	end 'params'
+end 'collectDefaultReads'
+
+// collectUsesReads notes what the sites that uses records on the function, or the stored code, at node read.
+function collectUsesReads(c Checker, p ast.Project, ms ast.ModuleState, uses ast.NodeUsesMap, node ast.NodeID, generics ast.TypeIDList, start Count, mutates facts ReadFacts)
+	var usesSlot as Count
+	if not uses.find(node as Count, slot: usesSlot) then return
+	for site in uses.valueAt(usesSlot) 'uses'
+		collectSiteReads(c, p: p, ms: ms, site: site, generics: generics, start: start, facts: facts)
+	end 'uses'
+end 'collectUsesReads'
+
+// collectSiteReads notes what the node site runs reads: a call, an interpolation's call of its part, a for's calls of the
+// iteration protocol, and the stored code each of the site's reads runs.
 function collectSiteReads(c Checker, p ast.Project, ms ast.ModuleState, site ast.NodeID, generics ast.TypeIDList, start Count, mutates facts ReadFacts)
 	let at = site as Count
+	ast.storedCodeAt(p, ms: ms, tree: ms.tree(), typing: c.typing, site: site, out: facts.ran)
+	while facts.ran.count() > 0 'stored'
+		let code = facts.ran.pop()
+		let callee = ReadCallee.stored(code.module, node: code.node)
+		if code.args.count() == code.params.count() 'bound'
+			pushReadEdges(p, ms: ms, callee: callee, typeArgs: code.args, generics: generics, start: start, facts: facts)
+		end 'bound' else 'opaque'
+			for t in code.args 'args'
+				markMentioned(p, ms: ms, t: t, generics: generics, start: start, marks: facts.marks)
+			end 'args'
+		end 'opaque'
+	end 'stored'
 	if c.typing.calls.has(at) then collectCallReads(p, ms: ms, info: c.typing.calls.expect(at, what: "call"), generics: generics, start: start, facts: facts)
 	if c.typing.hooks.has(at) then collectCallReads(p, ms: ms, info: c.typing.hooks.expect(at, what: "interpolation"), generics: generics, start: start, facts: facts)
 	if not c.typing.iterations.has(at) then return
@@ -136,11 +205,16 @@ function collectCallReads(p ast.Project, ms ast.ModuleState, info ast.CallInfo, 
 		end 'typeArgs'
 		return
 	end 'opaque'
-	for j in 0 upto info.typeArgs.count() 'typeArgs'
-		let from = mentionedPlaces(p, ms: ms, t: table.itemAt(info.typeArgs, at: j), generics: generics, start: start)
-		if from.count() > 0 then facts.edges.push(ReadEdge.make(target, position: j, from: from))
-	end 'typeArgs'
+	pushReadEdges(p, ms: ms, callee: ReadCallee.function(target), typeArgs: info.typeArgs, generics: generics, start: start, facts: facts)
 end 'collectCallReads'
+
+// pushReadEdges adds the edges of a run of callee at typeArgs, made in code whose type parameters are generics.
+function pushReadEdges(p ast.Project, ms ast.ModuleState, consumes callee ReadCallee, typeArgs ast.TypeIDList, generics ast.TypeIDList, start Count, mutates facts ReadFacts)
+	for j in 0 upto typeArgs.count() 'typeArgs'
+		let from = mentionedPlaces(p, ms: ms, t: table.itemAt(typeArgs, at: j), generics: generics, start: start)
+		if from.count() > 0 then facts.edges.push(ReadEdge.make(callee.clone(), position: j, from: from))
+	end 'typeArgs'
+end 'pushReadEdges'
 
 // markSignature marks, among the marks of the function whose type parameters are generics, from start on, each that the type t
 // of its signature mentions.
@@ -198,13 +272,33 @@ function settleReads(c Checker, p ast.Project, ms ast.ModuleState, mutates facts
 	end 'rounds'
 end 'settleReads'
 
-// calleeReads is whether the generic function callee reads its type parameter at position: for one the module settles, what is
-// marked so far; for any other, what ast.readsPosition says.
-function calleeReads(c Checker, p ast.Project, ms ast.ModuleState, facts ReadFacts, callee ast.FuncID, position Count) returns bool
+// calleeReads is whether callee reads its type parameter at position: for one the module settles, what is marked so far; for
+// any other, what was published for it.
+function calleeReads(c Checker, p ast.Project, ms ast.ModuleState, facts ReadFacts, callee ReadCallee, position Count) returns bool
+	return match callee 'callee'
+		function(fn) gives functionReads(c, p: p, ms: ms, facts: facts, callee: fn, position: position)
+		stored(module, node) gives storedReads(c, p: p, facts: facts, module: module, node: node, position: position)
+	end 'callee'
+end 'calleeReads'
+
+function functionReads(c Checker, p ast.Project, ms ast.ModuleState, facts ReadFacts, callee ast.FuncID, position Count) returns bool
 	var placeSlot as Count
-	if facts.places.find(callee as Count, slot: placeSlot) 'own'
-		let place = facts.places.valueAt(placeSlot)
-		return table.itemAt(facts.marks, at: markPlace(table.itemAt(facts.starts, at: place), position: position))
+	if facts.functionPlaces.find(callee as Count, slot: placeSlot) 'own'
+		return markedAt(facts, settled: table.itemAt(facts.functions, at: facts.functionPlaces.valueAt(placeSlot)), position: position)
 	end 'own'
 	return ast.readsPosition(p, ms: ms, ownModule: c.modID, own: c.typing.facts, origin: callee, position: position)
-end 'calleeReads'
+end 'functionReads'
+
+function storedReads(c Checker, p ast.Project, facts ReadFacts, module diag.ModuleID, node ast.NodeID, position Count) returns bool
+	var placeSlot as Count
+	if module == c.modID 'sameModule'
+		if facts.defaultPlaces.find(node as Count, slot: placeSlot) 'own'
+			return markedAt(facts, settled: table.itemAt(facts.defaults, at: facts.defaultPlaces.valueAt(placeSlot)), position: position)
+		end 'own'
+	end 'sameModule'
+	return ast.readsStored(p, ownModule: c.modID, own: c.typing.facts, module: module, node: node, position: position)
+end 'storedReads'
+
+function markedAt(facts ReadFacts, settled SettledReads, position Count) returns bool
+	return table.itemAt(facts.marks, at: markPlace(settled.start, position: position))
+end 'markedAt'

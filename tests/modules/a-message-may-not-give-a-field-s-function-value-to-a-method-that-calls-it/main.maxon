@@ -1,0 +1,38 @@
+// unsupported-targets: wasm32-wasi
+// The program of tests/errors/a-message-may-not-give-a-field-s-function-value-to-a-method-that-calls-it.maxon in
+// two modules.
+
+service Asker
+	var got as lib.Tag
+	var step as lib.Step
+
+	static function create() returns Self
+		return Self{got: 0, step: lib.plus}
+	end 'create'
+
+	export function run(mutates self) returns lib.Tag
+		self.got = lib.runs(lib.Calls.make(), f: self.step)
+		return self.got
+	end 'run'
+
+	export function nested(mutates self) returns lib.Tag
+		self.got = lib.runs(lib.Both.make(lib.Keeps.make(), b: lib.Both.make(lib.Keeps.make(), b: lib.Calls.make())), f: self.step)
+		return self.got
+	end 'nested'
+
+	export function held(mutates self) returns lib.Tag
+		self.got = lib.Holds.make().hand(lib.Calls.make())
+		return self.got
+	end 'held'
+end 'Asker'
+
+function main() returns ExitCode
+	let asker = spawn Asker.create()
+	print("{try await asker.run() otherwise 0} {try await asker.nested() otherwise 0} {try await asker.held() otherwise 0}\n")
+	asker.shutdown()
+	return 0
+end 'main'
+
+// expect-error: E3221 at 13:2 containing the message 'run' may wait
+// expect-error: E3221 at 18:2 containing the message 'nested' may wait
+// expect-error: E3221 at 23:2 containing the message 'held' may wait

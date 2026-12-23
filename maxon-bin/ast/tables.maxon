@@ -757,7 +757,8 @@ export enum PartyCause
 	otherModule
 end 'PartyCause'
 
-// PartyWhy is the first cause the wait inference found since it was cleared, the function it was found in, and for a call
+// PartyWhy is the first cause the wait inference found since it was cleared, but a call the check cannot see before any other, so
+// that the refusal of a function does not turn on what a walk of it meets first; the function it was found in, and for a call
 // the check cannot see that goes through an interface, that interface: a method that meets a requirement of an interface
 // that requires service is refused for it in words that name it (check/requirements.maxon), and a holder is told to declare
 // the interface as requiring service (check/services.maxon).
@@ -775,12 +776,16 @@ export type PartyWhy
 	end 'note'
 
 	export function noteVia(mutates self, found PartyCause, place FuncID, through TypeID)
-		if self.cause == PartyCause.noCause 'first'
+		if self.cause == PartyCause.noCause or (found == PartyCause.callUnseen and self.cause != PartyCause.callUnseen) 'first'
 			self.cause = found
 			self.at = place
 			self.via = through
 		end 'first'
 	end 'noteVia'
+
+	export function noteFrom(mutates self, other PartyWhy)
+		if other.cause != PartyCause.noCause then self.noteVia(other.cause, place: other.at, through: other.via)
+	end 'noteFrom'
 
 	export function clear(mutates self)
 		self.cause = PartyCause.noCause
@@ -802,27 +807,84 @@ export typealias LentPositions = Array with Count
 
 export typealias FuncLentFromMap = table.IntMap with LentPositions
 
+// ParamGiven is a function-valued parameter of a function, by its place, that the function hands to the method which meets a bound
+// of its type parameters (BoundRole.given).
+export type ParamGiven
+	export var param as Count
+	export var bound as BoundCall
+
+	export static function make(param Count, consumes bound BoundCall) returns ParamGiven
+		return ParamGiven{param: param, bound: bound}
+	end 'make'
+end 'ParamGiven'
+
+export typealias ParamGivens = Array with ParamGiven
+
+export typealias FuncGivensMap = table.IntMap with ParamGivens
+
 export typealias FuncFlagMap = table.IntMap with bool
 
 export typealias TypeFlagMap = table.IntMap with bool
 
 // BoundCall is a call that a generic function makes through a bound of a type parameter, by its body or a call it makes: the
-// parameter, one of the function's generics, the interface iface it calls through and the name of the requirement. An
-// instance of the function judges it at its type argument, by the method that the type's conformance to iface runs
-// (witnessingMethod). A boxed one is no call the function makes: it is one that the witness of a value the function puts in a
-// value of an interface makes, wherever that value is called, which only the walk for the entries a target lacks follows
-// (check/targetreach.maxon). What the check of a module publishes names a type parameter in each; while it walks, param of a
-// boxed one may be a type that mentions some (check.settleBoxes).
+// parameter, one of the function's generics, and the requirement it calls. An instance of the function judges it at its type
+// argument, by the method that the type's conformance runs (witnessingMethod). What the check of a module publishes names a type parameter in each;
+// while it walks, param of a boxed one may be a type that mentions some (check.settleBoxes).
 export type BoundCall
 	export var param as TypeID
-	export var iface as TypeID
-	export var member as String
-	export var boxed as bool
+	export var requirement as FuncID
+	export var role as BoundRole
 
-	export static function make(param TypeID, iface TypeID, consumes member String, boxed bool) returns BoundCall
-		return BoundCall{param: param, iface: iface, member: member, boxed: boxed}
+	export static function make(param TypeID, requirement FuncID, consumes role BoundRole) returns BoundCall
+		return BoundCall{param: param, requirement: requirement, role: role}
 	end 'make'
+
+	export function isSame(other BoundCall) returns bool
+		return param == other.param and requirement == other.requirement and role.isSame(other.role)
+	end 'isSame'
 end 'BoundCall'
+
+// BoundRole is what a BoundCall says of the method that meets its requirement: the function calls it; the witness of a value that
+// the function puts in a value of an interface holds it (boxed), so that it runs wherever that value is called, which only the walk
+// for the entries a target lacks follows (check/targetreach.maxon); or the function hands it, as the parameter at place, a function
+// value whose origin the check cannot see, which it calls unseen where that method calls that parameter.
+export union BoundRole
+	call
+	boxed
+	given(place Count)
+
+	export function isBoxed() returns bool
+		return match self 'role'
+			boxed gives true
+			call gives false
+			given(_) gives false
+		end 'role'
+	end 'isBoxed'
+
+	export function isSame(other BoundRole) returns bool
+		return match self 'role'
+			call gives other.isCall()
+			boxed gives other.isBoxed()
+			given(place) gives other.isGivenAt(place)
+		end 'role'
+	end 'isSame'
+
+	function isCall() returns bool
+		return match self 'role'
+			call gives true
+			boxed gives false
+			given(_) gives false
+		end 'role'
+	end 'isCall'
+
+	function isGivenAt(at Count) returns bool
+		return match self 'role'
+			given(place) gives place == at
+			call or
+			boxed gives false
+		end 'role'
+	end 'isGivenAt'
+end 'BoundRole'
 
 export typealias BoundCallList = Array with BoundCall
 
@@ -999,6 +1061,8 @@ export type CallFacts
 	// by its body or by passing it to a call that does, those parameters, which waiting leaves out: the check of a module that
 	// calls it judges each by the argument the call passes there (check/waits.maxon), by the function.
 	export var paramCalls as FuncParamsMap
+	// paramGivens are, by the function, those of its parameters that it calls only where the method of a type argument does.
+	export var paramGivens as FuncGivensMap
 	// unseen are the functions whose waiting is a wait on another party because they call what the check cannot see, by
 	// their body or a call they make, rather than because they wait on a reply: a method that meets a requirement of an
 	// interface that requires service is refused for each in its own words (check/requirements.maxon).
@@ -1018,6 +1082,9 @@ export type CallFacts
 	// reads: the finder and the walks of waiting key an instance of it by its type arguments there alone (instanceArgs). A
 	// function with no entry reads every position.
 	export var readPositions as FuncReadsMap
+	// storedReadPositions is readPositions of the defaults of the parameters of those functions, by the node of each: the
+	// positions that a call which leaves the argument out reads too. Stored code with no entry reads every position.
+	export var storedReadPositions as FuncReadsMap
 	// missingEntry is, for each function whose body the module checked that reaches a runtime entry the compiled target's runtime
 	// has no implementation of (ir.entryMissingOn), by its body or a call it makes, the symbol of the first such entry its walk
 	// finds, in source order: the check of a module outside the library tiers refuses the call of it (check/targetreach.maxon),
@@ -1037,7 +1104,7 @@ export type CallFacts
 	export var judgedDefaults as bool
 
 	export static function none() returns CallFacts
-		return CallFacts{lendsPlace: FuncFlagMap.new(), lentFrom: FuncLentFromMap.new(), waiting: FuncWaitingMap.new(), boundCalls: FuncBoundCallsMap.new(), paramCalls: FuncParamsMap.new(), unseen: FuncFlagMap.new(), unpoliced: FuncKindMap.new(), storedWaiting: StoredWaitingMap.new(), storedBoundCalls: StoredBoundCallsMap.new(), storedUnseen: StoredFlagMap.new(), storedUnpoliced: StoredKindMap.new(), readPositions: FuncReadsMap.new(), missingEntry: EntryMap.new(), storedMissingEntry: EntryMap.new(), past: PastFactsMap.new(), storedPast: PastFactsMap.new(), defaultLends: DefaultLendsMap.new(), judgedDefaults: false}
+		return CallFacts{lendsPlace: FuncFlagMap.new(), lentFrom: FuncLentFromMap.new(), waiting: FuncWaitingMap.new(), boundCalls: FuncBoundCallsMap.new(), paramCalls: FuncParamsMap.new(), paramGivens: FuncGivensMap.new(), unseen: FuncFlagMap.new(), unpoliced: FuncKindMap.new(), storedWaiting: StoredWaitingMap.new(), storedBoundCalls: StoredBoundCallsMap.new(), storedUnseen: StoredFlagMap.new(), storedUnpoliced: StoredKindMap.new(), readPositions: FuncReadsMap.new(), storedReadPositions: FuncReadsMap.new(), missingEntry: EntryMap.new(), storedMissingEntry: EntryMap.new(), past: PastFactsMap.new(), storedPast: PastFactsMap.new(), defaultLends: DefaultLendsMap.new(), judgedDefaults: false}
 	end 'none'
 end 'CallFacts'
 
@@ -1088,14 +1155,21 @@ end 'tracksReads'
 export function readsPosition(p Project, ms ModuleState, ownModule diag.ModuleID, own CallFacts, origin FuncID, position Count) returns bool
 	if not tracksReads(p, ms: ms, f: origin) then return true
 	let module = funcEntry(ms.funcs, funcReads: p.funcs, f: origin).module
-	var slot as Count
-	if module == ownModule 'own'
-		if not own.readPositions.find(origin as Count, slot: slot) then return true
-		return own.readPositions.valueAt(slot).contains(position)
-	end 'own'
-	if not p.typingAt(modIndex(module)).facts.readPositions.find(origin as Count, slot: slot) then return true
-	return p.typingAt(modIndex(module)).facts.readPositions.valueAt(slot).contains(position)
+	if module == ownModule then return publishedRead(own.readPositions, key: origin as Count, position: position)
+	return publishedRead(p.typingAt(modIndex(module)).facts.readPositions, key: origin as Count, position: position)
 end 'readsPosition'
+
+// readsStored is readsPosition of the stored code at node of module (CallFacts.storedReadPositions).
+export function readsStored(p Project, ownModule diag.ModuleID, own CallFacts, module diag.ModuleID, node NodeID, position Count) returns bool
+	if module == ownModule then return publishedRead(own.storedReadPositions, key: node as Count, position: position)
+	return publishedRead(p.typingAt(modIndex(module)).facts.storedReadPositions, key: node as Count, position: position)
+end 'readsStored'
+
+function publishedRead(reads FuncReadsMap, key Count, position Count) returns bool
+	var slot as Count
+	if not reads.find(key, slot: slot) then return true
+	return reads.valueAt(slot).contains(position)
+end 'publishedRead'
 
 export typealias StoredWaitingMap = table.IntMap with Waiting
 

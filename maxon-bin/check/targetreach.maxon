@@ -2,7 +2,8 @@
 // an entry (the missing column of maxon-bin/ir/runtime_entries.tsv: no files on wasm32-wasi, say), and a program built for that
 // system is refused with E3104 at the call, written outside the library and the runtime, of whatever lowers to the entry: a
 // built-in call whose row is the entry (ast.intrinsicEntryName), a construct that lowers to one (Construct), or a call of a
-// function of the library that reaches one, however many calls down. Nothing that a program does not call is refused later:
+// function of the library that reaches one, however many calls down, or its name as a value, which puts it in the program whether
+// or not the value is called. Nothing that a program does not call is refused later:
 // the refusal is a property of its source, whether or not main reaches the call.
 //
 // The reach is the walk of the wait inference (waits.maxon), with the goal firstEntry: what a function of the library tier
@@ -136,32 +137,86 @@ function storedEntriesReached(c Checker, p ast.Project, mutates ms ast.ModuleSta
 end 'storedEntriesReached'
 
 // reachBox follows, for the walk's goal, the witness of a value of the type src put in a value of the interface iface, at the node
-// at: the method of src that meets each requirement of iface runs wherever the interface value is called, and src is read at the
-// type arguments given, where it is a type of the function the walk follows, place. The walk for the entries follows each method
+// at, and of each that it makes in turn (witnessBoxes): the method of src that meets each requirement of iface runs wherever the
+// interface value is called, and src is read at the type arguments given, where it is a type of the function the walk follows, place. The walk for the entries follows each method
 // (reachWitness); one for a type that stays a type parameter is left for the publication as a call through a bound is, and the
 // publication of what a function may wait for keeps what the methods of a type that mentions its own type parameters call of those
 // as boxed bound calls (settleBoxes), which a call that binds them follows. Any other walk takes the box as no call, since it
 // judges a call through an interface an unknown. One that a publication meets only past a call nested too deep, whose type may nest
 // without end, is kept by what its methods run of the type parameters judged (keepPastBoxes).
 function reachBox(c Checker, p ast.Project, mutates ms ast.ModuleState, src ast.TypeID, iface ast.TypeID, at ast.NodeID, generics ast.TypeIDList, place ast.FuncID, given ast.TypeIDList, mutates walk WaitWalk) returns ast.Waiting
+	if walk.goal != WalkGoal.verdict and walk.goal != WalkGoal.firstEntry then return ast.Waiting.waitsNever
 	let held = boundType(p, ms: ms, t: src, generics: generics, given: given)
-	let requirements = ast.requirementsOf(ms.types, reads: p.types, iface: iface)
-	match walk.goal 'goal'
-		sends or
-		firstSend or
-		functions then return ast.Waiting.waitsNever
-		verdict then keepBoxedBounds(p, ms: ms, held: held, iface: iface, requirements: requirements, walk: walk)
-		firstEntry then followBox(c, p: p, ms: ms, held: held, iface: iface, requirements: requirements, at: at, place: place, walk: walk)
-	end 'goal'
+	let heldAt = boundType(p, ms: ms, t: iface, generics: generics, given: given)
+	for box in witnessBoxes(c, p: p, ms: ms, held: held, iface: heldAt, place: place) 'boxes'
+		let requirements = ast.requirementsOf(ms.types, reads: p.types, iface: box.iface)
+		if walk.goal == WalkGoal.verdict 'publication'
+			keepBoxedBounds(p, ms: ms, held: box.held, requirements: requirements, walk: walk)
+			continue 'boxes'
+		end 'publication'
+		followBox(c, p: p, ms: ms, held: box.held, requirements: requirements, at: at, place: place, walk: walk)
+		if walk.stops() then return ast.Waiting.waitsNever
+	end 'boxes'
 	return ast.Waiting.waitsNever
 end 'reachBox'
 
+// WitnessBox is a value of the type held put in a value of iface.
+type WitnessBox
+	var held as ast.TypeID
+	var iface as ast.TypeID
+
+	static function make(held ast.TypeID, iface ast.TypeID) returns WitnessBox
+		return WitnessBox{held: held, iface: iface}
+	end 'make'
+end 'WitnessBox'
+
+typealias WitnessBoxes = Array with WitnessBox
+
+// witnessBoxes are the box of a value of the type held in a value of iface that code of place makes, and each that the witness of one
+// of them makes in turn: where iface holds an associated type at an interface that held's declaration binds otherwise
+// (ast.widening), the witness puts what held's method gives in a value of that interface.
+function witnessBoxes(c Checker, p ast.Project, mutates ms ast.ModuleState, held ast.TypeID, iface ast.TypeID, place ast.FuncID) returns WitnessBoxes
+	var boxes = WitnessBoxes from [WitnessBox.make(held, iface: iface)]
+	var asked = ast.BoundsAsked.new() if place == ast.noFunc else ast.BoundsAsked.inCode(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: place).bounds.clone())
+	var next = 0 as Count
+	while next < boxes.count() 'boxes'
+		let box = table.itemAt(boxes, at: next).clone()
+		next = table.successor(next)
+		if not holdsAtInterface(p, ms: ms, iface: box.iface) then continue 'boxes'
+		match consumes ast.widening(p, ms: ms, from: c.modID, t: ast.contentType(ms.types, reads: p.types, t: box.held), iface: box.iface, asked: asked) 'widened'
+			some(w) then addWitnessBoxes(w, boxes: boxes)
+			none then continue 'boxes'
+		end 'widened'
+	end 'boxes'
+	return boxes
+end 'witnessBoxes'
+
+function addWitnessBoxes(widening ast.Widening, mutates boxes WitnessBoxes)
+	for i in 0 upto widening.from.count() 'results'
+		let made = WitnessBox.make(table.itemAt(widening.from, at: i), iface: table.itemAt(widening.heldAt, at: i))
+		if made.held == ast.noType then continue 'results'
+		var known = false
+		for box in boxes 'known'
+			if box.held == made.held and box.iface == made.iface then known = true
+		end 'known'
+		if not known then boxes.push(made)
+	end 'results'
+end 'addWitnessBoxes'
+
+// holdsAtInterface is whether the interface iface binds an associated type to an interface.
+function holdsAtInterface(p ast.Project, ms ast.ModuleState, iface ast.TypeID) returns bool
+	for typeArg in ast.typeEntry(ms.types, reads: p.types, t: iface).typeArgs 'bindings'
+		if ast.typeKind(ms.types, reads: p.types, t: ast.contentType(ms.types, reads: p.types, t: typeArg)) == ast.TypeKind.interfaceTy then return true
+	end 'bindings'
+	return false
+end 'holdsAtInterface'
+
 // keepBoxedBounds leaves, in the walk for a publication, a box that leavesBox: each requirement of the interface is a boxed bound
 // call of the type held.
-function keepBoxedBounds(p ast.Project, ms ast.ModuleState, held ast.TypeID, iface ast.TypeID, requirements ast.RequirementList, mutates walk WaitWalk)
+function keepBoxedBounds(p ast.Project, ms ast.ModuleState, held ast.TypeID, requirements ast.RequirementList, mutates walk WaitWalk)
 	if not leavesBox(p, ms: ms, held: held, walk: walk) then return
 	for i in 0 upto requirements.count() 'requirements'
-		walk.leavesBound(held, iface: iface, member: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: requirements.get(i).sig).name, boxed: true)
+		walk.leavesBound(held, requirement: requirements.get(i).sig, role: ast.BoundRole.boxed)
 	end 'requirements'
 end 'keepBoxedBounds'
 
@@ -180,15 +235,11 @@ function leavesBox(p ast.Project, ms ast.ModuleState, held ast.TypeID, mutates w
 end 'leavesBox'
 
 // followBox follows the method of held that meets each of the requirements, in their order, up to the first entry.
-function followBox(c Checker, p ast.Project, mutates ms ast.ModuleState, held ast.TypeID, iface ast.TypeID, requirements ast.RequirementList, at ast.NodeID, place ast.FuncID, mutates walk WaitWalk)
+function followBox(c Checker, p ast.Project, mutates ms ast.ModuleState, held ast.TypeID, requirements ast.RequirementList, at ast.NodeID, place ast.FuncID, mutates walk WaitWalk)
 	for i in 0 upto requirements.count() 'requirements'
-		let member = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: requirements.get(i).sig).name.clone()
-		match consumes boundTarget(c, p: p, ms: ms, t: held, iface: iface, member: member) 'target'
-			method(fn, args) then _ = reachWitness(c, p: p, ms: ms, fn: fn, args: args, at: at, walk: walk)
-			typeParam then _ = parameterBound(held, iface: iface, member: member, place: place, boxed: true, walk: walk)
-			unseen then continue 'requirements'
-		end 'target'
-		if stops(walk, most: ast.Waiting.waitsNever) then return
+		let bound = ast.BoundCall.make(held, requirement: requirements.get(i).sig, role: ast.BoundRole.boxed)
+		_ = boxedAt(c, p: p, ms: ms, t: held, bound: bound, place: place, at: at, walk: walk)
+		if walk.stops() then return
 	end 'requirements'
 end 'followBox'
 
@@ -216,14 +267,14 @@ function verifyTargetReach(mutates c Checker, p ast.Project, mutates ms ast.Modu
 		var slot as Count
 		if not c.waits.find(f as Count, slot: slot) then continue 'functions'
 		let fact = c.waits.valueAt(slot).clone()
-		refuseCrossings(c, p: p, ms: ms, fact: fact, generics: genericsOf(p, ms: ms, f: f), walk: walk, past: past, refused: refused, errs: errs)
+		refuseCrossings(c, p: p, ms: ms, fact: fact, place: f, generics: genericsOf(p, ms: ms, f: f), walk: walk, past: past, refused: refused, errs: errs)
 	end 'functions'
 	let stored = c.storedCode.clone()
 	for code in stored 'stored'
 		var slot as Count
 		if not c.storedWaits.find(code.node as Count, slot: slot) then continue 'stored'
 		let fact = c.storedWaits.valueAt(slot).clone()
-		refuseCrossings(c, p: p, ms: ms, fact: fact, generics: code.params.clone(), walk: walk, past: past, refused: refused, errs: errs)
+		refuseCrossings(c, p: p, ms: ms, fact: fact, place: ast.noFunc, generics: code.params.clone(), walk: walk, past: past, refused: refused, errs: errs)
 	end 'stored'
 	giveWalk(c, walk: walk)
 	refuseServices(c, p: p, ms: ms, refused: refused, errs: errs)
@@ -239,15 +290,16 @@ function refuseServices(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 end 'refuseServices'
 
 // refuseCrossings refuses each edge of fact, in source order, that lowers to an entry the target lacks, its type parameters
-// generics.
-function refuseCrossings(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, fact WaitFact, generics ast.TypeIDList, mutates walk WaitWalk, mutates past PastGraph, mutates refused BoolIntMap, mutates errs diag.ErrorList)
+// generics, place being the function it is of, none for stored code.
+function refuseCrossings(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, fact WaitFact, place ast.FuncID, generics ast.TypeIDList, mutates walk WaitWalk, mutates past PastGraph, mutates refused BoolIntMap, mutates errs diag.ErrorList)
 	walk.looksPast = generics.count() == 0
 	for edge in fact.calls 'edges'
 		match edge 'edge'
 			entry(symbol, at, construct) then refuseEntry(c, p: p, ms: ms, at: at, construct: construct, symbol: symbol, refused: refused, errs: errs)
 			call(callee, args, at) then refuseCall(c, p: p, ms: ms, callee: callee, args: args, at: at, generics: generics, walk: walk, past: past, refused: refused, errs: errs)
+			named(callee, at) then refuseCall(c, p: p, ms: ms, callee: callee, args: ast.TypeIDList.create(0), at: at, generics: generics, walk: walk, past: past, refused: refused, errs: errs)
 			stored(code, at) then refuseStored(c, p: p, ms: ms, code: code, at: at, generics: generics, walk: walk, past: past, refused: refused, errs: errs)
-			boxed(src, iface, at) then refuseBox(c, p: p, ms: ms, src: src, iface: iface, at: at, generics: generics, walk: walk, past: past, refused: refused, errs: errs)
+			boxed(src, iface, at) then refuseBox(c, p: p, ms: ms, src: src, iface: iface, place: place, at: at, generics: generics, walk: walk, past: past, refused: refused, errs: errs)
 		end 'edge'
 	end 'edges'
 end 'refuseCrossings'
@@ -270,10 +322,10 @@ end 'refuseCall'
 // refuseBox refuses the node at, which puts a value of the type src in a value of the interface iface, where the witness of the
 // one for the other holds a method of the library that reaches an entry the target lacks: the interface value is called wherever
 // it goes, and each method of the witness is in the program.
-function refuseBox(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, src ast.TypeID, iface ast.TypeID, at ast.NodeID, generics ast.TypeIDList, mutates walk WaitWalk, mutates past PastGraph, mutates refused BoolIntMap, mutates errs diag.ErrorList)
+function refuseBox(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, src ast.TypeID, iface ast.TypeID, place ast.FuncID, at ast.NodeID, generics ast.TypeIDList, mutates walk WaitWalk, mutates past PastGraph, mutates refused BoolIntMap, mutates errs diag.ErrorList)
 	walk.begin(generics)
 	walk.witnessOnly = true
-	_ = reachBox(c, p: p, ms: ms, src: src, iface: iface, at: at, generics: generics, place: ast.noFunc, given: ast.TypeIDList.create(0), walk: walk)
+	_ = reachBox(c, p: p, ms: ms, src: src, iface: iface, at: at, generics: generics, place: place, given: ast.TypeIDList.create(0), walk: walk)
 	refuseMet(c, p: p, ms: ms, at: at, construct: Construct.boxed, walk: walk, past: past, refused: refused, errs: errs)
 end 'refuseBox'
 
@@ -326,8 +378,11 @@ function lowering(ms ast.ModuleState, at ast.NodeID, construct Construct) return
 	end 'construct'
 end 'lowering'
 
-// calledText is the callee of the call the node at is, quoted as written, or this construct where the node is no call.
+// calledText is the callee of the call the node at is, or the function value or the constant that it names, quoted as written, or this
+// construct where the node is neither.
 function calledText(ms ast.ModuleState, at ast.NodeID) returns String
-	if ms.tree().kindOf(at) != ast.NodeKind.callExpr then return "this construct"
-	return "'{calleeText(ms.tree(), call: at)}'"
+	let kind = ms.tree().kindOf(at)
+	if kind == ast.NodeKind.callExpr then return "'{calleeText(ms.tree(), call: at)}'"
+	if kind == ast.NodeKind.nameExpr or kind == ast.NodeKind.memberExpr then return "'{exprText(ms.tree(), e: at)}'"
+	return "this construct"
 end 'calledText'

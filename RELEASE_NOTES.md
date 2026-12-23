@@ -21,6 +21,11 @@ release's version as its heading when the release is cut.
   loses its narrow integer range.
   Fix: write `function() returns Ratio gives 0.5` or pass the closure directly where its function type is expected,
   as in `runR(function() gives 0.5)`.
+- A static let of a generic type whose closure names the type's parameters only by a static call, on a typealias of the type
+  at its own parameters (`function() gives Me.name()`, `Me` being `Wrapper with T`), through `Self`, or of one of the type's
+  static functions by its bare name, is one value for each instance. Reading it through the type's own name, `Wrapper.v`, is
+  `E2056`. 0.6.0 compiled such a program where the call read no parameter.
+  Fix: read it through a typealias of an instance: `typealias Names = Wrapper with String`, then `Names.v`.
 - A static function and a `static let` of one name in one type are refused: the second is `E3006` at its name, whether
   both are in the type's body or an `extension` adds the static function. Where extensions of two modules add the two, a
   module that uses the name and sees both gets `E3942`. 0.6.0 compiled these programs. Where the type's body declared the

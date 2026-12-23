@@ -3428,3 +3428,1003 @@ end 'main'
 ```maxoncstderr
 error E2080: specs/static-variables/error.a-return-in-a-handler-block-of-a-static-record-let-names-the-initializer.maxon:23:3: `return` has no function to leave in the initializer of 'CONFIG' — end a handler there with `panic(…)`, or give the `try` a fallback value with `otherwise <expr>`
 ```
+
+### A closure's body names the type's parameters
+
+A static let whose closure names the type's parameters, by a call on a typealias of them or of one of the type's own
+statics, is one for each instance of the type, as one that writes them outside a closure is.
+
+<!-- test: static-variables.a-closure-that-calls-on-an-alias-of-the-instance-is-one-per-instance -->
+```maxon
+interface Tap
+	function tap() returns String
+end 'Tap'
+
+type Quiet implements Tap
+	var n as FullRangeInt
+
+	static function make() returns Self
+		return Self{n: 5}
+	end 'make'
+
+	function tap() returns String
+		return "q"
+	end 'tap'
+end 'Quiet'
+
+type Loud implements Tap
+	var n as FullRangeInt
+	var s as String
+
+	static function make() returns Self
+		return Self{n: 9, s: "x"}
+	end 'make'
+
+	function tap() returns String
+		return "L"
+	end 'tap'
+end 'Loud'
+
+type Each uses U
+	var k as FullRangeInt
+
+	static function size() returns String where U implements Tap
+		return "s{sizeof(U)}"
+	end 'size'
+
+	static function noop() returns String
+		return "r"
+	end 'noop'
+
+	static function sizeU() returns String
+		return "u{sizeof(U)}"
+	end 'sizeU'
+end 'Each'
+
+type Third uses B
+	typealias P = Each with B
+
+	static let f = function() gives "{P.sizeU()}"
+
+	static function go() returns String
+		return f()
+	end 'go'
+end 'Third'
+
+typealias Q = Third with Quiet
+
+typealias L = Third with Loud
+
+function main() returns ExitCode
+	print("{Q.go()} {L.go()}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+u8 u16
+```
+
+<!-- test: static-variables.a-closure-that-calls-on-an-alias-of-the-instance-is-one-per-instance-across-modules -->
+```maxon
+// --- file: lib/lib.maxon
+export interface Tap
+	function tap() returns String
+end 'Tap'
+
+export type Quiet implements Tap
+	export var n as FullRangeInt
+
+	export static function make() returns Self
+		return Self{n: 5}
+	end 'make'
+
+	export function tap() returns String
+		return "q"
+	end 'tap'
+end 'Quiet'
+
+export type Loud implements Tap
+	export var n as FullRangeInt
+	export var s as String
+
+	export static function make() returns Self
+		return Self{n: 9, s: "x"}
+	end 'make'
+
+	export function tap() returns String
+		return "L"
+	end 'tap'
+end 'Loud'
+
+export type Each uses U
+	export var k as FullRangeInt
+
+	export static function size() returns String where U implements Tap
+		return "s{sizeof(U)}"
+	end 'size'
+
+	export static function noop() returns String
+		return "r"
+	end 'noop'
+
+	export static function sizeU() returns String
+		return "u{sizeof(U)}"
+	end 'sizeU'
+end 'Each'
+
+export type Third uses B
+	export typealias P = Each with B
+
+	export static let f = function() gives "{P.sizeU()}"
+
+	export static function go() returns String
+		return f()
+	end 'go'
+end 'Third'
+
+// --- file: main.maxon
+typealias Q = lib.Third with lib.Quiet
+
+typealias L = lib.Third with lib.Loud
+
+function main() returns ExitCode
+	print("{Q.go()} {L.go()}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+u8 u16
+```
+
+<!-- test: static-variables.a-closure-that-calls-through-a-bound-on-an-alias-is-one-per-instance -->
+```maxon
+interface Tap
+	function tap() returns String
+end 'Tap'
+
+type Quiet implements Tap
+	var n as FullRangeInt
+
+	static function make() returns Self
+		return Self{n: 5}
+	end 'make'
+
+	function tap() returns String
+		return "q"
+	end 'tap'
+end 'Quiet'
+
+type Loud implements Tap
+	var n as FullRangeInt
+	var s as String
+
+	static function make() returns Self
+		return Self{n: 9, s: "x"}
+	end 'make'
+
+	function tap() returns String
+		return "L"
+	end 'tap'
+end 'Loud'
+
+type Each uses U
+	var k as FullRangeInt
+
+	static function size() returns String where U implements Tap
+		return "s{sizeof(U)}"
+	end 'size'
+
+	static function noop() returns String
+		return "r"
+	end 'noop'
+
+	static function sizeU() returns String
+		return "u{sizeof(U)}"
+	end 'sizeU'
+end 'Each'
+
+type Third uses B where B implements Tap, B implements Droppable
+	typealias P = Each with B
+
+	static let f = function() gives "{P.size()}"
+
+	static function go() returns String
+		return f()
+	end 'go'
+end 'Third'
+
+typealias Q = Third with Quiet
+
+typealias L = Third with Loud
+
+function main() returns ExitCode
+	print("{Q.go()} {L.go()}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+s8 s16
+```
+
+<!-- test: static-variables.a-closure-that-calls-through-a-bound-on-an-alias-is-one-per-instance-across-modules -->
+```maxon
+// --- file: lib/lib.maxon
+export interface Tap
+	function tap() returns String
+end 'Tap'
+
+export type Quiet implements Tap
+	export var n as FullRangeInt
+
+	export static function make() returns Self
+		return Self{n: 5}
+	end 'make'
+
+	export function tap() returns String
+		return "q"
+	end 'tap'
+end 'Quiet'
+
+export type Loud implements Tap
+	export var n as FullRangeInt
+	export var s as String
+
+	export static function make() returns Self
+		return Self{n: 9, s: "x"}
+	end 'make'
+
+	export function tap() returns String
+		return "L"
+	end 'tap'
+end 'Loud'
+
+export type Each uses U
+	export var k as FullRangeInt
+
+	export static function size() returns String where U implements Tap
+		return "s{sizeof(U)}"
+	end 'size'
+
+	export static function noop() returns String
+		return "r"
+	end 'noop'
+
+	export static function sizeU() returns String
+		return "u{sizeof(U)}"
+	end 'sizeU'
+end 'Each'
+
+export type Third uses B where B implements Tap, B implements Droppable
+	export typealias P = Each with B
+
+	export static let f = function() gives "{P.size()}"
+
+	export static function go() returns String
+		return f()
+	end 'go'
+end 'Third'
+
+// --- file: main.maxon
+typealias Q = lib.Third with lib.Quiet
+
+typealias L = lib.Third with lib.Loud
+
+function main() returns ExitCode
+	print("{Q.go()} {L.go()}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+s8 s16
+```
+
+<!-- test: static-variables.a-closure-that-calls-on-an-alias-is-read-through-an-instance -->
+```maxon
+interface Tap
+	function tap() returns String
+end 'Tap'
+
+type Quiet implements Tap
+	var n as FullRangeInt
+
+	static function make() returns Self
+		return Self{n: 5}
+	end 'make'
+
+	function tap() returns String
+		return "q"
+	end 'tap'
+end 'Quiet'
+
+type Loud implements Tap
+	var n as FullRangeInt
+	var s as String
+
+	static function make() returns Self
+		return Self{n: 9, s: "x"}
+	end 'make'
+
+	function tap() returns String
+		return "L"
+	end 'tap'
+end 'Loud'
+
+type Each uses U
+	var k as FullRangeInt
+
+	static function size() returns String where U implements Tap
+		return "s{sizeof(U)}"
+	end 'size'
+
+	static function noop() returns String
+		return "r"
+	end 'noop'
+
+	static function sizeU() returns String
+		return "u{sizeof(U)}"
+	end 'sizeU'
+end 'Each'
+
+type Third uses B
+	typealias P = Each with B
+
+	static let f = function() gives "{P.sizeU()}"
+
+	static function go() returns String
+		return f()
+	end 'go'
+end 'Third'
+
+typealias Q = Third with Quiet
+
+typealias L = Third with Loud
+
+function main() returns ExitCode
+	print("{Q.f()} {L.f()}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+u8 u16
+```
+
+<!-- test: static-variables.a-closure-that-calls-on-an-alias-is-read-through-an-instance-across-modules -->
+```maxon
+// --- file: lib/lib.maxon
+export interface Tap
+	function tap() returns String
+end 'Tap'
+
+export type Quiet implements Tap
+	export var n as FullRangeInt
+
+	export static function make() returns Self
+		return Self{n: 5}
+	end 'make'
+
+	export function tap() returns String
+		return "q"
+	end 'tap'
+end 'Quiet'
+
+export type Loud implements Tap
+	export var n as FullRangeInt
+	export var s as String
+
+	export static function make() returns Self
+		return Self{n: 9, s: "x"}
+	end 'make'
+
+	export function tap() returns String
+		return "L"
+	end 'tap'
+end 'Loud'
+
+export type Each uses U
+	export var k as FullRangeInt
+
+	export static function size() returns String where U implements Tap
+		return "s{sizeof(U)}"
+	end 'size'
+
+	export static function noop() returns String
+		return "r"
+	end 'noop'
+
+	export static function sizeU() returns String
+		return "u{sizeof(U)}"
+	end 'sizeU'
+end 'Each'
+
+export type Third uses B
+	export typealias P = Each with B
+
+	export static let f = function() gives "{P.sizeU()}"
+
+	export static function go() returns String
+		return f()
+	end 'go'
+end 'Third'
+
+// --- file: main.maxon
+typealias Q = lib.Third with lib.Quiet
+
+typealias L = lib.Third with lib.Loud
+
+function main() returns ExitCode
+	print("{Q.f()} {L.f()}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+u8 u16
+```
+
+<!-- test: static-variables.a-closure-that-calls-a-static-of-its-type-is-one-per-instance -->
+```maxon
+interface Tap
+	function tap() returns String
+end 'Tap'
+
+type Quiet implements Tap
+	var n as FullRangeInt
+
+	static function make() returns Self
+		return Self{n: 5}
+	end 'make'
+
+	function tap() returns String
+		return "q"
+	end 'tap'
+end 'Quiet'
+
+type Loud implements Tap
+	var n as FullRangeInt
+	var s as String
+
+	static function make() returns Self
+		return Self{n: 9, s: "x"}
+	end 'make'
+
+	function tap() returns String
+		return "L"
+	end 'tap'
+end 'Loud'
+
+type Each uses U
+	var k as FullRangeInt
+
+	static function size() returns String where U implements Tap
+		return "s{sizeof(U)}"
+	end 'size'
+
+	static function noop() returns String
+		return "r"
+	end 'noop'
+
+	static function sizeU() returns String
+		return "u{sizeof(U)}"
+	end 'sizeU'
+end 'Each'
+
+type Third uses B
+	typealias P = Each with B
+
+	static let f = function() gives "{own()}{Self.own()}"
+
+	static function go() returns String
+		return f()
+	end 'go'
+
+	static function own() returns String
+		return "o{sizeof(B)}"
+	end 'own'
+end 'Third'
+
+typealias Q = Third with Quiet
+
+typealias L = Third with Loud
+
+function main() returns ExitCode
+	print("{Q.go()} {L.go()}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+o8o8 o16o16
+```
+
+<!-- test: static-variables.a-closure-that-calls-a-static-of-its-type-is-one-per-instance-across-modules -->
+```maxon
+// --- file: lib/lib.maxon
+export interface Tap
+	function tap() returns String
+end 'Tap'
+
+export type Quiet implements Tap
+	export var n as FullRangeInt
+
+	export static function make() returns Self
+		return Self{n: 5}
+	end 'make'
+
+	export function tap() returns String
+		return "q"
+	end 'tap'
+end 'Quiet'
+
+export type Loud implements Tap
+	export var n as FullRangeInt
+	export var s as String
+
+	export static function make() returns Self
+		return Self{n: 9, s: "x"}
+	end 'make'
+
+	export function tap() returns String
+		return "L"
+	end 'tap'
+end 'Loud'
+
+export type Each uses U
+	export var k as FullRangeInt
+
+	export static function size() returns String where U implements Tap
+		return "s{sizeof(U)}"
+	end 'size'
+
+	export static function noop() returns String
+		return "r"
+	end 'noop'
+
+	export static function sizeU() returns String
+		return "u{sizeof(U)}"
+	end 'sizeU'
+end 'Each'
+
+export type Third uses B
+	export typealias P = Each with B
+
+	export static let f = function() gives "{own()}{Self.own()}"
+
+	export static function go() returns String
+		return f()
+	end 'go'
+
+	export static function own() returns String
+		return "o{sizeof(B)}"
+	end 'own'
+end 'Third'
+
+// --- file: main.maxon
+typealias Q = lib.Third with lib.Quiet
+
+typealias L = lib.Third with lib.Loud
+
+function main() returns ExitCode
+	print("{Q.go()} {L.go()}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+o8o8 o16o16
+```
+
+<!-- test: static-variables.error.a-closure-that-names-a-parameter-is-read-through-an-instance -->
+`noop` reads no parameter. The value names one all the same, so nothing says which instance `Third.f` is.
+```maxon
+interface Tap
+	function tap() returns String
+end 'Tap'
+
+type Quiet implements Tap
+	var n as FullRangeInt
+
+	static function make() returns Self
+		return Self{n: 5}
+	end 'make'
+
+	function tap() returns String
+		return "q"
+	end 'tap'
+end 'Quiet'
+
+type Loud implements Tap
+	var n as FullRangeInt
+	var s as String
+
+	static function make() returns Self
+		return Self{n: 9, s: "x"}
+	end 'make'
+
+	function tap() returns String
+		return "L"
+	end 'tap'
+end 'Loud'
+
+type Each uses U
+	var k as FullRangeInt
+
+	static function size() returns String where U implements Tap
+		return "s{sizeof(U)}"
+	end 'size'
+
+	static function noop() returns String
+		return "r"
+	end 'noop'
+
+	static function sizeU() returns String
+		return "u{sizeof(U)}"
+	end 'sizeU'
+end 'Each'
+
+type Third uses B
+	typealias P = Each with B
+
+	static let f = function() gives "{P.noop()}"
+end 'Third'
+
+function main() returns ExitCode
+	print("{Third.f()}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E2056: specs/static-variables/static-variables.error.a-closure-that-names-a-parameter-is-read-through-an-instance.maxon:54:10: 'Third.f' is one for each instance of 'Third', since its value names the type's parameters, and nothing here says which: read it through an instance, as 'Items.f' after `typealias Items = Third with ...`
+```
+
+<!-- test: static-variables.error.a-closure-that-names-a-parameter-is-read-through-an-instance-across-modules -->
+```maxon
+// --- file: lib/lib.maxon
+export interface Tap
+	function tap() returns String
+end 'Tap'
+
+export type Quiet implements Tap
+	export var n as FullRangeInt
+
+	export static function make() returns Self
+		return Self{n: 5}
+	end 'make'
+
+	export function tap() returns String
+		return "q"
+	end 'tap'
+end 'Quiet'
+
+export type Loud implements Tap
+	export var n as FullRangeInt
+	export var s as String
+
+	export static function make() returns Self
+		return Self{n: 9, s: "x"}
+	end 'make'
+
+	export function tap() returns String
+		return "L"
+	end 'tap'
+end 'Loud'
+
+export type Each uses U
+	export var k as FullRangeInt
+
+	export static function size() returns String where U implements Tap
+		return "s{sizeof(U)}"
+	end 'size'
+
+	export static function noop() returns String
+		return "r"
+	end 'noop'
+
+	export static function sizeU() returns String
+		return "u{sizeof(U)}"
+	end 'sizeU'
+end 'Each'
+
+export type Third uses B
+	export typealias P = Each with B
+
+	export static let f = function() gives "{P.noop()}"
+end 'Third'
+
+// --- file: main.maxon
+function main() returns ExitCode
+	print("{lib.Third.f()}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E2056: specs/static-variables/static-variables.error.a-closure-that-names-a-parameter-is-read-through-an-instance-across-modules.maxon:56:10: 'Third.f' is one for each instance of 'Third', since its value names the type's parameters, and nothing here says which: read it through an instance, as 'Items.f' after `typealias Items = Third with ...`
+```
+
+<!-- test: static-variables.a-static-lets-value-names-a-parameter-wherever-it-is-written -->
+Each of these names the type's parameters, so each is read through an instance: through `Self`'s typealias, a closure
+inside the closure, a static whose default names them, another such static let, by its bare name or through the type's own,
+a generic call whose type argument is inferred from a value of one, a `sizeof`, and a handler's statements. A call's type
+arguments and a cast are inferred from, or write, a type that the value names.
+```maxon
+typealias Tag = int(0 to 1000000)
+
+type Wide
+	var a as Tag
+	var b as Tag
+end 'Wide'
+
+type Each uses U
+	var k as Tag
+
+	static function make() returns Self
+		return Self{k: 7}
+	end 'make'
+
+	static function sizeU() returns String
+		return "u{sizeof(U)}"
+	end 'sizeU'
+end 'Each'
+
+typealias Sizer = function() returns String
+
+function apply(g Sizer) returns String
+	return g()
+end 'apply'
+
+function shown(x T) uses T returns String
+	return "w{sizeof(T)}"
+end 'shown'
+
+enum Failure implements Error
+	bad
+end 'Failure'
+
+function passes() returns String throws Failure
+	return "x"
+end 'passes'
+
+type Third uses B
+	typealias P = Each with B
+
+	static let member = function() gives Self.P.sizeU()
+	static let nested = function() gives apply(function() gives P.sizeU())
+	static let omitted = function() gives defaulted()
+	static let read = function() gives omitted()
+	static let named = function() gives Third.read()
+	static let inferred = function() gives shown(P.make())
+	static let sized = function() gives apply(function() gives "n{sizeof(B)}")
+	static let handled = function() gives try passes() otherwise 'recover'
+		panic("{P.sizeU()}")
+	end 'recover'
+
+	static function defaulted(n String = P.sizeU()) returns String
+		return n.clone()
+	end 'defaulted'
+end 'Third'
+
+typealias Q = Third with Tag
+
+typealias L = Third with Wide
+
+function main() returns ExitCode
+	print("{Q.member()} {Q.nested()} {Q.omitted()} {Q.read()} {Q.named()} {Q.inferred()} {Q.sized()} {Q.handled()}\n")
+	print("{L.member()} {L.nested()} {L.omitted()} {L.read()} {L.named()} {L.inferred()} {L.sized()} {L.handled()}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+u8 u8 u8 u8 u8 w8 n8 x
+u16 u16 u16 u16 u16 w8 n16 x
+```
+
+<!-- test: static-variables.a-static-lets-value-names-a-parameter-wherever-it-is-written-across-modules -->
+```maxon
+// --- file: lib/lib.maxon
+export typealias Tag = int(0 to 1000000)
+
+export type Wide
+	export var a as Tag
+	export var b as Tag
+end 'Wide'
+
+export type Each uses U
+	export var k as Tag
+
+	export static function make() returns Self
+		return Self{k: 7}
+	end 'make'
+
+	export static function sizeU() returns String
+		return "u{sizeof(U)}"
+	end 'sizeU'
+end 'Each'
+
+typealias Sizer = function() returns String
+
+function apply(g Sizer) returns String
+	return g()
+end 'apply'
+
+function shown(x T) uses T returns String
+	return "w{sizeof(T)}"
+end 'shown'
+
+enum Failure implements Error
+	bad
+end 'Failure'
+
+function passes() returns String throws Failure
+	return "x"
+end 'passes'
+
+export type Third uses B
+	typealias P = Each with B
+
+	export static let member = function() gives Self.P.sizeU()
+	export static let nested = function() gives apply(function() gives P.sizeU())
+	export static let omitted = function() gives defaulted()
+	export static let read = function() gives omitted()
+	export static let named = function() gives Third.read()
+	export static let inferred = function() gives shown(P.make())
+	export static let sized = function() gives apply(function() gives "n{sizeof(B)}")
+	export static let handled = function() gives try passes() otherwise 'recover'
+		panic("{P.sizeU()}")
+	end 'recover'
+
+	export static function defaulted(n String = P.sizeU()) returns String
+		return n.clone()
+	end 'defaulted'
+end 'Third'
+
+// --- file: main.maxon
+typealias Q = lib.Third with lib.Tag
+
+typealias L = lib.Third with lib.Wide
+
+function main() returns ExitCode
+	print("{Q.member()} {Q.nested()} {Q.omitted()} {Q.read()} {Q.named()} {Q.inferred()} {Q.sized()} {Q.handled()}\n")
+	print("{L.member()} {L.nested()} {L.omitted()} {L.read()} {L.named()} {L.inferred()} {L.sized()} {L.handled()}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+u8 u8 u8 u8 u8 w8 n8 x
+u16 u16 u16 u16 u16 w8 n16 x
+```
+
+<!-- test: static-variables.a-unions-or-an-extensions-static-named-bare-names-the-parameters -->
+A union's static and an extension's are named by their bare names too. `fixed` names a concrete instance and no
+parameter, so it is one value, read through the type.
+```maxon
+typealias Tag = int(0 to 1000000)
+
+type Wide
+	var a as Tag
+	var b as Tag
+end 'Wide'
+
+union Pick uses T
+	none
+
+	static function own() returns String
+		return "p{sizeof(T)}"
+	end 'own'
+
+	static let f = function() gives own()
+end 'Pick'
+
+type Third uses B
+	static let fixed = function() gives Fixed.extra()
+end 'Third'
+
+typealias Fixed = Third with Tag
+
+extension Third
+	static function extra() returns String
+		return "e{sizeof(B)}"
+	end 'extra'
+
+	static let g = function() gives extra()
+end 'Third'
+
+typealias N = Pick with Tag
+
+typealias W = Pick with Wide
+
+typealias Q = Third with Tag
+
+typealias L = Third with Wide
+
+function main() returns ExitCode
+	print("{N.f()} {W.f()} {Q.g()} {L.g()} {Third.fixed()}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+p8 p16 e8 e16 e8
+```
+
+<!-- test: static-variables.a-unions-or-an-extensions-static-named-bare-names-the-parameters-across-modules -->
+```maxon
+// --- file: lib/lib.maxon
+export typealias Tag = int(0 to 1000000)
+
+export type Wide
+	export var a as Tag
+	export var b as Tag
+end 'Wide'
+
+export union Pick uses T
+	none
+
+	export static function own() returns String
+		return "p{sizeof(T)}"
+	end 'own'
+
+	export static let f = function() gives own()
+end 'Pick'
+
+export type Third uses B
+	export static let fixed = function() gives Fixed.extra()
+end 'Third'
+
+typealias Fixed = Third with Tag
+
+extension Third
+	export static function extra() returns String
+		return "e{sizeof(B)}"
+	end 'extra'
+
+	export static let g = function() gives extra()
+end 'Third'
+
+// --- file: main.maxon
+typealias N = lib.Pick with lib.Tag
+
+typealias W = lib.Pick with lib.Wide
+
+typealias Q = lib.Third with lib.Tag
+
+typealias L = lib.Third with lib.Wide
+
+function main() returns ExitCode
+	print("{N.f()} {W.f()} {Q.g()} {L.g()} {lib.Third.fixed()}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+p8 p16 e8 e16 e8
+```

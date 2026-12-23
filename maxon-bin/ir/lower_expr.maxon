@@ -1295,6 +1295,8 @@ function lowerDefault(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 	let spec = info.paramSpecAt(place)
 	let saved = l.module
 	let callerIndex = l.mi
+	// The parameter's type is in the caller's terms, so it is applied before the callee's parameters are bound.
+	let ty = applyType(l, p: p, ms: ms, t: spec.ty)
 	let args = ast.substituteTypes(ms.types, reads: p.types, ts: info.typeArgs, params: l.bindParams, args: l.bindArgs)
 	let declaring = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.fn).module
 	let code = ast.StoredCode.make(declaring, node: spec.defaultExpr, params: ast.cloneTypeArgs(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.fn).generics), args: ast.cloneTypeArgs(info.typeArgs), declaredBy: info.fn)
@@ -1304,16 +1306,16 @@ function lowerDefault(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 	let locals = enterValue(l, p: p, ms: ms, e: written)
 	let keeping = enterDefault(l, p: p, site: ast.DefaultSite.make(saved, node: node, place: place))
 	var v = match spec.callerLocation 'location'
-		none gives lowerConverted(l, p: p, ms: ms, e: spec.defaultExpr, target: spec.ty)
+		none gives lowerConverted(l, p: p, ms: ms, e: spec.defaultExpr, target: ty)
 		line gives callerLineReg(l, p: p, module: callerIndex, node: node)
 		file gives strReg(l, value: ast.callerFilePath(p.moduleAt(callerIndex), offset: callSiteOffset(p, module: callerIndex, node: node)))
 	end 'location'
 	// The default of a let parameter that an async call's coroutine owns (ast.Typing.asyncOwned) was checked as one the
 	// call lends, so the value is the statement's or the executable's until the coroutine takes it here.
 	if spec.callerLocation == ast.CallerLocation.none and spec.conv == ast.Convention.convConsumes and not isConsumed(p, module: l.module, node: spec.defaultExpr) 'owned'
-		v = takenDefault(l, p: p, ms: ms, v: v, e: spec.defaultExpr, t: spec.ty)
+		v = takenDefault(l, p: p, ms: ms, v: v, e: spec.defaultExpr, t: ty)
 	end 'owned'
-	if spec.conv == ast.Convention.convConsumes then v = boxed(l, p: p, ms: ms, v: v, t: spec.ty)
+	if spec.conv == ast.Convention.convConsumes then v = boxed(l, p: p, ms: ms, v: v, t: ty)
 	l.keeping = keeping
 	leaveValue(l, outer: locals)
 	setModule(l, m: saved)

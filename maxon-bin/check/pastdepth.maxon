@@ -49,11 +49,13 @@ type PastNode
 	// bounds are the calls it makes through the bounds of params, the first direct of them short of any call left.
 	var bounds as ast.BoundCallList
 	var direct as Count
-	// ended is whether it has what the goal looks for first, and short whether it has it short of any call left: why it waits on
-	// another party, a send of a kind with no policy, or an entry the target lacks.
+	// ended is whether it has what the goal looks for first (WaitWalk.finds), and short whether it has it short of any call left: a
+	// send of a kind with no policy, an entry the target lacks, or a call the check cannot see, which is one cause of a wait on another
+	// party, why; shortCause is the cause it has short of any call left.
 	var ended as bool
 	var short as bool
 	var why as ast.PartyWhy
+	var shortCause as ast.PartyCause
 	var sent as UnpolicedSend
 	var entry as Option with String
 	// boxes is whether it puts a value that a type parameter builds in an interface (keepPastBoxes).
@@ -69,7 +71,7 @@ type PastNode
 	var queued as bool
 
 	static function make(consumes root PastRoot, consumes params ast.TypeIDList) returns PastNode
-		return PastNode{root: root, params: params, left: PastCalls.create(0), callees: table.Places.create(0), judged: table.Places.create(0), seen: BoolIntMap.new(), bounds: ast.BoundCallList.create(0), direct: 0, ended: false, short: false, why: ast.PartyWhy.none(), sent: UnpolicedSend.make(0 as ast.NodeID, kind: ast.noFunc, via: ast.noFunc), entry: Option.none, boxes: false, walked: true, witnessOnly: true, epoch: 0 as WalkEpoch, callers: table.Places.create(0), queued: false}
+		return PastNode{root: root, params: params, left: PastCalls.create(0), callees: table.Places.create(0), judged: table.Places.create(0), seen: BoolIntMap.new(), bounds: ast.BoundCallList.create(0), direct: 0, ended: false, short: false, why: ast.PartyWhy.none(), shortCause: ast.PartyCause.noCause, sent: UnpolicedSend.make(0 as ast.NodeID, kind: ast.noFunc, via: ast.noFunc), entry: Option.none, boxes: false, walked: true, witnessOnly: true, epoch: 0 as WalkEpoch, callers: table.Places.create(0), queued: false}
 	end 'make'
 
 	// argFor is the type argument of args that the call gives the type parameter param.
@@ -86,24 +88,25 @@ type PastNode
 	// starts gives the node bound calls that it makes short of the calls it leaves.
 	function starts(mutates self, given ast.BoundCallList)
 		for bound in given 'bounds'
-			if bound.boxed then self.boxes = true
+			if bound.role.isBoxed() then self.boxes = true
 			self.bounds.push(bound.clone())
 		end 'bounds'
 		self.direct = self.bounds.count()
 	end 'starts'
 
-	// absorb gives the node what the walk, which may wait for most, found.
-	function absorb(mutates self, most ast.Waiting, mutates walk WaitWalk)
+	// absorb gives the node what the walk found.
+	function absorb(mutates self, mutates walk WaitWalk)
 		if walk.left.count() > 0 then self.left.append(exchange(walk.left, value: PastCalls.create(0)))
 		if walk.boxes then self.boxes = true
 		for bound in walk.unresolved 'bounds'
 			if not holdsBoundCall(self.bounds, bound: bound) then self.bounds.push(bound.clone())
 		end 'bounds'
 		walk.unresolved.truncate(0)
-		if self.ended or not finds(walk, most: most) then return
+		self.why.noteFrom(walk.why)
+		if self.ended or not walk.finds() then return
 		self.ended = true
 		match walk.goal 'goal'
-			verdict then self.why = walk.why.clone()
+			verdict then break
 			firstSend then self.sent = table.itemAt(walk.found, at: 0).clone()
 			firstEntry then self.entry = walk.metEntry.clone()
 			sends or
@@ -111,37 +114,36 @@ type PastNode
 		end 'goal'
 	end 'absorb'
 
-	// takes ends the node by what ended callee.
+	// takes gives the node the cause of callee, which it calls, and ends it by what ended that.
 	function takes(mutates self, callee PastEnd)
+		self.why.noteFrom(callee.why)
+		if self.ended or not callee.ended then return
 		self.ended = true
-		self.why = callee.why.clone()
 		self.sent = callee.sent.clone()
 		self.entry = callee.entry.clone()
 	end 'takes'
+
+	// lacks is whether callee, which the node calls, has what ends it or a cause of a wait on another party that the node has not.
+	function lacks(callee PastNode) returns bool
+		return (callee.ended and not ended) or (callee.why.cause != ast.PartyCause.noCause and why.cause == ast.PartyCause.noCause)
+	end 'lacks'
 
 	// endsWalk notes that the node was walked, so that what it holds is what it reaches short of the calls it leaves.
 	function endsWalk(mutates self)
 		self.walked = true
 		self.short = self.ended
+		self.shortCause = self.why.cause
 		self.direct = self.bounds.count()
 	end 'endsWalk'
-
-	// restarts has the node judge again each call that it leaves, of which what ended it may have cut one short.
-	function restarts(mutates self)
-		self.callees.truncate(0)
-		self.judged.truncate(0)
-		self.seen = BoolIntMap.new()
-		self.epoch = 0 as WalkEpoch
-	end 'restarts'
 
 	function judges(mutates self, i Count)
 		table.countUp(self.judged, at: i)
 	end 'judges'
 
-	// endsPast is whether the node has what the goal looks for first only past a call it leaves, and isPast whether it finds
-	// anything only there.
+	// endsPast is whether the node has what the goal looks for first, or its cause of a wait on another party, only past a call it
+	// leaves, and isPast whether it finds anything only there.
 	function endsPast() returns bool
-		return ended and not short
+		return (ended and not short) or why.cause != shortCause
 	end 'endsPast'
 
 	function isPast() returns bool
@@ -178,12 +180,13 @@ end 'PastHeld'
 
 // PastEnd is what ended a node.
 type PastEnd
+	var ended as bool
 	var why as ast.PartyWhy
 	var sent as UnpolicedSend
 	var entry as Option with String
 
 	static function of(node PastNode) returns PastEnd
-		return PastEnd{why: node.why.clone(), sent: node.sent.clone(), entry: node.entry.clone()}
+		return PastEnd{ended: node.ended, why: node.why.clone(), sent: node.sent.clone(), entry: node.entry.clone()}
 	end 'of'
 end 'PastEnd'
 
@@ -192,7 +195,7 @@ end 'PastEnd'
 // typing holds what each reaches short of them; a graph for the entries, which nothing is published of, walks each node.
 type PastGraph
 	var goal as WalkGoal
-	// whole is whether a node goes on past what ends it, for the bound calls it makes past that (goesOn).
+	// whole is whether a node with type parameters goes on past what ends it, for the bound calls it makes past that.
 	var whole as bool
 	var nodes as PastNodes
 	var places as KeyPlaces
@@ -216,7 +219,7 @@ type PastGraph
 	end 'forBoxes'
 
 	static function make(goal WalkGoal) returns PastGraph
-		return PastGraph{goal: goal, whole: false, nodes: PastNodes.create(0), places: KeyPlaces.new(), storedPlaces: KeyPlaces.new(), storedCauses: ast.PartyCauses.new(), sent: PastSends.new(), storedSent: PastSends.new(), left: PastLeft.new(), storedLeft: PastLeft.new(), epochs: KeyPlaces.new(), queue: table.Places.create(0)}
+		return PastGraph{goal: goal, whole: goal == WalkGoal.verdict, nodes: PastNodes.create(0), places: KeyPlaces.new(), storedPlaces: KeyPlaces.new(), storedCauses: ast.PartyCauses.new(), sent: PastSends.new(), storedSent: PastSends.new(), left: PastLeft.new(), storedLeft: PastLeft.new(), epochs: KeyPlaces.new(), queue: table.Places.create(0)}
 	end 'make'
 
 	function isEmpty() returns bool
@@ -262,25 +265,8 @@ type PastGraph
 		self.nodeToChange(place).callers.push(caller)
 	end 'called'
 
-	// goesOn has each node that ended go on for the bound calls it makes, among the calls that its publication left where it ended
-	// short of them. A graph that is settled goes on once, so that no node's cause turns on how the bound calls are found.
-	function goesOn(mutates self)
-		self.whole = true
-		for g in 0 upto self.nodes.count() 'nodes'
-			if not table.itemAt(self.nodes, at: g).ended or table.itemAt(self.nodes, at: g).params.count() == 0 then continue 'nodes'
-			let kept = match table.itemAt(self.nodes, at: g).root.clone() 'root'
-				function(fn) gives self.left.remove(fn as Count)
-				stored(code) gives self.storedLeft.remove(code.node as Count)
-				calls gives panic("check: the calls left of a walk are of no function that is published")
-			end 'root'
-			if kept.isSome() then self.nodeToChange(g).left = kept.unwrap()
-			self.nodeToChange(g).restarts()
-			if table.itemAt(self.nodes, at: g).left.count() > 0 then self.enqueue(g)
-		end 'nodes'
-	end 'goesOn'
-
-	// isOver is whether the node g has all it is settled for: it ended, and either the graph does not go on or it has no type
-	// parameter to make a bound call through.
+	// isOver is whether the node g has all it is settled for: it ended, and either the graph is not whole or it has no type parameter
+	// to make a bound call through.
 	function isOver(g Count) returns bool
 		return table.itemAt(self.nodes, at: g).ended and (not whole or table.itemAt(self.nodes, at: g).params.count() == 0)
 	end 'isOver'
@@ -290,23 +276,23 @@ type PastGraph
 		if i >= table.itemAt(self.nodes, at: g).callees.count() then return false
 		let callee = table.itemAt(table.itemAt(self.nodes, at: g).callees, at: i)
 		if callee == noPlace then return true
-		if table.itemAt(self.nodes, at: callee).ended and not table.itemAt(self.nodes, at: g).ended then return false
+		if table.itemAt(self.nodes, at: g).lacks(table.itemAt(self.nodes, at: callee)) then return false
 		if table.itemAt(self.nodes, at: callee).boxes and not table.itemAt(self.nodes, at: g).boxes then return false
 		return table.itemAt(table.itemAt(self.nodes, at: g).judged, at: i) == table.itemAt(self.nodes, at: callee).bounds.count()
 	end 'isJudged'
 end 'PastGraph'
 
-// keepBoxed adds to bounds a boxed bound call of the member of the type parameter param through iface, where they hold no call of
-// it through that interface, boxed or not.
-function keepBoxed(mutates bounds ast.BoundCallList, param ast.TypeID, iface ast.TypeID, member String)
-	let boxed = ast.BoundCall.make(param, iface: iface, member: member.clone(), boxed: true)
-	if holdsBoundCall(bounds, bound: boxed) or holdsBoundCall(bounds, bound: ast.BoundCall.make(param, iface: iface, member: member.clone(), boxed: false)) then return
+// keepBoxed adds to bounds the call of the requirement on the type parameter param as a boxed one, where they hold no call of it,
+// boxed or not.
+function keepBoxed(mutates bounds ast.BoundCallList, param ast.TypeID, requirement ast.FuncID)
+	let boxed = ast.BoundCall.make(param, requirement: requirement, role: ast.BoundRole.boxed)
+	if holdsBoundCall(bounds, bound: boxed) or holdsBoundCall(bounds, bound: ast.BoundCall.make(param, requirement: requirement, role: ast.BoundRole.call)) then return
 	bounds.push(boxed)
 end 'keepBoxed'
 
 function holdsBoundCall(bounds ast.BoundCallList, bound ast.BoundCall) returns bool
 	for held in bounds 'held'
-		if held.param == bound.param and held.iface == bound.iface and held.boxed == bound.boxed and held.member == bound.member then return true
+		if held.isSame(bound) then return true
 	end 'held'
 	return false
 end 'holdsBoundCall'
@@ -372,11 +358,12 @@ function startNode(goal WalkGoal, key Count, waits bool, causes ast.PartyCauses,
 	node.walked = goal != WalkGoal.firstEntry
 	if not node.walked then return
 	let forSends = goal == WalkGoal.firstSend
-	node.ended = sent.has(key) if forSends else waits
+	if waits and not forSends then node.why = causes.expect(key, what: "the cause of a wait on another party").clone()
+	node.shortCause = node.why.cause
+	node.ended = sent.has(key) if forSends else node.why.cause == ast.PartyCause.callUnseen
 	node.short = node.ended
 	if node.ended and forSends then node.sent = sent.expect(key, what: "the first send").clone()
-	if node.ended and not forSends then node.why = causes.expect(key, what: "the cause of a wait on another party").clone()
-	if left.has(key) and not node.ended then node.left = left.remove(key).unwrap()
+	if left.has(key) and (not node.ended or (not forSends and node.params.count() > 0)) then node.left = left.remove(key).unwrap()
 	if forSends and past.has(key) then node.starts(past.expect(key, what: "what is past a call left").boundCalls)
 end 'startNode'
 
@@ -397,13 +384,12 @@ function settleNode(c Checker, p ast.Project, mutates ms ast.ModuleState, g Coun
 	let bounds = table.itemAt(graph.nodes, at: g).bounds.count()
 	let boxes = table.itemAt(graph.nodes, at: g).boxes
 	let ended = table.itemAt(graph.nodes, at: g).ended
+	let cause = table.itemAt(graph.nodes, at: g).why.cause
 	if graph.isOver(g) and table.itemAt(graph.nodes, at: g).walked then return
 	walk.begin(table.itemAt(graph.nodes, at: g).params)
-	walk.gathers = graph.whole
-	if ended 'ended'
-		walk.why = table.itemAt(graph.nodes, at: g).why.clone()
-		walk.metEntry = table.itemAt(graph.nodes, at: g).entry.clone()
-	end 'ended'
+	walk.gathers = graph.whole and table.itemAt(graph.nodes, at: g).params.count() > 0
+	walk.why = table.itemAt(graph.nodes, at: g).why.clone()
+	walk.metEntry = table.itemAt(graph.nodes, at: g).entry.clone()
 	if table.itemAt(graph.nodes, at: g).epoch == 0 then graph.nodeToChange(g).epoch = walk.instances.epoch
 	walk.instances.resume(table.itemAt(graph.nodes, at: g).epoch)
 	walk.looksPast = true
@@ -417,7 +403,7 @@ function settleNode(c Checker, p ast.Project, mutates ms ast.ModuleState, g Coun
 		i = table.successor(i)
 	end 'left'
 	walk.settles = false
-	if table.itemAt(graph.nodes, at: g).ended == ended and table.itemAt(graph.nodes, at: g).bounds.count() == bounds and table.itemAt(graph.nodes, at: g).boxes == boxes then return
+	if table.itemAt(graph.nodes, at: g).ended == ended and table.itemAt(graph.nodes, at: g).why.cause == cause and table.itemAt(graph.nodes, at: g).bounds.count() == bounds and table.itemAt(graph.nodes, at: g).boxes == boxes then return
 	for k in 0 upto table.itemAt(graph.nodes, at: g).callers.count() 'callers'
 		graph.enqueue(table.itemAt(table.itemAt(graph.nodes, at: g).callers, at: k))
 	end 'callers'
@@ -426,12 +412,12 @@ end 'settleNode'
 // walkNode walks from the node g, which nothing was published of, at its own type parameters.
 function walkNode(c Checker, p ast.Project, mutates ms ast.ModuleState, g Count, mutates graph PastGraph, mutates walk WaitWalk)
 	let root = table.itemAt(graph.nodes, at: g).root.clone()
-	let most = match root 'root'
+	_ = match root 'root'
 		function(fn) gives reach(c, p: p, ms: ms, fn: fn, args: genericsOf(p, ms: ms, f: fn), at: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).nodeID, walk: walk)
 		stored(code) gives followStored(c, p: p, ms: ms, code: code, args: code.params, at: code.node, walk: walk)
 		calls gives panic("check: the calls left of a walk are of no function that is walked")
 	end 'root'
-	graph.nodeToChange(g).absorb(most, walk: walk)
+	graph.nodeToChange(g).absorb(walk)
 	graph.nodeToChange(g).endsWalk()
 end 'walkNode'
 
@@ -466,13 +452,13 @@ function meetLeft(c Checker, p ast.Project, mutates ms ast.ModuleState, g Count,
 	graph.nodeToChange(g).seen.insert(key as Count, value: true)
 	let node = nodeOfCall(c, p: p, ms: ms, call: call, graph: graph, walk: walk)
 	if node != noPlace then return node
-	let most = match call 'elsewhere'
+	_ = match call 'elsewhere'
 		other(fn, args, at, witnessed) gives pastOther(c, p: p, ms: ms, fn: fn, args: args, at: at, witnessed: witnessed, walk: walk)
 		stored(code, args, at, witnessed) gives pastStored(c, p: p, ms: ms, code: code, args: args, at: at, witnessed: witnessed, walk: walk)
 		own(_, _, _) gives panic("check: a call of the module has no node")
 	end 'elsewhere'
 	walk.witnessDepth = 0
-	graph.nodeToChange(g).absorb(most, walk: walk)
+	graph.nodeToChange(g).absorb(walk)
 	return noPlace
 end 'meetLeft'
 
@@ -487,7 +473,7 @@ end 'nodeOfCall'
 
 function judgeOwn(c Checker, p ast.Project, mutates ms ast.ModuleState, g Count, i Count, callee Count, via ast.FuncID, args ast.TypeIDList, at ast.NodeID, mutates held PastHeld, mutates graph PastGraph, mutates walk WaitWalk)
 	if table.itemAt(graph.nodes, at: callee).boxes then graph.nodeToChange(g).boxes = true
-	if table.itemAt(graph.nodes, at: callee).ended and not table.itemAt(graph.nodes, at: g).ended 'ended'
+	if table.itemAt(graph.nodes, at: g).lacks(table.itemAt(graph.nodes, at: callee)) 'ended'
 		let ending = PastEnd.of(table.itemAt(graph.nodes, at: callee))
 		graph.nodeToChange(g).takes(ending)
 	end 'ended'
@@ -495,10 +481,9 @@ function judgeOwn(c Checker, p ast.Project, mutates ms ast.ModuleState, g Count,
 	while table.itemAt(table.itemAt(graph.nodes, at: g).judged, at: i) < held.bounds.count() and not graph.isOver(g) 'bounds'
 		let bound = table.itemAt(held.bounds, at: table.itemAt(table.itemAt(graph.nodes, at: g).judged, at: i))
 		graph.nodeToChange(g).judges(i)
-		if bound.boxed and graph.goal != WalkGoal.firstEntry then continue 'bounds'
 		let t = table.itemAt(graph.nodes, at: callee).argFor(bound.param, args: args)
-		let most = boundAt(c, p: p, ms: ms, t: t, bound: bound, place: via, at: at, walk: walk)
-		graph.nodeToChange(g).absorb(most, walk: walk)
+		_ = boundAt(c, p: p, ms: ms, t: t, bound: bound, place: via, at: at, walk: walk)
+		graph.nodeToChange(g).absorb(walk)
 	end 'bounds'
 end 'judgeOwn'
 
@@ -508,7 +493,7 @@ function pastOther(c Checker, p ast.Project, mutates ms ast.ModuleState, fn ast.
 	walk.witnessDepth = 1 if witnessed else 0
 	let module = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).module
 	let most = follow(c, p: p, ms: ms, fn: fn, keyed: args, nesting: 0 as ast.TypeNesting, at: at, walk: walk)
-	if module == diag.stdlibID or stops(walk, most: most) then return most
+	if module == diag.stdlibID or walk.stops() then return most
 	var slot as Count
 	if not publishedFacts(c, p: p, module: module).past.find(fn as Count, slot: slot) then return most
 	return mostOf(most, b: publishedPast(c, p: p, ms: ms, past: publishedFacts(c, p: p, module: module).past.valueAt(slot), generics: genericsOf(p, ms: ms, f: fn), place: fn, given: args, at: at, walk: walk))
@@ -518,7 +503,7 @@ end 'pastOther'
 function pastStored(c Checker, p ast.Project, mutates ms ast.ModuleState, code ast.StoredCode, args ast.TypeIDList, at ast.NodeID, witnessed bool, mutates walk WaitWalk) returns ast.Waiting
 	walk.witnessDepth = 1 if witnessed else 0
 	let most = followStoredAt(c, p: p, ms: ms, code: code, args: args, at: at, walk: walk)
-	if stops(walk, most: most) then return most
+	if walk.stops() then return most
 	var slot as Count
 	if not publishedFacts(c, p: p, module: code.module).storedPast.find(code.node as Count, slot: slot) then return most
 	return mostOf(most, b: publishedPast(c, p: p, ms: ms, past: publishedFacts(c, p: p, module: code.module).storedPast.valueAt(slot), generics: code.params, place: code.declaredBy, given: args, at: at, walk: walk))
@@ -530,7 +515,7 @@ end 'pastStored'
 function publishedPast(c Checker, p ast.Project, mutates ms ast.ModuleState, past ast.PastFacts, generics ast.TypeIDList, place ast.FuncID, given ast.TypeIDList, at ast.NodeID, mutates walk WaitWalk) returns ast.Waiting
 	let most = notedPast(past, place: place, walk: walk) if walk.goal == WalkGoal.verdict and past.waits else ast.Waiting.waitsNever
 	if (walk.goal == WalkGoal.sends or walk.goal == WalkGoal.firstSend) and past.unpoliced != ast.noFunc then walk.found.push(UnpolicedSend.make(at, kind: past.unpoliced, via: place))
-	if stops(walk, most: most) then return most
+	if walk.stops() then return most
 	return mostOf(most, b: publishedBounds(c, p: p, ms: ms, bounds: past.boundCalls, generics: generics, place: place, given: given, at: at, walk: walk))
 end 'publishedPast'
 
@@ -548,7 +533,7 @@ function waitsPast(c Checker, p ast.Project, ms ast.ModuleState, f ast.FuncID, m
 	var slot as Count
 	if module == c.modID 'own'
 		if not c.pastCauses.find(key, slot: slot) then return false
-		walk.why = c.pastCauses.valueAt(slot).clone()
+		walk.why.noteFrom(c.pastCauses.valueAt(slot))
 		return true
 	end 'own'
 	if module == diag.stdlibID then return false
@@ -591,7 +576,7 @@ end 'settledCalls'
 
 // witnessWalk is a walk for the bound calls that the methods of witnesses make.
 function witnessWalk() returns WaitWalk
-	return WaitWalk.make(WalkGoal.firstEntry, looksPast: true, why: ast.PartyWhy.none(), paramsCalled: ast.FuncParamsMap.new())
+	return WaitWalk.make(WalkGoal.firstEntry, looksPast: true, why: ast.PartyWhy.none(), paramUses: ParamUses.new(), targets: BoundTargets.new())
 end 'witnessWalk'
 
 // settleBoxes gives the walk of a publication, in place of each box it left of a type that its roots build, boxed bound calls of those
@@ -614,12 +599,12 @@ function settleBoxes(c Checker, p ast.Project, mutates ms ast.ModuleState, mutat
 		_ = boundAt(c, p: p, ms: ms, t: bound.param, bound: bound, place: ast.noFunc, at: 0 as ast.NodeID, walk: witnesses)
 	end 'built'
 	for made in witnesses.unresolved 'short'
-		keepBoxed(kept, param: made.param, iface: made.iface, member: made.member)
+		keepBoxed(kept, param: made.param, requirement: made.requirement)
 	end 'short'
 	if witnesses.left.count() > 0 'past'
 		let place = settledCalls(c, p: p, ms: ms, params: walk.roots.clone(), graph: boxes, walk: witnesses)
 		for made in table.itemAt(boxes.nodes, at: place).bounds 'deep'
-			keepBoxed(kept, param: made.param, iface: made.iface, member: made.member)
+			keepBoxed(kept, param: made.param, requirement: made.requirement)
 		end 'deep'
 	end 'past'
 	walk.unresolved = kept
@@ -630,8 +615,6 @@ end 'settleBoxes'
 // bounds of its type parameters.
 function publishPastWaits(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, functions ast.FuncIDList, stored ast.StoredCodeList, mutates graph PastGraph, mutates boxes PastGraph, mutates walk WaitWalk, mutates witnesses WaitWalk)
 	let leavers = settledLeavers(c, p: p, ms: ms, functions: functions, stored: stored, graph: graph, walk: walk)
-	graph.goesOn()
-	settleLeft(c, p: p, ms: ms, graph: graph, walk: walk)
 	for f in leavers 'functions'
 		let place = nodeOfFunction(c, p: p, ms: ms, fn: f, graph: graph)
 		if table.itemAt(graph.nodes, at: place).boxes and table.itemAt(graph.nodes, at: place).params.count() > 0 'boxes'
@@ -703,6 +686,6 @@ function keepPastBoxes(c Checker, p ast.Project, mutates ms ast.ModuleState, mut
 	settleLeft(c, p: p, ms: ms, graph: boxes, walk: walk)
 	for i in table.itemAt(boxes.nodes, at: from).direct upto table.itemAt(boxes.nodes, at: from).bounds.count() 'bounds'
 		let bound = table.itemAt(table.itemAt(boxes.nodes, at: from).bounds, at: i)
-		keepBoxed(graph.nodeToChange(to).bounds, param: bound.param, iface: bound.iface, member: bound.member)
+		keepBoxed(graph.nodeToChange(to).bounds, param: bound.param, requirement: bound.requirement)
 	end 'bounds'
 end 'keepPastBoxes'

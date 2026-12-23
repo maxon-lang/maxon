@@ -1,0 +1,107 @@
+// unsupported-targets: wasm32-wasi
+// A function that hands its function-valued parameter, or a function value of its own field, to the method of a type parameter's
+// bound calls it only where that method does: a message may give it one whose origin the check cannot see at a type whose method
+// keeps it uncalled.
+//> 1 1 1
+
+export typealias Tag = int(0 to 1000000)
+
+export typealias Step = function(Tag) returns Tag
+
+export function plus(n Tag) returns Tag
+	return try n + 1 otherwise n
+end 'plus'
+
+export interface Applier
+	function apply(f Step) returns Tag
+end 'Applier'
+
+export type Keeps implements Applier
+	var k as Tag
+
+	export static function make() returns Self
+		return Self{k: 1}
+	end 'make'
+
+	export function apply(f Step) returns Tag
+		return self.k
+	end 'apply'
+end 'Keeps'
+
+export type Calls implements Applier
+	var k as Tag
+
+	export static function make() returns Self
+		return Self{k: 1}
+	end 'make'
+
+	export function apply(f Step) returns Tag
+		return f(self.k)
+	end 'apply'
+end 'Calls'
+
+export type Both uses A, B
+	export var a as A
+	export var b as B
+
+	export static function make(consumes a A, consumes b B) returns Self
+		return Self{a: a, b: b}
+	end 'make'
+end 'Both'
+
+extension Both implements Applier where A implements Applier, B implements Applier
+	export function apply(f Step) returns Tag
+		return self.b.apply(f) if self.a.apply(f) > 0 else 0
+	end 'apply'
+end 'Both'
+
+export function hands(x T, f Step) uses T returns Tag where T implements Applier
+	return x.apply(f)
+end 'hands'
+
+export function runs(x T, f Step) uses T returns Tag where T implements Applier
+	return hands(x, f: f)
+end 'runs'
+
+export type Holds
+	export var step as Step
+
+	export static function make() returns Self
+		return Self{step: plus}
+	end 'make'
+
+	export function hand(x T) uses T returns Tag where T implements Applier
+		return x.apply(self.step)
+	end 'hand'
+end 'Holds'
+
+service Asker
+	var got as Tag
+	var step as Step
+
+	static function create() returns Self
+		return Self{got: 0, step: plus}
+	end 'create'
+
+	export function run(mutates self) returns Tag
+		self.got = runs(Keeps.make(), f: self.step)
+		return self.got
+	end 'run'
+
+	export function nested(mutates self) returns Tag
+		self.got = runs(Both.make(Keeps.make(), b: Both.make(Keeps.make(), b: Keeps.make())), f: self.step)
+		return self.got
+	end 'nested'
+
+	export function held(mutates self) returns Tag
+		self.got = Holds.make().hand(Keeps.make())
+		return self.got
+	end 'held'
+end 'Asker'
+
+function main() returns ExitCode
+	let asker = spawn Asker.create()
+	print("{try await asker.run() otherwise 0} {try await asker.nested() otherwise 0} {try await asker.held() otherwise 0}\n")
+	asker.shutdown()
+	return 0
+end 'main'

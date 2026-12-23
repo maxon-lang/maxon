@@ -1438,8 +1438,9 @@ end 'wrap'
   (`ir.requireErasable`) the body is judged, as maxon judges a static that needs a layout descriptor the bare base cannot
   hand it: a static that reads the erased parameter (see "Limits": a parameter is read by a node of the static's declaration,
   its closures included, typed with a type that parameter builds (`sizeof(T)`, `Self{...}`), a call through a bound on it, or a
-  call of code that reads it in turn (`Self.width()`)) is `E3162` at the call. A static that reads only the parameters the
-  call binds compiles, whichever others the bare name leaves open. A type parameter of a function that no parameter's type names is `E3179` at its declaration,
+  call of code that reads it in turn (`Self.width()`)) is `E3162` at the call, and so is one that leaves out an argument whose
+  default reads it. A static that, with the defaults it is left to run, reads only the parameters the call binds compiles,
+  whichever others the bare name leaves open. A type parameter of a function that no parameter's type names is `E3179` at its declaration,
   since no call could infer it; one that only the return type names stays allowed, a call taking it from where the result goes.
 - **Checked once.** A generic body is typed and checked for ownership once, where it is declared, whether or not
   anything instantiates it, and its errors are reported there and only there. Inside it a value of a type parameter
@@ -1520,7 +1521,10 @@ end 'wrap'
   parameter; (b) a value of its body, the bodies of its closures included, has a type that mentions it (a node that only names
   a type, the head of a static call, a cast's target, is no value, but the type a `sizeof` or `countof` asks for is read); (c) it calls through a bound on a type that mentions it;
   (d) it calls a built-in, or a function with no body, at type arguments that mention it; or (e) it calls a generic function at
-  type arguments that mention it at a position that function reads. In (b), (d) and (e) the message union of a generic type at
+  type arguments that mention it at a position that function reads, or runs a default, of a parameter that such a call leaves
+  out, that reads that position. A default reads what the calls it makes read, at the call's type arguments, by (c) to (e)
+  (`CallFacts.storedReadPositions`); what its own expressions name stands in its function's declaration, which the function
+  reads by (b). In (b), (d) and (e) the message union of a generic type at
   that parameter mentions it to no effect (`readsParam`): a body that names the parameter nowhere else makes each message it
   holds itself, of values that name it neither. The reads are the least fixpoint of (e), so a cycle of
   calls with no direct read reads nothing; a function with no body, and one of the standard library, reads every position. Each module that
@@ -3884,7 +3888,8 @@ maxon's surface, on the records of the service table, behaviours and green threa
     I/O;
   - calls nothing the check cannot see into: a call through a function value, through an interface that does not require
     service, or of a method of a type parameter that stays one is `E3221`, as it is in a message; a call through an interface
-    that requires service is not one;
+    that requires service is not one. A method that breaks this rule and the one before is refused for this one, whichever its
+    walk meets first;
   - sends only kinds that name a policy, `@policy Keep` among them (`E3957`, at the send, as for a posted kind's first hop):
     its own sends, those of the module's functions it calls, and, for a function of another module, what that module
     published. A send through an `I.handle` names no policy and is refused.
@@ -4155,14 +4160,17 @@ maxon's surface, on the records of the service table, behaviours and green threa
   any other origin (a field, a variable, a call's result) is one the check cannot see, which may wait on another party. So
   `sort`, `sortBy`, `map` and `filter` with a closure are a message's to call, and `sortBy(self.order)` is `E3221`. A
   call through a bound of a type parameter passes its arguments as any call does: which of them it calls is the type
-  argument's method's to say, judged at each instance, and a parameter passed where the type argument is not known is taken
-  to be called. A function judged on its own, as a message is, that calls a function value it is given calls what the
-  check cannot see.
+  argument's method's to say, judged at each instance, whichever modules the program is split into. So a function publishes the
+  parameters that it hands to such a method (`ast.CallFacts.paramGivens`), and, among its calls through bounds, the methods that it
+  hands a function value the check cannot see (`ast.BoundRole.given`). A recursion that passes a parameter on is taken to call it. A
+  function judged on its own, as a message is, that calls a function value it is given, or hands it to a method of a type parameter,
+  calls what the check cannot see.
   **A call of a generic is judged at the type arguments it gives**, each instance apart: a call through a bound of a type
   parameter (`key.hash()`) is a call of the type argument's method, so a message that calls `pick with Calm` and
   `pick with Busy` is refused for the second where `Busy`'s method waits on another party, and one that stays a type
-  parameter is a call the check cannot see. One walk of what each function runs gives both this verdict, which stops at
-  the first wait on another party, and the sends of kinds with no policy that it reaches, in full ("Fed from outside");
+  parameter is a call the check cannot see. The method is the one that the type's conformance gives, for a frozen value that of
+  what it holds. One walk of what each function runs gives both this verdict, which stops at
+  the first call the check cannot see, and the sends of kinds with no policy that it reaches, in full ("Fed from outside");
   a send of a kind that names a policy may wait for the policy's admit, on no other party, and adds nothing to the walk.
   **Stored code runs at its reader**: the default of a parameter that a call, a send or a spawn leaves out, the default of a
   field that a record literal leaves out, the value of a constant, and the raw value of a case that is a record or a
@@ -4361,8 +4369,10 @@ the bodies stage (`Checker.deferredNames`), and the constants stage orders the c
 
 A static let of a generic type whose value names the type's parameters or `Self` (`static let width = sizeof(T)`,
 `static let origin = Self{size: 0}`), through an expression whose type names them too (`Me{}`, where `Me` is a typealias of
-the type at its own parameters), or reads such a static, is one for each instance of the type (`ConstValue.instanceOf`):
-it is read through an instance, a typealias of one (`typealias CountBox = Box with Count`, `CountBox.width`), which binds the
+the type at its own parameters), or reads such a static, is one for each instance of the type (`ConstValue.instanceOf`).
+A closure's body counts, a static call on such a typealias (`Me.name()`) or of a static function of the type by its bare
+name included, whether or not the function reads a parameter. Such a static is
+read through an instance, a typealias of one (`typealias CountBox = Box with Count`, `CountBox.width`), which binds the
 parameters, or by its bare name in the type's own methods, whose instance binds them; through the generic type's own name
 nothing says which instance, and it is `E2056`, saying to read it through one. The check records the instance at the read
 (`Typing.staticInstances`) and types the read with the parameters bound; lowering builds the value where it is read with

@@ -1493,6 +1493,295 @@ end 'main'
 error E3104: specs/stdlib-loading/stdlib-loading.a-default-is-refused-for-what-a-type-argument-brings-from-another-module.maxon:54:12: 'OfKind.ask' lowers to the runtime entry 'rt.os.processId', which has no wasm32-wasi implementation
 ```
 
+<!-- test: stdlib-loading.a-function-value-or-a-default-that-reaches-an-entry-is-refused -->
+<!-- tier: stdlib -->
+<!-- unsupported-targets: x64-windows, x64-linux, arm64-linux, arm64-macos -->
+The library reaches the entry in the default of a parameter alone, in a function that it hands out as a value and in the values of two
+constants. Each call and read of those is refused, and so is `live` where the program names it as a value, whether or not it is called.
+```maxon
+// --- stdlib-overlay: system/process/Process.maxon
+public typealias Test = function() returns bool
+
+public function live() returns bool
+	return Process.id() > 0
+end 'live'
+
+public let liveTest = live
+
+public type Hands
+	public var k as bool
+
+	static function reads() returns bool
+		return Process.id() > 0
+	end 'reads'
+
+	public static function omits(b bool = Hands.reads()) returns bool
+		return b
+	end 'omits'
+
+	public static function through(b bool = Hands.omits()) returns bool
+		return b
+	end 'through'
+
+	public static function gives() returns Test
+		return live
+	end 'gives'
+
+	public static let flag = function() gives Process.id() > 0
+end 'Hands'
+
+// --- file: main.maxon
+type Keeps
+	var test as Test
+
+	static function make() returns Self
+		return Self{test: live}
+	end 'make'
+
+	function isKept() returns bool
+		return true
+	end 'isKept'
+end 'Keeps'
+
+function main() returns ExitCode
+	if Hands.omits() or Hands.through() then return 1
+	let given = Hands.gives()
+	if given() then return 2
+	if Hands.flag() or liveTest() then return 3
+	let test = live
+	if test() then return 4
+	if not Keeps.make().isKept() then return 5
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3104: specs/stdlib-loading/stdlib-loading.a-function-value-or-a-default-that-reaches-an-entry-is-refused.maxon:38:21: 'live' lowers to the runtime entry 'rt.os.processId', which has no wasm32-wasi implementation
+error E3104: specs/stdlib-loading/stdlib-loading.a-function-value-or-a-default-that-reaches-an-entry-is-refused.maxon:47:11: 'Hands.omits' lowers to the runtime entry 'rt.os.processId', which has no wasm32-wasi implementation
+error E3104: specs/stdlib-loading/stdlib-loading.a-function-value-or-a-default-that-reaches-an-entry-is-refused.maxon:47:28: 'Hands.through' lowers to the runtime entry 'rt.os.processId', which has no wasm32-wasi implementation
+error E3104: specs/stdlib-loading/stdlib-loading.a-function-value-or-a-default-that-reaches-an-entry-is-refused.maxon:48:20: 'Hands.gives' lowers to the runtime entry 'rt.os.processId', which has no wasm32-wasi implementation
+error E3104: specs/stdlib-loading/stdlib-loading.a-function-value-or-a-default-that-reaches-an-entry-is-refused.maxon:50:5: 'Hands.flag' lowers to the runtime entry 'rt.os.processId', which has no wasm32-wasi implementation
+error E3104: specs/stdlib-loading/stdlib-loading.a-function-value-or-a-default-that-reaches-an-entry-is-refused.maxon:50:21: 'liveTest' lowers to the runtime entry 'rt.os.processId', which has no wasm32-wasi implementation
+error E3104: specs/stdlib-loading/stdlib-loading.a-function-value-or-a-default-that-reaches-an-entry-is-refused.maxon:51:13: 'live' lowers to the runtime entry 'rt.os.processId', which has no wasm32-wasi implementation
+```
+
+<!-- test: stdlib-loading.the-method-that-a-conformance-gives-reaches-an-entry -->
+<!-- tier: stdlib -->
+<!-- unsupported-targets: x64-windows, x64-linux, arm64-linux, arm64-macos -->
+`pull` takes a `Source` that gives a `Probed`, so the table of `Gives` puts each `Kind` that it gives in one, whose method reaches a
+refused entry, and that of a `Keeps` what its type argument is. `taps` runs the method of what a frozen value holds. Each is refused
+at `Kind` alone.
+```maxon
+// --- stdlib-overlay: system/process/Process.maxon
+public interface Probed
+	function probe() returns bool
+end 'Probed'
+
+public enum Kind implements Probed
+	only
+
+	public function probe() returns bool
+		return Process.id() > 0
+	end 'probe'
+end 'Kind'
+
+public enum Calm implements Probed
+	only
+
+	public function probe() returns bool
+		return true
+	end 'probe'
+end 'Calm'
+
+// --- file: main.maxon
+export interface Source uses Item
+	function give() returns Item
+end 'Source'
+
+export type Gives implements Source with Kind
+	export var k as bool
+
+	export static function make() returns Self
+		return Self{k: true}
+	end 'make'
+
+	export function give() returns Kind
+		return Kind.only
+	end 'give'
+end 'Gives'
+
+export type Keeps uses T implements Source with T where T implements Probed, T implements Copyable, T implements Droppable
+	export var item as T
+
+	export static function make(consumes item T) returns Self
+		return Self{item: item}
+	end 'make'
+
+	export function give() returns T
+		return self.item.clone()
+	end 'give'
+end 'Keeps'
+
+export typealias Probes = Source with Probed
+
+export function pull(source Probes) returns bool
+	return source.give().probe()
+end 'pull'
+
+export type Wrap uses T
+	export var inner as T
+	export var name as String
+
+	export static function make(consumes inner T) returns Self
+		return Self{inner: inner, name: "wrap"}
+	end 'make'
+end 'Wrap'
+
+extension Wrap implements Probed where T implements Probed
+	export function probe() returns bool
+		return self.inner.probe()
+	end 'probe'
+end 'Wrap'
+
+export function taps(x T) uses T returns bool where T implements Droppable, T implements Probed
+	return x.probe()
+end 'taps'
+
+export function keeps(consumes x T) uses T returns bool where T implements Droppable, T implements Copyable, T implements Probed
+	return pull(Keeps.make(x))
+end 'keeps'
+
+function main() returns ExitCode
+	if pull(Gives.make()) or keeps(Kind.only) then return 1
+	if pull(Keeps.make(Calm.only)) and keeps(Calm.only) then return 2
+	let frozen = freeze(Wrap.make(Kind.only))
+	if taps(frozen) then return 3
+	let calm = freeze(Wrap.make(Calm.only))
+	if taps(calm) or taps(Wrap.make(Kind.only)) then return 4
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3104: specs/stdlib-loading/stdlib-loading.the-method-that-a-conformance-gives-reaches-an-entry.maxon:82:16: a value widened to an interface lowers to the runtime entry 'rt.os.processId', which has no wasm32-wasi implementation
+error E3104: specs/stdlib-loading/stdlib-loading.the-method-that-a-conformance-gives-reaches-an-entry.maxon:82:27: 'keeps' lowers to the runtime entry 'rt.os.processId', which has no wasm32-wasi implementation
+error E3104: specs/stdlib-loading/stdlib-loading.the-method-that-a-conformance-gives-reaches-an-entry.maxon:85:5: 'taps' lowers to the runtime entry 'rt.os.processId', which has no wasm32-wasi implementation
+error E3104: specs/stdlib-loading/stdlib-loading.the-method-that-a-conformance-gives-reaches-an-entry.maxon:87:19: 'taps' lowers to the runtime entry 'rt.os.processId', which has no wasm32-wasi implementation
+```
+
+<!-- test: stdlib-loading.the-method-that-a-conformance-gives-reaches-an-entry-from-another-module -->
+<!-- tier: stdlib -->
+<!-- unsupported-targets: x64-windows, x64-linux, arm64-linux, arm64-macos -->
+The program above in modules, where an extension of a third adds a method of the requirement's name to `Wrap`, which is not the one
+that its conformance gives.
+```maxon
+// --- stdlib-overlay: system/process/Process.maxon
+public interface Probed
+	function probe() returns bool
+end 'Probed'
+
+public enum Kind implements Probed
+	only
+
+	public function probe() returns bool
+		return Process.id() > 0
+	end 'probe'
+end 'Kind'
+
+public enum Calm implements Probed
+	only
+
+	public function probe() returns bool
+		return true
+	end 'probe'
+end 'Calm'
+
+// --- file: lib/lib.maxon
+export interface Source uses Item
+	function give() returns Item
+end 'Source'
+
+export type Gives implements Source with Kind
+	export var k as bool
+
+	export static function make() returns Self
+		return Self{k: true}
+	end 'make'
+
+	export function give() returns Kind
+		return Kind.only
+	end 'give'
+end 'Gives'
+
+export type Keeps uses T implements Source with T where T implements Probed, T implements Copyable, T implements Droppable
+	export var item as T
+
+	export static function make(consumes item T) returns Self
+		return Self{item: item}
+	end 'make'
+
+	export function give() returns T
+		return self.item.clone()
+	end 'give'
+end 'Keeps'
+
+export typealias Probes = Source with Probed
+
+export function pull(source Probes) returns bool
+	return source.give().probe()
+end 'pull'
+
+export type Wrap uses T
+	export var inner as T
+	export var name as String
+
+	export static function make(consumes inner T) returns Self
+		return Self{inner: inner, name: "wrap"}
+	end 'make'
+end 'Wrap'
+
+extension Wrap implements Probed where T implements Probed
+	export function probe() returns bool
+		return self.inner.probe()
+	end 'probe'
+end 'Wrap'
+
+export function taps(x T) uses T returns bool where T implements Droppable, T implements Probed
+	return x.probe()
+end 'taps'
+
+export function keeps(consumes x T) uses T returns bool where T implements Droppable, T implements Copyable, T implements Probed
+	return pull(Keeps.make(x))
+end 'keeps'
+
+// --- file: other/other.maxon
+extension lib.Wrap
+	export function probe() returns bool
+		return false
+	end 'probe'
+end 'Wrap'
+
+export function isOther() returns bool
+	return true
+end 'isOther'
+
+// --- file: main.maxon
+function main() returns ExitCode
+	if not other.isOther() then return 5
+	if lib.pull(lib.Gives.make()) or lib.keeps(Kind.only) then return 1
+	if lib.pull(lib.Keeps.make(Calm.only)) and lib.keeps(Calm.only) then return 2
+	let frozen = freeze(lib.Wrap.make(Kind.only))
+	if lib.taps(frozen) then return 3
+	let calm = freeze(lib.Wrap.make(Calm.only))
+	if lib.taps(calm) or lib.taps(lib.Wrap.make(Kind.only)) then return 4
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3104: specs/stdlib-loading/stdlib-loading.the-method-that-a-conformance-gives-reaches-an-entry-from-another-module.maxon:95:24: a value widened to an interface lowers to the runtime entry 'rt.os.processId', which has no wasm32-wasi implementation
+error E3104: specs/stdlib-loading/stdlib-loading.the-method-that-a-conformance-gives-reaches-an-entry-from-another-module.maxon:95:39: 'keeps' lowers to the runtime entry 'rt.os.processId', which has no wasm32-wasi implementation
+error E3104: specs/stdlib-loading/stdlib-loading.the-method-that-a-conformance-gives-reaches-an-entry-from-another-module.maxon:98:9: 'taps' lowers to the runtime entry 'rt.os.processId', which has no wasm32-wasi implementation
+error E3104: specs/stdlib-loading/stdlib-loading.the-method-that-a-conformance-gives-reaches-an-entry-from-another-module.maxon:100:27: 'taps' lowers to the runtime entry 'rt.os.processId', which has no wasm32-wasi implementation
+```
+
 <!-- test: stdlib-loading.a-call-that-is-also-blamed-for-a-witness-credit-names-the-nearer-claim -->
 <!-- tier: stdlib -->
 <!-- unsupported-targets: x64-windows, x64-linux, arm64-linux, arm64-macos -->
@@ -1608,6 +1897,29 @@ typealias Integer = int(i64.min to i64.max)
 error E3104: specs/stdlib-loading/stdlib-loading.user-code-is-refused-on-wasm-even-where-unreached.maxon:2:9: a service lowers to the runtime entry 'rt.service.new', which has no wasm32-wasi implementation
 error E3104: specs/stdlib-loading/stdlib-loading.user-code-is-refused-on-wasm-even-where-unreached.maxon:15:10: 'spawn' lowers to the runtime entry 'rt.service.new', which has no wasm32-wasi implementation
 error E3104: specs/stdlib-loading/stdlib-loading.user-code-is-refused-on-wasm-even-where-unreached.maxon:16:8: a message send lowers to the runtime entry 'rt.service.reserve', which has no wasm32-wasi implementation
+```
+
+<!-- test: stdlib-loading.a-name-used-as-a-value-is-refused-on-wasm-even-where-unreached -->
+<!-- unsupported-targets: x64-windows, x64-linux, arm64-linux, arm64-macos -->
+A name used as a value counts as a call does: nothing reaches `hold` or reads `asks`, yet each names a function of the library
+that lowers to a runtime entry wasm32-wasi does not have, and both are refused at the name.
+```maxon
+typealias Asks = function() returns bool
+
+export let asks = underLoad
+
+export function hold() returns Asks
+	return underLoad
+end 'hold'
+
+function main() returns ExitCode
+	print("a")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3104: specs/stdlib-loading/stdlib-loading.a-name-used-as-a-value-is-refused-on-wasm-even-where-unreached.maxon:4:19: 'underLoad' lowers to the runtime entry 'rt.service.underLoad', which has no wasm32-wasi implementation
+error E3104: specs/stdlib-loading/stdlib-loading.a-name-used-as-a-value-is-refused-on-wasm-even-where-unreached.maxon:7:9: 'underLoad' lowers to the runtime entry 'rt.service.underLoad', which has no wasm32-wasi implementation
 ```
 
 ### A user's own declaration outranks a stdlib module's free function

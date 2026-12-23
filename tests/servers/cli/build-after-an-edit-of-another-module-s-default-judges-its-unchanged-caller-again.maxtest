@@ -1,0 +1,39 @@
+let DefaultCaseDirName = "cli-build-after-another-module-s-default-changes"
+
+let DefaultMain = "main.maxon"
+
+let DefaultThird = "third/third.maxon"
+
+let DefaultProbe = "probe/probe.maxon"
+
+// Grow's recursion grows the type argument of Third, so it is refused exactly when the default that 'go' leaves out reads it.
+let DefaultMainSource = "type Wrap uses T\n\tvar inner as T\nend 'Wrap'\n\ntype Grow uses A\n\ttypealias T = third.Third with A\n\ttypealias W = Wrap with A\n\ttypealias G = Grow with W\n\n\tstatic function go(n probe.Tag) returns probe.Tag\n\t\tif n == 0 then return T.c(1)\n\t\treturn G.go(n - 1)\n\tend 'go'\nend 'Grow'\n\ntypealias Counted = Grow with probe.Tag\n\nfunction main() returns ExitCode\n\tprint(\"\{Counted.go(3)\}\\n\")\n\treturn 0\nend 'main'\n"
+
+let DefaultThirdSource = "export type Third uses B\n\ttypealias P = probe.Probe with B\n\n\texport static function c(n probe.Tag, m probe.Tag = P.fixed()) returns probe.Tag\n\t\treturn m if n > 0 else 0\n\tend 'c'\nend 'Third'\n"
+
+let DefaultProbeSource = "export typealias Tag = int(0 to 1000000)\n\nexport type Probe uses U\n\tvar k as Tag\n\n\texport static function fixed() returns Tag\n\t\treturn 4\n\tend 'fixed'\n\n\texport static function built() returns Tag\n\t\tlet p = Self\{k: 4\}\n\t\treturn p.k\n\tend 'built'\nend 'Probe'\n"
+
+function expectDefaultRuns(program BuildCase, when String) throws TestFailure
+	let built = program.build(StringArray.create(0))
+	try Expect.equal(built.exitCode(), expected: 0, message: "{when}, the build over the cache failed. It wrote to stderr: {built.stderr}")
+	let ran = harness.spawnIn(Executable.path(program.output.clone()), arguments: StringArray.create(0), staged: program.caseDir, what: "the program {program.output.path}")
+	try Expect.equal(harness.withoutCarriageReturns(ran.stdout), expected: "4\n", message: "{when}, the program printed other than it should. It wrote to stderr: {ran.stderr}")
+end 'expectDefaultRuns'
+
+test 'a build after an edit of the default of another module judges the unchanged module that leaves the argument out again'
+	let program = BuildCase.stagedIn(DefaultCaseDirName)
+	_ = harness.stagingDir("{program.programDir.join("third").path}")
+	_ = harness.stagingDir("{program.programDir.join("probe").path}")
+	harness.writeStagedFile(program.programDir.join(DefaultMain), content: DefaultMainSource)
+	harness.writeStagedFile(program.programDir.join(FilePath.fromSlash(DefaultProbe)), content: DefaultProbeSource)
+	let third = program.programDir.join(FilePath.fromSlash(DefaultThird))
+	harness.writeStagedFile(third, content: DefaultThirdSource)
+	try expectDefaultRuns(program, when: "at first")
+	harness.writeStagedFile(third, content: DefaultThirdSource.replace("P.fixed()", with: "P.built()"))
+	let refused = program.build(StringArray.create(0))
+	try Expect.equal(refused.exitCode(), expected: 1, message: "over the cache, the build of the default that reads its parameter did not fail. It wrote to stderr: {refused.stderr}")
+	try Expect.isTrue(refused.stderr.contains("error E2015: ") and refused.stderr.contains("{DefaultMain}:"), message: "over the cache, the build of the default that reads its parameter did not report E2015 in {DefaultMain}. It wrote to stderr: {refused.stderr}")
+	harness.writeStagedFile(third, content: DefaultThirdSource)
+	try expectDefaultRuns(program, when: "with the default back")
+	program.discard()
+end 'a build after an edit of the default of another module judges the unchanged module that leaves the argument out again'

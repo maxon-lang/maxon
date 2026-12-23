@@ -1,0 +1,104 @@
+// unsupported-targets: wasm32-wasi
+// Each of the three methods awaits a reply and calls the method of a type parameter, which the check cannot see. Each is refused for
+// the call it cannot see, whichever of the two its walk meets first.
+
+export typealias Tag = int(0 to 1000000)
+
+export service Peer
+	var n as Tag
+
+	export static function create() returns Self
+		return Self{n: 1}
+	end 'create'
+
+	@policy Keep
+	export function value() returns Tag
+		return self.n
+	end 'value'
+end 'Peer'
+
+export function awaits() returns Tag
+	let peer = spawn Peer.create()
+	let n = try await peer.value() otherwise 0
+	peer.shutdown()
+	return n
+end 'awaits'
+
+export interface Tap
+	function tap() returns Tag
+end 'Tap'
+
+export type Calm implements Tap
+	var n as Tag
+
+	export static function make() returns Self
+		return Self{n: 2}
+	end 'make'
+
+	export function tap() returns Tag
+		return self.n
+	end 'tap'
+end 'Calm'
+
+export function taps(x T) uses T returns Tag where T implements Tap
+	return x.tap()
+end 'taps'
+
+export function unseenFirst(x T, n Tag) uses T returns Tag where T implements Tap
+	if n == 1 then return taps(x)
+	return awaits()
+end 'unseenFirst'
+
+export function replyFirst(x T, n Tag) uses T returns Tag where T implements Tap
+	if n == 1 then return awaits()
+	return taps(x)
+end 'replyFirst'
+
+interface Route requires service
+	function handle(request Tag) returns Tag
+end 'Route'
+
+type First uses T implements Route where T implements Tap
+	var item as T
+
+	static function make(consumes item T) returns Self
+		return Self{item: item}
+	end 'make'
+
+	function handle(request Tag) returns Tag
+		return unseenFirst(self.item, n: request)
+	end 'handle'
+end 'First'
+
+type Second uses T implements Route where T implements Tap
+	var item as T
+
+	static function make(consumes item T) returns Self
+		return Self{item: item}
+	end 'make'
+
+	function handle(request Tag) returns Tag
+		return replyFirst(self.item, n: request)
+	end 'handle'
+end 'Second'
+
+type Third uses T implements Route where T implements Tap
+	var item as T
+
+	static function make(consumes item T) returns Self
+		return Self{item: item}
+	end 'make'
+
+	function handle(request Tag) returns Tag
+		return awaits() if request == 1 else taps(self.item)
+	end 'handle'
+end 'Third'
+
+function main() returns ExitCode
+	print("{First.make(Calm.make()).handle(1)} {Second.make(Calm.make()).handle(1)} {Third.make(Calm.make()).handle(1)}\n")
+	return 0
+end 'main'
+
+// expect-error: E3221 at 68:2 containing 'First.handle' meets 'Route.handle'
+// expect-error: E3221 at 80:2 containing 'Second.handle' meets 'Route.handle'
+// expect-error: E3221 at 92:2 containing 'Third.handle' meets 'Route.handle'

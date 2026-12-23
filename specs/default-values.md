@@ -774,3 +774,1455 @@ end 'main'
 ```maxoncstderr
 error E2052: <fragment>:19:19: the first argument cannot be named because its parameter has no default
 ```
+
+### What an omitted default reads
+
+What a default reads of its function's type parameters, the function that leaves the argument out reads too, at the call's
+type arguments. The omitted form and the written form of a default have the same verdict.
+
+<!-- test: default-values.error.an-omitted-default-that-builds-a-value-grows-the-recursion -->
+The default builds a value of `Probe with A`, so `go` reads `A`, and its recursion grows `A` without end.
+```maxon
+typealias Tag = int(0 to 1000000)
+
+type Probe uses U
+	var k as Tag
+
+	static function read() returns Tag
+		let p = Self{k: 4}
+		return p.k
+	end 'read'
+end 'Probe'
+
+type Third uses B
+	typealias P = Probe with B
+
+	static function c(n Tag, m Tag = P.read()) returns Tag
+		return m if n > 0 else 0
+	end 'c'
+end 'Third'
+
+type Wrap uses T
+	var inner as T
+end 'Wrap'
+
+type Grow uses A
+	typealias T = Third with A
+	typealias W = Wrap with A
+	typealias G = Grow with W
+
+	static function go(n Tag) returns Tag
+		if n == 0 then return T.c(1)
+		return G.go(n - 1)
+	end 'go'
+end 'Grow'
+
+typealias Counted = Grow with Tag
+
+function main() returns ExitCode
+	print("{Counted.go(3)}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E2015: specs/default-values/default-values.error.an-omitted-default-that-builds-a-value-grows-the-recursion.maxon:32:10: Unsupported: 'Grow.go' is called on an instance of 'Grow' whose type arguments build on the type parameters of 'Grow', and whose methods reach 'Grow' again — so composing its layout descriptor at a concrete instantiation would build an unbounded chain of ever-deeper instances. Give that type argument a concrete type, or pass the value it wraps as a type parameter of its own
+```
+
+<!-- test: default-values.error.an-omitted-default-that-builds-a-value-grows-the-recursion-across-modules -->
+```maxon
+// --- file: lib/lib.maxon
+export typealias Tag = int(0 to 1000000)
+
+export type Probe uses U
+	export var k as Tag
+
+	export static function read() returns Tag
+		let p = Self{k: 4}
+		return p.k
+	end 'read'
+end 'Probe'
+
+export type Third uses B
+	export typealias P = Probe with B
+
+	export static function c(n Tag, m Tag = P.read()) returns Tag
+		return m if n > 0 else 0
+	end 'c'
+end 'Third'
+
+// --- file: main.maxon
+type Wrap uses T
+	var inner as T
+end 'Wrap'
+
+type Grow uses A
+	typealias T = lib.Third with A
+	typealias W = Wrap with A
+	typealias G = Grow with W
+
+	static function go(n lib.Tag) returns lib.Tag
+		if n == 0 then return T.c(1)
+		return G.go(n - 1)
+	end 'go'
+end 'Grow'
+
+typealias Counted = Grow with lib.Tag
+
+function main() returns ExitCode
+	print("{Counted.go(3)}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E2015: specs/default-values/default-values.error.an-omitted-default-that-builds-a-value-grows-the-recursion-across-modules.maxon:34:10: Unsupported: 'Grow.go' is called on an instance of 'Grow' whose type arguments build on the type parameters of 'Grow', and whose methods reach 'Grow' again — so composing its layout descriptor at a concrete instantiation would build an unbounded chain of ever-deeper instances. Give that type argument a concrete type, or pass the value it wraps as a type parameter of its own
+```
+
+<!-- test: default-values.error.a-written-default-that-builds-a-value-grows-the-recursion -->
+```maxon
+typealias Tag = int(0 to 1000000)
+
+type Probe uses U
+	var k as Tag
+
+	static function read() returns Tag
+		let p = Self{k: 4}
+		return p.k
+	end 'read'
+end 'Probe'
+
+type Third uses B
+	typealias P = Probe with B
+
+	static function c(n Tag, m Tag = P.read()) returns Tag
+		return m if n > 0 else 0
+	end 'c'
+end 'Third'
+
+type Wrap uses T
+	var inner as T
+end 'Wrap'
+
+type Grow uses A
+	typealias T = Third with A
+	typealias W = Wrap with A
+	typealias G = Grow with W
+	typealias Q = Probe with A
+
+	static function go(n Tag) returns Tag
+		if n == 0 then return T.c(1, m: Q.read())
+		return G.go(n - 1)
+	end 'go'
+end 'Grow'
+
+typealias Counted = Grow with Tag
+
+function main() returns ExitCode
+	print("{Counted.go(3)}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E2015: specs/default-values/default-values.error.a-written-default-that-builds-a-value-grows-the-recursion.maxon:33:10: Unsupported: 'Grow.go' is called on an instance of 'Grow' whose type arguments build on the type parameters of 'Grow', and whose methods reach 'Grow' again — so composing its layout descriptor at a concrete instantiation would build an unbounded chain of ever-deeper instances. Give that type argument a concrete type, or pass the value it wraps as a type parameter of its own
+```
+
+<!-- test: default-values.error.a-written-default-that-builds-a-value-grows-the-recursion-across-modules -->
+```maxon
+// --- file: lib/lib.maxon
+export typealias Tag = int(0 to 1000000)
+
+export type Probe uses U
+	export var k as Tag
+
+	export static function read() returns Tag
+		let p = Self{k: 4}
+		return p.k
+	end 'read'
+end 'Probe'
+
+export type Third uses B
+	export typealias P = Probe with B
+
+	export static function c(n Tag, m Tag = P.read()) returns Tag
+		return m if n > 0 else 0
+	end 'c'
+end 'Third'
+
+// --- file: main.maxon
+type Wrap uses T
+	var inner as T
+end 'Wrap'
+
+type Grow uses A
+	typealias T = lib.Third with A
+	typealias W = Wrap with A
+	typealias G = Grow with W
+	typealias Q = lib.Probe with A
+
+	static function go(n lib.Tag) returns lib.Tag
+		if n == 0 then return T.c(1, m: Q.read())
+		return G.go(n - 1)
+	end 'go'
+end 'Grow'
+
+typealias Counted = Grow with lib.Tag
+
+function main() returns ExitCode
+	print("{Counted.go(3)}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E2015: specs/default-values/default-values.error.a-written-default-that-builds-a-value-grows-the-recursion-across-modules.maxon:35:10: Unsupported: 'Grow.go' is called on an instance of 'Grow' whose type arguments build on the type parameters of 'Grow', and whose methods reach 'Grow' again — so composing its layout descriptor at a concrete instantiation would build an unbounded chain of ever-deeper instances. Give that type argument a concrete type, or pass the value it wraps as a type parameter of its own
+```
+
+<!-- test: default-values.error.an-omitted-default-that-reads-a-size-grows-the-recursion -->
+```maxon
+typealias Tag = int(0 to 1000000)
+
+type Probe uses U
+	var k as Tag
+
+	static function read() returns Tag
+		return try sizeof(U) as Tag otherwise 0
+	end 'read'
+end 'Probe'
+
+type Third uses B
+	typealias P = Probe with B
+
+	static function c(n Tag, m Tag = P.read()) returns Tag
+		return m if n > 0 else 0
+	end 'c'
+end 'Third'
+
+type Wrap uses T
+	var inner as T
+end 'Wrap'
+
+type Grow uses A
+	typealias T = Third with A
+	typealias W = Wrap with A
+	typealias G = Grow with W
+
+	static function go(n Tag) returns Tag
+		if n == 0 then return T.c(1)
+		return G.go(n - 1)
+	end 'go'
+end 'Grow'
+
+typealias Counted = Grow with Tag
+
+function main() returns ExitCode
+	print("{Counted.go(3)}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E2015: specs/default-values/default-values.error.an-omitted-default-that-reads-a-size-grows-the-recursion.maxon:31:10: Unsupported: 'Grow.go' is called on an instance of 'Grow' whose type arguments build on the type parameters of 'Grow', and whose methods reach 'Grow' again — so composing its layout descriptor at a concrete instantiation would build an unbounded chain of ever-deeper instances. Give that type argument a concrete type, or pass the value it wraps as a type parameter of its own
+```
+
+<!-- test: default-values.error.an-omitted-default-that-reads-a-size-grows-the-recursion-across-modules -->
+```maxon
+// --- file: lib/lib.maxon
+export typealias Tag = int(0 to 1000000)
+
+export type Probe uses U
+	export var k as Tag
+
+	export static function read() returns Tag
+		return try sizeof(U) as Tag otherwise 0
+	end 'read'
+end 'Probe'
+
+export type Third uses B
+	export typealias P = Probe with B
+
+	export static function c(n Tag, m Tag = P.read()) returns Tag
+		return m if n > 0 else 0
+	end 'c'
+end 'Third'
+
+// --- file: main.maxon
+type Wrap uses T
+	var inner as T
+end 'Wrap'
+
+type Grow uses A
+	typealias T = lib.Third with A
+	typealias W = Wrap with A
+	typealias G = Grow with W
+
+	static function go(n lib.Tag) returns lib.Tag
+		if n == 0 then return T.c(1)
+		return G.go(n - 1)
+	end 'go'
+end 'Grow'
+
+typealias Counted = Grow with lib.Tag
+
+function main() returns ExitCode
+	print("{Counted.go(3)}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E2015: specs/default-values/default-values.error.an-omitted-default-that-reads-a-size-grows-the-recursion-across-modules.maxon:33:10: Unsupported: 'Grow.go' is called on an instance of 'Grow' whose type arguments build on the type parameters of 'Grow', and whose methods reach 'Grow' again — so composing its layout descriptor at a concrete instantiation would build an unbounded chain of ever-deeper instances. Give that type argument a concrete type, or pass the value it wraps as a type parameter of its own
+```
+
+<!-- test: default-values.error.a-written-default-that-reads-a-size-grows-the-recursion -->
+```maxon
+typealias Tag = int(0 to 1000000)
+
+type Probe uses U
+	var k as Tag
+
+	static function read() returns Tag
+		return try sizeof(U) as Tag otherwise 0
+	end 'read'
+end 'Probe'
+
+type Third uses B
+	typealias P = Probe with B
+
+	static function c(n Tag, m Tag = P.read()) returns Tag
+		return m if n > 0 else 0
+	end 'c'
+end 'Third'
+
+type Wrap uses T
+	var inner as T
+end 'Wrap'
+
+type Grow uses A
+	typealias T = Third with A
+	typealias W = Wrap with A
+	typealias G = Grow with W
+	typealias Q = Probe with A
+
+	static function go(n Tag) returns Tag
+		if n == 0 then return T.c(1, m: Q.read())
+		return G.go(n - 1)
+	end 'go'
+end 'Grow'
+
+typealias Counted = Grow with Tag
+
+function main() returns ExitCode
+	print("{Counted.go(3)}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E2015: specs/default-values/default-values.error.a-written-default-that-reads-a-size-grows-the-recursion.maxon:32:10: Unsupported: 'Grow.go' is called on an instance of 'Grow' whose type arguments build on the type parameters of 'Grow', and whose methods reach 'Grow' again — so composing its layout descriptor at a concrete instantiation would build an unbounded chain of ever-deeper instances. Give that type argument a concrete type, or pass the value it wraps as a type parameter of its own
+```
+
+<!-- test: default-values.error.a-written-default-that-reads-a-size-grows-the-recursion-across-modules -->
+```maxon
+// --- file: lib/lib.maxon
+export typealias Tag = int(0 to 1000000)
+
+export type Probe uses U
+	export var k as Tag
+
+	export static function read() returns Tag
+		return try sizeof(U) as Tag otherwise 0
+	end 'read'
+end 'Probe'
+
+export type Third uses B
+	export typealias P = Probe with B
+
+	export static function c(n Tag, m Tag = P.read()) returns Tag
+		return m if n > 0 else 0
+	end 'c'
+end 'Third'
+
+// --- file: main.maxon
+type Wrap uses T
+	var inner as T
+end 'Wrap'
+
+type Grow uses A
+	typealias T = lib.Third with A
+	typealias W = Wrap with A
+	typealias G = Grow with W
+	typealias Q = lib.Probe with A
+
+	static function go(n lib.Tag) returns lib.Tag
+		if n == 0 then return T.c(1, m: Q.read())
+		return G.go(n - 1)
+	end 'go'
+end 'Grow'
+
+typealias Counted = Grow with lib.Tag
+
+function main() returns ExitCode
+	print("{Counted.go(3)}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E2015: specs/default-values/default-values.error.a-written-default-that-reads-a-size-grows-the-recursion-across-modules.maxon:34:10: Unsupported: 'Grow.go' is called on an instance of 'Grow' whose type arguments build on the type parameters of 'Grow', and whose methods reach 'Grow' again — so composing its layout descriptor at a concrete instantiation would build an unbounded chain of ever-deeper instances. Give that type argument a concrete type, or pass the value it wraps as a type parameter of its own
+```
+
+<!-- test: default-values.a-default-that-reads-nothing-leaves-a-recursion-finite -->
+A default that reads no parameter leaves the recursion, which grows only `A`, one instance.
+```maxon
+typealias Tag = int(0 to 1000000)
+
+type Probe uses U
+	var k as Tag
+
+	static function read() returns Tag
+		return 4
+	end 'read'
+end 'Probe'
+
+type Third uses B
+	typealias P = Probe with B
+
+	static function c(n Tag, m Tag = P.read()) returns Tag
+		return m if n > 0 else 0
+	end 'c'
+end 'Third'
+
+type Wrap uses T
+	var inner as T
+end 'Wrap'
+
+type Grow uses A
+	typealias T = Third with A
+	typealias W = Wrap with A
+	typealias G = Grow with W
+	typealias Q = Probe with A
+
+	static function go(n Tag) returns Tag
+		if n == 0 'base'
+			print("{T.c(1)} {T.c(1, m: Q.read())}\n")
+			return 0
+		end 'base'
+		return G.go(n - 1)
+	end 'go'
+end 'Grow'
+
+typealias Counted = Grow with Tag
+
+function main() returns ExitCode
+	_ = Counted.go(3)
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+4 4
+```
+
+<!-- test: default-values.a-default-that-reads-nothing-leaves-a-recursion-finite-across-modules -->
+```maxon
+// --- file: lib/lib.maxon
+export typealias Tag = int(0 to 1000000)
+
+export type Probe uses U
+	export var k as Tag
+
+	export static function read() returns Tag
+		return 4
+	end 'read'
+end 'Probe'
+
+export type Third uses B
+	export typealias P = Probe with B
+
+	export static function c(n Tag, m Tag = P.read()) returns Tag
+		return m if n > 0 else 0
+	end 'c'
+end 'Third'
+
+// --- file: main.maxon
+type Wrap uses T
+	var inner as T
+end 'Wrap'
+
+type Grow uses A
+	typealias T = lib.Third with A
+	typealias W = Wrap with A
+	typealias G = Grow with W
+	typealias Q = lib.Probe with A
+
+	static function go(n lib.Tag) returns lib.Tag
+		if n == 0 'base'
+			print("{T.c(1)} {T.c(1, m: Q.read())}\n")
+			return 0
+		end 'base'
+		return G.go(n - 1)
+	end 'go'
+end 'Grow'
+
+typealias Counted = Grow with lib.Tag
+
+function main() returns ExitCode
+	_ = Counted.go(3)
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+4 4
+```
+
+<!-- test: default-values.a-default-builds-what-its-caller-is-bound-to -->
+```maxon
+typealias Tag = int(0 to 1000000)
+
+interface Tap
+	function tap() returns Tag
+end 'Tap'
+
+type Quiet implements Tap
+	var n as Tag
+
+	static function make() returns Self
+		return Self{n: 5}
+	end 'make'
+
+	function tap() returns Tag
+		return self.n
+	end 'tap'
+end 'Quiet'
+
+type Probe uses U where U implements Tap, U implements Droppable
+	var k as Tag
+
+	static function make() returns Self
+		return Self{k: 7}
+	end 'make'
+
+	function run(consumes x U) returns Tag
+		return x.tap() if self.k == 7 else 0
+	end 'run'
+end 'Probe'
+
+type Third uses B where B implements Tap, B implements Droppable
+	typealias P = Probe with B
+	var k as Tag
+
+	static function make() returns Self
+		return Self{k: 0}
+	end 'make'
+
+	static function c(consumes x B, m P = P.make()) returns Tag
+		return m.run(x)
+	end 'c'
+
+	function d(consumes x B, m P = P.make()) returns Tag
+		return m.run(x) if self.k == 0 else 1
+	end 'd'
+end 'Third'
+
+typealias Q = Third with Quiet
+
+typealias QP = Probe with Quiet
+
+type Outer uses A where A implements Tap, A implements Droppable
+	typealias T = Third with A
+	typealias AP = Probe with A
+	var k as Tag
+
+	static function first(consumes x A) returns Tag
+		return T.c(x)
+	end 'first'
+
+	static function firstWritten(consumes x A) returns Tag
+		return T.c(x, m: AP.make())
+	end 'firstWritten'
+
+	static function second(consumes x A) returns Tag
+		let t = T.make()
+		return t.d(x)
+	end 'second'
+
+	static function secondWritten(consumes x A) returns Tag
+		let t = T.make()
+		return t.d(x, m: AP.make())
+	end 'secondWritten'
+end 'Outer'
+
+typealias O = Outer with Quiet
+
+function main() returns ExitCode
+	let q = Q.make()
+	print("{Q.c(Quiet.make())} {q.d(Quiet.make())} {O.first(Quiet.make())} {O.second(Quiet.make())}\n")
+	print("{Q.c(Quiet.make(), m: QP.make())} {q.d(Quiet.make(), m: QP.make())} {O.firstWritten(Quiet.make())} {O.secondWritten(Quiet.make())}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+5 5 5 5
+5 5 5 5
+```
+
+<!-- test: default-values.a-default-builds-what-its-caller-is-bound-to-across-modules -->
+```maxon
+// --- file: lib/lib.maxon
+export typealias Tag = int(0 to 1000000)
+
+export interface Tap
+	function tap() returns Tag
+end 'Tap'
+
+export type Quiet implements Tap
+	var n as Tag
+
+	export static function make() returns Self
+		return Self{n: 5}
+	end 'make'
+
+	export function tap() returns Tag
+		return self.n
+	end 'tap'
+end 'Quiet'
+
+export type Probe uses U where U implements Tap, U implements Droppable
+	export var k as Tag
+
+	export static function make() returns Self
+		return Self{k: 7}
+	end 'make'
+
+	export function run(consumes x U) returns Tag
+		return x.tap() if self.k == 7 else 0
+	end 'run'
+end 'Probe'
+
+export type Third uses B where B implements Tap, B implements Droppable
+	export typealias P = Probe with B
+	export var k as Tag
+
+	export static function make() returns Self
+		return Self{k: 0}
+	end 'make'
+
+	export static function c(consumes x B, m P = P.make()) returns Tag
+		return m.run(x)
+	end 'c'
+
+	export function d(consumes x B, m P = P.make()) returns Tag
+		return m.run(x) if self.k == 0 else 1
+	end 'd'
+end 'Third'
+
+// --- file: main.maxon
+typealias Q = lib.Third with lib.Quiet
+
+typealias QP = lib.Probe with lib.Quiet
+
+type Outer uses A where A implements lib.Tap, A implements Droppable
+	typealias T = lib.Third with A
+	typealias AP = lib.Probe with A
+	var k as lib.Tag
+
+	static function first(consumes x A) returns lib.Tag
+		return T.c(x)
+	end 'first'
+
+	static function firstWritten(consumes x A) returns lib.Tag
+		return T.c(x, m: AP.make())
+	end 'firstWritten'
+
+	static function second(consumes x A) returns lib.Tag
+		let t = T.make()
+		return t.d(x)
+	end 'second'
+
+	static function secondWritten(consumes x A) returns lib.Tag
+		let t = T.make()
+		return t.d(x, m: AP.make())
+	end 'secondWritten'
+end 'Outer'
+
+typealias O = Outer with lib.Quiet
+
+function main() returns ExitCode
+	let q = Q.make()
+	print("{Q.c(lib.Quiet.make())} {q.d(lib.Quiet.make())} {O.first(lib.Quiet.make())} {O.second(lib.Quiet.make())}\n")
+	print("{Q.c(lib.Quiet.make(), m: QP.make())} {q.d(lib.Quiet.make(), m: QP.make())} {O.firstWritten(lib.Quiet.make())} {O.secondWritten(lib.Quiet.make())}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+5 5 5 5
+5 5 5 5
+```
+
+<!-- test: default-values.a-caller-reads-the-size-its-omitted-default-reads -->
+```maxon
+interface Tap
+	function tap() returns String
+end 'Tap'
+
+type Quiet implements Tap
+	var n as FullRangeInt
+
+	static function make() returns Self
+		return Self{n: 5}
+	end 'make'
+
+	function tap() returns String
+		return "q"
+	end 'tap'
+end 'Quiet'
+
+type Loud implements Tap
+	var n as FullRangeInt
+	var s as String
+
+	static function make() returns Self
+		return Self{n: 9, s: "x"}
+	end 'make'
+
+	function tap() returns String
+		return "L"
+	end 'tap'
+end 'Loud'
+
+type Each uses U
+	var k as FullRangeInt
+
+	static function size() returns String where U implements Tap
+		return "s{sizeof(U)}"
+	end 'size'
+
+	static function sizeU() returns String
+		return "u{sizeof(U)}"
+	end 'sizeU'
+end 'Each'
+
+type Third uses B
+	typealias P = Each with B
+
+	static function d(n String = P.sizeU()) returns String
+		return "{n}"
+	end 'd'
+end 'Third'
+
+type Fourth uses C
+	typealias TT = Third with C
+	typealias PC = Each with C
+
+	static function e() returns String
+		return TT.d()
+	end 'e'
+
+	static function written() returns String
+		return TT.d(n: PC.sizeU())
+	end 'written'
+end 'Fourth'
+
+typealias Q = Fourth with Quiet
+
+typealias L = Fourth with Loud
+
+function main() returns ExitCode
+	print("{Q.e()} {L.e()}\n")
+	print("{Q.written()} {L.written()}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+u8 u16
+u8 u16
+```
+
+<!-- test: default-values.a-caller-reads-the-size-its-omitted-default-reads-across-modules -->
+```maxon
+// --- file: lib/lib.maxon
+export interface Tap
+	function tap() returns String
+end 'Tap'
+
+export type Quiet implements Tap
+	export var n as FullRangeInt
+
+	export static function make() returns Self
+		return Self{n: 5}
+	end 'make'
+
+	export function tap() returns String
+		return "q"
+	end 'tap'
+end 'Quiet'
+
+export type Loud implements Tap
+	export var n as FullRangeInt
+	export var s as String
+
+	export static function make() returns Self
+		return Self{n: 9, s: "x"}
+	end 'make'
+
+	export function tap() returns String
+		return "L"
+	end 'tap'
+end 'Loud'
+
+export type Each uses U
+	export var k as FullRangeInt
+
+	export static function size() returns String where U implements Tap
+		return "s{sizeof(U)}"
+	end 'size'
+
+	export static function sizeU() returns String
+		return "u{sizeof(U)}"
+	end 'sizeU'
+end 'Each'
+
+export type Third uses B
+	export typealias P = Each with B
+
+	export static function d(n String = P.sizeU()) returns String
+		return "{n}"
+	end 'd'
+end 'Third'
+
+export type Fourth uses C
+	typealias TT = Third with C
+	typealias PC = Each with C
+
+	export static function e() returns String
+		return TT.d()
+	end 'e'
+
+	export static function written() returns String
+		return TT.d(n: PC.sizeU())
+	end 'written'
+end 'Fourth'
+
+// --- file: main.maxon
+typealias Q = lib.Fourth with lib.Quiet
+
+typealias L = lib.Fourth with lib.Loud
+
+function main() returns ExitCode
+	print("{Q.e()} {L.e()}\n")
+	print("{Q.written()} {L.written()}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+u8 u16
+u8 u16
+```
+
+<!-- test: default-values.a-caller-is-given-the-bound-its-omitted-default-calls-through -->
+```maxon
+interface Tap
+	function tap() returns String
+end 'Tap'
+
+type Quiet implements Tap
+	var n as FullRangeInt
+
+	static function make() returns Self
+		return Self{n: 5}
+	end 'make'
+
+	function tap() returns String
+		return "q"
+	end 'tap'
+end 'Quiet'
+
+type Loud implements Tap
+	var n as FullRangeInt
+	var s as String
+
+	static function make() returns Self
+		return Self{n: 9, s: "x"}
+	end 'make'
+
+	function tap() returns String
+		return "L"
+	end 'tap'
+end 'Loud'
+
+type Each uses U
+	var k as FullRangeInt
+
+	static function size() returns String where U implements Tap
+		return "s{sizeof(U)}"
+	end 'size'
+
+	static function sizeU() returns String
+		return "u{sizeof(U)}"
+	end 'sizeU'
+end 'Each'
+
+type Third uses B where B implements Tap, B implements Droppable
+	typealias P = Each with B
+
+	static function d(n String = P.size()) returns String
+		return "{n}"
+	end 'd'
+end 'Third'
+
+type Fourth uses C where C implements Tap, C implements Droppable
+	typealias TT = Third with C
+	typealias PC = Each with C
+
+	static function e() returns String
+		return TT.d()
+	end 'e'
+
+	static function written() returns String
+		return TT.d(n: PC.size())
+	end 'written'
+end 'Fourth'
+
+typealias Q = Fourth with Quiet
+
+typealias L = Fourth with Loud
+
+function main() returns ExitCode
+	print("{Q.e()} {L.e()}\n")
+	print("{Q.written()} {L.written()}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+s8 s16
+s8 s16
+```
+
+<!-- test: default-values.a-caller-is-given-the-bound-its-omitted-default-calls-through-across-modules -->
+```maxon
+// --- file: lib/lib.maxon
+export interface Tap
+	function tap() returns String
+end 'Tap'
+
+export type Quiet implements Tap
+	export var n as FullRangeInt
+
+	export static function make() returns Self
+		return Self{n: 5}
+	end 'make'
+
+	export function tap() returns String
+		return "q"
+	end 'tap'
+end 'Quiet'
+
+export type Loud implements Tap
+	export var n as FullRangeInt
+	export var s as String
+
+	export static function make() returns Self
+		return Self{n: 9, s: "x"}
+	end 'make'
+
+	export function tap() returns String
+		return "L"
+	end 'tap'
+end 'Loud'
+
+export type Each uses U
+	export var k as FullRangeInt
+
+	export static function size() returns String where U implements Tap
+		return "s{sizeof(U)}"
+	end 'size'
+
+	export static function sizeU() returns String
+		return "u{sizeof(U)}"
+	end 'sizeU'
+end 'Each'
+
+export type Third uses B where B implements Tap, B implements Droppable
+	export typealias P = Each with B
+
+	export static function d(n String = P.size()) returns String
+		return "{n}"
+	end 'd'
+end 'Third'
+
+export type Fourth uses C where C implements Tap, C implements Droppable
+	typealias TT = Third with C
+	typealias PC = Each with C
+
+	export static function e() returns String
+		return TT.d()
+	end 'e'
+
+	export static function written() returns String
+		return TT.d(n: PC.size())
+	end 'written'
+end 'Fourth'
+
+// --- file: main.maxon
+typealias Q = lib.Fourth with lib.Quiet
+
+typealias L = lib.Fourth with lib.Loud
+
+function main() returns ExitCode
+	print("{Q.e()} {L.e()}\n")
+	print("{Q.written()} {L.written()}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+s8 s16
+s8 s16
+```
+
+<!-- test: default-values.a-default-that-omits-a-default-is-read-through-both -->
+```maxon
+interface Tap
+	function tap() returns String
+end 'Tap'
+
+type Quiet implements Tap
+	var n as FullRangeInt
+
+	static function make() returns Self
+		return Self{n: 5}
+	end 'make'
+
+	function tap() returns String
+		return "q"
+	end 'tap'
+end 'Quiet'
+
+type Loud implements Tap
+	var n as FullRangeInt
+	var s as String
+
+	static function make() returns Self
+		return Self{n: 9, s: "x"}
+	end 'make'
+
+	function tap() returns String
+		return "L"
+	end 'tap'
+end 'Loud'
+
+type Each uses U
+	var k as FullRangeInt
+
+	static function size() returns String where U implements Tap
+		return "s{sizeof(U)}"
+	end 'size'
+
+	static function sizeU() returns String
+		return "u{sizeof(U)}"
+	end 'sizeU'
+end 'Each'
+
+type Third uses B where B implements Tap, B implements Droppable
+	typealias P = Each with B
+
+	static function d(n String = P.size()) returns String
+		return "{n}"
+	end 'd'
+end 'Third'
+
+type Fourth uses C where C implements Tap, C implements Droppable
+	typealias TT = Third with C
+	typealias TL = Third with Loud
+
+	static function e(t String = TT.d(), u String = TL.d(), v String = TT.d(n: TL.d())) returns String
+		return "{t}{u}{v}"
+	end 'e'
+end 'Fourth'
+
+type Fifth uses D where D implements Tap, D implements Droppable
+	typealias TT = Fourth with D
+	typealias PD = Each with D
+	typealias PL = Each with Loud
+
+	static function e() returns String
+		return "[{TT.e()}]"
+	end 'e'
+
+	static function written() returns String
+		return "[{TT.e(t: PD.size(), u: PL.size(), v: PL.size())}]"
+	end 'written'
+end 'Fifth'
+
+typealias Q = Fifth with Quiet
+
+typealias L = Fifth with Loud
+
+function main() returns ExitCode
+	print("{Q.e()} {L.e()}\n")
+	print("{Q.written()} {L.written()}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+[s8s16s16] [s16s16s16]
+[s8s16s16] [s16s16s16]
+```
+
+<!-- test: default-values.a-default-that-omits-a-default-is-read-through-both-across-modules -->
+```maxon
+// --- file: lib/lib.maxon
+export interface Tap
+	function tap() returns String
+end 'Tap'
+
+export type Quiet implements Tap
+	export var n as FullRangeInt
+
+	export static function make() returns Self
+		return Self{n: 5}
+	end 'make'
+
+	export function tap() returns String
+		return "q"
+	end 'tap'
+end 'Quiet'
+
+export type Loud implements Tap
+	export var n as FullRangeInt
+	export var s as String
+
+	export static function make() returns Self
+		return Self{n: 9, s: "x"}
+	end 'make'
+
+	export function tap() returns String
+		return "L"
+	end 'tap'
+end 'Loud'
+
+export type Each uses U
+	export var k as FullRangeInt
+
+	export static function size() returns String where U implements Tap
+		return "s{sizeof(U)}"
+	end 'size'
+
+	export static function sizeU() returns String
+		return "u{sizeof(U)}"
+	end 'sizeU'
+end 'Each'
+
+export type Third uses B where B implements Tap, B implements Droppable
+	export typealias P = Each with B
+
+	export static function d(n String = P.size()) returns String
+		return "{n}"
+	end 'd'
+end 'Third'
+
+export type Fourth uses C where C implements Tap, C implements Droppable
+	typealias TT = Third with C
+	typealias TL = Third with Loud
+
+	export static function e(t String = TT.d(), u String = TL.d(), v String = TT.d(n: TL.d())) returns String
+		return "{t}{u}{v}"
+	end 'e'
+end 'Fourth'
+
+export type Fifth uses D where D implements Tap, D implements Droppable
+	typealias TT = Fourth with D
+	typealias PD = Each with D
+	typealias PL = Each with Loud
+
+	export static function e() returns String
+		return "[{TT.e()}]"
+	end 'e'
+
+	export static function written() returns String
+		return "[{TT.e(t: PD.size(), u: PL.size(), v: PL.size())}]"
+	end 'written'
+end 'Fifth'
+
+// --- file: main.maxon
+typealias Q = lib.Fifth with lib.Quiet
+
+typealias L = lib.Fifth with lib.Loud
+
+function main() returns ExitCode
+	print("{Q.e()} {L.e()}\n")
+	print("{Q.written()} {L.written()}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+[s8s16s16] [s16s16s16]
+[s8s16s16] [s16s16s16]
+```
+
+<!-- test: default-values.error.an-omitted-default-reads-a-parameter-nothing-binds -->
+Nothing binds `C` at a call through the bare name, and the default it leaves out reads it.
+```maxon
+interface Tap
+	function tap() returns String
+end 'Tap'
+
+type Quiet implements Tap
+	var n as FullRangeInt
+
+	static function make() returns Self
+		return Self{n: 5}
+	end 'make'
+
+	function tap() returns String
+		return "q"
+	end 'tap'
+end 'Quiet'
+
+type Loud implements Tap
+	var n as FullRangeInt
+	var s as String
+
+	static function make() returns Self
+		return Self{n: 9, s: "x"}
+	end 'make'
+
+	function tap() returns String
+		return "L"
+	end 'tap'
+end 'Loud'
+
+type Each uses U
+	var k as FullRangeInt
+
+	static function size() returns String where U implements Tap
+		return "s{sizeof(U)}"
+	end 'size'
+
+	static function sizeU() returns String
+		return "u{sizeof(U)}"
+	end 'sizeU'
+end 'Each'
+
+type Third uses B, C where B implements Tap, B implements Droppable, C implements Tap, C implements Droppable
+	typealias P = Each with C
+
+	static function sz(x B, n String = P.size()) returns String
+		return "{n}{x.tap()}"
+	end 'sz'
+end 'Third'
+
+function main() returns ExitCode
+	print("{Third.sz(Quiet.make())}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3162: specs/default-values/default-values.error.an-omitted-default-reads-a-parameter-nothing-binds.maxon:52:16: 'Third' is named without type arguments and nothing binds its parameter 'C', so 'Third.sz' has no layout descriptor to be handed: the base has none, and neither does this function. Name the instance with a typealias, giving each of its parameters a type argument
+```
+
+<!-- test: default-values.error.an-omitted-default-reads-a-parameter-nothing-binds-across-modules -->
+```maxon
+// --- file: lib/lib.maxon
+export interface Tap
+	function tap() returns String
+end 'Tap'
+
+export type Quiet implements Tap
+	export var n as FullRangeInt
+
+	export static function make() returns Self
+		return Self{n: 5}
+	end 'make'
+
+	export function tap() returns String
+		return "q"
+	end 'tap'
+end 'Quiet'
+
+export type Loud implements Tap
+	export var n as FullRangeInt
+	export var s as String
+
+	export static function make() returns Self
+		return Self{n: 9, s: "x"}
+	end 'make'
+
+	export function tap() returns String
+		return "L"
+	end 'tap'
+end 'Loud'
+
+export type Each uses U
+	export var k as FullRangeInt
+
+	export static function size() returns String where U implements Tap
+		return "s{sizeof(U)}"
+	end 'size'
+
+	export static function sizeU() returns String
+		return "u{sizeof(U)}"
+	end 'sizeU'
+end 'Each'
+
+export type Third uses B, C where B implements Tap, B implements Droppable, C implements Tap, C implements Droppable
+	export typealias P = Each with C
+
+	export static function sz(x B, n String = P.size()) returns String
+		return "{n}{x.tap()}"
+	end 'sz'
+end 'Third'
+
+// --- file: main.maxon
+function main() returns ExitCode
+	print("{lib.Third.sz(lib.Quiet.make())}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3162: specs/default-values/default-values.error.an-omitted-default-reads-a-parameter-nothing-binds-across-modules.maxon:54:20: 'Third' is named without type arguments and nothing binds its parameter 'C', so 'Third.sz' has no layout descriptor to be handed: the base has none, and neither does this function. Name the instance with a typealias, giving each of its parameters a type argument
+```
+
+<!-- test: default-values.error.a-written-default-reads-a-parameter-nothing-binds -->
+```maxon
+interface Tap
+	function tap() returns String
+end 'Tap'
+
+type Quiet implements Tap
+	var n as FullRangeInt
+
+	static function make() returns Self
+		return Self{n: 5}
+	end 'make'
+
+	function tap() returns String
+		return "q"
+	end 'tap'
+end 'Quiet'
+
+type Loud implements Tap
+	var n as FullRangeInt
+	var s as String
+
+	static function make() returns Self
+		return Self{n: 9, s: "x"}
+	end 'make'
+
+	function tap() returns String
+		return "L"
+	end 'tap'
+end 'Loud'
+
+type Each uses U
+	var k as FullRangeInt
+
+	static function size() returns String where U implements Tap
+		return "s{sizeof(U)}"
+	end 'size'
+
+	static function sizeU() returns String
+		return "u{sizeof(U)}"
+	end 'sizeU'
+end 'Each'
+
+type Third uses B, C where B implements Tap, B implements Droppable, C implements Tap, C implements Droppable
+	typealias P = Each with C
+
+	static function sz(x B, n String = P.size()) returns String
+		return "{n}{x.tap()}"
+	end 'sz'
+end 'Third'
+
+function main() returns ExitCode
+	print("{Third.sz(Quiet.make(), n: Each.size())}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3162: specs/default-values/default-values.error.a-written-default-reads-a-parameter-nothing-binds.maxon:52:41: 'Each' is named without type arguments and nothing binds its parameter 'U', so 'Each.size' has no layout descriptor to be handed: the base has none, and neither does this function. Name the instance with a typealias, giving each of its parameters a type argument
+```
+
+<!-- test: default-values.error.a-written-default-reads-a-parameter-nothing-binds-across-modules -->
+```maxon
+// --- file: lib/lib.maxon
+export interface Tap
+	function tap() returns String
+end 'Tap'
+
+export type Quiet implements Tap
+	export var n as FullRangeInt
+
+	export static function make() returns Self
+		return Self{n: 5}
+	end 'make'
+
+	export function tap() returns String
+		return "q"
+	end 'tap'
+end 'Quiet'
+
+export type Loud implements Tap
+	export var n as FullRangeInt
+	export var s as String
+
+	export static function make() returns Self
+		return Self{n: 9, s: "x"}
+	end 'make'
+
+	export function tap() returns String
+		return "L"
+	end 'tap'
+end 'Loud'
+
+export type Each uses U
+	export var k as FullRangeInt
+
+	export static function size() returns String where U implements Tap
+		return "s{sizeof(U)}"
+	end 'size'
+
+	export static function sizeU() returns String
+		return "u{sizeof(U)}"
+	end 'sizeU'
+end 'Each'
+
+export type Third uses B, C where B implements Tap, B implements Droppable, C implements Tap, C implements Droppable
+	export typealias P = Each with C
+
+	export static function sz(x B, n String = P.size()) returns String
+		return "{n}{x.tap()}"
+	end 'sz'
+end 'Third'
+
+// --- file: main.maxon
+function main() returns ExitCode
+	print("{lib.Third.sz(lib.Quiet.make(), n: lib.Each.size())}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3162: specs/default-values/default-values.error.a-written-default-reads-a-parameter-nothing-binds-across-modules.maxon:54:53: 'Each' is named without type arguments and nothing binds its parameter 'U', so 'Each.size' has no layout descriptor to be handed: the base has none, and neither does this function. Name the instance with a typealias, giving each of its parameters a type argument
+```
