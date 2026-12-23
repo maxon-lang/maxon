@@ -135,12 +135,9 @@ function lookupOffset(frame PhysicalFrame, textBase Count) returns Count
 	return offset if frame.top else minus(offset, by: 1)
 end 'lookupOffset'
 
-function frameSizeOf(reader mxdbg.MxdbgReader, offset Count) returns Option with Count
-	return match consumes reader.functionAt(offset) 'f'
-		some(f) gives Option.some(reader.word(reader.funcs, i: f, field: mxdbg.MxdbgFuncFrameSize) as Count)
-		none gives Option.none
-	end 'f'
-end 'frameSizeOf'
+function linuxSignalHandler(name String) returns bool
+	return name == ir.rtSymbol(ir.Rt.rtPreemptHandler) or name == ir.rtSymbol(ir.Rt.rtDumpHandler) or name == ir.faultSymbol or name == ir.rtSymbol(ir.Rt.rtInterruptHandler)
+end 'linuxSignalHandler'
 
 function returnAt(memory M, sp Count, pushes Count, fp Count) uses M returns Option with Return where M implements ProgramMemory
 	let slot = plus(sp, by: try pushes * wordBytes otherwise panic("debugger: a frame past memory"))
@@ -284,15 +281,35 @@ type FrameWalk
 
 	function returnOf(memory M, code C, frame PhysicalFrame) uses M, C returns Option with Return where M implements ProgramMemory, C implements CodeSource
 		let reader = code.sidecar()
-		if not frame.top then return callerFrameReturn(arch, memory: memory, frame: frame, frameSize: frameSizeOf(reader, offset: lookupOffset(frame, textBase: textBase)))
-		let offset = minus(frame.pc, by: textBase)
+		let offset = lookupOffset(frame, textBase: textBase)
 		let found = reader.functionAt(offset)
-		if not found.isSome() then return Option.none
+		if not found.isSome() 'outside'
+			if frame.top then return Option.none
+			return callerFrameReturn(arch, memory: memory, frame: frame, frameSize: Option.none as Option with Count)
+		end 'outside'
 		let f = found.unwrap()
+		let size = reader.word(reader.funcs, i: f, field: mxdbg.MxdbgFuncFrameSize) as Count
+		let wake = arch == ast.TargetArch.arm64 and reader.nameOf(reader.funcs, i: f) == ir.rtSymbol(ir.Rt.rtInterruptHandler)
+		if not frame.top 'caller'
+			if wake then return recordBelowCaller(memory, fp: frame.fp)
+			// A Linux x64 signal stub calls the runtime with the interrupted rbp, without making its own record.
+			if arch == ast.TargetArch.x64 and system == ast.TargetSystem.linux and linuxSignalHandler(reader.nameOf(reader.funcs, i: f)) 'handler'
+				let back = returnAt(memory, sp: frame.sp, pushes: size / wordBytes, fp: frame.fp)
+				if not back.isSome() or not self.atTrampolineEntry(code, address: back.clone().unwrap().address) then return Option.none
+				return back
+			end 'handler'
+			return callerFrameReturn(arch, memory: memory, frame: frame, frameSize: Option.some(size))
+		end 'caller'
+		let prologue = reader.word(reader.funcs, i: f, field: mxdbg.MxdbgFuncPrologueOffset) as Count
+		let at = minus(offset, by: reader.word(reader.funcs, i: f, field: mxdbg.MxdbgFuncCodeStart) as Count)
+		// The interrupt handler reserves wake storage below its frame record, leaving only fp fixed until its final ret.
+		if wake and at >= prologue 'wake'
+			let endAt = reader.word(reader.funcs, i: f, field: mxdbg.MxdbgFuncCodeEnd) as Count
+			if plus(offset, by: arm64InstructionBytes) < endAt then return recordBelowCaller(memory, fp: frame.fp)
+		end 'wake'
 		let read = code.codeOf(f)
 		if not read.isSome() then return Option.none
-		let at = minus(offset, by: reader.word(reader.funcs, i: f, field: mxdbg.MxdbgFuncCodeStart) as Count)
-		return topReturn(arch, memory: memory, frame: frame, code: read.unwrap(), at: at, prologue: reader.word(reader.funcs, i: f, field: mxdbg.MxdbgFuncPrologueOffset) as Count, frameSize: reader.word(reader.funcs, i: f, field: mxdbg.MxdbgFuncFrameSize) as Count)
+		return topReturn(arch, memory: memory, frame: frame, code: read.unwrap(), at: at, prologue: prologue, frameSize: size)
 	end 'returnOf'
 
 	// The frame below the trampoline's is the code the signal stopped, which is the system record's frame where that code is in

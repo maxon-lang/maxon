@@ -3793,7 +3793,9 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
     word below it, which the stop wrote. Past that prologue
     the frame below arm64's stub carries the stopped code's link register, which the stub saved `asyncPreemptArm64LinkBelowRecordBytes`
     below its frame record, so that a stopped leaf, which keeps its return in it, is walked to its caller. A frame in the signal
-    trampoline `rt.sigreturn` goes on at the registers the kernel saved of the code the signal stopped, found by the system:
+    trampoline `rt.sigreturn` has its own range even where it shares a section with `rt.fault`. The model and the sidecar
+    divide intrinsic code at each distinct symbol address, using the first name at that address. The walk goes on at
+    the registers the kernel saved of the code the signal stopped, found by the system:
     on macOS the ucontext the trampoline was delivered, on Linux the `rt_sigframe` at the stack pointer, where the handler's
     return, which lands on the trampoline's first instruction (a return address at that instruction is a top frame, the
     trampoline's, never the function before it), has left it (the `linux*Sigframe`, `linux*Ucontext` and `linuxX64Fpstate`

@@ -1,0 +1,96 @@
+#if not os(Wasi)
+	let deliveryBudgetMs = 10000 as Count
+
+	// The unused sleep path brings in the scheduler that installs the handler.
+	let deliverySource = "function spin(depth Count) returns Count\n\tif depth > 0 then return spin(depth - 1)\n\tvar n = 1 as Count\n\twhile n mod 2 == 1 'turns'\n\t\tn = (try n + 2 otherwise 0) mod 65536\n\tend 'turns'\n\treturn n\nend 'spin'\n\nfunction main() returns ExitCode\n\tif CommandLine.args().count() > 1 then sleep(1)\n\tprint(\"\{spin(0)\}\\n\")\n\treturn 0\nend 'main'\n"
+
+	function deliveryTarget(reader mxdbg.MxdbgReader, name String) returns Count
+		for f in 0 upto reader.functionCount() 'functions'
+			if reader.nameOf(reader.funcs, i: f) == name or reader.displayNameOf(f) == name then return reader.word(reader.funcs, i: f, field: mxdbg.MxdbgFuncCodeStart) as Count
+		end 'functions'
+		panic("no function named {name}")
+	end 'deliveryTarget'
+
+	function deliveryStop(mutates engine DebugEngine with PtraceHost, offset Count) returns Option with String
+		if engine.resume().isSome() then return Option.some("could not resume to {offset}")
+		var settled as DebugReply
+		match consumes engine.advance(deliveryBudgetMs) 'stop'
+			running then return Option.some("timed out running to {offset}")
+			settled(reply) then settled = reply
+		end 'stop'
+		if engine.state != ProgramState.stopped or not engine.reason.holds(StopReason.breakpoint) 'miss'
+			return Option.some("expected a breakpoint at {offset}, got {replyLine(settled)}")
+		end 'miss'
+		if engine.programCounter(engine.thread) != plus(engine.frameWalk.textBase, by: offset) then return Option.some("stopped away from {offset}")
+		return Option.none
+	end 'deliveryStop'
+
+	function pauseInHandler(mutates engine DebugEngine with PtraceHost, entry Count, spin Count, handler Count) returns Option with String
+		match consumes engine.waitLoader(entry) 'loader'
+			parked then break
+			refused(reason) then return Option.some(reason)
+		end 'loader'
+		if not engine.armBreakpoint(spin, owner: BreakOwner.console, condition: Option.none, hides: 0) then return Option.some("cannot hold spin")
+		let reached = deliveryStop(engine, offset: spin)
+		if reached.isSome() then return reached
+		engine.clearBreakpoint(spin, owner: BreakOwner.console)
+		let thread = engine.thread
+		// Queue delivery to the stopped thread so its first resumed instruction enters the handler with spin below it.
+		if not engine.armBreakpoint(handler, owner: BreakOwner.console, condition: Option.none, hides: 0) then return Option.some("cannot hold the preemption handler")
+		let process = engine.host.processId as DebuggeeProcessId
+		if not engine.host.trace.signalThread(process, thread: thread as DebuggeeThreadId, signal: signalOf("SIGURG")) then return Option.some("cannot signal spin")
+		let delivered = deliveryStop(engine, offset: handler)
+		if delivered.isSome() then return delivered
+		if engine.thread != thread then return Option.some("the signal reached another thread")
+		_ = engine.pausedStop()
+		let frames = engine.stoppedFrames()
+		var names = StringArray.create(0)
+		for frame in frames 'frames'
+			names.push(engine.reader.displayNameOf(engine.functionOf(frame)).clone())
+		end 'frames'
+		let listed = names.joined(separator: " ")
+		if engine.thread != thread or names.count() < 4 or names.get(0) != ir.rtSymbol(ir.Rt.rtPreemptHandler) or names.get(1) != ir.rtSymbol(ir.Rt.rtSigreturn) or names.get(2) != "export::spin" or names.get(3) != "export::main" then return Option.some("pause at handler entry: {listed}")
+		return Option.none
+	end 'pauseInHandler'
+
+	function traceDelivery(program ProgramLaunch, consumes reader mxdbg.MxdbgReader) returns Option with String
+		let text = FrameWalk.textRvaOf(reader)
+		let entry = codeEntryOf(program.executable, textRva: text).unwrap()
+		let spin = deliveryTarget(reader, name: "export::spin")
+		let handler = deliveryTarget(reader, name: ir.rtSymbol(ir.Rt.rtPreemptHandler))
+		let guards = StackGuards.read(reader).unwrap()
+		var engine as DebugEngine with PtraceHost
+		match consumes PtraceHost.launch(program, output: ProgramOutput.events, ring: Option.none, guards: guards) 'launch'
+			refused(reason) then return Option.some(reason)
+			launched(host) then engine = DebugEngine.make(host, reader: reader, textRva: text, budgetMs: deliveryBudgetMs)
+		end 'launch'
+		let result = pauseInHandler(engine, entry: entry, spin: spin, handler: handler)
+		engine.terminate()
+		return result
+	end 'traceDelivery'
+
+	test 'a Linux pause at the first instruction of the preemption handler shows spin and its caller'
+		if ast.Target.host().system != ast.TargetSystem.linux then return
+		let scratch = try TestScratch.outsideCheckout() otherwise panic("no scratch for signal delivery")
+		let dir = scratch.join("signal-delivery")
+		try Directory.createAll(dir.clone()) otherwise panic("cannot create {dir.path}")
+		let source = dir.join("motion.maxon")
+		let exe = dir.join("motion")
+		try File.writeText(source.clone(), content: deliverySource.clone()) otherwise panic("cannot write {source.path}")
+		let compiler = try TestCompiler.path() otherwise panic("no compiler for signal delivery")
+		let built = try Subprocess.run(Executable.path(compiler), arguments: ["build", source.path.clone(), "--output={exe.path}"], deadline: buildDeadlineMs) otherwise panic("cannot run the compiler")
+		if built.exitCode() != 0 then panic("cannot build spin: {built.stderr}")
+		let sidecar = try File.readText(dir.join("motion.mxdbg")) otherwise panic("cannot read the sidecar")
+		let reader = match consumes mxdbg.MxdbgReader.parse(sidecar.toByteArray()) 'parsed'
+			read(parsed) gives parsed
+			refused(reason) gives panic("{reason}")
+		end 'parsed'
+		let program = ProgramLaunch.make(exe.path.clone(), arguments: StringArray.create(0))
+		if not Scheduler.pinToMachine() then panic("no machine for ptrace")
+		let result = traceDelivery(program, reader: reader)
+		Scheduler.unpinFromMachine()
+		let stuck = Directory.removeTree(dir)
+		if result.isSome() then panic("{result.unwrap()}")
+		if stuck.count() > 0 then panic("cannot clean the signal delivery directory")
+	end 'a Linux pause at the first instruction of the preemption handler shows spin and its caller'
+#endif

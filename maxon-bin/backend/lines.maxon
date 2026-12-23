@@ -11,8 +11,7 @@ type CodeLines
 	var codeSize as Count
 	// buildId is the first eight bytes of the SHA-256 of the code, maxon's build id (outputDigest), in their order.
 	var buildId as ByteArray
-	// functions are the symbols of the kept functions and routines, each the first its section defines, in the order of the
-	// code, with where each starts and ends.
+	// An intrinsic section can have several entry points. The first symbol at each address names its range.
 	var functions as ast.StringList
 	var starts as project.CountList
 	var ends as project.CountList
@@ -25,7 +24,7 @@ type CodeLines
 	// sites are the inline sites that a row, or a site a row is in, names: the callee's symbol and the call's span.
 	var siteCallees as ast.StringList
 	var siteCalls as ir.SpanList
-	// frames are each function's frame, all 0 for one that no frame describes (code that no IR made); locals are the locals
+	// A function without a frame description has zero frame size and prologue length. locals are the locals
 	// of the functions at their places in the code, a function's after those of the ones before it, and localFunctions the
 	// function of each, whose ty is its type's place among types, those of the units' locals merged; held are their held
 	// elements at their places, in the order of the code.
@@ -161,22 +160,30 @@ function describeUnit(mutates lines CodeLines, l LinkUnit, u CodeUnit)
 		while symbol < u.codeSymbols.count() and u.codeSymbols.get(symbol).offset < begin 'before'
 			symbol = symbol + 1
 		end 'before'
-		while frame < u.debugFrames.count() and u.debugFrames.get(frame).start < begin 'framesBefore'
-			frame = frame + 1
-		end 'framesBefore'
 		let named = l.liveCode.get(s) and symbol < u.codeSymbols.count() and u.codeSymbols.get(symbol).offset < finish
 		let at = sectionAt(l, s: s)
+		let first = lines.functions.count()
 		if named 'named'
-			lines.functions.push(u.codeSymbolAt(symbol).symbol.clone())
-			lines.starts.push(at)
-			lines.ends.push(try at + (finish - begin) otherwise panic("link: code past memory"))
-			if frame < u.debugFrames.count() and u.debugFrames.get(frame).start < finish 'framed'
-				var described = u.debugFrames.get(frame).clone()
-				described.start = placedIn(at, offset: described.start, begin: begin)
-				lines.frames.push(described)
-			end 'framed' else 'unframed'
-				lines.frames.push(DebugFrame.make(at, size: 0, params: 0, prologue: 0))
-			end 'unframed'
+			var from = begin
+			while from < finish 'functions'
+				let (after, ends) = intrinsicEnd(u, at: symbol, limit: finish) if l.sectionAt(s).kind == SectionKind.intrinsic else (table.successor(symbol), finish)
+				while frame < u.debugFrames.count() and u.debugFrames.get(frame).start < from 'framesBefore'
+					frame = frame + 1
+				end 'framesBefore'
+				let start = placedIn(at, offset: from, begin: begin)
+				lines.functions.push(u.codeSymbolAt(symbol).symbol.clone())
+				lines.starts.push(start)
+				lines.ends.push(placedIn(at, offset: ends, begin: begin))
+				if frame < u.debugFrames.count() and u.debugFrames.get(frame).start < ends 'framed'
+					var described = u.debugFrames.get(frame).clone()
+					described.start = placedIn(at, offset: described.start, begin: begin)
+					lines.frames.push(described)
+				end 'framed' else 'unframed'
+					lines.frames.push(DebugFrame.make(start, size: 0, params: 0, prologue: 0))
+				end 'unframed'
+				symbol = after
+				from = ends
+			end 'functions'
 		end 'named'
 		while local < u.debugLocals.count() and u.debugLocals.get(local).start < finish 'locals'
 			// A local of a site no live row names is in no frame a stop can be in, and is left out with its site.
@@ -188,8 +195,9 @@ function describeUnit(mutates lines CodeLines, l LinkUnit, u CodeUnit)
 				placed.ty = lines.types.placeOf(u.debugTypes, at: placed.ty, merged: merged)
 				placed.body = body.unwrap()
 				if placed.inData then placed.value = keptPiece(lines, rebased: rebased, u: u, value: placed.value)
+				let owner = first if table.successor(first) == lines.functions.count() else containing(lines.starts, offset: placed.start)
 				lines.locals.push(placed)
-				lines.localFunctions.push(table.predecessor(lines.functions.count()))
+				lines.localFunctions.push(owner)
 			end 'kept'
 			local = local + 1
 		end 'locals'

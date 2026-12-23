@@ -79,7 +79,10 @@ frame pointer and return address its last call into the system wrote, which the 
 that a backtrace, `pause` and `threads` place it by the program frame that made the call. The record's stack pointer is its
 owner flag (set first, cleared last) and its return address its validity flag (set last, cleared first): a walk uses a record
 whose return address is not 0. The walk goes through a signal trampoline to the code the signal stopped, on Linux too, where the
-kernel's signal frame holds that code's registers, and below `rt.asyncPreempt` to the preempted code's caller. Every walk ends at
+kernel's signal frame holds that code's registers. On x64 Linux a signal handler calling the runtime keeps the interrupted
+frame pointer. The walk finds the return to `rt.sigreturn` above the handler's stack space. On arm64 the interrupt handler
+reserves temporary storage while waking the hub, so the walk recovers its caller's stack pointer from the frame record.
+The walk continues below `rt.asyncPreempt` to the preempted code's caller. Every walk ends at
 its entry. A local's word is read from the register or the frame slot its record names, or taken from the record's constant or the
 sidecar's constant words. A known value that is an address (of a long String literal's bytes, of a constant's box) is a
 constant address, which is none of the program's: every value is read by `recordedBytes`, which serves a constant address from

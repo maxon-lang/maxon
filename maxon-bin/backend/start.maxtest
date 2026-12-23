@@ -29,6 +29,30 @@ function startUnitOf(platform ast.Target, consumes coverage Option with Coverage
 	return emitRuntime(EntryCalls.make("main", reportsBoundsTests: false, coverage: coverage, heapProfile: heapProfile), options: RuntimeOptions.make(false), target: platform)
 end 'startUnitOf'
 
+function expectHandlerFrame(u CodeUnit, symbol String, size Count)
+	for def in u.codeSymbols 'symbols'
+		if def.symbol != symbol then continue 'symbols'
+		for frame in u.debugFrames 'frames'
+			if frame.start != def.offset then continue 'frames'
+			if frame.size != size or frame.prologue == 0 then panic("{symbol} has frame {frame.size}, expected {size} with a prologue")
+			return
+		end 'frames'
+		panic("no frame for {symbol}")
+	end 'symbols'
+	panic("no handler {symbol}")
+end 'expectHandlerFrame'
+
+test 'the fault and interrupt handlers describe the stack below the signal return'
+	for machine in nativeTargets 'targets'
+		if machine.system == ast.TargetSystem.windows then continue 'targets'
+		let u = startUnitOf(machine, coverage: Option.none, heapProfile: Option.none)
+		let arm = machine.arch == ast.TargetArch.arm64
+		let scratch = target.alignUp(signalFaultFrameSize, alignment: arm64StackAlignment)
+		expectHandlerFrame(u, symbol: faultSymbol, size: target.sum(scratch, b: arm64FrameRecordBytes) if arm else signalFaultFrameSize)
+		expectHandlerFrame(u, symbol: interruptSymbol(), size: arm64FrameRecordBytes if arm else wordBytes)
+	end 'targets'
+end 'the fault and interrupt handlers describe the stack below the signal return'
+
 test 'the start unit of a build given --heap-profile holds the path of its .mxheap file above the build id the link stamps'
 	let windows = ast.Target.make(ast.TargetArch.x64, system: ast.TargetSystem.windows)
 	let path = "C:/p/a.exe.mxheap"

@@ -125,7 +125,7 @@ end 'topReturn'
 // frameSize bytes, none for a frame in no function.
 function callerFrameReturn(arch ast.TargetArch, memory M, frame PhysicalFrame, frameSize Option with Count) uses M returns Option with Return where M implements ProgramMemory
 	return match arch 'arch'
-		x64 gives x64RecordReturn(memory, fp: frame.fp)
+		x64 gives recordBelowCaller(memory, fp: frame.fp)
 		arm64 gives arm64RecordReturn(memory, frame: frame, frameSize: frameSize)
 		wasm32 gives panic("debugger: wasm32 has no callerFrameReturn")
 	end 'arch'
@@ -135,9 +135,9 @@ end 'callerFrameReturn'
 // caller's stack pointer, as Apple's arm64 code stores it.
 let frameRecordBytes = 16 as Count
 
-function x64RecordReturn(memory M, fp Count) uses M returns Option with Return where M implements ProgramMemory
+function recordBelowCaller(memory M, fp Count) uses M returns Option with Return where M implements ProgramMemory
 	return callerReturn(memory, fp: fp, sp: plus(fp, by: frameRecordBytes))
-end 'x64RecordReturn'
+end 'recordBelowCaller'
 
 // arm64's frame record is at the bottom of the frame, with the outgoing arguments below it: the stack pointer of a frame past
 // its prologue is the frame's size below its caller's.
@@ -185,14 +185,14 @@ function x64TopReturn(memory M, frame PhysicalFrame, code ByteArray, at Count, p
 	let framed = code.count() >= framedPrologueBytes and code.get(0) == pushRbp and code.get(1) == rexW and code.get(2) == movToRm and code.get(3) == rbpFromRsp
 	let lowered = code.count() >= loweredPrologueBytes and word(code, at: 0, width: loweredPrologueBytes) == leaOfRsp
 	if at == 0 or code.get(at) == returnByte then return returnAt(memory, sp: frame.sp, pushes: 0, fp: frame.fp)
-	if lowered and at >= prologue then return x64RecordReturn(memory, fp: frame.fp)
+	if lowered and at >= prologue then return recordBelowCaller(memory, fp: frame.fp)
 	if framed 'framed'
 		if at == 1 'pushed'
 			let savedFp = memory.readWord(frame.sp)
 			if not savedFp.isSome() then return Option.none
 			return returnAt(memory, sp: frame.sp, pushes: 1, fp: savedFp.unwrap())
 		end 'pushed'
-		return x64RecordReturn(memory, fp: frame.fp)
+		return recordBelowCaller(memory, fp: frame.fp)
 	end 'framed'
 	var pushes = 0 as Count
 	if at < prologue 'prologue'

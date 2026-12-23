@@ -67,7 +67,13 @@ let x64FramedPrologue = 4 as mxdbg.MxdbgIndex
 
 let arm64FramedPrologue = 8 as mxdbg.MxdbgIndex
 
-function walkSidecar(targetTriple String, prologue mxdbg.MxdbgIndex) returns mxdbg.MxdbgReader
+let walkHandlerStart = 0xE0 as Count
+
+let walkHandlerPop = 0x1E as Count
+
+let walkHandlerRet = 0x1F as Count
+
+function walkSidecar(targetTriple String, prologue mxdbg.MxdbgIndex, handler String = "", room mxdbg.MxdbgIndex = 0) returns mxdbg.MxdbgReader
 	var w = mxdbg.MxdbgWriter.create()
 	addWalkFunction(w, name: ir.rtSymbol(ir.Rt.rtEntry), origin: mxdbg.MxdbgOrigin.synthesized, start: 0, past: 0x20, prologue: prologue)
 	addWalkFunction(w, name: "main", origin: mxdbg.MxdbgOrigin.authored, start: 0x20, past: 0x40, prologue: prologue)
@@ -76,6 +82,9 @@ function walkSidecar(targetTriple String, prologue mxdbg.MxdbgIndex) returns mxd
 	addWalkFunction(w, name: "runtime::fault", origin: mxdbg.MxdbgOrigin.runtime, start: walkFaultStart as mxdbg.MxdbgIndex, past: 0xA0, prologue: prologue)
 	addWalkFunction(w, name: "spin", origin: mxdbg.MxdbgOrigin.authored, start: walkSpinStart as mxdbg.MxdbgIndex, past: 0xC0, prologue: 0, frameSize: 0)
 	addWalkFunction(w, name: ir.rtSymbol(ir.Rt.rtThreadStart), origin: mxdbg.MxdbgOrigin.synthesized, start: walkThreadStartStart as mxdbg.MxdbgIndex, past: 0xE0, prologue: prologue)
+	if handler != "" 'handler'
+		addWalkFunction(w, name: handler, origin: mxdbg.MxdbgOrigin.synthesized, start: walkHandlerStart as mxdbg.MxdbgIndex, past: walkPreemptStart as mxdbg.MxdbgIndex, prologue: prologue, frameSize: room)
+	end 'handler'
 	addWalkFunction(w, name: ir.rtSymbol(ir.Rt.rtAsyncPreempt), origin: mxdbg.MxdbgOrigin.synthesized, start: walkPreemptStart as mxdbg.MxdbgIndex, past: 0x400, prologue: target.asyncPreemptArm64PrologueBytes, frameSize: target.asyncPreemptArm64FrameBytes)
 	addWalkFunction(w, name: "runtime::park", origin: mxdbg.MxdbgOrigin.runtime, start: walkParkStart as mxdbg.MxdbgIndex, past: 0x420, prologue: prologue)
 	return sidecarWithThreadKey(w, keyAt: walkKeyAt as mxdbg.MxdbgIndex, targetTriple: targetTriple)
@@ -100,6 +109,9 @@ function x64WalkText() returns ByteArray
 	for i in 0 upto walkCodeEnd 'bytes'
 		text.push(nop)
 	end 'bytes'
+	try text.set(plus(walkHandlerStart, by: x64FramedPrologue - 1), value: firstPush) otherwise panic("the push is past the handler")
+	try text.set(plus(walkHandlerStart, by: walkHandlerPop), value: firstPop) otherwise panic("the pop is past the handler")
+	try text.set(plus(walkHandlerStart, by: walkHandlerRet), value: returnByte) otherwise panic("the return is past the handler")
 	let prologue = [0x55 as Byte, 0x48, 0x89, 0xE5]
 	for start in [0 as Count, walkMainStart, walkWaitStart, walkFaultStart, walkParkStart] 'functions'
 		for k in 0 upto prologue.count() 'prologue'
@@ -266,6 +278,59 @@ function expectLinuxSignalWalk(targetTriple String, arch ast.TargetArch, nested 
 	let wanted = "runtime::fault rt.sigreturn rt.sigreturn runtime::wait main rt.entry" if nested else "runtime::fault rt.sigreturn runtime::wait main rt.entry"
 	expectWalked("{targetTriple} nested" if nested else targetTriple.clone(), names: names, wanted: wanted)
 end 'expectLinuxSignalWalk'
+
+// A Linux handler entered on the signal stack returns into the first byte of the restorer. The interrupted
+// frame pointer is deliberately outside the handler's record chain.
+function expectHandlerWalk(arch ast.TargetArch, handler String, room mxdbg.MxdbgIndex, at Count, depth Count, helper bool)
+	let x64 = arch == ast.TargetArch.x64
+	let triple = "x64-linux" if x64 else "arm64-linux"
+	let prologue = x64FramedPrologue if x64 else arm64FramedPrologue
+	let code = ImageCode.of(walkSidecar(triple, prologue: prologue, handler: handler, room: room), text: walkText(arch))
+	var words = walkWords(0, slot: walkTsdSlot(), entryFp: 0)
+	placeLinuxSigframe(words, arch: arch, frame: walkOuterSignalFrame, pc: plus(walkWaitStart, by: 8), sp: walkWaitFp, fp: walkWaitFp, link: walkMainReturn)
+	let slot = minus(walkOuterSignalFrame, by: wordBytes)
+	let record = minus(slot, by: wordBytes)
+	if x64 or at != 0 then placeWalkWord(words, address: slot, value: walkSigreturnStart)
+	var fp = walkWaitFp
+	if not x64 and at != 0 'saved'
+		fp = record
+		placeWalkWord(words, address: record, value: walkWaitFp)
+	end 'saved'
+	var sp = minus(slot if x64 else walkOuterSignalFrame, by: depth)
+	var pc = plus(walkHandlerStart, by: at)
+	if helper 'helper'
+		sp = minus(sp, by: walkX64RecordBytes if x64 else walkFrameBytes as Count)
+		placeWalkWord(words, address: sp, value: fp)
+		placeWalkWord(words, address: plus(sp, by: wordBytes), value: pc)
+		fp = sp
+		pc = plus(walkParkStart, by: 8)
+	end 'helper'
+	let seed = contextSeed(stoppedRegisters(arch, pc: pc, sp: sp, fp: fp, link: walkSigreturnStart if at == 0 else 0))
+	let names = walkedBy(code, memory: WordMemory.of(walkMemoryBase, words: words), seed: seed, base: Option.none)
+	let start = "runtime::park " if helper else ""
+	expectWalked("{triple} {handler} at {at}", names: names, wanted: "{start}{handler} rt.sigreturn runtime::wait main rt.entry")
+end 'expectHandlerWalk'
+
+test 'a signal handler at entry and below a helper keeps the interrupted frames'
+	let preempt = ir.rtSymbol(ir.Rt.rtPreemptHandler)
+	let interrupt = ir.rtSymbol(ir.Rt.rtInterruptHandler)
+	let body = 12 as Count
+	let record = frameRecordBytes as mxdbg.MxdbgIndex
+	expectHandlerWalk(ast.TargetArch.arm64, handler: preempt, room: record, at: 0, depth: 0, helper: false)
+	expectHandlerWalk(ast.TargetArch.arm64, handler: preempt, room: record, at: body, depth: frameRecordBytes, helper: true)
+	expectHandlerWalk(ast.TargetArch.arm64, handler: interrupt, room: record, at: body, depth: walkFrameBytes as Count, helper: false)
+	expectHandlerWalk(ast.TargetArch.arm64, handler: interrupt, room: record, at: body, depth: walkFrameBytes as Count, helper: true)
+	expectHandlerWalk(ast.TargetArch.x64, handler: preempt, room: 0, at: 0, depth: 0, helper: false)
+	expectHandlerWalk(ast.TargetArch.x64, handler: preempt, room: 0, at: body, depth: 0, helper: true)
+	expectHandlerWalk(ast.TargetArch.x64, handler: ir.rtSymbol(ir.Rt.rtDumpHandler), room: 0, at: body, depth: 0, helper: true)
+	expectHandlerWalk(ast.TargetArch.x64, handler: ir.faultSymbol, room: walkFrameBytes, at: body, depth: walkFrameBytes as Count, helper: true)
+	expectHandlerWalk(ast.TargetArch.x64, handler: ir.faultSymbol, room: walkFrameBytes, at: body, depth: walkFrameBytes as Count, helper: false)
+	let word = wordBytes as mxdbg.MxdbgIndex
+	expectHandlerWalk(ast.TargetArch.x64, handler: interrupt, room: word, at: 0, depth: 0, helper: false)
+	expectHandlerWalk(ast.TargetArch.x64, handler: interrupt, room: word, at: body, depth: wordBytes, helper: false)
+	expectHandlerWalk(ast.TargetArch.x64, handler: interrupt, room: word, at: walkHandlerPop, depth: wordBytes, helper: false)
+	expectHandlerWalk(ast.TargetArch.x64, handler: interrupt, room: word, at: walkHandlerRet, depth: 0, helper: false)
+end 'a signal handler at entry and below a helper keeps the interrupted frames'
 
 test 'a walk goes on from a Linux handler through rt.sigreturn, which its return lands on the first instruction of, at the registers of the signal frame at its stack pointer'
 	expectLinuxSignalWalk("x64-linux", arch: ast.TargetArch.x64, nested: false)
