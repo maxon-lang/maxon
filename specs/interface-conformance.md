@@ -361,7 +361,7 @@ end 'main'
 ```
 ```maxoncstderr
 error E3016: beta/specs/interface-conformance/error.an-interface-requirement-over-another-files-same-instance-alias-is-not-met.maxon:14:13: Partial interface implementation: type 'Store' has 1 method(s) with wrong signature:
-  - put(b Bag) returns Integer (expected put(b Bag) returns Integer)
+  - put(b beta.Bag) returns Integer (expected put(b alpha.Bag) returns Integer)
 ```
 
 <!-- test: error.an-impl-over-another-files-same-named-alias-of-another-range-does-not-conform -->
@@ -402,7 +402,7 @@ end 'main'
 ```
 ```maxoncstderr
 error E3016: b/specs/interface-conformance/error.an-impl-over-another-files-same-named-alias-of-another-range-does-not-conform.maxon:14:13: Partial interface implementation: type 'Judge' has 1 method(s) with wrong signature:
-  - rate(s Score) returns Integer (expected rate(s Score) returns Integer)
+  - rate(s b.Score) returns Integer (expected rate(s a.Score) returns Integer)
 ```
 
 <!-- test: error.a-conformance-mismatch-over-a-contested-byte-array-names-it-in-source-form -->
