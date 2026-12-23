@@ -1,0 +1,371 @@
+// Compiler diagnostics compare by distinct codes. An executable compares by both streams and termination, including signals.
+let failureKey = "failed"
+
+let acceptedKey = "accept"
+
+let runKey = "run"
+
+let spellingKey = "refused"
+
+let errorPrefix = "error "
+
+let diagnosticWidth = 5 as Count
+
+let colon = 58 as Byte
+
+let maxExitCode = 255 as ExitInt
+
+export type Outcome
+	var key as String
+	var detail as String
+	var ordinaryExit as bool
+	var releaseStamp as Option with String
+
+	static function make(consumes key String, consumes detail String, ordinaryExit bool = false) returns Outcome
+		return Outcome{key: key, detail: detail, ordinaryExit: ordinaryExit, releaseStamp: Option.none}
+	end 'make'
+
+	function fits(pattern String) returns bool
+		return key == pattern or (ordinaryExit and pattern == runKey)
+	end 'fits'
+
+	function shows(evidence String) returns bool
+		return (key == failureKey or key.startsWith("E")) and detail.contains(evidence)
+	end 'shows'
+end 'Outcome'
+
+export function accepted() returns Outcome
+	return Outcome.make(acceptedKey.clone(), detail: "")
+end 'accepted'
+
+export function failed(reason String) returns Outcome
+	return Outcome.make(failureKey.clone(), detail: reason.clone())
+end 'failed'
+
+function diagnostic(code String) returns bool
+	if code.byteLength() != diagnosticWidth then return false
+	let digits = try code.cutPrefix("E") otherwise return false
+	for b in digits.toByteArray() 'digits'
+		if b < 48 as Byte or b > 57 as Byte then return false
+	end 'digits'
+	return true
+end 'diagnostic'
+
+function refusal(output String) returns Outcome
+	var codes = StringArray.create(0)
+	for line in output.lines() 'lines'
+		if line.startsWith("panic") then return failed(output)
+		let after = try line.cutPrefix(errorPrefix) otherwise continue 'lines'
+		if after.byteLength() <= diagnosticWidth or after.byteAt(diagnosticWidth) != colon then continue 'lines'
+		let code = after.sliceBytes(0, endPos: diagnosticWidth)
+		if diagnostic(code) and not codes.contains(code) then codes.push(code.clone())
+	end 'lines'
+	if codes.count() == 0 then return failed(output)
+	codes.sort()
+	return Outcome.make(codes.joined(separator: ","), detail: output.clone())
+end 'refusal'
+
+export function refused(build sys.Ran) returns Outcome
+	if not build.exitedWith(1) then return failed("{build.ending}: {build.output}")
+	return refusal(build.output)
+end 'refused'
+
+// A rebuild changes the build ID and every return address. For a known panic keep the
+// message, thread and frame count in the stamp. Equality still compares the full trace.
+function traceForStamp(stderr String) returns String
+	let lines = stderr.split("\n")
+	if lines.count() != 4 or lines.get(3) != "" or not lines.get(0).startsWith("panic") then return stderr.clone()
+	let build = try lines.get(1).cutPrefix("stack trace, build ") otherwise return stderr.clone()
+	if build.byteLength() != addressWidth then return stderr.clone()
+	let bytes = try Hex.decode(build) otherwise return stderr.clone()
+	if Hex.encode(bytes) != build then return stderr.clone()
+	let frames = try lines.get(2).cutPrefix("main thread: ") otherwise return stderr.clone()
+	let addresses = frames.split(" ")
+	for word in addresses 'words'
+		let digits = try word.cutPrefix("0x") otherwise return stderr.clone()
+		if digits.isEmpty() or digits.byteLength() > addressWidth then return stderr.clone()
+		for b in digits.toByteArray() 'digits'
+			if not "0123456789abcdef".toByteArray().contains(b) then return stderr.clone()
+		end 'digits'
+	end 'words'
+	return "{lines.get(0)}\nstack trace, build <id>\nmain thread: {addresses.count()} frames\n"
+end 'traceForStamp'
+
+function execution(status TerminationStatus, stdout String, stderr String) returns Outcome
+	let ending = match status 'termination'
+		exited(code) gives "{code}"
+		signalled(signal) gives "signal-{signal}"
+	end 'termination'
+	let ordinary = match status 'termination'
+		exited(code) gives code <= maxExitCode and stderr == ""
+		signalled gives false
+	end 'termination'
+	// Frame the streams even if one contains a zero byte. Only the table uses the stamp. Equality compares the complete text.
+	let framed = "{stdout.byteLength()}:{stdout}{stderr}"
+	let keyText = "{stdout.byteLength()}:{stdout}{traceForStamp(stderr)}" if ending == "2" else framed.clone()
+	var result = Outcome.make("{runKey}:{ending}:{stamp.stampID(keyText)}", detail: framed, ordinaryExit: ordinary)
+	if ending == "1" then result.releaseStamp = panicStamp(stdout, stderr: stderr)
+	return result
+end 'execution'
+
+export function executed(result sys.Ran, scratch String) returns Outcome
+	let stderr = try result.output.cutPrefix(result.standardOutput) otherwise panic("a captured run must start with stdout")
+	return execution(result.status, stdout: result.standardOutput.replace(scratch, with: "$"), stderr: stderr.replace(scratch, with: "$"))
+end 'executed'
+
+let header = "release\tprogram\tearlier\ttoday\tevidence\treason"
+
+let columnCount = 6
+
+let noEvidence = "-"
+
+let prefixMarker = "*"
+
+let deltaPrefix = "delta:"
+
+let emptyDelta = "delta:-"
+
+// A pair of delta: columns is the exact sorted code set exclusive to each side. It can never match a new refusal or
+// a wholly different set of errors, since the two compilers must also agree on at least one code.
+function delta(codes StringArray, other StringArray) returns Option with String
+	var exclusive = StringArray.create(0)
+	for code in codes 'codes'
+		if not other.contains(code) then exclusive.push(code.clone())
+	end 'codes'
+	if exclusive.count() == codes.count() then return Option.none
+	if exclusive.count() == 0 then return Option.some(emptyDelta.clone())
+	return Option.some("{deltaPrefix}{exclusive.joined(separator: ",")}")
+end 'delta'
+
+let nilPanic = "panic: nil pointer or invalid memory access at rip=0x"
+
+let addressWidth = 16
+
+// 0.6.0 could print a lent address as an integer or a subnormal float and then exhaust memory.
+// Only its old panic stamp ignores long runs of digits. The other text, short values, panic,
+// exit and today's entire output still have to match the reviewed pair for this program.
+let exhausted = "panic at pages.maxon:582: out of memory: the system commits no more pages\n"
+
+let addressDigits = 10
+
+function withoutAddresses(text String) returns String
+	var pieces = StringArray.create(0)
+	var first = 0 as Count
+	var pos = 0 as Count
+	while pos < text.byteLength() 'scan'
+		let start = pos
+		while pos < text.byteLength() 'digits'
+			let b = text.byteAt(pos)
+			if b < 48 as Byte or b > 57 as Byte then break 'digits'
+			pos = pos + 1
+		end 'digits'
+		if pos >= start and pos - start >= addressDigits 'address'
+			pieces.push(text.sliceBytes(first, endPos: start).clone())
+			pieces.push("<address>")
+			first = pos
+		end 'address'
+		if pos < text.byteLength() then pos = pos + 1
+	end 'scan'
+	pieces.push(text.sliceBytes(first, endPos: text.byteLength()).clone())
+	return pieces.joined(separator: "")
+end 'withoutAddresses'
+
+// An address chosen by the loader cannot identify an execution across runs. Keep the native output for equality and
+// mask the instruction address only in a release stamp for this one panic with nothing else on stderr.
+function panicStamp(stdout String, stderr String) returns Option with String
+	if stderr == exhausted 'addresses'
+		let text = withoutAddresses(stdout)
+		let framed = "{text.byteLength()}:{text}{stderr}"
+		return Option.some("run:1:{stamp.stampID(framed)}")
+	end 'addresses'
+	let rest = try stderr.cutPrefix(nilPanic) otherwise return Option.none
+	let address = try rest.cutSuffix("\n") otherwise return Option.none
+	if address.byteLength() != addressWidth then return Option.none
+	let bytes = try Hex.decode(address) otherwise return Option.none
+	if Hex.encode(bytes) != address then return Option.none
+	let masked = "{stdout.byteLength()}:{stdout}{nilPanic}<address>\n"
+	return Option.some("run:1:{stamp.stampID(masked)}")
+end 'panicStamp'
+
+function releaseKey(version String, old Outcome) returns String
+	if version == "0.6.0" and old.releaseStamp.isSome() then return old.releaseStamp.clone().unwrap()
+	return old.key.clone()
+end 'releaseKey'
+
+// The old parser cannot get past this spelling to the rule that refuses the program today.
+function spellingOnly(version String, earlier String, evidence String) returns bool
+	if version != "0.6.0" then return false
+	if earlier == "E2010" then return evidence == "got 'mutates'"
+	return earlier == "E2001" and (evidence == "a line breaks inside parentheses" or evidence == "a blank line holds tabs")
+end 'spellingOnly'
+
+type Row
+	var version as String
+	var program as String
+	var earlier as String
+	var today as String
+	var evidence as String
+	var line as String
+
+	function matches(releaseName String, name String, old Outcome, oldKey String, current Outcome) returns bool
+		if version != releaseName then return false
+		let prefix = try program.cutSuffix(prefixMarker) otherwise program
+		if program != name and (prefix == program or not name.startsWith(prefix)) then return false
+		if today == spellingKey then return old.key == earlier and old.shows(evidence) and current.key.startsWith("E")
+		if earlier.startsWith(deltaPrefix) 'deltas'
+			if not old.key.startsWith("E") or not current.key.startsWith("E") then return false
+			let left = old.key.split(",")
+			let right = current.key.split(",")
+			let removed = delta(left, other: right)
+			if not removed.isSome() or removed.unwrap() != earlier then return false
+			if delta(right, other: left).unwrap() != today then return false
+		end 'deltas' else if (oldKey != earlier and not old.fits(earlier)) or not current.fits(today) 'mismatch'
+			return false
+		end 'mismatch'
+		return evidence == noEvidence or old.shows(evidence) or (earlier != failureKey and current.shows(evidence))
+	end 'matches'
+
+	static function readRow(line String) returns Row throws sys.Failure
+		let cells = line.split("\t")
+		if cells.count() != columnCount then throw sys.fail("expected the columns {header}")
+		for field in cells 'fields'
+			if field.trim() == "" then throw sys.fail("empty field in {line}")
+		end 'fields'
+		let version = cells.get(0)
+		let program = cells.get(1)
+		let earlier = cells.get(2)
+		let today = cells.get(3)
+		let evidence = cells.get(4)
+		let reason = cells.get(5)
+		if not release(version) or not explained(reason, version: version) 'unexplained'
+			throw sys.fail("name the release and cite a release entry, #issue or fault of {version}")
+		end 'unexplained'
+		if today == spellingKey 'spelling'
+			if not spellingOnly(version, earlier: earlier, evidence: evidence) 'unsupported'
+				throw sys.fail("refused requires a 0.6.0 spelling diagnostic and its exact evidence")
+			end 'unsupported'
+		end 'spelling' else if not validKey(earlier) or not validKey(today) or today == failureKey or earlier == today 'unpaired'
+			throw sys.fail("invalid outcomes {earlier} and {today}")
+		end 'unpaired'
+		if earlier.startsWith(deltaPrefix) or today.startsWith(deltaPrefix) 'deltas'
+			if not earlier.startsWith(deltaPrefix) or not today.startsWith(deltaPrefix) or evidence == noEvidence 'bad'
+				throw sys.fail("delta: columns require both changes of codes and diagnostic evidence")
+			end 'bad'
+			let additions = (try today.cutPrefix(deltaPrefix) otherwise panic("missing delta prefix")).split(",")
+			for code in (try earlier.cutPrefix(deltaPrefix) otherwise panic("missing delta prefix")).split(",") 'codes'
+				if additions.contains(code) then throw sys.fail("a code cannot be added and removed together")
+			end 'codes'
+		end 'deltas'
+		let prefix = program.endsWith(prefixMarker)
+		if program == prefixMarker or ((prefix or earlier == failureKey) and evidence == noEvidence) 'unbound'
+			throw sys.fail("a release failure or program prefix requires specific diagnostic evidence")
+		end 'unbound'
+		if earlier.startsWith(runKey) and today.startsWith(runKey) and (prefix or earlier == runKey or today == runKey) 'output'
+			throw sys.fail("a difference between executions requires a program name and both exact outcomes")
+		end 'output'
+		return Row{version: version.clone(), program: program.clone(), earlier: earlier.clone(), today: today.clone(), evidence: evidence.clone(), line: line.clone()}
+	end 'readRow'
+end 'Row'
+
+typealias Rows = Array with Row
+
+typealias Marks = Array with bool
+
+export type Table
+	var entries as Rows
+	var used as Marks
+	var matches as Count
+	var spellings as Count
+
+	static function make(consumes entries Rows, consumes used Marks) returns Table
+		return Table{entries: entries, used: used, matches: 0, spellings: 0}
+	end 'make'
+
+	export function matched() returns Count
+		return matches
+	end 'matched'
+
+	export function spelling() returns Count
+		return spellings
+	end 'spelling'
+
+	export function unused() returns StringArray
+		var left = StringArray.create(0)
+		for (i, row) in entries.enumerated() 'rows'
+			let seen = try used.get(i as Count) otherwise panic("a comparison without its mark")
+			if not seen then left.push(row.line.clone())
+		end 'rows'
+		return left
+	end 'unused'
+
+	export function difference(mutates self, version String, name String, earlier Outcome, today Outcome) returns Option with String
+		let oldKey = releaseKey(version, old: earlier)
+		if today.key != failureKey 'comparable'
+			if earlier.key == today.key and (not today.key.startsWith("run:") or earlier.detail == today.detail) then return Option.none
+			for (i, row) in entries.enumerated() 'rows'
+				if row.matches(version, name: name, old: earlier, oldKey: oldKey, current: today) 'known'
+					_ = try used.set(i as Count, value: true) otherwise panic("a comparison without its mark")
+					matches = try matches + 1 otherwise panic("too many comparisons")
+					if row.today == spellingKey then spellings = try spellings + 1 otherwise panic("too many spellings")
+					return Option.none
+				end 'known'
+			end 'rows'
+		end 'comparable'
+		return Option.some("{name}: {version} {oldKey}, today {today.key}\n{version}: {earlier.detail}\ntoday: {today.detail}")
+	end 'difference'
+end 'Table'
+
+function release(text String) returns bool
+	let tag = try compilers.releaseTag(text) otherwise return false
+	return tag == "v{text}"
+end 'release'
+
+function explained(reason String, version String) returns bool
+	let fault = "fault of {version}"
+	if reason == fault or reason.startsWith("{fault} ") then return true
+	let words = reason.trim().split(" ")
+	let first = try words.get(0) otherwise return false
+	if first == "Unreleased" or release(first) then return words.count() > 1
+	let issue = try first.cutPrefix("#") otherwise return false
+	let number = try Count.fromString(issue) otherwise return false
+	return number > 0 and "{number}" == issue
+end 'explained'
+
+function validKey(key String) returns bool
+	if key == acceptedKey or key == failureKey or key == runKey then return true
+	if key.startsWith("run:") 'execution'
+		let parts = key.split(":")
+		if parts.count() != 3 or parts.get(2).byteLength() != stamp.stampID("").byteLength() then return false
+		let ending = parts.get(1)
+		let digits = try ending.cutPrefix("signal-") otherwise ending
+		let number = try ExitInt.fromString(digits) otherwise return false
+		let hash = try Hex.decode(parts.get(2)) otherwise return false
+		return "{number}" == digits and Hex.encode(hash) == parts.get(2)
+	end 'execution'
+	if key == emptyDelta then return true
+	let list = try key.cutPrefix(deltaPrefix) otherwise key
+	var codes = StringArray.create(0)
+	for code in list.split(",") 'codes'
+		if not diagnostic(code) or codes.contains(code) then return false
+		codes.push(code.clone())
+	end 'codes'
+	codes.sort()
+	return codes.count() > 0 and codes.joined(separator: ",") == list
+end 'validKey'
+
+export function readTable(text String) returns Table throws sys.Failure
+	let lines = text.lines()
+	if lines.count() == 0 or lines.get(0) != header then throw sys.fail("expected the header {header}")
+	var entries = Rows.create(0)
+	var used = Marks.create(0)
+	for (i, line) in lines.enumerated() 'lines'
+		if i == 0 or line == "" then continue 'lines'
+		let row = try Row.readRow(line) otherwise (e) 'invalid'
+			let number = try i + 1 otherwise panic("too many comparison rows")
+			throw sys.fail("comparison row {number}: {e.text()}")
+		end 'invalid'
+		entries.push(row)
+		used.push(false)
+	end 'lines'
+	return Table.make(entries, used: used)
+end 'readTable'

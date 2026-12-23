@@ -1,0 +1,127 @@
+let exampleRoot = "examples"
+
+let libraryRoot = "tests/library"
+
+let errorsRoot = "tests/errors"
+
+let specsRoot = "specs"
+
+let docsRoot = "docs"
+
+let shortRun = "8"
+
+function needsFixture(body String) returns bool
+	let key = Markdown.commentKey(body)
+	let value = match consumes Markdown.commentValue(body) 'value'
+		some(v) gives v
+		none gives ""
+	end 'value'
+	if key == "unsupported-targets" then return value.contains(hosts.target())
+	if key == "native-only" 'native'
+		return value.startsWith("foreignProgram") or value.startsWith("debugger") or value.startsWith("crossProcessWait")
+	end 'native'
+	return ["manual", "skip", "runs", "args", "network", "host", "procs", "preempt", "schedule", "env", "stdin", "tier", "logtrace", "asynctrace", "bootstrap", "expect-left-running", "expect-deadlock", "deadline-ms", "memory-limit", "expect-free", "expect-scheduler"].contains(key)
+end 'needsFixture'
+
+function spec(path String, text String, doc MarkdownDocument, item SpecCase) returns Option with Program
+	for note in item.comments 'comments'
+		if needsFixture(note.comment.body) then return Option.none
+	end 'comments'
+	var files = Sources.create(0)
+	var run = true
+	for i in item.firstBlock upto item.untilBlock 'blocks'
+		let block = try doc.blocks.get(i) otherwise panic("a spec case lies outside its document")
+		if block.tag == Markdown.maxonFenceTag() 'source'
+			if files.count() != 0 then return Option.none
+			let sources = project(text.sliceBytes(block.begin, endPos: block.until))
+			if not sources.isSome() then return Option.none
+			files = sources.unwrap()
+		end 'source' else if block.tag == "maxoncstderr" or block.tag == "maxoncstderr:{hosts.target()}" 'errors'
+			run = false
+		end 'errors'
+	end 'blocks'
+	if files.count() == 0 then return Option.none
+	let marker = item.marker.comment.caseName()
+	if not marker.isSome() then return Option.none
+	let title = marker.unwrap()
+	return Option.some(Program.make("{path}:{title}", files: files, run: run, args: StringArray.create(0)))
+end 'spec'
+
+function corpus(root String, path String, group String) returns Option with Program throws sys.Failure
+	let source = try sys.readText(sys.inRoot(root, path: path))
+	var files = single(source.clone())
+	var run = true
+	for line in source.lines() 'lines'
+		let body = try line.trim().cutPrefix("// ").clone() otherwise continue 'lines'
+		if needsFixture(body) then return Option.none
+		let key = Markdown.commentKey(body)
+		if key == "expect-error" then run = false
+		if key == "with" 'additional'
+			let held = Markdown.commentValue(body)
+			if not held.isSome() then return Option.none
+			let support = held.unwrap()
+			if not safePart(support) or support == "main" then return Option.none
+			let name = "{support}{sourceSuffix}"
+			let extra = try sys.readText(sys.inRoot(root, path: "tests/support/{name}"))
+			files.push(Source.make(name, text: extra))
+		end 'additional'
+	end 'lines'
+	if group == errorsRoot and run then return Option.none
+	return Option.some(Program.make(path.clone(), files: files, run: run, args: StringArray.create(0)))
+end 'corpus'
+
+function examples(root String, mutates pool Pool) throws sys.Failure
+	for name in try sys.sortedNames(sys.inRoot(root, path: exampleRoot)) 'names'
+		let path = "{exampleRoot}/{name}"
+		var files = Sources.create(0)
+		if name.endsWith(sourceSuffix) 'single'
+			files = single(try sys.readText(sys.inRoot(root, path: path)))
+		end 'single' else if File.exists(try sys.pathOf(sys.inRoot(root, path: "{path}/{entryName}"))) 'folder'
+			for native in try sys.filesBelowRoot(root, dir: path) 'project'
+				let part = native.replace("\\", with: "/")
+				if not part.endsWith(sourceSuffix) then continue 'project'
+				let relative = try part.cutPrefix("{path}/").clone() otherwise panic("{part} lies outside {path}")
+				if not safeName(relative) then throw sys.fail("cannot stage example file {part}")
+				files.push(Source.make(relative, text: try sys.readText(sys.inRoot(root, path: part))))
+			end 'project'
+		end 'folder' else 'other'
+			continue 'names'
+		end 'other'
+		var args = StringArray.create(0)
+		if ["fannkuch-redux.maxon", "nbody.maxon", "binary-trees.maxon", "spectral-norm.maxon"].contains(name) then args.push(shortRun)
+		pool.add(Option.some(Program.make(path, files: files, run: true, args: args)))
+	end 'names'
+end 'examples'
+
+function collect(root String, mutates pool Pool) throws sys.Failure
+	let group = pool.group.clone()
+	if group == exampleRoot 'examples'
+		try examples(root, pool: pool)
+		return
+	end 'examples'
+	if group == docsRoot 'docs'
+		let found = try suites.documentSamples(root, documents: suites.Documents.every)
+		pool.excluded = found.marked
+		for block in found.samples 'samples'
+			if block.isTest() 'test'
+				pool.add(Option.none)
+			end 'test' else 'program'
+				pool.add(Option.some(Program.make(block.name(), files: single(normalized(block.program())), run: true, args: StringArray.create(0))))
+			end 'program'
+		end 'samples'
+		return
+	end 'docs'
+	for native in try sys.filesBelowRoot(root, dir: group) 'files'
+		let path = native.replace("\\", with: "/")
+		if group == specsRoot 'specs'
+			if not path.endsWith(".md") then continue 'files'
+			let text = try sys.readText(sys.inRoot(root, path: path))
+			let doc = MarkdownDocument.scan(text)
+			for item in doc.cases 'cases'
+				pool.add(spec(path, text: text, doc: doc, item: item))
+			end 'cases'
+		end 'specs' else if path.endsWith(sourceSuffix) 'corpus'
+			pool.add(try corpus(root, path: path, group: group))
+		end 'corpus'
+	end 'files'
+end 'collect'

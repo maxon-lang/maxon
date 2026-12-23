@@ -1,0 +1,46 @@
+test 'a spec project keeps its case and exactly one terminal newline in each file'
+	let text = "## Tests\n<!-- test: nested -->\n```maxon\n// --- file: main.maxon\nlet x = 1\n\n// --- file: lib/Thing.maxon\nlet y = 2\n```\n```maxoncstderr\nerror E1000\n```\n"
+	let doc = MarkdownDocument.scan(text)
+	if doc.cases.count() != 1 then panic("one spec case expected")
+	let p = spec("sample.md", text: text, doc: doc, item: doc.cases.get(0)).unwrap()
+	if p.run or p.name != "sample.md:nested" or p.files.count() != 2 then panic("wrong diagnostic project")
+	if p.files.get(0).text != "let x = 1\n" or p.files.get(1).text != "let y = 2\n" then panic("incorrect terminal newline")
+	if p.files.get(1).name != "lib/Thing.maxon" then panic("project lost case")
+end 'a spec project keeps its case and exactly one terminal newline in each file'
+
+test 'a plain build takes no foreign fixture, colliding or unsafe path'
+	for name in ["../x.maxon", "a/b/../../c.maxon", "a//b.maxon", "/x.maxon", "c:/x.maxon", "a\\x.maxon", "b/Nul.maxon", "lpt1/a.maxon", "x.maxtest"] 'paths'
+		if safeName(name) then panic("took {name}")
+	end 'paths'
+	if project("// --- file: A.maxon\n// --- file: a.maxon\n").isSome() then panic("took colliding names")
+	if project("// --- runtime-file: foo.maxon\n").isSome() then panic("accepted a runtime fixture")
+	if project("let a = 1").unwrap().count() != 1 then panic("lost single source")
+	if not needsFixture("env: A=B") or not needsFixture("network: true") then panic("lost a fixture directive")
+	if not usesHost("// sample\nlet x = File.readText(path)", benchmark: false) then panic("took a file reader")
+end 'a plain build takes no foreign fixture, colliding or unsafe path'
+
+test 'topic sampling is stable across enumeration order and includes the other programs'
+	var a = Pool.make("tests/run", seen: Names.create())
+	var b = Pool.make("tests/run", seen: Names.create())
+	let names = ["enum-nested-backing", "other", "format", "lazy", "tuple", "extra"]
+	for i in 0 upto names.count() 'candidates'
+		let j = names.count() - i - 1
+		a.add(candidateNamed(names.get(i)))
+		b.add(candidateNamed(names.get(j)))
+	end 'candidates'
+	a.add(candidateNamed("extra"))
+	if a.duplicate != 1 then panic("a duplicate was counted as another input")
+	var first = Programs.create(0)
+	var second = Programs.create(0)
+	let n = pick(a.eligible, limit: 4, selected: first)
+	if n != 4 or pick(b.eligible, limit: 4, selected: second) != n then panic("wrong sample size")
+	if first.count() != 4 or second.count() != 4 then panic("wrong sample length")
+	for i in 0 upto first.count() 'same'
+		if first.get(i).name != second.get(i).name then panic("sample depends on enumeration order")
+	end 'same'
+	if not topic(first.get(0).name).isSome() or not topic(first.get(1).name).isSome() then panic("no topic sample")
+end 'topic sampling is stable across enumeration order and includes the other programs'
+
+function candidateNamed(name String) returns Option with Program
+	return Option.some(Program.make(name.clone(), files: single("// {name}\nfunction main() returns ExitCode\n\treturn 0\nend 'main'\n"), run: true, args: StringArray.create(0)))
+end 'candidateNamed'

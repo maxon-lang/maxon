@@ -1,0 +1,36 @@
+test 'a release argument names one published version'
+	for version in ["0.6.0", "v0.6.0"] 'accepted'
+		let tag = try releaseTag(version) otherwise panic("refused {version}")
+		if tag != "v0.6.0" then panic("{version} selected {tag}")
+	end 'accepted'
+	for version in ["", "v", "0.6", "0.6.", ".6.0", "0.6.0.1", "0.06.0", "v0.6.0/../v0.7.0", "v0.6.0\\x", "--output=x", "seed-1", "v-1.0.1"] 'refused'
+		let tag = try releaseTag(version) otherwise continue 'refused'
+		panic("{version} reached the release fetch as {tag}")
+	end 'refused'
+end 'a release argument names one published version'
+
+test 'each comparison compiler stays beside its library after another is fetched'
+	let root = try sys.temporaryDirectory("compare-release-") otherwise panic("no temporary directory")
+	let target = hosts.target()
+	for tag in ["v0.6.0", "v0.7.0"] 'stage'
+		let directory = FilePath.joinedSpelling(hosts.releaseDirectory, name: tag)
+		let path = try hosts.stagedCompilerIn(directory, target: target, release: tag) otherwise panic("no staging for {target}")
+		let compiler = try sys.absolute(root, path: path) otherwise panic("no absolute path for {path}")
+		_ = try seedWithRecord(compiler, record: "{tag} {target}\n") otherwise panic("no record for {compiler}")
+		let staging = try sys.directoryOf(compiler) otherwise panic("no directory for {compiler}")
+		for part in ["runtime", "stdlib"] 'parts'
+			try sys.makeDirectories(FilePath.joinedSpelling(staging, name: part)) otherwise panic("no {part} in {staging}")
+		end 'parts'
+	end 'stage'
+	for version in ["0.6.0", "0.7.0", "0.6.0"] 'releases'
+		let release = try publishedRelease(root, version: version) otherwise (error) 'failed'
+			sys.removeTree(root)
+			panic("{error.text()}")
+		end 'failed'
+		let staging = try sys.directoryOf(release.compiler) otherwise panic("no staging of {version}")
+		let slot = try sys.directoryOf(staging) otherwise panic("no slot for {staging}")
+		let name = try sys.baseName(slot) otherwise panic("no name for {slot}")
+		if name != "v{version}" or name != release.tag then panic("{release.compiler} is outside the slot for {version}")
+	end 'releases'
+	sys.removeTree(root)
+end 'each comparison compiler stays beside its library after another is fetched'

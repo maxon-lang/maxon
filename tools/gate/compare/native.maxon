@@ -1,0 +1,105 @@
+// Each compiler builds the same bytes with its own library. A separate working directory per build
+// keeps a build record, output or side effect of one program from becoming another program's input.
+type Compiler
+	var version as String
+	var path as String
+	var flags as StringArray
+
+	static function probe(root String, version String, path String) returns Compiler throws sys.Failure
+		let help = try sys.capture(root, env: sys.noEnvironment(), name: path, args: ["help", "build"])
+		var flags = StringArray.create(0)
+		for flag in ["--hash-env", "--no-debug-info"] 'options'
+			if help.split(flag).count() > 1 then flags.push(flag.clone())
+		end 'options'
+		return Compiler{version: version.clone(), path: path.clone(), flags: flags}
+	end 'probe'
+end 'Compiler'
+
+typealias Compilers = Array with Compiler
+
+typealias Results = Array with outcomes.Outcome
+
+let buildLimit = 30000 as WaitDeadlineMs
+
+let runLimit = 5000 as WaitDeadlineMs
+
+// A timeout of an old compiler can itself be the difference. An inability to start it is a failed command.
+function timedOut(error sys.Failure, stage String) returns outcomes.Outcome throws sys.Failure
+	match error 'why'
+		overran then return outcomes.failed("{stage} timeout")
+		failed or
+		unstarted then throw error.clone()
+	end 'why'
+end 'timedOut'
+
+function environment() returns EnvMap
+	var env = EnvMap.create()
+	env.upsert("MAXON_MAX_PROCS", value: "1")
+	env.upsert("MAXON_HASH_SEED", value: "0000000000000614")
+	return env
+end 'environment'
+
+function buildAndRun(program inputs.Program, compiler Compiler, dir String) returns outcomes.Outcome throws sys.Failure
+	let source = FilePath.joinedSpelling(dir, name: "src")
+	for file in program.files 'sources'
+		if not inputs.safeName(file.name) then throw sys.fail("unsafe name in {program.name}: {file.name}")
+		let path = FilePath.joinedSpelling(source, name: file.name)
+		try sys.makeDirectories(try sys.directoryOf(path))
+		try sys.writeText(path, text: file.text)
+	end 'sources'
+	let target = FilePath.joinedSpelling(dir, name: "compiled{hosts.executableSuffix()}")
+	var args = ["build", source.clone(), "--output={target}"]
+	for flag in compiler.flags 'flags'
+		args.push(flag.clone())
+	end 'flags'
+	let env = environment()
+	let build = try sys.ranWithin(dir, env: env, name: compiler.path, args: args, deadline: buildLimit) otherwise (error) 'noBuild'
+		return try timedOut(error, stage: "build")
+	end 'noBuild'
+	if not build.succeeded then return outcomes.refused(build)
+	if not program.run then return outcomes.accepted()
+	let result = try sys.ranWithin(dir, env: env, name: target, args: program.args, deadline: runLimit) otherwise (error) 'noRun'
+		return try timedOut(error, stage: "run")
+	end 'noRun'
+	return outcomes.executed(result, scratch: dir)
+end 'buildAndRun'
+
+type Trial implements sys.DirectoryWork
+	var program as inputs.Program
+	var compilers as Compilers
+	var results as Results
+
+	static function make(consumes program inputs.Program, consumes tools Compilers) returns Trial
+		return Trial{program: program, compilers: tools, results: Results.create(0)}
+	end 'make'
+
+	function runIn(mutates self, root String) throws sys.Failure
+		for compiler in compilers 'compilers'
+			let dir = FilePath.joinedSpelling(root, name: compiler.version)
+			results.push(try buildAndRun(program, compiler: compiler, dir: dir))
+		end 'compilers'
+	end 'runIn'
+end 'Trial'
+
+// Keep one primary program per generator and seed. The twin after the marker is a separate project.
+function primary(text String, lane String) returns inputs.Sources throws sys.Failure
+	var source = text.replace("\r\n", with: "\n")
+	if lane == "modules" or lane == "splits" 'twin'
+		let marker = "// the one-module twin" if lane == "modules" else "// one module, declared in reverse"
+		let parts = source.split("\n{marker}\n")
+		if parts.count() != 2 then throw sys.fail("no boundary between the two projects of {lane}")
+		source = "{parts.get(0)}\n"
+	end 'twin'
+	let files = inputs.project(source)
+	if not files.isSome() then throw sys.fail("cannot read the files of {lane}")
+	return files.unwrap()
+end 'primary'
+
+function generated(root String, compiler String, lane String, seed Count) returns inputs.Program throws sys.Failure
+	var flags = ["fuzz", "--dump", "--seed={seed}"]
+	if lane != "standard" then flags.push("--{lane}")
+	let dump = try sys.ranWithin(root, env: environment(), name: compiler, args: flags, deadline: buildLimit)
+	if not dump.succeeded then throw sys.fail("fuzz {lane} seed {seed}: {dump.ending} {dump.output}")
+	let files = try primary(dump.standardOutput, lane: lane)
+	return inputs.Program.make("{lane}-{seed}", files: files, run: true, args: StringArray.create(0))
+end 'generated'

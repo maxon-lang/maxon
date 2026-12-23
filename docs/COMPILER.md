@@ -358,6 +358,37 @@ a parallel loop, on every core, as the runner runs them (`maxon-bin/driver/fixru
 library checked once for its target, and the results are taken in in the order of the tests, so the files written and the lines printed
 are those of one test after another. `gate specs --record` records `specs/passed.txt` (see "Tests").
 
+### Comparing a release with the checkout
+
+Before a release, run `.\tools\gate.ps1 compare 0.6.0 0.7.0` on Windows (`./tools/gate.sh compare 0.6.0 0.7.0`
+on Linux or macOS). Give one or more published versions with archives for the host. This check runs separately from
+CI. Each release is fetched with its checksum into its own slot and builds against its own library.
+
+The command takes up to 150 distinct programs each from the specs, `tests/run`, `tests/library`, `tests/errors` and the
+documentation, plus the eligible examples. Half the sample targets language features such as constants, generics,
+pattern bindings and numeric ranges. The rest is chosen by a stable ordering with seed 614. The counts say how many
+fixtures could only be built and how many cases were unsuitable or duplicates. For each of the seven whole-program
+generators it also takes the first project of each `fuzz --dump` from seed 1 through 2000. To try just two seeds per
+generator, use `compare 0.7.0 --seeds=2 --sample=0`. Use `--seeds=0` to take just the checkout sample.
+
+Run this on a trusted checkout. The command runs native code. It builds the same files in separate temporary directories,
+sets `MAXON_HASH_SEED=0000000000000614` and uses `--hash-env` where available. It compares the sets of diagnostic codes
+on refusal, and the exit status and both output streams on execution. A build has 30 seconds and a program has five.
+The command prints new differences with the case or generator and seed and fails if it finds any. Reproduce a generated
+case with e.g. `maxon fuzz --modules --dump --seed=126`, taking the project before the one-module twin.
+
+Review the program before adding an entry to `tools/gate/compare/known.tsv`. Each row names the release, program,
+earlier and current outcomes, evidence and the reason (a release note entry, issue or fault of the named release).
+A final `*` matches a program prefix only with literal diagnostic evidence. Use sorted comma-separated codes, or
+`delta:` on both sides to name the exact codes unique to each refusal when the two share a code (`delta:-` for none).
+For two different executions keep both exact `run` keys printed for that program. These include a stamp of the output
+with the temporary path normalized. For a panic with a main thread trace, its stamp keeps the message and frame
+count across changes to build IDs and return addresses. For two 0.6.0 panics the old stamp also masks the instruction address or long
+decimal addresses printed before memory exhaustion. The current output is compared in full. The `refused` key
+counts an unsupported 0.6.0 spelling separately when both compilers refuse the source and the old parser identifies
+that spelling. A failure of today's compiler always needs investigation. Runs at the default
+counts or greater report unused rows so they can be removed.
+
 ### Tests
 
 `.\tools\gate.ps1 check` on Windows and `./tools/gate.sh check` on Linux and macOS are the gate, all `.\tools\gate.ps1 check`, whose step list

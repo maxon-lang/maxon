@@ -1,0 +1,169 @@
+// gate compare runs the same programs through the checkout's compiler and one or more published releases.
+let defaultSeeds = 2000 as Count
+
+let defaultSample = 150 as Count
+
+let seedFlag = "--seeds="
+
+let sampleFlag = "--sample="
+
+let knownPath = "tools/gate/compare/known.tsv"
+
+let workers = 8 as Count
+
+let shareAfter = 120000000000 as sys.Nanos
+
+function number(arg String, prefix String) returns Count throws sys.Failure
+	let value = try arg.cutPrefix(prefix) otherwise throw sys.fail("expected {prefix}N")
+	return try Count.fromString(value) otherwise throw sys.fail("expected {prefix}N, got {arg}")
+end 'number'
+
+type Options
+	var versions as StringArray
+	var seeds as Count
+	var sample as Count
+
+	static function parse(args StringArray) returns Options throws sys.Failure
+		var o = Options{versions: StringArray.create(0), seeds: defaultSeeds, sample: defaultSample}
+		for arg in args 'arguments'
+			if arg.startsWith(seedFlag) 'seeds'
+				o.seeds = try number(arg, prefix: seedFlag)
+				continue 'arguments'
+			end 'seeds'
+			if arg.startsWith(sampleFlag) 'sample'
+				o.sample = try number(arg, prefix: sampleFlag)
+				continue 'arguments'
+			end 'sample'
+			let tag = try compilers.releaseTag(arg)
+			let version = try tag.cutPrefix("v") otherwise throw sys.fail("expected a release tag, got {tag}")
+			if o.versions.contains(version) then throw sys.fail("duplicate release {version}")
+			o.versions.push(version.clone())
+		end 'arguments'
+		if o.versions.count() == 0 then throw sys.fail("compare needs at least one published version")
+		if o.seeds == 0 and o.sample == 0 then throw sys.fail("choose a sample or at least one seed")
+		return o
+	end 'parse'
+end 'Options'
+
+union Job
+	sample(program inputs.Program)
+	seed(lane String, number Count)
+
+	function materialize(consumes self, root String, compiler String) returns inputs.Program throws sys.Failure
+		match consumes self 'which'
+			sample(program) then return program
+			seed(lane, number) then return try generated(root, compiler: compiler, lane: lane, seed: number)
+		end 'which'
+	end 'materialize'
+end 'Job'
+
+union Report
+	failed(why String)
+	done(name String, results Results)
+end 'Report'
+
+function attempt(consumes job Job, consumes root String, consumes tools Compilers) returns Report
+	if tools.count() == 0 then return Report.failed("no compiler")
+	let program = try job.materialize(root, compiler: tools.get(0).path) otherwise (error) 'generation'
+		return Report.failed(error.text())
+	end 'generation'
+	var trial = Trial.make(program, tools: tools)
+	try sys.inScratch("compare", work: trial) otherwise (error) 'launch'
+		return Report.failed("{trial.program.name}: {error.text()}")
+	end 'launch'
+	return Report.done(trial.program.name, results: trial.results)
+end 'attempt'
+
+typealias Pending = Array with Promise with Report
+
+type Session
+	var root as String
+	var tools as Compilers
+	var known as outcomes.Table
+	var checked as Count
+	var novel as Count
+	var start as sys.Nanos
+	var pending as Pending
+
+	static function make(root String, consumes tools Compilers, consumes known outcomes.Table) returns Session
+		return Session{root: root.clone(), tools: tools, known: known, checked: 0, novel: 0, start: sys.now(), pending: Pending.create(0)}
+	end 'make'
+
+	function record(mutates self, name String, results Results)
+		checked = try checked + 1 otherwise panic("too many programs")
+		let today = try results.get(0).clone() otherwise panic("no current outcome")
+		for i in 1 upto results.count() 'releases'
+			let old = results.get(i).clone()
+			let tool = try tools.get(i).clone() otherwise panic("no release compiler")
+			let difference = known.difference(tool.version, name: name, earlier: old, today: today)
+			if difference.isSome() 'novel'
+				print("{difference.unwrap()}\n")
+				novel = try novel + 1 otherwise panic("too many differences")
+			end 'novel'
+		end 'releases'
+	end 'record'
+
+	function finishBatch(mutates self) throws sys.Failure
+		while pending.count() > 0 'results'
+			let next = pending.pop()
+			let report = await next
+			match consumes report 'report'
+				failed(why) then throw sys.fail(why)
+				done(name, results) then self.record(name, results: results)
+			end 'report'
+		end 'results'
+	end 'finishBatch'
+
+	function submit(mutates self, consumes job Job, mutates held sys.MachineHold) throws sys.Failure
+		pending.push(async attempt(job, root: root.clone(), tools: tools.clone()))
+		if pending.count() < workers then return
+		try self.finishBatch()
+		if sys.since(start) < shareAfter then return
+		print("compare: {checked} programs checked, {novel} new differences\n")
+		_ = try held.letOthersIn()
+		held.beginRun("compare")
+		start = sys.now()
+	end 'submit'
+end 'Session'
+
+function compareAll(root String, args StringArray, table hosts.Targets, mutates held sys.MachineHold) throws sys.Failure
+	let o = try Options.parse(args)
+	let known = try outcomes.readTable(try sys.readText(sys.inRoot(root, path: knownPath)))
+	let current = try compilers.Builder.make(root).current(table)
+	var tools = Compilers.create(0)
+	tools.push(try Compiler.probe(root, version: "today", path: current))
+	for version in o.versions 'releases'
+		let release = try compilers.publishedRelease(root, version: version)
+		tools.push(try Compiler.probe(root, version: version, path: release.compiler))
+	end 'releases'
+	try Process.setPriority(ProcessPriority.background) otherwise throw sys.fail("could not lower the priority of compare")
+	held.beginRun("compare")
+	var session = Session.make(root, tools: tools, known: known)
+	if o.sample > 0 'sample'
+		let programs = try inputs.sample(root, limit: o.sample)
+		for program in programs 'cases'
+			try session.submit(Job.sample(program.clone()), held: held)
+		end 'cases'
+	end 'sample'
+	for i in 0 upto o.seeds 'seeds'
+		for lane in ["standard", "proofs", "concurrent", "waits", "ownership", "modules", "splits"] 'lanes'
+			try session.submit(Job.seed(lane.clone(), number: i + 1), held: held)
+		end 'lanes'
+	end 'seeds'
+	try session.finishBatch()
+	if o.sample >= defaultSample and o.seeds >= defaultSeeds 'full'
+		for row in session.known.unused() 'unused'
+			print("unused comparison row: {row}\n")
+		end 'unused'
+	end 'full'
+	print("compare: {session.checked} programs, {o.versions.count()} releases, {session.known.matched()} known differences (including {session.known.spelling()} old spelling exclusions), {session.novel} new\n")
+	if session.novel > 0 then throw sys.fail("review the new differences above")
+end 'compareAll'
+
+export function run(root String, args StringArray, table hosts.Targets, mutates held sys.MachineHold) returns ExitCode
+	try compareAll(root, args: args, table: table, held: held) otherwise (error) 'failed'
+		printError("compare: {error.text()}\n")
+		return 1
+	end 'failed'
+	return 0
+end 'run'

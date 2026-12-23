@@ -61,8 +61,7 @@ end 'librarySeed'
 // releasePinFile names the installed release, the one `maxon.maxtasks` is compiled by and CI's job `fresh-clone` installs.
 export let releasePinFile = "tools/scripts/release-tag"
 
-// Release is an installed release: the tag that releasePinFile names, and its compiler for the host, which finds the runtime/ and
-// stdlib/ of that release beside it, as an installed release does.
+// The compiler finds its own runtime/ and stdlib/ by walking up from the executable.
 export type Release
 	export var tag as String
 	export var compiler as String
@@ -75,12 +74,42 @@ end 'Release'
 // installedRelease is the release that releasePinFile names, fetched by tools/scripts/fetch-seed.sh into its own slot unless the slot
 // holds it, with its compiler as an absolute path.
 export function installedRelease(root String) returns Release throws sys.Failure
-	let target = hosts.target()
-	let slot = try SeedSlot.ofRelease(root, target: target)
-	var fetcher = ReleaseFetcher.make(slot.pin, slot: try sys.absolute(root, path: try hosts.releaseSlotPath(target)))
-	try fetchUnlessHeld(slot, fetcher: fetcher)
-	return Release.make(slot.pin, compiler: slot.library)
+	let pin = try readPin(root, path: releasePinFile, missing: "gate: {releasePinFile} is missing: it names the release that compiles maxon.maxtasks", empty: "gate: {releasePinFile} is empty: it names the release that compiles maxon.maxtasks")
+	return try releaseIn(root, directory: hosts.releaseDirectory, tag: try releaseTag(pin), source: releasePinFile)
 end 'installedRelease'
+
+let versionParts = 3
+
+export function releaseTag(version String) returns String throws sys.Failure
+	let number = try version.cutPrefix("v") otherwise version.clone()
+	let parts = number.split(".")
+	let reason = "gate: expected a release version X.Y.Z or vX.Y.Z, got '{version}'"
+	if parts.count() != versionParts then throw sys.fail(reason)
+	for part in parts 'numbers'
+		let value = try Count.fromString(part) otherwise throw sys.fail(reason)
+		if "{value}" != part then throw sys.fail(reason)
+	end 'numbers'
+	return "v{number}"
+end 'releaseTag'
+
+export function publishedRelease(root String, version String) returns Release throws sys.Failure
+	let tag = try releaseTag(version)
+	// A fetch prunes the other staging directories of the same target beside its slot.
+	let directory = FilePath.joinedSpelling(hosts.releaseDirectory, name: tag)
+	return try releaseIn(root, directory: directory, tag: tag, source: "gate compare")
+end 'publishedRelease'
+
+function releaseIn(root String, directory String, tag String, source String) returns Release throws sys.Failure
+	let target = hosts.target()
+	let slot = try SeedSlot.ofRelease(root, directory: directory, target: target, tag: tag, source: source)
+	var fetcher = ReleaseFetcher.make(tag, slot: try sys.absolute(root, path: try hosts.releaseSlotPath(directory, target: target)))
+	try fetchUnlessHeld(slot, fetcher: fetcher)
+	for part in ["runtime", "stdlib"] 'parts'
+		let path = FilePath.joinedSpelling(try sys.directoryOf(slot.library), name: part)
+		if not Directory.isDirectory(try sys.pathOf(path)) then throw sys.fail("gate: {tag} lacks its own {part} at {path}")
+	end 'parts'
+	return Release.make(tag, compiler: slot.library)
+end 'releaseIn'
 
 // stagedSeed is the tree's copy of its seed beside the library of the seed's release, fetched first unless the tree holds the release
 // it pins; a release that carries no library is refused, naming the renewal.
@@ -145,7 +174,7 @@ type SeedSlot
 	// and its seed is it.
 	var library as String
 	var pin as String
-	// pinFile names the file that holds the pin, for a message.
+	// pinFile names the source of the pin, for a message.
 	var pinFile as String
 	// expected is the record of a staging of the pinned release for the target, as fetch-seed.sh writes it.
 	var expected as String
@@ -159,11 +188,9 @@ type SeedSlot
 		return SeedSlot{tree: try sys.absolute(root, path: tree), seed: seed, library: library, pin: pin.clone(), pinFile: seedPinFile.clone(), expected: "{pin} {target}"}
 	end 'of'
 
-	// ofRelease is the slot of the installed release that releasePinFile names, for the target.
-	static function ofRelease(root String, target String) returns SeedSlot throws sys.Failure
-		let pin = try readPin(root, path: releasePinFile, missing: "gate: {releasePinFile} is missing: it names the release that compiles maxon.maxtasks", empty: "gate: {releasePinFile} is empty: it names the release that compiles maxon.maxtasks")
-		let compiler = try sys.absolute(root, path: try hosts.releaseCompilerPath(target, release: pin))
-		return SeedSlot{tree: try sys.absolute(root, path: repositoryTree), seed: compiler.clone(), library: compiler, pin: pin.clone(), pinFile: releasePinFile.clone(), expected: "{pin} {target}"}
+	static function ofRelease(root String, directory String, target String, tag String, source String) returns SeedSlot throws sys.Failure
+		let compiler = try sys.absolute(root, path: try hosts.stagedCompilerIn(directory, target: target, release: tag))
+		return SeedSlot{tree: try sys.absolute(root, path: repositoryTree), seed: compiler.clone(), library: compiler, pin: tag.clone(), pinFile: source.clone(), expected: "{tag} {target}"}
 	end 'ofRelease'
 
 	// holdsParts is whether the slot holds a seed of the pinned release and the record of the staging of its release's library, which

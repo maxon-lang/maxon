@@ -1,0 +1,142 @@
+function table(rows String) returns Table
+	return try readTable("{header}\n{rows}\n") otherwise (e) 'invalid'
+		panic("comparison: {e.text()}")
+	end 'invalid'
+end 'table'
+
+function expectMatch(mutates known Table, version String, name String, earlier Outcome, today Outcome)
+	let new = known.difference(version, name: name, earlier: earlier, today: today)
+	if new.isSome() then panic("unexpected difference: {new.unwrap()}")
+end 'expectMatch'
+
+test 'refusals compare error codes without their order, repeats or wording'
+	var known = table("")
+	let old = refusal("error E3210: a\nerror E2001: b\nerror E3210: c\n")
+	expectMatch(known, version: "0.6.0", name: "one", earlier: old, today: refusal("error E2001: another message\nerror E3210: refers to E3099\n"))
+	let one = refusal("error E2001: a\n")
+	if not known.difference("0.6.0", name: "one", earlier: old, today: one).isSome() then panic("a code vanished")
+	if not known.difference("0.6.0", name: "one", earlier: accepted(), today: one).isSome() then panic("a new refusal passed")
+	if known.matched() != 0 then panic("a table with no rows matched")
+end 'refusals compare error codes without their order, repeats or wording'
+
+test 'a known refusal has a release, a program, both outcomes and evidence of its form'
+	let missed = "0.7.0\tother\taccept\tE3210\t-\tUnreleased waits"
+	var known = table("0.6.0\tmodules-*\tE2001\trun\tblank line\t0.7.0 layout\n{missed}")
+	let refused = refusal("error E2001: expected a blank line")
+	let ok = execution(TerminationStatus.exited(0), stdout: "abc", stderr: "")
+	expectMatch(known, version: "0.6.0", name: "modules-1", earlier: refused, today: ok)
+	if known.matched() != 1 or known.unused().joined(separator: "\n") != missed then panic("wrong missing rows")
+	if not known.difference("0.7.0", name: "modules-1", earlier: refused, today: ok).isSome() then panic("wrong release")
+	if not known.difference("0.6.0", name: "other", earlier: refused, today: ok).isSome() then panic("wrong program")
+	let other = refusal("error E2001: no expression")
+	if not known.difference("0.6.0", name: "modules-1", earlier: other, today: ok).isSome() then panic("wrong form")
+	let crash = execution(TerminationStatus.signalled(11), stdout: "", stderr: "")
+	if not known.difference("0.6.0", name: "modules-1", earlier: refused, today: crash).isSome() then panic("signal hidden")
+end 'a known refusal has a release, a program, both outcomes and evidence of its form'
+
+test 'reviewed output matches one program, its exit and both streams'
+	let a = execution(TerminationStatus.exited(0), stdout: "a", stderr: "bc")
+	let b = execution(TerminationStatus.exited(0), stdout: "ab", stderr: "c")
+	var known = table("0.6.0\tmodules-6\t{a.key}\t{b.key}\t-\t#854")
+	expectMatch(known, version: "0.6.0", name: "modules-6", earlier: a, today: b)
+	if known.matched() != 1 then panic("the stream boundary was lost")
+	if not known.difference("0.6.0", name: "modules-7", earlier: a, today: b).isSome() then panic("wrong program")
+	let printed = execution(TerminationStatus.exited(0), stdout: "new", stderr: "c")
+	let exited = execution(TerminationStatus.exited(3), stdout: "ab", stderr: "c")
+	for change in [printed, exited] 'changes'
+		if not known.difference("0.6.0", name: "modules-6", earlier: a, today: change).isSome() then panic("change hidden")
+	end 'changes'
+end 'reviewed output matches one program, its exit and both streams'
+
+test 'a compiler panic cannot pass as a refusal or agreement'
+	var known = table("0.6.0\tmodules-*\tfailed\taccept\tno drop routine\tfault of 0.6.0")
+	let crash = refusal("error E3906: a\npanic at routines: no drop routine")
+	expectMatch(known, version: "0.6.0", name: "modules-1", earlier: crash, today: accepted())
+	if not known.difference("0.6.0", name: "modules-1", earlier: crash, today: crash).isSome() then panic("both panicked")
+	if not known.difference("0.6.0", name: "modules-1", earlier: failed("build timeout"), today: accepted()).isSome() then panic("a timeout became a panic")
+end 'a compiler panic cannot pass as a refusal or agreement'
+
+test 'a comparison row needs an explanation and cannot hide arbitrary results'
+	for row in ["x\tE2001\taccept\t-\t", "x\tE2001\taccept\t-\tunknown", "x\tE2001\taccept\t-\tfault of 0.7.0", "x*\tE2001\taccept\t-\t#10", "x\trun\trun\t-\t#10", "x\tfailed\taccept\t-\t#10", "x\taccept\tfailed\t-\t#10"] 'rows'
+		let accepted = try readTable("{header}\n0.6.0\t{row}\n") otherwise continue 'rows'
+		panic("accepted {row} with {accepted.unused().count()} entries")
+	end 'rows'
+end 'a comparison row needs an explanation and cannot hide arbitrary results'
+
+test 'deltas require a common refusal and account for every changed code'
+	var known = table("0.7.0\tstandard-*\tdelta:E2045\tdelta:-\tFoldedRaw\t#123")
+	let old = refusal("error E2045: FoldedRaw\nerror E3900: x")
+	let removed = refusal("error E3900: x")
+	expectMatch(known, version: "0.7.0", name: "standard-2", earlier: old, today: removed)
+	let extra = refusal("error E3900: x\nerror E3944: new")
+	if not known.difference("0.7.0", name: "standard-2", earlier: old, today: extra).isSome() then panic("new code")
+	let alone = refusal("error E2045: FoldedRaw")
+	if not known.difference("0.7.0", name: "standard-2", earlier: alone, today: accepted()).isSome() then panic("accepted")
+end 'deltas require a common refusal and account for every changed code'
+
+test 'only the address of a lone release nil pointer panic is unstable'
+	let prefix = "panic: nil pointer or invalid memory access at rip=0x"
+	let crash = execution(TerminationStatus.exited(1), stdout: "kept", stderr: "{prefix}00007ff741c4514e\n")
+	let stable = execution(TerminationStatus.exited(1), stdout: "kept", stderr: "{prefix}<address>\n")
+	let ok = execution(TerminationStatus.exited(0), stdout: "", stderr: "")
+	var known = table("0.6.0\tone\t{stable.key}\t{ok.key}\t-\tfault of 0.6.0")
+	expectMatch(known, version: "0.6.0", name: "one", earlier: crash, today: ok)
+	let extra = execution(TerminationStatus.exited(1), stdout: "kept", stderr: "{prefix}00007ff741c4514e\nmore\n")
+	if not known.difference("0.6.0", name: "one", earlier: extra, today: ok).isSome() then panic("panic text lost")
+	let changed = execution(TerminationStatus.exited(1), stdout: "other", stderr: "{prefix}00007ff741c4514e\n")
+	if not known.difference("0.6.0", name: "one", earlier: changed, today: ok).isSome() then panic("stdout lost")
+	if releaseKey("0.7.0", old: crash) != crash.key then panic("other releases affected")
+end 'only the address of a lone release nil pointer panic is unstable'
+
+test 'the spelling exception needs the old parser evidence and two refusals'
+	let wording = "a line breaks inside parentheses"
+	let row = "0.6.0\tstandard-*\tE2001\trefused\t{wording}\t0.7.0 layout"
+	var known = table(row)
+	let old = refusal("error E2001: {wording}")
+	let newer = refusal("error E3900: ownership")
+	expectMatch(known, version: "0.6.0", name: "standard-1", earlier: old, today: newer)
+	if known.spelling() != 1 or known.matched() != 1 then panic("spelling not counted")
+	let different = refusal("error E2001: error\nerror E3900: {wording}")
+	let other = refusal("error E2001: another error")
+	let wrongSide = refusal("error E2010: {wording}")
+	for previous in [different, other, accepted()] 'older'
+		if not known.difference("0.6.0", name: "standard-1", earlier: previous, today: wrongSide).isSome() then panic("missing evidence")
+	end 'older'
+	for current in [accepted(), failed("build timeout"), execution(TerminationStatus.exited(0), stdout: "", stderr: "")] 'outcomes'
+		if not known.difference("0.6.0", name: "standard-1", earlier: old, today: current).isSome() then panic("wrong outcome")
+	end 'outcomes'
+	for invalid in [row.replace("0.6.0", with: "0.7.0"), row.replace(wording, with: "breaks"), row.replace("E2001", with: "E3005")] 'invalid'
+		let parsed = try readTable("{header}\n{invalid}") otherwise continue 'invalid'
+		panic("accepted {invalid} with {parsed.unused().count()} entries")
+	end 'invalid'
+end 'the spelling exception needs the old parser evidence and two refusals'
+
+test 'an old address printed before an allocation panic can vary without losing a changed value'
+	let first = execution(TerminationStatus.exited(1), stdout: "num 2028504760328\nnum 8\n", stderr: exhausted)
+	let moved = execution(TerminationStatus.exited(1), stdout: "num 531999998111\nnum 8\n", stderr: exhausted)
+	let different = execution(TerminationStatus.exited(1), stdout: "num 531999998111\nnum 9\n", stderr: exhausted)
+	if releaseKey("0.6.0", old: first) != releaseKey("0.6.0", old: moved) then panic("the address changed the stamp")
+	if releaseKey("0.6.0", old: first) == releaseKey("0.6.0", old: different) then panic("lost the value")
+	if releaseKey("0.7.0", old: first) == releaseKey("0.7.0", old: moved) then panic("masked another release")
+	let today = execution(TerminationStatus.exited(0), stdout: "num 8\n", stderr: "")
+	var empty = table("")
+	let message = empty.difference("0.6.0", name: "lend", earlier: first, today: today).unwrap()
+	let key = releaseKey("0.6.0", old: first)
+	if not message.contains(key) or not message.contains("2028504760328") then panic("missing stable key or original output")
+	var reviewed = table("0.6.0\tlend\t{key}\t{today.key}\t-\tfault of 0.6.0 printed addresses")
+	if reviewed.difference("0.6.0", name: "lend", earlier: moved, today: today).isSome() then panic("reported key did not match")
+end 'an old address printed before an allocation panic can vary without losing a changed value'
+
+test 'a rebuilt panic keeps the message and frame count in the table and full addresses for equality'
+	let trace = "panic at main.maxon:1: arm 7\nstack trace, build 0123456789abcdef\nmain thread: 0x1 0x5\n"
+	let updated = trace.replace("0123456789abcdef", with: "fedcba9876543210").replace("0x5", with: "0xbeef")
+	let status = TerminationStatus.exited(2)
+	let before = execution(status, stdout: "", stderr: trace)
+	let after = execution(status, stdout: "", stderr: updated)
+	if before.key != after.key then panic("build details changed the stamp")
+	var empty = table("")
+	if not empty.difference("0.7.0", name: "panic", earlier: before, today: after).isSome() then panic("lost the actual difference")
+	for changed in [trace.replace("arm 7", with: "arm 6"), trace.replace(" 0x5", with: ""), trace.replace("0x1", with: "oops")] 'changed'
+		if execution(status, stdout: "", stderr: changed).key == before.key then panic("lost a change to the panic")
+	end 'changed'
+end 'a rebuilt panic keeps the message and frame count in the table and full addresses for equality'

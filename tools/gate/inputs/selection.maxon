@@ -1,0 +1,230 @@
+let sampleSeed = 614
+
+let hostWords = "File Directory Folder Path Beside Temp Process Executable Console Environment Stdin Stdio InputSource OutputDestination StreamReader WorkingDirectory Child MxSubprocess Subprocess StreamingSubprocess Debug Descendant Signal Interrupt Launcher Wsl SharedSegment TraceProcess OpenProcess Spawn Tcp Udp Tls HttpClient HttpServer Socket Dns Network Resolver Logger LogRoot MachinePin WallClock CpuTime Stopwatch Random CommandLine SecureRandom Entropy __"
+
+let hostCalls = "exec fork spawn connect listen dial removeFile deleteFile writeFile writeText readLine sleep loadLibrary setEnvironment randomBytes readStdin openFile runCommand"
+
+enum Topic
+	rawValueUse
+	constant
+	tuple
+	closure
+	generic
+	payload
+	rangeCast
+	formatting
+	defaultValue
+end 'Topic'
+
+function mentions(text String, terms StringArray) returns bool
+	for word in terms 'terms'
+		if text.contains(word) then return true
+	end 'terms'
+	return false
+end 'mentions'
+
+function severalArguments(line String) returns bool
+	for prefix in ["uses ", "with ("] 'prefixes'
+		let parts = line.split(prefix)
+		for i in 1 upto parts.count() 'parts'
+			let part = parts.get(i).clone()
+			var at = 0 as Count
+			while at < part.byteLength() and wordByte(part.byteAt(at)) 'word'
+				at = at + 1
+			end 'word'
+			if at > 0 and part.sliceBytes(at, endPos: part.byteLength()).startsWith(",") then return true
+		end 'parts'
+	end 'prefixes'
+	return false
+end 'severalArguments'
+
+function topic(body String) returns Option with Topic
+	let text = body.toLower()
+	if mentions(text, terms: [".rawvalue", "enum-struct-backing", "enum-nested-backing", "enum-function-backing"]) then return Option.some(Topic.rawValueUse)
+	if mentions(text, terms: ["constant", "field-default", "fold-const", "static let "]) then return Option.some(Topic.constant)
+	if mentions(text, terms: ["tuple", "inline-record", "declared-record", "let ("]) then return Option.some(Topic.tuple)
+	if text.contains("closure-capture") or (text.contains("function(") and text.contains(") gives")) then return Option.some(Topic.closure)
+	if mentions(text, terms: ["conformance", "generic-instance"]) then return Option.some(Topic.generic)
+	var afterMatch = false
+	var arm = false
+	var number = false
+	for line in text.lines() 'lines'
+		if line.contains(",") and severalArguments(line) then return Option.some(Topic.generic)
+		if afterMatch and line.contains("(") and (line.contains(") then") or line.contains(") gives")) then arm = true
+		afterMatch = line.contains("match ")
+		if line.contains("print") 'output'
+			let tail = try line.split("print").last().clone() otherwise panic("no text after print")
+			if mentions(tail, terms: ["number", "float", "integer"]) then number = true
+		end 'output'
+	end 'lines'
+	if arm or mentions(text, terms: ["match-payload", "match-owned", "match-binding"]) then return Option.some(Topic.payload)
+	if mentions(text, terms: ["float-type", "float-compare", "range-", "type-cast", "as int(", "is int(", "as float(", "is float("]) then return Option.some(Topic.rangeCast)
+	if number or mentions(text, terms: ["format", "tostring(", "tohex(", "todecimal(", "decimal(", "hexadecimal("]) then return Option.some(Topic.formatting)
+	if mentions(text, terms: ["lazy", "default", "otherwise: "]) then return Option.some(Topic.defaultValue)
+	return Option.none
+end 'topic'
+
+// This is a filter for trusted checkout programs. A fixture dependent on the host cannot supply a stable output.
+function usesHost(text String, benchmark bool) returns bool
+	let prefixes = hostWords.splitOn()
+	let calls = hostCalls.splitOn()
+	for line in text.lines() 'lines'
+		if line.trim().startsWith("//") then continue 'lines'
+		var pos = 0 as Count
+		while pos < line.byteLength() 'scan'
+			let at = pos
+			pos = pos + 1
+			if not wordByte(line.byteAt(at)) then continue 'scan'
+			while pos < line.byteLength() and wordByte(line.byteAt(pos)) 'word'
+				pos = pos + 1
+			end 'word'
+			let word = line.sliceBytes(at, endPos: pos)
+			if benchmark and word == "CommandLine" and line.sliceBytes(pos, endPos: line.byteLength()).startsWith(".readOptionalIntArgument(") then continue 'scan'
+			if Ascii.isUpper(Character.fromCodepoint(word.byteAt(0) as Codepoint)) or word.byteAt(0) == underscore 'types'
+				for prefix in prefixes 'prefixes'
+					if word.startsWith(prefix) then return true
+				end 'prefixes'
+			end 'types' else if calls.contains(word) and line.sliceBytes(pos, endPos: line.byteLength()).trim().startsWith("(") 'call'
+				return true
+			end 'call'
+		end 'scan'
+	end 'lines'
+	return false
+end 'usesHost'
+
+typealias Names = Set with String
+
+type Candidate
+	var key as String
+	var program as Program
+
+	static function make(consumes key String, consumes program Program) returns Candidate
+		return Candidate{key: key, program: program}
+	end 'make'
+end 'Candidate'
+
+typealias Candidates = Array with Candidate
+
+typealias Places = Array with Count
+
+typealias Buckets = Array with Places
+
+function next(n Count) returns Count
+	return try n + 1 otherwise panic("too many comparison inputs")
+end 'next'
+
+type Pool
+	var group as String
+	var seen as Names
+	var excluded as Count
+	var duplicate as Count
+	var eligible as Candidates
+	var fixtures as Candidates
+
+	static function make(group String, consumes seen Names) returns Pool
+		return Pool{group: group.clone(), seen: seen, excluded: 0, duplicate: 0, eligible: Candidates.create(0), fixtures: Candidates.create(0)}
+	end 'make'
+
+	function add(mutates self, consumes value Option with Program)
+		if not value.isSome() 'excluded'
+			excluded = next(excluded)
+			return
+		end 'excluded'
+		var p = value.unwrap()
+		var digest = Digest.create(HashAlgorithm.sha256)
+		var fixture = false
+		var main = false
+		for file in p.files 'files'
+			if group == libraryRoot and file.text.contains("__") 'private'
+				excluded = next(excluded)
+				return
+			end 'private'
+			if p.run and usesHost(file.text, benchmark: p.args.count() > 0) then fixture = true
+			if file.text.contains("function main(") then main = true
+			digest.update("{file.name}\0{file.text.byteLength()}\0{file.text}".toByteArray())
+		end 'files'
+		if p.run and (not main or (fixture and group != libraryRoot)) 'unsafe'
+			excluded = next(excluded)
+			return
+		end 'unsafe'
+		let identity = Hex.encode(digest.finalize())
+		// Every standalone example is included, even when a spec contains the same program.
+		if group != exampleRoot and seen.contains(identity) 'same'
+			duplicate = next(duplicate)
+			return
+		end 'same'
+		seen.insert(identity)
+		if fixture then p.run = false
+		let key = Hex.encode(sha256("[{sampleSeed}, \"{p.name}\"]".toByteArray()))
+		let item = Candidate.make(key, program: p)
+		if fixture 'compileOnly'
+			fixtures.push(item)
+		end 'compileOnly' else 'primary'
+			eligible.push(item)
+		end 'primary'
+	end 'add'
+end 'Pool'
+
+// Visit topics in seeded order, drawing from the end of each bucket so the remaining half of the
+// sample can take the earliest programs in the same order regardless of topic.
+function byTopic(items Candidates, mutates selected Programs, limit Count) returns Names
+	var occupied = Names.create()
+	var buckets = Buckets.create(0)
+	for _ in Topic.allCases 'topics'
+		buckets.push(Places.create(0))
+	end 'topics'
+	var order = Places.create(0)
+	for i in 0 upto items.count() 'items'
+		var body = items.get(i).program.name.clone()
+		for part in items.get(i).program.files 'files'
+			body = "{body}\n{part.text}"
+		end 'files'
+		let found = topic(body)
+		if not found.isSome() then continue 'items'
+		let at = found.unwrap().ordinal as Count
+		if not order.contains(at) then order.push(at)
+		(try buckets.get(at) otherwise panic("a topic without a bucket")).push(i)
+	end 'items'
+	while occupied.count() < limit 'rounds'
+		let before = occupied.count()
+		for at in order 'topics'
+			let index = try buckets.get(at).pop() otherwise continue 'topics'
+			let p = try items.get(index).program.clone() otherwise panic("a topic outside the comparison input")
+			occupied.insert(p.name.clone())
+			selected.push(p)
+			if occupied.count() >= limit then break 'topics'
+		end 'topics'
+		if occupied.count() == before then break 'rounds'
+	end 'rounds'
+	return occupied
+end 'byTopic'
+
+function pick(mutates items Candidates, limit Count, mutates selected Programs) returns Count
+	let count = limit if limit < items.count() else items.count()
+	if count == 0 then return 0
+	items.sortBy(function(a, b) gives a.key.compare(b.key))
+	let before = selected.count()
+	let focused = byTopic(items, selected: selected, limit: count / 2)
+	for item in items 'fill'
+		if (try selected.count() - before otherwise panic("comparison lost a program")) >= count then break 'fill'
+		if not focused.contains(item.program.name) then selected.push(item.program.clone())
+	end 'fill'
+	return count
+end 'pick'
+
+export function sample(root String, limit Count) returns Programs throws sys.Failure
+	var selected = Programs.create(0)
+	if limit == 0 then return selected
+	var seen = Names.create()
+	for group in [specsRoot, "tests/run", libraryRoot, errorsRoot, exampleRoot, docsRoot] 'groups'
+		var pool = Pool.make(group, seen: seen)
+		try collect(root, pool: pool)
+		let quota = pool.eligible.count() if group == exampleRoot else limit
+		let chosen = pick(pool.eligible, limit: quota, selected: selected)
+		let spare = try quota - chosen otherwise panic("picked too many comparison programs")
+		let compileOnly = pick(pool.fixtures, limit: spare, selected: selected)
+		print("{group}: {chosen} programs, {compileOnly} compile-only fixtures, {pool.excluded} unsuitable, {pool.duplicate} duplicates\n")
+		seen = exchange(pool.seen, value: Names.create())
+	end 'groups'
+	return selected
+end 'sample'

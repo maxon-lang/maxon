@@ -1,0 +1,103 @@
+export type Source
+	export var name as String
+	export var text as String
+
+	export static function make(consumes name String, consumes text String) returns Source
+		return Source{name: name, text: text}
+	end 'make'
+end 'Source'
+
+export typealias Sources = Array with Source
+
+export type Program
+	export var name as String
+	export var files as Sources
+	export var run as bool
+	export var args as StringArray
+
+	export static function make(consumes name String, consumes files Sources, run bool, consumes args StringArray) returns Program
+		return Program{name: name, files: files, run: run, args: args}
+	end 'make'
+end 'Program'
+
+export typealias Programs = Array with Program
+
+let entryName = "main.maxon"
+
+let sourceSuffix = ".maxon"
+
+let underscore = 95 as Byte
+
+let hyphen = 45 as Byte
+
+function wordByte(b Byte) returns bool
+	return b == underscore or Ascii.isAlphanumeric(Character.fromCodepoint(b as Codepoint))
+end 'wordByte'
+
+// Restrict every component, including on hosts where a Windows device name is an ordinary file.
+function safePart(part String) returns bool
+	if part.isEmpty() then return false
+	for i in 0 upto part.byteLength() 'letters'
+		let b = part.byteAt(i)
+		if b != hyphen and not wordByte(b) then return false
+	end 'letters'
+	let folded = part.toLower()
+	if ["con", "prn", "aux", "nul"].contains(folded) then return false
+	if folded.startsWith("com") or folded.startsWith("lpt") 'numbered'
+		let numberedLength = 4 as Count
+		if folded.byteLength() == numberedLength then return not Ascii.isDigit(Character.fromCodepoint(folded.byteAt(numberedLength - 1) as Codepoint))
+	end 'numbered'
+	return true
+end 'safePart'
+
+export function safeName(name String) returns bool
+	let stem = try name.cutSuffix(sourceSuffix) otherwise return false
+	if stem.isEmpty() or stem.startsWith("/") or stem.endsWith("/") or stem.contains("//") then return false
+	for part in stem.split("/") 'parts'
+		if not safePart(part) then return false
+	end 'parts'
+	return true
+end 'safeName'
+
+function single(consumes text String) returns Sources
+	return [Source.make(entryName, text: text)]
+end 'single'
+
+function normalized(text String) returns String
+	var endAt = text.byteLength()
+	while endAt > 0 'lines'
+		let b = text.byteAt(endAt - 1)
+		if b != 10 and b != 13 then break 'lines'
+		endAt = endAt - 1
+	end 'lines'
+	return "{text.sliceBytes(0, endPos: endAt)}\n"
+end 'normalized'
+
+// Source sections are the only fixture a plain build can stage. The compiler must never see a partial project.
+export function project(text String) returns Option with Sources
+	let section = "// --- "
+	if not text.contains(section) then return Option.some(single(normalized(text)))
+	var files = Sources.create(0)
+	var names = StringArray.create(0)
+	var folded = StringArray.create(0)
+	var lines = StringArray.create(0)
+	for line in text.lines() 'lines'
+		if line.startsWith(section) and line.contains(":") 'marker'
+			let name = try line.cutPrefix("{section}file: ").clone() otherwise return Option.none
+			if not safeName(name) or folded.contains(name.toLower()) then return Option.none
+			folded.push(name.toLower())
+			if names.count() > 0 'complete'
+				files.push(Source.make(names.last().clone(), text: normalized(lines.joined(separator: "\n"))))
+			end 'complete' else if not lines.joined(separator: "\n").trim().isEmpty() 'prefix'
+				return Option.none
+			end 'prefix'
+			names.push(name)
+			lines = StringArray.create(0)
+		end 'marker' else 'content'
+			lines.push(line.clone())
+		end 'content'
+	end 'lines'
+	if names.count() == 0 then return Option.some(single(normalized(text)))
+	files.push(Source.make(names.last().clone(), text: normalized(lines.joined(separator: "\n"))))
+	return Option.some(files)
+end 'project'

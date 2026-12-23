@@ -27,7 +27,7 @@ end 'emptyMain'
 
 // Sample is a block to check: the document, the line of its opening fence counted from 1, and its lines without the fence's
 // indent.
-type Sample
+export type Sample
 	var document as String
 	var line as Count
 	var lines as StringArray
@@ -37,7 +37,7 @@ type Sample
 	end 'make'
 
 	// name is the sample's name in a failure, the document and the line of its fence.
-	function name() returns String
+	export function name() returns String
 		return "{document}:{line}"
 	end 'name'
 
@@ -47,14 +47,27 @@ type Sample
 		end 'lines'
 		return false
 	end 'hasLineStarting'
+
+	export function isTest() returns bool
+		return self.hasLineStarting(testStart)
+	end 'isTest'
+
+	export function program() returns String
+		var source = lines.clone()
+		if not self.isTest() and not self.hasLineStarting(mainStart) 'within'
+			source.push("")
+			source.append(emptyMain())
+		end 'within'
+		return "{source.joined(separator: "\n")}\n"
+	end 'program'
 end 'Sample'
 
-typealias Samples = Array with Sample
+export typealias Samples = Array with Sample
 
 // Samples found in the documents, and how many blocks were marked as not checked.
-type Found
-	var samples as Samples
-	var marked as Count
+export type Found
+	export var samples as Samples
+	export var marked as Count
 
 	static function create() returns Found
 		return Found{samples: Samples.create(0), marked: 0}
@@ -115,7 +128,7 @@ function everyDocument(root String) returns StringArray throws sys.Failure
 end 'everyDocument'
 
 // documentSamples are the samples of the documents of the repository at root.
-function documentSamples(root String, documents Documents) returns Found throws sys.Failure
+export function documentSamples(root String, documents Documents) returns Found throws sys.Failure
 	var found = Found.create()
 	for path in try documents.paths(root) 'documents'
 		try addBlocksOf(path, text: try sys.readText(sys.inRoot(root, path: path)), found: found)
@@ -127,27 +140,15 @@ end 'documentSamples'
 function failureOfSample(root String, s Sample, number Count, compiler String, env EnvMap, scratch String) returns sys.StepVerdict throws sys.Failure
 	let dir = FilePath.joinedSpelling(scratch, name: "{number}")
 	try sys.makeDirectories(dir)
-	var program = s.lines.clone()
-	var mainFile = StringArray.create(0)
-	let tests = s.hasLineStarting(testStart)
-	if not s.hasLineStarting(mainStart) 'noMain'
-		if tests 'apart'
-			mainFile.append(emptyMain())
-		end 'apart' else 'within'
-			// A blank line, as between any two declarations.
-			program.push("")
-			program.append(emptyMain())
-		end 'within'
-	end 'noMain'
 	var args = StringArray.create(0)
 	args.push("check")
-	if tests 'tests'
-		try sys.writeText(FilePath.joinedSpelling(dir, name: "sample.maxtest"), text: "{program.joined(separator: "\n")}\n")
-		if mainFile.count() > 0 then try sys.writeText(FilePath.joinedSpelling(dir, name: "main.maxon"), text: "{mainFile.joined(separator: "\n")}\n")
+	if s.isTest() 'tests'
+		try sys.writeText(FilePath.joinedSpelling(dir, name: "sample.maxtest"), text: s.program())
+		if not s.hasLineStarting(mainStart) then try sys.writeText(FilePath.joinedSpelling(dir, name: "main.maxon"), text: "{emptyMain().joined(separator: "\n")}\n")
 		args.append(["--tests", dir.clone()])
 	end 'tests' else 'program'
 		let file = FilePath.joinedSpelling(dir, name: "main.maxon")
-		try sys.writeText(file, text: "{program.joined(separator: "\n")}\n")
+		try sys.writeText(file, text: s.program())
 		args.push(file.clone())
 	end 'program'
 	let out = try sys.ran(root, env: env, name: compiler, args: args)
