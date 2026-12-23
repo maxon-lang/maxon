@@ -25,7 +25,7 @@ union Work
 
 	function needs() returns suites.Needs
 		return match self 'work'
-			compilerThroughC1 or
+			compilerThroughC1 gives [suites.Need.seed, suites.Need.git]
 			generators or
 			chain gives [suites.Need.seed]
 			curveTables gives suites.Needs.create(0)
@@ -97,12 +97,17 @@ type Gate
 
 	function perform(work Work) throws sys.Failure
 		match work 'work'
-			compilerThroughC1 then try compilers.Builder.make(root).buildCompiler(host.table)
+			compilerThroughC1 then try self.checkAndBuild()
 			generators then try generatedUnchanged(root, table: host.table)
 			curveTables then try library.regenerate(root, checkOnly: true, table: host.table)
 			chain then try seed.provedHostSeed(root, table: host.table)
 		end 'work'
 	end 'perform'
+
+	function checkAndBuild() throws sys.Failure
+		try checkCompilerName(root)
+		try compilers.Builder.make(root).buildCompiler(host.table)
+	end 'checkAndBuild'
 
 	// failure runs the gate, each step timed into times, and gives its verdict.
 	function failure(mutates suite suites.Suite, mutates times suites.Times) returns sys.StepVerdict
@@ -119,10 +124,37 @@ type Gate
 	end 'failure'
 end 'Gate'
 
-// generatedFiles are the generated files of the source trees and the unmarked ones, with their content.
+// The timing log quotes these commits verbatim. Only the subject column can carry the working name.
+let quotedCommits = ["b55b8b86", "bbf97ac3", "19361a31", "70de6e13", "20aa3a31", "1c410a6e", "2a519325", "1cc5da03", "d1e8f27c", "7ab287ea"]
+
+function quotedSubject(hit String, name String) returns bool
+	if not hit.startsWith("{selftime.tablePath}:") then return false
+	let cells = hit.split("|")
+	if cells.count() < 5 or not cells.get(0).endsWith(":") then return false
+	if not quotedCommits.contains(cells.get(2).trim()) then return false
+	let subject = cells.get(3)
+	return hit.toLower().countOccurrences(name) == subject.toLower().countOccurrences(name)
+end 'quotedSubject'
+
+function checkCompilerName(root String) throws sys.Failure
+	let compiler = "maxon"
+	let name = "mini{compiler}"
+	let found = try sys.ran(root, env: sys.noEnvironment(), name: "git", args: ["grep", "--no-color", "--no-heading", "-inaF", "-e", name.clone(), "--"])
+	if found.exitedWith(1) then return
+	if not found.succeeded then throw sys.fail("git grep: {found.ending}\n{found.output}")
+	var hits = StringArray.create(0)
+	for line in found.standardOutput.lines() 'lines'
+		if line != "" and not quotedSubject(line, name: name) then hits.push(line.clone())
+	end 'lines'
+	if hits.count() > 0 then throw sys.fail("Replace the compiler's working name with {compiler}:\n{hits.joined(separator: "\n")}")
+end 'checkCompilerName'
+
+// generatedFiles includes the generated reference beside the sources and the unmarked outputs.
 function generatedFiles(root String) returns sys.Files throws sys.Failure
 	var files = sys.Files.create()
-	for tree in compilers.sourceTrees() 'trees'
+	var trees = compilers.sourceTrees()
+	trees.push("docs")
+	for tree in trees 'trees'
 		for path in try sys.filesBelowRoot(root, dir: tree) 'files'
 			if sys.isGeneratedFile(try sys.baseName(path)) then files.add(path, data: try sys.readBytes(sys.inRoot(root, path: path)))
 		end 'files'

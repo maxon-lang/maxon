@@ -57,10 +57,10 @@ The launcher checks again under the lock so that two concurrent launches share o
 prepare the same Windows executable. This lock ends before the
 gate starts and is separate from the machine lock that the gate takes for heavy commands.
 The gate names its own executable, after those of the gates above it, to every
-program it starts (`MINIMAXON_RUNNING_GATE`, a list apart as `PATH` is, `sys.ran`): a launcher whose gate the list names, as
+program it starts (`MAXON_RUNNING_GATE`, a list apart as `PATH` is, `sys.ran`): a launcher whose gate the list names, as
 `main.maxtest` starts them, runs that gate as it is and builds none, which would write over the running one, however that gate was
 started. It names the directory it
-was started in in `MINIMAXON_LAUNCH_DIR` (a path given to `--tree=`, `--table=` or
+was started in in `MAXON_LAUNCH_DIR` (a path given to `--tree=`, `--table=` or
 `--message-file=` is taken from there, and an absolute one reaches the gate whole under every PowerShell host). `tools/gate/` uses only what the seed compiles, since
 `tools/gate/` owns the compiler of every other command: it builds and stamps `maxon-bin/.maxon/maxon` (`compilers/`) and the programs of the
 repository (`programs/`). On arm64 Linux the staged seed builds the gate, and `./tools/gate.sh suites <compiler>` runs the
@@ -68,7 +68,7 @@ suites on the supplied compiler. `tools/seed.ps1` (`tools/seed.sh`) only calls t
 
 Every command runs at the priority it was started with, and so does what it starts: a gate started at normal priority measures
 the compiler at normal priority. Every command but `land`, `passedrows`, `settled`, `selftime union`, `selftime accept` and `selftime --follow` takes the machine's lock of the heavy commands (`sys.holdMachineLock`: the
-library's `FileLock` of `minimaxon-heavy.lock` in the directory of temporary files) and names itself in `MINIMAXON_HEAVY_OWNER` to the programs it starts, which then take none;
+library's `FileLock` of `maxon-heavy.lock` in the directory of temporary files) and names itself in `MAXON_HEAVY_OWNER` to the programs it starts, which then take none;
 under it, it first cleans `bin/` of what no tool owns (`bindir/`), but for `locked`. A landing takes the lock for each of its steps, and `selftime --follow` for each measurement (`tools/gate/land`),
 and `passedrows` and `selftime union`, merges of text that a landing's rebase runs, `selftime accept`, which writes one row of text, and `settled`, which asks git alone, take none. A timing, `selftime` by hand or
 following, gives way to every other user of the lock (`sys.holdMachineLockGivingWay`): it takes it only once it has stayed free for
@@ -81,7 +81,7 @@ A command that waits for the lock says what it waits for, as it begins to wait a
 waiting for another gate/build on this machine: held by `gate check`, running 12m4s, in specs for 3m10s; waited 1m0s
 ```
 
-The holder's record is `minimaxon-heavy.lock.holder`, beside a lock of a file of its own (`minimaxon-heavy.lock.claim-<process>`) that it holds while it holds the machine's lock; the step is the one the gate, the landing or the timing last announced, and `gate locked` names its program. A record whose claim no process holds, a missing or partial one, and a holder that writes none are said as `held by an unknown command`.
+The holder's record is `maxon-heavy.lock.holder`, beside a lock of a file of its own (`maxon-heavy.lock.claim-<process>`) that it holds while it holds the machine's lock; the step is the one the gate, the landing or the timing last announced, and `gate locked` names its program. A record whose claim no process holds, a missing or partial one, and a holder that writes none are said as `held by an unknown command`.
 
 ## Notes
 

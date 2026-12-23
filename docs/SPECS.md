@@ -417,7 +417,7 @@ beside the specs directory (the checkout's root, for `specs/`), so a relative pa
 so a `spec-test` that a case starts has one of its own. A run removes the directories that runs of its pid space whose
 process has ended left, and never those of another space (a run under WSL beside one on Windows), and starts
 from an empty one of its own. The directory holds what the cases make and nothing else: the run's executables,
-tier copies and build cache are in `minimaxon-spec-<space>-<pid>` of the compiler's directory of the temporary directory, which
+tier copies and build cache are in `maxon-spec-<space>-<pid>` of the compiler's directory of the temporary directory, which
 a run removes at its end and, for runs that have ended, at its start. Every entry still in the run's directory when the run ends is
 reported after the summary as `left .spec-run/<name>`, and the run exits 1, as it does when the run cannot remove
 one of its own directories. Under `--sanitize` the case's program is built and run again in `.spec-sanitized-<space>-<pid>/`,

@@ -3,11 +3,11 @@
 # tools/gate.ps1 starts it on Windows. It builds tools/gate/ with the host's seed, against the runtime/ and stdlib/ that the seed's release
 # carries, into bin/gate when the content of what that build reads (the files of tools/gate/, that runtime/ and stdlib/, and the seed) is not
 # what bin/gate.fingerprint says it was, unless bin/gate runs above it
-# (MINIMAXON_RUNNING_GATE, the list of gates that every gate gives what it starts). Then it runs it in the repository's root with the arguments, a path in
-# them taken from where it was started (MINIMAXON_LAUNCH_DIR). The steps belong to tools/gate/.
+# (MAXON_RUNNING_GATE, the list of gates that every gate gives what it starts). Then it runs it in the repository's root with the arguments, a path in
+# them taken from where it was started (MAXON_LAUNCH_DIR). The steps belong to tools/gate/.
 set -e
-MINIMAXON_LAUNCH_DIR=$(pwd)
-export MINIMAXON_LAUNCH_DIR
+MAXON_LAUNCH_DIR=$(pwd)
+export MAXON_LAUNCH_DIR
 cd "$(dirname "$0")/.."
 
 . tools/scripts/lib/host-binaries.sh
@@ -32,7 +32,7 @@ gate=bin/gate
 stamp=$gate.fingerprint
 # The gate names itself by the physical path the system gives its executable.
 gate_path=$(pwd -P)/$gate
-running_gates=${MINIMAXON_RUNNING_GATE:-}
+running_gates=${MAXON_RUNNING_GATE:-}
 under_gate=
 case ":$running_gates:" in
 	*":$gate_path:"*) under_gate=1 ;;

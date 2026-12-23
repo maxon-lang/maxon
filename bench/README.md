@@ -5,7 +5,7 @@ need a peer process or the system's limits.
 
 ## idle: idle connections
 
-What an idle connection costs a minimaxon server whose connections are each a service armed with a posted message
+What an idle connection costs a maxon server whose connections are each a service armed with a posted message
 (`stdlib/net/net/TcpClient.maxon`), against Go's goroutine per connection (out/dev/step3-readiness-design.md §6, choice 12 (a):
 the scaled lanes, with no root).
 
@@ -17,9 +17,9 @@ the scaled lanes, with no root).
   macOS, `RssAnon` on Linux), its OS threads, the accept rate, its user and system CPU over an idle period with keepalive on
   (both servers probe after 15 s, every 15 s), and the round trip of a 1-byte echo on a random sample of the connections
   while the rest stay idle. `peer goserver` is the Go baseline with the same protocol.
-- `bench/idle/run.sh` builds both and runs the minimaxon server and then the Go one; `N`, `WAKE`, `IDLE` and `PORT` set the
+- `bench/idle/run.sh` builds both and runs the maxon server and then the Go one; `N`, `WAKE`, `IDLE` and `PORT` set the
   lane (16000 connections fits macOS's 16384 ephemeral ports on 127.0.0.1). It needs no root and changes no limit: the
-  minimaxon runtime and Go each raise their soft open-file limit to the hard one. The peer ends each server before it
+  maxon runtime and Go each raise their soft open-file limit to the hard one. The peer ends each server before it
   resets its own connections, so no port is left in TIME_WAIT for the next run.
 
 The proposed acceptance is a user-space cost of at most 512 bytes a connection and no green thread while idle. A green
@@ -35,9 +35,9 @@ two OVERLAPPEDs and 128), and x64 Linux (WSL, 16000 connections) went from 604-6
 The Linux wake latency depends on where the kernel puts the two threads, not on the runtime. In a VM (OrbStack, 7 vCPUs)
 a wake that crosses to another, halted vCPU costs about 10 µs each way, so a run whose server thread and peer thread
 settle on different vCPUs measures p50 about 25 µs, and one where they share a vCPU about 7 µs, for either server: pinned
-to different CPUs, minimaxon 25.3-25.9 µs and Go 28.4-30 µs; pinned to one, minimaxon 6.7-7.0 µs and Go 8.2-11 µs. The
+to different CPUs, maxon 25.3-25.9 µs and Go 28.4-30 µs; pinned to one, maxon 6.7-7.0 µs and Go 8.2-11 µs. The
 server's own path from the epoll return to its send is 1.0-1.6 µs. Unpinned, Go's pair has always settled on one vCPU and
-minimaxon's in about a third of the runs, so for a comparison pin the whole run: `taskset -c 2 bench/idle/run.sh`.
+maxon's in about a third of the runs, so for a comparison pin the whole run: `taskset -c 2 bench/idle/run.sh`.
 
 ### On Windows
 
@@ -46,7 +46,7 @@ minimaxon's in about a third of the runs, so for a comparison pin the whole run:
 ```
 maxon-bin/.maxon/maxon build bench/idle/server.maxon --output=bin/idle-server.exe
 go -C bench build -o ../bin/idle-peer.exe ./idle/peer
-bin/idle-peer.exe run -n 16000 -port 47001 -wake 10000 -idle 30s -label minimaxon -- bin/idle-server.exe
+bin/idle-peer.exe run -n 16000 -port 47001 -wake 10000 -idle 30s -label maxon -- bin/idle-server.exe
 bin/idle-peer.exe run -n 16000 -port 47002 -wake 10000 -idle 30s -label go -- bin/idle-peer.exe goserver
 ```
 
@@ -61,11 +61,11 @@ What an idle connection costs (16000 connections, Windows 11 on x64, 12 logical 
 1.1 KB a connection (1.0 KB of working set), 7 heap boxes with 461 B asked, against Go's 10.8 KB (10.7 KB of working set); the
 system's nonpaged pool grows by 7.5 KB a connection for either server, 7.6 KB for Go's, each connection being two sockets, and
 by 9.9 and 9.3 KB once 10000 of them have each carried a byte. The server holds 3 to 6 threads, Go's 14; each end of an idle
-connection costs the system about the same for either (the poll of AFD that arms a minimaxon connection holds about 1.1 KB of
+connection costs the system about the same for either (the poll of AFD that arms a maxon connection holds about 1.1 KB of
 nonpaged pool that the process is charged for, `runtime/README.md`, "The readiness of a socket on Windows", where Go's overlapped
 read of no bytes holds about 0.5 KB, but the system's pool as a whole grows by less for the poll, 0.8 KB against 1.3 KB when each is measured
 alone). Over 30 idle seconds with keepalive on (a probe after 15 s) the server uses 0.03 s of kernel time and none of user time,
-Go's none, and a wake's round trip is p50 67 µs, p99 101 µs for minimaxon and p50 66 µs, p99 96 µs for Go.
+Go's none, and a wake's round trip is p50 67 µs, p99 101 µs for maxon and p50 66 µs, p99 96 µs for Go.
 
 ## timers: service timers
 
@@ -102,7 +102,7 @@ processor under the processor's timers' lock (`runtime/timers.maxon`), against G
   `CHURN_TIMERS`, `CHURN_MS`, `IDLE_N` and `IDLE` set the rest. The whole lane takes about a minute.
 - On Windows the lanes are run by hand, as idle's are (`run.sh` needs a shell and its binaries `.exe`): build
   `bin/timers.exe` and `bin/timers-gobench.exe`, then `timers.exe run ...` and `timers-gobench.exe run ...` under
-  `MAXON_MAX_PROCS` and `GOMAXPROCS`, and `timers-gobench.exe idle -n N -idle 5s -label minimaxon -- bin/timers.exe idle`.
+  `MAXON_MAX_PROCS` and `GOMAXPROCS`, and `timers-gobench.exe idle -n N -idle 5s -label maxon -- bin/timers.exe idle`.
   The baseline reads the server through `bench/procstat`, which bench/idle's peer shares: the working set and private
   bytes, CPU and threads on Windows, as `ps`, `footprint` and `/proc` give them elsewhere.
 
@@ -112,7 +112,7 @@ processors share the work and rise where they contend:
 
 | lane | procs 1 | procs 2 | procs 4 | procs 8 |
 |---|---|---|---|---|
-| arm, 1e5 armed, ns a timer: minimaxon / Go | 68 / 179 | 36 / 126 | 19 / 58 | 17 / 55 |
+| arm, 1e5 armed, ns a timer: maxon / Go | 68 / 179 | 36 / 126 | 19 / 58 | 17 / 55 |
 | arm, 1e6 armed | 71 / 175 | 38 / 84 | 22 / 52 | 18 / 39 |
 | fire, 1e5 due at once, ns a fire | 177 / 627 | 156 / 491 | 97 / 282 | 85 / 294 |
 | fire, 1e6 due at once | 269 / 566 | 164 / 475 | 92 / 240 | 105 / 276 |
@@ -124,9 +124,9 @@ processors share the work and rise where they contend:
 | reset storm on 1e6 armed | 12.3 / 8.6 | 22.6 / 17.6 | 41.7 / 31.2 | 66.4 / 49.8 |
 | churn, 16 services × 4096 1 ms one-shots, millions of fires a second | 7.1 / 3.7 | 13.9 / 4.6 | 23.6 / 6.3 | 23.1 / 6.4 |
 
-Idle, 1e6 timers armed an hour out: minimaxon's RSS grows by 257 B a timer (4 heap boxes, 200 B asked: the 56-byte timer
+Idle, 1e6 timers armed an hour out: maxon's RSS grows by 257 B a timer (4 heap boxes, 200 B asked: the 56-byte timer
 record, its posted record and message, and the array's 8-byte slot of the handle), Go's by 161-170 B. Over an idle 5 s
-minimaxon used 10 ms of CPU, so once and not while idle, with 4 threads; Go none, with 10-11.
+maxon used 10 ms of CPU, so once and not while idle, with 4 threads; Go none, with 10-11.
 
 The timers are on a heap for each processor (runtime/timers.maxon, Go's p.timers): an arm goes on the heap of the processor
 that makes it, a thread that looks for work runs its own processor's due timers and steals the other processors' due ones,
@@ -153,8 +153,8 @@ an ordinary message after 200 ms returns in 2 ms at n = 16384 and never at n = 2
 ## http: the HTTP codec, pipelining and requests a second
 
 What the library's server parser (stdlib/net/http, `requestHead.maxon`) costs to read a request, what its HTTP codec converted
-from maxon's (`helpers/http/httpHelpers.maxon`) costs to write a response, and what a connection of the server costs a
-request when many come in one write, against maxon's compiler on maxon's codec and Go's net/http.
+from the old library's (`helpers/http/httpHelpers.maxon`) costs to write a response, and what a connection of the server costs a
+request when many come in one write, against the old compiler on its codec and Go's net/http.
 
 - `bench/http/codec.maxon <rounds>` runs four lanes, each `rounds` times, and prints `result <lane> <ns a request>`:
   - **parse-get**: a GET with a dozen headers, parsed in place from its bytes by `parseRequestHead` (method, version, framing,
@@ -166,19 +166,19 @@ request when many come in one write, against maxon's compiler on maxon's codec a
 - `bench/http/pipeline.maxon <rounds> <requests>...` serves on the loopback and, for each count, sends that many small GETs in
   one write on one kept connection and reads their answers, `rounds` times, printing `result pipeline-<requests> <ns a
   request>`; `gobench pipeline <rounds> <requests>...` is the same against net/http's server.
-- `bench/http/maxon/codec.maxon` is the codec program in maxon's dialect, over maxon's own library and its parser, built by
-  maxon's compiler (its maxon-bin build, `MAXON`); `run.sh` copies it to a directory of its own under `TMPDIR` and builds it
-  there, so nothing runs inside maxon's tree. The `.maxonignore` of `bench/http/maxon/` leaves its programs out of the
+- `bench/http/maxon/codec.maxon` is the codec program in the old dialect, over the old compiler's own library and its parser, built by
+  the old compiler (set `MAXON` to its executable); `run.sh` copies it to a directory of its own under `TMPDIR` and builds it
+  there, so nothing runs inside the old compiler's tree. The `.maxonignore` of `bench/http/maxon/` leaves its programs out of the
   gate's layout and compile steps and of every source walk.
 - `bench/http/gobench` (Go, `go build` only) is the baseline: `http.ReadRequest` on a `bufio.Reader` over the request's bytes,
   the POST's body read by `io.ReadAll`, and `http.Response.Write` into a buffer.
 - `bench/http/run.sh` builds the three and runs each; `ROUNDS` sets the requests a codec lane times (100000 by default) and
   `PIPELINE_ROUNDS` the rounds of the pipelining lanes (200).
 
-Measured on an Apple M3 (arm64 macOS), maxon's compiler `maxon dev (e1209d7b3 2026-11-17)`, ns a request, the median of three
+Measured on an Apple M3 (arm64 macOS), the old compiler `maxon dev (e1209d7b3 2026-11-17)`, ns a request, the median of three
 interleaved runs, the codec with `ROUNDS=50000`:
 
-| lane | minimaxon | maxon | Go |
+| lane | maxon | old-maxon | Go |
 |---|---|---|---|
 | parse-get | 1173 | 50364 | 1917 |
 | parse-post-64k | 3426 | 163806 | 10728 |
@@ -194,7 +194,7 @@ as the heap they leave lays the 64 KiB strings out differently.
 
 Pipelining, `pipeline 200 1 10 100 1000`, ns a request, before and after a connection read each request where it lies:
 
-| requests in one write | minimaxon, compacting after each answer | minimaxon, read in place | Go |
+| requests in one write | maxon, compacting after each answer | maxon, read in place | Go |
 |---|---|---|---|
 | 1 | 56295 | 58128 | 58966 |
 | 10 | 8395 | 8744 | 9146 |
@@ -208,13 +208,13 @@ read takes at most 16 KiB, which bounded it).
 
 ### Requests a second
 
-What the library's server answers a second over kept connections, against Go's net/http and maxon's HttpServer: every
+What the library's server answers a second over kept connections, against Go's net/http and the old library's HttpServer: every
 request a `GET /` and every answer a 200 of `text/plain; charset=utf-8` with the 13 bytes `Hello, world!`.
 
-- `bench/http/hello.maxon <port>` is the minimaxon server: a handler that answers `exchange.respondWith(StatusCode.ok,
+- `bench/http/hello.maxon <port>` is the maxon server: a handler that answers `exchange.respondWith(StatusCode.ok,
   body: "Hello, world!", contentType: HttpFieldValue.plainText)`, served by `server.serve(freeze(Hello.create()))` with the
   default `ServerConfig`. `gobench serve <port>` is net/http's `http.Server` with a handler that sets the content type and
-  writes the body. Both add a `Date` field, minimaxon's since the Date commit below. `bench/http/maxon/hello.maxon` is maxon's, built by maxon's compiler as
+  writes the body. Both add a `Date` field, maxon's since the Date commit below. `bench/http/maxon/hello.maxon` is the old server, built by `MAXON` as
   `run.sh` builds its codec program.
 - `gobench load` (bench/http/gobench/load.go) is the load generator: it holds `-c` connections, each sending a request and
   reading its answer before it sends the next (no pipelining), runs a warmup (1 s), then counts for `-d` (5 s) the answers
@@ -224,28 +224,28 @@ request a `GET /` and every answer a 200 of `text/plain; charset=utf-8` with the
   and its latency counts the connect; the client closes with a reset, so the lane leaves no port in TIME_WAIT. With
   `-chunked` each request is a `POST /` of a 1 KiB body in four chunks of 256 bytes (`Transfer-Encoding: chunked`) on a kept
   connection; Go's handler reads the body whole (`io.Copy` to `io.Discard`, which a GET's empty body costs nothing), as
-  minimaxon's server reads it before it calls its handler.
-- maxon's server answers one request a connection and closes it (its `HttpServer.maxon`: "One connection carries one
+  maxon's server reads it before it calls its handler.
+- The old server answers one request a connection and closes it (its `HttpServer.maxon`: "One connection carries one
   request", every answer carries `Connection: close`), so it has no kept-connection lane; the `-close` lanes compare all
   three on a connection a request, where the kernel's connect and close dominate.
 - `bench/http/rps.sh` builds the servers and the load generator, and runs `ROUNDS` (3) interleaved rounds, each starting each
   server and loading it at 1, 8, 64 and 256 kept connections (`CONNS`), then with `-chunked` at the same counts
   (`CHUNKED_CONNS`), and then at 1, 8 and 64 with `-close` (`CLOSE_CONNS`);
-  it ends with each lane's medians. Every server is given `WORKERS` (4) processors, `MAXON_MAX_PROCS=4` for minimaxon and
-  maxon and `GOMAXPROCS=4` for Go, and the load generator `CLIENT_PROCS` (4, `GOMAXPROCS`), so the two halves share the M3's
+  it ends with each lane's medians. Every server is given `WORKERS` (4) processors, `MAXON_MAX_PROCS=4` for maxon and
+  old-maxon and `GOMAXPROCS=4` for Go, and the load generator `CLIENT_PROCS` (4, `GOMAXPROCS`), so the two halves share the M3's
   eight cores (4 performance, 4 efficiency) half and half.
 
-Measured on an Apple M3 (arm64 macOS), maxon's compiler `maxon dev (e1209d7b3 2026-11-17)`, the median of three interleaved
+Measured on an Apple M3 (arm64 macOS), the old compiler `maxon dev (e1209d7b3 2026-11-17)`, the median of three interleaved
 rounds of 5 s each; requests a second, latency in µs, and the server's CPU in µs an answer (user + system):
 
-| kept connections | minimaxon req/s | p50 | p99 | CPU µs | Go req/s | p50 | p99 | CPU µs |
+| kept connections | maxon req/s | p50 | p99 | CPU µs | Go req/s | p50 | p99 | CPU µs |
 |---|---|---|---|---|---|---|---|---|
 | 1 | 66682 | 14.2 | 26.5 | 3.2 + 11.2 | 49562 | 19.6 | 33.0 | 6.7 + 13.1 |
 | 8 | 180838 | 41.9 | 93.9 | 3.6 + 9.1 | 158162 | 48.2 | 102.8 | 6.2 + 10.2 |
 | 64 | 216429 | 273.9 | 711.9 | 4.0 + 12.1 | 211956 | 270.7 | 832.0 | 5.6 + 11.5 |
 | 256 | 217604 | 1139.4 | 2105.9 | 3.7 + 12.5 | 213765 | 1137.8 | 2839.8 | 5.6 + 11.5 |
 
-| a connection a request | minimaxon req/s | p50 | p99 | Go req/s | p50 | p99 | maxon req/s | p50 | p99 |
+| a connection a request | maxon req/s | p50 | p99 | Go req/s | p50 | p99 | old-maxon req/s | p50 | p99 |
 |---|---|---|---|---|---|---|---|---|---|
 | 1 | 18369 | 47.7 | 66.0 | 17852 | 48.8 | 64.7 | 15188 | 59.0 | 76.0 |
 | 8 | 41448 | 165.9 | 270.9 | 42407 | 160.1 | 271.5 | 40860 | 170.1 | 288.5 |
@@ -253,14 +253,14 @@ rounds of 5 s each; requests a second, latency in µs, and the server's CPU in �
 
 No lane had an error. From 64 connections both kept-connection servers sit at about 215 000 a second with their four
 processors 350-365% busy, and the load generator's four take the rest of the machine, so the plateau is the machine's, not
-either server's alone; below it minimaxon answers 1.35 times Go's a second on one connection and 1.14 times on eight. Its
+either server's alone; below it maxon answers 1.35 times Go's a second on one connection and 1.14 times on eight. Its
 user time is 3.2-4.0 µs an answer against Go's 5.6-6.7; the system time, the read, writev and kevent calls, is 9-12.5 µs
 for both and is most of the cost. Without a connection kept, the connect and close cost about 25 µs of system time an
-answer whichever the server, and all three level at about 42 000 a second; maxon's spends 17-26 µs of user time an answer,
-against minimaxon's 9-11 and Go's 14-16. As a cross-check, `ab -k -c 64 -n 400000` (one client thread) measured minimaxon
+answer whichever the server, and all three level at about 42 000 a second; the old server spends 17-26 µs of user time an answer,
+against maxon's 9-11 and Go's 14-16. As a cross-check, `ab -k -c 64 -n 400000` (one client thread) measured maxon
 at 242 305-244 692 and Go at 214 121-215 452 a second (three runs each).
 
-Where the time goes: macOS `sample <pid> 10` of the minimaxon server at 64 kept connections (207 399 a second under the
+Where the time goes: macOS `sample <pid> 10` of the maxon server at 64 kept connections (207 399 a second under the
 sampler), its frames named by the build's `--emit-map`. Of the 30 268 samples on a processor (those parked in
 `__psynch_cvwait` and the monitor's `nanosleep` left out):
 
@@ -284,7 +284,7 @@ here, while a pool of read buffers (or a reserve that does not zero) and one tim
 for each phase would each take a quarter of the user time.
 
 The three costs the profile found, fixed one commit each (b668ceb9, 4fb28c21, 82f59f2f), the same kept-connection lanes
-after each, minimaxon's requests a second and its user µs an answer (Go's stayed at 48 000-49 600, 154 000-158 900 and
+after each, maxon's requests a second and its user µs an answer (Go's stayed at 48 000-49 600, 154 000-158 900 and
 210 000-213 800 a second, 5.6-7.3 µs, through the runs):
 
 | kept connections | as measured above | one timer, moved by reset | no zeroing of a buffer's room | one read per readiness |
@@ -301,7 +301,7 @@ generator's.
 
 A `Date` field on every answer (RFC 9110 §6.6.1; `runtime/httpdate.maxon`: each processor formats the IMF-fixdate once a
 second and keeps it, an answer reads the clock and copies it), the kept-connection lanes before (7390d0c5) and after, two
-sets of two interleaved rounds each, minimaxon's requests a second and user µs an answer, each set's median (Go's stayed at
+sets of two interleaved rounds each, maxon's requests a second and user µs an answer, each set's median (Go's stayed at
 42 700-49 600, 150 000-158 100, 208 700-211 200 and 209 700-213 000 a second, 5.6-7.3 µs, through the runs):
 
 | kept connections | before | after |
@@ -343,17 +343,17 @@ The chunked-POST lane (`-chunked`: a 1 KiB body in four chunks of 256 bytes, on 
 at the Date commit and the lane's, the median of three interleaved rounds of 5 s; requests a second, latency in µs, and the
 server's CPU in µs an answer (user + system), with the GET lanes of the same run:
 
-| kept connections | minimaxon chunked req/s | p50 | p99 | CPU µs | Go chunked req/s | p50 | p99 | CPU µs | minimaxon GET | Go GET |
+| kept connections | maxon chunked req/s | p50 | p99 | CPU µs | Go chunked req/s | p50 | p99 | CPU µs | maxon GET | Go GET |
 |---|---|---|---|---|---|---|---|---|---|---|
 | 1 | 60777 | 16.5 | 21.0 | 2.91 + 4.61 | 46683 | 20.9 | 35.0 | 7.88 + 13.81 | 69802 / 1.63 | 48474 / 7.14 |
 | 8 | 204458 | 38.7 | 75.5 | 2.08 + 2.82 | 154846 | 49.4 | 108.1 | 7.00 + 10.13 | 237728 / 1.06 | 157665 / 6.29 |
 | 64 | 218753 | 284.0 | 592.4 | 2.57 + 6.45 | 210692 | 266.6 | 902.8 | 6.25 + 10.86 | 242148 / 1.26 | 212501 / 5.59 |
 | 256 | 218677 | 1153.9 | 2034.9 | 3.25 + 10.26 | 213667 | 1132.8 | 2877.1 | 6.19 + 10.89 | 220454 / 1.77 | 214077 / 5.60 |
 
-(The GET columns are requests a second / user µs.) No lane had an error. A chunked body costs minimaxon 1.0-1.5 µs of user
+(The GET columns are requests a second / user µs.) No lane had an error. A chunked body costs maxon 1.0-1.5 µs of user
 time more than a GET, the decoding (`stdlib/net/http/chunked.maxon`): its size lines read byte by byte and three of the four
 chunks moved down over the framing before them, a byte at a time, the first left where it lies; Go's costs it 0.6-1.0 µs
-more. At one connection minimaxon answers 1.30 times Go's a second and at eight 1.32 times; from 64 the machine's plateau
+more. At one connection maxon answers 1.30 times Go's a second and at eight 1.32 times; from 64 the machine's plateau
 holds both. Leaving the first chunk in place took 0.04-0.27 µs off (2.88-2.89 against 2.93-2.97 at one connection, 2.53-2.56
 against 2.73-2.83 at 64, in two rounds each before the lane's commit).
 
@@ -386,13 +386,13 @@ answers 200 and `Hello, world!`) and the same clients:
   interleaved rounds;
 - an idle connection: `bench/idle/httpserver.maxon <port> <n> tls` and `peer gohttp <port> <n> tls`, driven by `peer http
   -tls` (`bench/idle/peer`): 4000 connections, each handshaken, sent one GET, answered and left idle; the server's RSS before,
-  and 3.5 s after the last answer, when a minimaxon connection has given back the buffers of its request (`IdleBufferGraceMs`).
+  and 3.5 s after the last answer, when a maxon connection has given back the buffers of its request (`IdleBufferGraceMs`).
   Without `-tls` the same lanes measure plain HTTP.
 
-Each side settles on its own suite: minimaxon's TLS_CHACHA20_POLY1305_SHA256 (its default prefers ChaCha20), Go's
+Each side settles on its own suite: maxon's TLS_CHACHA20_POLY1305_SHA256 (its default prefers ChaCha20), Go's
 TLS_AES_128_GCM_SHA256. On the Mac (arm64-macos, Go 1.27.4; requests a second the median of 3 rounds), after 4675afdb:
 
-| | minimaxon | Go | minimaxon / Go |
+| | maxon | Go | maxon / Go |
 |---|---|---|---|
 | https requests a second, 64 kept connections | 211,931 | 207,398 | 1.02 |
 | https requests a second, 256 kept connections | 218,667 | 211,923 | 1.03 |
@@ -405,13 +405,13 @@ TLS_AES_128_GCM_SHA256. On the Mac (arm64-macos, Go 1.27.4; requests a second th
 
 - At 64 and 256 connections both servers sit at the machine's plateau, as plain HTTP does (above).
 - An idle Go connection holds its goroutine's stack and the bufio reader and writer of net/http (4 KiB each), and over TLS
-  its crypto/tls Conn's buffers; a minimaxon one holds its service and its TLS state (below).
+  its crypto/tls Conn's buffers; a maxon one holds its service and its TLS state (below).
 - New connections are the handshake: the server's samples are the curves, X25519's field squaring (`feSquareTimes`) and
   P-256's inversion (`MontgomeryModulus.power`, `loadMontgomery`), portable limb arithmetic against Go's assembly, as in the
   handshake row of the table above.
 
 What an idle https connection holds (the RSS a piece adds, built 2000 at a time in one process, `HeapStats.scavenge`d, the
-server's connection handshaken in memory against minimaxon's client), measured before and after two changes:
+server's connection handshaken in memory against maxon's client), measured before and after two changes:
 the TLS 1.2 flow, with its own copy of the server's configuration and entropy, made only once a hello settles
 on TLS 1.2, where every handshake made it beside the TLS 1.3 one; and the handshake dropped at its end, its session going on
 in a `TlsEstablishedEndpoint` without the transcript (`TlsConnection.settle`). The bench/idle lane is at 4000 connections.
@@ -453,7 +453,7 @@ byte, against Go's `make` and `copy` of the same.
 
 Measured on an Apple M3 (arm64 macOS), `ROUNDS=20000`, the median of three runs:
 
-| lane | minimaxon | Go |
+| lane | maxon | Go |
 |---|---|---|
 | slice-bytes-64k | 2837 ns, 43 ps a byte | 2554 ns, 39 ps a byte |
 | slice-words-64k | 2922 ns, 44 ps a byte | 2544 ns, 38 ps a byte |
@@ -485,22 +485,22 @@ a narrower load after them (`stp` then an 8-byte `ldr` of one word: 1.99 ns, aga
 maxon-bin/backend/encode_arm64.maxon. What is left against Go is the per-element reads of the header and store of the length, which
 a loop that only pushes to an array of its own could keep in registers.
 
-## crypto: the graduated crypto against maxon
+## crypto: the graduated crypto against the old compiler
 
-The same program on both sides, so a conversion that loses maxon's speed shows (the conversions keep maxon's speed).
+The same program on both sides shows whether conversion preserves the old compiler's speed.
 `bench/crypto/aes-gcm.maxon` measures AES-128-GCM seal and open apart, at 16 KiB messages (1 GiB each way) and at 64-byte
 messages (10,000,000 each way); `bench/crypto/crypto.maxon` measures SHA-256 and SHA-512 of 16 KiB, a ChaCha20-Poly1305 seal
 of 16 KiB, HKDF-SHA-256 (32 bytes out), X25519 and P-256 ECDH shared secrets and an RSA-2048 PKCS #1 v1.5 SHA-256 verify (the
 key and the signature are generated test values written into the file). Each line is one measurement, MB/s or ops/s and the
 milliseconds it took; the programs check nothing and have no `//>` lines, so they are not in `tests/bench`.
 
-`bench/crypto/maxon/` holds maxon's source of each, in maxon's own language, which its `.maxonignore` leaves out of the
-gate's layout and compile steps and of every source walk; the minimaxon files are its conversion
+`bench/crypto/maxon/` holds the original source of each, in the old dialect, which its `.maxonignore` leaves out of the
+gate's layout and compile steps and of every source walk; the maxon files are its conversion
 (the converter, `tools/convert/`, then `maxon fix`, which only changes a let to a var and adds the tries of checked arithmetic). Build and run
 each three times on an otherwise idle machine:
 
-    maxon build bench/crypto/maxon/aes-gcm.maxon --output=<dir>/aes-gcm-maxon      # from outside maxon's checkout
-    maxon-bin/.maxon/maxon build bench/crypto/aes-gcm.maxon --output=<dir>/aes-gcm-minimaxon
+    <old-compiler> build bench/crypto/maxon/aes-gcm.maxon --output=<dir>/aes-gcm-old-maxon      # from outside the old compiler's checkout
+    maxon-bin/.maxon/maxon build bench/crypto/aes-gcm.maxon --output=<dir>/aes-gcm-maxon
     (the same for crypto.maxon; on Windows maxon-bin\.maxon\maxon.exe and maxon.exe)
 
 To convert again: `maxon-bin/.maxon/maxon build tools/convert --output=bin/convert`, `MAXON_COMPILER=$PWD/bin/maxon bin/convert bench/crypto/maxon/aes-gcm.maxon > bench/crypto/aes-gcm.maxon`,
@@ -508,7 +508,7 @@ then `maxon-bin/.maxon/maxon fix bench/crypto/aes-gcm.maxon`.
 
 On the Mac (arm64-macos, M-series, best of 3), after 2cd8b340:
 
-| | maxon | minimaxon |
+| | old-maxon | maxon |
 |---|---|---|
 | AES-128-GCM seal, 16 KiB | 7876 MB/s | 8062 MB/s |
 | AES-128-GCM open, 16 KiB | 8000 MB/s | 8462 MB/s |
@@ -533,13 +533,13 @@ and once with TLS 1.2, and
 prints the suite the handshake settled on, the MB/s and the time from the first write to the server's last read (a certificate
 for `localhost` on a P-256 key is written into the file). The public API cannot force a suite, and both sides prefer
 ChaCha20-Poly1305, so both runs measure it: 4867 (0x1303) is TLS_CHACHA20_POLY1305_SHA256, 52393 (0xCCA9)
-ECDHE-ECDSA-CHACHA20-POLY1305; AES-GCM over TLS is not measured. `bench/crypto/maxon/tlsloopback.maxon` is maxon's form; the
-minimaxon form is its conversion with the closes of the linear streams and listener written by hand where a failure leaves
+ECDHE-ECDSA-CHACHA20-POLY1305; AES-GCM over TLS is not measured. `bench/crypto/maxon/tlsloopback.maxon` is the old compiler's version; the
+maxon form is its conversion with the closes of the linear streams and listener written by hand where a failure leaves
 them. Built and run as above.
 
 On the Mac (arm64-macos, M-series, 3 runs each, every run within 2% of the others), after 59c0d838:
 
-| | maxon | minimaxon |
+| | old-maxon | maxon |
 |---|---|---|
 | TLS 1.3, TLS_CHACHA20_POLY1305_SHA256, 64 MB | 21 MB/s (3010 ms) | 130 MB/s (486-500 ms) |
 | TLS 1.2, ECDHE-ECDSA-CHACHA20-POLY1305, 64 MB | 21 MB/s (2989-2992 ms) | 129 MB/s (490-501 ms) |
@@ -550,10 +550,10 @@ The same programs on both sides: `bench/crypto/tlsloopback.maxon` and `bench/cry
 `bench/crypto/go/tlsloopback` and `bench/crypto/go/tlshandshakes` (crypto/tls; `go -C bench run ./crypto/go/tlsloopback`),
 with one ECDSA P-256 certificate (`bench/crypto/go/tlscert`), X25519, client and server in one process over 127.0.0.1, and
 for the handshakes a new TCP connection each and no resumption. Both sides' defaults settle on AES-128-GCM on
-this processor; TLS 1.2 is also run with both held to one suite (minimaxon's setCipherSuites, Go's CipherSuites), and
-minimaxon's TLS 1.3 to ChaCha20, which crypto/tls cannot be held to. On the Mac (arm64-macos, Go 1.27.4, best of 3; the loopback rows again with the open in place):
+this processor; TLS 1.2 is also run with both held to one suite (maxon's setCipherSuites, Go's CipherSuites), and
+maxon's TLS 1.3 to ChaCha20, which crypto/tls cannot be held to. On the Mac (arm64-macos, Go 1.27.4, best of 3; the loopback rows again with the open in place):
 
-| | minimaxon | Go | Go / minimaxon |
+| | maxon | Go | Go / maxon |
 |---|---|---|---|
 | 64 MB loopback, TLS 1.3, defaults (both AES-128-GCM) | 3047 MB/s (941 before) | 2909 MB/s | 1.0× (2.8× before) |
 | 64 MB loopback, TLS 1.2, both held to ECDHE-ECDSA-AES128-GCM | 2560 MB/s (1015 before) | 2782 MB/s | 1.1× (2.6× before) |
@@ -569,7 +569,7 @@ TLS 1.3 at 135 MB/s, 19.7× behind Go's AES-GCM.
 
 `tlshandshakes.maxon`'s server is a service of its own too (`Acceptor`), as Go's is a goroutine. Unlike the transfer, the
 handshake rate did not move with it (TLS 1.3 916-946 before and after): a handshake is flights each side waits for, so both
-programs use about one core, minimaxon real 4.39 s, user 3.63 s, sys 0.30 s for the two runs, Go real 1.09 s, user 0.89 s,
+programs use about one core, maxon real 4.39 s, user 3.63 s, sys 0.30 s for the two runs, Go real 1.09 s, user 0.89 s,
 sys 0.22 s.
 
 The "before" figures of the transfer had two causes, each about half the gap (1 GiB, TLS 1.3, AES-128-GCM, best of 3):
@@ -692,7 +692,7 @@ transcript's (852 at most).
 The speed work stopped here, the handshake being close to Go's. Measured in one session on this Mac (macOS 26.5, arm64),
 main and Go alternated, µs of CPU (the handshake both sides together, best of 3 of 2,000; the primitives per operation):
 
-| | minimaxon | Go 1.27.4 |
+| | maxon | Go 1.27.4 |
 |---|---|---|
 | TLS 1.3 handshake (X25519, ECDSA P-256 certificate) | 385–390 | 285–290 |
 | X25519, each (four a handshake) | 38 | 31.4 |

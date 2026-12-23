@@ -3,7 +3,7 @@
 The Maxon compiler. It is written in Maxon (`maxon-bin/`), compiles itself, targets x64 Windows, x64 Linux, arm64 Linux and
 arm64 macOS (`--target`), and writes a PE, ELF or Mach-O executable directly, with no external assembler, linker or C runtime.
 
-It replaced the old compiler outright; it was built as minimaxon in `maxon-lang/maxon-rewrite-bootstrap`, the archived
+It replaced the old compiler outright; it was built in `maxon-lang/maxon-rewrite-bootstrap`, the archived
 repository that holds its history (the commit ids of `docs/self-compile-times.md` name that repository), and it grows into
 every surface the old one had. It is compatible with the old compiler except for the language changes made on purpose
 (`docs/DIFFERENCES.md`). The runtime is Maxon source too (`runtime/`): it is loaded as a module

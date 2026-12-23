@@ -2,8 +2,8 @@
 # it on Linux and macOS. It builds tools/gate/ with the host's seed, against the runtime/ and stdlib/ that the seed's release carries, into
 # bin\gate.exe when the content of what that build reads (the files of tools/gate/, that runtime/ and stdlib/, and the seed) is not what
 # bin\gate.exe.fingerprint says it was, unless bin\gate.exe runs above
-# it (MINIMAXON_RUNNING_GATE, the list of gates that every gate gives what it starts), then runs it in the repository's root with the arguments, a path in
-# them taken from where it was started (MINIMAXON_LAUNCH_DIR). It holds no step of the gate: those are tools/gate/'s.
+# it (MAXON_RUNNING_GATE, the list of gates that every gate gives what it starts), then runs it in the repository's root with the arguments, a path in
+# them taken from where it was started (MAXON_LAUNCH_DIR). It holds no step of the gate: those are tools/gate/'s.
 
 # Before the first cmdlet, which loads its module from this path: PowerShell 7 gives a Windows PowerShell its own module path back
 # only when it starts it itself, so one started by a program under PowerShell 7 would find that edition's modules first.
@@ -175,10 +175,10 @@ if (-not (Test-Path -LiteralPath (Join-Path $root $seed))) {
 	"tools/gate.ps1: the pinned seed carries no runtime/ and stdlib/ ($library holds only its record), and tools/gate/ is built against no other library: renew the seed, .\tools\seed.ps1 (./tools/seed.sh on Linux and macOS)"
 	exit 1
 }
-$env:MINIMAXON_LAUNCH_DIR = (Get-Location).ProviderPath
+$env:MAXON_LAUNCH_DIR = (Get-Location).ProviderPath
 Push-Location $root
 $gatePath = [IO.Path]::GetFullPath((Join-Path $root $gate))
-$runningGates = @("$env:MINIMAXON_RUNNING_GATE" -split ';')
+$runningGates = @("$env:MAXON_RUNNING_GATE" -split ';')
 try {
 	# Started under a running gate (a step of it runs this script, as the gate's own tests do), the gate is the executable that runs, which
 	# a build would write over: it is run as it is.

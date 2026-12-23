@@ -58,7 +58,7 @@ export function parseSpecListDocument(stdout: string): SpecListDocument {
 // The `--save-results` file
 // ---------------------------------------------------------------------------------------------------------
 
-const ResultsHeader = 'minimaxon-spec-results 1';
+const ResultsHeader = 'maxon-spec-results 1';
 const ResultsTrailerPrefix = 'end ';
 const KeySeparator = ': ';
 const FieldSeparator = '\t';

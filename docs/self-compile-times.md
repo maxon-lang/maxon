@@ -6,7 +6,7 @@ One build of `maxon-bin/` per row (`gate selftime`: `.\gate.ps1 selftime`, which
 
 ## Until 2026-11-21: built by the Go compiler
 
-Total is the Go compiler's wall time (`minimaxon build maxon-bin --timings`, uncached); check and generate are its task time
+Total is the Go compiler's wall time (building `maxon-bin` with `--timings`, uncached); check and generate are its task time
 summed over the modules. C1 is `maxon-bin/` built by the Go compiler and C2 is `maxon-bin/` built by C1; their columns are the
 wall time of each building `maxon-bin/`. The Go compiler was removed on 2026-11-21, and its columns end with it.
 
@@ -1915,7 +1915,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 ## Self-build A/B and the run-time checks in the compiler
 
 One row per measurement of `.\gate.ps1 selfab --full --note <stage>` (docs/COMPILER.md, "Tests"). A is a base revision and B the working
-tree, each built as C1 by its own seed; the medians are of `<C1> build maxon-bin` with `MINIMAXON_CACHE=off` (`--full`) run alternately on both, in
+tree, each built as C1 by its own seed; the medians are of `<C1> build maxon-bin` with the cache disabled (`--full`) run alternately on both, in
 milliseconds. B/A is the ratio of the medians, and its range is over the pairs of runs, so the row of two identical
 versions (the baseline) is the noise floor: a ratio inside it says nothing. Check is the share of the build that the
 `bodies` and `verify` stages of `--timings` take, and bounds and empty-slot count the `bounds` operations and the calls of

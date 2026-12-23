@@ -1,5 +1,5 @@
 // Package tlscert holds the test certificate and key that bench/crypto/tlsloopback.maxon and tlshandshakes.maxon use: an
-// ECDSA P-256 certificate for localhost, so Go's side and minimaxon's present the same identity.
+// ECDSA P-256 certificate for localhost, so Go's side and maxon's present the same identity.
 package tlscert
 
 import (

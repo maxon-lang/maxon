@@ -12,7 +12,7 @@ import (
 	"crypto/sha256"
 	"fmt"
 
-	"minimaxon/tests/bench/go/phase"
+	"maxon/tests/bench/go/phase"
 )
 
 const (

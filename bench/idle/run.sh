@@ -1,5 +1,5 @@
 #!/bin/sh
-# Runs the idle-connection benchmark (bench/README.md) on the loopback, minimaxon's server and then Go's baseline, with no
+# Runs the idle-connection benchmark (bench/README.md) on the loopback, maxon's server and then Go's baseline, with no
 # root and no change to the system's limits. Each run prints a RESULT block.
 #
 #   bench/idle/run.sh
@@ -8,7 +8,7 @@
 #
 # N connections (16000 fits macOS's 16384 ephemeral ports on 127.0.0.1), WAKE of them in the wake sample, IDLE the period
 # over which the server's CPU is read, PORT and PORT+1 the two servers' ports (outside the ephemeral range), COMPILER the
-# minimaxon that builds the server where SERVER is not given.
+# compiler that builds the server where SERVER is not given.
 set -e
 cd "$(dirname "$0")/../.."
 : "${N:=16000}" "${WAKE:=10000}" "${IDLE:=60s}" "${PORT:=47001}" "${COMPILER:=maxon-bin/.maxon/maxon}"
@@ -21,5 +21,5 @@ if [ -z "$PEER" ]; then
 	PEER=bin/idle-peer
 fi
 echo "soft open-file limit $(ulimit -Sn), hard $(ulimit -Hn)"
-"$PEER" run -n "$N" -port "$PORT" -wake "$WAKE" -idle "$IDLE" -label minimaxon -- "$SERVER"
+"$PEER" run -n "$N" -port "$PORT" -wake "$WAKE" -idle "$IDLE" -label maxon -- "$SERVER"
 "$PEER" run -n "$N" -port "$((PORT + 1))" -wake "$WAKE" -idle "$IDLE" -label go -- "$PEER" goserver

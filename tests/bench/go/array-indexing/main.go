@@ -6,7 +6,7 @@ import (
 	"strconv"
 	"strings"
 
-	"minimaxon/tests/bench/go/phase"
+	"maxon/tests/bench/go/phase"
 )
 
 const (

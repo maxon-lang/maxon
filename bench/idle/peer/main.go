@@ -6,7 +6,7 @@
 //	                                         sends one GET, reads its answer and stays idle, kept alive
 //	peer gohttp <port> <connections> [tls]   Go's baseline for it: net/http's Server, over tls.NewListener for "tls"
 //
-// The server, minimaxon's (bench/idle/server.maxon) or the baseline, is started with its port and count appended to its
+// The server, maxon's (bench/idle/server.maxon) or the baseline, is started with its port and count appended to its
 // arguments. It prints "listening <port> <pid>", accepts a control connection, then the connections, writing "a" on the
 // control connection after each ackEvery accepts and, once all are in, "r <nanoseconds> <boxes> <bytes>\n": how long the
 // accepts took, and what they left on the heap by the server's own counters. It exits at "q". The peer keeps fewer than
@@ -21,8 +21,8 @@ import (
 	"fmt"
 	"io"
 	"math/rand/v2"
-	"minimaxon/bench/crypto/go/tlscert"
-	"minimaxon/bench/procstat"
+	"maxon/bench/crypto/go/tlscert"
+	"maxon/bench/procstat"
 	"net/http"
 	"net"
 	"os"
@@ -249,7 +249,7 @@ func run(args []string) {
 	if before.NonpagedKB > 0 {
 		fmt.Printf("  system nonpaged pool KB: before %d, after accepts %d, after wakes %d; bytes/conn %.0f after accepts, %.0f after wakes\n", before.NonpagedKB, after.NonpagedKB, woken.NonpagedKB, perConn(before.NonpagedKB, after.NonpagedKB), perConn(before.NonpagedKB, woken.NonpagedKB))
 	}
-	fmt.Printf("  heap: %.2f boxes live/conn, %.0f bytes/conn (minimaxon: bytes asked by the accepts; Go: heap live + stacks)\n", float64(report[1])/float64(*n), float64(report[2])/float64(*n))
+	fmt.Printf("  heap: %.2f boxes live/conn, %.0f bytes/conn (maxon: bytes asked by the accepts; Go: heap live + stacks)\n", float64(report[1])/float64(*n), float64(report[2])/float64(*n))
 	fmt.Printf("  OS threads: before %d, after accepts %d, after wakes %d\n", before.Threads, after.Threads, woken.Threads)
 	fmt.Printf("  setup: %.0f conn/s accepted (server, %.3f s), %.0f conn/s end to end (peer, %.3f s)\n", float64(*n)/(float64(serverNs)/1e9), float64(serverNs)/1e9, float64(*n)/setupWall.Seconds(), setupWall.Seconds())
 	fmt.Printf("  idle %v CPU: user %.2f s, sys %.2f s\n", *idle, idled.UserSec-after.UserSec, idled.SysSec-after.SysSec)

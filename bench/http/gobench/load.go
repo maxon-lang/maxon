@@ -20,8 +20,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"minimaxon/bench/crypto/go/tlscert"
-	"minimaxon/bench/procstat"
+	"maxon/bench/crypto/go/tlscert"
+	"maxon/bench/procstat"
 )
 
 const greeting = "Hello, world!"
@@ -47,7 +47,7 @@ func chunkedRequest() []byte {
 }
 
 // serve is the Go server of the requests/s lanes: net/http's, with a handler that reads the request's body whole, as the
-// minimaxon server does before it calls its handler, and writes the greeting.
+// maxon server does before it calls its handler, and writes the greeting.
 func serve(args []string) {
 	port := "0"
 	if len(args) > 0 {

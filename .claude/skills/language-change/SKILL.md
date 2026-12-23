@@ -1,6 +1,6 @@
 ---
 name: language-change
-description: Checklist for changing minimaxon's language — a keyword, syntax, layout, a rule or a diagnostic — across the grammar, maxon-bin/, runtime/, the seed and the converter (tools/convert/). Use for any edit to Maxon.g4 or to what programs may say, however small (for example renaming `is` to `implements`).
+description: Checklist for changing maxon's language — a keyword, syntax, layout, a rule or a diagnostic — across the grammar, maxon-bin/, runtime/, the seed and the converter (tools/convert/). Use for any edit to Maxon.g4 or to what programs may say, however small (for example renaming `is` to `implements`).
 ---
 
 # Changing the language
@@ -21,7 +21,7 @@ has it; where the seed's library and the tree's differ in something `maxon-bin/`
 
 ## 0. Look at current maxon first
 
-minimaxon is compatible with current maxon (the old compiler's checkout) except for deliberate language changes. Before
+maxon is compatible with the old compiler except for deliberate language changes. Before
 choosing a spelling, rule or message, see how maxon does it, and follow maxon unless the change is deliberate:
 
 - Syntax: `Grep` the construct in `docs/BNF_SYNTAX.md` and `docs/LANGUAGE_REFERENCE.md` (the reference is ~420 KB:
@@ -92,13 +92,13 @@ choosing a spelling, rule or message, see how maxon does it, and follow maxon un
 
 ## 5. The converter
 
-The converter (`tools/convert/`, a Maxon program of its own) turns maxon code into minimaxon code (`maxon-bin\.maxon\maxon.exe build tools/convert
+The converter (`tools/convert/`, a Maxon program of its own) ports code from the old compiler to maxon (`maxon-bin\.maxon\maxon.exe build tools/convert
 -o bin\convert.exe`, then `bin\convert.exe [--write] [--check] [--out=DIR] [<path>...]`; it lays out its output with
 `maxon.exe fmt`, so build the compiler first). Its rules are in `tools/convert/*.maxon`, tested by `tools/convert/convert.maxtest`:
 
 - Converting maxon code must produce the new form: add or change the rule for the construct (`transformStmtAndExpr`,
   `transformFunctionHeader`, `transformTypealias`, the header transforms, `isReservedWord`, `renderFallbackLayout`).
-- A change that makes minimaxon match maxon removes the rule that rewrote it, and its test case. Convert must leave
+- A change that makes maxon match the old compiler removes the rule that rewrote it, and its test case. Convert must leave
   what now matches maxon alone.
 - Update the affected case in `tools/convert/convert.maxtest`, then `maxon-bin\.maxon\maxon.exe test tools/convert`.
 

@@ -24,7 +24,7 @@ $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot\freshcopy.ps1"
 $repoRoot = Split-Path $PSScriptRoot
 $compilerExe = [System.IO.Path]::GetFullPath($Compiler, $repoRoot)
-$work = Join-Path ([System.IO.Path]::GetTempPath()) "minimaxon-bench-$PID"
+$work = Join-Path ([System.IO.Path]::GetTempPath()) "maxon-bench-$PID"
 $workLine = '^work ns (\d+)$'
 $phaseLine = '^.+ ns \d+$'
 $nanosPerMilli = 1e6
@@ -151,7 +151,7 @@ function Get-LinuxPath([string]$path) {
 # code and its time.
 function Invoke-LinuxRuns([string]$exe, [string]$launcher) {
 	$name = Split-Path -Leaf $exe
-	$dir = "/tmp/minimaxon-bench-$PID"
+	$dir = "/tmp/maxon-bench-$PID"
 	$script = 'set -e; mkdir -p "$1"; cp "$2" "$1/$3"; cp "$5" "$1/.launcher"; chmod +x "$1/$3" "$1/.launcher"; cd "$1"; ' +
 		'm=$(printf ''\001maxon-launch''); set +e; ' +
 		'for i in $(seq "$4"); do echo "@run"; s=$EPOCHREALTIME; ./.launcher "$m" bench "./$3" > out 2>&1; c=$?; e=$EPOCHREALTIME; cat out; ' +

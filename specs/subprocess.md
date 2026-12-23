@@ -1569,7 +1569,7 @@ function main() returns ExitCode
 	#endif
 	if mode == identifyMode then return identify(argument)
 	let area = try Directory.temporary() otherwise panic("the system names no directory of temporary files")
-	let scriptBase = area.join("minimaxon-spec-holder-{Process.id()}").path.clone()
+	let scriptBase = area.join("maxon-spec-holder-{Process.id()}").path.clone()
 	#if os(Windows)
 		var listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise panic("the test cannot listen on the loopback")
 		try listener.setAcceptDeadline(toldWithinMs) otherwise panic("the listener takes a deadline")

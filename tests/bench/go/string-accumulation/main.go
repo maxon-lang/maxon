@@ -9,7 +9,7 @@ import (
 	"os"
 	"strings"
 
-	"minimaxon/tests/bench/go/phase"
+	"maxon/tests/bench/go/phase"
 )
 
 const (

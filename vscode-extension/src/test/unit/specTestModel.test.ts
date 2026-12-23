@@ -19,7 +19,7 @@ const LISTING = `{"root":${JSON.stringify(ROOT)},"tests":[`
 	+ '{"file":"register-spill.md","name":"idle-across-loop","line":207,"key":"register-spill.md: idle-across-loop","label":"register-spill/idle-across-loop"}]}\n';
 
 // What `--save-results=` wrote for a run of `--filter=abs/abs.float --filter=abs/abs.zero`.
-const SAVED = 'minimaxon-spec-results 1\nP\tabs.md: abs.float\t\nP\tabs.md: abs.zero\t\nend 2\n';
+const SAVED = 'maxon-spec-results 1\nP\tabs.md: abs.float\t\nP\tabs.md: abs.zero\t\nend 2\n';
 
 suite('parseSpecListDocument', () => {
 	test('reads the spec directory and each test, with its feature and the reason a run leaves one out', () => {
@@ -68,7 +68,7 @@ suite('parseSpecResults', () => {
 	});
 
 	test('reads every outcome, and a failure\'s escaped reason', () => {
-		const saved = 'minimaxon-spec-results 1\n'
+		const saved = 'maxon-spec-results 1\n'
 			+ 'F\ta.md: fails\texpected 1\\n  got 2\\t\\\\done\\r\n'
 			+ 'U\ta.md: unsupported\t\n'
 			+ 'M\ta.md: by hand\t\n'
@@ -82,18 +82,18 @@ suite('parseSpecResults', () => {
 	});
 
 	test('reads a run that saved no result', () => {
-		assert.deepStrictEqual(parseSpecResults('minimaxon-spec-results 1\nend 0\n', 'results.txt'), []);
+		assert.deepStrictEqual(parseSpecResults('maxon-spec-results 1\nend 0\n', 'results.txt'), []);
 	});
 
 	test('refuses a file a run did not finish', () => {
-		assert.throws(() => parseSpecResults('minimaxon-spec-results 1\nP\tabs.md: abs.float\t\n', 'results.txt'), /did not end/);
-		assert.throws(() => parseSpecResults('minimaxon-spec-results 1\nP\tabs.md: abs.float\t\nend 2\n', 'results.txt'), /did not end/);
-		assert.throws(() => parseSpecResults('minimaxon-spec-results 1\nend 0', 'results.txt'), /not a file of results/);
+		assert.throws(() => parseSpecResults('maxon-spec-results 1\nP\tabs.md: abs.float\t\n', 'results.txt'), /did not end/);
+		assert.throws(() => parseSpecResults('maxon-spec-results 1\nP\tabs.md: abs.float\t\nend 2\n', 'results.txt'), /did not end/);
+		assert.throws(() => parseSpecResults('maxon-spec-results 1\nend 0', 'results.txt'), /not a file of results/);
 		assert.throws(() => parseSpecResults('', 'results.txt'), /not a file of results/);
 	});
 
 	test('refuses a row that is not written as results are', () => {
-		const frame = (row: string) => `minimaxon-spec-results 1\n${row}\nend 1\n`;
+		const frame = (row: string) => `maxon-spec-results 1\n${row}\nend 1\n`;
 
 		assert.throws(() => parseSpecResults(frame('P\tabs.md: abs.float'), 'results.txt'), /2 fields, not 3/);
 		assert.throws(() => parseSpecResults(frame('X\tabs.md: abs.float\t'), 'results.txt'), /tag X/);

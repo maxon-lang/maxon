@@ -6,18 +6,15 @@ enum BlockKind
 	enumBlock
 	unionBlock
 	interfaceBlock
-	extensionBlock
 end 'BlockKind'
 
 type OpenBlock
 	export var indent as String
 	export var kind as BlockKind
-	// generic is whether the block is a type with type parameters, and params are their names.
-	export var generic as bool
 	export var params as StringArray
 
-	static function make(consumes indent String, kind BlockKind, generic bool, consumes params StringArray) returns OpenBlock
-		return OpenBlock{indent: indent, kind: kind, generic: generic, params: params}
+	static function make(consumes indent String, kind BlockKind, consumes params StringArray) returns OpenBlock
+		return OpenBlock{indent: indent, kind: kind, params: params}
 	end 'make'
 end 'OpenBlock'
 
@@ -51,12 +48,6 @@ function currentBlock(stack OpenBlocks) returns BlockKind
 	return stack.last().kind
 end 'currentBlock'
 
-function inGenericType(stack OpenBlocks) returns bool
-	if stack.count() == 0 then return false
-	let top = stack.last().clone()
-	return (top.kind == BlockKind.typeBlock or top.kind == BlockKind.extensionBlock or top.kind == BlockKind.interfaceBlock) and top.generic
-end 'inGenericType'
-
 function typeParamsInScope(stack OpenBlocks, header Tokens) returns StringArray
 	var names = StringArray.create(0)
 	for b in stack 'each'
@@ -67,12 +58,12 @@ function typeParamsInScope(stack OpenBlocks, header Tokens) returns StringArray
 end 'typeParamsInScope'
 
 function plainBlock(indent String) returns OpenBlock
-	return OpenBlock.make(indent.clone(), kind: BlockKind.other, generic: false, params: StringArray.create(0))
+	return OpenBlock.make(indent.clone(), kind: BlockKind.other, params: StringArray.create(0))
 end 'plainBlock'
 
 function pushGenericBlock(mutates stack OpenBlocks, line SourceLine, declIdx Count, kind BlockKind)
 	let header = tokensFrom(line.code, start: declIdx)
-	stack.push(OpenBlock.make(line.indent.clone(), kind: kind, generic: hasUsesClause(header), params: usesNames(header)))
+	stack.push(OpenBlock.make(line.indent.clone(), kind: kind, params: usesNames(header)))
 end 'pushGenericBlock'
 
 function transformLines(mutates lines SourceLines, otherFiles Arities, readForms bool, mutates w Warner)
@@ -83,14 +74,13 @@ function transformLines(mutates lines SourceLines, otherFiles Arities, readForms
 	for (name, count) in otherFiles 'others'
 		arities.upsert(name.clone(), value: count)
 	end 'others'
-	let generics = genericTypes(lines)
 	for i in 0 upto lines.count() 'lines'
 		if not lines.get(i).isCode() then continue 'lines'
-		transformLine(lines.get(i), stack: stack, matches: matches, handlerNames: handlerNames, arities: arities, generics: generics, readForms: readForms, w: w)
+		transformLine(lines.get(i), stack: stack, matches: matches, handlerNames: handlerNames, arities: arities, readForms: readForms, w: w)
 	end 'lines'
 end 'transformLines'
 
-function transformLine(mutates line SourceLine, mutates stack OpenBlocks, mutates matches OpenMatches, mutates handlerNames Names, arities Arities, generics StringArray, readForms bool, mutates w Warner)
+function transformLine(mutates line SourceLine, mutates stack OpenBlocks, mutates matches OpenMatches, mutates handlerNames Names, arities Arities, readForms bool, mutates w Warner)
 	if currentBlock(stack) == BlockKind.typeBlock then line.code = frozenField(line.code, typeParams: typeParamsInScope(stack, header: Tokens.create(0)))
 	line.code = stripTypeCapabilities(line.code)
 	// Pop the blocks an `end` at their indentation closes.
@@ -106,19 +96,18 @@ function transformLine(mutates line SourceLine, mutates stack OpenBlocks, mutate
 	if let subject = try matchSubject(line.code) 'match'
 		matches.push(OpenMatch.make(line.indent.clone(), subject: subject))
 	end 'match'
-	if matches.count() > 0 and handlerNames.contains(matches.last().subject.clone()) and isQualifiedArm(line.code) then w.warn(line, message: "a handler's match on the combined error of several errors, by qualified case names, is not supported in minimaxon")
+	if matches.count() > 0 and handlerNames.contains(matches.last().subject.clone()) and isQualifiedArm(line.code) then w.warn(line, message: "a handler's match on the combined error of several errors, by qualified case names, is not supported")
 	if namesACase(line.code, inEnum: currentBlock(stack) == BlockKind.enumBlock) then w.warn(line, message: keywordNameMessage(line.first()))
 	let firstKind = kindAt(line.code, at: 0)
 	if firstKind == TokKind.shebang then return
-	// minimaxon reads the directives as maxon does; the code of a branch converts as the code around it.
 	if firstKind == TokKind.hashDirective then return
 	if firstKind == TokKind.annot 'annot'
-		// maxon's `@heap` asks for a binding's record on the heap; every record is a box here and where a value lies is the
+		// The old compiler's `@heap` asks for a binding's record on the heap. Every record is a box here and where a value lies is the
 		// compiler's choice, so the word goes and the binding stays (docs/DIFFERENCES.md, "Where it differs from Maxon").
 		if line.first() == heapAnnotation and line.code.count() > 1 'heap'
 			line.code = tokensFrom(line.code, start: 1)
-		end 'heap' else 'other'
-			w.warn(line, message: "{line.first()} annotations are not supported in minimaxon")
+		end 'heap' else if line.first() != "@policy" and line.first() != "@workers" 'other'
+			w.warn(line, message: "{line.first()} annotations are not supported")
 		end 'other'
 	end 'annot'
 	// The declaration's keyword, after its visibility, static and annotations.
@@ -132,12 +121,12 @@ function transformLine(mutates line SourceLine, mutates stack OpenBlocks, mutate
 	end 'type'
 	if declWord == "union" 'union'
 		transformTypeOrUnionHeader(line, kwIdx: declIdx)
-		stack.push(OpenBlock.make(line.indent.clone(), kind: BlockKind.unionBlock, generic: false, params: StringArray.create(0)))
+		stack.push(OpenBlock.make(line.indent.clone(), kind: BlockKind.unionBlock, params: StringArray.create(0)))
 		return
 	end 'union'
 	if declWord == "enum" 'enum'
 		transformWhereInLine(line, from: try declIdx + 2 otherwise panic("out of range"))
-		stack.push(OpenBlock.make(line.indent.clone(), kind: BlockKind.enumBlock, generic: false, params: StringArray.create(0)))
+		stack.push(OpenBlock.make(line.indent.clone(), kind: BlockKind.enumBlock, params: StringArray.create(0)))
 		return
 	end 'enum'
 	if declWord == "interface" 'interface'
@@ -152,17 +141,15 @@ function transformLine(mutates line SourceLine, mutates stack OpenBlocks, mutate
 	if declWord == "typealias" 'typealias'
 		let block = currentBlock(stack)
 		if block == BlockKind.enumBlock or block == BlockKind.unionBlock 'inEnum'
-			w.warn(line, message: "typealias declarations in an enum or union are not supported in minimaxon")
-		end 'inEnum' else if block == BlockKind.typeBlock or block == BlockKind.extensionBlock or block == BlockKind.interfaceBlock 'inType'
-			if inGenericType(stack) and isRangeTypealias(line.code, kwIdx: declIdx) then w.warn(line, message: "ranged typealiases in a generic type are not supported in minimaxon: each instance has a type of its own")
-		end 'inType'
+			w.warn(line, message: "typealias declarations in an enum or union are not supported")
+		end 'inEnum'
 		transformTypealias(line, kwIdx: declIdx, w: w)
 		return
 	end 'typealias'
 	if declWord == "extension" 'extension'
 		transformWhereInLine(line, from: try declIdx + 1 otherwise panic("out of range"))
 		warnUnsupportedExtension(line, declIdx: declIdx, w: w)
-		stack.push(OpenBlock.make(line.indent.clone(), kind: BlockKind.extensionBlock, generic: extendsGeneric(line.code, declIdx: declIdx, generics: generics), params: StringArray.create(0)))
+		stack.push(plainBlock(line.indent))
 		return
 	end 'extension'
 	if declWord == "test" and line.code.count() >= 2 and kindAt(line.code, at: 1) == TokKind.label 'test'
@@ -243,42 +230,11 @@ function isQualifiedArm(toks Tokens) returns bool
 	return kindAt(toks, at: next) == TokKind.ident and isArmEnder(textAt(toks, at: next))
 end 'isQualifiedArm'
 
-// isUnsupportedExtensionTarget is whether an extension cannot extend name in minimaxon although it may name it: a library type
+// isUnsupportedExtensionTarget is whether an extension cannot extend name in maxon although it may name it: a library type
 // or interface that it has no counterpart of, or that it does not extend.
 function isUnsupportedExtensionTarget(name String) returns bool
 	return name == "Error"
 end 'isUnsupportedExtensionTarget'
-
-// builtinGenericTypes are the library types that an extension may name and that take type arguments.
-function builtinGenericTypes() returns StringArray
-	var names = StringArray.create(0)
-	names.push("Array")
-	names.push("Map")
-	names.push("List")
-	names.push("SlotMap")
-	names.push("SlotKey")
-	names.push("Frozen")
-	names.push("Cown")
-	names.push("FixedArray")
-	return names
-end 'builtinGenericTypes'
-
-// genericTypes are the types and unions the lines declare with type parameters, and the generic library types.
-function genericTypes(lines SourceLines) returns StringArray
-	var names = builtinGenericTypes()
-	for line in lines 'each'
-		if not line.isCode() then continue 'each'
-		let idx = skipModifiers(line.code)
-		let word = textAt(line.code, at: idx)
-		if (try idx + 1 otherwise panic("out of range")) < line.code.count() and kindAt(line.code, at: idx) == TokKind.ident and (word == "type" or word == "union") and hasUsesClause(tokensFrom(line.code, start: idx)) then names.push(textAt(line.code, at: try idx + 1 otherwise panic("out of range")))
-	end 'each'
-	return names
-end 'genericTypes'
-
-// extendsGeneric is whether the extension at declIdx extends one of the generic types.
-function extendsGeneric(toks Tokens, declIdx Count, generics StringArray) returns bool
-	return (try declIdx + 1 otherwise panic("out of range")) < toks.count() and generics.contains(textAt(toks, at: try declIdx + 1 otherwise panic("out of range")))
-end 'extendsGeneric'
 
 // interfaceArities are the number of associated types of each generic interface the lines declare.
 function interfaceArities(lines SourceLines) returns Arities
@@ -301,7 +257,7 @@ end 'interfaceArities'
 
 // parenthesizeAssociatedTypes writes the associated types that an 'implements' or a bound binds of an interface with several
 // in parentheses, where maxon also takes them as a bare list as long as the interface's arity, and parenthesizes a tuple that
-// is the one associated type of an interface, which maxon writes as a parenthesized list: minimaxon's type arguments are one
+// is the one associated type of an interface, which the old compiler writes as a parenthesized list: maxon's type arguments are one
 // type or a parenthesized list.
 function parenthesizeAssociatedTypes(toks Tokens, arities Arities) returns Tokens
 	var out = Tokens.create(0)
@@ -362,24 +318,24 @@ function parenthesizeAssociatedTypes(toks Tokens, arities Arities) returns Token
 	return out
 end 'parenthesizeAssociatedTypes'
 
-// warnUnsupportedExtension warns about the parts of an extension header that minimaxon does not have: an extension of a
+// warnUnsupportedExtension warns about the parts of an extension header that maxon does not have: an extension of a
 // library type it has no counterpart of, and an extended type with type arguments. A 'with' after the 'implements' binds the
 // associated types of a conformance, and one after the 'where' those of a bound, not the extended type's.
 function warnUnsupportedExtension(mutates line SourceLine, declIdx Count, mutates w Warner)
 	if (try declIdx + 1 otherwise panic("out of range")) >= line.code.count() then return
 	let target = textAt(line.code, at: try declIdx + 1 otherwise panic("out of range"))
-	if isUnsupportedExtensionTarget(target) then w.warn(line, message: "extensions of '{target}' are not supported in minimaxon")
+	if isUnsupportedExtensionTarget(target) then w.warn(line, message: "extensions of '{target}' are not supported")
 	for k in try declIdx + 2 otherwise panic("out of range") upto line.code.count() 'header'
 		let text = textAt(line.code, at: k)
 		if text == "where" or text == "implements" then return
 		if text == "with" 'with'
-			w.warn(line, message: "extension headers with type arguments are not supported in minimaxon")
+			w.warn(line, message: "extension headers with type arguments are not supported")
 			return
 		end 'with'
 	end 'header'
 end 'warnUnsupportedExtension'
 
-// warnDroppedSchedulerMembers warns for a call of a member of Scheduler or __Builtins that minimaxon drops.
+// warnDroppedSchedulerMembers warns for a call of a member of Scheduler or __Builtins that maxon drops.
 function warnDroppedSchedulerMembers(toks Tokens, mutates line SourceLine, mutates w Warner)
 	for i in 2 upto toks.count() 'each'
 		let owner = textAt(toks, at: i - 2)

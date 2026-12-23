@@ -1,3 +1,3 @@
-module minimaxon/bench
+module maxon/bench
 
 go 1.27

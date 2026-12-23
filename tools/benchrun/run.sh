@@ -8,7 +8,7 @@
 #   sh run.sh
 #   BENCH_ROUNDS=3 BENCH_RESULTS=/tmp/results.txt sh run.sh
 #
-# BENCH_ROUNDS is the number of rounds (default 7): each round runs every program once with minimaxon and once with Go,
+# BENCH_ROUNDS is the number of rounds (default 7): each round runs every program once with maxon and once with Go,
 # and the one that goes first alternates from round to round. BENCH_RESULTS is the results file; by default it is
 # ../../out/bench-<target>.txt, relative to this directory.
 set -u
@@ -29,7 +29,7 @@ trap 'rm -rf "$work"' EXIT INT TERM
 
 # The executables are copied out of the batch, which may be a share that mounts files without the execute bit or is slow to
 # load from, and run from the temporary directory.
-mkdir "$work/exe" && cp -R "$here/minimaxon" "$here/go" "$work/exe/" && chmod -R u+x "$work/exe" || exit 1
+mkdir "$work/exe" && cp -R "$here/maxon" "$here/go" "$work/exe/" && chmod -R u+x "$work/exe" || exit 1
 
 # time_flags makes this system's time(1) report the peak resident set on standard error, rss_pattern names the line that
 # holds it and rss_divisor turns its number into kilobytes.
@@ -131,7 +131,7 @@ run_one() {
 } >"$results"
 
 programs=$(awk -F "$tab" '$1 == "program" { print $2 }' "$manifest")
-for impl in minimaxon go; do
+for impl in maxon go; do
 	for name in $programs; do
 		printf 'size\t%s\t%s\t%s\n' "$impl" "$name" "$(wc -c <"$work/exe/$impl/$name" | tr -d ' ')" >>"$results"
 	done
@@ -140,11 +140,11 @@ done
 round=1
 while [ "$round" -le "$rounds" ]; do
 	if [ $((round % 2)) -eq 1 ]; then
-		first=minimaxon
+		first=maxon
 		second=go
 	else
 		first=go
-		second=minimaxon
+		second=maxon
 	fi
 	for name in $programs; do
 		echo "round $round/$rounds: $name" >&2

@@ -52,6 +52,35 @@ test 'every tracked generated file is one that the check compares'
 	if compared == 0 then panic("git lists no generated file")
 end 'every tracked generated file is one that the check compares'
 
+test 'the working name is refused in tracked text except for a recorded commit subject'
+	let root = try sys.scratchDirectory("gate-names-") otherwise panic("no scratch directory")
+	let compiler = "Maxon"
+	let name = "MiNi{compiler}"
+	_ = try sys.gitOutput(root, args: ["init", "--quiet"]) otherwise panic("no repository")
+	try sys.makeDirectories("{root}/docs") otherwise panic("cannot make docs")
+	let table = "{root}/docs/self-compile-times.md"
+	try sys.writeText(table, text: "maxon\n") otherwise panic("cannot write table")
+	try sys.writeText("{root}/local", text: name) otherwise panic("cannot write local file")
+	_ = try sys.gitOutput(root, args: ["add", "docs"]) otherwise panic("cannot track docs")
+	try checkCompilerName(root) otherwise panic("untracked text rejected")
+	let row = "| 2026-12-03 | d1e8f27c | {name} monitor | 209292 | 1783 | 1817 | 1765 | 8583556 | 815.9 | — | eric-pc x64-windows |  | 1143 |"
+	try sys.writeText(table, text: "{row}\n") otherwise panic("cannot write subject")
+	try checkCompilerName(root) otherwise panic("recorded commit subject rejected")
+	let other = row.replace("d1e8f27c", with: "1234abcd")
+	try sys.writeText(table, text: "{row}\n{name}\n{row} {name}\n{other}\n") otherwise panic("cannot write prose")
+	try checkCompilerName(root) otherwise (error) 'refused'
+		sys.removeTree(root)
+		let message = error.text()
+		if not message.contains("docs/self-compile-times.md:2:") then panic("missing prose in {message}")
+		if not message.contains("docs/self-compile-times.md:3:") then panic("missing suffix in {message}")
+		if not message.contains("docs/self-compile-times.md:4:") then panic("missing new subject in {message}")
+		if message.contains("docs/self-compile-times.md:1:") then panic("unexpected subject in {message}")
+		return
+	end 'refused'
+	sys.removeTree(root)
+	panic("tracked text passed")
+end 'the working name is refused in tracked text except for a recorded commit subject'
+
 // --skip= is the focused gate's: the full gate would hand it to the tests as an argument and skip nothing.
 test 'the full gate takes no skipped step'
 	_ = try Options.parse(["--skip=driver tasks"]) otherwise (error) 'refused'

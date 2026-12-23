@@ -33,8 +33,8 @@ spawns no agents.
 - The compiler is `maxon-bin/`, built from the seed (`maxon-bin/AGENTS.md`, "Building and testing"). The generators
   (`tools/gen/`) and the gate (`tools/gate/`, started by `.\tools\gate.ps1`) are Maxon programs too; the repository holds no Go but the
   benchmarks' comparison peers.
-- Compatible with current maxon (the old compiler's checkout: `maxon-bin/`, `stdlib/`, `specs/`, `docs/`) except deliberate
-  minimaxon changes, recorded in docs/DIFFERENCES.md "Where it differs from Maxon". Where maxon code is not converted it is still
+- Compatible with the old compiler (`maxon-bin/`, `stdlib/`, `specs/`, `docs/` in its checkout) except deliberate
+  changes recorded in docs/DIFFERENCES.md "Where it differs from Maxon". Where old code is not converted it is still
   the reference for behaviour, edge cases and names.
 - Maxon code and tests are reused through the converter; converted files are regenerated, never hand-edited.
 - Byte-identical output is never a goal. Gates are functional: the suites pass with 0 leaks.
@@ -85,7 +85,7 @@ A standing rule, applied after every task or workflow round and before merging.
 - **For an outlier, spawn a Sonnet auditor.** It reads the transcript by Grep and line ranges only (never whole:
   transcripts are 400-800 KB) and returns the causes ranked by tokens wasted, each with a fix, in under ~250 words. The
   main session never reads transcripts itself.
-- **Fold each fix in before the next brief.** A repo fact (a command, a path, a pattern minimaxon refuses) goes into
+- **Fold each fix in before the next brief.** A repo fact (a command, a path, a pattern maxon refuses) goes into
   the skill that covers it (`write-self`, `convert-from-maxon`, `language-change`); a briefing lesson goes into the
   brief template or the pitfalls below.
 
@@ -129,7 +129,7 @@ Copy, fill every field, keep it under ~40 lines. Paths, not contents; apply "Bri
 Goal: <one sentence>. Plan stage: <number and title in plan.md>; read only that section.
 Files to change: <paths or globs>.
 Read (by Grep and line ranges; the large ones are never read whole):
-  - minimaxon: <paths>
+  - this checkout: <paths>
   - maxon reference: <paths under the old compiler's checkout>
 Decisions that apply: <the relevant ones, quoted short>. Do not re-argue them.
 Skills to use: <language-change | write-self | convert-from-maxon | none>.
@@ -167,9 +167,7 @@ git worktree add --detach .claude/worktrees/<task> HEAD
 
 ## Parallel agents and the corpus
 
-- Every checkout's `maxon corpus` writes `%TEMP%\minimaxon\<test>.exe`, so agents running the corpus at the same
-  time can fail one test with "cannot write ...exe: Access is denied". Say so in each brief (rerun once before treating
-  it as real) until the path is made per-process.
+- Each run of `maxon corpus` has its own scratch directory under `%TEMP%\maxon-tmp` on Windows.
 - Two parallel tasks must not both restructure the same logic. When one task moves code (a pass, a check) and another
   edits inside it, the second's brief names that code as off limits or the tasks run in sequence; a three-way apply
   only merges edits on different lines.

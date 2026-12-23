@@ -8,7 +8,7 @@ import (
 	"fmt"
 	"math"
 
-	"minimaxon/tests/bench/go/phase"
+	"maxon/tests/bench/go/phase"
 )
 
 const (

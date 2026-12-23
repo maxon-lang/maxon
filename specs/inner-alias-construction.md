@@ -565,10 +565,9 @@ end 'main'
 5
 ```
 
-### A ranged typealias declared in a generic type is refused
+### A ranged typealias belongs to each instance of a generic type
 
-Each instance of a generic type would have a type of its own for a ranged typealias declared in its body, and the
-compiler refuses the declaration (E2015): a ranged typealias of a generic type is declared outside the type.
+Each instance of a generic type has a distinct type for a ranged typealias declared in its body.
 
 <!-- test: user-generic-inner-alias-create-carries-per-instance-identity -->
 ```maxon

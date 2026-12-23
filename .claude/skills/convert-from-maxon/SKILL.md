@@ -1,62 +1,25 @@
 ---
 name: convert-from-maxon
-description: How to pull code and tests from the old compiler's checkout into minimaxon with the converter (tools/convert/). Use when bringing a stdlib file or a self-contained maxon-bin piece into maxon-bin/, when triaging convert warnings, or when changing the converter itself.
+description: How to port code and tests from the old compiler in git history to maxon with tools/convert/. Use for manual ports, for triaging conversion warnings and for changes to the converter.
 ---
 
-# Converting from maxon
+# Converting from the old compiler
 
-Maxon code and tests come through the converter (`tools/convert/`, a Maxon program of its own), not by hand (plan, "Reuse"). The converter rewrites maxon's syntax and
-layout into minimaxon's and marks what minimaxon cannot say. Where a piece is not converted it is still the reference
-for behaviour, edge cases and names, unless the difference is a deliberate change recorded in docs/DIFFERENCES.md "Where it differs
-from Maxon".
+Use `tools/convert/` to port source files from git history (`git show 3837104a4e:<path>`). It rewrites syntax and layout
+for maxon and flags constructs that need attention. The old compiler is the reference for behaviour, edge cases and names
+except for deliberate differences in `docs/DIFFERENCES.md`.
 
-Converted files are regenerated from the maxon repository and never hand-edited. A needed change goes to the tool (or,
-for a missing feature, to `maxon-bin/`), then the file is regenerated.
+Fix a conversion in the tool or the compiler, then regenerate the output. Keep the input intact.
 
-**Graduation.** Conversion is part of implementing a file, not an ongoing process. When a converted file of `stdlib/` is
-complete (it has every name of maxon's file that minimaxon can have, and what its specs still fail is outside it) it
-graduates, one group directory at a time: write `graduated` at the end of its line of `stdlib/files.txt`. From then on the
-file is hand-edited and the regeneration neither converted, wrote nor compared it again (every file has graduated, and the
-regeneration of `stdlib/` is gone: `gate stdlib` now writes only the curves' `CombTables.maxon`); keep its line in the listing, since `tools/convert/library.maxon` reads the listing as the files
-converted and present, and a file that left it makes the files still converted over-export. Landing a graduation also
-deletes each conversion rule keyed to a type or function name whose last converted user has graduated (with its test in `tools/convert/convert.maxtest`),
-and the docs that describe it (docs/COMPILER.md "The standard library", AGENTS.md); prove the library's IR is unchanged (`build
-<program> --emit-ir` before and after, on a program that reaches every module of the group) and that the spec step loses no
-test. A file that was split by `stdlib/split.txt` graduates with its other half (`String.maxon`: `text/string/String.maxon`
-and `core/String.maxon`; `Array.maxon`: `collections/array/Array.maxon` and `core/Array.maxon`; `FilePath.maxon`: `system/filepath/FilePath.maxon` and
-`core/FilePath.maxon`; `Subprocess.maxon`: its `Pid` went to `system/process`; the routes stay in the table as the record of the
-layout, and no run reads it any more: the converter's `--split` went with the last file that had a route), and a side file that only existed to survive the
-regeneration is folded into the file of the type it extends (`String`'s `Comparable` and iterator in `core/String.maxon`,
-`split` in `text/string/String.maxon`, `trim` by a `CharacterSet` in `text/characterset/CharacterSet.maxon`, `Array`'s
-`Cloneable` and element-wise `equals` in `core/Array.maxon`, `TcpClient`'s keepalive, readiness and sending in
-`net/net/TcpClient.maxon`, `TcpListener`'s readiness in `net/net/TcpListener.maxon` and `Pid`, the side file that the split of
-`Subprocess.maxon` wrote to `system/process`, in `system/process/Process.maxon`), with every declaration and comment. A helper file that only
-the graduated group's modules use graduates with it (`_helpers/slotScan.maxon`, used by `map` and `set`). A generated file
-of a graduated group (`crypto/curves/CombTables.maxon`) stays generated and
-compared. Never convert a graduated file again: to bring in what maxon changed, read maxon's file and edit the graduated
-one. To find the rules that a graduation leaves without a user, turn a candidate rule off in `tools/convert/`, build it again and
-convert the files that stay converted: a rule whose removal changes none is dead once the files have
-graduated. Search for the names, not only the rules: the entries of a table (a name in
-`extendedBuiltinRecords`, `extendedBuiltinEnums`, `builtinParamTypes`, `localsHidingModules`, `fileEndings`, which went with `File.maxon`, `FilePath.maxon` and `HeapStats.maxon`, as did `dropUnprovidedMembers` and the tables of the built-in's methods and of the library's raw members that only it read (`builtinMethods`, `libraryRawMembers`, which builtingen wrote); the rule that exported a helper's `public` and kept the codec's names `public` went with `httpHelpers.maxon`, and `Process` of `extendedBuiltinRecords` and the rule that left out a conditional region of built-in names (maxon's `ExitCode`) with `Process.maxon`; `renameBesideBuiltins` (the file's side of the `Mx` prefix), `namesHidingModules` (a field named `stream` is `which`) and the `toString().cstr()` of a path went with `Subprocess.maxon`, while the program's side of the prefix, `typeNamesHere`, `rewriteWithIterator` and `spawnedTypeAfter` stay for a program embedded in a converted file): search `tools/convert/` for each name the graduating files
-declare, delete the entries, and prove that converting what stays (each file of `files.txt` that has not graduated, with
-`--listing`) writes the same bytes before and after, (an entry that a program embedded in a converted file needs stays:
-`CivilDate` of `unsupportedExtensionTargets`, `typeNamesHere`, and
-`rewriteFileBuffers` with `fileCallLabels` and `dropRawBufferCasts`). A rule that has no user left but that is not keyed to a name
-(`dropBuiltinDeclarations`, `dropLiteralMarkers`, the cases of `library.maxon`) is a general rule of the tool and stays. The groups `crypto/`, `text/` and
-`collections/` have graduated, and so have the files at the library's root (the `core`'s `Interfaces.maxon`, `Hash.maxon`,
-`Hasher.maxon`, `PrimitiveExtensions.maxon` and `StringHash.maxon`, `_helpers/ByteOrder.maxon` and `math/Math.maxon`), and
-the complete files of `system/` (`Clock.maxon`, `Sleep.maxon`, `Directory.maxon`, `Process.maxon`, `Subprocess.maxon`,
-`osErrorCodes.maxon`, `fileWriter.maxon`), and `net/` (`urlHelpers.maxon`, `URL.maxon`, `TcpClient.maxon`,
-`TcpListener.maxon`, `httpHelpers.maxon`), and so have `File.maxon`, `FilePath.maxon` (with `core/FilePath.maxon`,
-the core's half) and `HeapStats.maxon` of `system/`, and maxon's `helpers/string/unicodeCategory.maxon` and `helpers/string/grapheme.maxon` (in
-`text/characterset` and `text/unicode`): `HttpClient.maxon` of `net/http/` and the TLS helpers of `net/tls` (maxon's `helpers/tls`) have graduated too: what is still
-converted is `Testing.maxon`, of which only `TestFailure` is kept (`providedDeclarations`). `split.txt`'s routes of the graduated
-files (`String.maxon`, `Array.maxon`, `FilePath.maxon` and `Pid` out of `Subprocess.maxon`) stay as the record, and nothing reads them. 
+**Standard library.** Every file has graduated. Edit these files directly and keep their entries in `stdlib/files.txt`.
+The converter uses that listing with `--listing` to decide which declarations other modules need exported.
+The gate builds and tests the converter. Ports are manual, including the crypto example in `bench/README.md`.
+
 ## Running the tool
 
 The tool lays out what it converts with the compiler's `fmt`, so build `maxon-bin\.maxon\maxon.exe` first (`.\tools\gate.ps1 build`), or name a
-compiler in the environment variable `MAXON_COMPILER`, then the tool itself (the gate builds it the same way, once in each run that
-converts). `<old>` below is the root of the old compiler's checkout. Run from the repository's root:
+compiler in the environment variable `MAXON_COMPILER`, then build the tool itself.
+For the commands below, replace `<old>` with the scratch directory holding the source files. Run from the repository's root.
 
 ```powershell
 maxon-bin\.maxon\maxon.exe build tools/convert --output=bin\convert.exe
@@ -64,16 +27,11 @@ bin\convert.exe --out=C:\temp\conv <old>\stdlib\Math.maxon   # one file, to a sc
 bin\convert.exe --check <old>\stdlib                          # each warning kind, its count and files
 ```
 
-The conversion of `stdlib/` ended at the cutover, when its last file graduated: nothing regenerates the library from maxon's,
-and a file brought over from git history is converted once into its module (the module's directory under `stdlib/`, group
-directory included: `crypto/chacha`), finished by hand and committed as hand-edited source.
-
 - Input: files or directories (directories are walked for `*.maxon` and `*.maxtest`, skipping dot-directories, sorted by path). No path or
   `-` reads stdin and writes stdout. A single file with no flag writes stdout.
 - `--out=DIR` (or `-o DIR`) writes each file to `DIR/<path relative to the given directory>`, creating directories.
   Several files need `--out`, `--write` or `--check`.
-- `-w`/`--write` rewrites the input in place. Never point it at the maxon repository; it is for files already in
-  minimaxon (for example a file converted earlier that the tool now converts differently).
+- `-w`/`--write` rewrites the input in place. Use it on a working copy of a file you want to convert again.
 - `--check` writes nothing and exits 1 if any file would change or warned (exit 2 is a usage error). It cannot be
   combined with `--write` or `--out`. On stdout it prints one line per kind of warning (its message): the count, the
   number of files it appears in, then the message, most frequent first, and last how many files would change. Each
@@ -96,30 +54,26 @@ directory included: `crypto/chacha`), finished by hand and committed as hand-edi
 
 ## Where outputs go
 
-- A stdlib file or a self-contained `maxon-bin/` piece goes under `maxon-bin/<package>/` (for example the PE writer and x64
-  tables to `maxon-bin/backend/`, the diagnostic messages to `maxon-bin/diag/`, `stdlib/collections/map/Map.maxon` in place of `maxon-bin/table/`).
-- Runtime pieces (the command-line splitter, UTF-16 conversion) go to `runtime/`. maxon's emitter form (`maxon-bin/Compiler/Runtime/*.maxon`, read with `git show 3837104a4e:<path>`) must be
+- A library file belongs in its module under `stdlib/`, including the group directory, for example `stdlib/crypto/chacha/`.
+- A compiler component belongs under `maxon-bin/<package>/`, such as the PE writer in `maxon-bin/backend/`.
+- Runtime pieces (the command-line splitter, UTF-16 conversion) go to `runtime/`. The old compiler's emitter form (`maxon-bin/Compiler/Runtime/*.maxon`, read with `git show 3837104a4e:<path>`) must be
   rewritten into plain runtime source, so convert, then adapt in the tool or the compiler, not in the output.
 - Convert into a scratch directory with `--out`, read the warnings, and copy into `maxon-bin/` only a file that converts
   without a warning (or whose warnings are all for features the plan lands before that package is used).
 
 ## Recording where a file came from
 
-Name the maxon source file in the commit message.
+Name the old compiler's source file in the commit message.
 
 ## Triaging warnings
 
 Each warning is one of two kinds. Decide per message, not per file.
 
-1. **A feature minimaxon lacks.** The messages say "not supported in minimaxon": floats, tuples, closures,
-   default parameters, `static let`, `test` declarations, `#if`, union errors, `default throws`, `if try`, a block
-   handler (`otherwise (e) 'label'`) inside brackets, iterator `for` loops, byte strings, `CharacterSet` and a trim of one, format
-   specifiers, array/map literals, capabilities, `extends`, and so on. docs/DIFFERENCES.md "Where it differs from Maxon" lists what
-   minimaxon still lacks and what it spells differently on purpose; the converter rewrites the second and warns of the
-   first, and nothing else. Leave the file or the test out of
-   what is converted until the feature lands in `maxon-bin/`'s plan. Do not hand-edit the TODO away.
-2. **A rewrite the tool should do.** The construct exists in minimaxon in another form, or the tool misses it: a
-   reserved word used as a name ("rename it"), a layout the formatter rejects, a shape `tools/convert/convert.maxtest` does not
+1. **An unsupported construct.** Verify the warning against the compiler and `docs/DIFFERENCES.md`.
+   For example, the converter warns about a loop over `graphemes()` because a String itself iterates over grapheme clusters.
+   Do not hand-edit the TODO away.
+2. **A rewrite the tool should do.** Check for a reserved word used as a name,
+   a layout the formatter rejects, or a shape `tools/convert/convert.maxtest` does not
    cover. Fix `tools/convert/`, run `maxon-bin\.maxon\maxon.exe test tools/convert`, then regenerate. Add a `convert.maxtest` case only when the
    construct is not covered or the bug would come back.
    Many files that get a warning for the same construct mean a tool fix, not many edits.
@@ -131,15 +85,9 @@ pair, never a rule of `tools/convert/`. A conversion is `convert`, then `maxon q
 written as it was, with no rewrite and no warning, and so is everything a type would decide in the Maxon source of a
 literal: the tool brings a literal's program to the current syntax and layout only.
 
-Stage 1.2a realigned minimaxon with maxon: the syntax (`implements`, bare alias type arguments, quoted labels,
-`panic` of a string, keyword argument labels), error `throws`, `try ... otherwise`, the built-in names and the
-module visibility all match, so the tool neither rewrites nor warns about them. When a stage lands a feature or changes
-a spelling, re-run `--check` over `stdlib` and remove the rule or the warning for what now matches; a warning for a
-feature that works is a bug in the tool.
-
-`--check` over a whole tree is the to-do list: its summary shows which missing feature blocks the most files. After
-converting a multi-module project, run `maxon qualify <dir>`: the tool works one file at a time and leaves another
-module's names bare as Maxon writes them, where minimaxon requires them qualified.
+When the language changes, check the affected input with `--check`. A warning for a feature that works is a bug in the tool.
+After converting a multi-module project, run `maxon qualify <dir>`. The converter works one file at a time and leaves
+another module's names bare where maxon requires them qualified.
 
 ## Spec tests
 

@@ -4,7 +4,7 @@
 #   .\run.ps1
 #   .\run.ps1 -Rounds 3 -Results C:\temp\results.txt
 #
-# Each round runs every program once with minimaxon and once with Go, and the one that goes first alternates from round to
+# Each round runs every program once with maxon and once with Go, and the one that goes first alternates from round to
 # round. The results file is, by default, ..\..\out\bench-<target>.txt, relative to this directory.
 param(
 	[ValidateRange(1, 1000)][int]$Rounds = $(if ($env:BENCH_ROUNDS) { [int]$env:BENCH_ROUNDS } else { 7 }),
@@ -61,7 +61,7 @@ foreach ($row in $manifest) {
 	if ($row[0] -in 'target', 'go', 'compiler') { Add-Line 'meta', $row[0], $row[1] }
 	if ($row[0] -eq 'expect') { Add-Line $row }
 }
-foreach ($impl in 'minimaxon', 'go') {
+foreach ($impl in 'maxon', 'go') {
 	foreach ($name in $programs) {
 		Add-Line 'size', $impl, $name, (Get-Item (Join-Path $here "$impl\$name.exe")).Length
 	}
@@ -98,7 +98,7 @@ function Invoke-One([string]$impl, [string]$name, [int]$round) {
 }
 
 for ($round = 1; $round -le $Rounds; $round++) {
-	$order = if ($round % 2 -eq 1) { 'minimaxon', 'go' } else { 'go', 'minimaxon' }
+	$order = if ($round % 2 -eq 1) { 'maxon', 'go' } else { 'go', 'maxon' }
 	foreach ($name in $programs) {
 		[Console]::Error.WriteLine("round ${round}/${Rounds}: $name")
 		foreach ($impl in $order) { Invoke-One $impl $name $round }

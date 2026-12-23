@@ -4,7 +4,7 @@
 same work (the same sizes, keys and scrambling) and prints the same checksum. Both print the time of each phase of the work
 as a `<phase> ns <nanoseconds>` line, and the time of the whole program last as `work ns <nanoseconds>`; the Go programs
 share `tests/bench/go/phase` for that. `tools/benchrun/`, a Maxon program, builds both for a target, runs them, and writes the comparison as the
-Markdown tables below. `tools/bench.ps1` is the other use of the same programs: the size and time of minimaxon's own code
+Markdown tables below. `tools/bench.ps1` is the other use of the same programs: the size and time of maxon's own code
 generator, over the runs of one compiler.
 
 ## Running it
@@ -23,10 +23,10 @@ Go counterparts (without it `benchrun` says so and stops):
 those, and for any machine the repository is not on, build a batch and run it there:
 
 ```powershell
-.\bin\benchrun.exe build --target=arm64-linux --out=M:\agents\minimaxon\in\bench-arm64-linux
+.\bin\benchrun.exe build --target=arm64-linux --out=M:\agents\maxon\in\bench-arm64-linux
 ```
 
-The batch directory holds `minimaxon/` and `go/` (an executable of each program, static, so nothing is installed on the
+The batch directory holds `maxon/` and `go/` (an executable of each program, static, so nothing is installed on the
 other side), `manifest.txt` (the target, the toolchains, each program's expected output), `run.sh`, `run.ps1` and
 `freshcopy.ps1`, which `run.ps1` dot-sources. On the machine that has the hardware, in a Linux VM or container that mounts
 the directory (for Linux, a POSIX `sh`, `awk`, `date`, `cp`, `chmod`, `mktemp`, `wc`, `getconf` and, optionally, GNU
@@ -50,7 +50,7 @@ A Linux VM on a Mac gives no CPU model, and its file has none: `benchrun report 
 ## What the numbers are
 
 - A time is the best of the rounds, per phase, taken from the program's own clock (`Clock.nowNanos`, `time.Now`), so the
-  start of the process and the output are not in it. A ratio is minimaxon's time over Go's: below 1 minimaxon is faster.
+  start of the process and the output are not in it. A ratio is maxon's time over Go's: below 1 maxon is faster.
 - The means are geometric. One is of the eleven whole programs, the other of every phase whose best time is at least a
   millisecond for both: shorter phases are decided by the clocks' granularity (Go's runtime clock on Windows ticks at a
   fraction of a millisecond), and are listed but not counted.
@@ -87,14 +87,14 @@ Linux kernel, so the difference from the Windows run is the operating system's. 
 
 ### x64-windows and x64-linux
 
-Ratio is minimaxon's best time over Go's, so below 1 minimaxon is faster. Every time is the best of the rounds.
+Ratio is maxon's best time over Go's, so below 1 maxon is faster. Every time is the best of the rounds.
 
 #### Systems
 
 | target | CPU | cores | OS | rounds | compiler | Go |
 |---|---|---|---|---|---|---|
-| x64-windows | AMD Ryzen 7 5800X 8-Core Processor | 16 | Microsoft Windows NT 10.0.26300.0 X64 | 7 | minimaxon.exe at git 1d962f4 | go version go1.27.4 windows/amd64 GOOS=windows GOARCH=amd64 |
-| x64-linux | AMD Ryzen 7 5800X 8-Core Processor | 16 | Linux Desky 5.15.167.4-microsoft-standard-WSL2 #1 SMP Tue Nov 5 00:21:55 UTC 2024 x86_64 x86_64 x86_64 GNU/Linux | 7 | minimaxon.exe at git 1d962f4 | go version go1.27.4 windows/amd64 GOOS=linux GOARCH=amd64 |
+| x64-windows | AMD Ryzen 7 5800X 8-Core Processor | 16 | Microsoft Windows NT 10.0.26300.0 X64 | 7 | maxon at git 1d962f4 | go version go1.27.4 windows/amd64 GOOS=windows GOARCH=amd64 |
+| x64-linux | AMD Ryzen 7 5800X 8-Core Processor | 16 | Linux Desky 5.15.167.4-microsoft-standard-WSL2 #1 SMP Tue Nov 5 00:21:55 UTC 2024 x86_64 x86_64 x86_64 GNU/Linux | 7 | maxon at git 1d962f4 | go version go1.27.4 windows/amd64 GOOS=linux GOARCH=amd64 |
 
 #### Summary
 
@@ -105,7 +105,7 @@ Ratio is minimaxon's best time over Go's, so below 1 minimaxon is faster. Every 
 
 #### array-indexing
 
-| phase | x64-windows minimaxon ms | x64-windows Go ms | x64-windows ratio | x64-linux minimaxon ms | x64-linux Go ms | x64-linux ratio |
+| phase | x64-windows maxon ms | x64-windows Go ms | x64-windows ratio | x64-linux maxon ms | x64-linux Go ms | x64-linux ratio |
 |---|---:|---:|---:|---:|---:|---:|
 | fill | 3.27 | 0.00 | - | 3.27 | 0.06 | 51.29 |
 | rounds | 121.50 | 131.09 | 0.93 | 116.10 | 130.41 | 0.89 |
@@ -114,14 +114,14 @@ Ratio is minimaxon's best time over Go's, so below 1 minimaxon is faster. Every 
 
 #### counted-loop
 
-| phase | x64-windows minimaxon ms | x64-windows Go ms | x64-windows ratio | x64-linux minimaxon ms | x64-linux Go ms | x64-linux ratio |
+| phase | x64-windows maxon ms | x64-windows Go ms | x64-windows ratio | x64-linux maxon ms | x64-linux Go ms | x64-linux ratio |
 |---|---:|---:|---:|---:|---:|---:|
 | work | 208.17 | 255.22 | 0.82 | 211.99 | 257.04 | 0.82 |
 
 
 #### float-calls
 
-| phase | x64-windows minimaxon ms | x64-windows Go ms | x64-windows ratio | x64-linux minimaxon ms | x64-linux Go ms | x64-linux ratio |
+| phase | x64-windows maxon ms | x64-windows Go ms | x64-windows ratio | x64-linux maxon ms | x64-linux Go ms | x64-linux ratio |
 |---|---:|---:|---:|---:|---:|---:|
 | direct | 49.89 | 51.97 | 0.96 | 50.20 | 50.64 | 0.99 |
 | through | 50.21 | 50.26 | 1.00 | 51.26 | 50.68 | 1.01 |
@@ -130,7 +130,7 @@ Ratio is minimaxon's best time over Go's, so below 1 minimaxon is faster. Every 
 
 #### float-dot-and-nbody
 
-| phase | x64-windows minimaxon ms | x64-windows Go ms | x64-windows ratio | x64-linux minimaxon ms | x64-linux Go ms | x64-linux ratio |
+| phase | x64-windows maxon ms | x64-windows Go ms | x64-windows ratio | x64-linux maxon ms | x64-linux Go ms | x64-linux ratio |
 |---|---:|---:|---:|---:|---:|---:|
 | dot | 12.32 | 12.66 | 0.97 | 12.43 | 12.43 | 1.00 |
 | nbody | 37.16 | 27.94 | 1.33 | 37.65 | 26.99 | 1.39 |
@@ -139,7 +139,7 @@ Ratio is minimaxon's best time over Go's, so below 1 minimaxon is faster. Every 
 
 #### map-operations
 
-| phase | x64-windows minimaxon ms | x64-windows Go ms | x64-windows ratio | x64-linux minimaxon ms | x64-linux Go ms | x64-linux ratio |
+| phase | x64-windows maxon ms | x64-windows Go ms | x64-windows ratio | x64-linux maxon ms | x64-linux Go ms | x64-linux ratio |
 |---|---:|---:|---:|---:|---:|---:|
 | int insert | 102.45 | 95.01 | 1.08 | 116.90 | 89.30 | 1.31 |
 | int hit | 43.31 | 30.70 | 1.41 | 49.03 | 32.18 | 1.52 |
@@ -157,14 +157,14 @@ Ratio is minimaxon's best time over Go's, so below 1 minimaxon is faster. Every 
 
 #### nested-loops
 
-| phase | x64-windows minimaxon ms | x64-windows Go ms | x64-windows ratio | x64-linux minimaxon ms | x64-linux Go ms | x64-linux ratio |
+| phase | x64-windows maxon ms | x64-windows Go ms | x64-windows ratio | x64-linux maxon ms | x64-linux Go ms | x64-linux ratio |
 |---|---:|---:|---:|---:|---:|---:|
 | work | 41.52 | 36.22 | 1.15 | 41.99 | 35.95 | 1.17 |
 
 
 #### records-and-unions
 
-| phase | x64-windows minimaxon ms | x64-windows Go ms | x64-windows ratio | x64-linux minimaxon ms | x64-linux Go ms | x64-linux ratio |
+| phase | x64-windows maxon ms | x64-windows Go ms | x64-windows ratio | x64-linux maxon ms | x64-linux Go ms | x64-linux ratio |
 |---|---:|---:|---:|---:|---:|---:|
 | build | 0.06 | 0.00 | - | 0.04 | 0.02 | 2.12 |
 | match | 24.63 | 22.95 | 1.07 | 24.84 | 22.48 | 1.10 |
@@ -173,14 +173,14 @@ Ratio is minimaxon's best time over Go's, so below 1 minimaxon is faster. Every 
 
 #### recursion
 
-| phase | x64-windows minimaxon ms | x64-windows Go ms | x64-windows ratio | x64-linux minimaxon ms | x64-linux Go ms | x64-linux ratio |
+| phase | x64-windows maxon ms | x64-windows Go ms | x64-windows ratio | x64-linux maxon ms | x64-linux Go ms | x64-linux ratio |
 |---|---:|---:|---:|---:|---:|---:|
 | work | 139.69 | 143.15 | 0.98 | 140.50 | 141.40 | 0.99 |
 
 
 #### service-messages-to-many-services
 
-| phase | x64-windows minimaxon ms | x64-windows Go ms | x64-windows ratio | x64-linux minimaxon ms | x64-linux Go ms | x64-linux ratio |
+| phase | x64-windows maxon ms | x64-windows Go ms | x64-windows ratio | x64-linux maxon ms | x64-linux Go ms | x64-linux ratio |
 |---|---:|---:|---:|---:|---:|---:|
 | spawn | 0.10 | 5.96 | 0.02 | 0.25 | 4.75 | 0.05 |
 | send | 55.91 | 61.43 | 0.91 | 41.87 | 52.45 | 0.80 |
@@ -190,14 +190,14 @@ Ratio is minimaxon's best time over Go's, so below 1 minimaxon is faster. Every 
 
 #### service-messages-to-one-service
 
-| phase | x64-windows minimaxon ms | x64-windows Go ms | x64-windows ratio | x64-linux minimaxon ms | x64-linux Go ms | x64-linux ratio |
+| phase | x64-windows maxon ms | x64-windows Go ms | x64-windows ratio | x64-linux maxon ms | x64-linux Go ms | x64-linux ratio |
 |---|---:|---:|---:|---:|---:|---:|
 | work | 43.93 | 38.12 | 1.15 | 26.37 | 31.47 | 0.84 |
 
 
 #### string-building
 
-| phase | x64-windows minimaxon ms | x64-windows Go ms | x64-windows ratio | x64-linux minimaxon ms | x64-linux Go ms | x64-linux ratio |
+| phase | x64-windows maxon ms | x64-windows Go ms | x64-windows ratio | x64-linux maxon ms | x64-linux Go ms | x64-linux ratio |
 |---|---:|---:|---:|---:|---:|---:|
 | work | 33.27 | 32.31 | 1.03 | 34.25 | 32.10 | 1.07 |
 
@@ -206,7 +206,7 @@ Ratio is minimaxon's best time over Go's, so below 1 minimaxon is faster. Every 
 
 Peak memory is the largest resident set of the runs, in MiB; size is the file's, in KiB.
 
-| program | x64-windows minimaxon MiB | x64-windows Go MiB | x64-windows minimaxon KiB | x64-windows Go KiB | x64-linux minimaxon MiB | x64-linux Go MiB | x64-linux minimaxon KiB | x64-linux Go KiB |
+| program | x64-windows maxon MiB | x64-windows Go MiB | x64-windows maxon KiB | x64-windows Go KiB | x64-linux maxon MiB | x64-linux Go MiB | x64-linux maxon KiB | x64-linux Go KiB |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
 | array-indexing | 4.2 | 6.3 | 12 | 2464 | 0.6 | 5.7 | 9 | 2316 |
 | counted-loop | 3.6 | 5.8 | 10 | 2462 | 0.3 | 5.7 | 9 | 2315 |
@@ -232,7 +232,7 @@ committed, which is why the compiler's row names `1d962f4`. The VM does not tell
 
 | target | CPU | cores | OS | rounds | compiler | Go |
 |---|---|---|---|---|---|---|
-| arm64-linux | Apple M3 | 8 | Linux ubuntu 7.2.12-orbstack-00394-gbecdd6130068 #1 SMP PREEMPT Thu Oct 22 22:17:17 UTC 2026 aarch64 GNU/Linux | 7 | minimaxon.exe at git 1d962f4 | go version go1.27.4 windows/amd64 GOOS=linux GOARCH=arm64 |
+| arm64-linux | Apple M3 | 8 | Linux ubuntu 7.2.12-orbstack-00394-gbecdd6130068 #1 SMP PREEMPT Thu Oct 22 22:17:17 UTC 2026 aarch64 GNU/Linux | 7 | maxon at git 1d962f4 | go version go1.27.4 windows/amd64 GOOS=linux GOARCH=arm64 |
 
 #### Summary
 
@@ -242,7 +242,7 @@ committed, which is why the compiler's row names `1d962f4`. The VM does not tell
 
 #### array-indexing
 
-| phase | arm64-linux minimaxon ms | arm64-linux Go ms | arm64-linux ratio |
+| phase | arm64-linux maxon ms | arm64-linux Go ms | arm64-linux ratio |
 |---|---:|---:|---:|
 | fill | 3.78 | 0.07 | 51.44 |
 | rounds | 193.54 | 99.70 | 1.94 |
@@ -251,14 +251,14 @@ committed, which is why the compiler's row names `1d962f4`. The VM does not tell
 
 #### counted-loop
 
-| phase | arm64-linux minimaxon ms | arm64-linux Go ms | arm64-linux ratio |
+| phase | arm64-linux maxon ms | arm64-linux Go ms | arm64-linux ratio |
 |---|---:|---:|---:|
 | work | 222.65 | 273.04 | 0.82 |
 
 
 #### float-calls
 
-| phase | arm64-linux minimaxon ms | arm64-linux Go ms | arm64-linux ratio |
+| phase | arm64-linux maxon ms | arm64-linux Go ms | arm64-linux ratio |
 |---|---:|---:|---:|
 | direct | 69.26 | 69.45 | 1.00 |
 | through | 108.74 | 69.39 | 1.57 |
@@ -267,7 +267,7 @@ committed, which is why the compiler's row names `1d962f4`. The VM does not tell
 
 #### float-dot-and-nbody
 
-| phase | arm64-linux minimaxon ms | arm64-linux Go ms | arm64-linux ratio |
+| phase | arm64-linux maxon ms | arm64-linux Go ms | arm64-linux ratio |
 |---|---:|---:|---:|
 | dot | 12.37 | 12.61 | 0.98 |
 | nbody | 27.75 | 17.70 | 1.57 |
@@ -276,7 +276,7 @@ committed, which is why the compiler's row names `1d962f4`. The VM does not tell
 
 #### map-operations
 
-| phase | arm64-linux minimaxon ms | arm64-linux Go ms | arm64-linux ratio |
+| phase | arm64-linux maxon ms | arm64-linux Go ms | arm64-linux ratio |
 |---|---:|---:|---:|
 | int insert | 66.90 | 49.96 | 1.34 |
 | int hit | 28.99 | 24.57 | 1.18 |
@@ -294,14 +294,14 @@ committed, which is why the compiler's row names `1d962f4`. The VM does not tell
 
 #### nested-loops
 
-| phase | arm64-linux minimaxon ms | arm64-linux Go ms | arm64-linux ratio |
+| phase | arm64-linux maxon ms | arm64-linux Go ms | arm64-linux ratio |
 |---|---:|---:|---:|
 | work | 44.02 | 41.46 | 1.06 |
 
 
 #### records-and-unions
 
-| phase | arm64-linux minimaxon ms | arm64-linux Go ms | arm64-linux ratio |
+| phase | arm64-linux maxon ms | arm64-linux Go ms | arm64-linux ratio |
 |---|---:|---:|---:|
 | build | 0.02 | 0.02 | 1.02 |
 | match | 25.73 | 27.77 | 0.93 |
@@ -310,14 +310,14 @@ committed, which is why the compiler's row names `1d962f4`. The VM does not tell
 
 #### recursion
 
-| phase | arm64-linux minimaxon ms | arm64-linux Go ms | arm64-linux ratio |
+| phase | arm64-linux maxon ms | arm64-linux Go ms | arm64-linux ratio |
 |---|---:|---:|---:|
 | work | 101.82 | 102.42 | 0.99 |
 
 
 #### service-messages-to-many-services
 
-| phase | arm64-linux minimaxon ms | arm64-linux Go ms | arm64-linux ratio |
+| phase | arm64-linux maxon ms | arm64-linux Go ms | arm64-linux ratio |
 |---|---:|---:|---:|
 | spawn | 0.04 | 6.19 | 0.01 |
 | send | 18.50 | 14.87 | 1.24 |
@@ -327,14 +327,14 @@ committed, which is why the compiler's row names `1d962f4`. The VM does not tell
 
 #### service-messages-to-one-service
 
-| phase | arm64-linux minimaxon ms | arm64-linux Go ms | arm64-linux ratio |
+| phase | arm64-linux maxon ms | arm64-linux Go ms | arm64-linux ratio |
 |---|---:|---:|---:|
 | work | 13.68 | 18.74 | 0.73 |
 
 
 #### string-building
 
-| phase | arm64-linux minimaxon ms | arm64-linux Go ms | arm64-linux ratio |
+| phase | arm64-linux maxon ms | arm64-linux Go ms | arm64-linux ratio |
 |---|---:|---:|---:|
 | work | 28.23 | 26.32 | 1.07 |
 
@@ -343,7 +343,7 @@ committed, which is why the compiler's row names `1d962f4`. The VM does not tell
 
 Peak memory is the largest resident set of the runs, in MiB; size is the file's, in KiB.
 
-| program | arm64-linux minimaxon MiB | arm64-linux Go MiB | arm64-linux minimaxon KiB | arm64-linux Go KiB |
+| program | arm64-linux maxon MiB | arm64-linux Go MiB | arm64-linux maxon KiB | arm64-linux Go KiB |
 |---|---:|---:|---:|---:|
 | array-indexing | 0.5 | 2.6 | 13 | 2297 |
 | counted-loop | 0.4 | 2.4 | 9 | 2297 |

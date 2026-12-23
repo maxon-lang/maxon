@@ -2,7 +2,7 @@
 
 Status: steps 1 to 5 (layer 1 checks, generics, the primitives' signatures, the tracking interpreter with the
 program generator, and immutable values with the rules of what crosses between threads, see "Steps") and native freeing
-are implemented in minimaxon, and so are services, frozen values and `parallel` natively. It combines published designs, each where it fits best:
+are implemented in maxon, and so are services, frozen values and `parallel` natively. It combines published designs, each where it fits best:
 
 - **Inside a green thread: owned values, as in Hylo's mutable value semantics.** Racordon et al.,
   "Implementation Strategies for Mutable Value Semantics" (JOT 2022), the Hylo language tour
@@ -13,7 +13,7 @@ are implemented in minimaxon, and so are services, frozen values and `parallel` 
   Behaviour-Oriented Concurrency" (OOPSLA 2023): each message of a service is a behaviour on that one service.
 
 Where a source leaves something open, or where following it would need a run-time check, this document says so
-and gives minimaxon's choice. Changes to the borrowed designs wait until they work here.
+and gives maxon's choice. Changes to the borrowed designs wait until they work here.
 
 ## Goals
 
@@ -117,7 +117,7 @@ f(list, list.get(i)) // f mutates list and borrows one element
 
 ### Choices made in step 1
 
-Where this document was open, minimaxon does the following. Hylo's rules decide anything not listed.
+Where this document was open, maxon does the following. Hylo's rules decide anything not listed.
 
 - **What moves.** Every value of a record, union or `String` type moves; a scalar (an integer, a bool, an enum)
   is copied. Binding, assigning, passing to `consumes`, returning, storing in a field or a union payload, and giving a
@@ -205,7 +205,7 @@ overlaps its container, so the container cannot remove it while the borrow lasts
 
 ### Choices made in step 3
 
-Where this document was open, minimaxon does the following. The operations and their rules are in `docs/SUBSET.md`
+Where this document was open, maxon does the following. The operations and their rules are in `docs/SUBSET.md`
 ("Primitives"); these are the decisions behind them.
 
 - **The signatures are the rules.** An operation is a generic method that no source declares, with a receiver
@@ -254,7 +254,7 @@ Where this document was open, minimaxon does the following. The operations and t
 
 ### Choices made in step 4
 
-Where this document was open, minimaxon does the following.
+Where this document was open, maxon does the following.
 
 -  **Owner death is explicit in the IR.** Lowering emits a drop wherever a value dies: a local at the end of its block
   and on every way out of it, a temporary at the end of its statement, an overwritten value at the assignment, a
@@ -341,7 +341,7 @@ A green thread runs in its own memory: the values it owns. Data reaches another 
 
 ### Choices made in step 5
 
-Where this document was open, minimaxon does the following. The rules and the error codes are in `docs/SUBSET.md` ("Immutable
+Where this document was open, maxon does the following. The rules and the error codes are in `docs/SUBSET.md` ("Immutable
 values", "Services"); these are the decisions behind them.
 
 -  **Immutability is a type.** `frozen with T` is a built-in generic type, and `freeze` a stdlib function that takes a
@@ -389,7 +389,7 @@ values", "Services"); these are the decisions behind them.
 
 ### Choices made in step 2
 
-Where this document was open, minimaxon does the following.
+Where this document was open, maxon does the following.
 
 - **What `T` is.** A value of a type parameter is owned, movable and not a scalar, whatever the parameter is
   instantiated with. Every rule of step 1 then applies to it as it applies to a record: binding, passing to `consumes`,
@@ -481,7 +481,7 @@ Where this document was open, minimaxon does the following.
 
 ## Steps
 
-minimaxon settles whether the rules are sound, which is a question for the checker, not the runtime. It
+maxon settles whether the rules are sound, which is a question for the checker, not the runtime. It
 implements the rules completely and the runtime only as far as testing them needs.
 
 1. Layer 1 checks: ownership and moves, `clone()`, the four conventions (`mutates` being Hylo's `inout`),

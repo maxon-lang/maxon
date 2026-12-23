@@ -27,8 +27,8 @@
 - **The library's `aesHardwareAvailable` is public.** `test` names the hash tier a failure ran under, `aes` where the processor
   has AES, and the runner, a Maxon program, asks the library (`stdlib/crypto/aes`), where maxon's compiler reaches its helper
   internally.
-- **`test` names the files of tests run by hand that it left out.** A `*.manual.maxtest` file is minimaxon's (see "Manual tests" in COMPILER.md),
-  and the line ` N manual files, left out: ...` under the summary is minimaxon's own.
+- **`test` names the files of tests run by hand that it left out.** A `*.manual.maxtest` file is this compiler's (see "Manual tests" in COMPILER.md),
+  and the line ` N manual files, left out: ...` under the summary is this compiler's own.
 - **`test` puts its entry beside the tested directory and writes the protocol inline** (see "Conditional compilation, tests and
   annotations" in SUBSET.md).
 - **The default processor count is the processors available to the process.** When `MAXON_MAX_PROCS` sets none, the runtime counts
@@ -62,7 +62,7 @@
   `preventErrorDialogs` does. A green thread is stopped for a preemption only with room above its guard for
   `rt.asyncPreempt`'s frame and what it calls (`asyncPreemptStackBytes`, Go's `asyncPreemptStack`), and a Windows thread only
   where it is not in the kernel handling an exception or a system call (Go's `preemptM`).
-- **`Table with (K, T)`, `TableKey`, `KeyRange with K` and `SideTable with (K, V)` are minimaxon's** (see "Tables" in SUBSET.md), where maxon has no table: a grow-only
+- **`Table with (K, T)`, `TableKey`, `KeyRange with K` and `SideTable with (K, V)` are this compiler's** (see "Tables" in SUBSET.md), where the old compiler has no table: a grow-only
   array indexed by keys of a type of its own, whose accesses at a key the table gave have no test and no `try`, and a run of its
   keys, named after maxon's `OpenRange` (from `start` up to `endExclusive`). The record that holds a table owns it, and the keys it
   stores are proven at each store and known at each read, so a call that may store a key in a part of an owner is refused.
@@ -77,7 +77,7 @@
   them all, which is the project's root, as a build of paths names it. A `build` of paths takes one path for the same reason:
   a second is refused (`error: unexpected extra argument: <path>`, naming that fix, and exit 1), where maxon compiles every path
   given as one program.
-- **The build cache is minimaxon's own.** A `build` keeps each module's code unit (see "Build cache" in COMPILER.md) in the directory `compilers`
+- **The build cache is this compiler's own.** A `build` keeps each module's code unit (see "Build cache" in COMPILER.md) in the directory `compilers`
   of maxon's cache root, from maxon's list (`MAXON_RUN_CACHE_ROOT`, the home directory's `.maxon/cache`, `LOCALAPPDATA` on
   Windows, then the directory of temporary files), where maxon keeps its run, build and library caches. The root is the first whose
   variable is set, where maxon takes the first it can make: a root that cannot be made is no cache, rather than one further down the
@@ -123,7 +123,7 @@
 - **A function typealias that names itself is a cycle.** A typealias is another name for the type it is written as, so a
   function typealias that names itself, directly (`typealias Loop = function(Loop) returns Tally`) or through other
   typealiases, has no finite spelling and is `E2012`, as any typealias cycle is, where maxon reads it as a finite type.
-- **The log library is minimaxon's own** (see "The log library" in SUBSET.md), where maxon's `Log` sits on a program-wide default: there
+- **The log library is this compiler's own** (see "The log library" in SUBSET.md), where the old compiler's `Log` sits on a program-wide default: there
   is no static `Log.`, no `default LogSink`, no `setDefault` and no `Log.default()`, and a program makes a `LogRoot`, a
   `Logger.console()` or a `Logger.file(path)` and passes `Logger`s. Only `LogLevel`, `LogLevels`, the level names, the quoting
   rules and the line formats are maxon's. Beside that:
@@ -147,7 +147,7 @@
   never is shows as U+FFFD for each of its bytes. A console read is `ReadConsoleW` converted to UTF-8, as Go's is, where maxon's
   `ReadFile` gave the bytes of the console's input code page, and a line that starts with Ctrl-Z ends the input.
 
-  Logging has no program-wide default, and the log library is minimaxon's own: a program that names maxon's log types does not
+  Logging has no program-wide default, and the log library is this compiler's own: a program that names the old compiler's log types does not
   convert (`tools/convert/droppedlibrary.maxon`); one that names only `LogLevel` converts.
 - **`__line__` and `__file__` are only a parameter's whole default.** Anywhere else, inside a larger default such as
   `__line__ + 1` and in a module-level `let` included, they are `E2060`, where maxon says "unsupported" or `E2004`.
@@ -291,7 +291,7 @@
   `sendTimeout:`, and writes a `mailboxFull` arm as a `cancelled` arm.
 - **There is no per-allocation trace.** maxon's `--debugstream` build writes an event for each allocation, free and count
   step of a box (the memory manager's family, which `maxon monitor --filter=mm` prints and a spec test's `MmTrace` block
-  pins). minimaxon writes the log family of the debug stream (see "The debug stream" in SUBSET.md), and a build given
+  pins). This compiler writes the log family of the debug stream (see "The debug stream" in SUBSET.md), and a build given
   `--async-trace` the scheduler's (below); what a box's life shows here is
   `--count-allocations`, whose leak check fails a program that ends with a box still live (see "Counting allocations" in COMPILER.md), and
   the process's and the thread's totals of allocations and frees (`__Builtins.processAllocTotal()` and the like).
@@ -321,7 +321,7 @@
   tests name none of them.
 - **A function may be compiled for a processor with AVX2, BMI1 and BMI2, and calling it where that is not known is a compile error** (see "CPU levels" in COMPILER.md), where maxon has no VEX
   prefix, no BMI2, no `xgetbv`, no 256-bit register and no per-function processor level: its runtime routines are hand-assembled for the tier they serve and its
-  feature probe reads leaf 1 and leaf 7 of cpuid with no `xgetbv` ("only SSE state is used"). minimaxon's runtime has the marker `__Raw.avx2Level()`, the probe `__Builtins.cpuHasAvx2()`,
+  feature probe reads leaf 1 and leaf 7 of cpuid with no `xgetbv` ("only SSE state is used"). This compiler's runtime has the marker `__Raw.avx2Level()`, the probe `__Builtins.cpuHasAvx2()`,
   the `__Raw` intrinsics `xgetbv`, `frameBuffer` and `frameBufferWiped` (a fixed-size area of the function's own frame, wiped on every way out where asked, for key material:
   maxon's runtime zeroes its scratch with a call of its own and has no way to hold such an area in a frame) and `vectorCompareBytesEqual`, `vectorMatchMask` and
   `vectorMatchStride` (the search of bytes on 128-bit vectors, whose mask has a stride that depends on the target); none is reachable from a program, and a function at level avx2 reached
@@ -331,9 +331,9 @@
   an `Array`'s has a proven twin as `remove`'s (see "Proven accesses" in COMPILER.md). An element leaves an array only by such a removing door.
 - **SHA-1 compresses on the processor's SHA instructions where it has them** (`__Builtins.cpuHasSha1` and `sha1Blocks`, runtime/sha1.maxon: x64's SHA extensions and arm64's SHA1 instructions, as Go's crypto/sha1 does), where maxon has none for SHA-1. The digests are the same; `tests/runtime/vector-sha1.maxon` holds the routine to them and `tests/library/sha-1-gives-fixed-digests-at-the-block-boundary-lengths-on-every-path.maxon` the library's paths.
 - **SHA-384 and SHA-512 compress on arm64's SHA-512 instructions where the processor has them** (`__Builtins.cpuHasSha512` and `sha512Blocks`, runtime/sha512.maxon, as Go does on arm64), where maxon has a hardware compression for SHA-256 alone. The digests are the same.
-- **Poly1305 computes in limbs of 64 bits.** The library's `Poly1305.mac` is written for minimaxon, not converted (`stdlib/crypto/poly1305`, graduated, see "Modules" in COMPILER.md): three limbs of 64 bits, a 128-bit product by `__Builtins.mulHigh` and sums with their carries by `__Builtins.addWithCarry` and `addCarryOut` (chains of `adc`), which maxon does not have, where maxon's five limbs of 26 bits hold 16 words at once in the loop, more than x64's registers (`E5001`, which never spills). The tags are the same; only the time differs.
+- **Poly1305 computes in limbs of 64 bits.** The library's `Poly1305.mac` is written for this compiler, not converted (`stdlib/crypto/poly1305`, graduated, see "Modules" in COMPILER.md): three limbs of 64 bits, a 128-bit product by `__Builtins.mulHigh` and sums with their carries by `__Builtins.addWithCarry` and `addCarryOut` (chains of `adc`), which the old compiler does not have, where the old compiler's five limbs of 26 bits hold 16 words at once in the loop, more than x64's registers (`E5001`, which never spills). The tags are the same; only the time differs.
 - **A certificate whose signature algorithm cannot be verified parses, as in Go; it is refused where its signature is checked.** maxon's `X509.parse` refuses a certificate signed by an algorithm it does not verify (`X509Error.unsupportedAlgorithm`), which refuses a third of the roots of macOS's `/etc/ssl/cert.pem`, old roots that sign themselves with SHA-1. Here `X509SignatureAlgorithm` has `sha1WithRsaEncryption` (1.2.840.113549.1.1.5, and OIW's 1.3.14.3.2.29) and `unknown`, for any other algorithm, so parsing never fails on the algorithm, as Go's `getSignatureAlgorithmFromAI` does not; the parameters stay strict for the algorithms it knows (SHA-1 with RSA takes NULL or none), and `unknown` takes any. Checking a signature made by either refuses with `X509VerifyError.unsupportedAlgorithm`, as Go's `CheckSignature` refuses SHA-1, so nothing verifies by SHA-1; an anchor's own signature is never checked, so a chain may end in such a root. A public key it does not verify by parses the same way: `X509KeyAlgorithm` has `unknown`, for any algorithm other than RSA (with NULL parameters), Ed25519 (with none) and ECDSA on P-256 or P-384, so a root on P-521, as the system's bundle holds, parses (the parameters stay strict for the keys it knows, and an id-ecPublicKey whose parameters are no named curve is refused), and checking a signature by such a key refuses with `X509VerifyError.unsupportedAlgorithm`; the canra vector `parse-err-034`, a P-521 key, parses here.
-- **`X509VerifyError` has a case of minimaxon's, `platformRefused`,** for a platform's verifier (the system's trust settings) refusing a chain for a status the enum does not name, a revocation among them, as Go's untyped default case does: macOS's verifier gives it, and Windows', as Go's, maps what it does not name to `unknownAuthority`. TLS maps it to `bad_certificate` (`tlsVerifyFailure`).
+- **`X509VerifyError` has a case of this compiler's, `platformRefused`,** for a platform's verifier (the system's trust settings) refusing a chain for a status the enum does not name, a revocation among them, as Go's untyped default case does: macOS's verifier gives it, and Windows', as Go's, maps what it does not name to `unknownAuthority`. TLS maps it to `bad_certificate` (`tlsVerifyFailure`).
 - **System trust is verified through the platform, as current Go does: there is no pool of system roots to read.** maxon's
   `TrustStore.systemRoots()` and the `SystemRoots` a default peer reads are left out: on macOS and Windows a chain under
   the system's trust is judged by the platform's verifier (`SecTrustEvaluateWithError`, crypt32's chain engine and SSL
@@ -349,7 +349,7 @@
   `_ = try h.send(m) otherwise ...`, `_ = Opt.some(f())` and `_ = x.clone()` are not. A discard of a value that exists does
   nothing, and for an owned value it misleads: it reads as a drop, but a discard of a place drops nothing, so `_ = c` of a
   service's handle keeps the service until the handle's scope ends. maxon admits a bare binding name, `_ = p`, so that
-  its unused-name rule (`E3012`) can be satisfied; minimaxon refuses it too, since it does not check `E3012`. maxon also
+  its unused-name rule (`E3012`) can be satisfied; this compiler refuses it too, since it does not check `E3012`. The old compiler also
   decides by the operations the statement emits rather than by what the checker resolved, and words the error
   "expected a function call"; this message names the ways to end a value: pass it to a function that consumes it, let
   its scope end, close a linear one, and for a plain one delete the line, which `fix` does (an arm's `then _ = 0`
@@ -378,7 +378,7 @@
   longer one is a String of its bytes (see "Text" in SUBSET.md). What a program sees is maxon's: the same equality, order, copies and drops.
 - **No command lowers its own priority.** Maxon's `spec-test` puts itself at background priority
   (`Process.enterBackgroundPriority()`) once its worker branch is past, so its workers and test binaries inherit it.
-  minimaxon's commands run at the priority they were started with, `spec-test` included, and so do the compilers and
+  this compiler's commands run at the priority they were started with, `spec-test` included, and so do the compilers and
   executables they start, and its gate does the same.
 - **`MAXON_HASH_SEED` and `MAXON_HASH_TIER` are a testing switch.** maxon's runtime reads both in every program; here a
   program reads them only when it was built with `--hash-env`, a flag of `build`, `execute` and `interp` that usage does not
@@ -398,7 +398,7 @@
   links no hash state and reads neither.
 - **`Scheduler.processorCount()` is a `WorkerCount`, a count from 1,** where maxon's is a plain count: the owner's ruling, so that
   `@workers Scheduler.processorCount()` needs no conversion and a parallel loop's cap of 0 is a value its type refuses. It
-  implements `Count`, so every place of a count takes it as before. The loop setting `@workers` itself is minimaxon's, as the
+  implements `Count`, so every place of a count takes it as before. The loop setting `@workers` itself is this compiler's, as the
   parallel loop is.
 - **A let bound to a constant laid out in the data is lent it.** maxon's read of a constant copies it wherever it is
   taken; here `let x = CONST`, for a top-level or `static let` whose value is a box laid out in the executable's data, lends
@@ -406,7 +406,7 @@
   `fix` writes `.clone()` (see "Constants in the data section" in COMPILER.md). A `var` bound to it, a `consumes` argument and a box of an
   interface still take a copy, and a constant built where it is read gives a let its own value.
 - **A process sets its scheduling priority to one of four levels and reads it back** (`Process.setPriority`, `Process.priority`),
-  the owner's addition, in place of maxon's `Process.enterBackgroundPriority`, which lowers it to one level and which minimaxon
+  the owner's addition, in place of the old compiler's `Process.enterBackgroundPriority`, which lowers it to one level and which this compiler
   does not have: `Process.setPriority(ProcessPriority.background)` is its spelling. The levels mean the same on every host, a
   level the host refuses is a typed error and never a substitute, and on Linux every thread of the process is set, where
   maxon's sets the calling thread's alone.
@@ -453,7 +453,7 @@
   character outside comments and string literals is `E1010`. The rest differ: maxon accepts malformed UTF-8 in a comment
   (in a literal it is `E1004` there too), and control characters, NEL, LS, PS and the bidirectional controls in comments
   and literals, and reads a lone carriage return as a line end. In
-  code maxon reports each of those as `E1010`, where minimaxon gives the rule's own code (`E1004`, `E1900` to `E1902`).
+  code the old compiler reports each of those as `E1010`, where this compiler gives the rule's own code (`E1004`, `E1900` to `E1902`).
   Both accept a byte order mark at the start of a file. The conversion writes such a character of a literal as an escape
   and of a comment as its code point.
 - **A container of the program takes no literal.** No literal marker (`Builtin*Literal`) is declared, so a program's record that
@@ -520,7 +520,7 @@
   the header of maxon's `String.maxon`, with the methods that the built-in `String` lacks (`hash()`) from maxon's source, and which is edited by hand since `String.maxon` graduated; the
   built-in `equals` meets `Equatable` and is called in place through a bound, and `Cloneable`'s `clone()` is the copy every
   `Copyable` value has here, which no type declares (a generic type's `Cloneable`, which holds only where its type
-  arguments are `Copyable`, is left out). It is `Comparable` by `stdlib/core/String.maxon`, minimaxon's own, since
+  arguments are `Copyable`, is left out). It is `Comparable` by `stdlib/core/String.maxon`, this compiler's own, since
   maxon's compiler makes it so with no declaration in its library.
 - `name immutable T` on a parameter, or a result's `immutable T`, where `T` is a type parameter alone, is a plain `T`: a
   parameter is read-only already, and a generic body cannot give a frozen value of a `T` it holds. Of any other type it is
@@ -536,12 +536,12 @@
   code set before `main` returns wins, so a message of a service that `main` waits for may set it. Maxon has none.
 - **There is no `acquire`, and no cown: a service is the unit of shared state.** maxon's `acquire a, b 'm' ... end 'm'`
   takes the states of several services on the caller at once and runs a block over them, through its runtime's acquire of
-  several cowns (which its `CownTorture` drives). minimaxon does not have it, and will not: states that share an invariant
+  several cowns (which its `CownTorture` drives). This compiler does not have it, and will not: states that share an invariant
   are one service, whose message changes them together (a `Bank` that owns its accounts, with `transfer` a message), and
   an answer comes back as a message or a `Reply`. A program names no cown and writes no behaviour of its own: the runtime
   runs each message as a behaviour on its one service (see "Frozen values and the engine under services in the IR" in COMPILER.md).
 - **There is no program-wide registry (`default`).** maxon's top-level `default Key = <expression>`, with `Key.current()`
-  and `Key.register(x)`, declares a global service or value that any thread looks up. minimaxon has no globals of that kind:
+  and `Key.register(x)`, declares a global service or value that any thread looks up. This compiler has no globals of that kind:
   a program creates its services and passes their handles, explicitly, to whatever needs them. The library's one exception is the system's roots on disk: one block for the process, kept by the
   runtime in a word of the scheduler's record (`schedSystemRootsOffset`), set once by a compare-and-swap by whichever
   thread's load wins (the loser gives its own block back) and never changed or freed while the process runs; no program
@@ -559,12 +559,12 @@
   thread is preempted anyway, so the coroutine of such a function simply runs.
 - **There is no `parallelBoundary` and no `currentStackBytes`.** maxon's `Scheduler.parallelBoundary()`
   (`__Builtins.parallelBoundary` in the library) marks a function that only computes as one that `async` may start, and
-  `Scheduler.currentStackBytes()` (`__Builtins.gtStackBytes`) reads the size of a green thread's growing stack. minimaxon
+  `Scheduler.currentStackBytes()` (`__Builtins.gtStackBytes`) reads the size of a green thread's growing stack. This compiler
   has neither: `async` may start any function, and CPU work is spread over the processors by a
   parallel loop or a service; and a green thread's stack is fixed and never moves, so it has no size to read.
 - **An async call lends its coroutine what it passes, instead of sharing it** (see "Coroutines: async and await" in SUBSET.md): a place
   at a `let` parameter, an element or what a method lends among them, is the coroutine's to read until the promise is awaited, so the caller may read it but not change
-  it, move it or pass it `mutates` meanwhile (`E3943`, minimaxon's), where maxon lets the caller write a `var` its
+  it, move it or pass it `mutates` meanwhile (`E3943`, this compiler's), where the old compiler lets the caller write a `var` its
   coroutine reads, kept alive by reference counts. A tied
   promise is any whose call lent a place, not only mutable data, or whose result is a borrowed place or holds a borrow, and it may not be assigned to a variable declared before
   it. The await of a function that returns a managed place or a view `borrowed` gives that place, held to what the call was lent as the
@@ -599,7 +599,7 @@
   Linux, with words that name the Linux table.
 - **A promise leaves an array only by a door that removes it.** maxon moves a promise out of an array slot at run time
   (an await of `ps.get(i)`, or of the variable of a `for` over the array), leaving the slot empty, and aborts with 118 at a
-  second take of one slot; minimaxon has no run-time take: a promise leaves an array by `pop`, `remove`, `swapRemove` or
+  second take of one slot; this compiler has no run-time take: a promise leaves an array by `pop`, `remove`, `swapRemove` or
   `drain`, or is kept in a `Slots` and taken with `take`, and the move out of an element is refused (`E3901`) with that
   advice. The converter writes a loop that awaits every element as a walk of the array's drain where nothing else can
   tell.
@@ -625,7 +625,7 @@
   cancel or drop of the waiting coroutine readies it with the count as it stands (`cancelQuiesce`), and one cancelled before it
   waits does not wait. The interpreter answers it when no thread can run and no timer is set, and ends a second waiter the
   same way. The library tiers have maxon's floors `__Builtins.gtQuiesce` (`quiesce()`), `gtIsComplete` (a promise's
-  `isComplete()` over its `inner` handle), minimaxon's own `coroutineCancelled` (whether the running coroutine was cancelled, which
+  `isComplete()` over its `inner` handle), this compiler's own `coroutineCancelled` (whether the running coroutine was cancelled, which
   `runChildFedAfterLine` asks between its reads), `awaitAny` (an array of promises' `awaitAny()`, refused with `E3005` and maxon's words
   for an operand that is no promise array), `schedMaxActiveWorkers` (`counters().maxActiveWorkers`), `schedIdleProcessorCount`
   (`counters().idleProcessors`), `schedGtRecordsCarved` (`counters().threadRecordsCarved`) and `schedProcessorCount`
@@ -664,7 +664,7 @@
   debugger's and sampler's `__ManagedPages` and `__ManagedHandle`, the macOS debugger's `__ManagedExceptionClaim` and the sampler's `__ManagedHeldThreads`, so a
   `ProcessTrace`, a `DebugPort`, a `MachTask` or a `SampledProcess` stays with its green thread too, and for `__ManagedFile` and `__ManagedDirectory`, so a `FileSource`, a `FileWriter` and a value that
   holds one is refused at a send as maxon's walk refuses them, where a socket moves and a `FileLock`'s `__ManagedFileLock`, which
-  maxon has no counterpart of, is minimaxon's own and is not marked). Its token is the green thread that took the pin
+  the old compiler has no counterpart of, is this compiler's own and is not marked). Its token is the green thread that took the pin
   (the library tiers' `__Builtins.pinToMachine()`, `rt.pinToken`, which `Scheduler.pinToMachine()`'s `rt.pin` is the boolean
   form of; `0` off a green thread, `1` in a program without the scheduler, the interpreter's thread number from 1), and its
   release (`__Builtins.unpinFromMachineOf`, `rt.unpinToken`) is a fatal error with maxon's three messages when the code is on no
@@ -707,7 +707,7 @@
 - **`E2025` of `return ... and fallthrough` is reported at the arm's statement.** maxon reports it at the `and`; here it is the
   column of the `return` that the `and` follows (`1 then return 10 and fallthrough` is refused at `return`), since the arm is the
   statement and `and fallthrough` its ending (see "Default parameter values, static fields, default throws and fallthrough" in SUBSET.md).
-- Values that hold a borrow (see "Borrowing values" in SUBSET.md) are minimaxon's: maxon's cursor retains its buffer by a reference
+- Values that hold a borrow (see "Borrowing values" in SUBSET.md) are this compiler's: the old compiler's cursor retains its buffer by a reference
   count, so a cursor, an iterator and a record that holds one go anywhere, where here they borrow what they were made from and
   stay in its scope. An iterator that escapes, returned past the collection it walks, stored in a field of a value that may
   outlive it, captured, boxed, or given to a type parameter, is refused (`E3927`), and a collection is held while an iterator
@@ -715,7 +715,7 @@
 - An interface may bound its associated types with `where` (see "Generics" in SUBSET.md), which maxon's grammar has no place for: maxon
   checks an extension of an interface again for each conformer, so it never needs `Iterable`'s `Iter` to be known as an
   `Iterator`, which an extension checked once does. `stdlib/core/Interfaces.maxon`, which has graduated, writes the `where`
-  that `Iterable` needs, and has none of the members of its extension that a form of minimaxon's own replaces (maxon's
+  that `Iterable` needs, and has none of the members of its extension that a form of this compiler's own replaces (the old compiler's
   `withIterator()` and its typealias, for which a for walks `enumerated()`).
 - maxon's `Array.maxon` was converted to an extension of the built-in `Array` (`cursor`, `createIterator`, the `ArrayIter`
   typealias, and the `Iterable` conformance with its type arguments; `appendMemory`), the iterator type, and the extensions
@@ -753,12 +753,12 @@
   may see both, since each carries its own module's methods, and the program chooses the binding where it names one (a bound, an
   argument, where a call's result goes, `t as Base with X`): where it names none, no order of modules decides, and the call or the
   value is `E3179` or `E3941`.
-- `returns borrowed T` (see "Ownership" in SUBSET.md) is minimaxon's: maxon has no function that gives a place instead of a value,
+- `returns borrowed T` (see "Ownership" in SUBSET.md) is this compiler's: the old compiler has no function that gives a place instead of a value,
   so a lookup through a function there gives a copy. It is Hylo's `subscript` with only a `let` accessor, written as a
   function and restricted so that it needs no coroutine: the place is returned, never yielded, so no code of the callee
   runs after the caller's use of it. A projection borrows, for as long as the caller uses it, those of its arguments
   that the callee may return a place of, which the compiler proves from the callee's body, where Hylo's borrows them
-  all; it borrows them all where no body decides. Its `return` of the contents of a frozen value is minimaxon's too. Its
+  all; it borrows them all where no body decides. Its `return` of the contents of a frozen value is this compiler's too. Its
   `mutates` form is a method with a `mutates self` receiver, which lends a place the caller may change (Hylo's `inout`
   accessor), so no place it returns is reached through a `let` field (`E3926`). A method with a `let` receiver that
   returns such a place lends it only to be read.
@@ -813,7 +813,7 @@
   other collection with the count of its passes, which is what a range's `index()` gives in maxon. The
   converter rewrites the one form into the other, `iter.index()` into the name, also where the sequence is written in
   parentheses or as `try xs.withIterator() otherwise panic(...)` (whose panic, in maxon, traps on an empty collection); a loop
-  whose body uses the iterator for anything else, or that binds the pair whole or keeps the iterator outside a loop, is left as it is. `for x in xs.drain()` is minimaxon's own: a walk that moves each element of an array out and
+  whose body uses the iterator for anything else, or that binds the pair whole or keeps the iterator outside a loop, is left as it is. `for x in xs.drain()` is this compiler's own: a walk that moves each element of an array out and
   leaves the array at count 0 with its buffer, which maxon writes as a loop of `pop()` or `remove(0)` and a `clear()`.
 - Match arms name the case of an enum or a union by its bare name; a qualified `Color.red` is `E3075`, once for the match as
   maxon does (maxon's `Type.case` arms of a handler over the combined error of several errors are not supported, see
@@ -830,7 +830,7 @@
   whatever the argument, where maxon monomorphizes the function for a concrete argument. `clone()` of one needs the
   interface to extend `Copyable`, which an interface may do and a type may not, and so does `clone()` of a record or an
   array that holds one (`E3918`), where maxon clones the value the interface holds. maxon has no way to get the value back;
-  here `try x as Square` takes it out of the box and fails with `CastError.otherType`, an error of minimaxon's own, where
+  here `try x as Square` takes it out of the box and fails with `CastError.otherType`, an error of this compiler's own, where
   the box holds another type. A `mutates` parameter of an interface type takes only an interface value. An interface value
   crosses between threads (frozen, sent in a message or a reply, read by a
   `parallel`) as the value in its box does, which is judged where it is put there (`ast.unsendable`, `E3919` for a
@@ -887,7 +887,7 @@
 - `sizeof` and `countof` of a concrete type are integer constants, as a literal is, where maxon types them `Count`, so they
   fold and fit any integer type that holds them. A character literal in arithmetic is the same: a bare constant of its code
   point, fitted per use, where maxon types it `Codepoint`, so `show('a' + 1)` and `show(sizeof(int))` over a `show(v Score)`
-  fit, and `base + countof(Vec3)` over a `Small` `base` is the span it computes, where maxon refuses each as two aliases. `sizeof` gives minimaxon's layout as a box lays it out, which a record is given whether the
+  fit, and `base + countof(Vec3)` over a `Small` `base` is the span it computes, where the old compiler refuses each as two aliases. `sizeof` gives this compiler's layout as a box lays it out, which a record is given whether the
   compiled code holds it in a box or in place (`ast.heldInPlace`), and every array is a word: it agrees with maxon for a `bool`, an integer, a float, an enum and a record of word fields, and differs where maxon's
   value is its inline layout: a `String` is a word here and 56 bytes there, an array a word and not maxon's 48-byte record,
   and an inline packed record (all `let` fields fitting 64 bits) a word to each field rather than one word. `sizeof(byte)`
@@ -929,8 +929,8 @@
   row is where the span of the code changes (every
   statement's start, and the code of inlined bodies), a line entry where its line differs from the row's before it or it
   starts its function; the layout table adds `ImageTextBytes`, the length of the code the build id hashes, beside maxon's
-  `ImageTextRva`; and the header names the compiler as `minimaxon`. The types are minimaxon's layout: a String is two words in
-  place, so a String local has two records, the second with the flag `secondWord` (2, minimaxon's) for its word (the length and its bits), and
+  `ImageTextRva`; and the header names the compiler as `maxon`. The types are this compiler's layout: a String is two words in
+  place, so a String local has two records, the second with the flag `secondWord` (2, this compiler's) for its word (the length and its bits), and
   the kind `string` is not indirect; an enum's and a union's cases are at their case index, not a raw tag; every integer is
   8 bytes. A register is numbered as the target's register file numbers it (the general registers, then the vector ones),
   and a type is named as the checker spells it. A local carries the inline site whose body declares it, as maxon's do,
@@ -939,8 +939,8 @@
   carries one word-level piece record per 64-bit word at its byte offset. A local is a constant where its type is
   a constant type, and a constant or a constant address
   where the register that gives its value is made from constants alone: a constant past the record's figure is in two constant
-  words (the flag `constantWords`, 8, minimaxon's), and a value that is an address (of a long String literal, of a constant's
-  box or array, or a tagged word over one) is a `constantAddress` (minimaxon's), whose contents the sidecar holds, where
+  words (the flag `constantWords`, 8, this compiler's), and a value that is an address (of a long String literal, of a constant's
+  box or array, or a tagged word over one) is a `constantAddress` (this compiler's), whose contents the sidecar holds, where
   maxon writes a folded aggregate for a struct or union of constants that fit 32 bits and has the rest optimized out.
 - A compiled program frees each value where its owner dies, as the IR says (see "Drops" in COMPILER.md and "Native freeing" in COMPILER.md), with one
   free and no reference counting; Maxon counts references. A panic, a fault and a fatal error write after their line
@@ -993,7 +993,7 @@
   and the other widths the checked arithmetic of their range (a trap where the result leaves it), and `int(5)` is a
   syntax error (`E2010`) where `bits(5)` is `E3148`.
 - **Words of bytes** (see "Words of bytes" in SUBSET.md). maxon has no read of a word of a String, and none of a ByteArray but `readOrderedWord`
-  of its library, which names its 64-bit pattern `OrderedWord` and reads by an order it is given; minimaxon has `readWord64(at)`,
+  of its library, which names its 64-bit pattern `OrderedWord` and reads by an order it is given; this compiler has `readWord64(at)`,
   `readWord32(at)` and `readWord16(at)` on a String and on a ByteArray, defined little-endian on every target, `byteSwapped()` on
   `Word64`, `Word32` and `Word16`, which are built in (`OrderedWord` is the same type as `Word64`), `writeWord64(at, value:)`,
   `writeWord32`, `writeWord16`, `appendWord64(w)`, `appendWord32` and `appendWord16` on a ByteArray, where maxon writes by
@@ -1042,13 +1042,13 @@
   marked as for working with what names things by it (git's object names, old protocols) and never for security, on the SHA-2
   module's one block machinery (`BlockHash`: one Digest, one padding, one one-shot path; the processor's SHA instructions
   where it has them, software rounds otherwise); and `File.mode`, `File.linkMode`, `File.readLink` and `File.setTimes` (see "The OS" in SUBSET.md), which maxon does not have.
-- **`Option` is a library type maxon lacks.** `stdlib/core/Option.maxon`, minimaxon's own: `union Option uses T` with the
+- **`Option` is a library type the old compiler lacks.** `stdlib/core/Option.maxon`, this compiler's own: `union Option uses T` with the
   cases `some(value T)` and `none`, `isSome()`, and `unwrap()`, which gives the value up and panics on `none`. It is the
   compiler's own option, moved out of `maxon-bin/table` so that every program has it. maxon's library and specs declare no `Option`,
   and a program's own still wins, as over any name of the library: a module that declares an `Option` names its own bare, and
   one declared in another module of the program hides the library's from the whole program, whose bare `Option` is then
   refused with the fix of naming the program's with its module (`util.Option`).
-- **`Reading with T`, `CpuTime` and `ProcessUse` are minimaxon's, additions beyond maxon, which does not say what a child used.**
+- **`Reading with T`, `CpuTime` and `ProcessUse` are this compiler's, additions beyond the old compiler, which does not say what a child used.**
   `Reading` (`stdlib/core/Reading.maxon`) is a union over a figure the host may not give, `value(figure T)`, `unsupported`,
   `denied` and `ended`, with the cause kept (so it is not an `Option`) and no cause standing for a 0; it is general (a later
   `FileCreatedTime` could be a `Reading with Timestamp`), and it is named `core.Reading` by the other modules of the library.
@@ -1061,7 +1061,7 @@
   bytes and nanoseconds: for a streaming child it is known once `wait`, `pollExit` or `pollTermination` has taken its status, and every
   figure is `unsupported` before that, after `release()`, and where the system gave none. The interpreter gives the user time of a child (its
   run less the time it waited) and no other figure.
-- **`Process.list()` and `Process.entry(pid)` are minimaxon's, additions beyond maxon, which cannot list the processes of the host.**
+- **`Process.list()` and `Process.entry(pid)` are this compiler's, additions beyond the old compiler, which cannot list the processes of the host.**
   They give `ProcessEntry` values (id and parent as fields; the name, as a view that `.clone()` keeps, and `Reading`s of the start, the processor time and the resident memory as functions of the entry) and
   throw the library's `ProcessError`: `list()` throws `failed` where the host cannot list (or gave what the runtime's row does not), and
   `entry(pid)` throws that, and `notFound` where no listed process has the id; see "The
@@ -1071,7 +1071,7 @@
   listing's own live process in 1 of 300 runs); the resident memory in the details of a process is exact, the sum that `VmRSS` of
   `/proc/<pid>/status` gives (never 0 for a live process in 800 runs), so a caller who needs the true figure opens the process
   (`ProcessEntry.open()`, then `details()`).
-- **`Process.open(pid)`, `ProcessEntry.open()`, `ProcessHandle` and `ProcessIdentity` are minimaxon's, additions beyond maxon, which has no handle of another
+- **`Process.open(pid)`, `ProcessEntry.open()`, `ProcessHandle` and `ProcessIdentity` are this compiler's, additions beyond the old compiler, which has no handle of another
   process** (`stdlib/system/process/ProcessHandle.maxon`, over `__Builtins.processOpen`, `processDetails` and `processClose`, below).
   `Process.open(pid)` opens the process that has the id and gives a `ProcessHandle`, `entry.open()` opens the process of a listed
   entry and holds it to the start the listing gave (`check` of the row), so that an id that another process has taken since the
@@ -1099,7 +1099,7 @@
   second, and its identity and `close()` run; the open of any other id halts at its row, and so does `details()` (`hostProcesses`), so a program
   that opens another process is `// native-only: hostProcesses`. Ending a process and signalling it are `kill()`,
   `signal(Signal)` and `killTree()` (below).
-- **`ProcessHandle.waitExit(deadline)` is minimaxon's, an addition beyond maxon, which cannot wait for a process that is not its own
+- **`ProcessHandle.waitExit(deadline)` is this compiler's, an addition beyond the old compiler, which cannot wait for a process that is not its own
   child** (`stdlib/system/process/ProcessHandle.maxon`, over `__Builtins.processWait` and `processExitStatus`, below). It parks the
   calling green thread until the process has ended or the deadline has passed and gives a `ProcessWait`: `ended(code)`, where `code`
   is a `Reading with ProcessExitCode` (the process's exit code on Windows, which gives it for any process with
@@ -1141,7 +1141,7 @@
   word, as it holds its runtime handle (`handle`, the word of the runtime's table for the child, its pipes and its process), both ended
   by the one `release()`, and not as a linear `ProcessHandle`: a linear field would make the type undroppable, which every function
   that takes a child `mutates` and releases it would refuse (`E3919`), so no caller changes. `ProcessError` gains `unsupported`, which a `match` over it names.
-- **`ProcessHandle.notifyExit(message)` is minimaxon's, an addition beyond maxon, the `Timer.notifyAfter` of a process's end**
+- **`ProcessHandle.notifyExit(message)` is this compiler's, an addition beyond the old compiler, the `Timer.notifyAfter` of a process's end**
   (`stdlib/system/process/ProcessHandle.maxon`, over `__Builtins.processNotify` and `processNotifyCancel`, below). It takes a
   `services.PostedMessage` (`h.post(T.Message.kind(...))`) which the runtime posts to its service once, when the process has ended (at
   once where it had, on every host), with no coroutine of the program waiting, and gives an `ExitWatch`, a linear value (`E3919`
@@ -1167,7 +1167,7 @@
   the handle: unreachable through the library. `StreamingSubprocess.notifyExit(message)` does the same over the open process it holds
   for its child, as `waitExit` does, and throws `ProcessError.notFound` (the message dropped) once the child is released, whose
   `release()` drops a watch that is armed. The interpreter halts on the rows (`hostProcesses`), so a program that arms a watch is `// native-only: hostProcesses`.
-- **`ProcessHandle.kill()`, `signal(Signal)` and `killTree()` are minimaxon's, additions beyond maxon, which has no handle of a
+- **`ProcessHandle.kill()`, `signal(Signal)` and `killTree()` are this compiler's, additions beyond the old compiler, which has no handle of a
   process that is not its child, so that they end or signal any process the user may open, whoever started it: a departure from
   maxon** (`stdlib/system/process/ProcessHandle.maxon` and `Signal.maxon`, over `__Builtins.processSignal` and `processEndTree`,
   above). `Signal` is one enum (`interrupt hangup terminate quit kill stop resume user1 user2 windowChange`), the host's number
@@ -1211,7 +1211,7 @@
   (`tests/library/a-signal-has-the-number-its-host-gives-it-and-the-number-names-it-back.maxon`,
   `a-process-handle-kills-and-signals-a-process-through-the-library.maxon`,
   `a-process-handle-ends-the-tree-of-a-process-through-the-library.maxon`).
-- **`InterruptWatch` is minimaxon's, an addition beyond maxon, which handles no SIGINT, SIGTERM or SIGHUP: Go's `os/signal` over the
+- **`InterruptWatch` is this compiler's, an addition beyond the old compiler, which handles no SIGINT, SIGTERM or SIGHUP: Go's `os/signal` over the
   interrupts rows** (`stdlib/system/process/InterruptWatch.maxon` and `InterruptAlarm.maxon`, over `__Builtins.interruptWatch`,
   `interruptNext`, `interruptTake`, `interruptRearm` and `interruptCancel`, below). `InterruptWatch.watch(signals)` takes each signal of
   the set from the system, from then until `cancel()`, as a pending signal of the watch instead of its default action, so Ctrl-C no
@@ -1323,7 +1323,7 @@
   `an-interrupt-alarm-answers-every-request-when-a-signal-comes.maxon`; on Windows, where those send POSIX signals and are
   unsupported, `a-console-break-reaches-an-interrupt-watch-and-alarm-through-the-library.maxon` sends Ctrl-Break to a grandchild
   that holds the library, in a console of its own).
-- **`__Builtins.processOpen`, `processDetails` and `processClose` are minimaxon's, additions beyond maxon, which has no handle of another
+- **`__Builtins.processOpen`, `processDetails` and `processClose` are this compiler's, additions beyond the old compiler, which has no handle of another
   process (the floor of the library's `ProcessHandle`, above).** `processOpen(pid, start, check)` opens the process of an id
   and gives a word of the handle table (the one of the subprocess rows), or `-1` (no such process, or, where `check` is not 0, none
   of that id that started at the raw start time given, which is how an id that was used again since a listing is refused), `-2` (the
@@ -1360,7 +1360,7 @@
   (`kern.proc.pid`) and its path, which `PROC_PIDPATHINFO` gives to every user, read. The
   interpreter reads the machine's own process alone: any other process halts (`hostProcesses`), so a program that reads the details of a process is
   `// native-only: hostProcesses`.
-- **`__Builtins.processWait` and `processExitStatus` are minimaxon's, additions beyond maxon, which cannot wait for a process that is
+- **`__Builtins.processWait` and `processExitStatus` are this compiler's, additions beyond the old compiler, which cannot wait for a process that is
   not its own child (the floor of the library's `ProcessHandle.waitExit`).** `processWait(handle, ms)` parks the calling green thread on
   the event queue until the open process has ended, with no thread blocked and no poll or timer (`eventExitNew`; "The event queue"),
   and answers `0` (it has ended, which a process that had already ended answers at once, without parking, and which stays true), `1`
@@ -1410,7 +1410,7 @@
   `-1` for every open process, this program's own children included, since the system gives a child's status to the wait that reaps
   it and no more (a run's child's code is the subprocess rows'); `-1` is also the answer for a process that runs and for a word that
   names no open process. The interpreter halts on the rows.
-- **`__Builtins.processNotify`, `processNotifyEnded` and `processNotifyCancel` are minimaxon's, additions beyond maxon (the floor of the library's
+- **`__Builtins.processNotify`, `processNotifyEnded` and `processNotifyCancel` are this compiler's, additions beyond the old compiler (the floor of the library's
   `ProcessHandle.notifyExit` and its `ExitWatch`'s `cancel`, as `timerNew` and `timerCancel` are a `Timer`'s).** `processNotify(handle,
   record)` arms the open process that the word names with the record of a posted message (`services.PostedMessage`), which the runtime
   queues on its service once, when the process has ended (at once where it had), as a timer's fire or a socket's readiness is queued,
@@ -1445,7 +1445,7 @@
   the close ends, and the close waits for the helper's hold of the record, as it does for a wait's) and the process runs on; the watch
   stays until the library's `cancel`, which answers `1`. A close after the process has ended posts them, as the end would have. The end of the service takes an arm back as it takes a timer's and a socket's
   (`disarmArmed`), the record dropped. The interpreter halts on the rows.
-- **`__Builtins.processSignal` and `processEndTree` are minimaxon's, additions beyond maxon** (`rt.os.processSignalOpen` and
+- **`__Builtins.processSignal` and `processEndTree` are this compiler's, additions beyond the old compiler** (`rt.os.processSignalOpen` and
   `rt.os.processEndTree`, `runtime/Process.maxon`; the floor of the library's `ProcessHandle.signal`, `kill` and `killTree`,
   above): maxon has no handle of a process that is not its child and no row that signals or ends one, so these end or signal any
   process the user may open, whoever started it, **a departure from maxon**. `processSignal(handle, number)` gives the host's signal
@@ -1551,7 +1551,7 @@
   (`tests/library/the-end-of-the-descendants-takes-no-process-that-took-a-listed-id.maxon`): it runs that adoption for an id as a listing
   that named it a child of this process would, and answers `1` where the end takes the process and `0` where it does not.
 - **`__Builtins.interruptWatch`, `interruptNext`, `interruptTake`, `interruptRearm`, `interruptCancel` and `processConsoleBreak` are
-  minimaxon's, additions beyond maxon, which handles no SIGINT, SIGTERM or SIGHUP and has no console control handler: Go's
+  this compiler's, additions beyond the old compiler, which handles no SIGINT, SIGTERM or SIGHUP and has no console control handler: Go's
   `os/signal`, the runtime's rows under the library's `InterruptWatch` (above).** `interruptWatch(mask, record)` watches
   the signals of a set (bit n for the host's signal n, 1 to 31; on Windows Go's numbers, 2 for Ctrl-C and Ctrl-Break and 15 for what
   Go's `Notify` calls SIGTERM: the close of the console always, and a logoff or a shutdown where the system delivers one to the
@@ -1676,7 +1676,7 @@
 - **A result may be less visible than its function**, as a function of Go may return a type that is not exported: `export
   function make() returns Secret` is fine where `Secret` has no modifier, and the caller outside `Secret`'s module holds
   the value without naming the type (see "Modules" in COMPILER.md). Maxon refuses it (`E3167`), as it does a parameter, a field, a payload,
-  a `throws` clause, a `where` or `implements` clause and a typealias's target, which minimaxon still refuses.
+  a `throws` clause, a `where` or `implements` clause and a typealias's target, which this compiler still refuses.
 - An empty format specifier (`{x:}`) is no specifier, so a `FormattedStringable` is not given it.
 - A `get`, a `set` or a `remove` of an array at an index that the range analysis proves inside the count, and a `first`, a
   `last` or a `pop` of an array it proves is not empty, needs no `try` and runs with no check, where maxon's throws and needs one; a `try` around such an access alone is `E3944`, as is any `try` that covers nothing that can fail, whose
@@ -1712,7 +1712,7 @@
   too), as an integer's do, where maxon traps. Float division by 0 is IEEE's (an infinity or NaN), where maxon's throws
   `divisionByZero` and refuses a constant zero divisor (`E3103`). The float functions take a float or an integer constant,
   not a value of an integer alias, which is cast first; `trunc`, `min` and `max` take integers as well.
-  `fromString(text)` is maxon's, written in the library (minimaxon's own files, since maxon's are the compiler-owned
+  `fromString(text)` is the old compiler's, written in the library (this compiler's own files, since the old compiler's are the compiler-owned
   `Builtins.maxon`'s `__int_fromString`, `__float_fromString` and `__bool_fromString`), with the text they accept and
   `ParseError` (`invalidFormat`, and `outOfRange`, see the last item of this section): `int.fromString` is one optional `-` and
   ASCII digits (`stdlib/text/parsable/IntText.maxon`), with no `+`, no `_`, no prefix and no space; `float.fromString` is a float
@@ -1796,7 +1796,7 @@
   has none of these rules. A `Reply with T` is built in, the cell its sender awaits, where maxon's library declares a record that holds
   it, and the state of a service whose state can hold a Reply is dropped once a stop's queued messages have run, where any
   other's is dropped with the record's last hold (see "Deferred replies" in SUBSET.md). maxon has no hook that ends a service's state: a state
-  that cannot be dropped implements minimaxon's `Ends`, whose `finish` the service calls as it ends (`E3956`; see "Stops" in SUBSET.md),
+  that cannot be dropped implements this compiler's `Ends`, whose `finish` the service calls as it ends (`E3956`; see "Stops" in SUBSET.md),
   named so since `end` is a keyword. A service is held to an interface's requirements where its handle becomes an interface
   handle, every requirement a message whose send and await fail with no more than the requirement declares, where maxon looks,
   at each send through the interface handle, for the program's services behind it and refuses one that declares the
@@ -1804,7 +1804,7 @@
   A method of a service with type parameters of its own is no message, as maxon's is not (`ServiceCompanions.maxon`): it
   is a plain method that the service's own code calls, and a send of it through a handle is refused as a send of what the
   service does not declare as a message. `@abandon` is not provided (#437).
-- `stdlib/system/stream/Stream.maxon` and `stdlib/system/console/Console.maxon` (`Console.stdin()`, a `StreamReader` over a `StdinSource`) are minimaxon's own,
+- `stdlib/system/stream/Stream.maxon` and `stdlib/system/console/Console.maxon` (`Console.stdin()`, a `StreamReader` over a `StdinSource`) are this compiler's own,
   written from maxon's (with `helpers/stream/streamBytes.maxon`) until they convert: maxon's name the network's, TLS's, files'
   and child processes' sources, and spell a constant (`64 * 1024 * 1024 as LineCap`), unchecked arithmetic and a receiver that
   satisfies `mutable self` as maxon's rules allow and these do not. So each reader is declared beside its source
@@ -1876,7 +1876,7 @@
   `mutates` parameter or a field of a mutable `self`, or what a call lends to be changed (a lending method on such a
   place, or a read of an element of an array of arrays; `E2013` otherwise, as for a `mutates` argument); the marker on a
   range, a view, a String, a cursor, a table's keys, a drain or a temporary is `E3990`. The loop holds the array, or what
-  the call lends from, while the body runs, so a body that changes it is `E3186`, naming the loop's hold. maxon infers the writability; minimaxon writes it,
+  the call lends from, while the body runs, so a body that changes it is `E3186`, naming the loop's hold. The old compiler infers the writability; this compiler writes it,
   as it writes `mutates self`, and the conversion's `fix` adds the marker where a converted loop's body changes its element.
 - **A match arm marks the payload it changes: `port(mutates p)`.** maxon's patterns take no marker. Here `mutates` before
   a binding lends the payload to change, a scalar too: `p = v` writes into the subject, a place the function may change
@@ -1903,12 +1903,12 @@
 - `Array` and `List` have the names, the signatures and the errors of maxon's stdlib, but they are built-in
   types rather than stdlib code, and keep these differences: `SlotKey` and the list's slot key API (`prepend`
   and `append` return a `SlotKey`, `first` and `last` return one, `remove(h)`, `next`, `prev`, `moveToFront`) stand where
-  maxon has pointers and indexes; `filled` and `dropEmpty` are minimaxon's own; the loop holds the array or the list it walks, so a body that pushes to it or reassigns it is
+  the old compiler has pointers and indexes; `filled` and `dropEmpty` are this compiler's own; the loop holds the array or the list it walks, so a body that pushes to it or reassigns it is
   refused (`E3186`) where maxon re-reads the live count; `sort`, `sortUnstable`, `sortBy`, `sortUnstableBy`, `cursor`, `createIterator`, `map`, `filter`, `hash()` and the static `from(source)`, which collects what an `Iterable` of the element gives, are the library's extensions of `Array` (`stdlib/collections/array/Array.maxon` and the six sort files in `stdlib/collections/array`, driftsort for `sort` and `sortBy` and pdqsort for the unstable ones, so a sort compares in the order maxon's does; a sort needs `T` `Copyable` and `Droppable`, since it copies the elements it moves with `.clone()` of what `get` lends, where maxon's `get` copies; `withIterator` is not there), `swap(i, j: j)` (maxon's, `smallSort.maxon`: a panic past the end, over the buffer's `swap`, which exchanges two elements where they are, a managed one moved and never copied or dropped) and `appendMemory(buffer)` (over the buffer's `append`) are library members written over `self.managed`, and `create(n, zeroed: false)` is an empty array with room for `n`, legal for every element (`zeroed: true` is `create(n)`; the flag is a literal), `Array` implements `Iterable` there, `Hashable` and `Equatable` where its element is both, as maxon's library declares (see "Extensions" in SUBSET.md, conditional conformance), so such an array is a `Map` key and a `Set` element, and `Cloneable` where its element is: its `hash()` is maxon's, which folds the hash of each element, or for an array of integers of any width or of a payload-free enum that declares neither `hash` nor `equals` (`ast.storageHashes`) the fold of the bytes of its storage, as maxon's `elementsHashAsStorage` chooses: an array held one to a byte (`ByteArray` among them) as the hash that `Hasher.combineBytes` gives its bytes, one held a word to an element as the bytes of its words, least significant first, so that an array of `int(i64.min to i64.max)` hashes as the `ByteArray` of its elements' eight bytes, and one of an integer type that no alias names, as a bare literal's, held in bytes, as the words of its values, as maxon's `int`; its `equals`, and `==` and `!=`, are the built-in comparison in place of an array of integers, enums or Strings, and of any other element the library's `equalsByElements` (`stdlib/core/Array.maxon`, which an array's `equals` runs, `ast.runsBuiltin`, and no code reaches by its own name), element by element through the element's `equals` as maxon's `Array.equals`; an array whose element is not both, an array of bools among them, has no `equals` (`E4006`), as in maxon; `contains` and `containsSequence` compare bools, integers, enums and Strings in place, and any other element through its `equals` by the library's `containsByElements` and `containsSequenceByElements` (the same file, run the same way), where the element is `Equatable`, as maxon's are, and otherwise do not exist (`E4006`), `reserve(n)` gives the buffer room for `n` elements exactly where it has less, so that pushing up to them moves nothing, though a capacity is no part of an array's value here (there is no `capacity()`), and `clear`, `truncate`, `resize`, `slice`, `first` and `last` are maxon's. An array never has an empty slot below its count, so a read of one (`get`, a `for`, `first`, `last`, a buffer's `get` and a buffer cursor's reads) has no test for an empty slot: the operations that empty and fill a slot are a `__SlotArray`'s (see "Primitives" in SUBSET.md), which has no buffer view to make an array of; `create(n)`, `resize` and a buffer's `setLength` grow only an element that has a zero value (`E3106`, in every tier, a type parameter included, as maxon refuses it), and over a scalar a grown slot is the element 0; `insert`, `remove`, `pop`, `truncate`, `clear`, `swap`, `set` and `exchange` keep every slot below the count filled; no expression moves an element out of an array (`E3901`), so neither a consume, a match nor a destructuring empties one; and a walk of `drain()` borrows the array while it moves elements out, and leaves it at count 0 however it ends. The one exception is an array of promises, whose element an `await` takes out and leaves empty, as maxon's does, so its reads keep the test. The interpreter and a build with `--sanitize` hold programs to it: a read with no test that finds an empty slot is a violation, `read of an empty slot`, which the corpus, `fuzz --proofs`, `spec-test --sanitize` and `corpus --sanitize` report; the indexes and counts they take are `ElementIndex`; `create(n)` and `resize` refuse an enum element
   some case of which writes a raw value or carries a payload, since a slot holds a case's ordinal and its zero is the first case, which is maxon's case of raw value 0 only where no case writes one, and take no `zeroed:`; and `String` has the byte operations `byteLength`, `byteAt`, `sliceBytes`, `toByteArray`, the static `String.from(bytes)`, and maxon's text methods (see "Text" in SUBSET.md).
   There is no built-in `Option`, which maxon's stdlib has no more of either: an
   operation that can miss throws.
-- `ByteArray` is a built-in typealias (`maxon-bin/ast/builtins_types.tsv`), and the minimaxon `Bytes` buffer is
+- `ByteArray` is a built-in typealias (`maxon-bin/ast/builtins_types.tsv`), and the this compiler `Bytes` buffer is
   gone for it. It is a brand of the library as maxon's is, and a built-in's `ByteArray` parameters and results wear it as
   maxon's library declares them (`String.from`, `toByteArray`, `File.readBinary`, the crypto and byte-order built-ins),
   so a value of a program's `typealias Bytes = Array with Byte` reaches them as `bytes as ByteArray`. So is the library's
@@ -1932,7 +1932,7 @@
   the `A` Win32 calls, so a path or an argument is bytes in the system's code page rather than UTF-8 turned into
   UTF-16, and `CommandLine.args()` splits only a token quoted whole, not by every `CommandLineToArgvW` rule; the port
   of the runtime to `maxon-bin/` does what maxon does.
-- The runtime's source (see "The runtime" in COMPILER.md) is written on a `__Raw` of minimaxon's own: maxon's `loadByte`, `loadWord`,
+- The runtime's source (see "The runtime" in COMPILER.md) is written on a `__Raw` of this compiler's own: the old compiler's `loadByte`, `loadWord`,
   `storeByte` and `storeWord` with the 2- and 4-byte widths beside them, unchecked arithmetic, the addresses of the
   stub's globals and a call of any DLL function by name, where maxon has a row for each OS operation, a scratch area and
   atomics. A runtime file may hold a `String` (maxon refuses a managed value there, `E3153`, because its reference counts
@@ -2000,7 +2000,7 @@
   bound, a pattern value or the start of a `for`'s range.
 - A declaration outside the library tier may not take a name that starts with `__` (`E2051`), as in maxon, and the
   parser refuses it where it reads the name (each name a declaration takes is marked `{declares}` in the grammar). maxon
-  reserves `maxon_force_segfault` for a free function too, because its runtime's fault probe has that name; minimaxon's
+  reserves `maxon_force_segfault` for a free function too, because its runtime's fault probe has that name; this compiler's
   runtime has no fault probe, so the name is free.
 - A generic type named without its type arguments where a type is written (`returns Inner` for `type Inner uses U`) is
   `E2056`, where maxon reads it as the bare base and refuses only a call on it that needs an instance (`E3162`). A generic
@@ -2036,25 +2036,25 @@
   So an arithmetic result keeps the range it computes, and an alias applies where the program names it: `i64.max + 1` given
   to a parameter of `int(0 to u64.max)` fits, and `[s + 1, s + 2]` of a `Small` `s` is an array of the results' range, where
   maxon folds the first in a signed word and gives the second `Small`, and range-checks both to a panic.
-- **The reserved words are exactly the keywords the grammar uses**, so a word Maxon reserves for a feature minimaxon
+- **The reserved words are exactly the keywords the grammar uses**, so a word Maxon reserves for a feature this compiler
   lacks is an ordinary name, and a word that could be read by context, such as `mutates`, `consumes` or `sets`, is
   reserved where Maxon reserves it, except `from` and `to`, which Maxon's programs use as names and are names wherever a
   name is.
 - A `while` loop may state an invariant, `while i < n requires n <= xs.count() 'walk'`, which the range analysis proves
   where the loop is entered, at the end of its body and at each `continue`, and then knows inside the loop and after it
   (see "Checked arithmetic" in SUBSET.md); one it cannot prove, or that compares something it does not follow, is `E3945`, a code of
-  minimaxon's own. Maxon has no loop invariants, so `requires` is a reserved word here and not in Maxon: the conversion
-  warns of a Maxon name `requires`, as of any name minimaxon reserves.
+  this compiler's own. Maxon has no loop invariants, so `requires` is a reserved word here and not in Maxon: the conversion
+  warns of a Maxon name `requires`, as of any name this compiler reserves.
 - A function may state preconditions as `requires` lines at the start of its body, and an interface's requirement indented
   under its signature, which every call proves at compile time and the body knows (see "Checked arithmetic" in SUBSET.md); a method that
   meets a requirement has exactly the requirement's preconditions. Maxon has no such clause. Its codes, `E3974` to `E3978`, are
-  minimaxon's own.
+  this compiler's own.
 - A parameter convention is a verb written before the parameter's name, with the function as its subject:
   `push(consumes item T)`, `swap(mutates a T, mutates b T)`, `parse(sets result Ast)`, and `mutates self` or
   `consumes self` for a receiver, and `destructs self` for a destructor.
 - Modules are Go's, not Maxon's. Another module's names are always qualified by its path (`net.http.parse()`, and
   `export.X` for the project root's), where Maxon also finds a bare name in the root or as the one exported declaration
-  anywhere (`E3095`, `E3063` for two, which minimaxon does not have). `export` reaches the tree rooted at the declaring
+  anywhere (`E3095`, `E3063` for two, which this compiler does not have). `export` reaches the tree rooted at the declaring
   module's parent, as Go's `internal/`, and `public` everyone. An unmarked declaration is its own module's alone, as Go's
   unexported names are, where maxon's reached the declaring directory's subdirectories too. Import cycles are refused. The standard library follows
   the same rules within `stdlib/` (see "Modules" in COMPILER.md): a library file names another library module's declaration by its path
@@ -2087,16 +2087,16 @@
   `unused` reads `_test.go` files, and the spec cases and the programs of `tests/library` staged in its modules, whose uses count, so a seam that only they call is
   no E3219.
 - A diagnostic with a maxon code has maxon's code and position, except where the language differs; its text is
-  minimaxon's own, and the spec runner holds a `maxoncstderr` block to the compiler's whole text (docs/SPECS.md), so a
-  spec's block carries minimaxon's words, not maxon's. The text keeps
-  minimaxon's own words where it names a keyword or a form that maxon spells otherwise (`mutates` for `mutable`, so a
+  this compiler's own, and the spec runner holds a `maxoncstderr` block to the compiler's whole text (docs/SPECS.md), so a
+  spec's block carries this compiler's words, not the old compiler's. The text keeps
+  this compiler's own words where it names a keyword or a form that the old compiler spells otherwise (`mutates` for `mutable`, so a
   `let` passed to a `mutates` parameter and an assignment to a parameter say `mutates`; `default panic(...)` of an enum
   match, which has no `throws` form; `create(n)` of an element with no zero, which has no `zeroed:`; an overlapping
   argument as one name reached through two, `E3186`). A syntax error is the grammar's (see "A syntax error is the
   grammar's"). A type is named structurally, so a generic instance written through a typealias is named
   `Array with Byte` where maxon names it `Bytes` (but for two brands of one instance, which a message names by their
   typealiases), and an index is a `Count` where maxon's is an `ElementIndex`.
-- **A syntax error is the grammar's: `Expected X but got Y`, under minimaxon's own code.** maxon's parser is written by
+- **A syntax error is the grammar's: `Expected X but got Y`, under this compiler's own code.** The old compiler's parser is written by
   hand: it picks among `E2001`, `E2004`, `E2007`, `E2008`, `E2010`, `E2015`, `E2042` and `E2043` for a source it cannot read,
   and it reads some forms that a later pass then refuses with a code of its own (an `otherwise` with no `try`, `E3058`; a
   statement after a `return` on its line, `E3071`; an enum's case range in a `match`, `E3146`; an inline range on a
@@ -2109,7 +2109,7 @@
   it, and the layout ends a block at its dedent, so a block whose
   `end` is missing is refused at the line that dedents, where maxon reads the lines after it into the block and refuses
   what it finds there. A spec test that expects maxon's `E2010` and gets it at another place, where
-  minimaxon's grammar stops, has its `maxoncstderr` block written by `fix` (`grammarMint`) as minimaxon's parser words and places that error.
+  this compiler's grammar stops, has its `maxoncstderr` block written by `fix` (`grammarMint`) as this compiler's parser words and places that error.
 - **A block written across lines inside brackets is laid out by indentation.** maxon reads a `match` expression, or a block handler
   (`otherwise 'label'` and `otherwise (e) 'label'`), whose arms or statements stand on lines of their own inside a call's parentheses,
   an array literal's brackets, a record literal's braces, a parenthesised expression, an index or the condition of a `while` or an `if`
@@ -2148,7 +2148,7 @@
 - **A library type a program declares again is not respelled `__<Name>`.** Where a script declares `type Clock`, maxon moved the library's
   `Clock` to `__Clock` on contest, for every library and scriptlib file, and so refused a scriptlib package that declared `function __Clock()`
   (`E2051`), one that called `__Clock.nowMs()` (`E3004`), and one with a member spelled `Clock` (`E3112`, since the rename reached identifier tokens
-  that follow a `.` or precede a `:`). minimaxon renames nothing: a program's declaration and the library's are different scopes (the library's stays
+  that follow a `.` or precede a `:`). This compiler renames nothing: a program's declaration and the library's are different scopes (the library's stays
   reachable as `stdlib.Clock`), so a scriptlib package that names `Clock` still means the library's, and a member spelled `Clock` is a member.
   A `__` name is refused outside the library tiers whether or not any program declares a type of the name that follows it: a declaration is `E2051` and
   a call `E3004`, as for any program. maxon's two scriptlib cases of the refusals "even when the script makes the compiler mint it" and its `E3112`
@@ -2210,7 +2210,7 @@
   fatal (see "Pipeline" in COMPILER.md): a declaration whose name another took first is refused with it (`E3006`, at maxon's place) and
   the check goes on past it, so the program's other errors are reported beside it, where maxon stops at the duplicate.
 - Where maxon's place for a diagnostic is not the offending token (past the end of the line, the start of the line, or another
-  operand, for one form only), minimaxon reports it at the token: an input that ends after `function` (`E2010`), a tuple
+  operand, for one form only), this compiler reports it at the token: an input that ends after `function` (`E2010`), a tuple
   assignment whose element count differs (`E3005`), a function value put into an element of a tuple (`E3005`), and a name that
   another file of the module calls and does not declare (`E2004`).
 - An array's `.managed` is the array itself seen as a `__ManagedMemory`, owned as the array is: binding it or passing it to a
@@ -2221,7 +2221,7 @@
   `self.inner`: one rule decides which members of the receiver's type a read names, whichever way it is written, and a
   declaration of the module with that name outranks the view. A module outside the library tiers meets `E3185` at either.
 - **Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided**,
-  because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced.
+  because its safety rests on run-time reference counts and shared buffers that this compiler's ownership model replaced.
   `__ManagedMemory with T` is the array's primitive here, as in maxon, where `Array with T` and `__ManagedMemory with T` are one
   instance: the array is its buffer, uniquely owned, and `xs.managed` is the array seen as one. The public members of the
   library over it are maxon's own code written over `self.managed`, which the converter keeps as maxon wrote it, and a new
@@ -2248,7 +2248,7 @@
   names `__Managed...` something that is not provided (a `__ManagedMemory.create` that neither its call nor where its result
   goes types, `E3162`, is maxon's buffer of no element type); a program that uses a mapped operation as a tool runs. The handle types of the raw surface that the library
   needs (`__ManagedFile`, `__ManagedFileLock`, `__ManagedSocket`, `__ManagedDirectory`, `__ManagedPages`, `__ManagedHandle`,
-  `__ManagedPin` and the rest of the `library` rows of `maxon-bin/ast/builtins_types.tsv`, some maxon's and some minimaxon's own) are declared by the library for
+  `__ManagedPin` and the rest of the `library` rows of `maxon-bin/ast/builtins_types.tsv`, some the old compiler's and some this compiler's own) are declared by the library for
   its own tiers alone, each with the calls the library makes (`__ManagedDirectory` the one `resolve`, which `FilePath.resolvedPhysically`
   makes; `__ManagedFile` has `readAppending` and `readAppendingAt` where maxon's has `read(managed, size)`), and a program that names one
   is refused (`E3185`), with the type that replaces it.
@@ -2286,7 +2286,7 @@
   The converter writes maxon's `x.toString()` as `"{x}"`. A type of the program that has a `toString()` giving a String is interpolated
   by calling it, and may still be called. `FilePath` has no `toString` and is not `Stringable`, where maxon's is: its text is
   its field `path`, read as `"{p.path}"`.
-- **HeapStats reads only what the heap counts.** minimaxon's heap is Go's page heap with per-thread size classes
+- **HeapStats reads only what the heap counts.** this compiler's heap is Go's page heap with per-thread size classes
   (`runtime/heap.maxon`, `runtime/pages.maxon`), so maxon's slab, census and raw-allocation figures have no counterpart:
   `HeapStats` (module `heap`) gives the allocations made, freed and live and their bytes, for the calling green thread and the
   process: each heap counts what is allocated on it with a plain add, a green thread's figures are what its heaps counted while
@@ -2301,7 +2301,7 @@
   allocation of its new size and one free of the box it leaves, whether the heap grows its run in place or moves it, so the
   counts are a function of the program's requests and never of where the heap placed them. `slab()`, `census(mode)`
   and the raw allocations are left out, with `HeapCensusMode`, `HeapBucketIndex`, `SlabUsage` and `SlabCensus` (`stdlib/system/heap/HeapStats.maxon`
-  has graduated without them: it declares what minimaxon's heap counts).
+  has graduated without them: it declares what this compiler's heap counts).
   The counts are the native heap's, which the optimizer's inlining and placement and the runtime's representation (an array's
   growth, a short string held in its two words, the size of a box) decide, so the interpreter answers none of them: a reading of
   any `HeapStats` figure halts an interpreted run with the reason `heapCounts` (exit 6), and a program of the corpus that reads
@@ -2340,9 +2340,9 @@
   the integers, the floats or a built-in record may add a `static function` and a `static let`, and the body of an enum or a
   union may declare them, where maxon refuses a static function on an enum or a union and any binding in an extension
   (`E2015`). A static let in an extension of an interface is `E2015`: there would have to be one for each type that
-  implements it. maxon has no `static var`, nor has minimaxon (`E2010` where the `var` stands, as maxon's parser refuses it): one is state that every thread reaches, which Swift 6
+  implements it. The old compiler has no `static var`, nor has this compiler (`E2010` where the `var` stands, as the old compiler's parser refuses it): one is state that every thread reaches, which Swift 6
   refuses too unless an actor isolates it.
-- **A static let of a generic type whose value names its parameters is one for each instance.** minimaxon compiles every
+- **A static let of a generic type whose value names its parameters is one for each instance.** this compiler compiles every
   generic per instance, so such a static let (`static let width = sizeof(T)`) is built for each instance it is read through,
   `CountBox.width` for `typealias CountBox = Box with Count`, and its bare read through `Box` is `E2056`; maxon keeps one
   static let for a generic type. One whose value names no parameter is one value, read through the type itself, as maxon's
@@ -2388,7 +2388,7 @@
   of an integer or of `f64.max` as well. Here a text that is a well-formed number the type cannot hold (a `Port`'s
   `"70000"`, an `int`'s `"9223372036854775808"`, a float's `"1e309"`) is `outOfRange`, and `invalidFormat` is a text that
   is not written as the type's values are, so a program tells the two apart.
-- `try p.get(k).n = v` is minimaxon's: a try before an assignment's target covers the call that lends the place and passes
+- `try p.get(k).n = v` is this compiler's: a try before an assignment's target covers the call that lends the place and passes
   its failure on, where maxon has no place a call lends to be changed.
 - maxon's `Process.isAlive(pid)` is not in the library: another process can take an id once its process has ended, so no answer
   about a bare id is exact. Whether a process has ended is asked of its handle, whose `hasEnded()` and `waitExit` answer it: the
@@ -2406,13 +2406,13 @@
   one below the process's own is refused as `notPermitted`, and on Windows each class `SetPriorityClass` takes is taken, realtime as
   the high class, and any other value is `refused`. A program that asks `Process.namespace` or `Process.endDescendants` is
   `// native-only: hostProcesses` and halts there, which the seed cannot ask of its own process, or which would end the interpreter's descendants.
-- `Process.hostname()` is minimaxon's, an addition beyond maxon, which has no function for the machine's name: it gives the
+- `Process.hostname()` is this compiler's, an addition beyond the old compiler, which has no function for the machine's name: it gives the
   name as Go's `os.Hostname` finds it, and throws `HostnameError.unavailable` where the host gives none (see "The OS" in SUBSET.md). The
   interpreter gives `maxon-interpreted` on every host.
-- `SlotMap with T` and `SlotKey with T` are minimaxon's (`stdlib/collections/slotmap`), where maxon has no slot map: minimaxon's
+- `SlotMap with T` and `SlotKey with T` are this compiler's (`stdlib/collections/slotmap`), where the old compiler has no slot map: this compiler's
   replacement for pointers, a SlotMap of nodes that name each other by generational key.
 - **`__ManagedList` and `__ManagedListNode` are not provided, for good.** maxon builds its `List` on them, a node that
-  carries its list by a reference count; minimaxon expresses a non-owning reference as the key of a SlotMap instead, so a
+  carries its list by a reference count; this compiler expresses a non-owning reference as the key of a SlotMap instead, so a
   linked structure is a SlotMap of nodes that name each other by key, and `List` is a library type of its own over an array.
 - **`List with T` is a ring buffer over an array** (`stdlib/collections/list`, see "Primitives" in SUBSET.md), where maxon's is a doubly linked
   list over `__ManagedList`: it keeps maxon's API, but `get(i)` is O(1) where maxon walks to the node, and `insert(at, value:)`
@@ -2457,7 +2457,7 @@
   of the tree still runs after the bound the run answers `treeNotEnded` (cause a deadline) too, with the streams a process still
   held and every byte read, not the child's status nor `outputHeld`: one verdict of a settled run (`runVerdict`) decides what a
   collect, a streaming wait and `runChildFedAfterLine` answer, and it puts a survivor of the tree before a held pipe, since the
-  survivor may be what holds it. `subprocessEndRunTree`, minimaxon's, an addition beyond maxon, is the same end made as
+  survivor may be what holds it. `subprocessEndRunTree`, this compiler's, an addition beyond the old compiler, is the same end made as
   the end of the child's run: a collect of the child after it answers as a deadline's would (`timedOut`, or
   `treeNotEnded` where part of the tree still ran after the end), and every wait of a streaming child after it answers -6, or -7
   where part of the tree still ran, which the library reports as `timeout` and `treeNotEnded` with the time the wait took where a
@@ -2575,7 +2575,7 @@
   `noSuchChild`, and `held` for a pipe that a process other than the exited child held when `subprocessEndAtDeadline` ended the
   run after the exit: the runtime settles both pipes there, taking what they hold, and drops what a holder writes after, an
   addition beyond maxon; it is Go's `ErrWaitDelay`). Its flags also carry the stream bits of `SpawnFlag` (`inputNone`, `inputInherit`, `outputInherit`,
-  `errorsOntoOutput`, `errorsInherit`: minimaxon's, an addition beyond maxon), each choosing a stream that is no pipe, which
+  `errorsOntoOutput`, `errorsInherit`: this compiler's, an addition beyond the old compiler), each choosing a stream that is no pipe, which
   then reads as at its end; a stream's two bits together are refused. `subprocessWaitExit` parks until the child has exited (-2 or -3 for a deadline that ended the tree, as the
   collect's, and -8 where a cancel of the coroutine ended the wait alone), `subprocessPollExit` and `subprocessExitSignal` ask without waiting, `subprocessCloseStdin` closes the input, and
   `subprocessQueueStdin` copies one payload (a second answers 2), `subprocessPushStdin` writes what the pipe takes in one write that
@@ -2584,7 +2584,7 @@
   push was blocked; nothing is written before a push, and no green thread holds the payload. A child is the same record for both spawns, so
   `subprocessEndTree`, `subprocessGetPid` and `subprocessReleaseHandle` serve either. The interpreter halts at each streaming row and runs the others over nested runs of the machine's own program.
   maxon's `Subprocess.maxon` is converted over them (`stdlib/system/subprocess`, next bullet).
-  `subprocessResultUsage` (a collected run's result) and `subprocessChildUsage` (a streaming child) are minimaxon's, an addition
+  `subprocessResultUsage` (a collected run's result) and `subprocessChildUsage` (a streaming child) are this compiler's, an addition
   beyond maxon: what the reap of the child measured of it, one figure by number (0 which of the others the system gave, 1 the peak
   memory in bytes, 2 the user and 3 the system CPU time in nanoseconds, 4 the most memory it had committed in bytes, Windows only), 0 where it is not known. Every reap of a child that has a wait
   takes them in one place of each system (`wait4`, whose `struct rusage` gives `ru_maxrss` in KiB on Linux and in bytes on macOS and
@@ -2629,14 +2629,14 @@
   `processId`, `pollExit`, `pollTermination`, `streamHasEnded`, `outputHasEnded`, `usage`, `details`, `hasEnded`, `waitExit`, `notifyExit`, `kill`, `signal`, `release`), `ChildOutput`, `ExitPoll`,
   `TerminationPoll` and `StdioStream`, over the rows and the hand-written `stream` module (`stdlib/system/subprocess/childOutputReader.maxon`
   declares `ChildOutputReader` here, since maxon's Stream.maxon declares it over `ChildOutput` and the stream module is below
-  this one). `MxCollectedOutput.usage` and `StreamingSubprocess.usage()` are minimaxon's, an addition beyond maxon (see "Where it
+  this one). `MxCollectedOutput.usage` and `StreamingSubprocess.usage()` are this compiler's, an addition beyond the old compiler (see "Where it
   differs from Maxon"): the `ProcessUse` of the child, over `subprocessResultUsage` and `subprocessChildUsage` (`childUsage.maxon`).
   `Process.currentEnvironmentEntries` and its helpers (`stdlib/system/process`) build the environment block of `inheritUpdating`.
   On Windows `StreamingSubprocess.spawnTraceable` with `traced` set starts a child that the calling thread debugs, its pipes and its
   tree's job as any streaming child's (`modules` of a held one answers `moduleListUnavailable` at its deadline until the program detaches it); on
   macOS it starts a child held suspended at its entry for a debugger to take (`MachTask`); on Linux it starts a child that stops at its `execve` under the calling thread's trace (`ProcessTrace`). Its trailing parameters `standardInput`
   (`StreamingInput`: `pipe`, `none`, `inherit`), `standardOutput` (`StreamingOutput`: `pipe`, `inherit`), `standardError`
-  (`StreamingErrorOutput`: `pipe`, `ontoOutput`, `inherit`) and `platformOptions` (`PlatformOptions`, as `Configuration` takes it) are minimaxon's, an addition beyond maxon: a stream that is not a pipe
+  (`StreamingErrorOutput`: `pipe`, `ontoOutput`, `inherit`) and `platformOptions` (`PlatformOptions`, as `Configuration` takes it) are this compiler's, an addition beyond the old compiler: a stream that is not a pipe
   cannot be taken (`takeStdout`, `takeStderr` throw `ioFailed` naming where it goes), reads as at its end, and `ChildPump` leaves it
   unread. A status that went to another process (`statusLost`, `reapedElsewhere`) is
   given only for a Linux run whose reaper was ended from outside before it relayed the child's status (the status went to the next
@@ -2880,7 +2880,7 @@
     at its conformance; see "An interface that requires service" in SUBSET.md).
   - `HttpServer.bindTls(host, port:, options:)` is maxon's, offering ALPN `http/1.1`, but its connections are this server's:
     each is the service that reads its socket by readiness, and its TLS a `TlsConnection` (`stdlib/net/tls/TlsConnection.maxon`,
-    minimaxon's own), the record logic a `TlsStream` runs too, fed the bytes each read takes and giving the plaintext and the
+    this compiler's own), the record logic a `TlsStream` runs too, fed the bytes each read takes and giving the plaintext and the
     records to send, so an idle TLS connection holds no green thread either. Once the handshake has ended, the connection drops it, its
     configuration, entropy, peer and flows, and keeps the session alone, without the transcript (`TlsConnection.settle`,
     `TlsEstablishedEndpoint`, which answers a KeyUpdate, a ticket and a HelloRequest as the handshakes do once connected); a
@@ -2889,7 +2889,7 @@
     close_notify first, and a file is read in records of 16 KiB, sealed, and sent four records a write, where a plain
     connection sends it by `sendfile`. The listener is taken apart (`TlsListener.apart`, a `TlsListenerParts`), and its
     connections share its settings.
-- **The HTTP server is minimaxon's own design, not maxon's** (`stdlib/net/http`). `HttpServer.bind(host, port:)`
+- **The HTTP server is this compiler's own design, not the old compiler's** (`stdlib/net/http`). `HttpServer.bind(host, port:)`
   gives a linear server that `close()` or `serve(handler, config:)` ends, `config` a `ServerConfig.create()` where it is left
   out; `serve` gives an `HttpServing`, which holds the owner of the accept loop, so it cannot be dropped: a program ends it
   by `wait()`, which waits for the accept loop's end, or by `stop(deadlineMs)`, which
@@ -3102,7 +3102,7 @@
   So a service that receives responders is a Keep service that is never stopped at once. A send to it that fails gives
   the responder back to the sender in the message's own error (`Auth.check.sendError`, case `serviceStopped`), which
   must answer it, for example with `fail(StatusCode.serviceUnavailable)`.
-- **There is no TEST-NET-1 short-circuit.** minimaxon has no TEST-NET-1 short-circuit; a connect dials as Go's does and the OS's timeout applies, where maxon's runtime refuses `192.0.2.0/24` without dialling.
+- **There is no TEST-NET-1 short-circuit.** this compiler has no TEST-NET-1 short-circuit; a connect dials as Go's does and the OS's timeout applies, where the old compiler's runtime refuses `192.0.2.0/24` without dialling.
 - **A file's close throws.** maxon's `close()` throws nothing and its drop discards what the system's close reports. Here,
   as Go's `Close` does, `close()` throws it, `__ManagedFileError.writeFailed`, which `FileWriter.close` throws as
   `FileWriteError.failed` and `FileSource.close` as `FileAccessError.failed` (`FileFailure.failed`), so a program that must know
@@ -3167,7 +3167,7 @@
   A program that must know its bytes are on the device asks for it, as it asks for the bytes to reach the file by its close. The
   interpreter's sync succeeds, as its files have no device, and on Windows fails for a handle not opened to write.
 - **There is no `SharedValue`.** maxon's `SharedValue with T` is a cell that every thread reads and writes, and no atomic
-  stands in for it: Hylo has no shared mutable cell, and neither has minimaxon. A setting that changes lives in one service,
+  stands in for it: Hylo has no shared mutable cell, and neither has this compiler. A setting that changes lives in one service,
   and changing it is a message. A reader that needs it on a hot path keeps its own copy, refreshed by a message (the
   `Latest` overload policy fits), as each logger keeps its own floor and takes a root's level change by a message (see "The log
   library").

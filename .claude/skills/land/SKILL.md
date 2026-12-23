@@ -1,6 +1,6 @@
 ---
 name: land
-description: How an agent lands a change on main in minimaxon — `gate land`, the landing rounds that serialise on main's fast-forward push, the focused landing gate and which steps a change needs, the rules about red CI, slow tests, a report of the sanitizer, gate time and what the landing report must carry. Use it before landing or pushing anything to main, when writing a brief that ends in a landing, and when a landing gate or CI fails.
+description: How an agent lands a change on main in maxon — `gate land`, the landing rounds that serialise on main's fast-forward push, the focused landing gate and which steps a change needs, the rules about red CI, slow tests, a report of the sanitizer, gate time and what the landing report must carry. Use it before landing or pushing anything to main, when writing a brief that ends in a landing, and when a landing gate or CI fails.
 ---
 
 # Landing a change on main

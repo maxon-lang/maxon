@@ -19,7 +19,7 @@ import (
 	"fmt"
 	"io"
 	"math/rand/v2"
-	"minimaxon/bench/procstat"
+	"maxon/bench/procstat"
 	"os"
 	"os/exec"
 	"runtime"

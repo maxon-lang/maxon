@@ -1,13 +1,13 @@
 #!/bin/sh
-# Runs the HTTP codec benchmark (bench/README.md): minimaxon's bench/http/codec.maxon over the library's converted codec,
-# the same lanes in maxon's dialect (bench/http/maxon/codec.maxon) built by maxon's compiler, and Go's net/http
+# Runs the HTTP codec benchmark (bench/README.md): maxon's bench/http/codec.maxon over the library's converted codec,
+# the same lanes in the old dialect (bench/http/maxon/codec.maxon) built by the old compiler, and Go's net/http
 # (bench/http/gobench). Each lane prints a `result <lane> <ns a request>` line.
 #
 #   bench/http/run.sh
 #   ROUNDS=20000 MAXON=/path/to/maxon bench/http/run.sh
 #
-# ROUNDS the requests each lane times, COMPILER the minimaxon that builds codec.maxon, MAXON maxon's compiler (its
-# maxon-bin build; the lane is left out where it is not there). maxon's is run from a directory of its own under TMPDIR, so
+# ROUNDS the requests each lane times, COMPILER the compiler that builds codec.maxon, MAXON the old compiler (its
+# maxon-bin build; the lane is left out where it is not there). The old lane runs from a directory of its own under TMPDIR, so
 # nothing runs inside its tree.
 set -e
 cd "$(dirname "$0")/../.."
@@ -16,14 +16,14 @@ root=$(pwd)
 "$COMPILER" build bench/http/codec.maxon --no-debug-info --output=bin/http-codec
 "$COMPILER" build bench/http/pipeline.maxon --no-debug-info --output=bin/http-pipeline
 go -C bench build -o ../bin/http-gobench ./http/gobench
-echo "== minimaxon"
+echo "== maxon"
 bin/http-codec "$ROUNDS" < /dev/null
 bin/http-pipeline "$PIPELINE_ROUNDS" 1 10 100 1000 < /dev/null
 if [ -x "$MAXON" ]; then
 	work=$(mktemp -d "${TMPDIR:-/tmp}/http-bench-maxon.XXXXXX")
 	cp bench/http/maxon/codec.maxon "$work/main.maxon"
 	(cd "$work" && "$MAXON" build main.maxon --output="$work/codec" > "$work/build.log" 2>&1) || { cat "$work/build.log"; exit 1; }
-	echo "== maxon"
+	echo "== old-maxon"
 	"$work/codec" "$ROUNDS" < /dev/null
 	rm -rf "$work"
 fi

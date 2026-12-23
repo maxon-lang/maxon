@@ -1,7 +1,7 @@
 // Command tlsloopback is Go's counterpart of bench/crypto/tlsloopback.maxon: 64 MB of application data one way over
 // loopback TLS, in 16 KiB writes, a crypto/tls client to a crypto/tls server on 127.0.0.1, with the same certificate and
 // X25519. TLS 1.3 takes Go's own suite (crypto/tls cannot be told one for 1.3); TLS 1.2 is held to
-// ECDHE-ECDSA-CHACHA20-POLY1305, the suite minimaxon's side settles on, and also run with ECDHE-ECDSA-AES128-GCM.
+// ECDHE-ECDSA-CHACHA20-POLY1305, the suite maxon's side settles on, and also run with ECDHE-ECDSA-AES128-GCM.
 package main
 
 import (
@@ -10,7 +10,7 @@ import (
 	"io"
 	"time"
 
-	"minimaxon/bench/crypto/go/tlscert"
+	"maxon/bench/crypto/go/tlscert"
 )
 
 const (

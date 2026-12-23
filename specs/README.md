@@ -28,7 +28,7 @@ needed, `.clone()` where a borrowed value would be moved, `consumes` on a parame
 copied, `mutates` on a parameter that is written, `mutates self` on a method that writes its receiver, `var` for a `let`
 that is changed, and the bound `where T implements Copyable` or `Droppable` in the header of a function whose body copies or
 drops a value of the type parameter `T`), formats the block and checks again, until it is clean or what is left names no change.
-These are minimaxon's language differences (`docs/DIFFERENCES.md`, "Where it differs from Maxon"). A test that expects a
+These are the compiler's language differences (`docs/DIFFERENCES.md`, "Where it differs from Maxon"). A test that expects a
 compile error gets the fixes of the errors whose code is not the expected one, in rounds as a run test does, until the first
 reported code is the expected one; its `maxoncstderr` block then becomes the diagnostics of the fixed program, where it lists
 their codes in order, since the fixes moved the text its places name. A test whose fixes never make the expected code first keeps its

@@ -2,7 +2,7 @@
 
 The Maxon compiler is `maxon-bin/`, written in Maxon and compiling itself. It replaced the old compiler outright (which is
 in git history, at the parent of the commit that brought this one in from `maxon-lang/maxon-rewrite-bootstrap`, the
-archived repository that holds its history, where it was called minimaxon), and it grows into every surface the old one
+archived repository that holds its history), and it grows into every surface the old one
 had. Treat every design choice as the foundation of that compiler, not as experiment code. `docs/COMPILER.md`
 describes the pipeline, the packages and the IR, `docs/SUBSET.md` the language and `docs/DIFFERENCES.md` where it differs from
 Maxon; read them before changing the compiler. These rules bind
@@ -14,8 +14,8 @@ root `AGENTS.md` says otherwise, this file wins for them.
 - **Finish fast.** Reaching a self-hosted compiler and then full Maxon quickly is the priority. This is a
   re-implementation of a language that already has a compiler and 17,649 spec tests, so do not spend time on extra
   tests, reviews or re-checking beyond what is required below; do what moves the plan forward.
-- **Compatible with current Maxon, except for minimaxon's language changes.** Where minimaxon has not deliberately
-  changed the language (docs/DIFFERENCES.md, "Where it differs from Maxon"), do what the current compiler does: its syntax, rules,
+- **Compatible with the old compiler, except for deliberate language changes.** Where this compiler has not deliberately
+  changed the language (docs/DIFFERENCES.md, "Where it differs from Maxon"), follow the old compiler's syntax, rules,
   error codes, and runtime behaviour such as Win32 calls and command-line splitting. A new difference is a language
   change made on purpose and recorded in `docs/DIFFERENCES.md`, never an accident of implementation. A language change
   gets no shim and no deprecation period.
@@ -28,7 +28,7 @@ root `AGENTS.md` says otherwise, this file wins for them.
   task that met it, whatever that task's area says, and lands before or with the conversion.
 - **Reuse the old compiler's code and tests.** Read the old compiler in git history (`git show 3837104a4e:<path>`, the cutover's parent: it is never checked out) and pull its code with the
   converter (`tools/convert/`) wherever it fits rather than writing it again, and regenerate converted files instead of hand-editing them. Conversion is part of implementing a
-  file, not an ongoing process: once a converted file is complete in minimaxon it graduates (the word `graduated` ends
+  file, not an ongoing process: once a converted file is complete in maxon it graduates (the word `graduated` ends
   its line of `stdlib/files.txt`), leaves the conversion and is hand-edited from then on, and the regeneration neither
   writes nor compares it (docs/COMPILER.md, "The standard library"). Graduation goes one group directory of `stdlib/` at a time,
   with the conversion's rules that only that group used. Where maxon's code is not converted, read it first and follow

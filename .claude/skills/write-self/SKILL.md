@@ -1,11 +1,11 @@
 ---
 name: write-self
-description: How to write and extend the compiler in maxon-bin/ (diag, table, ast, syntax, project, resolve, check, ir, backend, interp, fuzz, driver) and runtime/ in the Maxon subset minimaxon compiles. Use when adding to or changing any part of maxon-bin/ or runtime/, or when fixing maxon-bin/ code that the compiler refuses.
+description: How to write and extend the compiler in maxon-bin/ (diag, table, ast, syntax, project, resolve, check, ir, backend, interp, fuzz, driver) and runtime/ in the Maxon subset maxon compiles. Use when adding to or changing any part of maxon-bin/ or runtime/, or when fixing maxon-bin/ code that the compiler refuses.
 ---
 
 # Writing `maxon-bin/`
 
-`maxon-bin/` is minimaxon: the compiler, written in Maxon and compiled by itself from the seed (`maxon-bin/AGENTS.md`, "Building and testing"). It
+`maxon-bin/` is maxon: the compiler, written in Maxon and compiled by itself from the seed (`maxon-bin/AGENTS.md`, "Building and testing"). It
 grows from the subset it implements into the full Maxon compiler. `runtime/` is its runtime, Maxon source compiled
 with every program.
 

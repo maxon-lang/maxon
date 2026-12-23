@@ -1,6 +1,6 @@
 // Command tlshandshakes is Go's counterpart of bench/crypto/tlshandshakes.maxon: full TLS handshakes over loopback, a new
 // TCP connection for each, with the same ECDSA P-256 certificate, X25519, and no session resumption, for TLS 1.3 and 1.2.
-// It prints handshakes a second, client and server in one process as minimaxon's side runs them.
+// It prints handshakes a second, client and server in one process as maxon's side runs them.
 package main
 
 import (
@@ -9,7 +9,7 @@ import (
 	"net"
 	"time"
 
-	"minimaxon/bench/crypto/go/tlscert"
+	"maxon/bench/crypto/go/tlscert"
 )
 
 const handshakes = 2000
