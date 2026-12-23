@@ -1,0 +1,77 @@
+// `serving.stop` stops the server in a coroutine asked to stop, though the accept loop is behind. The coroutine puts the loop behind
+// itself: it sends it messages that do nothing while the server serves, until one is refused, which a cancel does only to a send that
+// would be slowed, and then sends the stop. On one processor the loop runs nothing between the two, so the stop finds it behind for
+// certain; on more it may have caught up. No connection does it, since each keeps a port of the system for minutes on Windows.
+// tier: stdlib/net/http
+// schedules: 6
+//> stopped
+
+// How many messages are sent at most: many times what slows a sender (64), as a loop on another processor handles some meanwhile.
+let MostMessages = 10000 as Count
+
+type Hello implements HttpHandler
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	function admit(head RequestHead) returns HttpAdmission
+		return HttpAdmission.accepted
+	end 'admit'
+
+	function handle(consumes exchange HttpExchange) returns HttpAnswered
+		return exchange.respondWith(StatusCode.ok, body: "hello", contentType: HttpFieldValue.plainText)
+	end 'handle'
+end 'Hello'
+
+// Caller is the server's client: a service, so that the cancel of the coroutine that serves ends none of its waits.
+service Caller
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function probe(port NetworkPort) returns bool
+		var client = try TcpClient.connect("127.0.0.1", port: port, deadlineMs: 5000) otherwise panic("a connection to the server")
+		try client.setReadDeadline(5000) otherwise panic("a read deadline")
+		_ = try client.send("GET / HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n") otherwise panic("a request")
+		let answer = try client.readSome(4096) otherwise panic("the probe's answer")
+		try client.close() otherwise ignore
+		return not answer.isEmpty()
+	end 'probe'
+end 'Caller'
+
+function serveUntilAsked(caller Caller.handle) returns bool
+	let server = try HttpServer.bind("127.0.0.1", port: 0) otherwise panic("a server on the loopback")
+	let port = server.port()
+	let serving = server.serve(freeze(Hello.create()))
+	let answered = try await caller.probe(port) otherwise panic("a live service takes the send")
+	let behind = putBehind(serving.acceptor.handle)
+	serving.stop(1000)
+	if Scheduler.processorCount() == 1 and not behind then panic("no message was refused, so the accept loop was not behind")
+	return answered
+end 'serveUntilAsked'
+
+// putBehind sends the accept loop messages until one is refused, and gives whether one was.
+function putBehind(loop Acceptor.handle) returns bool
+	for _ in 0 upto MostMessages 'fill'
+		try loop.stopDeadline() otherwise (failure) 'refused'
+			match failure 'why'
+				cancelled then return true
+				serviceStopped then panic("the accept loop stopped before it was told to")
+			end 'why'
+		end 'refused'
+	end 'fill'
+	return false
+end 'putBehind'
+
+function main() returns ExitCode
+	let caller = spawn Caller.create()
+	let serving = async serveUntilAsked(caller.handle)
+	serving.requestCancel()
+	if not await serving then panic("the probe was not answered")
+	caller.handle.shutdown()
+	caller.wait()
+	print("stopped\n")
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi
