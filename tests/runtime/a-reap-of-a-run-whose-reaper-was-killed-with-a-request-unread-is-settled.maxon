@@ -1,0 +1,29 @@
+// A reaper killed with a request of the run's still unread closes the relay with an error, ECONNRESET, ahead of its end: the run's
+// reap and its release take that for the relay's end, as they take a relay that only ended. The test traces the run's reaper and
+// stops it, sends it a request that it then never reads, and kills it. The tracer of a process is a thread, so main keeps its own.
+// with: runtime/members
+// with: runtime/runs
+// with: runtime/reapers
+// with: runtime/trees
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// model-gap: files
+//> the reap of the run was settled: true
+//> the run was released: true
+
+function main() returns ExitCode
+	if not schedPin() then panic("main cannot keep its thread")
+	let handle = shellStarted("exit 0")
+	let wait = runWaitOf(handle)
+	exitSeen(wait)
+	let reaper = wordAt(wait, offset: waitReaperOffset)
+	reaperHeld(reaper)
+	let request = __Raw.frameBuffer(relayReapBytes)
+	__Raw.storeWord(request, offset: 0, value: relayAskedReap)
+	relaySend(relayFd(runOfWait(wait), reaperEnd: false), record: request, length: relayReapBytes)
+	if failed(signalProcess(reaper, signal: killSignal)) then panic("the reaper was not killed")
+	write(standardOutputStream, text: "the reap of the run was settled: {childSettled(wait)}\n")
+	subprocessReleaseHandle(handle)
+	write(standardOutputStream, text: "the run was released: {childHold(handle) == 0}\n")
+	schedUnpin()
+	return 0
+end 'main'

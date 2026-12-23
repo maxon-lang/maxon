@@ -27,6 +27,9 @@
 		exitOver(open Count)
 		// Every process of a group on macOS has ended, each a zombie until it is waited for (exitOver).
 		groupOver(group Count)
+		// Every child of a process but one has ended, each a zombie of a parent that takes none: a child's end is told to its parent
+		// alone, and this one is stopped.
+		allButOneEnded(parent Count)
 		// The reaper of a run on Linux has said that the run's child has ended: the event queue tells the wait for the run alone.
 		statusRelayed(run Count)
 		// This program has no console any more: the host of one ends without a word to its programs, and GetConsoleCP is all that says.
@@ -79,6 +82,7 @@
 			reapedByAnother(pid) gives isReaped(pid)
 			exitOver(open) gives exitIsOver(open)
 			groupOver(group) gives groupIsOver(group)
+			allButOneEnded(parent) gives childrenEndedButOne(parent)
 			statusRelayed(run) gives statusIsRelayed(run)
 			consoleGone gives hasNoConsole()
 			asleepOnRuntimeLock(lockAddress, sleepers) gives lockSleepers(lockAddress) >= sleepers
@@ -132,6 +136,18 @@
 			return gone
 		end 'isReaped'
 
+		function childrenEndedButOne(parent Count) returns bool
+			var unlisted = 0 as Count
+			let children = hostChildrenAdd(parent, candidates: idsNew(listedBytes), greenThread: false, unlistedAddress: __Raw.addressOf(unlisted))
+			if unlisted != 0 then panic("the children of the process {parent} did not list")
+			var running = 0 as Count
+			for i in 0 upto idsCount(children) 'children'
+				if __Raw.loadWord(idsAt(children, index: i, each: listedBytes), offset: listedEndedOffset) == 0 then running = __Raw.wrappingAdd(running, right: 1)
+			end 'children'
+			freeUncounted(children)
+			return running == 1
+		end 'childrenEndedButOne'
+
 		// statusIsRelayed is whether the relay of the run of a handle has bytes that no read has taken, after its START was read.
 		function statusIsRelayed(run Count) returns bool
 			let child = childHold(run)
@@ -146,6 +162,10 @@
 		function statusIsRelayed(run Count) returns bool
 			panic("the run {run} has a reaper on Linux alone")
 		end 'statusIsRelayed'
+
+		function childrenEndedButOne(parent Count) returns bool
+			panic("the children of process {parent} are listed on Linux alone")
+		end 'childrenEndedButOne'
 	#endif
 
 	#if os(macOS)

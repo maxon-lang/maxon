@@ -415,6 +415,12 @@
 	// reaper's exit where it has none, so that no process of the run remains when its release returns. The reaper stays the subreaper
 	// of the run's tree after a REAP, until the release and its last child's end.
 	//
+	// Each turn lists and reaps the reaper's children once (reapOthers) and then asks whether it is childless, which the kernel says
+	// (noChildLeft) and no listing does: proc_pid_children(5) promises a whole listing only of children that are stopped or frozen,
+	// and a reap between two reads of the file moves the entries the next read goes on from. A listing that reaped and found none
+	// but the pinned child is made again at once, after a look at what else has come, so that children that go on ending and
+	// starting never keep the loop from the program's end or the relay.
+	//
 	// The program's end, however it came (a SIGKILL leaves the program no code to run), ends the run's tree before the reaper exits,
 	// by the one end of a Linux tree (belowEnded), whether or not the run was let go: a release leaves the tree to the program's life.
 	// Go has no counterpart: its SysProcAttr.Pdeathsig belongs to the thread that started the child, and reaches the child alone,
@@ -430,20 +436,26 @@
 		var releaseAnswered = false
 		var pinned = child
 		var relayed = false
+		let atOnce = allocUncounted(linuxTimespecBytes)
+		__Raw.storeWord(atOnce, offset: 0, value: 0)
+		__Raw.storeWord(atOnce, offset: wordBytes, value: 0)
 		while true 'serve'
 			if not relayed and childStatusRelayed(scratch, relay: relay, child: child) then relayed = true
 			if (released or reapAsked) and relayed and pinned != 0 'reap'
 				_ = reaped(pinned, options: noWaitOptions)
 				pinned = 0
 			end 'reap'
-			let others = reapOthers(pinned)
+			var taken = 0 as Count
+			let listed = reapOthers(pinned, takenAddress: __Raw.addressOf(taken))
+			let childless = noChildLeft()
 			if reapAsked or (released and pinned == 0 and not releaseAnswered) 'answer'
-				relayReaped(scratch, relay: relay, childless: others == 0)
+				relayReaped(scratch, relay: relay, childless: childless)
 				reapAsked = false
 				releaseAnswered = released
 			end 'answer'
-			if released and pinned == 0 and others == 0 then exitProcess(0)
-			let ready = __Raw.syscall5(linuxSysPpoll, arg1: polls, arg2: reaperPollCount, arg3: noTimeout, arg4: 0, arg5: linuxSignalMaskBytes)
+			if released and pinned == 0 and childless then exitProcess(0)
+			let timeout = atOnce if taken != 0 and listed == childrenHeld(pinned) else noTimeout
+			let ready = __Raw.syscall5(linuxSysPpoll, arg1: polls, arg2: reaperPollCount, arg3: timeout, arg4: 0, arg5: linuxSignalMaskBytes)
 			if not failed(ready) 'woken'
 				if pollAnswered(polls, index: reaperPollProgram) 'programEnded'
 					_ = belowEnded(osProcessId(), errors: noFd, token: noToken, eachFramed: false)
@@ -758,7 +770,8 @@
 				end 'atTheExit'
 				endAsProgram(run, status: status)
 			end 'ended'
-			_ = reapOthers(program)
+			var taken = 0 as Count
+			_ = reapOthers(program, takenAddress: __Raw.addressOf(taken))
 			if look == WaitLook.spent 'due'
 				if not dumpAsked and graceMs != noDumpGrace and not failed(signalProcess(program, signal: dumpSignal)) 'dump'
 					dumpAsked = true
@@ -888,11 +901,25 @@
 		return status and waitSignalMask
 	end 'waitStatusOfSiginfo'
 
-	// reapOthers reaps each child of the reaper's that has ended but the pinned one, by its id (P_PID, never P_ALL, which would answer
-	// the pinned zombie for ever), and gives how many children it has left, the pinned one included.
-	function reapOthers(pinned Count) returns Count
+	// childrenHeld is how many children the reaper keeps unreaped: the pinned one, until it has reaped it (0 for none).
+	function childrenHeld(pinned Count) returns Count
+		return 0 if pinned == 0 else 1
+	end 'childrenHeld'
+
+	// noChildLeft is whether the reaper has no child at all, a zombie among them, which waitid's ECHILD says of the children the
+	// kernel holds and not of a listing, however they end meanwhile.
+	function noChildLeft() returns bool
+		let info = __Raw.frameBuffer(linuxSiginfoBytes)
+		let answered = __Raw.syscall5(linuxSysWaitid, arg1: linuxIdAll, arg2: 0, arg3: info, arg4: linuxWaitExited or linuxWaitNoHang or linuxWaitNoWait or linuxWaitAll, arg5: noUsage)
+		return failed(answered) and errnoOf(answered) == linuxEchild
+	end 'noChildLeft'
+
+	// reapOthers lists the reaper's children once, reaps each that has ended but the pinned one, by its id (P_PID, never P_ALL, which
+	// would answer the pinned zombie for ever), adding it to the word at an address, and gives how many are left, the pinned one
+	// included. A listing that could not be read has one more child than the reaper keeps.
+	function reapOthers(pinned Count, takenAddress Count) returns Count
 		let fd = openPath(childrenPath, flags: linuxOpenReadOnly, mode: 0)
-		if failed(fd) then return 1
+		if failed(fd) then return __Raw.wrappingAdd(childrenHeld(pinned), right: 1)
 		let text = allocUncounted(childrenFileBytes)
 		var left = 0 as Count
 		var child = 0 as Count
@@ -907,17 +934,25 @@
 					if isDigit(byte) 'digit'
 						child = decimalStep(child, digit: byte)
 					end 'digit' else if child != 0 'id'
-						if child == pinned or not reaped(child, options: waitNoHang) then left = __Raw.wrappingAdd(left, right: 1)
+						left = __Raw.wrappingAdd(left, right: childLeft(child, pinned: pinned, takenAddress: takenAddress))
 						child = 0
 					end 'id'
 				end 'bytes'
 			end 'read'
 		end 'reads'
-		if child != 0 and (child == pinned or not reaped(child, options: waitNoHang)) then left = __Raw.wrappingAdd(left, right: 1)
+		if child != 0 then left = __Raw.wrappingAdd(left, right: childLeft(child, pinned: pinned, takenAddress: takenAddress))
 		freeUncounted(text)
 		closeFd(fd)
 		return left
 	end 'reapOthers'
+
+	// childLeft reaps a listed child that has ended, unless it is the pinned one, adding it to the word at an address, and gives how
+	// many it leaves: 1, or 0 once reaped.
+	function childLeft(child Count, pinned Count, takenAddress Count) returns Count
+		if child == pinned or not reaped(child, options: waitNoHang) then return 1
+		__Raw.storeWord(takenAddress, offset: 0, value: __Raw.wrappingAdd(__Raw.loadWord(takenAddress, offset: 0), right: 1))
+		return 0
+	end 'childLeft'
 
 	// reaped waits for a child of the reaper by its id with wait4's options, and says whether it took it: raw, since the runtime's
 	// waits note a reaped child in the scheduler's tracking, which the reaper has not.
