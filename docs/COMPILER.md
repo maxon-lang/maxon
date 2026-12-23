@@ -5398,7 +5398,9 @@ nothing.
   `VirtualAlloc` and `VirtualFree` on Windows, `mmap` and `madvise` on Linux, `mmap` on macOS): the one place memory comes
   from and goes back to, shared by the threads under a lock that only their slow paths
   take (a chunk, a large box that no kept run serves, a stack of a class, a block the runtime keeps). Its memory is arenas of
-  64 MB of address space reserved with no access, and mapped read-write from the arena's first page up, in whole groups, as
+  64 MB of address space reserved with no access at a multiple of the 8 KB page (Linux places a mapping at a multiple of its own page, often
+  4 KB, so there `reservePages` asks for that much more and gives back what it does not need, Go's `sysReserveAligned`; an arena anywhere else ends
+  the process through the fatal door, since the sanitizer's page map finds a page by its address alone), and mapped read-write from the arena's first page up, in whole groups, as
   runs take pages past what it has mapped, so a page nothing has taken faults when read and a system that charges what is
   mapped (a data limit, `vm.overcommit_memory=2`) charges what runs take. The system's page size is read from the system
   (`AT_PAGESZ` of the auxiliary vector on Linux, `hw.pagesize` on macOS, `GetSystemInfo` on Windows), never assumed. A system call
