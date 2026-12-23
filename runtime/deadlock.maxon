@@ -97,6 +97,8 @@ end 'decidleLocked'
 //   - A processor that no thread holds and that is not among the idle ones: whoever took it from them gave it to a thread that it never
 //     woke. A processor names its thread only once that thread has taken it (acquireProc), and the status alone would not tell, since one
 //     given away keeps the status it had.
+//   - A count of spinning threads other than that of the threads that say they spin: a wake that sees the count starts no thread. Whoever
+//     changes one changes the other before it can block, but for the wait for the scheduler's lock in takeThreadFor, a skip.
 //   - An entry on an idle processor's queue: idleProc and handOffProc look at the queue before they idle one.
 //   - Nothing queued, armed or in a call with every processor idle: nothing runs again, unless a thread that holds no processor
 //     wakes and readies a green thread, which only the model can tell (owedNothingIfWaiting).
@@ -148,10 +150,12 @@ function schedOwed(scheduler Count) returns Count
 	if pending and not claimed and not allIdle then passed = true
 	let flag = owedPassedOver if passed else 0
 	if unheld != idleCount then return owedLostProcessor or flag
+	let spinning = __Raw.loadAcquire(scheduler, offset: schedSpinningOffset)
+	if spinning != spinningThreads(scheduler) then return owedLostSpinner or flag
 	if idleQueued then return owedIdleRing or flag
 	let still = allIdle and not global and not watched and due == noTimer and __Raw.loadAcquire(scheduler, offset: schedSyscallNoProcOffset) == 0
 	if still and threadsRunning(scheduler) == 0 then return owedNothingCanRun
-	if __Raw.loadAcquire(scheduler, offset: schedSpinningOffset) != 0 then return owedNothingIfSpinning or flag
+	if spinning != 0 then return owedNothingIfSpinning or flag
 	if still then return owedNothingIfWaiting
 	if someIdle and global then return owedGlobal or flag
 	if someIdle and nextQueued then return owedRunNext or flag
@@ -163,6 +167,17 @@ function schedOwed(scheduler Count) returns Count
 	if due == noTimer then return owedEventIfWaiting or flag
 	return (owedTimerLate if takeWaitsPast(scheduler, at: due) else owedTimerIfWaiting) or flag
 end 'schedOwed'
+
+// spinningThreads is how many threads say that they spin.
+function spinningThreads(scheduler Count) returns Count
+	var count = 0 as Count
+	var thread = __Raw.loadAcquire(scheduler, offset: schedAllThreadsOffset)
+	while thread != noThread 'threads'
+		if __Raw.loadAcquire(thread, offset: contextSpinningOffset) == set then count = __Raw.wrappingAdd(count, right: 1)
+		thread = __Raw.loadWord(thread, offset: contextAllNextOffset)
+	end 'threads'
+	return count
+end 'spinningThreads'
 
 // testHoldsParty is whether a test holds a party of the runtime or has it take another path: a bit of the hold set but testWatch, whose
 // watcher sleeps in a call or with its processor busy, which schedOwed passes over as any other.

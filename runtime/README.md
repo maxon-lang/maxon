@@ -349,12 +349,11 @@ goroutine's is. Where it differs from Go, and why:
   `checkdead` extended from "can anything run" to "does anything wait that a thread was to have taken". It judges a processor that no
   thread holds and that is not among the idle ones, since the thread it was given to was never woken; a green thread on an idle
   processor's queue, or on the global queue or next to run of a processor in a call while another is idle; a count of spinning threads
-  that no thread stands for; an idle processor's timer, or with every processor idle a wait for an event, that nobody in the event
+  that is not that of the threads which say they spin; an idle processor's timer, or with every processor idle a wait for an event, that nobody in the event
   queue waits for; and a main that waits while nothing can run again. It does not judge what the design leaves to the monitor, a timer
   or a ring behind a processor in a call, which it only counts, nor anything once main has returned. Its answer is one code of the ABI
   table (`owedNothing` and its siblings): why the instant is not judged, that nothing is owed, what is, or what is owed unless a thread
-  waits in the system as the runtime's words say, which the model tells from its own threads. So a count of spinning threads too high
-  stays unseen while any thread but the monitor sleeps, as one that spins does before it takes a runnext. No code calls it and no program
+  waits in the system as the runtime's words say, which the model tells from its own threads. No code calls it and no program
   holds it: the link of an image for the machine model keeps it as a root (`backend.RuntimeOptions.forModel`), and the model runs it
   where every thread is blocked. It only loads, and it reads the scheduler through the functions that the scheduler itself decides by.
   A change to a park, a wake, the idling of a processor or the event queue's claim changes it too, where the change moves what it judges.
