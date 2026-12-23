@@ -151,11 +151,18 @@ check_executables() {
 	done <<<"$(grep -v '^ *#' "$file" | grep -oE '(^|[^A-Za-z0-9_.])\./[A-Za-z0-9_/.-]+\.sh' | sed 's#^.*\./##' | sort -u)"
 }
 
+# The fuzz jobs of <workflow> that run on the services runner itself, and not as one lane for each target of the table.
+services_fuzz_jobs() {
+	sed -e 's/\r$//' "$1" | awk -v runner="$ServicesRunner" '
+		/^  [A-Za-z0-9_-]+:[ ]*$/ { job = $1; sub(/:$/, "", job) }
+		/^    runs-on: / && $2 == runner && job ~ /^fuzz(-|$)/ { print job }'
+}
+
 # The problems of <times>, the measured minutes of each fuzz job on each target, against <lanes> (workflow_lanes' lines) and
 # <targets>, one a line: a row's minutes are at most MarginPercent of its job's limit, and every fuzz job has one row a target,
-# whose minutes are `-` until a night has measured it.
+# but each of <services jobs> (services_fuzz_jobs) one row, of <services target>. The minutes are `-` until a night has measured it.
 fuzz_time_problems() {
-	TIMES="$1" LANES="$2" TARGETS="$3" awk -v margin="$MarginPercent" '
+	TIMES="$1" LANES="$2" TARGETS="$3" SERVICES_JOBS="${4:-}" SERVICES_TARGET="${5:-}" awk -v margin="$MarginPercent" '
 		BEGIN {
 			lane_count = split(ENVIRON["LANES"], lanes, "\n")
 			for (i = 1; i <= lane_count; i++) {
@@ -164,7 +171,12 @@ fuzz_time_problems() {
 			}
 			if (job_count == 0) print "the nightly has no fuzz job"
 			target_count = split(ENVIRON["TARGETS"], targets, "\n")
-			for (i = 1; i <= job_count; i++) for (k = 1; k <= target_count; k++) wanted[jobs[i], targets[k]] = 1
+			services_count = split(ENVIRON["SERVICES_JOBS"], services, "\n")
+			for (i = 1; i <= services_count; i++) on_services[services[i]] = 1
+			for (i = 1; i <= job_count; i++) {
+				if (jobs[i] in on_services) wanted[jobs[i], ENVIRON["SERVICES_TARGET"]] = 1
+				else for (k = 1; k <= target_count; k++) wanted[jobs[i], targets[k]] = 1
+			}
 			row_count = split(ENVIRON["TIMES"], rows, "\n")
 			if (rows[1] != "job\ttarget\tminutes") print "its first line is not the header job, target, minutes"
 			for (i = 2; i <= row_count; i++) {
@@ -177,8 +189,12 @@ fuzz_time_problems() {
 				if (field[3] != "-" && field[3] * 100 > margin * limit[field[1]])
 					print name " takes " field[3] " of its " limit[field[1]] " minutes, over " margin "%: split the job\x27s seeds over more jobs, one after another on a lane with few runners, and drop no seed"
 			}
-			for (i = 1; i <= job_count; i++) for (k = 1; k <= target_count; k++)
-				if (!((jobs[i], targets[k]) in seen)) print jobs[i] " on " targets[k] " has no row"
+			for (i = 1; i <= job_count; i++) {
+				if (jobs[i] in on_services) {
+					if (!((jobs[i], ENVIRON["SERVICES_TARGET"]) in seen)) print jobs[i] " on " ENVIRON["SERVICES_TARGET"] " has no row"
+				} else for (k = 1; k <= target_count; k++)
+					if (!((jobs[i], targets[k]) in seen)) print jobs[i] " on " targets[k] " has no row"
+			}
 		}'
 }
 
@@ -190,6 +206,15 @@ expect_fuzz_times() {
 		"$expected"*) [ -n "$expected" ] || [ -z "$actual" ] || fail "self-test, $label: refused: $actual" ;;
 		*) fail "self-test, $label: the problems are '$actual', not '$expected'" ;;
 	esac
+}
+
+# The problems of <times> against a nightly of one fuzz job of 100 minutes on the services runner, of two targets, must be
+# <expected>, or none.
+expect_services_fuzz_times() {
+	local label="$1" times="$2" expected="$3" actual
+	actual="$(fuzz_time_problems "job"$'\t'"target"$'\t'"minutes"$'\n'"$times" "fuzz-services"$'\t'"100" "x64-linux"$'\n'"arm64-macos" \
+		"fuzz-services" "x64-linux")"
+	[ "$actual" = "$expected" ] || fail "self-test, $label: the problems are '$actual', not '$expected'"
 }
 
 # Runs this script on a directory of <workflow name> with <jobs>, before its job verdict, and a workflow_run workflow listing it;
@@ -242,11 +267,16 @@ if [ $# -eq 0 ]; then
 		*) fail "self-test, a table with no header: not refused" ;;
 	esac
 	expect_fuzz_times "minutes that are no number" "fuzz"$'\t'"x64-linux"$'\t'"many" "line 2 is not a job, a target and whole minutes or -"
+	expect_services_fuzz_times "a job on the services runner with its one row" "fuzz-services"$'\t'"x64-linux"$'\t'"9" ""
+	expect_services_fuzz_times "a job on the services runner with no row" "" "fuzz-services on x64-linux has no row"
+	expect_services_fuzz_times "a row of another target for a job on the services runner" \
+		"fuzz-services"$'\t'"x64-linux"$'\t'"9"$'\n'"fuzz-services"$'\t'"arm64-macos"$'\t'"9" "fuzz-services on arm64-macos is no job of the nightly"
 
 	while IFS= read -r problem; do
 		[ -z "$problem" ] || fail "tools/fuzzshards/times.tsv: $problem"
 	done <<<"$(fuzz_time_problems "$(tr -d '\r' <tools/fuzzshards/times.tsv)" "$(workflow_lanes .github/workflows/nightly-fuzz.yml)" \
-		"$(tools/scripts/targets/matrix.sh list target native roles=nightly-fuzz)")"
+		"$(tools/scripts/targets/matrix.sh list target native roles=nightly-fuzz)" \
+		"$(services_fuzz_jobs .github/workflows/nightly-fuzz.yml)" "$(tools/scripts/targets/matrix.sh list target native roles=services)")"
 
 	ci_lanes="$(workflow_lanes .github/workflows/ci.yml)"
 	gate_cap="$(sed -n 's/^ *cap=\([0-9][0-9]*\)[ ]*$/\1/p' .github/workflows/ci.yml)"

@@ -9,11 +9,12 @@ export function run(p ast.Project, consumes linked backend.Linked, lowered opt.L
 	if short.isSome() then return startGap("{short.unwrap()}, whose code holds no address of a thread stopped in it")
 	var memory = Memory.new()
 	let sp = try loadProcess(memory, linked: linked, args: args, env: env, seed: seed) otherwise panic("model: the loader wrote outside the pages it mapped")
+	memory.mapProbeStack()
 	let entry = linked.start().entry
 	var m = Machine.make(memory, kernel: Kernel.new(input, seed: seed), program: program, linked: linked, scheduler: schedule.scheduler(seed), pc: entry, limit: steps)
 	m.thread.regs.setSp(sp)
 	execute(m, lowered: lowered)
-	return m.outcome()
+	return reported(m, lowered: lowered)
 end 'run'
 
 function startGap(consumes what String) returns ModelOutcome
@@ -23,20 +24,24 @@ end 'startGap'
 function execute(mutates m Machine, lowered opt.LoweredLists)
 	while not m.ended() 'run'
 		if not m.thread.runnable() 'waits'
-			m.rescheduled()
+			rescheduled(m, lowered: lowered)
 			continue 'run'
 		end 'waits'
 		if m.thread.raised.isSome() 'raised'
 			m.deliverRaised()
 			continue 'run'
 		end 'raised'
-		let found = m.program.partAt(m.thread.pc)
-		match consumes found 'part'
-			some(at) then runPart(m, lowered: lowered, at: at)
-			none then unheldCode(m)
-		end 'part'
+		runCode(m, lowered: lowered)
 	end 'run'
 end 'execute'
+
+// runCode runs the code that the running thread stands at, up to where the thread stops or goes to other code.
+function runCode(mutates m Machine, lowered opt.LoweredLists)
+	match consumes m.program.partAt(m.thread.pc) 'part'
+		some(at) then runPart(m, lowered: lowered, at: at)
+		none then unheldCode(m)
+	end 'part'
+end 'runCode'
 
 function runPart(mutates m Machine, lowered opt.LoweredLists, at Count)
 	let start = m.program.part(at).start

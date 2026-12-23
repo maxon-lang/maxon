@@ -4,8 +4,8 @@
 //
 //	fuzzshards <compiler> <first seed> <count> [fuzz flag]...
 //
-// The fuzz flags (the lane of the run, such as --waits or --ownership, and --native and --sanitize) go to every shard, which
-// runs `<compiler> fuzz <flags> --seed=S --count=M --keep=DIR`. The shards are FUZZ_SHARDS processes (default: the number of the machine's processors), and their output and kept programs go
+// The fuzz flags (the lane of the run, such as --waits, --ownership or --scheduler, and --native and --sanitize) go to every shard,
+// which runs `<compiler> fuzz <flags> --seed=S --count=M --keep=DIR`. The shards are FUZZ_SHARDS processes (default: the number of the machine's processors), and their output and kept programs go
 // under FUZZ_OUT (default: a new temporary directory): shard<k>.log, keep<k>/, and failures/, which holds the failing programs
 // and the logs of the shards that failed. When GITHUB_STEP_SUMMARY names a file, the report is appended to it too. It exits 0
 // when every shard passed, 1 when one failed, and 2 when its arguments are wrong.
@@ -32,6 +32,12 @@ let commitVariable = "GITHUB_SHA"
 // tailLines is how many of the last lines of a shard's log, which hold its counts, the report of every shard shows. The log of a
 // shard that failed with no seed named is shown whole: a fuzz that panicked says so before it lists stacks.
 let tailLines = 4
+
+// The scheduler lane keeps no program. The report of a seed of it ends with the line that holds the command that replays it, and
+// its counts, a line for each harness and one for all, come after the reports.
+let schedulerFlag = "--scheduler"
+
+let replayMark = "; replay: "
 
 // notStarted is the code of a shard whose fuzz could not be started, a shell's for a command it cannot run.
 let notStarted = 127 as ExitInt
@@ -159,13 +165,14 @@ function run(compiler String, flags StringArray, first Count, count Count, shard
 		left = left - m
 		if left > 0 then s = try s + m otherwise panic("fuzzshards: a shard past the last seed")
 	end 'shards'
+	let scheduler = flags.contains(schedulerFlag)
 	var failed = Shards.create(0)
 	for shard in started 'reports'
 		let pending = try ends.remove(0) otherwise panic("fuzzshards: a shard with no end")
 		let code = await pending
 		let shardLast = try shard.first + shard.count - 1 otherwise panic("fuzzshards: a shard past the last seed")
 		print("== shard {shard.number}: seeds {shard.first} to {shardLast}, exit {code}\n")
-		for line in lastLines(readOrEmpty(logPath(out, shard: shard.number)), count: tailLines) 'tail'
+		for line in reportedLines(readOrEmpty(logPath(out, shard: shard.number)), scheduler: scheduler) 'tail'
 			print("   {line}\n")
 		end 'tail'
 		if code != 0 then failed.push(Shard.make(shard.number, first: shard.first, count: shard.count))
@@ -175,7 +182,7 @@ function run(compiler String, flags StringArray, first Count, count Count, shard
 		try appendSummary(summary, text: "Every shard passed.\n")
 		return exitPassed
 	end 'passed'
-	try reportFailures(compiler, lane: lane, failed: failed, out: out, summary: summary)
+	try reportFailures(compiler, lane: lane, scheduler: scheduler, failed: failed, out: out, summary: summary)
 	return exitFailed
 end 'run'
 
@@ -218,7 +225,7 @@ end 'runShard'
 
 // reportFailures names the failing seeds, the lowest and the command that reproduces it, and copies the failing programs and
 // the logs of the failed shards to failures/.
-function reportFailures(compiler String, lane String, failed Shards, out String, summary String) throws Failure
+function reportFailures(compiler String, lane String, scheduler bool, failed Shards, out String, summary String) throws Failure
 	let failures = FilePath.joinedSpelling(out, name: "failures")
 	try makeDirectories(failures)
 	var seeds = Seeds.create(0)
@@ -245,6 +252,10 @@ function reportFailures(compiler String, lane String, failed Shards, out String,
 			list.push("{seed}")
 		end 'list'
 		let seedText = list.joined(separator: " ")
+		if scheduler 'replayed'
+			try reportReplay(lowest, seedText: seedText, failed: failed, out: out, summary: summary)
+			return
+		end 'replayed'
 		let command = "{compiler} {lane} --seed={lowest} --count=1 --keep=kept"
 		print("fuzzshards: FAILED, failing seeds: {seedText}\n")
 		print("fuzzshards: first failing seed {lowest}; reproduce with: {command}\n")
@@ -263,6 +274,19 @@ function reportFailures(compiler String, lane String, failed Shards, out String,
 	end 'logs'
 	try appendSummary(summary, text: "**FAILED** with no failing seed named, in shards:{numbers}; their logs are in the job log and the run's artifact.\n")
 end 'reportFailures'
+
+// reportReplay names the failing seeds of the scheduler lane and gives the report of the lowest, whose command replays it
+// under the hash pins of its shard.
+function reportReplay(lowest Count, seedText String, failed Shards, out String, summary String) throws Failure
+	var report = StringArray.create(0)
+	for shard in failed 'shards'
+		if report.count() == 0 then report = seedReport(readOrEmpty(logPath(out, shard: shard.number)), seed: lowest)
+	end 'shards'
+	let text = report.joined(separator: "\n")
+	print("fuzzshards: FAILED, failing seeds: {seedText}\n")
+	print("fuzzshards: first failing seed {lowest}:\n{text}\n")
+	try appendSummary(summary, text: "**FAILED.** First failing seed: **{lowest}** (failing seeds: {seedText}).\n\nIts report, which ends with the command that replays it in a checkout of this commit:\n\n```\n{text}\n```\n\nThe logs of the failed shards, with every report, are in the run's artifact.\n")
+end 'reportReplay'
 
 // collectKept copies the failing programs a shard kept into failures and adds their seeds. It gives the names in failures of
 // the entries it does not know, which it copies under the shard's number since two shards may keep one name.
@@ -330,6 +354,33 @@ end 'seedOfLine'
 function isDigit(b Byte) returns bool
 	return b >= zeroByte and b <= nineByte
 end 'isDigit'
+
+// reportedLines are the lines of a shard's log that the report of every shard shows: the last few, or the scheduler lane's counts
+// whole.
+function reportedLines(log String, scheduler bool) returns StringArray
+	if not scheduler then return lastLines(log, count: tailLines)
+	var counts = StringArray.create(0)
+	for line in log.lines() 'lines'
+		if line.contains(replayMark) 'report'
+			counts = StringArray.create(0)
+			continue 'lines'
+		end 'report'
+		counts.push(line.clone())
+	end 'lines'
+	return counts
+end 'reportedLines'
+
+// seedReport is the report of the seed in a log of the scheduler lane: the line that names it and those that follow, to the one
+// that replays it; none for a seed that the log does not name.
+function seedReport(log String, seed Count) returns StringArray
+	var report = StringArray.create(0)
+	for line in log.lines() 'lines'
+		if report.count() == 0 and not seedOfLine(line).holds(seed) then continue 'lines'
+		report.push(line.clone())
+		if line.contains(replayMark) then break 'lines'
+	end 'lines'
+	return report
+end 'seedReport'
 
 // lastLines are the last count lines of text, as tail gives them: a line ending that ends the text starts no line.
 function lastLines(text String, count Count) returns StringArray

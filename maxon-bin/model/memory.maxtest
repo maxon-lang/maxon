@@ -211,3 +211,39 @@ test 'memory holds the room its arena grew past the pages that were touched'
 	Expect.isTrue(one >= linuxPageBytes, message: "a page holds {one}")
 	Expect.isTrue(two > 2 * linuxPageBytes + one - linuxPageBytes, message: "two pages of an arena that grew by its policy hold {two}")
 end 'memory holds the room its arena grew past the pages that were touched'
+
+test 'a write outside the stack that writes are confined to faults at every width and by every door, and a read does not'
+	var memory = mappedMemory(3)
+	let stack = StackSpan.make(base + linuxPageBytes, high: base + 2 * linuxPageBytes)
+	memory.confineWrites(stack)
+	store64(memory, address: stack.low, value: 1)
+	store64(memory, address: stack.high - bytesPerWord, value: 1)
+	for width in ir.RawWidth.allCases 'widths'
+		expectWriteFault(memory, address: base, width: width, what: "a store below the stack")
+		expectWriteFault(memory, address: stack.high, width: width, what: "a store above the stack")
+	end 'widths'
+	expectWriteFault(memory, address: stack.high - 4, width: ir.RawWidth.width64, what: "a store across the end of the stack")
+	var refused = false
+	try memory.writeBytes(base, bytes: b"abc") otherwise 'refused'
+		refused = true
+	end 'refused'
+	Expect.isTrue(refused, message: "a write of bytes outside the stack")
+	Expect.equal(load64(memory, address: base), expected: 0)
+	memory.freeWrites()
+	store64(memory, address: base, value: 7)
+	Expect.equal(load64(memory, address: base), expected: 7)
+end 'a write outside the stack that writes are confined to faults at every width and by every door, and a read does not'
+
+test 'the stack of the probes is in no span of the process and counts to no limit of it'
+	var memory = mappedMemory(1)
+	let held = memory.mappedBytes()
+	let room = memory.findFree(linuxPageBytes).unwrap()
+	memory.mapProbeStack()
+	Expect.equal(memory.mappedBytes(), expected: held)
+	Expect.equal(memory.findFree(linuxPageBytes).unwrap(), expected: room)
+	Expect.isTrue(memory.isFree(userSpaceEnd - linuxPageBytes, length: linuxPageBytes))
+	store64(memory, address: probeStackTop - bytesPerWord, value: 3)
+	memory.map(room, length: linuxPageBytes, protection: readWrite)
+	Expect.equal(load64(memory, address: probeStackTop - bytesPerWord), expected: 3, message: "a map of the process leaves the stack")
+	expectReadFault(memory, address: probeReturn, what: "a load past the stack")
+end 'the stack of the probes is in no span of the process and counts to no limit of it'

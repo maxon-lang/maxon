@@ -1,0 +1,120 @@
+// A green thread put on a run queue by one that goes into a blocking call at once is run. In each round another processor's thread runs a
+// partner, which ends, so that the thread searches for work and idles its processor. Meanwhile the readier readies a green thread, which
+// goes to runnext, and enters the call; every other round it yields to that green thread, which puts the readier on the global run queue
+// while the green thread enters the call. Neither thread of those looks at a queue again before its call ends, so the wake that the put
+// made must reach the partner's: one that idles its processor next, which a wake that found no processor idle asks to spin, or a spinning
+// one, which looks at the queues again once it has idled its processor. A green thread left behind is only late, since the end of a call
+// or the monitor finds it, so the counts show that each ran once, and the machine model's look at the scheduler's state shows that none
+// was left.
+//> 64 green threads readied before a call ran, 64 yielded to
+// model-harness: processors 2 3, steps 2874127
+
+let testRounds = 128 as Count
+
+let testCallMicros = 1000 as Count
+
+// testLooks bounds the readier's wait for the partner, which no processor may be there to run: the round goes on without it.
+let testLooks = 1000 as Count
+
+// The readier's ready steps from round to round through the first part of the search of the partner's thread, a point where the model may
+// switch threads at a time.
+let testSteps = 32 as Count
+
+// The calls between the readier's looks at the idle processors are short, so that one ends just after the partner's thread has idled its
+// own, and testCalls bounds them as testLooks does.
+let testCalls = 60 as Count
+
+let testShortSpan = 6 as Count
+
+// The words the green threads share: how many readied before the readier's call ran, how many it yielded to ran, and the round whose
+// partner runs, counted from 1.
+let testReadiedOffset = 0 as Count
+
+let testYieldedOffset = 8 as Count
+
+let testMetOffset = 16 as Count
+
+let testRecordBytes = 24 as Count
+
+function main() returns ExitCode
+	let shared = alloc(testRecordBytes)
+	__Raw.storeWord(shared, offset: testReadiedOffset, value: 0)
+	__Raw.storeWord(shared, offset: testYieldedOffset, value: 0)
+	__Raw.storeWord(shared, offset: testMetOffset, value: 0)
+	let readier = greenSpawn(__Raw.codeAddress("testReadier"))
+	greenSetArgument(readier, index: 0, value: shared)
+	greenReady(readier)
+	_ = greenAwait(readier)
+	print("{__Raw.loadWord(shared, offset: testReadiedOffset)} green threads readied before a call ran, {__Raw.loadWord(shared, offset: testYieldedOffset)} yielded to\n")
+	free(shared)
+	return 0
+end 'main'
+
+function testReadier(g Count) returns Count
+	let shared = greenArgument(g, index: 0)
+	for round in 0 upto testRounds 'rounds'
+		let yields = round mod 2 == 1
+		let other = greenSpawn(__Raw.codeAddress("testCaller") if yields else __Raw.codeAddress("testCounter"))
+		greenSetArgument(other, index: 0, value: __Raw.wrappingAdd(shared, right: testYieldedOffset if yields else testReadiedOffset))
+		let partner = greenSpawn(__Raw.codeAddress("testPartner"))
+		greenSetArgument(partner, index: 0, value: shared)
+		greenSetArgument(partner, index: 1, value: round + 1)
+		greenReady(partner)
+		if yields 'yields'
+			testUntilIdled(round / 2)
+			greenReady(other)
+			greenYield()
+		end 'yields' else 'calls'
+			testUntilMet(shared, met: round + 1, steps: round / 2)
+			greenReady(other)
+			testCall(testCallMicros)
+		end 'calls'
+		_ = greenAwait(other)
+		_ = greenAwait(partner)
+	end 'rounds'
+	return 0
+end 'testReadier'
+
+// testUntilMet returns some steps after the partner of a round has run.
+function testUntilMet(shared Count, met Count, steps Count)
+	for _ in 0 upto testLooks 'meet'
+		if __Raw.loadAcquire(shared, offset: testMetOffset) == met then break 'meet'
+		__Raw.spinPause()
+	end 'meet'
+	for _ in 0 upto steps mod testSteps 'steps'
+		_ = __Raw.atomicAdd(shared, offset: testMetOffset, value: 0)
+	end 'steps'
+end 'testUntilMet'
+
+// testUntilIdled returns once every processor but the caller's is idle, the partner's thread's among them.
+function testUntilIdled(steps Count)
+	let scheduler = schedulerOfThread()
+	for _ in 0 upto testCalls 'idling'
+		if onlyBusyProc(scheduler) then return
+		testCall(steps mod testShortSpan + 1)
+	end 'idling'
+end 'testUntilIdled'
+
+function testPartner(g Count) returns Count
+	__Raw.storeRelease(greenArgument(g, index: 0), offset: testMetOffset, value: greenArgument(g, index: 1))
+	return 0
+end 'testPartner'
+
+function testCounter(g Count) returns Count
+	_ = __Raw.atomicAdd(greenArgument(g, index: 0), offset: 0, value: 1)
+	return 0
+end 'testCounter'
+
+function testCaller(g Count) returns Count
+	testCall(testCallMicros)
+	return testCounter(g)
+end 'testCaller'
+
+// testCall is a blocking call that sleeps in the system. Its end may go on on another thread.
+function testCall(micros Count)
+	enterBlocking()
+	sleepMicros(__Raw.threadContext(), micros: micros)
+	exitBlocking()
+end 'testCall'
+
+// unsupported-targets: wasm32-wasi
