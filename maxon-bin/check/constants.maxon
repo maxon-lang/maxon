@@ -600,7 +600,7 @@ function checkConst(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 	var cd as ast.ConstDecl
 	var owner as ast.TypeID
 	if not readConst(c, p: p, ms: ms, ord: ord, cd: cd, owner: owner) then return
-	if refusesStaticLet(c, p: p, ms: ms, ord: ord, cd: cd, owner: owner, errs: errs) then return
+	if refusesStaticLet(c, p: p, ms: ms, cd: cd, owner: owner, errs: errs) then return
 	c.constNamesParams = false
 	startStoredValue(c, p: p, ms: ms, name: cd.name, owner: owner, node: cd.value)
 	let mark = errs.count()
@@ -664,9 +664,8 @@ end 'checkConst'
 // refusesStaticLet refuses, at its 'let', a static let of the type owner that has to be one for each type, and tells whether it did, as Swift
 // refuses a static stored property of a generic type or in an extension of a protocol: a generic type's would be one for each
 // of its instances, and an interface's one for each type that implements it; and, at its name, one named after a member the
-// compiler gives the type, or one of the type's body named after a case of it. An extension's is refused for a case's name
-// once the type's members are known (verifyExtensionStatic).
-function refusesStaticLet(mutates c Checker, p ast.Project, ms ast.ModuleState, ord ast.DeclOrdinal, cd ast.ConstDecl, owner ast.TypeID, mutates errs diag.ErrorList) returns bool
+// compiler gives the type.
+function refusesStaticLet(mutates c Checker, p ast.Project, ms ast.ModuleState, cd ast.ConstDecl, owner ast.TypeID, mutates errs diag.ErrorList) returns bool
 	if owner == ast.noType then return false
 	let off = ms.tree().letKeywordStart(cd.id)
 	let ownerName = nameOfType(p, ms: ms, t: ast.originOf(ms.types, reads: p.types, t: owner))
@@ -674,11 +673,7 @@ function refusesStaticLet(mutates c Checker, p ast.Project, ms ast.ModuleState, 
 		checkFail(c.modID, off: off, code: diag.errUnsupportedFeature, msg: interfaceStaticRefusal("let", name: ownerName), errs: errs)
 		return true
 	end 'interface'
-	let ofBody = not ast.isExtensionAlias(ms.tables, ordinal: ord)
-	if refusesBodyName(c, p: p, ms: ms, t: owner, declared: DeclaredMember.staticLet, ofBodyStatic: ofBody, name: ast.nestedAliasMember(cd.name), off: offsetOf(c, p: p, ms: ms, node: cd.id), errs: errs) then return true
-	// One written after a static function of its name is refused and still checked, so that a use of it reports nothing more.
-	if ofBody then refuseSecondStatic(c, p: p, ms: ms, owner: owner, declared: DeclaredMember.staticLet, name: ast.nestedAliasMember(cd.name), node: cd.id, inBody: true, errs: errs)
-	return false
+	return refusesSupplied(c, p: p, ms: ms, t: owner, declared: ast.DeclaredMember.staticLet, name: ast.nestedAliasMember(cd.name), off: offsetOf(c, p: p, ms: ms, node: cd.id), errs: errs)
 end 'refusesStaticLet'
 
 // refuseHiddenValueType refuses the surface s, of a declaration that value alone gives its type t, where t names a declaration

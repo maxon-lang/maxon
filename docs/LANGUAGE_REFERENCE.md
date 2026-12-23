@@ -1431,14 +1431,10 @@ An instance method called with no receiver is **E3193**:
 a bare call to it from a static method or a file-scope initializer, or
 `Type.name()` with no arguments. `Type.name(value, …)` calls it on `value`.
 
-A type declares each field and method name once. Two fields of one name, a static and an instance method of
-one name, a method in the type's body and one an `extension` of it adds, a static function and a `static let`,
-and a field and a method are each two declarations of one name, and the second is **E3006**, in
-any file and for a standard-library type too (`Duplicate field 'count' in type 'Counter'`, `Duplicate method
-'add' in type 'Counter'`, `'total' names both a field and a method of type 'Counter'`). Give the second its own
-name. An [interface extension](#interface-extensions)'s
-method is a default: a conforming type may declare its own method of that name, and its values call that
-one.
+A type has one [namespace for its members](#one-declaration-per-name). For example, a field named
+`count` rules out a `static let count` and a method `count()`, even in an extension in another module.
+An [interface extension](#interface-extensions)'s method is a default. A conforming type may declare
+its own method of that name, and its values call that one.
 
 ### Static Fields
 
@@ -2240,14 +2236,14 @@ end 'Shape'
 - An extension's member is a default. A conforming type that declares the member keeps its own, and so does
   a conforming type the compiler supplies the member to, which for a `type` is its `clone`. The compiler's
   member is the one every call reaches, whatever layer declares the extension and whatever layer declares
-  the type. A conformer the compiler supplies nothing to takes the default. To give a `type` a `clone` of its
-  own, declare it in the type's body or in an `extension` of the type. An `enum` and a `union` take the
+  the type. A conformer the compiler supplies nothing to takes the default. An `enum` and a `union` take the
   defaults as a `type` does, and the members the compiler supplies them outrank a default of the same
   name: the `hash` and `equals` of a payload-free enum that declares none of its own, and the
   [members read on the enum or union's name](#enum-properties): the lookups `fromName` and `fromRawValue` and
   the lists `allCases` and `allCaseNames`. Those are the compiler's alone: an enum that declares its own of
   any of the four, or a union that declares its own `fromName` or `allCaseNames`, as a method or a static let,
-  in its body or in an extension, is **E3006**, as a `clone` method, static let or field declared anywhere is.
+  in its body or in an extension, is **E3006**. A method, static let, field or nested typealias named
+  `clone` also conflicts with the compiler's member.
   A lookup meets an interface's `static` requirement of its name when the requirement declares the lookup's
   signature, `static function fromName(name String) returns Self throws __EnumLookupError` (a raw value in
   place of the `String` for `fromRawValue`); a requirement of that name with any other signature is
@@ -2593,10 +2589,13 @@ and every enum type has:
 These four are built in: a method or a static let of one of their names that the enum declares, in its body
 or in an extension, is **E3006**. So is a case of one of their names, with or without a raw value: a name
 written after the type's name reads the built-in member, never the case. `clone`, `name`, `ordinal` and
-`rawValue` are read from a value, so a case may take them.
+`rawValue` are read from a value, so a case may take them. A case cannot take the name of a `hash` or
+`equals` method the compiler grants to its enum or to a union's companion enum. Those methods can also
+be called through the type, as in `Color.hash(value)`.
 
-A static member and a case share the type's name space: a `static let` or a `static function` named as one of
-the type's cases is **E3006**, in an enum and in a union. An instance method may share a case's name.
+In both enums and unions a case and a `static let`, a static function or an instance method of the same
+name are **E3006**. For example, `Listing.entry(value)` can call an instance method on `value` or construct
+a payload case. Give the method and the case different names.
 
 ```maxon
 enum Color
@@ -3690,9 +3689,16 @@ function main() returns ExitCode
 end 'main'
 ```
 
-- A method of a type and a method an `extension` of it adds share the type's one namespace, so they are one
-  declaration of one name. A `static` and an instance method of one name are two declarations of it, and a
-  field and a method of a type never share a name.
+- Fields, cases, instance methods, static functions, `static let` declarations and nested typealiases
+  share one namespace on a type. Any two declarations of the same name conflict, even across kinds.
+  Two nested typealiases have their own diagnostic, **E3061**. A case's payload fields belong to that case.
+- The body takes precedence over an extension, even in another file or module. Two extensions in one
+  module follow the same rule as two declarations in the body. An extension cannot take a name the
+  compiler reserves for the type. A [hidden library member](#visibility) is absent for a program.
+- Extensions in different modules are scoped. A use that sees two competing declarations of the name
+  is ambiguous (**E3942**). The [layer rules](#bare-names-and-ambiguity) for extension typealiases apply.
+- A requirement belongs to its interface. An implementation on a conforming type can have the same
+  name and takes precedence over a default from an interface extension.
 - A standard-library operation that varies by argument type has one name per form: `Array.containsSequence`,
   `Array.sortBy`, `String.containsCharacter`, `String.sliceLength` and the like. See
   [STDLIB_REFERENCE.md](STDLIB_REFERENCE.md).
@@ -5602,7 +5608,7 @@ file that spells the same name, as a bare call to one of its own functions or as
 library's declaration, and so `"abc".contains("b")` answers the same whatever the program's
 `extension String` declares. A package's extension members stand the same way toward the library. A member
 declared in a higher layer is reached from a lower one through a type that layer declares: the library's
-generics call the `hash`, `equals`, `compare`, `toString` and `clone` a program's own type declares. A member
+generics call the `hash`, `equals`, `compare` and `toString` a program's own type declares. A member
 the compiler supplies to a type, such as the `hash` and `equals` it grants a payload-free enum
 ([Enum Interface Conformance](#enum-interface-conformance)), the `clone` of a struct, the `toString` and
 `clone` of a primitive, or `int.fromString`, is declared only by the layer that declares the type: an
@@ -5621,7 +5627,7 @@ parameters and return type, whatever other files declare under the name.
 Every typealias a `public` standard-library signature names is itself `public` — an inner one such as
 `Array.ElementIterator` included — so a value can always be cast to the alias a library signature asks for
 (`x as ElementIndex`). A standard-library typealias with no modifier
-is hidden from every program — `Math.maxon`'s `SeriesTermLimit` is one — and naming it is **E3008**.
+is hidden from every program. A program that names it gets the same diagnostic as for an undeclared name.
 
 ### Multi-Project Workspaces
 

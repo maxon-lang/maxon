@@ -11,9 +11,19 @@ let otherParam = "other"
 
 // giveEnumKeys gives the payload-free enum ed, of type tid, the methods and the conformances of a key that it does not
 // declare.
-function giveEnumKeys(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, ed ast.EnumDecl, tid ast.TypeID)
+function giveEnumKeys(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, ed ast.EnumDecl, tid ast.TypeID, mutates errs diag.ErrorList)
 	let keys = (try ast.resolutionOf(p, ms: ms).keys.get(ed.id as Count) otherwise return).clone()
 	giveKeysOf(c, p: p, ms: ms, keys: keys, tid: tid)
+	// Only methods actually granted to this enum take a case's name. An authored method already met the case in addMethod.
+	for item in ed.cases 'cases'
+		if item.name != hashMethod and item.name != equalsMethod then continue 'cases'
+		let method = ast.typeEntry(ms.types, reads: p.types, t: tid).findMethod(item.name)
+		if not method.isSome() then continue 'cases'
+		let given = MemberSite.ofMethod(p, ms: ms, fid: method.unwrap(), inBody: true)
+		if given.node != 0 then continue 'cases'
+		let site = MemberSite.make(ast.DeclaredMember.enumCase, node: item.id, module: c.modID, inBody: true)
+		duplicateAt(c, p: p, ms: ms, owner: ed.name, name: item.name, first: given, second: site, errs: errs)
+	end 'cases'
 end 'giveEnumKeys'
 
 function giveKeysOf(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, keys ast.KeyNames, tid ast.TypeID)

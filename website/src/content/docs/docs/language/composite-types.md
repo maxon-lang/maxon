@@ -153,14 +153,10 @@ An instance method called with no receiver is **E3193**:
 a bare call to it from a static method or a file-scope initializer, or
 `Type.name()` with no arguments. `Type.name(value, …)` calls it on `value`.
 
-A type declares each field and method name once. Two fields of one name, a static and an instance method of
-one name, a method in the type's body and one an `extension` of it adds, a static function and a `static let`,
-and a field and a method are each two declarations of one name, and the second is **E3006**, in
-any file and for a standard-library type too (`Duplicate field 'count' in type 'Counter'`, `Duplicate method
-'add' in type 'Counter'`, `'total' names both a field and a method of type 'Counter'`). Give the second its own
-name. An [interface extension](#interface-extensions)'s
-method is a default: a conforming type may declare its own method of that name, and its values call that
-one.
+A type has one [namespace for its members](/docs/language/functions/#one-declaration-per-name). For example, a field named
+`count` rules out a `static let count` and a method `count()`, even in an extension in another module.
+An [interface extension](#interface-extensions)'s method is a default. A conforming type may declare
+its own method of that name, and its values call that one.
 
 ### Static Fields
 
@@ -962,14 +958,14 @@ end 'Shape'
 - An extension's member is a default. A conforming type that declares the member keeps its own, and so does
   a conforming type the compiler supplies the member to, which for a `type` is its `clone`. The compiler's
   member is the one every call reaches, whatever layer declares the extension and whatever layer declares
-  the type. A conformer the compiler supplies nothing to takes the default. To give a `type` a `clone` of its
-  own, declare it in the type's body or in an `extension` of the type. An `enum` and a `union` take the
+  the type. A conformer the compiler supplies nothing to takes the default. An `enum` and a `union` take the
   defaults as a `type` does, and the members the compiler supplies them outrank a default of the same
   name: the `hash` and `equals` of a payload-free enum that declares none of its own, and the
   [members read on the enum or union's name](/docs/language/enums-unions/#enum-properties): the lookups `fromName` and `fromRawValue` and
   the lists `allCases` and `allCaseNames`. Those are the compiler's alone: an enum that declares its own of
   any of the four, or a union that declares its own `fromName` or `allCaseNames`, as a method or a static let,
-  in its body or in an extension, is **E3006**, as a `clone` method, static let or field declared anywhere is.
+  in its body or in an extension, is **E3006**. A method, static let, field or nested typealias named
+  `clone` also conflicts with the compiler's member.
   A lookup meets an interface's `static` requirement of its name when the requirement declares the lookup's
   signature, `static function fromName(name String) returns Self throws __EnumLookupError` (a raw value in
   place of the `String` for `fromRawValue`); a requirement of that name with any other signature is

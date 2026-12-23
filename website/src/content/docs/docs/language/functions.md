@@ -191,9 +191,16 @@ function main() returns ExitCode
 end 'main'
 ```
 
-- A method of a type and a method an `extension` of it adds share the type's one namespace, so they are one
-  declaration of one name. A `static` and an instance method of one name are two declarations of it, and a
-  field and a method of a type never share a name.
+- Fields, cases, instance methods, static functions, `static let` declarations and nested typealiases
+  share one namespace on a type. Any two declarations of the same name conflict, even across kinds.
+  Two nested typealiases have their own diagnostic, **E3061**. A case's payload fields belong to that case.
+- The body takes precedence over an extension, even in another file or module. Two extensions in one
+  module follow the same rule as two declarations in the body. An extension cannot take a name the
+  compiler reserves for the type. A [hidden library member](/docs/language/namespaces/#visibility) is absent for a program.
+- Extensions in different modules are scoped. A use that sees two competing declarations of the name
+  is ambiguous (**E3942**). The [layer rules](/docs/language/namespaces/#bare-names-and-ambiguity) for extension typealiases apply.
+- A requirement belongs to its interface. An implementation on a conforming type can have the same
+  name and takes precedence over a default from an interface extension.
 - A standard-library operation that varies by argument type has one name per form: `Array.containsSequence`,
   `Array.sortBy`, `String.containsCharacter`, `String.sliceLength` and the like. See
   [STDLIB_REFERENCE.md](/docs/stdlib/).

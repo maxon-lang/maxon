@@ -287,7 +287,7 @@ file that spells the same name, as a bare call to one of its own functions or as
 library's declaration, and so `"abc".contains("b")` answers the same whatever the program's
 `extension String` declares. A package's extension members stand the same way toward the library. A member
 declared in a higher layer is reached from a lower one through a type that layer declares: the library's
-generics call the `hash`, `equals`, `compare`, `toString` and `clone` a program's own type declares. A member
+generics call the `hash`, `equals`, `compare` and `toString` a program's own type declares. A member
 the compiler supplies to a type, such as the `hash` and `equals` it grants a payload-free enum
 ([Enum Interface Conformance](/docs/language/enums-unions/#enum-interface-conformance)), the `clone` of a struct, the `toString` and
 `clone` of a primitive, or `int.fromString`, is declared only by the layer that declares the type: an
@@ -306,7 +306,7 @@ parameters and return type, whatever other files declare under the name.
 Every typealias a `public` standard-library signature names is itself `public` — an inner one such as
 `Array.ElementIterator` included — so a value can always be cast to the alias a library signature asks for
 (`x as ElementIndex`). A standard-library typealias with no modifier
-is hidden from every program — `Math.maxon`'s `SeriesTermLimit` is one — and naming it is **E3008**.
+is hidden from every program. A program that names it gets the same diagnostic as for an undeclared name.
 
 ## Multi-Project Workspaces
 

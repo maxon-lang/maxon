@@ -110,10 +110,13 @@ and every enum type has:
 These four are built in: a method or a static let of one of their names that the enum declares, in its body
 or in an extension, is **E3006**. So is a case of one of their names, with or without a raw value: a name
 written after the type's name reads the built-in member, never the case. `clone`, `name`, `ordinal` and
-`rawValue` are read from a value, so a case may take them.
+`rawValue` are read from a value, so a case may take them. A case cannot take the name of a `hash` or
+`equals` method the compiler grants to its enum or to a union's companion enum. Those methods can also
+be called through the type, as in `Color.hash(value)`.
 
-A static member and a case share the type's name space: a `static let` or a `static function` named as one of
-the type's cases is **E3006**, in an enum and in a union. An instance method may share a case's name.
+In both enums and unions a case and a `static let`, a static function or an instance method of the same
+name are **E3006**. For example, `Listing.entry(value)` can call an instance method on `value` or construct
+a payload case. Give the method and the case different names.
 
 ```maxon
 enum Color

@@ -628,14 +628,13 @@ The compiler reports it as:
 
 ### E3006 — `duplicateDefinition`
 
-A name is declared twice where only one declaration is allowed, or a declaration takes the name of a member the compiler builds in: a method, a static let or a field named clone on any type; a method or a static let named fromName or allCaseNames on an enum or union, or fromRawValue or allCases on an enum; a case of an enum or union named as any of those four, a union case named unionCases, or a message of such a name where its Message or request union is written; a static let or a static function named as one of the type's cases, and a static function and a static let of one name in one type, of which the second is refused. Give it another name.
+A name is declared twice where only one declaration is allowed. Fields, cases, instance methods, static functions, static lets and nested typealiases share one namespace on a type, including in extensions. A name the compiler reserves for the type also counts. Examples include clone on a record, fromName and allCaseNames on an enum or union, fromRawValue and allCases on an enum, and unionCases on a union. A case of a union or a message in a generated union must also avoid the names its companion enum reserves. Give each member its own name.
 
 The compiler reports it as:
 
 - `Duplicate field '{member}' in type '{typeName}'`
 - `Duplicate method '{member}' in type '{typeName}'`
 - `'{member}' names both a field and a method of type '{typeName}'`
-- `'{member}' is declared twice in type '{typeName}': {declaredBy} declares it too; give the static let a name of its own`
 - `Duplicate requirement '{member}' in interface '{interfaceName}'`
 - `local '{name}' shadows self field '{typeName}.{name}' — rename the local to avoid silent type confusion at every read/write keyed on the name`
 - `Duplicate {noun} '{name}': '{qualified}' is already {taken}; give the {noun} a name of its own`
@@ -1444,7 +1443,7 @@ Two declarations that a module sees say one type implements one interface, or at
 
 ### E3942 — `ambiguousExtension`
 
-A call names a method, a type names a typealias or a read names a static let, that two extensions the module sees add to the type, or a use names a static that an extension of one module adds as a static let and an extension of another as a static function. Remove or rename one of the two.
+A use of a member name sees competing declarations from different extensions of the same type. A call, a type name or a read can be ambiguous even when the extensions declare different kinds of member. Rename or remove one of the competing declarations.
 
 ### E3943 — `lentToCoroutine`
 

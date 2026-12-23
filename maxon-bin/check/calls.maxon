@@ -619,18 +619,16 @@ function ownMethod(p ast.Project, ms ast.ModuleState, t ast.TypeID, name String)
 	end 'method'
 end 'ownMethod'
 
-// methodOf sets method to the method that the name finds for a value of type t, or none, and is false where it refused the
-// name at node (lookedUp). onType is for a name used through the type, where alone a static let of it stands beside a static
-// function: a call on a value reaches no static, so its refusal speaks of the methods.
+// methodOf sets method to the method that the name finds for a value of type t, or none. It returns false where it
+// refused the name at node. For several methods on a value, keep the refusal that names the competing methods.
 function methodOf(c Checker, p ast.Project, ms ast.ModuleState, t ast.TypeID, name String, node ast.NodeID, sets method ast.FuncID, mutates errs diag.ErrorList, onType bool = false) returns bool
 	let lookup = ast.methodLookup(p, ms: ms, from: c.modID, t: t, name: name)
-	// One method found that is no static function leaves no static function to see, and every call of a method asks here.
-	let mayBeStatic = match lookup 'lookup'
+	let mayBeMixed = match lookup 'lookup'
 		absent gives false
-		found(fid) gives ast.funcVisibleFrom(p, ms: ms, f: fid, from: c.modID) and ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).isStatic
-		ambiguous gives true
+		found(fid) gives not ast.bodyMethod(p, ms: ms, t: t, name: name).holds(fid) and ast.funcVisibleFrom(p, ms: ms, f: fid, from: c.modID)
+		ambiguous gives onType
 	end 'lookup'
-	if onType and mayBeStatic and refusesMixedStatics(c, p: p, ms: ms, t: t, name: name, node: node, errs: errs) 'mixed'
+	if mayBeMixed and refusesMixedMembers(c, p: p, ms: ms, t: t, name: name, off: offsetOf(c, p: p, ms: ms, node: node), errs: errs) 'mixed'
 		method = ast.noFunc
 		return false
 	end 'mixed'

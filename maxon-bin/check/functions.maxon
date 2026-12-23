@@ -371,18 +371,18 @@ end 'firstRequirement'
 
 function addMethod(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, m ast.FuncDecl, nt ast.TypeID, mutates declared ast.FuncIDList, mutates errs diag.ErrorList)
 	let off = offsetOf(c, p: p, ms: ms, node: m.id)
-	if refusesBodyName(c, p: p, ms: ms, t: nt, declared: DeclaredMember.method, ofBodyStatic: m.isStatic, name: m.name, off: off, errs: errs) then return
-	if ast.typeEntry(ms.types, reads: p.types, t: nt).findField(m.name).isSome() 'field'
-		// The method is still declared, as maxon's is, so a call of it reports nothing more, and the type is refused, as a
-		// refused field refuses it: a use of a member it lacks is a consequence.
-		checkFail(c.modID, off: off, code: diag.errDuplicateDefinition, msg: diag.fieldAndMethod(m.name, typeName: ast.typeEntry(ms.types, reads: p.types, t: nt).name), errs: errs)
-		ms.types.openEntry(nt).refused = true
-	end 'field'
-	if ast.typeEntry(ms.types, reads: p.types, t: nt).findMethod(m.name).isSome() 'dup'
-		checkFail(c.modID, off: off, code: diag.errDuplicateDefinition, msg: diag.duplicateMethod(m.name, typeName: ast.typeEntry(ms.types, reads: p.types, t: nt).name), errs: errs)
+	if refusesSupplied(c, p: p, ms: ms, t: nt, declared: ast.DeclaredMember.method, name: m.name, off: off, errs: errs) then return
+	let prior = ast.typeEntry(ms.types, reads: p.types, t: nt).findMethod(m.name)
+	if prior.isSome() 'dup'
+		duplicateMethodAt(c, p: p, ms: ms, owner: nt, name: m.name, off: off, prior: prior.unwrap(), errs: errs)
 		return
 	end 'dup'
-	if m.isStatic then refuseSecondStatic(c, p: p, ms: ms, owner: nt, declared: DeclaredMember.method, name: m.name, node: m.id, inBody: true, errs: errs)
+	let field = ast.typeEntry(ms.types, reads: p.types, t: nt).findField(m.name).isSome()
+	if field or ast.typeEntry(ms.types, reads: p.types, t: nt).findCase(m.name).isSome() 'data'
+		verifyMember(c, p: p, ms: ms, owner: nt, name: m.name, kind: ast.DeclaredMember.staticFunction if m.isStatic else ast.DeclaredMember.method, node: m.id, inBody: true, errs: errs)
+		// Keep the method for calls. A use of a member the refused type lacks is a consequence.
+		if field then ms.types.openEntry(nt).refused = true
+	end 'data'
 	let fid = newFuncEntry(c, p: p, ms: ms, f: m, ownerTy: nt, ref: ast.DeclRef.make(c.modID, ordinal: 0 as ast.DeclOrdinal))
 	ms.types.openEntry(nt).addMethod(ast.MethodRef.make(m.name.clone(), func: fid))
 	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).isDestructor then ms.types.openEntry(nt).dropFunc = fid

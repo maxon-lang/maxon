@@ -167,9 +167,10 @@ function addExtensionMethod(mutates c Checker, p ast.Project, mutates ms ast.Mod
 		ms.tables.refuseExtension(ast.RefusedExtension.ofType(key, parts: namedPart(m.name)))
 		return
 	end 'destructor'
-	if refusesSupplied(c, p: p, ms: ms, t: key, declared: DeclaredMember.method, name: m.name, off: off, errs: errs) then return
-	if ast.methodIn(ms.tables, owner: key, name: m.name).isSome() 'dup'
-		checkFail(c.modID, off: off, code: diag.errDuplicateDefinition, msg: diag.duplicateMethod(m.name, typeName: nameOfExtended(p, ms: ms, t: key)), errs: errs)
+	if refusesSupplied(c, p: p, ms: ms, t: key, declared: ast.DeclaredMember.method, name: m.name, off: off, errs: errs) then return
+	let prior = ast.methodIn(ms.tables, owner: key, name: m.name)
+	if prior.isSome() 'dup'
+		duplicateMethodAt(c, p: p, ms: ms, owner: key, name: m.name, off: off, prior: prior.unwrap(), errs: errs)
 		return
 	end 'dup'
 	let fid = newFuncEntry(c, p: p, ms: ms, f: m, ownerTy: nt, ref: ast.DeclRef.make(c.modID, ordinal: 0 as ast.DeclOrdinal))
@@ -440,177 +441,255 @@ function refuseLibraryRequirementsMet(mutates c Checker, p ast.Project, mutates 
 	end 'refused'
 end 'refuseLibraryRequirementsMet'
 
-// verifyExtensions refuses a method that an extension adds under the name of one the type's own body declares, and a static
-// member under a name the type gives something else. A member of the body that does not exist for the module (ast.isConcealed)
-// takes no name: the module's calls find its own (ast.methodLookup) and the body's module finds the body's. The type may be
-// declared in another module, or after the extension, so this waits for the verify stage, when its members are declared.
+// verifyExtensions checks the names filed separately as methods, types and values. A type may be declared after its
+// extension, or in another module, so this waits until the declarations are complete.
 function verifyExtensions(mutates c Checker, p ast.Project, ms ast.ModuleState, mutates errs diag.ErrorList)
+	verifyMemberRefs(c, p: p, ms: ms, errs: errs)
+	verifyNested(c, p: p, ms: ms, nested: p.moduleAt(c.modIdx).nestedAliases, kind: ast.DeclaredMember.typeAlias, errs: errs)
+	verifyNested(c, p: p, ms: ms, nested: p.moduleAt(c.modIdx).nestedStatics, kind: ast.DeclaredMember.staticLet, errs: errs)
 	for k in 0 upto ms.tables.partCount() 'parts'
 		for entry in ms.tables.extMethodsAt(k) 'each'
-			let node = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: entry.func).nodeID
-			if bodyShows(p, ms: ms, owner: entry.owner, name: entry.name) 'dup'
-				checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: node), code: diag.errDuplicateDefinition, msg: diag.duplicateMethod(entry.name, typeName: nameOfExtended(p, ms: ms, t: entry.owner)), errs: errs)
-				continue 'each'
-			end 'dup'
-			if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: entry.func).isStatic 'static'
-				let off = offsetOf(c, p: p, ms: ms, node: node)
-				if not refusesStaticOfCase(c, p: p, ms: ms, t: entry.owner, noun: "static function", name: entry.name, off: off, errs: errs) then refuseSecondStatic(c, p: p, ms: ms, owner: entry.owner, declared: DeclaredMember.method, name: entry.name, node: node, inBody: false, errs: errs)
-			end 'static'
+			let site = MemberSite.ofMethod(p, ms: ms, fid: entry.func, inBody: false)
+			verifyMember(c, p: p, ms: ms, owner: entry.owner, name: entry.name, kind: site.kind, node: site.node, inBody: false, errs: errs)
 		end 'each'
+		for entry in ms.tables.extAliasesAt(k) 'aliases'
+			if entry.owner == ast.noType then continue 'aliases'
+			let node = ast.declNodeID(p, ref: ast.DeclRef.make(c.modID, ordinal: entry.ordinal))
+			let kind = ast.DeclaredMember.staticLet if entry.isStatic else ast.DeclaredMember.typeAlias
+			verifyMember(c, p: p, ms: ms, owner: entry.owner, name: entry.name, kind: kind, node: node, inBody: false, errs: errs)
+		end 'aliases'
 	end 'parts'
-	for k in 0 upto ms.tables.partCount() 'aliasParts'
-		for entry in ms.tables.extAliasesAt(k) 'statics'
-			if entry.isStatic and entry.owner != ast.noType then verifyExtensionStatic(c, p: p, ms: ms, entry: entry, errs: errs)
-		end 'statics'
-	end 'aliasParts'
 end 'verifyExtensions'
 
-// refusesMixedStatics refuses (E3942), at node, a use of the name of a static of the type t where the module sees a static let
-// that an extension of one module adds under it and a static function that an extension of another does, however many modules
-// add either, and is whether it did. A type has one static of a name, and two that one module declares are refused where they
-// are declared.
-function refusesMixedStatics(c Checker, p ast.Project, ms ast.ModuleState, t ast.TypeID, name String, node ast.NodeID, mutates errs diag.ErrorList) returns bool
+// bindMemberRefs binds types before extensions have declared their methods. Check the names that were bound then
+// against what is visible now, through the same owner as the binding (including a generic instance's declaration).
+function verifyMemberRefs(c Checker, p ast.Project, ms ast.ModuleState, mutates errs diag.ErrorList)
+	for i in 0 upto ast.resolutionOf(p, ms: ms).memberRefs.count() 'each'
+		let ref = ast.resolutionOf(p, ms: ms).memberRefAt(i)
+		if not ms.tables.memberDecl(ref.node as Count).isSome() then continue 'each'
+		let owner = memberOwnerType(p, ms: ms, owner: declaringOwner(p, ms: ms, written: ref.owner))
+		if not owner.isSome() then continue 'each'
+		match ref.named 'named'
+			alias(word) then _ = refusesMixedMembers(c, p: p, ms: ms, t: owner.unwrap(), name: word, off: ms.tree().startOf(ref.node), errs: errs)
+			service(_, _) then continue 'each'
+		end 'named'
+	end 'each'
+end 'verifyMemberRefs'
+
+function verifyNested(mutates c Checker, p ast.Project, ms ast.ModuleState, nested ast.NestedMemberList, kind ast.DeclaredMember, mutates errs diag.ErrorList)
+	for entry in nested 'each'
+		if ast.isExtensionAlias(ms.tables, ordinal: entry.ordinal) then continue 'each'
+		let owner = declaredOwnerType(p, ms: ms, ownerName: entry.owner)
+		if owner == ast.noType then continue 'each'
+		let node = p.moduleAt(c.modIdx).declAt(entry.ordinal as Count).nodeID()
+		if ms.tree().isAbandoned(node) then continue 'each'
+		verifyMember(c, p: p, ms: ms, owner: owner, name: entry.member, kind: kind, node: node, inBody: true, errs: errs)
+	end 'each'
+end 'verifyNested'
+
+// refusesMixedMembers refuses a name that visible extensions in different modules give members of different kinds.
+// Each lookup already refuses two of its own kind. Two members of one module are refused where they are declared.
+function refusesMixedMembers(c Checker, p ast.Project, ms ast.ModuleState, t ast.TypeID, name String, off diag.U32, mutates errs diag.ErrorList) returns bool
 	let key = ast.extensionKey(p, ms: ms, t: t)
 	if not key.isSome() then return false
 	let owner = key.unwrap()
-	let lets = staticLetModule(c, p: p, ms: ms, owner: owner, name: name)
-	if not lets.isSome() then return false
-	let functions = staticFunctionModule(c, p: p, ms: ms, owner: owner, name: name)
-	if not functions.isSome() then return false
-	let letModule = lets.unwrap()
-	let functionModule = functions.unwrap()
-	if functionModule == letModule then return false
+	let lets = visibleNestedModule(c, p: p, lookup: ast.extensionStatic(p, ms: ms, from: c.modID, owner: owner, name: name))
+	let aliases = visibleNestedModule(c, p: p, lookup: ast.extensionAlias(p, ms: ms, from: c.modID, owner: owner, name: name))
+	if not lets.isSome() and not aliases.isSome() then return false
+	let first = lets.clone().unwrap() if lets.isSome() else aliases.clone().unwrap()
+	let kind = ast.DeclaredMember.staticLet if lets.isSome() else ast.DeclaredMember.typeAlias
+	var second = first
+	var other = ast.DeclaredMember.typeAlias
+	if lets.isSome() and aliases.isSome() 'both'
+		second = aliases.unwrap()
+	end 'both' else 'methods'
+		let fid = visibleExtensionMethod(c, p: p, ms: ms, owner: owner, name: name)
+		if fid == ast.noFunc then return false
+		let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid)
+		second = entry.module
+		other = ast.DeclaredMember.staticFunction if entry.isStatic else ast.DeclaredMember.method
+	end 'methods'
+	if first == second then return false
 	let typeName = nameOfExtended(p, ms: ms, t: t)
-	failAt(c, p: p, ms: ms, node: node, code: diag.errAmbiguousExtension, msg: "'{typeName}.{name}' is ambiguous here: an extension in {ast.describeModule(p, modID: letModule)} adds the static let '{name}' to '{typeName}' and an extension in {ast.describeModule(p, modID: functionModule)} adds a static function of that name, and {ast.describeModule(p, modID: c.modID)} sees both; a type has one static of a name, so rename or remove one of the two", errs: errs)
+	checkFail(c.modID, off: off, code: diag.errAmbiguousExtension, msg: "'{typeName}.{name}' is ambiguous here: an extension in {ast.describeModule(p, modID: first)} adds the {ast.declaredNoun(kind)} '{name}' to '{typeName}' and an extension in {ast.describeModule(p, modID: second)} adds a {ast.declaredNoun(other)} of that name, and {ast.describeModule(p, modID: c.modID)} sees both; a type has one member of a name, so rename or remove one of the two", errs: errs)
 	return true
-end 'refusesMixedStatics'
+end 'refusesMixedMembers'
 
-// staticLetModule is a module whose extension adds a static let of that name to the type owner that this one can name, or
-// none.
-function staticLetModule(c Checker, p ast.Project, ms ast.ModuleState, owner ast.TypeID, name String) returns Option with diag.ModuleID
-	return match consumes ast.extensionStatic(p, ms: ms, from: c.modID, owner: owner, name: name) 'let'
+function visibleNestedModule(c Checker, p ast.Project, lookup ast.AliasLookup) returns Option with diag.ModuleID
+	return match lookup 'nested'
 		found(ref) gives Option.some(ref.module) if ast.declVisibleFrom(p, ref: ref, from: c.modID) else Option.none
 		ambiguous(first, _) gives Option.some(first.module)
 		absent gives Option.none
-	end 'let'
-end 'staticLetModule'
+	end 'nested'
+end 'visibleNestedModule'
 
-// staticFunctionModule is staticLetModule of the static functions that extensions add.
-function staticFunctionModule(c Checker, p ast.Project, ms ast.ModuleState, owner ast.TypeID, name String) returns Option with diag.ModuleID
-	return match consumes ast.extensionMethod(p, ms: ms, from: c.modID, owner: owner, name: name, asker: ast.MethodAsker.code, staticsOnly: true) 'function'
-		found(fid) gives Option.some(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).module)
-		ambiguous(first, _) gives Option.some(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: first).module)
-		absent gives Option.none
-	end 'function'
-end 'staticFunctionModule'
+// Where several methods stand beside a static let, name a static function in the refusal if there is one.
+function visibleExtensionMethod(c Checker, p ast.Project, ms ast.ModuleState, owner ast.TypeID, name String) returns ast.FuncID
+	match consumes ast.extensionMethod(p, ms: ms, from: c.modID, owner: owner, name: name, asker: ast.MethodAsker.code) 'method'
+		found(fid) then return fid if ast.funcVisibleFrom(p, ms: ms, f: fid, from: c.modID) else ast.noFunc
+		ambiguous(first, _) then return preferredStatic(p, ms: ms, from: c.modID, owner: owner, name: name, fallback: first)
+		absent then return ast.noFunc
+	end 'method'
+end 'visibleExtensionMethod'
 
-// verifyExtensionStatic refuses a static let that an extension adds under a name that the type's own declaration or a method of
-// an extension of the module gives a member of the type: a static is a member of the type, as a method is. A static function
-// of an extension written after it is the second of the two, which refuseSecondStatic refuses at the function.
-function verifyExtensionStatic(mutates c Checker, p ast.Project, ms ast.ModuleState, entry ast.ExtAlias, mutates errs diag.ErrorList)
-	let node = ast.declNodeID(p, ref: ast.DeclRef.make(c.modID, ordinal: entry.ordinal))
-	var declaredBy = ""
-	if bodyShows(p, ms: ms, owner: entry.owner, name: entry.name) or bodyDeclaresValue(c.declMembers, p: p, ms: ms, owner: entry.owner, name: entry.name) 'body'
-		declaredBy = "its declaration"
-	end 'body' else 'extensions'
-		let method = ast.methodIn(ms.tables, owner: entry.owner, name: entry.name)
-		if not method.isSome() then return
-		let declared = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method.unwrap())
-		if declared.isStatic and ast.offsetPrecedes(p.moduleAt(c.modIdx).files, a: ms.tree().startOf(node), b: ms.tree().startOf(declared.nodeID)) then return
-		declaredBy = "a method of an extension in {ast.describeModule(p, modID: c.modID)}"
-	end 'extensions'
-	checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: node), code: diag.errDuplicateDefinition, msg: diag.duplicateStatic(entry.name, typeName: nameOfExtended(p, ms: ms, t: entry.owner), declaredBy: declaredBy), errs: errs)
-end 'verifyExtensionStatic'
-
-// refuseSecondStatic refuses (E3006), at its name, the static function or the static let that node declares for the type owner
-// where the other of the two holds the name first: the type's body does where this one is an extension's, and else the
-// earlier of the two in the source does. Both stay declared, so that a use of the name reports nothing more. An extension's
-// static let after a static function is verifyExtensionStatic's to refuse.
-function refuseSecondStatic(mutates c Checker, p ast.Project, ms ast.ModuleState, owner ast.TypeID, declared DeclaredMember, name String, node ast.NodeID, inBody bool, mutates errs diag.ErrorList)
-	let origin = ast.originOf(ms.types, reads: p.types, t: owner)
-	let ownerName = nameOfExtended(p, ms: ms, t: origin)
-	let at = ms.tree().startOf(node)
-	let isFunction = declared == DeclaredMember.method
-	let held = firstOtherStatic(c, p: p, ms: ms, origin: origin, ownerName: ownerName, isFunction: isFunction, name: name, at: at, inBody: inBody)
-	if not held.isSome() then return
-	let noun = "static function" if isFunction else "static let"
-	let other = "static let" if isFunction else "static function"
-	checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: node), code: diag.errDuplicateDefinition, msg: diag.duplicateMember(noun, name: name, qualified: ast.nestedAliasName(ownerName, name: name), taken: "a {other} declared {held.unwrap()}"), errs: errs)
-end 'refuseSecondStatic'
-
-// firstOtherStatic is where the type origin's static of the other kind than the one judged, which starts at at, is declared,
-// as a refusal says it, or none where there is none or the one judged comes first.
-function firstOtherStatic(mutates c Checker, p ast.Project, ms ast.ModuleState, origin ast.TypeID, ownerName String, isFunction bool, name String, at diag.U32, inBody bool) returns Option with String
-	if ast.declaresItself(p, tt: ms.types, reads: p.types, t: origin) 'declared'
-		let body = bodyStaticOfOtherKind(c, p: p, ms: ms, origin: origin, isFunction: isFunction, name: name)
-		if body.isSome() 'body'
-			let found = body.unwrap()
-			if inBody and not ast.offsetPrecedes(p.moduleAt(c.modIdx).files, a: ms.tree().startOf(found), b: at) then return Option.none
-			return Option.some(project.declaredPlace(ownerName, otherInBody: true, faultInBody: inBody, otherFile: ""))
-		end 'body'
-	end 'declared'
-	// An extension's static comes after every one of the body, and its static let after a static function is refused as one.
-	if inBody or not isFunction then return Option.none
-	let lets = ast.aliasIn(c.modID, tables: ms.tables, owner: origin, name: name, isStatic: true)
-	if not lets.isSome() then return Option.none
-	let start = ms.tree().startOf(ast.declNodeID(p, ref: lets.unwrap()))
-	if not ast.offsetPrecedes(p.moduleAt(c.modIdx).files, a: start, b: at) then return Option.none
-	return Option.some(project.declaredPlace(ownerName, otherInBody: false, faultInBody: false, otherFile: project.fileNameAt(p.moduleAt(c.modIdx).files, at: start)))
-end 'firstOtherStatic'
-
-// bodyStaticOfOtherKind is the node of the static let, for a static function judged, or of the static function, for a static
-// let judged, that the type origin's own body declares under the name, or none. A static function is judged against a body
-// static let of another module too, whose node is in no tree of this one and is never ordered against it. One that does not exist
-// for the module (ast.isConcealed) leaves its name to the module's own.
-function bodyStaticOfOtherKind(mutates c Checker, p ast.Project, ms ast.ModuleState, origin ast.TypeID, isFunction bool, name String) returns Option with ast.NodeID
-	if not isFunction 'function'
-		let method = methodNamed(p, ms: ms, t: origin, name: name)
-		if method == ast.noFunc then return Option.none
-		let declared = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method)
-		if not declared.isStatic then return Option.none
-		return Option.some(declared.nodeID)
-	end 'function'
-	match consumes ast.declaredStatic(c.declMembers, p: p, from: ms.module, ref: ast.typeEntry(ms.types, reads: p.types, t: origin).decl, member: name) 'static'
-		some(ref) then return Option.some(ast.declNodeID(p, ref: ref))
-		none then return Option.none
+function preferredStatic(p ast.Project, ms ast.ModuleState, from diag.ModuleID, owner ast.TypeID, name String, fallback ast.FuncID) returns ast.FuncID
+	return match consumes ast.extensionMethod(p, ms: ms, from: from, owner: owner, name: name, asker: ast.MethodAsker.code, staticsOnly: true) 'static'
+		found(fid) gives fid
+		ambiguous(fid, _) gives fid
+		absent gives fallback
 	end 'static'
-end 'bodyStaticOfOtherKind'
+end 'preferredStatic'
 
-// bodyDeclaresValue is whether the declaration of the type owner has a field, a case or a static let of that name that exists
-// for the module.
-function bodyDeclaresValue(mutates members ast.DeclMembersByDecl, p ast.Project, ms ast.ModuleState, owner ast.TypeID, name String) returns bool
-	let entry = ast.typeEntry(ms.types, reads: p.types, t: owner)
-	if ast.fieldNamed(p, ms: ms, from: ms.module, t: owner, name: name).isSome() or declaresCase(p, ms: ms, t: owner, name: name) then return true
-	if not ast.declaresItself(p, tt: ms.types, reads: p.types, t: owner) then return false
-	return ast.declaredStatic(members, p: p, from: ms.module, ref: entry.decl, member: name).isSome()
-end 'bodyDeclaresValue'
+// A MemberSite belongs to the module that declares the member. Only sites in the same module can be ordered by offset.
+type MemberSite
+	var kind as ast.DeclaredMember
+	var node as ast.NodeID
+	var module as diag.ModuleID
+	var inBody as bool
 
-// declaresCase is whether the type t is an enum or a union, or an instance of one, with a case of the name.
-function declaresCase(p ast.Project, ms ast.ModuleState, t ast.TypeID, name String) returns bool
-	return ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: t)).findCase(name).isSome()
-end 'declaresCase'
+	static function make(kind ast.DeclaredMember, node ast.NodeID, module diag.ModuleID, inBody bool) returns MemberSite
+		return MemberSite{kind: kind, node: node, module: module, inBody: inBody}
+	end 'make'
 
-// refusesStaticOfCase refuses, at off, a static member of the type t under the name of one of its cases, which that name
-// after the type's reads, and is whether it did.
-function refusesStaticOfCase(c Checker, p ast.Project, ms ast.ModuleState, t ast.TypeID, noun String, name String, off diag.U32, mutates errs diag.ErrorList) returns bool
-	if not declaresCase(p, ms: ms, t: t, name: name) then return false
-	let typeName = nameOfType(p, ms: ms, t: ast.originOf(ms.types, reads: p.types, t: t))
-	checkFail(c.modID, off: off, code: diag.errDuplicateDefinition, msg: "'{name}' is a case of '{typeName}'; name the {noun} something else", errs: errs)
-	return true
-end 'refusesStaticOfCase'
+	static function ofMethod(p ast.Project, ms ast.ModuleState, fid ast.FuncID, inBody bool) returns MemberSite
+		let f = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid)
+		let kind = ast.DeclaredMember.staticFunction if f.isStatic else ast.DeclaredMember.method
+		return MemberSite.make(kind, node: f.nodeID, module: f.module, inBody: inBody)
+	end 'ofMethod'
+end 'MemberSite'
+
+function memberLocation(p ast.Project, ms ast.ModuleState, module diag.ModuleID, node ast.NodeID) returns String
+	let off = ast.treeOf(p, ms: ms, module: module).reportStartOf(node)
+	return ast.placeText(p.moduleAt(ast.modIndex(module)), offset: off)
+end 'memberLocation'
+
+function duplicateMethodAt(c Checker, p ast.Project, ms ast.ModuleState, owner ast.TypeID, name String, off diag.U32, prior ast.FuncID, mutates errs diag.ErrorList)
+	let f = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: prior)
+	let place = memberLocation(p, ms: ms, module: f.module, node: f.nodeID)
+	let message = diag.duplicateMethod(name, typeName: nameOfExtended(p, ms: ms, t: owner))
+	checkFail(c.modID, off: off, code: diag.errDuplicateDefinition, msg: "{message}, first declared at {place}", errs: errs)
+end 'duplicateMethodAt'
+
+typealias MemberSites = Array with MemberSite
+
+// verifyMember compares the three indexes of a type's body: fields or cases, methods, and nested declarations.
+// Project indexing already compares nested declarations. A body method and a field or case meet at the method unless
+// a nested name joins them, in which case all three meet here when the nested declaration is checked.
+function verifyMember(mutates c Checker, p ast.Project, ms ast.ModuleState, owner ast.TypeID, name String, kind ast.DeclaredMember, node ast.NodeID, inBody bool, mutates errs diag.ErrorList)
+	if kind == ast.DeclaredMember.typeAlias and refusesSupplied(c, p: p, ms: ms, t: owner, declared: kind, name: name, off: ms.tree().reportStartOf(node), errs: errs) then return
+	let nested = kind == ast.DeclaredMember.typeAlias or kind == ast.DeclaredMember.staticLet
+	var sites = MemberSites.create(0)
+	if nested or not inBody 'callable'
+		let method = bodyCallable(p, ms: ms, owner: owner, name: name, requirements: nested)
+		if method.isSome() then sites.push(method.unwrap())
+	end 'callable'
+	if ast.declaresItself(p, tt: ms.types, reads: p.types, t: owner) 'declared'
+		let ref = ast.typeEntry(ms.types, reads: p.types, t: owner).decl.clone()
+		let data = dataMember(p, ms: ms, owner: owner, name: name, ref: ref)
+		if data.isSome() and (sites.count() == 0 or sites.get(0).node != 0) then sites.push(data.unwrap())
+		if not nested or not inBody 'nestedName'
+			let held = nestedSite(c, p: p, ms: ms, owner: owner, name: name, ref: ref)
+			if held.isSome() 'held'
+				if inBody then return
+				sites.push(held.unwrap())
+			end 'held'
+		end 'nestedName'
+	end 'declared'
+	// Only extensions of the same module compete here. Independent extensions meet at a use.
+	if sites.count() == 0 and nested and not inBody 'peer'
+		let method = ast.methodIn(ms.tables, owner: owner, name: name)
+		if method.isSome() then sites.push(MemberSite.ofMethod(p, ms: ms, fid: method.unwrap(), inBody: false))
+	end 'peer'
+	if sites.count() == 0 then return
+	let here = MemberSite.make(kind, node: node, module: c.modID, inBody: inBody)
+	let typeName = nameOfExtended(p, ms: ms, t: owner)
+	var first = here.clone()
+	for site in sites 'order'
+		if precedesMember(p, ms: ms, a: site, b: first) then first = site.clone()
+	end 'order'
+	if first.module != here.module or first.node != here.node then duplicateAt(c, p: p, ms: ms, owner: typeName, name: name, first: first, second: here, errs: errs)
+	for site in sites 'losers'
+		if site.inBody == inBody and site.node != first.node then duplicateAt(c, p: p, ms: ms, owner: typeName, name: name, first: first, second: site, errs: errs)
+	end 'losers'
+end 'verifyMember'
+
+function precedesMember(p ast.Project, ms ast.ModuleState, a MemberSite, b MemberSite) returns bool
+	if a.node == 0 or b.node == 0 then return b.node != 0
+	if a.module != b.module then return a.inBody
+	return ast.memberPrecedes(p.moduleAt(ast.modIndex(a.module)).files, aInBody: a.inBody, a: ast.treeOf(p, ms: ms, module: a.module).startOf(a.node), bInBody: b.inBody, b: ast.treeOf(p, ms: ms, module: b.module).startOf(b.node))
+end 'precedesMember'
+
+function duplicateAt(c Checker, p ast.Project, ms ast.ModuleState, owner String, name String, first MemberSite, second MemberSite, mutates errs diag.ErrorList)
+	var taken = "a built-in {ast.declaredNoun(first.kind)}"
+	var place = ""
+	if first.node != 0 and first.module != diag.stdlibID 'written'
+		place = memberLocation(p, ms: ms, module: first.module, node: first.node)
+		let held = project.declaredPlace(owner, otherInBody: first.inBody, faultInBody: second.inBody, otherFile: place)
+		taken = "a {ast.declaredNoun(first.kind)} declared {held}"
+	end 'written'
+	var message = diag.duplicateMember(ast.declaredNoun(second.kind), name: name, qualified: ast.nestedAliasName(owner, name: name), taken: taken)
+	if place != "" and isMethodKind(second.kind) 'method'
+		if isMethodKind(first.kind) then message = "{diag.duplicateMethod(name, typeName: owner)}, first declared at {place}"
+		if first.kind == ast.DeclaredMember.field then message = "{diag.fieldAndMethod(name, typeName: owner)}, first declared at {place}"
+	end 'method'
+	checkFail(c.modID, off: ms.tree().reportStartOf(second.node), code: diag.errDuplicateDefinition, msg: message, errs: errs)
+end 'duplicateAt'
+
+function isMethodKind(kind ast.DeclaredMember) returns bool
+	return kind == ast.DeclaredMember.method or kind == ast.DeclaredMember.staticFunction
+end 'isMethodKind'
+
+function nestedSite(mutates c Checker, p ast.Project, ms ast.ModuleState, owner ast.TypeID, name String, ref ast.DeclRef) returns Option with MemberSite
+	let alias = seenBodyAlias(p, ms: ms, t: owner, member: name)
+	if alias.isSome() and ast.declKindOf(p, ref: alias.clone().unwrap()) == ast.DeclKind.aliasDecl then return Option.some(MemberSite.make(ast.DeclaredMember.typeAlias, node: ast.declNodeID(p, ref: alias.unwrap()), module: ref.module, inBody: true))
+	let constant = ast.declaredStatic(c.declMembers, p: p, from: c.modID, ref: ref, member: name)
+	if constant.isSome() then return Option.some(MemberSite.make(ast.DeclaredMember.staticLet, node: ast.declNodeID(p, ref: constant.unwrap()), module: ref.module, inBody: true))
+	return Option.none
+end 'nestedSite'
+
+// A requirement belongs to the interface that writes it. An extension may supply its default method.
+function bodyCallable(p ast.Project, ms ast.ModuleState, owner ast.TypeID, name String, requirements bool) returns Option with MemberSite
+	let method = ast.bodyMethod(p, ms: ms, t: owner, name: name)
+	var fid as ast.FuncID
+	if method.isSome() 'found'
+		fid = method.unwrap()
+	end 'found' else 'required'
+		if not requirements then return Option.none
+		let at = try ast.typeEntry(ms.types, reads: p.types, t: owner).findSig(name) otherwise return Option.none
+		fid = ast.typeEntry(ms.types, reads: p.types, t: owner).sigAt(at).func
+	end 'required'
+	if ast.methodConcealed(p, ms: ms, f: fid, from: ms.module) then return Option.none
+	return Option.some(MemberSite.ofMethod(p, ms: ms, fid: fid, inBody: true))
+end 'bodyCallable'
+
+function dataMember(p ast.Project, ms ast.ModuleState, owner ast.TypeID, name String, ref ast.DeclRef) returns Option with MemberSite
+	let field = ast.fieldNamed(p, ms: ms, from: ms.module, t: owner, name: name)
+	let item = ast.typeEntry(ms.types, reads: p.types, t: owner).findCase(name)
+	if not field.isSome() and not item.isSome() then return Option.none
+	match ast.moduleDecl(p, ref: ref) 'decl'
+		typeDecl(td) then return Option.some(MemberSite.make(ast.DeclaredMember.field, node: td.fieldAt(field.unwrap()).id, module: ref.module, inBody: true))
+		enumDecl(ed) then return caseSite(enumRawCases(ed), kind: ast.DeclaredMember.enumCase, name: name, ref: ref)
+		unionDecl(ud) then return caseSite(unionRawCases(ud), kind: ast.DeclaredMember.unionCase, name: name, ref: ref)
+		interfaceDecl(_) then return Option.none
+		funcDecl(_) then return Option.none
+		constDecl(_) then return Option.none
+		aliasDecl(_) then return Option.none
+		extensionDecl(_) then return Option.none
+	end 'decl'
+end 'dataMember'
+
+// The checked case index may skip an earlier case that was refused. Recover the written site by name on a collision.
+function caseSite(entries RawCases, kind ast.DeclaredMember, name String, ref ast.DeclRef) returns Option with MemberSite
+	for entry in entries 'each'
+		if entry.name == name then return Option.some(MemberSite.make(kind, node: entry.node, module: ref.module, inBody: true))
+	end 'each'
+	return Option.none
+end 'caseSite'
 
 // bodyDeclares is whether the declaration of the type owner has a method of that name of its own.
 function bodyDeclares(p ast.Project, ms ast.ModuleState, owner ast.TypeID, name String) returns bool
 	return ast.bodyMethod(p, ms: ms, t: owner, name: name).isSome()
 end 'bodyDeclares'
-
-// bodyShows is bodyDeclares for a method that exists for the module (ast.methodConcealed).
-function bodyShows(p ast.Project, ms ast.ModuleState, owner ast.TypeID, name String) returns bool
-	return match ast.bodyMethod(p, ms: ms, t: owner, name: name) 'method'
-		some(fid) gives not ast.methodConcealed(p, ms: ms, f: fid, from: ms.module)
-		none gives false
-	end 'method'
-end 'bodyShows'
 
 // declareExtensionAliases files the typealiases that the module's extensions declare under the types they extend, which the
 // aliases stage needs before it gives the typealiases their types: an alias names the type parameters of the type it
@@ -706,9 +785,12 @@ end 'fileExtensionAlias'
 // so that a lookup finds it refused and goes no further.
 function refuseExtensionAlias(mutates c Checker, p ast.Project, ms ast.ModuleState, a ast.AliasDecl, key ast.TypeID, nt ast.TypeID, mutates errs diag.ErrorList) returns bool
 	if ms.tree().isAbandoned(a.id) then return false
-	if seenBodyAlias(p, ms: ms, t: nt, member: a.name).isSome() 'declared'
+	let alias = seenBodyAlias(p, ms: ms, t: nt, member: a.name)
+	if alias.isSome() 'declared'
 		let owner = nameOfType(p, ms: ms, t: key)
-		checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: a.id), code: diag.errDuplicateTypeAlias, msg: diag.duplicateTypeAlias(a.name, qualified: ast.nestedAliasName(owner, name: a.name), declaredBy: "in the body of `{owner}`"), errs: errs)
+		let ref = alias.unwrap()
+		let site = memberLocation(p, ms: ms, module: ref.module, node: ast.declNodeID(p, ref: ref))
+		checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: a.id), code: diag.errDuplicateTypeAlias, msg: diag.duplicateTypeAlias(a.name, qualified: ast.nestedAliasName(owner, name: a.name), declaredBy: "in the body of `{owner}` at {site}"), errs: errs)
 		return true
 	end 'declared'
 	return false
@@ -928,7 +1010,7 @@ end 'declaredAlias'
 
 function declaredMemberAlias(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, owner ast.DeclRef, ownerTy ast.TypeID, member String, off diag.U32, mutates errs diag.ErrorList) returns MemberAlias
 	match consumes declaredAlias(p, ms: ms, ownerTy: ownerTy, member: member) 'declared'
-		found(decl) then return MemberAlias.found(decl)
+		found(decl) then return MemberAlias.refused if refusesMixedMembers(c, p: p, ms: ms, t: ownerTy, name: member, off: off, errs: errs) else MemberAlias.found(decl)
 		ambiguous(first, second) then return refuseAmbiguousMember(c, p: p, ms: ms, ownerTy: ownerTy, member: member, first: first.module, second: second.module, off: off, errs: errs)
 		absent then return conformerMemberAlias(c, p: p, ms: ms, owner: owner, member: member, off: off, errs: errs)
 	end 'declared'

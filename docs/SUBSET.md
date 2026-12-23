@@ -2044,14 +2044,11 @@ extends `Ends`, is `E3998` in place of `E3994`, since no declaration of that typ
 extension of a service may add a method that is not exported, a
 method with type parameters of its own, a static function that returns another type and a typealias, and an extension of
 any type a conformance to any other interface. Its typealiases are scoped as its methods are (see "Typealiases of an extension" under "Generics"). A method of an extension is called as one of
-the type's, and is `E3006` if the type's body or another extension of the same module declares the name; a static let of an
-extension is `E3006` where the type's body declares a member of its name (a method, a field, a case or a static let), or the
-module's extensions an instance method or another static let of it. A type has one static of a name: of a static function and
-a static let of one name, the second is `E3006` at its name, which is the extension's where the other is in the body and else
-the one written later. A static let and another static let or a typealias of one type,
-in its body or the module's extensions, may not share a name either, nor may one take a name the type is given (a union's
-`unionCases`, a service's `Message`): `E3006` at the later of the two, at the extension's where the other is in the body, and at
-the written one where the type is given the other. A type declared twice is one `E3006`, at its second declaration, and its
+the type's. A field, case, instance method, static function, static let or nested typealias must have a name of its
+own. A second declaration of the name is `E3006` (`E3061` for two typealiases). This holds across files and between
+the body and an extension in any module, and between extensions of one module. A name the compiler reserves for the
+type takes precedence over a written member, the body over an extension, and otherwise the earlier declaration wins.
+A type declared twice is one `E3006`, at its second declaration, and its
 members are not reported again.
 
 An extension's declarations belong to the module that writes it, never to the extended type's module, so each module's
@@ -2719,7 +2716,7 @@ member that the compiler reads from an enum's or a union's type: `fromName`, `fr
 in an enum or a union (a union's cases are also the cases of its `unionCases`), and `unionCases` in a union. Each is `E3006`
 at the case (`check.refusesCaseName`). The message union and the request union of a service have a case for each message, so
 a message of such a name is `E3006` at its method where the type has the message union, and at each `Service.request`
-written. A static let or a static function that takes the name of a case is `E3006` too; an instance method may share one.
+written. A static let, static function or instance method that takes the name of a case is `E3006` too.
 `clone`, `name`, `ordinal` and `rawValue` are read from a value, so a case may take them.
 
 **`unionCases`.** A union a case of which carries a payload has the companion enum `Shape.unionCases`, as maxon's does: a

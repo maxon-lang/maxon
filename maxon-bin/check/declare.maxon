@@ -21,34 +21,12 @@ export function suppliedMember(kind ast.TypeKind, name String) returns Option wi
 	return Option.none
 end 'suppliedMember'
 
-// A DeclaredMember is what a declaration gives a type under a name, which a member the compiler supplies already takes: a
-// method, a static let, a field and a case share one name space. A message is a case of the unions of its service.
-enum DeclaredMember
-	method
-	staticLet
-	field
-	enumCase
-	unionCase
-	message
-end 'DeclaredMember'
-
-function declaredNoun(declared DeclaredMember) returns String
-	return match declared 'd'
-		method gives "method"
-		staticLet gives "static let"
-		field gives "field"
-		enumCase or
-		unionCase gives "case"
-		message gives "message"
-	end 'd'
-end 'declaredNoun'
-
 // refusesCaseName refuses, at off, a case of an enum or a union under a name that the compiler reads from the type (E3006),
 // and is whether it did. A union's cases are also those of the enum its 'unionCases' names, so a union's case takes no
 // name that an enum's does not, nor that one.
-function refusesCaseName(c Checker, declared DeclaredMember, name String, off diag.U32, mutates errs diag.ErrorList) returns bool
-	if declared != DeclaredMember.enumCase and name == ast.unionCasesMember 'companion'
-		checkFail(c.modID, off: off, code: diag.errDuplicateDefinition, msg: "'{ast.unionCasesMember}' is built in for every union; name the {declaredNoun(declared)} something else", errs: errs)
+function refusesCaseName(c Checker, declared ast.DeclaredMember, name String, off diag.U32, mutates errs diag.ErrorList) returns bool
+	if declared != ast.DeclaredMember.enumCase and name == ast.unionCasesMember 'companion'
+		checkFail(c.modID, off: off, code: diag.errDuplicateDefinition, msg: "'{ast.unionCasesMember}' is built in for every union; name the {ast.declaredNoun(declared)} something else", errs: errs)
 		return true
 	end 'companion'
 	let supplied = suppliedMember(ast.TypeKind.enumTy, name: name)
@@ -62,30 +40,29 @@ end 'refusesCaseName'
 
 // refusesSupplied refuses, at off, a member that a declaration gives the type t under the name of one the compiler gives it,
 // and is whether it did.
-function refusesSupplied(c Checker, p ast.Project, ms ast.ModuleState, t ast.TypeID, declared DeclaredMember, name String, off diag.U32, mutates errs diag.ErrorList) returns bool
-	match consumes suppliedMember(kindOfType(p, ms: ms, t: t), name: name) 'supplied'
+function refusesSupplied(c Checker, p ast.Project, ms ast.ModuleState, t ast.TypeID, declared ast.DeclaredMember, name String, off diag.U32, mutates errs diag.ErrorList) returns bool
+	let kind = kindOfType(p, ms: ms, t: t)
+	if kind == ast.TypeKind.unionTy and name == ast.unionCasesMember 'companion'
+		checkFail(c.modID, off: off, code: diag.errDuplicateDefinition, msg: "'{ast.unionCasesMember}' is built in for every union; name the {ast.declaredNoun(declared)} something else", errs: errs)
+		return true
+	end 'companion'
+	match consumes suppliedMember(kind, name: name) 'supplied'
 		some(member) then refuseSupplied(c, member: member, declared: declared, off: off, errs: errs)
 		none then return false
 	end 'supplied'
 	return true
 end 'refusesSupplied'
 
-// refusesBodyName refuses, at off, a method or a static let that a declaration gives the type t under the name of a member
-// the compiler gives it, or, where ofBodyStatic says it is a static of the type's own body, under the name of one of its
-// cases, and is whether it did.
-function refusesBodyName(c Checker, p ast.Project, ms ast.ModuleState, t ast.TypeID, declared DeclaredMember, ofBodyStatic bool, name String, off diag.U32, mutates errs diag.ErrorList) returns bool
-	if refusesSupplied(c, p: p, ms: ms, t: t, declared: declared, name: name, off: off, errs: errs) then return true
-	if not ofBodyStatic then return false
-	let noun = "static let" if declared == DeclaredMember.staticLet else "static function"
-	return refusesStaticOfCase(c, p: p, ms: ms, t: t, noun: noun, name: name, off: off, errs: errs)
-end 'refusesBodyName'
-
 // refuseSupplied refuses, at off, a declaration of the member that the compiler supplies (E3006).
-function refuseSupplied(c Checker, member SuppliedMember, declared DeclaredMember, off diag.U32, mutates errs diag.ErrorList)
+function refuseSupplied(c Checker, member SuppliedMember, declared ast.DeclaredMember, off diag.U32, mutates errs diag.ErrorList)
 	let enumOnly = match declared 'd'
 		method or
+		staticFunction or
+		typeAlias or
 		staticLet or
 		field or
+		unionCasesType or
+		messageUnion or
 		enumCase gives "every enum"
 		unionCase or
 		message gives "every enum, and a union's cases are also those of its '{ast.unionCasesMember}' enum"
@@ -97,7 +74,7 @@ function refuseSupplied(c Checker, member SuppliedMember, declared DeclaredMembe
 		caseByRawValue or
 		caseList gives enumOnly
 	end 'm'
-	checkFail(c.modID, off: off, code: diag.errDuplicateDefinition, msg: "'{suppliedName(member)}' is built in for {owners}; name the {declaredNoun(declared)} something else", errs: errs)
+	checkFail(c.modID, off: off, code: diag.errDuplicateDefinition, msg: "'{suppliedName(member)}' is built in for {owners}; name the {ast.declaredNoun(declared)} something else", errs: errs)
 end 'refuseSupplied'
 
 function suppliedName(member SuppliedMember) returns String
@@ -894,7 +871,7 @@ function declareSignature(mutates c Checker, p ast.Project, mutates ms ast.Modul
 	let off = offsetOf(c, p: p, ms: ms, node: m.id)
 	if m.name == ast.cloneMethod 'clone'
 		if not requiresBuiltinClone(c, p: p, ms: ms, it: it, m: m) 'other'
-			refuseSupplied(c, member: SuppliedMember.deepCopy, declared: DeclaredMember.method, off: off, errs: errs)
+			refuseSupplied(c, member: SuppliedMember.deepCopy, declared: ast.DeclaredMember.method, off: off, errs: errs)
 			return
 		end 'other'
 		// The built-in clone() of a Copyable type is the method, so the interface asks its conformers to be Copyable.
@@ -1286,7 +1263,7 @@ function declareEnumDecl(mutates c Checker, p ast.Project, mutates ms ast.Module
 	declareCases(c, p: p, ms: ms, conforms: ed.conforms, decl: ed.id, tid: tid, cases: enumRawCases(ed), errs: errs)
 	noteUndeclaredCases(p, ms: ms, tid: tid, cases: enumRawCases(ed))
 	finishDeclMembers(c, p: p, ms: ms, tid: tid, paramsOk: true, methods: ed.methods, mark: mark, declared: declared, errs: errs)
-	giveEnumKeys(c, p: p, ms: ms, ed: ed, tid: tid)
+	giveEnumKeys(c, p: p, ms: ms, ed: ed, tid: tid, errs: errs)
 end 'declareEnumDecl'
 
 function declareUnionDecl(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, ud ast.UnionDecl, tid ast.TypeID, paramsOk bool, mutates declared ast.FuncIDList, mutates errs diag.ErrorList)

@@ -19,6 +19,13 @@ release's version as its heading when the release is cut.
   refused as the unknown directive `#ifos`, `E1009`, as is every other word that runs on past `#if`, `#else` or `#endif`,
   in a branch that the target leaves out too.
   Fix: put a space after the directive: `#if os(Windows)`.
+- A type's members share one namespace. A `static let` and a field or instance method, a case and an instance
+  method, a field and an extension method (static or instance), and a nested typealias and a field, method,
+  static function or static let of the same name conflict (`E3006`). The rule includes extensions in another
+  module and names the compiler reserves for the type. A case cannot take the name of a `hash` or `equals`
+  method the compiler grants to its enum or to a union's companion enum.
+  Fix: rename one member and update its uses. For example, keep the case `Listing.entry`, rename the method
+  to `entryNumber`, and change its calls to `value.entryNumber()` or `Listing.entryNumber(value)`.
 - A closure with neither `returns` nor an expected function type widens a bare number to the unnamed type of its family,
   including inside tuples, arrays and maps. After `let f = function() gives 0.5`, passing `f()` to a parameter of
   type `Ratio` or `f` to one of type `function() returns Ratio` is `E3005`. A result such as `1 if c else 2` also

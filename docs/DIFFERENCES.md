@@ -97,6 +97,10 @@
   cycle of such dependencies is `E2012` (see "Modules" in COMPILER.md), as Go refuses an import cycle, where maxon resolves the names of
   modules that name each other. A program moves what the modules share to a third module that both name. The order in which
   modules settle and the build cache's keys (see "Build cache" in COMPILER.md) rest on the graph having no cycle.
+- **Each type member has its own name.** A field, case, instance method, static function, static let or nested
+  typealias excludes a second member of the same name, of any kind. This includes a case and an instance method,
+  both of which can be called through the type. The body and an extension follow this rule across modules.
+  Independent extensions in different modules remain scoped to the modules that see them.
 - **A name is bound once in a scope.** A second `let` or `var` of a name in the scope that already binds it is `E3006`; a
   new value takes a new name, or an assignment to a `var`, as Go's `:=` refuses a name its scope declares. maxon allows the
   second `let`, which shadows the first, and refuses it only while the first holds a linear value (`E3223`).
