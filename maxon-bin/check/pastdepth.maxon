@@ -83,7 +83,7 @@ end 'publishedPast'
 
 // notedPast is the wait on another party that past, published of place by its module, holds, its cause noted.
 function notedPast(past ast.PastFacts, place ast.FuncID, mutates walk WaitWalk) returns ast.Waiting
-	if past.unseen then walk.why.noteUnseen(place, begun: past.start, lies: ast.CallDepth.pastUnnamed)
+	if past.unseen then walk.why.noteUnseen(place, lies: ast.CallDepth.pastUnnamed)
 	if not past.unseen then walk.why.noteAt(ast.PartyCause.otherModule, place: place, lies: ast.CallDepth.pastUnnamed)
 	return ast.Waiting.waitsOnParty
 end 'notedPast'
@@ -117,7 +117,7 @@ end 'waitsPast'
 // bounds of its type parameters. That it waits at all is no fact apart (ast.CallFacts.waiting).
 function publishPastWaits(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, functions ast.FuncIDList, mutates graph LeftGraph, mutates walk WaitWalk)
 	let leavers = leaversIn(c, p: p, ms: ms, functions: functions, graph: graph, walk: walk)
-	settlePast(c, p: p, ms: ms, graph: graph, walk: walk)
+	settleLeft(c, p: p, ms: ms, graph: graph, walk: walk)
 	for f in leavers 'published'
 		let place = nodeOfFunction(c, p: p, ms: ms, fn: f, graph: graph, walk: walk)
 		if table.itemAt(graph.nodes, at: place).waiting != ast.Waiting.waitsNever and c.typing.facts.waiting.getOr(f as Count, fallback: ast.Waiting.waitsNever) == ast.Waiting.waitsNever then c.typing.facts.waiting.insert(f as Count, value: ast.Waiting.waitsParked)
@@ -127,7 +127,7 @@ function publishPastWaits(mutates c Checker, p ast.Project, mutates ms ast.Modul
 			if why.isSome() then c.pastCauses.insert(f as Count, value: why.unwrap())
 		end 'waits'
 		ordersBounds(c, p: p, ms: ms, g: place, graph: graph, walk: walk)
-		c.typing.facts.past.insert(f as Count, value: factsPast(c, p: p, ms: ms, g: place, graph: graph, walk: walk))
+		c.typing.facts.past.insert(f as Count, value: table.itemAt(graph.nodes, at: place).facts())
 	end 'published'
 	for code in c.storedCode.clone() 'stored'
 		var slot as Count
@@ -136,26 +136,15 @@ function publishPastWaits(mutates c Checker, p ast.Project, mutates ms ast.Modul
 		if table.itemAt(graph.nodes, at: place).waiting != ast.Waiting.waitsNever and not c.typing.facts.storedWaiting.has(code.node as Count) then c.typing.facts.storedWaiting.insert(code.node as Count, value: ast.Waiting.waitsParked)
 		if not table.itemAt(graph.nodes, at: place).isPast() then continue 'stored'
 		ordersBounds(c, p: p, ms: ms, g: place, graph: graph, walk: walk)
-		c.typing.facts.storedPast.insert(code.node as Count, value: factsPast(c, p: p, ms: ms, g: place, graph: graph, walk: walk))
+		c.typing.facts.storedPast.insert(code.node as Count, value: table.itemAt(graph.nodes, at: place).facts())
 	end 'stored'
 end 'publishPastWaits'
-
-// factsPast are what a publication of waits keeps of what the node g finds only past a call it leaves (LeftNode.facts), with the start of the
-// chain of types of the first call the check cannot see that lies there.
-function factsPast(c Checker, p ast.Project, mutates ms ast.ModuleState, g Count, mutates graph LeftGraph, mutates walk WaitWalk) returns ast.PastFacts
-	var facts = table.itemAt(graph.nodes, at: g).facts()
-	if facts.unseen 'unseen'
-		graph.firsts.unseen = true
-		facts.start = firstOfNode(c, p: p, ms: ms, g: g, graph: graph, walk: walk).why.start.clone()
-	end 'unseen'
-	return facts
-end 'factsPast'
 
 // publishPastSends keeps in the module's typing the kinds with no policy that each function and each stored code which left a call sends only
 // past those, and for the held roots the sends of each function.
 function publishPastSends(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, functions ast.FuncIDList, mutates graph LeftGraph, mutates walk WaitWalk)
 	let leavers = leaversIn(c, p: p, ms: ms, functions: functions, graph: graph, walk: walk)
-	settlePast(c, p: p, ms: ms, graph: graph, walk: walk)
+	settleLeft(c, p: p, ms: ms, graph: graph, walk: walk)
 	for f in leavers 'functions'
 		let place = nodeOfFunction(c, p: p, ms: ms, fn: f, graph: graph, walk: walk)
 		let sends = sortedSends(p, ms: ms, sends: table.itemAt(graph.nodes, at: place).pastSends())
@@ -175,7 +164,7 @@ end 'publishPastSends'
 // reaches past those, where it reaches none short of them. A caller is refused for it as for any other, so it is no fact apart.
 function publishPastEntries(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, functions ast.FuncIDList, mutates graph LeftGraph, mutates walk WaitWalk)
 	_ = leaversIn(c, p: p, ms: ms, functions: functions, graph: graph, walk: walk)
-	settlePast(c, p: p, ms: ms, graph: graph, walk: walk)
+	settleLeft(c, p: p, ms: ms, graph: graph, walk: walk)
 	for g in 0 upto graph.nodes.count() 'nodes'
 		let root = table.itemAt(graph.nodes, at: g).root.clone()
 		if entryFound(c, root: root).isSome() then continue 'nodes'

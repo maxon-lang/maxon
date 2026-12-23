@@ -19,6 +19,10 @@ end 'causeClauses'
 // it, which stands before the rest of the message and holds no comma.
 let sendClauseStart = ", in a send "
 
+// splitSeedDeadlineMs is fuzzSeedDeadlineMs for a seed of the splits lane, which takes a second or two. A check that follows a chain of
+// types without an end takes half a gigabyte each second, so it must end long before the machine is out of memory.
+let splitSeedDeadlineMs = 15000 as Count
+
 // splitAimedCodes are the rules that a split program is written to reach.
 function splitAimedCodes() returns ast.StringList
 	var codes = ast.StringList.create(0)
@@ -29,6 +33,7 @@ function splitAimedCodes() returns ast.StringList
 	codes.push(diag.errConformance)
 	codes.push(diag.errLinearParamLent)
 	codes.push(diag.errTargetUnsupported)
+	codes.push(diag.errChainTooLong)
 	return codes
 end 'splitAimedCodes'
 
@@ -74,13 +79,13 @@ function withoutCause(message String) returns String
 	return text
 end 'withoutCause'
 
-// declaredName is the name without the module that qualifies it, where one of modules does.
+// declaredName is the name without the modules that qualify it and what stands in it, those of modules.
 function declaredName(name String, modules fuzz.StringList) returns String
+	var declared = name.clone()
 	for module in modules 'modules'
-		let prefix = "{module}."
-		if name.startsWith(prefix) then return name.sliceBytes(prefix.byteLength(), endPos: name.byteLength()).clone()
+		declared = declared.replace("{module}.", with: "")
 	end 'modules'
-	return name.clone()
+	return declared
 end 'declaredName'
 
 // subjectNames are the names that the message quotes, but those of the cause.
@@ -190,6 +195,9 @@ function splitFault(verdicts FormVerdicts, expects fuzz.SplitExpects = fuzz.Spli
 		end 'each'
 		return Option.some(SplitFault.make("the verdicts differ with the split:{said}\n  {first.form}: {first.text}\n  {verdict.form}: {verdict.text}", at: at as Count))
 	end 'forms'
+	for code in expects.includes 'includes'
+		if not first.codes.contains(code) then return Option.some(SplitFault.make("every form is {first.written()}, where the program is written to be refused with {code}: {first.text}", at: 0))
+	end 'includes'
 	match expects.codes 'expected'
 		some(codes) then return expectedFault(first, codes: codes)
 		none then break
@@ -213,8 +221,8 @@ let layerRoot = "<layer>"
 let layerTarget = "wasm32-wasi"
 
 // layeredCheck is splitCheck of a form with a library of its own, for a target whose runtime lacks entries that it reaches.
-function layeredCheck(options FuzzOptions, form fuzz.SplitForm) returns diag.ErrorList
-	var check = options.base.checking()
+function layeredCheck(form fuzz.SplitForm, options Options) returns diag.ErrorList
+	var check = options.clone()
 	check.home = ast.Home.none()
 	check.target = targetOrPanic(layerTarget)
 	var p = projectFor(check)
@@ -228,15 +236,24 @@ function layeredCheck(options FuzzOptions, form fuzz.SplitForm) returns diag.Err
 	return laneErrors(p, memory: memory, first: 0, options: check, errs: errs)
 end 'layeredCheck'
 
-// splitCheck is the errors of the check of one form, compiled as a user's project is on the library the run shares.
-function splitCheck(options FuzzOptions, form fuzz.SplitForm, libraries FixLibraries) returns diag.ErrorList
-	if form.expects.layer != "" then return layeredCheck(options, form: form)
-	return checkedOnLibrary(options, program: form.program, libraries: libraries)
+// splitCheck is the errors of the check of one form, compiled as a user's project is on the library the run shares. reverses has the modules
+// checked and the functions of each settled in another order, which no verdict may show.
+function splitCheck(options FuzzOptions, form fuzz.SplitForm, reverses bool, libraries FixLibraries) returns diag.ErrorList
+	if form.expects.layer != "" then return layeredCheck(form, options: laneChecking(options, reverses: reverses))
+	return checkedOnLibrary(options, program: form.program, libraries: libraries, reverses: reverses)
 end 'splitCheck'
 
+// laneChecking are the options that a lane checks a program with, reversed as splitCheck says.
+function laneChecking(options FuzzOptions, reverses bool) returns Options
+	var check = options.base.checking()
+	check.reversesModules = reverses
+	check.reversesSettling = reverses
+	return check
+end 'laneChecking'
+
 // checkedOnLibrary is the errors of the check of a program, compiled as a user's project is on the library the run shares, sorted.
-function checkedOnLibrary(options FuzzOptions, program fuzz.GeneratedProgram, libraries FixLibraries) returns diag.ErrorList
-	let check = options.base.checking()
+function checkedOnLibrary(options FuzzOptions, program fuzz.GeneratedProgram, libraries FixLibraries, reverses bool = false) returns diag.ErrorList
+	let check = laneChecking(options, reverses: reverses)
 	var p = sharedProject(libraries, options: check)
 	var errs = diag.ErrorList.create(0)
 	let first = p.moduleCount()
@@ -252,8 +269,8 @@ function laneErrors(mutates p ast.Project, memory project.SourceFiles, first Cou
 	return found
 end 'laneErrors'
 
-function splitVerdict(options FuzzOptions, form fuzz.SplitForm, libraries FixLibraries) returns FormVerdict
-	return FormVerdict.of(form, errs: splitCheck(options, form: form, libraries: libraries))
+function splitVerdict(options FuzzOptions, form fuzz.SplitForm, reverses bool, libraries FixLibraries) returns FormVerdict
+	return FormVerdict.of(form, errs: splitCheck(options, form: form, reverses: reverses, libraries: libraries))
 end 'splitVerdict'
 
 // splitSeedForms are the forms of a seed that a split program's are recorded as, in the generator's order.
@@ -323,7 +340,7 @@ function judgeSplits(options FuzzOptions, seed Count, library String, libraries 
 	var verdicts = FormVerdicts.filled(forms.count(), value: FormVerdict.holding("", refusals: ast.StringList.create(0), codes: ast.StringList.create(0), syntax: false, text: ""))
 	// Each form is checked on a lane of its own, as fix checks programs beside each other: a gate's run is a few seeds.
 	parallel (i, verdict) in verdicts.enumerated() 'forms'
-		verdict = splitVerdict(options, form: try forms.get(i) otherwise panic("fuzz: no form {i}"), libraries: libraries)
+		verdict = splitVerdict(options, form: try forms.get(i) otherwise panic("fuzz: no form {i}"), reverses: i mod 2 == 1, libraries: libraries)
 	end 'forms'
 	let first = try verdicts.get(0) otherwise panic("fuzz: a program of no form")
 	for code in first.codes 'codes'
@@ -331,7 +348,11 @@ function judgeSplits(options FuzzOptions, seed Count, library String, libraries 
 	end 'codes'
 	let expects = (try forms.get(0) otherwise panic("fuzz: a program of no form")).expects.clone()
 	var fault = splitFault(verdicts, expects: expects)
-	if not fault.isSome() and expects.runs then fault = ranFormsFault(options, forms: forms)
+	if not fault.isSome() and expects.runs > 0 'runs'
+		var ran = forms.clone()
+		ran.truncate(expects.runs)
+		fault = ranFormsFault(options, forms: ran)
+	end 'runs'
 	if fault.isSome() 'failed'
 		let why = fault.clone().unwrap()
 		recordSplitFault(options.record, at: why.at)

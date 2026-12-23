@@ -2267,7 +2267,7 @@ both make the same executable and the same diagnostics, whatever the number of w
 command, a build writes the same executable and debug information, and reports the same diagnostics, under every worker count
 (`MAXON_MAX_PROCS`), every hash seed and tier of the compiler's own process, every place the compiler is installed, every working
 directory and every spelling of the program's path (the debug information records the program's root resolved, and the
-diagnostics name it as the command spelled it), and `--reverse-modules`. `MAXON_SOURCE_ORDER=reversed` reorders the emission on
+diagnostics name it as the command spelled it), `--reverse-modules` and `--reverse-settle`. `MAXON_SOURCE_ORDER=reversed` reorders the emission on
 purpose and keeps the diagnostics: which of two declarations of one name is blamed is decided by their places in the source, the
 module's files by path and then the offset, never by the order they were read in. The build cache's entries are the same under
 every seed and worker count but for the stamp of the library's names index, the time the compile that wrote it began. A compile's
@@ -3012,7 +3012,7 @@ module the build did not parse that gives it a word the program names compiles a
 working directory finds the files the earlier one read. Every field of the driver's `Options` has an `option` row in
 `maxon-bin/driver/cache.tsv` that says whether it is a key input, a link input, changes neither the output nor which files the
 build reads, or changes nothing of the output while it asks for what only the compile produces, a report, a file or a check (`observe`: `--emit-ir`, `--emit-ir-function=`,
-`--explain-inline`, `--timings`, `--metrics=`, `--trace=`, `--verify-cache`, `--verify-reads`, `--reverse-modules`), or changes the
+`--explain-inline`, `--timings`, `--metrics=`, `--trace=`, `--verify-cache`, `--verify-reads`, `--reverse-modules`, `--reverse-settle`), or changes the
 program, as only a test asks, while no key holds it (`uncached`: the defect a test of `--sanitize` plants, and the `let` fields that a test
 of the interpreter has the checker miss), and `tools/gen/cache` fails on
 a field with none. A `key` row also says its scope, which compiles are made with the option: `runtime`, the runtime's own compile
@@ -6728,30 +6728,42 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   through a bound of a type parameter, or does pure work; the pure and awaiting leaves are those of `waits.txt`. In place of a chain, a
   root may call a fork: a function that makes two calls, each nested too deep on its own, whose arms send, wait or call through one of two
   bounds each its own way, some past one more such call and some after a call of the fork again, so that what the refusal
-  names must not hang on the split or on the order of the declarations either. A root is a concrete
+  names must not hang on the split or on the order of the declarations either. The seeds take turns at what their program is about (`stratumOf`):
+  of sixteen in a row four are of such chains alone, and five have one such root and a chain of types that calls
+  through bounds alone make (`SplitGrowth`), which ends short of the 512 types that the check follows or past them. Its types lie in levels,
+  most of which make two types of the next: they double at each level, or are one more. After the last level it ends, starts again, starts
+  a second such chain that starts it again, or goes on without an end; or the method that all the types share starts it again. A type may have
+  two methods that the chain calls, one of which hands on a function value. The functions that start it, by a call or by a value put in an interface, may send or wait before they do, and
+  so may the last level. One without an end must be refused with `E3930`. Such a chain that the check never came to the end of would take the memory of the machine, so a seed of this lane
+  fails after 15 s. An entry that the target lacks (`E3104`) lies behind no such chain here: a program of the user is refused where its text names
+  one, and only a call of a library module can reach one through a chain (`maxon-bin/driver/pastlimit.maxtest` holds those). A root is a concrete
   function, a method that meets a requirement of an interface that requires service (of a generic type or not), or a message of a service
   (generic or not), and it is run, made and never run, never made, or calls its chain in code that always returns before it. Each program
   is written in six forms: one module in two declaration orders, and four placements of its declarations into up to four modules that form
   no cycle. Two methods that meet a requirement may reach one send, and a leaf may send two kinds that name no policy. Every form is compiled
-  as a user's project is, on the library checked once, and checked. A form's verdict is its errors, however many of each, each by its code,
+  as a user's project is, on the library checked once, and checked, every other one under `--reverse-modules` and `--reverse-settle`. A form's verdict is its errors, however many of each, each by its code,
   the function, method or type it stands in and the names its message quotes, without the clause that says how the cause was found. Every
-  form must have one verdict. A form refused with a code the generator never aims at (it aims at `E3221`, `E3210`, `E3957` and `E3906`, and
+  form must have one verdict. A form refused with a code the generator never aims at (it aims at `E3221`, `E3210`, `E3957`, `E3906` and `E3930`, and
   in the programs below at `E3016`, `E3966` and `E3104`) fails the run, as does a depth refusal under `E2015`. The clause of `E3957` that names
   the function which makes the send is held apart: it must be there where the root does not send itself, and name a declaration from which
   the program comes to a send of that kind, as the generator knows, since each module names the last one on the way that it sees.
 
-  Four seeds in ten write another program (`maxon-bin/fuzz/conformances.maxon`), about what a type implements and which module sees it:
+  Seven seeds of sixteen write another program (`maxon-bin/fuzz/conformances.maxon`), about what a type implements and which module sees it:
   a value of a library's generic type at a type of the program that meets the library's bounds by an extension which the library does not
   see, passed, nested, boxed, called through a bound or walked by a `for`, in a body or in a parameter's default, reached by a held root or
   not, where the generic type implements the interface in one way or in two, each under a condition or none, that the conformance is given
   or lacks (`E3016`); a service that generic code starts, whose message has a `where` of its own that only the caller sees met (`E3966`); a
   conformance to an interface that requires service whose method another module published (`E3957`); and a call that comes to an entry of
   the runtime in a library of the program's own, through a bound or past a call nested too deep, which is checked for `wasm32-wasi`, whose
-  runtime lacks the entry (`E3104`). The generator knows what each of these comes to, and every form must come to it. An accepted one runs
-  under the interpreter in every form, to one output and with no rule broken, but those of the last kind, whose library is a stub. A failure prints every form's verdict, the one-module
+  runtime lacks the entry (`E3104`). Two of the seven are of a type that two modules or more extend with one interface, each by a method of its own
+  that waits, sends or does neither (`maxon-bin/fuzz/givers.maxon`): the chain that a held method starts comes to that type in another type, in a part of one
+  or bare, past modules that see one of the extensions, another or none, and the method of the module that wrote it runs. No module may see two, so
+  every form of such a program keeps each declaration in its module, and draws the names of the modules and the order of the
+  declarations. The generator knows what each of these comes to, and every form must come to it. An accepted one runs
+  under the interpreter in every form, or of the last kind in one, to one output and with no rule broken, but those with a library of their own, which is a stub. A failure prints every form's verdict, the one-module
   form and the first form that differs from it, which are what `--keep` holds, and `--seed=N --count=1` replays it; `--dump` prints every form. A worker records all six forms before it checks any, so one that dies or hangs on them leaves them all. The run's summary counts the
-  programs by each code of their one-module verdict. The gate runs 11 seeds (`fuzz --splits --seed=3417 --count=11`),
-  about 2 s, which hold a program of each kind whose verdict a split can change; the nightly fuzz runs the lane over its whole range of seeds.
+  programs by each code of their one-module verdict. The gate runs 8 seeds (`fuzz --splits --seed=398433 --count=8`),
+  about 2 s, which hold some of these kinds; the nightly fuzz runs the lane over its whole range of seeds.
 - **`fuzz --brands`** writes programs over the brands of values (docs/SUBSET.md, "Brands of generic instances"; `maxon-bin/fuzz/brands.maxon`,
   over the library `maxon-bin/fuzz/brands.txt`, judged by `maxon-bin/driver/fuzzbrands.maxon`): four to eight cases, each a function whose
   value starts with one of two brands and goes through one to four doors, each written for a brand. The values are of two typealiases of an

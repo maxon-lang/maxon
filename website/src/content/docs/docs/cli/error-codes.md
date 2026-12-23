@@ -1441,6 +1441,10 @@ A source file lies in a directory of the standard library that holds modules bel
 
 A binding of a 'match consumes' is written 'mutates'. The match takes its subject apart, so each payload an arm binds is already owned by the arm: write the name alone, and bind it to a 'var' to change it, or match without 'consumes' to change the payload where it lies.
 
+### E3930 — `chainTooLong`
+
+A call, or a value put in an interface, starts a chain of types that calls through the bounds of type parameters make, each by an associated type or an extension of an interface, with more than 512 types in it. The check of what a function may wait for and send follows such a chain to its end, and most of these have none: `extension Rep implements Holder with (Rep with (Wrap with T))` gives each `Rep` a bigger one. The error stands at the call whose type arguments start the chain, or at the value whose methods do once it is in an interface, whether or not anything runs it. End the chain at a type whose method makes no such call, or declare the method in one of its types in place of the extension's: a call that such a method makes itself starts a chain of its own.
+
 ### E3940 — `rawValueNotLiteral`
 
 A raw value, or the literal that names a case, is a string with an interpolated value, which a case cannot hold.

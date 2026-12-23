@@ -128,7 +128,7 @@ function reachBox(c Checker, p ast.Project, mutates ms ast.ModuleState, src ast.
 		let requirements = ast.requirementsOf(ms.types, reads: p.types, iface: box.iface)
 		for i in 0 upto requirements.count() 'requirements'
 			let bound = ast.BoundCall.make(box.held, requirement: requirements.get(i).sig, role: ast.BoundRole.boxed)
-			_ = boxedAt(c, p: p, ms: ms, t: box.held, bound: bound, place: place, at: at, walk: walk)
+			_ = boxedAt(c, p: p, ms: ms, on: MetType.written(box.held), bound: bound, place: place, at: at, walk: walk)
 			if walk.stops() then return ast.Waiting.waitsNever
 		end 'requirements'
 	end 'boxes'
@@ -218,14 +218,14 @@ function verifyTargetReach(mutates c Checker, p ast.Project, mutates ms ast.Modu
 		var slot as Count
 		if not c.waits.find(f as Count, slot: slot) then continue 'functions'
 		let fact = c.waits.valueAt(slot).clone()
-		refuseCrossings(c, p: p, ms: ms, fact: fact, place: f, generics: genericsOf(p, ms: ms, f: f), walk: walk, past: past, refused: refused, errs: errs)
+		refuseCrossings(c, p: p, ms: ms, fact: fact, root: JudgedRoot.function(f), generics: genericsOf(p, ms: ms, f: f), walk: walk, past: past, refused: refused, errs: errs)
 	end 'functions'
 	let stored = c.storedCode.clone()
 	for code in stored 'stored'
 		var slot as Count
 		if not c.storedWaits.find(code.node as Count, slot: slot) then continue 'stored'
 		let fact = c.storedWaits.valueAt(slot).clone()
-		refuseCrossings(c, p: p, ms: ms, fact: fact, place: ast.noFunc, generics: code.params.clone(), walk: walk, past: past, refused: refused, errs: errs)
+		refuseCrossings(c, p: p, ms: ms, fact: fact, root: JudgedRoot.stored(code.clone()), generics: code.params.clone(), walk: walk, past: past, refused: refused, errs: errs)
 	end 'stored'
 	giveWalk(c, walk: walk)
 	refuseServices(c, p: p, ms: ms, refused: refused, errs: errs)
@@ -241,15 +241,16 @@ function refuseServices(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 end 'refuseServices'
 
 // refuseCrossings refuses each edge of fact, in source order, that lowers to an entry the target lacks, its type parameters
-// generics, place being the function it is of, none for stored code.
-function refuseCrossings(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, fact WaitFact, place ast.FuncID, generics ast.TypeIDList, mutates walk WaitWalk, mutates past LeftGraph, mutates refused BoolIntMap, mutates errs diag.ErrorList)
+// generics, of the text of root.
+function refuseCrossings(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, fact WaitFact, root JudgedRoot, generics ast.TypeIDList, mutates walk WaitWalk, mutates past LeftGraph, mutates refused BoolIntMap, mutates errs diag.ErrorList)
+	let place = ChainPlace.of(root)
 	for edge in fact.calls 'edges'
 		match edge 'edge'
 			entry(symbol, at, construct) then refuseEntry(c, p: p, ms: ms, at: at, construct: construct, symbol: symbol, refused: refused, errs: errs)
-			call(callee, args, at) then refuseCall(c, p: p, ms: ms, callee: callee, args: args, at: at, generics: generics, walk: walk, past: past, refused: refused, errs: errs)
-			named(callee, at) then refuseCall(c, p: p, ms: ms, callee: callee, args: ast.TypeIDList.create(0), at: at, generics: generics, walk: walk, past: past, refused: refused, errs: errs)
-			stored(code, at) then refuseStored(c, p: p, ms: ms, code: code, at: at, generics: generics, walk: walk, past: past, refused: refused, errs: errs)
-			boxed(src, iface, at) then refuseBox(c, p: p, ms: ms, src: src, iface: iface, place: place, at: at, generics: generics, walk: walk, past: past, refused: refused, errs: errs)
+			call(callee, args, at) then refuseCall(c, p: p, ms: ms, callee: callee, args: args, at: at, generics: generics, place: place, walk: walk, past: past, refused: refused, errs: errs)
+			named(callee, at) then refuseCall(c, p: p, ms: ms, callee: callee, args: ast.TypeIDList.create(0), at: at, generics: generics, place: place, walk: walk, past: past, refused: refused, errs: errs)
+			stored(code, at) then refuseStored(c, p: p, ms: ms, code: code, at: at, generics: generics, place: place, walk: walk, past: past, refused: refused, errs: errs)
+			boxed(src, iface, at) then refuseBox(c, p: p, ms: ms, src: src, iface: iface, holder: placeOf(root), at: at, generics: generics, chain: place, walk: walk, past: past, refused: refused, errs: errs)
 		end 'edge'
 	end 'edges'
 end 'refuseCrossings'
@@ -260,10 +261,11 @@ end 'refuseCrossings'
 // reaches of its own it is refused for where it does, and no generic body holds what its type arguments bring. The walk reads what was
 // published of a function of the module as of one of another, so that a call is refused alike however the program is split into
 // modules.
-function refuseCall(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, callee ast.FuncID, args ast.TypeIDList, at ast.NodeID, generics ast.TypeIDList, mutates walk WaitWalk, mutates past LeftGraph, mutates refused BoolIntMap, mutates errs diag.ErrorList)
+function refuseCall(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, callee ast.FuncID, args ast.TypeIDList, at ast.NodeID, generics ast.TypeIDList, place ChainPlace, mutates walk WaitWalk, mutates past LeftGraph, mutates refused BoolIntMap, mutates errs diag.ErrorList)
 	let library = crossesIntoLibrary(c, p: p, ms: ms, callee: callee)
 	if not library and (args.count() == 0 or ast.funcEntry(ms.funcs, funcReads: p.funcs, f: callee).module == diag.stdlibID) then return
 	walk.begin(generics)
+	walk.chain = place.clone()
 	walk.witnessOnly = not library
 	_ = reach(c, p: p, ms: ms, fn: callee, args: args, at: at, walk: walk)
 	refuseMet(c, p: p, ms: ms, at: at, construct: Construct.call, walk: walk, past: past, refused: refused, errs: errs)
@@ -272,18 +274,20 @@ end 'refuseCall'
 // refuseBox refuses the node at, which puts a value of the type src in a value of the interface iface, where the witness of the
 // one for the other holds a method of the library that reaches an entry the target lacks: the interface value is called wherever
 // it goes, and each method of the witness is in the program.
-function refuseBox(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, src ast.TypeID, iface ast.TypeID, place ast.FuncID, at ast.NodeID, generics ast.TypeIDList, mutates walk WaitWalk, mutates past LeftGraph, mutates refused BoolIntMap, mutates errs diag.ErrorList)
+function refuseBox(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, src ast.TypeID, iface ast.TypeID, holder ast.FuncID, at ast.NodeID, generics ast.TypeIDList, chain ChainPlace, mutates walk WaitWalk, mutates past LeftGraph, mutates refused BoolIntMap, mutates errs diag.ErrorList)
 	walk.begin(generics)
+	walk.chain = chain.clone()
 	walk.witnessOnly = true
-	_ = reachBox(c, p: p, ms: ms, src: src, iface: iface, at: at, place: place, walk: walk)
+	_ = reachBox(c, p: p, ms: ms, src: src, iface: iface, at: at, place: holder, walk: walk)
 	refuseMet(c, p: p, ms: ms, at: at, construct: Construct.boxed, walk: walk, past: past, refused: refused, errs: errs)
 end 'refuseBox'
 
 // refuseStored is refuseCall for the node at where it runs stored code (a parameter's default, a constant).
-function refuseStored(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, code ast.StoredCode, at ast.NodeID, generics ast.TypeIDList, mutates walk WaitWalk, mutates past LeftGraph, mutates refused BoolIntMap, mutates errs diag.ErrorList)
+function refuseStored(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, code ast.StoredCode, at ast.NodeID, generics ast.TypeIDList, place ChainPlace, mutates walk WaitWalk, mutates past LeftGraph, mutates refused BoolIntMap, mutates errs diag.ErrorList)
 	let library = isLibraryOf(c, p: p, module: code.module)
 	if not library and (code.args.count() == 0 or code.module == diag.stdlibID) then return
 	walk.begin(generics)
+	walk.chain = place.clone()
 	walk.witnessOnly = not library
 	_ = followStored(c, p: p, ms: ms, code: code, args: code.args, at: at, walk: walk)
 	refuseMet(c, p: p, ms: ms, at: at, construct: Construct.call, walk: walk, past: past, refused: refused, errs: errs)

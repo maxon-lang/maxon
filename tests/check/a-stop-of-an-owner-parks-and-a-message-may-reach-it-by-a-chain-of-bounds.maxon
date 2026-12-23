@@ -1,0 +1,103 @@
+// A stop of an owner parks the task that calls it and waits on no other party, so a message may reach one: by itself, through a helper that
+// a task calls too, and by a chain of calls through bounds.
+typealias Tag = int(0 to 1000)
+
+service Child drains
+	static function create() returns Self
+		return Self{}
+	end 'create'
+end 'Child'
+
+function stops() returns Tag
+	let child = spawn Child.create()
+	child.stop()
+	return 1
+end 'stops'
+
+function shoots() returns Tag
+	_ = spawn Child.create()
+	return 1
+end 'shoots'
+
+function passesOn(n Tag) returns Tag
+	return try n + stops() + shoots() otherwise 0
+end 'passesOn'
+
+function calm(n Tag) returns Tag
+	return n
+end 'calm'
+
+interface Tap
+	function tap() returns Tag
+end 'Tap'
+
+interface Holder uses Element where Element implements Tap and Droppable
+	function current() returns Element
+end 'Holder'
+
+extension Holder
+	export function tap() returns Tag
+		return self.current().tap()
+	end 'tap'
+end 'Holder'
+
+type Last
+	var n as Tag
+
+	static function make(n Tag) returns Self
+		return Self{n: n}
+	end 'make'
+end 'Last'
+
+extension Last implements Tap
+	export function tap() returns Tag
+		return stops()
+	end 'tap'
+end 'Last'
+
+type Rep uses T
+	var n as Tag
+
+	static function make(n Tag) returns Self
+		return Self{n: n}
+	end 'make'
+end 'Rep'
+
+extension Rep implements Holder with Last
+	export function current() returns Last
+		return Last.make(self.n)
+	end 'current'
+end 'Rep'
+
+extension Rep implements Tap
+end 'Rep'
+
+function taps(consumes x T) uses T returns Tag where T implements Tap, T implements Droppable
+	return x.tap()
+end 'taps'
+
+function chained() returns Tag
+	let made = Rep.make(1) as Rep with Tag
+	return taps(made)
+end 'chained'
+
+service Parent discards
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function take(n Tag)
+		print("took {passesOn(n)} {chained()}\n")
+	end 'take' unrun 'dropped'
+		print("dropped {passesOn(n)} {chained()}\n")
+	end 'dropped'
+end 'Parent'
+
+function main() returns ExitCode
+	let parent = spawn Parent.create()
+	try parent.take(1) otherwise ignore
+	parent.stop()
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

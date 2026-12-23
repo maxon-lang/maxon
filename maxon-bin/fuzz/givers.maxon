@@ -1,0 +1,349 @@
+// The programs of the splits lane in which two modules give one type the same interface by methods of their own (conformances.maxon). Which
+// method a call through a bound runs is then a question of which module wrote the type: the one whose text binds it to the bound decides,
+// and what it decided goes with the type through every module after it, inside of another type or bare. No module may name two that
+// give, so such a program has no form of one module: every form keeps each declaration in its module, and draws the names of the modules and
+// the order of the declarations.
+//
+// Every generic type here has one type parameter and is a value of what it holds, so that a type is a row of types from the outside in, and
+// what a call on it comes to is read off that row (giverOutcome).
+
+// plainType is what every value holds at its innermost, whose method neither sends nor waits.
+let plainType = "Plain"
+
+// crateType taps what it holds, and caseType what a crate that holds that does, by a conformance that its own module declares.
+let crateType = "Crate"
+
+let caseType = "Case"
+
+let mostLinks = 4 as Count
+
+let giverPercent = 60 as Count
+
+let sharedHomePercent = 30 as Count
+
+let throughPercent = 40 as Count
+
+// noHome is no module.
+let noHome = u64.max as Count
+
+// GivenPart is one type of a row: its name, and for an Item the module whose text writes it, which gives it its conformance.
+type GivenPart
+	var name as String
+	var home as Count
+
+	static function make(consumes name String, home Count) returns GivenPart
+		return GivenPart{name: name, home: home}
+	end 'make'
+end 'GivenPart'
+
+typealias GivenParts = Array with GivenPart
+
+// GiverLink is a type of the chain, which taps a value of the types element, from the outside in, over what it holds.
+type GiverLink
+	var home as Count
+	var element as GivenParts
+	// needs is whether what it holds must tap, which its declaration asks, and byWhere whether its conformances say so again.
+	var needs as bool
+	var byWhere as bool
+
+	static function at(home Count, byWhere bool) returns GiverLink
+		return GiverLink{home: home, element: GivenParts.create(0), needs: false, byWhere: byWhere}
+	end 'at'
+end 'GiverLink'
+
+typealias GiverLinks = Array with GiverLink
+
+// GiverLeaf is what the method that a module gives Item does.
+enum GiverLeaf
+	calm
+	sends
+	waits
+end 'GiverLeaf'
+
+typealias GiverLeaves = Array with Option with GiverLeaf
+
+// GiverPlan is what the generator drew: the modules, of which leaves says what each gives Item, or that it gives none; the links; and where the
+// function that makes the first of them lies, what it holds, and the generic function that makes it instead, where there is one.
+type GiverPlan
+	var leaves as GiverLeaves
+	var links as GiverLinks
+	var askHome as Count
+	var argument as GivenParts
+	var throughHome as Count
+	var caseHome as Count
+	var baseHome as Count
+
+	// of is a plan whose links hold nothing yet.
+	static function of(consumes leaves GiverLeaves, consumes links GiverLinks, askHome Count, throughHome Count, caseHome Count, baseHome Count) returns GiverPlan
+		return GiverPlan{leaves: leaves, links: links, askHome: askHome, argument: GivenParts.create(0), throughHome: throughHome, caseHome: caseHome, baseHome: baseHome}
+	end 'of'
+
+	function leafOf(home Count) returns Option with GiverLeaf
+		return table.itemAt(leaves, at: home).clone()
+	end 'leafOf'
+
+	function gives(home Count) returns bool
+		return self.leafOf(home).isSome()
+	end 'gives'
+
+	// started is the type that the chain begins on.
+	function started() returns GivenParts
+		var parts = GivenParts from [GivenPart.make(linkName(0), home: noHome)]
+		parts.append(argument.clone())
+		return parts
+	end 'started'
+end 'GiverPlan'
+
+function linkName(at Count) returns String
+	return "Link{at}"
+end 'linkName'
+
+// giverOutcome is what a call of tap on the type that the plan begins on comes to.
+function giverOutcome(plan GiverPlan) returns GiverLeaf
+	var parts = plan.started()
+	while parts.count() > 0 'parts'
+		let part = parts.remove(0)
+		if part.name == itemType then return plan.leafOf(part.home).unwrap()
+		for (i, link) in plan.links.enumerated() 'links'
+			if part.name != linkName(i as Count) then continue 'links'
+			var past = link.element.clone()
+			past.append(parts.clone())
+			parts = past
+		end 'links'
+	end 'parts'
+	return GiverLeaf.calm
+end 'giverOutcome'
+
+// typeOfRow is the type that parts are, over what the innermost of them holds, and valueOfRow a value of it.
+function typeOfRow(parts GivenParts, holds String) returns String
+	var text = holds.clone()
+	for i in 1 to parts.count() 'parts'
+		let part = table.itemAt(parts, at: parts.count() - i)
+		text = "{ref}{part.name} {kwWith} ({text})" if text.contains(" ") else "{ref}{part.name} {kwWith} {text}"
+	end 'parts'
+	return text
+end 'typeOfRow'
+
+function valueOfRow(parts GivenParts, holds String) returns String
+	var text = holds.clone()
+	for i in 1 to parts.count() 'parts'
+		text = "{ref}{table.itemAt(parts, at: parts.count() - i).name}.make({text})"
+	end 'parts'
+	return text
+end 'valueOfRow'
+
+extension ConformanceWriter
+	function drawLeaf(mutates self, isGiver bool) returns Option with GiverLeaf
+		if not isGiver then return Option.none
+		return match rng.pick(4) 'leaf'
+			0 to 1 gives Option.some(GiverLeaf.calm)
+			2 gives Option.some(GiverLeaf.sends)
+			default gives Option.some(GiverLeaf.waits)
+		end 'leaf'
+	end 'drawLeaf'
+
+	// drawGivers draws the modules from the root down, each naming the next, and then what each link holds from the last up.
+	function drawGivers(mutates self) returns GiverPlan
+		var leaves = GiverLeaves.create(0)
+		leaves.push(self.drawLeaf(rng.chance(giverPercent)))
+		var askHome = 0 as Count
+		if rng.chance(50) 'asks'
+			askHome = 1
+			leaves.push(self.drawLeaf(not table.itemAt(leaves, at: 0).isSome() and rng.chance(giverPercent)))
+		end 'asks'
+		var last = askHome
+		var throughHome = noHome
+		if rng.chance(throughPercent) 'through'
+			leaves.push(self.drawLeaf(not table.itemAt(leaves, at: last).isSome() and rng.chance(giverPercent)))
+			last = table.predecessor(leaves.count())
+			throughHome = last
+		end 'through'
+		var links = GiverLinks.create(0)
+		for i in 0 upto rng.atLeast(1, extra: mostLinks) 'links'
+			if i == 0 or not rng.chance(sharedHomePercent) 'module'
+				leaves.push(self.drawLeaf(not table.itemAt(leaves, at: last).isSome() and rng.chance(giverPercent)))
+				last = table.predecessor(leaves.count())
+			end 'module'
+			links.push(GiverLink.at(last, byWhere: rng.chance(50)))
+		end 'links'
+		let caseHome = leaves.count()
+		leaves.push(self.drawLeaf(rng.chance(30)))
+		let baseHome = leaves.count()
+		leaves.push(Option.none)
+		var plan = GiverPlan.of(leaves, links: links, askHome: askHome, throughHome: throughHome, caseHome: caseHome, baseHome: baseHome)
+		let count = plan.links.count()
+		for i in 1 to count 'elements'
+			self.drawElement(plan, at: count - i)
+		end 'elements'
+		if plan.gives(askHome) and rng.chance(70) then plan.argument.push(GivenPart.make(itemType, home: askHome))
+		if rng.chance(30) then plan.argument.insert(0, value: GivenPart.make(crateType, home: noHome))
+		return plan
+	end 'drawGivers'
+
+	// drawElement draws what the link at at taps: the next one, or where it is the last what it holds, inside of what taps what it holds or
+	// bare. A module that gives writes an Item there, whose conformance it decides so.
+	function drawElement(mutates self, mutates plan GiverPlan, at Count)
+		let of = table.itemAt(plan.links, at: at).home
+		let isLast = table.successor(at) == plan.links.count()
+		var element = GivenParts.create(0)
+		if rng.chance(40) then element.push(GivenPart.make(crateType, home: noHome))
+		if rng.chance(40) and not (plan.gives(of) and plan.gives(plan.caseHome)) then element.push(GivenPart.make(caseType, home: noHome))
+		if not isLast then element.push(GivenPart.make(linkName(table.successor(at)), home: noHome))
+		var needs = isLast or element.count() > 1 or table.itemAt(plan.links, at: table.successor(at)).needs
+		if plan.gives(of) and rng.chance(70) 'writes'
+			element.push(GivenPart.make(itemType, home: of))
+			needs = false
+		end 'writes'
+		var link = table.itemAt(plan.links, at: at).clone()
+		link.element = element
+		link.needs = needs
+		table.setItemAt(plan.links, at: at, value: link)
+	end 'drawElement'
+
+	function writeGivers(mutates self, library String)
+		let plan = self.drawGivers()
+		self.keepMain([printed("{ref}ask()"), "{kwLet} keeper = {ref}Keeper.make()", printed("keeper.handle(1)")] as StringList)
+		self.keepKeeper()
+		home = plan.askHome
+		self.keepStart(plan)
+		for (at, link) in plan.links.enumerated() 'links'
+			home = link.home
+			self.keepHolder(linkName(at as Count), needs: link.needs, byWhere: link.byWhere, element: typeOfRow(link.element, holds: "T"), value: valueOfRow(link.element, holds: "{kwSelf}.inner.clone()"))
+		end 'links'
+		home = plan.caseHome
+		let crated = GivenParts from [GivenPart.make(crateType, home: noHome)]
+		self.keepHolder(caseType, needs: true, byWhere: rng.chance(50), element: typeOfRow(crated, holds: "T"), value: valueOfRow(crated, holds: "{kwSelf}.inner.clone()"))
+		for at in 0 upto plan.leaves.count() 'givers'
+			home = at
+			let leaf = plan.leafOf(at)
+			if leaf.isSome() then self.keepGiven(leaf.unwrap())
+		end 'givers'
+		home = plan.baseHome
+		self.keepHolder(crateType, needs: true, byWhere: rng.chance(50), element: "T", value: "{kwSelf}.inner.clone()")
+		self.keepGiverBase()
+		self.keepShared(library)
+		expects = match giverOutcome(plan) 'outcome'
+			calm gives SplitExpects.acceptance()
+			sends gives SplitExpects.refusal(["E3957"] as StringList)
+			waits gives SplitExpects.refusal(["E3210", "E3957"] as StringList)
+		end 'outcome'
+		// The outcome is known, and every form makes the same instances: one says whether the generator is right.
+		if expects.runs > 0 then expects.runs = 1
+	end 'writeGivers'
+
+	// keepStart adds the function that begins the chain, and the generic one that begins it on what that hands it, where there is one.
+	function keepStart(mutates self, plan GiverPlan)
+		let first = GivenParts from [GivenPart.make(linkName(0), home: noHome)]
+		let held = valueOfRow(plan.argument, holds: "{ref}{plainType}.make()")
+		var unit = SplitDecl.named("ask")
+		unit.put("{kwExport} {kwFunction} ask() {kwReturns} {ref}Tag")
+		unit.put("\t{kwReturn} {ref}go({valueOfRow(first, holds: held)})" if plan.throughHome == noHome else "\t{kwReturn} {ref}through({held})")
+		unit.put("{kwEnd} 'ask'")
+		self.keep(unit, label: "ask")
+		if plan.throughHome == noHome then return
+		home = plan.throughHome
+		var needs = "U {kwImplements} Droppable, U {kwImplements} Cloneable"
+		if table.itemAt(plan.links, at: 0).needs then needs = conditions("U", also: "")
+		self.keepGeneric("through", returns_: "{ref}{tagType}", needs: needs, gives: "{ref}go({valueOfRow(first, holds: "x")})")
+	end 'keepStart'
+
+	// keepHolder adds a type that taps a value of the type element, which value makes of what the type holds. needs is whether what it holds
+	// must tap, which its declaration asks, and its conformances again where byWhere.
+	function keepHolder(mutates self, name String, needs bool, byWhere bool, element String, value String)
+		let copies = "T {kwImplements} Droppable, T {kwImplements} Cloneable"
+		let asks = " {kwWhere} {conditions("T", also: "")}" if needs and byWhere else ""
+		var unit = SplitDecl.named(name.clone())
+		unit.put("{kwExport} {kwType} {name} {kwUses} T {kwWhere} {conditions("T", also: "") if needs else copies}")
+		unit.put("\t{kwVar} inner {kwAs} T")
+		unit.put("")
+		unit.put("\t{kwExport} {kwStatic} {kwFunction} make({kwConsumes} inner T) {kwReturns} Self")
+		unit.put("\t\t{kwReturn} Self{openBrace}inner: inner{closeBrace}")
+		unit.put("\t{kwEnd} 'make'")
+		unit.put("{kwEnd} '{name}'")
+		unit.put("")
+		unit.put("{kwExtension} {name} {kwImplements} Cloneable")
+		unit.put("{kwEnd} '{name}'")
+		unit.put("")
+		unit.put("{kwExtension} {name} {kwImplements} {ref}{heldInterface} {kwWith} ({element}){asks}")
+		unit.put("\t{kwExport} {kwFunction} current() {kwReturns} {element}")
+		unit.put("\t\t{kwReturn} {value}")
+		unit.put("\t{kwEnd} 'current'")
+		unit.put("{kwEnd} '{name}'")
+		unit.put("")
+		unit.put("{kwExtension} {name} {kwImplements} {ref}{tapInterface}{asks}")
+		unit.put("{kwEnd} '{name}'")
+		self.keep(unit, label: name)
+	end 'keepHolder'
+
+	// keepGiven adds the extension by which a module gives Item its tap.
+	function keepGiven(mutates self, leaf GiverLeaf)
+		let does = match leaf 'leaf'
+			calm gives "2"
+			sends gives "{ref}{sendingLeaf}(2)"
+			waits gives "{ref}{awaitingLeaf}(2)"
+		end 'leaf'
+		var unit = SplitDecl.new()
+		unit.put("{kwExtension} {ref}{itemType} {kwImplements} {ref}{tapInterface}")
+		unit.put("\t{kwExport} {kwFunction} tap() {kwReturns} {ref}Tag")
+		unit.put("\t\t{kwReturn} {does}")
+		unit.put("\t{kwEnd} 'tap'")
+		unit.put("{kwEnd} '{itemType}'")
+		self.keep(unit, label: "the extensions of {itemType}")
+	end 'keepGiven'
+
+	// keepGiverBase adds what every module names: the type that the modules give a conformance each, the innermost type, the interface whose
+	// extension adds tap, and the function that calls it through a bound.
+	function keepGiverBase(mutates self)
+		var item = SplitDecl.named(itemType.clone())
+		item.put("{kwExport} {kwType} {itemType} {kwUses} T {kwWhere} T {kwImplements} Droppable, T {kwImplements} Cloneable")
+		item.put("\t{kwVar} inner {kwAs} T")
+		item.put("")
+		item.put("\t{kwExport} {kwStatic} {kwFunction} make({kwConsumes} inner T) {kwReturns} Self")
+		item.put("\t\t{kwReturn} Self{openBrace}inner: inner{closeBrace}")
+		item.put("\t{kwEnd} 'make'")
+		item.put("{kwEnd} '{itemType}'")
+		item.put("")
+		item.put("{kwExtension} {itemType} {kwImplements} Cloneable")
+		item.put("{kwEnd} '{itemType}'")
+		self.keep(item, label: itemType)
+		var plain = SplitDecl.named(plainType.clone())
+		plain.put("{kwExport} {kwType} {plainType} {kwImplements} {ref}{tapInterface}, Cloneable")
+		plain.put("\t{kwVar} n {kwAs} {ref}Tag")
+		plain.put("")
+		plain.put("\t{kwExport} {kwStatic} {kwFunction} make() {kwReturns} Self")
+		plain.put("\t\t{kwReturn} Self{openBrace}n: 1{closeBrace}")
+		plain.put("\t{kwEnd} 'make'")
+		plain.put("")
+		plain.put("\t{kwExport} {kwFunction} tap() {kwReturns} {ref}Tag")
+		plain.put("\t\t{kwReturn} {kwSelf}.n")
+		plain.put("\t{kwEnd} 'tap'")
+		plain.put("{kwEnd} '{plainType}'")
+		self.keep(plain, label: plainType)
+		var go = SplitDecl.named("go")
+		go.put("{kwExport} {kwFunction} go(x T) {kwUses} T {kwReturns} {ref}Tag {kwWhere} T {kwImplements} {ref}Tap, T {kwImplements} Droppable")
+		go.put("\t{kwReturn} x.tap()")
+		go.put("{kwEnd} 'go'")
+		self.keep(go, label: "go")
+		self.keepInterfaces()
+	end 'keepGiverBase'
+end 'ConformanceWriter'
+
+// homedForms writes the declarations in each form of the program of the seed, each in the module that homes gives it, of modules that a form
+// names as it draws.
+function homedForms(seed Count, decls SplitDeclList, homes project.CountList, modules Count) returns SplitFormList
+	var rng = Rand.new(try seed + splitPlacementStream otherwise panic("fuzz: a seed past the largest number"))
+	var forms = SplitFormList.create(0)
+	let order = rng.shuffled(decls.count())
+	for form in 0 upto splitPlacements + 2 'forms'
+		var free = moduleNames()
+		var names = [""] as StringList
+		for _ in 1 upto modules 'modules'
+			names.push(try free.remove(rng.pick(free.count())) otherwise panic("fuzz: no module name left"))
+		end 'modules'
+		var drawn = rng.shuffled(decls.count()) if form > 1 else order.clone()
+		if form == 1 then table.reverse(drawn)
+		let name = splitReversedName.clone() if form == 1 else ("as written" if form == 0 else splitPlacementName(form - 1))
+		forms.push(writtenForm(name, decls: decls, order: drawn, placement: SplitPlacement.make(decls, ranks: homes.clone(), modules: names)))
+	end 'forms'
+	return forms
+end 'homedForms'

@@ -104,6 +104,7 @@ function walkRoot(c Checker, p ast.Project, mutates ms ast.ModuleState, root Jud
 	walk.gathers = walk.goal == WalkGoal.verdict and params.count() > 0
 	let place = placeOf(root)
 	walk.root = place
+	walk.chain = ChainPlace.of(root)
 	return runsBody(c, p: p, ms: ms, fact: factOf(c, root: root), params: params, place: place, walk: walk)
 end 'walkRoot'
 
@@ -120,18 +121,18 @@ function judgeAll(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 	for row in 0 upto order.components.rowCount() 'components'
 		var members = table.Places.create(0)
 		order.components.pushRow(row, out: members)
+		if c.reversesSettling then table.reverse(members)
 		var roots = JudgedRoots.create(0)
 		for place in members 'members'
 			let root = table.itemAt(order.roots, at: place)
 			if not walk.judged.has(root) then roots.push(root.clone())
 		end 'members'
-		judgeComponent(c, p: p, ms: ms, roots: roots, inOrder: false, past: past, walk: walk)
+		judgeComponent(c, p: p, ms: ms, roots: roots, past: past, walk: walk)
 	end 'components'
 end 'judgeAll'
 
-// judgeComponent judges roots, a component of the calls of the module, and with them what they leave an open call of. inOrder is whether
-// those are known to be none, or to come in the order that the program fixes (leftorder.maxon).
-function judgeComponent(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, roots JudgedRoots, inOrder bool, mutates past LeftGraph, mutates walk WaitWalk)
+// judgeComponent judges roots, a component of the calls of the module, and with them what they leave an open call of.
+function judgeComponent(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, roots JudgedRoots, mutates past LeftGraph, mutates walk WaitWalk)
 	var graph = LeftGraph.make(walk.goal, isOpen: true)
 	for root in roots 'roots'
 		let waiting = walkRoot(c, p: p, ms: ms, root: root, walk: walk)
@@ -145,13 +146,7 @@ function judgeComponent(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 	end 'roots'
 	if graph.nodes.count() == 0 then return
 	settleLeft(c, p: p, ms: ms, graph: graph, walk: walk)
-	if inOrder or not goesPast(graph, walk: walk) 'settled'
-		judgeTogether(c, p: p, ms: ms, graph: graph, past: past, walk: walk)
-		return
-	end 'settled'
-	for component in rootOrder(p, ms: ms, graph: graph) 'components'
-		judgeComponent(c, p: p, ms: ms, roots: component.roots, inOrder: true, past: past, walk: walk)
-	end 'components'
+	judgeTogether(c, p: p, ms: ms, graph: graph, past: past, walk: walk)
 end 'judgeComponent'
 
 // keepWalked keeps what the walk from root, which may wait for waiting, found, where it left no open call.
@@ -164,7 +159,7 @@ function keepWalked(mutates c Checker, p ast.Project, ms ast.ModuleState, root J
 	end 'other'
 	if walk.left.count() > 0 and not (walk.goal == WalkGoal.verdict and walk.stops()) 'left'
 		let bounds = WalkedBounds.of(walk)
-		past.keepLeft(root, kept: KeptLeft.make(exchange(walk.left, value: LeftCalls.create(0)), bounds: bounds, made: walk.instances.madeAt(walk.instances.epoch)))
+		past.keepLeft(root, kept: KeptLeft.make(exchange(walk.left, value: LeftCalls.create(0)), bounds: bounds))
 		walk.judged.notesLeaving(root)
 	end 'left'
 	walk.judged.notes(root)
@@ -191,7 +186,7 @@ function judgeTogether(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 		if isOver or not table.itemAt(graph.nodes, at: g).leaves then continue 'judged'
 		var calls = table.itemAt(graph.nodes, at: g).left.clone()
 		calls.truncate(table.itemAt(graph.nodes, at: g).begun)
-		past.keepLeft(root, kept: KeptLeft.make(calls, bounds: table.itemAt(graph.nodes, at: g).walkedBounds.clone(), made: walk.instances.madeAt(table.itemAt(graph.nodes, at: g).epoch)))
+		past.keepLeft(root, kept: KeptLeft.make(calls, bounds: table.itemAt(graph.nodes, at: g).walkedBounds.clone()))
 		walk.judged.notesLeaving(root)
 	end 'judged'
 end 'judgeTogether'
@@ -210,11 +205,11 @@ function keepWaits(mutates c Checker, root JudgedRoot, waiting ast.Waiting, why 
 end 'keepWaits'
 
 // keepFound keeps in found the calls bounds that what key names makes through bounds, in causes why it waits on another party, where it
-// does, and in unseen whether that is a call the check cannot see, with the start of its chain.
-function keepFound(mutates found table.IntMap with ast.BoundCallList, mutates causes ast.PartyCauses, mutates unseen ast.UnseenMap, key Count, why ast.PartyWhy, bounds ast.BoundCallList)
+// does, and in unseen whether that is a call the check cannot see.
+function keepFound(mutates found table.IntMap with ast.BoundCallList, mutates causes ast.PartyCauses, mutates unseen ast.FuncFlagMap, key Count, why ast.PartyWhy, bounds ast.BoundCallList)
 	if bounds.count() > 0 then found.insert(key, value: bounds.clone())
 	if why.cause != ast.PartyCause.noCause then causes.insert(key, value: why.clone())
-	if why.cause == ast.PartyCause.callUnseen then unseen.insert(key, value: why.start.clone())
+	if why.cause == ast.PartyCause.callUnseen then unseen.insert(key, value: true)
 end 'keepFound'
 
 // keepSends keeps the sends of kinds with no policy that root makes, one of each kind, and in the typing of the module their kinds.
@@ -277,6 +272,14 @@ function causeFound(c Checker, root JudgedRoot) returns ast.PartyWhy
 	if root.isStored() then return c.storedCauses.getOr(root.key(), fallback: none).clone()
 	return c.typing.partyCauses.getOr(root.key(), fallback: none).clone()
 end 'causeFound'
+
+// publishFound keeps in the module's typing what each of its functions, and each of its stored code, may wait for and sends, once the chains of
+// types that their calls through bounds make are decided (chains.maxon).
+function publishFound(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, functions ast.FuncIDList, order CalleeFirst)
+	decideChains(c, p: p, ms: ms, functions: functions)
+	publishWaits(c, p: p, ms: ms, functions: functions, order: order)
+	publishRest(c, p: p, ms: ms, functions: functions, order: order, goal: WalkGoal.sends)
+end 'publishFound'
 
 // publishWaits keeps in the module's typing what each of its functions, and each of its stored code, may wait for, which the check of a
 // module that calls one, or runs the other, reads.

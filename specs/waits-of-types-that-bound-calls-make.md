@@ -1,7 +1,7 @@
 ---
 feature: waits-of-types-that-bound-calls-make
 status: experimental
-keywords: [generic, interface, extension, associated type, wait, service, E3221]
+keywords: [generic, interface, extension, associated type, wait, service, E3930]
 category: concurrency
 ---
 
@@ -12,17 +12,17 @@ category: concurrency
 A method that an extension of an interface adds may call a method of the interface's associated type. What that type is, the
 conformance says, which may build it of the type's own arguments: where `Rep with T` is a `Holder` of `Rep with (W with T)`, each call
 is on a bigger type than the one before, though no call in the program writes any of them, and they have no end. The check of what a
-message, a factory and a method that meets a requirement of an interface that requires service may wait for follows 512 different types
-that such calls make from one function, and takes a call on one more for a call it cannot see. So such a method is refused, and code that
-no such rule holds is not. The error gives that number and the call through a bound that starts the chain of the types, which is what to
-shorten. What a function sends is looked for along the first 512 types of each chain apart, so that one without an end hides no send
-beside it. The answer and the words are the same in whatever order the declarations stand, and however the program is split into
-modules.
+function may wait for and send follows such a chain of types from the call that starts it, at type arguments that the program writes. A
+chain of at most 512 different types is followed whole. One of more is an error (`E3930`) at the call that starts it, in whatever
+function that stands, and nothing that lies on it is reported. The error gives the function, the number and the call through a bound that
+the chain begins with, which is what to shorten. Each chain is counted apart, once, in the function whose text starts it, so a function
+that calls one with such a chain is not refused for it again, and a chain without an end hides no send beside it. The answer and the words
+are the same in whatever order the declarations stand, and however the program is split into modules.
 
 ## Tests
 
 <!-- test: a-bound-call-that-grows-its-type-is-refused-by-the-start-of-its-chain -->
-`Rep with T` is a `Holder` of `Rep with (W with T)`, so the call that `Holder.tap` makes on what it holds has no last type. `K.route` meets a requirement of an interface that requires service, so it is refused for the chain, which the check does not follow to an end.
+`Rep with T` is a `Holder` of `Rep with (W with T)`, so the call that `Holder.tap` makes on what it holds has no last type. The chain is refused where it starts, at the call in `K.route`.
 
 ```maxon
 export typealias Tag = int(0 to 1000)
@@ -93,7 +93,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3221: specs/waits-of-types-that-bound-calls-make/a-bound-call-that-grows-its-type-is-refused-by-the-start-of-its-chain.maxon:56:13: 'K.route' meets 'Route.route', a requirement of an interface that requires service, so a message may call it, but calls through bounds make a chain of types that goes past the 512 which the check follows from one function, and it cannot see what is called there: shorten the chain, which starts at the call of 'Tap.tap' on 'Rep with L' in 'go' or in what it calls
+error E3930: specs/waits-of-types-that-bound-calls-make/a-bound-call-that-grows-its-type-is-refused-by-the-start-of-its-chain.maxon:60:10: this call in 'K.route' starts a chain of more than 512 types, which the check does not follow: 'go', or what it calls, calls 'Tap.tap' on 'Rep with L', whose method makes such a call on another type, and so on. End the chain at a type whose method makes none, or declare 'tap' in one of its types, whose own call then starts a chain of its own
 ```
 
 <!-- test: a-bound-call-that-grows-its-type-is-refused-by-the-start-of-its-chain-reversed -->
@@ -168,7 +168,7 @@ end 'Tap'
 export typealias Tag = int(0 to 1000)
 ```
 ```maxoncstderr
-error E3221: specs/waits-of-types-that-bound-calls-make/a-bound-call-that-grows-its-type-is-refused-by-the-start-of-its-chain-reversed.maxon:7:13: 'K.route' meets 'Route.route', a requirement of an interface that requires service, so a message may call it, but calls through bounds make a chain of types that goes past the 512 which the check follows from one function, and it cannot see what is called there: shorten the chain, which starts at the call of 'Tap.tap' on 'Rep with L' in 'go' or in what it calls
+error E3930: specs/waits-of-types-that-bound-calls-make/a-bound-call-that-grows-its-type-is-refused-by-the-start-of-its-chain-reversed.maxon:11:10: this call in 'K.route' starts a chain of more than 512 types, which the check does not follow: 'go', or what it calls, calls 'Tap.tap' on 'Rep with L', whose method makes such a call on another type, and so on. End the chain at a type whose method makes none, or declare 'tap' in one of its types, whose own call then starts a chain of its own
 ```
 
 <!-- test: a-bound-call-that-grows-its-type-is-refused-by-the-start-of-its-chain-split -->
@@ -245,11 +245,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3221: specs/waits-of-types-that-bound-calls-make/a-bound-call-that-grows-its-type-is-refused-by-the-start-of-its-chain-split.maxon:58:13: 'K.route' meets 'Route.route', a requirement of an interface that requires service, so a message may call it, but calls through bounds make a chain of types that goes past the 512 which the check follows from one function, and it cannot see what is called there: shorten the chain, which starts at the call of 'Tap.tap' on 'Rep with L' in 'go' or in what it calls
+error E3930: specs/waits-of-types-that-bound-calls-make/a-bound-call-that-grows-its-type-is-refused-by-the-start-of-its-chain-split.maxon:62:14: this call in 'K.route' starts a chain of more than 512 types, which the check does not follow: 'go', or what it calls, calls 'Tap.tap' on 'Rep with L', whose method makes such a call on another type, and so on. End the chain at a type whose method makes none, or declare 'tap' in one of its types, whose own call then starts a chain of its own
 ```
 
 <!-- test: two-types-that-grow-each-other-are-refused-by-the-start-of-their-chain -->
-`A with T` holds a `B` of a bigger type, and `B with T` an `A` of its own. `K.route` meets a requirement of an interface that requires service, so it is refused for the chain, which the check does not follow to an end.
+`A with T` holds a `B` of a bigger type, and `B with T` an `A` of its own. The chain is refused where it starts, at the call in `K.route`.
 
 ```maxon
 export typealias Tag = int(0 to 1000)
@@ -337,7 +337,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3221: specs/waits-of-types-that-bound-calls-make/two-types-that-grow-each-other-are-refused-by-the-start-of-their-chain.maxon:73:13: 'K.route' meets 'Route.route', a requirement of an interface that requires service, so a message may call it, but calls through bounds make a chain of types that goes past the 512 which the check follows from one function, and it cannot see what is called there: shorten the chain, which starts at the call of 'Tap.tap' on 'A with L' in 'go' or in what it calls
+error E3930: specs/waits-of-types-that-bound-calls-make/two-types-that-grow-each-other-are-refused-by-the-start-of-their-chain.maxon:77:10: this call in 'K.route' starts a chain of more than 512 types, which the check does not follow: 'go', or what it calls, calls 'Tap.tap' on 'A with L', whose method makes such a call on another type, and so on. End the chain at a type whose method makes none, or declare 'tap' in one of its types, whose own call then starts a chain of its own
 ```
 
 <!-- test: two-types-that-grow-each-other-are-refused-by-the-start-of-their-chain-reversed -->
@@ -429,7 +429,7 @@ end 'Tap'
 export typealias Tag = int(0 to 1000)
 ```
 ```maxoncstderr
-error E3221: specs/waits-of-types-that-bound-calls-make/two-types-that-grow-each-other-are-refused-by-the-start-of-their-chain-reversed.maxon:7:13: 'K.route' meets 'Route.route', a requirement of an interface that requires service, so a message may call it, but calls through bounds make a chain of types that goes past the 512 which the check follows from one function, and it cannot see what is called there: shorten the chain, which starts at the call of 'Tap.tap' on 'A with L' in 'go' or in what it calls
+error E3930: specs/waits-of-types-that-bound-calls-make/two-types-that-grow-each-other-are-refused-by-the-start-of-their-chain-reversed.maxon:11:10: this call in 'K.route' starts a chain of more than 512 types, which the check does not follow: 'go', or what it calls, calls 'Tap.tap' on 'A with L', whose method makes such a call on another type, and so on. End the chain at a type whose method makes none, or declare 'tap' in one of its types, whose own call then starts a chain of its own
 ```
 
 <!-- test: two-types-that-grow-each-other-are-refused-by-the-start-of-their-chain-split -->
@@ -523,11 +523,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3221: specs/waits-of-types-that-bound-calls-make/two-types-that-grow-each-other-are-refused-by-the-start-of-their-chain-split.maxon:75:13: 'K.route' meets 'Route.route', a requirement of an interface that requires service, so a message may call it, but calls through bounds make a chain of types that goes past the 512 which the check follows from one function, and it cannot see what is called there: shorten the chain, which starts at the call of 'Tap.tap' on 'A with L' in 'go' or in what it calls
+error E3930: specs/waits-of-types-that-bound-calls-make/two-types-that-grow-each-other-are-refused-by-the-start-of-their-chain-split.maxon:79:14: this call in 'K.route' starts a chain of more than 512 types, which the check does not follow: 'go', or what it calls, calls 'Tap.tap' on 'A with L', whose method makes such a call on another type, and so on. End the chain at a type whose method makes none, or declare 'tap' in one of its types, whose own call then starts a chain of its own
 ```
 
 <!-- test: a-type-that-grows-in-two-ways-is-refused-by-the-start-of-its-chain -->
-`Rep with T` holds two that are bigger, each of which holds two, so that the types double at each step. `K.route` meets a requirement of an interface that requires service, so it is refused for the chain, which the check does not follow to an end.
+`Rep with T` holds two that are bigger, each of which holds two, so that the types double at each step. The chain is refused where it starts, at the call in `K.route`.
 
 ```maxon
 export typealias Tag = int(0 to 1000)
@@ -609,7 +609,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3221: specs/waits-of-types-that-bound-calls-make/a-type-that-grows-in-two-ways-is-refused-by-the-start-of-its-chain.maxon:67:13: 'K.route' meets 'Route.route', a requirement of an interface that requires service, so a message may call it, but calls through bounds make a chain of types that goes past the 512 which the check follows from one function, and it cannot see what is called there: shorten the chain, which starts at the call of 'Tap.tap' on 'Rep with L' in 'go' or in what it calls
+error E3930: specs/waits-of-types-that-bound-calls-make/a-type-that-grows-in-two-ways-is-refused-by-the-start-of-its-chain.maxon:71:10: this call in 'K.route' starts a chain of more than 512 types, which the check does not follow: 'go', or what it calls, calls 'Tap.tap' on 'Rep with L', whose method makes such a call on another type, and so on. End the chain at a type whose method makes none, or declare 'tap' in one of its types, whose own call then starts a chain of its own
 ```
 
 <!-- test: a-type-that-grows-in-two-ways-is-refused-by-the-start-of-its-chain-reversed -->
@@ -695,7 +695,7 @@ end 'Tap'
 export typealias Tag = int(0 to 1000)
 ```
 ```maxoncstderr
-error E3221: specs/waits-of-types-that-bound-calls-make/a-type-that-grows-in-two-ways-is-refused-by-the-start-of-its-chain-reversed.maxon:7:13: 'K.route' meets 'Route.route', a requirement of an interface that requires service, so a message may call it, but calls through bounds make a chain of types that goes past the 512 which the check follows from one function, and it cannot see what is called there: shorten the chain, which starts at the call of 'Tap.tap' on 'Rep with L' in 'go' or in what it calls
+error E3930: specs/waits-of-types-that-bound-calls-make/a-type-that-grows-in-two-ways-is-refused-by-the-start-of-its-chain-reversed.maxon:11:10: this call in 'K.route' starts a chain of more than 512 types, which the check does not follow: 'go', or what it calls, calls 'Tap.tap' on 'Rep with L', whose method makes such a call on another type, and so on. End the chain at a type whose method makes none, or declare 'tap' in one of its types, whose own call then starts a chain of its own
 ```
 
 <!-- test: a-type-that-grows-in-two-ways-is-refused-by-the-start-of-its-chain-split -->
@@ -783,11 +783,11 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3221: specs/waits-of-types-that-bound-calls-make/a-type-that-grows-in-two-ways-is-refused-by-the-start-of-its-chain-split.maxon:69:13: 'K.route' meets 'Route.route', a requirement of an interface that requires service, so a message may call it, but calls through bounds make a chain of types that goes past the 512 which the check follows from one function, and it cannot see what is called there: shorten the chain, which starts at the call of 'Tap.tap' on 'Rep with L' in 'go' or in what it calls
+error E3930: specs/waits-of-types-that-bound-calls-make/a-type-that-grows-in-two-ways-is-refused-by-the-start-of-its-chain-split.maxon:73:14: this call in 'K.route' starts a chain of more than 512 types, which the check does not follow: 'go', or what it calls, calls 'Tap.tap' on 'Rep with L', whose method makes such a call on another type, and so on. End the chain at a type whose method makes none, or declare 'tap' in one of its types, whose own call then starts a chain of its own
 ```
 
 <!-- test: a-function-value-that-goes-to-ever-bigger-types-is-refused-by-the-start-of-its-chain -->
-What `go` hands its function value to hands it on to a bigger type, so whether anything calls it has no last answer. `K.route` meets a requirement of an interface that requires service, so it is refused for the chain, which the check does not follow to an end.
+What `go` hands its function value to hands it on to a bigger type, so whether anything calls it has no last answer. The chain is refused where it starts, at the call in `K.route`.
 
 ```maxon
 export typealias Tag = int(0 to 1000)
@@ -864,7 +864,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3221: specs/waits-of-types-that-bound-calls-make/a-function-value-that-goes-to-ever-bigger-types-is-refused-by-the-start-of-its-chain.maxon:62:13: 'K.route' meets 'Route.route', a requirement of an interface that requires service, so a message may call it, but calls through bounds make a chain of types that goes past the 512 which the check follows from one function, and it cannot see what is called there: shorten the chain, which starts at the call of 'Eater.eat' on 'Rep with L' in 'go' or in what it calls
+error E3930: specs/waits-of-types-that-bound-calls-make/a-function-value-that-goes-to-ever-bigger-types-is-refused-by-the-start-of-its-chain.maxon:66:10: this call in 'K.route' starts a chain of more than 512 types, which the check does not follow: 'go', or what it calls, calls 'Eater.eat' on 'Rep with L', whose method makes such a call on another type, and so on. End the chain at a type whose method makes none, or declare 'eat' in one of its types, whose own call then starts a chain of its own
 ```
 
 <!-- test: a-function-value-that-goes-to-ever-bigger-types-is-refused-by-the-start-of-its-chain-reversed -->
@@ -945,7 +945,7 @@ end 'W'
 export typealias Tag = int(0 to 1000)
 ```
 ```maxoncstderr
-error E3221: specs/waits-of-types-that-bound-calls-make/a-function-value-that-goes-to-ever-bigger-types-is-refused-by-the-start-of-its-chain-reversed.maxon:7:13: 'K.route' meets 'Route.route', a requirement of an interface that requires service, so a message may call it, but calls through bounds make a chain of types that goes past the 512 which the check follows from one function, and it cannot see what is called there: shorten the chain, which starts at the call of 'Eater.eat' on 'Rep with L' in 'go' or in what it calls
+error E3930: specs/waits-of-types-that-bound-calls-make/a-function-value-that-goes-to-ever-bigger-types-is-refused-by-the-start-of-its-chain-reversed.maxon:11:10: this call in 'K.route' starts a chain of more than 512 types, which the check does not follow: 'go', or what it calls, calls 'Eater.eat' on 'Rep with L', whose method makes such a call on another type, and so on. End the chain at a type whose method makes none, or declare 'eat' in one of its types, whose own call then starts a chain of its own
 ```
 
 <!-- test: a-function-value-that-goes-to-ever-bigger-types-is-refused-by-the-start-of-its-chain-split -->
@@ -1028,7 +1028,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3221: specs/waits-of-types-that-bound-calls-make/a-function-value-that-goes-to-ever-bigger-types-is-refused-by-the-start-of-its-chain-split.maxon:64:13: 'K.route' meets 'Route.route', a requirement of an interface that requires service, so a message may call it, but calls through bounds make a chain of types that goes past the 512 which the check follows from one function, and it cannot see what is called there: shorten the chain, which starts at the call of 'Eater.eat' on 'Rep with L' in 'go' or in what it calls
+error E3930: specs/waits-of-types-that-bound-calls-make/a-function-value-that-goes-to-ever-bigger-types-is-refused-by-the-start-of-its-chain-split.maxon:68:14: this call in 'K.route' starts a chain of more than 512 types, which the check does not follow: 'go', or what it calls, calls 'Eater.eat' on 'Rep with L', whose method makes such a call on another type, and so on. End the chain at a type whose method makes none, or declare 'eat' in one of its types, whose own call then starts a chain of its own
 ```
 
 <!-- test: types-that-bound-calls-make-and-that-end-are-followed -->
@@ -1373,7 +1373,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3221: specs/waits-of-types-that-bound-calls-make/a-chain-that-a-function-called-starts-is-named-by-its-start.maxon:60:13: 'K.route' meets 'Route.route', a requirement of an interface that requires service, so a message may call it, but calls through bounds make a chain of types that goes past the 512 which the check follows from one function, and it cannot see what is called there: shorten the chain, which starts at the call of 'Tap.tap' on 'Rep with (W with L)' in 'go' or in what it calls
+error E3930: specs/waits-of-types-that-bound-calls-make/a-chain-that-a-function-called-starts-is-named-by-its-start.maxon:53:9: this call in 'mid' starts a chain of more than 512 types, which the check does not follow: 'go', or what it calls, calls 'Tap.tap' on 'Rep with (W with L)', whose method makes such a call on another type, and so on. End the chain at a type whose method makes none, or declare 'tap' in one of its types, whose own call then starts a chain of its own
 ```
 
 <!-- test: a-chain-that-a-function-called-starts-is-named-by-its-start-split -->
@@ -1455,7 +1455,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3221: specs/waits-of-types-that-bound-calls-make/a-chain-that-a-function-called-starts-is-named-by-its-start-split.maxon:63:13: 'K.route' meets 'Route.route', a requirement of an interface that requires service, so a message may call it, but calls through bounds make a chain of types that goes past the 512 which the check follows from one function, and it cannot see what is called there: shorten the chain, which starts at the call of 'Tap.tap' on 'Rep with (W with L)' in 'go' or in what it calls
+error E3930: middle/specs/waits-of-types-that-bound-calls-make/a-chain-that-a-function-called-starts-is-named-by-its-start-split.maxon:55:13: this call in 'mid' starts a chain of more than 512 types, which the check does not follow: 'go', or what it calls, calls 'Tap.tap' on 'Rep with (W with L)', whose method makes such a call on another type, and so on. End the chain at a type whose method makes none, or declare 'tap' in one of its types, whose own call then starts a chain of its own
 ```
 
 <!-- test: a-message-that-reaches-a-chain-is-refused-by-its-start -->
@@ -1535,7 +1535,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3221: specs/waits-of-types-that-bound-calls-make/a-message-that-reaches-a-chain-is-refused-by-its-start.maxon:63:2: the message 'ask' may wait on another party while holding its own service: calls through bounds make a chain of types that goes past the 512 which the check follows from one function, and it cannot see what is called there: shorten the chain, which starts at the call of 'Tap.tap' on 'Rep with (W with L)' in 'go' or in what it calls; send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may wait for
+error E3930: specs/waits-of-types-that-bound-calls-make/a-message-that-reaches-a-chain-is-refused-by-its-start.maxon:53:9: this call in 'mid' starts a chain of more than 512 types, which the check does not follow: 'go', or what it calls, calls 'Tap.tap' on 'Rep with (W with L)', whose method makes such a call on another type, and so on. End the chain at a type whose method makes none, or declare 'tap' in one of its types, whose own call then starts a chain of its own
 ```
 
 <!-- test: a-message-that-reaches-a-chain-is-refused-by-its-start-split -->
@@ -1618,7 +1618,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3221: specs/waits-of-types-that-bound-calls-make/a-message-that-reaches-a-chain-is-refused-by-its-start-split.maxon:66:2: the message 'ask' may wait on another party while holding its own service: calls through bounds make a chain of types that goes past the 512 which the check follows from one function, and it cannot see what is called there: shorten the chain, which starts at the call of 'Tap.tap' on 'Rep with (W with L)' in 'go' or in what it calls; send the request with this service's handle and handle the reply in another message, and call through a function value or an interface only what a message may wait for
+error E3930: middle/specs/waits-of-types-that-bound-calls-make/a-message-that-reaches-a-chain-is-refused-by-its-start-split.maxon:55:13: this call in 'mid' starts a chain of more than 512 types, which the check does not follow: 'go', or what it calls, calls 'Tap.tap' on 'Rep with (W with L)', whose method makes such a call on another type, and so on. End the chain at a type whose method makes none, or declare 'tap' in one of its types, whose own call then starts a chain of its own
 ```
 
 <!-- test: a-function-value-that-two-types-hand-each-other-is-called-by-neither -->
@@ -2031,7 +2031,6 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3221: specs/waits-of-types-that-bound-calls-make/a-chain-without-an-end-hides-no-send-beside-it.maxon:181:6: 'K.route' meets 'Route.route', a requirement of an interface that requires service, so a message may call it, but calls through bounds make a chain of types that goes past the 512 which the check follows from one function, and it cannot see what is called there: shorten the chain, which starts at the call of 'Tap.tap' on 'Two with (W with Quiet)' in 'taps' or in what it calls
 error E3957: specs/waits-of-types-that-bound-calls-make/a-chain-without-an-end-hides-no-send-beside-it.maxon:181:6: 'K.route' meets 'Route.route', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Early.record', in a send that 'Sooner.tap' makes, which names no policy, so 'Early' must say what happens to that work when it falls behind. Put one of these on the line above 'export function record' (or your own, '@policy YourType', a type that implements 'OverloadPolicy'):
   @policy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
   @policy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
@@ -2044,6 +2043,7 @@ error E3957: specs/waits-of-types-that-bound-calls-make/a-chain-without-an-end-h
   @policy DropNewest   a new message is thrown away and counted; for telemetry
   @policy DropOldest   the longest-waiting message is thrown away, so the newest is handled
   @policy Latest       only the newest message is kept; an older undelivered one is replaced
+error E3930: specs/waits-of-types-that-bound-calls-make/a-chain-without-an-end-hides-no-send-beside-it.maxon:185:10: this call in 'K.route' starts a chain of more than 512 types, which the check does not follow: 'taps', or what it calls, calls 'Tap.tap' on 'Two with (W with Quiet)', whose method makes such a call on another type, and so on. End the chain at a type whose method makes none, or declare 'tap' in one of its types, whose own call then starts a chain of its own
 ```
 
 <!-- test: a-chain-without-an-end-hides-no-send-beside-it-shuffled -->
@@ -2244,7 +2244,6 @@ export service Early drains
 end 'Early'
 ```
 ```maxoncstderr
-error E3221: specs/waits-of-types-that-bound-calls-make/a-chain-without-an-end-hides-no-send-beside-it-shuffled.maxon:115:6: 'K.route' meets 'Route.route', a requirement of an interface that requires service, so a message may call it, but calls through bounds make a chain of types that goes past the 512 which the check follows from one function, and it cannot see what is called there: shorten the chain, which starts at the call of 'Tap.tap' on 'Two with (W with Quiet)' in 'taps' or in what it calls
 error E3957: specs/waits-of-types-that-bound-calls-make/a-chain-without-an-end-hides-no-send-beside-it-shuffled.maxon:115:6: 'K.route' meets 'Route.route', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Early.record', in a send that 'Sooner.tap' makes, which names no policy, so 'Early' must say what happens to that work when it falls behind. Put one of these on the line above 'export function record' (or your own, '@policy YourType', a type that implements 'OverloadPolicy'):
   @policy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
   @policy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
@@ -2257,6 +2256,7 @@ error E3957: specs/waits-of-types-that-bound-calls-make/a-chain-without-an-end-h
   @policy DropNewest   a new message is thrown away and counted; for telemetry
   @policy DropOldest   the longest-waiting message is thrown away, so the newest is handled
   @policy Latest       only the newest message is kept; an older undelivered one is replaced
+error E3930: specs/waits-of-types-that-bound-calls-make/a-chain-without-an-end-hides-no-send-beside-it-shuffled.maxon:119:10: this call in 'K.route' starts a chain of more than 512 types, which the check does not follow: 'taps', or what it calls, calls 'Tap.tap' on 'Two with (W with Quiet)', whose method makes such a call on another type, and so on. End the chain at a type whose method makes none, or declare 'tap' in one of its types, whose own call then starts a chain of its own
 ```
 
 <!-- test: a-chain-without-an-end-hides-no-send-beside-it-split -->
@@ -2459,7 +2459,6 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3221: specs/waits-of-types-that-bound-calls-make/a-chain-without-an-end-hides-no-send-beside-it-split.maxon:183:6: 'K.route' meets 'Route.route', a requirement of an interface that requires service, so a message may call it, but calls through bounds make a chain of types that goes past the 512 which the check follows from one function, and it cannot see what is called there: shorten the chain, which starts at the call of 'Tap.tap' on 'Two with (W with Quiet)' in 'taps' or in what it calls
 error E3957: specs/waits-of-types-that-bound-calls-make/a-chain-without-an-end-hides-no-send-beside-it-split.maxon:183:6: 'K.route' meets 'Route.route', a requirement of an interface that requires service, so a message may call it from a source that cannot be slowed, and it sends 'Early.record', in a send that 'Sooner.tap' makes, which names no policy, so 'Early' must say what happens to that work when it falls behind. Put one of these on the line above 'export function record' (or your own, '@policy YourType', a type that implements 'OverloadPolicy'):
   @policy Keep         every message is handled; the source waits (clients wait, the kernel's buffers fill)
   @policy Refuse       a new message is not handled; its sender gets 'busy' at once and can answer "try later"
@@ -2472,4 +2471,5 @@ error E3957: specs/waits-of-types-that-bound-calls-make/a-chain-without-an-end-h
   @policy DropNewest   a new message is thrown away and counted; for telemetry
   @policy DropOldest   the longest-waiting message is thrown away, so the newest is handled
   @policy Latest       only the newest message is kept; an older undelivered one is replaced
+error E3930: specs/waits-of-types-that-bound-calls-make/a-chain-without-an-end-hides-no-send-beside-it-split.maxon:187:14: this call in 'K.route' starts a chain of more than 512 types, which the check does not follow: 'taps', or what it calls, calls 'Tap.tap' on 'Two with (W with Quiet)', whose method makes such a call on another type, and so on. End the chain at a type whose method makes none, or declare 'tap' in one of its types, whose own call then starts a chain of its own
 ```

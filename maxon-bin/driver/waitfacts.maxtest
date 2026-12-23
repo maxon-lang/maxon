@@ -18,23 +18,27 @@ function publishedWaits(path String, names ast.StringList) returns String
 	var p = acceptedProgram(readText(path), named: path)
 	let reader = ast.lendProject(p)
 	let place = modulePlace(p, path: "")
-	let module = p.moduleAt(place).id
 	var lines = ""
 	for name in names 'names'
-		let f = ast.functionNamed(p, ms: reader, module: module, name: name)
-		if f == ast.noFunc then panic("{path} declares no function {name}")
-		let key = f as Count
-		var slot as Count
-		if not p.typingAt(place).facts.waiting.find(key, slot: slot) then panic("{path}: nothing is published of what {name} may wait for")
-		let waits = waitingWord(p.typingAt(place).facts.waiting.valueAt(slot))
-		let unseen = p.typingAt(place).facts.unseen.has(key)
-		let bounds = p.typingAt(place).facts.boundCalls.getOr(key, fallback: ast.BoundCallList.create(0)).count()
-		let params = p.typingAt(place).facts.paramCalls.getOr(key, fallback: ast.ParamIndexList.create(0)).count()
-		let sends = p.typingAt(place).facts.unpoliced.has(key)
-		lines = "{lines}{name}: {waits}, unseen {unseen}, {bounds} bound calls, {params} parameters called, sends {sends}\n"
+		lines = "{lines}{publishedLine(p, reader: reader, place: place, name: name)}"
 	end 'names'
 	return lines
 end 'publishedWaits'
+
+// publishedLine is the line of publishedWaits for the function name of the module at place.
+function publishedLine(p ast.Project, reader ast.ModuleState, place Count, name String) returns String
+	let f = ast.functionNamed(p, ms: reader, module: p.moduleAt(place).id, name: name)
+	if f == ast.noFunc then panic("the module declares no function {name}")
+	let key = f as Count
+	var slot as Count
+	if not p.typingAt(place).facts.waiting.find(key, slot: slot) then panic("nothing is published of what {name} may wait for")
+	let waits = waitingWord(p.typingAt(place).facts.waiting.valueAt(slot))
+	let unseen = p.typingAt(place).facts.unseen.has(key)
+	let bounds = p.typingAt(place).facts.boundCalls.getOr(key, fallback: ast.BoundCallList.create(0)).count()
+	let params = p.typingAt(place).facts.paramCalls.getOr(key, fallback: ast.ParamIndexList.create(0)).count()
+	let sends = p.typingAt(place).facts.unpoliced.has(key)
+	return "{name}: {waits}, unseen {unseen}, {bounds} bound calls, {params} parameters called, sends {sends}\n"
+end 'publishedLine'
 
 function waitingWord(w ast.Waiting) returns String
 	return match w 'waiting'
@@ -53,6 +57,21 @@ function expectSameWaits(first String, second String, names ast.StringList, expe
 	if one != expected then panic("{first} publishes\n{one}not\n{expected}")
 end 'expectSameWaits'
 
+// expectWaits fails unless the program in the file at path publishes expected of the functions named in names.
+function expectWaits(path String, names ast.StringList, expected String)
+	let found = publishedWaits(path, names: names)
+	if found != expected then panic("{path} publishes\n{found}not\n{expected}")
+end 'expectWaits'
+
+// eachOf is the line of publishedWaits of each of names, where facts is what each publishes.
+function eachOf(names ast.StringList, facts String) returns String
+	var lines = ""
+	for name in names 'each'
+		lines = "{lines}{name}: {facts}"
+	end 'each'
+	return lines
+end 'eachOf'
+
 test 'a generic reached at type arguments nested too deep publishes the same facts declared before or after its callee'
 	expectSameWaits("../../tests/check/a-generic-reached-too-deep-declared-before-its-callee.maxon", second: "../../tests/check/a-generic-reached-too-deep-declared-after-its-callee.maxon", names: ast.StringList from ["entry", "settle", "park"], expected: "entry: parked, unseen false, 0 bound calls, 0 parameters called, sends false\nsettle: parked, unseen false, 0 bound calls, 0 parameters called, sends false\npark: parked, unseen false, 0 bound calls, 0 parameters called, sends false\n")
 end 'a generic reached at type arguments nested too deep publishes the same facts declared before or after its callee'
@@ -67,19 +86,22 @@ end 'a cycle of generics one of which reaches the other too deep publishes the s
 
 test 'a function that parks only past a call written too deep publishes that it parks'
 	let path = "../../tests/check/a-park-past-a-call-written-too-deep.maxon"
-	let found = publishedWaits(path, names: ast.StringList from ["park", "entry", "above", "calm"])
+	let names = ast.StringList from ["park", "entry", "above", "calm"]
 	let expected = "park: parked, unseen false, 0 bound calls, 0 parameters called, sends false\nentry: parked, unseen false, 0 bound calls, 0 parameters called, sends false\nabove: parked, unseen false, 0 bound calls, 0 parameters called, sends false\ncalm: never, unseen false, 0 bound calls, 0 parameters called, sends false\n"
-	if found != expected then panic("{path} publishes\n{found}not\n{expected}")
+	expectWaits(path, names: names, expected: expected)
 end 'a function that parks only past a call written too deep publishes that it parks'
 
 test 'a part of a literal that is read twice publishes what one reading of it does'
 	let path = "../../tests/check/a-part-of-a-literal-that-is-read-twice-leaves-what-one-reading-leaves.maxon"
 	let facts = "parked, unseen false, 2 bound calls, 1 parameters called, sends true\n"
 	let names = ast.StringList from ["flat", "nested", "nestedAfter", "pairs", "pairsAfter", "maps", "mapsAfter"]
-	var expected = ""
-	for name in names 'each'
-		expected = "{expected}{name}: {facts}"
-	end 'each'
-	let found = publishedWaits(path, names: names)
-	if found != expected then panic("{path} publishes\n{found}not\n{expected}")
+	expectWaits(path, names: names, expected: eachOf(names, facts: facts))
 end 'a part of a literal that is read twice publishes what one reading of it does'
+
+test 'a stop of an owner and a one-shot publish that they park, through the calls and the bounds that lead to them'
+	let path = "../../tests/check/a-stop-of-an-owner-parks-and-a-message-may-reach-it-by-a-chain-of-bounds.maxon"
+	let quiet = "unseen false, 0 bound calls, 0 parameters called, sends false"
+	let names = ast.StringList from ["stops", "shoots", "passesOn", "chained"]
+	expectWaits(path, names: names, expected: eachOf(names, facts: "parked, {quiet}\n"))
+	expectWaits(path, names: ast.StringList from ["calm"], expected: "calm: never, {quiet}\n")
+end 'a stop of an owner and a one-shot publish that they park, through the calls and the bounds that lead to them'

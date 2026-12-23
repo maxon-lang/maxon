@@ -1,7 +1,9 @@
 // The splits generator writes programs that must get one verdict however their declarations lie in modules: chains of
 // generic functions whose type arguments nest about as deep as an instance of a generic is made, each from a root of its own
 // to a leaf that waits on another party, sends a kind that names no policy, calls through a bound of a type parameter or does
-// neither, or to a fork, whose two calls each nest too deep and find something of their own. Each program is written as one module in two declaration orders and as random placements of its declarations into
+// neither, or to a fork, whose two calls each nest too deep and find something of their own. Some have a chain of types too that calls
+// through bounds alone make (SplitGrowth), which forks and ends about where the check follows one no further, leads back to where it
+// starts, or has no end. Each program is written as one module in two declaration orders and as random placements of its declarations into
 // modules.
 //
 // A declaration is written once, with every name of a declaration marked by refMark, which each form writes as its module
@@ -55,9 +57,61 @@ let splitGenericPercent = 70 as Count
 
 let splitMovePercent = 55 as Count
 
+// SplitStratum is what the program of a seed is about. The seeds take them in turn (stratumOf), so that a run of few holds each.
+enum SplitStratum
+	// chains is chains of calls, and the four after it such a chain and one of types that calls through bounds make, by how that ends
+	// (SplitGrowthEnd).
+	chains
+	ends
+	comesBack
+	leadsBack
+	endless
+	// The rest are about conformances (conformances.maxon). lent is a value of a library's generic type at the program's type, which meets the
+	// bounds of the library by an extension that the library does not see, and lentTwoWays one of a type that implements the interface in two.
+	lent
+	lentTwoWays
+	// spawned is a service that generic code starts at a type argument it was given a conformance for, by which a message is one of the
+	// instance.
+	spawned
+	// published is a conformance to an interface that requires service whose method a module has already published.
+	published
+	// reached is a call that comes to an entry of the runtime in the library.
+	reached
+	// given is a type that two modules give one interface by methods of their own (givers.maxon).
+	given
+end 'SplitStratum'
+
+typealias SplitStrata = Array with SplitStratum
+
+function stratumOf(seed Count) returns SplitStratum
+	let turns = [SplitStratum.chains, SplitStratum.given, SplitStratum.ends, SplitStratum.lent, SplitStratum.chains, SplitStratum.reached, SplitStratum.leadsBack, SplitStratum.spawned, SplitStratum.chains, SplitStratum.given, SplitStratum.endless, SplitStratum.lentTwoWays, SplitStratum.chains, SplitStratum.published, SplitStratum.ends, SplitStratum.comesBack] as SplitStrata
+	return try turns.get(try seed mod turns.count() otherwise 0) otherwise panic("fuzz: a turn of no program")
+end 'stratumOf'
+
+// splitGrowthLevels are how many levels of types a growth has at least, and splitGrowthExtra how many more at most: one of 10 levels that
+// all fork makes 511 types short of the last, whose methods make none, and the check follows 512 (check.madeTypesBound).
+let splitGrowthLevels = 8 as Count
+
+let splitGrowthExtra = 5 as Count
+
+let splitGrowthForkPercent = 95 as Count
+
+// slowGrowthLevels are how many levels a growth that is slow (SplitLevels.isSlow) has at least, and slowGrowthExtra how many more at most:
+// 33 levels make 528 types. Some have slowGrowthFar more, so that what comes after the last level lies far past the limit.
+let slowGrowthLevels = 29 as Count
+
+let slowGrowthExtra = 6 as Count
+
+let slowGrowthFar = 10 as Count
+
+let slowGrowthForkPercent = 99 as Count
+
 let refMark = "@"
 
 let tagType = "Tag"
+
+// stepType is the library type of a function from a Tag to one, which each leaf is.
+let stepType = "Step"
 
 let wrapType = "Wrap"
 
@@ -95,6 +149,7 @@ end 'calmLeaves'
 function libraryNames() returns StringList
 	var names = calmLeaves()
 	names.push(tagType)
+	names.push(stepType)
 	names.push(awaitingLeaf)
 	return names
 end 'libraryNames'
@@ -102,6 +157,58 @@ end 'libraryNames'
 function moduleNames() returns StringList
 	return ["amber", "cedar", "delta", "flint", "east", "north", "south", "west"] as StringList
 end 'moduleNames'
+
+// growthInterface is the interface whose extension adds the method of the types of a growth, growingCall the function that calls it on a value,
+// and growingAgain one that does so and starts the growth again.
+let growthInterface = "Holds"
+
+let growingCall = "grows"
+
+let growingAgain = "regrows"
+
+// feedingCall and feedingAgain are growingCall and growingAgain in a growth that feeds: each hands a function value on too.
+let feedingCall = "feeds"
+
+let feedingAgain = "refeeds"
+
+let growthHopPercent = 30 as Count
+
+let growthBoxPercent = 40 as Count
+
+let growthBesidePercent = 40 as Count
+
+let growthBehindPercent = 50 as Count
+
+let growthSlowPercent = 20 as Count
+
+let leadingSlowPercent = 60 as Count
+
+let growthCrossPercent = 60 as Count
+
+let growthFeedPercent = 35 as Count
+
+let noneHeld = "panic(\"none is held\")"
+
+// growthPad and growthQuilt are the types that a level puts round the type argument it gives on.
+let growthPad = "Pad"
+
+let growthQuilt = "Quilt"
+
+function growthBound(parameter String) returns String
+	return "{parameter} {kwImplements} {refMark}{tapInterface}, {parameter} {kwImplements} Droppable"
+end 'growthBound'
+
+// endsAt is the statement that calls call and ends the function by what it gives.
+function endsAt(call String) returns String
+	return "{kwIf} {call} == 2 {kwThen} {kwReturn} 1"
+end 'endsAt'
+
+// followed is the statements before and then the return of what call gives.
+function followed(before StringList, call String) returns StringList
+	var statements = before.clone()
+	statements.push("{kwReturn} {call}")
+	return statements
+end 'followed'
 
 enum SplitLeaf
 	// awaits awaits a reply of a service, which is a send that names no policy too, and tells sends two kinds that name none.
@@ -112,6 +219,11 @@ enum SplitLeaf
 	bound
 	calm
 end 'SplitLeaf'
+
+// waitingLeaves are the leaves that send or wait.
+function waitingLeaves() returns StringList
+	return [sendingLeaf, notingLeaf, tellingLeaf, awaitingLeaf, parkingLeaf] as StringList
+end 'waitingLeaves'
 
 // forkLeaves are what one arm of a fork may end in, each as often as it is to be drawn: a leaf of a chain, or a call through the bound of
 // the fork's type parameter that on or also is of.
@@ -321,6 +433,91 @@ end 'SplitRoot'
 
 typealias SplitRootList = Array with SplitRoot
 
+// SplitGrowthEnd is what comes after the last level of a growth.
+enum SplitGrowthEnd
+	// ends is the type argument, whose method the last level calls, and comesBack a function that starts a growth again.
+	ends
+	comesBack
+	// endless is the first level at a bigger type.
+	endless
+	// leadsBack is as ends, but the method that the extension adds to every level starts the growth again too, at a type of its own.
+	leadsBack
+end 'SplitGrowthEnd'
+
+// growthOf is the end of the growth that a program about stratum has, or none.
+function growthOf(stratum SplitStratum) returns Option with SplitGrowthEnd
+	return match stratum 'stratum'
+		ends gives Option.some(SplitGrowthEnd.ends)
+		comesBack gives Option.some(SplitGrowthEnd.comesBack)
+		leadsBack gives Option.some(SplitGrowthEnd.leadsBack)
+		endless gives Option.some(SplitGrowthEnd.endless)
+		chains or
+		lent or
+		lentTwoWays or
+		spawned or
+		published or
+		reached or
+		given gives Option.none
+	end 'stratum'
+end 'growthOf'
+
+// SplitLevels are types whose methods, which an extension of an interface adds, each call that of the types that the next level makes: two
+// where the level forks, and otherwise one and beside it a type that ends in the tap leaves gives it.
+type SplitLevels
+	var stem as String
+	var leaves as StringList
+	// behind is a leaf that the last level calls before what it ends with, or empty.
+	var behind as String
+	// isSlow is whether the two types that a level makes meet again a level on, so that the types of the levels grow in number by one a level.
+	var isSlow as bool
+
+	static function make(consumes stem String, consumes leaves StringList, consumes behind String, isSlow bool) returns SplitLevels
+		return SplitLevels{stem: stem, leaves: leaves, behind: behind, isSlow: isSlow}
+	end 'make'
+
+	function name(level Count) returns String
+		return "{stem}{level}"
+	end 'name'
+end 'SplitLevels'
+
+typealias SplitLevelsList = Array with SplitLevels
+
+// SplitGrowth is a chain of types that calls through bounds make, of one run of levels, or of two that each come back to the other.
+type SplitGrowth
+	var runs as SplitLevelsList
+	var end_ as SplitGrowthEnd
+	var starts as SplitStarts
+	// again is the type argument that a growth that leads back starts again at.
+	var again as String
+	// feeds is whether each type has a second method like the first, which hands on the function value that it is given.
+	var feeds as bool
+
+	static function make(consumes runs SplitLevelsList, end_ SplitGrowthEnd, consumes starts SplitStarts, consumes again String, feeds bool) returns SplitGrowth
+		return SplitGrowth{runs: runs, end_: end_, starts: starts, again: again, feeds: feeds}
+	end 'make'
+end 'SplitGrowth'
+
+// SplitStart is a function that starts a growth at the first level of the run of levels numbered run.
+type SplitStart
+	var run as Count
+	// argument is the type argument of that level, or U, the parameter of the function.
+	var argument as String
+	// beside is a leaf that the function calls before, or empty, and given the one that a growth that feeds is handed.
+	var beside as String
+	var given as String
+	// isHeld is whether a method that meets a requirement makes the start, and hops whether it does so in a function that it calls.
+	var isHeld as bool
+	var hops as bool
+	// isBoxed is whether the function puts the level in an interface and calls it there.
+	var isBoxed as bool
+
+	static function make(run Count, consumes argument String, consumes beside String, consumes given String, isHeld bool, hops bool, isBoxed bool) returns SplitStart
+		return SplitStart{run: run, argument: argument, beside: beside, given: given, isHeld: isHeld, hops: hops, isBoxed: isBoxed}
+	end 'make'
+end 'SplitStart'
+
+typealias SplitStarts = Array with SplitStart
+
 type SplitWriter
 	var rng as Rand
 	var roots as SplitRootList
@@ -328,9 +525,13 @@ type SplitWriter
 	// main are main's statements, one group for each root, and aliases the typealiases main writes them with.
 	var main as StringList
 	var aliases as StringList
+	// feeds is whether the program has a growth that feeds, for which each type that has a tap has a feed.
+	var feeds as bool
+	// isEndless is whether the program has a growth that has no end, by whatever starts it.
+	var isEndless as bool
 
 	static function new(seed Count) returns SplitWriter
-		return SplitWriter{rng: Rand.new(seed), roots: SplitRootList.create(0), decls: SplitDeclList.create(0), main: StringList.create(0), aliases: StringList.create(0)}
+		return SplitWriter{rng: Rand.new(seed), roots: SplitRootList.create(0), decls: SplitDeclList.create(0), main: StringList.create(0), aliases: StringList.create(0), feeds: false, isEndless: false}
 	end 'new'
 
 	// ---- roots ----
@@ -374,8 +575,8 @@ type SplitWriter
 	function drawLeaf(mutates self) returns SplitLeaf
 		return match rng.pick(20) 'leaf'
 			0 to 4 gives SplitLeaf.awaits
-			5 to 6 gives SplitLeaf.sends
-			7 gives SplitLeaf.tells
+			5 gives SplitLeaf.sends
+			6 to 7 gives SplitLeaf.tells
 			8 to 9 gives SplitLeaf.parks
 			10 to 13 gives SplitLeaf.bound
 			default gives SplitLeaf.calm
@@ -567,7 +768,7 @@ type SplitWriter
 		let receiver = self.receiver(root, name: name, argument: "{refMark}{tagType}")
 		main.push("{kwLet} {holder} = {kwSpawn} {receiver}.create()")
 		if root.use == SplitRootUse.runs then main.push(printed("{kwTry} {kwAwait} {holder}.ask() {kwOtherwise} 0"))
-		main.push("{holder}.shutdown()")
+		main.push("{holder}.stop()")
 	end 'writeService'
 
 	function writeLinks(mutates self)
@@ -625,6 +826,201 @@ type SplitWriter
 		self.add(decl)
 	end 'addForkFunction'
 
+	function drawOf(mutates self, texts StringList) returns String
+		return (try texts.get(rng.pick(texts.count())) otherwise panic("fuzz: a draw of nothing")).clone()
+	end 'drawOf'
+
+	// growthTaps are what a growth starts at and ends in, those that neither send nor wait more often.
+	function growthTaps() returns StringList
+		return [calmTap, calmTap, calmTap, calmTap, waitingTap, loggingTap, notingTap] as StringList
+	end 'growthTaps'
+
+	function drawLevels(mutates self, consumes stem String, end_ SplitGrowthEnd) returns SplitLevels
+		let leadsBack = end_ == SplitGrowthEnd.leadsBack
+		let isSlow = rng.chance(leadingSlowPercent if leadsBack else growthSlowPercent)
+		let slowest = slowGrowthLevels + slowGrowthFar if leadsBack or rng.chance(30) else slowGrowthLevels
+		let count = rng.atLeast(slowest, extra: slowGrowthExtra) if isSlow else rng.atLeast(splitGrowthLevels, extra: splitGrowthExtra)
+		var leaves = StringList.create(0)
+		for _ in 0 upto count 'levels'
+			leaves.push("" if rng.chance(slowGrowthForkPercent if isSlow else splitGrowthForkPercent) else self.drawOf(self.growthTaps()))
+		end 'levels'
+		return SplitLevels.make(stem, leaves: leaves, behind: self.drawOf(waitingLeaves()) if rng.chance(growthBehindPercent) else "", isSlow: isSlow)
+	end 'drawLevels'
+
+	function drawGrowth(mutates self, end_ SplitGrowthEnd) returns SplitGrowth
+		var runs = [self.drawLevels("Level", end_: end_)] as SplitLevelsList
+		if end_ == SplitGrowthEnd.comesBack and rng.chance(growthCrossPercent) then runs.push(self.drawLevels("Grade", end_: end_))
+		let isFed = rng.chance(growthFeedPercent)
+		var starts = SplitStarts.create(0)
+		for _ in 0 upto rng.atLeast(1, extra: 2) 'starts'
+			let tap = self.drawOf(self.growthTaps())
+			let argument = match rng.pick(3) 'argument'
+				0 gives "U"
+				1 gives "{refMark}{tap}"
+				default gives "{refMark}{growthPad} {kwWith} {refMark}{tap}"
+			end 'argument'
+			let beside = self.drawOf(waitingLeaves()) if rng.chance(growthBesidePercent) else ""
+			let given = self.drawOf(waitingLeaves()) if rng.chance(50) else self.drawOf(calmLeaves())
+			// A call through the bound of the type parameter of the type itself is one that no held method may make.
+			let isHeld = argument != "U" and rng.chance(70)
+			starts.push(SplitStart.make(rng.pick(runs.count()), argument: argument, beside: beside, given: given, isHeld: isHeld, hops: rng.chance(growthHopPercent), isBoxed: not isHeld and rng.chance(growthBoxPercent)))
+		end 'starts'
+		let again = "{refMark}{self.drawOf([calmTap, waitingTap, loggingTap, notingTap] as StringList)}"
+		return SplitGrowth.make(runs, end_: end_, starts: starts, again: again, feeds: isFed)
+	end 'drawGrowth'
+
+	// writeGrowth writes the types of a SplitGrowth, and what starts it: methods that meet a requirement and functions that
+	// nothing calls. The types and the function that lead back to the first level lie in one module, as a cycle must.
+	function writeGrowth(mutates self, end_ SplitGrowthEnd)
+		let growth = self.drawGrowth(end_)
+		feeds = growth.feeds
+		isEndless = growth.end_ == SplitGrowthEnd.endless
+		for (number, start) in growth.starts.enumerated() 'starts'
+			self.writeStart(start, first: table.itemAt(growth.runs, at: start.run).name(0), number: number as Count)
+		end 'starts'
+		// Those that call one another lie beside the first level, as a cycle must lie in one module.
+		let beside = "" if growth.end_ == SplitGrowthEnd.ends else table.itemAt(growth.runs, at: 0).name(0)
+		for (number, levels) in growth.runs.enumerated() 'runs'
+			let after = table.successor(number as Count)
+			let next = after if after < growth.runs.count() else 0
+			for (level, leaf) in levels.leaves.enumerated() 'levels'
+				self.writeGrowthLevel(growth.end_, levels: levels, level: level as Count, leaf: leaf, next: next, beside: beside)
+			end 'levels'
+			if growth.end_ == SplitGrowthEnd.comesBack then self.writeAgain(levels.name(0), number: number as Count, beside: beside)
+		end 'runs'
+		self.writeGrowthInterface(growth, beside: beside)
+		self.addGrowthFunction(growingCall, parameters: "x U", statements: ["{kwReturn} x.tap()"] as StringList, beside: "")
+		if feeds then self.addGrowthFunction(feedingCall, parameters: "x U, by {refMark}{stepType}", statements: [endsAt("x.tap()"), "{kwReturn} x.feed(by)"] as StringList, beside: "")
+		for pad in [growthPad, growthQuilt] as StringList 'pads'
+			self.addOwnTap(pad, before: StringList.create(0), tap: "{kwSelf}.held().tap()", feed: "{kwSelf}.held().feed(by)", beside: "")
+		end 'pads'
+	end 'writeGrowth'
+
+	// writeGrowthInterface writes the interface of a growth and the extension that adds the methods of its types.
+	function writeGrowthInterface(mutates self, growth SplitGrowth, beside String)
+		let first = "{refMark}{table.itemAt(growth.runs, at: 0).name(0)}"
+		let level = "{first}.make() {kwAs} {first} {kwWith} {growth.again}"
+		var holder = self.interfaceDecl(growthInterface, clauses: " {kwUses} One, Other {kwWhere} One {kwImplements} {refMark}{tapInterface} and Droppable, Other {kwImplements} {refMark}{tapInterface} and Droppable", requirements: ["one() {kwReturns} One", "other() {kwReturns} Other"] as StringList)
+		if growth.end_ == SplitGrowthEnd.leadsBack then holder.beside = beside.clone()
+		holder.put("")
+		holder.put("{kwExtension} {growthInterface}")
+		self.addShared(holder, method: "tap", header: self.tapHeader(), given: "", again: "{refMark}{growingCall}({level})" if growth.end_ == SplitGrowthEnd.leadsBack else "")
+		if feeds then self.addShared(holder, method: "feed", header: self.feedHeader(), given: "by", again: "{refMark}{feedingCall}({level}, by: by)" if growth.end_ == SplitGrowthEnd.leadsBack else "")
+		holder.put("{kwEnd} '{growthInterface}'")
+		self.add(holder)
+	end 'writeGrowthInterface'
+
+	// addShared writes a method that the extension adds, which calls that of both types that a value holds and then again, where it is not
+	// empty.
+	function addShared(mutates holder SplitDecl, method String, header String, given String, again String)
+		var statements = ["{kwLet} one = {kwSelf}.one()", endsAt("one.{method}({given})")] as StringList
+		let other = "{kwSelf}.other().{method}({given})"
+		if not again.isEmpty() then statements.push(endsAt(other))
+		statements.push("{kwReturn} {other if again.isEmpty() else again.clone()}")
+		holder.body("{growthInterface}.{method}", indent: 1, header: "{kwExport} {kwFunction} {header}", name: method, statements: statements)
+	end 'addShared'
+
+	// writeAgain writes the functions that call the methods of a value and start the run of levels numbered number again.
+	function writeAgain(mutates self, first String, number Count, beside String)
+		let level = "{refMark}{first}.make() {kwAs} {refMark}{first} {kwWith} U"
+		self.addGrowthFunction("{growingAgain}{number}", parameters: "x U", statements: [endsAt("x.tap()"), "{kwReturn} {refMark}{growingCall}({level})"] as StringList, beside: beside)
+		if feeds then self.addGrowthFunction("{feedingAgain}{number}", parameters: "x U, by {refMark}{stepType}", statements: [endsAt("x.tap()"), "{kwReturn} {refMark}{feedingCall}({level}, by: by)"] as StringList, beside: beside)
+	end 'writeAgain'
+
+	function writeStart(mutates self, start SplitStart, first String, number Count)
+		let tag = "{refMark}{tagType}"
+		let level = "{refMark}{first}.make() {kwAs} {refMark}{first} {kwWith} ({start.argument})"
+		var statements = StringList.create(0)
+		if not start.beside.isEmpty() then statements.push(endsAt("{refMark}{start.beside}(1)"))
+		if start.isBoxed 'boxed'
+			statements.push("{kwLet} level = {level}")
+			statements.push("{kwReturn} (level {kwAs} {refMark}{tapInterface}).tap()")
+			self.addGrowthFunction("grower{number}", parameters: "_ U", statements: statements, beside: "")
+			return
+		end 'boxed'
+		statements.push("{kwReturn} {refMark}{feedingCall}({level}, by: {refMark}{start.given})" if feeds else "{kwReturn} {refMark}{growingCall}({level})")
+		if start.isHeld 'held'
+			let name = "Grower{number}"
+			let hop = "leads{number}"
+			let body = ["{kwReturn} {refMark}{hop}(request)"] as StringList if start.hops else statements.clone()
+			self.addType(name, header: "{kwType} {name} {kwUses} U {kwImplements} {refMark}{routeInterface} {kwWhere} {growthBound("U")}", field: "{kwVar} item {kwAs} {tag}", methodHeader: "{kwExport} {kwFunction} handle(request {tag}) {kwReturns} {tag}", method: "handle", statements: body)
+			if not start.hops then return
+			var decl = SplitDecl.named(hop.clone())
+			decl.topLevel("{kwExport} {kwFunction} {hop}(_ {tag}) {kwReturns} {tag}", name: hop, statements: statements)
+			self.add(decl)
+			return
+		end 'held'
+		self.addGrowthFunction("grower{number}", parameters: "_ U", statements: statements, beside: "")
+	end 'writeStart'
+
+	function tapHeader() returns String
+		return "tap() {kwReturns} {refMark}{tagType}"
+	end 'tapHeader'
+
+	function feedHeader() returns String
+		return "feed(by {refMark}{stepType}) {kwReturns} {refMark}{tagType}"
+	end 'feedHeader'
+
+	// writeGrowthLevel writes one of levels, the last of which, where the growth comes back, starts the run of levels numbered next.
+	function writeGrowthLevel(mutates self, end_ SplitGrowthEnd, levels SplitLevels, level Count, leaf String, next Count, beside String)
+		let name = levels.name(level)
+		let isLast = table.successor(level) == levels.leaves.count()
+		if isLast and end_ != SplitGrowthEnd.endless 'own'
+			let before = [endsAt("{refMark}{levels.behind}(1)")] as StringList if not levels.behind.isEmpty() else StringList.create(0)
+			let comesBack = end_ == SplitGrowthEnd.comesBack
+			let tap = "{refMark}{growingAgain}{next}({kwSelf}.held())" if comesBack else "{kwSelf}.held().tap()"
+			let feed = "{refMark}{feedingAgain}{next}({kwSelf}.held(), by: by)" if comesBack else "{kwSelf}.held().feed(by)"
+			self.addOwnTap(name, before: before, tap: tap, feed: feed, beside: beside)
+			return
+		end 'own'
+		let nextLevel = "{refMark}{levels.name(0 if isLast else table.successor(level))}"
+		let one = "{nextLevel} {kwWith} T" if levels.isSlow else "{nextLevel} {kwWith} ({refMark}{growthPad} {kwWith} T)"
+		let other = "{nextLevel} {kwWith} ({refMark}{growthQuilt} {kwWith} T)" if leaf.isEmpty() else "{refMark}{leaf}"
+		var decl = self.growthType(name, implementing: "", beside: beside)
+		decl.close(name)
+		decl.put("")
+		decl.put("{kwExtension} {name} {kwImplements} {refMark}{growthInterface} {kwWith} ({one}, {other}) {kwWhere} {growthBound("T")}")
+		for (method, held) in [("one", one), ("other", other)] 'held'
+			decl.body("{name}.{method}", indent: 1, header: "{kwExport} {kwFunction} {method}() {kwReturns} {held}", name: method, statements: [noneHeld] as StringList)
+		end 'held'
+		decl.put("{kwEnd} '{name}'")
+		decl.put("")
+		decl.put("{kwExtension} {name} {kwImplements} {refMark}{tapInterface} {kwWhere} {growthBound("T")}")
+		decl.put("{kwEnd} '{name}'")
+		self.add(decl)
+	end 'writeGrowthLevel'
+
+	// growthType begins a type of a growth, which holds nothing of its type argument.
+	function growthType(name String, implementing String, beside String) returns SplitDecl
+		var decl = self.oneFieldType(name, header: "{kwType} {name} {kwUses} T{implementing} {kwWhere} {growthBound("T")}", field: "k {kwAs} {refMark}{tagType}", maker: "make", inits: "k: 1")
+		decl.beside = beside.clone()
+		return decl
+	end 'growthType'
+
+	// addOwnTap writes a type of a growth whose tap, and feed where it has one, is its own method.
+	function addOwnTap(mutates self, name String, before StringList, tap String, feed String, beside String)
+		var decl = self.growthType(name, implementing: " {kwImplements} {refMark}{tapInterface}", beside: beside)
+		decl.method(name, header: "{kwFunction} held() {kwReturns} T", name: "held", statements: [noneHeld] as StringList)
+		self.closeTapping(decl, name: name, before: before, tap: tap, feed: feed)
+	end 'addOwnTap'
+
+	// closeTapping ends the type name with its tap, and with its feed where the types of the program have one, each of which makes the
+	// statements of before first.
+	function closeTapping(mutates self, consumes decl SplitDecl, name String, before StringList, tap String, feed String)
+		var tapping = decl
+		tapping.method(name, header: "{kwExport} {kwFunction} {self.tapHeader()}", name: "tap", statements: followed(before, call: tap))
+		if feeds then tapping.method(name, header: "{kwExport} {kwFunction} {self.feedHeader()}", name: "feed", statements: followed(before, call: feed))
+		tapping.close(name)
+		self.add(tapping)
+	end 'closeTapping'
+
+	function addGrowthFunction(mutates self, name String, parameters String, statements StringList, beside String)
+		var decl = SplitDecl.named(name.clone())
+		decl.beside = beside.clone()
+		decl.topLevel("{kwExport} {kwFunction} {name}({parameters}) {kwUses} U {kwReturns} {refMark}{tagType} {kwWhere} {growthBound("U")}", name: name, statements: statements)
+		self.add(decl)
+	end 'addGrowthFunction'
+
 	function linkDecl(root SplitRoot, link Count) returns SplitDecl
 		let name = root.linkName(link)
 		var decl = SplitDecl.named(name.clone())
@@ -679,23 +1075,22 @@ type SplitWriter
 		self.add(parks)
 		self.writeTap(calmTap, gives: "1")
 		self.writeTap(waitingTap, gives: "{refMark}{awaitingLeaf}(1)")
-		var tap = SplitDecl.named(tapInterface.clone())
-		tap.put("{kwExport} {kwInterface} {tapInterface}")
-		tap.put("\t{kwFunction} tap() {returnsTag}")
-		tap.close(tapInterface)
-		self.add(tap)
-		var route = SplitDecl.named(routeInterface.clone())
-		route.put("{kwExport} {kwInterface} {routeInterface} {kwRequires} {kwService}")
-		route.put("\t{kwFunction} handle(request {tag}) {returnsTag}")
-		route.close(routeInterface)
-		self.add(route)
-		var wrap = SplitDecl.named(wrapType.clone())
-		wrap.put("{kwExport} {kwType} {wrapType} {kwUses} T")
-		wrap.put("\t{kwExport} {kwVar} inner {kwAs} T")
-		wrap.method(wrapType, header: "{kwExport} {kwStatic} {kwFunction} make({kwConsumes} inner T) {kwReturns} Self", name: "make", statements: ["{kwReturn} Self{openBrace}inner: inner{closeBrace}"] as StringList)
-		wrap.close(wrapType)
-		self.add(wrap)
+		var requirements = [self.tapHeader()] as StringList
+		if feeds then requirements.push(self.feedHeader())
+		self.add(self.interfaceDecl(tapInterface, clauses: "", requirements: requirements))
+		self.add(self.interfaceDecl(routeInterface, clauses: " {kwRequires} {kwService}", requirements: ["handle(request {tag}) {returnsTag}"] as StringList))
+		self.addType(wrapType, header: "{kwType} {wrapType} {kwUses} T", field: "{kwExport} {kwVar} inner {kwAs} T", methodHeader: "{kwExport} {kwStatic} {kwFunction} make({kwConsumes} inner T) {kwReturns} Self", method: "make", statements: ["{kwReturn} Self{openBrace}inner: inner{closeBrace}"] as StringList)
 	end 'writeShared'
+
+	function interfaceDecl(name String, clauses String, requirements StringList) returns SplitDecl
+		var decl = SplitDecl.named(name.clone())
+		decl.put("{kwExport} {kwInterface} {name}{clauses}")
+		for requirement in requirements 'requirements'
+			decl.put("\t{kwFunction} {requirement}")
+		end 'requirements'
+		decl.close(name)
+		return decl
+	end 'interfaceDecl'
 
 	// writeSending writes a leaf that sends a kind with no policy to a service of its own, and the service.
 	function writeSending(mutates self, leaf String, service String, tag String)
@@ -710,7 +1105,7 @@ type SplitWriter
 			let started = receiver.toLower()
 			statements.push("{kwLet} {started} = {kwSpawn} {refMark}{receiver}.create()")
 			statements.push("{kwTry} {started}.record(n) {kwOtherwise} {kwIgnore}")
-			statements.push("{started}.shutdown()")
+			statements.push("{started}.stop()")
 		end 'services'
 		statements.push("{kwReturn} n")
 		var sends = SplitDecl.named(leaf.clone())
@@ -719,15 +1114,33 @@ type SplitWriter
 	end 'writeSender'
 
 	function writeTap(mutates self, name String, gives String)
-		self.addOneMethodType(name, header: "{kwType} {name} {kwImplements} {refMark}{tapInterface}", field: "k {kwAs} {refMark}{tagType}", maker: "make", inits: "k: 1", methodHeader: "{kwExport} {kwFunction} tap() {kwReturns} {refMark}{tagType}", method: "tap", statement: "{kwReturn} {gives}")
+		let decl = self.oneFieldType(name, header: "{kwType} {name} {kwImplements} {refMark}{tapInterface}", field: "k {kwAs} {refMark}{tagType}", maker: "make", inits: "k: 1")
+		self.closeTapping(decl, name: name, before: StringList.create(0), tap: gives, feed: "by(1)")
 	end 'writeTap'
+
+	// oneFieldType begins an exported type or service of one field, with the static function that makes it.
+	function oneFieldType(name String, header String, field String, maker String, inits String) returns SplitDecl
+		return self.typeOf(name, header: header, field: "{kwVar} {field}", methodHeader: "{kwExport} {kwStatic} {kwFunction} {maker}() {kwReturns} Self", method: maker, statements: ["{kwReturn} Self{openBrace}{inits}{closeBrace}"] as StringList)
+	end 'oneFieldType'
+
+	// typeOf begins an exported type or service of one field and one method.
+	function typeOf(name String, header String, field String, methodHeader String, method String, statements StringList) returns SplitDecl
+		var decl = SplitDecl.named(name.clone())
+		decl.put("{kwExport} {header}")
+		decl.put("\t{field}")
+		decl.method(name, header: methodHeader, name: method, statements: statements)
+		return decl
+	end 'typeOf'
+
+	function addType(mutates self, name String, header String, field String, methodHeader String, method String, statements StringList)
+		var decl = self.typeOf(name, header: header, field: field, methodHeader: methodHeader, method: method, statements: statements)
+		decl.close(name)
+		self.add(decl)
+	end 'addType'
 
 	// addOneMethodType writes an exported type or service of one field, the static function that makes it and one method.
 	function addOneMethodType(mutates self, name String, header String, field String, maker String, inits String, methodHeader String, method String, statement String)
-		var decl = SplitDecl.named(name.clone())
-		decl.put("{kwExport} {header}")
-		decl.put("\t{kwVar} {field}")
-		decl.method(name, header: "{kwExport} {kwStatic} {kwFunction} {maker}() {kwReturns} Self", name: maker, statements: ["{kwReturn} Self{openBrace}{inits}{closeBrace}"] as StringList)
+		var decl = self.oneFieldType(name, header: header, field: field, maker: maker, inits: inits)
 		decl.method(name, header: methodHeader, name: method, statements: [statement.clone()] as StringList)
 		decl.close(name)
 		self.add(decl)
@@ -873,6 +1286,16 @@ function joinedRank(decls SplitDeclList, at Count, ranks project.CountList) retu
 	return Option.none
 end 'joinedRank'
 
+// groupNames are the names that the declaration at at gives and those of the ones that must lie beside it.
+function groupNames(decls SplitDeclList, at Count) returns StringList
+	var names = (try decls.get(at) otherwise panic("fuzz: no declaration {at}")).names.clone()
+	let own = names.clone()
+	for decl in decls 'decls'
+		if not decl.beside.isEmpty() and own.contains(decl.beside) then names.append(decl.names.clone())
+	end 'decls'
+	return names
+end 'groupNames'
+
 // drawPlacement gives each declaration, in the order written, which every declaration that names it comes before, a module no
 // lower than any of theirs, so that the modules form no cycle and none reaches into the root. main is the first and stays in
 // the root.
@@ -881,9 +1304,10 @@ function drawPlacement(decls SplitDeclList, mutates rng Rand) returns SplitPlace
 	for (at, decl) in decls.enumerated() 'decls'
 		var floor = 0 as Count
 		var named = at == 0
+		let names = groupNames(decls, at: at as Count)
 		for before in 0 upto at 'before'
 			let namer = try decls.get(before) otherwise panic("fuzz: no declaration {before}")
-			if not namedBy(namer, names: decl.names) then continue 'before'
+			if not namedBy(namer, names: names) then continue 'before'
 			named = true
 			let rank = try ranks.get(before) otherwise panic("fuzz: a declaration with no module")
 			if rank > floor then floor = rank
@@ -902,17 +1326,17 @@ function drawPlacement(decls SplitDeclList, mutates rng Rand) returns SplitPlace
 		end 'moved'
 		ranks.push(rank)
 	end 'decls'
-	var names = moduleNames()
+	var free = moduleNames()
 	var modules = [""] as StringList
 	for _ in 1 upto splitModuleRanks 'modules'
-		let at = rng.pick(names.count())
-		modules.push(try names.remove(at) otherwise panic("fuzz: no module name left"))
+		let at = rng.pick(free.count())
+		modules.push(try free.remove(at) otherwise panic("fuzz: no module name left"))
 	end 'modules'
 	return SplitPlacement.make(decls, ranks: ranks, modules: modules)
 end 'drawPlacement'
 
-// splitReversedName names the form of one module that declares in the reverse order.
-export let splitReversedName = "one module, declared in reverse"
+// splitReversedName names the form that declares what the first does in the reverse order.
+export let splitReversedName = "declared in reverse"
 
 // splitPlacementName names the placement numbered number, from 1.
 export function splitPlacementName(number Count) returns String
@@ -920,20 +1344,30 @@ export function splitPlacementName(number Count) returns String
 end 'splitPlacementName'
 
 // generateSplits writes the program of the seed, whose library text is waits.txt's, in each of its forms: one module first,
-// then the same in the reverse order, then the placements. Some seeds write a conformance program (conformances.maxon).
+// then the same in the reverse order, then the placements.
 export function generateSplits(seed Count, library String) returns SplitFormList
-	if drawsConformances(seed) then return conformanceForms(seed, library: library)
+	let grows = growthOf(stratumOf(seed))
+	if not grows.isSome() and stratumOf(seed) != SplitStratum.chains then return conformanceForms(seed, library: library)
 	var writer = SplitWriter.new(seed)
 	writer.drawRoots()
+	// What more roots are refused for beside a growth would leave few programs accepted.
+	if grows.isSome() then writer.roots.truncate(1)
 	writer.writeRoots()
 	writer.writeLinks()
 	writer.writeForks()
+	if grows.isSome() then writer.writeGrowth(grows.unwrap())
 	writer.writeShared()
 	var decls = SplitDeclList.create(0)
 	decls.push(writer.mainDecl())
 	decls.append(writer.decls.clone())
 	decls.push(libraryDecl(library))
-	return placedForms(seed, decls: decls)
+	var forms = placedForms(seed, decls: decls)
+	if writer.isEndless 'endless'
+		for at in 0 upto forms.count() 'forms'
+			forms.get(at).expects.includes = ["E3930"] as StringList
+		end 'forms'
+	end 'endless'
+	return forms
 end 'generateSplits'
 
 // placedForms writes the declarations, the first of which is main, in each form of the program of the seed.

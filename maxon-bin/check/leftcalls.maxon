@@ -8,18 +8,18 @@
 // Both are settled in the same way: a graph of the calls left (settleLeft), each function giving what it finds to those that call it, its
 // calls through bounds judged at the type arguments of each call, until none gives more. What is found is one of finitely many things
 // for each function: a verdict, and calls through the bounds of its own type parameters. So a function is judged once, however its
-// type arguments grow from call to call; the types that a call through a bound makes where no call writes them are bounded apart
-// (boundTarget). Which of several finds a function is refused for is chosen apart (firstfinds.maxon), since the
+// type arguments grow from call to call; the chains of types that calls through bounds make where no call writes them are bounded
+// apart (chains.maxon). Which of several finds a function is refused for is chosen apart (firstfinds.maxon), since the
 // order that the graph settles in says nothing of the program.
 
 // LeftCall is a call that a walk leaves: of a function of the module (own) or of another, or of stored code. boxed is whether it is of
 // the method that the witness of a value put in an interface holds, whose calls through bounds alone count (boxedAt), and witnessed
-// whether the walk was in a function of the library that it entered by a witness (WaitWalk.witnessDepth). chain is the chain of types that
-// the walk was in (WaitWalk.chain), which what the call runs goes on.
+// whether the walk was in a function of the library that it entered by a witness (WaitWalk.witnessDepth). chain is where the walk was among the
+// chains of types (WaitWalk.chain), which what the call runs goes on.
 union LeftCall
-	own(fn ast.FuncID, args ast.TypeIDList, at ast.NodeID, boxed bool, chain ChainStart)
-	other(fn ast.FuncID, args ast.TypeIDList, at ast.NodeID, witnessed bool, boxed bool, chain ChainStart)
-	stored(code ast.StoredCode, args ast.TypeIDList, at ast.NodeID, witnessed bool, chain ChainStart)
+	own(fn ast.FuncID, args ast.TypeIDList, at ast.NodeID, boxed bool, chain ChainPlace)
+	other(fn ast.FuncID, args ast.TypeIDList, at ast.NodeID, witnessed bool, boxed bool, chain ChainPlace)
+	stored(code ast.StoredCode, args ast.TypeIDList, at ast.NodeID, witnessed bool, chain ChainPlace)
 
 	function isBoxed() returns bool
 		return match self 'call'
@@ -56,14 +56,13 @@ end 'JudgedRoot'
 typealias JudgedRoots = Array with JudgedRoot
 
 // KeptLeft is what the walk of a function or of stored code left, for the graph of the calls nested too deep: the calls, the bound calls
-// that it met itself, and of each of those how many calls it had left before, and the types that bound calls made which it met.
+// that it met itself, and of each of those how many calls it had left before.
 type KeptLeft
 	var calls as LeftCalls
 	var bounds as WalkedBounds
-	var made as MadeTypes
 
-	static function make(consumes calls LeftCalls, consumes bounds WalkedBounds, consumes made MadeTypes) returns KeptLeft
-		return KeptLeft{calls: calls, bounds: bounds, made: made}
+	static function make(consumes calls LeftCalls, consumes bounds WalkedBounds) returns KeptLeft
+		return KeptLeft{calls: calls, bounds: bounds}
 	end 'make'
 end 'KeptLeft'
 
@@ -112,9 +111,6 @@ type LeftNode
 	var walked as bool
 	// epoch is the epoch of the walks of the node (InstanceMemo), or 0 before the first, so that they follow no instance twice.
 	var epoch as WalkEpoch
-	// made are the types that bound calls made which the node met before any call left was followed (InstanceMemo.madePast): what it
-	// follows by those counts with them.
-	var made as MadeTypes
 	// callers are the nodes that call it, and queued whether it is to be settled again.
 	var callers as table.Places
 	var queued as bool
@@ -122,7 +118,7 @@ type LeftNode
 	var cycle as Count
 
 	static function make(consumes root JudgedRoot, consumes params ast.TypeIDList) returns LeftNode
-		return LeftNode{root: root, params: params, left: LeftCalls.create(0), begun: 0, callees: table.Places.create(0), judged: table.Places.create(0), sends: SendSet.new(), shortSends: 0, taken: table.Places.create(0), seen: BoolIntMap.new(), bounds: BoundSet.new(), direct: 0, order: ast.BoundCallList.create(0), ordered: false, walkedBounds: WalkedBounds.none(), waiting: ast.Waiting.waitsNever, why: ast.PartyWhy.none(), ended: false, itself: FirstFind.none(), itselfAfter: noPlace, leaves: false, walked: false, epoch: 0 as WalkEpoch, made: MadeTypes.new(), callers: table.Places.create(0), queued: false, cycle: noPlace}
+		return LeftNode{root: root, params: params, left: LeftCalls.create(0), begun: 0, callees: table.Places.create(0), judged: table.Places.create(0), sends: SendSet.new(), shortSends: 0, taken: table.Places.create(0), seen: BoolIntMap.new(), bounds: BoundSet.new(), direct: 0, order: ast.BoundCallList.create(0), ordered: false, walkedBounds: WalkedBounds.none(), waiting: ast.Waiting.waitsNever, why: ast.PartyWhy.none(), ended: false, itself: FirstFind.none(), itselfAfter: noPlace, leaves: false, walked: false, epoch: 0 as WalkEpoch, callers: table.Places.create(0), queued: false, cycle: noPlace}
 	end 'make'
 
 	// meets notes the callee of the next call to be met.
@@ -226,25 +222,6 @@ type LeftNode
 		end 'past'
 		return false
 	end 'callsPastBound'
-
-	// kept is what the walk of the node left, as it was kept for the graph.
-	function kept() returns KeptLeft
-		var calls = left.clone()
-		calls.truncate(begun)
-		return KeptLeft.make(calls, bounds: walkedBounds.clone(), made: made.clone())
-	end 'kept'
-
-	// takesOrder puts the bound calls that the node makes only past a call it leaves in their order, as its module publishes them.
-	function takesOrder(mutates self)
-		var calls = BoundSet.new()
-		for i in 0 upto self.direct 'short'
-			calls.add(table.itemAt(self.bounds.calls, at: i))
-		end 'short'
-		for bound in self.order 'past'
-			calls.add(bound)
-		end 'past'
-		self.bounds = calls
-	end 'takesOrder'
 
 	// facts are what a publication of waits keeps of what the node finds only past a call it leaves, once its bound calls are ordered.
 	function facts() returns ast.PastFacts
@@ -441,14 +418,6 @@ function nodeOfStored(c Checker, p ast.Project, ms ast.ModuleState, code ast.Sto
 	return nodeOf(c, p: p, ms: ms, root: JudgedRoot.stored(code.clone()), graph: graph, walk: walk)
 end 'nodeOfStored'
 
-// nodeOfRoot is the place in the graph of root.
-function nodeOfRoot(c Checker, p ast.Project, ms ast.ModuleState, root JudgedRoot, mutates graph LeftGraph, walk WaitWalk) returns Count
-	return match root 'root'
-		function(fn) gives nodeOfFunction(c, p: p, ms: ms, fn: fn, graph: graph, walk: walk)
-		stored(code) gives nodeOfStored(c, p: p, ms: ms, code: code, graph: graph, walk: walk)
-	end 'root'
-end 'nodeOfRoot'
-
 function nodeOf(c Checker, p ast.Project, ms ast.ModuleState, root JudgedRoot, mutates graph LeftGraph, walk WaitWalk) returns Count
 	var node = LeftNode.make(root.clone(), params: paramsOf(p, ms: ms, root: root))
 	if not graph.isOpen then startPast(c, root: root, node: node, graph: graph)
@@ -464,7 +433,6 @@ function noteWalk(c Checker, waiting ast.Waiting, mutates node LeftNode, mutates
 	node.ends(FirstFind.cause(walk.why) if walk.goal == WalkGoal.verdict else FirstFind.ofWalk(walk), isOver: walk.finds())
 	node.walked = true
 	node.epoch = walk.instances.epoch
-	node.made = walk.instances.madeAt(node.epoch)
 	if walk.goal == WalkGoal.verdict 'verdict'
 		node.starts(walk.unresolved.calls)
 		node.itselfAfter = walk.unseenAfter if node.ended else walk.causeAfter
@@ -510,7 +478,6 @@ function takeKept(consumes kept KeptLeft, mutates node LeftNode)
 	node.left = kept.calls.clone()
 	node.begun = kept.calls.count()
 	node.walkedBounds = kept.bounds.clone()
-	node.made = kept.made.clone()
 end 'takeKept'
 
 // settleLeft settles the nodes of the graph, and says which are in a cycle.
@@ -525,8 +492,8 @@ end 'settleLeft'
 function settleQueue(c Checker, p ast.Project, mutates ms ast.ModuleState, mutates graph LeftGraph, mutates walk WaitWalk)
 	var next = 0 as Count
 	while next < graph.queue.count() 'queue'
-		let g = table.itemAt(graph.queue, at: next)
-		next = table.successor(next)
+		let g = graph.queue.pop() if c.reversesSettling else table.itemAt(graph.queue, at: next)
+		if not c.reversesSettling then next = table.successor(next)
 		graph.nodeToChange(g).queued = false
 		settleNode(c, p: p, ms: ms, g: g, graph: graph, walk: walk)
 	end 'queue'
@@ -542,10 +509,7 @@ function settleNode(c Checker, p ast.Project, mutates ms ast.ModuleState, g Coun
 		noteWalk(c, waiting: waiting, node: graph.nodeToChange(g), walk: walk)
 	end 'walk'
 	walk.begin(table.itemAt(graph.nodes, at: g).params)
-	if table.itemAt(graph.nodes, at: g).epoch == 0 'first'
-		walk.instances.madeBefore(table.itemAt(graph.nodes, at: g).made)
-		graph.nodeToChange(g).epoch = walk.instances.epoch
-	end 'first'
+	if table.itemAt(graph.nodes, at: g).epoch == 0 then graph.nodeToChange(g).epoch = walk.instances.epoch
 	walk.instances.resume(table.itemAt(graph.nodes, at: g).epoch)
 	walk.gathers = graph.goal == WalkGoal.verdict and table.itemAt(graph.nodes, at: g).params.count() > 0
 	var i = 0 as Count
@@ -598,8 +562,8 @@ end 'meetLeft'
 // leftCallKey is the key of the instance that call runs.
 function leftCallKey(mutates memo InstanceMemo, call LeftCall) returns InstanceKey
 	return match call 'key'
-		own(fn, args, _, boxed, _) gives boxedKey(memo, f: fn, args: args) if boxed else instanceKey(memo, f: fn, args: args)
-		other(fn, args, _, _, boxed, _) gives boxedKey(memo, f: fn, args: args) if boxed else instanceKey(memo, f: fn, args: args)
+		own(fn, args, _, boxed, chain) gives boxedKey(memo, f: fn, args: args, given: chain.given) if boxed else instanceKey(memo, f: fn, args: args, given: chain.given)
+		other(fn, args, _, _, boxed, chain) gives boxedKey(memo, f: fn, args: args, given: chain.given) if boxed else instanceKey(memo, f: fn, args: args, given: chain.given)
 		stored(code, args, _, _, _) gives storedKey(memo, code: code, args: args)
 	end 'key'
 end 'leftCallKey'
@@ -643,9 +607,9 @@ type RanCall
 	var at as ast.NodeID
 	var witnessed as bool
 	var boxed as bool
-	var chain as ChainStart
+	var chain as ChainPlace
 
-	static function make(callee ast.FuncID, args ast.TypeIDList, at ast.NodeID, witnessed bool, boxed bool, chain ChainStart) returns RanCall
+	static function make(callee ast.FuncID, args ast.TypeIDList, at ast.NodeID, witnessed bool, boxed bool, chain ChainPlace) returns RanCall
 		return RanCall{callee: callee, args: args.clone(), at: at, witnessed: witnessed, boxed: boxed, chain: chain.clone()}
 	end 'make'
 end 'RanCall'

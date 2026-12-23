@@ -252,6 +252,13 @@ release's version as its heading when the release is cut.
   never sent, the method never called or the deep call never runs, as it is where the call lies within the 16 levels. 0.7.0 compiled
   such a program where its functions were in one module and refused it where they were in two.
   Fix: remove the message or the dead call, or nest less.
+- A chain of types that calls through bounds make holds at most 512 of them, and a call that starts a longer one is `E3930`,
+  whether or not anything runs it. So is a value put in an interface whose methods start one. Such a chain comes of a method that an extension of an interface adds and that calls one of
+  the interface's associated type, where each type binds that to the next: `extension C0 implements Holder with (C1 with T)`,
+  `extension C1 implements Holder with (C2 with T)` and so on. 0.7.0 compiled one of any length that has an end, and never
+  finished the check of one that has none.
+  Fix: declare the method in a type in the middle of the chain, with the body that the extension gives it (`tap` in
+  `type C256 uses T`). What it calls then starts a chain of its own.
 - A case written after a typealias of an instance, whose payload mentions a type parameter, is of that instance also where the
   payload is itself a message, or holds some, that nothing types: with `hold(m Box.Message with T)` in `service Outer uses T`,
   `BoolOuter.Message.hold(Box.Message.tick)` is `BoolOuter`'s. So one written after another instance is refused beside it, in

@@ -6,17 +6,8 @@
 // ref begins each name of a declaration that a form qualifies.
 let ref = refMark
 
-// conformancePercent is how many of the seeds write one of these programs in place of chains of calls.
-let conformancePercent = 40 as Count
-
 // conformanceStream sets the draws of these programs apart from those of the chains and of the placements.
 let conformanceStream = 5311 as Count
-
-// drawsConformances is whether the seed writes one of these programs.
-function drawsConformances(seed Count) returns bool
-	var draws = conformanceDraws(seed)
-	return draws.chance(conformancePercent)
-end 'drawsConformances'
 
 function conformanceDraws(seed Count) returns Rand
 	return Rand.new(try seed + conformanceStream otherwise panic("fuzz: a seed past the largest number"))
@@ -26,44 +17,33 @@ end 'conformanceDraws'
 export type SplitExpects
 	// codes are the codes of every form's verdict, sorted, or none where the generator does not know them.
 	export var codes as Option with StringList
-	// runs is whether a program that is accepted runs too, each form to one output.
-	export var runs as bool
+	// includes are codes that every form's verdict holds, whatever else it does.
+	export var includes as StringList
+	// runs is how many of its forms run too, the first of them, where the program is accepted: each to one output.
+	export var runs as Count
 	// makers are the declarations that an error may say make a send.
 	export var makers as SendMakers
 	// layer is the text of a module of a library of the program's own, or empty. Such a program is checked for wasm32-wasi, whose
 	// runtime lacks entries that the module reaches, and with no other library.
 	export var layer as String
 
-	static function make(consumes codes Option with StringList, runs bool, consumes layer String) returns Self
-		return Self{codes: codes, runs: runs, makers: SendMakers.new(), layer: layer}
+	static function make(consumes codes Option with StringList, runs Count, consumes layer String) returns Self
+		return Self{codes: codes, includes: StringList.create(0), runs: runs, makers: SendMakers.new(), layer: layer}
 	end 'make'
 
 	export static function nothing() returns Self
-		return Self.make(Option.none, runs: false, layer: "")
+		return Self.make(Option.none, runs: 0, layer: "")
 	end 'nothing'
 
 	// refusal is that every form is refused with codes, which are sorted, and no other.
 	static function refusal(consumes codes StringList) returns Self
-		return Self.make(Option.some(codes), runs: false, layer: "")
+		return Self.make(Option.some(codes), runs: 0, layer: "")
 	end 'refusal'
 
 	static function acceptance() returns Self
-		return Self.make(Option.some(StringList.create(0)), runs: true, layer: "")
+		return Self.make(Option.some(StringList.create(0)), runs: splitPlacements + 2, layer: "")
 	end 'acceptance'
 end 'SplitExpects'
-
-enum ConformanceKind
-	// lent is a value of a library's generic type at the program's type, which meets the bounds of the library by an extension that the
-	// library does not see.
-	lent
-	// spawned is a service that generic code starts at a type argument it was given a conformance for, by which a message is one of the
-	// instance.
-	spawned
-	// published is a conformance to an interface that requires service whose method a module has already published.
-	published
-	// reached is a call that comes to an entry of the runtime in the library.
-	reached
-end 'ConformanceKind'
 
 let markInterface = "Mark"
 
@@ -123,12 +103,13 @@ end 'lentExpects'
 type ConformanceWriter
 	var rng as Rand
 	var decls as SplitDeclList
+	// homes are of each of decls the module it lies in, where the program says that, and home that of the next.
+	var homes as project.CountList
+	var home as Count
 	var expects as SplitExpects
 
 	static function new(seed Count) returns Self
-		var draws = conformanceDraws(seed)
-		_ = draws.chance(conformancePercent)
-		return Self{rng: draws, decls: SplitDeclList.create(0), expects: SplitExpects.nothing()}
+		return Self{rng: conformanceDraws(seed), decls: SplitDeclList.create(0), homes: project.CountList.create(0), home: 0, expects: SplitExpects.nothing()}
 	end 'new'
 
 	// keep adds a unit, all of whose lines a verdict calls label. Each unit that names another is kept before it (SplitWriter.add).
@@ -136,6 +117,7 @@ type ConformanceWriter
 		var kept = unit
 		kept.sites.push(SplitSite.make("", first: 0, last: table.predecessor(kept.lines.count()), name: label.clone()))
 		decls.push(kept)
+		homes.push(home)
 	end 'keep'
 
 	// keepMain adds the program's main, the first of its units.
@@ -177,23 +159,17 @@ type ConformanceWriter
 		self.keep(unit, label: "the extensions of {itemType}")
 	end 'itemExtensions'
 
-	// drawKind is the first draw of a program.
-	function drawKind(mutates self) returns ConformanceKind
-		let kinds = [ConformanceKind.lent, ConformanceKind.lent, ConformanceKind.lent, ConformanceKind.lent, ConformanceKind.spawned, ConformanceKind.published, ConformanceKind.reached] as ConformanceKinds
-		return try kinds.get(rng.pick(kinds.count())) otherwise panic("fuzz: no kind of conformance program")
-	end 'drawKind'
-
 	// ---- a type of the program that a conditional conformance of a library takes ----
 
-	function drawPlan(mutates self) returns ConformancePlan
+	// drawPlan draws a program about a type that implements Holder in one way or, where twoWays, in two.
+	function drawPlan(mutates self, twoWays bool) returns ConformancePlan
 		let asks = ["", markInterface, otherInterface] as StringList
 		let needed = (try asks.get(rng.pick(asks.count())) otherwise panic("fuzz: no condition")).clone()
 		var plan = ConformancePlan.bare(self.drawUse(), beside: rng.chance(50), held: rng.chance(50), waits: rng.chance(25), byDefault: rng.chance(30))
-		let shape = rng.pick(5)
-		if shape < 2 then return plan
+		if not twoWays and rng.chance(60) then return plan
 		plan.needed = needed.clone()
 		plan.ways = StringList.create(0)
-		plan.lacks = shape == 2
+		plan.lacks = not twoWays
 		if plan.lacks 'lacks'
 			var others = StringList.create(0)
 			for ask in asks 'asks'
@@ -214,8 +190,8 @@ type ConformanceWriter
 		return try all.get(rng.pick(all.count())) otherwise panic("fuzz: no use")
 	end 'drawUse'
 
-	function writeLent(mutates self, library String)
-		var plan = self.drawPlan()
+	function writeLent(mutates self, library String, twoWays bool)
+		var plan = self.drawPlan(twoWays)
 		// A type inside itself meets no condition of its own, and what lacks a way is refused at the conformance alone.
 		if plan.use == ConformanceUse.nested and (plan.needed != "" or plan.ways.count() > 1) then plan.use = ConformanceUse.bound
 		if plan.lacks and not isBareUse(plan.use) then plan.use = ConformanceUse.throughGeneric
@@ -467,6 +443,9 @@ type ConformanceWriter
 		shared.writeShared()
 		decls.append(shared.decls.clone())
 		decls.push(libraryDecl(library))
+		while homes.count() < decls.count() 'homes'
+			homes.push(home)
+		end 'homes'
 	end 'keepShared'
 
 	// ---- a service that generic code starts ----
@@ -489,8 +468,7 @@ type ConformanceWriter
 		let label = "{ref}crated(like)" if crated else "like"
 		start.put("{kwExport} {kwFunction} start({kwConsumes} like {ref}Label {kwWith} U) {kwUses} U {kwWhere} U {kwImplements} {ref}Tap")
 		start.put("\t{kwLet} shelf = {kwSpawn} {ref}Shelf.create({label})")
-		start.put("\tshelf.handle.shutdown()")
-		start.put("\tshelf.wait()")
+		start.put("\tshelf.stop()")
 		start.put("{kwEnd} 'start'")
 		self.keep(start, label: "start")
 		self.keepShelf()
@@ -590,7 +568,7 @@ type ConformanceWriter
 		// Nothing calls it: what the library reaches past a call nested too deep is refused where the program calls the library.
 		if deep then self.keepReach("sinks", bound: "Tap", gives: "deep(x)")
 		expects = SplitExpects.refusal(["E3104"] as StringList) if far or deep else SplitExpects.acceptance()
-		expects.runs = false
+		expects.runs = 0
 		expects.layer = entryLayer(rng.atLeast(table.successor(splitDepthBound), extra: splitExtraDepth))
 	end 'writeReached'
 
@@ -669,22 +647,28 @@ end 'entryLayer'
 // conformanceForms writes the conformance program of the seed, whose library text is library, in each of its forms.
 function conformanceForms(seed Count, library String) returns SplitFormList
 	var writer = ConformanceWriter.new(seed)
-	match writer.drawKind() 'kind'
-		lent then writer.writeLent(library)
+	match stratumOf(seed) 'stratum'
+		chains or
+		ends or
+		comesBack or
+		leadsBack or
+		endless then panic("fuzz: seed {seed} writes no program about conformances")
+		lent then writer.writeLent(library, twoWays: false)
+		lentTwoWays then writer.writeLent(library, twoWays: true)
 		spawned then writer.writeSpawned(library)
 		published then writer.writePublished(library)
 		reached then writer.writeReached()
-	end 'kind'
-	var forms = placedForms(seed, decls: writer.decls)
+		given then writer.writeGivers(library)
+	end 'stratum'
+	// Every other kind keeps all its declarations in the root until a form places them.
+	var forms = placedForms(seed, decls: writer.decls) if writer.home == 0 else homedForms(seed, decls: writer.decls, homes: writer.homes, modules: table.successor(writer.home))
+	let sent = sendMakersOf(writer.decls)
 	for i in 0 upto forms.count() 'forms'
-		let makers = forms.get(i).expects.makers.clone()
 		forms.get(i).expects = writer.expects.clone()
-		forms.get(i).expects.makers = makers
+		forms.get(i).expects.makers = sent.clone()
 	end 'forms'
 	return forms
 end 'conformanceForms'
-
-typealias ConformanceKinds = Array with ConformanceKind
 
 // SendMakers are the declarations that come to a send of a kind with no policy, by the kind.
 export typealias SendMakers = table.StringMap with StringList
@@ -709,15 +693,24 @@ function comingTo(leaves StringList, decls SplitDeclList) returns StringList
 		for decl in decls 'decls'
 			let calls = taps(names) and decl.lines.joined(separator: "").contains(".tap()")
 			if not calls and not namedBy(decl, names: names) then continue 'decls'
-			for name in decl.names 'names'
+			for name in namedIn(decl) 'names'
 				if names.contains(name) then continue 'names'
 				names.push(name.clone())
 				grew = true
 			end 'names'
 		end 'decls'
 	end 'grows'
+	// A message names a method that an extension of an interface adds by its Self.
+	if names.contains(growthInterface) or names.contains(heldInterface) then names.push("Self")
 	return names
 end 'comingTo'
+
+// namedIn are the names that a call into decl may be named by: those it declares, or the type of an extension that stands by itself.
+function namedIn(decl SplitDecl) returns StringList
+	if not decl.names.isEmpty() or decl.lines.isEmpty() then return decl.names.clone()
+	let parts = decl.lines.first().split("{kwExtension} {ref}")
+	return StringList from [leadingName(parts.get(1))] if parts.count() > 1 else StringList.create(0)
+end 'namedIn'
 
 function taps(names StringList) returns bool
 	return names.contains(waitingTap) or names.contains(loggingTap) or names.contains(notingTap) or names.contains(itemType)

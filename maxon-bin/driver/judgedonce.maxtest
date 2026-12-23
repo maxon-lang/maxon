@@ -43,9 +43,9 @@ end 'what the judging of a ring of generics that grow their type arguments enter
 // heldRing is a program of count functions that call each other in a ring, one of which sends a kind with no policy, and of count methods
 // that a service may call, each of which calls another of them.
 function heldRing(count Count) returns String
-	var text = "typealias Tag = int(0 to 1000)\n\nservice Log\n\tvar last as Tag\n\n\tstatic function create() returns Self\n\t\treturn Self\{last: 0\}\n\tend 'create'\n\n\texport function record(mutates self, id Tag)\n\t\tself.last = id\n\tend 'record'\nend 'Log'\n\ninterface Route requires service\n\tfunction route() returns Tag\nend 'Route'\n"
+	var text = "typealias Tag = int(0 to 1000)\n\nservice Log drains\n\tvar last as Tag\n\n\tstatic function create() returns Self\n\t\treturn Self\{last: 0\}\n\tend 'create'\n\n\texport function record(mutates self, id Tag)\n\t\tself.last = id\n\tend 'record'\nend 'Log'\n\ninterface Route requires service\n\tfunction route() returns Tag\nend 'Route'\n"
 	for i in 0 upto count 'functions'
-		let own = "\tlet log = spawn Log.create()\n\ttry log.record(1) otherwise ignore\n\tlog.shutdown()\n" if i == 0 else ""
+		let own = "\tlet log = spawn Log.create()\n\ttry log.record(1) otherwise ignore\n\tlog.stop()\n" if i == 0 else ""
 		text = "{text}\nfunction r{i}(n Tag) returns Tag\n\tif n == 0 then return 1\n{own}\treturn r{(i + 1) mod count}(n - 1)\nend 'r{i}'\n\ntype K{i} implements Route\n\tvar n as Tag\n\n\tfunction route() returns Tag\n\t\treturn r{i}(self.n)\n\tend 'route'\nend 'K{i}'\n"
 	end 'functions'
 	return "{text}\nfunction main() returns ExitCode\n\treturn 0\nend 'main'\n"
@@ -94,3 +94,25 @@ test 'a ring of generics one of which grows its type arguments is refused after 
 	let g = (forty - twenty) / (twenty - ten)
 	if g > linearGrowthBound then panic("judgedonce: the instances grow {g:.3} times as fast from 20 to 40 functions as from 10 to 20, past {linearGrowthBound} ({ten}, {twenty}, {forty})")
 end 'a ring of generics one of which grows its type arguments is refused after a turn for each level'
+
+// callChain is a program of count generic functions, each of which calls the next with its own type argument, which the last calls through its
+// bound: the callers first in the text, or where reversed the callees.
+function callChain(count Count, reversed bool) returns String
+	var text = "typealias Tag = int(0 to 1000)\n\ninterface Tap\n\tfunction tap() returns Tag\nend 'Tap'\n"
+	for each in 0 upto count 'functions'
+		let i = (try count - 1 - each otherwise 0) if reversed else each
+		let result = "x.tap()" if i + 1 == count else "f{i + 1}(x)"
+		text = "{text}\nfunction f{i}(x T) uses T returns Tag where T implements Tap\n\treturn {result}\nend 'f{i}'\n"
+	end 'functions'
+	return "{text}\nfunction main() returns ExitCode\n\treturn 0\nend 'main'\n"
+end 'callChain'
+
+test 'what the judging of a chain of calls of generics enters is linear in their count whichever of them come first'
+	for reversed in [false, true] 'orders'
+		let one = waitsEnteredBy(callChain(100, reversed: reversed), named: "a chain of 100 calls") as FullRangeFloat
+		let two = waitsEnteredBy(callChain(200, reversed: reversed), named: "a chain of 200 calls") as FullRangeFloat
+		let four = waitsEnteredBy(callChain(400, reversed: reversed), named: "a chain of 400 calls") as FullRangeFloat
+		let g = growthRatio(one, second: two, third: four, figure: "what is entered")
+		if g > linearGrowthBound then panic("judgedonce: what is entered grows {g:.3} times as fast from 200 to 400 functions as from 100 to 200, past {linearGrowthBound} ({one}, {two}, {four}), the callees first {reversed}")
+	end 'orders'
+end 'what the judging of a chain of calls of generics enters is linear in their count whichever of them come first'

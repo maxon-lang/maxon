@@ -1696,20 +1696,24 @@ end 'wrap'
   left for a program the check refused for nothing else. Types may grow with no call that writes them too: where a conformance
   gives an interface's associated type one built of the type's own arguments (`extension Rep implements Holder with (Rep with (W with
   T))`), a method that an extension of the interface adds and that calls one of the associated type is called on a bigger type each
-  time. The check follows 512 different types that calls through bounds make so from each function, whatever is called on each, and as
-  many for each function value that one hands on (`madeTypesBound` in `maxon-bin/check/waits.maxon`), and takes a call on one more for
-  a call it cannot see: what may not wait is refused for it, and nothing else is. Whether a function goes past them hangs on no order,
-  since it counts the set of the types. The error gives the number and the call through a bound that starts the chain, the first that
-  makes such a type, in the function that makes the call or calls what does. A module publishes that call with the fact that a function
-  reaches one it cannot see (`CallFacts.unseen`), so that the module of a caller says the same. The kinds that a function sends
-  (`E3957`) and the runtime entries it reaches (`E3104`) are looked for along the first 512 types of each chain apart, so a chain
-  without an end hides none that lies beside it. Which types are first the text of the function fixes, and among functions that call
-  one another their names (`maxon-bin/check/leftorder.maxon`). Where a chain that branches goes past the 512 and the calls past them
-  lead back into it, that is not enough: which kinds and which entries are reported may then hang on the order of the declarations and
-  on the split into modules. What may not wait is refused in every order. A runtime entry the target lacks that is not reported is
-  found only at the link. A function's published facts hold apart what it reaches only past a call
-  whose own type arguments are written more than 16 levels deep (`CallFacts.past`). A root with type parameters (a message of a generic service, a method of a generic type that meets a
-  requirement) is judged so too, whether or not anything makes its type, sends it or calls it, or the call that nests too deep ever
+  time. A call that a function writes, at type arguments that it writes, starts a chain of such types: every call through a bound that
+  following it comes to. So does a value that a function puts in an interface, whose methods run where the interface value is called: the
+  chain is what following each of those methods comes to. A chain that makes at most 512 different types (`madeTypesBound` in
+  `maxon-bin/check/chains.maxon`) is
+  followed to its end. One that makes more is `E3930` at the call or the value that starts it, in any function and for every target,
+  whether or not a rule about waiting
+  holds it or anything calls it, and nothing found along it is reported or published. The error gives the number, the function, and the
+  call through a bound that the chain begins with. Each chain is counted once, in the function whose text starts it, by its own types
+  alone: two of 300 types each in one function are followed, and a function that calls one with a refused chain is refused for nothing
+  that lies on it. A method that a type of the chain declares itself, in place of the extension's, starts a chain of its own by what it
+  calls. A type of a chain carries the conformance that the module that wrote it gives it, as an instance does (`maxon-bin/check/conferred.maxon`),
+  and one to which two modules on the chain gave conformances that differ counts once for each, since it is two instances with methods
+  that may differ. Which chains are refused hangs neither on the order of the declarations nor on their placement in modules that gives
+  each type the same conformance: a chain is a set of such pairs that
+  only grows as more is known of the functions on it, until it ends or goes past the 512, and a type whose conformance is the one that the
+  module being checked would give it is one pair whichever module wrote it. A placement that gives a type two conformances is another program. A function's published facts hold apart what it
+  reaches only past a call whose own type arguments are written more than 16 levels deep (`CallFacts.past`). A root with type
+  parameters (a message of a generic service, a method of a generic type that meets a requirement) is judged so too, whether or not anything makes its type, sends it or calls it, or the call that nests too deep ever
   runs: none of these excuses a wait within the depth, so deeper nesting may not. A call that it makes there through a bound of its
   own type parameters is one the check cannot see. It is refused for every kind with no policy that it sends there (`E3957`), and of
   several waits that it reaches there the error names the
@@ -2331,8 +2335,10 @@ that sees no conformance of `Meter` to `Namer` calls the methods of the one its 
 conformance (`Array with Box with Meter`) carries one inside the other. Whether the type arguments meet the conditions of a
 conformance is decided there alone: what the conformance runs, for a call through a bound, a table or the walk of what may wait,
 is read off its declaration at the parameters of the type (`ast.conformerArgs`), since the module that declares it sees no
-extension of a module above it. The check holds each of those bounds where the
-conformance is decided, `E3017` where that module sees no declaration that meets it, so where a later call is written never
+extension of a module above it. The conformance of a type that such a declaration writes was decided by its module in turn. The
+walk of what may wait takes it from there, as the instance does, and carries it with each part of the type (`maxon-bin/check/conferred.maxon`): the
+module being checked may see none, or another. Where no one conformance is known, a call through it is one the check cannot see. The check holds each of those
+bounds where the conformance is decided, `E3017` where that module sees no declaration that meets it, so where a later call is written never
 changes whether the program compiles: a type argument that names a type parameter of the code meets them by its bounds
 there, and a conformance of an instance that a module did not write (`maker.made()` gives a `Box with Meter`) is decided
 by the module that binds it to the bound. A call of a method on an instance of a generic type (`maker.made().label()`, a

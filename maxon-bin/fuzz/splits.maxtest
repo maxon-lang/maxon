@@ -33,15 +33,24 @@ test 'a seed writes the same forms each time'
 	end 'seeds'
 end 'a seed writes the same forms each time'
 
-test 'a program is one module in two orders and then placements, each with main in the root'
+test 'a program is one module in two orders and then placements, or modules that each keep what they declare, each with main in the root'
 	var moved = false
+	var homed = false
 	for seed in 1 upto splitsTestSeeds 'seeds'
 		let forms = generateSplits(seed, library: splitsTestLibrary)
 		if forms.count() != splitPlacements + 2 then panic("seed {seed} writes {forms.count()} forms")
 		let one = forms.get(0)
 		let reversed = forms.get(1)
-		if sortedLines(one).joined(separator: "\n") != sortedLines(reversed).joined(separator: "\n") then panic("seed {seed}: the two orders are two programs")
-		if one.program.onlyText() == reversed.program.onlyText() then panic("seed {seed}: the two orders are one")
+		if not one.modules.isEmpty() 'modules'
+			homed = true
+			for form in forms 'forms'
+				if form.modules.count() != one.modules.count() then panic("seed {seed}: {form.name} lies in {form.modules.count()} modules, and {one.name} in {one.modules.count()}")
+			end 'forms'
+		end 'modules' else if sortedLines(one).joined(separator: "\n") != sortedLines(reversed).joined(separator: "\n") 'differs'
+			panic("seed {seed}: the two orders are two programs")
+		end 'differs' else if one.program.onlyText() == reversed.program.onlyText() 'same'
+			panic("seed {seed}: the two orders are one")
+		end 'same'
 		for form in forms 'forms'
 			let entry = try form.program.files.get(0) otherwise panic("seed {seed}: a form of no file")
 			if entry.path != "main.maxon" or not entry.text.contains("function main()") then panic("seed {seed}: {form.name} does not start with main")
@@ -51,8 +60,8 @@ test 'a program is one module in two orders and then placements, each with main 
 			end 'files'
 		end 'forms'
 	end 'seeds'
-	if not moved then panic("no seed places a declaration in a module of its own")
-end 'a program is one module in two orders and then placements, each with main in the root'
+	if not (moved and homed) then panic("a seed places a declaration in a module of its own: {moved}, and one writes a program of modules alone: {homed}")
+end 'a program is one module in two orders and then placements, or modules that each keep what they declare, each with main in the root'
 
 // splitsDrawnWithin is how many seeds from the first draw each kind of root and each thing a root may be.
 let splitsDrawnWithin = 100 as Count
@@ -117,3 +126,54 @@ test 'every kind of root, use and leaf is drawn, and chains both past the bound 
 	if not (hops and loops) then panic("seeds up to {splitsDrawnWithin} draw an arm that hops {hops}, one that loops {loops}")
 	if not (dead and static_ and past and within and lone and several) then panic("seeds up to {splitsDrawnWithin} draw dead {dead}, static {static_}, past {past}, within {within}, one root {lone}, several {several}")
 end 'every kind of root, use and leaf is drawn, and chains both past the bound and within it'
+
+test 'every way in which a chain of types ends is drawn, short of the limit and past it'
+	var ends = StringList.create(0)
+	var isLong = false
+	var isShort = false
+	var held = false
+	var ofParameter = false
+	var beside = false
+	var hopping = false
+	var feeding = false
+	var slow = false
+	var boxing = false
+	var crossing = false
+	var behind = false
+	for seed in 1 upto splitsDrawnWithin + 1 'seeds'
+		var writer = SplitWriter.new(seed)
+		writer.drawRoots()
+		let grows = growthOf(stratumOf(seed))
+		if not grows.isSome() then continue 'seeds'
+		let growth = writer.drawGrowth(grows.unwrap())
+		if not ends.contains(growth.end_.name) then ends.push(growth.end_.name.clone())
+		let levels = table.itemAt(growth.runs, at: 0)
+		if levels.isSlow then slow = true
+		var made = 0 as Count
+		var ofLevel = 1 as Count
+		for (i, leaf) in levels.leaves.enumerated() 'levels'
+			// The last makes no type but where the chain has no end.
+			if table.successor(i as Count) == levels.leaves.count() then break 'levels'
+			made = try made + ofLevel otherwise panic("seed {seed}: more types than a count")
+			if not leaf.isEmpty() then continue 'levels'
+			ofLevel = table.successor(ofLevel) if levels.isSlow else try ofLevel * 2 otherwise panic("seed {seed}: more types than a count")
+		end 'levels'
+		if made > 512 then isLong = true
+		if made <= 512 then isShort = true
+		if growth.feeds then feeding = true
+		if growth.runs.count() > 1 then crossing = true
+		if not growth.runs.first().behind.isEmpty() then behind = true
+		for start in growth.starts 'starts'
+			if start.argument == "U" then ofParameter = true
+			if start.isHeld then held = true
+			if start.isBoxed then boxing = true
+			if start.isHeld and start.hops then hopping = true
+			if start.isHeld and not start.beside.isEmpty() then beside = true
+		end 'starts'
+	end 'seeds'
+	for each in SplitGrowthEnd.allCases 'ends'
+		if not ends.contains(each.name) then panic("no seed up to {splitsDrawnWithin} draws a chain of types that is {each.name}")
+	end 'ends'
+	if not (isLong and isShort and held and ofParameter) then panic("seeds up to {splitsDrawnWithin} draw a long chain of types {isLong}, a short one {isShort}, one started by a held method {held}, one at a type parameter {ofParameter}")
+	if not (beside and boxing and hopping and slow and feeding and crossing and behind) then panic("seeds up to {splitsDrawnWithin} draw a chain of types beside a leaf {beside}, one started by a value in an interface {boxing}, one in a function that a held method calls {hopping}, one that grows slowly {slow}, one that hands a function value on {feeding}, two that come back to each other {crossing}, a leaf behind one {behind}")
+end 'every way in which a chain of types ends is drawn, short of the limit and past it'

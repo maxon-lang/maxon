@@ -2,7 +2,7 @@
 // checker says of them the fuzz lane's.
 
 // conformancesDrawnWithin is how many seeds from the first write each kind of conformance program, and each way to write one.
-let conformancesDrawnWithin = 200 as Count
+let conformancesDrawnWithin = 600 as Count
 
 function requireDrawn(drawn StringList, wanted StringList)
 	for each in wanted 'wanted'
@@ -10,15 +10,13 @@ function requireDrawn(drawn StringList, wanted StringList)
 	end 'wanted'
 end 'requireDrawn'
 
-test 'every kind of conformance program is written, with every use of a value and both answers of each question'
+test 'a conformance of a library is used in every way and with both answers of each question'
 	var drawn = StringList.create(0)
 	for seed in 1 upto conformancesDrawnWithin + 1 'seeds'
-		if not drawsConformances(seed) then continue 'seeds'
+		let stratum = stratumOf(seed)
+		if stratum != SplitStratum.lent and stratum != SplitStratum.lentTwoWays then continue 'seeds'
 		var writer = ConformanceWriter.new(seed)
-		let kind = writer.drawKind()
-		drawn.push(kind.name.clone())
-		if kind != ConformanceKind.lent then continue 'seeds'
-		let plan = writer.drawPlan()
+		let plan = writer.drawPlan(stratum == SplitStratum.lentTwoWays)
 		drawn.push(plan.use.name.clone())
 		drawn.push("beside {plan.beside}")
 		drawn.push("held {plan.held}")
@@ -37,9 +35,6 @@ test 'every kind of conformance program is written, with every use of a value an
 		drawn.push("ways {given.joined(separator: " and then ")}")
 	end 'seeds'
 	var wanted = ["ways given and then lacking", "ways lacking and then given", "one way, lacks false", "one way, lacks true", "several ways, lacks false", "several ways, lacks true"] as StringList
-	for kind in ConformanceKind.allCases 'kinds'
-		wanted.push(kind.name.clone())
-	end 'kinds'
 	for use in ConformanceUse.allCases 'uses'
 		wanted.push(use.name.clone())
 	end 'uses'
@@ -48,4 +43,33 @@ test 'every kind of conformance program is written, with every use of a value an
 		wanted.push("{question} false")
 	end 'questions'
 	requireDrawn(drawn, wanted: wanted)
-end 'every kind of conformance program is written, with every use of a value and both answers of each question'
+end 'a conformance of a library is used in every way and with both answers of each question'
+
+test 'two modules give one type a conformance each, before the type that they give it to is written, inside of it and past it'
+	var drawn = StringList.create(0)
+	for seed in 1 upto conformancesDrawnWithin + 1 'seeds'
+		if stratumOf(seed) != SplitStratum.given then continue 'seeds'
+		var writer = ConformanceWriter.new(seed)
+		let plan = writer.drawGivers()
+		var givers = 0 as Count
+		for leaf in plan.leaves 'leaves'
+			if leaf.isSome() then givers = table.successor(givers)
+		end 'leaves'
+		if givers > 1 then drawn.push("several modules that give, comes to {giverOutcome(plan).name}")
+		drawn.push("begins in a generic {plan.throughHome != noHome}")
+		if plan.gives(plan.caseHome) then drawn.push("a wrapper of a module that gives")
+		for part in plan.argument 'argument'
+			if part.name == itemType then drawn.push("the item begins it")
+		end 'argument'
+		for link in plan.links 'links'
+			for (i, part) in link.element.enumerated() 'element'
+				if part.name == itemType then drawn.push("the item is inside {i > 0}")
+			end 'element'
+		end 'links'
+	end 'seeds'
+	var wanted = ["begins in a generic true", "begins in a generic false", "a wrapper of a module that gives", "the item begins it", "the item is inside true", "the item is inside false"] as StringList
+	for leaf in GiverLeaf.allCases 'leaves'
+		wanted.push("several modules that give, comes to {leaf.name}")
+	end 'leaves'
+	requireDrawn(drawn, wanted: wanted)
+end 'two modules give one type a conformance each, before the type that they give it to is written, inside of it and past it'

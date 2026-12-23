@@ -822,35 +822,33 @@ end 'tooDeepWords'
 // that the refusal of a function does not turn on what a walk of it meets first; the function it was found in, and for a call
 // the check cannot see that goes through an interface, that interface: a method that meets a requirement of an interface
 // that requires service is refused for it in words that name it (check/requirements.maxon), and a holder is told to declare
-// the interface as requiring service (check/services.maxon). start is, for such a call that is one past the types which calls through
-// bounds make that the check follows, the call that starts the chain of them, in the words of an error, and else empty.
+// the interface as requiring service (check/services.maxon).
 export type PartyWhy
 	export var cause as PartyCause
 	export var at as FuncID
 	export var via as TypeID
 	export var depth as CallDepth
-	export var start as String
 
 	export static function none() returns PartyWhy
-		return PartyWhy{cause: PartyCause.noCause, at: noFunc, via: noType, depth: CallDepth.within, start: ""}
+		return PartyWhy{cause: PartyCause.noCause, at: noFunc, via: noType, depth: CallDepth.within}
 	end 'none'
 
 	export function note(mutates self, found PartyCause, place FuncID)
-		self.hold(found, place: place, through: noType, lies: CallDepth.within, begun: "")
+		self.hold(found, place: place, through: noType, lies: CallDepth.within)
 	end 'note'
 
 	// noteAt is note for a cause that lies where lies says.
 	export function noteAt(mutates self, found PartyCause, place FuncID, consumes lies CallDepth)
-		self.hold(found, place: place, through: noType, lies: lies, begun: "")
+		self.hold(found, place: place, through: noType, lies: lies)
 	end 'noteAt'
 
-	// noteUnseen is noteAt for a call the check cannot see, whose chain begins at begun (start).
-	export function noteUnseen(mutates self, place FuncID, begun String, consumes lies CallDepth)
-		self.hold(PartyCause.callUnseen, place: place, through: noType, lies: lies, begun: begun)
+	// noteUnseen is noteAt for a call the check cannot see.
+	export function noteUnseen(mutates self, place FuncID, consumes lies CallDepth)
+		self.hold(PartyCause.callUnseen, place: place, through: noType, lies: lies)
 	end 'noteUnseen'
 
 	export function noteVia(mutates self, found PartyCause, place FuncID, through TypeID)
-		self.hold(found, place: place, through: through, lies: CallDepth.within, begun: "")
+		self.hold(found, place: place, through: through, lies: CallDepth.within)
 	end 'noteVia'
 
 	export function noteFrom(mutates self, other PartyWhy)
@@ -859,16 +857,15 @@ export type PartyWhy
 
 	// noteCallee is noteFrom for the cause of what a call at the depth called runs.
 	export function noteCallee(mutates self, other PartyWhy, called CallDepth)
-		if other.cause != PartyCause.noCause then self.hold(other.cause, place: other.at, through: other.via, lies: called.before(other.depth), begun: other.start)
+		if other.cause != PartyCause.noCause then self.hold(other.cause, place: other.at, through: other.via, lies: called.before(other.depth))
 	end 'noteCallee'
 
-	function hold(mutates self, found PartyCause, place FuncID, through TypeID, consumes lies CallDepth, begun String)
+	function hold(mutates self, found PartyCause, place FuncID, through TypeID, consumes lies CallDepth)
 		if self.cause == PartyCause.noCause or (found == PartyCause.callUnseen and self.cause != PartyCause.callUnseen) 'first'
 			self.cause = found
 			self.at = place
 			self.via = through
 			self.depth = lies
-			self.start = begun.clone()
 		end 'first'
 	end 'hold'
 
@@ -877,7 +874,6 @@ export type PartyWhy
 		self.at = noFunc
 		self.via = noType
 		self.depth = CallDepth.within
-		self.start = ""
 	end 'clear'
 end 'PartyWhy'
 
@@ -888,8 +884,6 @@ export typealias ParamIndexList = Array with Count
 
 // FuncParamsMap is, by the function, the function-valued parameters that a call of it calls (check/waits.maxon).
 export typealias FuncParamsMap = table.IntMap with ParamIndexList
-
-export typealias FuncStartsMap = table.IntMap with StringList
 
 // LentPositions are what a call passes, by place: 0 is the receiver and i + 1 the parameter i.
 export typealias LentPositions = Array with Count
@@ -912,10 +906,6 @@ export typealias ParamGivens = Array with ParamGiven
 export typealias FuncGivensMap = table.IntMap with ParamGivens
 
 export typealias FuncFlagMap = table.IntMap with bool
-
-// UnseenMap is the start of the chain of types that makes a call one the check cannot see (PartyWhy.start), by the function or by the node
-// of stored code: empty for any other such call.
-export typealias UnseenMap = table.IntMap with String
 
 export typealias TypeFlagMap = table.IntMap with bool
 
@@ -1218,15 +1208,12 @@ export type CallFacts
 	// by its body or by passing it to a call that does, those parameters, which waiting leaves out: the check of a module that
 	// calls it judges each by the argument the call passes there (check/waits.maxon), by the function.
 	export var paramCalls as FuncParamsMap
-	// paramStarts are, by the function, where one of paramCalls is taken to be called for a chain of types that the check does not follow to
-	// its end, the start of each of paramCalls, in their order (PartyWhy.start).
-	export var paramStarts as FuncStartsMap
-	// paramGivens are, by the function, those of its parameters that it calls only where the method of a type argument does.
+	// paramGivens are, by the function, those of its parameters that the method of a type argument calls where it calls its own.
 	export var paramGivens as FuncGivensMap
 	// unseen are the functions whose waiting is a wait on another party because they call what the check cannot see, by
 	// their body or a call they make, rather than because they wait on a reply: a method that meets a requirement of an
 	// interface that requires service is refused for each in its own words (check/requirements.maxon).
-	export var unseen as UnseenMap
+	export var unseen as FuncFlagMap
 	// unpoliced is, for each function whose body the module checked that sends a message kind whose declaration names no
 	// policy, by its body or a call it makes, every such kind, in the order of their declared names, which the check of a module whose
 	// posted kind's handler calls it reads (check/policies.maxon), by the function. A function that sends none has no entry.
@@ -1236,7 +1223,7 @@ export type CallFacts
 	// that may wait, calls through a bound or sends such a kind, so a reader takes stored code with no entry to do none of those.
 	export var storedWaiting as StoredWaitingMap
 	export var storedBoundCalls as StoredBoundCallsMap
-	export var storedUnseen as UnseenMap
+	export var storedUnseen as FuncFlagMap
 	export var storedUnpoliced as StoredKindsMap
 	// readPositions are, for each generic function whose body the module checked, the positions of its type parameters that it
 	// reads: the finder and the walks of waiting key an instance of it by its type arguments there alone (instanceArgs). A
@@ -1266,24 +1253,23 @@ export type CallFacts
 	export var judgedDefaults as bool
 
 	export static function none() returns CallFacts
-		return CallFacts{lendsPlace: FuncFlagMap.new(), lentFrom: FuncLentFromMap.new(), waiting: FuncWaitingMap.new(), boundCalls: FuncBoundCallsMap.new(), paramCalls: FuncParamsMap.new(), paramStarts: FuncStartsMap.new(), paramGivens: FuncGivensMap.new(), unseen: UnseenMap.new(), unpoliced: FuncKindsMap.new(), storedWaiting: StoredWaitingMap.new(), storedBoundCalls: StoredBoundCallsMap.new(), storedUnseen: UnseenMap.new(), storedUnpoliced: StoredKindsMap.new(), readPositions: FuncReadsMap.new(), storedReadPositions: FuncReadsMap.new(), missingEntry: EntryMap.new(), storedMissingEntry: EntryMap.new(), past: PastFactsMap.new(), storedPast: PastFactsMap.new(), defaultLends: DefaultLendsMap.new(), defaultKeeps: DefaultKeepsMap.new(), judgedDefaults: false}
+		return CallFacts{lendsPlace: FuncFlagMap.new(), lentFrom: FuncLentFromMap.new(), waiting: FuncWaitingMap.new(), boundCalls: FuncBoundCallsMap.new(), paramCalls: FuncParamsMap.new(), paramGivens: FuncGivensMap.new(), unseen: FuncFlagMap.new(), unpoliced: FuncKindsMap.new(), storedWaiting: StoredWaitingMap.new(), storedBoundCalls: StoredBoundCallsMap.new(), storedUnseen: FuncFlagMap.new(), storedUnpoliced: StoredKindsMap.new(), readPositions: FuncReadsMap.new(), storedReadPositions: FuncReadsMap.new(), missingEntry: EntryMap.new(), storedMissingEntry: EntryMap.new(), past: PastFactsMap.new(), storedPast: PastFactsMap.new(), defaultLends: DefaultLendsMap.new(), defaultKeeps: DefaultKeepsMap.new(), judgedDefaults: false}
 	end 'none'
 end 'CallFacts'
 
 // PastFacts are what a function whose body the module checked, or its stored code, reaches only past a call whose type arguments
 // nest too deep (argsNestTooDeep), which waiting, boundCalls and unpoliced of CallFacts leave out: whether it waits on another party, and
-// whether that is a call the check cannot see (unseen), with the start of its chain (PartyWhy.start); and unpoliced, the message kinds with no policy that it sends only there. boundCalls
+// whether that is a call the check cannot see (unseen); and unpoliced, the message kinds with no policy that it sends only there. boundCalls
 // are not told from what it reaches short of such a call, since they are kept for their order: where it makes any call through a bound of
 // its type parameters only there, they are all it makes, in the order of its calls (check/boundorder.maxon). The walks of waiting from every held root read them (check/waits.maxon).
 export type PastFacts
 	export var waits as bool
 	export var unseen as bool
-	export var start as String
 	export var boundCalls as BoundCallList
 	export var unpoliced as SentKinds
 
 	export static function make(waits bool, unseen bool, consumes boundCalls BoundCallList) returns PastFacts
-		return PastFacts{waits: waits, unseen: unseen, start: "", boundCalls: boundCalls, unpoliced: SentKinds.create(0)}
+		return PastFacts{waits: waits, unseen: unseen, boundCalls: boundCalls, unpoliced: SentKinds.create(0)}
 	end 'make'
 end 'PastFacts'
 
