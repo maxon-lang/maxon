@@ -119,6 +119,10 @@
 		return __Raw.syscall2(linuxSysFstat, arg1: fd, arg2: stat)
 	end 'sysFstat'
 
+	function sysFchmod(fd Count, bits Count) returns Count
+		return __Raw.syscall2(linuxSysFchmod, arg1: fd, arg2: bits)
+	end 'sysFchmod'
+
 	function statCString(cPath Count, stat Count, followLinks bool) returns Count
 		let flags = noFlags if followLinks else linuxAtSymlinkNoFollow
 		enterBlocking()
@@ -527,10 +531,10 @@
 			fd = openPathBytes(path, length: length, flags: linuxOpenReadOnly, mode: 0)
 		end 'read' else 'write'
 			var flags = linuxOpenReplace
-			if how == openToCreate then flags = linuxOpenCreateNew
+			if createsExclusively(how) then flags = linuxOpenCreateNew
 			if how == openToAppend then flags = linuxOpenAppend
 			if how == openToLock then flags = linuxOpenLock
-			fd = openWriterBytes(path, length: length, flags: flags, mode: linuxExecutableFileMode if how == openToWriteExecutable else linuxFileMode, forkLock: forkLockMade())
+			fd = openWriterBytes(path, length: length, flags: flags, mode: fileCreationMode(how), forkLock: forkLockMade())
 		end 'write'
 		if failed(fd) 'refused'
 			__Raw.storeWord(osErrorAddress, offset: 0, value: errnoOf(fd))
@@ -639,18 +643,9 @@
 		return result
 	end 'readSlot'
 
-	// syncFileHandle is fsync of an open file's fd, as Go's File.Sync makes it, in the blocking bracket since a file system may
-	// hold it, made again after a signal: the errno that it fails with, or 0. A pipe, a FIFO and a socket have no fsync, and the
-	// kernel's EINVAL is the error.
-	function syncFileHandle(fd Count) returns Count
-		enterBlocking()
-		var result = __Raw.syscall1(linuxSysFsync, arg1: fd)
-		while interrupted(result) 'again'
-			result = __Raw.syscall1(linuxSysFsync, arg1: fd)
-		end 'again'
-		exitBlocking()
-		return osErrorOf(result)
-	end 'syncFileHandle'
+	function sysSync(fd Count, directory bool) returns Count
+		return __Raw.syscall1(linuxSysFsync, arg1: fd)
+	end 'sysSync'
 
 	// positionOfFileHandle stores the position of an open file's fd, by an lseek of 0 from SEEK_CUR, at positionAddress: the
 	// errno that it fails with, or 0.
@@ -698,7 +693,7 @@
 	end 'writeFile'
 
 	// osRename moves a file or a directory, and replaces what is at the destination.
-	function osRename(source String, destination String, errorAddress Count)
+	function osRename(source String, destination String, through Count, errorAddress Count)
 		let oldPath = cPathOf(source)
 		let newPath = cPathOf(destination)
 		enterBlocking()

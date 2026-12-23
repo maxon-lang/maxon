@@ -1,0 +1,96 @@
+function payload(piece String, repeats Count) returns ByteArray
+	let bytes = piece.toByteArray()
+	var all = ByteArray.create(0)
+	for _ in 0 upto repeats 'repeat'
+		all.append(bytes.clone())
+	end 'repeat'
+	return all
+end 'payload'
+
+typealias Arrivals = Array with Reply with bool
+
+// Release both parties together so neither finishes the run before the other starts.
+service Barrier
+	var waiting as Arrivals
+
+	static function create() returns Self
+		return Self{waiting: Arrivals.create(0)}
+	end 'create'
+
+	export function meet(mutates self) returns bool throws ReplyStopped
+		let pending = reply.later()
+		if self.waiting.count() == 0 'first'
+			self.waiting.push(pending)
+			return
+		end 'first'
+		let other = self.waiting.pop()
+		other.answer(true)
+		pending.answer(true)
+		return
+	end 'meet'
+end 'Barrier'
+
+function readChanges(path FilePath, first ByteArray, second ByteArray, barrier Barrier.handle, replacements Count) returns bool
+	let initial = try File.readBinary(path) otherwise panic("no initial file")
+	if initial != first then panic("wrong initial file")
+	for i in 0 upto replacements 'read'
+		_ = try await barrier.meet() otherwise panic("lost writer")
+		let bytes = try File.readBinary(path) otherwise panic("a reader found no file")
+		if bytes != first and bytes != second then panic("a reader saw a partial file")
+		if i == 0 'firstSwap'
+			_ = try await barrier.meet() otherwise panic("lost first replacement")
+			let changed = try File.readBinary(path) otherwise panic("no replaced file")
+			if changed != second then panic("the reader missed the first replacement")
+		end 'firstSwap'
+	end 'read'
+	return true
+end 'readChanges'
+
+// Windows can refuse a rename while the reader has the old file open. Only successful publications count.
+function publish(path FilePath, content ByteArray)
+	for _ in 0 upto 100 'attempts'
+		if try File.replace(path, content: content, guarantee: FileGuarantee.atomic) 'published'
+			return
+		end 'published' else (error) 'refused'
+			#if os(Windows)
+				let retry = match error 'failure'
+					unrenamed(reason) gives reason == FileRenameError.busy or reason == FileRenameError.accessDenied
+					unwritten or
+					publishedUnsynced gives false
+				end 'failure'
+				if retry then continue 'attempts'
+			#endif
+			panic("replacement failed: {error}")
+		end 'refused'
+	end 'attempts'
+	panic("a reader kept the writer from publishing")
+end 'publish'
+
+export function readDuringReplacement(replacements Count, repeats Count) returns ExitCode
+	let root = try Directory.createTemporary("replacements-*") otherwise panic("cannot create directory")
+	let path = root.join("target")
+	let first = payload("abcdefgh", repeats: repeats)
+	let second = payload("1234567890", repeats: repeats)
+	try File.writeBinary(path, content: first) otherwise panic("cannot write initial file")
+	let barrier = spawn Barrier.create()
+	let reader = async readChanges(path, first: first, second: second, barrier: barrier.handle.clone(), replacements: replacements)
+	for i in 0 upto replacements 'replace'
+		_ = try await barrier.handle.meet() otherwise panic("lost reader")
+		if i mod 2 == 0 'even'
+			publish(path, content: second)
+		end 'even' else 'odd'
+			publish(path, content: first)
+		end 'odd'
+		if i == 0 'firstSwap'
+			_ = try await barrier.handle.meet() otherwise panic("lost first read")
+		end 'firstSwap'
+	end 'replace'
+	_ = await reader
+	barrier.handle.shutdown()
+	barrier.wait()
+	let final = try File.readBinary(path) otherwise panic("cannot read the last file")
+	if final != first then panic("the last replacement was lost")
+	_ = Directory.removeTree(root)
+	print("read only complete files\n")
+	return 0
+end 'readDuringReplacement'

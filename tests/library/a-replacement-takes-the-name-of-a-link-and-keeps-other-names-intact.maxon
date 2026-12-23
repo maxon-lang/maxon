@@ -1,0 +1,47 @@
+// unsupported-targets: x64-windows, wasm32-wasi
+// native-only: foreignProgram
+//> only the named entry changed
+
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
+function runTool(name String, arguments StringArray)
+	let result = try Subprocess.run(Executable.name(name.clone()), arguments: arguments, deadline: childRunDeadlineMs) otherwise panic("cannot run {name}")
+	if result.exitCode() != 0 then panic("{name} failed: {result.stderr}")
+end 'runTool'
+
+function expectText(path FilePath, expected String)
+	let text = try File.readText(path) otherwise panic("cannot read {path.path}")
+	if text != expected then panic("unexpected contents at {path.path}: {text}")
+end 'expectText'
+
+function permissions(path FilePath) returns PermissionBits
+	let mode = try File.mode(path) otherwise panic("cannot read file mode")
+	return match mode.permissions 'reported'
+		bits(value) gives value
+		notReported gives panic("no permission bits")
+	end 'reported'
+end 'permissions'
+
+function main() returns ExitCode
+	let root = try Directory.createTemporary("replacement-links-*") otherwise panic("cannot create directory")
+	let original = root.join("original")
+	let hard = root.join("hard")
+	let link = root.join("symbolic")
+	try File.writeText(original, content: "old") otherwise panic("cannot write original")
+	runTool("ln", arguments: [original.path.clone(), hard.path.clone()])
+	runTool("ln", arguments: ["-s", "original", link.path.clone()])
+	runTool("chmod", arguments: ["444", original.path.clone()])
+	let before = permissions(hard)
+	try File.replace(link, content: "regular".toByteArray(), guarantee: FileGuarantee.atomic) otherwise panic("cannot replace symbolic link")
+	let mode = try File.linkMode(link) otherwise panic("cannot read link mode")
+	if mode.kind != FileKind.regular then panic("replacement still a link")
+	expectText(link, expected: "regular")
+	expectText(original, expected: "old")
+	try File.replace(hard, content: "separate".toByteArray(), guarantee: FileGuarantee.atomic) otherwise panic("cannot replace read-only file")
+	expectText(hard, expected: "separate")
+	expectText(original, expected: "old")
+	if permissions(hard) != before then panic("the new file lost the read-only permissions")
+	_ = Directory.removeTree(root)
+	print("only the named entry changed\n")
+	return 0
+end 'main'

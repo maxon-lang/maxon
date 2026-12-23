@@ -256,6 +256,10 @@
 		return checkedInt(__Raw.callImport2("fstat", arg1: fd, arg2: stat))
 	end 'sysFstat'
 
+	function sysFchmod(fd Count, bits Count) returns Count
+		return checkedInt(__Raw.callImport2("fchmod", arg1: fd, arg2: bits))
+	end 'sysFchmod'
+
 	function statCString(cPath Count, stat Count, followLinks bool) returns Count
 		enterBlocking()
 		var result = 0 as Count
@@ -358,14 +362,14 @@
 		var flags = macosOpenReplace
 		if how == openToRead 'read'
 			flags = macosOpenReadOnly
-		end 'read' else if how == openToCreate 'create'
+		end 'read' else if createsExclusively(how) 'create'
 			flags = macosOpenCreateNew
 		end 'create' else if how == openToAppend 'append'
 			flags = macosOpenAppend
 		end 'append' else if how == openToLock 'lock'
 			flags = macosOpenLock
 		end 'lock'
-		let fd = openPathBytes(path, length: length, flags: flags, mode: macosExecutableFileMode if how == openToWriteExecutable else macosFileMode)
+		let fd = openPathBytes(path, length: length, flags: flags, mode: fileCreationMode(how))
 		if failed(fd) 'refused'
 			__Raw.storeWord(osErrorAddress, offset: 0, value: errnoOf(fd))
 			return 0
@@ -459,28 +463,14 @@
 
 	let pollReventsShift = 48 as Count
 
-	// syncFileHandle is a sync of an open file's fd as Go's File.Sync makes it on macOS, in the blocking bracket since a file
-	// system may hold it, made again after a signal: the errno that it fails with, read before exitBlocking, or 0. A pipe, a FIFO
-	// and a terminal are refused, and the system's error is the one given.
-	function syncFileHandle(fd Count) returns Count
-		enterBlocking()
-		var result = fullSync(fd)
-		while interrupted(result) 'again'
-			result = fullSync(fd)
-		end 'again'
-		exitBlocking()
-		return osErrorOf(result)
-	end 'syncFileHandle'
-
-	// fullSync is F_FULLFSYNC of an fd, which has the device write its own cache, where fsync leaves the data in it; a file
-	// system that has no F_FULLFSYNC (ENOTSUP, an SMB mount's) is synced by fsync instead. It gives 0 or -errno.
-	function fullSync(fd Count) returns Count
-		let result = checkedInt(__Raw.callImport3("fcntl", arg1: fd, arg2: macosFcntlFullFsync, arg3: 0))
-		if failed(result) and errnoOf(result) == macosEnotsup 'unsupported'
-			return checkedInt(__Raw.callImport1("fsync", arg1: fd))
-		end 'unsupported'
-		return result
-	end 'fullSync'
+	// Go's darwin fsync flushes the device cache for file data where supported. A rename needs the parent's directory entry synced.
+	function sysSync(fd Count, directory bool) returns Count
+		if not directory 'file'
+			let result = checkedInt(__Raw.callImport3("fcntl", arg1: fd, arg2: macosFcntlFullFsync, arg3: 0))
+			if not failed(result) or errnoOf(result) != macosEnotsup then return result
+		end 'file'
+		return checkedInt(__Raw.callImport1("fsync", arg1: fd))
+	end 'sysSync'
 
 	// positionOfFileHandle stores the position of an open file's fd, by an lseek of 0 from SEEK_CUR, at positionAddress: the
 	// errno that it fails with, read before exitBlocking, or 0.
@@ -675,7 +665,7 @@
 	end 'osPriority'
 
 	// osRename moves a file or a directory, and replaces what is at the destination.
-	function osRename(source String, destination String, errorAddress Count)
+	function osRename(source String, destination String, through Count, errorAddress Count)
 		let oldPath = cPathOf(source)
 		let newPath = cPathOf(destination)
 		enterBlocking()

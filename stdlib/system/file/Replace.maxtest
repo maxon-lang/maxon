@@ -1,0 +1,131 @@
+enum ReplacementFault
+	none
+	open
+	write
+	mode
+	sync
+	close
+	rename
+	directory
+	cleanup
+end 'ReplacementFault'
+
+// The real handle and directory entries make a missed close or cleanup observable. The permission and sync
+// operations are scripted so the same test can exercise both publication protocols on every host.
+type RecordingReplacement implements ReplacementIO
+	var disk as NativeReplacement
+	let fault as ReplacementFault
+	var trace as String
+	var staged as filepath.FilePath
+
+	static function make(fault ReplacementFault) returns RecordingReplacement
+		return Self{disk: NativeReplacement.make(), fault: fault, trace: "", staged: filepath.FilePath.empty()}
+	end 'make'
+
+	function create(mutates self, path filepath.FilePath) returns __ManagedFile throws __ManagedFileError
+		trace = "{trace}open"
+		staged = path.clone()
+		if fault == ReplacementFault.open then throw __ManagedFileError.accessDenied
+		return try disk.create(path)
+	end 'create'
+
+	function write(mutates self, mutates handle __ManagedFile, content ArrayView with Byte) throws FileWriteError
+		trace = "{trace} write"
+		if fault == ReplacementFault.write 'partial'
+			try disk.write(handle, content: "part".toByteArray())
+			throw FileWriteError.failed
+		end 'partial'
+		try disk.write(handle, content: content)
+	end 'write'
+
+	function permissions(mutates self, mutates handle __ManagedFile, path filepath.FilePath, temp filepath.FilePath) throws FileWriteError
+		trace = "{trace} mode"
+		if fault == ReplacementFault.mode then throw FileWriteError.failed
+	end 'permissions'
+
+	function sync(mutates self, mutates handle __ManagedFile) throws __ManagedFileError
+		trace = "{trace} sync"
+		if fault == ReplacementFault.sync then throw __ManagedFileError.writeFailed
+	end 'sync'
+
+	function close(mutates self, consumes handle __ManagedFile) throws __ManagedFileError
+		trace = "{trace} close"
+		try disk.close(handle)
+		if fault == ReplacementFault.close then throw __ManagedFileError.writeFailed
+	end 'close'
+
+	function publish(mutates self, temp filepath.FilePath, path filepath.FilePath, through bool) throws FileRenameError
+		trace = "{trace} rename"
+		if through then trace = "{trace} through"
+		if fault == ReplacementFault.rename or fault == ReplacementFault.cleanup then throw FileRenameError.busy
+		try disk.publish(temp, path: path, through: through)
+	end 'publish'
+
+	function syncParent(mutates self, path filepath.FilePath) throws __ManagedFileError
+		trace = "{trace} directory"
+		if fault == ReplacementFault.directory then throw __ManagedFileError.writeFailed
+	end 'syncParent'
+
+	function remove(mutates self, path filepath.FilePath) throws FileAccessError
+		trace = "{trace} remove"
+		if fault == ReplacementFault.cleanup then throw FileAccessError.accessDenied
+		try disk.remove(path)
+	end 'remove'
+end 'RecordingReplacement'
+
+function expectReplacement(fault ReplacementFault, calls String, guarantee FileGuarantee = FileGuarantee.durable, windows bool = false)
+	let root = try testing.TestScratch.outsideCheckout() otherwise panic("no test scratch")
+	let path = root.join("target")
+	try File.writeText(path, content: "old") otherwise panic("cannot set up the target")
+	var io = RecordingReplacement.make(fault)
+	if try replaceWith(io, path: path, content: "new".toByteArray(), guarantee: guarantee, windows: windows) 'success'
+		if fault != ReplacementFault.none then panic("a refusal at {fault} succeeded")
+	end 'success' else (e) 'refused'
+		let expected = match e 'reason'
+			unwritten(cause) gives wantedWriteFailure(fault, cause: cause)
+			unrenamed(cause) gives fault == ReplacementFault.rename and cause == FileRenameError.busy
+			publishedUnsynced gives fault == ReplacementFault.directory
+		end 'reason'
+		if not expected then panic("wrong refusal at {fault} after {io.trace}")
+	end 'refused'
+	let actual = try File.readText(path) otherwise panic("target missing after {io.trace}")
+	try File.delete(path) otherwise panic("cannot remove the target")
+	let remains = File.exists(io.staged)
+	if remains then try File.delete(io.staged) otherwise panic("cannot remove the staged file")
+	if io.trace != calls then panic("saw {io.trace}, expected {calls}")
+	let wanted = "new" if fault == ReplacementFault.none or fault == ReplacementFault.directory else "old"
+	if actual != wanted then panic("saw {actual} after {calls}, expected {wanted}")
+	if remains != (fault == ReplacementFault.cleanup) then panic("wrong temporary file state after {calls}")
+end 'expectReplacement'
+
+function wantedWriteFailure(fault ReplacementFault, cause FileWriteError) returns bool
+	return match fault 'fault'
+		open gives cause == FileWriteError.accessDenied
+		write or
+		mode or
+		sync or
+		close gives cause == FileWriteError.failed
+		cleanup gives cause == FileWriteError.partialFileLeft
+		none or
+		rename or
+		directory gives false
+	end 'fault'
+end 'wantedWriteFailure'
+
+test 'publication orders file and directory sync around the rename only for durable writes'
+	expectReplacement(ReplacementFault.none, calls: "open write mode close rename", guarantee: FileGuarantee.atomic)
+	expectReplacement(ReplacementFault.none, calls: "open write mode sync close rename directory")
+	expectReplacement(ReplacementFault.none, calls: "open write close rename", guarantee: FileGuarantee.atomic, windows: true)
+	expectReplacement(ReplacementFault.none, calls: "open write sync close rename through", windows: true)
+end 'publication orders file and directory sync around the rename only for durable writes'
+
+test 'replacement closes and removes only its own temporary file up to publication'
+	expectReplacement(ReplacementFault.open, calls: "open")
+	expectReplacement(ReplacementFault.write, calls: "open write close remove")
+	expectReplacement(ReplacementFault.mode, calls: "open write mode close remove")
+	expectReplacement(ReplacementFault.sync, calls: "open write mode sync close remove")
+	expectReplacement(ReplacementFault.close, calls: "open write mode sync close remove")
+	expectReplacement(ReplacementFault.rename, calls: "open write mode sync close rename remove")
+	expectReplacement(ReplacementFault.cleanup, calls: "open write mode sync close rename remove")
+	expectReplacement(ReplacementFault.directory, calls: "open write mode sync close rename directory")
+end 'replacement closes and removes only its own temporary file up to publication'

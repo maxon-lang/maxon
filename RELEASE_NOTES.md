@@ -286,8 +286,16 @@ release's version as its heading when the release is cut.
   the start is refused as before. An empty entry of `PATH` names no directory, where it named the root directory.
   Fix: name a file that must not be passed over by its path, `Executable.path`; write `/` in `PATH` to search the root.
 
+#### Files
+
+- `writeNewFile` creates its path exclusively. If the path already exists, the call leaves it intact and reports
+  `ReplaceError.unwritten(FileWriteError.alreadyExists)`.
+  Fix: use `File.writeBinary` to truncate an existing file or `File.replace` to publish the new bytes atomically.
+
 ### Added
 
+- `File.replace(path, content: bytes, guarantee: FileGuarantee.atomic)` creates or replaces a file in one rename.
+  Choose `FileGuarantee.durable` to request persistence as well. `FileWriter.openNew` accepts an optional `mode:`.
 - A `match` arm can change a payload in place: `port(mutates p) then p.wait()` binds the payload where it lies in the subject,
   and `p = value` writes it. The subject is a place the function may change, and is not used in that arm.
 - A program that ends by a panic, a fault or a fatal error names its own calls, with their files and lines, where its `.mxdbg`

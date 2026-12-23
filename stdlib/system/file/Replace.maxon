@@ -1,0 +1,153 @@
+/// The guarantee a caller of File.replace asks for. Both choices publish by one rename.
+public enum FileGuarantee
+	atomic
+	durable
+end 'FileGuarantee'
+
+/// The old file, if any, is still in place on unwritten or unrenamed. On publishedUnsynced the new content is
+/// in place and may not survive a loss of power.
+public union FileReplaceError implements Error
+	unwritten(refusal FileWriteError)
+	unrenamed(refusal FileRenameError)
+	publishedUnsynced
+
+	public function failure() returns FileFailure
+		return match self 'refusal'
+			unwritten(reason) gives reason.failure()
+			unrenamed(reason) gives reason.failure()
+			publishedUnsynced gives FileFailure.failed
+		end 'refusal'
+	end 'failure'
+end 'FileReplaceError'
+
+// The operations of one publication. The tests run the same protocol against a file system that refuses one call.
+interface ReplacementIO
+	function create(mutates self, path filepath.FilePath) returns __ManagedFile throws __ManagedFileError
+	function write(mutates self, mutates handle __ManagedFile, content ArrayView with Byte) throws FileWriteError
+	function permissions(mutates self, mutates handle __ManagedFile, path filepath.FilePath, temp filepath.FilePath) throws FileWriteError
+	function sync(mutates self, mutates handle __ManagedFile) throws __ManagedFileError
+	function close(mutates self, consumes handle __ManagedFile) throws __ManagedFileError
+	function publish(mutates self, temp filepath.FilePath, path filepath.FilePath, through bool) throws FileRenameError
+	function syncParent(mutates self, path filepath.FilePath) throws __ManagedFileError
+	function remove(mutates self, path filepath.FilePath) throws FileAccessError
+end 'ReplacementIO'
+
+type NativeReplacement implements ReplacementIO
+	static function make() returns NativeReplacement
+		return NativeReplacement{}
+	end 'make'
+
+	function create(mutates self, path filepath.FilePath) returns __ManagedFile throws __ManagedFileError
+		return try __ManagedFile.openPrivate(path.path.addressableBytes())
+	end 'create'
+
+	function write(mutates self, mutates handle __ManagedFile, content ArrayView with Byte) throws FileWriteError
+		let bytes = content.toArray()
+		try handle.write(bytes.managed) otherwise (e) 'failed'
+			throw writeFailureOf(e)
+		end 'failed'
+	end 'write'
+
+	function permissions(mutates self, mutates handle __ManagedFile, path filepath.FilePath, temp filepath.FilePath) throws FileWriteError
+		let bits = try replacementBits(path, temp: temp)
+		try handle.setPermissions(bits) otherwise (e) 'mode'
+			throw writeFailureOf(e)
+		end 'mode'
+	end 'permissions'
+
+	function sync(mutates self, mutates handle __ManagedFile) throws __ManagedFileError
+		try handle.sync()
+	end 'sync'
+
+	function close(mutates self, consumes handle __ManagedFile) throws __ManagedFileError
+		try handle.close()
+	end 'close'
+
+	function publish(mutates self, temp filepath.FilePath, path filepath.FilePath, through bool) throws FileRenameError
+		try __Builtins.fileRename(temp.path, path.path, 1 if through else 0)
+	end 'publish'
+
+	function syncParent(mutates self, path filepath.FilePath) throws __ManagedFileError
+		let parent = try path.parent() otherwise filepath.FilePath.init(".")
+		try __Builtins.fileSyncDirectory(parent.path)
+	end 'syncParent'
+
+	function remove(mutates self, path filepath.FilePath) throws FileAccessError
+		try File.delete(path)
+	end 'remove'
+end 'NativeReplacement'
+
+// A suffix keeps even a drive-relative name beside its target. Only the exclusive open decides ownership.
+function replaceWith(mutates io T, path filepath.FilePath, content ArrayView with Byte, guarantee FileGuarantee, windows bool) uses T throws FileReplaceError where T implements ReplacementIO
+	let prefix = "{path.path}.tmp-{Process.id()}-{Clock.nowNanos()}-"
+	let durable = guarantee == FileGuarantee.durable
+	for attempt in 0 upto 10000 'names'
+		let temp = try filepath.FilePath.from("{prefix}{attempt}") otherwise throw FileReplaceError.unwritten(FileWriteError.failed)
+		var handle = try io.create(temp) otherwise (e) 'open'
+			if e == __ManagedFileError.alreadyExists then continue 'names'
+			throw FileReplaceError.unwritten(writeFailureOf(e))
+		end 'open'
+		try fillReplacement(io, handle: handle, path: path, temp: temp, content: content, durable: durable, windows: windows) otherwise (e) 'unwritten'
+			try io.close(handle) otherwise ignore
+			try removeReplacement(io, temp: temp)
+			throw FileReplaceError.unwritten(e)
+		end 'unwritten'
+		try io.close(handle) otherwise (e) 'close'
+			try removeReplacement(io, temp: temp)
+			throw FileReplaceError.unwritten(writeFailureOf(e))
+		end 'close'
+		try io.publish(temp, path: path, through: windows and durable) otherwise (e) 'rename'
+			try removeReplacement(io, temp: temp)
+			throw FileReplaceError.unrenamed(e)
+		end 'rename'
+		if durable and not windows then try io.syncParent(path) otherwise throw FileReplaceError.publishedUnsynced
+		return
+	end 'names'
+	throw FileReplaceError.unwritten(FileWriteError.alreadyExists)
+end 'replaceWith'
+
+function removeReplacement(mutates io T, temp filepath.FilePath) uses T throws FileReplaceError where T implements ReplacementIO
+	try io.remove(temp) otherwise (e) 'cleanup'
+		if e != FileAccessError.notFound then throw FileReplaceError.unwritten(FileWriteError.partialFileLeft)
+	end 'cleanup'
+end 'removeReplacement'
+
+function fillReplacement(mutates io T, mutates handle __ManagedFile, path filepath.FilePath, temp filepath.FilePath, content ArrayView with Byte, durable bool, windows bool) uses T throws FileWriteError where T implements ReplacementIO
+	try io.write(handle, content: content)
+	if not windows then try io.permissions(handle, path: path, temp: temp)
+	if durable 'durable'
+		try io.sync(handle) otherwise (e) 'sync'
+			throw writeFailureOf(e)
+		end 'sync'
+	end 'durable'
+end 'fillReplacement'
+
+// Never follow the last link or transfer set-id bits to another owner.
+function replacementBits(path filepath.FilePath, temp filepath.FilePath) returns Count throws FileWriteError
+	let mode = try File.linkMode(path) otherwise (e) 'absent'
+		if e == FileAccessError.notFound then return try newFileBits(temp)
+		throw FileWriteError.failed
+	end 'absent'
+	if mode.kind == FileKind.symbolicLink then return try newFileBits(temp)
+	return try accessBits(mode)
+end 'replacementBits'
+
+function accessBits(mode FileMode) returns Count throws FileWriteError
+	match mode.permissions 'permissions'
+		bits(value) then return (value and 0x1ff) as Count
+		notReported then throw FileWriteError.failed
+	end 'permissions'
+end 'accessBits'
+
+// An empty sibling gets the creation mode in this directory without changing the process's umask or
+// opening the file that will hold the content with wider permissions, even briefly.
+function newFileBits(temp filepath.FilePath) returns Count throws FileWriteError
+	let probe = try filepath.FilePath.from("{temp.path}.mode") otherwise throw FileWriteError.failed
+	try File.createText(probe, content: "")
+	let mode = try File.linkMode(probe) otherwise 'unread'
+		try File.delete(probe) otherwise throw FileWriteError.partialFileLeft
+		throw FileWriteError.failed
+	end 'unread'
+	try File.delete(probe) otherwise throw FileWriteError.partialFileLeft
+	return try accessBits(mode)
+end 'newFileBits'

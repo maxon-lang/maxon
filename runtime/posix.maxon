@@ -44,6 +44,66 @@
 		return failed(result) and errnoOf(result) == eintr
 	end 'interrupted'
 
+	#if os(Linux)
+		let openDirectoryFlags = linuxOpenDirectory
+
+		let ordinaryFileMode = linuxFileMode
+
+		let executableFileMode = linuxExecutableFileMode
+
+		let privateFileMode = linuxPrivateFileMode
+	#else
+		let openDirectoryFlags = macosOpenDirectory
+
+		let ordinaryFileMode = macosFileMode
+
+		let executableFileMode = macosExecutableFileMode
+
+		let privateFileMode = macosPrivateFileMode
+	#endif
+
+	function fileCreationMode(how Count) returns Count
+		if how == openToCreatePrivate then return privateFileMode
+		if how == openToCreateExecutable or how == openToWriteExecutable then return executableFileMode
+		return ordinaryFileMode
+	end 'fileCreationMode'
+
+	// A replacement belongs to its creator. It must never inherit the old owner's set-ID bits.
+	let fileAccessBits = 0x1FF as Count
+
+	function setFileHandlePermissions(fd Count, bits Count) returns Count
+		let mode = bits and fileAccessBits
+		enterBlocking()
+		var result = sysFchmod(fd, bits: mode)
+		while interrupted(result) 'again'
+			result = sysFchmod(fd, bits: mode)
+		end 'again'
+		exitBlocking()
+		return osErrorOf(result)
+	end 'setFileHandlePermissions'
+
+	// As in Go's File.Sync, the system can hold the call, and a signal can interrupt it.
+	function syncFileHandle(fd Count, directory bool) returns Count
+		enterBlocking()
+		var result = sysSync(fd, directory: directory)
+		while interrupted(result) 'again'
+			result = sysSync(fd, directory: directory)
+		end 'again'
+		exitBlocking()
+		return osErrorOf(result)
+	end 'syncFileHandle'
+
+	function syncDirectoryPath(path String) returns Count
+		var fd = openPath(path, flags: openDirectoryFlags, mode: 0)
+		while interrupted(fd) 'again'
+			fd = openPath(path, flags: openDirectoryFlags, mode: 0)
+		end 'again'
+		if failed(fd) then return errnoOf(fd)
+		let syncError = syncFileHandle(fd, directory: true)
+		let closeError = closeFileHandle(fd, writes: false)
+		return syncError if syncError != 0 else closeError
+	end 'syncDirectoryPath'
+
 	function unready(result Count) returns bool
 		return failed(result) and errnoOf(result) == eagain
 	end 'unready'

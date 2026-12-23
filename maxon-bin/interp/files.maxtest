@@ -126,6 +126,46 @@ test 'a handle writes on from its position and an append handle at the end of th
 	expectOutput("handles", out: runMain(p, main: net.b.idle()), wanted: "0 0 0 0 0 0 {exists} 0 abcdgh ")
 end 'a handle writes on from its position and an append handle at the end of the file'
 
+function reportMode(mutates net Net, path ir.Reg)
+	let follow = net.b.konst(0)
+	let mode = net.entry(ir.Rt.rtOsFileMode, args: ir.regs2(path, b: follow), kind: ir.IrKind.kindScalar)
+	net.report(mode)
+end 'reportMode'
+
+test 'a private exclusive file takes the access bits before it replaces an executable'
+	var p = ir.irProject()
+	var net = Net.over(Fn.main(p))
+	let old = opened(net, path: "program", how: ir.fileOpenToCreateExecutable)
+	doneOn(net, symbol: ir.Rt.rtFileClose, handle: old)
+	let target = net.b.text("program")
+	reportMode(net, path: target)
+	_ = opened(net, path: "program", how: ir.fileOpenToCreatePrivate)
+	let fresh = opened(net, path: "staged", how: ir.fileOpenToCreatePrivate)
+	let staged = net.b.text("staged")
+	reportMode(net, path: staged)
+	writeOpened(net, handle: fresh, text: "complete")
+	let setUserAndExecutable = net.b.konst(0x9ED)
+	_ = net.entry(ir.Rt.rtFileSetPermissions, args: ir.regs2(fresh, b: setUserAndExecutable), kind: ir.IrKind.kindScalar)
+	net.reportError()
+	doneOn(net, symbol: ir.Rt.rtFileSync, handle: fresh)
+	doneOn(net, symbol: ir.Rt.rtFileClose, handle: fresh)
+	let through = net.b.konst(1)
+	_ = net.entry(ir.Rt.rtOsRename, args: regs3(staged, b: target, c: through), kind: ir.IrKind.kindScalar)
+	net.reportError()
+	let parent = net.b.text(".")
+	doneOn(net, symbol: ir.Rt.rtFileSyncDirectory, handle: parent)
+	doneOn(net, symbol: ir.Rt.rtFileSyncDirectory, handle: target)
+	reportMode(net, path: target)
+	reportGiven(net, entry: ir.Rt.rtOsReadText, argument: "program", given: true)
+	let windows = hostFiles().windowsMachine()
+	let exists = ast.errorFileAlreadyExists + 1
+	let refused = ast.errorFileWriteFailed + 1
+	let posixOnly = refused if windows else 0
+	let executable = modeNoPermissionsFlag if windows else madeExecutablePermissions
+	let initial = modeNoPermissionsFlag if windows else madePrivatePermissions
+	expectOutput("replacement", out: runMain(p, main: net.b.idle()), wanted: "0 0 {executable}/0 {exists} 0 {initial}/0 0 {posixOnly} 0 0 0 {posixOnly} {refused} {executable}/0 0 complete ")
+end 'a private exclusive file takes the access bits before it replaces an executable'
+
 // A path the image does not hold in a closed directory, as /proc is to a POSIX machine, is outside the machine: the run halts,
 // naming the row and the path, and gives no answer.
 test 'a read outside the machine halts the run naming the row and the path'

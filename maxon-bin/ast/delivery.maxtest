@@ -107,6 +107,25 @@ test 'a delivery places every file of its set, deletes the stale counts and leav
 	_ = Directory.removeTree(dir)
 end 'a delivery places every file of its set, deletes the stale counts and leaves no entry of its process'
 
+test 'a refused stage removes only the files the pass created'
+	let dir = deliveryScratch("collision")
+	let delivery = fullDelivery(dir)
+	let entry = entryOf(delivery)
+	let placings = placingsOf(delivery, contents: fullBytes("new"), entry: entry)
+	let written = placings.get(0).staged.clone()
+	let occupied = placings.get(1).staged.clone()
+	let later = placings.get(2).staged.clone()
+	try Directory.createAll(entry) otherwise panic("cannot make the staging entry")
+	plant(occupied.path, text: "occupied")
+	plant(later.path, text: "later")
+	let refusal = try stageAll(placings, output: delivery.executable, entry: entry, staging: delivery.staging()) otherwise panic("the output is writable")
+	if not refusal.isSome() then panic("the stage overwrote another delivery's file")
+	if File.exists(written) then panic("the first staged file remains")
+	expectText(occupied.path, expected: "occupied")
+	expectText(later.path, expected: "later")
+	_ = Directory.removeTree(dir)
+end 'a refused stage removes only the files the pass created'
+
 // On Windows a rename over a file that a handle holds is refused, and the held file is moved aside; elsewhere the rename
 // replaces it. Either way a reader of the earlier executable reads it whole, and the path names the new one.
 test 'a target that a reader holds is replaced, moved aside where the rename over it is refused'

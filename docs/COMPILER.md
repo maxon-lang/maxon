@@ -1561,7 +1561,8 @@ line, so the command line's win; an entry that is not a `NAME=VALUE` pair is ref
   `HttpClient.maxon`) was never converted.
   The last three files of `system/` have graduated as well, and each has every name of the old compiler's file that this compiler can have,
   or has it built in. `file/File.maxon` has maxon's `FileSource` (whose `close` is a destructor that throws), `openForWriting`,
-  `FileFailure`, the failure mappers and `File`'s `openRead` and `createText`; the five errors, `FileInfo`, `FileSize`,
+  `FileFailure`, the failure mappers and `File`'s `openRead` and `createText`. `File.replace` publishes a complete file with
+  one rename, with `FileGuarantee` and `FileReplaceError` in `file/Replace.maxon`. The five errors, `FileInfo`, `FileSize`,
   `Timestamp`, `ByteArray`, `FilePermission` and `File`'s `readText`, `readBinary`, `writeText`, `writeBinary`, `exists`,
   `delete`, `rename`, `renameNew` and `info` are the compiler's, so the file is an extension of each (the errors' `failure()`,
   `FileInfo.create`, which takes a `FileCreatedTime`). `filepath/FilePath.maxon` declares `FilePath`, the record of a path's
@@ -2944,11 +2945,12 @@ own output has a record and a lock, never a project file's runner, `run`, `test`
 process; with the cache off, or with an option that observes what a cached module does not make again (`usesBuildCache`),
 `build` always compiles and keeps no record. The records' directory keeps about 4,096 files, the least recently written going first, and `maxon cache clear` deletes them.
 
-**A file the compiler delivers or keeps is replaced whole.** The build records and the compiler's cache files are each written to a
-file of its own beside the name and renamed over it (`replaceWhole`, of the library's module `stdlib/system/pidspace`, which the
-repository's tools write through too: the converter's layout cache, benchrun's scripts and the gate's copies of a compiler
-(`copyWhole`), which may replace a compiler that runs); a refused write or rename deletes that file and leaves the
-old one. Every file a process makes beside a target, its new bytes or the target moved aside, is named by one door (`besideOf`):
+**A file the compiler delivers or keeps is replaced whole.** The converter publishes its layout cache with
+`File.replace` and `FileGuarantee.atomic`. The compiler's build records and cache files use `replaceWhole` in
+`stdlib/system/pidspace`. Benchrun's scripts and the gate's compiler copies use its `copyWhole`. These helpers
+can move the old file aside when a direct rename fails, leaving the target briefly absent. If the rename and the
+attempt to restore the old file both fail, `stranded` reports the old file's location.
+The helpers name their new and displaced files with `besideOf`:
 `<target>.tmp-<space>-<pid>-<role>-<nanoseconds>`, the pid space's grammar below with the target's name and `.tmp-` as its prefix.
 The writer says who removes those that processes which have ended left (`BesideSweep`): in the cache root the trim does, so a
 write of the cache lists nothing; elsewhere the write itself lists the target's directory once, before it writes, and removes the
@@ -2958,7 +2960,7 @@ never removed. A build's outputs (the executable, the debug-info sidecar and the
 places (`ast.deliver`): it writes the set into the process's entry of `.staging-<hex>/` beside the output and renames each file in, the
 executable last, putting back what it placed where a later file is refused (`E6002`; CLI_REFERENCE.md, "How a build places its
 output"). The staging directory and the entry are made by one maker (`ast.makeStaging`), which makes no directory above them, so an
-output whose directory is not there is refused as a file the compiler cannot write. Both share one write step (`writeNewFile`) and one rename step (`renameInto`), which moves aside a file the system will not
+output whose directory is not there is refused as a file the compiler cannot write. Delivery and `replaceWhole` create files exclusively with `writeNewFile` and use `renameInto`, which moves aside a file the system will not
 rename over, as Windows will not an executable that runs. The backend makes the bytes and writes nothing but through the door, which
 sweeps the entries that ended processes left first in every delivery, at once and with no wait for a file a running program holds,
 as it names its own (`ownEntry` of `ast/delivery.maxon`). Every name a process makes where another may meet it (an entry of a staging directory, a scratch directory of

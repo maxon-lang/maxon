@@ -28,12 +28,7 @@
 
 	let fileBoxBytes = slotBytes + 16
 
-	// The ways an open opens a file, which each system's openFileBytes maps to its own flags: to read; to write, made where it is
-	// not there and emptied where it is; the same, a file it makes getting the executable mode where the system has modes; and to
-	// write a file that must not be there, made in the same step; to append, made where it is not there and written at its end,
-	// as Go's os.OpenFile(O_WRONLY|O_CREATE|O_APPEND) opens it; and to lock, read and written, made where it is not there and never
-	// emptied, as Go's lockedfile opens a file (O_RDWR|O_CREATE). On Windows every way shares reading, writing and deleting. Each
-	// is the word that the compiler's lowering of a __Builtins open passes fileOpen (ir's fileOpenTo* words), which must stay equal.
+	// These values must match the compiler's fileOpenTo* words. Every way shares reading, writing and deleting on Windows.
 	let openToRead = 0 as Count
 
 	let openToWrite = 1 as Count
@@ -45,6 +40,14 @@
 	let openToAppend = 4 as Count
 
 	let openToLock = 5 as Count
+
+	let openToCreateExecutable = 6 as Count
+
+	let openToCreatePrivate = 7 as Count
+
+	function createsExclusively(how Count) returns bool
+		return how == openToCreate or how == openToCreateExecutable or how == openToCreatePrivate
+	end 'createsExclusively'
 
 	// The cases of __ManagedFileError that an open fails with, by their position in the enum.
 	let managedFileNotFound = 0
@@ -65,9 +68,7 @@
 		return failureCases(managedFileNotFound, accessDenied: managedFileAccessDenied, busy: managedFileBusy, alreadyExists: managedFileAlreadyExists, other: managedFileOpenFailed)
 	end 'openFailures'
 
-	// fileOpen is the entry of every __Builtins open of a file (fileOpenRead, fileOpenWrite, fileOpenWriteExecutable,
-	// fileOpenCreateNew, fileOpenAppend and fileOpenLock): it opens the file that the bytes of a byte array name in the way the
-	// call's row says, and gives the box of its handle, or sets the error word and gives 0. Every handle it opens is one a child
+	// fileOpen is the entry of every __Builtins open of a file. Every handle it opens is one a child
 	// does not inherit: close on exec on Linux and macOS, not inheritable on Windows. A handle that waits on the event queue gets
 	// its entry here (fileEntryOf); an open whose handle must wait there and that the event queue refuses fails openFailed, the
 	// handle closed.
@@ -171,9 +172,26 @@
 	// same way, the system's EINVAL (and Windows' equivalent) being the error, as Go gives it. The handle stays open, whether or not
 	// the sync fails. The sync is one bracketed call into the kernel, which a file system may hold, and never parks the green thread.
 	function fileSync(handle Count, errorAddress Count)
-		let osError = syncFileHandle(__Raw.loadWord(handle, offset: fileHandleOffset))
+		let osError = syncFileHandle(__Raw.loadWord(handle, offset: fileHandleOffset), directory: false)
 		endWithCase(errorAddress, osError: osError, errorCase: managedFileWriteFailed)
 	end 'fileSync'
+
+	function fileSetPermissions(handle Count, bits Count, errorAddress Count)
+		#if os(Windows)
+			failWith(errorAddress, errorCase: managedFileWriteFailed)
+		#else
+			let osError = setFileHandlePermissions(__Raw.loadWord(handle, offset: fileHandleOffset), bits: bits)
+			endWithCase(errorAddress, osError: osError, errorCase: managedFileWriteFailed)
+		#endif
+	end 'fileSetPermissions'
+
+	function fileSyncDirectory(path String, errorAddress Count)
+		#if os(Windows)
+			failWith(errorAddress, errorCase: managedFileWriteFailed)
+		#else
+			endWithCase(errorAddress, osError: syncDirectoryPath(path), errorCase: managedFileWriteFailed)
+		#endif
+	end 'fileSyncDirectory'
 
 	// fileSize is the size of the file whose box is the handle's word (sizeOfFileHandle), and sets the error word with readFailed
 	// where the system refuses it. It is one bracketed call into the kernel.

@@ -283,6 +283,27 @@ function expectMissingDirectory(refusal FileWriteError)
 	if refusal != FileWriteError.notFound then panic("a write into a missing directory is refused as {refusal}, not as a missing directory")
 end 'expectMissingDirectory'
 
+test 'a collision with a new file neither truncates it nor removes it'
+	let dir = scratchOf("collision")
+	let path = dir.join("occupied")
+	written(path, text: "kept", mode: FilePermission.normal)
+	if try writeNewFile(path, bytes: "other".toByteArray(), mode: FilePermission.executable) 'overwritten'
+		panic("an exclusive write replaced an existing file")
+	end 'overwritten' else (error) 'refused'
+		let reason = match error 'kind'
+			unwritten(refusal) gives refusal
+			unrenamed or
+			directoryThere or
+			unmovedAside or
+			stranded gives panic("a collision reached the rename")
+		end 'kind'
+		if reason != FileWriteError.alreadyExists then panic("unexpected write refusal: {reason}")
+	end 'refused'
+	expectFileText(path, expected: "kept")
+	expectOnlyEntry(dir, name: "occupied")
+	_ = Directory.removeTree(dir)
+end 'a collision with a new file neither truncates it nor removes it'
+
 test 'a file replaced whole holds the new bytes, made with the mode given, and nothing is left beside it'
 	let dir = scratchOf("mode")
 	let path = dir.join("output")

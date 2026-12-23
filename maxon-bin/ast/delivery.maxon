@@ -289,23 +289,23 @@ export function deliver(delivery Delivery, consumes contents DeliveredBytes, log
 	var asides = FilePathArray.create(0)
 	var unstaged = try stageAll(placings, output: delivery.executable, entry: entry, staging: staging)
 	if unstaged.isSome() 'unstaged'
-		leave(placings, asides: asides, keep: StringList.create(0), entry: entry)
+		leave(asides, keep: StringList.create(0), entry: entry)
 		throw OutputRefusal.delivery(refusalOf(delivery.executable, failure: unstaged.unwrap()))
 	end 'unstaged'
 	var changes = Changes.create(0)
 	for target in superseded 'superseded'
 		var kept = removeAside(target, entry: entry, changes: changes, asides: asides, pausing: pausing)
 		if kept.isSome() 'kept'
-			throw OutputRefusal.delivery(undone(delivery, failure: kept.unwrap(), placings: placings, changes: changes, asides: asides, entry: entry, pausing: pausing))
+			throw OutputRefusal.delivery(undone(delivery, failure: kept.unwrap(), placings: placings, firstStaged: 0, changes: changes, asides: asides, entry: entry, pausing: pausing))
 		end 'kept'
 	end 'superseded'
 	for (at, placing) in placings.enumerated() 'files'
 		match consumes placeOne(placing, last: table.successor(at as Count) == placings.count(), entry: entry, asides: asides, pausing: pausing) 'placed'
 			placed(earlier) then changes.push(Change.make(placing.target, earlier: earlier))
-			refused(failure) then throw OutputRefusal.delivery(undone(delivery, failure: failure, placings: placings, changes: changes, asides: asides, entry: entry, pausing: pausing))
+			refused(failure) then throw OutputRefusal.delivery(undone(delivery, failure: failure, placings: placings, firstStaged: at as Count, changes: changes, asides: asides, entry: entry, pausing: pausing))
 		end 'placed'
 	end 'files'
-	leave(placings, asides: asides, keep: StringList.create(0), entry: entry)
+	leave(asides, keep: StringList.create(0), entry: entry)
 end 'deliver'
 
 // removeAside moves the file at target, which the set has none for, aside into entry, and is why it could not; one that has gone
@@ -347,7 +347,7 @@ end 'sweepStagings'
 
 // undone is the refusal of delivery by failure, once it has put back what was changed (putBack) and removed what it made but the
 // files the refusal names.
-function undone(delivery Delivery, consumes failure Failure, placings Placings, changes Changes, asides FilePathArray, entry FilePath, pausing BusyPauser) returns DeliveryRefusal
+function undone(delivery Delivery, consumes failure Failure, placings Placings, firstStaged Count, changes Changes, asides FilePathArray, entry FilePath, pausing BusyPauser) returns DeliveryRefusal
 	var unplaced = failure
 	unplaced.strands.append(putBack(changes, pausing: pausing))
 	let staging = delivery.staging()
@@ -356,7 +356,9 @@ function undone(delivery Delivery, consumes failure Failure, placings Placings, 
 		kept.push(strand.keptIn(staging, pausing: pausing))
 	end 'strands'
 	unplaced.strands = kept
-	leave(placings, asides: asides, keep: strandedPaths(unplaced.strands), entry: entry)
+	let keep = strandedPaths(unplaced.strands)
+	discardStaged(placings, first: firstStaged, limit: placings.count(), keep: keep)
+	leave(asides, keep: keep, entry: entry)
 	return refusalOf(delivery.executable, failure: unplaced)
 end 'undone'
 
@@ -412,11 +414,9 @@ function stageOnce(placings Placings, output String, entry FilePath, staging Fil
 			refused(error) then return stagingUnmade(staging, error: error)
 		end 'why'
 	end 'unmade'
-	for placing in placings 'files'
+	for (at, placing) in placings.enumerated() 'files'
 		try writeNewFile(placing.staged, bytes: placing.bytes, mode: placing.mode) otherwise (e) 'unwritten'
-			for written in placings 'written'
-				try File.delete(written.staged) otherwise ignore
-			end 'written'
+			discardStaged(placings, first: 0, limit: at as Count, keep: StringList.create(0))
 			return stagingRefusal(Failure.of("writing {placing.staged.path}", reason: replaceRefusal(e)), error: e)
 		end 'unwritten'
 	end 'files'
@@ -557,16 +557,21 @@ let nothingEarlier = "nowhere, as nothing was there before"
 // so that no sweep removes the one copy of an earlier or a new file.
 let strandedPrefix = "stranded-"
 
-// leave removes the staged files of placings and the files in asides, all but those keep names, then entry where it is empty, as
+// A refused write owns only the prefix already written. Once placement starts, only the unplaced suffix is still staged.
+function discardStaged(placings Placings, first Count, limit Count, keep StringList)
+	for at in first upto limit 'staged'
+		let path = (try placings.get(at) otherwise panic("ast: a staged file past the placings")).staged.clone()
+		if not keep.contains(path.path) then try File.delete(path) otherwise ignore
+	end 'staged'
+end 'discardStaged'
+
+// leave removes the files in asides, all but those keep names, then entry where it is empty, as
 // another delivery of this process may still work in it. What the system will not remove stays for the sweep
 // (stagingEntryPrefix), as an executable that a program runs does on Windows. The staging directory goes with its last entry,
 // and stays where it holds the output's lock (outputLockOf): an output that no build locks, as a temporary one, is named once,
 // so no later build would remove it. Its deletes ask once, where the others wait for a busy file: the file of an executable that
 // runs is busy for as long as it runs, so a wait would cost every build that replaced one the whole bound.
-function leave(placings Placings, asides FilePathArray, keep StringList, entry FilePath)
-	for placing in placings 'staged'
-		if not keep.contains(placing.staged.path) then try File.delete(placing.staged.clone()) otherwise ignore
-	end 'staged'
+function leave(asides FilePathArray, keep StringList, entry FilePath)
 	for aside in asides 'asides'
 		if not keep.contains(aside.path) then try File.delete(aside.clone()) otherwise ignore
 	end 'asides'

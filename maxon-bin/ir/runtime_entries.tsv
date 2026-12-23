@@ -618,7 +618,7 @@ entry	OsReadText	rt.os.readText	Os	call	change	other	fresh	-	-	wasi	(path String
 entry	OsReadBinary	rt.os.readBinary	Os	call	change	other	fresh	-	-	wasi	(path String, error) -> ByteArray: the whole content of a file, which osReadText reads as a String
 entry	OsWriteTextMode	rt.os.writeTextMode	Os	call	change	other	-	-	-	wasi	(path String, content String, executable, error): executable is whether a file that the write creates gets the executable mode
 entry	OsWriteBinaryModeSpan	rt.os.writeBinaryModeSpan	Os	call	change	other	-	-	-	wasi	(path String, content span, executable, error): the bytes of the span written as osWriteBinaryMode writes
-entry	OsRename	rt.os.rename	Os	call	change	other	-	-	-	wasi	(from String, to String, error): replaces what is at to
+entry	OsRename	rt.os.rename	Os	call	change	other	-	-	-	wasi	(from String, to String, through, error): replaces what is at to, requesting write-through on Windows when through is set
 entry	OsRenameNew	rt.os.renameNew	Os	call	change	other	-	-	-	wasi	(from String, to String, error): fails alreadyExists where something is at to, the check and the move one step
 entry	OsDelete	rt.os.delete	Os	call	change	other	-	-	-	wasi	(path String, error)
 entry	OsFileMode	rt.os.fileMode	Os	call	change	other	-	-	-	wasi	(path String, followLinks bool, error) -> word: bits 0 to 11 the permission bits, bits 12 to 15 the kind (0 regular, 1 directory, 2 symbolic link, 3 named pipe, 4 socket, 5 device, 6 character device, 7 irregular) and bit 16 whether the system has no permission bits, which leaves bits 0 to 11 0
@@ -632,11 +632,13 @@ entry	OsDeleteDirectory	rt.os.deleteDirectory	Os	call	change	other	-	-	-	wasi	(p
 entry	OsList	rt.os.list	Os	call	change	other	fresh	-	-	wasi	(path String, suffix String, error) -> Array with String: the path joined to the name of each entry whose name ends in suffix
 # The entries of an owned file handle (runtime/file.maxon): an open gives the handle, a box of the runtime's that is never 0, or
 # sets the error word with a __ManagedFileError's case; the close is the one call that ends a handle.
-entry	FileOpen	rt.file.open	Os	call	change	other	-	-	-	wasi	(path ByteArray, how, error) -> handle: the file the bytes of the path name, opened in the way how says (ir's fileOpenTo* words, the family FileOpen's): to read; to write, made where it is not there and emptied where it is; the same, a file it makes getting the executable mode where the system has modes; to write a file that must not be there (alreadyExists), made in the same step; to append, made where it is not there, each write at its end (Go's O_WRONLY|O_CREATE|O_APPEND); or to lock, read and written, made where it is not there and never emptied (Go's O_RDWR|O_CREATE), shared for reading and writing on Windows
+entry	FileOpen	rt.file.open	Os	call	change	other	-	-	-	wasi	(path ByteArray, how, error) -> handle: the file the bytes of the path name, opened in the way how says (ir's fileOpenTo* words, the family FileOpen's): to read; to write, made where it is not there and emptied where it is; the same, a file it makes getting the executable mode where the system has modes; to write a file that must not be there (alreadyExists), made in the same step with normal, executable or private permissions; to append, made where it is not there, each write at its end (Go's O_WRONLY|O_CREATE|O_APPEND); or to lock, read and written, made where it is not there and never emptied (Go's O_RDWR|O_CREATE), shared for reading and writing on Windows
 entry	DirectoryResolve	rt.directory.resolve	Os	call	change	other	fresh	-	-	wasi	(path ByteArray, error) -> ByteArray: the physical path of the file the bytes of the path name, every link followed and taken against the working directory, opened for naming alone and asked of its handle (macOS F_GETPATH, Linux /proc/self/fd, Windows GetFinalPathNameByHandleW, in its extended spelling); the error word a __ManagedDirectoryError's case
 entry	FileReadAppending	rt.file.readAppending	Os	call	change	other	-	-	-	wasi	(handle, buffer ByteArray, most, error) -> count: reads up to most bytes after the buffer's length, which grows by them, within its capacity; 0 at the end of the file
 entry	FileWrite	rt.file.write	Os	call	change	other	-	-	-	wasi	(handle, buffer ByteArray, error) -> count: writes the whole buffer
 entry	FileSync	rt.file.sync	Os	call	change	other	-	-	-	wasi	(handle, error): forces the handle's data to its device in one bracketed call into the kernel, as Go's File.Sync does (macOS F_FULLFSYNC, fsync where the file system has none; Linux fsync; Windows FlushFileBuffers); what the system reports sets the error word with writeFailed, the handle open all the same
+entry	FileSetPermissions	rt.file.setPermissions	Os	call	change	other	-	-	-	wasi	(handle, bits, error): set the open file's read, write and execute bits on POSIX, writeFailed on refusal
+entry	FileSyncDirectory	rt.file.syncDirectory	Os	call	change	other	-	-	-	wasi	(path String, error): sync the directory after publication on POSIX, writeFailed on refusal
 entry	FileSize	rt.file.size	Os	call	change	other	-	-	-	wasi	(handle, error) -> size: the open file's size in bytes, in one bracketed call into the kernel (Linux and macOS fstat, Windows GetFileSizeEx); what the system reports sets the error word with readFailed
 entry	FilePosition	rt.file.position	Os	call	change	other	-	-	-	wasi	(handle, error) -> position: the open file's position, where its next read or send starts, in one bracketed call into the kernel (Linux and macOS lseek, Windows SetFilePointerEx); what the system reports sets the error word with readFailed
 entry	FileReadAt	rt.file.readAt	Os	call	change	other	-	-	-	wasi	(handle, buffer ByteArray, most, offset, error) -> count: reads up to most bytes of the file from offset after the buffer's length, which grows by them, within its capacity, in one bracketed call into the kernel (Linux and macOS pread, Windows ReadFile at an OVERLAPPED's offset); 0 at the end of the file
@@ -1225,7 +1227,7 @@ function	OsReadText	osReadText(path String, errorAddress Count) String
 function	OsReadBinary	osReadBinary(path String, errorAddress Count) Count
 function	OsWriteTextMode	osWriteTextMode(path String, content String, executable Bool, errorAddress Count)
 function	OsWriteBinaryModeSpan	osWriteBinaryModeSpan(path String, content Count, at Count, count Count, executable Bool, errorAddress Count)
-function	OsRename	osRename(source String, destination String, errorAddress Count)
+function	OsRename	osRename(source String, destination String, through Count, errorAddress Count)
 function	OsRenameNew	osRenameNew(source String, destination String, errorAddress Count)
 function	OsDelete	osDelete(path String, errorAddress Count)
 function	OsFileMode	osFileMode(path String, followLinks Bool, errorAddress Count) Count
@@ -1242,6 +1244,8 @@ function	DirectoryResolve	directoryResolve(path Count, errorAddress Count) Count
 function	FileReadAppending	fileReadAppending(handle Count, buffer Count, most Count, errorAddress Count) Count
 function	FileWrite	fileWrite(handle Count, buffer Count, errorAddress Count) Count
 function	FileSync	fileSync(handle Count, errorAddress Count)
+function	FileSetPermissions	fileSetPermissions(handle Count, bits Count, errorAddress Count)
+function	FileSyncDirectory	fileSyncDirectory(path String, errorAddress Count)
 function	FileSize	fileSize(handle Count, errorAddress Count) Count
 function	FilePosition	filePosition(handle Count, errorAddress Count) Count
 function	FileReadAt	fileReadAt(handle Count, buffer Count, most Count, offset Count, errorAddress Count) Count

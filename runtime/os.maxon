@@ -1211,7 +1211,7 @@ let nanosPerFileTimeStep = 100 as Count
 		if how == openToRead 'read'
 			access = genericRead
 			disposition = openExisting
-		end 'read' else if how == openToCreate 'create'
+		end 'read' else if createsExclusively(how) 'create'
 			disposition = createNew
 		end 'create' else if how == openToAppend 'append'
 			// Go's syscall.Open for O_APPEND without O_TRUNC: every right of GENERIC_WRITE but FILE_WRITE_DATA, so each write goes to
@@ -1225,9 +1225,10 @@ let nanosPerFileTimeStep = 100 as Count
 		// A named pipe is opened overlapped, so that its reads and writes wait on the completion port (fileEntryOf).
 		let flags = fileFlagOverlapped if isPipePath(path, length: length) else fileAttributeNormal
 		var file = invalidHandle as Count
-		if how == openToRead 'read'
+		// Exclusive creation must never take openWritten's OPEN_EXISTING shortcut for a console name.
+		if how == openToRead or disposition == createNew 'exactPath'
 			file = openWide(widePathOfBytes(path, length: length), access: access, disposition: disposition, flags: flags, win32Address: osErrorAddress)
-		end 'read' else 'written'
+		end 'exactPath' else 'written'
 			file = openWritten(path, length: length, access: access, disposition: disposition, flags: flags, win32Address: osErrorAddress)
 		end 'written'
 		if file == invalidHandle then return 0
@@ -1314,7 +1315,7 @@ let nanosPerFileTimeStep = 100 as Count
 	// syncFileHandle is FlushFileBuffers of an open file's HANDLE, as Go's File.Sync makes it, in the blocking bracket since a
 	// file system may hold it: its Win32 error, read before exitBlocking, or 0. A handle that was not opened to write and a console
 	// are refused, and the system's error is the one given.
-	function syncFileHandle(file Count) returns Count
+	function syncFileHandle(file Count, directory bool) returns Count
 		enterBlocking()
 		let win32 = win32ErrorUnless(__Raw.callImport1("FlushFileBuffers", arg1: file))
 		exitBlocking()
@@ -1648,8 +1649,10 @@ end 'osPathFrom'
 
 #if os(Windows)
 	// osRename moves a file or a directory, and replaces what is at the destination.
-	function osRename(source String, destination String, errorAddress Count)
-		moveFile(source, destination: destination, flags: moveFileReplaceExisting, errorAddress: errorAddress)
+	function osRename(source String, destination String, through Count, errorAddress Count)
+		var flags = moveFileReplaceExisting as Count
+		if through != 0 then flags = flags or moveFileWriteThrough
+		moveFile(source, destination: destination, flags: flags, errorAddress: errorAddress)
 	end 'osRename'
 
 	// osRenameNew moves a file or a directory to a destination that must not be there, the check and the move one step:

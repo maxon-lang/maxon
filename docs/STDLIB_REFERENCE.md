@@ -1703,6 +1703,7 @@ and `CONIN$` (or `CON`) are the console, written and read as UTF-8 as standard o
 | `File.writeText(path FilePath, content String, mode FilePermission = .normal)` | — | `FileWriteError` | Create or truncate, then write. |
 | `File.createText(path FilePath, content String)` | — | `FileWriteError` | Create a file that must not exist yet, then write. An existing file is `alreadyExists` and is left as it was. A failed write deletes the new file and throws the write's error; when that delete fails too, it throws `partialFileLeft`. |
 | `File.writeBinary(path FilePath, content ArrayView with Byte, mode FilePermission = .normal)` | — | `FileWriteError` | Create or truncate, then write. A `ByteArray` is given as a whole view, and a slice of one writes just that slice. |
+| `File.replace(path FilePath, content ArrayView with Byte, guarantee FileGuarantee)` | — | `FileReplaceError` | Create a missing file or replace an existing file in one rename. Choose [atomic or durable replacement](#fileguarantee). |
 | `File.exists(path FilePath)` | `bool` | — | True when a file exists at `path`. |
 | `File.delete(path FilePath)` | — | `FileAccessError` | Delete a file. On Windows an executable that a process runs, or ran a moment ago, is `busy`: Windows releases an ended process's image a moment after the process's end, with no signal of it, so `Directory.removeTree(path, waitForBusy:)` removes one that has just run. |
 | `File.rename(from FilePath, to FilePath)` | — | `FileRenameError` | Move a file, replacing any existing destination in one step, so a reader of `to` never sees a partly written file. |
@@ -1766,14 +1767,14 @@ file that is not there, and the file named by the bytes before the NUL is left a
 | `FileWriteError` | `failed`, `notFound`, `accessDenied`, `alreadyExists`, `busy`, `partialFileLeft` |
 | `FileRenameError` | `failed`, `notFound`, `accessDenied`, `busy`, `alreadyExists` |
 
-`alreadyExists` comes only from `File.createText` and `File.renameNew`, and `partialFileLeft` only from
-`File.createText`. Every one of these enums has
+`alreadyExists` reports a name collision during exclusive creation or rename. `partialFileLeft` reports
+that cleanup of a file the operation created failed. Every one of these enums has
 `failure()`, which returns the cause as a `FileFailure` — `notFound`, `accessDenied`, `alreadyExists`, `busy`
 or `failed` (`partialFileLeft` gives `failed`) — so one `match` handles the causes of any file operation.
 
 | Member | Returns | Description |
 |--------|---------|-------------|
-| `FileAccessError.failure()`, `FileWriteError.failure()`, `FileRenameError.failure()` | `FileFailure` | The cause of the error as a `FileFailure`. |
+| `FileAccessError.failure()`, `FileWriteError.failure()`, `FileRenameError.failure()`, `FileReplaceError.failure()` | `FileFailure` | The cause of the error as a `FileFailure`. |
 
 ```maxon
 function main() returns ExitCode
@@ -1795,6 +1796,58 @@ end 'main'
 ```
 
 Output: `hello 5 false`, `false true`, `no such file`.
+
+### FileGuarantee
+
+`File.replace` creates a missing file or replaces an existing one. Pass a byte array or a slice, or use
+`text.toByteArray()` for UTF-8 text. The call requires a guarantee. `File.writeText` and `File.writeBinary`
+truncate the destination in place and can expose a partial write.
+
+```maxon
+enum FileGuarantee
+	atomic
+	durable
+end 'FileGuarantee'
+```
+
+- `FileGuarantee.atomic` writes and closes a temporary file in the target directory, then renames it into place.
+  A reader opening an existing path sees the whole old file or the whole new one. An open handle keeps reading
+  the old file. A missing path stays absent until the rename succeeds.
+- `FileGuarantee.durable` adds the platform's requests to persist the bytes and the directory entry. On Linux
+  the order is file `fsync`, close, rename, then parent directory `fsync`. macOS uses `F_FULLFSYNC` for the file,
+  falling back to `fsync` only on `ENOTSUP`. Windows uses `FlushFileBuffers`, close, then `MoveFileExW` with
+  `MOVEFILE_REPLACE_EXISTING` and `MOVEFILE_WRITE_THROUGH`. A refused sync raises an error. A program can test
+  this order but cannot verify survival of a power loss. That depends on the file system and storage device.
+
+Use a stable, trusted parent directory on a local file system that supports atomic rename. Replacement changes
+only the final directory entry. A final symbolic link is itself replaced. Its referent and other hard links
+to the old file stay intact. A directory cannot be replaced. The new file has its own owner and access control
+list. Windows uses the directory's inherited permissions and can refuse replacement of a read-only file or
+a file held open without delete sharing. On Unix, directory permissions can allow replacement of a read-only file.
+The compiler reports `E3104` for `File.replace` on `wasm32-wasi`.
+
+The temporary name appends `.tmp-<pid>-<clock>-<attempt>` to the path. Creation is exclusive and retries
+collisions up to 10,000 attempts. The name must fit the file system's limits. On Unix the temporary file is
+private while written (mode 0600 subject to the umask). Before the rename it takes the old file's read, write
+and execute bits, with set-user-ID, set-group-ID and sticky bits cleared. For a missing target or a symbolic link,
+an empty, exclusively created sibling with the extra suffix `.mode` supplies the ordinary creation mode
+(0666 subject to the umask) and is removed. This leaves the process's umask unchanged.
+
+### FileReplaceError
+
+| `FileReplaceError` case | State after the call |
+|-------------------------|----------------------|
+| `unwritten(refusal FileWriteError)` | Creation, writing, setting permissions, syncing the file, closing it or cleanup failed. The old target remains intact or the missing path stays absent. |
+| `unrenamed(refusal FileRenameError)` | The rename failed. The old target remains intact or the missing path stays absent. |
+| `publishedUnsynced` | The new content is in place and may not survive a loss of power. Opening, syncing or closing the parent directory failed after the rename. |
+
+Match the error before retrying. `failure()` returns the underlying error's cause for the first two cases
+and `FileFailure.failed` for `publishedUnsynced`.
+
+The call closes and removes its own temporary files on failure. If removal fails,
+`unwritten(FileWriteError.partialFileLeft)` reports the leftover. Cancellation before a green thread starts
+prevents the write. A write already underway can finish, including the rename and cleanup. A panic or crash
+can leave a temporary file for manual removal once the writer has stopped.
 
 ### FileFailure
 
@@ -1878,7 +1931,7 @@ A file open for writing, linear as an open file is: `close()` and the `writeAll`
 | Member | Returns | Throws | Description |
 |--------|---------|--------|-------------|
 | `FileWriter.open(path FilePath, mode FilePermission = FilePermission.normal)` | `FileWriter` | `FileWriteError` | Create the file or truncate it, and open it for writing. |
-| `FileWriter.openNew(path FilePath)` | `FileWriter` | `FileWriteError` | Create a file that must not exist yet; an existing one is `alreadyExists`. |
+| `FileWriter.openNew(path FilePath, mode FilePermission = FilePermission.normal)` | `FileWriter` | `FileWriteError` | Create a file exclusively with the requested mode. An existing file gives `alreadyExists` and stays intact. |
 | `FileWriter.openAppend(path FilePath)` | `FileWriter` | `FileWriteError` | Open the file to append, made where it is not there: every write goes at its end, whatever else writes the file, as Go's `os.OpenFile(path, O_WRONLY\|O_CREATE\|O_APPEND, 0666)` opens it. |
 | `write(mutates self, content ByteArray)` | — | `FileWriteError` | Write the bytes. |
 | `writeAll(destructs self, content ByteArray)` | — | `FileWriteError` | Write the bytes and close the file, which is closed where the write fails too. |
@@ -4488,10 +4541,10 @@ either.
 | `besideOf(target FilePath, sweep BesideSweep)` | `Beside` | — | This process's files beside `target`, `<target>.tmp-<space>-<pid>-<role>-<nanoseconds>`. With `BesideSweep.byWriter` it first lists the target's directory once and removes the files beside `target` that ended processes of this space left. |
 | `endedBesideFiles(paths StringArray)` | `StringArray` | — | The paths among `paths`, in their order, of files beside a target whose process, of this pid space, has ended: what the owner of a directory whose writers say `BesideSweep.byDirectoryOwner` removes. |
 | `namesBesideFile(path String)` | `bool` | — | Whether `path` names a file beside a target, made by `besideOf` in a process of any pid space. |
-| `replaceWhole(path FilePath, bytes ByteArray, mode FilePermission, sweep BesideSweep)` | — | `ReplaceError` | Write `bytes` to a file beside `path` and rename it over `path`, never writing `path` in place. Where the system refuses the rename, as Windows does over an executable that runs, the file at `path` is moved aside first and deleted after. A rename refused as `busy` is asked again as `renameInto` asks. A refused write or rename deletes the new file and leaves `path` as it was. |
+| `replaceWhole(path FilePath, bytes ByteArray, mode FilePermission, sweep BesideSweep)` | — | `ReplaceError` | Write `bytes` to a new file beside `path` and rename it over `path`. If the system refuses the rename, as Windows can for a running executable, the old file may move aside first. Readers can find `path` absent during that move. If restoring the old file fails, `stranded` names it. Use `File.replace` for atomic visibility. |
 | `copyWhole(from FilePath, to FilePath, mode FilePermission, sweep BesideSweep)` | — | `CopyError` | Read `from` and replace `to` with its bytes as `replaceWhole` does. |
-| `writeNewFile(path FilePath, bytes ByteArray, mode FilePermission)` | — | `ReplaceError` | Write `bytes` to a new file at `path` that no reader knows yet; a refused write deletes what it made. |
-| `renameInto(from FilePath, to FilePath, aside FilePath, keepsEarlier bool, pausing BusyPauser = sleepsFor)` | `Displaced` | `ReplaceError` | Rename the new file at `from` to `to`. With `keepsEarlier` a file at `to` is first renamed to `aside`, so the caller can put it back; otherwise the new file is renamed over it, and only where the system refuses that is the file at `to` moved to `aside` first. A refused rename after a move aside moves the file back. A directory at `to` is never moved. A rename that the system refuses as `busy`, a file that another program holds for a moment, is asked again as `renameWhileBusy` asks, each pause passed by `pausing`: only that one call, so a file moved aside is never moved twice and the step that was refused is the one reported. Any other refusal, a running executable at `to` included, is reported at once. |
+| `writeNewFile(path FilePath, bytes ByteArray, mode FilePermission)` | — | `ReplaceError` | Create `path` exclusively and write `bytes`. An existing path stays intact. A failed write removes the new file or reports `unwritten(FileWriteError.partialFileLeft)` if cleanup fails. |
+| `renameInto(from FilePath, to FilePath, aside FilePath, keepsEarlier bool, pausing BusyPauser = sleepsFor)` | `Displaced` | `ReplaceError` | Rename the new file at `from` to `to`. With `keepsEarlier` a file at `to` is first renamed to `aside`, so the caller can put it back; otherwise the new file is renamed over it, and only where the system refuses that is the file at `to` moved to `aside` first. A refused rename after a move aside attempts to restore the file and reports `stranded` if that fails. A directory at `to` is never moved. A rename that the system refuses as `busy`, a file that another program holds for a moment, is asked again as `renameWhileBusy` asks, each pause passed by `pausing`: only that one call, so a file moved aside is never moved twice and the step that was refused is the one reported. Any other refusal, a running executable at `to` included, is reported at once. |
 
 | Type | Definition |
 |------|------------|

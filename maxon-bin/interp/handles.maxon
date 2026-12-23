@@ -186,10 +186,14 @@ type OpenFiles
 	end 'rowAt'
 end 'OpenFiles'
 
+function exclusiveOpen(how ir.Word) returns bool
+	return how == ir.fileOpenToCreateNew or how == ir.fileOpenToCreateExecutable or how == ir.fileOpenToCreatePrivate
+end 'exclusiveOpen'
+
 // wayOf is the way of a handle that the entry FileOpen opens, given ir's word of how it opens.
 function wayOf(how ir.Word) returns HandleWay
 	if how == ir.fileOpenToRead then return HandleWay.reads
-	if how == ir.fileOpenToWrite or how == ir.fileOpenToWriteExecutable or how == ir.fileOpenToCreateNew then return HandleWay.writes
+	if how == ir.fileOpenToWrite or how == ir.fileOpenToWriteExecutable or exclusiveOpen(how) then return HandleWay.writes
 	if how == ir.fileOpenToAppend then return HandleWay.appends
 	if how == ir.fileOpenToLock then return HandleWay.locks
 	panic("interp: the entry FileOpen given the way {how}, which no open says")
@@ -200,7 +204,7 @@ end 'wayOf'
 function openedReach(mutates vm Vm, row String, text String, how ir.Word) returns Reach throws Halt
 	return match wayOf(how) 'way'
 		reads gives try readableFile(vm, row: row, text: text)
-		writes gives try madeFile(vm, row: row, text: text, existing: writtenExisting(how), executable: how == ir.fileOpenToWriteExecutable)
+		writes gives try madeFile(vm, row: row, text: text, existing: writtenExisting(how), executable: how == ir.fileOpenToWriteExecutable or how == ir.fileOpenToCreateExecutable)
 		appends or
 		locks gives try madeFile(vm, row: row, text: text, existing: ExistingFile.kept, executable: false)
 	end 'way'
@@ -209,7 +213,7 @@ end 'openedReach'
 // writtenExisting is what an open to write does to a file already at its path: an exclusive one (O_EXCL, CREATE_NEW) refuses it,
 // and the others (O_TRUNC, CREATE_ALWAYS) empty it.
 function writtenExisting(how ir.Word) returns ExistingFile
-	if how == ir.fileOpenToCreateNew then return ExistingFile.refused
+	if exclusiveOpen(how) then return ExistingFile.refused
 	return ExistingFile.emptied
 end 'writtenExisting'
 
@@ -229,7 +233,9 @@ function entryFileOpen(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let how = argNum(vm, f: f, x: x, i: openHowIndex)
 	let opened = try openedAt(vm, f: f, x: x, row: "rt.file.open", how: how)
 	if not opened.isSome() then return
-	let word = vm.descriptors.open(DescriptorKind.file, row: vm.files.open(opened.unwrap(), way: wayOf(how)))
+	let node = opened.unwrap()
+	if how == ir.fileOpenToCreatePrivate then vm.machine.files.nodeAt(node).permissions = madePrivatePermissions
+	let word = vm.descriptors.open(DescriptorKind.file, row: vm.files.open(node, way: wayOf(how)))
 	giveCount(vm, x: x, n: word)
 end 'entryFileOpen'
 
@@ -310,6 +316,23 @@ function entryFileSync(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let row = handleArg(vm, f: f, x: x)
 	try failedUnless(vm, f: f, x: x, done: vm.files.rowAt(row).way.mayWrite() or not vm.machine.files.windowsMachine())
 end 'entryFileSync'
+
+function entryFileSetPermissions(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let node = vm.files.rowAt(handleArg(vm, f: f, x: x)).node
+	let bits = countArg(vm, f: f, x: x, i: 1) and fileAccessBits
+	let supported = not vm.machine.files.windowsMachine()
+	if supported then vm.machine.files.nodeAt(node).permissions = bits
+	try failedUnless(vm, f: f, x: x, done: supported)
+end 'entryFileSetPermissions'
+
+function entryFileSyncDirectory(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let path = try pathArg(vm, f: f, x: x, index: 0)
+	let directory = match consumes try reached(vm, row: "rt.file.syncDirectory", text: path) 'reached'
+		node(n) gives vm.machine.files.isDirectory(n)
+		refused(_) gives false
+	end 'reached'
+	try failedUnless(vm, f: f, x: x, done: directory and not vm.machine.files.windowsMachine())
+end 'entryFileSyncDirectory'
 
 // failedUnless sets the error word of an entry to none where it is done, and else to writeFailed.
 function failedUnless(mutates vm Vm, f ir.IrFunction, x ir.Instr, done bool) throws Halt

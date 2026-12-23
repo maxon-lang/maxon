@@ -13,8 +13,8 @@ end 'ReplaceError'
 /// Replaces the file at `path` with `bytes`, made with `mode`, by writing them to a file of its own beside `path` (`besideOf`)
 /// and renaming that over it, never by writing `path` in place: a signed Mach-O rewritten in place is killed at its next exec, and
 /// on Linux a running executable cannot be rewritten in place. Where the system refuses the rename over the file, as Windows does
-/// over an executable that runs, the file is moved aside first. A reader meets the old file or the new one whole. A refused write
-/// or rename deletes the file it made and leaves the one at `path` as it was. `sweep` says who removes the files beside `path`
+/// over an executable that runs, the file is moved aside first. A reader may then find the path absent until the rename.
+/// If restoring it also fails, `stranded` names the old file. `sweep` says who removes the files beside `path`
 /// that processes which have ended left there.
 public function replaceWhole(path filepath.FilePath, bytes ByteArray, mode FilePermission, sweep BesideSweep) throws ReplaceError
 	let beside = besideOf(path, sweep: sweep)
@@ -38,8 +38,7 @@ public union CopyError implements Error
 	unreplaced(refusal ReplaceError)
 end 'CopyError'
 
-/// Copies the file at `from` over `to` whole, made with `mode`, as `replaceWhole` writes it: a program that runs `to` meanwhile,
-/// or reads it, meets the old file or the new one.
+/// Copies the file at `from` over `to` whole, made with `mode`, with the same move-aside fallback as `replaceWhole`.
 public function copyWhole(from filepath.FilePath, to filepath.FilePath, mode FilePermission, sweep BesideSweep) throws CopyError
 	let bytes = try File.readBinary(from) otherwise (e) 'unread'
 		throw CopyError.unread(e)
@@ -52,8 +51,13 @@ end 'copyWhole'
 /// Writes `bytes`, made with `mode`, to a file of its own at `path`, which no reader knows yet; a refused write deletes what it
 /// made.
 public function writeNewFile(path filepath.FilePath, bytes ByteArray, mode FilePermission) throws ReplaceError
-	try File.writeBinary(path.clone(), content: bytes, mode: mode) otherwise (e) 'unwritten'
-		try File.delete(path) otherwise ignore
+	let writer = try file.FileWriter.openNew(path, mode: mode) otherwise (e) 'unopened'
+		throw ReplaceError.unwritten(e)
+	end 'unopened'
+	try writer.writeAll(bytes) otherwise (e) 'unwritten'
+		try File.delete(path) otherwise (cleanup) 'kept'
+			if cleanup != FileAccessError.notFound then throw ReplaceError.unwritten(FileWriteError.partialFileLeft)
+		end 'kept'
 		throw ReplaceError.unwritten(e)
 	end 'unwritten'
 end 'writeNewFile'
