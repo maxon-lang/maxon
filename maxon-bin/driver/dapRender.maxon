@@ -114,16 +114,23 @@ function consoleBody(message String) returns String
 end 'consoleBody'
 
 // stoppedBody is a stop as the client is told it: its reason, the thread, a fault's text, and the editor's breakpoints it hit.
-function stoppedBody(reason String, threadId Count, fault String, hits project.CountList) returns String
+function stoppedBody(reason String, threadId Count, fault String, fired debugger.FiredHolds) returns String
 	var out = "\{\"reason\":{Json.quote(reason)},\"threadId\":{threadId},\"allThreadsStopped\":true"
-	if fault != "" then out = "{out},\"description\":{Json.quote("Paused on a fault: {fault}")},\"text\":{Json.quote(fault)}"
-	if hits.count() > 0 'hits'
-		var ids = StringArray.create(0)
-		for id in hits 'ids'
-			ids.push("{id}")
-		end 'ids'
-		out = "{out},\"hitBreakpointIds\":[{ids.joined(separator: ",")}]"
+	var ids = StringArray.create(0)
+	var unreadable = false
+	for hit in fired 'hits'
+		if hit.unreadable then unreadable = true
+		match hit.owner 'owner'
+			editor(id) then ids.push("{id}")
+			console then continue 'hits'
+		end 'owner'
 	end 'hits'
+	if fault != "" 'fault'
+		out = "{out},\"description\":{Json.quote("Paused on a fault: {fault}")},\"text\":{Json.quote(fault)}"
+	end 'fault' else if unreadable 'unreadable'
+		out = "{out},\"description\":{Json.quote(debugger.conditionUnreadableText)}"
+	end 'unreadable'
+	if not ids.isEmpty() then out = "{out},\"hitBreakpointIds\":[{ids.joined(separator: ",")}]"
 	return "{out}\}"
 end 'stoppedBody'
 

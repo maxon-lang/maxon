@@ -1,0 +1,98 @@
+let NotLiveAtEntry = "tally == 1"
+
+let SharedFunction = "export::hit"
+
+let HitIdsKey = "hitBreakpointIds"
+
+function verifiedId(reply JsonDoc) returns DapNumber throws DapClientError
+	if not dapBreakpointVerified(reply, index: 0) then throw DapClientError.failed("unverified breakpoint: {dapDescribed(reply)}")
+	return try reply.getInt(dapBreakpointNode(reply, index: 0), key: IdKey) otherwise throw DapClientError.failed("missing breakpoint id: {dapDescribed(reply)}")
+end 'verifiedId'
+
+type SharedHitSession implements DapSession
+	let executable as FilePath
+	let lineRequest as String
+	let functionRequest as String
+	let hitLine as bool
+	let hitFunction as bool
+	let unreadable as bool
+
+	static function create(staged FilePath, lineCondition String, functionCondition String, hitLine bool, hitFunction bool) returns SharedHitSession
+		let source = staged.join(harness.StagedProgramFileName)
+		let line = declarationLine(staged, needle: "\tlet flag =")
+		let lineRequest = dapSetConditionalBreakpointArguments(source, line: line, condition: lineCondition)
+		let functionRequest = "\{\"breakpoints\":[\{\"name\":{Json.quote(SharedFunction)},\"condition\":{Json.quote(functionCondition)}\}]\}"
+		return Self{executable: harness.buildStagedSource(source, staged: staged), lineRequest: lineRequest, functionRequest: functionRequest, hitLine: hitLine, hitFunction: hitFunction, unreadable: lineCondition == NotLiveAtEntry}
+	end 'create'
+
+	function drive(mutates self, mutates client DapClient) throws DapClientError
+		_ = try client.request(InitializeCommand, argumentsJson: dapInitializeArguments())
+		_ = try client.request(LaunchCommand, argumentsJson: dapLaunchArguments(self.executable))
+		_ = try client.awaitEvent(InitializedEvent)
+		let lineId = try verifiedId(try client.request(SetBreakpointsCommand, argumentsJson: self.lineRequest))
+		let functionId = try verifiedId(try client.request(SetFunctionBreakpointsCommand, argumentsJson: self.functionRequest))
+		if lineId == functionId then throw DapClientError.failed("the two breakpoints share id {lineId}")
+		_ = try client.request(ConfigurationDoneCommand)
+		let event = try client.awaitMessageMatching(function(doc) gives dapIsEvent(doc, kind: StoppedEvent) or dapIsEvent(doc, kind: ExitedEvent), wanted: "a stop or exit")
+		try self.checkEvent(event, lineId: lineId, functionId: functionId)
+		if self.hitFunction and not self.hitLine 'clearFunction'
+			let cleared = try client.request(SetFunctionBreakpointsCommand, argumentsJson: "\{\"breakpoints\":[]\}")
+			if not dapSuccess(cleared) then throw DapClientError.failed("could not clear function breakpoints: {dapDescribed(cleared)}")
+			let resumed = try client.request(ContinueCommand, argumentsJson: dapThreadArguments(dapBodyNumber(event, key: ThreadIdKey)))
+			if not dapSuccess(resumed) then throw DapClientError.failed("could not continue: {dapDescribed(resumed)}")
+			let stopped = try client.awaitEvent(StoppedEvent)
+			try self.checkEvent(stopped, lineId: lineId, functionId: functionId, afterClear: true)
+			let thread = dapBodyNumber(stopped, key: ThreadIdKey)
+			let frame = dapFrameIdAt(try client.request(StackTraceCommand, argumentsJson: dapThreadArguments(thread)), frame: 0)
+			let value = try client.request(EvaluateCommand, argumentsJson: dapEvaluateArguments(LoopLocalName, context: HoverContext, frameId: frame))
+			if dapBodyString(value, key: "result") != "2" then throw DapClientError.failed("the line lost its condition: {dapDescribed(value)}")
+		end 'clearFunction'
+		_ = try client.request(DisconnectCommand)
+	end 'drive'
+
+	function checkEvent(event JsonDoc, lineId DapNumber, functionId DapNumber, afterClear bool = false) throws DapClientError
+		if not self.hitLine and not self.hitFunction 'run'
+			if not dapIsEvent(event, kind: ExitedEvent) then throw DapClientError.failed("neither condition held: {dapDescribed(event)}")
+			if dapBodyNumber(event, key: "exitCode") != 0 then throw DapClientError.failed("unexpected exit: {dapDescribed(event)}")
+			return
+		end 'run'
+		if not dapIsEvent(event, kind: StoppedEvent) or dapBodyString(event, key: StopReasonKey) != BreakpointReason then throw DapClientError.failed("expected a breakpoint: {dapDescribed(event)}")
+		let description = try event.getString(dapBody(event), key: "description") otherwise ""
+		let wanted = "the breakpoint's condition could not be read here, so it stopped" if self.unreadable else ""
+		if description != wanted then throw DapClientError.failed("expected description '{wanted}', got {dapDescribed(event)}")
+		let lineExpected = self.hitLine or afterClear
+		let functionExpected = self.hitFunction and not afterClear
+		let expectedCount = 2 if lineExpected and functionExpected else 1
+		var hits = DapNumberArray.create(0)
+		for id in dapListNodes(event, key: HitIdsKey) 'ids'
+			let number = event.get(id)
+			if number.kind != JsonKind.jsonNumber then throw DapClientError.failed("non-numeric id: {dapDescribed(event)}")
+			hits.push(trunc(number.numberValue) as DapNumber)
+		end 'ids'
+		if hits.count() != expectedCount or hits.contains(lineId) != lineExpected or hits.contains(functionId) != functionExpected then throw DapClientError.failed("expected line id {lineId} present={lineExpected}, function id {functionId} present={functionExpected}, got {dapDescribed(event)}")
+	end 'checkEvent'
+end 'SharedHitSession'
+
+function checkSharedHit(label String, lineCondition String, functionCondition String, hitLine bool, hitFunction bool) throws TestFailure
+	if not (try harness.sessionsRun()) then return
+	let staged = harness.stagedFixtureTree(FixturesDirName, caseLabel: label, fixture: ConditionFixtureName)
+	var session = SharedHitSession.create(staged, lineCondition: lineCondition, functionCondition: functionCondition, hitLine: hitLine, hitFunction: hitFunction)
+	try dapRunSession(session, completing: label)
+	harness.discardStagedDir(staged)
+end 'checkSharedHit'
+
+test 'only the function breakpoint fires when the line condition fails at its entry'
+	try checkSharedHit("function-only", lineCondition: "i == 2", functionCondition: "", hitLine: false, hitFunction: true)
+end 'only the function breakpoint fires when the line condition fails at its entry'
+
+test 'both ids are reported when both conditions hold at function entry'
+	try checkSharedHit("both-hold", lineCondition: "i == 0", functionCondition: "i <= 1", hitLine: true, hitFunction: true)
+end 'both ids are reported when both conditions hold at function entry'
+
+test 'two false conditions at the same entry let the program exit'
+	try checkSharedHit("neither-holds", lineCondition: "i == 40", functionCondition: "i == 41", hitLine: false, hitFunction: false)
+end 'two false conditions at the same entry let the program exit'
+
+test 'a breakpoint with an unreadable condition stops and says why'
+	try checkSharedHit("unreadable", lineCondition: NotLiveAtEntry, functionCondition: "", hitLine: true, hitFunction: true)
+end 'a breakpoint with an unreadable condition stops and says why'

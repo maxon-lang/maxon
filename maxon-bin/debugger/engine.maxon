@@ -21,11 +21,23 @@ enum TrapPurpose
 	stepResume
 end 'TrapPurpose'
 
-// BreakOwner is who sets a breakpoint: the console's `break` (batch, the conversation and MCP), or an editor, through DAP. Each
-// keeps its own breakpoint at an offset they share, under its own condition, so an edit of one never changes the other.
-export enum BreakOwner
+// Each DAP id owns a separate hold even where several targets and the console share one trap.
+export union BreakOwner
 	console
-	editor
+	editor(id Count)
+
+	function same(other Self) returns bool
+		return match self 'owner'
+			console gives match other 'peer'
+				console gives true
+				editor gives false
+			end 'peer'
+			editor(id) gives match other 'peer'
+				console gives false
+				editor(peer) gives id == peer
+			end 'peer'
+		end 'owner'
+	end 'same'
 end 'BreakOwner'
 
 // BreakHold is an owner's breakpoint on a trap, under its condition, none for none, and the inlined frames beginning there that a
@@ -36,7 +48,7 @@ type BreakHold
 	var hidden as Count
 
 	static function make(owner BreakOwner, consumes condition Option with ArmedCondition, hidden Count) returns BreakHold
-		return BreakHold{owner: owner, condition: condition, hidden: hidden}
+		return BreakHold{owner: owner.clone(), condition: condition, hidden: hidden}
 	end 'make'
 end 'BreakHold'
 
@@ -47,8 +59,8 @@ export type FiredHold
 	export var unreadable as bool
 	export var hidden as Count
 
-	export static function make(owner BreakOwner, unreadable bool, hidden Count) returns FiredHold
-		return FiredHold{owner: owner, unreadable: unreadable, hidden: hidden}
+	static function make(owner BreakOwner, unreadable bool, hidden Count) returns FiredHold
+		return FiredHold{owner: owner.clone(), unreadable: unreadable, hidden: hidden}
 	end 'make'
 end 'FiredHold'
 
@@ -95,7 +107,7 @@ type Trap
 	// holdOf is the index of an owner's breakpoint on the trap, or none.
 	function holdOf(owner BreakOwner) returns Option with Count
 		for i in 0 upto holds.count() 'holds'
-			if holds.get(i).owner == owner then return Option.some(i)
+			if holds.get(i).owner.same(owner) then return Option.some(i)
 		end 'holds'
 		return Option.none
 	end 'holdOf'
@@ -542,11 +554,6 @@ type DebugEngine uses H implements CodeSource where H implements DebugHost
 		return stopping
 	end 'firedAt'
 
-	// breakpointStops is whether a stop is at a trap any breakpoint on which stops there.
-	function breakpointStops(outcome Outcome) returns bool
-		return self.firedAt(self.trapOf(outcome), t: outcomeThread(outcome)).count() > 0
-	end 'breakpointStops'
-
 	function sidecar() returns borrowed mxdbg.MxdbgReader
 		return reader
 	end 'sidecar'
@@ -834,7 +841,8 @@ type DebugEngine uses H implements CodeSource where H implements DebugHost
 	// settles a pause where the program stands, and a walk's at its own thread's place.
 	function turned(mutates self, consumes motion Motion, pausing bool, outcome Outcome) returns Turn
 		var m = motion
-		if inFlight.isSome() 'step'
+		let stepping = inFlight.isSome()
+		if stepping 'step'
 			if pausing and kindOf(outcome) == OutcomeKind.brokeIn 'paused'
 				self.abandonStep()
 				let paused = match m 'motion'
@@ -853,21 +861,28 @@ type DebugEngine uses H implements CodeSource where H implements DebugHost
 				diverted(resume) then return self.oweStep(m, resume: resume, outcome: outcome)
 				unresumable then return Turn.settled(m, outcome: outcome.clone())
 			end 'landing'
-			return match consumes m 'motion'
-				run(to) gives self.runStepped(to, pausing: pausing, outcome: outcome)
-				walk(w) gives self.walkStepped(w, pausing: pausing, outcome: outcome)
-				expose gives panic("debugger: a step into a hidden inlined frame met an event of the program, which it never runs")
-			end 'motion'
 		end 'step'
 		// The step is owed by the frame at the resume trap's stack pointer, whichever system thread brings it there: the
 		// handler of the runtime's preemption parks the green thread, and any of the program's threads may run it again.
 		// The motion's thread follows it, as a walk's does at the return of a call it runs over.
-		if self.isReturnOf(outcome, back: owed) 'resume'
+		if not stepping and self.isReturnOf(outcome, back: owed) 'resume'
 			self.dropOwed()
 			thread = outcomeThread(outcome)
 			self.beginStep(thread)
 			return Turn.goOn(m)
 		end 'resume'
+		// A held-back thread will take the trap again. The return of a diverted step resumes the same instruction.
+		if outcomeStoppedFor(outcome, why: StopReason.breakpoint) 'breakpoints'
+			fired = self.firedAt(self.trapOf(outcome), t: outcomeThread(outcome))
+			if not fired.isEmpty() then return Turn.settled(m, outcome: outcome.clone())
+		end 'breakpoints'
+		if stepping 'landed'
+			return match consumes m 'motion'
+				run(to) gives self.runStepped(to, pausing: pausing, outcome: outcome)
+				walk(w) gives self.walkStepped(w, pausing: pausing, outcome: outcome)
+				expose gives panic("debugger: a step into a hidden inlined frame met an event of the program, which it never runs")
+			end 'motion'
+		end 'landed'
 		return match consumes m 'motion'
 			run(to) gives self.runOn(to, pausing: pausing, outcome: outcome)
 			walk(w) gives self.walkOver(w, pausing: pausing, outcome: outcome)
@@ -953,7 +968,7 @@ type DebugEngine uses H implements CodeSource where H implements DebugHost
 	// the return point reached by another frame than the one that returns there, where `until` runs to no place.
 	function isPassedTrap(outcome Outcome, back Option with ReturnPoint) returns bool
 		let held = self.trapOf(outcome)
-		if not held.isSome() or self.trapServes(held.unwrap(), purpose: TrapPurpose.runTarget) or self.breakpointStops(outcome) then return false
+		if not held.isSome() or self.trapServes(held.unwrap(), purpose: TrapPurpose.runTarget) then return false
 		return not self.isReturnOf(outcome, back: back)
 	end 'isPassedTrap'
 
@@ -966,10 +981,10 @@ type DebugEngine uses H implements CodeSource where H implements DebugHost
 		end 'back'
 	end 'isReturnOf'
 
-	// isAtRunTarget is whether an outcome is a stop at a trap that a place `until` runs to holds and no breakpoint stops at.
+	// isAtRunTarget is whether an outcome is at a trap held by `until`.
 	function isAtRunTarget(outcome Outcome) returns bool
 		let held = self.trapOf(outcome)
-		return held.isSome() and self.trapServes(held.unwrap(), purpose: TrapPurpose.runTarget) and not self.breakpointStops(outcome)
+		return held.isSome() and self.trapServes(held.unwrap(), purpose: TrapPurpose.runTarget)
 	end 'isAtRunTarget'
 
 	// trapOf is the index of the trap a stop is at, none for a stop at no trap of the engine's.
@@ -1036,7 +1051,7 @@ type DebugEngine uses H implements CodeSource where H implements DebugHost
 		reason = Option.some(why)
 		faultClass = fault.clone()
 		passFault = why == StopReason.fault
-		fired = self.firedAt(self.trapAt(minus(self.programCounter(st), by: frameWalk.textBase)), t: st) if why == StopReason.breakpoint else FiredHolds.create(0)
+		if why != StopReason.breakpoint then fired = FiredHolds.create(0)
 		hidden = 0
 		if why == StopReason.step then hidden = landed
 		if fired.count() > 0 'fired'

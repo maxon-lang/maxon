@@ -157,27 +157,13 @@ union VariableRef
 	node(tree Count, node Count)
 end 'VariableRef'
 
-// EditorTarget is one of the editor's breakpoints: the target armed, its condition, its id, and the offsets it was armed at.
 type EditorTarget
 	var target as String
-	var condition as Option with debugger.BreakCondition
 	var id as Count
-	var offsets as project.CountList
 
-	static function make(consumes target String, consumes condition Option with debugger.BreakCondition) returns EditorTarget
-		return EditorTarget{target: target, condition: condition, id: 0, offsets: project.CountList.create(0)}
+	static function make(consumes target String, id Count) returns EditorTarget
+		return EditorTarget{target: target, id: id}
 	end 'make'
-
-	function arm() returns debugger.DebugCommand
-		return debugger.DebugCommand.breakAt(target.clone(), condition: condition.clone(), owner: debugger.BreakOwner.editor)
-	end 'arm'
-
-	function sharesAny(lifted project.CountList) returns bool
-		for o in offsets 'offsets'
-			if lifted.contains(o) then return true
-		end 'offsets'
-		return false
-	end 'sharesAny'
 end 'EditorTarget'
 
 typealias EditorTargets = Array with EditorTarget
@@ -190,22 +176,6 @@ type EditorSource
 	static function make(consumes key String) returns EditorSource
 		return EditorSource{key: key, targets: EditorTargets.create(0)}
 	end 'make'
-
-	// rearmInto asks to arm again each breakpoint whose offsets a clear lifted, recording where it is kept.
-	function rearmInto(mutates asks Array with debugger.SessionAsk, mutates rearmed Array with Rearmed, lifted project.CountList, source Count)
-		for k in 0 upto targets.count() 'targets'
-			if targets.get(k).sharesAny(lifted) 'shared'
-				asks.push(debugger.SessionAsk.perform(targets.get(k).arm()))
-				rearmed.push(Rearmed.make(source, target: k))
-			end 'shared'
-		end 'targets'
-	end 'rearmInto'
-
-	// keepOffsets records where a rearmed breakpoint now traps.
-	function keepOffsets(mutates self, target Count, consumes offsets project.CountList)
-		if target >= targets.count() then panic("dap: a rearmed breakpoint vanished")
-		targets.get(target).offsets = offsets
-	end 'keepOffsets'
 end 'EditorSource'
 
 // Asked is a breakpoint the client asked for: one to arm, or why it was refused before any ask.
@@ -219,14 +189,6 @@ union Asked
 			refused gives false
 		end 'asked'
 	end 'arms'
-
-	// askInto asks the session to arm the breakpoint; a refused one asks nothing.
-	function askInto(mutates asks Array with debugger.SessionAsk)
-		match self 'asked'
-			arm(target) then asks.push(debugger.SessionAsk.perform(target.arm()))
-			refused then return
-		end 'asked'
-	end 'askInto'
 end 'Asked'
 
 typealias HeldRequest = Option with DapRequest
@@ -237,26 +199,14 @@ typealias ArgumentsAt = Option with JsonNodeId
 
 typealias DebuggerLine = Option with Count
 
-// Rearmed is an editor breakpoint of another key armed again where a clear lifted its trap.
-type Rearmed
-	var source as Count
-	var target as Count
-
-	static function make(source Count, target Count) returns Rearmed
-		return Rearmed{source: source, target: target}
-	end 'make'
-end 'Rearmed'
-
-// BreakPlan is how a setBreakpoints request's asks map to its replies: the clears of the key's previous breakpoints, the
-// rearmed breakpoints of other keys, then the asked ones in order.
+// The clears of the key's previous breakpoints precede the replies to its new ones.
 type BreakPlan
 	var key as String
 	var cleared as Count
-	var rearmed as Array with Rearmed
 	var asked as Array with Asked
 
 	static function make(consumes key String) returns BreakPlan
-		return BreakPlan{key: key, cleared: 0, rearmed: Array.create(0), asked: Array.create(0)}
+		return BreakPlan{key: key, cleared: 0, asked: Array.create(0)}
 	end 'make'
 end 'BreakPlan'
 
@@ -457,7 +407,7 @@ type DapServer implements debugger.SessionClient
 	function configured(mutates self, consumes request DapRequest)
 		if launch.clone().unwrap().stopOnEntry 'entry'
 			self.respond(request, body: "\{\}")
-			self.event("stopped", body: stoppedBody(entryReason, threadId: mainThreadId, fault: "", hits: project.CountList.create(0)))
+			self.event("stopped", body: stoppedBody(entryReason, threadId: mainThreadId, fault: "", fired: debugger.FiredHolds.create(0)))
 			return
 		end 'entry'
 		self.ask(request, ask: debugger.SessionAsk.perform(debugger.DebugCommand.run))
@@ -573,8 +523,7 @@ type DapServer implements debugger.SessionClient
 		self.respond(request, body: body)
 	end 'completions'
 
-	// setBreakpoints replaces the editor's breakpoints of one source, or its function breakpoints: the previous ones are cleared,
-	// any other key's breakpoint whose trap a clear lifted is armed again, then the asked ones are armed.
+	// A source and a function can share a trap. Each clear belongs to a single breakpoint id.
 	function setBreakpoints(mutates self, consumes request DapRequest)
 		let functions = request.command == DapOperation.setFunctionBreakpoints.rawValue
 		var key = functionBreakpointsKey
@@ -589,21 +538,15 @@ type DapServer implements debugger.SessionClient
 		end 'source'
 		var plan = BreakPlan.make(key.clone())
 		let at = self.editorSource(key)
-		var lifted = project.CountList.create(0)
 		for t in (try editor.get(at) otherwise panic("dap: an editor source vanished")).targets 'previous'
-			asks.push(debugger.SessionAsk.perform(debugger.DebugCommand.clearAt(t.target.clone(), owner: debugger.BreakOwner.editor)))
-			lifted.append(t.offsets.clone())
+			asks.push(debugger.SessionAsk.perform(debugger.DebugCommand.clearAt(t.target.clone(), owner: debugger.BreakOwner.editor(t.id))))
 			plan.cleared = try plan.cleared + 1 otherwise panic("dap: too many breakpoints")
 		end 'previous'
-		for s in 0 upto editor.count() 'sources'
-			if s != at then editor.get(s).rearmInto(asks, rearmed: plan.rearmed, lifted: lifted, source: s)
-		end 'sources'
 		let list = request.node("breakpoints")
 		let count = (try request.doc.arrayLength(list.clone().unwrap()) otherwise 0) if list.isSome() else 0
 		for i in 0 upto count 'asked'
 			let node = try request.doc.arrayAt(list.clone().unwrap(), index: i) otherwise panic("dap: a breakpoint vanished")
 			let asked = self.askedBreakpoint(request.doc, node: node, path: key, functions: functions)
-			asked.askInto(asks)
 			plan.asked.push(asked)
 		end 'asked'
 		if asks.count() == 0 'unasked'
@@ -623,7 +566,7 @@ type DapServer implements debugger.SessionClient
 
 	// askedBreakpoint is a breakpoint of the request as the editor arms it: a source's line in the debugger's numbering, or a
 	// function's name, with its condition.
-	function askedBreakpoint(doc JsonDoc, node JsonNodeId, path String, functions bool) returns Asked
+	function askedBreakpoint(mutates self, doc JsonDoc, node JsonNodeId, path String, functions bool) returns Asked
 		var condition as Option with debugger.BreakCondition
 		condition = Option.none
 		if doc.hasChild(node, key: "condition") 'condition'
@@ -633,15 +576,19 @@ type DapServer implements debugger.SessionClient
 				if not condition.isSome() then return Asked.refused("the condition `{spelled}` is not `<path> <operator> <literal>`")
 			end 'given'
 		end 'condition'
+		var name as String
 		if functions 'function'
-			let name = try doc.getString(node, key: "name") otherwise ""
+			name = try doc.getString(node, key: "name") otherwise ""
 			if name == "" then return Asked.refused("a function breakpoint needs `name`")
-			return Asked.arm(EditorTarget.make(name, condition: condition))
-		end 'function'
-		let asked = try doc.getInt(node, key: "line") otherwise -1
-		let line = (numbering.lineIn(asked as Count) if asked >= 0 else DebuggerLine.none)
-		if not line.isSome() then return Asked.refused("line {asked} is before the first line of the source")
-		return Asked.arm(EditorTarget.make("{path}:{line.unwrap()}", condition: condition))
+		end 'function' else 'source'
+			let asked = try doc.getInt(node, key: "line") otherwise -1
+			let line = (numbering.lineIn(asked as Count) if asked >= 0 else DebuggerLine.none)
+			if not line.isSome() then return Asked.refused("line {asked} is before the first line of the source")
+			name = "{path}:{line.unwrap()}"
+		end 'source'
+		nextBreakpointId = try nextBreakpointId + 1 otherwise panic("dap: too many breakpoints")
+		asks.push(debugger.SessionAsk.perform(debugger.DebugCommand.breakAt(name.clone(), condition: condition, owner: debugger.BreakOwner.editor(nextBreakpointId))))
+		return Asked.arm(EditorTarget.make(name, id: nextBreakpointId))
 	end 'askedBreakpoint'
 
 	// editorSource is the index of the editor's breakpoints of a key, made empty where it has none yet.
@@ -744,11 +691,6 @@ type DapServer implements debugger.SessionClient
 	function answerBreakpoints(mutates self, request DapRequest, sorted Collected, sources debugger.SourceFiles)
 		var plan = exchange(breakPlan, value: HeldPlan.none).unwrap()
 		var at = plan.cleared
-		for r in plan.rearmed 'rearmed'
-			if r.source >= editor.count() then panic("dap: a rearmed source vanished")
-			editor.get(r.source).keepOffsets(r.target, offsets: sorted.answerAt(at).offsets.clone())
-			at = try at + 1 otherwise panic("dap: too many breakpoints")
-		end 'rearmed'
 		let source = self.editorSource(plan.key)
 		if source >= editor.count() then panic("dap: an editor source vanished")
 		editor.get(source).targets = EditorTargets.create(0)
@@ -771,13 +713,9 @@ type DapServer implements debugger.SessionClient
 
 	function keptBreakpoint(mutates self, target EditorTarget, answer debugger.BreakAnswer, source Count, sources debugger.SourceFiles) returns String
 		if answer.action != debugger.setAction then return breakpointObject(answer, id: Option.none, numbering: numbering, sources: sources)
-		nextBreakpointId = try nextBreakpointId + 1 otherwise panic("dap: too many breakpoints")
-		var kept = target.clone()
-		kept.id = nextBreakpointId
-		kept.offsets = answer.offsets.clone()
 		if source >= editor.count() then panic("dap: an editor source vanished")
-		editor.get(source).targets.push(kept)
-		return breakpointObject(answer, id: Option.some(nextBreakpointId), numbering: numbering, sources: sources)
+		editor.get(source).targets.push(target.clone())
+		return breakpointObject(answer, id: Option.some(target.id), numbering: numbering, sources: sources)
 	end 'keptBreakpoint'
 
 	// variable is a node of a tree as a variable, its children given a reference.
@@ -832,24 +770,9 @@ type DapServer implements debugger.SessionClient
 
 	function stoppedAt(mutates self, stop debugger.StopReport)
 		stoppedGreen = stop.green.clone()
-		var hits = project.CountList.create(0)
-		for fired in stop.fired 'fired'
-			if fired.owner == debugger.BreakOwner.editor then hits = self.hitsAt(stop.offset)
-		end 'fired'
 		let fault = stop.fault.clone() if stop.reason == debugger.StopReason.fault else ""
-		self.event("stopped", body: stoppedBody(stopReasonName(stop.reason), threadId: dapThreadId(stoppedGreen), fault: fault, hits: hits))
+		self.event("stopped", body: stoppedBody(stopReasonName(stop.reason), threadId: dapThreadId(stoppedGreen), fault: fault, fired: stop.fired))
 	end 'stoppedAt'
-
-	// hitsAt are the ids of the editor's breakpoints armed at an offset.
-	function hitsAt(offset Count) returns project.CountList
-		var hits = project.CountList.create(0)
-		for s in editor 'sources'
-			for t in s.targets 'targets'
-				if t.offsets.contains(offset) then hits.push(t.id)
-			end 'targets'
-		end 'sources'
-		return hits
-	end 'hitsAt'
 
 	// ended tells the client the program ended, with its test verdict where a test was launched, its code where it ended by
 	// itself, and that the session is over.

@@ -218,17 +218,24 @@ function answered(mutates session DebugSession with CodeHost, command DebugComma
 	end 'reply'
 end 'answered'
 
+function ownerName(owner BreakOwner) returns String
+	return match owner 'owner'
+		console gives "console"
+		editor(id) gives "editor{id}"
+	end 'owner'
+end 'ownerName'
+
 // expectBreak has an owner break at main's start, under a condition where one is written, and holds it to its answer.
 function expectBreak(mutates session DebugSession with CodeHost, owner BreakOwner, condition String, wanted String)
 	var parsed = Option.none as Option with BreakCondition
 	if condition != "" then parsed = parseCondition(condition)
-	let action = answered(session, command: DebugCommand.breakAt(mainStart.clone(), condition: parsed, owner: owner))
-	if action != wanted then panic("the {owner.name}'s break at main's start if '{condition}' answered '{action}', not '{wanted}'")
+	let action = answered(session, command: DebugCommand.breakAt(mainStart.clone(), condition: parsed, owner: owner.clone()))
+	if action != wanted then panic("the {ownerName(owner)}'s break at main's start if '{condition}' answered '{action}', not '{wanted}'")
 end 'expectBreak'
 
 function expectCleared(mutates session DebugSession with CodeHost, owner BreakOwner)
-	let action = answered(session, command: DebugCommand.clearAt(mainStart.clone(), owner: owner))
-	if action != "cleared" then panic("the {owner.name}'s clear at main's start answered '{action}'")
+	let action = answered(session, command: DebugCommand.clearAt(mainStart.clone(), owner: owner.clone()))
+	if action != "cleared" then panic("the {ownerName(owner)}'s clear at main's start answered '{action}'")
 end 'expectCleared'
 
 function trapWritten(session DebugSession with CodeHost) returns bool
@@ -246,7 +253,7 @@ end 'standingText'
 
 function expectStanding(session DebugSession with CodeHost, owner BreakOwner, wanted String)
 	let standing = standingText(session, owner: owner)
-	if standing != wanted then panic("the {owner.name}'s breakpoint is {standing}, not {wanted}")
+	if standing != wanted then panic("the {ownerName(owner)}'s breakpoint is {standing}, not {wanted}")
 end 'expectStanding'
 
 // firedText is the breakpoints a thread at main's start stops for, each its owner's name, with `?` after one whose condition
@@ -254,7 +261,8 @@ end 'expectStanding'
 function firedText(session DebugSession with CodeHost) returns String
 	var names = StringArray.create(0)
 	for hold in session.engine.firedAt(session.engine.trapAt(0), t: 1) 'fired'
-		names.push("{hold.owner.name}?" if hold.unreadable else hold.owner.name.clone())
+		let name = ownerName(hold.owner)
+		names.push("{name}?" if hold.unreadable else name)
 	end 'fired'
 	return names.joined(separator: ",")
 end 'firedText'
@@ -264,15 +272,30 @@ function expectFired(session DebugSession with CodeHost, wanted String)
 	if fired != wanted then panic("a stop at main's start fires '{fired}', not '{wanted}'")
 end 'expectFired'
 
-test 'a console and an editor breakpoint share one trap, and each owner clears its own'
+function consoleBreakSession(condition String) returns DebugSession with CodeHost
 	var session = breakpointSession()
-	expectBreak(session, owner: BreakOwner.console, condition: "", wanted: "set")
-	expectBreak(session, owner: BreakOwner.editor, condition: "", wanted: "set")
+	expectBreak(session, owner: BreakOwner.console, condition: condition, wanted: "set")
+	return session
+end 'consoleBreakSession'
+
+function expectSharedConditions(session DebugSession with CodeHost, editor String)
+	expectStanding(session, owner: BreakOwner.console, wanted: "if limit == 8")
+	expectStanding(session, owner: BreakOwner.editor(1), wanted: editor)
+end 'expectSharedConditions'
+
+function sharedBreakSession(console String, editor String) returns DebugSession with CodeHost
+	var session = consoleBreakSession(console)
+	expectBreak(session, owner: BreakOwner.editor(1), condition: editor, wanted: "set")
+	return session
+end 'sharedBreakSession'
+
+test 'a console and an editor breakpoint share one trap, and each owner clears its own'
+	var session = sharedBreakSession("", editor: "")
 	if not trapWritten(session) then panic("main's start holds no trap")
-	expectFired(session, wanted: "console,editor")
-	expectCleared(session, owner: BreakOwner.editor)
+	expectFired(session, wanted: "console,editor1")
+	expectCleared(session, owner: BreakOwner.editor(1))
 	expectStanding(session, owner: BreakOwner.console, wanted: "unconditional")
-	expectStanding(session, owner: BreakOwner.editor, wanted: "absent")
+	expectStanding(session, owner: BreakOwner.editor(1), wanted: "absent")
 	if not trapWritten(session) then panic("an editor's clear lifted the console's trap")
 	expectFired(session, wanted: "console")
 	expectCleared(session, owner: BreakOwner.console)
@@ -280,28 +303,22 @@ test 'a console and an editor breakpoint share one trap, and each owner clears i
 end 'a console and an editor breakpoint share one trap, and each owner clears its own'
 
 test 'each owner keeps its own condition, and a trap stops where any breakpoint on it stops'
-	var session = breakpointSession()
-	expectBreak(session, owner: BreakOwner.console, condition: "limit == 8", wanted: "set")
-	expectBreak(session, owner: BreakOwner.editor, condition: "limit == 7", wanted: "set")
-	expectStanding(session, owner: BreakOwner.console, wanted: "if limit == 8")
-	expectStanding(session, owner: BreakOwner.editor, wanted: "if limit == 7")
-	expectFired(session, wanted: "editor")
-	expectBreak(session, owner: BreakOwner.editor, condition: "", wanted: "set")
-	expectStanding(session, owner: BreakOwner.console, wanted: "if limit == 8")
-	expectStanding(session, owner: BreakOwner.editor, wanted: "unconditional")
-	expectCleared(session, owner: BreakOwner.editor)
+	var session = sharedBreakSession("limit == 8", editor: "limit == 7")
+	expectSharedConditions(session, editor: "if limit == 7")
+	expectFired(session, wanted: "editor1")
+	expectBreak(session, owner: BreakOwner.editor(1), condition: "", wanted: "set")
+	expectSharedConditions(session, editor: "unconditional")
+	expectCleared(session, owner: BreakOwner.editor(1))
 	expectFired(session, wanted: "")
 end 'each owner keeps its own condition, and a trap stops where any breakpoint on it stops'
 
 test 'within one owner a differing condition at an offset is refused, and across owners it is not'
-	var session = breakpointSession()
-	expectBreak(session, owner: BreakOwner.console, condition: "limit == 8", wanted: "set")
+	var session = consoleBreakSession("limit == 8")
 	expectBreak(session, owner: BreakOwner.console, condition: "limit == 7", wanted: "refused {sharedConditionReason}")
 	expectBreak(session, owner: BreakOwner.console, condition: "limit == 8", wanted: "set")
-	expectBreak(session, owner: BreakOwner.editor, condition: "limit == 7", wanted: "set")
-	expectBreak(session, owner: BreakOwner.editor, condition: "limit != 7", wanted: "refused {sharedConditionReason}")
-	expectStanding(session, owner: BreakOwner.console, wanted: "if limit == 8")
-	expectStanding(session, owner: BreakOwner.editor, wanted: "if limit == 7")
+	expectBreak(session, owner: BreakOwner.editor(1), condition: "limit == 7", wanted: "set")
+	expectBreak(session, owner: BreakOwner.editor(1), condition: "limit != 7", wanted: "refused {sharedConditionReason}")
+	expectSharedConditions(session, editor: "if limit == 7")
 	expectBreak(session, owner: BreakOwner.console, condition: "", wanted: "set")
 	expectBreak(session, owner: BreakOwner.console, condition: "limit == 8", wanted: "refused {sharedConditionReason}")
 end 'within one owner a differing condition at an offset is refused, and across owners it is not'
@@ -311,15 +328,19 @@ end 'within one owner a differing condition at an offset is refused, and across 
 function unreadableStop(mutates session DebugSession with CodeHost, owner BreakOwner, fired String) returns String
 	expectBreak(session, owner: owner, condition: "spilled == 1", wanted: "set")
 	expectFired(session, wanted: fired)
-	let stop = session.engine.settle(Outcome.stopped(1, reason: StopReason.breakpoint, fault: Option.none, address: 0), landed: 0)
+	let outcome = Outcome.stopped(1, reason: StopReason.breakpoint, fault: Option.none, address: 0)
+	let stop = match consumes session.engine.turned(Motion.run(RunTo.free()), pausing: false, outcome: outcome) 'turn'
+		settled(m, final) gives session.engine.settledBy(m, outcome: final)
+		goOn gives panic("an unreadable condition did not stop")
+	end 'turn'
 	return eventLine(stop, sources: session.engine.sources)
 end 'unreadableStop'
 
 test 'a stop names the breakpoints that fired, and batch says only of the console breakpoint that its condition could not be read'
 	var session = breakpointSession()
-	let editorOnly = unreadableStop(session, owner: BreakOwner.editor, fired: "editor?")
+	let editorOnly = unreadableStop(session, owner: BreakOwner.editor(1), fired: "editor1?")
 	if editorOnly.contains("\"condition\"") then panic("a stop for an editor's unreadable condition writes '{editorOnly}'")
-	let both = unreadableStop(session, owner: BreakOwner.console, fired: "editor?,console?")
+	let both = unreadableStop(session, owner: BreakOwner.console, fired: "editor1?,console?")
 	if not both.startsWith("\{\"event\":\"stop\",\"reason\":\"breakpoint\",\"condition\":\"unreadable\",") then panic("a stop for the console's unreadable condition writes '{both}'")
 	let named = session.engine.stopReport().fired.count()
 	if named != 2 then panic("the stop report names {named} breakpoints, not 2")
