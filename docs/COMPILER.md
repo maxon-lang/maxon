@@ -4403,7 +4403,7 @@ what a later pass such as reference counting or an optimization changes.
     which the loop reads only past its check, or one that a checked sum which passed on every path into the loop covers
     (`PassedSums.covers`, the rule common subexpression elimination unchecks such a sum by, so a bound whose check it took
     off in the module that inlines it still counts). Then no sum from 0 to `K` wraps and the words order as the values do;
-    otherwise the count is unknown. The count bounds the growth, at most `maxUnrolledInstrs` (384) operations a loop. What is copied is the loop's region: its blocks and the
+    otherwise the count is unknown. The count bounds the growth, at most `maxUnrolledInstrs` (384) operations a loop, not counting a `framecopy` or the `framearea` that names the box it reads: whether a loop is copied decides whether its values must fit the registers in a loop, which the copies of a binding do not move. What is copied is the loop's region: its blocks and the
     blocks outside it that only its failing instructions enter (a bounds check's failure block). A failure is the one way
     into its block, so each copy gets its own copy of them, whose operations count toward the growth, and what they go on
     to is shared. A value the code after the loop reads goes through a
@@ -4707,7 +4707,7 @@ what a later pass such as reference counting or an optimization changes.
 | floats | `fadd`, `fsub`, `fmul`, `fdiv`, `fcmp`, `fsqrt`, `fround`, `ffloor`, `fceil`, `itof` (`.u` for unsigned), `ftoi` (see "Floats" in SUBSET.md) |
 | calls | `call`, `runtime` (a runtime entry, with the `routine` it stores to call later), `alloc`, `when` (a service's message, see "Frozen values and the engine under services in the IR"), `async` (see "Coroutines: async and await" in SUBSET.md), `callvalue` (see "Function values in the IR") |
 | function values | `closure`, `funcvalue` (see "Function values in the IR") |
-| interface values | `box`, `framebox`, `callwitness`, `istype` (see "Interface values in the IR") |
+| interface values | `box`, `framebox`, `framecopy`, `callwitness`, `istype` (see "Interface values in the IR") |
 | ownership | `drop`, `dropslot`, `dropat`, `move`, `moveat`, `takeat`, `copy` (see "Drops") |
 | the runtime only | `loadraw.W`, `storeraw.W`, `globaladdr`, `import` (see "The runtime") |
 
@@ -4877,8 +4877,11 @@ holder that keeps the value copies the words. A literal and a `.clone()` are a f
 same words each time the frame reaches it) filled with `setfield`s, with no allocation. A local that owns its value keeps
 the words in a frame area of its own, which every store to it copies into (`Lowerer.emit` turns the store of a value into
 the copy, `storeLocal`), and the slot holds the area's address; a local that borrows (a binding of a part, a `let` of a lent
-result) holds the lender's address, but for a lent tuple that a call did not just give: its borrows are copied to an area of
-the local's own (`keepLentTuple`, `maxon-bin/ir/lenttuples.maxon`), as the area it lay in may be another variable's. The variable of
+result) holds the lender's address, but for a lent value whose words may be written again: an interface value's box is copied
+to a frame box of the local's own, and a lent tuple's borrows to an area of the local's own (`keepLent`,
+`maxon-bin/ir/lenttuples.maxon`). A tuple with no interface value among its elements that a call just gave is read where it
+lies, and so are an element that `get`, `first`, `last` or `for` lends out of an array or a view and a match's payload, which
+the checker holds while they are lent. The variable of
 a loop that lends its element to change holds the element's address (`bindsToChange`). A `let` parameter is the address of the caller's words, and a `mutates` or `sets` one
 the address of the caller's place, which holds the address of the words, so an assignment through it copies into them. A
 function whose result is held in place, and which does not lend it, takes the address of an area after its arguments,
@@ -5155,8 +5158,8 @@ is immutable, so a copy of it may reach another thread, as the argument of a mes
 
 ### Interface values in the IR
 
-An interface value is one word, the address of a box of two words: the address of a **table** and the value, a word as any
-value is (`maxon-bin/backend/abi.tsv`'s `iface*` rows). The table belongs to the concrete type, the interface and the module of the
+An interface value is one word, the address of a box of the address of a **table** and the value, a word as any value is
+or a String's two (`maxon-bin/backend/abi.tsv`'s `iface*` rows). The table belongs to the concrete type, the interface and the module of the
 conformance the value was boxed with, so its link name says all three (`table export::Square as shapes::Shape by
 export`), and it is static code in the image: an entry of a word for each of the routine that drops the value, the one
 that copies it (where the interface extends `Copyable`, and a trap where it does not, which the interpreter's copy of such
@@ -5186,23 +5189,26 @@ value in it. A frozen value only lent to a `let` parameter is boxed in the frame
 | Instruction | Does |
 |---|---|
 | `%r = box table, %v` | a new interface value of the table and `%v`, in a box on the heap, which owns the value: one that is consumed (a binding, a `consumes` parameter, a field, an element, a `return`) |
-| `%r = framebox table, %v in frame box n` | an interface value whose box is the function's frame box `n`, two words of its frame, which owns nothing: `%v` lent to what borrows it (a `let` parameter, a receiver), which its owner keeps, or a copy of a scalar |
+| `%r = framebox table, %v in frame box n` | an interface value whose box is the function's frame box `n`, words of its frame, which owns nothing: `%v` lent to what borrows it (a `let` parameter, a receiver), which its owner keeps, or a copy of a scalar |
+| `%r = framecopy %b in frame box n` | an interface value in the function's frame box `n` with the table and the value of the interface value `%b`; it owns nothing and lends what `%b` lends |
 | `%r = callwitness.lent n(%b, %x)` | calls the method in place `n` of the table of `%b` with the value it holds and the arguments; a receiver that is `let` or `mutates` is lent the value, as a record's is |
 | `%r = callwitness.moved n(%b, %x)` | the same for a receiver that is `consumes` or `destructs`: the value leaves the box, which is freed |
 | `%r = istype %b T` | 1 when `%b` holds a value of the type `T`: the entry that names its type gives the address of the word of data named for `T` (`type` and its link name), which every unit that names it defines and the link keeps once |
 
 A value only borrowed as an interface value is boxed in the caller's frame, so passing one to a `let` parameter allocates
-nothing: a borrow cannot outlive the call it is lent to (`E3900`, `E3925`), the frame outlives the call, and a callee that
-passes its parameter on to another borrow passes the same box. Each `framebox` has a frame box of its own, which the
-backend reserves below the function's registers (`IrFunction.frameBoxes`), and which a `framebox` reached again, in a loop,
-fills again.
+nothing, and a callee that passes its parameter on to another borrow passes the same box. Each `framebox` has a frame box of
+its own, which the backend reserves below the function's registers (`IrFunction.frameBoxes`), and which a `framebox` reached
+again, in a loop, fills again. A function may lend the box back (`returns borrowed`), so a local bound to a lent interface
+value copies the box's words to a frame box of its own (`framecopy`, `ir.keepLent`), and a local bound to a lent tuple each
+interface value among its elements. An element that `get`, `first`, `last` or `for` lends out of an array or a view, and a
+match's payload, are read where they lie.
 
 Dropping an interface value calls its table's drop entry with the value and frees the box, and copying it makes a box on
 the heap of the same table and the copy its copy entry makes, whichever box it copies: one routine for every interface
 type, since the table knows the type. A scalar is dropped by nothing and copied as it is. The interpreter keeps the box as
 a record of two words, the table as its index among the program's tables, and owns, lends, drops and copies it by shape,
-as it does any record. A frame box is a record its frame makes the first time it reaches the `framebox` and that ends
-with the frame: it is no heap allocation, so it is in no order of frees, and a use of it after its frame has returned is a
+as it does any record. A frame box is a record its frame makes the first time it reaches the `framebox` or `framecopy`
+that names it and that ends with the frame: it is no heap allocation, so it is in no order of frees, and a use of it after its frame has returned is a
 use after free.
 
 ### Drops

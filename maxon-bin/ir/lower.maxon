@@ -37,8 +37,10 @@ function begin(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, fn 
 	l.pending = PendingList.create(0)
 	l.writeBacks = WriteBackList.create(0)
 	l.slotWords = Array.create(0)
-	l.slotTuples = Array.create(0)
-	l.settledTuple = noReg
+	l.slotLent = Array.create(0)
+	l.settledLent = noReg
+	l.elementLend = noReg
+	l.elementSlots = table.IntMap.new()
 	l.slotAreas = Array.create(0)
 	l.slotScopes = Array.create(0)
 	l.keepScope = Option.none
@@ -138,11 +140,11 @@ function declareSlots(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 			try filled.set(slotIndexOf(loc), value: true) otherwise panic("filled: index out of range")
 			try l.b.f.slots.set(slotOf(l, e: loc), value: kindOf(l, p: p, ms: ms, t: loc.ty)) otherwise panic("IrFunction.slots: an index past the end")
 			// A local that borrows (a binding of a part, a let of a lent result) holds the lender's address as it is, but for a lent
-			// tuple, whose words are no lender's (keepLentTuple). The variable of a loop that lends its element to change holds the
-			// element, which a write through it must reach.
+			// tuple or interface value, whose words are no lender's (keepLent). The variable of a loop that lends its element to
+			// change holds the element, which a write through it must reach.
 			if loc.projected 'borrows'
 				let t = applyType(l, p: p, ms: ms, t: loc.ty)
-				if ast.isTupleType(ms.types, reads: p.types, t: t) and not bindsToChange(l, p: p, loc: loc) then placeTuple(l, slot: slotOf(l, e: loc), shape: tupleShape(p, ms: ms, t: t))
+				if not bindsToChange(l, p: p, loc: loc) then placeLent(l, slot: slotOf(l, e: loc), content: lentContent(p, ms: ms, t: t))
 			end 'borrows' else 'owns'
 				match held(l, p: p, ms: ms, t: loc.ty) 'holding'
 					heldAddress(words) then placeLocal(l, slot: slotOf(l, e: loc), words: words)
@@ -570,6 +572,8 @@ function visitLetStmt(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 		recordSlotScope(l, slot: slotOf(l, e: sym))
 		let v = lowerBinding(l, p: p, ms: ms, slot: slotOf(l, e: sym), e: init)
 		if not readsBuiltConstant(l, p: p, ms: ms, e: init) 'borrowed'
+			// An element that is the whole of what is bound is read where it lies; what a try may take from a variable is not.
+			if v == l.elementLend or readsElement(l, p: p, e: init) then settleElement(l, local: sym, v: v)
 			emit(l, i: newStoreSlot(slotOf(l, e: sym), src: v, borrow: owning(regKind(l, v: v))))
 			return
 		end 'borrowed'
@@ -805,7 +809,7 @@ function assignTo(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, 
 			if assignParallelElement(l, p: p, ms: ms, local: name.local, v: v, loc: loc) then return
 			// A var bound to a borrowed result owns nothing: it is given another, which it borrows as its binding did.
 			if loc.isView() 'view'
-				settleTuple(l, v: noReg)
+				settleLent(l, v: noReg)
 				emit(l, i: newStoreSlot(slotOf(l, e: loc), src: v, borrow: owning(regKind(l, v: v))))
 				return
 			end 'view'
@@ -1072,7 +1076,12 @@ function visitIndexedFor(mutates l Lowerer, p ast.Project, mutates ms ast.Module
 		elem = arrayLoadProven(l, p: p, ms: ms, box: box, arr: walking, index: i)
 	end 'lend'
 	let lent = owning(regKind(l, v: elem)) and not drains
-	settleTuple(l, v: elem)
+	// A `for mutates` changes the element through its variable, so what is read out of the variable is not settled.
+	if ast.forStmtIsMutates(p.moduleAt(l.mi).tree, id: s) 'writable'
+		settleLent(l, v: elem)
+	end 'writable' else 'read'
+		settleElement(l, local: sym, v: elem)
+	end 'read'
 	emit(l, i: newStoreSlot(slotOf(l, e: sym), src: elem, borrow: lent))
 	giveEnumeratedIndex(l, p: p, s: s, index: index)
 	pushJumps(l, node: s, brk: exit, cont: cont)
@@ -1116,7 +1125,7 @@ function lendElement(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleStat
 	let arr = load(l, slot: held)
 	let at = load(l, slot: index)
 	let elem = arrayLoadProven(l, p: p, ms: ms, box: box, arr: arr, index: at)
-	settleTuple(l, v: elem)
+	settleLent(l, v: elem)
 	emit(l, i: newStoreSlot(slot, src: elem, borrow: owning(regKind(l, v: elem))))
 end 'lendElement'
 

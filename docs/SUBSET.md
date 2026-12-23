@@ -1584,7 +1584,8 @@ end 'main'
   constant of an interface type is `E2015`.
 - **Ownership.** A value that is consumed there (a binding, a `consumes` parameter, a field, a `return`) moves into the
   interface value under the rules of "Ownership", so a borrowed one is `E3900`; a `let` parameter is lent the caller's
-  value for the call, in a box in the caller's frame, and the caller keeps it. A `mutates` or `sets` parameter of an interface type takes only an
+  value for the call, in a box in the caller's frame, and the caller keeps it. A function that lends the parameter back
+  (`returns borrowed`) gives that box, and a local that holds it keeps a copy, as for a lent tuple. A `mutates` or `sets` parameter of an interface type takes only an
   interface value (`E3005`), since the callee could put a value of another type there. Dropping an interface value drops
   what it holds, so the type must be `Droppable` (`E3919`). `clone()` of one is allowed where the interface extends
   `Copyable` (`interface Shape extends Copyable`), which every type that implements it must then be (`E3918`); otherwise
@@ -1726,10 +1727,12 @@ end 'main'
   through a requirement or an interface's table does the same at the instance it calls. The area is of the call's place in the
   code, so it holds what the last run of that call gave and no more, also where a coroutine runs it, which writes there when it
   finishes. Whatever holds a lent tuple past the expression that gives it
-  is a local, and it copies the borrows to an area of its own (`ir.keepLentTuple`): a variable that is given another (`z =
+  is a local, and it copies the borrows to an area of its own (`ir.keepLent`): a variable that is given another (`z =
   turned(z)` in a loop) holds them until it is given the next, and what was bound to it before (`let a = try f() otherwise z`)
   keeps what `z` had. A `let` of what a call just gave reads the call's area, since that call runs again only once the `let`
-  has ended. An element or a payload that a value owns is read where it lies, and the variable of a `for mutates` or of a
+  has ended, unless the tuple holds an interface value, which may be the box of a variable of the caller's: then it is copied
+  too. An element that `get`, `first`, `last` or `for` lends out of an array or a view, and a match's payload, are read where
+  they lie, and the variable of a `for mutates` or of a
   `parallel` loop is the element itself, which a write through it changes. A tuple in a lent tuple, which another call lends (`return (turned(p), n)`), has an area of its own inside the
   caller's (`maxon-bin/ir/lenttuples.maxon`), which the function fills too, at every depth. A record literal of lent places is
   not lent: a borrowed record is one a parameter holds.

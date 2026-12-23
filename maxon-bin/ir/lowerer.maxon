@@ -446,13 +446,17 @@ type Lowerer
 	// variable of one stores into the element it is lent.
 	var parallelSlots as SlotLoopList
 	// slotWords are, for each slot of a local that holds a value held in place, how many words it takes, and 0 for any other
-	// slot; slotTuples the shape of the tuple that the slot of a local bound to a lent tuple holds, and none for any other;
-	// slotAreas the first frame box of the frame area of each slot of either, or noArea before its first store.
+	// slot; slotLent what the slot of a local bound to a lent tuple or interface value holds, and a plain word for any other;
+	// slotAreas the first of the frame boxes of each slot of either, or noArea before its first store.
 	var slotWords as Array with Count
-	var slotTuples as TupleShapes
+	var slotLent as LentContents
 	var slotAreas as Array with Index
-	// settledTuple is the latest lent tuple that a local may be bound to where it lies (settleTuple).
-	var settledTuple as Reg
+	// settledLent is the latest lent value that a local may be bound to where it lies (settleLent).
+	var settledLent as Reg
+	// elementLend is the latest element that a built-in get, first or last lends, its place or its value, and elementSlots the
+	// slots of the locals that are bound to an element or a payload and given no other value.
+	var elementLend as Reg
+	var elementSlots as table.IntMap with bool
 	// slotScopes records the declaring block-scope index for each local slot, where a rebinding of a projected var keeps the
 	// values its statement keeps (keepScope) rather than in an inner block.
 	var slotScopes as Array with Count
@@ -489,7 +493,7 @@ type Lowerer
 	var copyables as table.IntMap with bool
 
 	static function new(consumes instances InstanceSet) returns Lowerer
-		return Lowerer{module: 0 as diag.ModuleID, mi: 0 as Count, fnModule: 0 as diag.ModuleID, slotBase: 0 as Count, fn: ast.noFunc, origin: ast.noFunc, b: Builder.new(), instances: instances, bindParams: ast.TypeIDList.create(0), bindArgs: ast.TypeIDList.create(0), bindWitnesses: ast.WitnessList.create(0), jumps: JumpFrameList.create(0), cur: 0 as BlockID, scopes: ScopeList.create(0), ownerSlots: OwnerSlotList.create(0), selfOwner: noSlot, lentElements: 0, args: RegList.create(0), handlers: HandlerList.create(0), pending: PendingList.create(0), operators: OperatorFrameList.create(0), writeBacks: WriteBackList.create(0), parallelSlots: SlotLoopList.create(0), slotWords: Array.create(0), slotTuples: Array.create(0), settledTuple: noReg, slotAreas: Array.create(0), slotScopes: Array.create(0), keepScope: Option.none, keptSites: KeptSites.create(0), keeping: DefaultKeeping.none(), slotBindings: SlotNames.create(0), resultWords: 0, chunk: ChunkState.none(), wipes: WipeList.create(0), retSlot: noSlot, errSlot: noSlot, retTerms: BlockIDList.create(0), throwTerms: BlockIDList.create(0), exitsEmitted: 0 as Count, mergeConds: Array.create(0), failing: noFailure, numbers: NumberNotes.new(), copyables: table.IntMap.new()}
+		return Lowerer{module: 0 as diag.ModuleID, mi: 0 as Count, fnModule: 0 as diag.ModuleID, slotBase: 0 as Count, fn: ast.noFunc, origin: ast.noFunc, b: Builder.new(), instances: instances, bindParams: ast.TypeIDList.create(0), bindArgs: ast.TypeIDList.create(0), bindWitnesses: ast.WitnessList.create(0), jumps: JumpFrameList.create(0), cur: 0 as BlockID, scopes: ScopeList.create(0), ownerSlots: OwnerSlotList.create(0), selfOwner: noSlot, lentElements: 0, args: RegList.create(0), handlers: HandlerList.create(0), pending: PendingList.create(0), operators: OperatorFrameList.create(0), writeBacks: WriteBackList.create(0), parallelSlots: SlotLoopList.create(0), slotWords: Array.create(0), slotLent: Array.create(0), settledLent: noReg, elementLend: noReg, elementSlots: table.IntMap.new(), slotAreas: Array.create(0), slotScopes: Array.create(0), keepScope: Option.none, keptSites: KeptSites.create(0), keeping: DefaultKeeping.none(), slotBindings: SlotNames.create(0), resultWords: 0, chunk: ChunkState.none(), wipes: WipeList.create(0), retSlot: noSlot, errSlot: noSlot, retTerms: BlockIDList.create(0), throwTerms: BlockIDList.create(0), exitsEmitted: 0 as Count, mergeConds: Array.create(0), failing: noFailure, numbers: NumberNotes.new(), copyables: table.IntMap.new()}
 	end 'new'
 
 	function handlerAt(at Count) returns borrowed TryHandler
@@ -657,13 +661,13 @@ function kindOf(l Lowerer, p ast.Project, mutates ms ast.ModuleState, t ast.Type
 end 'kindOf'
 
 // emit adds an instruction to the block being lowered. A store that gives a local held in place a value copies its words to
-// the local's frame area (storeLocal), and one that binds a local to a lent tuple does so unless the tuple is settled
-// (keepLentTuple): this is the one way every lowering gives a local a value.
+// the local's frame area (storeLocal), and one that binds a local to a lent tuple or interface value does so unless the value
+// is settled (keepLent): this is the one way every lowering gives a local a value.
 function emit(mutates l Lowerer, consumes i Instr)
-	if i.op == Opcode.opStoreSlot and storesLentTuple(l, i: i) 'lentTuple'
-		keepLentTuple(l, slot: storeSlotSlot(i), v: storeSlotSrc(i), borrow: storeSlotBorrow(i))
+	if i.op == Opcode.opStoreSlot and storesLent(l, i: i) 'lent'
+		keepLent(l, slot: storeSlotSlot(i), v: storeSlotSrc(i), borrow: storeSlotBorrow(i))
 		return
-	end 'lentTuple'
+	end 'lent'
 	if i.op == Opcode.opStoreSlot and not storeSlotBorrow(i) 'store'
 		let slot = storeSlotSlot(i)
 		if slot < l.slotWords.count() and l.slotWords.get(slot) > 0 'inPlace'
@@ -934,8 +938,10 @@ function emitCall(mutates l Lowerer, p ast.Project, ms ast.ModuleState, dst Reg,
 	var area = noReg
 	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: callee)
 	if ast.lentTupleElements(ms.types, reads: p.types, result: entry.result, t: entry.retTy) > 0 'lentTuple'
-		area = lentTupleArea(l, p: p, ms: ms, tuple: entry.retTy, kind: kindOfType(p, ms: ms, t: entry.retTy))
-		settleTuple(l, v: dst)
+		let shape = tupleShape(p, ms: ms, t: entry.retTy)
+		area = lentTupleArea(l, shape: shape, kind: kindOfType(p, ms: ms, t: entry.retTy))
+		// An interface value among the elements may be the box of a variable of this function's, which a store refills.
+		if shape.interfaceValues() == 0 then settleLent(l, v: dst)
 	end 'lentTuple' else 'owned'
 		let words = resultWords(ms.types, reads: p.types, b: p.builtins, result: entry.result, t: entry.retTy)
 		if words > 0 then area = newArea(l, words: words)

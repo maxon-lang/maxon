@@ -55,6 +55,25 @@ let maxCounterDepth = 8 as Count
 // noUnrollSlot is a register's slot when code after the loop does not read it.
 let noUnrollSlot = 0 as Count
 
+// sizeToCopy is how many instructions of block b of f count toward the copies of a loop: those heldIn counts but the copy of an
+// interface value's box to a frame box of a local's own, and the naming of the box it reads. Whether a loop is copied decides
+// whether its values must fit the registers in a loop (E5001), which those copies do not move.
+function sizeToCopy(f ir.IrFunction, b Count) returns Count
+	var n = heldIn(f, b: b)
+	let first = f.blockAt(b).first
+	for k in first upto f.blockAt(b).endAt 'instrs'
+		let x = f.instrAt(k)
+		if x.op != ir.Opcode.opFrameCopy then continue 'instrs'
+		var keep = 1 as Count
+		if k > first 'named'
+			let before = f.instrAt(table.predecessor(k))
+			if before.op == ir.Opcode.opFrameArea and before.dst == ir.frameCopySrc(x) then keep = 2
+		end 'named'
+		n = try n - keep otherwise panic("opt: a block with fewer instructions than its copies")
+	end 'instrs'
+	return n
+end 'sizeToCopy'
+
 export type Unroller
 	// unrolled is how many loops the pass unrolled, over every function it was given.
 	export var unrolled as Count
@@ -452,7 +471,7 @@ export type Unroller
 		loopSpan = regionBlocks.count()
 		if not self.findRegion(f, flow: analysis.flow) then return false
 		for j in 0 upto regionBlocks.count() 'sizes'
-			size = sum(size, b: table.successor(heldIn(f, b: regionBlocks.get(j))))
+			size = sum(size, b: table.successor(sizeToCopy(f, b: regionBlocks.get(j))))
 		end 'sizes'
 		let hs = facts.loops.headerAt(l)
 		head = analysis.flow.segBlockAt(hs)

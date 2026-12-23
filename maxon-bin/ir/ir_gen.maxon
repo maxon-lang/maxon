@@ -136,6 +136,7 @@ export enum Opcode
 	opCallValue
 	opBox
 	opFrameBox
+	opFrameCopy
 	opFrameArea
 	opFrameWipe
 	opCallWitness
@@ -996,15 +997,16 @@ export function opEffects(op Opcode) returns Count
 					if op == Opcode.opClosure then return 13
 				end 'from98'
 			end 'below106' else 'from106'
-				if op.ordinal < 113 'below113'
+				if op.ordinal < 114 'below114'
 					if op == Opcode.opFuncValue then return 12
 					if op == Opcode.opCallValue then return 31
 					if op == Opcode.opBox then return 12
 					if op == Opcode.opFrameBox then return 2
+					if op == Opcode.opFrameCopy then return 3
 					if op == Opcode.opFrameArea then return 0
 					if op == Opcode.opFrameWipe then return 2
 					if op == Opcode.opCallWitness then return 31
-				end 'below113' else 'from113'
+				end 'below114' else 'from114'
 					if op == Opcode.opIsType then return 5
 					if op == Opcode.opDrop then return 20
 					if op == Opcode.opDropSlot then return 23
@@ -1013,7 +1015,7 @@ export function opEffects(op Opcode) returns Count
 					if op == Opcode.opMoveAt then return 3
 					if op == Opcode.opTakeAt then return 3
 					if op == Opcode.opCopy then return 13
-				end 'from113'
+				end 'from114'
 			end 'from106'
 		end 'from91'
 	end 'from61'
@@ -2122,9 +2124,9 @@ function newBox(dst Reg, table Index, value Reg) returns Instr
 	return r
 end 'newBox'
 
-// FrameBox gives an interface value whose box is the function's frame box Box, two words of its frame, with the
+// FrameBox gives an interface value whose box is the function's frame box Box, words of its frame, with the
 // address of the table Table and the value Value: a value only lent to what borrows the interface value, or a scalar,
-// which the box owns nothing of. The box lives as long as the frame, and a borrow cannot outlive the call it is lent to.
+// which the box owns nothing of. The box lives as long as the frame, and each run of the instruction fills it again.
 function newFrameBox(dst Reg, table Index, value Reg, box Count) returns Instr
 	var r = Instr.make(Opcode.opFrameBox)
 	r.dst = dst
@@ -2133,6 +2135,16 @@ function newFrameBox(dst Reg, table Index, value Reg, box Count) returns Instr
 	r.imm = try box as Word otherwise panic("ir: frameBox box is out of range")
 	return r
 end 'newFrameBox'
+
+// FrameCopy gives an interface value whose box is the function's frame box Box, filled with the words of the box of the
+// interface value Src: the table and the value. It owns nothing and lends what Src lends, and the box lives as long as the frame.
+function newFrameCopy(dst Reg, src Reg, box Count) returns Instr
+	var r = Instr.make(Opcode.opFrameCopy)
+	r.dst = dst
+	r.a = src
+	r.imm = try box as Word otherwise panic("ir: frameCopy box is out of range")
+	return r
+end 'newFrameCopy'
 
 // FrameArea gives the address of Words words of the function's frame, from its frame box Box on through as many
 // boxes as they fill: the box of a tuple that a function lends, which the call passes it to fill with a borrow of each
@@ -2443,6 +2455,7 @@ export function opcodeName(op Opcode) returns String
 	if op == Opcode.opCallValue then return "CallValue"
 	if op == Opcode.opBox then return "Box"
 	if op == Opcode.opFrameBox then return "FrameBox"
+	if op == Opcode.opFrameCopy then return "FrameCopy"
 	if op == Opcode.opFrameArea then return "FrameArea"
 	if op == Opcode.opFrameWipe then return "FrameWipe"
 	if op == Opcode.opCallWitness then return "CallWitness"
@@ -3707,6 +3720,16 @@ export function frameBoxBox(x Instr) returns Count
 	return try x.imm as Count otherwise panic("ir: frameBox box is out of range")
 end 'frameBoxBox'
 
+export function frameCopySrc(x Instr) returns Reg
+	if x.op != Opcode.opFrameCopy then wrongInstr("frameCopySrc", found: x.op)
+	return x.a
+end 'frameCopySrc'
+
+export function frameCopyBox(x Instr) returns Count
+	if x.op != Opcode.opFrameCopy then wrongInstr("frameCopyBox", found: x.op)
+	return try x.imm as Count otherwise panic("ir: frameCopy box is out of range")
+end 'frameCopyBox'
+
 export function frameAreaWords(x Instr) returns Count
 	if x.op != Opcode.opFrameArea then wrongInstr("frameAreaWords", found: x.op)
 	return try x.c as Count otherwise panic("ir: frameArea words is out of range")
@@ -4108,7 +4131,7 @@ export function instrDef(x Instr) returns Option with Reg
 					if x.op == Opcode.opClosure then return Option.some(x.dst)
 				end 'from98'
 			end 'below106' else 'from106'
-				if x.op.ordinal < 113 'below113'
+				if x.op.ordinal < 114 'below114'
 					if x.op == Opcode.opFuncValue then return Option.some(x.dst)
 					if x.op == Opcode.opCallValue 'opCallValue'
 						if x.dst == noReg then return Option.none
@@ -4116,13 +4139,14 @@ export function instrDef(x Instr) returns Option with Reg
 					end 'opCallValue'
 					if x.op == Opcode.opBox then return Option.some(x.dst)
 					if x.op == Opcode.opFrameBox then return Option.some(x.dst)
+					if x.op == Opcode.opFrameCopy then return Option.some(x.dst)
 					if x.op == Opcode.opFrameArea then return Option.some(x.dst)
 					if x.op == Opcode.opFrameWipe then return Option.none
 					if x.op == Opcode.opCallWitness 'opCallWitness'
 						if x.dst == noReg then return Option.none
 						return Option.some(x.dst)
 					end 'opCallWitness'
-				end 'below113' else 'from113'
+				end 'below114' else 'from114'
 					if x.op == Opcode.opIsType then return Option.some(x.dst)
 					if x.op == Opcode.opDrop then return Option.none
 					if x.op == Opcode.opDropSlot then return Option.none
@@ -4131,7 +4155,7 @@ export function instrDef(x Instr) returns Option with Reg
 					if x.op == Opcode.opMoveAt then return Option.some(x.dst)
 					if x.op == Opcode.opTakeAt then return Option.some(x.dst)
 					if x.op == Opcode.opCopy then return Option.some(x.dst)
-				end 'from113'
+				end 'from114'
 			end 'from106'
 		end 'from91'
 	end 'from61'
@@ -4284,15 +4308,16 @@ export function instrFail(x Instr) returns Option with BlockID
 					if x.op == Opcode.opClosure then return Option.none
 				end 'from98'
 			end 'below106' else 'from106'
-				if x.op.ordinal < 113 'below113'
+				if x.op.ordinal < 114 'below114'
 					if x.op == Opcode.opFuncValue then return Option.none
 					if x.op == Opcode.opCallValue then return Option.none
 					if x.op == Opcode.opBox then return Option.none
 					if x.op == Opcode.opFrameBox then return Option.none
+					if x.op == Opcode.opFrameCopy then return Option.none
 					if x.op == Opcode.opFrameArea then return Option.none
 					if x.op == Opcode.opFrameWipe then return Option.none
 					if x.op == Opcode.opCallWitness then return Option.none
-				end 'below113' else 'from113'
+				end 'below114' else 'from114'
 					if x.op == Opcode.opIsType then return Option.none
 					if x.op == Opcode.opDrop then return Option.none
 					if x.op == Opcode.opDropSlot then return Option.none
@@ -4301,7 +4326,7 @@ export function instrFail(x Instr) returns Option with BlockID
 					if x.op == Opcode.opMoveAt then return Option.none
 					if x.op == Opcode.opTakeAt then return Option.none
 					if x.op == Opcode.opCopy then return Option.none
-				end 'from113'
+				end 'from114'
 			end 'from106'
 		end 'from91'
 	end 'from61'
@@ -4751,7 +4776,7 @@ export function instrReads(f IrFunction, x Instr, mutates out RegList)
 					end 'opClosure'
 				end 'from98'
 			end 'below106' else 'from106'
-				if x.op.ordinal < 113 'below113'
+				if x.op.ordinal < 114 'below114'
 					if x.op == Opcode.opFuncValue then return
 					if x.op == Opcode.opCallValue 'opCallValue'
 						f.regsInto(callValueArgsStart(x), count: callValueArgsCount(x), out: out)
@@ -4765,13 +4790,17 @@ export function instrReads(f IrFunction, x Instr, mutates out RegList)
 						out.push(frameBoxValue(x))
 						return
 					end 'opFrameBox'
+					if x.op == Opcode.opFrameCopy 'opFrameCopy'
+						out.push(frameCopySrc(x))
+						return
+					end 'opFrameCopy'
 					if x.op == Opcode.opFrameArea then return
 					if x.op == Opcode.opFrameWipe then return
 					if x.op == Opcode.opCallWitness 'opCallWitness'
 						f.regsInto(callWitnessArgsStart(x), count: callWitnessArgsCount(x), out: out)
 						return
 					end 'opCallWitness'
-				end 'below113' else 'from113'
+				end 'below114' else 'from114'
 					if x.op == Opcode.opIsType 'opIsType'
 						out.push(isTypeSrc(x))
 						return
@@ -4799,7 +4828,7 @@ export function instrReads(f IrFunction, x Instr, mutates out RegList)
 						out.push(copySrc(x))
 						return
 					end 'opCopy'
-				end 'from113'
+				end 'from114'
 			end 'from106'
 		end 'from91'
 	end 'from61'
@@ -5260,7 +5289,7 @@ export function instrWrites(x Instr, mutates out RegList)
 					end 'opClosure'
 				end 'from98'
 			end 'below106' else 'from106'
-				if x.op.ordinal < 113 'below113'
+				if x.op.ordinal < 114 'below114'
 					if x.op == Opcode.opFuncValue 'opFuncValue'
 						out.push(x.dst)
 						return
@@ -5277,6 +5306,10 @@ export function instrWrites(x Instr, mutates out RegList)
 						out.push(x.dst)
 						return
 					end 'opFrameBox'
+					if x.op == Opcode.opFrameCopy 'opFrameCopy'
+						out.push(x.dst)
+						return
+					end 'opFrameCopy'
 					if x.op == Opcode.opFrameArea 'opFrameArea'
 						out.push(x.dst)
 						return
@@ -5287,7 +5320,7 @@ export function instrWrites(x Instr, mutates out RegList)
 						if callWitnessHasErrReg(x) then out.push(callWitnessErrReg(x).unwrap())
 						return
 					end 'opCallWitness'
-				end 'below113' else 'from113'
+				end 'below114' else 'from114'
 					if x.op == Opcode.opIsType 'opIsType'
 						out.push(x.dst)
 						return
@@ -5311,7 +5344,7 @@ export function instrWrites(x Instr, mutates out RegList)
 						out.push(x.dst)
 						return
 					end 'opCopy'
-				end 'from113'
+				end 'from114'
 			end 'from106'
 		end 'from91'
 	end 'from61'
@@ -5752,7 +5785,7 @@ export function renameInstrReads(mutates x Instr, mutates args RegList, names Re
 					end 'opClosure'
 				end 'from98'
 			end 'below106' else 'from106'
-				if x.op.ordinal < 113 'below113'
+				if x.op.ordinal < 114 'below114'
 					if x.op == Opcode.opFuncValue then return
 					if x.op == Opcode.opCallValue 'opCallValue'
 						renameRegs(args, start: callValueArgsStart(x), count: callValueArgsCount(x), names: names)
@@ -5766,13 +5799,17 @@ export function renameInstrReads(mutates x Instr, mutates args RegList, names Re
 						x.a = renamedReg(names, r: x.a)
 						return
 					end 'opFrameBox'
+					if x.op == Opcode.opFrameCopy 'opFrameCopy'
+						x.a = renamedReg(names, r: x.a)
+						return
+					end 'opFrameCopy'
 					if x.op == Opcode.opFrameArea then return
 					if x.op == Opcode.opFrameWipe then return
 					if x.op == Opcode.opCallWitness 'opCallWitness'
 						renameRegs(args, start: callWitnessArgsStart(x), count: callWitnessArgsCount(x), names: names)
 						return
 					end 'opCallWitness'
-				end 'below113' else 'from113'
+				end 'below114' else 'from114'
 					if x.op == Opcode.opIsType 'opIsType'
 						x.a = renamedReg(names, r: x.a)
 						return
@@ -5800,7 +5837,7 @@ export function renameInstrReads(mutates x Instr, mutates args RegList, names Re
 						x.a = renamedReg(names, r: x.a)
 						return
 					end 'opCopy'
-				end 'from113'
+				end 'from114'
 			end 'from106'
 		end 'from91'
 	end 'from61'
@@ -5898,6 +5935,11 @@ export function instrFrameBoxes(x Instr, sets first Count, sets count Count) ret
 		count = 1
 		return true
 	end 'opFrameBox'
+	if x.op == Opcode.opFrameCopy 'opFrameCopy'
+		first = frameCopyBox(x)
+		count = 1
+		return true
+	end 'opFrameCopy'
 	if x.op == Opcode.opFrameArea 'opFrameArea'
 		first = frameAreaBox(x)
 		count = frameAreaBoxes(frameAreaWords(x))
@@ -5921,6 +5963,10 @@ export function setInstrFrameBox(mutates x Instr, first Count)
 		x.imm = try first as Word otherwise panic("ir: frameBox box is out of range")
 		return
 	end 'opFrameBox'
+	if x.op == Opcode.opFrameCopy 'opFrameCopy'
+		x.imm = try first as Word otherwise panic("ir: frameCopy box is out of range")
+		return
+	end 'opFrameCopy'
 	if x.op == Opcode.opFrameArea 'opFrameArea'
 		x.imm = try first as Word otherwise panic("ir: frameArea box is out of range")
 		return
@@ -6651,6 +6697,12 @@ export function relocateInstr(mutates x Instr, at Relocation)
 		x.imm = shiftedWord(x.imm, by: at.frameBoxes)
 		return
 	end 'opFrameBox'
+	if x.op == Opcode.opFrameCopy 'opFrameCopy'
+		x.dst = renamedReg(at.names, r: x.dst)
+		x.a = renamedReg(at.names, r: x.a)
+		x.imm = shiftedWord(x.imm, by: at.frameBoxes)
+		return
+	end 'opFrameCopy'
 	if x.op == Opcode.opFrameArea 'opFrameArea'
 		x.dst = renamedReg(at.names, r: x.dst)
 		x.imm = shiftedWord(x.imm, by: at.frameBoxes)
@@ -6859,6 +6911,7 @@ export interface InstrVisitor
 	function visitCallValue(mutates self, f IrFunction, x Instr)
 	function visitBox(mutates self, f IrFunction, x Instr)
 	function visitFrameBox(mutates self, f IrFunction, x Instr)
+	function visitFrameCopy(mutates self, f IrFunction, x Instr)
 	function visitFrameArea(mutates self, f IrFunction, x Instr)
 	function visitFrameWipe(mutates self, f IrFunction, x Instr)
 	function visitCallWitness(mutates self, f IrFunction, x Instr)
@@ -7333,7 +7386,7 @@ export function visitInstr(mutates visitor V, f IrFunction, x Instr) uses V wher
 					end 'opClosure'
 				end 'from98'
 			end 'below106' else 'from106'
-				if x.op.ordinal < 113 'below113'
+				if x.op.ordinal < 114 'below114'
 					if x.op == Opcode.opFuncValue 'opFuncValue'
 						visitor.visitFuncValue(f, x: x)
 						return
@@ -7350,6 +7403,10 @@ export function visitInstr(mutates visitor V, f IrFunction, x Instr) uses V wher
 						visitor.visitFrameBox(f, x: x)
 						return
 					end 'opFrameBox'
+					if x.op == Opcode.opFrameCopy 'opFrameCopy'
+						visitor.visitFrameCopy(f, x: x)
+						return
+					end 'opFrameCopy'
 					if x.op == Opcode.opFrameArea 'opFrameArea'
 						visitor.visitFrameArea(f, x: x)
 						return
@@ -7362,7 +7419,7 @@ export function visitInstr(mutates visitor V, f IrFunction, x Instr) uses V wher
 						visitor.visitCallWitness(f, x: x)
 						return
 					end 'opCallWitness'
-				end 'below113' else 'from113'
+				end 'below114' else 'from114'
 					if x.op == Opcode.opIsType 'opIsType'
 						visitor.visitIsType(f, x: x)
 						return
@@ -7395,7 +7452,7 @@ export function visitInstr(mutates visitor V, f IrFunction, x Instr) uses V wher
 						visitor.visitCopy(f, x: x)
 						return
 					end 'opCopy'
-				end 'from113'
+				end 'from114'
 			end 'from106'
 		end 'from91'
 	end 'from61'
@@ -7710,6 +7767,9 @@ export function instrText(p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, f
 	if x.op == Opcode.opFrameBox 'opFrameBox'
 		return "{resultText(x.dst)}framebox {frameBoxTable(f, x: x).symbol}, %{frameBoxValue(x)} in frame box {frameBoxBox(x)}"
 	end 'opFrameBox'
+	if x.op == Opcode.opFrameCopy 'opFrameCopy'
+		return "{resultText(x.dst)}framecopy %{frameCopySrc(x)} in frame box {frameCopyBox(x)}"
+	end 'opFrameCopy'
 	if x.op == Opcode.opFrameArea 'opFrameArea'
 		return "{resultText(x.dst)}framearea {frameAreaWords(x)} in frame box {frameAreaBox(x)}"
 	end 'opFrameArea'
@@ -7863,6 +7923,7 @@ export function printedOpNames() returns ast.StringList
 	names.push("fmul")
 	names.push("framearea")
 	names.push("framebox")
+	names.push("framecopy")
 	names.push("framepointer")
 	names.push("framewipe")
 	names.push("fround")

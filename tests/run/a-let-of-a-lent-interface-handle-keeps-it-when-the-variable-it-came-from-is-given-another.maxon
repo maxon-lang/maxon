@@ -1,0 +1,59 @@
+//> 1 1
+//> 1 2
+//> 2 3
+//> 1 1
+//> 1 2
+//> 2 3
+// A handle that an owner lends as an interface handle, and a handle put in one, are boxes of the code that lends them, which
+// its next run fills again: a let of one keeps the box's words itself.
+typealias Tag = int(0 to 1000)
+
+interface Sink
+	function tag() returns Tag
+end 'Sink'
+
+service Adder implements Sink
+	var id as Tag
+
+	static function create(id Tag) returns Self
+		return Self{id: id}
+	end 'create'
+
+	export function tag() returns Tag
+		return self.id
+	end 'tag'
+end 'Adder'
+
+function pick(h Sink.handle) returns borrowed Sink.handle
+	return h
+end 'pick'
+
+function ask(h Sink.handle) returns Tag
+	let pending = try h.tag() otherwise panic("a running service takes the send")
+	return await pending
+end 'ask'
+
+function main() returns ExitCode
+	let owners = [spawn Adder.create(1), spawn Adder.create(2), spawn Adder.create(3)]
+	var z = pick(try owners.get(0) otherwise panic("index"))
+	for i in 0 upto 3 'owned'
+		let a = pick(z)
+		z = pick(try owners.get(i) otherwise panic("index"))
+		print("{ask(a)} {ask(z)}\n")
+	end 'owned'
+	let handles = [(try owners.get(0) otherwise panic("index")).handle, (try owners.get(1) otherwise panic("index")).handle, (try owners.get(2) otherwise panic("index")).handle]
+	var y = pick(try handles.get(0) otherwise panic("index"))
+	for i in 0 upto 3 'handled'
+		let b = pick(y)
+		y = pick(try handles.get(i) otherwise panic("index"))
+		print("{ask(b)} {ask(y)}\n")
+	end 'handled'
+	var ending = owners
+	for o in ending.drain() 'end'
+		o.handle.shutdown()
+		o.wait()
+	end 'end'
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

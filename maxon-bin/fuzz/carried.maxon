@@ -1,8 +1,8 @@
-// The door of the ownership lane whose variables carry a lent tuple from pass to pass of a loop (docs/SUBSET.md, "A tuple of
-// lent places is lent"). No case breaks anything, and one alone is refused: a variable that is bound to what lends from nothing
-// is given a row (givesRow). The generator runs each case as it writes it, so it knows
-// what each read gives, and a read of anything else ends the program: the tuple's words lie where the lowering put them,
-// which neither the interpreter nor the sanitizer takes for a wrong value.
+// The doors of the ownership lane whose variables carry what is lent from pass to pass of a loop: a lent tuple (docs/SUBSET.md,
+// "A tuple of lent places is lent"), and interface values, whose boxes a call's site fills. No case breaks anything, and one
+// alone is refused: a variable of a tuple that is bound to what lends from nothing is given a row (givesRow). The generator
+// runs each case as it writes it, so it knows what each read gives, and a read of anything else ends the program: what is
+// lent lies where the lowering put it, which neither the interpreter nor the sanitizer takes for a wrong value.
 
 // CarriedStep is one step of the loop's body: a call that lends a tuple, and what is done with what it gives.
 enum CarriedStep
@@ -77,23 +77,50 @@ end 'CarriedVar'
 
 typealias CarriedVars = Array with CarriedVar
 
-// DrawnStep is a step of the loop's body, on the variable numbered on, in every pass or in the one numbered pass alone.
-type DrawnStep
-	var step as CarriedStep
+// DrawnPlace is where a step of a loop's body goes: on the variable numbered on, in every pass or in the one numbered pass
+// alone.
+type DrawnPlace
 	var on as Count
 	var pass as Option with Count
 
-	static function draw(mutates rng Rand) returns DrawnStep
-		let step = chosen(rng, from: CarriedStep.allCases)
+	static function draw(mutates rng Rand) returns DrawnPlace
 		let on = rng.pick(2)
 		let pass = rng.pick(carriedPasses)
-		return DrawnStep{step: step, on: on, pass: Option.some(pass) if rng.chance(halfTheTime) else Option.none}
+		return DrawnPlace{on: on, pass: Option.some(pass) if rng.chance(halfTheTime) else Option.none}
 	end 'draw'
 
 	// other is the number of the variable the step is not on.
 	function other() returns Count
 		return 1 if on == 0 else 0
 	end 'other'
+
+	// runs is whether the step gives its variable what it lends in the pass numbered at.
+	function runs(at Count) returns bool
+		return match pass 'pass'
+			some(only) gives only == at
+			none gives true
+		end 'pass'
+	end 'runs'
+
+	// given is the assignment of lent to the variable name in the passes the step numbered at runs in.
+	function given(name String, lent String, at Count) returns StringList
+		let assigned = "{name} = {lent}"
+		return match pass 'pass'
+			some(only) gives labelled("{kwIf} i == {only}", label: "only{at}", body: [assigned])
+			none gives [assigned]
+		end 'pass'
+	end 'given'
+end 'DrawnPlace'
+
+// DrawnStep is a step of the loop's body.
+type DrawnStep
+	var step as CarriedStep
+	var place as DrawnPlace
+
+	static function draw(mutates rng Rand) returns DrawnStep
+		let step = chosen(rng, from: CarriedStep.allCases)
+		return DrawnStep{step: step, place: DrawnPlace.draw(rng)}
+	end 'draw'
 
 	// givesRow is whether the step gives its variable what lends from the rows whatever the places are: every other step gives it a
 	// Turn, which lends from nothing where they are numbers.
@@ -110,29 +137,46 @@ type DrawnStep
 			awaitedOwn gives false
 		end 'step'
 	end 'givesRow'
-
-	// runs is whether the step gives its variable a tuple in the pass numbered at.
-	function runs(at Count) returns bool
-		return match pass 'pass'
-			some(only) gives only == at
-			none gives true
-		end 'pass'
-	end 'runs'
 end 'DrawnStep'
 
 typealias DrawnSteps = Array with DrawnStep
 
+// CarryingCase is a case whose variables carry what is lent through the passes of a loop whose pass is i: its steps, in the
+// order the body of the loop has them, and the reads at the end of each pass.
+interface CarryingCase
+	function stepCount() returns Count
+	// lines is the statements of the step numbered at.
+	function lines(at Count) returns StringList
+	// run runs the step numbered at in the pass numbered pass, and is what it reads.
+	function run(mutates self, at Count, pass Count) returns String
+	function endLines() returns StringList
+	function endRead() returns String
+end 'CarryingCase'
+
 // CarriedCase is the rows a case lends from and its two variables, as the pass that is run holds them.
-type CarriedCase
+type CarriedCase implements CarryingCase
 	var helper as String
 	// texts is whether the places are Strings, and not numbers.
 	var texts as bool
 	var rows as CarriedVars
 	var vars as CarriedVars
+	var steps as DrawnSteps
 
-	static function make(helper String, texts bool, consumes rows CarriedVars, consumes vars CarriedVars) returns Self
-		return Self{helper: helper.clone(), texts: texts, rows: rows, vars: vars}
+	static function make(helper String, texts bool, consumes rows CarriedVars, consumes vars CarriedVars, consumes steps DrawnSteps) returns Self
+		return Self{helper: helper.clone(), texts: texts, rows: rows, vars: vars, steps: steps}
 	end 'make'
+
+	function stepCount() returns Count
+		return steps.count()
+	end 'stepCount'
+
+	function endLines() returns StringList
+		return [noted("z"), noted("w")]
+	end 'endLines'
+
+	function endRead() returns String
+		return "{self.varAt(0).wanted()}{self.varAt(1).wanted()}"
+	end 'endRead'
 
 	function rowAt(at Count) returns borrowed CarriedVar
 		return try rows.get(at) otherwise panic("fuzz: a row past the passes")
@@ -142,17 +186,17 @@ type CarriedCase
 		return try vars.get(at) otherwise panic("fuzz: a variable a case has not")
 	end 'varAt'
 
-	// lines is the statements of the step numbered at.
-	function lines(drawn DrawnStep, at Count) returns StringList
-		let name = self.varAt(drawn.on).name.clone()
+	function lines(at Count) returns StringList
+		let drawn = try steps.get(at) otherwise panic("fuzz: a step past the case's")
+		let name = self.varAt(drawn.place.on).name.clone()
 		let own = "{helper}Turn({name})"
 		return match drawn.step 'step'
-			turned gives self.given(drawn, name: name, lent: own, at: at)
-			crossed gives self.given(drawn, name: name, lent: "{helper}Turn({self.varAt(drawn.other()).name})", at: at)
-			picked gives self.given(drawn, name: name, lent: "{helper}Take(rows, at: i)", at: at)
-			kept gives joined(["{kwLet} kept{at} = {own}"], after: joined(self.given(drawn, name: name, lent: own, at: at), after: [noted("kept{at}")]))
+			turned gives drawn.place.given(name, lent: own, at: at)
+			crossed gives drawn.place.given(name, lent: "{helper}Turn({self.varAt(drawn.place.other()).name})", at: at)
+			picked gives drawn.place.given(name, lent: "{helper}Take(rows, at: i)", at: at)
+			kept gives joined(["{kwLet} kept{at} = {own}"], after: joined(drawn.place.given(name, lent: own, at: at), after: [noted("kept{at}")]))
 			fellBack gives self.fellBack(drawn, name: name, at: at)
-			nested gives joined(["{kwLet} nest{at} = {"{kwAwait} {kwAsync} " if drawn.on == 1 else ""}{helper}Nest({name})"], after: joined(self.given(drawn, name: name, lent: own, at: at), after: ["_ = {helper}Nest({name})", noted("nest{at}.0")]))
+			nested gives joined(["{kwLet} nest{at} = {"{kwAwait} {kwAsync} " if drawn.place.on == 1 else ""}{helper}Nest({name})"], after: joined(drawn.place.given(name, lent: own, at: at), after: ["_ = {helper}Nest({name})", noted("nest{at}.0")]))
 			changed gives self.changed(at)
 			awaited gives self.started(drawn, name: name, lent: "{helper}Take(rows, at: i)", at: at)
 			awaitedOwn gives self.started(drawn, name: name, lent: own, at: at)
@@ -170,41 +214,32 @@ type CarriedCase
 	// fellBack is the statements of a step that binds the variable name as a fallback, gives it a row, and reads the binding; one
 	// that is a var is then given another tuple and read again.
 	function fellBack(drawn DrawnStep, name String, at Count) returns StringList
-		let changes = drawn.on == 1
+		let changes = drawn.place.on == 1
 		let bound = "fell{at}"
 		var lines = ["{introducer(changes)} {bound} = {kwTry} {helper}TurnOr({name}, fails: {kwTrue}) {kwOtherwise} {name}"]
-		lines.append(self.given(drawn, name: name, lent: "{helper}Take(rows, at: i)", at: at))
+		lines.append(drawn.place.given(name, lent: "{helper}Take(rows, at: i)", at: at))
 		lines.push(noted(bound))
 		if changes then lines.append(["{bound} = {helper}Turn({bound})", noted(bound)])
 		return lines
 	end 'fellBack'
 
-	// given is the assignment of lent to the variable name in the passes the step runs in.
-	function given(drawn DrawnStep, name String, lent String, at Count) returns StringList
-		let assigned = "{name} = {lent}"
-		return match drawn.pass 'pass'
-			some(only) gives labelled("{kwIf} i == {only}", label: "only{at}", body: [assigned])
-			none gives [assigned]
-		end 'pass'
-	end 'given'
-
 	// started starts the coroutine of the call lent, reads the variable name once it ran, and gives the variable what the await gives
 	// in the passes the step runs in.
 	function started(drawn DrawnStep, name String, lent String, at Count) returns StringList
 		let taken = "{kwAwait} q{at}"
-		let ends = match drawn.pass 'pass'
+		let ends = match drawn.place.pass 'pass'
 			some(only) gives ["{kwIf} i == {only} 'only{at}'", "\t{name} = {taken}", "{kwEnd} 'only{at}' {kwElse} 'left{at}'", "\tq{at}.cancel()", "{kwEnd} 'left{at}'"]
 			none gives ["{name} = {taken}"]
 		end 'pass'
 		return joined(["{kwLet} q{at} = {kwAsync} {lent}", "sleep(1)", noted(name)], after: ends)
 	end 'started'
 
-	// run runs the step in the pass numbered at, and is what it reads.
-	function run(mutates self, drawn DrawnStep, at Count) returns String
-		let own = self.varAt(drawn.on).turned("")
-		let before = self.varAt(drawn.on).wanted()
+	function run(mutates self, at Count, pass Count) returns String
+		let drawn = (try steps.get(at) otherwise panic("fuzz: a step past the case's")).clone()
+		let own = self.varAt(drawn.place.on).turned("")
+		let before = self.varAt(drawn.place.on).wanted()
 		if drawn.step == CarriedStep.changed 'loop'
-			let one = "m{at}{changedText};" if texts else "{at}{changedNumber};"
+			let one = "m{pass}{changedText};" if texts else "{pass}{changedNumber};"
 			return "{one}{one}{one}"
 		end 'loop'
 		let given = match drawn.step 'step'
@@ -212,13 +247,13 @@ type CarriedCase
 			nested or
 			awaitedOwn or
 			kept gives own.clone()
-			crossed gives self.varAt(drawn.other()).turned("")
+			crossed gives self.varAt(drawn.place.other()).turned("")
 			picked or
 			changed or
 			awaited or
-			fellBack gives self.rowAt(at).clone()
+			fellBack gives self.rowAt(pass).clone()
 		end 'step'
-		if drawn.runs(at) then (try vars.get(drawn.on) otherwise panic("fuzz: a variable a case has not")).holding(given)
+		if drawn.place.runs(pass) then (try vars.get(drawn.place.on) otherwise panic("fuzz: a variable a case has not")).holding(given)
 		return match drawn.step 'read'
 			turned or
 			crossed or
@@ -226,7 +261,7 @@ type CarriedCase
 			picked gives ""
 			kept or
 			nested gives own.wanted()
-			fellBack gives "{before}{own.wanted()}" if drawn.on == 1 else before
+			fellBack gives "{before}{own.wanted()}" if drawn.place.on == 1 else before
 			awaited or
 			awaitedOwn gives before
 		end 'read'
@@ -253,6 +288,30 @@ function carriedHelpers(helper String, texts bool) returns Blocks
 	return [[aliased(row, to: "({one}, {one})")], [aliased("{row}s", to: "Array {kwWith} {row}")], turn, turnOr, take, nest, change]
 end 'carriedHelpers'
 
+// loopedCase is the case whose statements are body and then the loop of c, which reads into seen what c gives when it is run
+// as it is written. No case of it breaks anything.
+function loopedCase(mutates c C, consumes body StringList, consumes facts String, consumes helpers Blocks, ruled bool) uses C returns CaseText where C implements CarryingCase
+	var passes = StringList.create(0)
+	for at in 0 upto c.stepCount() 'lines'
+		passes.append(c.lines(at))
+	end 'lines'
+	passes.append(c.endLines())
+	var want = ""
+	for pass in 0 upto carriedPasses 'run'
+		for at in 0 upto c.stepCount() 'each'
+			want = "{want}{c.run(at, pass: pass)}"
+		end 'each'
+		want = "{want}{c.endRead()}"
+	end 'run'
+	var lines = body
+	lines.append(labelled("{kwFor} i {kwIn} 0 {kwUpto} {carriedPasses}", label: "passes", body: passes))
+	lines.push(mustRead("seen", want: want))
+	var out = CaseText.make(lines, facts: facts)
+	out.helpers = helpers
+	out.judged(ruled, broken: false, code: diag.errBorrowEscapes, shown: heldLendKinds())
+	return out
+end 'loopedCase'
+
 // tupleCarriedCase gives two variables lent tuples in the passes of a loop, in steps that the passes share, and reads both at
 // the end of each. In some one of the two is bound to a Turn of its row, which lends from the rows where it is a tuple of
 // Strings, and from nothing where it is one of numbers: a step that then gives it a row is E3927, though it breaks nothing.
@@ -277,7 +336,7 @@ function tupleCarriedCase(d CaseDraw, helper String, number Count, calm bool) re
 	var ruled = false
 	for _ in 0 upto rng.atLeast(2 as Count, extra: carriedSteps) 'steps'
 		let drawn = DrawnStep.draw(rng)
-		ruled = ruled or (turns and not texts and drawn.on == turnedOne and drawn.givesRow())
+		ruled = ruled or (turns and not texts and drawn.place.on == turnedOne and drawn.givesRow())
 		names.push(carriedStepText(drawn.step))
 		steps.push(drawn)
 	end 'steps'
@@ -286,27 +345,181 @@ function tupleCarriedCase(d CaseDraw, helper String, number Count, calm bool) re
 		try vars.set(turnedOne, value: name.turned(name.name)) otherwise panic("fuzz: a variable a case has not")
 		try bound.set(turnedOne, value: "{helper}Turn({helper}Take(rows, at: {turnedOne}))") otherwise panic("fuzz: a variable a case has not")
 	end 'turned'
-	var c = CarriedCase.make(helper, texts: texts, rows: rows.clone(), vars: vars)
+	var c = CarriedCase.make(helper, texts: texts, rows: rows.clone(), vars: vars, steps: steps)
 	body.append(["{kwVar} z = {element(bound, at: 0)}", "{kwVar} w = {element(bound, at: 1)}", "{kwVar} seen = {quoted("")}"])
 	let made = "({quoted("c")}, {quoted("d")})" if texts else "(3, 4)"
 	body.append(["{kwVar} changed = {helper}Rows.create(0)", "changed.push({made})", "changed.push({made})"])
-	var passes = StringList.create(0)
-	for (at, drawn) in steps.enumerated() 'lines'
-		passes.append(c.lines(drawn, at: at as Count))
-	end 'lines'
-	passes.append([noted("z"), noted("w")])
-	body.append(labelled("{kwFor} i {kwIn} 0 {kwUpto} {carriedPasses}", label: "passes", body: passes))
-	var want = ""
-	for pass in 0 upto carriedPasses 'run'
-		for drawn in steps 'each'
-			want = "{want}{c.run(drawn, at: pass)}"
-		end 'each'
-		want = "{want}{c.varAt(0).wanted()}{c.varAt(1).wanted()}"
-	end 'run'
-	body.push(mustRead("seen", want: want))
 	let binding = ", one bound to a turned row" if turns else ""
-	var out = CaseText.make(body, facts: "two variables of {"texts" if texts else "numbers"}{binding}, {names.joined(separator: ", ")}")
-	out.helpers = carriedHelpers(helper, texts: texts)
-	out.judged(ruled, broken: false, code: diag.errBorrowEscapes, shown: heldLendKinds())
-	return out
+	let facts = "two variables of {"texts" if texts else "numbers"}{binding}, {names.joined(separator: ", ")}"
+	return loopedCase(c, body: body, facts: facts, helpers: carriedHelpers(helper, texts: texts), ruled: ruled)
 end 'tupleCarriedCase'
+
+// InterfaceStep is one step of the loop's body of a case whose variables carry lent interface values: a call that lends one,
+// and what is done with what it gives, each as a report names it.
+enum InterfaceStep
+	// picked gives the variable a row's, and crossed the other variable's.
+	picked = "given a row's"
+	crossed = "given the other's"
+	// kept binds a let to the variable, fellBack to it as the fallback of a call that fails, and paired to a tuple of the two
+	// variables, each read after the variable is given a row's.
+	kept = "read through a let after a change"
+	fellBack = "read after a change through a fallback that is the variable"
+	paired = "read after a change through a tuple of the two"
+	// shuffled gives the tuple its own elements turned round, or its first beside a row's, and opened gives the variable an
+	// element of it.
+	shuffled = "beside a tuple given its own elements"
+	opened = "given an element of the tuple"
+	// awaited binds a let to what an await of the variable gives, read after the variable is given what an await of a row gives.
+	awaited = "read after a change through what an await gave"
+end 'InterfaceStep'
+
+type DrawnInterfaceStep
+	var step as InterfaceStep
+	var place as DrawnPlace
+
+	static function draw(mutates rng Rand) returns DrawnInterfaceStep
+		let step = chosen(rng, from: InterfaceStep.allCases)
+		return DrawnInterfaceStep{step: step, place: DrawnPlace.draw(rng)}
+	end 'draw'
+end 'DrawnInterfaceStep'
+
+typealias DrawnInterfaceSteps = Array with DrawnInterfaceStep
+
+// interfaceNames are the variables of a case that carry an interface value alone.
+let interfaceNames = ["z", "w"]
+
+// InterfaceCase is the labels of a case's rows, and those that its variables and its tuple hold as the pass that is run
+// reaches them.
+type InterfaceCase implements CarryingCase
+	var helper as String
+	var rows as StringList
+	var vars as StringList
+	var pair as StringList
+	var steps as DrawnInterfaceSteps
+
+	static function make(helper String, consumes rows StringList, consumes steps DrawnInterfaceSteps) returns Self
+		let first = element(rows, at: 0)
+		let second = element(rows, at: 1)
+		return Self{helper: helper.clone(), rows: rows, vars: [first.clone(), second.clone()], pair: [second.clone(), first.clone()], steps: steps}
+	end 'make'
+
+	function stepCount() returns Count
+		return steps.count()
+	end 'stepCount'
+
+	function endLines() returns StringList
+		return [notedTags(["z", "w", "t.0", "t.1"])]
+	end 'endLines'
+
+	function endRead() returns String
+		return "{element(vars, at: 0)};{element(vars, at: 1)};{element(pair, at: 0)};{element(pair, at: 1)};"
+	end 'endRead'
+
+	// row is the call that lends the row at of the case's array.
+	function row(at String) returns String
+		return "{helper}At(items, at: {at})"
+	end 'row'
+
+	// picking is the call that lends the row at as an interface value, which puts it in a box of the call's site.
+	function picking(at String) returns String
+		return "{helper}Pick({self.row(at)})"
+	end 'picking'
+
+	function lines(at Count) returns StringList
+		let drawn = try steps.get(at) otherwise panic("fuzz: a step past the case's")
+		let name = element(interfaceNames, at: drawn.place.on)
+		let other = element(interfaceNames, at: drawn.place.other())
+		let row = self.picking("i")
+		let both = "{helper}Two({name}, m: {other})"
+		return match drawn.step 'step'
+			picked gives drawn.place.given(name, lent: row, at: at)
+			crossed gives drawn.place.given(name, lent: "{helper}Pick({other})", at: at)
+			kept gives joined(["{kwLet} held{at} = {helper}Pick({name})"], after: joined(drawn.place.given(name, lent: row, at: at), after: [notedTags(["held{at}"])]))
+			fellBack gives joined(["{kwLet} held{at} = {kwTry} {helper}PickOr({name}, fails: {kwTrue}) {kwOtherwise} {name}"], after: joined(drawn.place.given(name, lent: row, at: at), after: [notedTags(["held{at}"])]))
+			paired gives joined(["{kwLet} held{at} = {both}"], after: joined(drawn.place.given(name, lent: row, at: at), after: [notedTags(["held{at}.0", "held{at}.1"])]))
+			shuffled gives joined(drawn.place.given("t", lent: "{helper}Two(t.0, m: {"t.1" if drawn.place.on == 0 else row})", at: at), after: [notedTags(["t.0", "t.1"])])
+			opened gives drawn.place.given(name, lent: "{helper}Pick(t.{drawn.place.on})", at: at)
+			awaited gives joined(["{kwLet} held{at} = {kwAwait} {kwAsync} {helper}Later({name})"], after: joined(drawn.place.given(name, lent: "{kwAwait} {kwAsync} {helper}Later({self.row("i")})", at: at), after: [notedTags(["held{at}"])]))
+		end 'step'
+	end 'lines'
+
+	function run(mutates self, at Count, pass Count) returns String
+		let drawn = (try steps.get(at) otherwise panic("fuzz: a step past the case's")).clone()
+		let before = element(vars, at: drawn.place.on)
+		let other = element(vars, at: drawn.place.other())
+		let row = element(rows, at: pass)
+		if drawn.step == InterfaceStep.shuffled 'shuffle'
+			let first = element(pair, at: 0)
+			if drawn.place.runs(pass) then pair = [element(pair, at: 1) if drawn.place.on == 0 else row.clone(), first.clone()]
+			return "{element(pair, at: 0)};{element(pair, at: 1)};"
+		end 'shuffle'
+		let given = match drawn.step 'given'
+			picked or
+			kept or
+			fellBack or
+			paired or
+			awaited gives row.clone()
+			crossed gives other.clone()
+			opened or
+			shuffled gives element(pair, at: drawn.place.on)
+		end 'given'
+		if drawn.place.runs(pass) then try vars.set(drawn.place.on, value: given) otherwise panic("fuzz: a variable a case has not")
+		return match drawn.step 'read'
+			picked or
+			crossed or
+			opened or
+			shuffled gives ""
+			kept or
+			fellBack or
+			awaited gives "{before};"
+			paired gives "{other};{before};"
+		end 'read'
+	end 'run'
+end 'InterfaceCase'
+
+// notedTags is the statement that adds the tag of each of the interface values names to what the case has read.
+function notedTags(names StringList) returns String
+	var read = braced("seen")
+	for name in names 'names'
+		read = "{read}{braced("{name}.tag()")};"
+	end 'names'
+	return "seen = {quoted(read)}"
+end 'notedTags'
+
+// interfaceHelpers are the interface of a case, the type of its rows, and the functions that lend an interface value: Pick the
+// one it is given, PickOr too where it does not fail, Later once it has yielded, and Two both of its own, turned round.
+function interfaceHelpers(helper String) returns Blocks
+	let face = "{helper}Named"
+	let item = "{helper}Item"
+	let tag = signature("tag", receiver: "", parameters: "", result: "String")
+	let take = method("{kwFunction} {helper}At(items {helper}Items, at ElementIndex) {kwReturns} {kwBorrowed} {item}", name: "{helper}At", body: ["{kwReturn} {kwTry} items.get(at) {kwOtherwise} {panicking("no row")}"])
+	let row = typeDeclaration("{kwType} {item} {kwImplements} {face}", name: item, fields: ["{kwVar} text {kwAs} String"], methods: [factory("text String", fields: "text: text.clone()"), method(tag, name: "tag", body: ["{kwReturn} {kwSelf}.text.clone()"])])
+	let pick = method("{kwFunction} {helper}Pick(n {face}) {kwReturns} {kwBorrowed} {face}", name: "{helper}Pick", body: ["{kwReturn} n"])
+	let pickOr = method("{kwFunction} {helper}PickOr(n {face}, fails bool) {kwReturns} {kwBorrowed} {face} {kwThrows} ArrayError", name: "{helper}PickOr", body: ["{kwIf} fails {kwThen} {kwThrow} ArrayError.emptySlot", "{kwReturn} n"])
+	let two = method("{kwFunction} {helper}Two(n {face}, m {face}) {kwReturns} {kwBorrowed} ({face}, {face})", name: "{helper}Two", body: ["{kwReturn} (m, n)"])
+	let later = method("{kwFunction} {helper}Later(n {face}) {kwReturns} {kwBorrowed} {face}", name: "{helper}Later", body: ["Scheduler.yield()", "{kwReturn} n"])
+	return [block("{kwInterface} {face}", label: face, body: [tag]), row, [aliased("{helper}Items", to: "Array {kwWith} {item}")], take, pick, pickOr, two, later]
+end 'interfaceHelpers'
+
+// interfaceCarriedCase gives two variables, and a tuple of two, lent interface values in the passes of a loop, in steps that
+// the passes share, and reads them all at the end of each. Every one lends from the rows of the case, so nothing is refused.
+function interfaceCarriedCase(d CaseDraw, helper String, number Count) returns CaseText
+	var rng = Rand.new(d.parts)
+	var body = ["{kwVar} items = {helper}Items.create(0)"]
+	var rows = StringList.create(0)
+	for i in 0 upto carriedPasses 'rows'
+		rows.push("r{number}{i}")
+		body.push("items.push({helper}Item.make({quoted("r{number}{i}")}))")
+	end 'rows'
+	var steps = DrawnInterfaceSteps.create(0)
+	var names = StringList.create(0)
+	for _ in 0 upto rng.atLeast(2 as Count, extra: carriedSteps) 'steps'
+		let drawn = DrawnInterfaceStep.draw(rng)
+		names.push(drawn.step.rawValue)
+		steps.push(drawn)
+	end 'steps'
+	var c = InterfaceCase.make(helper, rows: rows, steps: steps)
+	body.append(["{kwVar} z = {c.picking("0")}", "{kwVar} w = {c.picking("1")}", "{kwVar} t = {helper}Two({c.row("0")}, m: {c.row("1")})", "{kwVar} seen = {quoted("")}"])
+	let facts = "variables of interface values, {names.joined(separator: ", ")}"
+	return loopedCase(c, body: body, facts: facts, helpers: interfaceHelpers(helper), ruled: false)
+end 'interfaceCarriedCase'

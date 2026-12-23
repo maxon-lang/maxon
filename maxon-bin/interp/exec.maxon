@@ -594,7 +594,7 @@ function execFuncValue(mutates vm Vm, f ir.IrFunction, x ir.Instr)
 	vm.setRef(x.dst, o: o)
 end 'execFuncValue'
 
-// The box of an interface value is a record of two words: the table, which the interpreter names by its index among the
+// The box of an interface value is a record of the table, which the interpreter names by its index among the
 // program's tables, and the value.
 let boxTableWord = (ir.ifaceTableOffset / wordBytes) as Count
 
@@ -602,8 +602,7 @@ let boxValueWord = (ir.ifaceValueOffset / wordBytes) as Count
 
 // setBoxTable makes the box o of an interface value name the table t, by its index among the program's tables, and trap a
 // copy where the table does.
-function setBoxTable(mutates vm Vm, o Count, t ir.WitnessTable)
-	let index = try vm.prog.tables.get(t.symbol) otherwise panic("interp: the table {t.symbol} was not indexed")
+function setBoxTable(mutates vm Vm, o Count, index Count)
 	let c = vm.h.field(o, i: boxTableWord)
 	raceCell(vm, c: c, write: true)
 	vm.h.cellWords.set(c, n: try index as ir.Word otherwise panic("interp: a table past a word"), r: 0, lent: false)
@@ -612,10 +611,15 @@ function setBoxTable(mutates vm Vm, o Count, t ir.WitnessTable)
 	try vm.h.oTrapsCopy.set(o, value: not copies) otherwise panic("Heap.oTrapsCopy: an index past the end")
 end 'setBoxTable'
 
+// indexOfTable is the index among the program's tables of the table t.
+function indexOfTable(vm Vm, t ir.WitnessTable) returns Count
+	return try vm.prog.tables.get(t.symbol) otherwise panic("interp: the table {t.symbol} was not indexed")
+end 'indexOfTable'
+
 // execBox makes an interface value on the heap, which owns the value: it must be in flight, or a scalar.
 function execBox(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let o = newBox(vm, words: ir.ifaceBoxBytes / wordBytes)
-	setBoxTable(vm, o: o, t: ir.boxTable(f, x: x))
+	setBoxTable(vm, o: o, index: indexOfTable(vm, t: ir.boxTable(f, x: x)))
 	try store(vm, f: f, c: vm.h.field(o, i: boxValueWord), src: ir.boxValue(x), what: "the box of an interface value")
 	vm.setRef(x.dst, o: o)
 end 'execBox'
@@ -632,6 +636,18 @@ function frameRecord(mutates vm Vm, at Count, words Count, area bool) returns Co
 	return made
 end 'frameRecord'
 
+// renewFrameBox is the record of the frame box box of the frame that runs, given anew to an interface value of the table at
+// index whose value word holds the object stored, or 0, and the new version of the reference its words are stamped through.
+// The caller writes the value word.
+function renewFrameBox(mutates vm Vm, box Count, index Count, stored Count) returns (Count, Count)
+	let o = frameRecord(vm, at: box, words: ir.ifaceBoxBytes / wordBytes, area: false)
+	let version = vm.h.nextVersion()
+	stampWrite(vm, c: vm.h.field(o, i: boxTableWord), version: versionWord(version), stored: 0)
+	stampWrite(vm, c: vm.h.field(o, i: boxValueWord), version: versionWord(version), stored: stored)
+	setBoxTable(vm, o: o, index: index)
+	return (o, version)
+end 'renewFrameBox'
+
 // execFrameBox makes an interface value in a frame box of the frame that runs, which holds the value as it is and owns
 // nothing: a value lent to a borrow, or a scalar. The frame box is a record of the frame's (frameRecord), as the executable's
 // is the same two words of the frame; it is no heap allocation, so nothing frees it, and it ends with its frame. Each run
@@ -639,17 +655,35 @@ end 'frameRecord'
 function execFrameBox(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let src = ir.frameBoxValue(x)
 	if isManaged(f, r: src) then _ = try live(vm, o: vm.ref(src), what: "a value that an interface value borrows")
-	let o = frameRecord(vm, at: ir.frameBoxBox(x), words: ir.ifaceBoxBytes / wordBytes, area: false)
-	let version = vm.h.nextVersion()
+	let index = indexOfTable(vm, t: ir.frameBoxTable(f, x: x))
+	let (o, version) = renewFrameBox(vm, box: ir.frameBoxBox(x), index: index, stored: vm.ref(src))
 	let c = vm.h.field(o, i: boxValueWord)
-	stampWrite(vm, c: vm.h.field(o, i: boxTableWord), version: versionWord(version), stored: 0)
-	stampWrite(vm, c: c, version: versionWord(version), stored: vm.ref(src))
-	setBoxTable(vm, o: o, t: ir.frameBoxTable(f, x: x))
 	try requireWrites(vm, f: f, src: src, c: c, what: "a value that an interface value borrows")
 	raceCell(vm, c: c, write: true)
 	copyFromReg(vm, c: c, src: src)
 	vm.nameRecord(x.dst, o: o, version: version)
 end 'execFrameBox'
+
+// execFrameCopy fills a frame box of the frame that runs with what another interface value's box holds, read through its
+// reference, and lends what that box does.
+function execFrameCopy(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let what = "a copy of an interface value"
+	let src = ir.frameCopySrc(x)
+	let from = try live(vm, o: vm.ref(src), what: what)
+	let through = vm.num(src)
+	let table = try tableOf(vm, o: from, version: through, what: what)
+	let held = vm.h.field(from, i: boxValueWord)
+	try requirePlaceHeld(vm, c: held, what: what)
+	raceCell(vm, c: held, write: false)
+	let n = try numberRead(vm, c: held, version: through, what: what)
+	let r = vm.h.cellWords.rAt(held)
+	// The source may be the box that is filled, so it is read before either word is stamped.
+	let (o, version) = renewFrameBox(vm, box: ir.frameCopyBox(x), index: table, stored: vm.h.refOf(held))
+	let c = vm.h.field(o, i: boxValueWord)
+	raceCell(vm, c: c, write: true)
+	vm.h.cellWords.set(c, n: n, r: r, lent: true)
+	vm.nameRecord(x.dst, o: o, version: version)
+end 'execFrameCopy'
 
 // execFrameArea gives the frame area of the frame that runs, a record of as many words as the tuple it holds the borrows
 // of (frameRecord), as the executable's is the same words of the frame. It owns nothing and nothing owns it: the frame keeps
