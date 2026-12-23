@@ -1378,6 +1378,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-23 15:27:32 | e00d0585 | A map or a set whose keys share a hash grows in place, and its memory stays linear | 385433 | 7131 | 15217 | 8214 | 17650020 | 1560.3 | 1632.5 | eric-pc x64-windows | busy machine | 5444 | 91268 | 17.9 | 3.1 | 1.2 | 19825 | — | 193454987136 (index 100.146420, e8974657) |
 | 2026-12-23 15:44:38 | 07959f45 | Use maxon throughout the tree and guard the name in the gate | 385433 | 6653 | 7811 | 7703 | 17650020 | 1558.9 | 1631.4 | eric-pc x64-windows | C2 +14.1% since 6bdddc27, Cached +32.4% since c1b215c0, Peak MB +2.4% since 9fc50c13, Lint +12.8% since d7941d06 | 5192 | 91268 | 0.3 | 0.7 | 1.4 | 18734 | — | 193426007889 (index 100.128703, e8974657) |
 | 2026-12-23 16:19:07 | cf5def37 | The parts of a literal are joined whatever their order and depth | 387294 | 6868 | 8017 | 7945 | 17805668 | 1572.1 | 1646.6 | eric-pc x64-windows | C2 +17.2% since 6bdddc27, Cached +38.0%, Peak MB +2.9% since 9fc50c13, Lint +12.9% since d7941d06 | 5431 | 91268 | 0.2 | 0.5 | 0.4 | 18831 | — | 195315828992 (index 100.292746, 07959f45) |
+| 2026-12-23 16:28:57 | fab3b45a | A constant that numbers choose is a number, and a part of a constant is known as the constant is | 387750 | 6936 | 8134 | 8279 | 17842340 | 1564.1 | 1636.6 | eric-pc x64-windows | busy machine | 5541 | 91268 | 1.3 | 1.6 | 1.1 | 19478 | — | 196052955867 (index 100.552656, cf5def37) |
 
 ## Accepted rises
 
@@ -1915,6 +1916,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-23 15:27:32 | e00d0585 | eric-pc x64-windows | 6 | 84629978 | 11274.8 | 14171 | 1205.4 | 2.021 | 2.91 | 1.87 | — | 62261389 | 2.026 |
 | 2026-12-23 15:44:38 | 07959f45 | eric-pc x64-windows | 6 | 84629978 | 11274.8 | 13078 | 1209.2 | 2.021 | 1.98 | 1.80 | — | 62261389 | 2.026 |
 | 2026-12-23 16:19:07 | cf5def37 | eric-pc x64-windows | 6 | 84841738 | 11300.1 | 13171 | 1210.8 | 2.021 | 2.10 | 1.83 | — | 62418216 | 2.026 |
+| 2026-12-23 16:28:57 | fab3b45a | eric-pc x64-windows | 6 | 85852419 | 11334.6 | 13890 | 1207.9 | 2.021 | 2.03 | 1.82 | — | 63219598 | 2.026 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
