@@ -13,7 +13,13 @@ let walkMainStart = 0x20 as Count
 
 let walkWaitStart = 0x40 as Count
 
-let walkCodeEnd = 0x420 as Count
+let walkCodeEnd = 0x460 as Count
+
+// rt.returnPreempt, from walkReturnStubStart to walkCodeEnd, and the record of the thread's green thread, which the context
+// names where a case changes a return (walkWordsChanged).
+let walkReturnStubStart = 0x420 as Count
+
+let walkRecordAt = 0x2200 as Count
 
 // The rest of the code: rt.sigreturn, the trampoline of the signals, whose first instruction a handler's return lands on on Linux;
 // the handler, runtime::fault, framed as the others are; spin, a frameless leaf; rt.threadStart, framed; rt.asyncPreempt past its prologue (at
@@ -86,7 +92,8 @@ function walkSidecar(targetTriple String, prologue mxdbg.MxdbgIndex, handler Str
 		addWalkFunction(w, name: handler, origin: mxdbg.MxdbgOrigin.synthesized, start: walkHandlerStart as mxdbg.MxdbgIndex, past: walkPreemptStart as mxdbg.MxdbgIndex, prologue: prologue, frameSize: room)
 	end 'handler'
 	addWalkFunction(w, name: ir.rtSymbol(ir.Rt.rtAsyncPreempt), origin: mxdbg.MxdbgOrigin.synthesized, start: walkPreemptStart as mxdbg.MxdbgIndex, past: 0x400, prologue: target.asyncPreemptArm64PrologueBytes, frameSize: target.asyncPreemptArm64FrameBytes)
-	addWalkFunction(w, name: "runtime::park", origin: mxdbg.MxdbgOrigin.runtime, start: walkParkStart as mxdbg.MxdbgIndex, past: 0x420, prologue: prologue)
+	addWalkFunction(w, name: "runtime::park", origin: mxdbg.MxdbgOrigin.runtime, start: walkParkStart as mxdbg.MxdbgIndex, past: walkReturnStubStart as mxdbg.MxdbgIndex, prologue: prologue)
+	addWalkFunction(w, name: ir.rtSymbol(ir.Rt.rtReturnPreempt), origin: mxdbg.MxdbgOrigin.synthesized, start: walkReturnStubStart as mxdbg.MxdbgIndex, past: walkCodeEnd as mxdbg.MxdbgIndex, prologue: 0, frameSize: 0)
 	return sidecarWithThreadKey(w, keyAt: walkKeyAt as mxdbg.MxdbgIndex, targetTriple: targetTriple)
 end 'walkSidecar'
 
@@ -257,6 +264,20 @@ function placeLinuxSigframe(mutates words project.CountList, arch ast.TargetArch
 	end 'arm64'
 end 'placeLinuxSigframe'
 
+// linuxHandlerSeed places the frame record of the handler of the signal whose frame is at walkSignalFrame, which returns into
+// the trampoline, and gives the registers of a thread in that handler.
+function linuxHandlerSeed(mutates words project.CountList, arch ast.TargetArch) returns PhysicalFrame
+	let handlerFp = minus(walkSignalFrame, by: walkX64RecordBytes if arch == ast.TargetArch.x64 else walkFrameBytes as Count)
+	placeWalkWord(words, address: plus(handlerFp, by: wordBytes), value: walkSigreturnStart)
+	return contextSeed(stoppedRegisters(arch, pc: plus(walkFaultStart, by: 8), sp: handlerFp, fp: handlerFp, link: walkSigreturnStart))
+end 'linuxHandlerSeed'
+
+// placeRecord places a frame record: the caller's frame pointer and the return to it.
+function placeRecord(mutates words project.CountList, at Count, saved Count, returnsTo Count)
+	placeWalkWord(words, address: at, value: saved)
+	placeWalkWord(words, address: plus(at, by: wordBytes), value: returnsTo)
+end 'placeRecord'
+
 // expectLinuxSignalWalk walks a thread stopped in the handler of a signal that stopped wait, past its prologue, on a Linux
 // program of a processor, and holds the walk to the handler, the trampoline, the code the signal stopped and what it returns to.
 // A second signal, nested, that the thread took at the trampoline's first instruction before the first's handler ran, has its own
@@ -271,9 +292,7 @@ function expectLinuxSignalWalk(targetTriple String, arch ast.TargetArch, nested 
 	end 'nested' else 'single'
 		placeLinuxSigframe(words, arch: arch, frame: walkSignalFrame, pc: wait, sp: walkWaitFp, fp: walkWaitFp, link: walkMainReturn)
 	end 'single'
-	let handlerFp = minus(walkSignalFrame, by: walkX64RecordBytes if arch == ast.TargetArch.x64 else walkFrameBytes as Count)
-	placeWalkWord(words, address: plus(handlerFp, by: wordBytes), value: walkSigreturnStart)
-	let seed = contextSeed(stoppedRegisters(arch, pc: plus(walkFaultStart, by: 8), sp: handlerFp, fp: handlerFp, link: walkSigreturnStart))
+	let seed = linuxHandlerSeed(words, arch: arch)
 	let names = walkedBy(walkCode(targetTriple, arch: arch), memory: WordMemory.of(walkMemoryBase, words: words), seed: seed, base: Option.none)
 	let wanted = "runtime::fault rt.sigreturn rt.sigreturn runtime::wait main rt.entry" if nested else "runtime::fault rt.sigreturn runtime::wait main rt.entry"
 	expectWalked("{targetTriple} nested" if nested else targetTriple.clone(), names: names, wanted: wanted)
@@ -436,10 +455,8 @@ let walkForeignCallerFp = 0x2E60 as Count
 
 test 'a thread held past the prologue of the code of the system walks on from the first of its frame records that returns into the program'
 	var words = trampolineDeliveryWords()
-	placeWalkWord(words, address: walkForeignFp, value: walkForeignCallerFp)
-	placeWalkWord(words, address: plus(walkForeignFp, by: wordBytes), value: walkOutsideImage)
-	placeWalkWord(words, address: walkForeignCallerFp, value: walkTrampolineFp)
-	placeWalkWord(words, address: plus(walkForeignCallerFp, by: wordBytes), value: walkSigreturnImportReturn)
+	placeRecord(words, at: walkForeignFp, saved: walkForeignCallerFp, returnsTo: walkOutsideImage)
+	placeRecord(words, at: walkForeignCallerFp, saved: walkTrampolineFp, returnsTo: walkSigreturnImportReturn)
 	let names = heldOutsideNames(words, link: walkOutsideImage, fp: walkForeignFp)
 	expectWalked("a thread deep in the system's code", names: names, wanted: "rt.sigreturn runtime::wait main rt.entry")
 end 'a thread held past the prologue of the code of the system walks on from the first of its frame records that returns into the program'
@@ -467,3 +484,135 @@ test 'a walk through arm64 rt.asyncPreempt past its prologue goes on through a p
 	let names = walkedBy(walkCode("arm64-linux", arch: ast.TargetArch.arm64), memory: WordMemory.of(walkMemoryBase, words: words), seed: seed, base: Option.none)
 	expectWalked("a preempted leaf", names: names, wanted: "runtime::park rt.asyncPreempt spin main rt.entry")
 end 'a walk through arm64 rt.asyncPreempt past its prologue goes on through a preempted leaf to its caller, by the link register the stub saved'
+
+// walkWordsChanged are walkWords whose context names the green thread at walkRecordAt, whose changed return had the address
+// original.
+function walkWordsChanged(key Count, slot Count, original Count) returns project.CountList
+	var words = walkWords(key, slot: slot, entryFp: 0)
+	placeWalkWord(words, address: plus(walkContext, by: figureNamed(mxdbg.ContextGreenOffsetFigureName)), value: walkRecordAt)
+	placeWalkWord(words, address: plus(walkRecordAt, by: figureNamed(mxdbg.GreenReturnToOffsetFigureName)), value: original)
+	return words
+end 'walkWordsChanged'
+
+// walkLinuxBase is the base of a Linux thread whose context is walkContext: the slot x64's fs points at, and arm64's
+// tpidr_el0 itself.
+function walkLinuxBase(arch ast.TargetArch) returns Count
+	return walkTsdSlot() if arch == ast.TargetArch.x64 else walkContext
+end 'walkLinuxBase'
+
+function walkedFrames(targetTriple String, arch ast.TargetArch, words project.CountList, seed PhysicalFrame, base Count) returns PhysicalFrames
+	let code = walkCode(targetTriple, arch: arch)
+	let walk = FrameWalk.of(code.sidecar(), imageBase: 0, textRva: 0)
+	return walk.frames(WordMemory.of(walkMemoryBase, words: words.clone()), code: code, seed: seed, base: Option.some(base))
+end 'walkedFrames'
+
+// expectChangedWalk holds a walk to its functions, and the frames of the addresses given to those addresses.
+function expectChangedWalk(what String, targetTriple String, frames PhysicalFrames, wanted String, returns project.CountList)
+	let code = walkCode(targetTriple, arch: ast.TargetArch.x64)
+	expectWalked(what, names: walkedNames(code.sidecar(), frames: frames), wanted: wanted)
+	for i in 0 upto returns.count() 'returns'
+		let at = minus(frames.count(), by: minus(returns.count(), by: i))
+		let frame = try frames.get(at) otherwise panic("{what}: no frame {at}")
+		if frame.pc != returns.get(i) then panic("{what}: frame {at} is at {hexWord(frame.pc)}, not {hexWord(returns.get(i))}")
+	end 'returns'
+end 'expectChangedWalk'
+
+test 'a walk through a frame record whose return was changed names the caller the record returned to'
+	for arch in [ast.TargetArch.x64, ast.TargetArch.arm64] 'arches'
+		let triple = "x64-linux" if arch == ast.TargetArch.x64 else "arm64-linux"
+		var words = walkWordsChanged(0, slot: walkTsdSlot(), original: walkMainReturn)
+		placeWalkWord(words, address: plus(walkWaitFp, by: wordBytes), value: walkReturnStubStart)
+		let frames = walkedFrames(triple, arch: arch, words: words, seed: waitSeed(arch), base: walkLinuxBase(arch))
+		expectChangedWalk("{triple} changed record", targetTriple: triple, frames: frames, wanted: "runtime::wait main rt.entry", returns: [walkMainReturn, walkEntryReturn])
+	end 'arches'
+end 'a walk through a frame record whose return was changed names the caller the record returned to'
+
+test 'a walk through a changed return of the frame at the top, on x64 the word at the stack pointer and on arm64 the link register, names its caller'
+	let stackAt = 0x2E00 as Count
+	var words = walkWordsChanged(0, slot: walkTsdSlot(), original: walkMainReturn)
+	placeWalkWord(words, address: stackAt, value: walkReturnStubStart)
+	let spin = plus(walkSpinStart, by: 8)
+	let x64 = contextSeed(stoppedRegisters(ast.TargetArch.x64, pc: spin, sp: stackAt, fp: walkMainFp, link: 0))
+	let frames = walkedFrames("x64-linux", arch: ast.TargetArch.x64, words: words, seed: x64, base: walkTsdSlot())
+	expectChangedWalk("x64 changed word at the stack pointer", targetTriple: "x64-linux", frames: frames, wanted: "spin main rt.entry", returns: [walkMainReturn, walkEntryReturn])
+	let arm64 = contextSeed(stoppedRegisters(ast.TargetArch.arm64, pc: spin, sp: stackAt, fp: walkMainFp, link: walkReturnStubStart))
+	let linked = walkedFrames("arm64-linux", arch: ast.TargetArch.arm64, words: words, seed: arm64, base: walkContext)
+	expectChangedWalk("arm64 changed x30", targetTriple: "arm64-linux", frames: linked, wanted: "spin main rt.entry", returns: [walkMainReturn, walkEntryReturn])
+end 'a walk through a changed return of the frame at the top, on x64 the word at the stack pointer and on arm64 the link register, names its caller'
+
+test 'a thread in the system whose link register or frame record was changed walks on at the caller it returned to'
+	var words = walkWordsChanged(walkMacosKey, slot: walkTsdSlot(), original: walkMainReturn)
+	let linked = heldOutsideNames(words, link: walkReturnStubStart, fp: walkMainFp)
+	expectWalked("a changed link register", names: linked, wanted: "main rt.entry")
+	placeRecord(words, at: walkTrampolineFp, saved: walkMainFp, returnsTo: walkReturnStubStart)
+	let recorded = heldOutsideNames(words, link: walkOutsideImage, fp: walkTrampolineFp)
+	expectWalked("a changed record of the system's chain", names: recorded, wanted: "main rt.entry")
+end 'a thread in the system whose link register or frame record was changed walks on at the caller it returned to'
+
+// The caller's stack pointer of the return that was changed, which rt.returnPreempt's frames are written around.
+let walkReturnedSp = 0x2F10 as Count
+
+// expectStubStop walks a thread stopped in rt.returnPreempt at an offset with a stack pointer, and holds it to the caller
+// whose return was changed, at that address with the caller's stack pointer.
+function expectStubStop(targetTriple String, arch ast.TargetArch, words project.CountList, base Count, at Count, sp Count)
+	let seed = contextSeed(stoppedRegisters(arch, pc: plus(walkReturnStubStart, by: at), sp: sp, fp: walkMainFp, link: walkReturnStubStart if at == 0 else walkMainReturn))
+	let frames = walkedFrames(targetTriple, arch: arch, words: words, seed: seed, base: base)
+	let what = "{targetTriple} in rt.returnPreempt at {at}"
+	expectChangedWalk(what, targetTriple: targetTriple, frames: frames, wanted: "main rt.entry", returns: [walkMainReturn, walkEntryReturn])
+	let first = try frames.get(0) otherwise panic("{what}: no frame")
+	if first.sp != walkReturnedSp or first.fp != walkMainFp or first.top then panic("{what}: the caller stands at sp {hexWord(first.sp)} fp {hexWord(first.fp)} top {first.top}")
+end 'expectStubStop'
+
+test 'a thread stopped at any instruction of rt.returnPreempt stands at the address its changed return had, with the stack pointer of the caller'
+	let frameBytes = figureNamed(mxdbg.ReturnPreemptX64FrameBytesFigureName)
+	let ending = minus(minus(walkCodeEnd, by: walkReturnStubStart), by: figureNamed(mxdbg.ReturnPreemptX64EndingBytesFigureName))
+	let windowsSlot = plus(walkTeb, by: plus(target.tebTlsSlotsOffset, by: walkWindowsKey))
+	for system in [ast.TargetSystem.linux, ast.TargetSystem.windows] 'systems'
+		let windows = system == ast.TargetSystem.windows
+		let triple = "x64-windows" if windows else "x64-linux"
+		let base = walkTeb if windows else walkTsdSlot()
+		let words = walkWordsChanged(walkWindowsKey, slot: windowsSlot if windows else walkTsdSlot(), original: walkMainReturn)
+		let lowered = minus(walkReturnedSp, by: frameBytes)
+		expectStubStop(triple, arch: ast.TargetArch.x64, words: words, base: base, at: 0, sp: walkReturnedSp)
+		for at in [5 as Count, 9, 27, minus(ending, by: 1)] 'within'
+			expectStubStop(triple, arch: ast.TargetArch.x64, words: words, base: base, at: at, sp: lowered)
+		end 'within'
+		expectStubStop(triple, arch: ast.TargetArch.x64, words: words, base: base, at: ending, sp: minus(walkReturnedSp, by: target.preemptResumeMoved(system)))
+	end 'systems'
+	let words = walkWordsChanged(0, slot: walkTsdSlot(), original: walkMainReturn)
+	for at in [0 as Count, 4, 8, 12, 16, 20] 'instructions'
+		expectStubStop("arm64-linux", arch: ast.TargetArch.arm64, words: words, base: walkContext, at: at, sp: walkReturnedSp)
+	end 'instructions'
+end 'a thread stopped at any instruction of rt.returnPreempt stands at the address its changed return had, with the stack pointer of the caller'
+
+test 'a walk between the writes that move a change to a nearer return names every caller'
+	var words = walkWordsChanged(0, slot: walkTsdSlot(), original: walkEntryReturn)
+	let outer = plus(walkMainFp, by: wordBytes)
+	let nearer = plus(walkWaitFp, by: wordBytes)
+	let returnTo = plus(walkRecordAt, by: figureNamed(mxdbg.GreenReturnToOffsetFigureName))
+	placeWalkWord(words, address: outer, value: walkReturnStubStart)
+	let writes = [WordWrite.make(outer, value: walkEntryReturn), WordWrite.make(returnTo, value: walkMainReturn), WordWrite.make(nearer, value: walkReturnStubStart)]
+	var written = 0 as Count
+	while written <= writes.count() 'states'
+		if written > 0 'write'
+			let write = try writes.get(minus(written, by: 1)) otherwise panic("a write past the move")
+			placeWalkWord(words, address: write.address, value: write.value)
+		end 'write'
+		let frames = walkedFrames("x64-linux", arch: ast.TargetArch.x64, words: words, seed: waitSeed(ast.TargetArch.x64), base: walkTsdSlot())
+		expectChangedWalk("after {written} writes of a move", targetTriple: "x64-linux", frames: frames, wanted: "runtime::wait main rt.entry", returns: [walkMainReturn, walkEntryReturn])
+		written = table.successor(written)
+	end 'states'
+end 'a walk between the writes that move a change to a nearer return names every caller'
+
+test 'a walk of a signal delivered in rt.returnPreempt goes on to the caller of the changed return'
+	for arch in [ast.TargetArch.x64, ast.TargetArch.arm64] 'arches'
+		let x64 = arch == ast.TargetArch.x64
+		let triple = "x64-linux" if x64 else "arm64-linux"
+		var words = walkWordsChanged(0, slot: walkTsdSlot(), original: walkMainReturn)
+		let stopped = minus(walkReturnedSp, by: figureNamed(mxdbg.ReturnPreemptX64FrameBytesFigureName)) if x64 else walkReturnedSp
+		placeLinuxSigframe(words, arch: arch, frame: walkSignalFrame, pc: plus(walkReturnStubStart, by: 8), sp: stopped, fp: walkMainFp, link: walkMainReturn)
+		let seed = linuxHandlerSeed(words, arch: arch)
+		let frames = walkedFrames(triple, arch: arch, words: words, seed: seed, base: walkLinuxBase(arch))
+		expectChangedWalk("{triple} signal in rt.returnPreempt", targetTriple: triple, frames: frames, wanted: "runtime::fault rt.sigreturn main rt.entry", returns: [walkMainReturn, walkEntryReturn])
+	end 'arches'
+end 'a walk of a signal delivered in rt.returnPreempt goes on to the caller of the changed return'

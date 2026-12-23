@@ -2555,6 +2555,7 @@ function motionSessions(suite Suite, root String) throws sys.Failure
 	_ = try motionSession(suite, exe: exe, steps: overSpin, run: MotionRun.timed(lines(["spin"]), succeeds: true))
 	try detachedSession(suite, exe: exe, steps: brokenAt(body, owner: "main", cleared: false), refused: lines(["backtrace", "pause"]))
 	try preemptedPauses(suite, root: root, turn: turn)
+	try finishOutOfLongEntry(suite, root: root)
 end 'motionSessions'
 
 // pausesOfPreemptedSpin is how many pauses the preempted session takes: each waits out the second of its continue. A pause
@@ -2577,6 +2578,45 @@ function preemptedPauses(suite Suite, root String, turn Count) throws sys.Failur
 	end 'pauses'
 	_ = try motionSession(suite, exe: exe, steps: steps, run: MotionRun.timed(lines(["spin"]), succeeds: true))
 end 'preemptedPauses'
+
+// longEntryProgram compares two long strings without end on main's green thread, which the monitor asks to stop: the compare
+// is one long entry of the runtime, so a pause finds the thread in it, its return into main changed to take the ask.
+let longEntryProgram = "function same(one String, other String) returns bool\n\treturn one == other\nend 'same'\n\nfunction beside() returns Count\n\tsleep(1)\n\treturn 1\nend 'beside'\n\nfunction main() returns ExitCode\n\tlet besides = async beside()\n\tvar one = \"a\"\n\tvar other = \"a\"\n\tfor _ in 0 upto 24 'doublings'\n\t\tone = \"\{one\}\{one\}\"\n\t\tother = \"\{other\}\{other\}\"\n\tend 'doublings'\n\tvar matches = 0 as Count\n\twhile same(one, other: other) 'compares'\n\t\tmatches = (try matches + 1 otherwise 0) mod 1000\n\tend 'compares'\n\tprint(\"\{matches\} \{await besides\}\\n\")\n\treturn 0\nend 'main'\n"
+
+let longEntryName = "long-entry"
+
+// mostPausesOfLongEntry bounds the sessions run for one pause that stands on the entry's own frames: a pause meets a delivery
+// of the preemption signal about once in a few hundred (pausesOfPreemptedSpin), whose frames stand above the entry's and move
+// its number.
+let mostPausesOfLongEntry = 5 as Count
+
+// finishOutOfLongEntry finishes the runtime's entry that a pause finds a preempted program's thread in, which stops in the
+// entry's caller, though the entry returns to rt.returnPreempt, and then steps over the next such entry, around the loop.
+function finishOutOfLongEntry(suite Suite, root String) throws sys.Failure
+	var one = suite.clone()
+	one.env.upsert(maxProcsVariable.clone(), value: "1")
+	let exe = try debugBuilt(suite, root: root, name: longEntryName, source: longEntryProgram, flags: lines(["--fast-preemption"]))
+	let entry = Expect.lineStarts("\{\"event\":\"frame\",\"frame\":1,\"function\":\"runtime::streq\",")
+	var steps = SessionSteps.create(0)
+	steps.push(SessionStep.make("run", event: timedOutFor("a stop")))
+	steps.push(SessionStep.make("pause", event: Expect.lineStarts("\{\"event\":\"stop\",\"reason\":\"pause\",")))
+	steps.push(SessionStep.make("frame 1", event: entry.clone()))
+	let comparing = lineOf(longEntryProgram, marker: "while same")
+	let counting = lineOf(longEntryProgram, marker: "matches = (try")
+	let file = "{longEntryName}.maxon"
+	steps.push(stopAt("finish", reason: "step", owner: "main", line: comparing, file: file))
+	for line in [counting, comparing, counting] 'around'
+		steps.push(stopAt("next", reason: "step", owner: "main", line: line, file: file))
+	end 'around'
+	let run = MotionRun.timed(StringArray.create(0), succeeds: true)
+	var out = try motionRan(one, exe: exe, steps: steps, run: run)
+	var pauses = 1 as Count
+	while pauses < mostPausesOfLongEntry and not anyLine(out.standardOutput.lines(), expect: entry) 'again'
+		out = try motionRan(one, exe: exe, steps: steps, run: run)
+		pauses = pauses + 1
+	end 'again'
+	try motionHeld(out, exe: exe, steps: steps, run: run)
+end 'finishOutOfLongEntry'
 
 // oneSecondStops is the stop budget of a session that waits for a program that does not stop.
 let oneSecondStops = "--stop-timeout=1"
@@ -2949,6 +2989,13 @@ end 'conditionRefused'
 // motionSession runs the batch session of a program with the steps' commands as run says, holds its exit to run's and its
 // standard output to the steps and run's ending, and is that output.
 function motionSession(suite Suite, exe String, steps SessionSteps, run MotionRun) returns String throws sys.Failure
+	let out = try motionRan(suite, exe: exe, steps: steps, run: run)
+	try motionHeld(out, exe: exe, steps: steps, run: run)
+	return out.standardOutput.clone()
+end 'motionSession'
+
+// motionRan runs the batch session of steps on the program at exe.
+function motionRan(suite Suite, exe String, steps SessionSteps, run MotionRun) returns sys.Ran throws sys.Failure
 	let commands = commandsArgument(steps)
 	var args = StringArray.create(0)
 	args.push("debug")
@@ -2960,13 +3007,16 @@ function motionSession(suite Suite, exe String, steps SessionSteps, run MotionRu
 		args.push("--")
 		args.append(run.programArgs.clone())
 	end 'programArgs'
-	let session = "{commands} of {exe} {run.programArgs.joined(separator: " ")}"
-	let out = try sessionRan(suite, dir: suite.root, args: args)
+	return try sessionRan(suite, dir: suite.root, args: args)
+end 'motionRan'
+
+// motionHeld holds a session that motionRan ran to how it ended and to its steps.
+function motionHeld(out sys.Ran, exe String, steps SessionSteps, run MotionRun) throws sys.Failure
+	let session = "{commandsArgument(steps)} of {exe} {run.programArgs.joined(separator: " ")}"
 	if out.succeeded != run.succeeds then throw sys.fail("debug info: the batch session {session} {"succeeds" if out.succeeded else "fails"} ({out.ending}): {out.standardOutput}")
 	let difference = sessionDifference(out.standardOutput, session: session, steps: steps, ending: run.ending)
 	if difference.isSome() then throw difference.unwrap().failure(out.standardOutput)
-	return out.standardOutput.clone()
-end 'motionSession'
+end 'motionHeld'
 
 function dumpedPart(suite Suite, exe String, parts Array with String) returns String throws sys.Failure
 	var rest = ["--dump-info", exe.clone()]

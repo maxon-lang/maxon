@@ -1,6 +1,6 @@
 #if not os(Wasi)
 	// The memory of a held thread's process as the walk of that thread reads it. The stack above the thread's stack pointer is
-	// copied once, when the hold begins, so that the walk's reads of its frame records make no system call while the thread stands
+	// copied when the hold begins, so that the walk's reads of its frame records make no system call while the thread stands
 	// still: a walk reads about two words a frame, and each read through the system costs a call.
 	// stackChunkBytes is what the window is read in. A 4 KiB-aligned chunk lies within one page of every system the profile runs on
 	// (4 KiB on x64, 16 KiB on arm64 macOS), so a chunk is wholly readable or not, and the window's end is where the stack's is.
@@ -10,35 +10,60 @@
 	interface HeldReader
 		function readHeld(address Count, count Count) returns Option with ByteArray
 		function readLimit() returns Count
+		// readKept reads a word that another thread of the process may write while this one is held.
+		function readKept(mutates self, address Count) returns Option with ByteArray
 	end 'HeldReader'
 
-	// HeldWindow is a copy of a held thread's stack: the longest run of readable chunks from the one that holds its stack pointer
-	// up, at most a read's limit.
-	type HeldWindow
-		var start as Count
-		var bytes as ByteArray
-
-		static function empty() returns HeldWindow
-			return HeldWindow{start: 0, bytes: ByteArray.create(0)}
-		end 'empty'
-
-		static function filled(reader R, sp Count) uses R returns HeldWindow where R implements HeldReader
+	extension HeldReader
+		// copiedWindow is the window of the stack whose stack pointer is sp.
+		function copiedWindow(sp Count) returns HeldWindow
 			let start = minus(sp, by: sp mod stackChunkBytes)
-			let limit = reader.readLimit()
+			let limit = self.readLimit()
 			var bytes = ByteArray.create(0)
 			while plus(bytes.count(), by: stackChunkBytes) <= limit 'chunks'
 				let at = plus(start, by: bytes.count())
 				if at < start then break
-				match consumes reader.readHeld(at, count: stackChunkBytes) 'chunk'
+				match consumes self.readHeld(at, count: stackChunkBytes) 'chunk'
 					some(chunk) then bytes.append(chunk)
 					none then break 'chunks'
 				end 'chunk'
 			end 'chunks'
-			return HeldWindow{start: start, bytes: bytes}
-		end 'filled'
+			return HeldWindow.of(start, bytes: bytes)
+		end 'copiedWindow'
+
+		// steadyWindow copies the stack again until the word at keptAt reads the same before and after the copy.
+		function steadyWindow(mutates self, sp Count, keptAt Count) returns HeldWindow
+			var before = keptBytes(self.readKept(keptAt))
+			while true 'copies'
+				var window = self.copiedWindow(sp)
+				let after = keptBytes(self.readKept(keptAt))
+				if after == before 'steady'
+					window.pinnedAt = Option.some(keptAt)
+					window.pinned = after
+					return window
+				end 'steady'
+				before = after
+			end 'copies'
+			panic("profile: the copies of a held stack ended")
+		end 'steadyWindow'
+	end 'HeldReader'
+
+	// HeldWindow is a copy of a held thread's stack: the longest run of readable chunks from the one that holds its stack pointer
+	// up, at most a read's limit. A stack that may hold a changed return is copied under one value of the word that keeps the
+	// original (pinned), which a Windows program's monitor writes while the sampler holds the thread.
+	type HeldWindow
+		var start as Count
+		var bytes as ByteArray
+		var pinnedAt as Option with Count
+		var pinned as ByteArray
+
+		static function of(start Count, consumes bytes ByteArray) returns HeldWindow
+			return HeldWindow{start: start, bytes: bytes, pinnedAt: Option.none, pinned: ByteArray.create(0)}
+		end 'of'
 
 		// read answers a read that lies wholly in the window from it, and passes any other to the reader.
 		function read(reader R, address Count, count Count) uses R returns Option with ByteArray where R implements HeldReader
+			if pinnedAt.isSome() and address == pinnedAt.clone().unwrap() and count == pinned.count() then return Option.some(pinned.clone())
 			if not self.holds(address, count: count) then return readThrough(reader, address: address, count: count)
 			let offset = minus(address, by: start)
 			return Option.some((try bytes.slice(offset, endIndex: plus(offset, by: count)) otherwise panic("profile: a read the window holds lies outside its bytes")).toArray())
@@ -50,6 +75,14 @@
 			return offset <= bytes.count() and count <= minus(bytes.count(), by: offset)
 		end 'holds'
 	end 'HeldWindow'
+
+	// keptBytes is the bytes of a read of a kept word, none where it gave none.
+	function keptBytes(consumes read Option with ByteArray) returns ByteArray
+		return match consumes read 'read'
+			some(bytes) gives bytes
+			none gives ByteArray.create(0)
+		end 'read'
+	end 'keptBytes'
 
 	// readThrough reads through the system in reads of at most the reader's limit, none where any of them is unreadable.
 	function readThrough(reader R, address Count, count Count) uses R returns Option with ByteArray where R implements HeldReader
@@ -72,12 +105,21 @@
 		var held as HeldThread
 		var window as HeldWindow
 
-		static function filled(consumes process SampledProcess, consumes held HeldThread, sp Count) returns HeldMemory
-			var memory = HeldMemory{process: process, held: held, window: HeldWindow.empty()}
-			let window = HeldWindow.filled(memory, sp: sp)
-			memory.window = window
-			return memory
-		end 'filled'
+		static function over(consumes process SampledProcess, consumes held HeldThread) returns HeldMemory
+			return HeldMemory{process: process, held: held, window: HeldWindow.of(0, bytes: ByteArray.create(0))}
+		end 'over'
+
+		// copyStack copies the stack above sp, which the walk's reads come from, with the word at keptAt where the walked stack
+		// has one that keeps a changed return.
+		function copyStack(mutates self, sp Count, keptAt Option with Count)
+			if keptAt.isSome() 'kept'
+				let steady = self.steadyWindow(sp, keptAt: keptAt.clone().unwrap())
+				window = steady
+			end 'kept' else 'unkept'
+				let copy = self.copiedWindow(sp)
+				window = copy
+			end 'unkept'
+		end 'copyStack'
 
 		function readSystem(address Count, count Count) returns Option with ByteArray
 			return window.read(self, address: address, count: count)
@@ -95,5 +137,9 @@
 		function readLimit() returns Count
 			return countOf(SampledProcess.readLimit())
 		end 'readLimit'
+
+		function readKept(mutates self, address Count) returns Option with ByteArray
+			return self.readHeld(address, count: wordBytes)
+		end 'readKept'
 	end 'HeldMemory'
 #endif
