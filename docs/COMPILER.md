@@ -6516,7 +6516,13 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   family: `general` (integers), `floats`, `mixed` (both), `rotation` (values turned round and given to several variables,
   in nests of which later ones name what earlier ones leave idle), `divided` (integers, in loops whose last block ends a
   few values before a division and makes them anew after it, so that around it values leave their registers, which the
-  loop's branch wants them back in) or `twoLoops`, on one in six of these seeds. A shape of `twoLoops` is functions of two hot loops one
+  loop's branch wants them back in) or `twoLoops`, on one in six of these seeds, or `stackedArguments`, on one in five of the
+  others. A shape of `stackedArguments` is one to three functions of a hot loop whose call takes 7 to 40 arguments, integers
+  or floats, each a value made in the round or a field, of a function that stays a call. The call is in every round, with some
+  of the values read again after it, or on one arm of a choice, the other arm reading plainly the values made ahead of the
+  choice, in either order of the arms. Those values are fewer than the registers, so the shape is written once for each
+  architecture, and it compiles only where an argument passed on the stack waits for its call in memory, judged by the paths
+  from a point and not by the order of the layout. A shape of `twoLoops` is functions of two hot loops one
   after the other, of integers or of floats, and the same two inside a third loop. Neither calls anything, each names about as
   many variables as the registers of the target's architecture let a loop name by itself, so that the shape is written once
   for each architecture, both name more than that together, and the second reads one that the first assigned. Each of the two

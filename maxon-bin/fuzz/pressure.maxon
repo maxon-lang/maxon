@@ -11,6 +11,11 @@
 // The loops of `twoLoops` have no call and are as wide as the registers of each target let a loop be by itself, so they are
 // written once for each architecture.
 //
+// The loops of `stackedLoops` call with more arguments than a convention passes in registers. Such an argument waits for its
+// call in memory, unless another path reads it: values made ahead of a choice that calls on one arm and reads them on the
+// other are wanted in registers at the choice, so they are fewer than the registers, and the loops are written once for each
+// architecture too.
+//
 // `crowdCall` calls itself on a branch that no value takes, so it stays a call where the leaves are copied.
 //
 // The integers stay far below 2^24, which the fold keeps. The floats start as whole numbers from 0 and below
@@ -24,6 +29,7 @@ export enum PressureFamily
 	rotation
 	divided
 	twoLoops
+	stackedArguments
 end 'PressureFamily'
 
 // WidthTier is a tier of how many variables a class has: about the registers x64 has, past them, or past arm64's.
@@ -135,6 +141,31 @@ let largerCalleeChance = 45 as Count
 
 let stayingCalleeChance = 20 as Count
 
+// A call of a hot loop takes from about as many arguments as a convention passes in registers to more than any target has
+// registers.
+let stackedArgumentsLeast = 7 as Count
+
+let stackedArgumentsExtra = 34 as Count
+
+// armExtras bounds the values that the arm of a call makes and reads after it, beside those it passes.
+let armExtras = 9 as Count
+
+// The values made ahead of a choice that both of its arms read are wanted in registers at the choice, so they leave this
+// many of the loop's class beside them, and up to this many more.
+let besideShared = 4 as Count
+
+let besideSharedExtra = 3 as Count
+
+// fieldChance is how often an argument of such a call is a field.
+let fieldChance = 20 as Count
+
+// readAgainChance is how often a value that a call in every round passes is read after it.
+let readAgainChance = 40 as Count
+
+let stackedLoopsLeast = 1 as Count
+
+let stackedLoopsExtra = 3 as Count
+
 // The registers of each class that a loop may hold values in.
 let x64GeneralRegisters = 14 as Count
 
@@ -233,6 +264,19 @@ end 'statementWeight'
 
 typealias NameSet = table.StringMap with bool
 
+// CallPlace is where in a round a loop makes its call: in every round, or on one of the two arms of a choice.
+enum CallPlace
+	everyRound
+	firstArm
+	lastArm
+end 'CallPlace'
+
+// foldStep is the total of a class taken on by a value, which no other place in the order gives.
+function foldStep(total String, value String, place Count, isFloat bool) returns String
+	if isFloat then return "{total} + {value} * {table.successor(place)}.0"
+	return "(({total} {kwAnd} {foldMask}) * {foldMultiplier}) {kwXor} {value}"
+end 'foldStep'
+
 // Bank is the variables of one class that `crowd` holds, named by the letter and their number, with which of them something
 // assigns.
 type Bank
@@ -266,8 +310,7 @@ type Bank
 	function foldSteps(isFloat bool) returns StringList
 		var steps = StringList.create(0)
 		for i in 0 upto count 'each'
-			let held = self.name(i)
-			steps.push("tf + {held} * {table.successor(i)}.0" if isFloat else "((t {kwAnd} {foldMask}) * {foldMultiplier}) {kwXor} {held}")
+			steps.push(foldStep("tf" if isFloat else "t", value: self.name(i), place: i, isFloat: isFloat))
 		end 'each'
 		return steps
 	end 'foldSteps'
@@ -382,7 +425,8 @@ type Pressure
 			general or
 			rotation or
 			divided or
-			twoLoops gives false
+			twoLoops or
+			stackedArguments gives false
 		end 'family'
 	end 'floatTurn'
 
@@ -1060,6 +1104,202 @@ type Pressure
 		out.push("")
 	end 'pairFunction'
 
+	// foldIn folds each of the values into t, in turn.
+	function foldIn(mutates self, values StringList, isFloat bool)
+		for i in 0 upto values.count() 'each'
+			self.line("t = {foldStep("t", value: values.get(i), place: i, isFloat: isFloat)}")
+		end 'each'
+	end 'foldIn'
+
+	// madeValue declares a value made of the round's counter, `i` of the integers and `fi` of the floats.
+	function madeValue(mutates self, name String, isFloat bool)
+		if isFloat 'float'
+			self.line("{kwLet} {name} = fi + {self.rng.pick(initialBound)}.0")
+			return
+		end 'float'
+		let factor = self.rng.atLeast(1, extra: smallMask)
+		self.line("{kwLet} {name} = ((i {kwAnd} {factorMask}) * {factor}) {kwXor} {self.rng.pick(initialBound)}")
+	end 'madeValue'
+
+	// stayingCallee declares a function of count arguments of one type that folds them in their order. It calls itself on a
+	// branch that no value takes, so it stays a call.
+	function stayingCallee(mutates self, name String, count Count, isFloat bool)
+		let typeName = "FullRangeFloat" if isFloat else "Count"
+		var parameters = StringList.create(0)
+		var handed = StringList.create(0)
+		var folded = StringList.create(0)
+		handed.push("q0 + 1.0" if isFloat else "q0 / 2")
+		for i in 0 upto count 'each'
+			parameters.push("q{i} {typeName}")
+			if i > 0 'rest'
+				handed.push("q{i}: q{i}")
+				folded.push("q{i}")
+			end 'rest'
+		end 'each'
+		let never = "q0 < 0.0" if isFloat else "q0 > {foldMask}"
+		self.line("{kwFunction} {name}({parameters.joined(separator: ", ")}) {kwReturns} {typeName}")
+		indent = table.successor(indent)
+		self.line("{kwIf} {never} {kwThen} {kwReturn} {name}({handed.joined(separator: ", ")})")
+		self.line("{kwVar} t = q0")
+		self.foldIn(folded, isFloat: isFloat)
+		self.line("{kwReturn} t")
+		indent = table.predecessor(indent)
+		self.line("{kwEnd} '{name}'")
+		out.push("")
+	end 'stayingCallee'
+
+	// heldRecord declares a type of the fields, each made of what its `make` takes.
+	function heldRecord(mutates self, name String, fields StringList, isFloat bool)
+		let typeName = "FullRangeFloat" if isFloat else "Count"
+		var made = StringList.create(0)
+		self.line("type {name}")
+		indent = table.successor(indent)
+		for field in fields 'fields'
+			self.line("{kwVar} {field} as {typeName}")
+			let value = "k + {self.rng.pick(initialBound)}.0" if isFloat else "k {kwXor} {self.rng.pick(initialBound)}"
+			made.push("{field}: {value}")
+		end 'fields'
+		out.push("")
+		self.line("static {kwFunction} make(k {typeName}) {kwReturns} Self")
+		self.line("{tabs(1)}{kwReturn} Self\{{made.joined(separator: ", ")}\}")
+		self.line("{kwEnd} 'make'")
+		indent = table.predecessor(indent)
+		self.line("{kwEnd} '{name}'")
+		out.push("")
+	end 'heldRecord'
+
+	// sharedPlaces are the places of the arguments of a call that both arms of a choice read, about as many as the choice can
+	// hold in the registers.
+	function sharedPlaces(mutates self, count Count, registers Count) returns project.CountList
+		let beside = self.rng.atLeast(besideShared, extra: besideSharedExtra)
+		let most = try registers - beside otherwise panic("fuzz: a choice with no register for a value")
+		return self.some(table.placesUpTo(count), k: min(most, count))
+	end 'sharedPlaces'
+
+	// stackedLoop writes a function of a hot loop whose call takes more arguments than its convention passes in registers,
+	// each a value made in the round or a field, and the callee. Where the call is in every round, some of the values are
+	// read again after it. Where it is on an arm of a choice, the other arm reads plainly the values made ahead of the
+	// choice, and the arm of the call makes values of its own, some passed and some read after the call. A call on the first
+	// arm has the other arm's reads past it in the layout, on no path from it.
+	function stackedLoop(mutates self, name String, isFloat bool, registers Count)
+		let place = chosen(self.rng, from: CallPlace.allCases)
+		let count = self.rng.atLeast(stackedArgumentsLeast, extra: stackedArgumentsExtra)
+		var fields = StringList.create(0)
+		var shared = StringList.create(0)
+		var owned = StringList.create(0)
+		var passed = StringList.create(0)
+		var both = NameSet.new()
+		if place != CallPlace.everyRound 'choice'
+			for i in self.sharedPlaces(count, registers: registers) 'both'
+				both.insert("x{i}", value: true)
+			end 'both'
+		end 'choice'
+		for i in 0 upto count 'arguments'
+			var argument = "x{i}"
+			if both.has(argument) 'shared'
+				shared.push(argument.clone())
+			end 'shared' else if i > 0 and self.rng.chance(fieldChance) 'field'
+				// The first argument is never a field, so that the loop reads its counter.
+				fields.push("a{i}")
+				argument = "held.a{i}"
+			end 'field' else if place == CallPlace.everyRound 'every'
+				shared.push(argument.clone())
+			end 'every' else 'owned'
+				owned.push(argument.clone())
+			end 'owned'
+			passed.push(argument.clone() if i == 0 else "q{i}: {argument}")
+		end 'arguments'
+		var after = StringList.create(0)
+		if place == CallPlace.everyRound 'again'
+			for value in shared 'values'
+				if self.rng.chance(readAgainChance) then after.push(value.clone())
+			end 'values'
+		end 'again' else 'arm'
+			for i in 0 upto self.rng.pick(armExtras) 'extras'
+				after.push("y{i}")
+				owned.push("y{i}")
+			end 'extras'
+		end 'arm'
+		let callee = "{name}Mix"
+		self.stayingCallee(callee, count: count, isFloat: isFloat)
+		let record = "CrowdHeld{self.number()}"
+		if not fields.isEmpty() then self.heldRecord(record, fields: fields, isFloat: isFloat)
+		self.line("{kwFunction} {name}(s Count)")
+		indent = table.successor(indent)
+		let start = "(s {kwAnd} {factorMask}) {kwAs} FullRangeFloat" if isFloat else "s"
+		if not fields.isEmpty() then self.line("{kwLet} held = {record}.make({start})")
+		self.line("{kwVar} t = {"0.0 {kwAs} FullRangeFloat" if isFloat else "0 {kwAs} Count"}")
+		let label = self.open("{kwFor} i {kwIn} 0 {kwUpto} s", letter: "l")
+		if isFloat then self.line("{kwLet} fi = (i {kwAnd} {factorMask}) {kwAs} FullRangeFloat")
+		for value in shared 'shared'
+			self.madeValue(value, isFloat: isFloat)
+		end 'shared'
+		let call = "t = {foldStep("t", value: "{callee}({passed.joined(separator: ", ")})", place: 0, isFloat: isFloat)}"
+		if place == CallPlace.everyRound 'every'
+			self.line(call)
+			self.foldIn(after, isFloat: isFloat)
+		end 'every' else 'arms'
+			let taken = "==" if place == CallPlace.firstArm else "!="
+			let number = self.number()
+			self.line("{kwIf} (i {kwAnd} 1) {taken} 0 'g{number}'")
+			indent = table.successor(indent)
+			if place == CallPlace.firstArm 'first'
+				self.callArm(owned, call: call, after: after, isFloat: isFloat)
+			end 'first' else 'plain'
+				self.foldIn(shared, isFloat: isFloat)
+			end 'plain'
+			indent = table.predecessor(indent)
+			self.line("{kwEnd} 'g{number}' else 'h{number}'")
+			indent = table.successor(indent)
+			if place == CallPlace.firstArm 'other'
+				self.foldIn(shared, isFloat: isFloat)
+			end 'other' else 'last'
+				self.callArm(owned, call: call, after: after, isFloat: isFloat)
+			end 'last'
+			indent = table.predecessor(indent)
+			self.line("{kwEnd} 'h{number}'")
+		end 'arms'
+		self.close(label)
+		self.line(printed("t"))
+		indent = table.predecessor(indent)
+		self.line("{kwEnd} '{name}'")
+		out.push("")
+	end 'stackedLoop'
+
+	function callArm(mutates self, made StringList, call String, after StringList, isFloat bool)
+		for value in made 'made'
+			self.madeValue(value, isFloat: isFloat)
+		end 'made'
+		self.line(call)
+		self.foldIn(after, isFloat: isFloat)
+	end 'callArm'
+
+	// stackedLoops writes the functions of such loops and gives their names.
+	function stackedLoops(mutates self) returns StringList
+		var names = StringList.create(0)
+		indent = 0
+		for _ in 0 upto self.rng.atLeast(stackedLoopsLeast, extra: stackedLoopsExtra) 'each'
+			let isFloat = self.rng.chance(evenChance)
+			let name = "crowdStacked{self.number()}"
+			self.directive("#if arch(arm64)")
+			self.stackedLoop(name, isFloat: isFloat, registers: arm64FloatRegisters if isFloat else arm64GeneralRegisters)
+			self.directive("#else")
+			self.stackedLoop(name, isFloat: isFloat, registers: x64FloatRegisters if isFloat else x64GeneralRegisters)
+			self.directive("#endif")
+			out.push("")
+			names.push(name.clone())
+		end 'each'
+		indent = 1
+		return names
+	end 'stackedLoops'
+
+	// directive writes a line of the choice between the architectures, at the margin, with what is under it a depth in.
+	function directive(mutates self, text String)
+		indent = 0
+		self.line(text)
+		indent = 1
+	end 'directive'
+
 	// pairs writes the functions of the loops, for each architecture as wide as its registers let them be, and gives their names.
 	function pairs(mutates self) returns StringList
 		var names = StringList.create(0)
@@ -1067,15 +1307,11 @@ type Pressure
 		for _ in 0 upto self.rng.atLeast(pairsLeast, extra: pairsExtra) 'each'
 			let isFloat = self.rng.chance(evenChance)
 			let name = "crowdPair{self.number()}"
-			self.line("#if arch(arm64)")
-			indent = 1
+			self.directive("#if arch(arm64)")
 			self.loopPair(name, isFloat: isFloat, registers: arm64FloatRegisters if isFloat else arm64GeneralRegisters)
-			indent = 0
-			self.line("#else")
-			indent = 1
+			self.directive("#else")
 			self.loopPair(name, isFloat: isFloat, registers: x64FloatRegisters if isFloat else x64GeneralRegisters)
-			indent = 0
-			self.line("#endif")
+			self.directive("#endif")
 			out.push("")
 			names.push(name.clone())
 			names.push("{name}Rounds")
@@ -1086,18 +1322,26 @@ type Pressure
 
 	function lines(mutates self) returns StringList
 		var all = self.callees()
-		if family == PressureFamily.twoLoops 'pairs'
-			let names = self.pairs()
-			openLoose(out, name: "crowd")
-			for name in names 'calls'
-				self.line("{name}(s)")
-			end 'calls'
-		end 'pairs' else 'nests'
-			openLoose(out, name: "crowd")
+		// The families whose loops are functions of their own, which `crowd` calls; the others are nests in `crowd`.
+		let names = match family 'family'
+			twoLoops gives self.pairs()
+			stackedArguments gives self.stackedLoops()
+			general or
+			floats or
+			mixed or
+			rotation or
+			divided gives StringList.create(0)
+		end 'family'
+		openLoose(out, name: "crowd")
+		if names.isEmpty() 'nests'
 			self.declare()
 			self.nests()
 			self.finish()
-		end 'nests'
+		end 'nests' else 'functions'
+			for name in names 'calls'
+				self.line("{name}(s)")
+			end 'calls'
+		end 'functions'
 		closeLoose(out, name: "crowd")
 		all.append(out.clone())
 		return all
@@ -1108,7 +1352,8 @@ function intVariables(mutates rng Rand, family PressureFamily) returns Count
 	return match family 'family'
 		general gives drawWidth(rng, tiers: WidthTier.allCases)
 		floats or
-		twoLoops gives 0
+		twoLoops or
+		stackedArguments gives 0
 		mixed or
 		divided gives drawWidth(rng, tiers: [WidthTier.edge, WidthTier.wide])
 		rotation gives rng.atLeast(wideVariables, extra: widestVariables + widestExtra - wideVariables)
@@ -1122,7 +1367,8 @@ function floatVariables(mutates rng Rand, family PressureFamily) returns Count
 		general or
 		rotation or
 		divided or
-		twoLoops gives 0
+		twoLoops or
+		stackedArguments gives 0
 	end 'family'
 end 'floatVariables'
 
