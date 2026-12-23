@@ -10,9 +10,11 @@ type OwnershipCheck
 	// names is, by declaration, the name of each function of the module.
 	var names as table.IntMap with String
 	var findings as FindingList
+	// told is the functions that a note has named, each once whatever the phases that leave a value of it unjudged.
+	var told as ast.StringList
 
 	static function new() returns OwnershipCheck
-		return OwnershipCheck{verifier: OwnershipVerifier.new(), names: table.IntMap.new(), findings: FindingList.create(0)}
+		return OwnershipCheck{verifier: OwnershipVerifier.new(), names: table.IntMap.new(), findings: FindingList.create(0), told: ast.StringList.create(0)}
 	end 'new'
 
 	// learn reads what the functions of the module say of their calls and their parameters, and their names.
@@ -37,10 +39,12 @@ type OwnershipCheck
 		verifier.calls.learnFunction(f, tt: tt, reads: types, b: b, ft: ft, funcReads: funcReads)
 	end 'learnCallsOf'
 
-	// broken is what is wrong with who owns the values of f as phase left it, or nothing.
+	// broken is what is wrong with who owns the values of f as phase left it, or nothing. A value with too many
+	// states to judge is no fault of f: a note on standard error tells of it.
 	function broken(mutates self, f ir.IrFunction, phase OptPhase) returns Option with String
 		findings.clear()
 		verifier.verify(f, findings: findings)
+		self.noteUntold(f, phase: phase)
 		if findings.count() == 0 then return Option.none
 		var lines = ast.StringList from ["{self.nameOf(f)} breaks the ownership of its values in the phase {phase.name}:"]
 		for i in 0 upto findings.count() 'findings'
@@ -52,6 +56,17 @@ type OwnershipCheck
 		end 'findings'
 		return Option.some(lines.joined(separator: "\n  "))
 	end 'broken'
+
+	// noteUntold says the first value of f that phase left with too many states to judge.
+	function noteUntold(mutates self, f ir.IrFunction, phase OptPhase)
+		if verifier.untold.count() == 0 then return
+		let name = self.nameOf(f)
+		let text = self.lineOf(table.itemAt(verifier.untold, at: 0))
+		verifier.untold.clear()
+		if told.contains(name) then return
+		printError("note: --verify-ir does not judge a value of {name} in the phase {phase.name}: {text}\n")
+		told.push(name)
+	end 'noteUntold'
 
 	// nameOf is the name of f, a function of the module or a body in one, which has a name of its own.
 	function nameOf(f ir.IrFunction) returns String

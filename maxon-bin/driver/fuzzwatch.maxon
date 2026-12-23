@@ -15,6 +15,8 @@ end 'WorkerLimits'
 // WorkerRun is how a run of a worker ended.
 type WorkerRun
 	var output as String
+	// said is what the worker wrote on standard error where it exited.
+	var said as String
 	// death is what the seed the worker had in hand fails with, where the output holds no counts.
 	var death as String
 	// overran is whether the run was ended for passing a limit of its time, and seen is the seed the watch had seen last then.
@@ -23,12 +25,16 @@ type WorkerRun
 	// outlived is empty, or says that part of the process tree of a worker that was ended is still there.
 	var outlived as String
 
-	static function ofExit(consumes output String, consumes death String) returns WorkerRun
-		return WorkerRun{output: output, death: death, overran: false, seen: Option.none, outlived: ""}
+	static function ofExit(consumes output String, said String) returns WorkerRun
+		return WorkerRun{output: output, said: said.clone(), death: "internal compiler error: {trimSpace(said)}", overran: false, seen: Option.none, outlived: ""}
 	end 'ofExit'
 
+	static function ofLostStatus(consumes output String) returns WorkerRun
+		return WorkerRun{output: output, said: "", death: "the worker ended and its exit status was lost", overran: false, seen: Option.none, outlived: ""}
+	end 'ofLostStatus'
+
 	static function ofOverrun(consumes output String, consumes death String, consumes seen Option with Count, consumes outlived String) returns WorkerRun
-		return WorkerRun{output: output, death: death, overran: true, seen: seen, outlived: outlived}
+		return WorkerRun{output: output, said: "", death: death, overran: true, seen: seen, outlived: outlived}
 	end 'ofOverrun'
 end 'WorkerRun'
 
@@ -37,17 +43,13 @@ union WorkerRefusal implements Error
 	unrunnable(reason String)
 end 'WorkerRefusal'
 
-function compilerError(stderr String) returns String
-	return "internal compiler error: {trimSpace(stderr)}"
-end 'compilerError'
-
 #if bootstrap(true)
 	function watchedRun(executable Executable, arguments StringArray, record String, count Count, limits WorkerLimits, environment Environment = Environment.inherit) returns WorkerRun throws WorkerRefusal
 		var config = Configuration.create(executable)
 		config.arguments = arguments.clone()
 		config.environment = environment.clone()
 		let result = try config.run() otherwise throw WorkerRefusal.unrunnable("no worker of {count} seeds, recorded in {record} and limited to {limits.setupMs} ms and then {limits.seedMs} ms a seed, can be started")
-		return WorkerRun.ofExit(result.stdout.clone(), death: compilerError(result.stderr))
+		return WorkerRun.ofExit(result.stdout.clone(), said: result.stderr)
 	end 'watchedRun'
 #else
 	// looksPerLimit is how many times within the limit of a seed a supervisor reads a worker's record.
@@ -156,7 +158,7 @@ end 'compilerError'
 		let out = try worker.run() otherwise (e) 'unexited'
 			return unexitedArrival(e)
 		end 'unexited'
-		return WorkerArrival.ended(WorkerRun.ofExit(out.stdout.clone(), death: compilerError(out.stderr)))
+		return WorkerArrival.ended(WorkerRun.ofExit(out.stdout.clone(), said: out.stderr))
 	end 'collectedWorker'
 
 	// overrunArrival is a run that was ended for its time, which the watch has yet to explain.
@@ -171,8 +173,8 @@ end 'compilerError'
 		return match refusal 'refusal'
 			timeout(_, stdout, _) gives overrunArrival(stdout, outlived: "")
 			treeNotEnded(cause, stdout, _, osError) gives overrunArrival(stdout, outlived: ", and part of its process tree outlived that (os error {osError})") if cause.deadlineFired() else WorkerArrival.refused(refusal.displayReason())
-			statusLost(stdout, _) gives WorkerArrival.ended(WorkerRun.ofExit(stdout.clone(), death: "the worker ended and its exit status was lost"))
-			outputHeld(_, _, stdout, stderr, _) gives WorkerArrival.ended(WorkerRun.ofExit(stdout.clone(), death: compilerError(stderr)))
+			statusLost(stdout, _) gives WorkerArrival.ended(WorkerRun.ofLostStatus(stdout.clone()))
+			outputHeld(_, _, stdout, stderr, _) gives WorkerArrival.ended(WorkerRun.ofExit(stdout.clone(), said: stderr))
 			executableNotFound or
 			spawnFailed or
 			busy or

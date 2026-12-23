@@ -136,7 +136,9 @@ each pass of the optimizer that changed it and after the checks of `--sanitize` 
 once on every path. The compile stops with an internal error at the first phase after which a function breaks that, `lowering` for the IR as lowered and
 otherwise the pass as `--timings` names it, and the error names the function, the phase and, for each value and place, at most 20 of them, the instruction
 that made the value or the parameter word it came in, the instruction or the exit it breaks at with its block, and what is wrong: the value is owned and never taken, is taken again, or is
-borrowed and is taken, or was taken out of a place that something reaches before the place is stored to again, or a call gives it to its caller and no register receives it. It also stops at a value that the check cannot judge, such as one given to an import, or one in a slot when something is written through an address that may be the slot's. A compile that passes says nothing of:
+borrowed and is taken, or was taken out of a place that something reaches before the place is stored to again, or a call gives it to its caller and no register receives it. It also stops at a value that the check cannot judge, such as one given to an import, or one in a slot when something is written through an address that may be the slot's.
+A value that branches name in more combinations than the check follows does not stop it: the compile goes on and a line on standard error, `note: --verify-ir does not judge a value of <function> in the phase <phase>: …`, says so once
+for each function that a module's checks meet one in. Such a value is held by `--sanitize` and the interpreter alone, on the paths a run takes. A compile that passes says nothing of:
 
 - a drop lost or made twice of a value inside a field, an element or a global, such as an element that is still in the box of a tuple: the check follows registers and whole slots;
 - a write to a slot through an address of it that was kept in a box, an array, a closure or the words of a frame area;

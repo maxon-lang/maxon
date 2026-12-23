@@ -9,12 +9,14 @@
 // and only the facts of equal ones are intersected, so a value dropped on one branch alone is found, and one whose owner a
 // later test decides is not.
 //
-// The work of one origin is bounded by the blocks where a live register or a slot names the value or where it is still owed,
-// times the states a block keeps (maxStates). An origin whose value nothing can take or owe, a borrow that is only read, is
-// never followed (classify).
+// The work of one origin is bounded by the blocks where a live node names the value or where it is still owed, times the
+// states a block keeps (spareStates). A state keeps only the names that matter (findMattering), and an origin whose value
+// nothing can take or owe, a borrow that is only read, is never followed (classify).
 
-// maxStates is how many states of one origin a block keeps apart; past it the origin cannot be judged.
-let maxStates = 64 as Count
+// spareStates is how many states of one origin a block keeps apart past one for each place that may own the value, which a
+// program has as many of as it writes. Only sets of names that branches give one by one, each a way to take the value, come
+// to more, and those can double at each branch: the origin is then left unjudged, which is told and is no fault (untold).
+let spareStates = 64 as Count
 
 // noClass is the class of a register or a slot that no origin's value can reach.
 let noClass = 0 as Count
@@ -215,7 +217,7 @@ end 'Place'
 enum Unjudged
 	// notStated: whether the call takes the value, or who owns what it gives, or where its error is read.
 	notStated = "a call does not say who owns it"
-	// tooManyStates: more than maxStates.
+	// tooManyStates: more than its places and spareStates.
 	tooManyStates = "it has more states than a block keeps"
 end 'Unjudged'
 
@@ -571,6 +573,13 @@ end 'EventKind'
 
 typealias EventKinds = Array with EventKind
 
+// NameEffect is what an event does to a slot, or to a parameter, as a name of a value.
+enum NameEffect
+	nothing
+	uses
+	ends
+end 'NameEffect'
+
 // Status is who owns the value that is followed.
 enum Status
 	// inFlight: the registers that name it, or the parameter it is.
@@ -641,8 +650,9 @@ type OwnershipVerifier
 	var origins as Array with Origin
 	// loadsOf is, by parameter word, how many instructions load it.
 	var loadsOf as Array with Count
-	// The nodes that one value can pass between, both ways, and the class of each node an origin reaches: whether the class is
-	// to be followed, and its events.
+	// The nodes that one value can pass between, linkFrom to linkTo, which links holds both ways for the classes and then back
+	// from each node for what matters; and the class of each node an origin reaches: whether the class is to be followed, and
+	// its events.
 	var linkFrom as Array with Count
 	var linkTo as Array with Count
 	var links as table.Csr
@@ -652,11 +662,17 @@ type OwnershipVerifier
 	var handedOver as Array with Count
 	// By block: whether a path reaches it.
 	var reached as Array with bool
+	// matters is, by node, whether naming the value there can decide anything: something takes the value through it, or a branch
+	// tests it. slotEvents is, by such a node past the registers, its events.
+	var matters as Array with bool
+	var slotEvents as table.Csr
+	// placesOf is, by class, how many nodes of it matter.
+	var placesOf as Array with Count
 	// By register: whether a fact about it can decide a later branch, and each parameter's arguments.
 	var wanted as Array with bool
 	var tests as Array with Count
 	var passed as table.Csr
-	// liveIn is, by block, the registers followed or wanted that are live at its start, in order.
+	// liveIn is, by block, the nodes that matter and the registers wanted that are live at its start, in order.
 	var liveIn as table.Csr
 	// readIn is, by register, the blocks that read it.
 	var readIn as table.Csr
@@ -664,6 +680,8 @@ type OwnershipVerifier
 	var pairTo as Array with Count
 	var stamp as Array with Count
 	var work as Array with Count
+	// untold is the origins left with too many states to judge, of the functions verified since the list was last cleared.
+	var untold as FindingList
 	// What is followed now: its place among origins, and its states, by block the place plus 1 of its first and their count.
 	var current as Count
 	var givenUp as bool
@@ -693,7 +711,7 @@ type OwnershipVerifier
 	var nextFacts as FactSet
 
 	static function new() returns OwnershipVerifier
-		return OwnershipVerifier{calls: ir.CallUses.new(), flow: ir.Flow.new(), edges: ir.SuccessorVisitor.new(), scratch: ir.RegList.create(0), writes: ir.RegList.create(0), addresses: SlotAddresses.new(), lends: Array.create(0), eventKinds: EventKinds.create(0), eventInstr: Array.create(0), eventAt: Array.create(0), eventTo: Array.create(0), blockEvents: Array.create(0), failBefore: Array.create(0), failTo: Array.create(0), blockFails: Array.create(0), origins: Array.create(0), loadsOf: Array.create(0), linkFrom: Array.create(0), linkTo: Array.create(0), links: table.Csr.new(), classOf: Array.create(0), followed: Array.create(0), classEvents: table.Csr.new(), handedOver: Array.create(0), reached: Array.create(0), wanted: Array.create(0), tests: Array.create(0), passed: table.Csr.new(), liveIn: table.Csr.new(), readIn: table.Csr.new(), pairFrom: Array.create(0), pairTo: Array.create(0), stamp: Array.create(0), work: Array.create(0), current: 0, givenUp: false, states: Array.create(0), factCounts: Array.create(0), queued: Array.create(0), heads: Array.create(0), stateCounts: Array.create(0), touched: Array.create(0), namePool: Array.create(0), factPool: FactSet.new(), brokenAt: Array.create(0), unjudgedAt: Array.create(0), here: 0, callError: Option.none, isErrorRead: true, status: Status.inFlight, owningSlot: 0, names: Array.create(0), facts: FactSet.new(), edgeFacts: FactSet.new(), nextNames: Array.create(0), nextFacts: FactSet.new()}
+		return OwnershipVerifier{calls: ir.CallUses.new(), flow: ir.Flow.new(), edges: ir.SuccessorVisitor.new(), scratch: ir.RegList.create(0), writes: ir.RegList.create(0), addresses: SlotAddresses.new(), lends: Array.create(0), eventKinds: EventKinds.create(0), eventInstr: Array.create(0), eventAt: Array.create(0), eventTo: Array.create(0), blockEvents: Array.create(0), failBefore: Array.create(0), failTo: Array.create(0), blockFails: Array.create(0), origins: Array.create(0), loadsOf: Array.create(0), linkFrom: Array.create(0), linkTo: Array.create(0), links: table.Csr.new(), classOf: Array.create(0), followed: Array.create(0), classEvents: table.Csr.new(), handedOver: Array.create(0), reached: Array.create(0), matters: Array.create(0), placesOf: Array.create(0), slotEvents: table.Csr.new(), wanted: Array.create(0), tests: Array.create(0), passed: table.Csr.new(), liveIn: table.Csr.new(), readIn: table.Csr.new(), pairFrom: Array.create(0), pairTo: Array.create(0), stamp: Array.create(0), work: Array.create(0), untold: FindingList.create(0), current: 0, givenUp: false, states: Array.create(0), factCounts: Array.create(0), queued: Array.create(0), heads: Array.create(0), stateCounts: Array.create(0), touched: Array.create(0), namePool: Array.create(0), factPool: FactSet.new(), brokenAt: Array.create(0), unjudgedAt: Array.create(0), here: 0, callError: Option.none, isErrorRead: true, status: Status.inFlight, owningSlot: 0, names: Array.create(0), facts: FactSet.new(), edgeFacts: FactSet.new(), nextNames: Array.create(0), nextFacts: FactSet.new()}
 	end 'new'
 
 	// verify appends to findings each origin of f, and of the bodies in it, whose ownership breaks, once for each place it
@@ -730,6 +748,7 @@ type OwnershipVerifier
 		if origins.count() == 0 or not self.classify(f) then return
 		flow.build(f)
 		self.findWanted(f)
+		self.findMattering(f)
 		self.findLive(f)
 		self.findReached(f)
 		table.resetCounts(heads, n: f.blocks.count())
@@ -803,8 +822,9 @@ type OwnershipVerifier
 	// linked is an event that passes a value between the nodes at and to.
 	function linked(mutates self, kind EventKind, k Count, at Count, to Count)
 		self.event(kind, k: k, at: at, to: to)
-		linkFrom.push(at)
-		linkTo.push(to)
+		let isStore = kind == EventKind.stored or kind == EventKind.lent
+		linkFrom.push(to if isStore else at)
+		linkTo.push(at if isStore else to)
 	end 'linked'
 
 	function scanInstr(mutates self, f ir.IrFunction, k Count)
@@ -1054,7 +1074,7 @@ type OwnershipVerifier
 	// classify labels each node an origin's value can reach with its class, and finds the classes to follow, one that has a
 	// value to be taken and one whose borrows something takes. It gives whether there is any.
 	function classify(mutates self, f ir.IrFunction) returns bool
-		let nodes = paramNode(f, word: f.paramCount)
+		let nodes = nodeCount(f)
 		pairFrom.clear()
 		pairTo.clear()
 		for i in 0 upto linkFrom.count() 'links'
@@ -1118,7 +1138,7 @@ type OwnershipVerifier
 	// the registers that a wanted parameter is passed are wanted too.
 	function findWanted(mutates self, f ir.IrFunction)
 		table.resetCounts(tests, n: f.regs.count())
-		ir.resetFlags(wanted, n: f.regs.count())
+		ir.resetFlags(wanted, n: nodeCount(f))
 		pairFrom.clear()
 		pairTo.clear()
 		for i in 0 upto origins.count() 'errors'
@@ -1161,8 +1181,42 @@ type OwnershipVerifier
 		work.push(r)
 	end 'want'
 
-	// findLive finds the registers live at the start of each block, of those followed by any read of them, and of those wanted
-	// by the tests they decide.
+	// findMattering marks the nodes of the classes followed that matter. A name through which the value is only read decides
+	// nothing, so a state does not keep it: each such name would double the states where a branch gives it or does not.
+	function findMattering(mutates self, f ir.IrFunction)
+		let nodes = nodeCount(f)
+		ir.resetFlags(matters, n: nodes)
+		table.resetCounts(placesOf, n: followed.count())
+		work.clear()
+		for e in 0 upto eventKinds.count() 'events'
+			let kind = table.itemAt(eventKinds, at: e)
+			if takesValue(kind) then self.matter(table.itemAt(eventTo, at: e) if kind == EventKind.stored else table.itemAt(eventAt, at: e))
+		end 'events'
+		for i in 0 upto handedOver.count() 'handed'
+			self.matter(table.itemAt(handedOver, at: i))
+		end 'handed'
+		for r in 0 upto f.regs.count() 'tested'
+			if table.itemAt(wanted, at: r) and ir.owning(f.regAt(r)) then self.matter(r)
+		end 'tested'
+		links.build(linkTo, targets: linkFrom, nodes: nodes)
+		while work.count() > 0 'sources'
+			let n = work.pop()
+			for i in links.rowStart(n) upto links.rowEnd(n) 'from'
+				self.matter(links.entryAt(i))
+			end 'from'
+		end 'sources'
+	end 'findMattering'
+
+	function matter(mutates self, node Count)
+		if table.itemAt(matters, at: node) or not self.follows(node) then return
+		table.setItemAt(matters, at: node, value: true)
+		table.countUp(placesOf, at: table.itemAt(classOf, at: node))
+		work.push(node)
+	end 'matter'
+
+	// findLive finds the nodes live at the start of each block: a register that matters by any read of it, a slot or a
+	// parameter that does up to what takes the value there or puts another over it, and a register wanted by the tests it
+	// decides.
 	function findLive(mutates self, f ir.IrFunction)
 		pairFrom.clear()
 		pairTo.clear()
@@ -1170,7 +1224,7 @@ type OwnershipVerifier
 			ir.blockReads(f, b: bl, out: scratch)
 			for i in 0 upto scratch.count() 'reads'
 				let r = ir.regIndex(table.itemAt(scratch, at: i))
-				self.usedIn(r, b: bl, isKept: ir.owning(f.regAt(r)) and self.follows(r))
+				self.usedIn(r, b: bl, isKept: table.itemAt(matters, at: r))
 			end 'reads'
 			let tested = testOf(f, defs: flow.defs, b: bl)
 			if tested.isSome() then self.wantedIn(tested.unwrap(), b: bl)
@@ -1186,12 +1240,14 @@ type OwnershipVerifier
 			end 'edges'
 		end 'blocks'
 		readIn.build(pairFrom, targets: pairTo, nodes: f.regs.count())
+		self.indexSlotEvents(f)
 		pairFrom.clear()
 		pairTo.clear()
 		table.resetCounts(stamp, n: flow.segCount())
 		for r in 0 upto f.regs.count() 'regs'
 			if readIn.rowLength(r) > 0 then self.walkLive(r)
 		end 'regs'
+		self.findLiveSlots(f)
 		liveIn.build(pairFrom, targets: pairTo, nodes: f.blocks.count())
 	end 'findLive'
 
@@ -1252,6 +1308,114 @@ type OwnershipVerifier
 			end 'preds'
 		end 'back'
 	end 'walkLive'
+
+	function indexSlotEvents(mutates self, f ir.IrFunction)
+		pairFrom.clear()
+		pairTo.clear()
+		for e in 0 upto eventAt.count() 'events'
+			let node = eventAt.get(e)
+			if node < f.regs.count() or not table.itemAt(matters, at: node) then continue 'events'
+			pairFrom.push(node)
+			pairTo.push(e)
+		end 'events'
+		slotEvents.build(pairFrom, targets: pairTo, nodes: nodeCount(f))
+	end 'indexSlotEvents'
+
+	// findLiveSlots records each block that a slot or a parameter that matters is live into.
+	function findLiveSlots(mutates self, f ir.IrFunction)
+		for node in f.regs.count() upto nodeCount(f) 'nodes'
+			work.clear()
+			var decided = flow.segCount()
+			for i in slotEvents.rowStart(node) upto slotEvents.rowEnd(node) 'events'
+				let e = slotEvents.entryAt(i)
+				let s = self.segOfEvent(e)
+				if s == decided then continue 'events'
+				let effect = self.effectOf(e)
+				if effect == NameEffect.nothing then continue 'events'
+				decided = s
+				if effect == NameEffect.uses then work.push(s)
+			end 'events'
+			while work.count() > 0 'back'
+				let s = work.pop()
+				if table.itemAt(stamp, at: s) == table.successor(node) then continue 'back'
+				table.setItemAt(stamp, at: s, value: table.successor(node))
+				let b = flow.segBlockAt(s)
+				if s == flow.segBaseAt(b) 'entered'
+					pairFrom.push(b)
+					pairTo.push(node)
+				end 'entered'
+				for i in flow.graph.pred.rowStart(s) upto flow.graph.pred.rowEnd(s) 'preds'
+					let before = flow.graph.pred.entryAt(i)
+					if not self.decides(node, s: before, next: s) then work.push(before)
+				end 'preds'
+			end 'back'
+		end 'nodes'
+	end 'findLiveSlots'
+
+	// segOfEvent is the segment that the event e is in.
+	function segOfEvent(e Count) returns Count
+		let k = table.itemAt(eventInstr, at: e)
+		let next = firstAbove(blockEvents, key: e)
+		var low = flow.segBaseAt(table.predecessor(next))
+		var high = table.predecessor(flow.segBaseAt(next))
+		while low < high 'search'
+			let middle = low + (high - low) / 2
+			if flow.segEndAt(middle) <= k 'after'
+				low = middle + 1
+			end 'after' else 'before'
+				high = middle
+			end 'before'
+		end 'search'
+		return low
+	end 'segOfEvent'
+
+	// decides is whether an event of the segment s, on the way from it to the segment next, uses or ends what node names. The
+	// failure of its last instruction leaves before that does anything.
+	function decides(node Count, s Count, next Count) returns bool
+		let fails = flow.endsInFailure(s) and next != table.successor(s)
+		let stop = table.predecessor(flow.segEndAt(s)) if fails else flow.segEndAt(s)
+		var at = self.firstEventIn(node, s: s)
+		while at < slotEvents.rowEnd(node) 'events'
+			let e = slotEvents.entryAt(at)
+			if e >= table.itemAt(blockEvents, at: table.successor(flow.segBlockAt(s))) or table.itemAt(eventInstr, at: e) >= stop then return false
+			if self.effectOf(e) != NameEffect.nothing then return true
+			at = table.successor(at)
+		end 'events'
+		return false
+	end 'decides'
+
+	// firstEventIn is the place in slotEvents of the first event of node that is not before the segment s.
+	function firstEventIn(node Count, s Count) returns Count
+		let b = flow.segBlockAt(s)
+		var low = firstInRow(slotEvents, row: node, key: table.itemAt(blockEvents, at: b))
+		var high = firstInRow(slotEvents, row: node, key: table.itemAt(blockEvents, at: table.successor(b)))
+		while low < high 'search'
+			let middle = low + (high - low) / 2
+			if table.itemAt(eventInstr, at: slotEvents.entryAt(middle)) < flow.segFirstAt(s) 'after'
+				low = middle + 1
+			end 'after' else 'before'
+				high = middle
+			end 'before'
+		end 'search'
+		return low
+	end 'firstEventIn'
+
+	// effectOf is what the event e does to the slot or the parameter it is of, as a name of a value.
+	function effectOf(e Count) returns NameEffect
+		return match table.itemAt(eventKinds, at: e) 'kind'
+			unjudged or
+			dropped gives NameEffect.uses
+			loaded gives NameEffect.uses if table.itemAt(matters, at: table.itemAt(eventTo, at: e)) else NameEffect.nothing
+			moved gives NameEffect.uses if table.itemAt(matters, at: table.itemAt(eventTo, at: e)) else NameEffect.ends
+			stored or
+			lent or
+			changed or
+			filled gives NameEffect.ends
+			taken or
+			carried or
+			made gives panic("opt: an event of a register is given for a slot")
+		end 'kind'
+	end 'effectOf'
 
 	function isLive(r Count, b Count) returns bool
 		let at = firstInRow(liveIn, row: b, key: r)
@@ -1328,8 +1492,8 @@ type OwnershipVerifier
 	// its value in is a store of what the slot does not own.
 	function stillLends(mutates self, f ir.IrFunction, k Count) returns bool
 		let node = table.itemAt(origins, at: current).node
-		// Past the marks of the registers (walkLive).
-		let mark = table.successor(sum(f.regs.count(), b: current))
+		// Past the marks of the nodes (findLive).
+		let mark = table.successor(sum(nodeCount(f), b: current))
 		var s = flow.segBaseAt(here)
 		while flow.segEndAt(s) <= k 'segment'
 			s = table.successor(s)
@@ -1665,7 +1829,7 @@ type OwnershipVerifier
 		if givenUp then return
 		nextNames.clear()
 		for i in 0 upto names.count() 'names'
-			if names.get(i) >= f.regs.count() or self.isLive(names.get(i), b: target) then nextNames.push(names.get(i))
+			if self.isLive(names.get(i), b: target) then nextNames.push(names.get(i))
 		end 'names'
 		nextFacts.clear()
 		for i in 0 upto edgeFacts.count() 'facts'
@@ -1676,7 +1840,7 @@ type OwnershipVerifier
 			none then break
 		end 'edge'
 		if nextNames.count() == 0 and (status == Status.gone or status == Status.borrowed) then return
-		self.join(f, target: target, findings: findings)
+		self.join(f, target: target)
 	end 'enter'
 
 	function passArgs(mutates self, f ir.IrFunction, target Count, e Count)
@@ -1753,7 +1917,7 @@ type OwnershipVerifier
 
 	// join adds what the walk enters target with to the states of target: to the one with the same owner and names, whose
 	// facts keep what both know, or as another. A state that is new or knows less is walked from again.
-	function join(mutates self, f ir.IrFunction, target Count, mutates findings FindingList)
+	function join(mutates self, f ir.IrFunction, target Count)
 		var at = table.itemAt(heads, at: target)
 		while at != 0 'states'
 			let s = table.predecessor(at)
@@ -1766,12 +1930,11 @@ type OwnershipVerifier
 			end 'same'
 			at = table.itemAt(states, at: s).next
 		end 'states'
-		if table.itemAt(stateCounts, at: target) == maxStates 'full'
+		if table.itemAt(stateCounts, at: target) == sum(spareStates, b: table.itemAt(placesOf, at: self.originClass(current))) 'full'
 			givenUp = true
-			here = target
 			let first = f.blockAt(target).first
 			let place = atInstr(f, k: first) if first < f.blockAt(target).endAt else Place.exit(f.blockAt(target).term.kind)
-			_ = self.broken(f, place: place, fault: Fault.cannotJudge(Unjudged.tooManyStates), findings: findings)
+			untold.push(Finding.make(f, made: table.itemAt(origins, at: current).made, place: place, block: target, fault: Fault.cannotJudge(Unjudged.tooManyStates)))
 			return
 		end 'full'
 		if table.itemAt(heads, at: target) == 0 then touched.push(target)
@@ -1844,6 +2007,21 @@ function firstInRow(rows table.Csr, row Count, key Count) returns Count
 	return low
 end 'firstInRow'
 
+// firstAbove is the place of the first of starts, which are in order, that is above key.
+function firstAbove(starts Array with Count, key Count) returns Count
+	var low = 0 as Count
+	var high = starts.count()
+	while low < high 'search'
+		let middle = low + (high - low) / 2
+		if table.itemAt(starts, at: middle) <= key 'after'
+			low = middle + 1
+		end 'after' else 'before'
+			high = middle
+		end 'before'
+	end 'search'
+	return low
+end 'firstAbove'
+
 // insertPlace puts node in its order among nodes, once.
 function insertPlace(mutates nodes Array with Count, node Count)
 	let at = table.firstPlace(nodes, key: node)
@@ -1883,6 +2061,11 @@ end 'mayReplace'
 function paramNode(f ir.IrFunction, word Count) returns Count
 	return try slotNode(f, slot: f.slots.count()) + word otherwise panic("opt: a parameter past memory")
 end 'paramNode'
+
+// nodeCount is how many nodes f has: its registers, its slots and the words of its parameters.
+function nodeCount(f ir.IrFunction) returns Count
+	return paramNode(f, word: f.paramCount)
+end 'nodeCount'
 
 // receives is whether r, a register of f or ir.noReg, can hold what a call gives it.
 function receives(f ir.IrFunction, r ir.Reg, given ir.Given) returns bool

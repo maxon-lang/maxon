@@ -1,0 +1,89 @@
+// The code of some programs, which `holders` runs, that gives one value many names and many places: a union that match after
+// match binds the array of, by a name of its own in each arm, and an array that a match moves to one of a row of variables.
+// What follows the ownership of a value from path to path meets there as many ways to hold it as the program has places, and
+// must not meet one for each set of the names. It draws from a stream of its own, so that the rest of a program is what its
+// seed makes without it.
+
+// holdersName is the function that runs the code.
+let holdersName = "holders"
+
+let holdersSeedOffset = 611953 as Count
+
+// holdersSeedsIn is how many seeds take one such code.
+let holdersSeedsIn = 12 as Count
+
+let holderMatchesLeast = 5 as Count
+
+let holderMatchesExtra = 10 as Count
+
+let holderPlacesLeast = 8 as Count
+
+// The most places are more than the ways to hold a value that the ownership verifier spares past the places (spareStates).
+let holderPlacesExtra = 72 as Count
+
+// holderGuardChance is how often a match is under a condition.
+let holderGuardChance = 30 as Count
+
+// holderLoopChance is how often a match is in a loop.
+let holderLoopChance = 15 as Count
+
+// drawHolders is the declarations of the code, `holders` among them, on the seeds that take one.
+function drawHolders(seed Count) returns Option with StringList
+	var rng = Rand.new((seed mod maxWord) + holdersSeedOffset)
+	if rng.pick(holdersSeedsIn) != 0 then return Option.none
+	var out = ["{kwTypealias} HolderList = Array {kwWith} Count", "", "{kwUnion} HolderPick", "{tabs(1)}left(held HolderList)", "{tabs(1)}right(held HolderList)", "{kwEnd} 'HolderPick'", ""]
+	openLoose(out, name: holdersName)
+	out.push("{tabs(1)}{kwVar} t = 0 {kwAs} Count")
+	matchedNames(rng, out: out)
+	movedPlaces(rng, out: out)
+	out.push("{tabs(1)}{printed("t")}")
+	closeLoose(out, name: holdersName)
+	return Option.some(out)
+end 'drawHolders'
+
+// matchedNames is the matches over one union, each of which reads what it binds.
+function matchedNames(mutates rng Rand, mutates out StringList)
+	out.push("{tabs(1)}{kwVar} pick = HolderPick.{chosen(rng, from: ["left", "right"])}(HolderList.filled(s, value: 1))")
+	for i in 0 upto rng.atLeast(holderMatchesLeast, extra: holderMatchesExtra) 'matches'
+		var depth = 1 as Count
+		let isGuarded = rng.chance(holderGuardChance)
+		let isLooped = rng.chance(holderLoopChance)
+		if isGuarded 'guarded'
+			out.push("{tabs(depth)}{kwIf} t < {rng.pick(1000)} 'guard{i}'")
+			depth = depth + 1
+		end 'guarded'
+		if isLooped 'looped'
+			out.push("{tabs(depth)}{kwFor} r{i} {kwIn} 0 {kwUpto} s 'loop{i}'")
+			depth = depth + 1
+		end 'looped'
+		out.push("{tabs(depth)}{kwMatch} pick 'match{i}'")
+		for side in ["left", "right"] 'arms'
+			let name = "{side}{i}"
+			out.push("{tabs(depth + 1)}{side}({name}) {kwThen} t = t {kwXor} {name}.count()")
+		end 'arms'
+		out.push("{tabs(depth)}{kwEnd} 'match{i}'")
+		if isLooped 'loopEnd'
+			depth = depth - 1
+			out.push("{tabs(depth)}{kwEnd} 'loop{i}'")
+		end 'loopEnd'
+		if isGuarded then out.push("{tabs(1)}{kwEnd} 'guard{i}'")
+	end 'matches'
+end 'matchedNames'
+
+// movedPlaces is the match that moves one array to one of a row of variables, and the reads of them all.
+function movedPlaces(mutates rng Rand, mutates out StringList)
+	let places = rng.atLeast(holderPlacesLeast, extra: holderPlacesExtra)
+	out.push("{tabs(1)}{kwLet} moved = HolderList.filled(s, value: 2)")
+	for i in 0 upto places 'declared'
+		out.push("{tabs(1)}{kwVar} place{i} = HolderList.create(0)")
+	end 'declared'
+	out.push("{tabs(1)}{kwMatch} s 'place'")
+	for i in 0 upto places 'arms'
+		out.push("{tabs(2)}{i} {kwThen} place{i} = moved")
+	end 'arms'
+	out.push("{tabs(2)}{kwDefault} {kwThen} t = t {kwXor} 1")
+	out.push("{tabs(1)}{kwEnd} 'place'")
+	for i in 0 upto places 'read'
+		out.push("{tabs(1)}t = t {kwXor} place{i}.count()")
+	end 'read'
+end 'movedPlaces'

@@ -286,10 +286,15 @@ type OwnedFn
 
 	// breaks holds the function to the findings want, once the IR's verifier keeps it.
 	function breaks(mutates self, p ast.Project, label String, want ast.StringList)
+		self.judged(p, label: label, want: want, untold: ast.StringList.create(0))
+	end 'breaks'
+
+	// judged holds the function to the findings want, and the verifier to leaving the origins untold with too many states.
+	function judged(mutates self, p ast.Project, label String, want ast.StringList, untold ast.StringList)
 		let f = fn.b.finish()
 		ir.expectVerified(label, p: p, f: f, optimized: false)
-		expectBroken(p, f: f, label: label, want: want)
-	end 'breaks'
+		expectJudged(p, f: f, label: label, want: want, untold: untold)
+	end 'judged'
 
 	function keeps(mutates self, p ast.Project, label String)
 		self.breaks(p, label: label, want: ast.StringList.create(0))
@@ -297,20 +302,25 @@ type OwnedFn
 end 'OwnedFn'
 
 function expectBroken(p ast.Project, f ir.IrFunction, label String, want ast.StringList)
+	expectJudged(p, f: f, label: label, want: want, untold: ast.StringList.create(0))
+end 'expectBroken'
+
+function expectJudged(p ast.Project, f ir.IrFunction, label String, want ast.StringList, untold ast.StringList)
 	var findings = FindingList.create(0)
 	var verifier = OwnershipVerifier.new()
 	verifier.calls.learnFunction(f, tt: ast.TypeSlot.none(), reads: p.types, b: p.builtins, ft: ast.FuncSlot.none(), funcReads: p.funcs)
 	verifier.verify(f, findings: findings)
-	var got = ""
+	table.assertEqStr(findingTexts(findings), expected: want.joined(separator: "\n"), label: label)
+	table.assertEqStr(findingTexts(verifier.untold), expected: untold.joined(separator: "\n"), label: "{label}, left unjudged")
+end 'expectJudged'
+
+function findingTexts(findings FindingList) returns String
+	var lines = ast.StringList.create(0)
 	for i in 0 upto findings.count() 'findings'
-		got = "{got}{findings.get(i).text()}\n"
+		lines.push(findings.get(i).text())
 	end 'findings'
-	var wanted = ""
-	for i in 0 upto want.count() 'wanted'
-		wanted = "{wanted}{want.get(i)}\n"
-	end 'wanted'
-	table.assertEqStr(got, expected: wanted, label: label)
-end 'expectBroken'
+	return lines.joined(separator: "\n")
+end 'findingTexts'
 
 // Step is one thing that a function of one block does to its values: the register at hand, the last box it made, and a slot,
 // by its name or through its address.
@@ -1552,32 +1562,122 @@ test 'a message takes what it carries, but for the cell of its reply, which its 
 	lost.breaks(p, label: "a reply its sender forgets", want: ["what instruction 1 (Alloc) gives is owned and never taken: the return of b0"])
 end 'a message takes what it carries, but for the cell of its reply, which its sender owns'
 
-// lentByMany lends a value to each of a number of slots, or not, by a branch of its own: two to the count states.
-function lentByMany(mutates p ast.Project, slots Count) returns OwnedFn
+// manyPlaces is more places than the states that a block spares past them.
+let manyPlaces = 100 as Count
+
+// After is what lentByMany does with the slots once it has lent the value.
+enum After
+	nothing
+	// read: it loads a word of what each slot borrows.
+	read
+	// ended: it drops each slot that the branch did not lend the value to.
+	ended
+end 'After'
+
+// lentByMany lends a value to each of a number of slots, or not, by a branch of its own, does after with them and drops the
+// value, drops times.
+function lentByMany(mutates p ast.Project, slots Count, after After, drops Count) returns OwnedFn
 	var b = OwnedFn.main(p)
 	var at = b.block()
 	let v = b.made(at)
+	var flags = ir.RegList.create(0)
 	for _ in 0 upto slots 'slots'
 		let s = b.slot()
 		let lends = b.block()
 		let next = b.block()
-		b.flagged(at, ifTrue: lends, ifFalse: next)
+		let flag = b.reg(ir.IrKind.kindScalar)
+		b.emit(at, x: ir.newCalleeStackDepth(flag))
+		flags.push(flag)
+		b.tested(at, r: flag, full: lends, empty: next)
 		b.store(lends, slot: s, src: v, borrow: true)
 		b.jump(lends, target: next)
 		at = next
 	end 'slots'
-	b.drop(at, r: v)
+	for s in 0 upto flags.count() 'after'
+		if after == After.nothing then break 'after'
+		let does = b.block()
+		let next = b.block()
+		let flag = flags.get(s)
+		if after == After.read 'read'
+			b.tested(at, r: flag, full: does, empty: next)
+			let borrowed = b.reg(ir.IrKind.kindManaged)
+			b.emit(does, x: ir.newLoadSlot(borrowed, slot: s))
+			let word = b.reg(ir.IrKind.kindScalar)
+			b.emit(does, x: ir.newLoadField(word, obj: borrowed, offset: 0))
+		end 'read' else 'ended'
+			b.tested(at, r: flag, full: next, empty: does)
+			b.dropSlot(does, slot: s)
+		end 'ended'
+		b.jump(does, target: next)
+		at = next
+	end 'after'
+	for _ in 0 upto drops 'drops'
+		b.drop(at, r: v)
+	end 'drops'
 	b.ret(at)
 	return b
 end 'lentByMany'
 
-test 'an origin with more states than a block keeps cannot be judged'
+test 'names that a value is only read through add no states'
 	var p = ir.irProject()
-	var few = lentByMany(p, slots: 6)
-	few.keeps(p, label: "64 states")
-	var many = lentByMany(p, slots: 7)
-	many.breaks(p, label: "128 states", want: ["what instruction 0 (Alloc) gives cannot be judged, as it has more states than a block keeps: instruction 29 (Drop) of b14"])
-end 'an origin with more states than a block keeps cannot be judged'
+	var kept = lentByMany(p, slots: manyPlaces, after: After.nothing, drops: 1)
+	kept.keeps(p, label: "lent")
+	var read = lentByMany(p, slots: manyPlaces, after: After.read, drops: 1)
+	read.keeps(p, label: "lent and read")
+	var twice = lentByMany(p, slots: 7, after: After.read, drops: 2)
+	twice.breaks(p, label: "dropped twice", want: ["what instruction 0 (Alloc) gives is taken again: instruction 58 (Drop) of b28"])
+	var lost = lentByMany(p, slots: 7, after: After.read, drops: 0)
+	lost.breaks(p, label: "never dropped", want: ["what instruction 0 (Alloc) gives is owned and never taken: the return of b28"])
+end 'names that a value is only read through add no states'
+
+test 'a value whose names double the states where any may be a way to take it is left unjudged, and is no fault'
+	var p = ir.irProject()
+	var few = lentByMany(p, slots: 5, after: After.ended, drops: 1)
+	few.keeps(p, label: "32 states")
+	var many = lentByMany(p, slots: 8, after: After.ended, drops: 1)
+	many.judged(p, label: "256 states", want: ast.StringList.create(0), untold: ["what instruction 0 (Alloc) gives cannot be judged, as it has more states than a block keeps: instruction 33 (Const) of b16"])
+	var noted = lentByMany(p, slots: 8, after: After.ended, drops: 1)
+	var check = OwnershipCheck.new()
+	var f = noted.fn.b.finish()
+	f.name = "main.noted"
+	for phase in [OptPhase.lowering, OptPhase.ssa] 'phases'
+		if check.broken(f, phase: phase).isSome() then panic("a value left unjudged stops the compile")
+	end 'phases'
+	table.assertEqStr(check.told.joined(separator: " "), expected: "main.noted", label: "the functions noted")
+end 'a value whose names double the states where any may be a way to take it is left unjudged, and is no fault'
+
+// movedToOne moves a value to one of a number of slots, each by a branch of its own, and then drops the first dropped of
+// the slots.
+function movedToOne(mutates p ast.Project, slots Count, dropped Count) returns OwnedFn
+	var b = OwnedFn.main(p)
+	var at = b.block()
+	let v = b.made(at)
+	let joined = b.block()
+	for _ in 0 upto slots 'slots'
+		let s = b.slot()
+		let moves = b.block()
+		let next = b.block()
+		b.flagged(at, ifTrue: moves, ifFalse: next)
+		b.store(moves, slot: s, src: v, borrow: false)
+		b.jump(moves, target: joined)
+		at = next
+	end 'slots'
+	b.drop(at, r: v)
+	b.jump(at, target: joined)
+	for s in 0 upto dropped 'ends'
+		b.dropSlot(joined, slot: s)
+	end 'ends'
+	b.ret(joined)
+	return b
+end 'movedToOne'
+
+test 'a value is judged in each of the places that branches move it to, however many'
+	var p = ir.irProject()
+	var kept = movedToOne(p, slots: manyPlaces, dropped: manyPlaces)
+	kept.keeps(p, label: "each dropped")
+	var lost = movedToOne(p, slots: manyPlaces, dropped: manyPlaces - 1)
+	lost.breaks(p, label: "the last forgotten", want: ["what instruction 0 (Alloc) gives is owned by slot {manyPlaces - 1} and never taken: the return of b1"])
+end 'a value is judged in each of the places that branches move it to, however many'
 
 test 'a switch goes the way that one before it went on the same number'
 	var p = ir.irProject()
