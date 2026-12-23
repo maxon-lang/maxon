@@ -1,0 +1,157 @@
+// Pins that a borrowed view is read from an area of the caller's own, or from the lender's words where the method lends by
+// address, after other calls have overwritten the frames that made it: lent from a parameter, forwarded, lent through an
+// interface, a generic instance and an extension, taken from a throwing lender, and held in a variable while the same call
+// site runs again.
+// with: overwrites
+//> was 7 zeroth oneth zeroth oneth zeroth twoth twoth
+//> twoth zeroth oneth zeroth oneth
+//> zeroth oneth twoth
+
+typealias Part = ArrayView with String
+
+typealias Words = Array with String
+
+interface Picks
+	function pick(p Part) returns borrowed Part
+end 'Picks'
+
+type Picker implements Picks
+	static function make() returns Self
+		return Self{}
+	end 'make'
+
+	function pick(p Part) returns borrowed Part
+		return given(p)
+	end 'pick'
+end 'Picker'
+
+type Box
+	export var part as Part
+	export var other as Part
+
+	static function make(part Part, other Part) returns Self
+		return Self{part: part, other: other}
+	end 'make'
+
+	function lent() returns borrowed Part
+		return part
+	end 'lent'
+
+	function swapped() returns borrowed Part
+		return self.other
+	end 'swapped'
+end 'Box'
+
+type Holder uses T
+	static function make() returns Self
+		return Self{}
+	end 'make'
+
+	function pass(v ArrayView with T) returns borrowed ArrayView with T
+		return v
+	end 'pass'
+end 'Holder'
+
+typealias StringHolder = Holder with String
+
+extension Box
+	function either(first bool) returns borrowed Part
+		if first 'first'
+			return self.lent()
+		end 'first'
+		return self.swapped()
+	end 'either'
+end 'Box'
+
+enum Refusal implements Error
+	refused
+
+	function message() returns String
+		return "refused"
+	end 'message'
+end 'Refusal'
+
+function given(p Part) returns borrowed Part
+	return p
+end 'given'
+
+function forwarded(p Part) returns borrowed Part
+	return given(p)
+end 'forwarded'
+
+function ofField(box Box) returns borrowed Part
+	return box.part
+end 'ofField'
+
+function ofMethod(box Box) returns borrowed Part
+	return box.lent()
+end 'ofMethod'
+
+function ofBound(l Picks, p Part) returns borrowed Part
+	return l.pick(p)
+end 'ofBound'
+
+function ofGeneric(h StringHolder, p Part) returns borrowed Part
+	return h.pass(p)
+end 'ofGeneric'
+
+function checked(box Box, fail bool) returns borrowed Part throws Refusal
+	if fail then throw Refusal.refused
+	return ofField(box)
+end 'checked'
+
+function tried(box Box, fail bool) returns borrowed Part throws Refusal
+	return try checked(box, fail: fail)
+end 'tried'
+
+function orElse(box Box, fail bool) returns borrowed Part
+	return try checked(box, fail: fail) otherwise box.other
+end 'orElse'
+
+function show(v Part) returns String
+	_ = overwrite()
+	let first = try v.get(0) otherwise panic("range")
+	return "{first}"
+end 'show'
+
+function partOf(words Words, i ElementIndex) returns Part
+	let past = try i + 1 otherwise panic("range")
+	return try words.slice(i, endIndex: past) otherwise panic("range")
+end 'partOf'
+
+function main() returns ExitCode
+	let words = ["zeroth", "oneth", "twoth"] as Words
+	let box = Box.make(partOf(words, i: 0), other: partOf(words, i: 1))
+	let picker = Picker.make()
+	let holder = StringHolder.make()
+	let mixed = overwrite()
+	let a = show(ofField(box))
+	let b = show(box.swapped())
+	let c = show(ofMethod(box))
+	let d = show(ofGeneric(holder, p: box.other))
+	let e = show(forwarded(box.part))
+	let f = show(ofBound(picker, p: partOf(words, i: 2)))
+	let g = show(picker.pick(partOf(words, i: 2)))
+	print("was {mixed} {a} {b} {c} {d} {e} {f} {g}\n")
+	let h = show(ofGeneric(holder, p: partOf(words, i: 2)))
+	let i = show(box.either(true))
+	let j = show(box.either(false))
+	let k = show(try tried(box, fail: false) otherwise panic("refused"))
+	let l = show(orElse(box, fail: true))
+	print("{h} {i} {j} {k} {l}\n")
+	var held = forwarded(box.part)
+	var kept = forwarded(box.part)
+	for n in 0 upto words.count() 'each'
+		let next = forwarded(partOf(words, i: n as ElementIndex))
+		if n == 0 then held = next
+		if n == 1 then kept = next
+		_ = overwrite()
+	end 'each'
+	print("{show(held)} {show(kept)}")
+	var last = forwarded(box.part)
+	for n in 0 upto words.count() 'again'
+		last = forwarded(partOf(words, i: n as ElementIndex))
+	end 'again'
+	print(" {show(last)}\n")
+	return 0
+end 'main'

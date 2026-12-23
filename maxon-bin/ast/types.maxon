@@ -4957,65 +4957,21 @@ export function isInterfaceValue(tt TypeSlot, reads TypeTable, t TypeID) returns
 end 'isInterfaceValue'
 
 // LentForm is what a local that is bound to a lent value of a type holds: the word the value is lent as, copied as it is,
-// or words of the frame's own, an interface value's box or a tuple's area, which the lent ones are copied to.
+// or words of the frame's own, an interface value's box, a view's words or a tuple's area, which the lent ones are copied
+// to.
 export enum LentForm
 	plainWord
 	interfaceBox
+	viewWords
 	tupleArea
 end 'LentForm'
 
 // lentForm is the form of a lent value of the type t, an instance's.
 export function lentForm(tt TypeSlot, reads TypeTable, t TypeID) returns LentForm
 	if isInterfaceValue(tt, reads: reads, t: t) then return LentForm.interfaceBox
+	if givenByWords(tt, reads: reads, t: t) then return LentForm.viewWords
 	return LentForm.tupleArea if isTupleType(tt, reads: reads, t: t) else LentForm.plainWord
 end 'lentForm'
-
-// lentCopied is whether a local that is bound to a lent value of the type t may leave words of the frame, which ends with
-// the function, in what is lent from the local: the box of an interface value, or the words of a view among a tuple's own. A
-// tuple of other elements holds the lender's words, which a return copies to its caller's area. A type parameter, or the
-// handle of one, may stand for a type of either sort in an instance.
-export function lentCopied(tt TypeSlot, reads TypeTable, t TypeID) returns bool
-	return match lentForm(tt, reads: reads, t: t) 'form'
-		interfaceBox gives true
-		tupleArea gives copiesElement(tt, reads: reads, t: t)
-		plainWord gives namesTypeParam(tt, reads: reads, t: t)
-	end 'form'
-end 'lentCopied'
-
-// copiesElement is lentCopied of the tuple type t.
-function copiesElement(tt TypeSlot, reads TypeTable, t TypeID) returns bool
-	for i in 0 upto typeEntry(tt, reads: reads, t: t).typeArgs.count() 'elements'
-		let element = typeArgAt(tt, reads: reads, t: t, index: i)
-		if copiedInTuple(tt, reads: reads, t: element) or lentCopied(tt, reads: reads, t: element) then return true
-	end 'elements'
-	return false
-end 'copiesElement'
-
-// copiedInTuple is whether a tuple that is lent may hold a copy of its element of the type t, which is then lent as the
-// address of the tuple's own words: a view, which a type parameter may stand for. It holds any other element as the word the
-// lender lends it as, an interface value's the address of the lender's box, and a tuple's elements each so in their turn.
-export function copiedInTuple(tt TypeSlot, reads TypeTable, t TypeID) returns bool
-	return hasTypeKind(tt, reads: reads, t: t, kind: TypeKind.builtinView) or namesTypeParam(tt, reads: reads, t: t)
-end 'copiedInTuple'
-
-// holdsCopyOf is whether a tuple of the type t that is lent may hold the place, of the type place, as a copy
-// (copiedInTuple), among its elements or those of a tuple in it. The arguments do not tell two views apart: a cast that
-// re-brands a place lends the place itself.
-export function holdsCopyOf(tt TypeSlot, reads TypeTable, t TypeID, place TypeID) returns bool
-	let origin = originOf(tt, reads: reads, t: place)
-	for i in 0 upto typeEntry(tt, reads: reads, t: t).typeArgs.count() 'elements'
-		let element = typeArgAt(tt, reads: reads, t: t, index: i)
-		if copiedInTuple(tt, reads: reads, t: element) and originOf(tt, reads: reads, t: element) == origin then return true
-		if isTupleType(tt, reads: reads, t: element) and holdsCopyOf(tt, reads: reads, t: element, place: place) then return true
-	end 'elements'
-	return false
-end 'holdsCopyOf'
-
-// namesTypeParam is whether t is a type parameter or the handle of one.
-function namesTypeParam(tt TypeSlot, reads TypeTable, t TypeID) returns bool
-	let named = serviceState(tt, reads: reads, t: t) if hasTypeKind(tt, reads: reads, t: t, kind: TypeKind.builtinService) else t
-	return hasTypeKind(tt, reads: reads, t: named, kind: TypeKind.typeParam)
-end 'namesTypeParam'
 
 // sendStubKey is the key among a module's instances of the send stub of the handler of the service of the handle sendTy through
 // the interface handle ifaceHandle that gives reply: a message of a generic service is one handler for each instance of it.

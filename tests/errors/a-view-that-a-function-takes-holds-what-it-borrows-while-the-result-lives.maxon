@@ -1,0 +1,191 @@
+// A function may return a view that it takes 'consumes', alone or as an item of a tuple: what the view borrows is the caller's,
+// which does not change it while the result lives, whether the view is made for the call or is a local moved in, and through an
+// await, a method of an interface, a receiver and a try too. What a function takes and owns it does not lend: a record that
+// holds a view, or a view in it, a tuple of views, a cursor and a String.
+typealias Names = Array with String
+
+typealias Part = ArrayView with String
+
+typealias Two = (Part, Part)
+
+typealias Walk = ArrayIterator with String
+
+enum Bad implements Error
+	bad
+end 'Bad'
+
+type Held
+	export var part as Part
+
+	static function make(part Part) returns Self
+		return Self{part: part}
+	end 'make'
+end 'Held'
+
+interface Passes
+	function pass(consumes p Part) returns borrowed Part
+end 'Passes'
+
+interface Taken
+	function taken(consumes self) returns borrowed Self
+end 'Taken'
+
+extension ArrayView implements Taken
+	function taken(consumes self) returns borrowed Self
+		return self
+	end 'taken'
+end 'ArrayView'
+
+function sliced(a Names) returns Part
+	return try a.slice(0, endIndex: 1) otherwise panic("range")
+end 'sliced'
+
+function labelled(consumes p Part, s String) returns borrowed (String, Part)
+	return (s, p)
+end 'labelled'
+
+function given(consumes p Part) returns borrowed Part
+	return p
+end 'given'
+
+function checked(consumes p Part) returns borrowed Part throws Bad
+	if p.count() == 0 then throw Bad.bad
+	return p
+end 'checked'
+
+function read(p Part) returns String
+	return "{try p.get(0) otherwise panic("range")}"
+end 'read'
+
+function other() returns Names
+	return ["other"]
+end 'other'
+
+function item() returns String
+	var names = other()
+	let (s, v) = labelled(sliced(names), s: "x")
+	names = other()
+	return "{s} {read(v)}"
+end 'item'
+
+function alone() returns String
+	var names = other()
+	let v = given(sliced(names))
+	names.push("more")
+	return read(v)
+end 'alone'
+
+function moved() returns String
+	var names = other()
+	let p = sliced(names)
+	let v = given(p)
+	let before = read(v)
+	names = other()
+	return "{before} {read(v)}"
+end 'moved'
+
+function movedInATuple() returns String
+	var names = other()
+	let p = sliced(names)
+	let t = labelled(p, s: "x")
+	let before = read(t.1)
+	names = other()
+	return "{before} {read(t.1)}"
+end 'movedInATuple'
+
+function awaited() returns String
+	var names = other()
+	let p = sliced(names)
+	let v = await async given(p)
+	names = other()
+	return read(v)
+end 'awaited'
+
+function ofAMethod(h Passes) returns String
+	var names = other()
+	let p = sliced(names)
+	let v = h.pass(p)
+	names = other()
+	return read(v)
+end 'ofAMethod'
+
+function ofAReceiver() returns String
+	var names = other()
+	let p = sliced(names)
+	let v = p.taken()
+	names = other()
+	return read(v)
+end 'ofAReceiver'
+
+function tried() returns String
+	var names = other()
+	let v = try checked(sliced(names)) otherwise panic("bad")
+	names = other()
+	return read(v)
+end 'tried'
+
+function change(mutates names Names, p Part) returns String
+	names = other()
+	return read(p)
+end 'change'
+
+function beside() returns String
+	var names = other()
+	return change(names, p: given(sliced(names)))
+end 'beside'
+
+function ofALocal() returns borrowed Part
+	let names = other()
+	let p = sliced(names)
+	return given(p)
+end 'ofALocal'
+
+function record(consumes h Held) returns borrowed Held
+	return h
+end 'record'
+
+function partOf(consumes h Held) returns borrowed Part
+	return h.part
+end 'partOf'
+
+function partInATuple(consumes h Held, s String) returns borrowed (String, Part)
+	return (s, h.part)
+end 'partInATuple'
+
+function firstOf(consumes t Two) returns borrowed Part
+	return t.0
+end 'firstOf'
+
+function firstInATuple(consumes t Two, s String) returns borrowed (String, Part)
+	return (s, t.0)
+end 'firstInATuple'
+
+function walk(consumes w Walk) returns borrowed Walk
+	return w
+end 'walk'
+
+function text(consumes s String) returns borrowed String
+	return s
+end 'text'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+
+// expect-error: E3186 at 67:2 containing 'names' is lent to 's'
+// expect-error: E3186 at 74:2 containing 'names' is borrowed by 'v'
+// expect-error: E3186 at 83:2 containing 'names' is borrowed by 'p'
+// expect-error: E3186 at 92:2 containing 'names' is borrowed by 'p'
+// expect-error: E3186 at 100:2 containing 'names' is borrowed by 'p'
+// expect-error: E3186 at 108:2 containing 'names' is borrowed by 'p'
+// expect-error: E3186 at 116:2 containing 'names' is borrowed by 'p'
+// expect-error: E3186 at 123:2 containing 'names' is borrowed by 'v'
+// expect-error: E3186 at 134:26 containing 'names' and 'names' overlap
+// expect-error: E3926 at 140:9 containing this value borrows 'names'
+// expect-error: E3926 at 144:9 containing 'h' lies in 'h', a 'consumes' parameter
+// expect-error: E3926 at 148:11 containing 'h' lies in 'h', a 'consumes' parameter
+// expect-error: E3927 at 152:15 containing 'h' lies in 'h', a 'consumes' parameter
+// expect-error: E3926 at 156:11 containing 't' lies in 't', a 'consumes' parameter
+// expect-error: E3927 at 160:15 containing 't' lies in 't', a 'consumes' parameter
+// expect-error: E3926 at 164:9 containing 'w' lies in 'w', a 'consumes' parameter
+// expect-error: E3926 at 168:9 containing 's' lies in 's', a 'consumes' parameter

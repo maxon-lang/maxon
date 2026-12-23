@@ -1,0 +1,128 @@
+// Pins that a function returns a view that it takes 'consumes', alone, as an item of a tuple, through a let, on from another call,
+// and as a receiver, and that an interface's method and generic code do: the view owns nothing, and what it borrows is the
+// caller's. The caller passes a view made there, or moves a local one in and keeps the result.
+// with: overwrites
+//> zero in text of its own that is long enough to lie on the heap zero in text of its own that is long enough to lie on the heap zero in text of its own that is long enough to lie on the heap zero in text of its own that is long enough to lie on the heap
+//> zero in text of its own that is long enough to lie on the heap zero in text of its own that is long enough to lie on the heap zero in text of its own that is long enough to lie on the heap zero in text of its own that is long enough to lie on the heap
+//> zero in text of its own that is long enough to lie on the heap zero in text of its own that is long enough to lie on the heap zero in text of its own that is long enough to lie on the heap
+//> zero in text of its own that is long enough to lie on the heap zero in text of its own that is long enough to lie on the heap
+
+typealias Part = ArrayView with String
+
+typealias Labelled = (String, Part)
+
+interface Passes
+	function pass(consumes p Part) returns borrowed Part
+end 'Passes'
+
+type Passer implements Passes
+	static function make() returns Self
+		return Self{}
+	end 'make'
+
+	function pass(consumes p Part) returns borrowed Part
+		return p
+	end 'pass'
+end 'Passer'
+
+type Generic uses T
+	static function make() returns Self
+		return Self{}
+	end 'make'
+
+	function pass(consumes v ArrayView with T) returns borrowed ArrayView with T
+		return v
+	end 'pass'
+end 'Generic'
+
+typealias StringGeneric = Generic with String
+
+interface Taken
+	function taken(consumes self) returns borrowed Self
+end 'Taken'
+
+extension ArrayView implements Taken
+	function taken(consumes self) returns borrowed Self
+		return self
+	end 'taken'
+end 'ArrayView'
+
+function given(consumes p Part) returns borrowed Part
+	return p
+end 'given'
+
+function labelled(consumes p Part, s String) returns borrowed Labelled
+	return (s, p)
+end 'labelled'
+
+function bound(consumes p Part) returns borrowed Part
+	let v = p
+	return v
+end 'bound'
+
+function onward(consumes p Part) returns borrowed Part
+	return given(p)
+end 'onward'
+
+function onwardOfALocal(names Names) returns borrowed Part
+	let v = whole(names)
+	return given(v)
+end 'onwardOfALocal'
+
+function byInterface(h Passes, consumes p Part) returns borrowed Part
+	return h.pass(p)
+end 'byInterface'
+
+function whole(names Names) returns Part
+	return try names.slice(0, endIndex: names.count() as ElementIndex) otherwise panic("range")
+end 'whole'
+
+function read(v Part) returns String
+	_ = overwrite()
+	let first = try v.get(0) otherwise panic("range")
+	return "{first}"
+end 'read'
+
+function readItem(t Labelled) returns String
+	return read(t.1)
+end 'readItem'
+
+function kept(names Names) returns String
+	let v = whole(names)
+	let q = given(v)
+	_ = overwrite()
+	return read(q)
+end 'kept'
+
+function keptItem(names Names) returns String
+	let label = long("label")
+	let v = whole(names)
+	let (s, q) = labelled(v, s: label)
+	_ = overwrite()
+	if s.byteLength() == 0 then panic("empty")
+	return read(q)
+end 'keptItem'
+
+function keptOfAMethod(h Passes, names Names) returns String
+	let v = whole(names)
+	let q = h.pass(v)
+	_ = overwrite()
+	return read(q)
+end 'keptOfAMethod'
+
+function keptOfAReceiver(names Names) returns String
+	let v = whole(names)
+	let q = v.taken()
+	_ = overwrite()
+	return read(q)
+end 'keptOfAReceiver'
+
+function main() returns ExitCode
+	let names = [long("zero")] as Names
+	let passer = Passer.make()
+	print("{read(given(whole(names)))} {readItem(labelled(whole(names), s: "x"))} {read(bound(whole(names)))} {read(onward(whole(names)))}\n")
+	print("{read(onwardOfALocal(names))} {read(byInterface(passer, p: whole(names)))} {read(StringGeneric.make().pass(whole(names)))} {read(whole(names).taken())}\n")
+	print("{read(passer.pass(whole(names)))} {kept(names)} {keptItem(names)}\n")
+	print("{keptOfAMethod(passer, names: names)} {keptOfAReceiver(names)}\n")
+	return 0
+end 'main'
