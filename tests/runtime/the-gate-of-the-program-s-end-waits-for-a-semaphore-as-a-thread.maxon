@@ -1,7 +1,7 @@
 // The gate that the runtime runs once main has returned waits for a semaphore as a thread, asleep with the processor it has: on main's green
 // thread, which ends the process, or, in an executable that counts its allocations, on the main thread past the drain of its
 // scheduler. A wait whose deadline comes says so, and one that a thread of the program's gives a unit to takes it. The case arms a gate of its
-// own in place of the end of the descendants (descendantsGate).
+// own in place of the end of the descendants (descendantsGate), and runs that end after its own where the runner armed one, as it does on macOS.
 // with: runtime/threads
 // with: runtime/watches
 //> main returned
@@ -12,30 +12,30 @@ let farNanos = 600000000000 as Count
 
 let nearNanos = 1000000 as Count
 
-// The gate's tracking has the words up to its gate's alone, and the semaphore after them.
-let gateSemOffset = trackGateOffset + wordBytes
-
-let gateBytes = gateSemOffset + wordBytes
-
 function main() returns ExitCode
 	let scheduler = schedulerOf(__Raw.threadContext())
 	// The link keeps the gate only in a program that reads its tracking.
-	if descendantTracking(scheduler) != trackOff then panic("the case runs with its descendants tracked")
-	let tracking = keep(gateBytes)
-	__Raw.storeWord(tracking, offset: trackGateOffset, value: __Raw.codeAddress("testGate"))
-	__Raw.storeRelease(scheduler, offset: schedDescendantsOffset, value: tracking)
+	var tracking = descendantTracking(scheduler)
+	if tracking == trackOff 'untracked'
+		tracking = keep(trackRecordBytes)
+		__Raw.storeRelease(scheduler, offset: schedDescendantsOffset, value: tracking)
+	end 'untracked'
+	__Raw.storeRelease(tracking, offset: trackGateOffset, value: __Raw.codeAddress("testGate"))
 	testWrite("main returned\n")
 	return 0
 end 'main'
 
 function testGate(tracking Count) returns Count
-	let semaphore = __Raw.wrappingAdd(tracking, right: gateSemOffset)
+	let semaphore = keep(wordBytes)
 	testWrite("the gate's deadline came: {not testAcquireWithin(semaphore, nanos: nearNanos)}\n")
 	let scheduler = schedulerOfThread()
 	testHoldsChange(scheduler, clear: everyHold, add: testWatch)
 	_ = startTestThread(scheduler, code: __Raw.codeAddress("testGiver"), argument: semaphore)
 	testWrite("the gate was given a unit: {testAcquireWithin(semaphore, nanos: farNanos)}\n")
-	return 0
+	testHoldsChange(scheduler, clear: everyHold, add: 0)
+	// Only a tracking that a token armed has one.
+	if __Raw.loadWord(tracking, offset: trackTokenOffset) == 0 then return 0
+	return descendantsGate(tracking)
 end 'testGate'
 
 function testAcquireWithin(semaphore Count, nanos Count) returns bool

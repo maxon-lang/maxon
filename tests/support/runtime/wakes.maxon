@@ -8,7 +8,8 @@
 	let watchdogNanos = (3000 as Count) * nanosPerMilli
 
 	// The record of a party: the code it runs and the argument it runs it with, the user event it signals once it has the answer, and
-	// the answer, its green thread, and whether its coroutine is cancelled before it runs the code, set or unset.
+	// the answer, its green thread, whether its coroutine is cancelled before it runs the code, and whether it has the answer, each set
+	// or unset.
 	let partyCodeOffset = 0 as Count
 
 	let partyArgumentOffset = 8 as Count
@@ -21,7 +22,9 @@
 
 	let partySelfCancelOffset = 40 as Count
 
-	let partyBytes = 48 as Count
+	let partyHasAnswerOffset = 48 as Count
+
+	let partyBytes = 56 as Count
 
 	// endedByWatchdog waits for a user event that a party signals as it ends, and fails, naming the step, where the watchdog passes
 	// first.
@@ -29,21 +32,35 @@
 		if eventWait(done, mode: eventRead, deadline: eventDeadline(watchdogNanos)) != eventReady then panic("{step}: nothing woke it inside the watchdog")
 	end 'endedByWatchdog'
 
-	// partyStarted is partySpawned that gives the party's record once it has parked.
+	// partyStarted is partySpawned that gives the party's record once it has parked. It is for a party that stays parked until the test
+	// acts: one that answers by itself may have left every park of its own before the test looks, and has the test fail.
 	export function partyStarted(code Count, argument Count, cancelled bool) returns Count
 		let party = partySpawned(code, argument: argument, cancelled: cancelled)
-		awaitParked(__Raw.loadWord(party, offset: partyGreenOffset))
+		watchUntil(__Raw.codeAddress("partyParkedOrAnswered"), argument: party)
+		if hasAnswer(party) then panic("a party answered before the test acted: start one that may end by itself with partySpawned")
 		return party
 	end 'partyStarted'
 
+	// partyParkedOrAnswered is a watch's condition. The park is read before the answer: a party with no answer then had not ended, so
+	// the green thread that was read was still its own.
+	function partyParkedOrAnswered(party Count) returns Count
+		let parked = partyParked(party)
+		return set if hasAnswer(party) or parked else unset
+	end 'partyParkedOrAnswered'
+
+	function hasAnswer(party Count) returns bool
+		return __Raw.loadAcquire(party, offset: partyHasAnswerOffset) == set
+	end 'hasAnswer'
+
 	// partySpawned starts a party that runs a code of one argument and answer, its coroutine cancelled first where cancelled, and
-	// gives its record. It is for a party that may answer without parking.
+	// gives its record. It is for a party that may answer by itself, parked before or not.
 	export function partySpawned(code Count, argument Count, cancelled bool) returns Count
 		let party = alloc(partyBytes)
 		__Raw.storeWord(party, offset: partyCodeOffset, value: code)
 		__Raw.storeWord(party, offset: partyArgumentOffset, value: argument)
 		__Raw.storeWord(party, offset: partyDoneOffset, value: eventUserNew())
 		__Raw.storeWord(party, offset: partySelfCancelOffset, value: set if cancelled else unset)
+		__Raw.storeWord(party, offset: partyHasAnswerOffset, value: unset)
 		let green = greenSpawn(__Raw.codeAddress("partyMain"))
 		__Raw.storeWord(party, offset: partyGreenOffset, value: green)
 		greenSetArgument(green, index: 0, value: party)
@@ -89,6 +106,9 @@
 		if __Raw.loadWord(party, offset: partySelfCancelOffset) == set then _ = cancelWaits(__Raw.threadContext(), g: g)
 		let answer = __Raw.callCode1(__Raw.loadWord(party, offset: partyCodeOffset), arg1: __Raw.loadWord(party, offset: partyArgumentOffset))
 		__Raw.storeWord(party, offset: partyAnswerOffset, value: answer)
+		__Raw.storeRelease(party, offset: partyHasAnswerOffset, value: set)
+		testStateChanged(schedulerOfThread())
+		// The signal is last: the test frees the record once it has it.
 		eventSignal(__Raw.loadWord(party, offset: partyDoneOffset))
 		return 0
 	end 'partyMain'
