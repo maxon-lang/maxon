@@ -218,7 +218,7 @@ type WordStamps
 	static function new() returns WordStamps
 		var s = WordStamps{written: project.CountList.create(0), since: project.CountList.create(0), site: project.CountList.create(0)}
 		// Index 0 is that of no word's stamps, so the first row is never used.
-		s.push()
+		s.writeRow(NextRow.row, at: 0)
 		return s
 	end 'new'
 
@@ -226,11 +226,12 @@ type WordStamps
 		return written.count()
 	end 'count'
 
-	function push(mutates self)
-		written.push(0)
-		since.push(0)
-		site.push(0)
-	end 'push'
+	// writeRow gives the row at the stamps that no write has set.
+	function writeRow(mutates self, row Row, at Count) uses Row where Row implements RowWrite
+		row.count(written, at: at, value: 0)
+		row.count(since, at: at, value: 0)
+		row.count(site, at: at, value: 0)
+	end 'writeRow'
 
 	function noteStore(mutates self, at Count, version Count)
 		try written.set(at, value: version) otherwise panic("WordStamps.written: an index past the end")
@@ -254,11 +255,107 @@ type WordStamps
 	end 'siteAt'
 end 'WordStamps'
 
-// Heap is every cell and every object the program has made, in columns, so that a handle is an index. A freed object keeps its
-// place, for the report of a use after the free. A cell is taken again only where an address of it is found stale all the
-// same: the slots of a frame that returned, by the next frame of its function (takeSlots, by the frame's epoch), and the
-// places of elements that an array gave up or of an array that was freed, by the elements of arrays (elementPlace, by the
-// versions of their holders).
+// takeRow is the row, of a table of next rows, that a new one goes in: one that was given back, or the next.
+function takeRow(mutates free project.CountList, next Count) returns Count
+	if free.count() > 0 then return free.pop()
+	return next
+end 'takeRow'
+
+// RowWrite is how a row of the heap's columns is written: as the next one, or over one that was given back. What writes a
+// row takes one of the two as its parameter, so that the columns of a row are listed once, and it is compiled once for each
+// with no test at each column.
+interface RowWrite
+	function count(mutates column project.CountList, at Count, value Count)
+	function flag(mutates column BoolList, at Count, value bool)
+	function words(mutates column cells.Words, at Count)
+end 'RowWrite'
+
+enum NextRow implements RowWrite
+	row
+
+	function count(mutates column project.CountList, at Count, value Count)
+		column.push(value)
+	end 'count'
+
+	function flag(mutates column BoolList, at Count, value bool)
+		column.push(value)
+	end 'flag'
+
+	function words(mutates column cells.Words, at Count)
+		column.push()
+	end 'words'
+end 'NextRow'
+
+enum TakenRow implements RowWrite
+	row
+
+	function count(mutates column project.CountList, at Count, value Count)
+		table.setItemAt(column, at: at, value: value)
+	end 'count'
+
+	function flag(mutates column BoolList, at Count, value bool)
+		table.setItemAt(column, at: at, value: value)
+	end 'flag'
+
+	function words(mutates column cells.Words, at Count)
+		column.set(at, n: 0, r: 0, lent: false)
+	end 'words'
+end 'TakenRow'
+
+// takeContents is the row, of a table of next rows, that the contents of the object o go in, which data, the column oData,
+// holds from here on.
+function takeContents(mutates data project.CountList, o Count, mutates free project.CountList, next Count) returns Count
+	let row = takeRow(free, next: next)
+	table.setItemAt(data, at: o, value: row)
+	return row
+end 'takeContents'
+
+// putRow writes value in the row at of a table of contents, the next row where at is its count.
+function putRow(mutates column Array with Element, at Count, consumes value Element) uses Element where Element implements Droppable
+	if at == column.count() 'next'
+		column.push(value)
+	end 'next' else 'taken'
+		table.setItemAt(column, at: at, value: value)
+	end 'taken'
+end 'putRow'
+
+// FreeRuns are the runs of cells, or of rows of stamps, that were given back, by their length. A run is taken only whole, by
+// one of its length, so the words of a box stay one after another.
+type FreeRuns
+	var singles as project.CountList
+	var longer as table.IntMap with table.Places
+
+	static function new() returns FreeRuns
+		return FreeRuns{singles: project.CountList.create(0), longer: table.IntMap.new()}
+	end 'new'
+
+	function give(mutates self, first Count, length Count)
+		if length == 1 'single'
+			singles.push(first)
+		end 'single' else if length > 1 'run'
+			table.pushPlace(longer, key: length, place: first)
+		end 'run'
+	end 'give'
+
+	// take is the first of a free run of length, or next where none is free.
+	function take(mutates self, length Count, next Count) returns Count
+		if length == 1 then return takeRow(singles, next: next)
+		if longer.isEmpty() then return next
+		var slot as Count
+		if not longer.find(length, slot: slot) then return next
+		return takeRow(longer.valueAt(slot), next: next)
+	end 'take'
+end 'FreeRuns'
+
+function isSharedKind(kind Count) returns bool
+	return kind == kindFrozen or kind == kindService or kind == kindClosure
+end 'isSharedKind'
+
+// Heap is every cell and every object of the program, in columns, so that a handle is an index. A freed object keeps its row,
+// for the report of a use after the free, until reclaim gives it back, for an object that nothing names. A cell of a row
+// that was not given back is taken again only where an address of it is found stale all the same: the slots of a frame that
+// returned, by the next frame of its function (takeSlots, by the frame's epoch), and the places of elements that an array
+// gave up or of an array that was freed, by the elements of arrays (elementPlace, by the versions of their holders).
 type Heap
 	// A cell is a place that holds a value: a frame slot, a word of a box, an element of a primitive. A value is two words: a
 	// scalar is n; a handle of an object is r; and an address, a borrow of a cell that a callee may change, has the cell's
@@ -274,6 +371,11 @@ type Heap
 	var cellIndex as project.CountList
 	// An object's columns. oData is where its contents are: the first cell of a box, an index into the heap's texts, buffers,
 	// element lists or shared data by its kind.
+	// oNumber is the creation number of a row's object, which reports print and leaks are listed by: how many objects were
+	// made before it, plus one. It is 0 in a row that is given back.
+	var oNumber as project.CountList
+	// made is how many objects have been made.
+	var made as Count
 	var oKind as project.CountList
 	var oFreed as BoolList
 	var oImmortal as BoolList
@@ -316,8 +418,20 @@ type Heap
 	// spareCells are, by element list, the places of elements that an array gave up, which its next elements take: an address
 	// of one is stale already, since giving it up changed the array's structure.
 	var spareCells as CountLists
-	// freePlaces are the places of the elements of arrays that were freed, which any array's next elements take.
+	// freePlaces are the places of the elements of arrays that were freed, which any array's next elements take. They are not
+	// cellRuns: an address of one may still be held, and its history is the race oracle's until an element takes it.
 	var freePlaces as project.CountList
+	// cellRuns and stampRuns, and the rows below, are what reclaim gave back.
+	var cellRuns as FreeRuns
+	var stampRuns as FreeRuns
+	var freeObjects as project.CountList
+	var freeTexts as project.CountList
+	var freeBuffers as project.CountList
+	var freeElements as project.CountList
+	var freeShareds as project.CountList
+	// poisoning is a test's mode, in which reclaim hands nothing out again and a use of what it was given panics
+	// (startPoisoning).
+	var poisoning as bool
 	var shareds as SharedDatas
 	// literals are the strings that are in the executable, by their text, and constants the constants that are, by their
 	// symbol.
@@ -329,26 +443,10 @@ type Heap
 	var sharedBoxes as project.CountList
 
 	static function new() returns Heap
-		var h = Heap{cellWords: cells.Words.create(), cellHolder: project.CountList.create(0), cellFrame: project.CountList.create(0), cellIndex: project.CountList.create(0), oKind: project.CountList.create(0), oFreed: BoolList.create(0), oImmortal: BoolList.create(0), oFrameArea: BoolList.create(0), oStamps: project.CountList.create(0), stamps: WordStamps.new(), oTrapsCopy: BoolList.create(0), oType: project.CountList.create(0), oOwner: project.CountList.create(0), oVersion: project.CountList.create(0), oBorn: project.CountList.create(0), oLender: project.CountList.create(0), oLentVersion: project.CountList.create(0), lastVersion: 0, oData: project.CountList.create(0), oSize: project.CountList.create(0), oCapacity: project.CountList.create(0), oAlloc: project.CountList.create(0), oFreedAt: project.CountList.create(0), texts: ast.StringList.create(0), buffers: ByteArrays.create(0), byteCells: CountLists.create(0), elements: CountLists.create(0), spareCells: CountLists.create(0), freePlaces: project.CountList.create(0), shareds: SharedDatas.create(0), literals: table.StringMap.new(), constants: table.StringMap.new(), sharedBoxes: project.CountList.create(0), none: 0}
+		var h = Heap{cellWords: cells.Words.create(), cellHolder: project.CountList.create(0), cellFrame: project.CountList.create(0), cellIndex: project.CountList.create(0), oNumber: project.CountList.create(0), made: 0, oKind: project.CountList.create(0), oFreed: BoolList.create(0), oImmortal: BoolList.create(0), oFrameArea: BoolList.create(0), oStamps: project.CountList.create(0), stamps: WordStamps.new(), oTrapsCopy: BoolList.create(0), oType: project.CountList.create(0), oOwner: project.CountList.create(0), oVersion: project.CountList.create(0), oBorn: project.CountList.create(0), oLender: project.CountList.create(0), oLentVersion: project.CountList.create(0), lastVersion: 0, oData: project.CountList.create(0), oSize: project.CountList.create(0), oCapacity: project.CountList.create(0), oAlloc: project.CountList.create(0), oFreedAt: project.CountList.create(0), texts: ast.StringList.create(0), buffers: ByteArrays.create(0), byteCells: CountLists.create(0), elements: CountLists.create(0), spareCells: CountLists.create(0), freePlaces: project.CountList.create(0), cellRuns: FreeRuns.new(), stampRuns: FreeRuns.new(), freeObjects: project.CountList.create(0), freeTexts: project.CountList.create(0), freeBuffers: project.CountList.create(0), freeElements: project.CountList.create(0), freeShareds: project.CountList.create(0), poisoning: false, shareds: SharedDatas.create(0), literals: table.StringMap.new(), constants: table.StringMap.new(), sharedBoxes: project.CountList.create(0), none: 0}
 		// Handle 0 names nothing, so every column starts with a row that is never used.
 		_ = h.newCell(0)
-		h.oKind.push(0)
-		h.oFreed.push(false)
-		h.oImmortal.push(false)
-		h.oFrameArea.push(false)
-		h.oStamps.push(0)
-		h.oTrapsCopy.push(false)
-		h.oType.push(untyped)
-		h.oOwner.push(0)
-		h.oVersion.push(0)
-		h.oBorn.push(0)
-		h.oLender.push(0)
-		h.oLentVersion.push(0)
-		h.oData.push(0)
-		h.oSize.push(0)
-		h.oCapacity.push(0)
-		h.oAlloc.push(0)
-		h.oFreedAt.push(0)
+		h.writeRow(NextRow.row, o: 0, kind: 0, number: 0, born: 0, site: 0)
 		h.texts.push("")
 		h.buffers.push(ByteArray.create(0))
 		h.byteCells.push(project.CountList.create(0))
@@ -359,54 +457,90 @@ type Heap
 	end 'new'
 
 	function newCell(mutates self, holder Count) returns Count
-		let c = cellWords.count()
-		cellWords.push()
-		cellHolder.push(holder)
-		cellFrame.push(0)
-		cellIndex.push(0)
+		let c = takeRow(cellRuns.singles, next: cellWords.count())
+		self.claimCells(c, count: 1, holder: holder)
 		return c
 	end 'newCell'
 
+	// newCells is the first of count cells of holder that are one after another.
+	function newCells(mutates self, count Count, holder Count) returns Count
+		let first = cellRuns.take(count, next: cellWords.count())
+		self.claimCells(first, count: count, holder: holder)
+		return first
+	end 'newCells'
+
+	// claimCells makes the count cells from first on new cells of holder: the next ones where first is the next cell, and
+	// else ones that were given back.
+	function claimCells(mutates self, first Count, count Count, holder Count)
+		if first == cellWords.count() 'next'
+			self.writeCells(NextRow.row, first: first, count: count, holder: holder)
+		end 'next' else 'taken'
+			self.writeCells(TakenRow.row, first: first, count: count, holder: holder)
+		end 'taken'
+	end 'claimCells'
+
+	// writeCells makes the count cells from first on new cells of holder.
+	function writeCells(mutates self, row Row, first Count, count Count, holder Count) uses Row where Row implements RowWrite
+		for i in 0 upto count 'each'
+			let c = try first + i otherwise panic("interp: a cell past memory")
+			row.words(cellWords, at: c)
+			row.count(cellHolder, at: c, value: holder)
+			row.count(cellFrame, at: c, value: 0)
+			row.count(cellIndex, at: c, value: 0)
+		end 'each'
+	end 'writeCells'
+
 	// newObject makes an object of a kind, whose contents the caller then makes.
 	function newObject(mutates self, kind Count, site Count) returns Count
-		let o = oKind.count()
-		oKind.push(kind)
-		oFreed.push(false)
-		oImmortal.push(false)
-		oFrameArea.push(false)
-		oStamps.push(0)
-		oTrapsCopy.push(false)
-		oType.push(untyped)
-		oOwner.push(0)
+		made = table.successor(made)
 		let born = self.nextVersion()
-		oVersion.push(born)
-		oBorn.push(born)
-		oLender.push(0)
-		oLentVersion.push(0)
-		oData.push(0)
-		oSize.push(0)
-		oCapacity.push(0)
-		oAlloc.push(site)
-		oFreedAt.push(0)
-		if kind == kindFrozen or kind == kindService or kind == kindClosure 'shared'
-			try oData.set(o, value: shareds.count()) otherwise panic("oData: index out of range")
-			shareds.push(SharedData.new())
+		var o = oKind.count()
+		if freeObjects.count() > 0 'taken'
+			o = freeObjects.pop()
+			self.writeRow(TakenRow.row, o: o, kind: kind, number: made, born: born, site: site)
+		end 'taken' else 'next'
+			self.writeRow(NextRow.row, o: o, kind: kind, number: made, born: born, site: site)
+		end 'next'
+		if isSharedKind(kind) 'shared'
+			// A row that was given back already holds what a new one does.
+			let row = takeContents(oData, o: o, free: freeShareds, next: shareds.count())
+			if row == shareds.count() then shareds.push(SharedData.new())
 		end 'shared'
 		return o
 	end 'newObject'
+
+	// writeRow gives the row o of the object columns what a new object's has.
+	function writeRow(mutates self, row Row, o Count, kind Count, number Count, born Count, site Count) uses Row where Row implements RowWrite
+		row.count(oNumber, at: o, value: number)
+		row.count(oKind, at: o, value: kind)
+		row.flag(oFreed, at: o, value: false)
+		row.flag(oImmortal, at: o, value: false)
+		row.flag(oFrameArea, at: o, value: false)
+		row.count(oStamps, at: o, value: 0)
+		row.flag(oTrapsCopy, at: o, value: false)
+		row.count(oType, at: o, value: untyped)
+		row.count(oOwner, at: o, value: 0)
+		row.count(oVersion, at: o, value: born)
+		row.count(oBorn, at: o, value: born)
+		row.count(oLender, at: o, value: 0)
+		row.count(oLentVersion, at: o, value: 0)
+		row.count(oData, at: o, value: 0)
+		row.count(oSize, at: o, value: 0)
+		row.count(oCapacity, at: o, value: 0)
+		row.count(oAlloc, at: o, value: site)
+		row.count(oFreedAt, at: o, value: 0)
+	end 'writeRow'
 
 	// newClosure makes a function value that calls the function fn and holds what it captured, which the caller then stores
 	// in its words from closureHeaderWords on.
 	function newClosure(mutates self, fn Count, captures Count, consumes owned BoolList, site Count) returns Count
 		let o = self.newObject(kindClosure, site: site)
-		let first = cellWords.count()
 		let words = captureWord(captures)
-		for _ in 0 upto words 'each'
-			_ = self.newCell(o)
-		end 'each'
-		(try shareds.get(try oData.get(o) otherwise panic("oData: index out of range")) otherwise panic("shareds: index out of range")).cell = first
-		(try shareds.get(try oData.get(o) otherwise panic("oData: index out of range")) otherwise panic("shareds: index out of range")).owned = owned
-		try oSize.set(o, value: words) otherwise panic("oSize: index out of range")
+		let first = self.newCells(words, holder: o)
+		let data = self.oDataAt(o)
+		self.sharedAt(data).cell = first
+		self.sharedAt(data).owned = owned
+		table.setItemAt(oSize, at: o, value: words)
 		cellWords.set(try first + closureFnWord otherwise panic("interp: a word past memory"), n: try fn as ir.Word otherwise panic("interp: a function past a word"), r: 0, lent: false)
 		return o
 	end 'newClosure'
@@ -414,18 +548,16 @@ type Heap
 	// newBox makes a record of words, each its own cell.
 	function newBox(mutates self, words Count, site Count) returns Count
 		let o = self.newObject(kindBox, site: site)
-		try oData.set(o, value: cellWords.count()) otherwise panic("oData: index out of range")
-		try oSize.set(o, value: words) otherwise panic("oSize: index out of range")
-		for _ in 0 upto words 'each'
-			_ = self.newCell(o)
-		end 'each'
+		let first = self.newCells(words, holder: o)
+		table.setItemAt(oData, at: o, value: first)
+		table.setItemAt(oSize, at: o, value: words)
 		return o
 	end 'newBox'
 
 	function newString(mutates self, consumes text String, site Count) returns Count
 		let o = self.newObject(kindString, site: site)
-		try oData.set(o, value: texts.count()) otherwise panic("oData: index out of range")
-		texts.push(text)
+		let row = takeContents(oData, o: o, free: freeTexts, next: texts.count())
+		putRow(texts, at: row, value: text)
 		return o
 	end 'newString'
 
@@ -454,9 +586,9 @@ type Heap
 	// bytesHolding is a byte array object of the bytes buf, whose capacity its caller sets.
 	function bytesHolding(mutates self, consumes buf ByteArray, site Count) returns Count
 		let o = self.newObject(kindBytes, site: site)
-		try oData.set(o, value: buffers.count()) otherwise panic("oData: index out of range")
-		buffers.push(buf)
-		byteCells.push(project.CountList.create(0))
+		let row = takeContents(oData, o: o, free: freeBuffers, next: buffers.count())
+		putRow(buffers, at: row, value: buf)
+		if row == byteCells.count() then byteCells.push(project.CountList.create(0))
 		return o
 	end 'bytesHolding'
 
@@ -487,9 +619,11 @@ type Heap
 	// newArray is an empty array with no buffer: the runtime's arrayNew.
 	function newArray(mutates self, site Count) returns Count
 		let o = self.newObject(kindArray, site: site)
-		try oData.set(o, value: elements.count()) otherwise panic("oData: index out of range")
-		elements.push(project.CountList.create(0))
-		spareCells.push(project.CountList.create(0))
+		let row = takeContents(oData, o: o, free: freeElements, next: elements.count())
+		if row == elements.count() 'next'
+			elements.push(project.CountList.create(0))
+			spareCells.push(project.CountList.create(0))
+		end 'next'
 		return o
 	end 'newArray'
 
@@ -522,9 +656,17 @@ type Heap
 
 	// stampWords gives each word of the box o, a frame area or a frame box, its stamps, which no write has set.
 	function stampWords(mutates self, o Count)
-		try oStamps.set(o, value: stamps.count()) otherwise panic("Heap.oStamps: an index past the end")
-		for _ in 0 upto self.oSizeAt(o) 'words'
-			stamps.push()
+		let words = self.oSizeAt(o)
+		let next = stamps.count()
+		let first = stampRuns.take(words, next: next)
+		table.setItemAt(oStamps, at: o, value: first)
+		for i in 0 upto words 'words'
+			let at = try first + i otherwise panic("interp: a stamp past memory")
+			if first == next 'next'
+				stamps.writeRow(NextRow.row, at: at)
+			end 'next' else 'taken'
+				stamps.writeRow(TakenRow.row, at: at)
+			end 'taken'
 		end 'words'
 	end 'stampWords'
 
@@ -546,18 +688,16 @@ type Heap
 	// elementPlace is a place for an element of the array a, empty: one that the array gave up, one of an array that was
 	// freed, or a new one.
 	function elementPlace(mutates self, a Count) returns Count
-		let data = try oData.get(a) otherwise panic("oData: index out of range")
+		let data = self.oDataAt(a)
 		var c = 0 as Count
 		if (try spareCells.get(data) otherwise panic("spareCells: index out of range")).count() > 0 'spare'
 			c = try (try spareCells.get(data) otherwise panic("spareCells: index out of range")).pop() otherwise panic("interp: no spare place")
 		end 'spare' else if freePlaces.count() > 0 'freed'
 			c = freePlaces.pop()
-			try cellHolder.set(c, value: a) otherwise panic("cellHolder: index out of range")
 		end 'freed' else 'new'
 			return self.newCell(a)
 		end 'new'
-		self.clearCell(c)
-		try cellIndex.set(c, value: 0) otherwise panic("cellIndex: index out of range")
+		self.writeCells(TakenRow.row, first: c, count: 1, holder: a)
 		return c
 	end 'elementPlace'
 
@@ -569,7 +709,7 @@ type Heap
 	// freeElementPlaces takes the places of the elements of the array a, which was freed and has given up what they held, for the
 	// elements of other arrays.
 	function freeElementPlaces(mutates self, a Count)
-		let data = try oData.get(a) otherwise panic("oData: index out of range")
+		let data = self.oDataAt(a)
 		freePlaces.append((try elements.get(data) otherwise panic("elements: index out of range")).clone())
 		freePlaces.append((try spareCells.get(data) otherwise panic("spareCells: index out of range")).clone())
 		try elements.set(data, value: project.CountList.create(0)) otherwise panic("elements: index out of range")
@@ -578,30 +718,31 @@ type Heap
 
 	// givePlaceUp takes the place c of an element that the array a no longer has, empty, for its next element.
 	function givePlaceUp(mutates self, a Count, c Count)
-		(try spareCells.get(try oData.get(a) otherwise panic("oData: index out of range")) otherwise panic("spareCells: index out of range")).push(c)
+		(try spareCells.get(self.oDataAt(a)) otherwise panic("spareCells: index out of range")).push(c)
 	end 'givePlaceUp'
 
 	// newSharedBox makes a frozen value or a service with one place for the value it holds.
 	function newSharedBox(mutates self, kind Count, site Count) returns Count
 		let o = self.newObject(kind, site: site)
 		let cell = self.newCell(o)
-		(try shareds.get(try oData.get(o) otherwise panic("oData: index out of range")) otherwise panic("shareds: index out of range")).cell = cell
-		try oSize.set(o, value: 1) otherwise panic("oSize: index out of range")
+		self.sharedAt(self.oDataAt(o)).cell = cell
+		table.setItemAt(oSize, at: o, value: 1)
 		return o
 	end 'newSharedBox'
 
 	function isShared(o Count) returns bool
-		return (try oKind.get(o) otherwise panic("oKind: index out of range")) == kindFrozen or (try oKind.get(o) otherwise panic("oKind: index out of range")) == kindService or (try oKind.get(o) otherwise panic("oKind: index out of range")) == kindClosure
+		return isSharedKind(self.oKindAt(o))
 	end 'isShared'
 
 	// field is the cell of a box that an index names: a frozen value and a service have the one, which holds their value, and a
 	// closure's words follow the first.
 	function field(o Count, i Count) returns Count
-		if (try oKind.get(o) otherwise panic("oKind: index out of range")) == kindFrozen or (try oKind.get(o) otherwise panic("oKind: index out of range")) == kindService then return (try shareds.get(try oData.get(o) otherwise panic("oData: index out of range")) otherwise panic("shareds: index out of range")).cell
-		if (try oKind.get(o) otherwise panic("oKind: index out of range")) == kindClosure 'closure'
-			return try (try shareds.get(try oData.get(o) otherwise panic("oData: index out of range")) otherwise panic("shareds: index out of range")).cell + i otherwise panic("interp: a word past memory")
+		let kind = self.oKindAt(o)
+		if kind == kindFrozen or kind == kindService then return self.sharedAt(self.oDataAt(o)).cell
+		if kind == kindClosure 'closure'
+			return try self.sharedAt(self.oDataAt(o)).cell + i otherwise panic("interp: a word past memory")
 		end 'closure'
-		return try (try oData.get(o) otherwise panic("oData: index out of range")) + i otherwise panic("interp: a field past memory")
+		return try self.oDataAt(o) + i otherwise panic("interp: a field past memory")
 	end 'field'
 
 	function refOf(c Count) returns Count
@@ -614,7 +755,7 @@ type Heap
 	// shared one.
 	function heldBy(o Count, c Count) returns bool
 		if self.isShared(o) then return self.holds(o, c: c)
-		return (try oOwner.get(o) otherwise panic("oOwner: index out of range")) == c
+		return self.oOwnerAt(o) == c
 	end 'heldBy'
 
 	// ownerPlaceAt is the place that owns o, or the first of the places that hold a shared o, and 0 where none does: a shared
@@ -633,22 +774,21 @@ type Heap
 	end 'isHeld'
 
 	function holds(o Count, c Count) returns bool
-		let at = try oData.get(o) otherwise panic("oData: index out of range")
-		for holder in (try shareds.get(at) otherwise panic("shareds: index out of range")).holders 'each'
+		for holder in self.sharedAt(self.oDataAt(o)).holders 'each'
 			if holder == c then return true
 		end 'each'
 		return false
 	end 'holds'
 
 	function addHolder(mutates self, o Count, c Count)
-		if not self.holds(o, c: c) then (try shareds.get(try oData.get(o) otherwise panic("oData: index out of range")) otherwise panic("shareds: index out of range")).holders.push(c)
+		if not self.holds(o, c: c) then self.sharedAt(self.oDataAt(o)).holders.push(c)
 	end 'addHolder'
 
 	function removeHolder(mutates self, o Count, c Count)
-		let at = try oData.get(o) otherwise panic("oData: index out of range")
-		for i in 0 upto (try shareds.get(at) otherwise panic("shareds: index out of range")).holders.count() 'each'
-			if (try shareds.get(at) otherwise panic("shareds: index out of range")).holderAt(i) == c 'found'
-				try (try shareds.get(at) otherwise panic("shareds: index out of range")).holders.remove(i) otherwise ignore
+		let at = self.oDataAt(o)
+		for i in 0 upto self.sharedAt(at).holders.count() 'each'
+			if self.sharedAt(at).holderAt(i) == c 'found'
+				try self.sharedAt(at).holders.remove(i) otherwise ignore
 				return
 			end 'found'
 		end 'each'
@@ -659,16 +799,16 @@ type Heap
 		var at = o
 		while at != 0 'owners'
 			if at == x then return true
-			let owner = try oOwner.get(at) otherwise panic("oOwner: index out of range")
+			let owner = self.oOwnerAt(at)
 			if owner == 0 then return false
-			at = try cellHolder.get(owner) otherwise panic("cellHolder: index out of range")
+			at = self.cellHolderAt(owner)
 		end 'owners'
 		return false
 	end 'within'
 
 	// inside is whether a cell is part of x.
 	function inside(c Count, x Count) returns bool
-		return (try cellHolder.get(c) otherwise panic("cellHolder: index out of range")) != 0 and x != 0 and self.within(try cellHolder.get(c) otherwise panic("cellHolder: index out of range"), x: x)
+		return self.cellHolderAt(c) != 0 and x != 0 and self.within(self.cellHolderAt(c), x: x)
 	end 'inside'
 
 	// isPartOf is whether the region c, o is the region wholeCell, wholeObject or lies in it: a cell owns what it holds unless its
@@ -838,4 +978,89 @@ type Heap
 	function textAt(at Count) returns borrowed String
 		return try texts.get(at) otherwise panic("Heap.texts: an index past the end")
 	end 'textAt'
+
+	function numberAt(at Count) returns borrowed Count
+		return try oNumber.get(at) otherwise panic("Heap.oNumber: an index past the end")
+	end 'numberAt'
+
+	// isReclaimed is whether the row o was given back and holds no object.
+	function isReclaimed(o Count) returns bool
+		return o != 0 and (try oNumber.get(o) otherwise panic("Heap.oNumber: an index past the end")) == 0
+	end 'isReclaimed'
+
+	// liveInOrder is the rows of the objects that are still live and that something was to free, in the order they were made.
+	function liveInOrder() returns project.CountList
+		var rows = project.CountList.create(0)
+		for o in 1 upto oKind.count() 'objects'
+			if self.oFreedFlagAt(o) or self.oImmortalAt(o) then continue 'objects'
+			rows.push(o)
+		end 'objects'
+		rows.sortBy(function(a Count, b Count) gives table.countOrder(self.numberAt(a), b: self.numberAt(b)))
+		return rows
+	end 'liveInOrder'
+
+	// startPoisoning makes reclaim hand nothing out again, and leaves in each cell it is given the handle of the object it was
+	// given: whatever reads the cell or names the object then reports a use after its free, which panics (objectText). No
+	// read of a row or a cell asks, since one more test in the accessors keeps their callers from inlining.
+	function startPoisoning(mutates self)
+		poisoning = true
+	end 'startPoisoning'
+
+	// reclaim gives back the row of the object o, which the caller has decided nothing names: its cells and the row of its
+	// contents, which are released at once. The row reads as freed until another object takes it.
+	function reclaim(mutates self, o Count)
+		if self.isReclaimed(o) then panic("interp: the object row {o} is reclaimed twice")
+		let kind = self.oKindAt(o)
+		let data = self.oDataAt(o)
+		let size = self.oSizeAt(o)
+		let stamped = self.oStampsAt(o)
+		if stamped != 0 and not poisoning then stampRuns.give(stamped, length: size)
+		if kind == kindBox 'box'
+			self.giveCells(o, first: data, count: size)
+		end 'box' else if isSharedKind(kind) 'shared'
+			self.giveCells(o, first: self.sharedAt(data).cell, count: size)
+			table.setItemAt(shareds, at: data, value: SharedData.new())
+			if not poisoning then freeShareds.push(data)
+		end 'shared' else if kind == kindString 'string'
+			table.setItemAt(texts, at: data, value: "")
+			if not poisoning then freeTexts.push(data)
+		end 'string' else if kind == kindBytes 'bytes'
+			table.setItemAt(buffers, at: data, value: ByteArray.create(0))
+			let bytes = exchange(try byteCells.get(data) otherwise panic("Heap.byteCells: an index past the end"), value: project.CountList.create(0))
+			self.giveListed(o, listed: bytes)
+			if not poisoning then freeBuffers.push(data)
+		end 'bytes' else if kind == kindArray 'array'
+			let held = exchange(try elements.get(data) otherwise panic("Heap.elements: an index past the end"), value: project.CountList.create(0))
+			self.giveListed(o, listed: held)
+			let spare = exchange(try spareCells.get(data) otherwise panic("Heap.spareCells: an index past the end"), value: project.CountList.create(0))
+			self.giveListed(o, listed: spare)
+			if not poisoning then freeElements.push(data)
+		end 'array' else if kind != kindPromise and kind != kindReply and kind != kindNone 'unknown'
+			// The contents of a promise or a reply are a row of the Vm's, and the empty case has none.
+			panic("interp: unknown object kind {kind}")
+		end 'unknown'
+		table.setItemAt(oFreed, at: o, value: true)
+		// A view is immortal, and a drop of one that was given back has to report it.
+		table.setItemAt(oImmortal, at: o, value: false)
+		table.setItemAt(oNumber, at: o, value: 0)
+		if not poisoning then freeObjects.push(o)
+	end 'reclaim'
+
+	// giveCells gives back count cells from first on, of the object o.
+	function giveCells(mutates self, o Count, first Count, count Count)
+		if not poisoning 'kept'
+			cellRuns.give(first, length: count)
+			return
+		end 'kept'
+		for i in 0 upto count 'each'
+			cellWords.set(try first + i otherwise panic("interp: a cell past memory"), n: 0, r: handleWord(o), lent: false)
+		end 'each'
+	end 'giveCells'
+
+	// giveListed gives back each cell of a list of the object o's, which holds 0 where it has none.
+	function giveListed(mutates self, o Count, listed project.CountList)
+		for c in listed 'each'
+			if c != 0 then self.giveCells(o, first: c, count: 1)
+		end 'each'
+	end 'giveListed'
 end 'Heap'

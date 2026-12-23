@@ -10,9 +10,12 @@ end 'siteText'
 // objectText is an object, with where it was made, for a report.
 function objectText(vm Vm, o Count) returns String
 	let kind = vm.h.oKindAt(o)
+	// A row that was given back reads as freed, so whatever uses one comes here to name it.
+	if vm.h.isReclaimed(o) then panic("interp: {ir.boxKindName(kind)} at row {o} is used after it was reclaimed")
 	let made = siteText(vm, site: vm.h.oAllocAt(o))
-	if kind == kindString then return "string#{o} {Strconv.quote(vm.h.textAt(vm.h.oDataAt(o)))} (made in {made})"
-	return "{ir.boxKindName(kind)}#{o} (made in {made})"
+	let number = vm.h.numberAt(o)
+	if kind == kindString then return "string#{number} {Strconv.quote(vm.h.textAt(vm.h.oDataAt(o)))} (made in {made})"
+	return "{ir.boxKindName(kind)}#{number} (made in {made})"
 end 'objectText'
 
 // cellText is a place, for a report.
@@ -683,7 +686,8 @@ end 'free'
 function markFreed(mutates vm Vm, o Count)
 	vm.h.markEnded(o, site: vm.site())
 	try vm.h.oOwner.set(o, value: 0) otherwise panic("Heap.oOwner: an index past the end")
-	vm.frees.push(o)
+	// The label is taken at the free: the row may hold another object by the end of the run.
+	if vm.keepsFrees then vm.frees.push(freeLabel(vm, o: o))
 end 'markFreed'
 
 // freeCell frees what a place owns, as part of freeing the object the place belongs to.
