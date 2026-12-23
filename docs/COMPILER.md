@@ -5243,7 +5243,10 @@ So a default has one only where making it gives a value that its reader may own 
 and leaves nothing else whose end a program may see (`ast.leavesSeen`: a value that is only lent there and holds a promise, a
 service or an interface value, or that has a drop of its own). What else making it left ends with the stub. Any other default, one
 that lends (a borrowed result, a view, an iterator, a part of what it made) among them, is built in place in the one that leaves it
-out, so what it makes ends where its reader ends what it makes itself, and a chain of such defaults doubles at every link.
+out, so what it makes ends where its reader ends what it makes itself, and a chain of such defaults doubles the code at every link.
+The check does not: the ownership pass judges each default once (`ast.DefaultLends`), and what a binding keeps of one names the
+defaults it leaves out and not what they make (`ast.DefaultKeeps`), which lowering follows from the binding inwards
+(`ir.enterDefault`).
 `ast.leavesSeen` reads the text of the default. The lowering of a stub holds its scope to that answer: a value left there whose
 end shows stops the compile (`ir.requireUnseen`), and an answer that says more than the lowering leaves only keeps a default in
 place.

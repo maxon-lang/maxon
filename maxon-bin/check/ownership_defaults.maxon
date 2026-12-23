@@ -113,7 +113,7 @@ function judgedDefault(mutates o Ownership, p ast.Project, mutates ms ast.Module
 	let keeping = o.keeping.clone()
 	o.keeping = Option.none
 	let judging = exchange(o.judging, value: true)
-	let judged = exchange(o.judged, value: ast.KeptValues.create(0))
+	let judged = exchange(o.judged, value: ast.KeptValues.none())
 	var made = ast.DefaultLends.lasting()
 	var keeps = ast.DefaultKeeps.none()
 	made.place = lentLife(o, p: p, ms: ms, e: e, borrows: false, keeps: keeps.place)
@@ -125,6 +125,8 @@ function judgedDefault(mutates o Ownership, p ast.Project, mutates ms ast.Module
 	o.judging = judging
 	o.judged = judged
 	o.c.typing.facts.defaultLends.insert(e as Count, value: made.clone())
+	keeps.placeHoldsBorrows = holdsValues(o, p: p, ms: ms, held: keeps.place, values: keeps.borrows)
+	keeps.borrowsHoldPlace = holdsValues(o, p: p, ms: ms, held: keeps.borrows, values: keeps.place)
 	o.c.typing.defaultKeeps.insert(e as Count, value: keeps)
 	return made
 end 'judgedDefault'
@@ -136,16 +138,16 @@ function lentLife(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState
 	if not endsInStatement(o, p: p, ms: ms, e: e, borrows: borrows, fallback: false) then return ast.LentLife.lasts
 	o.keeping = Option.some(OwnBinding.make(ast.noLocal, at: e))
 	let built = not endsInStatement(o, p: p, ms: ms, e: e, borrows: borrows, fallback: false)
-	let builtKeeps = exchange(o.judged, value: ast.KeptValues.create(0))
+	let builtKeeps = exchange(o.judged, value: ast.KeptValues.none())
 	let kept = not endsInStatement(o, p: p, ms: ms, e: e, borrows: borrows, fallback: true)
-	let keptKeeps = exchange(o.judged, value: ast.KeptValues.create(0))
+	let keptKeeps = exchange(o.judged, value: ast.KeptValues.none())
 	o.keeping = Option.none
 	if built 'built'
-		keeps.append(builtKeeps)
+		keeps = builtKeeps
 		return ast.LentLife.built
 	end 'built'
 	if not kept then return ast.LentLife.ends
-	keeps.append(keptKeeps)
+	keeps = keptKeeps
 	return ast.LentLife.kept
 end 'lentLife'
 
@@ -169,56 +171,63 @@ end 'defaultEnds'
 
 // keptWhereBuilt is whether a binding keeps what the default reads of constants built where they are read, as any may.
 function keptWhereBuilt(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, site ast.NodeID, place Count, view bool) returns bool
-	let values = defaultValues(o, p: p, ms: ms, site: site, place: place, view: view)
-	return keepsDefault(o, p: p, ms: ms, site: site, place: place, values: values)
+	return keepsDefault(o, p: p, ms: ms, one: ast.KeptDefault.make(site, place: place, view: view))
 end 'keptWhereBuilt'
 
 // keptThroughFallback is whether a binding keeps the values made in the default, which one does only where fallback says the
 // site is reached through the fallback of a lent try, or keeps them already.
 function keptThroughFallback(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, site ast.NodeID, place Count, view bool, fallback bool) returns bool
-	let values = defaultValues(o, p: p, ms: ms, site: site, place: place, view: view)
-	if fallback and keepsDefault(o, p: p, ms: ms, site: site, place: place, values: values) then return true
-	return alreadyKept(o, p: p, ms: ms, site: site, place: place, values: values)
+	let one = ast.KeptDefault.make(site, place: place, view: view)
+	if fallback and keepsDefault(o, p: p, ms: ms, one: one) then return true
+	return alreadyKept(o, p: p, ms: ms, one: one)
 end 'keptThroughFallback'
 
-// defaultValues are the values that a binding keeps of the default at place, for what it borrows where view says so.
-function defaultValues(o Ownership, p ast.Project, mutates ms ast.ModuleState, site ast.NodeID, place Count, view bool) returns ast.KeptValues
-	let keeps = defaultKeeps(o, p: p, ms: ms, site: site, place: place)
-	return keeps.borrows.clone() if view else keeps.place.clone()
-end 'defaultValues'
-
-// keepsDefault keeps values, what the binding being walked (Ownership.keeping) keeps of the default of the value that the site
-// leaves out at place, and says whether a binding keeps it. A local of its own, named as the program writes the default, stands
-// for what is kept. A default being judged notes values as kept with it.
-function keepsDefault(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, site ast.NodeID, place Count, values ast.KeptValues) returns bool
-	if not o.keeping.isSome() then return alreadyKept(o, p: p, ms: ms, site: site, place: place, values: values)
-	let under = ast.DefaultSite.make(o.c.modID, node: site, place: place)
+// keepsDefault makes the binding being walked (Ownership.keeping) keep the default one, and says whether a binding keeps it. A
+// local of its own, named as the program writes the default, stands for what is kept. A default being judged notes one as kept
+// with it.
+function keepsDefault(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, one ast.KeptDefault) returns bool
+	if not o.keeping.isSome() then return alreadyKept(o, p: p, ms: ms, one: one)
 	if o.judging 'judged'
-		ast.addKept(o.judged, values: values, site: under)
+		ast.addKept(o.judged.defaults, one: one)
 		return true
 	end 'judged'
-	var recorded = ast.KeptValues.create(0)
+	var recorded = ast.KeptDefaults.create(0)
 	var slot as Count
-	if o.c.typing.keptInDefaults.find(site as Count, slot: slot) then recorded = o.c.typing.keptInDefaults.valueAt(slot).clone()
-	ast.addKept(recorded, values: values, site: under)
-	o.c.typing.keptInDefaults.insert(site as Count, value: recorded)
-	let kept = standInLocal(o, p: p, ms: ms, site: site, place: place, stand: DefaultStand.kept)
+	if o.c.typing.keptInDefaults.find(one.site as Count, slot: slot) then recorded = o.c.typing.keptInDefaults.valueAt(slot).clone()
+	ast.addKept(recorded, one: one)
+	o.c.typing.keptInDefaults.insert(one.site as Count, value: recorded)
+	let kept = standInLocal(o, p: p, ms: ms, site: one.site, place: one.place, stand: DefaultStand.kept)
 	keepFor(o, kept: kept)
 	return true
 end 'keepsDefault'
 
-// alreadyKept is whether a binding keeps every one of values of the default of the value that the site leaves out at place.
-function alreadyKept(o Ownership, p ast.Project, mutates ms ast.ModuleState, site ast.NodeID, place Count, values ast.KeptValues) returns bool
-	if not ast.placedLocal(o.keptDefaults, site: site, place: place).isSome() then return false
-	var made = ast.KeptValues.create(0)
-	ast.addKept(made, values: values, site: ast.DefaultSite.make(o.c.modID, node: site, place: place))
+// alreadyKept is whether a binding keeps every value that keeping the default one would keep.
+function alreadyKept(o Ownership, p ast.Project, mutates ms ast.ModuleState, one ast.KeptDefault) returns bool
+	if not ast.placedLocal(o.keptDefaults, site: one.site, place: one.place).isSome() then return false
 	var slot as Count
-	if not o.c.typing.keptInDefaults.find(site as Count, slot: slot) then panic("ownership: a default at the node {site} is kept and records nothing kept")
-	for value in made 'values'
-		if not ast.holdsKept(o.c.typing.keptInDefaults.valueAt(slot), value: value) then return false
-	end 'values'
-	return true
+	if not o.c.typing.keptInDefaults.find(one.site as Count, slot: slot) then panic("ownership: a default at the node {one.site} is kept and records nothing kept")
+	return keepsAllOf(o, p: p, ms: ms, kept: o.c.typing.keptInDefaults.valueAt(slot), one: one)
 end 'alreadyKept'
+
+// keepsAllOf is whether what kept keeps holds every value that keeping the default one would keep: it keeps the default alike,
+// or for the other of what it is and what it borrows, where that keeps as much.
+function keepsAllOf(o Ownership, p ast.Project, mutates ms ast.ModuleState, kept ast.KeptDefaults, one ast.KeptDefault) returns bool
+	if ast.holdsKept(kept, one: one) then return true
+	if not ast.holdsKept(kept, one: ast.KeptDefault.make(one.site, place: one.place, view: not one.view)) then return false
+	let keeps = defaultKeeps(o, p: p, ms: ms, site: one.site, place: one.place)
+	return keeps.placeHoldsBorrows if one.view else keeps.borrowsHoldPlace
+end 'keepsAllOf'
+
+// holdsValues is whether held keeps every value that values keeps, both of one default.
+function holdsValues(o Ownership, p ast.Project, mutates ms ast.ModuleState, held ast.KeptValues, values ast.KeptValues) returns bool
+	for made in values.made 'made'
+		if not held.made.contains(made) then return false
+	end 'made'
+	for one in values.defaults 'defaults'
+		if not keepsAllOf(o, p: p, ms: ms, kept: held.defaults, one: one) then return false
+	end 'defaults'
+	return true
+end 'holdsValues'
 
 // standInLocal is the local that stands for what stand says of the default that the site leaves out at place, made, named as
 // the program writes the default, where there is none yet.

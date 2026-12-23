@@ -4604,7 +4604,7 @@ callee may return a place in it (see "Ownership"), outlives the statement (bound
 an error that a handler names, read by the coroutine of an `async` call that the statement does not await) only where a
 binding keeps it, as it keeps a value reached through the fallback of a lent try, and is `E3927` or
 `E3926` otherwise. A binding keeps of a default only what its value lies in or borrows, as of an argument written there,
-through the defaults that the default leaves out in turn, and the statement ends the rest (`ast.keptInDefault`). A default
+through the defaults that the default leaves out in turn, and the statement ends the rest (`ast.DefaultKeeps`). A default
 that lies in the executable's data lasts, which is the one way an argument left out is judged otherwise than the value
 written there: a constant of the data written as the argument is no place of the function's caller, `E3926` where it is
 returned borrowed. The module that declares the default judges it

@@ -316,27 +316,6 @@ function loadArrayOfDeclRef(mutates r table.CacheReader) returns Array with Decl
 	return a
 end 'loadArrayOfDeclRef'
 
-function storeArrayOfDefaultSite(mutates w table.CacheWriter, v Array with DefaultSite)
-	w.word64(v.count() as Word64)
-	for item in v 'items'
-		storeDefaultSite(w, v: item)
-	end 'items'
-end 'storeArrayOfDefaultSite'
-
-function loadArrayOfDefaultSite(mutates r table.CacheReader) returns Array with DefaultSite
-	let n = r.items()
-	var a as Array with DefaultSite
-	a = Array.create(0)
-	a.reserve(n)
-	let first = r.block(20, count: n)
-	if r.broken then return a
-	for i in 0 upto n 'items'
-		let at = try first + i * 20 otherwise panic("cache: a place past memory")
-		a.push(DefaultSite.cacheLoadAt(r, at: at))
-	end 'items'
-	return a
-end 'loadArrayOfDefaultSite'
-
 function storeArrayOfDiagU32(mutates w table.CacheWriter, v Array with diag.U32)
 	w.word64(v.count() as Word64)
 	for item in v 'items'
@@ -633,23 +612,26 @@ function loadArrayOfIntBounds(mutates r table.CacheReader) returns Array with In
 	return a
 end 'loadArrayOfIntBounds'
 
-function storeArrayOfKeptValue(mutates w table.CacheWriter, v Array with KeptValue)
+function storeArrayOfKeptDefault(mutates w table.CacheWriter, v Array with KeptDefault)
 	w.word64(v.count() as Word64)
 	for item in v 'items'
-		storeKeptValue(w, v: item)
+		storeKeptDefault(w, v: item)
 	end 'items'
-end 'storeArrayOfKeptValue'
+end 'storeArrayOfKeptDefault'
 
-function loadArrayOfKeptValue(mutates r table.CacheReader) returns Array with KeptValue
+function loadArrayOfKeptDefault(mutates r table.CacheReader) returns Array with KeptDefault
 	let n = r.items()
-	var a as Array with KeptValue
+	var a as Array with KeptDefault
 	a = Array.create(0)
 	a.reserve(n)
-	for _ in 0 upto n 'items'
-		a.push(KeptValue.cacheLoad(r))
+	let first = r.block(13, count: n)
+	if r.broken then return a
+	for i in 0 upto n 'items'
+		let at = try first + i * 13 otherwise panic("cache: a place past memory")
+		a.push(KeptDefault.cacheLoadAt(r, at: at))
 	end 'items'
 	return a
-end 'loadArrayOfKeptValue'
+end 'loadArrayOfKeptDefault'
 
 function storeArrayOfLocalID(mutates w table.CacheWriter, v Array with LocalID)
 	w.word64(v.count() as Word64)
@@ -1463,15 +1445,19 @@ function storeDeclSurface(mutates w table.CacheWriter, v DeclSurface)
 end 'storeDeclSurface'
 
 function storeDefaultKeeps(mutates w table.CacheWriter, v DefaultKeeps)
-	storeArrayOfKeptValue(w, v: v.place)
-	storeArrayOfKeptValue(w, v: v.borrows)
+	storeKeptValues(w, v: v.place)
+	storeKeptValues(w, v: v.borrows)
+	w.flag(v.placeHoldsBorrows)
+	w.flag(v.borrowsHoldPlace)
 end 'storeDefaultKeeps'
 
 extension DefaultKeeps
 	static function cacheLoad(mutates r table.CacheReader) returns DefaultKeeps
-		let thePlace = loadArrayOfKeptValue(r)
-		let theBorrows = loadArrayOfKeptValue(r)
-		return DefaultKeeps{place: thePlace, borrows: theBorrows}
+		let thePlace = KeptValues.cacheLoad(r)
+		let theBorrows = KeptValues.cacheLoad(r)
+		let thePlaceHoldsBorrows = r.flag()
+		let theBorrowsHoldPlace = r.flag()
+		return DefaultKeeps{place: thePlace, borrows: theBorrows, placeHoldsBorrows: thePlaceHoldsBorrows, borrowsHoldPlace: theBorrowsHoldPlace}
 	end 'cacheLoad'
 end 'DefaultKeeps'
 
@@ -1491,21 +1477,6 @@ extension DefaultLends
 		return DefaultLends{place: thePlace, borrows: theBorrows, held: theHeld, capturesNothing: theCapturesNothing}
 	end 'cacheLoadAt'
 end 'DefaultLends'
-
-function storeDefaultSite(mutates w table.CacheWriter, v DefaultSite)
-	w.word64(v.module as Word64)
-	w.word32(v.node as Word64)
-	w.word64(v.place as Word64)
-end 'storeDefaultSite'
-
-extension DefaultSite
-	static function cacheLoadAt(r table.CacheReader, at Count) returns DefaultSite
-		let theModule = try (r.int64At(at, offset: 0) as diag.ModuleID) otherwise panic("cache: a stored diag.ModuleID is out of its range")
-		let theNode = try (r.word32At(at, offset: 8) as NodeID) otherwise panic("cache: a stored NodeID is out of its range")
-		let thePlace = r.word64At(at, offset: 12) as Count
-		return DefaultSite{module: theModule, node: theNode, place: thePlace}
-	end 'cacheLoadAt'
-end 'DefaultSite'
 
 function storeExtAlias(mutates w table.CacheWriter, v ExtAlias)
 	w.word64(v.owner as Word64)
@@ -2278,6 +2249,21 @@ extension IterationInfo
 		return IterationInfo{hasFactory: theHasFactory, factory: theFactory, current: theCurrent, advance: theAdvance, cursorTy: theCursorTy}
 	end 'cacheLoad'
 end 'IterationInfo'
+
+function storeKeptDefault(mutates w table.CacheWriter, v KeptDefault)
+	w.word32(v.site as Word64)
+	w.word64(v.place as Word64)
+	w.flag(v.view)
+end 'storeKeptDefault'
+
+extension KeptDefault
+	static function cacheLoadAt(r table.CacheReader, at Count) returns KeptDefault
+		let theSite = try (r.word32At(at, offset: 0) as NodeID) otherwise panic("cache: a stored NodeID is out of its range")
+		let thePlace = r.word64At(at, offset: 4) as Count
+		let theView = r.flagAt(at, offset: 12)
+		return KeptDefault{site: theSite, place: thePlace, view: theView}
+	end 'cacheLoadAt'
+end 'KeptDefault'
 
 function storeKeptNodeTypes(mutates w table.CacheWriter, v NodeTypes, keep KeptParts)
 	storeKeptNodeTypesEntries(w, v: v.entries, keep: keep)
@@ -3327,7 +3313,7 @@ function loadKeptTypingKeptValues(mutates r table.CacheReader) returns table.Int
 	return m
 end 'loadKeptTypingKeptValues'
 
-function storeKeptTypingKeptInDefaults(mutates w table.CacheWriter, v table.IntMap with (Array with KeptValue), keep KeptParts)
+function storeKeptTypingKeptInDefaults(mutates w table.CacheWriter, v table.IntMap with (Array with KeptDefault), keep KeptParts)
 	var kept = 0 as Count
 	let order = v.inKeyOrder()
 	for i in order 'count'
@@ -3337,18 +3323,18 @@ function storeKeptTypingKeptInDefaults(mutates w table.CacheWriter, v table.IntM
 	for i in order 'entries'
 		if keep.keeps(KeptBy.node, at: v.keyAt(i)) 'kept'
 			w.word64(v.keyAt(i) as Word64)
-			storeArrayOfKeptValue(w, v: v.valueAt(i))
+			storeArrayOfKeptDefault(w, v: v.valueAt(i))
 		end 'kept'
 	end 'entries'
 end 'storeKeptTypingKeptInDefaults'
 
-function loadKeptTypingKeptInDefaults(mutates r table.CacheReader) returns table.IntMap with (Array with KeptValue)
+function loadKeptTypingKeptInDefaults(mutates r table.CacheReader) returns table.IntMap with (Array with KeptDefault)
 	let n = r.items()
-	var m as table.IntMap with (Array with KeptValue)
+	var m as table.IntMap with (Array with KeptDefault)
 	m = table.IntMap.sized(n)
 	for _ in 0 upto n 'entries'
 		let key = r.word64() as Count
-		m.insert(key, value: loadArrayOfKeptValue(r))
+		m.insert(key, value: loadArrayOfKeptDefault(r))
 	end 'entries'
 	return m
 end 'loadKeptTypingKeptInDefaults'
@@ -3717,20 +3703,18 @@ function loadKeptTypingOperands(mutates r table.CacheReader) returns table.IntMa
 	return m
 end 'loadKeptTypingOperands'
 
-function storeKeptValue(mutates w table.CacheWriter, v KeptValue)
-	storeArrayOfDefaultSite(w, v: v.sites)
-	w.word64(v.module as Word64)
-	w.word32(v.node as Word64)
-end 'storeKeptValue'
+function storeKeptValues(mutates w table.CacheWriter, v KeptValues)
+	storeArrayOfNodeID(w, v: v.made)
+	storeArrayOfKeptDefault(w, v: v.defaults)
+end 'storeKeptValues'
 
-extension KeptValue
-	static function cacheLoad(mutates r table.CacheReader) returns KeptValue
-		let theSites = loadArrayOfDefaultSite(r)
-		let theModule = try (r.int64() as diag.ModuleID) otherwise panic("cache: a stored diag.ModuleID is out of its range")
-		let theNode = try (r.word32() as NodeID) otherwise panic("cache: a stored NodeID is out of its range")
-		return KeptValue{sites: theSites, module: theModule, node: theNode}
+extension KeptValues
+	static function cacheLoad(mutates r table.CacheReader) returns KeptValues
+		let theMade = loadArrayOfNodeID(r)
+		let theDefaults = loadArrayOfKeptDefault(r)
+		return KeptValues{made: theMade, defaults: theDefaults}
 	end 'cacheLoad'
-end 'KeptValue'
+end 'KeptValues'
 
 function storeKeyNames(mutates w table.CacheWriter, v KeyNames)
 	storeDeclRef(w, v: v.hashable)

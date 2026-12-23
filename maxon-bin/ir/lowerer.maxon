@@ -31,27 +31,19 @@ type ExprRef
 	end 'ofDefault'
 end 'ExprRef'
 
-// DefaultKeeping is what a binding keeps of the default being lowered, values, and the sites that the nodes being lowered
-// are reached through (ast.KeptValue); both empty outside a default.
+// DefaultKeeping is what a binding keeps of the default being lowered, an expression of the module home; empty outside a
+// default.
 type DefaultKeeping
-	var sites as ast.DefaultSites
+	var home as diag.ModuleID
 	var values as ast.KeptValues
 
 	static function none() returns DefaultKeeping
-		return DefaultKeeping{sites: ast.DefaultSites.create(0), values: ast.KeptValues.create(0)}
+		return DefaultKeeping{home: 0 as diag.ModuleID, values: ast.KeptValues.none()}
 	end 'none'
 
-	static function make(consumes sites ast.DefaultSites, consumes values ast.KeptValues) returns DefaultKeeping
-		return DefaultKeeping{sites: sites, values: values}
+	static function make(home diag.ModuleID, consumes values ast.KeptValues) returns DefaultKeeping
+		return DefaultKeeping{home: home, values: values}
 	end 'make'
-
-	// keepsAny is whether a value that the binding keeps is made in the default that the sites lead to.
-	function keepsAny() returns bool
-		for value in values 'values'
-			if value.isUnder(sites) then return true
-		end 'values'
-		return false
-	end 'keepsAny'
 end 'DefaultKeeping'
 
 typealias ExprRefList = Array with ExprRef
@@ -672,26 +664,42 @@ type DefaultReader
 	end 'make'
 end 'DefaultReader'
 
-// enterDefault makes what is lowered next the default that site leaves out, where there is one, and gives what leaveDefault
-// takes. What a binding of a statement keeps of it is what the checker recorded at the site; a default left out within a kept
-// default keeps what that record says of it.
-function enterDefault(mutates l Lowerer, p ast.Project, site Option with ast.DefaultSite) returns DefaultReader
+// enterDefault makes what is lowered next e, the default that its site leaves out, where it has one, and gives what leaveDefault
+// takes.
+function enterDefault(mutates l Lowerer, p ast.Project, e ExprRef) returns DefaultReader
 	let reader = DefaultReader.make(l.inStored, keeping: l.keeping.clone())
-	if not site.isSome() then return reader
+	if not e.site.isSome() then return reader
 	l.inStored = true
-	l.keeping = keepingAt(l, p: p, site: site.clone().unwrap())
+	l.keeping = DefaultKeeping.make(e.module, values: keptOf(p, code: e, kept: keptAt(l, p: p, site: e.site.clone().unwrap())))
 	return reader
 end 'enterDefault'
 
-// keepingAt is what a binding keeps of the default that site leaves out.
-function keepingAt(l Lowerer, p ast.Project, site ast.DefaultSite) returns DefaultKeeping
-	let recorded = ast.keptInDefault(p.typingAt(ast.modIndex(site.module)), site: site)
-	var sites = ast.DefaultSites.create(0)
-	if recorded.count() == 0 then sites = l.keeping.sites.clone()
-	sites.push(site.clone())
-	let values = l.keeping.values.clone() if recorded.count() == 0 else recorded
-	return DefaultKeeping.make(sites, values: values)
-end 'keepingAt'
+// keptAt is as what a binding keeps the default that site leaves out, and empty where the statement ends all it makes. What a
+// binding of a statement keeps is what the checker recorded at the site; a default left out within a kept one is kept as that
+// one's own record says (ast.DefaultKeeps).
+function keptAt(l Lowerer, p ast.Project, site ast.DefaultSite) returns ast.KeptDefaults
+	var slot as Count
+	if p.typingAt(ast.modIndex(site.module)).keptInDefaults.find(site.node as Count, slot: slot) 'recorded'
+		let recorded = ast.keptAt(p.typingAt(ast.modIndex(site.module)).keptInDefaults.valueAt(slot), site: site.node, place: site.place)
+		if recorded.count() > 0 then return recorded
+	end 'recorded'
+	if site.module != l.keeping.home then return ast.KeptDefaults.create(0)
+	return ast.keptAt(l.keeping.values.defaults, site: site.node, place: site.place)
+end 'keptAt'
+
+// keptOf are the values that a binding keeps of the default code, which it keeps as each of kept.
+function keptOf(p ast.Project, code ExprRef, kept ast.KeptDefaults) returns ast.KeptValues
+	var out = ast.KeptValues.none()
+	for one in kept 'each'
+		let keeps = p.typingAt(ast.modIndex(code.module)).defaultKeeps.expect(code.node as Count, what: "what a binding keeps of a default")
+		let values = keeps.borrows.clone() if one.view else keeps.place.clone()
+		out.made.append(values.made.clone())
+		for nested in values.defaults 'defaults'
+			ast.addKept(out.defaults, one: nested)
+		end 'defaults'
+	end 'each'
+	return out
+end 'keptOf'
 
 function leaveDefault(mutates l Lowerer, consumes reader DefaultReader)
 	var outer = reader
@@ -701,10 +709,7 @@ end 'leaveDefault'
 
 // keptOfDefault is whether a binding keeps the value of e, a node of the default being lowered.
 function keptOfDefault(l Lowerer, e ast.NodeID) returns bool
-	for value in l.keeping.values 'kept'
-		if value.isAt(l.keeping.sites, home: l.module, at: e) then return true
-	end 'kept'
-	return false
+	return l.module == l.keeping.home and l.keeping.values.made.contains(e)
 end 'keptOfDefault'
 
 // popPending forgets the values in flight past the first n.

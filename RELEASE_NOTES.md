@@ -379,6 +379,9 @@ release's version as its heading when the release is cut.
   behind. Such keys now share a table that grows in place. A program needs no change.
 - A chain of defaults that each give a value and leave out the one before twice (`function f2(x Num = add(f1(), b: f1()))`)
   doubled the time and the memory of the build at every link: 18 ran out of memory.
+- `maxon check` of a chain of defaults that each lend a value and leave out the one before twice (a parameter `x Nums = longer(f1(), b: f1())`
+  of a function that `returns borrowed Nums`, or one that holds an iterator) doubled its time and its memory at every link: 16 did
+  not end in 20 seconds. The build of such a chain still doubles at every link.
 - A default of a `consumes` parameter written with a cast to its own type, `consumes items Tags = made(1) as Tags`, leaked its value.
 - An interface value, or a value that is `is noncopyable`, that a default gives a coroutine that its statement does not await, a
   message or the factory of a service ended the build with a panic.
