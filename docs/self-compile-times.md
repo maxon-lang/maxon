@@ -1308,6 +1308,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-23 01:15:03 | 10ba85ae | fuzz --ownership aims at a variable of turned numbers that is given a row | 364010 | 6343 | 7186 | 7119 | 16517668 | 1489.9 | 1554.3 | eric-pc x64-windows | C2 +10.6% since a255eb91, Cached +27.9% since a255eb91, Peak MB +2.7% since 9fc50c13, Lint +10.6% since 110dad17 | 4777 | 90231 | 0.6 | 1.9 | 1.3 | 17504 | — |
 | 2026-12-23 01:28:34 | 14cc8bc0 | gate land rebases before it gates | 364010 | 6526 | 7345 | 7358 | 16517668 | 1487.2 | 1552.3 | eric-pc x64-windows | C2 +14.4% since a255eb91, Cached +28.5% since a255eb91, Peak MB +2.5% since 9fc50c13, Lint +11.8% since 110dad17 | 4800 | 90231 | 3.3 | 0.6 | 1.7 | 17695 | — |
 | 2026-12-23 01:38:22 | ca9d1d46 | The language server judges an unknown name again once the library makes it public | 364091 | 6305 | 7206 | 7152 | 16520996 | 1482.4 | 1543.7 | eric-pc x64-windows | C2 +11.1% since a255eb91, Cached +26.9% since a255eb91, Lint +11.8% since 110dad17 | 4740 | 90231 | 1.6 | 1.9 | 1.4 | 17702 | — |
+| 2026-12-23 01:49:00 | 1e0cb3fd | The release notes since 0.6.0 state the end state, area by area | 364383 | 6292 | 7968 | 7290 | 16521060 | 1485.2 | 1554.8 | eric-pc x64-windows | C2 +13.2% since a255eb91, Cached +26.2% since a255eb91, Lint +11.6% since 110dad17 | 4718 | 90231 | 3.6 | 1.3 | 1.1 | 17671 | — |
 
 ## Accepted rises
 
@@ -1787,6 +1788,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-23 01:15:03 | 10ba85ae | eric-pc x64-windows | 6 | 81005316 | 11846.5 | 14296 | 1281.3 | 2.022 | 2.29 | 1.93 | — | 59618331 | 2.027 |
 | 2026-12-23 01:28:34 | 14cc8bc0 | eric-pc x64-windows | 6 | 81005316 | 11846.5 | 14578 | 1268.3 | 2.022 | 2.25 | 1.94 | — | 59618331 | 2.027 |
 | 2026-12-23 01:38:22 | ca9d1d46 | eric-pc x64-windows | 6 | 81005316 | 11846.5 | 14609 | 1273.5 | 2.022 | 2.16 | 1.92 | — | 59618331 | 2.027 |
+| 2026-12-23 01:49:00 | 1e0cb3fd | eric-pc x64-windows | 6 | 81005316 | 11846.5 | 14515 | 1283.9 | 2.022 | 2.21 | 1.93 | — | 59618331 | 2.027 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
