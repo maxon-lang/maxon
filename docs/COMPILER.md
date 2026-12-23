@@ -615,7 +615,9 @@ where no program of one module's tests shows it (CI's `stdlib's tests` builds th
 `--tests` for a tree that holds files of tests, which no check, build or test runs), and a path under `tests/library/` or `tests/support/`
 adds `lint stdlib`, since its lint judges the library whole against its uses, the tests of the library staged in its modules, with the
 support files they name, among them (about ten seconds; `maxon lint` in CLI_REFERENCE.md); a driver file the repository ships adds
-`lint driver files`; a support file of the corpus adds `lint support files`; `examples/` or `bench/` adds `examples and benchmarks`; `tools/scripts/` adds `script programs`; a change under
+`lint driver files`. The focused gate runs `lint support files` on each changed support file still present and each support file
+whose own `// with:` line names a changed or deleted one. The full gate lints every support file.
+A change under `examples/` or `bench/` adds `examples and benchmarks`; `tools/scripts/` adds `script programs`; a change under
 `docs/`, `website/`, `maxon-bin/`, `runtime/`, `stdlib/`, `tools/`, `specs/`, `tests/` or `vscode-extension/`, or of `RELEASE_NOTES.md`
 (the sources of the site's generated reference pages, the pages, and the trees whose paths the documents cite) adds `site pages`:
 `node scripts/sync-docs.mjs --check` run in `website/`, which fails on a
@@ -1049,8 +1051,8 @@ program's tier: what a support file offers is `export`ed, and is named bare. A t
 runtime's doors, which are below `tests/support/runtime/` (`// with: runtime/<name>`), so that each is in the runtime's tier by itself too, and a
 test of the library that shares what only the library tier may do names files below `tests/support/library/` (`// with: library/<name>`), each of
 which is staged by itself where its own `// tier:` line says, as a test of the library is.
-The line binds in a program of one file below the home's own `tests/`, as `// tier:` does, and in the file that is compiled alone: a
-support file's own `// with:` lines are not followed. Discovery decides it (`project.supportFilesOf`, from
+The line binds only in the file named as the root of a single-file compilation below the home's own `tests/`.
+A support file's own `// with:` lines bind when it is the root. Discovery decides it (`project.supportFilesOf`, from
 `project.discoverSingleFile`), so the corpus, `check`, `build`, `execute`, `fix`, `lint` and the language server compile the program with
 the same files; `fmt` lays out each file by itself. The language server reads the line and an open support file from the editor's
 buffers, as it reads the files of a project, a support file that the disk does not hold yet among them, and checks the program again when

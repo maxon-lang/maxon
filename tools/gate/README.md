@@ -43,6 +43,11 @@ main's CI verdict remains a note. The focused gate still leaves only `install-ex
 When adding a step, name its external needs in its work's `needs` match. The suite step takes its tools from that row
 through `StepTools`. The checks and repair commands for a need live in `suites/needs.maxon`.
 
+`lint support files` and `lint driver files` use `suites/lintfiles.maxon` to run one compiler per root in parallel.
+The gate's scheduler limits concurrency to its processor count. For a batch of several roots, each child gets
+`MAXON_MAX_PROCS=1`. The loop reports the first failure in file walk order. When the walk reaches the root's
+`maxon.maxtasks`, driver lint finishes the preceding batch, then the pinned release lints that file separately.
+
 `tools/gate.ps1` (Windows) and `tools/gate.sh` (Linux and macOS) at the repository's root start it: each builds `tools/gate/` with the host's seed
 into `bin/gate` when the content of what that build reads (the files of `tools/gate/`, `runtime/` and `stdlib/`, and the seed) is not
 what the executable's fingerprint (`bin/gate.fingerprint`, `bin/gate.exe.fingerprint`) keeps, which costs nothing measurable when no file was written since (a file written again as it was is no

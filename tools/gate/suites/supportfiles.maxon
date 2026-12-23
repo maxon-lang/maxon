@@ -8,27 +8,54 @@ export let lintSupportFilesStep = "lint support files"
 
 // supportDirective is the compiler's supportDirective: a comment line that names a support file by its path below supportDirectory
 // without its extension.
-let supportDirective = "// with:"
+let supportDirective = "with"
+
+let directiveLinePrefix = "// "
 
 // isSupportFile is whether the path, the repository's from its root with slashes, is a support file.
 export function isSupportFile(path String) returns bool
 	return path.startsWith(supportDirectory) and path.endsWith(sourceExtension)
 end 'isSupportFile'
 
-// supportFilesNamed are the paths of the support files that the text of a source file names.
-export function supportFilesNamed(text String) returns StringArray
-	var named = StringArray.create(0)
+// Only the root's own directives bind, as in the compiler's supportFilesOf.
+export function namesSupport(root String, path String, changed StringArray) returns bool throws sys.Failure
+	let text = try sys.readText(sys.inRoot(root, path: path))
 	for line in text.lines() 'lines'
-		let name = try line.cutPrefix(supportDirective) otherwise continue 'lines'
-		named.push("{supportDirectory}{name.trim()}{sourceExtension}")
+		let comment = try line.trimEnd().cutPrefix(directiveLinePrefix) otherwise continue 'lines'
+		if Markdown.commentKey(comment) != supportDirective then continue 'lines'
+		let name = match consumes Markdown.commentValue(comment) 'value'
+			some(value) gives value
+			none gives ""
+		end 'value'
+		if changed.contains("{supportDirectory}{name}{sourceExtension}") then return true
 	end 'lines'
-	return named
-end 'supportFilesNamed'
+	return false
+end 'namesSupport'
 
-// lintSupportFiles has the compiler under test lint each support file by itself.
-function lintSupportFiles(suite Suite) throws sys.Failure
-	for listed in try sys.filesBelowRoot(suite.root, dir: supportDirectory) 'files'
+export union SupportFiles
+	every
+	affected(changed StringArray)
+end 'SupportFiles'
+
+function supportPaths(suite Suite) returns StringArray throws sys.Failure
+	var paths = StringArray.create(0)
+	let files = try sys.filesBelowRoot(suite.root, dir: supportDirectory) otherwise (failure) 'unlisted'
+		// Git drops the directory with its last file. A refusal below it must still fail the step.
+		let directory = try sys.pathOf(sys.inRoot(suite.root, path: supportDirectory))
+		_ = try Directory.list(directory) otherwise (reason) 'missing'
+			if reason == DirectoryListError.notFound then return paths
+			throw failure
+		end 'missing'
+		throw failure
+	end 'unlisted'
+	for listed in files 'files'
 		let path = FilePath.toSlash(listed)
-		if isSupportFile(path) then try suite.compile([lintVerb.clone(), path.clone()])
+		if not isSupportFile(path) then continue 'files'
+		let selected = match suite.supportFiles 'selection'
+			every gives true
+			affected(changed) gives changed.contains(path) or try namesSupport(suite.root, path: path, changed: changed)
+		end 'selection'
+		if selected then paths.push(path.clone())
 	end 'files'
-end 'lintSupportFiles'
+	return paths
+end 'supportPaths'

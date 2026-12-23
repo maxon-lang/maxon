@@ -74,10 +74,22 @@ end 'judgeByRelease'
 // judgeDriverFiles runs the verb over each driver file for the step: over the pinned release's by that release, which reads its own
 // library where the tree's compiler would read the tree's and refuse the file for it, over the rest by the compiler under test.
 function judgeDriverFiles(suite Suite, release compilers.Release, verb String, step String) throws sys.Failure
+	var pending = StringArray.create(0)
 	for file in try driverFilesUnder(suite.root) 'files'
-		match judgeOf(file) 'judge'
+		let judge = judgeOf(file)
+		if verb == lintVerb and judge == DriverFileJudge.compilerUnderTest 'batch'
+			pending.push(file.clone())
+			continue 'files'
+		end 'batch'
+		// An earlier lint failure takes precedence over a refusal by the release.
+		if pending.count() > 0 'flush'
+			try lintFiles(suite, paths: pending)
+			pending.clear()
+		end 'flush'
+		match judge 'judge'
 			pinnedRelease then try judgeByRelease(suite, release: release, verb: verb, file: file, step: step)
 			compilerUnderTest then try suite.compile([verb.clone(), file.clone()])
 		end 'judge'
 	end 'files'
+	if pending.count() > 0 then try lintFiles(suite, paths: pending)
 end 'judgeDriverFiles'
