@@ -6293,6 +6293,9 @@ Output: `total=7`.
   at once; one that throws runs where the spawn is, and the spawn fails with its error (`try spawn ...`). `spawn` is
   a contextual keyword, still usable as a name; `service` and `parallel` are reserved words.
 - **The rules of a service are checked at its declaration**, in its own module, whether or not anything spawns it.
+- **The compiler declares the types `T.handle` and `T.owner` for every service `T`.** A `static let`, `static function`
+  or nested `typealias` named `handle` or `owner` in the service or an extension of it is a duplicate declaration
+  (**E3006**). Fields, instance methods and messages can use either name because they are reached through a value.
 - **A generic service** (`service Box uses T`) is one service per instance; its handle is spelled through a
   typealias, `typealias SmallBox = Box.handle with Small`. Every type the compiler makes for it is named at an instance
   the same way, the type arguments after the member being the service's: `Box.request with Small`,

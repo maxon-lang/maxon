@@ -389,6 +389,9 @@ it, so its first build with this release reports none of the changes below. `max
 
 #### Services
 
+- A `static let`, `static function` or nested `typealias` named `handle` or `owner` in a service or an extension of it
+  conflicts with the type the compiler declares (`E3006`). Fields, instance methods and messages can keep either name.
+  Fix: rename the static member or typealias and update its uses.
 - A function whose result can hold a `Reply` through a type declared after the function, or in another file of its module,
   is `E3222`, as one whose type is declared before it is.
   Fix: keep the `Reply` in the service's state, a container or a message argument, and answer it where it is held.
