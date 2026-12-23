@@ -614,15 +614,33 @@ type Spiller
 	function takesUse(mutates self, fn MirFunction, e Count, r MReg) returns bool
 		if not self.names(fn, e: e, r: r) or self.dropsBracket(fn, e: e, r: r) then return false
 		let k = self.entryAt(e)
-		let rootReg = try root.get(vregIndex(r)) otherwise panic("root: index out of range")
-		let v = vregIndex(rootReg)
-		if fn.instrAt(k).kind != MKind.spill or (try slotOf.get(v) otherwise panic("slotOf: index out of range")) == noDef then return true
-		if spillSlotOf(fn.instrAt(k)) != self.slotFor(fn, rootReg: rootReg) then return true
+		if not self.storesOwn(fn, k: k, r: r) then return true
+		let v = vregIndex(self.rootAt(vregIndex(r)))
 		self.deleteAt(k)
 		try stored.set(v, value: false) otherwise panic("stored: index out of range")
 		touchValue(touched, v: v)
 		return false
 	end 'takesUse'
+
+	// storesOwn is whether the instruction at k stores r into the slot of its own value: the store after its definition, or
+	// the spill that opens a bracket.
+	function storesOwn(fn MirFunction, k Count, r MReg) returns bool
+		if fn.instrAt(k).kind != MKind.spill or fn.instrAt(k).a != r then return false
+		let slot = table.itemAt(slotOf, at: vregIndex(self.rootAt(vregIndex(r))))
+		return slot != noDef and spillSlotOf(fn.instrAt(k)) as Count == countOfIndex(slot)
+	end 'storesOwn'
+
+	// waitsForStore is whether r, whose next use is at next, waits at the point k for its own store after its definition,
+	// with only stores from there to k. A split of r at k would put that store ahead of the others, where as many values
+	// are live as at the first of them now, so it relieves nothing: the next round would do the same to another of them.
+	function waitsForStore(fn MirFunction, r MReg, k Count, next Count) returns bool
+		if self.isMade(r) or next == noDistance or graph.blockAtAt(next) != graph.blockAtAt(k) or not self.storesOwn(fn, k: next, r: r) then return false
+		if scan.openAt(try next - scan.first otherwise panic("backend: a store before its block")) then return false
+		for at in self.storePlace(fn, rootReg: r) upto table.successor(k) 'between'
+			if fn.instrAt(at).kind != MKind.spill then return false
+		end 'between'
+		return true
+	end 'waitsForStore'
 
 	function names(fn MirFunction, e Count, r MReg) returns bool
 		let rec = lv.usesOf.entryAt(e)
@@ -1241,11 +1259,12 @@ end 'spillFunction'
 // instruction plain when it is no definition from nothing (a reload or a constant made again), and measure a function by
 // U, its values never stored to their slots, and C, the sum over its virtual registers of the plain instructions each is
 // live across. Such a round changes something only by splits, and every split lowers (U, C) in lexicographic order: it
-// stores a value not stored before, which lowers U (a store a split deletes it puts back at the same place in the same
-// split), or else it adds no plain instruction, and the victim is live across the first plain instruction from its
+// stores a value not stored before, which lowers U, or else it adds no plain instruction, and the victim is live across the first plain instruction from its
 // point on (leavesPlain) and no longer is after it: its old register keeps only the uses before the cut, and each
 // reload, or constant made again, stands before the first use it serves, past that instruction, and lives only where the
-// victim lived. Nothing else a round does adds a plain instruction or lengthens a live range: the deletions of dead
+// victim lived. Where the cut stands ahead of the victim's own store, that store moves up to the place after the
+// definition: each value stored between gains it, and the victim loses every one of those stores and an instruction that
+// is no store (waitsForStore), so C still falls. Nothing else a round does adds a plain instruction or lengthens a live range: the deletions of dead
 // brackets, unused definitions and stores only shorten them. Without the rule of leavesPlain a split could move a value
 // within a run of definitions from nothing ahead of their use and leave C as it was; where the relief may not take
 // what the use itself is over by, it did so round after round: three constants passed to one jump.
@@ -1820,7 +1839,8 @@ end 'leavesPlain'
 // or only the values the optimizer lengthened, may go (mayTake), one read by the next instruction stays: made again or
 // reloaded, it would stand at the same point. Under a relief that may take only some values, a value also stays where
 // the split would not take it out of a register at the first plain instruction from the point on (leavesPlain): it would
-// only move within a run of definitions from nothing, which needs as many registers in any order (sweepRounds).
+// only move within a run of definitions from nothing, which needs as many registers in any order (sweepRounds). Under
+// every relief a value stays that waits for its own store with only stores before it (waitsForStore).
 //
 // One heap serves every value that one call of makeRoom takes out, since nothing that keeps a value here or ranks it
 // changes while that call takes others out. A split moves no cursor and puts no value in registers. It stores at most its
@@ -1856,6 +1876,7 @@ function gatherVictims(fn MirFunction, mutates s Spiller, b Count, k Count, c Co
 			continue 'members'
 		end 'adjacent'
 		if callAfter != noDistance and distance <= callAfter then continue 'members'
+		if s.waitsForStore(fn, r: r, k: k, next: distance) then continue 'members'
 		if relief != Relief.all and not leavesPlain(fn, s: s, b: b, k: k, r: r, distance: distance, plain: plain) then continue 'members'
 		s.victimHeap.push(victimKey(tier, distance: distance), minor: v)
 	end 'members'

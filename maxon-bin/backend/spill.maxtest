@@ -1087,6 +1087,24 @@ test 'the splits of one value walk its live range once a round'
 	if large > siteSegments * 2 * siteSteps then panic("the splits of a value at {siteSegments * 2} sites took {large} steps against {small} at {siteSegments}: more than {siteSteps} a site")
 end 'the splits of one value walk its live range once a round'
 
+// crossedValues is how many values the test of a full block holds across the block's start, which the block reads before
+// its parameters, as many as x64 has registers. An edge hands the block each argument twice, so the values fit before it.
+let crossedValues = 3
+
+test 'the parameters of a full block that wait for their stores do not take turns'
+	var fn = newTestMir("full", arch: ast.TargetArch.x64)
+	let crossed = mirIdleValues(fn, count: crossedValues)
+	let halves = mirIdleValues(fn, count: x64Pool / 2)
+	let args = mirListFrom(halves.clone(), rest: halves, start: 0)
+	let params = mirEnter(fn, target: 1, args: args)
+	let zero = mirConst(fn, value: 0)
+	let early = mirSum(fn, first: zero, values: crossed)
+	let total = mirSum(fn, first: early, values: params)
+	mirReturnMasked(fn, value: total)
+	fn.endBlock()
+	_ = spillOf("full", fn: fn)
+end 'the parameters of a full block that wait for their stores do not take turns'
+
 // callSegments is how many loops the test of the search for calls has, and callAccs how many accumulators each carries
 // across its call: with its counter, more than the convention keeps.
 let callSegments = 100

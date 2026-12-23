@@ -6651,7 +6651,9 @@ into an x64 Linux executable and not run.
   and only a block whose instructions or live-out values changed is surveyed for pressure again. The known limit: the sweeps
   of constants, calls and lengthened values end by construction (the measure (U, C) that `sweepRounds` in `spill.maxon`
   writes out), while `Relief.all` and its brackets end only by the bound on rounds, `roundLimit` (the block count plus
-  64), past which the compile stops as an internal error naming the function.
+  64), past which the compile stops as an internal error naming the function. No relief takes a value that waits for its
+  own store after its definition with only stores before it (`waitsForStore`): the split would put that store ahead of the
+  others, with as many values live at it, and the parameters of a full block would take turns for ever.
 - **The invariant** (`verifyPressure`, which `--verify-ir` holds every function to): every virtual register has one
   definition; at every instruction each class's demand fits its free registers; no bracket is dead; and spill code in a
   hot block lies only in loops that define or read its value (a slot is one value). So a store runs where the definition
