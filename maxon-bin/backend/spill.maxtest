@@ -1043,8 +1043,8 @@ end 'testSpillScale'
 // siteSegments is how many sites the test of splits of one value has.
 let siteSegments = 200
 
-// siteSteps bounds the steps of the splits' walks a site: the first split passes the two blocks of every site and reads
-// its use, and each later one reads the one successor of its cut, which that walk passed.
+// siteSteps bounds the steps of the splits' walks a site: the first split reads the use of every site, through the sets of
+// the blocks that hold them, and leaves none to a later one.
 let siteSteps = 5
 
 // mirSites is a value a, defined first and read at each of n sites, each a block over its pool by one ahead of the block
@@ -1104,6 +1104,99 @@ test 'the parameters of a full block that wait for their stores do not take turn
 	fn.endBlock()
 	_ = spillOf("full", fn: fn)
 end 'the parameters of a full block that wait for their stores do not take turns'
+
+// heldSize is how many values the tests of values held across a function hold, across as many branches, and heldGrowth
+// bounds how many times as many steps twice as many values take: a little over twice, where reading every value at every
+// branch takes four times as many.
+let heldSize = 200
+
+let heldGrowth = 3
+
+// mirBranches is n branches one after another on value, each around a block of its own, from the block at, which fn is
+// in, on.
+function mirBranches(mutates fn MirFunction, at Count, value MReg, n Count)
+	for i in 0 upto n 'branches'
+		let arm = try (at + i * 2 + 1) as MBlockID otherwise panic("a block past a branch")
+		let join = try (at + i * 2 + 2) as MBlockID otherwise panic("a block past a branch")
+		mirSplitOnImm(fn, value: value, imm: try i as Imm32 otherwise panic("a branch past 32 bits"), cond: MCond.equal, target: join, other: arm)
+		_ = mirConst(fn, value: 1)
+		mirContinue(fn, target: join)
+	end 'branches'
+end 'mirBranches'
+
+// heldSteps spills a function that defines n values and reads them after n branches, all in one loop where looped is set,
+// which is spilled as any other code.
+function heldSteps(n Count, looped bool) returns SpillResult
+	var fn = newTestMir("held", arch: ast.TargetArch.x64)
+	let carry = mirValue(fn, n: 1)
+	let values = mirIdleValues(fn, count: n)
+	if not looped 'straight'
+		mirBranches(fn, at: 0, value: carry, n: n)
+		let total = mirSum(fn, first: carry, values: values)
+		mirReturnMasked(fn, value: total)
+		fn.endBlock()
+		return spillOf("held", fn: fn)
+	end 'straight'
+	let head = enterSegmentLoop(fn, carry: carry, seg: 0, blocks: countedBlocks, accs: 1)
+	let start = segmentBlock(1, blocks: countedBlocks, offset: segmentHeader)
+	let acc = try head.accs.get(0) otherwise panic("acc: index out of range")
+	mirContinue(fn, target: start)
+	mirReturnMasked(fn, value: acc)
+	_ = fn.startBlock()
+	mirBranches(fn, at: start as Count, value: head.counter, n: n)
+	var back = MRegList from [mirAddImm(fn, left: head.counter, imm: 1)]
+	back.push(mirSum(fn, first: acc, values: values))
+	mirJump(fn, target: segmentBlock(0, blocks: countedBlocks, offset: segmentHeader), args: back)
+	fn.endBlock()
+	return spillUnder("held", fn: fn, convs: Conventions.make(ast.Target.windowsX64()), rule: HotLoops.spill)
+end 'heldSteps'
+
+function expectNearLinear(what String, small Count, large Count)
+	if small == 0 then panic("{what} took no step")
+	if large > (try small * heldGrowth otherwise panic("a bound past a count")) then panic("{what} took {large} steps against {small} of a function half the size")
+end 'expectNearLinear'
+
+function expectHeldNearLinear(looped bool)
+	let small = heldSteps(heldSize, looped: looped)
+	let large = heldSteps(heldSize * 2, looped: looped)
+	if small.reloads < heldSize / 2 then panic("{heldSize} values held across {heldSize} branches took {small.reloads} reloads")
+	expectNearLinear("the splits", small: small.walkSteps, large: large.walkSteps)
+	expectNearLinear("the live values", small: small.liveSteps, large: large.liveSteps)
+	expectNearLinear("the sweeps", small: small.enterSteps, large: large.enterSteps)
+	expectCount("held", what: "rounds of twice as many values", got: large.rounds, want: small.rounds)
+end 'expectHeldNearLinear'
+
+test 'values held across many branches cost no step at each branch'
+	expectHeldNearLinear(false)
+end 'values held across many branches cost no step at each branch'
+
+test 'values held across the many branches of a loop cost no step at each branch'
+	expectHeldNearLinear(true)
+end 'values held across the many branches of a loop cost no step at each branch'
+
+// rereadRounds is how many times the test of values read again and again in one block reads them all, and rereadValues how
+// many they are: more than x64 has registers, so each is split anew after nearly every read.
+let rereadRounds = 50
+
+let rereadValues = 20
+
+function rereadSteps(rounds Count) returns Count
+	var fn = newTestMir("reread", arch: ast.TargetArch.x64)
+	var total = mirValue(fn, n: 1)
+	let values = mirIdleValues(fn, count: rereadValues)
+	for _ in 0 upto rounds 'rounds'
+		total = mirSum(fn, first: total, values: values)
+	end 'rounds'
+	mirReturnMasked(fn, value: total)
+	fn.endBlock()
+	let result = spillOf("reread", fn: fn)
+	if result.reloads < rounds then panic("{rereadValues} values read {rounds} times over took {result.reloads} reloads")
+	return result.walkSteps
+end 'rereadSteps'
+
+test 'a value split again and again down one block has each use renamed once'
+	expectNearLinear("the splits of one block", small: rereadSteps(rereadRounds), large: rereadSteps(rereadRounds * 2))
+end 'a value split again and again down one block has each use renamed once'
 
 // mirCountedFrom enters a loop at header that carries accs, and starts its body, which its test leaves for exit after
 // spillIterations.
@@ -1288,6 +1381,29 @@ test 'the loops of a function are measured again only where the splits before co
 	let large = idleLoopSteps(idleSegments * 2)
 	if large > small * 2 then panic("the analyses of {idleSegments * 2} loops read {large} instructions against {small} for {idleSegments}: more than twice")
 end 'the loops of a function are measured again only where the splits before could change them'
+
+// idleRounds spills n loops, each after a value of its own that the end of the function reads, so each loop holds idle the
+// values of the loops before it and one more, which it has to take out.
+function idleRounds(n Count) returns Count
+	var fn = newTestMir("idleUntil", arch: ast.TargetArch.x64)
+	var carry = mirValue(fn, n: 1)
+	var idle = MRegList.create(0)
+	for seg in 0 upto n 'segments'
+		idle.push(mirAddImm(fn, left: carry, imm: 1))
+		let head = mirSegmentLoop(fn, carry: carry, seg: seg, blocks: countedBlocks, accs: x64Pool - 3, step: SegmentStep.halved)
+		carry = mirSum(fn, first: head.counter, values: head.accs)
+	end 'segments'
+	let total = mirSum(fn, first: carry, values: idle)
+	mirReturnMasked(fn, value: total)
+	fn.endBlock()
+	let result = spillOf("idleUntil", fn: fn)
+	if result.reloads < n then panic("{n} loops each over its pool by a value it holds idle took {result.reloads} of them out")
+	return result.rounds
+end 'idleRounds'
+
+test 'a value taken past a loop is counted out of it with no other round'
+	expectCount("idleUntil", what: "rounds of twice as many loops", got: idleRounds(idleSegments * 2), want: idleRounds(idleSegments))
+end 'a value taken past a loop is counted out of it with no other round'
 
 // crowdSize is how many values the tests of picking victims hold at once, far more than x64 has registers. Twice as many
 // take about twice the steps, and would take about four times as many if each pick read them all.

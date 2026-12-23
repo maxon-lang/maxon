@@ -1,0 +1,129 @@
+// checkedSets is how many sets the test of SharedSets keeps, and checkedSteps how many changes it makes to them.
+let checkedSets = 8
+
+let checkedSteps = 4000
+
+// The factor and modulus of the fixed sequence that the test draws its numbers from (Lehmer's).
+let drawFactor = 48271
+
+let drawModulus = 2147483647
+
+// draw is a number below limit, the next of the sequence.
+function draw(mutates state Count, limit Count) returns Count
+	state = ((state mod drawModulus) * drawFactor) mod drawModulus
+	return try state / 64 mod limit otherwise panic("a draw of no number")
+end 'draw'
+
+typealias FlagLists = Array with BoolList
+
+// SetFlags is the sets of the test as a flag for each number, and gives what a shared set should hold.
+type SetFlags
+	var flags as FlagLists
+	var bound as Count
+
+	static function make(bound Count) returns SetFlags
+		var flags = FlagLists.create(0)
+		for _ in 0 upto checkedSets 'sets'
+			flags.push(BoolList.create(bound, zeroed: true))
+		end 'sets'
+		return SetFlags{flags: flags, bound: bound}
+	end 'make'
+
+	function has(set Count, number Count) returns bool
+		return table.itemAt(table.itemAt(flags, at: set), at: number)
+	end 'has'
+
+	function put(mutates self, set Count, number Count, held bool)
+		table.setItemAt(try flags.get(set) otherwise panic("a set past the test's"), at: number, value: held)
+	end 'put'
+
+	// common is the numbers that the sets a and b hold and old does not.
+	function common(a Count, b Count, old Count) returns project.CountList
+		var numbers = project.CountList.create(0)
+		for number in 0 upto bound 'numbers'
+			if self.has(a, number: number) and self.has(b, number: number) and not self.has(old, number: number) then numbers.push(number)
+		end 'numbers'
+		return numbers
+	end 'common'
+end 'SetFlags'
+
+// checkSets makes and reads sets of numbers below bound at random, against flags. The numbers of a third of the changes lie
+// close together, so that words fill, and the others anywhere.
+function checkSets(bound Count)
+	var shared = SharedSets.new()
+	shared.start(bound)
+	var want = SetFlags.make(bound)
+	var names = project.CountList.create(0)
+	table.resetCounts(names, n: checkedSets)
+	var state = bound
+	for step in 0 upto checkedSteps 'steps'
+		let to = draw(state, limit: checkedSets)
+		let from = draw(state, limit: checkedSets)
+		let number = draw(state, limit: bound if step mod 3 > 0 else maxOf(1, b: bound / 16))
+		let kind = draw(state, limit: 8)
+		if kind == 0 'union'
+			let made = shared.union(table.itemAt(names, at: to), b: table.itemAt(names, at: from))
+			table.setItemAt(names, at: to, value: made)
+			for n in 0 upto bound 'numbers'
+				let held = want.has(to, number: n) or want.has(from, number: n)
+				want.put(to, number: n, held: held)
+			end 'numbers'
+		end 'union' else if kind < 5 'plus'
+			let made = shared.plus(table.itemAt(names, at: to), number: number)
+			table.setItemAt(names, at: to, value: made)
+			want.put(to, number: number, held: true)
+		end 'plus' else 'minus'
+			let made = shared.minus(table.itemAt(names, at: to), number: number)
+			table.setItemAt(names, at: to, value: made)
+			want.put(to, number: number, held: false)
+		end 'minus'
+		let set = table.itemAt(names, at: to)
+		if shared.holds(set, number: number) != want.has(to, number: number) then panic("bound {bound}, step {step}: the set is wrong about {number}")
+		if step mod 16 != 0 then continue 'steps'
+		let old = draw(state, limit: checkedSets)
+		var listed = project.CountList.create(0)
+		shared.listNew(set, b: table.itemAt(names, at: from), old: table.itemAt(names, at: old), out: listed)
+		if listed != want.common(to, b: from, old: old) then panic("bound {bound}, step {step}: what two sets hold and a third does not is listed wrong")
+		var all = project.CountList.create(0)
+		shared.list(set, b: set, out: all)
+		if all.count() != shared.count(set) then panic("bound {bound}, step {step}: a set of {all.count()} numbers counts {shared.count(set)}")
+		var again = emptySet
+		for n in all 'numbers'
+			again = shared.plus(again, number: n)
+		end 'numbers'
+		if again != set then panic("bound {bound}, step {step}: two sets of the same numbers have two names")
+	end 'steps'
+end 'checkSets'
+
+test 'shared sets hold what was put in them, and equal ones have one name'
+	checkSets(1)
+	checkSets(64)
+	checkSets(65)
+	checkSets(1000)
+end 'shared sets hold what was put in them, and equal ones have one name'
+
+test 'a set keeps its numbers and its one name when the bound passes a word'
+	var shared = SharedSets.new()
+	shared.start(wordNumbers)
+	let numbers = [0, 5, 62, 63] as project.CountList
+	var flat = emptySet
+	for n in numbers 'flat'
+		flat = shared.plus(flat, number: n)
+	end 'flat'
+	if shared.widen(wordNumbers) then panic("sets of one word were widened for no more numbers than a word has")
+	if not shared.widen(table.successor(wordNumbers)) then panic("sets of one word were not widened for a number past it")
+	let kept = shared.unflattened(flat)
+	var again = emptySet
+	for n in numbers 'again'
+		again = shared.plus(again, number: n)
+	end 'again'
+	if kept != again then panic("a set named before the bound passed a word has another name than its equal made after")
+	if shared.unflattened(emptySet) != emptySet then panic("the empty set has another name once the bound passed a word")
+	var listed = project.CountList.create(0)
+	shared.list(kept, b: kept, out: listed)
+	if listed != numbers then panic("a set holds other numbers once the bound passed a word")
+	let more = shared.plus(kept, number: wordNumbers)
+	if not shared.holds(more, number: wordNumbers) or shared.count(more) != table.successor(numbers.count()) then panic("a set of one word takes no number past it")
+	if shared.minus(more, number: wordNumbers) != kept then panic("a set that lost its number past the word has another name than before")
+	if shared.widen(wordNumbers * 2) then panic("sets were widened twice")
+end 'a set keeps its numbers and its one name when the bound passes a word'

@@ -106,6 +106,8 @@ type Colourer
 	var homeless as BoolList
 	var homes as RegMask
 	var flagged as project.CountList
+	// entered is the values live into the block at hand (Liveness.enteringOf).
+	var entered as project.CountList
 	// A parallel copy that moves values before one instruction: the values, where they go, and its moves.
 	var moveValue as project.CountList
 	var moveTo as project.CountList
@@ -136,7 +138,7 @@ type Colourer
 	var wide as bool
 
 	static function new(arch ast.TargetArch) returns Colourer
-		return Colourer{result: ColourResult.new(), callerSaved: 0, calleeSaved: 0, reg: project.CountList.create(0), coloured: BoolList.create(0), loc: project.CountList.create(0), forbid: Array.create(0), hint: Array.create(0), contested: Array.create(0), pairFrom: project.CountList.create(0), pairTo: project.CountList.create(0), partners: table.Csr.new(), deathAt: project.CountList.create(0), deathStamp: project.CountList.create(0), stamp: 0, physBefore: Array.create(0), physAfter: Array.create(0), throughAt: Array.create(0), written: Array.create(0), dieAt: project.CountList.create(0), dieValue: project.CountList.create(0), dying: table.Csr.new(), opens: BoolList.create(0), bracketEnd: project.CountList.create(0), commuted: BoolList.create(0), live: BoolList.create(0), liveList: project.CountList.create(0), livePos: project.CountList.create(0), bracketed: BoolList.create(0), restoreAt: project.CountList.create(0), holder: project.CountList.create(0), busy: 0, openValue: project.CountList.create(0), openReg: project.CountList.create(0), openEnd: project.CountList.create(0), winValue: project.CountList.create(0), winBlock: project.CountList.create(0), winFrom: project.CountList.create(0), winTo: project.CountList.create(0), winReg: project.CountList.create(0), winFirst: IndexList.create(0), winNext: IndexList.create(0), openWin: IndexList.create(0), homeless: BoolList.create(0), homes: 0, flagged: project.CountList.create(0), moveValue: project.CountList.create(0), moveTo: project.CountList.create(0), moveDsts: project.CountList.create(0), moveSrcs: project.CountList.create(0), moveOut: MInstrList.create(0), insAt: project.CountList.create(0), insInstr: MInstrSlots.create(0), inserted: table.Csr.new(), parent: project.CountList.create(0), queue: project.CountList.create(0), ops: Operands.new(), origInstrs: MInstrList.create(0), origBlocks: MBlockList.create(0), origEdges: MEdgeList.create(0), outStart: project.CountList.create(0), outSelf: IndexList.create(0), outEnd: project.CountList.create(0), arch: arch, level: ast.CpuLevel.baseline, wide: false}
+		return Colourer{result: ColourResult.new(), callerSaved: 0, calleeSaved: 0, reg: project.CountList.create(0), coloured: BoolList.create(0), loc: project.CountList.create(0), forbid: Array.create(0), hint: Array.create(0), contested: Array.create(0), pairFrom: project.CountList.create(0), pairTo: project.CountList.create(0), partners: table.Csr.new(), deathAt: project.CountList.create(0), deathStamp: project.CountList.create(0), stamp: 0, physBefore: Array.create(0), physAfter: Array.create(0), throughAt: Array.create(0), written: Array.create(0), dieAt: project.CountList.create(0), dieValue: project.CountList.create(0), dying: table.Csr.new(), opens: BoolList.create(0), bracketEnd: project.CountList.create(0), commuted: BoolList.create(0), live: BoolList.create(0), liveList: project.CountList.create(0), livePos: project.CountList.create(0), bracketed: BoolList.create(0), restoreAt: project.CountList.create(0), holder: project.CountList.create(0), busy: 0, openValue: project.CountList.create(0), openReg: project.CountList.create(0), openEnd: project.CountList.create(0), winValue: project.CountList.create(0), winBlock: project.CountList.create(0), winFrom: project.CountList.create(0), winTo: project.CountList.create(0), winReg: project.CountList.create(0), winFirst: IndexList.create(0), winNext: IndexList.create(0), openWin: IndexList.create(0), homeless: BoolList.create(0), homes: 0, flagged: project.CountList.create(0), entered: project.CountList.create(0), moveValue: project.CountList.create(0), moveTo: project.CountList.create(0), moveDsts: project.CountList.create(0), moveSrcs: project.CountList.create(0), moveOut: MInstrList.create(0), insAt: project.CountList.create(0), insInstr: MInstrSlots.create(0), inserted: table.Csr.new(), parent: project.CountList.create(0), queue: project.CountList.create(0), ops: Operands.new(), origInstrs: MInstrList.create(0), origBlocks: MBlockList.create(0), origEdges: MEdgeList.create(0), outStart: project.CountList.create(0), outSelf: IndexList.create(0), outEnd: project.CountList.create(0), arch: arch, level: ast.CpuLevel.baseline, wide: false}
 	end 'new'
 
 	// start sizes the state for fn under the conventions convs.
@@ -287,9 +289,10 @@ type Colourer
 
 	function surveyBlock(mutates self, fn MirFunction, g MirGraph, lv Liveness, b Count)
 		for e in g.graph.succ.rowStart(b) upto g.graph.succ.rowEnd(b) 'succs'
-			let s = g.graph.succ.entryAt(e)
-			for i in lv.liveIn.rowStart(s) upto lv.liveIn.rowEnd(s) 'live'
-				self.setLive(lv.liveIn.entryAt(i))
+			lv.enteringOf(g.graph.succ.entryAt(e), out: entered)
+			for i in 0 upto entered.count() 'live'
+				let v = table.itemAt(entered, at: i)
+				self.setLive(v)
 			end 'live'
 		end 'succs'
 		var phys = 0 as RegMask
@@ -435,8 +438,9 @@ type Colourer
 		openValue.clear()
 		openReg.clear()
 		openEnd.clear()
-		for i in lv.liveIn.rowStart(b) upto lv.liveIn.rowEnd(b) 'liveIn'
-			let v = lv.liveIn.entryAt(i)
+		lv.enteringOf(b, out: entered)
+		for i in 0 upto entered.count() 'liveIn'
+			let v = table.itemAt(entered, at: i)
 			if not (try coloured.get(v) otherwise panic("coloured: index out of range")) 'uncoloured'
 				panic("backend: virtual register {vregAt(v)} is live into block {b} before it is coloured")
 			end 'uncoloured'
@@ -446,6 +450,8 @@ type Colourer
 			self.place(v, r: r)
 			self.flag(v)
 		end 'liveIn'
+		// The order of the flagged values says which moves first (relocate), so it is not left to that of the live sets.
+		if flagged.count() > 1 then flagged.sort()
 		self.colourParams(fn, lv: lv, b: b)
 		for k in first upto fn.blockAt(b).endAt 'instrs'
 			self.step(fn, lv: lv, b: b, k: k)
@@ -1201,8 +1207,9 @@ type Colourer
 			srcs.push(countOfMReg(self.physAt(fn.argOf(fn.edgeAt(edge), i: i), b: b, k: k)))
 		end 'args'
 		var through = 0 as RegMask
-		for i in lv.liveIn.rowStart(target) upto lv.liveIn.rowEnd(target) 'live'
-			through = through or maskOfCount(try reg.get(lv.liveIn.entryAt(i)) otherwise panic("reg: index out of range"))
+		lv.enteringOf(target, out: entered)
+		for i in 0 upto entered.count() 'live'
+			through = through or maskOfCount(table.itemAt(reg, at: table.itemAt(entered, at: i)))
 		end 'live'
 		sequenceCopies(out, arch: arch, level: level, wide: wide, dsts: dsts, srcs: srcs, through: through, callerSaved: callerSaved, result: result)
 	end 'edgeCopies'

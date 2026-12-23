@@ -14,17 +14,17 @@
 // which neither count the value nor may read it: the value comes back into that same register at the restore. A bracket
 // whose value nothing reads after its restore is dead: it is no bracket, and the spiller deletes it (deadCode).
 
-// notLive is the liveStamp of a value no block's walk holds live: every walk's liveMark is above it.
-let notLive = 0 as Count
-
 // BlockScan walks one block back from its end, keeping the values live at each point, and leaves what each instruction
 // needs: for the instruction at first + i, demand and kept at i * classCount + the class's index, and the physical
 // registers that hold fixed values before and after it and that it writes.
 type BlockScan
-	// A value is live at the point the walk is at when its liveStamp is the block's liveMark, so that a block starts with
-	// no value live without a pass to clear the last one's. Only a scan that logs lists the live values.
+	// A value that the walk of the block has met is live at the point the walk is at when its liveStamp is the block's
+	// liveMark, and not live when it is one more; any other value is live there when it is live out of the block, so a walk
+	// costs the block's instructions, however many values pass it. Only a scan that logs lists the live values.
 	var liveStamp as Array with Count
 	var liveMark as Count
+	var block as Count
+	var entered as project.CountList
 	var out as Array with bool
 	// dead is whether each value's restore further down the block closes a dead bracket, whose spill the walk has not met
 	// yet; deadOpen counts those values. deadCode is the spills and restores of the dead brackets of the blocks scanned
@@ -71,7 +71,7 @@ type BlockScan
 	var classMasks as RegMaskList
 
 	static function new() returns BlockScan
-		return BlockScan{liveStamp: Array.create(0), liveMark: 0, out: Array.create(0), dead: Array.create(0), deadOpen: 0, deadCode: project.CountList.create(0), deadValues: project.CountList.create(0), seen: Array.create(0), liveList: MRegList.create(0), livePos: Array.create(0), liveCount: Array.create(0), outCount: Array.create(0), readCount: Array.create(0), writeCount: Array.create(0), liveWriteCount: Array.create(0), seenMark: 0, ops: Operands.new(), first: 0, demand: Array.create(0), kept: Array.create(0), physBefore: Array.create(0), physAfter: Array.create(0), written: Array.create(0), opens: Array.create(0), most: Array.create(0), fits: true, logging: false, logBlock: Array.create(0), logClass: Array.create(0), logT: Array.create(0), logD: Array.create(0), logF: Array.create(0), logStart: Array.create(0), logReg: MRegList.create(0), logKind: Array.create(0), webs: Array.create(0), pools: Array.create(0), classMasks: RegMaskList.create(0)}
+		return BlockScan{liveStamp: Array.create(0), liveMark: 0, block: 0, entered: project.CountList.create(0), out: Array.create(0), dead: Array.create(0), deadOpen: 0, deadCode: project.CountList.create(0), deadValues: project.CountList.create(0), seen: Array.create(0), liveList: MRegList.create(0), livePos: Array.create(0), liveCount: Array.create(0), outCount: Array.create(0), readCount: Array.create(0), writeCount: Array.create(0), liveWriteCount: Array.create(0), seenMark: 0, ops: Operands.new(), first: 0, demand: Array.create(0), kept: Array.create(0), physBefore: Array.create(0), physAfter: Array.create(0), written: Array.create(0), opens: Array.create(0), most: Array.create(0), fits: true, logging: false, logBlock: Array.create(0), logClass: Array.create(0), logT: Array.create(0), logD: Array.create(0), logF: Array.create(0), logStart: Array.create(0), logReg: MRegList.create(0), logKind: Array.create(0), webs: Array.create(0), pools: Array.create(0), classMasks: RegMaskList.create(0)}
 	end 'new'
 
 	// reset sizes the scan for a function's registers and empties the log.
@@ -110,22 +110,39 @@ type BlockScan
 		logKind.clear()
 	end 'reset'
 
-	function setLive(mutates self, fn MirFunction, r MReg)
+	function setLive(mutates self, fn MirFunction, lv Liveness, r MReg)
+		if self.isLive(lv, r: r) then return
 		let v = vregIndex(r)
-		if (try liveStamp.get(v) otherwise panic("liveStamp: index out of range")) == liveMark then return
 		try liveStamp.set(v, value: liveMark) otherwise panic("liveStamp: index out of range")
-		if logging 'listed'
-			try livePos.set(v, value: liveList.count()) otherwise panic("livePos: index out of range")
-			liveList.push(r)
-		end 'listed'
-		let c = classIndex(fn.classAt(v))
-		table.countUp(liveCount, at: c)
+		if logging then self.listLive(r)
+		table.countUp(liveCount, at: classIndex(fn.classAt(v)))
 	end 'setLive'
 
-	function clearLive(mutates self, fn MirFunction, r MReg)
+	function listLive(mutates self, r MReg)
+		table.setItemAt(livePos, at: vregIndex(r), value: liveList.count())
+		liveList.push(r)
+	end 'listLive'
+
+	// listLeaving lists the values live out of block b in the order of its successors and of their registers, the order in
+	// which E5001 names values that rank alike.
+	function listLeaving(mutates self, g MirGraph, lv Liveness, b Count)
+		liveList.clear()
+		for e in g.graph.succ.rowStart(b) upto g.graph.succ.rowEnd(b) 'succs'
+			lv.enteringOf(g.graph.succ.entryAt(e), out: entered)
+			entered.sort()
+			for i in 0 upto entered.count() 'live'
+				let v = table.itemAt(entered, at: i)
+				if table.itemAt(liveStamp, at: v) == liveMark then continue 'live'
+				table.setItemAt(liveStamp, at: v, value: liveMark)
+				self.listLive(vregAt(v))
+			end 'live'
+		end 'succs'
+	end 'listLeaving'
+
+	function clearLive(mutates self, fn MirFunction, lv Liveness, r MReg)
+		if not self.isLive(lv, r: r) then return
 		let v = vregIndex(r)
-		if (try liveStamp.get(v) otherwise panic("liveStamp: index out of range")) != liveMark then return
-		try liveStamp.set(v, value: notLive) otherwise panic("liveStamp: index out of range")
+		try liveStamp.set(v, value: table.successor(liveMark)) otherwise panic("liveStamp: index out of range")
 		if logging 'listed'
 			let at = try livePos.get(v) otherwise panic("livePos: index out of range")
 			let last = try liveList.pop() otherwise panic("backend: an empty live set")
@@ -138,23 +155,25 @@ type BlockScan
 		try liveCount.set(c, value: table.predecessor(try liveCount.get(c) otherwise panic("liveCount: index out of range"))) otherwise panic("liveCount: index out of range")
 	end 'clearLive'
 
-	function isLive(r MReg) returns bool
-		return (try liveStamp.get(vregIndex(r)) otherwise panic("liveStamp: index out of range")) == liveMark
+	function isLive(lv Liveness, r MReg) returns bool
+		let stamp = table.itemAt(liveStamp, at: vregIndex(r))
+		return stamp == liveMark or (stamp < liveMark and lv.leaves(block, v: vregIndex(r)))
 	end 'isLive'
 
 	// readsLast is whether r, an operand of the instruction the walk is at, is a value read there for the last time.
-	function readsLast(r MReg) returns bool
-		return isVirtual(r) and not self.isLive(r)
+	function readsLast(lv Liveness, r MReg) returns bool
+		return isVirtual(r) and not self.isLive(lv, r: r)
 	end 'readsLast'
 
 	// scan walks block b of fn, whose liveness is lv, from the values live where it ends to where it starts.
 	function scan(mutates self, fn MirFunction, g MirGraph, lv Liveness, b Count)
 		first = fn.blockAt(b).first
-		liveMark = table.successor(liveMark)
-		for c in 0 upto classCount 'none'
-			try liveCount.set(c, value: 0) otherwise panic("liveCount: index out of range")
-		end 'none'
-		liveList.clear()
+		liveMark = addCounts(liveMark, b: 2)
+		block = b
+		for c in 0 upto classCount 'leaving'
+			table.setItemAt(liveCount, at: c, value: lv.leavingCount(b, c: c))
+		end 'leaving'
+		if logging then self.listLeaving(g, lv: lv, b: b)
 		table.resetCounts(most, n: classCount)
 		fits = true
 		let n = try fn.blockAt(b).endAt - first otherwise panic("backend: a block that ends before it starts")
@@ -168,26 +187,20 @@ type BlockScan
 			written.push(0)
 			opens.push(false)
 		end 'masks'
-		for e in g.graph.succ.rowStart(b) upto g.graph.succ.rowEnd(b) 'succs'
-			let s = g.graph.succ.entryAt(e)
-			for i in lv.liveIn.rowStart(s) upto lv.liveIn.rowEnd(s) 'live'
-				self.setLive(fn, r: vregAt(lv.liveIn.entryAt(i)))
-			end 'live'
-		end 'succs'
 		var phys = 0 as RegMask
 		var i = n as Count
 		while i > 0 'instrs'
 			i = i - 1
 			let k = addCounts(first, b: i)
 			ops.load(lv, k: k)
-			self.point(fn, b: b, i: i, k: k)
+			self.point(fn, lv: lv, b: b, i: i, k: k)
 			try physAfter.set(i, value: phys) otherwise panic("physAfter: index out of range")
 			try written.set(i, value: ops.physWrites) otherwise panic("written: index out of range")
 			try opens.set(i, value: false) otherwise panic("opens: index out of range")
 			phys = (phys and not ops.physWrites) or ops.physReads
 			try physBefore.set(i, value: phys) otherwise panic("physBefore: index out of range")
 			self.measure(i)
-			self.step(fn, x: fn.instrAt(k), i: i)
+			self.step(fn, lv: lv, x: fn.instrAt(k), i: i)
 		end 'instrs'
 		if phys != 0 and b != 0 then panic("backend: block {b} is entered with a fixed register holding a value")
 		for c in 0 upto classCount 'classes'
@@ -211,7 +224,7 @@ type BlockScan
 	end 'measure'
 
 	// point counts what the instruction at k, the i-th of the block, needs, with the live set as it is after it.
-	function point(mutates self, fn MirFunction, b Count, i Count, k Count)
+	function point(mutates self, fn MirFunction, lv Liveness, b Count, i Count, k Count)
 		seenMark = table.successor(seenMark)
 		for c in 0 upto classCount 'zero'
 			try readCount.set(c, value: 0) otherwise panic("readCount: index out of range")
@@ -222,7 +235,7 @@ type BlockScan
 			let r = ops.writeAt(d)
 			let c = classIndex(fn.classAt(vregIndex(r)))
 			table.countUp(writeCount, at: c)
-			if self.isLive(r) 'live'
+			if self.isLive(lv, r: r) 'live'
 				let old = try liveWriteCount.get(c) otherwise panic("liveWriteCount: index out of range")
 				try liveWriteCount.set(c, value: table.successor(old)) otherwise panic("liveWriteCount: index out of range")
 			end 'live'
@@ -232,12 +245,12 @@ type BlockScan
 			let v = vregIndex(r)
 			if (try seen.get(v) otherwise panic("seen: index out of range")) == seenMark then continue 'reads'
 			try seen.set(v, value: seenMark) otherwise panic("seen: index out of range")
-			if (try liveStamp.get(v) otherwise panic("liveStamp: index out of range")) != liveMark 'dies'
+			if not self.isLive(lv, r: r) 'dies'
 				let c = classIndex(fn.classAt(v))
 				table.countUp(readCount, at: c)
 			end 'dies'
 		end 'reads'
-		let shares = sharesDying(fn.instrAt(k), reusedDies: self.readsLast(fn.instrAt(k).b), otherDies: self.readsLast(fn.instrAt(k).c))
+		let shares = sharesDying(fn.instrAt(k), reusedDies: self.readsLast(lv, r: fn.instrAt(k).b), otherDies: self.readsLast(lv, r: fn.instrAt(k).c))
 		for c in 0 upto classCount 'classes'
 			let across = try (try liveCount.get(c) otherwise panic("liveCount: index out of range")) - (try liveWriteCount.get(c) otherwise panic("liveWriteCount: index out of range")) otherwise panic("backend: more live definitions than live values")
 			let at = addCounts(pointSlots(i), b: c)
@@ -245,12 +258,12 @@ type BlockScan
 			try demand.set(at, value: addCounts(held, b: instrNeed(try readCount.get(c) otherwise panic("readCount: index out of range"), writes: try writeCount.get(c) otherwise panic("writeCount: index out of range"), shares: shares))) otherwise panic("demand: index out of range")
 			try kept.set(at, value: held) otherwise panic("kept: index out of range")
 			if logging and addCounts(held, b: maxOf(try readCount.get(c) otherwise panic("readCount: index out of range"), b: try writeCount.get(c) otherwise panic("writeCount: index out of range"))) > (try pools.get(c) otherwise panic("pools: index out of range")) 'over'
-				self.logPoint(fn, b: b, c: c, across: held, k: k)
+				self.logPoint(fn, lv: lv, b: b, c: c, across: held, k: k)
 			end 'over'
 		end 'classes'
 	end 'point'
 
-	function logPoint(mutates self, fn MirFunction, b Count, c Count, across Count, k Count)
+	function logPoint(mutates self, fn MirFunction, lv Liveness, b Count, c Count, across Count, k Count)
 		logBlock.push(b)
 		logClass.push(c)
 		logT.push(across)
@@ -265,7 +278,7 @@ type BlockScan
 		end 'live'
 		for u in 0 upto ops.readLen 'dying'
 			let r = ops.readAt(u)
-			if self.isLive(r) or classIndex(fn.classAt(vregIndex(r))) != c or self.loggedHere(r) then continue 'dying'
+			if self.isLive(lv, r: r) or classIndex(fn.classAt(vregIndex(r))) != c or self.loggedHere(r) then continue 'dying'
 			logReg.push(r)
 			var kind = entryLast as Count
 			if self.readKind(fn, r: r, k: k) == readOnlyCarried then kind = entryLastCarried
@@ -309,10 +322,10 @@ type BlockScan
 	// step moves the live set from after the instruction x, the i-th of the block, to before it. The spill of a dead
 	// bracket goes with its restore, so it reads nothing: a bracket before it that only it read after its restore is dead
 	// too.
-	function step(mutates self, fn MirFunction, x MInstr, i Count)
+	function step(mutates self, fn MirFunction, lv Liveness, x MInstr, i Count)
 		for d in 0 upto ops.writeLen 'writes'
 			let r = ops.writeAt(d)
-			self.clearLive(fn, r: r)
+			self.clearLive(fn, lv: lv, r: r)
 		end 'writes'
 		if x.kind == MKind.spill and self.closesDead(vregIndex(x.a)) 'opensDead'
 			self.markDead(vregIndex(x.a), open: false)
@@ -322,9 +335,9 @@ type BlockScan
 		end 'opensDead'
 		for u in 0 upto ops.readLen 'reads'
 			let r = ops.readAt(u)
-			self.setLive(fn, r: r)
+			self.setLive(fn, lv: lv, r: r)
 		end 'reads'
-		if x.kind == MKind.restore and not self.isLive(x.a) 'deadRestore'
+		if x.kind == MKind.restore and not self.isLive(lv, r: x.a) 'deadRestore'
 			let v = vregIndex(x.a)
 			if self.closesDead(v) then panic("backend: a value restored twice in one bracket")
 			self.markDead(v, open: true)

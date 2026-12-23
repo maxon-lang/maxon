@@ -6612,9 +6612,13 @@ into an x64 Linux executable and not run.
   where there is not, and a reload nothing reads is dropped. An edge of a loop that passes one of its header's memory
   parameters copies it first, so no store overwrites a slot that a later reload of the same edge reads. So an argument goes
   register to slot at its jump and slot to register in the block, and from slot to slot through a register.
-- **Liveness** (`Liveness`): per value, a walk back from each use through predecessors to its definition, with no
-  fixpoint (SSA: the definition dominates the uses). An edge's arguments are uses at its branch and a block's
-  parameters definitions where it starts. It gives each value's uses in layout order and each block's live-in values.
+- **Liveness** (`Liveness`): the values live into and out of each block, as sets that share their equal parts
+  (`SharedSets`, `sharedsets.maxon`: a tree of words, one node for equal subtrees), so a block costs the values it
+  defines or reads and not those that pass it, and n values live across n blocks do not cost n times n steps. One pass
+  up the reverse postorder and one down, which gives a loop's blocks what is live into its header (after Boissinot et
+  al.'s fast liveness checking), with no fixpoint. An edge's arguments are uses at its branch and a block's parameters
+  definitions where it starts. It gives each value's uses in layout order too. Colouring reads the same sets; the
+  debug information walks back over the blocks of the values it describes alone (`LiveWalk`).
 - **Pressure** (`BlockScan`): at each instruction, the values live across it plus the larger of those it reads last and
   those it defines (a definition may take a dying operand's register; a dead definition still needs one), or both where
   a two-address definition, a copy of its reused operand before the instruction, may take no dying operand's register:
@@ -6625,9 +6629,9 @@ into an x64 Linux executable and not run.
 - **Tiers**, each one placement and no search: (1) a loop over its class's whole pool sends out the values it holds idle
   (live across it, neither defined nor read on its hot path), farthest next use first, outermost loop first, so a value
   that only an outer loop reads leaves the inner loop and is reloaded in the outer one, each loop measured as the splits
-  for the loops before it left the function (a value a sibling loop sent out that this one reads is reloaded in its
-  preheader, and still counts); (2) constants over a hot point
-  are made again before their uses, but one the next instruction reads, which would be made again at the same point;
+  for the loops before it left the function, with no analysis again where they only took values past it (a value a
+  sibling loop sent out that this one reads is reloaded in its preheader, and still counts); (2) constants over a hot
+  point are made again before their uses, but one the next instruction reads, which would be made again at the same point;
   (3) on a hot path, the values live across a call past the registers of their class its convention keeps are spilled
   at the call, or at a point over the whole pool before the call where their next use is past it (a later call in the
   loop, by the layout) while more of them are in registers than the call keeps: they are in memory across the call
@@ -6656,8 +6660,13 @@ into an x64 Linux executable and not run.
   sweep each; an analysis is reused while nothing changed, and a
   function that fits costs one. A round's analysis after the first starts from the one before, since edits change only
   instructions within blocks: the graph is kept and only the block of each instruction found again; the operands of an
-  instruction no edit touched, and the live blocks of a value whose definition and uses no edit touched, are taken over;
-  and only a block whose instructions or live-out values changed is surveyed for pressure again. The known limit: the sweeps
+  instruction no edit touched are taken over;
+  and only a block whose instructions or live-out values changed is surveyed for pressure again. No split and no sweep
+  reads a live range block by block: a split finds the uses its cut reaches as the blocks that read the value among those a
+  path from the cut reaches (sets of blocks, one a block, found once a function), and a sweep finds the values in registers
+  where a block starts among those left at the end of the block that dominates it (`findStanding`). A split of a reload
+  within the sweep's block hands the uses further down to the new piece at once, and the sweep renames each where it
+  comes to it (`settleReads`). The known limit: the sweeps
   of constants, calls and lengthened values end by construction (the measure (U, C) that `sweepRounds` in `spill.maxon`
   writes out), while `Relief.all` and its brackets end only by the bound on rounds, `roundLimit` (the block count plus
   64), past which the compile stops as an internal error naming the function. No relief takes a value that waits for its

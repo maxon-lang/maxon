@@ -3,7 +3,9 @@
 // every edge with arguments that leaves a block with more than one successor (so each edge's copies have a block of
 // their own to go in), gives each loop a preheader (a block whose only successor is the header and that no edge of the
 // loop enters), and finds the loops, their depth and the cold blocks. Liveness is per value and needs no fixpoint: in SSA
-// a value's definition dominates its uses, so it is live exactly on the paths back from each use to it.
+// a value's definition dominates its uses, so it is live exactly on the paths back from each use to it. The sets of the
+// values live into and out of each block share what they have in common (SharedSets), so many values live across many
+// blocks cost the blocks where one of them is defined or read, not every block that all of them pass.
 
 // noDef is the definition of a virtual register that no instruction defines: a block parameter, or one never defined.
 let noDef = -1 as ir.Index
@@ -63,14 +65,23 @@ end 'classAt'
 
 // maskCount is how many registers a mask holds.
 function maskCount(mask RegMask) returns Count
-	var m = mask
-	var n = 0 as Count
-	while m != 0 'bits'
-		if (m and 1) != 0 then n = table.successor(n)
-		m = m shr 1
-	end 'bits'
-	return n
+	let pairs = mask - ((mask shr 1) and everyOtherBit)
+	let fours = (pairs and everyOtherPair) + ((pairs shr 2) and everyOtherPair)
+	let bytes = (fours + (fours shr 4)) and everyOtherFour
+	return ((bytes * everyByte) shr topByte) as Count
 end 'maskCount'
+
+// The masks by which maskCount adds the bits of a word side by side: in pairs, then fours, then bytes, whose sum the
+// product with everyByte leaves in the top one.
+let everyOtherBit = 0x5555555555555555 as RegMask
+
+let everyOtherPair = 0x3333333333333333 as RegMask
+
+let everyOtherFour = 0x0F0F0F0F0F0F0F0F as RegMask
+
+let everyByte = 0x0101010101010101 as RegMask
+
+let topByte = 56
 
 // Operands are the registers one instruction reads and writes: its virtual uses, the first readLen of reads, each with
 // its slot, its virtual definitions, the first writeLen of writes, and the physical registers it reads and writes,
@@ -592,7 +603,7 @@ end 'addPreheaders'
 
 typealias IndexList = Array with ir.Index
 
-// touchValue marks the value v touched, if touched holds it: a value past its count is new, and walked anyway.
+// touchValue marks the value v touched, if touched holds it: a value past its count is a piece that the round made.
 function touchValue(mutates touched BoolList, v Count)
 	if v < touched.count() then touched.set(v, value: true)
 end 'touchValue'
@@ -612,14 +623,9 @@ function swapMaskLists(mutates a Array with RegMask, mutates b Array with RegMas
 	a = exchange(b, value: x)
 end 'swapMaskLists'
 
-function swapCsrs(mutates a table.Csr, mutates b table.Csr)
-	let x = exchange(a, value: table.Csr.new())
-	a = exchange(b, value: x)
-end 'swapCsrs'
-
 // Liveness is where each virtual register of a function is defined, used and live. A register's uses are in the order
-// of the instructions, which is the layout order once the layout has been written; liveIn holds, for each block, the
-// registers live where it starts that its parameters are not, and valueLive the same as blocks for each register.
+// of the instructions, which is the layout order once the layout has been written; entering holds, for each block, the
+// registers live where it starts that its parameters are not, and leaving those live where it ends.
 type Liveness
 	// defBlock and defAt are where each virtual register is defined: its block, and the instruction, or noDef for a
 	// block's parameter.
@@ -642,16 +648,32 @@ type Liveness
 	var writeList as MRegList
 	var physIn as Array with RegMask
 	var physOut as Array with RegMask
-	var liveIn as table.Csr
-	var valueLive as table.Csr
-	var pairBlock as Array with Count
-	var pairReg as Array with Count
+	// numberOf is the number of each virtual register that has been live into a block, noDef for the others, and valueOf the
+	// register of each number. The sets are of these numbers, which a value keeps from one round to the next.
+	var numberOf as Array with ir.Index
+	var valueOf as project.CountList
+	var numberClass as project.CountList
+	var live as SharedSets
+	// entering and leaving are the sets of the values live into and out of each block, by block and class (pointSlots), and
+	// lastEntering is entering as the liveness before had it.
+	var entering as project.CountList
+	var leaving as project.CountList
+	var lastEntering as project.CountList
+	// liveClasses is how many classes have a number: the sets of a class past them are empty.
+	var liveClasses as Count
+	// The numbers read in a block of values that another one defines, a block's after those of the block laid out before it,
+	// from crossFrom to crossTo by block. lastCross is, by register, one more than the last block that has it there.
+	var crossReads as project.CountList
+	var crossFrom as project.CountList
+	var crossTo as project.CountList
+	var lastCross as project.CountList
+	// The numbers whose value a block defines, as a list from bornFirst, by block, on through bornNext, by number: each one
+	// more than the number, and 0 at the end.
+	var bornFirst as project.CountList
+	var bornNext as project.CountList
 	var useOwner as Array with Count
-	var stamp as Array with Count
-	var work as Array with Count
 	var ops as Operands
-	// The operands and live blocks of the liveness before, which recompute takes over for the instructions and values
-	// that the edits since left alone.
+	// The operands of the liveness before, which recompute takes over for the instructions that the edits since left alone.
 	var lastRecordReg as MRegList
 	var lastRecordSlot as project.CountList
 	var lastReadFrom as project.CountList
@@ -661,38 +683,31 @@ type Liveness
 	var lastWriteList as MRegList
 	var lastPhysIn as Array with RegMask
 	var lastPhysOut as Array with RegMask
-	var lastValueLive as table.Csr
 
 	static function new() returns Liveness
-		return Liveness{defBlock: Array.create(0), defAt: Array.create(0), usesOf: table.Csr.new(), recordAt: project.CountList.create(0), recordSlot: project.CountList.create(0), recordReg: MRegList.create(0), readFrom: project.CountList.create(0), readTo: project.CountList.create(0), writeFrom: project.CountList.create(0), writeTo: project.CountList.create(0), writeList: MRegList.create(0), physIn: Array.create(0), physOut: Array.create(0), liveIn: table.Csr.new(), valueLive: table.Csr.new(), pairBlock: Array.create(0), pairReg: Array.create(0), useOwner: Array.create(0), stamp: Array.create(0), work: Array.create(0), ops: Operands.new(), lastRecordReg: MRegList.create(0), lastRecordSlot: project.CountList.create(0), lastReadFrom: project.CountList.create(0), lastReadTo: project.CountList.create(0), lastWriteFrom: project.CountList.create(0), lastWriteTo: project.CountList.create(0), lastWriteList: MRegList.create(0), lastPhysIn: Array.create(0), lastPhysOut: Array.create(0), lastValueLive: table.Csr.new()}
+		return Liveness{defBlock: Array.create(0), defAt: Array.create(0), usesOf: table.Csr.new(), recordAt: project.CountList.create(0), recordSlot: project.CountList.create(0), recordReg: MRegList.create(0), readFrom: project.CountList.create(0), readTo: project.CountList.create(0), writeFrom: project.CountList.create(0), writeTo: project.CountList.create(0), writeList: MRegList.create(0), physIn: Array.create(0), physOut: Array.create(0), numberOf: Array.create(0), valueOf: project.CountList.create(0), numberClass: project.CountList.create(0), live: SharedSets.new(), entering: project.CountList.create(0), leaving: project.CountList.create(0), lastEntering: project.CountList.create(0), liveClasses: 0, crossReads: project.CountList.create(0), crossFrom: project.CountList.create(0), crossTo: project.CountList.create(0), lastCross: project.CountList.create(0), bornFirst: project.CountList.create(0), bornNext: project.CountList.create(0), useOwner: Array.create(0), ops: Operands.new(), lastRecordReg: MRegList.create(0), lastRecordSlot: project.CountList.create(0), lastReadFrom: project.CountList.create(0), lastReadTo: project.CountList.create(0), lastWriteFrom: project.CountList.create(0), lastWriteTo: project.CountList.create(0), lastWriteList: MRegList.create(0), lastPhysIn: Array.create(0), lastPhysOut: Array.create(0)}
 	end 'new'
 
 	function vregCount() returns Count
 		return defBlock.count()
 	end 'vregCount'
 
-	// compute finds the liveness of fn, whose graph g is: a walk back from each use of a value, through predecessors, to
-	// the block that defines it. Each block a walk passes holds the value live where it starts, so the work is the size
-	// of the live ranges in blocks, with no fixpoint.
+	// compute finds the liveness of fn, whose graph g is.
 	function compute(mutates self, fn MirFunction, g MirGraph, convs Conventions)
-		self.begin(fn)
-		for i in 0 upto fn.order.count() 'blocks'
-			let b = fn.order.get(i) as Count
-			self.defineParams(fn, b: b)
-			for k in fn.blockAt(b).first upto fn.blockAt(b).endAt 'instrs'
-				ops.gather(fn, x: fn.instrAt(k), convs: convs)
-				self.takeGathered(b, k: k)
-			end 'instrs'
-		end 'blocks'
-		self.finish(g, regs: fn.vregCount(), touched: BoolList.create(0))
+		numberOf.clear()
+		valueOf.clear()
+		numberClass.clear()
+		bornNext.clear()
+		entering.clear()
+		liveClasses = 0
+		live.start(0)
+		self.take(fn, g: g, convs: convs, moved: IndexList.create(0))
 	end 'compute'
 
 	// recompute finds the liveness of fn, which this liveness was computed for before and edits have changed since: the
-	// instruction now at k was at moved[k] then, or is new where that is noDef, and touched holds every value of then
-	// whose definition or uses an edit added, removed or renamed. The other instructions' operands and the other values'
-	// live blocks are what they were, and are taken over, not found again: a value's live blocks follow from the blocks of
-	// its definition and its uses alone.
-	function recompute(mutates self, fn MirFunction, g MirGraph, convs Conventions, moved IndexList, mutates touched BoolList)
+	// instruction now at k was at moved[k] then, or is new where that is noDef. The other instructions' operands are what
+	// they were, and are taken over, not found again.
+	function recompute(mutates self, fn MirFunction, g MirGraph, convs Conventions, moved IndexList)
 		swapRegLists(lastRecordReg, b: recordReg)
 		swapCountLists(lastRecordSlot, b: recordSlot)
 		swapCountLists(lastReadFrom, b: readFrom)
@@ -702,28 +717,29 @@ type Liveness
 		swapRegLists(lastWriteList, b: writeList)
 		swapMaskLists(lastPhysIn, b: physIn)
 		swapMaskLists(lastPhysOut, b: physOut)
-		swapCsrs(lastValueLive, b: valueLive)
+		self.take(fn, g: g, convs: convs, moved: moved)
+	end 'recompute'
+
+	// take takes in every instruction of fn, and finds where each value is live. An instruction that moved does not list, or
+	// lists as new, is gathered.
+	function take(mutates self, fn MirFunction, g MirGraph, convs Conventions, moved IndexList)
 		self.begin(fn)
 		for i in 0 upto fn.order.count() 'blocks'
 			let b = fn.order.get(i) as Count
 			self.defineParams(fn, b: b)
+			table.setItemAt(crossFrom, at: b, value: crossReads.count())
 			for k in fn.blockAt(b).first upto fn.blockAt(b).endAt 'instrs'
-				if (try moved.get(k) otherwise panic("moved: index out of range")) != noDef 'kept'
-					self.takeKept(b, k: k, was: countOfIndex(try moved.get(k) otherwise panic("moved: index out of range")))
-					continue 'instrs'
-				end 'kept'
-				ops.gather(fn, x: fn.instrAt(k), convs: convs)
-				for u in 0 upto ops.readLen 'reads'
-					touchValue(touched, v: vregIndex(ops.readAt(u)))
-				end 'reads'
-				for d in 0 upto ops.writeLen 'writes'
-					touchValue(touched, v: vregIndex(ops.writeAt(d)))
-				end 'writes'
-				self.takeGathered(b, k: k)
+				if k < moved.count() and moved.get(k) != noDef 'kept'
+					self.takeKept(fn, b: b, k: k, was: countOfIndex(moved.get(k)))
+				end 'kept' else 'new'
+					ops.gather(fn, x: fn.instrAt(k), convs: convs)
+					self.takeGathered(fn, b: b, k: k)
+				end 'new'
 			end 'instrs'
+			table.setItemAt(crossTo, at: b, value: crossReads.count())
 		end 'blocks'
-		self.finish(g, regs: fn.vregCount(), touched: touched)
-	end 'recompute'
+		self.finish(fn, g: g)
+	end 'take'
 
 	// begin empties the liveness for the definitions and uses of fn.
 	function begin(mutates self, fn MirFunction)
@@ -746,6 +762,14 @@ type Liveness
 		resetMasks(physIn, n: n)
 		resetMasks(physOut, n: n)
 		useOwner.clear()
+		while numberOf.count() < regs 'new'
+			numberOf.push(noDef)
+		end 'new'
+		table.resetCounts(lastCross, n: regs)
+		crossReads.clear()
+		table.resetCounts(crossFrom, n: fn.blocks.count())
+		table.resetCounts(crossTo, n: fn.blocks.count())
+		table.resetCounts(bornFirst, n: fn.blocks.count())
 	end 'begin'
 
 	function defineParams(mutates self, fn MirFunction, b Count)
@@ -756,7 +780,7 @@ type Liveness
 	end 'defineParams'
 
 	// takeGathered takes in the operands ops gathered of the instruction at k of block b.
-	function takeGathered(mutates self, b Count, k Count)
+	function takeGathered(mutates self, fn MirFunction, b Count, k Count)
 		try writeFrom.set(k, value: writeList.count()) otherwise panic("writeFrom: index out of range")
 		for d in 0 upto ops.writeLen 'defs'
 			let r = ops.writeAt(d)
@@ -767,7 +791,7 @@ type Liveness
 		for u in 0 upto ops.readLen 'uses'
 			let r = ops.readAt(u)
 			let slot = ops.slotAt(u)
-			self.takeUse(r, slot: slot, k: k)
+			self.takeUse(fn, r: r, slot: slot, b: b, k: k)
 		end 'uses'
 		try readTo.set(k, value: recordAt.count()) otherwise panic("readTo: index out of range")
 		try physIn.set(k, value: ops.physReads) otherwise panic("physIn: index out of range")
@@ -775,7 +799,7 @@ type Liveness
 	end 'takeGathered'
 
 	// takeKept takes in the operands of the instruction at k of block b as the liveness before had them at was.
-	function takeKept(mutates self, b Count, k Count, was Count)
+	function takeKept(mutates self, fn MirFunction, b Count, k Count, was Count)
 		try writeFrom.set(k, value: writeList.count()) otherwise panic("writeFrom: index out of range")
 		for d in (try lastWriteFrom.get(was) otherwise panic("lastWriteFrom: index out of range")) upto (try lastWriteTo.get(was) otherwise panic("lastWriteTo: index out of range")) 'defs'
 			let r = try lastWriteList.get(d) otherwise panic("lastWriteList: index out of range")
@@ -786,7 +810,7 @@ type Liveness
 		for rec in (try lastReadFrom.get(was) otherwise panic("lastReadFrom: index out of range")) upto (try lastReadTo.get(was) otherwise panic("lastReadTo: index out of range")) 'uses'
 			let r = try lastRecordReg.get(rec) otherwise panic("lastRecordReg: index out of range")
 			let slot = try lastRecordSlot.get(rec) otherwise panic("lastRecordSlot: index out of range")
-			self.takeUse(r, slot: slot, k: k)
+			self.takeUse(fn, r: r, slot: slot, b: b, k: k)
 		end 'uses'
 		try readTo.set(k, value: recordAt.count()) otherwise panic("readTo: index out of range")
 		try physIn.set(k, value: try lastPhysIn.get(was) otherwise panic("lastPhysIn: index out of range")) otherwise panic("physIn: index out of range")
@@ -798,19 +822,178 @@ type Liveness
 		writeList.push(r)
 	end 'takeDef'
 
-	function takeUse(mutates self, r MReg, slot Count, k Count)
-		useOwner.push(vregIndex(r))
+	function takeUse(mutates self, fn MirFunction, r MReg, slot Count, b Count, k Count)
+		let v = vregIndex(r)
+		useOwner.push(v)
 		recordAt.push(k)
 		recordSlot.push(slot)
 		recordReg.push(r)
+		if table.itemAt(defBlock, at: v) != indexOfCount(b) and table.itemAt(lastCross, at: v) != table.successor(b) then self.takeCross(fn, v: v, b: b)
 	end 'takeUse'
 
-	// finish orders the uses by value and finds where each value is live; a value below touched's count that touched
-	// does not hold keeps the live blocks of the liveness before.
-	function finish(mutates self, g MirGraph, regs Count, touched BoolList)
-		usesOf.buildIndexes(useOwner, nodes: regs)
-		self.walkLiveness(g, regs: regs, touched: touched)
+	// takeCross takes in the first read in block b of the value v, which another block defines, and numbers it: only such a
+	// value is live into any block. The layout is a dominance order, so the definition has been taken in.
+	function takeCross(mutates self, fn MirFunction, v Count, b Count)
+		let home = self.defBlockAt(v)
+		if home == noBlock then panic("backend: virtual register {vregAt(v)} is read but never defined")
+		if self.numberAt(v) == noDef 'new'
+			let c = classIndex(fn.classAt(v))
+			table.setItemAt(numberOf, at: v, value: indexOfCount(valueOf.count()))
+			valueOf.push(v)
+			numberClass.push(c)
+			bornNext.push(0)
+			liveClasses = maxOf(liveClasses, b: table.successor(c))
+		end 'new'
+		let number = countOfIndex(self.numberAt(v))
+		if table.itemAt(lastCross, at: v) == 0 'first'
+			table.setItemAt(bornNext, at: number, value: table.itemAt(bornFirst, at: countOfIndex(home)))
+			table.setItemAt(bornFirst, at: countOfIndex(home), value: table.successor(number))
+		end 'first'
+		table.setItemAt(lastCross, at: v, value: table.successor(b))
+		crossReads.push(number)
+	end 'takeCross'
+
+	// finish orders the uses by value and finds where each value is live.
+	function finish(mutates self, fn MirFunction, g MirGraph)
+		usesOf.buildIndexes(useOwner, nodes: fn.vregCount())
+		self.findLive(g)
 	end 'finish'
+
+	// findLive finds the values live into and out of each block. One pass up the reverse postorder finds what a block's
+	// paths read without a back edge; a value live into a loop's header is then live into every block of the loop, so one
+	// pass down it, a header before what its loop holds, finds the rest (Boissinot et al., Fast Liveness Checking for
+	// SSA-Form Programs, and the graph is reducible).
+	function findLive(mutates self, g MirGraph)
+		swapCountLists(entering, b: lastEntering)
+		if live.widen(valueOf.count()) 'wider'
+			for i in 0 upto lastEntering.count() 'last'
+				table.setItemAt(lastEntering, at: i, value: live.unflattened(table.itemAt(lastEntering, at: i)))
+			end 'last'
+		end 'wider'
+		table.resetCounts(entering, n: pointSlots(g.blockCount()))
+		table.resetCounts(leaving, n: pointSlots(g.blockCount()))
+		if valueOf.isEmpty() then return
+		var i = g.graph.order.count()
+		while i > 0 'up'
+			i = i - 1
+			let b = g.graph.orderAt(i)
+			self.findLeaving(g, b: b)
+			for c in 0 upto liveClasses 'through'
+				table.setItemAt(entering, at: addCounts(pointSlots(b), b: c), value: table.itemAt(leaving, at: addCounts(pointSlots(b), b: c)))
+			end 'through'
+			var next = table.itemAt(bornFirst, at: b)
+			while next > 0 'born'
+				let number = next - 1
+				let at = self.enteringSlot(b, number: number)
+				table.setItemAt(entering, at: at, value: live.minus(table.itemAt(entering, at: at), number: number))
+				next = table.itemAt(bornNext, at: number)
+			end 'born'
+			for e in table.itemAt(crossFrom, at: b) upto table.itemAt(crossTo, at: b) 'read'
+				let number = table.itemAt(crossReads, at: e)
+				let at = self.enteringSlot(b, number: number)
+				table.setItemAt(entering, at: at, value: live.plus(table.itemAt(entering, at: at), number: number))
+			end 'read'
+		end 'up'
+		if g.loops.loopCount() == 0 then return
+		for o in 0 upto g.graph.order.count() 'down'
+			let b = g.graph.orderAt(o)
+			var l = g.loops.loopOfAt(b)
+			if l != ir.noLoop and g.loops.headerAt(countOfIndex(l)) == b then l = g.loops.parentAt(countOfIndex(l))
+			if l == ir.noLoop then continue 'down'
+			let head = g.loops.headerAt(countOfIndex(l))
+			for c in 0 upto liveClasses 'classes'
+				let at = addCounts(pointSlots(b), b: c)
+				table.setItemAt(entering, at: at, value: live.union(table.itemAt(entering, at: at), b: table.itemAt(entering, at: addCounts(pointSlots(head), b: c))))
+			end 'classes'
+		end 'down'
+		// The pass down adds nothing to what a block outside every loop leaves with: it enters no loop but at its header.
+		for b in 0 upto g.blockCount() 'leaving'
+			if g.loops.depthAt(b) > 0 then self.findLeaving(g, b: b)
+		end 'leaving'
+	end 'findLive'
+
+	// findLeaving makes what leaves block b what enters its successors.
+	function findLeaving(mutates self, g MirGraph, b Count)
+		for c in 0 upto liveClasses 'classes'
+			var out = emptySet
+			for e in g.graph.succ.rowStart(b) upto g.graph.succ.rowEnd(b) 'succs'
+				out = live.union(out, b: table.itemAt(entering, at: addCounts(pointSlots(g.graph.succ.entryAt(e)), b: c)))
+			end 'succs'
+			table.setItemAt(leaving, at: addCounts(pointSlots(b), b: c), value: out)
+		end 'classes'
+	end 'findLeaving'
+
+	function enteringSlot(b Count, number Count) returns Count
+		return addCounts(pointSlots(b), b: table.itemAt(numberClass, at: number))
+	end 'enteringSlot'
+
+	function numberAt(v Count) returns ir.Index
+		return table.itemAt(numberOf, at: v)
+	end 'numberAt'
+
+	// enters is whether the value v is live into block b, and leaves whether it is live out of it.
+	function enters(b Count, v Count) returns bool
+		return self.isIn(entering, b: b, v: v)
+	end 'enters'
+
+	function leaves(b Count, v Count) returns bool
+		return self.isIn(leaving, b: b, v: v)
+	end 'leaves'
+
+	function isIn(held project.CountList, b Count, v Count) returns bool
+		if self.numberAt(v) == noDef then return false
+		let number = countOfIndex(self.numberAt(v))
+		return live.holds(table.itemAt(held, at: self.enteringSlot(b, number: number)), number: number)
+	end 'isIn'
+
+	// enteringCount is how many values of class c are live into block b, and leavingCount how many are live out of it.
+	function enteringCount(b Count, c Count) returns Count
+		return live.count(table.itemAt(entering, at: addCounts(pointSlots(b), b: c)))
+	end 'enteringCount'
+
+	// enteringAll is how many values are live into block b.
+	function enteringAll(b Count) returns Count
+		var n = 0 as Count
+		for c in 0 upto classCount 'classes'
+			n = addCounts(n, b: self.enteringCount(b, c: c))
+		end 'classes'
+		return n
+	end 'enteringAll'
+
+	function leavingCount(b Count, c Count) returns Count
+		return live.count(table.itemAt(leaving, at: addCounts(pointSlots(b), b: c)))
+	end 'leavingCount'
+
+	// listEntering adds the values of class c live into block b to out, in no order that says anything.
+	function listEntering(b Count, c Count, mutates out project.CountList)
+		self.listEnteringOf(b, c: c, among: table.itemAt(entering, at: addCounts(pointSlots(b), b: c)), out: out)
+	end 'listEntering'
+
+	// listEnteringOf is listEntering for the values whose numbers the set among holds.
+	function listEnteringOf(b Count, c Count, among Count, mutates out project.CountList)
+		let first = out.count()
+		live.list(table.itemAt(entering, at: addCounts(pointSlots(b), b: c)), b: among, out: out)
+		for i in first upto out.count() 'values'
+			table.setItemAt(out, at: i, value: table.itemAt(valueOf, at: table.itemAt(out, at: i)))
+		end 'values'
+	end 'listEnteringOf'
+
+	// enteringOf makes out the values live into block b, those of each class together.
+	function enteringOf(b Count, mutates out project.CountList)
+		out.clear()
+		for c in 0 upto liveClasses 'classes'
+			self.listEntering(b, c: c, out: out)
+		end 'classes'
+	end 'enteringOf'
+
+	// changedInto is whether the values live into block b are not the ones that the liveness before had there.
+	function changedInto(b Count) returns bool
+		for c in 0 upto classCount 'classes'
+			let at = addCounts(pointSlots(b), b: c)
+			if table.itemAt(entering, at: at) != table.itemAt(lastEntering, at: at) then return true
+		end 'classes'
+		return false
+	end 'changedInto'
 
 	function define(mutates self, r MReg, block Count, at ir.Index)
 		let v = vregIndex(r)
@@ -818,56 +1001,6 @@ type Liveness
 		try defBlock.set(v, value: indexOfCount(block)) otherwise panic("defBlock: index out of range")
 		try defAt.set(v, value: at) otherwise panic("defAt: index out of range")
 	end 'define'
-
-	function walkLiveness(mutates self, g MirGraph, regs Count, touched BoolList)
-		pairBlock.clear()
-		pairReg.clear()
-		valueLive.openRows()
-		table.resetCounts(stamp, n: g.blockCount())
-		for v in 0 upto regs 'values'
-			if v < touched.count() and not touched.get(v) 'kept'
-				for e in lastValueLive.rowStart(v) upto lastValueLive.rowEnd(v) 'blocks'
-					let b = lastValueLive.entryAt(e)
-					valueLive.push(b)
-					pairBlock.push(b)
-					pairReg.push(v)
-				end 'blocks'
-			end 'kept' else 'walked'
-				self.walkValue(g, v: v)
-			end 'walked'
-			valueLive.closeRow()
-		end 'values'
-		liveIn.build(pairBlock, targets: pairReg, nodes: g.blockCount())
-	end 'walkLiveness'
-
-	// walkValue finds the blocks that the value v is live where they start: from the block of each use back through
-	// predecessors, up to the block that defines it.
-	function walkValue(mutates self, g MirGraph, v Count)
-		if usesOf.rowLength(v) == 0 then return
-		if (try defBlock.get(v) otherwise panic("defBlock: index out of range")) == noBlock then panic("backend: virtual register {vregAt(v)} is read but never defined")
-		let home = countOfIndex(try defBlock.get(v) otherwise panic("defBlock: index out of range"))
-		let mark = table.successor(v)
-		work.clear()
-		for e in usesOf.rowStart(v) upto usesOf.rowEnd(v) 'uses'
-			let b = g.blockAtAt(try recordAt.get(usesOf.entryAt(e)) otherwise panic("recordAt: index out of range"))
-			if b != home and (try stamp.get(b) otherwise panic("stamp: index out of range")) != mark then self.markLive(b, v: v, mark: mark)
-		end 'uses'
-		while work.count() > 0 'walk'
-			let b = work.pop()
-			for e in g.graph.pred.rowStart(b) upto g.graph.pred.rowEnd(b) 'preds'
-				let p = g.graph.pred.entryAt(e)
-				if g.graph.reachedAt(p) and p != home and (try stamp.get(p) otherwise panic("stamp: index out of range")) != mark then self.markLive(p, v: v, mark: mark)
-			end 'preds'
-		end 'walk'
-	end 'walkValue'
-
-	function markLive(mutates self, b Count, v Count, mark Count)
-		try stamp.set(b, value: mark) otherwise panic("stamp: index out of range")
-		work.push(b)
-		valueLive.push(b)
-		pairBlock.push(b)
-		pairReg.push(v)
-	end 'markLive'
 
 	function defAtAt(at Count) returns borrowed ir.Index
 		return try defAt.get(at) otherwise panic("Liveness.defAt: an index past the end")
@@ -917,3 +1050,50 @@ type Liveness
 		return try writeTo.get(at) otherwise panic("Liveness.writeTo: an index past the end")
 	end 'writeToAt'
 end 'Liveness'
+
+// LiveWalk finds the blocks that one value is live where they start (blocks), for a caller that asks of some values only:
+// the work is the value's live range in blocks. It is reused from one value and one function to the next.
+type LiveWalk
+	var blocks as project.CountList
+	// stamp is, by block, the mark of the last walk that reached it.
+	var stamp as project.CountList
+	var mark as Count
+	var work as project.CountList
+
+	static function new() returns LiveWalk
+		return LiveWalk{blocks: project.CountList.create(0), stamp: project.CountList.create(0), mark: 0, work: project.CountList.create(0)}
+	end 'new'
+
+	// find walks from the block of each use of the value v back through predecessors, up to the block that defines it.
+	function find(mutates self, lv Liveness, g MirGraph, v Count)
+		blocks.clear()
+		// A split may leave a value that has a number with no use, and with no definition.
+		if lv.numberAt(v) == noDef or lv.usesOf.rowLength(v) == 0 then return
+		while stamp.count() < g.blockCount() 'blocks'
+			stamp.push(0)
+		end 'blocks'
+		mark = table.successor(mark)
+		let home = countOfIndex(lv.defBlockAt(v))
+		work.clear()
+		for e in lv.usesOf.rowStart(v) upto lv.usesOf.rowEnd(v) 'uses'
+			self.reach(g.blockAtAt(lv.recordAtAt(lv.usesOf.entryAt(e))), home: home)
+		end 'uses'
+		while work.count() > 0 'walk'
+			self.reachBefore(work.pop(), g: g, home: home)
+		end 'walk'
+	end 'find'
+
+	function reachBefore(mutates self, b Count, g MirGraph, home Count)
+		for e in g.graph.pred.rowStart(b) upto g.graph.pred.rowEnd(b) 'preds'
+			let p = g.graph.pred.entryAt(e)
+			if g.graph.reachedAt(p) then self.reach(p, home: home)
+		end 'preds'
+	end 'reachBefore'
+
+	function reach(mutates self, b Count, home Count)
+		if b == home or table.itemAt(stamp, at: b) == mark then return
+		table.setItemAt(stamp, at: b, value: mark)
+		work.push(b)
+		blocks.push(b)
+	end 'reach'
+end 'LiveWalk'

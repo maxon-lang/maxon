@@ -68,6 +68,10 @@ let runHoisted = 2
 
 let runsPerBlock = 3
 
+// fewEntering is how many values live into a block findStanding reads one by one: about as many as the registers of the
+// classes of any target, so a block whose values fit is never looked up through the blocks before it.
+let fewEntering = 64
+
 // Victim tiers, cheapest first.
 let tierConstant = 0
 
@@ -85,8 +89,13 @@ type SpillResult
 	var remats as Count
 	var brackets as Count
 	var rounds as Count
-	// walkSteps counts the successors and uses the walks of splits have read, so that a test can hold them to linear.
+	// walkSteps counts the uses that splits have read and the parts of sets they passed to find them, so that a test can
+	// hold them to near linear.
 	var walkSteps as Count
+	// liveSteps counts what the analyses' sets of live values have passed (SharedSets.steps), and enterSteps the values that
+	// the sweeps have read to find what enters a block in registers, so that a test can hold them to near linear.
+	var liveSteps as Count
+	var enterSteps as Count
 	// callSteps counts the instructions and loops findCalls has read, so that a test can hold them to linear.
 	var callSteps as Count
 	// analysisSteps counts the instructions the analyses of the rounds have read, so that a test can hold them to linear.
@@ -96,7 +105,7 @@ type SpillResult
 	var victimSteps as Count
 
 	static function new() returns SpillResult
-		return SpillResult{refusals: PressureRefusalList.create(0), stores: 0, reloads: 0, remats: 0, brackets: 0, rounds: 0, walkSteps: 0, callSteps: 0, analysisSteps: 0, victimSteps: 0}
+		return SpillResult{refusals: PressureRefusalList.create(0), stores: 0, reloads: 0, remats: 0, brackets: 0, rounds: 0, walkSteps: 0, liveSteps: 0, enterSteps: 0, callSteps: 0, analysisSteps: 0, victimSteps: 0}
 	end 'new'
 end 'SpillResult'
 
@@ -127,7 +136,10 @@ type Spiller
 	var insertAt as project.CountList
 	var inserts as MInstrSlots
 	var cancelled as BoolList
-	var deleted as BoolList
+	// deletedTurn is 0 for an instruction that the round leaves, and one more than the turn it was in for one that it deletes. A
+	// turn ends where the edits before it reach what a loop holds (loopTier).
+	var deletedTurn as project.CountList
+	var turn as Count
 	var insertedBefore as BoolList
 	var dirty as BoolList
 	var changed as bool
@@ -138,21 +150,46 @@ type Spiller
 	// knownRegs is how many virtual registers fn had when the round began.
 	var knownRegs as Count
 	// What the survey of the round before left: for each block, whether an edit since has changed its instructions, marked
-	// as the edit is made, since standsFor reads it before the edits are applied, and the values live into it; and whether
-	// they differ from the values live into it now.
+	// as the edit is made, since standsFor reads it before the edits are applied.
 	var surveyed as bool
 	var stale as BoolList
-	var lastLive as table.Csr
-	var liveChanged as BoolList
+	// Sets of blocks by their places in the reverse postorder. For each block, those that a path from its start reaches with
+	// no edge back, found at the function's first split: they all come after it, so the ones in the word of its own place are
+	// bits (onwardBits) and the others a set (onwardRest), which the blocks of a stretch share. For each value, those that
+	// read it, but the one that defines it (readers), found at its first split of a round; and those that a split of it has
+	// passed since the round's liveness (passed), where it is live but in no register: every use that a path from one of
+	// them reaches was taken then.
+	var blockSets as SharedSets
+	var onwardBits as project.CountList
+	var onwardRest as project.CountList
+	// The same for the end of the block that onwardPast was last asked of.
+	var pastBits as Count
+	var pastRest as Count
+	var onwardFound as bool
+	var readers as project.CountList
+	var passed as project.CountList
+	var anyPassed as bool
+	// hoistedInto is whether a split of the round has put a reload in the preheader of each loop.
+	var hoistedInto as BoolList
+	// usesLeft is how many uses name each register, the round's splits counted.
+	var usesLeft as project.CountList
+	// A split of a reload that lives in the block the sweep is in takes every use of it further down: movedTo is, by the
+	// register split, the piece that took them, or noDef, and the sweep renames each where it comes to it (settleReads), so
+	// that a value split again and again down one block has each use renamed once. usesMet is how many of a made register's
+	// uses the sweep has come to.
+	var movedTo as IndexList
+	var usesMet as project.CountList
+	// What findStanding has found in the round: left holds, for a block that leftKnown marks, from leftFrom to leftTo, the
+	// values in registers at its end, with others that a split made since has passed there.
+	var standing as project.CountList
+	var left as project.CountList
+	var leftKnown as BoolList
+	var leftFrom as project.CountList
+	var leftTo as project.CountList
+	var climb as project.CountList
+	var listed as project.CountList
 	// The scratch of a split.
 	var mark as Count
-	// By value and block (coverKey), the blocks that a split's walk of the value passed since the round's liveness: every
-	// use that a path from one of them reaches was taken then, so no later split of the value walks one again.
-	var covered as table.IntMap with bool
-	var walked as project.CountList
-	var candidates as project.CountList
-	var candidateScratch as project.CountList
-	var stack as project.CountList
 	var reach as project.CountList
 	var reachAnchor as project.CountList
 	var anchorStamp as project.CountList
@@ -171,16 +208,18 @@ type Spiller
 	var sCursor as project.CountList
 	var sOut as BoolList
 	var sCount as project.CountList
-	var outMark as project.CountList
-	var blockMark as Count
 	var fwdOut as BoolList
 	// storedNow is whether a spill that the round inserts reads each value: a use that the round's liveness does not hold,
 	// whose value a split may not lose the definition of (dropIfUnused).
 	var storedNow as BoolList
 	// The brackets the round inserts in cold blocks that come back (MirGraph.comesBackAt), which the round's liveness does
 	// not hold either: each one's value and the place of its spill among the insertions, its restore the one after.
+	// bracketLast is, by register, the number after its last one's place in the two lists, and bracketBefore the same for the
+	// one before each.
 	var bracketValues as MRegList
 	var bracketSpills as project.CountList
+	var bracketLast as project.CountList
+	var bracketBefore as project.CountList
 	var outCount as project.CountList
 	var readStamp as project.CountList
 	var readMark as Count
@@ -195,6 +234,11 @@ type Spiller
 	// The members of S that the relief of the sweep (sweeping) may take at some point of its block, how many of each
 	// class, and by value where each stands among them: a relief that takes only some values reads no other.
 	var sweeping as Relief
+	// takeable is the set of the values, by their numbers in the liveness, that the relief takeableFor may take, in the round
+	// takeableRound.
+	var takeable as Count
+	var takeableFor as Relief
+	var takeableRound as Count
 	var movable as MRegList
 	var movableAt as IndexList
 	var movableCount as project.CountList
@@ -234,9 +278,9 @@ type Spiller
 	var insertsByPlace as table.Csr
 	var placed as BoolList
 	var spareInstrs as MInstrList
-	// What the edits applied since the liveness was computed changed: where each instruction was before them, noDef for
-	// an inserted one, and the values whose definition or uses they added, removed or renamed. edited is whether there are
-	// such edits, so that the next liveness is recomputed from the last one.
+	// Where each instruction was before the edits applied since the liveness was computed, noDef for an inserted one. edited is
+	// whether there are such edits, so that the next liveness is recomputed from the last one. touched is the values whose
+	// uses the splits of the round have taken or deleted.
 	var movedFrom as IndexList
 	var moves as MirMoves
 	var touched as BoolList
@@ -254,7 +298,7 @@ type Spiller
 
 	// under is a spiller for functions whose calls follow convs.
 	static function under(consumes convs Conventions) returns Spiller
-		return Spiller{graph: MirGraph.new(), lv: Liveness.new(), scan: BlockScan.new(), convs: convs, ops: Operands.new(), result: SpillResult.new(), root: MRegList.create(0), slotOf: IndexList.create(0), stored: BoolList.create(0), constAt: IndexList.create(0), consts: MInstrList.create(0), slots: 0, shaped: false, knownRegs: 0, surveyed: false, stale: BoolList.create(0), lastLive: table.Csr.new(), liveChanged: BoolList.create(0), madeBlock: IndexList.create(0), madeOwner: project.CountList.create(0), madeInsert: IndexList.create(0), madeOut: BoolList.create(0), insertAt: project.CountList.create(0), inserts: MInstrSlots.create(0), cancelled: BoolList.create(0), deleted: BoolList.create(0), insertedBefore: BoolList.create(0), dirty: BoolList.create(0), changed: false, current: false, mark: 0, covered: table.IntMap.new(), walked: project.CountList.create(0), candidates: project.CountList.create(0), candidateScratch: project.CountList.create(0), stack: project.CountList.create(0), reach: project.CountList.create(0), reachAnchor: project.CountList.create(0), anchorStamp: project.CountList.create(0), anchorIndex: project.CountList.create(0), anchorBlock: project.CountList.create(0), anchorPos: project.CountList.create(0), anchorEntry: IndexList.create(0), anchorHoisted: BoolList.create(0), anchorReg: MRegList.create(0), inS: IndexList.create(0), sReg: MRegList.create(0), sOwner: project.CountList.create(0), sCursor: project.CountList.create(0), sOut: BoolList.create(0), sCount: project.CountList.create(0), outMark: project.CountList.create(0), blockMark: 0, fwdOut: BoolList.create(0), storedNow: BoolList.create(0), bracketValues: MRegList.create(0), bracketSpills: project.CountList.create(0), outCount: project.CountList.create(0), readStamp: project.CountList.create(0), readMark: 0, pendReg: MRegList.create(0), pendOwner: project.CountList.create(0), pendCursor: project.CountList.create(0), pendOut: BoolList.create(0), pendHeap: KeyHeap.new(), sweeping: Relief.all, movable: MRegList.create(0), movableAt: IndexList.create(0), movableCount: project.CountList.create(0), victimHeap: KeyHeap.new(), plainFrom: project.CountList.create(0), loopMax: project.CountList.create(0), blockMost: project.CountList.create(0), blockFits: BoolList.create(0), loopEnd: project.CountList.create(0), loopBlocks: table.Csr.new(), memberLoop: project.CountList.create(0), memberBlock: project.CountList.create(0), victims: MRegList.create(0), bracketed: MRegList.create(0), bracketCloses: project.CountList.create(0), dyingCount: project.CountList.create(0), writeCount: project.CountList.create(0), deadList: MRegList.create(0), pickedTier: 0, insertRank: project.CountList.create(0), callFrom: project.CountList.create(0), loopCallAfter: project.CountList.create(0), callSeen: project.CountList.create(0), callsFound: false, entries: project.CountList.create(0), applyKeys: project.CountList.create(0), insertsByPlace: table.Csr.new(), placed: BoolList.create(0), spareInstrs: MInstrList.create(0), movedFrom: IndexList.create(0), moves: MirMoves.new(), touched: BoolList.create(0), edited: false, clock: EmitClock.off(), notesFlags: false, selectedFlags: FlagEvents.none()}
+		return Spiller{graph: MirGraph.new(), lv: Liveness.new(), scan: BlockScan.new(), convs: convs, ops: Operands.new(), result: SpillResult.new(), root: MRegList.create(0), slotOf: IndexList.create(0), stored: BoolList.create(0), constAt: IndexList.create(0), consts: MInstrList.create(0), slots: 0, shaped: false, knownRegs: 0, surveyed: false, stale: BoolList.create(0), blockSets: SharedSets.new(), onwardBits: project.CountList.create(0), onwardRest: project.CountList.create(0), pastBits: 0, pastRest: emptySet, onwardFound: false, readers: project.CountList.create(0), passed: project.CountList.create(0), anyPassed: false, hoistedInto: BoolList.create(0), usesLeft: project.CountList.create(0), movedTo: IndexList.create(0), usesMet: project.CountList.create(0), standing: project.CountList.create(0), left: project.CountList.create(0), leftKnown: BoolList.create(0), leftFrom: project.CountList.create(0), leftTo: project.CountList.create(0), climb: project.CountList.create(0), listed: project.CountList.create(0), madeBlock: IndexList.create(0), madeOwner: project.CountList.create(0), madeInsert: IndexList.create(0), madeOut: BoolList.create(0), insertAt: project.CountList.create(0), inserts: MInstrSlots.create(0), cancelled: BoolList.create(0), deletedTurn: project.CountList.create(0), turn: 0, insertedBefore: BoolList.create(0), dirty: BoolList.create(0), changed: false, current: false, mark: 0, reach: project.CountList.create(0), reachAnchor: project.CountList.create(0), anchorStamp: project.CountList.create(0), anchorIndex: project.CountList.create(0), anchorBlock: project.CountList.create(0), anchorPos: project.CountList.create(0), anchorEntry: IndexList.create(0), anchorHoisted: BoolList.create(0), anchorReg: MRegList.create(0), inS: IndexList.create(0), sReg: MRegList.create(0), sOwner: project.CountList.create(0), sCursor: project.CountList.create(0), sOut: BoolList.create(0), sCount: project.CountList.create(0), fwdOut: BoolList.create(0), storedNow: BoolList.create(0), bracketValues: MRegList.create(0), bracketSpills: project.CountList.create(0), bracketLast: project.CountList.create(0), bracketBefore: project.CountList.create(0), outCount: project.CountList.create(0), readStamp: project.CountList.create(0), readMark: 0, pendReg: MRegList.create(0), pendOwner: project.CountList.create(0), pendCursor: project.CountList.create(0), pendOut: BoolList.create(0), pendHeap: KeyHeap.new(), sweeping: Relief.all, takeable: emptySet, takeableFor: Relief.all, takeableRound: 0, movable: MRegList.create(0), movableAt: IndexList.create(0), movableCount: project.CountList.create(0), victimHeap: KeyHeap.new(), plainFrom: project.CountList.create(0), loopMax: project.CountList.create(0), blockMost: project.CountList.create(0), blockFits: BoolList.create(0), loopEnd: project.CountList.create(0), loopBlocks: table.Csr.new(), memberLoop: project.CountList.create(0), memberBlock: project.CountList.create(0), victims: MRegList.create(0), bracketed: MRegList.create(0), bracketCloses: project.CountList.create(0), dyingCount: project.CountList.create(0), writeCount: project.CountList.create(0), deadList: MRegList.create(0), pickedTier: 0, insertRank: project.CountList.create(0), callFrom: project.CountList.create(0), loopCallAfter: project.CountList.create(0), callSeen: project.CountList.create(0), callsFound: false, entries: project.CountList.create(0), applyKeys: project.CountList.create(0), insertsByPlace: table.Csr.new(), placed: BoolList.create(0), spareInstrs: MInstrList.create(0), movedFrom: IndexList.create(0), moves: MirMoves.new(), touched: BoolList.create(0), edited: false, clock: EmitClock.off(), notesFlags: false, selectedFlags: FlagEvents.none()}
 	end 'under'
 
 	// adopt takes up fn, which a spiller has spilled already, so that colouring can follow without spilling it again.
@@ -283,6 +327,8 @@ type Spiller
 		shaped = false
 		surveyed = false
 		edited = false
+		onwardFound = false
+		takeableRound = 0
 	end 'start'
 
 	// analyze starts a round: the graph and liveness of fn as it stands, and no edits. A round that changed nothing
@@ -297,9 +343,6 @@ type Spiller
 				for i in 0 upto scan.deadCode.count() 'code'
 					self.deleteAt(try scan.deadCode.get(i) otherwise panic("deadCode: index out of range"))
 				end 'code'
-				for v in scan.deadValues 'values'
-					touchValue(touched, v: v)
-				end 'values'
 				self.apply(fn)
 			end 'dead'
 		end 'rounds'
@@ -317,15 +360,14 @@ type Spiller
 			shaped = true
 		end 'build'
 		clock.lap(EmitPhase.graph)
-		if surveyed then swapCsrs(lv.liveIn, b: lastLive)
+		let steps = lv.live.steps if edited else 0 as Count
 		if edited 'edited'
-			lv.recompute(fn, g: graph, convs: convs, moved: movedFrom, touched: touched)
+			lv.recompute(fn, g: graph, convs: convs, moved: movedFrom)
 		end 'edited' else 'whole'
 			lv.compute(fn, g: graph, convs: convs)
 		end 'whole'
 		edited = false
-		covered = table.IntMap.new()
-		ir.resetFlags(touched, n: fn.vregCount())
+		result.liveSteps = addCounts(result.liveSteps, b: try lv.live.steps - steps otherwise panic("backend: sets passed fewer parts than before"))
 		clock.lap(EmitPhase.liveness)
 		self.survey(fn)
 		clock.lap(EmitPhase.pressure)
@@ -343,6 +385,7 @@ type Spiller
 				try madeOwner.set(v, value: v) otherwise panic("madeOwner: index out of range")
 				try madeInsert.set(v, value: noDef) otherwise panic("madeInsert: index out of range")
 				try madeOut.set(v, value: false) otherwise panic("madeOut: index out of range")
+				table.setItemAt(movedTo, at: v, value: noDef)
 			end 'made'
 		end 'again'
 		knownRegs = regs
@@ -352,12 +395,29 @@ type Spiller
 		cancelled.clear()
 		bracketValues.clear()
 		bracketSpills.clear()
-		ir.resetFlags(deleted, n: fn.instrs.count())
+		table.resetCounts(deletedTurn, n: fn.instrs.count())
+		turn = 0
 		ir.resetFlags(insertedBefore, n: fn.instrs.count())
 		ir.resetFlags(dirty, n: fn.blocks.count())
 		changed = false
 		ir.resetFlags(fwdOut, n: regs)
 		ir.resetFlags(storedNow, n: regs)
+		ir.resetFlags(touched, n: regs)
+		table.resetCounts(bracketLast, n: regs)
+		bracketBefore.clear()
+		table.resetCounts(readers, n: regs)
+		table.resetCounts(passed, n: regs)
+		anyPassed = false
+		ir.resetFlags(hoistedInto, n: graph.loops.loopCount())
+		left.clear()
+		ir.resetFlags(leftKnown, n: fn.blocks.count())
+		table.resetCounts(leftFrom, n: fn.blocks.count())
+		table.resetCounts(leftTo, n: fn.blocks.count())
+		table.resetCounts(usesMet, n: regs)
+		usesLeft.clear()
+		for v in 0 upto regs 'uses'
+			usesLeft.push(lv.usesOf.rowLength(v))
+		end 'uses'
 	end 'analyzeRound'
 
 	// startRounds sets up what the rounds of a function keep from one to the next: each value its own, the constants
@@ -367,6 +427,7 @@ type Spiller
 		madeOwner.clear()
 		madeInsert.clear()
 		madeOut.clear()
+		movedTo.clear()
 		inS.clear()
 		movableAt.clear()
 		for v in 0 upto regs 'made'
@@ -374,6 +435,7 @@ type Spiller
 			madeOwner.push(v)
 			madeInsert.push(noDef)
 			madeOut.push(false)
+			movedTo.push(noDef)
 			inS.push(noDef)
 			movableAt.push(noDef)
 		end 'made'
@@ -388,8 +450,6 @@ type Spiller
 		table.resetCounts(anchorStamp, n: runSlots(blocks))
 		table.resetCounts(anchorIndex, n: runSlots(blocks))
 		mark = 0
-		table.resetCounts(outMark, n: regs)
-		blockMark = 0
 		table.resetCounts(readStamp, n: regs)
 		readMark = 0
 	end 'startRounds'
@@ -408,7 +468,6 @@ type Spiller
 				try stale.set(b, value: true) otherwise panic("stale: index out of range")
 			end 'all'
 		end 'first'
-		self.findLiveChanges(blocks)
 		scan.reset(fn.vregCount(), arch: fn.arch, logs: false)
 		for o in 0 upto fn.order.count() 'blocks'
 			let b = fn.order.get(o) as Count
@@ -423,24 +482,11 @@ type Spiller
 		surveyed = true
 	end 'survey'
 
-	// findLiveChanges finds the blocks whose live-in values differ from the ones the survey before saw, every block when
-	// there was none.
-	function findLiveChanges(mutates self, blocks Count)
-		ir.resetFlags(liveChanged, n: blocks)
-		for b in 0 upto blocks 'blocks'
-			if not surveyed 'first'
-				try liveChanged.set(b, value: true) otherwise panic("liveChanged: index out of range")
-				continue 'blocks'
-			end 'first'
-			if not lv.liveIn.sameRow(b, other: lastLive) then try liveChanged.set(b, value: true) otherwise panic("liveChanged: index out of range")
-		end 'blocks'
-	end 'findLiveChanges'
-
 	// needsScan is whether the survey before left block b out of date: an edit changed it, or the values live out of it.
 	function needsScan(b Count) returns bool
 		if (try stale.get(b) otherwise panic("stale: index out of range")) then return true
 		for e in graph.graph.succ.rowStart(b) upto graph.graph.succ.rowEnd(b) 'succs'
-			if (try liveChanged.get(graph.graph.succ.entryAt(e)) otherwise panic("liveChanged: index out of range")) then return true
+			if lv.changedInto(graph.graph.succ.entryAt(e)) then return true
 		end 'succs'
 		return false
 	end 'needsScan'
@@ -470,9 +516,9 @@ type Spiller
 		table.resetCounts(entries, n: pointSlots(loops))
 		for loop in 0 upto loops 'loops'
 			let head = graph.loops.headerAt(loop)
-			for e in lv.liveIn.rowStart(head) upto lv.liveIn.rowEnd(head) 'live'
-				table.countUp(entries, at: addCounts(pointSlots(loop), b: classIndex(fn.classAt(lv.liveIn.entryAt(e)))))
-			end 'live'
+			for c in 0 upto classCount 'classes'
+				table.setItemAt(entries, at: addCounts(pointSlots(loop), b: c), value: lv.enteringCount(head, c: c))
+			end 'classes'
 			for i in 0 upto fn.blockAt(head).paramCount 'params'
 				table.countUp(entries, at: addCounts(pointSlots(loop), b: classIndex(fn.classAt(vregIndex(fn.paramOf(fn.blockAt(head), i: i))))))
 			end 'params'
@@ -509,7 +555,10 @@ type Spiller
 		fwdOut.push(false)
 		storedNow.push(false)
 		readStamp.push(0)
-		outMark.push(0)
+		usesLeft.push(0)
+		movedTo.push(noDef)
+		usesMet.push(0)
+		bracketLast.push(0)
 		return r
 	end 'newPiece'
 
@@ -531,7 +580,7 @@ type Spiller
 
 	// deleteAt deletes the instruction at k when the round's edits are applied.
 	function deleteAt(mutates self, k Count)
-		try deleted.set(k, value: true) otherwise panic("backend: a deletion past the function's instructions")
+		table.setItemAt(deletedTurn, at: k, value: table.successor(turn))
 		try stale.set(graph.blockAtAt(k), value: true) otherwise panic("stale: index out of range")
 	end 'deleteAt'
 
@@ -652,8 +701,10 @@ type Spiller
 	// which a split of r, reading the round's liveness without it, counts r out of. The next round brackets what is still
 	// live there.
 	function cancelBrackets(mutates self, r MReg, cutBlock Count, cutPos Count)
-		for i in 0 upto bracketValues.count() 'brackets'
-			if bracketValues.get(i) != r then continue 'brackets'
+		var next = table.itemAt(bracketLast, at: vregIndex(r))
+		while next > 0 'brackets'
+			let i = next - 1
+			next = table.itemAt(bracketBefore, at: i)
 			let spill = try bracketSpills.get(i) otherwise panic("bracketSpills: index out of range")
 			let at = try insertAt.get(spill) otherwise panic("insertAt: index out of range")
 			if graph.blockAtAt(at) == cutBlock and at < cutPos then continue 'brackets'
@@ -661,6 +712,14 @@ type Spiller
 			try cancelled.set(table.successor(spill), value: true) otherwise panic("cancelled: index out of range")
 		end 'brackets'
 	end 'cancelBrackets'
+
+	// noteBracket lists the bracket of r whose spill is the next insertion, for cancelBrackets.
+	function noteBracket(mutates self, r MReg)
+		bracketBefore.push(table.itemAt(bracketLast, at: vregIndex(r)))
+		bracketValues.push(r)
+		bracketSpills.push(inserts.count())
+		table.setItemAt(bracketLast, at: vregIndex(r), value: bracketValues.count())
+	end 'noteBracket'
 
 	// closeBrackets counts in again the values whose bracket the sweep made is restored at or before the instruction k.
 	function closeBrackets(mutates self, fn MirFunction, k Count)
@@ -692,10 +751,10 @@ type Spiller
 			if region != ir.noLoop or (try madeOut.get(v) otherwise panic("madeOut: index out of range")) 'live'
 				panic("backend: a split of a reload that is live out of its block")
 			end 'live'
-			for e in self.firstEntryFrom(owner, at: cutPos) upto lv.usesOf.rowEnd(owner) 'uses'
-				if self.entryAt(e) >= fn.blockAt(cutBlock).endAt then break 'uses'
-				if self.takesUse(fn, e: e, r: r) then reach.push(e)
-			end 'uses'
+			if self.usesAhead(v) > 0 'read'
+				let first = self.firstUseFrom(r, owner: owner, at: cutPos)
+				reach.push(first)
+			end 'read'
 		end 'local' else 'walk'
 			self.reachUses(fn, v: v, r: r, cutBlock: cutBlock, cutPos: cutPos, region: region)
 		end 'walk'
@@ -706,7 +765,7 @@ type Spiller
 		anchorReg.clear()
 		let defBlock = self.defBlockOf(r)
 		for i in 0 upto reach.count() 'anchors'
-			let e = reach.get(i)
+			let e = table.itemAt(reach, at: i)
 			let at = self.entryAt(e)
 			var x = graph.blockAtAt(at)
 			var run = runAfterCut as Count
@@ -715,6 +774,7 @@ type Spiller
 			var hoisted = false
 			let to = self.hoistedTo(fn, x: x, cutBlock: cutBlock, cutPos: cutPos, region: region, defBlock: defBlock, class: classIndex(fn.classAt(v)))
 			if to != x 'hoist'
+				self.noteHoist(x, to: to)
 				x = to
 				pos = table.predecessor(fn.blockAt(to).endAt)
 				hoisted = true
@@ -769,12 +829,19 @@ type Spiller
 				try dirty.set(b, value: true) otherwise panic("dirty: index out of range")
 			end 'wait'
 		end 'pieces'
+		if self.isMade(r) 'tail'
+			if reach.count() > 0 then self.moveUsesAhead(v, piece: table.itemAt(anchorReg, at: 0))
+			self.dropIfUnused(fn, r: r)
+			return
+		end 'tail'
 		// A block further down the sweep that now reads a piece waits for the next round, whose analysis knows the piece.
 		for i in 0 upto reach.count() 'rename'
-			let rec = lv.usesOf.entryAt(reach.get(i))
+			let rec = lv.usesOf.entryAt(table.itemAt(reach, at: i))
 			let at = lv.recordAtAt(rec)
-			renameUse(fn, k: at, slot: lv.recordSlotAt(rec), r: try anchorReg.get(try reachAnchor.get(i) otherwise panic("reachAnchor: index out of range")) otherwise panic("anchorReg: index out of range"))
-			try lv.recordReg.set(rec, value: try anchorReg.get(try reachAnchor.get(i) otherwise panic("reachAnchor: index out of range")) otherwise panic("anchorReg: index out of range")) otherwise panic("Liveness.recordReg: an index past the end")
+			let piece = try anchorReg.get(try reachAnchor.get(i) otherwise panic("reachAnchor: index out of range")) otherwise panic("anchorReg: index out of range")
+			self.nameUse(fn, rec: rec, r: piece)
+			table.setItemAt(usesLeft, at: v, value: table.predecessor(table.itemAt(usesLeft, at: v)))
+			table.countUp(usesLeft, at: vregIndex(piece))
 			touchValue(touched, v: v)
 			let b = graph.blockAtAt(at)
 			try stale.set(b, value: true) otherwise panic("stale: index out of range")
@@ -782,8 +849,64 @@ type Spiller
 				try dirty.set(b, value: true) otherwise panic("dirty: index out of range")
 			end 'wait'
 		end 'rename'
-		self.dropIfUnused(fn, r: r, owner: owner)
+		self.dropIfUnused(fn, r: r)
 	end 'split'
+
+	// usesAhead is how many uses of the made register with index v the sweep has yet to come to.
+	function usesAhead(v Count) returns Count
+		return try table.itemAt(usesLeft, at: v) - table.itemAt(usesMet, at: v) otherwise panic("backend: a sweep met more uses of a reload than it has")
+	end 'usesAhead'
+
+	// firstUseFrom is the first use of the made register r at the instruction at or after it, one of owner's.
+	function firstUseFrom(mutates self, r MReg, owner Count, at Count) returns Count
+		var e = self.firstEntryFrom(owner, at: at)
+		while self.takerOf(lv.recordRegAt(lv.usesOf.entryAt(e))) != r 'others'
+			result.walkSteps = table.successor(result.walkSteps)
+			e = table.successor(e)
+		end 'others'
+		return e
+	end 'firstUseFrom'
+
+	// moveUsesAhead gives piece the uses of the made register with index v that the sweep has yet to come to.
+	function moveUsesAhead(mutates self, v Count, piece MReg)
+		let ahead = self.usesAhead(v)
+		table.setItemAt(movedTo, at: v, value: indexOfCount(vregIndex(piece)))
+		table.setItemAt(usesLeft, at: v, value: table.itemAt(usesMet, at: v))
+		table.setItemAt(usesLeft, at: vregIndex(piece), value: ahead)
+	end 'moveUsesAhead'
+
+	// takerOf is the register that a use further down the block, which names r, reads now: the last piece that took it.
+	function takerOf(mutates self, r MReg) returns MReg
+		if not self.isMade(r) then return r
+		var last = vregIndex(r)
+		while table.itemAt(movedTo, at: last) != noDef 'taken'
+			last = countOfIndex(table.itemAt(movedTo, at: last))
+		end 'taken'
+		var v = vregIndex(r)
+		while table.itemAt(movedTo, at: v) != noDef 'shorten'
+			let next = countOfIndex(table.itemAt(movedTo, at: v))
+			table.setItemAt(movedTo, at: v, value: indexOfCount(last))
+			v = next
+		end 'shorten'
+		return vregAt(last)
+	end 'takerOf'
+
+	// settleReads makes the instruction at k, which the sweep has come to, name the pieces it reads.
+	function settleReads(mutates self, mutates fn MirFunction, k Count)
+		for rec in lv.readFromAt(k) upto lv.readToAt(k) 'reads'
+			let r = lv.recordRegAt(rec)
+			if not self.isMade(r) then continue 'reads'
+			let taker = self.takerOf(r)
+			table.countUp(usesMet, at: vregIndex(taker))
+			if taker != r then self.nameUse(fn, rec: rec, r: taker)
+		end 'reads'
+	end 'settleReads'
+
+	function nameUse(mutates self, mutates fn MirFunction, rec Count, r MReg)
+		result.walkSteps = table.successor(result.walkSteps)
+		renameUse(fn, k: lv.recordAtAt(rec), slot: lv.recordSlotAt(rec), r: r)
+		table.setItemAt(lv.recordReg, at: rec, value: r)
+	end 'nameUse'
 
 	// hoistedTo is the block where a split's reload, or constant made again, for a use in block x stands: x, or the
 	// preheader of the outermost loop around x that holds neither the cut nor the definition, before its last
@@ -807,85 +930,215 @@ type Spiller
 		return to
 	end 'hoistedTo'
 
+	// noteHoist notes the loops that a reload for block x, hoisted to block to, is hoisted out of.
+	function noteHoist(mutates self, x Count, to Count)
+		var l = graph.loops.loopOfAt(x)
+		while l != graph.loops.loopOfAt(to) 'out'
+			table.setItemAt(hoistedInto, at: countOfIndex(l), value: true)
+			l = graph.loops.parentAt(countOfIndex(l))
+		end 'out'
+	end 'noteHoist'
+
 	function holdsCut(loop Count, cutBlock Count, region ir.Index) returns bool
 		if region != ir.noLoop then return graph.loops.holds(loop, node: graph.loops.headerAt(countOfIndex(region)))
 		return graph.loops.holds(loop, node: cutBlock)
 	end 'holdsCut'
 
 	// reachUses finds the uses of the register r, with index v and its own liveness, that a path from the cut reaches
-	// before r's definition: the walk passes only blocks where r is live in.
+	// before r's definition. A cut in a loop that r is live throughout reaches the whole loop, round its back edge, and what
+	// its header reaches; any other reaches what a path with no edge back does, since round a loop that holds the definition
+	// the path meets that first.
 	function reachUses(mutates self, fn MirFunction, v Count, r MReg, cutBlock Count, cutPos Count, region ir.Index)
-		stack.clear()
-		walked.clear()
-		if region != ir.noLoop 'region'
-			let head = graph.loops.headerAt(countOfIndex(region))
-			if not self.liveInto(head, v: v) then panic("backend: a split around a loop of a value not live into it")
-			self.visitBlock(head, v: v)
-		end 'region' else 'point'
-			self.visitSuccessors(cutBlock, v: v)
-		end 'point'
-		while stack.count() > 0 'walk'
-			let b = stack.pop()
-			walked.push(b)
-			self.visitSuccessors(b, v: v)
-		end 'walk'
-		candidates.clear()
-		for i in 0 upto walked.count() 'blocks'
-			let b = try walked.get(i) otherwise panic("walked: index out of range")
-			self.pushUsesIn(fn, v: v, b: b, from: fn.blockAt(b).first)
+		if region != ir.noLoop and not lv.enters(cutBlock, v: v) then panic("backend: a split around a loop of a value not live into it")
+		let before = table.itemAt(passed, at: v)
+		var reached = emptySet
+		if lv.numberAt(v) != noDef 'leaves'
+			let around = self.loopAround(cutBlock, defBlock: countOfIndex(lv.defBlockAt(v)))
+			if not onwardFound then self.findOnward()
+			if around == ir.noLoop 'point'
+				self.onwardPast(cutBlock)
+				reached = self.onwardSet(cutBlock, bits: pastBits, rest: pastRest)
+			end 'point' else 'loop'
+				reached = self.onwardFrom(graph.loops.headerAt(countOfIndex(around)))
+			end 'loop'
+			table.setItemAt(passed, at: v, value: blockSets.union(before, b: reached))
+			anyPassed = true
+		end 'leaves'
+		if not self.isPassed(cutBlock, v: v) then self.takeUsesIn(fn, v: v, r: r, b: cutBlock, from: cutPos)
+		if reached == emptySet then return
+		if table.itemAt(readers, at: v) == emptySet then self.findReaders(v)
+		listed.clear()
+		let steps = blockSets.steps
+		blockSets.listNew(table.itemAt(readers, at: v), b: reached, old: before, out: listed)
+		result.walkSteps = addCounts(result.walkSteps, b: try blockSets.steps - steps otherwise panic("backend: sets passed fewer parts than before"))
+		for i in 0 upto listed.count() 'blocks'
+			let b = graph.graph.orderAt(table.itemAt(listed, at: i))
+			self.takeUsesIn(fn, v: v, r: r, b: b, from: fn.blockAt(b).first)
 		end 'blocks'
-		if region == ir.noLoop and not covered.has(self.coverKey(v, b: cutBlock)) then self.pushUsesIn(fn, v: v, b: cutBlock, from: cutPos)
-		sortCounts(candidates, scratch: candidateScratch, from: 0, to: candidates.count())
-		for i in 0 upto candidates.count() 'uses'
-			let e = try candidates.get(i) otherwise panic("candidates: index out of range")
-			if self.takesUse(fn, e: e, r: r) then reach.push(e)
-		end 'uses'
 	end 'reachUses'
 
-	function pushUsesIn(mutates self, fn MirFunction, v Count, b Count, from Count)
+	// takeUsesIn takes the uses of v in block b at the instruction from or after it, which come in the layout's order.
+	function takeUsesIn(mutates self, fn MirFunction, v Count, r MReg, b Count, from Count)
 		var e = self.firstEntryFrom(v, at: from)
 		while e < lv.usesOf.rowEnd(v) and self.entryAt(e) < fn.blockAt(b).endAt 'uses'
 			result.walkSteps = table.successor(result.walkSteps)
-			candidates.push(e)
+			if self.takesUse(fn, e: e, r: r) then reach.push(e)
 			e = table.successor(e)
 		end 'uses'
-	end 'pushUsesIn'
+	end 'takeUsesIn'
 
-	function visitSuccessors(mutates self, b Count, v Count)
+	// loopAround is the outermost loop that holds the block at but not the block defBlock, or noLoop.
+	function loopAround(at Count, defBlock Count) returns ir.Index
+		var around = ir.noLoop
+		var l = graph.loops.loopOfAt(at)
+		while l != ir.noLoop and not graph.loops.holds(countOfIndex(l), node: defBlock) 'up'
+			around = l
+			l = graph.loops.parentAt(countOfIndex(l))
+		end 'up'
+		return around
+	end 'loopAround'
+
+	function findOnward(mutates self)
+		onwardFound = true
+		blockSets.start(graph.graph.order.count())
+		table.resetCounts(onwardBits, n: graph.blockCount())
+		table.resetCounts(onwardRest, n: graph.blockCount())
+		var i = graph.graph.order.count()
+		while i > 0 'up'
+			i = i - 1
+			let b = graph.graph.orderAt(i)
+			self.onwardPast(b)
+			table.setItemAt(onwardBits, at: b, value: pastBits or wordBit(i))
+			table.setItemAt(onwardRest, at: b, value: pastRest)
+		end 'up'
+	end 'findOnward'
+
+	// onwardPast makes pastBits and pastRest the blocks that a path from the end of block b reaches with no edge back.
+	function onwardPast(mutates self, b Count)
+		let place = graph.graph.rpoAt(b)
+		pastBits = 0
+		pastRest = emptySet
 		for e in graph.graph.succ.rowStart(b) upto graph.graph.succ.rowEnd(b) 'succs'
-			result.walkSteps = table.successor(result.walkSteps)
 			let s = graph.graph.succ.entryAt(e)
-			if self.liveInto(s, v: v) then self.visitBlock(s, v: v)
+			if graph.graph.rpoAt(s) <= place then continue 'succs'
+			if graph.graph.rpoAt(s) / wordNumbers == place / wordNumbers 'near'
+				pastBits = pastBits or table.itemAt(onwardBits, at: s)
+				pastRest = blockSets.union(pastRest, b: table.itemAt(onwardRest, at: s))
+			end 'near' else 'far'
+				let set = self.onwardFrom(s)
+				pastRest = blockSets.union(pastRest, b: set)
+			end 'far'
 		end 'succs'
-	end 'visitSuccessors'
+	end 'onwardPast'
 
-	function visitBlock(mutates self, b Count, v Count)
-		let key = self.coverKey(v, b: b)
-		if covered.has(key) then return
-		covered.insert(key, value: true)
-		stack.push(b)
-	end 'visitBlock'
+	// onwardFrom is the set of the blocks that a path from the start of block b reaches with no edge back.
+	function onwardFrom(mutates self, b Count) returns Count
+		return self.onwardSet(b, bits: table.itemAt(onwardBits, at: b), rest: table.itemAt(onwardRest, at: b))
+	end 'onwardFrom'
 
-	function liveInto(b Count, v Count) returns bool
-		let e = lv.liveIn.firstAtLeast(b, value: v)
-		return e < lv.liveIn.rowEnd(b) and lv.liveIn.entryAt(e) == v
-	end 'liveInto'
+	function onwardSet(mutates self, b Count, bits Count, rest Count) returns Count
+		let near = blockSets.ofWord(graph.graph.rpoAt(b) / wordNumbers, bits: bits)
+		return blockSets.union(near, b: rest)
+	end 'onwardSet'
 
-	function coverKey(v Count, b Count) returns Count
-		return try v * graph.blockCount() + b otherwise panic("backend: a value and block past a key")
-	end 'coverKey'
+	function findReaders(mutates self, v Count)
+		let home = countOfIndex(lv.defBlockAt(v))
+		var last = home
+		var set = emptySet
+		for e in lv.usesOf.rowStart(v) upto lv.usesOf.rowEnd(v) 'uses'
+			let b = graph.blockAtAt(self.entryAt(e))
+			if b == last or b == home then continue 'uses'
+			last = b
+			set = blockSets.plus(set, number: graph.graph.rpoAt(b))
+		end 'uses'
+		table.setItemAt(readers, at: v, value: set)
+	end 'findReaders'
+
+	// isPassed is whether a split of the round has passed block b with the value v, live into b, so that every use of v that a
+	// path from there reaches reads a reload, though the round's liveness holds v live still.
+	function isPassed(b Count, v Count) returns bool
+		return blockSets.holds(table.itemAt(passed, at: v), number: graph.graph.rpoAt(b))
+	end 'isPassed'
+
+	// findStanding makes standing the values live into block b that no split of the round has passed there. A value in a
+	// register where b starts was in one at the end of the block that dominates it, so where many are live into b they are
+	// found among those of the nearest such block that is known, and not by reading them all.
+	function findStanding(mutates self, b Count)
+		climb.clear()
+		var at = b
+		while not self.listsEntering(at) and (at == b or not table.itemAt(leftKnown, at: at)) 'climb'
+			climb.push(at)
+			at = graph.graph.idomAt(at)
+		end 'climb'
+		if at == b or not table.itemAt(leftKnown, at: at) 'direct'
+			lv.enteringOf(at, out: listed)
+			self.keepStanding(at)
+			if at != b then self.noteLeft(at)
+		end 'direct'
+		while not climb.isEmpty() 'down'
+			let next = climb.pop()
+			listed.clear()
+			for i in table.itemAt(leftFrom, at: at) upto table.itemAt(leftTo, at: at) 'left'
+				if lv.enters(next, v: table.itemAt(left, at: i)) then listed.push(table.itemAt(left, at: i))
+			end 'left'
+			result.enterSteps = addCounts(result.enterSteps, b: try table.itemAt(leftTo, at: at) - table.itemAt(leftFrom, at: at) otherwise panic("backend: a list that ends before it starts"))
+			at = next
+			self.keepStanding(at)
+			if at != b then self.noteLeft(at)
+		end 'down'
+	end 'findStanding'
+
+	// listsEntering is whether findStanding reads the values live into block b one by one: they are few, or no split has
+	// passed one, so that every one of them stands.
+	function listsEntering(b Count) returns bool
+		if not anyPassed then return true
+		return lv.enteringAll(b) <= fewEntering
+	end 'listsEntering'
+
+	// keepStanding makes standing the values of listed, all live into block b, that no split has passed there.
+	function keepStanding(mutates self, b Count)
+		standing.clear()
+		for i in 0 upto listed.count() 'listed'
+			result.enterSteps = table.successor(result.enterSteps)
+			let v = table.itemAt(listed, at: i)
+			if not self.isPassed(b, v: v) then standing.push(v)
+		end 'listed'
+	end 'keepStanding'
+
+	// noteLeft notes what leaves block b in registers, where no split of the round has its cut: standing, with what b defines.
+	function noteLeft(mutates self, b Count)
+		self.openLeft(b)
+		for i in 0 upto standing.count() 'standing'
+			left.push(table.itemAt(standing, at: i))
+		end 'standing'
+		var next = table.itemAt(lv.bornFirst, at: b)
+		while next > 0 'born'
+			left.push(table.itemAt(lv.valueOf, at: next - 1))
+			next = table.itemAt(lv.bornNext, at: next - 1)
+		end 'born'
+		table.setItemAt(leftTo, at: b, value: left.count())
+	end 'noteLeft'
+
+	// noteSwept notes what the sweep of block b, at its end, leaves in registers.
+	function noteSwept(mutates self, b Count)
+		self.openLeft(b)
+		for j in 0 upto sReg.count() 'members'
+			if not self.isMade(sReg.get(j)) and self.sOutAt(j) then left.push(vregIndex(sReg.get(j)))
+		end 'members'
+		table.setItemAt(leftTo, at: b, value: left.count())
+	end 'noteSwept'
+
+	function openLeft(mutates self, b Count)
+		table.setItemAt(leftKnown, at: b, value: true)
+		table.setItemAt(leftFrom, at: b, value: left.count())
+	end 'openLeft'
 
 	// dropIfUnused removes the definition of a register that a split left with no use: a constant's, a piece's, or a
 	// reload's, whose value is in its slot already. A spill the round inserts is a use too: in a cold block a bracket about
 	// a call stores the value before a later point of the sweep splits it.
-	function dropIfUnused(mutates self, fn MirFunction, r MReg, owner Count)
+	function dropIfUnused(mutates self, fn MirFunction, r MReg)
 		let v = vregIndex(r)
-		if (try storedNow.get(v) otherwise panic("storedNow: index out of range")) then return
-		var first = lv.usesOf.rowStart(owner)
-		if self.isMade(r) then first = self.firstEntryFrom(owner, at: fn.blockAt(countOfIndex(try madeBlock.get(v) otherwise panic("madeBlock: index out of range"))).first)
-		for e in first upto lv.usesOf.rowEnd(owner) 'uses'
-			if self.names(fn, e: e, r: r) then return
-		end 'uses'
+		if table.itemAt(storedNow, at: v) or table.itemAt(usesLeft, at: v) > 0 then return
 		if self.isMade(r) 'piece'
 			if (try madeOut.get(v) otherwise panic("madeOut: index out of range")) then return
 			try cancelled.set(countOfIndex(try madeInsert.get(v) otherwise panic("madeInsert: index out of range")), value: true) otherwise panic("cancelled: index out of range")
@@ -907,8 +1160,8 @@ type Spiller
 	end 'pend'
 
 	// apply writes the round's edits into fn: each insertion before the instruction it stands at, the deleted ones gone,
-	// the blocks in layout order and the ones the entry does not reach left empty. It notes where each instruction was
-	// and which values a deleted one touched, from which the next liveness is recomputed.
+	// the blocks in layout order and the ones the entry does not reach left empty. It notes where each instruction was,
+	// from which the next liveness is recomputed.
 	function apply(mutates self, mutates fn MirFunction)
 		applyKeys.clear()
 		for i in 0 upto inserts.count() 'indexes'
@@ -940,12 +1193,10 @@ type Spiller
 					movedFrom.push(noDef)
 				end 'live'
 			end 'inserts'
-			if not (try deleted.get(k) otherwise panic("deleted: index out of range")) 'kept'
+			if not self.deletedAt(k) 'kept'
 				fn.instrs.push(x)
 				movedFrom.push(indexOfCount(k))
-			end 'kept' else 'dropped'
-				self.touchOperands(k)
-			end 'dropped'
+			end 'kept'
 			k = table.successor(k)
 		end 'instrs'
 		while walk.endsAt(fn, k: k) 'rest'
@@ -975,16 +1226,6 @@ type Spiller
 		if walk.inBlock(fn) then try placed.set(walk.block(fn), value: true) otherwise panic("placed: index out of range")
 	end 'placeWalked'
 
-	// touchOperands marks touched the values the instruction at k reads and defines, which an edit removes.
-	function touchOperands(mutates self, k Count)
-		for rec in lv.readFromAt(k) upto lv.readToAt(k) 'reads'
-			touchValue(touched, v: vregIndex(lv.recordRegAt(rec)))
-		end 'reads'
-		for d in lv.writeFromAt(k) upto lv.writeToAt(k) 'writes'
-			touchValue(touched, v: vregIndex(lv.writeListAt(d)))
-		end 'writes'
-	end 'touchOperands'
-
 	// findLoopBlocks finds the blocks each loop holds.
 	function findLoopBlocks(mutates self)
 		memberLoop.clear()
@@ -1001,35 +1242,91 @@ type Spiller
 		loopBlocks.build(memberLoop, targets: memberBlock, nodes: graph.loops.loopCount())
 	end 'findLoopBlocks'
 
-	// standsFor is whether the round's analysis is still the function's for loop and its victims, though the round has
-	// made edits that are not applied: no edit is in a block of the loop, none touched a value live into one or into a
-	// block after one, and none stands before an instruction that a victim's store would stand before. Such a store, made
-	// after the edits are applied, would stand ahead of the edit's insertions there; made now, it would follow them.
-	function standsFor(fn MirFunction, loop Count) returns bool
+	// editsReach is whether the edits of the round reach what loop holds: one is in a block of it, or a split took a value live
+	// into it past its header, or a use of one that stands there. It leaves standing the values that stand at the header.
+	function editsReach(mutates self, loop Count) returns bool
+		let head = graph.loops.headerAt(loop)
+		self.findStanding(head)
+		return self.editedIn(loop) or standing.count() < lv.enteringAll(head) or self.standsTouched()
+	end 'editsReach'
+
+	function editedIn(loop Count) returns bool
 		for e in loopBlocks.rowStart(loop) upto loopBlocks.rowEnd(loop) 'blocks'
-			let b = loopBlocks.entryAt(e)
-			if (try stale.get(b) otherwise panic("stale: index out of range")) or self.liveTouched(b) then return false
-			for f in graph.graph.succ.rowStart(b) upto graph.graph.succ.rowEnd(b) 'succs'
-				if self.liveTouched(graph.graph.succ.entryAt(f)) then return false
-			end 'succs'
+			if table.itemAt(stale, at: loopBlocks.entryAt(e)) then return true
 		end 'blocks'
+		return false
+	end 'editedIn'
+
+	// standsFor is whether the round's analysis is still the function's for loop and its victims, though the round has
+	// made edits that are not applied. A value that a split has taken past the loop's header, and that nothing in the loop
+	// reads, is out of its register at every point of the loop, which idleVictims counts; so an edit in a block of the loop
+	// is what changes the loop otherwise, or a reload hoisted ahead of a loop around it, whose value may pass it, or a use
+	// taken from a value the loop still holds. Nor may an edit stand before an instruction that a victim's store would stand
+	// before: such a store, made after the edits are applied, would stand ahead of the edit's insertions there; made now, it
+	// would follow them. Where a turn before this one deleted that instruction, the places of the debug information at the
+	// next one would stand before the store; made now, after it. So that a turn's stores and deletions are applied together,
+	// a victim whose definition may go from where a store may come starts from a round with no edits of a turn before.
+	// standing is the values that stand at the loop's header.
+	function standsFor(fn MirFunction, loop Count) returns bool
+		if self.editedIn(loop) then return false
+		var l = graph.loops.parentAt(loop)
+		while l != ir.noLoop 'around'
+			if table.itemAt(hoistedInto, at: countOfIndex(l)) then return false
+			l = graph.loops.parentAt(countOfIndex(l))
+		end 'around'
+		if self.standsTouched() then return false
 		for i in 0 upto victims.count() 'victims'
 			let rootReg = try root.get(vregIndex(victims.get(i))) otherwise panic("root: index out of range")
+			if turn > 0 and self.dropsBeforeStore(fn, r: victims.get(i)) then return false
 			// A piece's value whose own definition, a reload, a split has deleted is in its slot already.
 			if self.isConstant(rootReg) or lv.defBlockAt(vregIndex(rootReg)) == noBlock then continue 'victims'
-			if (try insertedBefore.get(self.storePlace(fn, rootReg: rootReg)) otherwise panic("insertedBefore: index out of range")) then return false
+			let at = self.storePlace(fn, rootReg: rootReg)
+			if table.itemAt(insertedBefore, at: at) or (self.deletedAt(at) and table.itemAt(deletedTurn, at: at) <= turn) then return false
 		end 'victims'
 		return true
 	end 'standsFor'
 
-	// liveTouched is whether an edit of the round touched a value live into block b.
-	function liveTouched(b Count) returns bool
-		for e in lv.liveIn.rowStart(b) upto lv.liveIn.rowEnd(b) 'live'
-			let v = lv.liveIn.entryAt(e)
-			if v < touched.count() and touched.get(v) then return true
-		end 'live'
+	// dropsBeforeStore is whether a split of r may delete its definition (dropIfUnused) and a store of another value may stand
+	// before that instruction (storePlace).
+	function dropsBeforeStore(fn MirFunction, r MReg) returns bool
+		if lv.defAtAt(vregIndex(r)) == noDef then return false
+		let at = countOfIndex(lv.defAtAt(vregIndex(r)))
+		if not self.isConstant(r) and fn.instrAt(at).kind != MKind.reload then return false
+		let b = graph.blockAtAt(at)
+		if at == fn.blockAt(b).first 'params'
+			for p in 0 upto fn.blockAt(b).paramCount 'each'
+				if self.mayStore(fn.paramOf(fn.blockAt(b), i: p)) then return true
+			end 'each'
+			return false
+		end 'params'
+		let before = table.predecessor(at)
+		for d in lv.writeFromAt(before) upto lv.writeToAt(before) 'defs'
+			if self.mayStore(lv.writeListAt(d)) then return true
+		end 'defs'
 		return false
+	end 'dropsBeforeStore'
+
+	// mayStore is whether a split may store r after its definition for a loop that holds it idle.
+	function mayStore(r MReg) returns bool
+		return isVirtual(r) and not self.isConstant(r) and lv.numberAt(vregIndex(r)) != noDef and not self.storedAt(vregIndex(r))
+	end 'mayStore'
+
+	// liveTouched is whether an edit of the round touched a value live into block b. A split that passed b with a value live
+	// into it took or deleted a use that a path from b reaches, so where many are live into b only the standing ones are read.
+	function liveTouched(mutates self, b Count) returns bool
+		if not anyPassed then return false
+		self.findStanding(b)
+		let n = lv.enteringAll(b)
+		return standing.count() < n or self.standsTouched()
 	end 'liveTouched'
+
+	// standsTouched is whether a split of the round took a use of a value of standing.
+	function standsTouched() returns bool
+		for i in 0 upto standing.count() 'standing'
+			if table.itemAt(touched, at: table.itemAt(standing, at: i)) then return true
+		end 'standing'
+		return false
+	end 'standsTouched'
 
 	// findCalls finds what nextClobberingCall answers for the function as it stands, in one walk up its layout: what a
 	// block's loop holds past it is what the walk has passed when it reaches the block, before its own calls count.
@@ -1086,8 +1383,8 @@ type Spiller
 		return try deadList.get(at) otherwise panic("Spiller.deadList: an index past the end")
 	end 'deadListAt'
 
-	function deletedAt(at Count) returns borrowed bool
-		return try deleted.get(at) otherwise panic("Spiller.deleted: an index past the end")
+	function deletedAt(at Count) returns bool
+		return table.itemAt(deletedTurn, at: at) > 0
 	end 'deletedAt'
 
 	function dirtyAt(at Count) returns borrowed bool
@@ -1125,10 +1422,6 @@ type Spiller
 	function outCountAt(at Count) returns borrowed Count
 		return try outCount.get(at) otherwise panic("Spiller.outCount: an index past the end")
 	end 'outCountAt'
-
-	function outMarkAt(at Count) returns borrowed Count
-		return try outMark.get(at) otherwise panic("Spiller.outMark: an index past the end")
-	end 'outMarkAt'
 
 	function plainFromAt(at Count) returns borrowed Count
 		return try plainFrom.get(at) otherwise panic("Spiller.plainFrom: an index past the end")
@@ -1257,18 +1550,19 @@ end 'spillFunction'
 // sweepRounds sweeps the blocks until a round changes nothing.
 //
 // The rounds of the reliefs that may take only some values (constants, calls, lengthened) end by construction. Call an
-// instruction plain when it is no definition from nothing (a reload or a constant made again), and measure a function by
-// U, its values never stored to their slots, and C, the sum over its virtual registers of the plain instructions each is
-// live across. Such a round changes something only by splits, and every split lowers (U, C) in lexicographic order: it
-// stores a value not stored before, which lowers U, or else it adds no plain instruction, and the victim is live across the first plain instruction from its
-// point on (leavesPlain) and no longer is after it: its old register keeps only the uses before the cut, and each
-// reload, or constant made again, stands before the first use it serves, past that instruction, and lives only where the
-// victim lived. Where the cut stands ahead of the victim's own store, that store moves up to the place after the
-// definition: each value stored between gains it, and the victim loses every one of those stores and an instruction that
-// is no store (waitsForStore), so C still falls. Nothing else a round does adds a plain instruction or lengthens a live range: the deletions of dead
-// brackets, unused definitions and stores only shorten them. Without the rule of leavesPlain a split could move a value
-// within a run of definitions from nothing ahead of their use and leave C as it was; where the relief may not take
-// what the use itself is over by, it did so round after round: three constants passed to one jump.
+// instruction plain when it is no definition from nothing (a reload or a constant made again), and measure a function
+// by U, its values never stored to their slots, and C, the sum over its virtual registers of the plain instructions
+// each is live across. Such a round changes something only by splits, and every split lowers (U, C) in lexicographic
+// order: it stores a value not stored before, which lowers U, or else it adds no plain instruction, and the victim is
+// live across the first plain instruction from its point on (leavesPlain) and no longer is after it: its old register
+// keeps only the uses before the cut, and each reload, or constant made again, stands before the first use it serves,
+// past that instruction, and lives only where the victim lived. Where the cut stands ahead of the victim's own store,
+// that store moves up to the place after the definition: each value stored between gains it, and the victim loses every
+// one of those stores and an instruction that is no store (waitsForStore), so C still falls. Nothing else a round does
+// adds a plain instruction or lengthens a live range: the deletions of dead brackets, unused definitions and stores
+// only shorten them. Without the rule of leavesPlain a split could move a value within a run of definitions from
+// nothing ahead of their use and leave C as it was; where the relief may not take what the use itself is over by, it
+// did so round after round: three constants passed to one jump.
 //
 // Relief all is outside the measure. It may take any value at a point, so its sweep makes the use past such a run fit
 // too, and a move within the run is undone by no later round; it keeps that move, which lets the next point, the moved
@@ -1327,6 +1621,9 @@ function loopTier(mutates fn MirFunction, mutates s Spiller, level Count) return
 	for loop in 0 upto s.graph.loops.loopCount() 'loops'
 		let head = s.graph.loops.headerAt(loop)
 		if s.graph.loops.depthAt(head) != level then continue 'loops'
+		if s.changed and s.editsReach(loop) then s.turn = table.successor(s.turn)
+		// The splits since the measure only lower it, so a loop that fitted then still does.
+		if not isOver(fn, s: s, loop: loop) then continue 'loops'
 		var loopOver = idleVictims(fn, s: s, loop: loop)
 		if s.changed and not s.standsFor(fn, loop: loop) 'measure'
 			s.apply(fn)
@@ -1370,15 +1667,32 @@ function measureLoops(fn MirFunction, mutates s Spiller)
 	end 'blocks'
 end 'measureLoops'
 
+// isOver is whether a class needs more registers than its pool at a point of the hot path of loop, as measureLoops found it.
+function isOver(fn MirFunction, s Spiller, loop Count) returns bool
+	for c in 0 upto classCount 'classes'
+		if s.loopMaxAt(addCounts(pointSlots(loop), b: c)) > fullPool(fn.arch, class: classAt(c)) then return true
+	end 'classes'
+	return false
+end 'isOver'
+
 // idleVictims finds the values to take out of loop (victims): of each class over its pool at a point of the loop's hot
-// path, as many as it is over. It gives whether a class is over. Nothing it reads is what a split changes, so the victims
-// of every class are found before any is split.
+// path, as many as it is over once the values that the round's splits have taken past it are out (standsFor). It gives
+// whether a class is over. The victims of every class are found before any is split.
 function idleVictims(fn MirFunction, mutates s Spiller, loop Count) returns bool
 	s.victims.clear()
+	if not isOver(fn, s: s, loop: loop) then return false
+	let head = s.graph.loops.headerAt(loop)
+	s.findStanding(head)
+	var standing = project.CountList.create(0)
+	table.resetCounts(standing, n: classCount)
+	for i in 0 upto s.standing.count() 'standing'
+		table.countUp(standing, at: classIndex(fn.classAt(table.itemAt(s.standing, at: i))))
+	end 'standing'
 	var over = false
 	for c in 0 upto classCount 'classes'
 		let pool = fullPool(fn.arch, class: classAt(c))
-		let most = s.loopMaxAt(addCounts(pointSlots(loop), b: c))
+		let gone = try s.lv.enteringCount(head, c: c) - table.itemAt(standing, at: c) otherwise panic("backend: more values stand at a block than are live into it")
+		let most = try s.loopMaxAt(addCounts(pointSlots(loop), b: c)) - gone otherwise 0 as Count
 		if most <= pool then continue 'classes'
 		over = true
 		pickIdle(fn, s: s, loop: loop, c: c, need: most - pool)
@@ -1389,29 +1703,19 @@ end 'idleVictims'
 // pickIdle adds to the victims need values of class c that loop holds idle around it, farthest next use after the loop
 // first.
 function pickIdle(fn MirFunction, mutates s Spiller, loop Count, c Count, need Count)
-	let head = s.graph.loops.headerAt(loop)
-	var candidates = MRegList.create(0)
-	var distance = project.CountList.create(0)
-	for e in s.lv.liveIn.rowStart(head) upto s.lv.liveIn.rowEnd(head) 'live'
-		let v = s.lv.liveIn.entryAt(e)
-		let r = vregAt(v)
+	s.victimHeap.clear()
+	for i in 0 upto s.standing.count() 'live'
+		let v = table.itemAt(s.standing, at: i)
 		if classIndex(fn.classAt(v)) != c or hotIn(s, v: v, loop: loop) then continue 'live'
 		var d = noDistance as Count
 		let after = s.firstEntryFrom(v, at: s.loopEndAt(loop))
 		if after < s.lv.usesOf.rowEnd(v) then d = s.entryAt(after)
-		var at = candidates.count()
-		candidates.push(r)
-		distance.push(d)
-		while at > 0 and ((try distance.get(table.predecessor(at)) otherwise panic("distance: index out of range")) < d or ((try distance.get(table.predecessor(at)) otherwise panic("distance: index out of range")) == d and (try candidates.get(table.predecessor(at)) otherwise panic("candidates: index out of range")) > r)) 'sort'
-			let prev = at - 1
-			distance.swap(prev, j: at)
-			candidates.swap(prev, j: at)
-			at = prev
-		end 'sort'
+		s.victimHeap.push(try noDistance - d otherwise panic("backend: a next use past every distance"), minor: v)
 	end 'live'
 	var taken = 0 as Count
-	while taken < need and taken < candidates.count() 'take'
-		s.victims.push(candidates.get(taken))
+	while taken < need and not s.victimHeap.isEmpty() 'take'
+		s.victims.push(vregAt(s.victimHeap.leastMinor()))
+		s.victimHeap.pop()
 		taken = taken + 1
 	end 'take'
 end 'pickIdle'
@@ -1430,6 +1734,8 @@ end 'hotIn'
 // relieveBlock sweeps block b down from its start with the values in registers, and wherever an instruction needs more
 // registers than the relief allows, takes values out until it fits.
 function relieveBlock(mutates fn MirFunction, mutates s Spiller, b Count, relief Relief)
+	s.sweeping = relief
+	if relief == Relief.calls and not holdsCall(fn, b: b) and not callsAhead(fn, s: s, b: b) then return
 	s.scan.scan(fn, g: s.graph, lv: s.lv, b: b)
 	let first = fn.blockAt(b).first
 	let endAt = fn.blockAt(b).endAt
@@ -1442,11 +1748,6 @@ function relieveBlock(mutates fn MirFunction, mutates s Spiller, b Count, relief
 		end 'over'
 	end 'points'
 	if not over then return
-	s.sweeping = relief
-	s.blockMark = table.successor(s.blockMark)
-	for e in s.graph.graph.succ.rowStart(b) upto s.graph.graph.succ.rowEnd(b) 'succs'
-		s.lv.liveIn.stampRow(s.graph.graph.succ.entryAt(e), stamps: s.outMark, mark: s.blockMark)
-	end 'succs'
 	s.sReg.clear()
 	s.sOwner.clear()
 	s.sCursor.clear()
@@ -1463,13 +1764,8 @@ function relieveBlock(mutates fn MirFunction, mutates s Spiller, b Count, relief
 	firstPlainFrom(fn, s: s, b: b)
 	s.bracketed.clear()
 	s.bracketCloses.clear()
-	for j in s.lv.liveIn.rowStart(b) upto s.lv.liveIn.rowEnd(b) 'liveIn'
-		let v = s.lv.liveIn.entryAt(j)
-		// A split's walk passed b, so every use of v that a path from here reaches reads a reload, though the round's
-		// liveness holds v live still. It is judged by block: a value split on one path is read in its register on another.
-		if s.covered.has(s.coverKey(v, b: b)) then continue 'liveIn'
-		enter(fn, s: s, r: vregAt(v), owner: v, cursor: s.firstEntryFrom(v, at: first), out: s.outMarkAt(v) == s.blockMark)
-	end 'liveIn'
+	// The values are judged by block: one split on one path is read in its register on another.
+	enterStanding(fn, s: s, b: b)
 	for p in 0 upto fn.blockAt(b).paramCount 'params'
 		let r = fn.paramOf(fn.blockAt(b), i: p)
 		enterDefined(fn, s: s, r: r, b: b, after: first)
@@ -1477,6 +1773,7 @@ function relieveBlock(mutates fn MirFunction, mutates s Spiller, b Count, relief
 	for k in first upto endAt 'instrs'
 		let i = k - first
 		s.closeBrackets(fn, k: k)
+		s.settleReads(fn, k: k)
 		while not s.pendHeap.isEmpty() and s.pendHeap.leastMajor() <= k 'pending'
 			let next = s.pendHeap.leastMinor()
 			if s.pendHeap.leastMajor() < k then panic("backend: a reload placed before the point the sweep is at")
@@ -1502,6 +1799,7 @@ function relieveBlock(mutates fn MirFunction, mutates s Spiller, b Count, relief
 			let v = vregIndex(r)
 			if s.readStampAt(v) == s.readMark then continue 'reads'
 			try s.readStamp.set(v, value: s.readMark) otherwise panic("Spiller.readStamp: an index past the end")
+			if s.inSAt(v) == noDef then listCounted(fn, s: s, r: r, b: b, k: k)
 			if s.inSAt(v) == noDef and s.deletedAt(k) then continue 'reads'
 			if s.inSAt(v) == noDef 'missing'
 				panic("backend: virtual register {r} is read in block {b} at instruction {k} where it is in no register")
@@ -1547,6 +1845,7 @@ function relieveBlock(mutates fn MirFunction, mutates s Spiller, b Count, relief
 			setOut(fn, out: s.fwdOut, outCount: s.outCount, v: vregIndex(fn.instrAt(k).a), isOut: false)
 		end 'restore'
 	end 'instrs'
+	if not takesSome(s) then s.noteSwept(b)
 	while s.sReg.count() > 0 'clear'
 		let r = s.sRegAt(s.sReg.count() - 1)
 		leave(fn, s: s, r: r)
@@ -1554,6 +1853,68 @@ function relieveBlock(mutates fn MirFunction, mutates s Spiller, b Count, relief
 	s.closeBrackets(fn, k: endAt)
 	if not s.pendHeap.isEmpty() then panic("backend: a reload past the end of block {b}")
 end 'relieveBlock'
+
+function holdsCall(fn MirFunction, b Count) returns bool
+	for k in fn.blockAt(b).first upto fn.blockAt(b).endAt 'instrs'
+		if isCallInstr(fn.instrAt(k)) then return true
+	end 'instrs'
+	return false
+end 'holdsCall'
+
+function callsAhead(fn MirFunction, mutates s Spiller, b Count) returns bool
+	for c in 0 upto classCount 'classes'
+		if nextClobberingCall(fn, s: s, b: b, from: fn.blockAt(b).first, c: c) != noDistance then return true
+	end 'classes'
+	return false
+end 'callsAhead'
+
+// takesSome is whether the relief of the sweep may take only some values out of registers (mayTake). The sweep then lists
+// those in its set, and counts the others that stand where the block starts, which a loop over its pool may hold in every
+// block: it lists such a one where the block reads it (listCounted).
+function takesSome(s Spiller) returns bool
+	return s.sweeping == Relief.constants or s.sweeping == Relief.lengthened
+end 'takesSome'
+
+// enterStanding puts the values that stand where block b starts in registers.
+function enterStanding(fn MirFunction, mutates s Spiller, b Count)
+	if takesSome(s) 'some'
+		if s.takeableFor != s.sweeping or s.takeableRound != s.result.rounds then findTakeable(fn, s: s)
+		s.listed.clear()
+		for c in 0 upto classCount 'classes'
+			let before = s.listed.count()
+			s.lv.listEnteringOf(b, c: c, among: s.takeable, out: s.listed)
+			let taken = try s.listed.count() - before otherwise panic("backend: a list that shrinks as it is added to")
+			table.setItemAt(s.sCount, at: c, value: try s.lv.enteringCount(b, c: c) - taken otherwise panic("backend: more values of some kinds than of all"))
+		end 'classes'
+		// Every split of the round took a value of the listed kinds, so the others all stand.
+		s.keepStanding(b)
+	end 'some' else 'all'
+		s.findStanding(b)
+	end 'all'
+	for j in 0 upto s.standing.count() 'standing'
+		let v = table.itemAt(s.standing, at: j)
+		enter(fn, s: s, r: vregAt(v), owner: v, cursor: s.firstEntryFrom(v, at: fn.blockAt(b).first), out: s.lv.leaves(b, v: v))
+	end 'standing'
+end 'enterStanding'
+
+// listCounted puts r, which the instruction at k of block b reads, in the sweep's set where the sweep only counted it.
+function listCounted(fn MirFunction, mutates s Spiller, r MReg, b Count, k Count)
+	let v = vregIndex(r)
+	if not takesSome(s) or s.isMade(r) or mayTake(fn, s: s, r: r) or not s.lv.enters(b, v: v) then return
+	let c = classIndex(fn.classAt(v))
+	table.setItemAt(s.sCount, at: c, value: table.predecessor(s.sCountAt(c)))
+	enter(fn, s: s, r: r, owner: v, cursor: s.firstEntryFrom(v, at: k), out: s.lv.leaves(b, v: v))
+end 'listCounted'
+
+// findTakeable makes takeable the set of the values, by their numbers, that the relief of the sweep may take.
+function findTakeable(fn MirFunction, mutates s Spiller)
+	s.takeableFor = s.sweeping
+	s.takeableRound = s.result.rounds
+	s.takeable = emptySet
+	for number in 0 upto s.lv.valueOf.count() 'numbers'
+		if mayTake(fn, s: s, r: vregAt(table.itemAt(s.lv.valueOf, at: number))) then s.takeable = s.lv.live.plus(s.takeable, number: number)
+	end 'numbers'
+end 'findTakeable'
 
 // fitsUnder is whether the i-th instruction of the block the scan holds fits what the relief measures against.
 function fitsUnder(fn MirFunction, s Spiller, i Count, relief Relief) returns bool
@@ -1622,7 +1983,7 @@ function enterDefined(fn MirFunction, mutates s Spiller, r MReg, b Count, after 
 	let v = vregIndex(r)
 	let cursor = s.firstEntryFrom(v, at: after)
 	let inBlock = cursor < s.lv.usesOf.rowEnd(v) and s.entryAt(cursor) < fn.blockAt(b).endAt
-	let out = s.outMarkAt(v) == s.blockMark
+	let out = s.lv.leaves(b, v: v)
 	if inBlock or out then enter(fn, s: s, r: r, owner: v, cursor: cursor, out: out)
 end 'enterDefined'
 
@@ -1701,10 +2062,7 @@ function makeRoom(mutates fn MirFunction, mutates s Spiller, b Count, k Count, i
 			let v = vregIndex(victim)
 			let rootReg = s.rootAt(v)
 			let slot = s.slotFor(fn, rootReg: rootReg)
-			if s.graph.comesBackAt(b) 'kept'
-				s.bracketValues.push(victim)
-				s.bracketSpills.push(s.inserts.count())
-			end 'kept'
+			if s.graph.comesBackAt(b) then s.noteBracket(victim)
 			s.insertRanked(k, rank: rankFirst, x: newSlotMove(MKind.spill, reg: victim, slot: slot))
 			s.insertRanked(close, rank: rankFirst, x: newSlotMove(MKind.restore, reg: victim, slot: slot))
 			setOut(fn, out: s.fwdOut, outCount: s.outCount, v: v, isOut: true)

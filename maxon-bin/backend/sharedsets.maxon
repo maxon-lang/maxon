@@ -1,0 +1,304 @@
+// SharedSets is sets of numbers, each named by a Count, that share what they have in common: a set made from another by one
+// element more or less costs the depth of a tree, not the size of the set. A set is a binary tree over the words of
+// wordNumbers bits that hold one of its numbers, with a branch only where two of them part (a Patricia tree), so a set of
+// few numbers is small whatever the bound. Equal subtrees are one entry (hash consing), so two sets are equal where their
+// names are, and a union walks only the parts where its two sets differ and that no union before has walked. Below a bound of one
+// word a set is that word itself, so a small function's sets are masks and make no entry.
+
+// emptySet is the set of nothing, whatever the bound.
+let emptySet = 0 as Count
+
+// wordNumbers is how many numbers a word holds.
+let wordNumbers = 64
+
+// firstSlots is the slots of the first table of the entries, a power of two.
+let firstSlots = 64
+
+type SharedSets
+	// flat is whether the sets are of numbers below one word's, and so named by the word.
+	var flat as bool
+	// By entry, its level: 0 for a word, unionLevel for the union of two sets, and for a branch how many low bits of a word's
+	// place its two halves part at. lows and highs are a word's place and its bits, a branch's halves, or the two sets that
+	// a union joins; places is the place of one word of the set, and made what the entry comes to: how many numbers it holds, or
+	// the set that a union is. Entry 0 is the empty set, and a set's name is its entry's number.
+	var levels as project.CountList
+	var lows as project.CountList
+	var highs as project.CountList
+	var places as project.CountList
+	var made as project.CountList
+	// slots is an open-addressing table of the entries, by their level and halves, 0 where a slot is free.
+	var slots as project.CountList
+	// steps counts the entries that making and reading sets has passed, so that a test can hold them to near linear.
+	var steps as Count
+
+	static function new() returns SharedSets
+		return SharedSets{flat: true, levels: project.CountList from [0], lows: project.CountList from [0], highs: project.CountList from [0], places: project.CountList from [0], made: project.CountList from [0], slots: project.CountList.create(0), steps: 0}
+	end 'new'
+
+	// start drops every set, for sets of numbers below bound.
+	function start(mutates self, bound Count)
+		if levels.count() > 1 'used'
+			table.resetCounts(levels, n: 1)
+			table.resetCounts(lows, n: 1)
+			table.resetCounts(highs, n: 1)
+			table.resetCounts(places, n: 1)
+			table.resetCounts(made, n: 1)
+			table.resetCounts(slots, n: firstSlots)
+		end 'used'
+		steps = 0
+		flat = bound <= wordNumbers
+	end 'start'
+
+	// widen makes the bound at least bound, and gives whether that changed how sets are named: a set made before is then named
+	// by unflattened.
+	function widen(mutates self, bound Count) returns bool
+		if not flat or bound <= wordNumbers then return false
+		flat = false
+		return true
+	end 'widen'
+
+	// unflattened is the set that was named set while the sets were flat.
+	function unflattened(mutates self, set Count) returns Count
+		return self.wordOf(0, bits: set)
+	end 'unflattened'
+
+	function count(set Count) returns Count
+		return maskCount(set as RegMask) if flat else table.itemAt(made, at: set)
+	end 'count'
+
+	function holds(set Count, number Count) returns bool
+		if flat then return (set and wordBit(number)) != 0
+		let place = number / wordNumbers
+		var at = set
+		while at != emptySet and self.levelAt(at) > 0 'down'
+			if self.parts(at, place: place) then return false
+			at = self.halfToward(at, place: place)
+		end 'down'
+		return at != emptySet and table.itemAt(lows, at: at) == place and (table.itemAt(highs, at: at) and wordBit(number)) != 0
+	end 'holds'
+
+	function plus(mutates self, set Count, number Count) returns Count
+		if flat then return set or wordBit(number)
+		if self.holds(set, number: number) then return set
+		return self.joined(set, b: self.wordOf(number / wordNumbers, bits: wordBit(number)))
+	end 'plus'
+
+	function minus(mutates self, set Count, number Count) returns Count
+		if flat then return set and not wordBit(number)
+		if not self.holds(set, number: number) then return set
+		return self.without(set, number: number)
+	end 'minus'
+
+	// without is set, which holds number, with it out.
+	function without(mutates self, set Count, number Count) returns Count
+		steps = table.successor(steps)
+		let place = number / wordNumbers
+		if self.levelAt(set) == 0 then return self.wordOf(place, bits: table.itemAt(highs, at: set) and not wordBit(number))
+		let half = self.halfToward(set, place: place)
+		let low = table.itemAt(lows, at: set)
+		let other = table.itemAt(highs, at: set) if half == low else low
+		let rest = self.without(half, number: number)
+		return self.branchOf(rest, b: other)
+	end 'without'
+
+	function union(mutates self, a Count, b Count) returns Count
+		return a or b if flat else self.joined(a, b: b)
+	end 'union'
+
+	function joined(mutates self, a Count, b Count) returns Count
+		if a == b or b == emptySet then return a
+		if a == emptySet then return b
+		steps = table.successor(steps)
+		if self.levelAt(a) < self.levelAt(b) then return self.joined(b, b: a)
+		let level = self.levelAt(a)
+		let place = self.placeAt(b)
+		if self.parts(a, place: place) then return self.branchOf(a, b: b)
+		if level == 0 then return self.wordOf(place, bits: table.itemAt(highs, at: a) or table.itemAt(highs, at: b))
+		if level > self.levelAt(b) 'within'
+			let half = self.halfToward(a, place: place)
+			let low = table.itemAt(lows, at: a)
+			let other = table.itemAt(highs, at: a) if half == low else low
+			let whole = self.joined(half, b: b)
+			return a if whole == half else self.branchOf(whole, b: other)
+		end 'within'
+		let first = a if a < b else b
+		let second = b if a < b else a
+		let known = self.entryIn(self.slotFor(unionLevel, low: first, high: second))
+		if known != 0 then return table.itemAt(made, at: known)
+		let low = self.joined(table.itemAt(lows, at: a), b: table.itemAt(lows, at: b))
+		let high = self.joined(table.itemAt(highs, at: a), b: table.itemAt(highs, at: b))
+		let whole = self.branchOf(low, b: high)
+		_ = self.enter(self.slotFor(unionLevel, low: first, high: second), level: unionLevel, low: first, high: second, place: 0, value: whole)
+		return whole
+	end 'joined'
+
+	// wordOf is the set of the numbers whose bits the word at place has.
+	function wordOf(mutates self, place Count, bits Count) returns Count
+		if bits == 0 then return emptySet
+		let slot = self.slotFor(0, low: place, high: bits)
+		let known = self.entryIn(slot)
+		return known if known != 0 else self.enter(slot, level: 0, low: place, high: bits, place: place, value: maskCount(bits as RegMask))
+	end 'wordOf'
+
+	// ofWord is wordOf whether the sets are flat, which know the first word alone, or not.
+	function ofWord(mutates self, place Count, bits Count) returns Count
+		return bits if flat else self.wordOf(place, bits: bits)
+	end 'ofWord'
+
+	// branchOf is the union of two sets whose words lie apart, those of the one all below those of the other.
+	function branchOf(mutates self, a Count, b Count) returns Count
+		if a == emptySet then return b
+		if b == emptySet then return a
+		let low = a if self.placeAt(a) < self.placeAt(b) else b
+		let high = b if low == a else a
+		var level = maxOf(self.levelAt(a), b: self.levelAt(b))
+		while (self.placeAt(a) shr level) != (self.placeAt(b) shr level) 'apart'
+			level = table.successor(level)
+		end 'apart'
+		let slot = self.slotFor(level, low: low, high: high)
+		let known = self.entryIn(slot)
+		if known != 0 then return known
+		return self.enter(slot, level: level, low: low, high: high, place: self.placeAt(a), value: addCounts(table.itemAt(made, at: a), b: table.itemAt(made, at: b)))
+	end 'branchOf'
+
+	function levelAt(e Count) returns Count
+		return table.itemAt(levels, at: e)
+	end 'levelAt'
+
+	function placeAt(e Count) returns Count
+		return table.itemAt(places, at: e)
+	end 'placeAt'
+
+	// parts is whether the word at place lies outside what the entry e spans.
+	function parts(e Count, place Count) returns bool
+		let level = self.levelAt(e)
+		return (self.placeAt(e) shr level) != (place shr level)
+	end 'parts'
+
+	// halfToward is the half of the branch e on the side of the word at place.
+	function halfToward(e Count, place Count) returns Count
+		let side = place shr table.predecessor(self.levelAt(e))
+		return table.itemAt(lows, at: e) if (side and 1) == 0 else table.itemAt(highs, at: e)
+	end 'halfToward'
+
+	// entryIn is the entry in slot, or 0 where it is free.
+	function entryIn(slot Count) returns Count
+		return 0 if slots.isEmpty() else table.itemAt(slots, at: slot)
+	end 'entryIn'
+
+	// slotFor is the slot of the entry of this level and halves, or the free one it would take.
+	function slotFor(level Count, low Count, high Count) returns Count
+		if slots.isEmpty() then return 0
+		let mask = slots.count() - 1
+		var at = entryHash(level, low: low, high: high) and mask
+		while true 'probe'
+			let e = table.itemAt(slots, at: at)
+			if e == 0 or (table.itemAt(highs, at: e) == high and table.itemAt(lows, at: e) == low and self.levelAt(e) == level) then return at
+			at = table.successor(at) and mask
+		end 'probe'
+	end 'slotFor'
+
+	// enter adds an entry that the table does not hold, whose free slot is slot, and gives its number.
+	function enter(mutates self, slot Count, level Count, low Count, high Count, place Count, value Count) returns Count
+		let e = levels.count()
+		var at = slot
+		if slots.count() < addCounts(e, b: e) 'full'
+			self.grow()
+			at = self.slotFor(level, low: low, high: high)
+		end 'full'
+		table.setItemAt(slots, at: at, value: e)
+		levels.push(level)
+		lows.push(low)
+		highs.push(high)
+		places.push(place)
+		made.push(value)
+		return e
+	end 'enter'
+
+	function grow(mutates self)
+		table.resetCounts(slots, n: maxOf(firstSlots, b: addCounts(slots.count(), b: slots.count())))
+		for e in 1 upto levels.count() 'entries'
+			let slot = self.slotFor(self.levelAt(e), low: table.itemAt(lows, at: e), high: table.itemAt(highs, at: e))
+			table.setItemAt(slots, at: slot, value: e)
+		end 'entries'
+	end 'grow'
+
+	// list adds the numbers that a and b both hold to out, in ascending order.
+	function list(a Count, b Count, mutates out project.CountList)
+		if flat 'word'
+			pushBits(a and b, base: 0, out: out)
+		end 'word' else 'tree'
+			_ = self.listCommon(a, b: b, left: emptySet, out: out)
+		end 'tree'
+	end 'list'
+
+	// listNew is list for the numbers that old does not hold.
+	function listNew(mutates self, a Count, b Count, old Count, mutates out project.CountList)
+		if flat 'word'
+			pushBits(a and b and not old, base: 0, out: out)
+		end 'word' else 'tree'
+			steps = addCounts(steps, b: self.listCommon(a, b: b, left: old, out: out))
+		end 'tree'
+	end 'listNew'
+
+	// listCommon adds the numbers that a and b hold and left does not, and gives how many entries it passed.
+	function listCommon(a Count, b Count, left Count, mutates out project.CountList) returns Count
+		if a == emptySet or b == emptySet then return 0
+		if self.levelAt(a) < self.levelAt(b) then return self.listCommon(b, b: a, left: left, out: out)
+		if self.parts(a, place: self.placeAt(b)) then return 1
+		if self.levelAt(a) > self.levelAt(b) then return table.successor(self.listCommon(self.halfToward(a, place: self.placeAt(b)), b: b, left: left, out: out))
+		let old = self.spannedBy(b, set: left)
+		if old == a or old == b then return 1
+		if self.levelAt(a) == 0 'word'
+			let gone = table.itemAt(highs, at: old) if old != emptySet else 0 as Count
+			pushBits(table.itemAt(highs, at: a) and table.itemAt(highs, at: b) and not gone, base: try self.placeAt(a) * wordNumbers otherwise panic("backend: a number past a count"), out: out)
+			return 1
+		end 'word'
+		let low = self.listCommon(table.itemAt(lows, at: a), b: table.itemAt(lows, at: b), left: old, out: out)
+		let high = self.listCommon(table.itemAt(highs, at: a), b: table.itemAt(highs, at: b), left: old, out: out)
+		return table.successor(addCounts(low, b: high))
+	end 'listCommon'
+
+	// spannedBy is the part of set that lies in what the entry e spans.
+	function spannedBy(e Count, set Count) returns Count
+		var part = set
+		while part != emptySet and self.levelAt(part) > self.levelAt(e) 'down'
+			if self.parts(part, place: self.placeAt(e)) then return emptySet
+			part = self.halfToward(part, place: self.placeAt(e))
+		end 'down'
+		if part == emptySet or self.parts(e, place: self.placeAt(part)) then return emptySet
+		return part
+	end 'spannedBy'
+end 'SharedSets'
+
+// unionLevel is the level of an entry that is the union of two sets, past every branch's.
+let unionLevel = 64 as Count
+
+// pushBits adds base plus the place of each bit of word that is set to out.
+function pushBits(word Count, base Count, mutates out project.CountList)
+	var rest = word
+	while rest != 0 'bits'
+		// The bits below the lowest one that is set count its place.
+		let below = (rest - 1) and not rest
+		out.push(addCounts(base, b: maskCount(below as RegMask)))
+		rest = rest and (rest - 1)
+	end 'bits'
+end 'pushBits'
+
+// entryHash mixes the level and halves of an entry by odd factors, the high bits of the products into the low ones that a
+// table reads.
+function entryHash(level Count, low Count, high Count) returns Count
+	let mixed = (low as RegMask) * lowFactor + (high as RegMask) * highFactor + (level as RegMask)
+	return (mixed xor (mixed shr hashShift)) as Count
+end 'entryHash'
+
+let lowFactor = 0x9E3779B97F4A7C15 as RegMask
+
+let highFactor = 0xC2B2AE3D27D4EB4F as RegMask
+
+let hashShift = 32
+
+// wordBit is the bit that stands for number in its word.
+function wordBit(number Count) returns Count
+	return ((1 as RegMask) shl (number mod wordNumbers)) as Count
+end 'wordBit'
