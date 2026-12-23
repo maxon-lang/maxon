@@ -118,6 +118,10 @@ fail. Mixing two different aliases is `E3005`, except at a `return`, which conve
 declared integer type when the range analysis proves that it fits (below). A `var` and a constant name their alias:
 `var x = a + b` and `let Total = a + b` are errors until the value is cast, `as <Alias>`.
 
+Between integer constants of no alias, `a shl b` for a nonnegative `b` is the exact product of `a` and 2 raised to `b`.
+Like a constant product, it must fit between `i64.min` and `u64.max` (`E3005`). A count of 64 is valid for `0 shl 64`,
+while `1 shl 64` loses a bit. To discard high bits, use a bit pattern as the left operand.
+
 **The type of an operation.** `+`, `-`, `*`, `/`, `mod` and unary `-` take their type from where the result goes, and
 are computed in a 64-bit word that their operands decide:
 

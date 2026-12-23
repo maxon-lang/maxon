@@ -178,6 +178,9 @@ is the last result that `Word` holds: `1 shl 63` is past `i64.max` and fails wit
 the counts 64 and 100, where a wrapping or a masking fold would answer `i64.min` or `0`. **The fold and the
 shift at run time must give the same answer**: every failure below is the failure of the operation.
 
+The full unsigned range holds `1 shl 63`, as does a shift between two constants. The signed
+minimum is also an exact constant result. A zero left operand fits at every nonnegative count.
+
 The right shifts fill with the sign: `-8 shr 70` is the sign, `-1`, and `8 shr 70` is `0`. A count past
 the width never fails there.
 
@@ -187,6 +190,12 @@ negative count is a failure of its own (`negativeShift`) and not an overflow.
 typealias Word = int(i64.min to i64.max)
 
 typealias ShiftCount = int(0 to 200)
+
+typealias Quantity = int(0 to u64.max)
+
+function shiftUnsigned(v Quantity, n ShiftCount) returns Quantity throws ArithmeticError
+	return try v shl n
+end 'shiftUnsigned'
 
 function shiftLeft(v Word, n ShiftCount) returns Word throws ArithmeticError
 	return try v shl n
@@ -218,6 +227,16 @@ function main() returns ExitCode
 	if shiftRight(8, n: 70) != 0 'zeroFillingPastTheWidth'
 		return 7
 	end 'zeroFillingPastTheWidth'
+	let top = 1 shl 63
+	if top != 9223372036854775808 or (try shiftUnsigned(1, n: 63) otherwise 0) != top 'unsigned'
+		return 8
+	end 'unsigned'
+	if (-1) shl 63 != i64.min or (-1) shl 0 != -1 'signed'
+		return 9
+	end 'signed'
+	if 0 shl 64 != 0 or 0 shl u64.max != 0 'zero'
+		return 10
+	end 'zero'
 	return 0
 end 'main'
 ```

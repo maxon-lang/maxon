@@ -197,8 +197,12 @@ Integer `and`/`or` always evaluate both sides.
   range) it fails with `overflow` where the result is past the range of the left operand, so it needs a `try`
   (**E3057** without one): a shift is of its left operand's type, whatever takes the result. Over a
   [`bits(n)`](/docs/language/types/#bit-patterns--bitsn) pattern it drops the bits and never fails, and a count of `n` or more
-  gives 0. Two constants of no alias are folded in 64 bits, which drops them: `1 shl 64` is `0`. Write bit
-  work over a pattern.
+  gives 0.
+- **Between two integer constants of no alias**, `a shl b` computes the exact product of `a` and 2 to the
+  power `b`. As for multiplication, the result must fit between `i64.min` and `u64.max` (**E3005**).
+  Both `1 shl 63` and `0 shl 64` fit. Both `3 shl 63` and `1 shl 64` lose bits. To discard high bits,
+  use a pattern as the left operand. With `typealias Word = bits(64)`, write `(3 as Word) shl 63`.
+  For a negative constant, write its bits in unsigned form, as in `(0xfffffffffffffffe as Word) shl 63` for −2.
 - **`shr` never fails for a large count:** it leaves the sign, or 0. No count is reduced modulo 64.
 - **A negative count is an error.** A constant one is **E2054**; any other fails with `negativeShift`, which
   needs a `try`.

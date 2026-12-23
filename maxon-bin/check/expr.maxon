@@ -1,7 +1,5 @@
 // The expressions. A module-level constant is checked outside any function, where no call is made and no local is
 // declared, so the same expressions serve a constant, a field's default and the body of a function.
-// shiftLimit is the count from which a shift moves every bit out of a 64-bit word.
-let shiftLimit = 64 as Count
 
 function isLogicalOp(op String) returns bool
 	return op == "and" or op == "or" or op == "xor"
@@ -615,7 +613,12 @@ function foldOp(c Checker, off diag.U32, rightOff diag.U32, op String, a ast.I12
 	end 'or' else if op == "xor" 'xor'
 		r = ast.bitwise(ast.BitsOp.bitXor, a: a, b: b)
 	end 'xor' else if isShift(op) 'shift'
-		return foldShift(c, off: rightOff, op: op, a: a, b: b, errs: errs)
+		if b.isNeg() 'negative'
+			checkFail(c.modID, off: rightOff, code: diag.errShiftCountNegative, msg: diag.shiftCountNegative(b.toString()), errs: errs)
+			return Option.none
+		end 'negative'
+		if op == "shl" then return checkedFold(c, off: off, r: foldLeftShift(a, count: b), errs: errs, leftShift: true)
+		r = ast.shiftRight(a, n: b.lo)
 	end 'shift' else 'unknown'
 		checkFail(c.modID, off: off, code: diag.errUnsupported, msg: "cannot fold '{op}'", errs: errs)
 		return Option.none
@@ -623,24 +626,18 @@ function foldOp(c Checker, off diag.U32, rightOff diag.U32, op String, a ast.I12
 	return checkedFold(c, off: off, r: r, errs: errs)
 end 'foldOp'
 
-function foldShift(c Checker, off diag.U32, op String, a ast.I128, b ast.I128, mutates errs diag.ErrorList) returns Option with ast.I128
-	if b.isNeg() 'negative'
-		checkFail(c.modID, off: off, code: diag.errShiftCountNegative, msg: diag.shiftCountNegative(b.toString()), errs: errs)
-		return Option.none
-	end 'negative'
-	var count = shiftLimit
-	if b.lt(ast.I128.fromCount(shiftLimit)) then count = b.lo
-	if op == "shl" 'left'
-		if count >= shiftLimit then return checkedFold(c, off: off, r: ast.I128.zero(), errs: errs)
-		return checkedFold(c, off: off, r: ast.shiftLeft(a, n: count), errs: errs)
-	end 'left'
-	return checkedFold(c, off: off, r: ast.shiftRight(a, n: count), errs: errs)
-end 'foldShift'
+// Beyond maxExactShift only zero fits, and the power of two itself is too wide for mulWide.
+function foldLeftShift(a ast.I128, count ast.I128) returns ast.I128
+	if a.isZero() then return ast.I128.zero()
+	if count.lo > maxExactShift then return saturated()
+	return ast.mulWide(a, b: pow2(count))
+end 'foldLeftShift'
 
 // checkedFold is a folded value, refused where it is past the 64 bits that a word holds.
-function checkedFold(c Checker, off diag.U32, consumes r ast.I128, mutates errs diag.ErrorList) returns Option with ast.I128
+function checkedFold(c Checker, off diag.U32, consumes r ast.I128, mutates errs diag.ErrorList, leftShift bool = false) returns Option with ast.I128
 	if r.lt(ast.I128.i64Min()) or r.gt(ast.I128.u64Max()) 'past'
-		checkFail(c.modID, off: off, code: diag.errTypeMismatch, msg: "the constant expression overflows 64 bits", errs: errs)
+		let message = "the constant shift loses bits outside the 64-bit range. To drop bits, use a bits(n) pattern as the left operand" if leftShift else "the constant expression overflows 64 bits"
+		checkFail(c.modID, off: off, code: diag.errTypeMismatch, msg: message, errs: errs)
 		return Option.none
 	end 'past'
 	return Option.some(r)

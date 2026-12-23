@@ -1296,6 +1296,9 @@ error E3005: specs/char-literal-to-int/error.c3.maxon:62:2: Value -98 is outside
 error E3005: specs/char-literal-to-int/error.c3.maxon:63:15: the constant expression overflows 64 bits
 error E3005: specs/char-literal-to-int/error.c3.maxon:64:15: the constant expression overflows 64 bits
 error E3005: specs/char-literal-to-int/error.c3.maxon:65:15: the constant expression overflows 64 bits
+error E3005: specs/char-literal-to-int/error.c3.maxon:66:11: the constant shift loses bits outside the 64-bit range. To drop bits, use a bits(n) pattern as the left operand
+error E3005: specs/char-literal-to-int/error.c3.maxon:67:11: the constant shift loses bits outside the 64-bit range. To drop bits, use a bits(n) pattern as the left operand
+error E3005: specs/char-literal-to-int/error.c3.maxon:68:11: the constant shift loses bits outside the 64-bit range. To drop bits, use a bits(n) pattern as the left operand
 error E3005: specs/char-literal-to-int/error.c3.maxon:69:19: operator '-' is not defined for type 'Character'
 error E3103: specs/char-literal-to-int/error.c3.maxon:70:10: division by zero: the divisor of '/' is always 0
 ```
@@ -2415,8 +2418,30 @@ end 'main'
 error E3005: specs/char-literal-to-int/error.real7.maxon:36:2: Value 98 is outside the range of 'Ratio' (float(0 to 10))
 ```
 
+<!-- test: error.shiftfull-constants -->
+Each shift loses bits before the call or interpolation can use the result.
+```maxon
+typealias Full = int(0 to u64.max)
+
+function full(v Full)
+	print("{v}\n")
+end 'full'
+
+function main() returns ExitCode
+	full('a' shl 63)
+	print("{'a' shl 64}\n")
+	print("{'a' shl 1000}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3005: specs/char-literal-to-int/error.shiftfull-constants.maxon:9:11: the constant shift loses bits outside the 64-bit range. To drop bits, use a bits(n) pattern as the left operand
+error E3005: specs/char-literal-to-int/error.shiftfull-constants.maxon:10:14: the constant shift loses bits outside the 64-bit range. To drop bits, use a bits(n) pattern as the left operand
+error E3005: specs/char-literal-to-int/error.shiftfull-constants.maxon:11:14: the constant shift loses bits outside the 64-bit range. To drop bits, use a bits(n) pattern as the left operand
+```
+
 <!-- test: error.shiftfull -->
-A program of the review of constant fits, `review-char/k1/shiftfull.maxon`, is refused: the result of 'shl' may be above the maximum of Full, 18446744073709551615.
+Shifting 97 left by 57 fits in `Full`. Shifting it by 63 requires overflow handling.
 ```maxon
 typealias Index = int(0 to 3)
 
@@ -2454,18 +2479,17 @@ end 'full'
 
 function main() returns ExitCode
 	full('a' shl 57)
-	full('a' shl 63)
 	let a = 97 as Full
 	print("{a shl 57} {a shl 63}\n")
 	return 0
 end 'main'
 ```
 ```maxoncstderr
-error E3057: specs/char-literal-to-int/error.shiftfull.maxon:40:23: the result of 'shl' may be above the maximum of Full, 18446744073709551615; handle the failure with 'try', or check the operands first with an 'if' that rules it out
+error E3057: specs/char-literal-to-int/error.shiftfull.maxon:39:23: the result of 'shl' may be above the maximum of Full, 18446744073709551615; handle the failure with 'try', or check the operands first with an 'if' that rules it out
 ```
 
 <!-- test: error.shifts -->
-A program of the review of constant fits, `review-char/k1/shifts.maxon`, is refused: Value 9223372036854775808 is outside the range of 'Word' (int(-9223372036854775808 to 9223372036854775807)).
+Shifting 97 left by 57 fits in an unsigned word but exceeds `Word`. The larger left shifts exceed 64 bits.
 ```maxon
 typealias Index = int(0 to 3)
 
@@ -2514,8 +2538,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3005: specs/char-literal-to-int/error.shifts.maxon:37:2: Value 9223372036854775808 is outside the range of 'Word' (int(-9223372036854775808 to 9223372036854775807))
+error E3005: specs/char-literal-to-int/error.shifts.maxon:37:11: the constant shift loses bits outside the 64-bit range. To drop bits, use a bits(n) pattern as the left operand
 error E3005: specs/char-literal-to-int/error.shifts.maxon:38:2: Value 13979173243358019584 is outside the range of 'Word' (int(-9223372036854775808 to 9223372036854775807))
+error E3005: specs/char-literal-to-int/error.shifts.maxon:39:11: the constant shift loses bits outside the 64-bit range. To drop bits, use a bits(n) pattern as the left operand
+error E3005: specs/char-literal-to-int/error.shifts.maxon:41:11: the constant shift loses bits outside the 64-bit range. To drop bits, use a bits(n) pattern as the left operand
 ```
 
 <!-- test: sizeofneg -->
@@ -7551,7 +7577,7 @@ error E3057: specs/char-literal-to-int/error.s-shl.maxon:34:12: the result of 's
 ```
 
 <!-- test: error.shifts2 -->
-A program of the review of constant fits, `review-char/k3/shifts2.maxon`, is refused: 'f shl 57' cannot fail here, so this 'try' handles a failure that never happens.
+The compiler rejects a redundant `try` on a shift that fits in `Full`.
 ```maxon
 typealias Index = int(0 to 3)
 
@@ -7587,7 +7613,7 @@ function main() returns ExitCode
 	let n = 57 as Word
 	let a = 97 as Word
 	let f = 97 as Full
-	print("{try a shl n otherwise 0} {'a' shl 57} {1 shl 63} {'a' shl 64} {'a' shr 64} {'a' shl 1000}\n")
+	print("{try a shl n otherwise 0} {'a' shl 57} {1 shl 63} {'a' shr 64}\n")
 	print("{try f shl 57 otherwise 0} {try f shl 63 otherwise 0} {try a shl 57 otherwise 0}\n")
 	return 0
 end 'main'

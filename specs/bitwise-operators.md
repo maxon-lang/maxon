@@ -128,14 +128,16 @@ is then 64 bits wide: the count is not masked to the narrow type's shift width.
 
 ### Shift Count
 
-Maxon's shift semantics are **Go's**, and they are deliberately not the hardware's.
-
-**The count is not masked.** There is no upper limit on a shift count: a shift by `n` behaves as
-if the value were shifted one place `n` times. So a count of 64 or more shifts *every bit out*,
-and that is legal, not an error:
+**The count has no upper limit.** A shift by `n` behaves as if the value were shifted one place
+`n` times. A bit pattern drops the bits that leave it. For a quantity, the result of a left shift
+must fit the left operand's range. Between two constants of no alias, the exact product of the left
+operand and 2 raised to the count must fit `i64.min` through `u64.max` (**E3005**). Thus
+`0 shl 64` is 0, `1 shl 63` fits, and both `1 shl 64` and `3 shl 63` lose bits.
 
 ```maxon
-let a = 1
+typealias Word = bits(64)
+
+let a = 1 as Word
 
 let b = a shl 64 // 0 — every bit shifted out
 
@@ -169,14 +171,16 @@ let SHIFT = -1
 let c = a shl SHIFT // E2054 — a named constant is a constant
 ```
 
-A count of 64 or more is no negative count: it is legal, and shifts every bit out.
-
-A shift by a **runtime value** is legal and is not masked:
+A shift of a pattern by a **runtime value** follows the same rule:
 
 ```maxon
-let count = 64
+typealias Word = bits(64)
 
-let d = a shl count // 0 — the same answer the folded form gives
+typealias Distance = int(0 to 100)
+
+function shifted(count Distance) returns Word
+	return (1 as Word) shl count
+end 'shifted'
 ```
 
 ## Tests
@@ -400,17 +404,45 @@ end 'main'
 error E2054: specs/bitwise-operators/shl-count-negative-parenthesized.maxon:4:15: Shift count -1 is negative: a shift distance must be 0 or greater (a count of 64 or more is legal — it shifts every bit out)
 ```
 
-<!-- test: shl-count-64 -->
-⚠ NOT AN ERROR. 64 shifts every bit out, which is exactly what Go says it means — "there is no
-upper limit on the shift count". Rejecting it (which this compiler briefly did) OVER-rejects a
-correct program; MASKING it (which the hardware does) computes `a shl 0` and leaves `a` UNCHANGED,
-the least likely thing the author meant. It is 0.
+<!-- test: error.constant-left-shift-loses-bits -->
+The result can exceed the word even when the count is below 64. A named count and a count
+computed from constants follow the same rule as a literal.
 ```maxon
 function main() returns ExitCode
 	let a = 1
+	let count = 100
+	print("{3 shl 63}\n")
+	print("{1 shl 64}\n")
+	print("{-2 shl 63}\n")
+	print("{a shl count}\n")
+	print("{a shl 63 + 1}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3005: <fragment>:5:12: the constant shift loses bits outside the 64-bit range. To drop bits, use a bits(n) pattern as the left operand
+error E3005: <fragment>:6:12: the constant shift loses bits outside the 64-bit range. To drop bits, use a bits(n) pattern as the left operand
+error E3005: <fragment>:7:13: the constant shift loses bits outside the 64-bit range. To drop bits, use a bits(n) pattern as the left operand
+error E3005: <fragment>:8:12: the constant shift loses bits outside the 64-bit range. To drop bits, use a bits(n) pattern as the left operand
+error E3005: <fragment>:9:12: the constant shift loses bits outside the 64-bit range. To drop bits, use a bits(n) pattern as the left operand
+```
+
+<!-- test: shl-count-64 -->
+A count of 64 empties a pattern. Masking the count to six bits would leave the pattern unchanged.
+```maxon
+typealias Word = bits(64)
+
+function main() returns ExitCode
+	let a = 1 as Word
 	if a shl 64 != 0 'wrong'
 		return 1
 	end 'wrong'
+	if (3 as Word) shl 63 != 9223372036854775808 'oneBitLeft'
+		return 2
+	end 'oneBitLeft'
+	if (0xfffffffffffffffe as Word) shl 63 != 0 'lowBitClear'
+		return 3
+	end 'lowBitClear'
 	return 42
 end 'main'
 ```
@@ -419,11 +451,12 @@ end 'main'
 ```
 
 <!-- test: shl-count-100 -->
-The commit message's own example — `1 shl 100` — through both a named constant and a literal.
-Masked, it was `1 shl 36` = 68719476736.
+Both a named count and a literal empty the pattern. A masked count would give `1 shl 36`.
 ```maxon
+typealias Word = bits(64)
+
 function main() returns ExitCode
-	let a = 1
+	let a = 1 as Word
 	let SHIFT = 100
 	if a shl SHIFT != 0 'namedWrong'
 		return 1
@@ -461,8 +494,10 @@ end 'main'
 A count the compiler can fold is a count it can check, however it is spelled. All three of these
 are a count of 64, and none of them is a literal.
 ```maxon
+typealias Word = bits(64)
+
 function main() returns ExitCode
-	let a = 1
+	let a = 1 as Word
 	if a shl 63 + 1 != 0 'addWrong'
 		return 1
 	end 'addWrong'
@@ -480,13 +515,12 @@ end 'main'
 ```
 
 <!-- test: shift-by-variable-count -->
-⚠ THE GUARD AGAINST OVER-REJECTING, AND THE PROOF THE FOLD AND THE CODEGEN AGREE. A count that
-arrives as a VALUE is still legal — and it must give the SAME answer the folded form gives. The
-hardware masks the `cl` count to its low 6 bits, so an unguarded `7 shl 64` would be `7 shl 0` = 7.
-It is 0.
+A named count of 64 shifts all three set bits out of the pattern.
 ```maxon
+typealias Word = bits(64)
+
 function main() returns ExitCode
-	let a = 7
+	let a = 7 as Word
 	let count = 64
 	if a shl count != 0 'wrong'
 		return 1

@@ -38,6 +38,11 @@ release's version as its heading when the release is cut.
 
 #### Arithmetic and types
 
+- A left shift between two integer constants now gives `E3005` if the result loses bits beyond 64 bits.
+  This includes `3 shl 63` and `1 shl 64`. The count itself has no upper bound, so `0 shl 64` still gives 0.
+  Fix: to discard high bits, declare `typealias Word = bits(64)` and use a pattern on the left, as in
+  `(3 as Word) shl 63`. Write the bits of a negative number in unsigned form, such as `0xfffffffffffffffe` for −2.
+
 - A `var`, and a closure with no `returns`, bound to arithmetic take the nearest alias that the aliases of all its
   operands are or implement, where 0.7.0 took the first operand's. So over a `count` of a `Count` and an `index` of an
   `ElementIndex`, `var n = count mod 10 + index mod 10` is an `ElementIndex`. A use that needs the first operand's alias

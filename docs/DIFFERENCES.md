@@ -2279,7 +2279,8 @@
   is refused (`E3185`), with the type that replaces it.
 - **A shift past the width overflows.** `shl` of a value whose result is past the range of its type fails with `overflow`,
   as `+` does (see "Checked arithmetic" in SUBSET.md), so `7 shl n` with an `n` of 65 is a failure a `try` handles, where
-  maxon's gives 0; a shift of two constants, and of a `bits(n)` pattern, drops the bits and never fails. A shift is also done in its left operand's type: `b shl 10` of a
+  maxon's gives 0. Between two integer constants the exact result must fit between `i64.min` and `u64.max`
+  (`E3005`). A `bits(n)` pattern drops the high bits. A shift is also done in its left operand's type: `b shl 10` of a
   `Byte` 200 is past `Byte` and fails, where maxon's computes it in the 64-bit word and checks only the value's
   destination. A wider destination does not make one operation wider, so a program that means the wider shift widens the
   operand (`(b as Count) shl 10`).
