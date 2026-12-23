@@ -1393,6 +1393,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-23 20:48:56 | 820bf05a | Wait for inherited nonblocking streams and keep console transfers whole | 398233 | 7069 | 8165 | 8064 | 18519844 | 1623.1 | 1700.8 | eric-pc x64-windows | C2 +15.8% since 6bdddc27, Cached +37.0% since cf5def37, Peak MB +3.4% since 9fc50c13, Lint +13.3% since f6d02133 | 5536 | 93190 | 0.7 | 0.3 | 2.1 | 19394 | — | 200988536670 (index 100.068883, 9557b5d1) |
 | 2026-12-23 20:57:35 | 769225e0 | sortUnstable sorts the left side of every partition that holds a smaller element | 398512 | 7451 | 8469 | 8326 | 18539812 | 1627.9 | 1705.5 | eric-pc x64-windows | busy machine | 5628 | 93188 | 7.2 | 2.2 | 1.8 | 19951 | — | 201117168013 (index 100.101264, 820bf05a) |
 | 2026-12-23 21:00:46 | 42b3aa12 | gate land finds a conflict with main before the gate and between its steps | 398512 | 7016 | 8263 | 8139 | 18539812 | 1623.1 | 1700.1 | eric-pc x64-windows | C2 +16.9% since 6bdddc27, Cached +36.7% since cf5def37, Peak MB +3.4% since 9fc50c13, Lint +13.1% since f6d02133 | 5530 | 93188 | 4.9 | 2.7 | 0.8 | 19370 | — | 201158392070 (index 100.073457, 820bf05a) |
+| 2026-12-23 21:10:39 | 8f87acb6 | E5001 says to remove at least as many variables as a loop is registers over | 398154 | 7475 | 8476 | 8098 | 18526308 | 1615.8 | 1697.9 | eric-pc x64-windows | C2 +16.4% since 6bdddc27, Cached +37.4% since cf5def37, Peak MB +3.0% since 9fc50c13, Lint +16.6% since f6d02133 | 5553 | 93188 | 2.8 | 1.0 | 0.3 | 19960 | — | 200668468826 (index 99.897403, 42b3aa12) |
 
 ## Accepted rises
 
@@ -1945,6 +1946,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-23 20:48:56 | 820bf05a | eric-pc x64-windows | 6 | 89416802 | 11465.1 | 13328 | 1213.2 | 2.020 | 2.08 | 1.82 | — | 64448537 | 2.025 |
 | 2026-12-23 20:57:35 | 769225e0 | eric-pc x64-windows | 6 | 89420603 | 11465.2 | 13828 | 1210.5 | 2.020 | 2.18 | 1.84 | — | 64448607 | 2.025 |
 | 2026-12-23 21:00:46 | 42b3aa12 | eric-pc x64-windows | 6 | 89420603 | 11465.2 | 13406 | 1210.4 | 2.020 | 2.06 | 1.82 | — | 64448607 | 2.025 |
+| 2026-12-23 21:10:39 | 8f87acb6 | eric-pc x64-windows | 6 | 89417842 | 11463.4 | 13656 | 1208.7 | 2.020 | 2.13 | 1.84 | — | 64448607 | 2.025 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
