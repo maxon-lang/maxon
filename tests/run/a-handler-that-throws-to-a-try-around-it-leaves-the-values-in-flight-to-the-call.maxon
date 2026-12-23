@@ -1,0 +1,181 @@
+// A handler that throws to a try around it, in the same expression, leaves the statement running: what was computed for the
+// call or the literal before that try began is still taken, once. A handler that returns or jumps
+// instead leaves the statement, and what was in flight is dropped, once.
+//> thrown 2 thrown-one 0
+//> block
+//> block 2 block-one 0
+//> moved 2 moved-one 0
+//> deep 2 deep-one 3
+//> two 2 left-one 2 right-one
+//> record 2 record-one 0
+//> tuple 2 tuple-one 0
+//> union 2 union-one 0
+//> list 2 first-one 2 other-one
+//> loop 0
+//> loop 1
+//> after-loop 2 after-loop-one 0
+//> parallel
+//> parallel 2 parallel-one 0
+//> passed 2 passed-one 1
+//> returned 5
+//> jump 2 jump-0-one 1
+//> jump 2 jump-2-one 1
+//> jumped
+//> caller caught
+typealias Words = Array with String
+
+typealias Lists = Array with Words
+
+enum Boom implements Error
+	bang
+end 'Boom'
+
+type Pair
+	export var w as Words
+	export var n as Count
+
+	static function thrown() returns Self
+		return Self{w: words("record"), n: try add(try risky(true) otherwise throw Boom.bang) otherwise 0}
+	end 'thrown'
+end 'Pair'
+
+union Held
+	none
+	both(w Words, n Count)
+end 'Held'
+
+function words(tag String) returns Words
+	var w = Words.create(0)
+	w.push("{tag}-one")
+	w.push("{tag}-two")
+	return w
+end 'words'
+
+function show(tag String, w Words, n Count)
+	print("{tag} {w.count()} {try w.get(0) otherwise "none"} {n}\n")
+end 'show'
+
+function take(tag String, consumes w Words, n Count)
+	show(tag, w: w, n: n)
+end 'take'
+
+function takeTwo(consumes a Words, consumes b Words)
+	print("two {a.count()} {try a.get(0) otherwise "none"} {b.count()} {try b.get(0) otherwise "none"}\n")
+end 'takeTwo'
+
+function risky(fail bool) returns Count throws Boom
+	if fail then throw Boom.bang
+	return 1
+end 'risky'
+
+function riskyWords(fail bool) returns Words throws Boom
+	if fail then throw Boom.bang
+	return words("risky")
+end 'riskyWords'
+
+function add(n Count) returns Count throws Boom
+	if n == 7 then throw Boom.bang
+	return n
+end 'add'
+
+function pass(consumes w Words) returns Words throws Boom
+	if w.count() == 7 then throw Boom.bang
+	return w
+end 'pass'
+
+function join(consumes w Words, n Count) returns Count throws Boom
+	if w.count() == 7 then throw Boom.bang
+	return n
+end 'join'
+
+function calls()
+	take("thrown", w: words("thrown"), n: try add(try risky(true) otherwise throw Boom.bang) otherwise 0)
+	take("block", w: words("block"), n: try add(try risky(true) otherwise 'failed'
+		print("block\n")
+		throw Boom.bang
+	end 'failed') otherwise 0)
+	let moved = words("moved")
+	take("moved", w: moved, n: try add(try risky(true) otherwise throw Boom.bang) otherwise 0)
+	take("deep", w: words("deep"), n: try join(words("middle"), n: try join(words("inner"), n: try risky(true) otherwise throw Boom.bang) otherwise throw Boom.bang) otherwise 3)
+	takeTwo(words("left"), b: try pass(try riskyWords(true) otherwise throw Boom.bang) otherwise words("right"))
+end 'calls'
+
+function literals()
+	let p = Pair.thrown()
+	show("record", w: p.w, n: p.n)
+	let (w, n) = (words("tuple"), try add(try risky(true) otherwise throw Boom.bang) otherwise 0)
+	show("tuple", w: w, n: n)
+	let h = Held.both(words("union"), n: try add(try risky(true) otherwise throw Boom.bang) otherwise 0)
+	match h 'held'
+		none then print("none\n")
+		both(held, count) then show("union", w: held, n: count)
+	end 'held'
+	let lists = [words("first"), try pass(try riskyWords(true) otherwise throw Boom.bang) otherwise words("other")] as Lists
+	print("list")
+	for list in lists 'each'
+		print(" {list.count()} {try list.get(0) otherwise "none"}")
+	end 'each'
+	print("\n")
+end 'literals'
+
+function loopsInHandlers()
+	take("after-loop", w: words("after-loop"), n: try add(try risky(true) otherwise 'failed'
+		for i in 0 upto 5 'each'
+			let kept = words("each")
+			if i == 2 then break 'each'
+			if kept.count() == 2 then print("loop {i}\n")
+		end 'each'
+		throw Boom.bang
+	end 'failed') otherwise 0)
+	take("parallel", w: words("parallel"), n: try add(try risky(true) otherwise 'failed'
+		try 'loop'
+			parallel i in 0 upto 4 'each'
+				if i == 1 then throw Boom.bang
+			end 'each'
+		end 'loop' otherwise 'thrown'
+			print("parallel\n")
+		end 'thrown'
+		throw Boom.bang
+	end 'failed') otherwise 0)
+	take("passed", w: words("passed"), n: try add(try risky(false) otherwise throw Boom.bang) otherwise 0)
+end 'loopsInHandlers'
+
+function returned() returns Count
+	take("returned", w: words("returned"), n: try join(words("inner"), n: try risky(true) otherwise return 5) otherwise 0)
+	return 1
+end 'returned'
+
+function returnedWords() returns Words
+	take("returned", w: words("returned"), n: try add(try risky(true) otherwise 'failed'
+		let own = words("jumped")
+		return own
+	end 'failed') otherwise 0)
+	return words("unreached")
+end 'returnedWords'
+
+function jumped()
+	for i in 0 upto 5 'each'
+		if i < 3 'continues'
+			take("jump", w: words("jump-{i}"), n: try add(try risky(i == 1) otherwise continue 'each') otherwise 0)
+		end 'continues' else 'breaks'
+			take("jump", w: words("jump-{i}"), n: try add(try risky(true) otherwise break 'each') otherwise 0)
+		end 'breaks'
+	end 'each'
+	if returnedWords().count() == 2 then print("jumped\n")
+end 'jumped'
+
+function passedOn() throws Boom
+	take("passed on", w: words("passed-on"), n: try add(try risky(true) otherwise throw Boom.bang))
+end 'passedOn'
+
+function main() returns ExitCode
+	calls()
+	literals()
+	loopsInHandlers()
+	print("returned {returned()}\n")
+	jumped()
+	try passedOn() otherwise 'caught'
+		print("caller caught\n")
+	end 'caught'
+	return 0
+end 'main'
