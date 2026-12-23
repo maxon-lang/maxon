@@ -166,6 +166,10 @@ release's version as its heading when the release is cut.
   `take(entry, n: try count(), m: await read)`, where `read` is `async length(name)` and `name` is lent from `entry`.
   0.6.0 compiled it, and the coroutine read freed memory.
   Fix: `await` the coroutine before the statement that moves the value, or give it a `.clone()`.
+- A `parallel` loop that reads the collection whose elements it changes inside the payload of a generic service's message
+  is `E3962`, as the read is anywhere else in the loop's body. 0.7.0 compiled it where the payload takes its type from the
+  message, as `Box.Message.put(Sized.of(size(xs)))` does in `parallel x in xs` with a `Sized uses U` whose `of` names no `U`.
+  Fix: read what the message needs before the loop, `let n = size(xs)`.
 
 #### Processes and subprocesses
 

@@ -40,13 +40,18 @@ end 'writtenTypeOfCall'
 
 // callFixedArrayCreate types a call of create on a fixed array, which takes the form its type has: no length where the type
 // states one, and a length where it does not, each with an optional value: to fill every element with. A constant length
-// makes the type that states it. The bare name is the fixed array the context expects, where it expects one.
+// makes the type that states it. The bare name is the fixed array the context expects, where it expects one: a length written
+// all the same makes the type, which the place then takes or refuses, and a value tells the element where the context is only a
+// sibling that it joins (Checker.expectIsHint).
 function callFixedArrayCreate(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, named ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
 	var nt = named
-	if ast.typeEntry(ms.types, reads: p.types, t: named).typeArgs.count() == 0 and c.expect != ast.noType and ast.originOf(ms.types, reads: p.types, t: c.expect) == p.builtins.fixedArrayOrigin 'expected'
-		nt = c.expect
-	end 'expected'
 	let form = createForm(c, p: p, ms: ms, call: call)
+	let expected = statedExpect(c) if form.hasValue else c.expect
+	if ast.typeEntry(ms.types, reads: p.types, t: named).typeArgs.count() == 0 and expected != ast.noType and ast.originOf(ms.types, reads: p.types, t: expected) == p.builtins.fixedArrayOrigin 'expected'
+		nt = expected
+		if form.hasLength and ast.statesCount(ms.types, reads: p.types, t: nt) then nt = withElementsOf(c, p: p, ms: ms, node: call, orig: p.builtins.fixedArrayOrigin, like: nt, errs: errs)
+		if nt == ast.noType then return ast.noType
+	end 'expected'
 	let written = writtenTypeOfCall(c, p: p, ms: ms, call: call, nt: nt)
 	let stated = ast.statesCount(ms.types, reads: p.types, t: nt)
 	var target = methodNamed(p, ms: ms, t: nt, name: "create")

@@ -227,6 +227,7 @@ function checkTupleLit(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 	let elemsRef = ast.tupleExprElemsRef(ms.tree(), id: e)
 	let count = ms.tree().listLen(elemsRef)
 	let want = c.expect
+	let hinted = c.expectIsHint
 	var given = ast.TypeIDList.create(0)
 	if ast.isTupleType(ms.types, reads: p.types, t: want) and ast.typeEntry(ms.types, reads: p.types, t: want).typeArgs.count() == count 'stated'
 		given = ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: want).typeArgs)
@@ -240,7 +241,7 @@ function checkTupleLit(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 		let node = ms.tree().listAt(elemsRef, index: i) as ast.NodeID
 		var wanted = ast.noType
 		if given.count() == count then wanted = given.get(i)
-		let t = checkTupleElement(c, p: p, ms: ms, node: node, wanted: wanted, want: want, index: i, wide: wide, errs: errs)
+		let t = checkTupleElement(c, p: p, ms: ms, node: node, wanted: wanted, want: want, hinted: hinted, index: i, wide: wide, errs: errs)
 		if t == ast.noType 'failed'
 			c.literalWide = outer
 			return ast.noType
@@ -254,10 +255,13 @@ function checkTupleLit(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 	return ty
 end 'checkTupleLit'
 
-// checkTupleElement types one element of a tuple literal and gives the type it has in the tuple.
-function checkTupleElement(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, wanted ast.TypeID, want ast.TypeID, index Count, wide bool, mutates errs diag.ErrorList) returns ast.TypeID
-	let t = checkElementValue(c, p: p, ms: ms, node: node, wanted: wanted, noun: "tuple", errs: errs)
+// checkTupleElement types one element of a tuple literal and gives the type it has in the tuple. wanted is what the type want
+// that is expected of the tuple gives it: where that is the type of a tuple beside this one (hinted), an element that holds
+// messages has its own, which the join of the two judges.
+function checkTupleElement(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, wanted ast.TypeID, want ast.TypeID, hinted bool, index Count, wide bool, mutates errs diag.ErrorList) returns ast.TypeID
+	let t = checkElementValue(c, p: p, ms: ms, node: node, wanted: wanted, noun: "tuple", errs: errs, isHint: hinted)
 	if t == ast.noType then return ast.noType
+	if hinted and holdsMessages(p, ms: ms, t: wanted) and (joinOpen(p, ms: ms, a: t, b: wanted) != ast.noType or not assignable(p, ms: ms, src: t, dst: wanted, targetReads: c.reads)) then return t
 	if wanted != ast.noType 'stated'
 		if not coerce(c, p: p, ms: ms, node: node, at: exprOffset(c, p: p, ms: ms, node: node), src: t, target: wanted, wrong: storedMember(p, ms: ms, holder: want, name: "{index}"), errs: errs) 'badType'
 			return ast.noType

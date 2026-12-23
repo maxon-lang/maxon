@@ -1515,7 +1515,8 @@ end 'wrap'
   for a user-declared static called through a generic type's bare name), and where two bindings are the reason it names both. A static called through the bare name (`Box.probe()`) may leave
   a parameter of its type open where its signature never names it: the parameter is erased (`Builtins.erasedTy`), its
   bounds are not asked, and the one instance made at it is linked once as any instance is. A message of a generic service
-  made where nothing names its instance leaves a parameter open in the same way.
+  made where nothing names its instance leaves a parameter open in the same way, and takes the instance of a message it is
+  joined with (see "The message union"), as two arguments of one type parameter are.
   Code that runs at an erased argument may move, drop, clone, store and collect its values. Three things need the argument,
   each judged where the instance is found (`ir.requireGiven`), after the instance's arguments are bound: its **layout**
   (`sizeof(X)`, or the size of an array's element, where `X` or the element is the erased type itself; a type built over it
@@ -2416,7 +2417,8 @@ first value (`ir.lowerMapLiteralAs`), so each element is checked against
 `value` (and `key`) as that call's argument is, moved in under the same rules, and a later `upsert` of a key replaces its value. The
 element type is the one the context expects when it is an `Array with T` or the library's `Map with (K, V)` (an argument, a return, a field, an
 assignment, a typealias'd `let`), else the first element's, with a later integer joined to it as the branches of a conditional are
-(`E3005` for two types that do not join; for a negative number and one above `i64.max`, "no common integer type"). Bare numbers have
+(`E3005` for two types that do not join; for a negative number and one above `i64.max`, "no common integer type"), and a generic
+service's message that no instance types joined to one of an instance, at any depth (see "The message union"). Bare numbers have
 no alias, so a literal of them keeps the range it spans, `[1, 2, 3]` being `Array with int(1 to 3)`, which a `let` reads at any alias that holds it
 (`return try [10, 20, 30].get(0) otherwise 0` is an `ExitCode`); a literal inside another takes the whole word instead. A `var` cannot
 start from a collection of bare numbers, which could not take another later (`E2004`, as for `var x = 5`): `var xs = [5 as Count, 6]`. A
@@ -3949,9 +3951,14 @@ maxon's surface, on the records of the service table, behaviours and green threa
   instance its place expects, as a post expects its handle's, and its payload is typed as that instance declares it. Written
   after a typealias of an instance, `SmallBox.Message.put(x)`, a case whose payload mentions a type parameter is that
   instance's, inside the service as outside it: a value of another instance is `E3005`, and so is a place that expects
-  another one at a parameter the payload mentions (`check.messageInstance`). A place that holds an open message at a parameter the payload mentions expects no instance: in
-  an array or a branch the message of an instance decides, in any order, and a variable, a field or a collection that holds
-  open messages takes none, `E3005`. A case whose payload mentions none is of any
+  another one at a parameter the payload mentions (`check.messageInstance`). A place that holds an open message at a parameter the payload mentions expects no instance. The parts
+  of a literal (an array's elements, a map's keys and values), the branches of a conditional, the arms of a `match`, a
+  `try`'s result and its `otherwise` value, and the arguments one type parameter is inferred from are joined whatever their
+  order and depth, inside arrays, tuples, maps and the arguments of any generic: an instance that one part names types the
+  open parts of the others, their payloads included (`[[Box.Message.put(Tag.make())], [BoolBox.Message.tick]]` is of
+  `BoolBox`'s instance, in either order). Parts that name two instances are refused, naming both (`E3005`; `E2028` at a
+  conditional expression, `E3059` at a `try`). A variable already made open is not changed: a variable, a field or a
+  collection that holds open messages takes none of an instance, `E3005`. A case whose payload mentions none is of any
   instance, after a typealias as after the bare name. Written after the bare name where the place expects none, a case is,
   inside the service, of the union at its own parameters; anywhere else the payload values that have a type of their own fix
   it, and a parameter that none names stays open: it is erased (`Builtins.erasedTy`, "Limits"), after a typealias of an
