@@ -1,0 +1,126 @@
+// unsupported-targets: wasm32-wasi
+// A generic that hands a value whose type is a type parameter to the method of a bound, taken out of a union or in a recursion too,
+// is a message's to call where the type argument is no function type, and where it is one that the method keeps uncalled.
+//> 1 1 1 1 1 1
+
+export typealias Tag = int(0 to 1000000)
+
+export typealias Step = function(Tag) returns Tag
+
+export function plus(n Tag) returns Tag
+	return try n + 1 otherwise n
+end 'plus'
+
+export function down(n Tag) returns Tag
+	return n - 1 if n > 0 else 0
+end 'down'
+
+export function lent() returns Step
+	return plus
+end 'lent'
+
+export interface Takes uses G
+	function take(g G) returns Tag
+end 'Takes'
+
+export type Calls implements Takes with Step
+	var k as Tag
+
+	export static function make() returns Self
+		return Self{k: 1}
+	end 'make'
+
+	export function take(g Step) returns Tag
+		return g(self.k)
+	end 'take'
+end 'Calls'
+
+export type Keeps implements Takes with Step
+	var k as Tag
+
+	export static function make() returns Self
+		return Self{k: 1}
+	end 'make'
+
+	export function take(g Step) returns Tag
+		return self.k
+	end 'take'
+end 'Keeps'
+
+export type Reads implements Takes with Tag
+	var k as Tag
+
+	export static function make() returns Self
+		return Self{k: 1}
+	end 'make'
+
+	export function take(g Tag) returns Tag
+		return g
+	end 'take'
+end 'Reads'
+
+export function hands(x T, f G) uses T, G returns Tag where T implements Takes with G
+	return x.take(f)
+end 'hands'
+
+export function opens(x T, consumes o Option with G) uses T, G returns Tag where T implements Takes with G, G implements Droppable
+	match consumes o 'o'
+		some(f) then return hands(x, f: f)
+		none then return 0
+	end 'o'
+end 'opens'
+
+export function even(x T, y U, f G, n Tag) uses T, U, G returns Tag where T implements Takes with G, U implements Takes with G
+	return odd(y, y: x, f: f, n: n)
+end 'even'
+
+export function odd(x T, y U, f G, n Tag) uses T, U, G returns Tag where T implements Takes with G, U implements Takes with G
+	if n > 1 then return even(x, y: y, f: f, n: down(n))
+	return x.take(f)
+end 'odd'
+
+service Asker
+	var got as Tag
+	var step as Step
+
+	static function create() returns Self
+		return Self{got: 0, step: plus}
+	end 'create'
+
+	export function direct(mutates self) returns Tag
+		self.got = hands(Keeps.make(), f: self.step)
+		return self.got
+	end 'direct'
+
+	export function opened(mutates self) returns Tag
+		self.got = opens(Keeps.make(), o: Option.some(lent()))
+		return self.got
+	end 'opened'
+
+	export function swapped(mutates self) returns Tag
+		self.got = even(Keeps.make(), y: Keeps.make(), f: self.step, n: 3)
+		return self.got
+	end 'swapped'
+
+	export function plain(mutates self) returns Tag
+		self.got = hands(Reads.make(), f: self.got)
+		return self.got
+	end 'plain'
+
+	export function plainOpened(mutates self) returns Tag
+		self.got = opens(Reads.make(), o: Option.some(self.got))
+		return self.got
+	end 'plainOpened'
+
+	export function plainSwapped(mutates self) returns Tag
+		self.got = even(Reads.make(), y: Reads.make(), f: self.got, n: 3)
+		return self.got
+	end 'plainSwapped'
+end 'Asker'
+
+function main() returns ExitCode
+	let asker = spawn Asker.create()
+	print("{try await asker.direct() otherwise 0} {try await asker.opened() otherwise 0} {try await asker.swapped() otherwise 0} {try await asker.plain() otherwise 0} {try await asker.plainOpened() otherwise 0} {try await asker.plainSwapped() otherwise 0}\n")
+	asker.shutdown()
+	return 0
+end 'main'

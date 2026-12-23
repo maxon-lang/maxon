@@ -33,8 +33,9 @@
 // caller's own code, a named function one the caller calls, a parameter of the caller one it calls in turn, and any other
 // function value an unknown. What a function does with such a parameter is found at its own type parameters (ParamUse): one that it
 // hands to the method of a type parameter's bound is judged at each instance by that method, published as
-// ast.CallFacts.paramGivens, and so is an unknown handed so (ast.BoundRole.given). A function judged on its own, as a holder or a
-// requirement's method is, takes a parameter it calls for an unknown.
+// ast.CallFacts.paramGivens, and so is an unknown handed so (ast.BoundRole.given), and a value whose type is a type parameter, which
+// is a function value where the type argument is a function type. A function judged on its own, as a holder or a requirement's method
+// is, takes a parameter it calls for an unknown.
 
 // WaitFact is what the check of a function found: whether it waits itself, whether it waits on another party (a reply
 // it keeps, or the start of a service whose factory throws), the functions it calls, and the sends it makes of kinds that
@@ -502,11 +503,11 @@ function storedKey(mutates memo InstanceMemo, code ast.StoredCode, args ast.Type
 	return memo.ids.keyOf(ast.modIndex(code.module), node: code.node as Count, args: args)
 end 'storedKey'
 
-// PassedValue is a function value that a call passes to its callee and that is not written where it is passed: where it
-// stands, the callee, the argument, and whether the argument is a parameter of the function that makes the call, with its
-// place among the parameters, or a value whose origin the check cannot see (a field, a variable, a call's result). A closure
-// written as the argument is no such value, since its body is checked as the caller's own code, nor is a function named
-// there, which the caller is taken to call.
+// PassedValue is a function value, or one that may be at an instance (mayBeFunction), that a call passes to its callee and that is
+// not written where it is passed: where it stands, the callee, the argument, and whether the argument is a parameter of the function
+// that makes the call, with its place among the parameters, or a value whose origin the check cannot see (a field, a variable, a
+// call's result). A closure written as the argument is no such value, since its body is checked as the caller's own code, nor is a
+// function named there, which the caller is taken to call.
 export type PassedValue
 	export var at as PassedAt
 	export var callee as ast.FuncID
@@ -722,16 +723,21 @@ function notePassedValues(mutates c Checker, p ast.Project, ms ast.ModuleState, 
 	end 'operands'
 end 'notePassedValues'
 
-// passesFunction is whether value, passed as an argument, is a function value that notePassedValue judges: a closure is none,
-// since its body is checked as the code that passes it. It is asked before a PassedAt is made, which every argument of every
-// call would otherwise allocate.
+// passesFunction is whether value, passed as an argument, is one that notePassedValue judges: it is a function value, or may be one
+// at an instance (mayBeFunction). A closure is none, since its body is checked as the code that passes it. It is asked before a
+// PassedAt is made, which every argument of every call would otherwise allocate.
 function passesFunction(c Checker, p ast.Project, ms ast.ModuleState, value ast.NodeID) returns bool
-	let t = c.typing.types.at(value as Count)
-	if t == ast.noType or ms.tree().kindOf(value) == ast.NodeKind.closureExpr then return false
-	return ast.typeKind(ms.types, reads: p.types, t: ast.contentType(ms.types, reads: p.types, t: t)) == ast.TypeKind.funcTy
+	return ms.tree().kindOf(value) != ast.NodeKind.closureExpr and mayBeFunction(p, ms: ms, t: c.typing.types.at(value as Count))
 end 'passesFunction'
 
-// notePassedValue notes value, a function value passed to callee where at says (passesFunction), judged where it is written:
+// mayBeFunction is whether a value of the type t is a function value, or may be one at an instance, where t is a type parameter: no
+// code calls such a value in the generic's own terms, but a method that meets a bound may, at a type argument that is a function type.
+function mayBeFunction(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns bool
+	let held = ast.contentType(ms.types, reads: p.types, t: t)
+	return typeHasKind(p, ms: ms, t: held, kind: ast.TypeKind.funcTy) or typeHasKind(p, ms: ms, t: held, kind: ast.TypeKind.typeParam)
+end 'mayBeFunction'
+
+// notePassedValue notes value, passed to callee where at says (passesFunction), judged where it is written:
 // a function named there is one the code that passes it calls, and any other is kept for the verify, which knows by then
 // which parameters of the callee a call of it calls. A parameter's default is judged so once, where it is checked, into its
 // own facts as stored code: every call that leaves the argument out runs that stored code (ast.storedCodeAt), by those facts
@@ -781,7 +787,8 @@ function ownParamIndex(c Checker, p ast.Project, ms ast.ModuleState, value ast.N
 end 'ownParamIndex'
 
 // ParamUse is what code does with a function value it holds, at its own type parameters: calls it, by its body or by passing it to a call
-// that calls it, or else hands it to the methods that given names (ast.BoundRole.given), which each instance judges.
+// that calls it, or else hands it to the methods that given names (ast.BoundRole.given), which each instance judges. A value whose
+// type is a type parameter is only ever handed on so.
 type ParamUse
 	var called as bool
 	var given as ast.BoundCallList
@@ -800,6 +807,7 @@ type ParamUse
 		return use
 	end 'hands'
 
+	// joins adds what other does, whose methods are each given once, as this one's are.
 	function joins(mutates self, other ParamUse)
 		if self.called then return
 		if other.called 'called'
@@ -807,28 +815,44 @@ type ParamUse
 			self.given.truncate(0)
 			return
 		end 'called'
+		let own = self.given.count()
 		for bound in other.given 'given'
-			if not holdsBoundCall(self.given, bound: bound) then self.given.push(bound.clone())
+			if not holdsAmongFirst(own, bounds: self.given, bound: bound) then self.given.push(bound.clone())
 		end 'given'
 	end 'joins'
 
 	function isNone() returns bool
 		return not called and given.count() == 0
 	end 'isNone'
+
+	// isAsLarge is whether later, found of the same parameter from no less than this was, adds nothing to it.
+	function isAsLarge(later ParamUse) returns bool
+		return called == later.called and given.count() == later.given.count()
+	end 'isAsLarge'
 end 'ParamUse'
 
 typealias ParamUseList = Array with ParamUse
 
 // ParamUses are the uses found of the parameters of functions, each at the type arguments it was asked at or, with none, at the
-// function's own type parameters, and onPath the parameters being judged so, each inside the one before.
+// function's own type parameters, and onPath the parameters being judged so, each inside the one before. The parameters of a
+// recursion are judged in rounds, each from what the round before found of them, until one finds nothing more: what a round that was
+// repeated found is known to none after it.
 export type ParamUses
 	var ids as InstanceIds
 	var places as KeyPlaces
 	var found as ParamUseList
+	// rounds are the round that found each.
+	var rounds as table.Places
 	var onPath as BoolIntMap
+	var judging as bool
+	var round as Count
+	var repeated as BoolIntMap
+	// reenters is whether the round took a parameter for what was found of it so far, and grew whether it found more of any.
+	var reenters as bool
+	var grew as bool
 
 	static function new() returns ParamUses
-		return ParamUses{ids: InstanceIds.new(), places: KeyPlaces.new(), found: ParamUseList.create(0), onPath: BoolIntMap.new()}
+		return ParamUses{ids: InstanceIds.new(), places: KeyPlaces.new(), found: ParamUseList.create(0), rounds: table.Places.create(0), onPath: BoolIntMap.new(), judging: false, round: 0 as Count, repeated: BoolIntMap.new(), reenters: false, grew: false}
 	end 'new'
 
 	function keyOf(mutates self, f ast.FuncID, args ast.TypeIDList, place Count) returns Count
@@ -837,14 +861,51 @@ export type ParamUses
 
 	function known(key Count) returns Option with ParamUse
 		var slot as Count
-		if not places.find(key, slot: slot) then return Option.none
+		if not places.find(key, slot: slot) or repeated.has(table.itemAt(rounds, at: places.valueAt(slot))) then return Option.none
 		return Option.some(table.itemAt(found, at: places.valueAt(slot)).clone())
 	end 'known'
 
+	// foundSoFar is what the rounds found of the parameter key, which is being judged.
+	function foundSoFar(mutates self, key Count) returns ParamUse
+		self.reenters = true
+		var slot as Count
+		if not self.places.find(key, slot: slot) then return ParamUse.none()
+		return table.itemAt(self.found, at: self.places.valueAt(slot)).clone()
+	end 'foundSoFar'
+
 	function keep(mutates self, key Count, use ParamUse)
-		self.places.insert(key, value: self.found.count())
-		self.found.push(use.clone())
+		var slot as Count
+		if not self.places.find(key, slot: slot) 'first'
+			if not use.isNone() then self.grew = true
+			self.places.insert(key, value: self.found.count())
+			self.found.push(use.clone())
+			self.rounds.push(self.round)
+			return
+		end 'first'
+		let place = self.places.valueAt(slot)
+		if not table.itemAt(self.found, at: place).isAsLarge(use) then self.grew = true
+		table.setItemAt(self.found, at: place, value: use.clone())
+		table.setItemAt(self.rounds, at: place, value: self.round)
 	end 'keep'
+
+	function begin(mutates self)
+		self.judging = true
+		self.reenters = false
+		self.grew = false
+	end 'begin'
+
+	// repeats is whether the round that ends found more than it began from of a parameter that it took for what was found so far, so
+	// that another begins. The judging ends with the last.
+	function repeats(mutates self) returns bool
+		if not self.reenters or not self.grew 'last'
+			self.judging = false
+			return false
+		end 'last'
+		self.repeated.insert(self.round, value: true)
+		self.round = table.successor(self.round)
+		self.begin()
+		return true
+	end 'repeats'
 end 'ParamUses'
 
 // paramUse is what a call of f at the type arguments args does with the function value it is given as the parameter at place, in the
@@ -892,8 +953,10 @@ function handedUse(c Checker, p ast.Project, mutates ms ast.ModuleState, t ast.T
 end 'handedUse'
 
 // ownParamUse is paramUse of the function fid, which is no instance, at its own type parameters: what its module published, for one
-// of another module. A parameter reached again while it is judged, a recursion that passes it on, is taken to be called. One that
-// reaches such a parameter is in that recursion itself, so what is found of each is what it does wherever the judging began.
+// of another module. A function-valued parameter reached again while it is judged, a recursion that passes it on, is taken to be
+// called. One that reaches such a parameter is in that recursion itself, so what is found of each is what it does wherever the judging
+// began. One whose type is a type parameter, which every type argument gives a value of, is judged for what the recursion hands it to
+// instead (ParamUses.repeats): the methods of the bounds of the function's type parameters, which are finitely many.
 function ownParamUse(c Checker, p ast.Project, mutates ms ast.ModuleState, f ast.FuncID, place Count, mutates walk WaitWalk) returns ParamUse
 	let module = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).module
 	if module == diag.stdlibID then return ParamUse.none()
@@ -905,16 +968,31 @@ function ownParamUse(c Checker, p ast.Project, mutates ms ast.ModuleState, f ast
 	let key = walk.paramUses.keyOf(f, args: ast.TypeIDList.create(0), place: place)
 	let known = walk.paramUses.known(key)
 	if known.isSome() then return known.unwrap()
-	if walk.paramUses.onPath.has(key) then return ParamUse.call()
+	if walk.paramUses.onPath.has(key) 'again'
+		let held = ast.contentType(ms.types, reads: p.types, t: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).paramTypeAt(place))
+		if typeHasKind(p, ms: ms, t: held, kind: ast.TypeKind.funcTy) then return ParamUse.call()
+		return walk.paramUses.foundSoFar(key)
+	end 'again'
+	if walk.paramUses.judging then return roundUse(c, p: p, ms: ms, f: f, place: place, key: key, walk: walk)
+	walk.paramUses.begin()
+	var use = roundUse(c, p: p, ms: ms, f: f, place: place, key: key, walk: walk)
+	while walk.paramUses.repeats() 'rounds'
+		use = roundUse(c, p: p, ms: ms, f: f, place: place, key: key, walk: walk)
+	end 'rounds'
+	return use
+end 'ownParamUse'
+
+// roundUse is what one round of the judging finds of the parameter at place of f, a function of the module, whose key is key.
+function roundUse(c Checker, p ast.Project, mutates ms ast.ModuleState, f ast.FuncID, place Count, key Count, mutates walk WaitWalk) returns ParamUse
 	walk.paramUses.onPath.insert(key, value: true)
 	var use = ParamUse.none()
-	for passed in c.waits.valueAt(slot).passes 'each'
+	for passed in c.waits.expect(f as Count, what: "the facts of a function judged for its parameters").passes 'each'
 		if passed.isParam and passed.param == place and not use.called then use.joins(passedUse(c, p: p, ms: ms, passed: passed, walk: walk))
 	end 'each'
 	_ = walk.paramUses.onPath.remove(key)
 	walk.paramUses.keep(key, use: use)
 	return use
-end 'ownParamUse'
+end 'roundUse'
 
 function publishedUse(facts ast.CallFacts, f ast.FuncID, place Count) returns ParamUse
 	var slot as Count

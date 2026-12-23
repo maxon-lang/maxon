@@ -1247,7 +1247,8 @@ release's version as its heading when the release is cut.
 - A function value passed to a call through a bound of a type parameter (`x.apply(stall)` in a generic whose `T` implements
   `Applier`) is judged as one passed to any call: a function named there is one the caller calls, and a value of a field, a
   variable or a parameter is given to the type argument's method, which may call it. A message, a finish or a `spawn` factory
-  that passes, that way, a function that awaits a reply, or a field's function value to a method that calls it, is E3221, and
+  that passes, that way, a function that awaits a reply, or a field's function value to a method that calls it, is E3221, also where
+  the function that passes it on has it as a value of a type parameter, and
   the handler of a posted kind that passes a function that sends a kind that names no policy is E3957 at the send. 0.6.0 never
   judged the values a call through a bound passes, so it compiled these, and the message held its service while it waited.
   Fix: take the wait or the send out of the function passed, or call it outside the message; pass a closure that does the

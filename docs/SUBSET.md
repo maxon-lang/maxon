@@ -4172,9 +4172,13 @@ maxon's surface, on the records of the service table, behaviours and green threa
   any other origin (a field, a variable, a call's result) is one the check cannot see, which may wait on another party. So
   `sort`, `sortBy`, `map` and `filter` with a closure are a message's to call, and `sortBy(self.order)` is `E3221`. A
   call through a bound of a type parameter passes its arguments as any call does: which of them it calls is the type
-  argument's method's to say, judged at each instance, whichever modules the program is split into. So a function publishes the
+  argument's method's to say, judged at each instance, whichever modules the program is split into. A value whose type is a type
+  parameter `G` is judged so too: at an instance whose `G` is a function type it is a function value, which the method it is
+  handed to may call, and at any other it is none. So a function publishes the
   parameters that it hands to such a method (`ast.CallFacts.paramGivens`), and, among its calls through bounds, the methods that it
-  hands a function value the check cannot see (`ast.BoundRole.given`). A recursion that passes a parameter on is taken to call it. A
+  hands a value whose origin the check cannot see (`ast.BoundRole.given`), as one that a generic takes out of a union, a field or a
+  list is, whatever its caller put there. A recursion that passes a function-valued parameter on is taken to call it, at every
+  instance; one that passes on a value of the type `G` calls it only where a method it hands it to does. A
   function judged on its own, as a message is, that calls a function value it is given, or hands it to a method of a type parameter,
   calls what the check cannot see.
   **A call of a generic is judged at the type arguments it gives**, each instance apart: a call through a bound of a type
