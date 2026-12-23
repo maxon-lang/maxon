@@ -6522,7 +6522,11 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   of the values read again after it, or on one arm of a choice, the other arm reading plainly the values made ahead of the
   choice, in either order of the arms. Those values are fewer than the registers, so the shape is written once for each
   architecture, and it compiles only where an argument passed on the stack waits for its call in memory, judged by the paths
-  from a point and not by the order of the layout. A shape of `twoLoops` is functions of two hot loops one
+  from a point and not by the order of the layout. A shape of `unrolledInner`, on one in ten of those others, is one or two
+  functions of a loop with code of its own before or after an inner loop of two or three trips with a branch in it. The inner
+  loop is over the registers as written and not once unrolled, and the code around it over them with its leaf copied and not
+  as written, so the shape compiles only where a point of a block that holds code of both loops counts for the loop in
+  which the program wrote its instruction. A shape of `twoLoops` is functions of two hot loops one
   after the other, of integers or of floats, and the same two inside a third loop. Neither calls anything, each names about as
   many variables as the registers of the target's architecture let a loop name by itself, so that the shape is written once
   for each architecture, both name more than that together, and the second reads one that the first assigned. Each of the two

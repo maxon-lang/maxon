@@ -16,6 +16,9 @@
 // other are wanted in registers at the choice, so they are fewer than the registers, and the loops are written once for each
 // architecture too.
 //
+// The loops of `unrolledLoops` have an inner loop of constant trips, which the unroller copies, and each of their two loops
+// is over the registers in one form of the function alone.
+//
 // `crowdCall` calls itself on a branch that no value takes, so it stays a call where the leaves are copied.
 //
 // The integers stay far below 2^24, which the fold keeps. The floats start as whole numbers from 0 and below
@@ -30,6 +33,7 @@ export enum PressureFamily
 	divided
 	twoLoops
 	stackedArguments
+	unrolledInner
 end 'PressureFamily'
 
 // WidthTier is a tier of how many variables a class has: about the registers x64 has, past them, or past arm64's.
@@ -165,6 +169,26 @@ let readAgainChance = 40 as Count
 let stackedLoopsLeast = 1 as Count
 
 let stackedLoopsExtra = 3 as Count
+
+// The values of an inner loop of constant trips are past the registers by this many and more, and those of the code of the
+// loop around it by none and more.
+let innerPastLeast = 2 as Count
+
+let innerPastExtra = 3 as Count
+
+let outerPastExtra = 4 as Count
+
+// The inner loop's trips are few enough that the unroller copies it in full.
+let innerTripsLeast = 2 as Count
+
+let innerTripsExtra = 2 as Count
+
+// xoredStep keeps the constants of the values that xored makes apart.
+let xoredStep = 37 as Count
+
+let unrolledLoopsLeast = 1 as Count
+
+let unrolledLoopsExtra = 2 as Count
 
 // The registers of each class that a loop may hold values in.
 let x64GeneralRegisters = 14 as Count
@@ -426,7 +450,8 @@ type Pressure
 			rotation or
 			divided or
 			twoLoops or
-			stackedArguments gives false
+			stackedArguments or
+			unrolledInner gives false
 		end 'family'
 	end 'floatTurn'
 
@@ -942,11 +967,7 @@ type Pressure
 		var declared = StringList.create(0)
 		if ints.count > 0 'ints'
 			declared.append(leafLines())
-			declared.push("{kwFunction} crowdCall(a Count) {kwReturns} Count")
-			declared.push("{tabs(1)}{kwIf} a > {foldMask} {kwThen} {kwReturn} crowdCall(a / 2)")
-			declared.push("{tabs(1)}{kwReturn} a {kwXor} 9")
-			declared.push("{kwEnd} 'crowdCall'")
-			declared.push("")
+			declared.append(stayingLines())
 			declared.push("{kwFunction} crowdFold({self.parameters("Count")}) {kwReturns} Count")
 			declared.push("{tabs(1)}{kwVar} t = (q0 {kwXor} q1) {kwAnd} {lowWord}")
 			declared.push("{tabs(1)}{kwWhile} t > 100 'm'")
@@ -1300,6 +1321,80 @@ type Pressure
 		indent = 1
 	end 'directive'
 
+	// xored declares count values, each of `of` and a constant of its own, and gives their names joined into one value, the
+	// last first.
+	function xored(mutates self, prefix String, of String, count Count) returns String
+		let base = self.rng.pick(initialBound)
+		var joined = "{prefix}0"
+		for i in 0 upto count 'each'
+			let apart = try base + i * xoredStep otherwise panic("fuzz: a constant past memory")
+			self.line("{kwLet} {prefix}{i} = {of} {kwXor} {apart}")
+			if i > 0 then joined = "{prefix}{i} {kwXor} {joined}"
+		end 'each'
+		return joined
+	end 'xored'
+
+	// outerCode is code of a loop's own: values past the registers, which a call of a leaf keeps in memory and its copy does
+	// not.
+	function outerCode(mutates self, count Count)
+		let joined = self.xored("t", of: "v", count: count)
+		self.line("v = (crowdLeaf(v, b: t0) {kwXor} {joined}) {kwAnd} {lowWord}")
+	end 'outerCode'
+
+	// unrolledLoop writes a function of a loop with code of its own before or after an inner loop of a few constant trips with
+	// a branch in it. The inner loop is over the registers as written and not once copied for each trip, its values then
+	// constants; the code of the outer loop is over them with its leaf copied and not as written. Each loop so fits in one
+	// form, and copied, the inner loop's code shares a block with the outer loop's.
+	function unrolledLoop(mutates self, name String, registers Count)
+		let innerPast = self.rng.atLeast(innerPastLeast, extra: innerPastExtra)
+		let inner = try registers + innerPast otherwise panic("fuzz: a loop of values past memory")
+		let outerPast = self.rng.pick(outerPastExtra)
+		let outer = try registers + outerPast otherwise panic("fuzz: a loop of values past memory")
+		let trips = self.rng.atLeast(innerTripsLeast, extra: innerTripsExtra)
+		let before = self.rng.chance(evenChance)
+		self.line("{kwFunction} {name}(s Count)")
+		indent = table.successor(indent)
+		self.line("{kwVar} v = s")
+		self.line("{kwVar} w = s {kwXor} {lowWord}")
+		let around = self.open("{kwFor} o {kwIn} 0 {kwUpto} s", letter: "l")
+		if before then self.outerCode(outer)
+		let within = self.open("{kwFor} j {kwIn} 0 {kwUpto} {trips}", letter: "l")
+		let joined = self.xored("c", of: "j", count: inner)
+		self.line("{kwLet} q = {joined}")
+		let branch = self.open("{kwIf} w > v", letter: "g")
+		self.line("w = crowdCall(w)")
+		self.close(branch)
+		self.line("v = v {kwXor} q")
+		self.close(within)
+		if not before then self.outerCode(outer)
+		self.close(around)
+		self.line(printed("v"))
+		self.line(printed("w"))
+		indent = table.predecessor(indent)
+		self.line("{kwEnd} '{name}'")
+		out.push("")
+	end 'unrolledLoop'
+
+	// unrolledLoops writes what such loops call and their functions, and gives the names of the functions.
+	function unrolledLoops(mutates self) returns StringList
+		var names = StringList.create(0)
+		out.append(leafLines())
+		out.append(stayingLines())
+		indent = 0
+		for _ in 0 upto self.rng.atLeast(unrolledLoopsLeast, extra: unrolledLoopsExtra) 'each'
+			let name = "crowdUnrolled{self.number()}"
+			self.directive("#if arch(arm64)")
+			self.unrolledLoop(name, registers: arm64GeneralRegisters)
+			self.directive("#else")
+			self.unrolledLoop(name, registers: x64GeneralRegisters)
+			self.directive("#endif")
+			out.push("")
+			names.push(name.clone())
+		end 'each'
+		indent = 1
+		return names
+	end 'unrolledLoops'
+
 	// pairs writes the functions of the loops, for each architecture as wide as its registers let them be, and gives their names.
 	function pairs(mutates self) returns StringList
 		var names = StringList.create(0)
@@ -1326,6 +1421,7 @@ type Pressure
 		let names = match family 'family'
 			twoLoops gives self.pairs()
 			stackedArguments gives self.stackedLoops()
+			unrolledInner gives self.unrolledLoops()
 			general or
 			floats or
 			mixed or
@@ -1353,7 +1449,8 @@ function intVariables(mutates rng Rand, family PressureFamily) returns Count
 		general gives drawWidth(rng, tiers: WidthTier.allCases)
 		floats or
 		twoLoops or
-		stackedArguments gives 0
+		stackedArguments or
+		unrolledInner gives 0
 		mixed or
 		divided gives drawWidth(rng, tiers: [WidthTier.edge, WidthTier.wide])
 		rotation gives rng.atLeast(wideVariables, extra: widestVariables + widestExtra - wideVariables)
@@ -1368,9 +1465,15 @@ function floatVariables(mutates rng Rand, family PressureFamily) returns Count
 		rotation or
 		divided or
 		twoLoops or
-		stackedArguments gives 0
+		stackedArguments or
+		unrolledInner gives 0
 	end 'family'
 end 'floatVariables'
+
+// stayingLines are the declarations of `crowdCall`.
+function stayingLines() returns StringList
+	return ["{kwFunction} crowdCall(a Count) {kwReturns} Count", "{tabs(1)}{kwIf} a > {foldMask} {kwThen} {kwReturn} crowdCall(a / 2)", "{tabs(1)}{kwReturn} a {kwXor} 9", "{kwEnd} 'crowdCall'", ""]
+end 'stayingLines'
 
 // ringSlice is count of the items from the place from on, taken round to the first past the last, or all of them where
 // there are fewer.
