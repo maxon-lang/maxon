@@ -1,0 +1,138 @@
+// An arm must balance its explicit ends before the target selects any lines. Indent and Dedent
+// also surround directives and are absent from an empty body, so neither measures this depth.
+type BranchBlocks
+	var opened as Offsets
+
+	static function new() returns BranchBlocks
+		return BranchBlocks{opened: Offsets.create(0)}
+	end 'new'
+
+	function depth() returns Count
+		return opened.count()
+	end 'depth'
+
+	function opener() returns Count
+		return try opened.get(table.predecessor(opened.count())) otherwise panic("no block open")
+	end 'opener'
+
+	function read(mutates self, src Source, toks Tokens, at Count, floor Count) returns bool
+		if at >= toks.count() then return true
+		let first = toks.get(at).kind
+		var start = at
+		var signature = false
+		var closing = first == TokenKind.kw_end
+		if opened.count() > 0 'inside'
+			let parent = (try toks.get(self.opener()) otherwise panic("missing block opener")).kind
+			signature = parent == TokenKind.kw_interface
+			if (parent == TokenKind.kw_enum or parent == TokenKind.kw_union) and startsCase(toks, at: at) 'caseName'
+				// Even end and match can name cases. A raw value can still hold an expression.
+				self.expressions(toks, at: at + 1, closing: false, parameters: true)
+				return true
+			end 'caseName' else if parent == TokenKind.kw_match and not endsMatch(toks, at: at) 'pattern'
+				start = armAction(toks, at: at)
+				closing = false
+			end 'pattern'
+		end 'inside'
+		if closing 'end'
+			if opened.count() <= floor then return false
+			let opening = opened.pop()
+			let block = (try toks.get(opening) otherwise panic("missing block opener")).kind
+			start = at + 1
+			if start < toks.count() and (toks.get(start).kind == TokenKind.label or toks.get(start).kind == TokenKind.testName) then start = start + 1
+			if start < toks.count() and toks.get(start).kind == TokenKind.kw_else and (block == TokenKind.kw_if or block == TokenKind.kw_else) 'else'
+				opened.push(start)
+			end 'else' else if block == TokenKind.kw_function and startsUnrun(src, toks: toks, at: start) 'unrun'
+				opened.push(start)
+			end 'unrun'
+		end 'end' else if start == at 'declaration'
+			let keyword = keywordAfterModifiers(toks, at: at)
+			if keyword >= toks.count() then return true
+			let kind = toks.get(keyword).kind
+			let name = keyword + 1
+			if kind == TokenKind.kw_function and name < toks.count() and (toks.get(name).kind == TokenKind.name or isWord(toks.get(name).kind)) 'method'
+				if not signature then opened.push(keyword)
+				self.expressions(toks, at: name + 1, closing: false, parameters: true)
+				return true
+			end 'method'
+			if name < toks.count() and startsTypeBody(kind, target: toks.get(name).kind) 'type'
+				opened.push(keyword)
+				return true
+			end 'type'
+			if startsTest(src, toks: toks, at: at) 'test'
+				opened.push(at)
+				return true
+			end 'test'
+		end 'declaration'
+		if start < toks.count() and not closing 'statement'
+			let kind = toks.get(start).kind
+			let blockIf = kind == TokenKind.kw_if and (startsIfTry(toks, at: start) or not lineHolds(toks, at: start, kind: TokenKind.kw_then))
+			if kind == TokenKind.kw_while or kind == TokenKind.kw_for or kind == TokenKind.kw_parallel or blockIf or (kind == TokenKind.kw_try and startsTryBlock(toks, at: start)) 'block'
+				opened.push(start)
+			end 'block'
+		end 'statement'
+		self.expressions(toks, at: start, closing: closing, parameters: false)
+		return true
+	end 'read'
+
+	// A parameter or payload field may be named match. Only a default or a raw value starts an expression.
+	function expressions(mutates self, toks Tokens, at Count, closing bool, parameters bool)
+		var i = at
+		var handler = closing
+		var closureDepth = 0 as Count
+		var depth = 0 as Count
+		var value = not parameters
+		while i < toks.count() and toks.get(i).kind != TokenKind.newline 'line'
+			let kind = toks.get(i).kind
+			let next = i + 1
+			if next >= toks.count() then return
+			let following = toks.get(next).kind
+			if parameters or closureDepth > 0 'list'
+				if opensBracket(kind) 'open'
+					depth = table.successor(depth)
+				end 'open' else if closesBracket(kind) and depth > 0 'close'
+					depth = depth - 1
+				end 'close' else if parameters and kind == TokenKind.assign 'default'
+					value = true
+				end 'default' else if parameters and kind == TokenKind.comma and depth == 1 'next'
+					value = false
+				end 'next'
+			end 'list'
+			if closureDepth > 0 'parameter'
+				if depth < closureDepth then closureDepth = 0
+			end 'parameter' else if value and kind == TokenKind.kw_function and following == TokenKind.lParen and not afterDot(toks, at: i) 'closure'
+				closureDepth = table.successor(depth)
+			end 'closure' else if value and kind == TokenKind.kw_match and matchIsHeader(toks, at: i, beforeColon: following == TokenKind.colon) 'match'
+				opened.push(i)
+			end 'match' else if value and kind == TokenKind.kw_try 'try'
+				handler = true
+			end 'try' else if handler and kind == TokenKind.label and following == TokenKind.newline and labelsHandler(toks, at: i, statement: closing) 'handler'
+				opened.push(i)
+			end 'handler'
+			i = next
+		end 'line'
+	end 'expressions'
+end 'BranchBlocks'
+
+function startsTypeBody(kind TokenKind, target TokenKind) returns bool
+	if target != TokenKind.name then return kind == TokenKind.kw_extension and (target == TokenKind.kw_int or target == TokenKind.kw_export)
+	return kind == TokenKind.kw_type or kind == TokenKind.kw_service or kind == TokenKind.kw_interface or kind == TokenKind.kw_extension or kind == TokenKind.kw_union or kind == TokenKind.kw_enum
+end 'startsTypeBody'
+
+function endsMatch(toks Tokens, at Count) returns bool
+	let next = table.successor(at)
+	return at < toks.count() and toks.get(at).kind == TokenKind.kw_end and next < toks.count() and (toks.get(next).kind == TokenKind.label or toks.get(next).kind == TokenKind.newline)
+end 'endsMatch'
+
+// A pattern can name any keyword. Only the action after then can start a statement.
+function armAction(toks Tokens, at Count) returns Count
+	var i = table.successor(at)
+	while i < toks.count() and toks.get(i).kind != TokenKind.newline 'pattern'
+		let kind = toks.get(i).kind
+		if not afterDot(toks, at: i) 'action'
+			if kind == TokenKind.kw_then then return i + 1
+			if kind == TokenKind.kw_gives or kind == TokenKind.kw_panic or kind == TokenKind.kw_throws then return i
+		end 'action'
+		i = i + 1
+	end 'pattern'
+	return i
+end 'armAction'

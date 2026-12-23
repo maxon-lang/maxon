@@ -5143,7 +5143,8 @@ moving lines cannot make the layout: a directive inside a block that its branch 
 `#endif` those the line the `#if` stands for would have (one between top-level declarations, one before a function of a
 type). The formatter lays out every branch, as it only moves whitespace: a branch that the target leaves out has to parse
 too for `fmt`, and `fmt --check` over a program says the same on every target. A branch holds whole declarations, members or
-statements, never part of one.
+statements. Every block opened inside a branch must end in that same branch. A branch cannot close a block
+opened outside it. Both checks apply even when the target leaves the branch out (`E2010`).
 
 A `test 'prose name'` declaration (`end 'prose name'` repeats the name) is a function that no program calls, in a file of
 tests, whose name ends in `.maxtest`; anywhere else it is `E2058`, and an empty name is `E2059`. `test` is a word of the

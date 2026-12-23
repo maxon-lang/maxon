@@ -1,10 +1,10 @@
 // parsedOneFile is the parse of text as a module of one file, which recovers from syntax errors where recovers says so.
-function parsedOneFile(text String, recovers bool) returns ParseResult
+function parsedOneFile(text String, recovers bool, target ast.Target = ast.Target.windowsX64()) returns ParseResult
 	var paths = ast.StringList.create(0)
 	paths.push("m.maxon")
 	var texts = ast.StringList.create(0)
 	texts.push(text.clone())
-	return parseModuleFiles(0 as diag.ModuleID, path: "m", filePaths: paths, fileTexts: texts, conditions: BuildConditions.make(ast.Target.windowsX64(), debugStream: false, bootstrap: false), order: ast.SourceOrder.forward, libraryTier: false, recovers: recovers, minted: ast.StringList.create(0))
+	return parseModuleFiles(0 as diag.ModuleID, path: "m", filePaths: paths, fileTexts: texts, conditions: BuildConditions.make(target, debugStream: false, bootstrap: false), order: ast.SourceOrder.forward, libraryTier: false, recovers: recovers, minted: ast.StringList.create(0))
 end 'parsedOneFile'
 
 // recoveredModule parses text as a module whose parse recovers from syntax errors, and is what it kept, which its errors refused
@@ -110,8 +110,8 @@ test 'a module read in reverse order takes its files and the declarations of eac
 end 'a module read in reverse order takes its files and the declarations of each file in reverse, each with its members after it in order'
 
 // parsedClean is the parse of text, a module of one file that parses clean.
-function parsedClean(text String) returns ast.ParsedModule
-	return match consumes parsedOneFile(text, recovers: false) 'parsed'
+function parsedClean(text String, target ast.Target = ast.Target.windowsX64()) returns ast.ParsedModule
+	return match consumes parsedOneFile(text, recovers: false, target: target) 'parsed'
 		ok(m) gives m
 		err(_, e) panic("the text was refused: {(try e.get(0) otherwise panic("e: index out of range")).format()}")
 		recovered(_, e) panic("a parse that does not recover recovered: {(try e.get(0) otherwise panic("e: index out of range")).format()}")
@@ -349,6 +349,46 @@ test 'an error in a comment or in a line alone keeps what the module declares'
 	table.assertEqStr(declNames(mixed), expected: "before middle after m.maxon ", label: "an independent error keeps its own report")
 end 'an error in a comment or in a line alone keeps what the module declares'
 
+function expectSplitBlock(label String, text String, at String, message String)
+	for target in [ast.Target.windowsX64(), ast.Target.linuxX64()] 'targets'
+		let errors = match consumes parsedOneFile(text, recovers: false, target: target) 'parsed'
+			ok(_) gives panic("{label}: the text parsed on {target.name()}")
+			err(_, e) gives e
+			recovered(_, _) gives panic("{label}: a parse that does not recover recovered")
+		end 'parsed'
+		if errors.count() != 1 then panic("{label}: got {errors.count()} errors on {target.name()}")
+		let error = errors.get(0)
+		table.assertEqStr(error.format(), expected: "error E2010: m.maxon:{at}: {message}", label: "{label} on {target.name()}")
+	end 'targets'
+	expectRefusal(label, input: text, expectedMessage: message)
+end 'expectSplitBlock'
+
+test 'directive branches cannot split blocks on any target'
+	expectSplitBlock("function", text: "#if os(windows)\n\tfunction main() returns ExitCode\n#endif\n\treturn 0\nend 'main'\n", at: "2:2", message: "Expected an 'end' in the #if branch that opens this block but got 'function'")
+	expectSplitBlock("type", text: "#if os(windows)\n\ttype Point\n#elseif os(linux)\n#endif\n\tvar x as Count\nend 'Point'\n", at: "2:2", message: "Expected an 'end' in the #if branch that opens this block but got 'type'")
+	expectSplitBlock("match expression", text: "function f() returns Count\n\t#if os(windows)\n\t\treturn match true 'm'\n\t#endif\n\t\ttrue gives 1\n\t\tdefault gives 2\n\tend 'm'\nend 'f'\n", at: "3:10", message: "Expected an 'end' in the #if branch that opens this block but got 'match'")
+	expectSplitBlock("loop", text: "function f()\n\t#if os(wasi)\n\t#elseif os(linux)\n\t\twhile true 'loop'\n\t#else\n\t#endif\n\t\tbreak\n\tend 'loop'\nend 'f'\n", at: "4:3", message: "Expected an 'end' in the #elseif branch that opens this block but got 'while'")
+	expectSplitBlock("outer end", text: "function f()\n\t#if os(windows)\n\t\treturn\n\t#else\n\t\tend 'f'\n\t#endif\n", at: "5:3", message: "Expected a block opened in this #else branch but got 'end'")
+	expectSplitBlock("nested branch", text: "#if os(windows)\n\tfunction f()\n\t\t#if arch(x64)\n\t\t\tend 'f'\n\t\t#endif\n#endif\n", at: "4:4", message: "Expected a block opened in this #if branch but got 'end'")
+end 'directive branches cannot split blocks on any target'
+
+test 'directive branches distinguish keyword names from block headers'
+	let text = "function extension()\nend 'extension'\n\nfunction f()\n\t#if os(windows)\n\t\textension()\n\t\tlet fn = function(pair (Count, Count), match Count) gives 1\n\t\tif try x.then() 'ok'\n\t\t\treturn\n\t\tend 'ok'\n\t#endif\nend 'f'\n"
+	for target in [ast.Target.windowsX64(), ast.Target.linuxX64()] 'targets'
+		table.assertEqStr(declNames(parsedClean(text, target: target)), expected: "extension f m.maxon ", label: target.name())
+	end 'targets'
+	_ = formatText(text, label: "keyword names")
+end 'directive branches distinguish keyword names from block headers'
+
+test 'directive branches hold whole declarations, members and statements'
+	let declarations = "#if os(windows)\n\tinterface Sized\n\t\t#if arch(x64)\n\t\t\tfunction width() returns Count\n\t\t#endif\n\tend 'Sized'\n#else\n\ttypealias Measure = function() returns Count\n#endif\n"
+	let statements = "function f() returns Count\n\t#if os(windows)\n\t\tif true then return 1\n\t#else\n\t\treturn match true 'm'\n\t\t\ttrue gives 1\n\t\t\tdefault gives 2\n\t\tend 'm'\n\t#endif\n\treturn 0\nend 'f'\n"
+	let text = "{declarations}\n{statements}"
+	table.assertEqStr(declNames(parsedClean(text)), expected: "Sized f m.maxon ", label: "windows")
+	table.assertEqStr(declNames(parsedClean(text, target: ast.Target.linuxX64())), expected: "Measure f m.maxon ", label: "linux")
+	_ = formatText(text, label: "whole branches")
+end 'directive branches hold whole declarations, members and statements'
+
 // expectLost parses text, which the lexer or a directive refuses, and holds whether it lost names, with the codes of its errors.
 function expectLost(label String, text String, lost bool, codes String)
 	match consumes parsedOneFile(text, recovers: true) 'parsed'
@@ -373,6 +413,8 @@ let beforeFunction = "function before()\n\treturn\nend 'before'\n"
 test 'an error that takes the rest of a file, or a declaration before its name, loses names'
 	expectLost("an unterminated block comment", text: "{beforeFunction}\n/* a\n{afterFunction}", lost: true, codes: " E1007")
 	expectLost("an #if with no #endif", text: "{beforeFunction}\n#if os(windows)\n\tfunction w()\n\t\treturn\n\tend 'w'\n", lost: true, codes: " E2063")
+	expectLost("a split function", text: "{beforeFunction}\n#if os(windows)\n\tfunction w()\n#endif\n\treturn\nend 'w'\n", lost: true, codes: " E2010")
+	expectLost("a split function with no #endif", text: "{beforeFunction}\n#if os(windows)\n\tfunction w()\n#else\n\tfunction other()\n", lost: true, codes: " E2063")
 	expectLost("an #if with no #endif and code back at the margin", text: "{beforeFunction}\n#if os(windows)\n\tlet a = 1\n{afterFunction}", lost: true, codes: " E2063")
 	expectLost("a body that an unterminated #if ends early", text: "{beforeFunction}\nfunction w()\n\t#if not os(plan9)\nend 'w'\n", lost: true, codes: " E2063")
 	expectLost("an #endif with no #if", text: "{beforeFunction}\n#endif\n{afterFunction}", lost: true, codes: " E2063")

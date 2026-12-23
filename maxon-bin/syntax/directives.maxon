@@ -109,10 +109,13 @@ type DirectiveFrame
 	var parentLive as bool
 	var opened as Cut
 	var depth as Count
+	var arm as Count
+	var floor as Count
 	var unclosed as bool
 
-	static function make(live bool, taken bool, parentLive bool, consumes opened Cut, depth Count) returns DirectiveFrame
-		return DirectiveFrame{live: live, taken: taken, parentLive: parentLive, opened: opened, depth: depth, unclosed: false}
+	static function make(live bool, taken bool, parentLive bool, consumes opened Cut, depth Count, floor Count) returns DirectiveFrame
+		let arm = opened.at
+		return DirectiveFrame{live: live, taken: taken, parentLive: parentLive, opened: opened, depth: depth, arm: arm, floor: floor, unclosed: false}
 	end 'make'
 end 'DirectiveFrame'
 
@@ -169,6 +172,8 @@ type DirectiveWalker
 	var leftOut as ast.Extents
 	var conditionalOtherwise as ast.TargetSet
 	var frames as DirectiveFrames
+	// A branch can open a block without indenting its body. Its explicit ends must balance even where the formatter repairs indentation.
+	var branchBlocks as BranchBlocks
 	// A Dedent is passed on exactly when its Indent was, so the tokens passed on are balanced whatever is taken out.
 	var indents as PassedIndents
 	var pos as Count
@@ -185,7 +190,7 @@ type DirectiveWalker
 	var fileFirst as Count
 
 	static function make(src Source, consumes raw Tokens, conditions BuildConditions, formatting bool, recovers bool) returns DirectiveWalker
-		return DirectiveWalker{src: src.clone(), raw: raw, out: Tokens.create(0), lines: ast.StringList.create(0), inactive: ast.NameUses.create(0), leftOut: ast.Extents.create(0), conditionalOtherwise: ast.TargetSet.none(), frames: DirectiveFrames.create(0), indents: PassedIndents.create(0), pos: 0 as Count, file: 0 as Count, conditions: conditions.clone(), formatting: formatting, errors: diag.ErrorList.create(0), recovers: recovers, cut: Cut.make(0 as Count, kept: 0 as Count), lostNames: false, fileFirst: 0 as Count}
+		return DirectiveWalker{src: src.clone(), raw: raw, out: Tokens.create(0), lines: ast.StringList.create(0), inactive: ast.NameUses.create(0), leftOut: ast.Extents.create(0), conditionalOtherwise: ast.TargetSet.none(), frames: DirectiveFrames.create(0), branchBlocks: BranchBlocks.new(), indents: PassedIndents.create(0), pos: 0 as Count, file: 0 as Count, conditions: conditions.clone(), formatting: formatting, errors: diag.ErrorList.create(0), recovers: recovers, cut: Cut.make(0 as Count, kept: 0 as Count), lostNames: false, fileFirst: 0 as Count}
 	end 'make'
 
 	function kindAt(at Count) returns TokenKind
@@ -279,14 +284,36 @@ type DirectiveWalker
 		let depth = (try frames.get(innermost) otherwise panic("frames: index out of range")).depth
 		let here = self.blockDepth()
 		if here > depth or (formatting and here == depth) then return
-		if (try frames.get(innermost) otherwise panic("frames: index out of range")).unclosed then return
-		if self.closedAfter(at) 'closed'
+		if self.branchClosed(at) 'closed'
 			throw self.refuse(diag.errExpectedToken, message: diag.expectedToken("an indented line, one tab deeper than the directive", got: self.describeAt(at)), at: at)
 		end 'closed'
+	end 'requireBranchLine'
+
+	function branchClosed(mutates self, at Count) returns bool
+		if frames.count() == 0 then panic("no open #if")
+		if frames.get(frames.count() - 1).unclosed then return false
+		if self.closedAfter(at) then return true
 		var frame = frames.pop()
 		frame.unclosed = true
 		frames.push(frame)
-	end 'requireBranchLine'
+		return false
+	end 'branchClosed'
+
+	function readBlockToken(mutates self, at Count) throws SyntaxError
+		var floor = 0 as Count
+		if frames.count() > 0 then floor = frames.get(frames.count() - 1).floor
+		if branchBlocks.read(src, toks: raw, at: at, floor: floor) or frames.count() == 0 then return
+		try self.splitBlock(at, opens: false)
+	end 'readBlockToken'
+
+	function splitBlock(mutates self, at Count, opens bool) throws SyntaxError
+		if not self.branchClosed(pos) then return
+		let frame = try frames.get(table.predecessor(frames.count())) otherwise panic("no open #if")
+		let arm = self.textOf(frame.arm)
+		let expected = "an 'end' in the {arm} branch that opens this block" if opens else "a block opened in this {arm} branch"
+		cut = frame.opened.clone()
+		throw self.refuse(diag.errExpectedToken, message: diag.expectedToken(expected, got: self.describeAt(at)), at: at)
+	end 'splitBlock'
 
 	// closedAfter is whether an `#endif` of the file, at or after the token at at, closes the `#if` open there.
 	function closedAfter(at Count) returns bool
@@ -414,6 +441,7 @@ type DirectiveWalker
 
 	// endFile passes the fileEnd at pos, after which the tokens of the next file start.
 	function endFile(mutates self)
+		branchBlocks = BranchBlocks.new()
 		file = table.successor(file)
 		fileFirst = out.count()
 		pos = table.successor(pos)
@@ -433,6 +461,9 @@ type DirectiveWalker
 		end 'shallower' else 'token'
 			let here = pos
 			try self.requireBranchLine(here)
+			if kind != TokenKind.newline and kind != TokenKind.fileEnd and kind != TokenKind.eof and self.atLineStart(here) 'code'
+				try self.readBlockToken(here)
+			end 'code'
 			if self.live() 'live'
 				self.keep(here)
 			end 'live' else 'inactive'
@@ -492,7 +523,7 @@ type DirectiveWalker
 		let parentLive = self.live()
 		pos = table.successor(pos)
 		let holds = try self.armCondition(parentLive)
-		frames.push(DirectiveFrame.make(holds, taken: holds, parentLive: parentLive, opened: cut.clone(), depth: self.blockDepth()))
+		frames.push(DirectiveFrame.make(holds, taken: holds, parentLive: parentLive, opened: cut.clone(), depth: self.blockDepth(), floor: branchBlocks.depth()))
 		try self.endLine(at, opens: true)
 	end 'open'
 
@@ -527,13 +558,18 @@ type DirectiveWalker
 		end 'inLine'
 		// A directive deeper than its `#if` stands inside the branch's indentation, which has not ended, or in a block that the branch
 		// opens, whose rest it would cut off.
-		if self.blockDepth() > (try frames.get(table.predecessor(frames.count())) otherwise panic("frames: index out of range")).depth 'deeper'
+		let innermost = table.predecessor(frames.count())
+		if self.blockDepth() > (try frames.get(innermost) otherwise panic("frames: index out of range")).depth 'deeper'
 			throw self.refuse(diag.errExpectedToken, message: diag.expectedToken("the end of the indented lines", got: text), at: at)
 		end 'deeper'
+		if branchBlocks.depth() > (try frames.get(innermost) otherwise panic("frames: index out of range")).floor 'openBlock'
+			try self.splitBlock(branchBlocks.opener(), opens: true)
+		end 'openBlock'
 		pos = table.successor(pos)
-		var frame = frames.pop()
+		var frame = try frames.pop() otherwise panic("no open #if")
 		let closes = kind == TokenKind.hashEndif
 		if not closes 'alternate'
+			frame.arm = at
 			frame.live = frame.parentLive and not frame.taken
 			if takesCondition(kind) then frame.live = try self.armCondition(frame.live)
 			frame.taken = frame.taken or frame.live

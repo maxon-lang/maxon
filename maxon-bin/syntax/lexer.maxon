@@ -197,22 +197,28 @@ function afterDot(toks Tokens, at Count) returns bool
 	return at > 0 and (try toks.get(table.predecessor(at)) otherwise panic("tokens: index out of range")).kind == TokenKind.dot
 end 'afterDot'
 
+function matchIsHeader(toks Tokens, at Count, beforeColon bool) returns bool
+	return not beforeColon and not afterDot(toks, at: at)
+end 'matchIsHeader'
+
 // followsHandlerBinding is whether the tokens before the one at `at` are `otherwise (name)`, the binding after which a label
 // names the block of a handler. The parser and the lexer decide it alike.
-function followsHandlerBinding(toks Tokens, at Count) returns bool
+function followsHandlerBinding(toks Tokens, at Count, statement bool = false) returns bool
 	if at < 4 then return false
 	let closing = at - 1
 	let name = closing - 1
 	let opening = name - 1
-	return (try toks.get(opening - 1) otherwise panic("toks: index out of range")).kind == TokenKind.kw_otherwise and (try toks.get(opening) otherwise panic("toks: index out of range")).kind == TokenKind.lParen and (try toks.get(name) otherwise panic("toks: index out of range")).kind == TokenKind.name and (try toks.get(closing) otherwise panic("toks: index out of range")).kind == TokenKind.rParen
+	let binding = (try toks.get(name) otherwise panic("toks: index out of range")).kind
+	if binding != TokenKind.name and not (statement and (binding == TokenKind.kw_from or binding == TokenKind.kw_to)) then return false
+	return (try toks.get(opening - 1) otherwise panic("toks: index out of range")).kind == TokenKind.kw_otherwise and (try toks.get(opening) otherwise panic("toks: index out of range")).kind == TokenKind.lParen and (try toks.get(closing) otherwise panic("toks: index out of range")).kind == TokenKind.rParen
 end 'followsHandlerBinding'
 
 // labelsHandler is whether the label at `at` can name the block of a `try` expression's handler: it stands straight after
 // `otherwise`, or after the binding `otherwise (name)`, and that `otherwise` is no member's name after a `.`.
-function labelsHandler(toks Tokens, at Count) returns bool
+function labelsHandler(toks Tokens, at Count, statement bool = false) returns bool
 	if at == 0 then return false
 	var keyword = table.predecessor(at)
-	if followsHandlerBinding(toks, at: at) then keyword = try at - 4 otherwise panic("a binding stands before its label")
+	if followsHandlerBinding(toks, at: at, statement: statement) then keyword = try at - 4 otherwise panic("a binding stands before its label")
 	return (try toks.get(keyword) otherwise panic("tokens: index out of range")).kind == TokenKind.kw_otherwise and not afterDot(toks, at: keyword)
 end 'labelsHandler'
 
@@ -680,12 +686,11 @@ type Lexer
 	// startsMatchHeader is whether the `match` that ends at stop starts a header that a label ends: it is neither the name of a
 	// member after a `.` nor the name of an argument before a `:`.
 	function startsMatchHeader(src Source, stop Count) returns bool
-		if afterDot(tokens, at: tokens.count()) then return false
 		var at = stop
 		while at < limit and (src.text.byteAt(at) == byteSpace or src.text.byteAt(at) == byteTab) 'blank'
 			at = table.successor(at)
 		end 'blank'
-		return at >= limit or src.text.byteAt(at) != byteColon
+		return matchIsHeader(tokens, at: tokens.count(), beforeColon: at < limit and src.text.byteAt(at) == byteColon)
 	end 'startsMatchHeader'
 
 	// keepsBreak is whether the break inside brackets, which the brackets close after, ends a line as any line ends: the break

@@ -460,7 +460,7 @@ type Parser
 
 	// atTestDecl is whether the declaration that starts here is a test: `test` and a quoted name.
 	function atTestDecl() returns bool
-		return self.at(TokenKind.name) and self.text(try toks.get(pos) otherwise panic("toks: index out of range")) == testWord and (self.peekIs(TokenKind.label) or self.peekIs(TokenKind.testName))
+		return startsTest(src, toks: toks, at: pos)
 	end 'atTestDecl'
 
 	// atServiceEnd is whether the name here is the word that declares a service's end, which stands right after the name of a
@@ -474,35 +474,31 @@ type Parser
 
 	// atUnrun is whether the name here, after a function's end, is the word that opens a message's unrun body.
 	function atUnrun() returns bool
-		return self.at(TokenKind.name) and self.text(self.cur()) == ast.unrunWord
+		return startsUnrun(src, toks: toks, at: pos)
 	end 'atUnrun'
 
 	// atTryBlock is whether the `try` here opens a block: a label follows it, and no `.`, which a character literal that the
 	// try calls a method of has after it, as maxon tells the two by the token after the quote.
 	function atTryBlock() returns bool
-		let quote = table.successor(pos)
-		return self.peekIs(TokenKind.label) and not (table.successor(quote) < toks.count() and (try toks.get(table.successor(quote)) otherwise panic("toks: index out of range")).kind == TokenKind.dot)
+		return startsTryBlock(toks, at: pos)
 	end 'atTryBlock'
 
 	// atIfTry is whether the if here is a conditional try: `try` follows it, or a `let` or a `var` and the name it binds
 	// (`_` among them), where a `let` or a `var` that no name follows reads a parameter so named in the condition of a plain if.
 	function atIfTry() returns bool
-		if self.peekIs(TokenKind.kw_try) then return true
-		if not (self.peekIs(TokenKind.kw_let) or self.peekIs(TokenKind.kw_var)) then return false
-		let name = table.successor(table.successor(pos))
-		return name < toks.count() and (toks.get(name).kind == TokenKind.name or toks.get(name).kind == TokenKind.kw__)
+		return startsIfTry(toks, at: pos)
 	end 'atIfTry'
 
 	// atLineIf is whether the if here is a single-line if: its line holds a `then`, which a block if's line holds nowhere, since
 	// the arms of a match start on lines of their own.
 	function atLineIf() returns bool
-		return self.lineHolds(TokenKind.kw_then)
+		return lineHolds(toks, at: pos, kind: TokenKind.kw_then)
 	end 'atLineIf'
 
 	// atAssignment is whether the statement here is an assignment, which only the `=` after its target tells from an
 	// expression statement: an expression holds no `=`.
 	function atAssignment() returns bool
-		return self.atExpressionStatement() and self.lineHolds(TokenKind.assign)
+		return self.atExpressionStatement() and lineHolds(toks, at: pos, kind: TokenKind.assign)
 	end 'atAssignment'
 
 	// atStatementKeyword is whether the token here is a keyword that starts a statement and that an operand reads as a
@@ -523,16 +519,6 @@ type Parser
 		return not self.atStatementKeyword() or not self.peekIs(TokenKind.name)
 	end 'atNameRead'
 
-	// lineHolds is whether a token of the kind is on the line from here to its end.
-	function lineHolds(kind TokenKind) returns bool
-		var i = pos
-		while i < toks.count() and toks.get(i).kind != TokenKind.newline 'line'
-			if toks.get(i).kind == kind then return true
-			i = i + 1
-		end 'line'
-		return false
-	end 'lineHolds'
-
 	// atStaticLet is whether the member that starts at the current token is a `static let`, which `static function` starts as
 	// well, after the same modifier.
 	function atStaticLet() returns bool
@@ -547,10 +533,7 @@ type Parser
 	// them (`function`, `end`), followed by the end of its line, its raw value or its payload, where a method or a static
 	// let goes on with a name or a keyword. A case list is indented, so the declaration's own `end` is never in it.
 	function atCaseName() returns bool
-		let next = table.successor(pos)
-		if next >= toks.count() then return false
-		let k = toks.get(next).kind
-		return k == TokenKind.newline or k == TokenKind.assign or k == TokenKind.lParen
+		return startsCase(toks, at: pos)
 	end 'atCaseName'
 
 	// atPatternCase is whether the pattern that starts at the current token names a case: a name, or a keyword (`end`,
@@ -1355,6 +1338,48 @@ function statementWants(kind TokenKind) returns String
 	if kind == TokenKind.kw_return or kind == TokenKind.kw_break or kind == TokenKind.kw_continue then return "the end of the line"
 	panic("statementWants: {kind} starts no statement that an operand reads")
 end 'statementWants'
+
+function startsCase(toks Tokens, at Count) returns bool
+	let next = table.successor(at)
+	if next >= toks.count() then return false
+	let k = toks.get(next).kind
+	return k == TokenKind.newline or k == TokenKind.assign or k == TokenKind.lParen
+end 'startsCase'
+
+function startsTest(src Source, toks Tokens, at Count) returns bool
+	let next = table.successor(at)
+	if next >= toks.count() or (toks.get(next).kind != TokenKind.label and toks.get(next).kind != TokenKind.testName) then return false
+	return at < toks.count() and toks.get(at).kind == TokenKind.name and toks.get(at).text(src.text) == testWord
+end 'startsTest'
+
+function startsUnrun(src Source, toks Tokens, at Count) returns bool
+	return at < toks.count() and toks.get(at).kind == TokenKind.name and toks.get(at).text(src.text) == ast.unrunWord
+end 'startsUnrun'
+
+function startsTryBlock(toks Tokens, at Count) returns bool
+	let quote = table.successor(at)
+	let after = table.successor(quote)
+	return quote < toks.count() and toks.get(quote).kind == TokenKind.label and (after >= toks.count() or toks.get(after).kind != TokenKind.dot)
+end 'startsTryBlock'
+
+function startsIfTry(toks Tokens, at Count) returns bool
+	let next = table.successor(at)
+	if next >= toks.count() then return false
+	let kind = toks.get(next).kind
+	if kind == TokenKind.kw_try then return true
+	if kind != TokenKind.kw_let and kind != TokenKind.kw_var then return false
+	let name = next + 1
+	return name < toks.count() and (toks.get(name).kind == TokenKind.name or toks.get(name).kind == TokenKind.kw__)
+end 'startsIfTry'
+
+function lineHolds(toks Tokens, at Count, kind TokenKind) returns bool
+	var i = at
+	while i < toks.count() and toks.get(i).kind != TokenKind.newline 'line'
+		if toks.get(i).kind == kind then return true
+		i = i + 1
+	end 'line'
+	return false
+end 'lineHolds'
 
 // startsLine reports whether a token of kind is the last thing before a new line's first token.
 function startsLine(kind TokenKind) returns bool

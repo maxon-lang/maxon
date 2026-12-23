@@ -25,6 +25,11 @@ release's version as its heading when the release is cut.
 
 #### Syntax
 
+- Each branch of an `#if` must end every block it opens. A branch that opens a function, type or loop and leaves
+  its `end` outside the branch now gives `E2010` even on targets that leave the branch out.
+  Fix: move the matching `end` into the same branch as the header. If only the body varies, put the header before
+  `#if` and its `end` after `#endif`.
+
 - Every line of an `#if` branch is indented deeper than its `#if`, and `#else` and `#endif` are no deeper than it
   (`E2010`). 0.6.0 compiled some programs that broke this, such as one whose taken branch held the `end` of its function
   at the margin.
