@@ -17,7 +17,7 @@ type TestRun implements SupervisedRun
 	var carried as WorkerSettings
 	// rerun are the words that run one case of the run again, pins the run's hash pins, and paths the spec files by the number
 	// that a case gives its file, which a death of the compiler on a spec test names them by.
-	var rerun as String
+	var rerun as StringArray
 	var pins as HashPins
 	var paths as ast.StringList
 
@@ -25,10 +25,10 @@ type TestRun implements SupervisedRun
 		var tally = CorpusTally.make(0, slowest: options.slowest, copies: options.copies, pins: options.pins.clone())
 		tally.compilerRerun = rerunWords(options.base.commandLine, command: commandline.corpusCommandName, dropped: [commandline.scheduledDirFlag])
 		tally.runsForeignTarget = options.target.name() != hostTarget().name()
-		return TestRun{jobs: Jobs.create(0), unlisted: Tally.corpus(tally), ledger: Ledger.make(0, tally: Tally.none), commandWord: commandline.corpusCommandName.clone(), carried: WorkerSettings.create(0), rerun: "", pins: options.pins.clone(), paths: ast.StringList.create(0)}
+		return TestRun{jobs: Jobs.create(0), unlisted: Tally.corpus(tally), ledger: Ledger.make(0, tally: Tally.none), commandWord: commandline.corpusCommandName.clone(), carried: WorkerSettings.create(0), rerun: StringArray.create(0), pins: options.pins.clone(), paths: ast.StringList.create(0)}
 	end 'corpus'
 
-	static function specs(consumes tally SpecRun, consumes settings WorkerSettings, consumes rerun String, pins HashPins) returns TestRun
+	static function specs(consumes tally SpecRun, consumes settings WorkerSettings, consumes rerun StringArray, pins HashPins) returns TestRun
 		return TestRun{jobs: Jobs.create(0), unlisted: Tally.spec(tally), ledger: Ledger.make(0, tally: Tally.none), commandWord: commandline.specTestCommandName.clone(), carried: settings, rerun: rerun, pins: pins.clone(), paths: ast.StringList.create(0)}
 	end 'specs'
 
@@ -90,13 +90,14 @@ type TestRun implements SupervisedRun
 	function specRerunLineOf(serial Count) returns String
 		match (try jobs.get(serial) otherwise panic("jobs: index out of range")) 'job'
 			corpus(_) then panic("{commandWord}: a program of the corpus says its program ran as a spec test's does")
-			spec(value) then return "rerun: {rerunCommand(pins.reportLine(), command: specRerunWords(value, rerun: rerun), file: self.specPath(value))}"
+			spec(value) then return "rerun: {pins.rerun(self.specWords(value))}"
 		end 'job'
 	end 'specRerunLineOf'
 
-	function specPath(job SpecJob) returns String
-		return (try paths.get(job.file) otherwise panic("spec-test: a case of no spec file")).clone()
-	end 'specPath'
+	function specWords(job SpecJob) returns StringArray
+		let path = try paths.get(job.file) otherwise panic("spec-test: a case of no spec file")
+		return specRerunWords(job, rerun: rerun, file: path)
+	end 'specWords'
 
 	function holds(serial Count) returns bool
 		return ledger.holds(serial)
@@ -111,7 +112,7 @@ type TestRun implements SupervisedRun
 	function takeDeath(mutates self, serial Count, death WorkerDeath)
 		let note = match (try jobs.get(serial) otherwise panic("jobs: index out of range")) 'job'
 			corpus(_) gives ""
-			spec(value) gives hashPinNote(self.specPath(value), pins: pins, run: FailedRun.compiler, compilerRerun: specRerunWords(value, rerun: rerun))
+			spec(value) gives pins.rerunNote(self.specWords(value))
 		end 'job'
 		ledger.store(serial, result: TestResult.failedIn(FailedRun.compiler, detail: death.described(note)))
 	end 'takeDeath'
@@ -146,11 +147,6 @@ function listedLedger(consumes tally Tally, cases Count, paths ast.StringList) r
 		reported gives panic("test: cases are listed twice")
 	end 'tally'
 end 'listedLedger'
-
-// supervisedTests runs the cases of run in workers, which are given seed, the run's hash seed, and gives the run's code.
-function supervisedTests(consumes run TestRun, consumes runScratch Scratch, seed String, commandLine StringArray) returns ExitCode
-	return supervised(run, runScratch: runScratch, environment: workerEnvironment(seed), commandLine: commandLine)
-end 'supervisedTests'
 
 function reportPresent(honours RunHonours)
 	for capability in honours.present 'present'

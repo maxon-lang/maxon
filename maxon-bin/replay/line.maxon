@@ -1,0 +1,71 @@
+// One command for PowerShell, Git Bash and sh.
+export let seedVariable = "MAXON_HASH_SEED"
+
+export let tierVariable = "MAXON_HASH_TIER"
+
+export function seedForRun() returns String
+	let seed = try Process.environmentVariable(seedVariable) otherwise ""
+	if seed == "" then return Hex.encode(HashSeed.random().toBytes())
+	return seed
+end 'seedForRun'
+
+function imageName(root String, compiler String) returns String
+	let image = try FilePath.from(compiler) otherwise return compiler.clone()
+	if not image.isAbsolute() then return FilePath.toSlash(compiler)
+	let base = try FilePath.from(root) otherwise return FilePath.toSlash(compiler)
+	let relative = try image.relativeTo(base.resolve(Directory.currentPath())) otherwise return FilePath.toSlash(compiler)
+	let name = FilePath.toSlash(relative.path)
+	return name.clone() if name.contains("/") else "./{name}"
+end 'imageName'
+
+export let seedPrefix = "--hash-seed="
+
+export let tierPrefix = "--hash-tier="
+
+let manualPrefix = "Replace ARG"
+
+export function line(program String, seed String, tier String, arguments StringArray, root String = ".") returns String
+	var words = StringArray.create(0)
+	var notes = StringArray.create(0)
+	let image = imageName(root, compiler: program)
+	words.push(shellWord(image, notes: notes))
+	words.push(shellWord("{seedPrefix}{seed}", notes: notes))
+	if tier != "" then words.push(shellWord("{tierPrefix}{tier}", notes: notes))
+	for argument in arguments 'arguments'
+		words.push(shellWord(argument, notes: notes))
+	end 'arguments'
+	var command = words.joined(separator: " ")
+	// A quoted executable is a string in PowerShell unless the call operator precedes it.
+	if command.startsWith("'") then command = "PowerShell: & {command}\nsh/Git Bash: {command}"
+	if notes.count() > 0 then command = "{command}\n{notes.joined(separator: "\n")}"
+	return command
+end 'line'
+
+// Single quotes keep spaces, backslashes and shell metacharacters literal. PowerShell treats typographic quotes as
+// delimiters too, and its native argument passing can lose empty words and embedded quotes.
+function shellWord(word String, mutates notes StringArray) returns String
+	if needsHelp(word) 'manual'
+		let index = notes.count()
+		notes.push("{manualPrefix}{index} by hand with the argument {Json.quote(word)}.")
+		return "ARG{index}"
+	end 'manual'
+	if word == "--" then return "'--'"
+	for i in 0 upto word.byteLength() 'bytes'
+		if not bareByte(word.byteAt(i)) then return "'{word}'"
+	end 'bytes'
+	return word.clone()
+end 'shellWord'
+
+function needsHelp(word String) returns bool
+	if word == "" or word.contains("'") or word.contains("\"") or word.contains("‘") or word.contains("’") or word.contains("“") or word.contains("”") then return true
+	for i in 0 upto word.byteLength() 'bytes'
+		let b = word.byteAt(i)
+		if b < 0x20 or b == 0x7F then return true
+	end 'bytes'
+	return false
+end 'needsHelp'
+
+// ASCII letters, digits and the punctuation in ordinary paths and flags (- . / : = _).
+function bareByte(b Byte) returns bool
+	return (b >= 0x41 and b <= 0x5A) or (b >= 0x61 and b <= 0x7A) or (b >= 0x30 and b <= 0x39) or b == 0x2D or b == 0x2E or b == 0x2F or b == 0x3A or b == 0x3D or b == 0x5F
+end 'bareByte'

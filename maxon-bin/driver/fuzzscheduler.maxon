@@ -50,8 +50,8 @@ type HarnessTally
 end 'HarnessTally'
 
 // schedulerFailureLine is the one line that a seed of a harness that did not pass prints: how its run ended, the search the seed
-// drew (its strategy, processors and the knobs on), the command that replays it (modelReplayCommand) and runtimeNote, which
-// names the runtime/ it compiled where that is not HEAD's (runtimeNoteSuffix).
+// drew (its strategy, processors and the knobs on) and runtimeNote, which names the runtime/ it compiled where that is not HEAD's.
+// The replay command must come last so copying it does not also run the runtime note as a shell command.
 function schedulerFailureLine(seed Count, harness String, kind ModelVerdictKind, ended String, schedule String, replay String, runtimeNote String) returns String
 	let word = match kind 'kind'
 		gapped gives "gap"
@@ -59,7 +59,7 @@ function schedulerFailureLine(seed Count, harness String, kind ModelVerdictKind,
 		passed panic("fuzz: a run that passed has no failure line")
 	end 'kind'
 	let separator = "\n" if ended.contains("\n") else "; "
-	return "seed {seed}: {harness}: {word}: {ended}{separator}{schedule}; replay: {replay}{runtimeNote}"
+	return "seed {seed}: {harness}: {word}: {ended}{separator}{schedule}{runtimeNote}; replay: {replay}"
 end 'schedulerFailureLine'
 
 // SeedRun is how the run of one seed of a harness went: its verdict, the steps and nanoseconds it took, and how it ended.
@@ -142,7 +142,7 @@ type SchedulerHarness
 		end 'built'
 	end 'run'
 
-	// failureLine is the line of the seed whose run was run, with runtimeNote at its end.
+	// failureLine is the line of the seed whose run was run, with the replay command at its end.
 	function failureLine(seed Count, run SeedRun, pins HashPins, runtimeNote String) returns String
 		return match built 'built'
 			some(ready) gives schedulerFailureLine(seed, harness: name, kind: run.kind, ended: run.ended, schedule: ready.plan.schedule.text(interp.seedOf(seed)), replay: modelReplayCommand(ready.test.file, pins: pins, seed: Option.some(seed)), runtimeNote: runtimeNote)
@@ -241,7 +241,7 @@ end 'foundHarnesses'
 let seedsPerBatch = 256 as Count
 
 // searchedSeeds runs each seed of the options', a batch at a time, on the harness it draws, building a harness when a seed first
-// draws it, and prints the line of each seed whose run did not pass, in the order of the seeds, each ending with runtimeNote. It
+// draws it, and prints the line of each seed whose run did not pass, in the order of the seeds, each ending with its command. It
 // is false where a harness cannot be built, which it has said.
 function searchedSeeds(mutates harnesses SchedulerHarnesses, options FuzzOptions, runtimeNote String) returns bool
 	let last = try options.first + options.count otherwise panic("fuzz: the seeds pass the largest number")

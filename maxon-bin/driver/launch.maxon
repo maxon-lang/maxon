@@ -48,8 +48,7 @@ type HashPins
 	var tierNamed as bool
 
 	static function forRun() returns HashPins
-		var seed = try Process.environmentVariable(ir.hashSeedVariable) otherwise ""
-		if seed == "" then seed = Hex.encode(HashSeed.random().toBytes())
+		let seed = replay.seedForRun()
 		let named = try Process.environmentVariable(ir.hashTierVariable) otherwise ""
 		return HashPins.pinned(seed, namedTier: named, hostTier: ir.hashTierAesName if aesHardwareAvailable() else ir.hashTierSoftwareName)
 	end 'forRun'
@@ -108,11 +107,19 @@ type HashPins
 		return "{ir.hashSeedVariable}={seed} {ir.hashTierVariable}={tier}"
 	end 'reportLine'
 
-	// settingLine sets what draws these pins again: the seed, and the tier only where one was named.
-	function settingLine() returns String
-		if tierNamed then return reportLine()
-		return "{ir.hashSeedVariable}={seed}"
-	end 'settingLine'
+	function rerun(arguments StringArray) returns String
+		return replay.line(commandline.programName, seed: seed, tier: tier, arguments: arguments)
+	end 'rerun'
+
+	// A run of both native and interpreted programs must leave an unnamed tier to each program.
+	function rerunAutoTier(arguments StringArray) returns String
+		return replay.line(commandline.programName, seed: seed, tier: tier.clone() if tierNamed else "", arguments: arguments)
+	end 'rerunAutoTier'
+
+	function rerunNote(arguments StringArray, autoTier bool = false) returns String
+		let line = self.rerunAutoTier(arguments) if autoTier else self.rerun(arguments)
+		return " ({self.reportLine()}; rerun: {line})"
+	end 'rerunNote'
 end 'HashPins'
 
 // workerEnvironment gives a worker of a run the run's seed, so that what it runs and names is the run's. The tier it takes as

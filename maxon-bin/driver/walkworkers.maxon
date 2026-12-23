@@ -63,6 +63,7 @@ type WalkRun uses W implements SupervisedRun where W implements ProgramWalk
 	var carried as WorkerSettings
 	// commandLine and operands are the run's, and the arguments of it that name what it walks.
 	var commandLine as StringArray
+	var pins as HashPins
 	var operands as ast.StringList
 	var slots as WalkSlots
 	var taken as Count
@@ -71,8 +72,8 @@ type WalkRun uses W implements SupervisedRun where W implements ProgramWalk
 	var notes as ast.StringList
 	var writeRefused as bool
 
-	static function make(consumes walk W, consumes settings WorkerSettings, commandLine StringArray, consumes operands ast.StringList) returns Self
-		return Self{walk: walk, carried: settings, commandLine: commandLine.clone(), operands: operands, slots: WalkSlots.create(0), taken: 0, failed: 0, notes: ast.StringList.create(0), writeRefused: false}
+	static function make(consumes walk W, consumes settings WorkerSettings, commandLine StringArray, pins HashPins, consumes operands ast.StringList) returns Self
+		return Self{walk: walk, carried: settings, commandLine: commandLine.clone(), pins: pins.clone(), operands: operands, slots: WalkSlots.create(0), taken: 0, failed: 0, notes: ast.StringList.create(0), writeRefused: false}
 	end 'make'
 
 	function command() returns String
@@ -171,12 +172,12 @@ type WalkRun uses W implements SupervisedRun where W implements ProgramWalk
 	// rerunNote is what a failure says of the command that runs the unit at index again: the run's command line with that unit's
 	// operand in place of the run's.
 	function rerunNote(index Count) returns String
-		var words = ast.StringList.create(0)
+		var words = StringArray.create(0)
 		for word in givenWords(commandLine) 'words'
 			if not operands.contains(word) then words.push(word.clone())
 		end 'words'
 		words.push(walk.operand(index))
-		return " (rerun: {commandline.programName} {words.joined(separator: " ")})"
+		return pins.rerunNote(words)
 	end 'rerunNote'
 
 	function walkCode(mutates self) returns ExitCode
@@ -225,8 +226,9 @@ end 'walked'
 
 // superviseWalk takes the units of walk in workers, which run in scratch a copy of the compiler.
 function superviseWalk(consumes walk W, consumes scratch Scratch, consumes settings WorkerSettings, consumes operands ast.StringList, options Options) uses W returns ExitCode where W implements ProgramWalk
-	let run = WalkRun.make(walk, settings: settings, commandLine: options.commandLine, operands: operands)
-	return supervised(run, runScratch: scratch, environment: Environment.inherit, commandLine: options.commandLine)
+	let pins = HashPins.forRun()
+	let run = WalkRun.make(walk, settings: settings, commandLine: options.commandLine, pins: pins, operands: operands)
+	return supervised(run, runScratch: scratch, pins: pins, commandLine: options.commandLine)
 end 'superviseWalk'
 
 function walkHere(consumes walk W) uses W returns ExitCode throws ast.OutputRefusal where W implements SequentialWalk

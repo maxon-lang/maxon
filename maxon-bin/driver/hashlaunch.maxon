@@ -1,0 +1,36 @@
+// The runtime reads the hash pins before main. Start this same compiler with the pins in its environment and the original
+// command as its arguments, so the compiler itself and every runner it starts see the same seed.
+function runWithHashSeed(firstArgument String, args StringArray, signals toolchild.CommandSignals.handle) returns ExitCode
+	let seed = assignedValue(firstArgument)
+	if not isHashSeed(seed) then return refusedHashArgument(firstArgument, fix: "give 16 hexadecimal digits")
+	var tier = ""
+	var words = StringArray.create(0)
+	for i in 2 upto args.count() 'arguments'
+		let arg = args.get(i)
+		if words.count() == 0 and arg.startsWith(replay.seedPrefix) then return refusedHashArgument(arg, fix: "give the hash seed only once")
+		if words.count() == 0 and arg.startsWith(replay.tierPrefix) 'tier'
+			if tier != "" then return refusedHashArgument(arg, fix: "give the hash tier only once")
+			tier = assignedValue(arg)
+			if tier != ir.hashTierSoftwareName and tier != ir.hashTierAesName then return refusedHashArgument(arg, fix: "give {ir.hashTierSoftwareName} or {ir.hashTierAesName}")
+		end 'tier' else 'word'
+			words.push(arg.clone())
+		end 'word'
+	end 'arguments'
+	let image = try Process.executablePath() otherwise return printedRefusal("cannot locate this compiler to rerun it with {ir.hashSeedVariable}", code: commandline.refusedExitCode)
+	var pins = EnvMap.create()
+	pins.upsert(replay.seedVariable.clone(), value: seed.clone())
+	// An empty tier restores the runtime's automatic choice even under a named tier in the caller's environment.
+	pins.upsert(replay.tierVariable.clone(), value: tier)
+	return exitOf(projectfile.runForwarded(image.path, arguments: words, overrides: pins, directory: WorkingDirectory.inherit, input: projectfile.ProgramInput.inherit(signals.clone()), speaker: commandline.programName))
+end 'runWithHashSeed'
+
+let hashSeedBytes = 8 as Count
+
+function isHashSeed(seed String) returns bool
+	let bytes = try Hex.decode(seed) otherwise return false
+	return bytes.count() == hashSeedBytes
+end 'isHashSeed'
+
+function refusedHashArgument(arg String, consumes fix String) returns ExitCode
+	return refusedOptionValue(MalformedValue.make(arg.clone(), fix: fix), command: "")
+end 'refusedHashArgument'

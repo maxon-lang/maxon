@@ -1,5 +1,17 @@
 let DeathVariable = "MAXON_WORKER_DEATH"
 
+function deathNote(arguments String) returns String
+	let pins = "{harness.HashSeedVariable}={harness.PinnedHashSeed} {harness.HashTierVariable}={harness.PinnedHashTier}"
+	return "({pins}; rerun: {harness.pinnedCompiler()} {arguments})"
+end 'deathNote'
+
+// The full path in the command starts in the staged checkout.
+function caseEnding(path String) returns String
+	let ending = harness.rerunPath("tests/{path}")
+	let suffix = try ending.cutPrefix("'") otherwise ending
+	return "{suffix})"
+end 'caseEnding'
+
 let PanicText = "the death of a case that MAXON_WORKER_DEATH plants"
 
 // PanicDeath starts the text of a failure whose death is a panic.
@@ -50,13 +62,13 @@ end 'expectRun'
 
 test 'a case on which the compiler dies fails with the death and its rerun line'
 	let ran = ranWithDeaths("cli-corpus-death-one", tier: "check", programs: ["a"], flags: hostFlags(), deaths: "check/a.maxon=panic", lanes: "1")
-	expectRun(ran, verdicts: "FAIL  check/a.maxon", holding: ["maxon corpus --target={harness.hostTarget()} ", "check/a.maxon): {PanicDeath}", PanicText, "\n0 passed, 1 failed, 0 unsupported on this target\n"])
+	expectRun(ran, verdicts: "FAIL  check/a.maxon", holding: ["{harness.pinnedCompiler()} corpus --target={harness.hostTarget()} ", "{caseEnding("check/a.maxon")}: {PanicDeath}", PanicText, "\n0 passed, 1 failed, 0 unsupported on this target\n"])
 end 'a case on which the compiler dies fails with the death and its rerun line'
 
 test 'a death as the paths are read fails the run with its text'
 	let ran = ranWithDeaths("cli-corpus-death-reading", tier: "check", programs: ["a"], flags: hostFlags(), deaths: "=panic", lanes: "1")
 	if ran.exitCode() != 1 or not ran.stdout.isEmpty() then panic("the run did not fail with nothing run. It exited {ran.exitCode()} and wrote: {ran.stdout}")
-	if not ran.stderr.startsWith("corpus: {PanicDeath}") or not ran.stderr.contains(PanicText) then panic("the run does not say what died: {ran.stderr}")
+	if not ran.stderr.startsWith("corpus: the compiler died (exit 2) {deathNote("corpus --target={harness.hostTarget()} tests")}\npanic at ") or not ran.stderr.contains(PanicText) then panic("the run does not say what died: {ran.stderr}")
 end 'a death as the paths are read fails the run with its text'
 
 test 'a path that the corpus refuses is refused once, by the worker that reads it'

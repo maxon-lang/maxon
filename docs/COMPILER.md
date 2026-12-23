@@ -125,15 +125,16 @@ it starts (`HashPins.forRun`), the tier being what the program's own target runs
 component, which has no AES rounds, gets `software` (`HashPins.runningOn`). An interpreted program runs under the same pins (`HashPins.interpreted`): the run's seed, and
 the tier named, or `software`, the interpreter's one tier, where the run took the host's best. A program of the corpus that fails
 is listed with the two variables it ran under, and the command that runs it again under them: `(MAXON_HASH_SEED=… MAXON_HASH_TIER=…;
-rerun: MAXON_HASH_SEED=… MAXON_HASH_TIER=… maxon --hash-env execute <file>)`, `maxon --hash-env --sanitize execute <file>` where the
-build with `--sanitize` failed (a build flag goes before the command, since `execute` takes the word after it as the program's path), or
-`interp` in place of `execute` where the interpreter's run failed. A build case's line is `maxon corpus <dir>`, and in a run for a
-target that is not the host's every line but the model's is `maxon corpus <the run's flags> <file>`. A spec test that fails after its program ran ends its line with the
-pair, `MAXON_HASH_SEED=… MAXON_HASH_TIER=…`, whichever of its builds failed, and its record goes on with `rerun: MAXON_HASH_SEED=…
-MAXON_HASH_TIER=… maxon spec-test <flags> --filter=<file>/<test> <spec file>`. A failed test of `test` or `selftest` names the pair
-under it, and the report of a run with a failure ends with `rerun: MAXON_HASH_SEED=… MAXON_HASH_TIER=… maxon <the run's command
+rerun: maxon --hash-seed=… corpus <the run's flags> <file>)`. The command adds `--hash-tier=…` only for an explicit tier,
+so the interpreter can still use software on an AES host. The corpus repeats the case's input, working
+directory and expectations. A build case names its directory. A sanitized failure on the host uses
+`--hash-env --sanitize execute <file>` after the pins and an interpreted failure uses `--hash-env interp <file>`.
+A spec test that fails after its program ran ends its line with the
+pair, `MAXON_HASH_SEED=… MAXON_HASH_TIER=…`, whichever of its builds failed, and its record goes on with `rerun: maxon --hash-seed=…
+--hash-tier=… spec-test <flags> --filter=<file>/<test> <spec file>`. A failed test of `test` or `selftest` names the pair
+under it, and the report of a run with a failure ends with `rerun: maxon --hash-seed=… --hash-tier=… <the run's command
 line>`; `--json` gives each failed result `hashSeed` and `hashTier`. A failed seed of `fuzz`, and a failed graph of
-`fuzz --services`, is followed by `(MAXON_HASH_SEED=… MAXON_HASH_TIER=…; rerun: MAXON_HASH_SEED=… maxon fuzz …)`, whose command
+`fuzz --services`, is followed by `(MAXON_HASH_SEED=… MAXON_HASH_TIER=…; rerun: maxon --hash-seed=… fuzz …)`, whose command
 sets the tier only where the run was named one, since a named tier binds the interpreter too; a supervisor gives its workers the
 run's seed.
 
@@ -354,7 +355,9 @@ with it, and the job runs `bin/fuzzshards <compiler> <start> <count> <the mode's
 job's `timeout-minutes`, or a lane has no row. A job over that share must have its seeds split over more jobs, none dropped; those of `arm64-macos`, whose runners the gate of `main` waits for too, must then run one after another. A night that takes a job over that share
 opens the job's issue (above). The program splits the range into one
 `fuzz --seed=S --count=M --keep=DIR` process per core (`FUZZ_SHARDS`, `FUZZ_OUT`) and waits for all of them. It fails when one
-does, and names the lowest failing seed and the command that reproduces it in the step's summary, headed by the flags of its run. A seed that `fuzz` found slow ("Tests") fails nothing, and the program names each in its output and in the summary. A job that fails keeps an artifact,
+does. The log and step summary give a command to rerun each failed shard, even if it named no failing fuzz seed.
+Each command carries the shard's hash seed and any explicitly selected hash tier. When a shard names a failing fuzz seed,
+the summary also gives the lowest such seed across all shards and the command to reproduce it. A seed that `fuzz` found slow ("Tests") fails nothing, and the program names each in its output and in the summary. A job that fails keeps an artifact,
 `fuzz-native-failures-<target>`, `fuzz-waits-failures-<target>`, `fuzz-ownership-failures-<target>`, `fuzz-modules-failures-<target>`, `fuzz-splits-failures-<target>`, `fuzz-brands-failures`, `fuzz-mutants-failures`, `fuzz-services-failures` or `fuzz-stacks-failures-<target>`, of the whole of `FUZZ_OUT`: every shard's log, what each shard had kept (each form a failing seed is kept in, the directory of a program of several files whole) and, once the last shard has ended, `failures/`, which gathers the failing programs and the logs of the failed shards. The scheduler lane keeps no program: the report
 of each of its shards shows the lane's counts whole, that of a failure gives the report of the lowest failing seed with the command that
 replays it, and the artifact, `fuzz-scheduler-failures-<slice>`, holds the logs of the failed shards. The workflow writes nothing to the repository, and it runs the same locally, as in
@@ -6876,12 +6879,12 @@ output and exit code are its own, a violation exits with 4 and a program that ou
     4,000,000,000 steps of the flat bound.
   - **A failed seed** prints the seed, the harness, whether it was a failure or a gap and how the run ended (for what an oracle
     found, the whole report: see "The machine model", the oracles), the search the seed drew (its strategy, `pct d=N` or
-    `random p=1/N`, its processors and the knobs it turns on) and the replay line, `MAXON_HASH_SEED=<seed> MAXON_HASH_TIER=<tier>
-    maxon --hash-env interp --model=x64-linux --seed=N <harness>` (`modelReplayCommand`, which also writes the `rerun:` line of a
+    `random p=1/N`, its processors and the knobs it turns on) and the replay line, `maxon --hash-seed=<seed> --hash-tier=<tier>
+    --hash-env interp --model=x64-linux --seed=N <harness>` (`modelReplayCommand`, which also writes the `rerun:` line of a
     failed corpus job, without the seed): that run has the same pins, which the line sets, and, all from one `ModelPlan`, the same
     arguments, standard input, calibration, processors and step limit, so the same schedule and the same end, to the step.
     `fuzz --scheduler --seed=N --count=1` runs the same harness under the same search, with the pins of its own run. Where
-    `runtime/` is not HEAD's (the run compiles it from the working tree) the line ends with `; runtime/ differs from HEAD (runtime
+    `runtime/` is not HEAD's (the run compiles it from the working tree) the line before the replay command includes `; runtime/ differs from HEAD (runtime
     digest <digest>)`, since HEAD does not replay it (see "Which runtime a run compiled").
   - **The summary** is a line for each harness, in the order of their names: its runs, failures and gaps, the mean steps of a run and
     the largest against the limit, the mean milliseconds of a run, and what the probes of the scheduler's state came to, `probes: J

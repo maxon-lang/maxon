@@ -302,12 +302,19 @@ type Judge
 		return all.joined(separator: "\n")
 	end 'listed'
 
+	// compiled runs the compiler in the directory. A failure's replay names files from there, so its output says where.
+	function compiled(at String, args StringArray) returns sys.Ran throws sys.Failure
+		var out = try compilers.ran(at, env: env, name: compiler, args: args)
+		if not out.succeeded then out.output = "{out.output}in the directory {at}\n"
+		return out
+	end 'compiled'
+
 	// checked are the diagnostics of the program of the files, written to the directory below the sample's.
 	function checked(files SampleFiles, below String) returns Diagnostics throws sys.Failure
 		let at = FilePath.joinedSpelling(dir, name: below)
 		try writeSample(files, dir: at)
 		let args = sampleCheckArgs(files)
-		let out = try sys.ran(at, env: env, name: compiler, args: args)
+		let out = try self.compiled(at, args: args)
 		let diagnostics = diagnosticsOf(out.output)
 		if out.succeeded and diagnostics.count() == 0 then return diagnostics
 		if out.exitedWith(1) and diagnostics.count() > 0 then return diagnostics
@@ -379,7 +386,7 @@ type Judge
 	function printed(mutates self, shown Shown, files SampleFiles) throws sys.Failure
 		let at = FilePath.joinedSpelling(dir, name: "block")
 		let args = ["build", programArgument(files), "--output={outputName}", hosts.noDebugInfoFlag.clone()]
-		let built = try sys.ran(at, env: env, name: compiler, args: args)
+		let built = try self.compiled(at, args: args)
 		if not built.succeeded 'unbuilt'
 			self.fail(sample.line, why: "the program of the stdout block at line {shown.line} does not build ({built.ending}):\n{built.output}")
 			return
@@ -439,14 +446,15 @@ export function checkSamples(root String, compiler String, env EnvMap, documents
 		let sample = try found.samples.get(i) otherwise panic("gate: an outcome has no sample")
 		outcome = outcomeOf(sample, dir: FilePath.joinedSpelling(scratch, name: "{i}"), compiler: compiler, env: env)
 	end 'samples'
-	sys.removeTree(scratch)
+	// A failing command names the source below scratch. Leave only those samples available for replay.
 	var failures = found.refusals.clone()
-	for outcome in outcomes 'outcomes'
+	for (i, outcome) in outcomes.enumerated() 'outcomes'
 		match outcome 'verdict'
-			passed then break
+			passed then sys.removeTree(FilePath.joinedSpelling(scratch, name: "{i}"))
 			failed(why) then failures.push(why.clone())
 		end 'verdict'
 	end 'outcomes'
+	if failures.count() == found.refusals.count() then sys.removeTree(scratch)
 	if failures.count() == 0 then return
 	throw sys.fail("{failures.joined(separator: "\n")}\nsamples: {try failures.count() - found.refusals.count() otherwise panic("gate: the refusals are among the failures")} of the {found.samples.count()} Maxon blocks of the documents fail, and {found.refusals.count()} marks are refused (docs/COMPILER.md, \"The samples of the documents\")")
 end 'checkSamples'

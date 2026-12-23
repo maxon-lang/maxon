@@ -1,0 +1,33 @@
+test 'a failing compiler step can be run again under its drawn hash seed'
+	let seed = try Process.environmentVariable(replay.seedVariable) otherwise ""
+	let tier = try Process.environmentVariable(replay.tierVariable) otherwise ""
+	let path = "broken λ/bad.maxon"
+	let root = plainTree([path.clone()], texts: [unparsable])
+	let suite = suiteAt(root, hostOnly: true)
+	setPins("", tier: "")
+	for verb in [checkVerb, buildVerb, lintVerb] 'steps'
+		expectCompilerFailure(suite, args: [verb.clone(), path.clone()])
+	end 'steps'
+	setPins(seed, tier: tier)
+	sys.removeTree(root)
+end 'a failing compiler step can be run again under its drawn hash seed'
+
+function expectCompilerFailure(suite Suite, args StringArray)
+	try suite.compile(args) otherwise (error) 'failed'
+		let report = error.text()
+		let parts = report.split(replay.seedPrefix)
+		if parts.count() != 2 then panic("the failure has no single seed: {report}")
+		let words = parts.get(1).splitOn()
+		if words.count() == 0 then panic("the failure names an empty seed: {report}")
+		let seed = words.get(0).clone()
+		let line = replay.line(suite.compiler, seed: seed, tier: "", arguments: args, root: suite.root)
+		if not report.contains("\nrerun: {line}\n") then panic("the replay is missing: {report}")
+		var pinned = StringArray.create(0)
+		pinned.push("{replay.seedPrefix}{seed}")
+		pinned.append(args.clone())
+		let again = try sys.ran(suite.root, env: sys.noEnvironment(), name: suite.compiler, args: pinned) otherwise panic("cannot replay {line}")
+		if again.succeeded or again.output == "" or not report.contains(again.output) then panic("{line} gave {again.ending}:\n{again.output}\nfirst failure:\n{report}")
+		return
+	end 'failed'
+	panic("the compiler accepted an unparsable program")
+end 'expectCompilerFailure'

@@ -61,7 +61,7 @@ end 'every kept form of a failed seed is collected, directories whole, and an un
 // A night keeps no log of a shard that passed, so the counts that the scheduler lane ends with are shown whole.
 test 'a shard of the scheduler lane shows its counts whole'
 	let counts = "a: 2 runs, 0 failures\nb: no runs\nc: 1 runs, 0 failures\nd: 1 runs, 0 failures\ne: 1 runs, 0 failures\nevery harness: probes: 3 judged"
-	let failures = "seed 7: a: failure: hang\n  thread 0 sleeps\nsearch; replay: maxon interp --seed=7 a\nseed 9: b: gap: files; search; replay: maxon interp --seed=9 b\n"
+	let failures = "{firstReport}\n{secondReport}\n"
 	for log in ["{counts}\n", "{failures}{counts}\n"] 'logs'
 		let shown = reportedLines(log, scheduler: true).joined(separator: "\n")
 		if shown != counts then panic("the lines shown are \"{shown}\"")
@@ -70,11 +70,13 @@ test 'a shard of the scheduler lane shows its counts whole'
 	if tail != "c: 1 runs, 0 failures\nd: 1 runs, 0 failures\ne: 1 runs, 0 failures\nevery harness: probes: 3 judged" then panic("another lane shows \"{tail}\"")
 end 'a shard of the scheduler lane shows its counts whole'
 
+let firstReport = "seed 7: a: failure: hang\n  thread 0 sleeps\nsearch; replay: maxon --hash-seed=0123456789abcdef --hash-tier=software --hash-env interp --seed=7 a"
+
+let secondReport = "seed 9: b: gap: files; search; replay: maxon --hash-seed=0123456789abcdef --hash-tier=software --hash-env interp --seed=9 ARG0\nReplace ARG0 by hand with the argument \"b's.maxon\"."
+
 test 'the report of a seed of the scheduler lane runs to the command that replays it'
-	let first = "seed 7: a: failure: hang\n  thread 0 sleeps\nsearch; replay: maxon interp --seed=7 a"
-	let second = "seed 9: b: gap: files; search; replay: maxon interp --seed=9 b"
-	let log = "{first}\n{second}\na: 1 runs, 1 failures\n"
-	for (seed, want) in [(7 as Count, first), (9 as Count, second), (8 as Count, "")] 'seeds'
+	let log = "{firstReport}\n{secondReport}\na: 1 runs, 1 failures\n"
+	for (seed, want) in [(7 as Count, firstReport), (9 as Count, secondReport), (8 as Count, "")] 'seeds'
 		let got = seedReport(log, seed: seed).joined(separator: "\n")
 		if got != want then panic("the report of seed {seed} is \"{got}\"")
 	end 'seeds'
@@ -87,3 +89,23 @@ test 'a line of a slow seed names no failing seed'
 	let slow = slowLines("seed 7: slow: it\nseed 8: it\n8 programs\n").joined(separator: "|")
 	if slow != "seed 7: slow: it" then panic("the slow lines are {slow}")
 end 'a line of a slow seed names no failing seed'
+
+test 'a failed shard replays under its own hash pins with or without a failing seed'
+	let scratch = try Directory.createTemporary("fuzzshards-test.*") otherwise panic("no scratch directory")
+	let out = FilePath.joinedSpelling(scratch.path, name: "fuzz é")
+	try makeDirectories(out) otherwise panic("cannot create {out}")
+	let summary = FilePath.joinedSpelling(out, name: "summary")
+	let compiler = "bin/missing-test-compiler"
+	let flags = ["--native"]
+	let failedStart = Shard.make(0, first: 1, count: 4, hashSeed: "1234567890abcdef", hashTier: "")
+	let code = runShard(compiler.clone(), flags: flags.clone(), shard: failedStart.clone(), out: out.clone())
+	if code != notStarted then panic("the missing compiler exited {code}")
+	let failedSeed = Shard.make(1, first: 5, count: 4, hashSeed: "fedcba0987654321", hashTier: "software")
+	write(keepPath(out, shard: 1), path: "seed7.maxon")
+	try reportFailures(compiler, flags: flags, lane: "fuzz --native", failed: [failedStart, failedSeed], out: out, summary: summary) otherwise panic("could not report failed shards")
+	let text = readOrEmpty(summary)
+	let whole = "{compiler} --hash-seed=1234567890abcdef fuzz --native --seed=1 --count=4 '--keep={keepPath(out, shard: 0)}'"
+	let single = "{compiler} --hash-seed=fedcba0987654321 --hash-tier=software fuzz --native --seed=7 --count=1 --keep=kept"
+	if not text.contains(whole) or not text.contains(single) then panic("missing shard replay in {text}")
+	_ = Directory.removeTree(scratch)
+end 'a failed shard replays under its own hash pins with or without a failing seed'

@@ -72,20 +72,20 @@ type WorkerDeath
 end 'WorkerDeath'
 
 // WorkerCommand starts the workers of a run: the compiler that they run, the words of their command line but for their
-// selection, and their environment.
+// selection, and their hash pins.
 type WorkerCommand
 	var compiler as FilePath
 	var words as StringArray
-	var environment as Environment
+	var pins as HashPins
 
-	static function make(compiler FilePath, environment Environment, commandLine StringArray) returns WorkerCommand
-		return WorkerCommand{compiler: compiler.clone(), words: givenWords(commandLine), environment: environment.clone()}
+	static function make(compiler FilePath, pins HashPins, commandLine StringArray) returns WorkerCommand
+		return WorkerCommand{compiler: compiler.clone(), words: givenWords(commandLine), pins: pins.clone()}
 	end 'make'
 
 	function start(selection String) returns WorkerStarted
 		var arguments = words.clone()
 		arguments.push("{commandline.runWorkerFlag}{selection}")
-		var child = try toolchild.ToolChild.spawnEndingTree(compiler, arguments: arguments, environment: environment) otherwise (e) 'unspawned'
+		var child = try toolchild.ToolChild.spawnEndingTree(compiler, arguments: arguments, environment: workerEnvironment(pins.seed)) otherwise (e) 'unspawned'
 			return WorkerStarted.unstarted("cannot start the compiler {compiler.path}: {e.displayReason()}")
 		end 'unspawned'
 		return WorkerStarted.running(child)
@@ -185,7 +185,7 @@ type Supervisor uses R where R implements SupervisedRun
 	end 'unlisted'
 
 	function diedUnlisted(death WorkerDeath) returns ExitCode
-		printError("{run.command()}: {death.described("")}\n")
+		printError("{run.command()}: {death.described(command.pins.rerunNote(command.words, autoTier: true))}\n")
 		return diagnosticsExitCode
 	end 'diedUnlisted'
 
@@ -258,7 +258,7 @@ type Supervisor uses R where R implements SupervisedRun
 		end 'open'
 		var lead = "a death of the compiler with no case open"
 		if names.count() > 0 then lead = "a death of the compiler that no case repeats alone, with these open: {names.joined(separator: ", ")}"
-		run.noteDeath("{lead}: {death.described("")}")
+		run.noteDeath("{lead}: {death.described(command.pins.rerunNote(command.words, autoTier: true))}")
 	end 'noteUnrepeated'
 
 	// startOver starts a worker over the cases of serials.
@@ -354,9 +354,9 @@ type Supervisor uses R where R implements SupervisedRun
 	end 'takeSaid'
 end 'Supervisor'
 
-// supervised runs the cases of run in workers, which run a copy of the compiler made in runScratch in environment, finishes
+// supervised runs the cases of run in workers, which run a copy of the compiler made in runScratch under pins, finishes
 // runScratch and gives the run's code.
-function supervised(consumes run R, consumes runScratch Scratch, environment Environment, commandLine StringArray) uses R returns ExitCode where R implements SupervisedRun
+function supervised(consumes run R, consumes runScratch Scratch, pins HashPins, commandLine StringArray) uses R returns ExitCode where R implements SupervisedRun
 	var held = run
 	let compiler = try checkout.compilerOfRun(FilePath.init(runScratch.directory)) otherwise (e) 'uncopied'
 		_ = runScratch.finish()
@@ -364,7 +364,7 @@ function supervised(consumes run R, consumes runScratch Scratch, environment Env
 		printError("{held.command()}: could not copy the compiler into the run's scratch directory {runScratch.directory}: {ast.replaceRefusal(e)}\n")
 		return commandline.refusedExitCodeOf(held.command())
 	end 'uncopied'
-	let command = WorkerCommand.make(compiler, environment: environment, commandLine: commandLine)
+	let command = WorkerCommand.make(compiler, pins: pins, commandLine: commandLine)
 	var supervisor = Supervisor.make(held, command: command, scratch: FilePath.init(runScratch.directory))
 	var code = supervisor.runAll()
 	if runScratch.finish() > 0 then code = diagnosticsExitCode
@@ -441,12 +441,12 @@ end 'givenWords'
 
 // rerunWords are the command and flags that run one case of this run again: the run's own words, without its paths and without
 // the flags of dropped, which choose what a run takes or writes and a run of one case is not given.
-function rerunWords(commandLine StringArray, command String, dropped StringArray) returns String
-	var words = ast.StringList.create(0)
+function rerunWords(commandLine StringArray, command String, dropped StringArray) returns StringArray
+	var words = StringArray.create(0)
 	for word in givenWords(commandLine) 'words'
 		if word == command or (word.startsWith(flagLead) and not startsWithAny(word, leads: dropped)) then words.push(word.clone())
 	end 'words'
-	return words.joined(separator: " ")
+	return words
 end 'rerunWords'
 
 function startsWithAny(word String, leads StringArray) returns bool

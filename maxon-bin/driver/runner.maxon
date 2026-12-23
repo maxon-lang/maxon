@@ -414,13 +414,12 @@ type CorpusTally
 	var slowest as Slowest
 	// copies is how many runs of each program the run was asked for (--repeat=N), or 1 when it was not.
 	var copies as Count
-	// compilerRerun is the command and flags that run a case again on which the compiler died, or any case of a run whose
-	// target is foreign, not the host's (runsForeignTarget).
-	var compilerRerun as String
+	// compilerRerun is the corpus command and flags that repeat a case under the same harness.
+	var compilerRerun as StringArray
 	var runsForeignTarget as bool
 
 	static function make(tests Count, slowest Count, copies Count, consumes pins HashPins) returns CorpusTally
-		return CorpusTally{tests: tests, failures: ast.StringList.create(0), unsupported: 0, leftOut: 0, byHand: ast.StringList.create(0), forRunOrHost: ast.StringList.create(0), pins: pins, slowest: Slowest.make(slowest), copies: copies, compilerRerun: commandline.corpusCommandName.clone(), runsForeignTarget: false}
+		return CorpusTally{tests: tests, failures: ast.StringList.create(0), unsupported: 0, leftOut: 0, byHand: ast.StringList.create(0), forRunOrHost: ast.StringList.create(0), pins: pins, slowest: Slowest.make(slowest), copies: copies, compilerRerun: [commandline.corpusCommandName], runsForeignTarget: false}
 	end 'make'
 
 	// take counts the result of the test of job and prints its line, unless the run left it out.
@@ -480,30 +479,24 @@ type CorpusTally
 	end 'finish'
 end 'CorpusTally'
 
-// hashPinNote is what the line of a failed program says of the hash pins it ran under, with the command that runs it again
-// under them: the run's pins and `execute` for its executable, and with `--sanitize` for its sanitized build, or the interpreted
-// pins and `interp` for the interpreter's run, or `interp` with the model's target for the machine model's, or `corpus` for a
-// build case, whose command only the corpus runs, or compilerRerun for a death of the compiler. A build flag goes before the
-// command word: `execute` takes the word after it as the program's path. `execute` and `interp` run for the host, so a run
-// for a foreign target has compilerRerun too, but the model's line, which names its own target.
-function hashPinNote(file String, pins HashPins, run FailedRun, compilerRerun String = commandline.corpusCommandName, runsForeignTarget bool = false) returns String
-	let pinned = pins.interpreted().reportLine() if run == FailedRun.interpreted else pins.reportLine()
+// hashPinNote names the pins and the command for a failed case. The corpus repeats a native case's input, working
+// directory and verdict. Direct execute and interp commands run on the host, so foreign targets need corpus too,
+// except for the machine model, whose command names its own target.
+function hashPinNote(file String, pins HashPins, run FailedRun, compilerRerun StringArray = [commandline.corpusCommandName], runsForeignTarget bool = false) returns String
+	let pinned = pins.interpreted() if run == FailedRun.interpreted else pins.clone()
 	var command = match run 'command'
-		native gives "{commandline.hashEnvironmentFlag} {commandline.executeCommandName}"
-		sanitized gives "{commandline.hashEnvironmentFlag} {commandline.sanitizeFlag} {commandline.executeCommandName}"
-		interpreted gives "{commandline.hashEnvironmentFlag} {commandline.interpCommandName}"
+		sanitized gives [commandline.hashEnvironmentFlag, commandline.sanitizeFlag, commandline.executeCommandName]
+		interpreted gives [commandline.hashEnvironmentFlag, commandline.interpCommandName]
 		modelled gives modelCommand(Option.none)
-		buildCase gives commandline.corpusCommandName.clone()
+		native or
+		buildCase or
 		compiler gives compilerRerun.clone()
 	end 'command'
 	if runsForeignTarget and run != FailedRun.modelled then command = compilerRerun.clone()
-	return " ({pinned}; rerun: {rerunCommand(pinned, command: command, file: file)})"
+	command.push(file.clone())
+	// A corpus rerun checks the interpreter too. An automatic native AES tier would refuse that run.
+	return pinned.rerunNote(command, autoTier: command.contains(commandline.corpusCommandName))
 end 'hashPinNote'
-
-// rerunCommand is the command line that runs file again under the pins that pinned says, which the shell sets for the command.
-function rerunCommand(pinned String, command String, file String) returns String
-	return "{pinned} {commandline.programName} {command} {file}"
-end 'rerunCommand'
 
 let overTwoSeconds = 2000000000 as Count
 

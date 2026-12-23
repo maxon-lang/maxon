@@ -631,20 +631,6 @@ end 'a report of the sanitizer is its exit code and a line that starts as one af
 // reportingSource is a program that ends as a report of the sanitizer does, whatever it is built with.
 let reportingSource = "function main() returns ExitCode\n\tprintError(\"sanitizer: read of an empty slot at main: slot 3\\n\")\n\treturn 66\nend 'main'\n"
 
-// rerunCommandStart opens the command of a failure's note, after the variables it sets.
-let rerunCommandStart = " maxon "
-
-// rerunArguments are the compiler's arguments in the rerun command of a failure's note, which ends the note before its `)`.
-function rerunArguments(note String) returns StringArray
-	let start = try (findText(note, needle: rerunCommandStart).unwrap() + rerunCommandStart.byteLength()) otherwise panic("sanitize: a note past a word")
-	let finish = try note.byteLength() - 1 otherwise panic("sanitize: an empty note")
-	var arguments = StringArray.create(0)
-	for word in note.sliceBytes(start, endPos: finish).split(" ") 'words'
-		arguments.push(word.clone())
-	end 'words'
-	return arguments
-end 'rerunArguments'
-
 test 'a report of a sanitized build fails as that build, and the rerun command of its line builds with --sanitize and ends in the report'
 	let report = "{sanitizerReportStart}read of an empty slot{sanitizerSiteStart}main: slot 3"
 	let failed = sanitizedRun(ExecutableRun.ran(exitedWith(backend.sanitizerExitCode as ExitInt, stderr: "{report}\n")), hold: SanitizedHold.none())
@@ -652,10 +638,10 @@ test 'a report of a sanitized build fails as that build, and the rerun command o
 	var made = TestDirectory.make("sanitize", of: "rerun")
 	let file = FilePath.joinedSpelling(made.path, name: "reported.maxon")
 	try File.writeText(FilePath.init(file), content: reportingSource) otherwise panic("sanitize: {file} cannot be written")
-	let note = hashPinNote(file, pins: HashPins.pinned(firstPinnedSeed, namedTier: "", hostTier: ir.hashTierAesName), run: failed.failedRun)
-	if not findText(note, needle: " maxon --hash-env --sanitize execute {file})").isSome() then panic("sanitize: the rerun of a sanitized build's failure is{note}")
+	let note = hashPinNote(file, pins: HashPins.pinned(firstPinnedSeed, namedTier: ir.hashTierSoftwareName, hostTier: ir.hashTierAesName), run: failed.failedRun)
+	let arguments = rerunArguments(note, words: ["--hash-env", "--sanitize", "execute", file.clone()])
 	let compiler = try TestCompiler.path() otherwise panic("sanitize: the test runs under no maxon test")
-	let rerun = runExecutable(compiler.path, runner: TargetRunner.native, directory: inheritedDirectory, environment: rerunAssignments(note), arguments: rerunArguments(note), input: StandardInput.text(""), deadlineMs: testRunDeadlineMs, pins: HashPins.forRun(), serial: 0, runEnd: Option.none)
+	let rerun = runExecutable(compiler.path, runner: TargetRunner.native, directory: inheritedDirectory, environment: StringArray.create(0), arguments: arguments, input: StandardInput.text(""), deadlineMs: testRunDeadlineMs, pins: HashPins.forRun(), serial: 0, runEnd: Option.none)
 	made.ended()
 	let again = match consumes rerun 'rerun'
 		ran(out) gives sanitizedOutput(out, hold: SanitizedHold.none())

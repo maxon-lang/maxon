@@ -497,7 +497,7 @@ export type Suite
 	// change is a focused gate's change, by which the duplication ledger names the cause of a problem in an area it did not touch.
 	export var change as Option with dupes.Change
 	// env is what the environment of every program the run starts gains, which a step's worker may add to. It holds no hash seed or
-	// tier: each runner draws its own pair, or takes the one the gate's caller set.
+	// tier: the compiler gets its seed at launch, or takes the caller's.
 	var env as EnvMap
 	// scheduled are the directories that the behaviours steps still to run take their executables from.
 	var scheduled as ScheduledDirs
@@ -714,13 +714,12 @@ export type Suite
 
 	// compile runs the compiler as quiet does.
 	export function compile(args StringArray) throws sys.Failure
-		try self.quiet(compiler, args: args)
+		_ = try compilers.checked(root, env: env, name: compiler, args: args)
 	end 'compile'
 
 	// output runs the compiler with the run's environment and gives what it wrote on standard output, or fails as compile does.
 	export function output(args StringArray) returns String throws sys.Failure
-		let out = try sys.ran(root, env: env, name: compiler, args: args)
-		if not out.succeeded then throw sys.fail("{out.output}{sys.commandText(compiler, args: args)}: {out.ending}")
+		let out = try compilers.checked(root, env: env, name: compiler, args: args)
 		return out.standardOutput.clone()
 	end 'output'
 
@@ -934,11 +933,11 @@ export type Suite
 		var sources = StringArray.create(0)
 		sources.push(FilePath.joinedSpelling(FilePath.joinedSpelling("tests", name: "run"), name: "a-function-with-no-statement-is-allowed.maxon"))
 		let args = try compilers.buildArgs(root, compiler: compiler, path: out, args: sources)
-		let built = try sys.ran(root, env: env, name: compiler, args: args)
+		let built = try compilers.ran(root, env: env, name: compiler, args: args)
 		sys.removeTree(dir)
 		if not built.exitedWith(1) then throw sys.fail("{built.output}{sys.commandText(compiler, args: args)}: want exit code 1, got {built.ending}")
 		let want = "error: cannot write {out}: a directory of the path does not exist\n"
-		if built.output != want then throw sys.fail("{sys.commandText(compiler, args: args)}: want \"{want}\", got \"{built.output}\"")
+		if built.programOutput() != want then throw sys.fail("{sys.commandText(compiler, args: args)}: want \"{want}\", got \"{built.output}\"")
 	end 'refusesUnwritableOutput'
 
 	// checkLayout fails when `fmt` would write a file that the run checks.
@@ -970,7 +969,7 @@ export type Suite
 
 	function writtenInTrees(mutates check StringArray, advice String) throws sys.Failure
 		check.append(compilers.compilerTrees())
-		let out = try sys.ran(root, env: env, name: compiler, args: check)
+		let out = try compilers.ran(root, env: env, name: compiler, args: check)
 		if not out.succeeded then throw sys.fail("{out.output}{sys.commandText(compiler, args: check)}: {out.ending}{advice}")
 	end 'writtenInTrees'
 
@@ -1077,7 +1076,7 @@ type Arm64SelfBuilds implements sys.DirectoryWork
 		let builder = compilers.Builder.make(repository)
 		for t in targets 'targets'
 			let args = try builder.selfBuildArgs(compiler, path: FilePath.joinedSpelling(root, name: "maxon"), extra: words("--target={t} {compilers.verifyIrFlag}"))
-			_ = try sys.capture(repository, env: env, name: compiler, args: args)
+			_ = try compilers.checked(repository, env: env, name: compiler, args: args)
 		end 'targets'
 	end 'runIn'
 

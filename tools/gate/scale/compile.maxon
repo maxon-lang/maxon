@@ -163,7 +163,7 @@ union Running
 	function ran(compiler String, dir String, job Job, args StringArray) returns Ended throws sys.Failure
 		match self 'running'
 			recorded(baseline, log) then return try recordedCompile(compiler, dir: dir, job: job, args: args, baseline: baseline, log: log)
-			direct then return try directCompile(compiler, dir: dir, args: args)
+			direct then return try directCompile(try compilers.ran(Directory.currentPath().path, env: buildEnvironment(), name: compiler, args: args, directory: Option.some(dir.clone())))
 		end 'running'
 	end 'ran'
 end 'Running'
@@ -173,7 +173,7 @@ end 'Running'
 function recordedCompile(compiler String, dir String, job Job, args StringArray, baseline quiet.Baseline, log quiet.Log) returns Ended throws sys.Failure
 	match job.series 'series'
 		build then return try settledBuild(compiler, dir: dir, what: job.words(), args: args, baseline: baseline, log: log)
-		lint then return try directCompile(compiler, dir: dir, args: args)
+		lint then return try directCompile(try sys.ran(dir, env: buildEnvironment(), name: compiler, args: args))
 	end 'series'
 end 'recordedCompile'
 
@@ -186,10 +186,10 @@ function settledBuild(compiler String, dir String, what String, args StringArray
 	return Ended.make(timed.out.clone(), cpu: cpu, peak: sys.bytesOf(timed.out.usage.peakResident), busy: busy)
 end 'settledBuild'
 
-function directCompile(compiler String, dir String, args StringArray) returns Ended throws sys.Failure
-	let out = try sys.ran(dir, env: buildEnvironment(), name: compiler, args: args)
+function directCompile(consumes out sys.Ran) returns Ended throws sys.Failure
+	let peak = sys.bytesOf(out.usage.peakResident)
 	let cpu = try quiet.childCpu(out.usage)
-	return Ended.make(out.clone(), cpu: cpu, peak: sys.bytesOf(out.usage.peakResident), busy: "")
+	return Ended.make(out, cpu: cpu, peak: peak, busy: "")
 end 'directCompile'
 
 // compiledOnce runs the job's compile, uncached, on one worker and unpreempted, and reads its --timings report. A build's program

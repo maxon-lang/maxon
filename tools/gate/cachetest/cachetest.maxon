@@ -125,7 +125,7 @@ type Run
 	// attempt is how the build of the project with the flags in the environment, to exeOf(name), ended, failed or not.
 	function attempt(buildEnv EnvMap, name String, flags StringArray) returns sys.Ran throws sys.Failure
 		try sys.makeDirectories(try sys.directoryOf(exeOf(name)))
-		return try sys.ran(repository, env: buildEnv, name: compiler, args: try self.buildArgs(name, flags: flags))
+		return try compilers.ran(repository, env: buildEnv, name: compiler, args: try self.buildArgs(name, flags: flags))
 	end 'attempt'
 
 	// built is what the compiler wrote building the project with the flags in the environment, to exeOf(name).
@@ -185,7 +185,7 @@ type Run
 		let noFlags = StringArray.create(0)
 		let uncached = try self.attempt(uncachedEnv, name: uncachedName, flags: noFlags)
 		for code in refusals 'refusals'
-			if uncached.succeeded or not uncached.output.contains(code) then throw sys.fail("after {what} the uncached build does not refuse with {code}, so that the cached build's equal ending shows nothing: it ended with {uncached.ending}, writing \"{uncached.output}\"")
+			if uncached.succeeded or not uncached.programOutput().contains(code) then throw sys.fail("after {what} the uncached build does not refuse with {code}, so that the cached build's equal ending shows nothing: it ended with {uncached.ending}, writing \"{uncached.output}\"")
 		end 'refusals'
 		let exe = exeOf(cachedName)
 		let previous = try sys.readBytes(exe)
@@ -200,8 +200,8 @@ type Run
 
 	// endedAlike holds the cached build to the uncached one: the same ending, and the same output but for the executable each names.
 	function endedAlike(cached sys.Ran, uncached sys.Ran, what String) throws sys.Failure
-		let cachedWrote = withOutputMarked(cached.output, output: exeOf(cachedName))
-		if cached.ending != uncached.ending or cachedWrote != withOutputMarked(uncached.output, output: exeOf(uncachedName)) 'differs'
+		let cachedWrote = withOutputMarked(cached.programOutput(), output: exeOf(cachedName))
+		if cached.ending != uncached.ending or cachedWrote != withOutputMarked(uncached.programOutput(), output: exeOf(uncachedName)) 'differs'
 			throw sys.fail("after {what} the cached build ended with {cached.ending}, writing \"{cached.output}\", and the uncached build with {uncached.ending}, writing \"{uncached.output}\"")
 		end 'differs'
 	end 'endedAlike'
@@ -271,13 +271,13 @@ function modifiedTime(path String) returns String throws sys.Failure
 	return "{info.modifiedTime}"
 end 'modifiedTime'
 
-type CaseRun implements sys.DirectoryWork
+type CaseRun
 	var repository as String
 	var compiler as String
 	var testCase as String
 	var procs as String
 
-	function runIn(mutates self, root String) throws sys.Failure
+	function runIn(root String) throws sys.Failure
 		let project = FilePath.joinedSpelling(root, name: projectDirectory)
 		try sys.copyTree(testCase, to: project)
 		var env = EnvMap.create()
@@ -314,8 +314,11 @@ type CaseRun implements sys.DirectoryWork
 	end 'runIn'
 
 	static function run(repository String, compiler String, testCase String, procs String) throws sys.Failure
-		var staged = CaseRun{repository: repository.clone(), compiler: compiler.clone(), testCase: casePath(repository, name: testCase), procs: procs.clone()}
-		try sys.inDirectory(try sys.temporaryDirectoryIn(try sys.absolute(repository, path: stagingParent), prefix: stagingPrefix), work: staged)
+		let staged = CaseRun{repository: repository.clone(), compiler: compiler.clone(), testCase: casePath(repository, name: testCase), procs: procs.clone()}
+		let root = try sys.temporaryDirectoryIn(try sys.absolute(repository, path: stagingParent), prefix: stagingPrefix)
+		// The replay of a failed compile reads the project with the edits in place.
+		try staged.runIn(root)
+		sys.removeTree(root)
 	end 'run'
 end 'CaseRun'
 
@@ -685,7 +688,7 @@ end 'runTiers'
 // which refuses the reader's built-in.
 function heldInProgramTier(r Run, what String, flags StringArray) throws sys.Failure
 	let uncached = try r.attempt(r.uncachedEnv, name: uncachedName, flags: StringArray.create(0))
-	if uncached.succeeded or not uncached.output.contains(libraryTierRefusal) 'unrefused'
+	if uncached.succeeded or not uncached.programOutput().contains(libraryTierRefusal) 'unrefused'
 		throw sys.fail("the uncached build in the program's tier does not refuse the reader with {libraryTierRefusal}: it ended with {uncached.ending}, writing \"{uncached.output}\"")
 	end 'unrefused'
 	try r.endedAlike(try r.attempt(r.env, name: cachedName, flags: flags), uncached: uncached, what: what)

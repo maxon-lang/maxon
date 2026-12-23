@@ -1,0 +1,30 @@
+// Pin the compiler before it starts, so a crash before the driver can print anything has a replay too. Keep the draw
+// out of the suite environment and of the stamp that decides which successful spec results can be reused.
+export function ran(root String, env EnvMap, name String, args StringArray, directory Option with String = Option.none) returns sys.Ran throws sys.Failure
+	let dir = match directory 'where'
+		some(path) gives path.clone()
+		none gives root.clone()
+	end 'where'
+	// A seed builds with the CLI of its release. Draw only for compilers built from this tree.
+	if args.contains(bootstrapFlag) then return try sys.ran(dir, env: env, name: name, args: args)
+	let seed = replay.seedForRun()
+	let tier = try Process.environmentVariable(replay.tierVariable) otherwise ""
+	var pinned = env.clone()
+	pinned.upsert(replay.seedVariable.clone(), value: seed.clone())
+	let rerun = replay.line(name, seed: seed, tier: tier, arguments: args, root: root)
+	var out = try sys.ran(dir, env: pinned, name: name, args: args) otherwise (error) 'failed'
+		match error 'failure'
+			unstarted then throw error.clone()
+			overran(reason) then throw sys.Failure.overran("{reason}\nrerun: {rerun}")
+			failed(reason) then throw sys.fail("{reason}\nrerun: {rerun}")
+		end 'failure'
+	end 'failed'
+	if not out.succeeded then out.output = "{out.output}\nrerun: {rerun}\n"
+	return out
+end 'ran'
+
+export function checked(root String, env EnvMap, name String, args StringArray) returns sys.Ran throws sys.Failure
+	let out = try ran(root, env: env, name: name, args: args)
+	if not out.succeeded then throw sys.fail("{sys.commandText(name, args: args)}: {out.ending}\n{out.output}")
+	return out
+end 'checked'

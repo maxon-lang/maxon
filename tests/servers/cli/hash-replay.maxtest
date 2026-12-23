@@ -1,0 +1,49 @@
+let ReplayProgram = "function main() returns ExitCode\n\tlet seed = try Process.environmentVariable(\"MAXON_HASH_SEED\") otherwise \"\"\n\tlet tier = try Process.environmentVariable(\"MAXON_HASH_TIER\") otherwise \"\"\n\tprint(\"\{seed\}:\{tier\}\\n\")\n\tlet args = CommandLine.args()\n\tfor i in 1 upto args.count() 'words'\n\t\tprint(\"[\{args.get(i)\}]\\n\")\n\tend 'words'\n\treturn 17\nend 'main'\n"
+
+let ReplaySeed = "--hash-seed=FEDCBA9876543210"
+
+let ReplayTier = "--hash-tier=software"
+
+test 'hash replay forwards the environment, program arguments and exit code'
+	let staged = harness.CommandCase.stagedProgram("cli-hash-replay", program: ReplayProgram)
+	let inherited = pinnedHash(harness.PinnedHashSeed)
+	let automatic = staged.runWithEnvironment([ReplaySeed, harness.ExecuteCommandName, harness.StagedProgramFileName], overrides: inherited)
+	try Expect.equal(automatic.exitCode(), expected: 17, message: automatic.stderr)
+	try Expect.equal(harness.withoutCarriageReturns(automatic.stdout), expected: "FEDCBA9876543210:\n", message: "the replay kept a pin from the inherited environment")
+	let named = staged.runWithEnvironment([ReplaySeed, ReplayTier, harness.ExecuteCommandName, harness.StagedProgramFileName, "--hash-tier=aes", "--hash-seed=", "--flag=two words", "", "a \"é"], overrides: inherited)
+	try Expect.equal(named.exitCode(), expected: 17, message: named.stderr)
+	try Expect.equal(harness.withoutCarriageReturns(named.stdout), expected: "FEDCBA9876543210:software\n[--hash-tier=aes]\n[--hash-seed=]\n[--flag=two words]\n[]\n[a \"é]\n", message: "the replay lost its tier or changed the program's arguments")
+	staged.discard()
+end 'hash replay forwards the environment, program arguments and exit code'
+
+test 'hash replay of a services run too small to cover its policies fails the same way'
+	let staged = harness.CommandCase.stagedProgram("cli-hash-services", program: ReplayProgram)
+	let args = ["fuzz", "--seed=7", "--count=1", "--schedules=4", "--services"]
+	let failed = staged.runWithEnvironment(args, overrides: pinnedHash("FEDCBA9876543210"))
+	try Expect.isTrue(failed.stderr.contains("Run more graphs with a larger --count"), message: failed.stderr)
+	try Expect.isTrue(failed.stderr.contains("rerun: maxon {ReplaySeed} {ReplayTier} {args.joined(separator: " ")}"), message: failed.stderr)
+	var words = [ReplaySeed, ReplayTier]
+	words.append(args.clone())
+	let again = staged.runWithEnvironment(words, overrides: pinnedHash(harness.PinnedHashSeed))
+	try Expect.equal(again.exitCode(), expected: 1, message: again.stderr)
+	try Expect.equal(again.stderr, expected: failed.stderr, message: "the service graph failed differently")
+	staged.discard()
+end 'hash replay of a services run too small to cover its policies fails the same way'
+
+test 'hash replay refuses malformed or repeated pins'
+	let staged = harness.CommandCase.stagedProgram("cli-hash-replay-refused", program: ReplayProgram)
+	for seed in ["--hash-seed=", "--hash-seed=01", "--hash-seed=0123456789abcdef00", "--hash-seed=0123456789abcdeg"] 'seeds'
+		try expectReplayRefused(staged, arguments: [seed.clone(), "version"], bad: seed)
+	end 'seeds'
+	for arg in [ReplaySeed, "--hash-tier=", "--hash-tier=auto"] 'arguments'
+		try expectReplayRefused(staged, arguments: [ReplaySeed, arg.clone(), "version"], bad: arg)
+	end 'arguments'
+	try expectReplayRefused(staged, arguments: [ReplaySeed, ReplayTier, ReplayTier, "version"], bad: ReplayTier)
+	staged.discard()
+end 'hash replay refuses malformed or repeated pins'
+
+function expectReplayRefused(staged harness.CommandCase, arguments StringArray, bad String) throws TestFailure
+	let refused = staged.run(arguments)
+	try Expect.equal(refused.exitCode(), expected: 1, message: "the compiler accepted {bad}: {refused.stdout}")
+	try Expect.isTrue(refused.stderr.contains("invalid option value: {bad}:"), message: refused.stderr)
+end 'expectReplayRefused'

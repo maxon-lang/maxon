@@ -828,16 +828,15 @@ function printedOf(result TestResult) returns String
 	return result.detail.sliceBytes(try at + actualMarker.byteLength() otherwise panic("runners: a detail past a word"), endPos: result.detail.byteLength()).clone()
 end 'printedOf'
 
-// rerunAssignments are the variables the rerun command of a failure's note sets, NAME=VALUE each.
-function rerunAssignments(note String) returns StringArray
-	let start = try (findText(note, needle: rerunMarker).unwrap() + rerunMarker.byteLength()) otherwise panic("runners: a note past a word")
-	let rest = note.sliceBytes(start, endPos: note.byteLength())
-	var assignments = StringArray.create(0)
-	for word in rest.split(" ") 'words'
-		if findText(word, needle: assignedValueSeparator).isSome() then assignments.push(word.clone())
-	end 'words'
-	return assignments
-end 'rerunAssignments'
+// Check the entire note before replaying its words. A quoted path need not be a single space-delimited word.
+function rerunArguments(note String, words StringArray) returns StringArray
+	let pinned = "{ir.hashSeedVariable}={firstPinnedSeed} {ir.hashTierVariable}={ir.hashTierSoftwareName}"
+	let line = replay.line("maxon", seed: firstPinnedSeed, tier: ir.hashTierSoftwareName, arguments: words)
+	table.assertEqStr(note, expected: " ({pinned}; rerun: {line})", label: "the rerun note")
+	var arguments = ["--hash-seed={firstPinnedSeed}", "--hash-tier=software"]
+	arguments.append(words.clone())
+	return arguments
+end 'rerunArguments'
 
 // loweredForInterpreter is source written to the file in made and lowered as the runners lower a program for the interpreter; a
 // program that does not compile is a panic of the test that what names.
@@ -862,45 +861,34 @@ end 'loweredInItsOwn'
 
 test 'an interpreted run that fails names the pins it ran under, and its rerun command prints the same'
 	var made = TestDirectory.make("interpreted-pins", of: "map-order")
-	let file = FilePath.joinedSpelling(made.path, name: "order.maxon")
+	let file = FilePath.joinedSpelling(made.path, name: "map order.maxon")
 	let compiled = loweredForInterpreter(made, file: file, source: mapOrderSource, what: "runners")
 	let failed = interpretedFailure(compiled, seed: firstPinnedSeed)
 	let printed = printedOf(failed)
 	let pins = HashPins.pinned(firstPinnedSeed, namedTier: "", hostTier: ir.hashTierAesName)
 	let note = hashPinNote(file, pins: pins, run: failed.failedRun)
-	let pinned = "{ir.hashSeedVariable}={firstPinnedSeed} {ir.hashTierVariable}={ir.hashTierSoftwareName}"
-	if note != " ({pinned}; rerun: {pinned} maxon --hash-env interp {file})" then panic("runners: the note of a failed interpreted run is{note}")
 	if printedOf(interpretedFailure(compiled, seed: secondPinnedSeed)) == printed then panic("runners: two seeds give the map's keys in one order, so the case pins nothing:\n{printed}")
-	let compiler = try TestCompiler.path() otherwise panic("runners: the test runs under no maxon test")
-	var arguments = StringArray.create(0)
-	arguments.push(commandline.hashEnvironmentFlag.clone())
-	arguments.push(commandline.interpCommandName.clone())
-	arguments.push(file.clone())
-	let rerun = runExecutable(compiler.path, runner: TargetRunner.native, directory: inheritedDirectory, environment: rerunAssignments(note), arguments: arguments, input: StandardInput.text(""), deadlineMs: testRunDeadlineMs, pins: HashPins.forRun(), serial: 0, runEnd: Option.none)
+	let arguments = rerunArguments(note, words: ["--hash-env", "interp", file.clone()])
+	let other = HashPins.pinned(secondPinnedSeed, namedTier: "", hostTier: ir.hashTierSoftwareName)
+	let again = compilerStdout(arguments, pins: other)
 	made.ended()
-	let again = match consumes rerun 'rerun'
-		ran(out) gives out.stdout
-		leftRunning(_, running) gives panic("runners: the rerun left {running.joined(separator: ", ")} running")
-		cannotStart(reason) gives panic("runners: the rerun did not start: {reason}")
-		timedOut(report) gives panic("runners: the rerun timed out: {report}")
-	end 'rerun'
 	if again != printed then panic("runners: the rerun under the note's pins printed\n{again}where the failed run printed\n{printed}")
 end 'an interpreted run that fails names the pins it ran under, and its rerun command prints the same'
 
 // failingBuildCaseSource is a build case whose command prints no line that it expects.
 let failingBuildCaseSource = "// maxon: version\n// expect-stdout: no version line holds this\nfunction main() returns ExitCode\n\treturn 0\nend 'main'\n"
 
-// corpusStdout is the standard output of the compiler given the words of a corpus run, under the assignments and pins.
-function corpusStdout(arguments StringArray, assignments StringArray, pins HashPins) returns String
+// compilerStdout is the standard output of the compiler given the words of a run, under the pins.
+function compilerStdout(arguments StringArray, pins HashPins) returns String
 	let compiler = try TestCompiler.path() otherwise panic("runners: the test runs under no maxon test")
-	let run = runExecutable(compiler.path, runner: TargetRunner.native, directory: inheritedDirectory, environment: assignments, arguments: arguments, input: StandardInput.text(""), deadlineMs: testRunDeadlineMs, pins: pins, serial: 0, runEnd: Option.none)
+	let run = runExecutable(compiler.path, runner: TargetRunner.native, directory: inheritedDirectory, environment: StringArray.create(0), arguments: arguments, input: StandardInput.text(""), deadlineMs: testRunDeadlineMs, pins: pins, serial: 0, runEnd: Option.none)
 	return match consumes run 'run'
 		ran(out) gives out.stdout
-		leftRunning(_, running) gives panic("runners: the corpus run left {running.joined(separator: ", ")} running")
-		cannotStart(reason) gives panic("runners: the corpus run did not start: {reason}")
-		timedOut(report) gives panic("runners: the corpus run timed out: {report}")
+		leftRunning(_, running) gives panic("runners: the compiler left {running.joined(separator: ", ")} running")
+		cannotStart(reason) gives panic("runners: the compiler did not start: {reason}")
+		timedOut(report) gives panic("runners: the compiler timed out: {report}")
 	end 'run'
-end 'corpusStdout'
+end 'compilerStdout'
 
 // rerunNoteIn is the note of the first line of stdout that has a rerun command, from its `(` to its `)`.
 function rerunNoteIn(stdout String) returns String
@@ -918,11 +906,9 @@ end 'rerunNoteIn'
 function expectCorpusRerun(words StringArray, path String)
 	var arguments = words.clone()
 	arguments.push(path.clone())
-	let failed = corpusStdout(arguments, assignments: StringArray.create(0), pins: HashPins.pinned(firstPinnedSeed, namedTier: "", hostTier: ir.hashTierSoftwareName))
+	let failed = compilerStdout(arguments, pins: HashPins.pinned(firstPinnedSeed, namedTier: "", hostTier: ir.hashTierSoftwareName))
 	let note = rerunNoteIn(failed)
-	let pinned = "{ir.hashSeedVariable}={firstPinnedSeed} {ir.hashTierVariable}={ir.hashTierSoftwareName}"
-	if note != " ({pinned}; rerun: {pinned} maxon {words.joined(separator: " ")} {path})" then panic("runners: the note of the failure of {path} is{note}")
-	let again = corpusStdout(rerunArguments(note), assignments: rerunAssignments(note), pins: HashPins.forRun())
+	let again = compilerStdout(rerunArguments(note, words: arguments), pins: HashPins.pinned(secondPinnedSeed, namedTier: "", hostTier: ir.hashTierSoftwareName))
 	table.assertEqStr(again, expected: failed, label: "what the rerun of the failure of {path} prints")
 end 'expectCorpusRerun'
 
@@ -940,6 +926,20 @@ test 'a build case that fails names the pins it ran under, and its rerun command
 	expectCorpusRerun([commandline.corpusCommandName.clone()], path: project.parentDir(file))
 	made.ended()
 end 'a build case that fails names the pins it ran under, and its rerun command fails the same'
+
+test 'a native corpus replay repeats the verdict even when the program exits successfully'
+	var made = TestDirectory.make("corpus-pins", of: "verdict")
+	let file = placedForRerun(made, place: "tests/run/café space.maxon")
+	try File.writeText(FilePath.init(file), content: "//> wrong\nfunction main() returns ExitCode\n\tprint(\"right\\n\")\n\treturn 0\nend 'main'\n") otherwise panic("runners: {file} cannot be written")
+	expectCorpusRerun([commandline.corpusCommandName.clone()], path: file)
+	made.ended()
+end 'a native corpus replay repeats the verdict even when the program exits successfully'
+
+test 'a native corpus replay leaves an automatic tier to each target'
+	let pins = HashPins.pinned(firstPinnedSeed, namedTier: "", hostTier: ir.hashTierAesName)
+	let note = hashPinNote("a.maxon", pins: pins, run: FailedRun.native)
+	if not note.endsWith("rerun: maxon --hash-seed={firstPinnedSeed} corpus a.maxon)") then panic("the native tier would prevent interpretation: {note}")
+end 'a native corpus replay leaves an automatic tier to each target'
 
 // wasiFailingSource is a program that compiles for every target but WebAssembly's.
 let wasiFailingSource = "function main() returns ExitCode\n#if os(Wasi)\n\tmissing()\n#endif\n\treturn 0\nend 'main'\n"

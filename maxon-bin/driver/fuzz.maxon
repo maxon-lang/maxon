@@ -529,7 +529,11 @@ function fuzzCommand(args StringArray, given Options) returns ExitCode throws as
 		print(seedListing(seedPrograms(options, seed: options.first, library: library).formPrograms(), numbers: false))
 		return 0
 	end 'dump'
-	if options.lane == FuzzLane.services then return servicesLane(options, program: library)
+	if options.lane == FuzzLane.services 'services'
+		let result = servicesLane(options, program: library)
+		if result != 0 then printError("{fuzzRerunNote(options, first: options.first, count: options.count)}\n")
+		return result
+	end 'services'
 	if options.record != "" 'worker'
 		if not isMarkedRecord(options.record) 'unmarked'
 			printError("fuzz: {commandline.fuzzWorkerFlag}{options.record} names a directory that no fuzz run made, and a worker records only in one that its run made for it\n")
@@ -1356,7 +1360,7 @@ end 'seedArguments'
 // them, again under them. The command names a tier only where the run was named one: a named tier binds the interpreter too,
 // which runs no other than software.
 function fuzzRerunNote(options FuzzOptions, first Count, count Count) returns String
-	return "({options.pins.reportLine()}; rerun: {options.pins.settingLine()} {commandline.programName} {seedArguments(options, first: first, count: count).joined(separator: " ")})"
+	return options.pins.rerunNote(seedArguments(options, first: first, count: count), autoTier: true).trim().clone()
 end 'fuzzRerunNote'
 
 // fuzzSeedDeadlineMs is the longest a worker has for one seed before its supervisor ends it: far above what a seed takes. The
@@ -1440,18 +1444,18 @@ function heardWorker(options FuzzOptions, workers W, first Count, count Count, a
 	if counted and run.overran 'unexited'
 		tally.unexited = table.successor(tally.unexited)
 		let last = try first + count - 1 otherwise panic("fuzz: the seeds pass the largest number")
-		printError("fuzz: the worker of seeds {first} to {last} printed its counts and did not exit, and was ended{run.outlived}: a compiler that hangs at its exit is a defect\n")
+		printError("fuzz: the worker of seeds {first} to {last} printed its counts and did not exit, and was ended{run.outlived}: a compiler that hangs at its exit is a defect\n{fuzzRerunNote(options, first: first, count: count)}\n")
 	end 'unexited'
 	return Option.some(WorkerHeard.make(run, counted: counted, counts: counts, overruns: overruns))
 end 'heardWorker'
 
 // seedInHand is the seed that a worker which gave no counts had in hand, or none where it ended before its first, which stops
 // the run.
-function seedInHand(run WorkerRun, record String) returns Option with Count
-	let recorded = recordedSeed(record)
+function seedInHand(run WorkerRun, options FuzzOptions, first Count, count Count) returns Option with Count
+	let recorded = recordedSeed(options.record)
 	if recorded.isSome() then return recorded
 	if not run.seen.isSome() 'unstarted'
-		printError("fuzz: a worker ended before its first program: {run.death}\n")
+		printError("fuzz: a worker ended before its first program: {run.death}\n{fuzzRerunNote(options, first: first, count: count)}\n")
 		return Option.none
 	end 'unstarted'
 	// A record that names no seed after the watch saw one is of a worker that was ended as it wrote the next.
@@ -1480,7 +1484,7 @@ function runChunk(options FuzzOptions, workers W, first Count, count Count, muta
 		return true
 	end 'counts'
 	let run = heard.run.clone()
-	let inHand = seedInHand(run, record: own.record)
+	let inHand = seedInHand(run, options: own, first: first, count: count)
 	if not inHand.isSome() then return false
 	let current = inHand.clone().unwrap()
 	let movedOn = run.overran and (not run.seen.isSome() or run.seen.clone().unwrap() != current)
@@ -1548,7 +1552,7 @@ function fuzzSummary(mutates tally FuzzTally, options FuzzOptions) returns ExitC
 		print("seeds that were slow: {tally.slow}, each of which overran a deadline and then passed {secondRunsAlone} times alone and may be a rare hang\n")
 		if options.keep != "" then print("the programs of the slow seeds are in {options.keep}, each under timeout<N>\n")
 	end 'slow'
-	var failed = tally.failures > 0 or tally.unexited > 0
+	var failed = false
 	let reached = try tally.accepted + tally.failures otherwise panic("fuzz: more programs than memory")
 	let wanted = try reached * minAcceptedDivisor otherwise panic("fuzz: more programs than memory")
 	if options.count >= minProgramsForAcceptedShare and wanted < options.count 'few'
@@ -1565,7 +1569,8 @@ function fuzzSummary(mutates tally FuzzTally, options FuzzOptions) returns ExitC
 		print("the analysis proved {tally.proven} of {tally.accesses} accesses, fewer than 1 in {minProvenDivisor}: a run whose programs prove almost nothing tests no proof, so the generator is biased toward what the analysis refuses\n")
 		failed = true
 	end 'unproven'
-	if failed 'failed'
+	if failed then print("{fuzzRerunNote(options, first: options.first, count: options.count)}\n")
+	if failed or tally.failures > 0 or tally.unexited > 0 'failed'
 		if options.keep != "" and tally.failures > 0 'kept'
 			print("the programs that failed are in {options.keep}, each as {options.lane.keptAs()}\n")
 		end 'kept'

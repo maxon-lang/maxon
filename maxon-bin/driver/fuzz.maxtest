@@ -732,7 +732,7 @@ test 'a failing seed of the scheduler lane says its seed, harness, end, search a
 	let pins = HashPins.pinned("0123456789abcdef", namedTier: "", hostTier: ir.hashTierAesName)
 	let replay = modelReplayCommand(path, pins: pins, seed: Option.some(7 as Count))
 	let line = schedulerFailureLine(7, harness: "scheduler", kind: ModelVerdictKind.failed, ended: "the hang oracle\nfailed", schedule: search, replay: replay, runtimeNote: "")
-	let wanted = "seed 7: scheduler: failure: the hang oracle\nfailed\n{search}; replay: {pins.reportLine()} maxon --hash-env interp --model=x64-linux --seed=7 {path}"
+	let wanted = "seed 7: scheduler: failure: the hang oracle\nfailed\n{search}; replay: maxon --hash-seed={pins.seed} --hash-tier={pins.tier} --hash-env interp --model=x64-linux --seed=7 {path}"
 	if line != wanted then panic("fuzz: the line of a failing seed is {line}")
 	if not search.contains("processors") or not search.contains("knobs on") then panic("fuzz: the search of a seed does not name its processors and knobs: {search}")
 	let gap = schedulerFailureLine(8, harness: "green-events", kind: ModelVerdictKind.gapped, ended: "a gap of unmodelled", schedule: search, replay: replay, runtimeNote: "")
@@ -740,7 +740,7 @@ test 'a failing seed of the scheduler lane says its seed, harness, end, search a
 	let ending = model.ModelEnd.found(interp.OracleFailure.make(interp.Oracle.livelock, found: "more than 100 steps, the last in runtime::retake, block 5"))
 	let note = "; runtime/ differs from HEAD (runtime digest 0123456789abcdef)"
 	let livelock = schedulerFailureLine(3, harness: "scheduler", kind: ModelVerdictKind.failed, ended: ending.text(), schedule: search, replay: modelReplayCommand(path, pins: pins, seed: Option.some(3 as Count)), runtimeNote: note)
-	let livelockWanted = "seed 3: scheduler: failure: the livelock oracle failed: more than 100 steps, the last in runtime::retake, block 5; {search}; replay: {pins.reportLine()} maxon --hash-env interp --model=x64-linux --seed=3 {path}{note}"
+	let livelockWanted = "seed 3: scheduler: failure: the livelock oracle failed: more than 100 steps, the last in runtime::retake, block 5; {search}{note}; replay: maxon --hash-seed={pins.seed} --hash-tier={pins.tier} --hash-env interp --model=x64-linux --seed=3 {path}"
 	if livelock != livelockWanted then panic("fuzz: the line of a livelock is {livelock}")
 end 'a failing seed of the scheduler lane says its seed, harness, end, search and the command that replays it, on one line where its end is'
 
@@ -1248,6 +1248,21 @@ test 'the line that fails a second run names what the first run overran'
 	if failed != "seed 7: the worker was ended, and run again alone: the two differ" then panic("fuzz: the line is {failed}")
 	if secondRunLine("seed 70: other", overrun: overrun) != "seed 70: other" then panic("fuzz: a line of another seed is changed")
 end 'the line that fails a second run names what the first run overran'
+
+test 'a worker with no blamed seed replays its chunk with the hash seed and a tier only where named'
+	var process = TestProcess.start()
+	var options = FuzzOptions.new(process.options(checkoutHome()))
+	options.lane = FuzzLane.modules
+	options.native = true
+	options.schedules = 3
+	let chunk = "fuzz --seed=7 --count=2 --schedules=3 --native --modules"
+	for (tier, flag) in [("", ""), (ir.hashTierSoftwareName, " --hash-tier=software")] 'tiers'
+		options.pins = HashPins.pinned(firstPinnedSeed, namedTier: tier, hostTier: ir.hashTierAesName)
+		let note = fuzzRerunNote(options, first: 7, count: 2)
+		if not note.endsWith("rerun: maxon --hash-seed={firstPinnedSeed}{flag} {chunk})") then panic("fuzz: the worker's replay changes its tier or chunk: {note}")
+	end 'tiers'
+	process.ended()
+end 'a worker with no blamed seed replays its chunk with the hash seed and a tier only where named'
 
 test 'a worker that gives its counts and does not exit fails the run and no seed'
 	var process = TestProcess.start()

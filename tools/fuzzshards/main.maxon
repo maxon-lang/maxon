@@ -61,10 +61,21 @@ type Shard
 	var number as Count
 	var first as Count
 	var count as Count
+	var hashSeed as String
+	var hashTier as String
 
-	static function make(number Count, first Count, count Count) returns Self
-		return Self{number: number, first: first, count: count}
+	static function make(number Count, first Count, count Count, consumes hashSeed String, hashTier String) returns Self
+		return Self{number: number, first: first, count: count, hashSeed: hashSeed, hashTier: hashTier.clone()}
 	end 'make'
+
+	function includes(seed Count) returns bool
+		return seed >= first and seed - first < count
+	end 'includes'
+
+	function command(compiler String, flags StringArray, out String) returns String
+		let arguments = fuzzArguments(flags, first: first, count: count, keep: keepPath(out, shard: number))
+		return replay.line(compiler, seed: hashSeed, tier: hashTier, arguments: arguments)
+	end 'command'
 end 'Shard'
 
 typealias Shards = Array with Shard
@@ -159,13 +170,15 @@ function run(compiler String, flags StringArray, first Count, count Count, shard
 	try appendSummary(summary, text: "### {lane} on {systemName()} {machineName()}\n\nRange: {range}.\n\n")
 	var started = Shards.create(0)
 	var ends = EndsArray.create(0)
+	let tier = try Process.environmentVariable(replay.tierVariable) otherwise ""
 	var s = first
 	var left = count
 	for k in 0 upto shards 'shards'
 		if left == 0 then break 'shards'
 		let m = per if per < left else left
-		started.push(Shard.make(k, first: s, count: m))
-		ends.push(async runShard(compiler.clone(), flags: flags.clone(), shard: Shard.make(k, first: s, count: m), out: out.clone()))
+		let shard = Shard.make(k, first: s, count: m, hashSeed: replay.seedForRun(), hashTier: tier)
+		started.push(shard.clone())
+		ends.push(async runShard(compiler.clone(), flags: flags.clone(), shard: shard, out: out.clone()))
 		left = left - m
 		if left > 0 then s = try s + m otherwise panic("fuzzshards: a shard past the last seed")
 	end 'shards'
@@ -182,7 +195,10 @@ function run(compiler String, flags StringArray, first Count, count Count, shard
 			print("   {line}\n")
 		end 'tail'
 		slow.append(slowLines(log))
-		if code != 0 then failed.push(Shard.make(shard.number, first: shard.first, count: shard.count))
+		if code != 0 'failed'
+			print("fuzzshards: shard {shard.number}; reproduce with: {shard.command(compiler, flags: flags, out: out)}\n")
+			failed.push(shard.clone())
+		end 'failed'
 	end 'reports'
 	try reportSlow(slow, summary: summary)
 	if failed.count() == 0 'passed'
@@ -190,7 +206,7 @@ function run(compiler String, flags StringArray, first Count, count Count, shard
 		try appendSummary(summary, text: "Every shard passed.\n")
 		return exitPassed
 	end 'passed'
-	try reportFailures(compiler, lane: lane, scheduler: scheduler, failed: failed, out: out, summary: summary)
+	try reportFailures(compiler, flags: flags, lane: lane, failed: failed, out: out, summary: summary)
 	return exitFailed
 end 'run'
 
@@ -202,22 +218,30 @@ let shardSeedDeadlineMs = 120000 as Count
 // its first seed (its fuzzSetupDeadlineMs), which a shard of few seeds would else not have.
 let shardSetupDeadlineMs = 600000 as Count
 
-// runShard runs fuzz over the shard's seeds, its standard output into its log and then its standard error, and gives its exit
-// code.
-function runShard(consumes compiler String, consumes flags StringArray, consumes shard Shard, consumes out String) returns ExitInt
-	let log = logPath(out, shard: shard.number)
+function fuzzArguments(flags StringArray, first Count, count Count, keep String) returns StringArray
 	var arguments = StringArray.create(0)
 	arguments.push("fuzz")
 	for flag in flags 'flags'
 		arguments.push(flag.clone())
 	end 'flags'
-	arguments.push("--seed={shard.first}")
-	arguments.push("--count={shard.count}")
-	arguments.push("--keep={keepPath(out, shard: shard.number)}")
+	arguments.push("--seed={first}")
+	arguments.push("--count={count}")
+	arguments.push("--keep={keep}")
+	return arguments
+end 'fuzzArguments'
+
+// runShard runs fuzz over the shard's seeds, its standard output into its log and then its standard error, and gives its exit
+// code.
+function runShard(consumes compiler String, consumes flags StringArray, consumes shard Shard, consumes out String) returns ExitInt
+	let log = logPath(out, shard: shard.number)
 	let logFile = try FilePath.from(log) otherwise return notStarted
 	let shardDeadlineMs = try (shardSetupDeadlineMs + shard.count * shardSeedDeadlineMs) as WaitDeadlineMs otherwise panic("fuzzshards: a shard of {shard.count} seeds has no deadline")
 	var config = Configuration.create(Executable.name(compiler.clone()), deadline: shardDeadlineMs)
-	config.arguments = arguments
+	config.arguments = fuzzArguments(flags, first: shard.first, count: shard.count, keep: keepPath(out, shard: shard.number))
+	var pins = EnvMap.create()
+	pins.upsert(replay.seedVariable.clone(), value: shard.hashSeed.clone())
+	if shard.hashTier != "" then pins.upsert(replay.tierVariable.clone(), value: shard.hashTier.clone())
+	config.environment = Environment.inheritUpdating(pins)
 	config.standardOutput = OutputDestination.file(logFile)
 	config.standardError = OutputDestination.collect(errorLimit)
 	let ran = try config.run() otherwise (e) 'unstarted'
@@ -233,21 +257,28 @@ end 'runShard'
 
 // reportFailures names the failing seeds, the lowest and the command that reproduces it, and copies the failing programs and
 // the logs of the failed shards to failures/.
-function reportFailures(compiler String, lane String, scheduler bool, failed Shards, out String, summary String) throws Failure
+function reportFailures(compiler String, flags StringArray, lane String, failed Shards, out String, summary String) throws Failure
 	let failures = FilePath.joinedSpelling(out, name: "failures")
 	try makeDirectories(failures)
 	var seeds = Seeds.create(0)
+	var commands = StringArray.create(0)
 	for shard in failed 'seeds'
-		for name in collectKept(out, shard: shard.number, failures: failures, seeds: seeds) 'strangers'
+		commands.push(shard.command(compiler, flags: flags, out: out))
+		var found = Seeds.create(0)
+		for name in collectKept(out, shard: shard.number, failures: failures, seeds: found) 'strangers'
 			print("fuzzshards: shard {shard.number} kept a name this runner does not know, copied to failures/{name}\n")
 		end 'strangers'
 		let log = readOrEmpty(logPath(out, shard: shard.number))
 		for line in log.split("\n") 'lines'
 			let seed = seedOfLine(line)
-			if seed.isSome() then seeds.push(seed.unwrap())
+			if seed.isSome() then found.push(seed.unwrap())
 		end 'lines'
+		for seed in found 'reported'
+			if shard.includes(seed) then seeds.push(seed)
+		end 'reported'
 		copyOrNot(logPath(out, shard: shard.number), to: FilePath.joinedSpelling(failures, name: "shard{shard.number}.log"))
 	end 'seeds'
+	try appendSummary(summary, text: "Reproduce each failed shard:\n\n```\n{commands.joined(separator: "\n")}\n```\n\n")
 	seeds.sort()
 	var named = Seeds.create(0)
 	for seed in seeds 'unique'
@@ -260,11 +291,13 @@ function reportFailures(compiler String, lane String, scheduler bool, failed Sha
 			list.push("{seed}")
 		end 'list'
 		let seedText = list.joined(separator: " ")
-		if scheduler 'replayed'
+		if flags.contains(schedulerFlag) 'replayed'
 			try reportReplay(lowest, seedText: seedText, failed: failed, out: out, summary: summary)
 			return
 		end 'replayed'
-		let command = "{compiler} {lane} --seed={lowest} --count=1 --keep=kept"
+		let shard = shardOf(failed, seed: lowest)
+		let arguments = fuzzArguments(flags, first: lowest, count: 1, keep: "kept")
+		let command = replay.line(compiler, seed: shard.hashSeed, tier: shard.hashTier, arguments: arguments)
 		print("fuzzshards: FAILED, failing seeds: {seedText}\n")
 		print("fuzzshards: first failing seed {lowest}; reproduce with: {command}\n")
 		try appendSummary(summary, text: "**FAILED.** First failing seed: **{lowest}** (failing seeds: {seedText}).\n\nReproduce from the root of a checkout of this commit, with the compiler built from it:\n\n```\n{command}\n```\n\n`{lane} --dump --seed={lowest}` prints the program; the failing programs are in the run's artifact.\n")
@@ -282,6 +315,13 @@ function reportFailures(compiler String, lane String, scheduler bool, failed Sha
 	end 'logs'
 	try appendSummary(summary, text: "**FAILED** with no failing seed named, in shards:{numbers}; their logs are in the job log and the run's artifact.\n")
 end 'reportFailures'
+
+function shardOf(failed Shards, seed Count) returns Shard
+	for shard in failed 'shards'
+		if shard.includes(seed) then return shard.clone()
+	end 'shards'
+	panic("fuzzshards: seed {seed} lies outside every failed shard")
+end 'shardOf'
 
 // reportReplay names the failing seeds of the scheduler lane and gives the report of the lowest, whose command replays it
 // under the hash pins of its shard.
@@ -410,7 +450,7 @@ function reportedLines(log String, scheduler bool) returns StringArray
 			counts = StringArray.create(0)
 			continue 'lines'
 		end 'report'
-		counts.push(line.clone())
+		if not line.startsWith(replay.manualPrefix) then counts.push(line.clone())
 	end 'lines'
 	return counts
 end 'reportedLines'
@@ -419,10 +459,12 @@ end 'reportedLines'
 // that replays it; none for a seed that the log does not name.
 function seedReport(log String, seed Count) returns StringArray
 	var report = StringArray.create(0)
+	var replayed = false
 	for line in log.lines() 'lines'
 		if report.count() == 0 and not seedOfLine(line).holds(seed) then continue 'lines'
+		if replayed and not line.startsWith(replay.manualPrefix) then break 'lines'
 		report.push(line.clone())
-		if line.contains(replayMark) then break 'lines'
+		if line.contains(replayMark) then replayed = true
 	end 'lines'
 	return report
 end 'seedReport'
