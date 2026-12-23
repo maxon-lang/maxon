@@ -95,6 +95,15 @@ export type DebugEntry
 		return kind == DebugKind.debugValue and reg != noReg
 	end 'holdsRegister'
 
+	// A removed definition can still name a register that a pass renames, but gives its value nowhere.
+	function definesValue() returns bool
+		return kind == DebugKind.debugValue and block != noAnchor
+	end 'definesValue'
+
+	export function definesRegisterValue() returns bool
+		return self.definesValue() and reg != noReg
+	end 'definesRegisterValue'
+
 	// join makes the definition one that only names a parameter of its block (joined), which every edge into the block gives:
 	// it happens on every path, never on one edge of a terminator alone.
 	function join(mutates self)
@@ -281,7 +290,7 @@ end 'JoinNames'
 // constantDefinitions) is known by value wherever the definition reaches, and a register that nothing defines names
 // nothing. flow is built of f.
 export function strays(f IrFunction, flow Flow, constants Array with Count, i Count) returns bool
-	if not f.debugAt(i).holdsRegister() or f.debugAt(i).block == noAnchor then return false
+	if not f.debugAt(i).definesRegisterValue() then return false
 	let r = f.debugAt(i).reg
 	if table.itemAt(constants, at: regIndex(r)) != notConstant or not flow.defs.definedAt(regIndex(r)) then return false
 	let block = f.debugAt(i).block
@@ -313,7 +322,7 @@ export type DefinitionsByReg
 			head.push(noDefinition)
 		end 'regs'
 		for i in next.count() upto f.debug.count() 'entries'
-			let held = f.debugAt(i).holdsRegister() and f.debugAt(i).block != noAnchor
+			let held = f.debugAt(i).definesRegisterValue()
 			next.push(table.itemAt(head, at: regIndex(f.debugAt(i).reg)) if held else noDefinition)
 			if held then table.setItemAt(head, at: regIndex(f.debugAt(i).reg), value: i)
 		end 'entries'
@@ -1304,7 +1313,7 @@ end 'renameBound'
 extension IrFunction
 	// definesByReference is whether entry i of the debug list gives a parameter by reference the address of its place.
 	function definesByReference(i Count) returns bool
-		return self.debugAt(i).holdsRegister() and self.debugAt(self.debugAt(i).binding).byRef
+		return self.debugAt(i).definesRegisterValue() and self.debugAt(self.debugAt(i).binding).byRef
 	end 'definesByReference'
 end 'IrFunction'
 

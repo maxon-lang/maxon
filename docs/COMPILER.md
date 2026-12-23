@@ -3439,7 +3439,9 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   no instructions or registers, turning empty slots into `debugEnd`), and `Ssa.nameValues` defines on each block
   parameter it places the pieces that hold its part there. `ir.carryLocals` copies
   `DebugEntry.piece` into inlined copies, and `--verify-ir` checks piece alignment, that no `debugValue` leaves optimization
-  with a transient `slot`, and that none gives a parameter by reference a constant for the address of its place. A register of a value that a
+  with a transient `slot`, and that no definition with a surviving anchor gives a constant as the address of a
+  parameter's place or a held buffer. A definition whose block was removed gives no value, even if a pass replaces
+  its register with a constant. A register of a value that a
   pass removes names nothing, but for one made from constants alone: a pass that takes such an instruction out of the blocks
   keeps it where a definition names its register, or names a tagged word made of it (`ir.keepConstants`, in
   `IrFunction.removedConstants`, which inlining carries with the callee's locals). In an inlined copy each of the callee's parameters holds the argument the call passes

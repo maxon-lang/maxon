@@ -811,12 +811,12 @@ let jumpSpanOffset = 19 as diag.U32
 
 // The copies ahead of a jump write registers that records name up to the block's end: a loop passes its two values back to
 // its header the other way round, and each name follows its value to where the copies put it.
-test 'a record follows the value that a jump s copies move out of its register'
-	var p = ir.irProject()
+function requireSwappedRegisters(machine ast.Target)
+	var p = ir.irProject(target: machine.clone())
 	var decl as ast.FuncID
 	var span as ir.Word
 	var b = blocksBuilder(p, name: "swapped", params: 2, decl: decl, span: span)
-	let headSpan = ir.ownSpan(b.f.origins, module: 0 as diag.ModuleID, offset: addedSpanOffset)
+	let headSpan = ir.ownSpan(b.f.origins, module: 0 as diag.ModuleID, offset: branchSpanOffset)
 	let jumpSpan = ir.ownSpan(b.f.origins, module: 0 as diag.ModuleID, offset: jumpSpanOffset)
 	var bp = ir.BpFn.of(b, decl: decl)
 	let entry = bp.block()
@@ -837,8 +837,10 @@ test 'a record follows the value that a jump s copies move out of its register'
 	bp.b.pos = span
 	bp.b.terminate(done, t: ir.newRet(left))
 	let sel = harvested(p, f: bp.b.finish(), symbol: "swapped")
-	let before = codeOf(sel, offset: addedSpanOffset).start
+	// The header's line can include both the prologue and the copies in the body. Its branch precedes every copy.
+	let before = table.predecessor(sel.layout.codeEndAt(ir.blockIndex(head)))
 	let jump = codeOf(sel, offset: jumpSpanOffset).start
+	if before < codeOf(sel, offset: branchSpanOffset).start or before >= jump then panic("the header does not precede the jump")
 	let xBefore = registerShowing(sel, name: "x", at: before)
 	if xBefore == registerShowing(sel, name: "y", at: before) then panic("x and y are shown in one register, {xBefore}")
 	let xAtJump = registerShowing(sel, name: "x", at: jump)
@@ -846,6 +848,12 @@ test 'a record follows the value that a jump s copies move out of its register'
 	// The copies exchange the two registers, through a third where one is free.
 	if yAtJump != xBefore then panic("at the jump y is shown in register {yAtJump}, not in {xBefore}, where the copies ahead of it put it")
 	if xAtJump == xBefore then panic("at the jump x is shown in register {xAtJump}, which the copies ahead of it gave y")
+end 'requireSwappedRegisters'
+
+test 'a record follows the value that a jump s copies move out of its register'
+	for machine in nativeTargets 'targets'
+		requireSwappedRegisters(machine)
+	end 'targets'
 end 'a record follows the value that a jump s copies move out of its register'
 
 // A jump that leaves a scope ends it once its own code has run, so that a stop on a `break` still has the locals it leaves.
