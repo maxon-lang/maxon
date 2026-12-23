@@ -6029,7 +6029,10 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   Other doors, whose cases are composed from drawn parts (`maxon-bin/fuzz/ownedcalls.maxon`), test the calls that
   nobody writes (an interpolation's `toString`, an operator's `equals` or `compare`, a `for`'s iteration protocol, the drop
   at the end of a scope), a copy of a field made before the field is assigned, and the layouts of generic records and unions,
-  every field read back. One door gives variables lent tuples from pass to pass of a loop, by a call or by an await, some promises cancelled, some as a fallback that is a variable and some in another tuple, beside tuples that a `for mutates` changes (`maxon-bin/fuzz/carried.maxon`): the
+  every field read back. The doors of a payload that a match arm lends to change (`maxon-bin/fuzz/marked.maxon`), over a union
+  held in a box, as its record's address, as a tagged word or as its String, replace or move the subject or what holds it in the
+  arm, move the payload out of it, borrow from the payload while the same statement writes it, or match the payload again and
+  write it while the inner payload is lent; each has a twin made legal, which reads back the value written. One door gives variables lent tuples from pass to pass of a loop, by a call or by an await, some promises cancelled, some as a fallback that is a variable and some in another tuple, beside tuples that a `for mutates` changes (`maxon-bin/fuzz/carried.maxon`): the
   generator runs the case as it writes it, and the program panics where a read is not what that run gave. Each seed enables half
   of the doors (swarm testing), and every index, branch and success of a `try` is the generator's,
   so each case carries its truth by construction: whether it breaks the rule at run time, whether the rule as `docs/SUBSET.md`
