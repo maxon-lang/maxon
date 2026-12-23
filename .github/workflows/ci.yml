@@ -1,8 +1,8 @@
 # The gate on the hosts GitHub runs. Each lane's target, runner and gate jobs are its row of tools/scripts/targets/targets.tsv, which
-# the job `lanes` reads: every row with the role `gate` runs `gate check --part=main` in one job and each item of its `gate-parts` cell
-# in another, at once; a row with `host-only-gate` passes `--host-only` (the runner has no WSL distribution or Mac, and the run names
+# the job `lanes` reads: every row with the role `gate` runs `gate check --part=` with its `gate-main` cell in one job and with each
+# item of its `gate-parts` cell in another, at once; a row with `host-only-gate` passes `--host-only` (the runner has no WSL distribution or Mac, and the run names
 # each step it leaves out); the row with `cross-built-compiler` runs natively the lanes of a compiler that another job
-# cross-built, `gate suites --part=main` in one job and each item of its `gate-parts` cell in another (docs/COMPILER.md,
+# cross-built, `gate suites --part=` with the same two cells of its own (docs/COMPILER.md,
 # "Continuous integration"). Every job's tools/gate.ps1 or tools/gate.sh fetches the seed that
 # tools/scripts/seed-tag pins from its public URL (tools/scripts/fetch-seed.ps1, tools/scripts/fetch-seed.sh) into .bootstrap/ before
 # it builds anything. The job `fresh-clone` is the one flow a developer follows, with nothing but the release that tools/scripts/release-tag names installed.
@@ -56,9 +56,9 @@ jobs:
         run: |
           cap=40
           fresh="$(./tools/scripts/targets/matrix.sh json --columns target,runner native)"
-          main="$(./tools/scripts/targets/matrix.sh json --columns target,runner,roles --with part=main --with cap=$cap native roles=gate)"
+          main="$(./tools/scripts/targets/matrix.sh json --columns target,runner,roles --each part=gate-main --with cap=$cap native roles=gate)"
           parts="$(./tools/scripts/targets/matrix.sh json --columns target,runner,roles --each part=gate-parts --with cap=$cap native roles=gate)"
-          crossmain="$(./tools/scripts/targets/matrix.sh json --columns target,runner,roles --with part=main --with cap=$cap native roles=cross-built-compiler)"
+          crossmain="$(./tools/scripts/targets/matrix.sh json --columns target,runner,roles --each part=gate-main --with cap=$cap native roles=cross-built-compiler)"
           crossparts="$(./tools/scripts/targets/matrix.sh json --columns target,runner,roles --each part=gate-parts --with cap=$cap native roles=cross-built-compiler)"
           crossbuilt="$(jq -c -n --argjson main "$crossmain" --argjson parts "$crossparts" '{include: ($main.include + $parts.include)}')"
           {
@@ -83,8 +83,9 @@ jobs:
           sh tools/scripts/test-matrix.sh
           python3 -I tools/scripts/test-bench-common.py
 
-  # The part main of a lane's gate: the generators, the compiler's own suites and tests, the debug info and, on every host, the proof that the
-  # compiler reproduces itself. Every part of tools/gate/suites is in exactly one of a lane's jobs (its test holds the table to it).
+  # The part main of a lane's gate, with the parts that its row's `gate-main` cell joins to it: the generators, the compiler's own suites and
+  # tests, the debug info and, on every host, the proof that the compiler reproduces itself. Every part of tools/gate/suites is in
+  # exactly one of a lane's jobs (its test holds the table to it).
   gate-main:
     needs: lanes
     strategy:
@@ -113,13 +114,17 @@ jobs:
           /usr/sbin/DevToolsSecurity -status
       # The gate's step `driver tasks` runs the repository's tasks, the extension's among them: they need Node and the extension's
       # packages before the checks lane runs, and the extension suite below reads the same node_modules.
-      - name: Node for the extension tasks and the VS Code extension suite
+      - &node
+        name: Node for the extension tasks and the VS Code extension suite
+        if: ${{ contains(format('+{0}+', matrix.part), '+main+') || contains(format('+{0}+', matrix.part), '+servers+') }}
         uses: actions/setup-node@v5
         with:
           node-version-file: vscode-extension/.node-version
           cache: npm
           cache-dependency-path: vscode-extension/package-lock.json
-      - name: Extension packages
+      - &extension-packages
+        name: Extension packages
+        if: ${{ contains(format('+{0}+', matrix.part), '+main+') || contains(format('+{0}+', matrix.part), '+servers+') }}
         working-directory: vscode-extension
         run: npm ci
       # On Windows with Git for Windows' bash: the archives are packed and unpacked by the scripts that run with it.
@@ -168,10 +173,11 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
           overwrite: true
-      # The VS Code extension's end-to-end suite runs against the compiler the gate just built, on the lanes whose row has the role
-      # `vscode-suite`. It runs after a gate failure too, so a red gate cannot hide its result.
-      - name: VS Code extension suite
-        if: ${{ !cancelled() && contains(format(',{0},', matrix.roles), ',vscode-suite,') }}
+      # The VS Code extension's end-to-end suite runs against the compiler the gate just built, in the job that runs the part servers of a
+      # lane whose row has the role `vscode-suite`. It runs after a gate failure too, so a red gate cannot hide its result.
+      - &extension-suite
+        name: VS Code extension suite
+        if: ${{ !cancelled() && contains(format(',{0},', matrix.roles), ',vscode-suite,') && contains(format('+{0}+', matrix.part), '+servers+') }}
         shell: bash
         run: |
           set -euo pipefail
@@ -196,8 +202,8 @@ jobs:
               ;;
           esac
 
-  # The other gate jobs of a lane, one for each item of its `gate-parts` cell: the fuzz steps, the compiles of the corpus and of
-  # the compiler's own tests for the targets that the lane's host does not run, the spec tests with what is compiled and not run,
+  # The other gate jobs of a lane, one for each item of its `gate-parts` cell: the server tests where the lane's `gate-main` job does not
+  # run them, the fuzz steps, the compiles of the corpus and of the compiler's own tests for the targets that the lane's host does not run, the spec tests with what is compiled and not run,
   # the programs compiled and run on the host, and the part `wasm`
   # (the spec tests of the WebAssembly target, run by the wasmtime that its step fetches), which one lane's row names.
   gate-parts:
@@ -211,6 +217,8 @@ jobs:
       - *windows-git
       - uses: actions/checkout@v5
       - *macos-developer-tools
+      - *node
+      - *extension-packages
       # The gate's step `memcheck of a preempted program`, of the part run, runs valgrind, and fails in CI where it is missing.
       - name: Install valgrind (x64 Linux)
         if: runner.os == 'Linux' && runner.arch == 'X64' && contains(matrix.part, 'run')
@@ -244,6 +252,7 @@ jobs:
           if (-not (Get-Command winget.exe -ErrorAction SilentlyContinue)) { throw "App Installer left no winget alias on PATH" }
       - *gate-windows
       - *windows-crash-dumps-upload
+      - *extension-suite
 
   # What a developer does with a clone: the release that tools/scripts/release-tag names (the one the gate compiles maxon.maxtasks
   # with, which a release cut moves) is installed, the repository is cloned (with no git setting of the job's
@@ -300,7 +309,7 @@ jobs:
   cross-built-compiler:
     uses: ./.github/workflows/cross-built-compiler.yml
 
-  # The lanes of the compiler that job cross-built, one job for each part of the gate that the row's `gate-parts` cell and `main` name.
+  # The lanes of the compiler that job cross-built, one job for each part of the gate that the row's `gate-main` and `gate-parts` cells name.
   cross-built-lanes:
     needs: [lanes, cross-built-compiler]
     strategy:

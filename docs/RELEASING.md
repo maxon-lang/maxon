@@ -189,18 +189,19 @@ empty cell, and a cell that holds several values is a comma list. Readers find a
 | `docker` | its Docker platform architecture |
 | `shell` | the login shell `install-script.yml` runs `install.sh` under |
 | `roles` | the CI work the row's lane hosts, as a comma list of the roles below; a workflow tests one with `contains(format(',{0},', matrix.roles), ',<role>,')`, or selects the rows that hold it with `matrix.sh`'s `roles=<role>` |
-| `gate-parts` | the gate jobs of the lane's CI run other than `main`, as a comma list, each job's parts joined by `+`: `fuzz,cross,specs,run,wasm` is five jobs, `fuzz+cross,specs,run` is three (one that runs both `fuzz` and `cross`, and one each for `specs` and `run`), `-` is none. `ci.yml` makes one `gate-parts` job per item (`matrix.sh json --each part=gate-parts native roles=gate`) and passes it to `gate check --part=`; the row with the role `cross-built-compiler` has the same cell, and `ci.yml` makes its `cross-built-lanes` jobs the same way and passes each to `gate suites --part=` |
+| `gate-main` | the parts of the gate that the lane's `gate-main` job of `ci.yml` runs, joined by `+`: `main`, or `main+servers` where the server tests have no job of their own; `-` for a target with no gate job. The row with the role `cross-built-compiler` has the same cell |
+| `gate-parts` | the other gate jobs of the lane's CI run, as a comma list, each job's parts joined by `+`: `fuzz,cross,specs,run,wasm` is five jobs, `fuzz+cross,specs,run` is three (one that runs both `fuzz` and `cross`, and one each for `specs` and `run`), `-` is none. `ci.yml` makes one `gate-parts` job per item (`matrix.sh json --each part=gate-parts native roles=gate`) and passes it to `gate check --part=`; the row with the role `cross-built-compiler` has the same cell, and `ci.yml` makes its `cross-built-lanes` jobs the same way and passes each to `gate suites --part=` |
 
 The roles a row can hold:
 
 | Role | Meaning |
 |---|---|
-| `gate` | `ci.yml` runs `gate check` on the lane's runner, from the lane's own seed: the `main` part, then the lane's `gate-parts` jobs |
+| `gate` | `ci.yml` runs `gate check` on the lane's runner, from the lane's own seed: the job of its `gate-main` cell, and its `gate-parts` jobs |
 | `host-only-gate` | the lane's gate jobs pass `--host-only`, because its runner has no WSL distribution to run the Linux targets in |
 | `services` | the lane's runner runs every `ci.yml` job that is no target's lane (`lanes`, `scripts`, `cross-built-compiler`, `verdict`). Exactly one native row has it, and a workflow spells its runner as `runs-on: ` followed by the runner of that row |
-| `vscode-suite` | the lane runs the VS Code extension suite after its gate: on the Node version `vscode-extension/.node-version` names, `npm test` in `vscode-extension/`, under `xvfb-run` on Linux, where `npm run package` then builds the `.vsix` as the publish does, with `MAXON_E2E_COMPILER` set to the compiler its gate built |
+| `vscode-suite` | the lane runs the VS Code extension suite after the gate of its job that runs the part `servers`: on the Node version `vscode-extension/.node-version` names, `npm test` in `vscode-extension/`, under `xvfb-run` on Linux, where `npm run package` then builds the `.vsix` as the publish does, with `MAXON_E2E_COMPILER` set to the compiler its gate built |
 | `nightly-fuzz` | `nightly-fuzz.yml` fuzzes on the lane |
-| `cross-built-compiler` | CI and nightly fuzzing use a compiler cross-built for the target. Its CI jobs (the `main` part and each item of its `gate-parts` cell, `gate suites --part=`) run on the lane's runner. Exactly one row has it (`matrix.sh list target native roles=cross-built-compiler`), and the gate reads it from the table too |
+| `cross-built-compiler` | CI and nightly fuzzing use a compiler cross-built for the target. Its CI jobs (its `gate-main` cell and each item of its `gate-parts` cell, `gate suites --part=`) run on the lane's runner. Exactly one row has it (`matrix.sh list target native roles=cross-built-compiler`), and the gate reads it from the table too |
 
 Workflows build their matrices with `tools/scripts/targets/matrix.sh`, which selects rows by `native`, `cross`
 or `COLUMN=VALUE`. `--columns A,B,...` emits only those columns, in that order. `--with NAME=A,B` crosses every
@@ -209,7 +210,7 @@ none for `-`. The added dimensions follow the columns.
 
 ### Adding a target
 
-1. Add its row. Its `roles` and `gate-parts` put it in the CI gate, the nightly fuzz and the installer lanes, and no workflow names it.
+1. Add its row. Its `roles`, `gate-main` and `gate-parts` put it in the CI gate, the nightly fuzz and the installer lanes, and no workflow names it.
 2. This table is the release matrix only. The compiler's own targets are `maxon-bin/backend/targets.tsv`, from which
    `gate generate` writes the target model (`docs/COMPILER.md`, "Generated code"): what a target means — its backend,
    its runtime and its debugger — is compiler code, and a row here without it builds nothing.

@@ -1,15 +1,17 @@
 // The jobs of CI's gate (ci.yml, docs/COMPILER.md "Continuous integration"), as the rows of targets.tsv make them: each row with the
-// role gate runs `gate check` as the part main and as one job for each item of its gate-parts cell, --host-only when the row has the
-// role host-only-gate too, and each row with the role cross-built-compiler runs `gate suites` on a compiler another job cross-built,
-// as the part main and as one job for each item of its gate-parts cell.
+// role gate runs `gate check` as the job of its gate-main cell and as one job for each item of its gate-parts cell, --host-only when
+// the row has the role host-only-gate too, and each row with the role cross-built-compiler runs `gate suites` on a compiler another
+// job cross-built, as the same jobs of its own cells.
 
 let gateSelector = "roles=gate"
 
 let hostOnlySelector = "roles=host-only-gate"
 
+let gateMainColumn = "gate-main"
+
 let gatePartsColumn = "gate-parts"
 
-// noJobs is the cell of a row whose lane runs no job but main.
+// noJobs is the cell of a row whose lane runs no job of the column.
 let noJobs = "-"
 
 let jobSeparator = ","
@@ -18,21 +20,24 @@ let jobSeparator = ","
 // runs `gate suites` alone.
 type CILane
 	export var target as String
-	// gateParts is the row's cell of gate-parts: the parts of its jobs but main, a comma between two jobs.
+	// gateMain is the row's cell of gate-main: the parts of its job gate-main.
+	export var gateMain as String
+	// gateParts is the row's cell of gate-parts: the parts of its other jobs, a comma between two jobs.
 	export var gateParts as String
 	export var hostOnly as bool
 	// checks is whether the lane's jobs run `gate check`, with the steps before the suites and the proof of reproduction.
 	export var checks as bool
 
-	static function make(target String, gateParts String, hostOnly bool, checks bool) returns CILane
-		return CILane{target: target.clone(), gateParts: gateParts.clone(), hostOnly: hostOnly, checks: checks}
+	static function make(target String, gateMain String, gateParts String, hostOnly bool, checks bool) returns CILane
+		return CILane{target: target.clone(), gateMain: gateMain.clone(), gateParts: gateParts.clone(), hostOnly: hostOnly, checks: checks}
 	end 'make'
 
-	// jobs are the --part= values of the lane's jobs: main, then those of its cell of gate-parts.
+	// jobs are the --part= values of the lane's jobs: that of its cell of gate-main, then those of its cell of gate-parts.
 	export function jobs() returns StringArray
 		var out = StringArray.create(0)
-		out.push(partMain.clone())
-		if gateParts != noJobs then out.append(gateParts.split(jobSeparator))
+		for cell in [gateMain.clone(), gateParts.clone()] 'cells'
+			if cell != noJobs then out.append(cell.split(jobSeparator))
+		end 'cells'
 		return out
 	end 'jobs'
 end 'CILane'
@@ -53,12 +58,21 @@ end 'ciLanes'
 // pushLanes adds the lane of each row of the table that the selector picks, in the table's order.
 function pushLanes(mutates lanes CILanes, root String, bash String, selector String, hostOnly StringArray, checks bool) throws sys.Failure
 	let targets = try hosts.tableColumn(root, bash: bash, column: hosts.targetColumn, selectors: words(selector))
-	let cells = try hosts.tableColumn(root, bash: bash, column: gatePartsColumn, selectors: words(selector))
-	if cells.count() != targets.count() then throw sys.fail("{targets.count()} rows of targets.tsv have {selector}, and {cells.count()} cells of {gatePartsColumn}")
+	let mains = try gateCells(root, bash: bash, column: gateMainColumn, selector: selector, rows: targets.count())
+	let parts = try gateCells(root, bash: bash, column: gatePartsColumn, selector: selector, rows: targets.count())
 	for (i, target) in targets.enumerated() 'rows'
-		lanes.push(CILane.make(target, gateParts: try cells.get(i) otherwise panic("gate: as many cells as targets"), hostOnly: hostOnly.contains(target), checks: checks))
+		let gateMain = try mains.get(i) otherwise panic("gate: as many cells of gate-main as targets")
+		let gateParts = try parts.get(i) otherwise panic("gate: as many cells of gate-parts as targets")
+		lanes.push(CILane.make(target, gateMain: gateMain, gateParts: gateParts, hostOnly: hostOnly.contains(target), checks: checks))
 	end 'rows'
 end 'pushLanes'
+
+// gateCells are the cells of a column of the rows that the selector picks, of which there are as many as rows.
+function gateCells(root String, bash String, column String, selector String, rows Count) returns StringArray throws sys.Failure
+	let cells = try hosts.tableColumn(root, bash: bash, column: column, selectors: words(selector))
+	if cells.count() != rows then throw sys.fail("{rows} rows of targets.tsv have {selector}, and {cells.count()} cells of {column}")
+	return cells
+end 'gateCells'
 
 // CIJob is a job of CI's gate as the host the gate makes of it, and whether it is `gate check`, whose steps before the suites and
 // proof of reproduction it runs, or `gate suites` alone.

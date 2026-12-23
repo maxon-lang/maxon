@@ -112,9 +112,9 @@ seed to reproducing itself (seed builds C1, C1 builds C2, C2 builds a C3 identic
   in a script.
 - **CI** (`.github/workflows/ci.yml`, docs/COMPILER.md, "Continuous integration") takes every lane's target, runner and gate jobs from its row of
   `tools/scripts/targets/targets.tsv` (docs/RELEASING.md, "Targets are rows of `tools/scripts/targets/targets.tsv`"): no workflow spells a target or a runner. Each row with the role `gate` runs
-  `./tools/gate.sh check` from its own seed as `--part=main` and as one job for each item of its `gate-parts` cell (`--part=fuzz`, `--part=cross`, `--part=specs`, `--part=run` or `--part=fuzz+cross`: a run of several parts joins them with `+`), at once, each with `--cap-minutes=<n>`, the one cap that every gate job has.
+  `./tools/gate.sh check` from its own seed as `--part=` with its `gate-main` cell (`main`, or `main+servers`) and as one job for each item of its `gate-parts` cell (`--part=servers`, `--part=fuzz`, `--part=cross`, `--part=specs`, `--part=run` or `--part=fuzz+cross`: a run of several parts joins them with `+`), at once, each with `--cap-minutes=<n>`, the one cap that every gate job has.
   The row with `host-only-gate`, on GitHub's Windows runner, which has no WSL distribution or Mac, runs the lanes of x64 Windows alone (`.\tools\gate.ps1 check --host-only`). On every push the lanes of the `cross-built-compiler` row
-  (`./tools/gate.sh suites <compiler> --part=<part>`, as `main` and one job for each item of its `gate-parts` cell, at once) run natively on GitHub's arm64 Linux runner, on a compiler another job cross-built.
+  (`./tools/gate.sh suites <compiler> --part=<part>`, as one job for its `gate-main` cell and one for each item of its `gate-parts` cell, at once) run natively on GitHub's arm64 Linux runner, on a compiler another job cross-built.
 - **A landing on `main` is `.\tools\gate.ps1 land`** (`./tools/gate.sh land`) (docs/COMPILER.md, "Tests"; `.claude/skills/land`): a rebase onto main, the focused gate
   on the rebased branch, then a fast-forward push: origin refuses it when main moved (that refusal is what makes agents on
   several machines land one at a time), and the next round, at most `--rounds` (default 5), rebases over the new main and, when

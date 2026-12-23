@@ -135,7 +135,8 @@ end 'a cross-built host reaches what only it runs'
 
 // The parts of the gate (--part) are the whole of it, each lane in exactly one, and the steps that make CI's jobs long are where
 // the parts put them: the fuzz steps in `fuzz`, the compiles for the other targets in `cross`, the spec tests with what is compiled
-// and not run in `specs`, the corpus and the behaviours, compiled and run, in `run`, everything else in `main`.
+// and not run in `specs`, the corpus and the behaviours, compiled and run, in `run`, the server tests in `servers`, everything else in
+// `main`.
 test 'the parts of the gate are the whole of it'
 	for h in hostsOf(hosts.fixtureTargets()) 'hosts'
 		let suite = Suite.make(repositoryRoot, host: h.clone(), compiler: "maxon")
@@ -171,12 +172,14 @@ test 'the parts of the gate are the whole of it'
 		end 'wantRun'
 		let wantWasm = "{corpusCompilesForWasmStep},{specsOnWasmStep}" if h.runsLane(wasmLane) else ""
 		if inPart(suite, part: partWasm).joined(separator: ",") != wantWasm then panic("{h.target}: the wasm part is {inPart(suite, part: partWasm).joined(separator: ",")}")
+		let servers = inPart(suite, part: partServers)
+		if not servers.contains(serverTestsStep) then panic("{h.target}: the servers part is {servers.joined(separator: ",")}")
 		let rest = inPart(suite, part: partMain)
-		for want in ["selftest", serverTestsStep, "debug info"] 'wanted'
+		for want in ["selftest", "debug info"] 'wanted'
 			if not rest.contains(want) then panic("{h.target}: the main part has no step {want}")
 		end 'wanted'
 		for name in rest 'names'
-			if name.startsWith("fuzz") or name.startsWith("compiles for ") or name.startsWith(stdlibCompilesStep) or wantSpecs.contains(name) or wantRun.contains(name) then panic("{h.target}: the main part has the step {name}")
+			if name.startsWith("fuzz") or name.startsWith("compiles for ") or name.startsWith(stdlibCompilesStep) or wantSpecs.contains(name) or wantRun.contains(name) or name == serverTestsStep then panic("{h.target}: the main part has the step {name}")
 		end 'names'
 	end 'hosts'
 end 'the parts of the gate are the whole of it'
@@ -208,7 +211,8 @@ test 'a lane is in the part the table names'
 		expectPart(h, lane: fuzzLane, part: partFuzz)
 		expectPart(h, lane: crossLane, part: partCross)
 		expectPart(h, lane: libraryLane, part: partCross)
-		for lane in [checksLane, serversLane, debugInfoLane] 'main'
+		expectPart(h, lane: serversLane, part: partServers)
+		for lane in [checksLane, debugInfoLane] 'main'
 			expectPart(h, lane: lane, part: partMain)
 		end 'main'
 		for lane in [specsLane, buildsLane] 'specs'
@@ -231,7 +235,7 @@ test 'a part that is no part fails'
 	if (try checkedPart("") otherwise Option.some("x")).isSome() then panic("no part is refused")
 	for refused in ["main+fast", "fuzz,cross"] 'refused'
 		_ = try checkedPart(refused) otherwise (error) 'refusal'
-			if not error.text().contains("the parts are main, fuzz, cross, specs, run, wasm, which a list of them joins with +") then panic("the refusal says {error.text()}")
+			if not error.text().contains("the parts are main, servers, fuzz, cross, specs, run, wasm, which a list of them joins with +") then panic("the refusal says {error.text()}")
 			continue 'refused'
 		end 'refusal'
 		panic("{refused} was accepted")
@@ -285,7 +289,7 @@ end 'a part under its budget says its wall against the cap and its budget and wa
 
 test 'a part over its budget is warned of with its lanes by wall and the fix'
 	let text = budgetTimes().budgetText(Budget.of(Option.some("run"), cap: 40), total: seconds(1860))
-	requireLines(text, wanted: ["budget: the part run took 31.0 min of its job's cap of 40 min, and its budget is 30.0 min (75% of the cap)", "::warning title=gate budget::the part run took 31.0 min of its 40 min cap, over its budget of 30.0 min; its lanes by wall: specs 15.0 min, native 5.0 min, native-behaviours 2.0 min; give the longest lane a part of its own: name it in lanePart, add the part to allParts and to the gate-parts cells of tools/scripts/targets/targets.tsv"])
+	requireLines(text, wanted: ["budget: the part run took 31.0 min of its job's cap of 40 min, and its budget is 30.0 min (75% of the cap)", "::warning title=gate budget::the part run took 31.0 min of its 40 min cap, over its budget of 30.0 min; its lanes by wall: specs 15.0 min, native 5.0 min, native-behaviours 2.0 min; give the longest lane a part of its own: name it in lanePart, add the part to allParts and to the gate-main or gate-parts cells of tools/scripts/targets/targets.tsv"])
 	var lines = 0 as Count
 	for line in text.split("\n") 'lines'
 		if line.startsWith("::warning") then lines = lines + 1

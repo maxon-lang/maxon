@@ -1,0 +1,93 @@
+// The samples of the generators' programs but the modules generator's, apart from fuzz.maxtest: a file's tests run one after
+// another, and files at once.
+
+// A sample's seeds are as many as one test checks in about 2 s, from a generator's own cost a program. The main generator's
+// samples are seeds whose programs write the shapes that a rule outside aimedRefusals refuses where the generator writes them
+// wrongly. Removed values: a slot map's remove under a try, with what reads the value it gives (a match, its methods).
+let mainRemovedSeeds = [95 as Count, 7 as Count, 8 as Count, 110 as Count]
+
+// Counts that name their alias: a constant bound to a count and a conditional count, each cast to Count where nothing else
+// gives it one (E3005, E3057), and never a cast of a cast (E2079); a method's function value, whose name is no field's (E3006).
+let mainCountSeeds = [16 as Count, 4 as Count, 11 as Count, 229 as Count]
+
+// The place both changes, which is always one the program may change (E2013).
+let mainChangedSeeds = [72 as Count, 121 as Count, 128 as Count, 141 as Count]
+
+// Scopes and names: a list's insert under a try inside a try block, whose value is written by ownedUnderTry (E3991); a bare
+// bump in a method, which no method's name takes (E2013); a sets argument written in a return's block (E2004); an element
+// moved through keep, which a binding would only borrow (E2013).
+let mainScopeSeeds = [790 as Count, 283 as Count, 321 as Count, 4303 as Count, 1054 as Count]
+
+let proofSampleFirst = 1 as Count
+
+let proofSampleCount = 5 as Count
+
+let concurrentSampleFirst = 1 as Count
+
+let concurrentSampleCount = 8 as Count
+
+// pressureSeedsWithin is how many seeds are enough to draw every family of register pressure.
+let pressureSeedsWithin = 120 as Count
+
+// requireSampleChecks checks the programs of the seeds as a run of the lane's generator judges them, without running them,
+// and panics at the first refusal the run fails for.
+function requireSampleChecks(lane FuzzLane, generator String, seeds project.CountList)
+	var process = TestProcess.start()
+	var options = FuzzOptions.new(process.options(checkoutHome()))
+	options.lane = lane
+	let library = checkoutLibrary(options)
+	let libraries = prepareFixLibraries(knownTargetFlags(), programs: seeds.count(), given: options.base)
+	for seed in seeds 'seeds'
+		for program in seedPrograms(options, seed: seed, library: library).forms() 'forms'
+			let judged = judgedProgram(options, program: program.clone(), libraries: libraries, runs: false)
+			let fault = refusalFault(judged.outcome, options: options)
+			if fault.isSome() then panic("fuzz: the {generator}'s seed {seed}: {fault.unwrap()}")
+		end 'forms'
+	end 'seeds'
+	process.ended()
+end 'requireSampleChecks'
+
+function requireMainSampleChecks(seeds project.CountList)
+	requireSampleChecks(FuzzLane.standard, generator: "main generator", seeds: seeds)
+end 'requireMainSampleChecks'
+
+test 'main generator programs with removed values are refused only by rules it aims at'
+	requireMainSampleChecks(mainRemovedSeeds)
+end 'main generator programs with removed values are refused only by rules it aims at'
+
+test 'main generator programs with counts are refused only by rules it aims at'
+	requireMainSampleChecks(mainCountSeeds)
+end 'main generator programs with counts are refused only by rules it aims at'
+
+test 'main generator programs with changed places are refused only by rules it aims at'
+	requireMainSampleChecks(mainChangedSeeds)
+end 'main generator programs with changed places are refused only by rules it aims at'
+
+test 'main generator programs with scopes and names are refused only by rules it aims at'
+	requireMainSampleChecks(mainScopeSeeds)
+end 'main generator programs with scopes and names are refused only by rules it aims at'
+
+test 'a sample of the proof generator programs passes the checker after the fix'
+	requireSampleChecks(FuzzLane.proofs, generator: "proof generator", seeds: seedsFrom(proofSampleFirst, count: proofSampleCount))
+end 'a sample of the proof generator programs passes the checker after the fix'
+
+test 'a sample of the concurrency generator programs passes the checker'
+	requireSampleChecks(FuzzLane.concurrent, generator: "concurrency generator", seeds: seedsFrom(concurrentSampleFirst, count: concurrentSampleCount))
+end 'a sample of the concurrency generator programs passes the checker'
+
+test 'a shape of each family of register pressure passes the checker and ends in the interpreter'
+	var process = TestProcess.start()
+	let options = FuzzOptions.new(process.options(checkoutHome()))
+	for family in fuzz.PressureFamily.allCases 'families'
+		let drawn = fuzz.pressureSeed(family, within: pressureSeedsWithin)
+		if not drawn.isSome() then panic("fuzz: no seed draws a family of register pressure")
+		let seed = drawn.unwrap()
+		let program = fuzz.pressureProgram(seed)
+		let out = runGenerated(program.clone().unwrap(), lane: FuzzLane.standard, schedules: 1, everySchedule: false, runs: true, given: options.base, pins: options.pins)
+		if out.rejected then panic("fuzz: the shape of seed {seed} is refused: {out.rejectedText}")
+		if out.timedOut or out.exitCode != 0 or out.violations.count() > 0 or out.oracleFailures.count() > 0 'broken'
+			panic("fuzz: the shape of seed {seed} ends with exit code {out.exitCode}, a broken rule or out of steps")
+		end 'broken'
+	end 'families'
+	process.ended()
+end 'a shape of each family of register pressure passes the checker and ends in the interpreter'

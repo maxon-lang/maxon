@@ -181,35 +181,36 @@ branch a newer push replaces the older run.
 `runs-on:` followed by the runner of the row with the role `services`, the one runner a workflow may spell, since no job can read the table before a runner takes it. The repository-fact test
 `targets-table-no-workflow-or-installer-spells-a-target-or-runner` in `tests/servers/cli` holds the workflows to that, and holds every role a workflow names to a row that has it and every role a row has to a reader.
 The job `lanes` (on the services runner) reads the table through `tools/scripts/targets/matrix.sh` and emits two matrices of the rows with the role `gate`:
-`matrix.sh json --columns target,runner,roles --with part=main native roles=gate`, one entry for each lane, and the same with `--each part=gate-parts` in place of `--with part=main`, one entry for each item of a lane's `gate-parts` cell.
+`matrix.sh json --columns target,runner,roles --each part=gate-main native roles=gate`, one entry for each lane, and the same with `--each part=gate-parts`, one entry for each item of a lane's `gate-parts` cell.
 It also emits one list of parts (`crossbuilt`) for the `cross-built-compiler` row and a `fresh-clone` matrix of all native rows.
 A job that is no target's lane (`lanes`, `scripts`, `cross-built-compiler`, `verdict`) runs on the services runner, and a job that is one has `runs-on: ${{ matrix.runner }}`; a step that depends on a role tests it with
 `contains(format(',{0},', matrix.roles), ',<role>,')`, never by a runner's name. A lane's name in a run is its job's key followed by the matrix's values in parentheses.
 `tools/gate` reads the same table through `matrix.sh`, which it runs once for each gate process (`hosts.bashProgram()`): the native rows have seeds, and the `cross-built-compiler` role selects the target whose CI suites run a cross-built compiler.
 
 The gate of each `gate` row is split in jobs that run at once, each a part of the gate (`--part=` of `gate check` and of `gate suites`, `partFlag` in `tools/gate/suites`). A command that runs several parts
-joins them with `+`, as `--part=fuzz+cross`, and a comma is refused. The parts together are the whole gate, each lane in exactly one, and a test of `tools/gate/suites` holds that, for every row with the role `gate` or `cross-built-compiler`, `main` and the items of its `gate-parts` cell cover every part that every lane runs (`everyLaneParts`) once; the part `wasm` is run by the jobs of one row alone, which a second test holds.
+joins them with `+`, as `--part=fuzz+cross`, and a comma is refused. The parts together are the whole gate, each lane in exactly one, and a test of `tools/gate/suites` holds that, for every row with the role `gate` or `cross-built-compiler`, its `gate-main` cell and the items of its `gate-parts` cell cover every part that every lane runs (`everyLaneParts`) once; the part `wasm` is run by the jobs of one row alone, which a second test holds.
 The parts, and the lanes of the suites that each holds (`lanePart` in `tools/gate/suites` is the one table that places every lane; a lane it does not name is a panic, never `main` by default, so a lane that is added is placed on purpose):
 
 | part | lanes | what they run |
 |---|---|---|
-| `main` | `checks`, `servers`, `debug-info` | the generators, the compiler's own suites and tests, the debug info, and the proof that the host's seed reproduces itself |
+| `main` | `checks`, `debug-info` | the generators, the compiler's own suites and tests, the debug info, and the proof that the host's seed reproduces itself |
+| `servers` | `servers` | the server tests (`tests/servers/`) and the coverage tests (`tests/coverage/`) |
 | `fuzz` | `fuzz` | the `fuzz` steps, one for each lane of the generator |
 | `cross` | `cross`, `library` | the compiles of the corpus and of every unit of the table of every target ("Tests") for the targets the host does not run, and the library carried through code generation for every target |
 | `specs` | `specs`, `builds` | the spec tests on the host: every test, and the errors-only step that shares no results (`specs unshared`); and what is compiled and not run |
 | `run` | `native`, `native-behaviours`, and `<t>` and `<t>-behaviours` for each other target `<t>` whose executables the host runs | the corpus and the behaviours reruns on the host, and on the other targets under WSL or on the Mac |
 | `wasm` | `wasm` | the whole corpus compiled for `wasm32-wasi`, and none run (`corpus compiles for wasm32-wasi`: `corpus --compile-only --target=wasm32-wasi --verify-ir`, which leaves out a case that lists `wasm32-wasi` in its `// unsupported-targets:`, so the compile is what keeps each such marker true: a case whose compile fails there is a defect of the target until it is marked for a facility the target lacks); the spec tests compiled for `wasm32-wasi` and run by the vendored `wasmtime` (`tools/scripts/fetch-vendor.sh wasmtime`, which the step runs first and which does nothing where `vendor/wasmtime` has the pinned version), held to the target's own list `specs/passed.wasm32-wasi.txt` (`spec-test specs --target=wasm32-wasi --require-passed`). Only `x64-linux`'s row gives its jobs this part; the lane is for a host that runs the vendored wasmtime, which every native target does, and the steps of a run of no part include it |
 
-The job `gate-main` runs `gate check --part=main` on each lane (`./tools/gate.sh`, or `.\tools\gate.ps1` on Windows). The job `gate-parts` runs `gate check --part=<item>` for each item of each lane's `gate-parts` cell, one job each:
-`x64-linux` (`fuzz,cross,specs,run,wasm`) has five, `fuzz`, `cross`, `specs`, `run` and `wasm`; `x64-windows` (`fuzz,cross,specs,run`) has four, `fuzz`, `cross`, `specs` and `run`; `arm64-macos` (`fuzz+cross,specs,run`) has three, one that runs `fuzz` and `cross`, one that runs `specs` and one that runs `run`. A part other than `main` leaves out the steps before the suites (the generators and the library's
+The job `gate-main` runs `gate check --part=` with the lane's `gate-main` cell, `main` on `x64-windows` and `main+servers` on the others (`./tools/gate.sh`, or `.\tools\gate.ps1` on Windows). The job `gate-parts` runs `gate check --part=<item>` for each item of each lane's `gate-parts` cell, one job each:
+`x64-linux` (`fuzz,cross,specs,run,wasm`) has five, `fuzz`, `cross`, `specs`, `run` and `wasm`; `x64-windows` (`servers,fuzz,cross,specs,run`) has five, `servers`, `fuzz`, `cross`, `specs` and `run`; `arm64-macos` (`fuzz+cross,specs,run`) has three, one that runs `fuzz` and `cross`, one that runs `specs` and one that runs `run`. A run without the part `main` leaves out the steps before the suites (the generators and the library's
 regeneration), names each step it leaves out, and builds the compiler through C1. In `run` the behaviours begin when the other lanes of the part have ended, as in the whole gate.
-The `cross-built-compiler` row, `arm64-linux` (`fuzz+cross,specs,run`), has the same cell as `arm64-macos` and its jobs `cross-built-lanes` run `gate suites --part=<item>` and `--part=main` on the compiler that another job cross-built, so these jobs start at the suites (below): its `main` holds `checks`, `servers` and `debug-info`, its `fuzz+cross` the `fuzz` lane and `library`, its `specs` `specs`, and its `run` `native` and `native-behaviours`.
+The `cross-built-compiler` row, `arm64-linux` (`fuzz+cross,specs,run`), has the same cell as `arm64-macos` and its jobs `cross-built-lanes` run `gate suites --part=<item>` and `--part=main+servers` on the compiler that another job cross-built, so these jobs start at the suites (below): its `main+servers` holds `checks`, `servers` and `debug-info`, its `fuzz+cross` the `fuzz` lane and `library`, its `specs` `specs`, and its `run` `native` and `native-behaviours`.
 
 **One cap for every gate job.** The job `lanes` writes the cap once (`cap=` in its step) into every matrix as `matrix.cap`; each gate job's `timeout-minutes` is `${{ fromJSON(matrix.cap) }}` and its `gate check` or `gate suites` gets `--cap-minutes=${{ matrix.cap }}`. The cap is 40 minutes.
 A run that is given `--cap-minutes=<n>` (a positive whole number, or it is refused) prints, after the table's "lanes and phases", one line: the part's wall time against its job's cap and its budget, three quarters of the cap. A run without the flag prints no such line.
-When the wall time passes the budget the run adds `::warning title=gate budget::`, which GitHub shows on the run, naming the part, its wall time and cap, its lanes by wall time, and the fix: give the longest lane a part of its own, by `lanePart`, `allParts` and the `gate-parts` cells of `targets.tsv`.
+When the wall time passes the budget the run adds `::warning title=gate budget::`, which GitHub shows on the run, naming the part, its wall time and cap, its lanes by wall time, and the fix: give the longest lane a part of its own, by `lanePart`, `allParts` and the `gate-main` and `gate-parts` cells of `targets.tsv`.
 It is a warning and no failure, since a wall time belongs to the runner as much as to the change. The escalation, in order: move a lane to a part of its own; when one lane alone passes half the budget, run it in shards by index; run the lanes of a job at once only where the measured bounds of its lanes sum to at most three quarters of the job's wall time.
-The wall time of a part on CI, as the gate prints it, is about, and varies by a third from run to run: `main` 22 minutes on `x64-linux`, 19 on `x64-windows` and 20 on `arm64-macos`; `specs` 13, 20 and 21; `run` 22, 23 and 28; `fuzz` 5 on `x64-linux` and 9 on `x64-windows`; `cross` 19 and 29; `fuzz+cross` 33 on `arm64-macos`; `wasm` 10 on `x64-linux`; on `arm64-linux`, `main` 13, `fuzz+cross` 7, `specs` 5 and `run` 14. A job takes about a minute more for its checkout and its build of the compiler.
+The wall time of a part on CI, as the gate prints it, is about, and varies by a third from run to run: `main+servers` 22 minutes on `x64-linux` and 20 on `arm64-macos`; `main` 20 on `x64-windows`, and `servers` 9; `specs` 13, 20 and 21; `run` 22, 23 and 28; `fuzz` 5 on `x64-linux` and 9 on `x64-windows`; `cross` 19 and 29; `fuzz+cross` 33 on `arm64-macos`; `wasm` 10 on `x64-linux`; on `arm64-linux`, `main+servers` 13, `fuzz+cross` 7, `specs` 5 and `run` 14. A job takes about a minute more for its checkout and its build of the compiler.
 
 A row with the role `host-only-gate` (`x64-windows`) makes its gate jobs pass `--host-only`, since its runner has no WSL distribution or Mac: the gate then runs the lanes of x64 Windows alone. `--host-only` is a flag of the gate, not a second list of steps: the lanes of the other
 targets' executables (`x64-linux`'s corpus and behaviours under WSL, `arm64-macos`'s on the Mac) are left out, and the run
@@ -221,9 +222,9 @@ a failed job uploads as its artifact `crash-dumps-<job>-<index>`.
 
 Each job of the gate first sets its host up by the runner's OS. On Windows it turns git's line-ending conversion off, which the runner's git does on, and asks for long paths; the runner's Defender has real-time
 protection off, so nothing scans the executables the gate builds. On macOS it authorizes the developer tools (`DevToolsSecurity -enable`), which a test that samples its child needs.
-Before its gate, `gate-main` installs the Node version `vscode-extension/.node-version` names and runs `npm ci` in `vscode-extension/`, which
-the gate's step `driver tasks` needs for the extension's tasks, and runs `tools/scripts/test-archive.sh` (on Windows with Git for Windows' bash, `tools/scripts/git-bash.ps1`), which packs and unpacks every archive format and
-fetches a seed from a local directory with `zip` and `unzip` shadowed by commands that fail: a cold seed fetch may need no tool a host can lack. After its gate, a `gate-main` job whose lane has the role `vscode-suite` runs the VS Code extension's
+Before its gate, a job that runs the part `main` or `servers` installs the Node version `vscode-extension/.node-version` names and runs `npm ci` in `vscode-extension/`, which
+the gate's step `driver tasks` needs for the extension's tasks and the extension suite for itself, and `gate-main` runs `tools/scripts/test-archive.sh` (on Windows with Git for Windows' bash, `tools/scripts/git-bash.ps1`), which packs and unpacks every archive format and
+fetches a seed from a local directory with `zip` and `unzip` shadowed by commands that fail: a cold seed fetch may need no tool a host can lack. After its gate, the job that runs the part `servers` of a lane with the role `vscode-suite` runs the VS Code extension's
 end-to-end suite (`npm test` in `vscode-extension/`, over the same `node_modules/`, under `xvfb-run -a` on Linux, where `npm run package` then packages the `.vsix`); the step sets `MAXON_E2E_COMPILER` to
 the compiler the lane's gate built, and runs after a failed gate too.
 
@@ -237,7 +238,7 @@ compiler's stamp to start `built c1`, and has that compiler build `examples/hell
 job's environment holds a token for the seed: every fetch is from the release's public URL.
 
 The proof of the seed, in which the seed builds C1, C1 builds C2 and C2 a C3 that is the same bytes, takes about 16 seconds and is what proves a renewed seed on
-its platform. CI runs this proof in `gate check --part=main` on each row with the role `gate`.
+its platform. CI runs this proof in the part `main` of `gate check` on each row with the role `gate`.
 
 **The cross-built compiler.** The row with the role `cross-built-compiler` is `arm64-linux`. The job `cross-built-compiler`, the workflow `.github/workflows/cross-built-compiler.yml` (which `nightly-fuzz.yml` calls too), runs on the
 services runner, builds the compiler through C1 (`./tools/gate.sh build`), has it build itself for that row's target, and keeps that executable as the artifact `cross-built-compiler` (`matrix.sh list target native roles=cross-built-compiler` must name exactly one target);
@@ -6209,7 +6210,7 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   print, with what the `init`s of the constants it builds print (`fuzz.foldedDiffers`). The
   generator writes a `try` on every piece of arithmetic, and one that the analysis proves
   cannot fail is `E3944`, which is no fault of the program: a program refused for that alone runs after `fix` removes those
-  `try`s and nothing else. `maxon-bin/driver/fuzz.maxtest` checks, without running them, the services lane's program and a
+  `try`s and nothing else. `maxon-bin/driver/fuzz.maxtest`, `fuzzsamples.maxtest` and `fuzzmodules.maxtest` check, without running them, the services lane's program and a
   sample of seeds of each generator as a run judges them, so a rule that refuses a generated shape fails `selftest` before a
   fuzz step meets it, judged by the one predicate the run uses (`refusalFault`; `refusalVerdict` for `--waits` and `--ownership`, whose
   verdicts it also tests on chains and outcomes written by hand). A run has one lane, `FuzzLane` (`standard`, `--proofs`,
