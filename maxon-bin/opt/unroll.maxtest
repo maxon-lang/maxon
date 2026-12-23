@@ -98,3 +98,29 @@ test 'a definition after an unrolled loop of a value nothing there reads ends'
 	let f = loop.unrolled()
 	expectEntries(f, binding: dropped, block: returningBlock(f), want: "end@0;", label: "a value of the loop that nothing after it reads")
 end 'a definition after an unrolled loop of a value nothing there reads ends'
+
+// pairCopied copies two words from the address src to a frame area of block that it names after both are read, as folding a
+// chain of lends leaves them.
+function pairCopied(mutates bp ir.BpFn, block ir.BlockID, src ir.Reg, lends bool)
+	let area = bp.b.f.newReg(ir.IrKind.kindScalar)
+	let box = bp.b.f.newFrameBoxes(ir.frameAreaBoxes(2))
+	let first = emitLoadField(bp, blk: block, obj: src, offset: 0)
+	let second = emitLoadField(bp, blk: block, obj: src, offset: 8)
+	bp.b.emit(block, i: ir.newFrameArea(area, words: 2, box: box))
+	bp.b.emit(block, i: ir.newStoreField(area, offset: 0, src: first, borrow: lends))
+	bp.b.emit(block, i: ir.newStoreField(area, offset: 8, src: second, borrow: lends))
+end 'pairCopied'
+
+test 'the words that a lend copies weigh nothing in the size of a loop, and those of a value of its own do'
+	var p = ir.irProject()
+	var bp = ir.BpFn.new(p)
+	let entry = bp.block()
+	let src = bp.loadedParam(entry, param: 0)
+	pairCopied(bp, block: entry, src: src, lends: true)
+	pairCopied(bp, block: entry, src: src, lends: false)
+	bp.b.terminate(entry, t: ir.newRet(src))
+	let f = bp.b.finish()
+	// The parameter, the two reads and the two stores of the owned copy, and the return.
+	let size = sizeToCopy(f, blocks: [0])
+	if size != 6 then panic("unroll: a block of five instructions, a lend and a return weighs {size}")
+end 'the words that a lend copies weigh nothing in the size of a loop, and those of a value of its own do'

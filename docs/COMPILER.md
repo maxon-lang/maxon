@@ -4784,7 +4784,7 @@ what a later pass such as reference counting or an optimization changes.
     which the loop reads only past its check, or one that a checked sum which passed on every path into the loop covers
     (`PassedSums.covers`, the rule common subexpression elimination unchecks such a sum by, so a bound whose check it took
     off in the module that inlines it still counts). Then no sum from 0 to `K` wraps and the words order as the values do;
-    otherwise the count is unknown. The count bounds the growth, at most `maxUnrolledInstrs` (384) operations a loop, not counting a `framecopy` or the `framearea` that names the box it reads: whether a loop is copied decides whether its values must fit the registers in a loop, which the copies of a binding do not move. What is copied is the loop's region: its blocks and the
+    otherwise the count is unknown. The count bounds the growth, at most `maxUnrolledInstrs` (384) operations a loop, not counting what only lends a value: a `framearea`, a `framecopy`, a `setfield` with `borrow` and the `field` that reads the word it stores (`sizeToCopy`). Whether a loop is copied decides whether its values must fit the registers in a loop, so it does not turn on how many words a lend moves. What is copied is the loop's region: its blocks and the
     blocks outside it that only its failing instructions enter (a bounds check's failure block). A failure is the one way
     into its block, so each copy gets its own copy of them, whose operations count toward the growth, and what they go on
     to is shared. A value the code after the loop reads goes through a
@@ -5316,7 +5316,8 @@ the words in a frame area of its own, which every store to it copies into (`Lowe
 the copy, `storeLocal`), and the slot holds the area's address; a local that borrows (a binding of a part, a `let` of a lent
 result) holds the lender's address, but for a lent value whose words may be written again: an interface value's box is copied
 to a frame box of the local's own, a view's words to an area of the local's own, and a lent tuple's borrows likewise
-(`keepLent`, `storeLocal`, `ast.LentForm`). A tuple that a call just gave is read where it lies, and so are an element that
+(`keepLent`, `ast.LentForm`). A tuple or an interface value that a call just wrote in its site's area is read where it lies
+(`lendsInArea`), and so are an element that
 `get`, `first`, `last` or `for` lends out of an array or a view and a match's payload, which
 the checker holds while they are lent. The variable of
 a loop that lends its element to change holds the element's address (`bindsToChange`). A `let` parameter is the address of the caller's words, and a `mutates` or `sets` one
@@ -5697,7 +5698,9 @@ nothing, and a callee that passes its parameter on to another borrow passes the 
 its own, which the backend reserves below the function's registers (`IrFunction.frameBoxes`), and which a `framebox` reached
 again, in a loop, fills again. A `returns borrowed` result is the address of words that are written again, the call
 site's area or a box of the lender's, so a local bound to a lent interface value copies the box's words to a frame box of
-its own (`framecopy`, `ir.keepLent`), and a local bound to a lent tuple each interface value among its elements. An element that `get`, `first`, `last` or `for` lends out of an array or a view, and a
+its own (`framecopy`, `ir.keepLent`), and a local bound to a lent tuple each interface value among its elements. A local
+declared with what a call just wrote in its site's area copies nothing: the site writes the area again only once the local's
+scope has ended. An assignment always copies. An element that `get`, `first`, `last` or `for` lends out of an array or a view, and a
 match's payload, are read where they lie.
 
 Dropping an interface value calls its table's drop entry with the value and frees the box, and copying it makes a box on

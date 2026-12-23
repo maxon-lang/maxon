@@ -31,14 +31,15 @@ end 'newArea'
 
 // copyWords copies words words from the address src to the address dst, two at a time: the loads of a pair of words
 // before their stores, which arm64 makes one ldp and one stp. dst and src are one place or places that do not overlap,
-// so the order of a pair's accesses leaves what is copied as it was.
-function copyWords(mutates l Lowerer, dst Reg, src Reg, words Count)
-	copyWordsAt(l, dst: dst, at: 0, src: src, words: words)
+// so the order of a pair's accesses leaves what is copied as it was. lends is whether dst only borrows what the words hold,
+// which the unroller weighs at nothing (opt.sizeToCopy).
+function copyWords(mutates l Lowerer, dst Reg, src Reg, words Count, lends bool = false)
+	copyWordsAt(l, dst: dst, at: 0, src: src, words: words, lends: lends)
 end 'copyWords'
 
 // copyWordsAt copies words words from the address src to the bytes at offset at of the address dst: a record's field whose
 // words are its own. It copies them two at a time, as copyWords says.
-function copyWordsAt(mutates l Lowerer, dst Reg, at Count, src Reg, words Count)
+function copyWordsAt(mutates l Lowerer, dst Reg, at Count, src Reg, words Count, lends bool = false)
 	var i = 0 as Count
 	while i < words 'words'
 		let pair = words - i >= copyPairWords
@@ -46,11 +47,11 @@ function copyWordsAt(mutates l Lowerer, dst Reg, at Count, src Reg, words Count)
 		let w = readField(l, obj: src, offset: wordOffset(i), kind: IrKind.kindScalar)
 		if pair 'pairLoad'
 			let v = readField(l, obj: src, offset: wordOffset(after), kind: IrKind.kindScalar)
-			emit(l, i: newStoreField(dst, offset: fieldWordOffset(at, i: i), src: w, borrow: false))
-			emit(l, i: newStoreField(dst, offset: fieldWordOffset(at, i: after), src: v, borrow: false))
+			emit(l, i: newStoreField(dst, offset: fieldWordOffset(at, i: i), src: w, borrow: lends))
+			emit(l, i: newStoreField(dst, offset: fieldWordOffset(at, i: after), src: v, borrow: lends))
 			i = table.successor(after)
 		end 'pairLoad' else 'single'
-			emit(l, i: newStoreField(dst, offset: fieldWordOffset(at, i: i), src: w, borrow: false))
+			emit(l, i: newStoreField(dst, offset: fieldWordOffset(at, i: i), src: w, borrow: lends))
 			i = after
 		end 'single'
 	end 'words'
@@ -62,7 +63,7 @@ end 'copyWordsAt'
 function placeField(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, obj Reg, owner ast.TypeID, index Count, t ast.TypeID, v Reg, borrow bool)
 	let offset = recordFieldOffset(ms.types, reads: p.types, owner: owner, index: index)
 	match holding(ms.types, reads: p.types, b: p.builtins, t: t, holder: Holder.inField(owner, index: index)) 'field'
-		heldInline(words) then copyWordsAt(l, dst: obj, at: offset, src: v, words: words)
+		heldInline(words) then copyWordsAt(l, dst: obj, at: offset, src: v, words: words, lends: borrow)
 		heldWord or
 		heldString or
 		heldBox or
@@ -251,10 +252,10 @@ function slotBoxes(mutates l Lowerer, slot Count, count Count) returns Count
 end 'slotBoxes'
 
 // storeLocal gives a local slot that holds a value held in place of words words the value v: its words are copied to the
-// slot's frame area, whose address the slot then holds.
-function storeLocal(mutates l Lowerer, slot Count, words Count, v Reg)
+// slot's frame area, whose address the slot then holds. lends is copyWords'.
+function storeLocal(mutates l Lowerer, slot Count, words Count, v Reg, lends bool = false)
 	let area = localArea(l, slot: slot, words: words)
-	copyWords(l, dst: area, src: v, words: words)
+	copyWords(l, dst: area, src: v, words: words, lends: lends)
 	l.b.emit(l.cur, i: newStoreSlot(slot, src: area, borrow: false))
 end 'storeLocal'
 

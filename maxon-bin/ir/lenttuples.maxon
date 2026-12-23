@@ -8,15 +8,18 @@
 // it.
 
 // LentContent is what a local, or a word of a tuple that is lent, holds: a word that is copied as it is, the address of an
-// interface value's box, or the address of the words of a tuple of the shape shape.
+// interface value's box, of a view's words, which a tuple holds in place and never as a word, or of the words of a tuple of
+// the shape shape.
 union LentContent
 	plainWord
 	interfaceBox
+	viewArea
 	tupleArea(shape TupleShape)
 
 	function isInterfaceBox() returns bool
 		return match self 'content'
-			plainWord gives false
+			plainWord or
+			viewArea gives false
 			interfaceBox gives true
 			tupleArea(_) gives false
 		end 'content'
@@ -30,7 +33,7 @@ function lentContent(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns Le
 	return match ast.lentForm(ms.types, reads: p.types, t: t) 'form'
 		plainWord gives LentContent.plainWord
 		interfaceBox gives LentContent.interfaceBox
-		viewWords gives panic("ir: a view is held in place, never as a lent word")
+		viewWords gives LentContent.viewArea
 		tupleArea gives LentContent.tupleArea(tupleShape(p, ms: ms, t: t))
 	end 'form'
 end 'lentContent'
@@ -76,6 +79,7 @@ type TupleShape
 		for word in words 'words'
 			match word.content 'content'
 				plainWord then continue 'words'
+				viewArea then panic("ir: a tuple that holds a view as a word")
 				interfaceBox then total = try total + frameAreaBoxes(ifaceBoxWords) otherwise panic("ir: a frame area past memory")
 				tupleArea(inner) then total = try total + inner.boxes() otherwise panic("ir: a frame area past memory")
 			end 'content'
@@ -89,6 +93,7 @@ type TupleShape
 			match word.content 'content'
 				plainWord or
 				interfaceBox then out.push(TupleLeaf.make(path.clone(), word: word.clone()))
+				viewArea then panic("ir: a tuple that holds a view as a word")
 				tupleArea(inner) then inner.addInnerLeaves(word, path: path, out: out)
 			end 'content'
 		end 'words'
@@ -152,6 +157,7 @@ function shapeArea(mutates l Lowerer, shape TupleShape, kind IrKind, box Count) 
 	for word in shape.words 'words'
 		match word.content 'content'
 			plainWord then continue 'words'
+			viewArea then panic("ir: a tuple that holds a view as a word")
 			interfaceBox then next = holdBox(l, shape: shape, kind: kind, box: box, word: word, next: next)
 			tupleArea(inner) then next = holdInner(l, shape: shape, kind: kind, box: box, word: word, inner: inner, next: next)
 		end 'content'
@@ -213,7 +219,7 @@ end 'copyLeaf'
 // fillBox copies the words of the interface value at src into the box that the lent tuple dst holds at the leaf leaf.
 function fillBox(mutates l Lowerer, dst Reg, leaf TupleLeaf, src Reg)
 	let box = readLeaf(l, tuple: dst, leaf: leaf)
-	copyWords(l, dst: box, src: src, words: ifaceBoxWords)
+	copyWords(l, dst: box, src: src, words: ifaceBoxWords, lends: true)
 end 'fillBox'
 
 // readLeaf is what the leaf leaf of the lent tuple tuple holds.
@@ -222,10 +228,10 @@ function readLeaf(mutates l Lowerer, tuple Reg, leaf TupleLeaf) returns Reg
 	return readField(l, obj: from, offset: leaf.word.offset, kind: leaf.word.kind)
 end 'readLeaf'
 
-// storeLeaf gives the leaf leaf of the lent tuple tuple the value v.
+// storeLeaf gives the leaf leaf of the lent tuple tuple a borrow of the value v.
 function storeLeaf(mutates l Lowerer, tuple Reg, leaf TupleLeaf, v Reg)
 	let area = innerAt(l, tuple: tuple, path: leaf.path)
-	emit(l, i: newStoreField(area, offset: leaf.word.offset, src: v, borrow: owning(leaf.word.kind)))
+	emit(l, i: newStoreField(area, offset: leaf.word.offset, src: v, borrow: true))
 end 'storeLeaf'
 
 // innerAt is the address of the tuple that path leads to from the lent tuple tuple. It goes the path again for each word, so
@@ -271,9 +277,10 @@ function placeLent(mutates l Lowerer, slot Count, consumes content LentContent)
 end 'placeLent'
 
 // settleLent says that no store writes the words at v while the local lives that is bound to it next: v is what a call gave
-// just then, a tuple in the site's own area and its inner areas and boxes, which is written again only once the binding's scope
-// has ended, or a place in what a value owns, an element of an array or a view or a match's payload, which the checker holds
-// while it is lent. A binding of it needs no copy.
+// just then, a tuple or an interface value in the site's own area and its inner areas and boxes, which is written again only
+// once the binding's scope has ended, or a place in what a value owns, an element of an array or a view or a match's payload,
+// which the checker holds while it is lent. A binding of it needs no copy, but for one of a view, which is its words wherever
+// it lies.
 function settleLent(mutates l Lowerer, v Reg)
 	l.settledLent = v
 end 'settleLent'
@@ -301,11 +308,13 @@ end 'readsElement'
 // one (settleLent). An interface value that a store gives the local to own is a box of the local's already.
 function storesLent(l Lowerer, i Instr) returns bool
 	let slot = storeSlotSlot(i)
-	if slot >= l.slotLent.count() or storeSlotSrc(i) == l.settledLent then return false
+	if slot >= l.slotLent.count() then return false
+	let settled = storeSlotSrc(i) == l.settledLent
 	return match l.slotLent.get(slot) 'content'
 		plainWord gives false
-		interfaceBox gives storeSlotBorrow(i)
-		tupleArea(_) gives true
+		interfaceBox gives storeSlotBorrow(i) and not settled
+		viewArea gives true
+		tupleArea(_) gives not settled
 	end 'content'
 end 'storesLent'
 
@@ -318,6 +327,7 @@ function keepLent(mutates l Lowerer, slot Count, v Reg, borrow bool)
 	match consumes content 'content'
 		plainWord then panic("ir: a slot that holds no lent value is given one to keep")
 		interfaceBox then keepInterface(l, slot: slot, v: v, borrow: borrow)
+		viewArea then storeLocal(l, slot: slot, words: viewWords, v: v, lends: true)
 		tupleArea(shape) then keepTuple(l, slot: slot, v: v, shape: shape, borrow: borrow)
 	end 'content'
 end 'keepLent'

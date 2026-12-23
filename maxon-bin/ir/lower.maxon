@@ -153,16 +153,13 @@ function declareSlots(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 			try l.b.f.slots.set(slotOf(l, e: loc), value: kindOf(l, p: p, ms: ms, t: loc.ty)) otherwise panic("IrFunction.slots: an index past the end")
 			// A local that borrows (a binding of a part, a let of a lent result) holds the lender's address as it is, but for a lent
 			// tuple, view or interface value, whose words may lie in an area that a call site writes again: it keeps a copy
-			// (keepLent, storeLocal). A variable lent a place to change holds what lies there, which a write through it must reach.
+			// (keepLent). A variable lent a place to change holds what lies there, which a write through it must reach.
 			if loc.projected 'borrows'
 				let t = applyType(l, p: p, ms: ms, t: loc.ty)
 				if not bindsToChange(l, p: p, loc: loc) 'kept'
 					let slot = slotOf(l, e: loc)
-					if ast.givenByWords(ms.types, reads: p.types, t: t) 'view'
-						placeLocal(l, slot: slot, words: viewWords)
-					end 'view' else 'lent'
-						placeLent(l, slot: slot, content: lentContent(p, ms: ms, t: t))
-					end 'lent'
+					if ast.givenByWords(ms.types, reads: p.types, t: t) then placeLocal(l, slot: slot, words: viewWords)
+					placeLent(l, slot: slot, content: lentContent(p, ms: ms, t: t))
 				end 'kept'
 			end 'borrows' else 'owns'
 				match held(l, p: p, ms: ms, t: loc.ty) 'holding'
@@ -870,7 +867,7 @@ end 'returnValue'
 // gives the area: whatever v lies in, the caller reads the value there until its call site runs again.
 function lentToArea(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, v Reg, t ast.TypeID) returns Reg
 	let area = paramReg(l, index: table.predecessor(l.b.f.paramCount), kind: kindOfType(p, ms: ms, t: t))
-	copyWords(l, dst: area, src: v, words: l.lentWords)
+	copyWords(l, dst: area, src: v, words: l.lentWords, lends: true)
 	return area
 end 'lentToArea'
 
@@ -923,10 +920,10 @@ function lentTuple(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState,
 		end 'tuple'
 		if ast.isInterfaceValue(ms.types, reads: p.types, t: element) 'interface'
 			let inner = elementOf(l, p: p, ms: ms, obj: area, owner: tuple, index: i, t: element)
-			copyWords(l, dst: inner, src: v, words: ifaceBoxWords)
+			copyWords(l, dst: inner, src: v, words: ifaceBoxWords, lends: true)
 			continue 'stores'
 		end 'interface'
-		placeField(l, p: p, ms: ms, obj: area, owner: tuple, index: i, t: element, v: v, borrow: owning(regKind(l, v: v)))
+		placeField(l, p: p, ms: ms, obj: area, owner: tuple, index: i, t: element, v: v, borrow: true)
 	end 'stores'
 	return area
 end 'lentTuple'

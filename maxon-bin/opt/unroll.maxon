@@ -55,24 +55,36 @@ let maxCounterDepth = 8 as Count
 // noUnrollSlot is a register's slot when code after the loop does not read it.
 let noUnrollSlot = 0 as Count
 
-// sizeToCopy is how many instructions of block b of f count toward the copies of a loop: those heldIn counts but the copy of an
-// interface value's box to a frame box of a local's own, and the naming of the box it reads. Whether a loop is copied decides
-// whether its values must fit the registers in a loop (E5001), which those copies do not move.
-function sizeToCopy(f ir.IrFunction, b Count) returns Count
-	var n = heldIn(f, b: b)
-	let first = f.blockAt(b).first
-	for k in first upto f.blockAt(b).endAt 'instrs'
-		let x = f.instrAt(k)
-		if x.op != ir.Opcode.opFrameCopy then continue 'instrs'
-		var keep = 1 as Count
-		if k > first 'named'
-			let before = f.instrAt(table.predecessor(k))
-			if before.op == ir.Opcode.opFrameArea and before.dst == ir.frameCopySrc(x) then keep = 2
-		end 'named'
-		n = try n - keep otherwise panic("opt: a block with fewer instructions than its copies")
-	end 'instrs'
+// sizeToCopy is how many instructions of the blocks blocks of f count toward the copies of a loop, a terminator as one: all
+// but the counters (ir.isCounter) and what only lends a value (lends). Whether a loop is copied decides whether its values
+// must fit the registers in a loop (E5001), so it must not turn on how many words a lend moves, which are no values that the
+// program holds.
+function sizeToCopy(f ir.IrFunction, blocks Array with Count) returns Count
+	var borrowed as table.IntMap with bool
+	borrowed = table.IntMap.new()
+	for b in blocks 'stores'
+		for k in f.blockAt(b).first upto f.blockAt(b).endAt 'instrs'
+			let x = f.instrAt(k)
+			if x.op == ir.Opcode.opStoreField and ir.storeFieldBorrow(x) then borrowed.insert(ir.regIndex(ir.storeFieldSrc(x)), value: true)
+		end 'instrs'
+	end 'stores'
+	var n = blocks.count()
+	for b in blocks 'sizes'
+		for k in f.blockAt(b).first upto f.blockAt(b).endAt 'instrs'
+			if not ir.isCounter(f.instrAt(k)) and not lends(f.instrAt(k), borrowed: borrowed) then n = table.successor(n)
+		end 'instrs'
+	end 'sizes'
 	return n
 end 'sizeToCopy'
+
+// lends is whether x only lends a value: it names an area of the frame, copies an interface value's box to one, stores a word
+// that borrows what it holds, or reads a word that such a store takes, one of the registers borrowed. The optimizer may
+// leave the read any distance from its store.
+function lends(x ir.Instr, borrowed table.IntMap with bool) returns bool
+	if x.op == ir.Opcode.opFrameArea or x.op == ir.Opcode.opFrameCopy then return true
+	if x.op == ir.Opcode.opStoreField then return ir.storeFieldBorrow(x)
+	return x.op == ir.Opcode.opLoadField and borrowed.has(ir.regIndex(x.dst))
+end 'lends'
 
 export type Unroller
 	// unrolled is how many loops the pass unrolled, over every function it was given.
@@ -470,9 +482,7 @@ export type Unroller
 		end 'members'
 		loopSpan = regionBlocks.count()
 		if not self.findRegion(f, flow: analysis.flow) then return false
-		for j in 0 upto regionBlocks.count() 'sizes'
-			size = sum(size, b: table.successor(sizeToCopy(f, b: regionBlocks.get(j))))
-		end 'sizes'
+		size = sizeToCopy(f, blocks: regionBlocks)
 		let hs = facts.loops.headerAt(l)
 		head = analysis.flow.segBlockAt(hs)
 		var entries = 0 as Count

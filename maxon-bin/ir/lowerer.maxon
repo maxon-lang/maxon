@@ -513,7 +513,7 @@ type Lowerer
 	var selfByAddress as bool
 	var enclosingSelfByAddress as bool
 	// slotWords are, for each slot of a local that holds a value held in place, how many words it takes, and 0 for any other
-	// slot; slotLent what the slot of a local bound to a lent tuple or interface value holds, and a plain word for any other;
+	// slot; slotLent what the slot of a local bound to a lent tuple, view or interface value holds, and a plain word for any other;
 	// slotAreas the first of the frame boxes of each slot of either, or noArea before its first store.
 	var slotWords as Array with Count
 	var slotLent as LentContents
@@ -1066,12 +1066,21 @@ function emitCall(mutates l Lowerer, p ast.Project, ms ast.ModuleState, dst Reg,
 	if ast.takesResultArea(ms.types, reads: p.types, result: entry.result, t: entry.retTy) 'area'
 		area = callArea(l, p: p, ms: ms, result: entry.result, t: entry.retTy, kind: kindOfType(p, ms: ms, t: entry.retTy))
 	end 'area'
-	// A lent tuple's words are the call site's, which nothing writes until the site runs again.
-	if ast.lentTupleElements(ms.types, reads: p.types, result: entry.result, t: entry.retTy) > 0 then settleLent(l, v: dst)
+	if lendsInArea(l, p: p, ms: ms, callee: callee) then settleLent(l, v: dst)
 	let sig = funcSignature(p, ms: ms, fid: callee, wide: l.b.f.wideArgs)
 	let instr = l.b.call(dst, target: callee, args: args, area: area, err: err, sig: sig)
 	emit(l, i: instr)
 end 'emitCall'
+
+// lendsInArea is whether a call of the function callee lends its result in the area of the call's site, whose words nothing
+// writes until the site runs again: a tuple's, whoever lends it, and any other's but where the callee gives the lender's own
+// place (ast.lendsByAddress), which may be the frame box of a variable that is given another value.
+function lendsInArea(l Lowerer, p ast.Project, ms ast.ModuleState, callee ast.FuncID) returns bool
+	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: callee)
+	if entry.result != ast.ResultConv.resultBorrowed or not ast.takesResultArea(ms.types, reads: p.types, result: entry.result, t: entry.retTy) then return false
+	if ast.isTupleType(ms.types, reads: p.types, t: entry.retTy) then return true
+	return not ast.lendsByAddress(p, typing: p.typingAt(l.mi), module: l.module, ft: ms.funcs, funcReads: p.funcs, f: callee)
+end 'lendsInArea'
 
 function emitCallRuntime(mutates l Lowerer, dst Reg, symbol Rt, args RegList, routine ast.FuncID, lends bool = false)
 	let instr = l.b.callRuntime(dst, symbol: symbol, args: args, routine: routine, proven: false, lends: lends)
