@@ -111,15 +111,15 @@ end 'entryChanged'
 // timer its processor's id plus one in the top bits of its holds (timerProcShift), 0 for none.
 function entryHeap(entry Count) returns Count
 	if isTimerEntry(entry) 'timer'
-		let tag = __Raw.loadWord(__Raw.wrappingSub(entry, right: timerEntryTag), offset: timerHoldsOffset) shr timerProcShift
+		let tag = __Raw.loadAcquire(__Raw.wrappingSub(entry, right: timerEntryTag), offset: timerHoldsOffset) shr timerProcShift
 		if tag == 0 then return noProc
 		return procAt(__Raw.loadWord(__Raw.threadContext(), offset: contextSchedulerOffset), index: __Raw.wrappingSub(tag, right: 1))
 	end 'timer'
 	return __Raw.loadWord(entry, offset: greenTimerHeapOffset)
 end 'entryHeap'
 
-// setEntryHeap names the processor whose heap an entry is on, or noProc, under that heap's lock and the entry's own, under
-// which every write of a timer's holds is made.
+// setEntryHeap names the processor whose heap an entry is on, or noProc, under that heap's lock and the entry's own. A timer's
+// is changed by an atomic add of the difference, since its holds, in the same word, are given up without the lock (timerLetGo).
 function setEntryHeap(entry Count, proc Count)
 	if isTimerEntry(entry) 'timer'
 		let timer = __Raw.wrappingSub(entry, right: timerEntryTag)
@@ -127,8 +127,9 @@ function setEntryHeap(entry Count, proc Count)
 		if proc != noProc 'on'
 			tag = try __Raw.wrappingAdd(__Raw.loadWord(proc, offset: procIdOffset), right: 1) * timerProcUnit otherwise panic("too many processors for a timer's word")
 		end 'on'
-		let holds = __Raw.loadWord(timer, offset: timerHoldsOffset) and timerHoldsMask
-		__Raw.storeWord(timer, offset: timerHoldsOffset, value: holds or tag)
+		let word = __Raw.loadAcquire(timer, offset: timerHoldsOffset)
+		let was = __Raw.wrappingSub(word, right: word and timerHoldsMask)
+		_ = __Raw.atomicAdd(timer, offset: timerHoldsOffset, value: __Raw.wrappingSub(tag, right: was))
 		return
 	end 'timer'
 	__Raw.storeWord(entry, offset: greenTimerHeapOffset, value: proc)
@@ -434,8 +435,8 @@ function runTimersAt(context Count, proc Count, now Count, own bool)
 		if entryDead(entry) 'dead'
 			timerRemove(proc, entry: entry)
 			countDead(proc, change: stepDown)
-			freed = entryLetGo(entry, freed: freed)
 			unlockEntry(entry)
+			freed = entryLetGo(entry, freed: freed)
 			continue 'top'
 		end 'dead'
 		let trueWhen = entryWhen(entry)
@@ -454,8 +455,8 @@ function runTimersAt(context Count, proc Count, now Count, own bool)
 			timerRemove(proc, entry: entry)
 			let record = timerArmed(timer)
 			__Raw.storeWord(timer, offset: timerRecordOffset, value: __Raw.wrappingAdd(record, right: timerInFlightTag))
-			freed = entryLetGo(entry, freed: freed)
 			unlockEntry(entry)
+			freed = entryLetGo(entry, freed: freed)
 			__Raw.storeWord(record, offset: behaviourLinkOffset, value: fired)
 			fired = record
 			continue 'top'
@@ -514,8 +515,8 @@ function timersAdjust(proc Count, now Count, force bool, freed Count) returns Co
 			end 'moved'
 			setEntryHeap(entry, proc: noProc)
 			countDead(proc, change: stepDown)
-			list = entryLetGo(entry, freed: list)
 			unlockEntry(entry)
+			list = entryLetGo(entry, freed: list)
 			changed = true
 			continue 'scan'
 		end 'dead'
@@ -568,8 +569,8 @@ function adjustHold(stage Count)
 	testHoldsChange(scheduler, clear: testHoldAdjust or testAdjustScanning or testWaitPastScan, add: 0)
 end 'adjustHold'
 
-// entryLetGo is what an entry's coming off a heap does, under its lock: a timer lets go of the hold of its slot, and one let
-// go of last joins the list to free, linked through its index, which it gives.
+// entryLetGo is what an entry's coming off a heap does once its lock is let go: a timer lets go of the hold of its slot, and one
+// let go of last joins the list to free, linked through its index, which it gives.
 function entryLetGo(entry Count, freed Count) returns Count
 	if not isTimerEntry(entry) then return freed
 	let timer = __Raw.wrappingSub(entry, right: timerEntryTag)
@@ -627,7 +628,7 @@ function timerPush(proc Count, due Count, entry Count)
 	setEntryHeap(entry, proc: proc)
 	if isTimerEntry(entry) 'hold'
 		let timer = __Raw.wrappingSub(entry, right: timerEntryTag)
-		_ = addWord(timer, offset: timerHoldsOffset, change: 1)
+		_ = __Raw.atomicAdd(timer, offset: timerHoldsOffset, value: 1)
 	end 'hold'
 	__Raw.storeRelease(proc, offset: procTimerNextOffset, value: timerWhen(proc, index: 0))
 end 'timerPush'
@@ -760,7 +761,9 @@ end 'slotsBytes'
 // The record of a timer is freed by whoever lets go of it last: its handle's cancel, the start of the last posted record
 // that names it, or the heap's owner that takes it off (timerHoldsOffset counts them, the handle and its slot on a heap), so
 // a record that names the timer, which a service's end reads under its armed list's lock (disarmArmed), never names a timer that
-// was freed, nor does a slot of a heap.
+// was freed, nor does a slot of a heap. Whoever takes the timer's lock has a hold, or keeps the holder of one from letting go,
+// until its unlock has returned: unlock2 reads the lock's word again once another can take the lock. Go's timers need none of
+// this, since its collector keeps a timer that an unlock still reads.
 let timerLockOffset = 0 as Count
 
 // timerWhenOffset is when the timer is due, which a reset or an arm in place moves away from the when its slot says
@@ -781,8 +784,9 @@ let timerIndexOffset = 32 as Count
 
 // timerHoldsOffset counts the handle, the posted records that name the timer and its slot while it is on a heap, in its low
 // bits (timerHoldsMask), and holds in its top bits (from timerProcShift) the id plus one of the processor whose heap the
-// timer is on (Go's t.ts), 0 while it is on none: kept in this word, which every write of makes under the timer's lock, so
-// that the record stays 56 bytes.
+// timer is on (Go's t.ts), 0 while it is on none: kept in this word so that the record stays 56 bytes. Each change once the timer
+// is made is an atomic add: a hold is taken and the processor changed under the timer's lock, but a hold is given up without it
+// (timerLetGo).
 let timerHoldsOffset = 40 as Count
 
 let timerProcShift = 48 as Count
@@ -871,7 +875,7 @@ function timerArm(context Count, timer Count, record Count, due Count, period Co
 		return
 	end 'ended'
 	let proc = lockForArm(context, entry: entry)
-	_ = addWord(timer, offset: timerHoldsOffset, change: 1)
+	_ = __Raw.atomicAdd(timer, offset: timerHoldsOffset, value: 1)
 	let old = timerArmed(timer)
 	var dropped = noRecord
 	var at = due
@@ -947,13 +951,12 @@ function timerCancel(timer Count)
 		setPostedMark(armed, bit: postedCancelled)
 		countDead(entryHeap(__Raw.wrappingAdd(timer, right: timerEntryTag)), change: 1)
 	end 'armed'
-	let last = timerLetGo(timer)
 	unlock(timer, offset: timerLockOffset)
 	if armed != noRecord 'dropped'
 		stepLive(context, change: stepDown)
 		postedQueue(armed)
 	end 'dropped'
-	if last then freeUncounted(timer)
+	if timerLetGo(timer) then freeUncounted(timer)
 end 'timerCancel'
 
 // timerDropInFlight marks the record of a timer's fire that is queued and has not started cancelled, under the timer's lock.
@@ -965,10 +968,10 @@ function timerDropInFlight(timer Count)
 	end 'queued'
 end 'timerDropInFlight'
 
-// timerLetGo takes one off a timer's holds, under its lock, and says whether that was the last.
+// timerLetGo gives up one of a timer's holds and says whether that was the last, for which the caller frees the timer. It comes
+// after the caller's last unlock of the timer's lock, never under it: the unlock still reads the lock's word.
 function timerLetGo(timer Count) returns bool
-	let holds = addWord(timer, offset: timerHoldsOffset, change: stepDown)
-	return (holds and timerHoldsMask) == 0
+	return (__Raw.atomicAdd(timer, offset: timerHoldsOffset, value: stepDown) and timerHoldsMask) == 1
 end 'timerLetGo'
 
 // timerRecordStarts is what the start of a posted record that a timer was armed with does, once its service's armed list no
@@ -979,9 +982,8 @@ function timerRecordStarts(record Count)
 	if __Raw.loadWord(timer, offset: timerRecordOffset) == __Raw.wrappingAdd(record, right: timerInFlightTag) 'inFlight'
 		__Raw.storeWord(timer, offset: timerRecordOffset, value: noRecord)
 	end 'inFlight'
-	let last = timerLetGo(timer)
 	unlock(timer, offset: timerLockOffset)
-	if last then freeUncounted(timer)
+	if timerLetGo(timer) then freeUncounted(timer)
 end 'timerRecordStarts'
 
 // timerDisarm is what the end of a service does to a timer one of its listed records names, under the service's armed list's lock:

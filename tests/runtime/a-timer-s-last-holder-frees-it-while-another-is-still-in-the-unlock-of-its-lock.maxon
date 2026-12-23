@@ -1,0 +1,195 @@
+// A timer is freed by the last of its holders, and no other touches its lock after. A scheduler harness of `fuzz --scheduler`.
+//
+// An unlock that finds the mark of a sleeper reads the lock's word again once the lock is free, and may write it. So each holder keeps its
+// hold until its unlock has returned: the cancel of the handle, the take off the heap and the start of the timer's message. They race on
+// one timer, round after round. Main holds the lock until the parties of the round that are to unlock last sleep on it, so that their
+// unlocks find the mark, and only then lets it go. In a third of the rounds the cancel and the take sleep, and the message starts on
+// whatever thread takes it; in the others the timer has fired, and of the cancel and the start one sleeps and the other comes as main lets
+// the lock go. Each party then takes a box of the timer's size at once, one of them the timer's slot, and fills it with the word of a free
+// lock that a thread sleeps on, which a late unlock takes for its own and writes. With fewer than three processors the parties cannot all
+// be at the lock, and they race as they come.
+// with: runtime/calls
+// with: runtime/handservices
+// with: runtime/looks
+// with: runtime/lots
+// with: runtime/watches
+//> no timer's lock was touched once its last holder had freed it
+// model-harness: processors 3 4, steps 34090900
+
+let raceRounds = 96 as Count
+
+// The kinds of a round, by the parties that sleep on the lock: the cancel and the take, the cancel, or the start.
+let cancelAndTakeSleep = 0 as Count
+
+let cancelSleeps = 1 as Count
+
+let startSleeps = 2 as Count
+
+let roundKinds = 3 as Count
+
+let partyCancel = 0 as Count
+
+let partyTake = 1 as Count
+
+let partyStart = 2 as Count
+
+let raceParties = 3 as Count
+
+// What a round's parties share: the timer, how many of the boxes were taken, and by the party whether it may go to the lock and the box
+// it took.
+let raceTimerOffset = 0 as Count
+
+let raceTakenOffset = 8 as Count
+
+let raceGatesOffset = 16 as Count
+
+let raceBoxesOffset = 40 as Count
+
+let raceBytes = 64 as Count
+
+// A round has no bound of its own on the wait for its sleepers, since the clock of a searched run jumps: a lost one is the run's livelock.
+let sleepersWithinNanos = 3600000 * nanosPerMilli
+
+function main() returns ExitCode
+	let scheduler = schedulerOfThread()
+	testHoldsChange(scheduler, clear: everyHold, add: testWatch or testHoldNoPreempt)
+	let race = alloc(raceBytes)
+	let svc = newHandService()
+	__Raw.storeWord(svc, offset: serviceStateOffset, value: race)
+	for round in 0 upto raceRounds 'rounds'
+		raceOnce(scheduler, svc: svc, race: race, kind: round mod roundKinds)
+	end 'rounds'
+	__Raw.storeWord(race, offset: raceTakenOffset, value: 0)
+	handSend(svc, code: __Raw.codeAddress("lastMessage"))
+	awaitCount(race, offset: raceTakenOffset, count: 1)
+	free(race)
+	testHoldsChange(scheduler, clear: everyHold, add: 0)
+	write(standardOutputStream, text: "no timer's lock was touched once its last holder had freed it\n")
+	return 0
+end 'main'
+
+function raceOnce(scheduler Count, svc Count, race Count, kind Count)
+	let timer = handTimer(svc, code: __Raw.codeAddress("timerMessage"))
+	__Raw.storeWord(race, offset: raceTimerOffset, value: timer)
+	__Raw.storeWord(race, offset: raceTakenOffset, value: 0)
+	for party in 0 upto raceParties 'shut'
+		__Raw.storeWord(race, offset: partyWord(raceGatesOffset, party: party), value: unset)
+	end 'shut'
+	let canceller = startedApart(__Raw.codeAddress("cancelParty"), race: race)
+	var taker = noGreen
+	if kind == cancelAndTakeSleep 'taken'
+		taker = startedApart(__Raw.codeAddress("takeParty"), race: race)
+	end 'taken' else 'fired'
+		openGate(race, party: partyTake)
+		takeTimer(race)
+	end 'fired'
+	if procCount(scheduler) >= raceParties 'held'
+		lock(timer, offset: timerLockOffset)
+		openGate(race, party: partyStart if kind == startSleeps else partyCancel)
+		if kind == cancelAndTakeSleep then openGate(race, party: partyTake)
+		let sleepers = 2 as Count if kind == cancelAndTakeSleep else 1 as Count
+		if not lookUntil(UnsignalledState.asleepOnRuntimeLock(__Raw.wrappingAdd(timer, right: timerLockOffset), sleepers: sleepers), withinNanos: sleepersWithinNanos) then panic("{sleepers} parties of a round never slept on the timer's lock")
+		unlock(timer, offset: timerLockOffset)
+	end 'held'
+	for party in 0 upto raceParties 'open'
+		openGate(race, party: party)
+	end 'open'
+	_ = greenAwait(canceller)
+	if taker != noGreen then _ = greenAwait(taker)
+	awaitCount(race, offset: raceTakenOffset, count: raceParties)
+	for party in 0 upto raceParties 'boxes'
+		requireUntouched(__Raw.loadWord(race, offset: partyWord(raceBoxesOffset, party: party)))
+	end 'boxes'
+end 'raceOnce'
+
+// startedApart is a party of the race on a thread of its own.
+function startedApart(code Count, race Count) returns Count
+	let g = greenSpawn(code)
+	greenSetArgument(g, index: 0, value: race)
+	startApart(g)
+	return g
+end 'startedApart'
+
+function openGate(race Count, party Count)
+	__Raw.storeRelease(race, offset: partyWord(raceGatesOffset, party: party), value: set)
+end 'openGate'
+
+// passGate waits for a party's gate on the party's thread, so that it is at the lock as soon as main opens the gate.
+function passGate(race Count, party Count)
+	while __Raw.loadAcquire(race, offset: partyWord(raceGatesOffset, party: party)) == unset 'shut'
+		__Raw.spinPause()
+	end 'shut'
+end 'passGate'
+
+function cancelParty(g Count) returns Count
+	let race = greenArgument(g, index: 0)
+	passGate(race, party: partyCancel)
+	timerCancel(__Raw.loadWord(race, offset: raceTimerOffset))
+	takeBox(race, party: partyCancel)
+	return 0
+end 'cancelParty'
+
+function takeParty(g Count) returns Count
+	takeTimer(greenArgument(g, index: 0))
+	return 0
+end 'takeParty'
+
+function takeTimer(race Count)
+	passGate(race, party: partyTake)
+	fireTimersOfTheHour()
+	takeBox(race, party: partyTake)
+end 'takeTimer'
+
+function timerMessage(record Count) returns Count
+	let race = __Raw.loadWord(__Raw.loadWord(record, offset: recordWordOffset(0)), offset: serviceStateOffset)
+	passGate(race, party: partyStart)
+	_ = handTimerStarts(record)
+	takeBox(race, party: partyStart)
+	handEnds(record)
+	return 0
+end 'timerMessage'
+
+function lastMessage(record Count) returns Count
+	handStarts(record)
+	let svc = runningService()
+	countTold(__Raw.loadWord(svc, offset: serviceStateOffset), offset: raceTakenOffset)
+	handClose(svc)
+	handEnds(record)
+	return 0
+end 'lastMessage'
+
+function partyWord(words Count, party Count) returns Count
+	return try words + party * wordBytes otherwise panic("a party past the race")
+end 'partyWord'
+
+// takeBox takes a box of the timer's size, the slot that the caller has just freed where it freed one, fills it and tells of it.
+function takeBox(race Count, party Count)
+	let box = allocUncounted(timerBytes)
+	fillBox(box)
+	__Raw.storeWord(race, offset: partyWord(raceBoxesOffset, party: party), value: box)
+	countTold(race, offset: raceTakenOffset)
+end 'takeBox'
+
+function fillBox(box Count)
+	let word = sleptOnWord()
+	for at in 0 upto timerBytes / wordBytes 'words'
+		__Raw.storeWord(box, offset: at * wordBytes, value: word)
+	end 'words'
+end 'fillBox'
+
+// sleptOnWord is the word of a free lock that the main thread sleeps on: its context's high bits, and no mark.
+function sleptOnWord() returns Count
+	let main = __Raw.loadWord(schedulerOfThread(), offset: schedMainThreadOffset)
+	return __Raw.wrappingSub(main, right: main and mutexMMask)
+end 'sleptOnWord'
+
+function requireUntouched(box Count)
+	let word = sleptOnWord()
+	for at in 0 upto timerBytes / wordBytes 'words'
+		let now = __Raw.loadAcquire(box, offset: at * wordBytes)
+		if now != word then panic("word {at} of a box taken once a timer was freed went from {word} to {now}: an unlock of the timer's lock wrote it")
+	end 'words'
+	freeUncounted(box)
+end 'requireUntouched'
+
+// unsupported-targets: wasm32-wasi
