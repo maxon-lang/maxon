@@ -269,11 +269,23 @@ function subjectPlace(c Checker, p ast.Project, ms ast.ModuleState, subject Flag
 		if not holder.found then return SubjectPlace.none()
 		return SubjectPlace.at(fieldType(p, ms: ms, t: holder.ty, name: ast.memberExprName(ms.tree(), id: e)), depth: table.successor(holder.depth))
 	end 'member'
+	if k == ast.NodeKind.callExpr and seenAsWords(p, ms: ms, call: e) then return subjectPlace(c, p: p, ms: ms, subject: subject, e: ast.rebrandedOperand(ms.tree(), e: e))
 	if k == ast.NodeKind.callExpr then return lentSubjectPlace(c, p: p, ms: ms, subject: subject, call: e)
 	if k == ast.NodeKind.selfExpr and subject.index == ast.selfIndex then return SubjectPlace.at(subject.ty, depth: 0 as Count)
 	if k != ast.NodeKind.nameExpr then return SubjectPlace.none()
 	return namedPlace(p, ms: ms, subject: subject, at: e, name: ast.nameExprName(ms.tree(), id: e))
 end 'subjectPlace'
+
+// seenAsWords is whether the call gives its argument seen as another type. The declare stage has no Typing yet, which says it
+// everywhere else (ast.givesAnother).
+function seenAsWords(p ast.Project, ms ast.ModuleState, call ast.NodeID) returns bool
+	let callee = ast.callExprCallee(ms.tree(), id: call)
+	if ms.tree().kindOf(callee) != ast.NodeKind.memberExpr or ms.tree().listLen(ast.callExprArgsRef(ms.tree(), id: call)) != 1 then return false
+	let owner = ast.memberExprObj(ms.tree(), id: callee)
+	if ms.tree().kindOf(owner) != ast.NodeKind.nameExpr or ast.nameExprName(ms.tree(), id: owner) != ast.typeName(ms.types, reads: p.types, t: p.builtins.builtinsTy) then return false
+	let f = methodNamed(p, ms: ms, t: p.builtins.builtinsTy, name: ast.memberExprName(ms.tree(), id: callee))
+	return f != ast.noFunc and seesAsWords(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).intrinsic)
+end 'seenAsWords'
 
 // namedPlace is the place of the subject that the name written bare at the node at names, an expression or a target of a
 // tuple's assignment, by the declaration that the resolve found for it where its text does not tell.

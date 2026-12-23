@@ -20,9 +20,12 @@
 // The large-run merge strategy is the bounded-buffer adaptive merge in
 // mergeSort.maxon (`mergeAdaptive`): merges whose smaller side fits the
 // O(log n) scratch buffer copy into it; everything else falls back to the
-// in-place rotation merge. Performance primitives (branchless small-sort,
-// uninitialized scratch, refcount-bypassing element moves) are deferred until
-// after profiling.
+// in-place rotation merge. No sort reserves that buffer before a merge or a
+// partition fills it (`emptyScratch`), so presorted input allocates none.
+//
+// An array that holds each element as a pointer to its box is sorted as an array
+// of those pointers, by the one instance of all this for a word: a merge then
+// moves a pointer where it copies any other element.
 
 let EagerRunLengthLimit = SmallSortThreshold * 2
 
@@ -232,32 +235,40 @@ export extension Array
 	// a higher power, so we can finalize it now. Push the new run, repeat.
 	// At end-of-input, drain the stack by merging top-to-bottom.
 	function driftsortRange(mutates self, lo ElementIndex, hi ElementIndex, cmp SortComparator) where Element implements Copyable
-		let n = try hi - lo otherwise panic("out of range")
-		if n <= SmallSortThreshold 'small'
-			self.internalInsertionSortRange(lo, hi: hi, cmp: cmp)
-			return
-		end 'small'
-		// The buffer holds max(n - n/2, min(n, 8 MB of elements), the small-sort
-		// threshold): full size, shrinking to about n/2 for large inputs. Every
-		// powersort merge's smaller side (<= n/2) then fits, so `mergeAdaptive`
-		// always takes the buffered path and the rotation fallback is defensive.
-		//
-		// The scratch holds the array's own `Element` type, so its size is read
-		// off the receiver's `managed` buffer. The `> 0` guard degrades to
-		// allocLen = n (safe over-allocation) should it read 0.
-		let elemBytes = self.managed.elementSize()
-		let halfUp = try n - n / 2 otherwise panic("out of range")
-		var byteCap = n
-		if elemBytes > 0 'haveSize'
-			// Guarded `elemBytes > 0`, but the guard does not narrow the type, so the divide rides
-			// `try`; the zero path is unreachable inside the guard, so it panics.
-			let maxElems = ((8000000 / elemBytes)) as ElementIndex
-			byteCap = maxElems if maxElems < n else n
-		end 'haveSize'
-		var allocLen = halfUp
-		if byteCap > allocLen then allocLen = byteCap
-		if SmallSortThreshold > allocLen then allocLen = SmallSortThreshold as ElementIndex
-		self.driftsortBuffered(lo, hi: hi, scratchCap: allocLen, cmp: cmp)
+		// The words own nothing: the array owns each box throughout, and this sort holds the array alone. While a merge or a partition
+		// calls the comparator, a pointer may stand twice in the array, and another in the merge buffer alone. Nothing reads or drops
+		// the array until every pointer is back in it once: the comparator's type throws nothing, a cancel ends its waits and it
+		// returns, and what else keeps it from returning ends the process, which drops nothing.
+		if __Builtins.elementsAreBoxed() 'boxed'
+			__Builtins.boxesAsWords(self).driftsortRange(lo, hi: hi, cmp: __Builtins.boxComparatorAsWords(cmp))
+		end 'boxed' else 'held'
+			let n = try hi - lo otherwise panic("out of range")
+			if n <= SmallSortThreshold 'small'
+				self.internalInsertionSortRange(lo, hi: hi, cmp: cmp)
+				return
+			end 'small'
+			// The buffer holds max(n - n/2, min(n, 8 MB of elements), the small-sort
+			// threshold): full size, shrinking to about n/2 for large inputs. Every
+			// powersort merge's smaller side (<= n/2) then fits, so `mergeAdaptive`
+			// always takes the buffered path and the rotation fallback is defensive.
+			//
+			// The scratch holds the array's own `Element` type, so its size is read
+			// off the receiver's `managed` buffer. The `> 0` guard degrades to
+			// allocLen = n (safe over-allocation) should it read 0.
+			let elemBytes = self.managed.elementSize()
+			let halfUp = try n - n / 2 otherwise panic("out of range")
+			var byteCap = n
+			if elemBytes > 0 'haveSize'
+				// Guarded `elemBytes > 0`, but the guard does not narrow the type, so the divide rides
+				// `try`; the zero path is unreachable inside the guard, so it panics.
+				let maxElems = ((8000000 / elemBytes)) as ElementIndex
+				byteCap = maxElems if maxElems < n else n
+			end 'haveSize'
+			var allocLen = halfUp
+			if byteCap > allocLen then allocLen = byteCap
+			if SmallSortThreshold > allocLen then allocLen = SmallSortThreshold as ElementIndex
+			self.driftsortBuffered(lo, hi: hi, scratchCap: allocLen, cmp: cmp)
+		end 'held'
 	end 'driftsortRange'
 
 	// The run stream and merges of `driftsortRange`, with a merge buffer of `scratchCap` elements: a merge whose smaller side
@@ -278,7 +289,6 @@ export extension Array
 		// starts empty; the first partition's `push` gives it its one slot and
 		// every later `clear` + `push` reuses that slot's capacity.
 		var pivotHold = MergeScratchArray.create(0)
-		scratch.reserve(scratchCap)
 		// Eager run-creation pays off only on short inputs, where a small-sort
 		// (or two plus a merge) beats deferring.
 		let eager = n <= EagerRunLengthLimit

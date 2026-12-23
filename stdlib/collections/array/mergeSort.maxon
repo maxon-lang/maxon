@@ -11,31 +11,45 @@ export extension Array
 	// Stage 6: bounded-scratch and in-place merges
 	// ---------------------------------------------------------------
 	// Stable merge using ONLY the smaller side as scratch. Returns after
-	// merging `managed[lo, hi)` in place; `scratch` must be at least
-	// `min(mid-lo, hi-mid)` slots. Saves O(n) scratch when one side is
+	// merging `managed[lo, hi)` in place; `scratchCap` must be at least
+	// `min(mid-lo, hi-mid)`. Saves O(n) scratch when one side is
 	// much smaller than the other — common in driftsort's merges.
-	function mergeBuffered(mutates self, lo ElementIndex, mid ElementIndex, hi ElementIndex, mutates scratch MergeScratchArray, cmp SortComparator) where Element implements Droppable and Copyable
+	function mergeBuffered(mutates self, lo ElementIndex, mid ElementIndex, hi ElementIndex, mutates scratch MergeScratchArray, scratchCap ElementIndex, cmp SortComparator) where Element implements Droppable and Copyable
 		requires lo <= mid and mid <= hi and hi <= self.count()
 
 		let leftLen = mid - lo
 		let rightLen = hi - mid
 		if leftLen <= rightLen 'leftIsSmaller'
-			self.mergeBufferedLeft(lo, mid: mid, hi: hi, scratch: scratch, cmp: cmp)
+			self.mergeBufferedLeft(lo, mid: mid, hi: hi, scratch: scratch, scratchCap: scratchCap, cmp: cmp)
 		end 'leftIsSmaller' else 'rightIsSmaller'
-			self.mergeBufferedRight(lo, mid: mid, hi: hi, scratch: scratch, cmp: cmp)
+			self.mergeBufferedRight(lo, mid: mid, hi: hi, scratch: scratch, scratchCap: scratchCap, cmp: cmp)
 		end 'rightIsSmaller'
 	end 'mergeBuffered'
+
+	// Readies the merge buffer for the merge or the partition that is about to fill it: empty, and with room for all that any of
+	// them puts there, which the first one reserves.
+	function emptyScratch(mutates scratch MergeScratchArray, scratchCap ElementIndex) where Element implements Droppable
+		scratch.truncate(0)
+		scratch.reserve(scratchCap)
+	end 'emptyScratch'
+
+	// Copies the run [from, to) into the merge buffer.
+	function holdRun(from ElementIndex, to ElementIndex, mutates scratch MergeScratchArray, scratchCap ElementIndex) where Element implements Droppable and Copyable
+		requires to <= self.count()
+
+		self.emptyScratch(scratch, scratchCap: scratchCap)
+		for i in from upto to 'copy'
+			scratch.push(self.get(i).clone())
+		end 'copy'
+	end 'holdRun'
 
 	// Buffered merge when the LEFT side is smaller (or equal). Copies left
 	// into scratch, then sweeps left-to-right merging scratch + right into
 	// the output range. Stable (when picking equal, left wins).
-	function mergeBufferedLeft(mutates self, lo ElementIndex, mid ElementIndex, hi ElementIndex, mutates scratch MergeScratchArray, cmp SortComparator) where Element implements Droppable and Copyable
+	function mergeBufferedLeft(mutates self, lo ElementIndex, mid ElementIndex, hi ElementIndex, mutates scratch MergeScratchArray, scratchCap ElementIndex, cmp SortComparator) where Element implements Droppable and Copyable
 		requires lo <= mid and mid <= hi and hi <= self.count()
 
-		scratch.truncate(0)
-		for i in lo upto mid 'copyLeft'
-			scratch.push(self.get(i).clone())
-		end 'copyLeft'
+		self.holdRun(lo, to: mid, scratch: scratch, scratchCap: scratchCap)
 		self.mergeHeldLeft(scratch, lo: lo, mid: mid, hi: hi, cmp: cmp)
 	end 'mergeBufferedLeft'
 
@@ -89,13 +103,10 @@ export extension Array
 	// earlier in the merged output. The pick rule below tests
 	// "left > right" — equality falls through to "take right", which is
 	// the stability-preserving choice.
-	function mergeBufferedRight(mutates self, lo ElementIndex, mid ElementIndex, hi ElementIndex, mutates scratch MergeScratchArray, cmp SortComparator) where Element implements Droppable and Copyable
+	function mergeBufferedRight(mutates self, lo ElementIndex, mid ElementIndex, hi ElementIndex, mutates scratch MergeScratchArray, scratchCap ElementIndex, cmp SortComparator) where Element implements Droppable and Copyable
 		requires lo <= mid and mid <= hi and hi <= self.count()
 
-		scratch.truncate(0)
-		for i in mid upto hi 'copyRight'
-			scratch.push(self.get(i).clone())
-		end 'copyRight'
+		self.holdRun(mid, to: hi, scratch: scratch, scratchCap: scratchCap)
 		self.mergeHeldRight(scratch, lo: lo, mid: mid, hi: hi, cmp: cmp)
 	end 'mergeBufferedRight'
 
@@ -210,7 +221,7 @@ export extension Array
 		let rightLen = hi - mid
 		let smaller = leftLen if leftLen < rightLen else rightLen
 		if smaller <= scratchCap 'fitsBuffer'
-			self.mergeBuffered(lo, mid: mid, hi: hi, scratch: scratch, cmp: cmp)
+			self.mergeBuffered(lo, mid: mid, hi: hi, scratch: scratch, scratchCap: scratchCap, cmp: cmp)
 			return
 		end 'fitsBuffer'
 		self.mergeRotation(lo, mid: mid, hi: hi, cmp: cmp)

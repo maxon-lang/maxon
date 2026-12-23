@@ -364,12 +364,12 @@ function unprovenStored(mutates r Ranges, p ast.Project, ms ast.ModuleState, e a
 	if began != proof.since and not proof.followed then return unprovenStored(r, p: p, ms: ms, e: e, place: place, proof: proof.at(began))
 	let viewed = viewedValue(r, ms: ms, e: e)
 	if viewed != e then return unprovenStored(r, p: p, ms: ms, e: viewed, place: place, proof: proof)
-	if ast.rebrandsPlace(ms.tree(), typing: r.typing, e: e) and unprovenStored(r, p: p, ms: ms, e: ast.castExprE(ms.tree(), id: e), place: place, proof: proof) == 0 then return 0 as ast.NodeID
+	if ast.rebrandsPlace(ms.tree(), typing: r.typing, e: e) and unprovenStored(r, p: p, ms: ms, e: ast.rebrandedOperand(ms.tree(), e: e), place: place, proof: proof) == 0 then return 0 as ast.NodeID
 	let own = typeOf(r, e: e)
 	let held = ast.holdsKey(p, ms: ms, t: own, key: proof.key)
 	let t = own if held else place
 	if not held and (t == ast.noType or not ast.holdsKey(p, ms: ms, t: t, key: proof.key)) then return 0 as ast.NodeID
-	let current = not proof.followed or isLetName(r, ms: ms, e: uncast(ms.tree(), e: e))
+	let current = not proof.followed or isLetName(r, ms: ms, e: uncast(r, ms: ms, e: e))
 	if current and readsSameTable(r, p: p, ms: ms, e: e, proof: proof) then return 0 as ast.NodeID
 	let content = ast.contentType(ms.types, reads: p.types, t: t)
 	if ast.isGrowOnlyTable(p, ms: ms, t: content) and (isCallOf(r, ms: ms, e: e, op: ast.Intrinsic.intrTableCreate) or (current and isEmptyTable(r, p: p, ms: ms, table: rangePlaceOf(r, p: p, ms: ms, e: e)))) then return 0 as ast.NodeID
@@ -417,13 +417,10 @@ function unprovenStored(mutates r Ranges, p ast.Project, ms ast.ModuleState, e a
 	return e
 end 'unprovenStored'
 
-// uncast is the expression e with the casts around it taken off.
-function uncast(t ast.Tree, e ast.NodeID) returns ast.NodeID
-	var valued = e
-	while t.kindOf(valued) == ast.NodeKind.castExpr 'casts'
-		valued = ast.castExprE(t, id: valued)
-	end 'casts'
-	return valued
+// uncast is the expression e with the casts around it, and what gives it seen as another type, taken off.
+function uncast(r Ranges, ms ast.ModuleState, e ast.NodeID) returns ast.NodeID
+	let given = ast.givesAnother(ms.tree(), typing: r.typing, e: e)
+	return uncast(r, ms: ms, e: given.unwrap()) if given.isSome() else e
 end 'uncast'
 
 // isLetName is whether e names a local of the function that is never assigned after it is bound: a let, or a parameter taken to
@@ -576,7 +573,7 @@ function storedKeyProven(mutates r Ranges, p ast.Project, ms ast.ModuleState, e 
 	let table = proof.table.clone().unwrap()
 	if givesKeyOf(r, p: p, ms: ms, e: e, made: ast.Intrinsic.intrTablePush, table: table) or givesKeyOf(r, p: p, ms: ms, e: ast.through(ms.tree(), e: e), made: ast.Intrinsic.intrTableCheck, table: table) then return true
 	let need = ast.I128.zero() if proof.inclusive else ast.I128.one()
-	let bare = uncast(ms.tree(), e: e)
+	let bare = uncast(r, ms: ms, e: e)
 	let index = rangeSidePeek(r, p: p, ms: ms, s: r.st, e: bare, side: rangeOffsetOf(r, p: p, ms: ms, e: bare), since: proof.since)
 	if not countSpanAt(r, s: r.st, count: placeCount(table)).lo.sub(index.hi).lt(need) then return true
 	return match consumes rangeGapSince(r, p: p, ms: ms, hi: placeCount(table), e: e, since: proof.since) 'gap'

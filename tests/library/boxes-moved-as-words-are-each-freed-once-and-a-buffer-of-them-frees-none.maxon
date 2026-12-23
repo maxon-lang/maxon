@@ -1,0 +1,78 @@
+// The library moves the boxes of an array through the view of them as words: what it swaps, takes out and puts back is there once, a
+// buffer that the words were copied to frees none of them, whether it is empty, copied, sliced or a field when it is dropped, and a
+// comparator is one of the pointers while what it is a view of stays as it was.
+//> 1 2
+//> 2 1
+//> 4 1 5
+//> 2 1
+//> 1 2 true
+typealias Word = int(0 to u64.max)
+
+typealias Id = int(0 to 1000)
+
+type P
+	export var n as Id
+	export var text as String
+
+	static function make(n Id) returns Self
+		return Self{n: n, text: "a text that is on the heap {n}"}
+	end 'make'
+end 'P'
+
+typealias Ps = Array with P
+
+function two() returns Ps
+	var ps = Ps.create(0)
+	ps.push(P.make(2))
+	ps.push(P.make(1))
+	return ps
+end 'two'
+
+typealias Words = Array with Word64
+
+type Kept
+	export var words as Words
+
+	static function make(consumes words Words) returns Self
+		return Self{words: words}
+	end 'make'
+end 'Kept'
+
+function show(ps Ps)
+	print("{(try ps.get(0) otherwise panic("first")).n} {(try ps.get(1) otherwise panic("second")).n}\n")
+end 'show'
+
+function copied(words Words, mutates buffer Words)
+	for word in words 'each'
+		buffer.push(word)
+	end 'each'
+end 'copied'
+
+function main() returns ExitCode
+	var ps = two()
+	__Builtins.boxesAsWords(ps).swap(0, j: 1)
+	show(ps)
+	let last = try __Builtins.boxesAsWords(ps).pop() otherwise panic("the last")
+	__Builtins.boxesAsWords(ps).insert(0, value: last)
+	let first = try __Builtins.boxesAsWords(ps).remove(0) otherwise panic("the first")
+	__Builtins.boxesAsWords(ps).push(first)
+	__Builtins.boxesAsWords(ps).swap(0, j: 1)
+	show(ps)
+	var buffer = __Builtins.boxesAsWords(ps).clone()
+	copied(__Builtins.boxesAsWords(ps), buffer: buffer)
+	let more = buffer.clone()
+	var kept = Kept.make(buffer)
+	kept.words.push(3)
+	let cut = try more.slice(0, endIndex: 1) otherwise panic("a slice")
+	print("{more.count()} {cut.count()} {kept.words.count()}\n")
+	show(ps)
+	let limits = [5 as Id]
+	let order = function(a P, b P) gives a.n.compare(b.n) if limits.count() > 0 else Ordering.equalTo
+	let wordOrder = __Builtins.boxComparatorAsWords(order)
+	__Builtins.boxesAsWords(ps).sortBy(wordOrder)
+	print("{(try ps.get(0) otherwise panic("first")).n} {ps.count()} {order(P.make(1), P.make(2)) == Ordering.lessThan}\n")
+	return 0
+end 'main'
+
+// tier: stdlib/core
+// unsupported-targets: wasm32-wasi

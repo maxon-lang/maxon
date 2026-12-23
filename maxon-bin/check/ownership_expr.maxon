@@ -225,6 +225,19 @@ function consumeThrough(mutates o Ownership, p ast.Project, mutates ms ast.Modul
 	return out
 end 'consumeThrough'
 
+// isViewOfBoxes is whether e gives an array of boxes seen as words.
+function isViewOfBoxes(o Ownership, ms ast.ModuleState, e ast.NodeID) returns bool
+	return ms.tree().kindOf(e) == ast.NodeKind.callExpr and ownCall(o, node: e).intrinsic == ast.Intrinsic.intrBoxesAsWords
+end 'isViewOfBoxes'
+
+// refuseView refuses a move of e, a view of an array of boxes as words, into an owner: it would drop the array as one of words, and
+// free no box.
+function refuseView(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, into String, consumes s OwnState) returns OwnState
+	let out = expr(o, p: p, ms: ms, e: ast.rebrandedOperand(ms.tree(), e: e), s: s)
+	fail(o, p: p, site: offsetOfOwn(o, p: p, ms: ms, node: e), code: diag.errMoveOutOfBorrow, msg: "'__Builtins.boxesAsWords' lends the array it is given, seen as words that own none of its elements, so what it gives cannot be moved into {into}; call it where the words are read or changed in place, or passed to a parameter that borrows them")
+	return refusedMove(o, e: e, s: out)
+end 'refuseView'
+
 // consume is an expression whose value is stored, passed to a consumes parameter or returned. Code that can run marks
 // the expression consumed, which is how lowering learns where a value changes owner. A scalar is copied, and a fresh
 // value needs nothing. A place holding a managed value is moved out of, which only a whole local that owns its value
@@ -245,10 +258,11 @@ function consume(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState,
 	if isView(o, ms: ms, e: e) 'view'
 		return consumeThrough(o, p: p, ms: ms, e: e, inner: ast.memberExprObj(ms.tree(), id: e), dest: dest, s: s)
 	end 'view'
+	if isViewOfBoxes(o, ms: ms, e: e) then return refuseView(o, p: p, ms: ms, e: e, into: dest.text(), s: s)
 	if ast.rebrandsPlace(ms.tree(), typing: o.c.typing, e: e) 'rebrand'
 		var through = dest
-		through.viaCast = true
-		return consumeThrough(o, p: p, ms: ms, e: e, inner: ast.castExprE(ms.tree(), id: e), dest: through, s: s)
+		if ms.tree().kindOf(e) == ast.NodeKind.castExpr then through.viaCast = true
+		return consumeThrough(o, p: p, ms: ms, e: e, inner: ast.rebrandedOperand(ms.tree(), e: e), dest: through, s: s)
 	end 'rebrand'
 	if ms.tree().kindOf(e) == ast.NodeKind.asyncExpr and dest.kind == OwnDestKind.destAwait then o.awaitedStart = e
 	var out = eval(o, p: p, ms: ms, e: e, s: s)
@@ -1200,7 +1214,7 @@ end 'heldText'
 
 // capturedBy is whether the expression e writes a closure (makesClosure) that borrows the let local.
 function capturedBy(mutates o Ownership, p ast.Project, ms ast.ModuleState, e ast.NodeID, local ast.LocalID) returns bool
-	return makesClosure(ms.tree(), e: e) and borrowsOf(o, p: p, ms: ms, e: e).roots.contains(local)
+	return makesClosure(ms.tree(), typing: o.c.typing, e: e) and borrowsOf(o, p: p, ms: ms, e: e).roots.contains(local)
 end 'capturedBy'
 
 // passesLent is whether a call takes a borrow of the let local among the arguments args: an argument that is a place of
@@ -1628,7 +1642,12 @@ function visitKindOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleS
 		return failed(o, p: p, ms: ms, e: e, s: moved)
 	end 'cast'
 	if k == ast.NodeKind.condExpr then return condExprOwn(o, p: p, ms: ms, e: e, s: s)
-	if k == ast.NodeKind.callExpr then return callExprOwn(o, p: p, ms: ms, e: e, s: s)
+	if k == ast.NodeKind.callExpr 'call'
+		if ast.rebrandsPlace(ms.tree(), typing: o.c.typing, e: e) then return expr(o, p: p, ms: ms, e: ast.rebrandedOperand(ms.tree(), e: e), s: s)
+		// An interface value owns the box that a value written where it stands is put in.
+		if isViewOfBoxes(o, ms: ms, e: e) then return refuseView(o, p: p, ms: ms, e: e, into: "an interface value", s: s)
+		return callExprOwn(o, p: p, ms: ms, e: e, s: s)
+	end 'call'
 	if k == ast.NodeKind.memberExpr then return memberExprOwn(o, p: p, ms: ms, e: e, s: s)
 	if k == ast.NodeKind.structLitExpr or k == ast.NodeKind.tupleExpr 'structLit'
 		return structLitOwn(o, p: p, ms: ms, e: e, s: s)
@@ -1910,7 +1929,7 @@ function passArguments(mutates o Ownership, p ast.Project, mutates ms ast.Module
 	var lazy = false
 	for i in 0 upto call.paramSpecs.count() 'specs'
 		lazy = lazy or call.paramSpecAt(i).has(ast.ParamFlag.lazy)
-		exclusive = exclusive or ast.excludesOtherAccess(call.paramSpecs.get(i).conv) or makesClosure(ms.tree(), e: call.orderedAt(i))
+		exclusive = exclusive or ast.excludesOtherAccess(call.paramSpecs.get(i).conv) or makesClosure(ms.tree(), typing: o.c.typing, e: call.orderedAt(i))
 	end 'specs'
 	if exclusive and not ast.intrinsicMayOverlap(call.intrinsic) 'exclusive'
 		requireExclusive(o, p: p, ms: ms, call: call, receiver: receiver)
@@ -2388,7 +2407,7 @@ end 'readsScalar'
 // mutates, consumes or sets, or that changes a place an earlier argument names: the callee would reach it through both.
 // A later argument meets the closure's hold instead.
 function requireApartFromClosure(mutates o Ownership, p ast.Project, ms ast.ModuleState, e ast.NodeID)
-	if not makesClosure(ms.tree(), e: e) then return
+	if not makesClosure(ms.tree(), typing: o.c.typing, e: e) then return
 	let b = borrowsOf(o, p: p, ms: ms, e: e)
 	for r in 0 upto b.roots.count() 'roots'
 		let path = AccessPath.at(b.roots.get(r))

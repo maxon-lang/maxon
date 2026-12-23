@@ -1,0 +1,71 @@
+// A message sorts the state of its service with a comparator that waits in the middle of a merge, where a record of the array stands
+// in it twice. No other message of the service runs before the sort has ended, so the one that drops the records, queued during
+// the wait, finds each of them once.
+//> sorted
+//> dropped 80 records, 0 wrong
+typealias Place = int(0 to 1000)
+
+typealias Key = int(0 to 3000)
+
+let RunLength = 40 as Place
+
+let Records = 80 as Place
+
+let HeldPlace = 20 as Place
+
+type Entry
+	export var key as Key
+	export var text as String
+
+	static function arrive(place Place) returns Self
+		let key = 2 * place if place < RunLength else 2 * (place mod RunLength) + 1
+		return Self{key: key, text: "a label past the words of a String, {key}"}
+	end 'arrive'
+end 'Entry'
+
+typealias Entries = Array with Entry
+
+function waiting(a Entry, b Entry) returns Ordering
+	// Only the merge of the two runs compares this record with one of an odd key.
+	if a.key == 2 * HeldPlace and b.key mod 2 == 1 then sleep(20)
+	return a.key.compare(b.key)
+end 'waiting'
+
+service Board
+	var entries as Entries
+
+	static function create() returns Self
+		var entries = Entries.create(0)
+		for i in 0 upto Records 'fill'
+			entries.push(Entry.arrive(i))
+		end 'fill'
+		return Self{entries: entries}
+	end 'create'
+
+	export function order(mutates self)
+		self.entries.sortBy(function(a Entry, b Entry) gives waiting(a, b: b))
+		print("sorted\n")
+	end 'order'
+
+	export function empty(mutates self) returns String
+		var wrong = 0 as Place
+		for (i, entry) in self.entries.enumerated() 'each'
+			if entry.key as Count != i or entry.text != "a label past the words of a String, {i}" then wrong = try wrong + 1 otherwise panic("a few records")
+		end 'each'
+		let count = self.entries.count()
+		self.entries.clear()
+		return "dropped {count} records, {wrong} wrong"
+	end 'empty'
+end 'Board'
+
+function main() returns ExitCode
+	let board = spawn Board.create()
+	try board.order() otherwise panic("the board runs")
+	let told = try board.empty() otherwise panic("the board runs")
+	print("{await told}\n")
+	board.handle.shutdown()
+	board.wait()
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

@@ -23,7 +23,8 @@ let elementBoxRow = 3 as Count
 // number: where its words start (first), how many it has (sizes), what it is of (names), the maps of the cases of a union held in a
 // box, which follow the union's own, whose only word is the case index (cases), whether its places may hold the address of a value
 // that is somewhere else (lends), as a closure's and an interface value's do, whether it is the words of an element held in
-// place (inPlace), and, of a box of a type with a destructor, the origin of that type (destructed), noType otherwise.
+// place (inPlace), whether it is an element that an array holds as one pointer to a box (boxed),
+// and, of a box of a type with a destructor, the origin of that type (destructed), noType otherwise.
 type PlaceMaps
 	var rows as ir.PlaceList
 	var elements as project.CountList
@@ -34,17 +35,21 @@ type PlaceMaps
 	var names as ast.StringList
 	var lends as BoolList
 	var inPlace as BoolList
+	var boxed as BoolList
 	var destructed as ast.TypeIDList
 	// boxes is the map of what a box that an Alloc of a type makes holds, copies what the copy of a value of a type does, an
 	// array's its elements', and byElement the map of an element of a type.
 	var boxes as table.IntMap with Count
 	var copies as table.IntMap with Count
 	var byElement as table.IntMap with Count
+	// wordMap is the map of an element that is a plain word, which the library sees the boxes of an array as
+	// (__Builtins.boxesAsWords), or untyped where the program has no such element.
+	var wordMap as Count
 	// faults are what is wrong with the layouts of the program's types, each once.
 	var faults as ast.StringList
 
 	static function new() returns PlaceMaps
-		var maps = PlaceMaps{rows: ir.PlaceList.create(0), elements: project.CountList.create(0), words: project.CountList.create(0), first: project.CountList.create(0), sizes: project.CountList.create(0), cases: project.CountList.create(0), names: ast.StringList.create(0), lends: BoolList.create(0), inPlace: BoolList.create(0), destructed: ast.TypeIDList.create(0), boxes: table.IntMap.new(), copies: table.IntMap.new(), byElement: table.IntMap.new(), faults: ast.StringList.create(0)}
+		var maps = PlaceMaps{rows: ir.PlaceList.create(0), elements: project.CountList.create(0), words: project.CountList.create(0), first: project.CountList.create(0), sizes: project.CountList.create(0), cases: project.CountList.create(0), names: ast.StringList.create(0), lends: BoolList.create(0), inPlace: BoolList.create(0), boxed: BoolList.create(0), destructed: ast.TypeIDList.create(0), boxes: table.IntMap.new(), copies: table.IntMap.new(), byElement: table.IntMap.new(), wordMap: untyped, faults: ast.StringList.create(0)}
 		maps.addRow(ir.Place.ofNoValue(ir.PlaceKind.placeOpaque))
 		maps.addRow(ir.Place.ofNoValue(ir.PlaceKind.placeRecord))
 		maps.addRow(ir.Place.ofNoValue(ir.PlaceKind.placeRecord))
@@ -67,6 +72,7 @@ type PlaceMaps
 		names.push(name)
 		lends.push(lending)
 		inPlace.push(false)
+		boxed.push(false)
 		destructed.push(ast.noType)
 		return m
 	end 'open'
@@ -193,6 +199,8 @@ type PlaceMaps
 		byElement.insert(t as Count, value: m)
 		self.push(map)
 		try inPlace.set(m, value: map.holdsRecord()) otherwise panic("PlaceMaps.inPlace: an index past the end")
+		try boxed.set(m, value: ir.elementIsBoxed(tt, reads: p.types, b: p.builtins, t: t)) otherwise panic("PlaceMaps.boxed: an index past the end")
+		if t == p.builtins.word64Ty then wordMap = m
 		self.findElements(tt, p: p, from: from)
 		return m
 	end 'elementMap'
@@ -269,6 +277,10 @@ type PlaceMaps
 		return try inPlace.get(at) otherwise panic("PlaceMaps.inPlace: an index past the end")
 	end 'inPlaceAt'
 
+	function boxedAt(at Count) returns borrowed bool
+		return try boxed.get(at) otherwise panic("PlaceMaps.boxed: an index past the end")
+	end 'boxedAt'
+
 	function destructedAt(at Count) returns borrowed ast.TypeID
 		return try destructed.get(at) otherwise panic("PlaceMaps.destructed: an index past the end")
 	end 'destructedAt'
@@ -327,6 +339,12 @@ type PlaceMaps
 		end 'cases'
 		return true
 	end 'boxFits'
+
+	// isWordMap is whether the elements of the map m are plain words, as the library sees the boxes of an array
+	// (__Builtins.boxesAsWords).
+	function isWordMap(m Count) returns bool
+		return m != untyped and wordMap != untyped and (m == wordMap or self.alike(m, b: wordMap))
+	end 'isWordMap'
 
 	// alike is whether the elements that two maps say are held in one way: words of the same kinds with the same bounds. The
 	// arrays that they hold are compared as each is met.
@@ -420,6 +438,9 @@ function addPlaceMaps(mutates prog Program, mutates tt ast.TypeSlot, p ast.Proje
 			prog.places.addBox(tt, p: p, t: ty)
 		end 'alloc'
 		if x.op == ir.Opcode.opCopy then prog.places.addCopy(tt, p: p, t: ir.copyTy(f, x: x))
+		if x.op == ir.Opcode.opDrop then addDropped(prog, tt: tt, p: p, t: ir.dropTy(f, x: x))
+		if x.op == ir.Opcode.opDropSlot then addDropped(prog, tt: tt, p: p, t: ir.dropSlotTy(f, x: x))
+		if x.op == ir.Opcode.opDropAt then addDropped(prog, tt: tt, p: p, t: ir.dropAtTy(f, x: x))
 	end 'instrs'
 	addRoles(prog, tt: tt, p: p, f: f, fi: fi)
 	if f.captureTypes.count() > 0 'closure'
@@ -432,6 +453,12 @@ function addPlaceMaps(mutates prog Program, mutates tt ast.TypeSlot, p ast.Proje
 		addPlaceMaps(prog, tt: tt, p: p, f: f.bodies.get(b), fi: child)
 	end 'bodies'
 end 'addPlaceMaps'
+
+// addDropped makes the map of the elements of an array of the type t, by which giveDropped frees them.
+function addDropped(mutates prog Program, mutates tt ast.TypeSlot, p ast.Project, t ast.TypeID)
+	if t == ast.noType or not ir.arrayElement(tt, reads: p.types, t: t).isSome() then return
+	prog.places.addCopy(tt, p: p, t: t)
+end 'addDropped'
 
 // giveBoxMap makes the new box o one of the map m, whose words it must have.
 function giveBoxMap(mutates vm Vm, o Count, m Count, what String) throws Halt
@@ -475,6 +502,50 @@ function giveElements(mutates vm Vm, o Count, m Count, what String) throws Halt
 	end 'packing'
 	vm.h.setType(o, m: m)
 end 'giveElements'
+
+// giveLent is giveElements of an array that a place may only borrow, which may be a view of an array of boxes as words
+// (__Builtins.boxesAsWords): the array itself, whose elements stay what they are. One that no typed place has held says by its first
+// element which of the two it is, a box that it owns or a word; an empty one is held to nothing yet.
+function giveLent(mutates vm Vm, o Count, m Count, what String) throws Halt
+	if o != 0 and vm.h.oKindAt(o) == kindArray and vm.prog.places.isWordMap(m) and mayHoldBoxes(vm, a: o) then return
+	try giveElements(vm, o: o, m: m, what: what)
+end 'giveLent'
+
+// giveDropped holds an array that a drop of a value of the type t frees to what native code frees of it: each box of an array of
+// boxes, and nothing of a buffer of words.
+function giveDropped(mutates vm Vm, o Count, t ast.TypeID, what String) throws Halt
+	if o == 0 or (vm.h.oKindAt(o) != kindArray and vm.h.oKindAt(o) != kindBytes) then return
+	let m = vm.prog.places.copyMapOf(t)
+	if m != untyped then try giveElements(vm, o: o, m: m, what: what)
+end 'giveDropped'
+
+// mayHoldBoxes is whether the array a, lent as one of words, holds boxes that it owns, or may hold some yet.
+function mayHoldBoxes(vm Vm, a Count) returns bool
+	let known = vm.h.oTypeAt(a)
+	if known != untyped then return vm.prog.places.boxedAt(known)
+	let data = vm.h.oDataAt(a)
+	if vm.h.elementCountAt(data) == 0 then return true
+	let first = vm.h.onePlaceAt(data, i: 0)
+	let box = vm.h.refOf(first)
+	return box != 0 and (vm.h.oImmortalAt(box) or vm.h.heldBy(box, c: first))
+end 'mayHoldBoxes'
+
+// isBoxElement is whether the place c is an element of an array that is known to hold boxes, whose pointer the library moves as a
+// word (__Builtins.boxesAsWords).
+function isBoxElement(vm Vm, c Count) returns bool
+	return vm.prog.places.boxedAt(elementsOf(vm, c: c))
+end 'isBoxElement'
+
+// isWordElement is whether the place c is an element of an array of words, which may be the buffer that such pointers are copied to.
+function isWordElement(vm Vm, c Count) returns bool
+	return vm.prog.places.isWordMap(elementsOf(vm, c: c))
+end 'isWordElement'
+
+// elementsOf is the map of the elements of the array that the place c is an element of, or untyped where it is none's.
+function elementsOf(vm Vm, c Count) returns Count
+	let holder = vm.h.cellHolderAt(c)
+	return vm.h.oTypeAt(holder) if holder != 0 and vm.h.oKindAt(holder) == kindArray else untyped
+end 'elementsOf'
 
 // rowAt is the row of the place that the cell c is.
 function rowAt(vm Vm, c Count) returns Count
@@ -545,7 +616,8 @@ function requireReads(mutates vm Vm, f ir.IrFunction, dst ir.Reg, c Count, what 
 	if row == untyped then return
 	if not takes(vm.prog.places.placeAt(row).kind, k: f.kindAt(dst)) 'other'
 		// A copy of an interface value's words reads each as it is, a String's second too, which is 0 here.
-		if f.kindAt(dst) == ir.IrKind.kindScalar and (vm.h.cellWords.rAt(c) != 0 or row == secondWordRow) and lendsPlaces(vm, c: c) then return
+		let lent = (vm.h.cellWords.rAt(c) != 0 or row == secondWordRow) and lendsPlaces(vm, c: c)
+		if f.kindAt(dst) == ir.IrKind.kindScalar and (lent or (vm.h.cellWords.rAt(c) != 0 and isBoxElement(vm, c: c))) then return
 		throw mistyped(vm, c: c, row: row, what: what, does: "reads a {ir.kindName(f.kindAt(dst))} word")
 	end 'other'
 	if row == elementBoxRow 'element'
@@ -553,11 +625,12 @@ function requireReads(mutates vm Vm, f ir.IrFunction, dst ir.Reg, c Count, what 
 		if box != 0 and vm.h.oTypeAt(box) == untyped then vm.h.setType(box, m: vm.h.oTypeAt(vm.h.cellHolderAt(c)))
 	end 'element'
 	let elements = vm.prog.places.elementsAt(row)
-	if elements != untyped then try giveElements(vm, o: vm.h.refOf(c), m: elements, what: what)
+	if elements != untyped then try giveLent(vm, o: vm.h.refOf(c), m: elements, what: what)
 end 'requireReads'
 
-// requireWrites goes on when the place c may be given what the register src of f holds, and else is a mistyped place.
-function requireWrites(mutates vm Vm, f ir.IrFunction, src ir.Reg, c Count, what String) throws Halt
+// requireWrites goes on when the place c may be given what the register src of f holds, and else is a mistyped place. owns is
+// whether the place takes the value over, as against borrowing it.
+function requireWrites(mutates vm Vm, f ir.IrFunction, src ir.Reg, c Count, owns bool, what String) throws Halt
 	let row = rowAt(vm, c: c)
 	let k = f.kindAt(src)
 	if row == untyped 'unknown'
@@ -567,6 +640,7 @@ function requireWrites(mutates vm Vm, f ir.IrFunction, src ir.Reg, c Count, what
 	let at = vm.regAt(src)
 	if k == ir.IrKind.kindScalar and vm.regRAt(at) != 0 'address'
 		let kind = vm.prog.places.placeAt(row).kind
+		if objectOf(vm.regRAt(at)) != 0 and (isBoxElement(vm, c: c) or isWordElement(vm, c: c)) then return
 		if kind == ir.PlaceKind.placeLent or kind == ir.PlaceKind.placeOpaque or lendsPlaces(vm, c: c) then return
 		throw mistyped(vm, c: c, row: row, what: what, does: "writes an address")
 	end 'address'
@@ -581,7 +655,12 @@ function requireWrites(mutates vm Vm, f ir.IrFunction, src ir.Reg, c Count, what
 		return
 	end 'scalar'
 	let elements = vm.prog.places.elementsAt(row)
-	if elements != untyped then try giveElements(vm, o: vm.ref(src), m: elements, what: what)
+	if elements == untyped then return
+	if owns 'owner'
+		try giveElements(vm, o: vm.ref(src), m: elements, what: what)
+	end 'owner' else 'borrower'
+		try giveLent(vm, o: vm.ref(src), m: elements, what: what)
+	end 'borrower'
 end 'requireWrites'
 
 // isElement is whether the typed object holder has the words of elements of an array, which are 0 where a slot was emptied (a
@@ -739,7 +818,7 @@ function requireContentAs(mutates vm Vm, o Count, role Role, exact bool, fn Coun
 	if role.content == untyped or o == 0 or vm.h.oTypeAt(o) == role.content then return
 	let kind = vm.h.oKindAt(o)
 	if kind == kindArray or kind == kindBytes 'array'
-		if not vm.h.oImmortalAt(o) then try giveElements(vm, o: o, m: role.content, what: crossingText(vm, fn: fn, word: word))
+		if not vm.h.oImmortalAt(o) then try giveLent(vm, o: o, m: role.content, what: crossingText(vm, fn: fn, word: word))
 		return
 	end 'array'
 	let m = vm.h.oTypeAt(o)

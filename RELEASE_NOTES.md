@@ -466,6 +466,9 @@ release's version as its heading when the release is cut.
 
 ### Changed
 
+- `Array.sort` and `Array.sortBy` move records that the array holds by pointer instead of copying them: sorting 100 or more
+  such records that are in no order takes a fifth to two fifths of the time. No sort allocates a merge buffer for input
+  that is in order already.
 - `Map` and `Set` lookups and inserts with `String` keys are faster.
 - A program that hashes draws its hash seed before `main`: where the system gives it no random bytes, it ends there, not at
   its first hash.

@@ -131,6 +131,53 @@ test 'a place that lent and then holds a word it does not lend is the place to g
 	expectViolation("relent", out: runMain(p, main: lentThenStored(b, owned: false)), kind: "ownership", fragments: fragments)
 end 'a place that lent and then holds a word it does not lend is the place to give it up'
 
+// arrayTaking is an array whose one element is given what the register v holds.
+function arrayTaking(mutates b Fn, v ir.Reg) returns ir.Reg
+	let array = b.newArray()
+	b.insertFront(array, v: v)
+	return array
+end 'arrayTaking'
+
+// elementWord is an array of main's that owns one box, and a word read out of its element, as the library's sorts read the pointers of
+// boxes (__Builtins.boxesAsWords).
+function elementWord(mutates b Fn) returns (ir.Reg, ir.Reg)
+	let array = arrayHolding(b)
+	let zero = b.konst(0)
+	let word = b.elemLoad(array, index: zero, filled: false)
+	return (array, word)
+end 'elementWord'
+
+// WordHolder is what a word read out of an element is stored in: a record, another array, or the element's own array.
+enum WordHolder
+	record
+	otherArray
+	ownArray
+end 'WordHolder'
+
+// secondHolder is the run of a main that stores the word of a box that an element owns in holder too, and drops both.
+function secondHolder(holder WordHolder) returns Outcome
+	var p = ir.irProject()
+	var b = Fn.main(p)
+	let (array, word) = elementWord(b)
+	// The holder that is dropped first, and then the array that owns the box.
+	var first = Option.none as Option with ir.Reg
+	match holder 'holder'
+		record then first = Option.some(copiedInto(b, w: word))
+		otherArray then first = Option.some(arrayTaking(b, v: word))
+		ownArray then b.insertFront(array, v: word)
+	end 'holder'
+	if first.isSome() then b.drop(first.unwrap())
+	b.drop(array)
+	return runMain(p, main: b.idle())
+end 'secondHolder'
+
+test 'a box whose word an element gave to a second place that is dropped too is freed twice'
+	let notItsOwn = "not that place's to give up"
+	expectViolation("in a record", out: secondHolder(WordHolder.record), kind: "ownership", fragments: says("freeing its owner", b: notItsOwn, c: "a part of record#", d: ""))
+	expectViolation("in another array", out: secondHolder(WordHolder.otherArray), kind: "ownership", fragments: says("freeing its owner", b: notItsOwn, c: "a part of array#", d: ""))
+	expectViolation("twice in its array", out: secondHolder(WordHolder.ownArray), kind: "use after free", fragments: says("freeing its owner", b: "still holds it", c: "a part of array#", d: ""))
+end 'a box whose word an element gave to a second place that is dropped too is freed twice'
+
 // A box of a type with a destructor is freed only by a destructor of that type.
 
 // destructedRecord is a record named name with a field of the type field, and its destructor.

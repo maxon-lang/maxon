@@ -820,12 +820,29 @@ type Heap
 		return 0
 	end 'refOf'
 
-	// heldBy is whether a place is an owner of the object: the one owner of an ordinary value, or one of the many of a
-	// shared one.
+	// heldBy is whether a place that holds the object is an owner of it: the one owner of an ordinary value, or one of the many of a
+	// shared one, or another place of the array that owns it (placeInArray).
 	function heldBy(o Count, c Count) returns bool
-		if self.isShared(o) then return self.holds(o, c: c)
-		return self.oOwnerAt(o) == c
+		return self.claimOf(o, c: c) != 0
 	end 'heldBy'
+
+	// claimOf is the place that is recorded as an owner of o where the place c holds it as one, or 0 where c owns nothing of it.
+	function claimOf(o Count, c Count) returns Count
+		let own = self.holds(o, c: c) if self.isShared(o) else self.oOwnerAt(o) == c
+		return c if own else self.placeInArray(o, c: c)
+	end 'claimOf'
+
+	// placeInArray is a place of the array that c is an element of which is recorded as an owner of o, or 0 for none. The library moves
+	// the boxes of an array from place to place as words (__Builtins.boxesAsWords), and the array owns each of them all the while.
+	function placeInArray(o Count, c Count) returns Count
+		let holder = self.cellHolderAt(c)
+		if holder == 0 or self.oKindAt(holder) != kindArray then return 0
+		if not self.isShared(o) then return self.oOwnerAt(o) if self.cellHolderAt(self.oOwnerAt(o)) == holder else 0
+		for place in self.sharedAt(self.oDataAt(o)).holders 'each'
+			if self.cellHolderAt(place) == holder then return place
+		end 'each'
+		return 0
+	end 'placeInArray'
 
 	// ownerPlaceAt is the place that owns o, or the first of the places that hold a shared o, and 0 where none does: a shared
 	// box has no oOwnerAt, so every reader of "is o owned" asks here.
@@ -849,8 +866,10 @@ type Heap
 		return false
 	end 'holds'
 
+	// addHolder records the place c, which held nothing, as one more owner of o: a place that gave o up as a word may be recorded still
+	// for the place of its array that holds o now.
 	function addHolder(mutates self, o Count, c Count)
-		if not self.holds(o, c: c) then self.sharedAt(self.oDataAt(o)).holders.push(c)
+		self.sharedAt(self.oDataAt(o)).holders.push(c)
 	end 'addHolder'
 
 	function removeHolder(mutates self, o Count, c Count)

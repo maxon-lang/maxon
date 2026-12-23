@@ -11,7 +11,8 @@
 function borrowsOf(o Ownership, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns OwnBorrows
 	var out = OwnBorrows.new()
 	let k = ms.tree().kindOf(e)
-	if k == ast.NodeKind.castExpr then return borrowsOf(o, p: p, ms: ms, e: ast.castExprE(ms.tree(), id: e))
+	let given = ast.givesAnother(ms.tree(), typing: o.c.typing, e: e)
+	if given.isSome() then return borrowsOf(o, p: p, ms: ms, e: given.unwrap())
 	if k == ast.NodeKind.condExpr 'cond'
 		out.addAll(borrowsOf(o, p: p, ms: ms, e: ast.condExprThen(ms.tree(), id: e)))
 		out.addAll(borrowsOf(o, p: p, ms: ms, e: ast.condExprElse(ms.tree(), id: e)))
@@ -172,18 +173,19 @@ function bindHolder(mutates o Ownership, p ast.Project, ms ast.ModuleState, loca
 	o.holders.push(OwnHolder.make(local, borrows: b))
 end 'bindHolder'
 
-// makesClosure is whether e may write a closure, itself, through a cast or in a branch of a conditional, as borrowsOf looks
+// makesClosure is whether e may write a closure, itself, under another type (ast.givesAnother) or in a branch of a conditional, as borrowsOf looks
 // for one. A local holds what its own borrows for its whole scope.
-function makesClosure(tree ast.Tree, e ast.NodeID) returns bool
+function makesClosure(tree ast.Tree, typing ast.Typing, e ast.NodeID) returns bool
 	let k = tree.kindOf(e)
-	if k == ast.NodeKind.castExpr then return makesClosure(tree, e: ast.castExprE(tree, id: e))
-	if k == ast.NodeKind.condExpr then return makesClosure(tree, e: ast.condExprThen(tree, id: e)) or makesClosure(tree, e: ast.condExprElse(tree, id: e))
+	let given = ast.givesAnother(tree, typing: typing, e: e)
+	if given.isSome() then return makesClosure(tree, typing: typing, e: given.unwrap())
+	if k == ast.NodeKind.condExpr then return makesClosure(tree, typing: typing, e: ast.condExprThen(tree, id: e)) or makesClosure(tree, typing: typing, e: ast.condExprElse(tree, id: e))
 	return k == ast.NodeKind.closureExpr
 end 'makesClosure'
 
 // holdArgument holds what a closure written as an argument borrows while the rest of the call is evaluated.
 function holdArgument(mutates o Ownership, p ast.Project, ms ast.ModuleState, e ast.NodeID)
-	if not makesClosure(ms.tree(), e: e) then return
+	if not makesClosure(ms.tree(), typing: o.c.typing, e: e) then return
 	let b = borrowsOf(o, p: p, ms: ms, e: e)
 	if b.any() then holdBorrows(o, p: p, ms: ms, b: b, holder: "the closure passed to this call")
 end 'holdArgument'

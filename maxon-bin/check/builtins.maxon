@@ -293,7 +293,7 @@ function isPromiseElement(c Checker, p ast.Project, ms ast.ModuleState, elem ast
 end 'isPromiseElement'
 
 // checkBuiltinsAwaitAnyArgs refuses an operand of __Builtins.awaitAny that is no array of promises, in maxon's words: the
-// parameter takes an array of any element (ast.ParamFlag.anyArray), whose slots the scan reads as green-thread handles.
+// parameter takes an array of any element (ast.ParamFlag.judged), whose slots the scan reads as green-thread handles.
 function checkBuiltinsAwaitAnyArgs(mutates c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, ordered ast.NodeIDList, mutates errs diag.ErrorList)
 	let operand = try ordered.get(0) otherwise panic("check: awaitAny is given no operand")
 	let given = ast.nodeType(c.typing, node: operand)
@@ -485,9 +485,48 @@ function heldElement(mutates c Checker, p ast.Project, ms ast.ModuleState, call 
 end 'heldElement'
 
 // checkHashArrayStorageArgs refuses an operand of __Builtins.hashArrayStorage that is not an array, in maxon's words: the
-// parameter takes an array of any element (ast.ParamFlag.anyArray).
+// parameter takes an array of any element (ast.ParamFlag.judged).
 function checkHashArrayStorageArgs(mutates c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, ordered ast.NodeIDList, mutates errs diag.ErrorList)
 	let t = ast.contentType(ms.types, reads: p.types, t: ast.nodeType(c.typing, node: try ordered.get(0) otherwise panic("ordered: index out of range")))
 	if t == ast.noType or typeHasKind(p, ms: ms, t: t, kind: ast.TypeKind.builtinArray) then return
 	failAt(c, p: p, ms: ms, node: call, code: diag.errTypeMismatch, msg: "'__Builtins.hashArrayStorage' requires an array, but its argument is {castWord(p, ms: ms, t: t, side: CastSide.target)}", errs: errs)
 end 'checkHashArrayStorageArgs'
+
+// checkBoxesAsWordsArgs makes a call of __Builtins.boxesAsWords its argument, an array, under the type of an array of words.
+function checkBoxesAsWordsArgs(mutates c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, ordered ast.NodeIDList, mutates errs diag.ErrorList)
+	let t = ast.nodeType(c.typing, node: try ordered.get(0) otherwise panic("ordered: index out of range"))
+	seeAsWords(c, p: p, ms: ms, call: call, t: t, fits: typeHasKind(p, ms: ms, t: t, kind: ast.TypeKind.builtinArray), wants: "'__Builtins.boxesAsWords' requires an array", errs: errs)
+end 'checkBoxesAsWordsArgs'
+
+// checkBoxComparatorAsWordsArgs makes a call of __Builtins.boxComparatorAsWords its argument, a function value that borrows each
+// of its parameters, under the type wordComparatorType gives. A parameter it may change would be the address of a place.
+function checkBoxComparatorAsWordsArgs(mutates c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, ordered ast.NodeIDList, mutates errs diag.ErrorList)
+	let t = ast.nodeType(c.typing, node: try ordered.get(0) otherwise panic("ordered: index out of range"))
+	seeAsWords(c, p: p, ms: ms, call: call, t: t, fits: ast.borrowsEachParam(ms.types, reads: p.types, t: t), wants: "'__Builtins.boxComparatorAsWords' requires a function value that borrows its parameters", errs: errs)
+end 'checkBoxComparatorAsWordsArgs'
+
+// seesAsWords is whether the built-in gives its argument seen as another type (seeAsWords).
+function seesAsWords(op ast.Intrinsic) returns bool
+	return op == ast.Intrinsic.intrBoxesAsWords or op == ast.Intrinsic.intrBoxComparatorAsWords
+end 'seesAsWords'
+
+// seeAsWords makes call the place of its one argument, of the type t, under another type (ast.rebrandsPlace) where the argument fits
+// what the built-in wants, and refuses it otherwise.
+function seeAsWords(mutates c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, t ast.TypeID, fits bool, wants String, mutates errs diag.ErrorList)
+	if fits then c.typing.rebrands.insert(call as Count, value: true)
+	if fits or t == ast.noType then return
+	failAt(c, p: p, ms: ms, node: call, code: diag.errTypeMismatch, msg: "{wants}, but its argument is {castWord(p, ms: ms, t: t, side: CastSide.target)}", errs: errs)
+end 'seeAsWords'
+
+// wordComparatorType is the type of a comparator of boxes (t) as one of their pointers: each parameter a word.
+function wordComparatorType(p ast.Project, mutates ms ast.ModuleState, t ast.TypeID) returns ast.TypeID
+	var convs = ast.ConventionList.create(0)
+	var params = ast.TypeIDList.create(0)
+	for i in 0 upto ast.funcParamCount(ms.types, reads: p.types, t: t) 'params'
+		convs.push(ast.funcParamConv(ms.types, reads: p.types, t: t, index: i))
+		params.push(p.builtins.word64Ty)
+	end 'params'
+	let shape = ast.FuncShape.make(convs, mutatesCaptures: ast.funcMutatesCaptures(ms.types, reads: p.types, t: t))
+	let result = ast.funcResult(ms.types, reads: p.types, t: t)
+	return ast.internFuncType(ms.types, reads: p.types, params: params, shape: shape, result: result)
+end 'wordComparatorType'

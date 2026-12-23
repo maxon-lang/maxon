@@ -28,10 +28,11 @@ let consumesConvention = "consumes"
 // conventions are how a parameter is taken.
 let conventions = [letConvention, mutatesConvention, consumesConvention]
 
-// anyArrayType is how a parameter of a row is written that takes an array of any element, which reads as anyArrayAs.
-let anyArrayType = "AnyArray"
+// judgedTypes are how a parameter of a row is written that takes an array of any element, or any function value: the check of the
+// row judges its argument, and judgedAs stands for its type.
+let judgedTypes = ["AnyArray", "AnyFunction"]
 
-let anyArrayAs = "Array with Byte"
+let judgedAs = "Array with Byte"
 
 // byteBufferType is how a parameter of a row is written that takes a ByteArray or a FixedArray with Byte, which reads as
 // byteBufferAs.
@@ -58,8 +59,8 @@ typealias TypeExprs = Array with TypeExpr
 // its label even where it is the first, written `name:`; mayOmitLabel one after the first that a call may name by its place
 // too, written `name?`. A `name!` names a parameter only its place can fill.
 // defaultCase is the case of an enum parameter that a call leaving the argument out gives, written
-// `= case`, none for a parameter a call always gives. byteBuffer and anyArray are parameters written byteBufferType and
-// anyArrayType.
+// `= case`, none for a parameter a call always gives. byteBuffer and judged are parameters written byteBufferType and
+// as one of judgedTypes.
 type Param
 	export var conv as String
 	export var name as String
@@ -69,10 +70,10 @@ type Param
 	export var positionalOnly as bool
 	export var defaultCase as Option with String
 	export var byteBuffer as bool
-	export var anyArray as bool
+	export var judged as bool
 
-	static function make(consumes conv String, consumes name String, consumes ty TypeExpr, labelled bool, mayOmitLabel bool, positionalOnly bool, byteBuffer bool, anyArray bool) returns Param
-		return Param{conv: conv, name: name, ty: ty, labelled: labelled, mayOmitLabel: mayOmitLabel, positionalOnly: positionalOnly, defaultCase: Option.none, byteBuffer: byteBuffer, anyArray: anyArray}
+	static function make(consumes conv String, consumes name String, consumes ty TypeExpr, labelled bool, mayOmitLabel bool, positionalOnly bool, byteBuffer bool, judged bool) returns Param
+		return Param{conv: conv, name: name, ty: ty, labelled: labelled, mayOmitLabel: mayOmitLabel, positionalOnly: positionalOnly, defaultCase: Option.none, byteBuffer: byteBuffer, judged: judged}
 	end 'make'
 end 'Param'
 
@@ -84,7 +85,7 @@ export union TypeError implements Error
 	notParam(text String)
 	bothLabels(text String)
 	labelledBuffer(text String)
-	anyArrayParam(text String)
+	judgedParam(text String)
 
 	export function text() returns String
 		return match self 'error'
@@ -94,7 +95,7 @@ export union TypeError implements Error
 			notParam(text) gives "parameter {output.quoted(text)} is not 'convention name Type'"
 			bothLabels(text) gives "parameter {output.quoted(text)} is both labelled and unlabelled"
 			labelledBuffer(text) gives "parameter {output.quoted(text)} is a byte buffer and labelled"
-			anyArrayParam(text) gives "parameter {output.quoted(text)} takes any array, and is labelled or consumes"
+			judgedParam(text) gives "parameter {output.quoted(text)} is judged by its row's check, and is labelled or consumes"
 		end 'error'
 	end 'text'
 end 'TypeError'
@@ -194,9 +195,9 @@ function parseSignature(text String, aliases TypeAliases) returns Param throws T
 	let byteBuffer = tyText == byteBufferType
 	if byteBuffer then tyText = byteBufferAs.clone()
 	if byteBuffer and (labelled or mayOmitLabel) then throw TypeError.labelledBuffer(text.clone())
-	let anyArray = tyText == anyArrayType
-	if anyArray then tyText = anyArrayAs.clone()
-	if anyArray and (labelled or mayOmitLabel or conv == consumesConvention) then throw TypeError.anyArrayParam(text.clone())
+	let judged = judgedTypes.contains(tyText)
+	if judged then tyText = judgedAs.clone()
+	if judged and (labelled or mayOmitLabel or conv == consumesConvention) then throw TypeError.judgedParam(text.clone())
 	let ty = try parseType(tyText, aliases: aliases)
-	return Param.make(conv, name: name, ty: ty, labelled: labelled, mayOmitLabel: mayOmitLabel, positionalOnly: positionalOnly, byteBuffer: byteBuffer, anyArray: anyArray)
+	return Param.make(conv, name: name, ty: ty, labelled: labelled, mayOmitLabel: mayOmitLabel, positionalOnly: positionalOnly, byteBuffer: byteBuffer, judged: judged)
 end 'parseSignature'

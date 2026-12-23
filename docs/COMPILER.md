@@ -1692,7 +1692,10 @@ line, so the command line's win; an entry that is not a `NAME=VALUE` pair is ref
   here, and then writes it as a prefix from slot 0 before it reads it; the graduated sort files (`stdlib/collections/array/`)
   make the resize a `reserve`, and a function that stores to the scratch by index empties it first (`truncate(0)`) and
   pushes each element instead, as the conversion did. The conversion still does the same for an array that a program resizes and then fills from 0 in a loop over a counter, as some of maxon's
-  spec tests of the library tier do: the resize is a `truncate(0)` and a `reserve`, and each store a push. maxon's `x.managed.toCString()`, the address of a byte array's own buffer
+  spec tests of the library tier do: the resize is a `truncate(0)` and a `reserve`, and each store a push. The scratch is reserved by the first merge or partition that fills it (`emptyScratch`), so
+  presorted input allocates none. An array whose elements are each a pointer to a box is sorted as an array of those pointers (`driftsortRange`, `pdqsortRange`,
+  through `__Builtins.boxesAsWords`), where maxon's clones each element that a merge moves: every such element type runs the one instance for a
+  word, so a trace through a sort of records names `(Array with Word64)` below the first frame. maxon's `x.managed.toCString()`, the address of a byte array's own buffer
   that a row writes into (a spec test of the managed buffer writes one), is `x.managed`, which the row takes `mutates` (`dropBufferCStrings`). The modules are layers, as a program's are: maxon's library names any of its declarations from any file, so
   the layout puts files that name each other in one module and each other module above the ones it names. Every program is
   compiled with it (`project.addLibrary`): its directories are modules after the program's, flagged `ast.ModuleTier.isLibrary`, the root's
@@ -6014,6 +6017,12 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   declared type's map. A word through which the value is changed or owned (`mutates`, `sets`, `consumes`, a capture by address,
   a place lent by its address) must be of the declared bounds themselves, and one that is only read of bounds within them, so
   a record of narrower fields may be lent to a let. An array that has no type yet takes the elements of the parameter that it is given to.
+  An array of boxes may be lent as one of plain words, as the library's sorts see it (`__Builtins.boxesAsWords`), and keeps the type of its elements
+  (`giveLent`). A read of one as a scalar gives the pointer, which owns nothing wherever it goes, and a write of a pointer to an element of an array of boxes
+  makes that place one that frees the box. The array owns a box whichever of its own places holds it (`Heap.claimOf`), so a box that
+  such writes leave in two places of it is a use after free, one that they lose is a leak, and one that they put in another array of boxes or in a record is a value that is not that
+  place's to give up. A buffer frees no box whose pointer it was given: the type that a drop names says whether an array that no typed place has held is one of words or of boxes
+  (`giveDropped`). The view leaves no trace in the IR, so a scalar read of such an element is no violation by itself; what it leads to is.
   A place is compared by how it holds a value, never by the name of its type, so two
   typealiases of one range are one. What has no type is held to none of it: a slot, a frame area, a constant, a box that an entry of the runtime makes (a message's, a
   part of a parallel loop), an array that no typed place has held, a scalar that a call passes by value, and a declared type that names a type parameter (a
@@ -6635,7 +6644,11 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   One door holds a value in flight (computed for a call, a literal or a message that has not run), a value that
   cannot be dropped or an array, while a failure after it is handled, and leaves the handler each way, from a handler inside it and
   from the arguments of a call in it too, or keeps a borrow of the value past the handler (`maxon-bin/fuzz/flight.maxon`). One door gives variables lent tuples from pass to pass of a loop, by a call or by an await, some promises cancelled, some as a fallback that is a variable and some in another tuple, beside tuples that a `for mutates` changes (`maxon-bin/fuzz/carried.maxon`): the
-  generator runs the case as it writes it, and the program panics where a read is not what that run gave. Each seed enables half
+  generator runs the case as it writes it, and the program panics where a read is not what that run gave. One door sorts an array
+  of boxed records, each with a String or a union, from two of them to about a hundred and mostly more than are sorted by
+  insertion, by each of the four sorts (`maxon-bin/fuzz/sorted.maxon`), whose comparator orders them by a key that many share, by
+  that key reversed or by two keys, answers always equal, or is no order: the case reads every element, and panics where one is
+  not what it was made, where one is missing or there twice, and where the order is not the one the sort defines. Each seed enables half
   of the doors (swarm testing), and every index, branch and success of a `try` is the generator's,
   so each case carries its truth by construction: whether it breaks the rule at run time, whether the rule as `docs/SUBSET.md`
   states it refuses it, the code the checker gives it and the interpreter's violations that may show the break. A refusal

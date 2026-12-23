@@ -1,0 +1,40 @@
+// The interpreter is the oracle of the library's views of boxes as words (__Builtins.boxesAsWords): the checker lets such words go
+// anywhere, so a program that leaves a box in two places, or in none, must be a violation of the memory model.
+
+// boxProgram is a program of the library's tier whose main runs body over two arrays of two records each, ps and qs.
+function boxProgram(body String) returns String
+	return "typealias Id = int(0 to 1000)\n\ntype P\n\texport var n as Id\n\texport var text as String\n\n\tstatic function make(n Id) returns Self\n\t\treturn Self\{n: n, text: \"a text that is on the heap \{n\}\"\}\n\tend 'make'\nend 'P'\n\ntypealias Ps = Array with P\n\ntypealias Words = Array with Word64\n\nfunction two() returns Ps\n\tvar ps = Ps.create(0)\n\tps.push(P.make(2))\n\tps.push(P.make(1))\n\treturn ps\nend 'two'\n\nfunction put(words Words, at ElementIndex, mutates into Words)\n\tinto.push(try words.get(at) otherwise panic(\"no word\"))\nend 'put'\n\nfunction main() returns ExitCode\n\tvar ps = two()\n\tvar qs = two()\n{body}\tprint(\"\{ps.count()\} \{qs.count()\}\\n\")\n\treturn 0\nend 'main'\n"
+end 'boxProgram'
+
+// ranBoxes is the run of the interpreter over boxProgram of body.
+function ranBoxes(shared SharedRuntime, made TestDirectory, name String, body String) returns interp.Outcome
+	var options = interpretedTestOptions(shared.blankOptions())
+	options.stagesInLibrary = true
+	var errs = diag.ErrorList.create(0)
+	let compiled = compileSourceWith(shared, path: "{name}.maxon", text: boxProgram(body), output: stagedExecutable(made.path, name: name, target: hostTarget()), options: options, errs: errs)
+	if errs.count() != 0 then panic("{name} does not compile: {joinErrors(errs)}")
+	return interpretedRun(compiled)
+end 'ranBoxes'
+
+// refusesBoxes holds the run of boxProgram of body to a first violation of the kind kind.
+function refusesBoxes(shared SharedRuntime, made TestDirectory, name String, body String, kind String)
+	let out = ranBoxes(shared, made: made, name: name, body: body)
+	if out.violations.count() == 0 then panic("the interpreter finds no violation in {name}: {out.stdout}{out.stderr}")
+	let found = out.violations.get(0).text.clone()
+	if not found.startsWith("{interpretedViolationStart}{kind} in") then panic("the interpreter reports for {name}, not a violation `{kind}`: {found}")
+end 'refusesBoxes'
+
+test 'a box that the views of arrays as words leave in two places or in none is a violation'
+	var made = TestDirectory.make("boxviews", of: "interp")
+	let shared = runtimePreparedWith(made, switches: ast.RuntimeSwitches.none(), cache: TestCache.cold)
+	let clean = ranBoxes(shared, made: made, name: "clean", body: "\tvar buffer = Words.create(0)\n\tput(__Builtins.boxesAsWords(ps), at: 0, into: buffer)\n\t__Builtins.boxesAsWords(ps).swap(0, j: 1)\n\ttry __Builtins.boxesAsWords(ps).set(1, value: try buffer.get(0) otherwise panic(\"none\")) otherwise panic(\"outside\")\n")
+	table.assertEqStr(clean.stdout, expected: "2 2\n", label: "what a program that moves each box once prints")
+	if clean.violations.count() != 0 then panic("a program that moves each box once is a violation: {clean.violations.get(0).text}")
+	refusesBoxes(shared, made: made, name: "pushed", body: "\t__Builtins.boxesAsWords(qs).push(try __Builtins.boxesAsWords(ps).get(0) otherwise panic(\"none\"))\n", kind: "ownership")
+	// The buffer is an array of boxes, so its drop frees what the words put in it name.
+	refusesBoxes(shared, made: made, name: "buffer-of-boxes", body: "\tvar buffer = Ps.create(0)\n\tput(__Builtins.boxesAsWords(ps), at: 0, into: __Builtins.boxesAsWords(buffer))\n\tput(__Builtins.boxesAsWords(ps), at: 1, into: __Builtins.boxesAsWords(buffer))\n", kind: "mistyped place")
+	refusesBoxes(shared, made: made, name: "duplicated", body: "\ttry __Builtins.boxesAsWords(ps).set(1, value: try __Builtins.boxesAsWords(ps).get(0) otherwise panic(\"none\")) otherwise panic(\"outside\")\n", kind: "use after free")
+	refusesBoxes(shared, made: made, name: "lost", body: "\t_ = try __Builtins.boxesAsWords(ps).pop() otherwise panic(\"none\")\n", kind: "leak")
+	refusesBoxes(shared, made: made, name: "read-after-free", body: "\tlet words = __Builtins.boxesAsWords(ps).clone()\n\tps.clear()\n\tput(words, at: 0, into: __Builtins.boxesAsWords(qs))\n\tprint((try qs.get(2) otherwise panic(\"none\")).text)\n", kind: "use after free")
+	made.ended()
+end 'a box that the views of arrays as words leave in two places or in none is a violation'

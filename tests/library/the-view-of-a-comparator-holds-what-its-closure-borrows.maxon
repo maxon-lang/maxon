@@ -1,0 +1,64 @@
+// The view of a comparator is the function value itself (__Builtins.boxComparatorAsWords), so what its closure borrows is held as long:
+// it is not replaced while a local bound to the view lives, nor by another argument of the call that is passed the view, whichever branch
+// of a conditional writes the closure, and the view is not returned.
+typealias Word = int(0 to u64.max)
+
+typealias Id = int(0 to 1000)
+
+type P
+	export var n as Id
+	export var text as String
+
+	static function make(n Id) returns Self
+		return Self{n: n, text: "a text that is on the heap {n}"}
+	end 'make'
+end 'P'
+
+typealias Ps = Array with P
+
+typealias Ids = Array with Id
+
+typealias WordOrder = function(Word64, Word64) returns Ordering
+
+function bound(mutates limits Ids, mutates ps Ps)
+	let f = __Builtins.boxComparatorAsWords(function(a P, b P) gives a.n.compare(b.n) if limits.count() > 0 else Ordering.equalTo)
+	limits = Ids.create(0)
+	__Builtins.boxesAsWords(ps).sortBy(f)
+end 'bound'
+
+function sorts(f WordOrder, mutates limits Ids, mutates ps Ps)
+	limits = Ids.create(0)
+	__Builtins.boxesAsWords(ps).sortBy(f)
+end 'sorts'
+
+function passed(mutates limits Ids, mutates ps Ps)
+	sorts(__Builtins.boxComparatorAsWords(function(a P, b P) gives a.n.compare(b.n) if limits.count() > 0 else Ordering.equalTo), limits: limits, ps: ps)
+end 'passed'
+
+function chosen(plain bool, mutates limits Ids, mutates ps Ps)
+	let f = __Builtins.boxComparatorAsWords(function(a P, b P) gives a.n.compare(b.n)) if plain else __Builtins.boxComparatorAsWords(function(a P, b P) gives a.n.compare(b.n) if limits.count() > 0 else Ordering.equalTo)
+	limits = Ids.create(0)
+	__Builtins.boxesAsWords(ps).sortBy(f)
+end 'chosen'
+
+function returned(limits Ids) returns WordOrder
+	let f = __Builtins.boxComparatorAsWords(function(a P, b P) gives a.n.compare(b.n) if limits.count() > 0 else Ordering.equalTo)
+	return f
+end 'returned'
+
+function main() returns ExitCode
+	var ps = Ps.create(0)
+	var limits = [5 as Id]
+	bound(limits, ps: ps)
+	passed(limits, ps: ps)
+	chosen(true, limits: limits, ps: ps)
+	__Builtins.boxesAsWords(ps).sortBy(returned(limits))
+	return 0
+end 'main'
+
+// expect-error: E3186 at 25:2
+// expect-error: E3186 at 35:136
+// expect-error: E3186 at 40:2
+// expect-error: E3925 at 46:9
+// tier: stdlib/core
+// unsupported-targets: wasm32-wasi

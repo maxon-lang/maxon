@@ -1,0 +1,379 @@
+// The door of the ownership lane that sorts an array of boxed records (ownership.maxon). The library sorts such an array as an
+// array of the pointers to its boxes, so a sort that writes one pointer twice and loses another leaves a box that is dropped
+// twice and one that nobody drops. A case breaks nothing: the generator makes each element of an id of its own, knows what each
+// comparator states, and the case checks and prints only that: every id once, and the order as far as the sort defines it.
+
+// sortedInserting is the most elements that the library sorts by insertion, sortedEagerly the most whose runs its stable sort
+// makes before it merges them, and past that a run is partitioned. sortedMost is the most elements of a case.
+let sortedInserting = 32 as Count
+
+let sortedEagerly = 64 as Count
+
+let sortedMost = 104 as Count
+
+// sortedKeys is the most distinct keys of a case, few, so that many elements compare equal.
+let sortedKeys = 5 as Count
+
+// firstRunShares are the percent of a two-run arrangement that goes to its first run, so that either run of a merge is the
+// shorter.
+let firstRunShares = [25 as Count, 50, 75]
+
+// hashModulus keeps what a comparator makes of an id small, so that a hash of two of them is a Tag.
+let hashModulus = 101 as Count
+
+// SortCall is the sort a case calls.
+enum SortCall
+	stable = "sort"
+	stableBy = "sortBy"
+	unstable = "sortUnstable"
+	unstableBy = "sortUnstableBy"
+
+	// traits are whether the sort keeps equal elements in the order they arrived, and whether it is given a comparator.
+	function traits() returns (bool, bool)
+		return match self 'call'
+			stable gives (true, false)
+			stableBy gives (true, true)
+			unstable gives (false, false)
+			unstableBy gives (false, true)
+		end 'call'
+	end 'traits'
+end 'SortCall'
+
+// SortOrder is what a case's comparator answers: by the key, by the key from the greatest down, by the key and then the id from
+// the greatest down, always equal, or what no order does, always the same side or a hash of the pair.
+enum SortOrder
+	byKey = "by a key"
+	reversed = "by a key reversed"
+	byTwoKeys = "by two keys"
+	tied = "always equal"
+	alwaysLess = "always less"
+	alwaysGreater = "always greater"
+	hashed = "by a hash of the pair"
+
+	function orders() returns bool
+		return match self 'order'
+			byKey or
+			reversed or
+			byTwoKeys or
+			tied gives true
+			alwaysLess or
+			alwaysGreater or
+			hashed gives false
+		end 'order'
+	end 'orders'
+end 'SortOrder'
+
+// SortKeying is how an element's key comes of its id.
+enum SortKeying
+	spread = "keys spread over the ids"
+	blocked = "keys in blocks of ids"
+end 'SortKeying'
+
+// SortField is the field of a case's record that makes it a box.
+enum SortField
+	text = "a String"
+	marked = "a union"
+end 'SortField'
+
+// SortArrangement is how the elements arrive: in any order, as two runs that are each in order, or in order from the last.
+enum SortArrangement
+	shuffled = "shuffled"
+	twoRuns = "in two runs"
+	backwards = "backwards"
+end 'SortArrangement'
+
+// SortLength is how long a case's array is, by what the library does of it.
+enum SortLength
+	few = "a few"
+	inserted = "no more than are inserted"
+	merged = "enough to merge"
+	partitioned = "enough to partition"
+end 'SortLength'
+
+// The lengths, orders and arrangements a case draws from, each listed as often as it is to be drawn. A stable sort merges an
+// array longer than what it inserts, but none that arrives as one run, which a comparator that answers one thing for every
+// pair makes of any array.
+let sortLengthDraws = [SortLength.few, SortLength.inserted, SortLength.merged, SortLength.merged, SortLength.merged, SortLength.partitioned, SortLength.partitioned, SortLength.partitioned]
+
+let sortOrderDraws = [SortOrder.byKey, SortOrder.byKey, SortOrder.byKey, SortOrder.reversed, SortOrder.reversed, SortOrder.byTwoKeys, SortOrder.byTwoKeys, SortOrder.byTwoKeys, SortOrder.hashed, SortOrder.hashed, SortOrder.tied, SortOrder.alwaysLess, SortOrder.alwaysGreater]
+
+let sortArrangementDraws = [SortArrangement.shuffled, SortArrangement.shuffled, SortArrangement.twoRuns, SortArrangement.backwards]
+
+// SortShown is what of the order of a case's elements its sort defines: each element's place, each place's key, or nothing.
+enum SortShown
+	ids
+	keys
+	nothing
+end 'SortShown'
+
+function drawnLength(mutates rng Rand, length SortLength) returns Count
+	return match length 'length'
+		few gives rng.atLeast(2 as Count, extra: 7)
+		inserted gives rng.atLeast(9 as Count, extra: sortedInserting - 8)
+		merged gives rng.atLeast(table.successor(sortedInserting), extra: sortedEagerly - sortedInserting)
+		partitioned gives rng.atLeast(table.successor(sortedEagerly), extra: sortedMost - sortedEagerly)
+	end 'length'
+end 'drawnLength'
+
+// SortShape is a case of the door: ids are those of its elements, in the order they arrive. captured is whether the comparator
+// given to the sort is a closure that reads a String it captured, and not a function named.
+type SortShape
+	var call as SortCall
+	var order as SortOrder
+	var field as SortField
+	var keying as SortKeying
+	var arrangement as SortArrangement
+	var length as SortLength
+	var keys as Count
+	var captured as bool
+	var ids as project.CountList
+
+	static function draw(mutates rng Rand) returns SortShape
+		let call = chosen(rng, from: SortCall.allCases)
+		let order = chosen(rng, from: sortOrderDraws)
+		let field = chosen(rng, from: SortField.allCases)
+		let keying = chosen(rng, from: SortKeying.allCases)
+		let arrangement = chosen(rng, from: sortArrangementDraws)
+		let length = chosen(rng, from: sortLengthDraws)
+		let count = drawnLength(rng, length: length)
+		let keys = rng.atLeast(1 as Count, extra: sortedKeys)
+		let (_, takesComparator) = call.traits()
+		let captured = takesComparator and rng.chance(halfTheTime)
+		var s = SortShape{call: call, order: order, field: field, keying: keying, arrangement: arrangement, length: length, keys: keys, captured: captured, ids: table.placesUpTo(count)}
+		s.arrange(rng)
+		return s
+	end 'draw'
+
+	// arrange puts the ids in the order they arrive.
+	function arrange(mutates self, mutates rng Rand)
+		match arrangement 'arrangement'
+			shuffled then ids = rng.shuffled(ids.count())
+			twoRuns then self.dealIntoRuns(rng)
+			backwards then ids = lastFirst(self.byKeys())
+		end 'arrangement'
+	end 'arrange'
+
+	// dealIntoRuns deals the ids, in the order of their keys, into two runs, each of which keeps that order.
+	function dealIntoRuns(mutates self, mutates rng Rand)
+		let share = chosen(rng, from: firstRunShares)
+		var first = project.CountList.create(0)
+		var second = project.CountList.create(0)
+		for id in self.byKeys() 'deal'
+			if rng.chance(share) 'dealt'
+				first.push(id)
+			end 'dealt' else 'other'
+				second.push(id)
+			end 'other'
+		end 'deal'
+		first.append(second)
+		ids = first
+	end 'dealIntoRuns'
+
+	// span is how many ids in a row hold one key, where the keys are blocks.
+	function span() returns Count
+		return try ids.count() / keys + 1 otherwise panic("fuzz: a case of no key")
+	end 'span'
+
+	function keyOf(id Count) returns Count
+		return match keying 'keying'
+			spread gives try id mod keys otherwise panic("fuzz: a case of no key")
+			blocked gives try id / self.span() otherwise panic("fuzz: a span of no id")
+		end 'keying'
+	end 'keyOf'
+
+	// groupedByKey is the ids of from, those of each key of turns in turn, those of one key in the order of from.
+	function groupedByKey(from project.CountList, turns project.CountList) returns project.CountList
+		var out = project.CountList.create(0)
+		for key in turns 'keys'
+			for id in from 'ids'
+				if self.keyOf(id) == key then out.push(id)
+			end 'ids'
+		end 'keys'
+		return out
+	end 'groupedByKey'
+
+	// byKeys is the ids in the order of their keys, and of one key in their own.
+	function byKeys() returns project.CountList
+		return self.groupedByKey(table.placesUpTo(ids.count()), turns: table.placesUpTo(keys))
+	end 'byKeys'
+
+	// stably is the ids as a stable sort by the order leaves them, which an order that is one states.
+	function stably() returns project.CountList
+		return match order 'order'
+			byKey gives self.groupedByKey(ids, turns: table.placesUpTo(keys))
+			reversed gives self.groupedByKey(ids, turns: lastFirst(table.placesUpTo(keys)))
+			byTwoKeys gives self.groupedByKey(lastFirst(table.placesUpTo(ids.count())), turns: table.placesUpTo(keys))
+			tied gives ids.clone()
+			alwaysLess or
+			alwaysGreater or
+			hashed gives panic("fuzz: a sort {order.rawValue} leaves no order that is stated")
+		end 'order'
+	end 'stably'
+
+	// shown is what the case's sort defines of the order: two keys tell every element from the others, a key alone tells the
+	// keys, and an order that is none tells nothing, nor does one of equals where equals may change places.
+	function shown() returns SortShown
+		if not order.orders() then return SortShown.nothing
+		let (keepsEqual, _) = call.traits()
+		if keepsEqual or order == SortOrder.byTwoKeys then return SortShown.ids
+		return SortShown.nothing if order == SortOrder.tied else SortShown.keys
+	end 'shown'
+end 'SortShape'
+
+// lastFirst is list, the last first.
+function lastFirst(consumes list project.CountList) returns project.CountList
+	var turned = list
+	table.reverse(turned)
+	return turned
+end 'lastFirst'
+
+// keyExpression is the key of the record at, in the program's words.
+function keyExpression(s SortShape, at String) returns String
+	return match s.keying 'keying'
+		spread gives "{at}.worth() mod {s.keys}"
+		blocked gives "{at}.worth() / {s.span()}"
+	end 'keying'
+end 'keyExpression'
+
+// orderBody is the body of the comparator, which reads both of the elements it is given whatever it answers.
+function orderBody(s SortShape, key String) returns StringList
+	let fixed = ["mustBeWorth(a.worth(), n: a.id)", "mustBeWorth(b.worth(), n: b.id)"]
+	return match s.order 'order'
+		byKey gives ["{kwReturn} {key}(a).compare({key}(b))"]
+		reversed gives ["{kwReturn} {key}(b).compare({key}(a))"]
+		byTwoKeys gives ["{kwLet} major = {key}(a).compare({key}(b))", "{kwIf} major != Ordering.equalTo {kwThen} {kwReturn} major", "{kwReturn} b.worth().compare(a.worth())"]
+		tied gives joined(fixed, after: ["{kwReturn} Ordering.equalTo"])
+		alwaysLess gives joined(fixed, after: ["{kwReturn} Ordering.lessThan"])
+		alwaysGreater gives joined(fixed, after: ["{kwReturn} Ordering.greaterThan"])
+		hashed gives ["{kwReturn} (((a.worth() mod {hashModulus}) * 31 + (b.worth() mod {hashModulus}) * 37) mod 3).compare(1)"]
+	end 'order'
+end 'orderBody'
+
+// BoxedField is what the field of a case's record declares: the union it names, where it is one, the field, and the bodies of the
+// factory that fills it and of worth, which gives the id back where the field holds what was made of it.
+type BoxedField
+	var declarations as Blocks
+	var declared as String
+	var make as StringList
+	var worth as StringList
+
+	static function of(field SortField, mark String) returns BoxedField
+		return match field 'field'
+			text gives BoxedField.ofText()
+			marked gives BoxedField.ofUnion(mark)
+		end 'field'
+	end 'of'
+
+	static function ofText() returns BoxedField
+		let make = ["{kwReturn} Self{openBrace}id: id, name: {made("nested", from: "id")}{closeBrace}"]
+		return BoxedField{declarations: Blocks.create(0), declared: "{kwVar} name {kwAs} String", make: make, worth: ["{kwReturn} textWorth(name, n: id)"]}
+	end 'ofText'
+
+	static function ofUnion(mark String) returns BoxedField
+		let cases = block("{kwUnion} {mark}", label: mark, body: ["named(text String)", "tagged(tags Tags)"])
+		let make = ["{kwIf} id mod 2 == 0 {kwThen} {kwReturn} Self{openBrace}id: id, mark: {mark}.named({made("nested", from: "id")}){closeBrace}", "{kwReturn} Self{openBrace}id: id, mark: {mark}.tagged(tagsOf(id)){closeBrace}"]
+		let worth = block("{kwReturn} {kwMatch} mark 'mark'", label: "mark", body: ["named(text) {kwGives} textWorth(text, n: id)", "tagged(tags) {kwGives} tagsWorth(tags, n: id)"])
+		return BoxedField{declarations: [cases], declared: "{kwVar} mark {kwAs} {mark}", make: make, worth: worth}
+	end 'ofUnion'
+end 'BoxedField'
+
+// sortedTypes declares the record, the array of it and the functions of the case's comparator.
+function sortedTypes(s SortShape, helper String) returns Blocks
+	let row = "{helper}Row"
+	let key = "{helper}Key"
+	let order = "{helper}Order"
+	let boxed = BoxedField.of(s.field, mark: "{helper}Mark")
+	var helpers = boxed.declarations.clone()
+	let fields = ["{kwExport} {kwVar} id {kwAs} Tag", boxed.declared.clone()]
+	let make = boxed.make.clone()
+	let worth = boxed.worth.clone()
+	var methods = [method("{kwStatic} {signature("make", receiver: "", parameters: "id Tag", result: "Self")}", name: "make", body: make), method(signature("worth", receiver: "", parameters: "", result: "Tag"), name: "worth", body: worth)]
+	var conformances = StringList.create(0)
+	let (_, takesComparator) = s.call.traits()
+	if not takesComparator 'compared'
+		conformances.push("Comparable")
+		methods.push(method(signature("compare", receiver: "", parameters: "other Self", result: "Ordering"), name: "compare", body: ["{kwReturn} {order}({kwSelf}, b: other)"]))
+	end 'compared'
+	helpers.push(typeDeclaration(conforming("{kwType} {row}", interfaces: conformances), name: row, fields: fields, methods: methods))
+	helpers.push(["{kwTypealias} {helper}Rows = Array {kwWith} {row}"])
+	helpers.push(method(signature(key, receiver: "", parameters: "row {row}", result: "Tag"), name: key, body: ["{kwReturn} {keyExpression(s, at: "row")}"]))
+	helpers.push(method(signature(order, receiver: "", parameters: "a {row}, b {row}", result: "Ordering"), name: order, body: orderBody(s, key: key)))
+	if s.captured 'captured'
+		let salted = "{helper}Salted"
+		let count = s.ids.count()
+		helpers.push(method(signature(salted, receiver: "", parameters: "a {row}, b {row}, salt String", result: "Ordering"), name: salted, body: ["mustBeWorth(textWorth(salt, n: {count}), n: {count})", "{kwReturn} {order}(a, b: b)"]))
+	end 'captured'
+	return helpers
+end 'sortedTypes'
+
+// sortStatement calls the case's sort.
+function sortStatement(s SortShape, helper String) returns String
+	let (_, takesComparator) = s.call.traits()
+	if not takesComparator then return "rows.{s.call.rawValue}()"
+	if not s.captured then return "rows.{s.call.rawValue}({helper}Order)"
+	return "rows.{s.call.rawValue}({kwFunction}(a {helper}Row, b {helper}Row) {kwGives} {helper}Salted(a, b: b, salt: salt))"
+end 'sortStatement'
+
+function comparatorText(s SortShape) returns String
+	let (_, takesComparator) = s.call.traits()
+	if not takesComparator then return "its compare"
+	return "a closure with a capture" if s.captured else "a function named"
+end 'comparatorText'
+
+// wantedCounts is what the case reads of the elements whatever their order: how many there are and the sums of the ids and of
+// their squares, which one id twice for another changes.
+function wantedCounts(s SortShape) returns String
+	var sum = 0 as Count
+	var squares = 0 as Count
+	for id in s.ids 'ids'
+		sum = try (sum + id) mod mixedModulus otherwise panic("fuzz: a modulus of 0")
+		squares = try (squares + id * id) mod mixedModulus otherwise panic("fuzz: a modulus of 0")
+	end 'ids'
+	return "{s.ids.count()} {sum} {squares}"
+end 'wantedCounts'
+
+// wantedShown is what the case reads of the order, each element's id or key in turn.
+function wantedShown(s SortShape) returns String
+	var out = ""
+	for id in s.stably() 'ids'
+		out = "{out}{id if s.shown() == SortShown.ids else s.keyOf(id)},"
+	end 'ids'
+	return out
+end 'wantedShown'
+
+// sortedCase makes an array of boxed records, sorts it and reads every element: each is what it was made, each is there once,
+// and they lie in the order that the sort defines. Every line it prints is one that the order it leaves undefined leaves alone.
+function sortedCase(d CaseDraw, helper String) returns CaseText
+	var rng = Rand.new(d.parts)
+	let s = SortShape.draw(rng)
+	let row = "{helper}Row"
+	var numbers = StringList.create(0)
+	for id in s.ids 'ids'
+		numbers.push("{id}")
+	end 'ids'
+	var body = ["{kwVar} rows = {helper}Rows.create(0)"]
+	body.append(labelled("{kwFor} id {kwIn} [{numbers.joined(separator: ", ")}] {kwAs} Tags", label: "arrive", body: ["rows.push({row}.make(id))"]))
+	if s.captured then body.push("{kwLet} salt = {made("nested", from: "{s.ids.count()}")}")
+	body.push(sortStatement(s, helper: helper))
+	body.push("{kwVar} ids = 0 {kwAs} Tag")
+	body.push("{kwVar} squares = 0 {kwAs} Tag")
+	let shown = s.shown()
+	var read = ["{kwLet} worth = row.worth()", "mustBeWorth(worth, n: row.id)", "{kwLet} low = worth mod digestModulus", "ids = (ids + low) mod digestModulus", "squares = (squares + low * low) mod digestModulus"]
+	if shown != SortShown.nothing 'ordered'
+		body.push("{kwVar} shown = {quoted("")}")
+		let each = "row.id" if shown == SortShown.ids else "{helper}Key(row)"
+		read.push("shown = {quoted("{braced("shown")}{braced(each)},")}")
+	end 'ordered'
+	body.append(labelled("{kwFor} row {kwIn} rows", label: "read", body: read))
+	let counts = quoted("{braced("rows.count()")} {braced("ids")} {braced("squares")}")
+	body.push(mustRead(counts, want: wantedCounts(s)))
+	body.push(printed("ids"))
+	if shown != SortShown.nothing 'checked'
+		body.push(mustRead("shown", want: wantedShown(s)))
+		body.push(printed("shown"))
+	end 'checked'
+	var out = CaseText.make(body, facts: "{s.order.rawValue}: {s.call.rawValue} with {comparatorText(s)}, records of {s.field.rawValue}, {s.length.rawValue}, {s.arrangement.rawValue}, {s.keying.rawValue}, {s.ids.count()} of them")
+	out.helpers = sortedTypes(s, helper: helper)
+	out.judged(false, broken: false, code: diag.errUseAfterMove, shown: movedKinds())
+	return out
+end 'sortedCase'

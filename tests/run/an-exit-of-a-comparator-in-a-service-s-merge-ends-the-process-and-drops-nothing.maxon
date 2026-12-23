@@ -1,0 +1,64 @@
+// A comparator ends the process in the middle of a merge, where a record of the array stands in it twice, in a service that main
+// outlives: neither the array nor the merge buffer is read or dropped after it.
+// expect-exit: 3
+//> leaving
+typealias Place = int(0 to 1000)
+
+typealias Key = int(0 to 3000)
+
+let RunLength = 40 as Place
+
+let Records = 80 as Place
+
+let HeldPlace = 20 as Place
+
+type Entry
+	export var key as Key
+	export var text as String
+
+	static function arrive(place Place) returns Self
+		let key = 2 * place if place < RunLength else 2 * (place mod RunLength) + 1
+		return Self{key: key, text: "a label past the words of a String, {key}"}
+	end 'arrive'
+end 'Entry'
+
+typealias Entries = Array with Entry
+
+function ordered(a Entry, b Entry) returns Ordering
+	// Only the merge of the two runs compares this record with one of an odd key.
+	if a.key == 2 * HeldPlace and b.key mod 2 == 1 'inMerge'
+		print("leaving\n")
+		Process.exit(3)
+	end 'inMerge'
+	return a.key.compare(b.key)
+end 'ordered'
+
+service Board
+	var entries as Entries
+
+	static function create() returns Self
+		var entries = Entries.create(0)
+		for i in 0 upto Records 'fill'
+			entries.push(Entry.arrive(i))
+		end 'fill'
+		return Self{entries: entries}
+	end 'create'
+
+	export function order(mutates self)
+		self.entries.sortBy(ordered)
+		print("sorted\n")
+	end 'order'
+end 'Board'
+
+function main() returns ExitCode
+	var kept = Entries.create(0)
+	kept.push(Entry.arrive(1))
+	let board = spawn Board.create()
+	try board.order() otherwise panic("the board runs")
+	board.handle.shutdown()
+	board.wait()
+	print("not reached {kept.count()}\n")
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

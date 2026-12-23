@@ -19,16 +19,17 @@ function copyToReg(mutates vm Vm, f ir.IrFunction, dst ir.Reg, c Count, through 
 end 'copyToReg'
 
 // copyFromReg gives a cell the value that a register holds, as it is: the cell owns nothing it did not own before, and lends
-// what it names where the register's word does, so a record that a view's words are copied into frees none of the array.
+// what it names where the register's word does, so a record that a view's words are copied into frees none of the array. An
+// element of an array of boxes never lends: native code drops the box whichever way its pointer got there.
 function copyFromReg(mutates vm Vm, c Count, src ir.Reg)
 	let at = vm.regAt(src)
-	putWords(vm, c: c, at: at, lent: vm.regLentAt(at))
+	putWords(vm, c: c, at: at, lent: vm.regLentAt(at) and not isBoxElement(vm, c: c))
 end 'copyFromReg'
 
 // lendToCell gives a cell the object a register holds, which must be live, as a borrow that the cell does not own.
 function lendToCell(mutates vm Vm, f ir.IrFunction, c Count, src ir.Reg, what String) throws Halt
 	_ = try live(vm, o: vm.ref(src), what: what)
-	try requireWrites(vm, f: f, src: src, c: c, what: what)
+	try requireWrites(vm, f: f, src: src, c: c, owns: false, what: what)
 	putWords(vm, c: c, at: vm.regAt(src), lent: true)
 end 'lendToCell'
 
@@ -355,7 +356,11 @@ function execDrop(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 		throw violation(vm, kind: movedUse, message: "a drop of a register that holds no value: it was never assigned on this path")
 	end 'unassigned'
 	// The box holds no value of its type, so it is freed as one of no type.
-	if ir.dropShell(x) then vm.h.setType(o, m: untyped)
+	if ir.dropShell(x) 'shell'
+		vm.h.setType(o, m: untyped)
+	end 'shell' else 'whole'
+		try giveDropped(vm, o: o, t: ir.dropTy(f, x: x), what: "a drop")
+	end 'whole'
 	try drop(vm, o: o)
 end 'execDrop'
 
@@ -372,19 +377,21 @@ function execCopy(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	vm.setWords(x.dst, n: key, w: handleWord(copy))
 end 'execCopy'
 
-function execDropSlot(mutates vm Vm, x ir.Instr) throws Halt
+function execDropSlot(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let c = slotCell(vm, slot: ir.dropSlotSlot(x))
 	raceCell(vm, c: c, write: true)
+	try giveDropped(vm, o: vm.h.refOf(c), t: ir.dropSlotTy(f, x: x), what: "a drop of the slot")
 	try dropCell(vm, c: c)
 end 'execDropSlot'
 
-function execDropAt(mutates vm Vm, x ir.Instr) throws Halt
+function execDropAt(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let what = "a drop through an address"
 	let c = try target(vm, addr: ir.dropAtAddr(x), what: what)
 	try requireOwning(vm, c: c, what: what)
 	raceCell(vm, c: c, write: true)
 	// A drop of a place that holds nothing writes nothing.
 	if vm.h.refOf(c) != 0 then stampWrite(vm, c: c, through: vm.num(ir.dropAtAddr(x)), stored: 0)
+	try giveDropped(vm, o: vm.h.refOf(c), t: ir.dropAtTy(f, x: x), what: what)
 	try dropCell(vm, c: c)
 end 'execDropAt'
 
@@ -612,7 +619,7 @@ function execClosure(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 		end 'owned' else if isManaged(f, r: r) 'borrowed'
 			try lendToCell(vm, f: f, c: c, src: r, what: "a value a closure borrows")
 		end 'borrowed' else 'scalar'
-			try requireWrites(vm, f: f, src: r, c: c, what: "the capture of a closure")
+			try requireWrites(vm, f: f, src: r, c: c, owns: false, what: "the capture of a closure")
 			copyFromReg(vm, c: c, src: r)
 		end 'scalar'
 	end 'captures'
@@ -691,7 +698,7 @@ function execFrameBox(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let index = indexOfTable(vm, t: ir.frameBoxTable(f, x: x))
 	let (o, version) = renewFrameBox(vm, box: ir.frameBoxBox(x), index: index, stored: vm.ref(src))
 	let c = vm.h.field(o, i: boxValueWord)
-	try requireWrites(vm, f: f, src: src, c: c, what: "a value that an interface value borrows")
+	try requireWrites(vm, f: f, src: src, c: c, owns: false, what: "a value that an interface value borrows")
 	raceCell(vm, c: c, write: true)
 	copyFromReg(vm, c: c, src: src)
 	vm.nameRecord(x.dst, o: o, version: version)

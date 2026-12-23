@@ -369,8 +369,8 @@ export typealias CaseInfoList = Array with CaseInfo
 //   and a call keeps only the errors that do not depend on it;
 // - lazy: a call passes the argument as an expression of its own that runs where the callee reads the parameter, so the
 //   function is expanded at every call (docs/SUBSET.md, "Lazy parameters");
-// - anyArray: a built-in borrows an array of any element, and its check (Checked) refuses anything else, as
-//   maxon's __Builtins.hashArrayStorage takes any array.
+// - judged: a built-in borrows an array of any element or any function value, whose type here is a placeholder, and its check
+//   (Checked) refuses anything else, as maxon's __Builtins.hashArrayStorage takes any array.
 export enum ParamFlag
 	labelled
 	mayOmitLabel
@@ -379,7 +379,7 @@ export enum ParamFlag
 	takesView
 	refused
 	lazy
-	anyArray
+	judged
 	// keepsTables is a parameter taken to change whose tables the function never replaces, to the depth the range analysis
 	// follows: a call keeps what is known of their counts that their growth cannot falsify (check.inferFlags).
 	keepsTables
@@ -453,9 +453,9 @@ export type ParamSpec
 		return ParamSpec{name: name, ty: ty, conv: conv, defaultExpr: 0 as NodeID, callerLocation: CallerLocation.none, defaultCase: 0, flags: paramFlag(ParamFlag.byteBuffer) or paramFlag(ParamFlag.takesView), brand: noBrand}
 	end 'ofByteBufferView'
 
-	export static function ofAnyArray(consumes name String, ty TypeID, conv Convention) returns ParamSpec
-		return ParamSpec{name: name, ty: ty, conv: conv, defaultExpr: 0 as NodeID, callerLocation: CallerLocation.none, defaultCase: 0, flags: paramFlag(ParamFlag.anyArray), brand: noBrand}
-	end 'ofAnyArray'
+	export static function ofJudged(consumes name String, ty TypeID, conv Convention) returns ParamSpec
+		return ParamSpec{name: name, ty: ty, conv: conv, defaultExpr: 0 as NodeID, callerLocation: CallerLocation.none, defaultCase: 0, flags: paramFlag(ParamFlag.judged), brand: noBrand}
+	end 'ofJudged'
 
 	export static function viewable(consumes name String, ty TypeID, conv Convention) returns ParamSpec
 		return ParamSpec{name: name, ty: ty, conv: conv, defaultExpr: 0 as NodeID, callerLocation: CallerLocation.none, defaultCase: 0, flags: paramFlag(ParamFlag.takesView), brand: noBrand}
@@ -2991,6 +2991,15 @@ export function funcParamConv(tt TypeSlot, reads TypeTable, t TypeID, index Coun
 	return typeEntry(tt, reads: reads, t: originOf(tt, reads: reads, t: t)).paramConvAt(index)
 end 'funcParamConv'
 
+// borrowsEachParam is whether t is a function type that takes every parameter by let.
+export function borrowsEachParam(tt TypeSlot, reads TypeTable, t TypeID) returns bool
+	if not hasTypeKind(tt, reads: reads, t: t, kind: TypeKind.funcTy) then return false
+	for i in 0 upto funcParamCount(tt, reads: reads, t: t) 'params'
+		if funcParamConv(tt, reads: reads, t: t, index: i) != Convention.convLet then return false
+	end 'params'
+	return true
+end 'borrowsEachParam'
+
 // funcResult is what a function type returns, void for nothing.
 export function funcResult(tt TypeSlot, reads TypeTable, t TypeID) returns TypeID
 	return typeEntry(tt, reads: reads, t: t).typeArgAt(funcParamCount(tt, reads: reads, t: t))
@@ -4833,19 +4842,35 @@ export function isStorage(tree Tree, typing Typing, node NodeID) returns bool
 	return lendingCall(tree, typing: typing, e: e) != 0 or isLentTry(typing, e: e)
 end 'isStorage'
 
-// rebrandsPlace is whether e is a cast that re-brands its operand (Typing.rebrands), the place or value of the operand under
-// another brand: it is lent where the operand would be lent and moved where the operand would be moved (docs/SUBSET.md, "Brands of
+// rebrandsPlace is whether e is a cast that re-brands its operand, or a call of a built-in that gives its argument seen as another
+// type (__Builtins.boxesAsWords, boxComparatorAsWords), either marked in Typing.rebrands: the place or value of the operand under
+// another brand, lent where the operand would be lent and moved where the operand would be moved (docs/SUBSET.md, "Brands of
 // generic instances"). One whose value goes into an interface value is the box, made where the cast stands.
 export function rebrandsPlace(tree Tree, typing Typing, e NodeID) returns bool
-	return tree.kindOf(e) == NodeKind.castExpr and typing.rebrands.has(e as Count) and not typing.boxes.has(e as Count)
+	let k = tree.kindOf(e)
+	return (k == NodeKind.castExpr or k == NodeKind.callExpr) and typing.rebrands.has(e as Count) and not typing.boxes.has(e as Count)
 end 'rebrandsPlace'
+
+// rebrandedOperand is the expression whose place e, one that re-brands it (rebrandsPlace), is, and the operand of any other cast e.
+export function rebrandedOperand(tree Tree, e NodeID) returns NodeID
+	if tree.kindOf(e) == NodeKind.castExpr then return castExprE(tree, id: e)
+	return argValue(tree, id: tree.listAt(callExprArgsRef(tree, id: e), index: 0) as NodeID)
+end 'rebrandedOperand'
+
+// givesAnother is the expression whose value e gives under another type, whether as it is or converted: the operand of a cast,
+// or the argument that a built-in gives seen as another type (rebrandsPlace); none for any other e. Every walk that follows a
+// value to where it was made asks it, so that no form of e hides what the value borrows.
+export function givesAnother(tree Tree, typing Typing, e NodeID) returns Option with NodeID
+	if tree.kindOf(e) != NodeKind.castExpr and not rebrandsPlace(tree, typing: typing, e: e) then return Option.none
+	return Option.some(rebrandedOperand(tree, e: e))
+end 'givesAnother'
 
 // throughPlace is the expression whose place or value e is: e itself, or what the transparent tries (through) and the casts
 // that re-brand (rebrandsPlace) around it give on.
 export function throughPlace(tree Tree, typing Typing, e NodeID) returns NodeID
 	var cur = through(tree, e: e)
 	while rebrandsPlace(tree, typing: typing, e: cur) 'down'
-		cur = through(tree, e: castExprE(tree, id: cur))
+		cur = through(tree, e: rebrandedOperand(tree, e: cur))
 	end 'down'
 	return cur
 end 'throughPlace'
@@ -4882,7 +4907,7 @@ export function returnedForm(tree Tree, typing Typing, e NodeID) returns Returne
 	if k != NodeKind.condExpr and k != NodeKind.matchExpr then return ReturnedForm.value
 	// What e is converted to where it stands is a value made there, whichever branch it comes from.
 	if typing.boxes.has(e as Count) or typing.ownerHandles.has(e as Count) or typing.rawReads.has(e as Count) or typing.returnedNumbers.has(e as Count) then return ReturnedForm.value
-	if e != at then return ReturnedForm.tried(tryExprE(tree, id: e)) if tree.kindOf(e) == NodeKind.tryExpr else ReturnedForm.rebranded(castExprE(tree, id: e))
+	if e != at then return ReturnedForm.tried(tryExprE(tree, id: e)) if tree.kindOf(e) == NodeKind.tryExpr else ReturnedForm.rebranded(rebrandedOperand(tree, e: e))
 	return ReturnedForm.conditional if k == NodeKind.condExpr else ReturnedForm.matched(matchExprMatch(tree, id: e))
 end 'returnedForm'
 

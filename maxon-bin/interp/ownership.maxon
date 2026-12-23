@@ -509,7 +509,7 @@ end 'adoptRegister'
 // store puts a register's value in a place, as an owner when the register is managed.
 function store(mutates vm Vm, f ir.IrFunction, c Count, src ir.Reg, what String) throws Halt
 	try requireWritable(vm, c: c, what: what)
-	try requireWrites(vm, f: f, src: src, c: c, what: what)
+	try requireWrites(vm, f: f, src: src, c: c, owns: true, what: what)
 	if isManaged(f, r: src) 'managed'
 		try adoptRegister(vm, f: f, c: c, src: src, what: what)
 		return
@@ -538,12 +538,13 @@ function release(mutates vm Vm, c Count, what String) returns Count throws Halt
 		let message = "{what}: {objectText(vm, o: o)} was freed at {siteText(vm, site: vm.h.oFreedAtAt(o))} but {cellText(vm, c: c)} still holds it"
 		throw violation(vm, kind: useAfterFree, message: message)
 	end 'freed'
-	if not vm.h.heldBy(o, c: c) 'foreign'
+	let claim = vm.h.claimOf(o, c: c)
+	if claim == 0 'foreign'
 		let message = "{what}: {cellText(vm, c: c)} holds {objectText(vm, o: o)}, but it is not that place's to give up: {ownerText(vm, o: o)} owns it"
 		throw violation(vm, kind: ownership, message: message)
 	end 'foreign'
 	if vm.h.isShared(o) 'shared'
-		vm.h.removeHolder(o, c: c)
+		vm.h.removeHolder(o, c: claim)
 	end 'shared' else 'owned'
 		try vm.h.oOwner.set(o, value: 0) otherwise panic("Heap.oOwner: an index past the end")
 	end 'owned'
@@ -662,7 +663,9 @@ function free(mutates vm Vm, o Count) throws Halt
 		return
 	end 'closure'
 	if kind == kindArray 'array'
-		for i in 0 upto vm.h.elementCountAt(data) 'each'
+		// A buffer of words owns none of the boxes whose pointers the library copied into it (__Builtins.boxesAsWords).
+		let owns = not vm.prog.places.isWordMap(vm.h.oTypeAt(o))
+		for i in 0 upto (vm.h.elementCountAt(data) if owns else 0) 'each'
 			let element = try vm.h.unwatchedElementsAt(data).get(i) otherwise panic("unwatchedElementsAt: index out of range")
 			try freeCell(vm, c: element)
 		end 'each'

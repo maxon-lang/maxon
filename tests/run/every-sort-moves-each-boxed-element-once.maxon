@@ -1,0 +1,366 @@
+// An array holds each of these elements as one pointer to a box, which the sorts move as a word: a record with a String, one with a
+// union, one of eight fields, a union whose empty case is no box, a frozen value and an array. Each of the four sorts orders each of
+// them over many lengths and shapes with every element there once, the stable ones keep equal keys as they arrived, and a comparator
+// that is no order (random answers, always less, always equal) still leaves every element there once.
+//> named: 440 sorts, 0 wrong
+//> chosen: 440 sorts, 0 wrong
+//> wide: 440 sorts, 0 wrong
+//> frozen: 0 wrong
+//> gaps: 0 wrong
+//> rows: 0 wrong
+typealias SortKey = int(0 to 100)
+
+typealias Place = int(0 to 1000)
+
+typealias Tally = int(0 to u64.max)
+
+typealias Places = Array with Place
+
+typealias KeyCount = int(1 to 8)
+
+typealias Flags = Array with bool
+
+interface Arriving extends Comparable, Copyable
+	function sortKey() returns SortKey
+	function arrived() returns Place
+	function whole() returns bool
+end 'Arriving'
+
+type Named implements Arriving
+	export var key as SortKey
+	export var place as Place
+	export var text as String
+
+	static function arrive(key SortKey, place Place) returns Self
+		return Self{key: key, place: place, text: labelled(place)}
+	end 'arrive'
+
+	function sortKey() returns SortKey
+		return key
+	end 'sortKey'
+
+	function arrived() returns Place
+		return place
+	end 'arrived'
+
+	function whole() returns bool
+		return text == labelled(place)
+	end 'whole'
+
+	function compare(other Self) returns Ordering
+		return key.compare(other.key)
+	end 'compare'
+end 'Named'
+
+union Extra
+	nothing
+	number(value Place)
+	words(text String, count Place)
+end 'Extra'
+
+type Chosen implements Arriving
+	export var key as SortKey
+	export var place as Place
+	export var extra as Extra
+
+	static function arrive(key SortKey, place Place) returns Self
+		if place mod 3 == 0 then return Self{key: key, place: place, extra: Extra.nothing}
+		if place mod 3 == 1 then return Self{key: key, place: place, extra: Extra.number(place)}
+		return Self{key: key, place: place, extra: Extra.words(labelled(place), count: place)}
+	end 'arrive'
+
+	function sortKey() returns SortKey
+		return key
+	end 'sortKey'
+
+	function arrived() returns Place
+		return place
+	end 'arrived'
+
+	function whole() returns bool
+		return match extra 'extra'
+			nothing gives place mod 3 == 0
+			number(value) gives place mod 3 == 1 and value == place
+			words(text, count) gives count == place and text == labelled(place)
+		end 'extra'
+	end 'whole'
+
+	function compare(other Self) returns Ordering
+		return key.compare(other.key)
+	end 'compare'
+end 'Chosen'
+
+type Wide implements Arriving
+	export var a as Tally
+	export var b as Tally
+	export var c as Tally
+	export var d as Tally
+	export var e as Tally
+	export var f as Tally
+	export var place as Place
+	export var key as SortKey
+
+	static function arrive(key SortKey, place Place) returns Self
+		let n = place as Tally
+		return Self{a: n, b: n, c: n, d: n, e: n, f: n, place: place, key: key}
+	end 'arrive'
+
+	function sortKey() returns SortKey
+		return key
+	end 'sortKey'
+
+	function arrived() returns Place
+		return place
+	end 'arrived'
+
+	function whole() returns bool
+		let n = place as Tally
+		return a == n and b == n and c == n and d == n and e == n and f == n
+	end 'whole'
+
+	function compare(other Self) returns Ordering
+		return key.compare(other.key)
+	end 'compare'
+end 'Wide'
+
+function labelled(place Place) returns String
+	return "a label past the words of a String, {place}"
+end 'labelled'
+
+enum Shape
+	random
+	ascending
+	descending
+	oneMisplaced
+end 'Shape'
+
+enum Sorter
+	stable
+	stableBy
+	unstable
+	unstableBy
+	stableByNoOrder
+	unstableByNoOrder
+	stableByAlwaysLess
+	unstableByAlwaysLess
+	stableByAlwaysEqual
+	unstableByAlwaysEqual
+
+	function orders() returns bool
+		return self == Sorter.stable or self == Sorter.stableBy or self == Sorter.unstable or self == Sorter.unstableBy
+	end 'orders'
+
+	function keepsArrival() returns bool
+		return self == Sorter.stable or self == Sorter.stableBy or self == Sorter.stableByAlwaysEqual
+	end 'keepsArrival'
+end 'Sorter'
+
+function nextSeed(seed Tally) returns Tally
+	return try (seed * 1103515245 + 12345) mod 2147483648 otherwise panic("a 31-bit generator")
+end 'nextSeed'
+
+function keyAt(shape Shape, i Place, n Place, keys KeyCount, draw Tally, misplaced Tally) returns SortKey
+	let rising = (i as Tally) * (keys as Tally) / ((n as Tally) + 1)
+	let key = match shape 'shape'
+		random gives draw mod (keys as Tally)
+		ascending gives rising
+		descending gives try (keys as Tally) - 1 - rising otherwise panic("a rising key is below the count of keys")
+		oneMisplaced gives draw mod (keys as Tally) if (i as Tally) == misplaced else rising
+	end 'shape'
+	return try key as SortKey otherwise panic("a key is below the count of keys")
+end 'keyAt'
+
+// noOrder answers for two places as a number drawn for them does, which no order of the places gives.
+function noOrder(a Place, b Place, seed Tally) returns Ordering
+	let draw = nextSeed(nextSeed((a as Tally) * 1009 + (b as Tally)) xor seed)
+	return ((draw shr 16) mod 3).compare(1)
+end 'noOrder'
+
+function sortWith(sorter Sorter, mutates entries Array with T, seed Tally) uses T where T implements Arriving
+	match sorter 'sorter'
+		stable then entries.sort()
+		stableBy then entries.sortBy(function(a T, b T) gives a.sortKey().compare(b.sortKey()))
+		unstable then entries.sortUnstable()
+		unstableBy then entries.sortUnstableBy(function(a T, b T) gives a.sortKey().compare(b.sortKey()))
+		stableByNoOrder then entries.sortBy(function(a T, b T) gives noOrder(a.arrived(), b: b.arrived(), seed: seed))
+		unstableByNoOrder then entries.sortUnstableBy(function(a T, b T) gives noOrder(a.arrived(), b: b.arrived(), seed: seed))
+		stableByAlwaysLess then entries.sortBy(function(a T, b T) gives Ordering.lessThan)
+		unstableByAlwaysLess then entries.sortUnstableBy(function(a T, b T) gives Ordering.lessThan)
+		stableByAlwaysEqual then entries.sortBy(function(a T, b T) gives Ordering.equalTo)
+		unstableByAlwaysEqual then entries.sortUnstableBy(function(a T, b T) gives Ordering.equalTo)
+	end 'sorter'
+end 'sortWith'
+
+function holds(entries Array with T, n Place, sorter Sorter) uses T returns bool where T implements Arriving
+	if entries.count() != (n as Count) then return false
+	var seen = Flags.filled(n as Count, value: false)
+	var previousKey = 0 as SortKey
+	var previousPlace = 0 as Place
+	for (at, entry) in entries.enumerated() 'walk'
+		if not entry.whole() then return false
+		let key = entry.sortKey()
+		let place = entry.arrived()
+		if sorter.orders() and key < previousKey then return false
+		let tied = key == previousKey or not sorter.orders()
+		if sorter.keepsArrival() and at > 0 and tied and place < previousPlace then return false
+		if (try seen.get(place as ElementIndex) otherwise true) then return false
+		try seen.set(place as ElementIndex, value: true) otherwise return false
+		previousKey = key
+		previousPlace = place
+	end 'walk'
+	return true
+end 'holds'
+
+let Lengths = [0, 1, 2, 4, 8, 9, 32, 33, 65, 130, 200] as Places
+
+type Sorts uses Element where Element implements Arriving
+	typealias Arrival = function(SortKey, Place) returns Element
+	typealias Elements = Array with Element
+
+	static function hold(name String, arrive Arrival)
+		var seed = 11 as Tally
+		var checked = 0 as Tally
+		var wrong = 0 as Tally
+		for n in Lengths 'eachLength'
+			for shape in Shape.allCases 'eachShape'
+				for sorter in Sorter.allCases 'eachSorter'
+					let keys = 1 + (seed shr 16) mod 8
+					var entries = Elements.create(0)
+					seed = nextSeed(seed)
+					let misplaced = (seed shr 16) mod ((n as Tally) + 1)
+					for i in 0 upto n 'fill'
+						seed = nextSeed(seed)
+						entries.push(arrive(keyAt(shape, i: i, n: n, keys: keys, draw: seed shr 16, misplaced: misplaced), i))
+					end 'fill'
+					sortWith(sorter, entries: entries, seed: seed)
+					checked = try checked + 1 otherwise panic("a few thousand sorts")
+					if not holds(entries, n: n, sorter: sorter) then wrong = try wrong + 1 otherwise panic("a few thousand sorts")
+				end 'eachSorter'
+			end 'eachShape'
+		end 'eachLength'
+		print("{name}: {checked} sorts, {wrong} wrong\n")
+	end 'hold'
+end 'Sorts'
+
+typealias NamedSorts = Sorts with Named
+
+typealias ChosenSorts = Sorts with Chosen
+
+typealias WideSorts = Sorts with Wide
+
+// distinct is how many of the places are there once and once only, where each is below Most.
+let Most = 150 as Place
+
+function distinct(places Places) returns Place
+	var seen = Flags.filled(Most as Count, value: false)
+	var once = 0 as Place
+	for place in places 'each'
+		if (try seen.get(place as ElementIndex) otherwise true) then return 0
+		try seen.set(place as ElementIndex, value: true) otherwise return 0
+		once = try once + 1 otherwise panic("as many as the places")
+	end 'each'
+	return once
+end 'distinct'
+
+function keyOf(place Place) returns SortKey
+	return ((place as Tally) * 37 mod 11) as SortKey
+end 'keyOf'
+
+typealias FrozenNames = Array with frozen with Named
+
+function wrongFrozen() returns Tally
+	var wrong = 0 as Tally
+	for sorter in 0 upto 2 'sorters'
+		var names = FrozenNames.create(0)
+		var twice = FrozenNames.create(0)
+		for i in 0 upto Most 'fill'
+			names.push(freeze(Named.arrive(keyOf(i), place: i)))
+		end 'fill'
+		// Two places of the array hold each value.
+		for name in names 'again'
+			twice.push(name.clone())
+			twice.push(name.clone())
+		end 'again'
+		if sorter == 0 then twice.sortBy(function(a frozen with Named, b frozen with Named) gives a.key.compare(b.key))
+		if sorter == 1 then twice.sortUnstableBy(function(a frozen with Named, b frozen with Named) gives a.place.compare(b.place))
+		names.clear()
+		let first = (try twice.get(0) otherwise panic("a name")).clone()
+		try twice.set(1, value: first.clone()) otherwise panic("a second name")
+		for name in twice 'each'
+			if not name.whole() then wrong = try wrong + 1 otherwise panic("a few names")
+		end 'each'
+		if twice.count() != 2 * (Most as Count) then wrong = try wrong + 1 otherwise panic("a few names")
+	end 'sorters'
+	return wrong
+end 'wrongFrozen'
+
+union Gap
+	nothing
+	held(name Named)
+
+	function sortKey() returns SortKey
+		return match self 'gap'
+			nothing gives 5
+			held(name) gives name.key
+		end 'gap'
+	end 'sortKey'
+end 'Gap'
+
+typealias Gaps = Array with Gap
+
+function wrongGaps() returns Tally
+	var wrong = 0 as Tally
+	for sorter in 0 upto 2 'sorters'
+		var gaps = Gaps.create(0)
+		for i in 0 upto Most 'fill'
+			gaps.push(Gap.nothing if i mod 4 == 0 else Gap.held(Named.arrive(keyOf(i), place: i)))
+		end 'fill'
+		if sorter == 0 then gaps.sortBy(function(a Gap, b Gap) gives a.sortKey().compare(b.sortKey()))
+		if sorter == 1 then gaps.sortUnstableBy(function(a Gap, b Gap) gives a.sortKey().compare(b.sortKey()))
+		var places = Places.create(0)
+		var previous = 0 as SortKey
+		for gap in gaps 'each'
+			if gap.sortKey() < previous then wrong = try wrong + 1 otherwise panic("a few gaps")
+			previous = gap.sortKey()
+			match gap 'gap'
+				nothing then break
+				held(name) then places.push(name.place)
+			end 'gap'
+		end 'each'
+		if gaps.count() != (Most as Count) or places.count() != 112 or distinct(places) != 112 then wrong = try wrong + 1 otherwise panic("a few gaps")
+	end 'sorters'
+	return wrong
+end 'wrongGaps'
+
+typealias Rows = Array with Places
+
+function wrongRows() returns Tally
+	var wrong = 0 as Tally
+	for sorter in 0 upto 2 'sorters'
+		var rows = Rows.create(0)
+		for i in 0 upto Most 'fill'
+			rows.push(Places.filled(1 + (keyOf(i) as Count), value: i))
+		end 'fill'
+		if sorter == 0 then rows.sortBy(function(a Places, b Places) gives a.count().compare(b.count()))
+		if sorter == 1 then rows.sortUnstableBy(function(a Places, b Places) gives a.count().compare(b.count()))
+		var places = Places.create(0)
+		var previous = 0 as Count
+		for row in rows 'each'
+			if row.count() < previous then wrong = try wrong + 1 otherwise panic("a few rows")
+			previous = row.count()
+			places.push(try row.get(0) otherwise panic("a row has a place"))
+		end 'each'
+		if distinct(places) != Most then wrong = try wrong + 1 otherwise panic("a few rows")
+	end 'sorters'
+	return wrong
+end 'wrongRows'
+
+function main() returns ExitCode
+	NamedSorts.hold("named", arrive: function(key SortKey, place Place) gives Named.arrive(key, place: place))
+	ChosenSorts.hold("chosen", arrive: function(key SortKey, place Place) gives Chosen.arrive(key, place: place))
+	WideSorts.hold("wide", arrive: function(key SortKey, place Place) gives Wide.arrive(key, place: place))
+	print("frozen: {wrongFrozen()} wrong\n")
+	print("gaps: {wrongGaps()} wrong\n")
+	print("rows: {wrongRows()} wrong\n")
+	return 0
+end 'main'

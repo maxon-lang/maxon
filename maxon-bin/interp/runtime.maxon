@@ -431,10 +431,15 @@ function moveIn(mutates vm Vm, f ir.IrFunction, holder Count, src ir.Reg, what S
 	return c
 end 'moveIn'
 
-// moveOutOfCollection gives an element to the caller and empties its place.
+// moveOutOfCollection gives an element to the caller and empties its place. One taken as a word is a box that a view of the array
+// (__Builtins.boxesAsWords) took: the array still owns it, so it is a leak unless a place of the array is given the word back.
 function moveOutOfCollection(mutates vm Vm, f ir.IrFunction, x ir.Instr, c Count, what String) throws Halt
 	try giveCell(vm, f: f, x: x, c: c, through: 0, what: what)
-	_ = try release(vm, c: c, what: what)
+	if isManaged(f, r: result(x)) 'value'
+		_ = try release(vm, c: c, what: what)
+	end 'value' else 'word'
+		vm.h.clearCell(c)
+	end 'word'
 end 'moveOutOfCollection'
 
 function entryArrayNew(mutates vm Vm, f ir.IrFunction, x ir.Instr)
@@ -927,11 +932,6 @@ enum ShrinkAbove
 	holdNothing
 end 'ShrinkAbove'
 
-// requireUnowned goes on when the element at index owns no value: a shrink that leaves one is a leak that a lowering made.
-function requireUnowned(vm Vm, c Count, index Count)
-	if vm.h.refOf(c) != 0 then panic("interp: a shrink leaves element {index} owning a value")
-end 'requireUnowned'
-
 // shrinkElements makes the length of the array a keep, which is not above its count.
 function shrinkElements(mutates vm Vm, a Count, keep Count, above ShrinkAbove) throws Halt
 	let data = vm.h.oDataAt(a)
@@ -943,7 +943,7 @@ function shrinkElements(mutates vm Vm, a Count, keep Count, above ShrinkAbove) t
 			let element = vm.h.onePlaceAt(data, i: i)
 			match above 'release'
 				dropBoxes then try dropCell(vm, c: element)
-				holdNothing then requireUnowned(vm, c: element, index: i)
+				holdNothing then vm.h.clearCell(element)
 			end 'release'
 			vm.h.givePlaceUp(a, c: element)
 		end 'above'
@@ -1047,9 +1047,8 @@ function appendTarget(mutates vm Vm, f ir.IrFunction, x ir.Instr, what String) r
 	return (a, kind)
 end 'appendTarget'
 
-// entryArrayAppendSpan appends copies of count elements of another array or byte array from start: an element of an array
-// is copied as copyCell copies a place, which for the elements the code calls it for, those whose copy is their bytes, is
-// the word or the record's words as they are. The size of an element, its last argument, is the native runtime's.
+// entryArrayAppendSpan appends copies of count elements of another array or byte array from start, for elements whose copy is their
+// bytes: a word as it is, the pointer of a box too (isPointer), or the words of a record held in place. The size of an element, its last argument, is the native runtime's.
 function entryArrayAppendSpan(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let (a, kind) = try appendTarget(vm, f: f, x: x, what: "an append of a span")
 	let (other, start, count) = try spanArgs(vm, f: f, x: x, index: 1, kind: kind, what: "an append source")
@@ -1063,11 +1062,30 @@ function entryArrayAppendSpan(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws
 	let cells = readCells(vm, a: other, start: start, count: count)
 	for i in 0 upto count 'elements'
 		let dst = elementPlace(vm, a: a)
-		try copyCell(vm, dst: dst, source: try cells.get(i) otherwise panic("cells: index out of range"), through: 0, owns: false, m: untyped)
+		let source = try cells.get(i) otherwise panic("cells: index out of range")
+		if isPointer(vm, c: source) 'pointer'
+			try copyWords(vm, dst: dst, source: source, number: vm.h.cellWords.nAt(source))
+		end 'pointer' else 'element'
+			try copyCell(vm, dst: dst, source: source, through: 0, owns: false, m: untyped)
+		end 'element'
 		pushCell(vm, a: a, c: dst)
 	end 'elements'
 	growCapacity(vm, a: a)
 end 'entryArrayAppendSpan'
+
+// isBuffered is whether the element c of an array is a word that the array does not own, though it may name a box: one of an array of
+// words, or, where no typed place has held the array, a box that another place owns.
+function isBuffered(vm Vm, c Count) returns bool
+	if vm.h.oTypeAt(vm.h.cellHolderAt(c)) != untyped then return isWordElement(vm, c: c)
+	let box = vm.h.refOf(c)
+	return box != 0 and not vm.h.oImmortalAt(box) and not vm.h.heldBy(box, c: c)
+end 'isBuffered'
+
+// isPointer is whether the element c of an array, whose copy is its bytes, may be the pointer of a box, which only an array of words
+// has: a view of an array of boxes, or a buffer that such pointers were copied to.
+function isPointer(vm Vm, c Count) returns bool
+	return isBoxElement(vm, c: c) or isBuffered(vm, c: c)
+end 'isPointer'
 
 // pushCell puts a place of the array after its last.
 function pushCell(mutates vm Vm, a Count, c Count)
@@ -1112,7 +1130,7 @@ end 'entryArrayAppendMoved'
 // moveCell moves what one place holds into another, empty, place: a word as it is, and an object it owns given up by the
 // one and owned by the other.
 function moveCell(mutates vm Vm, dst Count, source Count) throws Halt
-	if vm.h.refOf(source) == 0 or vm.h.cellWords.lentAt(source) 'word'
+	if vm.h.refOf(source) == 0 or vm.h.cellWords.lentAt(source) or isBuffered(vm, c: source) 'word'
 		try copyWords(vm, dst: dst, source: source, number: vm.h.cellWords.nAt(source))
 		return
 	end 'word'
@@ -1211,10 +1229,16 @@ function copyObject(mutates vm Vm, o Count, through ir.Word, m Count) returns Co
 	if kind == kindArray 'array'
 		let cells = readCells(vm, a: o, start: 0, count: vm.h.elementCountAt(data))
 		let out = newArrayRoom(vm, count: cells.count())
-		vm.h.setType(out, m: vm.h.oTypeAt(o))
+		// The copy of an array of words is one of the same words, whether or not they are the pointers of boxes.
+		let words = vm.prog.places.isWordMap(m if m != untyped else vm.h.oTypeAt(o))
+		vm.h.setType(out, m: m if words and m != untyped else vm.h.oTypeAt(o))
 		for source in cells 'elements'
 			let dst = elementPlace(vm, a: out)
-			try copyCell(vm, dst: dst, source: source, through: 0, owns: false, m: untyped)
+			if words 'word'
+				try copyWords(vm, dst: dst, source: source, number: vm.h.cellWords.nAt(source))
+			end 'word' else 'element'
+				try copyCell(vm, dst: dst, source: source, through: 0, owns: false, m: untyped)
+			end 'element'
 			vm.h.changingElementsAt(vm.h.oDataAt(out)).push(dst)
 		end 'elements'
 		return out

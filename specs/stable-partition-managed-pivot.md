@@ -63,7 +63,7 @@ function run(label String, lens LenArray, pivotIndex ElementIndex) returns Strin
 		scratch.push(pad(1))
 	end 'build'
 	var hold = StrArray.create(0)
-	let p = a.stablePartition(0, hi: lens.count(), pivotIndex: pivotIndex, scratch: scratch, pivotHold: hold, cmp: function(x String, y String) gives x.byteLength().compare(y.byteLength()))
+	let p = a.stablePartition(0, hi: lens.count(), pivotIndex: pivotIndex, scratch: scratch, scratchCap: 0, pivotHold: hold, cmp: function(x String, y String) gives x.byteLength().compare(y.byteLength()))
 	var out = "{label} p={p} lens="
 	for j in 0 upto lens.count() 'show'
 		out = "{out} {(try a.get(j) otherwise panic("the partitioned range is in the array")).byteLength()}"
@@ -118,7 +118,7 @@ function main() returns ExitCode
 		scratch.push(tagged(3, tag: f))
 	end 'fillScratch'
 	var hold = StrArray.create(0)
-	let p = a.stablePartition(0, hi: 6, pivotIndex: 0, scratch: scratch, pivotHold: hold, cmp: function(x String, y String) gives x.byteLength().compare(y.byteLength()))
+	let p = a.stablePartition(0, hi: 6, pivotIndex: 0, scratch: scratch, scratchCap: 0, pivotHold: hold, cmp: function(x String, y String) gives x.byteLength().compare(y.byteLength()))
 	var tags = ""
 	var lens = ""
 	for j in 0 upto 6 'show'

@@ -16,6 +16,29 @@ function lowerRawHashStateAddress(mutates l Lowerer, p ast.Project, ms ast.Modul
 	return globalAddress(l, symbol: Rt.rtHashState)
 end 'lowerRawHashStateAddress'
 
+function lowerBoxesAsWords(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	panic("lower: a view of boxes as words is its argument, and is never called")
+end 'lowerBoxesAsWords'
+
+function lowerBoxComparatorAsWords(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
+	panic("lower: a view of a comparator of boxes is its argument, and is never called")
+end 'lowerBoxComparatorAsWords'
+
+// requireBoxes traps where e, an expression that re-brands its operand (ast.rebrandsPlace), is a view of boxes as words and
+// the instance being lowered holds the elements, or the comparator's parameters, any other way. The library asks
+// elementsAreBoxed first, so no run reaches the trap.
+function requireBoxes(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID)
+	if p.moduleAt(l.mi).tree.kindOf(e) != ast.NodeKind.callExpr then return
+	let operand = appliedTypeOf(l, p: p, ms: ms, node: ast.rebrandedOperand(p.moduleAt(l.mi).tree, e: e))
+	var words = 1 as Count
+	if ast.typeKind(ms.types, reads: p.types, t: operand) == ast.TypeKind.funcTy then words = ast.funcParamCount(ms.types, reads: p.types, t: operand)
+	for i in 0 upto words 'each'
+		if elementIsBoxed(ms.types, reads: p.types, b: p.builtins, t: ast.typeArgAt(ms.types, reads: p.types, t: operand, index: i)) then continue 'each'
+		seal(l, t: newTrap())
+		return
+	end 'each'
+end 'requireBoxes'
+
 // lowerHashArrayStorage is the fold of the bytes of an array's storage under the process's seed, maxon's
 // __Builtins.hashArrayStorage(array).
 function lowerHashArrayStorage(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
