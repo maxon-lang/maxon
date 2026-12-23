@@ -1381,6 +1381,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-23 16:28:57 | fab3b45a | A constant that numbers choose is a number, and a part of a constant is known as the constant is | 387750 | 6936 | 8134 | 8279 | 17842340 | 1564.1 | 1636.6 | eric-pc x64-windows | busy machine | 5541 | 91268 | 1.3 | 1.6 | 1.1 | 19478 | — | 196052955867 (index 100.552656, cf5def37) |
 | 2026-12-23 16:39:46 | 3d46598c | int.hash() and float.hash() fold their 64 bits under the process seed, as String.hash() does | 387682 | 7631 | 8363 | 8121 | 17838500 | 1581.8 | 1654.0 | eric-pc x64-windows | C2 +19.7% since 6bdddc27, Cached +40.5% since cf5def37, Peak MB +3.4% since 9fc50c13, Lint +17.0%, Instructions +0.58% | 5532 | 91210 | 3.4 | 3.7 | 2.3 | 19516 | — | 196004348054 (index 100.567299, cf5def37) |
 | 2026-12-23 16:47:03 | fe510607 | The test of a constant that may fail takes a value the check cannot know | 387682 | 8211 | 9167 | 8293 | 17838500 | 1573.3 | 1647.0 | eric-pc x64-windows | C2 +22.3% since 6bdddc27, Peak MB +2.9% since 9fc50c13, Lint +17.1% since 3d46598c, Instructions +0.54% since 3d46598c | 5564 | 91210 | 5.2 | 72.5 | 0.9 | 19542 | — | 195915708712 (index 100.526997, 3d46598c) |
+| 2026-12-23 17:14:52 | f6d02133 | Publish complete files by one rename and sync them on request | 389243 | 6980 | 8245 | 8069 | 17969700 | 1579.2 | 1655.0 | eric-pc x64-windows | C2 +18.4% since 6bdddc27, Cached +40.7% since cf5def37, Peak MB +2.8% since 9fc50c13, Lint +137.0%, Instructions +0.74% since 3d46598c | 5570 | 91936 | 0.9 | 1.8 | 1.8 | 39726 | — | 197237515228 (index 100.724215, per 1000 lines) |
 
 ## Accepted rises
 
@@ -1921,6 +1922,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-23 16:28:57 | fab3b45a | eric-pc x64-windows | 6 | 85852419 | 11334.6 | 13890 | 1207.9 | 2.021 | 2.03 | 1.82 | — | 63219598 | 2.026 |
 | 2026-12-23 16:39:46 | 3d46598c | eric-pc x64-windows | 6 | 85840750 | 11334.2 | 14218 | 1211.0 | 2.021 | 3.21 | 1.90 | — | 63215964 | 2.026 |
 | 2026-12-23 16:47:03 | fe510607 | eric-pc x64-windows | 6 | 85840750 | 11334.2 | 14359 | 1211.0 | 2.021 | 2.58 | 1.88 | — | 63215964 | 2.026 |
+| 2026-12-23 17:14:52 | f6d02133 | eric-pc x64-windows | 6 | 88913412 | 11439.9 | 13484 | 1212.7 | 2.020 | 2.06 | 1.81 | — | 63993954 | 2.025 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
