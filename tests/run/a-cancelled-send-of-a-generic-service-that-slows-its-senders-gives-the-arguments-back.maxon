@@ -37,12 +37,20 @@ type Tag uses T
 	end 'make'
 end 'Tag'
 
+// Begun ends once the pause runs, which asks it to.
+service Begun has stopPolicy Drain
+	static function create() returns Self
+		return Self{}
+	end 'create'
+end 'Begun'
+
 service Keeper uses T has stopPolicy Drain
 	static function create(consumes like Tag with T) returns Self
 		return Self{}
 	end 'create'
 
-	export function pause()
+	export function pause(begun Begun.handle)
+		begun.requestStop()
 		sleep(200)
 	end 'pause'
 
@@ -82,7 +90,12 @@ end 'offer'
 
 function main() returns ExitCode
 	let k = spawn Keeper.create(TokenTag.make())
-	try k.pause() otherwise panic("stopped")
+	let begun = spawn Begun.create()
+	let running = begun.stopped()
+	try k.pause(begun.handle) otherwise panic("stopped")
+	// A pause still queued would be one of the messages that the filler finds, and the queue one short of the line once it runs.
+	await running
+	begun.stop()
 	let filler = async fillUp(k.handle)
 	sleep(20)
 	let sender = async offer(k.handle, id: 1)
