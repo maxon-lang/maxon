@@ -121,7 +121,7 @@ alias reaches a `FullRangeFloat` or `JsonFloat` parameter through `as`; a float 
 | `ReadCapacity` | `int(1 to i64.max)` — the most bytes one `readSome` returns | Stream |
 | `LineCap` | `int(0 to u64.max)`, implementing `BytePos` — the longest line a read takes | Stream |
 | `HttpByteCap` | `int(0 to 1099511627776)` | HttpServer |
-| `Pid` | `int(1 to 2147483647)` — a process id | Subprocess |
+| `Pid` | `int(1 to 4294967295)` — a process id, an unsigned 32-bit number on Windows; Linux and macOS give none past 2147483647 | Subprocess |
 | `ByteLimit` | `int(0 to u64.max)` | Subprocess |
 | `ExitInt` | `int(0 to u32.max)` | TerminationStatus |
 | `WaitDeadlineMs` | `int(1 to u64.max)` — the milliseconds a `WaitDeadline.within` allows, and the finite deadline of every run that collects a child's output | Subprocess |

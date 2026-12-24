@@ -2083,7 +2083,16 @@ for every row, so a row added to the table fails the build wherever its body is 
 runtime entry names it (`entry=`) and has no `lower<Intrinsic>`: `ir.intrinsicCall` calls `ir.rowEntry`, which the generator
 tells from the row how to make the call: the receiver's word first for a method, a
 `spans=` row's arrays as spans, the error word last for a row that throws, and the entry's word in the kind of the call's type,
-or the `FilePath` of the String it gives. A row of a family whose rows differ only in data names the family (`lower=`) and says a word of each of the family's
+or the `FilePath` of the String it gives.
+
+The checker takes the result of a call of a built-in for a value of its declared type and drops the checks that the type proves
+(a bounds test, a divisor's), so **a result that not every word is a value of (a range, a `Bool`, an enum) is proved in the runtime**: its function
+declares the same type, or one inside it, and `maxon check runtime` refuses a `return` it cannot prove. The generator compares the
+two and refuses the row whose result is narrower than its function's, naming both types. A row lowered by a handler or a
+family names the entry whose word it gives (`resultOf=`), or says `resultOf=inline` where the lowering bounds the word by what it does,
+a comparison or a load of the type's width; one that says neither is refused.
+
+A row of a family whose rows differ only in data names the family (`lower=`) and says a word of each of the family's
 parameters (`bytes=8 of=string access=proven`), which the table's `family` and `parameter` rows declare with their Maxon types
 and the expression of each word: `ir.intrinsicCall` passes the expressions to the family's one handler, `lower<Family>`, as
 typed arguments (a word's read, write, append and byte swap, a raw load and store, a wrapping operation, a carry, a vector's
@@ -8285,7 +8294,7 @@ it does any call. The two calling conventions are one by construction: a `callru
 both pass their arguments through the architecture's call (`Selector.callSymbol`, on x64 `callForm` of
 `maxon-bin/backend/isel_x64.maxon`) by the internal convention, a
 `callruntime` all of them as words (`Selector.callWords`), and the callee returns a word in `r8`. So a runtime function
-takes only words (an integer, a `bool`, a `String` as
+takes and gives only words (an integer, a `bool`, an enum as the place of its case, a `String` as
 its box address), takes none `mutates`, is not generic and throws nothing, since a function that throws returns its
 error in `r10` too. `maxon check runtime` holds the runtime to the table: each
 mapped function exists with exactly that signature (`E3004` when it is missing, `E3005` when it differs) and links as

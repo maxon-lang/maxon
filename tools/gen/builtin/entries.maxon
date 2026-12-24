@@ -573,7 +573,7 @@ export union EntriesError implements Error
 			globalFunction(entry) gives "entry {entry} is a global, which no function defines"
 			notSignature(signature) gives "runtime function {output.quoted(signature)} is not 'name(param Type, ...) Result'"
 			mutates(signature, param) gives "runtime function {output.quoted(signature)} takes {param} mutates: the compiler passes an entry values, never places"
-			notWord(signature, ty) gives "runtime function {output.quoted(signature)} names {ty}: a runtime function takes and gives only words, of a type of primTypes"
+			notWord(signature, ty) gives "runtime function {output.quoted(signature)} names {ty}: a runtime function takes and gives only words, of a type of primTypes or an enum of the table"
 			noEntry(signature, entry) gives "runtime function {output.quoted(signature)} names the entry {entry}, which the table does not have"
 			drop(name, entry) gives "the native drop of {name} names {entry}, which is no internal entry"
 			readable(entry) gives "the readable row names {entry}, which is no global entry: a debugger reads only a global's word"
@@ -871,11 +871,17 @@ function parseRuntimeFunction(types Types, entry Entry, signature String) return
 		if p.conv == mutatesConvention then throw EntriesError.mutates(signature.clone(), param: p.name.clone())
 	end 'mutates'
 	for p in params 'words'
-		if not isPrim(types, name: p.ty.name) or p.ty.args.count() > 0 then throw EntriesError.notWord(signature.clone(), ty: p.ty.name.clone())
+		if not isEntryWord(types, ty: p.ty) then throw EntriesError.notWord(signature.clone(), ty: p.ty.name.clone())
 	end 'words'
-	if not isPrim(types, name: result.name) or result.args.count() > 0 then throw EntriesError.notWord(signature.clone(), ty: result.name.clone())
+	if not isEntryWord(types, ty: result) then throw EntriesError.notWord(signature.clone(), ty: result.name.clone())
 	return RtFunc.make(entry, name: open.before.clone(), params: params, result: result)
 end 'parseRuntimeFunction'
+
+// isEntryWord is whether a runtime function takes and gives a value of the type as one word: a prim's, or an enum's, the
+// place of its case.
+function isEntryWord(types Types, ty TypeExpr) returns bool
+	return ty.args.count() == 0 and (isPrim(types, name: ty.name) or isEnumRow(types, key: ty.name))
+end 'isEntryWord'
 
 // checkNativeDrops holds each native drop of the types to an internal entry of the runtime, which only the drop routine
 // calls.

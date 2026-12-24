@@ -1,0 +1,123 @@
+// The check of what a built-in gives against what the runtime's function gives for it. The checker takes the result of a call of
+// a built-in for a value of its declared type and drops the checks that the type proves, so a type that some word is no value
+// of is one that the runtime's function declares too, and the check of runtime/ then proves it.
+
+let countCastOpen = "I128.fromCount("
+
+let countCastClose = " as Count)"
+
+let negatedSuffix = ".neg()"
+
+// aliasBound is the end of a range that a ranged row writes, none for one that is no one number: a system's or a float's.
+function aliasBound(text String) returns Option with source.Bound
+	if text == "I128.zero()" then return Option.some(source.Bound.exact(false, magnitude: 0))
+	if text == "I128.one()" then return Option.some(source.Bound.exact(false, magnitude: 1))
+	if text == "I128.i64Min()" then return Option.some(source.Bound.exact(true, magnitude: ascii.signBit))
+	if text == "I128.i64Max()" then return Option.some(source.Bound.exact(false, magnitude: ascii.maxSigned))
+	if text == "I128.u64Max()" then return Option.some(source.Bound.exact(false, magnitude: ascii.maxWord))
+	let inner = Cut.of(try text.cutPrefix(countCastOpen) otherwise return Option.none, separator: countCastClose)
+	let magnitude = try tsv.unsigned(inner.before, line: 0) otherwise return Option.none
+	return Option.some(source.Bound.exact(inner.after.holds(negatedSuffix), magnitude: magnitude))
+end 'aliasBound'
+
+// WordValues are the words that are values of a type: every one, those that read as the numbers from one bound to another, or
+// only those the type itself knows, a Bool's, an enum's or those of a range whose bounds aliasBound does not give.
+union WordValues
+	all
+	run(least source.Bound, most source.Bound)
+	own
+end 'WordValues'
+
+// wordValues are the words that are values of the type name. A float's NaN is no value of a range of floats either, which no
+// check of memory relies on.
+function wordValues(t Types, name String) returns WordValues
+	if name == boolName or isEnumRow(t, key: name) then return WordValues.own
+	for r in t.ranged 'ranged'
+		if r.name != name then continue 'ranged'
+		return match r.range 'range'
+			bits(width) gives bitPatterns(width)
+			bounds(lo, hi, float) gives WordValues.all if float else numbersBetween(lo, hi: hi)
+		end 'range'
+	end 'ranged'
+	return WordValues.all
+end 'wordValues'
+
+// bitPatterns are the words of a bit pattern of a width.
+function bitPatterns(width Count) returns WordValues
+	if width >= wordBits then return WordValues.all
+	let most = (ascii.maxWord shr (wordBits - width)) as Count
+	return WordValues.run(source.Bound.exact(false, magnitude: 0), most: source.Bound.exact(false, magnitude: most))
+end 'bitPatterns'
+
+// wordBits is the width of a word, every pattern of which a bit pattern as wide holds.
+let wordBits = 64 as Count
+
+// numbersBetween are the words of a range by the bounds its row writes.
+function numbersBetween(lo String, hi String) returns WordValues
+	let least = aliasBound(lo)
+	let most = aliasBound(hi)
+	if not least.isSome() or not most.isSome() then return WordValues.own
+	let from = least.unwrap()
+	let to = most.unwrap()
+	let unsignedWord = from.isExactly(false, value: 0) and to.isExactly(false, value: ascii.maxWord)
+	let signedWord = from.isExactly(true, value: ascii.signBit) and to.isExactly(false, value: ascii.maxSigned)
+	if unsignedWord or signedWord then return WordValues.all
+	return WordValues.run(from, most: to)
+end 'numbersBetween'
+
+// isNarrow is whether some word is no value of the type name.
+function isNarrow(t Types, name String) returns bool
+	return match wordValues(t, name: name) 'values'
+		all gives false
+		run or
+		own gives true
+	end 'values'
+end 'isNarrow'
+
+// holdsAll is whether every value of the type inner is a value of the type outer.
+function holdsAll(t Types, outer String, inner String) returns bool
+	if outer == inner then return true
+	return match wordValues(t, name: outer) 'outer'
+		all gives true
+		own gives false
+		run(least, most) gives match wordValues(t, name: inner) 'inner'
+			run(from, to) gives least.atMost(from) and to.atMost(most)
+			all or
+			own gives false
+		end 'inner'
+	end 'outer'
+end 'holdsAll'
+
+// checkResults refuses each row whose result some word is no value of, unless the runtime's function of its entry= or resultOf=
+// declares a result whose every value is one, or resultOf=inline says that the lowering computes it. A row of any other result
+// says no resultOf=.
+function checkResults(t Types, built Built) throws FnError
+	var refused = StringArray.create(0)
+	for f in built.fns 'fns'
+		let problem = resultProblem(t, built: built, f: f)
+		if problem.isSome() then refused.push(problem.unwrap())
+	end 'fns'
+	if refused.count() > 0 then throw FnError.results(refused)
+end 'checkResults'
+
+// resultProblem is what is wrong with the result of a row, none where nothing is.
+function resultProblem(t Types, built Built, f Fn) returns Option with String
+	let key = f.row.key()
+	let result = f.result.name.clone()
+	let narrow = isNarrow(t, name: result)
+	if f.row.resultOf.isSome() 'resultOf'
+		if not narrow then return Option.some("{key}: ResultOf says what bounds the result, and every word is a {result}")
+		if f.row.entry.isSome() then return Option.some("{key}: ResultOf names what the handler of the row gives, and Entry the entry that is the row's whole lowering; a row has one")
+		if f.row.resultOf.holds(resultOfInline) then return Option.none
+	end 'resultOf'
+	if not narrow then return Option.none
+	let named = f.row.entry.clone() if f.row.entry.isSome() else f.row.resultOf.clone()
+	if not named.isSome() then return Option.some("{key} gives {result}, which not every word is, and its handler's lowering says nothing of it: write resultOf= with the entry whose word it gives, or resultOf=inline where the lowering bounds the word itself")
+	let entry = named.unwrap()
+	for r in built.rtFuncs 'functions'
+		if r.entry.name != entry then continue 'functions'
+		if holdsAll(t, outer: result, inner: r.result.name) then return Option.none
+		return Option.some("{key} gives {result}, narrower than the {r.result.name} that {r.name}, the runtime's function of its entry {entry}, declares: nothing holds the function to {result}, whose range the checker trusts; declare {result} as its result in {entriesPath} and in runtime/")
+	end 'functions'
+	return Option.some("{key} gives {result}, which not every word is, and no function of the runtime defines the entry {entry} that gives it")
+end 'resultProblem'
