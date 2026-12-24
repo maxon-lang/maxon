@@ -1481,6 +1481,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-24 09:45:15 | f16e2aa9 | A Pid is the range that a process id has, and a process without a parent has none | 422092 | 8217 | 8353 | 8218 | 19795428 | 1621.6 | 1711.9 | eric-pc x64-windows | C2 +12.1% since 3148dadd, Cached +33.7% since cf5def37, Lint +10.2% since f6d02133 | 5689 | 95352 | 0.6 | 0.5 | 0.1 | 19877 | — | 200214083540 (index 94.543056, per 1000 lines) |
 | 2026-12-24 09:47:48 | 981560d6 | On Linux a process that only its tracer has yet to collect has ended for every question asked of it | 422645 | 8276 | 8246 | 8167 | 19844516 | 1622.7 | 1712.1 | eric-pc x64-windows | C2 +11.3% since 3148dadd, Cached +33.4% since cf5def37, Lint +11.0% since f6d02133 | 5684 | 95446 | 1.3 | 0.7 | 1.0 | 20030 | — | 200512028668 (index 94.687056, f16e2aa9) |
 | 2026-12-24 09:50:47 | a8badea3 | An unknown clause word is refused before the place it stands on, and two fixes are pinned as they are written | 422645 | 8256 | 8260 | 8233 | 19844516 | 1621.8 | 1713.8 | eric-pc x64-windows | C2 +12.2% since 3148dadd, Cached +34.1% since cf5def37, Lint +9.9% since f6d02133 | 5713 | 95446 | 1.1 | 2.7 | 0.1 | 19841 | — | 200557050976 (index 94.694722, 981560d6) |
+| 2026-12-24 09:53:16 | c84c28f5 | A clause of another declaration on a function that is no message is misplaced again, not unknown | 422650 | 8291 | 8251 | 8199 | 19844708 | 1639.4 | 1731.3 | eric-pc x64-windows | C2 +11.7% since 3148dadd, Cached +33.4% since cf5def37, Lint +9.7% since f6d02133 | 5685 | 95446 | 1.9 | 1.3 | 1.3 | 19804 | — | 200626082628 (index 94.688582, a8badea3) |
 
 ## Accepted rises
 
@@ -2121,6 +2122,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-24 09:45:15 | f16e2aa9 | eric-pc x64-windows | 6 | 78385331 | 11106.5 | 13218 | 1094.4 | 1.999 | 2.08 | 1.79 | — | 54628201 | 2.000 |
 | 2026-12-24 09:47:48 | 981560d6 | eric-pc x64-windows | 6 | 78452998 | 11108.7 | 13343 | 1097.3 | 1.999 | 2.08 | 1.81 | — | 54664515 | 2.000 |
 | 2026-12-24 09:50:47 | a8badea3 | eric-pc x64-windows | 6 | 78452998 | 11108.7 | 13281 | 1097.2 | 1.999 | 2.12 | 1.80 | — | 54664515 | 2.000 |
+| 2026-12-24 09:53:16 | c84c28f5 | eric-pc x64-windows | 6 | 78452998 | 11108.7 | 13656 | 1091.7 | 1.999 | 2.50 | 1.90 | — | 54664515 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
