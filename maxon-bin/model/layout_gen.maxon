@@ -75,7 +75,7 @@ let ifaceBoxBytes = 24 as Count
 // contextSchedulerOffset is where a thread's context holds the address of the scheduler's record, 0 on the main thread until the first behaviour or green thread is made.
 let contextSchedulerOffset = 0 as Count
 
-// contextAllNextOffset is where a thread's context holds the next of every thread that runs green threads (Go's allm), a list that only grows.
+// contextAllNextOffset is where a thread's context holds the next of every thread that runs green threads (Go's allm), a list that only grows: the context of a thread that ended stays on it (contextEndOffset).
 let contextAllNextOffset = 8 as Count
 
 // contextStackRootOffset is where a thread's context holds the bound every frame record of the thread's own stack lies wholly below, above which a walk of its frames reads nothing (contextStackGuardOffset is the one below): on Windows and for a macOS worker the frame record of the thread's start, whose return is into the system and which the walk does not keep, on Linux and for the macOS main thread the top of the stack the entry moved the main thread to, and for a Linux worker the top word of its stack, which holds its context. The entry writes the main thread's, and a worker's start, or on Linux the runtime's startThread, the worker's, and 0 is a stack whose bound nothing wrote.
@@ -120,14 +120,23 @@ let contextLocksOffset = 216 as Count
 // contextSignalledOffset is where a thread's context holds a word that is not 0 once a signal's handler has run on the thread's signal stack, where the system saved the registers of the code it stopped, since rt.stackWipe last zeroed that stack. Linux and macOS alone write it.
 let contextSignalledOffset = 224 as Count
 
+// faultStackGuarantee is the stack Windows keeps past the guard page for the fault handler (SetThreadStackGuarantee), since a stack overflow runs the handler on the stack it has spent; and the size of a thread's signal stack above its guard page on Linux and macOS.
+let faultStackGuarantee = 32768 as Count
+
 // contextSignalStackOffset is where a thread's context holds the lowest address of the thread's signal stack above its guard page, which the entry and a worker's start write on Linux and macOS.
 let contextSignalStackOffset = 232 as Count
 
 // contextDyingOffset is where a thread's context holds how many faults the fatal door of the fault handler has counted on the thread, Go's m.dying: the first goes through the door, and a later one is inside it and ends the process at once.
 let contextDyingOffset = 240 as Count
 
+// contextEndOffset is where a thread's context holds whether the thread ends (Go's m.freeWait): threadEndNone, or threadEndRetires once the green thread pinned to it has finished, or threadEndGone once the thread is off its stack and no code of it reads the context again, after which the next thread made takes the context.
+let contextEndOffset = 256 as Count
+
+// threadEndGone is the word at contextEndOffset of a thread that has ended, stored by release: on Linux by the thread's start after its last use of its stack, on Windows and macOS, whose stacks are the system's, by workerMain.
+let threadEndGone = 2 as Count
+
 // contextBytes is the size of a thread's context.
-let contextBytes = 256 as Count
+let contextBytes = 264 as Count
 
 // interruptPendingOffset is where the hub holds the word of signal 0, the first of interruptSignalLimit, each the one of its number.
 let interruptPendingOffset = 0 as Count
@@ -1282,6 +1291,8 @@ function schedWordName(word Count) returns Option with String
 		107 gives Option.some("schedNewThreadsLockOffset")
 		108 gives Option.some("schedNewThreadsOffset")
 		109 gives Option.some("schedNewThreadsWaitingOffset")
+		111 gives Option.some("schedEndedThreadsOffset")
+		112 gives Option.some("schedEndedOffset")
 		110 gives Option.some("schedNewThreadsNoteOffset")
 		56 gives Option.some("schedStackGuardBytesOffset")
 		57 gives Option.some("schedStealOrderOffset")
@@ -1470,6 +1481,7 @@ function contextWordName(word Count) returns Option with String
 		29 gives Option.some("contextSignalStackOffset or contextSavedFlagsOffset")
 		30 gives Option.some("contextDyingOffset")
 		31 gives Option.some("contextScavengingOffset")
+		32 gives Option.some("contextEndOffset")
 		default gives Option.none
 	end 'word'
 end 'contextWordName'

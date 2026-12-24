@@ -1,0 +1,52 @@
+// The threads that ended with the green threads pinned to them count as no thread that runs: with several gone, main's own among them at
+// one processor, a scheduler that has nothing left to run answers Scheduler.quiesce(), and then finds the deadlock and ends the program
+// with Go's fatal error, where a count that held them would wait for good.
+// expect-scheduler: used
+// expect-exit: 2
+// expect-stderr: fatal error: all green threads are asleep - deadlock!
+// expect-deadlock: main awaits waitForTheService
+// expect-deadlock: waitForTheService awaits the stop of Idle
+//> 8 finished pinned
+//> quiesced with 1 left
+
+typealias Tally = int(0 to 1000)
+
+service Idle has stopPolicy Drain
+	var n as Tally
+
+	static function create() returns Self
+		return Self{n: 0}
+	end 'create'
+
+	export function touch(mutates self)
+		self.n = 1
+	end 'touch'
+end 'Idle'
+
+function waitForTheService() returns Count
+	let idle = spawn Idle.create()
+	try idle.touch() otherwise panic("an open mailbox with room takes the send")
+	await idle.stopped()
+	idle.stop()
+	return 0
+end 'waitForTheService'
+
+function finishPinned() returns bool
+	return Scheduler.pinToMachine()
+end 'finishPinned'
+
+function main() returns ExitCode
+	var finished = 0 as Tally
+	for _ in 0 upto 8 'pinned'
+		let pinned = async finishPinned()
+		if await pinned then finished = try finished + 1 otherwise panic("more than were started")
+	end 'pinned'
+	print("{finished} finished pinned\n")
+	let waiting = async waitForTheService()
+	print("quiesced with {Scheduler.quiesce()} left\n")
+	let index = await waiting
+	print("unreached {index}\n")
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

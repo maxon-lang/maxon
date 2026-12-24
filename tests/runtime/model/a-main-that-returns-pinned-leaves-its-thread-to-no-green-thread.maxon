@@ -1,0 +1,48 @@
+// Main's own thread runs no green thread once main has returned pinned to it, and yet runs the drain to its end: it waits parked, as Go's
+// mexit wedges m0, until the drain's end is decided. The green threads that main started and that outlast it read the nice value of their
+// threads once main has returned, which main raised on its own.
+// with: runtime/drains
+// with: runtime/keepers
+// with: runtime/nice
+// with: runtime/watches
+//> 6 of 6 green threads that outlast main read the nice value the program started with
+// model-harness: processors 1 2, steps 175870
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+
+let testReaders = 6 as Count
+
+// The words the readers share: main's nice value as the program started, how many of them read it, and how many have read.
+let testStartOffset = 0 as Count
+
+let testSameOffset = 8 as Count
+
+let testReadOffset = 16 as Count
+
+let testRecordBytes = 24 as Count
+
+function main() returns ExitCode
+	let start = osPriority()
+	_ = schedPin()
+	_ = raiseThreadNice(start)
+	let shared = alloc(testRecordBytes)
+	__Raw.storeWord(shared, offset: testStartOffset, value: start)
+	__Raw.storeWord(shared, offset: testSameOffset, value: 0)
+	__Raw.storeWord(shared, offset: testReadOffset, value: 0)
+	for _ in 0 upto testReaders 'readers'
+		let reader = greenSpawn(__Raw.codeAddress("testReader"))
+		greenSetArgument(reader, index: 0, value: shared)
+		greenReady(reader)
+	end 'readers'
+	return 0
+end 'main'
+
+function testReader(g Count) returns Count
+	let shared = greenArgument(g, index: 0)
+	yieldPastMain()
+	if osPriority() == __Raw.loadWord(shared, offset: testStartOffset) then _ = __Raw.atomicAdd(shared, offset: testSameOffset, value: 1)
+	if __Raw.atomicAdd(shared, offset: testReadOffset, value: 1) != testReaders - 1 then return 0
+	let same = __Raw.loadAcquire(shared, offset: testSameOffset)
+	free(shared)
+	print("{same} of {testReaders} green threads that outlast main read the nice value the program started with\n")
+	return 0
+end 'testReader'

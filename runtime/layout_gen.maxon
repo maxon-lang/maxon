@@ -333,7 +333,7 @@ let reportQueueBytes = 16 as Count
 // contextSchedulerOffset is where a thread's context holds the address of the scheduler's record, 0 on the main thread until the first behaviour or green thread is made.
 let contextSchedulerOffset = 0 as Count
 
-// contextAllNextOffset is where a thread's context holds the next of every thread that runs green threads (Go's allm), a list that only grows.
+// contextAllNextOffset is where a thread's context holds the next of every thread that runs green threads (Go's allm), a list that only grows: the context of a thread that ended stays on it (contextEndOffset).
 let contextAllNextOffset = 8 as Count
 
 // contextStackRootOffset is where a thread's context holds the bound every frame record of the thread's own stack lies wholly below, above which a walk of its frames reads nothing (contextStackGuardOffset is the one below): on Windows and for a macOS worker the frame record of the thread's start, whose return is into the system and which the walk does not keep, on Linux and for the macOS main thread the top of the stack the entry moved the main thread to, and for a Linux worker the top word of its stack, which holds its context. The entry writes the main thread's, and a worker's start, or on Linux the runtime's startThread, the worker's, and 0 is a stack whose bound nothing wrote.
@@ -390,7 +390,7 @@ let contextSignalCodeOffset = 136 as Count
 // contextNextProcOffset is where a thread's context holds the processor that the thread that woke it hands it (Go's m.nextp), 0 for none.
 let contextNextProcOffset = 144 as Count
 
-// contextStoppedOffset is where a thread's context holds 1 from its join of the idle threads (putIdleThread), or a pinned thread's stop (stopPinned), until it wakes from its park (waitStopped): the idle flag, which the park itself does not read.
+// contextStoppedOffset is where a thread's context holds 1 from its join of the idle threads (putIdleThread), or a pinned thread's stop (stopPinned), or main's once a green thread has finished pinned to it (retireMain), until it wakes from its park (waitStopped): the idle flag, which the park itself does not read.
 let contextStoppedOffset = 152 as Count
 
 // contextIdleNextOffset is where a thread's context holds the next of the threads that wait with no processor, a list the scheduler's lock guards.
@@ -420,6 +420,12 @@ let contextLocksOffset = 216 as Count
 // contextSuspenderOffset is where a thread's context on Windows holds the context of the thread suspending it for preemption, or 0. Linux and macOS use this word for contextSignalledOffset.
 let contextSuspenderOffset = 224 as Count
 
+// faultStackGuarantee is the stack Windows keeps past the guard page for the fault handler (SetThreadStackGuarantee), since a stack overflow runs the handler on the stack it has spent; and the size of a thread's signal stack above its guard page on Linux and macOS.
+let faultStackGuarantee = 32768 as Count
+
+// contextSignalStackOffset is where a thread's context holds the lowest address of the thread's signal stack above its guard page, which the entry and a worker's start write on Linux and macOS.
+let contextSignalStackOffset = 232 as Count
+
 // contextSavedFlagsOffset is where a thread's context on Windows holds the address of the flags a preemption may restore, or 0. Linux and macOS use this word for contextSignalStackOffset.
 let contextSavedFlagsOffset = 232 as Count
 
@@ -429,8 +435,20 @@ let contextDyingOffset = 240 as Count
 // contextScavengingOffset is where a thread's context holds 1 while the thread runs an explicit scavenge (heapScavenge), whose own takes and frees of pages decide no release, as Go's scavengeAll marks its M for the duration.
 let contextScavengingOffset = 248 as Count
 
+// contextEndOffset is where a thread's context holds whether the thread ends (Go's m.freeWait): threadEndNone, or threadEndRetires once the green thread pinned to it has finished, or threadEndGone once the thread is off its stack and no code of it reads the context again, after which the next thread made takes the context.
+let contextEndOffset = 256 as Count
+
+// threadEndNone is the word at contextEndOffset of a thread that goes on.
+let threadEndNone = 0 as Count
+
+// threadEndRetires is the word at contextEndOffset of a thread that runs no green thread any more and is about to end; main's waits for the drain's end so.
+let threadEndRetires = 1 as Count
+
+// threadEndGone is the word at contextEndOffset of a thread that has ended, stored by release: on Linux by the thread's start after its last use of its stack, on Windows and macOS, whose stacks are the system's, by workerMain.
+let threadEndGone = 2 as Count
+
 // contextBytes is the size of a thread's context.
-let contextBytes = 256 as Count
+let contextBytes = 264 as Count
 
 // slotHandleOffset is where a slot holds its handle, the word the fault stub loads as the handle of standard error.
 let slotHandleOffset = 0 as Count
@@ -1092,7 +1110,7 @@ let schedAllGreensOffset = 808 as Count
 // schedNextGreenIdOffset is where the scheduler's record holds the first id of the batch that a processor takes next (greenIdBatch), the one after noGreenId from makeScheduler on, stepped atomically.
 let schedNextGreenIdOffset = 832 as Count
 
-// schedMostThreadsOffset is where the scheduler's record holds how many threads may run green threads before the program ends (Go's sched.maxmcount), which makeScheduler writes and a test of the runtime may write.
+// schedMostThreadsOffset is where the scheduler's record holds how many threads may run green threads at once before the program ends (Go's sched.maxmcount), which makeScheduler writes and a test of the runtime may write.
 let schedMostThreadsOffset = 840 as Count
 
 // schedTemplateOffset is where the scheduler's record holds 1 once the process has a template thread (Go's newmHandoff.haveTemplateThread), set by a compare-exchange at the first pin.
@@ -1106,6 +1124,12 @@ let schedNewThreadsOffset = 864 as Count
 
 // schedNewThreadsWaitingOffset is where the scheduler's record holds 1 while the template thread waits for a thread to start (Go's newmHandoff.waiting), under schedNewThreadsLockOffset.
 let schedNewThreadsWaitingOffset = 872 as Count
+
+// schedEndedThreadsOffset is where the scheduler's record holds how many of the threads it has started have ended (Go's sched.nmfreed), stepped under the scheduler's lock.
+let schedEndedThreadsOffset = 888 as Count
+
+// schedEndedOffset is where the scheduler's record holds the contexts of ended threads that no new thread has taken (Go's sched.freem), linked through contextIdleNextOffset, 0 for none, under the scheduler's lock.
+let schedEndedOffset = 896 as Count
 
 // schedNewThreadsNoteOffset is where the scheduler's record holds the note that the template thread sleeps on (Go's newmHandoff.wake).
 let schedNewThreadsNoteOffset = 880 as Count
@@ -5250,7 +5274,7 @@ let testHoldDisarm = 144115188075864064 as Count
 // testDisarmLooked is a bit of schedTestHoldsOffset: set by the processor that has looked whether a record of an ended service's arms goes on once main has returned; the end held by testHoldDisarm waits for it.
 let testDisarmLooked = 144115188075872256 as Count
 
-// testHoldLateClaim is a bit of schedTestHoldsOffset: has one thread, the claimant, claim the event queue between the decider's look at the claim and the decision of the drain's end, with testLateAfterEnd after the decision. The test names the claimant (schedLateClaimantOffset): the thread that main's green thread is pinned to, which runs on once main returns and goes on to the claim. Once main has returned no other thread claims it (lateMayClaim), so none breaks the claimant's wait. The claimant is held before its claim, its mark testEndHeld, until a decider that saw no claim clears that mark, or with testLateAfterEnd until the decision. The decider forgets every claim before its look (lateClaimsForgotten) and waits for the next to have looked at what is pending, testLateClaimed, which a claim made before main returned marks too, so that it never waits for a claim that will not come; and the claimant waits there until the end is decided, the decider's mark testLateDecided (lateClaimHold).
+// testHoldLateClaim is a bit of schedTestHoldsOffset: has one thread, the claimant, claim the event queue between the decider's look at the claim and the decision of the drain's end, with testLateAfterEnd after the decision. The test names the claimant (schedLateClaimantOffset): the thread that main's green thread is pinned to until main lifts the pin and returns, which then runs on and goes on to the claim. Once main has returned no other thread claims it (lateMayClaim), so none breaks the claimant's wait. The claimant is held before its claim, its mark testEndHeld, until a decider that saw no claim clears that mark, or with testLateAfterEnd until the decision. The decider forgets every claim before its look (lateClaimsForgotten) and waits for the next to have looked at what is pending, testLateClaimed, which a claim made before main returned marks too, so that it never waits for a claim that will not come; and the claimant waits there until the end is decided, the decider's mark testLateDecided (lateClaimHold).
 let testHoldLateClaim = 144115188075888640 as Count
 
 // testLateClaimed is a bit of schedTestHoldsOffset: set by a claim of the event queue that has looked at what is pending, under testHoldLateClaim; the decider waits for it.

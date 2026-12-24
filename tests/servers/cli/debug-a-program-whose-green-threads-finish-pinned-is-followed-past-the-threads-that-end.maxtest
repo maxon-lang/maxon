@@ -1,0 +1,43 @@
+let PinnedEndsCaseDirName = "cli-debug-a-program-whose-green-threads-finish-pinned"
+
+let PinnedEndsBatchFlag = "--batch"
+
+let PinnedEndsProcessorsFlag = "--env=MAXON_MAX_PROCS=4"
+
+let PinnedEndsStopTimeoutFlag = "--stop-timeout=30"
+
+let PinnedEndsRunCommands = "--commands=break landed;run;threads;finish;continue;threads;continue"
+
+// The step begins in a green thread that has pinned nothing yet and is its thread's last.
+let PinnedEndsStepCommands = "--commands=break finishPinned;run;clear finishPinned;next"
+
+let PinnedEndsTail = "\{\"event\":\"output\",\"text\":\"200 finished pinned\"\}\n\{\"event\":\"exit\",\"code\":0\}\n\{\"event\":\"ready\",\"state\":\"ended\"\}\n"
+
+// PinnedEndsMostThreads is far below the rounds that the program has made by its first stop, each of which ends a thread.
+let PinnedEndsMostThreads = 24 as Count
+
+let PinnedEndsSource = "typealias Rounds = int(0 to 1000)\n\nfunction finishPinned() returns bool\n\treturn Scheduler.pinToMachine()\nend 'finishPinned'\n\nfunction landed(finished Rounds) returns Rounds\n\tprint(\"landed\\n\")\n\treturn finished\nend 'landed'\n\nfunction rounds(count Rounds) returns Rounds\n\tvar finished = 0 as Rounds\n\tfor _ in 0 upto count 'each'\n\t\tlet pinned = async finishPinned()\n\t\tif await pinned then finished = try finished + 1 otherwise panic(\"more than were started\")\n\tend 'each'\n\treturn landed(finished)\nend 'rounds'\n\nfunction main() returns ExitCode\n\tprint(\"\{rounds(200)\} finished pinned\\n\")\n\tprint(\"\{rounds(200)\} finished pinned\\n\")\n\treturn 0\nend 'main'\n"
+
+// A thread that ends with the green thread pinned to it leaves the session's lists, the threads made after it stop as any do, and a
+// step that its end cuts short lets the program run on.
+test 'a session follows a program whose green threads finish pinned past every thread that ends with one'
+	if not (try harness.sessionsRun()) then return
+	let executable = harness.debuggeeIn(PinnedEndsCaseDirName, source: PinnedEndsSource)
+	let caseDir = harness.testScratchDir().join(PinnedEndsCaseDirName)
+	let ran = harness.spawnCompiler([harness.DebugCommandName, PinnedEndsBatchFlag, PinnedEndsRunCommands, PinnedEndsProcessorsFlag, PinnedEndsStopTimeoutFlag, "{executable.path}"], staged: caseDir)
+	let stepped = harness.spawnCompiler([harness.DebugCommandName, PinnedEndsBatchFlag, PinnedEndsStepCommands, PinnedEndsProcessorsFlag, PinnedEndsStopTimeoutFlag, "{executable.path}"], staged: caseDir)
+	harness.discardStagedDir(caseDir)
+	let listings = eventLines(ran.stdout, start: ThreadsEventStart)
+	try Expect.equal(listings.count(), expected: 2, message: "the session lists its threads at each stop in landed: {ran.stdout}{ran.stderr}")
+	for listing in listings 'listings'
+		let rows = osRows(listing)
+		try Expect.isTrue(rows.count() <= PinnedEndsMostThreads, message: "the threads that ended are listed no more: {listing}")
+		var stopped = 0 as Count
+		for row in rows 'rows'
+			if row.stopped then stopped = stopped + 1
+		end 'rows'
+		try Expect.equal(stopped, expected: 1, message: "one thread is the stopped one: {listing}")
+	end 'listings'
+	try Expect.isTrue(ran.stdout.endsWith(PinnedEndsTail), message: "the program runs to its end: {ran.stdout}{ran.stderr}")
+	try Expect.isTrue(stepped.stdout.endsWith(PinnedEndsTail), message: "a step in a green thread whose thread ends lets the program run to its end: {stepped.stdout}{stepped.stderr}")
+end 'a session follows a program whose green threads finish pinned past every thread that ends with one'

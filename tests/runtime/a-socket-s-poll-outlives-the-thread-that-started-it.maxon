@@ -1,0 +1,48 @@
+// A socket's poll goes on past the end of the thread that started it: Windows cancels what a thread has under way as it exits, but for
+// a handle bound to a completion port. A green thread pinned to its thread starts the poll of a socket and finishes, and once its thread
+// has exited another waits on that poll and is readied by it. Main keeps to its own thread, which never exits.
+// with: runtime/calls
+// with: runtime/drains
+// with: runtime/members
+// with: runtime/polls
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos, wasm32-wasi
+//> the thread that started the poll exited
+//> the poll is pending: true
+//> the green thread that waited was readied
+
+function main() returns ExitCode
+	_ = schedPin()
+	let scheduler = schedulerOfThread()
+	let record = claimedPair(scheduler)
+	giveClaimBack(scheduler)
+	let entry = pairEntry(record)
+	let thread = newWord()
+	_ = greenAwait(startParty(__Raw.codeAddress("testPoller"), argument: entry, second: thread))
+	let handle = __Raw.loadWord(thread, offset: 0)
+	enterBlocking()
+	let waited = dword(__Raw.callImport2("WaitForSingleObject", arg1: handle, arg2: waitForever))
+	exitBlocking()
+	if waited != waitObjectSignalled then panic("the thread could not be waited for")
+	print("the thread that started the poll exited\n")
+	closeHandle(handle)
+	free(thread)
+	print("the poll is pending: {(__Raw.loadAcquire(entry, offset: pollStateOffset) and pollPending) != 0}\n")
+	let waiter = startParty(__Raw.codeAddress("testWaiter"), argument: entry)
+	awaitPlaced(scheduler, watching: 0)
+	pairPeerEnd(record)
+	if greenAwait(waiter) == eventReady then print("the green thread that waited was readied\n")
+	pairClose(record)
+	return 0
+end 'main'
+
+// testPoller starts the poll for a wait to read and leaves main a handle of the thread that it ends.
+function testPoller(g Count) returns Count
+	_ = schedPin()
+	if not pollWant(greenArgument(g, index: 0), mode: eventRead) then panic("the poll was refused")
+	__Raw.storeWord(greenArgument(g, index: 1), offset: 0, value: ownThreadHandle())
+	return 0
+end 'testPoller'
+
+function testWaiter(g Count) returns Count
+	return eventWait(greenArgument(g, index: 0), mode: eventRead, deadline: eventNoDeadline)
+end 'testWaiter'

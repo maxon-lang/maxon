@@ -961,7 +961,7 @@ timer, the length of the global run queue, the count of spinning threads, main's
 returned), a line for each made processor (its status by name, its schedule tick, the thread that holds it, its run queue's
 length, its run next, its live count and its earliest timer), a line for each thread that runs green threads (its number and
 address, the processor it holds, the green thread it runs and that one's status, whether it is idle, spinning or in a blocking
-call, and the green thread pinned to it), and a line for each event entry in use (its address, its kind, the state of its read
+call, the green thread pinned to it, and `ended` once one has finished pinned to it; a thread that is gone has none), and a line for each event entry in use (its address, its kind, the state of its read
 and of its write by name, whether it is closing and how many wait on it, and of an entry that waits for a process to end, a
 child's or an open process's, what a look that waits for nothing finds of the process: `running`, `ended <N> ns ago` (Windows,
 from the process's exit time), `ended, its age unknown on this system` (Linux and macOS, where the dump runs in a signal's handler

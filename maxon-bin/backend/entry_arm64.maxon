@@ -251,7 +251,8 @@ end 'emitArm64MapRest'
 // convention with the top of the stack it mapped for the thread, where it has stored the thread's context. The routine
 // gives the kernel's answer, the thread's id or -errno. The new thread starts after the clone with that stack and its
 // context as tpidr_el0, and calls the runtime's workerMain with it. arm64's clone takes the thread pointer before the
-// child's tid.
+// child's tid. When workerMain returns the thread stores threadEndGone, by release, and exits, as x64's does: nothing after the
+// store reads or writes memory.
 function emitArm64ThreadStart(mutates u CodeUnit)
 	let child = u.asm.newLabel()
 	u.asm.arm64Load(arm64StubArg(3), base: arm64ArgWord(), disp: 0)
@@ -267,6 +268,10 @@ function emitArm64ThreadStart(mutates u CodeUnit)
 	let unstacked = u.asm.newLabel()
 	emitArm64SignalStack(u, system: ast.TargetSystem.linux, failed: unstacked)
 	emitArm64CallWithStackWord(u, entry: ir.Rt.rtWorkerMain, disp: 0)
+	emitArm64LoadContext(u, system: ast.TargetSystem.linux, dst: stubTemp)
+	u.asm.arm64AddImm(stubTemp, src: stubTemp, value: contextEndOffset)
+	u.asm.arm64MovImm(stubSecond, value: threadEndGone)
+	encodeArm64Stlr(u.asm.code, src: stubSecond, base: stubTemp)
 	u.asm.arm64MovImm(arm64StubArg(0), value: workerExitCode)
 	arm64StubSyscall(u, number: arm64LinuxSysExit)
 	emitArm64ContextlessPanic(u, system: ast.TargetSystem.linux, at: unstacked, message: signalStackUnmapped)

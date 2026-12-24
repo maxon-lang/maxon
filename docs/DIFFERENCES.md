@@ -635,9 +635,9 @@
 
 - `Scheduler` has `processorCount()` and `machineCpuCount()`, which maxon's give as `SchedulerProcessorCount`, here a `Count`,
   `yield()`, the pins `pinToMachine()`, `unpinFromMachine()` and `pinDepth()`, and `currentMachine()`, the thread running
-  the green thread numbered from 1 in the order the threads started; the library tiers have maxon's floors
+  the green thread numbered from 1 in the order the threads started, a number that no later thread is given; the library tiers have maxon's floors
   `__Builtins.sleep` and `cpuCount`. `counters()` is maxon's `SchedulerCounters`, fourteen `SchedulerEventCount`s each read
-  on its own: `steals`, `retakes`, `maxActiveWorkers` (every thread that runs green threads, since none ends), `recycledThreads`,
+  on its own: `steals`, `retakes`, `maxActiveWorkers` (every thread started to run green threads, those that have ended too), `recycledThreads`,
   `timerStarts`, `syscalls` (the blocking brackets entered, including each call of a socket's or a pipe's transfer and of an accept, which never wait and are bracketed as Go brackets `syscall.Read`; a clock's read is never counted), `slices`, `preempts` (the monitor's asks honoured), `parkWakes` (the
   returns of a thread's park on its note or of its wait in the event queue's, not the monitor's sleeps), `netpollBlocks` (the
   parks on an event entry), `idleProcessors`, `threadRecordsCarved`, `timerScanSteps` and `globalPushes`; the interpreter's scheduler
@@ -662,10 +662,10 @@
   a blank line, the wait-for chain (one line for each green thread that waits, what it waits for named by the function it starts in
   and by the behaviour of a reply: `main awaits waitForTheService`; `runtime/waitchain.maxon`), the stack of each green thread and
   exit code 2, as Go's `checkdead` does (`checkDead`, `runtime/deadlock.maxon`; the quiesce waiter is answered before it). It counts threads,
-  as maxon and Go do, not processors: the threads that run green threads (`schedMachinesOffset`) less those on the list of
+  as maxon and Go do, not processors: the threads that run green threads (`schedMachinesOffset`) less those that have ended (`schedEndedThreadsOffset`, Go's `nmfreed`), those on the list of
   idle threads (`schedIdleThreadCountOffset`, Go's `nmidle`) and those counted as waiting for what only another thread can give
-  them (`schedLockedThreadCountOffset`, Go's `nmidlelocked`), all three changed only under the scheduler's lock, and the
-  decision is made in the hold that counts a thread idle (`stopThread`, `incidleLocked`). A thread in a blocking call, the one
+  them (`schedLockedThreadCountOffset`, Go's `nmidlelocked`), all four changed only under the scheduler's lock, and the
+  decision is made in the hold that counts a thread idle or ended (`stopThread`, `incidleLocked`, `endThread`). A thread in a blocking call, the one
   that waits in the event queue, one that a waker has taken off the list, one that has taken events and not queued them, and the
   monitor's hold of a processor it retakes, are running or bracketed as running (`incidleLocked`, `decidleLocked`, as Go brackets
   `retake` and its poll), so no thread has a flag of its own. When none runs, a timer or an event waiter that is still pending
@@ -674,11 +674,15 @@
   last waiter or timer to go while a thread waits in the event queue breaks its wait (`breakIdlePoller`, maxon's
   `__sched_break_idle_poller`). The interpreter ends the same way, with the same line and code, where no thread can run and no
   timer is set.
-  At most 10,000 threads run green threads, Go's `maxmcount` (`schedMostThreadsOffset`): the thread that would pass it is refused
+  At most 10,000 threads run green threads at once, Go's `maxmcount` (`schedMostThreadsOffset`): the thread that would pass it is refused
   as its number is reserved (`reserveThread`), and the program ends with `fatal error: thread exhaustion` and exit code 2. On
   Linux and macOS a thread's start that the system refuses with `EAGAIN` is asked again, up to 20 times over about 0.2 s, as Go's
   `newosproc` asks (`retryOnEAGAIN`). A thread that is needed by a thread with a green thread pinned to it is started by a
   template thread, which the process's first pin makes (Go's `templateThread`), so it inherits nothing of the pinned thread.
+  A green thread that finishes pinned ends its thread, as Go's `mexit` does (`endThread`), so that no other green thread meets what the
+  program did to that thread, its priority, its user or its signal mask; what the system ties to the thread, such as the trace of a
+  process it traces, ends with it. `main`'s own thread runs no other green thread then, and waits parked until the process ends. The
+  next thread that is made takes the context that an ended one left, under a number of its own. In maxon the thread runs on.
   `MachinePin` is maxon's (`stdlib/system/machinepin`, not converted) over the library's `__ManagedPin`
   (`stdlib/system/machinepin/managedPin.maxon`, a type of the raw surface that only the library tiers name, as `__ManagedFile` is):
   `acquire()` takes one pin as `Scheduler.pinToMachine()` does,

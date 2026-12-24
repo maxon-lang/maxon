@@ -1,0 +1,116 @@
+// A thread that ends with the green thread pinned to it leaves its context, with what it keeps, to a thread made later, so that a program
+// whose green threads finish pinned one after another grows neither the threads nor the list of their contexts, and the thread that takes
+// one is a new thread: it has a number of its own and the monitor stops it.
+// with: runtime/lots
+//> the contexts of all threads are a few
+//> the threads of the process are a few
+//> a thread took the context of one that ended
+//> the numbers of the threads that run differ
+//> the monitor stopped a green thread on it
+// model-gap: files
+// unsupported-targets: wasm32-wasi
+
+let testRounds = 5000 as Count
+
+// testFew is the most contexts and threads that the rounds may leave, past the processors.
+let testFew = 24 as Count
+
+// The words that the last green thread shares with main: whether it ran on a context taken again, and the stops counted as it began.
+let testTakenOffset = 0 as Count
+
+let testStopsOffset = 8 as Count
+
+let testRecordBytes = 16 as Count
+
+function main() returns ExitCode
+	let scheduler = schedulerOfThread()
+	let tasks = testTasks()
+	for _ in 0 upto testRounds 'rounds'
+		testOne(__Raw.codeAddress("testFinisher"), argument: 0)
+	end 'rounds'
+	let most = __Raw.wrappingAdd(testFew, right: procCount(scheduler))
+	testLine(testContexts(scheduler) <= most, text: "the contexts of all threads are a few\n")
+	testLine(testTasks() <= __Raw.wrappingAdd(tasks, right: most), text: "the threads of the process are a few\n")
+	let shared = alloc(testRecordBytes)
+	__Raw.storeWord(shared, offset: testTakenOffset, value: unset)
+	// A thread that waited idle through every round has the context it was made with, and ends with the green thread that finds it so.
+	for _ in 0 upto most 'looks'
+		testOne(__Raw.codeAddress("testSpinner"), argument: shared)
+		if __Raw.loadWord(shared, offset: testTakenOffset) == set then break 'looks'
+	end 'looks'
+	testLine(__Raw.loadWord(shared, offset: testTakenOffset) == set, text: "a thread took the context of one that ended\n")
+	testLine(testNumbersDiffer(scheduler), text: "the numbers of the threads that run differ\n")
+	testLine(schedCounter(schedCounterPreempts) > __Raw.loadWord(shared, offset: testStopsOffset), text: "the monitor stopped a green thread on it\n")
+	free(shared)
+	return 0
+end 'main'
+
+function testOne(begins Count, argument Count)
+	_ = lotAwaited(lotStarted(begins, argument: argument, count: 1), count: 1)
+end 'testOne'
+
+function testLine(ok bool, text String)
+	if not ok then write(standardOutputStream, text: "not so: ")
+	write(standardOutputStream, text: text)
+end 'testLine'
+
+function testFinisher(g Count) returns Count
+	_ = schedPin()
+	return 0
+end 'testFinisher'
+
+// testSpinner runs until the monitor has stopped it, on a thread whose number is past the count of the contexts, and ends any other thread.
+function testSpinner(g Count) returns Count
+	let shared = greenArgument(g, index: 0)
+	_ = schedPin()
+	if schedCurrentMachine() <= testContexts(schedulerOfThread()) then return 0
+	__Raw.storeWord(shared, offset: testTakenOffset, value: set)
+	let stops = schedCounter(schedCounterPreempts)
+	__Raw.storeWord(shared, offset: testStopsOffset, value: stops)
+	while schedCounter(schedCounterPreempts) == stops 'spin'
+		__Raw.spinPause()
+	end 'spin'
+	return 0
+end 'testSpinner'
+
+function testContexts(scheduler Count) returns Count
+	var contexts = 0 as Count
+	var thread = __Raw.loadAcquire(scheduler, offset: schedAllThreadsOffset)
+	while thread != noThread 'threads'
+		contexts = __Raw.wrappingAdd(contexts, right: 1)
+		thread = __Raw.loadWord(thread, offset: contextAllNextOffset)
+	end 'threads'
+	return contexts
+end 'testContexts'
+
+// testTasks is how many threads the process has, where the system lists them by name.
+function testTasks() returns Count
+	#if os(Linux)
+		var error = 0 as Count
+		let tasks = osList("/proc/self/task", suffix: "", errorAddress: __Raw.addressOf(error))
+		if error != 0 then panic("the process's threads could not be listed")
+		let count = collectionLength(tasks)
+		dropListing(tasks)
+		return count
+	#else
+		return 0
+	#endif
+end 'testTasks'
+
+function testNumbersDiffer(scheduler Count) returns bool
+	var thread = __Raw.loadAcquire(scheduler, offset: schedAllThreadsOffset)
+	while thread != noThread 'threads'
+		let next = __Raw.loadWord(thread, offset: contextAllNextOffset)
+		var other = next
+		while other != noThread 'others'
+			if testNumber(other) == testNumber(thread) then return false
+			other = __Raw.loadWord(other, offset: contextAllNextOffset)
+		end 'others'
+		thread = next
+	end 'threads'
+	return true
+end 'testNumbersDiffer'
+
+function testNumber(thread Count) returns Count
+	return __Raw.loadWord(threadBlockSwitch(thread), offset: threadBlockMachineOffset)
+end 'testNumber'

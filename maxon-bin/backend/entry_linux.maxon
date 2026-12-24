@@ -151,7 +151,9 @@ end 'emitMainStack'
 // emitLinuxThreadStart writes the routine that starts a worker's thread, which the runtime calls by the internal
 // convention with the top of the stack it mapped for the thread, where it has stored the thread's context: the word that
 // fs is to point at. The routine gives the kernel's answer, the thread's id or -errno. The new thread starts after the
-// clone with that stack and that fs, and calls the runtime's workerMain with its context.
+// clone with that stack and that fs, and calls the runtime's workerMain with its context. When that returns it stores
+// threadEndGone and exits, as Go's exitThread: from the store on another thread may be starting on this stack, whose top word is
+// also what fs points at, so nothing after it reads or writes memory.
 function emitLinuxThreadStart(mutates u CodeUnit)
 	let child = u.asm.newLabel()
 	u.asm.mov(x64LinuxSyscallArg(cloneStackArg), src: argWord())
@@ -170,6 +172,9 @@ function emitLinuxThreadStart(mutates u CodeUnit)
 	u.asm.load(argWord(), base: rsp, disp: 0)
 	u.asm.callSymbol(ir.rtSymbol(ir.Rt.rtWorkerMain))
 	u.asm.movImm(rdi, imm: workerExitCode)
+	emitLoadContext(u, system: ast.TargetSystem.linux, dst: rcx)
+	u.asm.movImm(rdx, imm: threadEndGone)
+	u.asm.store(rcx, disp: imm32Of(contextEndOffset), src: rdx)
 	stubSyscall(u, number: linuxSysExit)
 	emitContextlessPanic(u, at: unstacked, message: signalStackUnmapped)
 end 'emitLinuxThreadStart'
