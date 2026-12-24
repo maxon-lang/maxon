@@ -1,0 +1,115 @@
+// tier: stdlib/system/sampler
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// native-only: foreignProgram
+// deadline-ms: 30000
+// with: looks
+// The deadline of an attached run holds where a tracer holds the child's status. The child, a shell, writes its id to a FIFO and
+// waits on another that nothing writes. This program, its tracer through the sampler, holds its one thread stopped, so the end that
+// the run's deadline makes leaves the status with this program, and the run throws `timeout` while the child is uncollected. The
+// second run has more input than a pipe holds, which the child never reads and whose read end this program holds too: the run ends
+// its writing of it at the deadline. Each child is reaped once its tracer has let it go.
+//> Subprocess.run: held true, timeout, uncollected true, reaped once let go true
+//> a run with input: held true, timeout, uncollected true, reaped once let go true
+
+// Long enough for both runs to have started and this program to hold their children, on a slow machine too: a run whose deadline comes
+// before its child is held is not the one the test is for. The runs go side by side, so that the test waits it out once.
+let runDeadlineMs = 1500 as WaitDeadlineMs
+
+let mkfifoDeadlineMs = 10000 as WaitDeadlineMs
+
+let reapedWithinMs = 10000 as DurationMs
+
+let childScript = "echo $$ > \"$1\"; read line < \"$2\""
+
+// More than a pipe of Linux holds.
+let inputBytes = 1000000 as Count
+
+function shellPath() returns FilePath
+	return try FilePath.from("/bin/sh") otherwise panic("the shell's path is none")
+end 'shellPath'
+
+function fifo(directory FilePath, name String) returns FilePath
+	let path = directory.join(name)
+	_ = try Subprocess.run(Executable.name("mkfifo"), arguments: [path.path.clone()], deadline: mkfifoDeadlineMs) otherwise panic("mkfifo did not run")
+	return path
+end 'fifo'
+
+function childArguments(said FilePath, never FilePath) returns StringArray
+	return ["-c", childScript.clone(), "sh", said.path.clone(), never.path.clone()]
+end 'childArguments'
+
+function builtinRun(said FilePath, never FilePath) returns String
+	_ = try Subprocess.run(Executable.path(shellPath()), arguments: childArguments(said, never: never), deadline: runDeadlineMs) otherwise (e) 'thrown'
+		return "{e.name}"
+	end 'thrown'
+	return "returned"
+end 'builtinRun'
+
+function fedRun(said FilePath, never FilePath) returns String
+	var config = Configuration.create(Executable.path(shellPath()), deadline: runDeadlineMs)
+	config.arguments = childArguments(said, never: never)
+	config.standardInput = InputSource.bytes("x".repeated(inputBytes))
+	_ = try config.run() otherwise (e) 'thrown'
+		return e.name.clone()
+	end 'thrown'
+	return "returned"
+end 'fedRun'
+
+// childId is the id that a run's child writes to its FIFO. The open blocks until the child has opened the other end, so it is made on a
+// coroutine started after the run's, which has started the child by then.
+function childId(said FilePath) returns Pid
+	let written = try File.readText(said) otherwise panic("the child's id cannot be read")
+	return try Pid.fromString(written.trim()) otherwise panic("the child wrote no id: {written}")
+end 'childId'
+
+function heldByUs(mutates sampled SampledProcess, pid Pid) returns bool
+	for thread in sampled.threads() 'threads'
+		if thread.id != pid as SampledThreadId then continue 'threads'
+		let found = try sampled.hold(thread) otherwise return false
+		return match found 'found'
+			held(_) gives true
+			threadGone or
+			uninterruptible or
+			unreadable gives false
+		end 'found'
+	end 'threads'
+	return false
+end 'heldByUs'
+
+function uncollected(pid Pid) returns bool
+	var handle = try Process.open(pid) otherwise return false
+	let ended = try handle.hasEnded() otherwise false
+	handle.close()
+	return ended
+end 'uncollected'
+
+function main() returns ExitCode
+	let directory = try Directory.createTemporary("held-run-*") otherwise panic("no temporary directory")
+	let never = fifo(directory, name: "never")
+	let firstSaid = fifo(directory, name: "first")
+	let secondSaid = fifo(directory, name: "second")
+	let second = async fedRun(secondSaid, never: never)
+	let first = async builtinRun(firstSaid, never: never)
+	let firstPid = await async childId(firstSaid)
+	let secondPid = await async childId(secondSaid)
+	let childInput = try FilePath.from("/proc/{secondPid}/fd/0") otherwise panic("the child's input has no path")
+	var held = try File.openRead(childInput) otherwise panic("the child's input cannot be held")
+	var firstHold = try SampledProcess.open(firstPid) otherwise panic("the child cannot be traced")
+	let firstHeld = heldByUs(firstHold, pid: firstPid)
+	var secondHold = try SampledProcess.open(secondPid) otherwise panic("the child cannot be traced")
+	let secondHeld = heldByUs(secondHold, pid: secondPid)
+	let firstAnswer = await first
+	let firstUncollected = uncollected(firstPid)
+	let secondAnswer = await second
+	let secondUncollected = uncollected(secondPid)
+	firstHold.close()
+	secondHold.close()
+	try held.source.close() otherwise panic("the held end cannot be closed")
+	print("Subprocess.run: held {firstHeld}, {firstAnswer}, uncollected {firstUncollected}, reaped once let go {lookUntil(UnsignalledState.reapedByAnother(firstPid), withinMs: reapedWithinMs)}\n")
+	print("a run with input: held {secondHeld}, {secondAnswer}, uncollected {secondUncollected}, reaped once let go {lookUntil(UnsignalledState.reapedByAnother(secondPid), withinMs: reapedWithinMs)}\n")
+	for name in ["never", "first", "second"] 'fifos'
+		try File.delete(directory.join(name)) otherwise panic("{name} was not removed")
+	end 'fifos'
+	try Directory.delete(directory) otherwise panic("the temporary directory was not removed")
+	return 0
+end 'main'

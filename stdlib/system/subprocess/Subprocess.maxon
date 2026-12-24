@@ -992,8 +992,9 @@ end 'MxSubprocess'
 /// `SubprocessError` enum.
 extension Subprocess
 	/// Run `executable arguments...` in this process's working directory, and wait for it, terminating a child still running when
-	/// `deadline` passes and then throwing `timeout`. A cancel of the coroutine that runs it ends the wait with `ioFailed` and leaves
-	/// the child running.
+	/// `deadline` passes and then throwing `timeout`, at once where the child's status cannot be had, the child then left to its
+	/// reaper (`StreamingSubprocess.wait`). A cancel of the coroutine that runs it ends the wait with `ioFailed` and leaves the child
+	/// running.
 	public static function run(executable Executable, arguments StringArray, deadline WaitDeadlineMs) returns CollectedOutput throws SubprocessError
 		return try __Builtins.subprocessRun(executable.displayName(), arguments, deadline)
 	end 'run'
@@ -1697,7 +1698,16 @@ public type StreamingSubprocess is noncopyable
 	/// waits: the child runs on and may be waited for again. Both deadline errors carry empty output fields: a
 	/// streaming child's bytes belong to the caller draining the streams, and this layer never sees them.
 	/// A wait that gives the exit of a child whose `RunEnd` (`setRunEnd`) ended its tree throws what the deadline throws, carrying the
-	/// time the wait took where a deadline's carry its bound. A wait that has the child's exit, whatever it gives, lets go of the
+	/// time the wait took where a deadline's carry its bound. A deadline is held even where the child's status cannot be had: once the
+	/// deadline has ended the tree, the wait takes the status if it is there and otherwise throws `timeout` (or `treeNotEnded`) at
+	/// once. On Linux this is the case of a child whose tracer, such as a debugger standing at a stop, has not collected its end. Such
+	/// a wait takes no status and does not let go of the child: `hasEnded()` is true, `waitExit` answers `stillRunning` at its
+	/// deadline, `details()` and `openProcess()` still answer, and a later `wait` gives the child's exit code once the tracer frees
+	/// it, then lets go of the child. `release()` lets go of it at any time, and the child's reaper reaps it when its status comes. A
+	/// run with a deadline (`Subprocess.run`, `MxSubprocess.run`) throws `timeout` the same way and leaves the child to its reaper.
+	/// On macOS a child whose exit has begun and does not finish, such as one whose terminal holds output that nobody reads, still
+	/// holds the wait past its deadline until it does.
+	/// A wait that has the child's exit, whatever it gives, lets go of the
 	/// child, as Go's `Process.Wait` does, on every host: once it returns `details` and `openProcess` throw `notFound`, `hasEnded`
 	/// answers true, `waitExit` and another `wait` give its exit again, and the run holds no handle of the child and has left no status
 	/// of it untaken. On Linux and macOS the child is reaped, so `Process.open` of its id finds no process. On Windows every handle the
@@ -1720,7 +1730,8 @@ public type StreamingSubprocess is noncopyable
 		let rc = __Builtins.subprocessWaitExit(word, process.waitMsOf(deadline))
 		if rc == WaitCancelledAnswer then return StreamingWait.cancelled
 		if rc == WaitFailedAnswer then throw MxSubprocessError.ioFailed("wait failed: {lastErrorMessage()}")
-		opened.close()
+		// The poll lets go of the child where the run has its status, which a wait that a deadline or a `RunEnd` ended may not.
+		_ = self.pollExit()
 		if rc >= 0 then return StreamingWait.exited(try rc as ExitInt otherwise panic("out of range"))
 		if rc == WaitTimedOutAnswer 'timedOut'
 			throw MxSubprocessError.timeout(expiredAfterMs(deadline), stdout: "", stderr: "")
@@ -1988,8 +1999,8 @@ public type StreamingSubprocess is noncopyable
 	/// `ProcessHandle.waitExit` throws.
 	///
 	/// A traced child's status is its tracer's to free: until the tracer has taken the ends of its threads, a wait from a thread
-	/// that is not the tracer's answers `stillRunning` at its deadline although `hasEnded` is true, and `wait` and `pollExit`
-	/// see no exit, a `wait` whose deadline has ended the child included.
+	/// that is not the tracer's answers `stillRunning` at its deadline although `hasEnded` is true, and `pollExit` sees no exit;
+	/// a `wait` sees no exit until then, and its deadline throws `timeout` (see `wait`).
 	public function waitExit(deadline WaitDeadline = WaitDeadline.none) returns process.ProcessWait throws process.ProcessError
 		try requireOpenProcess()
 		let started = Clock.nowMs()
@@ -2037,9 +2048,16 @@ public type StreamingSubprocess is noncopyable
 	end 'notifyExit'
 
 	// exitCode is the code that `wait` gives for a child that has ended, or `unsupported` where its status went to another process. It
-	// throws what a cancelled `waitExit` throws where a cancel ends its wait: a traced child's status waits for its tracer.
+	// throws what a cancelled `waitExit` throws where a cancel ends its wait: a traced child's status waits for its tracer. A wait
+	// that throws may have the status all the same, as the one a `RunEnd` ended has, so the poll says what became of it.
 	function exitCode() returns core.Reading with process.ProcessExitCode throws process.ProcessError
-		let waited = try self.waited(WaitDeadline.none) otherwise return core.Reading.unsupported
+		let waited = try self.waited(WaitDeadline.none) otherwise 'thrown'
+			match self.pollExit() 'polled'
+				exited(code) then return core.Reading.value(code as process.ProcessExitCode)
+				reapedElsewhere then return core.Reading.unsupported
+				running then throw process.ProcessError.failed
+			end 'polled'
+		end 'thrown'
 		match waited 'waited'
 			exited(code) then return core.Reading.value(code as process.ProcessExitCode)
 			cancelled then throw process.ProcessError.failed

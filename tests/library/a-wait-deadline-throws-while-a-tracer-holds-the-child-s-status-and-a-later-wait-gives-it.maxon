@@ -1,0 +1,62 @@
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// native-only: streams
+// deadline-ms: 30000
+// with: traced_execs
+// with: traced_holds
+// A `wait`'s deadline holds where the child's status cannot be had. This program starts itself as a traced child of more than one
+// thread, left at a stop whose tracer waits for nothing, so the end that the deadline makes leaves the status with the tracer. The
+// wait throws `timeout` and does not let go of the child: the child has ended, `waitExit` answers `stillRunning` at its deadline,
+// `details` and `openProcess` answer, and another wait throws `timeout` at its deadline. Once the tracer has taken the ends of the
+// threads, a `wait` with no deadline gives the code of the kill and lets go of the child.
+//> held with more than one thread traced true
+//> its run's wait: timeout
+//> and another: timeout
+//> it has ended: true
+//> its run's wait for its status: stillRunning
+//> its process: details answers, openProcess answers
+//> the trace then reports the end of its other threads true
+//> and of its first thread true
+//> a wait after them: 137
+//> its process: details notFound, openProcess notFound
+
+let heldWaitMs = 100 as WaitDeadlineMs
+
+function detailsSaid(streaming StreamingSubprocess) returns String
+	_ = try streaming.details() otherwise (e) 'refused'
+		return e.name.clone()
+	end 'refused'
+	return "answers"
+end 'detailsSaid'
+
+function openSaid(streaming StreamingSubprocess) returns String
+	var handle = try streaming.openProcess() otherwise (e) 'refused'
+		return e.name.clone()
+	end 'refused'
+	handle.close()
+	return "answers"
+end 'openSaid'
+
+function printProcess(streaming StreamingSubprocess)
+	print("its process: details {detailsSaid(streaming)}, openProcess {openSaid(streaming)}\n")
+end 'printProcess'
+
+function main() returns ExitCode
+	if CommandLine.args().count() > 1 then return heldChildMain()
+	let own = try Process.executablePath() otherwise panic("this program's own path is unknown")
+	var (child, trace, pid) = heldChild(own.clone())
+	let first = async runsWait(child, deadline: WaitDeadline.within(heldWaitMs))
+	print("its run's wait: {await first}\n")
+	let second = async runsWait(child, deadline: WaitDeadline.within(heldWaitMs))
+	print("and another: {await second}\n")
+	print("it has ended: {try child.hasEnded() otherwise panic("the child cannot be asked whether it has ended")}\n")
+	let status = async runsStatus(child, boundMs: heldWaitMs)
+	print("its run's wait for its status: {await status}\n")
+	printProcess(child)
+	printEndsReported(trace, process: pid as DebuggeeProcessId)
+	let after = async runsWait(child, deadline: WaitDeadline.none)
+	print("a wait after them: {await after}\n")
+	printProcess(child)
+	trace.close()
+	child.release()
+	return 0
+end 'main'

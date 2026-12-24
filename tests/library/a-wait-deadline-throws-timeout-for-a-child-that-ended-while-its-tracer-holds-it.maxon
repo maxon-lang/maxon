@@ -1,0 +1,48 @@
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// native-only: streams
+// deadline-ms: 30000
+// with: traced_execs
+// with: traced_holds
+// A child that has ended and that its tracer has not collected is nothing of the tree left to end, though the stat of its leader counts
+// the threads the tracer holds. This program starts itself as a traced child of more than one thread, and lets the signal at whose
+// stop the child is left end it, with its tracer waiting for nothing. A `wait` then finds no status, and its deadline throws
+// `timeout`, not `treeNotEnded`. Nor is the child asked for its dump, which would be waited for: its dump grace is far past the
+// deadline of this test. Once the tracer has taken the ends of the threads, a `wait` gives the code of the signal.
+//> held with more than one thread traced true
+//> it ended by itself: ended
+//> its run's wait: timeout
+//> the trace then reports the end of its other threads true
+//> and of its first thread true
+//> a wait after them: 143
+
+let sigterm = 15 as DebuggeeSignal
+
+let heldWaitMs = 100 as WaitDeadlineMs
+
+let endedWithinMs = 10000 as WaitDeadlineMs
+
+let unwaitedGraceMs = 600000 as WaitDeadlineMs
+
+function endFound(pid Pid) returns String
+	var handle = try Process.open(pid) otherwise panic("the child cannot be opened")
+	let found = try handle.waitExit(WaitDeadline.within(endedWithinMs)) otherwise panic("the child's end cannot be waited for")
+	handle.close()
+	return waitSaid(found)
+end 'endFound'
+
+function main() returns ExitCode
+	if CommandLine.args().count() > 1 then return heldChildMain()
+	let own = try Process.executablePath() otherwise panic("this program's own path is unknown")
+	var (child, trace, pid) = heldChild(own.clone())
+	if not trace.resume(pid as DebuggeeThreadId, signal: sigterm, stepping: false) then panic("the child was not resumed with its signal")
+	print("it ended by itself: {endFound(pid)}\n")
+	child.setDumpGrace(WaitDeadline.within(unwaitedGraceMs))
+	let waited = async runsWait(child, deadline: WaitDeadline.within(heldWaitMs))
+	print("its run's wait: {await waited}\n")
+	printEndsReported(trace, process: pid as DebuggeeProcessId)
+	let after = async runsWait(child, deadline: WaitDeadline.none)
+	print("a wait after them: {await after}\n")
+	trace.close()
+	child.release()
+	return 0
+end 'main'

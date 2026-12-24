@@ -10,6 +10,8 @@ let StoppedLetter = "T"
 
 let UninterruptibleLetter = "D"
 
+let TracedStopLetter = "t"
+
 export typealias LookedThread = int(1 to u32.max)
 
 export union UnsignalledState
@@ -19,6 +21,9 @@ export union UnsignalledState
 	reapedByAnother(pid Pid)
 	// A thread of a process has come into an uninterruptible wait, where no stop reaches it.
 	threadUnreachable(pid Pid, thread LookedThread)
+	// A thread of a process that this program traces stands at a stop: only the trace's own wait is told, and it blocks the strand that
+	// what the test looks at runs on.
+	heldByTrace(pid Pid)
 end 'UnsignalledState'
 
 // lookUntil looks until the state has come, for at most withinMs, and is whether it has. The clock is read before each look, so that the
@@ -39,8 +44,23 @@ function hasCome(state UnsignalledState) returns bool
 		stoppedNotOurs(pid) gives stateOf(pid).startsWith(StoppedLetter)
 		reapedByAnother(pid) gives stateOf(pid).isEmpty()
 		threadUnreachable(pid, thread) gives stateOfThread(pid, thread: thread).startsWith(UninterruptibleLetter)
+		heldByTrace(pid) gives aThreadIsHeld(pid)
 	end 'state'
 end 'hasCome'
+
+// aThreadIsHeld is whether a thread of the process stands at a stop for its tracer, which only Linux tells.
+function aThreadIsHeld(pid Pid) returns bool
+	#if os(Linux)
+		let tasks = try FilePath.from("/proc/{pid}/task") otherwise panic("the threads of {pid} have no path")
+		let threads = try Directory.list(tasks) otherwise return false
+		for thread in threads 'threads'
+			if stateIn("{thread.path}/stat").startsWith(TracedStopLetter) then return true
+		end 'threads'
+		return false
+	#else
+		panic("no thread of process {pid} is held by a trace here")
+	#endif
+end 'aThreadIsHeld'
 
 #if os(Linux)
 	// stateIn is the state that a stat of /proc gives, the letter after the last `)`, which closes the name; empty where there is no

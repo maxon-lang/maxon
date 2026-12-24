@@ -4,14 +4,17 @@
 // member once the shell has ended. The event queue watches none of the shells (testRefuseWatch), so that a count after each trial finds
 // the last shell's zombie and the last orphan's at most, whenever the event queue would have reaped the shell. The reaper of a run whose
 // start failed, for a watch the system refused, is no orphan, though no run holds it: the orphans' pass leaves it to the pass that has
-// its id, which would else wait for an id that another child may have taken.
+// its id, which would else wait for an id that another child may have taken. Nor does the pass take the end of an orphan that this
+// program traces: the end is the tracer's to wait for.
 // model-gap: processes
 // with: runtime/members
 // with: runtime/ends
 // with: runtime/runs
+// with: runtime/reapers
 // unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
 // deadline-ms: 60000
 //> the orphans left at most the last trial's zombies: true
+//> the orphans' pass left a traced orphan to its tracer: true
 //> the orphans' pass left the reaper of a start that failed: true
 //> the reaper's own pass reaped it: true
 
@@ -24,26 +27,50 @@ let trialZombies = 2 as Count
 
 function main() returns ExitCode
 	if servedAsMember() then return 0
+	// The tracer of a process is a thread.
+	if not schedPin() then panic("main cannot keep its thread")
 	let rendezvous = rendezvousOpen()
 	testHoldsChange(schedulerOfThread(), clear: everyHold, add: testRefuseWatch)
 	var most = 0 as Count
 	for _ in 0 upto trials 'trials'
-		let shell = leavingShell(rendezvous)
-		let orphan = heldMember(rendezvous, line: orphanLine, step: "the shell's orphan")
-		if osProcessWait(shell, ms: memberEndsWithinMs) != processWaitEnded then panic("the shell did not end")
-		osProcessClose(shell)
-		if parentOf(memberPid(orphan)) != osProcessId() then panic("the orphan is not this program's child")
-		memberLetEnd(orphan)
+		memberLetEnd(adoptedOrphan(rendezvous))
 		let zombies = ownZombies()
 		if zombies > most then most = zombies
 	end 'trials'
 	print("the orphans left at most the last trial's zombies: {most <= trialZombies}\n")
+	tracedTrial(rendezvous)
 	reaperTrial(rendezvous)
 	testHoldsChange(schedulerOfThread(), clear: everyHold, add: 0)
 	rendezvousClose(rendezvous)
 	_ = descendantsEndReport()
 	return 0
 end 'main'
+
+// adoptedOrphan is the member that a detached shell left, once the shell has ended and this program is the member's parent.
+function adoptedOrphan(rendezvous Count) returns Count
+	let shell = leavingShell(rendezvous)
+	let orphan = heldMember(rendezvous, line: orphanLine, step: "the shell's orphan")
+	if osProcessWait(shell, ms: memberEndsWithinMs) != processWaitEnded then panic("the shell did not end")
+	osProcessClose(shell)
+	if parentOf(memberPid(orphan)) != osProcessId() then panic("the orphan is not this program's child")
+	return orphan
+end 'adoptedOrphan'
+
+// tracedTrial kills an orphan that this thread traces, makes the orphans' pass, and then waits for the orphan as its tracer.
+function tracedTrial(rendezvous Count)
+	let orphan = adoptedOrphan(rendezvous)
+	let pid = memberPid(orphan)
+	reaperTraceStopped(pid)
+	let open = opened(pid)
+	if failed(signalProcess(pid, signal: killSignal)) then panic("the traced orphan {pid} was not killed")
+	if osProcessWait(open, ms: memberEndsWithinMs) != processWaitEnded then panic("the traced orphan {pid} did not end")
+	osProcessClose(open)
+	reapAdoptedOrphans(true)
+	var status = 0 as Count
+	let reported = traceAwait(__Raw.addressOf(status), a1: memberEndsWithinMs, a2: pid)
+	print("the orphans' pass left a traced orphan to its tracer: {reported == pid}\n")
+	memberLetGo(orphan)
+end 'tracedTrial'
 
 // leavingShell starts a detached shell that starts the orphan and exits, and gives the word of its open process.
 function leavingShell(rendezvous Count) returns Count

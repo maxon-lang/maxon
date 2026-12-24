@@ -984,7 +984,7 @@
 	// is no Maxon scheduler, and its program runs where the child's id names nothing.
 	function askedForDump(wait Count)
 		let grace = wordAt(wait, offset: waitDumpGraceOffset)
-		if grace == noDumpGrace or endedNow(wait) then return
+		if grace == noDumpGrace or childOver(wait) then return
 		var asked = false
 		if wordAt(wait, offset: waitRouteOffset) == noRoute 'direct'
 			asked = askDump(wordAt(wait, offset: waitPidOffset))
@@ -998,14 +998,25 @@
 	end 'askedForDump'
 
 	function exitLooked(wait Count) returns Count
-		return set if endedNow(wait) else unset
+		return set if childOver(wait) else unset
 	end 'exitLooked'
+
+	// childOver is whether the child of a wait has ended, its status to be had (endedNow) or, on Linux, held by its tracer
+	// (endedUncollected), as processOver is of an open process.
+	function childOver(wait Count) returns bool
+		if endedNow(wait) then return true
+		#if os(Linux)
+			return endedUncollected(wordAt(wait, offset: waitPidOffset))
+		#else
+			return false
+		#endif
+	end 'childOver'
 
 	// exitParked parks until the child of a wait has ended or the deadline has passed, on a watch of the child's exit of its own, since
 	// the run's entry may have a waiter; no cancel ends the park (a cancelled coroutine still gives a child its dump grace), and it
 	// parks not at all for a child whose status is taken, of which the host gives no watch (Linux's, a child that has no pidfd) or
-	// whose exit only a look brings about (exitOwedToLooks). What woke it says nothing: the caller looks. The watch is made under the
-	// look at the child, whose taking of the status takes what the watch is made by, the pid (macOS) or the handle (Windows). Go waits
+	// whose exit only a look brings about (exitOwedToLooks) or finds (tracerHolds). What woke it says nothing: the caller looks.
+	// The watch is made under the look at the child, whose taking of the status takes what the watch is made by, the pid (macOS) or the handle (Windows). Go waits
 	// for its child in a blocking wait that takes no deadline and no context (os/pidfd_linux.go pidfdWait, os/exec_unix.go pidWait,
 	// os/exec_windows.go Process.wait), so a context's cancel does not end it either; its Cmd ends a child by a kill and waits on.
 	function exitParked(wait Count, deadline Count)
@@ -1016,7 +1027,8 @@
 				watch = eventExitNew(wordAt(wait, offset: waitChildOffset), identity: noIdentity)
 			#endif
 			#if os(Linux)
-				if not exitOwedToLooks(wait) then watch = hostWatch(wordAt(wait, offset: waitChildOffset))
+				let child = wordAt(wait, offset: waitChildOffset)
+				if not exitOwedToLooks(wait) and not tracerHolds(child) then watch = hostWatch(child)
 			#endif
 			#if os(macOS)
 				let pid = wordAt(wait, offset: waitPidOffset)
@@ -1242,27 +1254,30 @@
 	let untilOutputEnded = 2 as Count
 
 	// waitForRun parks the running green thread until what it waits for has come (runReached), which it says, until a deadline
-	// (eventNoDeadline for none), which ends the run (deadlineEnd) and is waited on, or until the entry it parks on is evicted or the green
+	// (eventNoDeadline for none), which ends the run (deadlineEnd), or until the entry it parks on is evicted or the green
 	// thread is cancelled, which it says too. The exit is waited for on its own entry, the rest on the run's progress entry, which the
 	// settle and the end of each output stream kick. An event that was taken by an earlier wait is not there again, and a wake says
 	// nothing of the run (runReached does), which is asked before every wait, and a deadline ends the run only where it had passed before
 	// that look (looked): what the run had come to by then may be taken after the timer, and Go's exec.Cmd.Wait reports a process that
-	// had exited by its context's end so too. A cancel of the green thread cancelledWith (noGreen for none) ends the wait until the
-	// deadline has ended the run, whose end is then the only one.
+	// had exited by its context's end so too. A cancel of the green thread cancelledWith (noGreen for none) ends the wait.
+	//
+	// A deadline that has ended the run ends the wait, which it says, though the child's status may not be had: a tracer that has not
+	// collected the child's end holds it, or the child outlived the end of its tree. The status is looked for once, by childSettled,
+	// which takes it where it is there and parks for none: runReached would miss it for a streaming child whose run no other green
+	// thread has settled yet. Go's os.Process.Wait (os/exec_unix.go pidWait, os/pidfd_linux.go pidfdWait) parks with no bound, after
+	// a Kill too, and Cmd.WaitDelay bounds the pipes alone: a run differs, so that its caller has an answer at its deadline.
 	function waitForRun(wait Count, deadline Count, until Count, cancelledWith Count) returns bool
-		var bound = deadline
-		var parent = cancelledWith
 		let pair = lookedPair(__Raw.frameBuffer(lookedPairBytes), first: wait, second: until)
 		while true 'run'
-			let look = looked(__Raw.codeAddress("runLooked"), subject: pair, deadline: bound, greenThread: true)
+			let look = looked(__Raw.codeAddress("runLooked"), subject: pair, deadline: deadline, greenThread: true)
 			if look == WaitLook.seen then return true
 			let key = exitKeyOf(wait) if until == untilExitWatched or until == untilExitSeen else __Raw.loadAcquire(wait, offset: waitProgressKeyOffset)
-			let status = eventWaitAttached(entryOfKey(key), deadline: bound, parent: parent)
+			let status = eventWaitAttached(entryOfKey(key), deadline: deadline, parent: cancelledWith)
 			if status == eventReady or (status == eventExpired and look == WaitLook.again) then continue 'run'
 			if status != eventExpired then return false
 			deadlineEnd(wait, afterExit: until == untilOutputEnded)
-			bound = eventNoDeadline
-			parent = noGreen
+			_ = childSettled(wait)
+			return true
 		end 'run'
 		panic("a wait for a run left the loop that only its answers leave")
 	end 'waitForRun'
@@ -1539,6 +1554,8 @@
 			inputWriter = startHelper(__Raw.codeAddress("inputWriterMain"), argument: inputRecord)
 		end 'input'
 		_ = greenAwait(exitWaiter)
+		// A deadline that found no status left the run unsettled, so nothing else ends a write that a full pipe holds.
+		inputClose(inputRecord)
 		if outputReader != noGreen then _ = greenAwait(outputReader)
 		if errorReader != noGreen then _ = greenAwait(errorReader)
 		if inputWriter != noGreen then _ = greenAwait(inputWriter)

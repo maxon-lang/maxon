@@ -1,0 +1,64 @@
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// native-only: streams
+// deadline-ms: 30000
+// with: looks
+// with: traced_execs
+// with: traced_holds
+// A dump grace is over once the child has ended, though its tracer has not collected the end. This program starts itself as a traced
+// child of more than one thread, lets it run on, and gives its run a dump grace far past the deadline of this test. The deadline of a
+// `wait` asks the child for its dump; the tracer answers the stop for that signal with SIGTERM, which ends the child, and waits for
+// nothing more. The `wait` then throws `timeout`, and once the tracer has taken the ends of the threads, another gives the code of the
+// signal.
+//> held with more than one thread traced true
+//> its run's wait: timeout
+//> the trace then reports the end of its other threads true
+//> and of its first thread true
+//> a wait after them: 143
+
+let sigquit = 3 as DebuggeeSignal
+
+let sigterm = 15 as DebuggeeSignal
+
+let heldWaitMs = 100 as WaitDeadlineMs
+
+let unwaitedGraceMs = 600000 as WaitDeadlineMs
+
+// letRunOn lets a stopped thread run on, with sigterm where the stop is for the signal that asks for the dump, which it says.
+function letRunOn(trace ProcessTrace, thread DebuggeeThreadId, signal DebuggeeSignal, event TraceEvent) returns bool
+	let asks = signal == sigquit and event == TraceEvent.signalStop
+	if not trace.resume(thread, signal: sigterm if asks else 0, stepping: false) then panic("the child was not resumed")
+	return asks
+end 'letRunOn'
+
+// askIsAnswered answers the stops of the child up to the one for the signal that asks it for its dump. It looks for each before the
+// trace's wait, which blocks the strand that the `wait` that asks runs on.
+function askIsAnswered(trace ProcessTrace, pid Pid)
+	var asked = false
+	while not asked 'stops'
+		if not lookUntil(UnsignalledState.heldByTrace(pid), withinMs: reportBudgetMs as DurationMs) then panic("the child did not stop within {reportBudgetMs} ms")
+		match trace.wait(reportBudgetMs, target: TraceWaitTarget.process(pid as DebuggeeProcessId)) 'report'
+			nothing or
+			exited or
+			killed then continue 'stops'
+			stopped(thread, signal, event) then asked = letRunOn(trace, thread: thread, signal: signal, event: event)
+		end 'report'
+	end 'stops'
+end 'askIsAnswered'
+
+function main() returns ExitCode
+	if CommandLine.args().count() > 1 then return heldChildMain()
+	let own = try Process.executablePath() otherwise panic("this program's own path is unknown")
+	var (child, trace, pid) = heldChild(own.clone())
+	let process = pid as DebuggeeProcessId
+	child.setDumpGrace(WaitDeadline.within(unwaitedGraceMs))
+	let waited = async runsWait(child, deadline: WaitDeadline.within(heldWaitMs))
+	_ = letRunOn(trace, thread: process as DebuggeeThreadId, signal: 0, event: TraceEvent.signalStop)
+	askIsAnswered(trace, pid: pid)
+	print("its run's wait: {await waited}\n")
+	printEndsReported(trace, process: process)
+	let after = async runsWait(child, deadline: WaitDeadline.none)
+	print("a wait after them: {await after}\n")
+	trace.close()
+	child.release()
+	return 0
+end 'main'

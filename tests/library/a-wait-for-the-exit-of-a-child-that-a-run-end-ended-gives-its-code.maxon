@@ -1,0 +1,49 @@
+// unsupported-targets: x64-windows, wasm32-wasi
+// native-only: streams
+// deadline-ms: 30000
+// A `wait` for a child whose `RunEnd` ended its tree throws what a deadline throws, and has the child's status all the same, so
+// `waitExit` gives the child's exit code, not `unsupported`, which is for a status that went to another process. This program
+// starts itself as a sleeping child and ends its run.
+//> the RunEnd ended the run: true
+//> its run's wait: timeout
+//> its run's wait for its exit: 137
+
+let childSleepMs = 600000 as Milliseconds
+
+function waitSaid(child StreamingSubprocess) returns String
+	let code = try child.wait() otherwise (e) 'thrown'
+		return e.name.clone()
+	end 'thrown'
+	return "{code}"
+end 'waitSaid'
+
+function exitSaid(child StreamingSubprocess) returns String
+	let found = try child.waitExit() otherwise panic("the child's exit cannot be waited for")
+	return match found 'found'
+		ended(code) gives match code 'code'
+			value(number) gives "{number}"
+			ended gives "read after its end"
+			denied gives "denied"
+			unsupported gives "unsupported"
+		end 'code'
+		stillRunning gives "stillRunning"
+	end 'found'
+end 'exitSaid'
+
+function main() returns ExitCode
+	if CommandLine.args().count() > 1 'child'
+		sleep(childSleepMs)
+		return 0
+	end 'child'
+	let own = try Process.executablePath() otherwise panic("this program's own path is unknown")
+	var child = try StreamingSubprocess.spawn(Executable.path(own), arguments: ["child"]) otherwise panic("the child did not start")
+	let runEnd = spawn RunEnd.create()
+	try child.setRunEnd(Option.some(runEnd.handle)) otherwise panic("the run was not bound to its RunEnd")
+	let ending = try runEnd.handle.end() otherwise panic("the RunEnd stopped")
+	print("the RunEnd ended the run: {await ending}\n")
+	print("its run's wait: {waitSaid(child)}\n")
+	print("its run's wait for its exit: {exitSaid(child)}\n")
+	child.release()
+	runEnd.stop()
+	return 0
+end 'main'

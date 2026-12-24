@@ -1,0 +1,62 @@
+// unsupported-targets: x64-windows, wasm32-wasi
+// native-only: streams
+// deadline-ms: 30000
+// A `wait` whose deadline ends a child that no tracer holds takes its status before it throws `timeout`, so it lets go of the child
+// as every wait that has its status does: the child is reaped. This program starts itself as a sleeping child many times over, so
+// that the order in which the run's green threads see each exit varies, and ends each by its wait's deadline.
+//> waits that threw timeout: 20
+//> children whose details are then notFound: 20
+//> ids that then open no process: 20
+
+typealias ChildCount = int(0 to 1000)
+
+let children = 20 as ChildCount
+
+let childSleepMs = 600000 as Milliseconds
+
+let waitMs = 1 as WaitDeadlineMs
+
+function timedOut(mutates child StreamingSubprocess) returns bool
+	_ = try child.wait(WaitDeadline.within(waitMs)) otherwise (e) 'thrown'
+		return e.name == "timeout"
+	end 'thrown'
+	return false
+end 'timedOut'
+
+function letGo(child StreamingSubprocess) returns bool
+	_ = try child.details() otherwise (e) 'refused'
+		return e == ProcessError.notFound
+	end 'refused'
+	return false
+end 'letGo'
+
+function opensNothing(pid Pid) returns bool
+	var handle = try Process.open(pid) otherwise (e) 'unopened'
+		return e == ProcessError.notFound
+	end 'unopened'
+	handle.close()
+	return false
+end 'opensNothing'
+
+function main() returns ExitCode
+	if CommandLine.args().count() > 1 'child'
+		sleep(childSleepMs)
+		return 0
+	end 'child'
+	let own = try Process.executablePath() otherwise panic("this program's own path is unknown")
+	var threw = 0 as ChildCount
+	var released = 0 as ChildCount
+	var gone = 0 as ChildCount
+	for _ in 0 upto children 'children'
+		var child = try StreamingSubprocess.spawn(Executable.path(own.clone()), arguments: ["child"]) otherwise panic("the child did not start")
+		let pid = try child.processId() otherwise panic("the child has no id")
+		if timedOut(child) then threw = threw + 1
+		if letGo(child) then released = released + 1
+		if opensNothing(pid) then gone = gone + 1
+		child.release()
+	end 'children'
+	print("waits that threw timeout: {threw}\n")
+	print("children whose details are then notFound: {released}\n")
+	print("ids that then open no process: {gone}\n")
+	return 0
+end 'main'

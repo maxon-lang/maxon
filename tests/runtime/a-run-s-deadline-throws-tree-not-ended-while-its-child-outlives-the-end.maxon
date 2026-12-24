@@ -1,0 +1,87 @@
+// A run's deadline whose end cannot kill the child answers that the tree was not ended and waits for no status, though the child runs
+// on. This program runs itself again under a filter that refuses it the signalling of another process (refused_signals), and there
+// shortens the end's bound (testShortTreeEnd). Each child is a member, which runs until it is let go. A wait for a streaming child
+// answers the tree's survival while the child runs, and a later wait gives the child's code once it has ended by itself. A run with
+// more input than a pipe holds, which its child never reads, ends its writing of it and answers the same.
+// with: refused_signals
+// with: runtime/members
+// with: runtime/runs
+// model-gap: files
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// deadline-ms: 30000
+//> a streaming wait answers its tree not ended: true, the child still runs: true
+//> a wait once it has ended by itself: 0
+//> a run with input its child never reads answers its tree not ended: true
+
+let refusedVerb = "refused"
+
+let refusedRunWithinMs = 20000 as Count
+
+let runDeadlineMs = 100 as Count
+
+let memberLine = "outliving"
+
+// The input is a byte doubled this many times over, more than a pipe of Linux holds.
+let inputDoublings = 20
+
+#if os(Linux)
+	function main() returns ExitCode
+		if servedAsMember() then return 0
+		if streq(ownArgument(1), right: refusedVerb) 'refused'
+			testHoldsChange(schedulerOfThread(), clear: everyHold, add: testShortTreeEnd)
+			let rendezvous = rendezvousOpen()
+			streamed(rendezvous)
+			fed(rendezvous)
+			rendezvousClose(rendezvous)
+			return 0
+		end 'refused'
+		let argv = bytesNew()
+		token(argv, text: "perl")
+		token(argv, text: "-e")
+		token(argv, text: filterScript)
+		token(argv, text: prctlNumber)
+		token(argv, text: killNumber)
+		token(argv, text: ownPath())
+		token(argv, text: refusedVerb)
+		say(runOutput(runStarted(argv, argc: 7, output: spawnOutputCollect, flags: 0), ms: refusedRunWithinMs))
+		return 0
+	end 'main'
+
+	function streamed(rendezvous Count)
+		let argv = memberTokens(memberLine, port: portOfRendezvous(rendezvous))
+		let child = subprocessSpawnStreaming(argv, argc: memberTokenCount, cwd: "", flags: 0, env: 0, envInherit: spawnEnvironmentParent)
+		dropBytes(argv)
+		if child == noHandle then panic("the streaming child did not start")
+		let member = heldMember(rendezvous, line: memberLine, step: "the streaming child")
+		let survived = subprocessWaitExit(child, ms: runDeadlineMs) == endTreeSurvived
+		say("a streaming wait answers its tree not ended: {survived}, the child still runs: {subprocessPollExit(child) == pollRunningAnswer}\n")
+		memberLetGo(member)
+		say("a wait once it has ended by itself: {subprocessWaitExit(child, ms: noDeadline)}\n")
+		subprocessReleaseHandle(child)
+	end 'streamed'
+
+	function fed(rendezvous Count)
+		var input = "x"
+		for _ in 0 upto inputDoublings 'doublings'
+			input = "{input}{input}"
+		end 'doublings'
+		let argv = memberTokens(memberLine, port: portOfRendezvous(rendezvous))
+		let run = subprocessSpawn(argv, argc: memberTokenCount, cwd: "", env: 0, envInherit: spawnEnvironmentParent, stdinKind: spawnStdinBytes, stdinData: input, stdoutKind: spawnOutputDiscard, stdoutData: "", stdoutLimit: 0, stderrKind: spawnOutputDiscard, stderrData: "", stderrLimit: 0, flags: 0, stdinLength: __Raw.stringLength(input))
+		dropBytes(argv)
+		if run == noHandle then panic("the run with input did not start")
+		let member = heldMember(rendezvous, line: memberLine, step: "the child of the run with input")
+		let result = subprocessWaitCollect(run, ms: runDeadlineMs)
+		say("a run with input its child never reads answers its tree not ended: {subprocessResultStatusKind(result) == resultTreeNotEnded}\n")
+		subprocessResultRelease(result)
+		subprocessReleaseHandle(run)
+		memberLetEnd(member)
+	end 'fed'
+
+	function say(text String)
+		write(standardOutputStream, text: text)
+	end 'say'
+#else
+	function main() returns ExitCode
+		return 0
+	end 'main'
+#endif

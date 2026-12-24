@@ -1,0 +1,39 @@
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// native-only: streams
+// deadline-ms: 30000
+// with: looks
+// with: traced_execs
+// with: traced_holds
+// `release()` lets go of a child whose status a tracer holds and waits for none of it: this program starts itself as a traced child
+// of more than one thread, left at a stop whose tracer waits for nothing, has a wait's deadline end its tree, and releases it. The
+// child is uncollected once the release has returned, and the run's reaper reaps it once the tracer has taken the ends of its threads.
+//> held with more than one thread traced true
+//> its run's wait: timeout
+//> uncollected after the release: true
+//> the trace then reports the end of its other threads true
+//> and of its first thread true
+//> and then it is reaped: true
+
+let heldWaitMs = 100 as WaitDeadlineMs
+
+let reapedWithinMs = 10000 as DurationMs
+
+function isThere(pid Pid) returns bool
+	var handle = try Process.open(pid) otherwise return false
+	handle.close()
+	return true
+end 'isThere'
+
+function main() returns ExitCode
+	if CommandLine.args().count() > 1 then return heldChildMain()
+	let own = try Process.executablePath() otherwise panic("this program's own path is unknown")
+	var (child, trace, pid) = heldChild(own.clone())
+	let waited = async runsWait(child, deadline: WaitDeadline.within(heldWaitMs))
+	print("its run's wait: {await waited}\n")
+	child.release()
+	print("uncollected after the release: {isThere(pid)}\n")
+	printEndsReported(trace, process: pid as DebuggeeProcessId)
+	print("and then it is reaped: {lookUntil(UnsignalledState.reapedByAnother(pid), withinMs: reapedWithinMs)}\n")
+	trace.close()
+	return 0
+end 'main'

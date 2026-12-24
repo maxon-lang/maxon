@@ -6,11 +6,11 @@
 // - Windows: PowerShell gives the root's process object an access list that lets everyone ask about it and wait for it, which is
 //   what an open by the library needs, and nobody end it. The debug privilege passes over an access list, and .NET enables it
 //   where the user holds it, so PowerShell gives it up before it starts the caller, which inherits its token.
-// - Linux: perl installs a seccomp filter that answers EPERM to `kill` and `pidfd_send_signal`, the calls the runtime signals
-//   another process by, and executes the caller under it. `tgkill` is let through: the runtime preempts its own threads by it.
+// - Linux: the caller runs under a filter that refuses the signalling of another process (refused_signals).
 // - macOS: `sandbox-exec` runs the caller in a sandbox that denies a signal to any process but itself.
 // deadline-ms: 30000
 // with: ends
+// with: refused_signals
 // native-only: foreignProgram on linux, macos
 // native-only: streams on windows
 //> the grandchild answers before the end is asked: true
@@ -109,21 +109,6 @@ end 'killTreeOutcome'
 #endif
 
 #if os(Linux)
-	// The numbers of prctl and kill, which the architectures differ in; pidfd_send_signal is 424 on both.
-	#if arch(arm64)
-		let prctlNumber = "167"
-
-		let killNumber = "129"
-	#else
-		let prctlNumber = "157"
-
-		let killNumber = "62"
-	#endif
-
-	// Perl's script: the filter loads the call's number, answers EPERM to the two calls and allows the rest. PR_SET_NO_NEW_PRIVS (38)
-	// lets a user with no privilege install it by PR_SET_SECCOMP (22), and the execute keeps it.
-	let filterScript = "my ($prctl, $kill) = (shift, shift); my $filter = pack('(SCCL)*', 0x20, 0, 0, 0, 0x15, 2, 0, $kill, 0x15, 1, 0, 424, 6, 0, 0, 0x7fff0000, 6, 0, 0, 0x00050001); my $program = pack('S x![P] P', length($filter) / 8, $filter); syscall($prctl, 38, 1, 0, 0, 0) == 0 or die \"no new privileges: $!\"; syscall($prctl, 22, 2, $program) == 0 or die \"filter: $!\"; exec @ARGV or die \"exec: $!\""
-
 	// refusalOf is the run of the caller with the end of a root refused.
 	function refusalOf(root ProcessIdentity, own FilePath) returns Configuration
 		var config = Configuration.create(Executable.name("perl"), deadline: refusedRunDeadlineMs)

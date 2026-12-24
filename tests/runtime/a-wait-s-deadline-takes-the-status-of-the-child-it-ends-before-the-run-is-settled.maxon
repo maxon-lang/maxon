@@ -1,0 +1,49 @@
+// A streaming child's wait whose deadline ends the child takes its status, and reaps it, though the run is not yet settled: the
+// settle is another green thread's to make, so the deadline's one look asks of the child and not of the settle. The test holds the
+// run's settle mutex over the deadline, so that the run's exit watcher cannot settle the run before the wait looks, and lets it go
+// once the deadline has ended the child.
+// with: runtime/members
+// model-gap: files
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+//> the wait answers a timeout: true
+//> and has reaped its child: true
+
+// The signal that asks only whether a process is there, a zombie too.
+let probeSignal = 0 as Count
+
+let runDeadlineMs = 100 as Count
+
+// How long the settle is held: past the deadline and the end that it makes.
+let heldNanos = 400 * nanosPerMilli
+
+#if os(Linux)
+	function main() returns ExitCode
+		let argv = bytesNew()
+		token(argv, text: "sleep")
+		token(argv, text: "600")
+		let child = subprocessSpawnStreaming(argv, argc: 2, cwd: "", flags: 0, env: 0, envInherit: spawnEnvironmentParent)
+		dropBytes(argv)
+		if child == noHandle then panic("the child did not start")
+		let pid = subprocessGetPid(child)
+		let record = childHold(child)
+		let wait = childWait(record)
+		mutexLock(wait, offset: waitSettleLockOffset)
+		let waiter = startHelper(__Raw.codeAddress("waitsMain"), argument: child)
+		greenSleep(heldNanos)
+		mutexUnlock(wait, offset: waitSettleLockOffset)
+		let answer = greenAwait(waiter)
+		print("the wait answers a timeout: {answer == waitTimedOutAnswer}\n")
+		print("and has reaped its child: {failed(signalProcess(pid, signal: probeSignal))}\n")
+		childDrop(record)
+		subprocessReleaseHandle(child)
+		return 0
+	end 'main'
+
+	function waitsMain(g Count) returns Count
+		return subprocessWaitExit(greenArgument(g, index: 0), ms: runDeadlineMs)
+	end 'waitsMain'
+#else
+	function main() returns ExitCode
+		return 0
+	end 'main'
+#endif

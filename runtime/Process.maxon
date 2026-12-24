@@ -3383,6 +3383,7 @@ end 'endHold'
 			if walkRoundBegin(walk) 'listed'
 				var unlisted = 0 as Count
 				let children = walkChildren(walk, pid: own, greenThread: greenThread, unlistedAddress: __Raw.addressOf(unlisted))
+				tracedLeft(children)
 				if tryLock(tracking, offset: trackHostLockOffset) 'held'
 					if __Raw.loadWord(tracking, offset: trackHostStartingOffset) == 0 'idle'
 						for i in 0 upto idsCount(children) 'children'
@@ -3399,6 +3400,18 @@ end 'endHold'
 			end 'listed'
 			walkRelease(walk)
 		end 'reapAdoptedOrphans'
+
+		// tracedLeft lists as running each ended child of a list that a tracer holds, so that the reaping of the orphans leaves it: a
+		// thread of this process may be the tracer, whose own wait the reap would take the end from, and a later pass finds one that
+		// another process traced once that has collected it. No tracer can attach to a process that has ended, so the look holds.
+		function tracedLeft(children Count)
+			for i in 0 upto idsCount(children) 'children'
+				let listed = idsAt(children, index: i, each: listedBytes)
+				if __Raw.loadWord(listed, offset: listedEndedOffset) != 0 and tracedProcess(__Raw.loadWord(listed, offset: listedPidOffset)) 'held'
+					__Raw.storeWord(listed, offset: listedEndedOffset, value: 0)
+				end 'held'
+			end 'children'
+		end 'tracedLeft'
 
 		// endedChildWaits is whether a child of this process, whoever is to wait for it, has ended and was not waited for: a look that
 		// reaps none.
@@ -3577,8 +3590,9 @@ end 'endHold'
 		// candidateOfStat adds a child of a parent to a list of candidates as its stat says it is, its group, whether it has ended or leads a
 		// session, and its name, and gives the list. A child whose stat is gone has been waited for since the parent's children file named
 		// it, and is added ended, with no name, as one that a stat finds ended: it gave what it started to a subreaper after that read
-		// (endedAnew). One whose stat the system refuses this user is none to open either, and is left out, as the listing leaves it. A test
-		// holds the read of the stat (testHoldChildListed).
+		// (endedAnew). One whose stat the system refuses this user is none to open either, and is left out, as the listing leaves it. One
+		// that only its tracer has yet to collect is ended too (processShowsEnded): taken for one that runs, it is opened, found over and
+		// given back by every round until the end's bound has passed. A test holds the read of the stat (testHoldChildListed).
 		function candidateOfStat(candidates Count, pid Count, parent Count, stat Count, greenThread bool) returns Count
 			endHold(greenThread, hold: testHoldChildListed)
 			let read = statRead(pid, scratch: stat)
@@ -3587,7 +3601,7 @@ end 'endHold'
 			if not statHas(read, wanted: statBitParent or statBitGroup or statBitSession or statBitState) then return candidates
 			let close = __Raw.loadWord(numbers, offset: statCloseOffset)
 			let nameStart = statNameStart(stat, close: close)
-			return candidatesPut(candidates, pid: pid, parent: __Raw.loadWord(numbers, offset: statParentOffset), group: __Raw.loadWord(numbers, offset: statGroupOffset), ended: statShowsEnded(numbers, read: read), session: __Raw.loadWord(numbers, offset: statSessionOffset), name: __Raw.wrappingAdd(stat, right: nameStart), nameLength: __Raw.wrappingSub(close, right: nameStart))
+			return candidatesPut(candidates, pid: pid, parent: __Raw.loadWord(numbers, offset: statParentOffset), group: __Raw.loadWord(numbers, offset: statGroupOffset), ended: processShowsEnded(numbers, read: read, pid: pid), session: __Raw.loadWord(numbers, offset: statSessionOffset), name: __Raw.wrappingAdd(stat, right: nameStart), nameLength: __Raw.wrappingSub(close, right: nameStart))
 		end 'candidateOfStat'
 
 		// hostLeadsGroup is whether the process of an id leads a process group, as its stat says: its group is its id.
@@ -3641,7 +3655,7 @@ end 'endHold'
 								end 'full'
 								let close = __Raw.loadWord(numbers, offset: statCloseOffset)
 								let nameStart = statNameStart(statBuffer, close: close)
-								listedPut(table, index: count, pid: pid, parent: __Raw.loadWord(numbers, offset: statParentOffset), group: __Raw.loadWord(numbers, offset: statGroupOffset), ended: statShowsEnded(numbers, read: read), session: __Raw.loadWord(numbers, offset: statSessionOffset), name: __Raw.wrappingAdd(statBuffer, right: nameStart), nameLength: __Raw.wrappingSub(close, right: nameStart))
+								listedPut(table, index: count, pid: pid, parent: __Raw.loadWord(numbers, offset: statParentOffset), group: __Raw.loadWord(numbers, offset: statGroupOffset), ended: processShowsEnded(numbers, read: read, pid: pid), session: __Raw.loadWord(numbers, offset: statSessionOffset), name: __Raw.wrappingAdd(statBuffer, right: nameStart), nameLength: __Raw.wrappingSub(close, right: nameStart))
 								count = __Raw.wrappingAdd(count, right: 1)
 							end 'read'
 						end 'process'
