@@ -396,7 +396,10 @@ function taggedReadsFrom(x Instr) returns Option with Count
 		opDropSlot or
 		opDropAt or
 		opMoveSlot or
-		opMoveAt gives Option.none
+		opMoveAt or
+		opOwn or
+		opOwnSlot or
+		opOwnAt gives Option.none
 	end 'op'
 end 'taggedReadsFrom'
 
@@ -509,6 +512,7 @@ type Verifier
 		self.checkTagged(f)
 		self.checkTagWords(f)
 		self.checkTakes(f)
+		self.checkOwned(f)
 		self.checkSent(f)
 		self.frameBoxesInFrame(f)
 		self.provenRequired(f)
@@ -610,6 +614,18 @@ type Verifier
 			if not owning(f.kindAt(x.dst)) then self.problem("instruction {k} takes the {kindName(f.kindAt(x.dst))} %{takeAtSrc(x)} out of a place, and only a value that may own something is moved")
 		end 'instrs'
 	end 'checkTakes'
+
+	// checkOwned checks that each instruction that makes an array its own reads and gives a managed value, which the slot or
+	// the place it names holds.
+	function checkOwned(mutates self, f IrFunction)
+		for k in 0 upto f.instrs.count() 'instrs'
+			let x = f.instrAt(k)
+			if not makesOwned(x) then continue 'instrs'
+			self.expectKind(f, k: k, r: ownedArray(x), kind: IrKind.kindManaged)
+			self.expectKind(f, k: k, r: x.dst, kind: IrKind.kindManaged)
+			if x.op == Opcode.opOwnSlot and f.slotAt(ownSlotSlot(x)) != IrKind.kindManaged then self.problem("instruction {k} makes the array of slot {ownSlotSlot(x)} its own, and the slot holds no managed value")
+		end 'instrs'
+	end 'checkOwned'
 
 	// checkSent checks that the behaviour of each message owns exactly the captures that its `when` gives away: those of a kind
 	// that may own something, but for the cell of its reply.

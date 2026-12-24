@@ -69,7 +69,10 @@ type SlotAddrs
 			end 'vectorLoad' else if x.op == ir.Opcode.opVecStore 'vectorStore'
 				let v = self.promotedSlot(ir.vecStoreAddr(x))
 				if v.isSome() then ir.putInstr(f, k: k, x: ir.newStoreSlot(v.unwrap(), src: ir.vecStoreSrc(x), borrow: false))
-			end 'vectorStore'
+			end 'vectorStore' else if x.op == ir.Opcode.opOwnAt 'own'
+				let v = self.promotedSlot(ir.ownAtBase(x))
+				if v.isSome() then ir.putInstr(f, k: k, x: ir.newOwnSlot(x.dst, slot: v.unwrap(), src: ir.ownedArray(x), packed: ir.ownAtPacked(x)))
+			end 'own'
 		end 'rewrite'
 		return true
 	end 'promote'
@@ -131,18 +134,19 @@ type SlotAddrs
 	function useWord(mutates self, f ir.IrFunction, x ir.Instr, addr ir.Reg)
 		let slot = table.itemAt(slotOfReg, at: ir.regIndex(addr))
 		if slot == noSlotAddr then return
-		let leaves = match ir.operandUse(f, x: x, operand: ir.Operand.read(addressPlace), calls: calls) 'use'
+		let whole = match ir.operandUse(f, x: x, operand: ir.Operand.read(addressPlace), calls: calls) 'use'
 			reads or
 			projects or
-			writes gives registersOfKind(f, x: x, reads: reads, from: table.successor(addressPlace), kind: slotKindOf(f, v: slot - 1))
+			writes gives true
+			// An OwnAt drops nothing: the array it replaces owns none.
+			changes gives x.op == ir.Opcode.opOwnAt and ir.ownAtOffset(x) == 0
 			observes or
-			changes or
 			keeps or
 			takes or
 			lent or
 			unstated gives false
 		end 'use'
-		if not leaves then table.setItemAt(kept, at: slot - 1, value: true)
+		if not whole or not registersOfKind(f, x: x, reads: reads, from: table.successor(addressPlace), kind: slotKindOf(f, v: slot - 1)) then table.setItemAt(kept, at: slot - 1, value: true)
 	end 'useWord'
 
 	// keepRead keeps the slot whose address r is, which something reads as a value.
@@ -171,7 +175,7 @@ end 'SlotAddrs'
 // readsThroughAddress is whether op is a word, a byte or a vector read or write through an address, which promote can make a
 // load or a store of the slot whose address it is.
 function readsThroughAddress(op ir.Opcode) returns bool
-	return op == ir.Opcode.opLoadAt or op == ir.Opcode.opLoadByteAt or op == ir.Opcode.opStoreAt or op == ir.Opcode.opStoreByteAt or op == ir.Opcode.opVecLoad or op == ir.Opcode.opVecStore
+	return op == ir.Opcode.opLoadAt or op == ir.Opcode.opLoadByteAt or op == ir.Opcode.opStoreAt or op == ir.Opcode.opStoreByteAt or op == ir.Opcode.opVecLoad or op == ir.Opcode.opVecStore or op == ir.Opcode.opOwnAt
 end 'readsThroughAddress'
 
 // promotableKind is whether a slot of the kind k is made loads and stores where only reads and writes of its kind take its

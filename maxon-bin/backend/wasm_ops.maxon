@@ -1881,7 +1881,7 @@ end 'wasmStringRead'
 
 // wasmInPlace writes an entry in place: its place where it is there, and where it is not the panic of the call's failure, or the
 // entry.
-function wasmInPlace(mutates e WasmFn, mutates u CodeUnit, f ir.IrFunction, x ir.Instr, entry InPlaceEntry, keeps bool, size Count)
+function wasmInPlace(mutates e WasmFn, mutates u CodeUnit, f ir.IrFunction, x ir.Instr, entry InPlaceEntry, keeps bool, size Count, owned Option with Count)
 	let start = ir.callRuntimeArgsStart(x)
 	wasmInPlaceCondition(e, f: f, entry: entry, box: f.argAt(start), index: f.argAt(table.successor(start)), size: size)
 	e.body.beginIf()
@@ -1891,14 +1891,42 @@ function wasmInPlace(mutates e WasmFn, mutates u CodeUnit, f ir.IrFunction, x ir
 	if failure != ir.noFailure 'failure'
 		wasmPanicAt(e, u: u, f: f, failure: failure)
 	end 'failure' else 'entry'
+		if growsInPlace(entry) and owned.isSome() then wasmOwnEmpty(e, f: f, x: f.instrAt(owned.clone().unwrap()))
 		wasmEntryCall(e, f: f, x: x)
 	end 'entry'
 	e.body.endOp()
 end 'wasmInPlace'
 
+// wasmOwn makes the array that x reads one that may be written, unless the call after it does so where it has no room.
+function wasmOwn(mutates e WasmFn, f ir.IrFunction, x ir.Instr, later bool)
+	wasmPushValue(e, f: f, r: ir.ownedArray(x))
+	wasmPopValue(e, f: f, r: x.dst)
+	if not later then wasmOwnEmpty(e, f: f, x: x)
+end 'wasmOwn'
+
+// wasmOwnEmpty gives the result of x, which holds the array x read, a new array where the one it holds is rt.array.empty,
+// and the slot or the place that x names with it.
+function wasmOwnEmpty(mutates e WasmFn, f ir.IrFunction, x ir.Instr)
+	e.loadFrom(x.dst, disp: fullOf(arrayCapacityOffset), access: WasmMemOp.i64Load)
+	e.body.i64Eqz()
+	e.body.beginIf()
+	e.get(x.dst)
+	e.callSymbol(ir.rtSymbol(ir.ownedEntry(x)))
+	wasmTakeResults(e, f: f, dst: x.dst, throwing: false, err: ir.noReg)
+	if x.op == ir.Opcode.opOwnSlot 'slot'
+		wasmAddressOfSlot(e, slot: ir.ownSlotSlot(x), into: e.tempC)
+		wasmStoreValue(e, f: f, src: x.dst, address: e.tempC, disp: 0)
+	end 'slot'
+	if x.op == ir.Opcode.opOwnAt 'place'
+		wasmAddressTemp(e, base: ir.ownAtBase(x))
+		wasmStoreValue(e, f: f, src: x.dst, address: e.tempC, disp: fullOf(ir.ownAtOffset(x)))
+	end 'place'
+	e.body.endOp()
+end 'wasmOwnEmpty'
+
 // wasmCallRuntime calls a runtime entry as native code does (runtimeShape): the shapes that read a String's word or a box's word
 // are the read, the entries written in place are their place and then the panic or the entry, and every other call is the entry.
-function wasmCallRuntime(mutates e WasmFn, mutates u CodeUnit, f ir.IrFunction, x ir.Instr, defs DefAtList)
+function wasmCallRuntime(mutates e WasmFn, mutates u CodeUnit, f ir.IrFunction, x ir.Instr, defs DefAtList, owned Option with Count)
 	let start = ir.callRuntimeArgsStart(x)
 	let constants = runtimeConstantsOf(f, defs: defs, start: start, count: ir.callRuntimeArgsCount(x))
 	match consumes runtimeShape(f, ins: x, constants: constants) 'shape'
@@ -1913,7 +1941,7 @@ function wasmCallRuntime(mutates e WasmFn, mutates u CodeUnit, f ir.IrFunction, 
 		failing(failure) then wasmPanicAt(e, u: u, f: f, failure: failure)
 		entry then wasmEntryCall(e, f: f, x: x)
 		writeWord(width) then wasmWriteWord(e, f: f, x: x, width: width)
-		inPlace(entry, keeps, size) then wasmInPlace(e, u: u, f: f, x: x, entry: entry, keeps: keeps, size: size)
+		inPlace(entry, keeps, size) then wasmInPlace(e, u: u, f: f, x: x, entry: entry, keeps: keeps, size: size, owned: owned)
 	end 'shape'
 end 'wasmCallRuntime'
 
@@ -1940,7 +1968,8 @@ end 'wasmBoxWord'
 // wasmInstr writes one instruction of f. The operations a WebAssembly program has no form of (the system calls, the vectors, the
 // processor's own, a message or a coroutine, which the checker refuses a program) trap where they run: the runtime's source holds
 // them only in code that no program of WebAssembly's reaches (wasmNoForm).
-function wasmInstr(mutates e WasmFn, mutates u CodeUnit, p ast.Project, mutates ms ast.ModuleState, f ir.IrFunction, x ir.Instr, defs DefAtList, symbol String)
+function wasmInstr(mutates e WasmFn, mutates u CodeUnit, p ast.Project, mutates ms ast.ModuleState, f ir.IrFunction, b Count, k Count, defs DefAtList, symbol String)
+	let x = f.instrAt(k)
 	match x.op 'op'
 		opNone then panic("backend: an instruction of no operation")
 		opConst then wasmConst(e, f: f, x: x)
@@ -2047,7 +2076,7 @@ function wasmInstr(mutates e WasmFn, mutates u CodeUnit, p ast.Project, mutates 
 		opWordTag then wasmWordTag(e, x: x)
 		opAlloc then wasmAlloc(e, u: u, p: p, f: f, x: x)
 		opCall then wasmCall(e, p: p, ms: ms, f: f, x: x)
-		opCallRuntime then wasmCallRuntime(e, u: u, f: f, x: x, defs: defs)
+		opCallRuntime then wasmCallRuntime(e, u: u, f: f, x: x, defs: defs, owned: ownedBefore(f, defs: defs, first: f.blockAt(b).first, at: k))
 		opClosure then wasmClosure(e, u: u, p: p, f: f, x: x, symbol: symbol)
 		opFuncValue then wasmFuncValue(e, u: u, p: p, ms: ms, f: f, x: x)
 		opCallValue then wasmCallValue(e, f: f, x: x)
@@ -2064,6 +2093,9 @@ function wasmInstr(mutates e WasmFn, mutates u CodeUnit, p ast.Project, mutates 
 		opMoveSlot then wasmMoveSlot(e, f: f, x: x)
 		opMoveAt then wasmMoveAt(e, f: f, x: x)
 		opTakeAt then wasmTakeAt(e, f: f, x: x)
+		opOwn or
+		opOwnSlot or
+		opOwnAt then wasmOwn(e, f: f, x: x, later: isOwnedLater(f, defs: defs, own: k, endAt: f.blockAt(b).endAt))
 		opCopy then wasmCopy(e, u: u, f: f, x: x)
 	end 'op'
 end 'wasmInstr'

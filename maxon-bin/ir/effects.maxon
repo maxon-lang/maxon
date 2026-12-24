@@ -128,6 +128,9 @@ export function opEffectOf(x Instr) returns OpEffect
 		opFuncValue or
 		opBox or
 		opFrameArea or
+		opOwn or
+		opOwnSlot or
+		opOwnAt or
 		opIsType gives OpEffect.none
 		opCopy gives OpEffect.copy
 		opStoreSlot or
@@ -313,6 +316,9 @@ export function opReach(op Opcode) returns OpReach
 		opMoveSlot or
 		opMoveAt or
 		opTakeAt or
+		opOwn or
+		opOwnSlot or
+		opOwnAt or
 		opCopy gives OpReach.memory
 	end 'op'
 end 'opReach'
@@ -348,6 +354,29 @@ export function movedOutOf(x Instr) returns Reg
 	return noReg
 end 'movedOutOf'
 
+// makesOwned is whether x gives an array that is not rt.array.empty, the array it reads or a new one (Own, OwnSlot, OwnAt).
+export function makesOwned(x Instr) returns bool
+	return x.op == Opcode.opOwn or ownsInPlace(x)
+end 'makesOwned'
+
+// ownsInPlace is whether x stores the new array it may make where the one it reads was held.
+export function ownsInPlace(x Instr) returns bool
+	return x.op == Opcode.opOwnSlot or x.op == Opcode.opOwnAt
+end 'ownsInPlace'
+
+// ownedArray is the array that x, which makesOwned names, reads.
+export function ownedArray(x Instr) returns Reg
+	if x.op == Opcode.opOwn then return ownSrc(x)
+	if x.op == Opcode.opOwnSlot then return ownSlotSrc(x)
+	if x.op == Opcode.opOwnAt then return ownAtSrc(x)
+	panic("ir: {opcodeName(x.op)} makes no array its own")
+end 'ownedArray'
+
+// ownedEntry is the runtime entry that makes the new array of x, which makesOwned names.
+export function ownedEntry(x Instr) returns Rt
+	return Rt.rtBytesOwn if (x.flags and flagPacked) != 0 else Rt.rtArrayOwn
+end 'ownedEntry'
+
 // droppedType is the type whose drop x, a drop (OpEffect.drop), runs.
 export function droppedType(f IrFunction, x Instr) returns ast.TypeID
 	if x.op == Opcode.opDrop then return dropTy(f, x: x)
@@ -374,6 +403,7 @@ function derivedFrom(x Instr) returns Reg
 	if x.op == Opcode.opElemLoad then return elemLoadArr(x)
 	if x.op == Opcode.opElemAddrAt then return elemAddrAtData(x)
 	if x.op == Opcode.opBuffer then return bufferSrc(x)
+	if makesOwned(x) then return ownedArray(x)
 	return movedOutOf(x)
 end 'derivedFrom'
 

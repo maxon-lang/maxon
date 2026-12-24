@@ -8,7 +8,7 @@
 let noClobber = 0 as Count
 
 // What a loop's clobbers are, for the reads of the place of a box (motion.maxon, boxWritePlace): none, only writes of the
-// box held at one place, or any others.
+// box held at one place and of that place by an OwnAt, or any others.
 let noBoxWrites = 0 as Count
 
 let oneBoxPlace = 1 as Count
@@ -30,13 +30,15 @@ export type LoopFacts
 	// By loop: whether its clobbers are none, all box writes through one place (boxPlace), or any others.
 	var boxState as Array with Count
 	var boxPlace as ir.RegList
+	// owns is whether each loop holds an OwnAt, which may store a new array in the place boxPlace says.
+	var owns as Array with bool
 	// The members of each loop, in reverse postorder.
 	export var members as table.Csr
 	var pairFrom as Array with Count
 	var pairTo as Array with Count
 
 	export static function new() returns LoopFacts
-		return LoopFacts{loops: ir.GraphLoops.new(), headerOf: Array.create(0), clobbers: Array.create(0), lastClobber: Array.create(0), clobbersOutside: Array.create(0), lastOutside: Array.create(0), boxState: Array.create(0), boxPlace: ir.RegList.create(0), members: table.Csr.new(), pairFrom: Array.create(0), pairTo: Array.create(0)}
+		return LoopFacts{loops: ir.GraphLoops.new(), headerOf: Array.create(0), clobbers: Array.create(0), lastClobber: Array.create(0), clobbersOutside: Array.create(0), lastOutside: Array.create(0), boxState: Array.create(0), boxPlace: ir.RegList.create(0), owns: Array.create(0), members: table.Csr.new(), pairFrom: Array.create(0), pairTo: Array.create(0)}
 	end 'new'
 
 	// find finds the facts of f, whose flow is built.
@@ -55,6 +57,7 @@ export type LoopFacts
 		table.resetCounts(lastOutside, n: segs)
 		ir.resetFlags(clobbersOutside, n: loops.loopCount())
 		table.resetCounts(boxState, n: loops.loopCount())
+		ir.resetFlags(owns, n: loops.loopCount())
 		boxPlace.clear()
 		for _ in 0 upto loops.loopCount() 'places'
 			boxPlace.push(ir.noReg)
@@ -62,9 +65,14 @@ export type LoopFacts
 		for s in 0 upto segs 'segs'
 			var state = noBoxWrites
 			var place = ir.noReg
+			var owned = false
 			for k in flow.segFirstAt(s) upto flow.segEndAt(s) 'instrs'
 				if motionOf(f.instrAt(k)) == Motion.clobber 'clobber'
-					let at = boxWritePlace(f, defs: flow.defs, x: f.instrAt(k))
+					var at = boxWritePlace(f, defs: flow.defs, x: f.instrAt(k))
+					if f.instrAt(k).op == ir.Opcode.opOwnAt 'own'
+						at = ownedPlace(f.instrAt(k))
+						owned = true
+					end 'own'
 					if at == ir.noReg or (state == oneBoxPlace and not sameValue(f, defs: flow.defs, a: at, b: place)) 'other'
 						state = otherWrites
 					end 'other' else if state == noBoxWrites 'first'
@@ -78,6 +86,7 @@ export type LoopFacts
 			if flow.graph.reachedAt(s) 'marks'
 				if (try lastClobber.get(s) otherwise panic("lastClobber: index out of range")) != noClobber then markLoops(loops, s: s, marks: clobbers)
 				if (try lastOutside.get(s) otherwise panic("lastOutside: index out of range")) != noClobber then markLoops(loops, s: s, marks: clobbersOutside)
+				if owned then markLoops(loops, s: s, marks: owns)
 				if state != noBoxWrites then self.markPlaces(f, defs: flow.defs, s: s, state: state, place: place)
 			end 'marks'
 		end 'segs'
@@ -150,12 +159,19 @@ export type LoopFacts
 	// clobbersFor is whether loop l holds an instruction that may write what x, a read of f, reads. defs is where f defines
 	// each register.
 	export function clobbersFor(l Count, f ir.IrFunction, defs ir.Defs, x ir.Instr) returns bool
-		if x.op == ir.Opcode.opLoadAt and (try boxState.get(l) otherwise panic("boxState: index out of range")) == oneBoxPlace and sameValue(f, defs: defs, a: ir.loadAtAddr(x), b: try boxPlace.get(l) otherwise panic("boxPlace: index out of range")) 'place'
+		if x.op == ir.Opcode.opLoadAt and (try boxState.get(l) otherwise panic("boxState: index out of range")) == oneBoxPlace and not table.itemAt(owns, at: l) and sameValue(f, defs: defs, a: ir.loadAtAddr(x), b: try boxPlace.get(l) otherwise panic("boxPlace: index out of range")) 'place'
 			return false
 		end 'place'
 		if readsBeyondElements(f, defs: defs, x: x) then return try clobbersOutside.get(l) otherwise panic("clobbersOutside: index out of range")
 		return try clobbers.get(l) otherwise panic("clobbers: index out of range")
 	end 'clobbersFor'
+
+	// ownedPlaceOf is the place of the array that loop l pushes to, where all that l writes is that array and the place itself,
+	// by an OwnAt; or noReg.
+	function ownedPlaceOf(l Count) returns ir.Reg
+		if not table.itemAt(owns, at: l) or table.itemAt(boxState, at: l) != oneBoxPlace then return ir.noReg
+		return table.itemAt(boxPlace, at: l)
+	end 'ownedPlaceOf'
 
 	function clobbersOutsideAt(at Count) returns borrowed bool
 		return try clobbersOutside.get(at) otherwise panic("LoopFacts.clobbersOutside: an index past the end")

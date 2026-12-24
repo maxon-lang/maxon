@@ -63,6 +63,7 @@ type ArrayFrames
 	function promote(mutates self, mutates f ir.IrFunction, tt ast.TypeSlot, types ast.TypeTable, b ast.Builtins, ft ast.FuncSlot, funcReads ast.FuncTable, own Leaves, named NamedModules, mutates looks Looks) returns bool
 		if not self.findArrays(f) then return false
 		self.findSlots(f)
+		self.findOwned(f)
 		self.findViews(f)
 		calls.prepare(f, tt: tt, reads: types, b: b, ft: ft, funcReads: funcReads)
 		self.findUses(f, tt: tt, types: types, own: own, named: named, looks: looks)
@@ -88,7 +89,11 @@ type ArrayFrames
 				editor.remove(k)
 			end 'drop' else if x.op == ir.Opcode.opDropSlot and self.promotedSlot(ir.dropSlotSlot(x)) 'dropSlot'
 				editor.remove(k)
-			end 'dropSlot'
+			end 'dropSlot' else if ir.makesOwned(x) and self.promoted(x.dst) 'own'
+				// The array of a frame area is one of its own.
+				editor.replace(k, x: ir.newFieldAddr(x.dst, obj: ir.ownedArray(x), offset: 0))
+				try f.regs.set(ir.regIndex(x.dst), value: ir.IrKind.kindScalar) otherwise panic("opt: an array's box past the function's registers")
+			end 'own'
 		end 'rewrite'
 		editor.finish(f)
 		return true
@@ -183,6 +188,28 @@ type ArrayFrames
 		end 'through'
 	end 'findSlots'
 
+	// findOwned makes the array that each instruction that makes one its own (ir.makesOwned) gives the array it reads, over the
+	// registers in any order.
+	function findOwned(mutates self, f ir.IrFunction)
+		var grew = true
+		while grew 'rounds'
+			grew = false
+			for k in 0 upto f.instrs.count() 'instrs'
+				let x = f.instrAt(k)
+				if not ir.makesOwned(x) then continue 'instrs'
+				let a = table.itemAt(arrayOfReg, at: ir.regIndex(ir.ownedArray(x)))
+				if self.givesArray(x.dst, a: a) then grew = true
+			end 'instrs'
+		end 'rounds'
+	end 'findOwned'
+
+	// givesArray records that r is the array a, where a names one, and is whether that was not yet known.
+	function givesArray(mutates self, r ir.Reg, a Count) returns bool
+		if a == noFrameArray or table.itemAt(arrayOfReg, at: ir.regIndex(r)) == a then return false
+		table.setItemAt(arrayOfReg, at: ir.regIndex(r), value: a)
+		return true
+	end 'givesArray'
+
 	// findViews finds the frame areas of f that are views of an array f makes: its box, or a load of it, stored in the first
 	// word, lent. A read of a view's first word is the array's box again; a frame area made a view of two arrays keeps both.
 	// The registers need not come in the order of the blocks that define them, so it runs until it finds no more.
@@ -212,9 +239,7 @@ type ArrayFrames
 					grew = true
 				end 'store' else if x.op == ir.Opcode.opLoadField and ir.loadFieldOffset(x) == viewSourceOffset() 'source'
 					let a = table.itemAt(viewOfReg, at: ir.regIndex(ir.loadFieldObj(x)))
-					if a == noFrameArray or table.itemAt(arrayOfReg, at: ir.regIndex(x.dst)) == a then continue 'instrs'
-					table.setItemAt(arrayOfReg, at: ir.regIndex(x.dst), value: a)
-					grew = true
+					if self.givesArray(x.dst, a: a) then grew = true
 				end 'source'
 			end 'instrs'
 		end 'rounds'
@@ -246,6 +271,7 @@ type ArrayFrames
 		for k in 0 upto f.instrs.count() 'instrs'
 			let x = f.instrAt(k)
 			if x.op == ir.Opcode.opLoadAt and table.itemAt(placeOfReg, at: ir.regIndex(ir.loadAtAddr(x))) != noFrameArray then continue 'instrs'
+			if self.ownsWhereItIs(x) then continue 'instrs'
 			if x.op == ir.Opcode.opCall 'direct'
 				self.useArgs(f, x: x, own: own, named: named, looks: looks)
 				continue 'instrs'
@@ -268,6 +294,19 @@ type ArrayFrames
 			self.keepReads()
 		end 'terms'
 	end 'findUses'
+
+	// ownsWhereItIs is whether x makes an array f makes its own in no place but the slot that holds it.
+	function ownsWhereItIs(x ir.Instr) returns bool
+		if not ir.makesOwned(x) then return false
+		let a = table.itemAt(arrayOfReg, at: ir.regIndex(ir.ownedArray(x)))
+		if a == noFrameArray then return false
+		return match x.op 'op'
+			opOwn gives true
+			opOwnSlot gives table.itemAt(slotArray, at: ir.ownSlotSlot(x)) == a
+			opOwnAt gives ir.ownAtOffset(x) == 0 and table.itemAt(placeOfReg, at: ir.regIndex(ir.ownAtBase(x))) == a
+			default panic("opt: {ir.opcodeName(x.op)} makes no array its own")
+		end 'op'
+	end 'ownsWhereItIs'
 
 	// useRoom records the count that a reserve of an array gives, which is the array's room, or with fill the count that a
 	// fill of it adds: each one constant, given once.
