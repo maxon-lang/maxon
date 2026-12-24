@@ -1557,6 +1557,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-24 21:35:46 | b8217d98 | maxon profile charges CPU time to the stacks that ran it, not to one that slept | 431487 | 8424 | 8524 | 8580 | 20475300 | 1674.8 | 1770.5 | eric-pc x64-windows | C2 +14.4% since 3148dadd, Cached +36.0% since cf5def37, Lint +14.6% since f6d02133 | 5922 | 97930 | 4.1 | 0.4 | 0.8 | 21147 | — | 208110919380 (index 95.411918, 75522eec) |
 | 2026-12-24 21:39:26 | bff8eb5b | The start of a Windows child takes its job, its records and what else it inherits as parameters | 431499 | 8339 | 8523 | 8552 | 20476132 | 1679.4 | 1772.8 | eric-pc x64-windows | C2 +14.0% since 3148dadd, Cached +38.0% since cf5def37, Lint +15.2% since f6d02133 | 6007 | 97937 | 2.0 | 1.6 | 0.1 | 21252 | — | 208099424297 (index 95.408935, b8217d98) |
 | 2026-12-24 21:42:22 | 2e8c04b2 | A wait for a traced program's report is one wait in the kernel, taken by one green thread for every trace | 431659 | 8530 | 8641 | 8595 | 20481508 | 1682.4 | 1774.9 | eric-pc x64-windows | C2 +14.4% since 3148dadd, Cached +38.7% since cf5def37, Lint +14.1% since f6d02133 | 6049 | 98686 | 1.0 | 0.8 | 1.5 | 21088 | — | 208336563462 (index 95.353943, per 1000 lines) |
+| 2026-12-24 21:46:49 | 37ed3c16 | The debug stream's ring has a doorbell, and `maxon monitor` waits on it | 432248 | 8504 | 8895 | 8615 | 20512740 | 1668.0 | 1757.6 | eric-pc x64-windows | C2 +14.5% since 3148dadd, Cached +36.0% since cf5def37, Lint +15.1% since f6d02133 | 5944 | 99119 | 0.6 | 1.4 | 0.9 | 21306 | — | 208247707129 (index 95.129954, per 1000 lines) |
 
 ## Accepted rises
 
@@ -2273,6 +2274,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-24 21:35:46 | b8217d98 | eric-pc x64-windows | 6 | 77760806 | 11146.0 | 13484 | 1101.6 | 1.999 | 1.95 | 1.78 | — | 54072626 | 2.000 |
 | 2026-12-24 21:39:26 | bff8eb5b | eric-pc x64-windows | 6 | 77763986 | 11146.3 | 13812 | 1089.4 | 1.999 | 2.50 | 1.89 | — | 54072626 | 2.000 |
 | 2026-12-24 21:42:22 | 2e8c04b2 | eric-pc x64-windows | 6 | 77771406 | 11147.2 | 13671 | 1100.0 | 1.999 | 2.16 | 1.83 | — | 54072730 | 2.000 |
+| 2026-12-24 21:46:49 | 37ed3c16 | eric-pc x64-windows | 6 | 77873015 | 11151.3 | 13593 | 1100.9 | 1.999 | 2.09 | 1.81 | — | 54119446 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
