@@ -91,11 +91,6 @@ release's version as its heading when the release is cut.
   holds `(Amount, Amount)`; `[[1], [amount]]` holds `Array with Amount`; and a closure that states its parameters and no
   result, after a function that returns an alias, gives what its body gives.
   Fix: write the type with a typed head (`Prices from [1.5, price]`), or cast the value.
-- Arithmetic beside a value of an alias in an array or a map literal is held to that alias, as where it is an argument:
-  with `a` and `b` of `Amount = int(0 to 100)`, `[a, b + b]` was an `Array with int(0 to 200)` and is `E3005` unless the
-  range analysis proves the sum is an `Amount`.
-  Fix: give the literal a wider type with a typed head (`Counts from [a, b + b]`), or cast the arithmetic with
-  `try (b + b) as Amount otherwise 0`.
 - An enum with numbers beside integers that no alias names (`[5, 1, Level.low]`) is `E3005`.
   Fix: give the literal its type with a typed head (`Amounts from [5, 1, Level.low]`).
 - A `let` above `i64.max` in a tuple of a literal that no place types, beside a value of an alias that admits it
