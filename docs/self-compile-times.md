@@ -1532,6 +1532,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-24 19:06:27 | d442ca6a | The proofs fuzzer indexes a table by the code points of texts made of random bytes | 427665 | 8547 | 8418 | 8411 | 20146596 | 1643.2 | 1733.5 | eric-pc x64-windows | C2 +13.2% since 3148dadd, Cached +33.8% since cf5def37, Lint +13.3% since f6d02133 | 5771 | 96812 | 0.9 | 0.4 | 1.1 | 20696 | — | 203047732351 (index 94.467317, 7b38689c) |
 | 2026-12-24 19:14:25 | 09dd2789 | The first build after an edit makes again only the modules whose inliner looked at what changed | 428838 | 8303 | 8394 | 8278 | 20221348 | 1649.4 | 1737.6 | eric-pc x64-windows | C2 +11.2% since 3148dadd, Cached +34.9% since cf5def37, Lint +15.2% since f6d02133 | 5833 | 96812 | 1.4 | 1.0 | 0.1 | 21099 | — | 203684942223 (index 94.467017, d442ca6a) |
 | 2026-12-24 19:16:14 | 96e129da | A float prints the fewest digits that read back as it, found by one source in word arithmetic | 428928 | 8404 | 8500 | 8585 | 20219172 | 1646.7 | 1739.8 | eric-pc x64-windows | C2 +15.3% since 3148dadd, Cached +34.9% since cf5def37, Lint +17.3% since f6d02133 | 5832 | 96868 | 2.3 | 1.3 | 0.1 | 21485 | — | 203673872600 (index 94.467479, 09dd2789) |
+| 2026-12-24 19:29:44 | 70daae02 | The test of a refused kill waits for the end of the shell it started | 428928 | 8289 | 8387 | 8347 | 20219172 | 1648.2 | 1741.8 | eric-pc x64-windows | C2 +12.1% since 3148dadd, Cached +35.7% since cf5def37, Lint +14.1% since f6d02133 | 5869 | 96868 | 0.8 | 2.7 | 0.9 | 20897 | — | 203908035044 (index 94.424056, 96e129da) |
 
 ## Accepted rises
 
@@ -2223,6 +2224,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-24 19:06:27 | d442ca6a | eric-pc x64-windows | 6 | 77555038 | 11093.4 | 14203 | 1091.4 | 1.999 | 1.91 | 1.80 | — | 54042838 | 2.000 |
 | 2026-12-24 19:14:25 | 09dd2789 | eric-pc x64-windows | 6 | 77571651 | 11095.0 | 13453 | 1099.0 | 1.999 | 2.15 | 1.83 | — | 54053990 | 2.000 |
 | 2026-12-24 19:16:14 | 96e129da | eric-pc x64-windows | 6 | 77584748 | 11108.3 | 14859 | 1093.2 | 1.999 | 2.24 | 1.90 | — | 54052022 | 2.000 |
+| 2026-12-24 19:29:44 | 70daae02 | eric-pc x64-windows | 6 | 77584748 | 11108.3 | 14250 | 1096.9 | 1.999 | 2.14 | 1.85 | — | 54052022 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
