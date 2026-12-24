@@ -1,0 +1,321 @@
+function markedOr(output String, name String) returns String
+	return match singleMarked(output, name: name) 'marked'
+		some(value) gives value.clone()
+		none gives "-"
+	end 'marked'
+end 'markedOr'
+
+test 'a session s key and a lock s token are taken from exactly one line that says something'
+	if markedOr("x\ntoken=abc\ny\n", name: "token") != "abc" then panic("one line is {markedOr("x\ntoken=abc\ny\n", name: "token")}")
+	for output in ["", "token=\n", "token=a\ntoken=b\n", "a token=b\n", "session-key=a\n"] 'refused'
+		if markedOr(output, name: "token") != "-" then panic("{output:q} gives {markedOr(output, name: "token")}")
+		let failure = try requireMarked(output, name: "token") otherwise (reason) 'none'
+			if reason.exitCode() != harness.exitBuild or not reason.report().contains("no single token= line") then panic("{reason.report()}")
+			continue 'refused'
+		end 'none'
+		panic("{output:q} gave {failure}")
+	end 'refused'
+end 'a session s key and a lock s token are taken from exactly one line that says something'
+
+function jobText(report String) returns String
+	let job = try macJob(report) otherwise (reason) 'refused'
+		return "{reason.exitCode()} {reason.report()}"
+	end 'refused'
+	return match job 'job'
+		running gives "running"
+		ended(code) gives "ended {code}"
+	end 'job'
+end 'jobText'
+
+test 'a job is running or ended by its first state and exit lines, and anything else is a failed build'
+	if jobText("JOB a: alive (pid 2)\nstate=alive\nlog: x\nstate=finished\n") != "running" then panic("alive is {jobText("state=alive\n")}")
+	if jobText("state=finished\nexit=0\nexit=9\n") != "ended 0" or jobText("state=finished\nexit=3\n") != "ended 3" then panic("finished is {jobText("state=finished\nexit=3\n")}")
+	for (report, part) in [("state=finished\n", "no readable exit code: \"\""), ("state=finished\nexit=x\n", "no readable exit code: \"x\""), ("state=finished\nexit=-1\n", "no readable exit code"), ("state=finished\nexit=4294967295\n", "no readable exit code"), ("state=gone\n", "neither alive nor finished: \"gone\""), ("state=unstarted\n", "neither alive nor finished"), ("JOB a\n", "neither alive nor finished: \"\"")] 'reports'
+		let told = jobText(report)
+		if not told.startsWith("{harness.exitBuild} ") or not told.contains(part) then panic("{report:q} is {told}")
+	end 'reports'
+end 'a job is running or ended by its first state and exit lines, and anything else is a failed build'
+
+// writeScript puts an executable script at the path below the directory.
+function writeScript(dir FilePath, path String, lines StringArray) throws Failure
+	let at = dir.joinPath(FilePath.init(path))
+	try makeDirectories(try at.parent() otherwise throw fail("{at.path} has no directory"))
+	try File.writeText(at, content: "#!/usr/bin/env bash\n{lines.joined(separator: "\n")}\n", mode: FilePermission.executable) otherwise throw fail("cannot write {at.path}")
+end 'writeScript'
+
+function checkJobLine(dir FilePath) throws Failure
+	let steps = FilePath.toSlash(dir.join("steps").path)
+	try writeScript(dir, path: macBuildScript, lines: ["echo seed >> '{steps}'"])
+	try writeScript(dir, path: "tools/gate.sh", lines: ["echo \"gate $*\" >> '{steps}'"])
+	try writeScript(dir, path: "bin/benchrun", lines: ["printf '<%s>' \"$@\" >> '{steps}'", "echo >> '{steps}'"])
+	var options = harness.ArmOptions.create(0)
+	options.runs = 7
+	options.keepRefs = 2
+	options.noSlot = true
+	let note = "it's $HOME; \"quoted\" & `run` | \\ done"
+	let checkout = harness.Checkout.at(dir)
+	let shell = try checkout.bash() otherwise panic("no shell")
+	var command = checkout.command(shell, arguments: ["-c", macJobLine(options, shas: ["abc", "def"], note: note)])
+	command.directory = dir.path.clone()
+	let done = try command.run() otherwise panic("the line did not run")
+	if not done.succeeded() then panic("the line failed {done.transcript()}")
+	let noted = try readText(dir.join("steps"))
+	let expected = "seed\ngate program tools/benchrun\n<aes><--check-go>\n<aes><--lane=arm64><--runs=7><--warmup=0><--keep-refs=2><--ref=abc><--ref=def><--no-slot><--note={note}><--rows-file={macRowsFile}>\n"
+	if noted != expected then panic("the job ran {noted:q}, not {expected:q}")
+	// Without a note the Mac's run goes on where it has no Go, and writes no rows.
+	let plain = macJobLine(harness.ArmOptions.create(1), shas: StringArray.create(0), note: "")
+	if plain.contains("--check-go") or plain.contains("--note") or plain.contains("--rows-file") or not plain.endsWith("bin/benchrun aes '--lane=arm64' '--runs=5' '--warmup=1' '--keep-refs=8'") then panic("the plain line is {plain}")
+end 'checkJobLine'
+
+test 'the job builds from the seed, builds benchrun and hands it every argument as this run has it'
+	let dir = try harnessRoot("maxon-bench-aes-line")
+	try checkJobLine(dir)
+	removeTree(dir)
+end 'the job builds from the seed, builds benchrun and hands it every argument as this run has it'
+
+// MacStub is a checkout whose mac-host.sh records its calls and answers from files, in place of the Mac.
+type MacStub
+	var dir as FilePath
+	var checkout as harness.Checkout
+
+	static function make(label String) returns Self throws Failure
+		let dir = try harnessRoot(label)
+		let root = dir.join("repo")
+		let answers = FilePath.toSlash(dir.join("answers").path)
+		var lines = ["answers='{answers}'", "printf '%s\\n' \"$*\" >> \"$answers/calls\""]
+		lines.push("if [ \"$1\" = run ]; then printf '%s' \"$6\" > \"$answers/jobline\"; fi")
+		lines.push("if [ \"$1\" = fetch ] && [ -f \"$answers/rows\" ]; then cp \"$answers/rows\" \"$4\"; fi")
+		lines.push("if [ -f \"$answers/$1.first\" ]; then cat \"$answers/$1.first\"; rm \"$answers/$1.first\"")
+		lines.push("elif [ -f \"$answers/$1\" ]; then cat \"$answers/$1\"; fi")
+		lines.push("if [ -f \"$answers/$1.exit\" ]; then exit \"$(cat \"$answers/$1.exit\")\"; fi")
+		try writeScript(root, path: macHostScript, lines: lines)
+		let names = try readText(checkedOut().root.joinPath(FilePath.init("tools/scripts/lib/temp-names.tsv")))
+		try harnessWrite(root.joinPath(FilePath.init("tools/scripts/lib/temp-names.tsv")), text: names)
+		try harnessWrite(root.joinPath(FilePath.init("docs/kept.md")), text: "kept\n")
+		let stub = Self{dir: dir, checkout: harness.Checkout.at(root)}
+		try stub.git(["init", "--quiet"])
+		try stub.git(["config", "core.autocrlf", "false"])
+		try stub.commit()
+		try stub.git(["update-ref", "refs/remotes/origin/main", "HEAD"])
+		return stub
+	end 'make'
+
+	function git(arguments StringArray) throws Failure
+		_ = try checkout.git(arguments) otherwise (reason) 'failed'
+			throw fail(reason.report())
+		end 'failed'
+	end 'git'
+
+	function commit() throws Failure
+		try self.git(["add", "--all"])
+		try self.git(["-c", "user.name=test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "commit", "--quiet", "--allow-empty", "--message=files"])
+	end 'commit'
+
+	// answers gives the stub what it says from now on, and forgets what it was told.
+	function answers(names StringArray, texts StringArray) throws Failure
+		let directory = dir.join("answers")
+		removeTree(directory)
+		try makeDirectories(directory)
+		for (i, name) in names.enumerated() 'files'
+			try writeText(directory.join(name), text: try texts.get(i).clone() otherwise panic("MacStub: an answer with no text"))
+		end 'files'
+	end 'answers'
+
+	// called is the first word of each call, in order.
+	function called() returns String
+		var words = StringArray.create(0)
+		for line in self.recorded("calls").lines() 'calls'
+			let parts = line.split(" ")
+			words.push(try parts.get(0).clone() otherwise panic("MacStub: a call of no words"))
+		end 'calls'
+		return words.joined(separator: " ")
+	end 'called'
+
+	function recorded(name String) returns String
+		return try File.readText(dir.join("answers").join(name)) otherwise ""
+	end 'recorded'
+
+	function remove()
+		removeTree(dir)
+	end 'remove'
+end 'MacStub'
+
+function finishedJob(code String) returns String
+	return "JOB 1: finished (exit {code})\nstate=finished\nexit={code}\nlog: x\nstate=alive\n"
+end 'finishedJob'
+
+let stubAnswerNames = ["clone", "lock", "run", "job", "rows"]
+
+// workingAnswers are a Mac on which everything succeeds, with a row of each of the arms' two workloads.
+function workingAnswers(arms StringArray) returns StringArray
+	var rows = harness.LogRows.create(0)
+	for arm in arms 'arms'
+		rows.push(rowOf(arm, workload: "block-128"))
+		rows.push(rowOf(arm, workload: "keysetup-128"))
+	end 'arms'
+	return ["session-key=k1\nmac-host.sh: cloned\n", "token=t1\n", "job=1\n", finishedJob("0"), aesRowsJson(rows)]
+end 'workingAnswers'
+
+function macLine(note String) returns AesLine
+	let flags = try parseFlags(["--note={note}"]) otherwise panic("no flags")
+	return try AesLine.of(flags, outDir: Option.none, rowsFile: Option.none) otherwise panic("no line")
+end 'macLine'
+
+function macExit(stub MacStub, options harness.ArmOptions, note String) returns String
+	let code = try measureAesOnMac(stub.checkout, options: options, line: macLine(note), pollMs: 1) otherwise (reason) 'refused'
+		return "{reason.exitCode()} {reason.report()}"
+	end 'refused'
+	return "exit {code}"
+end 'macExit'
+
+function requireTold(told String, start String, part String)
+	if not told.startsWith(start) or not told.contains(part) then panic("{told} is not {start}... {part}")
+end 'requireTold'
+
+function checkShipped(stub MacStub) throws Failure
+	let options = harness.ArmOptions.create(0)
+	try stub.answers(stubAnswerNames, texts: workingAnswers(["slot"]))
+	try writeText(stub.dir.join("answers").join("job.first"), text: "JOB 1: alive (pid 2)\nstate=alive\n")
+	let first = macExit(stub, options: options, note: "why")
+	if first != "exit 0" then panic("a run that works is {first}")
+	if stub.called() != "clone lock run job job fetch drop" then panic("it called {stub.called()}")
+	let calls = stub.recorded("calls")
+	for part in ["clone bench-aes-", " --seed\n", " --wait=1800 bench-aes timing run\n", "run bench-aes-", " t1 bash -c ", " {macRowsFile} ", " k1\n"] 'parts'
+		if not calls.contains(part) then panic("{part:q} is not in {calls:q}")
+	end 'parts'
+	if not stub.recorded("jobline").contains("'--note=why' '--rows-file={macRowsFile}'") then panic("the job is {stub.recorded("jobline")}")
+	let log = stub.checkout.root.joinPath(FilePath.init(aesLog))
+	let written = try readText(log)
+	if not written.startsWith("# AES benchmark log\n") or not written.contains("| slot | keysetup-128 | ") then panic("the log is {written:q}")
+	// The log that the last run wrote is the one change that does not stop a run.
+	try stub.answers(stubAnswerNames, texts: workingAnswers(["slot"]))
+	let second = macExit(stub, options: options, note: "again")
+	if second != "exit 0" then panic("a second run is {second}")
+	let longer = try readText(log)
+	if longer.byteLength() <= written.byteLength() or not longer.startsWith(written) then panic("the log was not appended to: {longer:q}")
+	// Without a note nothing is fetched, and the log stays.
+	try stub.answers(stubAnswerNames, texts: workingAnswers(["slot"]))
+	let unnoted = macExit(stub, options: options, note: "")
+	if unnoted != "exit 0" or stub.called() != "clone lock run job drop" then panic("without a note: {unnoted}, {stub.called()}")
+	let after = try readText(log)
+	if after != longer then panic("a run without a note wrote the log")
+	try checkRefs(stub)
+end 'checkShipped'
+
+function checkRefs(stub MacStub) throws Failure
+	var options = harness.ArmOptions.create(0)
+	options.refs = ["HEAD"]
+	try stub.answers(stubAnswerNames, texts: workingAnswers(["ref@x", "slot"]))
+	let told = macExit(stub, options: options, note: "ab")
+	if told != "exit 0" or not stub.recorded("jobline").contains("'--ref=") then panic("an A/B is {told}: {stub.recorded("jobline")}")
+	try stub.answers(stubAnswerNames, texts: workingAnswers(["slot"]))
+	requireTold(macExit(stub, options: options, note: "ab"), start: "{harness.exitVerification} ", part: "expected 2 arm(s)")
+	if not stub.called().endsWith("fetch drop") then panic("rows of too few arms: {stub.called()}")
+end 'checkRefs'
+
+test 'a run on the Mac clones HEAD, runs under its lock, appends the fetched rows and drops the session'
+	let stub = try MacStub.make("maxon-bench-aes-mac")
+	try checkShipped(stub)
+	stub.remove()
+end 'a run on the Mac clones HEAD, runs under its lock, appends the fetched rows and drops the session'
+
+// failingMac answers as a working Mac but for one file, and gives what the run was told.
+function failingMac(stub MacStub, name String, text String) returns String throws Failure
+	try stub.answers(stubAnswerNames, texts: workingAnswers(["slot"]))
+	try writeText(stub.dir.join("answers").join(name), text: text)
+	return macExit(stub, options: harness.ArmOptions.create(0), note: "why")
+end 'failingMac'
+
+function requireDropped(stub MacStub, told String, start String, part String, called String)
+	requireTold(told, start: start, part: part)
+	if stub.called() != called then panic("{told}: it called {stub.called()}, not {called}")
+	if File.exists(stub.checkout.root.joinPath(FilePath.init(aesLog))) then panic("{told}: the log was written")
+end 'requireDropped'
+
+function checkFailures(stub MacStub) throws Failure
+	let build = "{harness.exitBuild} "
+	requireDropped(stub, told: try failingMac(stub, name: "job", text: finishedJob("3")), start: "exit 3", part: "exit 3", called: "clone lock run job drop")
+	requireDropped(stub, told: try failingMac(stub, name: "job", text: "JOB 1: gone\nstate=gone\n"), start: build, part: "neither alive nor finished", called: "clone lock run job drop")
+	requireDropped(stub, told: try failingMac(stub, name: "lock.exit", text: "3"), start: build, part: "mac-host.sh lock ", called: "clone lock drop")
+	requireDropped(stub, told: try failingMac(stub, name: "lock", text: "nothing\n"), start: build, part: "no single token= line", called: "clone lock drop")
+	requireDropped(stub, told: try failingMac(stub, name: "run.exit", text: "1"), start: build, part: "mac-host.sh run ", called: "clone lock run drop")
+	// A clone that fails after it made the session has printed its key.
+	requireDropped(stub, told: try failingMac(stub, name: "clone.exit", text: "1"), start: build, part: "mac-host.sh clone ", called: "clone drop")
+	try stub.answers(["clone.exit"], texts: ["1"])
+	requireDropped(stub, told: macExit(stub, options: harness.ArmOptions.create(0), note: ""), start: build, part: "mac-host.sh clone ", called: "clone")
+	requireDropped(stub, told: try failingMac(stub, name: "clone", text: "cloned\n"), start: build, part: "no single session-key= line", called: "clone")
+	requireDropped(stub, told: try failingMac(stub, name: "clone", text: "mac-host.sh: skipped\n"), start: "{harness.exitUsage} ", part: "no Mac is configured", called: "clone")
+	requireDropped(stub, told: try failingMac(stub, name: "rows", text: "[]"), start: "{harness.exitVerification} ", part: "holds no rows", called: "clone lock run job fetch drop")
+	// A drop that fails after a good run is the run's failure, and no row is appended.
+	requireDropped(stub, told: try failingMac(stub, name: "drop.exit", text: "1"), start: build, part: "mac-host.sh drop ", called: "clone lock run job fetch drop")
+	// After a failure, the drop's own does not take its place.
+	try stub.answers(stubAnswerNames, texts: workingAnswers(["slot"]))
+	try writeText(stub.dir.join("answers").join("job"), text: "state=gone\n")
+	try writeText(stub.dir.join("answers").join("drop.exit"), text: "1")
+	requireDropped(stub, told: macExit(stub, options: harness.ArmOptions.create(0), note: ""), start: build, part: "neither alive nor finished", called: "clone lock run job drop")
+end 'checkFailures'
+
+test 'every failure of a run on the Mac leaves the log alone and drops the session that was made'
+	let stub = try MacStub.make("maxon-bench-aes-fail")
+	try checkFailures(stub)
+	stub.remove()
+end 'every failure of a run on the Mac leaves the log alone and drops the session that was made'
+
+function checkEnded(mutates stub MacStub, ending RunEnd.handle) throws Failure
+	try stub.answers(stubAnswerNames, texts: workingAnswers(["slot"]))
+	stub.checkout.runEnd = Option.some(ending.clone())
+	let told = macExit(stub, options: harness.ArmOptions.create(0), note: "why")
+	let called = stub.called()
+	// The lock is ended as it starts, so whether it wrote its line is not fixed; the session is made and dropped all the same.
+	if not told.startsWith("{harness.exitBuild} ") or not called.startsWith("clone") or not called.endsWith("drop") or called.contains("run") then panic("{told}: it called {called}")
+	try pauseFor(Option.some(ending.clone()), ms: 3600000) otherwise (reason) 'ended'
+		if not reason.report().contains("asked to end") then panic("{reason.report()}")
+		return
+	end 'ended'
+	panic("a wait went on in a run that was asked to end")
+end 'checkEnded'
+
+test 'a run that is asked to end drops its session, and waits no longer for the Mac s job'
+	var stub = try MacStub.make("maxon-bench-aes-ended")
+	let ending = spawn RunEnd.create()
+	_ = try await ending.handle.end() otherwise panic("the run's end is gone")
+	try checkEnded(stub, ending: ending.handle)
+	ending.stop()
+	// A signal stops the run end's service, which answers nothing after that.
+	let stopped = spawn RunEnd.create()
+	let gone = stopped.handle
+	stopped.stop()
+	try checkEnded(stub, ending: gone)
+	stub.remove()
+end 'a run that is asked to end drops its session, and waits no longer for the Mac s job'
+
+function checkRefusals(stub MacStub) throws Failure
+	try stub.answers(stubAnswerNames, texts: workingAnswers(["slot"]))
+	let usage = "{harness.exitUsage} "
+	var named = harness.ArmOptions.create(0)
+	named.compilers = ["maxon"]
+	requireTold(macExit(stub, options: named, note: ""), start: usage, part: "--compiler names a binary on this host")
+	var nothing = harness.ArmOptions.create(0)
+	nothing.noSlot = true
+	requireTold(macExit(stub, options: nothing, note: ""), start: usage, part: "nothing to run")
+	let flags = try parseFlags(["--note=why"])
+	for (outDir, rowsFile, part) in [(Option.some(stub.dir.clone()), Option.none as Option with FilePath, "--out-dir names a directory of this host"), (Option.none as Option with FilePath, Option.some(stub.dir.clone()), "--rows-file names a file of this host")] 'given'
+		let line = try AesLine.of(flags, outDir: outDir.clone(), rowsFile: rowsFile.clone()) otherwise panic("no line")
+		_ = try measureAesOnMac(stub.checkout, options: harness.ArmOptions.create(0), line: line, pollMs: 1) otherwise (reason) 'refused'
+			requireTold("{reason.exitCode()} {reason.report()}", start: usage, part: part)
+			continue 'given'
+		end 'refused'
+		panic("{part}: not refused")
+	end 'given'
+	try harnessWrite(stub.checkout.root.joinPath(FilePath.init("docs/kept.md")), text: "changed\n")
+	requireTold(macExit(stub, options: harness.ArmOptions.create(0), note: ""), start: usage, part: "uncommitted changes, which the Mac would not measure")
+	try stub.commit()
+	requireTold(macExit(stub, options: harness.ArmOptions.create(0), note: ""), start: usage, part: "HEAD is on no remote branch")
+	if stub.called() != "" then panic("a refused run called {stub.called()}")
+end 'checkRefusals'
+
+test 'a run that the Mac cannot make as it is asked is refused before anything is called'
+	let stub = try MacStub.make("maxon-bench-aes-refused")
+	try checkRefusals(stub)
+	stub.remove()
+end 'a run that the Mac cannot make as it is asked is refused before anything is called'

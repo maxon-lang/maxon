@@ -128,6 +128,7 @@ and against Go. Run it from the repository's root (`--root=<dir>` names another)
 | Verb | What it times | Described in |
 |---|---|---|
 | `hash` | the stdlib's seeded hash and SHA-256, each Maxon arm once for each hash tier | [bench/hash/README.md](../bench/hash/README.md) |
+| `aes` | the stdlib's AES and AES-GCM on one lane: x64, arm64 (on the shared Mac from an x64 host) or wasm | [bench/aes/README.md](../bench/aes/README.md) |
 | `tidy` | nothing: `benchrun tidy <out-dir>... [--keep-refs=8]` marks output directories and prunes their ref compilers | below |
 
 ### Arms

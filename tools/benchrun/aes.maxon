@@ -1,0 +1,455 @@
+// `aes`: the stdlib's AES and AES-GCM against Go's on one lane (bench/aes/README.md). A lane is a target and what runs its
+// programs: the host itself for a native lane, wasmtime for wasm. The arm64 lane of a host that is not arm64 runs on the
+// shared Mac (aesmac.maxon).
+
+// What the verb takes beside the arms' flags, and the flags of either that take no value. --rows-file is what the run on the
+// Mac is given in place of a log to append to.
+let aesFlags = ["lane", "profile", "note", "out-dir", "check-go", "rows-file", "root"]
+
+let aesSwitches = ["no-slot", "check-go", "profile"]
+
+let aesOutDir = "bench/aes/out"
+
+let aesLog = "docs/aes-benchmark-log.md"
+
+// bench/common/BenchProgram.maxon's defaultRepeats and wasmDivisor, which the Go arms are given: the Maxon program of the
+// wasm lane reads no arguments.
+let aesRepeats = 5 as Count
+
+let aesNativeDivisor = 1 as Count
+
+let aesWasmDivisor = 10 as Count
+
+let aesProfileRepeats = 1 as Count
+
+let aesProfileDivisor = 10 as Count
+
+let aesProfileRate = 1000 as Count
+
+let aesProfileReport = "profile.txt"
+
+let aesWasmTargetFlag = "--target=wasm32-wasi"
+
+let wasmSuffix = ".wasm"
+
+let wasmtimeDirectory = "vendor/wasmtime"
+
+let wasmtimeExitFlags = ["-S", "cli-exit-with-code=y"]
+
+let defaultVariantName = "default"
+
+let puregoVariantName = "purego"
+
+let aesArmColumn = "arm"
+
+let aesWorkloadColumn = "workload"
+
+let rowsStagingSuffix = ".partial"
+
+enum AesLane
+	x64 = "x64"
+	arm64 = "arm64"
+	wasm = "wasm"
+end 'AesLane'
+
+// AesGoRole is which of a log's Go columns an arm fills.
+enum AesGoRole
+	portable
+	hardware
+end 'AesGoRole'
+
+type AesGoArm
+	var name as String
+	var role as AesGoRole
+	var variant as harness.GoVariant
+
+	static function make(name String, role AesGoRole, consumes variant harness.GoVariant) returns Self
+		return Self{name: name.clone(), role: role, variant: variant}
+	end 'make'
+end 'AesGoArm'
+
+typealias AesGoArms = Array with AesGoArm
+
+function defaultGoVariant() returns harness.GoVariant
+	return harness.GoVariant.make(defaultVariantName, tags: StringArray.create(0))
+end 'defaultGoVariant'
+
+// nativeGoArms are Go's portable code and its own build, whose hardware instructions the lane names.
+function nativeGoArms(hardware String) returns AesGoArms
+	return [AesGoArm.make("go-purego", role: AesGoRole.portable, variant: harness.GoVariant.make(puregoVariantName, tags: [puregoVariantName])), AesGoArm.make(hardware, role: AesGoRole.hardware, variant: defaultGoVariant())]
+end 'nativeGoArms'
+
+function aesGoArms(lane AesLane) returns AesGoArms
+	return match lane 'lane'
+		x64 gives nativeGoArms("go-aesni")
+		arm64 gives nativeGoArms("go-armv8")
+		// Go's standard build for wasm is its portable code.
+		wasm gives [AesGoArm.make("go-std", role: AesGoRole.portable, variant: defaultGoVariant())]
+	end 'lane'
+end 'aesGoArms'
+
+// hostLane is this host's native lane.
+function hostLane() returns AesLane
+	#if arch(x64)
+		return AesLane.x64
+	#endif
+	#if arch(arm64)
+		return AesLane.arm64
+	#endif
+	#if arch(wasm32)
+		return AesLane.wasm
+	#endif
+end 'hostLane'
+
+// AesRoute is where a lane's programs run.
+enum AesRoute
+	here
+	onMac
+end 'AesRoute'
+
+function aesRoute(lane AesLane, host AesLane, profile bool) returns AesRoute throws harness.Failure
+	if profile and lane == AesLane.wasm then throw harness.Failure.usage("--profile profiles a native binary; use --lane=x64 or --lane=arm64")
+	if profile and lane != host then throw harness.Failure.usage("--profile needs a host that runs the {lane.rawValue} lane natively; start the run on the Mac with tools/scripts/mac-host.sh run")
+	return match lane 'lane'
+		wasm gives AesRoute.here
+		arm64 gives AesRoute.here if host == lane else AesRoute.onMac
+		x64 gives try hostOnly(lane, host: host)
+	end 'lane'
+end 'aesRoute'
+
+function hostOnly(lane AesLane, host AesLane) returns AesRoute throws harness.Failure
+	if lane != host then throw harness.Failure.usage("this host is {host.rawValue}; the {lane.rawValue} lane runs on an {lane.rawValue} host")
+	return AesRoute.here
+end 'hostOnly'
+
+// AesLine is what a command line says beside its arms.
+type AesLine
+	var lane as AesLane
+	var note as String
+	var profile as bool
+	var outDir as Option with FilePath
+	var rowsFile as Option with FilePath
+
+	static function of(flags Flags, consumes outDir Option with FilePath, consumes rowsFile Option with FilePath) returns Self throws harness.Failure
+		let note = flags.value("note", fallback: "")
+		if rowsFile.isSome() and note == "" then throw harness.Failure.usage("--rows-file carries the rows that --note records")
+		let named = flags.value("lane", fallback: hostLane().rawValue)
+		let lane = try AesLane.fromRawValue(named) otherwise throw harness.Failure.usage("--lane is x64, arm64 or wasm, not {named:q}")
+		return Self{lane: lane, note: note, profile: flags.has("profile"), outDir: outDir, rowsFile: rowsFile}
+	end 'of'
+end 'AesLine'
+
+// Wasmtime is what runs the wasm lane's programs, which the host of its rows names.
+type Wasmtime
+	var path as String
+	var version as String
+
+	static function make(path String, version String) returns Self
+		return Self{path: path.clone(), version: version.clone()}
+	end 'make'
+
+	static function vendored(checkout harness.Checkout) returns Self throws harness.Failure
+		let path = checkout.root.joinPath(FilePath.init("{wasmtimeDirectory}/wasmtime{executableSuffix()}"))
+		if not File.exists(path) then throw harness.Failure.build("no wasmtime at {path.path}; run tools/scripts/fetch-vendor.sh")
+		let version = try harness.printedBy(checkout.command(path.path, arguments: ["--version"]))
+		return Self.make(path.path, version: version)
+	end 'vendored'
+end 'Wasmtime'
+
+// aesWords is how an arm's program is run: the program and its arguments, under wasmtime where the lane has one.
+function aesWords(wasmtime Option with Wasmtime, kind harness.ArmKind, exe String) returns StringArray
+	let divisor = aesWasmDivisor if wasmtime.isSome() else aesNativeDivisor
+	let arguments = ["{aesRepeats}", "{divisor}"]
+	var words = StringArray.create(0)
+	if wasmtime.isSome() 'hosted'
+		let runner = wasmtime.clone().unwrap()
+		words.append([runner.path.clone(), "run"])
+		if kind == harness.ArmKind.maxon then words.append(wasmtimeExitFlags.clone())
+		words.push(exe.clone())
+		if kind == harness.ArmKind.peer then words.append(arguments)
+	end 'hosted' else 'direct'
+		words.push(exe.clone())
+		words.append(arguments)
+	end 'direct'
+	return words
+end 'aesWords'
+
+function aesSpec() returns harness.BenchSpec
+	return harness.BenchSpec.make("bench-aes", goDirectory: "bench/aes/go", maxonSource: "bench/aes/aes.maxon", maxonStem: "aes", unit: harness.PerOpUnit.micros(), raiseIterationsIn: "in bench/aes/aes.maxon (baseIterationsOf) and bench/aes/go/main.go together")
+end 'aesSpec'
+
+function aesLogColumns() returns StringArray
+	return ["date", "head", "tree", "lane", "host", "runs", aesArmColumn, aesWorkloadColumn, "Maxon", "Go portable", "Go hardware", "vs portable", "vs hardware", "note"]
+end 'aesLogColumns'
+
+function aesColumn(name String) returns Count
+	for (i, column) in aesLogColumns().enumerated() 'columns'
+		if column == name then return i as Count
+	end 'columns'
+	panic("aesColumn: the log has no column {name}")
+end 'aesColumn'
+
+function aesLogDescription() returns harness.LogDescription
+	let intro = "Best-of time of the stdlib AES and AES-GCM (`bench/aes/aes.maxon`) against Go, per workload and lane,\nby `tools/benchrun aes`. **Read the tables downwards**: each row is one measurement of one workload,\ndated, and the ratio columns are the numbers the AES parity work drives to 1.0 or below."
+	let bullets = ["**Only rows from one lane and host compare.** Each row names both: the host cell holds the OS, the machine, the CPU model and the Go version the row ran."]
+	var notes = StringArray.create(0)
+	notes.push("Columns: `Maxon` and the Go columns are the best time of `runs` interleaved process runs, each of which")
+	notes.push("already took the best of 5 repetitions: MB/s, or microseconds per operation for key setup. `vs ...` is the")
+	notes.push("Maxon time over that Go arm's time, so below 1.0 Maxon is faster. The Go arms are `portable` (`-tags purego`")
+	notes.push("on x64 and arm64, Go's own wasm build on wasm: the table AES with constant-time GHASH) and `hardware`")
+	notes.push("(Go's default build: AES-NI and PCLMULQDQ on x64, ARMv8 Crypto on arm64; absent on wasm). `arm` names the")
+	notes.push("Maxon compiler (`slot`, `ref@<sha>`, or a `--label`); `tree` is whether the harness's checkout was clean.")
+	return harness.LogDescription.make("AES benchmark log", intro: intro, bullets: bullets, notes: notes.joined(separator: "\n"), columns: aesLogColumns())
+end 'aesLogDescription'
+
+// aesRows are a log's rows of a run: one for each workload that each Maxon arm printed.
+function aesRows(context harness.SessionContext, runs Count, lane AesLane, collected harness.Collected, maxonArms StringArray, goArms AesGoArms, note String) returns harness.LogRows
+	let unit = aesSpec().unit.clone()
+	var rows = harness.LogRows.create(0)
+	for arm in maxonArms 'arms'
+		for workload in collected.order 'workloads'
+			if not collected.cell(workload, arm: arm).isSome() then continue 'workloads'
+			var cells = [harness.throughputCell(collected, workload: workload, arm: arm, unit: unit)]
+			var ratios = StringArray.create(0)
+			for role in AesGoRole.allCases 'roles'
+				let named = goArmOf(goArms, role: role)
+				if named.isSome() 'paired'
+					let peer = named.clone().unwrap()
+					cells.push(harness.throughputCell(collected, workload: workload, arm: peer, unit: unit))
+					ratios.push(harness.ratioCell(collected, workload: workload, numerator: arm, denominator: peer))
+				end 'paired' else 'alone'
+					cells.push(harness.noCell.clone())
+					ratios.push(harness.noCell.clone())
+				end 'alone'
+			end 'roles'
+			var row = harness.rowPrefix(context, runs: runs, lane: Option.some(lane.rawValue))
+			row.append([arm.clone(), workload.clone()])
+			row.append(cells)
+			row.append(ratios)
+			row.push(harness.noteCell(note))
+			rows.push(row)
+		end 'workloads'
+	end 'arms'
+	return rows
+end 'aesRows'
+
+// goArmOf is the name of the lane's Go arm of that role, where it has one.
+function goArmOf(arms AesGoArms, role AesGoRole) returns Option with String
+	for arm in arms 'arms'
+		if arm.role == role then return Option.some(arm.name.clone())
+	end 'arms'
+	return Option.none
+end 'goArmOf'
+
+// aesRowsJson is the rows file that the run on the Mac writes: an array of rows, each an array of its cells.
+function aesRowsJson(rows harness.LogRows) returns String
+	var written = StringArray.create(0)
+	for row in rows 'rows'
+		var cells = StringArray.create(0)
+		for cell in row 'cells'
+			cells.push(Json.quote(cell))
+		end 'cells'
+		written.push("[{cells.joined(separator: ",")}]")
+	end 'rows'
+	return "[{written.joined(separator: ",")}]\n"
+end 'aesRowsJson'
+
+// textCells are the cells of a row of a rows file, where it is an array of texts.
+function textCells(document JsonDoc, row JsonNodeId) returns Option with StringArray
+	let length = try document.arrayLength(row) otherwise return Option.none
+	var cells = StringArray.create(0)
+	for i in 0 upto length 'cells'
+		let at = try document.arrayAt(row, index: i) otherwise panic("textCells: a cell past the row")
+		if document.get(at).kind != JsonKind.jsonString then return Option.none
+		cells.push(document.get(at).stringValue.clone())
+	end 'cells'
+	return Option.some(cells)
+end 'textCells'
+
+// aesRowsFrom are the rows of a rows file that a run of that many Maxon arms wrote: rows of the log's columns, each workload
+// at most once for each arm.
+function aesRowsFrom(text String, arms Count) returns harness.LogRows throws harness.Failure
+	let named = "the Mac's rows file {macRowsFile}"
+	let document = try Json.parse(text) otherwise (error) 'unparsed'
+		throw harness.Failure.verification("{named} is unreadable: {error}")
+	end 'unparsed'
+	let count = try document.arrayLength(document.root) otherwise throw harness.Failure.verification("{named} holds no rows")
+	if count == 0 then throw harness.Failure.verification("{named} holds no rows")
+	let width = aesLogColumns().count()
+	let armAt = aesColumn(aesArmColumn)
+	let workloadAt = aesColumn(aesWorkloadColumn)
+	var rows = harness.LogRows.create(0)
+	var armsSeen = StringArray.create(0)
+	var workloads = StringArray.create(0)
+	var pairs = StringArray.create(0)
+	for i in 0 upto count 'rows'
+		let at = try document.arrayAt(document.root, index: i) otherwise panic("aesRowsFrom: a row past the array")
+		let unfit = "{named} holds a row that is not {width} text cells: row {i + 1}"
+		let cells = match textCells(document, row: at) 'cells'
+			some(found) gives found.clone()
+			none throws harness.Failure.verification(unfit)
+		end 'cells'
+		if cells.count() != width then throw harness.Failure.verification(unfit)
+		let arm = try cells.get(armAt).clone() otherwise panic("aesRowsFrom: a row with no arm")
+		let workload = try cells.get(workloadAt).clone() otherwise panic("aesRowsFrom: a row with no workload")
+		if not armsSeen.contains(arm) then armsSeen.push(arm.clone())
+		if not workloads.contains(workload) then workloads.push(workload.clone())
+		let pair = "{arm}\t{workload}"
+		if not pairs.contains(pair) then pairs.push(pair)
+		rows.push(cells)
+	end 'rows'
+	if armsSeen.count() != arms or pairs.count() != rows.count() then throw harness.Failure.verification("{named} holds {rows.count()} rows over {armsSeen.count()} arm(s) and {workloads.count()} workload(s); expected {arms} arm(s), each workload at most once per arm")
+	return rows
+end 'aesRowsFrom'
+
+// writeRowsFile puts the whole file at the path in one step, so that a fetch never reads half of one.
+function writeRowsFile(path FilePath, rows harness.LogRows) throws harness.Failure
+	let directory = try path.parent() otherwise throw harness.Failure.build("{path.path} has no directory")
+	try Directory.createAll(directory) otherwise throw harness.Failure.build("cannot create {directory.path}")
+	let staging = directory.join("{path.filename()}{rowsStagingSuffix}")
+	try File.writeText(staging, content: aesRowsJson(rows)) otherwise throw harness.Failure.build("cannot write {staging.path}")
+	try File.rename(staging, to: path) otherwise throw harness.Failure.build("cannot move {staging.path} to {path.path}")
+end 'writeRowsFile'
+
+function aesUsage() returns StringArray
+	return ["  benchrun aes [--lane=x64|arm64|wasm] [--profile] [--note=<text>] [--out-dir={aesOutDir}] [--check-go] [--root=.]", armUsageLine.clone(), "      Time the stdlib's AES and AES-GCM against Go's on one lane, by default this host's; from a host that is not arm64,", "      the arm64 lane runs on the shared Mac."]
+end 'aesUsage'
+
+// absoluteFlag is the path that a flag names, made absolute, where the line gives the flag.
+function absoluteFlag(flags Flags, name String) returns Option with FilePath throws Failure
+	return match flags.given(name) 'flag'
+		some(path) gives Option.some(try absolute(path))
+		none gives Option.none
+	end 'flag'
+end 'absoluteFlag'
+
+function aesCommand(flags Flags, stop Stop) returns ExitCode throws Failure
+	try requireHarnessLine(flags, own: aesFlags)
+	let root = try absolute(flags.value("root", fallback: "."))
+	let outDir = try absoluteFlag(flags, name: "out-dir")
+	let rowsFile = try absoluteFlag(flags, name: "rows-file")
+	let checkout = harness.Checkout.at(root, runEnd: Option.some(stop.runEnd()))
+	return try benchAes(flags, checkout: checkout, outDir: outDir, rowsFile: rowsFile) otherwise (reason) 'refused'
+		throw Failure.benched(reason)
+	end 'refused'
+end 'aesCommand'
+
+function benchAes(flags Flags, checkout harness.Checkout, outDir Option with FilePath, rowsFile Option with FilePath) returns ExitCode throws harness.Failure
+	if flags.has("check-go") 'locating'
+		try harness.checkGo(checkout, go: try neededGo("--check-go is there to locate it"))
+		return exitDone
+	end 'locating'
+	let options = try armOptionsOf(flags, warmup: 0)
+	try options.check()
+	let line = try AesLine.of(flags, outDir: outDir.clone(), rowsFile: rowsFile.clone())
+	return match try aesRoute(line.lane, host: hostLane(), profile: line.profile) 'route'
+		here gives try measureAesHere(checkout, options: options, line: line)
+		onMac gives try measureAesOnMac(checkout, options: options, line: line, pollMs: macPollMs)
+	end 'route'
+end 'benchAes'
+
+function measureAesHere(checkout harness.Checkout, options harness.ArmOptions, line AesLine) returns ExitCode throws harness.Failure
+	let wasmtime = match line.lane 'lane'
+		wasm gives Option.some(try Wasmtime.vendored(checkout))
+		x64 or
+		arm64 gives Option.none
+	end 'lane'
+	var skipped = Skipped.create()
+	let go = try peerGo(line.note, leftOut: "the Go arms of the tables were not run", skipped: skipped)
+	var reserved = StringArray.create(0)
+	for arm in aesGoArms(line.lane) 'reserved'
+		reserved.push(arm.name.clone())
+	end 'reserved'
+	let plan = try harness.planArms(checkout, options: options, reserved: reserved)
+	let outDir = match line.outDir 'out'
+		some(directory) gives directory.clone()
+		none gives checkout.root.join(aesOutDir).normalize()
+	end 'out'
+	var held = try harness.openOutputRoot(checkout, outDir: outDir, keepRefs: options.keepRefs, plan: plan)
+	try measureAesArms(checkout, options: options, line: line, plan: plan, outDir: outDir, go: go, wasmtime: wasmtime) otherwise (reason) 'unmeasured'
+		held.close()
+		throw reason
+	end 'unmeasured'
+	held.close()
+	skipped.printLast()
+	return exitDone
+end 'measureAesHere'
+
+function measureAesArms(checkout harness.Checkout, options harness.ArmOptions, line AesLine, plan harness.Plan, outDir FilePath, go Option with String, wasmtime Option with Wasmtime) throws harness.Failure
+	let spec = aesSpec()
+	let goArms = aesGoArms(line.lane)
+	var build = harness.BenchBuild.create(plan.clone(), outDir: outDir, go: go.clone())
+	build.base = outDir.join(line.lane.rawValue)
+	for arm in goArms 'variants'
+		build.variants.push(arm.variant.clone())
+	end 'variants'
+	if line.lane == AesLane.wasm 'cross'
+		build.goTargetEnv.upsert("GOOS", value: "wasip1")
+		build.goTargetEnv.upsert("GOARCH", value: "wasm")
+		build.goExeSuffix = wasmSuffix.clone()
+		build.maxonArgs.push(aesWasmTargetFlag.clone())
+		build.maxonExeSuffix = wasmSuffix.clone()
+	end 'cross'
+	build.targetLabel = " on {line.lane.rawValue}"
+	let built = try harness.buildBench(checkout, spec: spec, build: build)
+	var host = harness.hostDescription()
+	match wasmtime 'runner'
+		some(vendored) then host = "{host}, {vendored.version}"
+		none then break
+	end 'runner'
+	let context = try harness.runContext(checkout, host: host, built: built)
+	print(harness.runHeader(spec, context: context, options: options, built: built, details: ["lane {line.lane.rawValue}"]))
+	var runnables = harness.Runnables.create(0)
+	var maxonNames = StringArray.create(0)
+	for arm in built.arms 'compilers'
+		addAesArm(runnables, names: maxonNames, checkout: checkout, wasmtime: wasmtime, name: arm.label, kind: harness.ArmKind.maxon, exe: arm.exe, directory: arm.directory)
+	end 'compilers'
+	var goNames = StringArray.create(0)
+	if built.go.isSome() 'peer'
+		let program = built.go.clone().unwrap()
+		for arm in goArms 'arms'
+			let exe = program.executable(arm.variant.name)
+			let beside = try FilePath.init(exe).parent() otherwise panic("aes: a Go program with no directory")
+			addAesArm(runnables, names: goNames, checkout: checkout, wasmtime: wasmtime, name: arm.name, kind: harness.ArmKind.peer, exe: exe, directory: beside)
+		end 'arms'
+	end 'peer'
+	var tableArms = maxonNames.clone()
+	tableArms.append(goNames.clone())
+	let ratios = harness.ratioTablesPerMaxonArm(maxonNames, peerArms: goNames) if goNames.count() > 0 else harness.RatioTables.create(0)
+	let collected = try harness.runAndReport(checkout, spec: spec, options: options, runnables: runnables, tableArms: tableArms, ratios: ratios)
+	if line.profile then try profileAesArms(checkout, arms: built.arms)
+	if line.note == "" then return
+	let rows = aesRows(context, runs: options.runs, lane: line.lane, collected: collected, maxonArms: maxonNames, goArms: goArms, note: line.note)
+	if line.rowsFile.isSome() 'carried'
+		let path = line.rowsFile.clone().unwrap()
+		try writeRowsFile(path, rows: rows)
+		print("\n  {rows.count()} row(s) written to {path.path}\n")
+		return
+	end 'carried'
+	try harness.appendLogRows(checkout.root.joinPath(FilePath.init(aesLog)), header: aesLogDescription().header(), rows: rows)
+	print("\n  {rows.count()} row(s) appended to {aesLog}\n")
+end 'measureAesArms'
+
+// addAesArm adds an arm's program to what the lane runs, and its name to the names of its side.
+function addAesArm(mutates runnables harness.Runnables, mutates names StringArray, checkout harness.Checkout, wasmtime Option with Wasmtime, name String, kind harness.ArmKind, exe String, directory FilePath)
+	let words = aesWords(wasmtime, kind: kind, exe: exe)
+	let program = try words.get(0).clone() otherwise panic("aes: a command with no program")
+	var arguments = StringArray.create(0)
+	for i in 1 upto words.count() 'arguments'
+		arguments.push(words.get(i).clone())
+	end 'arguments'
+	var command = checkout.command(program, arguments: arguments)
+	command.directory = directory.path.clone()
+	runnables.push(harness.Runnable.make(name, kind: kind, command: command))
+	names.push(name.clone())
+end 'addAesArm'
+
+function profileAesArms(checkout harness.Checkout, arms harness.MaxonArms) throws harness.Failure
+	for arm in arms 'arms'
+		let profile = try harness.profileArm(checkout, arm: arm, arguments: ["{aesProfileRepeats}", "{aesProfileDivisor}"], ratePerSecond: aesProfileRate, reportName: aesProfileReport)
+		print("\n  profile of {arm.label} (repeats {aesProfileRepeats}, divisor {aesProfileDivisor}) -> {profile.path.path}\n")
+		for text in harness.hotFunctionsSection(profile.report) 'lines'
+			print("  {text}\n")
+		end 'lines'
+	end 'arms'
+end 'profileAesArms'
