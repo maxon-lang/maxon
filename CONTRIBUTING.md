@@ -59,7 +59,7 @@ agreed before you invest the work.
 
 ### Improve the docs and examples
 
-Documentation and examples are high-leverage contributions — a language designed to be *read*
+Documentation and examples are high-leverage contributions — a language built for *review*
 lives or dies on how well it's explained. Typo fixes, clearer explanations, and new example
 programs in [`examples/`](examples/) are all valuable. Examples should be real, compilable
 `.maxon` files.

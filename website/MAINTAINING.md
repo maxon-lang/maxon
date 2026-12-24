@@ -258,8 +258,7 @@ to a page or file that does not exist.
 The install commands and paths on this site are the ones `public/install.sh` and
 `public/install.ps1` implement: `~/.maxon/bin` and `~/.maxon/stdlib`, `MAXON_INSTALL`, and the
 options each script's usage lists. The build-from-source steps are the repository's own
-(`README.md`, `CONTRIBUTING.md`): seed `.bootstrap/` with `tools/scripts/fetch-seed.sh`, then
-`tools/scripts/build-from-seed.sh`.
+(`README.md`, `CONTRIBUTING.md`): `maxon run build` in a clone, with the latest release installed.
 
 ⛔ **Each script holds one GENERATED block, the policy of a release download** (the attempts, the backoff, the answers that are
 retried), between the `# >>> generated` and `# <<< generated` lines. The scripts are served on their own and cannot source
@@ -298,22 +297,20 @@ These are deliberate and easy to undo by accident — preserve them:
   goes looking for is on the page rather than reconstructed.
   Verbosity/explicitness is the product, not a cost. This is the answer to "but it's less
   concise."
-- **Maturity:** the project is **early** (pre-1.0, self-hosting in progress). The site must
+- **Maturity:** the project is **early** (pre-1.0). The site must
   **not** imply production-readiness:
-  - Version is **v0.1**; the header badge reads **"v0.1 · early preview"**.
+  - The header badge reads **"v<latest release> · early preview"**.
   - An **"early preview / breaking changes expected before 1.0"** banner shows on every page.
     On marketing pages it's in `MarketingLayout.astro`; on docs it's a **default `banner`** set
     in `src/content.config.ts` (Starlight's `banner` is per-page frontmatter, so it's defaulted
     in the content schema, not in `astro.config.mjs`).
-  - Avoid unverified claims like "fast" or "production". The feature section says
-    "**A real language underneath**" / "early, but real" — not "serious".
+  - Avoid unverified claims like "fast" or "production".
 - **Don't publish invented stats.** No "built in N days" / "N commits" figures. An early
   exploration guessed "~18 days / 224 commits" and it was wrong. The About page's timeline is
   qualitative and traced to real git history (C++ → Zig → C# bootstrap compilers →
   self-hosted); keep it that way.
-- **"Free and open source"** is a featured selling point (first feature card + footer). Note
-  the repo only became public as part of the v1 release push — keep GitHub/clone links pointed
-  at `https://github.com/maxon-lang/maxon`.
+- **"Free and open source"** is a featured selling point (a feature card and the footer). Keep
+  GitHub and clone links pointed at `https://github.com/maxon-lang/maxon`.
 
 ## Generated assets
 
