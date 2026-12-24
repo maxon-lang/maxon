@@ -81,17 +81,17 @@ type LaneProbes
 		try copied(probe, to: dir.join(benchOutputDir).join("http-gobench{executableSuffix()}").path, mode: FilePermission.executable)
 	end 'standInForRps'
 
-	// requirePortFree refuses the port of the last server while something still listens on it.
-	function requirePortFree() throws Failure
-		let written = try readText(dir.join("server.port"))
+	// requirePortFree refuses the port of the last server of serverDir while something still listens on it.
+	function requirePortFree(serverDir FilePath) throws Failure
+		let written = try readText(serverDir.join("server.port"))
 		let port = try NetworkPort.fromString(written) otherwise throw fail("the server wrote no port")
 		var listener = try TcpListener.bind("127.0.0.1", port: port) otherwise throw fail("the port {port} of the server is still taken")
 		try listener.close() otherwise throw fail("the port {port} was not given back")
 	end 'requirePortFree'
 
-	// requireServerGone refuses a server that the lanes left running.
-	function requireServerGone() throws Failure
-		let written = try readText(dir.join("server.pid"))
+	// requireServerGone refuses a server, started from serverDir, that the lanes left running.
+	function requireServerGone(serverDir FilePath) throws Failure
+		let written = try readText(serverDir.join("server.pid"))
 		let id = try Count.fromString(written) otherwise throw fail("the server wrote no id")
 		let pid = try id as Pid otherwise throw fail("{id} is no process id")
 		let server = try Process.open(pid) otherwise return
@@ -109,7 +109,7 @@ function expectRoundRefused(probes LaneProbes, server String, generator String, 
 	var medians = Medians.create()
 	try loadRound(probes.server(server), generator: generator, plan: try oneLanePlan(), medians: medians, stop: stop, within: 500) otherwise (error) 'refused'
 		if not error.text().contains(reason) then throw fail("expected {reason:q}, got {error.text():q}")
-		try probes.requireServerGone()
+		try probes.requireServerGone(probes.dir)
 		return
 	end 'refused'
 	throw fail("the round of {generator} passed despite {reason:q}")
@@ -118,7 +118,7 @@ end 'expectRoundRefused'
 function checkRounds(probes LaneProbes, stop Stop) throws Failure
 	var medians = Medians.create()
 	try loadRound(probes.server("listen"), generator: probes.probe, plan: try oneLanePlan(), medians: medians, stop: stop)
-	try probes.requireServerGone()
+	try probes.requireServerGone(probes.dir)
 	let told = (try medians.lines()).joined(separator: "|")
 	if told != "median probe conns=1 rps=10 cpu=50% errors=0,0,0" then throw fail("the medians were {told}")
 	try expectRoundRefused(probes, server: "listen", generator: probes.failing, reason: "exited with 3", stop: stop)
@@ -131,7 +131,7 @@ function checkSignalled(probes LaneProbes, stop Stop) throws Failure
 		var medians = Medians.create()
 		try loadRound(probes.server("listen"), generator: probes.signalling, plan: try oneLanePlan(), medians: medians, stop: stop) otherwise (error) 'stopped'
 			try requireTerminated(error)
-			try probes.requireServerGone()
+			try probes.requireServerGone(probes.dir)
 			return
 		end 'stopped'
 		throw fail("the lanes went on past a signal")
@@ -149,8 +149,9 @@ function checkRpsSignalled(probes LaneProbes) throws Failure
 		let code = exitOf(Verb.rps, flags: flags)
 		try Process.removeEnvironmentVariable(goPathVariable) otherwise throw fail("{goPathVariable} was not removed")
 		if code != interruptedExit(Signal.terminate) then throw fail("rps ended with {code}")
-		try probes.requireServerGone()
-		try probes.requirePortFree()
+		let serverDir = probes.dir.join(benchOutputDir)
+		try probes.requireServerGone(serverDir)
+		try probes.requirePortFree(serverDir)
 	#endif
 end 'checkRpsSignalled'
 
