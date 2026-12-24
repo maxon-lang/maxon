@@ -4481,8 +4481,9 @@ maxon's surface, on the records of the service table, behaviours and green threa
   its sender's order. `DropOldest` queues every message and sheds the oldest of its kinds until a turn of them is left. A
   policy with state is a field of the service that its factory sets, named by `has backlogPolicy self.field` (`E3018` for a field
   the type lacks, `E3947` for one whose type is no policy); its `shed` changes that field and no other, so a field that
-  holds a shedding policy is a `var` (`E2013` for a `let` field), and a shedding type with fields named as a type is
-  `E3949`. A policy that is both a CoalescingPolicy and a SheddingPolicy is `E3951`: a
+  holds a shedding policy is a `var` (`E2013` for a `let` field). A shedding policy named as a type is a `type` with no
+  fields, of which the compiler makes a value for `shed`: one with fields, an enum, a union, a type with a destructor or a
+  `service` is `E3949`. A policy that is both a CoalescingPolicy and a SheddingPolicy is `E3951`: a
   message of a coalescing kind waits in its kind's pending word, which the next send replaces, so no view could lend it. A
   shed message with a reply answers `busy` at its sender's await (see "Stops"). A message's policy is declared once every
   type of its module is, so a policy may be declared after its service. Every behaviour of a type with shedding kinds holds

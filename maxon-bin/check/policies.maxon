@@ -22,6 +22,14 @@ enum PolicyClause
 		end 'clause'
 	end 'word'
 
+	// header is what the clause stands on.
+	function header() returns String
+		return match self 'clause'
+			stopPolicy gives "the service's header"
+			backlogPolicy gives "the message's header"
+		end 'clause'
+	end 'header'
+
 	// libraryPolicies are the names of the policies of the clause that the library declares.
 	function libraryPolicies() returns ast.StringList
 		return match self 'clause'
@@ -86,6 +94,30 @@ function requirePolicy(c Checker, p ast.Project, mutates ms ast.ModuleState, cla
 	if not taken then checkFail(c.modID, off: at, code: diag.errPolicyNotAPolicy, msg: "'{nameOfType(p, ms: ms, t: policy)}' is no {clause.noun()}: {advice}", errs: errs)
 	return taken
 end 'requirePolicy'
+
+// requireMadeValue is whether the compiler makes a value of policy, named as a type, for its hook to run on, and refuses at at
+// one it makes none of (E3949): a service, whose state only its factory makes and which no field holds; and, each of which a
+// field of the service holds, a type with state, an enum, a union, and a type whose values only its destructor ends, which
+// the value made could not be.
+function requireMadeValue(c Checker, p ast.Project, mutates ms ast.ModuleState, clause PolicyClause, policy ast.TypeID, hook String, at diag.U32, mutates errs diag.ErrorList) returns bool
+	let origin = ast.originOf(ms.types, reads: p.types, t: policy)
+	if ast.isServiceType(ms.types, reads: p.types, t: origin) 'service'
+		let name = nameOfType(p, ms: ms, t: origin)
+		checkFail(c.modID, off: at, code: diag.errPolicyStateNotHeld, msg: "'{name}' is a service, whose state only its own factory makes, so the compiler makes no value of it for its {hook}: a policy named as a type is a 'type' with no fields, so declare '{name}' as a 'type'", errs: errs)
+		return false
+	end 'service'
+	let kind = ast.typeKind(ms.types, reads: p.types, t: origin)
+	var why = "has state, which its {hook} changes"
+	if kind != ast.TypeKind.record 'notType'
+		let what = "an enum" if kind == ast.TypeKind.enumTy else "a union" if kind == ast.TypeKind.unionTy else "no 'type'"
+		why = "is {what}, and a policy named as a type is a 'type' with no fields, of which the compiler makes a value for its {hook}"
+	end 'notType' else if ast.typeEntry(ms.types, reads: p.types, t: origin).fields.count() == 0 'stateless'
+		if not ast.hasDestructor(ms.types, reads: p.types, t: origin) then return true
+		why = "has a destructor, and the value the compiler would make for its {hook} could not be dropped"
+	end 'stateless'
+	checkFail(c.modID, off: at, code: diag.errPolicyStateNotHeld, msg: "'{nameOfType(p, ms: ms, t: policy)}' {why}, so a field of the service holds it: declare 'var name as {sourceOfType(p, ms: ms, t: policy)}', set it in the factory, and write '{ast.hasWord} {clause.word()} self.name' on {clause.header()}", errs: errs)
+	return false
+end 'requireMadeValue'
 
 // refuseClauseWord is E2001 of a clause whose word is no clause of holder, what it stands on, which takes the clause takes.
 function refuseClauseWord(c Checker, off diag.U32, word String, holder String, takes String, mutates errs diag.ErrorList)

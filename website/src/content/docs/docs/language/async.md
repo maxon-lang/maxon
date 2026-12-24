@@ -824,7 +824,9 @@ in a coroutine or a parallel loop of one, so where one of them never ends, neith
   `has backlogPolicy T` [clause](/docs/language/overview/#clauses): `Keep` (the default: senders are slowed), `Refuse` (a message with a reply
   fails with `busy`), `DropNewest`, `DropOldest`, `Latest` (only the newest message of the kind waits), and
   `PerClientFair`, all from the library's `services` module, or a program's own type that implements `BacklogPolicy`.
-  A policy with state is a field of the service, named as `has backlogPolicy self.field`.
+  A policy with state is a field of the service, named as `has backlogPolicy self.field`. A shedding policy named as a
+  type is a `type` with no fields, of which the compiler makes a value for its `shed`: one with fields, an enum, a union,
+  a type with a destructor or a `service` is **E3949**.
 
 ```maxon fragment
 	export function set(mutates self, value Level) has backlogPolicy Latest

@@ -380,6 +380,11 @@ release's version as its heading when the release is cut.
 
 #### Services
 
+- A `service`, and a type with a destructor, can no longer be a shedding policy named as a type (`E3949`). 0.7.0 accepted
+  both and made a value for `shed` that nothing had made: for a `service`, `self.handle` in `shed` was the handle of the
+  service that asked, so its sends ran the policy's messages on that service's state.
+  Fix: declare the policy as a `type` with no fields. A type with a destructor may instead be held in a `var` field of the
+  service, set by its factory and named `self.field` in the clause.
 - A service says on its declaration how it ends, in its stop policy, and whoever stops it no longer chooses:
   `service Log has stopPolicy Drain` runs the messages still queued, `service Cache has stopPolicy Discard` drops them, and
   a declaration with neither is `E3908`. `StopsNow`, `stopNow()`, `self.stop()`, `self.stopNow()`, an owner's `shutdown()`

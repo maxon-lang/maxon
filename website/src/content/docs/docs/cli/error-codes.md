@@ -1509,7 +1509,7 @@ A message that has a reply names a policy that throws messages away unanswered o
 
 ### E3949 — `policyStateNotHeld`
 
-A `has backlogPolicy` clause names a SheddingPolicy type that has fields: the state its shed changes is a field of the service, named by `has backlogPolicy self.field`.
+A `has backlogPolicy` clause names, as a type, a SheddingPolicy the compiler makes no value of for its `shed`: a type with fields, an enum, a union, a type with a destructor or a `service`. Named as a type, a policy is a `type` with no fields; hold any other but a `service` in a field of the service, set by its factory, and name it `self.field` in the clause.
 
 ### E3950 — `policyReadsOtherMessages`
 

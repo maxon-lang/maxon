@@ -1,0 +1,67 @@
+// A policy named as a type is a `type` with no fields, of which the compiler makes a value for its shed. An enum, a union
+// and a type with a destructor are none (E3949): each is held in a field of the service.
+enum Sheds implements SheddingPolicy with Store.Message
+	one
+
+	static function admit(arrival Arrival, message Store.Message) returns Admission
+		return Admission.queue
+	end 'admit'
+
+	function shed(mutates self, pending PendingView with Store.Message)
+		print("{pending.count}\n")
+	end 'shed'
+end 'Sheds'
+
+union Either implements SheddingPolicy with Store.Message
+	left
+	right
+
+	static function admit(arrival Arrival, message Store.Message) returns Admission
+		return Admission.queue
+	end 'admit'
+
+	function shed(mutates self, pending PendingView with Store.Message)
+		print("{pending.count}\n")
+	end 'shed'
+end 'Either'
+
+type Closed implements SheddingPolicy with Store.Message
+	static function admit(arrival Arrival, message Store.Message) returns Admission
+		return Admission.queue
+	end 'admit'
+
+	function shed(mutates self, pending PendingView with Store.Message)
+		print("{pending.count}\n")
+	end 'shed'
+
+	function end(destructs self)
+		print("ended\n")
+	end 'end'
+end 'Closed'
+
+service Store has stopPolicy Drain
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function take(n Count) has backlogPolicy Sheds
+		print("{n}\n")
+	end 'take'
+
+	export function put(n Count) has backlogPolicy Either
+		print("{n}\n")
+	end 'put'
+
+	export function keep(n Count) has backlogPolicy Closed
+		print("{n}\n")
+	end 'keep'
+end 'Store'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi
+// expect-error: E3949 at 47:50 containing 'Sheds' is an enum, and a policy named as a type is a 'type' with no fields, of which the compiler makes a value for its shed
+// expect-error: E3949 at 51:49 containing 'Either' is a union, and a policy named as a type is a 'type' with no fields, of which the compiler makes a value for its shed
+// expect-error: E3949 at 55:50 containing 'Closed' has a destructor, and the value the compiler would make for its shed could not be dropped
