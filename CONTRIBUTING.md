@@ -180,10 +180,10 @@ maxon-bin/.maxon/maxon build examples/basic.maxon
 ./examples/basic.exe      # ./examples/basic on macOS and Linux
 ```
 
-The Unicode General Category tables — `stdlib/helpers/string/unicodeCategory.maxon`, `ucd_bmp.bin` and
-`ucd_supp.bin` — are generated from `tools/scripts/unicode/DerivedGeneralCategory.txt`. After editing that file
-or the generator, run `python tools/scripts/unicode/generate_unicode_category.py`. CI runs it with `--check`
-and fails on a table that differs from what it generates.
+The Maxon generator in `tools/gen/unicode` builds the Unicode General Category tables for the runtime and
+interpreter from `runtime/ucd/DerivedGeneralCategory.txt` and `runtime/unicode.tsv`. After editing the data or
+the generator, run `./tools/gate.sh generate` or `.\tools\gate.ps1 generate`. Keep `UCD_SUPP_COUNT` in
+`stdlib/text/generalcategory/unicodeCategory.maxon` equal to the generated `strUcdSuppEntryCount`.
 
 See [docs/CLI_REFERENCE.md](docs/CLI_REFERENCE.md) for every command and flag, [docs/COMPILER.md](docs/COMPILER.md) for how the
 compiler is built and gated, and [docs/RELEASING.md](docs/RELEASING.md) for how a release is built and published.

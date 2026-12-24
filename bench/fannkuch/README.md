@@ -60,11 +60,11 @@ python tools/scripts/bench-fannkuch.py --n 12 --runs 5 --note "..."         # th
 ```
 
 It builds the C reference (cached on source hash + clang version + flags), builds the example with
-each arm's compiler into `out/<arm>/` (`--emit-ir` on, so `out/<arm>/fannkuch-redux.ir` is there to
-read), runs every binary interleaved after one warm-up, verifies stdout and the exit code on every run
+each arm's compiler into `out/<arm>/`, runs every binary interleaved after one warm-up, verifies
+stdout and the exit code on every run
 (exit 101 is reported as a LEAK, and no row is written on any failure), and prints min / median / max
-per arm with the ratio against C, the emitted-code census of each Maxon binary, and with `--profile`
-the `maxon profile run` hot-function table. `--note` appends a row per Maxon arm to
+per arm with the ratio against C. With `--profile` it prints the `maxon profile run` hot-function
+table. `--note` appends a row per Maxon arm to
 `docs/fannkuch-benchmark-log.md`. `--ref <sha>` builds a compiler from that commit in a worktree under
 `out/ref-<sha>/tree/` with that worktree's own `tools/scripts/fetch-seed.sh` and
 `tools/scripts/build-from-seed.sh` (seed → `C1` → `C2`, as CI builds it), which is how a control arm is made.
@@ -83,15 +83,18 @@ The `/fannkuch-iterate` skill is the procedure that drives one round.
 
 ## Census before and after the rewrite (same slot compiler, 2026-09-08)
 
-`tools/scripts/emitted-code-count.py` on the example: the rewrite changed the program, and rows dated before
-it do not compare with rows after.
+These archived instruction counts cover two different programs. Compare timings only within each version.
 
 | program | ops | jmp | imul-imm | idiv | call-direct | mgd-call | im-blocks | mov |
 |---|---|---|---|---|---|---|---|---|
 | old example (per-permutation `IntArray.create()`) | 1909 | 64 | 1 | 2 | 134 | 48 | 180 | 212 |
 | new example (C #5 transliteration) | 2308 | 70 | 1 | 2 | 166 | 54 | 209 | 266 |
 
-## What one access costs (read off `out/slot/fannkuch-redux.ir`, 2026-09-08; after round 7 every guard falls through to its fast arm and the slow arms sit after the function's last hot block; after round 8 every loop's step block falls into its header and the back edge is the header's taken `jcc` into the body — the reverse loop is 8 instructions per iteration)
+## What one access costs (2026-09-08)
+
+After round 7 every guard falls through to its fast arm and the slow arms sit after the function's last
+hot block. After round 8 every loop's step block falls into its header and the back edge is the header's
+taken `jcc` into the body. The reverse loop takes 8 instructions per iteration.
 
 A `get` in `flipCount`'s reverse loop, fast path: `cmp idx,0 / setcc / jcc` (the `ElementIndex >= 0`
 range check, its boolean kept in a callee-saved register for the matching `set`), `load [rec+8] / cmp /

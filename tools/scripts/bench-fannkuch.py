@@ -28,14 +28,13 @@ Arms:
 A label names an arm's output directory AND its timing list, so labels are compared
 case-insensitively, a duplicate is refused before anything is built, and `C` is reserved for the C
 arm. Every arm compiles the example with its own compiler (and its own checkout's stdlib), into its
-own directory, so two arms never share a .ir or a cache. A --ref arm compiles its OWN commit's copy
+own directory, so two arms never share an executable or a cache. A --ref arm compiles its OWN commit's copy
 of a --source inside this tree, so an A/B across a change to the example compares two programs; a
 --source outside this tree is the one program every arm compiles.
 
 Exit codes: 0 ok; 1 a verification failure (no log row is written); 2 a build failure; 3 usage.
 """
 import argparse
-import importlib.util
 import json
 import os
 import shutil
@@ -50,7 +49,6 @@ DEFAULT_SOURCE = os.path.join(bench_common.REPO, "examples", "fannkuch-redux.max
 DEFAULT_C_SOURCE = os.path.join(bench_common.REPO, "bench", "fannkuch", "fannkuchredux.gcc-5.c")
 DEFAULT_OUT_DIR = os.path.join(bench_common.REPO, "bench", "fannkuch", "out")
 LOG_PATH = os.path.join(bench_common.REPO, "docs", "fannkuch-benchmark-log.md")
-CENSUS_SCRIPT = os.path.join(bench_common.REPO, "tools", "scripts", "emitted-code-count.py")
 WINDOWS_CLANG = r"C:\Program Files\LLVM\bin\clang.exe"
 # Single-threaded on purpose: without -fopenmp the pragma is a comment and the blocks run in sequence.
 CLANG_FLAGS = ["-O3", "-march=native", "-Wall", "-Wno-unknown-pragmas"]
@@ -65,9 +63,6 @@ SELF_COMPILE_SOURCE = "maxon-bin"
 # (checksum, pancake count) per n. The pancake count is the Maxon program's exit code.
 EXPECTED = {7: (228, 16), 10: (73196, 38), 11: (556355, 51), 12: (3968050, 65)}
 
-CENSUS_COLUMNS = ("ops", "jmp", "jmp->next", "jmponly-blocks", "imul-imm", "imul-pow2", "idiv",
-                  "call-direct", "mgd-call", "im-blocks", "mov")
-
 LOG_COLUMNS = ("date", "head", "tree", "n", "runs", "C min/med ms", "Maxon min/med ms", "ratio (med)", "exe bytes", "ops", "arm", "note")
 
 LOG_HEADER = bench_common.log_header(
@@ -80,18 +75,11 @@ dated, and the ratio column is the number the loop drives at 1.0.""",
      "`docs/optimization-log.md` is the compile-time axis and is never touched by this tool."],
     """Host: Intel Core i7-8700 (6C/12T, 3.2 GHz), Windows 11, x64. C reference: clang, single-threaded.
 
-Columns: `C min/med ms` and `Maxon min/med ms` are the minimum and median of `runs` interleaved
-timed runs after one warm-up each; `ratio` is Maxon median / C median; `ops` is the emitted-code
-census of the Maxon binary (`tools/scripts/emitted-code-count.py`); `arm` names the compiler
-(`slot`, `ref@<sha>`, or a `--label`); `tree` is whether the harness's checkout was clean.""",
+`C min/med ms` and `Maxon min/med ms` give the minimum and median of `runs` interleaved runs after warm-up.
+`ratio` divides the Maxon median by the C median. The `ops` column preserves historical instruction counts.
+The harness writes `-` in that column. `arm` names the compiler (`slot`, `ref@<sha>`, or a `--label`).
+`tree` records whether the harness's checkout was clean.""",
     LOG_COLUMNS)
-
-
-def load_census():
-    spec = importlib.util.spec_from_file_location("emitted_code_count", CENSUS_SCRIPT)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module.count
 
 
 def find_clang(override):
@@ -116,16 +104,6 @@ def build_c_reference(clang, c_source, out_dir):
     stamp = {"source_sha256": bench_common.sha256_of(c_source), "clang": clang_line, "flags": CLANG_FLAGS}
     cached = bench_common.build_cached([clang] + CLANG_FLAGS + ["-o", exe, c_source], c_dir, exe, stamp, "clang")
     return exe, clang_line, cached
-
-
-def build_maxon_arm(planned, source, out_dir):
-    """Compile the arm's example with its compiler into out/<label>/ and return the exe, the .ir and sizes."""
-    arm = bench_common.build_arm(planned, out_dir, source, SOURCE_STEM, build_args=["--emit-ir"])
-    ir = os.path.join(arm["dir"], SOURCE_STEM + ".ir")
-    if not os.path.exists(ir):
-        raise bench_common.BuildFailure(f"{arm['compiler']} wrote no {os.path.basename(ir)} for arm {arm['label']} although --emit-ir was given")
-    arm["ir"] = ir
-    return arm
 
 
 def expected_output(n, checksum, flips):
@@ -193,7 +171,6 @@ def main():
         if args.no_c and args.n not in EXPECTED:
             raise bench_common.UsageFailure(f"n={args.n} has no expected output and --no-c removes the oracle")
 
-        census = load_census()
         context = bench_common.session_context()
 
         # Ref arms first: an A/B's control is the pre-change ref, and the self-compile band is
@@ -206,7 +183,7 @@ def main():
             clang = find_clang(args.clang)
             c_exe, clang_line, cached = build_c_reference(clang, args.c_source, out_dir)
 
-        maxon_arms = [build_maxon_arm(arm, args.source, out_dir) for arm in plan]
+        maxon_arms = [bench_common.build_arm(arm, out_dir, args.source, SOURCE_STEM) for arm in plan]
     except (bench_common.UsageFailure, bench_common.BuildFailure) as e:
         return bench_common.report_failure(e)
 
@@ -244,16 +221,6 @@ def main():
     c_stats = stats.get(C_LABEL)
 
     bench_common.print_timing_table([(r["name"], stats[r["name"]], None if r["is_c"] else c_stats) for r in runnables])
-
-    censuses = {}
-    print()
-    print("  emitted-code census (tools/scripts/emitted-code-count.py) per Maxon arm:")
-    print("  " + f"{'arm':<16}" + "".join(f"{c:>15}" for c in CENSUS_COLUMNS))
-    for arm in maxon_arms:
-        with open(arm["ir"], encoding="utf-8") as fh:
-            c = census(fh.read())
-        censuses[arm["label"]] = c
-        print("  " + f"{arm['label']:<16}" + "".join(f"{c[k]:>15}" for k in CENSUS_COLUMNS))
 
     self_compiles = {}
     halted = False
@@ -309,15 +276,14 @@ def main():
             bench_common.append_log_rows(LOG_PATH, LOG_HEADER, [[
                 context["today"], context["head"], bench_common.tree_state(context["dirty"]), str(args.n), str(args.runs), c_cell,
                 f"{bench_common.fmt_ms(s['min'])} / {bench_common.fmt_ms(s['median'])}", ratio, f"{arm['exe_bytes']:,}",
-                str(censuses[arm["label"]]["ops"]), arm["label"], note]])
+                "-", arm["label"], note]])
         print()
         print(f"  {len(maxon_arms)} row(s) appended to {os.path.relpath(LOG_PATH, bench_common.REPO)}")
 
     if args.json:
         payload = {"date": context["today"], "head": context["head"], "dirty": context["dirty"], "n": args.n, "runs": args.runs,
                    "clang": clang_line, "clang_flags": CLANG_FLAGS, "stats": stats,
-                   "arms": [{k: v for k, v in arm.items()} for arm in maxon_arms],
-                   "census": censuses, "profiles": profiles, "self_compile": self_compiles,
+                   "arms": maxon_arms, "profiles": profiles, "self_compile": self_compiles,
                    "halted": halted, "note": args.note}
         with open(os.path.join(out_dir, "last-run.json"), "w", encoding="utf-8") as fh:
             json.dump(payload, fh, indent=2)

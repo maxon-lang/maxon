@@ -9,15 +9,14 @@ category: system
 
 ## Documentation
 
-`__Builtins` is the compiler's builtin TYPE: a name reserved for the compiler, whose static
-methods are INTRINSICS rather than functions any file declares. Two of them read the checked-in
-Unicode Character Database tables that `stdlib/helpers/string/unicodeCategory.maxon` is written
-against, and they are what this spec pins:
+`__Builtins` is a type reserved for the compiler. Its static methods are intrinsics. The library's
+`unicodeGeneralCategory` function uses two of them to read the Unicode Character Database tables
+that `tools/gen/unicode` generates for the runtime and interpreter.
 
 | Intrinsic | Table it reads | Meaning |
 |---|---|---|
-| `__Builtins.ucdByteAt("__ucd_bmp", offset: cp)` | `ucd_bmp.bin` | the `General_Category` byte of BMP codepoint `cp`, indexed DIRECTLY |
-| `__Builtins.ucdI64At("__ucd_supp", index: i)` | `ucd_supp.bin` | packed supplementary-range entry `i` of a sorted array |
+| `__Builtins.ucdByteAt("__ucd_bmp", offset: cp)` | `strUcdBmpTable` | the `General_Category` byte of BMP codepoint `cp`, indexed DIRECTLY |
+| `__Builtins.ucdI64At("__ucd_supp", index: i)` | `strUcdSuppTable` | packed supplementary-range entry `i` of a sorted array |
 
 A supplementary entry packs three fields into one machine word: bits 0..20 are `rangeStart`,
 bits 21..41 are `rangeEnd`, bits 42..46 are the category. 21 bits covers U+10FFFF exactly.
@@ -153,7 +152,7 @@ The two intrinsics together are the whole of `unicodeGeneralCategory`: a BMP cod
 indexed byte, and a supplementary one is a binary search over the sorted range table. U+10400
 (DESERET CAPITAL LETTER LONG I) is `Lu` (1); U+1F600 (GRINNING FACE) is `So` (22).
 
-The index is spelled with a RANGED ALIAS, exactly as `stdlib/helpers/string/unicodeCategory.maxon`
+The index is spelled with a RANGED ALIAS, exactly as `stdlib/text/generalcategory/unicodeCategory.maxon`
 spells it, because that is the shape a corpus caller actually writes — and a value typed by an
 alias carries a different tag from a bare `int` until type resolution collapses it.
 ```maxon

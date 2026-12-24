@@ -16,10 +16,10 @@ dated, and the ratio column is the number the loop drives at 1.0.
 
 Host: Intel Core i7-8700 (6C/12T, 3.2 GHz), Windows 11, x64. C reference: clang, single-threaded.
 
-Columns: `C min/med ms` and `Maxon min/med ms` are the minimum and median of `runs` interleaved
-timed runs after one warm-up each; `ratio` is Maxon median / C median; `ops` is the emitted-code
-census of the Maxon binary (`tools/scripts/emitted-code-count.py`); `arm` names the compiler
-(`slot`, `ref@<sha>`, or a `--label`); `tree` is whether the harness's checkout was clean.
+`C min/med ms` and `Maxon min/med ms` give the minimum and median of `runs` interleaved runs after warm-up.
+`ratio` divides the Maxon median by the C median. The `ops` column preserves historical instruction counts.
+The harness writes `-` in that column. `arm` names the compiler (`slot`, `ref@<sha>`, or a `--label`).
+`tree` records whether the harness's checkout was clean.
 
 | date | head | tree | n | runs | C min/med ms | Maxon min/med ms | ratio (med) | exe bytes | ops | arm | note |
 |---|---|---|---|---|---|---|---|---|---|---|---|

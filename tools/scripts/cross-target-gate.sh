@@ -92,13 +92,6 @@ WASMTIME="./vendor/wasmtime/wasmtime${MAXON_EXE_EXT}"
 SPEC_FILTER=()
 [ -n "$FILTER" ] && SPEC_FILTER+=("--filter=$FILTER")
 
-# The emitted-code suite, which a `--filter` cannot be applied to: a pattern naming a `specs/` case
-# selects nothing there, and a run that selects nothing is refused.
-ir_suite() {
-	[ -n "$FILTER" ] && return 0
-	"$MAXON" spec-test ir-specs "$@"
-}
-
 # One row per target: "target|verdict|detail". Printed as a matrix at the end, because a wall of
 # suite output is not a report — the question "which targets did we actually cover?" has to be
 # answerable at a glance or nobody will ask it.
@@ -194,7 +187,7 @@ if [ "$SKIP_HOST" = 1 ]; then
 	prior_row "$HOST_TARGET" "suite — covered by the gate battery"
 else
 	banner "$HOST_TARGET (native) — suite"
-	if "$MAXON" spec-test ${SPEC_FILTER[@]+"${SPEC_FILTER[@]}"} && ir_suite; then
+	if "$MAXON" spec-test ${SPEC_FILTER[@]+"${SPEC_FILTER[@]}"}; then
 		row "$HOST_TARGET" "PASS" "suite"
 	else
 		fail_row "$HOST_TARGET" "suite (exit $?)"
@@ -219,7 +212,7 @@ if [ "$IS_WINDOWS" = 1 ] && MSYS_NO_PATHCONV=1 wsl -e /bin/true >/dev/null 2>&1;
 		echo "x64-linux: WSL has no OpenSSL 1.1.1 or later, so specs/tls-interop.md cannot pass on this lane — install openssl in the distro." >&2
 	fi
 
-	if "${WSL_ENV[@]}" "$MAXON" spec-test --target=x64-linux ${SPEC_FILTER[@]+"${SPEC_FILTER[@]}"} && ir_suite --target=x64-linux; then
+	if "${WSL_ENV[@]}" "$MAXON" spec-test --target=x64-linux ${SPEC_FILTER[@]+"${SPEC_FILTER[@]}"}; then
 		row "x64-linux" "PASS" "suite via WSL"
 	else
 		fail_row "x64-linux" "suite via WSL (exit $?)"
@@ -271,9 +264,8 @@ done
 echo
 if [ "$FAILED" -gt 0 ]; then
 	echo "RED — $FAILED target(s) ran and FAILED. This is a landing-halting gate: stop and report."
-	echo "Every failure counted here is a REAL one — a wrong exit code, wrong stdout, a failed compile, a"
-	echo "leak or a Target IR pin that no longer matches: read the suite output above and find out what"
-	echo "the program did wrong or what the emitted code now says."
+	echo "Read the spec output above for a failed compile, an unexpected diagnostic, a wrong exit code,"
+	echo "a difference in stdout or a leak."
 	exit 1
 fi
 
