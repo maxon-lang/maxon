@@ -121,7 +121,6 @@ type Child
 	var row as String
 	var argv as ast.StringList
 	var working as Count
-	var workingText as String
 	var environment as MachineEnvironment
 	var input as InputKind
 	var inputBytes as ByteArray
@@ -142,12 +141,12 @@ type Child
 
 	// vacant is the child of row 0, which no word names.
 	static function vacant(windows bool) returns Child
-		return Child{pid: 0, phase: ChildPhase.collected, row: "", argv: ast.StringList.create(0), working: 0, workingText: "", environment: MachineEnvironment.empty(windows), input: InputKind.none, inputBytes: ByteArray.create(0), output: Destination.make(StreamKind.discard, stream: ir.standardOutputStream, limit: 0, node: 0), errors: Destination.make(StreamKind.discard, stream: ir.standardErrorStream, limit: 0, node: 0), endsTree: false, dumpGrace: 0, spawnedAt: 0, collector: 0, stopAt: noTimer, statusKind: resultExited, statusCode: 0, endedAt: 0, collectedAt: 0, userNanos: 0}
+		return Child{pid: 0, phase: ChildPhase.collected, row: "", argv: ast.StringList.create(0), working: 0, environment: MachineEnvironment.empty(windows), input: InputKind.none, inputBytes: ByteArray.create(0), output: Destination.make(StreamKind.discard, stream: ir.standardOutputStream, limit: 0, node: 0), errors: Destination.make(StreamKind.discard, stream: ir.standardErrorStream, limit: 0, node: 0), endsTree: false, dumpGrace: 0, spawnedAt: 0, collector: 0, stopAt: noTimer, statusKind: resultExited, statusCode: 0, endedAt: 0, collectedAt: 0, userNanos: 0}
 	end 'vacant'
 
 	// started is a child that has not run, started at an instant of the machine's clock.
-	static function started(pid ir.Word, consumes row String, consumes argv ast.StringList, working Count, consumes workingText String, consumes environment MachineEnvironment, input InputKind, consumes inputBytes ByteArray, consumes streams Destinations, endsTree bool, spawnedAt ir.Word) returns Child
-		return Child{pid: pid, phase: ChildPhase.spawned, row: row, argv: argv, working: working, workingText: workingText, environment: environment, input: input, inputBytes: inputBytes, output: (try streams.get(0) otherwise panic("interp: a child without an output")).clone(), errors: (try streams.get(1) otherwise panic("interp: a child without an error")).clone(), endsTree: endsTree, dumpGrace: 0, spawnedAt: spawnedAt, collector: 0, stopAt: noTimer, statusKind: resultExited, statusCode: 0, endedAt: 0, collectedAt: 0, userNanos: 0}
+	static function started(pid ir.Word, consumes row String, consumes argv ast.StringList, working Count, consumes environment MachineEnvironment, input InputKind, consumes inputBytes ByteArray, consumes streams Destinations, endsTree bool, spawnedAt ir.Word) returns Child
+		return Child{pid: pid, phase: ChildPhase.spawned, row: row, argv: argv, working: working, environment: environment, input: input, inputBytes: inputBytes, output: (try streams.get(0) otherwise panic("interp: a child without an output")).clone(), errors: (try streams.get(1) otherwise panic("interp: a child without an error")).clone(), endsTree: endsTree, dumpGrace: 0, spawnedAt: spawnedAt, collector: 0, stopAt: noTimer, statusKind: resultExited, statusCode: 0, endedAt: 0, collectedAt: 0, userNanos: 0}
 	end 'started'
 end 'Child'
 
@@ -342,6 +341,12 @@ function recordedFailure(step Count, code Count) returns ir.Word
 	return try (step * failureStepShift + code) as ir.Word otherwise panic("interp: a failure past a word")
 end 'recordedFailure'
 
+// unanchoredFailure is the failure of a start whose program's path needs the path of a removed working directory, which the
+// runtime records in the step of the directory.
+function unanchoredFailure() returns SpawnFailure
+	return SpawnFailure.make(SpawnStep.workingDirectory, refusal: Refusal.noEntry)
+end 'unanchoredFailure'
+
 union Started
 	child(row Count)
 	failed(failure SpawnFailure)
@@ -411,14 +416,6 @@ let spawnFlagEndsTreeAtExit = 0x800 as Count
 let spawnFlagsKnown = 31 or spawnFlagEndsTreeAtExit
 
 let spawnFlagsManaged = spawnFlagNewGroup or spawnFlagDetach or spawnFlagTraced or spawnFlagDetachInTree
-
-// plainPathOf is the path of a node as a process reads its own working directory: where the system names a handle's file in the
-// extended spelling, without its prefix.
-function plainPathOf(files MachineFiles, n Count) returns String
-	let path = files.physicalPath(n)
-	if not files.windowsMachine() then return path
-	return path.sliceBytes(extendedPrefix.byteLength(), endPos: path.byteLength()).clone()
-end 'plainPathOf'
 
 union Opened
 	destination(destination Destination)
@@ -510,16 +507,15 @@ function startChild(mutates vm Vm, spawn Spawn) returns Started throws Halt
 		foundRelative(_) then return Started.failed(SpawnFailure.make(SpawnStep.foundRelative, refusal: Refusal.noEntry))
 		refused(refusal) then return Started.failed(SpawnFailure.make(SpawnStep.program, refusal: refusal))
 		unexecutable(_) then return Started.failed(SpawnFailure.make(SpawnStep.program, refusal: Refusal.denied))
+		unanchored then return Started.failed(unanchoredFailure())
 		runs(_) then break
 	end 'program'
 	var working = vm.working
-	var workingText = vm.workingText.clone()
 	if spawn.directory != "" 'chdir'
 		match try entered(vm, row: row, text: spawn.directory) 'directory'
 			into(n) then working = n
 			failed(failure) then return Started.failed(failure.clone())
 		end 'directory'
-		workingText = plainPathOf(vm.machine.files, n: working)
 	end 'chdir'
 	var inputBytes = ByteArray.create(0)
 	if spawn.input == InputKind.file 'file'
@@ -536,20 +532,23 @@ function startChild(mutates vm Vm, spawn Spawn) returns Started throws Halt
 	end 'streams'
 	var environment = vm.environment.copied()
 	if not spawn.inherits then environment = environmentOfBlock(spawn.block, windows: vm.machine.files.windowsMachine())
-	let child = Child.started(vm.machine.takePid(), row: row.clone(), argv: spawn.argv.clone(), working: working, workingText: workingText, environment: environment, input: spawn.input, inputBytes: inputBytes, streams: streams, endsTree: (spawn.flags and spawnFlagEndsTreeAtExit) != 0, spawnedAt: vm.clockNanos)
+	vm.machine.processStarted(working)
+	let child = Child.started(vm.machine.takePid(), row: row.clone(), argv: spawn.argv.clone(), working: working, environment: environment, input: spawn.input, inputBytes: inputBytes, streams: streams, endsTree: (spawn.flags and spawnFlagEndsTreeAtExit) != 0, spawnedAt: vm.clockNanos)
 	return Started.child(vm.children.add(child))
 end 'startChild'
 
-// environmentOfBlock is the table of a child given a block of NAME=VALUE entries and nothing else.
+// environmentOfBlock is the table of a child given a block of NAME=VALUE entries and nothing else. Of the entries of a name the
+// first alone stays, as a POSIX runtime reads its start (firstEntries) and as Windows looks a variable up. A name ends
+// at its first '=', which on Windows is not the entry's first byte: a drive's directory is `=C:=C:\`.
 function environmentOfBlock(entries ast.StringList, windows bool) returns MachineEnvironment
 	var made = MachineEnvironment.empty(windows)
+	let nameStart = 1 as Count if windows else 0 as Count
 	for entry in entries 'entries'
-		var split = 1 as Count
-		while split < entry.byteLength() and entry.byteAt(split) != equalsByte 'name'
-			split = table.successor(split)
-		end 'name'
-		if split >= entry.byteLength() then continue 'entries'
-		_ = made.set(entry.sliceBytes(0, endPos: split).clone(), value: entry.sliceBytes(table.successor(split), endPos: entry.byteLength()).clone())
+		let parts = table.cutAtByte(entry, byte: equalsByte, from: nameStart)
+		if not parts.isSome() then continue 'entries'
+		let variable = parts.unwrap()
+		if made.indexOf(variable.before).isSome() then continue 'entries'
+		_ = made.set(variable.before.clone(), value: variable.after.clone())
 	end 'entries'
 	return made
 end 'environmentOfBlock'

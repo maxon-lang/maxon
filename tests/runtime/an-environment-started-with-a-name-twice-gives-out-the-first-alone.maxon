@@ -1,0 +1,95 @@
+// A process that starts with a name twice in its environment, which only its starter can bring about, has the variable's first entry
+// alone, as Go's copyenv leaves it: no lookup, no list of the entries and no child of it meets a later one, before or after a change.
+// An entry without '=' stays and is no variable, the first of the entries that begin with '=' stays, as in Go, and the empty name
+// names none of them, for a read, a set or a removal. The program starts itself with such a block, and the child starts itself with
+// its own environment. Windows keeps the environment itself and hands a child the block as it is.
+// model-gap: files
+// with: runtime/members
+// with: runtime/runs
+// unsupported-targets: x64-windows, wasm32-wasi
+//> A=first, AB=2, empty name: unset, =x: unset, LONE: unset
+//> entries: <A=first><B=b><LONE><=x=1><AB=2>
+//> a child: <A=first><B=b><LONE><=x=1><AB=2>
+//> set of the empty name: false, its removal: false
+//> entries: <A=first><B=b><LONE><=x=1><AB=2>
+//> after a set of B: <A=first><B=2><LONE><=x=1><AB=2>
+//> a child: <A=first><B=2><LONE><=x=1><AB=2>
+//> after a removal of A: <B=2><LONE><=x=1><AB=2>
+
+let readerMode = "reader"
+
+let listerMode = "lister"
+
+let childRunMs = 60000 as WaitDeadlineMs
+
+let unset = "unset"
+
+function seen(name String) returns String
+	return try Process.environmentVariable(name) otherwise unset
+end 'seen'
+
+// listed is the entries of the snapshot, which the list of the entries and a child that inherits are both given.
+function listed() returns String
+	var text = ""
+	#if not os(Windows)
+		let snapshot = environmentSnapshot()
+		var at = snapshot
+		while __Raw.loadWord(at, offset: 0) != 0 'each'
+			let entry = __Raw.loadWord(at, offset: 0)
+			text = "{text}<{stringOfBytes(entry, length: cLength(entry))}>"
+			at = __Raw.wrappingAdd(at, right: wordBytes)
+		end 'each'
+		freeUncounted(snapshot)
+	#endif
+	return text
+end 'listed'
+
+// started runs this program in a mode, with a block of entries as all of its environment or with this process's own, and gives
+// what it wrote.
+function started(mode String, block Count, source Count) returns String
+	let argv = bytesWithOwnBox()
+	token(argv, text: ownPath())
+	token(argv, text: mode)
+	let run = subprocessSpawn(programOf(argv), argv: argv, argc: 2, cwd: "", env: block, envInherit: source, stdinKind: spawnStdinNone, stdinData: "", stdoutKind: spawnOutputCollect, stdoutData: "", stdoutLimit: 0, stderrKind: spawnOutputCollect, stderrData: "", stderrLimit: 0, flags: 0, stdinLength: 0)
+	dropBytes(argv)
+	if run == noHandle then panic("the {mode} child did not start")
+	return runOutput(run, ms: childRunMs)
+end 'started'
+
+function read()
+	print("A={seen("A")}, AB={seen("AB")}, empty name: {seen("")}, =x: {seen("=x")}, LONE: {seen("LONE")}\n")
+	print("entries: {listed()}\n")
+	print("a child: {started(listerMode, block: 0, source: spawnEnvironmentParent)}\n")
+	print("set of the empty name: {osSetEnvironmentVariable("", value: "v")}, its removal: {osRemoveEnvironmentVariable("")}\n")
+	print("entries: {listed()}\n")
+	if not osSetEnvironmentVariable("B", value: "2") then panic("B cannot be set")
+	print("after a set of B: {listed()}\n")
+	print("a child: {started(listerMode, block: 0, source: spawnEnvironmentParent)}\n")
+	if not osRemoveEnvironmentVariable("A") then panic("A cannot be removed")
+	print("after a removal of A: {listed()}\n")
+end 'read'
+
+function main() returns ExitCode
+	let mode = ownArgument(1)
+	if streq(mode, right: readerMode) 'reader'
+		read()
+		return 0
+	end 'reader'
+	if streq(mode, right: listerMode) 'lister'
+		print(listed())
+		return 0
+	end 'lister'
+	let block = bytesWithOwnBox()
+	token(block, text: "A=first")
+	token(block, text: "B=b")
+	token(block, text: "A=second")
+	token(block, text: "LONE")
+	token(block, text: "=x=1")
+	token(block, text: "=y")
+	token(block, text: "A=third")
+	token(block, text: "AB=2")
+	token(block, text: "")
+	print(started(readerMode, block: block, source: spawnEnvironmentBlock))
+	dropBytes(block)
+	return 0
+end 'main'

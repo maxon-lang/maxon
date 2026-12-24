@@ -1,5 +1,6 @@
 // A read of a variable takes a copy of a value that stood at one moment, although each set gives back the text it replaces: while a
-// service sets the variable to one long value and then another, every read, snapshot and child sees one of the two, whole.
+// service sets the variable to one long value and then another, every read, snapshot and child sees one of the two, whole. The reads go
+// on until both values have been met by name and in a snapshot, so that sets came between them.
 //> reads by name are whole: true
 //> snapshots are whole: true
 //> children see it whole: true
@@ -12,7 +13,8 @@ let childRunDeadlineMs = 60000 as WaitDeadlineMs
 
 let childRuns = 2 as Count
 
-let reads = 60 as Count
+// Far more reads than it takes the service to run, so a run that reaches it had no set between two of its reads.
+let mostReads = 1000000 as Count
 
 let valueBytes = 400 as Count
 
@@ -27,6 +29,31 @@ end 'setVariable'
 function isWhole(value String) returns bool
 	return value == valueOf("a") or value == valueOf("b")
 end 'isWhole'
+
+// Seen is what the reads of one kind have met.
+type Seen
+	var first as bool
+	var second as bool
+	var torn as bool
+
+	static function nothing() returns Self
+		return Self{first: false, second: false, torn: false}
+	end 'nothing'
+
+	function note(mutates self, value String)
+		if value == valueOf("a") 'first'
+			first = true
+		end 'first' else if value == valueOf("b") 'second'
+			second = true
+		end 'second' else 'neither'
+			torn = true
+		end 'neither'
+	end 'note'
+
+	function both() returns bool
+		return first and second
+	end 'both'
+end 'Seen'
 
 function isSet(name String) returns bool
 	_ = try Process.environmentVariable(name) otherwise return false
@@ -79,20 +106,22 @@ function main() returns ExitCode
 	setVariable(probe, value: valueOf("a"))
 	let setter = spawn Setter.create()
 	try setter.run() otherwise panic("the setter takes no message")
-	var named = true
-	var listed = true
-	for _ in 0 upto reads 'reads'
-		if not isWhole(probeOrAbsent()) then named = false
-		if not isWhole(probeOfSnapshot()) then listed = false
+	var named = Seen.nothing()
+	var listed = Seen.nothing()
+	for _ in 0 upto mostReads 'reads'
+		named.note(probeOrAbsent())
+		listed.note(probeOfSnapshot())
+		if named.both() and listed.both() then break 'reads'
 	end 'reads'
+	if not (named.both() and listed.both()) then panic("no set came between the reads: {mostReads} reads by name and of snapshots did not meet both values")
 	var inherited = true
 	for _ in 0 upto childRuns 'children'
 		if not childSeesWhole(executable.clone()) then inherited = false
 	end 'children'
 	setVariable(doneVariable, value: "1")
 	setter.stop()
-	print("reads by name are whole: {named}\n")
-	print("snapshots are whole: {listed}\n")
+	print("reads by name are whole: {not named.torn}\n")
+	print("snapshots are whole: {not listed.torn}\n")
 	print("children see it whole: {inherited}\n")
 	return 0
 end 'main'

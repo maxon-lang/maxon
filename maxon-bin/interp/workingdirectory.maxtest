@@ -1,0 +1,211 @@
+// The working directory of a process is a directory of the machine's files (files.maxon), read by its path and by its relative
+// names wherever they are used. A POSIX machine holds a process to no name; a Windows one holds open the directory of each.
+
+// renames renames the path from to the path to, and writes the error word.
+function renames(mutates net Net, from String, to String)
+	let source = net.b.text(from)
+	let dest = net.b.text(to)
+	_ = net.entry(ir.Rt.rtOsRename, args: ir.regs2(source, b: dest), kind: ir.IrKind.kindScalar)
+	net.reportError()
+end 'renames'
+
+// removesDirectory deletes the directory at a path, and writes the error word.
+function removesDirectory(mutates net Net, path String)
+	let at = net.b.text(path)
+	_ = net.entry(ir.Rt.rtOsDeleteDirectory, args: ir.regs1(at), kind: ir.IrKind.kindScalar)
+	net.reportError()
+end 'removesDirectory'
+
+// saysCurrentPath writes the error word of the working directory's path, 0, and the path.
+function saysCurrentPath(mutates net Net)
+	let path = net.entry(ir.Rt.rtOsCurrentPath, args: ir.RegList.create(0), kind: ir.IrKind.kindManaged)
+	net.reportError()
+	writeSpelled(net.b, text: path)
+end 'saysCurrentPath'
+
+// refusedCurrentPath writes the error word of a working directory that has no path.
+function refusedCurrentPath(mutates net Net)
+	_ = net.entry(ir.Rt.rtOsCurrentPath, args: ir.RegList.create(0), kind: ir.IrKind.kindManaged)
+	net.reportError()
+end 'refusedCurrentPath'
+
+// startedIn is a spawn whose child starts in the directory and whose output and error are collected.
+function startedIn(directory String) returns Spawning
+	var how = Spawning.collecting()
+	how.directory = directory.clone()
+	return how
+end 'startedIn'
+
+// nestedStart is a tree whose root has made the directory `a` and `a/start` in it.
+function nestedStart(consumes target ast.Target) returns Tree
+	var tree = Tree.begin(ir.irProject(target: target))
+	makesDirectory(tree.parts.net.b, path: "a")
+	makesDirectory(tree.parts.net.b, path: "a{FilePath.separator()}start")
+	return tree
+end 'nestedStart'
+
+// linuxStartedNested is a Linux tree whose child, started and collected, works in `a/start`.
+function linuxStartedNested() returns Tree
+	var tree = nestedStart(ast.Target.linuxX64())
+	tree.collects(startedIn("a/start"), ms: 0)
+	return tree
+end 'linuxStartedNested'
+
+// workingPathOfImage is the path of the image's working directory on a machine of the system.
+function workingPathOfImage(windows bool) returns String
+	if windows then return "{windowsRoot}{windowsWorkingName}"
+	return "{posixRoot}{posixWorkingName}"
+end 'workingPathOfImage'
+
+// succeededWord is the error word, as a program writes it, of a call that did not fail.
+let succeededWord = "0 "
+
+test 'a rename of a process s working directory or of one above it shows in its path and relative names, and Windows refuses it'
+	for target in heldTargets() 'families'
+		let windows = target.system == ast.TargetSystem.windows
+		let sep = FilePath.separator()
+		var tree = nestedStart(target.clone())
+		tree.collects(startedIn("a{sep}start"), ms: 0)
+		let after = "a{sep}start{sep}after" if windows else "b{sep}moved{sep}after"
+		reportGiven(tree.parts.net, entry: ir.Rt.rtOsReadText, argument: after, given: true)
+		tree.child()
+		writeText(tree.parts.net, path: "before", content: "x")
+		renames(tree.parts.net, from: "..{sep}start", to: "..{sep}moved")
+		saysCurrentPath(tree.parts.net)
+		reportGiven(tree.parts.net, entry: ir.Rt.rtOsReadText, argument: "before", given: true)
+		renames(tree.parts.net, from: "..{sep}..{sep}a", to: "..{sep}..{sep}b")
+		saysCurrentPath(tree.parts.net)
+		writeText(tree.parts.net, path: "after", content: "a")
+		let work = workingPathOfImage(windows)
+		let held = "{work}{sep}a{sep}start "
+		let moved = "0 0 0 {work}{sep}a{sep}moved 0 x 0 0 {work}{sep}b{sep}moved 0 "
+		let refused = "0 {ast.errorRenameBusy + 1} 0 {held}0 x {ast.errorRenameAccessDenied + 1} 0 {held}0 "
+		let child = refused if windows else moved
+		tree.ends("renamed by itself", code: 0, stdout: "0 0 |{child}|| 0 a ")
+	end 'families'
+end 'a rename of a process s working directory or of one above it shows in its path and relative names, and Windows refuses it'
+
+test 'a directory that a child was started in may be renamed before the child runs on POSIX, and on Windows only once it ended'
+	for target in heldTargets() 'families'
+		let windows = target.system == ast.TargetSystem.windows
+		let sep = FilePath.separator()
+		var tree = nestedStart(target.clone())
+		let handle = startOf(tree.parts.net.b, program: programOf(target.system), how: startedIn("a{sep}start"))
+		renames(tree.parts.net, from: "a{sep}start", to: "a{sep}moved")
+		tree.collectsStarted(handle, ms: 0)
+		renames(tree.parts.net, from: "a{sep}start" if windows else "a{sep}moved", to: "a{sep}last")
+		tree.child()
+		saysCurrentPath(tree.parts.net)
+		let name = "start" if windows else "moved"
+		let first = "{ast.errorRenameBusy + 1} " if windows else succeededWord
+		tree.ends("renamed by the parent", code: 0, stdout: "{first}0 0 |0 {workingPathOfImage(windows)}{sep}a{sep}{name} || 0 ")
+	end 'families'
+end 'a directory that a child was started in may be renamed before the child runs on POSIX, and on Windows only once it ended'
+
+test 'a grandchild that renames the directory a child works in changes the child s path, and Windows refuses it'
+	for target in heldTargets() 'families'
+		let windows = target.system == ast.TargetSystem.windows
+		let sep = FilePath.separator()
+		var tree = nestedStart(target.clone())
+		tree.collects(startedIn("a{sep}start"), ms: 0)
+		tree.child()
+		let grandchild = tree.parts.splitChild(interpretedProcessId + 1)
+		tree.collects(startedIn("..{sep}.."), ms: 0)
+		saysCurrentPath(tree.parts.net)
+		tree.parts.endPart(grandchild)
+		renames(tree.parts.net, from: "a{sep}start", to: "a{sep}taken")
+		renames(tree.parts.net, from: "a", to: "b")
+		let work = "{workingPathOfImage(windows)}{sep}a"
+		let taken = "0 0 |0 0 || 0 {workingPathOfImage(windows)}{sep}b{sep}taken "
+		let held = "0 0 |{ast.errorRenameBusy + 1} {ast.errorRenameAccessDenied + 1} || 0 {work}{sep}start "
+		let child = held if windows else taken
+		tree.ends("renamed by a grandchild", code: 0, stdout: "0 0 |{child}|| ")
+	end 'families'
+end 'a grandchild that renames the directory a child works in changes the child s path, and Windows refuses it'
+
+test 'a Windows machine refuses to delete a directory that a process works in, and a POSIX machine does not'
+	for target in heldTargets() 'families'
+		let windows = target.system == ast.TargetSystem.windows
+		let sep = FilePath.separator()
+		var tree = nestedStart(target.clone())
+		let handle = startOf(tree.parts.net.b, program: programOf(target.system), how: startedIn("a{sep}start"))
+		removesDirectory(tree.parts.net, path: "a{sep}start")
+		tree.collectsStarted(handle, ms: 0)
+		tree.child()
+		let first = "{ast.errorDirectoryDeleteBusy + 1} " if windows else succeededWord
+		tree.ends("deleted by the parent", code: 0, stdout: "{first}0 0 ||| ")
+	end 'families'
+end 'a Windows machine refuses to delete a directory that a process works in, and a POSIX machine does not'
+
+// Linux keeps the directory that was removed as the process's own: a directory made again at its path is another.
+test 'relative names in a removed working directory are not found, though its path is made again, and dots still lead out of it'
+	if not hostHoldsPathRules(ast.TargetSystem.linux) then return
+	var tree = linuxStartedNested()
+	reportGiven(tree.parts.net, entry: ir.Rt.rtOsReadText, argument: "a/start/made", given: false)
+	reportGiven(tree.parts.net, entry: ir.Rt.rtOsReadText, argument: "a/beside", given: true)
+	tree.child()
+	removesDirectory(tree.parts.net, path: "../start")
+	makesDirectory(tree.parts.net.b, path: "../start")
+	refusedCurrentPath(tree.parts.net)
+	writeText(tree.parts.net, path: "made", content: "x")
+	writeText(tree.parts.net, path: "./made", content: "x")
+	writeText(tree.parts.net, path: "../beside", content: "b")
+	let here = tree.parts.net.b.text(".")
+	let there = tree.parts.net.b.runtime(ir.Rt.rtOsIsDirectory, kind: ir.IrKind.kindScalar, args: ir.regs1(here))
+	tree.parts.net.b.writeAnswer(there)
+	let suffix = tree.parts.net.b.text("")
+	_ = tree.parts.net.entry(ir.Rt.rtOsList, args: ir.regs2(here, b: suffix), kind: ir.IrKind.kindManaged)
+	tree.parts.net.reportError()
+	tree.parts.net.b.drop(here)
+	tree.parts.net.b.drop(suffix)
+	let resolved = textBytes(tree.parts.net.b, text: "../beside")
+	_ = tree.parts.net.entry(ir.Rt.rtDirectoryResolve, args: ir.regs1(resolved), kind: ir.IrKind.kindManaged)
+	tree.parts.net.reportError()
+	tree.parts.net.b.drop(resolved)
+	let notWritten = ast.errorWriteNotFound + 1
+	let child = "0 {ast.errorDirectoryNotFound + 1} {notWritten} {notWritten} 0 1 {ast.errorListNotFound + 1} {ast.errorDirectoryNotFound + 1} "
+	tree.ends("removed", code: 0, stdout: "0 0 |{child}|| {ast.errorAccessNotFound + 1} 0 b ")
+end 'relative names in a removed working directory are not found, though its path is made again, and dots still lead out of it'
+
+// rmdir(2) takes no directory by `.` or `..`, and rename(2) moves none by either.
+test 'a POSIX machine neither removes nor renames a directory by a dot name'
+	if not hostHoldsPathRules(ast.TargetSystem.linux) then return
+	var tree = linuxStartedNested()
+	tree.child()
+	removesDirectory(tree.parts.net, path: ".")
+	removesDirectory(tree.parts.net, path: "./")
+	renames(tree.parts.net, from: ".", to: "../x")
+	renames(tree.parts.net, from: "../start", to: "..")
+	removesDirectory(tree.parts.net, path: "../start")
+	removesDirectory(tree.parts.net, path: "..")
+	refusedCurrentPath(tree.parts.net)
+	removesDirectory(tree.parts.net, path: "../../a")
+	renames(tree.parts.net, from: ".", to: "../x")
+	let failed = ast.errorDirectoryDeleteFailed + 1
+	let busy = ast.errorRenameBusy + 1
+	let child = "{failed} {failed} {busy} {busy} 0 {ast.errorDirectoryDeleteNotEmpty + 1} {ast.errorDirectoryNotFound + 1} 0 {busy} "
+	tree.ends("dot names", code: 0, stdout: "0 0 |{child}|| ")
+end 'a POSIX machine neither removes nor renames a directory by a dot name'
+
+// A relative program path under a relative directory needs the path of the working directory that a removed one has not.
+test 'a start that needs the path of a removed working directory fails in the step of the directory'
+	if not hostHoldsPathRules(ast.TargetSystem.linux) then return
+	var tree = linuxStartedNested()
+	tree.child()
+	removesDirectory(tree.parts.net, path: "../start")
+	let asked = tree.parts.net.b.text("sub/tool")
+	let directory = tree.parts.net.b.text("..")
+	let found = tree.parts.net.b.runtime(ir.Rt.rtSubprocessResolveOnPath, kind: ir.IrKind.kindManaged, args: ir.regs2(asked, b: directory))
+	tree.parts.net.b.drop(asked)
+	tree.parts.net.b.drop(directory)
+	writeByteText(tree.parts.net.b, bytes: found)
+	tree.parts.net.b.drop(found)
+	let code = tree.parts.net.b.runtime(ir.Rt.rtSubprocessLastErrorCode, kind: ir.IrKind.kindScalar, args: ir.RegList.create(0))
+	tree.parts.net.b.write(" ")
+	tree.parts.net.b.writeAnswer(code)
+	writesFailedStartIn(tree.parts.net.b, directory: "..", program: "sub/tool")
+	let word = ir.bitsOfWord(missingDirectoryWordPosix())
+	let unanchored = answered(ir.lookupUnanchored, path: "")
+	let child = "0 {unanchored} {word} {noHandleText} {word} "
+	tree.ends("unanchored", code: 0, stdout: "0 0 |{child}|| ")
+end 'a start that needs the path of a removed working directory fails in the step of the directory'

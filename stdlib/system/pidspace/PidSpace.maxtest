@@ -532,6 +532,45 @@ test 'a refused rename after the earlier file was kept aside puts the earlier fi
 	_ = Directory.removeTree(dir)
 end 'a refused rename after the earlier file was kept aside puts the earlier file back'
 
+// plantedDanglingFileLink makes link a symbolic link to target, which is not there, and is false where the process may make
+// none, as on Windows one that is neither elevated nor a developer's.
+function plantedDanglingFileLink(link filepath.FilePath, target filepath.FilePath) returns bool
+	#if os(Windows)
+		let tool = "cmd"
+		let arguments = ["/c", "mklink", link.path.clone(), target.path.clone()]
+	#else
+		let tool = "ln"
+		let arguments = ["-s", target.path.clone(), link.path.clone()]
+	#endif
+	let ran = try subprocess.MxSubprocess.run(subprocess.Executable.name(tool.clone()), arguments: arguments, deadline: childWaitMs) otherwise panic("{tool} does not run")
+	return ran.succeeded()
+end 'plantedDanglingFileLink'
+
+test 'a link whose target is gone is kept aside as the earlier file'
+	let dir = scratchOf("danglinglink")
+	let target = dir.join("output")
+	if not plantedDanglingFileLink(target, target: dir.join("gone")) 'unplanted'
+		printError("no symbolic link was made: the process is neither elevated nor a developer's, so nothing is tested\n")
+		_ = Directory.removeTree(dir)
+		return
+	end 'unplanted'
+	let fresh = dir.join("new")
+	written(fresh.clone(), text: "new", mode: FilePermission.normal)
+	let aside = dir.join("aside")
+	let displaced = try renameInto(fresh, to: target.clone(), aside: aside.clone(), keepsEarlier: true) otherwise (e) 'refused'
+		panic("the rename in was refused as {e}")
+	end 'refused'
+	match displaced 'displaced'
+		movedAside(_) then break
+		nothingThere or
+		renamedOver then panic("the link was not moved aside: {displaced}")
+	end 'displaced'
+	let moved = try File.linkMode(aside) otherwise panic("nothing is at the aside name")
+	if moved.kind != file.FileKind.symbolicLink then panic("what is at the aside name is no link")
+	expectFileText(target, expected: "new")
+	_ = Directory.removeTree(dir)
+end 'a link whose target is gone is kept aside as the earlier file'
+
 // A file at the aside name is another writer's, which neither move aside of renameInto touches.
 test 'a move aside never overwrites the file at its aside name, whether the earlier file is kept or renamed over'
 	let dir = scratchOf("takenaside")

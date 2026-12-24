@@ -233,10 +233,15 @@ type Tree
 	// collects starts a child of the machine's program as how says, collects it under ms milliseconds and reports its end.
 	function collects(mutates self, how Spawning, ms ir.Word)
 		let handle = startOf(parts.net.b, program: programOf(targetOf(project).system), how: how)
+		self.collectsStarted(handle, ms: ms)
+	end 'collects'
+
+	// collectsStarted collects a child already started under ms milliseconds and reports its end.
+	function collectsStarted(mutates self, handle ir.Reg, ms ir.Word)
 		let result = collected(parts.net.b, handle: handle, ms: ms)
 		reportResult(parts.net.b, result: result)
 		releaseChild(parts.net.b, handle: handle)
-	end 'collects'
+	end 'collectsStarted'
 
 	// collectsPlain starts a child of the machine's program, collects it whole and reports its end, times over.
 	function collectsPlain(mutates self, times Count)
@@ -554,6 +559,21 @@ test 'a child has the environment of its parent, or the block it was given and n
 	tree.readsProbe(true)
 	tree.ends("environment", code: 0, stdout: "0 0 |0 {probeValue} || 0 0 |0 block || ")
 end 'a child has the environment of its parent, or the block it was given and no more'
+
+// A POSIX process's runtime reads its start so (firstEntries).
+test 'a POSIX child given a name twice reads the first alone, and neither the empty name nor one with an equals sign'
+	if not hostHoldsPathRules(ast.TargetSystem.linux) then return
+	var twice = Spawning.collecting()
+	twice.environmentSource = environmentBlockWord
+	twice.block = "{probeName}=first\0{probeName}=second\0=x=1\0=y=2\0"
+	var tree = Tree.collecting(twice, ms: 0, target: ast.Target.linuxX64())
+	reportGiven(tree.parts.net, entry: ir.Rt.rtOsEnvironmentVariable, argument: probeName, given: true)
+	reportGiven(tree.parts.net, entry: ir.Rt.rtOsEnvironmentVariable, argument: "", given: false)
+	reportGiven(tree.parts.net, entry: ir.Rt.rtOsEnvironmentVariable, argument: "=x", given: false)
+	reportEntries(tree.parts.net, count: 2)
+	let unset = ast.errorVariableUnset + 1
+	tree.ends("twice", code: 0, stdout: "0 0 |0 first {unset} {unset} 0 2 {probeName}=first =x=1 || ")
+end 'a POSIX child given a name twice reads the first alone, and neither the empty name nor one with an equals sign'
 
 test 'a child given an empty block has no variable of its parent s'
 	var empty = Spawning.collecting()
@@ -1176,9 +1196,7 @@ test 'a child with a dump grace that is cut ends the run, naming the collect'
 	var tree = Tree.begin(ir.irProject())
 	let handle = startOf(tree.parts.net.b, program: programOf(targetOf(tree.project).system), how: Spawning.collecting())
 	callWithWord(tree.parts.net.b, entry: ir.Rt.rtSubprocessDumpGrace, handle: handle, word: 100)
-	let result = collected(tree.parts.net.b, handle: handle, ms: 10)
-	reportResult(tree.parts.net.b, result: result)
-	releaseChild(tree.parts.net.b, handle: handle)
+	tree.collectsStarted(handle, ms: 10)
 	tree.child()
 	tree.sleeps(100)
 	expectUnmodelled(tree.outcome(0, stdin: ""), why: HaltReason.manages, fragment: "rt.subprocess.waitCollect {HaltReason.manages.text()}")

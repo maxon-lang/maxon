@@ -255,6 +255,44 @@ function posixModeKind(fileType Count) returns ModeKind
 	return modeKindIrregular
 end 'posixModeKind'
 
+// The looks at what is at a path, over each system's entryAt, which takes the path zero-terminated in the form of its calls.
+#if os(Windows) or os(Linux) or os(macOS)
+	// pathEntryAt is entryAt of a path: Go's os.Stat where followLinks, and os.Lstat otherwise.
+	function pathEntryAt(path String, followLinks bool, sets kind ModeKind) returns bool
+		#if os(Windows)
+			let systemPath = widePathOf(path)
+		#else
+			let systemPath = cPathOf(path)
+		#endif
+		let there = entryAt(systemPath, followLinks: followLinks, kind: kind)
+		freeUncounted(systemPath)
+		return there
+	end 'pathEntryAt'
+
+	// directoryAt is whether a zero-terminated path in the system's form names a directory.
+	function directoryAt(systemPath Count) returns bool
+		var kind as ModeKind
+		return entryAt(systemPath, followLinks: true, kind: kind) and kind == modeKindDirectory
+	end 'directoryAt'
+
+	function osIsDirectory(path String) returns bool
+		var kind as ModeKind
+		return pathEntryAt(path, followLinks: true, kind: kind) and kind == modeKindDirectory
+	end 'osIsDirectory'
+
+	// osExists is whether a file or a directory is at a path, what a link names.
+	function osExists(path String) returns bool
+		var kind as ModeKind
+		return pathEntryAt(path, followLinks: true, kind: kind)
+	end 'osExists'
+
+	// osEntryExists is whether an entry is at a path, a link whose target is gone among them.
+	function osEntryExists(path String) returns bool
+		var kind as ModeKind
+		return pathEntryAt(path, followLinks: false, kind: kind)
+	end 'osEntryExists'
+#endif
+
 // The bits of the attributes word that osFileStat gives, which lowering reads FileInfo's flags from.
 let infoDirectoryFlag = 1
 
@@ -2211,37 +2249,6 @@ end 'osPathFrom'
 		kind = recordKind(record)
 		return true
 	end 'entryAt'
-
-	// pathEntryAt is entryAt of a path.
-	function pathEntryAt(path String, followLinks bool, sets kind ModeKind) returns bool
-		let widePath = widePathOf(path)
-		let there = entryAt(widePath, followLinks: followLinks, kind: kind)
-		freeUncounted(widePath)
-		return there
-	end 'pathEntryAt'
-
-	// directoryAt is whether a zero-terminated UTF-16 path names a directory.
-	function directoryAt(widePath Count) returns bool
-		var kind as ModeKind
-		return entryAt(widePath, followLinks: true, kind: kind) and kind == modeKindDirectory
-	end 'directoryAt'
-
-	function osIsDirectory(path String) returns bool
-		var kind as ModeKind
-		return pathEntryAt(path, followLinks: true, kind: kind) and kind == modeKindDirectory
-	end 'osIsDirectory'
-
-	// osExists is whether a file or a directory is at a path, what a link names.
-	function osExists(path String) returns bool
-		var kind as ModeKind
-		return pathEntryAt(path, followLinks: true, kind: kind)
-	end 'osExists'
-
-	// osEntryExists is whether an entry is at a path, a link whose target is gone among them.
-	function osEntryExists(path String) returns bool
-		var kind as ModeKind
-		return pathEntryAt(path, followLinks: false, kind: kind)
-	end 'osEntryExists'
 
 	// osCreateDirectory makes the one directory path names, in a single call, and gives whether this call made it: a path that
 	// is there already, or whose parent is not, is false.

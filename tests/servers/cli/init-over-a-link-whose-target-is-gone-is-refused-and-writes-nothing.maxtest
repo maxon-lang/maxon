@@ -1,0 +1,37 @@
+let InitDanglingCaseDirName = "cli-init-over-a-link-whose-target-is-gone-is-refused-and-writes-nothing"
+
+test 'init in a directory whose main.maxon is a link whose target is gone is refused naming it, and writes neither file'
+	try expectInitRefusesDanglingLink("{InitDanglingCaseDirName}-main", linkName: "main.maxon")
+end 'init in a directory whose main.maxon is a link whose target is gone is refused naming it, and writes neither file'
+
+test 'init in a directory whose project file is a link whose target is gone is refused naming it, and writes neither file'
+	try expectInitRefusesDanglingLink("{InitDanglingCaseDirName}-project", linkName: "tree.maxproj")
+end 'init in a directory whose project file is a link whose target is gone is refused naming it, and writes neither file'
+
+function expectInitRefusesDanglingLink(caseDirName String, linkName String) throws TestFailure
+	let staged = harness.CommandCase.stagedIn(caseDirName, files: harness.TreeFileArray.create(0))
+	let link = staged.tree.join(linkName)
+	let gone = staged.root.join("gone")
+	if not plantedDanglingFileLink(link, target: gone, root: staged.root) 'unplanted'
+		printError("no symbolic link was made: the process is neither elevated nor a developer's, so nothing is tested\n")
+		staged.discard()
+		return
+	end 'unplanted'
+	let ran = staged.run(["init", "."])
+	let wrote = File.exists(gone)
+	try File.delete(link) otherwise panic("the link {link.path} cannot be removed")
+	try staged.expectRun(ran, exitCode: 1, stdout: "", stderr: "error: <TREE>/{linkName} is already there, so nothing was written.\n", what: "`maxon init .`")
+	try Expect.isFalse(wrote, message: "`maxon init .` made the file that the link names")
+	staged.discard()
+end 'expectInitRefusesDanglingLink'
+
+// plantedDanglingFileLink makes link a symbolic link to target, which is not there, and is false where the process may make
+// none, as on Windows one that is neither elevated nor a developer's.
+function plantedDanglingFileLink(link FilePath, target FilePath, root FilePath) returns bool
+	#if os(Windows)
+		return harness.spawnIn(Executable.name("cmd"), arguments: ["/c", "mklink", link.path.clone(), target.path.clone()], staged: root, what: "linking {link.path}").succeeded()
+	#else
+		_ = harness.runSystemTool("ln", arguments: ["-s", target.path.clone(), link.path.clone()], what: "linking {link.path} in {root.path}")
+		return true
+	#endif
+end 'plantedDanglingFileLink'

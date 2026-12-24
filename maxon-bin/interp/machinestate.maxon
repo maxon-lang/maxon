@@ -1,7 +1,7 @@
 // The machine a run models, which every process of the run shares. The root run owns it and the nested run of a child holds it
 // while that runs (children.maxon), so a file a child writes is the file its parent reads, a pid is given once across the tree, and
 // a socket of one process is on the network of all, and a lock of a file that one holds keeps out the lock of another. What a
-// process keeps to itself (its variables, its working directory, its descriptors, its clock) is the Vm's.
+// process keeps to itself (its variables, which directory it works in, its descriptors, its clock) is the Vm's.
 
 // firstChildProcessId is the id of the first process that a process of the machine starts: the program's own is
 // interpretedProcessId.
@@ -15,10 +15,40 @@ type Machine
 	// rootSeed is the seed of the run that made the machine, which the seed of each process of it comes from.
 	var rootSeed as ir.Word
 	var arch as ast.TargetArch
+	// workingDirectories are the directories that the processes of the machine work in, one entry for each process that has not
+	// ended, a child's from its spawn.
+	var workingDirectories as project.CountList
 
 	static function starting(t ast.Target, rootSeed ir.Word) returns Machine
-		return Machine{files: MachineFiles.starting(t.system), loopback: Loopback.new(), locks: FileLocks.new(), nextPid: firstChildProcessId, rootSeed: rootSeed, arch: t.arch}
+		let files = MachineFiles.starting(t.system)
+		var workingDirectories = project.CountList.create(0)
+		workingDirectories.push(files.working)
+		return Machine{files: files, loopback: Loopback.new(), locks: FileLocks.new(), nextPid: firstChildProcessId, rootSeed: rootSeed, arch: t.arch, workingDirectories: workingDirectories}
 	end 'starting'
+
+	function processStarted(mutates self, directory Count)
+		workingDirectories.push(directory)
+	end 'processStarted'
+
+	function processEnded(mutates self, directory Count)
+		let place = try workingDirectories.findFirst(directory) otherwise panic("interp: a process ended that works in no directory the machine holds for one, {directory}")
+		_ = try workingDirectories.remove(place) otherwise panic("interp: no directory {place} of the processes")
+	end 'processEnded'
+
+	// holdsDirectory is whether a process of a Windows machine works in a directory, which it holds open there. A POSIX process
+	// holds its own to no name.
+	function holdsDirectory(directory Count) returns bool
+		return files.windowsMachine() and workingDirectories.contains(directory)
+	end 'holdsDirectory'
+
+	// holdsBelow is whether a process of a Windows machine works in a directory or one under it, above which nothing is renamed.
+	function holdsBelow(directory Count) returns bool
+		if not files.windowsMachine() then return false
+		for held in workingDirectories 'held'
+			if files.within(held, directory: directory) then return true
+		end 'held'
+		return false
+	end 'holdsBelow'
 
 	function target() returns ast.Target
 		return ast.Target.make(arch, system: files.system)

@@ -132,8 +132,9 @@ end 'FileTime'
 
 // A MachineNode is a file or a directory: its bytes, its permission bits, and a directory's names and the nodes they name, in the
 // order they were made. parent is the directory that holds it, 0 for the root and for a node no name holds any longer, which an
-// open file may still write. A directory is open where the program may change it. A closed directory is exact where the machine
-// holds the names it lists and no other, and lacks the names that the machine is known not to hold in it.
+// open file may still write and a process may still work in; removedFrom is then the directory that held it, which `..` leads to.
+// A directory is open where the program may change it. A closed directory is exact where the machine holds the names it lists
+// and no other, and lacks the names that the machine is known not to hold in it.
 type MachineNode
 	var kind as NodeKind
 	var bytes as ByteArray
@@ -142,6 +143,7 @@ type MachineNode
 	var exact as bool
 	var lacks as ast.StringList
 	var parent as Count
+	var removedFrom as Count
 	var names as ast.StringList
 	var entries as project.CountList
 	var accessed as FileTime
@@ -149,7 +151,7 @@ type MachineNode
 	var created as FileTime
 
 	static function make(kind NodeKind, permissions Count, open bool, at FileTime) returns MachineNode
-		return MachineNode{kind: kind, bytes: ByteArray.create(0), permissions: permissions, open: open, exact: false, lacks: ast.StringList.create(0), parent: 0, names: ast.StringList.create(0), entries: project.CountList.create(0), accessed: at.clone(), modified: at.clone(), created: at.clone()}
+		return MachineNode{kind: kind, bytes: ByteArray.create(0), permissions: permissions, open: open, exact: false, lacks: ast.StringList.create(0), parent: 0, removedFrom: 0, names: ast.StringList.create(0), entries: project.CountList.create(0), accessed: at.clone(), modified: at.clone(), created: at.clone()}
 	end 'make'
 end 'MachineNode'
 
@@ -163,7 +165,6 @@ type MachineFiles
 	var root as Count
 	var working as Count
 	var rootText as String
-	var workingText as String
 	var temporaryText as String
 	var executableText as String
 
@@ -175,7 +176,7 @@ type MachineFiles
 		let executable = windowsExecutableName if windows else posixExecutableName
 		let temporary = windowsTemporaryName if windows else posixTemporaryName
 		let working = windowsWorkingName if windows else posixWorkingName
-		var made = MachineFiles{nodes: MachineNodes.create(0), system: system, root: 0, working: 0, rootText: rootText.clone(), workingText: "{rootText}{working}", temporaryText: "{rootText}{temporary}", executableText: "{rootText}{executableDirectoryName}{separator}{executable}"}
+		var made = MachineFiles{nodes: MachineNodes.create(0), system: system, root: 0, working: 0, rootText: rootText.clone(), temporaryText: "{rootText}{temporary}", executableText: "{rootText}{executableDirectoryName}{separator}{executable}"}
 		made.nodes.push(MachineNode.make(NodeKind.directory, permissions: 0, open: false, at: imageTime()))
 		let root = made.addImage(0, name: "", kind: NodeKind.directory, open: false)
 		made.root = root
@@ -239,6 +240,7 @@ type MachineFiles
 		_ = try self.nodeAt(directory).names.remove(place) otherwise panic("interp: no name {place} of a directory")
 		_ = try self.nodeAt(directory).entries.remove(place) otherwise panic("interp: no entry {place} of a directory")
 		self.nodeAt(n).parent = 0
+		self.nodeAt(n).removedFrom = directory
 	end 'detach'
 
 	function placeIn(directory Count, n Count) returns Count
@@ -277,9 +279,16 @@ type MachineFiles
 		return self.nodeAt(directory).open or self.nodeAt(directory).exact
 	end 'listable'
 
-	// changeable is whether the program may change a node: whether the directory that holds it is open.
+	// above is the directory that holds a node, or that held it last.
+	function above(n Count) returns Count
+		let parent = self.nodeAt(n).parent
+		if parent != 0 then return parent
+		return self.nodeAt(n).removedFrom
+	end 'above'
+
+	// changeable is whether the program may change a node: whether the directory that holds it, or held it last, is open.
 	function changeable(n Count) returns bool
-		let directory = self.nodeAt(n).parent
+		let directory = self.above(n)
 		return directory != 0 and self.nodeAt(directory).open
 	end 'changeable'
 
@@ -313,6 +322,14 @@ type MachineFiles
 		if windows then return "{extendedPrefix}{rootText}{path}"
 		return "{rootText}{path}"
 	end 'physicalPath'
+
+	// plainPath is the path of a node as a process reads its own working directory: where the system names a handle's file in the
+	// extended spelling, without its prefix.
+	function plainPath(n Count) returns String
+		let path = self.physicalPath(n)
+		if not self.windowsMachine() then return path
+		return path.sliceBytes(extendedPrefix.byteLength(), endPos: path.byteLength()).clone()
+	end 'plainPath'
 
 	// make makes a node of a kind in an open directory under a name, at a time, which the directory was written at.
 	function make(mutates self, directory Count, name String, kind NodeKind, executable bool, at FileTime) returns Count
@@ -511,36 +528,62 @@ union Reach
 	refused(refusal Refusal)
 end 'Reach'
 
+// workingPath is the path of the directory that the process works in, none once it is removed. It is read from the node at each
+// use, so that a rename of the directory or of one above it shows.
+function workingPath(vm Vm) returns Option with String
+	if vm.machine.files.removed(vm.working) then return Option.none
+	return Option.some(vm.machine.files.plainPath(vm.working))
+end 'workingPath'
+
+// anchoredHere is a path as the process reads it, under its working directory where it is relative (anchored), and none where it
+// needs the path of a working directory that is removed.
+function anchoredHere(vm Vm, text String) returns Option with String
+	let directory = workingPath(vm)
+	if directory.isSome() then return Option.some(anchored(directory.unwrap(), text: text))
+	if isAbsolutePath(text, windows: vm.machine.files.windowsMachine()) then return Option.some(text.clone())
+	return Option.none
+end 'anchoredHere'
+
+// shownPath is a path made whole where it can be (anchoredHere), and else as the program spells it.
+function shownPath(vm Vm, text String) returns String
+	let whole = anchoredHere(vm, text: text)
+	if whole.isSome() then return whole.unwrap()
+	return text.clone()
+end 'shownPath'
+
 // located is what a path names, resolved from the working directory. A name that a directory along the path does not hold is not
 // found in an open directory and halts the run in a closed one with the reason outside, the last name aside, whose absence each row
 // answers. A path that holds a NUL is the empty path, as the runtime gives the system (pathExtentOf), which names nothing. POSIX
-// walks each name as the kernel does, through what each names; Windows folds `.` and `..` from the text first, as
-// GetFullPathNameW does.
+// walks each name as the kernel does, through what each names, a relative path from the directory itself; Windows makes the path
+// whole and folds `.` and `..` from the text first, as GetFullPathNameW does.
 function located(mutates vm Vm, row String, text String, outside HaltReason = HaltReason.outsideMachine) returns Place throws Halt
 	try requireHostRules(vm, row: row)
 	if text == "" or text.contains("\0") then return Place.refused(Refusal.noEntry)
-	let path = anchored(vm.workingText, text: text)
+	let windows = vm.machine.files.windowsMachine()
+	let path = shownPath(vm, text: text) if windows else text.clone()
 	let rootLength = FilePath.rootLengthOf(path) as Count
 	if not vm.machine.files.holdsRoot(path.sliceBytes(0, endPos: rootLength).clone()) then throw unmodelled(vm, why: outside, row: row, reached: Option.some(path.clone()))
-	let windows = vm.machine.files.windowsMachine()
 	let names = namesOf(path, from: rootLength, folded: windows)
 	var at = vm.machine.files.root
+	if rootLength == 0 then at = vm.working
 	for (i, name) in names.enumerated() 'names'
 		if name == "" then continue 'names'
 		if not vm.machine.files.isDirectory(at) then return Place.refused(Refusal.notDirectory)
 		if name == currentName then continue 'names'
 		if name == parentName 'parent'
-			if at != vm.machine.files.root then at = vm.machine.files.nodeAt(at).parent
+			if at != vm.machine.files.root then at = vm.machine.files.above(at)
 			continue 'names'
 		end 'parent'
 		if windows and not windowsNameAllowed(name) then return Place.refused(Refusal.invalidName)
+		// A removed directory, which a process still works in, takes no name and gives none.
+		if vm.machine.files.removed(at) then return Place.refused(Refusal.noEntry)
 		let found = vm.machine.files.entryOf(at, name: name)
 		if found.isSome() 'held'
 			at = found.unwrap()
 			continue 'names'
 		end 'held'
 		if lastName(names, at: i as Count) then return Place.absent(at, name: name.clone())
-		if not vm.machine.files.answersMiss(at, name: name) then throw unmodelled(vm, why: outside, row: row, reached: Option.some(path.clone()))
+		if not vm.machine.files.answersMiss(at, name: name) then throw unmodelled(vm, why: outside, row: row, reached: Option.some(shownPath(vm, text: text)))
 		return Place.refused(Refusal.noEntry)
 	end 'names'
 	if not windows and FilePath.isSeparator(path.byteAt(table.predecessor(path.byteLength()))) and not vm.machine.files.isDirectory(at) then return Place.refused(Refusal.notDirectory)
@@ -592,7 +635,7 @@ end 'windowsNameAllowed'
 // absentRefusal is the answer to a name that an existing directory does not hold: not found where the machine answers a miss
 // (answersMiss), and a halt in any other closed directory, whose real names the machine does not model.
 function absentRefusal(mutates vm Vm, row String, text String, directory Count, name String, outside HaltReason) returns Refusal throws Halt
-	if not vm.machine.files.answersMiss(directory, name: name) then throw unmodelled(vm, why: outside, row: row, reached: Option.some(anchored(vm.workingText, text: text)))
+	if not vm.machine.files.answersMiss(directory, name: name) then throw unmodelled(vm, why: outside, row: row, reached: Option.some(shownPath(vm, text: text)))
 	return Refusal.noEntry
 end 'absentRefusal'
 
@@ -712,13 +755,70 @@ end 'createdIn'
 
 // moved moves the node at a path to another, replacing what is there where replace says to and refusing a name taken where not,
 // as rename(2) and renameat2's RENAME_NOREPLACE do. A directory moves only onto an empty directory and never into itself; on
-// Windows, MoveFileExW refuses to replace a directory or with one.
+// Windows, MoveFileExW refuses to replace a directory or with one, and moves neither a directory that a process works in nor one
+// above it (heldMove).
 function moved(mutates vm Vm, row String, source String, dest String, replace bool) returns Option with Refusal throws Halt
+	let dotted = try dotMoveRefusal(vm, row: row, source: source, dest: dest, replace: replace)
+	if dotted.isSome() then return dotted
+	var s = 0 as Count
 	match consumes try changeableAt(vm, row: row, text: source, fileOnly: false) 'source'
-		node(s) then return try movedFrom(vm, row: row, s: s, dest: dest, replace: replace)
+		node(at) then s = at
 		refused(refusal) then return Option.some(refusal)
 	end 'source'
+	let held = heldMove(vm.machine, n: s)
+	if held.isSome() then return held
+	return try movedFrom(vm, row: row, s: s, dest: dest, replace: replace)
 end 'moved'
+
+// heldMove is Windows' refusal to move a node that a process holds open as its working directory, or one above it.
+function heldMove(machine Machine, n Count) returns Option with Refusal
+	if machine.holdsDirectory(n) then return Option.some(Refusal.busy)
+	if machine.holdsBelow(n) then return Option.some(Refusal.denied)
+	return Option.none
+end 'heldMove'
+
+// dotMoveRefusal is rename(2)'s refusal of a path whose last name is `.` or `..`, which it gives once the directories of both
+// last names are found: busy, and exists where only such a destination is one and nothing may be replaced. Windows folds those
+// names from the text.
+function dotMoveRefusal(mutates vm Vm, row String, source String, dest String, replace bool) returns Option with Refusal throws Halt
+	if vm.machine.files.windowsMachine() then return Option.none
+	let fromDots = isDotName(finalName(source))
+	if not fromDots and not isDotName(finalName(dest)) then return Option.none
+	let unsourced = try parentRefusal(vm, row: row, text: source)
+	if unsourced.isSome() then return unsourced
+	let undested = try parentRefusal(vm, row: row, text: dest)
+	if undested.isSome() then return undested
+	if not fromDots and not replace then return Option.some(Refusal.exists)
+	return Option.some(Refusal.busy)
+end 'dotMoveRefusal'
+
+// parentRefusal is the refusal of what leads to the last name of a path, or none. The name itself is not looked up.
+function parentRefusal(mutates vm Vm, row String, text String) returns Option with Refusal throws Halt
+	let parent = text.sliceBytes(0, endPos: finalNameStart(text)).clone()
+	if parent == "" then return Option.none
+	match consumes try reached(vm, row: row, text: parent) 'reached'
+		node(_) then return Option.none
+		refused(refusal) then return Option.some(refusal)
+	end 'reached'
+end 'parentRefusal'
+
+// finalNameStart is where the last name of a path starts, the separators after it no part of it.
+function finalNameStart(path String) returns Count
+	var at = withoutTrailingSeparators(path, keeping: 0).byteLength()
+	while at > 0 and not FilePath.isSeparator(path.byteAt(table.predecessor(at))) 'name'
+		at = table.predecessor(at)
+	end 'name'
+	return at
+end 'finalNameStart'
+
+// finalName is the last name of a path, or the empty text for a root.
+function finalName(path String) returns String
+	return withoutTrailingSeparators(path.sliceBytes(finalNameStart(path), endPos: path.byteLength()).clone(), keeping: 0)
+end 'finalName'
+
+function isDotName(name String) returns bool
+	return name == currentName or name == parentName
+end 'isDotName'
 
 // movedFrom moves a node the program may change to a path (moved).
 function movedFrom(mutates vm Vm, row String, s Count, dest String, replace bool) returns Option with Refusal throws Halt
@@ -781,7 +881,8 @@ function deletedNode(mutates vm Vm, n Count) returns Option with Refusal
 end 'deletedNode'
 
 // deletedDirectory removes the empty directory at a path: a file there is wrongKind, which the runtime's endDirectoryDelete
-// answers deleteFailed, the root is busy, and on Windows so is the working directory, which the process holds open.
+// answers deleteFailed, as POSIX's refusal of a last name `.` is, its `..` is notEmpty, the root is busy, and on Windows so is
+// a directory that a process works in.
 function deletedDirectory(mutates vm Vm, row String, text String) returns Option with Refusal throws Halt
 	var n = 0 as Count
 	match consumes try reached(vm, row: row, text: text) 'reached'
@@ -789,7 +890,12 @@ function deletedDirectory(mutates vm Vm, row String, text String) returns Option
 		refused(refusal) then return Option.some(refusal)
 	end 'reached'
 	if not vm.machine.files.isDirectory(n) then return Option.some(Refusal.wrongKind)
-	if n == vm.machine.files.root or (vm.machine.files.windowsMachine() and n == vm.working) then return Option.some(Refusal.busy)
+	if not vm.machine.files.windowsMachine() 'posix'
+		let last = finalName(text)
+		if last == currentName then return Option.some(Refusal.wrongKind)
+		if last == parentName then return Option.some(Refusal.notEmpty)
+	end 'posix'
+	if n == vm.machine.files.root or vm.machine.holdsDirectory(n) then return Option.some(Refusal.busy)
 	if not vm.machine.files.changeable(n) then return Option.some(Refusal.denied)
 	if vm.machine.files.nodeAt(n).entries.count() > 0 then return Option.some(Refusal.notEmpty)
 	return deletedNode(vm, n: n)
@@ -819,8 +925,9 @@ union Listing
 end 'Listing'
 
 // listed is the path joined to each name of the directory at the path that ends in suffix, in an order the seed draws (a
-// listing's order is no system's promise), or the refusal: a path that is no directory is ENOTDIR's. The listing of a closed
-// directory the machine does not hold exactly halts the run, since the real one holds names the image does not.
+// listing's order is no system's promise), or the refusal: a path that is no directory is ENOTDIR's, and a removed directory's
+// listing is getdents' ENOENT. The listing of a closed directory the machine does not hold exactly halts the run, since the real
+// one holds names the image does not.
 function listed(mutates vm Vm, row String, text String, suffix String) returns Listing throws Halt
 	var n = 0 as Count
 	match consumes try reached(vm, row: row, text: text) 'reached'
@@ -828,7 +935,8 @@ function listed(mutates vm Vm, row String, text String, suffix String) returns L
 		refused(refusal) then return Listing.refused(refusal)
 	end 'reached'
 	if not vm.machine.files.isDirectory(n) then return Listing.refused(Refusal.notDirectory)
-	if not vm.machine.files.listable(n) then throw unmodelled(vm, why: HaltReason.outsideMachine, row: row, reached: Option.some(anchored(vm.workingText, text: text)))
+	if vm.machine.files.removed(n) then return Listing.refused(Refusal.noEntry)
+	if not vm.machine.files.listable(n) then throw unmodelled(vm, why: HaltReason.outsideMachine, row: row, reached: Option.some(shownPath(vm, text: text)))
 	var kept = ast.StringList.create(0)
 	for name in vm.machine.files.nodeAt(n).names 'names'
 		if name.endsWith(suffix) then kept.push(name.clone())
@@ -891,6 +999,6 @@ function temporaryPath(mutates vm Vm) returns String throws Halt
 	var path = windowsDirectory.clone()
 	if named.isSome() then path = named.unwrap()
 	try requireHostRules(vm, row: "rt.os.temporaryPath")
-	let full = anchored(vm.workingText, text: path)
+	let full = shownPath(vm, text: path)
 	return withoutTrailingSeparators(full, keeping: FilePath.rootLengthOf(full) as Count)
 end 'temporaryPath'

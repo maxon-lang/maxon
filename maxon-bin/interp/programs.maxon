@@ -28,12 +28,14 @@ let executableBits = 0x49 as Count
 
 // ProgramAt is what a program's name or path names on the machine: its executable, with the path the lookup gives for it, a file
 // that may not be executed, the first of the name where the search holds no other, a file found only through the working
-// directory, which no start runs, or a refusal of a path that an open directory holds nothing at or does not allow.
+// directory, which no start runs, a refusal of a path that an open directory holds nothing at or does not allow, or a path that
+// cannot be made whole because the working directory it needs is removed.
 union ProgramAt
 	runs(path String)
 	unexecutable(path String)
 	foundRelative(path String)
 	refused(refusal Refusal)
+	unanchored
 
 	// lookupKind and lookupPath are what resolveOnPath answers for it: a file that may not be executed is found, and its start is
 	// refused.
@@ -43,6 +45,7 @@ union ProgramAt
 			unexecutable gives ir.lookupFound
 			foundRelative gives ir.lookupRelative
 			refused gives ir.lookupNotFound
+			unanchored gives ir.lookupUnanchored
 		end 'program'
 	end 'lookupKind'
 
@@ -52,6 +55,7 @@ union ProgramAt
 			unexecutable(path) gives path.clone()
 			foundRelative(path) gives path.clone()
 			refused(_) gives ""
+			unanchored gives ""
 		end 'program'
 	end 'lookupPath'
 end 'ProgramAt'
@@ -200,10 +204,13 @@ function pastDotSegments(path String) returns String
 end 'pastDotSegments'
 
 // pathInDirectory is a name that carries its path, read against a child's directory, as the runtime's pathInDirectory reads it:
-// as it stands for the caller's own directory or an absolute name.
-function pathInDirectory(vm Vm, name String, directory String) returns String
-	if directory == "" or isAbsolutePath(name, windows: vm.machine.files.windowsMachine()) then return name.clone()
-	return anchored(anchored(vm.workingText, text: directory), text: pastDotSegments(name))
+// as it stands for the caller's own directory or an absolute name, and none where the directory is relative to a working
+// directory that is removed.
+function pathInDirectory(vm Vm, name String, directory String) returns Option with String
+	if directory == "" or isAbsolutePath(name, windows: vm.machine.files.windowsMachine()) then return Option.some(name.clone())
+	let whole = anchoredHere(vm, text: directory)
+	if not whole.isSome() then return Option.none
+	return Option.some(anchored(whole.unwrap(), text: pastDotSegments(name)))
 end 'pathInDirectory'
 
 // A Probe is what one text of a lookup names on the machine: its executable or a file that may not be executed, each with the
@@ -246,10 +253,10 @@ end 'Candidate'
 
 function probeOf(mutates vm Vm, row String, n Count, text String) returns Probe throws Halt
 	match heldAs(vm.machine.files, n: n) 'held'
-		executable then return Probe.runs(anchored(vm.workingText, text: pastDotSegments(text)), node: n)
+		executable then return Probe.runs(shownPath(vm, text: pastDotSegments(text)), node: n)
 		foreign then throw unmodelled(vm, why: HaltReason.foreignProgram, row: row, reached: Option.some(text.clone()))
 		directory then return Probe.directory
-		unexecutable then return Probe.unexecutable(anchored(vm.workingText, text: pastDotSegments(text)))
+		unexecutable then return Probe.unexecutable(shownPath(vm, text: pastDotSegments(text)))
 	end 'held'
 end 'probeOf'
 
@@ -281,8 +288,10 @@ end 'programInEntry'
 // machine's files (resolveProgram of the runtime): a path is read against the child's directory and tried in that one place, and
 // a name in each directory of the search.
 function programNamed(mutates vm Vm, row String, name String, directory String) returns ProgramAt throws Halt
-	if carriesPath(name, windows: vm.machine.files.windowsMachine()) then return try programAtPath(vm, row: row, name: pathInDirectory(vm, name: name, directory: directory))
-	return try searchedProgram(vm, row: row, name: name)
+	if not carriesPath(name, windows: vm.machine.files.windowsMachine()) then return try searchedProgram(vm, row: row, name: name)
+	let placed = pathInDirectory(vm, name: name, directory: directory)
+	if not placed.isSome() then return ProgramAt.unanchored
+	return try programAtPath(vm, row: row, name: placed.unwrap())
 end 'programNamed'
 
 // searchedProgram is the runtime's walkedSearchPath: Windows's current directory, unless NoDefaultCurrentDirectoryInExePath is

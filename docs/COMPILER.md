@@ -6513,6 +6513,12 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   has the attribute 16. Each time a file is given is a reading of the run's calendar, so a modified time compared with
   `WallClock.nowUnixSeconds()` compares two readings of one clock. A listing gives a directory's names in an order drawn from the
   run's seed (`Vm.listings`), as no system promises one, so a program that takes the order for a sorted one fails under some seed.
+  A process works in a directory of the machine, not under a text: `Directory.currentPath()`, a relative path and a child's start
+  read the directory's path as it is at that moment, so a rename of it or of one above it shows. A POSIX machine may remove a
+  directory that a process works in: `currentPath()` and every relative name are then `notFound`, `.` and `..` still lead to it and
+  out of it, and a start that needs its path fails in the step of the directory. A Windows machine holds every process's directory
+  open: a rename or delete of it is `busy`, and a rename of one above it `accessDenied`. A POSIX machine removes no directory by a
+  last name `.` (`deleteFailed`) or `..` (`notEmpty`) and renames none by either (`busy`), as `rmdir` and `rename` refuse them.
   The machine's paths follow the host's `FilePath` rules, so a run whose target's system is of the other family (a Linux target
   interpreted on Windows) stops at its first path, naming both systems, and the corpus runs such a program natively alone.
   What it holds open is one table of descriptors (`maxon-bin/interp/descriptors.maxon`), shared by its files and its loopback
@@ -6530,7 +6536,7 @@ output and exit code are its own, a violation exits with 4 and a program that ou
 - **Children** (`maxon-bin/interp/children.maxon`, `childrows.maxon`, `nested.maxon`, `programs.maxon`, `machinestate.maxon`).
   One `Machine` holds what every process of a run shares (the files, the loopback, the process-id counter and the root seed): the
   root run owns it and a child's nested run borrows it, so a file a child writes is the parent's to read. Everything else (the
-  environment, the working directory, the descriptors, the threads, the clock) is a process's own. Every row that starts a child
+  environment, which directory it works in, the descriptors, the threads, the clock) is a process's own. Every row that starts a child
   (`rt.subprocess.spawn`, and on Windows `rt.os.runCommandLine`) does what the native row does before
   the child's program runs (the same refusals, in the same order, with the same last-error words) and then makes a child record; on
   Windows a working directory that exists and is 260 UTF-16 units or more (`windowsDirectoryUnits`) is refused as `CreateProcessW`
@@ -8200,7 +8206,7 @@ are a `Count`:
 | `__Raw.callImport0(name)` to `__Raw.callImport10(name, arg1: a, ..., arg10: j)` | Calls the function named by a string literal (`E2004` otherwise) with that many words under the host convention and returns its result. The target imports functions from kernel32 on Windows, libSystem on macOS or WASI on wasm32-wasi. E3993 names a missing import and, in a checkout, the row to add to `maxon-bin/backend/abi.tsv` before running `gate generate`. Its tab-separated fields are `import`, system, name, fixed and signature. Use `-` for fixed except for a variadic macOS function, where it counts the fixed words. Use `-` for signature except for a WebAssembly component function, where it gives the core parameter and result types (for example `i32 -> i64`). E3993 also reports a variadic macOS function given fewer than its fixed words or a component function given the wrong number of words. On Linux, whose programs import nothing, E3104 names the systems and the `#if` arm to keep the call in. Only a system that supports imports checks the name, so a call gets one error. |
 | `__Raw.syscall0(number)` to `__Raw.syscall6(number, arg1: a, ..., arg6: f)` | makes the system call of the number with that many words by Linux's system call convention, and gives what the kernel returns, `-errno` as a word when it failed; Linux only, so a call built for Windows or macOS is E3104 |
 | `__Raw.processStartAddress()` | the address of `g.processStart`, where the Linux and macOS entries keep the stack pointer the process started with: the argument count, the arguments, a null, the environment; on Windows E3104 |
-| `__Raw.environmentAddress()` | the address of `g.environment`, the process's environment store on Linux, macOS and wasm32-wasi (`runtime/environment.maxon`), zero until the first change; on Windows, which keeps the environment itself, E3104 |
+| `__Raw.environmentAddress()` | the address of `g.environment`, the process's environment store on Linux, macOS and wasm32-wasi (`runtime/environment.maxon`): its lock word, which every read takes, and its vector of the entries, absent until the first change, while the entries are those the process started with; on Windows, which keeps the environment itself, E3104 |
 | `__Raw.atomicAdd(address, offset: o, value: v)`, `__Raw.atomicExchange(address, offset: o, value: v)` | adds `v` to the word at `address + o`, or puts `v` there, as one locked step (a full fence), and gives the word it found |
 | `__Raw.compareExchange(address, offset: o, expected: e, desired: d)` | puts `d` in the word at `address + o` when `e` is there, as one locked step, and gives the word it found: it succeeded when that is `e` |
 | `__Raw.spinPause()` | `pause`, in a loop that waits for another thread |

@@ -1143,8 +1143,8 @@ function requireNulFreeSpawn(executable Executable, arguments StringArray, worki
 	end 'eachArgument'
 	match environment 'env'
 		inherit then return
-		inheritUpdating(overrides) then try requireNulFreeEnvironment(overrides)
-		custom(vars) then try requireNulFreeEnvironment(vars)
+		inheritUpdating(overrides) then try requirePassableEnvironment(overrides)
+		custom(vars) then try requirePassableEnvironment(vars)
 	end 'env'
 end 'requireNulFreeSpawn'
 
@@ -1165,13 +1165,21 @@ function namesInOrder(vars EnvMap) returns StringArray
 	return ordered
 end 'namesInOrder'
 
-function requireNulFreeEnvironment(vars EnvMap) throws MxSubprocessError
+// requirePassableName refuses a name that its entry would not give back. One that begins with a `=` passes, as Windows names
+// each drive's working directory `=C:` and a program may hand on what `currentEnvironmentEntries` gave it.
+function requirePassableName(name String) throws MxSubprocessError
+	try requireNulFree(name, operand: "an environment variable name")
+	if name.byteLength() == 0 then throw MxSubprocessError.spawnFailed("an environment variable name is empty")
+	if Process.envEntryName(name) != name then throw MxSubprocessError.spawnFailed("the environment variable name '{name}' holds a '=', which ends a name")
+end 'requirePassableName'
+
+function requirePassableEnvironment(vars EnvMap) throws MxSubprocessError
 	for name in namesInOrder(vars) 'eachVariable'
-		try requireNulFree(name, operand: "an environment variable name")
-		let value = try vars.get(name) otherwise panic("requireNulFreeEnvironment: '{name}' was read out of the very map it is looked up in")
+		try requirePassableName(name)
+		let value = try vars.get(name) otherwise panic("requirePassableEnvironment: '{name}' was read out of the very map it is looked up in")
 		try requireNulFree(value, operand: "the value of environment variable '{name}'")
 	end 'eachVariable'
-end 'requireNulFreeEnvironment'
+end 'requirePassableEnvironment'
 
 function requireNulFreeStandardStreams(stdin InputSource, stdout OutputDestination, stderr OutputDestination) throws MxSubprocessError
 	try requireNulFreeInputFile(stdin)

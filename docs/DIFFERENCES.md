@@ -1888,8 +1888,8 @@
   `S_IFCHR`, `NO_COLOR` unset, `TERM` not `dumb`), where maxon's runtime answers false there: its Linux lanes have the
   terminal test but not yet the environment, which a libc-less image reaches only through what its entry stub captured
   (maxon's `TerminalRuntime.maxon`), a gap rather than a decision, which this runtime has not, keeping the
-  environment itself: one store under a lock, which starts as the entries the process was handed, and from which every
-  read takes a copy.
+  environment itself: one store under a lock, which starts as the entries the process was handed (of a name handed
+  twice, the first alone), and from which every read takes a copy.
 - No region capabilities (`isolated` and `immutable` of a local, a payload or a receiver, the `modify` block and the
   `merge` expression). The memory model of [regions.md](regions.md) is implemented: owned
   values, the primitives and frozen values (see "Ownership" in SUBSET.md, "Primitives" and "Immutable values" in SUBSET.md), with an

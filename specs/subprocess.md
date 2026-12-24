@@ -3766,6 +3766,48 @@ name: refused spawnFailed
 custom: refused spawnFailed
 ```
 
+<!-- test: subprocess-an-environment-name-that-no-child-can-read-is-refused-before-the-spawn -->
+<!-- unsupported-targets: wasm32-wasi -->
+A name ends at the first `=` of its entry, so a variable whose name is empty or holds one would reach the child as another
+variable, or as none. The spawn is refused as `spawnFailed` before anything starts, as `Process.setEnvironmentVariable`
+refuses the name.
+```maxon
+let childRunDeadlineMs = 60000 as WaitDeadlineMs
+
+function attempt(label String, environment Environment) returns bool
+	let me = try Process.executablePath() otherwise return false
+	var config = Configuration.create(Executable.path(me), deadline: childRunDeadlineMs)
+	config.arguments = ["child"]
+	config.environment = environment.clone()
+	if let result = try config.run() 'ran'
+		print("{label}: ran: {result.stdout}\n")
+	end 'ran' else (e) 'refused'
+		print("{label}: {e.displayReason()}\n")
+	end 'refused'
+	return true
+end 'attempt'
+
+function main() returns ExitCode
+	if CommandLine.args().count() > 1 'childMode'
+		let value = try Process.environmentVariable("MAXON_SPEC_A") otherwise "nothing"
+		print("the child has MAXON_SPEC_A as {value}")
+		return 0
+	end 'childMode'
+	if not attempt("custom", environment: Environment.custom(["MAXON_SPEC_A=x": "v"])) then return 2
+	if not attempt("updating", environment: Environment.inheritUpdating(["MAXON_SPEC_A=x": "v"])) then return 2
+	if not attempt("empty", environment: Environment.inheritUpdating(["": "v"])) then return 2
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+custom: spawn failed: the environment variable name 'MAXON_SPEC_A=x' holds a '=', which ends a name
+updating: spawn failed: the environment variable name 'MAXON_SPEC_A=x' holds a '=', which ends a name
+empty: spawn failed: an environment variable name is empty
+```
+
 <!-- test: subprocess-the-variable-a-refusal-names-is-the-first-in-name-order -->
 <!-- unsupported-targets: wasm32-wasi -->
 Of several variables of a map that a spawn refuses, the refusal names the first in name order, whatever order the map

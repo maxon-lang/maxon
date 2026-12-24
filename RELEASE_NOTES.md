@@ -487,6 +487,12 @@ release's version as its heading when the release is cut.
 
 #### Processes and subprocesses
 
+- On Linux, macOS and WASI a variable that a program was started with more than once is its first entry alone:
+  `Process.currentEnvironmentEntries()` and every child that inherits the environment leave the later ones out, where
+  0.7.0 gave them out until the program set or removed that variable, and an empty entry is no part of the environment.
+  `Process.environmentVariable("")` throws `variableUnset`, as on Windows, where 0.7.0 gave the value of an entry that
+  begins with `=`.
+  Fix: take the one value of a name. A child that is to see particular entries is given them by `Environment.custom`.
 - After the line of a panic, a fault or a fatal error a program writes `stack trace, build <id>` and, for each
   thread, its calls as offsets in the code, where 0.7.0 wrote the line alone, or, in a program with
   the scheduler, each green thread's stack as addresses. Where the build's `.mxdbg` file is beside the program, under
@@ -646,6 +652,13 @@ release's version as its heading when the release is cut.
   move back after a refused rename likewise leaves a file that another writer has put at the target meanwhile, and throws
   `stranded`.
   Fix: delete the earlier file at `aside` before the call, or give a new name.
+- On Linux and macOS `renameInto` with `keepsEarlier` moves a symbolic link whose target is gone aside (`movedAside`), as it
+  does a file, where 0.7.0 renamed over it (`nothingThere`). On Windows it moves a symbolic link to a directory that is gone
+  aside too, where 0.7.0 threw `directoryThere`.
+  Fix: none where `movedAside` is handled as for a file; delete the link first to have `nothingThere`.
+- A spawn whose `Environment.custom` or `inheritUpdating` names a variable by the empty text, or by a name that holds a `=`
+  past its first byte, throws `spawnFailed`, where 0.7.0 gave the child a variable of another name.
+  Fix: put what follows the first `=` into the value.
 - Neither the sweep of `BesideSweep.byWriter` nor `endedBesideFiles` takes the `aside` file of an ended process while no file
   is at its target: it may be the only copy of what was there.
   Fix: where that copy is not wanted, delete it, or write the target, after which the next sweep removes it.

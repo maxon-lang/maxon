@@ -68,6 +68,8 @@ end 'buildCompilerFromRef'
 
 function buildRefEntry(checkout Checkout, sha String, entry FilePath, say Announcement) throws Failure
 	let shell = try checkout.bash()
+	// A link whose target is gone is no directory that could hold the entry, and none can be made over it.
+	if entryIsThere(entry) and not Directory.exists(entry) then try removeWhole(entry)
 	// The entry is made first: through a symbolic link git finds its record of a tree that is gone only where the tree's
 	// parent is there.
 	try makeDirectories(entry)
@@ -166,7 +168,7 @@ function removeWorktree(checkout Checkout, tree FilePath) throws Failure
 	let unstopped = Checkout.at(checkout.root)
 	// The second --force removes a locked record, which is what a git that was ended while it added a tree leaves.
 	let removed = try ranForBuild(unstopped.gitCommand(["worktree", "remove", "--force", "--force", tree.path.clone()]))
-	if removed.succeeded() or not Directory.exists(tree) then return
+	if removed.succeeded() or not entryIsThere(tree) then return
 	// git refuses a tree that is not whole: its files go first, then the lock on its record, then the record.
 	try removeWhole(tree)
 	_ = try ranForBuild(unstopped.gitCommand(["worktree", "unlock", tree.path.clone()]))
@@ -204,7 +206,7 @@ function refEntries(outDir FilePath) returns StringArray throws Failure
 	for entry in try listed(outDir) 'entries'
 		let name = entry.filename()
 		let sha = try name.cutPrefix(refEntryPrefix).clone() otherwise continue 'entries'
-		if isRefSha(sha) and Directory.isDirectory(entry) then shas.push(sha.clone())
+		if isRefSha(sha) and isDirectoryOrLink(entry) then shas.push(sha.clone())
 	end 'entries'
 	shas.sort()
 	return shas
@@ -219,6 +221,13 @@ function isOwnDirectory(path FilePath) returns bool
 	let mode = try File.linkMode(path) otherwise return false
 	return mode.kind == FileKind.directory
 end 'isOwnDirectory'
+
+// isDirectoryOrLink is whether a directory, or a link in the place of one, is at the path. Directory.isDirectory follows a link,
+// so one whose target is gone, which is to be removed like any entry with no compiler, is no directory to it.
+function isDirectoryOrLink(path FilePath) returns bool
+	let mode = try File.linkMode(path) otherwise return false
+	return mode.kind != FileKind.regular
+end 'isDirectoryOrLink'
 
 // removeRefArmDirectories removes the directories that the arms of those commits built into, wherever below the output
 // directory they are.

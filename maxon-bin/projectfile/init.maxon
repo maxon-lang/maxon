@@ -39,13 +39,14 @@ export function initCommand(words Array with String) returns ExitCode
 		printError("error: {root} could not be created: {refusal.reason()}\n")
 		return refusedExitCode
 	end 'noDirectory'
-	if not wroteText(manifest, content: initManifestSource) 'manifest'
-		printError("error: {manifest} could not be written\n")
-		return refusedExitCode
+	try createFile(manifest, content: initManifestSource) otherwise (refusal) 'manifest'
+		return refuseUncreated(manifest, refusal: refusal)
 	end 'manifest'
-	if not wroteText(entry, content: initEntrySource) 'entry'
-		printError("error: {entry} could not be written\n")
-		return refusedExitCode
+	try createFile(entry, content: initEntrySource) otherwise (refusal) 'entry'
+		// The check of main.maxon above follows a link, so one whose target is gone is met here: the project file, which this
+		// call made, goes again, so that nothing is left written.
+		if refusal == FileWriteError.alreadyExists and not project.deleteFile(manifest) then printError("error: {manifest} was written and could not be removed\n")
+		return refuseUncreated(entry, refusal: refusal)
 	end 'entry'
 	print("{manifest}\n{entry}\n\nBuild it with `{commandline.programName} {commandline.buildCommandName}` in {root}.\n")
 	return 0
@@ -61,8 +62,14 @@ function fileExists(path String) returns bool
 	return File.exists(at)
 end 'fileExists'
 
-function wroteText(path String, content String) returns bool
-	let at = try FilePath.from(path) otherwise return false
-	try File.writeText(at, content: content) otherwise return false
-	return true
-end 'wroteText'
+// createFile makes the file at path with content, and writes through nothing that is there.
+function createFile(path String, content String) throws FileWriteError
+	let at = try FilePath.from(path) otherwise throw FileWriteError.failed
+	try File.createText(at, content: content)
+end 'createFile'
+
+function refuseUncreated(path String, refusal FileWriteError) returns ExitCode
+	if refusal == FileWriteError.alreadyExists then return refuseExistingFile(path)
+	printError("error: {path} could not be written\n")
+	return refusedExitCode
+end 'refuseUncreated'

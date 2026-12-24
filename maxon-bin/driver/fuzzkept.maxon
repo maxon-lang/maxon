@@ -122,16 +122,29 @@ function forgotProgram(dir String, stem String) returns bool
 	let root = FilePath.joinedSpelling(dir, name: stem)
 	let file = try FilePath.from("{root}.maxon") otherwise return false
 	let directory = try FilePath.from(root) otherwise return false
-	let hasFile = File.exists(file)
+	let hasFile = holdsEntry(file)
 	if hasFile 'file'
 		try File.delete(file) otherwise 'undeleted'
 			print("fuzz: cannot remove {file.path}\n")
 		end 'undeleted'
 	end 'file'
-	let hasDirectory = Directory.isDirectory(directory)
+	let hasDirectory = holdsKeptDirectory(directory)
 	if hasDirectory then removeKept(root)
 	return hasFile or hasDirectory
 end 'forgotProgram'
+
+// holdsEntry is whether anything is at path, a link itself where it is one. File.exists and Directory.isDirectory may follow a
+// link, and one whose target is gone would then stay, for a write at its name to go through.
+function holdsEntry(path FilePath) returns bool
+	_ = try File.linkMode(path) otherwise return false
+	return true
+end 'holdsEntry'
+
+// holdsKeptDirectory is whether a directory, or a link in the place of one, is at path.
+function holdsKeptDirectory(path FilePath) returns bool
+	let mode = try File.linkMode(path) otherwise return false
+	return mode.kind != FileKind.regular
+end 'holdsKeptDirectory'
 
 // keepProgram saves, when there is a directory, a program of one file as the file stem.maxon of dir, and one of several as the
 // directory stem, which holds its files and no other, so that a build of the directory compiles that program.
@@ -151,7 +164,7 @@ end 'keepProgram'
 // removeKept removes the directory root that programs were written in, where there is one.
 function removeKept(root String)
 	let path = try FilePath.from(root) otherwise return
-	if not Directory.isDirectory(path) then return
+	if not holdsKeptDirectory(path) then return
 	for left in Directory.removeTree(path) 'left'
 		print("fuzz: cannot remove {left.path}, so {root} holds more than the program kept in it\n")
 	end 'left'

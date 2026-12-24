@@ -163,3 +163,31 @@ test 'the compiler of the suites is kept'
 	other.push("bin/something")
 	if keeps("check", args: other).contains("bin/something") then panic("check keeps the compiler of its arguments")
 end 'the compiler of the suites is kept'
+
+// linkDirectory makes link name the directory target: a junction on Windows, which needs no elevation, and a symbolic link
+// elsewhere.
+function linkDirectory(link String, target String)
+	#if os(Windows)
+		let tool = "cmd"
+		let arguments = ["/c", "mklink", "/J", link.clone(), target.clone()]
+	#else
+		let tool = "ln"
+		let arguments = ["-s", target.clone(), link.clone()]
+	#endif
+	try sys.execute(".", env: sys.noEnvironment(), name: tool, args: arguments) otherwise (e) 'unlinked'
+		panic("{link} cannot be linked to {target}: {e.text()}")
+	end 'unlinked'
+end 'linkDirectory'
+
+test 'the clean removes a link whose target is gone'
+	let root = try sys.temporaryDirectory("maxon-bindir-") otherwise panic("no directory")
+	writeTree(root, names: "bin/scratch.exe target/".splitOn())
+	let bin = try sys.pathOf(FilePath.joinedSpelling(root, name: "bin")) otherwise panic("no path of bin")
+	let target = try sys.pathOf(FilePath.joinedSpelling(root, name: "target")) otherwise panic("no path of the target")
+	linkDirectory(bin.join("left-over").path, target: target.path)
+	sys.removeTree(target.path)
+	cleanBin(root, dir: "bin", keep: StringArray.create(0))
+	let got = try sys.sortedNames(bin.path) otherwise panic("cannot list {bin.path}")
+	if not got.isEmpty() then panic("bin/ holds {got.joined(separator: " ")} after the clean")
+	sys.removeTree(root)
+end 'the clean removes a link whose target is gone'

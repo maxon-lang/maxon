@@ -14,14 +14,30 @@ function refBuildFailure(repo TestRepo, outDir FilePath, said FilePath) returns 
 	panic("the ref was built")
 end 'refBuildFailure'
 
-test 'a ref is built by its own script in a worktree, installed, and the worktree removed'
-	let dir = try scratchDirectory("built")
-	let repo = try refRepository(dir, buildScript: "mkdir -p maxon-bin/.maxon && echo built > {defaultCompiler()}\n")
-	let outDir = dir.join("out")
+// A repository whose ref build leaves a compiler.
+function buildingRepository(dir FilePath) returns TestRepo throws Failure
+	return try refRepository(dir, buildScript: "mkdir -p maxon-bin/.maxon && echo built > {defaultCompiler()}\n")
+end 'buildingRepository'
+
+// builtEntry builds the head of repo into outDir and gives its entry, whose compiler the build answers.
+function builtEntry(repo TestRepo, outDir FilePath) returns FilePath throws Failure
 	try makeDirectories(outDir)
 	let compiler = try buildCompilerFromRef(repo.checkout, sha: repo.head, outDir: outDir)
 	let entry = refEntry(outDir, sha: repo.head)
 	if compiler != installedCompiler(entry).path then panic("the compiler is {compiler}")
+	return entry
+end 'builtEntry'
+
+// prunedBesideRepository prunes the ref cache in dir for a repository made under it.
+function prunedBesideRepository(dir FilePath) throws Failure
+	let repo = try TestRepo.make(dir.join("repo"), paths: ["file.txt"], texts: ["x\n"])
+	try pruneRefCache(repo.checkout, outDir: dir, keepRefs: defaultKeepRefs, protected: StringArray.create(0))
+end 'prunedBesideRepository'
+
+test 'a ref is built by its own script in a worktree, installed, and the worktree removed'
+	let dir = try scratchDirectory("built")
+	let repo = try buildingRepository(dir)
+	let entry = try builtEntry(repo, outDir: dir.join("out"))
 	let installed = try readText(installedCompiler(entry))
 	if installed != "built\n" then panic("the compiler was not installed: {installed:q}")
 	try requireNames(entry, names: "{refUsedMarker} maxon-bin stdlib")
@@ -205,12 +221,46 @@ test 'an entry with no compiler is deleted, and directories that are no entry ar
 	try writeFile(dir.joinPath(FilePath.init("ref-notes/keep.txt")), text: "x")
 	try writeFile(dir.joinPath(FilePath.init("go/main")), text: "x")
 	// The stale entry holds a worktree's directory, whose removal asks git.
-	let repo = try TestRepo.make(dir.join("repo"), paths: ["file.txt"], texts: ["x\n"])
-	try pruneRefCache(repo.checkout, outDir: dir, keepRefs: defaultKeepRefs, protected: StringArray.create(0))
+	try prunedBesideRepository(dir)
 	try requireKept(dir, shas: newestRef)
 	if not File.exists(dir.joinPath(FilePath.init("ref-notes/keep.txt"))) or not File.exists(dir.joinPath(FilePath.init("go/main"))) then panic("a directory that is no entry was deleted")
 	try removeWhole(dir)
 end 'an entry with no compiler is deleted, and directories that are no entry are not'
+
+// plantedDanglingLink leaves at link a link to a directory that is gone: a junction on Windows, which needs no elevation, and
+// a symbolic link elsewhere.
+function plantedDanglingLink(link FilePath) throws Failure
+	let parent = try link.parent() otherwise throw fail("{link.path} has no directory")
+	let gone = parent.join("gone")
+	try makeDirectories(gone)
+	#if os(Windows)
+		let linking = Command.make("cmd", arguments: ["/c", "mklink", "/J", link.path.clone(), gone.path.clone()])
+	#else
+		let linking = Command.make("ln", arguments: ["-s", gone.path.clone(), link.path.clone()])
+	#endif
+	let linked = try ranForBuild(linking)
+	if not linked.succeeded() then panic("{link.path} cannot be linked: {linked.transcript()}")
+	try removeWhole(gone)
+end 'plantedDanglingLink'
+
+test 'a ref whose entry is a link whose target is gone is built'
+	let dir = try scratchDirectory("relinked")
+	let repo = try buildingRepository(dir)
+	let outDir = dir.join("out")
+	try makeDirectories(outDir)
+	try plantedDanglingLink(refEntry(outDir, sha: repo.head))
+	_ = try builtEntry(repo, outDir: outDir)
+	try removeWhole(dir)
+end 'a ref whose entry is a link whose target is gone is built'
+
+test 'an entry that is a link whose target is gone is deleted'
+	let dir = try scratchDirectory("linked")
+	let entry = refEntry(dir, sha: unusableRef)
+	try plantedDanglingLink(entry)
+	try prunedBesideRepository(dir)
+	if entryIsThere(entry) then panic("the entry is left")
+	try removeWhole(dir)
+end 'an entry that is a link whose target is gone is deleted'
 
 test 'discarding an entry removes its worktree s registration too'
 	let dir = try scratchDirectory("discarded")

@@ -341,6 +341,44 @@ test 'a kept program of several files is a directory of those files alone, with 
 	_ = Directory.removeTree(try FilePath.from(dir) otherwise panic("fuzz: {dir} is not a path"))
 end 'a kept program of several files is a directory of those files alone, with its twin and its edited program beside it'
 
+// emptyKeepDirectory is an empty directory of this test's own to keep programs in.
+function emptyKeepDirectory(use String) returns FilePath
+	let dir = try FilePath.from(recordDirectory(use)) otherwise panic("fuzz: the temporary directory is not a path")
+	_ = Directory.removeTree(dir)
+	try Directory.createAll(dir) otherwise panic("fuzz: cannot make {dir.path}")
+	return dir
+end 'emptyKeepDirectory'
+
+test 'a program of several files is kept where a link to a directory that is gone stands'
+	let dir = emptyKeepDirectory("dangling-directory")
+	let gone = dir.join("gone")
+	try Directory.createAll(gone) otherwise panic("fuzz: cannot make {gone.path}")
+	table.plantedLink(dir.join("seed7"), target: gone)
+	_ = Directory.removeTree(gone)
+	let program = modulesPrograms(fuzz.generateModules(7)).program.clone()
+	keepPrograms(dir.path, stem: "seed7", programs: [FormProgram.make(SeedForm.written, program: program.clone())])
+	for file in program.files 'files'
+		if keptText(dir.path, name: FilePath.fromSlash("seed7/{file.path}")) != file.text then panic("fuzz: {file.path} is not kept")
+	end 'files'
+	if Directory.isDirectory(gone) then panic("fuzz: the program is kept through the link")
+	_ = Directory.removeTree(dir)
+end 'a program of several files is kept where a link to a directory that is gone stands'
+
+test 'a program of one file is kept where a link to a file that is gone stands, and not through it'
+	let dir = emptyKeepDirectory("dangling-file")
+	let gone = dir.join("gone.maxon")
+	if not table.triedFileLink(dir.join("seed8.maxon"), target: gone) 'unplanted'
+		printError("fuzz: no symbolic link was made: the process is neither elevated nor a developer's, so nothing is tested\n")
+		_ = Directory.removeTree(dir)
+		return
+	end 'unplanted'
+	let program = exitingProgram(0)
+	keepPrograms(dir.path, stem: "seed8", programs: [FormProgram.make(SeedForm.written, program: fuzz.GeneratedProgram.oneFile(program.clone()))])
+	if File.exists(gone) then panic("fuzz: the program was written through the link")
+	if keptText(dir.path, name: "seed8.maxon") != program then panic("fuzz: the program is not kept")
+	_ = Directory.removeTree(dir)
+end 'a program of one file is kept where a link to a file that is gone stands, and not through it'
+
 // waitsChain is a chain of the waits generator through doors to leaf, numbered number, whose held body is declared at rootLine.
 function waitsChain(number Count, doors fuzz.WaitsDoors, leaf fuzz.WaitsLeaf, rootLine Count) returns fuzz.WaitsChain
 	var chain = fuzz.WaitsChain.make(fuzz.WaitsRoot.message, holder: 1, number: number, doors: doors.clone(), leaf: leaf)
