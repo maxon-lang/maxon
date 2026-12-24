@@ -1,13 +1,15 @@
-// What benchrun does with the system: a failure that says what went wrong, the programs it runs, and the files and
-// directories it reads and writes.
+// What benchrun does with the system: a failure that says what went wrong, and the programs it runs and looks for.
 
-// Failure is a command that cannot go on, with what it says.
+// Failure is why a command cannot go on.
 union Failure implements Error
+	// usage is a command line that benchrun does not take.
+	usage(message String)
 	failed(message String)
 	interrupted(signal Signal)
 
 	function text() returns String
 		return match self 'failure'
+			usage(message) gives message.clone()
 			failed(message) gives message.clone()
 			interrupted(signal) gives "stopped by the signal {signal}"
 		end 'failure'
@@ -17,6 +19,10 @@ end 'Failure'
 function fail(message String) returns Failure
 	return Failure.failed(message.clone())
 end 'fail'
+
+function refuse(message String) returns Failure
+	return Failure.usage(message.clone())
+end 'refuse'
 
 function commandText(name String, args StringArray) returns String
 	if args.count() == 0 then return name.clone()
@@ -79,42 +85,20 @@ function pathOf(path String) returns FilePath throws Failure
 	return try FilePath.from(path) otherwise throw fail("{path} is not a path")
 end 'pathOf'
 
-// absolute is a path made absolute from benchrun's working directory.
-function absolute(path String) returns String throws Failure
-	return (try pathOf(path)).resolve(Directory.currentPath()).path.clone()
-end 'absolute'
+// openText reads a file that a command line or a batch names, and names it as it was spelled where it cannot be read.
+function openText(path String) returns String throws Failure
+	let at = try pathOf(path)
+	return try readText(at) otherwise throw fail("open {path}: cannot read it")
+end 'openText'
 
 function baseName(path String) returns String throws Failure
 	return (try pathOf(path)).filename()
 end 'baseName'
 
-// makeDirectories creates the directory and every one above it that is missing.
-function makeDirectories(path String) throws Failure
-	let dir = try pathOf(path)
-	try Directory.createAll(dir) otherwise throw fail("cannot create {path}")
-end 'makeDirectories'
-
 function readBytes(path String) returns ByteArray throws Failure
 	let filePath = try pathOf(path)
 	return try File.readBinary(filePath) otherwise throw fail("cannot read {path}")
 end 'readBytes'
-
-function readText(path String) returns String throws Failure
-	let filePath = try pathOf(path)
-	return try File.readText(filePath) otherwise throw fail("open {path}: cannot read it")
-end 'readText'
-
-function writeText(path String, text String) throws Failure
-	let filePath = try pathOf(path)
-	try File.writeText(filePath, content: text) otherwise throw fail("cannot write {path}")
-end 'writeText'
-
-// removeTree removes the directory and everything below it, as far as it can, and waits for a file that a program has just
-// run from.
-function removeTree(path String)
-	let at = try FilePath.from(path) otherwise return
-	_ = Directory.removeTree(at, waitForBusy: Directory.afterRunWait)
-end 'removeTree'
 
 // pathListSeparator separates the directories of PATH.
 function pathListSeparator() returns String
@@ -124,15 +108,6 @@ function pathListSeparator() returns String
 		return ":"
 	#endif
 end 'pathListSeparator'
-
-// executableSuffix ends the name of an executable of this system.
-function executableSuffix() returns String
-	#if os(Windows)
-		return ".exe"
-	#else
-		return ""
-	#endif
-end 'executableSuffix'
 
 // onPath is whether the system finds a program of that name on its PATH, as Go's exec.LookPath does.
 function onPath(name String) returns bool

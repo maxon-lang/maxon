@@ -25,10 +25,15 @@ On Linux and macOS:
 
 The gate's `check` builds both.
 
+`--compiler=<path>` names the compiler that builds the benchmarks, by default `maxon-bin/.maxon/maxon`. The native
+runner of a batch is always built by the compiler of the checkout at `--root`, so a compiler older than benchrun's own
+source can be measured. Build the checkout's compiler first: a command that builds a batch fails without it.
+
 ### Measuring the code generator
 
 `benchrun maxon` needs no Go installation. It defaults to the host target, seven rounds and
-`bench-maxon-<target>.txt`. Use `--compiler=<path>` to select the compiler and `--results=<file>` to keep separate runs.
+`bench-maxon-<target>.txt`. Use `--compiler=<path>` to select the compiler under measurement and `--results=<file>` to
+keep separate runs.
 
 ```powershell
 .\bin\benchrun.exe maxon

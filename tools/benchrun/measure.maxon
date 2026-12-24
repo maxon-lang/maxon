@@ -109,7 +109,7 @@ function cpuName() returns String
 		return try Process.environmentVariable("PROCESSOR_IDENTIFIER") otherwise missing.clone()
 	#endif
 	#if os(Linux)
-		let info = try readText("/proc/cpuinfo") otherwise ""
+		let info = try openText("/proc/cpuinfo") otherwise ""
 		return match colonField(info, keys: cpuinfoKeys) 'name'
 			some(name) gives name.clone()
 			none gives lscpuName()
@@ -133,7 +133,7 @@ function measurementHeader(rounds Count) returns StringArray
 	#endif
 	lines.push("meta\tuname\t{oneField(system)}")
 	lines.push("meta\tcpu\t{oneField(cpuName())}")
-	lines.push("meta\tcores\t{Scheduler.processorCount()}")
+	lines.push("meta\tcores\t{Scheduler.machineCpuCount()}")
 	lines.push("meta\trounds\t{rounds}")
 	lines.push("meta\tdate\t{WallClock.rfc3339Millis(WallClock.nowUnixNanos())}")
 	lines.push("meta\tpeak-memory\trecorded as the process's peak resident set where available")
@@ -255,7 +255,7 @@ end 'measureRuns'
 function measureBatch(dir String, results String, rounds Count, stop Stop, deadline WaitDeadlineMs = childRunDeadlineMs) returns Results throws Failure
 	if rounds == 0 then throw fail("the number of rounds must be positive")
 	let host = nativeTarget()
-	let manifest = try readText(FilePath.joinedSpelling(dir, name: manifestName))
+	let manifest = try openText(FilePath.joinedSpelling(dir, name: manifestName))
 	let batch = try Manifest.parse(manifest, host: host)
 	let file = FilePath.joinedSpelling(dir, name: "../../out/bench-{host}.txt") if results == "" else results.clone()
 	var out = try ResultsFile.create(file)
@@ -276,3 +276,66 @@ function measureBatch(dir String, results String, rounds Count, stop Stop, deadl
 	printError("results: {file}\n")
 	return try resultsOf(file, lines: out.lines)
 end 'measureBatch'
+
+let defaultRounds = 7 as Count
+
+let roundsVariable = "BENCH_ROUNDS"
+
+let resultsVariable = "BENCH_RESULTS"
+
+// environmentSetting is a variable of the environment, where it is set to something.
+function environmentSetting(name String) returns Option with String
+	let value = try Process.environmentVariable(name) otherwise return Option.none
+	if value == "" then return Option.none
+	return Option.some(value)
+end 'environmentSetting'
+
+// roundsIn is the number of rounds of a text; a refusal names where the text was given.
+function roundsIn(text String, source String) returns Count throws Failure
+	let rounds = try Count.fromString(text) otherwise 0
+	if rounds < 1 or rounds > 1000 then throw fail("{source} must be between 1 and 1000, not {text:q}")
+	return rounds
+end 'roundsIn'
+
+// roundsGiven is the number of rounds of the flag, else of the variable's value, else the default.
+function roundsGiven(flag Option with String, variable Option with String) returns Count throws Failure
+	match flag 'flagged'
+		some(value) then return try roundsIn(value, source: "--rounds")
+		none then break
+	end 'flagged'
+	return match variable 'environment'
+		some(value) gives try roundsIn(value, source: roundsVariable)
+		none gives defaultRounds
+	end 'environment'
+end 'roundsGiven'
+
+// verdictOf ends a command whose batch was measured: the report is printed, and an invalid program fails the command.
+function verdictOf(r Results) returns ExitCode throws Failure
+	var all = ResultsArray.create(0)
+	all.push(r.clone())
+	let written = try reportOf(all)
+	print(written)
+	let invalid = invalidPrograms(r)
+	if invalid.count() == 0 then return exitDone
+	printError("benchrun: invalid results for {invalid.joined(separator: ", ")}; the report says why\n")
+	return exitInvalid
+end 'verdictOf'
+
+function measureUsage() returns StringArray
+	return ["  run measure [--dir=.] [--rounds=7] [--results=<file>]", "      Run a prebuilt batch on its own hardware. BENCH_ROUNDS and BENCH_RESULTS supply defaults."]
+end 'measureUsage'
+
+function measureCommand(flags Flags, stop Stop) returns ExitCode throws Failure
+	try requireLine(flags, own: ["dir", "rounds", "results"])
+	let rounds = try roundsGiven(flags.given("rounds"), variable: environmentSetting(roundsVariable))
+	let dir = (try absolute(flags.value("dir", fallback: "."))).path.clone()
+	var fallback = ""
+	match environmentSetting(resultsVariable) 'environment'
+		some(value) then fallback = value.clone()
+		none then break
+	end 'environment'
+	let file = flags.value("results", fallback: fallback)
+	var results = ""
+	if file != "" then results = (try absolute(file)).path.clone()
+	return try verdictOf(try measureBatch(dir, results: results, rounds: rounds, stop: stop))
+end 'measureCommand'

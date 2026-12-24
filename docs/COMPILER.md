@@ -1348,12 +1348,14 @@ and reports the best time and spread for both the work and the whole process. Ea
 copy of the executable, a fresh one for every run on Windows. The runner exits non-zero when a program failed or
 printed a wrong answer. It times the child on the target, so WSL startup is outside the measurement for x64 Linux on
 Windows. Code size in bytes comes from the same executable readers as `gate selftime`
-(`tools/gate/selftime/size.maxon`, copied by `gen benchrun` into `tools/benchrun/size_gen.maxon`).
+(`tools/gate/selftime/size.maxon`, copied by `gen benchrun` into `tools/benchrun/size_gen.maxon`). `gen benchrun` also
+copies the flags and file helpers of `tools/probes/` (`flags.maxon`, `files.maxon`) into `tools/benchrun/`.
 
 Each program prints its phase times as `<phase> ns <nanoseconds>` lines before its `work ns` line. Its Go counterpart
 in `tests/bench/go/<name>/main.go` does the same work and prints the same lines. `benchrun run` builds both and
 reports the comparison as Markdown tables. For another machine, `benchrun build` packages both implementations
-with a native runner for the target. Run `./run measure` there and give the results to `benchrun report`.
+with a native runner for the target. `--compiler` builds the benchmarks, and the checkout's own compiler builds the
+runner. Run `./run measure` there and give the results to `benchrun report`.
 See [Benchmarks against Go](benchmarks.md) for examples.
 
 Directives in comments say what the program must do:

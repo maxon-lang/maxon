@@ -1,4 +1,4 @@
-// `run`: the batch of a target built into a temporary directory and run on this machine.
+// `run` and `maxon`: the batch of a target built into a temporary directory and run on this machine.
 
 // RunOptions say what `run` builds, how many rounds it runs and where it leaves the results.
 type RunOptions
@@ -30,14 +30,13 @@ function runLocal(o RunOptions, stop Stop) returns TerminationStatus throws Fail
 	let route = batchRoute(nativeTarget(), target: t)
 	if route == BatchRoute.unavailable then throw fail("{t} cannot run natively on {hostName()}. Build with `benchrun build --target={t} --out=<dir>` and run the batch on {t} hardware.")
 	let made = try Directory.createTemporary("maxon-bench-*") otherwise throw fail("cannot create a temporary benchmark directory")
-	let dir = made.path
 	var build = o.build.clone()
-	build.out = dir.clone()
+	build.out = made.path.clone()
 	let ending = try ranInBatch(build, route: route, rounds: o.rounds, results: o.results, stop: stop) otherwise (e) 'failed'
-		removeTree(dir)
+		removeTree(made)
 		throw e
 	end 'failed'
-	removeTree(dir)
+	removeTree(made)
 	return ending
 end 'runLocal'
 
@@ -47,8 +46,8 @@ end 'measureArguments'
 
 function ranInBatch(build BuildOptions, route BatchRoute, rounds Count, results String, stop Stop) returns TerminationStatus throws Failure
 	try buildBatch(build, stop: stop)
-	let dir = try absolute(build.out)
-	let file = try absolute(results)
+	let dir = (try absolute(build.out)).path.clone()
+	let file = (try absolute(results)).path.clone()
 	let runner = FilePath.joinedSpelling(dir, name: "{runnerName}{build.target.exeSuffix}")
 	return match route 'route'
 		native gives try runRunner(runner, args: measureArguments(dir, rounds: rounds, results: file), stop: stop)
@@ -125,3 +124,26 @@ function hostName() returns String
 		panic("benchrun: the runner runs on no Wasi system")
 	#endif
 end 'hostName'
+
+function runUsage() returns StringArray
+	return ["  benchrun run --target=<arch>-<os> [--rounds=7] [--results=<file>] [--compiler=<file>] [--root=.]", "      Build, run and compare here, or on x64 Linux through WSL on Windows."]
+end 'runUsage'
+
+function maxonUsage() returns StringArray
+	return ["  benchrun maxon [--target=<arch>-<os>] [--rounds=7] [--results=<file>] [--compiler=<file>] [--root=.]", "      Measure code size, work and process time without Go. Defaults to this machine.", "      Add --program=<name> to any build, run or maxon command to select one benchmark."]
+end 'maxonUsage'
+
+// runCommandLine is `run`, and `maxon`, which leaves Go out.
+function runCommandLine(flags Flags, maxonOnly bool, stop Stop) returns ExitCode throws Failure
+	try requireLine(flags, own: ["compiler", "root", "target", "rounds", "results", "program"])
+	let o = try buildOptionsOf(flags, out: "", maxonOnly: maxonOnly)
+	let rounds = try roundsGiven(flags.given("rounds"), variable: Option.none)
+	var file = flags.value("results", fallback: "")
+	if file == "" then file = "bench-maxon-{o.target.name}.txt" if maxonOnly else "bench-{o.target.name}.txt"
+	try requireWritable(file)
+	let ending = try runLocal(RunOptions.make(o, rounds: rounds, results: file), stop: stop)
+	// The runner has written the report and told what was wrong.
+	if ending.isSuccess() then return exitDone
+	if ending.exitCode().holds(exitInvalid as ExitInt) then return exitInvalid
+	throw fail("the batch's runner {ending.description()}")
+end 'runCommandLine'

@@ -2,7 +2,8 @@
 
 The probes of the scheduler, the allocator and the debug stream: readings that a spec case, run once, cannot take. Most verbs
 build programs of `tools/stress/` with a compiler under test and judge what they do at chosen processor counts, many times over or at
-chosen pacings. People run them; the gate only builds and lints the programs (its steps `stress programs` and `lint tools/stress`).
+chosen pacings. People run them. The gate builds and lints the programs and runs none of them (its steps `stress programs` and
+`lint tools/stress`), and runs the tests and the lint of probes itself (`probes' tests` and `lint tools/probes`).
 
 ```bash
 ./tools/gate.sh program tools/probes
