@@ -2558,6 +2558,10 @@ the functions that log. A record is a level, a message and typed attributes, and
 returns. The arguments of a call are lazy (see [Lazy Parameters](LANGUAGE_REFERENCE.md#lazy-parameters)), so a call
 the logger refuses is one compare and a branch, and evaluates neither the message nor the attributes.
 
+On `wasm32-wasi` the console sinks and a program's own writers work as elsewhere. `Logger.file` and `LogRoot.addFile`, which
+open files, and a root's level changes (`setLevel`, `setGroupLevel`, `clearGroupLevel`), which are sent to services, are
+refused at compile time with `E3104`.
+
 ```maxon
 function load(log Logger, rows Count)
 	log.debug("parsed {rows} rows")

@@ -1702,10 +1702,26 @@ function unkeep(block Count, bytes Count)
 	pageFree(runningPages(), run: block, count: pagesFor(bytes))
 end 'unkeep'
 
-// keptOnce publishes a table of bytes that keep made at an offset of the scheduler, where the first thread to make one wins:
+// onceRecord is the record of the words made once for the process (keptOnce), each at its offset in the scheduler's record,
+// which it is wherever the scheduler can be made. It is a dispatch of its own, as schedulerOf is, rather than a call of that,
+// so that it is copied into its callers.
+function onceRecord() returns Count
+	let context = __Raw.threadContext()
+	let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
+	if scheduler != noScheduler then return scheduler
+	return makeOnceRecord(context)
+end 'onceRecord'
+
+#if os(Windows) or os(Linux) or os(macOS)
+	function makeOnceRecord(context Count) returns Count
+		return makeScheduler(context)
+	end 'makeOnceRecord'
+#endif
+
+// keptOnce publishes a table of bytes that keep made at an offset of onceRecord, where the first thread to make one wins:
 // it gives the table published there, and a thread late with its own gives that copy back.
 function keptOnce(offset Count, made Count, bytes Count) returns Count
-	let first = __Raw.compareExchange(schedulerOf(__Raw.threadContext()), offset: offset, expected: 0, desired: made)
+	let first = __Raw.compareExchange(onceRecord(), offset: offset, expected: 0, desired: made)
 	if first == 0 then return made
 	unkeep(made, bytes: bytes)
 	return first

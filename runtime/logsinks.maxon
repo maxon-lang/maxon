@@ -10,15 +10,16 @@
 // - The first two records are the standard streams', output and error, made with the table, never ended. logStream sets the
 //   stream's bit of schedLoggedStreamsOffset, under the record's lock, after which print and writeStandard take that lock too
 //   (logStandardWrite), so a print never splits a log record. A program that never logs pays one load and a branch in print.
+//   wasm32-wasi joins no stream.
 // - A file sink holds the system's fd or HANDLE in a slot of its own, written through writeSlot in the
 //   blocking bracket: the green thread that holds the lock may block in the kernel, and the monitor hands its processor to
 //   another thread meanwhile. Logger.file's records (logOpenFile) are shared by the file's identity, its device and inode
 //   (fstat) or its volume and file index (GetFileInformationByHandle), so two paths of one file give one record, one fd and
 //   one lock; they are never ended, and the system closes their files at exit. A record that a root opens (logOpenRootFile) is
 //   its own, which logEnd ends and whose file it closes.
-// - Re-entry: a sink's holder is the green thread that holds its lock. A write by that green thread to the same sink, which
-//   only a custom writer that logs to its own sink makes, is dropped and counted rather than waiting for itself. Only the holder
-//   writes its own id there, so the read before the lock is safe.
+// - Re-entry: a sink's holder is the green thread that holds its lock, or on wasm32-wasi the one thread (mainMachine). A write
+//   by the holder to the same sink, which only a custom writer that logs to its own sink makes, is dropped and counted rather
+//   than waiting for itself. Only the holder writes its own id there, so the read before the lock is safe.
 //
 // A panic writes without any lock, so its line may come between a log record's bytes.
 
@@ -37,7 +38,7 @@ let logGenerationUnit = 0x0000000100000000 as Count
 
 let firstLogGeneration = 0x0000000100000000 as Count
 
-// A sink's record: the id it answers to, its mutex, the green thread that holds the mutex (0 for none), how many writes it
+// A sink's record: the id it answers to, its mutex, the holder of the mutex (0 for none), how many writes it
 // dropped, its kind, the slot a sink writes through, the box of a custom writer, the identity of a shared file (two words),
 // the next shared file in the table's list of them, and a file sink's own slot.
 let logIdOffset = 0 as Count
@@ -108,7 +109,7 @@ let noLogRecord = 0 as Count
 
 // logTable is the table of the sinks, made by the first call that asks (keptOnce) and kept for the life of the process.
 function logTable() returns Count
-	let table = __Raw.loadAcquire(schedulerOf(__Raw.threadContext()), offset: schedLogTableOffset)
+	let table = __Raw.loadAcquire(onceRecord(), offset: schedLogTableOffset)
 	if table != 0 then return table
 	return keptOnce(schedLogTableOffset, made: logTableMake(), bytes: logTableBlockBytes)
 end 'logTable'
@@ -161,11 +162,16 @@ function logRecord(id Count) returns Count
 end 'logRecord'
 
 // logEnterRecord takes the lock of the sink of an id for a write and gives its record, or drops and counts the write and gives
-// noLogRecord: where the running green thread holds the lock already (a writer that logs to its own sink), or the sink has ended.
+// noLogRecord: where the caller holds the lock already (a writer that logs to its own sink), or the sink has ended.
 function logEnterRecord(id Count) returns Count
 	let record = logRecord(id)
-	let g = greenCurrent()
-	if __Raw.loadAcquire(record, offset: logHolderOffset) == g 'reentered'
+	#if os(Windows) or os(Linux) or os(macOS)
+		let holder = greenCurrent()
+	#endif
+	#if os(Wasi)
+		let holder = mainMachine
+	#endif
+	if __Raw.loadAcquire(record, offset: logHolderOffset) == holder 'reentered'
 		countDropped(record)
 		return noLogRecord
 	end 'reentered'
@@ -175,7 +181,7 @@ function logEnterRecord(id Count) returns Count
 		mutexUnlock(record, offset: logMutexOffset)
 		return noLogRecord
 	end 'ended'
-	__Raw.storeRelease(record, offset: logHolderOffset, value: g)
+	__Raw.storeRelease(record, offset: logHolderOffset, value: holder)
 	return record
 end 'logEnterRecord'
 
@@ -191,21 +197,24 @@ function countDropped(record Count)
 end 'countDropped'
 
 // logStream is the id of the sink of standard output (0) or standard error (1), whose bit of the logged streams it sets under the
-// sink's lock: from then on print and writeStandard to the stream take the lock too.
+// sink's lock: from then on print and writeStandard to the stream take the lock too. wasm32-wasi has one thread, so no print
+// comes between the bytes of a record and no stream is joined.
 function logStream(stream Count) returns Count
 	if stream >= logStreamCount then runtimeFatal("a log sink of a standard stream other than output (0) or error (1)")
 	let id = __Raw.wrappingAdd(stream, right: firstLogGeneration)
-	let record = logRecord(id)
-	let scheduler = schedulerOf(__Raw.threadContext())
-	let bit = streamBit(stream)
-	mutexLock(record, offset: logMutexOffset)
-	var word = __Raw.loadAcquire(scheduler, offset: schedLoggedStreamsOffset)
-	while (word and bit) == 0 'join'
-		let seen = __Raw.compareExchange(scheduler, offset: schedLoggedStreamsOffset, expected: word, desired: word or bit)
-		if seen == word then break 'join'
-		word = seen
-	end 'join'
-	mutexUnlock(record, offset: logMutexOffset)
+	#if os(Windows) or os(Linux) or os(macOS)
+		let record = logRecord(id)
+		let scheduler = schedulerOf(__Raw.threadContext())
+		let bit = streamBit(stream)
+		mutexLock(record, offset: logMutexOffset)
+		var word = __Raw.loadAcquire(scheduler, offset: schedLoggedStreamsOffset)
+		while (word and bit) == 0 'join'
+			let seen = __Raw.compareExchange(scheduler, offset: schedLoggedStreamsOffset, expected: word, desired: word or bit)
+			if seen == word then break 'join'
+			word = seen
+		end 'join'
+		mutexUnlock(record, offset: logMutexOffset)
+	#endif
 	return id
 end 'logStream'
 
@@ -216,7 +225,7 @@ function streamBit(stream Count) returns Count
 end 'streamBit'
 
 // loggedStreams is the bits of the standard streams that a sink has joined to its lock, which print and writeStandard read: 0
-// in a program without the scheduler, which has no sink.
+// in a program without the scheduler, which has joined none.
 function loggedStreams() returns Count
 	let scheduler = __Raw.loadWord(__Raw.threadContext(), offset: contextSchedulerOffset)
 	if scheduler == noScheduler then return 0

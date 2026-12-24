@@ -8488,9 +8488,12 @@ program that never logs pays nothing, and a record is never freed: it counts wha
 write is dropped and counted where the sink has ended, where the green thread that holds its lock writes to it again, or where the
 system refuses it. The sinks of standard output and error are there from the start and never end; once a logger has joined one
 (`logStream`), `print`, `printError` and `writeStandard` to that stream take its lock too, so they never split a record, and until
-then `print` pays the load of its thread's scheduler, a test of it (a program without the scheduler has none, and no sink, and the
-link puts a routine that does nothing in place of the locked write, `rt.log.standardWrite`), one load of the scheduler's word of the
-logged streams and a branch. `logOpenFile` is `Logger.file`'s sink: the file opened to append, made where it is not there, shared by
+then `print` pays the load of its thread's scheduler, a test of it (a program without the scheduler has none and has joined no
+stream, and the link puts a routine that does nothing in place of the locked write, `rt.log.standardWrite`), one load of the
+scheduler's word of the logged streams and a branch. `wasm32-wasi` has one thread and makes no scheduler: the words the runtime
+makes once for the process (`keptOnce`: the table of the sinks, the system's roots), which the scheduler's record holds
+elsewhere, are in a record of their own (`makeOnceRecord`, `runtime/wasi.maxon`), the holder of a sink's lock is that one thread, and
+`logStream` joins no stream. `logOpenFile` is `Logger.file`'s sink: the file opened to append, made where it is not there, shared by
 the file's identity (device and inode by `fstat` on Linux and macOS, volume serial and file index by `GetFileInformationByHandle` on
 Windows, as Go's `os.SameFile` reads them), so two paths of one file are one sink, one descriptor and one lock; it is never ended,
 and the system closes it at exit. `logOpenRootFile` opens a sink of its own, which `logEnd` ends and closes. A log file is opened

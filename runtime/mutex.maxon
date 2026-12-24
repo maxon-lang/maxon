@@ -153,13 +153,18 @@ end 'mutexUnlockSlow'
 // numCPUStartup), with other processors running work and none of this processor's green threads waiting to run, since the holder is
 // then running on another processor and spinning beats parking.
 function canSpin(iteration Count) returns bool
-	if iteration >= activeSpins then return false
-	let context = __Raw.threadContext()
-	let scheduler = schedulerOf(context)
-	if __Raw.loadWord(scheduler, offset: schedSpinOffset) == 0 then return false
-	let procs = __Raw.loadAcquire(scheduler, offset: schedProcsOffset)
-	let others = __Raw.wrappingAdd(__Raw.wrappingAdd(__Raw.loadAcquire(scheduler, offset: schedIdleProcCountOffset), right: __Raw.loadAcquire(scheduler, offset: schedSpinningOffset)), right: 1)
-	if procs <= others then return false
-	let proc = __Raw.loadWord(context, offset: contextProcOffset)
-	return proc != 0 and runqEmpty(proc)
+	#if os(Windows) or os(Linux) or os(macOS)
+		if iteration >= activeSpins then return false
+		let context = __Raw.threadContext()
+		let scheduler = schedulerOf(context)
+		if __Raw.loadWord(scheduler, offset: schedSpinOffset) == 0 then return false
+		let procs = __Raw.loadAcquire(scheduler, offset: schedProcsOffset)
+		let others = __Raw.wrappingAdd(__Raw.wrappingAdd(__Raw.loadAcquire(scheduler, offset: schedIdleProcCountOffset), right: __Raw.loadAcquire(scheduler, offset: schedSpinningOffset)), right: 1)
+		if procs <= others then return false
+		let proc = __Raw.loadWord(context, offset: contextProcOffset)
+		return proc != 0 and runqEmpty(proc)
+	#endif
+	#if os(Wasi)
+		return false
+	#endif
 end 'canSpin'
