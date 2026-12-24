@@ -41,6 +41,38 @@ public enum OwnerState
 	unjudged
 end 'OwnerState'
 
+// EntryName is a name `<prefix><space>-<pid>`, or `<prefix><space>-<pid>-<tail>`, in its parts, of whatever space.
+type EntryName
+	var space as String
+	var owner as Pid
+	var tail as core.Option with String
+
+	// read is none where name is no entry of prefix, or its owner no id as Process.idForName writes one.
+	static function read(name String, prefix String) returns core.Option with EntryName
+		let rest = try name.cutPrefix(prefix) otherwise return core.Option.none
+		let spaceEnd = separatorFrom(rest, at: 0)
+		if spaceEnd != spaceTagDigits or spaceEnd == rest.byteLength() then return core.Option.none
+		let ownerStart = spaceEnd + 1
+		let ownerEnd = separatorFrom(rest, at: ownerStart)
+		let owner = try Process.idFromName(rest.sliceBytes(ownerStart, endPos: ownerEnd)) otherwise return core.Option.none
+		var tail = core.Option.none as core.Option with String
+		if ownerEnd < rest.byteLength() 'tailed'
+			let tailStart = ownerEnd + 1
+			tail = core.Option.some(rest.sliceBytes(tailStart, endPos: rest.byteLength()).clone())
+		end 'tailed'
+		return core.Option.some(EntryName{space: rest.sliceBytes(0, endPos: spaceEnd).clone(), owner: owner, tail: tail})
+	end 'read'
+end 'EntryName'
+
+// separatorFrom is where the first ownerSeparator at or after at lies in text, or its end.
+function separatorFrom(text String, at Count) returns Count
+	var found = at
+	while found < text.byteLength() and text.byteAt(found) != ownerSeparatorByte 'bytes'
+		found = found + 1
+	end 'bytes'
+	return found
+end 'separatorFrom'
+
 // PidSpace is a pid space, by its tag: the leading digits of the SHA-256 of a system's word and a Process.namespace, which tells
 // apart two spaces that run at once on one kernel or one machine. A host that names no space gives its process a tag that every
 // such host of its system shares, so that process judges no entry, as its id would say nothing of the entry's owner.
@@ -102,15 +134,10 @@ type PidSpace
 	// ownerOf is the process of this space that name, an entry of prefix with or without a tail, names: none where the name is of
 	// another space, or where its owner is no id as Process.idForName writes one.
 	function ownerOf(name String, prefix String) returns core.Option with Pid
-		let rest = try name.cutPrefix(prefix) otherwise return core.Option.none
-		let spaceHead = "{tag}{ownerSeparator}"
-		let owned = try rest.cutPrefix(spaceHead) otherwise return core.Option.none
-		var digits = 0 as Count
-		while digits < owned.byteLength() and owned.byteAt(digits) != ownerSeparatorByte 'digits'
-			digits = digits + 1
-		end 'digits'
-		let owner = try Process.idFromName(owned.sliceBytes(0, endPos: digits)) otherwise return core.Option.none
-		return core.Option.some(owner)
+		return match consumes EntryName.read(name, prefix: prefix) 'entry'
+			some(entry) gives core.Option.some(entry.owner) if entry.space == tag else core.Option.none
+			none gives core.Option.none
+		end 'entry'
 	end 'ownerOf'
 end 'PidSpace'
 
@@ -148,6 +175,15 @@ end 'ownEntryName'
 public function entryNameOf(prefix String, pid Pid) returns String
 	return PidSpace.own().entryNameOf(prefix, pid: pid)
 end 'entryNameOf'
+
+/// The tail of `name`, an entry `<prefix><space>-<pid>-<tail>` of any pid space, which its maker chose (`ownEntryName`): none
+/// for a name with no tail, and for one that is no entry of `prefix`.
+public function entryTail(name String, prefix String) returns core.Option with String
+	return match consumes EntryName.read(name, prefix: prefix) 'entry'
+		some(entry) gives entry.tail.clone()
+		none gives core.Option.none
+	end 'entry'
+end 'entryTail'
 
 /// Whether the process of this pid space that made `name`, an entry of `prefix` with or without a tail, has ended: false for an
 /// entry of another space, or one named otherwise, whose end this process cannot judge.

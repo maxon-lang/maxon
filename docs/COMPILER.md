@@ -3580,8 +3580,12 @@ or changes a record without naming the store's layout. None of the four makes a 
   with a check over them, so that an index record a write tore fails its check. The record goes first and its index record
   after, so a writer killed between the two loses only what it had not indexed; nothing syncs. One writer in each process
   (`SegmentStore`) takes the appends of all its tasks in turn, so no lock is held across processes; it makes no file before
-  its first record, so a process that writes nothing leaves nothing, and it goes on in the next `<seq>` past 64 MiB or after a
-  write that failed. Every exit of the process waits for that writer to take every record it was sent (the registry's
+  its first record, so a process that writes nothing leaves nothing. It starts past the `<seq>` of every file that an earlier
+  process of its id left there, and goes on in the next `<seq>` past 64 MiB or after a
+  write that failed. A record that cannot be written is tried in one more segment. Where that fails too, a command that warns of a
+  cache it cannot make (below) says so once on standard error, `warning: the build cache is not written: cannot write <file>:
+  <reason>` (`SegmentStore.refused`), as it does where the process's hold on its identity's directory cannot be written, and the
+  command goes on. `MAXON_STORE_REFUSE` has every record refused, for the test of that warning. Every exit of the process waits for that writer to take every record it was sent (the registry's
   `settleThenExit`, `scratch.Settler`); a panic does not, and the records it leaves unindexed are misses for a later compile.
   A compile reads the records that are written as it begins, so one made once more in the same build (a refuted prediction, a
   retry with more library modules) begins only once that writer has taken every record of the compile before it (`awaitKept`).
@@ -3592,11 +3596,13 @@ or changes a record without naming the store's layout. None of the four makes a 
   holds, on Windows) is made again, as every read of the cache is (`readCacheFile`), and so is an open to append that it
   refuses as busy (`openedToAppend`). `MAXON_STORE_HOLD` holds a writer between its records and their index records, for
   the tests of a killed writer and of the exit's wait (CLI_REFERENCE.md, "Environment"). A compile lists its identity's directory once and reads every index whole
-  (`StoreIndex.load`) into a map from kind and key to the places that hold it, newest segment first: a key put more than once
+  (`StoreIndex.load`) into a map from kind and key to the places that hold it, newest segment first (`writtenKeys`): of two segments of one process the one with the higher `<seq>`, whatever their files'
+  times say, and between processes the one written later. A segment that the system refuses to tell of, after it was asked again
+  as a read is (`StoredFile.look`), is not gone: it counts as the newest, and the bound leaves it alone. A key put more than once
   (a compile done again, a copy forward, two writers) has several, and a get takes the first that reads whole. A writer whose
   first record finds more than 16 indexes of writers that have ended folds them into one merged index (`foldEnded`), written
   whole and renamed into place, named through the door so that it counts as an ended writer's once its maker has ended, and
-  then deletes the indexes it folded; no record is copied. The merged index names each record of a segment that is still on
+  then deletes the indexes it folded, leaving one it could not read; no record is copied. The merged index names each record of a segment that is still on
   disk once, whatever it was folded from, so its size follows the live store and not the number of folds: two folds at once
   leave two identical copies, which the next fold makes one. A place in a segment that is gone, or shorter than its index says,
   is a miss.
@@ -3635,7 +3641,7 @@ or changes a record without naming the store's layout. None of the four makes a 
   before the settle that ends the process, that checks it (`SegmentStore.checkBound`, `boundWhenWritten`, which only a compile
   whose build cache is the `compilers` directory of the root sends): the writer does nothing where no writer wrote since its last
   check, and otherwise adds the size of each segment and index, each file read once for its time and size (`StoreScan`). Over
-  the bound, whole segments go with their indexes, the one last written longest ago first, until the rest hold no more than 80%
+  the bound, whole segments go with their indexes, the one last written longest ago first (the segments of one process in the order of their `<seq>`), until the rest hold no more than 80%
   of it (`storeTargetBytes`, 8 GiB; `boundedStore`). The process's own segments never go. A segment the system refuses to delete
   stays with its index, is not counted as freed and is tried again by the next check, and a merged index is left to the age trim
   and to the next fold. Every time is the file system's own: a compile reads "now" as the time of a file it writes and deletes, so no clock of the machine is held

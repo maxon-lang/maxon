@@ -68,13 +68,16 @@ typealias Lineages = Array with Lineage
 // left (sweepIdentity), so a sweep that removes the directory has done so before the take makes it. The hold comes before the
 // record too, so that a process that sweeps between the two finds it held. A compiler that goes with the run that copied it
 // (goesWithItsRun) records no lineage: its identity is its original's.
-function takeIdentity(compilers String, identity String, scratches scratch.Registry.handle, held RaceStep) returns Option with String
+function takeIdentity(compilers String, identity String, scratches scratch.Registry.handle, held RaceStep, store Option with SegmentStore.handle = Option.none) returns Option with String
 	let holders = FilePath.joinedSpelling(compilers, name: holdersFolder)
-	if not holdIdentity(holders, identity: identity, scratches: scratches) then return Option.none
+	if not holdIdentity(holders, identity: identity, scratches: scratches, store: store) then return Option.none
 	let dir = FilePath.joinedSpelling(compilers, name: identity)
 	held(dir)
 	if not sweepsPassed(holders, identity: identity) then return Option.none
-	try project.makeDirectories(dir) otherwise return Option.none
+	try project.makeDirectories(dir) otherwise (refusal) 'unmade'
+		reportRefused(store, file: dir, reason: refusal.reason())
+		return Option.none
+	end 'unmade'
 	// A compiler whose file was replaced or deleted since it started is at no path to record.
 	if let own = try Process.executablePath() 'placed'
 		let image = own.path.clone()
@@ -97,12 +100,18 @@ end 'goesWithItsRun'
 // holdIdentity makes this process's entry in holders for identity, where it has none yet, kept by scratches until the process
 // ends, and is whether the process holds identity. It is kept before it is made, so that no end of the process leaves it; an
 // entry of this pid that the sweep keeps, since this process runs, is kept too, as one a killed process of the same pid left.
-function holdIdentity(holders String, identity String, scratches scratch.Registry.handle) returns bool
-	try project.makeDirectories(holders) otherwise return false
+function holdIdentity(holders String, identity String, scratches scratch.Registry.handle, store Option with SegmentStore.handle = Option.none) returns bool
+	try project.makeDirectories(holders) otherwise (refusal) 'unmade'
+		reportRefused(store, file: holders, reason: refusal.reason())
+		return false
+	end 'unmade'
 	let own = ownEntry(holders, identity: identity, tail: heldTail)
 	try scratches.keepHold(own.path.clone()) otherwise panic("driver: the registry ended before the process")
 	if File.exists(own) then return true
-	try File.writeText(own, content: "") otherwise return false
+	try File.writeText(own, content: "") otherwise (e) 'unwritten'
+		reportRefused(store, file: own.path, reason: refusalReason(e.failure()))
+		return false
+	end 'unwritten'
 	return true
 end 'holdIdentity'
 
