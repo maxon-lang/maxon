@@ -81,7 +81,8 @@ usage() {
 		"                                     a fresh clone at <commit> in ~/Dev/agents/<session>/maxon, which" \
 		"                                     must not exist yet; <commit> must be reachable from a branch or tag" \
 		"                                     of origin; prints session-key=<KEY>, which drop asks for;" \
-		"                                     a failed clone leaves nothing behind. --seed" \
+		"                                     a failed git clone leaves nothing behind, and a seed that cannot be" \
+		"                                     placed leaves the session, for the key to drop. --seed" \
 		"                                     also places the $MacTarget compiler of release TAG (default: the" \
 		"                                     seed tools/scripts/seed-tag pins, the one CI builds with) at .bootstrap/maxon: its" \
 		"                                     archive and SHA256SUMS are downloaded here with gh and installed as" \
