@@ -1,5 +1,6 @@
 // The doors to the worker's stack are run by tests/runtime on each host; what a run cannot show is held here: the order in which a door
-// writes and clears the thread's system record around its way off the stack, which a stop that lands between two instructions relies on.
+// writes and clears the thread's system record around its way off the stack, and has the frame pointer of the stack it goes back to before the
+// stack pointer, which a stop or a trace that lands between two instructions relies on.
 
 // doorSteps is, for a door of a target, the code of each step whose order holds, by the encoder that the doors are written with.
 function doorSteps(machine ast.Target, door ir.Rt) returns ByteArrays
@@ -22,6 +23,9 @@ function x64DoorSteps(vectors Count) returns ByteArrays
 	var off = Asm.new()
 	off.load(rsp, base: doorWorker, disp: imm32Of(switchSpOffset))
 	steps.push(off.code.clone())
+	var framed = Asm.new()
+	framed.mov(rbp, src: doorFrame)
+	steps.push(framed.code.clone())
 	var back = Asm.new()
 	back.lea(rsp, base: doorFrame, disp: negatedImm32(x64DoorBelow(vectors)))
 	steps.push(back.code.clone())
@@ -40,11 +44,10 @@ function arm64DoorSteps() returns ByteArrays
 		a.arm64Store(arm64DoorContext, disp: arm64SystemRecordDisp(field), src: arm64DoorWord)
 		steps.push(a.code.clone())
 	end 'written'
-	for from in [arm64DoorTo, arm64DoorThread] 'moved'
-		var a = Asm.new()
-		a.arm64Mov(target.Arm64Register.sp, src: from)
-		steps.push(a.code.clone())
-	end 'moved'
+	steps.push(arm64MoveCode(target.Arm64Register.sp, from: arm64DoorTo))
+	steps.push(arm64MoveCode(arm64FramePointer, from: arm64DoorTo))
+	steps.push(arm64MoveCode(arm64FramePointer, from: arm64DoorFrame))
+	steps.push(arm64MoveCode(target.Arm64Register.sp, from: arm64DoorThread))
 	for field in [systemRecordPcOffset, systemRecordSpOffset] as project.CountList 'cleared'
 		var a = Asm.new()
 		a.arm64Store(arm64DoorContext, disp: arm64SystemRecordDisp(field), src: arm64ZeroRegister)
@@ -52,6 +55,12 @@ function arm64DoorSteps() returns ByteArrays
 	end 'cleared'
 	return steps
 end 'arm64DoorSteps'
+
+function arm64MoveCode(into target.Arm64Register, from target.Arm64Register) returns ByteArray
+	var a = Asm.new()
+	a.arm64Mov(into, src: from)
+	return a.code.clone()
+end 'arm64MoveCode'
 
 // stepsAt is the places at which code holds the bytes of a step.
 function stepsAt(code ByteArray, step ByteArray) returns project.CountList
@@ -67,7 +76,7 @@ function stepsAt(code ByteArray, step ByteArray) returns project.CountList
 	return found
 end 'stepsAt'
 
-test 'a door writes sp, fp then pc to the system record before it leaves the stack, and clears pc then sp once it is back'
+test 'a door writes sp, fp then pc to the system record before it leaves the stack, and clears pc then sp once its frame and stack pointers are back'
 	for machine in nativeTargets 'targets'
 		for door in [ir.Rt.rtOnWorkerStack, ir.Rt.rtHostCall] as ir.RtList 'doors'
 			var u = CodeUnit.new()
@@ -78,15 +87,17 @@ test 'a door writes sp, fp then pc to the system record before it leaves the sta
 			end 'arch'
 			var last = 0 as Count
 			for (nth, step) in doorSteps(machine, door: door).enumerated() 'steps'
-				let places = stepsAt(u.asm.code, step: step)
-				if places.count() == 0 then panic("{machine.name()}: {ir.rtSymbol(door)} lacks step {nth}")
-				// The way back is taken at the end alone, but on Windows twice, once before the bounds of the stack it goes back to.
-				if places.get(0) <= last and nth > 0 then panic("{machine.name()}: step {nth} of {ir.rtSymbol(door)} is before the one it follows")
-				last = places.get(places.count() - 1)
+				var found = false
+				for at in stepsAt(u.asm.code, step: step) 'places'
+					if found or (at <= last and nth > 0) then continue 'places'
+					found = true
+					last = at
+				end 'places'
+				if not found then panic("{machine.name()}: {ir.rtSymbol(door)} has no step {nth} after the one it follows")
 			end 'steps'
 		end 'doors'
 	end 'targets'
-end 'a door writes sp, fp then pc to the system record before it leaves the stack, and clears pc then sp once it is back'
+end 'a door writes sp, fp then pc to the system record before it leaves the stack, and clears pc then sp once its frame and stack pointers are back'
 
 function emitX64DoorAlone(mutates u CodeUnit, door ir.Rt, system ast.TargetSystem)
 	if door == ir.Rt.rtHostCall 'host'
@@ -196,8 +207,8 @@ function emitHostCallee(mutates u CodeUnit)
 	u.asm.ret()
 end 'emitHostCallee'
 
-function hostCallProgram() returns CodeUnit
-	let system = ast.TargetSystem.linux
+// newHostProgram is a program's unit, at its entry, with the data of either architecture's.
+function newHostProgram() returns CodeUnit
 	var u = CodeUnit.new()
 	u.beginSection(SectionKind.intrinsic)
 	u.defineFunction(ir.rtSymbol(ir.Rt.rtEntry), instance: false)
@@ -206,13 +217,14 @@ function hostCallProgram() returns CodeUnit
 	u.defineData(hostGreen, size: addCounts(greenSwitchOffset, b: switchBytes))
 	u.defineData(hostWorker, size: switchBytes)
 	u.defineData(hostStack, size: hostStackBytes)
+	return u
+end 'newHostProgram'
+
+function hostCallProgram() returns CodeUnit
+	let system = ast.TargetSystem.linux
+	var u = newHostProgram()
 	let fail = u.asm.newLabel()
-	u.asm.leaSymbol(rax, symbol: ir.rtSymbol(ir.Rt.rtMainContext))
-	u.asm.storeSymbol(ir.rtSymbol(ir.Rt.rtTlsSlot), src: rax)
-	u.asm.movImm(rdi, imm: linuxArchSetFs)
-	u.asm.leaSymbol(rsi, symbol: ir.rtSymbol(ir.Rt.rtTlsSlot))
-	stubSyscall(u, number: linuxSysArchPrctl)
-	u.asm.jumpIfNotZero(rax, label: fail)
+	emitMainContext(u, unpublished: fail)
 	u.asm.andImm(rsp, imm: -x64StackAlignment)
 	u.asm.leaSymbol(rcx, symbol: hostGreen)
 	u.asm.lea(rax, base: rsp, disp: hostStackBytes)
@@ -267,12 +279,127 @@ function hostCallProgram() returns CodeUnit
 	return u
 end 'hostCallProgram'
 
+// arm64Expect is expectHeld on arm64, through x15.
+function arm64Expect(mutates u CodeUnit, held target.Arm64Register, word FullRangeInt, fail LabelID)
+	u.asm.arm64MovImm(target.Arm64Register.x15, value: word)
+	u.asm.arm64Cmp(held, right: target.Arm64Register.x15)
+	u.asm.arm64BranchIf(MCond.notEqual, label: fail)
+end 'arm64Expect'
+
+let arm64HostWords = 11 as Count
+
+// arm64HostHeld are the first of the general and of the vector registers that AAPCS64 has a callee keep.
+let arm64HostHeld = [target.Arm64Register.x19, target.Arm64Register.x20, target.Arm64Register.x28]
+
+// emitArm64HostCallee is emitHostCallee by AAPCS64, of eleven words, three of them on the stack.
+function emitArm64HostCallee(mutates u CodeUnit)
+	let x12 = target.Arm64Register.x12
+	let x13 = target.Arm64Register.x13
+	u.beginSection(SectionKind.intrinsic)
+	u.defineFunction(hostCallee, instance: false)
+	let bad = u.asm.newLabel()
+	for i in 0 upto arm64HostWords 'words'
+		var held = x12
+		if i < 8 'register'
+			held = arm64HostArg(ast.TargetSystem.linux, index: i)
+		end 'register' else 'stacked'
+			u.asm.arm64Load(x12, base: target.Arm64Register.sp, disp: arm64Disp(target.product(i - 8, b: wordBytes)))
+		end 'stacked'
+		arm64Expect(u, held: held, word: imm32Of(table.successor(i)) as FullRangeInt, fail: bad)
+	end 'words'
+	u.asm.arm64Address(x12, symbol: hostStack)
+	u.asm.arm64Mov(x13, src: target.Arm64Register.sp)
+	u.asm.arm64Sub(x12, left: x13, right: x12)
+	u.asm.arm64MovImm(x13, value: hostStackBytes)
+	u.asm.arm64Cmp(x12, right: x13)
+	u.asm.arm64BranchIf(MCond.aboveEqual, label: bad)
+	u.asm.arm64Load(x12, base: arm64FramePointer, disp: 0)
+	arm64Expect(u, held: x12, word: hostWorkerFrame, fail: bad)
+	u.asm.arm64Load(x12, base: arm64FramePointer, disp: arm64Disp(wordBytes))
+	arm64Expect(u, held: x12, word: hostSwitchReturn, fail: bad)
+	u.asm.arm64MovImm(arm64HostResult(ast.TargetSystem.linux), value: 1)
+	u.asm.arm64Ret()
+	u.asm.bind(bad)
+	u.asm.arm64MovImm(arm64HostResult(ast.TargetSystem.linux), value: 0)
+	u.asm.arm64Ret()
+end 'emitArm64HostCallee'
+
+function arm64HostCallProgram() returns CodeUnit
+	let system = ast.TargetSystem.linux
+	let x11 = target.Arm64Register.x11
+	let x12 = target.Arm64Register.x12
+	let x13 = target.Arm64Register.x13
+	let x14 = target.Arm64Register.x14
+	let sp = target.Arm64Register.sp
+	var u = newHostProgram()
+	let fail = u.asm.newLabel()
+	u.asm.arm64Address(x11, symbol: ir.rtSymbol(ir.Rt.rtMainContext))
+	encodeArm64MsrTpidr(u.asm.code, src: x11)
+	u.asm.arm64Address(x12, symbol: hostGreen)
+	u.asm.arm64Mov(x13, src: sp)
+	u.asm.arm64MovImm(x14, value: hostStackBytes)
+	u.asm.arm64Add(x13, left: x13, right: x14)
+	u.asm.arm64Store(x12, disp: arm64Disp(greenSwitchOffset + switchStackBaseOffset), src: x13)
+	u.asm.arm64Sub(x13, left: x13, right: x14)
+	u.asm.arm64Sub(x13, left: x13, right: x14)
+	u.asm.arm64Store(x12, disp: arm64Disp(greenSwitchOffset + switchStackLowOffset), src: x13)
+	u.asm.arm64Store(x11, disp: arm64Disp(contextGreenOffset), src: x12)
+	u.asm.arm64Address(x13, symbol: hostStack)
+	u.asm.arm64MovImm(x14, value: hostStackBytes - hostTopBytes)
+	u.asm.arm64Add(x13, left: x13, right: x14)
+	// The data is aligned to a word, and the stack pointer to two.
+	encodeArm64AndRegMask(u.asm.code, dest: x13, src: x13, imm: -arm64StackAlignment)
+	u.asm.arm64MovImm(x14, value: hostSwitchReturn)
+	u.asm.arm64Store(x13, disp: 0, src: x14)
+	u.asm.arm64Address(x12, symbol: hostWorker)
+	u.asm.arm64Store(x12, disp: arm64Disp(switchSpOffset), src: x13)
+	u.asm.arm64MovImm(x14, value: hostWorkerFrame)
+	u.asm.arm64Store(x12, disp: arm64Disp(switchRbpOffset), src: x14)
+	u.asm.arm64Store(x11, disp: arm64Disp(contextSchedSwitchOffset), src: x12)
+	for r in arm64HostHeld 'held'
+		u.asm.arm64MovImm(r, value: heldAcross)
+	end 'held'
+	u.asm.arm64ReserveStack(32)
+	for i in 8 upto arm64HostWords 'stacked'
+		u.asm.arm64MovImm(x14, value: imm32Of(table.successor(i)) as FullRangeInt)
+		u.asm.arm64Store(sp, disp: arm64Disp(target.product(i - 8, b: wordBytes)), src: x14)
+	end 'stacked'
+	for i in 0 upto 8 'registers'
+		u.asm.arm64MovImm(arm64HostArg(system, index: i), value: imm32Of(table.successor(i)) as FullRangeInt)
+	end 'registers'
+	u.asm.arm64Address(arm64HostCallCode, symbol: hostCallee)
+	u.asm.arm64MovImm(arm64HostCallStackWords, value: 3)
+	u.asm.arm64CallSymbol(ir.rtSymbol(ir.Rt.rtHostCall))
+	arm64Expect(u, held: arm64HostResult(system), word: 1, fail: fail)
+	for r in arm64HostHeld 'kept'
+		arm64Expect(u, held: r, word: heldAcross, fail: fail)
+	end 'kept'
+	u.asm.arm64Address(x11, symbol: ir.rtSymbol(ir.Rt.rtMainContext))
+	for field in [systemRecordSpOffset, systemRecordPcOffset] as project.CountList 'cleared'
+		u.asm.arm64Load(x12, base: x11, disp: arm64SystemRecordDisp(field))
+		arm64Expect(u, held: x12, word: 0, fail: fail)
+	end 'cleared'
+	u.asm.arm64MovImm(arm64StubArg(0), value: 0)
+	emitArm64Exit(u, system: system)
+	u.asm.bind(fail)
+	u.asm.arm64MovImm(arm64StubArg(0), value: 1)
+	emitArm64Exit(u, system: system)
+	emitArm64HostCallee(u)
+	emitArm64HostCallDoor(u, system: system)
+	return u
+end 'arm64HostCallProgram'
+
 // The runtime makes no host call on Linux, so this program is the one that makes one there.
-test 'rt.hostCall calls by System V on the worker stack, with words on the stack, and keeps the vectors that the internal convention keeps'
-	if ast.Target.host().name() != ast.Target.linuxX64().name() then return
+test 'rt.hostCall calls by the system convention of Linux on the worker stack, with words on the stack, and keeps what the internal convention keeps'
+	let host = ast.Target.host()
+	if host.system != ast.TargetSystem.linux then return
 	var own = UnitList.create(0)
-	own.push(hostCallProgram())
+	match host.arch 'arch'
+		x64 then own.push(hostCallProgram())
+		arm64 then own.push(arm64HostCallProgram())
+		wasm32 then panic("no compiler runs on wasm32 Linux")
+	end 'arch'
 	var ready = UnitList.create(0)
-	let linked = link(LinkUnits.make(freeze(ready), own: own), entry: ir.rtSymbol(ir.Rt.rtEntry), choice: schedulerChoice(false, countsBoundsTests: false, covers: false, forModel: false), platform: ast.Target.linuxX64(), stamp: ImageStamp.unnamed(), mapsSymbols: false, describesLines: false, describes: false, countsCopies: false)
+	let linked = link(LinkUnits.make(freeze(ready), own: own), entry: ir.rtSymbol(ir.Rt.rtEntry), choice: schedulerChoice(false, countsBoundsTests: false, covers: false, forModel: false), platform: host, stamp: ImageStamp.unnamed(), mapsSymbols: false, describesLines: false, describes: false, countsCopies: false)
 	runImage(linked.image, name: "maxon_host_call", expectedCode: 0, expectedOutput: "")
-end 'rt.hostCall calls by System V on the worker stack, with words on the stack, and keeps the vectors that the internal convention keeps'
+end 'rt.hostCall calls by the system convention of Linux on the worker stack, with words on the stack, and keeps what the internal convention keeps'

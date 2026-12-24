@@ -338,12 +338,26 @@ extension Directory
 					notFound gives EntryDeletion.deleted
 					notEmpty gives EntryDeletion.filled
 					busy gives EntryDeletion.heldDirectory
-					deleteFailed gives EntryDeletion.busy if asFile == FileAccessError.busy else EntryDeletion.refused
+					deleteFailed gives Directory.refusedDeletion(entry, asFile: asFile)
 				end 'why'
 			end 'notADirectory'
 		end 'notAFile'
 		return EntryDeletion.deleted
 	end 'deleteOneEntry'
+
+	static function refusedDeletion(entry filepath.FilePath, asFile FileAccessError) returns EntryDeletion
+		if asFile == FileAccessError.busy then return EntryDeletion.busy
+		return EntryDeletion.deleted if Directory.holdsNoEntry(entry) else EntryDeletion.refused
+	end 'refusedDeletion'
+
+	// Linux refuses a deletion on a read-only file system before it looks for the entry, so one that was never there is refused too.
+	// File.linkMode follows no link, so a link to nothing is an entry.
+	static function holdsNoEntry(entry filepath.FilePath) returns bool
+		_ = try File.linkMode(entry.clone()) otherwise (e) 'unread'
+			return e == FileAccessError.notFound
+		end 'unread'
+		return false
+	end 'holdsNoEntry'
 
 	static function removeFilledDirectory(directory filepath.FilePath, mutates unremoved filepath.FilePathArray)
 		let before = unremoved.count()

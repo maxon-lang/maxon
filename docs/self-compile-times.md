@@ -1559,6 +1559,11 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-24 21:42:22 | 2e8c04b2 | A wait for a traced program's report is one wait in the kernel, taken by one green thread for every trace | 431659 | 8530 | 8641 | 8595 | 20481508 | 1682.4 | 1774.9 | eric-pc x64-windows | C2 +14.4% since 3148dadd, Cached +38.7% since cf5def37, Lint +14.1% since f6d02133 | 6049 | 98686 | 1.0 | 0.8 | 1.5 | 21088 | — | 208336563462 (index 95.353943, per 1000 lines) |
 | 2026-12-24 21:46:49 | 37ed3c16 | The debug stream's ring has a doorbell, and `maxon monitor` waits on it | 432248 | 8504 | 8895 | 8615 | 20512740 | 1668.0 | 1757.6 | eric-pc x64-windows | C2 +14.5% since 3148dadd, Cached +36.0% since cf5def37, Lint +15.1% since f6d02133 | 5944 | 99119 | 0.6 | 1.4 | 0.9 | 21306 | — | 208247707129 (index 95.129954, per 1000 lines) |
 | 2026-12-24 21:48:19 | dfa0d106 | The number of processors is read right from any mount list and mask, and processorCount() is the scheduler's own | 432250 | 8448 | 8570 | 8614 | 20512932 | 1662.5 | 1755.3 | eric-pc x64-windows | C2 +14.4% since 3148dadd, Cached +36.2% since cf5def37, Lint +18.3% since f6d02133 | 5953 | 99120 | 4.3 | 3.2 | 1.3 | 21911 | — | 208276493416 (index 95.141176, 37ed3c16) |
+| 2026-12-24 22:28:53 | 9ba03c21 | A service is behind until half a turn is left, and lets its slowed tasks go one at a time | 432304 | 8286 | 8431 | 8668 | 20515684 | 1681.1 | 1776.3 | eric-pc x64-windows | C2 +15.1% since 3148dadd, Cached +37.7% since cf5def37, Lint +20.4% since f6d02133 | 6020 | 99233 | 1.7 | 0.6 | 1.0 | 22304 | — | 208378920580 (index 95.169571, dfa0d106) |
+| 2026-12-24 22:46:58 | 116fe3d4 | A wait for a run whose child this process traces on Linux ends with the child, though nobody reads the trace | 432306 | 8299 | 8466 | 8543 | 20515748 | 1666.3 | 1756.6 | eric-pc x64-windows | C2 +13.4% since 3148dadd, Cached +36.9% since cf5def37, Lint +14.2% since f6d02133 | 5987 | 99404 | 0.6 | 2.2 | 1.1 | 21166 | — | 208412870123 (index 95.144080, 9ba03c21) |
+| 2026-12-24 22:52:59 | 31ab5277 | The checker and lowering make no container and no text only to drop it | 432404 | 8312 | 8369 | 8378 | 20521380 | 1680.3 | 1777.6 | eric-pc x64-windows | C2 +11.2% since 3148dadd, Cached +36.1% since cf5def37, Lint +13.5% since f6d02133 | 5951 | 99404 | 0.5 | 0.6 | 0.5 | 21027 | — | 206374936727 (index 94.152125, 116fe3d4) |
+| 2026-12-24 22:53:28 | e99eb39e | The check of the arrays that the runtime grows gives a test of the runtime one verdict, with the build cache and without | 432473 | 8373 | 8496 | 8514 | 20526308 | 1682.1 | 1775.4 | eric-pc x64-windows | C2 +13.0% since 3148dadd, Cached +35.4% since cf5def37, Lint +15.7% since f6d02133 | 5924 | 99404 | 1.2 | 0.6 | 1.3 | 21448 | — | 206676359650 (index 94.137574, 31ab5277) |
+| 2026-12-24 23:00:01 | d1c60ed0 | The public text of a module holds the body of a generic function of a literal factory's shape | 432473 | 8289 | 8457 | 8565 | 20526564 | 1668.1 | 1760.3 | eric-pc x64-windows | C2 +13.7% since 3148dadd, Cached +36.3% since cf5def37, Lint +13.4% since f6d02133 | 5963 | 99404 | 1.3 | 1.8 | 1.2 | 21008 | — | 206381627753 (index 93.977652, e99eb39e) |
 
 ## Accepted rises
 
@@ -2277,6 +2282,11 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-24 21:42:22 | 2e8c04b2 | eric-pc x64-windows | 6 | 77771406 | 11147.2 | 13671 | 1100.0 | 1.999 | 2.16 | 1.83 | — | 54072730 | 2.000 |
 | 2026-12-24 21:46:49 | 37ed3c16 | eric-pc x64-windows | 6 | 77873015 | 11151.3 | 13593 | 1100.9 | 1.999 | 2.09 | 1.81 | — | 54119446 | 2.000 |
 | 2026-12-24 21:48:19 | dfa0d106 | eric-pc x64-windows | 6 | 77873782 | 11151.4 | 13765 | 1093.9 | 1.999 | 2.21 | 1.81 | — | 54119446 | 2.000 |
+| 2026-12-24 22:28:53 | 9ba03c21 | eric-pc x64-windows | 6 | 77891570 | 11152.6 | 14265 | 1107.2 | 1.999 | 2.04 | 1.82 | — | 54119446 | 2.000 |
+| 2026-12-24 22:46:58 | 116fe3d4 | eric-pc x64-windows | 6 | 77895854 | 11153.0 | 13781 | 1104.6 | 1.999 | 2.22 | 1.85 | — | 54119452 | 2.000 |
+| 2026-12-24 22:52:59 | 31ab5277 | eric-pc x64-windows | 6 | 71367542 | 10937.1 | 13265 | 1102.9 | 1.999 | 2.12 | 1.79 | — | 50827411 | 2.000 |
+| 2026-12-24 22:53:28 | e99eb39e | eric-pc x64-windows | 6 | 71370948 | 10937.4 | 13218 | 1105.1 | 1.999 | 2.04 | 1.80 | — | 50827411 | 2.000 |
+| 2026-12-24 23:00:01 | d1c60ed0 | eric-pc x64-windows | 6 | 71370948 | 10937.4 | 13562 | 1104.1 | 1.999 | 1.99 | 1.79 | — | 50827411 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 

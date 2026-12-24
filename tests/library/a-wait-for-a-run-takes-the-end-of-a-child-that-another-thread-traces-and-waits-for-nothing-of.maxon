@@ -1,0 +1,85 @@
+// tier: stdlib/system/debuggee
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// native-only: streams
+// deadline-ms: 120000
+// with: looks
+// with: traced_execs
+// with: library/traced_reports
+// The end of a traced thread is any thread's of its tracer's process to take. A child whose tracer asked for no stop on the way out, and
+// waits for nothing, ends for a wait for its run on another green thread: a child that was started traced, one that is attached to while
+// the wait for it is parked, and the child of a `Subprocess.run`, which is attached to so too. The trace of the first has its end to
+// report still.
+//> started traced: ended by signal 9 (SIGKILL), the trace then says killed by 9
+//> attached to beside its wait: ended by signal 9 (SIGKILL)
+//> attached to beside its run: ended by signal 9 (SIGKILL)
+
+function endOf(mutates child StreamingSubprocess) returns String
+	return endSaid(child)
+end 'endOf'
+
+function startedTraced()
+	let own = try Process.executablePath() otherwise panic("this program's own path is unknown")
+	var (child, trace, pid, atExec) = tracedAtExec(Executable.path(own), arguments: ["attached"])
+	if not atExec or not trace.resume(pid as DebuggeeThreadId, signal: 0, stepping: false) then panic("the child was not let run from its execve")
+	let waited = async endOf(child)
+	killedNow(pid)
+	let ended = await waited
+	print("started traced: {ended}, the trace then says {lastSaid(trace.wait(boundMs as DebuggeeWaitMs, target: TraceWaitTarget.process(pid as DebuggeeProcessId)))}\n")
+	child.release()
+	trace.close()
+end 'startedTraced'
+
+function besideItsWait()
+	var (child, pid) = childThatIsReady()
+	let waited = async endOf(child)
+	var trace = seizedBy(pid)
+	killedNow(pid)
+	print("attached to beside its wait: {await waited}\n")
+	child.release()
+	trace.close()
+end 'besideItsWait'
+
+function runSaid(said FilePath) returns String
+	let own = try Process.executablePath() otherwise panic("this program's own path is unknown")
+	let ran = try Subprocess.run(Executable.path(own), arguments: ["says", said.path.clone()], deadline: boundMs as WaitDeadlineMs) otherwise (e) 'unended'
+		return e.name.clone()
+	end 'unended'
+	return ran.status.description()
+end 'runSaid'
+
+function besideItsRun()
+	let directory = try Directory.createTemporary("run-traced-*") otherwise panic("no temporary directory")
+	let said = directory.join("id")
+	_ = try Subprocess.run(Executable.name("mkfifo"), arguments: [said.path.clone()], deadline: boundMs as WaitDeadlineMs) otherwise panic("mkfifo did not run")
+	let ran = async runSaid(said)
+	let written = await async readWhole(said)
+	let pid = try Pid.fromString(written.trim()) otherwise panic("the child wrote no id: {written}")
+	var trace = seizedBy(pid)
+	killedNow(pid)
+	print("attached to beside its run: {await ran}\n")
+	trace.close()
+	try File.delete(said) otherwise panic("the fifo was not removed")
+	try Directory.delete(directory) otherwise panic("the temporary directory was not removed")
+end 'besideItsRun'
+
+function readWhole(path FilePath) returns String
+	return try File.readText(path) otherwise panic("{path.path} cannot be read")
+end 'readWhole'
+
+// saysMain is what the child of the `Subprocess.run` does: it writes its id where it is told to, and waits.
+function saysMain(path String) returns ExitCode
+	let said = try FilePath.from(path) otherwise panic("{path} is no path")
+	try File.writeText(said, content: "{Process.id()}") otherwise panic("the id cannot be written to {path}")
+	sleep(quietMs)
+	return 0
+end 'saysMain'
+
+function main() returns ExitCode
+	let args = CommandLine.args()
+	if args.contains("attached") then return attachedMain()
+	if args.contains("says") then return saysMain(try args.last() otherwise panic("a program has arguments"))
+	startedTraced()
+	besideItsWait()
+	besideItsRun()
+	return 0
+end 'main'

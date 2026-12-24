@@ -116,6 +116,11 @@ type Findings
 		return Self{errs: diag.ErrorList.create(0), needless: diag.ErrorList.create(0), fails: JudgedFailsList.create(0), accesses: JudgedAccessList.create(0), stores: NotedStoreList.create(0), sureAwaits: ast.NodeList.create(0)}
 	end 'none'
 
+	// isEmpty is whether the walk told nothing.
+	function isEmpty() returns bool
+		return errs.count() == 0 and needless.count() == 0 and fails.count() == 0 and accesses.count() == 0 and stores.count() == 0 and sureAwaits.count() == 0
+	end 'isEmpty'
+
 	// add adds what the walk of another function or value found. A body with an error is given to no pass that reads more of it
 	// than its errors.
 	function add(mutates self, consumes found Findings)
@@ -252,14 +257,26 @@ type Ranges
 
 	// lentBy is a walk of the module that c checks, holding its typing and the members of its declarations until handBack.
 	static function lentBy(mutates c Checker) returns Ranges
-		return Ranges{modID: c.modID, modIdx: c.modIdx, reads: exchange(c.reads, value: ast.TargetReads.none()), typing: exchange(c.typing, value: ast.Typing.new(c.modID)), found: Findings.none(), settled: Findings.none(), failed: false, stopped: false, fn: ast.noFunc, declared: ast.noFunc, entryPoints: c.entryPoints.clone(), base: 0 as Count, slots: 0 as Count, locals: ast.LocalIDList.create(0), mutable: ByteArray.create(0), st: deadState, handlers: RangeHandlerList.create(0), frames: RangeFrameList.create(0), behaviour: false, written: PlaceList.create(0), elementReads: ElementReads.new(), readOrder: ast.NodeIDList.create(0), valueReads: ElementReads.new(), grown: GrownTables.create(0), arguments: ast.NodeIDList.create(0), states: States.new(), bounds: AccBoundList.create(0), probing: false, probe: LoopProbe.new(), scans: LoopScans.new(), wide: SpanList.create(0), unfitArms: ast.U32List.create(0), returning: false, returned: ReturnedNumberList.create(0), keyMentions: ast.TypeFlagMap.new(), hiddenOwners: KnownHiddenList.create(0), tables: c.tables, declMembers: exchange(c.declMembers, value: ast.DeclMembersByDecl.new()), needlessTries: ast.NodeBoolMap.new(), countedTries: ast.NodeBoolMap.new(), judgements: 0 as Count, sureStarts: ast.NodeBoolMap.new(), steps: 0 as Count, constantRuns: ast.ConstantRuns.new(), constantUses: ConstantUses.new()}
+		let typingStandIn = match consumes exchange(c.spareTyping, value: Option.none as Option with ast.Typing) 'typing'
+			some(spare) gives spare
+			none gives ast.Typing.new(c.modID)
+		end 'typing'
+		let readsStandIn = match consumes exchange(c.spareReads, value: Option.none as Option with ast.TargetReads) 'reads'
+			some(spare) gives spare
+			none gives ast.TargetReads.none()
+		end 'reads'
+		let membersStandIn = match consumes exchange(c.spareDeclMembers, value: Option.none as Option with ast.DeclMembersByDecl) 'members'
+			some(spare) gives spare
+			none gives ast.DeclMembersByDecl.new()
+		end 'members'
+		return Ranges{modID: c.modID, modIdx: c.modIdx, reads: exchange(c.reads, value: readsStandIn), typing: exchange(c.typing, value: typingStandIn), found: Findings.none(), settled: Findings.none(), failed: false, stopped: false, fn: ast.noFunc, declared: ast.noFunc, entryPoints: c.entryPoints.clone(), base: 0 as Count, slots: 0 as Count, locals: ast.LocalIDList.create(0), mutable: ByteArray.create(0), st: deadState, handlers: RangeHandlerList.create(0), frames: RangeFrameList.create(0), behaviour: false, written: PlaceList.create(0), elementReads: ElementReads.new(), readOrder: ast.NodeIDList.create(0), valueReads: ElementReads.new(), grown: GrownTables.create(0), arguments: ast.NodeIDList.create(0), states: States.new(), bounds: AccBoundList.create(0), probing: false, probe: LoopProbe.new(), scans: LoopScans.new(), wide: SpanList.create(0), unfitArms: ast.U32List.create(0), returning: false, returned: ReturnedNumberList.create(0), keyMentions: ast.TypeFlagMap.new(), hiddenOwners: KnownHiddenList.create(0), tables: c.tables, declMembers: exchange(c.declMembers, value: membersStandIn), needlessTries: ast.NodeBoolMap.new(), countedTries: ast.NodeBoolMap.new(), judgements: 0 as Count, sureStarts: ast.NodeBoolMap.new(), steps: 0 as Count, constantRuns: ast.ConstantRuns.new(), constantUses: ConstantUses.new()}
 	end 'lentBy'
 
 	// handBack gives c back what lentBy took, with what the walks found, and gives those findings.
 	function handBack(consumes self, mutates c Checker) returns Findings
-		c.typing = self.typing
-		c.reads = self.reads
-		c.declMembers = self.declMembers
+		c.spareTyping = Option.some(exchange(c.typing, value: self.typing))
+		c.spareReads = Option.some(exchange(c.reads, value: self.reads))
+		c.spareDeclMembers = Option.some(exchange(c.declMembers, value: self.declMembers))
 		c.typing.rangeSteps = try c.typing.rangeSteps + self.steps + self.constantRuns.looked otherwise panic("ranges: more steps than a count holds")
 		self.settled.record(c.typing)
 		return self.settled
@@ -360,7 +377,6 @@ end 'Walked'
 function rangeSettled(mutates r Ranges, p ast.Project, ms ast.ModuleState, walked Walked) returns Span
 	while true 'walks'
 		let judged = r.judgements
-		r.found = Findings.none()
 		r.failed = false
 		r.stopped = false
 		var span = anySpan()
@@ -368,8 +384,11 @@ function rangeSettled(mutates r Ranges, p ast.Project, ms ast.ModuleState, walke
 			body(fid) then rangeFunction(r, p: p, ms: ms, fid: fid, behaviour: false)
 			value(e) then span = rangeValue(r, p: p, ms: ms, e: e)
 		end 'walked'
-		if r.judgements != judged then continue 'walks'
-		r.settled.add(exchange(r.found, value: Findings.none()))
+		if r.judgements != judged 'superseded'
+			r.found = Findings.none()
+			continue 'walks'
+		end 'superseded'
+		if not r.found.isEmpty() then r.settled.add(exchange(r.found, value: Findings.none()))
 		return span
 	end 'walks'
 end 'rangeSettled'

@@ -294,7 +294,28 @@
 		return 0
 	end 'attachedMain'
 
-	function attachedAt(trace ProcessTrace, thread DebuggeeThreadId)
+	// childThatIsReady starts this program as a child that nothing traces, and gives it with its id once it waits.
+	export function childThatIsReady() returns (StreamingSubprocess, Pid)
+		let own = try Process.executablePath() otherwise panic("this program's own path is unknown")
+		var child = try StreamingSubprocess.spawn(Executable.path(own), arguments: ["attached"]) otherwise (e) 'unstarted'
+			panic("the child did not start: {e.name}")
+		end 'unstarted'
+		var out = try ChildPump.of(child) otherwise panic("the child's output has no pump")
+		if lineOf(out) != "ready" then panic("the child did not say that it is ready")
+		out.stop()
+		let pid = try child.processId() otherwise panic("the child has no id")
+		return (child, pid)
+	end 'childThatIsReady'
+
+	// seizedBy has this thread trace a program that runs by the program's first thread alone.
+	export function seizedBy(pid Pid) returns ProcessTrace
+		if not Scheduler.pinToMachine() then panic("the test has no machine to trace from")
+		let trace = ProcessTrace.create()
+		if not trace.seize(pid as DebuggeeThreadId) then panic("the first thread of {pid} cannot be traced")
+		return trace
+	end 'seizedBy'
+
+	export function attachedAt(trace ProcessTrace, thread DebuggeeThreadId)
 		if not trace.wait(boundMs as DebuggeeWaitMs, target: TraceWaitTarget.thread(thread)).arrived() then panic("the thread {thread} did not stop as it was attached to")
 		if not trace.configure(thread as DebuggeeProcessId) then panic("the thread {thread} refused the options of its trace")
 		if not trace.resume(thread, signal: 0, stepping: false) then panic("the thread {thread} did not run on as it was attached to")

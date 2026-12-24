@@ -1,0 +1,109 @@
+// What brings a service to let a sender go may have passed once it has the lock of its list: the decision is on what holds under the lock. A
+// start that left half a turn waits for the lock while the service fills again, and a release that emptied the queue is held between its
+// look and the lock (testHoldCatchUp) while it does; a sender whose mark lies past what has started waits on after both.
+// The holder of the lock and the held release each keep a processor, so one processor cannot hold either.
+// with: runtime/calls
+// with: runtime/cancelledloops
+// with: runtime/handservices
+// with: runtime/looks
+// with: runtime/slowedtasks
+//> a start: the sender waited for its mark
+//> a release: the sender waited for its mark
+
+function main() returns ExitCode
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: testWatch)
+	if procCount(schedulerOfThread()) >= 2 'held'
+		filledAtStart()
+		filledAtRelease()
+	end 'held'
+	print("a start: the sender waited for its mark\n")
+	print("a release: the sender waited for its mark\n")
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: 0)
+	return 0
+end 'main'
+
+function filledAtStart()
+	let svc = newHandService()
+	let hold = heldBy(svc)
+	fills(svc, n: slackLine - 1)
+	let atSlack = Hold.queued(svc)
+	fills(svc, n: slackLine)
+	let tally = Tally.make(1)
+	let sender = startSender(svc, tally: tally)
+	lock(svc, offset: serviceMutedLockOffset)
+	hold.ends()
+	let slept = asleepOnRing(svc)
+	fills(svc, n: slowingLine)
+	unlock(svc, offset: serviceMutedLockOffset)
+	if not slept then panic("the start that left half a turn did not come for the lock")
+	atSlack.awaits()
+	if not waitsOn(svc, g: sender) then panic("a start let a sender go into a full queue")
+	atSlack.ends()
+	_ = greenAwait(sender)
+	endsByLast(svc)
+	hold.forget()
+	atSlack.forget()
+	tally.forget()
+end 'filledAtStart'
+
+function filledAtRelease()
+	let scheduler = schedulerOfThread()
+	let svc = newHandService()
+	let hold = heldBy(svc)
+	fills(svc, n: slackLine)
+	let afterSlack = Hold.queued(svc)
+	fills(svc, n: slackLine - 2)
+	let released = newWord()
+	handPlace(svc, code: __Raw.codeAddress("tellsOfRelease"), word: released)
+	let tally = Tally.make(2)
+	// Its place keeps the release looking for senders: main holds its strand, so its message does not come.
+	let task = newWord()
+	let stuck = async sendsOne(svc, tally: tally.word(), task: task)
+	Scheduler.yield()
+	awaitSlowed(__Raw.loadAcquire(task, offset: 0))
+	hold.ends()
+	afterSlack.awaits()
+	// The task looks at the service too once it finds its strand held, which the hold is not to meet.
+	watchUntil(__Raw.codeAddress("waitsForStrand"), argument: __Raw.loadWord(task, offset: 0))
+	testHoldsChange(scheduler, clear: 0, add: testHoldCatchUp)
+	afterSlack.ends()
+	watchUntil(__Raw.codeAddress("releaseIsHeld"), argument: scheduler)
+	let again = heldBy(svc)
+	fills(svc, n: slowingLine)
+	let sender = startSender(svc, tally: tally)
+	let mark = __Raw.loadWord(sender, offset: greenMarkOffset)
+	testHoldsChange(scheduler, clear: testHoldCatchUp, add: 0)
+	watchUntil(__Raw.codeAddress("wordIsSet"), argument: released)
+	if not waitsOn(svc, g: sender) then panic("a release let a sender go into a full queue")
+	again.ends()
+	tally.awaits(1)
+	if tally.startOf(0) < mark then panic("the sender's message started before what was ahead of it")
+	_ = greenAwait(sender)
+	if not (await stuck) then panic("a send that was let go was not taken")
+	endsByLast(svc)
+	testHoldsChange(scheduler, clear: testEndHeld, add: 0)
+	hold.forget()
+	afterSlack.forget()
+	again.forget()
+	tally.forget()
+	free(task)
+	free(released)
+end 'filledAtRelease'
+
+function waitsForStrand(g Count) returns Count
+	return set if parkedFor(g, reason: strandWaitReason) else unset
+end 'waitsForStrand'
+
+function releaseIsHeld(scheduler Count) returns Count
+	return set if testHeld(scheduler, bits: testEndHeld) else unset
+end 'releaseIsHeld'
+
+function tellsOfRelease(record Count) returns Count
+	let released = handWord(record)
+	handStarts(record)
+	handEnds(record)
+	opens(released)
+	return 0
+end 'tellsOfRelease'
+
+// unsupported-targets: wasm32-wasi

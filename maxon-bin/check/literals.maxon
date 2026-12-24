@@ -220,9 +220,10 @@ function checkRangeExpr(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 	bounds.push(ast.rangeExprHigh(ms.tree(), id: e))
 	for i in 0 upto rangeBounds 'bounds'
 		let bound = bounds.get(i)
-		let bt = checkExpecting(c, p: p, ms: ms, e: bound, want: (try specs.get(i) otherwise panic("specs: index out of range")).ty, errs: errs)
+		let want = (try specs.get(i) otherwise panic("specs: index out of range")).ty
+		let bt = checkExpecting(c, p: p, ms: ms, e: bound, want: want, errs: errs)
 		if bt == ast.noType then return ast.noType
-		if not coerce(c, p: p, ms: ms, node: bound, at: exprOffset(c, p: p, ms: ms, node: bound), src: bt, target: (try specs.get(i) otherwise panic("specs: index out of range")).ty, wrong: Mismatch.argument(argumentLabel((try specs.get(i) otherwise panic("specs: index out of range")).name), element: false), errs: errs) 'wrong'
+		if not takenAsItIs(c, p: p, ms: ms, node: bound, src: bt, target: want) and not coerce(c, p: p, ms: ms, node: bound, at: exprOffset(c, p: p, ms: ms, node: bound), src: bt, target: want, wrong: Mismatch.argument(argumentLabel((try specs.get(i) otherwise panic("specs: index out of range")).name), element: false), errs: errs) 'wrong'
 			return ast.noType
 		end 'wrong'
 	end 'bounds'
@@ -264,6 +265,7 @@ function addToColumn(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 		checkFail(c.modID, off: exprOffset(c, p: p, ms: ms, node: node), code: diag.errUnsafeCast, msg: diag.invalidCast(tupleKindWords(p, ms: ms, t: t), target: castWord(p, ms: ms, t: col.ty, side: CastSide.source)), errs: errs)
 		return false
 	end 'tuple'
+	if takenAsItIs(c, p: p, ms: ms, node: node, src: t, target: col.ty) then return true
 	return coerce(c, p: p, ms: ms, node: node, at: exprOffset(c, p: p, ms: ms, node: node), src: t, target: col.ty, wrong: Mismatch.argument(col.label.clone(), element: true), errs: errs, brand: col.brand)
 end 'addToColumn'
 
@@ -292,7 +294,8 @@ function numbersFit(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 	let elems = ast.collectionLitExprElemsRef(ms.tree(), id: literal)
 	for i in 0 upto ms.tree().listLen(elems) 'elements'
 		let number = ms.tree().listAt(elems, index: i) as ast.NodeID
-		if not coerce(c, p: p, ms: ms, node: number, at: exprOffset(c, p: p, ms: ms, node: number), src: ast.nodeType(c.typing, node: number), target: element, wrong: Mismatch.argument("'value'", element: true), errs: errs) then return false
+		let given = ast.nodeType(c.typing, node: number)
+		if not takenAsItIs(c, p: p, ms: ms, node: number, src: given, target: element) and not coerce(c, p: p, ms: ms, node: number, at: exprOffset(c, p: p, ms: ms, node: number), src: given, target: element, wrong: Mismatch.argument("'value'", element: true), errs: errs) then return false
 	end 'elements'
 	recordType(c, e: literal, t: target)
 	recordType(c, e: node, t: target)

@@ -4329,33 +4329,37 @@ maxon's surface, on the records of the service table, behaviours and green threa
   function that throws the error.
 - **Backpressure** is the runtime's, Pony's (`runtime/service.maxon`), and no program chooses a number. A service is
   behind while a send finds a turn's worth (64) of messages on it that are queued or on their way to the queue; once a turn
-  of its messages ends at 64 with more queued, until a turn empties its queue; and while it is muted. The count and the
+  of its messages ends at 64 with more than half a turn (32) left, sent and posted, until a start leaves 32 or fewer; and while it is muted.
+  That is what "behind" and "catches up" mean here, for a send, for `underLoad()` and for the backlog policies alike. The count and the
   flags are in the gate that every send compare-exchanges already, so one comparison of it lets a send to a
   service that is not behind through. A service that sends to one that is behind is listed on it and muted at
   the end of a handler: it keeps its record and runs no next message until the receiver lets it go, and nothing waits
   inside a handler or holds a green thread meanwhile. A listed service that is behind itself, or has senders waiting on
-  it, drains on until it holds no message and is muted then, and is behind as long as it drains, so it is not stopped while
+  it, drains on until it holds no message and is muted then, and is behind as long as it drains, whatever is left, so it is not stopped while
   overloaded but cannot pass on a refill. A task (main, a coroutine or a loop's helper of one, a `when` that is no message) parks at the send instead; a coroutine or a loop's
   helper of a message parks nothing and lists its service, as the message's own code does; and a service's sends to
   itself never slow it. A slowed sender waits
   until the receiver has started what was counted ahead of it when it was slowed (its mark: the messages started, the
   places of the gate that are queued or on their way, and the posted messages queued, read under the lock of the
-  receiver's list), or until its queue empties, not until it falls under 64, so it is slowed at most once per backlog it
-  finds; a service that lets its senders go unmutes them in order, 64 at a time; and a service that is muted lets its own
-  senders go, which is what keeps any cycle of muted services from closing. A service that is closed by a stop (see
-  "Stops") lets every sender it slows go at once, its tasks readied together as Go's `closechan`
-  readies a channel's waiters (the last one readied runs next), and slows none after. Nor does any receiver slow it from the moment it is asked to stop: one that had muted it lets it go then, and what it still runs (the messages a `Drain` stop runs, unrun bodies, `finish`) sends as before, each send queued once and in order. A closed mailbox takes no more, so there is no source to slow. A cancel of a task's coroutine parked at a send ends its wait, taking it
+  receiver's list), or until its queue empties. Where only tasks wait, they go one at a time, the oldest first, so that each
+  finds room for many messages before it waits again: one as 32 messages are left, as its mark is passed or as the queue empties, and the
+  next no sooner than the receiver has started the sent messages queued then, 32 at most, and one more. So a task goes once what was
+  ahead of it has started and the older tasks have gone, each at most 33 starts after the last. Where a service waits too, a start lets go
+  every sender whose mark it has passed, and an empty queue all of them. A service that is muted lets its own
+  senders go, which is what keeps any cycle of muted services from closing, in order, 64 at a time. A service that is closed by a stop (see
+  "Stops") lets every sender it slows go at once, as Go's `closechan`
+  readies a channel's waiters (the last one readied runs next, where it is a task), and slows none after. Nor does any receiver slow it from the moment it is asked to stop: one that had muted it lets it go then, and what it still runs (the messages a `Drain` stop runs, unrun bodies, `finish`) sends as before, each send queued once and in order. A closed mailbox takes no more, so there is no source to slow. A cancel of a task's coroutine parked at a send ends its wait, taking it
   off the receiver's list as Go's `dequeueSudoG` takes a cancelled `select`'s waiter off a channel, and the send fails
   with `cancelled`, its place given back and its arguments with it where its kind gives them back; a send of a task's
   cancelled coroutine that would park fails so too, taking no place. A cancelled coroutine runs on to its end, and a send of it that nothing slows is queued, so it may still
   end a linear value by sending it. So a service that never gets ahead of its own
   posted messages (timers re-armed in their handlers faster than it runs them) lets a sender go once it has worked
-  through what was ahead of it, where its queue never empties; it stays behind until its queue empties, so `underLoad()`
+  through what was ahead of it, where its queue never empties; it stays behind while more than 32 of its messages are left, so `underLoad()`
   and the policies see it so. A service listed on another lets its own senders go only by emptying or by its mute, and a
   listed service's send to the same receiver moves its mark there. A service behind on its own posted messages and
   listed on a slow service downstream keeps its senders waiting while it drains on: that is the downstream's
   backpressure reaching them, and it is intended. The places of slowed tasks that have not run on from their
-  sends, let go or not, are a second count in the gate. They slow nobody: an empty queue lets go every task slowed on it at once,
+  sends, let go or not, are a second count in the gate. They slow nobody: a mute lets go every task slowed on a service at once,
   and the first to run on would be slowed again by the places of the others, whose messages are not queued. So `underLoad()` and
   the policies leave them out as well, and answer as a send would find the service. A mark leaves them out too: such a task may
   park after one that reserved later, and a mark counting its place would wait for a message that waits for it. The queue is bounded in messages: the bound
@@ -4383,8 +4387,8 @@ maxon's surface, on the records of the service table, behaviours and green threa
   the shapes it is stated for, for every sender, with no posted messages, which the interpreter does not run (the posted term is 0): a
   service that sends to none and that only tasks send to (the parts of a task's parallel loop among them), the
   turn and two per task, less one; a relay of one task to one service, the turn and 2; that relay's lone consumer,
-  two turns and 4, and one more where the relay was closed, for its `finish`, the bounds the header proves. The interpreter lets a slowed sender
-  go by its mark as the runtime does. An oracle that fails is an internal
+  two turns and 4, and one more where the relay was closed, for its `finish`, the bounds the header proves. The interpreter lets slowed senders
+  go as the runtime does, with half its drawn turn, 0 for a turn of 1, in place of the 32. An oracle that fails is an internal
   error that names it, the seed of the schedule and the standard input, never a report of the program; the fuzz lanes take
   the failures as data, each with its oracle, and fail the run with them. `fuzz --services`
   runs the brute force of them over services that drain and services that discard, and counts that each linear value it sends

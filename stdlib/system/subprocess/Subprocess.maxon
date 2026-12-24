@@ -1606,9 +1606,11 @@ public type StreamingSubprocess is noncopyable
 	/// (`ProcessTrace`, with `PTRACE_O_EXITKILL`) and the child stops at its `execve`, before its first instruction, a stop
 	/// that the tracer's next `wait` reports; `ptrace` answers that thread alone, so its caller pins to its machine first
 	/// (`Scheduler.pinToMachine`). A start whose trace the kernel refuses throws `spawnFailed` naming `PTRACE_SEIZE`, and for
-	/// a refusal of permission the host's refusal as `notAttachable()` words it. A `pollExit` or `wait` of that child on the thread that
-	/// traces it takes the end of each of its threads as the tracer's `wait` would, so it sees the child exit though the tracer was not
-	/// waiting; one on another thread takes nothing the tracer is owed, and sees the exit once the tracer has taken those ends.
+	/// a refusal of permission the host's refusal as `notAttachable()` words it. On Linux a `pollExit`, `waitExit` or `wait` of a child
+	/// that this process traces, started so or attached to since (`ProcessTrace.seize`), takes the ends of its threads for the trace, whose
+	/// next `wait` still reports them, so it sees the child exit though nobody waits for the trace. A thread that stands at an `exitEvent`
+	/// which the trace has not reported yet is let end by a call on the thread that traces it, and by no other; one whose `exitEvent` the
+	/// trace has reported holds the child's exit back until it is resumed.
 	/// `standardInput` `none` gives the child the null device, whose
 	/// first read sees end of input; `standardError` `ontoOutput` makes the child's stderr a duplicate of its stdout, so the
 	/// two arrive in the order written. A stream that is not a pipe cannot be taken (`takeStdout`, `takeStderr`) and a
@@ -1737,8 +1739,8 @@ public type StreamingSubprocess is noncopyable
 	/// A wait that gives the exit of a child whose `RunEnd` (`setRunEnd`) ended its tree throws what the deadline throws, carrying the
 	/// time the wait took where a deadline's carry its bound. A deadline is held even where the child's status cannot be had: once the
 	/// deadline has ended the tree, the wait takes the status if it is there and otherwise throws `timeout` (or `treeNotEnded`) at
-	/// once. On Linux this is the case of a child whose tracer, such as a debugger standing at a stop, has not collected its end, for
-	/// which `hasEnded()` is true; on macOS of one whose exit has begun and does not finish, such as one whose terminal holds output
+	/// once. On Linux this is the case of a child whose tracer, such as a debugger in another process or a sampler that holds a thread,
+	/// has not collected its end, for which `hasEnded()` is true; on macOS of one whose exit has begun and does not finish, such as one whose terminal holds output
 	/// that nobody reads, for which `hasEnded()` is false. Such a wait takes no status and does not let go of the child: `waitExit`
 	/// answers `stillRunning` at its deadline, `details()` and `openProcess()` still answer, and a later `wait` gives the child's exit
 	/// code once it can be had, then lets go of the child. `release()` lets go of it at any time, and the child's reaper reaps it when its status comes. A
@@ -2014,9 +2016,10 @@ public type StreamingSubprocess is noncopyable
 	/// child's own `wait()`, which `waitExit` calls once the child has ended. A deadline kills nothing, unlike `wait`'s. Throws `notFound` once the child is released, and what
 	/// `ProcessHandle.waitExit` throws.
 	///
-	/// A traced child's status is its tracer's to free: until the tracer has taken the ends of its threads, a wait from a thread
-	/// that is not the tracer's answers `stillRunning` at its deadline although `hasEnded` is true, and `pollExit` sees no exit;
-	/// a `wait` sees no exit until then, and its deadline throws `timeout` (see `wait`).
+	/// A traced child's status is its tracer's to free. Where the tracer is another process, or a thread of the child stands at a stop
+	/// on its way out that is the tracer's to end (see `spawnTraceable`), the wait answers `stillRunning` at its deadline although
+	/// `hasEnded` may be true, and `pollExit` sees no exit; a `wait` sees none either, and its deadline throws `timeout` or
+	/// `treeNotEnded` (see `wait`).
 	public function waitExit(deadline WaitDeadline = WaitDeadline.none) returns process.ProcessWait throws process.ProcessError
 		try requireOpenProcess()
 		let started = Clock.nowMs()

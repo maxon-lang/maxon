@@ -1,0 +1,71 @@
+// A list of slowed senders that holds a service goes by the marks alone, whatever is left of the queue: a task ahead of the service, the service
+// and a task behind it go each as the receiver has started what was ahead of it, and none sooner. The receiver is held in the message of each
+// mark and in the one before the last.
+// with: runtime/calls
+// with: runtime/cancelledloops
+// with: runtime/handservices
+// with: runtime/slowedtasks
+//> the first task, the service and the second task went each at its mark
+
+service Sender has stopPolicy Drain
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function sends(svc Count, name Count)
+		__Raw.storeRelease(name, offset: 0, value: runningService())
+		if not handSend(svc, code: __Raw.codeAddress("doesNothing")) then panic("a send of a service is never refused")
+	end 'sends'
+end 'Sender'
+
+// The messages between two marks.
+let apart = 4 as Count
+
+function main() returns ExitCode
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: testWatch)
+	let svc = newHandService()
+	let hold = heldBy(svc)
+	fills(svc, n: slowingLine - 1)
+	let atFirst = Hold.queued(svc)
+	let tally = Tally.make(2)
+	let first = startSender(svc, tally: tally)
+	fills(svc, n: apart)
+	let name = newWord()
+	let sender = spawn Sender.create()
+	try sender.sends(svc, name: name) otherwise panic("a live service takes the send")
+	watchUntil(__Raw.codeAddress("isKeptMuted"), argument: name)
+	let listed = __Raw.loadWord(name, offset: 0)
+	// Behind the service's message, the last that its mark counts.
+	let atService = Hold.queued(svc)
+	fills(svc, n: apart)
+	let beforeSecond = Hold.queued(svc)
+	fills(svc, n: 1)
+	let second = startSender(svc, tally: tally)
+	hold.ends()
+	atFirst.awaits()
+	if waitsOn(svc, g: first) then panic("the first task waits past its mark")
+	if __Raw.loadAcquire(listed, offset: serviceOnOffset) != svc then panic("the service went before its mark")
+	atFirst.ends()
+	atService.awaits()
+	if __Raw.loadAcquire(listed, offset: serviceOnOffset) != noService then panic("the service waits past its mark")
+	if not waitsOn(svc, g: second) then panic("the second task went with the service")
+	atService.ends()
+	beforeSecond.awaits()
+	if not waitsOn(svc, g: second) then panic("the second task went before its mark")
+	beforeSecond.ends()
+	_ = greenAwait(first)
+	_ = greenAwait(second)
+	sender.stop()
+	endsByLast(svc)
+	hold.forget()
+	atFirst.forget()
+	atService.forget()
+	beforeSecond.forget()
+	tally.forget()
+	free(name)
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: 0)
+	print("the first task, the service and the second task went each at its mark\n")
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

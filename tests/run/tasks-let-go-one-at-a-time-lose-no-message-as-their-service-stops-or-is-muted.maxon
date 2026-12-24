@@ -1,0 +1,222 @@
+// A service slows the tasks that send to it, and lets them go one at a time. It is asked to stop, by itself, with some gone and the rest still
+// waiting, or is muted on a receiver of its own that is slower: every task goes on, each message whose send was accepted is handled once or
+// dropped once, as the stop policy says, and each task's messages come in the order it sent them.
+// schedules: 12
+//> draining: every accepted message was handled, in order
+//> discarding: every accepted message was handled or dropped, in order
+//> its own policy: every accepted message was handled or dropped, in order
+//> passing on: every accepted message was handled, in order
+typealias Place = int(0 to 1000)
+
+typealias Places = Array with Place
+
+typealias Sends = Array with Promise with Place
+
+let tasks = 16 as Place
+
+// Past a turn's worth in all, so that most tasks are slowed.
+let sendsEach = 10 as Place
+
+// stopsAt is the message in which a service of the first three rounds asks itself to stop.
+let stopsAt = 40 as Place
+
+let neverStops = 0 as Place
+
+// Book is what a service took: how many messages it handled and dropped, and the place of the next that each task sends.
+type Book
+	var handled as Place
+	var dropped as Place
+	var next as Places
+
+	static function create() returns Self
+		var next = Places.create(0)
+		for _ in 0 upto tasks 'tasks'
+			next.push(0)
+		end 'tasks'
+		return Self{handled: 0, dropped: 0, next: next}
+	end 'create'
+
+	function comes(mutates self, task Place, place Place)
+		let expected = try self.next.get(task as ElementIndex) otherwise panic("a message of no task")
+		if place != expected then panic("message {place} of task {task} came where {expected} was next")
+		try self.next.set(task as ElementIndex, value: try place + 1 otherwise panic("more messages than were sent")) otherwise panic("a message of no task")
+	end 'comes'
+
+	function handles(mutates self, task Place, place Place)
+		self.comes(task, place: place)
+		self.handled = try self.handled + 1 otherwise panic("more messages than were sent")
+	end 'handles'
+
+	function drops(mutates self, task Place, place Place)
+		self.comes(task, place: place)
+		self.dropped = try self.dropped + 1 otherwise panic("more messages than were sent")
+	end 'drops'
+end 'Book'
+
+// Clerk keeps what a service took until main asks, once the service has ended.
+service Clerk has stopPolicy Drain
+	var handled as Place
+	var dropped as Place
+
+	static function create() returns Self
+		return Self{handled: 0, dropped: 0}
+	end 'create'
+
+	export function keeps(mutates self, took Place, dropsMade Place)
+		self.handled = took
+		self.dropped = dropsMade
+	end 'keeps'
+
+	export function handledCount() returns Place
+		return self.handled
+	end 'handledCount'
+
+	export function droppedCount() returns Place
+		return self.dropped
+	end 'droppedCount'
+end 'Clerk'
+
+interface Taker requires service
+	function take(mutates self, task Place, place Place)
+end 'Taker'
+
+service Draining implements Taker, Ends has stopPolicy Drain
+	var book as Book
+	let clerk as Clerk.handle
+	let stopsAt as Place
+
+	static function create(consumes clerk Clerk.handle, stopsAt Place) returns Self
+		return Self{book: Book.create(), clerk: clerk, stopsAt: stopsAt}
+	end 'create'
+
+	export function take(mutates self, task Place, place Place) has backlogPolicy Keep
+		self.book.handles(task, place: place)
+		if self.book.handled == self.stopsAt then self.handle.requestStop()
+	end 'take'
+
+	function finish(consumes self)
+		try self.clerk.keeps(self.book.handled, dropsMade: self.book.dropped) otherwise panic("the clerk outlives the service")
+	end 'finish'
+end 'Draining'
+
+service Discarding implements Taker, Ends has stopPolicy Discard
+	var book as Book
+	let clerk as Clerk.handle
+
+	static function create(consumes clerk Clerk.handle) returns Self
+		return Self{book: Book.create(), clerk: clerk}
+	end 'create'
+
+	export function take(mutates self, task Place, place Place) has backlogPolicy Keep
+		self.book.handles(task, place: place)
+		if self.book.handled == stopsAt then self.handle.requestStop()
+	end 'take' unrun 'dropped'
+		self.book.drops(task, place: place)
+	end 'dropped'
+
+	function finish(consumes self)
+		try self.clerk.keeps(self.book.handled, dropsMade: self.book.dropped) otherwise panic("the clerk outlives the service")
+	end 'finish'
+end 'Discarding'
+
+// EveryOther drops every other message that comes once the service was asked to stop.
+type EveryOther implements StopPolicy with Choosing.Message
+	var drops as bool
+
+	static function create() returns Self
+		return Self{drops: false}
+	end 'create'
+
+	function atStop(mutates self, message Choosing.Message) returns StopDecision
+		self.drops = not self.drops
+		return StopDecision.drop if self.drops else StopDecision.run
+	end 'atStop'
+end 'EveryOther'
+
+service Choosing implements Taker, Ends has stopPolicy self.stops
+	var stops as EveryOther
+	var book as Book
+	let clerk as Clerk.handle
+
+	static function create(consumes clerk Clerk.handle) returns Self
+		return Self{stops: EveryOther.create(), book: Book.create(), clerk: clerk}
+	end 'create'
+
+	export function take(mutates self, task Place, place Place) has backlogPolicy Keep
+		self.book.handles(task, place: place)
+		if self.book.handled == stopsAt then self.handle.requestStop()
+	end 'take' unrun 'dropped'
+		self.book.drops(task, place: place)
+	end 'dropped'
+
+	function finish(consumes self)
+		try self.clerk.keeps(self.book.handled, dropsMade: self.book.dropped) otherwise panic("the clerk outlives the service")
+	end 'finish'
+end 'Choosing'
+
+// Relay passes on each message, and is muted at the end of a handler while its receiver is behind.
+service Relay implements Taker has stopPolicy Drain
+	let to as Draining.handle
+
+	static function create(consumes to Draining.handle) returns Self
+		return Self{to: to}
+	end 'create'
+
+	export function take(mutates self, task Place, place Place) has backlogPolicy Keep
+		try self.to.take(task, place: place) otherwise panic("the receiver outlives the relay")
+	end 'take'
+end 'Relay'
+
+// sends is a task, which sends until a send is refused, and gives how many were accepted.
+function sends(consumes to Taker.handle, task Place) returns Place
+	for place in 0 upto sendsEach 'places'
+		try to.take(task, place: place) otherwise return place
+	end 'places'
+	return sendsEach
+end 'sends'
+
+function allSent(to Taker.handle) returns Place
+	var sending = Sends.create(0)
+	for task in 0 upto tasks 'tasks'
+		sending.push(async sends(to.clone(), task: task))
+	end 'tasks'
+	var accepted = 0 as Place
+	for promise in sending.drain() 'await'
+		accepted = try accepted + await promise otherwise panic("more messages than were sent")
+	end 'await'
+	return accepted
+end 'allSent'
+
+function told(name String, clerk Clerk.handle, accepted Place, mayDrop bool)
+	let handled = try await clerk.handledCount() otherwise panic("the clerk runs")
+	let dropped = try await clerk.droppedCount() otherwise panic("the clerk runs")
+	let came = handled + dropped
+	if came != accepted or (dropped != 0 and not mayDrop) then panic("{name}: {handled} handled and {dropped} dropped of {accepted}")
+	print("{name}: every accepted message was {"handled or dropped" if mayDrop else "handled"}, in order\n")
+end 'told'
+
+function main() returns ExitCode
+	let clerk = spawn Clerk.create()
+	let draining = spawn Draining.create(clerk.handle, stopsAt: stopsAt)
+	let drained = allSent(draining.handle)
+	draining.stop()
+	told("draining", clerk: clerk.handle, accepted: drained, mayDrop: false)
+	let discarding = spawn Discarding.create(clerk.handle)
+	let discarded = allSent(discarding.handle)
+	discarding.stop()
+	told("discarding", clerk: clerk.handle, accepted: discarded, mayDrop: true)
+	let choosing = spawn Choosing.create(clerk.handle)
+	let chosen = allSent(choosing.handle)
+	choosing.stop()
+	told("its own policy", clerk: clerk.handle, accepted: chosen, mayDrop: true)
+	let receiver = spawn Draining.create(clerk.handle, stopsAt: neverStops)
+	let relay = spawn Relay.create(receiver.handle)
+	let passed = allSent(relay.handle)
+	relay.stop()
+	receiver.stop()
+	told("passing on", clerk: clerk.handle, accepted: passed, mayDrop: false)
+	clerk.stop()
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

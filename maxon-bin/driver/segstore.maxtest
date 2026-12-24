@@ -160,28 +160,28 @@ function buildCacheOf(dir String) returns String
 	return FilePath.joinedSpelling(dir, name: buildCacheName)
 end 'buildCacheOf'
 
-// spawnedBuild starts the compiler under test on a build of a program in dir, with its cache at buildCacheOf(dir) and variables
-// set.
-function spawnedBuild(dir String, consumes variables EnvMap) returns StreamingSubprocess
+// spawnedCompiler starts the compiler under test with command on a program in dir, with its cache at buildCacheOf(dir) and
+// variables set.
+function spawnedCompiler(dir String, command String, consumes variables EnvMap) returns StreamingSubprocess
 	let source = FilePath.joinedSpelling(dir, name: "{builtName}.maxon")
 	let at = try FilePath.from(source) otherwise panic("segstore test: {source} is not a path")
 	try File.writeText(at, content: "function main() returns ExitCode\n\tprint(\"held\\n\")\n\treturn 0\nend 'main'\n") otherwise panic("segstore test: {source} cannot be written")
 	let compiler = try TestCompiler.path() otherwise panic("segstore test: the test runs under no maxon test")
 	var arguments = StringArray.create(0)
-	arguments.push("build")
+	arguments.push(command.clone())
 	arguments.push(source.clone())
-	arguments.push("--output={FilePath.joinedSpelling(dir, name: builtName)}")
+	if command == "build" then arguments.push("--output={FilePath.joinedSpelling(dir, name: builtName)}")
 	var set = variables
 	set.upsert(cacheRootVariable, value: buildCacheOf(dir))
 	return try StreamingSubprocess.spawnWithEnvironment(Executable.path(compiler), arguments: arguments, workingDirectory: WorkingDirectory.inherit, environment: Environment.inheritUpdating(set)) otherwise panic("segstore test: the compiler under test does not start")
-end 'spawnedBuild'
+end 'spawnedCompiler'
 
 // heldBuild starts a build of a program in dir with the compiler under test, held by storeHoldVariable once its writer has indexed
 // heldIndexed records.
 function heldBuild(dir String) returns StreamingSubprocess
 	var variables = EnvMap.create()
 	variables.upsert(storeHoldVariable, value: "{heldIndexed}")
-	return spawnedBuild(dir, variables: variables)
+	return spawnedCompiler(dir, command: "build", variables: variables)
 end 'heldBuild'
 
 // lastWordSaid is the last word of the first line of errors that holds line, trimmed, where unsaid is what the test says, with
@@ -261,13 +261,12 @@ end 'a writer killed between a record and its index record loses that record alo
 
 let builtWaitMs = 120000 as Count
 
-// builtRecords is how many records a build in dir leaves indexed in a fresh cache.
-function builtRecords(dir String) returns Count
-	let cacheRoot = buildCacheOf(dir)
-	var child = spawnedBuild(dir, variables: EnvMap.create())
-	let exit = match try child.waitExit(WaitDeadline.within(builtWaitMs as WaitDeadlineMs)) otherwise panic("segstore test: the build cannot be waited for") 'waited'
+// expectSucceeds waits for child, holds it to have ended with success and releases it.
+function expectSucceeds(consumes child StreamingSubprocess, what String)
+	var running = child
+	let exit = match try running.waitExit(WaitDeadline.within(builtWaitMs as WaitDeadlineMs)) otherwise panic("segstore test: {what} cannot be waited for") 'waited'
 		ended(code) gives code.clone()
-		stillRunning gives panic("segstore test: the build of {cacheRoot} still runs {builtWaitMs} ms after its start")
+		stillRunning gives panic("segstore test: {what} still runs {builtWaitMs} ms after its start")
 	end 'waited'
 	let succeeded = match exit 'exit'
 		value(figure) gives figure.isSuccess()
@@ -275,8 +274,14 @@ function builtRecords(dir String) returns Count
 		denied or
 		ended gives false
 	end 'exit'
-	if not succeeded then panic("segstore test: the build of {cacheRoot} does not end with success")
-	child.release()
+	if not succeeded then panic("segstore test: {what} does not end with success")
+	running.release()
+end 'expectSucceeds'
+
+// builtRecords is how many records a build in dir leaves indexed in a fresh cache.
+function builtRecords(dir String) returns Count
+	let cacheRoot = buildCacheOf(dir)
+	expectSucceeds(spawnedCompiler(dir, command: "build", variables: EnvMap.create()), what: "the build of {cacheRoot}")
 	let segments = match consumes segmentsDirBelow(cacheRoot) 'dir'
 		some(found) gives found
 		none gives panic("segstore test: the build of {cacheRoot} wrote no segment")
@@ -352,7 +357,7 @@ end 'sixteen indexes of ended writers are not folded, nor is the index of a runn
 // indexRowsOf is how many index records the index at path holds.
 function indexRowsOf(dir String, path String) returns Count
 	var records = StoreRecords.create(0)
-	readIndexFile(dir, path: path, records: records)
+	_ = readIndexFile(dir, path: path, records: records)
 	return records.count()
 end 'indexRowsOf'
 
@@ -539,6 +544,201 @@ test 'a writer whose directory a trim removed with its stale segment makes it ag
 	expectLoadedMissAndHit(dir, missed: "before the trim", missedWhat: "a record whose segment the trim removed", kept: "after the trim", keptWhat: "a record put after a trim removed its directory")
 	_ = Directory.removeTree(try FilePath.from(root) otherwise panic("segstore test: {root} is not a path"))
 end 'a writer whose directory a trim removed with its stale segment makes it again, and its next record hits'
+
+// putUnder puts the record whose contents are those of text under the key of "raced key".
+function putUnder(mutates writer SegmentWriter, text String) returns StoreLocator
+	return try writer.put(SealedKind.entry, key: keyOf("raced key"), unchecked: project.CountList.create(0), contents: contentsOf(text)) otherwise panic("segstore test: the record of {text} could not be written")
+end 'putUnder'
+
+function expectNewest(dir String, newest StoreLocator, what String)
+	let found = try StoreIndex.load(dir).locatorsOf(SealedKind.entry, key: keyOf("raced key")).get(0).clone() otherwise panic("segstore test: {what}: the key has no record")
+	if found.segment != newest.segment then panic("segstore test: {what}: the newest record is in {found.segment}, not {newest.segment}")
+end 'expectNewest'
+
+test 'of the segments of one process the higher sequence number is the newer, whatever the file times say, and between processes the time decides'
+	let dir = storeDir("sequence")
+	let pid = endedChildPid()
+	var ninth = SegmentWriter.named(dir.clone(), stem: entryNameOf(storePrefix, pid: pid), seq: 9)
+	var tenth = SegmentWriter.named(dir.clone(), stem: entryNameOf(storePrefix, pid: pid), seq: 10)
+	let nine = putUnder(ninth, text: "nine")
+	let ten = putUnder(tenth, text: "ten")
+	setWritten(nine.segment, seconds: plantedBase + 5)
+	setWritten(ten.segment, seconds: plantedBase + 5)
+	expectNewest(dir, newest: ten, what: "segments of one time")
+	setWritten(nine.segment, seconds: plantedBase + 100)
+	expectNewest(dir, newest: ten, what: "a lower sequence number written later by the file's time")
+	_ = endedWriters(dir, pid: pid, first: 11, count: mostEndedIndexes - 1)
+	if not foldEnded(dir) then panic("segstore test: the ended indexes were not folded")
+	expectNewest(dir, newest: ten, what: "under a merged index")
+	var running = SegmentWriter.own(dir.clone())
+	let other = putUnder(running, text: "other")
+	setWritten(other.segment, seconds: plantedBase + 50)
+	expectNewest(dir, newest: ten, what: "another process's segment written before")
+	setWritten(other.segment, seconds: plantedBase + 101)
+	expectNewest(dir, newest: other, what: "another process's segment written after")
+	_ = Directory.removeTree(try FilePath.from(dir) otherwise panic("segstore test: {dir} is not a path"))
+end 'of the segments of one process the higher sequence number is the newer, whatever the file times say, and between processes the time decides'
+
+test 'a writer whose process id an earlier writer had starts past that writer segments'
+	let dir = storeDir("reused-id")
+	var earlier = SegmentWriter.own(dir.clone())
+	let first = putUnder(earlier, text: "first")
+	earlier.nextSegment()
+	let second = putUnder(earlier, text: "second")
+	try File.delete(try FilePath.from(first.segment) otherwise panic("segstore test: {first.segment} is not a path")) otherwise panic("segstore test: {first.segment} cannot be deleted")
+	try File.delete(try FilePath.from(indexOfSegment(first.segment)) otherwise panic("segstore test: no path")) otherwise panic("segstore test: the index of {first.segment} cannot be deleted")
+	setWritten(second.segment, seconds: plantedBase)
+	var later = SegmentWriter.own(dir.clone())
+	let third = putUnder(later, text: "third")
+	if third.segment == first.segment then panic("segstore test: a writer took the name {third.segment}, below a segment of the same id")
+	expectNewest(dir, newest: third, what: "the record of the later writer")
+	_ = Directory.removeTree(try FilePath.from(dir) otherwise panic("segstore test: {dir} is not a path"))
+end 'a writer whose process id an earlier writer had starts past that writer segments'
+
+function pushWarning(mutates warnings StringArray, line String)
+	if line.contains("warning:") then warnings.push(line.trim().clone())
+end 'pushWarning'
+
+// cacheWarnings runs the compiler under test with command on the program of dir, with its cache at buildCacheOf(dir) and variables
+// set, and is the lines of warning it wrote to standard error. The command must succeed.
+function cacheWarnings(dir String, command String, consumes variables EnvMap) returns StringArray
+	var child = spawnedCompiler(dir, command: command, variables: variables)
+	var errors = try child.takeStderr() otherwise panic("segstore test: the compile's errors cannot be taken")
+	var warnings = StringArray.create(0)
+	while true 'lines'
+		match consumes (try errors.readLine() otherwise panic("segstore test: the compile's errors cannot be read")) 'line'
+			line(said) then pushWarning(warnings, line: said)
+			ended then break 'lines'
+		end 'line'
+	end 'lines'
+	expectSucceeds(child, what: "{command} in {dir}")
+	return warnings
+end 'cacheWarnings'
+
+function expectOneUnwritten(warnings StringArray, names String, what String)
+	let said = warnings.joined(separator: " | ")
+	if warnings.count() != 1 then panic("segstore test: {what}: {warnings.count()} warnings, not one: {said}")
+	if not said.startsWith("warning: the build cache is not written: cannot write ") or not said.contains(names) then panic("segstore test: {what}: the warning is {said}")
+end 'expectOneUnwritten'
+
+test 'a command whose store is refused every write says so in one line and succeeds, and a command that is quiet of its cache says nothing'
+	let dir = storeDir("unwritten")
+	var refused = EnvMap.create()
+	refused.upsert("MAXON_STORE_REFUSE", value: "1")
+	expectOneUnwritten(cacheWarnings(dir, command: "build", variables: refused.clone()), names: segmentExtension, what: "a build")
+	let quiet = cacheWarnings(dir, command: "execute", variables: refused.clone())
+	if quiet.count() != 0 then panic("segstore test: execute says {quiet.joined(separator: " | ")}")
+	_ = Directory.removeTree(try FilePath.from(dir) otherwise panic("segstore test: {dir} is not a path"))
+end 'a command whose store is refused every write says so in one line and succeeds, and a command that is quiet of its cache says nothing'
+
+test 'a command that cannot write its hold on the cache says so in one line and builds without it'
+	let dir = storeDir("unheld-cache")
+	let first = cacheWarnings(dir, command: "build", variables: EnvMap.create())
+	if first.count() != 0 then panic("segstore test: a build with a writable cache says {first.joined(separator: " | ")}")
+	let holders = FilePath.joinedSpelling(storeFolderOf(FilePath.joinedSpelling(buildCacheOf(dir), name: vendorFolder)), name: holdersFolder)
+	let at = try FilePath.from(holders) otherwise panic("segstore test: {holders} is not a path")
+	_ = Directory.removeTree(at.clone())
+	try File.writeText(at, content: "") otherwise panic("segstore test: {holders} cannot be written")
+	let output = FilePath.joinedSpelling(dir, name: builtName)
+	_ = project.deleteFile(output)
+	_ = project.deleteFile("{output}.exe")
+	expectOneUnwritten(cacheWarnings(dir, command: "build", variables: EnvMap.create()), names: holdersFolder, what: "a build over a cache that cannot be held")
+	_ = Directory.removeTree(try FilePath.from(dir) otherwise panic("segstore test: {dir} is not a path"))
+end 'a command that cannot write its hold on the cache says so in one line and builds without it'
+
+// refusedAlways refuses every file as Windows refuses one that another program never lets go.
+function refusedAlways(_ String) returns Option with FileAccessError
+	return Option.some(FileAccessError.busy)
+end 'refusedAlways'
+
+// refusedSegments denies every segment, and leaves every index as it is.
+function refusedSegments(path String) returns Option with FileAccessError
+	if path.endsWith(segmentExtension) then return Option.some(FileAccessError.accessDenied)
+	return Option.none
+end 'refusedSegments'
+
+test 'a segment whose information is refused for a moment keeps its time, and one refused for good is not gone and is not the oldest'
+	let earlier = EarlierRecord.put("stat-refused", text: "used")
+	let dir = earlier.dir.clone()
+	var writer = SegmentWriter.own(dir.clone())
+	writer.nextSegment()
+	let later = putText(writer, text: "later").segment.clone()
+	var momentary = SegmentsWritten.create(0)
+	momentary.push(SegmentWritten.of(earlier.segment.clone(), refusal: refusedOnce))
+	momentary.push(SegmentWritten.gone("{later}.gone"))
+	if not fileTime("{earlier.segment}.refused").isSome() then panic("segstore test: nothing was refused")
+	if not momentary.get(0).ranks(SegmentTime.at(Timestamp.fromUnixSeconds(0))) then panic("segstore test: a segment refused once has no time")
+	if writtenSequence(momentary).get(0) != 1 then panic("segstore test: a segment refused once is ordered as one that is gone")
+	let others = FilePath.joinedSpelling(dir, name: "other{segmentExtension}")
+	plantedFile(others, bytes: plantedSegmentBytes, written: earlier.written + usedRefreshSeconds)
+	var lasting = SegmentsWritten.create(0)
+	lasting.push(SegmentWritten.of(earlier.segment.clone(), refusal: refusedAlways))
+	lasting.push(SegmentWritten.of(others.clone()))
+	lasting.push(SegmentWritten.gone("{later}.gone"))
+	if not lasting.get(0).ranks(SegmentTime.refused) then panic("segstore test: a segment refused for good is not told as refused")
+	let order = writtenSequence(lasting)
+	if order.get(0) != 2 or order.get(2) != 0 then panic("segstore test: a segment refused for good is not ordered as the newest")
+	lasting.push(SegmentWritten.of(later.clone()))
+	let sequenced = writtenSequence(lasting)
+	if sequenced.get(2) != 0 or sequenced.get(3) != 3 then panic("segstore test: a segment is ordered before one of its writer numbered below it that is refused")
+	_ = Directory.removeTree(try FilePath.from(dir) otherwise panic("segstore test: {dir} is not a path"))
+end 'a segment whose information is refused for a moment keeps its time, and one refused for good is not gone and is not the oldest'
+
+test 'a bound leaves a segment whose information is refused, and its index'
+	let store = PlantedStore.make("bound-unknown")
+	store.plantedIn(inOne, stems: ["a-0", "a-1"])
+	let done = boundedStore(store.root, bound: StoreBound.make(1, target: 0), owned: noStems(), remove: removalOf, refusal: refusedSegments)
+	expectDeletedCount(done, count: 0, what: "a store whose segments tell nothing")
+	store.expectStems(noStems(), kept: ["a-0", "a-1"], what: "a store whose segments tell nothing")
+	store.discard()
+end 'a bound leaves a segment whose information is refused, and its index'
+
+test 'a fold leaves an index it cannot read'
+	let dir = storeDir("unread-fold")
+	let pid = endedChildPid()
+	let writers = mostEndedIndexes + 1
+	_ = endedWriters(dir, pid: pid, first: 0, count: writers)
+	if not foldEnded(dir, refusal: refusedAlwaysFirstIndex) then panic("segstore test: {writers} indexes of ended writers were not folded")
+	if filesEnding(dir, extension: segmentIndexExtension) != 2 then panic("segstore test: the fold left {filesEnding(dir, extension: segmentIndexExtension)} indexes, not the merged one and the one it could not read")
+	expectHit(StoreIndex.load(dir), text: "ended 0", what: "a record of the index that could not be read")
+	_ = Directory.removeTree(try FilePath.from(dir) otherwise panic("segstore test: {dir} is not a path"))
+end 'a fold leaves an index it cannot read'
+
+// refusedAlwaysFirstIndex refuses the index of a writer's segment 0.
+function refusedAlwaysFirstIndex(path String) returns Option with FileAccessError
+	if path.endsWith("{seqSeparator}0{segmentIndexExtension}") then return Option.some(FileAccessError.busy)
+	return Option.none
+end 'refusedAlwaysFirstIndex'
+
+function refusedWrite(_ String) returns Option with FileAccessError
+	return Option.some(FileAccessError.failed)
+end 'refusedWrite'
+
+// expectRefused appends the record of text through writer under refusal and holds the writer to report that it could not write
+// a segment of its own for reason.
+function expectWriteRefused(mutates writer SegmentWriter, text String, refusal CacheRefusal, reason String)
+	let why = match consumes appendRefusal(writer, kind: SealedKind.entry, key: keyOf(text), record: contentsOf(text), refusal: refusal) 'appended'
+		some(found) gives found
+		none gives panic("segstore test: the record of {text} was written to a file that is refused")
+	end 'appended'
+	match why 'why'
+		removed then panic("segstore test: a refused write is reported as a removed cache")
+		refused(file, said) then expectNamed(file, said: said, reason: reason)
+	end 'why'
+end 'expectWriteRefused'
+
+function expectNamed(file String, said String, reason String)
+	if not file.endsWith(segmentExtension) or said != reason then panic("segstore test: the refusal names {file} and says {said}")
+end 'expectNamed'
+
+test 'a writer tries a refused record in its next segment, and reports the file and the reason of a refusal that lasts'
+	let dir = storeDir("write-refused")
+	var writer = SegmentWriter.own(dir.clone())
+	expectWriteRefused(writer, text: "full", refusal: refusedWrite, reason: "the system refused the write")
+	if writer.seq != recordAttempts then panic("segstore test: a refused record was tried in {writer.seq} segments")
+	if appendRefusal(writer, kind: SealedKind.entry, key: keyOf("momentary"), record: contentsOf("momentary"), refusal: refusedOnce).isSome() then panic("segstore test: a record refused once is not written")
+	_ = Directory.removeTree(try FilePath.from(dir) otherwise panic("segstore test: {dir} is not a path"))
+end 'a writer tries a refused record in its next segment, and reports the file and the reason of a refusal that lasts'
 
 // The bound's tests plant files that hold no records, since the bound reads a file's name, its time and its size alone.
 let identityOne = "00112233445566778899aabbccddeeff"

@@ -162,8 +162,10 @@ end 'RunningStack'
 // runningStack is threadStack of either stack of the running thread, its green thread's or its own. The bounds of the green thread's are
 // its switch record's (switchedStackTop), since the running thread may be off that stack.
 //
-// What a call that left the green thread's stack uses of the thread's own is all below the frame record that the call made there
-// (workerFrame), which is then the bound above: a walk that comes to it goes on in the green thread's stack (nextFrameRecord).
+// While a call has left the green thread's stack (leftGreenStack), what runs on the thread's own is the call's, below the frame record that
+// it makes there (workerFrame), which is then the bound above: a walk that comes to it goes on in the green thread's stack
+// (nextFrameRecord). On x64 the stack pointer is above that record from its load to the push that starts the record, and nothing lies
+// between the two bounds.
 function runningStack(live Count, sets low Count, sets high Count) returns RunningStack
 	let context = __Raw.threadContext()
 	let g = __Raw.loadWord(context, offset: contextGreenOffset)
@@ -172,7 +174,7 @@ function runningStack(live Count, sets low Count, sets high Count) returns Runni
 		if stackHolds(live, guard: pooledStackLow(top), top: top, low: low, high: high) then return RunningStack.green
 	end 'green'
 	if not threadStack(live, low: low, high: high) then return RunningStack.neither
-	if g == noGreen or not recordedCall(context) or live > workerFrame(context) then return RunningStack.thread
+	if g == noGreen or not leftGreenStack(context, g: g) then return RunningStack.thread
 	high = workerFrame(context)
 	return RunningStack.green
 end 'runningStack'
@@ -182,6 +184,15 @@ end 'runningStack'
 function recordedCall(context Count) returns bool
 	return __Raw.loadAcquire(context, offset: contextSystemRecordOffset + systemRecordPcOffset) != noReturn
 end 'recordedCall'
+
+// leftGreenStack is whether the call that the record of a context's thread is of was made on the stack of a green thread. The scheduler's
+// own calls are not, though the thread still names the green thread that it has just switched from (stopFinding).
+function leftGreenStack(context Count, g Count) returns bool
+	if not recordedCall(context) then return false
+	let left = __Raw.loadWord(context, offset: contextSystemRecordOffset + systemRecordSpOffset)
+	let top = switchedStackTop(g)
+	return left >= switchedStackFloor(top) and left <= top
+end 'leftGreenStack'
 
 // workerFrame is the address of the frame record that a call which leaves the running green thread's stack runs with on the thread's
 // own, below the stack pointer that the switch to the green thread kept.
@@ -554,7 +565,7 @@ function nextFrameRecord(g Count, mutates frame Count, mutates low Count, mutate
 	if record < low or record >= high or (record and wordAlignMask) != 0 or past > high 'ended'
 		slot = 0
 		let context = __Raw.threadContext()
-		if g == noGreen or context == noThread or not recordedCall(context) or high != workerFrame(context) then return false
+		if g == noGreen or context == noThread or not leftGreenStack(context, g: g) or high != workerFrame(context) then return false
 		let left = __Raw.wrappingAdd(context, right: contextSystemRecordOffset)
 		slot = __Raw.wrappingAdd(left, right: systemRecordPcOffset)
 		frame = __Raw.loadWord(left, offset: systemRecordFpOffset)

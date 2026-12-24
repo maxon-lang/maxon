@@ -653,10 +653,17 @@ export type Builder
 		return live
 	end 'splitSharedFailures'
 
-	// finish ends the function: the blocks that nothing reaches are dropped, a failure edge into a block that another
-	// edge enters gets a block of its own (splitSharedFailures), and the blocks keep their order and are
-	// numbered from 0.
-	export function finish(mutates self) returns IrFunction
+	// finish ends the function and gives it, with the builder: the blocks that nothing reaches are dropped, a failure edge
+	// into a block that another edge enters gets a block of its own (splitSharedFailures), and the blocks keep their order
+	// and are numbered from 0.
+	export function finish(consumes self) returns IrFunction
+		var made = self
+		made.layBlocks()
+		return made.f
+	end 'finish'
+
+	// layBlocks does in f what finish does to the function.
+	function layBlocks(mutates self)
 		let found = self.markReachable()
 		let reached = self.splitSharedFailures(found)
 		let n = terms.count()
@@ -681,31 +688,29 @@ export type Builder
 			end 'live'
 		end 'blocks'
 		let total = order.count()
-		var done = exchange(f, value: IrFunction.new(ast.noFunc, name: "", paramCount: 0 as Count))
 		if keepsSpans 'spans'
 			for k in 0 upto total 'place'
-				done.spans.push(try spans.get(order.get(k)) otherwise panic("spans: index out of range"))
+				f.spans.push(try spans.get(order.get(k)) otherwise panic("spans: index out of range"))
 			end 'place'
 		end 'spans'
 		var listed as Array with bool
 		listed = Array.create(0)
-		table.arrange(done.instrs, source: order, taken: listed)
+		table.arrange(f.instrs, source: order, taken: listed)
 		for k in 0 upto total 'renumber'
-			let target = failTarget(done.instrAt(k))
-			if target != noBlock then setFail(try done.instrs.get(k) otherwise panic("instrs: index out of range"), fail: try renumber.newID.get(blockIndex(target)) otherwise panic("newID: index out of range"))
+			let target = failTarget(f.instrAt(k))
+			if target != noBlock then setFail(try f.instrs.get(k) otherwise panic("instrs: index out of range"), fail: try renumber.newID.get(blockIndex(target)) otherwise panic("newID: index out of range"))
 		end 'renumber'
-		renumberCases(done, newID: renumber.newID)
-		if keepsSpans then renumberAnchors(done, newID: renumber.newID)
-		for r in 0 upto done.lazyRegions.count() 'regions'
-			var region = done.lazyRegions.get(r).clone()
+		renumberCases(f, newID: renumber.newID)
+		if keepsSpans then renumberAnchors(f, newID: renumber.newID)
+		for r in 0 upto f.lazyRegions.count() 'regions'
+			var region = f.lazyRegions.get(r).clone()
 			region.entry = try renumber.newID.get(blockIndex(region.entry)) otherwise panic("newID: index out of range")
 			region.exit = (try renumber.newID.get(blockIndex(region.exit)) otherwise panic("newID: index out of range")) if (try reached.get(blockIndex(region.exit)) otherwise panic("reached: index out of range")) else noBlock
 			region.release = try renumber.newID.get(blockIndex(region.release)) otherwise panic("newID: index out of range")
 			region.releaseExit = (try renumber.newID.get(blockIndex(region.releaseExit)) otherwise panic("newID: index out of range")) if (try reached.get(blockIndex(region.releaseExit)) otherwise panic("reached: index out of range")) else noBlock
-			done.lazyRegions.set(r, value: region)
+			f.lazyRegions.set(r, value: region)
 		end 'regions'
-		return done
-	end 'finish'
+	end 'layBlocks'
 end 'Builder'
 
 // renumberAnchors gives the anchors of f's debug entries the numbers newID gives their blocks, and noAnchor in a block no

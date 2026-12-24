@@ -40,13 +40,14 @@ function declOffset(p ast.Project, module Count, ord ast.DeclOrdinal) returns di
 end 'declOffset'
 
 // TierFunction is a function of the runtime's tier that a compile made the code of: the slot of its module's code and its
-// place there.
+// place there, and whether it is a test of the runtime's rather than the runtime's own.
 type TierFunction
 	var slot as Count
 	var at as Count
+	var tests as bool
 
-	static function make(slot Count, at Count) returns TierFunction
-		return TierFunction{slot: slot, at: at}
+	static function make(slot Count, at Count, tests bool) returns TierFunction
+		return TierFunction{slot: slot, at: at, tests: tests}
 	end 'make'
 end 'TierFunction'
 
@@ -68,7 +69,7 @@ type TierCode
 			let count = (try lowered.get(slot) otherwise panic("driver: a module with no code list")).count()
 			if count > 0 then code.modules.push(m)
 			for i in 0 upto count 'each'
-				let place = TierFunction.make(slot, at: i)
+				let place = TierFunction.make(slot, at: i, tests: not p.moduleAt(m).tier.isRuntimeSource())
 				code.byDecl.insert(tierCodeAt(lowered, place: place).decl as Count, value: code.functions.count())
 				code.functions.push(place)
 			end 'each'
@@ -171,10 +172,8 @@ function sizeRefusalText(p ast.Project, ms ast.ModuleState) returns String
 	let module = p.moduleAt(ast.modIndex(runtime))
 	var slot as Count
 	if not module.names.find(sizeRefusalName, slot: slot) then panic("driver: the runtime declares no constant '{sizeRefusalName}', which the check of its wipes reads")
-	return match consumes ast.declConst(p, ms: ms, ref: ast.DeclRef.make(runtime, ordinal: module.names.valueAt(slot))) 'declared'
-		some(value) gives value.folded.text.clone()
-		none panic("driver: the runtime's '{sizeRefusalName}' is no constant")
-	end 'declared'
+	let value = try ast.lentDeclConst(p, ms: ms, ref: ast.DeclRef.make(runtime, ordinal: module.names.valueAt(slot))) otherwise panic("driver: the runtime's '{sizeRefusalName}' is no constant")
+	return value.folded.text.clone()
 end 'sizeRefusalText'
 
 // holdWipe holds f, the code of a wipes entry's function, to ending every way back with the wipe and to holding no vector.

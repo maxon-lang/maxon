@@ -121,6 +121,26 @@ let portableSegmentNameBytes = 31 as Count
 
 let largestSegmentSerial = 99999 as SegmentSerial
 
+function expectSameTail(name String, found String, tail String)
+	if found != tail then panic("pidspace test: the tail of {name} is {found}, not {tail}")
+end 'expectSameTail'
+
+function expectTail(name String, tail String)
+	match consumes entryTail(name, prefix: sweptPrefix) 'tail'
+		some(found) then expectSameTail(name, found: found, tail: tail)
+		none then panic("pidspace test: {name} has no tail")
+	end 'tail'
+end 'expectTail'
+
+test 'the tail of an entry of any pid space is read, and none where the name has no tail or is no entry'
+	let other = PidSpace.of("Linux", namespace: "elsewhere")
+	expectTail("{other.entryNameOf(sweptPrefix, pid: Process.id())}-10", tail: "10")
+	expectTail("{PidSpace.own().entryNameOf(sweptPrefix, pid: Process.id())}-left-over", tail: "left-over")
+	for name in [PidSpace.own().entryName(sweptPrefix), "{sweptPrefix}a-0-1", "other", sweptPrefix] 'untailed'
+		if entryTail(name, prefix: sweptPrefix).isSome() then panic("pidspace test: {name} has a tail")
+	end 'untailed'
+end 'the tail of an entry of any pid space is read, and none where the name has no tail or is no entry'
+
 test 'the name of a segment of the largest serial fills the 31 bytes of a portable segment name, and carries the pid space'
 	let longest = segmentName(largestSegmentSerial)
 	if longest.byteLength() != portableSegmentNameBytes then panic("{longest} is {longest.byteLength()} bytes, want {portableSegmentNameBytes}")

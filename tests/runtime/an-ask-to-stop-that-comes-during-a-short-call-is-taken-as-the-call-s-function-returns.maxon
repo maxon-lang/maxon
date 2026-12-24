@@ -99,27 +99,35 @@ function testInside(room Count) returns Count
 	return 0
 end 'testInside'
 
+// What the callers share: whether the last green thread has run, how many callers run, and that green thread.
 let testDoneOffset = 0 as Count
 
-// testShared is whether green threads that do nothing but short calls, as many as the processors, let one more run to its end.
+let testStartedOffset = 8 as Count
+
+let testLastOffset = 16 as Count
+
+let testSharedBytes = 24 as Count
+
+// testShared is whether green threads that do nothing but short calls, one on each processor, let one more run to its end. The one that
+// starts last readies it, so that it has no processor until a stop gives it one.
 function testShared() returns bool
-	let done = keep(wordBytes)
-	let callers = osProcessorCount() as Count
+	let shared = keep(testSharedBytes)
+	let callers = procCount(schedulerOfThread())
 	let list = keep(frameWordsBytes(callers))
+	let last = greenSpawn(__Raw.codeAddress("testLast"))
+	greenSetArgument(last, index: 0, value: shared)
+	__Raw.storeWord(shared, offset: testLastOffset, value: last)
 	for i in 0 upto callers 'callers'
 		let caller = greenSpawn(__Raw.codeAddress("testCaller"))
-		greenSetArgument(caller, index: 0, value: done)
+		greenSetArgument(caller, index: 0, value: shared)
 		__Raw.storeWord(list, offset: frameWordsBytes(i), value: caller)
 		greenReady(caller)
 	end 'callers'
-	let last = greenSpawn(__Raw.codeAddress("testLast"))
-	greenSetArgument(last, index: 0, value: done)
-	greenReady(last)
 	_ = greenAwait(last)
 	for i in 0 upto callers 'await'
 		_ = greenAwait(__Raw.loadWord(list, offset: frameWordsBytes(i)))
 	end 'await'
-	return __Raw.loadAcquire(done, offset: testDoneOffset) == 1
+	return __Raw.loadAcquire(shared, offset: testDoneOffset) == 1
 end 'testShared'
 
 function testLast(g Count) returns Count
@@ -128,12 +136,21 @@ function testLast(g Count) returns Count
 end 'testLast'
 
 function testCaller(g Count) returns Count
-	let done = greenArgument(g, index: 0)
-	while __Raw.loadAcquire(done, offset: testDoneOffset) == 0 'calls'
-		testCall(__Raw.codeAddress("testShort"), word: done, system: true)
-	end 'calls'
+	let shared = greenArgument(g, index: 0)
+	let started = __Raw.wrappingAdd(__Raw.atomicAdd(shared, offset: testStartedOffset, value: 1), right: 1)
+	if started == procCount(schedulerOfThread()) then greenReady(__Raw.loadWord(shared, offset: testLastOffset))
+	_ = __Raw.callCode1(__Raw.codeAddress("testCalls"), arg1: shared)
 	return 0
 end 'testCaller'
+
+// testCalls makes calls until the last green thread has run. Its loop is the program's code, and all but a few instructions of a round
+// are of the call.
+function testCalls(shared Count) returns Count
+	while __Raw.loadAcquire(shared, offset: testDoneOffset) == 0 'calls'
+		testCall(__Raw.codeAddress("testShort"), word: shared, system: true)
+	end 'calls'
+	return 0
+end 'testCalls'
 
 function testShort(word Count) returns Count
 	return word

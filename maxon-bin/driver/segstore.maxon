@@ -153,19 +153,20 @@ function readMergedIndex(dir String, text String, mutates records StoreRecords)
 	end 'segments'
 end 'readMergedIndex'
 
-// readIndexFile appends the records of the index at path, merged or a writer's own, to records.
-function readIndexFile(dir String, path String, mutates records StoreRecords)
+// readIndexFile appends the records of the index at path, merged or a writer's own, to records, and is whether it read it.
+function readIndexFile(dir String, path String, mutates records StoreRecords, refusal CacheRefusal = neverRefused) returns bool
 	var text = ""
-	match consumes readCacheFile(path, extent: CacheRead.whole) 'read'
+	match consumes readCacheFile(path, extent: CacheRead.whole, refusal: refusal) 'read'
 		some(t) then text = t
-		none then return
+		none then return false
 	end 'read'
 	if isMergedIndex(path) 'merged'
 		readMergedIndex(dir, text: text, records: records)
-		return
+		return true
 	end 'merged'
 	var r = table.ByteReader.of(text)
 	readIndexRecords(r, count: Option.none, segment: segmentOfIndex(path), records: records)
+	return true
 end 'readIndexFile'
 
 // indexPaths are the indexes of the store at dir, in the order the directory lists them.
@@ -195,37 +196,109 @@ function pushRecordPlace(mutates byName RecordPlaces, consumes name String, plac
 	byName.insert(name, value: places)
 end 'pushRecordPlace'
 
+// StoredLook is what a look at a file of the store finds: the file, nothing (a directory is none), or a refusal that lasted,
+// which says nothing of whether the file is there.
+union StoredLook
+	found(file StoredFile)
+	gone
+	refused
+end 'StoredLook'
+
 // StoredFile is a file of the store as one read of its information gives it: when it was last written and how many bytes it
-// holds. A directory is none.
+// holds.
 type StoredFile
 	var written as Timestamp
 	var bytes as Count
 
-	static function of(path String) returns Option with StoredFile
-		let at = try FilePath.from(path) otherwise return Option.none
-		let info = try File.info(at) otherwise return Option.none
-		if info.isDirectory then return Option.none
-		return Option.some(StoredFile{written: info.modifiedTime.clone(), bytes: info.size as Count})
-	end 'of'
+	// look asks again what the system refuses for a moment, busy or denied, as readCacheFile does: a segment taken for gone is
+	// ordered as the oldest.
+	static function look(path String, refusal CacheRefusal = neverRefused) returns StoredLook
+		let at = try FilePath.from(path) otherwise return StoredLook.gone
+		var wait = BusyWait.momentary()
+		while true 'attempts'
+			let info = try fileInfoOf(at, refusal: refusal) otherwise (e) 'refused'
+				if e == FileAccessError.notFound then return StoredLook.gone
+				if (e == FileAccessError.busy or e == FileAccessError.accessDenied) and wait.paused() then continue 'attempts'
+				return StoredLook.refused
+			end 'refused'
+			if info.isDirectory then return StoredLook.gone
+			return StoredLook.found(StoredFile{written: info.modifiedTime.clone(), bytes: info.size as Count})
+		end 'attempts'
+		panic("driver: a look at a file of the cache left its attempts")
+	end 'look'
 end 'StoredFile'
 
+function fileInfoOf(at FilePath, refusal CacheRefusal) returns FileInfo throws FileAccessError
+	try tryAt(at, refusal: refusal)
+	return try File.info(at)
+end 'fileInfoOf'
+
+// isGone is whether the file at path is known not to be there.
+function isGone(path String) returns bool
+	return match consumes StoredFile.look(path) 'look'
+		gone gives true
+		found or
+		refused gives false
+	end 'look'
+end 'isGone'
+
+// SegmentTime is when a segment was last written, as far as it is known: a refused one may be the newest.
+union SegmentTime
+	gone
+	at(time Timestamp)
+	refused
+
+	function rank() returns Count
+		return match self 'time'
+			gone gives 0
+			at gives 1
+			refused gives 2
+		end 'time'
+	end 'rank'
+end 'SegmentTime'
+
+function timeOrder(a SegmentTime, b SegmentTime) returns Ordering
+	let order = table.countOrder(a.rank(), b: b.rank())
+	if order != Ordering.equalTo then return order
+	return match a 'first'
+		at(first) gives timeAgainst(first, b: b)
+		gone or
+		refused gives order
+	end 'first'
+end 'timeOrder'
+
+// timeAgainst orders the time a against b, a time of the same rank.
+function timeAgainst(a Timestamp, b SegmentTime) returns Ordering
+	return match b 'second'
+		at(second) gives a.compare(second)
+		gone or
+		refused gives panic("driver: a segment's time is ordered against none")
+	end 'second'
+end 'timeAgainst'
+
 // SegmentWritten is a segment that a store's records lie in, when it was last written and how many bytes it holds: one that is
-// gone has no time and no bytes.
+// gone, or whose information is refused, has no bytes.
 type SegmentWritten
 	var segment as String
-	var written as Option with Timestamp
+	var time as SegmentTime
 	var bytes as Count
 
-	static function of(consumes segment String) returns SegmentWritten
-		return match consumes StoredFile.of(segment) 'file'
-			some(file) gives SegmentWritten{segment: segment, written: Option.some(file.written.clone()), bytes: file.bytes}
-			none gives SegmentWritten.gone(segment)
-		end 'file'
+	static function of(consumes segment String, refusal CacheRefusal = neverRefused) returns SegmentWritten
+		return match consumes StoredFile.look(segment, refusal: refusal) 'look'
+			found(file) gives SegmentWritten{segment: segment, time: SegmentTime.at(file.written.clone()), bytes: file.bytes}
+			gone gives SegmentWritten.gone(segment)
+			refused gives SegmentWritten{segment: segment, time: SegmentTime.refused, bytes: 0}
+		end 'look'
 	end 'of'
 
 	static function gone(consumes segment String) returns SegmentWritten
-		return SegmentWritten{segment: segment, written: Option.none, bytes: 0}
+		return SegmentWritten{segment: segment, time: SegmentTime.gone, bytes: 0}
 	end 'gone'
+
+	// ranks is whether the segment's time is of the state that state is.
+	function ranks(state SegmentTime) returns bool
+		return self.time.rank() == state.rank()
+	end 'ranks'
 end 'SegmentWritten'
 
 typealias SegmentsWritten = Array with SegmentWritten
@@ -233,26 +306,110 @@ typealias SegmentsWritten = Array with SegmentWritten
 // SegmentPlaces maps a segment's path to its place among a load's SegmentsWritten.
 typealias SegmentPlaces = table.StringMap with Count
 
-// writtenOrder orders segment a of segments before segment b where it was written earlier, one that is gone before every other.
-// Two written at one moment go by their paths, so that every load orders them alike.
-function writtenOrder(segments SegmentsWritten, a Count, b Count) returns Ordering
-	let first = try segments.get(a) otherwise panic("driver: a segment of the store outside its load")
-	let second = try segments.get(b) otherwise panic("driver: a segment of the store outside its load")
-	if first.written.isSome() and second.written.isSome() 'both'
-		let order = first.written.clone().unwrap().compare(second.written.clone().unwrap())
-		if order != Ordering.equalTo then return order
-	end 'both' else if first.written.isSome() 'onlyA'
-		return Ordering.greaterThan
-	end 'onlyA' else if second.written.isSome() 'onlyB'
-		return Ordering.lessThan
-	end 'onlyB'
-	return first.segment.compare(second.segment)
+// WriterFile is a segment or index of a writer: the writer, as the path of its files up to their sequence number, and that
+// number.
+type WriterFile
+	var writer as String
+	var seq as Count
+
+	static function make(consumes writer String, seq Count) returns WriterFile
+		return WriterFile{writer: writer, seq: seq}
+	end 'make'
+end 'WriterFile'
+
+// writerFileOf is the writer and number of the file at path, which ends with extension, or none for a name that no writer of
+// this pid space or another makes.
+function writerFileOf(path String, extension String) returns Option with WriterFile
+	// The seed's library has no door that reads a name's tail.
+	#if bootstrap(true)
+		_ = path.endsWith(extension)
+		return Option.none
+	#else
+		let name = FilePath.init(path).filename()
+		let stem = try name.cutSuffix(extension) otherwise return Option.none
+		var tail = ""
+		match consumes entryTail(stem, prefix: storePrefix) 'tail'
+			some(found) then tail = found
+			none then return Option.none
+		end 'tail'
+		var seq = 0 as Count
+		match consumes parseCount(tail) 'count'
+			some(n) then seq = n
+			none then return Option.none
+		end 'count'
+		let ending = "{seqSeparator}{tail}{extension}"
+		let writer = try path.byteLength() - ending.byteLength() otherwise panic("driver: {path} is no file of a writer of the cache")
+		return Option.some(WriterFile.make(path.sliceBytes(0, endPos: writer).clone(), seq: seq))
+	#endif
+end 'writerFileOf'
+
+// WrittenKey is what a segment is ordered by: its time, then its writer and number there. A segment with no writer's name is
+// its own writer's.
+type WrittenKey
+	var time as SegmentTime
+	var writer as String
+	var seq as Count
+
+	static function of(segment SegmentWritten) returns WrittenKey
+		return match consumes writerFileOf(segment.segment, extension: segmentExtension) 'file'
+			some(file) gives WrittenKey{time: segment.time.clone(), writer: file.writer.clone(), seq: file.seq}
+			none gives WrittenKey{time: segment.time.clone(), writer: segment.segment.clone(), seq: 0}
+		end 'file'
+	end 'of'
+end 'WrittenKey'
+
+typealias WrittenKeys = Array with WrittenKey
+
+function writerOrder(keys WrittenKeys, a Count, b Count) returns Ordering
+	let first = table.itemAt(keys, at: a)
+	let second = table.itemAt(keys, at: b)
+	let order = first.writer.compare(second.writer)
+	if order != Ordering.equalTo then return order
+	return table.countOrder(first.seq, b: second.seq)
+end 'writerOrder'
+
+// writtenKeys are the keys of segments. A writer writes its segments one after another, so none of them is older than one
+// numbered below it, whatever their files' times say: each takes the latest time among itself and those.
+function writtenKeys(segments SegmentsWritten) returns WrittenKeys
+	var keys = WrittenKeys.create(0)
+	for segment in segments 'segments'
+		keys.push(WrittenKey.of(segment))
+	end 'segments'
+	var order = table.placesUpTo(keys.count())
+	let unsettled = keys.clone()
+	order.sortBy(function(a Count, b Count) gives writerOrder(unsettled, a: a, b: b))
+	var writer = ""
+	var latest = SegmentTime.gone
+	for place in order 'sequences'
+		var key = table.itemAt(keys, at: place).clone()
+		if key.writer != writer 'other'
+			writer = key.writer.clone()
+			latest = SegmentTime.gone
+		end 'other'
+		if key.time.rank() == SegmentTime.gone.rank() then continue 'sequences'
+		if timeOrder(latest, b: key.time) == Ordering.greaterThan 'behind'
+			key.time = latest.clone()
+			table.setItemAt(keys, at: place, value: key)
+			continue 'sequences'
+		end 'behind'
+		latest = key.time.clone()
+	end 'sequences'
+	return keys
+end 'writtenKeys'
+
+// writtenOrder orders key a of keys before key b where its segment is the older, one that is gone before every other. Two of
+// one time go by their writers and numbers, so that every load orders them alike.
+function writtenOrder(keys WrittenKeys, a Count, b Count) returns Ordering
+	let order = timeOrder(table.itemAt(keys, at: a).time, b: table.itemAt(keys, at: b).time)
+	if order != Ordering.equalTo then return order
+	return writerOrder(keys, a: a, b: b)
 end 'writtenOrder'
 
 // writtenSequence is the places of segments in the order they were written (writtenOrder), the oldest first.
 function writtenSequence(segments SegmentsWritten) returns table.Places
+	let keys = writtenKeys(segments)
 	var order = table.placesUpTo(segments.count())
-	order.sortBy(function(a Count, b Count) gives writtenOrder(segments, a: a, b: b))
+	order.sortBy(function(a Count, b Count) gives writtenOrder(keys, a: a, b: b))
 	return order
 end 'writtenSequence'
 
@@ -306,7 +463,7 @@ function segmentAges(records StoreRecords) returns table.Places
 	return ages
 end 'segmentAges'
 
-// newestFirst orders the records at places a and b of records newest first: of two segments the one written later holds the
+// newestFirst orders the records at places a and b of records newest first: of two segments the newer (writtenOrder) holds the
 // later record, and within one segment the later offset does. A compile done again, and a copy forward, put a key's record
 // again, so a lookup that takes the first that reads takes the newest, never a record a compile found broken.
 function newestFirst(records StoreRecords, ages table.Places, a Count, b Count) returns Ordering
@@ -335,7 +492,7 @@ type StoreIndex
 	static function load(dir String) returns StoreIndex
 		var records = StoreRecords.create(0)
 		for path in indexPaths(dir) 'indexes'
-			readIndexFile(dir, path: path, records: records)
+			_ = readIndexFile(dir, path: path, records: records)
 		end 'indexes'
 		var places = RecordPlaces.new()
 		for place in newestOrder(records) 'places'
@@ -498,6 +655,41 @@ end 'storeHoldAsked'
 // each, so that what a process does meanwhile, as the removal of a run's scratch that holds its cache, comes first.
 let storeDelayVariable = "MAXON_STORE_DELAY"
 
+// storeRefuseVariable has the system refuse every append of the store, a testing aid for the warning of a cache that cannot be
+// written, as on a full disk: set to any count.
+let storeRefuseVariable = "MAXON_STORE_REFUSE"
+
+function alwaysRefused(_ String) returns Option with FileAccessError
+	return Option.some(FileAccessError.failed)
+end 'alwaysRefused'
+
+// refusalReason is what the system says of a write that failed as failure.
+function refusalReason(failure FileFailure) returns String
+	return match failure 'failure'
+		notFound gives "there is no such file or directory"
+		accessDenied gives "access is denied"
+		alreadyExists gives "it is there already"
+		busy gives "another program holds it"
+		failed gives "the system refused the write"
+	end 'failure'
+end 'refusalReason'
+
+// reportRefused tells store, where the process has one, that the cache's file at file could not be written (SegmentStore.refused).
+function reportRefused(store Option with SegmentStore.handle, file String, reason String)
+	match store 'store'
+		some(writer) then try writer.refused(file.clone(), reason: reason.clone()) otherwise panic("driver: the writer of the build cache ended before its process")
+		none then return
+	end 'store'
+end 'reportRefused'
+
+// appendRefusal appends record with writer and is why it wrote none, where it did not.
+function appendRefusal(mutates writer SegmentWriter, kind SealedKind, key table.Digest, record ByteArray, refusal CacheRefusal) returns Option with StoreRefusal
+	_ = try writer.append(kind, key: key, record: record, refusal: refusal) otherwise (e) 'unwritten'
+		return Option.some(e)
+	end 'unwritten'
+	return Option.none
+end 'appendRefusal'
+
 // countVariable is the count that the environment variable name holds, none where it is unset; a value that is no count is an
 // internal error naming its unit.
 function countVariable(name String, unit String) returns Option with Count
@@ -530,8 +722,8 @@ type StoreBound
 	end 'standard'
 end 'StoreBound'
 
-// StoreUnit is a segment of the store and the index beside it, which a bound deletes together. The segment is named, and has no
-// time, where it is gone: an index that no segment is beside is a unit of its own. own is whether the process that checks the
+// StoreUnit is a segment of the store and the index beside it, which a bound deletes together. The segment is named, and is
+// gone, where it is not there: an index that no segment is beside is a unit of its own. own is whether the process that checks the
 // bound wrote it.
 type StoreUnit
 	var segment as SegmentWritten
@@ -568,36 +760,44 @@ type StoreScan
 	var merged as Count
 
 	// of is the store of the cache root root: every compiler's directory. A file is read once, for its time and its size together.
-	static function of(root String, owned StringArray) returns StoreScan
+	static function of(root String, owned StringArray, refusal CacheRefusal = neverRefused) returns StoreScan
 		var scan = StoreScan{units: StoreUnits.create(0), merged: 0}
 		for folder in identitiesFolderRow().folders(root) 'folders'
-			scan.read(folder, owned: owned)
+			scan.read(folder, owned: owned, refusal: refusal)
 		end 'folders'
 		return scan
 	end 'of'
 
-	function read(mutates self, dir String, owned StringArray)
+	// read leaves out a segment whose information is refused, and its index: the next check meets them again.
+	function read(mutates self, dir String, owned StringArray, refusal CacheRefusal)
 		let listed = try Directory.list(FilePath.init(dir)) otherwise return
 		var places = SegmentPlaces.new()
+		var refused = StringArray.create(0)
 		for entry in listed 'segments'
 			if not entry.path.endsWith(segmentExtension) then continue 'segments'
-			let segment = SegmentWritten.of(entry.path.clone())
-			if not segment.written.isSome() then continue 'segments'
+			let segment = SegmentWritten.of(entry.path.clone(), refusal: refusal)
+			if segment.ranks(SegmentTime.gone) then continue 'segments'
+			if segment.ranks(SegmentTime.refused) 'unknown'
+				refused.push(entry.path.clone())
+				continue 'segments'
+			end 'unknown'
 			places.insert(entry.path.clone(), value: units.count())
 			units.push(StoreUnit.make(segment, index: Option.none, own: ownsSegment(owned, path: entry.path)))
 		end 'segments'
 		for entry in listed 'indexes'
 			if not entry.path.endsWith(segmentIndexExtension) then continue 'indexes'
 			var bytes as Count
-			match consumes StoredFile.of(entry.path) 'file'
-				some(file) then bytes = file.bytes
-				none then continue 'indexes'
-			end 'file'
+			match consumes StoredFile.look(entry.path, refusal: refusal) 'look'
+				found(file) then bytes = file.bytes
+				gone or
+				refused then continue 'indexes'
+			end 'look'
 			if isMergedIndex(entry.path) 'merged'
 				merged = try merged + bytes otherwise panic("driver: the indexes of the cache's store past memory")
 				continue 'indexes'
 			end 'merged'
 			let segment = segmentOfIndex(entry.path)
+			if refused.contains(segment) then continue 'indexes'
 			var slot as Count
 			if places.find(segment, slot: slot) 'beside'
 				(try units.get(places.valueAt(slot)) otherwise panic("driver: a segment of the cache's store outside its scan")).index = Option.some(bytes)
@@ -631,7 +831,7 @@ end 'removedFile'
 // index with it, and an index it refuses stays alone: the next check meets the unit again.
 function freedBy(unit StoreUnit, remove StoreRemoval, mutates done Deletion) returns Count
 	var freed = 0 as Count
-	if unit.segment.written.isSome() and not removedFile(unit.segment.segment, bytes: unit.segment.bytes, remove: remove, done: done, freed: freed) then return freed
+	if not unit.segment.ranks(SegmentTime.gone) and not removedFile(unit.segment.segment, bytes: unit.segment.bytes, remove: remove, done: done, freed: freed) then return freed
 	match unit.index 'index'
 		some(held) then _ = removedFile(indexOfSegment(unit.segment.segment), bytes: held, remove: remove, done: done, freed: freed)
 		none then break
@@ -643,8 +843,8 @@ end 'freedBy'
 // whole segments go, with their indexes, the one written longest ago first (writtenOrder), until they hold no more than the target.
 // A segment whose name begins with a prefix of owned is the process's own and never goes; a merged index is left to the age trim
 // and to the next fold. It is what it deleted and what the system refused.
-function boundedStore(root String, bound StoreBound, owned StringArray, remove StoreRemoval) returns Deletion
-	let scan = StoreScan.of(root, owned: owned)
+function boundedStore(root String, bound StoreBound, owned StringArray, remove StoreRemoval, refusal CacheRefusal = neverRefused) returns Deletion
+	let scan = StoreScan.of(root, owned: owned, refusal: refusal)
 	var bytes = scan.bytes()
 	var done = Deletion.empty()
 	if bytes <= bound.limit then return done
@@ -668,10 +868,36 @@ export service SegmentStore implements scratch.Settler has stopPolicy Drain
 	var writers as SegmentWriters
 	var wrote as bool
 	var delayMs as Option with Count
+	// refuses is storeRefuseVariable's ask.
+	var refuses as bool
+	// warns is whether the command says what its cache was refused (warnOfRefusals), and warned whether it has.
+	var warns as bool
+	var warned as bool
 
 	export static function create(delayMs Option with Count = countVariable(storeDelayVariable, unit: "milliseconds")) returns Self
-		return Self{writers: SegmentWriters.create(0), wrote: false, delayMs: delayMs.clone()}
+		let refuses = countVariable(storeRefuseVariable, unit: "refusals").isSome()
+		return Self{writers: SegmentWriters.create(0), wrote: false, delayMs: delayMs.clone(), refuses: refuses, warns: false, warned: false}
 	end 'create'
+
+	// warnOfRefusals is sent before the command's first compile, by a command that warns of a cache it cannot make.
+	export function warnOfRefusals(mutates self)
+		self.warns = true
+	end 'warnOfRefusals'
+
+	function unwrittenFor(mutates self, why StoreRefusal)
+		match why 'why'
+			removed then return
+			refused(file, reason) then self.refused(file.clone(), reason: reason.clone())
+		end 'why'
+	end 'unwrittenFor'
+
+	// refused says, once in the process, that the cache's file at file could not be written for reason: every build of a cache
+	// that keeps nothing is slow with nothing else to say why. It never fails the command.
+	export function refused(mutates self, consumes file String, consumes reason String)
+		if not self.warns or self.warned then return
+		self.warned = true
+		printError("warning: the build cache is not written: cannot write {file}: {reason}\n")
+	end 'refused'
 
 	// checkBound holds the store of the cache root root to the bound of limit and target bytes (boundedStore), once a writer has
 	// written since the last check, and is a message so that it runs after every append sent before it and before the settle that
@@ -697,8 +923,18 @@ export service SegmentStore implements scratch.Settler has stopPolicy Drain
 		self.wrote = true
 		let at = writerAt(self.writers, dir: dir)
 		var writer = (try self.writers.get(at) otherwise panic("driver: the store's writer {at} is gone")).clone()
+		// Each refusal is named where it is passed: a message calls no function value that the check of its waits cannot see.
+		var unwritten = Option.none as Option with StoreRefusal
+		if self.refuses 'asked'
+			unwritten = appendRefusal(writer, kind: sealed, key: key, record: record, refusal: alwaysRefused)
+		end 'asked' else 'plain'
+			unwritten = appendRefusal(writer, kind: sealed, key: key, record: record, refusal: neverRefused)
+		end 'plain'
 		// A record the file system refused is a miss for a later compile, which puts it again.
-		try writer.append(sealed, key: key, record: record) otherwise ignore
+		match consumes unwritten 'appended'
+			some(why) then self.unwrittenFor(why)
+			none then break
+		end 'appended'
 		try self.writers.set(at, value: writer) otherwise panic("driver: the store's writer {at} is gone")
 	end 'append'
 
@@ -761,6 +997,17 @@ function sealedRecord(kind SealedKind, key table.Digest, unchecked project.Count
 	return w.bytes
 end 'sealedRecord'
 
+// accessErrorOf is the FileAccessError of a write that failed as failure.
+function accessErrorOf(failure FileFailure) returns FileAccessError
+	return match failure 'failure'
+		notFound gives FileAccessError.notFound
+		accessDenied gives FileAccessError.accessDenied
+		busy gives FileAccessError.busy
+		alreadyExists or
+		failed gives FileAccessError.failed
+	end 'failure'
+end 'accessErrorOf'
+
 // openedToAppend is a writer at the end of the file at, which it makes where there is none. An open that the system refuses as busy
 // is made again after a pause (BusyWait), as readCacheFile reads again; one that it denies is not, since a cache that may not be
 // written denies every record.
@@ -772,7 +1019,7 @@ function openedToAppend(at FilePath, refusal CacheRefusal) returns FileWriter th
 			continue 'attempts'
 		end 'refused'
 		let opened = try FileWriter.openAppend(at.clone()) otherwise (e) 'unopened'
-			if e != FileWriteError.busy or not wait.paused() then throw FileAccessError.failed
+			if e != FileWriteError.busy or not wait.paused() then throw accessErrorOf(e.failure())
 			continue 'attempts'
 		end 'unopened'
 		return opened
@@ -784,21 +1031,33 @@ end 'openedToAppend'
 function appendTo(path String, bytes ByteArray, refusal CacheRefusal = neverRefused) throws FileAccessError
 	let at = try FilePath.from(path) otherwise throw FileAccessError.failed
 	var w = try openedToAppend(at, refusal: refusal)
-	try w.write(bytes) otherwise 'unwritten'
+	try w.write(bytes) otherwise (e) 'unwritten'
 		try w.close() otherwise ignore
-		throw FileAccessError.failed
+		throw accessErrorOf(e.failure())
 	end 'unwritten'
-	try w.close() otherwise throw FileAccessError.failed
+	try w.close() otherwise (e) 'unclosed'
+		throw accessErrorOf(e.failure())
+	end 'unclosed'
 end 'appendTo'
 
-// recordAttempts is how many segments a writer tries a record in: its own, and the next where its own was made again.
+// StoreRefusal is why a writer wrote no record: its directory was removed with the one it lay in, by the owner of both, or the
+// system refused to write file.
+union StoreRefusal implements Error
+	removed
+	refused(file String, reason String)
+end 'StoreRefusal'
+
+// recordAttempts is how many segments a writer tries a record in: its own, and the next where its own was made again or
+// refused, so that only a refusal that lasts is one.
 let recordAttempts = 2 as Count
 
 // fileEndsAt is whether the file at path is size bytes long.
 function fileEndsAt(path String, size Count) returns bool
-	let at = try FilePath.from(path) otherwise return false
-	let info = try File.info(at) otherwise return false
-	return info.size as Count == size
+	return match consumes StoredFile.look(path) 'look'
+		found(file) gives file.bytes == size
+		gone or
+		refused gives false
+	end 'look'
 end 'fileEndsAt'
 
 // endedIndexes are the indexes of the store at dir whose writer has ended, as the pidspace door judges it.
@@ -844,14 +1103,37 @@ type SegmentWriter
 	end 'segmentPath'
 
 	// put appends the record of kind under key and is where it lies.
-	function put(mutates self, kind SealedKind, key table.Digest, unchecked project.CountList, contents ByteArray) returns StoreLocator throws FileAccessError
+	function put(mutates self, kind SealedKind, key table.Digest, unchecked project.CountList, contents ByteArray) returns StoreLocator throws StoreRefusal
 		return try self.append(kind, key: key, record: sealedRecord(kind, key: key, unchecked: unchecked, contents: contents))
 	end 'put'
 
-	// append writes record to the segment, then its index record, which a crash between the two leaves unindexed: a miss. A
-	// failed write starts the next segment, so that no offset is counted from a segment of unknown length.
-	function append(mutates self, kind SealedKind, key table.Digest, record ByteArray) returns StoreLocator throws FileAccessError
+	// startPast numbers the writer's segments past those a writer of the same name left: a process takes the id of an ended one,
+	// and the number of a segment orders it (writtenKeys).
+	function startPast(mutates self)
+		let listed = try Directory.list(FilePath.init(dir)) otherwise return
+		let writer = FilePath.joinedSpelling(dir, name: stem)
+		for entry in listed 'files'
+			for ending in [segmentExtension, segmentIndexExtension] 'kinds'
+				match consumes writerFileOf(entry.path, extension: ending) 'file'
+					some(file) then self.passes(file, writer: writer)
+					none then continue 'kinds'
+				end 'file'
+			end 'kinds'
+		end 'files'
+	end 'startPast'
+
+	// passes numbers the writer's next segment past file, where file is one of writer's, the path of its files up to their
+	// number.
+	function passes(mutates self, file WriterFile, writer String)
+		if FilePath.init(file.writer).filename() != FilePath.init(writer).filename() or file.seq < seq then return
+		seq = try file.seq + 1 otherwise panic("driver: a writer of the cache past the numbers of its segments")
+	end 'passes'
+
+	// append writes record to the segment and then its index record, in a second segment where the first is refused.
+	function append(mutates self, kind SealedKind, key table.Digest, record ByteArray, refusal CacheRefusal = neverRefused) returns StoreLocator throws StoreRefusal
 		if not started 'start'
+			self.startPast()
+			// Where the seed builds, no name is read (writerFileOf).
 			while fileTime(self.segmentPath()).isSome() or fileTime(self.fileOf(segmentIndexExtension)).isSome() 'taken'
 				self.nextSegment()
 			end 'taken'
@@ -860,19 +1142,31 @@ type SegmentWriter
 		end 'start'
 		let finish = try length + record.count() otherwise panic("driver: a segment past memory")
 		if length > 0 and finish > segmentRollBytes then self.nextSegment()
-		try self.appendRecord(record) otherwise 'unwritten'
+		return try self.indexedRecord(kind, key: key, record: record, refusal: refusal) otherwise (e) 'refused'
+			match e 'why'
+				removed then throw e
+				refused then break
+			end 'why'
+			return try self.indexedRecord(kind, key: key, record: record, refusal: refusal)
+		end 'refused'
+	end 'append'
+
+	// indexedRecord writes record to the segment, then its index record, which a crash between the two leaves unindexed: a miss.
+	// A failed write starts the next segment, so that no offset is counted from a segment of unknown length.
+	function indexedRecord(mutates self, kind SealedKind, key table.Digest, record ByteArray, refusal CacheRefusal) returns StoreLocator throws StoreRefusal
+		try self.appendRecord(record, refusal: refusal) otherwise (e) 'unwritten'
 			// No lock lives in the cache: a trim deletes the directory once no entry fills it. The writer makes it again, once, as
 			// the compile that took it did, and never the directory it lies in: a cache removed with that, as a run's scratch is
 			// (Scratch.buildCache), was removed by its owner, and is written no more.
-			if project.isDirectoryPath(dir) then throw FileAccessError.failed
-			let path = try FilePath.from(dir) otherwise throw FileAccessError.failed
+			if project.isDirectoryPath(dir) then throw e
+			let path = try FilePath.from(dir) otherwise throw e
 			match consumes ast.makeOne(path) 'made'
 				made then break
-				parentless or
-				parentDenied then throw FileAccessError.failed
-				refused(_) then throw FileAccessError.failed
+				parentless then throw StoreRefusal.removed
+				parentDenied then throw StoreRefusal.refused(dir.clone(), reason: refusalReason(FileFailure.accessDenied))
+				refused(_) then throw StoreRefusal.refused(dir.clone(), reason: "the system did not create it")
 			end 'made'
-			try self.appendRecord(record)
+			try self.appendRecord(record, refusal: refusal)
 		end 'unwritten'
 		let offset = length
 		let segment = self.segmentPath()
@@ -882,27 +1176,28 @@ type SegmentWriter
 			held = try held + 1 otherwise panic("driver: a writer of the cache past the numbers of its records")
 			return StoreLocator.make(segment, offset: offset, length: record.count())
 		end 'held'
-		try self.appendOrNext(segmentIndexExtension, bytes: indexRecord(kind, key: key, offset: offset, length: record.count()))
+		try self.appendOrNext(segmentIndexExtension, bytes: indexRecord(kind, key: key, offset: offset, length: record.count()), refusal: refusal)
 		indexed = try indexed + 1 otherwise panic("driver: a writer of the cache past the numbers of its records")
 		return StoreLocator.make(segment, offset: offset, length: record.count())
-	end 'append'
+	end 'indexedRecord'
 
 	// appendRecord appends record to the segment, where it must end the file: a segment that a clear, or a trim of stale files,
 	// deleted under a running writer is made again from nothing by the append, and the record lands at another offset than the
 	// writer counted. The record then goes to the next segment, once, which the writer starts.
-	function appendRecord(mutates self, record ByteArray) throws FileAccessError
+	function appendRecord(mutates self, record ByteArray, refusal CacheRefusal) throws StoreRefusal
 		for _ in 0 upto recordAttempts 'attempts'
-			try self.appendOrNext(segmentExtension, bytes: record)
+			try self.appendOrNext(segmentExtension, bytes: record, refusal: refusal)
 			if fileEndsAt(self.segmentPath(), size: try length + record.count() otherwise panic("driver: a segment past memory")) then return
 			self.nextSegment()
 		end 'attempts'
-		throw FileAccessError.failed
+		throw StoreRefusal.refused(self.segmentPath(), reason: "it does not hold what was written to it")
 	end 'appendRecord'
 
-	function appendOrNext(mutates self, extension String, bytes ByteArray) throws FileAccessError
-		try appendTo(self.fileOf(extension), bytes: bytes) otherwise 'unwritten'
+	function appendOrNext(mutates self, extension String, bytes ByteArray, refusal CacheRefusal) throws StoreRefusal
+		let path = self.fileOf(extension)
+		try appendTo(path, bytes: bytes, refusal: refusal) otherwise (e) 'unwritten'
 			self.nextSegment()
-			throw FileAccessError.failed
+			throw StoreRefusal.refused(path, reason: refusalReason(e.failure()))
 		end 'unwritten'
 	end 'appendOrNext'
 
@@ -950,7 +1245,7 @@ end 'recordOrder'
 function liveRecordPlaces(records StoreRecords, slots SegmentSlots) returns table.Places
 	var exists = table.Places.create(slots.paths.count())
 	for slot in 0 upto slots.paths.count() 'slots'
-		if fileTime(table.itemAt(slots.paths, at: slot)).isSome() then table.setItemAt(exists, at: slot, value: 1)
+		if not isGone(table.itemAt(slots.paths, at: slot)) then table.setItemAt(exists, at: slot, value: 1)
 	end 'slots'
 	var order = table.Places.create(0, zeroed: false)
 	for place in 0 upto records.count() 'places'
@@ -1002,19 +1297,20 @@ function mergedIndexBytes(records StoreRecords) returns ByteArray
 end 'mergedIndexBytes'
 
 // foldEnded folds the indexes of ended writers in dir into one merged index, where there are more than mostEndedIndexes, and
-// deletes them: no segment is touched. The merged index names each record of a segment that is on disk once, so that its size is
+// deletes those it read: no segment is touched. The merged index names each record of a segment that is on disk once, so that its size is
 // that of the live store however many folds, or copies of one fold that raced, it was made from. It is whether it folded.
-function foldEnded(dir String) returns bool
+function foldEnded(dir String, refusal CacheRefusal = neverRefused) returns bool
 	let ended = endedIndexes(dir)
 	if ended.count() <= mostEndedIndexes then return false
 	var records = StoreRecords.create(0)
+	var covered = StringArray.create(0)
 	for path in ended 'read'
-		readIndexFile(dir, path: path, records: records)
+		if readIndexFile(dir, path: path, records: records, refusal: refusal) then covered.push(path.clone())
 	end 'read'
 	let merged = mergedIndexPath(dir)
 	replaceFile(merged, bytes: mergedIndexBytes(records))
 	if not fileTime(merged).isSome() then return false
-	for path in ended 'covered'
+	for path in covered 'covered'
 		_ = project.deleteFile(path)
 	end 'covered'
 	return true

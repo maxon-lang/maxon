@@ -31,18 +31,24 @@ end 'strandRelease'
 // strandAcquire has the member g, which a ready let run again, take the strand: at once when no member holds it, and else
 // once the holder hands it over, which it waits for parked in the queue.
 function strandAcquire(root Count, g Count)
+	if not strandTaken(root, g: g) then waitForStrand(root, g: g)
+end 'strandAcquire'
+
+// strandTaken is whether the member g took the strand, which no member held; else g is in the strand's queue, and its caller is to wait
+// for the strand (waitForStrand).
+function strandTaken(root Count, g Count) returns bool
 	lock(root, offset: greenStrandLockOffset)
 	let holder = __Raw.loadWord(root, offset: greenStrandHolderOffset)
 	if holder == noGreen 'free'
 		__Raw.storeWord(root, offset: greenStrandHolderOffset, value: g)
 		unlock(root, offset: greenStrandLockOffset)
-		return
+		return true
 	end 'free'
 	if holder == g then panic("a member of a strand takes the strand it holds")
 	strandQueue(root, g: g)
 	unlock(root, offset: greenStrandLockOffset)
-	waitForStrand(root, g: g)
-end 'strandAcquire'
+	return false
+end 'strandTaken'
 
 // waitForStrand parks the member g, which is in the strand's queue, until the release that made it the holder readies it.
 // Only that ready tells it so, never the holder word: the release readies g after it has let go of the lock, so a member

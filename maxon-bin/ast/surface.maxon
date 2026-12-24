@@ -65,11 +65,11 @@ export type SurfaceDraft
 		for decl in m.decls 'decls'
 			draft.placeRaws(m.tree, decl: decl)
 			match decl 'decl'
-				funcDecl(f) then draft.addFunction(m.tree, f: f, generic: IsGeneric.no, owner: Option.none)
+				funcDecl(f) then draft.addFunction(m.tree, f: f, generic: false, owner: Option.none)
 				constDecl(cd) then draft.addTopLevelConstant(m.tree, cd: cd)
 				typeDecl(td) then draft.addRecord(m.tree, td: td)
-				enumDecl(ed) then draft.addMembers(m.tree, owner: ed.name, statics: ed.statics, methods: ed.methods, generic: IsGeneric.no)
-				unionDecl(ud) then draft.addMembers(m.tree, owner: ud.name, statics: ud.statics, methods: ud.methods, generic: IsGeneric.yes if ud.typeParams.count() > 0 else IsGeneric.no)
+				enumDecl(ed) then draft.addMembers(m.tree, owner: ed.name, statics: ed.statics, methods: ed.methods, generic: false)
+				unionDecl(ud) then draft.addMembers(m.tree, owner: ud.name, statics: ud.statics, methods: ud.methods, generic: ud.typeParams.count() > 0)
 				extensionDecl(xd) then draft.noteExtension(m.tree, xd: xd, resolves: resolves)
 				interfaceDecl(ifd) then draft.addRequirements(m.tree, ifd: ifd)
 				aliasDecl(_) then continue 'decls'
@@ -85,10 +85,10 @@ export type SurfaceDraft
 		if resolves 'later'
 			self.awaitsExtensions = true
 			for method in xd.methods 'methods'
-				if method.closer != 0 and not showsBody(t, f: method, generic: IsGeneric.perhaps) then self.awaiting.push(bodyExtent(t, f: method))
+				if method.closer != 0 and not showsBody(t, f: method) then self.awaiting.push(bodyExtent(t, f: method))
 			end 'methods'
 		end 'later' else 'unbound'
-			self.addExtension(t, xd: xd, generic: IsGeneric.perhaps)
+			self.addExtension(t, xd: xd, generic: true)
 		end 'unbound'
 	end 'noteExtension'
 
@@ -97,7 +97,7 @@ export type SurfaceDraft
 		if not awaitsExtensions then return
 		for decl in m.decls 'decls'
 			match decl 'decl'
-				extensionDecl(xd) then self.addExtension(m.tree, xd: xd, generic: IsGeneric.perhaps if copiesExtension(p, resolved: resolved, xd: xd) else IsGeneric.no)
+				extensionDecl(xd) then self.addExtension(m.tree, xd: xd, generic: copiesExtension(p, resolved: resolved, xd: xd))
 				funcDecl(_) then continue 'decls'
 				constDecl(_) then continue 'decls'
 				typeDecl(_) then continue 'decls'
@@ -134,10 +134,10 @@ export type SurfaceDraft
 		for field in td.fields 'fields'
 			self.placeStored(t, value: field.defaultRef)
 		end 'fields'
-		self.addMembers(t, owner: td.name, statics: td.statics, methods: td.methods, generic: IsGeneric.yes if td.typeParams.count() > 0 else IsGeneric.no)
+		self.addMembers(t, owner: td.name, statics: td.statics, methods: td.methods, generic: td.typeParams.count() > 0)
 	end 'addRecord'
 
-	function addMembers(mutates self, t Tree, owner String, statics ConstDeclList, methods FuncDeclList, generic IsGeneric)
+	function addMembers(mutates self, t Tree, owner String, statics ConstDeclList, methods FuncDeclList, generic bool)
 		for member in statics 'statics'
 			self.addConstant(t, cd: member, owner: Option.some(owner.clone()))
 		end 'statics'
@@ -147,7 +147,7 @@ export type SurfaceDraft
 	end 'addMembers'
 
 	// addExtension adds an extension, whose every member another module sees through the type it extends.
-	function addExtension(mutates self, t Tree, xd ExtensionDecl, generic IsGeneric)
+	function addExtension(mutates self, t Tree, xd ExtensionDecl, generic bool)
 		for member in xd.statics 'statics'
 			self.placeStored(t, value: member.value)
 		end 'statics'
@@ -163,21 +163,21 @@ export type SurfaceDraft
 	end 'addRequirements'
 
 	// addFunction adds the function f, a member of the type owner or of none, whose methods are generic as generic says.
-	function addFunction(mutates self, t Tree, f FuncDecl, generic IsGeneric, consumes owner Option with String)
+	function addFunction(mutates self, t Tree, f FuncDecl, generic bool, consumes owner Option with String)
 		self.addFunctionText(t, f: f, generic: generic)
 		// A test and a message's policy are read by what they are, not by a name.
 		if f.testName != "" or f.clauseWord != "" or f.closer == 0 or owner.isSome() and not f.isStatic then return
 		if visibilityOf(f.visibility) == Visibility.unexported then self.hideables.push(Hideable.make(f.name, extent: functionExtent(t, f: f), member: shownMember("function", owner: owner, name: f.name)))
 	end 'addFunction'
 
-	function addFunctionText(mutates self, t Tree, f FuncDecl, generic IsGeneric)
-		if showsBody(t, f: f, generic: generic) 'copied'
+	function addFunctionText(mutates self, t Tree, f FuncDecl, generic bool)
+		if showsBody(t, f: f) 'copied'
 			self.placed.push(functionExtent(t, f: f))
 			return
 		end 'copied'
 		if f.closer != 0 'leaves'
 			let body = bodyExtent(t, f: f)
-			if generic != IsGeneric.no or f.typeParams.count() > 0 'generic'
+			if generic or f.typeParams.count() > 0 'generic'
 				self.generics.push(Extent.make(textOffset(logicalLineBegin(t, at: t.startOf(f.id) as Count)), until: body.until))
 				self.bodies.push(body)
 			end 'generic' else 'stays'
@@ -667,21 +667,12 @@ function copiesExtension(p Project, resolved Resolution, xd ExtensionDecl) retur
 	return not moduleDecl(p, ref: ref).declaredTypeParams().isEmpty()
 end 'copiesExtension'
 
-// IsGeneric is whether the methods of a declaration are generic functions: perhaps those of an extension whose target the parse
-// cannot tell, or is a family of numbers.
-enum IsGeneric
-	no
-	perhaps
-	yes
-end 'IsGeneric'
-
-// showsBody is whether the public text holds the body of f, a member of a declaration whose methods are generic as generic says:
-// that of a function with a lazy parameter, which each call copies, and that of the shape of a literal factory, which the check of
-// another module reads by no door that records it (isLiteralFactory) and a generic function never is (hasFactorySignature). A
-// function with a vector in its signature is copied into its calls as well (expandedBy), but only the runtime's module names a
-// vector, and no other module calls it by name.
-function showsBody(t Tree, f FuncDecl, generic IsGeneric) returns bool
-	if generic != IsGeneric.yes and f.typeParams.count() == 0 and returnedLiteral(t, body: f.body, clauses: f.requiresList).isSome() then return true
+// showsBody is whether the public text holds the body of f: that of a function with a lazy parameter, which each call copies, and
+// that of the shape of a literal factory, a generic one too, which the check and the constants of another module read by no door that
+// records it (enterShown). A function with a vector in its signature is copied into its calls as well (expandedBy), but only the
+// runtime's module names a vector, and no other module calls it by name.
+function showsBody(t Tree, f FuncDecl) returns bool
+	if returnedLiteral(t, body: f.body, clauses: f.requiresList).isSome() then return true
 	for param in f.params 'params'
 		if param.lazy != "" then return true
 	end 'params'

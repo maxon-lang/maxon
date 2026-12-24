@@ -53,13 +53,7 @@ end 'a logical line is the one the lexer read'
 // A file's first line starts at the file's start, also after a file with no newline at its end, so that no line runs across
 // two files.
 test 'a line of the text of a module is in one file'
-	var paths = StringList.create(0)
-	paths.push("a.maxon")
-	paths.push("b.maxon")
-	var texts = StringList.create(0)
-	texts.push("x\n// c")
-	texts.push("y\nz\n")
-	let joined = JoinedFiles.of(paths, texts: texts, order: SourceOrder.forward)
+	let joined = joinedPair("x\n// c", second: "y\nz\n")
 	let lines = LineTable.of(joined.text, files: joined.files)
 	table.assertEqStr("{lines.startOf(7)}", expected: "6", label: "lines: a file's first line starts at the file")
 	table.assertEqStr("{lines.isFirstOfFile(7)} {lines.isFirstOfFile(8)} {lines.isFirstOfFile(3)}", expected: "true false false", label: "lines: the first line of a file")
@@ -74,7 +68,33 @@ test 'a line of the text of a module is in one file'
 	table.assertEqStr(spelledLocation(inNext), expected: "b.maxon:1:2", label: "lines: the next file's first line")
 	let past = locateInFile(lines, files: joined.files, file: 1, offset: 10 as diag.U32)
 	table.assertEqStr(spelledLocation(past), expected: "b.maxon:3:1", label: "lines: the end of a file that ends with a newline")
+	table.assertEqStr("{lines.sameLine(2, b: 5)} {lines.sameLine(5, b: 6)} {lines.sameLine(6, b: 2)}", expected: "true false false", label: "lines: one line ends with its file, with no newline")
 end 'a line of the text of a module is in one file'
+
+// A file that ends with a newline has a last line where the next file's first one starts: of the two, the next file's
+// holds the place.
+test 'two lines start where a file ends with a newline'
+	let joined = joinedPair("x\n", second: "yz\nw")
+	let lines = LineTable.of(joined.text, files: joined.files)
+	table.assertEqStr("{lines.indexOf(0)} {lines.indexOf(1)} {lines.indexOf(2)} {lines.indexOf(4)}", expected: "0 0 2 2", label: "lines: the first line, and the next file's at a shared start")
+	table.assertEqStr("{lines.indexOf(5)} {lines.indexOf(6)} {lines.count()}", expected: "3 3 4", label: "lines: the last line, its end included")
+	table.assertEqStr("{lines.fileStartOf(0)} {lines.fileStartOf(1)} {lines.fileStartOf(2)} {lines.fileStartOf(6)}", expected: "0 0 2 2", label: "lines: where the file of a line starts")
+	table.assertEqStr("{lines.isFirstOfFile(0)} {lines.isFirstOfFile(2)} {lines.isFirstOfFile(5)}", expected: "true true false", label: "lines: the first line of each file")
+	table.assertEqStr("{lines.endOf(0)} {lines.afterOf(0)} {lines.endOf(2)} {lines.endOf(5)} {lines.afterOf(5)}", expected: "1 2 4 6 6", label: "lines: the ends of the lines")
+	table.assertEqStr("{lines.sameLine(0, b: 0)} {lines.sameLine(0, b: 1)} {lines.sameLine(1, b: 2)} {lines.sameLine(2, b: 1)}", expected: "true true false false", label: "lines: at each side of the files' boundary")
+	table.assertEqStr("{lines.sameLine(2, b: 4)} {lines.sameLine(4, b: 5)} {lines.sameLine(5, b: 4)} {lines.sameLine(5, b: 6)}", expected: "true false false true", label: "lines: at each side of a newline")
+end 'two lines start where a file ends with a newline'
+
+// joinedPair is the text of a module of two files, a.maxon that holds first and b.maxon that holds second.
+function joinedPair(first String, second String) returns JoinedFiles
+	var paths = StringList.create(0)
+	paths.push("a.maxon")
+	paths.push("b.maxon")
+	var texts = StringList.create(0)
+	texts.push(first.clone())
+	texts.push(second.clone())
+	return JoinedFiles.of(paths, texts: texts, order: SourceOrder.forward)
+end 'joinedPair'
 
 // spelledLocation is a location as file:line:column.
 function spelledLocation(at ErrorLocation) returns String

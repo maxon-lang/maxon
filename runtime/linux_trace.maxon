@@ -15,6 +15,12 @@
 // it. No signal ends that call and the kernel wakes nobody in it as its last tracee is detached, so the detach that lets the last one go
 // ends it with a child of its own (traceTakerStopped).
 //
+// A WAIT FOR A RUN whose child this process traces is on the list too (traceRunListed): the kernel gives the child's end to its parent, the
+// run's reaper, only once the tracer has taken the end of each of its threads, and a trace may be left unread for good, as by a
+// tracer that waits for the run in its place. The taker takes the ends for it, and wakes it to let go of the threads that stand on their
+// way out (traceRunFreed), which the kernel lets the tracer's own thread do alone. Go's os.Process.Wait has no such duty, since Go's runtime
+// traces nothing; Delve's detach (proc_linux.go) waits for the end of a child that it killed by the reports of its own trace.
+//
 // A look finds a report without taking it (WNOWAIT) and the report is taken by its thread's id under the hub's lock, so that whoever holds
 // the lock sees each report either still in the kernel or in its thread's record.
 
@@ -88,8 +94,8 @@
 	// traceShut is no status word's address.
 	let traceShut = 1 as Count
 
-	// A wait: its target, a thread's id or a process's negated; its event entry; whether it is on the hub's list; and whether the taker found
-	// that nothing is traced.
+	// A wait: its target, a thread's id or a process's negated; its event entry, or noEntry for the wait for a run, whose record it names
+	// in its place; whether it is on the hub's list; and whether the taker found that nothing is traced.
 	let traceWaiterTargetOffset = 8 as Count
 
 	let traceWaiterEntryOffset = 16 as Count
@@ -98,7 +104,9 @@
 
 	let traceWaiterUntracedOffset = 32 as Count
 
-	let traceWaiterBytes = 40 as Count
+	let traceWaiterRunOffset = 40 as Count
+
+	let traceWaiterBytes = 48 as Count
 
 	let noTraceWaiter = 0 as Count
 
@@ -344,27 +352,50 @@
 		let process = __Raw.wrappingSub(0, right: target)
 		var followed = traceProcessOf(hub, process: process)
 		if followed == noTraceProcess 'unfollowed'
-			var traced = traceesLeft(linuxIdPid, id: process)
-			var record = __Raw.loadWord(hub, offset: traceThreadsOffset)
-			while record != noTraceThread 'unclaimed'
-				if __Raw.loadWord(record, offset: traceThreadProcessOffset) == 0 and __Raw.loadWord(record, offset: traceThreadHeldOffset) == unset and (__Raw.loadWord(record, offset: traceThreadIdOffset) == process or traceIsThreadOf(process, tid: __Raw.loadWord(record, offset: traceThreadIdOffset))) 'its'
-					__Raw.storeWord(record, offset: traceThreadProcessOffset, value: process)
-					traced = true
-				end 'its'
-				record = __Raw.loadWord(record, offset: traceNextOffset)
-			end 'unclaimed'
-			if not traced then return false
+			let traced = traceesLeft(linuxIdPid, id: process)
+			if not traceClaimed(hub, process: process) and not traced then return false
 			followed = traceProcessNew(hub, process: process)
 		end 'unfollowed'
 		__Raw.storeWord(followed, offset: traceProcessTraceOffset, value: statusAddress)
 		return true
 	end 'traceMayReport'
 
+	// traceClaimed gives a process that no trace follows the records of its threads that no trace has named, and says whether there were any.
+	function traceClaimed(hub Count, process Count) returns bool
+		var claimed = false
+		var record = __Raw.loadWord(hub, offset: traceThreadsOffset)
+		while record != noTraceThread 'unclaimed'
+			let tid = __Raw.loadWord(record, offset: traceThreadIdOffset)
+			if __Raw.loadWord(record, offset: traceThreadProcessOffset) == 0 and __Raw.loadWord(record, offset: traceThreadHeldOffset) == unset and (tid == process or traceIsThreadOf(process, tid: tid)) 'its'
+				__Raw.storeWord(record, offset: traceThreadProcessOffset, value: process)
+				claimed = true
+			end 'its'
+			record = __Raw.loadWord(record, offset: traceNextOffset)
+		end 'unclaimed'
+		return claimed
+	end 'traceClaimed'
+
+	// traceKeeps is whether a thread of a process is traced by this one, whose end is not taken yet, so that the process's parent learns of
+	// no end of it. It asks the kernel nothing of a process that no thread in the hub's records may be of.
+	function traceKeeps(hub Count, process Count) returns bool
+		if traceProcessOf(hub, process: process) == noTraceProcess and traceClaimed(hub, process: process) then _ = traceProcessNew(hub, process: process)
+		var record = __Raw.loadWord(hub, offset: traceThreadsOffset)
+		while record != noTraceThread and (__Raw.loadWord(record, offset: traceThreadProcessOffset) != process or traceUnreadEnd(record)) 'threads'
+			record = __Raw.loadWord(record, offset: traceNextOffset)
+		end 'threads'
+		return record != noTraceThread
+	end 'traceKeeps'
+
 	// traceKicked takes a wait off the hub's list and wakes it: it lists itself again where what woke it is no answer to it.
 	function traceKicked(hub Count, waiter Count, untraced bool)
 		traceWaiterUnlisted(hub, waiter: waiter)
 		if untraced then __Raw.storeWord(waiter, offset: traceWaiterUntracedOffset, value: set)
-		eventKick(__Raw.loadWord(waiter, offset: traceWaiterEntryOffset))
+		let entry = __Raw.loadWord(waiter, offset: traceWaiterEntryOffset)
+		if entry == noEntry 'run'
+			runWaitKicked(__Raw.loadWord(waiter, offset: traceWaiterRunOffset))
+		end 'run' else 'trace'
+			eventKick(entry)
+		end 'trace'
 	end 'traceKicked'
 
 	function traceWaiterUnlisted(hub Count, waiter Count)
@@ -410,7 +441,7 @@
 				unlock(hub, offset: traceLockOffset)
 				eventUserFree(entry)
 				freeUncounted(waiter)
-				if __Raw.loadAcquire(schedulerOf(__Raw.threadContext()), offset: schedQuiesceWaiterOffset) != noGreen then traceUnwaited()
+				traceWaitOver()
 				return tid
 			end 'done'
 			if __Raw.loadWord(waiter, offset: traceWaiterListedOffset) == unset 'list'
@@ -590,6 +621,7 @@
 			traceThreadsForgotten(hub, id: tid, which: TraceForgets.ofThread)
 			unlock(hub, offset: traceLockOffset)
 		end 'refused'
+		if not failed(seized) and not traced then runWaitsTraced(tid)
 		return seized
 	end 'traceSeized'
 
@@ -713,11 +745,107 @@
 		if hub == noTraceHub then return false
 		lock(hub, offset: traceLockOffset)
 		let record = traceThreadOf(hub, tid: tid)
-		var stands = record != noTraceThread and __Raw.loadWord(record, offset: traceThreadStandsOffset) != unset and traceIsEvent(__Raw.loadWord(record, offset: traceThreadStatusOffset), event: linuxPtraceEventExit)
-		if stands and __Raw.loadWord(record, offset: traceThreadUnreadOffset) == traceRead then stands = traceIsShut(hub, process: __Raw.loadWord(record, offset: traceThreadProcessOffset))
+		let stands = record != noTraceThread and traceUnresumed(hub, record: record)
 		unlock(hub, offset: traceLockOffset)
 		return stands
 	end 'traceStandsAtExit'
+
+	function traceUnresumed(hub Count, record Count) returns bool
+		if __Raw.loadWord(record, offset: traceThreadStandsOffset) == unset or not traceIsEvent(__Raw.loadWord(record, offset: traceThreadStatusOffset), event: linuxPtraceEventExit) then return false
+		return __Raw.loadWord(record, offset: traceThreadUnreadOffset) != traceRead or traceIsShut(hub, process: __Raw.loadWord(record, offset: traceThreadProcessOffset))
+	end 'traceUnresumed'
+
+	// traceRunListed puts the wait for a run on the hub's list, where a thread that this process traces keeps the end of the run's child back
+	// (traceKeeps), and has the taker run. The wait calls it before each look at the child, so that a report which comes after the look wakes
+	// it. A wait that the taker found nothing traced for stays off the list until a thread of the child is seized (runWaitsTraced).
+	function traceRunListed(wait Count)
+		let hub = traceHub()
+		if hub == noTraceHub or isReaped(wait) then return
+		let waiter = fieldAt(runOfWait(wait), offset: runTraceWaiterOffset)
+		let process = wordAt(wait, offset: waitPidOffset)
+		lock(hub, offset: traceLockOffset)
+		if __Raw.loadWord(waiter, offset: traceWaiterListedOffset) == unset and __Raw.loadWord(waiter, offset: traceWaiterUntracedOffset) == unset and traceKeeps(hub, process: process) 'list'
+			__Raw.storeWord(waiter, offset: traceWaiterTargetOffset, value: __Raw.wrappingSub(0, right: process))
+			__Raw.storeWord(waiter, offset: traceWaiterRunOffset, value: wait)
+			__Raw.storeWord(waiter, offset: traceWaiterListedOffset, value: set)
+			listPush(hub, head: traceWaitersOffset, item: waiter, link: traceNextOffset)
+		end 'list'
+		let starts = __Raw.loadWord(waiter, offset: traceWaiterListedOffset) != unset and __Raw.loadWord(hub, offset: traceTakerRunsOffset) == unset
+		unlock(hub, offset: traceLockOffset)
+		if starts then traceTakerStarted(hub)
+	end 'traceRunListed'
+
+	// traceRunUnlisted takes the wait for a run off the hub's list, once it is over.
+	function traceRunUnlisted(wait Count)
+		let hub = traceHub()
+		if hub == noTraceHub then return
+		let waiter = fieldAt(runOfWait(wait), offset: runTraceWaiterOffset)
+		lock(hub, offset: traceLockOffset)
+		traceWaiterUnlisted(hub, waiter: waiter)
+		unlock(hub, offset: traceLockOffset)
+		traceWaitOver()
+	end 'traceRunUnlisted'
+
+	// traceRunTraced has the wait for a run look for its place on the hub's list again, now that a thread of its child is traced.
+	function traceRunTraced(wait Count)
+		let hub = traceHub()
+		lock(hub, offset: traceLockOffset)
+		__Raw.storeWord(fieldAt(runOfWait(wait), offset: runTraceWaiterOffset), offset: traceWaiterUntracedOffset, value: unset)
+		unlock(hub, offset: traceLockOffset)
+		runWaitKicked(wait)
+	end 'traceRunTraced'
+
+	// traceWaitOver ends the taker, which a wait that is over leaves in its call, where Scheduler.quiesce waits.
+	function traceWaitOver()
+		if __Raw.loadAcquire(schedulerOf(__Raw.threadContext()), offset: schedQuiesceWaiterOffset) != noGreen then traceUnwaited()
+	end 'traceWaitOver'
+
+	// traceRunKept is whether a thread that this process traces keeps the end of a run's child from its reaper (traceKeeps).
+	function traceRunKept(wait Count) returns bool
+		let hub = traceHub()
+		if hub == noTraceHub then return false
+		lock(hub, offset: traceLockOffset)
+		let kept = traceKeeps(hub, process: wordAt(wait, offset: waitPidOffset))
+		unlock(hub, offset: traceLockOffset)
+		return kept
+	end 'traceRunKept'
+
+	// traceRunFreed takes the ends of the threads of a run's child that this process traces, for the trace's own wait to read later, and once
+	// the child is over but for threads that stand on their way out with nobody having read the stop, lets each go. The kernel
+	// refuses that to every thread but the one that traces it, so a look from another leaves them standing. A stop that a trace has read is
+	// its reader's to resume.
+	function traceRunFreed(wait Count)
+		let pid = wordAt(wait, offset: waitPidOffset)
+		if not traceRunKept(wait) or not endedUncollected(pid) then return
+		let tids = taskIdsOf(pid)
+		if tids == noBox then return
+		for i in 0 upto idsCount(tids) 'threads'
+			let tid = __Raw.loadWord(idsAt(tids, index: i, each: wordBytes), offset: 0)
+			if traceStandsAtExit(tid) then _ = traceLetGo(traceHub(), request: linuxPtraceCont, tid: tid, address: 0, data: 0)
+		end 'threads'
+		freeUncounted(tids)
+	end 'traceRunFreed'
+
+	// traceRunStalls is whether a thread of a run's child stands on its way out that this OS thread is to let go once the child is over
+	// (traceRunFreed). A thread of the child that nothing traces ends without a report, so no event says when that is.
+	function traceRunStalls(wait Count) returns bool
+		let hub = traceHub()
+		if hub == noTraceHub then return false
+		let process = wordAt(wait, offset: waitPidOffset)
+		lock(hub, offset: traceLockOffset)
+		var record = __Raw.loadWord(hub, offset: traceThreadsOffset)
+		while record != noTraceThread and not (__Raw.loadWord(record, offset: traceThreadProcessOffset) == process and traceUnresumed(hub, record: record) and traceIsOurs(__Raw.loadWord(record, offset: traceThreadIdOffset))) 'threads'
+			record = __Raw.loadWord(record, offset: traceNextOffset)
+		end 'threads'
+		unlock(hub, offset: traceLockOffset)
+		return record != noTraceThread
+	end 'traceRunStalls'
+
+	// traceIsOurs is whether the calling OS thread is the tracer of a thread that stands at a stop, which the kernel answers alone.
+	function traceIsOurs(tid Count) returns bool
+		var message = 0 as Count
+		return not failed(__Raw.syscall4(linuxSysPtrace, arg1: linuxPtraceGetEventMessage, arg2: tid, arg3: 0, arg4: __Raw.addressOf(message)))
+	end 'traceIsOurs'
 #endif
 
 // traceUnwaited ends the taker of the reports of traced threads where nobody waits for one: it is in a call for no one, and Scheduler.quiesce

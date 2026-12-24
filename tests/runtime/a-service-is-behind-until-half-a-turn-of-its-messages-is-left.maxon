@@ -1,0 +1,89 @@
+// A service that a turn left behind stays behind until half a turn of messages is left, sent or posted, and no turn that ends with that
+// many or fewer makes it behind. The turn's end is a message's call of the function that it calls, so that no preemption, which ends a turn
+// early, moves it. A service is behind besides while a turn of sent messages is ahead, by the length of its queue alone.
+// with: runtime/calls
+// with: runtime/cancelledloops
+// with: runtime/handservices
+// with: runtime/slowedtasks
+//> sent: behind at messages 0 to 36, 41 to 67
+//> posted: behind at messages 41 to 67
+
+let messages = 100 as Count
+
+// The messages after which a turn ends: with more than half a turn left, and with less.
+let turnEndsAt = 40 as Count
+
+let turnEndsAgainAt = 80 as Count
+
+// The message that makes its service behind with fewer left than any start crosses the line at, as one that was listed on another is once
+// that one lets it go: the next start ends it.
+let leftBehindAt = 90 as Count
+
+function main() returns ExitCode
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: testWatch)
+	asks("sent", posted: false)
+	asks("posted", posted: true)
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: 0)
+	return 0
+end 'main'
+
+function asks(name String, posted bool)
+	let svc = newHandService()
+	let hold = heldBy(svc)
+	let answers = alloc(answerOffset(messages))
+	__Raw.storeWord(answers, offset: 0, value: 0)
+	for _ in 0 upto messages 'queue'
+		if posted 'posts'
+			handPost(svc, code: __Raw.codeAddress("answers"), word: answers)
+		end 'posts' else 'sends'
+			handPlace(svc, code: __Raw.codeAddress("answers"), word: answers)
+		end 'sends'
+	end 'queue'
+	let after = Hold.queued(svc)
+	hold.ends()
+	after.awaits()
+	var text = ""
+	var from = messages
+	var last = messages
+	for i in 0 to messages 'read'
+		let behind = i < messages and __Raw.loadWord(answers, offset: answerOffset(i)) == set
+		if behind and from == messages 'opens'
+			from = i
+		end 'opens' else if not behind and from != messages 'closes'
+			text = "{text}{"" if text == "" else ","} {from} to {last}"
+			from = messages
+		end 'closes'
+		if behind then last = i
+	end 'read'
+	print("{name}: behind at messages{text}\n")
+	after.ends()
+	endsByLast(svc)
+	hold.forget()
+	after.forget()
+	free(answers)
+end 'asks'
+
+// answers is a message that writes down whether its service is behind, and ends a turn where it is the one to.
+function answers(record Count) returns Count
+	if ownerHas(record, bit: requestPosted) 'posted'
+		_ = handTimerStarts(record)
+	end 'posted' else 'sent'
+		handStarts(record)
+	end 'sent'
+	let words = handWord(record)
+	let index = __Raw.loadWord(words, offset: 0)
+	__Raw.storeWord(words, offset: 0, value: __Raw.wrappingAdd(index, right: 1))
+	__Raw.storeWord(words, offset: answerOffset(index), value: set if serviceUnderLoad() else unset)
+	if index == turnEndsAt or index == turnEndsAgainAt then markBehind(greenCurrent(), record: record)
+	// Asked here, since the next start would end it.
+	if index == turnEndsAgainAt and serviceUnderLoad() then panic("a turn that ended with half a turn left made its service behind")
+	if index == leftBehindAt then setGateFlag(__Raw.loadWord(record, offset: recordWordOffset(0)), flag: serviceBehind)
+	handEnds(record)
+	return 0
+end 'answers'
+
+function answerOffset(index Count) returns Count
+	return try (index + 1) * wordBytes otherwise panic("an answer past memory")
+end 'answerOffset'
+
+// unsupported-targets: wasm32-wasi

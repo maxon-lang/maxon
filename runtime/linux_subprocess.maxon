@@ -83,7 +83,10 @@
 
 	let runTreeWalkedOffset = (runChildlessOffset + wordBytes) as Count
 
-	let runRecordBytes = (runTreeWalkedOffset + wordBytes) as Count
+	// The place of the wait for the run on the list of the waits for reports of traced threads (traceRunListed).
+	let runTraceWaiterOffset = (runTreeWalkedOffset + wordBytes) as Count
+
+	let runRecordBytes = (runTraceWaiterOffset + traceWaiterBytes) as Count
 
 	let pipeFdsBytes = 8
 
@@ -677,7 +680,7 @@
 	// wait has returned. This is Go's Process.Wait, which reaps the process whose status it gives.
 	function childExited(wait Count, child Count) returns bool
 		if __Raw.loadAcquire(wait, offset: waitReapedOffset) == reapSettled then return true
-		if not childExitSeen(wait, child: child) then return false
+		if not endedNow(wait) then return false
 		mutexLock(wait, offset: waitLookLockOffset)
 		childReaped(wait)
 		mutexUnlock(wait, offset: waitLookLockOffset)
@@ -720,35 +723,11 @@
 			recordLook(wait, fact: waitReapedOffset, value: set)
 			return true
 		end 'status'
-		if failed(got) and errnoOf(got) == eagain 'pending'
-			releaseTracedEnds(runOfWait(wait), pid: wordAt(wait, offset: waitPidOffset))
-			return false
-		end 'pending'
+		if failed(got) and errnoOf(got) == eagain then return false
 		// The relay ended, or failed, before STATUS: the order of the records decides, never their timing.
 		markLost(wait, child: child)
 		return hostEnded(child)
 	end 'relayExited'
-
-	// releaseTracedEnds takes from the kernel, for the traced child's tracer, the reports of its threads: a traced thread that has ended stays a
-	// zombie until its end is taken, and holds back the end of the child, which its reaper sees only once the child's tracer has taken
-	// that too (wait_task_zombie's EXIT_TRACE). So a look at a traced child's exit sees it though the tracer was not waiting when its
-	// threads ended, and the tracer's next wait reads what the look took. A child that is over but for threads at their stop on the way
-	// out is let end, which only the tracer's thread can do; so a look from another thread (the pump of the child's output as it closes)
-	// sees the exit once the tracer has made one.
-	function releaseTracedEnds(run Count, pid Count)
-		if wordAt(run, offset: runTracedOffset) != __Raw.syscall0(linuxSysGettid) then return
-		let hub = traceHub()
-		if hub == noTraceHub then return
-		traceLooked(hub)
-		if not endedUncollected(pid) then return
-		let tids = taskIdsOf(pid)
-		if tids == noBox then return
-		for i in 0 upto idsCount(tids) 'threads'
-			let tid = __Raw.loadWord(idsAt(tids, index: i, each: wordBytes), offset: 0)
-			if traceStandsAtExit(tid) then _ = traceLetGo(hub, request: linuxPtraceCont, tid: tid, address: 0, data: 0)
-		end 'threads'
-		freeUncounted(tids)
-	end 'releaseTracedEnds'
 
 	// markLost says in the wait that the child's status is lost, and gives the wait for its exit an entry of the child's own pidfd.
 	// A release that evicted the run's entry before the watch was made would not see the watch, so the watch is evicted here then.
@@ -759,9 +738,13 @@
 		if evicted(entryOfWord(wait, offset: waitProcessKeyOffset)) then eventEvict(watch)
 	end 'markLost'
 
-	// endedNow is whether the child of a wait has ended, a look that never blocks and reaps nothing (childExitSeen).
+	// endedNow is whether the child of a wait has ended, a look that never blocks and reaps nothing (childExitSeen). It is the look of a call
+	// that asks for the child's end, so one that sees none lets a child that this process traces go on to it (traceRunFreed), which a later
+	// look then sees. The exit watcher of a streaming child asks for no end, and leaves the reports to the child's tracer.
 	function endedNow(wait Count) returns bool
-		return childExitSeen(wait, child: wordAt(wait, offset: waitChildOffset))
+		if childExitSeen(wait, child: wordAt(wait, offset: waitChildOffset)) then return true
+		traceRunFreed(wait)
+		return false
 	end 'endedNow'
 
 	// endTree ends every process of the run's tree: the reaper's descendants, walked from it, each opened (a pidfd and its start time),
@@ -874,10 +857,10 @@
 		eventKeyed(__Raw.loadAcquire(run, offset: runTreeKeyOffset), evicts: false)
 	end 'childlessNoted'
 
-	// exitOwedToLooks is whether the exit of the child of a wait that has not read its status may wait for a look: a traced child's,
-	// whose traced threads' ends hold it back until its tracer takes them, which a look does (releaseTracedEnds).
+	// exitOwedToLooks is whether the exit of the child of a wait that has not read its status may wait for a look, which takes the ends of
+	// the child's threads that this process traces (traceRunFreed).
 	function exitOwedToLooks(wait Count) returns bool
-		return wordAt(runOfWait(wait), offset: runTracedOffset) != unset and not isReaped(wait)
+		return not isReaped(wait) and traceRunKept(wait)
 	end 'exitOwedToLooks'
 
 	// treeEnded is whether the tree came to its end within treeEndBoundMs (treeAwaited): a Linux end records no survivor of its own

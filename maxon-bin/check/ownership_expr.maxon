@@ -319,21 +319,22 @@ function consume(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState,
 		end 'part'
 		return out
 	end 'fresh'
-	let text = pathText(o, p: p, ms: ms, path: path)
 	let constant = carriesConstant(o.c, p: p, ms: ms, local: path.root)
 	if constant and not path.crossesElement() and constantMustCopy(o, p: p, ms: ms, path: path, dest: dest, site: site, s: out) 'copied'
 		o.c.typing.copiedConstants.insert(e as Count, value: true)
 		return out
 	end 'copied'
 	if o.lazyArgs > 0 'lazy'
+		let text = pathText(o, p: p, ms: ms, path: path)
 		fail(o, p: p, site: site, code: diag.errLazyArgumentChanges, msg: lazyArgumentChange("moves '{text}' into {dest.text()}"))
 		return refusedMove(o, e: e, s: out)
 	end 'lazy'
 	if not parallelAllows(o, place: path) 'parallel'
-		fail(o, p: p, site: site, code: diag.errParallelWrite, msg: parallelWriteText(text))
+		fail(o, p: p, site: site, code: diag.errParallelWrite, msg: parallelWriteText(pathText(o, p: p, ms: ms, path: path)))
 		return refusedMove(o, e: e, s: out)
 	end 'parallel'
 	if path.crossesFrozen() 'frozen'
+		let text = pathText(o, p: p, ms: ms, path: path)
 		return refusedPart(o, p: p, ms: ms, site: site, lead: "'{text}' is part of a frozen value, which keeps its contents and shares them with its other owners, so it cannot be moved out of it into {dest.text()}", e: e, t: t, ifCopyable: "use '{text}.clone()'", s: out)
 	end 'frozen'
 	if isBorrowed(o.c.typing.localAt(path.root as Count)) and ast.holdsPromise(ms.types, reads: p.types, t: t) 'borrowedPromise'
@@ -343,7 +344,7 @@ function consume(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState,
 			fix = consumesFix(ms.tree(), param: root.definedAt)
 		end 'whole'
 		let holder = promiseHolderOf(o, p: p, ms: ms, local: path.root)
-		failFixed(o, p: p, site: site, code: diag.errPromiseBorrowed, msg: borrowedPromiseText(ms.tree(), text: text, root: root, dest: dest.text(), holder: holder), fix: fix)
+		failFixed(o, p: p, site: site, code: diag.errPromiseBorrowed, msg: borrowedPromiseText(ms.tree(), text: pathText(o, p: p, ms: ms, path: path), root: root, dest: dest.text(), holder: holder), fix: fix)
 		return refusedMove(o, e: e, s: out)
 	end 'borrowedPromise'
 	let lentTuple = lentTupleCall(o, ms: ms, root: path.root)
@@ -352,11 +353,13 @@ function consume(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState,
 		return refusedMove(o, e: e, s: out)
 	end 'lentTuple'
 	if isBorrowed(o.c.typing.localAt(path.root as Count)) 'borrowed'
+		let text = pathText(o, p: p, ms: ms, path: path)
 		let fix = borrowedMoveFix(o, p: p, ms: ms, e: e, t: t, path: path)
 		failAdvised(o, p: p, ms: ms, site: site, code: diag.errMoveOutOfBorrow, lead: "'{text}' is borrowed, not owned, so it cannot be moved into {dest.text()}", t: t, ifCopyable: "use '{text}.clone()' to give it its own copy", fallback: "", fix: fix)
 		return refusedMove(o, e: e, s: out)
 	end 'borrowed'
 	if path.crossesElement() 'element'
+		let text = pathText(o, p: p, ms: ms, path: path)
 		failCopyAdvised(o, p: p, ms: ms, site: site, code: diag.errMoveOutOfField, lead: "'{text}' is, or lies inside, an element of a collection, which owns it, so it cannot be moved out of it into {dest.text()}", e: e, t: t, ifCopyable: "use '{text}.clone()'", fallback: diag.takeOutOfCollection())
 		return refusedMove(o, e: e, s: out)
 	end 'element'
@@ -370,7 +373,7 @@ function consume(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState,
 		fail(o, p: p, site: site, code: diag.errDestructorMisuse, msg: "'self' is moved into {dest.text()}, but inside a destructor it may only be passed whole to another destructor of its type, which ends it there; move its fields out instead, or call a destructor")
 		return refusedMove(o, e: e, s: out)
 	end 'destructor'
-	if dest.kind == OwnDestKind.destClosure and refuseCaptureOfHeldArgument(o, p: p, ms: ms, path: path, text: text, dest: dest) 'heldArgument'
+	if dest.kind == OwnDestKind.destClosure and refuseCaptureOfHeldArgument(o, p: p, ms: ms, path: path, dest: dest) 'heldArgument'
 		return refusedMove(o, e: e, s: out)
 	end 'heldArgument'
 	requireNotProjected(o, p: p, ms: ms, path: path, site: site)
@@ -808,19 +811,20 @@ end 'isComparisonMethod'
 // contents is, whatever names it. A call of a value whose type
 // call mutates its captures changes the value, so it is refused where a change is, saying so.
 function requireMutable(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, site diag.U32, path AccessPath, call ast.TypeID, change ChangeKind) returns bool
-	let root = o.c.typing.localAt(path.root as Count).clone()
-	let text = pathText(o, p: p, ms: ms, path: path)
 	// Before the rule of a parallel loop: no declaration would let its body change a frozen value's contents.
-	if refusedInFrozen(o, p: p, ms: ms, site: site, call: call, text: text, frozen: lentCrossesFrozen(o, path: path)) then return false
+	let frozen = lentCrossesFrozen(o, path: path)
+	if frozen and refusedInFrozen(o, p: p, ms: ms, site: site, call: call, text: pathText(o, p: p, ms: ms, path: path), frozen: frozen) then return false
 	if not parallelAllows(o, place: path) 'parallel'
+		let text = pathText(o, p: p, ms: ms, path: path)
 		mutableFail(o, p: p, ms: ms, site: site, call: call, text: text, fix: diag.Fix.none(), code: diag.errParallelWrite, msg: parallelWriteText(text))
 		return false
 	end 'parallel'
+	let root = o.c.typing.localAt(path.root as Count)
 	if root.isView() and path.steps.count() == 0 'view'
-		let fix = cloneFixIf(o, p: p, ms: ms, e: ast.letStmtInit(ms.tree(), id: root.definedAt), t: root.ty)
-		let shown = advisedMessage(o, p: p, ms: ms, lead: "'{root.name}' is bound to a borrowed result and owns nothing, so it changes only by an assignment of another result lent from what it holds", t: root.ty, ifCopyable: "bind it to a copy with '.clone()' to change it in place", fallback: "change the place it is bound to instead", fix: fix)
-		mutableFail(o, p: p, ms: ms, site: site, call: call, text: text, fix: fix, code: diag.errAssignToImmutable, msg: shown)
-		return false
+		let bound = root.clone()
+		let fix = cloneFixIf(o, p: p, ms: ms, e: ast.letStmtInit(ms.tree(), id: bound.definedAt), t: bound.ty)
+		let shown = advisedMessage(o, p: p, ms: ms, lead: "'{bound.name}' is bound to a borrowed result and owns nothing, so it changes only by an assignment of another result lent from what it holds", t: bound.ty, ifCopyable: "bind it to a copy with '.clone()' to change it in place", fallback: "change the place it is bound to instead", fix: fix)
+		return refuseImmutable(o, p: p, ms: ms, site: site, call: call, path: path, fix: fix, msg: shown)
 	end 'view'
 	let forVariable = isForVariable(ms.tree(), l: root)
 	let writable = ast.lentToChange(ms.tree(), v: root)
@@ -833,52 +837,55 @@ function requireMutable(mutates o Ownership, p ast.Project, mutates ms ast.Modul
 		if writable and not forVariable then return false
 	end 'lent'
 	if (forVariable or root.projected) and rebindsVariable(change, path: path) 'rebound'
-		var fix = lentLetCloneFix(o, p: p, ms: ms, root: root)
-		if forVariable and not fix.isSome() then fix = forMutatesFix(o, p: p, ms: ms, st: root.definedAt)
-		return refuseLocal(o, p: p, ms: ms, site: site, call: call, root: root, path: path, change: change, fix: fix)
+		let bound = root.clone()
+		var fix = lentLetCloneFix(o, p: p, ms: ms, root: bound)
+		if forVariable and not fix.isSome() then fix = forMutatesFix(o, p: p, ms: ms, st: bound.definedAt)
+		return refuseLocal(o, p: p, ms: ms, site: site, call: call, root: bound, path: path, change: change, fix: fix)
 	end 'rebound'
 	// A plain for lends its elements read-only, their fields included: a change in place of the variable or a part of it is
 	// refused, and `for mutates` lends them to change.
 	if forVariable and not writable 'plainFor'
-		let fix = forMutatesFix(o, p: p, ms: ms, st: root.definedAt)
+		let bound = root.clone()
+		let fix = forMutatesFix(o, p: p, ms: ms, st: bound.definedAt)
 		if not fix.isSome() 'noMarker'
 			// The marker needs an array the function may write: where the array is not one, that is refused first, with its own
 			// fix (a let declared var), after which the marker is offered.
 			let lender = lenderOf(o, local: path.root)
 			if lender.isSome() and not requireMutable(o, p: p, ms: ms, site: site, path: lender.unwrap().through(path), call: call, change: change) then return false
 		end 'noMarker'
-		return refuseLocal(o, p: p, ms: ms, site: site, call: call, root: root, path: path, change: change, fix: fix)
+		return refuseLocal(o, p: p, ms: ms, site: site, call: call, root: bound, path: path, change: change, fix: fix)
 	end 'plainFor'
 	if root.projected 'projected'
-		let fix = lentLetCloneFix(o, p: p, ms: ms, root: root)
-		return refuseLocal(o, p: p, ms: ms, site: site, call: call, root: root, path: path, change: change, fix: fix)
+		let bound = root.clone()
+		let fix = lentLetCloneFix(o, p: p, ms: ms, root: bound)
+		return refuseLocal(o, p: p, ms: ms, site: site, call: call, root: bound, path: path, change: change, fix: fix)
 	end 'projected'
-	if refusedAtLetField(o, p: p, ms: ms, site: site, call: call, text: text, steps: path.steps, change: change) then return false
+	if firstLetField(p, ms: ms, steps: path.steps).isSome() 'letField'
+		_ = refusedAtLetField(o, p: p, ms: ms, site: site, call: call, text: pathText(o, p: p, ms: ms, path: path), steps: path.steps, change: change)
+		return false
+	end 'letField'
 	if root.isCapture and not isMutableLocal(root) 'capture'
 		if ast.funcMutatesCaptures(ms.types, reads: p.types, t: o.closureTy) 'immutable'
-			mutableFail(o, p: p, ms: ms, site: site, call: call, text: text, fix: diag.Fix.none(), code: diag.errAssignToImmutable, msg: "'{root.name}' is borrowed where the closure captures it, so even a closure that mutates its captures only reads it; a mutating closure changes what it owns, a 'var', a 'mutates' parameter or 'mutates self'")
-			return false
+			return refuseImmutable(o, p: p, ms: ms, site: site, call: call, path: path, fix: diag.Fix.none(), msg: "'{root.name}' is borrowed where the closure captures it, so even a closure that mutates its captures only reads it; a mutating closure changes what it owns, a 'var', a 'mutates' parameter or 'mutates self'")
 		end 'immutable'
-		mutableFail(o, p: p, ms: ms, site: site, call: call, text: text, fix: diag.Fix.none(), code: diag.errCapabilityConversion, msg: diag.writesCaptures(nameOfType(p, ms: ms, t: o.closureTy)))
+		mutableFail(o, p: p, ms: ms, site: site, call: call, text: pathText(o, p: p, ms: ms, path: path), fix: diag.Fix.none(), code: diag.errCapabilityConversion, msg: diag.writesCaptures(nameOfType(p, ms: ms, t: o.closureTy)))
 		return false
 	end 'capture'
 	if root.isSelf and not isMutableLocal(root) 'self'
-		mutableFail(o, p: p, ms: ms, site: site, call: call, text: text, fix: mutatesSelfFix(ms.tree(), method: root.definedAt), code: diag.errAssignToImmutable, msg: "'{text}' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'")
-		return false
+		return refuseImmutable(o, p: p, ms: ms, site: site, call: call, path: path, fix: mutatesSelfFix(ms.tree(), method: root.definedAt), msg: "'{pathText(o, p: p, ms: ms, path: path)}' cannot be changed because 'self' is not mutable here; declare the method with 'mutates self'")
 	end 'self'
 	if root.isParam and root.conv == ast.Convention.convLet 'let'
 		let sharesChange = ast.changesInPlace(ms.types, reads: p.types, t: root.ty) and not (change == ChangeKind.rebinding and path.steps.count() == 0)
-		mutableFail(o, p: p, ms: ms, site: site, call: call, text: text, fix: mutatesFix(ms.tree(), param: root.definedAt, sharesChange: sharesChange), code: diag.errAssignToImmutable, msg: "'{text}' cannot be changed because '{root.name}' is a let parameter; write 'mutates' before it to change the caller's value, or copy it into a var")
-		return false
+		return refuseImmutable(o, p: p, ms: ms, site: site, call: call, path: path, fix: mutatesFix(ms.tree(), param: root.definedAt, sharesChange: sharesChange), msg: "'{pathText(o, p: p, ms: ms, path: path)}' cannot be changed because '{root.name}' is a let parameter; write 'mutates' before it to change the caller's value, or copy it into a var")
 	end 'let'
 	// A destructor's receiver is a var (check.declareReceiverAndParams); a consumes parameter is not.
 	if root.isParam and ast.ownsValue(root.conv) and not root.isVar 'owns'
-		mutableFail(o, p: p, ms: ms, site: site, call: call, text: text, fix: diag.Fix.none(), code: diag.errAssignToImmutable, msg: "'{text}' cannot be changed because '{root.name}' is a '{root.conv.keyword()}' parameter; move it into a var first")
-		return false
+		return refuseImmutable(o, p: p, ms: ms, site: site, call: call, path: path, fix: diag.Fix.none(), msg: "'{pathText(o, p: p, ms: ms, path: path)}' cannot be changed because '{root.name}' is a '{root.conv.keyword()}' parameter; move it into a var first")
 	end 'owns'
 	if not isMutableLocal(root) 'immutable'
-		let fix = varFix(ms.tree(), stmt: root.definedAt)
-		return refuseLocal(o, p: p, ms: ms, site: site, call: call, root: root, path: path, change: change, fix: fix)
+		let bound = root.clone()
+		let fix = varFix(ms.tree(), stmt: bound.definedAt)
+		return refuseLocal(o, p: p, ms: ms, site: site, call: call, root: bound, path: path, change: change, fix: fix)
 	end 'immutable'
 	return true
 end 'requireMutable'
@@ -945,9 +952,15 @@ function refuseLocal(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSt
 	end 'marked' else 'plain'
 		shown = refusalText(o, p: p, ms: ms, root: root, path: path, change: change, fix: offered)
 	end 'plain'
-	mutableFail(o, p: p, ms: ms, site: site, call: call, text: pathText(o, p: p, ms: ms, path: path), fix: offered, code: diag.errAssignToImmutable, msg: shown)
-	return false
+	return refuseImmutable(o, p: p, ms: ms, site: site, call: call, path: path, fix: offered, msg: shown)
 end 'refuseLocal'
+
+// refuseImmutable reports that the place at path cannot be changed, since it is not mutable (mutableFail), and is false,
+// the answer of requireMutable.
+function refuseImmutable(mutates o Ownership, p ast.Project, ms ast.ModuleState, site diag.U32, call ast.TypeID, path AccessPath, consumes fix diag.Fix, consumes msg String) returns bool
+	mutableFail(o, p: p, ms: ms, site: site, call: call, text: pathText(o, p: p, ms: ms, path: path), fix: fix, code: diag.errAssignToImmutable, msg: msg)
+	return false
+end 'refuseImmutable'
 
 // refusalText is why a local that is not mutable refuses a change of the place at path, from what the local is and what the
 // change does: a rebinding of the variable is a reassignment of a let, and a change in place says what the local is and what
@@ -1442,12 +1455,12 @@ end 'projectionOverlaps'
 // refuseCaptureOfHeldArgument refuses, as maxon does, a closure that moves in a place an argument of the enclosing call
 // already holds, such as the receiver, or a part of the enclosing literal: what holds it uses it after the closure took
 // it, so the use is of a moved value. It is whether it refused.
-function refuseCaptureOfHeldArgument(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, path AccessPath, text String, dest OwnDest) returns bool
+function refuseCaptureOfHeldArgument(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, path AccessPath, dest OwnDest) returns bool
 	for i in 0 upto o.projections.count() 'each'
 		let kind = o.projectionAt(i).kind
 		if (kind != OwnProjectionKind.projectArgument and kind != OwnProjectionKind.projectLiteral) or o.projectionAt(i).at == 0 then continue 'each'
 		if projectionOverlaps(o, p: p, ms: ms, index: i, path: path) 'held'
-			fail(o, p: p, site: offsetOfOwn(o, p: p, ms: ms, node: o.projectionAt(i).at), code: diag.errUseAfterMove, msg: diag.useOfValueMovedInto(text.clone(), into: dest.text()))
+			fail(o, p: p, site: offsetOfOwn(o, p: p, ms: ms, node: o.projectionAt(i).at), code: diag.errUseAfterMove, msg: diag.useOfValueMovedInto(pathText(o, p: p, ms: ms, path: path), into: dest.text()))
 			return true
 		end 'held'
 	end 'each'

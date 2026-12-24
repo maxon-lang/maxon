@@ -185,11 +185,13 @@ end 'emitX64DoorOut'
 
 // emitX64DoorBack ends a door: back on the stack it was called on, with the TEB's bounds of it, the record cleared where the door wrote
 // it, its registers given back, and the return. It changes no register of a result. The record is cleared once the stack pointer is
-// back, so that whoever finds the thread off the stack finds the record.
+// back, so that whoever finds the thread off the stack finds the record. The frame pointer is back first: a walk from the worker's stack
+// goes on by the record whatever the frame pointer is, and one from the green thread's by the frame pointer alone (nextFrameRecord).
 function emitX64DoorBack(mutates u CodeUnit, system ast.TargetSystem, vectors project.CountList)
 	let bounded = u.asm.newLabel()
 	let cleared = u.asm.newLabel()
 	let kept = negatedImm32(x64DoorBelow(vectors.count()))
+	u.asm.mov(rbp, src: doorFrame)
 	u.asm.movImm(doorZero, imm: 0)
 	if movesStackBounds(system) 'bounds'
 		u.asm.jumpIfZero(doorGreen, label: bounded)
@@ -199,7 +201,6 @@ function emitX64DoorBack(mutates u CodeUnit, system ast.TargetSystem, vectors pr
 		u.asm.bind(bounded)
 	end 'bounds'
 	u.asm.lea(rsp, base: doorFrame, disp: kept)
-	u.asm.mov(rbp, src: doorFrame)
 	u.asm.jumpIfZero(doorContext, label: cleared)
 	u.asm.store(doorContext, disp: systemRecordDisp(systemRecordPcOffset), src: doorZero)
 	u.asm.store(doorContext, disp: systemRecordDisp(systemRecordSpOffset), src: doorZero)
@@ -339,9 +340,9 @@ end 'emitArm64DoorOut'
 // emitArm64DoorBack is emitX64DoorBack on arm64.
 function emitArm64DoorBack(mutates u CodeUnit)
 	let cleared = u.asm.newLabel()
+	u.asm.arm64Mov(arm64FramePointer, src: arm64DoorFrame)
 	u.asm.arm64AddImm(arm64DoorThread, src: arm64DoorFrame, value: arm64Negated(arm64Disp(arm64DoorSavedBytes)))
 	u.asm.arm64Mov(target.Arm64Register.sp, src: arm64DoorThread)
-	u.asm.arm64Mov(arm64FramePointer, src: arm64DoorFrame)
 	u.asm.arm64BranchIfZero(arm64DoorContext, label: cleared)
 	u.asm.arm64Store(arm64DoorContext, disp: arm64SystemRecordDisp(systemRecordPcOffset), src: arm64ZeroRegister)
 	u.asm.arm64Store(arm64DoorContext, disp: arm64SystemRecordDisp(systemRecordSpOffset), src: arm64ZeroRegister)

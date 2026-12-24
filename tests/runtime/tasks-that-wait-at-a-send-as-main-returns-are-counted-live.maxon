@@ -1,0 +1,37 @@
+// No message starts once main has returned, so tasks that wait at a send to a service that main left open do not all go on: the service's
+// last message, in a call as main returns, empties the queue and lets the oldest go, whose own message, which would let the next go, never
+// starts. The program ends as it does with that message left alone, naming what had not finished: the message and the two tasks behind it.
+// with: runtime/calls
+// with: runtime/cancelledloops
+// with: runtime/drains
+// with: runtime/handservices
+// with: runtime/slowedtasks
+// expect-exit: 99
+// expect-stderr: main returned before what it started had finished; behaviours and green threads still live: 3
+//> the service's last message ended
+
+let tasks = 3 as Count
+
+function main() returns ExitCode
+	testHoldsChange(schedulerOfThread(), clear: everyHold, add: testWatch or testHoldDrainAsk)
+	let svc = newHandService()
+	let called = newWord()
+	handPlace(svc, code: __Raw.codeAddress("lastsPastMain"), word: called)
+	watchUntil(__Raw.codeAddress("wordIsSet"), argument: called)
+	setGateFlag(svc, flag: serviceBehind)
+	let tally = Tally.make(tasks)
+	for _ in 0 upto tasks 'tasks'
+		_ = startSender(svc, tally: tally)
+	end 'tasks'
+	return 0
+end 'main'
+
+function lastsPastMain(record Count) returns Count
+	handStarts(record)
+	inCallUntilAsked(handWord(record))
+	write(standardOutputStream, text: "the service's last message ended\n")
+	handEnds(record)
+	return 0
+end 'lastsPastMain'
+
+// unsupported-targets: wasm32-wasi

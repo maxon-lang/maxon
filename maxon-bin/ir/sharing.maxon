@@ -68,43 +68,46 @@ function bodyLowerer(mutates l Lowerer, consumes name String, paramCount Count) 
 	return c
 end 'bodyLowerer'
 
-// adoptBody hands back to the function being lowered what the body made by inner needed: the instances its code asked for,
-// the uses and refusals that make it a user of what it calls, and the record of its registers that hold a number.
-function adoptBody(mutates l Lowerer, mutates inner Lowerer, body IrFunction)
-	l.instances = exchange(inner.instances, value: LoweringSet.none)
-	let numbers = inner.numbers.taken()
-	recordNumbers(l, numbers: numbers, f: body)
+// adoptBody finishes the body that inner made and gives it, handing back to the function being lowered what it needed: the
+// instances its code asked for, the uses and refusals that make it a user of what it calls, and the record of its registers
+// that hold a number.
+function adoptBody(mutates l Lowerer, consumes inner Lowerer) returns IrFunction
+	var done = inner
+	let body = done.b.finish()
+	l.instances = exchange(done.instances, value: LoweringSet.none)
+	let numbers = done.numbers.taken()
+	recordNumbers(l.instances, numbers: numbers, f: body)
 	l.b.f.usesArrays = l.b.f.usesArrays or body.usesArrays
 	l.b.f.usesBytes = l.b.f.usesBytes or body.usesBytes
 	l.b.f.usesOs = l.b.f.usesOs or body.usesOs
 	for i in 0 upto body.refusals.count() 'refusals'
 		l.b.f.refusals.push(body.refusals.get(i).clone())
 	end 'refusals'
+	return body
 end 'adoptBody'
 
 // lowerNested lowers the body of a behaviour or a closure as a function named name, with the type arguments of the
 // function around it. It has a builder of its own, and what it needs of the program is the function's around it.
 function lowerNested(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, fn ast.FuncID, consumes name String) returns IrFunction
 	var inner = nestedLowerer(l, p: p, ms: ms, fn: fn, name: name)
-	let body = lowerBody(inner, p: p, ms: ms)
-	adoptBody(l, inner: inner, body: body)
-	return body
+	lowerBody(inner, p: p, ms: ms)
+	return adoptBody(l, inner: inner)
 end 'lowerNested'
 
 // closeBehaviour ends the body inner makes of a behaviour of the service of type serviceType with its return of 0, adds it
 // to the function being lowered, and gives its index. start names the green threads that run it (GreenStart), and endsState is
 // whether it ends the service's state, which no message does. strings and owned, which of its parameters are Strings and
 // which hold a value it owns, are sets of inner's function's wideArgs.
-function closeBehaviour(mutates l Lowerer, mutates inner Lowerer, serviceType ast.TypeID, strings table.ArgSet, owned table.ArgSet, start GreenStart, endsState bool) returns Count
-	let zero = konst(inner, value: 0 as Word)
-	inner.b.terminate(inner.cur, t: newRet(zero))
-	var body = inner.b.finish()
+function closeBehaviour(mutates l Lowerer, consumes inner Lowerer, serviceType ast.TypeID, strings table.ArgSet, owned table.ArgSet, start GreenStart, endsState bool) returns Count
+	var behaviour = inner
+	let zero = konst(behaviour, value: 0 as Word)
+	behaviour.b.terminate(behaviour.cur, t: newRet(zero))
+	var body = adoptBody(l, inner: behaviour)
 	body.stringParams = strings
 	body.ownedParams = owned
 	body.serviceType = serviceType
 	body.endsState = endsState
 	body.threadStart = start.clone()
-	adoptBody(l, inner: inner, body: body)
 	return l.b.body(body)
 end 'closeBehaviour'
 

@@ -462,6 +462,13 @@ release's version as its heading when the release is cut.
   as a variable may be any case, so each kind's `where` must be met.
   Fix: write the case in the post, or meet the bound.
 
+- A service is behind until half a turn (32 messages) is left, where 0.7.0 kept it behind until its queue was empty, and a turn that
+  ends with 32 or fewer left does not make it behind. So `underLoad()` is false for the last 32 messages of a backlog, and `Refuse`
+  and `DropNewest` take messages again from then on. A service that sends itself 100 messages, each of which prints `underLoad()`,
+  prints another list than on 0.7.0.
+  Fix: a program that wants "until nothing is left" keeps a field of its own, such as a count of the messages it expects,
+  and asks that.
+
 #### Promises, cancellation and parallel loops
 
 - A value that waits for its call while the handler of a later argument runs is dropped where the handler leaves, after
@@ -647,6 +654,9 @@ release's version as its heading when the release is cut.
   Fix: add an arm for `exitEvent` to a `match` on `TraceEvent`, and `resume` the thread at that stop: it reports nothing
   more but its end, so ask no stop of it. Take the stop after an `execve` as an `otherEvent`, whose thread `executedAs`
   names.
+- On Linux a wait for a child that this process traces (`StreamingSubprocess.wait`, `waitExit`, `Subprocess.run`) gives how
+  the child ended although nobody has read the trace's reports, where 0.7.0 ran to its deadline and threw `timeout`.
+  Fix: none.
 
 #### Parsing text
 
