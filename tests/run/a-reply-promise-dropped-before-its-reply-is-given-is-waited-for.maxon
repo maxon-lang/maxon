@@ -1,0 +1,105 @@
+// A message's reply is given into a cell that the service reaches without owning it, and a drop of the sender's promise only
+// queues the wait that the cell is freed after, whatever held the promise: a tuple, a field, an array or an Option, with a
+// reply of a value, of a box, of an error, or one that the handler deferred.
+//> tuple
+//> field
+//> array
+//> option
+//> boxed
+//> failed
+//> deferred
+export typealias Num = int(0 to 1000)
+
+typealias Totals = Array with Promise with Num
+
+enum Fault implements Error
+	refused
+end 'Fault'
+
+service K has stopPolicy Drain
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function total() returns Num
+		return 1
+	end 'total'
+
+	export function text() returns String
+		return "a text long enough to be on the heap, number {self.total()}"
+	end 'text'
+
+	export function risky() returns String throws Fault
+		if self.total() == 1 then throw Fault.refused
+		return "unreached"
+	end 'risky'
+
+	export function later() returns String throws ReplyStopped
+		let pending = reply.later()
+		answered(pending)
+		return
+	end 'later'
+end 'K'
+
+function answered(consumes pending Reply with String)
+	pending.answer("an answer long enough to be on the heap")
+end 'answered'
+
+type Held
+	export var p as Promise with Num
+
+	static function make(consumes p Promise with Num) returns Self
+		return Self{p: p}
+	end 'make'
+end 'Held'
+
+function inTuple(k K.handle)
+	_ = try (k.total(), 1) otherwise return
+end 'inTuple'
+
+function inField(k K.handle)
+	let held = Held.make(try k.total() otherwise return)
+end 'inField'
+
+function inArray(k K.handle)
+	var totals = Totals.create(0)
+	totals.push(try k.total() otherwise return)
+end 'inArray'
+
+function inOption(k K.handle)
+	let held = Option.some(try k.total() otherwise return)
+end 'inOption'
+
+function ofBox(k K.handle)
+	_ = try (k.text(), 1) otherwise return
+end 'ofBox'
+
+function ofError(k K.handle)
+	_ = try (k.risky(), 1) otherwise return
+end 'ofError'
+
+function ofDeferred(k K.handle)
+	_ = try (k.later(), 1) otherwise return
+end 'ofDeferred'
+
+function main() returns ExitCode
+	let k = spawn K.create()
+	inTuple(k.handle.clone())
+	print("tuple\n")
+	inField(k.handle.clone())
+	print("field\n")
+	inArray(k.handle.clone())
+	print("array\n")
+	inOption(k.handle.clone())
+	print("option\n")
+	ofBox(k.handle.clone())
+	print("boxed\n")
+	ofError(k.handle.clone())
+	print("failed\n")
+	ofDeferred(k.handle.clone())
+	print("deferred\n")
+	k.stop()
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

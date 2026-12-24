@@ -1619,14 +1619,20 @@ function setPromiseValue(mutates vm Vm, row Count, r ir.Reg)
 	keepInRuntime(vm, o: vm.ref(r))
 end 'setPromiseValue'
 
-// entryReplyGive finishes a reply with what the handler returned or, where the number of its error is not 0, failed with,
-// which is handed on to the reply; the other of the two holds nothing. The sender owns the cell, which the message reaches as
-// the runtime's message reaches its green thread's record.
-function entryReplyGive(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	let o = argRef(vm, f: f, x: x, i: 0)
-	try requireLive(vm, o: o, what: "a reply")
-	if vm.h.oKindAt(o) != kindPromise then panic("interp: a reply into {objectText(vm, o: o)}, which is no promise")
+// replyCellRow is the promise row of the reply cell o, which the service of its message reaches without owning it. The drop
+// of the sender's promise ends the value and not the cell, which native code frees once rt.async.settleDrops has waited for the
+// reply, so a freed value is refused here only where its reply was given.
+function replyCellRow(mutates vm Vm, o Count, use String) returns Count throws Halt
+	if vm.h.oKindAt(o) != kindPromise then panic("interp: {use} {objectText(vm, o: o)}, which is no promise")
 	let row = vm.h.oDataAt(o)
+	if vm.promises.finishedAt(row) then try requireLive(vm, o: o, what: "a reply")
+	return row
+end 'replyCellRow'
+
+// entryReplyGive finishes a reply with what the handler returned or, where the number of its error is not 0, failed with,
+// which is handed on to the reply; the other of the two holds nothing.
+function entryReplyGive(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let row = try replyCellRow(vm, o: argRef(vm, f: f, x: x, i: 0), use: "a reply into")
 	if vm.promises.finishedAt(row) then panic("interp: a reply given twice")
 	let value = ir.callRuntimeArg(f, x: x, i: 1)
 	let err = ir.callRuntimeArg(f, x: x, i: 2)
@@ -1691,13 +1697,7 @@ let replyStoppedError = 1 as ir.Word
 function entryReplyDefer(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let cell = argRef(vm, f: f, x: x, i: 0)
 	var row = 0 as Count
-	if cell != 0 'kept'
-		try requireLive(vm, o: cell, what: "a reply")
-		if vm.h.oKindAt(cell) != kindPromise 'notPromise'
-			panic("interp: a reply deferred from {objectText(vm, o: cell)}, which is no promise")
-		end 'notPromise'
-		row = vm.h.oDataAt(cell)
-	end 'kept'
+	if cell != 0 then row = try replyCellRow(vm, o: cell, use: "a reply deferred from")
 	let o = vm.h.newObject(kindReply, site: vm.site())
 	try vm.h.oData.set(o, value: row) otherwise panic("Heap.oData: an index past the end")
 	giveRef(vm, x: x, o: o)
