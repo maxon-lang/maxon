@@ -249,6 +249,19 @@ function savedVectorBytes(fn MirFunction) returns Count
 	return try maskCount(fn.savedRegs and classMask(x64Arch, class: RegClass.xmm)) * vectorSaveBytes otherwise panic("backend: a frame past memory")
 end 'savedVectorBytes'
 
+// x64ReserveStack takes bytes off the stack pointer, touching each page on the way down where they pass one, and the
+// place it ends at where probes says that what the frame takes, with what is pushed below, passes a page.
+function x64ReserveStack(mutates code ByteArray, bytes Count, probes bool)
+	var rest = bytes
+	while rest > machinePageSize 'pages'
+		encodeSubRegImm(code, dest: target.X64Register.rsp, imm: machinePageSize)
+		encodeStoreBaseDispReg(code, base: target.X64Register.rsp, disp: 0, src: target.X64Register.rax)
+		rest = rest - machinePageSize
+	end 'pages'
+	if rest > 0 then encodeSubRegImm(code, dest: target.X64Register.rsp, imm: imm32Of(rest))
+	if probes then encodeStoreBaseDispReg(code, base: target.X64Register.rsp, disp: 0, src: target.X64Register.rax)
+end 'x64ReserveStack'
+
 // encodeFrameSetup is the prologue. A function with a frame saves rbp, points it at the frame, and makes room for its
 // slots below it and the xmm registers it saves below them, touching each page of a frame past one; then it pushes the
 // general callee-saved registers it was given, so that rsp is 16-byte aligned at a call, and saves the xmm ones. A leaf
@@ -259,15 +272,7 @@ function encodeFrameSetup(mutates u CodeUnit, fn MirFunction, framed bool)
 		encodeMovRegReg(u.asm.code, dest: target.X64Register.rbp, src: target.X64Register.rsp)
 		let saved = try maskCount(fn.savedRegs and classMask(x64Arch, class: RegClass.gpr)) * wordBytes otherwise panic("backend: a frame past memory")
 		let slots = try target.alignUp(fn.frameBytes() + savedVectorBytes(fn) + saved, alignment: x64StackAlignment) - saved otherwise panic("backend: a frame below zero")
-		var frame = slots as Count
-		let probes = addCounts(slots, b: saved) > machinePageSize
-		while frame > machinePageSize 'pages'
-			encodeSubRegImm(u.asm.code, dest: target.X64Register.rsp, imm: machinePageSize)
-			encodeStoreBaseDispReg(u.asm.code, base: target.X64Register.rsp, disp: 0, src: target.X64Register.rax)
-			frame = frame - machinePageSize
-		end 'pages'
-		if frame > 0 then encodeSubRegImm(u.asm.code, dest: target.X64Register.rsp, imm: imm32Of(frame))
-		if probes then encodeStoreBaseDispReg(u.asm.code, base: target.X64Register.rsp, disp: 0, src: target.X64Register.rax)
+		x64ReserveStack(u.asm.code, bytes: slots as Count, probes: addCounts(slots, b: saved) > machinePageSize)
 	end 'frame'
 	for r in 0 upto target.x64FirstVector 'saved'
 		if maskHas(fn.savedRegs, number: regNumOfCount(r)) 'save'
