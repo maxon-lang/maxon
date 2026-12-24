@@ -1,0 +1,98 @@
+// The cost of a call into the system: a clock's read and a write of one byte to the null device, in nanoseconds a call, the least of
+// five rounds, on a green thread. A program of the runtime's: run it from tests/runtime of each tree.
+// unsupported-targets: wasm32-wasi
+
+let costRounds = 5 as Count
+
+let costClocks = 10000000 as Count
+
+let costWrites = 2000000 as Count
+
+function main() returns ExitCode
+	sleepMs(1)
+	print("clock read: {cost("clocks", calls: costClocks)} units, the program's clock: {cost("program", calls: costClocks)} units, 1-byte write: {cost("writes", calls: costWrites)} units, a call of nothing: {cost("nothing", calls: costClocks)} units, 1024 of them a nanosecond\n")
+	return 0
+end 'main'
+
+function cost(kind String, calls Count) returns Count
+	var least = 0xFFFFFFFFFFFF as Count
+	for _ in 0 upto costRounds 'rounds'
+		let start = monotonicNanos()
+		if kind == "clocks" then clocks(calls)
+		if kind == "program" then programClocks(calls)
+		if kind == "writes" then writes(calls)
+		if kind == "nothing" then nothings(calls)
+		let taken = __Raw.wrappingSub(monotonicNanos(), right: start)
+		if taken < least then least = taken
+	end 'rounds'
+	return shiftedUp(least, bits: 10) / calls if calls != 0 else 0
+end 'cost'
+
+function clocks(calls Count)
+	var i = 0 as Count
+	while i < calls 'calls'
+		_ = monotonicNanos()
+		i = __Raw.wrappingAdd(i, right: 1)
+	end 'calls'
+end 'clocks'
+
+function programClocks(calls Count)
+	var i = 0 as Count
+	while i < calls 'calls'
+		_ = osClockNanos()
+		i = __Raw.wrappingAdd(i, right: 1)
+	end 'calls'
+end 'programClocks'
+
+function writes(calls Count)
+	let byte = __Raw.frameBuffer(8)
+	__Raw.storeWord(byte, offset: 0, value: 0x41)
+	#if os(Windows)
+		let name = __Raw.frameBuffer(8)
+		__Raw.storeWord(name, offset: 0, value: 0x004C0055004E)
+		let written = __Raw.frameBuffer(8)
+		let handle = __Raw.callImport7("CreateFileW", arg1: name, arg2: 0x40000000, arg3: 3, arg4: 0, arg5: 3, arg6: 0, arg7: 0)
+		if handle == 0xFFFFFFFFFFFFFFFF then panic("no null device")
+	#else
+		let name = __Raw.frameBuffer(16)
+		__Raw.storeWord(name, offset: 0, value: 0x6C756E2F7665642F)
+		__Raw.storeWord(name, offset: 8, value: 0x6C)
+		#if os(macOS)
+			let handle = __Raw.callImport2("open", arg1: name, arg2: 1)
+		#else
+			let handle = __Raw.syscall4(linuxSysOpenat, arg1: atCwd(), arg2: name, arg3: 1, arg4: 0)
+		#endif
+	#endif
+	var i = 0 as Count
+	while i < calls 'calls'
+		#if os(Windows)
+			_ = __Raw.callImport5("WriteFile", arg1: handle, arg2: byte, arg3: 1, arg4: written, arg5: 0)
+		#endif
+		#if os(macOS)
+			_ = __Raw.callImport3("write", arg1: handle, arg2: byte, arg3: 1)
+		#endif
+		#if os(Linux)
+			_ = __Raw.syscall3(linuxSysWrite, arg1: handle, arg2: byte, arg3: 1)
+		#endif
+		i = __Raw.wrappingAdd(i, right: 1)
+	end 'calls'
+	#if os(Windows)
+		_ = __Raw.callImport1("CloseHandle", arg1: handle)
+	#endif
+end 'writes'
+
+// nothings makes calls by the host convention of a function that does nothing, which is the cost of the way there and back.
+function nothings(calls Count)
+	#if os(Windows) or os(macOS)
+		let code = __Raw.codeAddress("nothing")
+		var i = 0 as Count
+		while i < calls 'calls'
+			_ = __Raw.callHost1(code, arg1: i)
+			i = __Raw.wrappingAdd(i, right: 1)
+		end 'calls'
+	#endif
+end 'nothings'
+
+function nothing(word Count) returns Count
+	return word
+end 'nothing'
