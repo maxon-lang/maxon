@@ -814,9 +814,12 @@ type MirPlaces
 	var afterOffset as project.CountList
 	// heldTo is, by IR block, the entry past the last one at its end that is no end of scopes.
 	var heldTo as project.CountList
+	// lateAt is, by IR register that selection gives its value in the code of a later instruction than its own, the place of
+	// that later one (givenLate).
+	var lateAt as table.IntMap with Count
 
 	static function new() returns MirPlaces
-		return MirPlaces{active: false, slots: ir.SuccessorVisitor.new(), termBlock: ir.noAnchor, termSwitch: false, slotFirst: project.CountList.create(0), slotEdge: project.CountList.create(0), slotBlock: project.CountList.create(0), slotOffset: project.CountList.create(0), startBlock: project.CountList.create(0), startOffset: project.CountList.create(0), endBlock: project.CountList.create(0), endOffset: project.CountList.create(0), afterBlock: project.CountList.create(0), afterOffset: project.CountList.create(0), heldTo: project.CountList.create(0)}
+		return MirPlaces{active: false, slots: ir.SuccessorVisitor.new(), termBlock: ir.noAnchor, termSwitch: false, slotFirst: project.CountList.create(0), slotEdge: project.CountList.create(0), slotBlock: project.CountList.create(0), slotOffset: project.CountList.create(0), startBlock: project.CountList.create(0), startOffset: project.CountList.create(0), endBlock: project.CountList.create(0), endOffset: project.CountList.create(0), afterBlock: project.CountList.create(0), afterOffset: project.CountList.create(0), heldTo: project.CountList.create(0), lateAt: table.IntMap.new()}
 	end 'new'
 
 	function begin(mutates self, f ir.IrFunction)
@@ -834,6 +837,7 @@ type MirPlaces
 		slotBlock.clear()
 		slotOffset.clear()
 		termBlock = ir.noAnchor
+		lateAt = table.IntMap.new()
 	end 'begin'
 
 	// note says that the code of IR instruction at starts where fn is being written.
@@ -842,6 +846,22 @@ type MirPlaces
 		table.setItemAt(startBlock, at: at, value: fn.writing())
 		table.setItemAt(startOffset, at: at, value: writingOffset(fn))
 	end 'note'
+
+	// givenLate says that the code of IR instruction at gives the register r its value, which an instruction before it
+	// defines: a definition of the debug list that names r takes effect past that code, since r holds nothing until then.
+	function givenLate(mutates self, r ir.Reg, at Count)
+		if active then lateAt.insert(ir.regIndex(r), value: at)
+	end 'givenLate'
+
+	// offsetOf is how many instructions of its block come before entry i of f's debug list takes effect.
+	function offsetOf(f ir.IrFunction, i Count) returns Count
+		let offset = f.debugAt(i).offset
+		if f.debugAt(i).kind != ir.DebugKind.debugValue or f.debugAt(i).reg == ir.noReg then return offset
+		let at = lateAt.getOr(ir.regIndex(f.debugAt(i).reg), fallback: f.instrs.count())
+		let first = f.blockAt(f.debugAt(i).block).first
+		if at < first or at >= f.blockAt(f.debugAt(i).block).endAt then return offset
+		return max(offset, table.successor(at - first))
+	end 'offsetOf'
 
 	// noteEnd says that the code of IR block block ends, before its terminator's, where fn is being written.
 	function noteEnd(mutates self, fn MirFunction, block Count)
@@ -949,7 +969,7 @@ type MirPlaces
 				continue 'entries'
 			end 'none'
 			fn.anchorEdge.push(edge)
-			let offset = f.debugAt(i).offset
+			let offset = self.offsetOf(f, i: i)
 			if onEdge 'onItsEdge'
 				fn.anchorRank.push(lastRank)
 			end 'onItsEdge' else if f.debugAt(i).joined and offset == 0 'entering'
@@ -957,7 +977,7 @@ type MirPlaces
 			end 'entering' else 'inPlace'
 				fn.anchorRank.push(try offset + firstPlaceRank otherwise panic("backend: a rank past memory"))
 			end 'inPlace'
-			let k = try f.blockAt(b).first + f.debugAt(i).offset otherwise panic("backend: an anchor past memory")
+			let k = try f.blockAt(b).first + offset otherwise panic("backend: an anchor past memory")
 			if edge != ir.noAnchor 'edge'
 				fn.anchorBlock.push(table.itemAt(slotBlock, at: at))
 				fn.anchorOffset.push(table.itemAt(slotOffset, at: at))
