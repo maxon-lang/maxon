@@ -1,13 +1,32 @@
 // The clause's type is read as any name is: a `Drain` that the program or the service's body declares hides the library's,
-// which the program then writes `stdlib.Drain`, and is no stop policy whatever it implements.
-type Drain implements StopPolicy
+// which the program then writes `stdlib.Drain`. The program's `Drain` is a stop policy of its own where it implements
+// `StopPolicy` with the service's messages, so its service may drop what waits, and none for another service.
+type Drain implements StopPolicy with Own.Message
+	function atStop(mutates self, message Own.Message) returns StopDecision
+		return StopDecision.run
+	end 'atStop'
 end 'Drain'
+
+type Discard
+end 'Discard'
 
 service Own has stopPolicy Drain
 	static function create() returns Self
 		return Self{}
 	end 'create'
+
+	export function ping()
+		print("ping\n")
+	end 'ping' unrun 'dropped'
+		print("dropped\n")
+	end 'dropped'
 end 'Own'
+
+service Hidden has stopPolicy Discard
+	static function create() returns Self
+		return Self{}
+	end 'create'
+end 'Hidden'
 
 service Qualified has stopPolicy stdlib.Drain
 	static function create() returns Self
@@ -34,6 +53,6 @@ function main() returns ExitCode
 end 'main'
 
 // unsupported-targets: wasm32-wasi
-// expect-error: E3947 at 6:28 containing 'Drain' is no stop policy
-// expect-error: E3947 at 18:31 containing 'Nested.Discard' is no stop policy
-// expect-error: E3908 at 26:9 containing write 'has stopPolicy stdlib.Drain' to run them first, or 'has stopPolicy Discard' to drop them
+// expect-error: E3947 at 25:31 containing 'Discard' is no stop policy: the stop policies are the library's 'Drain', which runs the messages queued at a stop, and 'Discard', which drops them, or a type that implements 'StopPolicy with Hidden.Message', named as a type or held in a field; the 'Discard' named here is your program's own, so write 'has stopPolicy stdlib.Discard', or give your declaration another name
+// expect-error: E3947 at 37:31 containing 'Nested.Discard' is no stop policy: the stop policies are the library's 'Drain', which runs the messages queued at a stop, and 'Discard', which drops them, or a type that implements 'StopPolicy with Nested.Message', named as a type or held in a field; the 'Discard' named here is your program's own, so write 'has stopPolicy stdlib.Discard', or give your declaration another name
+// expect-error: E3908 at 45:9 containing the service 'Silent' does not say what a stop does with the messages still waiting: write 'has stopPolicy stdlib.Drain' to run them first, or 'has stopPolicy stdlib.Discard' to drop them

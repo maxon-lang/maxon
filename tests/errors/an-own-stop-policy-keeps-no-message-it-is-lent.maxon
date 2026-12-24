@@ -1,0 +1,40 @@
+// The message atStop is lent is the queued message's own: atStop may read it, but passing it on to own is refused.
+type Fair implements StopPolicy with Api.Message
+	function atStop(mutates self, message Api.Message) returns StopDecision
+		keep(message)
+		return StopDecision.run
+	end 'atStop'
+end 'Fair'
+
+function keep(consumes message Api.Message)
+end 'keep'
+
+type Request
+	var client as Count
+
+	static function make(client Count) returns Self
+		return Self{client: client}
+	end 'make'
+end 'Request'
+
+service Api has stopPolicy Fair
+	var seen as Count
+
+	static function create() returns Self
+		return Self{seen: 0}
+	end 'create'
+
+	export function handle(mutates self, request Request)
+		self.seen = request.client
+	end 'handle'
+end 'Api'
+
+function main() returns ExitCode
+	let api = spawn Api.create()
+	try api.handle(Request.make(1)) otherwise ignore
+	api.stop()
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi
+// expect-error: E3900 at 4:8 containing 'message' is borrowed, not owned, so it cannot be moved into parameter 'message'; use 'message.clone()' to give it its own copy when the two may change apart; to keep one value, pass it 'mutates' to what changes it, or take it 'consumes' and hand it back

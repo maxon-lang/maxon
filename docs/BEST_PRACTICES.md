@@ -1162,7 +1162,7 @@ See [Concurrency](LANGUAGE_REFERENCE.md#concurrency).
 
 ### Say How a Service Ends, and Stop Every Owner
 
-`spawn` gives an owner, which every path stops or moves on (E3919). `o.stop()` in a task returns once the service has ended, so what `main` stops has ended before the process does. Declare `has stopPolicy Drain` for work that must happen, which a stop runs to the end, and `has stopPolicy Discard` for work whose only point is its answer, which a stop drops. `_ = spawn T.create()` is a one-shot. A message holds its service until it returns, so it never waits on another party (E3221). See [Owners and Handles](LANGUAGE_REFERENCE.md#owners-and-handles) and [Stopping a Service](LANGUAGE_REFERENCE.md#stopping-a-service).
+`spawn` gives an owner, which every path stops or moves on (E3919). `o.stop()` in a task returns once the service has ended, so what `main` stops has ended before the process does. Declare `has stopPolicy Drain` for work that must happen, which a stop runs to the end, and `has stopPolicy Discard` for work whose only point is its answer, which a stop drops; a service with both writes [a stop policy of its own](LANGUAGE_REFERENCE.md#a-stop-policy-of-your-own). `_ = spawn T.create()` is a one-shot. A message holds its service until it returns, so it never waits on another party (E3221). See [Owners and Handles](LANGUAGE_REFERENCE.md#owners-and-handles) and [Stopping a Service](LANGUAGE_REFERENCE.md#stopping-a-service).
 
 ```maxon
 typealias Total = int(0 to 1000000)

@@ -1,5 +1,5 @@
-// What the compiler calls where the source writes no call of it: a service's `finish`, the hooks of a backlog policy and
-// the `write` of a log sink's writer.
+// What the compiler calls where the source writes no call of it: a service's `finish`, the hooks of a backlog policy and of a
+// stop policy, and the `write` of a log sink's writer.
 
 let ServiceProgram = "typealias Mark = int(0 to 1000)\n\ninterface Sink\n\tfunction push(mutates self, n Mark)\nend 'Sink'\n\nservice Store implements Ends, Sink has stopPolicy Drain\n\tvar total as Mark\n\n\tstatic function create() returns Self\n\t\treturn Self\{total: 0\}\n\tend 'create'\n\n\texport function push(mutates self, n Mark) has backlogPolicy Turnaway\n\t\tself.total = n\n\tend 'push'\n\n\texport function pull(mutates self, n Mark) has backlogPolicy Turnaway\n\t\tself.total = n\n\tend 'pull'\n\n\texport function clear(mutates self)\n\t\tself.total = 0\n\tend 'clear'\n\n\tfunction finish(consumes self)\n\t\tprint(\"\{self.total\}\\n\")\n\tend 'finish'\nend 'Store'\n\ntype Turnaway implements SheddingPolicy with Store.Message\n\tstatic function admit(arrival Arrival, message Store.Message) returns Admission\n\t\treturn Admission.queue\n\tend 'admit'\n\n\tfunction shed(mutates self, pending PendingView with Store.Message)\n\tend 'shed'\nend 'Turnaway'\n\nservice Feed has stopPolicy Drain\n\tvar seen as Mark\n\n\tstatic function create() returns Self\n\t\treturn Self\{seen: 0\}\n\tend 'create'\n\n\texport function sample(mutates self, n Mark) has backlogPolicy DropOldest\n\t\tself.seen = n\n\tend 'sample'\nend 'Feed'\n\nfunction fill(store Store.handle)\n\ttry store.push(1) otherwise ignore\n\ttry store.pull(2) otherwise ignore\nend 'fill'\n\nfunction wipe(store Store.handle)\n\ttry store.clear() otherwise ignore\nend 'wipe'\n\nfunction relay(sink Sink.handle)\n\ttry sink.push(3) otherwise ignore\nend 'relay'\n\nfunction offer(feed Feed.handle)\n\ttry feed.sample(1) otherwise ignore\nend 'offer'\n\nfunction main() returns ExitCode\n\tlet store = spawn Store.create()\n\tfill(store.handle)\n\twipe(store.handle)\n\trelay(store.handle)\n\tstore.handle.requestStop()\n\tstore.stop()\n\tlet feed = spawn Feed.create()\n\toffer(feed.handle)\n\tfeed.handle.requestStop()\n\tfeed.stop()\n\treturn 0\nend 'main'\n\ntype Plain implements Sink\n\tvar last as Mark\n\n\tstatic function create() returns Self\n\t\treturn Self\{last: 0\}\n\tend 'create'\n\n\tfunction push(mutates self, n Mark)\n\t\tself.last = n\n\tend 'push'\nend 'Plain'\n\nfunction nudge(mutates sink Sink)\n\tsink.push(4)\nend 'nudge'\n"
 
@@ -126,6 +126,37 @@ test 'a send calls the hooks of a policy the library declares'
 	try Expect.contains(texts, needle: "DropOldest.shed|6|made by the compiler for a backlog policy|", message: "the library's shed")
 	try Expect.contains(entryHolding(calls, needle: "DropOldest.shed").text(), needle: " @ {sent}", message: "the send that runs it")
 end 'a send calls the hooks of a policy the library declares'
+
+let StopProgram = "typealias Mark = int(0 to 1000)\n\ntype KeepAll implements StopPolicy with Store.Message\n\tfunction atStop(mutates self, message Store.Message) returns StopDecision\n\t\treturn StopDecision.run\n\tend 'atStop'\nend 'KeepAll'\n\nservice Store has stopPolicy KeepAll\n\tstatic function create() returns Self\n\t\treturn Self\{\}\n\tend 'create'\n\n\texport function push(n Mark)\n\t\tprint(\"\{n\}\\n\")\n\tend 'push'\nend 'Store'\n\nfunction fill(store Store.handle)\n\ttry store.push(1) otherwise ignore\nend 'fill'\n\nfunction ring(store Store.handle)\n\tlet timer = Timer.notifyAfter(1, message: store.post(Store.Message.push(2)))\n\ttimer.cancel()\nend 'ring'\n\nfunction main() returns ExitCode\n\tlet store = spawn Store.create()\n\tfill(store.handle)\n\tring(store.handle)\n\tstore.stop()\n\treturn 0\nend 'main'\n"
+
+function stopProbes(mutates client LspClient, root FilePath, a String) returns StringArray throws LspClientError
+	try client.openedAtRoot(root, uri: a, content: StopProgram)
+	var answers = StringArray.create(0)
+	answers.push(entryTexts(try outgoingCallsOn(client, uri: a, content: StopProgram, line: 18, word: "fill")))
+	answers.push(entryTexts(try incomingCallsOn(client, uri: a, content: StopProgram, line: 3, word: "atStop")))
+	answers.push((try client.takeWarnings()).joined(separator: " "))
+	return answers
+end 'stopProbes'
+
+test 'a send and a post call the atStop of the service s own stop policy'
+	let root = stagedSingleFile("stop-policy-calls", content: StopProgram)
+	let a = fileUriOf(root.join(harness.FirstSiblingFileName))
+	var client = LspClient.start()
+	let answers = try stopProbes(client, root: root, a: a) otherwise (e) 'failed'
+		try abandonedStagedSession(client, staged: root, failure: e, doing: "reading the calls of a stop policy")
+		return
+	end 'failed'
+	client.release()
+	harness.discardStagedDir(root)
+	let hooked = "made by the compiler for a stop policy"
+	let pushed = spanOn(StopProgram, line: 19, word: "push")
+	let posted = spanOn(StopProgram, line: 23, word: "post")
+	let push = "Store.push|6||{a}:{spanOn(StopProgram, line: 13, word: "push")} @ {pushed}"
+	let filled = [push, "KeepAll.atStop|6|{hooked}|{a}:{spanOn(StopProgram, line: 3, word: "atStop")} @ {pushed}"].joined(separator: "\n")
+	let fill = "fill|12|{hooked}|{a}:{spanOn(StopProgram, line: 18, word: "fill")} @ {pushed}"
+	let ring = "ring|12|{hooked}|{a}:{spanOn(StopProgram, line: 22, word: "ring")} @ {posted}"
+	try Expect.equal(answers.joined(separator: "\n--\n"), expected: [filled, "{fill}\n{ring}", ""].joined(separator: "\n--\n"), message: "the atStop that a send and a post run, seen from both ends")
+end 'a send and a post call the atStop of the service s own stop policy'
 
 function writerProbes(mutates client LspClient, root FilePath, a String) returns StringArray throws LspClientError
 	try client.openedAtRoot(root, uri: a, content: WriterProgram)

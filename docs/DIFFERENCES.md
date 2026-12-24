@@ -252,10 +252,11 @@
   owner's `stop()` where it is the last statement to name the owner in the block that binds it. `fix` writes the `stop()`
   an owner still lacks and `.handle` for a clone of one, and binds a spawn written where a handle is expected.
 - **A service says what a stop does with the messages still queued**, which maxon has no form for: `service Log has stopPolicy Drain` runs
-  them and `service Cache has stopPolicy Discard` drops them, whoever asks for the end. Every service says which (`E3908`);
+  them, `service Cache has stopPolicy Discard` drops them and a policy of the program's own answers for each, whoever asks
+  for the end. Every service names one (`E3908`);
   what waits at a maxon service's end is run, so the converter writes `has stopPolicy Drain`. The owner's `stop()` waits
   for the end, except in a service's code, where it returns at once and that
-  service's own end waits for the child's. A message with a parameter that cannot be dropped, of a service whose stop policy is `Discard`, has a second
+  service's own end waits for the child's. A message with a parameter that cannot be dropped, of a service whose stop policy may drop it, has a second
   body, `end 'write' unrun 'dropped'`, which runs in its place where a stop drops it (see "How a service ends" and "The
   unrun body" in SUBSET.md).
 - **A service may not declare a method that a built-in one hides.** `stop` is the end of the owner, so a method of that
@@ -323,9 +324,9 @@
   with a member `Message` of its own and no message that names a policy), which a policy reads its messages as (see "The
   message union" in SUBSET.md). The policies are the library's
   (`stdlib/services`), and maxon's spec tests name none.
-- **A stop may drop the queued messages**, which maxon has no form for: those of a service whose stop policy is `Discard` are not handled, so the
-  awaits of their replies fail with `serviceStopped`, a case the compiler adds to the error of every await of such a
-  service's replies; a shed message's await fails with `busy` so. maxon's `shutdown()` is the owner's `stop()` here, and a
+- **A stop may drop the queued messages**, which maxon has no form for: those that a service's stop policy drops, every one under `Discard`, are not
+  handled, so the awaits of their replies fail with `serviceStopped`, a case the compiler adds to the error of every await
+  of the replies of a service whose policy may drop one; a shed message's await fails with `busy` so. maxon's `shutdown()` is the owner's `stop()` here, and a
   handle's `requestStop()`; a message asks for its own service's end with `self.handle.requestStop()`. A task awaits a
   service's end with `h.stopped()`, and anything, a message among it, asks without waiting whether a service
   was asked to stop with `h.isStopRequested()`, neither of which maxon has a form for (see "Stops" in SUBSET.md). maxon's spec
@@ -1007,7 +1008,7 @@
   the bare name of two cases (`E3085`), so it fails with two error types (`E3991`). A send through an interface handle merges as
   one through the type's own handle does, and so does a send of a kind with a policy, whose `SendBusyError` adds `busy` after
   `cancelled`; the cases the compiler adds to the await (`busy` of a policy that sheds, `serviceStopped` of a
-  service whose stop policy is `Discard`) are the send's cases of those names. A try block's handler may be maxon's terminal
+  service whose stop policy may drop a message) are the send's cases of those names. A try block's handler may be maxon's terminal
   `end 'work' otherwise panic("...")` or `otherwise throws E.x`, each with or without `(e)`, the one statement of its handler,
   which need not match on the error; there is no block handler `otherwise (e) 'label'` on a `try` expression
   inside brackets and no `default throws` in a match. Maxon's `E3168` (a `throws` that nothing throws) is not raised, so a sharper range analysis never breaks a program, but a `try` that covers nothing that can fail is `E3944` (see "Checked arithmetic" in SUBSET.md). A `try` covers every
@@ -1854,7 +1855,7 @@
   case `serviceStopped` carries the arguments (see "Services" in SUBSET.md, "A linear kind"), and for every other kind the built-in `SendError`
   (`serviceStopped`), which gives the arguments no way back: they are dropped; where maxon names `<Service>.<message>.sendError` for every kind, here it names the error of a
   kind that gives its arguments back alone, and the name of any other is `E3011` ("Services", "A linear kind"). A message that takes a value that cannot be dropped must take it `consumes`, names no policy
-  but `Keep`, is not posted and, where the stop policy is `Discard`, has an unrun body, each judged of a generic service at the instance
+  but `Keep`, is not posted and, where the stop policy may drop a message, has an unrun body, each judged of a generic service at the instance
   where its declaration cannot tell, where maxon, which drops a value of any type,
   has none of these rules. A `Reply with T` is built in, the cell its sender awaits, where maxon's library declares a record that holds
   it, and the state of a service whose state can hold a Reply is dropped once a stop's queued messages have run, where any
@@ -3244,7 +3245,7 @@
   A responder may be sent to a service in a message, under the rules of a kind that carries a value that cannot be dropped:
   the kind takes it `consumes` (`E3966`), names no policy or `has backlogPolicy Keep` (`E3967`), is not posted (`E3968`), and is
   sent through the service's own handle or the handle of an interface whose requirement takes the responder as declared
-  (`E3177`). On a service whose stop policy is `Discard` the kind has an unrun body, which answers the responder.
+  (`E3177`). On a service whose stop policy may drop a message the kind has an unrun body, which answers the responder.
   So a service that receives responders is a Keep service. A send to it that fails gives
   the responder back to the sender in the message's own error (`Auth.check.sendError`, case `serviceStopped`), which
   must answer it, for example with `fail(StatusCode.serviceUnavailable)`.

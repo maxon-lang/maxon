@@ -590,6 +590,18 @@ function serviceIsStopRequested(given Count) returns bool
 	return not serviceLive(handle, given: given) or isClosed(handle)
 end 'serviceIsStopRequested'
 
+// serviceStopAsked is serviceIsStopRequested of the service of the running message, which holds its record. A read before a
+// stop's exchange runs the message unasked, as one that was running when the stop came runs to its end; the gate stays closed.
+function serviceStopAsked(state Count) returns bool
+	return isClosed(__Raw.wrappingSub(state, right: serviceStateOffset))
+end 'serviceStopAsked'
+
+// serviceStopDropped is what a behaviour calls as its stop policy drops the message, which only a stop may: one dropped on
+// an open service would be lost with nothing to say so.
+function serviceStopDropped(state Count)
+	if not serviceStopAsked(state) then runtimeFatal("a stop policy dropped a message of a service that was not asked to stop")
+end 'serviceStopDropped'
+
 function serviceMostQueued(given Count) returns Count
 	let handle = serviceRecord(given)
 	return __Raw.loadAcquire(handle, offset: serviceMostOffset)
@@ -672,8 +684,12 @@ end 'shutdownRecord'
 // serviceShedStart, which answers whether it was stopped, so the behaviours queued still run their thunks, one after another as
 // before, but drop what they hold and fail their replies' awaits with serviceStopped instead of running their handlers. The
 // message that runs as it stops ends as it would. The senders it slows are let go at once, as at a shutdown and as a catching
-// up lets them go, and none is slowed by it again, so no sender waits on a service that will never catch up. A type that no stop
-// drops messages of holds no such start, and its messages start as they did.
+// up lets them go, and none is slowed by it again, so no sender waits on a service that will never catch up. A type of another
+// stop policy holds no such start, and its messages start as they did.
+//
+// A stop policy of the program's own stops its service as Drain does (shutdownCloses), and serviceStoppedNow is never set on
+// it: each behaviour asks, once its message has started, whether the service was asked to stop (serviceStopAsked), asks the
+// policy where it was, and drops the message where the policy says so (serviceStopDropped).
 let stopRun = 0 as Count
 
 let stopStopped = 1 as Count
@@ -1291,8 +1307,8 @@ function isWatch(cell Count) returns bool
 	return isCell(cell) and __Raw.loadWord(cell, offset: greenServiceOffset) != noService
 end 'isWatch'
 
-// serviceStopStart is serviceStart of a message of a type whose stop may drop it, and says whether it runs or its service was
-// stopped at once.
+// serviceStopStart is serviceStart of a message of a type whose stop policy is Discard, and says whether it runs or its
+// service was stopped at once.
 function serviceStopStart(state Count) returns Count
 	serviceStart(state)
 	if stoppedAtOnce(__Raw.wrappingSub(state, right: serviceStateOffset)) then return stopStopped

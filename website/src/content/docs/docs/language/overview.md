@@ -103,7 +103,7 @@ what the declaration has.
 
 | Clause | On |
 |--------|----|
-| `has stopPolicy Drain` or `has stopPolicy Discard` | a `service`, which must have one ([Stopping a Service](/docs/language/async/#stopping-a-service)) |
+| `has stopPolicy T` or `has stopPolicy self.field` | a `service`, which must have one ([Stopping a Service](/docs/language/async/#stopping-a-service)) |
 | `has backlogPolicy T` | a message, optionally ([Messages and Replies](/docs/language/async/#messages-and-replies)) |
 | `has workers n` | a `parallel` loop, optionally ([The Parallel Loop](/docs/language/async/#the-parallel-loop--parallel)) |
 | `requires a < b` | a function and an interface's requirement ([Preconditions](/docs/language/functions/#preconditions)), and a `while`, as its invariant |

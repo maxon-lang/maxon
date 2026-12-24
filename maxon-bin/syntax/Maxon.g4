@@ -202,10 +202,11 @@ constDecl
 
 // A `service` has the body of a type, and its export and public instance methods are its messages by declaration, where `self.handle` and
 // `reply.later()` are written (docs/SUBSET.md, "Services"). It is a reserved word, so no module is named `service`.
-// A service's `has stopPolicy T` declares the end a stop gives it.
+// A service's `has stopPolicy T`, or `has stopPolicy self.field` with a policy that a field of the service holds, declares
+// what a stop does with the messages still queued (docs/SUBSET.md, "Stops").
 typeDecl
     : visibility=('export' | 'public')? ('type' | isService='service') name=Name{declares} ('is' noncopyable='noncopyable')? typeParams=usesClause? conforms=conformsClause? where=whereClause?
-      ({atServiceHas}? Name{clause} clauseWord=Name policy=typeRef)? Newline{opensMembers}
+      ({atServiceHas}? Name{clause} clauseWord=Name (policyOfSelf='self' ^'.' policyField=Name | policy=typeRef))? Newline{opensMembers}
       (Indent{passesMembers} ((aliases+=aliasDecl | fields+=fieldDecl | {atStaticLet}? statics+=staticLetDecl | methods+=funcDecl) Newline{passesMembers})+ Dedent)?
       closer=blockEnd end=endLabel?
     ;

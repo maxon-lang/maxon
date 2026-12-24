@@ -1,0 +1,62 @@
+// A Store's own stop policy runs the saves queued at a stop and drops its progress updates, which run their unrun body in
+// their place. go sends the others to its own service and asks for the end, so each waits at the stop, and the end comes after
+// all of them.
+// schedules: 6
+//> saved 1
+//> saved 2
+//> finished: 2 saved, 2 updates dropped
+typealias Percent = int(0 to 100)
+
+typealias Tally = int(0 to 1000000)
+
+type SavesOnly implements StopPolicy with Store.Message
+	function atStop(mutates self, message Store.Message) returns StopDecision
+		return match message 'm'
+			save(_) gives StopDecision.run
+			progress(_) gives StopDecision.drop
+			go gives StopDecision.drop
+		end 'm'
+	end 'atStop'
+end 'SavesOnly'
+
+service Store implements Ends has stopPolicy SavesOnly
+	var saved as Tally
+	var dropped as Tally
+
+	static function create() returns Self
+		return Self{saved: 0, dropped: 0}
+	end 'create'
+
+	export function go()
+		try self.handle.save(1) otherwise ignore
+		try self.handle.progress(50) otherwise ignore
+		try self.handle.save(2) otherwise ignore
+		try self.handle.progress(100) otherwise ignore
+		self.handle.requestStop()
+	end 'go'
+
+	export function save(mutates self, id Tally)
+		self.saved = try self.saved + 1 otherwise 0
+		print("saved {id}\n")
+	end 'save'
+
+	export function progress(mutates self, done Percent)
+		print("progress {done}\n")
+	end 'progress' unrun 'dropped'
+		self.dropped = try self.dropped + 1 otherwise 0
+	end 'dropped'
+
+	function finish(consumes self)
+		print("finished: {self.saved} saved, {self.dropped} updates dropped\n")
+	end 'finish'
+end 'Store'
+
+function main() returns ExitCode
+	let store = spawn Store.create()
+	try store.go() otherwise panic("a running service takes the send")
+	await store.stopped()
+	store.stop()
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

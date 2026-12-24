@@ -1,0 +1,79 @@
+export typealias Id = int(0 to 100)
+
+// Each service's first message hands the service's own handle to its feeder, which sends it messages and asks it to stop: what
+// the feeder sends waits at the stop, since the service is still in the message that fed it.
+export interface StoreFeeder requires service
+	function feed(service Store.handle)
+end 'StoreFeeder'
+
+export interface CountedFeeder requires service
+	function feed(service Counted.handle)
+end 'CountedFeeder'
+
+type SavesOnly implements StopPolicy with Store.Message
+	function atStop(mutates self, message Store.Message) returns StopDecision
+		return match message 'm'
+			first gives StopDecision.drop
+			save(_) gives StopDecision.run
+			progress(_) gives StopDecision.drop
+		end 'm'
+	end 'atStop'
+end 'SavesOnly'
+
+export service Store has stopPolicy SavesOnly
+	var feeder as StoreFeeder
+
+	export static function create(consumes feeder StoreFeeder) returns Self
+		return Self{feeder: feeder}
+	end 'create'
+
+	export function first()
+		self.feeder.feed(self.handle)
+	end 'first'
+
+	export function save(id Id) has backlogPolicy Keep
+		print("saved {id}\n")
+	end 'save'
+
+	export function progress(done Id) has backlogPolicy Keep
+		print("progress {done}\n")
+	end 'progress' unrun 'dropped'
+		print("progress {done} dropped\n")
+	end 'dropped'
+end 'Store'
+
+type Counting uses Message implements StopPolicy with Message
+	var asked as Id
+
+	static function create() returns Self
+		return Self{asked: 0}
+	end 'create'
+
+	function atStop(mutates self, message Message) returns StopDecision
+		self.asked = try self.asked + 1 otherwise 0
+		return StopDecision.drop
+	end 'atStop'
+end 'Counting'
+
+export service Counted implements Ends has stopPolicy self.stops
+	var stops as Counting with Counted.Message
+	var feeder as CountedFeeder
+
+	export static function create(consumes feeder CountedFeeder) returns Self
+		return Self{stops: Counting.create(), feeder: feeder}
+	end 'create'
+
+	export function first()
+		self.feeder.feed(self.handle)
+	end 'first'
+
+	export function ping(n Id) has backlogPolicy Keep
+		print("ping {n}\n")
+	end 'ping' unrun 'dropped'
+		print("ping {n} dropped\n")
+	end 'dropped'
+
+	function finish(consumes self)
+		print("asked {self.stops.asked} times\n")
+	end 'finish'
+end 'Counted'

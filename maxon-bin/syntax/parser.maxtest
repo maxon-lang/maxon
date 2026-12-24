@@ -502,7 +502,7 @@ end 'clauseFields'
 
 function serviceFields(tree ast.Tree, td ast.TypeDecl) returns String
 	var declared = "-"
-	if td.clauseWord != "" then declared = ast.typeRefName(tree, id: td.policy).clone()
+	if td.clauseWord != "" then declared = operandText(tree, ofSelf: td.policyOfSelf, field: td.policyField, policy: td.policy)
 	var out = "{td.name}: {td.clauseWord} {declared}; "
 	for method in td.methods 'methods'
 		out = "{out}{functionFields(tree, f: method)}"
@@ -512,14 +512,18 @@ end 'serviceFields'
 
 function functionFields(tree ast.Tree, f ast.FuncDecl) returns String
 	if f.clauseWord == "" then return ""
-	let operand = "self.{f.policyField}" if f.policyOfSelf else ast.typeRefName(tree, id: f.policy).clone()
-	return "{f.name}: {f.clauseWord} {operand}; "
+	return "{f.name}: {f.clauseWord} {operandText(tree, ofSelf: f.policyOfSelf, field: f.policyField, policy: f.policy)}; "
 end 'functionFields'
+
+function operandText(tree ast.Tree, ofSelf bool, field String, policy ast.NodeID) returns String
+	return "self.{field}" if ofSelf else ast.typeRefName(tree, id: policy).clone()
+end 'operandText'
 
 test 'the clauses of has fill the tree'
 	let clauses = "service S has stopPolicy Drain\n\texport function f() has backlogPolicy Latest\n\tend 'f'\n\n\texport function g()\n\t\thas backlogPolicy self.p\n\n\tend 'g'\nend 'S'\n\nservice D\n\thas stopPolicy Discard\nend 'D'\n\nfunction h()\n\tparallel i in 0 upto 3\n\t\thas workers 2 'l'\n\n\t\th()\n\tend 'l'\nend 'h'\n"
 	let want = "S: stopPolicy Drain; f: backlogPolicy Latest; g: backlogPolicy self.p; D: stopPolicy Discard; loop workers; "
 	table.assertEqStr(clauseFields(parsedClean(clauses)), expected: want, label: "the clauses")
+	table.assertEqStr(clauseFields(parsedClean("service F has stopPolicy self.p\nend 'F'\n\nservice G\n\thas stopPolicy self.q\n\n\tvar q as P\nend 'G'\n")), expected: "F: stopPolicy self.p; G: stopPolicy self.q; ", label: "a field of the service as its stop policy")
 	table.assertEqStr(clauseFields(parsedClean("service E uses T where T implements isolated has stopPolicy Drain\nend 'E'\n")), expected: "E: stopPolicy Drain; ", label: "a clause after a capability word")
 	table.assertEqStr(clauseFields(parsedClean("function f() has policy T\nend 'f'\n")), expected: "f: policy T; ", label: "another word after has")
 end 'the clauses of has fill the tree'

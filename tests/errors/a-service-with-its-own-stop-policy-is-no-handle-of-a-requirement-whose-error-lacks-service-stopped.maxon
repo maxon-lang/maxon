@@ -1,0 +1,36 @@
+// The requirement throws an error with no case serviceStopped, so the reply that the service's own stop policy may drop has
+// nothing to fail with.
+typealias Ids = int(0 to 1000)
+
+enum AskFailure implements Error
+	bad
+end 'AskFailure'
+
+interface Asked
+	function q() returns Ids throws AskFailure
+end 'Asked'
+
+type RunsAll implements StopPolicy with Abrupt.Message
+	function atStop(mutates self, message Abrupt.Message) returns StopDecision
+		return StopDecision.run
+	end 'atStop'
+end 'RunsAll'
+
+service Abrupt implements Asked has stopPolicy RunsAll
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function q() returns Ids throws AskFailure
+		return 4
+	end 'q'
+end 'Abrupt'
+
+function main() returns ExitCode
+	let abrupt = spawn Abrupt.create()
+	let h = abrupt.handle as Asked.handle
+	return (try await h.q() otherwise 9) as ExitCode
+end 'main'
+
+// unsupported-targets: wasm32-wasi
+// expect-error: E3177 at 31:24 containing the reply of 'Abrupt.q' may fail with serviceStopped, since a stop of 'Abrupt' may drop the queued messages, and 'Asked.q' does not declare it: give 'AskFailure' a case `serviceStopped`, or send it through 'Abrupt.handle'

@@ -1,17 +1,37 @@
 /// What a stop does with the messages still queued on a service: the stop policy a `service` names in its
-/// `has stopPolicy` clause. The stop policies are the two types of this module, `Drain` and `Discard`: a type of a program
-/// is none, whether or not it implements this.
+/// `has stopPolicy` clause. A service asked to stop asks its policy about a message once, where that message would start,
+/// on the service's thread; a message that started before the stop runs to its end, and one a backlog policy shed is not
+/// asked about. `Message` is the message union of the service, `Api.Message`, a case for each of its message kinds, whose
+/// payload is the message's arguments. The policy is lent the message: it may read it, but never keep or change it. It
+/// waits on no other party and throws nothing. A policy with state of its own is a field of the service, set by its
+/// factory and named by `has stopPolicy self.field`, and it changes that field and nothing else of the service.
 /// @category Services
-public interface StopPolicy
+public interface StopPolicy uses Message requires service
+	function atStop(mutates self, message Message) returns StopDecision
 end 'StopPolicy'
+
+/// What a stop policy decides for a message that would start after its service was asked to stop.
+/// @category Services
+public enum StopDecision
+	// run handles the message.
+	run
+	// drop does not handle it: its `unrun` body, if it has one, runs in its place, and a reply it owes fails.
+	drop
+end 'StopDecision'
 
 /// The stop policy that runs the messages still queued, after which the service ends.
 /// @category Services
-public type Drain implements StopPolicy
+public type Drain uses Message implements StopPolicy with Message
+	public function atStop(mutates self, message Message) returns StopDecision
+		return StopDecision.run
+	end 'atStop'
 end 'Drain'
 
 /// The stop policy that drops the messages still queued, after which the service ends. A dropped message with an `unrun`
 /// body runs that body in its place.
 /// @category Services
-public type Discard implements StopPolicy
+public type Discard uses Message implements StopPolicy with Message
+	public function atStop(mutates self, message Message) returns StopDecision
+		return StopDecision.drop
+	end 'atStop'
 end 'Discard'

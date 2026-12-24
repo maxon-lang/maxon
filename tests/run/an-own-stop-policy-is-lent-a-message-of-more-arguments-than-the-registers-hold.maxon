@@ -1,0 +1,79 @@
+// A stop policy is lent every argument of a message that has more than the registers hold, sent or waiting in the pending word
+// of a Latest kind, and the handler or the unrun body then takes the same ones.
+// schedules: 6
+//> ask 1 b1 1.5 true e1 2 7 h1 2.25 j1 11 l1
+//> ran 1 b1 1.5 true e1 2 7 h1 2.25 j1 11 l1
+//> ask 2 b2 1.5 true e2 2 7 h2 2.25 j2 11 l2
+//> unrun 2 b2 1.5 true e2 2 7 h2 2.25 j2 11 l2
+//> late 3 b3 1.5 true e3 2 7 h3 2.25 j3 11 l3
+//> lran 3 b3 1.5 true e3 2 7 h3 2.25 j3 11 l3
+//> end 3
+typealias N = int(0 to 1000)
+
+typealias F = float(0.0 to 1000.0)
+
+typealias Texts = Array with String
+
+type P implements StopPolicy with S.Message
+	var cnt as N
+
+	static function create() returns Self
+		return Self{cnt: 0}
+	end 'create'
+
+	function atStop(mutates self, message S.Message) returns StopDecision
+		self.cnt = try self.cnt + 1 otherwise 0
+		match message 'm'
+			go then return StopDecision.drop
+			many(a, b, c, d, e, f, g, h, i, j, k, l) then print("ask {a} {b} {c} {d} {e} {f.count()} {g} {h} {i} {j} {k} {l}\n")
+			late(a, b, c, d, e, f, g, h, i, j, k, l) then print("late {a} {b} {c} {d} {e} {f.count()} {g} {h} {i} {j} {k} {l}\n")
+		end 'm'
+		return StopDecision.run if self.cnt mod 2 == 1 else StopDecision.drop
+	end 'atStop'
+end 'P'
+
+service S implements Ends has stopPolicy self.p
+	var p as P
+
+	static function create() returns Self
+		return Self{p: P.create()}
+	end 'create'
+
+	export function go()
+		for i in 1 to 2 'l'
+			try self.handle.many(i, b: "b{i}", c: 1.5, d: true, e: "e{i}", f: ["x{i}", "y"], g: 7, h: "h{i}", i: 2.25, j: "j{i}", k: 11, l: "l{i}") otherwise ignore
+		end 'l'
+		let i = 3 as N
+		try self.handle.late(i, b: "b{i}", c: 1.5, d: true, e: "e{i}", f: ["x{i}", "y"], g: 7, h: "h{i}", i: 2.25, j: "j{i}", k: 11, l: "l{i}") otherwise ignore
+		self.handle.requestStop()
+	end 'go'
+
+	export function many(a N, consumes b String, c F, d bool, consumes e String, consumes f Texts, g N, consumes h String, i F, consumes j String, k N, consumes l String)
+		print("ran {a} {b} {c} {d} {e} {f.count()} {g} {h} {i} {j} {k} {l}\n")
+	end 'many' unrun 'dd'
+		print("unrun {a} {b} {c} {d} {e} {f.count()} {g} {h} {i} {j} {k} {l}\n")
+	end 'dd'
+
+	export function late(a N, consumes b String, c F, d bool, consumes e String, consumes f Texts, g N, consumes h String, i F, consumes j String, k N, consumes l String)
+		has backlogPolicy Latest
+
+		print("lran {a} {b} {c} {d} {e} {f.count()} {g} {h} {i} {j} {k} {l}\n")
+	end 'late' unrun 'dd'
+		print("lunrun {a} {b} {c} {d} {e} {f.count()} {g} {h} {i} {j} {k} {l}\n")
+	end 'dd'
+
+	function finish(consumes self)
+		print("end {self.p.cnt}\n")
+	end 'finish'
+end 'S'
+
+function main() returns ExitCode
+	let s = spawn S.create()
+	let e = s.stopped()
+	try s.go() otherwise panic("x")
+	await e
+	s.stop()
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi

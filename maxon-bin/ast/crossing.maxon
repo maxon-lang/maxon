@@ -1224,10 +1224,17 @@ export function unnamedRemedy(lost LostParams) returns String
 	return ""
 end 'unnamedRemedy'
 
-// missingUnrunText is E3958 of serviceName, whose stop policy is Discard, whose message kind has the linear parameter that linear says
+// missingUnrunText is E3958 of serviceName, whose stop policy may drop it, whose message kind has the linear parameter that linear says
 // and no unrun body; other adds what else makes it legal.
-export function missingUnrunText(serviceName String, kind String, linear String, drain String, other String) returns String
-	return "'{serviceName}' is declared '{stopPolicyClause(discardStopPolicy)}', so a stop drops the messages queued on it unhandled, and its message '{kind}' takes {linear}, which cannot be dropped, with nothing to end it: give the message a body that runs in its place where it is dropped, `end '{kind}' {unrunWord} 'dropped'` ... `end 'dropped'`, or declare the service '{stopPolicyClause(drain)}', which runs every message queued at a stop{other}"
+export function missingUnrunText(p Project, tt TypeSlot, reads TypeTable, state TypeID, serviceName String, kind String, linear String, other String) returns String
+	let declared = stopPolicyClause(declaredStopOperand(p, tt: tt, reads: reads, t: state))
+	let drain = headerPolicySpelling(p, tt: tt, reads: reads, t: state, policy: drainStopPolicy)
+	let drops = match declaredStop(tt, reads: reads, nt: state) 'end'
+		discards gives "drops"
+		asks gives "may drop"
+		drains panic("ast: a stop of a service that drains drops no message")
+	end 'end'
+	return "'{serviceName}' is declared '{declared}', so a stop {drops} the messages queued on it unhandled, and its message '{kind}' takes {linear}, which cannot be dropped, with nothing to end it: give the message a body that runs in its place where it is dropped, `end '{kind}' {unrunWord} 'dropped'` ... `end 'dropped'`, or declare the service '{stopPolicyClause(drain)}', which runs every message queued at a stop{other}"
 end 'missingUnrunText'
 
 // postedKindPhrase names the kind of stateName that a post names, or may name where its message is written as no case.
@@ -1357,7 +1364,7 @@ end 'instanceLinearRefusals'
 
 // instanceKindRefusals are the refusals, at state, an instance of a generic service, of the kind spawned for what its
 // declaration left open (LinearQuestion.leftOpen) and the instance makes undroppable: a let parameter (E3966), and of a
-// message a policy that may drop it (E3967) and no unrun body where the service's stop policy is Discard (E3958), each of which
+// message a policy that may drop it (E3967) and no unrun body where the service's stop policy may drop it (E3958), each of which
 // would lose it.
 export function instanceKindRefusals(p Project, mutates ms ModuleState, mutates search CapSearch, state TypeID, spawned SpawnedKind) returns CrossingRefusals
 	var out = CrossingRefusals.create(0)
@@ -1388,8 +1395,8 @@ export function instanceKindRefusals(p Project, mutates ms ModuleState, mutates 
 		let policy = atInstance(ms.types, reads: p.types, instance: state, t: entry.policy)
 		out.push(CrossingRefusal.make(diag.errLinearKindPolicy, message: droppingPolicyText(unbrandedName(ms.types, reads: p.types, t: policy), kind: entry.name, serviceName: stateName, linear: linear, other: remedy)))
 	end 'policed'
-	if declaredDiscards(ms.types, reads: p.types, nt: state) and not unrunOf(ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, kind: spawned.kind).isSome() 'unended'
-		out.push(CrossingRefusal.make(diag.errMissingUnrun, message: missingUnrunText(stateName, kind: entry.name, linear: linear, drain: headerPolicySpelling(p, tt: ms.types, reads: p.types, t: state, policy: drainStopPolicy), other: "{unnamedRemedy(lost)}{remedy}")))
+	if stopMayDrop(ms.types, reads: p.types, nt: state) and not unrunOf(ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, kind: spawned.kind).isSome() 'unended'
+		out.push(CrossingRefusal.make(diag.errMissingUnrun, message: missingUnrunText(p, tt: ms.types, reads: p.types, state: state, serviceName: stateName, kind: entry.name, linear: linear, other: "{unnamedRemedy(lost)}{remedy}")))
 	end 'unended'
 	return out
 end 'instanceKindRefusals'
