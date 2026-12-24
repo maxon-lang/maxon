@@ -358,7 +358,8 @@ end 'dumpTraces'
 
 // dumpThreads is one round of dumpTraces. Where the listing's own thread stands on its own stack and yet names a green thread, it is in
 // the switch or beside it (execute), and that green thread's switch record holds the whole of it: rt.stackSwitch saves it before it leaves
-// the stack and only reads it as it comes back. So it is listed from the record, as Go's tracebacksomeothers lists the M's curg. A thread
+// the stack and only reads it as it comes back. So it is listed from the record, as Go's tracebacksomeothers lists the M's curg, unless
+// another thread names it too, which then runs it (dumpGreenStack). A thread
 // on neither stack is in the handler of a signal, which may have stopped the green thread on its stack: the record is then an old one.
 function dumpThreads(line Count, scheduler Count, registers Count, own Count, now Count)
 	var here = noGreen
@@ -402,20 +403,27 @@ function dumpGreenHead(line Count, g Count, now Count) returns Count
 	return dumpText(line, at: at, text: ":")
 end 'dumpGreenHead'
 
-// threadRunning is the thread that runs a green thread, or noThread.
+// threadRunning is the thread that runs a green thread, or noThread. The asking thread is the answer only where no other names the green
+// thread, since one that is off its stack is not the one that runs it. The asking thread may be one with no context, which the
+// list does not hold.
 function threadRunning(scheduler Count, g Count) returns Count
+	let own = __Raw.threadContext()
+	var found = noThread
 	var thread = __Raw.loadAcquire(scheduler, offset: schedAllThreadsOffset)
 	while thread != noThread 'threads'
-		if __Raw.loadAcquire(thread, offset: contextGreenOffset) == g then return thread
+		if __Raw.loadAcquire(thread, offset: contextGreenOffset) == g 'names'
+			if thread != own then return thread
+			found = own
+		end 'names'
 		thread = __Raw.loadWord(thread, offset: contextAllNextOffset)
 	end 'threads'
-	return noThread
+	return found
 end 'threadRunning'
 
 // dumpGreenStack writes the line of a green thread that is not the failing one: one that runs on another thread as running, as Go's
 // tracebackothers does, with why the freeze did not stop it, and one that does not run from its switch record. One that a ready made
 // greenNotified runs or waits on a queue (markReady), which only the threads tell. One that is switched is off its stack, whatever its
-// status and the listing's own thread say (dumpThreads). The status and the thread's word are not written at once (execute), so a green
+// status and the listing's own thread say (dumpThreads), unless another thread has it. The status and the thread's word are not written at once (execute), so a green
 // thread may run by its status while no thread has it.
 function dumpGreenStack(line Count, scheduler Count, g Count, switched bool, now Count)
 	let at = dumpGreenHead(line, g: g, now: now)
@@ -426,7 +434,8 @@ function dumpGreenStack(line Count, scheduler Count, g Count, switched bool, now
 	end 'unstarted'
 	let status = __Raw.loadAcquire(g, offset: greenStatusOffset)
 	let thread = threadRunning(scheduler, g: g) if status == greenRunning or status == greenNotified else noThread
-	if not switched and (status == greenRunning or thread != noThread) 'running'
+	let left = switched and thread == __Raw.threadContext()
+	if not left and (status == greenRunning or thread != noThread) 'running'
 		var said as Count
 		if thread == noThread 'unnamed'
 			said = dumpText(line, at: at, text: " changing threads")

@@ -22,6 +22,8 @@
 //> the green thread under a signal's stack: yes
 //> the green thread that no thread names: yes
 //> the green thread that another thread names: yes
+//> the green thread that two threads name: yes
+//> the bounds of a green thread's stack without the stack's own record: yes
 //> a dump leaves out the thread's own stack: yes
 // expect-stderr: runtime stack: 0x
 
@@ -56,8 +58,10 @@ function main() returns ExitCode
 	report("the green thread that the thread is off", ok: testOff(testResumed(), place: __Raw.wrappingSub(testResumed(), right: 1)))
 	report("the green thread that has not run", ok: testOff(__Raw.greenStartAddress(), place: __Raw.greenStartAddress()))
 	report("the green thread under a signal's stack", ok: testUnderSignal())
-	report("the green thread that no thread names", ok: testUnnamed(" changing threads, its stack unavailable"))
-	report("the green thread that another thread names", ok: testElsewhere(scheduler))
+	report("the green thread that no thread names", ok: testNaming(noGreen, text: " changing threads, its stack unavailable"))
+	report("the green thread that another thread names", ok: testElsewhere(scheduler, offset: schedAllThreadsOffset, named: noGreen))
+	report("the green thread that two threads name", ok: testAlsoElsewhere(scheduler))
+	report("the bounds of a green thread's stack without the stack's own record", ok: testBounded())
 	report("a dump leaves out the thread's own stack", ok: testDumped(scheduler))
 	// Every other thread stops for good at the freeze of that dump, so the program ends without them.
 	flushStandardSlots()
@@ -222,29 +226,59 @@ function testSays(line Count, g Count, text String) returns bool
 	return testSame(line, wanted: wanted, count: dumpText(wanted, at: dumpGreenHead(wanted, g: g, now: monotonicNanos()), text: text))
 end 'testSays'
 
-// testUnnamed is whether the running green thread has a text in place of its calls where the listing's own thread does not name it, as
-// between the word of its status and that of the thread's in execute.
-function testUnnamed(text String) returns bool
+// testNaming is whether the running green thread has a text in place of its calls where the listing's own thread, off its stack, names
+// another or none, as between the word of its status and that of the thread's in execute.
+function testNaming(named Count, text String) returns bool
 	let context = __Raw.threadContext()
 	let g = greenCurrent()
 	let line = traceLine(__Raw.frameBuffer(traceListBytes))
-	__Raw.storeRelease(context, offset: contextGreenOffset, value: noGreen)
+	__Raw.storeRelease(context, offset: contextGreenOffset, value: named)
 	testOffStack(line, stackPointer: testThreadWord(switchSpOffset))
 	__Raw.storeRelease(context, offset: contextGreenOffset, value: g)
 	return testSays(line, g: g, text: text)
-end 'testUnnamed'
+end 'testNaming'
 
-// testElsewhere is testUnnamed where another thread names the green thread: a record on the list of threads that no thread runs by.
-function testElsewhere(scheduler Count) returns bool
-	let threads = __Raw.loadAcquire(scheduler, offset: schedAllThreadsOffset)
+// testElsewhere is testNaming where another thread names the running green thread: a record that no thread runs by, on the list of
+// threads after the link at offset of holder.
+function testElsewhere(holder Count, offset Count, named Count) returns bool
+	let next = __Raw.loadAcquire(holder, offset: offset)
 	let other = keep(contextBytes)
-	__Raw.storeWord(other, offset: contextAllNextOffset, value: threads)
+	__Raw.storeWord(other, offset: contextAllNextOffset, value: next)
 	__Raw.storeWord(other, offset: contextGreenOffset, value: greenCurrent())
-	__Raw.storeRelease(scheduler, offset: schedAllThreadsOffset, value: other)
-	let said = testUnnamed(" running on another thread, which did not stop in time, its stack unavailable")
-	__Raw.storeRelease(scheduler, offset: schedAllThreadsOffset, value: threads)
+	__Raw.storeRelease(holder, offset: offset, value: other)
+	let said = testNaming(named, text: " running on another thread, which did not stop in time, its stack unavailable")
+	__Raw.storeRelease(holder, offset: offset, value: next)
 	return said
 end 'testElsewhere'
+
+// testAlsoElsewhere is testElsewhere where the listing's own thread names the green thread too, whichever of the two is listed first.
+function testAlsoElsewhere(scheduler Count) returns bool
+	let g = greenCurrent()
+	return testElsewhere(scheduler, offset: schedAllThreadsOffset, named: g) and testElsewhere(__Raw.threadContext(), offset: contextAllNextOffset, named: g)
+end 'testAlsoElsewhere'
+
+// testBounded is whether the running stack is found, from its guard up to its record, with that record out of reach, as where another
+// thread has given the stack back.
+function testBounded() returns bool
+	let g = greenCurrent()
+	let stack = __Raw.loadAcquire(g, offset: greenStackOffset)
+	let guard = __Raw.loadWord(stack, offset: pooledStackLowOffset)
+	let floor = pooledStackFloor(stack)
+	__Raw.storeRelease(g, offset: greenStackOffset, value: keep(pooledStackBytes))
+	let live = __Raw.framePointer()
+	let bounded = testInGreen(live, green: true, low: live, high: stack) and testInGreen(guard, green: true, low: floor, high: stack)
+	let outside = testInGreen(__Raw.wrappingSub(guard, right: 1), green: false, low: 0, high: 0) and testInGreen(stack, green: false, low: 0, high: 0)
+	__Raw.storeRelease(g, offset: greenStackOffset, value: stack)
+	return bounded and outside
+end 'testBounded'
+
+// testInGreen is whether an address is held by the green thread's stack, with low and high to walk between, or is not.
+function testInGreen(live Count, green bool, low Count, high Count) returns bool
+	var least as Count
+	var past as Count
+	let held = runningStack(live, low: least, high: past) == RunningStack.green
+	return held == green and (not green or (least == low and past == high))
+end 'testInGreen'
 
 // testDumped is whether the thread that writes the dump lists nothing of its own stack, the green thread passed over as one that has ended.
 function testDumped(scheduler Count) returns bool

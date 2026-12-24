@@ -133,21 +133,21 @@ end 'stoppedRegister'
 // is into the program's code.
 function threadStack(live Count, sets low Count, sets high Count) returns bool
 	let context = __Raw.threadContext()
-	let guard = __Raw.loadWord(context, offset: contextStackGuardOffset)
+	return stackHolds(live, guard: __Raw.loadWord(context, offset: contextStackGuardOffset), top: __Raw.loadWord(context, offset: contextStackRootOffset), low: low, high: high)
+end 'threadStack'
+
+// stackHolds is threadStack of the stack whose guard's lowest address and top are given.
+function stackHolds(live Count, guard Count, top Count, sets low Count, sets high Count) returns bool
 	#if os(Windows) or os(Linux) or os(macOS)
-		return stackHolds(live, guard: guard, floor: __Raw.wrappingAdd(guard, right: stackGuardBytes), top: __Raw.loadWord(context, offset: contextStackRootOffset), low: low, high: high)
+		let floor = __Raw.wrappingAdd(guard, right: stackGuardBytes)
+		let held = live >= guard and live < top
+		low = live if live > floor else floor
+		high = top if held else noStackTop
+		return held
 	#endif
 	#if os(Wasi)
 		runtimeFatal(noSchedulerReason)
 	#endif
-end 'threadStack'
-
-// stackHolds is threadStack of the stack whose guard's lowest address, first address past the guard and top are given.
-function stackHolds(live Count, guard Count, floor Count, top Count, sets low Count, sets high Count) returns bool
-	let held = live >= guard and live < top
-	low = live if live > floor else floor
-	high = top if held else noStackTop
-	return held
 end 'stackHolds'
 
 // RunningStack is which of the running thread's stacks holds an address.
@@ -157,12 +157,15 @@ enum RunningStack
 	neither
 end 'RunningStack'
 
-// runningStack is threadStack of either stack of the running thread, its green thread's or its own.
+// runningStack is threadStack of either stack of the running thread, its green thread's or its own. The bounds of the green thread's come
+// from its switch record, which is never unmapped, and not from the pooled stack's, which lies in the stack: a thread off the stack that
+// names the green thread keeps no other from running it to its end. They come from one word, since the low of one stack with the top
+// of the next that the record is given would hold what lies between.
 function runningStack(live Count, sets low Count, sets high Count) returns RunningStack
 	let g = __Raw.loadWord(__Raw.threadContext(), offset: contextGreenOffset)
 	if g != noGreen 'green'
-		let stack = __Raw.loadAcquire(g, offset: greenStackOffset)
-		if stackHolds(live, guard: __Raw.loadWord(stack, offset: pooledStackLowOffset), floor: pooledStackFloor(stack), top: __Raw.loadWord(stack, offset: pooledStackHighOffset), low: low, high: high) then return RunningStack.green
+		let top = __Raw.loadWord(__Raw.wrappingAdd(g, right: greenSwitchOffset), offset: switchStackBaseOffset)
+		if stackHolds(live, guard: pooledStackLow(top), top: top, low: low, high: high) then return RunningStack.green
 	end 'green'
 	return RunningStack.thread if threadStack(live, low: low, high: high) else RunningStack.neither
 end 'runningStack'

@@ -8770,7 +8770,8 @@ SIGQUIT dump and for the `freed at` and `allocated at` lines of the sanitizer. I
   the same rows of `abi.tsv`: the runtime's (`switchedOnto`, `runtime/trace.maxon`) and the debugger's (`onOneStack`,
   `maxon-bin/debugger/walk.maxon`).
 - **The green thread that the listing's own thread is off.** A thread that names a green thread while it stands on its own stack is
-  in the switch or beside it, so that green thread is listed from its switch record, as a parked one is (`dumpThreads`). Where the
+  in the switch or beside it, so that green thread is listed from its switch record, as a parked one is (`dumpThreads`). Where
+  another thread names it too, that one runs it, and the line says so. Where the
   thread stands on neither stack, in another signal's handler (the fault handler's, since the runtime's others hold SIGQUIT off),
   the record may be an old one and the line says `in a signal's handler, its stack unavailable`. The scheduler does not write a green
   thread's status and the thread's word of it at once, so one that is running by its status while no thread names it has no list
