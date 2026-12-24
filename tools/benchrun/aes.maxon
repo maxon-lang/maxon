@@ -127,15 +127,17 @@ type AesLine
 	var lane as AesLane
 	var note as String
 	var profile as bool
-	var outDir as Option with FilePath
+	var outDir as FilePath
+	// namesOutDir is whether the line gave --out-dir, which a run on the Mac cannot take.
+	var namesOutDir as bool
 	var rowsFile as Option with FilePath
 
-	static function of(flags Flags, consumes outDir Option with FilePath, consumes rowsFile Option with FilePath) returns Self throws harness.Failure
+	static function of(flags Flags, outDir FilePath, consumes rowsFile Option with FilePath) returns Self throws harness.Failure
 		let note = flags.value("note", fallback: "")
 		if rowsFile.isSome() and note == "" then throw harness.Failure.usage("--rows-file carries the rows that --note records")
 		let named = flags.value("lane", fallback: hostLane().rawValue)
 		let lane = try AesLane.fromRawValue(named) otherwise throw harness.Failure.usage("--lane is x64, arm64 or wasm, not {named:q}")
-		return Self{lane: lane, note: note, profile: flags.has("profile"), outDir: outDir, rowsFile: rowsFile}
+		return Self{lane: lane, note: note, profile: flags.has("profile"), outDir: outDir.clone(), namesOutDir: flags.has("out-dir"), rowsFile: rowsFile}
 	end 'of'
 end 'AesLine'
 
@@ -245,11 +247,7 @@ end 'goArmOf'
 function aesRowsJson(rows harness.LogRows) returns String
 	var written = StringArray.create(0)
 	for row in rows 'rows'
-		var cells = StringArray.create(0)
-		for cell in row 'cells'
-			cells.push(Json.quote(cell))
-		end 'cells'
-		written.push("[{cells.joined(separator: ",")}]")
+		written.push(harness.jsonArray(row))
 	end 'rows'
 	return "[{written.joined(separator: ",")}]\n"
 end 'aesRowsJson'
@@ -305,7 +303,7 @@ end 'aesRowsFrom'
 // writeRowsFile puts the whole file at the path in one step, so that a fetch never reads half of one.
 function writeRowsFile(path FilePath, rows harness.LogRows) throws harness.Failure
 	let directory = try path.parent() otherwise throw harness.Failure.build("{path.path} has no directory")
-	try Directory.createAll(directory) otherwise throw harness.Failure.build("cannot create {directory.path}")
+	try makeParentOf(path)
 	let staging = directory.join("{path.filename()}{rowsStagingSuffix}")
 	try File.writeText(staging, content: aesRowsJson(rows)) otherwise throw harness.Failure.build("cannot write {staging.path}")
 	try File.rename(staging, to: path) otherwise throw harness.Failure.build("cannot move {staging.path} to {path.path}")
@@ -315,33 +313,23 @@ function aesUsage() returns StringArray
 	return ["  benchrun aes [--lane=x64|arm64|wasm] [--profile] [--note=<text>] [--out-dir={aesOutDir}] [--check-go] [--root=.]", armUsageLine.clone(), "      Time the stdlib's AES and AES-GCM against Go's on one lane, by default this host's; from a host that is not arm64,", "      the arm64 lane runs on the shared Mac."]
 end 'aesUsage'
 
-// absoluteFlag is the path that a flag names, made absolute, where the line gives the flag.
-function absoluteFlag(flags Flags, name String) returns Option with FilePath throws Failure
-	return match flags.given(name) 'flag'
-		some(path) gives Option.some(try absolute(path))
-		none gives Option.none
-	end 'flag'
-end 'absoluteFlag'
-
 function aesCommand(flags Flags, stop Stop) returns ExitCode throws Failure
 	try requireHarnessLine(flags, own: aesFlags)
-	let root = try absolute(flags.value("root", fallback: "."))
-	let outDir = try absoluteFlag(flags, name: "out-dir")
+	let (checkout, outDir) = try harnessPlace(flags, ownOutDir: aesOutDir, stop: stop)
 	let rowsFile = try absoluteFlag(flags, name: "rows-file")
-	let checkout = harness.Checkout.at(root, runEnd: Option.some(stop.runEnd()))
 	return try benchAes(flags, checkout: checkout, outDir: outDir, rowsFile: rowsFile) otherwise (reason) 'refused'
 		throw Failure.benched(reason)
 	end 'refused'
 end 'aesCommand'
 
-function benchAes(flags Flags, checkout harness.Checkout, outDir Option with FilePath, rowsFile Option with FilePath) returns ExitCode throws harness.Failure
+function benchAes(flags Flags, checkout harness.Checkout, outDir FilePath, rowsFile Option with FilePath) returns ExitCode throws harness.Failure
 	if flags.has("check-go") 'locating'
 		try harness.checkGo(checkout, go: try neededGo("--check-go is there to locate it"))
 		return exitDone
 	end 'locating'
 	let options = try armOptionsOf(flags, warmup: 0)
 	try options.check()
-	let line = try AesLine.of(flags, outDir: outDir.clone(), rowsFile: rowsFile.clone())
+	let line = try AesLine.of(flags, outDir: outDir, rowsFile: rowsFile.clone())
 	return match try aesRoute(line.lane, host: hostLane(), profile: line.profile) 'route'
 		here gives try measureAesHere(checkout, options: options, line: line)
 		onMac gives try measureAesOnMac(checkout, options: options, line: line, pollMs: macPollMs)
@@ -361,12 +349,8 @@ function measureAesHere(checkout harness.Checkout, options harness.ArmOptions, l
 		reserved.push(arm.name.clone())
 	end 'reserved'
 	let plan = try harness.planArms(checkout, options: options, reserved: reserved)
-	let outDir = match line.outDir 'out'
-		some(directory) gives directory.clone()
-		none gives checkout.root.join(aesOutDir).normalize()
-	end 'out'
-	var held = try harness.openOutputRoot(checkout, outDir: outDir, keepRefs: options.keepRefs, plan: plan)
-	try measureAesArms(checkout, options: options, line: line, plan: plan, outDir: outDir, go: go, wasmtime: wasmtime) otherwise (reason) 'unmeasured'
+	var held = try harness.openOutputRoot(checkout, outDir: line.outDir, keepRefs: options.keepRefs, plan: plan)
+	try measureAesArms(checkout, options: options, line: line, plan: plan, go: go, wasmtime: wasmtime) otherwise (reason) 'unmeasured'
 		held.close()
 		throw reason
 	end 'unmeasured'
@@ -375,11 +359,11 @@ function measureAesHere(checkout harness.Checkout, options harness.ArmOptions, l
 	return exitDone
 end 'measureAesHere'
 
-function measureAesArms(checkout harness.Checkout, options harness.ArmOptions, line AesLine, plan harness.Plan, outDir FilePath, go Option with String, wasmtime Option with Wasmtime) throws harness.Failure
+function measureAesArms(checkout harness.Checkout, options harness.ArmOptions, line AesLine, plan harness.Plan, go Option with String, wasmtime Option with Wasmtime) throws harness.Failure
 	let spec = aesSpec()
 	let goArms = aesGoArms(line.lane)
-	var build = harness.BenchBuild.create(plan.clone(), outDir: outDir, go: go.clone())
-	build.base = outDir.join(line.lane.rawValue)
+	var build = harness.BenchBuild.create(plan.clone(), outDir: line.outDir, go: go.clone())
+	build.base = line.outDir.join(line.lane.rawValue)
 	for arm in goArms 'variants'
 		build.variants.push(arm.variant.clone())
 	end 'variants'
@@ -408,16 +392,16 @@ function measureAesArms(checkout harness.Checkout, options harness.ArmOptions, l
 	if built.go.isSome() 'peer'
 		let program = built.go.clone().unwrap()
 		for arm in goArms 'arms'
-			let exe = program.executable(arm.variant.name)
-			let beside = try FilePath.init(exe).parent() otherwise panic("aes: a Go program with no directory")
-			addAesArm(runnables, names: goNames, checkout: checkout, wasmtime: wasmtime, name: arm.name, kind: harness.ArmKind.peer, exe: exe, directory: beside)
+			addAesArm(runnables, names: goNames, checkout: checkout, wasmtime: wasmtime, name: arm.name, kind: harness.ArmKind.peer, exe: program.executable(arm.variant.name), directory: program.directory)
 		end 'arms'
 	end 'peer'
 	var tableArms = maxonNames.clone()
 	tableArms.append(goNames.clone())
 	let ratios = harness.ratioTablesPerMaxonArm(maxonNames, peerArms: goNames) if goNames.count() > 0 else harness.RatioTables.create(0)
 	let collected = try harness.runAndReport(checkout, spec: spec, options: options, runnables: runnables, tableArms: tableArms, ratios: ratios)
-	if line.profile then try profileAesArms(checkout, arms: built.arms)
+	if line.profile 'profiled'
+		_ = try harness.profileArms(checkout, arms: built.arms, arguments: ["{aesProfileRepeats}", "{aesProfileDivisor}"], ratePerSecond: aesProfileRate, reportName: aesProfileReport, ran: "(repeats {aesProfileRepeats}, divisor {aesProfileDivisor})")
+	end 'profiled'
 	if line.note == "" then return
 	let rows = aesRows(context, runs: options.runs, lane: line.lane, collected: collected, maxonArms: maxonNames, goArms: goArms, note: line.note)
 	if line.rowsFile.isSome() 'carried'
@@ -444,12 +428,3 @@ function addAesArm(mutates runnables harness.Runnables, mutates names StringArra
 	names.push(name.clone())
 end 'addAesArm'
 
-function profileAesArms(checkout harness.Checkout, arms harness.MaxonArms) throws harness.Failure
-	for arm in arms 'arms'
-		let profile = try harness.profileArm(checkout, arm: arm, arguments: ["{aesProfileRepeats}", "{aesProfileDivisor}"], ratePerSecond: aesProfileRate, reportName: aesProfileReport)
-		print("\n  profile of {arm.label} (repeats {aesProfileRepeats}, divisor {aesProfileDivisor}) -> {profile.path.path}\n")
-		for text in harness.hotFunctionsSection(profile.report) 'lines'
-			print("  {text}\n")
-		end 'lines'
-	end 'arms'
-end 'profileAesArms'

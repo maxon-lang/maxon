@@ -1,0 +1,203 @@
+// The runs of `concurrency`, on the system that measures: this one, or a guest's. Every run is verified, and what the timed
+// ones used is a measurement, which a guest hands back to its host as a line of text.
+
+let maxonProcessorsVariable = "MAXON_MAX_PROCS"
+
+let goProcessorsVariable = "GOMAXPROCS"
+
+// Contender is an arm that runs the workloads: Go's, or the programs that one Maxon compiler built.
+type Contender
+	var name as String
+	var kind as harness.ArmKind
+	// executables are in the order of the matrix's workloads.
+	var executables as StringArray
+
+	static function make(name String, kind harness.ArmKind, executables StringArray) returns Self
+		return Self{name: name.clone(), kind: kind, executables: executables.clone()}
+	end 'make'
+
+	// processorsVariable is what the contender's runtime reads its count of processors from.
+	function processorsVariable() returns String
+		return match kind 'kind'
+			maxon gives maxonProcessorsVariable
+			peer gives goProcessorsVariable
+		end 'kind'
+	end 'processorsVariable'
+
+	// processorsFor is the count that the contender runs a workload with at P.
+	function processorsFor(workload ConcurrencyWorkload, processors Count) returns Count
+		return match kind 'kind'
+			maxon gives processors
+			peer gives workload.goProcessorsAt(processors)
+		end 'kind'
+	end 'processorsFor'
+end 'Contender'
+
+typealias Contenders = Array with Contender
+
+// Matrix is every workload, run by every contender at each count of processors.
+type Matrix
+	var workloads as ConcurrencyWorkloads
+	// contenders are in the order of a round, Go's first where it runs.
+	var contenders as Contenders
+	var runs as Count
+	var warmup as Count
+
+	static function make(workloads ConcurrencyWorkloads, consumes contenders Contenders, runs Count, warmup Count) returns Self
+		return Self{workloads: workloads.clone(), contenders: contenders, runs: runs, warmup: warmup}
+	end 'make'
+end 'Matrix'
+
+// Measurement is what one timed run used.
+type Measurement
+	var workload as String
+	var processors as Count
+	var contender as String
+	var wallNanos as DurationNanos
+	var cpuNanos as DurationNanos
+	var peakBytes as ByteCount
+
+	static function make(workload String, processors Count, contender String, wallNanos DurationNanos, cpuNanos DurationNanos, peakBytes ByteCount) returns Self
+		return Self{workload: workload.clone(), processors: processors, contender: contender.clone(), wallNanos: wallNanos, cpuNanos: cpuNanos, peakBytes: peakBytes}
+	end 'make'
+end 'Measurement'
+
+typealias Measurements = Array with Measurement
+
+// processorCounts are the counts that each workload runs at on a machine of that many processors: one, and all of them.
+function processorCounts(machine Count) returns ProcessorCounts
+	var counts = [singleProcessor]
+	if machine != singleProcessor then counts.push(machine)
+	return counts
+end 'processorCounts'
+
+function processorsLine(counts ProcessorCounts, goRan bool) returns String
+	var shown = StringArray.create(0)
+	for count in counts 'counts'
+		shown.push("{count}")
+	end 'counts'
+	let go = ", {goProcessorsVariable}=P for go; * marks a go arm held at {goProcessorsVariable}={singleProcessor}"
+	return "  P in [{shown.joined(separator: ", ")}]: {maxonProcessorsVariable}=P for maxon{go if goRan else ""}\n"
+end 'processorsLine'
+
+// isWorkloadOutput is whether the text is the one line a workload prints: its name and a whole number.
+function isWorkloadOutput(workload String, printed String) returns bool
+	let rest = try printed.cutPrefix("{workload} ").clone() otherwise return false
+	let digits = try rest.cutSuffix("\n").clone() otherwise return false
+	if digits.isEmpty() then return false
+	for byte in digits.toByteArray() 'digits'
+		if byte < 48 or byte > 57 then return false
+	end 'digits'
+	return true
+end 'isWorkloadOutput'
+
+// MatrixRunner is what every run of a matrix is made with: the directory they start in, and the leak check's exit code.
+type MatrixRunner
+	var checkout as harness.Checkout
+	var directory as FilePath
+	var leak as ExitInt
+
+	static function make(checkout harness.Checkout, directory FilePath, leak ExitInt) returns Self
+		return Self{checkout: checkout.clone(), directory: directory.clone(), leak: leak}
+	end 'make'
+
+	// completed is a run of a contender's program of the workload at that place, which ended as it must.
+	function completed(contender Contender, workload ConcurrencyWorkload, at Count, processors Count) returns harness.Completed throws harness.Failure
+		let exe = try contender.executables.get(at).clone() otherwise panic("MatrixRunner: a contender with no program")
+		var command = checkout.command(exe, arguments: workload.arguments)
+		command.directory = directory.path.clone()
+		command.deadlineMs = harness.runDeadlineMs
+		command.environment.upsert(contender.processorsVariable(), value: "{contender.processorsFor(workload, processors: processors)}")
+		let place = "{workload.name} P={processors}"
+		let run = try harness.ranForVerification(command, name: "{contender.name} at {place}")
+		let checked = match contender.kind 'kind'
+			maxon gives Option.some(leak)
+			peer gives Option.none
+		end 'kind'
+		try harness.verifyExit(contender.name, at: place, run: run, leak: checked)
+		return run
+	end 'completed'
+
+	// expectedOutput is what every run of the workload must print: what the first contender prints on one processor, which has
+	// the workload's form.
+	function expectedOutput(first Contender, workload ConcurrencyWorkload, at Count) returns String throws harness.Failure
+		let run = try self.completed(first, workload: workload, at: at, processors: singleProcessor)
+		let printed = unixLines(run.stdout)
+		if not isWorkloadOutput(workload.name, printed: printed) then throw harness.Failure.verification("{first.name}: {workload.name} printed {printed:q}, not '{workload.name} <value>'")
+		return printed
+	end 'expectedOutput'
+end 'MatrixRunner'
+
+function measuredRun(run harness.Completed, workload String, processors Count, contender String) returns Measurement throws harness.Failure
+	if not run.cpu.isSome() or not run.peakBytes.isSome() then throw harness.Failure.build("the system gave no CPU time or no peak memory for {contender} at {workload} P={processors}")
+	return Measurement.make(workload, processors: processors, contender: contender, wallNanos: run.wallNanos, cpuNanos: run.cpu.clone().unwrap(), peakBytes: run.peakBytes.clone().unwrap())
+end 'measuredRun'
+
+// measureMatrix runs the matrix in the directory on this system, verifies every run and gives what the timed ones used.
+function measureMatrix(checkout harness.Checkout, matrix Matrix, directory FilePath) returns Measurements throws harness.Failure
+	let runner = MatrixRunner.make(checkout, directory: directory, leak: try checkout.leakExitCode())
+	let counts = processorCounts(Scheduler.machineCpuCount())
+	let first = try matrix.contenders.get(0).clone() otherwise panic("measureMatrix: nothing to run")
+	print(processorsLine(counts, goRan: first.kind == harness.ArmKind.peer))
+	var measurements = Measurements.create(0)
+	for (at, workload) in matrix.workloads.enumerated() 'workloads'
+		let expected = try runner.expectedOutput(first, workload: workload, at: at as Count)
+		for processors in counts 'counts'
+			for turn in harness.interleaved(matrix.contenders.count(), warmup: matrix.warmup, runs: matrix.runs) 'turns'
+				let contender = try matrix.contenders.get(turn.at).clone() otherwise panic("measureMatrix: a turn past the contenders")
+				let run = try runner.completed(contender, workload: workload, at: at as Count, processors: processors)
+				try harness.verifyOutput(contender.name, at: "{workload.name} P={processors}", run: run, expected: expected)
+				let taken = try measuredRun(run, workload: workload.name, processors: processors, contender: contender.name)
+				if turn.timed then measurements.push(taken)
+			end 'turns'
+		end 'counts'
+	end 'workloads'
+	return measurements
+end 'measureMatrix'
+
+let measurementFields = 6 as Count
+
+function measurementsText(measurements Measurements) returns String
+	var lines = StringArray.create(0)
+	for run in measurements 'runs'
+		lines.push("{run.workload}\t{run.processors}\t{run.contender}\t{run.wallNanos}\t{run.cpuNanos}\t{run.peakBytes}\n")
+	end 'runs'
+	return lines.joined()
+end 'measurementsText'
+
+function measurementNumber(line String, field String) returns Count throws harness.Failure
+	return try Count.fromString(field) otherwise throw harness.Failure.build("the guest wrote a measurement that holds no number: {line:q}")
+end 'measurementNumber'
+
+function parseMeasurements(text String) returns Measurements throws harness.Failure
+	var measurements = Measurements.create(0)
+	for line in text.lines() 'lines'
+		if line.isEmpty() then continue 'lines'
+		let fields = line.split("\t")
+		if fields.count() != measurementFields then throw harness.Failure.build("the guest wrote a measurement of {fields.count()} fields, not {measurementFields}: {line:q}")
+		let processors = try measurementNumber(line, field: fields.get(1))
+		let wall = try measurementNumber(line, field: fields.get(3))
+		let cpu = try measurementNumber(line, field: fields.get(4))
+		let peak = try measurementNumber(line, field: fields.get(5))
+		measurements.push(Measurement.make(fields.get(0), processors: processors, contender: fields.get(2), wallNanos: wall as DurationNanos, cpuNanos: cpu as DurationNanos, peakBytes: peak as ByteCount))
+	end 'lines'
+	return measurements
+end 'parseMeasurements'
+
+// requireEveryRun refuses measurements that lack a timed run of a contender at a count of processors: a figure must be of
+// every run that was asked for.
+function requireEveryRun(results MatrixResults, runs Count) throws harness.Failure
+	var contenders = StringArray.create(0)
+	if results.goRan then contenders.push(goContender)
+	contenders.append(results.arms.clone())
+	let counts = results.processors()
+	if counts.count() == 0 then throw harness.Failure.build("the guest measured nothing")
+	for workload in results.workloads 'workloads'
+		for processors in counts 'counts'
+			for contender in contenders 'contenders'
+				let held = results.samples(workload.name, processors: processors, contender: contender, metric: ConcurrencyMetric.wall).count()
+				if held != runs then throw harness.Failure.build("the guest gave {held} of the {runs} runs of {contender} at {workload.name} P={processors}")
+			end 'contenders'
+		end 'counts'
+	end 'workloads'
+end 'requireEveryRun'

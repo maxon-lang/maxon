@@ -130,6 +130,7 @@ and against Go. Run it from the repository's root (`--root=<dir>` names another)
 | `hash` | the stdlib's seeded hash and SHA-256, each Maxon arm once for each hash tier | [bench/hash/README.md](../bench/hash/README.md) |
 | `aes` | the stdlib's AES and AES-GCM on one lane: x64, arm64 (on the shared Mac from an x64 host) or wasm | [bench/aes/README.md](../bench/aes/README.md) |
 | `maparms` | the library's generic `Map` against hand-specialised copies of it and Go's map | [bench/maparms/README.md](../bench/maparms/README.md) |
+| `concurrency` | coroutines and services against goroutines: wall time, CPU time and peak memory, here or in a WSL or OrbStack Linux guest | [bench/concurrency/README.md](../bench/concurrency/README.md) |
 | `fannkuch` | `examples/fannkuch-redux.maxon` against the C reference, built with clang | [bench/fannkuch/README.md](../bench/fannkuch/README.md) |
 | `binary-trees` | `examples/binary-trees.maxon`, one compiler against another | below |
 | `tidy` | nothing: `benchrun tidy <out-dir>... [--keep-refs=8]` marks output directories and prunes their ref compilers | below |

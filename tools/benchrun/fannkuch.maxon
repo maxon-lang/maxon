@@ -51,8 +51,6 @@ let selfTimeWidth = 10 as Count
 
 let percentOfWhole = 100.0
 
-let noFigure = "-"
-
 function fannkuchUsage() returns StringArray
 	return ["  benchrun fannkuch [--n=11] [--no-c] [--clang=<file>] [--profile [--profile-n=<n>] [--profile-hz=1000]] [--self-compile]", "      [--note=<text>] [--json] [--source={fannkuchSource}] [--c-source={fannkuchCSource}]", "      [--out-dir={fannkuchOutDir}] [--root=.]", armUsageLine.clone(), "      Time fannkuch-redux against the C reference on this host."]
 end 'fannkuchUsage'
@@ -84,7 +82,7 @@ end 'knownAnswer'
 // parsedReference reads the answer out of what the C program printed, for an n that the table does not hold.
 function parsedReference(printed String) returns PancakeAnswer throws harness.Failure
 	let refused = "{referenceLabel} printed {printed:q}, not a checksum line and a Pfannkuchen line"
-	let lines = printed.replace("\r\n", with: "\n").split("\n")
+	let lines = unixLines(printed).split("\n")
 	if lines.count() < 2 then throw harness.Failure.verification(refused)
 	let parts = lines.get(1).split("=")
 	if parts.count() < 2 then throw harness.Failure.verification(refused)
@@ -144,8 +142,7 @@ end 'FannkuchRun'
 function referenceCompiler(run FannkuchRun, found Option with String, mutates skipped Skipped) returns Option with String throws harness.Failure
 	if found.isSome() then return found.clone()
 	if not knownAnswer(run.size).isSome() then throw harness.Failure.build("{noClang()}: n={run.size} has no known answer and the C run is its oracle, so install clang or pass --clang=<file>")
-	if run.note != "" then throw harness.Failure.build("{noClang()}: --note writes rows that are half a comparison without it, so install clang or pass --clang=<file>")
-	skipped.add("{noClang()}: the C reference was not built or run")
+	try leaveOutPeer(noClang(), leftOut: "the C reference was not built or run", note: run.note, remedy: "install clang or pass --clang=<file>", skipped: skipped)
 	return Option.none
 end 'referenceCompiler'
 
@@ -197,11 +194,7 @@ function buildReference(checkout harness.Checkout, clang String, source FilePath
 	let exe = outDir.join(referenceDirectory).join("{referenceStem}{executableSuffix()}")
 	var words = clangFlags.clone()
 	words.append(["-o", exe.path.clone(), source.path.clone()])
-	var flags = StringArray.create(0)
-	for flag in clangFlags 'flags'
-		flags.push(Json.quote(flag))
-	end 'flags'
-	let stamp = "\{\"source_sha256\":{Json.quote(try harness.digestOf(source))},\"clang\":{Json.quote(version)},\"flags\":[{flags.joined(separator: ",")}]\}\n"
+	let stamp = "\{\"source_sha256\":{Json.quote(try harness.digestOf(source))},\"clang\":{Json.quote(version)},\"flags\":{harness.jsonArray(clangFlags)}\}\n"
 	_ = try harness.buildCached(checkout.command(clang, arguments: words), exe: exe, stamp: stamp, what: "{clang} {words.joined(separator: " ")}")
 	return Reference.make(exe, version: version)
 end 'buildReference'
@@ -252,7 +245,7 @@ function measureFannkuch(checkout harness.Checkout, run FannkuchRun, paths Fannk
 	var compiles = SelfCompiles.create(0)
 	if run.selfCompile then compiles = try selfCompileArms(checkout, arms: sized.arms)
 	var profiles = StringArray.create(0)
-	if run.profile then profiles = try profileArms(checkout, arms: sized.arms, size: run.profileSize, rate: run.profileRate)
+	if run.profile then profiles = try harness.profileArms(checkout, arms: sized.arms, arguments: ["{run.profileSize}"], ratePerSecond: run.profileRate, reportName: "profile-n{run.profileSize}.txt", ran: "at n={run.profileSize}")
 	// The Maxon arms' times follow the C program's, in the arms' order.
 	var referenceTimes = Option.none as Option with harness.Summary
 	var summaries = Summaries.create(0)
@@ -341,20 +334,6 @@ function selfCompileArms(checkout harness.Checkout, arms harness.MaxonArms) retu
 	return compiles
 end 'selfCompileArms'
 
-// profileArms profiles each arm and shows its hottest functions; it gives where each report was saved.
-function profileArms(checkout harness.Checkout, arms harness.MaxonArms, size Count, rate Count) returns StringArray throws harness.Failure
-	var saved = StringArray.create(0)
-	for arm in arms 'arms'
-		let profile = try harness.profileArm(checkout, arm: arm, arguments: ["{size}"], ratePerSecond: rate, reportName: "profile-n{size}.txt")
-		saved.push(profile.path.path.clone())
-		print("\n  profile of {arm.label} at n={size} -> {profile.path.path}\n")
-		for line in harness.hotFunctionsSection(profile.report) 'lines'
-			print("  {line}\n")
-		end 'lines'
-	end 'arms'
-	return saved
-end 'profileArms'
-
 function verdictLine(label String, times harness.Summary, reference harness.Summary) returns String
 	return "VERDICT n={headlinePancakes} [{label}]: Maxon median {harness.millisText(times.median)} ms vs C median {harness.millisText(reference.median)} ms - ratio {harness.ratioText(times.median, under: reference.median)}"
 end 'verdictLine'
@@ -388,8 +367,8 @@ end 'lowestAndMedian'
 
 // fannkuchRow is one arm's row of the log. The C cells are dashes in a run that left the C program out.
 function fannkuchRow(context harness.SessionContext, run FannkuchRun, label String, exeBytes Count, times harness.Summary, reference Option with harness.Summary, compiles SelfCompiles) returns StringArray
-	var cCell = noFigure
-	var ratio = noFigure
+	var cCell = harness.noCell.clone()
+	var ratio = harness.noCell.clone()
 	if reference.isSome() 'compared'
 		let c = reference.clone().unwrap()
 		cCell = lowestAndMedian(c)
@@ -402,7 +381,7 @@ function fannkuchRow(context harness.SessionContext, run FannkuchRun, label Stri
 	var row = harness.rowPrefix(context, runs: run.options.runs)
 	// The size stands before the runs, which end the cells that every log starts with.
 	row.insert(try row.count() - 1 otherwise panic("fannkuchRow: a row has a last cell"), value: "{run.size}")
-	row.append([cCell, lowestAndMedian(times), ratio, harness.grouped(exeBytes), noFigure, label.clone(), note])
+	row.append([cCell, lowestAndMedian(times), ratio, harness.grouped(exeBytes), harness.noCell.clone(), label.clone(), note])
 	return row
 end 'fannkuchRow'
 
@@ -420,27 +399,26 @@ function writeFannkuchRecord(outDir FilePath, context harness.SessionContext, ru
 	var doc = JsonDoc.create()
 	var record = runRecord(doc, context: context, size: run.size, runs: run.options.runs, programs: programs, times: times, arms: arms)
 	let version = match clang 'c'
-		some(c) gives textNode(c.version)
-		none gives JsonNode.nullNode()
+		some(c) gives jsonString(doc, text: c.version)
+		none gives doc.add(JsonNode.nullNode())
 	end 'c'
-	record.add(doc, key: "clang", value: version)
-	let flags = listNode(doc, texts: clangFlags)
-	record.add(doc, key: "clang_flags", value: flags)
-	var profiled = JsonMembers.none()
+	record.add("clang", value: version)
+	record.add("clang_flags", value: jsonStrings(doc, texts: clangFlags))
+	var profiled = JsonMembers.create()
 	for (i, path) in profiles.enumerated() 'profiles'
 		let arm = try arms.get(i).clone() otherwise panic("writeFannkuchRecord: a profile with no arm")
-		profiled.add(doc, key: arm.label, value: textNode(path))
+		profiled.add(arm.label, value: jsonString(doc, text: path))
 	end 'profiles'
-	record.add(doc, key: "profiles", value: profiled.node())
-	var compiled = JsonMembers.none()
+	record.add("profiles", value: profiled.into(doc))
+	var compiled = JsonMembers.create()
 	for compile in compiles 'compiles'
-		var figures = JsonMembers.none()
-		figures.add(doc, key: "ms", value: JsonNode.numberNode(compile.millis as JsonFloat))
-		figures.add(doc, key: "bytes", value: countNode(compile.bytes))
-		compiled.add(doc, key: compile.label, value: figures.node())
+		var figures = JsonMembers.create()
+		figures.add("ms", value: jsonNumber(doc, number: compile.millis))
+		figures.add("bytes", value: jsonCount(doc, count: compile.bytes))
+		compiled.add(compile.label, value: figures.into(doc))
 	end 'compiles'
-	record.add(doc, key: "self_compile", value: compiled.node())
-	record.add(doc, key: "halted", value: JsonNode.boolNode(anyHalts(compiles)))
-	record.add(doc, key: "note", value: textNode(run.note))
-	try writeLastRun(outDir, doc: doc, record: record)
+	record.add("self_compile", value: compiled.into(doc))
+	record.add("halted", value: doc.add(JsonNode.boolNode(anyHalts(compiles))))
+	record.add("note", value: jsonString(doc, text: run.note))
+	try writeLastRun(outDir, text: recordText(doc, members: record))
 end 'writeFannkuchRecord'

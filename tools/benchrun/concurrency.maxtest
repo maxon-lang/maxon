@@ -1,0 +1,348 @@
+// The verb `concurrency`: what it measures, how it judges and reports the runs, and the command lines of its guests.
+
+function chosenNames(filters StringArray) returns String
+	let chosen = try selectedConcurrencyWorkloads(filters) otherwise (failure) 'refused'
+		return failure.report()
+	end 'refused'
+	var names = StringArray.create(0)
+	for workload in chosen 'chosen'
+		names.push(workload.name.clone())
+	end 'chosen'
+	return names.joined(separator: " ")
+end 'chosenNames'
+
+test 'the workloads are those a filter is part of, in their own order, and a filter that names none is refused'
+	let all = chosenNames(StringArray.create(0))
+	if all != "thread-ring ping-pong fan-in worker-pool spawn-many coroutine-churn shared-counter" then panic("all are {all}")
+	let some = chosenNames(["churn", "ping"])
+	if some != "ping-pong coroutine-churn" then panic("chose {some}")
+	let refused = chosenNames(["ping", "pong-ping"])
+	if refused != "usage: --filter pong-ping matches no workload; the workloads are thread-ring, ping-pong, fan-in, worker-pool, spawn-many, coroutine-churn, shared-counter" then panic("{refused}")
+end 'the workloads are those a filter is part of, in their own order, and a filter that names none is refused'
+
+test 'a workload prints its name and a whole number on one line'
+	if not isWorkloadOutput("ping-pong", printed: "ping-pong 500000500000\n") then panic("a right line is refused")
+	for wrong in ["ping-pong 1", "ping-pong \n", "ping-pong -1\n", "ping-pong 1x\n", "fan-in 1\n", "ping-pong 1\nping-pong 1\n", "", "ping-pong 1 \n"] 'lines'
+		if isWorkloadOutput("ping-pong", printed: wrong) then panic("{wrong:q} is taken")
+	end 'lines'
+end 'a workload prints its name and a whole number on one line'
+
+test 'each workload runs on one processor and on all, with Go held at one where its Maxon side cannot run in parallel'
+	let one = processorCounts(1)
+	let many = processorCounts(8)
+	if one.count() != 1 or many.count() != 2 then panic("{one.count()} and {many.count()} counts")
+	let churn = try (try selectedConcurrencyWorkloads(["coroutine-churn"]) otherwise panic("no churn")).get(0).clone() otherwise panic("no churn")
+	let go = Contender.make(goContender, kind: harness.ArmKind.peer, executables: StringArray.create(0))
+	let slot = Contender.make("slot", kind: harness.ArmKind.maxon, executables: StringArray.create(0))
+	if go.processorsFor(churn, processors: 8) != 1 or slot.processorsFor(churn, processors: 8) != 8 then panic("churn is run on the wrong counts")
+	if go.processorsVariable() != "GOMAXPROCS" or slot.processorsVariable() != "MAXON_MAX_PROCS" then panic("the counts are given in the wrong variables")
+	if churn.processorsShown(8, goRan: true) != "8*" or churn.processorsShown(1, goRan: true) != "1" or churn.processorsShown(8, goRan: false) != "8" then panic("the pin is marked wrongly")
+	if processorsLine(many, goRan: false) != "  P in [1, 8]: MAXON_MAX_PROCS=P for maxon\n" then panic("{processorsLine(many, goRan: false):q}")
+	if not processorsLine(many, goRan: true).endsWith("GOMAXPROCS=P for go; * marks a go arm held at GOMAXPROCS=1\n") then panic("{processorsLine(many, goRan: true):q}")
+end 'each workload runs on one processor and on all, with Go held at one where its Maxon side cannot run in parallel'
+
+// timedRun is a measurement of that many milliseconds of wall and CPU time and that many tenths of a mebibyte.
+function timedRun(workload String, processors Count, contender String, millis Count, tenths Count) returns Measurement
+	let nanos = try (millis as DurationNanos) * 1000000 otherwise panic("too long")
+	let bytes = try tenths * 1048576 / 10 as ByteCount otherwise panic("too large")
+	return Measurement.make(workload, processors: processors, contender: contender, wallNanos: nanos, cpuNanos: nanos, peakBytes: bytes)
+end 'timedRun'
+
+// sampleResults are two timed runs of each contender of coroutine-churn on one and on four processors.
+function sampleResults(goRan bool) returns MatrixResults
+	let workloads = try selectedConcurrencyWorkloads(["coroutine-churn"]) otherwise panic("no churn")
+	var runs = Measurements.create(0)
+	for processors in [1 as Count, 4] 'counts'
+		if goRan 'go'
+			runs.push(timedRun("coroutine-churn", processors: processors, contender: goContender, millis: 1000, tenths: 20))
+			runs.push(timedRun("coroutine-churn", processors: processors, contender: goContender, millis: 1100, tenths: 20))
+		end 'go'
+		runs.push(timedRun("coroutine-churn", processors: processors, contender: "slot", millis: 2100, tenths: 15))
+		runs.push(timedRun("coroutine-churn", processors: processors, contender: "slot", millis: 2100, tenths: 15))
+	end 'counts'
+	return MatrixResults.make(workloads, arms: ["slot"], goRan: goRan, measurements: runs)
+end 'sampleResults'
+
+function requireLines(table String, lines StringArray)
+	for line in lines 'lines'
+		if not table.contains("{line}\n") then panic("{line:q} is not a line of {table:q}")
+	end 'lines'
+end 'requireLines'
+
+test 'a table gives each arm its median and spread, its ratio to Go, and marks a Go arm held at one processor'
+	let results = sampleResults(true)
+	requireLines(metricTable(results, metric: ConcurrencyMetric.wall), lines: ["  WALL TIME (ms)   median +/-spread (max-min over median); ratio = maxon median / go median", "  workload           P                go              slot   ratio", "  coroutine-churn    1      1,050 +/-10%       2,100 +/-0%    2.00", "  coroutine-churn   4*      1,050 +/-10%       2,100 +/-0%    2.00"])
+	requireLines(metricTable(results, metric: ConcurrencyMetric.peak), lines: ["  PEAK WORKING SET (MiB)   median +/-spread (max-min over median); ratio = maxon median / go median", "  coroutine-churn    1         2.0 +/-0%         1.5 +/-0%    0.75"])
+	let alone = metricTable(sampleResults(false), metric: ConcurrencyMetric.cpu)
+	requireLines(alone, lines: ["  CPU TIME, user+kernel (ms)   median +/-spread (max-min over median)", "  workload           P              slot", "  coroutine-churn    4       2,100 +/-0%"])
+	if tenthsText(1234.56) != "1,234.6" or tenthsText(0.04) != "0.0" then panic("tenths are {tenthsText(1234.56)}")
+end 'a table gives each arm its median and spread, its ratio to Go, and marks a Go arm held at one processor'
+
+test 'a row of the log holds the run, both wall times, the three ratios, the arm and the note'
+	let context = try harness.SessionContext.of(checkedOut(), host: "wsl") otherwise panic("no context")
+	let rows = concurrencyRows(context, runs: 2, results: sampleResults(true), note: "a | b")
+	if rows.count() != 2 then panic("{rows.count()} rows")
+	let row = rows.get(1).clone()
+	let expected = "{context.today}|{context.tree.head}|{context.tree.word()}|wsl|coroutine-churn|200000|4*|2|1,050|2,100|2.00|2.00|0.75|slot|a / b"
+	if row.joined(separator: "|") != expected then panic("the row is {row.joined(separator: "|")}")
+end 'a row of the log holds the run, both wall times, the three ratios, the arm and the note'
+
+test 'the last run s JSON holds every figure of every arm, and says where there was no Go'
+	let context = try harness.SessionContext.of(checkedOut(), host: "linux") otherwise panic("no context")
+	let text = try lastRunText(context, go: Option.none, runs: 2, built: BuiltArms.create(), results: sampleResults(false), note: "") otherwise panic("unwritten")
+	let doc = try Json.parse(text) otherwise panic("no JSON: {text}")
+	for part in ["\"go\": null", "\"go_processors\": 1", "\"spread_pct\": 0", "\"median\": 2100", "\"workload\": \"coroutine-churn\""] 'parts'
+		if not text.contains(part) then panic("{part:q} is not in {text}")
+	end 'parts'
+	let cells = try doc.getChild(doc.root, key: "cells") otherwise panic("no cells")
+	if (try doc.arrayLength(cells) otherwise panic("no array")) != 2 then panic("the cells are {text}")
+end 'the last run s JSON holds every figure of every arm, and says where there was no Go'
+
+function refusalOfMeasurements(text String) returns String
+	let read = try parseMeasurements(text) otherwise (failure) 'refused'
+		return failure.report()
+	end 'refused'
+	return "{read.count()} measurements were read"
+end 'refusalOfMeasurements'
+
+test 'what a guest measured is read back as it was written, and a line that is not a measurement is refused'
+	let written = sampleResults(true).measurements.clone()
+	let read = try parseMeasurements(measurementsText(written)) otherwise panic("unread")
+	if measurementsText(read) != measurementsText(written) or read.count() != 8 then panic("read {measurementsText(read)}")
+	if not refusalOfMeasurements("a\t1\tb\t1\t1\n").contains("of 5 fields, not 6") then panic("a short line is taken")
+	if not refusalOfMeasurements("a\t1\tb\t1\tx\t1\n").contains("holds no number") then panic("a word is taken for a number")
+end 'what a guest measured is read back as it was written, and a line that is not a measurement is refused'
+
+function refusalOfRuns(results MatrixResults, runs Count) returns String
+	try requireEveryRun(results, runs: runs) otherwise (failure) 'refused'
+		return failure.report()
+	end 'refused'
+	return ""
+end 'refusalOfRuns'
+
+test 'a guest s measurements must hold every timed run of every arm'
+	if refusalOfRuns(sampleResults(true), runs: 2) != "" then panic("{refusalOfRuns(sampleResults(true), runs: 2)}")
+	let short = refusalOfRuns(sampleResults(true), runs: 3)
+	if short != "BUILD FAILURE: the guest gave 2 of the 3 runs of go at coroutine-churn P=1" then panic("{short}")
+	var none = sampleResults(true)
+	none.measurements = Measurements.create(0)
+	if refusalOfRuns(none, runs: 1) != "BUILD FAILURE: the guest measured nothing" then panic("{refusalOfRuns(none, runs: 1)}")
+end 'a guest s measurements must hold every timed run of every arm'
+
+// contenderProbeSource stands for the programs of the arms: what it does is what its file is named for, and it notes the
+// counts of processors it was given.
+function contenderProbeSource() returns String
+	var lines = StringArray.create(0)
+	lines.push("function main() returns ExitCode")
+	lines.push("\tlet own = try Process.executablePath() otherwise return 1")
+	lines.push("\tlet maxon = try Process.environmentVariable(\"MAXON_MAX_PROCS\") otherwise \"-\"")
+	lines.push("\tlet go = try Process.environmentVariable(\"GOMAXPROCS\") otherwise \"-\"")
+	lines.push("\tlet note = try FilePath.from(\"\{own.path\}.env\") otherwise return 1")
+	lines.push("\tlet out = try FileWriter.openAppend(note) otherwise return 1")
+	lines.push("\ttry out.writeAllText(\"\{maxon\},\{go\}\\n\") otherwise return 1")
+	lines.push("\tif own.filename().startsWith(\"differs\") 'differs'")
+	lines.push("\t\tprint(\"probe 6\\n\")")
+	lines.push("\t\treturn 0")
+	lines.push("\tend 'differs'")
+	lines.push("\tif own.filename().startsWith(\"malformed\") 'malformed'")
+	lines.push("\t\tprint(\"probe\\n\")")
+	lines.push("\t\treturn 0")
+	lines.push("\tend 'malformed'")
+	lines.push("\tif own.filename().startsWith(\"leaks\") then return 99")
+	lines.push("\tif own.filename().startsWith(\"fails\") then return 3")
+	lines.push("\tprint(\"probe 5\\n\")")
+	lines.push("\treturn 0")
+	lines.push("end 'main'")
+	return "{lines.joined(separator: "\n")}\n"
+end 'contenderProbeSource'
+
+// ContenderProbes is a directory with a copy of the probe for each behaviour that a test wants.
+type ContenderProbes
+	var directory as FilePath
+
+	static function build() returns Self throws Failure
+		let directory = try Directory.createTemporary("maxon-bench-concurrency-*") otherwise throw fail("no directory for the probes")
+		let source = directory.join("probe.maxon")
+		try writeText(source, text: contenderProbeSource())
+		var building = Configuration.create(Executable.path(try TestCompiler.path() otherwise throw fail("missing test compiler")), deadline: childRunDeadlineMs)
+		building.arguments = ["build", source.path.clone(), "--no-debug-info", "--output={directory.join("probe").path}"]
+		let built = try building.run() otherwise throw fail("the probe was not built")
+		if not built.succeeded() then throw fail("the probe was not built: {built.stderr}")
+		return Self{directory: directory}
+	end 'build'
+
+	// contender is a copy of the probe under the name, as the program of the one workload.
+	function contender(name String, kind harness.ArmKind) returns Contender throws Failure
+		let copy = directory.join("{name}{executableSuffix()}")
+		if not File.exists(copy) then try copied(directory.join("probe{executableSuffix()}").path, to: copy.path, mode: FilePermission.executable)
+		return Contender.make(name, kind: kind, executables: [copy.path.clone()])
+	end 'contender'
+
+	// measured is what a matrix of the named arms gives, or the refusal of its runs.
+	function measured(names StringArray, goFirst bool, mutates into Measurements) returns String throws Failure
+		var contenders = Contenders.create(0)
+		for (i, name) in names.enumerated() 'arms'
+			contenders.push(try self.contender(name, kind: harness.ArmKind.peer if goFirst and i == 0 else harness.ArmKind.maxon))
+		end 'arms'
+		var workloads = ConcurrencyWorkloads.create(0)
+		workloads.push(ConcurrencyWorkload.make("probe", arguments: ["1"]))
+		let matrix = Matrix.make(workloads, contenders: contenders, runs: 2, warmup: 1)
+		let taken = try measureMatrix(checkedOut(), matrix: matrix, directory: directory) otherwise (failure) 'refused'
+			return failure.report()
+		end 'refused'
+		into.append(taken)
+		return ""
+	end 'measured'
+end 'ContenderProbes'
+
+function requireRefused(probes ContenderProbes, names StringArray, part String) throws Failure
+	var taken = Measurements.create(0)
+	let refusal = try probes.measured(names, goFirst: false, into: taken)
+	if not refusal.startsWith("VERIFICATION FAILURE: ") or not refusal.contains(part) then panic("{names.joined(separator: " ")} gave {refusal:q}, without {part:q}")
+end 'requireRefused'
+
+function checkMatrix(probes ContenderProbes) throws Failure
+	var taken = Measurements.create(0)
+	let refusal = try probes.measured(["go", "slot"], goFirst: true, into: taken)
+	if refusal != "" then panic("{refusal}")
+	let counts = processorCounts(Scheduler.machineCpuCount())
+	let timed = try counts.count() * 4 otherwise panic("too many counts")
+	if taken.count() != timed then panic("{taken.count()} runs were timed")
+	let all = try counts.last() otherwise panic("no count")
+	// The run that fixes the output, a warm-up and two timed runs for each count.
+	let given = try readText(probes.directory.join("slot{executableSuffix()}.env"))
+	if not given.contains("{all},-\n") then panic("slot was given {given:q}")
+	let oracle = try readText(probes.directory.join("go{executableSuffix()}.env"))
+	if not oracle.startsWith("-,1\n-,1\n") or not oracle.contains("-,{all}\n") then panic("go was given {oracle:q}")
+	try requireRefused(probes, names: ["slot", "differs"], part: "differs: wrong output at probe P=1")
+	try requireRefused(probes, names: ["malformed"], part: "malformed: probe printed \"probe\\n\", not 'probe <value>'")
+	try requireRefused(probes, names: ["slot", "leaks"], part: "leaks: LEAK - exit 99 at probe P=1")
+	try requireRefused(probes, names: ["fails"], part: "fails: exited with 3 at probe P=1, expected exit 0")
+end 'checkMatrix'
+
+test 'every run is verified: against what the first arm prints, which has the workload s form, and by how it ended'
+	let probes = try ContenderProbes.build()
+	try checkMatrix(probes)
+	removeTree(probes.directory)
+end 'every run is verified: against what the first arm prints, which has the workload s form, and by how it ended'
+
+function refusalOfHost(host String, system String) returns String
+	let guest = try guestNamed(host) otherwise (failure) 'unnamed'
+		return failure.report()
+	end 'unnamed'
+	if not guest.isSome() then return ""
+	try requireOuterHost(guest.clone().unwrap(), system: system) otherwise (failure) 'foreign'
+		return failure.report()
+	end 'foreign'
+	return ""
+end 'refusalOfHost'
+
+test 'a guest is measured from its own host alone'
+	for pair in ["native windows/amd64", "wsl windows/amd64", "orb darwin/arm64"] 'right'
+		let words = pair.split(" ")
+		let refusal = refusalOfHost(words.get(0), system: words.get(1))
+		if refusal != "" then panic("{pair} is refused: {refusal}")
+	end 'right'
+	if refusalOfHost("wsl", system: "linux/amd64") != "usage: --host wsl is for a windows host; run with --host=native here" then panic("{refusalOfHost("wsl", system: "linux/amd64")}")
+	if refusalOfHost("orb", system: "windows/amd64") != "usage: --host orb is for a macos host; run with --host=native here" then panic("{refusalOfHost("orb", system: "windows/amd64")}")
+	if refusalOfHost("vm", system: "linux/amd64") != "usage: --host is native, wsl or orb, not \"vm\"" then panic("{refusalOfHost("vm", system: "linux/amd64")}")
+end 'a guest is measured from its own host alone'
+
+function refusalOfMachine(listed String) returns String
+	try requireOrbMachine(listed, machine: "ubuntu") otherwise (failure) 'missing'
+		return failure.report()
+	end 'missing'
+	return ""
+end 'refusalOfMachine'
+
+function refusalOfArchitecture(answered bool, printed String, errors String) returns String
+	try requireOrbArchitecture(answered, printed: printed, errors: errors, machine: "ubuntu") otherwise (failure) 'other'
+		return failure.report()
+	end 'other'
+	return ""
+end 'refusalOfArchitecture'
+
+test 'an OrbStack machine must be listed and arm64'
+	if refusalOfMachine("debian\nubuntu\n") != "" then panic("a listed machine is refused")
+	if not refusalOfMachine("debian\nubuntu2\n").contains("no machine named \"ubuntu\" (it has debian, ubuntu2)") then panic("{refusalOfMachine("debian\nubuntu2\n")}")
+	if refusalOfArchitecture(true, printed: "aarch64\n", errors: "") != "" then panic("aarch64 is refused")
+	if not refusalOfArchitecture(true, printed: "x86_64\n", errors: "").contains("reports \"x86_64\", not aarch64") then panic("x86_64 is taken")
+	if not refusalOfArchitecture(false, printed: "", errors: "not running\n").contains("reports \"not running\"") then panic("a failed question is taken")
+end 'an OrbStack machine must be listed and arm64'
+
+function guestPathOf(guest Guest, path String) returns String
+	return try guest.path(path) otherwise (failure) 'unseen'
+		return failure.report()
+	end 'unseen'
+end 'guestPathOf'
+
+test 'the guest s benchrun is told what the host built and where the guest sees it'
+	if guestPathOf(Guest.wsl, path: "C:\\work tree\\bench") != "/mnt/c/work tree/bench" then panic("{guestPathOf(Guest.wsl, path: "C:\\work tree\\bench")}")
+	if guestPathOf(Guest.orb, path: "/Users/a/bench") != "/mnt/mac/Users/a/bench" then panic("{guestPathOf(Guest.orb, path: "/Users/a/bench")}")
+	if not guestPathOf(Guest.wsl, path: "\\\\server\\share").contains("on no drive") then panic("a share is taken")
+	let workloads = try selectedConcurrencyWorkloads(["ping-pong"]) otherwise panic("no ping-pong")
+	let words = guestRunArguments("/mnt/c/repo", hostDir: "/mnt/c/repo/out/wsl", workloads: workloads, contenders: ["go", "slot"], runs: 3, warmup: 0)
+	if words.joined(separator: "|") != "concurrency|--root=/mnt/c/repo|--inside=/mnt/c/repo/out/wsl|--runs=3|--warmup=0|--filter=ping-pong|--contender=go|--contender=slot" then panic("the words are {words.joined(separator: "|")}")
+	// The guest's benchrun must take its own words.
+	let own = try words.slice(1, endIndex: words.count()) otherwise panic("no words")
+	let flags = try parseFlags(own.toArray(), switches: Verb.concurrency.switches()) otherwise panic("unread")
+	try requireHarnessLine(flags, own: concurrencyFlags) otherwise panic("the guest refuses its own words")
+	if guestDeadlineMs(1, contenders: 2, runs: 1, warmup: 0) <= harness.runDeadlineMs then panic("the guest is ended before a run of its own is")
+	if guestDeadlineMs(7, contenders: 2, runs: 100, warmup: 1) <= guestDeadlineMs(7, contenders: 2, runs: 5, warmup: 1) then panic("more runs get no more time")
+end 'the guest s benchrun is told what the host built and where the guest sees it'
+
+test 'the guest of WSL is run in Ubuntu, and the route that ends it asks there too'
+	let launch = try wslLaunch("C:\\repo\\out\\wsl\\benchrun", arguments: ["concurrency", "--root=/mnt/c/repo"], token: "token-1") otherwise panic("no launch")
+	let words = launch.arguments.joined(separator: " ")
+	if launch.program != "wsl.exe" or not words.startsWith("-d Ubuntu --exec /bin/sh -c ") then panic("launched as {launch.program} {words}")
+	for part in ["/mnt/c/repo/out/wsl/benchrun", "'concurrency'", "'--root=/mnt/c/repo'", "token-1"] 'parts'
+		if not words.contains(part) then panic("{part:q} is not in {words:q}")
+	end 'parts'
+	let route = launch.route.arguments.joined(separator: " ")
+	if not route.startsWith("-d Ubuntu --exec /bin/sh -c ") or not route.contains("token-1") then panic("the route is {route}")
+end 'the guest of WSL is run in Ubuntu, and the route that ends it asks there too'
+
+test 'the guest of OrbStack writes its output and its process id to files, and the route ends that process'
+	let launch = orbLaunch("vm", files: OrbFiles.below("/mnt/mac/out"), runner: "/mnt/mac/benchrun", arguments: ["concurrency"])
+	let words = launch.arguments.joined(separator: "|")
+	if launch.program != "orb" or words != "-m|vm|/bin/sh|-c|{orbRedirectScript}|_|/mnt/mac/out/stdout|/mnt/mac/out/stderr|/mnt/mac/out/pid|/mnt/mac/benchrun|concurrency" then panic("launched as {words}")
+	let route = launch.route.arguments.joined(separator: "|")
+	if route != "-m|vm|/bin/sh|-c|{orbEndScript}|_|/mnt/mac/out/pid" then panic("the route is {route}")
+end 'the guest of OrbStack writes its output and its process id to files, and the route ends that process'
+
+#if not os(Windows)
+	function ranScript(script String, words StringArray) returns ExitCode throws Failure
+		var arguments = ["-c", script.clone(), "_"]
+		arguments.append(words.clone())
+		var config = Configuration.create(Executable.name("/bin/sh"), deadline: childRunDeadlineMs)
+		config.arguments = arguments
+		let out = try config.run() otherwise throw fail("sh did not run")
+		return endingCode(out.status)
+	end 'ranScript'
+
+	// checkOrbScripts runs the guest's two scripts on this system's shell, whose programs they are.
+	function checkOrbScripts(directory FilePath) throws Failure
+		let files = OrbFiles.below(directory.path)
+		let ran = try ranScript(orbRedirectScript, words: [files.stdout.clone(), files.stderr.clone(), files.pid.clone(), "/bin/sh", "-c", "echo out; echo err >&2; exit 7"])
+		let printed = try readText(try pathOf(files.stdout))
+		let errors = try readText(try pathOf(files.stderr))
+		if ran != 7 or printed != "out\n" or errors != "err\n" then panic("exit {ran}, {printed:q} and {errors:q}")
+		let dumped = try ranScript(orbEndScript, words: [files.pid.clone(), "dump"])
+		if dumped != 1 then panic("a dump is said to be done")
+		let gone = try ranScript(orbEndScript, words: ["{directory.path}/none", "end"])
+		if gone != exitDone then panic("an end with no process is said to have failed")
+		var child = try StreamingSubprocess.spawn(Executable.name("sleep"), arguments: ["600"]) otherwise throw fail("no sleep")
+		try writeText(try pathOf(files.pid), text: "{try child.processId() otherwise panic("no id")}\n")
+		let ending = async child.wait()
+		let ended = try ranScript(orbEndScript, words: [files.pid.clone(), "end"]) otherwise panic("sh did not run")
+		let status = try await ending otherwise throw fail("sleep was not waited for")
+		child.release()
+		if ended != exitDone or endingCode(status) == exitDone then panic("the script exits {ended} and the program {endingCode(status)}")
+	end 'checkOrbScripts'
+
+	test 'the scripts of the OrbStack guest keep its exit code and end it'
+		let directory = try Directory.createTemporary("maxon-bench-orb-*") otherwise panic("no directory")
+		try checkOrbScripts(directory)
+		removeTree(directory)
+	end 'the scripts of the OrbStack guest keep its exit code and end it'
+#endif

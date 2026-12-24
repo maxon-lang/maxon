@@ -1,0 +1,592 @@
+// `concurrency`: the programs of bench/concurrency, Maxon's coroutines and services against goroutines on the same work: the wall
+// time, CPU time and peak memory of each at matched counts of processors (bench/concurrency/README.md). --host wsl and
+// --host orb measure the Linux target of this host's architecture in a guest (concurrencyguest.maxon).
+
+// What the verb takes beside the arms' flags, and the flags of either that take no value. --inside and --contender are what
+// the verb gives itself in a guest.
+let concurrencyFlags = ["filter", "host", "orb-machine", "out-dir", "json", "note", "root", "inside", "contender"]
+
+let concurrencySwitches = ["no-slot", "json"]
+
+let concurrencyBenchName = "bench-concurrency"
+
+let concurrencyDirectory = "bench/concurrency"
+
+let concurrencyOutDir = "bench/concurrency/out"
+
+let concurrencyLog = "docs/concurrency-benchmark-log.md"
+
+let concurrencyWarmup = 1 as Count
+
+let goContender = "go"
+
+let nativeHostWord = "native"
+
+let defaultOrbMachine = "ubuntu"
+
+// Where the programs of the Go arm and of the Maxon arms are, below the output directory of a host.
+let goProgramsDirectory = "go"
+
+let maxonProgramsDirectory = "maxon"
+
+// The directory of the Go module's shared packages, whose sources are part of every Go program.
+let goSharedDirectory = "internal"
+
+let bytesPerMebibyte = 1048576.0
+
+let tenthsPerUnit = 10 as Count
+
+let singleProcessor = 1 as Count
+
+// ConcurrencyWorkload is a pair of programs of one name and the sizes that both are given.
+type ConcurrencyWorkload
+	var name as String
+	var arguments as StringArray
+	// goHeld is the processors that the Go arm is held at whatever P is, where it is held.
+	var goHeld as Option with Count
+
+	static function make(name String, arguments StringArray, goHeld Option with Count = Option.none) returns Self
+		return Self{name: name.clone(), arguments: arguments.clone(), goHeld: goHeld.clone()}
+	end 'make'
+
+	function goProcessorsAt(processors Count) returns Count
+		return match goHeld 'held'
+			some(count) gives count
+			none gives processors
+		end 'held'
+	end 'goProcessorsAt'
+
+	// processorsShown is P as the tables and the log give it: a `*` marks a Go arm that did not run on P processors.
+	function processorsShown(processors Count, goRan bool) returns String
+		return "{processors}*" if goRan and self.goProcessorsAt(processors) != processors else "{processors}"
+	end 'processorsShown'
+end 'ConcurrencyWorkload'
+
+typealias ConcurrencyWorkloads = Array with ConcurrencyWorkload
+
+function allConcurrencyWorkloads() returns ConcurrencyWorkloads
+	var all = ConcurrencyWorkloads.create(0)
+	all.push(ConcurrencyWorkload.make("thread-ring", arguments: ["3000000"]))
+	all.push(ConcurrencyWorkload.make("ping-pong", arguments: ["1000000"]))
+	all.push(ConcurrencyWorkload.make("fan-in", arguments: ["100000"]))
+	all.push(ConcurrencyWorkload.make("worker-pool", arguments: ["6000", "250000"]))
+	all.push(ConcurrencyWorkload.make("spawn-many", arguments: ["200000"]))
+	// Maxon coroutines share one strand and never run in parallel, so Go is held to one processor.
+	all.push(ConcurrencyWorkload.make("coroutine-churn", arguments: ["200000"], goHeld: Option.some(singleProcessor)))
+	all.push(ConcurrencyWorkload.make("shared-counter", arguments: ["200000"]))
+	return all
+end 'allConcurrencyWorkloads'
+
+// selectedConcurrencyWorkloads are the workloads whose name holds one of the filters, or all of them where there is none. A filter that
+// holds no name is refused.
+function selectedConcurrencyWorkloads(filters StringArray) returns ConcurrencyWorkloads throws harness.Failure
+	let all = allConcurrencyWorkloads()
+	if filters.count() == 0 then return all
+	var chosen = ConcurrencyWorkloads.create(0)
+	var names = StringArray.create(0)
+	var matched = StringArray.create(0)
+	for workload in all 'workloads'
+		names.push(workload.name.clone())
+		var held = false
+		for filter in filters 'filters'
+			if workload.name.contains(filter) 'holds'
+				held = true
+				matched.push(filter.clone())
+			end 'holds'
+		end 'filters'
+		if held then chosen.push(workload.clone())
+	end 'workloads'
+	var unmatched = StringArray.create(0)
+	for filter in filters 'unmatched'
+		if not matched.contains(filter) then unmatched.push(filter.clone())
+	end 'unmatched'
+	if unmatched.count() > 0 then throw harness.Failure.usage("--filter {unmatched.joined(separator: ", ")} matches no workload; the workloads are {names.joined(separator: ", ")}")
+	return chosen
+end 'selectedConcurrencyWorkloads'
+
+// contenderExecutable is where the program of a workload is for the Go arm or the Maxon arm of that label.
+function contenderExecutable(hostDir FilePath, name String, workload String, suffix String) returns String
+	let directory = hostDir.join(goProgramsDirectory) if name == goContender else hostDir.join(maxonProgramsDirectory).join(name)
+	return directory.join("{workload}{suffix}").path.clone()
+end 'contenderExecutable'
+
+// contenderNamed is the arm of that name with the program of each workload.
+function contenderNamed(name String, hostDir FilePath, workloads ConcurrencyWorkloads, suffix String) returns Contender
+	var executables = StringArray.create(0)
+	for workload in workloads 'programs'
+		executables.push(contenderExecutable(hostDir, name: name, workload: workload.name, suffix: suffix))
+	end 'programs'
+	if name == goContender then return Contender.make(name, kind: harness.ArmKind.peer, executables: executables)
+	return Contender.make(name, kind: harness.ArmKind.maxon, executables: executables)
+end 'contenderNamed'
+
+// ConcurrencyMetric is one of the three figures of a run.
+enum ConcurrencyMetric
+	wall = "wall"
+	cpu = "cpu"
+	peak = "mem"
+
+	function title() returns String
+		return match self 'metric'
+			wall gives "WALL TIME (ms)"
+			cpu gives "CPU TIME, user+kernel (ms)"
+			peak gives "PEAK WORKING SET (MiB)"
+		end 'metric'
+	end 'title'
+
+	// of is the figure of a run, in the metric's own unit.
+	function of(run Measurement) returns FullRangeFloat
+		return match self 'metric'
+			wall gives harness.millisOf(run.wallNanos)
+			cpu gives harness.millisOf(run.cpuNanos)
+			peak gives (run.peakBytes as FullRangeFloat) / bytesPerMebibyte
+		end 'metric'
+	end 'of'
+
+	function text(value FullRangeFloat) returns String
+		return match self 'metric'
+			wall or
+			cpu gives harness.millisText(value)
+			peak gives tenthsText(value)
+		end 'metric'
+	end 'text'
+end 'ConcurrencyMetric'
+
+// tenthsText is a number with one decimal and a comma at every third digit of its whole part.
+function tenthsText(value FullRangeFloat) returns String
+	let tenths = try trunc(round(value * (tenthsPerUnit as FullRangeFloat))) as Count otherwise 0
+	return "{harness.grouped(tenths / tenthsPerUnit)}.{tenths mod tenthsPerUnit}"
+end 'tenthsText'
+
+// MatrixResults are the timed runs of a session and what they are of.
+type MatrixResults
+	var workloads as ConcurrencyWorkloads
+	// arms are the labels of the Maxon arms.
+	var arms as StringArray
+	// goRan is whether a Go arm ran beside them.
+	var goRan as bool
+	var measurements as Measurements
+
+	static function make(workloads ConcurrencyWorkloads, arms StringArray, goRan bool, consumes measurements Measurements) returns Self
+		return Self{workloads: workloads.clone(), arms: arms.clone(), goRan: goRan, measurements: measurements}
+	end 'make'
+
+	// processors are the counts that the runs were made at, in the order of the runs.
+	function processors() returns ProcessorCounts
+		var counts = ProcessorCounts.create(0)
+		for run in measurements 'runs'
+			if not counts.contains(run.processors) then counts.push(run.processors)
+		end 'runs'
+		return counts
+	end 'processors'
+
+	function samples(workload String, processors Count, contender String, metric ConcurrencyMetric) returns harness.Samples
+		var values = harness.Samples.create(0)
+		for run in measurements 'runs'
+			if run.workload == workload and run.processors == processors and run.contender == contender then values.push(metric.of(run))
+		end 'runs'
+		return values
+	end 'samples'
+
+	function summary(workload String, processors Count, contender String, metric ConcurrencyMetric) returns harness.Summary
+		return harness.summarize(self.samples(workload, processors: processors, contender: contender, metric: metric))
+	end 'summary'
+
+	// ratio is an arm's median over Go's, where Go ran and took any.
+	function ratio(workload String, processors Count, arm String, metric ConcurrencyMetric) returns String
+		if not goRan then return harness.noCell.clone()
+		let under = self.summary(workload, processors: processors, contender: goContender, metric: metric).median
+		if under <= 0.0 then return harness.noCell.clone()
+		return "{self.summary(workload, processors: processors, contender: arm, metric: metric).median / under:.2}"
+	end 'ratio'
+
+	function figure(workload String, processors Count, contender String, metric ConcurrencyMetric) returns String
+		let held = self.summary(workload, processors: processors, contender: contender, metric: metric)
+		return "{metric.text(held.median)} +/-{held.spreadPercent:.0}%"
+	end 'figure'
+end 'MatrixResults'
+
+typealias ProcessorCounts = Array with Count
+
+let workloadWidth = 16 as Count
+
+let processorsWidth = 4 as Count
+
+let figureWidth = 16 as Count
+
+let ratioWidth = 7 as Count
+
+// metricTable is the table of one figure: Go's where it ran, then each Maxon arm's with its ratio to Go.
+function metricTable(results MatrixResults, metric ConcurrencyMetric) returns String
+	var lines = [""]
+	lines.push("  {metric.title()}   median +/-spread (max-min over median){"; ratio = maxon median / go median" if results.goRan else ""}")
+	var header = "  {harness.padRight("workload", width: workloadWidth)}{harness.padLeft("P", width: processorsWidth)}"
+	if results.goRan then header = "{header}  {harness.padLeft(goContender, width: figureWidth)}"
+	for arm in results.arms 'headers'
+		header = "{header}  {harness.padLeft(arm, width: figureWidth)}"
+		if results.goRan then header = "{header} {harness.padLeft("ratio", width: ratioWidth)}"
+	end 'headers'
+	lines.push(header)
+	for workload in results.workloads 'workloads'
+		for processors in results.processors() 'counts'
+			let shown = workload.processorsShown(processors, goRan: results.goRan)
+			var line = "  {harness.padRight(workload.name, width: workloadWidth)}{harness.padLeft(shown, width: processorsWidth)}"
+			if results.goRan then line = "{line}  {harness.padLeft(results.figure(workload.name, processors: processors, contender: goContender, metric: metric), width: figureWidth)}"
+			for arm in results.arms 'arms'
+				line = "{line}  {harness.padLeft(results.figure(workload.name, processors: processors, contender: arm, metric: metric), width: figureWidth)}"
+				if results.goRan then line = "{line} {harness.padLeft(results.ratio(workload.name, processors: processors, arm: arm, metric: metric), width: ratioWidth)}"
+			end 'arms'
+			lines.push(line)
+		end 'counts'
+	end 'workloads'
+	return "{lines.joined(separator: "\n")}\n"
+end 'metricTable'
+
+// concurrencyRows are a row of the log for each workload, count of processors and Maxon arm. A log compares with Go, so a row
+// is made only of a run that had it.
+function concurrencyRows(context harness.SessionContext, runs Count, results MatrixResults, note String) returns harness.LogRows
+	var rows = harness.LogRows.create(0)
+	for workload in results.workloads 'workloads'
+		for processors in results.processors() 'counts'
+			for arm in results.arms 'arms'
+				var row = [context.today.clone(), context.tree.head.clone(), context.tree.word(), context.host.clone(), workload.name.clone(), workload.arguments.joined(separator: " ")]
+				row.append([workload.processorsShown(processors, goRan: results.goRan), "{runs}"])
+				row.push(ConcurrencyMetric.wall.text(results.summary(workload.name, processors: processors, contender: goContender, metric: ConcurrencyMetric.wall).median))
+				row.push(ConcurrencyMetric.wall.text(results.summary(workload.name, processors: processors, contender: arm, metric: ConcurrencyMetric.wall).median))
+				for metric in ConcurrencyMetric.allCases 'ratios'
+					row.push(results.ratio(workload.name, processors: processors, arm: arm, metric: metric))
+				end 'ratios'
+				row.append([arm.clone(), harness.noteCell(note)])
+				rows.push(row)
+			end 'arms'
+		end 'counts'
+	end 'workloads'
+	return rows
+end 'concurrencyRows'
+
+// jsonCells are the figures of each workload at each count of processors.
+function jsonCells(mutates doc JsonDoc, results MatrixResults) returns JsonNodeId
+	var contenders = StringArray.create(0)
+	if results.goRan then contenders.push(goContender)
+	contenders.append(results.arms.clone())
+	var cells = JsonNodeIdArray.create(0)
+	for workload in results.workloads 'workloads'
+		for processors in results.processors() 'counts'
+			var stats = JsonMembers.create()
+			for contender in contenders 'contenders'
+				var figures = JsonMembers.create()
+				for metric in ConcurrencyMetric.allCases 'metrics'
+					figures.add(metric.rawValue, value: jsonSummary(doc, samples: results.samples(workload.name, processors: processors, contender: contender, metric: metric)))
+				end 'metrics'
+				stats.add(contender, value: figures.into(doc))
+			end 'contenders'
+			var cell = JsonMembers.create()
+			cell.add("workload", value: jsonString(doc, text: workload.name))
+			cell.add("arguments", value: jsonStrings(doc, texts: workload.arguments))
+			cell.add("processors", value: jsonCount(doc, count: processors))
+			cell.add("go_processors", value: jsonCount(doc, count: workload.goProcessorsAt(processors)))
+			cell.add("stats", value: stats.into(doc))
+			cells.push(cell.into(doc))
+		end 'counts'
+	end 'workloads'
+	return doc.add(JsonNode.arrayNode(cells))
+end 'jsonCells'
+
+// BuiltArms are the Maxon arms of a session with what says which compiler and programs each is.
+type BuiltArms
+	var labels as StringArray
+	var arms as ArmProgramsArray
+	var digests as harness.SourceDigestsArray
+
+	static function create() returns Self
+		return Self{labels: StringArray.create(0), arms: ArmProgramsArray.create(0), digests: harness.SourceDigestsArray.create(0)}
+	end 'create'
+end 'BuiltArms'
+
+typealias ArmProgramsArray = Array with harness.ArmPrograms
+
+// GoPrograms is the Go arm of a session: the go command and the release that built it.
+type GoPrograms
+	var command as String
+	var version as String
+
+	static function make(command String, version String) returns Self
+		return Self{command: command.clone(), version: version.clone()}
+	end 'make'
+end 'GoPrograms'
+
+function jsonArms(mutates doc JsonDoc, built BuiltArms, workloads ConcurrencyWorkloads) returns JsonNodeId throws harness.Failure
+	var arms = JsonNodeIdArray.create(0)
+	for (i, arm) in built.arms.enumerated() 'arms'
+		let digests = try built.digests.get(i).clone() otherwise panic("jsonArms: an arm with no digests")
+		var sizes = JsonMembers.create()
+		var sources = JsonMembers.create()
+		for (at, workload) in workloads.enumerated() 'programs'
+			let exe = try arm.executables.get(at).clone() otherwise panic("jsonArms: an arm with no program")
+			let info = try File.info(exe) otherwise throw harness.Failure.build("cannot read {exe.path}")
+			sizes.add(workload.name, value: jsonCount(doc, count: info.size as Count))
+			sources.add(workload.name, value: jsonString(doc, text: try digests.digests.get(at).clone() otherwise panic("jsonArms: a program with no digest")))
+		end 'programs'
+		var members = JsonMembers.create()
+		members.add("label", value: jsonString(doc, text: arm.label))
+		members.add("identity", value: jsonIdentity(doc, identity: arm.identity))
+		members.add("exe_bytes", value: sizes.into(doc))
+		members.add("sources", value: sources.into(doc))
+		arms.push(members.into(doc))
+	end 'arms'
+	return doc.add(JsonNode.arrayNode(arms))
+end 'jsonArms'
+
+// lastRunText is what --json writes of a session.
+function lastRunText(context harness.SessionContext, go Option with GoPrograms, runs Count, built BuiltArms, results MatrixResults, note String) returns String throws harness.Failure
+	var doc = JsonDoc.create()
+	var members = sessionMembers(doc, context: context)
+	members.add("host", value: jsonString(doc, text: context.host))
+	if go.isSome() 'ran'
+		let programs = go.clone().unwrap()
+		members.add("go", value: jsonString(doc, text: programs.command))
+		members.add("go_version", value: jsonString(doc, text: programs.version))
+	end 'ran' else 'absent'
+		members.add("go", value: doc.add(JsonNode.nullNode()))
+		members.add("go_version", value: doc.add(JsonNode.nullNode()))
+	end 'absent'
+	members.add("runs", value: jsonCount(doc, count: runs))
+	members.add("arms", value: try jsonArms(doc, built: built, workloads: results.workloads))
+	members.add("cells", value: jsonCells(doc, results: results))
+	members.add("note", value: jsonString(doc, text: note))
+	return recordText(doc, members: members)
+end 'lastRunText'
+
+function concurrencyUsage() returns StringArray
+	return ["  benchrun concurrency [--filter=<text>]... [--host={nativeHostWord}|wsl|orb] [--orb-machine={defaultOrbMachine}] [--note=<text>] [--json]", "      [--out-dir={concurrencyOutDir}] [--root=.]", armUsageLine.clone(), "      Maxon's coroutines and services against goroutines: wall time, CPU time and peak memory, here or in a Linux guest."]
+end 'concurrencyUsage'
+
+// ConcurrencySession is what a command line asks the verb to measure and where to report it.
+type ConcurrencySession
+	var options as harness.ArmOptions
+	var workloads as ConcurrencyWorkloads
+	var outDir as FilePath
+	var guest as Option with Guest
+	var orbMachine as String
+	var go as Option with String
+	var note as String
+	var json as bool
+
+	static function make(consumes options harness.ArmOptions, consumes workloads ConcurrencyWorkloads, outDir FilePath, consumes guest Option with Guest, orbMachine String, consumes go Option with String, note String, json bool) returns Self
+		return Self{options: options, workloads: workloads, outDir: outDir.clone(), guest: guest, orbMachine: orbMachine.clone(), go: go, note: note.clone(), json: json}
+	end 'make'
+
+	// hostWord is what the log calls the host that was measured, and what its output directory is named.
+	function hostWord() returns String
+		return match guest 'guest'
+			some(it) gives it.rawValue.clone()
+			none gives nativeLogHost()
+		end 'guest'
+	end 'hostWord'
+
+	function hostDir() returns FilePath
+		return outDir.join(self.hostWord())
+	end 'hostDir'
+end 'ConcurrencySession'
+
+// nativeLogHost is what the log calls this system.
+function nativeLogHost() returns String
+	#if os(Windows)
+		return "windows"
+	#endif
+	#if os(Linux)
+		return "linux"
+	#endif
+	#if os(macOS)
+		return "macos"
+	#endif
+	#if os(Wasi)
+		panic("benchrun: nothing is measured on a Wasi system")
+	#endif
+end 'nativeLogHost'
+
+function concurrencyCommand(flags Flags, stop Stop) returns ExitCode throws Failure
+	try requireHarnessLine(flags, own: concurrencyFlags)
+	let (checkout, outDir) = try harnessPlace(flags, ownOutDir: concurrencyOutDir, stop: stop)
+	let inside = try absoluteFlag(flags, name: "inside")
+	let code = try benchConcurrency(flags, checkout: checkout, outDir: outDir, inside: inside) otherwise (reason) 'refused'
+		throw Failure.benched(reason)
+	end 'refused'
+	// A signal ends a guest's run as it ends any, and the code it ended with must not stand for the signal.
+	try stop.requireNone()
+	return code
+end 'concurrencyCommand'
+
+function benchConcurrency(flags Flags, checkout harness.Checkout, outDir FilePath, consumes inside Option with FilePath) returns ExitCode throws harness.Failure
+	let options = try armOptionsOf(flags, warmup: concurrencyWarmup)
+	let workloads = try selectedConcurrencyWorkloads(flags.all("filter"))
+	if inside.isSome() 'guest'
+		try measureInGuest(checkout, hostDir: inside.unwrap(), contenders: flags.all("contender"), workloads: workloads, options: options)
+		return exitDone
+	end 'guest'
+	let guest = try guestNamed(flags.value("host", fallback: nativeHostWord))
+	if guest.isSome() then try requireOuterHost(guest.clone().unwrap(), system: hostName())
+	let note = flags.value("note", fallback: "")
+	if note != "" then try requireConcurrencyLog(checkout)
+	try options.check()
+	var skipped = Skipped.create()
+	let go = try peerGo(note, leftOut: "the Go arm was not run, so each output was checked for its form `<workload> <digits>` and for agreement between runs, not against Go's", skipped: skipped)
+	let session = ConcurrencySession.make(options, workloads: workloads, outDir: outDir, guest: guest, orbMachine: flags.value("orb-machine", fallback: defaultOrbMachine), go: go, note: note, json: flags.has("json"))
+	let context = try harness.SessionContext.of(checkout, host: session.hostWord())
+	let plan = try harness.planArms(checkout, options: session.options, reserved: [goContender])
+	var held = try harness.openOutputRoot(checkout, outDir: outDir, keepRefs: session.options.keepRefs, plan: plan)
+	let code = try runSession(checkout, session: session, context: context, plan: plan) otherwise (reason) 'unmeasured'
+		held.close()
+		throw reason
+	end 'unmeasured'
+	held.close()
+	skipped.printLast()
+	return code
+end 'benchConcurrency'
+
+function requireConcurrencyLog(checkout harness.Checkout) throws harness.Failure
+	if not File.exists(checkout.root.joinPath(FilePath.init(concurrencyLog))) then throw harness.Failure.usage("{concurrencyLog} is missing; --note appends to it and never creates it")
+end 'requireConcurrencyLog'
+
+// buildConcurrencyArms builds every Maxon arm's program of each workload, for the guest's target where there is a guest.
+function buildConcurrencyArms(checkout harness.Checkout, session ConcurrencySession, plan harness.Plan) returns BuiltArms throws harness.Failure
+	var programs = harness.ProgramSources.create(0)
+	for workload in session.workloads 'programs'
+		programs.push(harness.ProgramSource.make(workload.name, path: checkout.root.joinPath(FilePath.init("{concurrencyDirectory}/{workload.name}.maxon"))))
+	end 'programs'
+	var build = harness.ArmBuild.create(programs, armsDir: session.hostDir().join(maxonProgramsDirectory))
+	if session.guest.isSome() 'cross'
+		build.buildArgs.push("--target={session.guest.clone().unwrap().target()}")
+		build.exeSuffix = ""
+	end 'cross'
+	var built = BuiltArms.create()
+	for planned in plan 'arms'
+		let arm = try harness.buildArmPrograms(checkout, planned: planned, outDir: session.outDir, build: build)
+		var digests = harness.SourceDigests.create()
+		for (i, workload) in session.workloads.enumerated() 'sources'
+			digests.add(workload.name, digest: try harness.digestOf(try arm.sources.get(i).clone() otherwise panic("buildConcurrencyArms: a program with no source")))
+		end 'sources'
+		built.digests.push(digests)
+		built.labels.push(arm.label.clone())
+		built.arms.push(arm)
+	end 'arms'
+	return built
+end 'buildConcurrencyArms'
+
+// directoriesBelow are the directory and every directory below it.
+function directoriesBelow(directory FilePath) returns harness.Paths throws harness.Failure
+	var found = harness.Paths.create(0)
+	found.push(directory.clone())
+	let entries = try Directory.list(directory) otherwise throw harness.Failure.build("cannot list {directory.path}")
+	for entry in entries 'entries'
+		if Directory.isDirectory(entry) then found.append(try directoriesBelow(entry))
+	end 'entries'
+	return found
+end 'directoriesBelow'
+
+// buildConcurrencyGo builds the Go program of each workload, for the guest's system where there is a guest.
+function buildConcurrencyGo(checkout harness.Checkout, session ConcurrencySession, go String) returns GoPrograms throws harness.Failure
+	let module = checkout.root.joinPath(FilePath.init(concurrencyDirectory))
+	var shared = try directoriesBelow(module.join(goSharedDirectory))
+	shared.push(module.clone())
+	var version = ""
+	for workload in session.workloads 'programs'
+		var program = harness.GoSpec.create(module.join(workload.name), outDir: session.hostDir().join(goProgramsDirectory))
+		program.dependencies = shared.clone()
+		if session.guest.isSome() 'cross'
+			let guest = session.guest.clone().unwrap()
+			program.targetEnv.upsert("GOOS", value: guestGoSystem)
+			program.targetEnv.upsert("GOARCH", value: guest.goArch())
+			program.exeSuffix = ""
+			program.targetLabel = " for {guest.target()}"
+		end 'cross'
+		program.variants.push(harness.GoVariant.make(workload.name, tags: StringArray.create(0)))
+		let built = try harness.buildGoVariants(checkout, go: go, spec: program)
+		version = built.version.clone()
+	end 'programs'
+	return GoPrograms.make(go, version: version)
+end 'buildConcurrencyGo'
+
+function sessionLines(session ConcurrencySession, context harness.SessionContext, go Option with GoPrograms, built BuiltArms) returns String
+	var described = context.clone()
+	described.host = match session.guest 'guest'
+		some(guest) gives "{guest.described(session.orbMachine)}, maxon built for {guest.target()}"
+		none gives "{harness.hostDescription()}, {Scheduler.machineCpuCount()} cpus"
+	end 'guest'
+	var text = harness.sessionHeader(concurrencyBenchName, context: described, details: StringArray.create(0), options: session.options)
+	match go 'go'
+		some(programs) then text = "{text}  go: {programs.command}  [{programs.version}]\n"
+		none then break
+	end 'go'
+	for arm in built.arms 'arms'
+		text = "{text}  {arm.label}: {arm.identity.description()}\n"
+	end 'arms'
+	var sizes = StringArray.create(0)
+	for workload in session.workloads 'sizes'
+		sizes.push("{workload.name} {workload.arguments.joined(separator: " ")}")
+	end 'sizes'
+	return "{text}  programs: {harness.describeSources(built.digests)}\n  sizes: {sizes.joined(separator: "; ")}\n"
+end 'sessionLines'
+
+// measureNatively runs the matrix on this system, in the workloads' own directory.
+function measureNatively(checkout harness.Checkout, session ConcurrencySession, names StringArray) returns Measurements throws harness.Failure
+	var contenders = Contenders.create(0)
+	for name in names 'contenders'
+		contenders.push(contenderNamed(name, hostDir: session.hostDir(), workloads: session.workloads, suffix: executableSuffix()))
+	end 'contenders'
+	let matrix = Matrix.make(session.workloads, contenders: contenders, runs: session.options.runs, warmup: session.options.warmup)
+	return try measureMatrix(checkout, matrix: matrix, directory: checkout.root.joinPath(FilePath.init(concurrencyDirectory)))
+end 'measureNatively'
+
+// runSession builds the arms, measures them here or in the guest, and reports. It gives the exit code of a guest that did not
+// measure them.
+function runSession(checkout harness.Checkout, session ConcurrencySession, context harness.SessionContext, plan harness.Plan) returns ExitCode throws harness.Failure
+	try makeDirectories(session.hostDir()) otherwise (failure) 'unmade'
+		throw harness.Failure.build(failure.text())
+	end 'unmade'
+	if session.guest.isSome() then try requireGuest(checkout, guest: session.guest.clone().unwrap(), orbMachine: session.orbMachine)
+	let built = try buildConcurrencyArms(checkout, session: session, plan: plan)
+	var go = Option.none as Option with GoPrograms
+	if session.go.isSome() then go = Option.some(try buildConcurrencyGo(checkout, session: session, go: session.go.clone().unwrap()))
+	var names = StringArray.create(0)
+	if go.isSome() then names.push(goContender)
+	names.append(built.labels.clone())
+	print(sessionLines(session, context: context, go: go.clone(), built: built))
+	var measurements = Measurements.create(0)
+	if session.guest.isSome() 'guested'
+		match try measureThroughGuest(checkout, session: session, guest: session.guest.clone().unwrap(), names: names) 'ended'
+			measured(taken) then measurements = taken.clone()
+			stopped(code) then return code
+		end 'ended'
+	end 'guested' else 'native'
+		measurements = try measureNatively(checkout, session: session, names: names)
+	end 'native'
+	let results = MatrixResults.make(session.workloads, arms: built.labels.clone(), goRan: go.isSome(), measurements: measurements)
+	try report(checkout, session: session, context: context, go: go.clone(), built: built, results: results)
+	return exitDone
+end 'runSession'
+
+// shownPath is the path below the checkout, where it is inside it.
+function shownPath(checkout harness.Checkout, path FilePath) returns String
+	let below = try path.relativeTo(checkout.root) otherwise return path.path.clone()
+	return below.path.clone()
+end 'shownPath'
+
+// report prints the tables, and writes what --note and --json ask for.
+function report(checkout harness.Checkout, session ConcurrencySession, context harness.SessionContext, go Option with GoPrograms, built BuiltArms, results MatrixResults) throws harness.Failure
+	print("\n")
+	for metric in ConcurrencyMetric.allCases 'tables'
+		print(metricTable(results, metric: metric))
+	end 'tables'
+	if session.note != "" 'noted'
+		let rows = concurrencyRows(context, runs: session.options.runs, results: results, note: session.note)
+		try requireConcurrencyLog(checkout)
+		try harness.appendLogRows(checkout.root.joinPath(FilePath.init(concurrencyLog)), header: "", rows: rows)
+		print("\n  {rows.count()} row(s) appended to {concurrencyLog}\n")
+	end 'noted'
+	if session.json 'written'
+		let text = try lastRunText(context, go: go.clone(), runs: session.options.runs, built: built, results: results, note: session.note)
+		try writeLastRun(session.hostDir(), text: text)
+		print("  {shownPath(checkout, path: session.hostDir().join(lastRunName))} written\n")
+	end 'written'
+end 'report'

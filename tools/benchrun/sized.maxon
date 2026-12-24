@@ -114,106 +114,34 @@ function buildSizedArms(checkout harness.Checkout, plan harness.Plan, outDir Fil
 	return SizedArms.make(context, arms: arms)
 end 'buildSizedArms'
 
-let lastRunName = "last-run.json"
-
-// JsonMembers are the members of one object of a record, in the order they are written.
-type JsonMembers
-	var keys as StringArray
-	var values as JsonNodeIdArray
-
-	static function none() returns Self
-		return Self{keys: StringArray.create(0), values: JsonNodeIdArray.create(0)}
-	end 'none'
-
-	function add(mutates self, mutates doc JsonDoc, key String, consumes value JsonNode)
-		keys.push(key.clone())
-		values.push(doc.add(value))
-	end 'add'
-
-	function node() returns JsonNode
-		return JsonNode.objectNode(keys.clone(), children: values.clone())
-	end 'node'
-end 'JsonMembers'
-
-function textNode(text String) returns JsonNode
-	return JsonNode.stringNode(text.clone())
-end 'textNode'
-
-function countNode(count Count) returns JsonNode
-	return JsonNode.numberNode(count as JsonFloat)
-end 'countNode'
-
-function listNode(mutates doc JsonDoc, texts StringArray) returns JsonNode
-	var items = JsonNodeIdArray.create(0)
-	for text in texts 'texts'
-		items.push(doc.add(textNode(text)))
-	end 'texts'
-	return JsonNode.arrayNode(items)
-end 'listNode'
-
-function timesNode(mutates doc JsonDoc, times harness.Samples) returns JsonNode
-	let summary = harness.summarize(times)
-	var runs = JsonNodeIdArray.create(0)
-	for time in times 'runs'
-		runs.push(doc.add(JsonNode.numberNode(time as JsonFloat)))
-	end 'runs'
-	var members = JsonMembers.none()
-	members.add(doc, key: "median", value: JsonNode.numberNode(summary.median as JsonFloat))
-	members.add(doc, key: "min", value: JsonNode.numberNode(summary.lowest as JsonFloat))
-	members.add(doc, key: "max", value: JsonNode.numberNode(summary.highest as JsonFloat))
-	members.add(doc, key: "spread_pct", value: JsonNode.numberNode(summary.spreadPercent as JsonFloat))
-	members.add(doc, key: "runs", value: JsonNode.arrayNode(runs))
-	return members.node()
-end 'timesNode'
-
-function armNode(mutates doc JsonDoc, arm harness.MaxonArm) returns JsonNode
-	var identity = JsonMembers.none()
-	identity.add(doc, key: "compiler", value: textNode(arm.identity.compiler))
-	identity.add(doc, key: "bytes", value: countNode(arm.identity.bytes))
-	identity.add(doc, key: "mtime", value: textNode(arm.identity.modified))
-	if arm.identity.tree.isSome() 'checkout'
-		let tree = arm.identity.tree.clone().unwrap()
-		identity.add(doc, key: "head", value: textNode(tree.head))
-		identity.add(doc, key: "dirty", value: JsonNode.boolNode(tree.dirty))
-	end 'checkout'
-	var members = JsonMembers.none()
-	members.add(doc, key: "label", value: textNode(arm.label))
-	members.add(doc, key: "dir", value: textNode(arm.directory.path))
-	members.add(doc, key: "exe", value: textNode(arm.exe))
-	members.add(doc, key: "exe_bytes", value: countNode(arm.exeBytes))
-	members.add(doc, key: "identity", value: identity.node())
-	members.add(doc, key: "compiler", value: textNode(arm.compiler))
-	members.add(doc, key: "source", value: textNode(arm.source))
-	members.add(doc, key: "source_sha256", value: textNode(arm.sourceDigest))
-	return members.node()
+function armNode(mutates doc JsonDoc, arm harness.MaxonArm) returns JsonNodeId
+	var members = JsonMembers.create()
+	members.add("label", value: jsonString(doc, text: arm.label))
+	members.add("dir", value: jsonString(doc, text: arm.directory.path))
+	members.add("exe", value: jsonString(doc, text: arm.exe))
+	members.add("exe_bytes", value: jsonCount(doc, count: arm.exeBytes))
+	members.add("identity", value: jsonIdentity(doc, identity: arm.identity))
+	members.add("compiler", value: jsonString(doc, text: arm.compiler))
+	members.add("source", value: jsonString(doc, text: arm.source))
+	members.add("source_sha256", value: jsonString(doc, text: arm.sourceDigest))
+	return members.into(doc)
 end 'armNode'
 
 // runRecord is what `--json` writes of any sized bench: the session, the size, each program's times and each arm.
 function runRecord(mutates doc JsonDoc, context harness.SessionContext, size Count, runs Count, programs SizedPrograms, times ProgramTimes, arms harness.MaxonArms) returns JsonMembers
-	var stats = JsonMembers.none()
+	var stats = JsonMembers.create()
 	for (i, program) in programs.enumerated() 'programs'
 		let samples = try times.get(i).clone() otherwise panic("runRecord: a program with no times")
-		let node = timesNode(doc, times: samples)
-		stats.add(doc, key: program.name, value: node)
+		stats.add(program.name, value: jsonSummary(doc, samples: samples))
 	end 'programs'
 	var built = JsonNodeIdArray.create(0)
 	for arm in arms 'arms'
-		let node = armNode(doc, arm: arm)
-		built.push(doc.add(node))
+		built.push(armNode(doc, arm: arm))
 	end 'arms'
-	var record = JsonMembers.none()
-	record.add(doc, key: "date", value: textNode(context.today))
-	record.add(doc, key: "head", value: textNode(context.tree.head))
-	record.add(doc, key: "dirty", value: JsonNode.boolNode(context.tree.dirty))
-	record.add(doc, key: "n", value: countNode(size))
-	record.add(doc, key: "runs", value: countNode(runs))
-	record.add(doc, key: "stats", value: stats.node())
-	record.add(doc, key: "arms", value: JsonNode.arrayNode(built))
+	var record = sessionMembers(doc, context: context)
+	record.add("n", value: jsonCount(doc, count: size))
+	record.add("runs", value: jsonCount(doc, count: runs))
+	record.add("stats", value: stats.into(doc))
+	record.add("arms", value: doc.add(JsonNode.arrayNode(built)))
 	return record
 end 'runRecord'
-
-function writeLastRun(outDir FilePath, mutates doc JsonDoc, record JsonMembers) throws harness.Failure
-	let root = doc.add(record.node())
-	let path = outDir.join(lastRunName)
-	try File.writeText(path, content: Json.stringifyPrettyNode(doc, root: root)) otherwise throw harness.Failure.build("cannot write {path.path}")
-end 'writeLastRun'

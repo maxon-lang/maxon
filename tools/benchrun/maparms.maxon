@@ -46,7 +46,7 @@ let armCellWidth = 12 as Count
 let nanosPerRowOperation = 1000000.0
 
 function maparmsUsage() returns StringArray
-	return ["  benchrun maparms [--rounds=5] [--repeats=5] [--tier=aes] [--arms=G2,S2,...] [--base=origin/main] [--out-dir=bench/maparms/out]", "      [--json=<file>] [--root=.]", "      Time the library's Map against hand-specialised copies of it and Go's map on this host."]
+	return ["  benchrun maparms [--rounds=5] [--repeats=5] [--tier=aes] [--arms=G2,S2,...] [--base=origin/main] [--out-dir={maparmsOutDir}]", "      [--json=<file>] [--root=.]", "      Time the library's Map against hand-specialised copies of it and Go's map on this host."]
 end 'maparmsUsage'
 
 // MapSession is what the command line says of a session.
@@ -94,10 +94,7 @@ function maparmsCommand(flags Flags, stop Stop) returns ExitCode throws Failure
 	try flags.requireOnly(maparmsFlags)
 	try flags.requireNoArguments()
 	let (checkout, outDir) = try harnessPlace(flags, ownOutDir: maparmsOutDir, stop: stop)
-	let json = match flags.given("json") 'file'
-		some(path) gives Option.some(try absolute(path))
-		none gives Option.none
-	end 'file'
+	let json = try absoluteFlag(flags, name: "json")
 	return try benchMaparms(flags, checkout: checkout, outDir: outDir, json: json) otherwise (reason) 'refused'
 		throw Failure.benched(reason)
 	end 'refused'
@@ -242,7 +239,7 @@ function mapTable(figures MapFigures) returns String
 		for arm in figures.arms 'cells'
 			let cell = match figures.perOperation(row, arm: arm) 'held'
 				some(nanos) gives "{nanos:.2}"
-				none gives "-"
+				none gives harness.noCell.clone()
 			end 'held'
 			line = "{line}{harness.padLeft(cell, width: armCellWidth)}"
 		end 'cells'
@@ -254,32 +251,28 @@ end 'mapTable'
 // mapJson is the session and its ns per operation by arm and row, as --json writes it.
 function mapJson(session MapSession, figures MapFigures, cpu String, go Option with String) returns String
 	var doc = JsonDoc.create()
-	var armNodes = JsonNodeIdArray.create(0)
+	var arms = JsonMembers.create()
 	for arm in figures.arms 'arms'
-		var rows = StringArray.create(0)
-		var times = JsonNodeIdArray.create(0)
+		var rows = JsonMembers.create()
 		for row in figures.rows 'rows'
 			let held = figures.perOperation(row, arm: arm)
 			if not held.isSome() then continue 'rows'
-			rows.push(row.clone())
-			times.push(doc.add(JsonNode.numberNode(held.unwrap() as JsonFloat)))
+			rows.add(row, value: jsonNumber(doc, number: held.unwrap() as FullRangeFloat))
 		end 'rows'
-		armNodes.push(doc.add(JsonNode.objectNode(rows, children: times)))
+		arms.add(arm, value: rows.into(doc))
 	end 'arms'
-	let goNode = match go 'toolchain'
-		some(version) gives JsonNode.stringNode(version.clone())
-		none gives JsonNode.nullNode()
+	let toolchain = match go 'toolchain'
+		some(version) gives jsonString(doc, text: version)
+		none gives doc.add(JsonNode.nullNode())
 	end 'toolchain'
-	var values = JsonNodeIdArray.create(0)
-	values.push(doc.add(JsonNode.stringNode(cpu.clone())))
-	values.push(doc.add(goNode))
-	values.push(doc.add(JsonNode.stringNode(session.tier.rawValue.clone())))
-	values.push(doc.add(JsonNode.numberNode(session.rounds as JsonFloat)))
-	values.push(doc.add(JsonNode.numberNode(session.repeats as JsonFloat)))
-	values.push(doc.add(JsonNode.objectNode(figures.arms.clone(), children: armNodes)))
-	let top = doc.add(JsonNode.objectNode(["cpu", "go", "tier", "rounds", "repeats", "nanos_per_op"], children: values))
-	doc.root = top
-	return "{Json.stringifyPrettyNode(doc, root: doc.root)}\n"
+	var record = JsonMembers.create()
+	record.add("cpu", value: jsonString(doc, text: cpu))
+	record.add("go", value: toolchain)
+	record.add("tier", value: jsonString(doc, text: session.tier.rawValue))
+	record.add("rounds", value: jsonCount(doc, count: session.rounds))
+	record.add("repeats", value: jsonCount(doc, count: session.repeats))
+	record.add("nanos_per_op", value: arms.into(doc))
+	return recordText(doc, members: record)
 end 'mapJson'
 
 // stagedText is a text of the checkout or of a stage, with its lines ending as the substitutions expect.
@@ -287,16 +280,6 @@ function stagedText(path FilePath) returns String throws harness.Failure
 	let text = try File.readText(path) otherwise throw harness.Failure.build("cannot read {path.path}")
 	return unixLines(text)
 end 'stagedText'
-
-function makeParentOf(path FilePath) throws harness.Failure
-	let parent = try path.parent() otherwise panic("makeParentOf: a staged file with no directory")
-	try Directory.createAll(parent) otherwise throw harness.Failure.build("cannot create {parent.path}")
-end 'makeParentOf'
-
-function writeWithParents(path FilePath, text String) throws harness.Failure
-	try makeParentOf(path)
-	try File.writeText(path, content: text) otherwise throw harness.Failure.build("cannot write {path.path}")
-end 'writeWithParents'
 
 // mapAtBase is Map.maxon as the base revision holds it.
 function mapAtBase(checkout harness.Checkout, base String) returns String throws harness.Failure
@@ -390,10 +373,8 @@ function measureMaparms(checkout harness.Checkout, session MapSession, slot Stri
 	var goVersion = Option.none as Option with String
 	if built.isSome() 'peer'
 		let program = built.clone().unwrap()
-		let exe = program.executable("default")
-		let beside = try FilePath.init(exe).parent() otherwise panic("maparms: a Go program with no directory")
-		var command = checkout.command(exe, arguments: ["{session.repeats}"])
-		command.directory = beside.path.clone()
+		var command = checkout.command(program.executable("default"), arguments: ["{session.repeats}"])
+		command.directory = program.directory.path.clone()
 		runnables.push(harness.Runnable.make(maparmsGoArm, kind: harness.ArmKind.peer, command: command))
 		arms.push(MapArmRuns.make(maparmsGoArm, side: MapSide.peer))
 		goVersion = Option.some(program.version.clone())
