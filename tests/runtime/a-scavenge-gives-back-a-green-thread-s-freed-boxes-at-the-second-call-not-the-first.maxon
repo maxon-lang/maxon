@@ -1,0 +1,49 @@
+// HeapStats.scavenge() gives back only pages that were free at an earlier pass, those of boxes that a green thread's heap owned
+// as any other: after a green thread has made its buffers and dropped them, the first call gives nothing back and the second
+// gives at least the bytes they held. The monitor is held from before the buffers are made until after the second call: a due
+// round of it is a pass of its own, after which the first call would find the pages aged.
+// with: runtime/centralstacks
+// with: runtime/heapparties
+// with: runtime/watches
+//> every buffer was made: true
+//> the first scavenge gave back nothing: true
+//> the second scavenge gave back at least what the buffers held: true
+// unsupported-targets: wasm32-wasi
+
+typealias ByteArray = Array with Byte
+
+typealias Buffers = Array with ByteArray
+
+let testBuffers = 16000 as Count
+
+let testBufferBytes = 96 as Count
+
+function main() returns ExitCode
+	let scheduler = schedulerOfThread()
+	holdTrims(scheduler, pages: runningPages())
+	let filled = async fill()
+	let made = await filled
+	let first = HeapStats.scavenge()
+	let second = HeapStats.scavenge()
+	releaseMonitor(scheduler)
+	print("every buffer was made: {made == testBuffers}\n")
+	print("the first scavenge gave back nothing: {first == 0}\n")
+	print("the second scavenge gave back at least what the buffers held: {second >= (testBuffers * testBufferBytes) as HeapBytes}\n")
+	write(standardErrorStream, text: "the first scavenge gave back {first} bytes, the second {second}\n")
+	return 0
+end 'main'
+
+function fill() returns Count
+	var buffers = Buffers.create(0)
+	for k in 0 upto testBuffers 'buffers'
+		var buffer = ByteArray.create(0)
+		buffer.reserve(testBufferBytes)
+		for i in 0 upto testBufferBytes 'bytes'
+			buffer.push(((k + i) mod 251) as Byte)
+		end 'bytes'
+		buffers.push(buffer)
+	end 'buffers'
+	let made = buffers.count()
+	buffers = Buffers.create(0)
+	return made
+end 'fill'

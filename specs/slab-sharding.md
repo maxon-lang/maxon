@@ -23,7 +23,7 @@ a larger box is a run of pages of its own.
 
 What the cases below observe is what a program can see of these: a green-thread program's strings and buffers are
 never corrupted or lost, a box allocated before the scheduler exists is freed correctly after it, a size class that is
-emptied wholesale is filled again, a population dropped inside a green thread is released by the second `scavenge()`,
+emptied wholesale is filled again, the pages of a population dropped inside a green thread reach the scavenger,
 and the process's allocation counters (`HeapStats.allocationsMade()` and `allocationsLive()`) step by the same amount
 for two identical waves. The `services-churning-*` cases check every byte they read, so a box
 handed to two objects or read after it was recycled is a wrong answer, not a passing program; the exit code of each is
@@ -258,9 +258,13 @@ end 'main'
 ```
 
 <!-- test: slab-sharding.a-parked-span-still-reaches-the-scavenger -->
-A population of buffers is built and dropped inside a green thread. The first `HeapStats.scavenge()` releases nothing,
-because it only gives back the page groups that were already free at the previous pass, and the second releases bytes.
-The pair of calls is the grace rule of the scavenger, run over boxes a green thread's heap owned.
+A population of buffers is built and dropped inside a green thread, and two calls of `HeapStats.scavenge()` give back at
+least the bytes the buffers held: the pages of boxes that a green thread's heap owned reach the scavenger.
+
+A program with a scheduler also has the monitor, whose release pass the clock makes due. A pass leaves a tenth as many
+free pages committed as are in use, so while the program holds a large block the pages of the buffers are within that
+tenth and only the program's own calls give them back. Which of the two calls gives them back depends on whether a pass
+ran before the first, so the case asks for their sum.
 ```maxon
 typealias Byte = int(0 to u8.max)
 
@@ -270,12 +274,18 @@ typealias Bufs = Array with ByteArray
 
 typealias Integer = int(i64.min to i64.max)
 
+let Buffers = 16000
+
+let BufferBytes = 96
+
+let HeldBytes = 67108864
+
 function fill() returns Integer
 	var bufs = Bufs.create(0)
-	for k in 0 upto 16000 'alloc'
+	for k in 0 upto Buffers 'alloc'
 		var b = ByteArray.create(0)
-		b.reserve(96)
-		for i in 0 upto 96 'bytes'
+		b.reserve(BufferBytes)
+		for i in 0 upto BufferBytes 'bytes'
 			b.push(((k + i) mod 251) as Byte)
 		end 'bytes'
 		bufs.push(b)
@@ -286,18 +296,21 @@ function fill() returns Integer
 end 'fill'
 
 function main() returns ExitCode
+	var held = ByteArray.create(0)
+	held.reserve(HeldBytes)
+	held.push(1)
 	let p = async fill()
-	if await p != 16000 'lost'
+	if await p != Buffers 'lost'
 		return 1
 	end 'lost'
 	let first = HeapStats.scavenge()
-	if first != 0 'graceSkipped'
-		return 2
-	end 'graceSkipped'
 	let second = HeapStats.scavenge()
-	if second <= 0 'nothingReleased'
+	if (try first + second otherwise panic("out of range")) < Buffers * BufferBytes 'notGivenBack'
+		return 2
+	end 'notGivenBack'
+	if held.count() != 1 'heldLost'
 		return 3
-	end 'nothingReleased'
+	end 'heldLost'
 	return 0
 end 'main'
 ```
