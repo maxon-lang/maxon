@@ -1417,6 +1417,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-24 01:56:56 | 60ab4400 | A request to stop that lands in the runtime is taken as the runtime returns to the program | 411879 | 7215 | 8443 | 8214 | 19179620 | 1630.7 | 1711.3 | eric-pc x64-windows | C2 +14.7% since 6bdddc27, Cached +37.9% since cf5def37, Lint +16.0% since f6d02133 | 5736 | 93699 | 0.5 | 0.6 | 0.1 | 20440 | — | 207253132334 (index 100.063561, per 1000 lines) |
 | 2026-12-24 02:01:22 | 5fb4dc8d | A debugger reports what a stopped program wrote before the stop | 411868 | 7558 | 9037 | 8692 | 19185444 | 1631.5 | 1712.5 | eric-pc x64-windows | C2 +21.3% since 6bdddc27, Cached +44.0% since cf5def37, Lint +22.9% since f6d02133 | 5989 | 93838 | 0.8 | 2.4 | 0.3 | 21657 | — | 207353230538 (index 100.086550, per 1000 lines) |
 | 2026-12-24 02:06:14 | 33344f6d | The home page states memory safety by Maxon's own rules, and the reference credits Hylo | 411868 | 7606 | 9022 | 8725 | 19185444 | 1632.9 | 1711.6 | eric-pc x64-windows | C2 +21.8% since 6bdddc27, Cached +43.3% since cf5def37, Lint +23.2% since f6d02133 | 5961 | 93838 | 0.6 | 2.3 | 0.2 | 21703 | — | 207240836511 (index 100.093559, 5fb4dc8d) |
+| 2026-12-24 02:08:21 | 126cc0ad | An async call is accepted wherever the call without async is | 415544 | 7707 | 9161 | 8799 | 19413668 | 1645.3 | 1727.0 | eric-pc x64-windows | C2 +22.0% since 6bdddc27, Cached +43.6% since cf5def37, Lint +23.0% since f6d02133 | 6016 | 93774 | 0.6 | 1.5 | 0.2 | 21822 | — | 209731637019 (index 100.432478, 33344f6d) |
 
 ## Accepted rises
 
@@ -1993,6 +1994,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-24 01:56:56 | 60ab4400 | eric-pc x64-windows | 6 | 88777140 | 11479.8 | 14093 | 1218.2 | 2.020 | 2.02 | 1.81 | — | 64478527 | 2.025 |
 | 2026-12-24 02:01:22 | 5fb4dc8d | eric-pc x64-windows | 6 | 88791207 | 11480.8 | 15171 | 1227.6 | 2.020 | 2.15 | 1.87 | — | 64478709 | 2.025 |
 | 2026-12-24 02:06:14 | 33344f6d | eric-pc x64-windows | 6 | 88791207 | 11480.8 | 14609 | 1227.8 | 2.020 | 2.20 | 1.85 | — | 64478709 | 2.025 |
+| 2026-12-24 02:08:21 | 126cc0ad | eric-pc x64-windows | 6 | 89587704 | 11508.7 | 14765 | 1209.8 | 2.020 | 2.12 | 1.84 | — | 64936583 | 2.025 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
