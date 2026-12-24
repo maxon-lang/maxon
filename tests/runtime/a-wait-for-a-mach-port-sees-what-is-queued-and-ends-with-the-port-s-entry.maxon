@@ -1,0 +1,99 @@
+// The wait for a Mach port to hold a message (portAwaited) takes none, and the port's event reports only its going from empty to
+// holding one (EV_CLEAR), so what is queued already answers a wait at once: a message queued before the first wait, and the
+// second of two once a receive has taken the first. A parked wait ends at the next message, at its coroutine's cancel, and
+// when the port's entry is forgotten, which leaves no entry of a port behind and answers every later wait. The messages are
+// headers the program sends itself.
+// with: runtime/portentries
+// unsupported-targets: x64-windows, x64-linux, arm64-linux, wasm32-wasi
+//> a message queued before the wait answered it
+//> the second message answered after the first was taken
+//> a parked wait ended at the next message
+//> a parked wait ended at its cancel
+//> a parked wait ended with the entry, which no port has any more
+//> a wait after the entry said released
+
+let testMessageBytes = 256 as Count
+
+let testMessageId = 1 as Count
+
+function main() returns ExitCode
+	let port = testPort()
+	let entry = portWatched(port)
+	let key = entryKey(entry)
+	testSend(port)
+	if portAwaited(key) != arrivalQueued then panic("a queued message did not answer the wait")
+	testWrite("a message queued before the wait answered it\n")
+	testSend(port)
+	testReceive(port)
+	if portAwaited(key) != arrivalQueued then panic("the second message did not answer the wait")
+	testWrite("the second message answered after the first was taken\n")
+	testReceive(port)
+	testParkedThenSent(port, key: key)
+	testReceive(port)
+	testParkedThenCancelled(key)
+	testParkedThenForgotten(entry, key: key)
+	if portAwaited(key) != arrivalReleased then panic("a wait after the entry was forgotten did not say so")
+	testWrite("a wait after the entry said released\n")
+	let own = machResult(__Raw.callImport0("mach_task_self"))
+	_ = __Raw.callImport4("mach_port_mod_refs", arg1: own, arg2: port, arg3: macosMachPortRightReceive, arg4: __Raw.wrappingSub(0, right: 1))
+	return 0
+end 'main'
+
+function testParkedThenSent(port Count, key Count)
+	let parked = async portAwaited(key)
+	Scheduler.yield()
+	testSend(port)
+	if await parked != arrivalQueued then panic("a parked wait did not end at the message")
+	testWrite("a parked wait ended at the next message\n")
+end 'testParkedThenSent'
+
+function testParkedThenCancelled(key Count)
+	let parked = async portAwaited(key)
+	Scheduler.yield()
+	parked.requestCancel()
+	if await parked != arrivalCancelled then panic("a cancel did not end a parked wait")
+	testWrite("a parked wait ended at its cancel\n")
+end 'testParkedThenCancelled'
+
+function testParkedThenForgotten(entry Count, key Count)
+	let parked = async portAwaited(key)
+	Scheduler.yield()
+	if testPortEntries() != 1 then panic("the port's entry is not the one port entry")
+	eventForget(entry)
+	if await parked != arrivalReleased then panic("a parked wait did not end with its entry")
+	if testPortEntries() != 0 then panic("a port's entry was left behind")
+	testWrite("a parked wait ended with the entry, which no port has any more\n")
+end 'testParkedThenForgotten'
+
+// testPort is a new port that this process receives on.
+function testPort() returns Count
+	var name = 0 as Count
+	let own = machResult(__Raw.callImport0("mach_task_self"))
+	if machResult(__Raw.callImport3("mach_port_allocate", arg1: own, arg2: macosMachPortRightReceive, arg3: __Raw.addressOf(name))) != machSuccessCode then panic("no port")
+	return machResult(name)
+end 'testPort'
+
+// testSend queues a message of a header alone on the port, sent with a right made from its receive right.
+function testSend(port Count)
+	let message = alloc(testMessageBytes)
+	for word in 0 upto testMessageBytes / wordBytes 'clear'
+		__Raw.storeWord(message, offset: word * wordBytes, value: 0)
+	end 'clear'
+	__Raw.storeWord32(message, offset: macosMachMsgBitsOffset, value: macosMachMsgTypeMakeSend)
+	__Raw.storeWord32(message, offset: macosMachMsgSizeOffset, value: macosMachMsgHeaderBytes)
+	__Raw.storeWord32(message, offset: macosMachMsgRemotePortOffset, value: port)
+	__Raw.storeWord32(message, offset: macosMachMsgIdOffset, value: testMessageId)
+	if machResult(__Raw.callImport7("mach_msg", arg1: message, arg2: macosMachSendMsg, arg3: macosMachMsgHeaderBytes, arg4: 0, arg5: 0, arg6: 0, arg7: 0)) != machSuccessCode then panic("the message was not sent")
+	free(message)
+end 'testSend'
+
+// testReceive takes one message that is queued on the port already.
+function testReceive(port Count)
+	let message = alloc(testMessageBytes)
+	if machResult(__Raw.callImport7("mach_msg", arg1: message, arg2: macosMachRcvMsg or macosMachRcvTimeout, arg3: 0, arg4: testMessageBytes, arg5: port, arg6: 0, arg7: 0)) != machSuccessCode then panic("no message was queued")
+	free(message)
+end 'testReceive'
+
+function testWrite(text String)
+	write(standardOutputStream, text: text)
+end 'testWrite'

@@ -1,29 +1,34 @@
 // The routines of the debugger's macOS host (profile.maxon's rt.mach.* entries) that are more than one Mach call: a write of
 // another task's code, the claim of its exceptions and its release, a read of its exception ports, and the receive and reply
 // of one exception message. The debugger takes the task of a child that started suspended (POSIX_SPAWN_START_SUSPENDED) with
-// task_for_pid, which the child's get-task-allow lets it do, and it needs nothing of ptrace.
+// task_for_pid, which the child's get-task-allow lets it do, and it needs nothing of ptrace. A green thread waits for the
+// claim's port to hold a message through an event entry of the port (portAwaited), and takes it with a receive of its own.
 
 #if os(macOS)
+	// The bytes of the 32-bit words that Mach's counts are given in.
+	let machWordBytes = 4 as Count
+
 	// mach_vm_protect's set_maximum: false, the current protection.
 	let protectCurrent = 0 as Count
 
 	let ownPort = 0 as Count
 
-	// A claim's record, which the claim allocates and its release frees: the name of the port the exceptions come to, the
-	// claim's own send right to the task, how many ports it replaced, and each one's mask, port, behavior and flavor, as
-	// task_get_exception_ports writes them, a 32-bit word apiece in arrays of macosExcTypesCount. A read of the exception
-	// ports uses the same layout from claimCountOffset on.
-	let savedFieldBytes = 4 as Count
-
+	// A claim's record, which the claim allocates and its release frees: the name of the port the exceptions come to, the key
+	// of the event entry of that port (storeEntryKey), the claim's own send right to the task, how many ports it replaced, and
+	// each one's mask, port, behavior and flavor, as task_get_exception_ports writes them, a 32-bit word apiece in arrays of
+	// macosExcTypesCount. A read of the exception ports uses the same layout from claimCountOffset on. The library reads the
+	// first two words (__ManagedExceptionClaim).
 	let claimPortOffset = 0 as Count
 
-	let claimTaskOffset = 8 as Count
+	let claimEntryOffset = 8 as Count
 
-	let claimCountOffset = 16 as Count
+	let claimTaskOffset = 16 as Count
 
-	let claimMasksOffset = 24 as Count
+	let claimCountOffset = 24 as Count
 
-	let claimArrayBytes = macosExcTypesCount * savedFieldBytes
+	let claimMasksOffset = 32 as Count
+
+	let claimArrayBytes = macosExcTypesCount * machWordBytes
 
 	let claimPortsOffset = claimMasksOffset + claimArrayBytes
 
@@ -87,7 +92,7 @@
 		let count = __Raw.loadWord32(record, offset: claimCountOffset)
 		for index in 0 upto macosExcTypesCount 'saved'
 			if index >= count then break 'saved'
-			let port = __Raw.loadWord32(record, offset: claimPortsOffset + index * savedFieldBytes)
+			let port = __Raw.loadWord32(record, offset: claimPortsOffset + index * machWordBytes)
 			if port != 0 then _ = __Raw.callImport2("mach_port_deallocate", arg1: own, arg2: port)
 		end 'saved'
 		__Raw.storeWord(record, offset: claimCountOffset, value: 0)
@@ -108,9 +113,12 @@
 	end 'saveExceptionPorts'
 
 	// dropClaim gives back what a claim's record holds, in this order: the send rights of the ports it replaced, its port's
-	// send and receive rights, and its right to the task; then it frees the record. A field still 0 holds nothing.
+	// event entry, which ends every wait on it, then its port's send and receive rights, and its right to the task; then it
+	// frees the record. A field still 0 holds nothing.
 	function dropClaim(record Count)
 		releaseSavedPorts(record)
+		let entry = entryOfWord(record, offset: claimEntryOffset)
+		if entry != noEntry then eventForget(entry)
 		let port = __Raw.loadWord(record, offset: claimPortOffset)
 		if port != 0 then closeExceptionPort(port)
 		let task = __Raw.loadWord(record, offset: claimTaskOffset)
@@ -133,6 +141,7 @@
 		let own = machResult(__Raw.callImport0("mach_task_self"))
 		let record = allocUncounted(claimRecordBytes)
 		__Raw.storeWord(record, offset: claimPortOffset, value: 0)
+		storeEntryKey(record, offset: claimEntryOffset, entry: noEntry)
 		__Raw.storeWord(record, offset: claimTaskOffset, value: 0)
 		__Raw.storeWord(record, offset: claimCountOffset, value: 0)
 		if machResult(__Raw.callImport4("mach_port_mod_refs", arg1: own, arg2: task, arg3: macosMachPortRightSend, arg4: 1)) != machSuccessCode then return abandonedClaim(record)
@@ -148,8 +157,65 @@
 		if saveExceptionPorts(task, record: record) != machSuccessCode then return abandonedClaim(record)
 		let set = machResult(__Raw.callImport5("task_set_exception_ports", arg1: task, arg2: macosExcMaskDebugger, arg3: port, arg4: macosExceptionDefaultCodes, arg5: macosArmThreadState64))
 		if set != machSuccessCode then return abandonedClaim(record)
+		// An exception raised before the filter is added is reported as it is, and a wait looks at the port before it parks.
+		storeEntryKey(record, offset: claimEntryOffset, entry: portWatched(port))
 		return record
 	end 'claimExceptions'
+
+	// portWatched gives the event entry of the Mach receive right named port, which eventForget gives back and which the
+	// right must outlive.
+	function portWatched(port Count) returns Count
+		let entry = eventRegister(port, kind: entryKindPort)
+		if entry == noEntry then panic("the event queue refused a Mach receive right")
+		return entry
+	end 'portWatched'
+
+	// The answers of portAwaited, numbered as stdlib's MachExceptionArrival, in its order.
+	let arrivalQueued = 0 as Count
+
+	let arrivalReleased = 1 as Count
+
+	let arrivalCancelled = 2 as Count
+
+	// portAwaited parks until the port of the entry that key names holds a message, which stays queued, and says so
+	// (arrivalQueued), or until the entry is forgotten (arrivalReleased) or the coroutine cancelled (arrivalCancelled). The
+	// filter reports a message only as the port goes from empty to holding one (EV_CLEAR), so the port is looked at before every
+	// park: a message queued before the wait, or left by another's receive, is found, and the event of a message that a receive
+	// has taken since wakes the wait, which looks and parks again. Go's pollDesc (netpoll.go) likewise waits only once a read
+	// has said EAGAIN. debugserver, which Delve drives on macOS, blocks a thread in mach_msg instead, and such a receive would
+	// take a message from a drain of the held task's exceptions beside it. One wait at a time, since a port has one entry.
+	function portAwaited(key Count) returns Count
+		let entry = eventKeyHeld(key)
+		if entry == noEntry then return arrivalReleased
+		var answer = arrivalReleased
+		while __Raw.loadAcquire(entry, offset: entryClosingOffset) != set 'open'
+			if portHolds(__Raw.loadWord(entry, offset: entryHandleOffset)) 'holds'
+				answer = arrivalQueued
+				break 'open'
+			end 'holds'
+			// This wait's own count is the one.
+			if usersCount(entry, users: entryWaitingOffset) != 1 then panic("two coroutines wait for one port's message")
+			let status = eventWait(entry, mode: eventRead, deadline: eventNoDeadline)
+			if status == eventReady then continue 'open'
+			if status == eventCancelled 'cancelled'
+				answer = arrivalCancelled
+			end 'cancelled' else if status != eventClosed 'unknown'
+				panic("a wait for a port's message ended with status {status}")
+			end 'unknown'
+			break 'open'
+		end 'open'
+		eventKeyDone(entry)
+		return answer
+	end 'portAwaited'
+
+	// portHolds is whether a message is queued on the receive right named port.
+	function portHolds(port Count) returns bool
+		let status = __Raw.frameBuffer(macosMachPortReceiveStatusWords * machWordBytes)
+		var words = macosMachPortReceiveStatusWords
+		let got = machResult(__Raw.callImport5("mach_port_get_attributes", arg1: machResult(__Raw.callImport0("mach_task_self")), arg2: port, arg3: macosMachPortReceiveStatus, arg4: status, arg5: __Raw.addressOf(words)))
+		if got != machSuccessCode then panic("the status of a port this process receives on cannot be read: {got}")
+		return __Raw.loadWord32(status, offset: macosMachPortStatusMsgcountOffset) != 0
+	end 'portHolds'
 
 	// releaseExceptions ends a claim: it puts back the exception ports the claim replaced, then gives back what the record
 	// holds and frees it (dropClaim). It gives KERN_SUCCESS or the first failure to put a port back, which a task that has
@@ -160,7 +226,7 @@
 		let count = __Raw.loadWord32(record, offset: claimCountOffset)
 		for index in 0 upto macosExcTypesCount 'restore'
 			if index >= count then break 'restore'
-			let at = index * savedFieldBytes
+			let at = index * machWordBytes
 			let mask = __Raw.loadWord32(record, offset: claimMasksOffset + at)
 			let previous = __Raw.loadWord32(record, offset: claimPortsOffset + at)
 			let behavior = __Raw.loadWord32(record, offset: claimBehaviorsOffset + at)
@@ -182,7 +248,7 @@
 		__Raw.storeWord(out, offset: 0, value: count)
 		for index in 0 upto macosExcTypesCount 'ports'
 			if index >= count then break 'ports'
-			let from = index * savedFieldBytes
+			let from = index * machWordBytes
 			let to = wordBytes + index * handlerWords * wordBytes
 			__Raw.storeWord(out, offset: to, value: __Raw.loadWord32(record, offset: claimMasksOffset + from))
 			__Raw.storeWord(out, offset: to + wordBytes, value: __Raw.loadWord32(record, offset: claimPortsOffset + from))

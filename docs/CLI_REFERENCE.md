@@ -1825,7 +1825,8 @@ libSystem's `sigaction`, whose trampoline the handlers return through, and exits
 `rt.threadStart`, which `pthread_create` runs on a stack of the reserve (`pthread_attr_setstacksize`); a parked thread
 waits on a mutex and a condition of its own (macOS 13, the oldest it runs on, has no futex); preemption is `SIGURG` through
 `pthread_kill`, as on Linux; the event queue is a kqueue whose user events (`EVFILT_USER`) break its wait and signal each user
-event's event entry, and whose read and write filters (`EV_CLEAR`) report a handle's; a run of a program is `posix_spawn` with `POSIX_SPAWN_CLOEXEC_DEFAULT`.
+event's event entry, whose read and write filters (`EV_CLEAR`) report a handle's, and whose `EVFILT_MACHPORT` filter
+reports a message queued on a debugger's exception port, which it leaves there; a run of a program is `posix_spawn` with `POSIX_SPAWN_CLOEXEC_DEFAULT`.
 
 The executable is written by `macho.maxon`: a PIE `MH_EXECUTE` for arm64 with 16 KB
 pages, `__PAGEZERO` over the low 4 GB, `__TEXT` from the start of the file at 0x100000000 (the headers, `__text` and `__const`, the read-only data),

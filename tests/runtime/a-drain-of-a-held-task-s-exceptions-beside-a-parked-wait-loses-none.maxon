@@ -1,0 +1,104 @@
+// A debugger takes a stopped program's exceptions with receive(0), while a coroutine is parked for the next one
+// (MachTask.exceptionArrival), as the macOS host's suspendedWithRaised holds the task and drains it: the wait takes none, so
+// the drain takes every one. The traced child has four threads that each load from address 0, its main thread the last, and
+// none is answered, so each raises once. The wait parks while the child is suspended at its first instruction, and again
+// before each drain, and after the last one the close of the task ends it and leaves no entry of the claim's port behind.
+// with: runtime/portentries
+// with: runtime/threads
+// unsupported-targets: x64-windows, x64-linux, arm64-linux, wasm32-wasi
+//> a claim watches one port
+//> every fault was taken, each of its own thread
+//> the close ended a parked wait and left no port entry
+
+// The threads of the child that fault, its main thread among them.
+let testFaults = 4 as Count
+
+typealias RaisedExceptions = Array with MachException
+
+typealias FaultedThreads = Array with DebuggeeThreadId
+
+function main() returns ExitCode
+	if CommandLine.args().count() > 1 then return testFaultingChild()
+	let own = try Process.executablePath() otherwise return 2
+	var arguments = StringArray.create(0)
+	arguments.push("child")
+	var child = try StreamingSubprocess.spawnTraceable(Executable.path(own), arguments: arguments, workingDirectory: WorkingDirectory.inherit, environment: Environment.inherit, traced: true, standardInput: StreamingInput.none) otherwise return 3
+	let pid = try child.processId() otherwise panic("a child just spawned has a process id")
+	var task = try MachTask.attach(pid as DebuggeeProcessId) otherwise (e) 'attach'
+		testEnd(child)
+		return 4
+	end 'attach'
+	try task.claimExceptions() otherwise panic("a suspended child's exceptions were refused")
+	if testPortEntries() != 1 then panic("a claim has not one port entry")
+	testWrite("a claim watches one port\n")
+	testDrained(task)
+	var last = task.exceptionArrival()
+	Scheduler.yield()
+	task.close()
+	if await last != MachExceptionArrival.released then panic("the close did not end the parked wait")
+	if testPortEntries() != 0 then panic("the close left a port entry behind")
+	testWrite("the close ended a parked wait and left no port entry\n")
+	testEnd(child)
+	return 0
+end 'main'
+
+// testDrained resumes the child and takes its faults as a debugger does that holds the task at each one it is woken for:
+// every one, and then none of a wait's own.
+function testDrained(task MachTask)
+	var raised = RaisedExceptions.create(0)
+	var faulted = FaultedThreads.create(0)
+	var next = task.exceptionArrival()
+	Scheduler.yield()
+	if not task.resume() then panic("the suspended child was not resumed")
+	while raised.count() < testFaults as ElementIndex 'stops'
+		if await next != MachExceptionArrival.queued then panic("the wait ended with no exception queued")
+		next = task.exceptionArrival()
+		Scheduler.yield()
+		if not task.suspend() then panic("the child's task was not held")
+		while true 'drain'
+			var got = task.receive(0)
+			if not got.isSome() then break 'drain'
+			let exception = got.unwrap()
+			let identity = task.identity(exception.thread)
+			if not identity.isSome() then panic("a thread that waits for its answer has no identity")
+			let thread = identity.unwrap().threadId
+			if exception.kind != MachExceptionKind.badAccess or faulted.contains(thread) then panic("an exception that no fault of the child's raised")
+			faulted.push(thread)
+			// Held to the end: an exception dropped unanswered ends the child.
+			raised.push(exception)
+		end 'drain'
+		if not task.resume() then panic("the child's task was not let go")
+	end 'stops'
+	// The wait that is left is parked, or has answered for a message that the drain took.
+	next.requestCancel()
+	_ = await next
+	testWrite("every fault was taken, each of its own thread\n")
+end 'testDrained'
+
+// testFaultingChild starts the threads that fault beside its main thread, and faults.
+function testFaultingChild() returns ExitCode
+	for _ in 1 upto testFaults 'threads'
+		_ = startTestThread(schedulerOf(__Raw.threadContext()), code: __Raw.codeAddress("testFaultingThread"), argument: 0)
+	end 'threads'
+	return 1 if testFaultRead(0) == 0 else 2
+end 'testFaultingChild'
+
+// testFaultRead is the word at address, a read that faults where nothing is mapped there.
+function testFaultRead(address Count) returns Count
+	return __Raw.loadWord(address, offset: 0)
+end 'testFaultRead'
+
+function testFaultingThread(context Count)
+	if testFaultRead(testThreadArgument(context)) != 0 then panic("address 0 holds a word")
+end 'testFaultingThread'
+
+// testEnd kills the child, whose faulted threads wait for answers that do not come, and reaps it.
+function testEnd(mutates child StreamingSubprocess)
+	_ = child.endTree()
+	_ = try child.wait() otherwise TerminationStatus.exited(0)
+	child.release()
+end 'testEnd'
+
+function testWrite(text String)
+	write(standardOutputStream, text: text)
+end 'testWrite'

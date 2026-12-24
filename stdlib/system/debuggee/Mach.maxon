@@ -65,6 +65,16 @@
 		end 'of'
 	end 'MachThreadIdentity'
 
+	/// Why a wait of `MachTask.exceptionArrival` ended.
+	public enum MachExceptionArrival
+		/// An exception is queued on the claim's port, where `receive` takes it.
+		queued
+		/// The claim has ended, or there was none: no exception comes.
+		released
+		/// The waiting coroutine was cancelled.
+		cancelled
+	end 'MachExceptionArrival'
+
 	/// A thread of the task, a send right to its port that the last owner gives back.
 	public type MachThread
 		var port as __ManagedHandle
@@ -145,6 +155,13 @@
 	let MachSuccess = 0
 
 	let MachReceiveTimedOut = 0x10004003
+
+	// The answers of debugMachExceptionAwait (runtime/macos_debuggee.maxon).
+	let MachArrivalQueued = 0
+
+	let MachArrivalReleased = 1
+
+	let MachArrivalCancelled = 2
 
 	let MachExcBadAccess = 1
 
@@ -257,6 +274,15 @@
 		if exception == MachExcBreakpoint then return MachExceptionKind.breakpoint
 		panic("the debugger's exception port received exception {exception}, which its claim does not take")
 	end 'exceptionKindOf'
+
+	// machArrival is the coroutine of `MachTask.exceptionArrival`, given the key of the claim's port's event entry, 0 for no claim.
+	function machArrival(key FullRangeInt) returns MachExceptionArrival
+		let ended = __Builtins.debugMachExceptionAwait(key)
+		if ended == MachArrivalQueued then return MachExceptionArrival.queued
+		if ended == MachArrivalReleased then return MachExceptionArrival.released
+		if ended == MachArrivalCancelled then return MachExceptionArrival.cancelled
+		panic("a wait for an exception ended with {ended}")
+	end 'machArrival'
 
 	// machTaskPortOf is the task of the process, a send right the caller holds, through the word of scratch at `at`; none
 	// where the system refuses it.
@@ -451,6 +477,19 @@
 			self.claim = core.Option.some(made)
 		end 'claimExceptions'
 
+		/// A coroutine that parks until the task has raised an exception that waits to be received, and takes none: `receive(0)`
+		/// takes it, and a wait made before that says `queued` again. It holds nothing of the task, which may be used, and its
+		/// claim ended, while the coroutine is parked. One that another member of an `awaitAny` beat stays parked for the next:
+		/// keep its promise and await it again, and cancel it only to give it up, which loses nothing. One wait of a claim may be
+		/// parked at a time. It waits for the claim the task has now; with none it says `released` at once.
+		public function exceptionArrival() returns Promise with MachExceptionArrival
+			let key = match self.claim 'claim'
+				some(held) gives held.entryKey()
+				none gives 0
+			end 'claim'
+			return async machArrival(key)
+		end 'exceptionArrival'
+
 		/// The task's handlers of the exceptions `claimExceptions` takes, as they are now: the claim's port while it holds
 		/// them. A task that has ended has none.
 		public function exceptionPorts() returns MachExceptionHandlerArray
@@ -498,7 +537,8 @@
 
 		/// End the claim of the task's exceptions, if there is one: the exception ports it replaced are put back and every
 		/// right of the claim given back, while the task stays held. An exception raised to the claim and not yet received
-		/// is handed on.
+		/// is handed on. A wait of `exceptionArrival` that is parked on the claim ends with `released`, and the call waits
+		/// until it has left.
 		public function releaseExceptions(mutates self)
 			var claimed = exchange(self.claim, value: MachOptionalClaim.none)
 			if claimed.isSome() 'claim'

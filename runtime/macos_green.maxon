@@ -159,7 +159,7 @@
 	// readiedModes gives the waits of an entry that a kqueue's event readies, from its filter and flags, as netpoll of Go's
 	// runtime/netpoll_kqueue.go does: the read filter readies a wait to read, and its end of file a wait to write as well, since a
 	// pipe whose read end closed may report no write filter; the write filter readies a wait to write alone. Go ignores the
-	// events of any other filter, where an entry of a process (EVFILT_PROC) is read.
+	// events of any other filter, where an entry of a process (EVFILT_PROC) or of a Mach port (EVFILT_MACHPORT) is read.
 	function readiedModes(filter Count, flags Count) returns Count
 		if filter == macosEvfiltWrite then return readiedWrite
 		if filter == macosEvfiltRead and (flags and macosEvEof) != 0 then return readiedRead or readiedWrite
@@ -286,8 +286,10 @@
 	end 'sendBreak'
 
 	// entryRegister adds a handle's read and write filters to the kqueue, reset as they are reported, through two changes
-	// in the running thread's block, and says whether the kqueue took both: it refuses an fd that cannot be waited on.
+	// in the running thread's block, or a Mach port's one filter (changePort), and says whether the kqueue took what it was
+	// given: it refuses an fd that cannot be waited on.
 	function entryRegister(scheduler Count, entry Count) returns bool
+		if __Raw.loadWord(entry, offset: entryKindOffset) == entryKindPort then return not failed(changePort(scheduler, entry: entry, flags: macosEvAddClear))
 		return changeHandle(scheduler, entry: entry, flags: macosEvAddClear, changes: bothFilters)
 	end 'entryRegister'
 
@@ -305,8 +307,21 @@
 			_ = changeHandle(scheduler, entry: entry, flags: macosEvDelete, changes: oneChange)
 			return
 		end 'exit'
+		if kind == entryKindPort 'port'
+			// A right that is destroyed takes its filter with it and reports the end of it (EV_EOF), so the entry is released while the
+			// right lives.
+			if failed(changePort(scheduler, entry: entry, flags: macosEvDelete)) then panic("an exception port's entry was released after its right was destroyed")
+			return
+		end 'port'
 		_ = changeHandle(scheduler, entry: entry, flags: macosEvDelete, changes: bothFilters)
 	end 'entryUnregister'
+
+	// changePort makes a change of flags to the filter of the Mach receive right whose name is the handle of an entry, in the
+	// running thread's block, and gives kevent's result, -errno where it failed. Go registers no port with its poller: it has no
+	// Mach port to wait on.
+	function changePort(scheduler Count, entry Count, flags Count) returns Count
+		return submitChanges(__Raw.loadWord(scheduler, offset: schedEventQueueOffset), ident: __Raw.loadWord(entry, offset: entryHandleOffset), flags: flags, fflags: noFilterFlags, key: entryKey(entry), filter: macosEvfiltMachport, changes: oneChange, data: noFilterData)
+	end 'changePort'
 
 	// processWatch has the kqueue report the exit of a process, the pid an entry holds: its EVFILT_PROC filter with NOTE_EXIT,
 	// and gives the entry, or noEntry. The kernel refuses the filter with ESRCH from the moment the process starts to exit, before

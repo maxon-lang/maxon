@@ -5174,9 +5174,23 @@ hold. `close()` does the same early.
 | `claimExceptions()` | — | `MachError.unclaimed` | Have the task raise its bad accesses, bad instructions, arithmetic and software exceptions and breakpoints to a port this process receives on, keeping the ports it replaces. The claim holds a right of its own to the task. |
 | `exceptionPorts()` | `MachExceptionHandlerArray` | — | The task's handlers of those exceptions now, the claim's port while it holds them; none for a task that has ended. |
 | `receive(budgetMs DebuggeeWaitMs)` | `Option with MachException` | — | Wait up to `budgetMs` for an exception; 0 takes only one already raised. Its thread stays stopped until `reply`. |
+| `exceptionArrival()` | `Promise with MachExceptionArrival` | — | A coroutine that parks until an exception waits to be received, and takes none: `receive(0)` takes it, and a wait made before that says `queued` again. It holds nothing of the task, which may be used, and its claim ended, while it is parked. A wait that another member of an `awaitAny` beat stays parked: keep its promise and await it again. One wait of a claim may be parked at a time. A task with no claim says `released` at once. |
 | `reply(exception MachException, handled bool)` | `bool` | — | Answer the exception: `handled` resumes its thread as the debugger left it; otherwise the exception is handed on and the program gets its signal. False when the answer could not be sent. |
-| `releaseExceptions()` | — | — | End the claim, if there is one: the exception ports it replaced are put back and every right of the claim given back, while the task stays held. An exception raised to the claim and not yet received is handed on. |
+| `releaseExceptions()` | — | — | End the claim, if there is one: the exception ports it replaced are put back and every right of the claim given back, while the task stays held. An exception raised to the claim and not yet received is handed on. A wait of `exceptionArrival` parked on the claim ends with `released`, and the call waits until it has left. |
 | `close()` | — | — | End the claim, resume the task and every thread it holds, and give back the task and the scratch region. |
+
+### MachExceptionArrival
+
+```maxon
+enum MachExceptionArrival
+	queued
+	released
+	cancelled
+end 'MachExceptionArrival'
+```
+
+Why a wait of `MachTask.exceptionArrival` ended: `queued` (an exception waits to be received), `released` (the claim
+has ended, or there was none) or `cancelled` (the waiting coroutine was cancelled).
 
 ### MachError
 

@@ -1,0 +1,173 @@
+// unsupported-targets: x64-windows, x64-linux, arm64-linux, wasm32-wasi
+// native-only: streams on macos
+// A coroutine waits for the exception of a traced child beside the debugger's own thread (MachTask.exceptionArrival),
+// which takes it with receive(0). The child is held, suspended at its first instruction or stopped at a breakpoint, at each
+// point where a wait must be parked, so that nothing is queued there: the claim's release ends the parked wait; a wait that
+// another member of an awaitAny beat stays parked, and answers once the resumed child raises; a second wait, the exception
+// still queued, answers at once; and after the claim has ended every wait says `released`.
+//> a parked wait ended with its claim true
+//> the claim's port given back true
+//> the other member won true
+//> the beaten wait saw the exception true
+//> queued before the wait true
+//> held at the breakpoint true
+//> a wait at the breakpoint ended with its claim true
+//> a wait after the claim released true
+//> exit 0
+typealias ByteIndex = int(0 to 0xFFFFFFFF)
+
+typealias Waits = Array with Promise with MachExceptionArrival
+
+let trap = [0x00, 0x00, 0x20, 0xD4]
+
+let instructionBytes = 4
+
+let stackPointerWord = 31
+
+let headerBytes = 32
+
+let commandCountAt = 16
+
+let commandBytesAt = 20
+
+let mainCommand = 0x80000028
+
+let mainEntryAt = 8
+
+// littleEndian is the value of count bytes of bytes from at, least significant first.
+function littleEndian(bytes ByteArray, at ByteIndex, count ByteIndex) returns DebuggeeAddress
+	var value = 0 as DebuggeeAddress
+	var lane = count
+	while lane > 0 'lanes'
+		lane = lane - 1
+		let byte = try bytes.get((at + lane) as ElementIndex) otherwise panic("a field past the bytes read")
+		value = try value * 256 + (byte as DebuggeeAddress) otherwise panic("a field of at most eight bytes")
+	end 'lanes'
+	return value
+end 'littleEndian'
+
+// entryOf is the address of the image's entry: its header's address plus LC_MAIN's entryoff.
+function entryOf(task MachTask, header DebuggeeAddress) returns DebuggeeAddress throws DebuggeeError
+	let head = try task.readMemory(header, count: headerBytes)
+	let commands = littleEndian(head, at: commandCountAt, count: 4)
+	let commandBytes = try littleEndian(head, at: commandBytesAt, count: 4) as DebuggeeByteCount otherwise throw DebuggeeError.outOfBounds
+	let table = try task.readMemory(try header + headerBytes otherwise throw DebuggeeError.outOfBounds, count: commandBytes)
+	var at = 0 as ByteIndex
+	for _ in 0 upto commands 'commands'
+		let kind = littleEndian(table, at: at, count: 4)
+		if kind == mainCommand then return try header + littleEndian(table, at: at + mainEntryAt, count: 8) otherwise throw DebuggeeError.outOfBounds
+		at = try at + (littleEndian(table, at: at + 4, count: 4) as ByteIndex) otherwise throw DebuggeeError.outOfBounds
+	end 'commands'
+	throw DebuggeeError.outOfBounds
+end 'entryOf'
+
+// childEntry is the address of the entry of a child suspended at its first instruction, where the word at its sp is the
+// image's mach_header.
+function childEntry(task MachTask) returns DebuggeeAddress throws DebuggeeError
+	let threads = task.threads()
+	if threads.count() != 1 then throw DebuggeeError.outOfBounds
+	let words = try task.state(threads.get(0), flavor: MachStateFlavor.general)
+	let stackWord = try words.get(stackPointerWord) otherwise throw DebuggeeError.outOfBounds
+	let stack = try stackWord as DebuggeeAddress otherwise throw DebuggeeError.outOfBounds
+	let header = littleEndian(try task.readMemory(stack, count: 8), at: 0, count: 8)
+	return try entryOf(task, header: header)
+end 'childEntry'
+
+function trapBytes() returns ByteArray
+	var bytes = ByteArray.create(0)
+	for byte in trap 'bytes'
+		bytes.push(byte as Byte)
+	end 'bytes'
+	return bytes
+end 'trapBytes'
+
+// other is the member of an awaitAny that wins while no exception can come.
+function other() returns MachExceptionArrival
+	return MachExceptionArrival.cancelled
+end 'other'
+
+// claimPortOf is the name of the port the claim has the task raise to, 0 where the task names no handler. The rights that the
+// read of the handlers gives are dropped at the return.
+function claimPortOf(task MachTask) returns RegisterWord
+	let handlers = task.exceptionPorts()
+	if handlers.isEmpty() then return 0
+	return handlers.get(0).portName
+end 'claimPortOf'
+
+// endsWithTheClaim parks a wait while nothing is queued, ends the claim and gives whether the wait said `released`.
+function endsWithTheClaim(mutates task MachTask) returns bool
+	let parked = task.exceptionArrival()
+	Scheduler.yield()
+	task.releaseExceptions()
+	return await parked == MachExceptionArrival.released
+end 'endsWithTheClaim'
+
+// abandoned ends, reaps and releases a child that a failed step leaves suspended or stopped, and gives that step's code.
+function abandoned(mutates child StreamingSubprocess, mutates task MachTask, code ExitCode) returns ExitCode
+	task.close()
+	_ = child.endTree()
+	_ = try child.wait() otherwise TerminationStatus.exited(0)
+	child.release()
+	return code
+end 'abandoned'
+
+// driven waits for the resumed child's breakpoint at its entry and leaves it stopped there, then ends a claim under a parked
+// wait, and lets the child run to its exit. It gives 0, or the code of the step that failed.
+function driven(mutates task MachTask, entry DebuggeeAddress, original ByteArray) returns ExitCode
+	var waits = Waits.create(0)
+	waits.push(task.exceptionArrival())
+	waits.push(async other())
+	let first = waits.awaitAny()
+	print("the other member won {first == 1}\n")
+	if first != 1 then return 10
+	let winner = waits.remove(first)
+	_ = await winner
+	if not task.resume() then return 11
+	let beaten = waits.pop()
+	print("the beaten wait saw the exception {await beaten == MachExceptionArrival.queued}\n")
+	let again = task.exceptionArrival()
+	print("queued before the wait {await again == MachExceptionArrival.queued}\n")
+	let hit = task.receive(0)
+	if not hit.isSome() then return 14
+	var stop = hit.unwrap()
+	let entryWord = try entry as RegisterWord otherwise panic("an address of user space is below the sign bit")
+	print("held at the breakpoint {stop.kind == MachExceptionKind.breakpoint and stop.subcode == entryWord}\n")
+	try task.writeCode(entry, content: original) otherwise return 15
+	print("a wait at the breakpoint ended with its claim {endsWithTheClaim(task)}\n")
+	let after = task.exceptionArrival()
+	print("a wait after the claim released {await after == MachExceptionArrival.released}\n")
+	// The claim is ended, so the reply port is all that is left of it.
+	if not task.reply(stop, handled: true) then return 16
+	return 0
+end 'driven'
+
+function main() returns ExitCode
+	if CommandLine.args().count() > 1 then return 0
+	let own = try Process.executablePath() otherwise return 2
+	var arguments = StringArray.create(0)
+	arguments.push("child")
+	var child = try StreamingSubprocess.spawnTraceable(Executable.path(own), arguments: arguments, workingDirectory: WorkingDirectory.inherit, environment: Environment.inherit, traced: true, standardInput: StreamingInput.none) otherwise return 3
+	let pid = try child.processId() otherwise panic("a child just spawned has a process id")
+	var task = try MachTask.attach(pid as DebuggeeProcessId) otherwise (e) 'attach'
+		_ = child.endTree()
+		_ = try child.wait() otherwise TerminationStatus.exited(0)
+		child.release()
+		return 4
+	end 'attach'
+	try task.claimExceptions() otherwise return abandoned(child, task: task, code: 5)
+	let claimPort = claimPortOf(task)
+	if claimPort == 0 then return abandoned(child, task: task, code: 6)
+	print("a parked wait ended with its claim {endsWithTheClaim(task)}\n")
+	print("the claim's port given back {not machPortNameHeld(claimPort)}\n")
+	try task.claimExceptions() otherwise return abandoned(child, task: task, code: 7)
+	let entry = try childEntry(task) otherwise return abandoned(child, task: task, code: 8)
+	let original = try task.readMemory(entry, count: instructionBytes) otherwise return abandoned(child, task: task, code: 9)
+	try task.writeCode(entry, content: trapBytes()) otherwise return abandoned(child, task: task, code: 17)
+	let failed = driven(task, entry: entry, original: original)
+	if failed != 0 then return abandoned(child, task: task, code: failed)
+	let code = try child.wait() otherwise return abandoned(child, task: task, code: 18)
+	task.close()
+	child.release()
+	print("exit {code.exitCode().unwrap()}\n")
+	return 0
+end 'main'

@@ -35,6 +35,9 @@
 //   the waits only, or take it from a child's), which the event queue's kqueue reports readable; on Windows a wait completion
 //   packet that ties the process's handle to the port, keyed by the entry. Its event only says that the process may have ended: the
 //   waiter asks the host once it is woken.
+// - A Mach port's (entryKindPort, macOS alone), a receive right's name whose EVFILT_MACHPORT filter reports, in the mode eventRead,
+//   that a message is queued, and takes nothing. Its waiter holds the entry's key and not the entry (eventKeyHeld), and looks at
+//   the port before each park, since the filter reports only the port's going from empty to holding a message (portAwaited).
 //
 // An event that comes while no green thread waits is kept in the state word (eventQueued), and the next wait takes it
 // at once. A wait (eventWait) ends with a status: eventReady, or, its wake claimed in the state word before an event's,
@@ -128,6 +131,11 @@ let entryKindExit = 5 as Count
 // as a handle's too: its event is the reaper's word or end, and no process's of the tree.
 #if os(Linux)
 	let entryKindRelay = 6 as Count
+#endif
+
+// The entry of the receive right that a debugger's exceptions are raised to (portWatched).
+#if os(macOS)
+	let entryKindPort = 7 as Count
 #endif
 
 let nanosPerMilli = 1000000 as Count
@@ -823,6 +831,25 @@ function eventKeyed(key Count, evicts bool)
 	end 'kicks'
 	deliveryDone(schedulerOf(__Raw.threadContext()), entry: entry, giving: false)
 end 'eventKeyed'
+
+#if os(macOS)
+	// eventKeyHeld counts a wait in to the entry that a key names, for a party that holds the key and not the entry, and gives the
+	// entry, or noEntry where the key is noEntry, was made for an earlier owner, or the entry's close has seen its last wait off.
+	// The count keeps the entry from being given back (eventForget waits for it) until eventKeyDone, so the party may read the
+	// entry and wait on it (eventWait) meanwhile. Go's poll.fdMutex incref likewise refuses a use of a closed descriptor.
+	function eventKeyHeld(key Count) returns Count
+		if key == noEntry then return noEntry
+		let entry = deliveryEntered(key)
+		if entry == noEntry then return noEntry
+		let held = usersEntered(entry, users: entryWaitingOffset)
+		deliveryLeft(entry)
+		return entry if held else noEntry
+	end 'eventKeyHeld'
+
+	function eventKeyDone(entry Count)
+		usersLeft(entry, users: entryWaitingOffset, sem: entryCloseSemOffset)
+	end 'eventKeyDone'
+#endif
 
 // deliveryDone counts a take out of the delivery of an event of an entry, and gives the entry back where the take is to (an
 // orphan's that it reaped), which it could not while counted in.
