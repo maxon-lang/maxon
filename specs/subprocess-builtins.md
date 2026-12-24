@@ -265,15 +265,16 @@ end 'appendToken'
 
 // One attached run, collected: whether the child exited 0 having written a line.
 function collectOne() returns bool
-	let program = "/usr/bin/git"
-	var argv = ""
 	#if os(Macos)
-		appendToken(argv, token: program)
-		appendToken(argv, token: "--version")
+		let program = "/usr/bin/git"
+		let argument = "--version"
 	#else
-		appendToken(argv, token: "/bin/echo")
-		appendToken(argv, token: "hello")
+		let program = "/bin/echo"
+		let argument = "hello"
 	#endif
+	var argv = ""
+	appendToken(argv, token: program)
+	appendToken(argv, token: argument)
 	let empty = ""
 	let env = ""
 	let h = __Builtins.subprocessSpawn(program.cstr(), argv.addressableBytes(), 2, empty.cstr(), env.addressableBytes(), 1, 0, empty.cstr(), 2, empty.cstr(), 0, 2, empty.cstr(), 0, 0, 0)

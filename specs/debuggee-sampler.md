@@ -930,7 +930,7 @@ pin depth after the drop 0
 <!-- process: own -->
 `ptrace` lets go of a thread only for the OS thread that seized it, so a thread that a green thread on another machine
 seized cannot be detached when the table that holds it is dropped, and a thread must not be left held: the drop kills the
-process it belongs to, which ends with the kill signal's status, and says on stderr which thread of which process it could
+process it belongs to, which the kill signal ends, and says on stderr which thread of which process it could
 not detach, once. The program runs the sampler as a child of its own so the line can be pinned exactly.
 
 ```maxon
@@ -962,7 +962,7 @@ function asTheSampler() returns ExitCode
 	print("{pid}\n")
 	holdAndDrop(pid)
 	let status = try target.wait() otherwise return 8
-	print("ended {status.exitCode().unwrap()}\n")
+	print("{status.description()}\n")
 	target.release()
 	return 0
 end 'asTheSampler'
@@ -985,7 +985,7 @@ end 'seizedElsewhere'
 ```
 ```stdout
 stderr is the one line true
-ended 137
+ended by signal 9 (SIGKILL)
 ```
 ```exitcode
 0
