@@ -5965,7 +5965,8 @@ nothing.
   the process through the fatal door, since the sanitizer's page map finds a page by its address alone), and mapped read-write from the arena's first page up, in whole groups, as
   runs take pages past what it has mapped, so a page nothing has taken faults when read and a system that charges what is
   mapped (a data limit, `vm.overcommit_memory=2`) charges what runs take. The system's page size is read from the system
-  (`AT_PAGESZ` of the auxiliary vector on Linux, `hw.pagesize` on macOS, `GetSystemInfo` on Windows), never assumed. A system call
+  (`AT_PAGESZ` of the auxiliary vector on Linux, `hw.pagesize` on macOS, `GetSystemInfo` on Windows), never assumed; wasm32-wasi
+  gives the host no memory back, so a release there works in the page heap's own pages, not the wider ones `memory.grow` counts in. A system call
   that the system refuses ends the process through the fatal door, `fatal error: runtime: out of memory` where the system has
   no more memory, as Go's `throw` does, once the page heap's lock is given up. So does a block of more bytes than a run holds,
   `largestRunBytes` (2^48, past every target's address space), before any call of the system: every size that a run is made from

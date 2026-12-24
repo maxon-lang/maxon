@@ -2,6 +2,7 @@
 // UTF-16 and Linux and macOS as the vector the process started with, and each system's walk agrees with the lookup by name.
 //> some=true
 //> named=true
+//> found=true
 //> path=true
 //> unset=true
 //> again=true
@@ -13,6 +14,12 @@ function entryNamed(entries StringArray, name String) returns String
 	end 'each'
 	return ""
 end 'entryNamed'
+
+// lookupAgrees is whether the lookup by name gives the value of the entry, or finds nothing where the entry is empty for none.
+function lookupAgrees(name String, entry String) returns bool
+	let value = try Process.environmentVariable(name) otherwise return entry.byteLength() == 0
+	return entry.byteLength() > 0 and Process.envEntryValue(entry) == value
+end 'lookupAgrees'
 
 function sameEntries(first StringArray, second StringArray) returns bool
 	if first.count() != second.count() then return false
@@ -32,9 +39,16 @@ function main() returns ExitCode
 		if Process.envEntryName(entry).byteLength() == 0 then named = false
 	end 'each'
 	print("named={named}\n")
-	let path = entryNamed(entries, name: "PATH")
-	let value = try Process.environmentVariable("PATH") otherwise panic("PATH is not set")
-	print("path={Process.envEntryValue(path) == value}\n")
+	var found = true
+	for entry in entries 'each'
+		let name = Process.envEntryName(entry)
+		// Windows keeps the directory of each drive under a name such as "=C:", which is no variable's.
+		if name.startsWith("=") then continue 'each'
+		if not lookupAgrees(name, entry: entryNamed(entries, name: name)) then found = false
+	end 'each'
+	print("found={found}\n")
+	// PATH is Windows's "Path", found under either spelling. Where none is set, neither view has one.
+	print("path={lookupAgrees("PATH", entry: entryNamed(entries, name: "PATH"))}\n")
 	print("unset={entryNamed(entries, name: "MAXON_NO_SUCH_ENV_98765").byteLength() == 0}\n")
 	let second = try Process.currentEnvironmentEntries() otherwise panic("the environment cannot be read")
 	print("again={sameEntries(entries, second: second)}\n")
