@@ -501,8 +501,15 @@ function changesProjection(mutates o Ownership, p ast.Project, mutates ms ast.Mo
 	if lending == 0 then return false
 	let selected = lentTail(o, p: p, ms: ms, e: e)
 	let written = exprText(ms.tree(), e: e)
-	if refusedInFrozen(o, p: p, ms: ms, site: site, call: call, text: written, frozen: selected.crossesFrozen()) then return true
-	if refusedAtLetField(o, p: p, ms: ms, site: site, call: call, text: written, steps: selected.steps, change: change) then return true
+	if selected.crossesFrozen() 'frozen'
+		refuseInFrozen(o, p: p, ms: ms, site: site, call: call, text: written)
+		return true
+	end 'frozen'
+	let letAt = firstLetField(p, ms: ms, steps: selected.steps)
+	if letAt.isSome() 'letField'
+		refuseAtLetField(o, p: p, ms: ms, site: site, call: call, text: written, steps: selected.steps, at: letAt.unwrap(), change: change)
+		return true
+	end 'letField'
 	if readsLentTry(o, ms: ms, e: e) 'fallback'
 		fail(o, p: p, site: site, code: diag.errAssignToImmutable, msg: "a try that gives a value on a failure lends the place, or its fallback, only to be read, so what it gives cannot be {what}; change the place inside a try that leaves on a failure, as a try block does, or change a copy")
 		return true
@@ -517,7 +524,7 @@ function changesProjection(mutates o Ownership, p ast.Project, mutates ms ast.Mo
 		fail(o, p: p, site: site, code: diag.errAssignToImmutable, msg: "'{name}' lends from a receiver passed in registers, a copy of the caller's value, so what it gives is no place to change and cannot be {what}; change the value itself")
 		return true
 	end 'registers'
-	let info = ownCall(o, node: lending).clone()
+	let info = sharedCall(o, node: lending)
 	let ownCursor = "declare '{name}' 'returns {sourceOfType(p, ms: ms, t: ownType(o, node: lending))}', which gives each loop a cursor of its own"
 	if receiver != 0 and lendsReceiverByAddress(o.c, p: p, ms: ms, info: info) 'readOnly'
 		if refusedAtLendingPlace(o, p: p, ms: ms, call: lending, site: site) then return true
@@ -555,7 +562,7 @@ function lendingPlace(mutates o Ownership, p ast.Project, mutates ms ast.ModuleS
 	var link = call
 	var receiver = call
 	while link != 0 'chain'
-		let info = ownCall(o, node: link).clone()
+		let info = sharedCall(o, node: link)
 		if not lendsAtAddress(o.c, p: p, ms: ms, info: info) then return AccessPath.none()
 		receiver = ast.callReceiver(ms.tree(), e: link, kind: info.kind)
 		if receiver == 0 or readsLentTry(o, ms: ms, e: receiver) then return AccessPath.none()
@@ -591,7 +598,7 @@ end 'requireLentReceiverChangeable'
 // (FuncEntry.lendsPlace) called on a receiver the caller may change. A lending method lends with the access its caller
 // has to the receiver; any other lend is read-only.
 function lendsWritably(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID) returns bool
-	let info = ownCall(o, node: call).clone()
+	let info = sharedCall(o, node: call)
 	if ast.lendsToChange(info.result, selfConv: info.selfConv) then return true
 	if not lendsReceiverByAddress(o.c, p: p, ms: ms, info: info) then return false
 	let receiver = ast.callReceiver(ms.tree(), e: call, kind: info.kind)
@@ -812,8 +819,10 @@ end 'isComparisonMethod'
 // call mutates its captures changes the value, so it is refused where a change is, saying so.
 function requireMutable(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, site diag.U32, path AccessPath, call ast.TypeID, change ChangeKind) returns bool
 	// Before the rule of a parallel loop: no declaration would let its body change a frozen value's contents.
-	let frozen = lentCrossesFrozen(o, path: path)
-	if frozen and refusedInFrozen(o, p: p, ms: ms, site: site, call: call, text: pathText(o, p: p, ms: ms, path: path), frozen: frozen) then return false
+	if lentCrossesFrozen(o, path: path) 'frozen'
+		refuseInFrozen(o, p: p, ms: ms, site: site, call: call, text: pathText(o, p: p, ms: ms, path: path))
+		return false
+	end 'frozen'
 	if not parallelAllows(o, place: path) 'parallel'
 		let text = pathText(o, p: p, ms: ms, path: path)
 		mutableFail(o, p: p, ms: ms, site: site, call: call, text: text, fix: diag.Fix.none(), code: diag.errParallelWrite, msg: parallelWriteText(text))
@@ -860,8 +869,9 @@ function requireMutable(mutates o Ownership, p ast.Project, mutates ms ast.Modul
 		let fix = lentLetCloneFix(o, p: p, ms: ms, root: bound)
 		return refuseLocal(o, p: p, ms: ms, site: site, call: call, root: bound, path: path, change: change, fix: fix)
 	end 'projected'
-	if firstLetField(p, ms: ms, steps: path.steps).isSome() 'letField'
-		_ = refusedAtLetField(o, p: p, ms: ms, site: site, call: call, text: pathText(o, p: p, ms: ms, path: path), steps: path.steps, change: change)
+	let letAt = firstLetField(p, ms: ms, steps: path.steps)
+	if letAt.isSome() 'letField'
+		refuseAtLetField(o, p: p, ms: ms, site: site, call: call, text: pathText(o, p: p, ms: ms, path: path), steps: path.steps, at: letAt.unwrap(), change: change)
 		return false
 	end 'letField'
 	if root.isCapture and not isMutableLocal(root) 'capture'
@@ -890,27 +900,19 @@ function requireMutable(mutates o Ownership, p ast.Project, mutates ms ast.Modul
 	return true
 end 'requireMutable'
 
-// refusedInFrozen refuses a change of the place text where frozen says it lies in a frozen value's contents, and says
-// whether it did.
-function refusedInFrozen(mutates o Ownership, p ast.Project, ms ast.ModuleState, site diag.U32, call ast.TypeID, text String, frozen bool) returns bool
-	if not frozen then return false
+// refuseInFrozen refuses a change of the place text, which lies in a frozen value's contents.
+function refuseInFrozen(mutates o Ownership, p ast.Project, ms ast.ModuleState, site diag.U32, call ast.TypeID, text String)
 	mutableFail(o, p: p, ms: ms, site: site, call: call, text: text, fix: diag.Fix.none(), code: diag.errFrozenChange, msg: "'{text}' is part of a frozen value, whose contents are immutable and shared with its other owners; change a copy instead: 'var c = thaw(...)'")
-	return true
-end 'refusedInFrozen'
+end 'refuseInFrozen'
 
-// refusedAtLetField refuses a change of the place text, which steps select, where they go through a let field, and says
-// whether it did. A rebinding of that field itself is its reassignment, and any other change is one in place.
-function refusedAtLetField(mutates o Ownership, p ast.Project, ms ast.ModuleState, site diag.U32, call ast.TypeID, text String, steps PathSteps, change ChangeKind) returns bool
-	let letAt = firstLetField(p, ms: ms, steps: steps)
-	if not letAt.isSome() then return false
-	let at = letAt.unwrap()
+// refuseAtLetField refuses a change of the place text, which steps select through a let field, the step at. A rebinding of that field itself is its reassignment, and any other change is one in place.
+function refuseAtLetField(mutates o Ownership, p ast.Project, ms ast.ModuleState, site diag.U32, call ast.TypeID, text String, steps PathSteps, at Count, change ChangeKind)
 	let step = try steps.get(at) otherwise panic("firstLetField: an index past the end of its steps")
 	let field = fieldName(p, ms: ms, step: step)
 	let reassigns = change == ChangeKind.rebinding and steps.count() == try at + 1 otherwise panic("firstLetField: an index past the end of its steps")
 	let shown = diag.letFieldReassigned(field) if reassigns else "'{field}' is a let field and cannot be changed in place; declare it with 'var'"
 	mutableFail(o, p: p, ms: ms, site: site, call: call, text: text, fix: letFieldFix(p, ms: ms, owner: step.owner, field: field), code: diag.errAssignToImmutable, msg: shown)
-	return true
-end 'refusedAtLetField'
+end 'refuseAtLetField'
 
 // rebindsVariable is whether the change replaces the whole of the variable at the root of path, rather than what it holds or a
 // part of it.
@@ -1723,7 +1725,7 @@ function visitKindOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleS
 		if ast.isLiteralCollection(ms.types, reads: p.types, t: ownType(o, node: e)) 'literal'
 			return expr(o, p: p, ms: ms, e: ast.fromExprValue(ms.tree(), id: e), s: s)
 		end 'literal'
-		return userCall(o, p: p, ms: ms, site: offsetOfOwn(o, p: p, ms: ms, node: e), e: e, call: ownCall(o, node: e).clone(), receiver: 0 as ast.NodeID, s: s)
+		return userCall(o, p: p, ms: ms, site: offsetOfOwn(o, p: p, ms: ms, node: e), e: e, call: sharedCall(o, node: e), receiver: 0 as ast.NodeID, s: s)
 	end 'from'
 	if k == ast.NodeKind.rangeExpr 'range'
 		// The bounds are integers, which the range's create takes as values.
@@ -1780,13 +1782,13 @@ function textPartOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSt
 	// or the specifier, which lowering passes (check.fitsProtocol).
 	if hooked and o.c.typing.hooks.valueAt(slot).ordered.count() > 0 then panic("ownership: the toString() of an interpolation has arguments")
 	if hooked and o.c.typing.hooks.valueAt(slot).selfConv != ast.Convention.convLet 'changing'
-		let call = o.c.typing.hooks.valueAt(slot).clone()
+		let call = share(o.c.typing.hooks.valueAt(slot))
 		out = userCall(o, p: p, ms: ms, site: offsetOfOwn(o, p: p, ms: ms, node: part), e: part, call: call, receiver: part, s: out)
 	end 'changing' else 'reading'
 		out = expr(o, p: p, ms: ms, e: part, s: out)
 	end 'reading'
 	if hooked and o.c.typing.hooks.valueAt(slot).result == ast.ResultConv.resultBorrowed 'lent'
-		let hook = o.c.typing.hooks.valueAt(slot).clone()
+		let hook = share(o.c.typing.hooks.valueAt(slot))
 		let lent = hookLentPaths(o, p: p, ms: ms, part: part, hook: hook)
 		holdLent(o, lent: lent, at: part, kind: OwnProjectionKind.projectPart, ty: ownType(o, node: part))
 		return out
@@ -1908,7 +1910,7 @@ function sideOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState,
 end 'sideOwn'
 
 function callExprOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, consumes s OwnState) returns OwnState
-	let call = ownCall(o, node: e).clone()
+	let call = sharedCall(o, node: e)
 	let receiver = ast.callReceiver(ms.tree(), e: e, kind: call.kind)
 	let k = call.kind
 	if k == ast.CallKind.callCopy 'copy'

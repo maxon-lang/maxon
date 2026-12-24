@@ -686,7 +686,7 @@ function visitSite(p ast.Project, mutates ms ast.ModuleState, module diag.Module
 			if not requireBoundReceiver(p, ms: ms, module: module, site: site, info: calls.get(j), bindParams: bindParams, bindArgs: bindArgs, found: found) then continue 'calls'
 			let target = resolveTarget(p, ms: ms, module: module, site: site, receiver: 0 as ast.NodeID, info: calls.get(j), bindParams: bindParams, bindArgs: bindArgs, bindWitnesses: bindWitnesses, errs: errs)
 			let collection = ast.forStmtFrom(p.moduleAt(ast.modIndex(module)).tree, id: site)
-			noteInstance(p, ms: ms, module: module, site: site, target: target, source: TypeSource.call(Use.make(calls.get(j).clone(), receiver: collection)), found: found, errs: errs)
+			noteInstance(p, ms: ms, module: module, site: site, target: target, source: TypeSource.call(Use.make(freeze(calls.get(j).clone()), receiver: collection)), found: found, errs: errs)
 		end 'calls'
 		return
 	end 'loop'
@@ -695,7 +695,7 @@ function visitSite(p ast.Project, mutates ms ast.ModuleState, module diag.Module
 		let hook = hookInfoAt(p, module: module, node: site)
 		if dispatchedInterface(p, ms: ms, info: hook, bindParams: bindParams, bindArgs: bindArgs) == ast.noType and requireBoundReceiver(p, ms: ms, module: module, site: site, info: hook, bindParams: bindParams, bindArgs: bindArgs, found: found) 'static'
 			let target = resolveTarget(p, ms: ms, module: module, site: site, receiver: 0 as ast.NodeID, info: hook, bindParams: bindParams, bindArgs: bindArgs, bindWitnesses: bindWitnesses, errs: errs)
-			noteInstance(p, ms: ms, module: module, site: site, target: target, source: TypeSource.call(Use.make(hook.clone(), receiver: site)), found: found, errs: errs)
+			noteInstance(p, ms: ms, module: module, site: site, target: target, source: TypeSource.call(Use.hooked(p, module: module, node: site)), found: found, errs: errs)
 		end 'static'
 	end 'hook'
 	let boxed = ast.boxedTo(p.typingAt(ast.modIndex(module)), node: site)
@@ -746,7 +746,7 @@ function visitSite(p ast.Project, mutates ms ast.ModuleState, module diag.Module
 		return
 	end 'crossing'
 	let target = resolveCall(p, ms: ms, module: module, node: site, info: info, bindParams: bindParams, bindArgs: bindArgs, bindWitnesses: bindWitnesses, errs: errs)
-	noteInstance(p, ms: ms, module: module, site: site, target: target, source: TypeSource.call(Use.written(p, module: module, node: site, info: info.clone())), found: found, errs: errs)
+	noteInstance(p, ms: ms, module: module, site: site, target: target, source: TypeSource.call(Use.written(p, module: module, node: site)), found: found, errs: errs)
 end 'visitSite'
 
 // boundAt is the type written, which generic code writes, at the type arguments bindArgs of an instance, or none where no type parameter
@@ -1072,15 +1072,15 @@ function useRunning(p ast.Project, module diag.ModuleID, site ast.NodeID, declar
 	if declaredBy == ast.noFunc then return MadeUse.none
 	if p.typingAt(ast.modIndex(module)).calls.has(site as Count) 'call'
 		let info = callInfoAt(p, module: module, node: site)
-		if info.fn == declaredBy then return MadeUse.some(Use.written(p, module: module, node: site, info: info.clone()))
+		if info.fn == declaredBy then return MadeUse.some(Use.written(p, module: module, node: site))
 	end 'call'
 	if p.typingAt(ast.modIndex(module)).hooks.has(site as Count) 'hook'
 		let hook = hookInfoAt(p, module: module, node: site)
-		if hook.fn == declaredBy then return MadeUse.some(Use.make(hook.clone(), receiver: site))
+		if hook.fn == declaredBy then return MadeUse.some(Use.hooked(p, module: module, node: site))
 	end 'hook'
 	if p.typingAt(ast.modIndex(module)).iterations.has(site as Count) 'loop'
 		for info in iterationInfoAt(p, module: module, node: site).calls() 'calls'
-			if info.fn == declaredBy then return MadeUse.some(Use.make(info.clone(), receiver: ast.forStmtFrom(p.moduleAt(ast.modIndex(module)).tree, id: site)))
+			if info.fn == declaredBy then return MadeUse.some(Use.make(freeze(info.clone()), receiver: ast.forStmtFrom(p.moduleAt(ast.modIndex(module)).tree, id: site)))
 		end 'calls'
 	end 'loop'
 	panic("ir: a site runs a parameter's default and records no call of its function")

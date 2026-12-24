@@ -23,20 +23,21 @@ function checkSpawn(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 	let result = typeCall(c, p: p, ms: ms, call: call, errs: errs)
 	if result == ast.noType then return ast.noType
 	recordType(c, e: call, t: result)
-	var info = (try c.typing.calls.get(call as Count) otherwise panic("check: a spawn was typed without a record of what it calls")).clone()
-	if info.kind != ast.CallKind.callStatic or ast.originOf(ms.types, reads: p.types, t: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.fn).ownerTy) != ast.originOf(ms.types, reads: p.types, t: result) 'notOwn'
+	let typed = share(c.typing.calls.expect(call as Count, what: "call"))
+	if typed.kind != ast.CallKind.callStatic or ast.originOf(ms.types, reads: p.types, t: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: typed.fn).ownerTy) != ast.originOf(ms.types, reads: p.types, t: result) 'notOwn'
 		refuseSpawnTarget(c, p: p, ms: ms, e: e, errs: errs)
 		return ast.noType
 	end 'notOwn'
-	if not requireService(c, p: p, ms: ms, e: e, state: result, info: info, errs: errs) then return ast.noType
-	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.fn).errTy != ast.noType 'throws'
+	if not requireService(c, p: p, ms: ms, e: e, state: result, info: typed, errs: errs) then return ast.noType
+	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: typed.fn).errTy != ast.noType 'throws'
 		recordCallFailure(c, p: p, ms: ms, call: call, errs: errs)
-		if not recordCall(c, p: p, ms: ms, at: call, record: RecordedCall.spawned(info), errs: errs) then return ast.noType
+		if not recordCall(c, p: p, ms: ms, at: call, record: RecordedCall.spawned(typed), errs: errs) then return ast.noType
 		c.waitNotes.push(WaitNote.onParty)
 	end 'throws' else 'onService'
+		var info = c.typing.thawedCall(call)
 		crossToService(info)
 		info.body = serviceBody(c, p: p, ms: ms, node: e)
-		c.typing.calls.insert(call as Count, value: info)
+		c.typing.calls.insert(call as Count, value: freeze(info))
 		// The factory runs on the service, but the defaults of the arguments the spawn leaves out run here, as its arguments do.
 		noteStoredReads(c, p: p, ms: ms, site: call)
 	end 'onService'
@@ -120,7 +121,7 @@ function callSend(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 	let given = ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: state).typeArgs)
 	let result = callFunction(c, p: p, ms: ms, call: call, kind: ast.CallKind.callSend, target: method, hasGiven: given.count() > 0, given: given, errs: errs)
 	if result == ast.noType then return ast.noType
-	var info = (try c.typing.calls.get(call as Count) otherwise panic("check: a send was typed without a record of what it calls")).clone()
+	var info = c.typing.thawedCall(call)
 	if not requireNoFrozenContents(c, p: p, ms: ms, call: call, info: info, errs: errs) then return ast.noType
 	crossToService(info)
 	info.receiverTy = handle
@@ -143,7 +144,7 @@ function callSend(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 		diag.pushConsequence(errs, code: diag.errUnknownType, message: "what the await of '{name}' fails with is unknown: a clause was refused where it is declared", module: c.modID, offset: offsetOf(c, p: p, ms: ms, node: call))
 		return ast.noType
 	end 'unsettled'
-	c.typing.calls.insert(call as Count, value: info)
+	c.typing.calls.insert(call as Count, value: freeze(info))
 	noteServiceUse(c, p: p, ms: ms, node: call, state: state)
 	if ast.whereTurnsOnModule(p, ms: ms, kind: method) then requireSentLinears(c, p: p, ms: ms, call: call, state: state, kind: method, args: args, errs: errs)
 	if not replies then return p.builtins.voidTy
@@ -171,9 +172,9 @@ end 'callOwner'
 // what it holds, and the Replies it holds fail their senders' awaits then, as maxon's do when the service finishes. state is the
 // state type of the service it stops.
 function noteStateEnd(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, state ast.TypeID)
-	var info = (try c.typing.calls.get(call as Count) otherwise panic("check: a stop was typed without a record of what it calls")).clone()
+	var info = c.typing.thawedCall(call)
 	info.body = serviceBody(c, p: p, ms: ms, node: call)
-	c.typing.calls.insert(call as Count, value: info)
+	c.typing.calls.insert(call as Count, value: freeze(info))
 	noteServiceUse(c, p: p, ms: ms, node: call, state: state)
 end 'noteStateEnd'
 
@@ -192,7 +193,7 @@ function noteOneShot(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 	let handle = instantiateOver(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: spawn), orig: p.builtins.serviceOrigin, arg: ast.serviceState(ms.types, reads: p.types, t: owner), errs: errs)
 	var info = ast.CallInfo.make(ast.CallKind.callValue, fn: ast.noFunc, receiverTy: handle)
 	info.body = serviceBody(c, p: p, ms: ms, node: spawn)
-	c.typing.calls.insert(spawn as Count, value: info)
+	c.typing.calls.insert(spawn as Count, value: freeze(info))
 	noteServiceUse(c, p: p, ms: ms, node: spawn, state: ast.serviceState(ms.types, reads: p.types, t: owner))
 	// In a task the one-shot waits for the service's end.
 	c.waitNotes.push(WaitNote.waits)

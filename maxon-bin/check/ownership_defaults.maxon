@@ -56,7 +56,7 @@ end 'OmittedValue'
 function omittedValue(o Ownership, p ast.Project, mutates ms ast.ModuleState, site ast.NodeID, place Count) returns OmittedValue
 	let literal = o.c.typing.structLits.copied(site as Count)
 	if literal.isSome() then return omittedField(o, p: p, ms: ms, lit: literal.unwrap(), place: place)
-	let info = ownCall(o, node: site).clone()
+	let info = sharedCall(o, node: site)
 	let spec = info.paramSpecAt(place)
 	// A call through an interface names no function: its requirement declares no default that a check judged, as one is refused (E2015).
 	if info.fn == ast.noFunc then return OmittedValue.ofParameter(spec, written: 0 as ast.NodeID, home: o.c.modID, unsound: true, count: info.ordered.count())
@@ -93,7 +93,7 @@ function defaultName(o Ownership, p ast.Project, mutates ms ast.ModuleState, sit
 		let origin = ast.originOf(ms.types, reads: p.types, t: literal.unwrap().ty)
 		return "the default of the field '{ast.typeEntry(ms.types, reads: p.types, t: origin).fieldAt(place).name}' of '{ast.typeEntry(ms.types, reads: p.types, t: origin).name}'"
 	end 'field'
-	let info = ownCall(o, node: site).clone()
+	let info = sharedCall(o, node: site)
 	return "the default of the parameter '{info.paramSpecAt(place).name}' of '{ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.fn).name}'"
 end 'defaultName'
 
@@ -283,7 +283,7 @@ end 'givesDefault'
 // spawn or a send runs on, where the default lends a value that nothing can copy for it. A coroutine is lent such a default (ownedLets).
 // A parameter that consumes its argument was held to it where its default was checked.
 function requireGivenDefault(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, site ast.NodeID, at diag.U32, place Count)
-	let info = ownCall(o, node: site).clone()
+	let info = sharedCall(o, node: site)
 	let ty = info.paramSpecAt(place).ty
 	if info.fn == ast.noFunc or not ast.isManagedType(ms.types, reads: p.types, t: ty) or ast.ownsValue(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.fn).paramAt(place).conv) then return
 	if givesDefault(o, p: p, ms: ms, site: site, place: place) then return
@@ -377,11 +377,11 @@ end 'requireDefaultLasts'
 function lendDefaults(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, consumes s OwnState) returns OwnState
 	var out = s
 	let call = ast.asyncExprCall(ms.tree(), id: e)
-	let ordered = ownCall(o, node: call).ordered.clone()
+	let info = sharedCall(o, node: call)
 	let site = offsetOfOwn(o, p: p, ms: ms, node: e)
-	for i in 0 upto ordered.count() 'args'
-		if ordered.get(i) != 0 then continue 'args'
-		let ty = ownCall(o, node: call).paramSpecAt(i).ty
+	for i in 0 upto info.ordered.count() 'args'
+		if info.ordered.get(i) != 0 then continue 'args'
+		let ty = info.paramSpecAt(i).ty
 		let lent = ast.isManagedType(ms.types, reads: p.types, t: ty) and not isStartOwned(o, e: e, place: i)
 		if not lent and not holdsBorrowOf(o, p: p, ms: ms, t: ty) then continue 'args'
 		let locals = defaultLocals(o, p: p, ms: ms, site: call, place: i)
