@@ -113,7 +113,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: specs/await-any/await-any.overlapping-exclusive-waiters.maxon:17:27: use of moved value 'jobs': it is lent to the coroutine of the `async` call at 16:14 until that promise is awaited or cancelled
+error E3102: specs/await-any/await-any.overlapping-exclusive-waiters.maxon:17:27: use of moved value 'jobs': it is lent to the coroutine of the `async` call at 16:14 until that promise is awaited or cancelled, so await or cancel it before this use
 ```
 
 <!-- test: await-any.two-coroutines-cannot-share-a-waiter -->

@@ -1,0 +1,238 @@
+// An argument that lies in a value the statement makes, or borrows one, takes it into the coroutine: an element, a field, what a
+// method lends, a view, an iterator, a part held in place, a default and the fallback of a try, of an argument and of a receiver, in
+// a promise that is awaited, cancelled before it starts or handed on, and where a later argument fails.
+// unsupported-targets: wasm32-wasi
+//> 500
+//> 62
+//> row 5, long enough to lie on the heap
+//> row 7, long enough to lie on the heap
+//> shelf 1 second long enough for the heap
+//> shelf 2 first long enough for the heap
+//> row 20, long enough to lie on the heap|shelf 8 second long enough for the heap|4
+//> shelf 9 first long enough for the heap
+//> shelf 40 first long enough for the heap&shelf 40 second long enough for the heap
+//> row 60, long enough to lie on the heap
+//> shelf 61 first long enough for the heap
+//> shelf 33 first long enough for the heap
+//> 500
+//> 62
+//> row 77, long enough to lie on the heap
+//> row 5, long enough to lie on the heap
+//> row 7, long enough to lie on the heap
+//> shelf 1 second long enough for the heap
+//> shelf 2 first long enough for the heap
+//> row 20, long enough to lie on the heap|shelf 8 second long enough for the heap|4
+//> shelf 9 first long enough for the heap
+//> shelf 40 first long enough for the heap&shelf 40 second long enough for the heap
+//> row 61, long enough to lie on the heap
+//> shelf 61 first long enough for the heap
+//> shelf 33 first long enough for the heap
+//> 38 37 37 7 39 38 38 3 80 38 80 38 39 7 39
+//> row 1, long enough to lie on the heap|row 2, long enough to lie on the heap|1
+//> failed
+//> 77 0
+//> row 90, long enough to lie on the heap
+//> row 92, long enough to lie on the heap
+//> row 94, long enough to lie on the heap
+//> row 91, long enough to lie on the heap
+//> row 93, long enough to lie on the heap
+//> row 95, long enough to lie on the heap
+//> 114 114
+typealias Num = int(0 to 1000000)
+
+type Row
+	export var n as Num
+	export var name as String
+
+	static function make(n Num) returns Self
+		return Self{n: n, name: "row {n}, long enough to lie on the heap"}
+	end 'make'
+
+	function label() returns borrowed String
+		return self.name
+	end 'label'
+
+	function size() returns Count
+		return self.name.byteLength()
+	end 'size'
+end 'Row'
+
+typealias Rows = Array with Row
+
+typealias Names = Array with String
+
+typealias Seen = ArrayView with String
+
+typealias RowWalk = ArrayIterator with Row
+
+type Point
+	export var x as Num
+	export var y as Num
+
+	static function at(x Num, y Num) returns Self
+		return Self{x: x, y: y}
+	end 'at'
+
+	function sum() returns Num
+		return try x + y otherwise 0
+	end 'sum'
+end 'Point'
+
+type Line
+	export var start as Point
+	export var stop as Point
+
+	static function make() returns Self
+		return Self{start: Point.at(1, y: 2), stop: Point.at(3, y: 4)}
+	end 'make'
+end 'Line'
+
+type Shelf
+	export var names as Names
+
+	static function make(n Num) returns Self
+		return Self{names: ["shelf {n} first long enough for the heap", "shelf {n} second long enough for the heap"]}
+	end 'make'
+
+	function both() returns borrowed (String, String)
+		return (try names.get(0) otherwise panic("a"), try names.get(1) otherwise panic("b"))
+	end 'both'
+end 'Shelf'
+
+function rows(n Num) returns Rows
+	return [Row.make(n), Row.make(try n + 1 otherwise 0)]
+end 'rows'
+
+function show(s String) returns Count
+	print("{s}\n")
+	return s.byteLength()
+end 'show'
+
+function shown(r Row) returns Count
+	return show(r.name)
+end 'shown'
+
+function counted(it RowWalk) returns Count
+	return show(it.current().name)
+end 'counted'
+
+function eaten(consumes it RowWalk) returns Count
+	return show(it.current().name)
+end 'eaten'
+
+function total(v Seen) returns Count
+	return show(try v.get(0) otherwise "none")
+end 'total'
+
+function eatView(consumes v Seen) returns Count
+	return show(try v.get(1) otherwise "none")
+end 'eatView'
+
+function px(p Point) returns Num
+	return try p.x + p.y otherwise 0
+end 'px'
+
+function pick(a Row, b Row = Row.make(77)) returns borrowed Row
+	if a.n > b.n then return a
+	return b
+end 'pick'
+
+function two(a String, b String, c Num) returns Count
+	return show("{a}|{b}|{c}")
+end 'two'
+
+function fail(n Num) returns Num throws ArrayError
+	if n > 3 then throw ArrayError.indexOutOfBounds
+	return n
+end 'fail'
+
+function defView(v Seen = try Shelf.make(9).names.slice(0, endIndex: 1) otherwise panic("d")) returns Count
+	return total(v)
+end 'defView'
+
+function pairOf(t (String, String)) returns Count
+	return show("{t.0}&{t.1}")
+end 'pairOf'
+
+function maybe(on bool, n Num) returns Promise with Count
+	let keep = Row.make(500)
+	print("{keep.n}\n")
+	return async show((Row.make(n) if on else Row.make(try n + 1 otherwise 0)).label())
+end 'maybe'
+
+function esc(n Num) returns Promise with Count
+	return async total(try Shelf.make(n).names.slice(0, endIndex: 1) otherwise panic("d"))
+end 'esc'
+
+function esc2(n Num) returns Promise with Num
+	print("{n}\n")
+	return async px(Line.make().stop)
+end 'esc2'
+
+function esc3() returns Promise with Count
+	return async total(Shelf.make(33).names)
+end 'esc3'
+
+function round(stop bool)
+	let a = async shown(pick(Row.make(3)))
+	let b = async counted(try rows(5).createIterator() otherwise panic("e"))
+	let c = async eaten(try rows(7).createIterator() otherwise panic("e"))
+	let d = async px(Line.make().stop)
+	let e = async eatView(try Shelf.make(1).names.slice(0, endIndex: 2) otherwise panic("s"))
+	let f = async total(Shelf.make(2).names)
+	let g = async (try rows(11).get(1) otherwise panic("g")).size()
+	let h = async Line.make().start.sum()
+	let i = async two(Row.make(20).label(), b: Shelf.make(8).both().1, c: 4)
+	let j = async defView()
+	let k = async pairOf(Shelf.make(40).both())
+	let m = maybe(stop, n: 60)
+	let o = esc(61)
+	let q = esc2(62)
+	let r = esc3()
+	if stop 'stop'
+		a.cancel()
+		b.cancel()
+		c.cancel()
+		d.cancel()
+		e.cancel()
+		f.cancel()
+		g.cancel()
+		h.cancel()
+		i.cancel()
+		j.cancel()
+		k.cancel()
+		m.cancel()
+		o.cancel()
+		q.cancel()
+		r.cancel()
+	end 'stop' else 'run'
+		print("{await a} {await b} {await c} {await d} {await e} {await f} {await g} {await h} {await i} {await j} {await k} {await m} {await o} {await q} {await r}\n")
+	end 'run'
+end 'round'
+
+function later(n Num) returns Count
+	try 'body'
+		let p = async two(Row.make(1).label(), b: Row.make(2).label(), c: try fail(n))
+		return await p
+	end 'body' otherwise 'failed'
+		print("failed\n")
+	end 'failed'
+	return 0
+end 'later'
+
+function lentTry(n Count) returns Count
+	let xs = rows(90)
+	let p = async shown(try xs.get(n) otherwise Row.make(91))
+	let q = async shown(try rows(92).get(n) otherwise Row.make(93))
+	let r = async show((try rows(94).get(n) otherwise Row.make(95)).label())
+	let (pp, qq, rr) = (await p, await q, await r)
+	return try pp + qq + rr otherwise 0
+end 'lentTry'
+
+function main() returns ExitCode
+	round(true)
+	round(false)
+	print("{later(1)} {later(9)}\n")
+	print("{lentTry(0)} {lentTry(5)}\n")
+	return 0
+end 'main'

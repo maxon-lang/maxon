@@ -1,0 +1,59 @@
+// A temporary that an argument lies in moves into the coroutine of an async call with it, so one that holds a sampled process, which
+// on Linux only the green thread that opened it lets go of, is refused as the process itself is (E3217). A variable that holds it is
+// lent, and stays here, and so does what a statement that awaits its coroutine makes. A temporary that ends with an arm of a
+// conditional, moves into a call or is read by a lazy argument of one stays here too.
+// unsupported-targets: x64-windows, arm64-macos, wasm32-wasi
+// expect-error: E3217 at 45:20
+type Station
+	export var process as SampledProcess
+	export var name as String
+
+	static function make() returns Self
+		return Self{process: try SampledProcess.open(Process.id()) otherwise panic("no process"), name: "a station"}
+	end 'make'
+
+	function label() returns borrowed String
+		return name
+	end 'label'
+end 'Station'
+
+type Row
+	export var text as String
+
+	static function take(consumes station Station) returns Self
+		return Self{text: station.name.clone()}
+	end 'take'
+
+	static function sized(on bool, lazy size Count) returns Self
+		return Self{text: "sized {size}" if on else "none"}
+	end 'sized'
+end 'Row'
+
+function show(text String) returns Count
+	return text.byteLength()
+end 'show'
+
+function lent() returns Count
+	let station = Station.make()
+	let shown = async show(station.label())
+	return await shown
+end 'lent'
+
+function main() returns ExitCode
+	print("{lent()}\n")
+	print("{await async show(Station.make().label())}\n")
+	let shown = async show(Station.make().label())
+	print("{await shown}\n")
+	print("{stays(true)}\n")
+	return 0
+end 'main'
+
+function stays(shown bool) returns Count
+	let arm = async show(Row.sized(shown, size: Station.make().name.byteLength() if shown else 0).text)
+	let taken = async show(Row.take(Station.make()).text)
+	let lazily = async show(Row.sized(shown, size: Station.make().name.byteLength()).text)
+	let a = await arm
+	let b = await taken
+	let c = await lazily
+	return try a + b + c otherwise 0
+end 'stays'

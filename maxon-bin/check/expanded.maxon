@@ -3,6 +3,12 @@
 // of such a function that is not a direct call, or that passes through an interface, is refused here, and so is a
 // precondition that reads a lazy parameter, which the caller would prove from a value it never computes.
 
+// vectorResult is whether fid gives a vector of the runtime. A function value, which has no fid, gives none (E3965).
+function vectorResult(p ast.Project, ms ast.ModuleState, fid ast.FuncID) returns bool
+	if fid == ast.noFunc then return false
+	return ast.isVectorType(ms.types, reads: p.types, t: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).retTy)
+end 'vectorResult'
+
 // expansionAt is why every call of fid is a copy of its body, or notExpanded.
 function expansionAt(p ast.Project, ms ast.ModuleState, fid ast.FuncID) returns ast.Expansion
 	if fid == ast.noFunc then return ast.Expansion.notExpanded
@@ -12,7 +18,6 @@ end 'expansionAt'
 // ExpandedUse is a use of an expanded function that copies nothing, which refusesExpandedUse refuses.
 union ExpandedUse
 	functionValue
-	asyncCall
 	codeAddress
 	// witness is the function as the method of typeName that meets a requirement of ifaceName.
 	witness(typeName String, ifaceName String)
@@ -20,7 +25,6 @@ union ExpandedUse
 	function code() returns String
 		return match self 'use'
 			functionValue or
-			asyncCall or
 			codeAddress gives diag.errNotExpanded
 			witness(_, _) gives diag.errExpandedRequirement
 		end 'use'
@@ -32,7 +36,6 @@ union ExpandedUse
 		return match self 'use'
 			// A closure that calls it is the fix only for a lazy parameter: no closure takes or gives a vector (E3965).
 			functionValue gives "'{name}' {copied}, and it is not a function value, whose calls are not copied: {valueRemedy(name, expansion: expansion)}"
-			asyncCall gives "'{name}' {copied}, which a coroutine cannot run: call it directly, or call it from a function that the async call starts"
 			codeAddress gives "'{name}' {copied}, and it has no code of its own whose address could be taken: name a function that calls it"
 			witness(typeName, ifaceName) gives "'{typeName}' meets {ifaceName}'s requirement '{name}' with a method that {expansion.reason()}, but a call through the interface has no body to copy at the call: {expansion.remedy()}"
 		end 'use'
@@ -49,7 +52,7 @@ function valueRemedy(name String, expansion ast.Expansion) returns String
 end 'valueRemedy'
 
 // refusesExpandedUse refuses use, at node, of fid where fid is an expanded function, which has no code of its own for the use
-// to reach: a function value, an async call and the table of an interface call a function's code, and __Raw.codeAddress
+// to reach: a function value and the table of an interface call a function's code, and __Raw.codeAddress
 // takes its address.
 function refusesExpandedUse(mutates c Checker, p ast.Project, ms ast.ModuleState, node ast.NodeID, fid ast.FuncID, use ExpandedUse, mutates errs diag.ErrorList) returns bool
 	let expansion = expansionAt(p, ms: ms, fid: fid)

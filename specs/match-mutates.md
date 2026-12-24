@@ -6707,7 +6707,8 @@ error E3186: specs/match-mutates/error.what-holds-the-subject-assigned.maxon:89:
 <!-- test: error.a-change-that-the-marker-would-not-make-legal -->
 ### A change that the marker would not make legal
 The marker is offered where the marked program checks: not where a `let` that the subject lends to is read after the
-change, on the next pass of a loop too, where the change is made beside a use that holds the binding, or by a coroutine.
+change, on the next pass of a loop too, or where the change is made beside a use that holds the binding. It is offered where a
+coroutine that the arm awaits makes the change.
 
 ```maxon
 typealias Turns = int(0 to 1000)
@@ -6836,8 +6837,7 @@ error E2013: specs/match-mutates/error.a-change-that-the-marker-would-not-make-l
 error E2013: specs/match-mutates/error.a-change-that-the-marker-would-not-make-legal.maxon:73:17: 'p' borrows part of the match subject and cannot be changed; copy it into a var first: 'var x = p.clone()', or change the subject itself instead of a binding of it
 error E2013: specs/match-mutates/error.a-change-that-the-marker-would-not-make-legal.maxon:81:41: 'p' borrows part of the match subject and cannot be changed; copy it into a var first: 'var x = p.clone()', or change the subject itself instead of a binding of it
 error E2013: specs/match-mutates/error.a-change-that-the-marker-would-not-make-legal.maxon:85:66: 'p' borrows part of the match subject and cannot be changed; copy it into a var first: 'var x = p.clone()', or change the subject itself instead of a binding of it
-error E2013: specs/match-mutates/error.a-change-that-the-marker-would-not-make-legal.maxon:89:40: 'p' borrows part of the match subject and cannot be changed; copy it into a var first: 'var x = p.clone()', or change the subject itself instead of a binding of it
-error E2015: specs/match-mutates/error.a-change-that-the-marker-would-not-make-legal.maxon:89:40: an `async` call takes only a local variable by reference, and 'p' is not one: the coroutine writes it while the caller is free to run, and only a local can be lent until the promise is awaited. Copy it into a local `var`
+error E2013: specs/match-mutates/error.a-change-that-the-marker-would-not-make-legal.maxon:89:40: 'p' cannot be changed because 'p' is bound without 'mutates', which only reads the payload; write 'mutates p' in the pattern to change the payload in place
 error E2013: specs/match-mutates/error.a-change-that-the-marker-would-not-make-legal.maxon:99:17: 'p' cannot be changed because 'p' is bound without 'mutates', which only reads the payload; write 'mutates p' in the pattern to change the payload in place
 ```
 

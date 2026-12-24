@@ -53,7 +53,7 @@ function visitParallelFor(mutates l Lowerer, p ast.Project, mutates ms ast.Modul
 		var word = load(chunk, slot: errorSlot)
 		if owning(slotKind(chunk, slot: errorSlot)) 'owned'
 			word = newReg(chunk, kind: slotKind(chunk, slot: errorSlot))
-			emit(chunk, i: newMoveSlot(word, slot: errorSlot))
+			emit(chunk, i: newMoveSlot(word, slot: errorSlot, vacant: false))
 		end 'owned'
 		chunk.b.terminate(chunk.cur, t: newRet(word))
 	end 'fails' else 'never'
@@ -62,14 +62,7 @@ function visitParallelFor(mutates l Lowerer, p ast.Project, mutates ms ast.Modul
 	chunk.cur = exit
 	let none = konst(chunk, value: 0 as Word)
 	chunk.b.terminate(chunk.cur, t: newRet(none))
-	var read as Array with bool
-	var stored as Array with bool
-	slotUse(chunk.b.instrs, outerSlots: outerSlots, read: read, stored: stored)
-	let captures = capturedSlots(read, stored: stored)
-	if l.b.keepsSpans 'names'
-		holdElsewhere(l.b.f, elsewhere: stored)
-		holdElsewhere(chunk.b.f, elsewhere: untouched(read, stored: stored))
-	end 'names'
+	let captures = readsOfFrame(l, inner: chunk, outerSlots: outerSlots)
 	let params = chunk.chunk.paramSlots.clone()
 	var paramKinds = IrKindList.create(0)
 	for k in 0 upto params.count() 'kinds'
@@ -226,43 +219,38 @@ end 'startElement'
 // chunkLowerer is the lowerer of a chunk of the loop at the code being lowered: of the same function and instance, with the
 // function's outerSlots slots so far, those held in place included, and its owners of consumes parameters.
 function chunkLowerer(mutates l Lowerer, p ast.Project, ms ast.ModuleState, outerSlots Count) returns Lowerer
-	var c = Lowerer.new(exchange(l.instances, value: InstanceSet.new()))
-	c.module = l.module
-	c.mi = l.mi
-	c.fnModule = l.fnModule
-	c.fn = l.fn
-	c.origin = l.origin
-	c.bindParams = ast.cloneTypeArgs(l.bindParams)
-	c.bindArgs = ast.cloneTypeArgs(l.bindArgs)
-	c.bindWitnesses = l.bindWitnesses.clone()
-	c.b.keepsSpans = l.b.keepsSpans
-	c.b.start(l.fn, name: closureBodyName(l, p: p, ms: ms), paramCount: 1)
-	c.b.f.declIsEnclosing = true
+	var c = bodyLowerer(l, name: closureBodyName(l, p: p, ms: ms), paramCount: 1)
+	mirrorFrame(l, inner: c, outerSlots: outerSlots)
+	c.chunk.active = true
+	pushScope(c, block: true)
+	c.cur = c.b.newBlock()
+	return c
+end 'chunkLowerer'
+
+// mirrorFrame gives inner, the lowerer of a body that reads the locals of the function around it, l's, the first outerSlots slots of
+// that function under their own numbers and its owners of consumes parameters. inner has no slot yet. What the body reads of them is
+// copied in as it starts, as is what it reads of the function's parameters (chunkParam).
+function mirrorFrame(l Lowerer, mutates inner Lowerer, outerSlots Count)
 	for k in 0 upto outerSlots 'slots'
-		_ = c.b.f.newSlot(l.b.f.slotAt(k))
+		_ = inner.b.f.newSlot(l.b.f.slotAt(k))
 	end 'slots'
 	for k in 0 upto l.slotWords.count() 'placed'
-		if l.slotWords.get(k) > 0 then placeLocal(c, slot: k, words: l.slotWords.get(k))
+		if l.slotWords.get(k) > 0 then placeLocal(inner, slot: k, words: l.slotWords.get(k))
 	end 'placed'
 	for (k, content) in l.slotLent.enumerated() 'lent'
 		match content 'content'
 			plainWord then continue 'lent'
 			interfaceBox or
 			viewArea or
-			tupleArea then placeLent(c, slot: k as Count, content: content.clone())
+			tupleArea then placeLent(inner, slot: k as Count, content: content.clone())
 		end 'content'
 	end 'lent'
-	c.ownerSlots = l.ownerSlots.clone()
-	c.mergeConds = l.mergeConds.clone()
-	c.selfOwner = l.selfOwner
-	c.selfByAddress = l.selfByAddress
-	c.inStored = l.inStored
-	c.chunk.active = true
-	if c.b.keepsSpans then declareChunkBindings(l.b.f, chunk: c, outerSlots: outerSlots)
-	pushScope(c, block: true)
-	c.cur = c.b.newBlock()
-	return c
-end 'chunkLowerer'
+	inner.ownerSlots = l.ownerSlots.clone()
+	inner.mergeConds = l.mergeConds.clone()
+	inner.selfOwner = l.selfOwner
+	inner.selfByAddress = l.selfByAddress
+	if inner.b.keepsSpans then declareChunkBindings(l.b.f, chunk: inner, outerSlots: outerSlots)
+end 'mirrorFrame'
 
 // declareChunkBindings names in a chunk the locals of the function around it that the chunk holds in the same slots, and
 // keeps its parameters' entries for the slots that chunkParam makes.
@@ -423,6 +411,19 @@ function reportFailed(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 	l.cur = resume
 	return stub
 end 'reportFailed'
+
+// readsOfFrame are the slots, of the first outerSlots, of the function around the lowered body inner that the body reads (mirrorFrame),
+// and says for the debug info which of the two holds each local.
+function readsOfFrame(mutates l Lowerer, mutates inner Lowerer, outerSlots Count) returns Array with Count
+	var read as Array with bool
+	var stored as Array with bool
+	slotUse(inner.b.instrs, outerSlots: outerSlots, read: read, stored: stored)
+	if l.b.keepsSpans 'names'
+		holdElsewhere(l.b.f, elsewhere: stored)
+		holdElsewhere(inner.b.f, elsewhere: untouched(read, stored: stored))
+	end 'names'
+	return capturedSlots(read, stored: stored)
+end 'readsOfFrame'
 
 // slotUse is which slots of the function around a loop, those below outerSlots, its chunk reads and which it stores. A slot
 // of the loop's own variables is stored before it is read; one of the function, the body only reads.

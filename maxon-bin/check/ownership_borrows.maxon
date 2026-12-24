@@ -33,6 +33,14 @@ function valueBorrows(mutates o Ownership, p ast.Project, mutates ms ast.ModuleS
 	return out
 end 'valueBorrows'
 
+// startedBorrows is what the outcome of the call that an async call starts borrows, its result or its error, where the type of
+// either holds a borrow (startedBorrow).
+function startedBorrows(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID) returns OwnBorrows
+	var out = OwnBorrows.new()
+	addCallBorrows(o, p: p, ms: ms, e: call, fallback: false, out: out)
+	return out
+end 'startedBorrows'
+
 // fallsBackUnheld is whether tried, a value the try e gives, is the fallback of a lent try that holds no local of its own.
 function fallsBackUnheld(o Ownership, ms ast.ModuleState, e ast.NodeID, tried ast.NodeID) returns bool
 	return tried == ast.tryFallback(ms.tree(), e: e) and isLentTryOwn(o, ms: ms, e: e) and not ast.fallbackHold(o.c.typing, e: e).isSome()
@@ -81,8 +89,8 @@ function addValueBorrows(mutates o Ownership, p ast.Project, mutates ms ast.Modu
 		end 'selfField'
 		// A constant borrows nothing: one of the executable's data lasts the whole run, as a String literal does, and one built
 		// where it is read is a temporary.
-		if name.kind == ast.NameKind.nameConst and (out.lasting or outlivesStatement(o, p: p, ms: ms, e: e)) then return
-		out.untracked = true
+		if name.kind != ast.NameKind.nameConst then out.unfollow()
+		if not out.lasting and not outlivesStatement(o, p: p, ms: ms, e: e) then out.untracked = true
 		return
 	end 'name'
 	if k == ast.NodeKind.selfExpr 'self'
@@ -103,7 +111,7 @@ function addValueBorrows(mutates o Ownership, p ast.Project, mutates ms ast.Modu
 		addCallBorrows(o, p: p, ms: ms, e: e, fallback: fallback, out: out)
 		return
 	end 'call'
-	if k == ast.NodeKind.awaitExpr 'await'
+	if k == ast.NodeKind.awaitExpr and holdsBorrowOf(o, p: p, ms: ms, t: ownType(o, node: e)) 'await'
 		addAwaitedBorrows(o, p: p, ms: ms, e: e, fallback: fallback, out: out)
 		return
 	end 'await'
@@ -113,7 +121,7 @@ function addValueBorrows(mutates o Ownership, p ast.Project, mutates ms ast.Modu
 		return
 	end 'literal'
 	// A value made any other way holds a borrow that is not followed: what it borrows is not known here.
-	out.untracked = holdsBorrow(p, ms: ms, t: ownType(o, node: e))
+	if holdsBorrow(p, ms: ms, t: ownType(o, node: e)) then out.unfollow()
 end 'addValueBorrows'
 
 // addLocalBorrows adds what the value of a local borrows: what the local was bound to, or, for a parameter, 'self' or a
@@ -160,10 +168,10 @@ function addCallBorrows(mutates o Ownership, p ast.Project, mutates ms ast.Modul
 	end 'lenders'
 end 'addCallBorrows'
 
-// addAwaitedBorrows adds what the value that the await e gives borrows: what the call its promise started would give. A promise
-// that no async call of this function made borrows what is not known here.
+// addAwaitedBorrows adds what the value that the await e gives, or the error it fails with, borrows, where the type of either holds
+// a borrow: what the call its promise started would give. A promise that no async call of this function made borrows what is not
+// known here.
 function addAwaitedBorrows(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, fallback bool, mutates out OwnBorrows)
-	if not holdsBorrowOf(o, p: p, ms: ms, t: ownType(o, node: e)) then return
 	let promise = ast.throughPlace(ms.tree(), typing: o.c.typing, e: ast.awaitExprE(ms.tree(), id: e))
 	let call = startedAt(o.c, ms: ms, e: promise)
 	if call != 0 'started'
@@ -177,7 +185,7 @@ function addAwaitedBorrows(mutates o Ownership, p ast.Project, mutates ms ast.Mo
 			return
 		end 'bound'
 	end 'named'
-	out.untracked = true
+	out.unfollow()
 end 'addAwaitedBorrows'
 
 function addLenderBorrows(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, from CallLender, fallback bool, mutates out OwnBorrows)
@@ -320,16 +328,48 @@ function addArgumentBorrows(mutates o Ownership, p ast.Project, mutates ms ast.M
 		if capturesNothing(o, p: p, ms: ms, e: arg) then return
 		out.addAll(borrowsOf(o, p: p, ms: ms, e: arg))
 	end 'function'
-	let lent = lentPaths(o, p: p, ms: ms, e: arg)
-	// What no path names and is no temporary lies in the data, which lasts the whole run.
-	if not out.lasting and temporaryIn(o, p: p, ms: ms, e: arg, fallback: fallback).isSome() 'temporary'
-		out.untracked = true
-		return
-	end 'temporary'
-	for path in lent 'lent'
+	addPlaceBorrows(o, p: p, ms: ms, place: arg, fallback: fallback, out: out)
+end 'addArgumentBorrows'
+
+// addPlaceBorrows adds what a value that may point into the place borrows: each place that it is or is lent from (lentPaths), and
+// the temporaries it lies in. What no path names and is no temporary lies in the data, which lasts the whole run.
+function addPlaceBorrows(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, place ast.NodeID, fallback bool, mutates out OwnBorrows)
+	for path in lentPaths(o, p: p, ms: ms, e: place) 'lent'
 		out.add(o.c.typing.localAt(path.root as Count).name, root: path.root, changes: false)
 	end 'lent'
-end 'addArgumentBorrows'
+	if out.lasting or not temporaryIn(o, p: p, ms: ms, e: place, fallback: fallback).isSome() then return
+	out.untracked = true
+	if liesUnfollowed(o, p: p, ms: ms, e: place) then out.unfollow()
+end 'addPlaceBorrows'
+
+// liesUnfollowed is whether e, which lies in a value that ends with the statement, may lie in what such a value borrows that the
+// pass cannot follow (OwnBorrows.unfollowed), through the calls that lend it.
+function liesUnfollowed(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID) returns bool
+	for base in placeBases(o, p: p, ms: ms, e: e) 'bases'
+		let found = match base 'base'
+			lent(_, call, _) gives lentUnfollowed(o, p: p, ms: ms, call: call)
+			own(value, _) gives borrowsUnfollowed(o, p: p, ms: ms, e: value)
+			held(value, _) gives borrowsUnfollowed(o, p: p, ms: ms, e: value)
+		end 'base'
+		if found then return true
+	end 'bases'
+	return false
+end 'liesUnfollowed'
+
+function lentUnfollowed(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID) returns bool
+	for lender in lenders(o, p: p, ms: ms, call: call) 'lenders'
+		let found = match lender.lender 'lender'
+			written(value) gives liesUnfollowed(o, p: p, ms: ms, e: value)
+			omitted(_, _) gives false
+		end 'lender'
+		if found then return true
+	end 'lenders'
+	return false
+end 'lentUnfollowed'
+
+function borrowsUnfollowed(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID) returns bool
+	return holdsBorrowOf(o, p: p, ms: ms, t: ownType(o, node: e)) and valueBorrows(o, p: p, ms: ms, e: e, fallback: false).unfollowed
+end 'borrowsUnfollowed'
 
 // addCarriedBorrows adds what the value of e borrows, where its type holds a borrow, and is whether what is made from e
 // may point into e's own places too: a value that holds a borrow owns none unless its type says so (ownsLendableOf).
@@ -388,10 +428,7 @@ end 'addMatchBorrows'
 // and, where place, the places its payload or element may lie in.
 function addSubjectBorrows(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, subject ast.NodeID, place bool, mutates out OwnBorrows)
 	if not addCarriedBorrows(o, p: p, ms: ms, e: subject, fallback: false, out: out) or not place then return
-	for path in lentPaths(o, p: p, ms: ms, e: subject) 'lent'
-		out.add(o.c.typing.localAt(path.root as Count).name, root: path.root, changes: false)
-	end 'lent'
-	if not out.lasting and temporaryIn(o, p: p, ms: ms, e: subject, fallback: false).isSome() then out.untracked = true
+	addPlaceBorrows(o, p: p, ms: ms, place: subject, fallback: false, out: out)
 end 'addSubjectBorrows'
 
 // requireOutlivesScope refuses a value that holds a borrow where it is computed in a scope of its own, the innermost open,
@@ -697,22 +734,28 @@ function requireBorrowsStay(mutates o Ownership, p ast.Project, mutates ms ast.M
 	end 'kind'
 end 'requireBorrowsStay'
 
-// errorBorrows is what the error that the node e fails with borrows: what a result of its call would, or what a throw
-// throws. Nothing records what an async call lent for its error, so an await's borrows what cannot be followed: a
-// backstop, since a promise takes no type that holds a borrow as its error. Arithmetic and a cast fail with an error that
-// holds no borrow.
+// errorTypeOwn is the type of the error that the node e fails with: what a throw throws, what the function of the promise that an
+// await takes throws, and else what the call at e does, or none for arithmetic or a cast, whose error holds no borrow.
+function errorTypeOwn(o Ownership, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns ast.TypeID
+	let k = ms.tree().kindOf(e)
+	if k == ast.NodeKind.throwStmt then return ownType(o, node: ast.throwStmtValue(ms.tree(), id: e))
+	if k == ast.NodeKind.awaitExpr then return ast.promiseError(ms.types, reads: p.types, t: ownType(o, node: ast.awaitExprE(ms.tree(), id: e)))
+	return recordedErrorType(p, ms: ms, typing: o.c.typing, e: e)
+end 'errorTypeOwn'
+
+// errorBorrows is what the error that the node e fails with borrows: what a result of its call would, for an await what one of
+// the call its promise started would, or what a throw throws.
 function errorBorrows(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID) returns OwnBorrows
 	var out = OwnBorrows.new()
+	let error = errorTypeOwn(o, p: p, ms: ms, e: e)
+	if error == ast.noType or not holdsBorrowOf(o, p: p, ms: ms, t: error) then return out
 	let k = ms.tree().kindOf(e)
 	if k == ast.NodeKind.throwStmt 'throws'
-		let thrown = ast.throwStmtValue(ms.tree(), id: e)
-		if holdsBorrowOf(o, p: p, ms: ms, t: ownType(o, node: thrown)) then addValueBorrows(o, p: p, ms: ms, e: thrown, fallback: false, out: out)
+		addValueBorrows(o, p: p, ms: ms, e: ast.throwStmtValue(ms.tree(), id: e), fallback: false, out: out)
 	end 'throws' else if k == ast.NodeKind.awaitExpr 'awaits'
-		let error = ast.promiseError(ms.types, reads: p.types, t: ownType(o, node: ast.awaitExprE(ms.tree(), id: e)))
-		out.untracked = holdsBorrowOf(o, p: p, ms: ms, t: error)
+		addAwaitedBorrows(o, p: p, ms: ms, e: e, fallback: false, out: out)
 	end 'awaits' else 'calls'
-		let error = recordedErrorType(p, ms: ms, typing: o.c.typing, e: e)
-		if error != ast.noType and holdsBorrowOf(o, p: p, ms: ms, t: error) then addCallBorrows(o, p: p, ms: ms, e: e, fallback: false, out: out)
+		addCallBorrows(o, p: p, ms: ms, e: e, fallback: false, out: out)
 	end 'calls'
 	return out
 end 'errorBorrows'
@@ -772,7 +815,7 @@ end 'catchError'
 function failCaught(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, borrowed String, fix String)
 	let isThrow = ms.tree().kindOf(e) == ast.NodeKind.throwStmt
 	let error = "the thrown error" if isThrow else "the error of this call"
-	let ty = ownType(o, node: ast.throwStmtValue(ms.tree(), id: e)) if isThrow else recordedErrorType(p, ms: ms, typing: o.c.typing, e: e)
+	let ty = errorTypeOwn(o, p: p, ms: ms, e: e)
 	let unnamed = "" if ty == ast.noType or lacksDroppable(o, p: p, ms: ms, t: ty) else ", or leave the error unnamed where the handler does not read it"
 	fail(o, p: p, site: errorSite(o, p: p, ms: ms, e: e), code: diag.errBorrowEscapes, msg: "{error} borrows {borrowed}, which ends before the handler that names the error runs; {fix}{unnamed}")
 end 'failCaught'
@@ -809,6 +852,7 @@ end 'StandingBorrows'
 function standingBorrows(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, b OwnBorrows, from diag.U32, s OwnState) returns StandingBorrows
 	var out = OwnBorrows.new()
 	out.untracked = b.untracked
+	out.unfollowed = b.unfollowed
 	var places = b.roots.clone()
 	var carried = b.inherits.clone()
 	var placesMet = ast.LocalIDList.create(0)
@@ -831,6 +875,7 @@ function standingBorrows(mutates o Ownership, p ast.Project, mutates ms ast.Modu
 			places.append(source.roots.clone())
 			carried.append(source.inherits.clone())
 			out.untracked = out.untracked or source.untracked
+			out.unfollowed = out.unfollowed or source.unfollowed
 		end 'other' else if place 'borrowed'
 			out.add(o.c.typing.localAt(local as Count).name, root: local, changes: false)
 		end 'borrowed' else 'carries'

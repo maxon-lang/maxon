@@ -201,3 +201,40 @@ function parseSignature(text String, aliases TypeAliases) returns Param throws T
 	let ty = try parseType(tyText, aliases: aliases)
 	return Param.make(conv, name: name, ty: ty, labelled: labelled, mayOmitLabel: mayOmitLabel, positionalOnly: positionalOnly, byteBuffer: byteBuffer, judged: judged)
 end 'parseSignature'
+
+// sourceNameOf is the name a program writes for a type of the tables, the key itself for one whose row names it alike.
+function sourceNameOf(t Types, key String) returns String
+	if key == boolName then return "bool"
+	for b in t.builtins 'builtins'
+		if b.key == key then return b.name.clone()
+	end 'builtins'
+	for r in t.records 'records'
+		if r.key == key then return r.name.clone()
+	end 'records'
+	for u in t.unions 'unions'
+		if u.key == key then return u.name.clone()
+	end 'unions'
+	for e in t.enums 'enums'
+		if e.key == key then return e.name.clone()
+	end 'enums'
+	return key.clone()
+end 'sourceNameOf'
+
+// sourceType is a type of a row as a program writes it: a branded instance by the name of its typealias, which wears the
+// brand, Self by the owner's name, and an instance with its arguments in the order the cell writes them.
+function sourceType(t Types, owner String, ty TypeExpr) returns String
+	if ty.brand.isSome() 'branded'
+		for a in t.aliases 'aliases'
+			if tsv.sameText(a.brand, b: ty.brand) then return a.name.clone()
+		end 'aliases'
+	end 'branded'
+	if ty.name == selfName then return sourceNameOf(t, key: owner)
+	let name = sourceNameOf(t, key: ty.name)
+	if ty.args.count() == 0 then return name
+	if ty.args.count() == 1 then return "{name} with {sourceType(t, owner: owner, ty: ty.args.first())}"
+	var args = StringArray.create(0)
+	for a in ty.args 'args'
+		args.push(sourceType(t, owner: owner, ty: a))
+	end 'args'
+	return "{name} with ({output.joined(args, separator: ", ")})"
+end 'sourceType'

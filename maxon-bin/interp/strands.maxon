@@ -217,8 +217,18 @@ end 'timersSet'
 // would be, and it waits in the strand's queue until the members before it wait.
 function execAsync(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let callee = functionOf(vm, id: ir.asyncCallee(f, x: x))
-	let start = ir.asyncArgsStart(x)
-	let count = ir.asyncArgsCount(x)
+	try startCoroutine(vm, f: f, dst: x.dst, callee: callee, start: ir.asyncArgsStart(x), count: ir.asyncArgsCount(x), owns: ir.callOwnership(f, x: x))
+end 'execAsync'
+
+// execStart is execAsync of a start body, which ends what it owns itself once it runs.
+function execStart(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
+	let body = try vm.prog.fnChildrenAt(vm.curFn).get(ir.startBody(f, x: x)) otherwise panic("fnChildrenAt: index out of range")
+	try startCoroutine(vm, f: f, dst: x.dst, callee: body, start: ir.startArgsStart(x), count: ir.startArgsCount(x), owns: table.noArgs)
+end 'execStart'
+
+// startCoroutine starts callee with the count arguments from start of f's pool as a coroutine, which owns those whose places owns
+// holds besides what callee does, and gives its promise in dst.
+function startCoroutine(mutates vm Vm, f ir.IrFunction, dst ir.Reg, callee Count, start Count, count Count, owns table.ArgSet) throws Halt
 	clearArguments(vm)
 	try passArguments(vm, f: f, callee: callee, start: start, from: 0, count: count)
 	let caller = vm.cur
@@ -230,7 +240,7 @@ function execAsync(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	thread.hold = holdOfRunning(vm)
 	thread.startN = vm.argN.clone()
 	thread.startR = vm.argR.clone()
-	thread.moved = table.copiedArgs(ir.callOwnership(f, x: x), from: f.wideArgs, into: thread.movedWide)
+	thread.moved = table.copiedArgs(owns, from: f.wideArgs, into: thread.movedWide)
 	let t = vm.addThread(thread)
 	let row = vm.addPromise(t)
 	vm.threadAt(t).promise = row
@@ -239,8 +249,8 @@ function execAsync(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let site = vm.site()
 	let o = vm.h.newObject(kindPromise, site: site)
 	try vm.h.oData.set(o, value: row) otherwise panic("Heap.oData: an index past the end")
-	vm.setRef(x.dst, o: o)
-end 'execAsync'
+	vm.setRef(dst, o: o)
+end 'startCoroutine'
 
 // beginCoroutine makes the first frame of a coroutine, with the arguments its async call gave; one whose promise was
 // ended before it started never calls its function, and drops what the function would have, by the one answer that a compiled

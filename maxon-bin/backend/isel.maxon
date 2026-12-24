@@ -170,10 +170,7 @@ export type Selector
 	// prepare names what the function's instructions ask for by handle: the symbols of its callees, and the drop and copy
 	// routines of its types, which are asked for in the order the code does.
 	function prepare(mutates self, p ast.Project, mutates ms ast.ModuleState, f ir.IrFunction)
-		canThrow = match f.ownDecl() 'declared'
-			some(decl) gives ast.funcEntry(ms.funcs, funcReads: p.funcs, f: decl).errTy != ast.noType
-			none gives false
-		end 'declared'
+		canThrow = throwsError(p, ms: ms, f: f)
 		sanitized = p.switches.sanitizes
 		stringPlaces.clear()
 		floatResult = f.floatResult
@@ -1963,7 +1960,7 @@ end 'emitFuncValue'
 // runs the behaviour's record with, the address its record holds (emitWhen), which the table of wait names is keyed by.
 function emitBodyAddress(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	let index = ir.bodyAddressBody(fn, x: ins)
-	var symbol = bodySymbol(sel.fnSymbol, index: index)
+	var symbol = bodySymbol(sel.fnSymbol, f: fn, index: index)
 	if isBehaviourBody(fn.bodyAt(index)) then symbol = thunkSymbol(symbol)
 	let code = sel.address(symbol)
 	sel.copy(vregOf(ins.dst), src: code)
@@ -2012,7 +2009,16 @@ function emitAsync(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	if valueWords(fn, first: ir.asyncArgsStart(ins), count: ir.asyncArgsCount(ins)) != words 'words'
 		panic("backend: an async call of {sel.calleeSymbol(callee)} passes other words than its coroutine takes")
 	end 'words'
-	let lowering = asyncLowering(fn, ins: ins, callee: sel.calleeSymbol(callee))
+	startCoroutine(sel, fn: fn, ins: ins, lowering: asyncLowering(fn, ins: ins, callee: sel.calleeSymbol(callee)))
+end 'emitAsync'
+
+// emitStart starts a coroutine that runs a start body, as emitAsync does one of a function.
+function emitStart(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
+	startCoroutine(sel, fn: fn, ins: ins, lowering: startLowering(fn, ins: ins, symbol: sel.fnSymbol))
+end 'emitStart'
+
+// startCoroutine makes the coroutine that ins starts as lowering says, and gives its promise.
+function startCoroutine(mutates sel Selector, fn ir.IrFunction, ins ir.Instr, lowering AsyncLowering)
 	sel.callLowered(lowering.create, f: fn, inputs: CallInputs.nothing)
 	sel.takeResult(ins.dst, float: false)
 	let g = vregOf(ins.dst)
@@ -2026,7 +2032,7 @@ function emitAsync(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	end 'image'
 	sel.fillBox(fn, box: record, stores: lowering.stores, values: lowering.values)
 	sel.callLowered(lowering.start, f: fn, inputs: CallInputs.subject(g))
-end 'emitAsync'
+end 'startCoroutine'
 
 // valueWords is how many words the count arguments from first of fn's pool hold.
 function valueWords(fn ir.IrFunction, first Count, count Count) returns Count
@@ -2044,6 +2050,12 @@ function asyncThunkSymbol(callee String, owns table.ArgSet, wide table.WideArgs)
 	if owns == table.noArgs then return "async {callee}"
 	return "async {callee} owns {table.argsText(owns, wide: wide)}"
 end 'asyncThunkSymbol'
+
+// bodyThunkSymbol is the link name of the thunk of the start body with the link name body, which owns nothing that the body
+// does not end itself.
+function bodyThunkSymbol(body String) returns String
+	return asyncThunkSymbol(body, owns: table.noArgs, wide: table.WideArgs.none)
+end 'bodyThunkSymbol'
 
 function emitDropValue(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	if isStringReg(fn, r: ir.dropSrc(ins)) 'string'
@@ -2591,10 +2603,19 @@ export function droppedTy(f ir.IrFunction, x ir.Instr) returns ast.TypeID
 	panic("backend: a {x.op.name} drops nothing")
 end 'droppedTy'
 
-// bodySymbol is the link name of the body of a closure of the function with the link name enclosing.
-export function bodySymbol(enclosing String, index Count) returns String
-	return "{enclosing}{ast.closureSuffix}{index}"
+// bodySymbol is the link name of the body at index of the function f, whose link name is enclosing.
+export function bodySymbol(enclosing String, f ir.IrFunction, index Count) returns String
+	return ast.startName(enclosing, index: index) if f.bodyAt(index).startBody.isStart else ast.closureName(enclosing, index: index)
 end 'bodySymbol'
+
+// throwsError is whether the code of f gives an error beside its result: where its own declaration throws, or, for a start body,
+// its call does.
+export function throwsError(p ast.Project, ms ast.ModuleState, f ir.IrFunction) returns bool
+	return match f.ownDecl() 'declared'
+		some(decl) gives ast.funcEntry(ms.funcs, funcReads: p.funcs, f: decl).errTy != ast.noType
+		none gives f.startBody.errTy != ast.noType
+	end 'declared'
+end 'throwsError'
 
 // captureDropSymbol is the link name of the routine that drops what a closure of the body with the link name body owns.
 // It starts with a word and a space, as a routine's does, so no function is named like it.
@@ -2631,6 +2652,12 @@ export function isBehaviourBody(body ir.IrFunction) returns bool
 	return body.serviceType != ast.noType
 end 'isBehaviourBody'
 
+// isClosureBody is whether a body is called through a function value, or as one is (a parallel loop's chunk), rather than by a
+// thunk of its own.
+export function isClosureBody(body ir.IrFunction) returns bool
+	return not isBehaviourBody(body) and not body.startBody.isStart
+end 'isClosureBody'
+
 // ownsCaptures is whether a closure of the body owns a value it captured, which its drop routine then drops.
 function ownsCaptures(body ir.IrFunction) returns bool
 	for i in 0 upto body.captureOwned.count() 'captures'
@@ -2640,8 +2667,8 @@ function ownsCaptures(body ir.IrFunction) returns bool
 end 'ownsCaptures'
 
 // selectFunctionTree writes the code of f, the body that path names of the function at place at of fns, with the link name
-// symbol, and of the bodies of its closures and its behaviours, each closure's with the routine that drops what the closure
-// owns and each behaviour's with its thunk, and the tables that they name and the unit does not have yet. closure says that
+// symbol, and of the bodies in it, each closure's with the routine that drops what the closure
+// owns, and each behaviour's and each start body's with its thunk, and the tables that they name and the unit does not have yet. closure says that
 // f is the body of a closure. source is the function's source form as far as one of its bodies asked forms for it.
 function selectFunctionTree(mutates sel Selector, p ast.Project, mutates ms ast.ModuleState, fns ir.IrFunctionList, at Count, f ir.IrFunction, mutates path project.CountList, mutates source Source, mutates forms F, symbol String, instance bool, closure bool, mutates errs diag.ErrorList) uses F where F implements SourceForms
 	selectOrRefuse(sel, p: p, ms: ms, fns: fns, at: at, f: f, path: path, source: source, forms: forms, symbol: symbol, instance: instance, closure: closure, errs: errs)
@@ -2650,20 +2677,24 @@ function selectFunctionTree(mutates sel Selector, p ast.Project, mutates ms ast.
 	for thunk in thunks 'thunks'
 		let started = ast.funcLinkNameIn(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, fid: thunk.callee)
 		let thunkName = asyncThunkSymbol(started, owns: thunk.owns, wide: thunk.wide)
-		emitAsyncThunk(sel.u, p: p, ms: ms, symbol: thunkName, callee: thunk.callee, calleeSymbol: started, owns: thunk.owns, wide: thunk.wide)
+		let code = startedFunction(p, ms: ms, callee: thunk.callee, symbol: started, owns: thunk.owns, wide: thunk.wide)
+		emitAsyncThunk(sel.u, p: p, ms: ms, symbol: thunkName, started: code, instance: true)
 	end 'thunks'
 	let posted = postedBodies(f)
 	for i in 0 upto f.bodies.count() 'bodies'
-		let body = bodySymbol(symbol, index: i)
+		let body = bodySymbol(symbol, f: f, index: i)
 		path.push(i)
-		selectFunctionTree(sel, p: p, ms: ms, fns: fns, at: at, f: f.bodies.get(i), path: path, source: source, forms: forms, symbol: body, instance: instance, closure: not isBehaviourBody(f.bodies.get(i)), errs: errs)
+		selectFunctionTree(sel, p: p, ms: ms, fns: fns, at: at, f: f.bodies.get(i), path: path, source: source, forms: forms, symbol: body, instance: instance, closure: isClosureBody(f.bodies.get(i)), errs: errs)
 		try path.pop() otherwise panic("backend: the path of a body ran out")
 		if isBehaviourBody(f.bodies.get(i)) 'behaviour'
 			emitBehaviourThunk(sel.u, p: p, ms: ms, symbol: thunkSymbol(body), body: f.bodies.get(i), bodySymbol: body, instance: instance, posted: table.itemAt(posted, at: i))
-		end 'behaviour' else if ownsCaptures(f.bodies.get(i)) 'owns'
+		end 'behaviour' else if f.bodies.get(i).startBody.isStart 'start'
+			let started = startedBody(f.bodies.get(i), symbol: body.clone())
+			emitAsyncThunk(sel.u, p: p, ms: ms, symbol: bodyThunkSymbol(body), started: started, instance: instance)
+		end 'start' else if ownsCaptures(f.bodies.get(i)) 'owns'
 			emitCaptureDrop(sel.u, p: p, ms: ms, symbol: captureDropSymbol(body), body: f.bodies.get(i), instance: instance)
 		end 'owns'
-		if not isBehaviourBody(f.bodies.get(i)) and ir.startsThread(f.bodies.get(i)) 'chunk'
+		if isClosureBody(f.bodies.get(i)) and ir.startsThread(f.bodies.get(i)) 'chunk'
 			nameStart(sel.u, p: p, ms: ms, symbol: body, start: f.bodies.get(i).threadStart)
 		end 'chunk'
 	end 'bodies'

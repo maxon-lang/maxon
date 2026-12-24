@@ -378,7 +378,7 @@ export function whenLowering(fn ir.IrFunction, ins ir.Instr, symbol String) retu
 	values.push(serviceReg)
 	let start = behaviourWordsOffset()
 	var stores = BoxStores.create(0)
-	stores.push(BoxStore.make(behaviourRunOffset, field: BoxField.address(thunkSymbol(bodySymbol(symbol, index: index)))))
+	stores.push(BoxStore.make(behaviourRunOffset, field: BoxField.address(thunkSymbol(bodySymbol(symbol, f: fn, index: index)))))
 	stores.push(BoxStore.make(start, field: BoxField.value(0)))
 	var at = try start + wordBytes otherwise panic("backend: a behaviour past memory")
 	for i in 0 upto captures 'captures'
@@ -427,17 +427,27 @@ export type AsyncLowering
 	end 'make'
 end 'AsyncLowering'
 
-// asyncLowering is what native code makes of the `async` ins of fn, which starts the function with the link name callee: the
-// runtime makes the green thread with the address of the callee's thunk (rt.async.new), the words of the arguments are written
+// asyncLowering is coroutineLowering of the `async` ins of fn, which starts the function with the link name callee.
+export function asyncLowering(fn ir.IrFunction, ins ir.Instr, callee String) returns AsyncLowering
+	let thunk = asyncThunkSymbol(callee, owns: ir.callOwnership(fn, x: ins), wide: fn.wideArgs)
+	return coroutineLowering(fn, first: ir.asyncArgsStart(ins), count: ir.asyncArgsCount(ins), thunk: thunk)
+end 'asyncLowering'
+
+// startLowering is coroutineLowering of the `start` ins of fn, a function whose link name is symbol.
+export function startLowering(fn ir.IrFunction, ins ir.Instr, symbol String) returns AsyncLowering
+	let body = bodySymbol(symbol, f: fn, index: ir.startBody(fn, x: ins))
+	return coroutineLowering(fn, first: ir.startArgsStart(ins), count: ir.startArgsCount(ins), thunk: bodyThunkSymbol(body))
+end 'startLowering'
+
+// coroutineLowering is what native code makes of an instruction of fn that starts a coroutine with the count arguments from first
+// of the pool: the runtime makes the green thread with the address of its thunk (rt.async.new), the words of the arguments are written
 // where the coroutine holds them, and the runtime then queues it (rt.async.start), publishing it last as maxon's __gt_ready does.
 // The image is the runtime's scaffolding, as a behaviour's record is (whenLowering), and the thunk frees it through the same
 // door; its address is in the green thread before the start publishes it.
-export function asyncLowering(fn ir.IrFunction, ins ir.Instr, callee String) returns AsyncLowering
-	let first = ir.asyncArgsStart(ins)
-	let count = ir.asyncArgsCount(ins)
+function coroutineLowering(fn ir.IrFunction, first Count, count Count, consumes thunk String) returns AsyncLowering
 	let args = CoroutineArgs.of(valueWords(fn, first: first, count: count))
 	var create = CallArgs.create(0)
-	create.push(CallArg.address(asyncThunkSymbol(callee, owns: ir.callOwnership(fn, x: ins), wide: fn.wideArgs)))
+	create.push(CallArg.address(thunk))
 	var image = Option.none as Option with CoroutineImage
 	if args.imaged then image = Option.some(CoroutineImage.make(allocCall(ir.Rt.rtAllocUncounted, record: Option.none), bytes: args.imageBytes(), at: args.imageAt()))
 	var values = ir.RegList.create(0)
@@ -452,7 +462,7 @@ export function asyncLowering(fn ir.IrFunction, ins ir.Instr, callee String) ret
 	var start = CallArgs.create(0)
 	start.push(CallArg.subject)
 	return AsyncLowering.make(LoweredCall.make(CallCallee.symbol(ir.rtSymbol(ir.Rt.rtAsyncNew)), args: create), image: image, values: values, stores: stores, start: LoweredCall.make(CallCallee.symbol(ir.rtSymbol(ir.Rt.rtAsyncStart)), args: start))
-end 'asyncLowering'
+end 'coroutineLowering'
 
 // BoxField is what native code stores at a place of a box it has just allocated: a word known when the code is made, the
 // address the link gives a symbol, or the value of the IR register the box is made from (a String's two words).
@@ -503,7 +513,7 @@ end 'closureStores'
 // bodyClosureStores are the stores of the closure of the body at index of f, a function whose link name is symbol, which owns
 // the captures it drops.
 export function bodyClosureStores(f ir.IrFunction, symbol String, index Count, captures Count) returns BoxStores
-	let body = bodySymbol(symbol, index: index)
+	let body = bodySymbol(symbol, f: f, index: index)
 	if ownsCaptures(f.bodyAt(index)) then return closureStores(body, drop: captureDropSymbol(body), captures: captures)
 	return closureStores(body, drop: "", captures: captures)
 end 'bodyClosureStores'

@@ -1,0 +1,626 @@
+// Start bodies: what the coroutine of an async call runs where no function's code alone makes the call. That is a call with a
+// receiver, a call of a function value or through the table of an interface value, a built-in that is lowered in place, a function
+// that is copied into its calls, and a call that lends a byte. The body is one of the function around it, as a closure's is, and its
+// code is the call lowered as the call without async is. What the call is given is computed where the async call stands and crosses as
+// the body's parameters, a word or a String each, which the hooks of the call's lowering read in place of the nodes
+// (Lowerer.given): the receiver or the function value, the count a static of a fixed array takes, each argument and each default.
+//
+// What the coroutine owns is the body's own: it moves in as a consumes parameter's value does, and where the call only lends it, a
+// slot of the body holds it and drops it when the call has returned or failed. So it does with a temporary of the statement that what
+// the call is given lies in or borrows, which crosses after everything else (takeTemporaries). The body never runs for a coroutine that is cancelled
+// before it starts, whose thunk then drops each parameter that the body owns (IrFunction.startBody).
+
+// GivenCall is the call that a start body makes, as the body's parameters hold what it is given: node is the call, 0 in any other
+// function; subject its receiver or its function value and count the count its static takes, each noReg where it has none; and args
+// its arguments in the order of the parameters, noReg for one that the call's lowering makes itself.
+type GivenCall
+	var node as ast.NodeID
+	var subject as Reg
+	var count as Reg
+	var args as RegList
+	// bytes are the places of the arguments that args holds the address of a byte for.
+	var bytes as ast.ParamIndexList
+	// givesAddress is whether the body gives the address of the place that the call lends (awaitsAddress).
+	var givesAddress as bool
+	// kinds are the kinds of the body's parameters, but for the area of its result.
+	var kinds as IrKindList
+
+	static function none() returns GivenCall
+		return GivenCall{node: 0 as ast.NodeID, subject: noReg, count: noReg, args: RegList.create(0), bytes: ast.ParamIndexList.create(0), givesAddress: false, kinds: IrKindList.create(0)}
+	end 'none'
+
+	function isOf(call ast.NodeID) returns bool
+		return node != 0 and node == call
+	end 'isOf'
+end 'GivenCall'
+
+// givenArgument is the argument at index of the call that a start body makes, or noReg for one that the body does not hold and for
+// any other call. A byte is held in a word of the body's from here on, which the call stores back (writeBack).
+function givenArgument(mutates l Lowerer, call ast.NodeID, index Count) returns Reg
+	if not l.given.isOf(call) then return noReg
+	let held = table.itemAt(l.given.args, at: index)
+	return lentBytePlace(l, at: held) if l.given.bytes.contains(index) else held
+end 'givenArgument'
+
+// Crossing is how what an async call gives its call crosses into the start body, in the body's parameter at param.
+union Crossing
+	// made: it does not cross. The call's lowering makes it of the node alone, as a case that a built-in's default names.
+	made
+	// word: it is what the call takes, a value lent, a number, a place's address or a value the callee owns.
+	word(param Count)
+	// byteAt: it is the address of a byte that a method lends, whose word the body holds for the call and stores back.
+	byteAt(param Count)
+	// lent: it is a value lent that the call's parameter takes converted to its own type.
+	lent(param Count)
+	// kept: it is a value of the type ty that the call only borrows and the body owns.
+	kept(param Count, ty ast.TypeID)
+	// unboxes: it is a value of the type ty that a built-in takes the words of, in the box it crossed in.
+	unboxes(param Count, ty ast.TypeID)
+	// vector: it is the 64-bit lanes of a vector of the kind kind, in the parameters from param.
+	vector(param Count, kind IrKind)
+
+	function isKept() returns bool
+		return match self 'crossing'
+			kept(_, _) gives true
+			made gives false
+			word(_) gives false
+			lent(_) gives false
+			byteAt(_) gives false
+			unboxes(_, _) gives false
+			vector(_, _) gives false
+		end 'crossing'
+	end 'isKept'
+
+	function isByte() returns bool
+		return match self 'crossing'
+			byteAt(_) gives true
+			made gives false
+			word(_) gives false
+			lent(_) gives false
+			kept(_, _) gives false
+			unboxes(_, _) gives false
+			vector(_, _) gives false
+		end 'crossing'
+	end 'isByte'
+
+	// converts is whether it is the argument as the expression gives it, which the body converts to what the parameter takes.
+	function converts() returns bool
+		return match self 'crossing'
+			lent(_) gives true
+			kept(_, _) gives true
+			made gives false
+			word(_) gives false
+			byteAt(_) gives false
+			unboxes(_, _) gives false
+			vector(_, _) gives false
+		end 'crossing'
+	end 'converts'
+end 'Crossing'
+
+typealias CrossingList = Array with Crossing
+
+// StartWords are the words that an async call gives a start body, in the order of the body's parameters: each one's register in the
+// function around it and what the body says of it.
+type StartWords
+	var regs as RegList
+	var params as StartParamList
+
+	static function new() returns StartWords
+		return StartWords{regs: RegList.create(0), params: StartParamList.create(0)}
+	end 'new'
+
+	// add gives the body v, a value of the type ty, and is the parameter that holds it.
+	function add(mutates self, v Reg, ty ast.TypeID, access ParamAccess) returns Count
+		let param = regs.count()
+		regs.push(v)
+		params.push(StartParam.make(ty, access: access))
+		return param
+	end 'add'
+end 'StartWords'
+
+// needsStartBody is whether the coroutine of the async call that starts c runs a start body: whether c does anything but call a
+// function that has code of its own with the words of its arguments, which a function's thunk does (backend.startedFunction). owned
+// and held are startWithBody's.
+function needsStartBody(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, owned table.ArgSet, held table.ArgSet) returns bool
+	if held != table.noArgs then return true
+	if c.info.kind != ast.CallKind.callFunction and c.info.kind != ast.CallKind.callStatic then return true
+	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.info.fn)
+	if entry.intrinsic != ast.Intrinsic.intrNone or ast.expandedBy(entry, tt: ms.types, reads: p.types) != ast.Expansion.notExpanded then return true
+	for i in 0 upto c.ordered.count() 'args'
+		if lendsByte(l, p: p, ms: ms, c: c, index: i) or (startOwns(l, p: p, owned: owned, place: i) and lendsHeld(l, p: p, ms: ms, c: c, index: i)) then return true
+	end 'args'
+	return false
+end 'needsStartBody'
+
+// lendsHeld is whether the call c is given, at index, a frozen value where it reads what the value holds: a coroutine that owns the
+// value drops the value, and not what it lent of it.
+function lendsHeld(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, index Count) returns bool
+	if c.orderedAt(index) == 0 then return false
+	let have = appliedTypeOf(l, p: p, ms: ms, node: c.orderedAt(index))
+	return ast.typeKind(ms.types, reads: p.types, t: have) == ast.TypeKind.builtinFrozen and applyType(l, p: p, ms: ms, t: c.info.paramSpecAt(index).ty) != have
+end 'lendsHeld'
+
+// lendsByte is whether the call c is given, at index, a place one byte wide that a method lends (lentInByte). A call stores back
+// what its callee left in the word it was given for such a place, which only the code that runs the callee can do.
+function lendsByte(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, index Count) returns bool
+	let arg = c.orderedAt(index)
+	if arg == 0 or not ast.isByAddress(c.info.paramSpecAt(index).conv) then return false
+	return lentByAddress(l, p: p, ms: ms, e: arg) and lentInByte(l, p: p, ms: ms, t: exprType(p, module: l.module, node: arg))
+end 'lendsByte'
+
+// lentByAddress is whether e is the place that a call lends by address (lendsByAddressAt).
+function lentByAddress(l Lowerer, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns bool
+	let place = ast.throughPlace(p.moduleAt(l.mi).tree, typing: p.typingAt(l.mi), e: e)
+	let lending = ast.lendingCall(p.moduleAt(l.mi).tree, typing: p.typingAt(l.mi), e: place)
+	return lending != 0 and lendsByAddressAt(l, p: p, ms: ms, node: lending)
+end 'lentByAddress'
+
+// startWithBody starts the call c of the async call e in a start body, and gives the promise. owned are the parameters of c whose
+// values the coroutine owns (ast.Typing.asyncOwned), and held those whose values lie in temporaries that it owns with them, or
+// borrow one (ast.Typing.asyncHeld).
+function startWithBody(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, c CallSite, owned table.ArgSet, held table.ArgSet) returns Reg
+	let mark = l.pending.count()
+	let places = l.writeBacks.count()
+	var words = StartWords.new()
+	var temporaries = PendingList.create(0)
+	let subjectAt = ast.subjectPlace(c.info)
+	let subjectHeld = startOwns(l, p: p, owned: held, place: subjectAt)
+	if subjectHeld then pushScope(l, block: false)
+	let subject = crossSubject(l, p: p, ms: ms, c: c, words: words, moves: startOwns(l, p: p, owned: owned, place: subjectAt), held: subjectHeld)
+	if subjectHeld then takeTemporaries(l, p: p, ms: ms, at: c.node, into: temporaries)
+	var crossings = CrossingList.filled(c.ordered.count(), value: Crossing.made)
+	for i in ast.evaluationOrder(p.moduleAt(l.mi).tree, parts: c.ordered) 'args'
+		let argumentHeld = startOwns(l, p: p, owned: held, place: i)
+		if argumentHeld then pushScope(l, block: false)
+		table.setItemAt(crossings, at: i, value: crossArgument(l, p: p, ms: ms, c: c, index: i, words: words, moves: startOwns(l, p: p, owned: owned, place: i), held: argumentHeld))
+		if argumentHeld then takeTemporaries(l, p: p, ms: ms, at: c.node, into: temporaries)
+	end 'args'
+	let count = crossCount(l, p: p, ms: ms, c: c, words: words)
+	let firstTemporary = words.regs.count()
+	for d in temporaries 'temporaries'
+		let v = takenBranch(l, slot: d.slot) if d.inSlot else d.reg
+		_ = words.add(v, ty: d.ty, access: ParamAccess.holds)
+	end 'temporaries'
+	let result = ast.ResultConv.resultBorrowed if ast.lendingCall(p.moduleAt(l.mi).tree, typing: p.typingAt(l.mi), e: c.node) != 0 else ast.ResultConv.resultOwned
+	let given = appliedTypeOf(l, p: p, ms: ms, node: c.node)
+	var body = startBodyLowerer(l, p: p, ms: ms, c: c, words: words, result: result, given: given, addressed: awaitsAddress(l, p: p, ms: ms, at: e))
+	let promised = appliedTypeOf(l, p: p, ms: ms, node: e)
+	body.b.f.startBody = StartBody.make(words.params.clone(), errTy: ast.promiseError(ms.types, reads: p.types, t: promised))
+	let lazily = ast.takesLazily(c.info)
+	let outerSlots = l.b.f.slots.count()
+	if lazily then mirrorFrame(l, inner: body, outerSlots: outerSlots)
+	// They are dropped last, so what borrows from one ends before it.
+	for (i, d) in temporaries.enumerated() 'held'
+		keepTemporary(body, param: try firstTemporary + i otherwise panic("ir: too many parameters"), temporary: d)
+	end 'held'
+	receiveCrossings(body, p: p, ms: ms, c: c, subject: subject, crossings: crossings, count: count)
+	if lazily 'reads'
+		makeReading(l, p: p, ms: ms, body: body, words: words, node: c.node, given: given, outerSlots: outerSlots)
+	end 'reads' else 'given'
+		makeStarted(body, p: p, ms: ms, node: c.node, given: given)
+	end 'given'
+	let index = finishStart(l, body: body)
+	var args = words.regs.clone()
+	if not body.given.givesAddress then pushStartArea(l, p: p, ms: ms, args: args, result: result, given: given)
+	keepOwed(l, e: e, mark: places)
+	let promise = newReg(l, kind: IrKind.kindManaged)
+	let instr = l.b.startInstr(promise, body: index, args: args)
+	emit(l, i: instr)
+	popPending(l, n: mark)
+	return promise
+end 'startWithBody'
+
+// takeTemporaries closes the scope that what a call is given at one place was lowered in, whose temporaries go to the coroutine with
+// it: into has them, and they are in flight until it takes them. What the read of a lazy parameter gave is the caller's argument's,
+// released where the block ends instead, which the promise, lent the parameter, does not outlive.
+function takeTemporaries(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, at ast.NodeID, mutates into PendingList)
+	let top = table.predecessor(l.scopes.count())
+	endBindings(l, depth: top)
+	let scope = try l.scopes.pop() otherwise panic("lower: an argument of an async call left no scope")
+	for d in scope.drops 'temporaries'
+		if d.lazy 'lazy'
+			l.scopeAt(enclosingBlockScope(l, below: top)).drops.push(d.clone())
+			continue 'temporaries'
+		end 'lazy'
+		requireLeaves(l, p: p, ms: ms, at: at, t: d.ty)
+		l.pending.push(d.clone())
+		into.push(d.clone())
+	end 'temporaries'
+end 'takeTemporaries'
+
+// requireLeaves refuses, at the call at, a temporary of the type t that would move into its coroutine and may not leave
+// (ast.startRefusal), which the check left to the instance of generic code (check.requireHeldLeave).
+function requireLeaves(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, at ast.NodeID, t ast.TypeID)
+	match consumes ast.startRefusal(ms.types, reads: p.types, callee: "", part: ast.StartPart.temporary, t: t) 'refusal'
+		some(refusal) then refuse(l, site: diag.Site.make(l.module, offset: p.moduleAt(l.mi).tree.reportStartOf(at)), code: refusal.code.clone(), message: "{refusal.message}. It is given there in the instance '{irSymbol(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, f: l.b.f)}'")
+		none then return
+	end 'refusal'
+end 'requireLeaves'
+
+// takenBranch is what slot, which holds the temporary of a branch (promoteTempsToParent), is emptied of: nothing where the branch did
+// not run.
+function takenBranch(mutates l Lowerer, slot Count) returns Reg
+	let d = newReg(l, kind: slotKind(l, slot: slot))
+	emit(l, i: newMoveSlot(d, slot: slot, vacant: true))
+	return d
+end 'takenBranch'
+
+// keepTemporary makes the body l own temporary, one of the function around it that crossed at param, until the body is left. That of a
+// branch that did not run is nothing (takenBranch), and leaves the slot empty.
+function keepTemporary(mutates l Lowerer, param Count, temporary PendingDrop)
+	let kind = table.itemAt(l.given.kinds, at: param)
+	let slot = l.b.f.newSlot(kind)
+	let v = crossed(l, param: param)
+	l.scopeAt(table.predecessor(l.scopes.count())).drops.push(PendingDrop.ofSlot(slot, ty: temporary.ty))
+	if not temporary.inSlot 'made'
+		emit(l, i: newStoreSlot(slot, src: v, borrow: false))
+		return
+	end 'made'
+	let there = notZero(l, element: v)
+	let done = whenBegin(l, cond: there)
+	emit(l, i: newStoreSlot(slot, src: v, borrow: false))
+	goTo(l, target: done)
+end 'keepTemporary'
+
+// keepOwed keeps, by the async call e, what the places that the call is given since mark are owed once it has run, but for the byte
+// that a start body stores back itself: a variable that is lent a place holds what lies there, and reads it again at the await
+// (settleStart). Until then the coroutine has the slot that stands for the place.
+function keepOwed(mutates l Lowerer, e ast.NodeID, mark Count)
+	if l.writeBacks.count() == mark then return
+	fillPlaces(l, mark: mark)
+	var owed = WriteBackList.create(0)
+	for i in mark upto l.writeBacks.count() 'owed'
+		owed.push(l.writeBackAt(i).clone())
+	end 'owed'
+	l.writeBacks.truncate(mark)
+	l.startsOwed.insert(e as Count, value: owed)
+end 'keepOwed'
+
+// settleStart settles, once the await or the cancel at at has ended the coroutine of promise, what keepOwed kept for its async call.
+function settleStart(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, at ast.NodeID, promise ast.NodeID)
+	let made = ast.throughPlace(p.moduleAt(l.mi).tree, typing: p.typingAt(l.mi), e: promise)
+	let started = made if p.moduleAt(l.mi).tree.kindOf(made) == ast.NodeKind.asyncExpr else p.typingAt(l.mi).startsEnded.getOr(at as Count, fallback: 0 as ast.NodeID)
+	var slot as Count
+	if not l.startsOwed.find(started as Count, slot: slot) then return
+	for w in l.startsOwed.valueAt(slot).clone() 'owed'
+		settleWriteBack(l, p: p, ms: ms, w: w.clone())
+	end 'owed'
+end 'settleStart'
+
+function startOwns(l Lowerer, p ast.Project, owned table.ArgSet, place Count) returns bool
+	return table.hasArg(owned, place: place, wide: p.typingAt(l.mi).asyncWide)
+end 'startOwns'
+
+// pushStartArea gives args, the arguments of a coroutine whose call gives given by the convention result, the area of that result,
+// where there is one (ast.takesResultArea).
+function pushStartArea(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, mutates args RegList, result ast.ResultConv, given ast.TypeID)
+	if not ast.takesResultArea(ms.types, reads: p.types, result: result, t: given) then return
+	if result == ast.ResultConv.resultBorrowed 'lent'
+		// The promise of a lent result is tied, so the frame that holds the area outlives the coroutine, and it is awaited or
+		// cancelled before this site starts another; a local that is bound to what the await gives copies it. The coroutine
+		// takes the address, which nobody owns.
+		args.push(callArea(l, p: p, ms: ms, result: result, t: given, kind: IrKind.kindScalar))
+		return
+	end 'lent'
+	// The area is a box of the call's, which the function writes and returns and the promise then owns: the coroutine
+	// frees it where the function throws or never starts (backend.emitAsyncThunk).
+	args.push(unfilledBox(l, words: resultWords(ms.types, reads: p.types, b: p.builtins, result: result, t: given), ty: given))
+end 'pushStartArea'
+
+// crossSubject gives the body the receiver of the call c, or the function value it calls; moves is whether the coroutine owns one
+// that the call only borrows, and held whether it lies in what the coroutine owns, or borrows that.
+function crossSubject(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, mutates words StartWords, moves bool, held bool) returns Crossing
+	let subject = ast.callSubject(p.moduleAt(l.mi).tree, e: c.node, kind: c.info.kind)
+	if subject == 0 then return Crossing.made
+	if moves then return crossKept(l, p: p, ms: ms, e: subject, words: words)
+	let ty = exprRefType(l, p: p, ms: ms, e: ExprRef.make(l.module, node: subject))
+	let applied = applyType(l, p: p, ms: ms, t: ty)
+	if ast.ownsValue(c.info.selfConv) 'consumed'
+		let iface = witnessInterface(p, ms: ms, module: l.module, receiver: c.receiver, info: c.info, bindParams: l.bindParams, bindArgs: l.bindArgs)
+		let v = lowerRead(l, p: p, ms: ms, e: subject)
+		let given = v if iface != ast.noType else boxedInFlight(l, p: p, ms: ms, v: v, t: ty)
+		return Crossing.word(words.add(given, ty: applied, access: accessOfOwner(l, v: given)))
+	end 'consumed'
+	if held and heldInPlace(l, p: p, ms: ms, t: applied) then return crossKept(l, p: p, ms: ms, e: subject, words: words)
+	// A copy of a frozen value is of the value, as the call's lowering takes it, where any other call reads what it holds.
+	if c.info.kind == ast.CallKind.callCopy 'copied'
+		let whole = lowerExpr(l, p: p, ms: ms, e: subject)
+		let copied = ownWords(l, p: p, ms: ms, e: subject, v: whole)
+		return Crossing.word(words.add(copied, ty: applied, access: ParamAccess.reads))
+	end 'copied'
+	let read = receiverOf(l, p: p, ms: ms, c: c) if c.receiver != 0 else lowerRead(l, p: p, ms: ms, e: subject)
+	let content = ast.contentType(ms.types, reads: p.types, t: applied)
+	// The coroutine reads a view after the statement has ended what it was read from, as an argument's (crossArgument).
+	let v = ownWords(l, p: p, ms: ms, e: subject, v: read)
+	return Crossing.word(words.add(v, ty: content, access: conventionAccess(ast.subjectConv(ms.types, reads: p.types, info: c.info, t: applied))))
+end 'crossSubject'
+
+// crossKept gives the body the value of e, which the call only borrows, to own: one that the statement makes, or a copy of the words
+// of one held in place, which lies in the frame or in what the statement makes.
+function crossKept(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, mutates words StartWords) returns Crossing
+	let v = lowerExpr(l, p: p, ms: ms, e: e)
+	let ty = exprRefType(l, p: p, ms: ms, e: ExprRef.make(l.module, node: e))
+	let applied = applyType(l, p: p, ms: ms, t: ty)
+	let held = boxedInFlight(l, p: p, ms: ms, v: v, t: applied)
+	return keptAs(l, words: words, v: held, ty: applied)
+end 'crossKept'
+
+function keptAs(mutates l Lowerer, mutates words StartWords, v Reg, ty ast.TypeID) returns Crossing
+	return Crossing.kept(words.add(v, ty: ty, access: accessOfOwner(l, v: v)), ty: ty)
+end 'keptAs'
+
+// accessOfOwner is what the body does with v, which moves into it: a word that owns nothing is only read.
+function accessOfOwner(l Lowerer, v Reg) returns ParamAccess
+	return ParamAccess.owns if owning(regKind(l, v: v)) else ParamAccess.reads
+end 'accessOfOwner'
+
+// crossArgument gives the body the argument at index of the call c, computed as the call's lowering computes it; moves and held are
+// crossSubject's.
+function crossArgument(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, index Count, mutates words StartWords, moves bool, held bool) returns Crossing
+	let spec = c.info.paramSpecAt(index).clone()
+	let arg = c.orderedAt(index)
+	let taker = takerOf(l, p: p, ms: ms, c: c)
+	let ty = applyType(l, p: p, ms: ms, t: spec.ty)
+	let form = taker.formAt(index)
+	// The body makes the argument itself, where its copy of the function reads the parameter (startreads.maxon).
+	if spec.has(ast.ParamFlag.lazy) then return Crossing.made
+	// A default of a built-in is a case, and a text is read off the node.
+	if form == OperandForm.text or (arg == 0 and taker.isBuiltIn()) then return Crossing.made
+	if form == OperandForm.place or ast.isByAddress(spec.conv) 'place'
+		let places = l.writeBacks.count()
+		let at = address(l, p: p, ms: ms, e: arg)
+		let byte = lentByteAddress(l, at: places) if l.writeBacks.count() > places else noReg
+		if byte == noReg then return Crossing.word(words.add(at, ty: ty, access: ParamAccess.changes))
+		l.writeBacks.truncate(places)
+		return Crossing.byteAt(words.add(byte, ty: ast.noType, access: ParamAccess.changes))
+	end 'place'
+	if moves and arg != 0 then return crossKept(l, p: p, ms: ms, e: arg, words: words)
+	if moves 'default'
+		var info = c.info.clone()
+		(try info.paramSpecs.get(index) otherwise panic("lower: a default past the parameters")).conv = ast.Convention.convConsumes
+		let v = lowerDefault(l, p: p, ms: ms, node: c.node, info: info, place: index)
+		return keptAs(l, words: words, v: v, ty: ty)
+	end 'default'
+	if held and not ast.ownsValue(spec.conv) then return crossHeld(l, p: p, ms: ms, c: c, index: index, words: words, ty: ty)
+	let v = functionArgument(l, p: p, ms: ms, c: c, index: index)
+	if isVectorKind(regKind(l, v: v)) then return crossVector(l, words: words, v: v)
+	if ast.ownsValue(spec.conv) 'consumed'
+		let param = words.add(v, ty: ty, access: accessOfOwner(l, v: v))
+		return Crossing.unboxes(param, ty: ty) if taker.keepsWords() else Crossing.word(param)
+	end 'consumed'
+	// The coroutine reads a view after the statement has ended what it was read from. The frame that holds the copy outlives
+	// the coroutine, whose promise is tied (check.givesFrameWords).
+	let kept = keptWords(l, p: p, ms: ms, c: c, index: index, v: v)
+	return Crossing.word(words.add(kept, ty: ty, access: ParamAccess.reads))
+end 'crossArgument'
+
+// crossHeld gives the body the let argument at index of the call c, whose parameter is of the type ty, or its default, which lies in
+// what the coroutine owns, or borrows that: its words where it is held in place, and else the value lent. What the parameter takes
+// is made of it in the body, since a view that a conversion makes lies in the frame of the code that makes it.
+function crossHeld(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, index Count, mutates words StartWords, ty ast.TypeID) returns Crossing
+	let arg = c.orderedAt(index)
+	if arg != 0 'written'
+		let have = appliedTypeOf(l, p: p, ms: ms, node: arg)
+		if heldInPlace(l, p: p, ms: ms, t: have) then return crossKept(l, p: p, ms: ms, e: arg, words: words)
+		let v = lowerExpr(l, p: p, ms: ms, e: arg)
+		return Crossing.lent(words.add(v, ty: have, access: ParamAccess.reads))
+	end 'written'
+	let v = functionArgument(l, p: p, ms: ms, c: c, index: index)
+	if not heldInPlace(l, p: p, ms: ms, t: ty) then return Crossing.word(words.add(v, ty: ty, access: ParamAccess.reads))
+	let box = boxedInFlight(l, p: p, ms: ms, v: v, t: ty)
+	return keptAs(l, words: words, v: box, ty: ty)
+end 'crossHeld'
+
+// crossCount gives the body the count that the static c calls takes, and is noReg's crossing for any other call.
+function crossCount(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, mutates words StartWords) returns Crossing
+	if not c.info.kind.runsItsFunction() or not ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.info.fn).facts.takesCount then return Crossing.made
+	let count = countAt(l, p: p, ms: ms, node: c.node)
+	return Crossing.word(words.add(count, ty: ast.noType, access: ParamAccess.reads))
+end 'crossCount'
+
+// vectorWords is how many 64-bit lanes a vector of the kind kind has.
+function vectorWords(kind IrKind) returns Count
+	return 4 as Count if kind == IrKind.kindVector256 else 2 as Count
+end 'vectorWords'
+
+// crossVector gives the body the lanes of the vector v, since no call and no coroutine passes a vector.
+function crossVector(mutates l Lowerer, mutates words StartWords, v Reg) returns Crossing
+	let kind = regKind(l, v: v)
+	let first = words.regs.count()
+	for word in laneWords(l, v: v, kind: kind) 'lanes'
+		_ = words.add(word, ty: ast.noType, access: ParamAccess.reads)
+	end 'lanes'
+	return Crossing.vector(first, kind: kind)
+end 'crossVector'
+
+// laneWords are the lanes of the vector v of the kind kind. No operation gives those of a 256-bit one but a store.
+function laneWords(mutates l Lowerer, v Reg, kind IrKind) returns RegList
+	var lanes = RegList.create(0)
+	var area = noReg
+	if kind == IrKind.kindVector256 'stored'
+		area = newArea(l, words: vectorWords(kind))
+		emit(l, i: newVecStore(area, src: v))
+	end 'stored'
+	for lane in 0 upto vectorWords(kind) 'lanes'
+		if area != noReg 'loaded'
+			lanes.push(readField(l, obj: area, offset: wordOffset(lane), kind: IrKind.kindScalar))
+			continue 'lanes'
+		end 'loaded'
+		let word = newReg(l, kind: IrKind.kindScalar)
+		emit(l, i: newVecWord(word, src: v, lane: lane))
+		lanes.push(word)
+	end 'lanes'
+	return lanes
+end 'laneWords'
+
+// startBodyLowerer is the lowerer of the start body of the call c, whose parameters are words and which gives given by the
+// convention result, or the address of the place that c lends where addressed, standing where the async call does.
+function startBodyLowerer(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, words StartWords, result ast.ResultConv, given ast.TypeID, addressed bool) returns Lowerer
+	let named = startNamed(l, p: p, ms: ms, c: c)
+	var body = bodyLowerer(l, name: ast.startName(irSymbol(p, tt: ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, f: l.b.f), index: l.b.f.bodies.count()), paramCount: words.regs.count())
+	body.given.givesAddress = addressed
+	if not body.given.givesAddress 'value'
+		givesResult(body, p: p, ms: ms, result: result, given: given)
+		body.b.f.lendsResult = result == ast.ResultConv.resultBorrowed
+		body.b.f.stringResult = given != p.builtins.voidTy and ast.heldAsString(ms.types, reads: p.types, t: given)
+	end 'value'
+	body.b.f.threadStart = GreenStart.running(named)
+	takeGiven(l, body: body, words: words)
+	body.writtenElsewhere = l.writtenElsewhere
+	if l.b.keepsSpans and l.b.pos != noSpan then body.b.pos = ownSpanAt(body.b.f.origins, p: p, module: spanModule(l.b.f.origins, s: l.b.pos), offset: spanPlace(p, origins: l.b.f.origins, s: l.b.pos))
+	pushScope(body, block: true)
+	body.cur = body.b.newBlock()
+	return body
+end 'startBodyLowerer'
+
+// takeGiven makes words, and the area of the result after them, the parameters of the body.
+function takeGiven(l Lowerer, mutates body Lowerer, words StartWords)
+	body.b.f.paramCount = words.regs.count() + (1 if body.b.f.takesArea else 0)
+	let places = body.b.f.paramCount
+	body.b.f.stringParams = table.noArgs
+	body.b.f.ownedParams = table.noArgs
+	body.given.kinds.clear()
+	for (i, v) in words.regs.enumerated() 'params'
+		let place = i as Count
+		if regKind(l, v: v) == IrKind.kindString then body.b.f.stringParams = table.withArg(body.b.f.stringParams, place: place, places: places, wide: body.b.f.wideArgs)
+		if takesArgument(table.itemAt(words.params, at: place).access) then body.b.f.ownedParams = table.withArg(body.b.f.ownedParams, place: place, places: places, wide: body.b.f.wideArgs)
+		body.given.kinds.push(regKind(l, v: v))
+	end 'params'
+end 'takeGiven'
+
+// startNamed is the function that names the green thread of a coroutine that makes the call c (waitName): the one c calls, or, for a
+// call of a function value, which names none, the function around it.
+function startNamed(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite) returns ast.FuncID
+	if c.info.kind == ast.CallKind.callBound then return c.info.method
+	if c.info.fn == ast.noFunc then return l.fn
+	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.info.fn).intrinsic != ast.Intrinsic.intrNone then return c.info.fn
+	return callee(l, p: p, ms: ms, node: c.node, info: c.info, receiver: c.receiver)
+end 'startNamed'
+
+// receiveCrossings makes, at the start of the body l, what the call c is given of the parameters that hold it (GivenCall).
+function receiveCrossings(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, subject Crossing, crossings CrossingList, count Crossing)
+	let received = receiveSubject(l, p: p, ms: ms, c: c, subject: subject)
+	l.given.subject = received
+	for (i, crossing) in crossings.enumerated() 'args'
+		let v = receive(l, p: p, ms: ms, crossing: crossing)
+		// A default crosses as what its parameter takes.
+		let given = convertedArgument(l, p: p, ms: ms, c: c, index: i as Count, v: v) if crossing.converts() and c.orderedAt(i as Count) != 0 else v
+		l.given.args.push(given)
+		if crossing.isByte() then l.given.bytes.push(i as Count)
+	end 'args'
+	let counted = receive(l, p: p, ms: ms, crossing: count)
+	l.given.count = counted
+	l.given.node = c.node
+end 'receiveCrossings'
+
+// receiveSubject is the receiver or the function value of the call c, as its lowering takes it: for a method that takes its
+// receiver by address (takesSelfByAddress), the address of the slot that keeps it.
+function receiveSubject(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, subject Crossing) returns Reg
+	if not subject.isKept() then return receive(l, p: p, ms: ms, crossing: subject)
+	if receiverByAddress(l, p: p, ms: ms, c: c) then return keptPlace(l, p: p, ms: ms, crossing: subject)
+	let v = receive(l, p: p, ms: ms, crossing: subject)
+	if c.info.kind == ast.CallKind.callCopy then return v
+	return readContents(l, p: p, ms: ms, e: ast.callSubject(p.moduleAt(l.mi).tree, e: c.node, kind: c.info.kind), v: v)
+end 'receiveSubject'
+
+// receive is what crossed into the body l as crossing says, as the lowering of its call takes it.
+function receive(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, crossing Crossing) returns Reg
+	return match crossing 'crossing'
+		made gives noReg
+		word(param) gives crossed(l, param: param)
+		byteAt(param) gives crossed(l, param: param)
+		lent(param) gives crossed(l, param: param)
+		kept(_, _) gives keptValue(l, p: p, ms: ms, crossing: crossing)
+		unboxes(param, ty) gives crossedWords(l, p: p, ms: ms, param: param, ty: ty)
+		vector(param, kind) gives crossedVector(l, first: param, kind: kind)
+	end 'crossing'
+end 'receive'
+
+function keptValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, crossing Crossing) returns Reg
+	let slot = keptSlot(l, p: p, ms: ms, crossing: crossing)
+	return load(l, slot: slot)
+end 'keptValue'
+
+// keptPlace is the address of the slot that keeps what crossed as crossing says.
+function keptPlace(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, crossing Crossing) returns Reg
+	let slot = keptSlot(l, p: p, ms: ms, crossing: crossing)
+	let place = newReg(l, kind: IrKind.kindScalar)
+	emit(l, i: newSlotAddr(place, slot: slot))
+	return place
+end 'keptPlace'
+
+function keptSlot(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, crossing Crossing) returns Count
+	return match crossing 'crossing'
+		kept(param, ty) gives keepCrossed(l, p: p, ms: ms, param: param, ty: ty)
+		made gives panic("lower: a start body keeps no such argument")
+		word(_) gives panic("lower: a start body keeps no such argument")
+		lent(_) gives panic("lower: a start body keeps no such argument")
+		byteAt(_) gives panic("lower: a start body keeps no such argument")
+		unboxes(_, _) gives panic("lower: a start body keeps no such argument")
+		vector(_, _) gives panic("lower: a start body keeps no such argument")
+	end 'crossing'
+end 'keptSlot'
+
+function crossedWords(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, param Count, ty ast.TypeID) returns Reg
+	let box = crossed(l, param: param)
+	return unboxed(l, p: p, ms: ms, v: box, t: ty)
+end 'crossedWords'
+
+function crossed(mutates l Lowerer, param Count) returns Reg
+	let kind = table.itemAt(l.given.kinds, at: param)
+	return paramReg(l, index: param, kind: kind)
+end 'crossed'
+
+// keepCrossed is a slot of the body that owns the parameter param, a value of the type ty, and drops it when the body is left. A
+// value that owns nothing at the types of the instance is only held there.
+function keepCrossed(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, param Count, ty ast.TypeID) returns Count
+	let kind = table.itemAt(l.given.kinds, at: param)
+	if owning(kind) then return slotIndex(adoptOwned(l, p: p, ms: ms, index: param, t: ty))
+	let slot = l.b.f.newSlot(kind)
+	let v = crossed(l, param: param)
+	emit(l, i: newStoreSlot(slot, src: v, borrow: false))
+	return slot
+end 'keepCrossed'
+
+// crossedVector is the vector of the kind kind whose lanes the parameters from first hold (crossVector).
+function crossedVector(mutates l Lowerer, first Count, kind IrKind) returns Reg
+	let v = newReg(l, kind: kind)
+	if kind == IrKind.kindVector 'words'
+		let low = crossed(l, param: first)
+		let high = crossed(l, param: table.successor(first))
+		emit(l, i: newVecFromWords(v, low: low, high: high))
+		return v
+	end 'words'
+	let area = newArea(l, words: vectorWords(kind))
+	for lane in 0 upto vectorWords(kind) 'lanes'
+		let word = crossed(l, param: try first + lane otherwise panic("ir: too many parameters"))
+		emit(l, i: newStoreField(area, offset: wordOffset(lane), src: word, borrow: false))
+	end 'lanes'
+	emit(l, i: newVecLoad(v, addr: area))
+	return v
+end 'crossedVector'
+
+// makeStarted makes the call at node, which gives a value of the type given, in the body, and ends the body with what it gives or
+// fails with.
+function makeStarted(mutates body Lowerer, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, given ast.TypeID)
+	_ = placeWritten(body, p: p, node: node)
+	_ = enterPropagating(body)
+	if body.given.givesAddress 'address'
+		let place = lowerCall(body, p: p, ms: ms, c: callSite(body, p: p, node: node))
+		leaveReturn(body, p: p, ms: ms, value: Option.some(place), storeSlot: true)
+		return
+	end 'address'
+	let v = visitCallExpr(body, p: p, ms: ms, node: node)
+	if given == p.builtins.voidTy 'nothing'
+		leaveReturn(body, p: p, ms: ms, value: Option.none as Option with Reg, storeSlot: false)
+	end 'nothing' else 'value'
+		leaveGiving(body, p: p, ms: ms, v: v, t: given)
+	end 'value'
+end 'makeStarted'
+
+// finishStart adds the body to the function being lowered, whose index of it this is.
+function finishStart(mutates l Lowerer, mutates body Lowerer) returns Count
+	let f = body.b.finish()
+	adoptBody(l, inner: body, body: f)
+	return l.b.body(f)
+end 'finishStart'

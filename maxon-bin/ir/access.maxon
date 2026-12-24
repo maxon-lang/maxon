@@ -6,12 +6,22 @@
 
 // ParamAccess is what a function does with what one of its parameter words reaches. A word that changes or owns what it
 // reaches is the one way the call reaches it; words that read may reach one place together. Whether the word is an address,
-// a box or a scalar decides only what it reaches, never which of these it is.
+// a box or a scalar decides only what it reaches, never which of these it is. One that holds what it reaches owns it too, only to
+// drop it once the call has run, while other words read what lies in it (a start body's temporaries). One that looks around is a local
+// of the function around a start body, whole, of which the code of a lazy argument reads a part: another word may change a part beside
+// it, as the checker held the two apart (check.lendLazyReads).
 export enum ParamAccess
 	reads
+	looksAround
 	changes
 	owns
+	holds
 end 'ParamAccess'
+
+// takesArgument is whether the callee owns what a word of the access access is given: the caller's value moves in.
+export function takesArgument(access ParamAccess) returns bool
+	return access == ParamAccess.owns or access == ParamAccess.holds
+end 'takesArgument'
 
 export typealias ParamAccessList = Array with ParamAccess
 
@@ -83,6 +93,16 @@ export function closureAccesses(tt ast.TypeSlot, reads ast.TypeTable, ft ast.Fun
 	if f.takesArea then accesses.push(ParamAccess.changes)
 	return accesses
 end 'closureAccesses'
+
+// startAccesses are the accesses of every parameter word of the start body f, in order.
+export function startAccesses(f IrFunction) returns ParamAccessList
+	var accesses = ParamAccessList.create(0)
+	for param in f.startBody.params 'words'
+		accesses.push(param.access)
+	end 'words'
+	if f.takesArea then accesses.push(ParamAccess.changes)
+	return accesses
+end 'startAccesses'
 
 // paramAccesses are the accesses of every parameter word of the function f, in order.
 export function paramAccesses(tt ast.TypeSlot, reads ast.TypeTable, ft ast.FuncSlot, funcReads ast.FuncTable, f ast.FuncID) returns ParamAccessList

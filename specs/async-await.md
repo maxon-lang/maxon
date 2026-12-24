@@ -38,8 +38,7 @@ let r2 = await p2
   its result.
 
 **Restrictions:**
-- `async` starts only a call of a function or a static function: a method of a value, a union case and a
-  runtime intrinsic the compiler lowers in place are refused (`E2015`).
+- `async` starts a call: a case of a union makes a value and calls nothing, and is refused (`E2015`).
 - A function that throws gives a `Promise with (T, E)`, awaited with `try await p otherwise ...`; a plain `await`
   of it is refused.
 - `promise.cancel()` consumes the promise as an await does. A coroutine that has not started is not started; one
@@ -3210,9 +3209,9 @@ end 'main'
 error E3004: <fragment>:3:30: call to undefined function '__ManagedFile.readAll': the '__' prefix names a compiler intrinsic, and no intrinsic of that name exists
 ```
 
-<!-- test: async-await.error.qualified-spawn-container-alias-static -->
-A container alias reaches the same refusal through the same roster: `TallyArray.create(0)` lowers to an
-`Array` create op, not to a call to a function the program declares.
+<!-- test: async-await.qualified-spawn-container-alias-static -->
+A static of a container alias starts as any other: `TallyArray.create(0)` is an `Array` create op, which the coroutine runs in
+place, and no call to a function the program declares.
 ```maxon
 typealias Tally = int(0 to 1000)
 
@@ -3220,11 +3219,15 @@ typealias TallyArray = Array with Tally
 
 function main() returns ExitCode
 	let p = async TallyArray.create(0)
-	return await p
+	print("{(await p).count()}\n")
+	return 0
 end 'main'
 ```
-```maxoncstderr
-error E2015: specs/async-await/async-await.error.qualified-spawn-container-alias-static.maxon:7:27: `async TallyArray.create(…)` — `TallyArray.create` is a runtime intrinsic the compiler lowers in place, so it names no function a green thread could start at; call it directly, or spawn a function that calls it
+```exitcode
+0
+```
+```stdout
+0
 ```
 
 <!-- test: async-await.qualified-spawn-primitive-static -->
@@ -3257,10 +3260,9 @@ end 'main'
 7
 ```
 
-<!-- test: async-await.error.qualified-spawn-instance-receiver -->
-A base bound to a VALUE claims the whole expression before any type reading, and an instance spawn has
-nowhere to put the receiver: a spawn starts a linked function by address on the argument words it is
-handed, and nothing carries a receiver or its ownership across the green-thread boundary.
+<!-- test: async-await.qualified-spawn-instance-receiver -->
+A base bound to a VALUE claims the whole expression before any type reading, and the value is the receiver of the
+call that the coroutine makes: `bump` changes it, so `c` is the coroutine's until the await.
 ```maxon
 typealias Tally = int(0 to 1000)
 
@@ -3280,11 +3282,11 @@ end 'Counter'
 function main() returns ExitCode
 	var c = Counter.create()
 	let p = async c.bump()
-	return await p
+	return try (await p) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
-```maxoncstderr
-error E2015: specs/async-await/async-await.error.qualified-spawn-instance-receiver.maxon:19:16: `async c.…` spawns a method on a VALUE, and a spawn has no receiver: it starts a linked function by address on the argument words it is handed, and nothing carries a receiver or its ownership across the green-thread boundary. Spawn a free function or a `Type.staticMethod(…)` that takes the value as an argument
+```exitcode
+1
 ```
 
 <!-- test: async-await.error.qualified-spawn-union-case -->
@@ -3305,7 +3307,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2015: specs/async-await/async-await.error.qualified-spawn-union-case.maxon:10:16: `async` must be applied to a call — `async f(…)` or `async Type.staticMethod(…)` (got 'Move.walk')
+error E2015: specs/async-await/async-await.error.qualified-spawn-union-case.maxon:10:16: `async Move.walk(…)` makes a case of a union and calls no function, so there is nothing for a coroutine to run: write `Move.walk(…)`, whose value needs no `async` and no `await`
 ```
 
 <!-- test: async-await.qualified-spawn-of-a-generic-instance-constructor-awaits-the-instance -->
@@ -4327,7 +4329,7 @@ end 'main'
 ```
 
 <!-- test: async-await.error.a-match-payload-of-a-let-union-is-not-lent-to-a-coroutine-to-write -->
-`b` is bound out of `w`, which is a `let`: a match binding borrows part of the subject and is no local variable, so a coroutine that writes its parameter (`mutates p`) is refused it, twice over (E2013 for the read-only place, E2015 for the lend).
+`b` is bound out of `w`, which is a `let`: a match binding borrows part of the subject, which nothing may change, so a coroutine that writes its parameter (`mutates p`) is refused it as the call without `async` is.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -4361,7 +4363,6 @@ end 'main'
 ```
 ```maxoncstderr
 error E2013: <fragment>:26:41: 'b' borrows part of the match subject and cannot be changed; copy it into a var first: 'var x = b.clone()', or change the subject itself instead of a binding of it
-error E2015: <fragment>:26:41: an `async` call takes only a local variable by reference, and 'b' is not one: the coroutine writes it while the caller is free to run, and only a local can be lent until the promise is awaited. Copy it into a local `var`
 ```
 
 <!-- test: async-await.an-element-the-array-still-holds-may-be-written-by-a-coroutine -->
@@ -4915,8 +4916,8 @@ caught: negative input
 0
 ```
 
-<!-- test: error.async.float-result-refused -->
-A coroutine whose function returns a float is refused on every target: the start of a green thread keeps the one word its function gives back, and a float comes back in a floating-point register. The refusal names no target's registers.
+<!-- test: async.float-result-returned -->
+A coroutine whose function returns a float gives it as any value: the start of a green thread keeps the one word its function gives back, which holds the float's bits.
 ```maxon
 typealias Real = float(0.0 to 10.0)
 
@@ -4930,6 +4931,9 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E2015: specs/async-await/error.async.float-result-refused.maxon:9:10: `async half(…)` must return a value the green thread can carry in its one result word, or void — a `float` result comes back in a floating-point register, which the start of a green thread never keeps, and a result held at an interface type or an opaque type parameter is released through a companion the green-thread struct does not carry. A managed String/struct/array result is accepted: it is one heap pointer, and the await takes the thread's reference
+```exitcode
+0
+```
+```stdout
+3.0
 ```

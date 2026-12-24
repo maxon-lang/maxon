@@ -409,7 +409,7 @@ end 'visitFromExpr'
 // lowerIntrinsic lowers a call of a built-in method into the runtime entries of its primitive.
 function lowerIntrinsic(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite) returns Reg
 	let op = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.info.fn).intrinsic
-	if op == ast.Intrinsic.intrArrayAppend 'append'
+	if op == ast.Intrinsic.intrArrayAppend and not l.given.isOf(c.node) 'append'
 		let slice = intrinsicCallArg(l, p: p, ms: ms, c: c, op: ast.Intrinsic.intrArraySlice, mustTry: true)
 		var copied = 0 as ast.NodeID
 		if slice == 0 then copied = intrinsicCallArg(l, p: p, ms: ms, c: c, op: ast.Intrinsic.intrArrayViewToArray, mustTry: false)
@@ -433,14 +433,9 @@ function lowerIntrinsic(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleS
 	let mark = l.pending.count()
 	let places = l.writeBacks.count()
 	var recv = noReg
-	if c.receiver != 0 then recv = lowerRead(l, p: p, ms: ms, e: c.receiver)
-	// An array keeps the words of a value held in place that it consumes itself, as the place of an exchange does, so their
-	// primitives take the words' address.
-	var collection = c.node
-	if c.receiver != 0 then collection = c.receiver
-	let first = firstOperand(op)
-	let ownsWords = first == OperandForm.place or isArray(l, p: p, ms: ms, collection: exprType(p, module: l.module, node: collection))
-	let args = orderedArgs(l, p: p, ms: ms, c: c, taker: ArgumentTaker.builtin(first, ownsWords: ownsWords))
+	if c.receiver != 0 then recv = readSubject(l, p: p, ms: ms, c: c, e: c.receiver)
+	let taker = takerOf(l, p: p, ms: ms, c: c)
+	let args = orderedArgs(l, p: p, ms: ms, c: c, taker: taker)
 	// The primitive has the arguments now, and drops what it was given itself when it fails, as a callee does.
 	popPending(l, n: mark)
 	fillPlaces(l, mark: places)

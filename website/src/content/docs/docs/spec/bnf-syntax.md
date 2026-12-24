@@ -976,8 +976,8 @@ async_expr = 'async' expr            (* a call *)
 await_expr = 'await' expr            (* a promise *)
 ```
 
-`spawn` gives the service's owner. `async` starts a call as a coroutine and gives its promise. `await` waits for
-a promise.
+`spawn` gives the service's owner. `async` starts a call of a function, a method, a closure or a built-in, but not of
+a case of a union, as a coroutine and gives its promise. `await` waits for a promise.
 
 ```maxon
 typealias Num = int(0 to 100)

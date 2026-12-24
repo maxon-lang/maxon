@@ -276,14 +276,15 @@ function unitedChanges(a OwnChanges, b OwnChanges) returns OwnChanges
 	return out
 end 'unitedChanges'
 
-// OwnLazyRead is a read of the place path by the argument of a lazy parameter, made after the first since changes that the
-// pass has met.
+// OwnLazyRead is a read of the place path, by the expression node, that the argument of a lazy parameter makes after the first since
+// changes that the pass has met.
 type OwnLazyRead
 	var path as AccessPath
+	var node as ast.NodeID
 	var since as Count
 
-	static function make(consumes path AccessPath, since Count) returns OwnLazyRead
-		return OwnLazyRead{path: path, since: since}
+	static function make(consumes path AccessPath, node ast.NodeID, since Count) returns OwnLazyRead
+		return OwnLazyRead{path: path, node: node, since: since}
 	end 'make'
 end 'OwnLazyRead'
 
@@ -897,15 +898,17 @@ type OwnBorrows
 	var roots as ast.LocalIDList
 	var mutable as Array with bool
 	// inherits are, for a value whose type holds a borrow, the parameters and bindings whose values it carries what they
-	// borrow, which is not known here; untracked is whether it borrows what cannot be followed, a temporary among it.
+	// borrow, which is not known here; untracked is whether it borrows what cannot be followed, a temporary among it, and
+	// unfollowed whether it borrows anything of that but temporaries of the statement.
 	var inherits as ast.LocalIDList
 	var untracked as bool
+	var unfollowed as bool
 	// lasting is whether a temporary of the statement outlives the use these are gathered for, as one in the source of a
 	// for outlives the walk.
 	var lasting as bool
 
 	static function new() returns OwnBorrows
-		return OwnBorrows{name: "", mutableName: "", param: ast.noLocal, capture: ast.noLocal, closure: 0 as ast.NodeID, roots: ast.LocalIDList.create(0), mutable: Array.create(0), inherits: ast.LocalIDList.create(0), untracked: false, lasting: false}
+		return OwnBorrows{name: "", mutableName: "", param: ast.noLocal, capture: ast.noLocal, closure: 0 as ast.NodeID, roots: ast.LocalIDList.create(0), mutable: Array.create(0), inherits: ast.LocalIDList.create(0), untracked: false, unfollowed: false, lasting: false}
 	end 'new'
 
 	function any() returns bool
@@ -937,7 +940,14 @@ type OwnBorrows
 		end 'each'
 		inherits.append(other.inherits.clone())
 		untracked = untracked or other.untracked
+		unfollowed = unfollowed or other.unfollowed
 	end 'addAll'
+
+	// unfollow records that the value borrows what the pass cannot follow.
+	function unfollow(mutates self)
+		untracked = true
+		unfollowed = true
+	end 'unfollow'
 
 	function mutableAt(at Count) returns borrowed bool
 		return try mutable.get(at) otherwise panic("OwnBorrows.mutable: an index past the end")
@@ -1159,8 +1169,8 @@ type Ownership
 	var lendable as BoolIntMap
 	// standIns holds by local the payload bindings and loop variables met so far (standsFor).
 	var standIns as OwnStandIns
-	// promised holds by local what the result of the coroutine whose promise is bound there borrows (bindPromised), which an await
-	// of the local gives with it.
+	// promised holds by local what the result or the error of the coroutine whose promise is bound there borrows (bindPromised),
+	// which an await of the local gives with it.
 	var promised as LocalBorrows
 	// guarded is the method whose body, or a closure in it, is being checked when the method may not change its read-only
 	// receiver or parameters even where a write would otherwise be refused at the place it is made: an equals or compare
@@ -1226,16 +1236,23 @@ type Ownership
 	// arguing is how many calls and literals are taking values around the code being checked: a change made outside every one
 	// makes the lets it leaves stale at once (consume), and one inside waits for its call to have them all (passArguments).
 	var arguing as Count
-	// awaitedStart is the async expression whose promise the code around it ends in the same statement (asyncExprOwn), or 0.
+	// awaitedStart is the async expression whose promise the code around it ends in the same statement (asyncExprOwn), or 0, and
+	// cancelsStart whether a cancel ends it.
 	var awaitedStart as ast.NodeID
+	var cancelsStart as bool
 	// startsLent is whether the async call being judged starts a promise that a later statement awaits, of a lent place
-	// (startedLend) or of a value that holds a borrow (startedBorrow), so that a copy which its statement makes would end before what
+	// (startedLend) or of a value or an error that holds a borrow (startedBorrow), so that a copy which its statement makes would end before what
 	// the await gives of it is read.
 	var startsLent as bool
 	// lazyArgs is how many arguments of lazy parameters are around the code being checked, which runs inside the callee where
 	// it reads the parameter, and lazyReads the places they read, which no other argument of their call may change.
 	var lazyArgs as Count
 	var lazyReads as OwnLazyReads
+	// startedReads are the lazyReads of the call that an async call starts, once its arguments are passed (lendLazyReads).
+	var startedReads as OwnLazyReads
+	// heldStarts are the async calls of the functions checked whose coroutine owns temporaries that its arguments lie in or borrow
+	// (ast.Typing.asyncHeld), judged once every function is checked (requireHeldLeave).
+	var heldStarts as ast.NodeIDList
 	// lazyCalls is how many calls of functions with a lazy parameter have their arguments being checked, changes the changes
 	// and takes met there that no state holds yet (withChanges), and changesMet how many the pass has met.
 	var lazyCalls as Count
@@ -1259,7 +1276,7 @@ type Ownership
 	var mergeSteps as Count
 
 	static function make(consumes c Checker, consumes errs diag.ErrorList) returns Ownership
-		return Ownership{c: c, errs: errs, fn: ast.noFunc, frames: OwnFrames.create(0), projections: OwnProjections.create(0), setParams: ast.LocalIDList.create(0), initialising: ast.LocalIDList.create(0), awaitedStart: 0 as ast.NodeID, startsLent: false, accesses: CallAccesses.create(0), obliged: OwnObligedList.create(0), partials: 0 as Count, errsMark: 0 as Count, catches: OwnCatches.create(0), inFlight: ast.NodeIDList.create(0), constantTakes: OwnTakes.create(0), changedCaptures: BoolIntMap.new(), rebuilds: OwnRebuilds.create(0), lenders: OwnLenders.create(0), borrowingMatches: OwnBorrowingMatches.create(0), holders: OwnHolders.create(0), mutableHeld: false, closed: 0 as Count, closedPart: 0 as ast.NodeID, closureTy: ast.noType, borrowing: BoolIntMap.new(), lendable: BoolIntMap.new(), standIns: OwnStandIns.new(), promised: LocalBorrows.new(), guarded: ast.noFunc, defaultOf: ast.noFunc, probing: false, parallels: ParallelScopes.create(0), bindings: 0 as Count, bindingsFn: ast.noFunc, exitValue: 0 as ast.NodeID, scopeBody: 0 as diag.U32, endsBlock: false, scopes: OwnScopes.create(0), opened: 0 as Count, homes: LocalScopes.new(), keeping: Option.none, keeps: OwnKeeps.create(0), judging: false, heldDefaults: ast.NodeLocalListMap.new(), keptDefaults: ast.NodeLocalListMap.new(), judged: ast.KeptValues.none(), destructuring: Option.none, leavingMatch: 0 as ast.NodeID, handedOn: ast.LocalIDList.create(0), linearDrains: OwnDrains.create(0), ownerFound: diag.ErrorList.create(0), stale: OwnStales.create(0), queued: 0 as Count, arguing: 0 as Count, lazyArgs: 0 as Count, lazyReads: OwnLazyReads.create(0), lazyCalls: 0 as Count, changes: OwnChanges.create(0), changesMet: 0 as Count, movesSaid: BoolIntMap.new(), refusedLends: BoolIntMap.new(), walkRefusals: 0 as Count, refusedValue: Option.none, mergeSteps: 0 as Count}
+		return Ownership{c: c, errs: errs, fn: ast.noFunc, frames: OwnFrames.create(0), projections: OwnProjections.create(0), setParams: ast.LocalIDList.create(0), initialising: ast.LocalIDList.create(0), awaitedStart: 0 as ast.NodeID, cancelsStart: false, startsLent: false, accesses: CallAccesses.create(0), obliged: OwnObligedList.create(0), partials: 0 as Count, errsMark: 0 as Count, catches: OwnCatches.create(0), inFlight: ast.NodeIDList.create(0), constantTakes: OwnTakes.create(0), changedCaptures: BoolIntMap.new(), rebuilds: OwnRebuilds.create(0), lenders: OwnLenders.create(0), borrowingMatches: OwnBorrowingMatches.create(0), holders: OwnHolders.create(0), mutableHeld: false, closed: 0 as Count, closedPart: 0 as ast.NodeID, closureTy: ast.noType, borrowing: BoolIntMap.new(), lendable: BoolIntMap.new(), standIns: OwnStandIns.new(), promised: LocalBorrows.new(), guarded: ast.noFunc, defaultOf: ast.noFunc, probing: false, parallels: ParallelScopes.create(0), bindings: 0 as Count, bindingsFn: ast.noFunc, exitValue: 0 as ast.NodeID, scopeBody: 0 as diag.U32, endsBlock: false, scopes: OwnScopes.create(0), opened: 0 as Count, homes: LocalScopes.new(), keeping: Option.none, keeps: OwnKeeps.create(0), judging: false, heldDefaults: ast.NodeLocalListMap.new(), keptDefaults: ast.NodeLocalListMap.new(), judged: ast.KeptValues.none(), destructuring: Option.none, leavingMatch: 0 as ast.NodeID, handedOn: ast.LocalIDList.create(0), linearDrains: OwnDrains.create(0), ownerFound: diag.ErrorList.create(0), stale: OwnStales.create(0), queued: 0 as Count, arguing: 0 as Count, lazyArgs: 0 as Count, lazyReads: OwnLazyReads.create(0), startedReads: OwnLazyReads.create(0), heldStarts: ast.NodeIDList.create(0), lazyCalls: 0 as Count, changes: OwnChanges.create(0), changesMet: 0 as Count, movesSaid: BoolIntMap.new(), refusedLends: BoolIntMap.new(), walkRefusals: 0 as Count, refusedValue: Option.none, mergeSteps: 0 as Count}
 	end 'make'
 
 	function accessAt(at Count) returns borrowed CallAccess
@@ -1354,6 +1371,7 @@ function checkOwnership(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 			extensionDecl(xd) then checkMethodsOwn(o, p: p, ms: ms, methods: xd.methods, isDeclared: isDeclared)
 		end 'k'
 	end 'functions'
+	requireHeldLeave(o, p: p, ms: ms)
 	errs = exchange(o.errs, value: diag.ErrorList.create(0))
 	if not o.c.reportsAll then diag.dropProvisionalBeside(errs)
 	c = exchange(o.c, value: Checker.make(modID, typing: ast.Typing.new(modID)))

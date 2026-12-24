@@ -3382,10 +3382,9 @@ end 'main'
 0
 ```
 
-<!-- test: async-promise-drop.error.a-promise-handed-to-peeking-parameters-of-an-async-call -->
-A coroutine can still be running after the frame that started it has ended, and that frame reclaims the threads
-it owns when it ends. A promise the coroutine only reads would then name a reclaimed thread, so an `async` call
-hands a promise only to a parameter the callee takes.
+<!-- test: async-promise-drop.a-promise-handed-to-peeking-parameters-of-an-async-call -->
+A parameter that only reads a promise is lent it: `r` is tied to this frame and `p` and `q` are not awaited before it is,
+so the coroutine never reads a thread that its owner has reclaimed.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -3407,12 +3406,15 @@ function main() returns ExitCode
 	let p = async work(1)
 	let q = async work(2)
 	let r = async watch(p, q: q, n: 5)
-	print("{await r} {await p}\n")
+	print("{await r} {await p} {await q}\n")
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3141: specs/async-promise-drop/async-promise-drop.error.a-promise-handed-to-peeking-parameters-of-an-async-call.maxon:21:22: this argument is a promise, and the parameter 'p' only reads it, while a promise has one owner that awaits it: pass it to a parameter that takes it ('consumes'), or await it and pass the result
+```exitcode
+0
+```
+```stdout
+5 2 3
 ```
 
 <!-- test: async-promise-drop.error.one-promise-handed-to-two-awaiting-parameters-of-an-async-call -->
@@ -3496,7 +3498,6 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3141: specs/async-promise-drop/async-promise-drop.error.one-promise-handed-to-an-awaiting-and-a-peeking-parameter-of-an-async-call.maxon:18:23: this argument is a promise, and the parameter 'p' only reads it, while a promise has one owner that awaits it: pass it to a parameter that takes it ('consumes'), or await it and pass the result
 error E3102: specs/async-promise-drop/async-promise-drop.error.one-promise-handed-to-an-awaiting-and-a-peeking-parameter-of-an-async-call.maxon:18:29: 'p' is passed at two arguments of this call, and a value that cannot be copied has one name; pass it once
 ```
 
@@ -3534,7 +3535,7 @@ error E3102: <fragment>:21:27: use of moved value 'p': its ownership moved to pa
 <!-- test: async-promise-drop.error.a-coroutine-that-reads-a-promise-can-outlive-the-frame-that-owns-it -->
 `launch` ends while `watch` is still running, and `main` then awaits `p`, which reclaims the thread — and a
 later spawn reuses its record. `watch` would read `p` through a name for a thread that is no longer `p`'s, and
-answer for another coroutine's thread.
+answer for another coroutine's thread. So the coroutine is lent the promise, and `launch` may not end before it awaits `r`.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -3577,7 +3578,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3141: specs/async-promise-drop/async-promise-drop.error.a-coroutine-that-reads-a-promise-can-outlive-the-frame-that-owns-it.maxon:28:22: this argument is a promise, and the parameter 'p' only reads it, while a promise has one owner that awaits it: pass it to a parameter that takes it ('consumes'), or await it and pass the result
+error E3212: specs/async-promise-drop/async-promise-drop.error.a-coroutine-that-reads-a-promise-can-outlive-the-frame-that-owns-it.maxon:30:2: this exit leaves 'r' neither awaited nor cancelled, and the coroutine of the `async` call at 28:10 still holds the data it was given: `await r` or call `r.cancel()` before this exit
 ```
 
 <!-- test: async-promise-drop.error.a-record-holding-a-promise-handed-to-a-peeking-coroutine -->

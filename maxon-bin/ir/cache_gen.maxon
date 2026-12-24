@@ -345,6 +345,27 @@ function loadArrayOfSpanOrigin(mutates r table.CacheReader) returns Array with S
 	return a
 end 'loadArrayOfSpanOrigin'
 
+function storeArrayOfStartParam(mutates w table.CacheWriter, mutates held ast.HeldPlaces, v Array with StartParam)
+	w.word64(v.count() as Word64)
+	for item in v 'items'
+		storeStartParam(w, held: held, v: item)
+	end 'items'
+end 'storeArrayOfStartParam'
+
+function loadArrayOfStartParam(mutates r table.CacheReader) returns Array with StartParam
+	let n = r.items()
+	var a as Array with StartParam
+	a = Array.create(0)
+	a.reserve(n)
+	let first = r.block(9, count: n)
+	if r.broken then return a
+	for i in 0 upto n 'items'
+		let at = try first + i * 9 otherwise panic("cache: a place past memory")
+		a.push(StartParam.cacheLoadAt(r, at: at))
+	end 'items'
+	return a
+end 'loadArrayOfStartParam'
+
 function storeArrayOfString(mutates w table.CacheWriter, v Array with String)
 	w.word64(v.count() as Word64)
 	for item in v 'items'
@@ -667,6 +688,7 @@ export function storeIrFunction(mutates w table.CacheWriter, mutates held ast.He
 	w.flag(v.endsState)
 	w.flag(v.runsUnrun)
 	storeGreenStart(w, held: held, v: v.threadStart)
+	storeStartBody(w, held: held, v: v.startBody)
 	w.flag(v.linkReplaced)
 	w.word8(v.level.ordinal as Word64)
 	w.flag(v.lendsResult)
@@ -727,6 +749,7 @@ extension IrFunction
 		let theEndsState = r.flag()
 		let theRunsUnrun = r.flag()
 		let theThreadStart = loadGreenStart(r)
+		let theStartBody = StartBody.cacheLoad(r)
 		let theLinkReplaced = r.flag()
 		let theLevel = try ast.CpuLevel.fromRawValue(r.word8() as Count) otherwise panic("cache: a stored ast.CpuLevel is out of its range")
 		let theLendsResult = r.flag()
@@ -752,7 +775,7 @@ extension IrFunction
 		let theLetFields = loadArrayOfLetField(r)
 		let theRemovedConstants = loadArrayOfInstr(r)
 		let theLoweredAs = loadLoweredForm(r)
-		return IrFunction{decl: theDecl, name: theName, declIsEnclosing: theDeclIsEnclosing, paramCount: theParamCount, slots: theSlots, regs: theRegs, frameBoxes: theFrameBoxes, instrs: theInstrs, blocks: theBlocks, args: theArgs, blockParams: theBlockParams, types: theTypes, callees: theCallees, strings: theStrings, cases: theCases, tables: theTables, datums: theDatums, refusals: theRefusals, lazyRegions: theLazyRegions, usesArrays: theUsesArrays, usesBytes: theUsesBytes, usesOs: theUsesOs, showsPlace: theShowsPlace, bodies: theBodies, captureTypes: theCaptureTypes, captureOwned: theCaptureOwned, serviceType: theServiceType, borrowsReply: theBorrowsReply, endsState: theEndsState, runsUnrun: theRunsUnrun, threadStart: theThreadStart, linkReplaced: theLinkReplaced, level: theLevel, lendsResult: theLendsResult, takesArea: theTakesArea, floatParams: theFloatParams, floatResult: theFloatResult, stringParams: theStringParams, stringResult: theStringResult, ownedParams: theOwnedParams, callStarts: theCallStarts, callMasks: theCallMasks, wideArgs: theWideArgs, failStarts: theFailStarts, failTexts: theFailTexts, keepsSpans: theKeepsSpans, spans: theSpans, origins: theOrigins, debug: theDebug, edgeEntries: theEdgeEntries, inlineSites: theInlineSites, lengthened: theLengthened, letReads: theLetReads, letFields: theLetFields, removedConstants: theRemovedConstants, loweredAs: theLoweredAs}
+		return IrFunction{decl: theDecl, name: theName, declIsEnclosing: theDeclIsEnclosing, paramCount: theParamCount, slots: theSlots, regs: theRegs, frameBoxes: theFrameBoxes, instrs: theInstrs, blocks: theBlocks, args: theArgs, blockParams: theBlockParams, types: theTypes, callees: theCallees, strings: theStrings, cases: theCases, tables: theTables, datums: theDatums, refusals: theRefusals, lazyRegions: theLazyRegions, usesArrays: theUsesArrays, usesBytes: theUsesBytes, usesOs: theUsesOs, showsPlace: theShowsPlace, bodies: theBodies, captureTypes: theCaptureTypes, captureOwned: theCaptureOwned, serviceType: theServiceType, borrowsReply: theBorrowsReply, endsState: theEndsState, runsUnrun: theRunsUnrun, threadStart: theThreadStart, startBody: theStartBody, linkReplaced: theLinkReplaced, level: theLevel, lendsResult: theLendsResult, takesArea: theTakesArea, floatParams: theFloatParams, floatResult: theFloatResult, stringParams: theStringParams, stringResult: theStringResult, ownedParams: theOwnedParams, callStarts: theCallStarts, callMasks: theCallMasks, wideArgs: theWideArgs, failStarts: theFailStarts, failTexts: theFailTexts, keepsSpans: theKeepsSpans, spans: theSpans, origins: theOrigins, debug: theDebug, edgeEntries: theEdgeEntries, inlineSites: theInlineSites, lengthened: theLengthened, letReads: theLetReads, letFields: theLetFields, removedConstants: theRemovedConstants, loweredAs: theLoweredAs}
 	end 'cacheLoad'
 end 'IrFunction'
 
@@ -822,6 +845,34 @@ extension SpanOrigin
 		return SpanOrigin{module: theModule, anchor: theAnchor, site: theSite}
 	end 'cacheLoadAt'
 end 'SpanOrigin'
+
+function storeStartBody(mutates w table.CacheWriter, mutates held ast.HeldPlaces, v StartBody)
+	w.flag(v.isStart)
+	storeArrayOfStartParam(w, held: held, v: v.params)
+	ast.storeTypePlace(w, held: held, v: v.errTy, field: "ir.StartBody.errTy")
+end 'storeStartBody'
+
+extension StartBody
+	static function cacheLoad(mutates r table.CacheReader) returns StartBody
+		let theIsStart = r.flag()
+		let theParams = loadArrayOfStartParam(r)
+		let theErrTy = try (r.word64() as ast.TypeID) otherwise panic("cache: a stored ast.TypeID is out of its range")
+		return StartBody{isStart: theIsStart, params: theParams, errTy: theErrTy}
+	end 'cacheLoad'
+end 'StartBody'
+
+function storeStartParam(mutates w table.CacheWriter, mutates held ast.HeldPlaces, v StartParam)
+	ast.storeTypePlace(w, held: held, v: v.ty, field: "ir.StartParam.ty")
+	w.word8(v.access.ordinal as Word64)
+end 'storeStartParam'
+
+extension StartParam
+	static function cacheLoadAt(r table.CacheReader, at Count) returns StartParam
+		let theTy = try (r.word64At(at, offset: 0) as ast.TypeID) otherwise panic("cache: a stored ast.TypeID is out of its range")
+		let theAccess = try ParamAccess.fromRawValue(r.word8At(at, offset: 8) as Count) otherwise panic("cache: a stored ParamAccess is out of its range")
+		return StartParam{ty: theTy, access: theAccess}
+	end 'cacheLoadAt'
+end 'StartParam'
 
 function storeSwitchCase(mutates w table.CacheWriter, v SwitchCase)
 	w.word64(v.value as Word64)

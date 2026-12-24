@@ -757,7 +757,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: specs/netpoll-socket/netpoll-socket.a-socket-lent-to-a-parked-reader-cannot-be-closed-under-it.maxon:11:6: use of moved value 'client': it is lent to the coroutine of the `async` call at 9:15 until that promise is awaited or cancelled
+error E3102: specs/netpoll-socket/netpoll-socket.a-socket-lent-to-a-parked-reader-cannot-be-closed-under-it.maxon:11:6: use of moved value 'client': it is lent to the coroutine of the `async` call at 9:15 until that promise is awaited or cancelled, so await or cancel it before this use
 ```
 
 <!-- test: netpoll-socket.a-cancelled-reader-leaves-its-descriptor-clean-for-the-next-socket -->
@@ -957,7 +957,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: specs/netpoll-socket/netpoll-socket.a-second-reader-cannot-be-started-on-a-socket-lent-to-the-first.maxon:10:10: use of moved value 'client': it is lent to the coroutine of the `async` call at 8:14 until that promise is awaited or cancelled
+error E3102: specs/netpoll-socket/netpoll-socket.a-second-reader-cannot-be-started-on-a-socket-lent-to-the-first.maxon:10:10: use of moved value 'client': it is lent to the coroutine of the `async` call at 8:14 until that promise is awaited or cancelled, so await or cancel it before this use
 ```
 
 <!-- test: netpoll-socket.a-socket-is-read-again-once-its-parked-reader-is-cancelled -->
@@ -1355,7 +1355,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: specs/netpoll-socket/netpoll-socket.a-listener-lent-to-a-parked-accept-cannot-be-closed-under-it.maxon:12:6: use of moved value 'listener': it is lent to the coroutine of the `async` call at 10:17 until that promise is awaited or cancelled
+error E3102: specs/netpoll-socket/netpoll-socket.a-listener-lent-to-a-parked-accept-cannot-be-closed-under-it.maxon:12:6: use of moved value 'listener': it is lent to the coroutine of the `async` call at 10:17 until that promise is awaited or cancelled, so await or cancel it before this use
 ```
 
 <!-- test: netpoll-socket.a-cancelled-acceptor-does-not-start-an-accept-nothing-can-end -->
@@ -1448,7 +1448,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: specs/netpoll-socket/netpoll-socket.a-second-accept-cannot-be-started-on-a-listener-lent-to-the-first.maxon:11:28: use of moved value 'listener': it is lent to the coroutine of the `async` call at 9:14 until that promise is awaited or cancelled
+error E3102: specs/netpoll-socket/netpoll-socket.a-second-accept-cannot-be-started-on-a-listener-lent-to-the-first.maxon:11:28: use of moved value 'listener': it is lent to the coroutine of the `async` call at 9:14 until that promise is awaited or cancelled, so await or cancel it before this use
 ```
 
 <!-- test: netpoll-socket.a-second-bind-of-a-live-port-is-refused -->

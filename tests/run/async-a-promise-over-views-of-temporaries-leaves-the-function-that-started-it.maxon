@@ -1,0 +1,72 @@
+// A coroutine owns the temporaries that its views borrow, and the views' words, so its promise may leave the function that
+// started it, whose frame other calls then use.
+// unsupported-targets: wasm32-wasi
+//> 9
+//> end
+typealias Integer = int(i64.min to i64.max)
+
+typealias Names = Array with String
+
+type Row
+	export var label as String
+	export var names as Names
+
+	static function make(n Integer) returns Self
+		return Self{label: "row {n} on the heap", names: ["a {n}", "b {n}"]}
+	end 'make'
+end 'Row'
+
+type P3
+	export var x as Integer
+	export var y as Integer
+
+	static function at(x Integer) returns Self
+		return Self{x: x, y: x}
+	end 'at'
+end 'P3'
+
+typealias Seen = ArrayView with String
+
+typealias RowPair = (Row, P3)
+
+function pair(n Integer) returns RowPair
+	return (Row.make(n), P3.at(n))
+end 'pair'
+
+function total(v Seen, w Seen) returns Integer
+	sleep(2)
+	var n = 0 as Integer
+	for s in v 'v'
+		n = try n + (s.byteLength() as Integer) otherwise 0
+	end 'v'
+	for s in w 'w'
+		n = try n + (s.byteLength() as Integer) otherwise 0
+	end 'w'
+	return n
+end 'total'
+
+function churn(n Integer) returns Integer
+	if n == 0 then return 0
+	let a = P3.at(n)
+	let b = pair(n)
+	let s = "churn {n} {a.x} {b.1.x}"
+	return try churn(n - 1) + (s.byteLength() as Integer) otherwise 0
+end 'churn'
+
+function once()
+	let k = started()
+	_ = churn(20)
+	let v = await k
+	print("{v}\n")
+	started().cancel()
+end 'once'
+
+function started() returns Promise with Integer
+	return async total(Row.make(3).names, w: try Row.make(3).names.slice(0, endIndex: 1) otherwise panic("x"))
+end 'started'
+
+function main() returns ExitCode
+	once()
+	print("end\n")
+	return 0
+end 'main'

@@ -185,6 +185,14 @@ export let unrunWord = "unrun"
 // borrowedWord is the word after `returns` that makes a function's result a borrowed place.
 export let borrowedWord = "borrowed"
 
+// takesLazily is whether a parameter of the call info is lazy.
+export function takesLazily(info CallInfo) returns bool
+	for i in 0 upto info.paramSpecs.count() 'specs'
+		if info.paramSpecAt(i).has(ParamFlag.lazy) then return true
+	end 'specs'
+	return false
+end 'takesLazily'
+
 // lazyWord is the word before a parameter's name that makes the parameter lazy.
 export let lazyWord = "lazy"
 
@@ -1197,18 +1205,16 @@ export type FuncEntry
 	export var conditionalBounds as Count
 	// sendsTo is, for a send stub (sendStub), the message it sends, and noFunc for every other function.
 	export var sendsTo as FuncID
-	// adapts is, for a stub that a table or a coroutine calls in place of a function, that function: a widening stub
-	// (widenStub), which puts the function's result, of the type widenedFrom, in a value of its own result's interface, a load
-	// stub (loadStub), whose widenedFrom is noType, which gives the value in the place the function lends by address, or a byte
-	// stub (byteStub), whose byteParams are the parameters it is given the address of a byte for. It is noFunc for every
-	// other function.
+	// adapts is, for a stub that a table calls in place of a function, that function: a widening stub
+	// (widenStub), which puts the function's result, of the type widenedFrom, in a value of its own result's interface, or a load
+	// stub (loadStub), whose widenedFrom is noType, which gives the value in the place the function lends by address. It is noFunc
+	// for every other function.
 	export var adapts as FuncID
 	export var widenedFrom as TypeID
 	// widenedTable and widenedMethods are, for a widening stub, the name and the methods of the table of the function's result,
 	// which only the code that widens the value can make: it is by the conformances that code sees and was given.
 	export var widenedTable as String
 	export var widenedMethods as FuncIDList
-	export var byteParams as ParamIndexList
 	// holds is, for a value stub (valueStub), what holds the stored code whose value it gives, and none for every other function;
 	// heldParams are the type parameters that code may name, which typeArgs binds.
 	export var holds as HeldValue
@@ -1242,7 +1248,7 @@ export type FuncEntry
 	end 'selfMarked'
 
 	export static function make(consumes name String, consumes visibility String, module diag.ModuleID, nodeID NodeID) returns FuncEntry
-		return FuncEntry{id: noFunc, name: name, visibility: visibility, hasDecl: false, decl: DeclRef.make(module, ordinal: 0 as DeclOrdinal), module: module, nodeID: nodeID, isStatic: false, isDestructor: false, hasReceiver: false, isClosure: false, ownerTy: noType, selfConv: Convention.convLet, generics: TypeIDList.create(0), bounds: ParamBoundList.create(0), params: ParamSpecList.create(0), paramTypes: TypeIDList.create(0), retTy: noType, retBrand: noBrand, result: ResultConv.resultOwned, lendsPlace: false, errTy: noType, errBrand: noBrand, policy: noType, policyWritten: false, policyUnsettled: false, pendingSlot: noPendingSlot, policyField: noPolicyField, shedPolicy: noShedPolicy, awaitErrTy: noType, sendErrTy: noType, genericOrigin: noFunc, typeArgs: TypeIDList.create(0), witnesses: WitnessList.create(0), intrinsic: Intrinsic.intrNone, linkName: "", bodyRef: 0 as diag.U32, endNode: 0 as NodeID, isTest: false, extendedIface: noType, conditionalBounds: 0 as Count, sendsTo: noFunc, adapts: noFunc, widenedFrom: noType, widenedTable: "", widenedMethods: FuncIDList.create(0), byteParams: ParamIndexList.create(0), holds: HeldValue.none(), heldParams: TypeIDList.create(0), holdsDefault: false, refused: false, boundsRefused: false, paramsKnown: false, facts: FuncFacts.none(), throwsUndeclared: false, preconditions: RequireTermList.create(0), paramNames: MemberRoster.new()}
+		return FuncEntry{id: noFunc, name: name, visibility: visibility, hasDecl: false, decl: DeclRef.make(module, ordinal: 0 as DeclOrdinal), module: module, nodeID: nodeID, isStatic: false, isDestructor: false, hasReceiver: false, isClosure: false, ownerTy: noType, selfConv: Convention.convLet, generics: TypeIDList.create(0), bounds: ParamBoundList.create(0), params: ParamSpecList.create(0), paramTypes: TypeIDList.create(0), retTy: noType, retBrand: noBrand, result: ResultConv.resultOwned, lendsPlace: false, errTy: noType, errBrand: noBrand, policy: noType, policyWritten: false, policyUnsettled: false, pendingSlot: noPendingSlot, policyField: noPolicyField, shedPolicy: noShedPolicy, awaitErrTy: noType, sendErrTy: noType, genericOrigin: noFunc, typeArgs: TypeIDList.create(0), witnesses: WitnessList.create(0), intrinsic: Intrinsic.intrNone, linkName: "", bodyRef: 0 as diag.U32, endNode: 0 as NodeID, isTest: false, extendedIface: noType, conditionalBounds: 0 as Count, sendsTo: noFunc, adapts: noFunc, widenedFrom: noType, widenedTable: "", widenedMethods: FuncIDList.create(0), holds: HeldValue.none(), heldParams: TypeIDList.create(0), holdsDefault: false, refused: false, boundsRefused: false, paramsKnown: false, facts: FuncFacts.none(), throwsUndeclared: false, preconditions: RequireTermList.create(0), paramNames: MemberRoster.new()}
 	end 'make'
 
 	// declaredOn is the type or the interface that the function is a member of as a program writes it: for a method that
@@ -4543,24 +4549,6 @@ export function elementwiseMethod(op Intrinsic) returns Option with String
 	return Option.none
 end 'elementwiseMethod'
 
-// coroutineMethod is the name of the static of the core's extension of a built-in's owner that an async call of the built-in
-// starts its coroutine at, or none for a function that is no built-in: the built-in is lowered in place and names no function a
-// green thread could start at, so the library's function makes the call (stdlib/core/BuiltinCoroutines_gen.maxon, which
-// tools/gen/builtin writes for every static built-in of a type a program names whose owner is not generic), as maxon's coroutine
-// does. It is the built-in's name and `Coroutine`; a built-in that has none, of a generic type, stays refused (E2015).
-export function coroutineMethod(op Intrinsic, name String) returns Option with String
-	if op == Intrinsic.intrNone then return Option.none
-	return Option.some("{name}{coroutineSuffix}")
-end 'coroutineMethod'
-
-let coroutineSuffix = "Coroutine"
-
-// reachedThroughBuiltin is whether the library's extension method name is one that the compiler calls in place of a built-in
-// (elementwiseMethod, coroutineMethod), which a program reaches by calling the built-in and never by the method's name.
-export function reachedThroughBuiltin(name String) returns bool
-	return builtinOfElementwise(name).isSome() or name.endsWith(coroutineSuffix)
-end 'reachedThroughBuiltin'
-
 // builtinOfElementwise is the name of the built-in method that the library's elementwise method stands for, or none for a
 // name that is no elementwise method. A program never names an elementwise method: it is reached through the built-in.
 export function builtinOfElementwise(name String) returns Option with String
@@ -4817,6 +4805,29 @@ export function callReceiver(tree Tree, e NodeID, kind CallKind) returns NodeID
 	return 0 as NodeID
 end 'callReceiver'
 
+// callSubject is what a call is made on besides its arguments: the object of a method (callReceiver) or the function value it calls,
+// or 0 for a call that has none.
+export function callSubject(tree Tree, e NodeID, kind CallKind) returns NodeID
+	return callExprCallee(tree, id: e) if kind == CallKind.callValue else callReceiver(tree, e: e, kind: kind)
+end 'callSubject'
+
+// subjectConv is how the call info takes its subject (callSubject), whose type is t: a call of a function value that mutates its
+// captures changes the value.
+export function subjectConv(tt TypeSlot, reads TypeTable, info CallInfo, t TypeID) returns Convention
+	if info.kind != CallKind.callValue then return info.selfConv
+	return Convention.convMutates if isMutatingFunction(tt, reads: reads, t: t) else Convention.convLet
+end 'subjectConv'
+
+// subjectPlace is the place of a call's subject among those of what its coroutine owns (Typing.asyncOwned), and startPlaces how many
+// places there are: the call's parameters, and the subject after them.
+export function subjectPlace(info CallInfo) returns Count
+	return info.ordered.count()
+end 'subjectPlace'
+
+export function startPlaces(info CallInfo) returns Count
+	return table.successor(info.ordered.count())
+end 'startPlaces'
+
 // isNameRead is whether the expression e is a name: one written so, or a read Type.member of a static let in a constant's
 // value, a closure's body there included, which is typed as a name before the tree makes it one (check.readTypeStatic).
 export function isNameRead(tree Tree, typing Typing, e NodeID) returns bool
@@ -5011,6 +5022,23 @@ export function lendingCall(tree Tree, typing Typing, e NodeID) returns NodeID
 	return e if lends else 0 as NodeID
 end 'lendingCall'
 
+// awaitGivesPlace is whether an await of a call that lends a place of the type t gives the place: a managed value's or a view's,
+// which is no managed value. A scalar's is read as a value.
+export function awaitGivesPlace(tt TypeSlot, reads TypeTable, t TypeID) returns bool
+	return isManagedType(tt, reads: reads, t: t) or hasTypeKind(tt, reads: reads, t: t, kind: TypeKind.builtinView)
+end 'awaitGivesPlace'
+
+// madeCall is the call that the evaluation of e makes for e's value: e itself where it is a call, the call that an await at once,
+// 'await async f(x)', starts and waits for, and 0 for any other expression. A rule that knows something of a call's value where
+// the call stands asks it, so that it knows the same of the await.
+export function madeCall(tree Tree, typing Typing, e NodeID) returns NodeID
+	let k = tree.kindOf(e)
+	if k == NodeKind.callExpr then return e
+	if k != NodeKind.awaitExpr then return 0 as NodeID
+	let started = throughPlace(tree, typing: typing, e: awaitExprE(tree, id: e))
+	return asyncExprCall(tree, id: started) if tree.kindOf(started) == NodeKind.asyncExpr else 0 as NodeID
+end 'madeCall'
+
 // awaitedLend is the call that lends what the await or the cancel at at takes from its promise (Typing.awaitedLends), and 0
 // where the promise gives a value of its own.
 export function awaitedLend(typing Typing, at NodeID) returns NodeID
@@ -5202,20 +5230,6 @@ export function loadStub(p Project, mutates ft FuncSlot, funcReads FuncTable, mu
 	ft.openEntry(stub).result = ResultConv.resultBorrowed
 	return stub
 end 'loadStub'
-
-// byteStub is the function that a coroutine runs in place of f, a free or a static function, where an async call gives the
-// parameters at byteParams a place one byte wide that a method lends (ir.lentInByte): it is given the address of the byte,
-// gives f a word that holds it, and stores the word's byte back once f returns or throws. The word lies in the
-// coroutine's own frame, so it lives while the coroutine is suspended, and a coroutine cancelled before it starts writes nothing.
-export function byteStub(p Project, mutates ft FuncSlot, funcReads FuncTable, mutates tt TypeSlot, reads TypeTable, f FuncID, byteParams ParamIndexList) returns FuncID
-	let takesCount = funcEntry(ft, funcReads: funcReads, f: f).facts.takesCount
-	let owner = funcEntry(ft, funcReads: funcReads, f: f).ownerTy
-	let stub = adapterStub(p, ft: ft, funcReads: funcReads, tt: tt, reads: reads, method: f, owner: owner, does: "given the bytes {byteParams.joined(separator: ",")}")
-	ft.openEntry(stub).byteParams = byteParams.clone()
-	ft.openEntry(stub).result = funcEntry(ft, funcReads: funcReads, f: f).result
-	ft.openEntry(stub).facts.takesCount = takesCount
-	return stub
-end 'byteStub'
 
 // adapterStub is the stub that is called on a value of owner in place of method and does what does says besides: it takes what
 // method takes, as method does, and throws and gives what method does, but for what its caller sets. There is one for each in

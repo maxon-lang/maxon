@@ -167,6 +167,7 @@ export function operandUse(f IrFunction, x Instr, operand Operand, calls CallUse
 		opCall gives calls.argument(f, x: x, word: listed(x, operand: operand, count: callArgsCount(x)))
 		opCallRuntime gives calls.argument(f, x: x, word: listed(x, operand: operand, count: callRuntimeArgsCount(x)))
 		opAsync gives calls.argument(f, x: x, word: listed(x, operand: operand, count: asyncArgsCount(x)))
+		opStart gives startedWith(f, x: x, word: listed(x, operand: operand, count: startArgsCount(x)))
 		opCallValue gives calls.argument(f, x: x, word: listed(x, operand: operand, count: callValueArgsCount(x)))
 		opCallWitness gives calls.argument(f, x: x, word: listed(x, operand: operand, count: callWitnessArgsCount(x)))
 		opCallImport gives calls.argument(f, x: x, word: listed(x, operand: operand, count: callImportArgsCount(x)))
@@ -284,6 +285,17 @@ function captured(f IrFunction, x Instr, at Count) returns OperandUse
 	return OperandUse.keeps
 end 'captured'
 
+// startedWith is the use of the argument word `word` of the start body that x starts, as an async call's of a function
+// (started). The word past the body's parameters is the area of its result.
+function startedWith(f IrFunction, x Instr, word Count) returns OperandUse
+	let body = startBody(f, x: x)
+	if word >= f.bodyAt(body).startBody.params.count() then return OperandUse.takes
+	let access = table.itemAt(f.bodyAt(body).startBody.params, at: word).access
+	// A receiver or a function value that the call changes is passed as itself, and stays its owner's.
+	let lent = access == ParamAccess.changes and owning(f.regAt(regIndex(f.argAt(try startArgsStart(x) + word otherwise panic("ir: an argument past the pool")))))
+	return OperandUse.lent if lent else started(access)
+end 'startedWith'
+
 // Given is what a call gives a register that receives its value or its error: nothing, a word that owns nothing or of which
 // the call does not say whether it owns something, or a value that its caller owns.
 export enum Given
@@ -379,7 +391,8 @@ export type CallUses
 	export function result(f IrFunction, x Instr) returns CallResult
 		return match x.op 'op'
 			opCall gives borrowedWhere(self.lendsOwnResult(callCallee(f, x: x)))
-			opAsync gives CallResult.owned
+			opAsync or
+			opStart gives CallResult.owned
 			opCallValue or
 			opCallWitness gives borrowedWhere(lendsItsResult(x))
 			opCallRuntime gives runtimeResult(f, x: x)
@@ -393,7 +406,7 @@ export type CallUses
 		if x.op == Opcode.opCall and table.itemAt(giving, at: self.entryOf(callCallee(f, x: x))) then return Given.owned
 		if x.op == Opcode.opCallValue and callValueOwnedResult(x) then return Given.owned
 		if x.op == Opcode.opCallWitness and callWitnessOwnedResult(x) then return Given.owned
-		if x.op == Opcode.opAsync then return Given.owned
+		if x.op == Opcode.opAsync or x.op == Opcode.opStart then return Given.owned
 		if x.op != Opcode.opCallRuntime then return Given.nothing
 		if callRuntimeOwnedResult(x) then return Given.owned
 		return Given.word if givesFresh(callRuntimeSymbol(x)) else Given.nothing
@@ -411,9 +424,11 @@ export type CallUses
 	// lends it.
 	function direct(callee ast.FuncID, word Count) returns OperandUse
 		return match self.access(callee, word: word) 'access'
-			reads gives OperandUse.projects if self.lendsOwnResult(callee) else OperandUse.reads
+			reads or
+			looksAround gives OperandUse.projects if self.lendsOwnResult(callee) else OperandUse.reads
 			changes gives OperandUse.changes
-			owns gives OperandUse.takes
+			owns or
+			holds gives OperandUse.takes
 		end 'access'
 	end 'direct'
 
@@ -460,9 +475,11 @@ end 'thrownBy'
 // the callee reads, and takes the rest.
 function started(access ParamAccess) returns OperandUse
 	return match access 'access'
-		reads gives OperandUse.keeps
+		reads or
+		looksAround gives OperandUse.keeps
 		changes or
-		owns gives OperandUse.takes
+		owns or
+		holds gives OperandUse.takes
 	end 'access'
 end 'started'
 

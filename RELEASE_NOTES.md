@@ -159,7 +159,7 @@ release's version as its heading when the release is cut.
   changed a copy, and the element kept its value.
   Fix: change the variable in the loop's body, or pass it to a `mutates` parameter.
 - In generic code, a call that leaves out an argument whose default lends a value of a type parameter's type, or one that holds
-  such a value, and gives it to a coroutine that its statement does not await, a message or the factory of a service, needs that
+  such a value, and gives it to a message or the factory of a service, needs that
   type to be `Copyable` (`E3901`), as any copy there does. 0.7.0 copied the value at an instance that could, and at any other the
   compiler panicked.
   Fix: add the bound `where T implements Copyable`, or pass the argument.
@@ -357,6 +357,14 @@ release's version as its heading when the release is cut.
   `take(entry, n: try count(), m: await read)`, where `read` is `async length(name)` and `name` is lent from `entry`.
   0.6.0 compiled it, and the coroutine read freed memory.
   Fix: `await` the coroutine before the statement that moves the value, or give it a `.clone()`.
+- Generic code is held at each instance to what an `async` call may give its coroutine: a value bound to its green thread is
+  `E3217` there and one that can hold a `Reply` `E3222`, as in code that names the type. With
+  `function ask(s T) uses T returns bool where T implements Told`, whose body is `return await async told(s)`, `ask(pin)` of a type that
+  holds a `MachinePin` is refused, at the `async` call. 0.7.0 compiled it, and the program could end in a fatal error when the coroutine
+  released the pin. So is a closure of generic code that captures one, `function() gives s.told()`, a `Reply` that generic code puts in
+  an interface value, and a coroutine or a closure given an iterator or a view over values bound to their green thread.
+  Fix: make the call without `async`, or read what the coroutine needs before it, `let told = s.told()`, and pass that; pass the
+  value to the closure's call as an argument in place of the capture.
 - A `parallel` loop that reads the collection whose elements it changes inside the payload of a generic service's message
   is `E3962`, as the read is anywhere else in the loop's body. 0.7.0 compiled it where the payload takes its type from the
   message, as `Box.Message.put(Sized.of(size(xs)))` does in `parallel x in xs` with a `Sized uses U` whose `of` names no `U`.
@@ -463,6 +471,18 @@ release's version as its heading when the release is cut.
 
 ### Added
 
+- **`async f(x)` starts whatever `f(x)` calls**: a method of a value, a closure or another function value, a call through an interface,
+  a built-in (`async xs.count()`), and a function that returns a float, takes a `lazy` parameter (`async log.info("x = {n}")`)
+  or throws an error that holds a borrow; each but the last two was `E2015`. A coroutine makes the argument of a lazy parameter
+  itself, and only where the function reads it. An argument may lie in a value that the statement makes, or borrow one
+  (`async show(rows().get(0))`, `E3901` and `E3927` before), which then moves into the coroutine; a `mutates` parameter takes an
+  element or a field of `self`; and a `let` parameter takes a promise. `await async f(x)` takes every argument that `f(x)` takes, one that is
+  not `Droppable` too (`await async conn.close()`, `E2015` before). A promise of a place that is lent through a temporary iterator, or a
+  record or tuple that holds nothing but one, is kept as any is (`let p = async nameOf(try names.createIterator() otherwise return)`,
+  `E3927` before).
+  A coroutine that read what a lazy parameter gave read freed memory, and one given `freeze(value)` at a parameter that reads
+  the contents leaked it. One refusal is new: a promise whose call is given an interface value that another call lends
+  (`async show(petOf(dog))`) stays in its scope also where `dog` is a constant (`E3212`); to hand it on, pass a clone.
 - `File.replace(path, content: bytes, guarantee: FileGuarantee.atomic)` creates or replaces a file in one rename.
   Choose `FileGuarantee.durable` to request persistence as well. `FileWriter.openNew` accepts an optional `mode:`.
 - A `match` arm can change a payload in place: `port(mutates p) then p.wait()` binds the payload where it lies in the subject,

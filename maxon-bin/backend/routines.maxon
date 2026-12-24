@@ -2144,32 +2144,94 @@ function dropHoldsAndRecord(mutates u CodeUnit, a ast.TargetArch, p ast.Project,
 	callRuntimeWithWork(u, a: a, entry: ir.Rt.rtFreeUncounted)
 end 'dropHoldsAndRecord'
 
-// emitAsyncThunk writes the thunk a coroutine runs, which greenMain calls with the coroutine by the internal convention: it
-// calls the function an async call starts with the coroutine's argument words, each in the place the convention passes
-// its parameter in (a float's bits in a vector register), keeps what the function failed with in the coroutine for the
-// await, and gives back what it returned as a word, a float's bits among them. Once the function returns it drops the
-// arguments whose places owns holds, a set of wide, which the async call moved in for let parameters (ir.callOwnership).
-// Every unit that starts the function writes it, and the link keeps one, as it does an instance.
-function emitAsyncThunk(mutates u CodeUnit, p ast.Project, mutates ms ast.ModuleState, symbol String, callee ast.FuncID, calleeSymbol String, owns table.ArgSet, wide table.WideArgs)
-	var unrecorded = ast.TargetReads.none()
-	let a = p.targetReadBy(unrecorded).arch
+// StartedCode is what the coroutine of an async call runs, the function it starts or a start body, as its thunk calls it: symbol is its
+// link name, and start what names the green thread. floats says of each word it takes, the area of its result among them, whether it
+// is a float, and floatResult and stringResult the same of its result; fails is whether it throws, and placed whether its result goes
+// to a box that the async call made for it. drops are the arguments that the thunk may have to end.
+type StartedCode
+	var symbol as String
+	var start as ir.GreenStart
+	var floats as Array with bool
+	var floatResult as bool
+	var stringResult as bool
+	var fails as bool
+	var placed as bool
+	var drops as StartedDrops
+
+	static function make(consumes symbol String, consumes start ir.GreenStart, consumes floats Array with bool, floatResult bool, stringResult bool, fails bool, placed bool, consumes drops StartedDrops) returns StartedCode
+		return StartedCode{symbol: symbol, start: start, floats: floats, floatResult: floatResult, stringResult: stringResult, fails: fails, placed: placed, drops: drops}
+	end 'make'
+end 'StartedCode'
+
+// StartedDrop is an argument of a coroutine at the word word, of the type ty, that its thunk ends: one that the async call moved in
+// for a let parameter (moved), once the code has run or where it never does, and one that the code owns only where it never does.
+type StartedDrop
+	var word as Count
+	var ty as ast.TypeID
+	var moved as bool
+
+	static function make(word Count, ty ast.TypeID, moved bool) returns StartedDrop
+		return StartedDrop{word: word, ty: ty, moved: moved}
+	end 'make'
+end 'StartedDrop'
+
+typealias StartedDrops = Array with StartedDrop
+
+// startedFunction is the function callee, whose link name is symbol, as a coroutine runs it that owns the arguments whose places
+// owns holds, a set of wide, which the async call moved in for let parameters (ir.callOwnership).
+function startedFunction(p ast.Project, mutates ms ast.ModuleState, callee ast.FuncID, consumes symbol String, owns table.ArgSet, wide table.WideArgs) returns StartedCode
 	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: callee)
 	let fails = entry.errTy != ast.noType
-	var sigWide = table.WideArgs.none
-	let sig = ir.funcSignature(p, ms: ms, fid: callee, wide: sigWide)
-	// The area of the result: the box the async call made for one held in place, or a frame's for a lent tuple.
 	let placed = ast.resultInPlace(ms.types, reads: p.types, result: entry.result, t: entry.retTy)
 	let floats = wordFloats(p, ms: ms, fid: callee)
-	let words = floats.count()
-	if words != asyncCallWords(p, ms: ms, callee: callee) 'counted'
-		panic("backend: the thunk of {calleeSymbol} passes other words than its async call writes")
-	end 'counted'
+	if floats.count() != asyncCallWords(p, ms: ms, callee: callee) then panic("backend: the thunk of {symbol} passes other words than its async call writes")
+	var sigWide = table.WideArgs.none
+	let sig = ir.funcSignature(p, ms: ms, fid: callee, wide: sigWide)
+	let first = ast.leadingParams(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: callee))
+	var drops = StartedDrops.create(0)
+	var words as Array with bool
+	words = Array.create(0)
+	for place in 0 upto signaturePlaces(p, ms: ms, fid: callee) 'places'
+		let word = words.count()
+		pushPlaceWords(words, args: sig.args, strings: sig.strings, wide: sigWide, place: place)
+		if place < first then continue 'places'
+		let i = place - first
+		let ty = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: callee).paramTypeAt(i)
+		let moved = table.hasArg(owns, place: place, wide: wide)
+		let consumed = ir.paramWordDrops(ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, f: callee, word: place)
+		if moved or consumed then drops.push(StartedDrop.make(word, ty: ty, moved: moved))
+	end 'places'
+	return StartedCode.make(symbol, start: ir.GreenStart.running(callee), floats: floats, floatResult: sig.result, stringResult: sig.stringResult, fails: fails, placed: placed, drops: drops)
+end 'startedFunction'
+
+// startedBody is the start body, whose link name is symbol, as a coroutine runs it. It takes every word in a general register, as a
+// behaviour's body does, gives a float as its bits, and ends what it owns itself once it runs.
+function startedBody(body ir.IrFunction, consumes symbol String) returns StartedCode
+	let words = parameterWords(body.paramCount, strings: body.stringParams, wide: body.wideArgs)
+	var drops = StartedDrops.create(0)
+	for (i, param) in body.startBody.params.enumerated() 'params'
+		if not ir.takesArgument(param.access) then continue 'params'
+		drops.push(StartedDrop.make(parameterWords(i as Count, strings: body.stringParams, wide: body.wideArgs), ty: param.ty, moved: false))
+	end 'params'
+	return StartedCode.make(symbol, start: body.threadStart.clone(), floats: Array.filled(words, value: false), floatResult: false, stringResult: body.stringResult, fails: body.startBody.errTy != ast.noType, placed: body.takesArea and not body.lendsResult, drops: drops)
+end 'startedBody'
+
+// emitAsyncThunk writes the thunk a coroutine runs, which greenMain calls with the coroutine by the internal convention: it
+// calls the code that the async call starts with the coroutine's argument words, each in the place the convention passes
+// its parameter in (a float's bits in a vector register), keeps what the code failed with in the coroutine for the
+// await, and gives back what it returned as a word, a float's bits among them. Once the code returns it drops the
+// arguments that the async call moved in for let parameters. Every unit that starts a function writes its thunk, and the link
+// keeps one, as it does an instance.
+function emitAsyncThunk(mutates u CodeUnit, p ast.Project, mutates ms ast.ModuleState, symbol String, started StartedCode, instance bool)
+	var unrecorded = ast.TargetReads.none()
+	let a = p.targetReadBy(unrecorded).arch
+	let words = started.floats.count()
 	let args = CoroutineArgs.of(words)
 	var places = project.CountList.create(0)
-	let stacked = placeArgs(a, floats: floats, places: places)
-	nameStart(u, p: p, ms: ms, symbol: symbol, start: ir.GreenStart.running(callee))
+	let stacked = placeArgs(a, floats: started.floats, places: places)
+	nameStart(u, p: p, ms: ms, symbol: symbol, start: started.start)
 	u.beginSection(SectionKind.routine)
-	u.defineFunction(symbol, instance: true)
+	u.defineFunction(symbol, instance: instance)
 	routinePrologue(u, a: a, locals: 3)
 	requireThunkScratch(a, count: words)
 	let join = u.asm.newLabel()
@@ -2186,37 +2248,44 @@ function emitAsyncThunk(mutates u CodeUnit, p ast.Project, mutates ms ast.Module
 	end 'stack'
 	for i in 0 upto words 'registers'
 		if not isStackPlace(a, place: try places.get(i) otherwise panic("places: index out of range")) 'inRegister'
-			RoutineOp.loadPlace(try places.get(i) otherwise panic("places: index out of range"), float: floats.get(i), base: rThunkBase, disp: imm32Of(args.wordAt(i))).emit(u, a: a)
+			RoutineOp.loadPlace(try places.get(i) otherwise panic("places: index out of range"), float: started.floats.get(i), base: rThunkBase, disp: imm32Of(args.wordAt(i))).emit(u, a: a)
 		end 'inRegister'
 	end 'registers'
-	RoutineOp.callSymbol(calleeSymbol.clone()).emit(u, a: a)
+	RoutineOp.callSymbol(started.symbol.clone()).emit(u, a: a)
 	RoutineOp.closeArgs(stacked).emit(u, a: a)
-	if sig.result then RoutineOp.resultFromFloat.emit(u, a: a)
-	if sig.stringResult then boxResultString(u, a: a, p: p, ms: ms)
-	if owns != table.noArgs 'moved'
+	if started.floatResult then RoutineOp.resultFromFloat.emit(u, a: a)
+	if started.stringResult then boxResultString(u, a: a, p: p, ms: ms)
+	if movesIn(started.drops) 'moved'
 		keepResults(u, a: a)
-		dropOwnedArguments(u, a: a, p: p, ms: ms, callee: callee, args: args, owns: owns, wide: wide, started: true)
+		dropOwnedArguments(u, a: a, p: p, ms: ms, drops: started.drops, args: args, started: true)
 		restoreResults(u, a: a)
 	end 'moved'
 	RoutineOp.jump(join).emit(u, a: a)
 	RoutineOp.bind(skip).emit(u, a: a)
-	dropOwnedArguments(u, a: a, p: p, ms: ms, callee: callee, args: args, owns: owns, wide: wide, started: false)
+	dropOwnedArguments(u, a: a, p: p, ms: ms, drops: started.drops, args: args, started: false)
 	RoutineOp.moveImm(rResult, imm: 0).emit(u, a: a)
 	RoutineOp.moveImm(rError, imm: 0).emit(u, a: a)
-	if sig.stringResult 'emptyString'
+	if started.stringResult 'emptyString'
 		RoutineOp.moveImm(rResultWord, imm: 0).emit(u, a: a)
 		boxResultString(u, a: a, p: p, ms: ms)
 	end 'emptyString'
 	RoutineOp.bind(join).emit(u, a: a)
-	if placed then freeUnreturnedBox(u, a: a, args: args)
+	if started.placed then freeUnreturnedBox(u, a: a, args: args)
 	// Both paths have read the image for the last time here, and the call or the drops left their results to keep.
 	if args.imaged then freeArgImage(u, a: a, args: args)
-	if fails 'fails'
+	if started.fails 'fails'
 		RoutineOp.load(rThunkBase, base: rFrame, disp: routineArg).emit(u, a: a)
 		RoutineOp.store(rThunkBase, disp: imm32Of(greenErrorOffset), src: rError).emit(u, a: a)
 	end 'fails'
 	rEpilogue(u, a: a)
 end 'emitAsyncThunk'
+
+function movesIn(drops StartedDrops) returns bool
+	for drop in drops 'drops'
+		if drop.moved then return true
+	end 'drops'
+	return false
+end 'movesIn'
 
 // boxResultString puts the String a coroutine's function returned in a box of its own, whose address the coroutine keeps as
 // the word it gives: a promise holds a word, and the code that takes the value takes the String out of the box.
@@ -2261,9 +2330,7 @@ function freeUnreturnedBox(mutates u CodeUnit, a ast.TargetArch, args CoroutineA
 	let returned = u.asm.newLabel()
 	RoutineOp.branchTest(MCond.notEqual, left: rResult, right: rResult, label: returned).emit(u, a: a)
 	keepResults(u, a: a)
-	loadArgsBase(u, a: a, args: args, dst: rWork)
-	RoutineOp.load(rWork, base: rWork, disp: imm32Of(args.wordAt(table.predecessor(args.words)))).emit(u, a: a)
-	callRuntimeWithWork(u, a: a, entry: ir.Rt.rtFree)
+	freeCoroutineArgument(u, a: a, args: args, word: table.predecessor(args.words))
 	restoreResults(u, a: a)
 	RoutineOp.bind(returned).emit(u, a: a)
 end 'freeUnreturnedBox'
@@ -2284,33 +2351,23 @@ function dropResult(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutates
 	RoutineOp.bind(none).emit(u, a: a)
 end 'dropResult'
 
-// dropOwnedArguments drops the arguments of a coroutine that it owns and its function does not: the let arguments whose
-// places owns holds, a set of wide, which the async call moved in, and, for a coroutine whose promise was cancelled before
-// it started, what a consumes parameter took, which a function that ran dropped itself. The rest the caller lent, and
-// keeps. The promises that the drops queued are settled once every argument is dropped.
-function dropOwnedArguments(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutates ms ast.ModuleState, callee ast.FuncID, args CoroutineArgs, owns table.ArgSet, wide table.WideArgs, started bool)
-	var sigWide = table.WideArgs.none
-	let sig = ir.funcSignature(p, ms: ms, fid: callee, wide: sigWide)
-	let first = ast.leadingParams(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: callee))
-	var words as Array with bool
-	words = Array.create(0)
+// dropOwnedArguments ends the arguments drops of a coroutine whose words args says: those the async call moved in for let
+// parameters, and, for a coroutine whose promise was cancelled before it started, those its code owns, which code that ran
+// ended itself. The rest the caller lent, and keeps. The promises that the drops queued are settled once every argument is
+// dropped.
+function dropOwnedArguments(mutates u CodeUnit, a ast.TargetArch, p ast.Project, mutates ms ast.ModuleState, drops StartedDrops, args CoroutineArgs, started bool)
 	var settles = false
-	for place in 0 upto signaturePlaces(p, ms: ms, fid: callee) 'places'
-		let word = words.count()
-		pushPlaceWords(words, args: sig.args, strings: sig.strings, wide: sigWide, place: place)
-		if place < first then continue 'places'
-		let i = place - first
-		let ty = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: callee).paramTypeAt(i)
-		if table.hasArg(owns, place: place, wide: wide) 'moved'
-			dropMovedArgument(u, a: a, p: p, ms: ms, args: args, word: word, ty: ty)
-			let owned = movedArgumentType(p, ms: ms, ty: ty)
+	for drop in drops 'drops'
+		if drop.moved 'moved'
+			dropMovedArgument(u, a: a, p: p, ms: ms, args: args, word: drop.word, ty: drop.ty)
+			let owned = movedArgumentType(p, ms: ms, ty: drop.ty)
 			settles = settles or ast.dropSettles(ms.types, reads: p.types, t: owned)
-		end 'moved' else if not started and ir.paramWordDrops(ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, f: callee, word: place) 'consumed'
+		end 'moved' else if not started 'consumed'
 			loadArgsBase(u, a: a, args: args, dst: rThunkBase)
-			dropValueAt(u, a: a, p: p, ms: ms, base: rThunkBase, offset: args.wordAt(word), ty: ty)
-			settles = settles or ast.dropSettles(ms.types, reads: p.types, t: ty)
+			dropValueAt(u, a: a, p: p, ms: ms, base: rThunkBase, offset: args.wordAt(drop.word), ty: drop.ty)
+			settles = settles or ast.dropSettles(ms.types, reads: p.types, t: drop.ty)
 		end 'consumed'
-	end 'places'
+	end 'drops'
 	if settles then RoutineOp.callSymbol(ir.rtSymbol(ir.Rt.rtAsyncSettleDrops)).emit(u, a: a)
 end 'dropOwnedArguments'
 
@@ -2334,10 +2391,15 @@ function dropMovedArgument(mutates u CodeUnit, a ast.TargetArch, p ast.Project, 
 	RoutineOp.load(rThunkBase, base: rThunkBase, disp: imm32Of(args.wordAt(word))).emit(u, a: a)
 	dropValueAt(u, a: a, p: p, ms: ms, base: rThunkBase, offset: ir.viewSourceWord * wordBytes, ty: owned)
 	// The drop's call leaves no register as it was, so the box's address is read again.
+	freeCoroutineArgument(u, a: a, args: args, word: word)
+end 'dropMovedArgument'
+
+// freeCoroutineArgument frees the box whose address is the argument at word of a coroutine.
+function freeCoroutineArgument(mutates u CodeUnit, a ast.TargetArch, args CoroutineArgs, word Count)
 	loadArgsBase(u, a: a, args: args, dst: rWork)
 	RoutineOp.load(rWork, base: rWork, disp: imm32Of(args.wordAt(word))).emit(u, a: a)
 	callRuntimeWithWork(u, a: a, entry: ir.Rt.rtFree)
-end 'dropMovedArgument'
+end 'freeCoroutineArgument'
 
 // DueThunk is a thunk of a coroutine that a unit is still to write: of the function callee, which owns the arguments whose
 // places owns holds (ir.callOwnership), a set of wide, besides what callee consumes.

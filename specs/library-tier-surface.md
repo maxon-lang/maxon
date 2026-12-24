@@ -544,10 +544,10 @@ end 'main'
 error E3185: <fragment>:3:27: call to '__Builtins.currentProcessId' from outside the library tiers: '__Builtins' names a raw runtime intrinsic, callable only from a source file in the stdlib/ or runtime/ the running compiler compiles with, or in the maxon-bin/ of the checkout that built it or pins it as its seed — use 'Process.id()'
 ```
 
-<!-- test: an-async-builtins-call-in-the-library-tier-is-not-a-spawnable-function -->
+<!-- test: an-async-builtins-call-in-the-library-tier-runs-in-its-coroutine -->
 <!-- tier: stdlib -->
-In the library tier the door lets the call through, and the spawn then finds no function to start: an
-intrinsic is lowered in place and has no address a green thread could begin at.
+In the library tier the door lets the call through, and the coroutine makes the call, in which the
+intrinsic is lowered in place as in any other.
 ```maxon
 function main() returns ExitCode
 	let p = async __Builtins.currentProcessId()
@@ -555,8 +555,11 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E2015: specs/library-tier-surface/an-async-builtins-call-in-the-library-tier-is-not-a-spawnable-function.maxon:3:27: `async __Builtins.currentProcessId(…)` — `__Builtins.currentProcessId` is a runtime intrinsic the compiler lowers in place, so it names no function a green thread could start at; call it directly, or spawn a function that calls it
+```exitcode
+0
+```
+```stdout
+true
 ```
 
 <!-- test: error.a-bare-managed-in-a-user-array-extension-is-refused -->

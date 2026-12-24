@@ -140,7 +140,8 @@ a place that the function was lent).
 
 A coroutine that the statement does not await, a message and the factory of a service own the default that the call leaves out,
 for a `let` parameter too. One that makes a value gives it to them, whether or not its type can be copied. One that lends a
-place gives them a copy of it, and is **E3901** at the call where the type has no `clone()`: write the argument there.
+place gives them a copy of it. Where the type has no `clone()`, a coroutine reads the place itself, and a message or a factory is
+**E3901** at the call: write the argument there.
 
 ## Caller-Location Defaults (`__line__`, `__file__`)
 

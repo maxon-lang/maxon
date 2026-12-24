@@ -433,11 +433,10 @@ function lentValueAt(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleStat
 	return d
 end 'lentValueAt'
 
-// lowerAdapterStub is the IR of a stub of a table or a coroutine (ast.FuncEntry.adapts): it passes what it is given to its
+// lowerAdapterStub is the IR of a stub of a table (ast.FuncEntry.adapts): it passes what it is given to its
 // function as it was given. A widening stub (ast.widenStub) puts the value the method gives in a new box on the heap, with
 // the table of its type as the stub's interface, which it gives; a load stub (ast.loadStub) gives the value in the place
-// whose address the method gives; a byte stub (ast.byteStub) passes the word that it keeps each byte in, and gives what its
-// function does. A function that fails fails the stub with its error, which is the requirement's, and has dropped what it
+// whose address the method gives. A function that fails fails the stub with its error, which is the requirement's, and has dropped what it
 // took.
 function lowerAdapterStub(p ast.Project, mutates ms ast.ModuleState, fn ast.FuncID, mutates instances InstanceSet) returns IrFunction
 	var l = startStub(p, ms: ms, fn: fn, instances: instances)
@@ -448,33 +447,21 @@ function lowerAdapterStub(p ast.Project, mutates ms ast.ModuleState, fn ast.Func
 		let byAddress = takesSelfByAddress(p, ms: ms, f: fn)
 		args.push(passedParam(l, p: p, ms: ms, index: index, conv: stub.selfConv, byAddress: byAddress, t: stub.ownerTy))
 		index = table.successor(index)
-	end 'receiver' else if stub.facts.takesCount 'count'
-		args.push(paramReg(l, index: index, kind: IrKind.kindScalar))
-		index = table.successor(index)
-	end 'count'
-	let bytes = stub.byteParams.count() > 0
-	for (i, param) in stub.params.enumerated() 'params'
-		if stub.byteParams.contains(i as Count) 'byte'
-			let at = paramReg(l, index: index, kind: IrKind.kindScalar)
-			args.push(lentBytePlace(l, at: at))
-		end 'byte' else 'word'
-			args.push(passedParam(l, p: p, ms: ms, index: index, conv: param.conv, byAddress: ast.isByAddress(param.conv), t: param.ty))
-		end 'word'
+	end 'receiver'
+	for param in stub.params 'params'
+		args.push(passedParam(l, p: p, ms: ms, index: index, conv: param.conv, byAddress: ast.isByAddress(param.conv), t: param.ty))
 		index = table.successor(index)
 	end 'params'
-	let from = stub.retTy if bytes else stub.widenedFrom
+	let from = stub.widenedFrom
 	let loads = from == ast.noType
 	var v = noReg
 	if from != p.builtins.voidTy then v = newReg(l, kind: IrKind.kindScalar if loads else kindOf(l, p: p, ms: ms, t: from))
 	let err = errorRegOf(l, p: p, ms: ms, errTy: stub.errTy)
 	emitCall(l, p: p, ms: ms, dst: v, target: stub.adapts, args: args, err: err)
-	writeBack(l, p: p, ms: ms, mark: 0)
 	// A stub is no test, so no handler reports its failure at a node.
 	if err != noReg then continueUnlessThrown(l, p: p, ms: ms, err: err, t: stub.errTy, at: 0 as ast.NodeID)
 	var result as Reg
-	if bytes 'same'
-		result = placedResult(l, p: p, ms: ms, v: v, t: stub.retTy)
-	end 'same' else if loads 'load'
+	if loads 'load'
 		// Only after the failure is passed on: a method that failed gave no address.
 		let lent = lentValueAt(l, p: p, ms: ms, addr: v, t: stub.retTy)
 		result = placedResult(l, p: p, ms: ms, v: lent, t: stub.retTy)
@@ -486,13 +473,13 @@ function lowerAdapterStub(p ast.Project, mutates ms ast.ModuleState, fn ast.Func
 	return finishStub(l, p: p, ms: ms, fn: fn, result: result, instances: instances)
 end 'lowerAdapterStub'
 
-// placedResult is what a stub returns where its function gave v, noReg for nothing: a result held in place, and the words of
-// a lent tuple, view or interface value, go to the area that the stub's caller passed. t is the type of what the stub gives.
+// placedResult is what a value stub or a start body returns where its value is v, noReg for nothing: a result held in place, and the words of
+// a lent tuple, view or interface value, go to the area that its caller passed. t is the type of what it gives.
 function placedResult(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, v Reg, t ast.TypeID) returns Reg
 	if v == noReg then return konst(l, value: 0 as Word)
 	if not l.b.f.takesArea then return v
 	if l.lentWords > 0 then return lentToArea(l, p: p, ms: ms, v: v, t: t)
-	let area = paramReg(l, index: table.predecessor(l.b.f.paramCount), kind: IrKind.kindScalar)
+	let area = areaReg(l, kind: IrKind.kindScalar)
 	if l.lentElements > 0 'lentTuple'
 		fillTuple(l, dst: area, src: v, shape: tupleShape(p, ms: ms, t: t))
 	end 'lentTuple' else 'inPlace'

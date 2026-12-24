@@ -1,0 +1,81 @@
+// The await of an access that is not proven to succeed needs a `try`, and what the coroutine was given to read changes for no
+// one before it. A promise whose coroutine reads words of this frame stays in it, and one is given no borrow that cannot be
+// followed.
+// unsupported-targets: wasm32-wasi
+// expect-error: E3057 at 49:9
+// expect-error: E3943 at 55:2
+// expect-error: E3102 at 61:21
+// expect-error: E3212 at 67:9
+// expect-error: E3927 at 75:31
+typealias Num = int(0 to 1000000)
+
+typealias Nums = Array with Num
+
+type Row
+	export var n as Num
+
+	static function make(n Num) returns Self
+		return Self{n: n}
+	end 'make'
+end 'Row'
+
+type Pair
+	export var left as Row
+	export var right as Row
+
+	static function make() returns Self
+		return Self{left: Row.make(1), right: Row.make(2)}
+	end 'make'
+end 'Pair'
+
+typealias Act = function() returns Num mutates captures
+
+typealias Walk = ArrayIterator with Row
+
+typealias Rows = Array with Row
+
+typealias WalkJob = Promise with Walk
+
+function bump(mutates r Row) returns Num
+	return 3
+end 'bump'
+
+function run(mutates a Act) returns Num
+	return a()
+end 'run'
+
+function unproven(xs Nums, i Count) returns Num
+	let p = async xs.get(i)
+	return await p
+end 'unproven'
+
+function changed(mutates xs Nums) returns Num
+	if xs.count() == 0 then return 0
+	let p = async xs.get(0)
+	xs.clear()
+	return await p
+end 'changed'
+
+function two(mutates pair Pair)
+	let p = async bump(pair.left)
+	let q = async bump(pair.right)
+	print("{await p} {await q}\n")
+end 'two'
+
+function esc() returns Promise with Num
+	var k = Row.make(4)
+	return async run((function() gives bump(k)) as Act)
+end 'esc'
+
+function show(r Row) returns Num
+	return r.n
+end 'show'
+
+function unknown(consumes w WalkJob) returns Num
+	let p = async show((await w).current())
+	return await p
+end 'unknown'
+
+function main() returns ExitCode
+	return 0
+end 'main'

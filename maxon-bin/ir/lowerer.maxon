@@ -435,20 +435,39 @@ type ChunkErrors
 	end 'make'
 end 'ChunkErrors'
 
+// CopiedPlace is the slot of a start body that holds the value of the local loc of the function around it, a place that function
+// knows by address or a capture.
+type CopiedPlace
+	var loc as ast.LocalEntry
+	var slot as Count
+
+	static function make(consumes loc ast.LocalEntry, slot Count) returns CopiedPlace
+		return CopiedPlace{loc: loc, slot: slot}
+	end 'make'
+end 'CopiedPlace'
+
+typealias CopiedPlaces = Array with CopiedPlace
+
 // ChunkState is what the lowering of a parallel loop's chunk keeps (parallel.maxon): whether the function being lowered is a
 // chunk; for each parameter of the function around the loop that the body reads, the chunk's slot that holds it, or noSlot;
 // and the slot that holds what a failure in the body leaves, as errors says, or noSlot while nothing in the body can fail.
 // outerParams are, when it keeps spans, the debug entries of the outer function's parameters, which name the slots that hold
 // them in the chunk.
+// A start body whose call has lazy arguments is active too, once it holds what it was given itself (startreads.maxon): it runs after
+// the code around it has gone on, so it reads each place that it knows by address as its start left it, from a slot of copies, and
+// the area of its result from areaSlot, or noSlot while nothing reads it.
 type ChunkState
 	var active as bool
+	var copiesPlaces as bool
+	var copies as CopiedPlaces
+	var areaSlot as Index
 	var paramSlots as Array with Index
 	var outerParams as DebugList
 	var errorSlot as Index
 	var errors as ChunkErrors
 
 	static function none() returns ChunkState
-		return ChunkState{active: false, paramSlots: Array.create(0), outerParams: DebugList.create(0), errorSlot: noSlot, errors: ChunkErrors.make(ast.LoopFailure.failureTaken)}
+		return ChunkState{active: false, copiesPlaces: false, copies: CopiedPlaces.create(0), areaSlot: noSlot, paramSlots: Array.create(0), outerParams: DebugList.create(0), errorSlot: noSlot, errors: ChunkErrors.make(ast.LoopFailure.failureTaken)}
 	end 'none'
 
 	function paramSlotAt(at Count) returns borrowed Index
@@ -506,6 +525,8 @@ type Lowerer
 	var operators as OperatorFrameList
 	// writeBacks are what the places that the calls being lowered take by address are owed when they return.
 	var writeBacks as WriteBackList
+	// startsOwed are, by async call, what the places that its call was given are owed once its coroutine has ended (keepOwed).
+	var startsOwed as table.IntMap with WriteBackList
 	// lentPlaces are the variables lent a place to change around the code being lowered, innermost last.
 	var lentPlaces as LentPlaceList
 	// selfByAddress is whether self, or a mutating closure's capture of it, is the address of the caller's place
@@ -549,6 +570,8 @@ type Lowerer
 	var lentWords as Count
 	// chunk is the state of the lowering of a parallel loop's chunk, inactive for any other function.
 	var chunk as ChunkState
+	// given is, in a start body, the call it makes, as its parameters hold what the call is given.
+	var given as GivenCall
 	// wipes are the frame buffers of the function that __Raw.frameBufferWiped made, each written with zeros wherever the
 	// function is left (unwind, exitTerminal).
 	var wipes as WipeList
@@ -575,7 +598,7 @@ type Lowerer
 	var taken as Option with ExprRef
 
 	static function new(consumes instances InstanceSet) returns Lowerer
-		return Lowerer{module: 0 as diag.ModuleID, mi: 0 as Count, fnModule: 0 as diag.ModuleID, slotBase: 0 as Count, fn: ast.noFunc, origin: ast.noFunc, b: Builder.new(), instances: instances, bindParams: ast.TypeIDList.create(0), bindArgs: ast.TypeIDList.create(0), bindWitnesses: ast.WitnessList.create(0), jumps: JumpFrameList.create(0), cur: 0 as BlockID, scopes: ScopeList.create(0), ownerSlots: OwnerSlotList.create(0), selfOwner: noSlot, lentElements: 0, args: RegList.create(0), handlers: HandlerList.create(0), pending: PendingList.create(0), around: 0 as Count, operators: OperatorFrameList.create(0), writeBacks: WriteBackList.create(0), lentPlaces: LentPlaceList.create(0), selfByAddress: false, enclosingSelfByAddress: false, slotWords: Array.create(0), slotLent: Array.create(0), settledLent: noReg, elementLend: noReg, elementSlots: table.IntMap.new(), slotAreas: Array.create(0), slotScopes: table.IntMap.new(), keepScope: Option.none, keptSites: KeptSites.create(0), keptGroups: KeptGroups.create(0), keeping: DefaultKeeping.none(), writtenElsewhere: false, slotBindings: SlotNames.create(0), resultWords: 0, lentWords: 0, chunk: ChunkState.none(), wipes: WipeList.create(0), retSlot: noSlot, errSlot: noSlot, retTerms: BlockIDList.create(0), throwTerms: BlockIDList.create(0), exitsEmitted: 0 as Count, mergeConds: Array.create(0), failing: noFailure, numbers: NumberNotes.new(), copyables: table.IntMap.new(), constantRuns: ast.ConstantRuns.new(), inStored: false, taken: Option.none}
+		return Lowerer{module: 0 as diag.ModuleID, mi: 0 as Count, fnModule: 0 as diag.ModuleID, slotBase: 0 as Count, fn: ast.noFunc, origin: ast.noFunc, b: Builder.new(), instances: instances, bindParams: ast.TypeIDList.create(0), bindArgs: ast.TypeIDList.create(0), bindWitnesses: ast.WitnessList.create(0), jumps: JumpFrameList.create(0), cur: 0 as BlockID, scopes: ScopeList.create(0), ownerSlots: OwnerSlotList.create(0), selfOwner: noSlot, lentElements: 0, args: RegList.create(0), handlers: HandlerList.create(0), pending: PendingList.create(0), around: 0 as Count, operators: OperatorFrameList.create(0), writeBacks: WriteBackList.create(0), startsOwed: table.IntMap.new(), lentPlaces: LentPlaceList.create(0), selfByAddress: false, enclosingSelfByAddress: false, slotWords: Array.create(0), slotLent: Array.create(0), settledLent: noReg, elementLend: noReg, elementSlots: table.IntMap.new(), slotAreas: Array.create(0), slotScopes: table.IntMap.new(), keepScope: Option.none, keptSites: KeptSites.create(0), keptGroups: KeptGroups.create(0), keeping: DefaultKeeping.none(), writtenElsewhere: false, slotBindings: SlotNames.create(0), resultWords: 0, lentWords: 0, chunk: ChunkState.none(), given: GivenCall.none(), wipes: WipeList.create(0), retSlot: noSlot, errSlot: noSlot, retTerms: BlockIDList.create(0), throwTerms: BlockIDList.create(0), exitsEmitted: 0 as Count, mergeConds: Array.create(0), failing: noFailure, numbers: NumberNotes.new(), copyables: table.IntMap.new(), constantRuns: ast.ConstantRuns.new(), inStored: false, taken: Option.none}
 	end 'new'
 
 	function handlerAt(at Count) returns borrowed TryHandler
@@ -959,6 +982,13 @@ function paramReg(mutates l Lowerer, index Count, kind IrKind) returns Reg
 	emit(l, i: newLoadParam(d, param: index))
 	return d
 end 'paramReg'
+
+// areaReg is the address of the area that the caller passed for the result, the last parameter, in a register of the kind kind.
+function areaReg(mutates l Lowerer, kind IrKind) returns Reg
+	if not l.chunk.active then return paramReg(l, index: table.predecessor(l.b.f.paramCount), kind: kind)
+	if l.chunk.areaSlot == noSlot then l.chunk.areaSlot = indexOf(l.b.f.newSlot(kind))
+	return load(l, slot: slotIndex(l.chunk.areaSlot))
+end 'areaReg'
 
 function load(mutates l Lowerer, slot Count) returns Reg
 	let d = newReg(l, kind: slotKind(l, slot: slot))

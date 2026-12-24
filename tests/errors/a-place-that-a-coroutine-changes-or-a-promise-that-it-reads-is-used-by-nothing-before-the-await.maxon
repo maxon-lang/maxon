@@ -1,0 +1,173 @@
+// A field of `self`, an element and the element that a loop lends give the coroutine that changes them `self`, the collection and
+// both of the loop's, which nothing uses before the await (E3102); and a promise that a coroutine reads is not taken before it (E3943).
+// unsupported-targets: wasm32-wasi
+// expect-error: E3102 at 81:11
+// expect-error: E3102 at 82:11
+// expect-error: E3102 at 83:8
+// expect-error: E3102 at 84:3
+// expect-error: E3102 at 85:3
+// expect-error: E3102 at 86:3
+// expect-error: E3102 at 87:3
+// expect-error: E3102 at 88:3
+// expect-error: E3186 at 91:22
+// expect-error: E3943 at 102:26
+// expect-error: E3102 at 110:2
+// expect-error: E3102 at 111:11
+// expect-error: E3102 at 112:25
+// expect-error: E3102 at 121:11
+// expect-error: E3102 at 122:11
+// expect-error: E3943 at 130:2
+// expect-error: E3102 at 137:35
+// expect-error: E3102 at 138:21
+// expect-error: E3102 at 138:29
+// expect-error: E3943 at 144:21
+// expect-error: E3212 at 156:9
+// expect-error: E3102 at 171:7
+typealias Num = int(0 to 1000000)
+
+type Row
+	export var n as Num
+	export var name as String
+
+	static function make(n Num) returns Self
+		return Self{n: n, name: "row {n}, long enough to lie on the heap"}
+	end 'make'
+
+	function bump(mutates self)
+		n = 1
+	end 'bump'
+
+	function label() returns borrowed String
+		return name
+	end 'label'
+end 'Row'
+
+typealias Rows = Array with Row
+
+typealias Job = Promise with Num
+
+typealias Jobs = Array with Job
+
+function bump(mutates r Row)
+	r.name = "changed {2} and long enough for the heap"
+end 'bump'
+
+function show(r Row) returns Num
+	return r.n
+end 'show'
+
+function work() returns Num
+	return 4
+end 'work'
+
+function peek(j Job) returns bool
+	return j.isComplete()
+end 'peek'
+
+function both(a Job, consumes b Job) returns Num
+	return await b
+end 'both'
+
+function takes(consumes b Job) returns Num
+	return await b
+end 'takes'
+
+type Box
+	export var row as Row
+	export var job as Job
+
+	function run(mutates self)
+		let p = async bump(row)
+		print("{self.row.n}\n")
+		print("{row.n}\n")
+		bump(row)
+		row.bump()
+		row = Row.make(3)
+		self.row.n = 4
+		other()
+		self.other()
+		await p
+		let r = row.label()
+		let q = async bump(row)
+		await q
+		print("{r}\n")
+	end 'run'
+
+	function other()
+		print("x\n")
+	end 'other'
+
+	function jobs(mutates self)
+		let p = async peek(job)
+		let v = await exchange(job, value: async work())
+		print("{v} {await p}\n")
+	end 'jobs'
+end 'Box'
+
+function rowsUsed()
+	var rows = Rows from [Row.make(1), Row.make(2)]
+	let p = async bump(try rows.get(0) otherwise panic("n"))
+	rows.push(Row.make(4))
+	bump(try rows.get(1) otherwise panic("n"))
+	let q = async show(try rows.get(1) otherwise panic("n"))
+	await p
+	print("{await q}\n")
+end 'rowsUsed'
+
+function loops()
+	var rows = Rows from [Row.make(1), Row.make(2)]
+	for mutates row in rows 'each'
+		let p = async bump(row)
+		print("{row.n}\n")
+		print("{rows.count()}\n")
+		await p
+	end 'each'
+end 'loops'
+
+function promises()
+	let job = async work()
+	let a = async peek(job)
+	job.cancel()
+	let b = async takes(job)
+	print("{await a} {await b}\n")
+end 'promises'
+
+function twice()
+	let job = async work()
+	print("{await async both(job, b: job)}\n")
+	let k = async both(job, b: job)
+	print("{await k}\n")
+end 'twice'
+
+function elements(mutates jobs Jobs)
+	let p = async peek(try jobs.get(0) otherwise panic("j"))
+	let v = await (try jobs.pop() otherwise panic("p"))
+	print("{v} {await p}\n")
+end 'elements'
+
+function dropped()
+	let p = async peek(async work())
+	print("{await p}\n")
+	print("{peek(async work())}\n")
+end 'dropped'
+
+function escapes(mutates rows Rows) returns Promise with Num
+	let q = async peek(async work())
+	return async show(try rows.get(0) otherwise panic("n"))
+end 'escapes'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+
+function says(consumes text String)
+	print("{text}\n")
+end 'says'
+
+// A use of a part is one use of the variable, refused where it names it.
+function parts()
+	var row = Row.make(1)
+	let p = async bump(row)
+	says(row.name)
+	await p
+end 'parts'

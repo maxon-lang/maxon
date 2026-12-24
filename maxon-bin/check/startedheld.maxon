@@ -1,0 +1,139 @@
+// What moves into the coroutine of an async call with an argument that lies in a temporary, or borrows one (readsTemporary): each
+// temporary that the argument's own expression makes (ir.takeTemporaries). One that may not leave the green thread, or the service
+// code, that made it is refused (ast.startRefusal). A type that names a type parameter is judged where an instance is lowered, as what
+// generic code gives a service is (ir.requireSpawnCrossing).
+
+// HeldWalk is the walk for the types of the temporaries that lowering an expression of the module home leaves to the scope it is
+// lowered in: next are the nodes still to look at, and types what it found.
+type HeldWalk
+	var home as diag.ModuleID
+	var next as ast.NodeIDList
+	var types as ast.TypeIDList
+	// lazy are the arguments of lazy parameters met, whose temporaries are released where the callee has read them.
+	var lazy as ast.NodeIDList
+	// omitted are the values that the calls of the expression leave to their defaults.
+	var omitted as OmittedValues
+
+	static function of(home diag.ModuleID, root ast.NodeID) returns HeldWalk
+		var next = ast.NodeIDList.create(0)
+		next.push(root)
+		return HeldWalk{home: home, next: next, lazy: ast.NodeIDList.create(0), types: ast.TypeIDList.create(0), omitted: OmittedValues.create(0)}
+	end 'of'
+end 'HeldWalk'
+
+typealias OmittedValues = Array with OmittedValue
+
+// requireHeldLeave refuses each async call of the functions checked whose coroutine would own a temporary that may not leave
+// (Ownership.heldStarts), once the values that every function of the module gives are known (ast.Typing.consumed).
+function requireHeldLeave(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState)
+	for e in o.heldStarts.clone() 'starts'
+		requireStartLeaves(o, p: p, ms: ms, e: e)
+	end 'starts'
+end 'requireHeldLeave'
+
+function requireStartLeaves(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID)
+	let call = ast.asyncExprCall(ms.tree(), id: e)
+	let info = ownCall(o, node: call).clone()
+	let callee = calleeText(ms.tree(), call: call)
+	let subject = ast.callSubject(ms.tree(), e: call, kind: info.kind)
+	for place in 0 upto ast.startPlaces(info) 'places'
+		if not isStartHeld(o, e: e, place: place) then continue 'places'
+		let arg = subject if place == ast.subjectPlace(info) else info.orderedAt(place)
+		var values = OmittedValues.create(0)
+		if arg == 0 'default'
+			values.push(omittedValue(o, p: p, ms: ms, site: call, place: place))
+		end 'default' else 'written'
+			values.push(OmittedValue.ofNode(o.c.modID, node: arg))
+		end 'written'
+		// A default that leaves itself out is walked once.
+		var at = 0 as Count
+		while at < values.count() 'values'
+			let value = values.get(at).clone()
+			at = table.successor(at)
+			var walk = HeldWalk.of(value.home, root: value.expr)
+			if value.home == o.c.modID 'own'
+				walkHeld(walk, p: p, ms: ms, tree: ms.tree(), typing: o.c.typing)
+			end 'own' else 'elsewhere'
+				walkHeld(walk, p: p, ms: ms, tree: p.moduleAt(ast.modIndex(value.home)).tree, typing: p.typingAt(ast.modIndex(value.home)))
+			end 'elsewhere'
+			for t in walk.types 'types'
+				match consumes ast.startRefusal(ms.types, reads: p.types, callee: callee, part: ast.StartPart.temporary, t: t) 'refusal'
+					some(refusal) then fail(o, p: p, site: offsetOfOwn(o, p: p, ms: ms, node: call), code: refusal.code.clone(), msg: refusal.message.clone())
+					none then continue 'types'
+				end 'refusal'
+				return
+			end 'types'
+			for omitted in walk.omitted 'omitted'
+				if not walksValue(values, value: omitted) then values.push(omitted.clone())
+			end 'omitted'
+		end 'values'
+	end 'places'
+end 'requireStartLeaves'
+
+function walksValue(values OmittedValues, value OmittedValue) returns bool
+	for walked in values 'values'
+		if walked.home == value.home and walked.expr == value.expr then return true
+	end 'values'
+	return false
+end 'walksValue'
+
+// walkHeld runs w over its expression, a part of tree, whose types are typing's. What an arm of a conditional or of a match makes,
+// the right side of an 'and' or an 'or', and either side of a try that gives a value of its own, ends with the arm.
+function walkHeld(mutates w HeldWalk, p ast.Project, ms ast.ModuleState, tree ast.Tree, typing ast.Typing)
+	var at = 0 as Count
+	while at < w.next.count() 'nodes'
+		let n = w.next.get(at)
+		at = table.successor(at)
+		if n == 0 or w.lazy.contains(n) then continue 'nodes'
+		let t = ast.nodeType(typing, node: n)
+		let leaves = ast.keptValue(typing, e: n).isSome() or typing.consumed.has(n as Count)
+		if t != ast.noType and not leaves and ast.makesOwn(tree, typing: typing, e: n) then w.types.push(t)
+		let k = tree.kindOf(n)
+		if k == ast.NodeKind.closureExpr then continue 'nodes'
+		if k == ast.NodeKind.condExpr 'cond'
+			w.next.push(ast.condExprCond(tree, id: n))
+			continue 'nodes'
+		end 'cond'
+		if k == ast.NodeKind.matchExpr 'match'
+			w.next.push(ast.matchCoreSubject(tree, id: ast.matchExprMatch(tree, id: n)))
+			continue 'nodes'
+		end 'match'
+		if k == ast.NodeKind.binaryExpr and (ast.binaryExprOp(tree, id: n) == "and" or ast.binaryExprOp(tree, id: n) == "or") and t == p.builtins.boolTy 'logical'
+			w.next.push(ast.binaryExprL(tree, id: n))
+			continue 'nodes'
+		end 'logical'
+		if k == ast.NodeKind.tryExpr 'try'
+			let lent = ast.isLentTry(typing, e: n)
+			if lent or ast.tryFailure(tree, e: n).transparent(tree) then w.next.push(ast.tryExprE(tree, id: n))
+			if lent and not ast.fallbackHold(typing, e: n).isSome() then w.next.push(ast.tryFallback(tree, e: n))
+			continue 'nodes'
+		end 'try'
+		walkHeldParts(w, p: p, ms: ms, tree: tree, typing: typing, n: n)
+	end 'nodes'
+end 'walkHeld'
+
+// walkHeldParts adds the parts of the node n to those that w looks at, and the defaults that a call at n leaves out.
+function walkHeldParts(mutates w HeldWalk, p ast.Project, ms ast.ModuleState, tree ast.Tree, typing ast.Typing, n ast.NodeID)
+	let called = typing.calls.copied(n as Count)
+	if called.isSome() 'call'
+		let info = called.unwrap()
+		for (i, spec) in info.paramSpecs.enumerated() 'params'
+			if spec.has(ast.ParamFlag.lazy) 'lazy'
+				w.lazy.push(info.orderedAt(i as Count))
+				continue 'params'
+			end 'lazy'
+			if info.orderedAt(i as Count) != 0 or info.fn == ast.noFunc then continue 'params'
+			let value = OmittedValue.ofParameter(spec, written: ast.defaultOf(ms.funcs, funcReads: p.funcs, f: info.fn, place: i as Count), home: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.fn).module, unsound: false, count: info.ordered.count())
+			if value.expr != 0 then w.omitted.push(value)
+		end 'params'
+	end 'call'
+	var children = ast.ChildList.create(0)
+	ast.childrenOf(tree, id: n, out: children)
+	for child in children 'children'
+		match child 'child'
+			node(part) then w.next.push(part)
+			nodes(ref) then ast.pushListed(tree, ref: ref, out: w.next)
+			statements(_) then panic("check: an argument that runs statements outside a closure and a try")
+		end 'child'
+	end 'children'
+end 'walkHeldParts'

@@ -245,10 +245,9 @@ The compiler reports it as:
 - `Unsupported: parameter '{name}' with no type — the compiler infers an omitted parameter type only for a closure literal passed where the parameter is declared with a function type; every other parameter declares its type`
 - `Unsupported: 'and fallthrough' into the payload-binding arm '{caseName}' of '{kindWord} {typeName}' — the preceding arm matched a DIFFERENT case, so on that edge these bindings would destructure a case the value does not hold (reading another case's slots, or a slot that arm already moved out and nulled). Fall through into a payload-free arm, or give this arm its own body`
 - `'async' must be applied to a call — 'async f(…)' or 'async Type.staticMethod(…)' (got '{got}')`
-- `'async {base}.…' spawns a method on a VALUE, and a spawn has no receiver: it starts a linked function by address on the argument words it is handed, and nothing carries a receiver or its ownership across the green-thread boundary. Spawn a free function or a 'Type.staticMethod(…)' that takes the value as an argument`
-- `'async {callee}(…)' must return a value the green thread can carry in its one result word, or void — a 'float' result comes back in a floating-point register, which the start of a green thread never keeps, and a result held at an interface type or an opaque type parameter is released through a companion the green-thread struct does not carry. A managed String/struct/array result is accepted: it is one heap pointer, and the await takes the thread's reference`
-- `an 'async' call takes only a local variable by reference, and '{root}' is not one: the coroutine writes it while the caller is free to run, and only a local can be lent until the promise is awaited. Copy it into a local 'var'`
-- `'async {callee}(…)' — '{callee}' is a runtime intrinsic the compiler lowers in place, so it names no function a green thread could start at; call it directly, or spawn a function that calls it`
+- `'async {callee}(…)' makes a case of a union and calls no function, so there is nothing for a coroutine to run: write '{callee}(…)', whose value needs no 'async' and no 'await'`
+- `'async {callee}(…)' gives its argument seen as another type and calls no function, so there is nothing for a coroutine to run: write '{callee}(…)'`
+- `'async {callee}(…)' is a message to a service, which already runs apart from this green thread and answers with a Reply: write '{callee}(…)' and await what it gives`
 - `Unsupported: a counted 'for … in <lo> to|upto <hi>' range needs INTEGER bounds — got a '{kind}'. The loop variable is a counter stepped by 1, which no other domain has a meaning for; iterate a 'float'/'String' by indexing an 'Array' over it`
 - `Unsupported: a match EXPRESSION whose every arm diverges — each arm ends in 'panic(…)' or 'throws', so no arm reaches the merge and there is no value to give the binding or expression around it. Write it as a match STATEMENT ('then panic(…)' arms need no value), or give at least one arm a 'gives'`
 - `Unsupported: a field access through 'self' in a method of 'enum'/'union' '{typeName}' — an enum/union declares no fields; a case's PAYLOAD is bound by a pattern ('match self 'k' … fail(reason) then …'), never read through the receiver`
@@ -965,7 +964,7 @@ The compiler reports it as:
 - `use of moved value '{name}': its ownership moved to {into}`
 - `use of moved value '{name}': its ownership moved to another binding at an earlier bind or assignment`
 - `use of moved value '{name}': it was moved in an earlier iteration of this loop`
-- `use of moved value '{name}': it is lent to the coroutine of the 'async' call at {line}:{column} until that promise is awaited or cancelled`
+- `use of moved value '{name}': it is lent to the coroutine of the 'async' call at {line}:{column} until that promise is awaited or cancelled, so await or cancel it before this use`
 - `'{name}' is passed at two arguments of this call, and a value that cannot be copied has one name; pass it once`
 
 ### E3103 — `semanticDivisionByZero`
@@ -1083,7 +1082,7 @@ A message replies with or throws what cannot cross back to the sender; the error
 
 ### E3141 — `semanticPromiseCannotBeBorrowed`
 
-A promise is lent where it would have to be taken: an async call or an await that only borrows it. Or a closure would own a promise, which only the green thread that started the coroutine may end, or the state of a service, which stays with its service, or a value that holds one: copy the fields the closure reads into locals before it, or pass the value to its call as an argument.
+A promise is lent where it would have to be taken: an await or a move of one that the code only borrows. Or a closure would own a promise, which only the green thread that started the coroutine may end, or the state of a service, which stays with its service, or a value that holds one: copy the fields the closure reads into locals before it, or pass the value to its call as an argument.
 
 ### E3142 — `semanticPromiseAlreadyConsumed`
 
@@ -1271,7 +1270,7 @@ The compiler reports it as:
 
 ### E3212 — `semanticTiedPromiseRefused`
 
-The promise of an async call that was lent the caller's data, or whose result holds a borrow or is a borrowed place, is used for more than an await in its scope, or an exit leaves it unawaited. A failure that no handler catches in a test's body ends the test and is no such exit. In the body of a parallel loop a failure ends its iteration alone, and what the iteration began is judged as in a function.
+The promise of an async call that was lent the caller's data, or whose result or error holds a borrow, or whose result is a borrowed place, is used for more than an await in its scope, or an exit leaves it unawaited. A failure that no handler catches in a test's body ends the test and is no such exit. In the body of a parallel loop a failure ends its iteration alone, and what the iteration began is judged as in a function.
 
 The compiler reports it as:
 
@@ -1299,7 +1298,7 @@ The state of a service holds a promise.
 
 ### E3217 — `semanticMessageNeedsACapability`
 
-A message, a reply or a factory takes or gives what cannot cross into a service.
+A message, a reply or a factory takes or gives what cannot cross into a service, or an async call or a closure is given a value that is bound to the green thread that made it, in generic code at the instance where a type parameter stands for one.
 
 ### E3218 — `semanticUnsignedNegation`
 
@@ -1459,7 +1458,7 @@ A use of a member name sees competing declarations from different extensions of 
 
 ### E3943 — `lentToCoroutine`
 
-A place that an async call lent its coroutine to read is changed or moved before the promise is awaited (docs/DIFFERENCES.md, "Where it differs from Maxon").
+A place that an async call lent its coroutine to read is changed or moved, or a promise it was lent awaited or cancelled, before the coroutine's own promise is awaited (docs/DIFFERENCES.md, "Where it differs from Maxon").
 
 ### E3944 — `needlessTry`
 
@@ -1615,7 +1614,7 @@ An argument of a lazy parameter moves, consumes or changes a place of the caller
 
 ### E3984 — `lazyArgumentForm`
 
-An argument of a lazy parameter holds a try, an await or a closure, which the expression that runs inside the callee does not take.
+An argument of a lazy parameter holds a try, an await or a closure, which the expression that runs inside the callee does not take, or, in an async call, reads a lazy parameter of the function that makes the call, whose own argument its caller holds to the rules of a direct call.
 
 ### E3985 — `lazyReadTwice`
 
@@ -1623,7 +1622,7 @@ A lazy parameter is read a second time on a path, which would run the caller's a
 
 ### E3986 — `notExpanded`
 
-A function that is copied into each of its calls, because it has a lazy parameter or the runtime's vector as a parameter or its result, is used where no call of it can be copied (a function value, the address of its code, a message of a service, an async call), or a lazy parameter is lent by a borrowed result or read by a precondition.
+A function that is copied into each of its calls, because it has a lazy parameter or the runtime's vector as a parameter or its result, is used where no call of it can be copied (a function value, the address of its code, a message of a service), or gives a vector where an async call would start it, which no promise holds, or a lazy parameter is lent by a borrowed result or read by a precondition.
 
 ### E3987 — `expansionRecursion`
 

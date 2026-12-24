@@ -1,0 +1,198 @@
+// The cases of the door of a call that an 'async' starts (started.maxon) whose await gives a place to change, whose coroutine reads
+// what a temporary borrows, or that must not start: a method that changes a temporary, and a coroutine that generic code gives a
+// value which may not leave its green thread.
+
+// lentPlaceShape changes through the await what a method lends: a record or a String passed 'mutates', or an item of a tuple. The
+// method takes its receiver to change where exclusive, as one that lends a String to be changed does.
+function lentPlaceShape(kind StartedKind, number Count, exclusive bool) returns StartedShape
+	let cell = "Cell{number}"
+	let bump = "own{number}Bump"
+	let fresh = "Shelf{number}.make(pick)"
+	let changes = exclusive or kind == StartedKind.lentText
+	var field = "word"
+	var lent = "String"
+	var reads = StartedGives.passed(bump.clone())
+	var taken = "String"
+	var changed = "x = {quoted("{braced("x")}!")}"
+	if kind == StartedKind.lentRecord 'record'
+		field = "cell"
+		lent = cell.clone()
+		taken = cell.clone()
+		changed = "x.n = x.n mod digestModulus + 1"
+	end 'record' else if kind == StartedKind.lentItem 'item'
+		field = "pair"
+		lent = "(String, Tag)"
+		reads = StartedGives.assigned("0", value: made("assigned"))
+	end 'item'
+	var shape = StartedShape.make("s.lent()", reads: reads)
+	shape.helpers = shelfHelpers(number, field: field, lent: lent, changes: changes)
+	if kind != StartedKind.lentItem then shape.helpers.push(block("{kwFunction} {bump}({kwMutates} x {taken})", label: bump, body: [changed]))
+	shape.before = ["{kwVar} s = {fresh}"]
+	shape.lends("s = {fresh}", read: printed("s.total()"), exclusive: changes, breaks: true)
+	return shape
+end 'lentPlaceShape'
+
+// shelfHelpers are a record of a String, a record and a tuple, whose method lends the field of the type lent, taking its receiver to
+// change it where changes.
+function shelfHelpers(number Count, field String, lent String, changes bool) returns Blocks
+	let cell = "Cell{number}"
+	let shelf = "Shelf{number}"
+	let receiver = "{kwMutates} {kwSelf}" if changes else ""
+	let total = "((digestText({kwSelf}.word) + digestText({kwSelf}.pair.0)) mod digestModulus + {kwSelf}.cell.n mod digestModulus) mod digestModulus"
+	var methods = block("{kwFunction} lent({receiver}) {kwReturns} {kwBorrowed} {lent}", label: "lent", body: ["{kwReturn} {kwSelf}.{field}"])
+	methods.append(member(block("{kwFunction} total() {kwReturns} Tag", label: "total", body: ["{kwReturn} {total}"])))
+	var out = Blocks.create(0)
+	out.push(recordDeclaration(cell, fields: ["{kwVar} n {kwAs} Tag"], parameters: "n Tag", initial: "n: n"))
+	out.push(recordOf("{kwType} {shelf}", name: shelf, fields: ["{kwVar} word {kwAs} String", "{kwVar} cell {kwAs} {cell}", "{kwVar} pair {kwAs} (String, Tag)"], parameters: "pick Tag", initial: "word: {made("word")}, cell: {cell}.make(pick), pair: ({made("item")}, 3)", method: methods))
+	return out
+end 'shelfHelpers'
+
+// walkingShape starts a method of a temporary that holds a cursor of an array of the case, which the coroutine walks until the
+// await: the element that the cursor lends, or a number that the walker makes of it.
+function walkingShape(kind StartedKind, number Count) returns StartedShape
+	let walker = "Walker{number}"
+	let cursor = tried("names.createIterator()", fallback: panicking("none"))
+	let lends = kind == StartedKind.temporaryCursor
+	var shape = StartedShape.make("({cursor}).current()" if lends else "{walker}.make(names).size()", reads: StartedGives.printedValue)
+	if not lends 'walker'
+		let makes = factory("names Texts", fields: "walk: {cursor}")
+		let size = method("{kwFunction} size() {kwReturns} Tag", name: "size", body: ["{kwReturn} digestText({kwSelf}.walk.current())"])
+		shape.helpers.push(typeDeclaration("{kwType} {walker}", name: walker, fields: ["{kwVar} walk {kwAs} ArrayIterator {kwWith} String"], methods: [makes, size]))
+	end 'walker'
+	shape.before = ["{kwVar} names = textsOf(pick)"]
+	shape.lends("names = textsOf(pick)", read: printed("names.count()"), exclusive: false, breaks: true)
+	return shape
+end 'walkingShape'
+
+// temporaryChangedCase calls a method that changes a value which its statement makes, which is refused in every form, since nothing
+// would see the change. Calmed, a variable holds the value.
+function temporaryChangedCase(number Count, moment StartedMoment, calm bool) returns CaseText
+	let fresh = "Gauge{number}.make(pick)"
+	var body = StringList.create(0)
+	if calm then body.push("{kwVar} g = {fresh}")
+	let call = "{"g" if calm else fresh}.bump()"
+	if moment == StartedMoment.atOnce then body.push(printed(call))
+	if moment != StartedMoment.atOnce then body.push("{kwLet} p = {kwAsync} {call}")
+	if moment == StartedMoment.kept then body.push(printed("{kwAwait} p"))
+	if moment == StartedMoment.cancelled then body.push("p.cancel()")
+	var out = CaseText.make(body, facts: "{StartedKind.temporaryChanged.rawValue}, {moment.rawValue}")
+	out.helpers = gaugeHelpers(number)
+	out.judged(true, broken: false, code: diag.errAssignToImmutable, shown: holderKinds())
+	return out
+end 'temporaryChangedCase'
+
+// The names of the values of an instance case that may not leave their green thread, and of what makes them.
+let pinnedName = "pinned"
+
+let repliesName = "replies"
+
+let pendingName = "pendingReply"
+
+let pinType = "MachinePin"
+
+let replyBase = "reply"
+
+// ofOneThread is whether the call is given such a value or makes one, which no coroutine may have.
+function ofOneThread(tree ast.Tree, call ast.NodeID) returns bool
+	var nodes = ast.NodeIDList.create(0)
+	ast.subtreeNodes(tree, root: call, out: nodes)
+	for node in nodes 'nodes'
+		let kind = tree.kindOf(node)
+		if kind == ast.NodeKind.nameExpr and [pinnedName, repliesName, pendingName, pinType, replyBase].contains(ast.nameExprName(tree, id: node)) then return true
+		if kind == ast.NodeKind.memberExpr and ast.memberExprName(tree, id: node) == pendingName then return true
+	end 'nodes'
+	return false
+end 'ofOneThread'
+
+typealias InstanceWays = Array with InstanceWay
+
+// InstanceWay is how generic code gives a coroutine the value of its type parameter.
+enum InstanceWay
+	receiver = "what the call is made on"
+	argument = "an argument"
+	capture = "a capture of the closure that it calls"
+	lazyRead = "a read of a lazy argument"
+end 'InstanceWay'
+
+// instanceCase gives a coroutine, in a generic function, a value of the type parameter, which an instance binds to a type that may not
+// leave its green thread: one that holds a machine pin (E3217) or a Reply (E3222). The rule judges the instance. The plain case
+// and the calmed one bind it to a type that any coroutine may have.
+function instanceCase(mutates rng Rand, number Count, kind StartedKind, moment StartedMoment, plain bool, calm bool) returns CaseText
+	var ways = InstanceWay.allCases
+	// A message that calls a closure which generic code makes may wait on another party (E3221), whatever it holds.
+	if kind == StartedKind.replyAtInstance then ways = [InstanceWay.receiver, InstanceWay.argument, InstanceWay.lazyRead]
+	let way = chosen(rng, from: ways)
+	let told = "told{number}"
+	let tells = "Told{number}"
+	let ask = "own{number}Ask"
+	let sound = "Plain{number}"
+	let pinned = kind == StartedKind.pinAtInstance
+	let binds = not plain and not calm
+	var body = [printed("{ask}({sound}.make(pick))")]
+	var helpers = Blocks.create(0)
+	let head = "{kwFunction} {told}() {kwReturns} Tag"
+	helpers.push(block("{kwInterface} {tells}", label: tells, body: [head.clone()]))
+	let soundTold = method("{kwExport} {head}", name: told, body: ["{kwReturn} digestText({kwSelf}.word)"])
+	helpers.push(typeDeclaration("{kwType} {sound} {kwImplements} {tells}", name: sound, fields: ["{kwVar} word {kwAs} String"], methods: [factory("pick Tag", fields: "word: {made("plain")}"), soundTold]))
+	helpers.append(genericStart(number, way: way, moment: moment))
+	if binds and pinned 'pin'
+		helpers.push(typeDeclaration("{kwExtension} {pinType} {kwImplements} {tells}", name: pinType, fields: StringList.create(0), methods: [method("{kwExport} {head}", name: told, body: ["{kwReturn} 1"])]))
+		body = ["{kwLet} {pinnedName} = {pinType}.acquire()", printed("{ask}({pinnedName})"), "{pinnedName}.release()"]
+	end 'pin' else if binds 'reply'
+		helpers.append(replyHelpers(number, head: head))
+		body = ["{kwLet} gate = {kwSpawn} Gate{number}.create()", printed("{kwTry} {kwAwait} gate.handle.asked() {kwOtherwise} 7"), "gate.stop()"]
+	end 'reply'
+	var facts = "{kind.rawValue}, {moment.rawValue}, {way.rawValue}"
+	if plain then facts = "{facts}, bound to a type that a coroutine may have"
+	var out = CaseText.make(body, facts: facts)
+	out.helpers = helpers
+	out.judged(not plain, broken: false, code: diag.errNotSendable if pinned else diag.errReplyDeferralRefused, shown: holderKinds())
+	if not plain then out.stage = RefusalStage.instance
+	return out
+end 'instanceCase'
+
+// genericStart is the generic function that starts, with a value of its type parameter given in the way, a coroutine and awaits it, and
+// what that calls.
+function genericStart(number Count, way InstanceWay, moment StartedMoment) returns Blocks
+	let told = "told{number}"
+	let bound = "{kwUses} T {kwReturns} Tag {kwWhere} T {kwImplements} Told{number}"
+	let ask = "own{number}Ask"
+	let of = "own{number}Of"
+	let shown = "own{number}Shown"
+	var out = Blocks.create(0)
+	if way == InstanceWay.argument then out.push(method("{kwFunction} {of}(value T) {bound}", name: of, body: ["{kwReturn} value.{told}()"]))
+	if way == InstanceWay.lazyRead then out.push(method("{kwFunction} {shown}({kwLazy} text String) {kwReturns} Tag", name: shown, body: ["{kwReturn} digestText(text)"]))
+	var body = StringList.create(0)
+	if way == InstanceWay.capture then body.push("{kwLet} read = {kwFunction}() {kwGives} value.{told}()")
+	let call = match way 'way'
+		receiver gives "value.{told}()"
+		argument gives "{of}(value)"
+		capture gives "read()"
+		lazyRead gives "{shown}({quoted("told {braced("value.{told}()")}")})"
+	end 'way'
+	if moment == StartedMoment.kept 'kept'
+		body.push("{kwLet} p = {kwAsync} {call}")
+		body.push("{kwReturn} {kwAwait} p")
+	end 'kept' else 'atOnce'
+		body.push("{kwReturn} {kwAwait} {kwAsync} {call}")
+	end 'atOnce'
+	out.push(method("{kwFunction} {ask}(value T) {bound}", name: ask, body: body))
+	return out
+end 'genericStart'
+
+// replyHelpers are a type that holds a Reply and tells its number, and the service whose message gives it to the generic function.
+function replyHelpers(number Count, head String) returns Blocks
+	let waiting = "Waiting{number}"
+	let gate = "Gate{number}"
+	let answer = "Answer{number}"
+	var out = Blocks.create(0)
+	out.push([aliased(answer, to: "Reply {kwWith} Tag")])
+	let makes = factory("tag Tag, {kwConsumes} {pendingName} {answer}", fields: "tag: tag, {pendingName}: {pendingName}")
+	let tells = method("{kwExport} {head}", name: "told{number}", body: ["{kwReturn} {kwSelf}.tag"])
+	let finishes = method("{kwFunction} finish({kwConsumes} {kwSelf})", name: "finish", body: ["{kwSelf}.{pendingName}.answer({kwSelf}.tag)"])
+	out.push(typeDeclaration("{kwType} {waiting} {kwImplements} Told{number}", name: waiting, fields: ["{kwVar} tag {kwAs} Tag", "{kwVar} {pendingName} {kwAs} {answer}"], methods: [makes, tells, finishes]))
+	let creates = method("{kwStatic} {kwFunction} create() {kwReturns} Self", name: "create", body: ["{kwReturn} Self{braced("")}"])
+	let asked = method("{kwExport} {kwFunction} asked() {kwReturns} Tag {kwThrows} ReplyStopped", name: "asked", body: ["{kwLet} {pendingName} = {deferredReply}", "{kwLet} {repliesName} = {waiting}.make(3, {pendingName}: {pendingName})", printed("own{number}Ask({repliesName})"), "{repliesName}.finish()", kwReturn.clone()])
+	out.push(typeDeclaration("{kwService} {gate} drains", name: gate, fields: StringList.create(0), methods: [creates, asked]))
+	return out
+end 'replyHelpers'

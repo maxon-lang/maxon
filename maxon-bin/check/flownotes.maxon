@@ -4,7 +4,7 @@
 
 // readNotes keeps at node what s says of the local l, which node reads at site. It returns before it allocates where l
 // holds its value and takes part in no lend.
-function readNotes(mutates o Ownership, p ast.Project, ms ast.ModuleState, node ast.NodeID, l ast.LocalID, site diag.U32, s OwnState)
+function readNotes(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, l ast.LocalID, site diag.U32, s OwnState)
 	if not s.has(l) and not holdsLends(s, holder: l) and not lendOf(s, local: l, side: LendSide.root).isSome() then return
 	var notes = ast.FlowNotes.create(0)
 	match s.find(l) 'fact'
@@ -37,7 +37,7 @@ end 'movedNote'
 
 // keepRefusal keeps at node the refusal that a read of the local l gets there, which names its own place and is of what is
 // at site.
-function keepRefusal(mutates o Ownership, p ast.Project, ms ast.ModuleState, node ast.NodeID, l ast.LocalID, consumes refusal String, site diag.U32, s OwnState)
+function keepRefusal(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, l ast.LocalID, consumes refusal String, site diag.U32, s OwnState)
 	var notes = ast.FlowNotes.create(0)
 	notes.push(noteAt(o, p: p, ms: ms, kind: ast.FlowKind.flowPlain, text: refusal, site: site))
 	keepNotes(o, p: p, ms: ms, node: node, l: l, notes: notes, s: s)
@@ -50,15 +50,20 @@ end 'noteAt'
 
 // keepNotes keeps at node the read's notes of the local l, and after them that l holds a tied promise and that a coroutine
 // borrows it, where s says so.
-function keepNotes(mutates o Ownership, p ast.Project, ms ast.ModuleState, node ast.NodeID, l ast.LocalID, consumes notes ast.FlowNotes, s OwnState)
+function keepNotes(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, l ast.LocalID, consumes notes ast.FlowNotes, s OwnState)
 	var kept = notes
 	match lendOf(s, local: l, side: LendSide.holder) 'tied'
 		some(lend) then kept.push(noteAt(o, p: p, ms: ms, kind: ast.FlowKind.flowTied, text: tiedEscapesText(lend), site: lend.site))
 		none then break
 	end 'tied'
 	match lendOf(s, local: l, side: LendSide.root) 'lent'
-		some(lend) then kept.push(noteAt(o, p: p, ms: ms, kind: ast.FlowKind.flowPlain, text: lentText(o, p: p, ms: ms, lend: lend), site: lend.site))
+		some(lend) then keepLentNote(o, p: p, ms: ms, lend: lend, notes: kept)
 		none then break
 	end 'lent'
 	if kept.count() > 0 then o.c.typing.flowNotes.insert(node as Count, value: kept)
 end 'keepNotes'
+
+function keepLentNote(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, lend OwnLend, mutates notes ast.FlowNotes)
+	let text = lentText(o, p: p, ms: ms, lend: lend)
+	notes.push(noteAt(o, p: p, ms: ms, kind: ast.FlowKind.flowPlain, text: text, site: lend.site))
+end 'keepLentNote'

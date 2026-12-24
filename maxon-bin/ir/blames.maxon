@@ -1,5 +1,5 @@
 // What binds the type parameters of the code that the search for instances is in, by which a refusal in an instance finds the
-// type parameter at fault and the use to change: of a crossing (requireBoxCrossing), and of a type argument that nothing gives
+// type parameter at fault and the use to change: of a crossing (requireBoxCrossing, requireStartCrossings, requireCapturesStay), and of a type argument that nothing gives
 // and the code needs (requireGiven). A use binds them to types that it writes itself or that it makes of the type parameters of
 // the code around it, so the refusal goes out from use to use while one passes on what is refused.
 
@@ -11,9 +11,12 @@ union Need
 	identity
 end 'Need'
 
-// A RefusedFor is what a type is refused for at the bindings of its code.
+// A RefusedFor is what a type is refused for at the bindings of its code: a value of it is put in an interface value, given to the
+// coroutine of an async call or captured by a closure, and does not cross there, or nothing gives what the code needs of it.
 union RefusedFor
 	crossing
+	starting
+	capturing
 	ungiven(need Need)
 end 'RefusedFor'
 
@@ -143,18 +146,40 @@ type Blame
 	end 'takeWhole'
 end 'Blame'
 
-// bindingText is what the refusal of a crossing says of the code that the search is in, which puts a value of the type t there, as
+// BindingWords are what bindingText says of a crossing: where the value is put, what no binding helps, the types that a type parameter
+// may be bound to, and what else the author can do.
+type BindingWords
+	let put as String
+	let stays as String
+	let bound as String
+	let instead as String
+
+	static function make(consumes put String, consumes stays String, consumes bound String, consumes instead String) returns Self
+		return Self{put: put, stays: stays, bound: bound, instead: instead}
+	end 'make'
+
+	static function of(refusal RefusedFor) returns Self
+		return match refusal 'refusal'
+			crossing gives Self.make("It is put there in", stays: "it does not cross", bound: "a type that crosses between threads", instead: "call the method on the value itself, without the interface value")
+			starting gives Self.make("It is given there in", stays: "no coroutine may have it", bound: "a type that a coroutine may have", instead: "make the call without 'async'")
+			capturing gives Self.make("It is captured there in", stays: "no closure may have it", bound: "a type that a closure may have", instead: "pass the value to the closure's call as an argument")
+			ungiven(_) gives panic("ir: a type argument that nothing gives crosses nowhere")
+		end 'refusal'
+	end 'of'
+end 'BindingWords'
+
+// bindingText is what the refusal of a crossing, for of, says of the code that the search is in, which has a value of the type t there, as
 // that code writes it: the instance, and the use that binds a type parameter to what does not cross, or that no binding would
 // help. It ends in what the author can do, and is empty in code with no type parameters.
-function bindingText(p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, found InstanceSet) returns String
+function bindingText(p ast.Project, mutates ms ast.ModuleState, of RefusedFor, t ast.TypeID, found InstanceSet) returns String
 	if not found.around.isSome() then return ""
 	var place = found.around.clone().unwrap()
-	let put = ". It is put there in {frameName(p, ms: ms, code: table.itemAt(found.frames, at: place).code)}"
-	let onValue = "call the method on the value itself, without the interface value"
+	let words = BindingWords.of(of)
+	let put = ". {words.put} {frameName(p, ms: ms, code: table.itemAt(found.frames, at: place).code)}"
 	let within = boundIn(p, ms: ms, found: found, place: found.around)
-	var blame = Blame.of(RefusedFor.crossing)
+	var blame = Blame.of(of.clone())
 	var fault = causeIn(p, ms: ms, t: t, within: within, blame: blame)
-	if not fault.isSome() then return "{put}, where it does not cross whatever the type parameters are bound to: {onValue}"
+	if not fault.isSome() then return "{put}, where {words.stays} whatever the type parameters are bound to: {words.instead}"
 	while true 'outward'
 		let frame = table.itemAt(found.frames, at: place).clone()
 		let outer = boundIn(p, ms: ms, found: found, place: frame.around)
@@ -165,7 +190,7 @@ function bindingText(p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, fo
 		end 'passed'
 		let use = ast.placeText(p.moduleAt(ast.modIndex(frame.module)), offset: p.moduleAt(ast.modIndex(frame.module)).tree.reportStartOf(frame.site), named: ms.placesNamed)
 		let param = ast.typeName(ms.types, reads: p.types, t: blame.param)
-		return "{put}, made by the use at {use}, which binds '{param}' to '{ast.typeName(ms.types, reads: p.types, t: blame.bound)}': bind '{param}' to a type that crosses between threads, or {onValue}"
+		return "{put}, made by the use at {use}, which binds '{param}' to '{ast.typeName(ms.types, reads: p.types, t: blame.bound)}': bind '{param}' to {words.bound}, or {words.instead}"
 	end 'outward'
 	panic("ir: the way out of an instance ends at the use that made it")
 end 'bindingText'
@@ -218,7 +243,9 @@ end 'causeIn'
 function refusalAt(p ast.Project, mutates ms ast.ModuleState, of RefusedFor, t ast.TypeID, params ast.TypeIDList, args ast.TypeIDList) returns Option with String
 	let applied = ast.substituteType(ms.types, reads: p.types, t: t, params: params, args: args)
 	return match of 'of'
-		crossing gives ast.unsendable(ms.types, reads: p.types, t: applied)
+		crossing gives ast.boxStays(ms.types, reads: p.types, t: applied)
+		starting or
+		capturing gives ast.staysText(ms.types, reads: p.types, t: applied)
 		ungiven(need) gives Option.some(needText(p, ms: ms, need: need)) if lacks(p, ms: ms, need: need, t: applied) else Option.none
 	end 'of'
 end 'refusalAt'

@@ -418,6 +418,10 @@ end 'handOver'
 
 function execMoveSlot(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let c = slotCell(vm, slot: ir.moveSlotSlot(x))
+	if ir.moveSlotVacant(x) and vm.h.refOf(c) == 0 'nothing'
+		vm.setRef(x.dst, o: 0)
+		return
+	end 'nothing'
 	try moveOut(vm, f: f, c: c, dst: x.dst, through: 0, what: "a move out of the slot")
 end 'execMoveSlot'
 
@@ -457,6 +461,8 @@ function checkArgument(mutates vm Vm, f ir.IrFunction, callee Count, i Count, r 
 	end 'address'
 	if isManaged(f, r: r) 'managed'
 		let o = vm.ref(r)
+		// A start body is given nothing for the temporary of a branch that did not run.
+		if o == 0 and vm.prog.accessAt(callee, word: i) == ir.ParamAccess.holds then return
 		if o == 0 or vm.h.oFreedFlagAt(o) or vm.tracking 'check'
 			let what = "argument {i} of the call to {vm.prog.symbolAt(callee)}"
 			_ = try live(vm, o: o, what: what)
@@ -465,7 +471,7 @@ function checkArgument(mutates vm Vm, f ir.IrFunction, callee Count, i Count, r 
 end 'checkArgument'
 
 // requireDisjoint is the law of exclusivity at one call: an argument word whose access (ir.ParamAccess) changes or owns what
-// it reaches must reach no place that another word reaches. The words are the ones in argN and argR, in the order of the
+// it reaches must reach no place that another word reaches, but for those that may meet (mayMeet). The words are the ones in argN and argR, in the order of the
 // callee's accesses. Permission comes from the access alone: whether a word is an address, an object or a scalar decides
 // only what it reaches. A word of no tracked storage, a scalar or a string in the executable or a shared value, reaches
 // nothing; a closure reaches the variables it holds the addresses of.
@@ -478,7 +484,9 @@ function requireDisjoint(mutates vm Vm, callee Count, count Count) throws Halt
 	if reaches < 2 then return
 	for j in 1 upto count 'second'
 		for i in 0 upto j 'first'
-			if vm.prog.accessAt(callee, word: i) == ir.ParamAccess.reads and vm.prog.accessAt(callee, word: j) == ir.ParamAccess.reads then continue 'first'
+			let first = vm.prog.accessAt(callee, word: i)
+			let second = vm.prog.accessAt(callee, word: j)
+			if mayMeet(first, b: second) or mayMeet(second, b: first) then continue 'first'
 			for x in 0 upto argumentRegions(vm, i: i) 'regionsOfFirst'
 				for y in 0 upto argumentRegions(vm, i: j) 'regionsOfSecond'
 					let ac = regionCell(vm, i: i, region: x)
@@ -494,6 +502,18 @@ function requireDisjoint(mutates vm Vm, callee Count, count Count) throws Halt
 		end 'first'
 	end 'second'
 end 'requireDisjoint'
+
+// mayMeet is whether a word of the access a may reach what one of the access b does: the first only holds it, both only read it, or the
+// first is a local around a start body, of which the second may change a part.
+function mayMeet(a ir.ParamAccess, b ir.ParamAccess) returns bool
+	return match a 'a'
+		holds gives true
+		reads gives b == ir.ParamAccess.reads
+		looksAround gives not ir.takesArgument(b)
+		changes gives false
+		owns gives false
+	end 'a'
+end 'mayMeet'
 
 // argumentRegions is how many regions an argument word reaches: the first is the cell it is the address of or the object it
 // holds, and each after it a variable whose address a closure it holds captured (regionCell, regionObject).

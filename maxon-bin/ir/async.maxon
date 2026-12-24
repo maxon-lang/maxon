@@ -1,9 +1,11 @@
 // async and await. An async call is one instruction, `async f(args)`, which gives the promise: the coroutine, a green
-// thread of the caller's strand whose thunk calls f with the argument words (backend.emitAsync). An await is the runtime's:
+// thread of the caller's strand whose thunk calls f with the argument words (backend.emitAsync), or `start body(args)`, whose
+// thunk calls a start body (startbody.maxon). An await is the runtime's:
 // rt.async.await gives what f returned and frees the coroutine; for a function that throws, rt.async.wait waits,
 // rt.async.error gives what f failed with and rt.async.take what it returned, and the failure goes where a call's does.
 
-// visitAsyncExpr starts the call of an async call as a coroutine. Its arguments are lowered as the call's would be: by
+// visitAsyncExpr starts the call of an async call as a coroutine, which runs the thunk of the function it calls, or a start body
+// where no function's code alone makes the call (needsStartBody). Its arguments are lowered as the call's would be: by
 // address where the parameter takes its argument's place, and by value otherwise; what a consumes parameter takes, and a
 // value of a let parameter that the coroutine owns (ast.Typing.asyncOwned), moves into the coroutine, which owns it from
 // here on.
@@ -11,42 +13,33 @@ function visitAsyncExpr(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleS
 	let node = ast.asyncExprCall(p.moduleAt(l.mi).tree, id: e)
 	var c = callSite(l, p: p, node: node)
 	let owned = p.typingAt(l.mi).asyncOwned.getOr(e as Count, fallback: table.noArgs)
+	let held = p.typingAt(l.mi).asyncHeld.getOr(e as Count, fallback: table.noArgs)
+	requireInstanceStays(l, p: p, ms: ms, e: e, c: c)
+	if needsStartBody(l, p: p, ms: ms, c: c, owned: owned, held: held) then return startWithBody(l, p: p, ms: ms, e: e, c: c, owned: owned, held: held)
 	// viewTypes is, by argument, the view that an array the coroutine owns goes to its let parameter as, or ast.noType: the
 	// array itself is lowered, in flight as any consumed value is.
 	var viewTypes = ast.TypeIDList.create(0)
 	for i in 0 upto c.info.paramSpecs.count() 'owned'
-		let moves = table.hasArg(owned, place: i, wide: p.typingAt(l.mi).asyncWide)
+		let moves = startOwns(l, p: p, owned: owned, place: i)
 		let viewed = moves and ownsArrayOfView(l, p: p, ms: ms, c: c, index: i)
 		viewTypes.push(applyType(l, p: p, ms: ms, t: c.info.paramSpecAt(i).ty) if viewed else ast.noType)
 		if moves then c.info.paramSpecs.get(i).conv = ast.Convention.convConsumes
 		if viewed then c.info.paramSpecs.get(i).ty = appliedTypeOf(l, p: p, ms: ms, node: c.orderedAt(i))
 	end 'owned'
-	let bytes = lentByteParams(p, ms: ms, module: l.module, info: c.info, bindParams: l.bindParams, bindArgs: l.bindArgs)
-	let called = callee(l, p: p, ms: ms, node: node, info: c.info, receiver: 0 as ast.NodeID)
-	let started = startedFunction(p, ms: ms, target: called, bytes: bytes)
-	let target = checkedCallee(l, p: p, ms: ms, target: started)
+	let target = callee(l, p: p, ms: ms, node: node, info: c.info, receiver: 0 as ast.NodeID)
 	let mark = l.pending.count()
 	let base = l.args.count()
 	let places = l.writeBacks.count()
 	pushCountAndArgs(l, p: p, ms: ms, c: c, target: target)
 	var args = argsSince(l, base: base)
 	let leading = ast.leadingParams(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target))
-	if l.writeBacks.count() != places + bytes.count() 'writeBack'
-		panic("lower: an async call passes an element by address, which the ownership pass lends only from a local")
-	end 'writeBack'
-	for (k, i) in bytes.enumerated() 'bytes'
-		// The stub takes the byte's address where a call takes that of the word it is copied to.
-		let place = lentByteAddress(l, at: try places + k otherwise panic("lower: a write-back past memory"))
-		try args.set(try leading + i otherwise panic("lower: an argument past memory"), value: place) otherwise panic("lower: an async call's argument past its list")
-	end 'bytes'
-	l.writeBacks.truncate(places)
 	for i in 0 upto c.ordered.count() 'words'
 		// The coroutine reads a view after the statement has ended what it was read from. The frame that holds the copy outlives
-		// the coroutine, whose promise is tied (check.givesViewWords). One that the coroutine owns is in a box of its own.
+		// the coroutine, whose promise is tied (check.givesFrameWords). One that the coroutine owns is in a box of its own.
 		if c.info.paramSpecAt(i).conv != ast.Convention.convLet then continue 'words'
 		let at = try leading + i otherwise panic("lower: an argument past memory")
 		let given = try args.get(at) otherwise panic("lower: an async call's argument past its list")
-		let kept = ownDefaultWords(l, p: p, ms: ms, t: c.info.paramSpecAt(i).ty, v: given) if c.orderedAt(i) == 0 else ownWords(l, p: p, ms: ms, e: c.orderedAt(i), v: given)
+		let kept = keptWords(l, p: p, ms: ms, c: c, index: i, v: given)
 		try args.set(at, value: kept) otherwise panic("lower: an async call's argument past its list")
 	end 'words'
 	for i in 0 upto c.ordered.count() 'views'
@@ -60,28 +53,16 @@ function visitAsyncExpr(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleS
 			try args.set(at, value: box) otherwise panic("lower: an async call's argument past its list")
 		end 'view'
 	end 'views'
-	let given = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).retTy
-	let conv = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).result
-	if ast.takesResultArea(ms.types, reads: p.types, result: conv, t: given) 'area'
-		if conv == ast.ResultConv.resultBorrowed 'lent'
-			// The promise of a lent result is tied, so the frame that holds the area outlives the coroutine, and it is awaited or
-			// cancelled before this site starts another; a local that is bound to what the await gives copies it. The coroutine
-			// takes the address, which nobody owns.
-			args.push(callArea(l, p: p, ms: ms, result: conv, t: given, kind: IrKind.kindScalar))
-		end 'lent' else 'inPlace'
-			// The area is a box of the call's, which the function writes and returns and the promise then owns: the coroutine
-			// frees it where the function throws or never starts (backend.emitAsyncThunk).
-			args.push(unfilledBox(l, words: resultWords(ms.types, reads: p.types, b: p.builtins, result: conv, t: given), ty: given))
-		end 'inPlace'
-	end 'area'
+	pushStartArea(l, p: p, ms: ms, args: args, result: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).result, given: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).retTy)
 	// The arguments its coroutine owns, by their place among the call's, after the leading ones.
 	var owns = table.noArgs
 	let declared = c.info.paramSpecs.count()
 	let ownsPlaces = try leading + declared otherwise panic("lower: an async call's arguments past memory")
 	for i in 0 upto declared 'places'
-		if not table.hasArg(owned, place: i, wide: p.typingAt(l.mi).asyncWide) then continue 'places'
+		if not startOwns(l, p: p, owned: owned, place: i) then continue 'places'
 		owns = table.withArg(owns, place: try leading + i otherwise panic("lower: an argument past memory"), places: ownsPlaces, wide: l.b.f.wideArgs)
 	end 'places'
+	keepOwed(l, e: e, mark: places)
 	let promise = newReg(l, kind: IrKind.kindManaged)
 	let instr = l.b.asyncInstr(promise, target: target, args: args, owns: owns)
 	emit(l, i: instr)
@@ -90,31 +71,28 @@ function visitAsyncExpr(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleS
 	return promise
 end 'visitAsyncExpr'
 
-// lentByteParams are the parameters that an async call, info in the code of module with its type parameters bound, gives
-// a place one byte wide that a method lends (lentInByte). A call stores back what its callee left in the word it was given
-// for such a place, but this call returns before the coroutine runs, so the coroutine is given the byte's address and runs a
-// stub that does it (ast.byteStub).
-function lentByteParams(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, info ast.CallInfo, bindParams ast.TypeIDList, bindArgs ast.TypeIDList) returns ast.ParamIndexList
-	var out = ast.ParamIndexList.create(0)
-	let mi = ast.modIndex(module)
-	// In the order the arguments are lowered, which is that of their write-backs.
-	for i in ast.evaluationOrder(p.moduleAt(mi).tree, parts: info.ordered) 'args'
-		let arg = info.orderedAt(i)
-		if arg == 0 or not ast.isByAddress(info.paramSpecAt(i).conv) then continue 'args'
-		let place = ast.throughPlace(p.moduleAt(mi).tree, typing: p.typingAt(mi), e: arg)
-		if p.moduleAt(mi).tree.kindOf(place) != ast.NodeKind.callExpr or not ast.lendsByAddress(p, typing: p.typingAt(mi), module: module, ft: ms.funcs, funcReads: p.funcs, f: callInfoAt(p, module: module, node: place).signature()) then continue 'args'
-		let ty = ast.substituteType(ms.types, reads: p.types, t: exprType(p, module: module, node: arg), params: bindParams, args: bindArgs)
-		if fitsByte(p, ms: ms, t: ty) then out.push(i)
-	end 'args'
-	return out
-end 'lentByteParams'
+// requireInstanceStays refuses the async call e of c at an instance of generic code where its coroutine would read words that lie in the
+// frame of this function, which its promise may outlive (ast.Typing.asyncLoose).
+function requireInstanceStays(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, c CallSite)
+	let loose = p.typingAt(l.mi).asyncLoose.getOr(e as Count, fallback: table.noArgs)
+	if loose == table.noArgs then return
+	for place in 0 upto ast.startPlaces(c.info) 'places'
+		if not startOwns(l, p: p, owned: loose, place: place) then continue 'places'
+		let made = place == ast.subjectPlace(c.info)
+		let arg = ast.callSubject(p.moduleAt(l.mi).tree, e: c.node, kind: c.info.kind) if made else c.orderedAt(place)
+		let t = appliedTypeOf(l, p: p, ms: ms, node: arg)
+		if not ast.takesResultArea(ms.types, reads: p.types, result: ast.ResultConv.resultBorrowed, t: t) then continue 'places'
+		if lentByAddress(l, p: p, ms: ms, e: arg) then continue 'places'
+		refuse(l, site: diag.Site.make(l.module, offset: p.moduleAt(l.mi).tree.reportStartOf(e)), code: diag.errTiedPromise, message: "the coroutine of this `async` call is given a '{ast.typeName(ms.types, reads: p.types, t: t)}' that a call lends, whose words lie in this function's frame, and its promise may leave it; bind what lends the value to a variable first, and await the promise in its scope, or give the coroutine a clone of the value")
+		return
+	end 'places'
+end 'requireInstanceStays'
 
-// startedFunction is the function that the coroutine of an async call of target runs: target, or its stub for the
-// parameters bytes that it is given a byte's address for.
-function startedFunction(p ast.Project, mutates ms ast.ModuleState, target ast.FuncID, bytes ast.ParamIndexList) returns ast.FuncID
-	if bytes.count() == 0 then return target
-	return ast.byteStub(p, ft: ms.funcs, funcReads: p.funcs, tt: ms.types, reads: p.types, f: target, byteParams: bytes)
-end 'startedFunction'
+// keptWords is v, the let argument at index of the call c, or its default, as a coroutine reads it after the statement has ended.
+function keptWords(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, index Count, v Reg) returns Reg
+	if c.orderedAt(index) == 0 then return ownDefaultWords(l, p: p, ms: ms, t: c.info.paramSpecAt(index).ty, v: v)
+	return ownWords(l, p: p, ms: ms, e: c.orderedAt(index), v: v)
+end 'keptWords'
 
 // ownsArrayOfView is whether the argument at index of an async call is an array that its coroutine owns and that its let
 // parameter takes as a view of the whole array.
@@ -137,16 +115,32 @@ end 'viewBox'
 // visitAwaitExpr waits for the coroutine of a promise and gives what its function returned; a failure of the function
 // goes to the try around the await.
 function visitAwaitExpr(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID) returns Reg
+	let outcome = awaitSettled(l, p: p, ms: ms, e: e)
+	if awaitsAddress(l, p: p, ms: ms, at: e) then return lentValueAt(l, p: p, ms: ms, addr: outcome.dst, t: outcome.result)
+	if outcome.lends then return outcome.dst
+	return awaited(l, p: p, ms: ms, dst: outcome.dst, t: outcome.result)
+end 'visitAwaitExpr'
+
+// awaitsAddress is whether the await, the cancel or the async expression at at takes from its promise, or gives it, the address of the place
+// that a call lends, as the call without async is given it (lendsByAddressAt), so that a change through the await reaches the
+// place: where the await gives a place (ast.awaitedLend).
+function awaitsAddress(l Lowerer, p ast.Project, ms ast.ModuleState, at ast.NodeID) returns bool
+	let call = ast.awaitedLend(p.typingAt(l.mi), at: at)
+	return call != 0 and lendsByAddressAt(l, p: p, ms: ms, node: call)
+end 'awaitsAddress'
+
+// awaitSettled is what the coroutine of the await e gave, once its failure went where a call's does.
+function awaitSettled(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID) returns AwaitOutcome
 	let operand = ast.awaitExprE(p.moduleAt(l.mi).tree, id: e)
 	let mark = l.pending.count()
 	let promise = lowerExpr(l, p: p, ms: ms, e: operand)
 	// The await consumes the promise, so no failure after it drops it.
 	popPending(l, n: mark)
 	let outcome = awaitOutcome(l, p: p, ms: ms, at: e, promise: promise, node: operand)
-	if outcome.err != noReg then continueUnlessThrown(l, p: p, ms: ms, err: outcome.err, t: outcome.errTy, at: e)
-	if outcome.lends then return outcome.dst
-	return awaited(l, p: p, ms: ms, dst: outcome.dst, t: outcome.result)
-end 'visitAwaitExpr'
+	settleStart(l, p: p, ms: ms, at: e, promise: operand)
+	if outcome.err != noReg and not p.typingAt(l.mi).sureAwaits.has(e as Count) then continueUnlessThrown(l, p: p, ms: ms, err: outcome.err, t: outcome.errTy, at: e)
+	return outcome
+end 'awaitSettled'
 
 // AwaitOutcome is what the coroutine of a promise gave once it finished: its value in dst, noReg for a function that
 // returns nothing, and its error in err, noReg for a function that cannot throw. lends is whether the value is a borrowed place
@@ -164,7 +158,7 @@ type AwaitOutcome
 end 'AwaitOutcome'
 
 // awaitOutcome waits for the coroutine of promise, the value of node, which the await or the cancel at at ends, and reads what
-// it gave: a borrowed place as the call without async would give it, and any other value in the holder that the promise kept.
+// it gave: a borrowed place, or its address (awaitsAddress), as the call without async would give it, and any other value in the holder that the promise kept.
 function awaitOutcome(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, at ast.NodeID, promise Reg, node ast.NodeID) returns AwaitOutcome
 	let site = siteOf(l, p: p, node: at)
 	let lends = ast.awaitedLend(p.typingAt(l.mi), at: at) != 0
@@ -173,7 +167,8 @@ function awaitOutcome(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 	let errTy = ast.promiseError(ms.types, reads: p.types, t: t)
 	var dst = noReg
 	if result != p.builtins.voidTy 'value'
-		let kind = kindOf(l, p: p, ms: ms, t: result) if lends else holderKind(l, p: p, ms: ms, t: result)
+		var kind = kindOf(l, p: p, ms: ms, t: result) if lends else holderKind(l, p: p, ms: ms, t: result)
+		if awaitsAddress(l, p: p, ms: ms, at: at) then kind = IrKind.kindScalar
 		dst = newReg(l, kind: kind)
 	end 'value'
 	var err = noReg
@@ -202,6 +197,7 @@ function lowerPromiseCancel(mutates l Lowerer, p ast.Project, mutates ms ast.Mod
 	let site = siteOf(l, p: p, node: c.node)
 	entryVoid(l, p: p, site: site, symbol: Rt.rtAsyncCancel, args: argsOf1(recv))
 	let outcome = awaitOutcome(l, p: p, ms: ms, at: c.node, promise: recv, node: c.receiver)
+	settleStart(l, p: p, ms: ms, at: c.node, promise: c.receiver)
 	let owned = not outcome.lends and outcome.dst != noReg and holderOwns(l, p: p, ms: ms, t: outcome.result)
 	let drops = outcomeDrops(l, p: p, ms: ms, owned: owned, resultTy: outcome.result, err: outcome.err, errTy: outcome.errTy)
 	dropOutcome(l, p: p, ms: ms, dst: outcome.dst, err: outcome.err, drops: drops)

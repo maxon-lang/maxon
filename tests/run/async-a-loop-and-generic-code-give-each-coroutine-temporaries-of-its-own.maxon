@@ -1,0 +1,215 @@
+// Each pass of a loop gives its coroutine the temporaries that its arguments lie in, which no other pass writes over, whatever their
+// type is held as, at the instances of generic code too.
+// unsupported-targets: wasm32-wasi
+//> 38 18 150 1 1 1 1 1 37 8 7 2 2 7 37 4 6 38 18 149 1 1 1 1 1 37 7 6 1 1 6 37 3 5 38 18 148 1 1 1 1 1 37 6 5 0 0 5 37 2 4 done
+//> 0
+//> 37
+typealias Num = int(0 to 1000000)
+
+typealias Nums = Array with Num
+
+typealias NumView = ArrayView with Num
+
+type Point
+	export var x as Num
+	export var y as Num
+
+	static function at(x Num, y Num) returns Self
+		return Self{x: x, y: y}
+	end 'at'
+end 'Point'
+
+type Line
+	export var start as Point
+	export var stop as Point
+
+	static function make(n Num) returns Self
+		return Self{start: Point.at(n, y: 2), stop: Point.at(n, y: 4)}
+	end 'make'
+end 'Line'
+
+type Row
+	export var n as Num
+	export var name as String
+
+	static function make(n Num) returns Self
+		return Self{n: n, name: "row {n}, long enough to lie on the heap"}
+	end 'make'
+
+	function label() returns borrowed String
+		return name
+	end 'label'
+end 'Row'
+
+type Pack
+	export var view as NumView
+	export var tag as Num
+
+	static function of(view NumView, tag Num) returns Self
+		return Self{view: view, tag: tag}
+	end 'of'
+end 'Pack'
+
+typealias Job = Promise with Num
+
+typealias Jobs = Array with Job
+
+type Holder uses T where T implements Droppable
+	export var item as T
+
+	static function make(consumes item T) returns Self
+		return Self{item: item}
+	end 'make'
+
+	function value() returns borrowed T
+		return self.item
+	end 'value'
+
+	static function look(x T) returns Num
+		return 1
+	end 'look'
+
+	static function start(consumes item T) returns Promise with Num
+		return async Self.look(Self.make(item).value())
+	end 'start'
+
+	static function start2(consumes item T) returns Promise with Num
+		return async Self.look(Self.make(item).item)
+	end 'start2'
+end 'Holder'
+
+typealias NumHolder = Holder with Num
+
+typealias PointHolder = Holder with Point
+
+typealias RowHolder = Holder with Row
+
+typealias TextHolder = Holder with String
+
+interface Shape
+	function size() returns Num
+end 'Shape'
+
+type Dot implements Shape
+	export var r as Num
+
+	static function of(r Num) returns Self
+		return Self{r: r}
+	end 'of'
+
+	function size() returns Num
+		return r
+	end 'size'
+end 'Dot'
+
+type Frame
+	export var shape as Shape
+
+	static function of(consumes shape Shape) returns Self
+		return Self{shape: shape}
+	end 'of'
+
+	function inner() returns borrowed Shape
+		return shape
+	end 'inner'
+end 'Frame'
+
+typealias Act = function(Num) returns Num
+
+type Acts
+	export var act as Act
+
+	static function adding(k Num) returns Self
+		return Self{act: function(n) gives try n + k otherwise 0}
+	end 'adding'
+end 'Acts'
+
+function apply(act Act, n Num) returns Num
+	return act(n)
+end 'apply'
+
+function measure(s Shape) returns Num
+	return s.size()
+end 'measure'
+
+function px(p Point) returns Num
+	return try p.x + p.y otherwise 0
+end 'px'
+
+function lines(n Num) returns Nums
+	return [n, 2, 3]
+end 'lines'
+
+function sum(v NumView) returns Num
+	var all = 0 as Num
+	for n in v 'v'
+		all = try all + n otherwise 0
+	end 'v'
+	return all
+end 'sum'
+
+function packed(k Pack) returns Num
+	return try sum(k.view) + k.tag otherwise 0
+end 'packed'
+
+function len(s String) returns Num
+	return try s.byteLength() as Num otherwise 0
+end 'len'
+
+function risky(s String, bad bool) returns Num throws ArrayError
+	if bad then throw ArrayError.indexOutOfBounds
+	return len(s)
+end 'risky'
+
+function wide(a String, b String, c String, d String, e String, f Num) returns Num
+	return try len(a) + len(b) + len(c) + len(d) + len(e) + f otherwise 0
+end 'wide'
+
+function choose(a Row, b Row) returns borrowed Row
+	if a.n > b.n then return a
+	return b
+end 'choose'
+
+function name(r Row) returns Num
+	return len(r.name)
+end 'name'
+
+function all(consumes jobs Jobs)
+	var rest = jobs
+	while rest.count() > 0 'rest'
+		print("{await rest.pop()} ")
+	end 'rest'
+	print("done\n")
+end 'all'
+
+function main() returns ExitCode
+	var jobs = Jobs.create(0)
+	for i in 0 upto 3 'each'
+		let k = i as Num
+		jobs.push(async px(Line.make(k).stop))
+		jobs.push(async sum(try lines(k).slice(0, endIndex: 2) otherwise panic("s")))
+		jobs.push(async len(Row.make(k).label()))
+		jobs.push(async packed(Pack.of(try lines(k).slice(1, endIndex: 3) otherwise panic("s"), tag: k)))
+		jobs.push(async measure(Frame.of(Dot.of(k)).inner()))
+		jobs.push(async measure(Frame.of(Dot.of(k)).shape))
+		jobs.push(async apply(Acts.adding(k).act, n: 5))
+		jobs.push(async Acts.adding(k).act(6))
+		jobs.push(async name(choose(Row.make(k) if k > 0 else Row.make(9), b: Row.make(8))))
+		jobs.push(NumHolder.start(k))
+		jobs.push(PointHolder.start(Point.at(k, y: 1)))
+		jobs.push(PointHolder.start2(Point.at(k, y: 1)))
+		jobs.push(RowHolder.start(Row.make(k)))
+		jobs.push(TextHolder.start2("text {k} long enough to lie on the heap"))
+		jobs.push(async wide(Row.make(k).label(), b: "{k} and a text that lies on the heap", c: Row.make(12).name, d: Row.make(13).label(), e: "x", f: k))
+		jobs.push(async len("a text {k} that lies on the heap".sliceBytes(2, endPos: 20)))
+		jobs.push(async len(Row.make(await async name(choose(Row.make(k), b: Row.make(2)))).label()))
+	end 'each'
+	all(jobs)
+	for bad in [true, false] 'bad'
+		let p = async risky(Row.make(3).label(), bad: bad)
+		print("{try await p otherwise 0}\n")
+		let q = async risky(Row.make(3).label(), bad: bad)
+		q.cancel()
+	end 'bad'
+	return 0
+end 'main'

@@ -109,9 +109,11 @@ type Findings
 	export var fails as JudgedFailsList
 	export var accesses as JudgedAccessList
 	export var stores as NotedStoreList
+	// sureAwaits are those of ast.Typing.sureAwaits.
+	export var sureAwaits as ast.NodeList
 
 	static function none() returns Self
-		return Self{errs: diag.ErrorList.create(0), needless: diag.ErrorList.create(0), fails: JudgedFailsList.create(0), accesses: JudgedAccessList.create(0), stores: NotedStoreList.create(0)}
+		return Self{errs: diag.ErrorList.create(0), needless: diag.ErrorList.create(0), fails: JudgedFailsList.create(0), accesses: JudgedAccessList.create(0), stores: NotedStoreList.create(0), sureAwaits: ast.NodeList.create(0)}
 	end 'none'
 
 	// add adds what the walk of another function or value found. A body with an error is given to no pass that reads more of it
@@ -124,6 +126,7 @@ type Findings
 		fails.append(found.fails)
 		accesses.append(found.accesses)
 		stores.append(found.stores)
+		sureAwaits.append(found.sureAwaits)
 	end 'add'
 
 	// record gives typing what the bodies' walks found.
@@ -143,6 +146,9 @@ type Findings
 			if not typing.genericStores.has(noted.body) then typing.genericStores.insert(noted.body, value: ast.GenericStoreList.create(0))
 			typing.genericStores.expect(noted.body, what: "generic store").push(noted.store.clone())
 		end 'stores'
+		for e in sureAwaits 'awaits'
+			typing.sureAwaits.insert(e as Count, value: true)
+		end 'awaits'
 	end 'record'
 end 'Findings'
 
@@ -233,6 +239,8 @@ type Ranges
 	export var needlessTries as ast.NodeBoolMap
 	export var countedTries as ast.NodeBoolMap
 	export var judgements as Count
+	// sureStarts are the async calls that the walk last judged to fail nowhere, which it does before it reaches the await of one.
+	export var sureStarts as ast.NodeBoolMap
 	// steps and the expressions constantRuns looked at are this walk's part of ast.Typing.rangeSteps.
 	export var steps as Count
 	// constantRuns answers ast.constantRuns, which the walk asks at each level of a nest.
@@ -242,7 +250,7 @@ type Ranges
 
 	// lentBy is a walk of the module that c checks, holding its typing and the members of its declarations until handBack.
 	static function lentBy(mutates c Checker) returns Ranges
-		return Ranges{modID: c.modID, modIdx: c.modIdx, reads: exchange(c.reads, value: ast.TargetReads.none()), typing: exchange(c.typing, value: ast.Typing.new(c.modID)), found: Findings.none(), settled: Findings.none(), failed: false, stopped: false, fn: ast.noFunc, declared: ast.noFunc, base: 0 as Count, slots: 0 as Count, locals: ast.LocalIDList.create(0), mutable: ByteArray.create(0), st: deadState, handlers: RangeHandlerList.create(0), frames: RangeFrameList.create(0), behaviour: false, written: PlaceList.create(0), elementReads: ElementReads.new(), readOrder: ast.NodeIDList.create(0), valueReads: ElementReads.new(), grown: GrownTables.create(0), arguments: ast.NodeIDList.create(0), states: States.new(), bounds: AccBoundList.create(0), probing: false, probe: LoopProbe.new(), scans: LoopScans.new(), wide: SpanList.create(0), unfitArms: ast.U32List.create(0), returning: false, returned: ReturnedNumberList.create(0), keyMentions: ast.TypeFlagMap.new(), hiddenOwners: KnownHiddenList.create(0), tables: c.tables, declMembers: exchange(c.declMembers, value: ast.DeclMembersByDecl.new()), needlessTries: ast.NodeBoolMap.new(), countedTries: ast.NodeBoolMap.new(), judgements: 0 as Count, steps: 0 as Count, constantRuns: ast.ConstantRuns.new(), constantUses: ConstantUses.new()}
+		return Ranges{modID: c.modID, modIdx: c.modIdx, reads: exchange(c.reads, value: ast.TargetReads.none()), typing: exchange(c.typing, value: ast.Typing.new(c.modID)), found: Findings.none(), settled: Findings.none(), failed: false, stopped: false, fn: ast.noFunc, declared: ast.noFunc, base: 0 as Count, slots: 0 as Count, locals: ast.LocalIDList.create(0), mutable: ByteArray.create(0), st: deadState, handlers: RangeHandlerList.create(0), frames: RangeFrameList.create(0), behaviour: false, written: PlaceList.create(0), elementReads: ElementReads.new(), readOrder: ast.NodeIDList.create(0), valueReads: ElementReads.new(), grown: GrownTables.create(0), arguments: ast.NodeIDList.create(0), states: States.new(), bounds: AccBoundList.create(0), probing: false, probe: LoopProbe.new(), scans: LoopScans.new(), wide: SpanList.create(0), unfitArms: ast.U32List.create(0), returning: false, returned: ReturnedNumberList.create(0), keyMentions: ast.TypeFlagMap.new(), hiddenOwners: KnownHiddenList.create(0), tables: c.tables, declMembers: exchange(c.declMembers, value: ast.DeclMembersByDecl.new()), needlessTries: ast.NodeBoolMap.new(), countedTries: ast.NodeBoolMap.new(), judgements: 0 as Count, sureStarts: ast.NodeBoolMap.new(), steps: 0 as Count, constantRuns: ast.ConstantRuns.new(), constantUses: ConstantUses.new()}
 	end 'lentBy'
 
 	// handBack gives c back what lentBy took, with what the walks found, and gives those findings.
@@ -1004,16 +1012,17 @@ end 'rangeAssignKey'
 // table.
 function tableCalled(r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, made ast.Intrinsic) returns Option with Place
 	if e == 0 or not isCallOf(r, ms: ms, e: e, op: made) then return Option.none
-	let callee = ast.memberCallee(ms.tree(), call: e)
+	let callee = ast.memberCallee(ms.tree(), call: madeOr(r, ms: ms, e: e))
 	if not callee.isSome() then return Option.none
 	return rangePlaceOf(r, p: p, ms: ms, e: ast.memberExprObj(ms.tree(), id: callee.unwrap()))
 end 'tableCalled'
 
-// isCallOf is whether the expression e is a written call of the intrinsic op.
+// isCallOf is whether the expression e is a written call of the intrinsic op, or makes one (ast.madeCall).
 function isCallOf(r Ranges, ms ast.ModuleState, e ast.NodeID, op ast.Intrinsic) returns bool
-	if ms.tree().kindOf(e) != ast.NodeKind.callExpr then return false
+	let made = ast.madeCall(ms.tree(), typing: r.typing, e: e)
+	if made == 0 then return false
 	var slot as Count
-	return r.typing.calls.find(e as Count, slot: slot) and r.typing.calls.valueAt(slot).intrinsic == op
+	return r.typing.calls.find(made as Count, slot: slot) and r.typing.calls.valueAt(slot).intrinsic == op
 end 'isCallOf'
 
 // rangeAssignComputed gives a place a value computed some other way, which a proven midpoint relates to its two sides.
@@ -1414,7 +1423,13 @@ function rangeEndNeedless(mutates r Ranges, p ast.Project, ms ast.ModuleState, c
 	return given
 end 'rangeEndNeedless'
 
-// unwrapNeedless is e, or the expression that a try found to cover nothing covers. Whatever reads the shape of an
+// madeOr is the call that the await at once e makes (ast.madeCall), whose value the state knows as the call's, or e itself.
+function madeOr(r Ranges, ms ast.ModuleState, e ast.NodeID) returns ast.NodeID
+	let made = ast.madeCall(ms.tree(), typing: r.typing, e: e)
+	return e if made == 0 else made
+end 'madeOr'
+
+// unwrapNeedless is e, or the expression that a try found to cover nothing covers, seen as the call that it makes (madeOr). Whatever reads the shape of an
 // expression or the type of its value to narrow a state reads it so: the program that 'fix' leaves, without the try, is then
 // judged as this one is, and no code that was reachable becomes unreachable, where an access needs its try though a guard
 // stands before it.
@@ -1423,7 +1438,7 @@ function unwrapNeedless(r Ranges, ms ast.ModuleState, e ast.NodeID) returns ast.
 	while ms.tree().kindOf(cur) == ast.NodeKind.tryExpr and r.needlessTries.has(cur as Count) 'down'
 		cur = ast.tryExprE(ms.tree(), id: cur)
 	end 'down'
-	return cur
+	return madeOr(r, ms: ms, e: cur)
 end 'unwrapNeedless'
 
 // rangeLeaveTry ends a try that rangeEnterTry added a handler for, and gives the handler. What the walk knows at the top of a loop

@@ -229,6 +229,22 @@ let dumpedSource = "function main() returns ExitCode\n\tsleepMs(0)\n\ttestHoldsC
 
 let dumpEnding = "maxon: SIGQUIT: end of runtime state\n"
 
+// startedSource is a program whose coroutine, which started starts as p, panics in slam.
+function startedSource(started String) returns String
+	return "type Door\n\texport var name as String\n\n\tstatic function make() returns Self\n\t\treturn Self\{name: \"a door\"\}\n\tend 'make'\n\n\tfunction slam()\n\t\tpanic(\"slammed \{self.name\}\")\n\tend 'slam'\nend 'Door'\n\ntypealias Act = function()\n\nfunction run()\n\tlet door = Door.make()\n{started}\n\tprint(\"between\\n\")\n\tawait p\nend 'run'\n\nfunction main() returns ExitCode\n\trun()\n\treturn 0\nend 'main'\n"
+end 'startedSource'
+
+test 'a panic of a method or a closure that an async call starts names what it calls and then the function that starts it, at the line of the async call'
+	let method = NamingProgram.ofSource("method", source: startedSource("\tlet p = async door.slam()"))
+	let slammed = method.stderr("a panic of a method that an async call starts")
+	method.ended()
+	requireInOrder(slammed, parts: [" running, id 2:\n  in export::Door.slam at method.maxon:9:3\n  in export::run at method.maxon:17:2\ngreen thread ", "  in export::run at method.maxon:19:2\n  in export::main at method.maxon:23:2\n"], what: "a panic of a method that an async call starts")
+	let closure = NamingProgram.ofSource("closure", source: startedSource("\tlet act = (function() gives door.slam()) as Act\n\tlet p = async act()"))
+	let called = closure.stderr("a panic of a closure that an async call starts")
+	closure.ended()
+	requireInOrder(called, parts: [" running, id 2:\n  in export::Door.slam at closure.maxon:9:3\n  in export::run$fn0 at closure.maxon:17:30\n  in export::run at closure.maxon:18:2\ngreen thread "], what: "a panic of a closure that an async call starts")
+end 'a panic of a method or a closure that an async call starts names what it calls and then the function that starts it, at the line of the async call'
+
 test 'a dump names the calls of the thread its signal stopped before its footer'
 	// On Windows the monitor writes the dump, and no signal stops the thread that asks.
 	if hostTarget().system == ast.TargetSystem.windows then return

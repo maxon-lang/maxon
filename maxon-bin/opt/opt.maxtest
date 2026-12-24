@@ -318,14 +318,13 @@ test 'an element access at an index that is a register and a constant takes the 
 	expectKept(f, defs: flow.defs, at: counterAt, label: "an element at a counter that is added to itself")
 end 'an element access at an index that is a register and a constant takes the constant as its displacement'
 
-// readLaneOfWords makes the vector of two words and reads one lane of it.
-function readLaneOfWords(mutates b ir.BpFn, block ir.BlockID, low ir.Reg, high ir.Reg, lane Count) returns ir.Reg
+// storeOfWords makes the vector of two words, writes it at the address at and gives it.
+function storeOfWords(mutates b ir.BpFn, block ir.BlockID, at ir.Reg, low ir.Reg, high ir.Reg) returns ir.Reg
 	let vector = b.b.f.newReg(ir.IrKind.kindVector)
 	b.b.emit(block, i: ir.newVecFromWords(vector, low: low, high: high))
-	let word = b.b.f.newReg(ir.IrKind.kindScalar)
-	b.b.emit(block, i: ir.newVecWord(word, src: vector, lane: lane))
-	return word
-end 'readLaneOfWords'
+	b.b.emit(block, i: ir.newVecStore(at, src: vector))
+	return vector
+end 'storeOfWords'
 
 // A vector of two constant words folds to a vector constant, which the back ends read as one load of read-only data, and a
 // vector of words that are not both constants stays one.
@@ -333,11 +332,12 @@ test 'a vector of two constant words folds to a vector constant'
 	var p = ir.irProject()
 	var b = ir.BpFn.new(p)
 	let entry = b.block()
+	let x = b.param(entry)
 	let low = b.konst(entry, value: 0x0123456789ABCDEF)
 	let high = b.konst(entry, value: 7)
-	let lane = readLaneOfWords(b, block: entry, low: low, high: high, lane: 1)
-	let other = readLaneOfWords(b, block: entry, low: lane, high: high, lane: 0)
-	b.b.terminate(entry, t: ir.newRet(other))
+	_ = storeOfWords(b, block: entry, at: x, low: low, high: high)
+	_ = storeOfWords(b, block: entry, at: x, low: x, high: high)
+	b.b.terminate(entry, t: ir.newRet(x))
 	var f = b.b.finish()
 	var fold = Fold.new()
 	fold.foldFunction(f, raises: true)
@@ -347,6 +347,33 @@ test 'a vector of two constant words folds to a vector constant'
 		panic("{constants} vector constants and {words} vectors of words, not one of each")
 	end 'differs'
 end 'a vector of two constant words folds to a vector constant'
+
+// A lane of a vector made of words is the word it was made of, whether the vector is a constant or not.
+test 'a lane of a vector of two words folds to the word'
+	var p = ir.irProject()
+	var b = ir.BpFn.new(p)
+	let entry = b.block()
+	let x = b.param(entry)
+	let low = b.konst(entry, value: 5)
+	let high = b.konst(entry, value: 7)
+	for vector in [storeOfWords(b, block: entry, at: x, low: low, high: high), storeOfWords(b, block: entry, at: x, low: x, high: high)] 'vectors'
+		for lane in 0 upto 2 'lanes'
+			let word = b.b.f.newReg(ir.IrKind.kindScalar)
+			b.b.emit(entry, i: ir.newVecWord(word, src: vector, lane: lane))
+			b.b.emit(entry, i: ir.newStoreAt(x, src: word))
+		end 'lanes'
+	end 'vectors'
+	b.b.terminate(entry, t: ir.newRet(x))
+	var f = b.b.finish()
+	var fold = Fold.new()
+	fold.foldFunction(f, raises: true)
+	expectOps(f, op: ir.Opcode.opVecWord, count: 0, label: "the lanes of two vectors of words")
+	var stored = ir.RegList.create(0)
+	for k in 0 upto f.instrs.count() 'instrs'
+		if f.instrs.get(k).op == ir.Opcode.opStoreAt then stored.push(ir.storeAtSrc(f.instrs.get(k)))
+	end 'instrs'
+	if stored != [low, high, x, high] then panic("a lane of a vector of words is not the word it was made of")
+end 'a lane of a vector of two words folds to the word'
 
 function countOps(f ir.IrFunction, op ir.Opcode) returns Count
 	var count = 0 as Count

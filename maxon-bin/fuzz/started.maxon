@@ -1,0 +1,702 @@
+// The door of the ownership lane for a call that an 'async' starts: one of each kind of call, awaited at once, kept and then
+// awaited, or cancelled before its coroutine starts, and for one bound to a promise a change or a use of what the call was
+// given before the await or the cancel. A call awaited at once is written direct, and the awaited form of the program
+// (forms.maxon) writes it 'await async'.
+
+// startedCases is how many cases of the door each program has, whatever its doors.
+let startedCases = 3 as Count
+
+// StartedKind is what a case starts.
+enum StartedKind
+	selfRead = "a method that borrows self"
+	selfChanged = "a method that mutates self"
+	selfTaken = "a method that consumes self"
+	interfaceMethod = "an interface value's method"
+	boundMethod = "a generic bound's method"
+	closure = "a closure"
+	changingClosure = "a closure that changes a capture"
+	functionValue = "a function value"
+	arrayRead = "a built-in that reads an array"
+	arrayChanged = "a built-in that changes an array"
+	arraySliced = "a built-in that gives a view"
+	floatFunction = "a function with a float result"
+	floatMethod = "a method with a float result"
+	borrowingError = "a function whose error holds a borrow"
+	endsValue = "a method that ends a value which is not Droppable"
+	setsArgument = "a function with a sets parameter"
+	lazyRead = "a lazy argument read"
+	lazyUnread = "a lazy argument not read"
+	lazyScalar = "a lazy argument that reads a scalar"
+	lazyLent = "a lazy argument that reads a lent value"
+	mutatesElement = "mutates of an element"
+	mutatesSelfField = "mutates of a field of self"
+	mutatesCapture = "mutates of a capture"
+	besideClosure = "a field passed mutates beside a closure that reads its record"
+	letPromise = "a promise at a let parameter"
+	temporaryElement = "an element of a temporary"
+	temporaryLend = "a lend of a temporary"
+	temporaryView = "a view of a temporary"
+	lentRecord = "a lent record passed mutates through the await"
+	lentText = "a lent String passed mutates through the await"
+	lentItem = "an item of a lent tuple assigned through the await"
+	temporaryCursor = "what a temporary cursor lends"
+	temporaryWalker = "a temporary that holds a cursor"
+	temporaryChanged = "a method that mutates a temporary"
+	pinAtInstance = "a value bound to its green thread, through generic code"
+	replyAtInstance = "a value that holds a Reply, through generic code"
+end 'StartedKind'
+
+typealias StartedKinds = Array with StartedKind
+
+// StartedMoment is when the case ends the coroutine.
+enum StartedMoment
+	atOnce = "awaited at once"
+	kept = "kept and awaited"
+	cancelled = "cancelled before the start"
+end 'StartedMoment'
+
+typealias StartedMoments = Array with StartedMoment
+
+// StartedAct is what a case with a bound promise does before the await or the cancel.
+enum StartedAct
+	nothing
+	changes
+	uses
+end 'StartedAct'
+
+// StartedTouch is a statement that changes or uses what a call was given, and what the rule says of it before the await:
+// nothing, or a refusal with a code, which breaks where a kept coroutine then reads what the statement ended. A calmed case
+// writes it after the await, but for one that is refused there too (spent), which it leaves out.
+union StartedTouch
+	allowed(line String)
+	refused(line String, code String, breaks bool)
+	spent(line String, code String, breaks bool)
+
+	function statement() returns String
+		return match self 'touch'
+			allowed(line) gives line.clone()
+			refused(line, _, _) gives line.clone()
+			spent(line, _, _) gives line.clone()
+		end 'touch'
+	end 'statement'
+
+	function calmedAfter() returns bool
+		return match self 'touch'
+			allowed(_) gives true
+			refused(_, _, _) gives true
+			spent(_, _, _) gives false
+		end 'touch'
+	end 'calmedAfter'
+
+	// refusal is the code the statement is refused with before the await, or none.
+	function refusal() returns Option with String
+		return match self 'touch'
+			allowed(_) gives Option.none
+			refused(_, code, _) gives Option.some(code.clone())
+			spent(_, code, _) gives Option.some(code.clone())
+		end 'touch'
+	end 'refusal'
+
+	function breaksKept() returns bool
+		return match self 'touch'
+			allowed(_) gives false
+			refused(_, _, breaks) gives breaks
+			spent(_, _, breaks) gives breaks
+		end 'touch'
+	end 'breaksKept'
+end 'StartedTouch'
+
+// StartedGives is how a case takes what the call gives: printed, a view bound and digested, nothing, a float that is held to
+// the value it must have, or a place passed to a function that changes it or whose item is given a value.
+union StartedGives
+	printedValue
+	view
+	nothing
+	exactly(want String)
+	passed(taker String)
+	assigned(item String, value String)
+end 'StartedGives'
+
+// StartedWrap is where the statements of a case stand: in its function, in a generic function given a value and another to
+// replace it with, in a method of a record that holds what the call changes, or in a function that is given such a record.
+enum StartedWrap
+	inCase
+	inBound
+	inHolder
+	inLentPair
+end 'StartedWrap'
+
+// StartedShape is the call of a case and what stands around it. A case whose kept promise is refused whatever the case does
+// (refusedKept) is written direct where calmed. changeEnds is whether the change does what after would.
+type StartedShape
+	var helpers as Blocks
+	var before as StringList
+	var call as String
+	var reads as StartedGives
+	var change as StartedTouch
+	var use as StartedTouch
+	var after as StringList
+	var changeEnds as bool
+	var temporary as bool
+	var refusedKept as bool
+	var facts as String
+	var wrap as StartedWrap
+
+	static function make(consumes call String, consumes reads StartedGives) returns StartedShape
+		return StartedShape{helpers: Blocks.create(0), before: StringList.create(0), call: call, reads: reads, change: StartedTouch.allowed(""), use: StartedTouch.allowed(""), after: StringList.create(0), changeEnds: false, temporary: false, refusedKept: false, facts: "", wrap: StartedWrap.inCase}
+	end 'make'
+
+	// lends says that the coroutine reads, or with exclusive changes, what replaced replaces and read reads: a change is refused,
+	// and breaks where breaks, and a read is refused only of what is lent to be changed. The case reads it after.
+	function lends(mutates self, replaced String, read String, exclusive bool, breaks bool)
+		let code = diag.errUseAfterMove if exclusive else diag.errLentToCoroutine
+		self.change = StartedTouch.refused(replaced.clone(), code: code.clone(), breaks: breaks)
+		self.use = StartedTouch.refused(read.clone(), code: code, breaks: false) if exclusive else StartedTouch.allowed(read.clone())
+		self.after = [read.clone()]
+	end 'lends'
+
+	// ofTemporary marks a call of a value that its statement makes, which nothing else names, where temporary, and says so.
+	function ofTemporary(mutates self, made bool) returns bool
+		self.temporary = made
+		if made then self.facts = ", of a temporary"
+		return made
+	end 'ofTemporary'
+end 'StartedShape'
+
+// startedMoments are the moments a kind is written in: a closure's body is one expression, so what it starts is awaited there.
+function startedMoments(kind StartedKind) returns StartedMoments
+	return match kind 'kind'
+		mutatesCapture or
+		besideClosure gives [StartedMoment.atOnce]
+		selfRead or
+		selfChanged or
+		selfTaken or
+		interfaceMethod or
+		boundMethod or
+		closure or
+		changingClosure or
+		functionValue or
+		arrayRead or
+		arrayChanged or
+		arraySliced or
+		floatFunction or
+		floatMethod or
+		borrowingError or
+		endsValue or
+		setsArgument or
+		lazyRead or
+		lazyUnread or
+		lazyScalar or
+		lazyLent or
+		mutatesElement or
+		mutatesSelfField or
+		letPromise or
+		temporaryElement or
+		temporaryLend or
+		temporaryView or
+		lentRecord or
+		lentText or
+		lentItem or
+		temporaryCursor or
+		temporaryWalker or
+		temporaryChanged gives StartedMoment.allCases
+		// A generic function awaits what it starts.
+		pinAtInstance or
+		replyAtInstance gives [StartedMoment.atOnce, StartedMoment.kept]
+	end 'kind'
+end 'startedMoments'
+
+// startedCallCase starts a call of one of the kinds.
+function startedCallCase(d CaseDraw, number Count, calm bool) returns CaseText
+	var rng = Rand.new(d.parts)
+	let kind = chosen(rng, from: StartedKind.allCases)
+	let moment = chosen(rng, from: startedMoments(kind))
+	let act = chosen(rng, from: StartedAct.allCases)
+	let temporary = rng.chance(halfTheTime)
+	if kind == StartedKind.borrowingError then return borrowingErrorCase(number, moment: moment, act: act, calm: calm)
+	if kind == StartedKind.temporaryChanged then return temporaryChangedCase(number, moment: moment, calm: calm)
+	if kind == StartedKind.pinAtInstance or kind == StartedKind.replyAtInstance then return instanceCase(rng, number: number, kind: kind, moment: moment, plain: act == StartedAct.nothing, calm: calm)
+	var shape = startedShape(kind, number: number, temporary: temporary)
+	if kind == StartedKind.letPromise and moment == StartedMoment.atOnce and temporary 'written'
+		// The rest of a case that keeps a promise is not written awaited, so this call says its own form.
+		shape.call = "{kwAwait} {kwAsync} {shape.call}"
+		shape.facts = ", written awaited"
+	end 'written'
+	return startedCase(shape, number: number, kind: kind, moment: moment, act: act, calm: calm)
+end 'startedCallCase'
+
+// startedCase writes the shape at the moment with the act.
+function startedCase(consumes shape StartedShape, number Count, kind StartedKind, moment StartedMoment, act StartedAct, calm bool) returns CaseText
+	let bound = moment != StartedMoment.atOnce
+	// What the call is made on is a value of the statement's own where the shape is temporary, which nothing else names.
+	let touched = bound and act != StartedAct.nothing and not shape.temporary and not shape.refusedKept
+	let touch = shape.change.clone() if act == StartedAct.changes else shape.use.clone()
+	let direct = not bound or (shape.refusedKept and calm)
+	var body = shape.before.clone()
+	if direct 'atOnce'
+		body.append(readGiven(shape.reads, value: shape.call))
+	end 'atOnce' else 'held'
+		body.push("{kwLet} p = {kwAsync} {shape.call}")
+		if touched and not calm then body.push(touch.statement())
+		if moment == StartedMoment.kept 'awaited'
+			body.append(readGiven(shape.reads, value: "{kwAwait} p"))
+		end 'awaited' else 'cancel'
+			body.push("p.cancel()")
+		end 'cancel'
+		if touched and calm and touch.calmedAfter() then body.push(touch.statement())
+	end 'held'
+	if not (touched and act == StartedAct.changes and shape.changeEnds) then body.append(shape.after.clone())
+	var facts = "{kind.rawValue}, {moment.rawValue}{shape.facts}"
+	if touched then facts = "{facts}, {"a change" if act == StartedAct.changes else "a use"} of what it was given before that"
+	var helpers = shape.helpers.clone()
+	if shape.wrap == StartedWrap.inBound 'bound'
+		helpers.push(boundHelper(number, body: body))
+		body = boundCall(number)
+	end 'bound'
+	if shape.wrap == StartedWrap.inHolder 'held'
+		helpers.push(selfFieldHelper(number, body: body))
+		body = ["{kwVar} h = Holder{number}.make(pick)", "h.run(pick)"]
+	end 'held'
+	if shape.wrap == StartedWrap.inLentPair 'lent'
+		helpers.push(lentPairHelper(number, body: body))
+		body = ["{kwVar} pair = Pair{number}.make(Cell{number}.make(pick))", "own{number}Beside(pair)"]
+	end 'lent'
+	var out = CaseText.make(body, facts: facts)
+	out.helpers = helpers
+	var ruled = bound and shape.refusedKept
+	var code = diag.errUnsupportedFeature if shape.refusedKept else diag.errLentToCoroutine
+	var breaks = false
+	let refusal = touch.refusal()
+	if touched and refusal.isSome() 'refused'
+		ruled = true
+		code = refusal.clone().unwrap()
+		// A coroutine cancelled before its start reads nothing.
+		breaks = touch.breaksKept() and moment == StartedMoment.kept
+	end 'refused'
+	out.judged(ruled, broken: breaks, code: code, shown: holderKinds())
+	return out
+end 'startedCase'
+
+// readGiven reads what value, the call or the await of it, gives.
+function readGiven(reads StartedGives, value String) returns StringList
+	return match reads 'reads'
+		printedValue gives [printed(value)]
+		view gives ["{kwLet} v = {tried(value, fallback: panicking("slice"))}", readTags("v")]
+		nothing gives [value.clone()]
+		passed(taker) gives ["{taker}({value})"]
+		assigned(item, given) gives ["({value}).{item} = {given}"]
+		exactly(want) gives ["mustRead(\"{braced(value)}\", want: {quoted(want)})"]
+	end 'reads'
+end 'readGiven'
+
+function startedShape(kind StartedKind, number Count, temporary bool) returns StartedShape
+	return match kind 'kind'
+		selfRead or
+		selfChanged or
+		selfTaken or
+		interfaceMethod gives gaugeShape(kind, number: number, temporary: temporary)
+		boundMethod gives boundShape(number)
+		closure gives steppedShape(number, temporary: temporary, captured: true)
+		changingClosure gives changingClosureShape(number)
+		functionValue gives steppedShape(number, temporary: temporary, captured: false)
+		arrayRead or
+		arrayChanged or
+		arraySliced gives arrayShape(kind, temporary: temporary)
+		floatFunction gives floatFunctionShape(number)
+		floatMethod gives floatMethodShape(number, temporary: temporary)
+		borrowingError or
+		temporaryChanged or
+		pinAtInstance or
+		replyAtInstance gives panic("fuzz: {kind.rawValue} is written by a case of its own")
+		endsValue gives endsValueShape()
+		setsArgument gives setsShape(number)
+		lazyRead or
+		lazyUnread or
+		lazyScalar or
+		lazyLent gives lazyShape(kind, number: number)
+		mutatesElement gives cellShape(number, inHolder: false)
+		mutatesSelfField gives cellShape(number, inHolder: true)
+		mutatesCapture gives captureShape(number)
+		besideClosure gives besideClosureShape(number)
+		letPromise gives letPromiseShape(number)
+		temporaryElement or
+		temporaryLend or
+		temporaryView gives temporaryShape(kind, number: number)
+		lentRecord or
+		lentText or
+		lentItem gives lentPlaceShape(kind, number: number, exclusive: temporary)
+		temporaryCursor or
+		temporaryWalker gives walkingShape(kind, number: number)
+	end 'kind'
+end 'startedShape'
+
+// gaugeHelpers are the type whose methods a case starts and the interface it implements.
+function gaugeHelpers(number Count) returns Blocks
+	let gauge = "Gauge{number}"
+	let shows = "Shows{number}"
+	let head = "{kwFunction} show(add Tag) {kwReturns} Tag"
+	var body = ["{kwVar} word {kwAs} String"]
+	body.append(makeMethod("pick Tag", fields: "word: {made("gauge")}"))
+	body.append(member(block(head, label: "show", body: ["{kwReturn} (digestText(word) mod digestModulus + add mod digestModulus) mod digestModulus"])))
+	body.append(member(block("{kwFunction} bump({kwMutates} {kwSelf}) {kwReturns} Tag", label: "bump", body: ["word = {quoted("{braced("word")}!")}", "{kwReturn} digestText(word)"])))
+	body.append(member(block("{kwFunction} take({kwConsumes} {kwSelf}) {kwReturns} Tag", label: "take", body: ["{kwReturn} digestText(word)"])))
+	body.append(member(block("{kwFunction} label() {kwReturns} {kwBorrowed} String", label: "label", body: ["{kwReturn} {kwSelf}.word"])))
+	var out = Blocks.create(0)
+	out.push(block("{kwInterface} {shows}", label: shows, body: [head]))
+	out.push(block("{kwType} {gauge} {kwImplements} {shows}", label: gauge, body: body))
+	return out
+end 'gaugeHelpers'
+
+// gaugeShape starts a method of a gauge, held by a var or made by the statement that starts it, and held as an interface value
+// for interfaceMethod.
+function gaugeShape(kind StartedKind, number Count, temporary bool) returns StartedShape
+	let boxed = kind == StartedKind.interfaceMethod
+	let fresh = "Gauge{number}.make(pick)"
+	let value = "({fresh} {kwAs} Shows{number})" if boxed else fresh.clone()
+	// The call without 'async' changes no temporary.
+	let ofMade = temporary and kind != StartedKind.selfChanged
+	var method = "show(5)"
+	if kind == StartedKind.selfChanged then method = "bump()"
+	if kind == StartedKind.selfTaken then method = "take()"
+	var shape = StartedShape.make("{value.clone() if ofMade else "s"}.{method}", reads: StartedGives.printedValue)
+	shape.helpers = gaugeHelpers(number)
+	if shape.ofTemporary(ofMade) then return shape
+	shape.before = ["{kwVar} s = {value}"]
+	let replaced = "s = {value}"
+	let read = printed("s.show(1)") if boxed else readText("s.word")
+	if kind == StartedKind.selfTaken 'taken'
+		shape.change = StartedTouch.allowed(replaced)
+		shape.use = StartedTouch.spent(read, code: diag.errUseAfterMove, breaks: false)
+	end 'taken' else 'lent'
+		shape.lends(replaced, read: read, exclusive: kind == StartedKind.selfChanged, breaks: true)
+	end 'lent'
+	return shape
+end 'gaugeShape'
+
+// boundShape starts the method in a generic function that is given the value to change and another to replace it with.
+function boundShape(number Count) returns StartedShape
+	var shape = StartedShape.make("s.show(5)", reads: StartedGives.printedValue)
+	shape.wrap = StartedWrap.inBound
+	shape.helpers = gaugeHelpers(number)
+	shape.lends("s = next", read: printed("s.show(1)"), exclusive: false, breaks: true)
+	return shape
+end 'boundShape'
+
+// boundHelper is the generic function that holds the statements of a boundMethod case, and boundCall the call of it.
+function boundHelper(number Count, body StringList) returns StringList
+	let run = "own{number}Run"
+	return block("{kwFunction} {run}({kwMutates} s S, {kwConsumes} next S) {kwUses} S {kwWhere} S {kwImplements} Shows{number} {kwAnd} Droppable", label: run, body: body)
+end 'boundHelper'
+
+function boundCall(number Count) returns StringList
+	return ["{kwVar} g = Gauge{number}.make(pick)", "own{number}Run(g, next: Gauge{number}.make(pick mod digestModulus + 1))"]
+end 'boundCall'
+
+// steppedShape is a call of a function value of the type Step{number}, a closure over a String of its own where captured and
+// a function by its name otherwise, held by a var, or made by the statement that starts it where temporary.
+function steppedShape(number Count, temporary bool, captured bool) returns StartedShape
+	let step = "Step{number}"
+	let add = "own{number}Add"
+	let maker = "own{number}Make"
+	var shape = StartedShape.make("{maker}(pick)(2)" if temporary else "f(2)", reads: StartedGives.printedValue)
+	shape.helpers.push([aliased(step, to: "{kwFunction}(Tag) {kwReturns} Tag")])
+	var held = "{maker}(pick)"
+	var replaced = ""
+	var making = StringList.create(0)
+	if captured 'closure'
+		shape.helpers.push(block("{kwFunction} {add}(k String, x Tag) {kwReturns} Tag", label: add, body: ["{kwReturn} (digestText(k) mod digestModulus + x mod digestModulus) mod digestModulus"]))
+		making = ["{kwLet} k = {made("kept")}", "{kwReturn} {kwFunction}(x Tag) {kwGives} {add}(k, x: x)"]
+		held = "({kwFunction}(x Tag) {kwGives} {add}(k, x: x)) {kwAs} {step}"
+		replaced = "f = ({kwFunction}(x Tag) {kwGives} {add}(other, x: x)) {kwAs} {step}"
+		shape.before = ["{kwLet} k = {made("kept")}", "{kwLet} other = {made("other")}"]
+	end 'closure' else 'named'
+		let double = "own{number}Double"
+		let triple = "own{number}Triple"
+		shape.helpers.push(block("{kwFunction} {double}(x Tag) {kwReturns} Tag", label: double, body: ["{kwReturn} (x mod digestModulus) * 2"]))
+		shape.helpers.push(block("{kwFunction} {triple}(x Tag) {kwReturns} Tag", label: triple, body: ["{kwReturn} (x mod digestModulus) * 3"]))
+		making = ["{kwIf} pick > neverBelow {kwThen} {kwReturn} {triple}", "{kwReturn} {double}"]
+		replaced = "f = {triple}"
+	end 'named'
+	if temporary or not captured then shape.helpers.push(block("{kwFunction} {maker}(pick Tag) {kwReturns} {step}", label: maker, body: making))
+	if shape.ofTemporary(temporary) then return shape
+	shape.before.push("{kwVar} f = {held}")
+	// A function by its name has no box that a replacement frees.
+	shape.lends(replaced, read: printed("f(3)"), exclusive: false, breaks: captured)
+	return shape
+end 'steppedShape'
+
+function changingClosureShape(number Count) returns StartedShape
+	let act = "Act{number}"
+	let grow = "own{number}Grow"
+	var shape = StartedShape.make("f()", reads: StartedGives.printedValue)
+	shape.helpers.push([aliased(act, to: "{kwFunction}() {kwReturns} Tag {kwMutates} {kwCaptures}")])
+	shape.helpers.push(block("{kwFunction} {grow}({kwMutates} s String) {kwReturns} Tag", label: grow, body: ["s = {quoted("{braced("s")}!")}", "{kwReturn} digestText(s)"]))
+	shape.before = ["{kwVar} k = {made("kept")}", "{kwVar} f = ({kwFunction}() {kwGives} {grow}(k)) {kwAs} {act}"]
+	// A move of the function value is a use of it, and leaves nothing for what follows to call.
+	shape.change = StartedTouch.spent("{kwLet} moved = f", code: diag.errUseAfterMove, breaks: false)
+	shape.use = StartedTouch.refused(printed("f()"), code: diag.errUseAfterMove, breaks: false)
+	shape.after = [printed("f()")]
+	return shape
+end 'changingClosureShape'
+
+function arrayShape(kind StartedKind, temporary bool) returns StartedShape
+	let sliced = kind == StartedKind.arraySliced
+	let grown = kind == StartedKind.arrayChanged
+	// A temporary takes no change, and a view of one that outlives its statement is a row of its own (temporaryView).
+	let ofMade = temporary and kind == StartedKind.arrayRead
+	let on = "tagsOf(pick)" if ofMade else "a"
+	var call = "{on}.count()"
+	var reads = StartedGives.printedValue
+	if grown 'push'
+		call = "{on}.push(7)"
+		reads = StartedGives.nothing
+	end 'push'
+	if sliced 'slice'
+		call = "{on}.slice(0, endIndex: 3)"
+		reads = StartedGives.view
+	end 'slice'
+	var shape = StartedShape.make(call, reads: reads)
+	if shape.ofTemporary(ofMade) then return shape
+	shape.before = ["{kwVar} a = tagsOf(pick)"]
+	shape.lends("a = tagsOf(pick)", read: printed("a.count()"), exclusive: grown, breaks: true)
+	// A view borrows the array to the end of its scope, so it changes nowhere after the await and what follows only reads.
+	if sliced 'view'
+		shape.change = StartedTouch.spent("a = tagsOf(pick)", code: diag.errLentToCoroutine, breaks: true)
+		shape.after = StringList.create(0)
+	end 'view'
+	return shape
+end 'arrayShape'
+
+function floatFunctionShape(number Count) returns StartedShape
+	let half = "own{number}Half"
+	let wide = "Wide{number}"
+	var shape = StartedShape.make("{half}(x)", reads: StartedGives.exactly("1.25"))
+	shape.helpers.push(wideAlias(wide))
+	shape.helpers.push(block("{kwFunction} {half}(x {wide}) {kwReturns} {wide}", label: half, body: ["{kwReturn} x / 2.0"]))
+	shape.before = ["{kwVar} x = 2.5 {kwAs} {wide}"]
+	shape.change = StartedTouch.allowed("x = 7.5")
+	shape.use = StartedTouch.allowed(printed("x"))
+	shape.after = [printed("x")]
+	return shape
+end 'floatFunctionShape'
+
+// wideAlias declares a float of the whole range, whose arithmetic needs no check.
+function wideAlias(name String) returns StringList
+	return [aliased(name, to: "float(f64.min {kwTo} f64.max)")]
+end 'wideAlias'
+
+function floatMethodShape(number Count, temporary bool) returns StartedShape
+	let scale = "Scale{number}"
+	let wide = "Wide{number}"
+	let fresh = "{scale}.make(2.0)"
+	var shape = StartedShape.make("{fresh.clone() if temporary else "scale"}.applied(5.0)", reads: StartedGives.exactly("10.0"))
+	shape.helpers.push(wideAlias(wide))
+	let applied = member(block("{kwFunction} applied(x {wide}) {kwReturns} {wide}", label: "applied", body: ["{kwReturn} x * {kwSelf}.by"]))
+	shape.helpers.push(recordOf("{kwType} {scale}", name: scale, fields: ["{kwVar} by {kwAs} {wide}"], parameters: "by {wide}", initial: "by: by", method: applied))
+	if shape.ofTemporary(temporary) then return shape
+	shape.before = ["{kwVar} scale = {fresh}"]
+	shape.lends("scale = {scale}.make(4.0)", read: printed("scale.by"), exclusive: false, breaks: true)
+	return shape
+end 'floatMethodShape'
+
+// endsValueShape ends a Ticket through a call that takes it, whose kept promise is refused: a cancel before the start would have to
+// drop it. One awaited at once always starts.
+function endsValueShape() returns StartedShape
+	var shape = StartedShape.make("t.punch(ended)", reads: StartedGives.printedValue)
+	shape.before = ["{kwLet} t = Ticket.make(pick)", "{kwVar} ended = 0 {kwAs} Tag"]
+	shape.after = [printed("ended")]
+	shape.refusedKept = true
+	return shape
+end 'endsValueShape'
+
+function setsShape(number Count) returns StartedShape
+	let fill = "own{number}Fill"
+	var shape = StartedShape.make("{fill}(x)", reads: StartedGives.printedValue)
+	shape.helpers.push(block("{kwFunction} {fill}({kwSets} out Tag) {kwReturns} Tag", label: fill, body: ["out = 5", "{kwReturn} 6"]))
+	shape.before = ["{kwVar} x {kwAs} Tag"]
+	shape.after = [printed("x")]
+	shape.refusedKept = true
+	return shape
+end 'setsShape'
+
+// borrowingErrorCase starts a function whose error walks the array it is lent, and reads the walk in the handler, which holds
+// the array while it runs (E3186). A change of the array before the await of a kept promise is E3943, and after it, in the
+// handler, E3186. Calmed, the array is not changed.
+function borrowingErrorCase(number Count, moment StartedMoment, act StartedAct, calm bool) returns CaseText
+	let bad = "Bad{number}"
+	let walk = "own{number}Walk"
+	let check = "own{number}Check"
+	let read = "own{number}Read"
+	let bound = moment != StartedMoment.atOnce
+	// 'changes' is before the await or the cancel, and 'uses' in the handler, which only a failure reaches.
+	let early = bound and act == StartedAct.changes
+	let inHandler = moment != StartedMoment.cancelled and act == StartedAct.uses
+	let change = "items = tagsOf(pick)"
+	var body = ["{kwVar} items = tagsOf(pick)"]
+	var call = "{check}(items)"
+	if bound 'held'
+		body.push("{kwLet} p = {kwAsync} {call}")
+		call = "{kwAwait} p"
+		if early and not calm then body.push(change.clone())
+	end 'held'
+	if moment == StartedMoment.cancelled 'cancel'
+		body.push("p.cancel()")
+		if early and calm then body.push(change.clone())
+		body.push(printed("items.count()"))
+	end 'cancel' else 'awaited'
+		var handled = onlyIf(inHandler and not calm, line: change.clone())
+		handled.append([printed("{read}(e)"), kwReturn.clone()])
+		body.append(labelledHandler("{kwLet} r = {kwTry} {call} {kwOtherwise} (e)", body: handled))
+		body.push(printed("r"))
+	end 'awaited'
+	var facts = "{StartedKind.borrowingError.rawValue}, {moment.rawValue}"
+	if early then facts = "{facts}, a change of what it was given before that"
+	if inHandler then facts = "{facts}, a change of what the error borrows in the handler"
+	var out = CaseText.make(body, facts: facts)
+	out.helpers.push(block("{kwUnion} {bad} {kwImplements} Error", label: bad, body: ["held(walk ArrayIterator {kwWith} Tag)"]))
+	out.helpers.push(block("{kwFunction} {walk}(items Tags) {kwReturns} ArrayIterator {kwWith} Tag", label: walk, body: ["{kwReturn} {tried("items.createIterator()", fallback: panicking("empty"))}"]))
+	out.helpers.push(block("{kwFunction} {check}(items Tags) {kwReturns} Tag {kwThrows} {bad}", label: check, body: ["{kwIf} items.count() > 0 {kwThen} {kwThrow} {bad}.held({walk}(items))", "{kwReturn} 1"]))
+	out.helpers.push(block("{kwFunction} {read}(e {bad}) {kwReturns} Tag", label: read, body: block("{kwReturn} {kwMatch} e 'walk'", label: "walk", body: ["held(w) {kwGives} w.current()"])))
+	out.judged(early or inHandler, broken: (early and moment == StartedMoment.kept) or inHandler, code: diag.errLentToCoroutine if early else diag.errExclusivity, shown: holderKinds())
+	return out
+end 'borrowingErrorCase'
+
+// labelledHandler is a handler of a failure, after the try that head opens.
+function labelledHandler(head String, body StringList) returns StringList
+	return block("{head} 'caught'", label: "caught", body: body)
+end 'labelledHandler'
+
+// lazyShape starts a function with a lazy parameter, which holds what the argument reads of the caller until the await: a
+// scalar it reads is copied at the start.
+function lazyShape(kind StartedKind, number Count) returns StartedShape
+	let log = "own{number}Log"
+	let built = "own{number}Built"
+	var argument = "{built}(name)"
+	var want = quoted("built from {braced("name")}")
+	if kind == StartedKind.lazyRead 'made'
+		argument = "{built}({made("made")})"
+		want = quoted("built from {braced("pick")}-made long enough to be on the heap")
+	end 'made' else if kind == StartedKind.lazyScalar 'scalar'
+		argument = quoted("reads {braced("m")}")
+		want = quoted("reads {braced("pick")}")
+	end 'scalar'
+	let on = kwFalse if kind == StartedKind.lazyUnread else kwTrue
+	var shape = StartedShape.make("{log}({on}, msg: {argument}, want: {want})", reads: StartedGives.nothing)
+	shape.helpers.push(block("{kwFunction} {built}(of String) {kwReturns} String", label: built, body: [printedText("built"), "{kwReturn} {quoted("built from {braced("of")}")}"]))
+	shape.helpers.push(block("{kwFunction} {log}(on bool, {kwLazy} msg String, want String)", label: log, body: ["{kwIf} on {kwThen} mustRead(msg, want: want)", printed("on")]))
+	if kind == StartedKind.lazyRead 'nothingLent'
+		shape.temporary = true
+		return shape
+	end 'nothingLent'
+	if kind == StartedKind.lazyScalar 'copied'
+		shape.before = ["{kwVar} m = pick"]
+		shape.change = StartedTouch.allowed("m = 0")
+		shape.use = StartedTouch.allowed(printed("m"))
+		return shape
+	end 'copied'
+	shape.before = ["{kwVar} name = {made("lender")}"]
+	// An argument that is not read reads nothing that a change ends.
+	shape.change = StartedTouch.refused("name = {made("changed")}", code: diag.errLentToCoroutine, breaks: kind == StartedKind.lazyLent)
+	shape.use = StartedTouch.allowed(readText("name"))
+	shape.after = [readText("name")]
+	return shape
+end 'lazyShape'
+
+// cellHelpers are a record of a number and a function that changes one.
+function cellHelpers(number Count) returns Blocks
+	let cell = "Cell{number}"
+	let cells = "Cells{number}"
+	let bump = "own{number}Bump"
+	var out = Blocks.create(0)
+	out.push(recordDeclaration(cell, fields: ["{kwVar} n {kwAs} Tag"], parameters: "n Tag", initial: "n: n"))
+	out.push([aliased(cells, to: "Array {kwWith} {cell}")])
+	out.push(block("{kwFunction} {bump}({kwMutates} c {cell}) {kwReturns} Tag", label: bump, body: ["c.n = c.n mod digestModulus + 1", "{kwReturn} c.n"]))
+	return out
+end 'cellHelpers'
+
+// cellShape passes a record to be changed: an element of an array, or with inHolder a field of 'self' in a method of the
+// record's holder, whose statements are the case's (selfFieldHelper).
+function cellShape(number Count, inHolder bool) returns StartedShape
+	let rows = "[Cell{number}.make(pick)] {kwAs} Cells{number}"
+	let given = "{kwSelf}.cell" if inHolder else tried("rows.get(0)", fallback: panicking("none"))
+	var shape = StartedShape.make("own{number}Bump({given})", reads: StartedGives.printedValue)
+	shape.helpers = cellHelpers(number)
+	var replaced = "rows = {rows}"
+	var read = printed("rows.count()")
+	var after = labelled("{kwFor} row {kwIn} rows", label: "rows", body: [printed("row.n")])
+	if inHolder 'held'
+		shape.wrap = StartedWrap.inHolder
+		replaced = "{kwSelf}.cell = Cell{number}.make(1)"
+		read = printed("{kwSelf}.tag")
+		after = [printed("{kwSelf}.cell.n")]
+	end 'held' else 'listed'
+		shape.before = ["{kwVar} rows = {rows}"]
+	end 'listed'
+	shape.lends(replaced, read: read, exclusive: true, breaks: true)
+	shape.after = after
+	return shape
+end 'cellShape'
+
+function selfFieldHelper(number Count, body StringList) returns StringList
+	let holder = "Holder{number}"
+	var fields = ["{kwVar} cell {kwAs} Cell{number}", "{kwVar} tag {kwAs} Tag"]
+	fields.append(makeMethod("pick Tag", fields: "cell: Cell{number}.make(pick), tag: pick"))
+	fields.append(member(block("{kwFunction} run({kwMutates} {kwSelf}, pick Tag)", label: "run", body: body)))
+	return block("{kwType} {holder}", label: holder, body: fields)
+end 'selfFieldHelper'
+
+function captureShape(number Count) returns StartedShape
+	let act = "Act{number}"
+	var shape = StartedShape.make("f()", reads: StartedGives.printedValue)
+	shape.helpers = cellHelpers(number)
+	shape.helpers.push([aliased(act, to: "{kwFunction}() {kwReturns} Tag {kwMutates} {kwCaptures}")])
+	shape.before = ["{kwVar} a = Cell{number}.make(pick)", "{kwVar} f = ({kwFunction}() {kwGives} own{number}Bump(a)) {kwAs} {act}"]
+	shape.after = [printed("f()")]
+	return shape
+end 'captureShape'
+
+function besideClosureShape(number Count) returns StartedShape
+	let pair = "Pair{number}"
+	let cell = "Cell{number}"
+	var shape = StartedShape.make("own{number}Bump(pair.left)", reads: StartedGives.printedValue)
+	shape.wrap = StartedWrap.inLentPair
+	shape.helpers = cellHelpers(number)
+	shape.helpers.push(recordDeclaration(pair, fields: ["{kwVar} left {kwAs} {cell}"], parameters: "{kwConsumes} left {cell}", initial: "left: left"))
+	shape.before = ["{kwLet} read = {kwFunction}() {kwGives} pair.left.n"]
+	shape.after = [printed("read()")]
+	return shape
+end 'besideClosureShape'
+
+function lentPairHelper(number Count, body StringList) returns StringList
+	let beside = "own{number}Beside"
+	return block("{kwFunction} {beside}({kwMutates} pair Pair{number})", label: beside, body: body)
+end 'lentPairHelper'
+
+function letPromiseShape(number Count) returns StartedShape
+	let work = "own{number}Work"
+	let peek = "own{number}Peek"
+	let job = "Job{number}"
+	var shape = StartedShape.make("{peek}(job)", reads: StartedGives.printedValue)
+	shape.helpers.push([aliased(job, to: "Promise {kwWith} Tag")])
+	shape.helpers.push(block("{kwFunction} {work}() {kwReturns} Tag", label: work, body: ["{kwReturn} 7"]))
+	shape.helpers.push(block("{kwFunction} {peek}(p {job}) {kwReturns} bool", label: peek, body: ["{kwReturn} p.isComplete()"]))
+	shape.before = ["{kwLet} job = {kwAsync} {work}()", "Scheduler.yield()"]
+	shape.change = StartedTouch.refused(printed("{kwAwait} job"), code: diag.errLentToCoroutine, breaks: false)
+	shape.use = StartedTouch.allowed(printed("job.isComplete()"))
+	shape.after = [printed("{kwAwait} job")]
+	shape.changeEnds = true
+	return shape
+end 'letPromiseShape'
+
+// temporaryShape gives the call a part of a value that its statement makes, which the coroutine of a kept promise owns.
+function temporaryShape(kind StartedKind, number Count) returns StartedShape
+	let show = "own{number}Show"
+	var call = "{show}({tried("textsOf(pick).get(0)", fallback: panicking("none"))})"
+	if kind == StartedKind.temporaryLend then call = "{show}(Gauge{number}.make(pick).label())"
+	if kind == StartedKind.temporaryView then call = "digestTags({tried("tagsOf(pick).slice(0, endIndex: 3)", fallback: panicking("slice"))})"
+	var shape = StartedShape.make(call, reads: StartedGives.printedValue)
+	shape.helpers = gaugeHelpers(number)
+	shape.helpers.push(block("{kwFunction} {show}(s String) {kwReturns} Tag", label: show, body: ["{kwReturn} digestText(s)"]))
+	shape.temporary = true
+	return shape
+end 'temporaryShape'

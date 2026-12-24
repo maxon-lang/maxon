@@ -1,0 +1,212 @@
+// The variable of a `for mutates`, a payload that a match lends, a field of `self` and an element reach a coroutine that changes them
+// where the call without `async` reaches them, and are read again once it has ended.
+// unsupported-targets: wasm32-wasi
+//> 3 21 row 3, long enough to lie on the heap
+//> row 51, long enough to lie on the heap
+//> row 12, long enough to lie on the heap
+//> row 22, long enough to lie on the heap
+//> 77 77 77 77
+//> a+ and more, for the heap+ and more, for the heap
+//> b+ and more, for the heap+ and more, for the heap
+//> 2 12
+//> 6
+//> num 5
+//> hello+ and more, for the heap
+//> hello+ and more, for the heap
+//> off
+//> on 77
+//> off
+//> on 77
+typealias Num = int(0 to 1000000)
+
+type Row
+	export var n as Num
+	export var name as String
+
+	static function make(n Num) returns Self
+		return Self{n: n, name: "row {n}, long enough to lie on the heap"}
+	end 'make'
+end 'Row'
+
+type Point
+	export var x as Num
+	export var y as Num
+
+	static function at(x Num, y Num) returns Self
+		return Self{x: x, y: y}
+	end 'at'
+
+	function move(mutates self)
+		x = try x + 1 otherwise 0
+	end 'move'
+end 'Point'
+
+typealias Rows = Array with Row
+
+typealias Points = Array with Point
+
+typealias Texts = Array with String
+
+typealias Nums = Array with Num
+
+union Slot
+	empty
+	row(r Row)
+	num(n Num)
+end 'Slot'
+
+union Maybe
+	nothing
+	text(s String)
+end 'Maybe'
+
+union Flag
+	off
+	on(b Byte)
+end 'Flag'
+
+typealias Flags = Array with Flag
+
+function yes() returns bool
+	return true
+end 'yes'
+
+function bump(mutates r Row)
+	Scheduler.yield()
+	r = Row.make(try r.n + 1 otherwise 0)
+end 'bump'
+
+function up(mutates n Num)
+	n = try n + 1 otherwise 0
+	Scheduler.yield()
+end 'up'
+
+function upb(mutates b Byte)
+	b = 77
+	Scheduler.yield()
+end 'upb'
+
+function add(mutates s String)
+	s = "{s}+ and more, for the heap"
+end 'add'
+
+function shift(mutates p Point)
+	p.y = try p.y + 10 otherwise 0
+end 'shift'
+
+type Holder
+	var at as Point
+	var rows as Rows
+	var slot as Slot
+
+	static function make() returns Self
+		return Self{at: Point.at(1, y: 1), rows: [Row.make(1), Row.make(2)], slot: Slot.row(Row.make(50))}
+	end 'make'
+
+	function run(mutates self)
+		let p = async shift(self.at)
+		await p
+		let q = async at.move()
+		await q
+		let r = async bump(try rows.get(1) otherwise panic("r"))
+		await r
+		await async shift(at)
+		await async at.move()
+		print("{at.x} {at.y} {(try rows.get(1) otherwise panic("r")).name}\n")
+		match slot 'labs'
+			empty then print("empty\n")
+			row(mutates w) then await async bump(w)
+			num(mutates n) then await async up(n)
+		end 'labs'
+		match slot 'sl2'
+			empty then print("empty\n")
+			row(w) then print("{w.name}\n")
+			num(n) then print("{n}\n")
+		end 'sl2'
+	end 'run'
+end 'Holder'
+
+function flags()
+	var fs = Flags from [Flag.on(1), Flag.off, Flag.on(3)]
+	for mutates f in fs 'fs'
+		match f 'labf'
+			off then print("off\n")
+			on(mutates b) then await async upb(b)
+		end 'labf'
+	end 'fs'
+	for f in fs 'show'
+		match f 'labf'
+			off then print("off\n")
+			on(b) then print("on {b}\n")
+		end 'labf'
+	end 'show'
+end 'flags'
+
+function main() returns ExitCode
+	var h = Holder.make()
+	h.run()
+	var rows = Rows from [Row.make(10), Row.make(20)]
+	for mutates row in rows 'rows'
+		await async bump(row)
+		let p = async bump(row)
+		await p
+		print("{row.name}\n")
+		(async bump(row)).cancel()
+	end 'rows'
+	var bytes = ByteArray from [1, 2, 3]
+	for mutates b in bytes 'bytes'
+		await async upb(b)
+		let p = async upb(b)
+		await p
+		print("{b} ")
+	end 'bytes'
+	print("{try bytes.get(2) otherwise 0}\n")
+	var texts = Texts from ["a", "b"]
+	for mutates t in texts 'texts'
+		await async add(t)
+		let p = async add(t)
+		await p
+		print("{t}\n")
+	end 'texts'
+	var points = Points from [Point.at(1, y: 2)]
+	for mutates q in points 'points'
+		await async shift(q)
+		let p = async q.move()
+		await p
+		print("{q.x} {q.y}\n")
+	end 'points'
+	var nums = Nums from [5]
+	let p = async up(try nums.get(0) otherwise panic("n"))
+	await p
+	print("{try nums.get(0) otherwise 0}\n")
+	var m = Maybe.text("hello")
+	match m 'labm'
+		nothing then print("nothing\n")
+		text(mutates s) then await async add(s)
+	end 'labm'
+	var sl = Slot.num(4)
+	match sl 'labs'
+		empty then print("no\n")
+		row(_) then print("row\n")
+		num(mutates n) then await async up(n)
+	end 'labs'
+	match sl 'shown'
+		empty then print("no\n")
+		row(_) then print("row\n")
+		num(n) then print("num {n}\n")
+	end 'shown'
+	match m 'shown2'
+		nothing then print("no\n")
+		text(q) then print("{q}\n")
+	end 'shown2'
+	match m 'cancels'
+		nothing then print("no\n")
+		text(mutates q) then (async add(q)).cancel()
+	end 'cancels'
+	match m 'shown3'
+		nothing then print("no\n")
+		text(q) then print("{q}\n")
+	end 'shown3'
+	flags()
+	return 0
+end 'main'

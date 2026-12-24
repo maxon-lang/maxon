@@ -211,6 +211,7 @@ flag	Lends	Lends is on a CallWitness whose result is a place that the method len
 flag	OwnedResult	OwnedResult is on a CallValue, a CallWitness or a CallRuntime that gives its caller a value to own, whether or not a\nregister receives it.
 flag	Fallible	Fallible is on a CallWitness of a method that throws, whether or not a register receives its error.
 flag	Shell	Shell is on a Drop of a box that holds no value of its type, and only gives the box back: a literal's whose\nfields were not all computed, or one whose value a built-in has taken. The interpreter asks no destructor of it.
+flag	Vacant	Vacant is on a MoveSlot of a slot that only one side of a branch fills, which gives 0 where it holds nothing: whoever\nowns the register passes over it. The interpreter reports any other move of an empty slot.
 termflag	Indexed	Indexed is on a Switch whose cases are the consecutive values from the first one's, which native code makes an indexed\njump of.
 
 instr	Const	value	-	none	const {Value}	Const gives a number.
@@ -570,6 +571,9 @@ instr	Async	value	Reads Writes Calls Allocates	none	async {Callee}({Args}){Owns}
 operand	Async	Callee	callee	c	-	-	-	-
 operand	Async	Args	regs	a	b	-	-	-
 operand	Async	Owns	ownership	a	-	-	-	" owns "
+instr	Start	value	Reads Writes Calls Allocates	none	start {Body}({Args})	Start is Async of a call that no function's code alone makes: it starts the start body Body (IrFunction.startBody), whose\none call it is, with the words Args, and gives its promise. The body owns each of Args that it says it owns, which it ends\nitself, and borrows the others.
+operand	Start	Body	body	imm	-	-	-	-
+operand	Start	Args	regs	a	b	-	-	-
 instr	Closure	value	Reads Calls Allocates	none	closure {Body} [{Captures}]	Closure gives a new closure of the body Body, holding Captures: it owns each capture that Body says it owns, and\nborrows the others.
 operand	Closure	Body	body	imm	-	-	-	-
 operand	Closure	Captures	regs	a	b	-	-	-
@@ -621,8 +625,9 @@ operand	DropSlot	Ty	type	c	-	-	-	-
 instr	DropAt	-	Reads Writes Calls Frees	none	dropat {Addr} {Ty}	DropAt drops what an address holds, of type Ty, and leaves it empty.
 operand	DropAt	Addr	reg	a	-	-	-	-
 operand	DropAt	Ty	type	c	-	-	-	-
-instr	MoveSlot	value	Reads Writes	none	move {Slot}	MoveSlot reads a slot and leaves it empty.
+instr	MoveSlot	value	Reads Writes	none	move {Slot}{Vacant}	MoveSlot reads a slot and leaves it empty. A vacant one may hold nothing, which gives 0.
 operand	MoveSlot	Slot	slot	imm	-	-	-	-
+operand	MoveSlot	Vacant	flag	flags	-	-	Vacant	" vacant"
 instr	MoveAt	value	Reads Writes	none	moveat {Addr}	MoveAt reads the value at an address and leaves the place empty.
 operand	MoveAt	Addr	reg	a	-	-	-	-
 instr	TakeAt	value	Reads Writes	none	takeat {Addr}, {Src}	TakeAt gives Src, a value already read from the place at Addr, to its result, which owns it from there on. It touches no memory, so the\nplace still holds the word: nothing may read it, lend it or drop it until the next store of the place, which every path reaches once and\nwhich writes over it with no drop. MoveAt reads the place itself and leaves it empty, for a place that is read or dropped again unstored.

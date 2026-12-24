@@ -31,7 +31,7 @@ end 'main'
 An async call passes any number of arguments. Integers, floats, managed values (a `String`, a struct, an array)
 and values held at an interface type all cross, and so do arguments past the registers a call has, which ride the
 coroutine's own stack; a managed argument the coroutine holds is released when it finishes, and when the coroutine
-is cancelled before it starts. A function that returns a float cannot be started by `async` (`E2015`).
+is cancelled before it starts.
 
 ## Tests
 

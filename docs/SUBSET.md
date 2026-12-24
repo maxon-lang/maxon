@@ -954,7 +954,7 @@ type-parameter type has one owner; every other access is a borrow that cannot ou
   with no scale (`elemaddr ... shl 0`, `byteElementShift`). A read of the place is `loadbyteat`, and a callee that takes it
   by address is given a slot that holds the byte, stored back with `storebyteat` when the call returns, as an element of a
   byte array passed `mutates` is. An `async` call returns before its callee runs, so its coroutine is given the byte's
-  address and runs a stub of the callee (`ast.byteStub`, one for each callee and the parameters given so), which holds the
+  address and makes the call in a start body (see "Coroutines: async and await"), which holds the
   slot in the coroutine's own frame and stores the byte back when the callee returns or throws; a coroutine cancelled before
   it starts never runs it. A place of such a type that lies in a word, a field that a method lends, is read and
   written one byte wide as well, which is sound: every target is little-endian, so the word's lowest-addressed byte is its
@@ -1124,8 +1124,8 @@ and an index, and nothing counts references.
   made from one over a value declared outside the `try` is sound; a capture of a closure is declared outside it. The
   variable of a `for` is followed to what the loop walks only where its element certainly lies there: an array or a view,
   a source that is its own cursor, or a collection whose cursor owns no storage (`ast.ownsLendable`). A cursor that owns
-  storage may lend or make its elements from it, and ends with the loop, and so does the variable. A promise takes no type
-  that holds a borrow as its error.
+  storage may lend or make its elements from it, and ends with the loop, and so does the variable. The error that an `await`
+  fails with borrows what the error of the call without `async` would ("Coroutines: async and await").
 - **A String literal is no temporary.** One with nothing interpolated, also in parentheses, is bytes of the executable's
   data, which last the whole run: a value or a view made of it, a cursor, an iterator or a slice, borrows nothing, so it
   may be bound, kept and returned as freely as an owned value. An interpolated String is made by its statement, and is one.
@@ -1865,7 +1865,7 @@ end 'main'
   owner reading the same contents. In generic
   code the check cannot see what a type parameter holds, so each instance is judged at its own type arguments where it
   boxes a value of a type that mentions one, or puts a value in an interface value that boxes such a result of its methods
-  (`ir.requireBoxCrossing`), as `freeze` is, and refused there as `E3919`, or as `E3217` for an OS handle. The message names the
+  (`ir.requireBoxCrossing`), as `freeze` is, and refused there as `E3919`, as `E3217` for an OS handle, or as `E3222` for a value that can hold a `Reply`. The message names the
   instance, the type parameter that the refused value holds something of, and the use that binds it to what does not cross by
   writing that type, past each use that passes on a type parameter of the generic code around it (`ir.bindingText`); where the
   generic code writes what does not cross itself, the message says that no type argument helps. What is judged is the type: `Maker with T` whose
@@ -3517,7 +3517,7 @@ message (see "Frozen values and the engine under services in the IR" in COMPILER
 
 maxon's surface, on the green threads of the runtime (see "Green threads" in COMPILER.md):
 
-- `async f(args)` starts a direct call of a function or a static function as a **coroutine** of the caller's strand and
+- `async f(args)` starts a call as a **coroutine** of the caller's strand and
   gives its **promise**: `Promise with T` of a function that returns `T` and throws nothing, `Promise with (T, E)` of one
   that throws `E`. The caller goes on; the coroutine runs once the caller waits, and the strand's members never run at once.
   `await p` gives what the function returned, and stands alone as a statement where it returns nothing; a promise whose
@@ -3525,77 +3525,114 @@ maxon's surface, on the green threads of the runtime (see "Green threads" in COM
   is `E3057`. `sleep(milliseconds)` (a `Milliseconds`) parks the green thread, maxon's library function (`stdlib/system/sleep`,
   converted, over `__Builtins.sleep`, with `ForeverMs`), and `Scheduler.yield()` lets the members of
   its strand that wait run first, else the runnable green threads. `File.exists(path)` is maxon's, as I/O.
-- **An async call of a built-in** that maxon declares as a library function, a static of a type a program names
-  (`File.readText`, `Directory.list`, `Subprocess.run`, `Process.id`, `Clock.nowNanos`, `CommandLine.args`, `String.from`
-  and the rest), which the compiler lowers in place and which so names no function a green thread could start at, starts
-  the core's function that makes the call, the built-in's name and `Coroutine` in the core's extension of its type
-  (`stdlib/core/BuiltinCoroutines_gen.maxon`, which `tools/gen/builtin` writes from `maxon-bin/ast/builtins_functions.tsv` for every
-  static built-in that is not runtime-only and whose type is not generic; `ast.coroutineMethod`), as maxon's coroutine
-  makes it: the check records the call as one of that function, which declares each of the built-in's parameters with the
-  convention of its row, so a built-in and a library function are started alike: `async File.readText(FilePath from "a.txt")`
-  gives the coroutine the path the statement makes, and `async File.readText(path)` lends it the local `path` until the await
-  (a later change of `path` before the await takes `.clone()`, which `fix` writes). maxon refuses `async __Builtins.*`
-  (`E2015`), and so does this compiler, which writes no function for a built-in of the raw surface.
-- Refused as maxon refuses them (`E2015`): `async` of what is not a call, of a method of a value, of a built-in of the raw
-  surface (`__Builtins.*`), of a
-  function that returns a float (and, this compiler's, one that gives a `consumes` parameter a value that is not
-  `Droppable`, which a cancel before the start would have to drop: a promise is held to what it gives, and the owner of a
-  service is refused). An async call passes any number of
+- **`async` starts any call that the call without it is**: of a function or a static function, of a method of a value, an interface
+  value or a value of a bounded type parameter, of a closure or another function value, and of a built-in, one of the raw surface
+  (`__Builtins.*`) among them. What the call is made on, the receiver or the function value, follows the rules of an argument: a
+  method's `self` is taken as it declares, and a function value is read, or changed where its type `mutates captures`. Where the
+  call only borrows it, it is lent until the await, or belongs to the coroutine where the statement makes it.
+- **An await fails where its call can.** Where the range analysis proves the one failure of a built-in access (an index inside the
+  collection, a collection that is not empty), the call without `async` needs no `try`, and neither does the await of the promise it
+  started, directly or through the `let` that holds it (`check.startedAccess`, `ast.Typing.sureAwaits`): the index is copied at the
+  start and the collection is lent until the await, so what was proven still holds when the coroutine reads it. A `try` there
+  handles nothing and is refused as the call's is (`E3944`).
+- **`await async f(x)` is known as `f(x)` is.** What the range analysis knows of the call's value, a count compared, the key that a
+  table's push gives, a new collection, and what it knows of what the call changed, it knows of the await that takes the call at
+  once (`ast.madeCall`). Of the value of a kept promise it knows what its type says. What the place of the result needs, the
+  element type of an `Array.create(0)`, reaches the call through the await, and through a promise that is needed.
+- **A start body** (`maxon-bin/ir/startbody.maxon`) is what the coroutine runs where no function's code alone makes the call: for a
+  call with a receiver, of a function value or of a built-in, for a function that is copied into its calls (a lazy or a vector
+  parameter), for a byte that a method lends, for a frozen temporary at a `let` parameter that reads what it holds, and for an
+  argument that lies in a temporary or borrows one. It is a body of the function
+  around it (`main$start0`), as a closure's is, and holds the call lowered as the call without `async` is. What the call is given is
+  computed at the start and is the body's parameters: the receiver or the function value, each argument and each default. What the
+  coroutine owns and the call only borrows is a local of the body's, dropped when the call has returned or failed; the temporaries
+  that an argument lies in or borrows are such locals too, a parameter each, and end last. The coroutine
+  of any other call runs the function itself, through a thunk that every start of the function shares.
+- Refused (`E2015`): `async` of what is not a call; of a case of a union, which calls no function (its value needs no `async`), nor does a view of boxes as words
+  (`__Builtins.boxesAsWords`); of a
+  message to a service, whose send already gives a promise of the reply; and of a call that gives a `consumes` parameter or
+  a `consumes self` a value that is not
+  `Droppable`, which a cancel before the start would have to drop, unless its own statement awaits it (`await async conn.close()`), since a
+  coroutine that is still awaited starts whoever cancels the awaiter (`check.requireStartDroppable`): a promise is held to what it gives, and the owner of a
+  service is refused. A function that gives a vector is `E3986`. An async call passes any number of
   arguments: a coroutine holds eight argument words, a String passed by value taking two and every other argument one,
-  the count a FixedArray static takes and the area of a result held in place or of a lent tuple one each (`ast.coroutineWords`, of the
+  what the call is made on, the count a FixedArray static takes and the area of a result held in place or of a lent tuple one each
+  (`ast.coroutineWords`, of the
   instance the call starts), and a call that passes more puts every word in an argument image that the coroutine's
   thunk frees once it has read them, whether the function runs or the coroutine is cancelled before it starts.
   A float argument is written into the coroutine as its bits, and the coroutine's thunk passes it in the xmm register the
-  function takes it in; a float that an instance of generic code gives back comes back as its bits, the same way.
+  function takes it in; a float result comes back as its bits, the same way.
   `await` of what is not a promise is `E3005`. An async call may start any function, one that never waits too (see
   "Where it differs from Maxon").
 - **What the coroutine takes of its caller** (`maxon-bin/check/ownership_async.maxon`), where maxon shares by counts. The rules
-  below hold wherever the promise is awaited. A statement that awaits or cancels the coroutine it starts (`await async f(...)`,
-  `(async f(...)).cancel()`) is excepted from what they say of a value that it makes, and of nothing else:
-  - there, what the statement makes for a `let` parameter, a temporary or a managed default, stays the statement's, which drops it at its end as
-    it does for the call without `async`, also after an error that a `try` of the statement takes; so an argument may lie in
-    such a value or borrow it, neither of which is `E3900`, `E3901` or `E3927`;
-  - an argument of a `mutates` parameter is held as below there too: anything but a local `var`, a `mutates` parameter or a
-    field of one is `E2015` (`await async f(self)` in a `mutates self` method), though the call without `async` takes it; and a
-    lent local that a live function value borrows is `E3186`, one that a function value changes also where a `let` parameter
-    takes it.
-
-  The rules:
+  below hold for a promise that a later statement awaits. In a statement that awaits or cancels the coroutine it starts (`await async
+  f(...)`, `(async f(...)).cancel()`) nothing of the caller runs before the coroutine ends, so the call is held to the rules of the
+  call without `async` and to no other: what the statement makes stays the statement's, which drops it at its end, also after an
+  error that a `try` of the statement takes, an argument may lie in such a value or borrow it, and a `mutates` parameter takes any
+  place that it takes without `async`. `f(self)` in a `mutates self` method is no such place: a `mutates` parameter may
+  replace its argument whole, and `self` is refused there with or without `async` (`E2013`). The rules of the others:
   - a scalar is copied, and a value passed to a `consumes` parameter moves in;
   - a place passed to a `let` parameter, a field, an element or what a method lends among them, is lent to be read until the
     promise is awaited: the caller may read it, but changing it, moving it or passing it `mutates` is `E3943`. What an
     element or a lend lies in is what is lent: the collection, the receiver, every argument the call may lend it from and
-    the local that holds a `try`'s fallback. One that lies in a value the statement makes and drops has nothing to lend,
-    and is refused as a move of it is (`E3900`, `E3901`);
-  - a temporary passed to a `let` parameter, and a managed default the statement fills in for one, belong to the
-    coroutine, which drops them once the function has returned and, for a coroutine cancelled before it started, at the
-    cancel; the value must be `Droppable`, as a `consumes` argument's must (`E2015`). What a function that returns a managed
-    place or a view `borrowed` may lend it from, and what a result that holds a borrow may borrow, stays the statement's
-    (`ast.Typing.asyncOwned` leaves it out), which drops it after the await as it does after the call;
+    the local that holds a `try`'s fallback. A promise is such a place: a parameter that only reads it is lent it, and an await, a
+    cancel or a move of it before the coroutine's own promise is awaited is `E3943`;
+  - what the statement makes and drops cannot be lent, so where an argument lies in such a value (`rows().get(0)`, `makeBox().name`,
+    `makeBox().label()`) or borrows it (`makeBytes().slice(0, endIndex: 4)`), the temporaries that the argument's own expression
+    makes move into the coroutine with it (`ast.Typing.asyncHeld`), which drops them once the call has returned or failed, or at a cancel
+    before the start. The words of a value held in place, a view's among them, move in as a copy, so such an argument ties the
+    promise to nothing. A tuple or an interface value that a call lends (`larger(a, b: b)`) has its words in the frame
+    (`ast.takesResultArea`) unless the function lends it by address (`ast.lendsByAddress`), so its promise is tied (`E3212`), and in generic
+    code a promise that leaves the function is `E3212` at each instance where what the call lends has such words
+    (`ir.requireInstanceStays`). What the compiler cannot follow, as what the result of a promise from elsewhere borrows, is `E3927`.
+    A temporary that is bound to its green thread or can hold a `Reply` does not leave, so the call is refused
+    (`check.requireHeldLeave`) as one that is given such a value is (below). What a lazy parameter gave is no such temporary: it stays with the block (see "Lazy parameters");
+  - a temporary passed to a `let` parameter, and a managed default the statement fills in for one, but for one that lends what nothing
+    can copy, which it reads where it lies, belong to the coroutine, which drops them once the function has returned and, for a coroutine cancelled before it started, at the
+    cancel; the value must be `Droppable`, as a `consumes` argument's must (`E2015`). What the place that a function returns
+    `borrowed` may lie in, and what a result that holds a borrow may borrow, stays the statement's
+    (`ast.Typing.asyncOwned` leaves it out), so a promise bound over it is `E3927` (below). A temporary that only borrows, an iterator or a
+    record or tuple that holds nothing but one, is not where the place lies (`check.lendersKept`): it moves in, and the promise is held to
+    what it borrows, as in `let p = async nameOf(try names.createIterator() otherwise return)`. A temporary that the call would change is `E2013`, as
+    without `async`, but for a new function value, whose captures it changes (`async counter(3)()`);
+  - the argument of a `lazy` parameter is made by the coroutine, which copies the numbers it reads at the start and is lent the rest
+    (see "Lazy parameters");
   - an argument whose type holds a borrow (a view) lends what it borrows, as a place is lent: each local it borrows is lent
     to be read until the await (`E3943`, and the promise is tied, `E3212`, as to a place), so `async File.writeBinary(path,
     content: bytes)` and `content: view` are lent the array the view reads. The place that holds the view's words, or what a
-    call lends it from, is lent too. A view of a value the statement makes
-    (`makeBytes().slice(0, endIndex: 4)`) has nothing to lend: `E3927`, which says to bind what it borrows to a local first. An
+    call lends it from, is lent too. An
     array given to a `let` view parameter is lent as a whole view. A temporary array given there belongs to the
     coroutine (`content: bytes.clone()`), which drops the array after the call and at a cancel before the start;
   - a view is words in the frame that starts the coroutine, which gets a copy of those it reads out of a record, so a promise whose
     call was given one at a `let` parameter is tied also where the view borrows a constant (`E3212`). A `consumes` parameter
     takes a view in a box that the coroutine owns;
-  - a local `var` or a `mutates` parameter, or a field of one, passed to a `mutates` parameter is lent to be changed
-    until the await: any use is `E3102`, maxon's message. A parameter is lent as maxon lends a parameter's cell: its
+  - a place passed to a `mutates` parameter lends the coroutine the variable that it is rooted at, to change until the await: any
+    use of it is `E3102`, maxon's message. That is a local `var`, a `mutates` parameter, a captured variable or `self`, of the place itself, a field or an
+    element of it, or what a method lends of it to be changed; and for the variable of a `for mutates`, or a payload that a match
+    lends, what lends it too. So an element's collection does not grow while the coroutine has the element's address. A
+    parameter and `self` are lent as maxon lends a parameter's cell: the
     promise is tied, so it is awaited before the function returns, while the function's caller still lends it the
-    place. A place that a method lends to be changed lies in its receiver, so passing it `mutates` lends the coroutine
-    the receiver, under the same rule. Anything else by reference (an element, a field of `self`, a capture) is `E2015`,
-    and a function value that lives on and borrows what is lent is `E3186`;
-  - a promise is taken only by a `consumes` parameter (`E3141` at a `let` one).
+    place. A function value that lives on and borrows what is lent is `E3186`. Where the variable stands for a
+    place that another holds (a loop's element, a payload), what the coroutine left there is stored back and read again at the await
+    (`ir.keepOwed`).
+- **What a coroutine may not have**, since it is a green thread of its own, is a value bound to the green thread that made it (`E3217`), or a
+  cursor or a view over one, and a value that can hold a `Reply` (`E3222`): as an argument of any convention, as what the call is made
+  on, as what a lazy argument reads, and as a temporary that moves in with an argument, also where the statement awaits the promise at
+  once (`ast.startRefusal`). No closure captures one either (`ast.captureStays`), and no interface value holds a `Reply`
+  (`ast.boxStays`). A value whose type mentions a type parameter is judged at each instance of the generic code, at the `async` call or the
+  capture (`ir.requireStartCrossings`, `ir.requireCapturesStay`, `ir.requireLeaves` for a temporary), and the message names the instance
+  and the use that binds the type parameter (`ir.bindingText`).
 - **An await of a function that returns a managed place or a view `borrowed`** (a lent promise) is the place that the call without `async`
   is: every rule of a borrowed result asks `ast.lendingCall` for the call whose place an expression is, and for an await the
   answer is the awaited call, which the check records at the await (`ast.Typing.awaitedLends`), found through the operand or
   through what the operand's local was declared with. So the place is held to the call's lenders from the await to its last
   use (`E3186`; before the await the coroutine's lends above hold them), is moved into no owner (`E3900`, `E3901`), is returned
   only from what the caller lent (`E3926`), and may stand under a `try` with a value for a failure, in a `match`, a `for` or a
-  destructuring, as the call may. A scalar place is read as a value. The await finds its call only since a lent promise is always **tied** (below),
+  destructuring, as the call may. Where the call lends by address (`ast.lendsByAddress`), the start body gives the promise the address and the
+  await reads the place there (`ir.awaitsAddress`), so a change through the await, an assignment to an item of a tuple, a `mutates`
+  argument or a method that `mutates self`, reaches the place under the rules of the call, and ends what the range analysis knew of it
+  (`check.viewedValue`). A scalar place is lent so where the statement
+  awaits the call at once; a kept promise of one holds its value, so it is tied to nothing for it and goes to no `mutates` parameter (`E2013`). The await finds its call only since a lent promise is always **tied** (below),
   also where its call lent nothing, and since its variable is given no other promise (`E3212`). Bound to a variable it lends from no value
   that its statement makes and drops (`E3927`); one that a `let` of the call would keep, a constant built where it is read,
   it keeps. Nobody owns what a lent promise gives: the call of the runtime's entry says so in the IR, no drop reaches
@@ -3606,10 +3643,18 @@ maxon's surface, on the green threads of the runtime (see "Green threads" in COM
   coroutine's lends above hold the lenders. Such a promise is always **tied**, also where its call lent nothing, and its
   variable is given no other promise (`E3212`). With the await directly over its `async`, a temporary argument lasts to the
   end of the statement, as in the call without `async`; a promise bound over a temporary, or an omitted managed default,
-  that the result may borrow is `E3927`. A promise whose error type holds a borrow is refused (`E3927`).
+  that the result may borrow is `E3927`.
+- **An await that fails with an error that holds a borrow** gives the error to its handler, or passes it on, as the failure of
+  the call without `async` does: the error borrows what every lender of that call lends (`check.errorBorrows`), so a handler
+  that names it holds the lenders while it runs (`E3186`), and one that would outlive a lender, named past the `try` that
+  declares it, stored or passed on to the caller, is `E3927`. The promise is held as that of a result that holds a borrow is:
+  always tied, its variable given no other (`E3212`), and not bound over a temporary, or an omitted managed default, that the
+  error may borrow (`E3927`), also where the handler names no error. `p.cancel()` drops the error, which reads nothing of what
+  it borrows. An await of a promise that no `async` call of the function made, a parameter or one taken out of a collection,
+  fails with an error whose lenders are not known, so no handler names it and it is not passed on (`E3927`).
 - **A promise in a local is linear.** It is never copied, and never dropped there: on every path out of its scope it is awaited, cancelled,
   returned or passed to a `consumes` parameter, else `E3213` (a failure that ends a test aside, and one in its `parallel` loop for a promise begun before the loop). Awaiting or cancelling it again is `E3142`, and awaiting
-  inside a loop one started outside it `E3100` (the loop's paths meeting refuse it no second time). Where paths meet and an await, a cancel, a store or a move spent it on only some of them, it is spent for what comes after, as maxon's is: a use of it then is `E3142` after an await or a cancel and `E3102` after a store or a move, said once, and an exit of its scope that the other paths would take holding it is `E3213` (`E3212` for a tied one), reported at the exit itself, a `return` for one, and at the `let` that bound it where the path falls off the end of the function or its block ends. A promise whose call lent anything, and one of a borrowed place or of a result that holds a borrow, is **tied** to what it borrows: it is bound by the declaration
+  inside a loop one started outside it `E3100` (the loop's paths meeting refuse it no second time). Where paths meet and an await, a cancel, a store or a move spent it on only some of them, it is spent for what comes after, as maxon's is: a use of it then is `E3142` after an await or a cancel and `E3102` after a store or a move, said once, and an exit of its scope that the other paths would take holding it is `E3213` (`E3212` for a tied one), reported at the exit itself, a `return` for one, and at the `let` that bound it where the path falls off the end of the function or its block ends. A promise whose call lent anything, and one of a borrowed place or of a result or an error that holds a borrow, is **tied** to what it borrows: it is bound by the declaration
   of a local, which ends inside the scope of everything it borrows, and awaited there; returning it, storing it, passing
   it on, passing its variable to a `mutates` parameter (an `exchange`'s too) or assigning it to a variable declared before it is `E3212`, and so is any drop of it unawaited (an exit, but a failure that ends a test or, for a promise begun before its `parallel` loop, an iteration of it, or an assignment over it), as maxon's. A
   closure that captures a promise, or that moves in a value that holds one at any depth, is `E3141` (once: neither its tie nor
@@ -3619,7 +3664,7 @@ maxon's surface, on the green threads of the runtime (see "Green threads" in COM
   service, or a value that holds one, is refused by the same rule and code, since a state stays with its service ("Services"
   below); one that only borrows it, as a closure of a message that reads `self` does, is legal. A capture that borrows such a value (a `let` parameter, a `var` that a
   mutating closure changes) is legal, since `E3925` keeps the closure inside the borrow. A capture whose type mentions a type
-  parameter is judged at each instance that is lowered (`ir.requireNoPromiseOwned`), as `freeze` and a box are.
+  parameter is judged at each instance that is lowered (`ir.requireCapturesStay`), as `freeze` and a box are.
 - **`p.cancel()`** consumes the promise as an await does, so it ends what a tied one borrows, and it takes nothing: the
   promise's result, but a lent one's, and its error must be `Droppable`, the bounds of its row, else it is `E3017`, and the program awaits
   the promise and ends the value instead. The drop of a promise that a value holds, an assignment over one and a
@@ -4798,7 +4843,7 @@ parameters, and a call that leaves the argument out evaluates it, in that module
 constant, an enum case or a `static let` reads it there). What the default makes lives as long as an argument written
 there would (`check.passedLenders`): its statement ends it, so what the call borrows of it, or lends of it where the
 callee may return a place in it (see "Ownership"), outlives the statement (bound, returned, kept in a field, borrowed by
-an error that a handler names, read by the coroutine of an `async` call that the statement does not await) only where a
+an error that a handler names) only where a
 binding keeps it, as it keeps a value reached through the fallback of a lent try, and is `E3927` or
 `E3926` otherwise. A binding keeps of a default only what its value lies in or borrows, as of an argument written there,
 through the defaults that the default leaves out in turn, and the statement ends the rest (`ast.DefaultKeeps`). A default
@@ -4807,7 +4852,8 @@ written there: a constant of the data written as the argument is no place of the
 returned borrowed. The module that declares the default judges it
 (`ast.DefaultLends`), a field's too, which a record literal leaves out. The coroutine of an `async` call that its statement does not
 await, a message and the factory of a service own the default they are given for a `let` parameter: the value it makes, or a copy of
-the place it lends, which is `E3901` at the call where the type has none (`check.requireGivenDefault`). It is typed against the parameter's type where
+the place it lends. Where the type has no copy, a message and a factory are refused at the call (`E3901`, `check.requireGivenDefault`),
+and a coroutine reads the place, owning the temporaries of the default that it lies in. It is typed against the parameter's type where
 the function is checked (ownership and ranges too, as the argument of a call), so one that makes a value which cannot be
 dropped, the owner of a service or what holds one among them, is `E3919` (a promise `E3213`) unless its parameter is
 `consumes`, and so is one that leaves such a value within what it computes, a field's too (`check.checkHeldValue`). The call keeps `0` in
@@ -4907,6 +4953,21 @@ level and a branch: nothing of the argument is evaluated, allocated or boxed. A 
   `let m = message.clone()`. Passing the parameter on to another lazy parameter is its read and runs nothing until that
   callee reads it. A parameter that the callee reads on several paths has the argument's code in each of its calls once for
   each of those reads, as if the program had written it on each.
+- **In an async call** the coroutine makes the argument itself, where the function reads the parameter, so `async
+  log.info("x = {n}")` evaluates nothing of the argument at the start, and nothing at all where the logger refuses the level or
+  the promise is cancelled first. What the argument reads of the caller is taken at the start: a number, in a local, a parameter or a
+  capture, is copied, so the argument gives the value of the start and the caller may change it while the promise is pending;
+  what holds memory is lent to be read until the await, as an argument of a `let` parameter is: a String, a record and each
+  field of it, a number in one among them, a collection and an element of it, a view, an interface value, `self`. So a change or
+  a move of it before the await is `E3943`, and the promise is tied to it (`E3212`). The rules of the call without `async` hold
+  too, and a value bound to its green thread (`E3217`) or one that can hold a `Reply` (`E3222`) is refused where the argument reads
+  it. Where the statement awaits or cancels the promise at once, nothing is lent past it. The argument of a lazy parameter of
+  an async call may not read a lazy parameter of the function that makes the call (`E3984`): that one's argument is its
+  caller's, who made a direct call and may read there a value bound to its green thread, which no coroutine may. Make the
+  value first, `let m = message.clone()`, and pass `m`; put both under the condition that needs the value, such as
+  `if log.enabled(level)`, and it is still made only there. The call without `async` passes the parameter on as it is. Any
+  other parameter may be given what a lazy parameter gives, `let p = async show(message)`: that value is made at the start,
+  is lent until the await as any place is, and ends with the block that the call stands in, not with the statement.
 - **Always copied.** A function with a lazy parameter is an expanded function (see "Expanded functions"): it is copied
   into each of its calls, across modules too, and has no code of its own in the image. No borrowed result is lent from a
   lazy parameter, nor does a precondition read one (`E3986`). Operators may take one. A generic one is copied as the
@@ -4921,7 +4982,9 @@ level and a branch: nothing of the argument is evaluated, allocated or boxed. A 
   the code once for each; a region and a release are each entered from one place, and their ends jump back to it. A region
   no read reaches is dropped with the blocks nothing reaches, so an argument the callee does not read costs nothing; a
   `LazyArg`, `LazyRead` or `LazyRelease` that reaches a later pass, the interpreter or the back end is an internal error. The
-  interpreter runs the expanded IR. The body of such a function crosses modules as its source does, as a generic's does: a
+  interpreter runs the expanded IR. In an async call the region is code of the start body (see "Coroutines: async and
+  await"), which has the slots of the function around it, as a parallel loop's chunk has; what the region reads of them crosses as
+  the body's last parameters (`ir/startreads.maxon`). The body of such a function crosses modules as its source does, as a generic's does: a
   module's public text keeps it (`ast.Surface`), so an edit of it rebuilds the modules that call it and no others. A
   function with a lazy parameter that nothing calls is never lowered, so an error that only lowering finds in its body is
   reported at its first call, as a generic's is at its first instance.
@@ -4934,8 +4997,9 @@ decides it (`ast.expandedBy`, whose `ast.Expansion` names the reason), and the c
 expansion all ask it. Nothing marks such a function: its signature is the reason.
 
 - **Refused uses.** An expanded function is called directly and nothing else: it is no function value and is passed to no
-  function-typed parameter, has no address of its code (`__Raw.codeAddress`), is no message of a service and is started by
-  no async call (`E3986`); no requirement of an interface, nor a method that meets one, is one (`E3988`); and one that
+  function-typed parameter, has no address of its code (`__Raw.codeAddress`) and is no message of a service (`E3986`); an async
+  call starts one, whose copy is in the start body, where a vector crosses as its 64-bit lanes, unless it gives a vector, which no
+  promise holds (`E3986`); no requirement of an interface, nor a method that meets one, is one (`E3988`); and one that
   reaches itself through calls of expanded functions is `E3987`, found where the module that calls it finds its instances, at the call
   of the cycle that ranks first (see "Generics", Limits).
 - **A vector in a signature.** No calling convention passes a vector, so a function with one in its signature exists only

@@ -615,7 +615,7 @@ end 'assignTo'
 // assignField is the rest of the assignment st of the field path once its value is in. A field that cannot be changed is
 // refused at writeSite; holder is what holds the field, or 0 for a field of 'self' named alone.
 function assignField(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, st ast.NodeID, target ast.NodeID, holder ast.NodeID, path AccessPath, writeSite diag.U32, site diag.U32, consumes s OwnState) returns OwnState
-	requireWritableUnlent(o, p: p, ms: ms, writeSite: writeSite, site: site, path: path, change: ChangeKind.rebinding, s: s)
+	requireWritableUnlent(o, p: p, ms: ms, writeSite: writeSite, site: site, place: target, path: path, change: ChangeKind.rebinding, s: s)
 	match consumes assignPart(o, p: p, ms: ms, st: st, target: target, path: path, s: s) 'part'
 		some(next) then return next
 		none then break
@@ -1761,7 +1761,7 @@ function forEachOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSta
 		let mover = advanceMethod if ast.isByAddress(info.advance.selfConv) else currentMethod
 		if walksItself and projected and writes then holder = lentCursorHolder.clone()
 		if walksItself and held and writes and not changesProjection(o, p: p, ms: ms, e: source, site: site, what: "moved on as the cursor of a for, whose '{mover}' mutates self", change: ChangeKind.inPlace, call: ast.noType, cursor: true, s: start) 'advances'
-			requireWritableUnlent(o, p: p, ms: ms, writeSite: site, site: site, path: path, change: ChangeKind.inPlace, s: start)
+			requireWritableUnlent(o, p: p, ms: ms, writeSite: site, site: site, place: source, path: path, change: ChangeKind.inPlace, s: start)
 		end 'advances'
 		if walksItself then walk = Option.some(OwnWalk.make(takeStale(o, mark: staleMark), before: ast.isByAddress(info.current.selfConv), after: ast.isByAddress(info.advance.selfConv)))
 	end 'protocol'
@@ -1882,7 +1882,7 @@ function requireLendable(mutates o Ownership, p ast.Project, mutates ms ast.Modu
 		end 'constant' else if not path.isPlace() 'temporary'
 			fail(o, p: p, site: site, code: words.temporaryCode, msg: words.temporary.clone())
 		end 'temporary' else 'writable'
-			requireWritableUnlent(o, p: p, ms: ms, writeSite: site, site: site, path: path, change: ChangeKind.inPlace, s: s)
+			requireWritableUnlent(o, p: p, ms: ms, writeSite: site, site: site, place: e, path: path, change: ChangeKind.inPlace, s: s)
 		end 'writable'
 	end 'place'
 	truncate(o.stale, mark: staleMark)
@@ -1906,7 +1906,7 @@ function drainOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState
 	let held = path.isPlace()
 	let staleMark = o.stale.count()
 	if held 'place'
-		requireWritableUnlent(o, p: p, ms: ms, writeSite: site, site: site, path: path, change: ChangeKind.inPlace, s: s)
+		requireWritableUnlent(o, p: p, ms: ms, writeSite: site, site: site, place: source, path: path, change: ChangeKind.inPlace, s: s)
 	end 'place' else 'temporary'
 		fail(o, p: p, site: site, code: diag.errUnsupportedFeature, msg: "Unsupported: a `for` over `drain()` walks the array of a variable or a field, which it leaves at count 0; bind this one to a `var` first")
 	end 'temporary'
@@ -2275,29 +2275,12 @@ function readAfter(o Ownership, p ast.Project, ms ast.ModuleState, local ast.Loc
 end 'readAfter'
 
 // markedStaysHeld is whether a change at site of path, a part of a binding of a match, would be refused were the binding
-// written 'mutates': by what holds the binding, by a function value that borrows it, or as the change that a coroutine makes.
+// written 'mutates': by what holds the binding, or by a function value that borrows it.
 function markedStaysHeld(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, path AccessPath, site diag.U32) returns bool
 	if refusesChange(o, p: p, ms: ms, held: o.projections.count(), path: path, site: site) then return true
 	// A function value reads the parts of what it borrows when it is called, so they may change.
-	if path.steps.count() == 0 and heldWhy(o, p: p, ms: ms, local: path.root).isSome() then return true
-	return lentToCoroutineToChange(o, p: p, ms: ms, local: path.root)
+	return path.steps.count() == 0 and heldWhy(o, p: p, ms: ms, local: path.root).isSome()
 end 'markedStaysHeld'
-
-// lentToCoroutineToChange is whether an async call of the function passes a place in the local to a 'mutates' parameter,
-// which takes only a variable of the function's own (lendToChange).
-function lentToCoroutineToChange(o Ownership, p ast.Project, ms ast.ModuleState, local ast.LocalID) returns bool
-	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: o.fn)
-	for n in (entry.declNode() as Count) upto (entry.declEnd() as Count) 'nodes'
-		if ms.tree().kindOf(ast.nodeOf(n)) != ast.NodeKind.asyncExpr then continue 'nodes'
-		let call = ast.asyncExprCall(ms.tree(), id: ast.nodeOf(n))
-		if not o.c.typing.calls.has(call as Count) then continue 'nodes'
-		let info = ownCall(o, node: call)
-		for (i, arg) in info.ordered.enumerated() 'args'
-			if arg != 0 and ast.isByAddress(info.paramSpecAt(i as Count).conv) and pathOf(o, p: p, ms: ms, e: arg).root == local then return true
-		end 'args'
-	end 'nodes'
-	return false
-end 'lentToCoroutineToChange'
 
 // usesAny is whether the code at e uses a place that overlaps one of paths: by a name, a member or self, through a let bound
 // to what one lends, or in a closure that captures one.

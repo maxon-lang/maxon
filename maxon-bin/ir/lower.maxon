@@ -5,12 +5,9 @@ function begin(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, fn 
 	let result = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).result
 	let given = ast.substituteType(ms.types, reads: p.types, t: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).retTy, params: bindParams, args: bindArgs)
 	let paramCount = paramWords(ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, f: fn, retTy: given)
-	l.lentElements = ast.lentTupleElements(ms.types, reads: p.types, result: result, t: given)
-	l.resultWords = resultWords(ms.types, reads: p.types, b: p.builtins, result: result, t: given)
-	l.lentWords = lentWords(ms.types, reads: p.types, result: result, t: given)
 	l.b.keepsSpans = p.keepsSpans
 	l.b.start(fn, name: name, paramCount: paramCount)
-	l.b.f.takesArea = ast.takesResultArea(ms.types, reads: p.types, result: result, t: given)
+	givesResult(l, p: p, ms: ms, result: result, given: given)
 	l.b.f.lendsResult = result == ast.ResultConv.resultBorrowed and not ast.lendsByAddress(p, typing: p.typingAt(l.mi), module: l.module, ft: ms.funcs, funcReads: p.funcs, f: fn)
 	l.fn = fn
 	l.origin = ast.funcOrigin(ms.funcs, funcReads: p.funcs, f: fn)
@@ -69,6 +66,14 @@ function begin(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, fn 
 	if l.b.keepsSpans then declareBindings(l, p: p, ms: ms, ids: locals)
 	l.cur = l.b.newBlock()
 end 'begin'
+
+// givesResult says how the function being lowered gives its result, of the type given by the convention result.
+function givesResult(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, result ast.ResultConv, given ast.TypeID)
+	l.lentElements = ast.lentTupleElements(ms.types, reads: p.types, result: result, t: given)
+	l.resultWords = resultWords(ms.types, reads: p.types, b: p.builtins, result: result, t: given)
+	l.lentWords = lentWords(ms.types, reads: p.types, result: result, t: given)
+	l.b.f.takesArea = ast.takesResultArea(ms.types, reads: p.types, result: result, t: given)
+end 'givesResult'
 
 // declaredOwned is which of the places parameter words of the function fn hold a value that its declaration gives it to own
 // (IrFunction.ownedParams).
@@ -194,10 +199,15 @@ function lowerHeldValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleS
 	let isDefault = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: l.fn).holdsDefault
 	pushScope(l, block: true)
 	let v = heldDefault(l, p: p, ms: ms, node: node, t: t) if isDefault else storedIn(l, p: p, ms: ms, e: ExprRef.make(l.module, node: node))
-	let result = placedResult(l, p: p, ms: ms, v: v, t: t)
-	leaveReturn(l, p: p, ms: ms, value: Option.some(result), storeSlot: l.resultWords == 0)
+	leaveGiving(l, p: p, ms: ms, v: v, t: t)
 	return l.b.finish()
 end 'lowerHeldValue'
+
+// leaveGiving ends the function being lowered with its result v, of the type t.
+function leaveGiving(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, v Reg, t ast.TypeID)
+	let result = placedResult(l, p: p, ms: ms, v: v, t: t)
+	leaveReturn(l, p: p, ms: ms, value: Option.some(result), storeSlot: l.resultWords == 0)
+end 'leaveGiving'
 
 // heldDefault is the default at node, of the type t, as its stub gives it.
 function heldDefault(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, t ast.TypeID) returns Reg
@@ -308,7 +318,7 @@ end 'ownerOf'
 function ownedRead(mutates l Lowerer, p ast.Project, ms ast.ModuleState, slot Count, e ast.NodeID) returns Reg
 	if movesOut(p, ms: ms, module: l.module, node: e) and owning(slotKind(l, slot: slot)) 'move'
 		let d = newReg(l, kind: slotKind(l, slot: slot))
-		emit(l, i: newMoveSlot(d, slot: slot))
+		emit(l, i: newMoveSlot(d, slot: slot, vacant: false))
 		return d
 	end 'move'
 	return load(l, slot: slot)
@@ -407,6 +417,7 @@ end 'holderReg'
 // refRead is the value of loc, a local that is the address of the caller's storage: a word there, or the vector that a function
 // copied into its calls is given to change.
 function refRead(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, loc ast.LocalEntry) returns Reg
+	if l.chunk.copiesPlaces then return copiedRead(l, p: p, ms: ms, loc: loc)
 	let d = newReg(l, kind: kindOf(l, p: p, ms: ms, t: loc.ty))
 	let addr = refAddress(l, p: p, ms: ms, loc: loc)
 	if isVectorKind(regKind(l, v: d)) 'vector'
@@ -721,9 +732,8 @@ function wordPlace(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState,
 	if ast.rebrandsPlace(p.moduleAt(l.mi).tree, typing: p.typingAt(l.mi), e: e) 'rebrand'
 		return wordPlace(l, p: p, ms: ms, e: ast.rebrandedOperand(p.moduleAt(l.mi).tree, e: e))
 	end 'rebrand'
-	if k == ast.NodeKind.callExpr and lendsByAddressAt(l, p: p, ms: ms, node: e) 'lent'
-		return lowerCall(l, p: p, ms: ms, c: callSite(l, p: p, node: e))
-	end 'lent'
+	let lent = addressLent(l, p: p, ms: ms, e: e)
+	if lent != noReg then return lent
 	let copies = l.writeBacks.count()
 	let place = address(l, p: p, ms: ms, e: e)
 	if l.writeBacks.count() != copies then panic("ir: a lent place of a byte that is a copy in the frame of the function that lends it")
@@ -830,7 +840,7 @@ end 'returnValue'
 // lentToArea copies the words of the lent view or interface value v, of the type t, to the area that the caller passed, and
 // gives the area: whatever v lies in, the caller reads the value there until its call site runs again.
 function lentToArea(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, v Reg, t ast.TypeID) returns Reg
-	let area = paramReg(l, index: table.predecessor(l.b.f.paramCount), kind: kindOfType(p, ms: ms, t: t))
+	let area = areaReg(l, kind: kindOfType(p, ms: ms, t: t))
 	copyWords(l, dst: area, src: v, words: l.lentWords, lends: true)
 	return area
 end 'lentToArea'
@@ -840,7 +850,7 @@ end 'lentToArea'
 // record writes its words there itself (placedRecordAt); any other value is made where lowering makes it and copied. The
 // words are written before the scopes end, whose drops may free the box they are read from.
 function returnPlaced(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, value ast.NodeID)
-	let area = paramReg(l, index: table.predecessor(l.b.f.paramCount), kind: IrKind.kindScalar)
+	let area = areaReg(l, kind: IrKind.kindScalar)
 	if placesLiteral(l, p: p, ms: ms, e: value) 'literal'
 		writeLiteral(l, p: p, ms: ms, e: value, area: area)
 	end 'literal' else 'made'
@@ -859,7 +869,7 @@ end 'returnPlaced'
 function lentTuple(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, value ast.NodeID) returns Reg
 	let declared = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: l.fn).retTy
 	let tuple = applyType(l, p: p, ms: ms, t: declared)
-	let area = paramReg(l, index: table.predecessor(l.b.f.paramCount), kind: kindOfType(p, ms: ms, t: tuple))
+	let area = areaReg(l, kind: kindOfType(p, ms: ms, t: tuple))
 	var elements = RegList.create(0)
 	if p.moduleAt(l.mi).tree.kindOf(value) == ast.NodeKind.tupleExpr 'written'
 		let lit = structLitInfoAt(p, module: l.module, node: value)
@@ -1572,6 +1582,10 @@ export function lowerFunction(p ast.Project, mutates ms ast.ModuleState, fn ast.
 	f.takeSignature(sig)
 	f.linkReplaced = linkReplacedRuntime(p, ms: ms, fn: fn, module: l.fnModule)
 	f.level = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).facts.level
+	// The call of a start body is the function's own.
+	for i in 0 upto f.bodies.count() 'starts'
+		if f.bodies.get(i).startBody.isStart then f.bodies.get(i).level = f.level
+	end 'starts'
 	if inRuntime then callOwnEntries(p, ms: ms, module: ast.runtimeSourceModule(p), f: f)
 	let numbers = l.numbers.taken()
 	recordNumbers(l.instances, numbers: numbers, f: f)

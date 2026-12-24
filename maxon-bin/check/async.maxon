@@ -1,4 +1,4 @@
-// The typing of `async` and `await`. An async call starts a direct call of a function or a static function as a
+// The typing of `async` and `await`. An async call starts a call, whatever makes it, as a
 // coroutine of the caller's strand and gives its promise, `Promise with T` of a function that returns T and throws
 // nothing, `Promise with (T, E)` of one that throws E; an await of the promise gives the T, and fails with the E where the
 // function threw, which a try around the await catches as it catches a call's failure. What the coroutine may take of its
@@ -7,6 +7,11 @@
 // checkAsync types an async call. The call itself is typed as a call is, and fails nowhere: the await does.
 function checkAsync(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, mutates errs diag.ErrorList) returns ast.TypeID
 	let call = ast.asyncExprCall(ms.tree(), id: e)
+	if exchange(c.awaiting, value: 0 as ast.NodeID) != e 'kept'
+		// What expects a promise expects of the call what the promise gives.
+		c.expect = ast.promiseResult(ms.types, reads: p.types, t: c.expect) if c.expect != ast.noType and ast.hasTypeKind(ms.types, reads: p.types, t: c.expect, kind: ast.TypeKind.builtinPromise) else ast.noType
+		c.expectBrand = ast.noBrand
+	end 'kept'
 	if ms.tree().kindOf(call) != ast.NodeKind.callExpr 'notCall'
 		failAt(c, p: p, ms: ms, node: call, code: diag.errUnsupportedFeature, msg: diag.asyncNotACall(placeText(ms.tree(), e: call)), errs: errs)
 		return ast.noType
@@ -15,19 +20,8 @@ function checkAsync(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 	if result == ast.noType then return ast.noType
 	recordType(c, e: call, t: result)
 	recordUseBrand(c, p: p, ms: ms, e: call, t: result)
-	let info = startedCall(c, p: p, ms: ms, call: call, info: (try c.typing.calls.get(call as Count) otherwise panic("check: an async call was typed without a record of what it calls")).clone())
-	if not requireStartable(c, p: p, ms: ms, e: e, call: call, info: info, result: result, errs: errs) 'refused'
-		return ast.noType
-	end 'refused'
-	// The instances stage makes the function of a coroutine that is given a place one byte wide (ir.lentByteParams). The
-	// arguments are read as they are written: those of a call into another module are not bound before the verify.
-	let written = ast.callExprArgsRef(ms.tree(), id: call)
-	for i in 0 upto ms.tree().listLen(written) 'lent'
-		let arg = ast.argValue(ms.tree(), id: ms.tree().listAt(written, index: i) as ast.NodeID)
-		if ms.tree().kindOf(ast.throughPlace(ms.tree(), typing: c.typing, e: arg)) != ast.NodeKind.callExpr then continue 'lent'
-		recordUse(c, call: e)
-		break 'lent'
-	end 'lent'
+	let info = (try c.typing.calls.get(call as Count) otherwise panic("check: an async call was typed without a record of what it calls")).clone()
+	if not requireStartable(c, p: p, ms: ms, e: e, call: call, info: info, errs: errs) then return ast.noType
 	// The coroutine runs on the caller's strand, so the caller waits where it does.
 	if not recordTypedCall(c, p: p, ms: ms, call: call, errs: errs) then return ast.noType
 	noteConstruct(c, p: p, at: call, construct: Construct.asyncStart)
@@ -45,91 +39,77 @@ function checkAsync(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 	return instantiateGeneric(c, p: p, ms: ms, off: offsetOf(c, p: p, ms: ms, node: e), orig: p.builtins.promiseOrigin, args: args, errs: errs)
 end 'checkAsync'
 
-// startedCall is what the async call starts: the function it calls, or, for a built-in that the compiler lowers in place and
-// that names no function, the library's function that makes the call (ast.coroutineMethod), which the call is recorded as
-// calling from here on.
-function startedCall(mutates c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, consumes info ast.CallInfo) returns ast.CallInfo
-	if info.fn == ast.noFunc or info.kind != ast.CallKind.callStatic then return info
-	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.fn)
-	let named = ast.coroutineMethod(entry.intrinsic, name: entry.name)
-	if not named.isSome() then return info
-	let key = ast.extensionKey(p, ms: ms, t: entry.ownerTy)
-	if not key.isSome() then return info
-	var started = info
-	match ast.coroutineOf(p, ms: ms, from: c.modID, owner: key.unwrap(), name: named.unwrap()) 'library'
-		some(fid) then started.fn = fid
-		none then return started
-	end 'library'
-	// The library's function declares the built-in's parameters, its defaults included, which a call that leaves one out
-	// is given from its declaration.
-	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: started.fn).params.count() != started.paramSpecs.count() then panic("check: the coroutine of a built-in takes other parameters than the built-in")
-	started.takeSpecs(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: started.fn).params)
-	c.typing.calls.insert(call as Count, value: started.clone())
-	return started
-end 'startedCall'
-
-// requireStartable refuses what it cannot start, as maxon does: a method of a value and a function value, at the start of
-// the call, a built-in the compiler lowers in place, at its name, and a float result, at the async call e.
-function requireStartable(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, call ast.NodeID, info ast.CallInfo, result ast.TypeID, mutates errs diag.ErrorList) returns bool
+// requireStartable refuses what no coroutine can run, or may not be given: a case of a union, a send and a view of boxes as words, which call no function,
+// at the start of the call; a function whose result no promise holds; and what the coroutine may not take from this green thread,
+// in a parameter or in what the call is made on. It records the call as a use where an instance judges what it gives.
+function requireStartable(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, call ast.NodeID, info ast.CallInfo, mutates errs diag.ErrorList) returns bool
 	let name = calleeText(ms.tree(), call: call)
-	if info.kind == ast.CallKind.callMethod or info.kind == ast.CallKind.callBound 'method'
-		let base = calleeBaseText(ms.tree(), call: call)
-		failAtStart(c, p: p, ms: ms, node: call, code: diag.errUnsupportedFeature, msg: diag.asyncOnValue(base), errs: errs)
+	if info.kind == ast.CallKind.callUnionCtor 'case'
+		failAtStart(c, p: p, ms: ms, node: call, code: diag.errUnsupportedFeature, msg: diag.asyncOfCase(name), errs: errs)
 		return false
-	end 'method'
-	if info.kind != ast.CallKind.callFunction and info.kind != ast.CallKind.callStatic 'notFunction'
-		failAtStart(c, p: p, ms: ms, node: call, code: diag.errUnsupportedFeature, msg: diag.asyncNotACall(name), errs: errs)
+	end 'case'
+	if info.fn != ast.noFunc and seesAsWords(info.intrinsic) 'view'
+		failAtStart(c, p: p, ms: ms, node: call, code: diag.errUnsupportedFeature, msg: diag.asyncOfView(name), errs: errs)
 		return false
-	end 'notFunction'
-	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.fn).intrinsic != ast.Intrinsic.intrNone 'intrinsic'
-		failAt(c, p: p, ms: ms, node: call, code: diag.errUnsupportedFeature, msg: diag.asyncOfIntrinsic(name), errs: errs)
+	end 'view'
+	if info.kind == ast.CallKind.callSend 'send'
+		failAtStart(c, p: p, ms: ms, node: call, code: diag.errUnsupportedFeature, msg: diag.asyncOfSend(name), errs: errs)
 		return false
-	end 'intrinsic'
-	if refusesExpandedUse(c, p: p, ms: ms, node: call, fid: info.fn, use: ExpandedUse.asyncCall, errs: errs) then return false
-	if ast.isFloatType(ms.types, reads: p.types, t: result) 'float'
-		failAt(c, p: p, ms: ms, node: e, code: diag.errUnsupportedFeature, msg: diag.asyncFloatResult(name), errs: errs)
+	end 'send'
+	if vectorResult(p, ms: ms, fid: info.fn) 'vector'
+		failAt(c, p: p, ms: ms, node: call, code: diag.errNotExpanded, msg: "'{ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.fn).name}' gives a vector, which no promise can hold: call it directly, or call it from a function that the async call starts", errs: errs)
 		return false
-	end 'float'
-	if not requireAsyncTakesNoReply(c, p: p, ms: ms, node: e, target: info.fn, errs: errs) then return false
-	for i in 0 upto info.paramSpecs.count() 'bound'
-		let bound = ast.threadBound(ms.types, reads: p.types, t: info.paramSpecs.get(i).ty)
-		if bound.isSome() 'threadBound'
-			let why = bound.unwrap()
-			failAt(c, p: p, ms: ms, node: e, code: diag.errNotSendable, msg: "`async {name}(…)` gives the parameter '{info.paramSpecs.get(i).name}' a '{nameOfType(p, ms: ms, t: info.paramSpecs.get(i).ty)}', which is bound to the green thread that made it: {why}; a coroutine is a green thread of its own, so keep the value on this one and pass the coroutine what it needs from it", errs: errs)
-			return false
-		end 'threadBound'
-	end 'bound'
-	for i in 0 upto info.paramSpecs.count() 'owned'
-		let conv = info.paramSpecs.get(i).conv
-		if conv != ast.Convention.convConsumes and conv != ast.Convention.convDestructs then continue 'owned'
-		let ty = info.paramSpecs.get(i).ty
-		let lacking = ast.partLacks(p, ms: ms, search: c.caps, boundedFn: c.boundedFn, need: ast.CapNeed.droppable, t: ty)
-		if lacking.nests() 'nests'
-			failAt(c, p: p, ms: ms, node: e, code: undroppableCode(lacking), msg: undroppableText(p, ms: ms, from: c.modID, what: "a cancel of `async {name}(…)` before the coroutine starts drops the argument for '{info.paramSpecs.get(i).name}'", t: ty, info: lacking), errs: errs)
-			return false
-		end 'nests'
-		if lacking.missing 'undroppable'
-			failAt(c, p: p, ms: ms, node: e, code: diag.errUnsupportedFeature, msg: asyncUndroppable(name, param: info.paramSpecs.get(i).name, ty: nameOfType(p, ms: ms, t: ty)), errs: errs)
-			return false
-		end 'undroppable'
-	end 'owned'
+	end 'vector'
+	// The coroutine makes the argument of a lazy parameter itself: what that reads is the ownership pass's to judge (lendLazyReads).
+	c.typing.startCrossings.insert(e as Count, value: ast.StartCrossingList.create(0))
+	for spec in info.paramSpecs 'eager'
+		if spec.has(ast.ParamFlag.lazy) then continue 'eager'
+		if not requireStartCrossing(c, p: p, ms: ms, e: e, crossing: ast.StartCrossing.make(name.clone(), part: ast.StartPart.param(spec.name.clone()), at: e, ty: spec.ty), errs: errs) then return false
+	end 'eager'
+	let subject = ast.callSubject(ms.tree(), e: call, kind: info.kind)
+	if subject != 0 and not requireStartCrossing(c, p: p, ms: ms, e: e, crossing: ast.StartCrossing.make(name.clone(), part: ast.StartPart.subject, at: e, ty: ast.nodeType(c.typing, node: subject)), errs: errs) then return false
+	if c.typing.startCrossings.expect(e as Count, what: "async call").count() > 0 or ast.takesLazily(info) then recordUse(c, call: e)
 	return true
 end 'requireStartable'
 
-// asyncUndroppable refuses a value that the coroutine of `async name(…)` owns, given to the parameter param, whose type ty is
+// requireStartCrossing refuses crossing, a value that the async call e gives its coroutine, where its type may not leave this green
+// thread (ast.startRefusal), and records one that the type arguments of an instance say more of, which each instance is judged for
+// (ir.requireStartCrossings). It is false when it refused it.
+function requireStartCrossing(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, consumes crossing ast.StartCrossing, mutates errs diag.ErrorList) returns bool
+	let refused = ast.startRefusal(ms.types, reads: p.types, callee: crossing.callee, part: crossing.part, t: crossing.ty)
+	if not refused.isSome() 'crosses'
+		noteStartCrossing(c, p: p, ms: ms, e: e, crossing: crossing)
+		return true
+	end 'crosses'
+	let refusal = refused.unwrap()
+	failAt(c, p: p, ms: ms, node: crossing.at, code: refusal.code.clone(), msg: refusal.message.clone(), errs: errs)
+	return false
+end 'requireStartCrossing'
+
+// noteStartCrossing records crossing, of the async call e, where its type mentions a type parameter. The body of a loop is walked again
+// by the ownership pass, which records what lazy arguments read.
+function noteStartCrossing(mutates c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, consumes crossing ast.StartCrossing)
+	if not ast.mentionsTypeParam(ms.types, reads: p.types, t: crossing.ty) then return
+	for known in c.typing.startCrossings.expect(e as Count, what: "async call") 'known'
+		if known.at == crossing.at and known.ty == crossing.ty then return
+	end 'known'
+	c.typing.startCrossings.expect(e as Count, what: "async call").push(crossing)
+end 'noteStartCrossing'
+
+// subjectName names, among what an async call gives its coroutine, what the call is made on: the receiver or the function value
+// (ast.callSubject), which no parameter can be named.
+let subjectName = "self"
+
+// takenText names, for a message, what takes the value that an async call gives as name: the parameter, or 'self'.
+function takenText(name String) returns String
+	return "'self'" if name == subjectName else "the parameter '{name}'"
+end 'takenText'
+
+// asyncUndroppable refuses a value that the coroutine of `async name(…)` owns, given as param (takenText), whose type ty is
 // not Droppable.
 function asyncUndroppable(name String, param String, ty String) returns String
-	return "`async {name}(…)` gives the parameter '{param}' a '{ty}', which is not Droppable, and a cancel of the promise before the coroutine starts drops what the function was given: end the value before the call, or pass what the function needs to make it"
+	return "`async {name}(…)` gives {takenText(param)} a '{ty}', which is not Droppable, and a cancel of the promise before the coroutine starts drops what the function was given: end the value before the call, or pass what the function needs to make it"
 end 'asyncUndroppable'
-
-// calleeBaseText is the value an async call of a method names before the method, for a message.
-function calleeBaseText(tree ast.Tree, call ast.NodeID) returns String
-	let callee = ast.callExprCallee(tree, id: call)
-	if tree.kindOf(callee) == ast.NodeKind.memberExpr 'member'
-		return placeText(tree, e: ast.memberExprObj(tree, id: callee))
-	end 'member'
-	return placeText(tree, e: callee)
-end 'calleeBaseText'
 
 // startedAt is the call that the async expression e starts, under the tries and casts that keep its place, and 0 for any other
 // expression.
@@ -138,24 +118,24 @@ function startedAt(c Checker, ms ast.ModuleState, e ast.NodeID) returns ast.Node
 	return ast.asyncExprCall(ms.tree(), id: started) if ms.tree().kindOf(started) == ast.NodeKind.asyncExpr else 0 as ast.NodeID
 end 'startedAt'
 
-// startedBorrow is the call that the async expression e starts (startedAt) where its result holds a borrow, which the await gives
-// its taker to own, held to what the call was lent. It is 0 for any other expression.
+// startedBorrow is the call that the async expression e starts (startedAt) where its result or its error holds a borrow, which the
+// await gives its taker to own, held to what the call was lent. It is 0 for any other expression.
 function startedBorrow(c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID) returns ast.NodeID
 	let call = startedAt(c, ms: ms, e: e)
-	return call if call != 0 and holdsBorrow(p, ms: ms, t: ast.nodeType(c.typing, node: call)) else 0 as ast.NodeID
+	if call == 0 then return 0 as ast.NodeID
+	let holds = holdsBorrow(p, ms: ms, t: ast.nodeType(c.typing, node: call)) or holdsBorrow(p, ms: ms, t: recordedErrorType(p, ms: ms, typing: c.typing, e: call))
+	return call if holds else 0 as ast.NodeID
 end 'startedBorrow'
 
 // startedLend is the call that the async expression e starts (startedAt), where the promise
-// is a lent one: the call returns a managed place or a view 'borrowed', which the await gives as the call would. It is 0 for any other
-// expression. A scalar place is read as a value, so its promise is as any other.
+// is a lent one: the call returns a managed place or a view 'borrowed' (ast.awaitGivesPlace), which the await gives as the call would. It is 0 for any other
+// expression. A scalar place is read as a value, so its promise is as any other, but for one that the statement awaits at once
+// (noteAwaitedLend).
 function startedLend(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns ast.NodeID
 	let call = startedAt(c, ms: ms, e: e)
 	if call == 0 then return 0 as ast.NodeID
 	if ast.lendingCall(ms.tree(), typing: c.typing, e: call) == 0 then return 0 as ast.NodeID
-	// A view is no managed value, and its place is lent as one's is.
-	let t = ast.nodeType(c.typing, node: call)
-	let lends = ast.isManagedType(ms.types, reads: p.types, t: t) or ast.hasTypeKind(ms.types, reads: p.types, t: t, kind: ast.TypeKind.builtinView)
-	return call if lends else 0 as ast.NodeID
+	return call if ast.awaitGivesPlace(ms.types, reads: p.types, t: ast.nodeType(c.typing, node: call)) else 0 as ast.NodeID
 end 'startedLend'
 
 // boundLend is the call that lends what the promise in the local gives (startedLend), and 0 for a local of any other value. A
@@ -167,21 +147,60 @@ function boundLend(c Checker, p ast.Project, ms ast.ModuleState, local ast.Local
 	return startedLend(c, p: p, ms: ms, e: ast.letStmtInit(ms.tree(), id: defined))
 end 'boundLend'
 
+// readsKeptPlace is whether e awaits a promise that a let keeps and whose call lends a scalar place, which the promise holds the
+// value of (startedLend).
+function readsKeptPlace(c Checker, ms ast.ModuleState, e ast.NodeID) returns bool
+	if ms.tree().kindOf(e) != ast.NodeKind.awaitExpr then return false
+	let call = startedAt(c, ms: ms, e: madePromise(c.typing, ms: ms, promise: ast.awaitExprE(ms.tree(), id: e)))
+	return call != 0 and ast.lendingCall(ms.tree(), typing: c.typing, e: call) != 0
+end 'readsKeptPlace'
+
+// madePromise is the expression that made promise: the operand itself, or what the let of the local that it names was given.
+function madePromise(typing ast.Typing, ms ast.ModuleState, promise ast.NodeID) returns ast.NodeID
+	let made = ast.throughPlace(ms.tree(), typing: typing, e: promise)
+	if not ast.isNameRead(ms.tree(), typing: typing, e: made) or not typing.names.has(made as Count) or nameInfoOf(typing, node: made).kind != ast.NameKind.nameLocal then return made
+	let init = ast.letInit(ms.tree(), entry: typing.localAt(nameInfoOf(typing, node: made).local as Count))
+	return made if init == 0 else ast.throughPlace(ms.tree(), typing: typing, e: init)
+end 'madePromise'
+
+// startedAccess is the call that made promise, where the async call of a let or the operand itself made it, and where the only
+// failure of that call is a precondition that the range analysis may prove (Ranges.rangeAccess). It is 0 for any other promise.
+function startedAccess(typing ast.Typing, ms ast.ModuleState, promise ast.NodeID) returns ast.NodeID
+	let made = madePromise(typing, ms: ms, promise: promise)
+	if ms.tree().kindOf(made) != ast.NodeKind.asyncExpr then return 0 as ast.NodeID
+	let call = ast.asyncExprCall(ms.tree(), id: made)
+	var slot as Count
+	if not typing.calls.find(call as Count, slot: slot) then return 0 as ast.NodeID
+	return call if ast.intrinsicRequires(typing.calls.valueAt(slot).intrinsic) != ast.Precondition.requiresNone else 0 as ast.NodeID
+end 'startedAccess'
+
 // noteAwaitedLend records the call that lends what the await or the cancel at at takes from promise (ast.Typing.awaitedLends),
-// where one does.
+// where one does, for at and for the async expression that starts it. One that at takes at once gives what the call without async
+// gives, a scalar place too.
 function noteAwaitedLend(mutates c Checker, p ast.Project, ms ast.ModuleState, at ast.NodeID, promise ast.NodeID)
-	var call = startedLend(c, p: p, ms: ms, e: promise)
-	let named = ast.throughPlace(ms.tree(), typing: c.typing, e: promise)
-	if isTypedName(c, ms: ms, e: named) and nameInfoOf(c.typing, node: named).kind == ast.NameKind.nameLocal 'local'
-		call = boundLend(c, p: p, ms: ms, local: nameInfoOf(c.typing, node: named).local)
+	var started = ast.throughPlace(ms.tree(), typing: c.typing, e: promise)
+	let atOnce = startedAt(c, ms: ms, e: started)
+	var call = ast.lendingCall(ms.tree(), typing: c.typing, e: atOnce) if atOnce != 0 else 0 as ast.NodeID
+	if isTypedName(c, ms: ms, e: started) and nameInfoOf(c.typing, node: started).kind == ast.NameKind.nameLocal 'local'
+		let local = nameInfoOf(c.typing, node: started).local
+		call = boundLend(c, p: p, ms: ms, local: local)
+		if call != 0 then started = ast.throughPlace(ms.tree(), typing: c.typing, e: ast.letStmtInit(ms.tree(), id: c.typing.localAt(local as Count).definedAt))
 	end 'local'
-	if call != 0 then c.typing.awaitedLends.insert(at as Count, value: call)
+	if call == 0 then return
+	c.typing.awaitedLends.insert(at as Count, value: call)
+	c.typing.awaitedLends.insert(started as Count, value: call)
 end 'noteAwaitedLend'
 
 // checkAwait types an await: of a promise, giving what its function returns, and failing with what it throws.
 function checkAwait(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, mutates errs diag.ErrorList) returns ast.TypeID
 	let operand = ast.awaitExprE(ms.tree(), id: e)
-	let t = checkExpr(c, p: p, ms: ms, e: operand, errs: errs)
+	var t as ast.TypeID
+	if ms.tree().kindOf(operand) == ast.NodeKind.asyncExpr 'atOnce'
+		c.awaiting = operand
+		t = checkExpecting(c, p: p, ms: ms, e: operand, want: c.expect, errs: errs, brand: c.expectBrand, isHint: c.expectIsHint)
+	end 'atOnce' else 'kept'
+		t = checkExpr(c, p: p, ms: ms, e: operand, errs: errs)
+	end 'kept'
 	if t == ast.noType then return ast.noType
 	if not ast.hasTypeKind(ms.types, reads: p.types, t: t, kind: ast.TypeKind.builtinPromise) 'notPromise'
 		if failVoidSend(c, p: p, ms: ms, call: operand, errs: errs) then return ast.noType
@@ -194,6 +213,12 @@ function checkAwait(mutates c Checker, p ast.Project, mutates ms ast.ModuleState
 	c.waitNotes.push(WaitNote.waits)
 	noteConstruct(c, p: p, at: e, construct: Construct.awaitPromise)
 	let thrown = ast.promiseError(ms.types, reads: p.types, t: t)
-	if thrown != ast.noType then recordFailure(c, p: p, ms: ms, e: thrown, source: e, errs: errs)
+	if thrown != ast.noType 'throws'
+		if startedAccess(c.typing, ms: ms, promise: operand) != 0 'access'
+			recordAccessFailure(c, e: thrown, source: e)
+		end 'access' else 'other'
+			recordFailure(c, p: p, ms: ms, e: thrown, source: e, errs: errs)
+		end 'other'
+	end 'throws'
 	return ast.promiseResult(ms.types, reads: p.types, t: t)
 end 'checkAwait'

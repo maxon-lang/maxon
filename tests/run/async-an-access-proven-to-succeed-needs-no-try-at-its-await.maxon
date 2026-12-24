@@ -1,0 +1,58 @@
+// An access that the range analysis proves in range fails nowhere, in a coroutine too, so its await needs no `try`.
+// unsupported-targets: wasm32-wasi
+//> 9 2
+//> 5 77
+//> 9 55
+//> 7
+typealias Num = int(0 to 1000000)
+
+typealias Nums = Array with Num
+
+type Bag
+	export var items as Nums
+
+	static function make() returns Self
+		return Self{items: [1, 2, 3]}
+	end 'make'
+
+	function sum(mutates self) returns Num
+		var all = 0 as Num
+		for i in 0 upto items.count() 'each'
+			let p = async items.get(i)
+			let v = try await p otherwise 0
+			all = try all + v otherwise 0
+		end 'each'
+		if items.count() > 0 'some'
+			let q = async items.pop()
+			all = try all + (await q) otherwise 0
+		end 'some'
+		return all
+	end 'sum'
+end 'Bag'
+
+function idx(xs Nums, i Count) returns Num
+	let p = async xs.get(i)
+	return try await p otherwise 77
+end 'idx'
+
+function first(xs Nums) returns Num throws ArrayError
+	return try await async xs.first()
+end 'first'
+
+function parts(xs Nums) returns Num
+	if xs.count() < 2 then return 0
+	let p = async xs.slice(0, endIndex: 2)
+	let v = await p
+	let q = async xs.get(0)
+	q.cancel()
+	return try v.get(1) otherwise 0
+end 'parts'
+
+function main() returns ExitCode
+	var b = Bag.make()
+	print("{b.sum()} {b.items.count()}\n")
+	print("{idx([4, 5], i: 1)} {idx([4, 5], i: 7)}\n")
+	print("{try first([9]) otherwise 0} {try first(Nums.create(0)) otherwise 55}\n")
+	print("{parts([6, 7, 8])}\n")
+	return 0
+end 'main'

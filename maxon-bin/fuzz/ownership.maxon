@@ -113,6 +113,7 @@ enum OwnershipDoor
 	markedKept
 	markedNested
 	valueInFlight
+	startedCall
 	nestedDefault
 	droppedDefault
 	partsOrdered
@@ -211,6 +212,7 @@ function ownershipDoorName(door OwnershipDoor) returns String
 		markedKept gives "a borrow from a payload lent to change, held while the payload is written"
 		markedNested gives "a lent payload matched again, and written while its own payload is lent"
 		valueInFlight gives "a value in flight while a failure after it is handled"
+		startedCall gives "a call that an async starts"
 		nestedDefault gives "a default that leaves out others in turn"
 		droppedDefault gives "a default that makes a value that cannot be dropped"
 		partsOrdered gives "parts computed as they are written"
@@ -295,6 +297,7 @@ function ownershipDoorRule(door OwnershipDoor) returns String
 		markedKept gives "An argument that is a borrowed place stays borrowed while the later arguments are evaluated, and a part of a string until it is joined: a change of an overlapping place meanwhile, the write of a lent payload p among them, is E3186"
 		markedNested gives "The subject ... is not used in that arm, read or written (E3186): a lent payload p that is matched with mutates is such a subject of the inner arm"
 		valueInFlight gives "A failure drops only what was computed inside its own try: values computed before it, for a call or a literal that has not run, stay in flight while the handler runs, and each way out answers for what it leaves, a throw down to what the try that catches it leaves, or everything where it leaves the function, a return everything but its own operand, break and continue what came into flight since the loop or match they leave, and a panic nothing. A literal takes its parts as a call takes its arguments: what a value moved into an argument or a part lent may be read by the later ones and in their handlers, and is stale past the call or the literal that takes it, and past the exit that drops it (E3186). An error thrown may not borrow from a value that is dropped before the error is handled (E3927)."
+		startedCall gives "`async` starts any call that the call without it is ... What the call is made on, the receiver or the function value, follows the rules of an argument ... Where the call only borrows it, it is lent until the await, or belongs to the coroutine where the statement makes it ... a place passed to a let parameter is lent to be read until the promise is awaited: ... changing it, moving it or passing it `mutates` is E3943 ... a local `var` ... passed to a `mutates` parameter is lent to be changed until the await: any use is E3102 ... An await that fails with an error that holds a borrow gives the error to its handler ... a handler that names it holds the lenders while it runs (E3186) ... Refused (E2015): ... a call that gives a `consumes` parameter or a `consumes self` a value that is not `Droppable` ..., unless its own statement awaits it ... an `async` call takes no argument for a `sets` parameter. What a coroutine may not have ... is a value bound to the green thread that made it (E3217) ... and a value that can hold a `Reply` (E3222) ... A value whose type mentions a type parameter is judged at each instance. A temporary takes no change (E2013), with or without `async`"
 		nestedDefault gives "What the default makes lives as long as an argument written there would: its statement ends it, so what the call borrows of it, or lends of it where the callee may return a place in it, outlives the statement only where a binding keeps it, as it keeps a value reached through the fallback of a lent try"
 		droppedDefault gives "An implicit drop needs Droppable ...: the default of a parameter that only reads it is one, as the argument would be"
 		partsOrdered gives "The parts that a call, a literal or an assignment writes are computed as they are written, and then the defaults of those left out ...: a use of a place that an earlier part moved is E3102"
@@ -386,6 +389,7 @@ function ownershipDoorSeen(door OwnershipDoor) returns bool
 		lazyBeside or
 		constantChanged or
 		valueInFlight or
+		startedCall or
 		nestedDefault or
 		droppedDefault or
 		partsOrdered gives false
@@ -393,7 +397,7 @@ function ownershipDoorSeen(door OwnershipDoor) returns bool
 end 'ownershipDoorSeen'
 
 // doorsStagedByShape are the doors the stage of whose refusals depends on the shape their case draws.
-let doorsStagedByShape = [OwnershipDoor.hookScope, OwnershipDoor.keyHidden]
+let doorsStagedByShape = [OwnershipDoor.hookScope, OwnershipDoor.keyHidden, OwnershipDoor.startedCall]
 
 // takesCondition is whether a door writes a conflict and a read after it that a condition can arrange.
 function takesCondition(door OwnershipDoor) returns bool
@@ -472,6 +476,7 @@ function takesCondition(door OwnershipDoor) returns bool
 		markedKept or
 		markedNested or
 		valueInFlight or
+		startedCall or
 		nestedDefault or
 		droppedDefault or
 		partsOrdered or
@@ -1228,6 +1233,7 @@ function heldOnward(door OwnershipDoor, sliced String) returns StringList
 		markedKept or
 		markedNested or
 		valueInFlight or
+		startedCall or
 		nestedDefault or
 		droppedDefault or
 		partsOrdered or
@@ -1574,6 +1580,7 @@ function heldShapesOf(door OwnershipDoor) returns HeldShapes
 		markedKept or
 		markedNested or
 		valueInFlight or
+		startedCall or
 		nestedDefault or
 		droppedDefault or
 		partsOrdered or
@@ -1880,6 +1887,7 @@ function caseText(d CaseDraw, number Count, calm bool) returns CaseText
 		markedKept gives markedKeptCase(d, calm: calm)
 		markedNested gives markedNestedCase(d, calm: calm)
 		valueInFlight gives valueInFlightCase(d, helper: helper, calm: calm)
+		startedCall gives startedCallCase(d, number: number, calm: calm)
 		nestedDefault gives nestedDefaultCase(d, helper: helper)
 		droppedDefault gives droppedDefaultCase(d, helper: helper, calm: calm)
 		partsOrdered gives orderedCase(d, helper: helper, calm: calm)
@@ -1902,10 +1910,27 @@ export type OwnershipCase implements TruthUnit
 	var last as Count
 	var calming as bool
 	var stage as RefusalStage
+	// differences are the codes that the case's awaited form adds to what its direct form gets (FormDifference).
+	var differences as StringList
 
 	static function make(number Count, d CaseDraw, written CaseText, first Count, last Count, calming bool) returns OwnershipCase
-		return OwnershipCase{number: number, door: d.door, condition: d.condition, facts: written.facts.clone(), ruled: written.ruled, broken: written.breaks, codes: written.codes.clone(), kinds: written.kinds.clone(), first: first, last: last, calming: calming, stage: written.stage}
+		return OwnershipCase{number: number, door: d.door, condition: d.condition, facts: written.facts.clone(), ruled: written.ruled, broken: written.breaks, codes: written.codes.clone(), kinds: written.kinds.clone(), first: first, last: last, calming: calming, stage: written.stage, differences: StringList.create(0)}
 	end 'make'
+
+	// differ records that the case's awaited form meets difference, which refuses a case that the rule accepts.
+	function differ(mutates self, difference FormDifference)
+		let code = difference.code()
+		// Every meeting of a case is of one code (formedProgram).
+		if differences.count() > 0 then return
+		facts = "{facts}; awaited, it is refused with {code}, {difference.rawValue}"
+		ruled = true
+		codes = [code.clone()]
+		differences = [code.clone()]
+	end 'differ'
+
+	export function differenceCodes() returns StringList
+		return differences.clone()
+	end 'differenceCodes'
 
 	export function unitNumber() returns Count
 		return number
@@ -2020,11 +2045,12 @@ type OwnershipGen
 	var calmed as project.CountList
 	// firstLine is the line of the source the generator's first line is.
 	var firstLine as Count
+	var form as OwnershipForm
 
-	static function new(seed Count, library String, consumes calmed project.CountList) returns OwnershipGen
+	static function new(seed Count, library String, consumes calmed project.CountList, form OwnershipForm) returns OwnershipGen
 		// A program of an empty body ends in one line break more than the lines before the body.
 		let firstLine = lineBreaks(programText(library, body: ""))
-		return OwnershipGen{rng: Rand.new(seed), enabled: OwnershipDoors.create(0), draws: CaseDraws.create(0), lines: StringList.create(0), cases: OwnershipCases.create(0), calmed: calmed, firstLine: firstLine}
+		return OwnershipGen{rng: Rand.new(seed), enabled: OwnershipDoors.create(0), draws: CaseDraws.create(0), lines: StringList.create(0), cases: OwnershipCases.create(0), calmed: calmed, firstLine: firstLine, form: form}
 	end 'new'
 
 	// draw chooses the seed's doors and its cases, the last ones of defaults and of parts in order whatever the doors: each
@@ -2039,6 +2065,9 @@ type OwnershipGen
 			let door = try enabled.get(rng.pick(enabled.count())) otherwise panic("fuzz: a draw past the enabled doors")
 			draws.push(CaseDraw.draw(rng, door: door))
 		end 'cases'
+		for _ in 0 upto startedCases 'started'
+			draws.push(CaseDraw.draw(rng, door: OwnershipDoor.startedCall))
+		end 'started'
 		for _ in 0 upto nestedCases 'nested'
 			draws.push(CaseDraw.draw(rng, door: OwnershipDoor.nestedDefault))
 		end 'nested'
@@ -2077,13 +2106,31 @@ type OwnershipGen
 		end 'cases'
 		calls.push("{kwReturn} 0")
 		lines.append(block("{kwFunction} main() {kwReturns} ExitCode", label: "main", body: calls))
-		return OwnershipProgram.make(programText(library, body: lines.joined(separator: "\n")), cases: cases.clone())
+		let source = programText(library, body: lines.joined(separator: "\n"))
+		return match form 'form'
+			direct gives OwnershipProgram.make(source, cases: cases.clone())
+			awaited gives self.awaited(source)
+		end 'form'
 	end 'write'
+
+	// awaited is the program source with the calls of its cases awaited.
+	function awaited(source String) returns OwnershipProgram
+		var formed = awaitedProgram(source, cases: cases)
+		var told = cases.clone()
+		for meeting in formed.meetings 'meetings'
+			let at = try meeting.number - 1 otherwise panic("fuzz: a case numbered 0")
+			var unit = (try told.get(at) otherwise panic("fuzz: a difference of no case")).clone()
+			unit.differ(meeting.difference)
+			try told.set(at, value: unit) otherwise panic("fuzz: a difference of no case")
+		end 'meetings'
+		return OwnershipProgram.make(exchange(formed.source, value: ""), cases: told)
+	end 'awaited'
 end 'OwnershipGen'
 
-// generateOwnership writes the program of a seed with its cases, those numbered in calmed with the fix their codes name.
-export function generateOwnership(seed Count, library String, calmed project.CountList) returns OwnershipProgram
-	var g = OwnershipGen.new(seed, library: library, calmed: calmed.clone())
+// generateOwnership writes the program of a seed with its cases, those numbered in calmed with the fix their codes name, and
+// their calls written in the form.
+export function generateOwnership(seed Count, library String, calmed project.CountList, form OwnershipForm = OwnershipForm.direct) returns OwnershipProgram
+	var g = OwnershipGen.new(seed, library: library, calmed: calmed.clone(), form: form)
 	g.draw()
 	return g.write(library)
 end 'generateOwnership'
@@ -2102,9 +2149,9 @@ export typealias OwnershipPicks = Array with OwnershipPick
 
 // generateOwnershipOf writes one program of the cases picked, numbered in the order of the picks.
 export function generateOwnershipOf(picks OwnershipPicks, library String) returns OwnershipProgram
-	var all = OwnershipGen.new(0, library: library, calmed: project.CountList.create(0))
+	var all = OwnershipGen.new(0, library: library, calmed: project.CountList.create(0), form: OwnershipForm.direct)
 	for pick in picks 'picks'
-		var from = OwnershipGen.new(pick.seed, library: library, calmed: project.CountList.create(0))
+		var from = OwnershipGen.new(pick.seed, library: library, calmed: project.CountList.create(0), form: OwnershipForm.direct)
 		from.draw()
 		let at = try pick.number - 1 otherwise panic("fuzz: a case numbered 0")
 		let drawn = try from.draws.get(at) otherwise panic("fuzz: seed {pick.seed} draws no case {pick.number}")

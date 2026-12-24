@@ -5116,8 +5116,8 @@ end 'main'
 error E3927: <fragment>:40:15: 'w' holds a borrow of a value that ends with this statement, or of one the compiler cannot follow here; bind what it borrows to a variable first, and make the value from that variable
 ```
 
-<!-- test: error.an-async-call-is-not-given-a-view-of-what-a-lent-try-falls-back-to-in-a-value-the-statement-makes -->
-The coroutine reads the view until `p` is awaited, and the fallback it may see is a field of a value the statement drops at its end.
+<!-- test: an-async-call-is-given-a-view-of-what-a-lent-try-falls-back-to-in-a-value-the-statement-makes -->
+The coroutine reads the view until `p` is awaited, and the fallback it sees is a field of a value the statement makes, which the coroutine owns until `later` returns.
 ```maxon
 typealias Names = Array with String
 typealias Step = int(0 to 100)
@@ -5159,8 +5159,11 @@ function main() returns ExitCode
 	return 0
 end 'main'
 ```
-```maxoncstderr
-error E3927: <fragment>:37:22: the coroutine of this `async` call reads this argument until the promise is awaited, and it holds a borrow of a value that ends with this statement, or of one the compiler cannot follow here; bind what it borrows to a variable first, and make the argument from that variable
+```exitcode
+0
+```
+```stdout
+50 u1
 ```
 
 <!-- test: error.a-lent-try-holds-the-owner-a-nested-lent-try-lends-from -->

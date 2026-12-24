@@ -1,0 +1,132 @@
+// A payload that a match lends to change is a place of its union, whatever words it has: it holds what the coroutine left in it
+// where the function returns and where it fails, and what it held before where the coroutine is cancelled before it starts.
+// unsupported-targets: wasm32-wasi
+//> 55
+//> by 9
+//> 1
+//> by 10
+//> by 10
+//> 55
+//> in 9
+//> 1
+//> in 10
+//> in 10
+//> 55
+//> st boom 1 heap
+//> 1
+//> st ok 1 heap
+//> st ok 1 heap
+//> 55
+//> sh 9
+//> 1
+//> sh 10
+//> sh 10
+//> end
+typealias Integer = int(i64.min to i64.max)
+
+type P3
+	export var x as Integer
+	export var y as Integer
+
+	static function at(x Integer) returns Self
+		return Self{x: x, y: x}
+	end 'at'
+end 'P3'
+
+enum Bad implements Error
+	no
+	yes
+end 'Bad'
+
+function boomb(mutates b Byte, on bool) returns Integer throws Bad
+	sleep(1)
+	b = 9
+	if on then throw Bad.no
+	b = 10
+	return 1
+end 'boomb'
+
+function boomi(mutates b Integer, on bool) returns Integer throws Bad
+	sleep(1)
+	b = 9
+	if on then throw Bad.no
+	b = 10
+	return 1
+end 'boomi'
+
+function boomstr(mutates b String, on bool) returns Integer throws Bad
+	sleep(1)
+	b = "boom {1} heap"
+	if on then throw Bad.no
+	b = "ok {1} heap"
+	return 1
+end 'boomstr'
+
+function boomp(mutates b P3, on bool) returns Integer throws Bad
+	sleep(1)
+	b = P3.at(9)
+	if on then throw Bad.no
+	b = P3.at(10)
+	return 1
+end 'boomp'
+
+union Un
+	by(b Byte)
+	in(b Integer)
+	st(s String)
+	sh(s P3)
+end 'Un'
+
+function show(u Un) returns String
+	return match u 'u'
+		by(b) gives "by {b}"
+		in(b) gives "in {b}"
+		st(b) gives "st {b}"
+		sh(b) gives "sh {b.x}"
+	end 'u'
+end 'show'
+
+function pay(mutates u Un, on bool)
+	match u 'u'
+		by(mutates b) then print("{try await async boomb(b, on: on) otherwise 55}\n")
+		in(mutates b) then print("{try await async boomi(b, on: on) otherwise 55}\n")
+		st(mutates b) then print("{try await async boomstr(b, on: on) otherwise 55}\n")
+		sh(mutates b) then print("{try await async boomp(b, on: on) otherwise 55}\n")
+	end 'u'
+	print("{show(u)}\n")
+end 'pay'
+
+function payc(mutates u Un, on bool)
+	match u 'u'
+		by(mutates b) then (async boomb(b, on: on)).cancel()
+		in(mutates b) then (async boomi(b, on: on)).cancel()
+		st(mutates b) then (async boomstr(b, on: on)).cancel()
+		sh(mutates b) then (async boomp(b, on: on)).cancel()
+	end 'u'
+	print("{show(u)}\n")
+end 'payc'
+
+function once()
+	var a = Un.by(1)
+	pay(a, on: true)
+	pay(a, on: false)
+	payc(a, on: false)
+	var b = Un.in(1)
+	pay(b, on: true)
+	pay(b, on: false)
+	payc(b, on: false)
+	var c = Un.st("x {1} heap")
+	pay(c, on: true)
+	pay(c, on: false)
+	payc(c, on: false)
+	var d = Un.sh(P3.at(2))
+	pay(d, on: true)
+	pay(d, on: false)
+	payc(d, on: false)
+end 'once'
+
+function main() returns ExitCode
+	once()
+	print("end\n")
+	return 0
+end 'main'

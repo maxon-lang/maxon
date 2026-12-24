@@ -1,12 +1,9 @@
-// The coroutine of an async call that outlives its statement, and a service, own the default that the call leaves out. One that
-// lends a value that cannot be copied has none to give them, as the same value written there has none. An awaited start keeps what
-// it lends to the end of the await. Generic code copies what a bound says can be copied.
+// The coroutine of an async call reads the place that a default lends where nothing can copy it, and owns the temporaries it lies in.
 // unsupported-targets: wasm32-wasi
-// expect-error: E3901 at 79:10 containing the default of 't', which this call leaves out, lends a place and gives no value of its own
-// expect-error: E3901 at 84:10 containing 'Shape' cannot be copied (a 'Shape' value holds a value of any type that implements 'Shape', which need not be Copyable), so pass 's' a value made for the call
-// expect-error: E3901 at 89:24 containing the default of 't'
-// expect-error: E3901 at 94:24 containing the default of 't'
-// expect-error: E3901 at 114:11 containing add the bound 'where T implements Copyable', then the call copies the place
+//> 2 2
+//> 3 a text of the executable
+//> 2 2
+//> 0
 typealias Tag = int(0 to 100000)
 
 type Token is noncopyable
@@ -59,22 +56,6 @@ function copied(n String = "a text of the executable") returns String
 	return n.clone()
 end 'copied'
 
-service Keep drains
-	var n as Tag
-
-	static function create(t Token = pick(Token.of(1), b: Token.of(2))) returns Self
-		return Self{n: t.n}
-	end 'create'
-
-	export function ask(t Token = pick(Token.of(1), b: Token.of(2))) returns Tag
-		return n
-	end 'ask'
-
-	static function plain() returns Self
-		return Self{n: 1}
-	end 'plain'
-end 'Keep'
-
 function toCoroutine() returns Tag
 	let p = async lent()
 	return await p
@@ -84,15 +65,6 @@ function shapeToCoroutine() returns Tag
 	let q = async shaped()
 	return await q
 end 'shapeToCoroutine'
-
-function toService()
-	let keep = spawn Keep.create()
-	keep.stop()
-end 'toService'
-
-function inMessage(keep Keep.handle) returns Tag
-	return try await keep.ask() otherwise 0
-end 'inMessage'
 
 type Bag uses T where T implements Droppable
 	export var items as Array with T
@@ -125,9 +97,8 @@ function main() returns ExitCode
 	print("{await g} {await c}\n")
 	print("{toCoroutine()} {shapeToCoroutine()}\n")
 	print("{DotBag.of([Dot.of(1)]).start()}\n")
-	toService()
-	let keep = spawn Keep.plain()
-	print("{inMessage(keep.handle)}\n")
-	keep.stop()
+	(async lent()).cancel()
+	let z = async shaped()
+	z.cancel()
 	return 0
 end 'main'

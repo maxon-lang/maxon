@@ -285,11 +285,14 @@ function consume(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState,
 		if ms.tree().kindOf(e) == ast.NodeKind.castExpr then through.viaCast = true
 		return consumeThrough(o, p: p, ms: ms, e: e, inner: ast.rebrandedOperand(ms.tree(), e: e), dest: through, s: s)
 	end 'rebrand'
-	if ms.tree().kindOf(e) == ast.NodeKind.asyncExpr and dest.kind == OwnDestKind.destAwait then o.awaitedStart = e
+	if ms.tree().kindOf(e) == ast.NodeKind.asyncExpr and dest.kind == OwnDestKind.destAwait 'ended'
+		o.awaitedStart = e
+		o.cancelsStart = dest.name == cancelDoor
+	end 'ended'
 	var out = eval(o, p: p, ms: ms, e: e, s: s)
 	if out.dead then return out
 	if ms.tree().kindOf(e) == ast.NodeKind.asyncExpr 'started'
-		out = lendDefaults(o, p: p, ms: ms, e: e, awaited: dest.kind == OwnDestKind.destAwait, s: out)
+		if dest.kind != OwnDestKind.destAwait then out = lendDefaults(o, p: p, ms: ms, e: e, s: out)
 		out = takePending(o, p: p, ms: ms, e: e, dest: dest, s: out)
 	end 'started'
 	o.c.typing.consumed.insert(e as Count, value: true)
@@ -574,7 +577,7 @@ function requireLentReceiverChangeable(mutates o Ownership, p ast.Project, mutat
 				return
 			end 'lazy'
 			requireNotProjectedBy(o, p: p, ms: ms, path: path, site: site, byChange: true, ofPart: true)
-			requireUnlent(o, p: p, ms: ms, root: path.root, site: site, s: s)
+			requireUnlent(o, p: p, ms: ms, root: path.root, site: site, s: s, place: receiver)
 			return
 		end 'place'
 	end 'byAddress'
@@ -717,10 +720,10 @@ enum ChangeKind
 end 'ChangeKind'
 
 // requireWritableUnlent refuses a change to a place that is not mutable, at writeSite, and one that a let bound to a borrowed
-// result still borrows, at site.
-function requireWritableUnlent(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, writeSite diag.U32, site diag.U32, path AccessPath, change ChangeKind, s OwnState)
+// result still borrows, at site; place is the expression of the place.
+function requireWritableUnlent(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, writeSite diag.U32, site diag.U32, place ast.NodeID, path AccessPath, change ChangeKind, s OwnState)
 	requireWritableFor(o, p: p, ms: ms, site: writeSite, path: path, call: ast.noType, change: change)
-	requireUnlent(o, p: p, ms: ms, root: path.root, site: site, s: s)
+	requireUnlent(o, p: p, ms: ms, root: path.root, site: site, s: s, place: place)
 end 'requireWritableUnlent'
 
 // requireWritableFor is requireWritable for a change that is a call of the value at path, of the function type call that
@@ -1658,8 +1661,9 @@ function visitKindOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleS
 		return s
 	end 'literal'
 	if k == ast.NodeKind.selfExpr 'self'
-		if o.lazyArgs > 0 then noteLazyRead(o, path: AccessPath.at(selfLocalOf(o, p: p, ms: ms)))
+		if o.lazyArgs > 0 then noteLazyRead(o, path: AccessPath.at(selfLocalOf(o, p: p, ms: ms)), node: e)
 		requireNotMutablyHeld(o, p: p, local: selfLocalOf(o, p: p, ms: ms), site: offsetOfOwn(o, p: p, ms: ms, node: e))
+		requireUnlent(o, p: p, ms: ms, root: selfLocalOf(o, p: p, ms: ms), site: offsetOfOwn(o, p: p, ms: ms, node: e), s: s, reading: true)
 		return readSelf(o, p: p, ms: ms, node: e, s: s)
 	end 'self'
 	if k == ast.NodeKind.strLit then return strLitOwn(o, p: p, ms: ms, e: e, s: s)
@@ -1786,7 +1790,7 @@ function nameExprOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSt
 	end 'refit'
 	if kind == ast.NameKind.nameLocal 'local'
 		let local = ownName(o, node: e).local
-		if o.lazyArgs > 0 then noteLazyRead(o, path: AccessPath.at(local))
+		if o.lazyArgs > 0 then noteLazyRead(o, path: AccessPath.at(local), node: e)
 		requireNotMutablyHeld(o, p: p, local: local, site: site)
 		requireUnlent(o, p: p, ms: ms, root: local, site: site, s: s, reading: true)
 		if o.c.typing.localAt(local as Count).isLazy then return lazyRead(o, p: p, ms: ms, node: e, l: local, site: site, s: s)
@@ -1794,8 +1798,9 @@ function nameExprOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSt
 	end 'local'
 	if kind == ast.NameKind.nameSelfField or kind == ast.NameKind.namePromiseHandle 'receiver'
 		let holder = fieldHolderOf(o, p: p, ms: ms, name: ownName(o, node: e))
-		if o.lazyArgs > 0 then noteLazyRead(o, path: pathOf(o, p: p, ms: ms, e: e) if kind == ast.NameKind.nameSelfField else AccessPath.at(holder))
+		if o.lazyArgs > 0 then noteLazyRead(o, path: pathOf(o, p: p, ms: ms, e: e) if kind == ast.NameKind.nameSelfField else AccessPath.at(holder), node: e)
 		requireNotMutablyHeld(o, p: p, local: holder, site: site)
+		requireUnlent(o, p: p, ms: ms, root: holder, site: site, s: s, reading: true)
 		if o.partials > 0 and kind == ast.NameKind.nameSelfField and readPart(o, p: p, ms: ms, e: e, s: s) then return s
 		return readRoot(o, p: p, ms: ms, node: e, l: holder, site: site, s: s)
 	end 'receiver'
@@ -1889,9 +1894,7 @@ function callExprOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSt
 	let receiver = ast.callReceiver(ms.tree(), e: e, kind: call.kind)
 	let k = call.kind
 	if k == ast.CallKind.callCopy 'copy'
-		if ast.hasTypeKind(ms.types, reads: p.types, t: ownType(o, node: receiver), kind: ast.TypeKind.funcTy) 'function'
-			requireNoBorrows(o, p: p, ms: ms, e: receiver, what: "copied with 'clone()'")
-		end 'function'
+		requireCopiedOwns(o, p: p, ms: ms, receiver: receiver)
 		return expr(o, p: p, ms: ms, e: receiver, s: s)
 	end 'copy'
 	if k == ast.CallKind.callPrint or k == ast.CallKind.callPrintError 'print'
@@ -1920,17 +1923,29 @@ function callExprOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSt
 	end 'send'
 	if k == ast.CallKind.callValue 'value'
 		let callee = ast.callExprCallee(ms.tree(), id: e)
-		borrowNestedConstants(o, p: p, ms: ms, e: callee)
 		let held = o.projections.count()
-		let out = expr(o, p: p, ms: ms, e: callee, s: s)
-		requireCallable(o, p: p, ms: ms, callee: callee, s: out)
-		hold(o, p: p, ms: ms, place: callee, kind: OwnProjectionKind.projectArgument, byAddress: false)
+		let out = calleeOwn(o, p: p, ms: ms, callee: callee, s: s)
 		let after = userCall(o, p: p, ms: ms, site: offsetOfOwn(o, p: p, ms: ms, node: e), e: e, call: call, receiver: 0 as ast.NodeID, s: out)
 		release(o, mark: held)
 		return after
 	end 'value'
 	panic("ownership: unresolved call")
 end 'callExprOwn'
+
+// calleeOwn reads the function value callee for a call of it, and holds it while the arguments are evaluated, until the caller
+// releases it.
+function calleeOwn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, callee ast.NodeID, consumes s OwnState) returns OwnState
+	borrowNestedConstants(o, p: p, ms: ms, e: callee)
+	let out = expr(o, p: p, ms: ms, e: callee, s: s)
+	requireCallable(o, p: p, ms: ms, callee: callee, s: out)
+	hold(o, p: p, ms: ms, place: callee, kind: OwnProjectionKind.projectArgument, byAddress: false)
+	return out
+end 'calleeOwn'
+
+// requireCopiedOwns refuses a copy of a function value, receiver, that holds a borrow.
+function requireCopiedOwns(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, receiver ast.NodeID)
+	if ast.hasTypeKind(ms.types, reads: p.types, t: ownType(o, node: receiver), kind: ast.TypeKind.funcTy) then requireNoBorrows(o, p: p, ms: ms, e: receiver, what: "copied with 'clone()'")
+end 'requireCopiedOwns'
 
 function userCall(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, site diag.U32, e ast.NodeID, call ast.CallInfo, receiver ast.NodeID, consumes s OwnState) returns OwnState
 	for i in 0 upto call.ordered.count() 'args'
@@ -1971,12 +1986,11 @@ function borrowNestedConstants(mutates o Ownership, p ast.Project, ms ast.Module
 end 'borrowNestedConstants'
 
 // passArguments passes the call e its receiver and arguments, each as its parameter takes it, and fails at site where fails
-// says the callee can fail there.
-function passArguments(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, site diag.U32, e ast.NodeID, call ast.CallInfo, receiver ast.NodeID, fails bool, consumes s OwnState) returns OwnState
+// says the callee can fail there. kept is whether a coroutine makes the call after this statement, and starts whether one makes it at all.
+function passArguments(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, site diag.U32, e ast.NodeID, call ast.CallInfo, receiver ast.NodeID, fails bool, consumes s OwnState, kept bool = false, starts bool = false) returns OwnState
 	var exclusive = receiver != 0 and ast.excludesOtherAccess(call.selfConv)
-	var lazy = false
+	let lazy = ast.takesLazily(call)
 	for i in 0 upto call.paramSpecs.count() 'specs'
-		lazy = lazy or call.paramSpecAt(i).has(ast.ParamFlag.lazy)
 		exclusive = exclusive or ast.excludesOtherAccess(call.paramSpecs.get(i).conv) or makesClosure(ms.tree(), typing: o.c.typing, e: call.orderedAt(i))
 	end 'specs'
 	if exclusive and not ast.intrinsicMayOverlap(call.intrinsic) 'exclusive'
@@ -1995,9 +2009,10 @@ function passArguments(mutates o Ownership, p ast.Project, mutates ms ast.Module
 	if receiver != 0 'receiver'
 		var dest = OwnDest.make(OwnDestKind.destParameter, name: "self")
 		dest.ownerAsked = call.intrinsic == ast.Intrinsic.intrServiceOwnerStop or call.intrinsic == ast.Intrinsic.intrServiceOwnerShutdown
-		if call.intrinsic == ast.Intrinsic.intrPromiseCancel 'cancel'
+		if call.intrinsic == ast.Intrinsic.intrPromiseCancel and not kept 'cancel'
 			// A cancel waits for the coroutine, so it ends what the promise borrows, as an await does.
 			dest = OwnDest.make(OwnDestKind.destAwait, name: cancelDoor)
+			noteStartEnded(o, p: p, ms: ms, at: e, promise: receiver, s: out)
 		end 'cancel'
 		out = argument(o, p: p, ms: ms, e: receiver, conv: call.selfConv, dest: dest, s: out)
 		if n > 0 'more'
@@ -2047,6 +2062,7 @@ function passArguments(mutates o Ownership, p ast.Project, mutates ms ast.Module
 	if lazy 'lazy'
 		refuseChangesOfLazyReads(o, p: p, ms: ms, mark: lazyMark, since: changesMet, s: out)
 		o.lazyCalls = table.predecessor(o.lazyCalls)
+		if starts then o.startedReads = lazyReadsSince(o, mark: lazyMark)
 		if o.lazyArgs == 0 then truncate(o.lazyReads, mark: lazyMark)
 		if o.lazyCalls == 0 and out.changed.count() > 0 then out.changed = OwnChanges.create(0)
 	end 'lazy'
@@ -2155,8 +2171,8 @@ function lazyReadChange(text String) returns String
 	return "'{text}' is changed or taken by this call while the argument of one of its lazy parameters reads it, which the callee may run after the change; bind the lazy argument's value with 'let' before the call and pass the name"
 end 'lazyReadChange'
 
-function noteLazyRead(mutates o Ownership, consumes path AccessPath)
-	o.lazyReads.push(OwnLazyRead.make(path, since: o.changesMet))
+function noteLazyRead(mutates o Ownership, consumes path AccessPath, node ast.NodeID)
+	o.lazyReads.push(OwnLazyRead.make(path, node: node, since: o.changesMet))
 end 'noteLazyRead'
 
 // withChanges is the state s after the changes that a state does not hold yet (requireNotProjectedBy).
@@ -2313,10 +2329,10 @@ end 'closureCaptures'
 // may be called by a coroutine or by the iterations of a parallel loop, each on a green thread or a processor of its own, and
 // its type says nothing of what it captured. It is true when it refused one.
 function refusesThreadBoundCapture(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, ref ast.NodeID, name String) returns bool
-	let t = ownType(o, node: ref)
-	let bound = ast.threadBound(ms.types, reads: p.types, t: t)
-	if not bound.isSome() then return false
-	fail(o, p: p, site: offsetOfOwn(o, p: p, ms: ms, node: ref), code: diag.errNotSendable, msg: "the closure captures '{name}', a '{nameOfType(p, ms: ms, t: t)}', which is bound to the green thread that made it: {bound.unwrap()}; a closure may run on another green thread, so keep the value out of it and capture what it needs from it")
+	match consumes ast.captureStays(ms.types, reads: p.types, name: name, t: ownType(o, node: ref)) 'refusal'
+		some(refusal) then fail(o, p: p, site: offsetOfOwn(o, p: p, ms: ms, node: ref), code: refusal.code.clone(), msg: refusal.message.clone())
+		none then return false
+	end 'refusal'
 	return true
 end 'refusesThreadBoundCapture'
 
@@ -2336,6 +2352,10 @@ function mutatesArgument(mutates o Ownership, p ast.Project, mutates ms ast.Modu
 		fail(o, p: p, site: site, code: diag.errAssignToImmutable, msg: "'{ast.nameExprName(ms.tree(), id: e)}' is a module-level let, so the 'mutates' parameter '{dest.name}' cannot change it; bind a copy to a `var` and change that")
 		return out
 	end 'constant'
+	if not path.isPlace() and readsKeptPlace(o.c, ms: ms, e: placeThrough(o, ms: ms, e: e)) 'read'
+		fail(o, p: p, site: site, code: diag.errAssignToImmutable, msg: "the promise of a call that lends a scalar to be read holds its value and no place, so the 'mutates' parameter '{dest.name}' cannot change it through a kept promise; await the call where it is made, as `await async f(…)`, or make the call without `async`")
+		return out
+	end 'read'
 	if not path.isPlace() 'fresh'
 		let skip = bindingsOffered(o)
 		// A borrowed result is the place the call lends, so a variable bound to its value would take the change and lose it;
@@ -2346,7 +2366,7 @@ function mutatesArgument(mutates o Ownership, p ast.Project, mutates ms ast.Modu
 		failFixed(o, p: p, site: site, code: diag.errAssignToImmutable, msg: "the 'mutates' parameter '{dest.name}' changes its argument, so pass a variable, or a field or an element of one", fix: fix)
 		return out
 	end 'fresh'
-	requireWritableUnlent(o, p: p, ms: ms, writeSite: site, site: site, path: path, change: ChangeKind.inPlace, s: out)
+	requireWritableUnlent(o, p: p, ms: ms, writeSite: site, site: site, place: e, path: path, change: ChangeKind.inPlace, s: out)
 	// What changes a variable in place may take the promise out of it, as an exchange does.
 	if path.steps.count() == 0 and holdsLends(out, holder: path.root) then failTied(o, p: p, holder: path.root, site: site, s: out)
 	return out
@@ -2515,7 +2535,7 @@ function memberExprOwn(mutates o Ownership, p ast.Project, mutates ms ast.Module
 		if path.isPlace() and onlyFields(path) 'part'
 			// The argument reads the part alone, not the whole that names it.
 			truncate(o.lazyReads, mark: reads)
-			noteLazyRead(o, path: path)
+			noteLazyRead(o, path: path, node: e)
 		end 'part'
 	end 'lazy'
 	return out

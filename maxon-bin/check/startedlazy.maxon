@@ -1,0 +1,81 @@
+// What the lazy arguments of an async call read (docs/SUBSET.md, "Lazy parameters"). The coroutine makes the argument of a lazy parameter
+// itself, where the function reads the parameter, so it reads the caller's places while the caller goes on. A local that is a number
+// is copied where the call starts (ir/startreads.maxon), so the argument gives the value of the start whatever the caller gives the
+// local later; every other place is lent to be read until the await, as a let parameter's argument is. What the argument
+// makes is the coroutine's own, and nothing of it is made where the function does not read the parameter.
+
+// lendLazyReads lends the coroutine of the async call e, at site, what the call's lazy arguments read, once its
+// arguments are passed (Ownership.startedReads), and refuses what no other green thread may read. Where the statement ends the promise
+// at once (awaited), the caller does nothing meanwhile and the rules of the call without async hold it already.
+function lendLazyReads(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, site diag.U32, awaited bool, consumes s OwnState) returns OwnState
+	var out = s
+	let call = ast.asyncExprCall(ms.tree(), id: e)
+	let reads = exchange(o.startedReads, value: OwnLazyReads.create(0))
+	for (i, read) in reads.enumerated() 'reads'
+		if out.dead then return out
+		if readBefore(reads, at: i as Count) then continue 'reads'
+		if refusesPassedOn(o, p: p, ms: ms, call: call, read: read) then continue 'reads'
+		if not requireReadElsewhere(o, p: p, ms: ms, e: e, read: read) or awaited then continue 'reads'
+		out = lendLazyRead(o, p: p, ms: ms, read: read, site: site, s: out)
+	end 'reads'
+	return out
+end 'lendLazyReads'
+
+// lazyReadsSince are the reads of lazy arguments that the pass has met from mark on.
+function lazyReadsSince(o Ownership, mark Count) returns OwnLazyReads
+	var reads = OwnLazyReads.create(0)
+	for i in mark upto o.lazyReads.count() 'reads'
+		reads.push(o.lazyReadAt(i).clone())
+	end 'reads'
+	return reads
+end 'lazyReadsSince'
+
+// readBefore is whether a read of reads before the one at at reads the same place.
+function readBefore(reads OwnLazyReads, at Count) returns bool
+	let path = (try reads.get(at) otherwise panic("check: a lazy read past the end")).path.clone()
+	for (i, read) in reads.enumerated() 'before'
+		if (i as Count) < at and samePath(read.path, b: path) then return true
+	end 'before'
+	return false
+end 'readBefore'
+
+// lendLazyRead lends the coroutine of the async call at site the place that read reads: the local it lies in, what lends that local
+// its place, and what the value there borrows. A field of a local is read where it lies, a number too.
+function lendLazyRead(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, read OwnLazyRead, site diag.U32, consumes s OwnState) returns OwnState
+	let t = ownType(o, node: read.node)
+	let borrows = holdsBorrowOf(o, p: p, ms: ms, t: t)
+	if read.path.steps.count() == 0 and not borrows and not ast.isManagedType(ms.types, reads: p.types, t: t) then return s
+	let argSite = offsetOfOwn(o, p: p, ms: ms, node: read.node)
+	var lent = ast.LocalIDList.create(0)
+	lent.push(read.path.root)
+	// What a loop or a match lends a local from a lazy parameter lives as long as the local.
+	let lender = lentPlace(o, path: read.path).root
+	if not lent.contains(lender) and not o.c.typing.localAt(lender as Count).isLazy then lent.push(lender)
+	let out = lendToReadEach(o, p: p, ms: ms, locals: lent, site: site, argSite: argSite, s: s)
+	return lendWhatItBorrows(o, p: p, ms: ms, e: read.node, site: site, argSite: argSite, s: out) if borrows else out
+end 'lendLazyRead'
+
+// refusesPassedOn refuses a lazy argument of the async call that reads a lazy parameter of the function being checked, and says whether
+// it did. What that parameter's argument reads is the caller's of this function, whose call is no async call: neither here nor there
+// could it be held to what another green thread may read (requireReadElsewhere).
+function refusesPassedOn(mutates o Ownership, p ast.Project, ms ast.ModuleState, call ast.NodeID, read OwnLazyRead) returns bool
+	let root = o.c.typing.localAt(read.path.root as Count).clone()
+	if not root.isLazy then return false
+	fail(o, p: p, site: offsetOfOwn(o, p: p, ms: ms, node: read.node), code: diag.errLazyArgumentForm, msg: "the argument of a lazy parameter of `async {calleeText(ms.tree(), call: call)}(…)` reads '{root.name}', a lazy parameter of this function, whose argument would then run in the coroutine, a green thread that its caller never sees; make the value first, 'let m = {root.name}.clone()' under the condition that needs it, if there is one, and pass 'm', or make the call without 'async'")
+	return true
+end 'refusesPassedOn'
+
+// requireReadElsewhere refuses a read, by a lazy argument of the async call e, of a value that may not leave this green thread, as
+// requireStartable refuses one that the call is given, and says whether the coroutine may read it.
+function requireReadElsewhere(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, read OwnLazyRead) returns bool
+	let callee = calleeText(ms.tree(), call: ast.asyncExprCall(ms.tree(), id: e))
+	let crossing = ast.StartCrossing.make(callee, part: ast.StartPart.read(exprText(ms.tree(), e: read.node)), at: read.node, ty: ownType(o, node: read.node))
+	let refused = ast.startRefusal(ms.types, reads: p.types, callee: crossing.callee, part: crossing.part, t: crossing.ty)
+	if not refused.isSome() 'crosses'
+		noteStartCrossing(o.c, p: p, ms: ms, e: e, crossing: crossing)
+		return true
+	end 'crosses'
+	let refusal = refused.unwrap()
+	fail(o, p: p, site: offsetOfOwn(o, p: p, ms: ms, node: read.node), code: refusal.code.clone(), msg: refusal.message.clone())
+	return false
+end 'requireReadElsewhere'

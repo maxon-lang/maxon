@@ -1,0 +1,122 @@
+// What a function lends by its words, a view, an interface value or a tuple of them, reaches the await from the area of the async call's
+// site, whether the coroutine runs the function itself or a start body, one that makes a lazy argument among them. A coroutine that is
+// given such words reads them where the call that lends them put them, and owns the temporary that they lie in or borrow.
+// unsupported-targets: wasm32-wasi
+//> lazily 5
+//> dog 7, long enough to lie on the heap dog 7, long enough to lie on the heap dog 7, long enough to lie on the heap
+//> 9 7
+//> dog 7, long enough to lie on the heap 5
+//> dog 8, long enough to lie on the heap
+//> dog 9, long enough to lie on the heap
+//> dog 3, long enough to lie on the heap
+//> 9 11 3
+//> dog 1, long enough to lie on the heap
+//> 7 1
+//> dog 2, long enough to lie on the heap
+//> 7 2
+//> dog 3, long enough to lie on the heap
+//> 7 3
+
+typealias Num = int(0 to 1000)
+
+typealias Nums = Array with Num
+
+typealias View = ArrayView with Num
+
+interface Named
+	function name() returns String
+	function count() returns Num
+end 'Named'
+
+type Dog implements Named
+	export var tag as String
+	export var n as Num
+
+	static function make(n Num) returns Self
+		return Self{tag: "dog {n}, long enough to lie on the heap", n: n}
+	end 'make'
+
+	function name() returns String
+		return tag.clone()
+	end 'name'
+
+	function count() returns Num
+		return n
+	end 'count'
+end 'Dog'
+
+type Shelf
+	export var dog as Dog
+	export var nums as Nums
+
+	static function make(n Num) returns Self
+		return Self{dog: Dog.make(n), nums: [n, 2, 3]}
+	end 'make'
+
+	function pet() returns borrowed Named
+		return dog
+	end 'pet'
+
+	function petLazily(on bool, lazy text String) returns borrowed Named
+		if on then print("{text}\n")
+		return dog
+	end 'petLazily'
+
+	function all() returns borrowed View
+		let v = try nums.slice(0, endIndex: 2) otherwise panic("short")
+		return v
+	end 'all'
+
+	function both() returns borrowed (Named, View)
+		return (dog, try nums.slice(1, endIndex: 3) otherwise panic("short"))
+	end 'both'
+end 'Shelf'
+
+function petOf(shelf Shelf) returns borrowed Named
+	return shelf.dog
+end 'petOf'
+
+function viewOf(nums Nums) returns borrowed View
+	return try nums.slice(0, endIndex: 1) otherwise panic("short")
+end 'viewOf'
+
+function show(n Named) returns Num
+	print("{n.name()}\n")
+	return n.count()
+end 'show'
+
+function sum(v View) returns Num
+	var total = 0 as Num
+	for n in v 'n'
+		total = try total + n otherwise 0
+	end 'n'
+	return total
+end 'sum'
+
+function main() returns ExitCode
+	let shelf = Shelf.make(7)
+	let a = async shelf.pet()
+	let b = async petOf(shelf)
+	let n = 5 as Num
+	let c = async shelf.petLazily(true, text: "lazily {n}")
+	print("{(await a).name()} {(await b).name()} {(await c).name()}\n")
+	let d = async shelf.all()
+	let e = async viewOf(shelf.nums)
+	print("{sum(await d)} {sum(await e)}\n")
+	let f = async shelf.both()
+	let g = await f
+	print("{g.0.name()} {sum(g.1)}\n")
+	print("{(await async Shelf.make(8).pet()).name()}\n")
+	let h = async show(Shelf.make(9).pet())
+	let i = async sum(Shelf.make(9).all())
+	let j = async show(Shelf.make(3).both().0)
+	print("{await h} {await i} {await j}\n")
+	for k in 1 to 3 'each'
+		let p = async show(Shelf.make(k).pet())
+		let q = async shelf.pet()
+		print("{(await q).count()} {await p}\n")
+	end 'each'
+	let cancelled = async show(Shelf.make(4).pet())
+	cancelled.cancel()
+	return 0
+end 'main'

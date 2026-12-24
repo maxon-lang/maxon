@@ -12,8 +12,6 @@ let replyLaterMember = "later"
 
 let replyStoppedName = "ReplyStopped"
 
-let leavesHoldingCode = "a Reply never leaves the service code that holds it"
-
 // isReplyLaterShape is whether the call is `reply.later()`: the member `later` of the bare name `reply`, with no arguments.
 function isReplyLaterShape(tree ast.Tree, call ast.NodeID) returns bool
 	if tree.kindOf(call) != ast.NodeKind.callExpr then return false
@@ -113,7 +111,7 @@ end 'requireResultsHoldNoReply'
 function refuseReplyResult(c Checker, p ast.Project, ms ast.ModuleState, f ast.FuncEntry, mutates errs diag.ErrorList)
 	let made = ast.originOf(ms.types, reads: p.types, t: ast.replyTypeOf(f))
 	if f.isStatic and f.ownerTy != ast.noType and made == ast.originOf(ms.types, reads: p.types, t: f.ownerTy) then return
-	failAt(c, p: p, ms: ms, node: f.declNode(), code: diag.errReplyDeferralRefused, msg: "'{f.name}' returns a type that can hold a Reply: {leavesHoldingCode}, so no function returns one (a message's reply, a promise's payload and a helper's result all carry it to code that may wait). Keep it in state, a container or a message argument, and answer it where it is held", errs: errs)
+	failAt(c, p: p, ms: ms, node: f.declNode(), code: diag.errReplyDeferralRefused, msg: "'{f.name}' returns a type that can hold a Reply: {ast.leavesHoldingCode}, so no function returns one (a message's reply, a promise's payload and a helper's result all carry it to code that may wait). Keep it in state, a container or a message argument, and answer it where it is held", errs: errs)
 end 'refuseReplyResult'
 
 // callReplyLater types `reply.later()`: the reply of the message whose body it is a first-level `let` of, as a `Reply with R`,
@@ -220,26 +218,3 @@ function refuseDirectDeferrer(c Checker, p ast.Project, ms ast.ModuleState, call
 	let owner = nameOfType(p, ms: ms, t: ast.typeEntry(ms.types, reads: p.types, t: f.ownerTy).effectiveOrigin())
 	failAt(c, p: p, ms: ms, node: call, code: diag.errReplyDeferralRefused, msg: "'{owner}.{f.name}' defers its reply, so it cannot be called directly: only a send through the service's handle runs it", errs: errs)
 end 'refuseDirectDeferrer'
-
-// requireAsyncTakesNoReply refuses an async call of a function that takes a parameter that can hold a Reply.
-function requireAsyncTakesNoReply(c Checker, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, target ast.FuncID, mutates errs diag.ErrorList) returns bool
-	let f = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).clone()
-	for i in 0 upto f.paramTypes.count() 'params'
-		if ast.holdsReply(ms.types, reads: p.types, t: f.paramTypes.get(i)) 'holds'
-			failAt(c, p: p, ms: ms, node: node, code: diag.errReplyDeferralRefused, msg: "`async {f.name}(…)` takes a parameter that can hold a Reply: {leavesHoldingCode}, and a coroutine is not holding code — a coroutine awaiting a Reply while its starter awaits the coroutine would wait on each other for ever", errs: errs)
-			return false
-		end 'holds'
-	end 'params'
-	return true
-end 'requireAsyncTakesNoReply'
-
-// refuseReplyCapture refuses a closure that captures a value that can hold a Reply.
-function refuseReplyCapture(c Checker, p ast.Project, ms ast.ModuleState, node ast.NodeID, name String, mutates errs diag.ErrorList)
-	failAt(c, p: p, ms: ms, node: node, code: diag.errReplyDeferralRefused, msg: "this closure captures '{name}', which can hold a Reply: a closure travels to whatever code receives it, and {leavesHoldingCode}. Answer the Reply in the message that holds it, or pass what the answer needs as a message argument", errs: errs)
-end 'refuseReplyCapture'
-
-// replyWideningText is why a value of a type that can hold a Reply does not stand at the interface type named so, after what
-// the program does with it.
-function replyWideningText(what String, iface String) returns String
-	return "{what}: a value that can hold a Reply cannot stand at an interface type: {leavesHoldingCode}, and an interface value carries its conformer to whatever code receives it. Keep the Reply-holding type concrete, or answer the Reply before the value is widened to '{iface}'"
-end 'replyWideningText'

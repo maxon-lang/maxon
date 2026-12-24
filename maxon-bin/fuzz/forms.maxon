@@ -1,0 +1,543 @@
+// The awaited form of a program of the ownership generator: each call of a case that can take the form is written
+// 'await async f(x)', which takes and refuses what 'f(x)' does and gives the same (docs/SUBSET.md, "Coroutines: async and
+// await"), but for the differences of FormDifference. The compiler's parser finds the calls.
+
+// OwnershipForm is how a program of the ownership generator writes the calls of its cases.
+export enum OwnershipForm
+	direct
+	awaited
+end 'OwnershipForm'
+
+// FormDifference is a documented difference of 'await async f(x)' from 'f(x)', with its reason: the table of what the awaited
+// form may refuse that the direct one accepts. A case that the rule accepts and whose awaited form writes such a call expects
+// the difference's code.
+enum FormDifference
+	// setsVariable is a call with a 'sets' parameter.
+	setsVariable = "it runs later: the variable has no value where the caller goes on"
+	// awaitsLazily is a call in the argument of a lazy parameter.
+	awaitsLazily = "it awaits: a lazy argument runs inside the callee, where it reads the parameter, and holds no await"
+
+	function code() returns String
+		return match self 'difference'
+			setsVariable gives diag.errUnsupportedFeature
+			awaitsLazily gives diag.errLazyArgumentForm
+		end 'difference'
+	end 'code'
+end 'FormDifference'
+
+// FormMeeting is a difference that the case numbered number meets in its awaited form.
+type FormMeeting
+	var number as Count
+	var difference as FormDifference
+
+	static function make(number Count, difference FormDifference) returns FormMeeting
+		return FormMeeting{number: number, difference: difference}
+	end 'make'
+end 'FormMeeting'
+
+typealias FormMeetings = Array with FormMeeting
+
+// AwaitedProgram is a program in its awaited form and the differences its cases meet there.
+type AwaitedProgram
+	var source as String
+	var meetings as FormMeetings
+
+	static function make(consumes source String, consumes meetings FormMeetings) returns AwaitedProgram
+		return AwaitedProgram{source: source, meetings: meetings}
+	end 'make'
+end 'AwaitedProgram'
+
+// FormCallees are the functions of a program whose calls are written by a rule of their own, by the name a call gives them: a
+// method by its name alone, a static function by 'Type.name'.
+type FormCallees
+	var unions as StringList
+	var setters as StringList
+	// lazyTakes are the lazy parameters, as 'callee:label' and, for the first, 'callee:' too.
+	var lazyTakes as StringList
+
+	static function make() returns FormCallees
+		return FormCallees{unions: ["Option"], setters: StringList.create(0), lazyTakes: StringList.create(0)}
+	end 'make'
+end 'FormCallees'
+
+// FormCall is a call to write awaited: where its text starts, and where it ends where the form stands in parentheses, which a
+// call whose result is selected from or called needs.
+type FormCall
+	var start as Count
+	var close as Count
+	var grouped as bool
+
+	static function make(start Count, close Count, grouped bool) returns FormCall
+		return FormCall{start: start, close: close, grouped: grouped}
+	end 'make'
+end 'FormCall'
+
+typealias FormCalls = Array with FormCall
+
+// KeptSpan is the text between the binding of a promise and the last await or cancel of it, where a wait would run its
+// coroutine before that.
+type KeptSpan
+	var from as Count
+	var to as Count
+
+	static function make(from Count, to Count) returns KeptSpan
+		return KeptSpan{from: from, to: to}
+	end 'make'
+
+	function holds(at Count) returns bool
+		return at > from and at < to
+	end 'holds'
+end 'KeptSpan'
+
+typealias KeptSpans = Array with KeptSpan
+
+// FormFunction is a function of a case: its name, its nodes and the spans in which it keeps a
+// promise.
+type FormFunction
+	var name as String
+	var number as Count
+	var nodes as ast.NodeIDList
+	var kept as KeptSpans
+
+	static function make(consumes name String, number Count, consumes nodes ast.NodeIDList, consumes kept KeptSpans) returns FormFunction
+		return FormFunction{name: name, number: number, nodes: nodes, kept: kept}
+	end 'make'
+end 'FormFunction'
+
+typealias FormFunctions = Array with FormFunction
+
+typealias LineStarts = Array with Count
+
+let formedModule = 0 as diag.ModuleID
+
+// headerForms are the methods that, called without arguments on what a 'for' walks, say how the loop walks it.
+let headerForms = ["drain", "enumerated"]
+
+let openParen = 40 as Byte
+
+let closeParen = 41 as Byte
+
+let newline = 10 as Byte
+
+// awaitedProgram writes source with the calls of its cases awaited. A source that does not parse is left as it is, for the
+// check to refuse.
+function awaitedProgram(source String, cases OwnershipCases) returns AwaitedProgram
+	return match consumes syntax.parseFile(formedModule, path: "formed.maxon", text: source.clone(), everyBranch: false) 'parsed'
+		ok(m) gives formedProgram(source, m: m, cases: cases)
+		recovered(_, _) gives AwaitedProgram.make(source.clone(), meetings: FormMeetings.create(0))
+		err(_, _) gives AwaitedProgram.make(source.clone(), meetings: FormMeetings.create(0))
+	end 'parsed'
+end 'awaitedProgram'
+
+function formedProgram(source String, m ast.ParsedModule, cases OwnershipCases) returns AwaitedProgram
+	var lines = LineStarts.create(0)
+	lines.push(0)
+	for i in 0 upto source.byteLength() 'bytes'
+		if source.byteAt(i) == newline then lines.push(table.successor(i))
+	end 'bytes'
+	let callees = formCallees(source, m: m)
+	let functions = formFunctions(m, lines: lines, cases: cases)
+	var calls = FormCalls.create(0)
+	var meetings = FormMeetings.create(0)
+	for one in functions 'functions'
+		let unit = caseNumbered(cases, number: one.number)
+		// Only a case's own function is written awaited where the case keeps a promise: a helper may run while it is kept.
+		if keepsPromise(functions, number: one.number) and one.kept.count() == 0 and one.name != caseFunction(one.number) then continue 'functions'
+		for node in one.nodes 'nodes'
+			if m.tree.kindOf(node) != ast.NodeKind.callExpr or heldByStart(m.tree, call: node, nodes: one.nodes) then continue 'nodes'
+			let open = m.tree.startOf(node) as Count
+			let start = callStart(source, tree: m.tree, call: node)
+			if inKeptSpan(one.kept, at: start) or notFormed(m.tree, call: node, callees: callees, within: one) then continue 'nodes'
+			let difference = differenceOf(m.tree, call: node, callees: callees, nodes: one.nodes)
+			if difference.isSome() 'differs'
+				// A calmed case is written with the fix, which keeps such a call direct. So is a case that the rule refuses:
+				// refusing the call would take away what its refusal comes from.
+				if unit.calmed() or unit.refused() then continue 'nodes'
+				// So is a call that would add another code than the case has met, since an error of an earlier stage hides that of a later one.
+				if meetsAnother(meetings, number: one.number, code: difference.clone().unwrap().code()) then continue 'nodes'
+				meetings.push(FormMeeting.make(one.number, difference: difference.unwrap()))
+			end 'differs'
+			let grouped = usedFurther(m.tree, call: node, nodes: one.nodes)
+			calls.push(FormCall.make(start, close: closeOf(source, open: open), grouped: grouped))
+		end 'nodes'
+	end 'functions'
+	return AwaitedProgram.make(withForms(source, calls: calls), meetings: meetings)
+end 'formedProgram'
+
+// meetsAnother is whether the case numbered number met a difference of another code than code.
+function meetsAnother(meetings FormMeetings, number Count, code String) returns bool
+	for meeting in meetings 'meetings'
+		if meeting.number == number and meeting.difference.code() != code then return true
+	end 'meetings'
+	return false
+end 'meetsAnother'
+
+function caseNumbered(cases OwnershipCases, number Count) returns OwnershipCase
+	for unit in cases 'cases'
+		if unit.unitNumber() == number then return unit.clone()
+	end 'cases'
+	panic("fuzz: no case numbered {number}")
+end 'caseNumbered'
+
+// caseAt is the number of the case that holds the line, or none for a line of the library or of main.
+function caseAt(cases OwnershipCases, line Count) returns Option with Count
+	for unit in cases 'cases'
+		if unit.firstLine() <= line and line <= unit.lastLine() then return Option.some(unit.unitNumber())
+	end 'cases'
+	return Option.none
+end 'caseAt'
+
+function lineOfOffset(lines LineStarts, at Count) returns Count
+	var line = lines.count()
+	while line > 0 'back'
+		if (try lines.get(table.predecessor(line)) otherwise panic("fuzz: a line past the starts")) <= at then return line
+		line = table.predecessor(line)
+	end 'back'
+	panic("fuzz: an offset before the first line")
+end 'lineOfOffset'
+
+// DeclaredFunction is a function or method of a module beside the name of the type that declares it, empty for none.
+type DeclaredFunction
+	var owner as String
+	var decl as ast.FuncDecl
+
+	static function make(consumes owner String, consumes decl ast.FuncDecl) returns DeclaredFunction
+		return DeclaredFunction{owner: owner, decl: decl}
+	end 'make'
+end 'DeclaredFunction'
+
+typealias DeclaredFunctions = Array with DeclaredFunction
+
+function declaredFunctions(m ast.ParsedModule) returns DeclaredFunctions
+	var out = DeclaredFunctions.create(0)
+	for decl in m.decls 'decls'
+		match decl 'decl'
+			funcDecl(f) then out.push(DeclaredFunction.make("", decl: f.clone()))
+			typeDecl(t) then pushMethods(out, owner: t.name, methods: t.methods)
+			unionDecl(u) then pushMethods(out, owner: u.name, methods: u.methods)
+			enumDecl(e) then pushMethods(out, owner: e.name, methods: e.methods)
+			extensionDecl(x) then pushMethods(out, owner: "", methods: x.methods)
+			constDecl(_) then continue 'decls'
+			aliasDecl(_) then continue 'decls'
+			interfaceDecl(_) then continue 'decls'
+		end 'decl'
+	end 'decls'
+	return out
+end 'declaredFunctions'
+
+function pushMethods(mutates out DeclaredFunctions, owner String, methods ast.FuncDeclList)
+	for method in methods 'methods'
+		out.push(DeclaredFunction.make(owner.clone(), decl: method.clone()))
+	end 'methods'
+end 'pushMethods'
+
+// calleeName is the name a call gives a declared function: 'Type.name' for a static function, its name alone otherwise.
+function calleeName(f DeclaredFunction) returns String
+	if f.decl.isStatic then return "{f.owner}.{f.decl.name}"
+	return f.decl.name.clone()
+end 'calleeName'
+
+typealias DeclaredUnions = Array with ast.UnionDecl
+
+function declaredUnions(m ast.ParsedModule) returns DeclaredUnions
+	var out = DeclaredUnions.create(0)
+	for decl in m.decls 'decls'
+		match decl 'decl'
+			unionDecl(u) then out.push(u.clone())
+			funcDecl(_) then continue 'decls'
+			constDecl(_) then continue 'decls'
+			typeDecl(_) then continue 'decls'
+			enumDecl(_) then continue 'decls'
+			aliasDecl(_) then continue 'decls'
+			interfaceDecl(_) then continue 'decls'
+			extensionDecl(_) then continue 'decls'
+		end 'decl'
+	end 'decls'
+	return out
+end 'declaredUnions'
+
+function formCallees(source String, m ast.ParsedModule) returns FormCallees
+	var callees = FormCallees.make()
+	for u in declaredUnions(m) 'unions'
+		callees.unions.push(u.name.clone())
+	end 'unions'
+	for line in source.split("\n") 'lines'
+		if not line.startsWith("{kwTypealias} ") then continue 'lines'
+		let halves = line.split(" = ")
+		if halves.count() != 2 then continue 'lines'
+		let name = halves.get(0).sliceBytes(kwTypealias.byteLength() + 1, endPos: halves.get(0).byteLength())
+		for u in callees.unions.clone() 'unions'
+			if halves.get(1).startsWith("{u} {kwWith} ") then callees.unions.push(name.clone())
+		end 'unions'
+	end 'lines'
+	for f in declaredFunctions(m) 'functions'
+		let name = calleeName(f)
+		for (at, param) in f.decl.params.enumerated() 'params'
+			if param.lazy != "" 'lazy'
+				callees.lazyTakes.push(parameterEntry(name, label: param.name))
+				// The first argument is written without its label, but where another one is written before it.
+				if at == 0 then callees.lazyTakes.push(parameterEntry(name, label: ""))
+			end 'lazy'
+			if ast.parseConvention(param.convention) == ast.Convention.convSets then callees.setters.push(name.clone())
+		end 'params'
+	end 'functions'
+	return callees
+end 'formCallees'
+
+function parameterEntry(callee String, label String) returns String
+	return "{callee}:{label}"
+end 'parameterEntry'
+
+// formFunctions are the functions that lie in a case.
+function formFunctions(m ast.ParsedModule, lines LineStarts, cases OwnershipCases) returns FormFunctions
+	var out = FormFunctions.create(0)
+	for f in declaredFunctions(m) 'functions'
+		let number = caseAt(cases, line: lineOfOffset(lines, at: m.tree.startOf(f.decl.id) as Count))
+		if not number.isSome() then continue 'functions'
+		var nodes = ast.NodeIDList.create(0)
+		var statements = ast.NodeIDList.create(0)
+		ast.pushListed(m.tree, ref: f.decl.body, out: statements)
+		for param in f.decl.params 'params'
+			if param.defaultRef != 0 and param.lazy == "" then statements.push(param.defaultRef)
+		end 'params'
+		for statement in statements 'statements'
+			ast.subtreeNodes(m.tree, root: statement, out: nodes)
+		end 'statements'
+		let kept = keptSpans(m.tree, nodes: nodes)
+		out.push(FormFunction.make(f.decl.name.clone(), number: number.unwrap(), nodes: nodes, kept: kept))
+	end 'functions'
+	return out
+end 'formFunctions'
+
+function keepsPromise(functions FormFunctions, number Count) returns bool
+	for one in functions 'functions'
+		if one.number == number and one.kept.count() > 0 then return true
+	end 'functions'
+	return false
+end 'keepsPromise'
+
+// keptSpans are, for each name that a function binds or gives a promise, the text from there to the last await or cancel of
+// the name, or to the end of the function where there is none.
+function keptSpans(tree ast.Tree, nodes ast.NodeIDList) returns KeptSpans
+	var spans = KeptSpans.create(0)
+	for node in nodes 'nodes'
+		let kind = tree.kindOf(node)
+		var name = ""
+		if kind == ast.NodeKind.letStmt 'bound'
+			if ast.letStmtInit(tree, id: node) != 0 and tree.kindOf(ast.letStmtInit(tree, id: node)) == ast.NodeKind.asyncExpr then name = ast.letStmtName(tree, id: node).clone()
+		end 'bound' else if kind == ast.NodeKind.assignStmt and tree.kindOf(ast.assignStmtValue(tree, id: node)) == ast.NodeKind.asyncExpr 'given'
+			let target = ast.assignStmtTarget(tree, id: node)
+			if tree.kindOf(target) == ast.NodeKind.assignTarget then name = ast.assignTargetName(tree, id: target).clone()
+		end 'given'
+		if name == "" then continue 'nodes'
+		let from = tree.startOf(node) as Count
+		var to = 0 as Count
+		for used in nodes 'uses'
+			if endsPromise(tree, node: used, name: name) then to = laterOffset(to, b: tree.startOf(used) as Count)
+		end 'uses'
+		if to <= from then to = tree.text.byteLength()
+		spans.push(KeptSpan.make(from, to: to))
+	end 'nodes'
+	return spans
+end 'keptSpans'
+
+function laterOffset(a Count, b Count) returns Count
+	if a > b then return a
+	return b
+end 'laterOffset'
+
+// endsPromise is whether node awaits or cancels the promise in name.
+function endsPromise(tree ast.Tree, node ast.NodeID, name String) returns bool
+	let kind = tree.kindOf(node)
+	if kind == ast.NodeKind.awaitExpr 'awaits'
+		let operand = ast.awaitExprE(tree, id: node)
+		return tree.kindOf(operand) == ast.NodeKind.nameExpr and ast.nameExprName(tree, id: operand) == name
+	end 'awaits'
+	return kind == ast.NodeKind.callExpr and writtenName(tree, call: node).qualified == "{name}.cancel"
+end 'endsPromise'
+
+function inKeptSpan(spans KeptSpans, at Count) returns bool
+	for span in spans 'spans'
+		if span.holds(at) then return true
+	end 'spans'
+	return false
+end 'inKeptSpan'
+
+// heldByStart is whether the call is what an 'async', a 'spawn' or an 'await' takes, which already says how it runs.
+function heldByStart(tree ast.Tree, call ast.NodeID, nodes ast.NodeIDList) returns bool
+	for node in nodes 'nodes'
+		let kind = tree.kindOf(node)
+		if kind == ast.NodeKind.asyncExpr and ast.asyncExprCall(tree, id: node) == call then return true
+		if kind == ast.NodeKind.spawnExpr and ast.spawnExprCall(tree, id: node) == call then return true
+		if kind == ast.NodeKind.awaitExpr and ast.awaitExprE(tree, id: node) == call then return true
+	end 'nodes'
+	return false
+end 'heldByStart'
+
+// usedFurther is whether a member is selected from what the call gives, or what it gives is called.
+function usedFurther(tree ast.Tree, call ast.NodeID, nodes ast.NodeIDList) returns bool
+	for node in nodes 'nodes'
+		let kind = tree.kindOf(node)
+		if kind == ast.NodeKind.memberExpr and ast.memberExprObj(tree, id: node) == call then return true
+		if kind == ast.NodeKind.callExpr and ast.callExprCallee(tree, id: node) == call then return true
+	end 'nodes'
+	return false
+end 'usedFurther'
+
+// memberNamed is the call's callee as a member expression, or none for a call by a name or of what another expression gives.
+function memberNamed(tree ast.Tree, call ast.NodeID) returns Option with ast.NodeID
+	let callee = ast.callExprCallee(tree, id: call)
+	if tree.kindOf(callee) == ast.NodeKind.memberExpr then return Option.some(callee)
+	return Option.none
+end 'memberNamed'
+
+// WrittenName is the name a call writes its callee by: 'Type.name' and the method's name alone for a member of a name, the one
+// name twice where nothing qualifies it, and empty where the callee is what another expression gives.
+type WrittenName
+	var qualified as String
+	var plain as String
+
+	static function make(consumes qualified String, consumes plain String) returns WrittenName
+		return WrittenName{qualified: qualified, plain: plain}
+	end 'make'
+
+	function isIn(listed StringList) returns bool
+		return listed.contains(qualified) or listed.contains(plain)
+	end 'isIn'
+end 'WrittenName'
+
+function writtenName(tree ast.Tree, call ast.NodeID) returns WrittenName
+	let member = memberNamed(tree, call: call)
+	if not member.isSome() 'named'
+		let callee = ast.callExprCallee(tree, id: call)
+		var named = ""
+		if tree.kindOf(callee) == ast.NodeKind.nameExpr then named = ast.nameExprName(tree, id: callee).clone()
+		return WrittenName.make(named.clone(), plain: named.clone())
+	end 'named'
+	let at = member.unwrap()
+	let name = ast.memberExprName(tree, id: at)
+	let base = ast.memberExprObj(tree, id: at)
+	let qualified = "{ast.nameExprName(tree, id: base)}.{name}" if tree.kindOf(base) == ast.NodeKind.nameExpr else name.clone()
+	return WrittenName.make(qualified, plain: name.clone())
+end 'writtenName'
+
+// notFormed is whether the call is one that has no awaited form: a union's case, which calls no function, a message sent
+// through a handle, which gives a promise already, and what a 'for' is walked by that is a form of its header. A call that has a value
+// of one green thread (ofOneThread) stays direct too: a coroutine may not have it, and the case that writes it is refused for that
+// where generic code gives it to one.
+function notFormed(tree ast.Tree, call ast.NodeID, callees FormCallees, within FormFunction) returns bool
+	let member = memberNamed(tree, call: call)
+	if member.isSome() 'member'
+		let base = ast.memberExprObj(tree, id: member.unwrap())
+		if tree.kindOf(base) == ast.NodeKind.nameExpr and callees.unions.contains(ast.nameExprName(tree, id: base)) then return true
+		if tree.kindOf(base) == ast.NodeKind.memberExpr and ast.memberExprName(tree, id: base) == ast.serviceHandleMember then return true
+	end 'member'
+	return ofOneThread(tree, call: call) or isHeaderForm(tree, call: call, nodes: within.nodes)
+end 'notFormed'
+
+// isHeaderForm is whether the call is one of headerForms that a 'for' is walked by.
+function isHeaderForm(tree ast.Tree, call ast.NodeID, nodes ast.NodeIDList) returns bool
+	let member = memberNamed(tree, call: call)
+	if not member.isSome() or tree.listLen(ast.callExprArgsRef(tree, id: call)) != 0 then return false
+	if not headerForms.contains(ast.memberExprName(tree, id: member.unwrap())) then return false
+	for node in nodes 'nodes'
+		if tree.kindOf(node) == ast.NodeKind.forStmt and ast.forStmtFrom(tree, id: node) == call then return true
+	end 'nodes'
+	return false
+end 'isHeaderForm'
+
+function differenceOf(tree ast.Tree, call ast.NodeID, callees FormCallees, nodes ast.NodeIDList) returns Option with FormDifference
+	let name = writtenName(tree, call: call)
+	if name.isIn(callees.setters) then return Option.some(FormDifference.setsVariable)
+	for around in nodes 'nodes'
+		if tree.kindOf(around) != ast.NodeKind.callExpr or around == call then continue 'nodes'
+		for argument in argumentsOf(tree, call: around, listed: callees.lazyTakes) 'lazy'
+			if holdsNode(tree, root: argument, node: call) then return Option.some(FormDifference.awaitsLazily)
+		end 'lazy'
+	end 'nodes'
+	return Option.none
+end 'differenceOf'
+
+// callStart is where the text of the call starts: the leftmost start of what it calls, with the parentheses around that. A
+// node may start past what it holds, as a cast does at its type.
+function callStart(source String, tree ast.Tree, call ast.NodeID) returns Count
+	var nodes = ast.NodeIDList.create(0)
+	ast.subtreeNodes(tree, root: ast.callExprCallee(tree, id: call), out: nodes)
+	var start = source.byteLength()
+	for node in nodes 'nodes'
+		let at = tree.startOf(node) as Count
+		if at < start then start = at
+	end 'nodes'
+	let open = tree.startOf(call) as Count
+	while start > 0 and source.byteAt(table.predecessor(start)) == openParen and closeOf(source, open: table.predecessor(start)) <= open 'grouped'
+		start = table.predecessor(start)
+	end 'grouped'
+	return start
+end 'callStart'
+
+// closeOf is the offset after the ')' that closes the '(' at open. The generator writes no parenthesis in a string's text
+// that another does not close there.
+function closeOf(source String, open Count) returns Count
+	var depth = 0 as Count
+	for i in open upto source.byteLength() 'bytes'
+		let byte = source.byteAt(i)
+		if byte == openParen then depth = table.successor(depth)
+		if byte != closeParen then continue 'bytes'
+		depth = table.predecessor(depth)
+		if depth == 0 then return table.successor(i)
+	end 'bytes'
+	panic("fuzz: a parenthesis of a generated program that nothing closes")
+end 'closeOf'
+
+// withForms is source with each call of calls written awaited. Calls that start together are opened outermost first.
+function withForms(source String, calls FormCalls) returns String
+	var parts = StringList.create(0)
+	var done = 0 as Count
+	for at in 0 to source.byteLength() 'offsets'
+		var closes = 0 as Count
+		var opens = FormCalls.create(0)
+		for call in calls 'calls'
+			if call.grouped and call.close == at then closes = table.successor(closes)
+			if call.start == at then insertByClose(opens, call: call)
+		end 'calls'
+		if closes == 0 and opens.count() == 0 then continue 'offsets'
+		parts.push(source.sliceBytes(done, endPos: at).clone())
+		done = at
+		for _ in 0 upto closes 'closing'
+			parts.push(")")
+		end 'closing'
+		for call in opens 'opening'
+			parts.push("{"(" if call.grouped else ""}{kwAwait} {kwAsync} ")
+		end 'opening'
+	end 'offsets'
+	parts.push(source.sliceBytes(done, endPos: source.byteLength()).clone())
+	return parts.joined(separator: "")
+end 'withForms'
+
+function insertByClose(mutates opens FormCalls, call FormCall)
+	var at = 0 as Count
+	while at < opens.count() and opens.get(at).close >= call.close 'longer'
+		at = table.successor(at)
+	end 'longer'
+	opens.insert(at, value: call.clone())
+end 'insertByClose'
+
+// argumentsOf are the arguments that the call gives the parameters of listed (parameterEntry).
+function argumentsOf(tree ast.Tree, call ast.NodeID, listed StringList) returns ast.NodeIDList
+	var out = ast.NodeIDList.create(0)
+	let name = writtenName(tree, call: call)
+	let args = ast.callExprArgsRef(tree, id: call)
+	for i in 0 upto tree.listLen(args) 'args'
+		let arg = tree.listAt(args, index: i) as ast.NodeID
+		let label = ast.argLabel(tree, id: arg).clone()
+		let taken = WrittenName.make(parameterEntry(name.qualified, label: label), plain: parameterEntry(name.plain, label: label))
+		if taken.isIn(listed) then out.push(ast.argValue(tree, id: arg))
+	end 'args'
+	return out
+end 'argumentsOf'
+
+function holdsNode(tree ast.Tree, root ast.NodeID, node ast.NodeID) returns bool
+	var held = ast.NodeIDList.create(0)
+	ast.subtreeNodes(tree, root: root, out: held)
+	return held.contains(node)
+end 'holdsNode'

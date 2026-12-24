@@ -256,8 +256,21 @@ end 'SubjectPlace'
 // elementDepth is the depth of an element of a subject's collection, past any place whose tables a caller follows.
 let elementDepth = placeDepth as Count + 1
 
-// subjectPlace is the place that e names of the subject, or that a change of e changes a part of: a chain of fields and of
-// calls that lend (lentPartOf) from the subject's name, from self or a field of the receiver's type written bare, or from the
+// startedCall is the call that the promise starts, written there or where the variable that promise names was declared, or 0 for
+// one that comes from elsewhere, which no coroutine that was lent a place gives (ownership_async.maxon).
+function startedCall(p ast.Project, ms ast.ModuleState, promise ast.NodeID) returns ast.NodeID
+	var made = promise
+	if ms.tree().kindOf(promise) == ast.NodeKind.nameExpr 'named'
+		let binder = p.resolutionAt(ast.modIndex(ms.module)).localBinders.getOr(promise as Count, fallback: 0 as ast.NodeID)
+		if binder == 0 or ms.tree().kindOf(binder) != ast.NodeKind.letStmt or not ast.startsCoroutine(ms.tree(), st: binder) then return 0 as ast.NodeID
+		made = ast.letStmtInit(ms.tree(), id: binder)
+	end 'named'
+	if ms.tree().kindOf(made) != ast.NodeKind.asyncExpr then return 0 as ast.NodeID
+	return ast.asyncExprCall(ms.tree(), id: made)
+end 'startedCall'
+
+// subjectPlace is the place that e names of the subject, or that a change of e changes a part of: a chain of fields, and of
+// calls that lend (lentPartOf), awaited or not, from the subject's name, from self or a field of the receiver's type written bare, or from the
 // variable of a loop that lends it the subject's elements (namedPlace). A field or a method that the declarations do not name, of an interface or of a type parameter, is a place of
 // no type.
 function subjectPlace(c Checker, p ast.Project, ms ast.ModuleState, subject FlagSubject, e ast.NodeID) returns SubjectPlace
@@ -271,6 +284,11 @@ function subjectPlace(c Checker, p ast.Project, ms ast.ModuleState, subject Flag
 	end 'member'
 	if k == ast.NodeKind.callExpr and seenAsWords(p, ms: ms, call: e) then return subjectPlace(c, p: p, ms: ms, subject: subject, e: ast.rebrandedOperand(ms.tree(), e: e))
 	if k == ast.NodeKind.callExpr then return lentSubjectPlace(c, p: p, ms: ms, subject: subject, call: e)
+	if k == ast.NodeKind.awaitExpr 'await'
+		let started = startedCall(p, ms: ms, promise: ast.awaitExprE(ms.tree(), id: e))
+		if started == 0 then return SubjectPlace.none()
+		return subjectPlace(c, p: p, ms: ms, subject: subject, e: started)
+	end 'await'
 	if k == ast.NodeKind.selfExpr and subject.index == ast.selfIndex then return SubjectPlace.at(subject.ty, depth: 0 as Count)
 	if k != ast.NodeKind.nameExpr then return SubjectPlace.none()
 	return namedPlace(p, ms: ms, subject: subject, at: e, name: ast.nameExprName(ms.tree(), id: e))

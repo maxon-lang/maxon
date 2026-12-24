@@ -220,7 +220,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: specs/regions-async-lend/a-read-between-the-async-and-the-await-is-refused.maxon:13:10: use of moved value 'n': it is lent to the coroutine of the `async` call at 12:16 until that promise is awaited or cancelled
+error E3102: specs/regions-async-lend/a-read-between-the-async-and-the-await-is-refused.maxon:13:10: use of moved value 'n': it is lent to the coroutine of the `async` call at 12:16 until that promise is awaited or cancelled, so await or cancel it before this use
 ```
 
 <!-- test: a-write-between-the-async-and-the-await-is-refused -->
@@ -245,7 +245,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: specs/regions-async-lend/a-write-between-the-async-and-the-await-is-refused.maxon:13:2: use of moved value 'n': it is lent to the coroutine of the `async` call at 12:16 until that promise is awaited or cancelled
+error E3102: specs/regions-async-lend/a-write-between-the-async-and-the-await-is-refused.maxon:13:2: use of moved value 'n': it is lent to the coroutine of the `async` call at 12:16 until that promise is awaited or cancelled, so await or cancel it before this use
 ```
 
 <!-- test: passing-the-lent-variable-before-the-await-is-refused -->
@@ -274,7 +274,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: specs/regions-async-lend/passing-the-lent-variable-before-the-await-is-refused.maxon:17:22: use of moved value 'n': it is lent to the coroutine of the `async` call at 16:16 until that promise is awaited or cancelled
+error E3102: specs/regions-async-lend/passing-the-lent-variable-before-the-await-is-refused.maxon:17:22: use of moved value 'n': it is lent to the coroutine of the `async` call at 16:16 until that promise is awaited or cancelled, so await or cancel it before this use
 ```
 
 <!-- test: a-sibling-field-of-the-lent-local-is-refused-before-the-await -->
@@ -308,7 +308,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: specs/regions-async-lend/a-sibling-field-of-the-lent-local-is-refused-before-the-await.maxon:22:10: use of moved value 'holder': it is lent to the coroutine of the `async` call at 21:16 until that promise is awaited or cancelled
+error E3102: specs/regions-async-lend/a-sibling-field-of-the-lent-local-is-refused-before-the-await.maxon:22:10: use of moved value 'holder': it is lent to the coroutine of the `async` call at 21:16 until that promise is awaited or cancelled, so await or cancel it before this use
 ```
 
 <!-- test: a-read-after-the-cancel-is-accepted -->
@@ -424,7 +424,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: specs/regions-async-lend/a-loop-that-reassigns-the-lent-holder-is-refused.maxon:23:3: use of moved value 'holder': it is lent to the coroutine of the `async` call at 20:16 until that promise is awaited or cancelled
+error E3102: specs/regions-async-lend/a-loop-that-reassigns-the-lent-holder-is-refused.maxon:23:3: use of moved value 'holder': it is lent to the coroutine of the `async` call at 20:16 until that promise is awaited or cancelled, so await or cancel it before this use
 ```
 
 <!-- test: a-read-in-a-loop-that-reassigns-the-lent-holder-is-refused -->
@@ -462,8 +462,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:23:11: use of moved value 'holder': it is lent to the coroutine of the `async` call at 20:16 until that promise is awaited or cancelled
-error E3102: <fragment>:24:3: use of moved value 'holder': it is lent to the coroutine of the `async` call at 20:16 until that promise is awaited or cancelled
+error E3102: specs/regions-async-lend/a-read-in-a-loop-that-reassigns-the-lent-holder-is-refused.maxon:23:11: use of moved value 'holder': it is lent to the coroutine of the `async` call at 20:16 until that promise is awaited or cancelled, so await or cancel it before this use
+error E3102: specs/regions-async-lend/a-read-in-a-loop-that-reassigns-the-lent-holder-is-refused.maxon:24:3: use of moved value 'holder': it is lent to the coroutine of the `async` call at 20:16 until that promise is awaited or cancelled, so await or cancel it before this use
 ```
 
 <!-- test: a-holder-reassigned-after-its-await-in-a-loop-is-accepted -->
@@ -587,7 +587,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: specs/regions-async-lend/the-lent-holder-is-refused-again-when-its-shadow-ends.maxon:27:10: use of moved value 'holder': it is lent to the coroutine of the `async` call at 20:16 until that promise is awaited or cancelled
+error E3102: specs/regions-async-lend/the-lent-holder-is-refused-again-when-its-shadow-ends.maxon:27:10: use of moved value 'holder': it is lent to the coroutine of the `async` call at 20:16 until that promise is awaited or cancelled, so await or cancel it before this use
 ```
 
 <!-- test: a-lent-variable-reassigned-in-a-try-body-is-refused -->
@@ -629,7 +629,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: specs/regions-async-lend/a-lent-variable-reassigned-in-a-try-body-is-refused.maxon:25:3: use of moved value 'n': it is lent to the coroutine of the `async` call at 22:16 until that promise is awaited or cancelled
+error E3102: specs/regions-async-lend/a-lent-variable-reassigned-in-a-try-body-is-refused.maxon:25:3: use of moved value 'n': it is lent to the coroutine of the `async` call at 22:16 until that promise is awaited or cancelled, so await or cancel it before this use
 ```
 
 <!-- test: a-unique-local-handed-to-async-is-usable-after-the-await -->
@@ -750,7 +750,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3943: <fragment>:28:2: 'token' is lent to the coroutine of the `async` call at 27:16, which reads it until that promise is awaited, so it cannot be changed or moved here; change it after the await, or pass the coroutine a copy
+error E3943: specs/regions-async-lend/closing-a-noncopyable-local-before-the-await-is-refused.maxon:28:2: 'token' is lent to the coroutine of the `async` call at 27:16, which reads it until that promise is awaited, so it cannot be changed or moved here; change it after the await
 ```
 
 <!-- test: error.a-change-of-what-a-lent-promise-reads-names-a-copy-a-variable-holds -->
@@ -780,7 +780,7 @@ error E3943: <fragment>:15:2: 'n' is lent to the coroutine of the `async` call a
 ```
 
 <!-- test: error.a-place-a-function-value-reads-is-changed-by-no-coroutine-and-the-fix-names-a-copy-a-variable-holds -->
-`read` could run while a coroutine changes what it reads. A `mutates` parameter takes no copy that is made in the call (E2013), and what `renamed` lends from one would end with the statement (E3927), so the fix names a copy that a variable holds.
+`read` could run while a coroutine that outlives its statement changes what it reads. A `mutates` parameter takes no copy that is made in the call (E2013), and what `renamed` lends from one would end with the statement (E3927), so the fix names a copy that a variable holds. The coroutine that its statement awaits ends before `read` can run.
 
 ```maxon
 type Jar
@@ -830,7 +830,6 @@ end 'main'
 ```
 ```maxoncstderr
 error E3186: <fragment>:36:26: 't' is borrowed by 'read', a function value that lives while the coroutine of this `async` call has it, and could reach it then; bind a copy to a variable and pass the coroutine that variable, or end the function value's scope first
-error E3186: <fragment>:37:31: 't' is borrowed by 'read', a function value that lives while the coroutine of this `async` call has it, and could reach it then; bind a copy to a variable and pass the coroutine that variable, or end the function value's scope first
 ```
 
 <!-- test: a-unique-parameter-is-usable-and-closable-after-the-await -->

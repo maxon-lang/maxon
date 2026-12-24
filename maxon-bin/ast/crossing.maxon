@@ -404,11 +404,12 @@ function partsHoldKind(mutates tt TypeSlot, reads TypeTable, t TypeID, held Held
 end 'partsHoldKind'
 
 // threadBound is why a value of the type t is bound to the green thread that made it, or none when it is not: it is or holds a
-// record the library marks (TypeEntry.threadBound, libraryThreadBound), through the parts holdsReply looks through. Such a value
+// record the library marks (TypeEntry.threadBound, libraryThreadBound), through the parts holdsReply looks through, or borrows one,
+// as a cursor and a view do. Such a value
 // is refused wherever it would reach another green thread, where any other OS handle is refused only at a send: an argument of
 // an async call, whose coroutine is a green thread of its own, and a capture of a closure, which a coroutine or the iterations
 // of a parallel loop may call. A record whose fields differ by target is bound only on the targets where it holds one.
-export function threadBound(mutates tt TypeSlot, reads TypeTable, t TypeID) returns Option with String
+function threadBound(mutates tt TypeSlot, reads TypeTable, t TypeID) returns Option with String
 	if t == noType or not typeKind(tt, reads: reads, t: t).hasParts() then return Option.none
 	var visiting = TypesWalked.new()
 	return threadBoundWithin(tt, reads: reads, t: t, visiting: visiting)
@@ -423,11 +424,12 @@ function threadBoundWithin(mutates tt TypeSlot, reads TypeTable, t TypeID, mutat
 		builtinGroups gives argsThreadBound(tt, reads: reads, t: t, visiting: visiting)
 		builtinFrozen gives argsThreadBound(tt, reads: reads, t: t, visiting: visiting)
 		builtinPromise gives argsThreadBound(tt, reads: reads, t: t, visiting: visiting)
+		// What a borrow reaches is read where the borrow goes.
+		builtinCursor gives argsThreadBound(tt, reads: reads, t: t, visiting: visiting)
+		builtinView gives argsThreadBound(tt, reads: reads, t: t, visiting: visiting)
 		builtinReply gives Option.none
 		builtinOwner gives Option.none
 		builtinService gives Option.none
-		builtinCursor gives Option.none
-		builtinView gives Option.none
 		builtinSlotKey gives Option.none
 		builtinLogSink gives Option.none
 		builtinVector128 gives Option.none
@@ -821,6 +823,19 @@ export function boxCrossingText(p Project, ms ModuleState, src TypeID, iface Typ
 	return "{refused}, or lend it to a function that takes any '{ifaceName}' at a type parameter, 'uses T where T implements {ifaceName}'"
 end 'boxCrossingText'
 
+// replyWideningText is why a value of a type that can hold a Reply does not stand at the interface type named so, after what
+// the program does with it.
+export function replyWideningText(what String, iface String) returns String
+	return "{what}: a value that can hold a Reply cannot stand at an interface type: {leavesHoldingCode}, and an interface value carries its conformer to whatever code receives it. Keep the Reply-holding type concrete, or answer the Reply before the value is widened to '{iface}'"
+end 'replyWideningText'
+
+// boxStays is why a value of the type t is not put in an interface value, or none where it is: it can hold a Reply, or cannot cross
+// between threads (unsendable).
+export function boxStays(mutates tt TypeSlot, reads TypeTable, t TypeID) returns Option with String
+	if holdsReply(tt, reads: reads, t: t) then return Option.some(leavesHoldingCode.clone())
+	return unsendable(tt, reads: reads, t: t)
+end 'boxStays'
+
 // frozenBoxWritesText is the refusal of a frozen value of the type name put in a value of iface that owns it, where the
 // requirement method takes its receiver as conv: a call through the interface value would run method on the frozen value's
 // contents, which are immutable and shared.
@@ -938,6 +953,114 @@ export type CrossingRefusal
 end 'CrossingRefusal'
 
 export typealias CrossingRefusals = Array with CrossingRefusal
+
+// StartPart is what an async call gives its coroutine: the value of a parameter, what the call is made on, a place that the argument
+// of a lazy parameter reads, by its text, or a temporary that an argument is made from.
+export union StartPart
+	param(name String)
+	subject
+	read(text String)
+	temporary
+end 'StartPart'
+
+// StartCrossing is a value of the type ty that the async call of callee gives its coroutine as part, written at the node at.
+export type StartCrossing
+	export var callee as String
+	export var part as StartPart
+	export var at as NodeID
+	export var ty as TypeID
+
+	export static function make(consumes callee String, consumes part StartPart, at NodeID, ty TypeID) returns Self
+		return Self{callee: callee, part: part, at: at, ty: ty}
+	end 'make'
+end 'StartCrossing'
+
+export typealias StartCrossingList = Array with StartCrossing
+
+// leavesHoldingCode is the law of a Reply that its refusals name.
+export let leavesHoldingCode = "a Reply never leaves the service code that holds it"
+
+// StaysWhy is why a value stays on the green thread that has it: it can hold a Reply, or it is bound to that green thread, as why
+// says (threadBound).
+union StaysWhy
+	holdsReply
+	bound(why String)
+end 'StaysWhy'
+
+function staysWhy(mutates tt TypeSlot, reads TypeTable, t TypeID) returns Option with StaysWhy
+	if holdsReply(tt, reads: reads, t: t) then return Option.some(StaysWhy.holdsReply)
+	match consumes threadBound(tt, reads: reads, t: t) 'bound'
+		some(why) then return Option.some(StaysWhy.bound(why))
+		none then return Option.none
+	end 'bound'
+end 'staysWhy'
+
+// staysText is why no coroutine and no closure may have a value of the type t, or none where they may.
+export function staysText(mutates tt TypeSlot, reads TypeTable, t TypeID) returns Option with String
+	let stays = staysWhy(tt, reads: reads, t: t)
+	if not stays.isSome() then return Option.none
+	return match stays.unwrap() 'why'
+		holdsReply gives Option.some(leavesHoldingCode.clone())
+		bound(why) gives Option.some(why.clone())
+	end 'why'
+end 'staysText'
+
+// startRefusal is the refusal of a value of the type t that the async call of callee gives its coroutine as part, or none where the
+// coroutine may have it: a value bound to its green thread stays there, since a coroutine is a green thread of its own, and one that
+// can hold a Reply stays in the code that holds it. The check asks it of each type that no type parameter is left in, and the search
+// for instances of every other, at the types of the instance (ir.requireStartCrossings).
+export function startRefusal(mutates tt TypeSlot, reads TypeTable, callee String, part StartPart, t TypeID) returns Option with CrossingRefusal
+	let stays = staysWhy(tt, reads: reads, t: t)
+	if not stays.isSome() then return Option.none
+	return match stays.unwrap() 'why'
+		holdsReply gives Option.some(CrossingRefusal.make(diag.errReplyDeferralRefused.clone(), message: startReplyText(tt, reads: reads, callee: callee, part: part, t: t)))
+		bound(why) gives Option.some(CrossingRefusal.make(diag.errNotSendable.clone(), message: startBoundText(tt, reads: reads, callee: callee, part: part, t: t, why: why)))
+	end 'why'
+end 'startRefusal'
+
+function startReplyText(tt TypeSlot, reads TypeTable, callee String, part StartPart, t TypeID) returns String
+	return match part 'part'
+		param(_) gives takesReplyText(callee, takes: "takes a parameter that can hold a Reply")
+		subject gives takesReplyText(callee, takes: "is called on a value that can hold a Reply")
+		read(text) gives takesReplyText(callee, takes: "reads '{text}', which can hold a Reply, in the argument of a lazy parameter")
+		temporary gives movedInText(tt, reads: reads, t: t, why: "it can hold a Reply, which never leaves the service code that holds it")
+	end 'part'
+end 'startReplyText'
+
+function takesReplyText(callee String, takes String) returns String
+	return "`async {callee}(…)` {takes}: {leavesHoldingCode}, and a coroutine is not holding code — a coroutine awaiting a Reply while its starter awaits the coroutine would wait on each other for ever; answer the Reply in the message that holds it, and pass the coroutine what the answer needs"
+end 'takesReplyText'
+
+function startBoundText(tt TypeSlot, reads TypeTable, callee String, part StartPart, t TypeID, why String) returns String
+	let ty = unbrandedName(tt, reads: reads, t: t)
+	return match part 'part'
+		param(name) gives givenBoundText(callee, given: "gives the parameter '{name}'", ty: ty, why: why)
+		subject gives givenBoundText(callee, given: "gives 'self'", ty: ty, why: why)
+		read(text) gives givenBoundText(callee, given: "reads '{text}' in the argument of a lazy parameter,", ty: ty, why: why)
+		temporary gives movedInText(tt, reads: reads, t: t, why: "it is bound to the green thread that made it: {why}")
+	end 'part'
+end 'startBoundText'
+
+function givenBoundText(callee String, given String, ty String, why String) returns String
+	return "`async {callee}(…)` {given} a '{ty}', which is bound to the green thread that made it: {why}; a coroutine is a green thread of its own, so keep the value on this one and pass the coroutine what it needs from it"
+end 'givenBoundText'
+
+// movedInText refuses a temporary of the type t, which would move into the coroutine with the argument that is made from it.
+function movedInText(tt TypeSlot, reads TypeTable, t TypeID, why String) returns String
+	return "an argument of this `async` call is made from a '{typeName(tt, reads: reads, t: t)}' that ends with the statement, so that value would move into the coroutine, and {why}; bind it to a variable first, and make the argument from that variable"
+end 'movedInText'
+
+// captureStays is the refusal of the capture name of the type t by a closure, or none where the closure may have it: a closure may be called
+// by a coroutine or by the iterations of a parallel loop, each on a green thread or a processor of its own, and travels to whatever
+// code receives it, and its type says nothing of what it captured.
+export function captureStays(mutates tt TypeSlot, reads TypeTable, name String, t TypeID) returns Option with CrossingRefusal
+	let stays = staysWhy(tt, reads: reads, t: t)
+	if not stays.isSome() then return Option.none
+	return match stays.unwrap() 'why'
+		holdsReply gives Option.some(CrossingRefusal.make(diag.errReplyDeferralRefused.clone(), message: "this closure captures '{name}', which can hold a Reply: a closure travels to whatever code receives it, and {leavesHoldingCode}. Answer the Reply in the message that holds it, or pass what the answer needs as a message argument"))
+		bound(why) gives Option.some(CrossingRefusal.make(diag.errNotSendable.clone(), message: "the closure captures '{name}', a '{unbrandedName(tt, reads: reads, t: t)}', which is bound to the green thread that made it: {why}; a closure may run on another green thread, so keep the value out of it and capture what it needs from it"))
+	end 'why'
+end 'captureStays'
 
 // instanceCrossings are the refusals of what the messages of state, an instance of a generic service, carry at its type
 // arguments, which its declaration left to the instance, the first of each message's parameters: one that is a type

@@ -411,8 +411,8 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:21:5: use of moved value 'row': it is lent to the coroutine of the `async` call at 20:14 until that promise is awaited or cancelled
-error E3212: <fragment>:25:2: this exit leaves 'later' neither awaited nor cancelled, and the coroutine of the `async` call at 20:14 still holds the data it was given: `await later` or call `later.cancel()` before this exit
+error E3102: specs/regions-tied/a-conditional-await-of-a-tied-promise-is-refused.maxon:21:5: use of moved value 'row': it is lent to the coroutine of the `async` call at 20:14 until that promise is awaited or cancelled, so await or cancel it before this use
+error E3212: specs/regions-tied/a-conditional-await-of-a-tied-promise-is-refused.maxon:25:2: this exit leaves 'later' neither awaited nor cancelled, and the coroutine of the `async` call at 20:14 still holds the data it was given: `await later` or call `later.cancel()` before this exit
 ```
 
 <!-- test: a-function-that-writes-the-drained-array-is-refused -->
@@ -757,7 +757,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: <fragment>:21:15: use of moved value 'row': it is lent to the coroutine of the `async` call at 20:14 until that promise is awaited or cancelled
+error E3102: specs/regions-tied/a-read-of-the-lent-record-before-the-await-is-refused.maxon:21:15: use of moved value 'row': it is lent to the coroutine of the `async` call at 20:14 until that promise is awaited or cancelled, so await or cancel it before this use
 ```
 
 <!-- test: a-local-whose-last-use-is-the-async-argument-is-still-tied -->

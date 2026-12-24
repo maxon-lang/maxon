@@ -209,6 +209,6 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3102: specs/netpoll-idle/netpoll-idle.a-close-under-a-parked-accept-from-another-owner-is-refused.maxon:14:6: use of moved value 'listener': it is lent to the coroutine of the `async` call at 12:17 until that promise is awaited or cancelled
+error E3102: specs/netpoll-idle/netpoll-idle.a-close-under-a-parked-accept-from-another-owner-is-refused.maxon:14:6: use of moved value 'listener': it is lent to the coroutine of the `async` call at 12:17 until that promise is awaited or cancelled, so await or cancel it before this use
 ```
 

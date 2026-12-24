@@ -1,0 +1,129 @@
+// Generic code whose type parameter stands for a record of two words starts a call of each kind: of a method that reads,
+// changes or consumes its receiver, of a static, of a requirement and of a built-in, of places, temporaries and parts of
+// temporaries, kept, and cancelled before the start.
+// unsupported-targets: wasm32-wasi
+//> p3 1 1 / p3 1 1 / p3 1 1
+//> p3 1 1 / p3 1 1 / p3 1 1
+//> p3 1 1
+//> p3 1 1
+//> p3 1 1
+//> 1 p3 1 1
+//> p3 1 1 / p3 1 1 / p3 1 1
+//> p3 1 1 2
+//> p3 1 1
+//> 2
+//> p3 1 1
+//> p3 1 1
+//> p3 1 1
+//> end
+typealias Integer = int(i64.min to i64.max)
+
+type P3
+	export var x as Integer
+	export var y as Integer
+
+	static function at(x Integer) returns Self
+		return Self{x: x, y: x}
+	end 'at'
+end 'P3'
+
+interface Desc
+	function desc() returns String
+end 'Desc'
+
+extension P3 implements Desc
+	export function desc() returns String
+		return "p3 {x} {y}"
+	end 'desc'
+end 'P3'
+
+type GB uses T where T implements Desc and Copyable and Droppable
+	export var v as T
+	export var vs as Array with T
+
+	static function make(v T) returns Self
+		return Self{v: v.clone(), vs: [v.clone(), v.clone()]}
+	end 'make'
+
+	function show(a T, consumes b T) returns String
+		sleep(1)
+		return "{a.desc()} / {b.desc()} / {v.desc()}"
+	end 'show'
+
+	function lend() returns borrowed T
+		sleep(1)
+		return v
+	end 'lend'
+
+	function eat(consumes self) returns T
+		sleep(1)
+		return v
+	end 'eat'
+
+	function put(mutates self, consumes n T) returns T
+		sleep(1)
+		return exchange(v, value: n)
+	end 'put'
+
+	static function swap(mutates a T, b T) returns Integer
+		sleep(1)
+		a = b.clone()
+		return 1
+	end 'swap'
+
+	function run(mutates self)
+		let k = v.clone()
+		let p1 = async show(k, b: k.clone())
+		print("{await p1}\n")
+		let p2 = async show(k.clone(), b: (try vs.get(0) otherwise panic("x")).clone())
+		print("{await p2}\n")
+		let p3 = async lend()
+		let l = await p3
+		print("{l.desc()}\n")
+		let p4 = async Self.make(k).eat()
+		let e = await p4
+		print("{e.desc()}\n")
+		let p5 = async put(k.clone())
+		let f = await p5
+		print("{f.desc()}\n")
+		let p6 = async GB.swap(v, b: k)
+		print("{await p6} {v.desc()}\n")
+		let p7 = async Self.make(k).show(Self.make(k).v, b: k.clone())
+		p7.cancel()
+		let p8 = async Self.make(k).eat()
+		p8.cancel()
+		let p9 = async put(k.clone())
+		p9.cancel()
+		let p10 = async show((try Self.make(k).vs.get(0) otherwise panic("x")), b: k.clone())
+		print("{await p10}\n")
+		let p11 = async vs.push(k.clone())
+		await p11
+		let p12 = async vs.pop()
+		let g = try await p12 otherwise panic("x")
+		print("{g.desc()} {vs.count()}\n")
+		let p13 = async exchange(v, value: k.clone())
+		let h = await p13
+		print("{h.desc()}\n")
+		let p14 = async Self.make(k).vs.clone()
+		print("{(await p14).count()}\n")
+		let p15 = async v.desc()
+		print("{await p15}\n")
+		let p16 = async Self.make(k).v.desc()
+		print("{await p16}\n")
+		let p17 = async k.clone().desc()
+		p17.cancel()
+		let p18 = async Self.make(k).lend().desc()
+		print("{await p18}\n")
+	end 'run'
+end 'GB'
+
+function once()
+	var b = GB.make(P3.at(1)) as GB with P3
+	b.run()
+end 'once'
+
+function main() returns ExitCode
+	once()
+	print("end\n")
+	return 0
+end 'main'

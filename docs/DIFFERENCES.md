@@ -92,7 +92,8 @@
   the cache off, where maxon would take `off` for a relative directory.
 - **Lazy parameters.** maxon has none and evaluates every argument before the call; here `lazy message String` makes the
   argument run only where the callee reads it (see "Lazy parameters" in SUBSET.md), which logging is built on: a disabled call costs a
-  compare and a branch.
+  compare and a branch. In an `async` call the coroutine runs the argument: what it reads that holds memory is lent until the
+  await, and a number is copied at the start.
 - **Modules do not depend on each other in a cycle.** Module A depends on B when it names one of B's declarations, and a
   cycle of such dependencies is `E2012` (see "Modules" in COMPILER.md), as Go refuses an import cycle, where maxon resolves the names of
   modules that name each other. A program moves what the modules share to a third module that both name. The order in which
@@ -566,6 +567,10 @@
   thread asked to stop while it spawns stops as the spawn returns to the program; and a timer's ready wakes a
   processor whose spinner, as Go's does, wakes another, so an idle sleep at more than one processor wakes machines that maxon's
   leaves asleep.
+- **`async` starts any call that is one without it.** maxon refuses a method of a value, a closure or a function value, a built-in of
+  the raw surface and a function that returns a float (`E2015`); here a coroutine makes each of these calls (see "Coroutines: async
+  and await" in SUBSET.md), and what the call is made on is lent or moved in as an argument is. The await of a built-in access that
+  the range analysis proves needs no `try`, as the access without `async` needs none.
 - **`async` may start a function that never waits.** maxon refuses it (`E3073`: `async` is for work that waits); here a green
   thread is preempted anyway, so the coroutine of such a function simply runs.
 - **There is no `parallelBoundary` and no `currentStackBytes`.** maxon's `Scheduler.parallelBoundary()`
@@ -574,15 +579,18 @@
   has neither: `async` may start any function, and CPU work is spread over the processors by a
   parallel loop or a service; and a green thread's stack is fixed and never moves, so it has no size to read.
 - **An async call lends its coroutine what it passes, instead of sharing it** (see "Coroutines: async and await" in SUBSET.md): a place
-  at a `let` parameter, an element or what a method lends among them, is the coroutine's to read until the promise is awaited, so the caller may read it but not change
+  at a `let` parameter, an element, a promise or what a method lends among them, is the coroutine's to read until the promise is awaited, so the caller may read it but not change
   it, move it or pass it `mutates` meanwhile (`E3943`, this compiler's), where the old compiler lets the caller write a `var` its
-  coroutine reads, kept alive by reference counts. A tied
-  promise is any whose call lent a place, not only mutable data, or whose result is a borrowed place or holds a borrow, and it may not be assigned to a variable declared before
+  coroutine reads, kept alive by reference counts. A place at a `mutates` parameter lends the variable it is rooted at, which nothing uses
+  until the await (`E3102`): an element or a field of `self` too, where maxon takes a local variable alone (`E2015`), and maxon hands a
+  promise to no parameter that only reads it (`E3141`). A temporary that an argument lies in or borrows moves into the coroutine with
+  it. A statement that awaits or cancels the coroutine it starts is held to none of this, only to the rules of the call without
+  `async`. A tied
+  promise is any whose call lent a place, not only mutable data, or whose result is a borrowed place or whose result or error holds a borrow, and it may not be assigned to a variable declared before
   it. The await of a function that returns a managed place or a view `borrowed` gives that place, held to what the call was lent as the
   call's result is, where maxon's await takes a counted reference; its promise is tied whatever the call was given, and its variable
   takes no other promise (`E3212`). A result that holds a borrow (a view, a record or tuple that holds one, an iterator) is
-  held, from its await, to what the call was lent, as the call's result is, with the same rules for its promise. An async call passes nothing that is not `Droppable` to be owned by the coroutine (`E2015`: a `consumes` parameter, or a temporary or a managed default at a `let` one where the statement does not await the call at once), where maxon refuses
-  only a float result. A promise whose result or error is not `Droppable` is not cancelled (`E3017`), dropped or overwritten
+  held, from its await, to what the call was lent, as the call's result is, with the same rules for its promise. An async call passes nothing that is not `Droppable` to be owned by the coroutine (`E2015`: a `consumes` parameter, or a temporary or a managed default at a `let` one where the statement does not await the call at once; `await async conn.close()` may end one), which maxon passes. A promise whose result or error is not `Droppable` is not cancelled (`E3017`), dropped or overwritten
   as a part of what holds it, or discarded as a reply (`E3919`, `E3017` at a bound), where maxon's cancel and its drop lose the value: `p.requestCancel()` ends
   such a promise's work early and leaves its value to the `await`. `p.cancel()` waits for a coroutine that has started, as maxon's does for a tied
   promise, where maxon's returns at once for any other and lets the coroutine run on behind it: what the coroutine prints
@@ -600,8 +608,10 @@
 - **A value bound to its green thread reaches no other, a coroutine's and a closure's included.** A type the library marks as
   bound to the green thread that made it (a `threadBound` row of `maxon-bin/ast/builtins_types.tsv`: `__ManagedPin`, so a `MachinePin`, and on Linux the
   sampler's table of held threads, `__ManagedHeldThreads`, so a `SampledProcess` there) is refused (`E3217`), where it or a value that
-  holds it would be an argument of an `async` call, at a `let` parameter or a `consumes` one, or a capture of a closure, which a
-  coroutine or a parallel loop's iterations may call (`ast.threadBound`; the closure's type says nothing of what it captured).
+  holds it would be an argument of an `async` call, at a `let` parameter or a `consumes` one, or a temporary that moves into the
+  coroutine with an argument made from it, or what the call is made on, a read of a lazy argument, or a capture of a closure, which a
+  coroutine or a parallel loop's iterations may call (`ast.threadBound`; the closure's type says nothing of what it captured). So is a
+  cursor or a view over one, and generic code is held to it at each instance (`ir.requireStartCrossings`, `ir.requireCapturesStay`).
   maxon compiles these and ends in its run-time fatal error, when the coroutine lifts the pin or closes the table from a green
   thread that did not take it. Every other OS handle (pages, a port, a trace, a `SampledProcess` on macOS and Windows) passes an
   async call and a closure as maxon's does, and is refused only where maxon's walk refuses it, at a send. A row names the systems
@@ -1265,7 +1275,7 @@
   gets the ignore back at the cancel, as in Go, and a second Ctrl-C is dropped.
 
   **To wait for a signal or other work, the way is the notify form through a service, and the library's is `InterruptAlarm`.**
-  `async w.next()` is no promise of an `awaitAny` array: a spawn has no receiver (`E2015`), a coroutine that borrows the watch gives a
+  `async w.next()` is no promise of an `awaitAny` array: a coroutine that borrows the watch gives a
   tied promise that cannot be stored (`E3212`), and a linear watch is not moved into a coroutine (`E2015`). `InterruptAlarm` is a
   public service of the library that owns a watch armed with its own message (`signalled`, an `export` kind that only the library
   posts) and re-arms it as each signal comes. `start(signals)` watches and starts it in one call, giving its owner; `create(watch)`
@@ -2017,7 +2027,7 @@
   `throws` may name the interface `Error`, and its `Parsable.fromString` throws `Error`; here a `throws` of an interface is
   `E3113` (see "Errors of the program" in SUBSET.md), so a requirement that throws `Error` cannot be written, and a type of the program
   implements the library's `Parsable` by throwing its `ParseError` (see the item on floats in this section).
-- **A tied promise is bound by the declaration of a local.** A promise whose call lent anything, or whose result is a borrowed place or holds a borrow, is tied to what it borrows
+- **A tied promise is bound by the declaration of a local.** A promise whose call lent anything, or whose result is a borrowed place or whose result or error holds a borrow, is tied to what it borrows
   and bound by the declaration of a local that ends inside the scope of everything it borrows (see "Coroutines: async and
   await"), so assigning one to a variable declared before it is `E3212`, beside the overwrite of an unawaited one that
   maxon refuses alone.

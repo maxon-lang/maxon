@@ -3860,7 +3860,8 @@ a place that the function was lent).
 
 A coroutine that the statement does not await, a message and the factory of a service own the default that the call leaves out,
 for a `let` parameter too. One that makes a value gives it to them, whether or not its type can be copied. One that lends a
-place gives them a copy of it, and is **E3901** at the call where the type has no `clone()`: write the argument there.
+place gives them a copy of it. Where the type has no `clone()`, a coroutine reads the place itself, and a message or a factory is
+**E3901** at the call: write the argument there.
 
 ### Caller-Location Defaults (`__line__`, `__file__`)
 
@@ -6458,34 +6459,50 @@ The caller goes on after `async`; a coroutine runs once its caller waits, and th
 run at once.
 
 - `sleep(milliseconds)` parks the current green thread; it takes a `Milliseconds` value.
-- `async` applies to a direct call of a function or a static function. A method of a value, a closure, a function
-  value, a built-in of the raw surface (`__Builtins.*`) and a function that returns a float are **E2015**; a call may
-  pass any number of arguments. A built-in the library declares (`File.readText`, `Subprocess.run`, ...) may be
-  started like any function.
+- `async` applies to any call: of a function or a static function, of a method of a value or of an interface value, of a
+  closure or another function value, and of a built-in (`File.readText`, `xs.count()`, ...), with any number of arguments. A
+  case of a union calls no function, so `async Shape.circle(1)` is **E2015**: write the value without `async`. The
+  argument of a lazy parameter runs in the coroutine, where the function reads it: what it reads that is a number is copied
+  at the start, and what holds memory is lent until the await. The argument of a lazy parameter of an async call may not
+  read a lazy parameter of the function that makes the call (`E3984`): that one's argument is its caller's, who made a
+  direct call and may read there a value bound to its green thread, which no coroutine may. Make the value first,
+  `let m = message.clone()`, and pass `m`; put both under the condition that needs the value, such as
+  `if log.enabled(level)`, and it is still made only there.
 - `async` may start any function, one that never waits too: a coroutine that only computes simply runs when its caller
   waits. To spread computation over the processors, use a [parallel loop](#the-parallel-loop--parallel) or services.
 
 **What the coroutine takes of its caller.** An async call lends, instead of copying:
 
+- what a method is called on, and a function value that is called, is taken as an argument is: `self` as the method declares it,
+  and a function value as a `let` parameter takes it, or a `mutates` one where its type `mutates captures`;
 - a scalar is copied, and a value passed to a `consumes` parameter moves into the coroutine;
 - a place passed to a `let` parameter is lent to the coroutine to read until the promise is awaited: a variable or a
   field, an element of a collection, or what a method lends. The caller may read it meanwhile, but changing what it lies
-  in (the collection, or the method's receiver), moving it or passing it `mutates` is **E3943**. An element of a value the
-  statement makes is no place to lend: bind the value to a local first;
+  in (the collection, or the method's receiver), moving it or passing it `mutates` is **E3943**. A promise is lent so too: awaiting,
+  cancelling or passing it on before the coroutine that reads it is awaited is **E3943**;
 - a temporary passed to a `let` parameter, and a managed default the statement fills in for one, belong to the coroutine,
   which drops them when the function has returned, or at a cancel before it started. Where the function returns a place
   `borrowed` or a result that holds a borrow, what that result may lie in or borrow stays the statement's, as in the call
-  without `async`;
+  without `async`; a temporary that only borrows, as the iterator in `async nameOf(try names.createIterator() otherwise return)`, is not where the
+  place lies, so it moves in and lends what it borrows;
 - an argument that holds a borrow, such as a view of an array, lends what it borrows, as a place is lent: the array's
-  local is the coroutine's to read until the await. A view of a value the statement makes is **E3927**: bind it to a local
-  first;
-- where the statement awaits the coroutine it starts, as in `await async head(makeBytes().slice(0, endIndex: 4))`, what the
-  statement makes lasts until the statement ends, so an argument may lie in it or borrow it, as in the call without `async`;
-- a local `var` or a `mutates` parameter, or a field of one, passed to a `mutates` parameter is lent to the coroutine to
-  change until the await: any use of it before then is **E3102**. Anything else passed by reference (an element, a
-  field of `self`, a capture) is **E2015**, and a variable that a live function value borrows is **E3186**, both also where
-  the statement awaits the coroutine it starts;
-- a promise is taken only by a `consumes` parameter (**E3141** at a `let` one).
+  local is the coroutine's to read until the await;
+- a value that the statement makes and an argument lies in or borrows, as `makeRows()` in `async show(makeRows().get(0))` and
+  `makeBytes()` in `async head(makeBytes().slice(0, endIndex: 4))`, moves into the coroutine with the argument, which drops it as it
+  drops a temporary;
+- a value bound to its green thread, such as one that holds a `MachinePin` (**E3217**), and one that can hold a `Reply` (**E3222**)
+  stay out of every coroutine, `await async` included: as an argument, as what the call is made on, as what the argument of a lazy
+  parameter reads, and as a temporary that an argument is made from, which a local keeps out. No closure captures one. Generic code is
+  held to it at each instance: `async s.told()` with an `s` of a type parameter `T` is refused where `T` is a `MachinePin`. Make
+  the call without `async`, or give the coroutine what it needs from the value;
+- a place passed to a `mutates` parameter lends the coroutine the variable it is rooted at, to change until the await: a local
+  `var`, a `mutates` parameter or `self`, whose field or element it may be. Any use of that variable before then is **E3102**, and
+  a variable that a live function value borrows is **E3186**.
+
+Where the statement awaits or cancels the coroutine it starts, as `await async f(x)` does, nothing else runs in between, so the
+call takes what `f(x)` takes and lends nothing. Awaited so, it also takes a value that is not `Droppable` to consume or end, as in
+`await async conn.close()`; a promise that is kept or cancelled does not (**E2015**), since a cancel before the coroutine starts
+would drop the value.
 
 ```maxon
 typealias Count = int(0 to 1000)
@@ -6507,7 +6524,8 @@ end 'main'
 ```
 
 A read of `xs` between the `async` and the `await` would be **E3102** (``use of moved value 'xs': it is lent to the
-coroutine of the `async` call at 12:16 until that promise is awaited or cancelled``).
+coroutine of the `async` call at 12:16 until that promise is awaited or cancelled, so await or cancel it before this
+use``).
 
 ### Awaiting Results
 
@@ -6522,7 +6540,9 @@ nothing either ([Cancellation and Dropped Promises](#cancellation-and-dropped-pr
 
 **A borrowed result.** The await of a function that `returns borrowed T` gives the place that the call without `async`
 gives, with the same lenders, the same life and the same errors: a change of what lends it while it is still read is
-**E3186**, and moving it into an owner is **E3900** or **E3901**.
+**E3186**, and moving it into an owner is **E3900** or **E3901**. Where the call without `async` lends the place to be changed, a change
+through the await changes it, as in `(await async shelf.pair()).0 = "new"`. A number that is lent
+is changed so where the statement awaits the call at once, and a kept promise holds its value.
 
 ```maxon
 typealias Level = int(0 to 100)
@@ -6560,7 +6580,8 @@ a view follows the same rules. Until the await, the lenders are lent to the coro
 `mutates` argument). The promise is tied to its scope (**E3212**), whatever the call was given, and its variable takes no
 other promise. In `(await async f(makeLevels())).count()` a temporary argument lives to the end of the statement, as in
 the call without `async`; binding a promise over a temporary, or over an omitted managed default, that the result may
-borrow is **E3927**. A promise whose error type holds a borrow is refused.
+borrow is **E3927**. An error that holds a borrow follows the same rules: a handler of the await that names it holds the
+lenders while it runs, and the error is neither stored nor passed on where it would outlive one.
 
 ```maxon
 typealias Level = int(0 to 100)
@@ -6682,7 +6703,7 @@ end 'namer'
 ```
 
 **A promise whose call lent anything is tied** to what it borrows, and so is the promise of a borrowed place or of a
-result that holds a borrow, whatever its call was given. It is bound by the declaration of a local, and it
+result or an error that holds a borrow, whatever its call was given. It is bound by the declaration of a local, and it
 is awaited or cancelled there, on every way out of the function, an early `return`, a `throw` and a propagating `try`
 included (a failure that ends a test aside: [Uncaught Errors in Tests](#uncaught-errors-in-tests)). Returning it, storing it, passing it on, assigning it to a variable declared before it, or leaving it
 unawaited is **E3212**:
@@ -6692,9 +6713,10 @@ error E3212: this exit leaves 'p' neither awaited nor cancelled, and the corouti
 ```
 
 So every coroutine ends before the frames that lent it anything do. A call that lends nothing, one given only scalars
-and values it consumes, gives an untied promise, which may be returned and stored, unless its result is a borrowed
-place or holds a borrow. A view, such as a slice, given to a `let` parameter ties the promise whatever it borrows, a constant too,
-since its words lie in the function that starts the coroutine: give the coroutine an array of its own, `.toArray()`, to hand the
+and values it consumes, gives an untied promise, which may be returned and stored, unless its result is a borrowed place
+or holds a borrow. A view, such as a slice, of anything but a value the statement makes, given to a `let` parameter ties
+the promise whatever it borrows, a constant too, and so does an interface value or a tuple that a call lends other than as the place in its receiver, since its
+words lie in the function that starts the coroutine: give the coroutine an array of its own, `.toArray()`, to hand the
 promise on.
 
 ### Promises in Collections and Fields

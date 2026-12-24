@@ -1,0 +1,108 @@
+// What the lazy arguments of an async call read of the function around it. The start body makes the call (startbody.maxon), so the region
+// of each lazy argument (lazy.maxon) is code of the body, which the copy of the callee enters where it reads the parameter, and
+// which nothing enters where it does not. The body has the slots of the function around it, as a parallel loop's chunk has
+// (mirrorFrame), so an argument is lowered as it would be in place, and what it read of that function's slots, parameters and captures
+// crosses as parameters of the body after those that hold what the call is given, taken where the async call stands: a word that
+// holds a number is copied, and one that holds memory is only read, which the checker lends the coroutine until the await
+// (check.lendLazyReads).
+
+// makeReading makes the call at node in the body (makeStarted) where its lazy arguments may read the function around it, whose first
+// outerSlots slots the body has, once what the call is given is received, and gives the body, among whose words it adds them, what they
+// read, before its code runs.
+function makeReading(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, mutates body Lowerer, mutates words StartWords, node ast.NodeID, given ast.TypeID, outerSlots Count)
+	let entry = body.cur
+	let start = body.b.newBlock()
+	body.cur = start
+	body.slotBase = l.slotBase
+	body.chunk.active = true
+	body.chunk.copiesPlaces = true
+	makeStarted(body, p: p, ms: ms, node: node, given: given)
+	let slots = readsOfFrame(l, inner: body, outerSlots: outerSlots)
+	body.chunk.active = false
+	body.cur = entry
+	for slot in slots 'slots'
+		let v = load(l, slot: slot)
+		let ty = slotType(l, p: p, ms: ms, slot: slot)
+		giveRead(l, body: body, words: words, v: v, ty: ty, slot: slot)
+	end 'slots'
+	for (index, slot) in body.chunk.paramSlots.clone().enumerated() 'params'
+		if slot == noSlot then continue 'params'
+		let v = paramReg(l, index: index as Count, kind: slotKind(body, slot: slotIndex(slot)))
+		let ty = paramType(l, p: p, ms: ms, index: index as Count)
+		giveRead(l, body: body, words: words, v: v, ty: ty, slot: slotIndex(slot))
+	end 'params'
+	for copy in body.chunk.copies.clone() 'places'
+		let v = refRead(l, p: p, ms: ms, loc: copy.loc) if isByRef(l, local: copy.loc) else captureRead(l, p: p, ms: ms, loc: copy.loc)
+		let ty = applyType(l, p: p, ms: ms, t: copy.loc.ty)
+		giveRead(l, body: body, words: words, v: v, ty: ty, slot: copy.slot)
+	end 'places'
+	takeGiven(l, body: body, words: words)
+	body.b.f.startBody.params = words.params.clone()
+	if body.chunk.areaSlot != noSlot 'area'
+		let area = areaReg(body, kind: slotKind(body, slot: slotIndex(body.chunk.areaSlot)))
+		emit(body, i: newStoreSlot(slotIndex(body.chunk.areaSlot), src: area, borrow: owning(regKind(body, v: area))))
+	end 'area'
+	body.b.terminate(body.cur, t: newJump(start))
+end 'makeReading'
+
+// giveRead passes the body v, a value of the type ty that its code reads in its slot slot.
+function giveRead(mutates l Lowerer, mutates body Lowerer, mutates words StartWords, v Reg, ty ast.TypeID, slot Count)
+	var held as Reg
+	if isVectorKind(regKind(l, v: v)) 'vector'
+		let crossing = crossVector(l, words: words, v: v)
+		takeGiven(l, body: body, words: words)
+		held = match crossing 'crossing'
+			vector(first, kind) gives crossedVector(body, first: first, kind: kind)
+			made gives panic("lower: a vector crosses as its lanes")
+			word(_) gives panic("lower: a vector crosses as its lanes")
+			lent(_) gives panic("lower: a vector crosses as its lanes")
+			byteAt(_) gives panic("lower: a vector crosses as its lanes")
+			kept(_, _) gives panic("lower: a vector crosses as its lanes")
+			unboxes(_, _) gives panic("lower: a vector crosses as its lanes")
+		end 'crossing'
+	end 'vector' else 'word'
+		let param = words.add(v, ty: ty, access: ParamAccess.looksAround)
+		body.given.kinds.push(regKind(l, v: v))
+		held = crossed(body, param: param)
+	end 'word'
+	settleLent(body, v: held)
+	emit(body, i: newStoreSlot(slot, src: held, borrow: owning(regKind(body, v: held))))
+end 'giveRead'
+
+// copiedRead is what the local loc of the function around the start body held at the start, a place that function knows by address or a
+// capture, from the slot that holds the copy.
+function copiedRead(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, loc ast.LocalEntry) returns Reg
+	let held = copyOfLocal(l.chunk.copies, local: loc.id)
+	if held.isSome() then return load(l, slot: held.unwrap())
+	let slot = l.b.f.newSlot(kindOf(l, p: p, ms: ms, t: loc.ty))
+	l.chunk.copies.push(CopiedPlace.make(loc.clone(), slot: slot))
+	return load(l, slot: slot)
+end 'copiedRead'
+
+// copyOfLocal is the slot that holds the copy of the local, or none.
+function copyOfLocal(copies CopiedPlaces, local ast.LocalID) returns Option with Count
+	for copy in copies 'copies'
+		if copy.loc.id == local then return Option.some(copy.slot)
+	end 'copies'
+	return Option.none
+end 'copyOfLocal'
+
+// slotType is the type of the local of the function being lowered that the slot holds, or ast.noType for a slot of no local.
+function slotType(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, slot Count) returns ast.TypeID
+	for id in functionLocals(l, p: p, ms: ms) 'locals'
+		let loc = localEntry(p, module: l.fnModule, id: id)
+		let own = not loc.isParam and slotOf(l, e: loc) == slot
+		let owner = ownerOf(l, id: id, isSelf: loc.isSelf) if loc.isParam else noSlot
+		if own or (owner != noSlot and slotIndex(owner) == slot) then return applyType(l, p: p, ms: ms, t: loc.ty)
+	end 'locals'
+	return ast.noType
+end 'slotType'
+
+// paramType is the type of the parameter at index of the function being lowered, or ast.noType for a word of no local.
+function paramType(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, index Count) returns ast.TypeID
+	for id in functionLocals(l, p: p, ms: ms) 'locals'
+		let loc = localEntry(p, module: l.fnModule, id: id)
+		if loc.isParam and not loc.isCapture and loc.paramIndex == index then return applyType(l, p: p, ms: ms, t: loc.ty)
+	end 'locals'
+	return ast.noType
+end 'paramType'

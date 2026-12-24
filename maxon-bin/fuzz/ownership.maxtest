@@ -198,6 +198,7 @@ function doorCanBreak(door OwnershipDoor) returns bool
 		markedMoved or
 		markedKept or
 		markedNested or
+		startedCall or
 		valueInFlight or
 		partsOrdered gives true
 	end 'door'
@@ -280,6 +281,7 @@ function doorHasTwin(door OwnershipDoor) returns bool
 		markedMoved or
 		markedKept or
 		markedNested or
+		startedCall or
 		valueInFlight or
 		nestedDefault or
 		droppedDefault or
@@ -297,7 +299,7 @@ test 'a seed passes half of the doors, and the seeds together every door, both w
 		var used = OwnershipDoors.create(0)
 		for c in ownershipProgramOf(seed).cases 'cases'
 			// Every seed ends with cases of these, whatever its doors.
-			let ends = [OwnershipDoor.nestedDefault, OwnershipDoor.droppedDefault, OwnershipDoor.partsOrdered].contains(c.doorOf())
+			let ends = [OwnershipDoor.startedCall, OwnershipDoor.nestedDefault, OwnershipDoor.droppedDefault, OwnershipDoor.partsOrdered].contains(c.doorOf())
 			if not used.contains(c.doorOf()) and not ends then used.push(c.doorOf())
 			if c.breaks() and not breaking.contains(c.doorOf()) then breaking.push(c.doorOf())
 			if not c.breaks() and not clean.contains(c.doorOf()) then clean.push(c.doorOf())
@@ -389,6 +391,7 @@ function doorCanRefuse(door OwnershipDoor) returns bool
 		markedMoved or
 		markedKept or
 		markedNested or
+		startedCall or
 		valueInFlight or
 		droppedDefault or
 		partsOrdered gives true
@@ -471,6 +474,7 @@ function doorCanAccept(door OwnershipDoor) returns bool
 		markedMoved or
 		markedKept or
 		markedNested or
+		startedCall or
 		valueInFlight or
 		nestedDefault or
 		droppedDefault or
@@ -601,6 +605,63 @@ function crossed(lefts StringList, between String, rights StringList) returns St
 	end 'lefts'
 	return out
 end 'crossed'
+
+test 'every kind of call an async starts is drawn at each of its moments, with a change and a use of what it lends'
+	var rng = Rand.new(1)
+	var shapes = StringList.create(0)
+	for kind in StartedKind.allCases 'kinds'
+		for moment in startedMoments(kind) 'moments'
+			shapes.push("{kind.rawValue}, {moment.rawValue}")
+		end 'moments'
+	end 'kinds'
+	shapes.append(crossed(["a change", "a use"], between: " of what ", rights: ["it was given before that"]))
+	shapes.append(["a change of what the error borrows in the handler", ", of a temporary"])
+	requireShapes(rng, door: OwnershipDoor.startedCall, shapes: shapes, draws: returnedDraws)
+end 'every kind of call an async starts is drawn at each of its moments, with a change and a use of what it lends'
+
+test 'a call started is refused only before its await or cancel, and breaks only where a kept coroutine reads what was ended'
+	var rng = Rand.new(1)
+	for _ in 0 upto returnedDraws 'draws'
+		let written = drawnCase(rng, door: OwnershipDoor.startedCall)
+		if containsText(written.facts, needle: StartedMoment.cancelled.rawValue) and written.breaks and not containsText(written.facts, needle: "in the handler") then panic("fuzz: {written.facts}: a coroutine cancelled before its start reads nothing")
+	end 'draws'
+end 'a call started is refused only before its await or cancel, and breaks only where a kept coroutine reads what was ended'
+
+test 'a program awaited at once is the direct program with its calls written awaited'
+	for seed in 1 to 50 'seeds'
+		let direct = generateOwnership(seed, library: ownershipTestLibrary, calmed: project.CountList.create(0))
+		let awaited = generateOwnership(seed, library: ownershipTestLibrary, calmed: project.CountList.create(0), form: OwnershipForm.awaited)
+		if awaited.source == direct.source then panic("fuzz: seed {seed} writes no call awaited")
+		if awaited.source.split("\n").count() != direct.source.split("\n").count() then panic("fuzz: seed {seed} moves its lines when its calls are awaited")
+		if awaited.source.split("{kwAwait} {kwAsync} ").count() <= direct.source.split("{kwAwait} {kwAsync} ").count() then panic("fuzz: seed {seed} writes no call awaited")
+		if awaited.cases.count() != direct.cases.count() then panic("fuzz: seed {seed} draws two counts of cases")
+	end 'seeds'
+end 'a program awaited at once is the direct program with its calls written awaited'
+
+test 'the awaited form names the call that a lazy argument makes, and leaves direct the one that would add another code'
+	let program = generateOwnership(1, library: ownershipTestLibrary, calmed: project.CountList.create(0))
+	var at = 0 as Count
+	while program.cases.get(at).refused() 'refused'
+		at = table.successor(at)
+	end 'refused'
+	let unit = program.cases.get(at).clone()
+	let own = "own{unit.unitNumber()}"
+	let written = "function {own}Grow(mutates x Tags)\n\tx.push(1)\nend '{own}Grow'\ntype Txn\n\tfunction commit(destructs self)\n\tend 'commit'\nend 'Txn'\ntype Bag\n\tvar items as Tags\n\tfunction fill(mutates self)\n\t\titems.push(2)\n\t\tself.items.push(3)\n\tend 'fill'\nend 'Bag'\nfunction {own}Of(consumes x T) uses T returns Tag\n\treturn 1\nend '{own}Of'\nfunction {own}Sets(sets x Tags)\n\tx = Tags.create(0)\nend '{own}Sets'\nfunction {own}Said(lazy n Tag)\n\t_ = n\nend '{own}Said'\nfunction {own}()\n\tvar held = Tags.create(0)\n\tfor mutates c in held 'rows'\n\t\t{own}Grow(c)\n\tend 'rows'\n\t{own}Grow(held)\n\t{own}Said({own}Of(1))\n\t{own}Sets(held)\n\t{own}Of(Txn.make())\n\tfor (i, c) in held.enumerated() 'numbered'\n\t\t_ = i\n\tend 'numbered'\nend '{own}'\n"
+	var source = ""
+	for _ in 1 upto unit.firstLine() 'before'
+		source = "{source}\n"
+	end 'before'
+	let formed = awaitedProgram("{source}{written}", cases: program.cases)
+	let awaits = "{kwAwait} {kwAsync} "
+	// Of two codes that the calls of one case add, the first alone is written.
+	for direct in ["held.enumerated()", "{own}Sets(held)"] 'direct'
+		if formed.source.split("{awaits}{direct}").count() > 1 then panic("fuzz: {direct} is written awaited")
+	end 'direct'
+	for awaited in ["x.push(1)", "items.push(2)", "self.items.push(3)", "{own}Grow(c)", "{own}Grow(held)", "{own}Said({awaits}{own}Of(1))", "{own}Of({awaits}Txn.make())"] 'awaited'
+		if formed.source.split("{awaits}{awaited}").count() != 2 then panic("fuzz: {awaited} is not written awaited:\n{formed.source}")
+	end 'awaited'
+	if formed.meetings.count() != 1 then panic("fuzz: {formed.meetings.count()} documented differences, where a lazy argument makes one call")
+end 'the awaited form names the call that a lazy argument makes, and leaves direct the one that would add another code'
 
 test 'every union, place, shape and source of the doors of a lent payload is drawn'
 	var rng = Rand.new(1)

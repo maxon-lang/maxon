@@ -1201,7 +1201,7 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 
 	function visitBodyAddress(mutates self, f ir.IrFunction, x ir.Instr)
 		let body = ir.bodyAddressBody(f, x: x)
-		var symbol = backend.bodySymbol(program.symbolOf(self.runningLayout().code), index: body)
+		var symbol = backend.bodySymbol(program.symbolOf(self.runningLayout().code), f: f, index: body)
 		if backend.isBehaviourBody(f.bodyAt(body)) then symbol = backend.thunkSymbol(symbol)
 		let address = self.resolve(symbol)
 		self.setWord(x.dst, value: address)
@@ -1564,9 +1564,16 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 	end 'visitWhen'
 
 	function visitAsync(mutates self, f ir.IrFunction, x ir.Instr)
-		let lowering = backend.asyncLowering(f, ins: x, callee: program.calleeSymbol(ir.asyncCallee(f, x: x)).clone())
-		self.callLowered(f, call: lowering.create.clone(), inputs: CallInputs.nothing, after: AfterCall.coroutineMade(x.dst, lowering: lowering))
+		self.startCoroutine(f, dst: x.dst, lowering: backend.asyncLowering(f, ins: x, callee: program.calleeSymbol(ir.asyncCallee(f, x: x)).clone()))
 	end 'visitAsync'
+
+	function visitStart(mutates self, f ir.IrFunction, x ir.Instr)
+		self.startCoroutine(f, dst: x.dst, lowering: backend.startLowering(f, ins: x, symbol: program.symbolOf(self.runningLayout().code)))
+	end 'visitStart'
+
+	function startCoroutine(mutates self, f ir.IrFunction, dst ir.Reg, consumes lowering backend.AsyncLowering)
+		self.callLowered(f, call: lowering.create.clone(), inputs: CallInputs.nothing, after: AfterCall.coroutineMade(dst, lowering: lowering))
+	end 'startCoroutine'
 
 	function closureBox(mutates self, f ir.IrFunction, dst ir.Reg, stores backend.BoxStores, start Count, count Count)
 		var captures = ir.RegList.create(0)

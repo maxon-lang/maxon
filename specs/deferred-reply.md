@@ -955,7 +955,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3222: specs/deferred-reply/error.a-reply-cannot-be-handed-to-a-coroutine.maxon:13:16: `async answerLater(…)` takes a parameter that can hold a Reply: a Reply never leaves the service code that holds it, and a coroutine is not holding code — a coroutine awaiting a Reply while its starter awaits the coroutine would wait on each other for ever
+error E3222: specs/deferred-reply/error.a-reply-cannot-be-handed-to-a-coroutine.maxon:13:16: `async answerLater(…)` takes a parameter that can hold a Reply: a Reply never leaves the service code that holds it, and a coroutine is not holding code — a coroutine awaiting a Reply while its starter awaits the coroutine would wait on each other for ever; answer the Reply in the message that holds it, and pass the coroutine what the answer needs
 ```
 
 <!-- test: error.a-deferring-message-cannot-be-called-directly -->

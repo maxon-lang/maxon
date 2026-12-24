@@ -646,10 +646,6 @@ end 'textOrder'
 // visitSite finds the instances that the use at site of module needs. What it needs besides a part that is refused is read all
 // the same (takeRefusals).
 function visitSite(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, bindParams ast.TypeIDList, bindArgs ast.TypeIDList, bindWitnesses ast.WitnessList, mutates found InstanceSet, mutates errs diag.ErrorList)
-	if p.moduleAt(ast.modIndex(module)).tree.kindOf(site) == ast.NodeKind.asyncExpr 'async'
-		noteByteStub(p, ms: ms, module: module, site: site, bindParams: bindParams, bindArgs: bindArgs, bindWitnesses: bindWitnesses, found: found, errs: errs)
-		return
-	end 'async'
 	visitStored(p, ms: ms, module: module, site: site, bindParams: bindParams, bindArgs: bindArgs, bindWitnesses: bindWitnesses, found: found, errs: errs)
 	if p.moduleAt(ast.modIndex(module)).tree.kindOf(site) == ast.NodeKind.typeQueryExpr then requireSizedQuery(p, ms: ms, module: module, site: site, bindParams: bindParams, bindArgs: bindArgs, found: found)
 	if p.typingAt(ast.modIndex(module)).parallelCrossings.has(site as Count) 'parallel'
@@ -686,7 +682,8 @@ function visitSite(p ast.Project, mutates ms ast.ModuleState, module diag.Module
 		if keeps then noteTable(p, ms: ms, module: module, site: site, src: boxedSource(p, ms: ms, module: module, node: site), iface: boxed, lent: not isConsumed(p, module: module, node: site), bindParams: bindParams, bindArgs: bindArgs, bindWitnesses: bindWitnesses, found: found, errs: errs)
 	end 'box'
 	noteCastTables(p, ms: ms, module: module, site: site, bindParams: bindParams, bindArgs: bindArgs, bindWitnesses: bindWitnesses, found: found, errs: errs)
-	if p.typingAt(ast.modIndex(module)).closures.has(site as Count) then requireNoPromiseOwned(p, ms: ms, module: module, site: site, bindParams: bindParams, bindArgs: bindArgs, errs: errs)
+	if p.typingAt(ast.modIndex(module)).closures.has(site as Count) then requireCapturesStay(p, ms: ms, module: module, site: site, bindParams: bindParams, bindArgs: bindArgs, found: found, errs: errs)
+	if p.typingAt(ast.modIndex(module)).startCrossings.has(site as Count) then requireStartCrossings(p, ms: ms, module: module, start: site, bindParams: bindParams, bindArgs: bindArgs, found: found, errs: errs)
 	takeRefusals(p, ms: ms, found: found, ends: false, errs: errs)
 	if not p.typingAt(ast.modIndex(module)).calls.has(site as Count) then return
 	let info = callInfoAt(p, module: module, node: site)
@@ -728,22 +725,12 @@ function visitSite(p ast.Project, mutates ms ast.ModuleState, module diag.Module
 	noteInstance(p, ms: ms, module: module, site: site, target: target, source: TypeSource.call(Use.written(p, module: module, node: site, info: info.clone())), found: found, errs: errs)
 end 'visitSite'
 
-// noteByteStub notes the stub that the coroutine of the async call site runs where the call gives its function a place one
-// byte wide at the instance's types (startedFunction).
-function noteByteStub(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, bindParams ast.TypeIDList, bindArgs ast.TypeIDList, bindWitnesses ast.WitnessList, mutates found InstanceSet, mutates errs diag.ErrorList)
-	let call = ast.asyncExprCall(p.moduleAt(ast.modIndex(module)).tree, id: site)
-	let info = callInfoAt(p, module: module, node: call).clone()
-	let bytes = lentByteParams(p, ms: ms, module: module, info: info, bindParams: bindParams, bindArgs: bindArgs)
-	if bytes.count() == 0 or not requireBoundReceiver(p, ms: ms, module: module, site: call, info: info, bindParams: bindParams, bindArgs: bindArgs, found: found) then return
-	let target = resolveCall(p, ms: ms, module: module, node: call, info: info, bindParams: bindParams, bindArgs: bindArgs, bindWitnesses: bindWitnesses, errs: errs)
-	if not target.isSome() 'refused'
-		takeRefusals(p, ms: ms, found: found, ends: true, errs: errs)
-		return
-	end 'refused'
-	let started = startedFunction(p, ms: ms, target: target.unwrap(), bytes: bytes)
-	let use = Use.written(p, module: module, node: call, info: info.clone())
-	noteFound(p, ms: ms, module: module, site: call, target: started, source: TypeSource.call(use), found: found, errs: errs)
-end 'noteByteStub'
+// boundAt is the type written, which generic code writes, at the type arguments bindArgs of an instance, or none where no type parameter
+// is left in it, so that the check judged it where it was written.
+function boundAt(p ast.Project, mutates ms ast.ModuleState, written ast.TypeID, bindParams ast.TypeIDList, bindArgs ast.TypeIDList) returns Option with ast.TypeID
+	if not ast.mentionsTypeParam(ms.types, reads: p.types, t: written) then return Option.none
+	return Option.some(ast.substituteType(ms.types, reads: p.types, t: written, params: bindParams, args: bindArgs))
+end 'boundAt'
 
 // requireSpawnCrossing judges a spawn at site in generic code, whose factory's call names the type parameters of that code,
 // at the instance of the service the code's bindings start (Q6): what the factory takes and what the messages carry there,
@@ -766,8 +753,9 @@ function requireSpawnCrossing(p ast.Project, mutates ms ast.ModuleState, module 
 	if not written then return true
 	let mark = errs.count()
 	for spec in info.paramSpecs 'specs'
-		if not ast.mentionsTypeParam(ms.types, reads: p.types, t: spec.ty) then continue 'specs'
-		let at = ast.substituteType(ms.types, reads: p.types, t: spec.ty, params: bindParams, args: bindArgs)
+		let bound = boundAt(p, ms: ms, written: spec.ty, bindParams: bindParams, bindArgs: bindArgs)
+		if not bound.isSome() then continue 'specs'
+		let at = bound.unwrap()
 		let refusal = ast.unsendableToService(ms.types, reads: p.types, t: at)
 		if refusal.isSome() then pushInstanceError(p, module: module, site: site, code: diag.errNotSendable, message: ast.paramCrossingText(spec.name, what: "the factory '{factory.name}'", typeName: ast.typeName(ms.types, reads: p.types, t: at), why: refusal.unwrap()), errs: errs)
 	end 'specs'
@@ -1075,21 +1063,45 @@ function requireShareable(p ast.Project, mutates ms ast.ModuleState, module diag
 	end 'refused'
 end 'requireShareable'
 
-// requireNoPromiseOwned refuses, in an instance of generic code, each value that the closure at site moves in and that may own a
-// promise at the instance's type arguments: the check judged every other capture where it was written
-// (check.requireNoPromiseCaptured).
-function requireNoPromiseOwned(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, bindParams ast.TypeIDList, bindArgs ast.TypeIDList, mutates errs diag.ErrorList)
+// requireCapturesStay refuses, in an instance of generic code, each value that the closure at site may not have at the instance's type
+// arguments: one bound to its green thread or that can hold a Reply, however the closure has it (ast.captureStays), and one that it moves
+// in and that may own a promise. The check judged every other capture where it was written (check.refusesThreadBoundCapture,
+// check.requireNoPromiseCaptured).
+function requireCapturesStay(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, bindParams ast.TypeIDList, bindArgs ast.TypeIDList, found InstanceSet, mutates errs diag.ErrorList)
 	let captures = p.typingAt(ast.modIndex(module)).closures.expect(site as Count, what: "closure").captures.clone()
 	for capture in captures 'captures'
 		let written = exprType(p, module: module, node: capture.refNode)
-		if capture.conv != ast.Convention.convConsumes or not ast.mentionsTypeParam(ms.types, reads: p.types, t: written) then continue 'captures'
-		let t = ast.substituteType(ms.types, reads: p.types, t: written, params: bindParams, args: bindArgs)
+		let bound = boundAt(p, ms: ms, written: written, bindParams: bindParams, bindArgs: bindArgs)
+		if not bound.isSome() then continue 'captures'
+		let t = bound.unwrap()
+		let stays = ast.captureStays(ms.types, reads: p.types, name: capture.name, t: t)
+		if stays.isSome() 'stays'
+			let refusal = stays.unwrap()
+			pushInstanceError(p, module: module, site: capture.refNode, code: refusal.code.clone(), message: "{refusal.message}{bindingText(p, ms: ms, of: RefusedFor.capturing, t: written, found: found)}", errs: errs)
+			continue 'captures'
+		end 'stays'
+		if capture.conv != ast.Convention.convConsumes then continue 'captures'
 		match consumes ast.promiseCaptureRefusal(ms.types, reads: p.types, name: capture.name, t: t) 'refusal'
 			some(message) then pushInstanceError(p, module: module, site: capture.refNode, code: diag.errPromiseBorrowed, message: message, errs: errs)
 			none then break
 		end 'refusal'
 	end 'captures'
-end 'requireNoPromiseOwned'
+end 'requireCapturesStay'
+
+// requireStartCrossings refuses, in an instance of generic code, the async call at start where it gives its coroutine a value that may not
+// leave the green thread at the instance's type arguments, the first of them as the check does (check.requireStartable), which judged
+// every other where it was written. A temporary that moves in with an argument is judged where the instance is lowered
+// (requireLeaves).
+function requireStartCrossings(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, start ast.NodeID, bindParams ast.TypeIDList, bindArgs ast.TypeIDList, found InstanceSet, mutates errs diag.ErrorList)
+	for crossing in p.typingAt(ast.modIndex(module)).startCrossings.expect(start as Count, what: "async call").clone() 'crossings'
+		let t = ast.substituteType(ms.types, reads: p.types, t: crossing.ty, params: bindParams, args: bindArgs)
+		match consumes ast.startRefusal(ms.types, reads: p.types, callee: crossing.callee, part: crossing.part, t: t) 'refusal'
+			some(refusal) then pushInstanceError(p, module: module, site: start, code: refusal.code.clone(), message: "{refusal.message}{bindingText(p, ms: ms, of: RefusedFor.starting, t: crossing.ty, found: found)}", errs: errs)
+			none then continue 'crossings'
+		end 'refusal'
+		return
+	end 'crossings'
+end 'requireStartCrossings'
 
 // requireParallelCrossings refuses, in an instance of generic code, each value that crosses at the parallel loop at loop and may
 // not at the instance's type arguments: the check judged every other where it was written (check.requireParallelCrossing).
@@ -1154,15 +1166,18 @@ function callText(p ast.Project, mutates ms ast.ModuleState, instance ast.FuncID
 end 'callText'
 
 // requireBoxCrossing is whether a value of the type t, which the code writes as written, put in a value of iface at site, crosses
-// between threads as an interface value does, whole; it refuses one that does not. The value is boxed there, or a method of
+// between threads as an interface value does, whole, and holds no Reply; it refuses one that does not. The value is boxed there, or a method of
 // the value boxed there gives it. The check judged each whose type names no type parameter where it was written
-// (check.holdable).
+// (check.holdable, check.coerce).
 function requireBoxCrossing(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, iface ast.TypeID, t ast.TypeID, written ast.TypeID, found InstanceSet, mutates errs diag.ErrorList) returns bool
-	let refusal = ast.unsendable(ms.types, reads: p.types, t: t)
+	let refusal = ast.boxStays(ms.types, reads: p.types, t: t)
 	if not refusal.isSome() then return true
 	let why = refusal.unwrap()
-	let text = ast.boxCrossingText(p, ms: ms, src: t, iface: iface, why: why)
-	pushInstanceError(p, module: module, site: site, code: ast.boxRefusalCode(why), message: "{text}{bindingText(p, ms: ms, t: written, found: found)}", errs: errs)
+	let holds = ast.holdsReply(ms.types, reads: p.types, t: t)
+	let ifaceName = ast.typeName(ms.types, reads: p.types, t: iface)
+	let text = ast.replyWideningText("Cannot use a value of '{ast.typeName(ms.types, reads: p.types, t: t)}' as the interface type '{ifaceName}'", iface: ifaceName) if holds else ast.boxCrossingText(p, ms: ms, src: t, iface: iface, why: why)
+	let code = diag.errReplyDeferralRefused.clone() if holds else ast.boxRefusalCode(why)
+	pushInstanceError(p, module: module, site: site, code: code, message: "{text}{bindingText(p, ms: ms, of: RefusedFor.crossing, t: written, found: found)}", errs: errs)
 	return false
 end 'requireBoxCrossing'
 

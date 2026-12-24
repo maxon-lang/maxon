@@ -1,0 +1,52 @@
+// Three hundred coroutines are pending at once, each with a temporary, a temporary receiver and a default of its own. Half are
+// awaited, and the array drops the rest.
+// unsupported-targets: wasm32-wasi
+//> 3600
+//> end
+typealias Integer = int(i64.min to i64.max)
+
+typealias Names = Array with String
+
+type Row
+	export var label as String
+	export var names as Names
+
+	static function make(n Integer) returns Self
+		return Self{label: "row {n} on the heap", names: ["a {n}", "b {n}"]}
+	end 'make'
+
+	function size(s String = dflt()) returns Integer
+		sleep(2)
+		return try (s.byteLength() as Integer) + (label.byteLength() as Integer) otherwise 0
+	end 'size'
+end 'Row'
+
+function dflt() returns String
+	return "default on the heap"
+end 'dflt'
+
+typealias Ps = Array with Promise with Integer
+
+function once()
+	var ps = Ps.create(0)
+	for i in 0 upto 300 'i'
+		let k = i as Integer
+		ps.push(async Row.make(k).size("x {k}"))
+		if i mod 3 == 0 'c'
+			(async Row.make(k).size("y {k}")).cancel()
+		end 'c'
+	end 'i'
+	var t = 0 as Integer
+	for j in 0 upto 150 'j'
+		let q = try ps.pop() otherwise panic("x")
+		let v = await q
+		t = try t + v otherwise 0
+	end 'j'
+	print("{t}\n")
+end 'once'
+
+function main() returns ExitCode
+	once()
+	print("end\n")
+	return 0
+end 'main'

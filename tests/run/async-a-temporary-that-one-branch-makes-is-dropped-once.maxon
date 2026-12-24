@@ -1,0 +1,135 @@
+// A temporary that only the success or only the fallback of a `try` makes moves into the coroutine where it was made, and nothing does
+// where it was not.
+// unsupported-targets: wasm32-wasi
+//> row 2, long enough to lie on the heap
+//> text 3 that lies on the heap, all of it
+//> text of the first pass, on the heap 0
+//> row 2, long enough to lie on the heap
+//> row 4, long enough to lie on the heap
+//> a longer text 1 for the heap
+//> row 9, long enough to lie on the heap
+//> row 4, long enough to lie on the heap
+//> a longer text 2 for the heap
+//> text 1 that lies on the heap, all of it
+//> row 2, long enough to lie on the heap
+//> text 3 that lies on the heap, all of it
+//> text of the first pass, on the heap 0
+//> 1 1 1 1
+//> fallback 1 that lies on the heap too
+//> row 2, long enough to lie on the heap
+//> row 4, long enough to lie on the heap
+//> a longer text 1 for the heap
+//> 1 1 1 1
+//> fallback 2 that lies on the heap too
+//> row 9, long enough to lie on the heap
+//> row 4, long enough to lie on the heap
+//> a longer text 2 for the heap
+//> 1 1 1 1
+//> row 1, long enough to lie on the heaptext 7 that lies on the heap, all of it
+//> row 2, long enough to lie on the heaptext 7 that lies on the heap, all of it
+//> row 4, long enough to lie on the heap
+//> 0 1
+typealias Num = int(0 to 1000000)
+
+typealias Texts = Array with String
+
+type Row
+	export var n as Num
+	export var name as String
+
+	static function make(n Num) returns Self
+		return Self{n: n, name: "row {n}, long enough to lie on the heap"}
+	end 'make'
+
+	function label() returns borrowed String
+		return name
+	end 'label'
+
+	function grow(mutates self, by String)
+		name = "{name}{by}"
+	end 'grow'
+end 'Row'
+
+typealias Rows = Array with Row
+
+union Slot
+	empty
+	row(r Row)
+	other(s Row)
+end 'Slot'
+
+typealias Slots1 = Array with Slot
+
+function texts(n Num) returns Texts
+	return ["text {n} that lies on the heap, all of it"]
+end 'texts'
+
+function slots(n Num) returns Slots1
+	return [Slot.row(Row.make(n)), Slot.other(Row.make(n))]
+end 'slots'
+
+function show(s String) returns Num
+	print("{s}\n")
+	return 1
+end 'show'
+
+function open(s Slot) returns Num
+	return match s 'slot'
+		empty gives 0
+		row(r) gives show(r.name)
+		other(r) gives show(r.name)
+	end 'slot'
+end 'open'
+
+function pick(a String, b String) returns borrowed String
+	if a.byteLength() > b.byteLength() then return a
+	return b
+end 'pick'
+
+function branches(n Count, stop bool)
+	let a = async show(try texts(1).get(n) otherwise "fallback {n} that lies on the heap too")
+	let b = async open(try slots(2).get(n) otherwise Slot.other(Row.make(9)))
+	let c = async show(pick(try texts(3).get(n) otherwise "short {n}", b: Row.make(4).label()))
+	let d = async show("text of the first pass, on the heap {n}" if n == 0 else "a longer text {n} for the heap")
+	if stop 'stop'
+		a.cancel()
+		b.cancel()
+		c.cancel()
+		d.cancel()
+		return
+	end 'stop'
+	print("{await a} {await b} {await c} {await d}\n")
+end 'branches'
+
+function growAll(mutates rows Rows)
+	var i = 0 as Count
+	while i < rows.count() 'rows'
+		let p = async rows.get(i).grow(try texts(7).get(0) otherwise "")
+		await p
+		i = i + 1
+	end 'rows'
+	for row in rows 'show'
+		_ = show(row.name)
+	end 'show'
+end 'growAll'
+
+function early(n Num) returns Num
+	let p = async show(Row.make(n).label())
+	if n == 3 'three'
+		p.cancel()
+		return 0
+	end 'three'
+	return await p
+end 'early'
+
+function main() returns ExitCode
+	for stop in [true, false] 'stops'
+		for n in 0 upto 3 'each'
+			branches(n, stop: stop)
+		end 'each'
+	end 'stops'
+	var rows = Rows from [Row.make(1), Row.make(2)]
+	growAll(rows)
+	print("{early(3)} {early(4)}\n")
+	return 0
+end 'main'

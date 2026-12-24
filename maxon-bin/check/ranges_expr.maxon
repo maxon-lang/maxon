@@ -459,7 +459,7 @@ function rangeExprSpan(mutates r Ranges, p ast.Project, ms ast.ModuleState, e as
 		return rangeMatch(r, p: p, ms: ms, core: ast.matchExprMatch(ms.tree(), id: e), converts: ast.noType, unfit: unfit)
 	end 'match'
 	if k == ast.NodeKind.memberExpr then return rangeMemberExpr(r, p: p, ms: ms, e: e)
-	if k == ast.NodeKind.callExpr then return rangeCallExpr(r, p: p, ms: ms, e: e)
+	if k == ast.NodeKind.callExpr then return rangeCallExpr(r, p: p, ms: ms, e: e, awaited: 0 as ast.NodeID)
 	if k == ast.NodeKind.fromExpr 'from'
 		_ = rangeEval(r, p: p, ms: ms, e: ast.fromExprValue(ms.tree(), id: e))
 		return anySpan()
@@ -575,12 +575,32 @@ function rangeMemberExpr(mutates r Ranges, p ast.Project, ms ast.ModuleState, e 
 	return rangeReadSpan(r, p: p, ms: ms, e: e)
 end 'rangeMemberExpr'
 
-function rangeCallExpr(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns Span
+// rangeSubject walks the receiver of the call e, or the function value it calls, and gives how many places were written before.
+function rangeSubject(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, call ast.CallInfo) returns Count
+	let before = r.written.count()
+	let subject = ast.callSubject(ms.tree(), e: e, kind: call.kind)
+	if subject != 0 then _ = rangeEval(r, p: p, ms: ms, e: subject)
+	return before
+end 'rangeSubject'
+
+// WalkedCall is a written call whose subject and arguments were walked and whose checks were made: what the walk knows of the first
+// two arguments, for an access.
+type WalkedCall
+	export var info as ast.CallInfo
+	export var receiver as ast.NodeID
+	export var access as AccessArguments
+
+	static function make(consumes info ast.CallInfo, receiver ast.NodeID, consumes access AccessArguments) returns Self
+		return Self{info: info, receiver: receiver, access: access}
+	end 'make'
+end 'WalkedCall'
+
+// rangeWrittenCall walks what the written call e is made on and its arguments, in the order the program computes them, and holds it to
+// what a call proves where it is made (rangeCallChecks).
+function rangeWrittenCall(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns WalkedCall
 	let call = r.typing.calls.expect(e as Count, what: "call").clone()
 	let receiver = ast.callReceiver(ms.tree(), e: e, kind: call.kind)
-	let sinceArgs = r.written.count()
-	if receiver != 0 then _ = rangeEval(r, p: p, ms: ms, e: receiver)
-	if call.kind == ast.CallKind.callValue then _ = rangeEval(r, p: p, ms: ms, e: ast.callExprCallee(ms.tree(), id: e))
+	let sinceArgs = rangeSubject(r, p: p, ms: ms, e: e, call: call)
 	let runEnds = call.intrinsic == ast.Intrinsic.intrTableKeysFrom or call.intrinsic == ast.Intrinsic.intrTableKeysBetween
 	var first = anySpan()
 	var afterFirst = r.written.count()
@@ -600,19 +620,32 @@ function rangeCallExpr(mutates r Ranges, p ast.Project, ms ast.ModuleState, e as
 		end 'given'
 	end 'args'
 	rangeCallChecks(r, p: p, ms: ms, e: e, site: writtenSite(call), info: call, receiver: receiver, since: sinceArgs)
+	return WalkedCall.make(call, receiver: receiver, access: AccessArguments.make(first, sinceFirst: afterFirst, second: second, sinceSecond: afterSecond))
+end 'rangeWrittenCall'
+
+// rangeCallExpr walks the call e, a written one, or the one that the await at once awaited makes, which fails with what the call throws.
+function rangeCallExpr(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, awaited ast.NodeID) returns Span
+	if awaited != 0 then _ = r.sureStarts.remove(e as Count)
+	let walked = rangeWrittenCall(r, p: p, ms: ms, e: e)
+	let receiver = walked.receiver
 	var chosen = ast.Intrinsic.intrNone
 	var runs = ast.Intrinsic.intrNone
 	if receiver != 0 'receiver'
-		let args = AccessArguments.make(first, sinceFirst: afterFirst, second: second, sinceSecond: afterSecond)
-		chosen = rangeAccess(r, p: p, ms: ms, e: e, info: call, receiver: receiver, args: args)
+		chosen = rangeAccess(r, p: p, ms: ms, e: e, info: walked.info, receiver: receiver, args: walked.access, starts: awaited != 0)
+		// An access fails before it changes anything.
+		if awaited != 0 and chosen != ast.Intrinsic.intrNone then rangeAwaitFailure(r, p: p, ms: ms, e: awaited)
 		runs = chosen
-		if chosen == ast.Intrinsic.intrNone then runs = provenThroughView(r, p: p, ms: ms, info: call, receiver: receiver, args: args)
+		if chosen == ast.Intrinsic.intrNone then runs = provenThroughView(r, p: p, ms: ms, info: walked.info, receiver: receiver, args: walked.access)
 	end 'receiver'
-	rangeCallEffects(r, p: p, ms: ms, info: call, receiver: receiver, chosen: runs)
+	rangeCallEffects(r, p: p, ms: ms, info: walked.info, receiver: receiver, chosen: runs)
 	rangeNoteElement(r, ms: ms, e: e)
-	if call.intrinsic == ast.Intrinsic.intrTablePush or call.intrinsic == ast.Intrinsic.intrTableCheck then rangeNoteValue(r, e: e)
+	if walked.info.intrinsic == ast.Intrinsic.intrTablePush or walked.info.intrinsic == ast.Intrinsic.intrTableCheck then rangeNoteValue(r, e: e)
 	if chosen != ast.Intrinsic.intrNone then return anySpan()
-	rangeCallFailure(r, p: p, ms: ms, e: e, info: call)
+	if awaited != 0 'awaits'
+		rangeAwaitFailure(r, p: p, ms: ms, e: awaited)
+	end 'awaits' else 'calls'
+		rangeCallFailure(r, p: p, ms: ms, e: e, info: walked.info)
+	end 'calls'
 	return rangeCountOrTyped(r, p: p, ms: ms, e: e)
 end 'rangeCallExpr'
 
@@ -748,13 +781,17 @@ function rangeKnownCount(mutates r Ranges, p ast.Project, ms ast.ModuleState, e 
 end 'rangeKnownCount'
 
 // rangeAsyncCall analyses the arguments of the call an async call starts, which it evaluates as the call would: it fails
-// nowhere, since what the function throws its await fails with, and what it changes is unknown until the await.
+// nowhere, since what the function throws its await fails with, and what it changes is unknown until the await. What is proven
+// of an access here holds when the coroutine makes it: the index is copied, and nothing changes the collection before the await.
 function rangeAsyncCall(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID)
-	let call = r.typing.calls.expect(e as Count, what: "async call").clone()
-	let sinceArgs = r.written.count()
-	rangeArguments(r, p: p, ms: ms, values: call.ordered, since: sinceArgs)
-	rangeCallChecks(r, p: p, ms: ms, e: e, site: writtenSite(call), info: call, receiver: ast.callReceiver(ms.tree(), e: e, kind: call.kind), since: sinceArgs)
-	rangeArgumentEffects(r, p: p, ms: ms, info: call)
+	let walked = rangeWrittenCall(r, p: p, ms: ms, e: e)
+	let receiver = walked.receiver
+	_ = r.sureStarts.remove(e as Count)
+	if receiver != 0 then _ = rangeAccess(r, p: p, ms: ms, e: e, info: walked.info, receiver: receiver, args: walked.access, starts: true)
+	rangeArgumentEffects(r, p: p, ms: ms, info: walked.info)
+	// A cancel may keep the call from running, so nothing is known of what it leaves of the receiver.
+	if receiverChanges(walked.info, receiver: receiver) then rangeForget(r, p: p, ms: ms, e: receiver, effect: ast.CountEffect.countChange, keepsTables: receiverKeepsTables(p, ms: ms, info: walked.info))
+	rangeNoteElement(r, ms: ms, e: e)
 end 'rangeAsyncCall'
 
 // rangeArguments walks each value given to a call or a record's fields, a value of 0 being one left out, in the order the
@@ -795,23 +832,35 @@ end 'capturesToChange'
 
 // rangeAwait analyses an await, which fails with what the function of the promise's coroutine throws.
 function rangeAwait(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID) returns Span
+	let made = ast.madeCall(ms.tree(), typing: r.typing, e: e)
+	if made != 0 then return rangeCallExpr(r, p: p, ms: ms, e: made, awaited: e)
+	_ = rangeEval(r, p: p, ms: ms, e: ast.awaitExprE(ms.tree(), id: e))
+	rangeAwaitFailure(r, p: p, ms: ms, e: e)
+	return anySpan()
+end 'rangeAwait'
+
+// rangeAwaitFailure holds the await e to a try around it where the function of its promise throws, but for an access that is proven
+// (startedAccess), which cannot fail.
+function rangeAwaitFailure(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID)
 	let operand = ast.awaitExprE(ms.tree(), id: e)
-	_ = rangeEval(r, p: p, ms: ms, e: operand)
 	let err = ast.promiseError(ms.types, reads: p.types, t: typeOf(r, e: operand))
-	if err != ast.noType 'throws'
+	let access = startedAccess(r.typing, ms: ms, promise: operand)
+	if access != 0 and r.sureStarts.has(access as Count) 'proven'
+		if not r.probing then r.found.sureAwaits.push(e)
+		rangeProvenCovered(r, e: access)
+	end 'proven' else if err != ast.noType 'throws'
 		let why = "await' on a promise from a function that throws '{nameOfType(p, ms: ms, t: err)}' drops the error and leaks its payload — use 'try await"
 		rangeFallible(r, p: p, ms: ms, site: e, err: err, why: Unchecked.call(why))
 	end 'throws'
-	return anySpan()
-end 'rangeAwait'
+end 'rangeAwaitFailure'
 
 // rangeAccess judges a call of a built-in whose only failure is a precondition on the count of its receiver, a collection
 // whose count the analysis follows: a get, a set or a remove at an index, or a first, a last or a pop. Where the analysis
 // proves the precondition, the call becomes the twin that cannot fail, which has no check; elsewhere it
-// stays the checked call, whose failure a try must cover. A constant index outside a fixed array that states its count is
+// stays the checked call, whose failure a try must cover, or, where an async call starts it (starts), one around the await. A constant index outside a fixed array that states its count is
 // an error of its own. It gives the intrinsic of the row this walk chose, whose count effect is the call's, an exact one
 // only where the twin was chosen, or intrNone for a call that is no access.
-function rangeAccess(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, info ast.CallInfo, receiver ast.NodeID, args AccessArguments) returns ast.Intrinsic
+function rangeAccess(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.NodeID, info ast.CallInfo, receiver ast.NodeID, args AccessArguments, starts bool) returns ast.Intrinsic
 	let requirement = ast.intrinsicRequires(info.intrinsic)
 	if requirement == ast.Precondition.requiresNone or not isMeasuredType(p, ms: ms, t: typeOf(r, e: receiver)) 'other'
 		return ast.Intrinsic.intrNone
@@ -824,12 +873,13 @@ function rangeAccess(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.
 	let proof = rangeCallProof(r, p: p, ms: ms, info: info, collection: receiver, args: args)
 	let keyed = ast.originOf(ms.types, reads: p.types, t: ast.contentType(ms.types, reads: p.types, t: typeOf(r, e: receiver))) == p.builtins.tableOrigin
 	let proven = not isDead(r, s: r.st) and (provesCall(info, proof: proof) or keyed and provesStoredKey(r, p: p, ms: ms, at: orderedAt(info.ordered, i: 0), receiver: receiver))
+	let row = twin if proven else checked
+	if starts and ast.funcEntry(ms.funcs, funcReads: p.funcs, f: row).errTy == ast.noType then r.sureStarts.insert(e as Count, value: true)
 	if not r.probing 'record'
-		let row = twin if proven else checked
 		r.found.accesses.push(JudgedAccess.make(e, fn: row, intrinsic: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: row).intrinsic))
 	end 'record'
 	if proven 'inside'
-		rangeProvenCovered(r, e: e)
+		if not starts then rangeProvenCovered(r, e: e)
 		return ast.funcEntry(ms.funcs, funcReads: p.funcs, f: twin).intrinsic
 	end 'inside'
 	let checkedIntrinsic = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: checked).intrinsic
@@ -852,9 +902,11 @@ function rangeAccess(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.
 		if index.lo.eq(index.hi) and index.lo.gt(last) and not r.probing 'constant'
 			rangeRaise(r, p: p, ms: ms, node: info.orderedAt(0), code: diag.errTypeMismatch, msg: "Value {index.lo.toString()} is outside the range of the indices of 'FixedArray with {count}' (int(0 to {last.toString()}))")
 		end 'constant'
+		if starts then return checkedIntrinsic
 		rangeFallible(r, p: p, ms: ms, site: e, err: p.builtins.arrayErrorTy, why: Unchecked.index(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: checked).name.clone(), count: count))
 		return checkedIntrinsic
 	end 'stated'
+	if starts then return checkedIntrinsic
 	let err = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: checked).errTy
 	let guardable = rangePlaceOf(r, p: p, ms: ms, e: receiver).isSome()
 	if requirement == ast.Precondition.requiresRange 'run'
@@ -1151,9 +1203,14 @@ function readsCount(p ast.Project, ms ast.ModuleState, consumes found Option wit
 	end 'method'
 end 'readsCount'
 
-// viewedValue is the value that the expression e is a view of (`xs.managed` is xs), or e itself where it is no view.
+// viewedValue is the value that the expression e is a view of (`xs.managed` is xs), the call whose place an await gives
+// (ast.awaitedLend) or that an await at once makes (madeOr), or e itself where it is none of these.
 function viewedValue(r Ranges, ms ast.ModuleState, e ast.NodeID) returns ast.NodeID
 	let n = ast.throughPlace(ms.tree(), typing: r.typing, e: e)
+	if ms.tree().kindOf(n) == ast.NodeKind.awaitExpr 'awaits'
+		let lent = ast.awaitedLend(r.typing, at: n)
+		return madeOr(r, ms: ms, e: n) if lent == 0 else lent
+	end 'awaits'
 	if ms.tree().kindOf(n) != ast.NodeKind.memberExpr or rangeMemberKind(r, e: n) != ast.MemberKind.memberView then return e
 	return ast.memberExprObj(ms.tree(), id: n)
 end 'viewedValue'
