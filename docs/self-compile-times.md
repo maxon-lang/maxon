@@ -1499,6 +1499,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-24 12:53:02 | 8fa260f0 | A macOS run's anchor is this program's own image, or the run fails | 423484 | 8381 | 8444 | 8179 | 19878372 | 1627.2 | 1716.8 | eric-pc x64-windows | C2 +11.1% since 3148dadd, Cached +32.3% since cf5def37, Lint +13.7% since f6d02133 | 5655 | 96065 | 2.6 | 0.5 | 0.2 | 20583 | — | 200038247085 (index 94.399678, 3c8fd67f) |
 | 2026-12-24 13:26:15 | ea4993ad | A wait for a child's dump goes on until the child's status is there, unless a tracer holds it | 423484 | 8215 | 8139 | 8188 | 19878372 | 1627.6 | 1717.0 | eric-pc x64-windows | C2 +11.3% since 3148dadd, Cached +32.5% since cf5def37, Lint +13.7% since f6d02133 | 5662 | 96069 | 1.3 | 1.8 | 0.8 | 20575 | — | 199983835783 (index 94.411892, 8fa260f0) |
 | 2026-12-24 13:35:33 | 71fe3bf5 | An enum of a test of the runtime is no key of the library, and lint reads past a refused backlog policy | 423493 | 8200 | 8166 | 8142 | 19878500 | 1627.0 | 1717.2 | eric-pc x64-windows | C2 +10.6% since 3148dadd, Cached +33.3% since cf5def37, Lint +13.7% since f6d02133 | 5697 | 96069 | 5.9 | 0.7 | 1.1 | 20586 | — | 200008821103 (index 94.439269, ea4993ad) |
+| 2026-12-24 13:37:15 | 845d3c8b | A program found only through the working directory is refused, and the own path is the file's name now | 423696 | 8292 | 8257 | 8233 | 19888740 | 1626.9 | 1716.1 | eric-pc x64-windows | C2 +11.8% since 3148dadd, Cached +33.0% since cf5def37, Lint +11.5% since f6d02133 | 5687 | 96300 | 1.3 | 0.9 | 0.1 | 20200 | — | 200100339163 (index 94.403624, per 1000 lines) |
 
 ## Accepted rises
 
@@ -2157,6 +2158,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-24 12:53:02 | 8fa260f0 | eric-pc x64-windows | 6 | 76994244 | 11062.2 | 13453 | 1089.8 | 1.999 | 2.15 | 1.84 | — | 53587491 | 2.000 |
 | 2026-12-24 13:26:15 | ea4993ad | eric-pc x64-windows | 6 | 76994245 | 11062.2 | 13515 | 1089.7 | 1.999 | 2.04 | 1.82 | — | 53587491 | 2.000 |
 | 2026-12-24 13:35:33 | 71fe3bf5 | eric-pc x64-windows | 6 | 76994245 | 11062.2 | 13343 | 1089.4 | 1.999 | 1.97 | 1.78 | — | 53587491 | 2.000 |
+| 2026-12-24 13:37:15 | 845d3c8b | eric-pc x64-windows | 6 | 77028218 | 11064.8 | 13296 | 1096.5 | 1.999 | 2.36 | 1.82 | — | 53587502 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
