@@ -63,7 +63,7 @@ the seed, the gate and how a change lands.
 ### Improve the docs and examples
 
 Documentation and examples are some of the highest-leverage contributions, because a language
-designed to be *read* lives or dies on how well it's explained. Typo fixes, clearer
+built for *review* lives or dies on how well it's explained. Typo fixes, clearer
 explanations, and new [example programs](/examples/) are all valuable. Examples should be real,
 compilable `.maxon` files.
 
