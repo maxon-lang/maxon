@@ -840,6 +840,7 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 			stringBoxed(dst) then self.stringBoxed(f, dst: dst, box: returned)
 			frozen(dst, value) then self.frozenTaken(f, dst: dst, box: returned, value: value)
 			witness(dst, float, err, iface, frees) then self.methodReturned(f, dst: dst, float: float, err: err, iface: iface, frees: frees)
+			owned(ins) then self.owned(f, ins: ins)
 		end 'after'
 	end 'afterCall'
 
@@ -1728,18 +1729,35 @@ type Machine implements ir.InstrVisitor, ir.TermVisitor
 		self.setLanes(f, r: x.dst, value: self.lanes(f, r: ir.takeAtSrc(x)))
 	end 'visitTakeAt'
 
-	// The model runs the runtime alone, which never holds rt.array.empty where it writes.
 	function visitOwn(mutates self, f ir.IrFunction, x ir.Instr)
-		self.setLanes(f, r: x.dst, value: self.lanes(f, r: ir.ownedArray(x)))
+		self.own(f, x: x)
 	end 'visitOwn'
 
 	function visitOwnSlot(mutates self, f ir.IrFunction, x ir.Instr)
-		self.setLanes(f, r: x.dst, value: self.lanes(f, r: ir.ownedArray(x)))
+		self.own(f, x: x)
 	end 'visitOwnSlot'
 
 	function visitOwnAt(mutates self, f ir.IrFunction, x ir.Instr)
-		self.setLanes(f, r: x.dst, value: self.lanes(f, r: ir.ownedArray(x)))
+		self.own(f, x: x)
 	end 'visitOwnAt'
+
+	// own gives the array x read, and where it has no room calls the entry that gives a new one in place of the shared empty
+	// one (ir.ownedEntry), as native code does.
+	function own(mutates self, f ir.IrFunction, x ir.Instr)
+		let array = self.word(ir.ownedArray(x))
+		self.setWord(x.dst, value: array)
+		if self.loadWord(ir.wrapAdd(array, b: arrayCapacityOffset)) != 0 then return
+		var args = CallWords.new()
+		args.add(array, float: false)
+		self.callFrom(self.resolve(ir.rtSymbol(ir.ownedEntry(x))), args: args, after: AfterCall.owned(x.clone()))
+	end 'own'
+
+	// owned keeps the array that the entry of an own gave, in the register and in the slot or the place that the own names.
+	function owned(mutates self, f ir.IrFunction, ins ir.Instr)
+		self.takeResult(f, dst: ins.dst, float: false, err: ir.noReg)
+		if ins.op == ir.Opcode.opOwnSlot then self.storeValue(f, r: ins.dst, address: self.slotAddress(ir.ownSlotSlot(ins)))
+		if ins.op == ir.Opcode.opOwnAt then self.storeValue(f, r: ins.dst, address: ir.wrapAdd(self.word(ir.ownAtBase(ins)), b: ir.ownAtOffset(ins)))
+	end 'owned'
 
 	// visitCopy calls the copy routine of the value's type, whose result is the copy: a String's routine gives one whose word
 	// has no bit it acts on as it is.
