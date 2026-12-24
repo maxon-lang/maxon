@@ -1,0 +1,136 @@
+// readProblems are the problems of the document of the lines, one a line.
+function readProblems(lines StringArray) returns String
+	var problems = Problems.create(0)
+	_ = PageDocument.read("page.md", text: lines.joined(separator: "\n"), problems: problems)
+	return problems.joined(separator: "\n")
+end 'readProblems'
+
+// headingsOf are the headings of the document of the lines, which must have no problem, as `line:depth:id`.
+function headingsOf(lines StringArray) returns String
+	var problems = Problems.create(0)
+	let document = PageDocument.read("page.md", text: lines.joined(separator: "\n"), problems: problems)
+	if problems.count() > 0 then panic("problems: {problems.joined(separator: "\n")}")
+	var found = StringArray.create(0)
+	for heading in document.headings 'headings'
+		found.push("{heading.index}:{heading.depth}:{heading.slug}")
+	end 'headings'
+	return found.joined(separator: " ")
+end 'headingsOf'
+
+// shownOf is the heading of the line, which must have no problem, as `text|plain|id`.
+function shownOf(line String) returns String
+	var problems = Problems.create(0)
+	let document = PageDocument.read("page.md", text: line, problems: problems)
+	if problems.count() > 0 then panic("problems: {problems.joined(separator: "\n")}")
+	let heading = try document.headings.get(0) otherwise panic("no heading in {line}")
+	return "{heading.text}|{heading.plain}|{heading.slug}"
+end 'shownOf'
+
+// refusedLine is the line that the one problem of the document names, and panics where it has not one problem holding `why`.
+function refusedLine(lines StringArray, why String) returns String
+	let problems = readProblems(lines)
+	if problems.contains("\n") or not problems.contains(why) then panic("expected one problem holding `{why}`, got `{problems}`")
+	let parts = problems.split(":")
+	return (try parts.get(1) otherwise panic("a problem with no line: {problems}")).clone()
+end 'refusedLine'
+
+// refusesEach holds each of the lines, below those above it, to one problem that names it and holds `why`.
+function refusesEach(above StringArray, lines StringArray, why String) throws TestFailure
+	let place = "{above.count() + 1}"
+	for line in lines 'lines'
+		var document = above.clone()
+		document.push(line.clone())
+		try Expect.equal(refusedLine(document, why: why), expected: place)
+	end 'lines'
+end 'refusesEach'
+
+test 'an ATX heading is a line that opens with one to six # outside a block'
+	try Expect.equal(headingsOf(["# A", "text", "## B c", "###### D", "####### not", "#not", "```", "# no", "```", "###\tE"]), expected: "0:1:a 2:2:b-c 3:6:d 9:3:e")
+	try Expect.equal(headingsOf(["##", "text # not"]), expected: "0:2:")
+end 'an ATX heading is a line that opens with one to six # outside a block'
+
+test 'a closing run of # and the white space around a heading are no part of its text'
+	try Expect.equal(shownOf("##  A  b  ##  "), expected: "A  b|A  b|a--b")
+	try Expect.equal(shownOf("## C#"), expected: "C#|C#|c")
+	try Expect.equal(shownOf("## a # #"), expected: "a #|a #|a-")
+	try Expect.equal(shownOf("# #"), expected: "#|#|")
+end 'a closing run of # and the white space around a heading are no part of its text'
+
+test 'an indented heading is refused'
+	try Expect.equal(refusedLine(["a", "", "   ## B"], why: "an indented heading: write it as a plain ATX heading at the start of a line, outside any block"), expected: "3")
+	try Expect.equal(headingsOf(["    ## in an indented block", "\t## tabbed", "  #not"]), expected: "")
+end 'an indented heading is refused'
+
+test 'a heading in a block quote or a list item is refused'
+	try refusesEach(["text", ""], lines: ["> # a", ">## a", " > > ### a", "- # a", "* ## a", "+ # a", "12. # a", "1) # a", "> - # a", "- > # a", "    - # a", "- #"], why: "a heading in a block quote or a list item")
+	let why = "a heading in a block quote or a list item"
+	try refusesEach(["- item", ""], lines: ["    ## a", "\t## a", "        ## a"], why: why)
+	try refusesEach(["1. item", "   - inner", "", "     more", ""], lines: ["     ## a"], why: why)
+	try refusesEach(["1. item", "    - inner", ""], lines: ["    ## a"], why: why)
+	try Expect.equal(headingsOf(["- item", "", "text", "", "    ## code", "* * *", "", "    ## code", "100. item", "", "    ## code"]), expected: "")
+	try Expect.equal(headingsOf(["> a # b", "> #b", "- a", "- #b", "1.5 # c", "-# d", "* * *", "```", "> # quoted in a block", "```"]), expected: "")
+end 'a heading in a block quote or a list item is refused'
+
+test 'a setext underline under text is refused'
+	try refusesEach(["text"], lines: ["---", "===", "  - ", "=", "    ----"], why: "a setext underline")
+	try refusesEach(["> > text"], lines: ["> > ---", ">>==="], why: "a setext underline")
+	try Expect.equal(headingsOf(["text", "> ---", "", "> text", ">", "> ---"]), expected: "")
+	try Expect.equal(headingsOf(["text", "", "---", "---x", "- - -", "```", "a", "===", "```", "---"]), expected: "")
+end 'a setext underline under text is refused'
+
+test 'a comment that does not close on its line is refused, one that is no surroundings included'
+	try Expect.equal(refusedLine(["a <!-- b", "## c", "-->"], why: "a comment that does not close on its line"), expected: "1")
+	try Expect.equal(refusedLine(["<!-- a --> b <!-- c"], why: "a comment"), expected: "1")
+	try Expect.equal(refusedLine(["<!-- within:", "function main()", "end 'main'", "-->", "```maxon fragment", "```"], why: "a comment"), expected: "1")
+	try Expect.equal(headingsOf(["<!-- a -->", "<!--> b <!--->", "a line that opens with `<!--`", "\\<!-- is text", "````markdown", "<!-- within:", "\t...", "-->", "````"]), expected: "")
+end 'a comment that does not close on its line is refused, one that is no surroundings included'
+
+test 'the lines of surroundings are left empty and hold no heading'
+	var problems = Problems.create(0)
+	let text = ["# A", "<!-- within:", "# not a heading", "---", "\t...", "-->", "```maxon fragment", "```", "## B"].joined(separator: "\n")
+	let document = PageDocument.read("page.md", text: text, problems: problems)
+	try Expect.equal(problems.count(), expected: 0)
+	try Expect.equal(document.source.lines.joined(separator: "|"), expected: "# A||||||```maxon fragment|```|## B")
+	try Expect.equal(document.surroundings.count(), expected: 9)
+	try Expect.equal(document.headings.count(), expected: 2)
+end 'the lines of surroundings are left empty and hold no heading'
+
+test 'a fence of tildes outside a block is refused'
+	try Expect.equal(refusedLine(["a", "  ~~~"], why: "a fence of tildes"), expected: "2")
+	try Expect.equal(headingsOf(["```", "~~~", "```", "a ~~~"]), expected: "")
+end 'a fence of tildes outside a block is refused'
+
+test 'a code span of a heading contributes its contents'
+	try Expect.equal(shownOf("## The `a[i] <T> \{x\}` form"), expected: "The `a[i] <T> \{x\}` form|The a[i] <T> \{x\} form|the-ai-t-x-form")
+	try Expect.equal(shownOf("## `` `tick` `` and ` x `"), expected: "`` `tick` `` and ` x `|`tick` and x|tick-and-x")
+	try Expect.equal(shownOf("## ` x` and `  `"), expected: "` x` and `  `| x and   |-x-and---")
+	try Expect.equal(shownOf("## an `unclosed"), expected: "an `unclosed|an `unclosed|an-unclosed")
+	try Expect.equal(shownOf("## `--` `...` `https://www.a` `:b` `__a__`"), expected: "`--` `...` `https://www.a` `:b` `__a__`|-- ... https://www.a :b __a__|----httpswwwa-b-__a__")
+end 'a code span of a heading contributes its contents'
+
+test 'markup outside a code span of a heading is refused'
+	try refusesEach(StringArray.create(0), lines: ["## \\", "## a [", "## a ]", "## a <b", "## a >", "## a & b", "## a \{", "## a \}", "## ~a", "## a://b", "## www.a", "## a--b", "## a...", "## a :b", "## `c` x`d`[y"], why: "the heading holds `")
+	try Expect.equal(shownOf("## Error: a - b. (c) \"d\" 'e'! 1:2 :`f`"), expected: "Error: a - b. (c) \"d\" 'e'! 1:2 :`f`|Error: a - b. (c) \"d\" 'e'! 1:2 :f|error-a---b-c-d-e-12-f")
+end 'markup outside a code span of a heading is refused'
+
+test 'a heading holds no character outside ASCII but those listed, in a code span or not'
+	try Expect.equal(shownOf("### E3014 — `name`"), expected: "E3014 — `name`|E3014 — name|e3014--name")
+	try Expect.equal(shownOf("### `a…` b… c"), expected: "`a…` b… c|a… b… c|a-b-c")
+	try Expect.equal(refusedLine(["## café"], why: "`é`"), expected: "1")
+	try Expect.equal(refusedLine(["## a `→` b"], why: "`→`"), expected: "1")
+	try Expect.equal(refusedLine(["## ⛔"], why: "`⛔`"), expected: "1")
+	try Expect.equal(refusedLine(["## 🎉"], why: "`🎉`"), expected: "1")
+end 'a heading holds no character outside ASCII but those listed, in a code span or not'
+
+test 'an emphasis run that can open before one that can close is refused'
+	try refusesEach(StringArray.create(0), lines: ["## *a*", "## **a**", "## _a_", "## __a__", "## a*b*c", "## *a `b` c*", "## _(a)_", "## —_a_—"], why: "can close the emphasis")
+	try Expect.equal(shownOf("## __DebugStream and snake_case_name"), expected: "__DebugStream and snake_case_name|__DebugStream and snake_case_name|__debugstream-and-snake_case_name")
+	try Expect.equal(shownOf("## a * b * c, d* and *e"), expected: "a * b * c, d* and *e|a * b * c, d* and *e|a--b--c-d-and-e")
+	try Expect.equal(shownOf("## _a and b*"), expected: "_a and b*|_a and b*|_a-and-b")
+end 'an emphasis run that can open before one that can close is refused'
+
+test 'a repeated id is numbered past every id the document has taken'
+	try Expect.equal(headingsOf(["## foo", "## foo", "## foo-1"]), expected: "0:2:foo 1:2:foo-1 2:2:foo-1-1")
+	try Expect.equal(headingsOf(["## foo-1", "## Foo", "## FOO", "## foo"]), expected: "0:2:foo-1 1:2:foo 2:2:foo-2 3:2:foo-3")
+	try Expect.equal(headingsOf(["##", "##"]), expected: "0:2: 1:2:-1")
+end 'a repeated id is numbered past every id the document has taken'

@@ -52,7 +52,7 @@ or `none`, and `tools/scripts/fetch-seed.sh`. Fetching needs no sign-in: `MAXON_
 repository's releases, laid out as `<base>/<tag>/<asset>`. Only the binary and its
 `.tag` record are placed in `.bootstrap/`: the compiler finds `stdlib/` and `runtime/` by walking up from its own executable, and a
 released library left beside the seed would be compiled in place of the checkout's own. The seed's own library sits one directory
-lower, in `.bootstrap/lib-<tag>-<target>/`, where only the copy of the seed there finds it, and that copy builds `tools/gate/` and `tools/gen/`, so they compile against the seed's library and never the tree's; a seed whose release staged no library makes the gate fail, naming the renewal.
+lower, in `.bootstrap/lib-<tag>-<target>/`, where only the copy of the seed there finds it, and that copy builds `tools/gate/`, `tools/gen/` and `tools/sitesync/`, so they compile against the seed's library and never the tree's; a seed whose release staged no library makes the gate fail, naming the renewal.
 
 **The seed is frozen, not rolling.** A release does not change it. It changes when a commit moves `tools/scripts/seed-tag`, so a commit and
 the compiler that builds it travel together, and a published release can be deleted or superseded without breaking the build of any
@@ -122,9 +122,9 @@ Linux.
 The focused gate is not a list of steps of its own: each step of the full gate has a rule that says which changed paths call for it, and
 `./tools/gate.sh check --focused` runs it without landing. A change to `stdlib/` adds the library's compile for each target, a change to
 `tools/gen/` or to a generator's input adds the generators, a change to a tree of Maxon adds that tree's lint, and a change to a driver
-file the repository ships, the launchers, `tools/scripts/`, `tools/gate/` or `vscode-extension/` adds `driver tasks`, which runs every
-task of the repository's `.maxtasks` files and builds every target of its project files, each in a scratch copy of the repository (on a
-host that cannot have the extension's VS Code, the task `install-extension` is left to CI). The spec files a change touches run with the
+file the repository ships adds the lint of the driver files. The step `driver tasks`, which runs every task of the repository's
+`.maxtasks` files and builds every target of its project files, each in a scratch copy of the repository, is left to continuous
+integration. The spec files a change touches run with the
 sanitizer's checks, and what passes is recorded in `specs/passed.txt`. The debug-info step and the benchmarks' compile run in a focused
 gate only for a change of their own files; continuous integration runs both.
 
@@ -160,7 +160,7 @@ allocated, the processor time, the peak memory and the time of each stage are pr
 
 ## Renewing the seed
 
-The seed is renewed only when `maxon-bin/`, `tools/gate/` or `tools/gen/` is to use a language feature that the seed does not compile
+The seed is renewed only when `maxon-bin/`, `tools/gate/`, `tools/gen/` or `tools/sitesync/` is to use a language feature that the seed does not compile
 or a library API that its release's library does not have; `runtime/` and `stdlib/` never wait for a renewal. Land the feature written
 without using it, renew the seed, and commit the new pin with the first use of the feature. `.\tools\seed.ps1` on Windows, with Git for Windows' `bash`, and
 `./tools/seed.sh` on Linux and macOS are the freeze and the publish in one command, each with an authenticated `gh`:

@@ -1,0 +1,142 @@
+// The policy of a release download is written once, in the libraries of the scripts. The installers are served on their own
+// and cannot source them, so each holds a copy between two marker lines.
+
+typealias OutputFiles = Array with OutputFile
+
+typealias PolicyCopies = Array with PolicyCopy
+
+let embedBeginMarker = "# >>> generated from "
+
+let embedEndMarker = "# <<< generated"
+
+let embedWriter = "tools/sitesync"
+
+let websitePrefix = "website/"
+
+// OutputFile is a file the sync writes: what it holds, and what its source makes of it.
+type OutputFile
+	// The path from the website's directory.
+	let label as String
+	let from as String
+	let path as FilePath
+	let current as String
+	let next as String
+
+	static function make(consumes label String, consumes from String, consumes path FilePath, consumes current String, consumes next String) returns Self
+		return Self{label: label, from: from, path: path, current: current, next: next}
+	end 'make'
+end 'OutputFile'
+
+// PolicyCopy is a library of the download's policy and the installer that holds a copy of it.
+type PolicyCopy
+	let source as String
+	let target as String
+	// What the installer writes for each tab that indents a line of the library.
+	let tabText as String
+	let asciiOnly as bool
+
+	static function make(consumes source String, consumes target String, consumes tabText String, asciiOnly bool) returns Self
+		return Self{source: source, target: target, tabText: tabText, asciiOnly: asciiOnly}
+	end 'make'
+
+	function restyle(line String) returns String
+		var tabs = 0 as Count
+		while tabs < line.byteLength() and line.byteAt(tabs) == tabByte 'tabs'
+			tabs = tabs + 1
+		end 'tabs'
+		return "{tabText.repeated(tabs)}{line.sliceBytes(tabs, endPos: line.byteLength())}"
+	end 'restyle'
+end 'PolicyCopy'
+
+// install.ps1 indents by four spaces, and Windows PowerShell 5.1 decodes it as ISO-8859-1.
+function installerPolicyCopies() returns PolicyCopies
+	return [PolicyCopy.make("tools/scripts/lib/download.sh", target: "website/public/install.sh", tabText: "\t", asciiOnly: false), PolicyCopy.make("tools/scripts/lib/download.ps1", target: "website/public/install.ps1", tabText: "    ", asciiOnly: true)]
+end 'installerPolicyCopies'
+
+// libraryBody is what follows a library's header, the comment that opens the file and ends at its first blank line, without
+// the blank lines at its ends.
+function libraryBody(text String) returns StringArray
+	var body = StringArray.create(0)
+	var inHeader = true
+	for line in text.split("\n") 'lines'
+		let blank = line.trim().isEmpty()
+		if inHeader 'header'
+			inHeader = not blank
+			continue 'lines'
+		end 'header'
+		if blank and body.count() == 0 then continue 'lines'
+		body.push(line.clone())
+	end 'lines'
+	while body.count() > 0 and body.last().isEmpty() 'trailing'
+		_ = body.pop()
+	end 'trailing'
+	return body
+end 'libraryBody'
+
+// embedGeneratedBlock is the text with the lines from its begin marker to its end marker replaced by the block of source,
+// indented as the begin marker is, or nothing where the markers are not there once each and in order.
+function embedGeneratedBlock(text String, target String, source String, body StringArray, mutates problems Problems) returns Option with String
+	let lines = text.split("\n")
+	var begins = 0 as Count
+	var ends = 0 as Count
+	var begin = 0 as Count
+	var close = 0 as Count
+	var indent = ""
+	for (index, line) in lines.enumerated() 'lines'
+		let indented = Markdown.indentEnd(line, begin: 0, until: line.byteLength())
+		if Markdown.startsWithAt(line, at: indented, until: line.byteLength(), prefix: embedBeginMarker) 'opens'
+			begins = past(begins, count: 1)
+			begin = index as Count
+			indent = line.sliceBytes(0, endPos: indented).clone()
+		end 'opens'
+		if line.trim() == embedEndMarker 'closes'
+			ends = past(ends, count: 1)
+			close = index as Count
+		end 'closes'
+	end 'lines'
+	if begins != 1 or ends != 1 or close < begin 'unmarked'
+		problems.push("{target}: must hold one \"{embedBeginMarker}{source} ...\" line followed by one \"{embedEndMarker}\" line, between which the policy of {source} is written")
+		return Option.none
+	end 'unmarked'
+	var written = StringArray.create(0)
+	for (index, line) in lines.enumerated() 'kept'
+		if index as Count == begin 'block'
+			written.push("{indent}{embedBeginMarker}{source} by {embedWriter}: edit that file, never this block")
+			for held in body 'body'
+				var placed = ""
+				if not held.isEmpty() then placed = "{indent}{held}"
+				written.push(placed)
+			end 'body'
+			written.push("{indent}{embedEndMarker}")
+		end 'block'
+		if (index as Count) < begin or index as Count > close then written.push(line.clone())
+	end 'kept'
+	return Option.some(written.joined(separator: "\n"))
+end 'embedGeneratedBlock'
+
+// installerPolicyOutputs are the installers with the policy of their libraries written into them.
+function installerPolicyOutputs(root FilePath, mutates problems Problems) returns OutputFiles
+	var outputs = OutputFiles.create(0)
+	for copy in installerPolicyCopies() 'installers'
+		let library = repoText(root, path: copy.source, problems: problems)
+		if not library.isSome() then continue 'installers'
+		var body = StringArray.create(0)
+		var ascii = true
+		for line in libraryBody(library.unwrap()) 'body'
+			ascii = ascii and line.isAscii()
+			body.push(copy.restyle(line))
+		end 'body'
+		if copy.asciiOnly and not ascii 'unfit'
+			problems.push("{copy.source}: holds a non-ASCII character, which {copy.target} cannot carry (Windows PowerShell 5.1 decodes it as ISO-8859-1)")
+			continue 'installers'
+		end 'unfit'
+		let current = repoText(root, path: copy.target, problems: problems)
+		if not current.isSome() then continue 'installers'
+		let text = current.unwrap()
+		let next = embedGeneratedBlock(text, target: copy.target, source: copy.source, body: body, problems: problems)
+		if not next.isSome() then continue 'installers'
+		let label = try copy.target.cutPrefix(websitePrefix) otherwise panic("sitesync: an installer outside the website: {copy.target}")
+		outputs.push(OutputFile.make(label.clone(), from: copy.source.clone(), path: root.join(copy.target), current: text.clone(), next: next.unwrap()))
+	end 'installers'
+	return outputs
+end 'installerPolicyOutputs'

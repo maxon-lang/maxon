@@ -196,7 +196,7 @@ need() {
 
 DownloadCaller="maxon-install"
 
-# >>> generated from tools/scripts/lib/download.sh by website/scripts/sync-docs.mjs: edit that file, never this block
+# >>> generated from tools/scripts/lib/download.sh by tools/sitesync: edit that file, never this block
 DownloadAttempts=6
 DownloadFirstBackoffSeconds=1
 DownloadBackoffFactor=2

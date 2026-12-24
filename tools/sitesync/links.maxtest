@@ -1,0 +1,165 @@
+// linkedSources are a site with a source of three pages and a part that is not published, a source whose one page fails,
+// a source that failed, the error codes' page, and two pages of its own to link from.
+function linkedSources() returns Site
+	var site = Site.new()
+	var pages = AssembledPages.create(0)
+	var problems = Problems.create(0)
+	let target = SourceSpec.make("TARGET.md", pages: SourcePages.listed([PageSpec.withPreamble("language/first.md", sections: StringArray.create(0)), PageSpec.make("language/one.md", sections: ["One"]), PageSpec.make("language/two.md", sections: ["Two"])]), notPublished: ["Hidden"])
+	assembleSample(target, lines: ["# Target", "", "intro", "## One", "text", "### Deep", "## Two", "text", "### Sub", "## Hidden", "### Secret"], site: site, pages: pages, problems: problems)
+	if problems.count() > 0 then panic("problems: {problems.joined(separator: "\n")}")
+	let broken = SourceSpec.make("BROKEN.md", pages: SourcePages.listed([PageSpec.withPreamble("language/broken.md", sections: ["Part"])]), notPublished: StringArray.create(0))
+	assembleSample(broken, lines: ["# Broken", "", "    ## Code", "", "## Part", "### Kept"], site: site, pages: pages, problems: problems)
+	if problems.count() == 0 then panic("BROKEN.md did not fail")
+	site.addSource("FAILED.md", state: SourceState.failed)
+	var unreadable = Problems.create(0)
+	let codes = PageDocument.read("error codes", text: "## Lexer (E1xxx)\n\n### E1001 — `bad`", problems: unreadable)
+	site.addErrorCodesPage(codes.headings)
+	site.serve("/blog/", anchors: RouteAnchors.unseen)
+	site.serve("/docs/language/overview/", anchors: RouteAnchors.headings(["_top"]))
+	site.serve("/docs/language/sample/", anchors: RouteAnchors.headings(["_top", "here"]))
+	site.serve("/docs/about/", anchors: RouteAnchors.headings(["_top", "team"]))
+	return site
+end 'linkedSources'
+
+// linkedOn is what a link to the target becomes on the page, or the problems it raises.
+function linkedOn(route String, origin LinkOrigin, target String) returns String
+	var site = linkedSources()
+	var problems = Problems.create(0)
+	let written = site.resolveLinks(FencedLines.read("[a]({target})"), route: route, origin: origin, problems: problems)
+	if problems.count() > 0 then return problems.joined(separator: "\n")
+	return written.sliceBytes("[a](".byteLength(), endPos: try written.byteLength() - ")".byteLength() otherwise panic("no link")).clone()
+end 'linkedOn'
+
+function fromSource(target String) returns String
+	return linkedOn("/docs/language/sample/", origin: LinkOrigin.synced("SAMPLE.md", page: "language/sample.md", sourceLines: [SourceLine.some(7)]), target: target)
+end 'fromSource'
+
+function fromPage(target String) returns String
+	return linkedOn("/docs/about/", origin: LinkOrigin.handWritten("website/about.md"), target: target)
+end 'fromPage'
+
+// sourceProblem is the problem of a link of the source page.
+function sourceProblem(problem String) returns String
+	return "docs/SAMPLE.md:7 (on language/sample.md): {problem}"
+end 'sourceProblem'
+
+function pageProblem(problem String) returns String
+	return "website/about.md:1: {problem}"
+end 'pageProblem'
+
+test 'a route follows from the path of a page'
+	try Expect.equal(routeOf("index.astro"), expected: "/")
+	try Expect.equal(routeOf("examples.astro"), expected: "/examples/")
+	try Expect.equal(routeOf("docs/index.md"), expected: "/docs/")
+	try Expect.equal(routeOf("docs/cli/index.md"), expected: "/docs/cli/")
+	try Expect.equal(routeOf("docs/getting-started/tour.mdx"), expected: "/docs/getting-started/tour/")
+	try Expect.equal(routeOfDocsPage("cli/error-codes.md"), expected: "/docs/cli/error-codes/")
+end 'a route follows from the path of a page'
+
+test 'a link with a scheme is left as written'
+	try Expect.equal(fromSource("https://go.dev/x#y"), expected: "https://go.dev/x#y")
+	try Expect.equal(fromPage("mailto:a@b"), expected: "mailto:a@b")
+	try Expect.equal(fromPage("vscode-insiders+x.y:z"), expected: "vscode-insiders+x.y:z")
+end 'a link with a scheme is left as written'
+
+test 'a source links a site route only to a page that is not generated'
+	try Expect.equal(fromSource("/blog/"), expected: "/blog/")
+	try Expect.equal(fromSource("/docs/about/#team"), expected: "/docs/about/#team")
+	try Expect.equal(fromSource("/docs/language/one/"), expected: sourceProblem("\"/docs/language/one/\" is a route to a generated page — link its source instead (#anchor, FILE.md#anchor, or ../maxon-bin/diag/codes.tsv#eXXXX)"))
+end 'a source links a site route only to a page that is not generated'
+
+test 'a hand-written page links by route and by its own anchors, and by nothing relative'
+	try Expect.equal(fromPage("/docs/language/one/#deep"), expected: "/docs/language/one/#deep")
+	try Expect.equal(fromPage("#team"), expected: "#team")
+	try Expect.equal(fromPage("/docs/about/#team"), expected: "#team")
+	try Expect.equal(fromPage("/docs/about/"), expected: "#_top")
+	try Expect.equal(fromPage("TARGET.md"), expected: pageProblem("\"TARGET.md\" is a relative link on a hand-written page, which the sync does not rewrite — link a page by its route (/docs/…/) and a heading of this page by #anchor"))
+end 'a hand-written page links by route and by its own anchors, and by nothing relative'
+
+test 'a link into a source leads to the page that takes the heading'
+	try Expect.equal(fromSource("TARGET.md"), expected: "/docs/language/first/")
+	try Expect.equal(fromSource("TARGET.md#target"), expected: "/docs/language/first/")
+	try Expect.equal(fromSource("TARGET.md#one"), expected: "/docs/language/one/")
+	try Expect.equal(fromSource("TARGET.md#deep"), expected: "/docs/language/one/#deep")
+	try Expect.equal(fromSource("TARGET.md#sub"), expected: "/docs/language/two/#sub")
+end 'a link into a source leads to the page that takes the heading'
+
+test 'a link to the error codes table leads to their page and the code heading'
+	try Expect.equal(fromSource("../maxon-bin/diag/codes.tsv"), expected: "/docs/cli/error-codes/")
+	try Expect.equal(fromSource("../maxon-bin/diag/codes.tsv#e1001"), expected: "/docs/cli/error-codes/#e1001--bad")
+	try Expect.equal(fromSource("../maxon-bin/diag/codes.tsv#E1001"), expected: sourceProblem("\"../maxon-bin/diag/codes.tsv#E1001\" names no code the registry declares (write the code in lower case, e.g. #e3014)"))
+	try Expect.equal(fromSource("../maxon-bin/diag/codes.tsv#e9999"), expected: sourceProblem("\"../maxon-bin/diag/codes.tsv#e9999\" names no code the registry declares (write the code in lower case, e.g. #e3014)"))
+	try Expect.equal(fromPage("/docs/cli/error-codes/#lexer-e1xxx"), expected: "/docs/cli/error-codes/#lexer-e1xxx")
+end 'a link to the error codes table leads to their page and the code heading'
+
+test 'a relative link that names no document beside its source has no route'
+	for target in ["../README.md", "diag/x.md", "codes.tsv", ".md", "TARGET.md?x"] 'targets'
+		try Expect.equal(fromSource(target), expected: sourceProblem("the relative link \"{target}\" has no route on the site"))
+	end 'targets'
+end 'a relative link that names no document beside its source has no route'
+
+test 'a document that is no synced source is linked by its mapped route, without an anchor'
+	try Expect.equal(fromSource("QUICK_REFERENCE.md"), expected: "/docs/language/overview/")
+	try Expect.equal(fromSource("STYLE_GUIDE.md"), expected: sourceProblem("\"STYLE_GUIDE.md\" leads to /docs/best-practices/writing-maxon-code/, which no page of the site serves"))
+	try Expect.equal(fromSource("STYLE_GUIDE.md#comments"), expected: sourceProblem("\"STYLE_GUIDE.md#comments\" links into STYLE_GUIDE.md, which has no page of its own to hold that anchor"))
+	try Expect.equal(fromSource("OTHER.md"), expected: sourceProblem("\"OTHER.md\" links OTHER.md, which is not a synced source and has no route mapped"))
+end 'a document that is no synced source is linked by its mapped route, without an anchor'
+
+test 'a link into a source names a heading it publishes'
+	try Expect.equal(fromSource("TARGET.md#gone"), expected: sourceProblem("\"TARGET.md#gone\" names an anchor no heading in docs/TARGET.md produces"))
+	try Expect.equal(fromSource("TARGET.md#secret"), expected: sourceProblem("\"TARGET.md#secret\" links into \"## Hidden\", which is not published"))
+end 'a link into a source names a heading it publishes'
+
+test 'a link into what failed is not reported again'
+	try Expect.equal(fromSource("FAILED.md#anything"), expected: "FAILED.md#anything")
+	try Expect.equal(fromSource("BROKEN.md#kept"), expected: "BROKEN.md#kept")
+	try Expect.equal(fromPage("/docs/language/broken/#anything"), expected: "/docs/language/broken/#anything")
+end 'a link into what failed is not reported again'
+
+test 'a link leads to a route the site serves'
+	try Expect.equal(fromPage("/docs/gone/#x"), expected: pageProblem("\"/docs/gone/#x\" leads to /docs/gone/, which no page of the site serves"))
+	try Expect.equal(fromPage("/blog/"), expected: "/blog/")
+	try Expect.equal(fromPage("/blog/#x"), expected: pageProblem("\"/blog/#x\" names an anchor on /blog/, whose headings the sync cannot read — link the page without one"))
+end 'a link leads to a route the site serves'
+
+test 'a link names a heading of its route, and is told where the heading is'
+	try Expect.equal(fromPage("#gone"), expected: pageProblem("\"#gone\" names #gone, which no heading of /docs/about/ produces"))
+	try Expect.equal(fromPage("#here"), expected: pageProblem("\"#here\" names #here, which no heading of /docs/about/ produces — the heading is at /docs/language/sample/#here"))
+	try Expect.equal(fromPage("#deep"), expected: pageProblem("\"#deep\" names #deep, which no heading of /docs/about/ produces — the heading is at /docs/language/one/#deep"))
+	try Expect.equal(fromPage("#one"), expected: pageProblem("\"#one\" names #one, which no heading of /docs/about/ produces — the heading is at /docs/language/one/"))
+end 'a link names a heading of its route, and is told where the heading is'
+
+test 'a link stands in a definition or behind a bracket, and not in code'
+	var site = linkedSources()
+	var problems = Problems.create(0)
+	let body = ["[a](TARGET.md#one) `[b](TARGET.md#gone)` [c](TARGET.md#deep \"Deep\")", "```", "[d](TARGET.md#gone)", "```", "  [e]: TARGET.md#sub \"Sub\"", "![f](TARGET.md)", "g](has space) [h]() [i](TARGET.md#one 'x') [j](TARGET.md#one"].joined(separator: "\n")
+	let written = site.resolveLinks(FencedLines.read(body), route: "/docs/language/sample/", origin: LinkOrigin.handWritten("page"), problems: problems)
+	try Expect.equal(problems.count(), expected: 4)
+	try Expect.equal(site.linksResolved, expected: 4)
+	try Expect.equal(written, expected: body)
+	var accepted = Problems.create(0)
+	let origin = LinkOrigin.synced("SAMPLE.md", page: "language/sample.md", sourceLines: [SourceLine.some(1), SourceLine.some(2), SourceLine.some(3), SourceLine.some(4), SourceLine.some(5), SourceLine.some(6), SourceLine.some(7)])
+	let resolved = site.resolveLinks(FencedLines.read(body), route: "/docs/language/sample/", origin: origin, problems: accepted)
+	try Expect.equal(accepted.joined(separator: "\n"), expected: "")
+	try Expect.equal(resolved, expected: ["[a](/docs/language/one/) `[b](TARGET.md#gone)` [c](/docs/language/one/#deep \"Deep\")", "```", "[d](TARGET.md#gone)", "```", "  [e]: /docs/language/two/#sub \"Sub\"", "![f](/docs/language/first/)", "g](has space) [h]() [i](TARGET.md#one 'x') [j](TARGET.md#one"].joined(separator: "\n"))
+end 'a link stands in a definition or behind a bracket, and not in code'
+
+test 'the site serves its marketing pages, its public files and the blog index, with headings unseen'
+	let root = fixtureRoot()
+	writeFixture(root, path: "website/src/pages/index.astro", lines: ["<html/>"])
+	writeFixture(root, path: "website/src/pages/og/[...slug].png.ts", lines: [""])
+	writeFixture(root, path: "website/src/pages/deep/er.astro", lines: [""])
+	writeFixture(root, path: "website/src/pages/stray.ts", lines: [""])
+	writeFixture(root, path: "website/public/install.sh", lines: [""])
+	writeFixture(root, path: "website/public/_headers", lines: [""])
+	var site = Site.new()
+	var problems = Problems.create(0)
+	addServedRoutes(root, site: site, problems: problems)
+	removeFixture(root)
+	var served = StringArray.create(0)
+	for route in site.routes 'routes'
+		served.push(route.path.clone())
+	end 'routes'
+	try Expect.equal(served.joined(separator: " "), expected: "/blog/ /deep/er/ / /install.sh")
+	try Expect.equal(problems.joined(separator: "\n"), expected: "src/pages/stray.ts: not an .astro page, so the sync cannot tell the route it serves")
+end 'the site serves its marketing pages, its public files and the blog index, with headings unseen'

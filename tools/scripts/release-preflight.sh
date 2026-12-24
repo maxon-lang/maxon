@@ -32,8 +32,6 @@ cd "$repo_root"
 # shellcheck disable=SC1091
 . tools/scripts/lib/system-temp.sh
 
-WebsiteDir="website"
-SyncDocsScript="scripts/sync-docs.mjs"
 InstallShPath="website/public/install.sh"
 CiWorkflow="ci.yml"
 
@@ -71,14 +69,10 @@ fi
 # ⛔ **A DRIFTED COPY OF `docs/` FAILS `website.yml`'s BUILD, ITS DEPLOY IS GATED `needs: build` AND
 # THEREFORE SKIPS, AND THE RUN STILL REPORTS SUCCESS.** maxon.dev then stays on the previous release
 # while the published notes link to a post that does not exist.
-if [ ! -f "$WebsiteDir/$SyncDocsScript" ]; then
-	check_fail website-docs-sync "$WebsiteDir/$SyncDocsScript is missing"
-elif ! command -v node >/dev/null 2>&1; then
-	check_fail website-docs-sync "node is not on PATH, so the check that gates the website build cannot run here"
-elif ( cd "$WebsiteDir" && node "$SyncDocsScript" --check ) > "$work/sync.out" 2>&1; then
-	check_pass website-docs-sync "the pages and generated files copied from docs/ and RELEASE_NOTES.md still match"
+if ./tools/gate.sh site --check > "$work/sync.out" 2>&1; then
+	check_pass website-docs-sync "the site's generated pages and the installers' generated blocks match their sources"
 else
-	check_fail website-docs-sync "a page or generated file copied from docs/ or RELEASE_NOTES.md has drifted — website.yml's build fails on this and its deploy then skips"
+	check_fail website-docs-sync "./tools/gate.sh site --check failed: website.yml's build fails on this and its deploy then skips"
 	check_detail "$work/sync.out"
 fi
 

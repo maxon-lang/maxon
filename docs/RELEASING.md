@@ -45,7 +45,7 @@ match the release's `SHA256SUMS`.
 
 ### Renewing the seed — `tools/seed.ps1` and `tools/seed.sh`
 
-The seed is renewed only when `maxon-bin/`, `tools/gate/` or `tools/gen/` is to use a language feature the seed does not compile
+The seed is renewed only when `maxon-bin/`, `tools/gate/`, `tools/gen/` or `tools/sitesync/` is to use a language feature the seed does not compile
 or a library API its release's library does not have (`maxon-bin/AGENTS.md`, "Building and testing"): land the feature written
 without using it, then renew, and commit the new pin as that section says. `runtime/` and `stdlib/` never wait for a renewal. `.\tools\seed.ps1` on Windows, with Git for Windows' `bash`, and `./tools/seed.sh` on Linux and macOS are the freeze and the
 publish in one command, the same four steps with the same arguments, each needing an authenticated `gh`:
@@ -341,8 +341,7 @@ them on its project file, and `maxon breaking-changes` lists them (CLI_REFERENCE
 `RELEASE_NOTES.md:<line>: <what>`, a release heading that is malformed, out of order or named twice, and a
 breaking change that is empty, has no `Fix:` line or two, or is followed by a line that is neither its
 continuation, a blank line nor a heading, so the gate's `generators` step fails on a malformed entry. `tools/scripts/release-notes.sh
---section=<version>` refuses a version the file has no heading for, and `website.yml` fails on a page that
-has drifted from it.
+--section=<version>` refuses a version the file has no heading for.
 
 **`## Unreleased` holds the source breaks of the release being prepared: Maxon code that compiled with the
 previous release and does not compile or behaves differently with this one.** The change that causes one adds
@@ -467,7 +466,7 @@ tools/scripts/release-notes.sh --commits-since
 ```
 
 Read what landed and write the `## 0.1.1` section by hand — what a user would want to know, not what
-each commit did. See **The release notes** above: rename `## Unreleased` to `## 0.1.1 — YYYY-MM-DD`, whose breaking changes are already in place, and add the other subsections. Then run `node website/scripts/sync-docs.mjs` and commit what it regenerates with the entry.
+each commit did. See **The release notes** above: rename `## Unreleased` to `## 0.1.1 — YYYY-MM-DD`, whose breaking changes are already in place, and add the other subsections. Then run `./tools/gate.sh generate` and `./tools/gate.sh site` and commit what they regenerate with the entry.
 
 When `tools/scripts/extension-release-gate.sh` does not answer `skip`, the extension ships with this release: set
 `vscode-extension/package.json`'s `"version"` to this month's `YEAR.MONTH.0` (PATCH one past the last if a version

@@ -1,0 +1,472 @@
+// The routes the site serves with their anchors, and the one place a link of a page is decided.
+
+typealias ServedRoutes = Array with ServedRoute
+
+typealias SyncedSources = Array with SyncedSource
+
+// Where each anchor of a source leads, by the id the repository's own rendering gives the heading.
+typealias Landings = Map with (String, Landing)
+
+typealias ErrorCodeSlugs = Map with (String, String)
+
+let openBracketByte = 91 as Byte
+
+let closeBracketByte = 93 as Byte
+
+let openParenByte = 40 as Byte
+
+let quoteByte = 34 as Byte
+
+let linkOpening = "]("
+
+let routeExtensions = [".mdx", markdownSuffix, ".astro"]
+
+// RouteAnchors is what a link may name on a route.
+union RouteAnchors
+	headings(ids StringArray)
+	// A route that is not markdown the sync reads: a marketing page, a public file.
+	unseen
+	// A page whose headings failed, which is reported already.
+	failed
+end 'RouteAnchors'
+
+type ServedRoute
+	let path as String
+	let anchors as RouteAnchors
+
+	static function make(consumes path String, consumes anchors RouteAnchors) returns Self
+		return Self{path: path, anchors: anchors}
+	end 'make'
+
+	function holds(anchor String) returns bool
+		match anchors 'anchors'
+			headings(ids) then return ids.contains(anchor)
+			unseen or
+			failed then return false
+		end 'anchors'
+	end 'holds'
+end 'ServedRoute'
+
+// Landing is where an anchor of a source leads on the site.
+union Landing
+	top(page String)
+	heading(page String, slug String)
+	// A heading of a page that failed, which is reported already.
+	failedPage(page String)
+	unpublished(part PartKey)
+
+	// route is where the site has the heading, or nothing where it is not published.
+	function route() returns Option with String
+		match self 'landing'
+			top(page) then return Option.some(routeOfDocsPage(page))
+			heading(page, slug) then return Option.some("{routeOfDocsPage(page)}#{slug}")
+			failedPage(page) then return Option.some(routeOfDocsPage(page))
+			unpublished then return Option.none
+		end 'landing'
+	end 'route'
+end 'Landing'
+
+union SourceState
+	// Its problems are reported, so a link into it is not.
+	failed
+	assembled(firstPage String, anchors Landings)
+end 'SourceState'
+
+type SyncedSource
+	// The document's name.
+	let file as String
+	let state as SourceState
+
+	static function make(consumes file String, consumes state SourceState) returns Self
+		return Self{file: file, state: state}
+	end 'make'
+
+	// routeHolding is where the site has the heading of the source with this anchor.
+	function routeHolding(anchor String) returns Option with String
+		match state 'state'
+			failed then return Option.none
+			assembled(_, anchors) then return routeIn(anchors, anchor: anchor)
+		end 'state'
+	end 'routeHolding'
+end 'SyncedSource'
+
+function routeIn(anchors Landings, anchor String) returns Option with String
+	let landing = try anchors.get(anchor) otherwise return Option.none
+	return landing.route()
+end 'routeIn'
+
+// LinkOrigin is what a page's links are written in: a source, which the repository renders too, or the page itself.
+union LinkOrigin
+	synced(file String, page String, sourceLines SourceLines)
+	handWritten(label String)
+
+	// placeOf names the line of the page's body, counted from 0, as its author finds it.
+	function placeOf(index Count) returns String
+		match self 'origin'
+			synced(file, page, sourceLines) then return sourcePlace(file, page: page, sourceLines: sourceLines, index: index)
+			handWritten(label) then return "{label}:{past(index, count: 1)}"
+		end 'origin'
+	end 'placeOf'
+end 'LinkOrigin'
+
+function sourcePlace(file String, page String, sourceLines SourceLines, index Count) returns String
+	let held = try sourceLines.get(index) otherwise panic("sitesync: no line {index} on {page}")
+	return "{sourcePath(file)}:{held.clone().unwrap()} (on {page})"
+end 'sourcePlace'
+
+// LinkTarget is where a link's target stands in its line, and where the link ends.
+type LinkTarget
+	let start as Count
+	let until as Count
+	let linkEnd as Count
+
+	static function make(start Count, until Count, linkEnd Count) returns Self
+		return Self{start: start, until: until, linkEnd: linkEnd}
+	end 'make'
+
+	function of(line String) returns String
+		return line.sliceBytes(start, endPos: until).clone()
+	end 'of'
+end 'LinkTarget'
+
+// routeOf is the route of a page of the content collection or of the pages directory, which both serve from the root.
+function routeOf(path String) returns String
+	let stem = withoutExtension(path, extensions: routeExtensions)
+	if stem == "index" then return "/"
+	if stem.endsWith("/index") then return "/{stem.sliceBytes(0, endPos: try stem.byteLength() - "index".byteLength() otherwise panic("sitesync: a path shorter than its end"))}"
+	return "/{stem}/"
+end 'routeOf'
+
+// withoutExtension is the path without the first of the extensions it ends in, or the path where it ends in none.
+function withoutExtension(path String, extensions StringArray) returns String
+	for suffix in extensions 'extensions'
+		if not path.endsWith(suffix) then continue 'extensions'
+		let until = try path.byteLength() - suffix.byteLength() otherwise panic("sitesync: a path shorter than its extension")
+		return path.sliceBytes(0, endPos: until).clone()
+	end 'extensions'
+	return path.clone()
+end 'withoutExtension'
+
+function routeOfDocsPage(page String) returns String
+	return routeOf("{docsDir}/{page}")
+end 'routeOfDocsPage'
+
+function anchorsOf(headings Headings) returns StringArray
+	var ids = [titleAnchor]
+	for heading in headings 'headings'
+		ids.push(heading.slug.clone())
+	end 'headings'
+	return ids
+end 'anchorsOf'
+
+// splitAnchor is a link's target without its anchor, and the anchor where it has one.
+function splitAnchor(target String) returns (String, Option with String)
+	let hash = try target.findFirst("#") otherwise return (target.clone(), Option.none)
+	let at = hash.bytePos()
+	return (target.sliceBytes(0, endPos: at).clone(), Option.some(target.sliceBytes(past(at, count: 1), endPos: target.byteLength()).clone()))
+end 'splitAnchor'
+
+// isExternalLink is whether the target opens with a URL's scheme.
+function isExternalLink(target String) returns bool
+	if target.isEmpty() or not isAsciiLetter(target.byteAt(0)) then return false
+	for at in 1 upto target.byteLength() 'scheme'
+		let c = target.byteAt(at)
+		if c == colonByte then return true
+		if not isAsciiLetter(c) and not isDigit(c) and c != plusByte and c != periodByte and c != hyphenByte then return false
+	end 'scheme'
+	return false
+end 'isExternalLink'
+
+// isSourceName is whether the path is the name of a document beside the one that links it.
+function isSourceName(path String) returns bool
+	let stem = try path.cutSuffix(markdownSuffix) otherwise return false
+	if stem.isEmpty() then return false
+	for c in stem.toByteArray() 'bytes'
+		if not isAsciiLetter(c) and not isDigit(c) and c != underscoreByte and c != hyphenByte then return false
+	end 'bytes'
+	return true
+end 'isSourceName'
+
+// errorCodeOf is the code a heading of the error codes' page opens with, before a space, in lower case.
+function errorCodeOf(plain String) returns Option with String
+	let words = plain.split(" ")
+	let code = (try words.get(0) otherwise panic("sitesync: a text that splits into nothing")).clone()
+	if words.count() < 2 or not isErrorCode(code) then return Option.none
+	return Option.some(code.toLower())
+end 'errorCodeOf'
+
+// definitionTarget is the target of the link reference definition the line is, `[label]: target`.
+function definitionTarget(line String) returns Option with LinkTarget
+	let length = line.byteLength()
+	let indent = spacesEnd(line)
+	if indent > 3 or indent >= length or line.byteAt(indent) != openBracketByte then return Option.none
+	let labelStart = past(indent, count: 1)
+	let close = Markdown.indexOfByte(line, c: closeBracketByte, at: labelStart, until: length)
+	let colon = past(close, count: 1)
+	if close == labelStart or colon >= length or line.byteAt(colon) != colonByte then return Option.none
+	let start = Markdown.indentEnd(line, begin: past(colon, count: 1), until: length)
+	var stop = start
+	while stop < length and not isSpaceOrTab(line.byteAt(stop)) 'target'
+		stop = stop + 1
+	end 'target'
+	if stop == start then return Option.none
+	return Option.some(LinkTarget.make(start, until: stop, linkEnd: stop))
+end 'definitionTarget'
+
+// inlineTarget is the target of the link whose `](` starts at at: `](target)` or `](target "title")`.
+function inlineTarget(line String, at Count) returns Option with LinkTarget
+	let length = line.byteLength()
+	let start = past(at, count: linkOpening.byteLength())
+	var until = start
+	while until < length 'target'
+		let c = line.byteAt(until)
+		if c == openParenByte or c == closingParenByte or isSpaceOrTab(c) then break 'target'
+		until = until + 1
+	end 'target'
+	if until == start then return Option.none
+	var close = until
+	let title = Markdown.indentEnd(line, begin: until, until: length)
+	if title > until and title < length and line.byteAt(title) == quoteByte 'titled'
+		let second = Markdown.indexOfByte(line, c: quoteByte, at: past(title, count: 1), until: length)
+		if second < length then close = past(second, count: 1)
+	end 'titled'
+	if close >= length or line.byteAt(close) != closingParenByte then return Option.none
+	return Option.some(LinkTarget.make(start, until: until, linkEnd: past(close, count: 1)))
+end 'inlineTarget'
+
+// Site is what a link is held to: the routes the site serves with their anchors, and the sources' headings.
+type Site
+	var routes as ServedRoutes
+	var sources as SyncedSources
+	// Each code of the error codes' page, in lower case, and its heading's id.
+	var errorCodeSlugs as ErrorCodeSlugs
+	var linksResolved as Count
+
+	static function new() returns Self
+		return Self{routes: ServedRoutes.create(0), sources: SyncedSources.create(0), errorCodeSlugs: ErrorCodeSlugs.create(), linksResolved: 0}
+	end 'new'
+
+	// serve enters the route, in place of what an earlier page entered at it.
+	function serve(mutates self, consumes path String, consumes anchors RouteAnchors)
+		let route = ServedRoute.make(path, anchors: anchors)
+		let sought = route.path.clone()
+		let found = try routes.findFirstWhere(function(held) gives held.path == sought) otherwise 'added'
+			routes.push(route)
+			return
+		end 'added'
+		try routes.set(found, value: route) otherwise panic("sitesync: a route that is gone")
+	end 'serve'
+
+	function addSource(mutates self, consumes file String, consumes state SourceState)
+		sources.push(SyncedSource.make(file, state: state))
+	end 'addSource'
+
+	function addErrorCodesPage(mutates self, headings Headings)
+		for heading in headings 'headings'
+			let code = errorCodeOf(heading.plain)
+			if code.isSome() then errorCodeSlugs.upsert(code.unwrap(), value: heading.slug.clone())
+		end 'headings'
+		self.serve(routeOfDocsPage(errorCodesPage), anchors: RouteAnchors.headings(anchorsOf(headings)))
+	end 'addErrorCodesPage'
+
+	// resolveLinks is the body with every link of it resolved. A generated page is written with the result; a hand-written
+	// page is checked, and must already say it.
+	function resolveLinks(mutates self, body FencedLines, route String, origin LinkOrigin, mutates problems Problems) returns String
+		var lines = StringArray.create(0)
+		for index in 0 upto body.lines.count() 'lines'
+			let line = body.line(index)
+			if body.isFenced(index) 'fenced'
+				lines.push(line)
+				continue 'lines'
+			end 'fenced'
+			lines.push(self.resolveLine(line, index: index, route: route, origin: origin, problems: problems))
+		end 'lines'
+		return lines.joined(separator: "\n")
+	end 'resolveLinks'
+
+	function resolveLine(mutates self, line String, index Count, route String, origin LinkOrigin, mutates problems Problems) returns String
+		let definition = definitionTarget(line)
+		if definition.isSome() 'definition'
+			let target = definition.unwrap()
+			let resolved = self.resolveLink(target.of(line), index: index, route: route, origin: origin, problems: problems)
+			return "{line.sliceBytes(0, endPos: target.start)}{resolved}{line.sliceBytes(target.until, endPos: line.byteLength())}"
+		end 'definition'
+		let length = line.byteLength()
+		let spans = codeSpans(line)
+		var result = ""
+		var copied = 0 as Count
+		var at = 0 as Count
+		while at < length 'line'
+			var found = Option.none as Option with LinkTarget
+			if Markdown.startsWithAt(line, at: at, until: length, prefix: linkOpening) then found = inlineTarget(line, at: at)
+			if not found.isSome() 'other'
+				at = at + 1
+				continue 'line'
+			end 'other'
+			let target = found.unwrap()
+			if not isInside(spans, at: at) 'link'
+				let resolved = self.resolveLink(target.of(line), index: index, route: route, origin: origin, problems: problems)
+				result = "{result}{line.sliceBytes(copied, endPos: target.start)}{resolved}"
+				copied = target.until
+			end 'link'
+			at = target.linkEnd
+		end 'line'
+		return "{result}{line.sliceBytes(copied, endPos: length)}"
+	end 'resolveLine'
+
+	// resolveLink is what a link's target is on the site. A link that leads nowhere is reported and stays as written.
+	function resolveLink(mutates self, target String, index Count, route String, origin LinkOrigin, mutates problems Problems) returns String
+		if isExternalLink(target) then return target.clone()
+		linksResolved = past(linksResolved, count: 1)
+		let place = origin.placeOf(index)
+		let leads = self.routeOfLink(target, route: route, origin: origin, place: place, problems: problems)
+		if not leads.isSome() then return target.clone()
+		let to = leads.unwrap()
+		self.checkRoute(to, target: target, place: place, problems: problems)
+		let (path, anchor) = splitAnchor(to)
+		if path != route then return to
+		var own = titleAnchor
+		if anchor.isSome() then own = anchor.clone().unwrap()
+		return "#{own}"
+	end 'resolveLink'
+
+	// routeOfLink is the route a link leads to, or nothing once its problem is reported.
+	function routeOfLink(target String, route String, origin LinkOrigin, place String, mutates problems Problems) returns Option with String
+		match origin 'origin'
+			synced(file, _, _) then return self.routeOfSourceLink(target, from: file, place: place, problems: problems)
+			handWritten(_) then return routeOfPageLink(target, route: route, place: place, problems: problems)
+		end 'origin'
+	end 'routeOfLink'
+
+	// A source is read in the repository too, where a site route is a dead link, so it links a generated page through its
+	// source.
+	function routeOfSourceLink(target String, from String, place String, mutates problems Problems) returns Option with String
+		if not target.startsWith("/") then return self.sourceRoute(target, from: from, place: place, problems: problems)
+		for directory in generatedDirs 'directories'
+			if target.startsWith("/{docsDir}/{directory}/") then return refusedLink("{place}: \"{target}\" is a route to a generated page — link its source instead (#anchor, FILE.md#anchor, or {errorCodesLink()}#eXXXX)", problems: problems)
+		end 'directories'
+		return Option.some(target.clone())
+	end 'routeOfSourceLink'
+
+	// sourceRoute is the route of a section of a source: the page that takes the heading, and the anchor it has there.
+	function sourceRoute(target String, from String, place String, mutates problems Problems) returns Option with String
+		let (path, anchor) = splitAnchor(target)
+		if path == errorCodesLink() then return self.errorCodeRoute(target, anchor: anchor, place: place, problems: problems)
+		if not path.isEmpty() and not isSourceName(path) then return refusedLink("{place}: the relative link \"{target}\" has no route on the site", problems: problems)
+		let file = from.clone() if path.isEmpty() else path.clone()
+		let sought = file.clone()
+		let found = try sources.findFirstWhere(function(source) gives source.file == sought) otherwise return unpublishedDocRoute(target, file: file, anchor: anchor, place: place, problems: problems)
+		let source = try sources.get(found) otherwise panic("sitesync: a source that is gone")
+		match source.state 'state'
+			failed then return Option.none
+			assembled(firstPage, anchors) then return routeIntoSource(target, file: file, anchor: anchor, firstPage: firstPage, anchors: anchors, place: place, problems: problems)
+		end 'state'
+	end 'sourceRoute'
+
+	// The anchor of a link to the error codes' table is the lower-cased code.
+	function errorCodeRoute(target String, anchor Option with String, place String, mutates problems Problems) returns Option with String
+		let page = routeOfDocsPage(errorCodesPage)
+		if not anchor.isSome() then return Option.some(page)
+		let slug = try errorCodeSlugs.get(anchor.clone().unwrap()) otherwise return refusedLink("{place}: \"{target}\" names no code the registry declares (write the code in lower case, e.g. #e3014)", problems: problems)
+		return Option.some("{page}#{slug}")
+	end 'errorCodeRoute'
+
+	function checkRoute(route String, target String, place String, mutates problems Problems)
+		let (path, anchor) = splitAnchor(route)
+		let sought = path.clone()
+		let found = try routes.findFirstWhere(function(held) gives held.path == sought) otherwise 'unserved'
+			problems.push("{place}: \"{target}\" leads to {path}, which no page of the site serves")
+			return
+		end 'unserved'
+		if not anchor.isSome() then return
+		let name = anchor.clone().unwrap()
+		let served = try routes.get(found) otherwise panic("sitesync: a route that is gone")
+		match served.anchors 'anchors'
+			headings(ids) then self.checkAnchor(ids, name: name, path: path, target: target, place: place, problems: problems)
+			unseen then problems.push("{place}: \"{target}\" names an anchor on {path}, whose headings the sync cannot read — link the page without one")
+			failed then return
+		end 'anchors'
+	end 'checkRoute'
+
+	function checkAnchor(ids StringArray, name String, path String, target String, place String, mutates problems Problems)
+		if ids.contains(name) then return
+		problems.push("{place}: \"{target}\" names #{name}, which no heading of {path} produces{self.holdersHint(name)}")
+	end 'checkAnchor'
+
+	// holdersHint names where a heading with this anchor is, for a link that names it on the wrong page.
+	function holdersHint(anchor String) returns String
+		var holders = StringArray.create(0)
+		for route in routes 'routes'
+			if route.holds(anchor) then holders.push("{route.path}#{anchor}")
+		end 'routes'
+		for source in sources 'sources'
+			let holder = source.routeHolding(anchor)
+			if not holder.isSome() then continue 'sources'
+			let held = holder.unwrap()
+			if not holders.contains(held) then holders.push(held.clone())
+		end 'sources'
+		if holders.count() == 0 then return ""
+		return " — the heading is at {holders.joined(separator: ", ")}"
+	end 'holdersHint'
+end 'Site'
+
+// routeIntoSource is where a link into an assembled source leads.
+function routeIntoSource(target String, file String, anchor Option with String, firstPage String, anchors Landings, place String, mutates problems Problems) returns Option with String
+	if not anchor.isSome() then return Option.some(routeOfDocsPage(firstPage))
+	let landing = try anchors.get(anchor.clone().unwrap()) otherwise return refusedLink("{place}: \"{target}\" names an anchor no heading in {sourcePath(file)} produces", problems: problems)
+	match landing 'landing'
+		top or
+		heading then return landing.route()
+		failedPage then return Option.none
+		unpublished(part) then return refusedLink("{place}: \"{target}\" links into {part.described()}, which is not published", problems: problems)
+	end 'landing'
+end 'routeIntoSource'
+
+// routeOfPageLink is where a link of a hand-written page leads: it is served as written, so it links every page by its
+// route.
+function routeOfPageLink(target String, route String, place String, mutates problems Problems) returns Option with String
+	if target.startsWith("/") then return Option.some(target.clone())
+	if target.startsWith("#") then return Option.some("{route}{target}")
+	return refusedLink("{place}: \"{target}\" is a relative link on a hand-written page, which the sync does not rewrite — link a page by its route (/docs/…/) and a heading of this page by #anchor", problems: problems)
+end 'routeOfPageLink'
+
+// refusedLink reports why a link leads nowhere.
+function refusedLink(problem String, mutates problems Problems) returns Option with String
+	problems.push(problem.clone())
+	return Option.none
+end 'refusedLink'
+
+// unpublishedDocRoute is where a link to a document that is not a synced source leads.
+function unpublishedDocRoute(target String, file String, anchor Option with String, place String, mutates problems Problems) returns Option with String
+	for (name, route) in unpublishedDocRoutes 'routes'
+		if name != file then continue 'routes'
+		if not anchor.isSome() then return Option.some(route.clone())
+		return refusedLink("{place}: \"{target}\" links into {file}, which has no page of its own to hold that anchor", problems: problems)
+	end 'routes'
+	return refusedLink("{place}: \"{target}\" links {file}, which is not a synced source and has no route mapped", problems: problems)
+end 'unpublishedDocRoute'
+
+function isInside(spans CodeSpans, at Count) returns bool
+	for span in spans 'spans'
+		if at >= span.start and at < span.until then return true
+	end 'spans'
+	return false
+end 'isInside'
+
+// addServedRoutes enters the routes the site serves from outside the content collection.
+function addServedRoutes(root FilePath, mutates site Site, mutates problems Problems)
+	site.serve(blogIndexRoute, anchors: RouteAnchors.unseen)
+	for path in filesUnder(root, path: "{websitePrefix}{pagesDir}", problems: problems) 'pages'
+		// A dynamic route's pages are not files.
+		if path.contains("[") then continue 'pages'
+		if not path.endsWith(".astro") 'other'
+			problems.push("{pagesDir}/{path}: not an .astro page, so the sync cannot tell the route it serves")
+			continue 'pages'
+		end 'other'
+		site.serve(routeOf(path), anchors: RouteAnchors.unseen)
+	end 'pages'
+	// Cloudflare Pages reads a `_`-prefixed file of the output as its configuration and does not serve it.
+	for path in filesUnder(root, path: "{websitePrefix}{publicDir}", problems: problems) 'public'
+		if not path.startsWith("_") then site.serve("/{path}", anchors: RouteAnchors.unseen)
+	end 'public'
+end 'addServedRoutes'

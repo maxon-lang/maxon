@@ -1,0 +1,42 @@
+let sampleBlock = ["$Attempts = 6", "", "function Get-Url \{", "    return 1", "\}"]
+
+test 'the block between the markers is rewritten, indented as the begin marker is, and nothing else'
+	let text = ["before", "    # >>> generated from lib.ps1 by another writer: stale", "    $Old = 1", "    # <<< generated", "after"].joined(separator: "\n")
+	var problems = Problems.create(0)
+	let next = embedGeneratedBlock(text, target: "install.ps1", source: "lib.ps1", body: sampleBlock, problems: problems).unwrap()
+	try Expect.equal(problems.count(), expected: 0)
+	try Expect.equal(next, expected: ["before", "    # >>> generated from lib.ps1 by tools/sitesync: edit that file, never this block", "    $Attempts = 6", "", "    function Get-Url \{", "        return 1", "    \}", "    # <<< generated", "after"].joined(separator: "\n"))
+	let again = embedGeneratedBlock(next, target: "install.ps1", source: "lib.ps1", body: sampleBlock, problems: problems).unwrap()
+	try Expect.equal(problems.count(), expected: 0)
+	try Expect.equal(again, expected: next)
+end 'the block between the markers is rewritten, indented as the begin marker is, and nothing else'
+
+test 'a file without exactly one pair of markers in order is refused'
+	var problems = Problems.create(0)
+	for text in ["no markers\n", "# <<< generated\n# >>> generated from lib.sh x\n", "# >>> generated from lib.sh x\n# <<< generated\n# >>> generated from lib.sh x\n# <<< generated\n"] 'texts'
+		let next = embedGeneratedBlock(text, target: "install.sh", source: "lib.sh", body: ["A=1"], problems: problems)
+		try Expect.equal(next.isSome(), expected: false)
+	end 'texts'
+	try Expect.equal(problems.count(), expected: 3)
+end 'a file without exactly one pair of markers in order is refused'
+
+test 'the installers hold their libraries without the headers, and the PowerShell one only ASCII'
+	let root = fixtureRoot()
+	writeFixture(root, path: "tools/scripts/lib/download.sh", lines: ["# The header.", "", "", "a() \{", "\tb # —", "\}", ""])
+	writeFixture(root, path: "tools/scripts/lib/download.ps1", lines: ["# The header.", "", "function A \{", "\t\t$b = 1", "\}"])
+	writeFixture(root, path: "website/public/install.sh", lines: ["# >>> generated from stale", "# <<< generated"])
+	writeFixture(root, path: "website/public/install.ps1", lines: ["    # >>> generated from stale", "    # <<< generated"])
+	var problems = Problems.create(0)
+	var written = StringArray.create(0)
+	for output in installerPolicyOutputs(root, problems: problems) 'outputs'
+		written.push("{output.label} from {output.from}\n{output.next}")
+	end 'outputs'
+	writeFixture(root, path: "tools/scripts/lib/download.ps1", lines: ["# The header.", "", "$a = '—'"])
+	var refusals = Problems.create(0)
+	let fit = installerPolicyOutputs(root, problems: refusals).count()
+	removeFixture(root)
+	try Expect.equal(problems.count(), expected: 0)
+	try Expect.equal(written.joined(separator: "|"), expected: "public/install.sh from tools/scripts/lib/download.sh\n# >>> generated from tools/scripts/lib/download.sh by tools/sitesync: edit that file, never this block\na() \{\n\tb # —\n\}\n# <<< generated\n|public/install.ps1 from tools/scripts/lib/download.ps1\n    # >>> generated from tools/scripts/lib/download.ps1 by tools/sitesync: edit that file, never this block\n    function A \{\n            $b = 1\n    \}\n    # <<< generated\n")
+	try Expect.equal(fit, expected: 1)
+	try Expect.equal(refusals.joined(separator: "\n"), expected: "tools/scripts/lib/download.ps1: holds a non-ASCII character, which website/public/install.ps1 cannot carry (Windows PowerShell 5.1 decodes it as ISO-8859-1)")
+end 'the installers hold their libraries without the headers, and the PowerShell one only ASCII'

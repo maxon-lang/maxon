@@ -431,3 +431,27 @@ test 'a stale gate is built once across concurrent launchers even after a builde
 	if reused != stagedGateOutput then panic("the second launcher did not reuse the first build: {reused}")
 	if not current.succeeded or current.standardOutput.trim() != stagedGateOutput then panic("the current gate should run without taking the build lock: {current.output}")
 end 'a stale gate is built once across concurrent launchers even after a builder dies'
+
+test 'gate site gives the site sync its flags, a directory of the built site from where the gate was started'
+	let launch = try sys.absolute(repositoryRoot, path: "website") otherwise panic("no directory to launch from")
+	var forms = Commands.create(0)
+	forms.push(StringArray.create(0))
+	forms.push(["--check"])
+	for args in forms 'forms'
+		let got = siteArgs(args, launch: launch)
+		if not got.isSome() or got.clone().unwrap().joined(separator: " ") != args.joined(separator: " ") then panic("gate site {args.joined(separator: " ")} does not give the sync those words")
+	end 'forms'
+	let built = siteArgs(["--built", "dist"], launch: launch)
+	if not built.isSome() then panic("gate site --built <directory> is refused")
+	let got = FilePath.toSlash(built.clone().unwrap().joined(separator: " "))
+	let want = "--built={FilePath.toSlash(FilePath.joinedSpelling(launch, name: "dist"))}"
+	if got != want then panic("the built site is given as {got}, not {want}")
+	var refused = Commands.create(0)
+	refused.push(["--built"])
+	refused.push(["--check", "extra"])
+	refused.push(["--root=."])
+	refused.push(["--built", "dist", "extra"])
+	for args in refused 'refused'
+		if siteArgs(args, launch: launch).isSome() then panic("gate site takes {args.joined(separator: " ")}")
+	end 'refused'
+end 'gate site gives the site sync its flags, a directory of the built site from where the gate was started'

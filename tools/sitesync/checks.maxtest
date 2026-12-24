@@ -1,0 +1,159 @@
+// fixtureRoot makes a new directory for a test's repository, which removeFixture removes.
+function fixtureRoot() returns FilePath
+	return try Directory.createTemporary("sitesync-*") otherwise panic("no fixture directory")
+end 'fixtureRoot'
+
+function removeFixture(root FilePath)
+	_ = Directory.removeTree(root)
+end 'removeFixture'
+
+// writeFixture writes the lines, each ended, to the file at path below root.
+function writeFixture(root FilePath, path String, lines StringArray)
+	let file = root.join(path)
+	let directory = try file.parent() otherwise panic("no directory for {path}")
+	try Directory.createAll(directory) otherwise panic("cannot make the directory of {path}")
+	try File.writeText(file, content: "{lines.joined(separator: "\n")}\n") otherwise panic("cannot write {path}")
+end 'writeFixture'
+
+function gitIn(root FilePath, arguments StringArray)
+	let run = try Subprocess.runInDirectory(Executable.name("git"), arguments: arguments, directory: root, deadline: 60000) otherwise panic("git cannot be run")
+	if not run.succeeded() then panic("git: {run.stderr}")
+end 'gitIn'
+
+// pathsOf are the repository's paths of a fixture, which has no problem in being listed.
+function pathsOf(root FilePath) returns RepoPaths
+	var problems = Problems.create(0)
+	let listed = trackedRepoPaths(root, problems: problems)
+	if not listed.isSome() then panic("unlisted: {problems.joined(separator: "\n")}")
+	return listed.unwrap()
+end 'pathsOf'
+
+function citedProblemsOf(root FilePath) returns String
+	var problems = Problems.create(0)
+	checkCitedRepoPaths(root, paths: pathsOf(root), problems: problems)
+	return problems.joined(separator: "\n")
+end 'citedProblemsOf'
+
+function tableProblemsOf(root FilePath, names NameTable) returns String
+	var problems = Problems.create(0)
+	checkNameTable(root, names: names, problems: problems)
+	return problems.joined(separator: "\n")
+end 'tableProblemsOf'
+
+// tableRoot makes a repository of the two files of a name table: its rows, and a document that holds, below the lines
+// above, a row for each of documented and then the prose.
+function tableRoot(names NameTable, rows StringArray, above StringArray, documented StringArray, prose String) returns FilePath
+	let root = fixtureRoot()
+	writeFixture(root, path: names.table, lines: rows)
+	var document = above.clone()
+	for row in documented 'rows'
+		document.push("| {row} | Prose |")
+	end 'rows'
+	document.push("")
+	document.push(prose.clone())
+	writeFixture(root, path: names.document, lines: document)
+	return root
+end 'tableRoot'
+
+function runtimeVariablesRoot(documented StringArray) returns FilePath
+	let rows = ["# the table", "const\twordBytes\t8\tplain\truntime\t-\tthe size of a word.", "variable\tmaxProcsVariable\tMAXON_MAX_PROCS\truntime ir\tthe worker count.", "variable\tcountPreemptsVariable\tMAXON_COUNT_PREEMPTS\truntime\tthe preemption counts.", "variable\tcountSlowedVariable\tMAXON_COUNT_SLOWED_SENDS\truntime\tthe slowed sends.", "variable\tcompilerOnlyVariable\tMAXON_COMPILER_ONLY\tir\tread by the compiler alone."]
+	let above = ["# CLI", "| `MAXON_COMPILER_ONLY` | `build` | Not read by a compiled program |", "", "**Read by a compiled program at run time:**", "", "| Variable | Effect |", "|----------|--------|"]
+	return tableRoot(NameTable.runtimeVariables(), rows: rows, above: above, documented: documented, prose: "Prose after the table naming `MAXON_NOT_A_ROW` stays free.")
+end 'runtimeVariablesRoot'
+
+function haltReasonsRoot(documented StringArray) returns FilePath
+	let rows = ["# the table", "unit\tRuntime\tthe runtime unit", "reason\tstreams\tdrives a child that is still running", "reason\tdebugger\tdrives another process", "reason\tcapacity\tis the native buffer policy"]
+	let above = ["# Compiler", "| `// native-only` | `streams` is a word of the directive table |", "", "**Reasons the interpreter halts:**", "", "| Reason | What halts with it |", "|--------|--------------------|"]
+	return tableRoot(NameTable.haltReasons(), rows: rows, above: above, documented: documented, prose: "Prose after the table naming `notAReason` stays free.")
+end 'haltReasonsRoot'
+
+test 'cited repository paths are checked, and globs, build outputs, MCP methods and fences are not'
+	let root = fixtureRoot()
+	writeFixture(root, path: "README.md", lines: ["# Root"])
+	writeFixture(root, path: "stdlib/core/Array.maxon", lines: ["// array"])
+	writeFixture(root, path: "docs/SAMPLE.md", lines: ["# Sample", "Good file `stdlib/core/Array.maxon`, good dir `stdlib/core/`, good root `README.md`.", "Missing file `stdlib/Builtins.maxon` and missing dir `maxon-bin/Debug/`.", "Globs `stdlib/*.maxon` and placeholders `maxon-bin/<target>/regs.maxon` are skipped.", "Build output `maxon-bin/.maxon`, `maxon-bin/.maxon/maxon`, and `maxon-bin/.maxon/maxon.stamp` are skipped.", "MCP method names `tools/list` and `tools/call` are skipped.", "```bash", "cat `stdlib/DoesNotExistInFence.maxon`", "```"])
+	writeFixture(root, path: "maxon-bin/diag/messages.tsv", lines: ["# comment citing `stdlib/IgnoredInComment.maxon`", "goodRow\tErrExample\tSee `stdlib/core/Array.maxon`", "badRow\tErrExample\tSee `stdlib/MissingFromMessages.maxon`"])
+	let problems = citedProblemsOf(root)
+	removeFixture(root)
+	try Expect.equal(problems, expected: ["docs/SAMPLE.md:3: cited repository path `stdlib/Builtins.maxon` does not exist", "docs/SAMPLE.md:3: cited repository path `maxon-bin/Debug` does not exist", "maxon-bin/diag/messages.tsv:3: cited repository path `stdlib/MissingFromMessages.maxon` does not exist"].joined(separator: "\n"))
+end 'cited repository paths are checked, and globs, build outputs, MCP methods and fences are not'
+
+test 'in a worktree, where .git is a file, the paths are those git lists'
+	let root = fixtureRoot()
+	let store = fixtureRoot()
+	writeFixture(root, path: "docs/SAMPLE.md", lines: ["`stdlib/Listed.maxon` and `stdlib/Unlisted.maxon`"])
+	writeFixture(root, path: "stdlib/Listed.maxon", lines: ["// listed"])
+	gitIn(root, arguments: ["init", "-q", "--separate-git-dir={store.join("git").path}"])
+	gitIn(root, arguments: ["add", "-A"])
+	writeFixture(root, path: "stdlib/Unlisted.maxon", lines: ["// unlisted"])
+	let problems = citedProblemsOf(root)
+	removeFixture(root)
+	removeFixture(store)
+	try Expect.equal(problems, expected: "docs/SAMPLE.md:1: cited repository path `stdlib/Unlisted.maxon` does not exist")
+end 'in a worktree, where .git is a file, the paths are those git lists'
+
+test 'a repository git cannot list is a problem, and nothing is walked in its place'
+	let root = fixtureRoot()
+	writeFixture(root, path: ".git", lines: ["no repository"])
+	var problems = Problems.create(0)
+	let listed = trackedRepoPaths(root, problems: problems)
+	removeFixture(root)
+	try Expect.isFalse(listed.isSome())
+	try Expect.equal(problems.count(), expected: 1)
+	try Expect.isTrue(problems.joined(separator: "").startsWith("git ls-files: failed in "))
+end 'a repository git cannot list is a problem, and nothing is walked in its place'
+
+test 'the run-time table is held to the variable rows that go to the runtime'
+	let root = runtimeVariablesRoot(["`MAXON_MAX_PROCS`", "`MAXON_COUNT_PREEMPTS`, `MAXON_COUNT_SLOWED_SENDS`"])
+	let problems = tableProblemsOf(root, names: NameTable.runtimeVariables())
+	removeFixture(root)
+	try Expect.equal(problems, expected: "")
+end 'the run-time table is held to the variable rows that go to the runtime'
+
+test 'a variable row the table lacks and a table row no variable row has are named'
+	let root = runtimeVariablesRoot(["`MAXON_MAX_PROCS`", "`MAXON_COUNT_PREEMPTS`, `MAXON_GONE`", "`MAXON_COMPILER_ONLY`"])
+	let problems = tableProblemsOf(root, names: NameTable.runtimeVariables())
+	removeFixture(root)
+	try Expect.equal(problems, expected: ["docs/CLI_REFERENCE.md:9: `MAXON_GONE` is in the table of the variables a compiled program reads at run time, and no variable row of maxon-bin/backend/abi.tsv that goes to the runtime has that name", "docs/CLI_REFERENCE.md:10: `MAXON_COMPILER_ONLY` is in the table of the variables a compiled program reads at run time, and no variable row of maxon-bin/backend/abi.tsv that goes to the runtime has that name", "maxon-bin/backend/abi.tsv:5: the variable row `MAXON_COUNT_SLOWED_SENDS` goes to the runtime and is not in the table of the variables a compiled program reads at run time, docs/CLI_REFERENCE.md"].joined(separator: "\n"))
+end 'a variable row the table lacks and a table row no variable row has are named'
+
+test 'a document with no table of run-time variables is refused'
+	let root = runtimeVariablesRoot(StringArray.create(0))
+	writeFixture(root, path: "docs/CLI_REFERENCE.md", lines: ["# CLI"])
+	let problems = tableProblemsOf(root, names: NameTable.runtimeVariables())
+	removeFixture(root)
+	try Expect.equal(problems, expected: "docs/CLI_REFERENCE.md: has no table headed \"**Read by a compiled program at run time:**\"")
+end 'a document with no table of run-time variables is refused'
+
+test 'the halt reasons table is held to the reason rows'
+	let root = haltReasonsRoot(["`streams`", "`debugger`", "`capacity`"])
+	let problems = tableProblemsOf(root, names: NameTable.haltReasons())
+	removeFixture(root)
+	try Expect.equal(problems, expected: "")
+end 'the halt reasons table is held to the reason rows'
+
+test 'a reason row the table lacks and a table row no reason row has are named'
+	let root = haltReasonsRoot(["`streams`", "`gone`", "`capacity`"])
+	let problems = tableProblemsOf(root, names: NameTable.haltReasons())
+	removeFixture(root)
+	try Expect.equal(problems, expected: ["docs/COMPILER.md:9: `gone` is in the table of the interpreter's halt reasons, and no reason row of maxon-bin/ir/runtime_entries.tsv has that name: remove the row from docs/COMPILER.md or add the reason row to maxon-bin/ir/runtime_entries.tsv", "maxon-bin/ir/runtime_entries.tsv:4: the reason row `debugger` is not in the table of the interpreter's halt reasons, docs/COMPILER.md: add its row under \"**Reasons the interpreter halts:**\""].joined(separator: "\n"))
+end 'a reason row the table lacks and a table row no reason row has are named'
+
+test 'a document with no table of halt reasons is refused'
+	let root = haltReasonsRoot(StringArray.create(0))
+	writeFixture(root, path: "docs/COMPILER.md", lines: ["# Compiler"])
+	let problems = tableProblemsOf(root, names: NameTable.haltReasons())
+	removeFixture(root)
+	try Expect.equal(problems, expected: "docs/COMPILER.md: has no table headed \"**Reasons the interpreter halts:**\"")
+end 'a document with no table of halt reasons is refused'
+
+test 'a backtick that no other closes is named by its line'
+	let root = fixtureRoot()
+	writeFixture(root, path: "docs/SAMPLE.md", lines: ["A span over `two", "lines`, one of `\\`, ``one of `another` ``, and an escaped \\` stand.", "", "- `item`", "- an `open", "  item", "", "```bash", "echo `", "```"])
+	gitIn(root, arguments: ["init", "-q"])
+	gitIn(root, arguments: ["add", "-A"])
+	var problems = Problems.create(0)
+	checkCodeSpans(root, paths: pathsOf(root), problems: problems)
+	removeFixture(root)
+	try Expect.equal(problems.joined(separator: "\n"), expected: "docs/SAMPLE.md:5: a backtick that no other closes")
+end 'a backtick that no other closes is named by its line'

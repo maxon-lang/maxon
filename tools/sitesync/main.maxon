@@ -1,0 +1,194 @@
+// `sitesync` writes what the repository says of itself into the website: the reference pages from its documents and tables,
+// and the download's policy into the installers.
+//
+//     sitesync [--check] [--root=<directory>]
+//     sitesync --built=<directory> [--root=<directory>]
+
+let exitOK = 0 as ExitCode
+
+let exitFailed = 1 as ExitCode
+
+let exitUsage = 2 as ExitCode
+
+let checkFlag = "--check"
+
+let rootFlag = "--root="
+
+let builtFlag = "--built="
+
+let currentDirectory = "."
+
+let usageText = "usage: sitesync [--check] [--root=<directory>]\n       sitesync --built=<directory> [--root=<directory>]"
+
+// Action is what a run does with the model of the site.
+union Action
+	write
+	check
+	// compare holds the headings of a built site to the model's.
+	compare(built FilePath)
+end 'Action'
+
+union ParsedArguments
+	accepted(root FilePath, action Action)
+	refused(why String)
+end 'ParsedArguments'
+
+function parseArguments(arguments StringArray) returns ParsedArguments
+	var root = currentDirectory.clone()
+	var built = Option.none as Option with String
+	var check = false
+	for argument in arguments 'arguments'
+		if argument == checkFlag 'check'
+			check = true
+		end 'check' else if argument.startsWith(rootFlag) 'root'
+			root = argument.sliceBytes(rootFlag.byteLength(), endPos: argument.byteLength()).clone()
+			if root.isEmpty() then return ParsedArguments.refused("{rootFlag} names no directory")
+		end 'root' else if argument.startsWith(builtFlag) 'built'
+			let named = argument.sliceBytes(builtFlag.byteLength(), endPos: argument.byteLength()).clone()
+			if named.isEmpty() then return ParsedArguments.refused("{builtFlag} names no directory")
+			built = Option.some(named)
+		end 'built' else 'unknown'
+			return ParsedArguments.refused("unknown argument {argument}")
+		end 'unknown'
+	end 'arguments'
+	if check and built.isSome() then return ParsedArguments.refused("--check and --built do not go together")
+	var action = Action.write
+	if check then action = Action.check
+	if built.isSome() 'compared'
+		let directory = built.unwrap()
+		let path = try FilePath.from(directory) otherwise return ParsedArguments.refused("{directory} is no path")
+		action = Action.compare(path)
+	end 'compared'
+	let rootPath = try FilePath.from(root) otherwise return ParsedArguments.refused("{root} is no path")
+	return ParsedArguments.accepted(rootPath, action: action)
+end 'parseArguments'
+
+// RunReport is what a run writes to its two streams, and the code it exits with.
+type RunReport
+	let code as ExitCode
+	let written as String
+	let errors as String
+
+	static function make(code ExitCode, consumes written String, consumes errors String) returns Self
+		return Self{code: code, written: written, errors: errors}
+	end 'make'
+
+	static function problemsFound(problems Problems) returns Self
+		var listed = "sitesync: {problems.count()} problem(s); nothing was written.\n\n"
+		for problem in problems 'problems'
+			listed = "{listed}  {problem}\n"
+		end 'problems'
+		return Self.make(exitFailed, written: "", errors: listed)
+	end 'problemsFound'
+end 'RunReport'
+
+// RepositorySite is the site a repository describes, the error codes' page included.
+type RepositorySite
+	let errorCodesBody as String
+	let errorCodes as PageDocument
+	let model as SiteModel
+
+	static function make(consumes errorCodesBody String, consumes errorCodes PageDocument, consumes model SiteModel) returns Self
+		return Self{errorCodesBody: errorCodesBody, errorCodes: errorCodes, model: model}
+	end 'make'
+end 'RepositorySite'
+
+function readSite(root FilePath, sources SourceSpecs, mutates problems Problems) returns RepositorySite
+	let body = errorCodesBody(root, problems: problems)
+	let errorCodes = PageDocument.read("{errorCodesPage} (from {errorCodeRegistry})", text: body, problems: problems)
+	let model = modelSite(root, sources: sources, errorCodes: errorCodes.headings, problems: problems)
+	return RepositorySite.make(body, errorCodes: errorCodes, model: model)
+end 'readSite'
+
+// checkRepository holds the repository's documents to its tree and to its tables.
+function checkRepository(root FilePath, mutates problems Problems)
+	let listed = trackedRepoPaths(root, problems: problems)
+	if listed.isSome() 'listed'
+		let paths = listed.unwrap()
+		checkCitedRepoPaths(root, paths: paths, problems: problems)
+		checkCodeSpans(root, paths: paths, problems: problems)
+	end 'listed'
+	checkNameTable(root, names: NameTable.runtimeVariables(), problems: problems)
+	checkNameTable(root, names: NameTable.haltReasons(), problems: problems)
+end 'checkRepository'
+
+// siteOutputs are the files the sync writes: the generated pages, then the installers.
+function siteOutputs(root FilePath, site RepositorySite, mutates problems Problems) returns OutputFiles
+	var outputs = OutputFiles.create(0)
+	let errorCodes = pageOutput(root, page: errorCodesPage, from: errorCodeRegistry, body: site.errorCodesBody, problems: problems)
+	if errorCodes.isSome() then outputs.push(errorCodes.unwrap())
+	for page in site.model.generated 'generated'
+		let output = pageOutput(root, page: page.page, from: sourcePath(page.sourceFile), body: page.body, problems: problems)
+		if output.isSome() then outputs.push(output.unwrap())
+	end 'generated'
+	outputs.append(installerPolicyOutputs(root, problems: problems))
+	return outputs
+end 'siteOutputs'
+
+// syncSite writes the outputs that differ from what their sources make of them, or with check only names them. Every
+// problem is gathered before the first write, and with one nothing is written.
+function syncSite(root FilePath, sources SourceSpecs, check bool) returns RunReport
+	var problems = Problems.create(0)
+	let site = readSite(root, sources: sources, problems: problems)
+	checkRepository(root, problems: problems)
+	let outputs = siteOutputs(root, site: site, problems: problems)
+	if problems.count() > 0 then return RunReport.problemsFound(problems)
+	var written = ""
+	var drifted = 0 as Count
+	for output in outputs 'outputs'
+		if output.current == output.next 'same'
+			written = "{written}  up to date   {output.label}\n"
+			continue 'outputs'
+		end 'same'
+		drifted = past(drifted, count: 1)
+		if check 'named'
+			written = "{written}  DRIFTED      {output.label}  (source: {output.from})\n"
+		end 'named' else 'rewritten'
+			try File.writeText(output.path, content: output.next) otherwise return RunReport.make(exitFailed, written: written, errors: "sitesync: {output.path.path}: cannot be written\n")
+			written = "{written}  rewrote      {output.label}  (from {output.from})\n"
+		end 'rewritten'
+	end 'outputs'
+	if check and drifted > 0 then return RunReport.make(exitFailed, written: written, errors: "\nsitesync: {drifted} output(s) no longer match their sources. Run `./tools/gate.sh site` (`.\\tools\\gate.ps1 site` on Windows) to regenerate them.\n")
+	var outcome = "everything matches"
+	if drifted > 0 then outcome = "{drifted} output(s) rewritten"
+	return RunReport.make(exitOK, written: "{written}\nsitesync: {outcome}; {site.model.linksResolved} link(s) resolve\n", errors: "")
+end 'syncSite'
+
+// compareSite holds the headings of the site built at built to those of the model.
+function compareSite(root FilePath, sources SourceSpecs, built FilePath) returns RunReport
+	var problems = Problems.create(0)
+	let site = readSite(root, sources: sources, problems: problems)
+	if problems.count() > 0 then return RunReport.problemsFound(problems)
+	let registry = repoText(root, path: errorCodeRegistry, problems: problems)
+	if not registry.isSome() then return RunReport.problemsFound(problems)
+	let compared = compareBuiltSite(built, site: site, registry: registry.unwrap(), problems: problems)
+	if problems.count() > 0 then return RunReport.problemsFound(problems)
+	return RunReport.make(exitOK, written: "sitesync: {compared.headings} heading(s) on {compared.pages} page(s) of {built.path} have the ids of their sources\n", errors: "")
+end 'compareSite'
+
+function perform(root FilePath, sources SourceSpecs, action Action) returns RunReport
+	match action 'action'
+		write then return syncSite(root, sources: sources, check: false)
+		check then return syncSite(root, sources: sources, check: true)
+		compare(built) then return compareSite(root, sources: sources, built: built)
+	end 'action'
+end 'perform'
+
+// run does what the arguments, without the program's name, ask of the repository whose sources are given.
+function run(arguments StringArray, sources SourceSpecs) returns RunReport
+	match consumes parseArguments(arguments) 'arguments'
+		refused(why) then return RunReport.make(exitUsage, written: "", errors: "sitesync: {why}\n{usageText}\n")
+		accepted(root, action) then return perform(root, sources: sources, action: action)
+	end 'arguments'
+end 'run'
+
+function main() returns ExitCode
+	var arguments = StringArray.create(0)
+	for (index, argument) in CommandLine.args().enumerated() 'arguments'
+		if index > 0 then arguments.push(argument.clone())
+	end 'arguments'
+	let report = run(arguments, sources: syncedSources())
+	print(report.written)
+	printError(report.errors)
+	return report.code
+end 'main'

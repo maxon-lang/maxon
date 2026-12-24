@@ -1,0 +1,637 @@
+// The model of the site: each source divided into its pages, and the pages the sync does not write.
+
+typealias SourceParts = Array with SourcePart
+
+typealias PartOwners = Array with PartOwner
+
+typealias BodyLines = Array with BodyLine
+
+// The source line a line of a page came from, counted from 1, or none for the blank line between two parts.
+typealias SourceLine = Option with Count
+
+typealias SourceLines = Array with SourceLine
+
+typealias ExpectedHeadings = Array with ExpectedHeading
+
+typealias AssembledPages = Array with AssembledPage
+
+typealias HandWrittenPages = Array with HandWrittenPage
+
+// The depth of a source's title, and of the headings that part it.
+let titleDepth = 1
+
+let partDepth = 2
+
+let frontMatterFence = "---\n"
+
+let frontMatterClosing = "\n---\n"
+
+let pageExtensions = [".mdx", markdownSuffix]
+
+// PartOwner is who publishes a part of a source.
+union PartOwner
+	unclaimed
+	notPublished
+	page(path String)
+end 'PartOwner'
+
+// SourcePart is the preamble or a `## ` part of a source, without the blank lines and the breaks at its ends.
+type SourcePart
+	let key as PartKey
+	let range as LineRange
+
+	static function make(consumes key PartKey, consumes range LineRange) returns Self
+		return Self{key: key, range: range}
+	end 'make'
+
+	function isBlankPart() returns bool
+		return range.first == range.until
+	end 'isBlankPart'
+
+	// holds is whether the heading is one of the part's: the title is none, and the preamble starts below it.
+	function holds(heading Heading) returns bool
+		return heading.depth > titleDepth and heading.index >= range.first and heading.index < range.until
+	end 'holds'
+end 'SourcePart'
+
+// SourceModel is a source divided into parts, each with its owner.
+type SourceModel
+	let spec as SourceSpec
+	let document as PageDocument
+	// The preamble, then each `## ` part, in the source's order.
+	let parts as SourceParts
+	var owners as PartOwners
+
+	static function make(consumes spec SourceSpec, consumes document PageDocument, consumes parts SourceParts) returns Self
+		var owners = PartOwners.create(0)
+		for _ in parts 'parts'
+			owners.push(PartOwner.unclaimed)
+		end 'parts'
+		return Self{spec: spec, document: document, parts: parts, owners: owners}
+	end 'make'
+
+	function part(index Count) returns borrowed SourcePart
+		return try parts.get(index) otherwise panic("sitesync: no part {index}")
+	end 'part'
+
+	function partNamed(key PartKey) returns Option with Count
+		for (index, held) in parts.enumerated() 'parts'
+			if held.key.matches(key) then return Option.some(index as Count)
+		end 'parts'
+		return Option.none
+	end 'partNamed'
+
+	function ownerOf(index Count) returns borrowed PartOwner
+		return try owners.get(index) otherwise panic("sitesync: no part {index}")
+	end 'ownerOf'
+
+	function setOwner(mutates self, index Count, consumes owner PartOwner)
+		try owners.set(index, value: owner) otherwise panic("sitesync: no part {index}")
+	end 'setOwner'
+
+	function isOwnedBy(index Count, page String) returns bool
+		match self.ownerOf(index) 'owner'
+			page(path) then return path == page
+			unclaimed or
+			notPublished then return false
+		end 'owner'
+	end 'isOwnedBy'
+
+	function claim(mutates self, key PartKey, consumes claimant PartOwner, mutates problems Problems)
+		let name = claimantName(claimant)
+		let found = self.partNamed(key)
+		var listed = found.isSome()
+		if listed then listed = not self.part(found.clone().unwrap()).isBlankPart()
+		if not listed 'absent'
+			problems.push("{sourcePath(spec.file)}: {name} lists {key.described()}, which the source does not have")
+			return
+		end 'absent'
+		let index = found.unwrap()
+		let owner = self.ownerOf(index)
+		match owner 'owner'
+			unclaimed then self.setOwner(index, owner: claimant)
+			notPublished or
+			page then problems.push("{sourcePath(spec.file)}: {key.described()} is claimed by both {claimantName(owner)} and {name}")
+		end 'owner'
+	end 'claim'
+
+	function claimListed(mutates self, pages PageSpecs, mutates problems Problems)
+		for page in pages 'claims'
+			for key in page.parts 'parts'
+				self.claim(key, claimant: PartOwner.page(page.page.clone()), problems: problems)
+			end 'parts'
+		end 'claims'
+		self.reportUnclaimed(problems)
+	end 'claimListed'
+
+	// claimRest gives the page every part with text that nothing has claimed.
+	function claimRest(mutates self, page String)
+		for index in 0 upto parts.count() 'parts'
+			if self.part(index).isBlankPart() then continue 'parts'
+			match self.ownerOf(index) 'owner'
+				unclaimed then self.setOwner(index, owner: PartOwner.page(page.clone()))
+				notPublished or
+				page then continue 'parts'
+			end 'owner'
+		end 'parts'
+	end 'claimRest'
+
+	function reportUnclaimed(mutates problems Problems)
+		for (index, held) in parts.enumerated() 'parts'
+			if held.isBlankPart() then continue 'parts'
+			match self.ownerOf(index as Count) 'owner'
+				unclaimed then problems.push("{sourcePath(spec.file)}: {held.key.described()} is not claimed by any page and is not listed in notPublished")
+				notPublished or
+				page then continue 'parts'
+			end 'owner'
+		end 'parts'
+	end 'reportUnclaimed'
+
+	// keysOf are the keys of the parts the page owns, in the source's order.
+	function keysOf(page String) returns PartKeys
+		var keys = PartKeys.create(0)
+		for (index, held) in parts.enumerated() 'parts'
+			if self.isOwnedBy(index as Count, page: page) then keys.push(held.key.clone())
+		end 'parts'
+		return keys
+	end 'keysOf'
+
+	// blockOf are the lines the part gives a page, its headings added to expected. A promoted part loses its `## ` heading,
+	// which lands on the page's top, and the headings under it lose one `#`.
+	function blockOf(part SourcePart, page String, promoted bool, mutates anchors Landings, mutates expected ExpectedHeadings) returns BodyLines
+		var block = BodyLines.create(0)
+		for index in part.range.first upto part.range.until 'lines'
+			let surrounding = try document.surroundings.get(index) otherwise panic("sitesync: no line {index}")
+			if surrounding then continue 'lines'
+			var text = document.source.line(index)
+			for heading in document.headings 'headings'
+				if heading.index != index or not part.holds(heading) then continue 'headings'
+				var depth = heading.depth
+				if promoted 'promoted'
+					if depth == partDepth 'title'
+						anchors.upsert(heading.slug.clone(), value: Landing.top(page.clone()))
+						continue 'lines'
+					end 'title'
+					depth = try depth - 1 as HeadingDepth otherwise panic("sitesync: a heading above its part's")
+					text = text.sliceBytes(1, endPos: text.byteLength()).clone()
+				end 'promoted'
+				expected.push(ExpectedHeading.make(heading.slug.clone(), line: past(index, count: 1), depth: depth, text: rewritten(heading.text)))
+			end 'headings'
+			block.push(BodyLine.make(rewritten(text), line: past(index, count: 1)))
+		end 'lines'
+		return block
+	end 'blockOf'
+
+	function assembleListed(specs PageSpecs, mutates anchors Landings, mutates site Site, mutates pages AssembledPages, mutates problems Problems)
+		for listed in specs 'specs'
+			self.assemblePage(listed.page, keys: listed.parts, promoted: onlySection(listed.parts), anchors: anchors, site: site, pages: pages, problems: problems)
+		end 'specs'
+	end 'assembleListed'
+
+	function landUnpublished(part SourcePart, mutates anchors Landings)
+		for heading in document.headings 'headings'
+			if part.holds(heading) then anchors.upsert(heading.slug.clone(), value: Landing.unpublished(part.key.clone()))
+		end 'headings'
+	end 'landUnpublished'
+
+	// assemblePage enters the page's route in the site with the anchors its headings produce, and where each of its source
+	// headings lands in anchors. A page whose headings the assembly changed is not one of pages.
+	function assemblePage(page String, keys PartKeys, promoted Option with PartKey, mutates anchors Landings, mutates site Site, mutates pages AssembledPages, mutates problems Problems)
+		var written = StringArray.create(0)
+		var sourceLines = SourceLines.create(0)
+		var expected = ExpectedHeadings.create(0)
+		for key in keys 'keys'
+			let found = self.partNamed(key)
+			if not found.isSome() then continue 'keys'
+			let index = found.unwrap()
+			if not self.isOwnedBy(index, page: page) then continue 'keys'
+			let block = self.blockOf(self.part(index), page: page, promoted: isPromoted(key, promoted: promoted), anchors: anchors, expected: expected)
+			appendBlock(block, lines: written, sourceLines: sourceLines)
+		end 'keys'
+		let body = written.joined(separator: "\n")
+		var unreadable = Problems.create(0)
+		let assembled = PageDocument.read("assembled page", text: body, problems: unreadable)
+		let origin = "{page} (from {sourcePath(spec.file)})"
+		for problem in unreadable 'unreadable'
+			problems.push("{origin}: {problem}")
+		end 'unreadable'
+		let held = holdsExpected(expected, found: assembled.headings, origin: origin, problems: problems)
+		let route = routeOfDocsPage(page)
+		if not held or unreadable.count() > 0 'failed'
+			for heading in expected 'expected'
+				anchors.upsert(heading.sourceSlug.clone(), value: Landing.failedPage(page.clone()))
+			end 'expected'
+			site.serve(route, anchors: RouteAnchors.failed)
+			return
+		end 'failed'
+		for (index, heading) in expected.enumerated() 'expected'
+			let landed = try assembled.headings.get(index as Count) otherwise panic("sitesync: a heading with no match")
+			anchors.upsert(heading.sourceSlug.clone(), value: Landing.heading(page.clone(), slug: landed.slug.clone()))
+		end 'expected'
+		site.serve(route.clone(), anchors: RouteAnchors.headings(anchorsOf(assembled.headings)))
+		pages.push(AssembledPage.make(page.clone(), sourceFile: spec.file.clone(), route: route, body: body, sourceLines: sourceLines, document: assembled))
+	end 'assemblePage'
+end 'SourceModel'
+
+function isPromoted(key PartKey, promoted Option with PartKey) returns bool
+	match promoted 'promoted'
+		some(only) then return only.matches(key)
+		none then return false
+	end 'promoted'
+end 'isPromoted'
+
+function claimantName(owner PartOwner) returns String
+	match owner 'owner'
+		unclaimed then panic("sitesync: an unclaimed part has no claimant")
+		notPublished then return "notPublished"
+		page(path) then return path.clone()
+	end 'owner'
+end 'claimantName'
+
+// modelSource is the source of the text divided into its parts, or nothing where its problems leave no division to make.
+function modelSource(spec SourceSpec, written String, mutates problems Problems) returns Option with SourceModel
+	let found = problems.count()
+	let document = PageDocument.read(sourcePath(spec.file), text: written, problems: problems)
+	if problems.count() > found then return Option.none
+	var titles = 0 as Count
+	for heading in document.headings 'headings'
+		if heading.depth == titleDepth then titles = past(titles, count: 1)
+	end 'headings'
+	if titles != 1 or not opensWithTitle(document) 'untitled'
+		problems.push("{sourcePath(spec.file)}: must open with its one \"# \" title, which becomes the page title (found {titles} H1 heading(s))")
+		return Option.none
+	end 'untitled'
+	var parts = SourceParts.create(0)
+	var key = PartKey.preamble
+	var start = past((try document.headings.get(0) otherwise panic("sitesync: a title and no heading")).index, count: 1)
+	for heading in document.headings 'sections'
+		if heading.depth != partDepth then continue 'sections'
+		parts.push(SourcePart.make(key.clone(), range: document.source.trimPart(start, until: heading.index)))
+		key = PartKey.section(heading.text.clone())
+		start = heading.index
+	end 'sections'
+	parts.push(SourcePart.make(key, range: document.source.trimPart(start, until: document.source.lines.count())))
+	var model = SourceModel.make(spec.clone(), document: document, parts: parts)
+	for (index, held) in model.parts.enumerated() 'parts'
+		let named = model.partNamed(held.key)
+		if named.unwrap() != index as Count 'repeated'
+			problems.push("{sourcePath(spec.file)}: {held.key.described()} appears more than once, so a page cannot claim it by name")
+			return Option.none
+		end 'repeated'
+	end 'parts'
+	for title in spec.notPublished 'unpublished'
+		model.claim(PartKey.section(title.clone()), claimant: PartOwner.notPublished, problems: problems)
+	end 'unpublished'
+	match spec.pages 'pages'
+		everySection(page) then model.claimRest(page)
+		listed(pages) then model.claimListed(pages, problems: problems)
+	end 'pages'
+	return Option.some(model)
+end 'modelSource'
+
+// opensWithTitle is whether the first heading is the H1 and nothing but blank lines stands above it.
+function opensWithTitle(document PageDocument) returns bool
+	let first = try document.headings.get(0) otherwise return false
+	if first.depth != titleDepth then return false
+	for index in 0 upto first.index 'above'
+		if not document.source.isBlankLine(index) then return false
+	end 'above'
+	return true
+end 'opensWithTitle'
+
+type BodyLine
+	let text as String
+	let line as Count
+
+	static function make(consumes text String, line Count) returns Self
+		return Self{text: text, line: line}
+	end 'make'
+end 'BodyLine'
+
+// appendBlock adds the lines of a part to a page's, without the blank lines and the white space at its ends, and a blank
+// line between it and the part before.
+function appendBlock(block BodyLines, mutates lines StringArray, mutates sourceLines SourceLines)
+	var first = 0 as Count
+	var until = block.count()
+	while first < until and isBlankText(block, index: first) 'leading'
+		first = first + 1
+	end 'leading'
+	while until > first and isBlankText(block, index: until - 1) 'trailing'
+		until = until - 1
+	end 'trailing'
+	if first == until then return
+	if lines.count() > 0 'separated'
+		lines.push("")
+		sourceLines.push(SourceLine.none)
+	end 'separated'
+	for index in first upto until 'lines'
+		let held = try block.get(index) otherwise panic("sitesync: no line {index}")
+		var text = held.text.clone()
+		if index == first then text = text.trimStart().clone()
+		if past(index, count: 1) == until then text = text.trimEnd().clone()
+		lines.push(text)
+		sourceLines.push(SourceLine.some(held.line))
+	end 'lines'
+end 'appendBlock'
+
+function isBlankText(block BodyLines, index Count) returns bool
+	return (try block.get(index) otherwise panic("sitesync: no line {index}")).text.trim().isEmpty()
+end 'isBlankText'
+
+// ExpectedHeading is a heading of a source as its page should hold it.
+type ExpectedHeading
+	let sourceSlug as String
+	// The source line, counted from 1.
+	let line as Count
+	let depth as HeadingDepth
+	let text as String
+
+	static function make(consumes sourceSlug String, line Count, depth HeadingDepth, consumes text String) returns Self
+		return Self{sourceSlug: sourceSlug, line: line, depth: depth, text: text}
+	end 'make'
+end 'ExpectedHeading'
+
+// holdsExpected is whether the assembled page's headings are those its source gives it, and reports the first that is not.
+function holdsExpected(expected ExpectedHeadings, found Headings, origin String, mutates problems Problems) returns bool
+	var count = expected.count()
+	if found.count() > count then count = found.count()
+	for index in 0 upto count 'headings'
+		var ours = "nothing"
+		var theirs = "nothing"
+		var same = false
+		if index < expected.count() 'ours'
+			let heading = expected.get(index)
+			ours = "line {heading.line} \"{"#".repeated(heading.depth as Count)} {heading.text}\""
+			if index < found.count() 'both'
+				let held = found.get(index)
+				same = held.depth == heading.depth and held.text == heading.text
+			end 'both'
+		end 'ours'
+		if same then continue 'headings'
+		if index < found.count() 'theirs'
+			let held = found.get(index)
+			theirs = "h{held.depth} \"{held.text}\""
+		end 'theirs'
+		problems.push("{origin}: assembling the page changed its headings — heading #{index + 1}: the source gives {ours}, the assembled page has {theirs} (line numbers are the source's)")
+		return false
+	end 'headings'
+	return true
+end 'holdsExpected'
+
+// AssembledPage is a generated page before its links are resolved.
+type AssembledPage
+	// The path below the docs pages' directory.
+	let page as String
+	// The name of the source document.
+	let sourceFile as String
+	let route as String
+	var body as String
+	let sourceLines as SourceLines
+	let document as PageDocument
+
+	static function make(consumes page String, consumes sourceFile String, consumes route String, consumes body String, consumes sourceLines SourceLines, consumes document PageDocument) returns Self
+		return Self{page: page, sourceFile: sourceFile, route: route, body: body, sourceLines: sourceLines, document: document}
+	end 'make'
+end 'AssembledPage'
+
+// assemblePages enters each page of the model in the site and in pages, and where each heading of the source lands.
+function assemblePages(model SourceModel, mutates site Site, mutates pages AssembledPages, mutates problems Problems)
+	var anchors = Landings.create()
+	match model.spec.pages 'pages'
+		everySection(page) then model.assemblePage(page, keys: model.keysOf(page), promoted: Option.none, anchors: anchors, site: site, pages: pages, problems: problems)
+		listed(specs) then model.assembleListed(specs, anchors: anchors, site: site, pages: pages, problems: problems)
+	end 'pages'
+	let names = model.spec.pageNames()
+	let firstPage = (try names.get(0) otherwise panic("sitesync: a source with no page")).clone()
+	for heading in model.document.headings 'titles'
+		if heading.depth == titleDepth then anchors.upsert(heading.slug.clone(), value: Landing.top(firstPage.clone()))
+	end 'titles'
+	for (index, part) in model.parts.enumerated() 'parts'
+		match model.ownerOf(index as Count) 'owner'
+			notPublished then model.landUnpublished(part, anchors: anchors)
+			unclaimed or
+			page then continue 'parts'
+		end 'owner'
+	end 'parts'
+	site.addSource(model.spec.file.clone(), state: SourceState.assembled(firstPage, anchors: anchors))
+end 'assemblePages'
+
+// onlySection is the `## ` part of a page that takes one.
+function onlySection(parts PartKeys) returns Option with PartKey
+	var only = Option.none as Option with PartKey
+	var sections = 0 as Count
+	for key in parts 'parts'
+		if key.matches(PartKey.preamble) then continue 'parts'
+		sections = past(sections, count: 1)
+		only = Option.some(key.clone())
+	end 'parts'
+	if sections != 1 then return Option.none
+	return only
+end 'onlySection'
+
+function isGeneratedLine(line String) returns bool
+	return line.trim() == generatedLine
+end 'isGeneratedLine'
+
+// generatedPage is the text of a generated page: the front matter written for it, which says first that the page is
+// generated, and its body.
+function generatedPage(frontMatter String, body String) returns String
+	var lines = StringArray.create(0)
+	for line in frontMatter.split("\n") 'lines'
+		if not isGeneratedLine(line) then lines.push(line.clone())
+	end 'lines'
+	lines.insert(1, value: generatedLine)
+	return "{lines.joined(separator: "\n")}\n{body.trimEnd()}\n"
+end 'generatedPage'
+
+// pageOutput is the generated page of the body as a file to write, or nothing where the file it goes to has a problem.
+// page is relative to the docs pages' directory and from, its source, to the root.
+function pageOutput(root FilePath, page String, from String, body String, mutates problems Problems) returns Option with OutputFile
+	let contentPath = "{docsDir}/{page}"
+	let read = frontMatterOf(root, contentPath: contentPath, problems: problems)
+	if not read.isSome() then return Option.none
+	let held = read.unwrap()
+	let path = root.join(fromRoot(contentPath))
+	return Option.some(OutputFile.make(page.clone(), from: from.clone(), path: path, current: held.current.clone(), next: generatedPage(held.frontMatter, body: body)))
+end 'pageOutput'
+
+// handWrittenPageProblems refuses the generated line in the front matter of a page the sync does not write.
+function handWrittenPageProblems(label String, frontMatter String, mutates problems Problems)
+	for line in frontMatter.split("\n") 'lines'
+		if not isGeneratedLine(line) then continue 'lines'
+		problems.push("{label}: its front matter holds \"{generatedLine}\", and the sync does not write this page: the gate would leave its programs unchecked, so remove the line")
+		return
+	end 'lines'
+end 'handWrittenPageProblems'
+
+// filesUnder are the files below the directory at path from root, each as a path from it, sorted.
+function filesUnder(root FilePath, path String, mutates problems Problems) returns StringArray
+	var files = StringArray.create(0)
+	walkFiles(root.join(path), directory: "", files: files, problems: problems)
+	files.sort()
+	return files
+end 'filesUnder'
+
+// fromRoot is the path from the root of what stands at contentPath in the content collection.
+function fromRoot(contentPath String) returns String
+	return "{websitePrefix}{contentDir}/{contentPath}"
+end 'fromRoot'
+
+// PageText is a page of the content collection and the front matter it opens with, its fences included.
+type PageText
+	let current as String
+	let frontMatter as String
+
+	static function make(consumes current String, consumes frontMatter String) returns Self
+		return Self{current: current, frontMatter: frontMatter}
+	end 'make'
+end 'PageText'
+
+// frontMatterOf reads the page at contentPath, which is relative to the content collection.
+function frontMatterOf(root FilePath, contentPath String, mutates problems Problems) returns Option with PageText
+	let path = fromRoot(contentPath)
+	if not File.exists(root.join(path)) 'missing'
+		problems.push("{contentPath}: the page does not exist — create it with front matter (title, description, sidebar.order)")
+		return Option.none
+	end 'missing'
+	let read = repoText(root, path: path, problems: problems)
+	if not read.isSome() then return Option.none
+	let current = read.unwrap()
+	let fenced = frontMatterEnd(current)
+	if not fenced.isSome() 'fenceless'
+		problems.push("{contentPath}: no front matter — the sync replaces bodies and never writes a page's title")
+		return Option.none
+	end 'fenceless'
+	let frontMatter = current.sliceBytes(0, endPos: fenced.unwrap()).clone()
+	return Option.some(PageText.make(current, frontMatter: frontMatter))
+end 'frontMatterOf'
+
+// frontMatterEnd is where the front matter that opens the page ends, past its closing fence.
+function frontMatterEnd(page String) returns Option with Count
+	if not page.startsWith(frontMatterFence) then return Option.none
+	return pastFirst(page, needle: frontMatterClosing, at: frontMatterFence.byteLength())
+end 'frontMatterEnd'
+
+// HandWrittenPage is a page of the content collection that the sync does not write. The lines of its front matter are
+// empty in the document, so that a line keeps the number the file gives it.
+type HandWrittenPage
+	// The path in the content collection.
+	let path as String
+	let route as String
+	let document as PageDocument
+
+	static function make(consumes path String, consumes route String, consumes document PageDocument) returns Self
+		return Self{path: path, route: route, document: document}
+	end 'make'
+end 'HandWrittenPage'
+
+// isPageName is whether the path is one the site serves at a route that follows from it: lower-case words joined by
+// hyphens, in directories named so, ending in .md or .mdx.
+function isPageName(path String) returns bool
+	let stem = withoutExtension(path, extensions: pageExtensions)
+	if stem == path then return false
+	for segment in stem.split("/") 'segments'
+		for word in segment.split("-") 'words'
+			if word.isEmpty() then return false
+			for c in word.toByteArray() 'bytes'
+				if not isDigit(c) and not (c >= lowerAByte and c <= lowerZByte) then return false
+			end 'bytes'
+		end 'words'
+	end 'segments'
+	return true
+end 'isPageName'
+
+// readHandWrittenPages reads every page of the content collection that is not produced, and enters its route in the site.
+function readHandWrittenPages(root FilePath, produced StringArray, mutates site Site, mutates problems Problems) returns HandWrittenPages
+	var pages = HandWrittenPages.create(0)
+	for path in filesUnder(root, path: "{websitePrefix}{contentDir}", problems: problems) 'files'
+		if produced.contains(path) then continue 'files'
+		if not isPageName(path) 'unroutable'
+			problems.push("{contentDir}/{path}: not a lower-case, hyphenated .md or .mdx page, so the sync cannot tell the route Starlight serves it at")
+			continue 'files'
+		end 'unroutable'
+		let read = frontMatterOf(root, contentPath: path, problems: problems)
+		if not read.isSome() then continue 'files'
+		let page = read.unwrap()
+		let label = fromRoot(path)
+		handWrittenPageProblems(label, frontMatter: page.frontMatter, problems: problems)
+		let route = routeOf(path)
+		let above = "\n".repeated(page.frontMatter.countOccurrences("\n"))
+		let body = page.current.sliceBytes(page.frontMatter.byteLength(), endPos: page.current.byteLength())
+		let found = problems.count()
+		let document = PageDocument.read(label, text: "{above}{body}", problems: problems)
+		if problems.count() > found 'failed'
+			site.serve(route, anchors: RouteAnchors.failed)
+			continue 'files'
+		end 'failed'
+		site.serve(route.clone(), anchors: RouteAnchors.headings(anchorsOf(document.headings)))
+		pages.push(HandWrittenPage.make(path.clone(), route: route, document: document))
+	end 'files'
+	return pages
+end 'readHandWrittenPages'
+
+// checkGeneratedDirectories refuses a file of a generated directory that no sync would ever correct.
+function checkGeneratedDirectories(root FilePath, produced StringArray, mutates problems Problems)
+	for directory in generatedDirs 'directories'
+		for name in filesUnder(root, path: "{websitePrefix}{contentDir}/{docsDir}/{directory}", problems: problems) 'names'
+			let page = "{directory}/{name}"
+			if produced.contains("{docsDir}/{page}") or handWrittenInGeneratedDirs.contains(page) then continue 'names'
+			problems.push("{page}: no source produces this page — map it in syncedSources or move it out of {directory}/")
+		end 'names'
+	end 'directories'
+end 'checkGeneratedDirectories'
+
+// SiteModel is the site the repository describes: its generated pages with their links resolved, and its other pages.
+type SiteModel
+	let generated as AssembledPages
+	let handWritten as HandWrittenPages
+	let linksResolved as Count
+
+	static function make(consumes generated AssembledPages, consumes handWritten HandWrittenPages, linksResolved Count) returns Self
+		return Self{generated: generated, handWritten: handWritten, linksResolved: linksResolved}
+	end 'make'
+end 'SiteModel'
+
+// modelSite reads the sources and the website of the repository at root, and resolves every link of every page.
+// errorCodes are the headings of the error codes' page.
+function modelSite(root FilePath, sources SourceSpecs, errorCodes Headings, mutates problems Problems) returns SiteModel
+	var site = Site.new()
+	var pages = AssembledPages.create(0)
+	for spec in sources 'sources'
+		let written = repoText(root, path: sourcePath(spec.file), problems: problems)
+		if not written.isSome() 'unread'
+			site.addSource(spec.file.clone(), state: SourceState.failed)
+			continue 'sources'
+		end 'unread'
+		match consumes modelSource(spec, written: written.unwrap(), problems: problems) 'model'
+			some(model) then assemblePages(model, site: site, pages: pages, problems: problems)
+			none then site.addSource(spec.file.clone(), state: SourceState.failed)
+		end 'model'
+	end 'sources'
+	site.addErrorCodesPage(errorCodes)
+	// Paths in the content collection.
+	var produced = ["{docsDir}/{errorCodesPage}"]
+	for page in pages 'assembled'
+		let path = "{docsDir}/{page.page}"
+		if produced.contains(path) then problems.push("{page.page}: produced by more than one source")
+		produced.push(path)
+	end 'assembled'
+	for spec in sources 'configured'
+		for name in spec.pageNames() 'names'
+			produced.push("{docsDir}/{name}")
+		end 'names'
+	end 'configured'
+	checkGeneratedDirectories(root, produced: produced, problems: problems)
+	let handWritten = readHandWrittenPages(root, produced: produced, site: site, problems: problems)
+	addServedRoutes(root, site: site, problems: problems)
+	// Every route is entered before the first link is resolved.
+	for mutates page in pages 'generated'
+		let origin = LinkOrigin.synced(page.sourceFile.clone(), page: page.page.clone(), sourceLines: page.sourceLines.clone())
+		page.body = site.resolveLinks(page.document.source, route: page.route, origin: origin, problems: problems)
+	end 'generated'
+	for page in handWritten 'handWritten'
+		let origin = LinkOrigin.handWritten(fromRoot(page.path))
+		_ = site.resolveLinks(page.document.source, route: page.route, origin: origin, problems: problems)
+	end 'handWritten'
+	return SiteModel.make(pages, handWritten: handWritten, linksResolved: site.linksResolved)
+end 'modelSite'

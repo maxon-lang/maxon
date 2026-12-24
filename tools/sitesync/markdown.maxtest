@@ -1,0 +1,99 @@
+// fencedOf are the lines of the document that a fenced block holds, counted from 0.
+function fencedOf(lines StringArray) returns String
+	let source = FencedLines.read(lines.joined(separator: "\n"))
+	var held = StringArray.create(0)
+	for index in 0 upto source.lines.count() 'lines'
+		if source.isFenced(index) then held.push("{index}")
+	end 'lines'
+	return held.joined(separator: " ")
+end 'fencedOf'
+
+function spansOf(text String) returns String
+	var spans = StringArray.create(0)
+	for span in codeSpans(text) 'spans'
+		spans.push("{span.start}-{span.until} {span.content(text)}")
+	end 'spans'
+	return spans.joined(separator: "|")
+end 'spansOf'
+
+// surroundingsOf are the lines of the document's surroundings comments, counted from 0.
+function surroundingsOf(lines StringArray) returns String
+	var held = StringArray.create(0)
+	for (index, found) in surroundingsLines(FencedLines.read(lines.joined(separator: "\n"))).enumerated() 'lines'
+		if found then held.push("{index}")
+	end 'lines'
+	return held.joined(separator: " ")
+end 'surroundingsOf'
+
+function trimmedOf(lines StringArray) returns String
+	let range = FencedLines.read(lines.joined(separator: "\n")).trimPart(0, until: lines.count())
+	return "{range.first} {range.until}"
+end 'trimmedOf'
+
+test 'a fenced block holds its fences and what stands between them'
+	try Expect.equal(fencedOf(["a", "```maxon", "# b", "```", "c"]), expected: "1 2 3")
+	try Expect.equal(fencedOf(["````", "```", "````", "d"]), expected: "0 1 2")
+	try Expect.equal(fencedOf(["a ```b``` c", "```a`b", "d"]), expected: "")
+end 'a fenced block holds its fences and what stands between them'
+
+test 'a fence indented in a list item is a fence'
+	try Expect.equal(fencedOf(["- An item:", "", "    ```bash", "    # a comment", "    ```", "", "after"]), expected: "2 3 4")
+end 'a fence indented in a list item is a fence'
+
+test 'a block that no line closes runs to the last line'
+	try Expect.equal(fencedOf(["a", "```", "b", ""]), expected: "1 2 3")
+end 'a block that no line closes runs to the last line'
+
+test 'a code span closes on a run of as many backticks'
+	try Expect.equal(spansOf("a `b` c ``d`e`` f"), expected: "2-5 b|8-15 d`e")
+	try Expect.equal(spansOf("``one of `another` ``, then `x`"), expected: "0-21 one of `another` |28-31 x")
+	try Expect.equal(spansOf("`a`` b"), expected: "")
+	try Expect.equal(spansOf("`` `a`"), expected: "3-6 a")
+end 'a code span closes on a run of as many backticks'
+
+test 'a backslash escapes a backtick outside a code span and is text inside one'
+	try Expect.equal(spansOf("an escaped \\` stands `alone"), expected: "")
+	try Expect.equal(spansOf("one of `\\`, and `b`"), expected: "7-10 \\|16-19 b")
+	try Expect.equal(spansOf("a \\"), expected: "")
+end 'a backslash escapes a backtick outside a code span and is text inside one'
+
+test 'surroundings are found above a Maxon block, at the margin and in a list item'
+	let lines = ["Text.", "", "<!-- within:", "# not a heading, and [not a link](MISSING.md)", "function main()", "\t...", "end 'main'", "-->", "```maxon fragment", "let a = 1", "```", "", "- An item:", "", "  <!-- within:", "  function main()", "  \t...", "  end 'main'", "  -->", "  ```maxon error", "  let b = c", "  ```"]
+	try Expect.equal(surroundingsOf(lines), expected: "2 3 4 5 6 7 14 15 16 17 18")
+end 'surroundings are found above a Maxon block, at the margin and in a list item'
+
+test 'the marker lines of surroundings may end in white space'
+	try Expect.equal(surroundingsOf(["<!-- within: ", "function main()", "\t... ", "end 'main'", "-->\t", "```maxon fragment", "let a = 1", "```"]), expected: "0 1 2 3 4")
+end 'the marker lines of surroundings may end in white space'
+
+test 'the fence below surroundings may have more than three backticks'
+	try Expect.equal(surroundingsOf(["<!-- within:", "\t...", "-->", "````maxon fragment", "let a = 1", "````"]), expected: "0 1 2")
+end 'the fence below surroundings may have more than three backticks'
+
+test 'a comment that is not surroundings is none'
+	try Expect.equal(surroundingsOf(["<!-- within:", "function main()", "end 'main'", "-->", "```maxon fragment", "```"]), expected: "")
+	try Expect.equal(surroundingsOf(["<!-- within:", "\t...", "\t...", "-->", "```maxon fragment", "```"]), expected: "")
+	try Expect.equal(surroundingsOf(["<!-- within:", "\t...", "-->", "", "```maxon fragment", "```"]), expected: "")
+	try Expect.equal(surroundingsOf(["<!-- within:", "\t...", "-->", "```text", "```"]), expected: "")
+	try Expect.equal(surroundingsOf(["<!-- within: a note", "\t...", "-->", "```maxon fragment", "```"]), expected: "")
+	try Expect.equal(surroundingsOf(["````markdown", "<!-- within:", "\t...", "-->", "```maxon fragment", "```", "````"]), expected: "")
+	try Expect.equal(surroundingsOf(["<!-- within:", "\t...", "  -->", "```maxon fragment", "```"]), expected: "")
+	try Expect.equal(surroundingsOf(["<!-- within:", "```", "\t...", "-->", "```maxon fragment", "```"]), expected: "")
+	try Expect.equal(surroundingsOf(["<!-- within:", "\t...", "-->", "```maxonish", "```"]), expected: "")
+	try Expect.equal(surroundingsOf(["<!-- within:", "\t...", "-->"]), expected: "")
+	try Expect.equal(surroundingsOf(["<!-- within:", "\t..."]), expected: "")
+end 'a comment that is not surroundings is none'
+
+test 'a part loses the blank lines and the thematic breaks at its ends'
+	try Expect.equal(trimmedOf(["", "  ", "text", "", "---", "", "* * *", "", ""]), expected: "2 3")
+	try Expect.equal(trimmedOf(["___", ""]), expected: "0 0")
+	try Expect.equal(trimmedOf([""]), expected: "1 1")
+end 'a part loses the blank lines and the thematic breaks at its ends'
+
+test 'a line that is no thematic break of its own stays at the end of a part'
+	try Expect.equal(trimmedOf(["text", "---"]), expected: "0 2")
+	try Expect.equal(trimmedOf(["text", "", "--"]), expected: "0 3")
+	try Expect.equal(trimmedOf(["text", "", "    ---"]), expected: "0 3")
+	try Expect.equal(trimmedOf(["text", "", "-*-"]), expected: "0 3")
+	try Expect.equal(trimmedOf(["```", "", "---"]), expected: "0 3")
+end 'a line that is no thematic break of its own stays at the end of a part'

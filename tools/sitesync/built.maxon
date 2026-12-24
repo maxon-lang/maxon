@@ -1,0 +1,363 @@
+// The headings of a built site, held to the model's: the ids a page has are those the site's processor gave it.
+
+typealias BuiltHeadings = Array with BuiltHeading
+
+// The class of the element that holds what a page's Markdown made, apart from its title and its chrome.
+let contentClass = "sl-markdown-content"
+
+let builtPageName = "index.html"
+
+let lessByte = 60 as Byte
+
+let slashByte = 47 as Byte
+
+let exclamationByte = 33 as Byte
+
+let apostropheByte = 39 as Byte
+
+let newlineByte = 10 as Byte
+
+let carriageReturnByte = 13 as Byte
+
+let formFeedByte = 12 as Byte
+
+// The elements that hold nothing and have no end tag.
+let voidElements = ["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"]
+
+// The elements whose content is text up to their own end tag.
+let rawTextElements = ["script", "style", "textarea", "title"]
+
+// Foreign content, in which `/>` closes an element.
+let foreignElement = "svg"
+
+type BuiltHeading
+	let depth as HeadingDepth
+	let id as Option with String
+
+	static function make(depth HeadingDepth, consumes id Option with String) returns Self
+		return Self{depth: depth, id: id}
+	end 'make'
+
+	function described() returns String
+		match id 'id'
+			some(held) then return "h{depth} #{held}"
+			none then return "h{depth} with no id"
+		end 'id'
+	end 'described'
+end 'BuiltHeading'
+
+// StartTag is a start tag, its name in lower case, with the two of its attributes that are read.
+type StartTag
+	let name as String
+	let classes as String
+	let id as Option with String
+	// Whether the tag closes with `/>`.
+	let selfClosed as bool
+
+	static function make(consumes name String, consumes classes String, consumes id Option with String, selfClosed bool) returns Self
+		return Self{name: name, classes: classes, id: id, selfClosed: selfClosed}
+	end 'make'
+end 'StartTag'
+
+// Markup is what a `<` of a page opens, and where it ends.
+union Markup
+	opened(tag StartTag, until Count)
+	closed(name String, until Count)
+	// A comment or the document's type.
+	skipped(until Count)
+	refused(why String)
+end 'Markup'
+
+function isMarkupSpace(c Byte) returns bool
+	return isSpaceOrTab(c) or c == newlineByte or c == carriageReturnByte or c == formFeedByte
+end 'isMarkupSpace'
+
+function markupSpaceEnd(html String, at Count) returns Count
+	var stop = at
+	while stop < html.byteLength() and isMarkupSpace(html.byteAt(stop)) 'space'
+		stop = past(stop, count: 1)
+	end 'space'
+	return stop
+end 'markupSpaceEnd'
+
+// tagNameEnd is where the letters, digits and `-` that start at at end.
+function tagNameEnd(html String, at Count) returns Count
+	var stop = at
+	while stop < html.byteLength() 'name'
+		let c = html.byteAt(stop)
+		if not isAsciiLetter(c) and not isDigit(c) and c != hyphenByte then break 'name'
+		stop = past(stop, count: 1)
+	end 'name'
+	return stop
+end 'tagNameEnd'
+
+// wordEnd is where the attribute's name, or the value without quotes, that starts at at ends.
+function wordEnd(html String, at Count, stopsAtEquals bool) returns Count
+	var stop = at
+	while stop < html.byteLength() 'word'
+		let c = html.byteAt(stop)
+		if isMarkupSpace(c) or c == greaterByte or (stopsAtEquals and (c == equalsByte or c == slashByte)) then break 'word'
+		stop = past(stop, count: 1)
+	end 'word'
+	return stop
+end 'wordEnd'
+
+// readMarkup reads what the `<` at at opens.
+function readMarkup(html String, at Count) returns Markup
+	let length = html.byteLength()
+	let next = past(at, count: 1)
+	if next >= length then return Markup.refused("the page ends in a `<`")
+	if Markdown.startsWithAt(html, at: at, until: length, prefix: Markdown.commentOpener()) 'comment'
+		let closed = pastFirst(html, needle: Markdown.commentCloser(), at: past(at, count: Markdown.commentOpener().byteLength()))
+		if not closed.isSome() then return Markup.refused("a comment that does not close")
+		return Markup.skipped(closed.unwrap())
+	end 'comment'
+	let c = html.byteAt(next)
+	if c == exclamationByte 'doctype'
+		let close = Markdown.indexOfByte(html, c: greaterByte, at: next, until: length)
+		if close >= length then return Markup.refused("a `<!` that does not close")
+		return Markup.skipped(past(close, count: 1))
+	end 'doctype'
+	if c == slashByte then return readEndTag(html, at: past(next, count: 1))
+	if isAsciiLetter(c) then return readStartTag(html, at: next)
+	return Markup.refused("a `<` that opens no tag")
+end 'readMarkup'
+
+// readEndTag reads an end tag from its name on.
+function readEndTag(html String, at Count) returns Markup
+	let stop = tagNameEnd(html, at: at)
+	let close = markupSpaceEnd(html, at: stop)
+	if stop == at or close >= html.byteLength() or html.byteAt(close) != greaterByte then return Markup.refused("an end tag that is not a name and `>`")
+	return Markup.closed(html.sliceBytes(at, endPos: stop).toLower(), until: past(close, count: 1))
+end 'readEndTag'
+
+// readStartTag reads a start tag from its name on.
+function readStartTag(html String, at Count) returns Markup
+	let length = html.byteLength()
+	var stop = tagNameEnd(html, at: at)
+	let name = html.sliceBytes(at, endPos: stop).toLower()
+	var classes = ""
+	var id = Option.none as Option with String
+	while true 'attributes'
+		stop = markupSpaceEnd(html, at: stop)
+		if stop >= length then return Markup.refused("a `<{name}` that does not close")
+		let c = html.byteAt(stop)
+		if c == greaterByte then return Markup.opened(StartTag.make(name, classes: classes, id: id, selfClosed: false), until: past(stop, count: 1))
+		if c == slashByte 'slash'
+			let after = past(stop, count: 1)
+			if after >= length or html.byteAt(after) != greaterByte then return Markup.refused("a `/` in `<{name}` that no `>` follows")
+			return Markup.opened(StartTag.make(name, classes: classes, id: id, selfClosed: true), until: past(after, count: 1))
+		end 'slash'
+		let attributeEnd = wordEnd(html, at: stop, stopsAtEquals: true)
+		if attributeEnd == stop then return Markup.refused("a `<{name}` with a value that no attribute's name stands before")
+		let attribute = html.sliceBytes(stop, endPos: attributeEnd).toLower()
+		var value = ""
+		stop = markupSpaceEnd(html, at: attributeEnd)
+		if stop < length and html.byteAt(stop) == equalsByte 'valued'
+			stop = markupSpaceEnd(html, at: past(stop, count: 1))
+			if stop >= length then return Markup.refused("a `<{name}` that does not close")
+			let quote = html.byteAt(stop)
+			if quote == quoteByte or quote == apostropheByte 'quoted'
+				let from = past(stop, count: 1)
+				let close = Markdown.indexOfByte(html, c: quote, at: from, until: length)
+				if close >= length then return Markup.refused("a value of `<{name}` that no quote closes")
+				value = html.sliceBytes(from, endPos: close).clone()
+				stop = past(close, count: 1)
+			end 'quoted' else 'bare'
+				let close = wordEnd(html, at: stop, stopsAtEquals: false)
+				value = html.sliceBytes(stop, endPos: close).clone()
+				stop = close
+			end 'bare'
+		end 'valued'
+		if attribute == "class" then classes = value.clone()
+		if attribute == "id" then id = Option.some(value.clone())
+	end 'attributes'
+end 'readStartTag'
+
+// headingElementDepth is the depth of the heading that an element of the name is.
+function headingElementDepth(name String) returns Option with HeadingDepth
+	if name.byteLength() != 2 or not name.startsWith("h") then return Option.none
+	let digit = name.byteAt(1)
+	if not isDigit(digit) then return Option.none
+	let number = digit - zeroByte
+	let depth = try number as HeadingDepth otherwise return Option.none
+	return Option.some(depth)
+end 'headingElementDepth'
+
+// Step is where the page goes on after some markup, or why the markup is not understood.
+union Step
+	next(at Count)
+	refused(why String)
+end 'Step'
+
+// ContentReader follows the elements of one built page, and keeps the headings inside its content element.
+type ContentReader
+	var headings as BuiltHeadings
+	// The names of the open elements, from the content element down.
+	var open as StringArray
+	var contents as Count
+
+	static function new() returns Self
+		return Self{headings: BuiltHeadings.create(0), open: StringArray.create(0), contents: 0}
+	end 'new'
+
+	// read takes the markup that the `<` at at opens.
+	function read(mutates self, html String, at Count) returns Step
+		match consumes readMarkup(html, at: at) 'markup'
+			opened(tag, until) then return self.start(tag, html: html, until: until)
+			closed(name, until) then return self.end(name, until: until)
+			skipped(until) then return Step.next(until)
+			refused(why) then return Step.refused(why.clone())
+		end 'markup'
+	end 'read'
+
+	function start(mutates self, tag StartTag, html String, until Count) returns Step
+		if rawTextElements.contains(tag.name) 'raw'
+			let ended = pastFirst(html, needle: "</{tag.name}>", at: until)
+			if not ended.isSome() then return Step.refused("a `<{tag.name}>` that does not close")
+			return Step.next(ended.unwrap())
+		end 'raw'
+		let isContent = tag.classes.split(" ").contains(contentClass)
+		if isContent then contents = past(contents, count: 1)
+		if open.count() == 0 and not isContent then return Step.next(until)
+		let depth = headingElementDepth(tag.name)
+		if depth.isSome() 'heading'
+			let level = depth.unwrap()
+			if level >= partDepth then headings.push(BuiltHeading.make(level, id: tag.id.clone()))
+		end 'heading'
+		if voidElements.contains(tag.name) then return Step.next(until)
+		if tag.selfClosed 'closed'
+			if tag.name == foreignElement or open.contains(foreignElement) then return Step.next(until)
+			return Step.refused("a `<{tag.name}/>`, which closes no element of HTML")
+		end 'closed'
+		open.push(tag.name.clone())
+		return Step.next(until)
+	end 'start'
+
+	function end(mutates self, name String, until Count) returns Step
+		if open.count() == 0 then return Step.next(until)
+		let last = open.pop()
+		if last != name then return Step.refused("a `</{name}>` where a `<{last}>` is open")
+		return Step.next(until)
+	end 'end'
+end 'ContentReader'
+
+// builtHeadings are the h2 to h6 elements inside the content element of a built page, in order, or nothing once what keeps
+// them from being read is reported under label.
+function builtHeadings(html String, label String, mutates problems Problems) returns Option with BuiltHeadings
+	let length = html.byteLength()
+	var reader = ContentReader.new()
+	var at = 0 as Count
+	while at < length 'page'
+		let less = Markdown.indexOfByte(html, c: lessByte, at: at, until: length)
+		if less >= length then break 'page'
+		match consumes reader.read(html, at: less) 'step'
+			next(until) then at = until
+			refused(why) then return unreadPage(html, at: less, label: label, why: why, problems: problems)
+		end 'step'
+	end 'page'
+	if reader.contents != 1 'count'
+		problems.push("{label}: holds {reader.contents} elements of class {contentClass}, not one")
+		return Option.none
+	end 'count'
+	if reader.open.count() > 0 'open'
+		problems.push("{label}: its element of class {contentClass} does not close")
+		return Option.none
+	end 'open'
+	return Option.some(reader.headings.clone())
+end 'builtHeadings'
+
+// unreadPage reports the markup at at that the reader does not understand.
+function unreadPage(html String, at Count, label String, why String, mutates problems Problems) returns Option with BuiltHeadings
+	let line = past(html.sliceBytes(0, endPos: at).countOccurrences("\n"), count: 1)
+	problems.push("{label}:{line}: {why}, which the sync does not understand")
+	return Option.none
+end 'unreadPage'
+
+// HeadingSource is where the headings of a page of the model are written.
+union HeadingSource
+	body(origin LinkOrigin)
+	// The error codes' page, whose headings are made from the rows of codes.tsv.
+	registry(rows TsvRows)
+
+	// placeOf names the line a heading of the page comes from.
+	function placeOf(heading Heading) returns String
+		match self 'source'
+			body(origin) then return origin.placeOf(heading.index)
+			registry(rows) then return registryPlace(rows, heading: heading)
+		end 'source'
+	end 'placeOf'
+end 'HeadingSource'
+
+// registryPlace names the row of the code the heading is of. The heading of a stage is made of no one row.
+function registryPlace(rows TsvRows, heading Heading) returns String
+	let code = errorCodeOf(heading.plain)
+	if not code.isSome() then return errorCodeRegistry.clone()
+	let named = code.unwrap()
+	for row in rows 'rows'
+		if row.fields.count() >= codeColumns and row.field(1).toLower() == named then return "{errorCodeRegistry}:{row.line}"
+	end 'rows'
+	return errorCodeRegistry.clone()
+end 'registryPlace'
+
+// SiteComparison holds the pages of a built site to the model's, one at a time, and counts what it has read.
+type SiteComparison
+	let built as FilePath
+	var pages as Count
+	var headings as Count
+
+	static function of(consumes built FilePath) returns Self
+		return Self{built: built, pages: 0, headings: 0}
+	end 'of'
+
+	// page reports the first difference between the headings of the page at route and those of its built file.
+	function page(mutates self, route String, expected Headings, source HeadingSource, name String, mutates problems Problems)
+		let relative = "{route.sliceBytes(1, endPos: route.byteLength())}{builtPageName}"
+		let file = built.join(relative)
+		if not File.exists(file) 'missing'
+			problems.push("{name}: the built site has no {file.path}, the page at {route}")
+			return
+		end 'missing'
+		let html = try File.readText(file) otherwise 'unread'
+			problems.push("{name}: {file.path} cannot be read")
+			return
+		end 'unread'
+		let read = builtHeadings(html, label: file.path, problems: problems)
+		if not read.isSome() then return
+		let found = read.unwrap()
+		pages = past(pages, count: 1)
+		var at = 0 as Count
+		for heading in expected 'expected'
+			if heading.depth < partDepth then continue 'expected'
+			headings = past(headings, count: 1)
+			let ours = BuiltHeading.make(heading.depth, id: Option.some(heading.slug.clone())).described()
+			var theirs = "no more headings"
+			if at < found.count() 'built'
+				let held = found.get(at)
+				theirs = held.described()
+			end 'built'
+			at = past(at, count: 1)
+			if ours == theirs then continue 'expected'
+			problems.push("{source.placeOf(heading)}: heading #{at} of {route}: the source gives {ours} and {file.path} has {theirs}")
+			return
+		end 'expected'
+		if at >= found.count() then return
+		let extra = found.get(at)
+		problems.push("{name}: heading #{past(at, count: 1)} of {route}: the source gives no more headings and {file.path} has {extra.described()}")
+	end 'page'
+end 'SiteComparison'
+
+// compareBuiltSite compares every page the model holds, generated or written by hand, with the built one.
+function compareBuiltSite(built FilePath, site RepositorySite, registry String, mutates problems Problems) returns SiteComparison
+	var comparison = SiteComparison.of(built.clone())
+	comparison.page(routeOfDocsPage(errorCodesPage), expected: site.errorCodes.headings, source: HeadingSource.registry(tsvRows(registry)), name: errorCodeRegistry, problems: problems)
+	for page in site.model.generated 'generated'
+		let origin = LinkOrigin.synced(page.sourceFile.clone(), page: page.page.clone(), sourceLines: page.sourceLines.clone())
+		comparison.page(page.route, expected: page.document.headings, source: HeadingSource.body(origin), name: sourcePath(page.sourceFile), problems: problems)
+	end 'generated'
+	for page in site.model.handWritten 'handWritten'
+		let label = fromRoot(page.path)
+		comparison.page(page.route, expected: page.document.headings, source: HeadingSource.body(LinkOrigin.handWritten(label.clone())), name: label, problems: problems)
+	end 'handWritten'
+	return comparison
+end 'compareBuiltSite'

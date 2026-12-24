@@ -72,7 +72,7 @@ function Install-Maxon {
     $installEntries = @('stdlib', 'runtime', 'examples', 'docs')
     $Caller = 'maxon-install'
 
-    # >>> generated from tools/scripts/lib/download.ps1 by website/scripts/sync-docs.mjs: edit that file, never this block
+    # >>> generated from tools/scripts/lib/download.ps1 by tools/sitesync: edit that file, never this block
     $DownloadAttempts = 6
     $DownloadFirstBackoffSeconds = 1
     $DownloadBackoffFactor = 2

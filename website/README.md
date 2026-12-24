@@ -39,7 +39,7 @@ src/
   route-data.ts          Starlight route middleware — points each page at its OG card
   content/docs/docs/     Starlight docs collection (served under /docs/*)
     getting-started/     Hand-authored intro / install / first-program / tour
-    language/  stdlib/   Generated from ../docs/ by scripts/sync-docs.mjs — never hand-edited
+    language/  stdlib/   Generated from ../docs/ by ../tools/sitesync/ — never hand-edited
     cli/  best-practices/  spec/   Generated likewise (cli/error-codes.md from the error-code registry)
   content/docs/blog/     Blog posts (starlight-blog plugin) — served at /blog/
   pages/og/[...slug].png.ts  Build-time OG card per docs page
@@ -49,7 +49,6 @@ src/
     theme.css            Starlight brand overrides (docs)
 public/                  favicon, og image, the two installers
 scripts/
-  sync-docs.mjs          Generates the reference pages
   make-og.mjs            Generates public/og.png
 astro.config.mjs         Site config, sidebar, plugins, Shiki/Expressive-Code grammar registration
 ```
@@ -61,11 +60,13 @@ The docs live at `src/content/docs/docs/` (nested one level) so Starlight serves
 
 The reference pages — `cli/`, `language/`, `stdlib/`, `spec/` and `best-practices/` under
 `src/content/docs/docs/`, including the Error Codes page — are **generated** from the repository's
-`docs/*.md` and `maxon-bin/diag/codes.tsv` and `messages.tsv` by `node scripts/sync-docs.mjs`, and CI fails
-when they drift. Never edit a generated page's body: edit its source and re-run the sync. Only each
+`docs/*.md` and `maxon-bin/diag/codes.tsv` and `messages.tsv` by the sync, the Maxon program `tools/sitesync/`,
+and CI fails when they drift. Run it at the repository's root, `./tools/gate.sh site` (`.\tools\gate.ps1 site` on
+Windows), which needs no Node. Never edit a generated page's body: edit its source and re-run the sync. Only each
 page's front matter is written here (but for the line by which the sync says the page is generated), and the few pages of `cli/` that no document is the source of are
 written here whole ([MAINTAINING.md](MAINTAINING.md) names them). The sync also checks the link of every page,
-generated or not, against the pages and headings the site has.
+generated or not, against the pages and headings the site has; after `npm run build`,
+`./tools/gate.sh site --built website/dist` checks the heading ids of the built pages.
 
 The programs the marketing pages and the tour show are read from the repository's `examples/` and `src/snippets/`, and the `getting-started/`, `contributing` and `about` pages are
 written for this site; the `release-notes` page is written from `RELEASE_NOTES.md` by `tools/scripts/announce.sh` when a release is cut.

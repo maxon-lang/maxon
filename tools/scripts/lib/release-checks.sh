@@ -70,7 +70,7 @@ check_skip() {
 # A reason too long for one line.
 check_note() { printf '%s%s\n' "$CheckIndent" "$1"; }
 
-# ⭐ A FAILING TOOL'S OWN STDERR IS THE ANSWER, not a paraphrase of it: `sync-docs.mjs` names the page
+# ⭐ A FAILING TOOL'S OWN STDERR IS THE ANSWER, not a paraphrase of it: the site sync names the page
 # that drifted and `extension-release-gate.sh` names the commits and the version.
 check_detail() {
 	if [ -s "$1" ]; then

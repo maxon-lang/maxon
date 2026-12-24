@@ -313,7 +313,7 @@ the docs with the change, so the diff you read holds them:
   "what changed → which source" map — is a finding, fixed before the commit.
 - **A doc statement the diff made untrue** is a finding too. Grep `docs/` and `vscode-extension/README.md`
   for every command, flag, API name and diagnostic the diff changes or removes.
-- **The generated pages must match:** run `node website/scripts/sync-docs.mjs` and read its diff. A
+- **The generated pages must match:** run `./tools/gate.sh site` and read its diff. A
   hand edit under `website/src/content/docs/docs/{cli,language,stdlib,spec,best-practices}/` is a finding.
 
 ## 6. Rebuild and re-run the gates — STANDALONE ONLY

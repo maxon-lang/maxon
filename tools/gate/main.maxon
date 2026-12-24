@@ -62,6 +62,11 @@ let waitsCommand = "waits"
 
 let samplesCommand = "samples"
 
+let siteCommand = "site"
+
+// builtSiteFlag names the directory of the built site that `gate site` checks.
+let builtSiteFlag = "--built"
+
 let checkCommand = "check"
 
 let landCommand = land.command
@@ -98,6 +103,7 @@ function commandForms() returns StringArray
 	forms.push("{dupesCommand}")
 	forms.push("{waitsCommand}")
 	forms.push("{samplesCommand} [<document>...]")
+	forms.push("{siteCommand} [{programs.siteSyncCheckFlag} | {builtSiteFlag} <directory>]")
 	forms.push("{settledCommand}")
 	forms.push("{suitesCommand} <compiler> [--host-only] [--part=<parts>] [--cap-minutes=<n>] [corpus args...]")
 	forms.push("{checkCommand} [--host-only] [--part=<parts>] [--cap-minutes=<n>] [corpus args]")
@@ -235,12 +241,44 @@ end 'wordsFrom'
 // lockedRan runs the program in the directory the gate was started from, which is the repository's root when nothing started it from elsewhere.
 function lockedRan(program String, args StringArray) returns ExitCode
 	let launch = try Process.environmentVariable(launchDirectoryVariable) otherwise ""
-	let status = try sys.ranInheriting(launch if launch != "" else runRoot, env: sys.noEnvironment(), name: program, args: args, deadline: sys.stepDeadlineMs) otherwise (error) 'unstarted'
+	return ranToExit(launch if launch != "" else runRoot, program: program, args: args)
+end 'lockedRan'
+
+// ranToExit runs the program in the directory with the gate's own standard streams and gives the gate's exit code for its end.
+function ranToExit(dir String, program String, args StringArray) returns ExitCode
+	let status = try sys.ranInheriting(dir, env: sys.noEnvironment(), name: program, args: args, deadline: sys.stepDeadlineMs) otherwise (error) 'unstarted'
 		printError("{error.text()}\n")
 		return exitFailed
 	end 'unstarted'
 	return sys.exitOf(status)
-end 'lockedRan'
+end 'ranToExit'
+
+// siteArgs are the site sync's arguments for those of `gate site`, none where those are no form of it. The directory of a built
+// site is taken from launch, the directory the gate was started from.
+function siteArgs(args StringArray, launch String) returns Option with StringArray
+	if args.count() == 0 then return Option.some(StringArray.create(0))
+	let flag = args.get(0)
+	if args.count() == 1 and flag == programs.siteSyncCheckFlag then return Option.some(args.clone())
+	if args.count() == 2 and flag == builtSiteFlag 'built'
+		return Option.some(["{builtSiteFlag}={fromLaunch(args.get(1), launch: launch)}"])
+	end 'built'
+	return Option.none
+end 'siteArgs'
+
+// site runs the site sync on the repository at root.
+function site(root String, args StringArray, table hosts.Targets) returns ExitCode
+	let launch = try Process.environmentVariable(launchDirectoryVariable) otherwise ""
+	let syncArgs = siteArgs(args, launch: launch)
+	if not syncArgs.isSome() 'refused'
+		printError("{usage()}\n")
+		return exitUsage
+	end 'refused'
+	let sync = try programs.siteSync(root, table: table) otherwise (error) 'unbuilt'
+		printError("{error.text()}\n")
+		return exitFailed
+	end 'unbuilt'
+	return ranToExit(root, program: sync, args: syncArgs.clone().unwrap())
+end 'site'
 
 // rootMarks are the directories that the repository's root holds, where the gate runs.
 function rootMarks() returns StringArray
@@ -282,12 +320,18 @@ function launchRelative(arg String, launch String) returns String
 	for flag in launchDirectoryFlags() 'flags'
 		let value = try arg.cutPrefix(flag) otherwise continue 'flags'
 		if value == "" then continue 'flags'
-		let path = try FilePath.from(value) otherwise return arg.clone()
-		let base = try FilePath.from(launch) otherwise return arg.clone()
-		return "{flag}{path.resolve(base).path}"
+		return "{flag}{fromLaunch(value, launch: launch)}"
 	end 'flags'
 	return arg.clone()
 end 'launchRelative'
+
+// fromLaunch is the path made absolute from launch, or as written where there is no launch directory or either is no path.
+function fromLaunch(value String, launch String) returns String
+	if launch == "" then return value.clone()
+	let path = try FilePath.from(value) otherwise return value.clone()
+	let base = try FilePath.from(launch) otherwise return value.clone()
+	return path.resolve(base).path.clone()
+end 'fromLaunch'
 
 // dispatched runs the command.
 function dispatched(root String, command String, rest StringArray, table hosts.Targets, mutates held sys.MachineHold) returns ExitCode
@@ -300,6 +344,7 @@ function dispatched(root String, command String, rest StringArray, table hosts.T
 	if command == scaleCommand then return scale.run(root, args: rest)
 	if command == compareCommand then return compare.run(root, args: rest, table: table, held: held)
 	if command == chainCommand then return seed.runChain(root, args: rest, table: table)
+	if command == siteCommand then return site(root, args: rest, table: table)
 	if command == suitesCommand then return suites.run(root, args: rest, table: table)
 	if command == checkCommand then return check.run(root, args: rest, table: table)
 	return ended(ran(root, command: command, args: rest, table: table))

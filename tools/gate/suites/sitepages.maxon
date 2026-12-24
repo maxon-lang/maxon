@@ -1,19 +1,14 @@
-let syncScript = "scripts/sync-docs.mjs"
-
-let syncTestScript = "scripts/sync-docs.test.mjs"
-
-let syncCheckFlag = "--check"
-
-let nodeTestFlag = "--test"
-
 let upToDatePrefix = "  up to date"
 
-let websiteDirectory = "website"
-
-// sitePagesDeadlineMs ends a check of the pages, or their tests, that hangs, far above what either takes.
+// sitePagesDeadlineMs ends a check of the pages that hangs, far above what it takes.
 let sitePagesDeadlineMs = 600000 as WaitDeadlineMs
 
-function checkSitePages(root String, website String, node String) throws sys.Failure
-	_ = try nodeToolOutput(root, step: sitePagesStep, directory: website, node: node, args: [syncScript, syncCheckFlag], progress: Option.some(upToDatePrefix.clone()), advice: "for a page that DRIFTED, run `{node} {website}/{syncScript}` and commit the pages it rewrites with their source", deadline: sitePagesDeadlineMs, overrun: "the check of the pages did not end: run it by hand in {website}/ and find what holds it")
-	_ = try nodeToolOutput(root, step: sitePagesStep, directory: website, node: node, args: [nodeTestFlag, syncTestScript], progress: Option.none, advice: "fix the failing test in `{website}/{syncTestScript}`", deadline: sitePagesDeadlineMs, overrun: "the tests of the pages did not end: run them by hand in {website}/ and find what holds them")
+// checkSitePages runs the site sync at program over the repository at root, to report what drifted and write nothing.
+function checkSitePages(root String, program String) throws sys.Failure
+	let args = [programs.siteSyncCheckFlag]
+	let out = try sys.ranWithin(root, env: sys.noEnvironment(), name: program, args: args, deadline: sitePagesDeadlineMs) otherwise (error) 'unended'
+		throw sys.fail("{sitePagesStep}: {error.text()}")
+	end 'unended'
+	if out.succeeded then return
+	throw sys.fail("{toolReport(out.output, progress: Option.some(upToDatePrefix.clone()))}\n{sitePagesStep}: `{sys.commandText(program, args: args)}`: {out.ending}; for a page that DRIFTED, run `gate site` and commit the pages it rewrites with their source")
 end 'checkSitePages'

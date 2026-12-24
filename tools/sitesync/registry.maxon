@@ -1,0 +1,310 @@
+// The body of the error codes' page, made from the compiler's tables of codes and messages.
+
+typealias TsvRows = Array with TsvRow
+
+typealias CodeEntries = Array with CodeEntry
+
+typealias TierNote = Option with String
+
+// The name of each stage, by the stage digit of its codes.
+typealias StageNames = Map with (String, String)
+
+let errorCodeRegistry = "maxon-bin/diag/codes.tsv"
+
+let errorMessages = "maxon-bin/diag/messages.tsv"
+
+// The words of the header of codes.tsv after which it names the stage digits.
+let stageDigitNaming = "the stage digit is "
+
+let stageDigits = 10
+
+let lintTierNote = "A lint rule: `maxon lint`, `maxon spec-test` and the language server report it, and `build`, `check` and `fix` leave it out."
+
+let errorCodesIntroduction = "Every diagnostic the compiler reports carries a code, as in `error E3014: path:line:column: message`. The leading digit names the compilation stage that raised it. This page lists every code the compiler defines, grouped by stage, with what it refuses and the messages it reports it with (maxon-bin/diag/codes.tsv and messages.tsv)."
+
+let upperEByte = 69 as Byte
+
+// The columns of messages.tsv that a row must have: function, constant and template.
+let messageColumns = 3
+
+let codeColumns = 6
+
+// What markdown reads as markup wherever it stands in a line.
+let markupCharacters = "\\`*_[]<>#|~&"
+
+// TsvRow is a row of a table of tab-separated columns.
+type TsvRow
+	let fields as StringArray
+	// The line, counted from 1.
+	let line as Count
+
+	static function make(consumes fields StringArray, line Count) returns Self
+		return Self{fields: fields, line: line}
+	end 'make'
+
+	function field(column Count) returns String
+		return (try fields.get(column) otherwise panic("sitesync: line {line} has no column {column}")).clone()
+	end 'field'
+end 'TsvRow'
+
+// tsvRows are the lines of a table that are neither empty nor a comment.
+function tsvRows(text String) returns TsvRows
+	var rows = TsvRows.create(0)
+	for (index, line) in text.split("\n").enumerated() 'lines'
+		if line.isEmpty() or line.startsWith("#") then continue 'lines'
+		rows.push(TsvRow.make(line.split("\t"), line: past(index as Count, count: 1)))
+	end 'lines'
+	return rows
+end 'tsvRows'
+
+// CodeEntry is a diagnostic code with its documentation, a line of text each.
+type CodeEntry
+	let name as String
+	let code as String
+	let doc as StringArray
+	// The line of codes.tsv, counted from 1.
+	let line as Count
+
+	static function make(consumes name String, consumes code String, consumes doc StringArray, line Count) returns Self
+		return Self{name: name, code: code, doc: doc, line: line}
+	end 'make'
+
+	function stageDigit() returns String
+		return code.sliceBytes(1, endPos: 2).clone()
+	end 'stageDigit'
+end 'CodeEntry'
+
+function errorCodesBody(root FilePath, mutates problems Problems) returns String
+	let registry = repoText(root, path: errorCodeRegistry, problems: problems)
+	let messages = repoText(root, path: errorMessages, problems: problems)
+	if not registry.isSome() or not messages.isSome() then return ""
+	let registryText = registry.unwrap()
+	let bands = stageNames(registryText, problems: problems)
+	var codes = codeEntries(registryText, messages: messages.unwrap(), problems: problems)
+	codes.sortBy(function(a, b) gives a.code.compare(b.code))
+	var sections = [errorCodesIntroduction]
+	for digit in 0 upto stageDigits 'stages'
+		let stage = "{digit}"
+		let band = try bands.get(stage) otherwise continue 'stages'
+		var members = StringArray.create(0)
+		for entry in codes 'codes'
+			if entry.stageDigit() == stage then members.push("### {entry.code} — `{entry.name}`\n\n{docToMarkdown(entry.doc)}")
+		end 'codes'
+		if members.count() == 0 then continue 'stages'
+		sections.push("## {band} (E{stage}xxx)")
+		sections.append(members)
+	end 'stages'
+	for entry in codes 'unbanded'
+		if not bands.contains(entry.stageDigit()) then problems.push("{errorCodeRegistry}:{entry.line}: {entry.code} has a leading digit no stage band in {errorCodeRegistry} names")
+	end 'unbanded'
+	return sections.joined(separator: "\n\n")
+end 'errorCodesBody'
+
+// stageNames reads the stages from the header line of codes.tsv that names them, "<digit> <stage>" apart by commas.
+function stageNames(registry String, mutates problems Problems) returns StageNames
+	var bands = StageNames.create()
+	let lines = registry.split("\n")
+	let found = try lines.findFirstWhere(function(line) gives line.startsWith("#") and line.contains(stageDigitNaming)) otherwise 'headerless'
+		problems.push("{errorCodeRegistry}: no header line naming the stage digits (\"{stageDigitNaming}1 lexer, ...\")")
+		return bands
+	end 'headerless'
+	let header = try lines.get(found) otherwise panic("sitesync: a found line that is not there")
+	let at = try header.findFirst(stageDigitNaming) otherwise panic("sitesync: a header that holds its words no longer")
+	let named = header.sliceBytes(past(at.bytePos(), count: stageDigitNaming.byteLength()), endPos: header.byteLength())
+	for written in named.split(",") 'bands'
+		let band = written.trim()
+		if band.byteLength() < 3 or not isDigit(band.byteAt(0)) or band.byteAt(1) != spaceByte 'refused'
+			problems.push("{errorCodeRegistry}: \"{band}\" is not a stage band (\"<digit> <stage>\")")
+			continue 'bands'
+		end 'refused'
+		let name = band.sliceBytes(2, endPos: band.byteLength())
+		bands.upsert(band.sliceBytes(0, endPos: 1).clone(), value: "{name.sliceBytes(0, endPos: 1).toUpper()}{name.sliceBytes(1, endPos: name.byteLength())}")
+	end 'bands'
+	if bands.count() == 0 then problems.push("{errorCodeRegistry}: the header names no stage band")
+	return bands
+end 'stageNames'
+
+// codeEntries are the codes of codes.tsv, in the order of its rows. The documentation of a code is its meaning, then what its
+// tier says of the compiles that check it, then the messages messages.tsv gives it, as the compiler words them.
+function codeEntries(registry String, messages String, mutates problems Problems) returns CodeEntries
+	let messageRows = tsvRows(messages)
+	for row in messageRows 'messages'
+		if row.fields.count() < messageColumns then problems.push("{errorMessages}:{row.line}: not a row of function, constant and template")
+	end 'messages'
+	var codes = CodeEntries.create(0)
+	for row in tsvRows(registry) 'codes'
+		var note = TierNote.none
+		if row.fields.count() >= codeColumns and isErrorCode(row.field(1)) then note = tierNote(row.field(5))
+		if not note.isSome() 'refused'
+			problems.push("{errorCodeRegistry}:{row.line}: not a row of constant, code, maxon, halts, meaning and tier (build or lint)")
+			continue 'codes'
+		end 'refused'
+		let constant = row.field(0)
+		let maxonCase = row.field(2)
+		var name = maxonCase.clone()
+		if maxonCase == "-" then name = constantName(constant)
+		var doc = [row.field(4)]
+		let tier = note.unwrap()
+		if not tier.isEmpty() 'noted'
+			doc.push("")
+			doc.push(tier.clone())
+		end 'noted'
+		var worded = StringArray.create(0)
+		for message in messageRows 'worded'
+			if message.fields.count() >= messageColumns and message.field(1) == constant then worded.push("- `{message.field(2).replace("`", with: "'")}`")
+		end 'worded'
+		if worded.count() > 0 'reported'
+			doc.push("")
+			doc.push("The compiler reports it as:")
+			doc.push("")
+			doc.append(worded)
+		end 'reported'
+		codes.push(CodeEntry.make(name, code: row.field(1), doc: doc, line: row.line))
+	end 'codes'
+	var declared = LineByName.create()
+	for entry in codes 'duplicates'
+		let first = try declared.get(entry.code) otherwise 'new'
+			declared.upsert(entry.code.clone(), value: entry.line)
+			continue 'duplicates'
+		end 'new'
+		problems.push("{errorCodeRegistry}: {entry.code} is declared on lines {first} and {entry.line}")
+	end 'duplicates'
+	return codes
+end 'codeEntries'
+
+// isErrorCode is whether the text is `E` and four digits.
+function isErrorCode(code String) returns bool
+	if code.byteLength() != 5 or code.byteAt(0) != upperEByte then return false
+	for at in 1 upto 5 'digits'
+		if not isDigit(code.byteAt(at)) then return false
+	end 'digits'
+	return true
+end 'isErrorCode'
+
+// tierNote is what the page says of a code of a tier of codes.tsv, nothing to say of one that every compile checks, or
+// nothing where the text is no tier.
+function tierNote(tier String) returns Option with String
+	if tier == "build" then return Option.some("")
+	if tier == "lint" then return Option.some(lintTierNote.clone())
+	return Option.none
+end 'tierNote'
+
+// constantName is the name of a code that the registry's constant gives: without `Err`, its first letter in lower case.
+function constantName(constant String) returns String
+	var name = constant.clone()
+	if constant.startsWith("Err") then name = constant.sliceBytes(3, endPos: constant.byteLength()).clone()
+	if name.isEmpty() then return name
+	return "{name.sliceBytes(0, endPos: 1).toLower()}{name.sliceBytes(1, endPos: name.byteLength())}"
+end 'constantName'
+
+// escapeProse escapes a text that is prose with code spans, not markdown, so that it renders as written.
+function escapeProse(text String) returns String
+	let length = text.byteLength()
+	let spans = codeSpans(text)
+	var written = ByteArray.create(0)
+	var nextSpan = 0 as Count
+	var at = 0 as Count
+	while at < length 'text'
+		if nextSpan < spans.count() 'span'
+			let span = spans.get(nextSpan)
+			if span.start == at 'code'
+				written.append(text.sliceBytes(at, endPos: span.until).toByteArray())
+				at = span.until
+				nextSpan = nextSpan + 1
+				continue 'text'
+			end 'code'
+		end 'span'
+		let c = text.byteAt(at)
+		let next = past(at, count: 1)
+		let isMarkup = Markdown.indexOfByte(markupCharacters, c: c, at: 0, until: markupCharacters.byteLength()) < markupCharacters.byteLength()
+		// `:` before a letter opens a directive, which Starlight's markdown enables.
+		if isMarkup or (c == colonByte and next < length and isAsciiLetter(text.byteAt(next))) then written.push(backslashByte)
+		written.push(c)
+		at = next
+	end 'text'
+	return escapeBlockStart(String.from(written))
+end 'escapeProse'
+
+// escapeBlockStart escapes what would make a block that opens with it a list: a `-`, `+` or `=`, or a number's `.` or `)`.
+function escapeBlockStart(text String) returns String
+	let length = text.byteLength()
+	if length == 0 then return text.clone()
+	let first = text.byteAt(0)
+	if first == hyphenByte or first == plusByte or first == equalsByte then return "\\{text}"
+	let stop = digitsEnd(text, at: 0)
+	if stop == 0 or stop == length then return text.clone()
+	let mark = text.byteAt(stop)
+	if mark != periodByte and mark != closingParenByte then return text.clone()
+	return "{text.sliceBytes(0, endPos: stop)}\\{text.sliceBytes(stop, endPos: length)}"
+end 'escapeBlockStart'
+
+// docToMarkdown is the markdown of the lines of a documentation: an empty line parts paragraphs, a line that opens with
+// `- ` or `* ` starts a list item, and the lines after it continue that item until the next item or empty line.
+function docToMarkdown(doc StringArray) returns String
+	var blocks = ProseBlocks.new()
+	for written in doc 'lines'
+		let line = written.trim()
+		if line.isEmpty() 'break'
+			blocks.close()
+			continue 'lines'
+		end 'break'
+		let item = listItemText(line)
+		if item.isSome() 'item'
+			blocks.startItem(item.unwrap())
+		end 'item' else 'text'
+			blocks.continueWith(line)
+		end 'text'
+	end 'lines'
+	blocks.close()
+	return blocks.written.joined(separator: "\n\n")
+end 'docToMarkdown'
+
+// listItemText is what follows the `-` or `*` and the white space that open a list item, of a line without white space at
+// its ends.
+function listItemText(line String) returns Option with String
+	let length = line.byteLength()
+	let mark = line.byteAt(0)
+	if (mark != hyphenByte and mark != asteriskByte) or length < 2 then return Option.none
+	if not isSpaceOrTab(line.byteAt(1)) then return Option.none
+	let start = Markdown.indentEnd(line, begin: 1, until: length)
+	return Option.some(line.sliceBytes(start, endPos: length).clone())
+end 'listItemText'
+
+// ProseBlocks collects the blocks of a documentation. At most one of the paragraph and the list is open at a time.
+type ProseBlocks
+	var written as StringArray
+	var paragraph as StringArray
+	var items as StringArray
+
+	static function new() returns Self
+		return Self{written: StringArray.create(0), paragraph: StringArray.create(0), items: StringArray.create(0)}
+	end 'new'
+
+	function startItem(mutates self, text String)
+		if paragraph.count() > 0 then self.close()
+		items.push(text.clone())
+	end 'startItem'
+
+	function continueWith(mutates self, line String)
+		if items.count() == 0 'prose'
+			paragraph.push(line.clone())
+			return
+		end 'prose'
+		let last = items.count() - 1
+		let item = items.get(last)
+		items.set(last, value: "{item} {line}")
+	end 'continueWith'
+
+	function close(mutates self)
+		if paragraph.count() > 0 then written.push(escapeProse(paragraph.joined(separator: " ")))
+		if items.count() > 0 'list'
+			var list = StringArray.create(0)
+			for item in items 'items'
+				list.push("- {escapeProse(item)}")
+			end 'items'
+			written.push(list.joined(separator: "\n"))
+		end 'list'
+		paragraph = StringArray.create(0)
+		items = StringArray.create(0)
+	end 'close'
+end 'ProseBlocks'

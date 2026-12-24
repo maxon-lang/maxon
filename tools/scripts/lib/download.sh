@@ -3,8 +3,8 @@
 # that was reset, cut short or timed out. Any other answer, a 404 and every other client error included, ends it at once.
 # tools/scripts/lib/download.ps1 is its twin for PowerShell and holds the same policy.
 #
-# ⛔ POSIX sh, and no `local`: website/public/install.sh is served on its own and cannot source this file, so `website/scripts/sync-docs.mjs`
-# copies everything below this header into it (and `sync-docs.mjs --check` fails when the copy differs). The names this file
+# ⛔ POSIX sh, and no `local`: website/public/install.sh is served on its own and cannot source this file, so `tools/sitesync/`
+# copies everything below this header into it (and `gate site --check` fails when the copy differs). The names this file
 # creates all start with `Download` or `download_`, because a bash caller's `local` is visible to what it calls.
 
 DownloadAttempts=6

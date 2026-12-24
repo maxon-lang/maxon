@@ -58,7 +58,7 @@ has no `## Unreleased`, and add `### Added` / `### Changed` / `### Fixed` / `###
 workflow — a removed or renamed spelling, command, flag, file name, syntax or stdlib API, or a program
 that is now refused or behaves differently — is a `- ` bullet under `### Breaking changes`, followed by
 an indented `Fix: …` line: concrete, short, and checked against the documentation as it stands. Read
-`--commits-since` for any such change no commit recorded. `node website/scripts/sync-docs.mjs` fails on a
+`--commits-since` for any such change no commit recorded. `./tools/gate.sh generate` fails on a
 breaking change without a `Fix:` line, and `tools/scripts/release-notes.sh --section` refuses a file that still
 has `## Unreleased`. The compiler reports these entries to a project an older release last built (`build`, `test`, the
 language server and `maxon breaking-changes`), so a vague fix fails that project's author.
@@ -77,8 +77,8 @@ about how to use the product. Those belong on the website's installation page an
 `INSTALL.md`, which already carry them; an instruction elsewhere in the notes is either stale or
 duplicated. Only a fix for what the release broke is an instruction.
 
-⛔ **THEN `node website/scripts/sync-docs.mjs` AND `tools/gate.sh generate`, AND COMMIT THE RESULT.** The first rewrites
-the pages of the site that copy `RELEASE_NOTES.md` and `docs/`, and the preflight fails on a stale one. The second rewrites the
+⛔ **THEN `tools/gate.sh site` AND `tools/gate.sh generate`, AND COMMIT THE RESULT.** The first rewrites
+the pages of the site generated from `docs/` and the diagnostic tables, and the preflight fails on a stale one. The second rewrites the
 compiler's own list of releases and breaking changes, `maxon-bin/driver/releases_gen.maxon`, which the gate's `generators` step
 fails on when it is stale.
 
@@ -95,7 +95,7 @@ the download links are built from. It **commits nothing**.
 a feature the release notes announce but no page explains sends its reader nowhere. For each item, find the
 section of the `docs/` source that describes the shipped behaviour (`website/MAINTAINING.md`'s map says
 which); a missing or false one is written on this branch and synced with
-`node website/scripts/sync-docs.mjs`.
+`tools/gate.sh site`.
 
 Then commit everything the branch carries — the release notes entry, the website material, any page:
 

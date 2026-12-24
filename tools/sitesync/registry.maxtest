@@ -1,0 +1,40 @@
+test 'markup outside a code span is escaped'
+	try Expect.equal(escapeProse("a `b*` [c] <d> #e | ~f & g_h * i\\j x:y 1:2 ``k`"), expected: "a `b*` \\[c\\] \\<d\\> \\#e \\| \\~f \\& g\\_h \\* i\\\\j x\\:y 1:2 \\`\\`k\\`")
+end 'markup outside a code span is escaped'
+
+test 'a text that would open a list is escaped at its start'
+	try Expect.equal(escapeProse("- a - b"), expected: "\\- a - b")
+	try Expect.equal(escapeProse("+a"), expected: "\\+a")
+	try Expect.equal(escapeProse("= a"), expected: "\\= a")
+	try Expect.equal(escapeProse("12. a. b"), expected: "12\\. a. b")
+	try Expect.equal(escapeProse("1) a"), expected: "1\\) a")
+	try Expect.equal(escapeProse("12 a"), expected: "12 a")
+	try Expect.equal(escapeProse("`-a`"), expected: "`-a`")
+end 'a text that would open a list is escaped at its start'
+
+test 'a documentation parts paragraphs at empty lines and continues list items'
+	try Expect.equal(docToMarkdown([" One", "two. ", "", "- a", "b", "* c", "", "-d", "", "e", "- f"]), expected: "One two.\n\n- a b\n- c\n\n\\-d\n\ne\n\n- f")
+end 'a documentation parts paragraphs at empty lines and continues list items'
+
+test 'the page lists the codes by stage and code, each with its meaning, tier and messages'
+	let root = fixtureRoot()
+	writeFixture(root, path: "maxon-bin/diag/codes.tsv", lines: ["# Codes.", "#   the stage digit is 1 lexer, 3 semantic, 5 back end", "ErrSecondThing\tE3002\t-\thalts\tsecond.\tlint", "ErrFirstThing\tE3001\tfirstCase\tgoes-on\tfirst.\tbuild", "ErrNewline\tE1001\t-\thalts\tnewline.\tbuild"])
+	writeFixture(root, path: "maxon-bin/diag/messages.tsv", lines: ["# Messages.", "first\tErrFirstThing\tnot `\{x\}`", "again\tErrFirstThing\tnor y"])
+	var problems = Problems.create(0)
+	let body = errorCodesBody(root, problems: problems)
+	removeFixture(root)
+	try Expect.equal(problems.count(), expected: 0)
+	try Expect.equal(body, expected: [errorCodesIntroduction, "## Lexer (E1xxx)", "### E1001 — `newline`\n\nnewline.", "## Semantic (E3xxx)", "### E3001 — `firstCase`\n\nfirst.\n\nThe compiler reports it as:\n\n- `not '\{x\}'`\n- `nor y`", "### E3002 — `secondThing`\n\nsecond.\n\nA lint rule: `maxon lint`, `maxon spec-test` and the language server report it, and `build`, `check` and `fix` leave it out."].joined(separator: "\n\n"))
+end 'the page lists the codes by stage and code, each with its meaning, tier and messages'
+
+test 'the faults of the tables of codes are named'
+	let root = fixtureRoot()
+	writeFixture(root, path: "maxon-bin/diag/codes.tsv", lines: ["# the stage digit is 1 lexer, parser", "ErrA\tE1001\t-\thalts\ta.\tbuild", "ErrB\tE1001\t-\thalts\tb.\tbuild", "ErrC\tE12\t-\thalts\tc.\tbuild", "ErrD\tE1002\t-\thalts\td.\tnever", "ErrE\tE7001\t-\thalts\te.\tbuild"])
+	writeFixture(root, path: "maxon-bin/diag/messages.tsv", lines: ["short\tErrA"])
+	var problems = Problems.create(0)
+	_ = errorCodesBody(root, problems: problems)
+	writeFixture(root, path: "maxon-bin/diag/codes.tsv", lines: ["# no header"])
+	_ = errorCodesBody(root, problems: problems)
+	removeFixture(root)
+	try Expect.equal(problems.joined(separator: "\n"), expected: ["maxon-bin/diag/codes.tsv: \"parser\" is not a stage band (\"<digit> <stage>\")", "maxon-bin/diag/messages.tsv:1: not a row of function, constant and template", "maxon-bin/diag/codes.tsv:4: not a row of constant, code, maxon, halts, meaning and tier (build or lint)", "maxon-bin/diag/codes.tsv:5: not a row of constant, code, maxon, halts, meaning and tier (build or lint)", "maxon-bin/diag/codes.tsv: E1001 is declared on lines 2 and 3", "maxon-bin/diag/codes.tsv:6: E7001 has a leading digit no stage band in maxon-bin/diag/codes.tsv names", "maxon-bin/diag/codes.tsv: no header line naming the stage digits (\"the stage digit is 1 lexer, ...\")", "maxon-bin/diag/messages.tsv:1: not a row of function, constant and template"].joined(separator: "\n"))
+end 'the faults of the tables of codes are named'

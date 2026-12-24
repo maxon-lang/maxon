@@ -1,0 +1,264 @@
+// The line model of a Markdown document: its lines, those its fenced blocks hold, its code spans and its surroundings
+// comments. Which blocks a document has is the library's MarkdownDocument.scan.
+
+typealias LineFlags = Array with bool
+
+typealias CodeSpans = Array with CodeSpan
+
+let backtickByte = 96 as Byte
+
+let backslashByte = 92 as Byte
+
+let spaceByte = 32 as Byte
+
+let hyphenByte = 45 as Byte
+
+let underscoreByte = 95 as Byte
+
+let asteriskByte = 42 as Byte
+
+let surroundingsOpening = "<!-- within:"
+
+let surroundingsPlace = "..."
+
+let fenceTicks = "```"
+
+// LineRange is the lines from first up to, and without, until, counted from 0.
+type LineRange
+	let first as Count
+	let until as Count
+
+	static function make(first Count, until Count) returns Self
+		return Self{first: first, until: until}
+	end 'make'
+end 'LineRange'
+
+// FencedLines is the lines of a text whose lines end in LF, and which of them a fenced block holds, its fences included.
+type FencedLines
+	var lines as StringArray
+	let fenced as LineFlags
+
+	static function read(text String) returns Self
+		let lines = text.split("\n")
+		var fenced = LineFlags.create(0)
+		for block in MarkdownDocument.scan(text).blocks 'blocks'
+			let opening = try block.line - 1 otherwise panic("sitesync: a fence above the first line")
+			var stop = lines.count()
+			if block.closed then stop = block.closeLine
+			while fenced.count() < opening 'prose'
+				fenced.push(false)
+			end 'prose'
+			while fenced.count() < stop 'block'
+				fenced.push(true)
+			end 'block'
+		end 'blocks'
+		while fenced.count() < lines.count() 'rest'
+			fenced.push(false)
+		end 'rest'
+		return Self{lines: lines, fenced: fenced}
+	end 'read'
+
+	function line(index Count) returns String
+		return (try lines.get(index) otherwise panic("sitesync: no line {index}")).clone()
+	end 'line'
+
+	function isFenced(index Count) returns bool
+		return try fenced.get(index) otherwise panic("sitesync: no line {index}")
+	end 'isFenced'
+
+	function isBlankLine(index Count) returns bool
+		let text = self.line(index)
+		return Markdown.trimStart(text, begin: 0, until: text.byteLength()) == text.byteLength()
+	end 'isBlankLine'
+
+	// trimPart is the lines from start up to until without the blank lines and the closing thematic breaks at their ends:
+	// a break separates the sections of a source, and at the end of a part it separates nothing.
+	function trimPart(start Count, until Count) returns LineRange
+		var first = start
+		var last = until
+		while true 'ends'
+			while first < last and self.isBlankLine(first) 'leading'
+				first = first + 1
+			end 'leading'
+			while last > first and self.isBlankLine(last - 1) 'trailing'
+				last = last - 1
+			end 'trailing'
+			if not self.closesWithBreak(first, until: last) then break 'ends'
+			last = try last - 1 otherwise panic("sitesync: a break above the first line")
+		end 'ends'
+		return LineRange.make(first, until: last)
+	end 'trimPart'
+
+	// closesWithBreak is whether the last line of the range is a thematic break, outside any block and not under text.
+	function closesWithBreak(first Count, until Count) returns bool
+		if until <= first then return false
+		let last = until - 1
+		if self.isFenced(last) or not isThematicBreak(self.line(last)) then return false
+		return last == first or self.isBlankLine(try last - 1 otherwise panic("sitesync: no line above the first"))
+	end 'closesWithBreak'
+end 'FencedLines'
+
+// isThematicBreak is whether the line is indented at most three spaces and holds three or more `-`, three or more `*` or
+// three or more `_`, with nothing but spaces between and after them.
+function isThematicBreak(line String) returns bool
+	let length = line.byteLength()
+	let start = spacesEnd(line)
+	if start > 3 or start == length then return false
+	let mark = line.byteAt(start)
+	if mark != hyphenByte and mark != asteriskByte and mark != underscoreByte then return false
+	var marks = 0 as Count
+	for at in start upto length 'rest'
+		let c = line.byteAt(at)
+		if c == mark 'mark'
+			marks = marks + 1
+		end 'mark' else if c != spaceByte 'other'
+			return false
+		end 'other'
+	end 'rest'
+	return marks >= 3
+end 'isThematicBreak'
+
+// spacesEnd is where the line's first byte that is not a space is, or its length.
+function spacesEnd(line String) returns Count
+	if not line.startsWith(" ") then return 0
+	return runEnd(line, at: 0)
+end 'spacesEnd'
+
+// past is the offset or the line that many further on.
+function past(at Count, count Count) returns Count
+	return try at + count otherwise panic("sitesync: a position past what a count holds")
+end 'past'
+
+// pastFirst is where the first needle at or after at ends.
+function pastFirst(text String, needle String, at Count) returns Option with Count
+	let found = try text.sliceBytes(at, endPos: text.byteLength()).findFirst(needle) otherwise return Option.none
+	return Option.some(past(past(at, count: found.bytePos()), count: needle.byteLength()))
+end 'pastFirst'
+
+// runEnd is where the run of the byte at at ends.
+function runEnd(text String, at Count) returns Count
+	let c = text.byteAt(at)
+	var stop = at
+	while stop < text.byteLength() and text.byteAt(stop) == c 'run'
+		stop = stop + 1
+	end 'run'
+	return stop
+end 'runEnd'
+
+// CodeSpan is an inline code span: a run of backticks, what it holds, and the next run of as many. Offsets are bytes of
+// the text the span was read from.
+type CodeSpan
+	let start as Count
+	let until as Count
+	let ticks as Count
+
+	static function make(start Count, until Count, ticks Count) returns Self
+		return Self{start: start, until: until, ticks: ticks}
+	end 'make'
+
+	// content is what stands between the two runs, as written.
+	function content(text String) returns String
+		let close = try until - ticks otherwise panic("sitesync: a code span shorter than its closing run")
+		return text.sliceBytes(past(start, count: ticks), endPos: close).clone()
+	end 'content'
+end 'CodeSpan'
+
+// codeSpanAt is the code span that opens at at, or nothing where no backtick is there or no later run of as many closes it.
+function codeSpanAt(text String, at Count) returns Option with CodeSpan
+	if text.byteAt(at) != backtickByte then return Option.none
+	var search = runEnd(text, at: at)
+	let ticks = try search - at otherwise panic("sitesync: a run ends before it starts")
+	while search < text.byteLength() 'search'
+		if text.byteAt(search) != backtickByte 'other'
+			search = search + 1
+			continue 'search'
+		end 'other'
+		let close = runEnd(text, at: search)
+		if close == past(search, count: ticks) then return Option.some(CodeSpan.make(at, until: close, ticks: ticks))
+		search = close
+	end 'search'
+	return Option.none
+end 'codeSpanAt'
+
+// pastLiteral is where a left-to-right read of inline text goes on from at, where no code span opens: past a whole run of
+// backticks, past a backslash and the byte it escapes, or past the one byte.
+function pastLiteral(text String, at Count) returns Count
+	let c = text.byteAt(at)
+	if c == backtickByte then return runEnd(text, at: at)
+	if c == backslashByte then return past(at, count: 2)
+	return past(at, count: 1)
+end 'pastLiteral'
+
+// codeSpans are the code spans of the text, paired as CommonMark pairs them: a run closes only on a run of its length.
+function codeSpans(text String) returns CodeSpans
+	var spans = CodeSpans.create(0)
+	var at = 0 as Count
+	while at < text.byteLength() 'text'
+		let span = codeSpanAt(text, at: at)
+		if span.isSome() 'span'
+			let found = span.unwrap()
+			at = found.until
+			spans.push(found)
+		end 'span' else 'literal'
+			at = pastLiteral(text, at: at)
+		end 'literal'
+	end 'text'
+	return spans
+end 'codeSpans'
+
+// surroundingsLines flags the lines of the surroundings comments, which hold the rest of the program that a Maxon block
+// stands in (docs/COMPILER.md, "The samples of the documents"): a `<!-- within:` line, lines of which one is `...`, and
+// `-->`, right above a Maxon block's fence.
+function surroundingsLines(source FencedLines) returns LineFlags
+	var found = LineFlags.create(0)
+	for _ in 0 upto source.lines.count() 'none'
+		found.push(false)
+	end 'none'
+	for (start, opening) in source.lines.enumerated() 'lines'
+		if source.isFenced(start as Count) then continue 'lines'
+		let indent = opening.sliceBytes(0, endPos: Markdown.indentEnd(opening, begin: 0, until: opening.byteLength())).clone()
+		if not isMarkLine(opening, indent: indent, mark: surroundingsOpening) then continue 'lines'
+		var close = past(start as Count, count: 1)
+		while close < source.lines.count() and not source.line(close).contains(Markdown.commentCloser()) 'find'
+			close = close + 1
+		end 'find'
+		let fence = past(close, count: 1)
+		if fence >= source.lines.count() then continue 'lines'
+		if not isMarkLine(source.line(close), indent: indent, mark: Markdown.commentCloser()) then continue 'lines'
+		if not isSurroundedFence(source.line(fence), indent: indent) then continue 'lines'
+		if not holdsOnePlace(source, start: past(start as Count, count: 1), until: close) then continue 'lines'
+		for index in (start as Count) upto fence 'comment'
+			try found.set(index, value: true) otherwise panic("sitesync: no line {index}")
+		end 'comment'
+	end 'lines'
+	return found
+end 'surroundingsLines'
+
+function isMarkLine(line String, indent String, mark String) returns bool
+	return line.trimEnd() == "{indent}{mark}"
+end 'isMarkLine'
+
+// isSurroundedFence is whether the line opens, behind the indent, a block that surroundings can stand above: three or more
+// backticks, `maxon`, and at most words apart from it by a space.
+function isSurroundedFence(line String, indent String) returns bool
+	if not line.startsWith(indent) then return false
+	let fence = line.sliceBytes(indent.byteLength(), endPos: line.byteLength()).trimEnd().clone()
+	let length = fence.byteLength()
+	if not fence.startsWith(fenceTicks) then return false
+	let tag = Markdown.indentEnd(fence, begin: runEnd(fence, at: 0), until: length)
+	if not Markdown.startsWithAt(fence, at: tag, until: length, prefix: Markdown.maxonFenceTag()) then return false
+	let after = past(tag, count: Markdown.maxonFenceTag().byteLength())
+	if after >= length then return true
+	return fence.byteAt(after) == spaceByte and Markdown.indexOfByte(fence, c: backtickByte, at: after, until: length) == length
+end 'isSurroundedFence'
+
+// holdsOnePlace is whether the lines of a surroundings comment have one line `...` and none that starts a fence.
+function holdsOnePlace(source FencedLines, start Count, until Count) returns bool
+	var places = 0 as Count
+	for index in start upto until 'inner'
+		let held = source.line(index).trim().clone()
+		if held.startsWith(fenceTicks) then return false
+		if held == surroundingsPlace then places = places + 1
+	end 'inner'
+	return places == 1
+end 'holdsOnePlace'

@@ -72,10 +72,10 @@ support; LSP, VS Code or MCP behaviour.
 
 - **The author of the change does this**, with the change, before the commit.
 - **A new row of `maxon-bin/diag/codes.tsv` carries its description**, written for a user who hit the
-  diagnostic: what was refused and what makes it legal. The site sync fails on a code without one.
+  diagnostic: what was refused and what makes it legal. `gate generate` fails on a code without one.
 - **Edit the SOURCE, never the site.** `website/MAINTAINING.md`'s "what changed → which source" map names the
   `docs/*.md` file that owns each surface; the error codes' page comes from `maxon-bin/diag/codes.tsv` and `messages.tsv`.
-- **Then regenerate the site:** `node website/scripts/sync-docs.mjs`. The reference pages are generated from
+- **Then regenerate the site:** `./tools/gate.sh site` (`.\tools\gate.ps1 site`). The reference pages are generated from
   those sources and `website.yml` fails on drift, so a hand edit to a generated page is overwritten.
 - **Grep the docs for what changed:** a statement the change made false is found that way. The doc-coverage checks
   live in `tests/servers/cli/cli-reference-*`, `tests/servers/mcp/reference-documents-*` and

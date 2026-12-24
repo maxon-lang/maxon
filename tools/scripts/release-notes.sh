@@ -10,7 +10,7 @@
 #
 # ⭐ **WHAT THIS EXISTS FOR IS THAT ONE FILE FEEDS THE SITE AND THE COMPILER.** The maxon.dev post and the
 # site's release notes page (`announce.sh`) both read a section out of it, the GitHub release notes
-# (`release.sh`) link to those rather than copying it, and `website/scripts/sync-docs.mjs` compiles its
+# (`release.sh`) link to those rather than copying it, and the releases generator of `tools/gen/` compiles its
 # `### Breaking changes` entries into the driver, so the words exist once and cannot come to disagree
 # about what shipped.
 #

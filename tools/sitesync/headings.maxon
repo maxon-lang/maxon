@@ -1,0 +1,455 @@
+// The headings of a Markdown document and their ids. The site's processor is not asked: a heading is a closed subset of
+// Markdown whose text and id follow from the line alone, and a construct outside it is refused.
+
+typealias HeadingDepth = int(1 to 6)
+
+typealias Headings = Array with Heading
+
+// Each problem names its place and the fix.
+typealias Problems = Array with String
+
+typealias Occurrences = Map with (String, Count)
+
+let hashByte = 35 as Byte
+
+let tabByte = 9 as Byte
+
+let greaterByte = 62 as Byte
+
+let plusByte = 43 as Byte
+
+let periodByte = 46 as Byte
+
+let closingParenByte = 41 as Byte
+
+let equalsByte = 61 as Byte
+
+let colonByte = 58 as Byte
+
+let zeroByte = 48 as Byte
+
+let nineByte = 57 as Byte
+
+let upperAByte = 65 as Byte
+
+let upperZByte = 90 as Byte
+
+let lowerAByte = 97 as Byte
+
+let lowerZByte = 122 as Byte
+
+let firstNonAsciiByte = 128 as Byte
+
+let threeByteLead = 224 as Byte
+
+let fourByteLead = 240 as Byte
+
+let tildeFence = "~~~"
+
+let tabStop = 4
+
+// The characters outside ASCII that a heading may hold, each of which the slugger deletes. A row is right only where the
+// built site's ids agree with it.
+let deletedCharacters = ["—", "…"]
+
+// What the site's processor reads as other than its own text in a heading: markup, smart punctuation and autolinks.
+let refusedTexts = ["\\", "[", "]", "<", ">", "&", "\{", "\}", "~", "://", "www.", "--", "..."]
+
+let plainHeadingFix = "write it as a plain ATX heading at the start of a line, outside any block"
+
+type Heading
+	// The line, counted from 0.
+	let index as Count
+	let depth as HeadingDepth
+	// What follows the opening run, without the closing run and the white space at both ends.
+	let text as String
+	// The text a reader sees: each code span's contents in its place.
+	let plain as String
+	let slug as String
+
+	static function make(index Count, depth HeadingDepth, consumes text String, consumes plain String, consumes slug String) returns Self
+		return Self{index: index, depth: depth, text: text, plain: plain, slug: slug}
+	end 'make'
+end 'Heading'
+
+// PageDocument is a document as the site reads it: its lines, those of the surroundings comments left empty, and its
+// headings, numbered as one page.
+type PageDocument
+	let source as FencedLines
+	let surroundings as LineFlags
+	let headings as Headings
+
+	// read adds to problems, under label, what the document holds that a reader of headings by line would misread.
+	static function read(label String, text String, mutates problems Problems) returns Self
+		var source = FencedLines.read(text)
+		let surroundings = surroundingsLines(source)
+		// Emptied and not removed, so that a line keeps the number the source gives it.
+		for (index, held) in surroundings.enumerated() 'surroundings'
+			if held then try source.lines.set(index as Count, value: "") otherwise panic("sitesync: no line {index}")
+		end 'surroundings'
+		var headings = Headings.create(0)
+		var slugger = Slugger.new()
+		for index in 0 upto source.lines.count() 'lines'
+			if source.isFenced(index) then continue 'lines'
+			let line = source.line(index)
+			let place = "{label}:{index + 1}"
+			let refusal = blockRefusal(source, index: index)
+			if refusal.isSome() 'block'
+				problems.push("{place}: {refusal.unwrap()}")
+				continue 'lines'
+			end 'block'
+			let depth = headingDepthAt(line, at: 0)
+			if not depth.isSome() then continue 'lines'
+			let level = depth.unwrap()
+			let written = headingText(line.sliceBytes(level as Count, endPos: line.byteLength()))
+			var plain = written.clone()
+			match readInline(written) 'inline'
+				plain(shown) then plain = shown.clone()
+				refused(why) then problems.push("{place}: {why}")
+			end 'inline'
+			let slug = slugger.slug(plain)
+			headings.push(Heading.make(index, depth: level, text: written, plain: plain, slug: slug))
+		end 'lines'
+		return Self{source: source, surroundings: surroundings, headings: headings}
+	end 'read'
+end 'PageDocument'
+
+// blockRefusal is why the line, outside any fenced block, holds what a reader of headings by line would misread, or
+// nothing where it does not.
+function blockRefusal(source FencedLines, index Count) returns Option with String
+	let line = source.line(index)
+	let indent = spacesEnd(line)
+	if indent <= 3 and Markdown.startsWithAt(line, at: indent, until: line.byteLength(), prefix: tildeFence) then return Option.some("a fence of tildes: fence the block with backticks")
+	if indent >= 1 and indent <= 3 and headingDepthAt(line, at: indent).isSome() then return Option.some("an indented heading: {plainHeadingFix}")
+	if holdsContainedHeading(line) or isHeadingOfListItem(source, index: index) then return Option.some("a heading in a block quote or a list item: {plainHeadingFix}")
+	if isUnderline(source, index: index) then return Option.some("a setext underline, which makes the text above it a heading: put a blank line before a break, and {plainHeadingFix}")
+	if opensUnclosedComment(line) then return Option.some("a comment that does not close on its line, which would hide the headings in it: close it with `{Markdown.commentCloser()}` on this line")
+	return Option.none
+end 'blockRefusal'
+
+// isHeadingOfListItem is whether the line is a heading, however far indented, that the content of a list item above it
+// holds. One that no list item holds is code.
+function isHeadingOfListItem(source FencedLines, index Count) returns bool
+	let line = source.line(index)
+	let start = Markdown.indentEnd(line, begin: 0, until: line.byteLength())
+	if start == 0 or not headingDepthAt(line, at: start).isSome() then return false
+	let column = columnAt(line, until: start)
+	var above = index
+	while above > 0 'above'
+		above = above - 1
+		if source.isFenced(above) or source.isBlankLine(above) then continue 'above'
+		let held = source.line(above)
+		let first = Markdown.indentEnd(held, begin: 0, until: held.byteLength())
+		let marker = listMarkerEnd(held, at: first)
+		if marker.isSome() and not isThematicBreak(held) and column > columnAt(held, until: marker.unwrap()) then return true
+		if first == 0 then return false
+	end 'above'
+	return false
+end 'isHeadingOfListItem'
+
+// columnAt is the column the text up to until ends at, a tab reaching the next stop of four.
+function columnAt(line String, until Count) returns Count
+	var column = 0 as Count
+	for at in 0 upto until 'bytes'
+		var width = 1 as Count
+		if line.byteAt(at) == tabByte then width = tabStop - column mod tabStop
+		column = past(column, count: width)
+	end 'bytes'
+	return column
+end 'columnAt'
+
+// isUnderline is whether the line is a setext underline of the text above it, in the same block quote where it is in one.
+function isUnderline(source FencedLines, index Count) returns bool
+	let above = try index - 1 otherwise return false
+	let line = source.line(index)
+	let quoted = quoteEnd(line)
+	if not isSetextUnderline(line.sliceBytes(quoted, endPos: line.byteLength()).clone()) then return false
+	if source.isFenced(above) then return false
+	let text = source.line(above)
+	let aboveQuoted = quoteEnd(text)
+	if quoted > 0 and aboveQuoted == 0 then return false
+	return Markdown.trimStart(text, begin: aboveQuoted, until: text.byteLength()) < text.byteLength()
+end 'isUnderline'
+
+// quoteEnd is where the block quote markers that open the line end, 0 where it opens with none.
+function quoteEnd(line String) returns Count
+	let length = line.byteLength()
+	var stop = 0 as Count
+	while true 'markers'
+		let marker = Markdown.indentEnd(line, begin: stop, until: length)
+		if marker >= length or line.byteAt(marker) != greaterByte then return stop
+		stop = marker + 1
+	end 'markers'
+end 'quoteEnd'
+
+// headingDepthAt is the depth of the ATX heading that starts at at: a run of one to six `#`, then a space, a tab or the
+// end of the line.
+function headingDepthAt(line String, at Count) returns Option with HeadingDepth
+	let length = line.byteLength()
+	if at >= length or line.byteAt(at) != hashByte then return Option.none
+	let stop = runEnd(line, at: at)
+	let run = try stop - at otherwise panic("sitesync: a run ends before it starts")
+	let depth = try run as HeadingDepth otherwise return Option.none
+	if stop < length and not isSpaceOrTab(line.byteAt(stop)) then return Option.none
+	return Option.some(depth)
+end 'headingDepthAt'
+
+function isSpaceOrTab(c Byte) returns bool
+	return c == spaceByte or c == tabByte
+end 'isSpaceOrTab'
+
+// holdsContainedHeading is whether a heading follows the block quote markers and list markers that open the line.
+function holdsContainedHeading(line String) returns bool
+	let length = line.byteLength()
+	var at = Markdown.indentEnd(line, begin: 0, until: length)
+	var contained = false
+	while at < length 'markers'
+		var after = at + 1
+		if line.byteAt(at) != greaterByte 'list'
+			let marker = listMarkerEnd(line, at: at)
+			if not marker.isSome() then break 'markers'
+			after = marker.unwrap()
+		end 'list'
+		contained = true
+		at = Markdown.indentEnd(line, begin: after, until: length)
+	end 'markers'
+	return contained and headingDepthAt(line, at: at).isSome()
+end 'holdsContainedHeading'
+
+// listMarkerEnd is where the list marker at at ends: `-`, `+`, `*`, or up to nine digits and `.` or `)`, each before a
+// space or a tab.
+function listMarkerEnd(line String, at Count) returns Option with Count
+	let length = line.byteLength()
+	let stop = digitsEnd(line, at: at)
+	if stop >= length or stop > past(at, count: 9) then return Option.none
+	let c = line.byteAt(stop)
+	if stop == at 'bullet'
+		if c != hyphenByte and c != plusByte and c != asteriskByte then return Option.none
+	end 'bullet' else if c != periodByte and c != closingParenByte 'ordinal'
+		return Option.none
+	end 'ordinal'
+	let after = stop + 1
+	if after >= length or not isSpaceOrTab(line.byteAt(after)) then return Option.none
+	return Option.some(after)
+end 'listMarkerEnd'
+
+// digitsEnd is where the digits that start at at end.
+function digitsEnd(text String, at Count) returns Count
+	var stop = at
+	while stop < text.byteLength() and isDigit(text.byteAt(stop)) 'digits'
+		stop = stop + 1
+	end 'digits'
+	return stop
+end 'digitsEnd'
+
+function isDigit(c Byte) returns bool
+	return c >= zeroByte and c <= nineByte
+end 'isDigit'
+
+function isAsciiLetter(c Byte) returns bool
+	return (c >= upperAByte and c <= upperZByte) or (c >= lowerAByte and c <= lowerZByte)
+end 'isAsciiLetter'
+
+// isSetextUnderline is whether the line holds a run of `=` or a run of `-` and nothing else but white space.
+function isSetextUnderline(line String) returns bool
+	let held = line.trim().clone()
+	if held.isEmpty() then return false
+	let mark = held.byteAt(0)
+	return (mark == equalsByte or mark == hyphenByte) and runEnd(held, at: 0) == held.byteLength()
+end 'isSetextUnderline'
+
+// opensUnclosedComment is whether the line holds a `<!--` outside a code span that no `-->` of the line closes.
+function opensUnclosedComment(line String) returns bool
+	let length = line.byteLength()
+	var at = 0 as Count
+	while at < length 'line'
+		let span = codeSpanAt(line, at: at)
+		if span.isSome() 'span'
+			at = span.unwrap().until
+			continue 'line'
+		end 'span'
+		if not Markdown.startsWithAt(line, at: at, until: length, prefix: Markdown.commentOpener()) 'other'
+			at = pastLiteral(line, at: at)
+			continue 'line'
+		end 'other'
+		// The closer may share the opener's hyphens, as in `<!-->`.
+		let closed = pastFirst(line, needle: Markdown.commentCloser(), at: at + 2)
+		if not closed.isSome() then return true
+		at = closed.unwrap()
+	end 'line'
+	return false
+end 'opensUnclosedComment'
+
+// headingText is the text of a heading from what follows its opening run. A closing run of `#` counts only after a space
+// or a tab.
+function headingText(rest String) returns String
+	var stop = Markdown.trimEnd(rest, begin: 0, until: rest.byteLength())
+	let first = Markdown.indentEnd(rest, begin: 0, until: stop)
+	var closing = stop
+	while closing > first and rest.byteAt(closing - 1) == hashByte 'hashes'
+		closing = closing - 1
+	end 'hashes'
+	if closing < stop and closing > first and isSpaceOrTab(rest.byteAt(closing - 1)) then stop = Markdown.trimEnd(rest, begin: first, until: closing)
+	return rest.sliceBytes(first, endPos: stop).clone()
+end 'headingText'
+
+// InlineText is the text a reader sees of a heading, or why the heading is outside the subset.
+union InlineText
+	plain(shown String)
+	refused(why String)
+end 'InlineText'
+
+function readInline(text String) returns InlineText
+	let unlisted = unlistedCharacter(text)
+	if unlisted.isSome() then return InlineText.refused("the heading holds `{unlisted.unwrap()}`, a character whose place in an id is not known: write it in ASCII")
+	let length = text.byteLength()
+	var shown = ""
+	var literal = 0 as Count
+	var asteriskOpened = false
+	var underscoreOpened = false
+	var at = 0 as Count
+	while at < length 'text'
+		let span = codeSpanAt(text, at: at)
+		if span.isSome() 'span'
+			let code = span.unwrap()
+			shown = "{shown}{text.sliceBytes(literal, endPos: at)}{codeText(code.content(text))}"
+			at = code.until
+			literal = at
+			continue 'text'
+		end 'span'
+		let c = text.byteAt(at)
+		if c == asteriskByte or c == underscoreByte 'delimiter'
+			let run = DelimiterRun.at(text, start: at)
+			var opened = underscoreOpened
+			if c == asteriskByte then opened = asteriskOpened
+			if opened and run.canClose then return InlineText.refused("the heading's `{text.sliceBytes(at, endPos: run.until)}` can close the emphasis an earlier run opens: put it in a code span")
+			if run.canOpen 'opens'
+				if c == asteriskByte 'asterisk'
+					asteriskOpened = true
+				end 'asterisk' else 'underscore'
+					underscoreOpened = true
+				end 'underscore'
+			end 'opens'
+			at = run.until
+			continue 'text'
+		end 'delimiter'
+		let refused = refusedAt(text, at: at)
+		if refused.isSome() then return InlineText.refused("the heading holds `{refused.unwrap()}` outside a code span, which the site may show as other than written: put it in a code span or write it otherwise")
+		at = pastLiteral(text, at: at)
+	end 'text'
+	return InlineText.plain("{shown}{text.sliceBytes(literal, endPos: length)}")
+end 'readInline'
+
+// refusedAt is the refused text that starts at at, a `:` before a letter among them, which opens a directive.
+function refusedAt(text String, at Count) returns Option with String
+	let length = text.byteLength()
+	for refused in refusedTexts 'refused'
+		if Markdown.startsWithAt(text, at: at, until: length, prefix: refused) then return Option.some(refused.clone())
+	end 'refused'
+	let next = past(at, count: 1)
+	if text.byteAt(at) == colonByte and next < length and isAsciiLetter(text.byteAt(next)) then return Option.some(text.sliceBytes(at, endPos: past(next, count: 1)).clone())
+	return Option.none
+end 'refusedAt'
+
+// codeText is a code span's contents as a reader sees them: one space less at each end where both ends have one and the
+// contents are not spaces alone.
+function codeText(content String) returns String
+	let length = content.byteLength()
+	if length < 2 or spacesEnd(content) == length then return content.clone()
+	if content.byteAt(0) != spaceByte or content.byteAt(length - 1) != spaceByte then return content.clone()
+	return content.sliceBytes(1, endPos: length - 1).clone()
+end 'codeText'
+
+// unlistedCharacter is the first character of the text outside ASCII that deletedCharacters does not list.
+function unlistedCharacter(text String) returns Option with String
+	let length = text.byteLength()
+	var at = 0 as Count
+	while at < length 'text'
+		let lead = text.byteAt(at)
+		if lead < firstNonAsciiByte 'ascii'
+			at = at + 1
+			continue 'text'
+		end 'ascii'
+		var width = 2 as Count
+		if lead >= fourByteLead 'four'
+			width = 4
+		end 'four' else if lead >= threeByteLead 'three'
+			width = 3
+		end 'three'
+		let character = text.sliceBytes(at, endPos: at + width).clone()
+		if not deletedCharacters.contains(character) then return Option.some(character)
+		at = at + width
+	end 'text'
+	return Option.none
+end 'unlistedCharacter'
+
+// CharacterClass is a character as CommonMark's flanking rules see it.
+enum CharacterClass
+	space
+	punctuation
+	other
+end 'CharacterClass'
+
+// classOf is the class of the character that the byte is part of. The only characters outside ASCII that reach it are
+// those of deletedCharacters, which are punctuation.
+function classOf(c Byte) returns CharacterClass
+	if c == spaceByte or c == tabByte then return CharacterClass.space
+	if isDigit(c) or isAsciiLetter(c) then return CharacterClass.other
+	return CharacterClass.punctuation
+end 'classOf'
+
+// DelimiterRun is a run of `*` or `_` and what CommonMark's flanking rules (6.2) let it do.
+type DelimiterRun
+	let until as Count
+	let canOpen as bool
+	let canClose as bool
+
+	static function at(text String, start Count) returns Self
+		let until = runEnd(text, at: start)
+		var before = CharacterClass.space
+		if start > 0 then before = classOf(text.byteAt(start - 1))
+		var after = CharacterClass.space
+		if until < text.byteLength() then after = classOf(text.byteAt(until))
+		let leftFlanking = after != CharacterClass.space and (after != CharacterClass.punctuation or before != CharacterClass.other)
+		let rightFlanking = before != CharacterClass.space and (before != CharacterClass.punctuation or after != CharacterClass.other)
+		if text.byteAt(start) == asteriskByte then return Self{until: until, canOpen: leftFlanking, canClose: rightFlanking}
+		let canOpen = leftFlanking and (not rightFlanking or before == CharacterClass.punctuation)
+		let canClose = rightFlanking and (not leftFlanking or after == CharacterClass.punctuation)
+		return Self{until: until, canOpen: canOpen, canClose: canClose}
+	end 'at'
+end 'DelimiterRun'
+
+// Slugger numbers the ids of one document as github-slugger's `BananaSlug.slug` does.
+type Slugger
+	var occurrences as Occurrences
+
+	static function new() returns Self
+		return Self{occurrences: Occurrences.create()}
+	end 'new'
+
+	function slug(mutates self, plain String) returns String
+		let original = slugOf(plain)
+		var result = original.clone()
+		while occurrences.contains(result) 'taken'
+			let count = past(try occurrences.get(original) otherwise panic("sitesync: a taken id whose first use is not counted"), count: 1)
+			occurrences.upsert(original.clone(), value: count)
+			result = "{original}-{count}"
+		end 'taken'
+		occurrences.upsert(result.clone(), value: 0)
+		return result
+	end 'slug'
+end 'Slugger'
+
+// slugOf is github-slugger's id of a text of the subset: ASCII letters in lower case, digits, `-` and `_` kept, each space
+// a `-`, and every other character deleted.
+function slugOf(plain String) returns String
+	var kept = ByteArray.create(0)
+	for c in plain.toLower().toByteArray() 'bytes'
+		if c == spaceByte 'space'
+			kept.push(hyphenByte)
+		end 'space' else if isDigit(c) or isAsciiLetter(c) or c == hyphenByte or c == underscoreByte 'kept'
+			kept.push(c)
+		end 'kept'
+	end 'bytes'
+	return String.from(kept)
+end 'slugOf'

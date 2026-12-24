@@ -1,0 +1,468 @@
+// The checks that hold the repository's documents to its tree and to its tables.
+
+typealias PathSet = Set with String
+
+typealias LineByName = Map with (String, Count)
+
+let checkedDocumentsDirectory = "docs/"
+
+let markdownSuffix = ".md"
+
+// Append-only logs of measurements, whose rows record paths as they were on the date of each row.
+let historicalDocument = "docs/optimization-log.md"
+
+// The top directories of the repository whose paths, cited in backticks, must exist.
+let citedDirectories = ["maxon-bin/", "runtime/", "stdlib/", "docs/", "tools/", "specs/", "tests/", "website/", "vscode-extension/"]
+
+// Build output under a tracked tree, left out so that a clean checkout and a built one agree.
+let buildOutputPath = "maxon-bin/.maxon"
+
+// A directory of these names is no part of a tree that git does not list.
+let unwalkedNames = [".git", "node_modules"]
+
+let gitDeadlineMs = 60000
+
+let pipeByte = 124 as Byte
+
+// repoText is the text of the file at path from root, its lines ending in LF.
+function repoText(root FilePath, path String, mutates problems Problems) returns Option with String
+	let text = try File.readText(root.join(path)) otherwise 'unread'
+		problems.push("{path}: cannot be read")
+		return Option.none
+	end 'unread'
+	return Option.some(text.replace("\r\n", with: "\n"))
+end 'repoText'
+
+// RepoPaths is the files of a repository and the directories that hold them, as paths from its root with slashes.
+type RepoPaths
+	let files as PathSet
+	let directories as PathSet
+	let sortedFiles as StringArray
+
+	static function of(consumes listed StringArray) returns Self
+		var files = PathSet.create()
+		var directories = PathSet.create()
+		var ordered = listed
+		ordered.sort()
+		var sorted = StringArray.create(0)
+		for path in ordered 'files'
+			if files.contains(path) then continue 'files'
+			files.insert(path.clone())
+			sorted.push(path.clone())
+			var parent = parentPath(path)
+			while parent.isSome() 'parents'
+				let directory = parent.unwrap()
+				if directories.contains(directory) then break 'parents'
+				directories.insert(directory.clone())
+				parent = parentPath(directory)
+			end 'parents'
+		end 'files'
+		return Self{files: files, directories: directories, sortedFiles: sorted}
+	end 'of'
+
+	function holds(path String) returns bool
+		return files.contains(path) or directories.contains(path)
+	end 'holds'
+
+	// checkedDocuments are the documents whose text the checks read, sorted.
+	function checkedDocuments() returns StringArray
+		var documents = StringArray.create(0)
+		for path in sortedFiles 'files'
+			if path.startsWith(checkedDocumentsDirectory) and path.endsWith(markdownSuffix) and path != historicalDocument then documents.push(path.clone())
+		end 'files'
+		return documents
+	end 'checkedDocuments'
+end 'RepoPaths'
+
+// parentPath is the directory of a path from the root, or nothing for a name in the root itself.
+function parentPath(path String) returns Option with String
+	let slash = try path.findLast("/") otherwise return Option.none
+	return Option.some(path.sliceBytes(0, endPos: slash.bytePos()).clone())
+end 'parentPath'
+
+// trackedRepoPaths are the files git lists where root holds a `.git`, a directory or the file of a worktree: whatever the
+// case of the file system and without the build output. An extracted archive holds none and is walked.
+function trackedRepoPaths(root FilePath, mutates problems Problems) returns Option with RepoPaths
+	if not File.exists(root.join(".git")) 'archive'
+		var walked = StringArray.create(0)
+		walkFiles(root, directory: "", files: walked, problems: problems)
+		return Option.some(RepoPaths.of(walked))
+	end 'archive'
+	let arguments = ["ls-files", "-z"]
+	let run = try Subprocess.runInDirectory(Executable.name("git"), arguments: arguments, directory: root, deadline: gitDeadlineMs) otherwise 'unrun'
+		problems.push("git ls-files: git cannot be run in {root.path}")
+		return Option.none
+	end 'unrun'
+	if not run.succeeded() 'failed'
+		problems.push("git ls-files: failed in {root.path}: {run.stderr.trim()}")
+		return Option.none
+	end 'failed'
+	var listed = StringArray.create(0)
+	for path in run.stdout.split("\0") 'records'
+		if not path.isEmpty() then listed.push(path.replace("\\", with: "/"))
+	end 'records'
+	return Option.some(RepoPaths.of(listed))
+end 'trackedRepoPaths'
+
+// walkFiles adds the files below the directory of root. A link is a file, whatever it names.
+function walkFiles(root FilePath, directory String, mutates files StringArray, mutates problems Problems)
+	var at = root.clone()
+	if not directory.isEmpty() then at = root.join(directory)
+	let entries = try Directory.list(at) otherwise 'unlisted'
+		problems.push("{at.path}: cannot be listed")
+		return
+	end 'unlisted'
+	for entry in entries 'entries'
+		let name = entry.filename()
+		if unwalkedNames.contains(name) then continue 'entries'
+		var path = name.clone()
+		if not directory.isEmpty() then path = "{directory}/{name}"
+		let mode = try File.linkMode(entry) otherwise 'unread'
+			problems.push("{path}: cannot be read")
+			continue 'entries'
+		end 'unread'
+		if mode.kind == FileKind.directory 'directory'
+			walkFiles(root, directory: path, files: files, problems: problems)
+		end 'directory' else 'file'
+			files.push(path)
+		end 'file'
+	end 'entries'
+end 'walkFiles'
+
+// citedRepoPath is the repository path that the contents of a code span cite, or nothing where they are not one: words, a
+// glob, a placeholder, build output or a name that is no path.
+function citedRepoPath(span String) returns Option with String
+	var token = span.trim().clone()
+	if token.isEmpty() then return Option.none
+	if token.splitOn().count() > 1 then return Option.none
+	token = withoutPlace(token)
+	if token.isEmpty() then return Option.none
+	for placeholder in ["*", "?", "<", ">", "[", "]", "\{", "\}", "…", "..."] 'placeholders'
+		if token.contains(placeholder) then return Option.none
+	end 'placeholders'
+	token = token.replace("\\", with: "/")
+	if token.startsWith("./") then token = token.sliceBytes(2, endPos: token.byteLength()).clone()
+	for directory in citedDirectories 'directories'
+		if token.startsWith(directory) then return pathBelow(token)
+	end 'directories'
+	if isRootDocument(token) then return Option.some(token)
+	return Option.none
+end 'citedRepoPath'
+
+// withoutPlace is the token without a `#anchor` and then without a `:line` or `:line-line` at its end.
+function withoutPlace(token String) returns String
+	let hash = try token.findLast("#") otherwise token.endIndex()
+	var stop = hash.bytePos()
+	let digits = digitsStart(token, until: stop)
+	if digits == stop or digits == 0 then return token.sliceBytes(0, endPos: stop).clone()
+	var colon = byteBefore(digits)
+	if token.byteAt(colon) == hyphenByte 'range'
+		let first = digitsStart(token, until: colon)
+		if first == colon or first == 0 then return token.sliceBytes(0, endPos: stop).clone()
+		colon = byteBefore(first)
+	end 'range'
+	if token.byteAt(colon) == colonByte then stop = colon
+	return token.sliceBytes(0, endPos: stop).clone()
+end 'withoutPlace'
+
+// byteBefore is the offset of the byte before at, which must not be the first.
+function byteBefore(at Count) returns Count
+	return try at - 1 otherwise panic("sitesync: no byte before the first")
+end 'byteBefore'
+
+// digitsStart is where the digits that end at until start.
+function digitsStart(text String, until Count) returns Count
+	var start = until
+	while start > 0 and isDigit(text.byteAt(start - 1)) 'digits'
+		start = start - 1
+	end 'digits'
+	return start
+end 'digitsStart'
+
+// pathBelow is the path that a token under a cited directory names, without a slash at its end.
+function pathBelow(token String) returns Option with String
+	var stop = token.byteLength()
+	while stop > 0 and token.sliceBytes(0, endPos: stop).endsWith("/") 'slashes'
+		stop = stop - 1
+	end 'slashes'
+	let path = token.sliceBytes(0, endPos: stop).clone()
+	if path == buildOutputPath or path.startsWith("{buildOutputPath}/") then return Option.none
+	// `dir/word` with no extension and no slash at its end is as likely a method name of a protocol, as MCP's `tools/list`.
+	let parts = path.split("/")
+	if stop == token.byteLength() and parts.count() == 2 and not parts.last().contains(".") then return Option.none
+	return Option.some(path)
+end 'pathBelow'
+
+// isRootDocument is whether the token names a document by a name in capitals, as `README.md`.
+function isRootDocument(token String) returns bool
+	if not token.endsWith(markdownSuffix) then return false
+	let stem = try token.byteLength() - markdownSuffix.byteLength() otherwise panic("sitesync: a suffix longer than its text")
+	if stem == 0 or not isUpperCaseByte(token.byteAt(0)) then return false
+	for at in 1 upto stem 'stem'
+		let c = token.byteAt(at)
+		if not isUpperCaseByte(c) and not isDigit(c) and c != underscoreByte and c != hyphenByte then return false
+	end 'stem'
+	return true
+end 'isRootDocument'
+
+function isUpperCaseByte(c Byte) returns bool
+	return c >= upperAByte and c <= upperZByte
+end 'isUpperCaseByte'
+
+// checkCitedRepoPaths holds every repository path in backticks to the tree, in the documents outside their fenced blocks
+// and in messages.tsv.
+function checkCitedRepoPaths(root FilePath, paths RepoPaths, mutates problems Problems)
+	for document in paths.checkedDocuments() 'documents'
+		if not File.exists(root.join(document)) then continue 'documents'
+		let text = repoText(root, path: document, problems: problems)
+		if not text.isSome() then continue 'documents'
+		let source = FencedLines.read(text.unwrap())
+		for index in 0 upto source.lines.count() 'lines'
+			if not source.isFenced(index) then checkCitations(source.line(index), document: document, line: past(index, count: 1), paths: paths, problems: problems)
+		end 'lines'
+	end 'documents'
+	if not File.exists(root.join(errorMessages)) then return
+	let messages = repoText(root, path: errorMessages, problems: problems)
+	if not messages.isSome() then return
+	for row in tsvRows(messages.unwrap()) 'rows'
+		checkCitations(row.fields.joined(separator: "\t"), document: errorMessages, line: row.line, paths: paths, problems: problems)
+	end 'rows'
+end 'checkCitedRepoPaths'
+
+// checkCitations adds a problem for each code span of the line that cites a path the repository does not hold. A name with
+// no directory may be one of the directory of its document.
+function checkCitations(text String, document String, line Count, paths RepoPaths, mutates problems Problems)
+	for span in codeSpans(text) 'spans'
+		let cited = citedRepoPath(span.content(text))
+		if not cited.isSome() then continue 'spans'
+		let path = cited.unwrap()
+		if paths.holds(path) then continue 'spans'
+		let directory = parentPath(document)
+		if not path.contains("/") and directory.isSome() and paths.files.contains("{directory.unwrap()}/{path}") then continue 'spans'
+		problems.push("{document}:{line}: cited repository path `{path}` does not exist")
+	end 'spans'
+end 'checkCitations'
+
+// checkCodeSpans holds every backtick of a paragraph, list item or table row of the documents to be one of a pair: one
+// that is not swaps code and prose for the rest of its block.
+function checkCodeSpans(root FilePath, paths RepoPaths, mutates problems Problems)
+	for document in paths.checkedDocuments() 'documents'
+		let text = repoText(root, path: document, problems: problems)
+		if not text.isSome() then continue 'documents'
+		let source = FencedLines.read(text.unwrap())
+		var block = StringArray.create(0)
+		var first = 0 as Count
+		for index in 0 upto source.lines.count() 'lines'
+			let line = source.line(index)
+			let apart = source.isFenced(index) or source.isBlankLine(index)
+			if apart or startsBlock(line) 'ends'
+				checkBlock(block, document: document, first: first, problems: problems)
+				block = StringArray.create(0)
+			end 'ends'
+			if apart then continue 'lines'
+			if block.count() == 0 then first = index
+			block.push(line)
+		end 'lines'
+		checkBlock(block, document: document, first: first, problems: problems)
+	end 'documents'
+end 'checkCodeSpans'
+
+// startsBlock is whether the line opens a list item, a table row or a heading.
+function startsBlock(line String) returns bool
+	let length = line.byteLength()
+	let at = Markdown.indentEnd(line, begin: 0, until: length)
+	if at >= length then return false
+	let c = line.byteAt(at)
+	return c == pipeByte or c == hashByte or listMarkerEnd(line, at: at).isSome()
+end 'startsBlock'
+
+// checkBlock adds a problem for the first backtick of the block, whose first line is first, that no other closes.
+function checkBlock(block StringArray, document String, first Count, mutates problems Problems)
+	let text = block.joined(separator: "\n")
+	var at = 0 as Count
+	while at < text.byteLength() 'text'
+		let span = codeSpanAt(text, at: at)
+		if span.isSome() 'span'
+			at = span.unwrap().until
+			continue 'text'
+		end 'span'
+		if text.byteAt(at) == backtickByte 'unpaired'
+			let line = past(past(first, count: text.sliceBytes(0, endPos: at).countOccurrences("\n")), count: 1)
+			problems.push("{document}:{line}: a backtick that no other closes")
+			return
+		end 'unpaired'
+		at = pastLiteral(text, at: at)
+	end 'text'
+end 'checkBlock'
+
+// NameShape is how a name in the first column of a table of a document is written.
+enum NameShape
+	environmentVariable
+	identifier
+
+	function matches(name String) returns bool
+		if name.isEmpty() then return false
+		return match self 'shape'
+			environmentVariable gives isEnvironmentVariable(name)
+			identifier gives isIdentifier(name)
+		end 'shape'
+	end 'matches'
+end 'NameShape'
+
+// isEnvironmentVariable is whether the name is `MAXON_` and capitals, digits and `_`.
+function isEnvironmentVariable(name String) returns bool
+	let prefix = "MAXON_"
+	if not name.startsWith(prefix) or name.byteLength() == prefix.byteLength() then return false
+	for c in name.toByteArray() 'bytes'
+		if not isUpperCaseByte(c) and not isDigit(c) and c != underscoreByte then return false
+	end 'bytes'
+	return true
+end 'isEnvironmentVariable'
+
+// isIdentifier is whether the name is a letter and then letters and digits.
+function isIdentifier(name String) returns bool
+	if not isAsciiLetter(name.byteAt(0)) then return false
+	for c in name.toByteArray() 'bytes'
+		if not isAsciiLetter(c) and not isDigit(c) then return false
+	end 'bytes'
+	return true
+end 'isIdentifier'
+
+// RowChoice is which rows of its kind a table of names takes.
+union RowChoice
+	every
+	// Those whose column lists the word among words apart by spaces.
+	listing(column Count, word String)
+
+	// columnsRead is how many columns of a row the choice reads.
+	function columnsRead() returns Count
+		return match self 'choice'
+			every gives 1
+			listing(column, _) gives past(column, count: 1)
+		end 'choice'
+	end 'columnsRead'
+
+	function takes(row TsvRow) returns bool
+		return match self 'choice'
+			every gives true
+			listing(column, word) gives row.field(column).split(" ").contains(word)
+		end 'choice'
+	end 'takes'
+end 'RowChoice'
+
+// NameTable is a table of a document whose names must be those of rows of a table of the compiler: the prose stays written
+// by hand, and the set of names cannot drift.
+type NameTable
+	// The table of the compiler, whose rows open with kind and hold their name in nameColumn.
+	let table as String
+	let kind as String
+	let nameColumn as Count
+	let choice as RowChoice
+	// The document, the line above its table, and how the names of its first column are written.
+	let document as String
+	let heading as String
+	let shape as NameShape
+	// The words of the problems: what the document's table is, what a name that only it has is without, and what is said of a
+	// row that it lacks.
+	let described as String
+	let unbacked as String
+	let undocumented as String
+
+	static function runtimeVariables() returns Self
+		let table = "maxon-bin/backend/abi.tsv"
+		let document = "docs/CLI_REFERENCE.md"
+		let described = "the table of the variables a compiled program reads at run time"
+		let unbacked = "variable row of {table} that goes to the runtime has that name"
+		let undocumented = "goes to the runtime and is not in {described}, {document}"
+		return Self{table: table, kind: "variable", nameColumn: 2, choice: RowChoice.listing(3, word: "runtime"), document: document, heading: "**Read by a compiled program at run time:**", shape: NameShape.environmentVariable, described: described, unbacked: unbacked, undocumented: undocumented}
+	end 'runtimeVariables'
+
+	static function haltReasons() returns Self
+		let table = "maxon-bin/ir/runtime_entries.tsv"
+		let document = "docs/COMPILER.md"
+		let heading = "**Reasons the interpreter halts:**"
+		let described = "the table of the interpreter's halt reasons"
+		let unbacked = "reason row of {table} has that name: remove the row from {document} or add the reason row to {table}"
+		let undocumented = "is not in {described}, {document}: add its row under \"{heading}\""
+		return Self{table: table, kind: "reason", nameColumn: 1, choice: RowChoice.every, document: document, heading: heading, shape: NameShape.identifier, described: described, unbacked: unbacked, undocumented: undocumented}
+	end 'haltReasons'
+
+	// rowNames are the names of the rows the document's table must hold.
+	function rowNames(text String, mutates problems Problems) returns NamedLines
+		var names = NamedLines.new()
+		for row in tsvRows(text) 'rows'
+			if row.field(0) != kind then continue 'rows'
+			var columns = past(nameColumn, count: 1)
+			if choice.columnsRead() > columns then columns = choice.columnsRead()
+			if row.fields.count() < columns 'short'
+				problems.push("{table}:{row.line}: a {kind} row of fewer than {columns} columns")
+				continue 'rows'
+			end 'short'
+			if choice.takes(row) then names.set(row.field(nameColumn), line: row.line)
+		end 'rows'
+		return names
+	end 'rowNames'
+
+	// documentedNames are the names in the first column of the document's table, or nothing where the document has no table
+	// under the heading.
+	function documentedNames(text String) returns Option with NamedLines
+		let lines = text.split("\n")
+		let found = try lines.findFirst(heading) otherwise return Option.none
+		var at = past(found as Count, count: 1)
+		while at < lines.count() and not lines.get(at).startsWith("|") 'before'
+			at = at + 1
+		end 'before'
+		// The header row and the rule under it.
+		at = past(at, count: 2)
+		var names = NamedLines.new()
+		while at < lines.count() 'rows'
+			let line = lines.get(at)
+			if not line.startsWith("|") then break 'rows'
+			let cell = (try line.split("|").get(1) otherwise panic("sitesync: a table row with no cell")).clone()
+			at = past(at, count: 1)
+			for span in codeSpans(cell) 'spans'
+				let name = span.content(cell)
+				if shape.matches(name) then names.set(name, line: at)
+			end 'spans'
+		end 'rows'
+		return Option.some(names)
+	end 'documentedNames'
+end 'NameTable'
+
+// NamedLines is names in the order they were first set, each with the line it was last set at.
+type NamedLines
+	var names as StringArray
+	var lines as LineByName
+
+	static function new() returns Self
+		return Self{names: StringArray.create(0), lines: LineByName.create()}
+	end 'new'
+
+	function set(mutates self, consumes name String, line Count)
+		if not lines.contains(name) then names.push(name.clone())
+		lines.upsert(name, value: line)
+	end 'set'
+
+	function lineOf(name String) returns Count
+		return try lines.get(name) otherwise panic("sitesync: no line of {name}")
+	end 'lineOf'
+end 'NamedLines'
+
+function checkNameTable(root FilePath, names NameTable, mutates problems Problems)
+	let rowsText = repoText(root, path: names.table, problems: problems)
+	let documentText = repoText(root, path: names.document, problems: problems)
+	if not rowsText.isSome() or not documentText.isSome() then return
+	let rows = names.rowNames(rowsText.unwrap(), problems: problems)
+	let found = names.documentedNames(documentText.unwrap())
+	if not found.isSome() 'tableless'
+		problems.push("{names.document}: has no table headed \"{names.heading}\"")
+		return
+	end 'tableless'
+	let documented = found.unwrap()
+	for name in documented.names 'unbacked'
+		if not rows.lines.contains(name) then problems.push("{names.document}:{documented.lineOf(name)}: `{name}` is in {names.described}, and no {names.unbacked}")
+	end 'unbacked'
+	for name in rows.names 'undocumented'
+		if not documented.lines.contains(name) then problems.push("{names.table}:{rows.lineOf(name)}: the {names.kind} row `{name}` {names.undocumented}")
+	end 'undocumented'
+end 'checkNameTable'

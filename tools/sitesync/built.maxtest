@@ -1,0 +1,132 @@
+// The markup of the built pages here is cut from what the site's build writes for the error codes' page: its head, the
+// table of contents, the content element with a heading of each depth and the footer, the icons' paths shortened.
+
+let builtHead = "<!DOCTYPE html><html lang=\"en\" dir=\"ltr\" data-theme=\"dark\" data-has-toc data-has-sidebar class=\"astro-g5ptsecz\"><head><meta charset=\"utf-8\"/><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"/><title>Error Codes | Maxon</title><link rel=\"shortcut icon\" href=\"/favicon.svg\" type=\"image/svg+xml\"/><script>\n  try \{ if (1 < 2) document.write(\"<h2>\") \} catch (e) \{\}\n</script><style>:root\{--sl-content-width: 78rem\}</style></head>"
+
+let builtContents = "<body><!-- the table of contents --><starlight-toc data-min-h=\"2\" data-max-h=\"3\"><nav aria-labelledby=\"starlight__on-this-page\"><h2 id=\"starlight__on-this-page\">On this page</h2></nav></starlight-toc><main data-pagefind-body><h1 id=\"_top\">Error Codes</h1>"
+
+let builtOpening = "<div class=\"sl-markdown-content\">\n<p>Every diagnostic the compiler reports carries a code, as in <code dir=\"auto\">error E3014: path:line:column: message</code>.</p>"
+
+let builtStage = "<div class=\"sl-heading-wrapper level-h2\"><h2 id=\"lexer-e1xxx\">Lexer (E1xxx)</h2><a class=\"sl-anchor-link\" href=\"#lexer-e1xxx\"><span aria-hidden=\"true\" class=\"sl-anchor-icon\"><svg width=\"16\" height=\"16\" viewBox=\"0 0 24 24\" fill=\"currentColor\"><path d=\"m12.11 15.39-3.88 3.88\"></path></svg></span><span class=\"sr-only\" data-pagefind-ignore>Section titled “Lexer (E1xxx)”</span></a></div>"
+
+let builtCode = "<div class=\"sl-heading-wrapper level-h3\"><h3 id=\"e1002--lexerunterminatedstring\">E1002 — <code dir=\"auto\">lexerUnterminatedString</code></h3><a class=\"sl-anchor-link\" href=\"#e1002--lexerunterminatedstring\"><span aria-hidden=\"true\" class=\"sl-anchor-icon\"><svg width=\"16\" height=\"16\"><path d=\"m12.11 15.39-3.88 3.88\"/></svg></span></a></div>"
+
+let builtProse = "<p>A string literal is not closed.</p>\n<ul>\n<li><code dir=\"auto\">Unterminated string literal</code></li>\n</ul><br><img src=\"/og.png\" alt=\"a > b\">\n<div class=\"expressive-code\"><figure class=\"frame not-content\"><figcaption class=\"header\"></figcaption><pre data-language=bash><code><div class=\"ec-line\"><div class=\"code\"><span style=\"--0:#B392F0\">curl</span></div></div></code></pre></figure></div>"
+
+let builtFooter = "</div><footer class=\"sl-flex astro-3yyafb3n\"><svg aria-hidden=\"true\"><path d=\"M5 12a1 1 0 0 0-1-1H3\"/></svg></footer></main></body></html>"
+
+let pageRouteOfFixture = "/docs/cli/error-codes/"
+
+// builtPage is the built page whose content element holds the lines.
+function builtPage(content StringArray) returns String
+	return "{builtHead}{builtContents}{builtOpening}\n{content.joined(separator: "\n")}\n{builtFooter}"
+end 'builtPage'
+
+// wholePage is the built page as the build writes it.
+function wholePage() returns String
+	return builtPage([builtStage, builtCode, builtProse])
+end 'wholePage'
+
+// sourceHeadings are the headings of the Markdown the built page was made from.
+function sourceHeadings() returns Headings
+	var problems = Problems.create(0)
+	let document = PageDocument.read("codes", text: "Every diagnostic.\n\n## Lexer (E1xxx)\n\n### E1002 — `lexerUnterminatedString`\n", problems: problems)
+	return document.headings.clone()
+end 'sourceHeadings'
+
+function builtFileOf(built FilePath) returns FilePath
+	return built.join("docs/cli/error-codes/index.html")
+end 'builtFileOf'
+
+// comparisonOf compares the source's headings with the built site at built, and gives what it reports, the place of the
+// built site written `<built>`.
+function comparisonOf(built FilePath) returns String
+	var problems = Problems.create(0)
+	var comparison = SiteComparison.of(built.clone())
+	comparison.page(pageRouteOfFixture, expected: sourceHeadings(), source: HeadingSource.body(LinkOrigin.handWritten("codes.md")), name: "codes.md", problems: problems)
+	return problems.joined(separator: "\n").replace(builtFileOf(built).path, with: "<built>")
+end 'comparisonOf'
+
+// problemsOfPage are the problems of a built site of the one page.
+function problemsOfPage(html String) returns String
+	let built = fixtureRoot()
+	writeFixture(built, path: "docs/cli/error-codes/index.html", lines: [html.clone()])
+	let problems = comparisonOf(built)
+	removeFixture(built)
+	return problems
+end 'problemsOfPage'
+
+// headingsOfHtml are the headings read from a page, or what keeps them from being read.
+function headingsOfHtml(html String) returns String
+	var problems = Problems.create(0)
+	let read = builtHeadings(html, label: "page", problems: problems)
+	if not read.isSome() then return problems.joined(separator: "\n")
+	var described = StringArray.create(0)
+	for heading in read.unwrap() 'headings'
+		described.push(heading.described())
+	end 'headings'
+	return described.joined(separator: ", ")
+end 'headingsOfHtml'
+
+test 'the headings of a built page are those inside its content element'
+	try Expect.equal(headingsOfHtml(wholePage()), expected: "h2 #lexer-e1xxx, h3 #e1002--lexerunterminatedstring")
+	try Expect.equal(headingsOfHtml("<div class=\"a sl-markdown-content\"><H4 ID='x' >X</H4 ><h5>Y</h5><h1 id=\"t\">T</h1><hr/></div>"), expected: "h4 #x, h5 with no id")
+end 'the headings of a built page are those inside its content element'
+
+test 'a built page whose headings have the ids of the source is equal to it'
+	try Expect.equal(problemsOfPage(wholePage()), expected: "")
+end 'a built page whose headings have the ids of the source is equal to it'
+
+test 'a heading the built page lacks is named at its source line'
+	try Expect.equal(problemsOfPage(builtPage([builtStage, builtProse])), expected: "codes.md:5: heading #2 of /docs/cli/error-codes/: the source gives h3 #e1002--lexerunterminatedstring and <built> has no more headings")
+	try Expect.equal(problemsOfPage(builtPage([builtCode])), expected: "codes.md:3: heading #1 of /docs/cli/error-codes/: the source gives h2 #lexer-e1xxx and <built> has h3 #e1002--lexerunterminatedstring")
+end 'a heading the built page lacks is named at its source line'
+
+test 'a changed id is the one difference reported of its page'
+	let renumbered = builtStage.replace("id=\"lexer-e1xxx\"", with: "id=\"lexer-e1xxx-1\"")
+	try Expect.equal(problemsOfPage(builtPage([renumbered, builtProse])), expected: "codes.md:3: heading #1 of /docs/cli/error-codes/: the source gives h2 #lexer-e1xxx and <built> has h2 #lexer-e1xxx-1")
+end 'a changed id is the one difference reported of its page'
+
+test 'a heading the source does not have is named by its page'
+	try Expect.equal(problemsOfPage(builtPage([builtStage, builtCode, "<h2 id=\"footnote-label\">Footnotes</h2>"])), expected: "codes.md: heading #3 of /docs/cli/error-codes/: the source gives no more headings and <built> has h2 #footnote-label")
+end 'a heading the source does not have is named by its page'
+
+test 'a page with no built file is a problem'
+	let built = fixtureRoot()
+	let file = builtFileOf(built).path.clone()
+	let problems = comparisonOf(built)
+	removeFixture(built)
+	try Expect.equal(problems.replace("<built>", with: file), expected: "codes.md: the built site has no {file}, the page at /docs/cli/error-codes/")
+end 'a page with no built file is a problem'
+
+test 'a built page with no content element, or with two, is a problem'
+	try Expect.equal(problemsOfPage("{builtHead}{builtContents}{builtStage}</main></body></html>"), expected: "<built>: holds 0 elements of class sl-markdown-content, not one")
+	try Expect.equal(headingsOfHtml("<div class=\"sl-markdown-content\"></div><div class=\"sl-markdown-content\"></div>"), expected: "page: holds 2 elements of class sl-markdown-content, not one")
+	try Expect.equal(headingsOfHtml("<div class=\"sl-markdown-content\"><p></p>"), expected: "page: its element of class sl-markdown-content does not close")
+end 'a built page with no content element, or with two, is a problem'
+
+test 'markup the reader does not understand is refused at its line'
+	try Expect.equal(headingsOfHtml("<div class=\"sl-markdown-content\">\n<p></div>"), expected: "page:2: a `</div>` where a `<p>` is open, which the sync does not understand")
+	try Expect.equal(headingsOfHtml("<div class=\"sl-markdown-content\"><div/></div>"), expected: "page:1: a `<div/>`, which closes no element of HTML, which the sync does not understand")
+	try Expect.equal(headingsOfHtml("a < b"), expected: "page:1: a `<` that opens no tag, which the sync does not understand")
+	try Expect.equal(headingsOfHtml("<"), expected: "page:1: the page ends in a `<`, which the sync does not understand")
+	try Expect.equal(headingsOfHtml("<!-- open"), expected: "page:1: a comment that does not close, which the sync does not understand")
+	try Expect.equal(headingsOfHtml("<!DOCTYPE"), expected: "page:1: a `<!` that does not close, which the sync does not understand")
+	try Expect.equal(headingsOfHtml("</p x>"), expected: "page:1: an end tag that is not a name and `>`, which the sync does not understand")
+	try Expect.equal(headingsOfHtml("<p a=\"b"), expected: "page:1: a value of `<p` that no quote closes, which the sync does not understand")
+	try Expect.equal(headingsOfHtml("<p a="), expected: "page:1: a `<p` that does not close, which the sync does not understand")
+	try Expect.equal(headingsOfHtml("<p ="), expected: "page:1: a `<p` with a value that no attribute's name stands before, which the sync does not understand")
+	try Expect.equal(headingsOfHtml("<p / >"), expected: "page:1: a `/` in `<p` that no `>` follows, which the sync does not understand")
+	try Expect.equal(headingsOfHtml("<script>a"), expected: "page:1: a `<script>` that does not close, which the sync does not understand")
+end 'markup the reader does not understand is refused at its line'
+
+test 'a heading of the error codes page is placed at the row of its code'
+	let rows = tsvRows("# the codes\nErrOpen\tE1002\t-\t-\tOpen.\tbuild\n")
+	let headings = sourceHeadings()
+	let source = HeadingSource.registry(rows)
+	var places = StringArray.create(0)
+	for heading in headings 'headings'
+		places.push(source.placeOf(heading))
+	end 'headings'
+	try Expect.equal(places.joined(separator: ", "), expected: "maxon-bin/diag/codes.tsv, maxon-bin/diag/codes.tsv:2")
+end 'a heading of the error codes page is placed at the row of its code'
