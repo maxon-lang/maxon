@@ -1461,6 +1461,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-24 07:48:31 | fb33f8dd | The site's reference pages are written by a Maxon program, tools/sitesync | 420067 | 8374 | 8150 | 8051 | 19672804 | 1617.2 | 1703.9 | eric-pc x64-windows | C2 +10.4% since 3148dadd, Cached +32.0% since cf5def37, Lint +9.3% since f6d02133 | 5591 | 94939 | 0.9 | 1.3 | 1.0 | 19611 | — | 198675953070 (index 94.181925, 5a9f61b8) |
 | 2026-12-24 07:49:16 | fa32b098 | pidspace.entryNameOf names the entry of any process of this pid space, and the tests use it | 420067 | 8469 | 8158 | 8099 | 19672804 | 1610.9 | 1701.0 | eric-pc x64-windows | C2 +11.0% since 3148dadd, Cached +32.7% since cf5def37, Lint +10.7% since f6d02133 | 5620 | 94945 | 1.9 | 1.5 | 1.0 | 19862 | — | 198631892518 (index 94.125780, fb33f8dd) |
 | 2026-12-24 07:53:12 | 7be0ecc6 | A trace of a thread stopped inside the stack switch names the callers of the stack it stands on | 420078 | 8425 | 8202 | 8106 | 19673892 | 1617.3 | 1703.0 | eric-pc x64-windows | C2 +11.1% since 3148dadd, Cached +32.4% since cf5def37, Lint +7.9% since f6d02133 | 5608 | 94981 | 0.5 | 1.1 | 1.1 | 19367 | — | 198605014979 (index 94.136224, fa32b098) |
+| 2026-12-24 08:13:03 | 91cea728 | An await of a conditional or a match awaits in each branch | 420366 | 8829 | 8208 | 8150 | 19698340 | 1617.0 | 1705.4 | eric-pc x64-windows | C2 +11.6% since 3148dadd, Cached +33.8% since cf5def37, Lint +8.9% since f6d02133 | 5671 | 94981 | 1.8 | 3.4 | 0.1 | 19562 | — | 199018345740 (index 94.215780, 7be0ecc6) |
 
 ## Accepted rises
 
@@ -2081,6 +2082,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-24 07:48:31 | fb33f8dd | eric-pc x64-windows | 6 | 77977088 | 11083.6 | 13281 | 1088.1 | 1.999 | 2.04 | 1.81 | — | 54356191 | 2.000 |
 | 2026-12-24 07:49:16 | fa32b098 | eric-pc x64-windows | 6 | 77977099 | 11083.6 | 13562 | 1089.0 | 1.999 | 2.15 | 1.84 | — | 54356202 | 2.000 |
 | 2026-12-24 07:53:12 | 7be0ecc6 | eric-pc x64-windows | 6 | 77987286 | 11084.3 | 13453 | 1092.0 | 1.999 | 2.20 | 1.84 | — | 54356202 | 2.000 |
+| 2026-12-24 08:13:03 | 91cea728 | eric-pc x64-windows | 6 | 78266529 | 11095.9 | 13656 | 1096.8 | 1.999 | 1.89 | 1.78 | — | 54569756 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
