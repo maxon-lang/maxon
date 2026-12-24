@@ -944,36 +944,12 @@ end 'blockWords'
 // raisedSignalCode is a code a fault the kernel raised has, which a signal whose code cannot be read is taken for.
 let raisedSignalCode = 1 as SignalCode
 
-// stopSignalOf and threadPointerOf read what the seed's library has no reader of: a signal's si_code and address, and arm64's thread
-// pointer. The seed's build tells a kill by its own reader and reads x64's fs_base from the registers.
-#if bootstrap(true)
-	// x64FsBaseOffset is where user_regs_struct holds fs_base.
-	let x64FsBaseOffset = 168 as RegisterOffset
+function stopSignalOf(trace ProcessTrace, thread Count) returns StopSignal
+	let stop = try trace.stopSignal(thread as DebuggeeThreadId) otherwise return StopSignal.make(raisedSignalCode, address: 0)
+	return StopSignal.make(stop.code as SignalCode, address: countOf(stop.address))
+end 'stopSignalOf'
 
-	function stopSignalOf(trace ProcessTrace, thread Count) returns StopSignal
-		return StopSignal.make(killSignalCode if trace.signalWasSentByKill(thread as DebuggeeThreadId) else raisedSignalCode, address: 0)
-	end 'stopSignalOf'
-
-	function threadPointerOf(trace ProcessTrace, thread Count) returns Option with Count
-		return match ast.Target.host().arch 'arch'
-			x64 gives fsBaseOf(trace, thread: thread)
-			arm64 gives Option.none
-			wasm32 gives panic("debugger: a ptrace host runs a Linux program, and wasm32 is none")
-		end 'arch'
-	end 'threadPointerOf'
-
-	function fsBaseOf(trace ProcessTrace, thread Count) returns Option with Count
-		let general = try trace.registers(thread as DebuggeeThreadId) otherwise return Option.none
-		return Option.some(countOf(try general.word(x64FsBaseOffset) otherwise return Option.none))
-	end 'fsBaseOf'
-#else
-	function stopSignalOf(trace ProcessTrace, thread Count) returns StopSignal
-		let stop = try trace.stopSignal(thread as DebuggeeThreadId) otherwise return StopSignal.make(raisedSignalCode, address: 0)
-		return StopSignal.make(stop.code as SignalCode, address: countOf(stop.address))
-	end 'stopSignalOf'
-
-	function threadPointerOf(trace ProcessTrace, thread Count) returns Option with Count
-		let pointer = try trace.threadPointer(thread as DebuggeeThreadId) otherwise return Option.none
-		return Option.some(countOf(pointer))
-	end 'threadPointerOf'
-#endif
+function threadPointerOf(trace ProcessTrace, thread Count) returns Option with Count
+	let pointer = try trace.threadPointer(thread as DebuggeeThreadId) otherwise return Option.none
+	return Option.some(countOf(pointer))
+end 'threadPointerOf'

@@ -364,21 +364,10 @@ end 'StoreIndex'
 
 // readRecordText is the bytes of the record at, or none where its segment is gone or shorter than the index says.
 function readRecordText(at StoreLocator) returns Option with String
-	let finish = try at.offset + at.length otherwise return Option.none
-	#if bootstrap(true)
-		var whole = ""
-		match consumes readCacheFile(at.segment, extent: CacheRead.whole) 'read'
-			some(t) then whole = t
-			none then return Option.none
-		end 'read'
-		if whole.byteLength() < finish then return Option.none
-		return Option.some(whole.sliceBytes(at.offset, endPos: finish).clone())
-	#else
-		let path = try FilePath.from(at.segment) otherwise return Option.none
-		let bytes = try File.readRange(path, offset: at.offset, length: at.length) otherwise return Option.none
-		if bytes.count() != at.length then return Option.none
-		return Option.some(String.from(bytes))
-	#endif
+	let path = try FilePath.from(at.segment) otherwise return Option.none
+	let bytes = try File.readRange(path, offset: at.offset, length: at.length) otherwise return Option.none
+	if bytes.count() != at.length then return Option.none
+	return Option.some(String.from(bytes))
 end 'readRecordText'
 
 // openRecord is the record of kind under key in text where it is whole and its digest holds.
@@ -782,34 +771,13 @@ function fileEndsAt(path String, size Count) returns bool
 	return info.size as Count == size
 end 'fileEndsAt'
 
-// unsweptName names, in a store's directory, a directory that nothing makes: the seed's library names an own entry only after a
-// sweep of the entry's parent, and that sweep removes nothing where the parent does not exist.
-let unsweptName = "unswept"
-
-// storeEntryName is the name of this process's entry of the store in dir, ended by tail: a judge of the pidspace door reads its
-// owner from it.
-function storeEntryName(dir String, tail String) returns String
-	#if bootstrap(true)
-		var problems = StringArray.create(0)
-		let parent = FilePath.init(FilePath.joinedSpelling(dir, name: unsweptName))
-		return ownEntryAfterSweep(parent, prefix: storePrefix, problems: problems, tail: Option.some(tail.clone())).filename()
-	#else
-		return ownEntryName(storePrefix, tail: tail)
-	#endif
-end 'storeEntryName'
-
 // endedIndexes are the indexes of the store at dir whose writer has ended, as the pidspace door judges it.
 function endedIndexes(dir String) returns StringArray
 	var ended = StringArray.create(0)
-	#if bootstrap(true)
-	// The seed's library has no public judge of an owner, so this build judges no writer ended and never folds, which
-	// only tidies indexes; the branch goes with the next seed renewal.
-	#else
-		for path in indexPaths(dir) 'indexes'
-			let at = try FilePath.from(path) otherwise continue 'indexes'
-			if ownerHasEnded(at.filename(), prefix: storePrefix) then ended.push(path.clone())
-		end 'indexes'
-	#endif
+	for path in indexPaths(dir) 'indexes'
+		let at = try FilePath.from(path) otherwise continue 'indexes'
+		if ownerHasEnded(at.filename(), prefix: storePrefix) then ended.push(path.clone())
+	end 'indexes'
 	return ended
 end 'endedIndexes'
 
@@ -827,7 +795,7 @@ type SegmentWriter
 
 	// own is this process's writer: its stem is this process's entry of the pidspace door, by which a later writer judges it ended.
 	static function own(consumes dir String) returns SegmentWriter
-		let entry = storeEntryName(dir, tail: "")
+		let entry = ownEntryName(storePrefix, tail: "")
 		let stemBytes = try entry.byteLength() - seqSeparator.byteLength() otherwise panic("driver: the store's entry {entry} has no tail")
 		let stem = entry.sliceBytes(0, endPos: stemBytes).clone()
 		return SegmentWriter.named(dir, stem: stem, seq: 0)
@@ -927,7 +895,7 @@ end 'SegmentWriter'
 function mergedIndexPath(dir String) returns String
 	var n = 0 as Count
 	while true 'names'
-		let path = FilePath.joinedSpelling(dir, name: storeEntryName(dir, tail: "{mergedTail}{n}{segmentIndexExtension}"))
+		let path = FilePath.joinedSpelling(dir, name: ownEntryName(storePrefix, tail: "{mergedTail}{n}{segmentIndexExtension}"))
 		if not fileTime(path).isSome() then return path
 		n = try n + 1 otherwise panic("driver: the names of merged indexes ran out")
 	end 'names'

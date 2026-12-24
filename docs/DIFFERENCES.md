@@ -1672,9 +1672,9 @@
   the code, with no name, and a green thread that did not stop is written as running on another thread, with why and no stack, where
   Go's crash signals each thread for its own. The entry
   writes the handler's address in a word of the main thread's context that is the link of the idle threads once the scheduler runs
-  (`contextDumpHandlerOffset`), which `makeScheduler` takes and clears, so a program built by a compiler that emits no handler
-  (C1, by the seed) keeps the default. A watch of SIGQUIT keeps the action it found, the dump, and its last cancel gives it
-  back; a program that never runs the scheduler has the fault handler as SIGQUIT's action from the start, as Go's `initsig` makes
+  (`contextDumpHandlerOffset`), which `makeScheduler` takes and clears. A watch of SIGQUIT keeps the action it found, the dump,
+  and its last cancel gives it back; a program that never runs the scheduler has the fault handler as SIGQUIT's action from the
+  start, as Go's `initsig` makes
   `sighandler` the action of a signal that throws, and writes `fatal error: quit at rip=0x… diag_base=0x…`, a stack trace and exits
   with 2. **It differs from Go** in that a signal that Go's `sigtable` gives notify and no throw or panic, and other than SIGHUP
   and SIGINT, that the program was started with ignored stays ignored while nothing watches it, where Go's runtime would install

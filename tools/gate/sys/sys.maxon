@@ -127,12 +127,7 @@ let keptBytes = 16 * 1024 * 1024
 
 // configured is the run of the program in dir with the gate's environment updated by env, which its deadline ends.
 function configured(dir String, env EnvMap, name String, args StringArray, deadline WaitDeadlineMs) returns Configuration throws Failure
-	#if bootstrap(true)
-		var config = Configuration.create(Executable.name(name.clone()))
-		config.deadline = MxWaitDeadline.within(deadline)
-	#else
-		var config = Configuration.create(Executable.name(name.clone()), deadline: deadline)
-	#endif
+	var config = Configuration.create(Executable.name(name.clone()), deadline: deadline)
 	config.arguments = args.clone()
 	config.environment = try childEnvironment(env)
 	config.workingDirectory = try childDirectory(dir)
@@ -172,38 +167,21 @@ let endedTailLines = 20 as Count
 // unended is the failure of a run that gave no result, told apart by how far the program got. A run the gate ended at its
 // deadline, or whose tree would not end, is reported with the last lines the program wrote, which say where it stood (the command
 // of a debugger's session it never answered).
-#if bootstrap(true)
-	function unended(e MxSubprocessError, command String) returns Failure
-		let said = "{command}: {e.displayReason()}"
-		return match e 'e'
-			timeout(_, stdout, stderr) gives Failure.overran("{said}{lastLinesWritten(stdout, stderr: stderr)}")
-			treeNotEnded(_, stdout, stderr, _) gives Failure.overran("{said}{lastLinesWritten(stdout, stderr: stderr)}") if e.deadlineFired() else Failure.failed(said)
-			executableNotFound or
-			spawnFailed or
-			busy or
-			detachRefused or
-			inputTooLarge gives Failure.unstarted(said)
-			ioFailed or
-			statusLost gives Failure.failed(said)
-		end 'e'
-	end 'unended'
-#else
-	function unended(e MxSubprocessError, command String) returns Failure
-		let said = "{command}: {e.displayReason()}"
-		return match e 'e'
-			timeout(_, stdout, stderr) gives Failure.overran("{said}{lastLinesWritten(stdout, stderr: stderr)}")
-			treeNotEnded(_, stdout, stderr, _) gives Failure.overran("{said}{lastLinesWritten(stdout, stderr: stderr)}") if e.deadlineFired() else Failure.failed(said)
-			executableNotFound or
-			spawnFailed or
-			busy or
-			detachRefused or
-			inputTooLarge gives Failure.unstarted(said)
-			ioFailed or
-			statusLost or
-			outputHeld gives Failure.failed(said)
-		end 'e'
-	end 'unended'
-#endif
+function unended(e MxSubprocessError, command String) returns Failure
+	let said = "{command}: {e.displayReason()}"
+	return match e 'e'
+		timeout(_, stdout, stderr) gives Failure.overran("{said}{lastLinesWritten(stdout, stderr: stderr)}")
+		treeNotEnded(_, stdout, stderr, _) gives Failure.overran("{said}{lastLinesWritten(stdout, stderr: stderr)}") if e.deadlineFired() else Failure.failed(said)
+		executableNotFound or
+		spawnFailed or
+		busy or
+		detachRefused or
+		inputTooLarge gives Failure.unstarted(said)
+		ioFailed or
+		statusLost or
+		outputHeld gives Failure.failed(said)
+	end 'e'
+end 'unended'
 
 function lastLinesWritten(stdout String, stderr String) returns String
 	let all = "{stdout}{stderr}".lines()

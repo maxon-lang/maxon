@@ -179,19 +179,10 @@
 		end 'ticks'
 		timer.close()
 		if not exit.isSome() then charges.tick(sampler, last: true)
-		#if bootstrap(true)
-			let billed = match ast.Target.host().system 'system'
-				windows gives sampler.billed()
-				linux or
-				macos gives program.child.billed.clone()
-				wasi gives panic("debugger: the compiler runs on no Wasi")
-			end 'system'
-		#else
-			let billed = match consumes sampler.billed() 'billed'
-				some(nanos) gives Option.some(nanos)
-				none gives program.child.billed.clone()
-			end 'billed'
-		#endif
+		let billed = match consumes sampler.billed() 'billed'
+			some(nanos) gives Option.some(nanos)
+			none gives program.child.billed.clone()
+		end 'billed'
 		let exited = exit.isSome()
 		#if os(Linux)
 			if not exited then _ = program.child.signalled(Signal.kill)
@@ -227,11 +218,7 @@
 	// samplerRefusal is a refusal of the sampler as the profile prints it, after `profile: `: the program, and what was refused as
 	// the library words it, so an attach refusal is the debuggee library's text, as the debugger prints it.
 	function samplerRefusal(executable String, error SamplerError) returns String
-		#if bootstrap(true)
-			return "{executable}: the system would not let the profile sample the program ({error.name})"
-		#else
-			return "{executable}: {error.message()}"
-		#endif
+		return "{executable}: {error.message()}"
 	end 'samplerRefusal'
 
 	// forwardOutput writes a tick's lines in one write: a write a line would cost a flooding program's profile a system call for each.
@@ -246,19 +233,11 @@
 	function imageBaseOf(mutates process SampledProcess, reader mxdbg.MxdbgReader, deadline RunDeadline) returns Option with Count throws SamplerError
 		return match ast.Target.host().system 'system'
 			linux gives Option.some(reader.imageBase())
-			windows gives firstModuleBase(try listedOnceLoaded(process, deadline: deadline))
-			macos gives executableModuleBase(try listedOnceLoaded(process, deadline: deadline))
+			windows gives firstModuleBase(try process.modules(deadline.launchedMs, deadlineMs: deadline.timeoutMs))
+			macos gives executableModuleBase(try process.modules(deadline.launchedMs, deadlineMs: deadline.timeoutMs))
 			wasi gives panic("debugger: the compiler runs on no Wasi")
 		end 'system'
 	end 'imageBaseOf'
-
-	function listedOnceLoaded(mutates process SampledProcess, deadline RunDeadline) returns SampledModuleArray throws SamplerError
-		#if bootstrap(true)
-			return try process.modules()
-		#else
-			return try process.modules(deadline.launchedMs, deadlineMs: deadline.timeoutMs)
-		#endif
-	end 'listedOnceLoaded'
 
 	function firstModuleBase(modules SampledModuleArray) returns Option with Count
 		if modules.count() == 0 then return Option.none
@@ -343,9 +322,7 @@
 			end 'holding'
 			return match consumes hold 'outcome'
 				threadGone gives self.endedHold(process)
-				#if not bootstrap(true)
-					uninterruptible gives ThreadHold.waiting(self.clockOf(process, thread: sampled))
-				#endif
+				uninterruptible gives ThreadHold.waiting(self.clockOf(process, thread: sampled))
 				unreadable gives ThreadHold.unreadable(self.clockOf(process, thread: sampled))
 				held(h) gives self.keptHold(process, held: h)
 			end 'outcome'
@@ -484,24 +461,13 @@
 		// billed is the CPU the system billed the process, which Windows alone reads through a handle: the cycles of every thread the
 		// process ran.
 		function billed(mutates self) returns Option with Count
-			#if bootstrap(true)
-				#if os(Windows)
-					var process = self.processCell.take()
-					let cycles = process.billedCycles()
-					self.processCell.fill(process)
-					return Option.some(cpuNanosOf(cycles) as Count)
-				#else
-					panic("profile: only Windows bills a process through a handle of its own")
-				#endif
-			#else
-				var process = self.processCell.take()
-				let cycles = process.billedCycles()
-				self.processCell.fill(process)
-				return match consumes cycles 'cycles'
-					some(taken) gives Option.some(cpuNanosOf(taken) as Count)
-					none gives Option.none
-				end 'cycles'
-			#endif
+			var process = self.processCell.take()
+			let cycles = process.billedCycles()
+			self.processCell.fill(process)
+			return match consumes cycles 'cycles'
+				some(taken) gives Option.some(cpuNanosOf(taken) as Count)
+				none gives Option.none
+			end 'cycles'
 		end 'billed'
 
 		function close(mutates self)

@@ -358,13 +358,6 @@ service HttpInbox implements Ends
 	end 'finish'
 end 'HttpInbox'
 
-#if bootstrap(true)
-	union HttpAdmission
-		accepted
-		refused(answer HttpAnswer)
-	end 'HttpAdmission'
-#endif
-
 type McpHttpHandler implements HttpHandler
 	let inbox as HttpInbox.handle
 	let port as NetworkPort
@@ -378,30 +371,16 @@ type McpHttpHandler implements HttpHandler
 	end 'admit'
 
 	function handle(consumes exchange HttpExchange) returns HttpAnswered
-		#if bootstrap(true)
-			match consumes self.admit(exchange.request) 'head'
-				refused(answer) then return exchange.respond(answer)
-				accepted then break
-			end 'head'
-		#endif
 		let facts = SessionHeaders.from(exchange.request)
 		let body = String.from(exchange.requestBody) if facts.method == HttpMethod.post else ""
 		let (responder, answered) = exchange.respondLater()
 		let arrival = HttpArrival.make(facts, body: body, responder: responder)
-		#if bootstrap(true)
-			try self.inbox.deliver(arrival) otherwise (e) 'stopped'
-				match consumes e 'why'
-					serviceStopped(returned) then returned.discard()
-				end 'why'
-			end 'stopped'
-		#else
-			try self.inbox.deliver(arrival) otherwise (e) 'stopped'
-				match consumes e 'why'
-					serviceStopped(returned) then returned.discard()
-					cancelled(returned) then returned.discard()
-				end 'why'
-			end 'stopped'
-		#endif
+		try self.inbox.deliver(arrival) otherwise (e) 'stopped'
+			match consumes e 'why'
+				serviceStopped(returned) then returned.discard()
+				cancelled(returned) then returned.discard()
+			end 'why'
+		end 'stopped'
 		return answered
 	end 'handle'
 end 'McpHttpHandler'

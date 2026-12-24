@@ -431,7 +431,7 @@ goroutine's is. Where it differs from Go, and why:
   the scheduler"): `main` runs on the main thread, and the link puts routines that do nothing in place of `enterBlocking`,
   `exitBlocking`, `preemptionPoint` and `takeExitClaim`, and the stub's own in place of `osSetExitCode`, so the runtime's shared code never
   tests which kind of program it is in. Go has no such program; maxon's runtime starts its scheduler only for a program
-  that uses it, as this does. `schedDrain` is in no table of the compiler's; it stays while the seed's table names it.
+  that uses it, as this does.
 - **Records are made as they are needed**, as Go makes a P's caches lazily: a processor when a thread first takes it, a
   heap's chunks from 16 KB doubling to 1 MB, the blocks green threads' records are carved from from a page doubling to
   64 KB, and a green thread's stack committed a page at a time from one, so a program holds what it uses.

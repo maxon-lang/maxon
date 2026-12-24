@@ -1084,11 +1084,7 @@ function capturedRun(program FilePath, path String, arguments StringArray, consu
 	let errors = try child.takeStderr() otherwise panic("manifest: the error output of a program just spawned is taken")
 	let own = spawn RunEnd.create()
 	stop.notifyStopped(RunEnd.cancelOf(own.handle))
-	#if bootstrap(true)
-		child.setRunEnd(Option.some(own.handle))
-	#else
-		try child.setRunEnd(Option.some(own.handle)) otherwise panic("manifest: a RunEnd just started is behind on its messages")
-	#endif
+	try child.setRunEnd(Option.some(own.handle)) otherwise panic("manifest: a RunEnd just started is behind on its messages")
 	var arrivals = CapturedArrivals.create(0)
 	arrivals.push(async droppedOutput(output))
 	arrivals.push(async retainedErrors(errors))
@@ -1125,13 +1121,9 @@ end 'capturedRun'
 // between the child's creation and its first instruction fails the child with STATUS_DLL_INIT_FAILED (0xC0000142), which a console
 // of its own cannot be reached by.
 function spawnCaptured(program FilePath, arguments StringArray, consumes environment Environment, consumes directory WorkingDirectory) returns StreamingSubprocess throws MxSubprocessError
-	#if bootstrap(true)
-		return try StreamingSubprocess.spawnWithEnvironment(Executable.path(program.clone()), arguments: arguments, workingDirectory: directory, environment: environment)
-	#else
-		var options = PlatformOptions.defaults()
-		options.windowsHideWindow = true
-		return try StreamingSubprocess.spawnTraceable(Executable.path(program.clone()), arguments: arguments, workingDirectory: directory, environment: environment, traced: false, platformOptions: options)
-	#endif
+	var options = PlatformOptions.defaults()
+	options.windowsHideWindow = true
+	return try StreamingSubprocess.spawnTraceable(Executable.path(program.clone()), arguments: arguments, workingDirectory: directory, environment: environment, traced: false, platformOptions: options)
 end 'spawnCaptured'
 
 // stoppedRefusal is the refusal of a captured run that its stop ended, with the sentence that says its program's tree outlived the
@@ -1143,32 +1135,18 @@ end 'stoppedRefusal'
 // unwaitedRefusal is the refusal of a captured run whose wait threw: the stop, which its RunEnd reports as a deadline, where the stop
 // ended it, and a wait that failed otherwise.
 function unwaitedRefusal(failure MxSubprocessError, path String, speaker String, state CapturedState) returns Refusal
-	#if bootstrap(true)
-		return match failure 'failure'
-			timeout gives stoppedRefusal(path, unended: state.unendedText(), speaker: speaker, retained: state.retained)
-			treeNotEnded(_, _, _, osError) gives stoppedRefusal(path, unended: "{speaker}: {path} outlived its stop (os error {osError})\n", speaker: speaker, retained: state.retained)
-			statusLost or
-			ioFailed or
-			executableNotFound or
-			spawnFailed or
-			busy or
-			detachRefused or
-			inputTooLarge gives Refusal.make("{speaker}: {path} could not be waited for ({failure.displayReason()})\n", listed: ast.StringList.create(0), code: refusedExitCode, diagnostics: diag.ErrorList.create(0), retained: state.retained.clone())
-		end 'failure'
-	#else
-		return match failure 'failure'
-			timeout gives stoppedRefusal(path, unended: state.unendedText(), speaker: speaker, retained: state.retained)
-			treeNotEnded(_, _, _, osError) gives stoppedRefusal(path, unended: "{speaker}: {path} outlived its stop (os error {osError})\n", speaker: speaker, retained: state.retained)
-			statusLost or
-			outputHeld or
-			ioFailed or
-			executableNotFound or
-			spawnFailed or
-			busy or
-			detachRefused or
-			inputTooLarge gives Refusal.make("{speaker}: {path} could not be waited for ({failure.displayReason()})\n", listed: ast.StringList.create(0), code: refusedExitCode, diagnostics: diag.ErrorList.create(0), retained: state.retained.clone())
-		end 'failure'
-	#endif
+	return match failure 'failure'
+		timeout gives stoppedRefusal(path, unended: state.unendedText(), speaker: speaker, retained: state.retained)
+		treeNotEnded(_, _, _, osError) gives stoppedRefusal(path, unended: "{speaker}: {path} outlived its stop (os error {osError})\n", speaker: speaker, retained: state.retained)
+		statusLost or
+		outputHeld or
+		ioFailed or
+		executableNotFound or
+		spawnFailed or
+		busy or
+		detachRefused or
+		inputTooLarge gives Refusal.make("{speaker}: {path} could not be waited for ({failure.displayReason()})\n", listed: ast.StringList.create(0), code: refusedExitCode, diagnostics: diag.ErrorList.create(0), retained: state.retained.clone())
+	end 'failure'
 end 'unwaitedRefusal'
 
 // CapturedState is where a captured run stands: how many of its streams ended, what was retained of them, and where its stop

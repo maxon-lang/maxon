@@ -23,14 +23,6 @@ let wslForwardedFlags = "/"
 
 let assignedValueSeparator = "="
 
-#if bootstrap(true)
-	// The tail of a fed program's output after it exits, maxon's harness's (tests/support/FedProcess.maxon): how long its streams may be
-	// silent, and how long the tail may last, before what still holds them open is ended.
-	let fedTailSilenceMs = 1000 as DurationMs
-
-	let fedTailCapMs = 10000 as DurationMs
-#endif
-
 // streamPartLines and streamPartBytes bound the beginning and the end that a failed program's report shows of each of its output
 // streams (shownStream).
 let streamPartLines = 20 as Count
@@ -449,21 +441,12 @@ end 'deadlineOf'
 
 // collectedRun runs start, given text as its standard input, and collects its output.
 function collectedRun(start RunStart, text String) returns StartedRun
-	#if bootstrap(true)
-		var config = Configuration.create(start.executable.clone(), workingDirectory: start.directory.clone())
-	#else
-		var config = Configuration.create(start.executable.clone(), deadline: deadlineOf(start), workingDirectory: start.directory.clone())
-	#endif
+	var config = Configuration.create(start.executable.clone(), deadline: deadlineOf(start), workingDirectory: start.directory.clone())
 	config.arguments = start.launch.arguments.clone()
 	config.launcherRoute = start.launch.route.clone()
 	config.environment = start.environment.clone()
 	config.standardInput = InputSource.none if text == "" else InputSource.bytes(text.clone())
-	#if bootstrap(true)
-		config.deadline = MxWaitDeadline.within(deadlineOf(start))
-		config.dumpGrace = MxWaitDeadline.within(dumpGraceMs as WaitDeadlineMs)
-	#else
-		config.dumpGrace = WaitDeadline.within(dumpGraceMs as WaitDeadlineMs)
-	#endif
+	config.dumpGrace = WaitDeadline.within(dumpGraceMs as WaitDeadlineMs)
 	config.runEnd = start.runEnd.clone()
 	config.endsTreeAtExit = endsTreeAtExit(start.runner)
 	let out = try config.run() otherwise (e) 'failed'
@@ -475,26 +458,15 @@ end 'collectedRun'
 // fedRun runs start with a standard input that gets fedLine once its standard output shows the line anchor, until it exits (the
 // library's runChildFedAfterLine, as maxon's harness runs such a case): the end of its tree at its exit ends what held its output.
 function fedRun(start RunStart, anchor String, fedLine String) returns StartedRun
-	#if bootstrap(true)
-		let dumpGrace = MxWaitDeadline.within(dumpGraceMs as WaitDeadlineMs)
-		let outcome = try runChildFedAfterLine(start.executable.clone(), argv: start.launch.arguments.clone(), workingDirectory: start.directory.clone(), environment: start.environment.clone(), deadlineMs: start.launch.deadlineMs as DurationMs, endsWhen: RunEndsWhen.childExits, tailSilenceMs: fedTailSilenceMs, tailCapMs: fedTailCapMs, anchor: anchor, feed: fedLine, dumpGrace: dumpGrace, runEnd: start.runEnd.clone(), endsTreeAtExit: endsTreeAtExit(start.runner), launcherRoute: start.launch.route.clone()) otherwise (e) 'unstarted'
-			return unranOf(start, e: e)
-		end 'unstarted'
-		return match consumes outcome 'outcome'
-			ran(report) gives fedEnded(start, report: report)
-			outputBroken(stream, reason, _) gives StartedRun.unstarted("SubprocessError.ioFailed: the program's {streamName(stream)} could not be read ({reason})")
-		end 'outcome'
-	#else
-		let dumpGrace = WaitDeadline.within(dumpGraceMs as WaitDeadlineMs)
-		let outcome = try runChildFedAfterLine(start.executable.clone(), argv: start.launch.arguments.clone(), workingDirectory: start.directory.clone(), environment: start.environment.clone(), deadlineMs: deadlineOf(start), anchor: anchor, feed: fedLine, dumpGrace: dumpGrace, runEnd: start.runEnd.clone(), endsTreeAtExit: endsTreeAtExit(start.runner), launcherRoute: start.launch.route.clone()) otherwise (e) 'unstarted'
-			return unranOf(start, e: e)
-		end 'unstarted'
-		return match consumes outcome 'outcome'
-			ran(report) gives fedEnded(start, report: report, held: ast.StringList.create(0))
-			outputBroken(stream, reason, _) gives StartedRun.unstarted("SubprocessError.ioFailed: the program's {streamName(stream)} could not be read ({reason})")
-			outputHeld(streams, report) gives fedEnded(start, report: report, held: heldEntries(streams))
-		end 'outcome'
-	#endif
+	let dumpGrace = WaitDeadline.within(dumpGraceMs as WaitDeadlineMs)
+	let outcome = try runChildFedAfterLine(start.executable.clone(), argv: start.launch.arguments.clone(), workingDirectory: start.directory.clone(), environment: start.environment.clone(), deadlineMs: deadlineOf(start), anchor: anchor, feed: fedLine, dumpGrace: dumpGrace, runEnd: start.runEnd.clone(), endsTreeAtExit: endsTreeAtExit(start.runner), launcherRoute: start.launch.route.clone()) otherwise (e) 'unstarted'
+		return unranOf(start, e: e)
+	end 'unstarted'
+	return match consumes outcome 'outcome'
+		ran(report) gives fedEnded(start, report: report, held: ast.StringList.create(0))
+		outputBroken(stream, reason, _) gives StartedRun.unstarted("SubprocessError.ioFailed: the program's {streamName(stream)} could not be read ({reason})")
+		outputHeld(streams, report) gives fedEnded(start, report: report, held: heldEntries(streams))
+	end 'outcome'
 end 'fedRun'
 
 function streamName(stream StdioStream) returns String
@@ -504,28 +476,16 @@ function streamName(stream StdioStream) returns String
 	end 'stream'
 end 'streamName'
 
-#if bootstrap(true)
-	// fedEnded is how a fed run of start that report tells of ended.
-	function fedEnded(start RunStart, report ChildRunReport) returns StartedRun
-		return match report.ending 'ending'
-			exited(code) gives exitedRun(start, status: TerminationStatus.exited(code), stdout: report.stdout, stderr: report.stderr, treeEnd: report.exitTreeEnd, held: heldOpen(report.survivors))
-			deadline gives endedRun(start, survivors: survivorsNote(report.survivors), stdout: report.stdout, stderr: report.stderr)
-			reapedElsewhere gives StartedRun.unstarted(statusLostReason.clone())
-			waitFailed(refusal) gives refusedWait(start, refusal: refusal, stdout: report.stdout, stderr: report.stderr)
-		end 'ending'
-	end 'fedEnded'
-#else
-	// fedEnded is how a fed run of start that report tells of ended, held what a process outside its tree held of its output at the
-	// run's deadline, after the child's exit.
-	function fedEnded(start RunStart, report ChildRunReport, held ast.StringList) returns StartedRun
-		return match report.ending 'ending'
-			exited(code) gives exitedRun(start, status: TerminationStatus.exited(code), stdout: report.stdout, stderr: report.stderr, treeEnd: report.exitTreeEnd, held: held)
-			deadline(tree) gives endedRun(start, survivors: treeEndNote(tree), stdout: report.stdout, stderr: report.stderr)
-			reapedElsewhere gives StartedRun.unstarted(statusLostReason.clone())
-			waitFailed(refusal) gives refusedWait(start, refusal: refusal, stdout: report.stdout, stderr: report.stderr)
-		end 'ending'
-	end 'fedEnded'
-#endif
+// fedEnded is how a fed run of start that report tells of ended, held what a process outside its tree held of its output at the
+// run's deadline, after the child's exit.
+function fedEnded(start RunStart, report ChildRunReport, held ast.StringList) returns StartedRun
+	return match report.ending 'ending'
+		exited(code) gives exitedRun(start, status: TerminationStatus.exited(code), stdout: report.stdout, stderr: report.stderr, treeEnd: report.exitTreeEnd, held: held)
+		deadline(tree) gives endedRun(start, survivors: treeEndNote(tree), stdout: report.stdout, stderr: report.stderr)
+		reapedElsewhere gives StartedRun.unstarted(statusLostReason.clone())
+		waitFailed(refusal) gives refusedWait(start, refusal: refusal, stdout: report.stdout, stderr: report.stderr)
+	end 'ending'
+end 'fedEnded'
 
 function refusedWait(start RunStart, refusal WaitRefusal, stdout String, stderr String) returns StartedRun
 	return match refusal 'refusal'
@@ -576,13 +536,11 @@ function exitedRun(start RunStart, status TerminationStatus, stdout String, stde
 			none then break
 		end 'refused'
 		if launched.timedOut then return StartedRun.outlived("", stdout: stdout.clone(), stderr: launched.stderr.clone())
-		#if bootstrap(false)
-			// wsl.exe can give a signal and an ordinary exit the same code. Only the launcher saw the wait status.
-			match launched.signal 'cause'
-				some(number) then ended = TerminationStatus.signalled(try number as ExitInt otherwise panic("test: WSL's signal {number} is no signal"))
-				none then break
-			end 'cause'
-		#endif
+		// wsl.exe can give a signal and an ordinary exit the same code. Only the launcher saw the wait status.
+		match launched.signal 'cause'
+			some(number) then ended = TerminationStatus.signalled(try number as ExitInt otherwise panic("test: WSL's signal {number} is no signal"))
+			none then break
+		end 'cause'
 		pushProcesses(left, processes: launched.left)
 		kept = launched.stderr.clone()
 	end 'launched'
@@ -607,12 +565,10 @@ end 'exitedRun'
 // a program that ran. wsl.exe's own failures (no distribution, a Windows-side error) have no frame, and say so by a code past the
 // 8 bits of a Linux exit status, which it passes on for a program it ran.
 function wslRefusedStart(launched WslLeftRunning, status TerminationStatus) returns Option with String
-	#if bootstrap(false)
-		match launched.startFailure 'framed'
-			some(failure) then return Option.some(startFailureReason(failure, shellMessage: launched.stderr))
-			none then break
-		end 'framed'
-	#endif
+	match launched.startFailure 'framed'
+		some(failure) then return Option.some(startFailureReason(failure, shellMessage: launched.stderr))
+		none then break
+	end 'framed'
 	return match status 'status'
 		exited(code) gives wslOwnFailure(code)
 		signalled gives Option.none
@@ -627,33 +583,31 @@ function wslOwnFailure(code ExitInt) returns Option with String
 	return Option.some(spawnFailedReason("wsl.exe failed with exit {code}, which is past any exit status of a Linux program: run wsl.exe for its message"))
 end 'wslOwnFailure'
 
-#if bootstrap(false)
-	// startFailureReason is the reason that a start which WSL's shell or launcher refused is reported with. The launcher's refusal is
-	// of the program, and is said in the text of the native start where its errno gives the same fact. The shell's is of the run's
-	// launcher, so the program was never tried: it knows no errno, and is said with its status and its own message.
-	function startFailureReason(failure WslStartFailure, shellMessage String) returns String
-		return match failure 'failure'
-			launcherRefused(errno) gives errnoRefusalReason(errno)
-			shellRefused(status) gives spawnFailedReason("WSL's shell could not execute the run's launcher and exited {status}{messageSuffix(shellMessage)}")
-		end 'failure'
-	end 'startFailureReason'
+// startFailureReason is the reason that a start which WSL's shell or launcher refused is reported with. The launcher's refusal is
+// of the program, and is said in the text of the native start where its errno gives the same fact. The shell's is of the run's
+// launcher, so the program was never tried: it knows no errno, and is said with its status and its own message.
+function startFailureReason(failure WslStartFailure, shellMessage String) returns String
+	return match failure 'failure'
+		launcherRefused(errno) gives errnoRefusalReason(errno)
+		shellRefused(status) gives spawnFailedReason("WSL's shell could not execute the run's launcher and exited {status}{messageSuffix(shellMessage)}")
+	end 'failure'
+end 'startFailureReason'
 
-	function errnoRefusalReason(errno OsErrorCode) returns String
-		if errno == errnoNoEntry or errno == errnoNotDirectory then return executableNotFoundReason.clone()
-		if errno == errnoBusy or errno == errnoTextBusy then return busyReason.clone()
-		return spawnFailedReason("os error {errno}")
-	end 'errnoRefusalReason'
+function errnoRefusalReason(errno OsErrorCode) returns String
+	if errno == errnoNoEntry or errno == errnoNotDirectory then return executableNotFoundReason.clone()
+	if errno == errnoBusy or errno == errnoTextBusy then return busyReason.clone()
+	return spawnFailedReason("os error {errno}")
+end 'errnoRefusalReason'
 
-	// The errnos of Linux that a start can be refused with and that the native start names: no such file or directory, and a file
-	// busy.
-	let errnoNoEntry = 2 as OsErrorCode
+// The errnos of Linux that a start can be refused with and that the native start names: no such file or directory, and a file
+// busy.
+let errnoNoEntry = 2 as OsErrorCode
 
-	let errnoNotDirectory = 20 as OsErrorCode
+let errnoNotDirectory = 20 as OsErrorCode
 
-	let errnoBusy = 16 as OsErrorCode
+let errnoBusy = 16 as OsErrorCode
 
-	let errnoTextBusy = 26 as OsErrorCode
-#endif
+let errnoTextBusy = 26 as OsErrorCode
 
 // messageSuffix is what follows a reason's own words to carry a message that another program wrote, or nothing for no message.
 function messageSuffix(message String) returns String
@@ -680,55 +634,28 @@ function pushUnended(mutates left ast.StringList, processes DescendantProcessArr
 end 'pushUnended'
 
 function unendedEntry(reason DescendantsEndError) returns String
-	#if bootstrap(true)
-		return match reason 'reason'
-			unlisted gives "what the host could not list of its tree, which the end of the tree at its exit did not end"
-			survived(pid) gives "{pid}, which still ran five seconds after the end of its tree at its exit killed it"
-		end 'reason'
-	#else
-		return match reason 'reason'
-			unlisted gives "what the host could not list of its tree, which the end of the tree at its exit did not end"
-			unfinished gives "what the end of its tree at its exit had not seen end when its five seconds passed, with none it found still running"
-			survived(pid) gives "{pid}, which still ran five seconds after the end of its tree at its exit killed it"
-		end 'reason'
-	#endif
+	return match reason 'reason'
+		unlisted gives "what the host could not list of its tree, which the end of the tree at its exit did not end"
+		unfinished gives "what the end of its tree at its exit had not seen end when its five seconds passed, with none it found still running"
+		survived(pid) gives "{pid}, which still ran five seconds after the end of its tree at its exit killed it"
+	end 'reason'
 end 'unendedEntry'
 
-#if bootstrap(true)
-	// heldOpen is what held a fed program's output open after it exited, which the end of the run ended: a process it left running.
-	function heldOpen(survivors SurvivorEnd) returns ast.StringList
-		var held = ast.StringList.create(0)
-		match survivors 'survivors'
-			noneHeld then break
-			ended(tree) then held.push("a process that held its output open after it exited ({tree.displayReason()})")
-		end 'survivors'
-		return held
-	end 'heldOpen'
+// heldEntries is what a program left running that held its output at its deadline, after it exited (outputHeld), which the report
+// says as it says a process the end of its tree ended; leftRunningReport adds the fix.
+function heldEntries(streams HeldStreams) returns ast.StringList
+	var held = ast.StringList.create(0)
+	held.push("a process outside its tree that held its {heldStreamsName(streams)} at its deadline, after it exited")
+	return held
+end 'heldEntries'
 
-	// survivorsNote is what a deadline's end of a fed program's tree adds to the report: nothing where it ended the whole tree.
-	function survivorsNote(survivors SurvivorEnd) returns String
-		return match survivors 'survivors'
-			noneHeld gives ""
-			ended(tree) gives treeEndNote(tree)
-		end 'survivors'
-	end 'survivorsNote'
-#else
-	// heldEntries is what a program left running that held its output at its deadline, after it exited (outputHeld), which the report
-	// says as it says a process the end of its tree ended; leftRunningReport adds the fix.
-	function heldEntries(streams HeldStreams) returns ast.StringList
-		var held = ast.StringList.create(0)
-		held.push("a process outside its tree that held its {heldStreamsName(streams)} at its deadline, after it exited")
-		return held
-	end 'heldEntries'
-
-	function heldStreamsName(streams HeldStreams) returns String
-		return match streams 'streams'
-			stdout gives streamName(StdioStream.stdout)
-			stderr gives streamName(StdioStream.stderr)
-			both gives "{streamName(StdioStream.stdout)} and {streamName(StdioStream.stderr)}"
-		end 'streams'
-	end 'heldStreamsName'
-#endif
+function heldStreamsName(streams HeldStreams) returns String
+	return match streams 'streams'
+		stdout gives streamName(StdioStream.stdout)
+		stderr gives streamName(StdioStream.stderr)
+		both gives "{streamName(StdioStream.stdout)} and {streamName(StdioStream.stderr)}"
+	end 'streams'
+end 'heldStreamsName'
 
 function treeEndNote(tree TreeEnd) returns String
 	return match tree 'tree'
@@ -772,32 +699,18 @@ end 'programRan'
 
 // unranOf is the run of start whose start or wait failed with e.
 function unranOf(start RunStart, e MxSubprocessError) returns StartedRun
-	#if bootstrap(true)
-		return match e 'kind'
-			timeout(_, stdout, stderr) gives endedRun(start, survivors: "", stdout: stdout, stderr: stderr)
-			treeNotEnded(_, stdout, stderr, osError) gives endedRun(start, survivors: outlivedNote(osError), stdout: stdout, stderr: stderr)
-			executableNotFound gives StartedRun.unstarted(executableNotFoundReason.clone())
-			spawnFailed(reason) gives StartedRun.unstarted(spawnFailedReason(reason))
-			busy gives StartedRun.unstarted(busyReason.clone())
-			ioFailed(reason) gives StartedRun.unstarted(ioFailedReason(reason))
-			detachRefused gives StartedRun.unstarted("SubprocessError.detachRefused")
-			inputTooLarge gives StartedRun.unstarted("SubprocessError.inputTooLarge")
-			statusLost gives StartedRun.unstarted(statusLostReason.clone())
-		end 'kind'
-	#else
-		return match e 'kind'
-			timeout(_, stdout, stderr) gives endedRun(start, survivors: "", stdout: stdout, stderr: stderr)
-			treeNotEnded(_, stdout, stderr, osError) gives endedRun(start, survivors: outlivedNote(osError), stdout: stdout, stderr: stderr)
-			executableNotFound gives StartedRun.unstarted(executableNotFoundReason.clone())
-			spawnFailed(reason) gives StartedRun.unstarted(spawnFailedReason(reason))
-			busy gives StartedRun.unstarted(busyReason.clone())
-			ioFailed(reason) gives StartedRun.unstarted(ioFailedReason(reason))
-			detachRefused gives StartedRun.unstarted("SubprocessError.detachRefused")
-			inputTooLarge gives StartedRun.unstarted("SubprocessError.inputTooLarge")
-			statusLost gives StartedRun.unstarted(statusLostReason.clone())
-			outputHeld(streams, status, stdout, stderr, exitTreeEnd) gives exitedRun(start, status: status, stdout: stdout, stderr: stderr, treeEnd: exitTreeEnd, held: heldEntries(streams))
-		end 'kind'
-	#endif
+	return match e 'kind'
+		timeout(_, stdout, stderr) gives endedRun(start, survivors: "", stdout: stdout, stderr: stderr)
+		treeNotEnded(_, stdout, stderr, osError) gives endedRun(start, survivors: outlivedNote(osError), stdout: stdout, stderr: stderr)
+		executableNotFound gives StartedRun.unstarted(executableNotFoundReason.clone())
+		spawnFailed(reason) gives StartedRun.unstarted(spawnFailedReason(reason))
+		busy gives StartedRun.unstarted(busyReason.clone())
+		ioFailed(reason) gives StartedRun.unstarted(ioFailedReason(reason))
+		detachRefused gives StartedRun.unstarted("SubprocessError.detachRefused")
+		inputTooLarge gives StartedRun.unstarted("SubprocessError.inputTooLarge")
+		statusLost gives StartedRun.unstarted(statusLostReason.clone())
+		outputHeld(streams, status, stdout, stderr, exitTreeEnd) gives exitedRun(start, status: status, stdout: stdout, stderr: stderr, treeEnd: exitTreeEnd, held: heldEntries(streams))
+	end 'kind'
 end 'unranOf'
 
 // startDirectory is the working directory of a run in directory, or in the runner's for inheritedDirectory.
