@@ -1142,8 +1142,7 @@ function lowerOperatorCall(mutates l Lowerer, p ast.Project, mutates ms ast.Modu
 	var caseName = ast.orderingLessThan
 	if op == "<=" or op == ">=" then test = CmpOp.cmpNe
 	if op == ">" or op == "<=" then caseName = ast.orderingGreaterThan
-	let ordinal = ast.orderingCase(ms.types, reads: p.types, t: ordering, name: caseName)
-	return compareWith(l, op: test, a: result, value: try ordinal as Word otherwise panic("lower: an Ordering has more cases than a word holds"), unsigned: true)
+	return compareWith(l, op: test, a: result, value: enumCaseWord(p, ms: ms, t: ordering, name: caseName), unsigned: true)
 end 'lowerOperatorCall'
 
 // operatorCallResult is the result of the call c that a comparison makes on its left operand, lowered to left: a built-in
@@ -2059,6 +2058,19 @@ function caseIndexOf(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleStat
 	if ast.typeKind(ms.types, reads: p.types, t: t) == ast.TypeKind.unionTy then return tagReg(l, p: p, ms: ms, t: t, v: v)
 	return v
 end 'caseIndexOf'
+
+// enumCaseWord is the word of the case name of the enum t, one that the compiler knows by the names of its cases: its place in
+// the enum's declaration, which alone orders them.
+function enumCaseWord(p ast.Project, ms ast.ModuleState, t ast.TypeID, name String) returns Word
+	let found = ast.typeEntry(ms.types, reads: p.types, t: t).findCase(name)
+	if not found.isSome() then panic("ir: the enum '{ast.typeName(ms.types, reads: p.types, t: t)}' has no case '{name}'")
+	return try found.unwrap() as Word otherwise panic("ir: a case past a word")
+end 'enumCaseWord'
+
+// enumErrorWord is the word that a failure with the case name of the error enum t leaves: its case plus 1, 0 being none.
+function enumErrorWord(p ast.Project, ms ast.ModuleState, t ast.TypeID, name String) returns Word
+	return try enumCaseWord(p, ms: ms, t: t, name: name) + 1 otherwise panic("ir: an error case past a word")
+end 'enumErrorWord'
 
 // unionPayload is the payload at index of the case caseIndex of v, a value of the union t, read as a register of kind:
 // lent from its box or its tagged word, or v itself where the union is held as its payload.

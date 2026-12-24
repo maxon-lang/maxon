@@ -1,0 +1,51 @@
+// A service that declares a member of its own named `Message` hides its messages, so a stop policy of the program's own has
+// no union of it to read: each refusal says that the member is renamed for one.
+type Counted implements StopPolicy with Other.Message
+	function atStop(mutates self, message Other.Message) returns StopDecision
+		return StopDecision.run
+	end 'atStop'
+end 'Counted'
+
+service Other has stopPolicy Counted
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function ping()
+		print("ping\n")
+	end 'ping'
+end 'Other'
+
+service Typed has stopPolicy Counted
+	typealias Message = int(0 to 10)
+
+	static function create() returns Self
+		return Self{}
+	end 'create'
+end 'Typed'
+
+service Fielded has stopPolicy self.closing
+	typealias Message = int(0 to 10)
+	var closing as Counted
+
+	static function create(consumes closing Counted) returns Self
+		return Self{closing: closing}
+	end 'create'
+end 'Fielded'
+
+service Menu has stopPolicy Latest
+	typealias Message = int(0 to 10)
+
+	static function create() returns Self
+		return Self{}
+	end 'create'
+end 'Menu'
+
+function main() returns ExitCode
+	return 0
+end 'main'
+
+// unsupported-targets: wasm32-wasi
+// expect-error: E3950 at 19:30 containing 'Counted' reads the messages 'Other.Message', and the service 'Typed' asks its stop policy about its own: its member 'Message' hides them, so rename that member for a policy of its own, implemented 'with Typed.Message', or name a library policy bare, as 'has stopPolicy Drain'
+// expect-error: E3950 at 27:9 containing and the service 'Fielded' asks its stop policy about its own: its member 'Message' hides them, so rename that member for a policy of its own, implemented 'with Fielded.Message'
+// expect-error: E3947 at 36:29 containing 'StopPolicy with Menu.Message', named as a type or held in a field; the member 'Message' of 'Menu' hides its messages, so a policy of its own needs that member renamed

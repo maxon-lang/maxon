@@ -125,7 +125,9 @@ function requireOwnMessages(c Checker, p ast.Project, mutates ms ast.ModuleState
 	let read = ast.policyMessage(p, tt: ms.types, reads: p.types, t: policy, family: clause.family())
 	if read == own then return true
 	let serviceName = writableName(p, ms: ms, name: nameOfType(p, ms: ms, t: nt), t: nt)
-	checkFail(c.modID, off: at, code: diag.errPolicyReadsOtherMessages, msg: "'{nameOfType(p, ms: ms, t: policy)}' reads the messages '{nameOfType(p, ms: ms, t: read)}', and {asked}: implement the policy 'with {serviceName}.Message', or name a library policy bare, as '{ast.hasWord} {clause.word()} {clause.bareExample()}', which reads the messages of the type that names it", errs: errs)
+	var ownWay = "implement the policy 'with {serviceName}.Message'"
+	if own == ast.noType then ownWay = "its member '{ast.messageUnionMember}' hides them, so rename that member for a policy of its own, implemented 'with {serviceName}.Message'"
+	checkFail(c.modID, off: at, code: diag.errPolicyReadsOtherMessages, msg: "'{nameOfType(p, ms: ms, t: policy)}' reads the messages '{nameOfType(p, ms: ms, t: read)}', and {asked}: {ownWay}, or name a library policy bare, as '{ast.hasWord} {clause.word()} {clause.bareExample()}', which reads the messages of the type that names it", errs: errs)
 	return false
 end 'requireOwnMessages'
 
@@ -205,10 +207,12 @@ function namedPolicy(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 	var policy = ast.noType
 	var field = ast.noPolicyField
 	var at = written.off
+	// A member 'Message' of the type's own hides its message union, which every policy of the program's own reads.
+	let hidden = "" if own != ast.noType else "; the member '{ast.messageUnionMember}' of '{nameOfType(p, ms: ms, t: nt)}' hides its messages, so a policy of its own needs that member renamed"
 	if written.ofSelf 'field'
 		let found = ast.typeEntry(ms.types, reads: p.types, t: nt).findField(written.field)
 		if not found.isSome() 'missing'
-			checkFail(c.modID, off: at, code: diag.errUnknownField, msg: "'{nameOfType(p, ms: ms, t: nt)}' has no field '{written.field}' to hold {written.holds}: declare one whose type implements '{written.bound}', and set it in the factory", errs: errs)
+			checkFail(c.modID, off: at, code: diag.errUnknownField, msg: "'{nameOfType(p, ms: ms, t: nt)}' has no field '{written.field}' to hold {written.holds}: declare one whose type implements '{written.bound}', and set it in the factory{hidden}", errs: errs)
 			throw RefusedPolicy.reported
 		end 'missing'
 		let i = found.unwrap()
@@ -219,7 +223,8 @@ function namedPolicy(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 		policy = clauseOperand(c, p: p, ms: ms, clause: clause, tr: written.operand, messages: own, errs: errs)
 	end 'type'
 	if policy == ast.noType then throw RefusedPolicy.reported
-	let advice = written.takes.clone() if written.ofSelf else policyAdvice(ms.tree(), clause: clause, tr: written.operand, advice: written.takes)
+	let takes = "{written.takes}{hidden}"
+	let advice = takes.clone() if written.ofSelf else policyAdvice(ms.tree(), clause: clause, tr: written.operand, advice: takes)
 	let named = nameOfType(p, ms: ms, t: policy) if written.ofSelf else policyOperandName(p, ms: ms, tr: written.operand, policy: policy)
 	if not requirePolicy(c, p: p, ms: ms, clause: clause, policy: policy, named: named, at: at, advice: advice, errs: errs) then throw RefusedPolicy.reported
 	if not requireOwnMessages(c, p: p, ms: ms, clause: clause, policy: policy, own: own, nt: nt, asked: written.asked, at: at, errs: errs) then throw RefusedPolicy.reported
@@ -259,7 +264,8 @@ function declareStopPolicies(mutates c Checker, p ast.Project, mutates ms ast.Mo
 end 'declareStopPolicies'
 
 // declareStopPolicy settles the stop policy of the service that td declares where it names a library policy bare, keeps any
-// other for resolveStopPolicies, and refuses a header that names none.
+// other for resolveStopPolicies, and refuses a header that names none. Only a bare one is settled before its operand is
+// checked, so that a refused clause has no consequence.
 function declareStopPolicy(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, td ast.TypeDecl, tid ast.TypeID, mutates pending PendingStopList, mutates errs diag.ErrorList)
 	// An abandoned declaration stands by its name alone.
 	if not td.isService or ms.tree().isAbandoned(td.id) then return
@@ -276,10 +282,12 @@ function declareStopPolicy(mutates c Checker, p ast.Project, mutates ms ast.Modu
 	if not td.policyOfSelf then named = namedOrigin(p, ms: ms, tr: td.policy)
 	let stopEnd = ast.StopEnd.asks if named == ast.noType else stopEndOf(p, ms: ms, policy: named)
 	ms.types.openEntry(tid).stopEnd = stopEnd
-	// A library policy's end is its name's, whatever 'with' or typealias gives it.
-	if stopEnd != ast.StopEnd.asks then ms.types.openEntry(tid).stopUnsettled = false
 	let bare = stopEnd != ast.StopEnd.asks and ast.typeEntry(ms.types, reads: p.types, t: named).effectiveOrigin() == named and ms.tree().listLen(ast.typeRefTypeArgsRef(ms.tree(), id: td.policy)) == 0
-	if not bare then pending.push(PendingStop.make(td.clone(), tid: tid))
+	if bare 'byName'
+		ms.types.openEntry(tid).stopUnsettled = false
+		return
+	end 'byName'
+	pending.push(PendingStop.make(td.clone(), tid: tid))
 end 'declareStopPolicy'
 
 // stopEndOf is the end that the stop policy of the type policy declares: each library policy's own, which the compiler never
@@ -295,15 +303,13 @@ end 'stopEndOf'
 // nothing that turns on it is reported.
 function resolveStopPolicies(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, stops PendingStopList, mutates errs diag.ErrorList)
 	for each in stops 'stops'
-		// An unrun body was taken where the end was not known yet (refuseStrayUnrun), so one that drains judges it now.
-		let unjudged = ast.stopUnsettled(ms.types, reads: p.types, nt: each.tid)
-		ms.types.openEntry(each.tid).stopUnsettled = true
 		if not resolveStopPolicy(c, p: p, ms: ms, stop: each, errs: errs) 'refused'
 			ms.types.openEntry(each.tid).stopEnd = ast.StopEnd.drains
 			continue 'stops'
 		end 'refused'
 		ms.types.openEntry(each.tid).stopUnsettled = false
-		if not unjudged or ast.declaredStop(ms.types, reads: p.types, nt: each.tid) != ast.StopEnd.drains then continue 'stops'
+		// Each unrun body was taken while the end was not known (refuseStrayUnrun), so a service that drains judges its own now.
+		if ast.declaredStop(ms.types, reads: p.types, nt: each.tid) != ast.StopEnd.drains then continue 'stops'
 		for method in each.decl.methods 'messages'
 			if ast.isMessageKind(method) and not ms.tree().isAbandoned(method.id) then refuseStrayUnrun(c, p: p, ms: ms, f: method, nt: each.tid, errs: errs)
 		end 'messages'
@@ -317,12 +323,18 @@ function resolveStopPolicy(mutates c Checker, p ast.Project, mutates ms ast.Modu
 	let asked = "the service '{nameOfType(p, ms: ms, t: nt)}' asks its stop policy about its own"
 	let written = ClausePolicy.make(td.policyOfSelf, field: td.policyField.clone(), operand: td.policy, off: offsetOf(c, p: p, ms: ms, node: td.id), holds: "its stop policy", bound: stopPolicyBound(p, ms: ms, nt: nt), takes: stopPolicyTaken(p, ms: ms, nt: nt), asked: asked)
 	let named = try namedPolicy(c, p: p, ms: ms, clause: PolicyClause.stopPolicy, written: written, nt: nt, errs: errs) otherwise return false
+	let stopEnd = stopEndOf(p, ms: ms, policy: named.policy)
 	if named.field == ast.noPolicyField 'named'
 		if not requireMadeValue(c, p: p, ms: ms, clause: PolicyClause.stopPolicy, policy: named.policy, hook: ast.atStopName, at: named.at, errs: errs) then return false
-	end 'named' else if not requireVarHolder(c, p: p, ms: ms, nt: nt, field: named.field, name: td.policyField, hook: ast.atStopName, policyName: nameOfType(p, ms: ms, t: named.policy), at: named.at, errs: errs) 'letHolder'
+	end 'named' else if stopEnd != ast.StopEnd.asks 'libraryHeld'
+		let library = ast.drainStopPolicy if stopEnd == ast.StopEnd.drains else ast.discardStopPolicy
+		let clause = ast.stopPolicyClause(ast.headerPolicySpelling(p, tt: ms.types, reads: p.types, t: nt, policy: library))
+		checkFail(c.modID, off: named.at, code: diag.errPolicyNotAPolicy, msg: "'{td.policyField}' holds the library's '{library}', a stop policy that a service names as the type and never holds in a field: write '{clause}' on the service's header", errs: errs)
+		return false
+	end 'libraryHeld' else if not requireVarHolder(c, p: p, ms: ms, nt: nt, field: named.field, name: td.policyField, hook: ast.atStopName, policyName: nameOfType(p, ms: ms, t: named.policy), at: named.at, errs: errs) 'letHolder'
 		return false
 	end 'letHolder'
-	ms.types.openEntry(nt).stopEnd = stopEndOf(p, ms: ms, policy: named.policy)
+	ms.types.openEntry(nt).stopEnd = stopEnd
 	ms.types.openEntry(nt).stopPolicy = named.policy
 	ms.types.openEntry(nt).stopField = named.field
 	return true

@@ -1501,7 +1501,7 @@ A `has` clause stands on a function that is no export or public instance method 
 
 ### E3947 — `policyNotAPolicy`
 
-The type a policy clause names is no policy of the clause: `has stopPolicy` takes the library's `Drain` or `Discard`, or a type that implements `StopPolicy` with the service's message union, named as a type or held in a field (`has stopPolicy self.field`), and `has backlogPolicy` a type that implements `BacklogPolicy`. An interface is no policy.
+The type a policy clause names is no policy of the clause: `has stopPolicy` takes the library's `Drain` or `Discard`, named as the type and never held in a field, or a type that implements `StopPolicy` with the service's message union, named as a type or held in a field (`has stopPolicy self.field`), and `has backlogPolicy` a type that implements `BacklogPolicy`. An interface is no policy.
 
 ### E3948 — `policyWithReply`
 
@@ -1513,7 +1513,7 @@ A policy whose hook takes `self`, a SheddingPolicy's `shed` or a StopPolicy's `a
 
 ### E3950 — `policyReadsOtherMessages`
 
-The policy a `has backlogPolicy` or `has stopPolicy` clause names reads the message union of another type than the service's own: a policy is lent the messages of its own service, so implement it `with` that service's `Message`.
+The policy a `has backlogPolicy` or `has stopPolicy` clause names reads the message union of another type than the service's own: a policy is lent the messages of its own service, so implement it `with` that service's `Message`. A member of the service's own named `Message` hides its messages, and is renamed for a policy of its own.
 
 ### E3951 — `policyCoalescesAndSheds`
 

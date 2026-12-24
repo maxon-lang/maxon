@@ -209,15 +209,15 @@ function returnedError(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 end 'returnedError'
 
 // The words rt.service.tryReserve gives besides a SendError's (runtime/service.maxon): the service is behind, so the policy
-// is asked; and the cases of the library's Admission that the send tells apart.
+// is asked.
 let sendBehind = 3 as Word
 
-let admitQueue = 0 as Word
+// The cases of the library's Admission that a send tells apart, and that of its StopDecision that runs a message.
+let admissionQueueCase = "queue"
 
-let admitReplacePending = 3 as Word
+let admissionReplacePendingCase = "replacePending"
 
-// sendBusyWord is the word of SendBusyError.busy, its case plus 1, that a refused send of a message with a reply fails with.
-let sendBusyWord = 3 as Word
+let stopDecisionRunCase = "run"
 
 // lowerPolicySend sends a message of a kind with a policy (docs/SUBSET.md, "Backlog policies"): while the service is not behind,
 // rt.service.tryReserve takes the place as any send's does; while it is, the policy's admit is called with what it may see,
@@ -252,16 +252,12 @@ function lowerPolicySend(mutates l Lowerer, p ast.Project, mutates ms ast.Module
 	branch(l, cond: isBehind, ifTrue: behind, ifFalse: stopped, next: behind)
 	let message = arrivingMessage(l, p: p, ms: ms, handler: c.info(p).fn, stateTy: stateTy, captures: captures)
 	let policy = ast.atInstance(ms.types, reads: p.types, instance: stateTy, t: handler.policy)
-	let answer = admitted(l, p: p, ms: ms, site: site, handle: handle, home: handler.module, policy: policy, message: message)
+	let admit = policyMethod(l, p: p, ms: ms, home: handler.module, policy: policy, name: ast.admitName)
+	let answer = admitted(l, p: p, ms: ms, site: site, handle: handle, admit: admit, message: message)
 	let notQueue = l.b.newBlock()
-	let queues = compareWith(l, op: CmpOp.cmpEq, a: answer, value: admitQueue, unsigned: false)
-	branch(l, cond: queues, ifTrue: queue, ifFalse: notQueue, next: notQueue)
-	let replaces = compareWith(l, op: CmpOp.cmpEq, a: answer, value: admitReplacePending, unsigned: false)
-	if pending != noBlock 'coalescing'
-		l.b.terminate(l.cur, t: newBranch(replaces, ifTrue: pending, ifFalse: refused))
-	end 'coalescing' else 'other'
-		l.b.terminate(l.cur, t: newBranch(replaces, ifTrue: queue, ifFalse: refused))
-	end 'other'
+	branchOnAnswer(l, p: p, ms: ms, hook: admit, answer: answer, name: admissionQueueCase, there: queue, other: notQueue)
+	let replacing = queue if pending == noBlock else pending
+	branchOnAnswer(l, p: p, ms: ms, hook: admit, answer: answer, name: admissionReplacePendingCase, there: replacing, other: refused)
 	l.cur = queue
 	_ = reserveOrFail(l, p: p, ms: ms, c: c, handle: handle, captures: captures, mark: mark, ok: queued)
 	l.cur = refused
@@ -271,7 +267,7 @@ function lowerPolicySend(mutates l Lowerer, p ast.Project, mutates ms ast.Module
 			// The handler binds the error merged with the await's, whose case busy is at its own index.
 			refusal = failure(l, p: p, ms: ms, errorCase: p.typingAt(l.mi).mergedBusy.expect(c.node as Count, what: "a merged refusal"), err: noReg, errDrop: ast.noType, raised: Raised.mergedInHandler)
 		end 'merged' else 'own'
-			let busyWord = konst(l, value: sendBusyWord)
+			let busyWord = konst(l, value: enumErrorWord(p, ms: ms, t: p.builtins.sendBusyErrorTy, name: ast.busyCaseName))
 			refusal = sendFailed(l, p: p, ms: ms, c: c, errorCase: 0 as Count, err: busyWord, errDrop: ast.noType)
 		end 'own'
 		l.b.terminate(l.cur, t: newJump(refusal))
@@ -296,11 +292,10 @@ function lowerPolicySend(mutates l Lowerer, p ast.Project, mutates ms ast.Module
 	return reply
 end 'lowerPolicySend'
 
-// admitted is the answer of the policy's admit to a message sent while its service is behind, a case of Admission: the
+// admitted is the answer of admit, the policy's, to a message sent while its service is behind, a case of Admission: the
 // policy is a type of the service's, so the call is direct. What admit sees is held in place or boxed as its type is, and the
 // message is lent to it where the sender holds it.
-function admitted(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, site diag.Site, handle Reg, home diag.ModuleID, policy ast.TypeID, message Reg) returns Reg
-	let admit = policyMethod(l, p: p, ms: ms, home: home, policy: policy, name: ast.admitName)
+function admitted(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, site diag.Site, handle Reg, admit ast.FuncID, message Reg) returns Reg
 	let arrivalTy = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: admit).paramTypeAt(0)
 	var fields = RegList.create(0)
 	fields.push(entry(l, p: p, site: site, symbol: Rt.rtServiceQueued, kind: IrKind.kindScalar, args: argsOf1(handle)))
@@ -317,6 +312,14 @@ function admitted(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, 
 	end 'holding'
 	return answer
 end 'admitted'
+
+// branchOnAnswer goes to there where answer, what the policy's method hook gave, is the case name of the enum that the method
+// returns, and to other, where the body goes on, where it is another.
+function branchOnAnswer(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, hook ast.FuncID, answer Reg, name String, there BlockID, other BlockID)
+	let answers = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: hook).retTy
+	let matches = compareWith(l, op: CmpOp.cmpEq, a: answer, value: enumCaseWord(p, ms: ms, t: answers, name: name), unsigned: false)
+	branch(l, cond: matches, ifTrue: there, ifFalse: other, next: other)
+end 'branchOnAnswer'
 
 // arrivalCall calls admit with a box of the fields of what it sees, which it only borrows.
 function arrivalCall(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, admit ast.FuncID, arrivalTy ast.TypeID, fields RegList, message Reg, answer Reg)
@@ -579,9 +582,6 @@ function pendingBox(mutates l Lowerer, p ast.Project, site diag.Site, state Reg,
 	return entry(l, p: p, site: site, symbol: Rt.rtServiceTakePending, kind: IrKind.kindManaged, args: argsOf2(state, b: word))
 end 'pendingBox'
 
-// sendStoppedWord is the word of SendError.serviceStopped, its case plus 1, that a send to a service shut down fails with.
-let sendStoppedWord = 1 as Word
-
 // replacePending puts the message in its kind's pending word, which never slows its sender (rt.service.putPending): a message
 // that waited there is dropped, and an empty word gets a place and a behaviour that takes what the word holds when it runs.
 // The message is boxed first, so that the runtime decides in one step which of the three it is, and the send that finds the
@@ -597,7 +597,7 @@ function replacePending(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleS
 	let box = boxedRecord(l, p: p, ms: ms, t: boxTy, values: values)
 	popPending(l, n: mark)
 	if ast.givesArgumentsBack(p, errTy: c.info(p).failure) then panic("ir: a coalescing kind takes a value that cannot be dropped, which E3967 refuses")
-	let status = konst(l, value: sendStoppedWord)
+	let status = konst(l, value: enumErrorWord(p, ms: ms, t: p.builtins.sendErrorTy, name: ast.serviceStoppedCaseName))
 	let stopped = refusedWord(l, p: p, ms: ms, c: c, status: status)
 	let word = pendingWord(l, slot: slot)
 	let left = entry(l, p: p, site: site, symbol: Rt.rtServicePutPending, kind: IrKind.kindManaged, args: argsOf3(handle, b: word, c: box))
@@ -1252,9 +1252,6 @@ end 'dropStopped'
 // policy, where it starts on a service that was asked to stop, whether the message runs. A message a shedding policy marked
 // is dropped before that, unasked.
 
-// The answer of a stop policy's atStop that runs the message, the first case of StopDecision.
-let stopDecisionRun = 0 as Word
-
 // askAtStart asks the stop policy about a sent message, held as from says, as its behaviour starts: a message it drops ends
 // here, and the body goes on where the message runs. box is the box of the pending word of a coalescing kind.
 function askAtStart(mutates inner Lowerer, mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c CallSite, target ast.FuncID, state Reg, unhandled Unhandled, from ArgumentSource, box Reg)
@@ -1298,8 +1295,7 @@ function askStopPolicy(mutates inner Lowerer, mutates l Lowerer, p ast.Project, 
 	let receiver = callHook(inner, l: l, p: p, ms: ms, stateTy: stateTy, state: state, hook: atStop, field: field, argument: message, answer: answer)
 	releaseReceiver(inner, p: p, ms: ms, receiver: receiver)
 	let drop = inner.b.newBlock()
-	let runs = compareWith(inner, op: CmpOp.cmpEq, a: answer, value: stopDecisionRun, unsigned: false)
-	branch(inner, cond: runs, ifTrue: run, ifFalse: drop, next: drop)
+	branchOnAnswer(inner, p: p, ms: ms, hook: atStop.method, answer: answer, name: stopDecisionRunCase, there: run, other: drop)
 	entryVoid(inner, p: p, site: site, symbol: Rt.rtServiceStopDropped, args: argsOf1(state))
 end 'askStopPolicy'
 

@@ -4092,8 +4092,9 @@ maxon's surface, on the records of the service table, behaviours and green threa
   `service Store has stopPolicy self.closing`. It is the library's `Drain` or `Discard`, types of the `services` module,
   or a type of the program's own that implements `StopPolicy with S.Message` for its service `S`, named as a type with no
   fields (`E3949`, as for an enum or a union) or held in a field that the factory sets (a `var` field, `E2013`). An
-  interface, in the clause or as the field's type, and a type that implements no `StopPolicy`
-  are `E3947`, a field the service lacks `E3018`, and a policy that reads another service's messages `E3950`. A
+  interface, in the clause or as the field's type, a type that implements no `StopPolicy` and a field that holds `Drain`
+  or `Discard`, which are named as the type, are `E3947`, a field the service lacks `E3018`, and a policy that reads
+  another service's messages `E3950`, as is one of the program's own on a service whose member `Message` is its own. A
   declaration with no stop policy is `E3908` at the service's name, which `fix --choices` answers with
   `has stopPolicy Drain`. Every stop gives the declared end, the owner's `stop()`, a `requestStop()` through any handle
   and a one-shot alike. Each closes the mailbox, so a later send fails with `serviceStopped`, and lets the message that
@@ -4103,7 +4104,7 @@ maxon's surface, on the records of the service table, behaviours and green threa
   `atStop` answers for each message, once, where it would start after the stop: `StopDecision.run` is that message under
   `Drain`, `StopDecision.drop` that message under `Discard`. A message that a backlog policy shed is not asked, a
   coalesced kind is asked about what its pending word holds then, and a posted message that is cancelled or comes behind
-  the end is dropped unasked. `atStop` is lent the message (`E3900`, `E2013`), is held to a requirement of an interface
+  the end is dropped unasked. `atStop` is lent the message (`E3900`, `E2013`, `E3210` where it is passed `mutates`), is held to a requirement of an interface
   that requires service (`E3210`, `E3221`, `E3957`) and throws nothing (`E3016`). What the checker concludes follows the
   declaration and never the policy's code: a service whose policy is `Discard` or the program's own **may drop** a
   message, so every await of its replies has `serviceStopped` and its messages that need one have an unrun body. The state

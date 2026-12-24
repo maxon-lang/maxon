@@ -1075,12 +1075,15 @@ saved 2
   `has stopPolicy self.field`, so two services of one type may end differently. The field is a `var` (**E2013**), and it
   may be the field that holds a backlog policy. An interface, or a type that implements no `StopPolicy`, is **E3947**,
   named in the clause or as the field's type; a field the service lacks is **E3018**, and a policy that reads another
-  service's messages **E3950**.
+  service's messages **E3950**. `Drain` and `Discard` are named as the type, so a field that holds one is **E3947**. A
+  service with a member of its own named `Message` hides its messages, so a policy of its own needs that member renamed
+  (**E3950**).
 - **It is asked once about a message, where the message would start**, on the service's thread, if
   `self.handle.isStopRequested()` is `true` there: a message that started before the stop is never asked. A `Latest`
   message is asked about with the arguments it holds then. One that a backlog policy shed is not asked and fails `busy`,
   and a posted message that is cancelled, or comes after its service has ended, is dropped unasked.
-- **The message is lent.** `atStop` may read it, but never keeps (**E3900**) or changes (**E2013**) it. `StopPolicy`
+- **The message is lent.** `atStop` may read it, but never keeps (**E3900**) or changes it: assigning it or changing a
+  part of it is **E2013**, and passing it to a `mutates` parameter is **E3210**. `StopPolicy`
   [requires `service`](#holders-never-wait), so `atStop` waits on no other party (**E3210**, **E3221**) and sends only
   messages that name a backlog policy (**E3957**). It throws nothing (**E3016**).
 - **The compiler does not read the answers.** A service whose policy always returns `run` has every consequence of one
