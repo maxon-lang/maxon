@@ -94,12 +94,12 @@ project layout; this doc covers running and evolving the site.
 ⛔ **The reference pages are GENERATED. Never edit a generated page's body** — edit its source and
 re-run the sync. The sync is the Maxon program `tools/sitesync/`: `./tools/gate.sh site`
 (`.\tools\gate.ps1 site` on Windows), run at the repository's root, builds it with the seed and writes every
-page under `cli/`, `language/`, `stdlib/`, `spec/` and `best-practices/` from `docs/*.md` and from the
-error-code registry:
+page under `cli/`, `language/`, `stdlib/`, `spec/` and `best-practices/`, and the pages `philosophy.md` and
+`inspirations.md`, from `docs/*.md` and from the error-code registry:
 
 - `docs/CLI_REFERENCE.md`, `docs/LANGUAGE_REFERENCE.md` and `docs/STDLIB_REFERENCE.md` are **split at
   their `## ` headings** by the section map (`syncedSources` in `tools/sitesync/sources.maxon`), several pages each.
-- `docs/BNF_SYNTAX.md`, `docs/WRITING_MAXON_CODE.md` and `docs/BEST_PRACTICES.md` are one page each.
+- `docs/BNF_SYNTAX.md`, `docs/WRITING_MAXON_CODE.md`, `docs/BEST_PRACTICES.md`, `docs/PHILOSOPHY.md` and `docs/INSPIRATIONS.md` are one page each.
 - `docs/BUILTINS_gen.md` supplies `stdlib/builtins.md`. Edit the function rows in `maxon-bin/ast/builtins_*.tsv`
   and run `gate generate` before syncing the pages.
 - `cli/error-codes.md` is built from `maxon-bin/diag/codes.tsv` and `messages.tsv`, grouped under the stage bands the header of
@@ -183,6 +183,8 @@ This is the one map of where the site's documentation comes from.
 | A runtime environment variable | `docs/CLI_REFERENCE.md`, Commands › Environment Variables |
 | A reason the interpreter halts (a `reason` row of `maxon-bin/ir/runtime_entries.tsv`, the word of a `// native-only: <word>` marker) | the table under "Reasons the interpreter halts:" in `docs/COMPILER.md` (The interpreter › What it does not run); `./tools/gate.sh site --check` holds its names to the rows |
 | Target support | `docs/CLI_REFERENCE.md`, Targets |
+| A principle of the language's design, or a policy a user may count on | `docs/PHILOSOPHY.md`, whose wording the maintainer approves |
+| What Maxon took from another language, project or paper | `docs/INSPIRATIONS.md` |
 | Language server behaviour | `docs/CLI_REFERENCE.md`, Commands › The language server (the requests and messages), and `website/src/content/docs/docs/cli/editor.md`, which is written by hand (how a file's project is found and a project file run) |
 | VS Code behaviour | `website/src/content/docs/docs/cli/editor.md` (the extension's page), and `vscode-extension/README.md` and `vscode-extension/CHANGELOG.md` |
 | MCP server behaviour (a tool, an argument, an answer, the framing) | `docs/CLI_REFERENCE.md`, Commands › The MCP server, and `website/src/content/docs/docs/cli/mcp-server.md`, which is written by hand |
@@ -258,8 +260,7 @@ to a page or file that does not exist.
 The install commands and paths on this site are the ones `public/install.sh` and
 `public/install.ps1` implement: `~/.maxon/bin` and `~/.maxon/stdlib`, `MAXON_INSTALL`, and the
 options each script's usage lists. The build-from-source steps are the repository's own
-(`README.md`, `CONTRIBUTING.md`): seed `.bootstrap/` with `tools/scripts/fetch-seed.sh`, then
-`tools/scripts/build-from-seed.sh`.
+(`README.md`, `CONTRIBUTING.md`): `maxon run build` in a clone, with the latest release installed.
 
 ⛔ **Each script holds one GENERATED block, the policy of a release download** (the attempts, the backoff, the answers that are
 retried), between the `# >>> generated` and `# <<< generated` lines. The scripts are served on their own and cannot source
@@ -298,22 +299,20 @@ These are deliberate and easy to undo by accident — preserve them:
   goes looking for is on the page rather than reconstructed.
   Verbosity/explicitness is the product, not a cost. This is the answer to "but it's less
   concise."
-- **Maturity:** the project is **early** (pre-1.0, self-hosting in progress). The site must
+- **Maturity:** the project is **early** (pre-1.0). The site must
   **not** imply production-readiness:
-  - Version is **v0.1**; the header badge reads **"v0.1 · early preview"**.
+  - The header badge reads **"v<latest release> · early preview"**.
   - An **"early preview / breaking changes expected before 1.0"** banner shows on every page.
     On marketing pages it's in `MarketingLayout.astro`; on docs it's a **default `banner`** set
     in `src/content.config.ts` (Starlight's `banner` is per-page frontmatter, so it's defaulted
     in the content schema, not in `astro.config.mjs`).
-  - Avoid unverified claims like "fast" or "production". The feature section says
-    "**A real language underneath**" / "early, but real" — not "serious".
+  - Avoid unverified claims like "fast" or "production".
 - **Don't publish invented stats.** No "built in N days" / "N commits" figures. An early
   exploration guessed "~18 days / 224 commits" and it was wrong. The About page's timeline is
   qualitative and traced to real git history (C++ → Zig → C# bootstrap compilers →
   self-hosted); keep it that way.
-- **"Free and open source"** is a featured selling point (first feature card + footer). Note
-  the repo only became public as part of the v1 release push — keep GitHub/clone links pointed
-  at `https://github.com/maxon-lang/maxon`.
+- **"Free and open source"** is a featured selling point (a feature card and the footer). Keep
+  GitHub and clone links pointed at `https://github.com/maxon-lang/maxon`.
 
 ## Generated assets
 

@@ -7774,8 +7774,8 @@ into an x64 Linux executable and not run.
 - **Liveness** (`Liveness`): the values live into and out of each block, as sets that share their equal parts
   (`SharedSets`, `sharedsets.maxon`: a tree of words, one node for equal subtrees), so a block costs the values it
   defines or reads and not those that pass it, and n values live across n blocks do not cost n times n steps. One pass
-  up the reverse postorder and one down, which gives a loop's blocks what is live into its header (after Boissinot et
-  al.'s fast liveness checking), with no fixpoint. An edge's arguments are uses at its branch and a block's parameters
+  up the reverse postorder and one down, which gives a loop's blocks what is live into its header (after Brandner et
+  al.'s computation of liveness sets), with no fixpoint. An edge's arguments are uses at its branch and a block's parameters
   definitions where it starts. It gives each value's uses in layout order too. Colouring reads the same sets; the
   debug information walks back over the blocks of the values it describes alone (`LiveWalk`).
 - **Pressure** (`BlockScan`): at each instruction, the values live across it plus the larger of those it reads last and
