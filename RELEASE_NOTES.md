@@ -1346,9 +1346,9 @@ it, so its first build with this release reports none of the changes below. `max
   project builds included. The executable is the same byte for byte.
   Fix: delete `--debug-info`; where the `.mxdbg` file is not wanted, pass `--no-debug-info`, or state `debug_info` as false in
   the project's build.
-- `maxon build`, and a task that describes a build, print `Compiled -> <path>` on standard output, where a success was silent,
-  and compile nothing, printing `Up to date -> <path>`, where nothing the output was made from has changed. A `.staging-<hex>/`
-  directory, which holds the output's lock, stays beside the output.
+- `maxon build` prints `Compiled -> <path>` on standard output, where a success was silent, and compiles nothing, printing
+  `Up to date -> <path>`, where nothing the output was made from has changed. A `.staging-<hex>/` directory, which holds the
+  output's lock, stays beside the output.
   Fix: do not require empty output from a successful build, pass `--rebuild` where a script needs a compile, and add
   `.staging-*/` to `.gitignore`.
 - `maxon fmt` and `maxon fix` of a directory leave out the directories below it named `bin` or `obj` or starting with `.`, as a
