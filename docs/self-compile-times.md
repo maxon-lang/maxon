@@ -1478,6 +1478,7 @@ commit as the comparison. A rise over 0.5% in the index against its base prompts
 | 2026-12-24 09:17:37 | 8fa60879 | A wait that readied nothing restores spinning, and one search takes at once | 422080 | 8250 | 8285 | 8325 | 19793636 | 1621.8 | 1712.2 | eric-pc x64-windows | C2 +13.6% since 3148dadd, Cached +34.4% since cf5def37, Lint +10.1% since f6d02133 | 5717 | 95183 | 4.5 | 1.4 | 0.8 | 19846 | — | 200143407702 (index 94.544046, ae71eb46) |
 | 2026-12-24 09:20:32 | 2c4909c5 | A thread is reserved as it is found missing, and a pinned thread's are started by a template | 422092 | 8249 | 8305 | 8258 | 19795172 | 1623.6 | 1711.4 | eric-pc x64-windows | C2 +12.7% since 3148dadd, Cached +33.6% since cf5def37, Lint +9.9% since f6d02133 | 5685 | 95353 | 2.4 | 1.1 | 0.5 | 19813 | — | 200217310718 (index 94.547526, 8fa60879) |
 | 2026-12-24 09:41:26 | b241cf3e | Arithmetic beside a value of an alias in a literal keeps the range that it has | 422089 | 8098 | 8188 | 8165 | 19794980 | 1620.9 | 1709.9 | eric-pc x64-windows | C2 +11.4% since 3148dadd, Cached +33.5% since cf5def37, Lint +9.9% since f6d02133 | 5683 | 95353 | 0.9 | 0.5 | 0.2 | 19817 | — | 200230027876 (index 94.550951, 2c4909c5) |
+| 2026-12-24 09:45:15 | f16e2aa9 | A Pid is the range that a process id has, and a process without a parent has none | 422092 | 8217 | 8353 | 8218 | 19795428 | 1621.6 | 1711.9 | eric-pc x64-windows | C2 +12.1% since 3148dadd, Cached +33.7% since cf5def37, Lint +10.2% since f6d02133 | 5689 | 95352 | 0.6 | 0.5 | 0.1 | 19877 | — | 200214083540 (index 94.543056, per 1000 lines) |
 
 ## Accepted rises
 
@@ -2115,6 +2116,7 @@ ladder that could not be measured at all has no row. CPU ratio is the plain rati
 | 2026-12-24 09:17:37 | 8fa60879 | eric-pc x64-windows | 6 | 78360437 | 11105.1 | 13453 | 1096.9 | 1.999 | 2.02 | 1.79 | — | 54627687 | 2.000 |
 | 2026-12-24 09:20:32 | 2c4909c5 | eric-pc x64-windows | 6 | 78383570 | 11106.4 | 13718 | 1091.3 | 1.999 | 1.92 | 1.79 | — | 54627687 | 2.000 |
 | 2026-12-24 09:41:26 | b241cf3e | eric-pc x64-windows | 6 | 78383570 | 11106.4 | 13484 | 1091.1 | 1.999 | 2.12 | 1.83 | — | 54627687 | 2.000 |
+| 2026-12-24 09:45:15 | f16e2aa9 | eric-pc x64-windows | 6 | 78385331 | 11106.5 | 13218 | 1094.4 | 1.999 | 2.08 | 1.79 | — | 54628201 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
