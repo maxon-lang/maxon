@@ -11,11 +11,6 @@ let gateMainColumn = "gate-main"
 
 let gatePartsColumn = "gate-parts"
 
-// noJobs is the cell of a row whose lane runs no job of the column.
-let noJobs = "-"
-
-let jobSeparator = ","
-
 // CILane is a row of targets.tsv that runs a gate: the role gate, which runs `gate check`, or the role cross-built-compiler, which
 // runs `gate suites` alone.
 type CILane
@@ -36,7 +31,7 @@ type CILane
 	export function jobs() returns StringArray
 		var out = StringArray.create(0)
 		for cell in [gateMain.clone(), gateParts.clone()] 'cells'
-			if cell != noJobs then out.append(cell.split(jobSeparator))
+			out.append(hosts.itemsOf(cell))
 		end 'cells'
 		return out
 	end 'jobs'
@@ -47,19 +42,18 @@ typealias CILanes = Array with CILane
 // ciLanes are the rows of the targets.tsv of the repository at root with the role gate, then those with the role
 // cross-built-compiler, each in the table's order.
 function ciLanes(root String) returns CILanes throws sys.Failure
-	let bash = try hosts.bashProgram(root)
-	let hostOnly = try hosts.tableColumn(root, bash: bash, column: hosts.targetColumn, selectors: words(hostOnlySelector))
+	let hostOnly = try hosts.tableColumn(root, column: hosts.targetColumn, selectors: words(hostOnlySelector))
 	var lanes = CILanes.create(0)
-	try pushLanes(lanes, root: root, bash: bash, selector: gateSelector, hostOnly: hostOnly, checks: true)
-	try pushLanes(lanes, root: root, bash: bash, selector: hosts.crossBuiltSelector, hostOnly: hostOnly, checks: false)
+	try pushLanes(lanes, root: root, selector: gateSelector, hostOnly: hostOnly, checks: true)
+	try pushLanes(lanes, root: root, selector: hosts.crossBuiltSelector, hostOnly: hostOnly, checks: false)
 	return lanes
 end 'ciLanes'
 
 // pushLanes adds the lane of each row of the table that the selector picks, in the table's order.
-function pushLanes(mutates lanes CILanes, root String, bash String, selector String, hostOnly StringArray, checks bool) throws sys.Failure
-	let targets = try hosts.tableColumn(root, bash: bash, column: hosts.targetColumn, selectors: words(selector))
-	let mains = try gateCells(root, bash: bash, column: gateMainColumn, selector: selector, rows: targets.count())
-	let parts = try gateCells(root, bash: bash, column: gatePartsColumn, selector: selector, rows: targets.count())
+function pushLanes(mutates lanes CILanes, root String, selector String, hostOnly StringArray, checks bool) throws sys.Failure
+	let targets = try hosts.tableColumn(root, column: hosts.targetColumn, selectors: words(selector))
+	let mains = try gateCells(root, column: gateMainColumn, selector: selector, rows: targets.count())
+	let parts = try gateCells(root, column: gatePartsColumn, selector: selector, rows: targets.count())
 	for (i, target) in targets.enumerated() 'rows'
 		let gateMain = try mains.get(i) otherwise panic("gate: as many cells of gate-main as targets")
 		let gateParts = try parts.get(i) otherwise panic("gate: as many cells of gate-parts as targets")
@@ -68,8 +62,8 @@ function pushLanes(mutates lanes CILanes, root String, bash String, selector Str
 end 'pushLanes'
 
 // gateCells are the cells of a column of the rows that the selector picks, of which there are as many as rows.
-function gateCells(root String, bash String, column String, selector String, rows Count) returns StringArray throws sys.Failure
-	let cells = try hosts.tableColumn(root, bash: bash, column: column, selectors: words(selector))
+function gateCells(root String, column String, selector String, rows Count) returns StringArray throws sys.Failure
+	let cells = try hosts.tableColumn(root, column: column, selectors: words(selector))
 	if cells.count() != rows then throw sys.fail("{rows} rows of targets.tsv have {selector}, and {cells.count()} cells of {column}")
 	return cells
 end 'gateCells'

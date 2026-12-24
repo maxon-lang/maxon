@@ -1,0 +1,291 @@
+// `targets`: the matrices of CI's jobs (`json`) and the lists that its shell steps read (`list`), from the table of targets.
+
+let targetsName = "targets"
+
+let jsonMode = "json"
+
+let listMode = "list"
+
+let withFlag = "--with"
+
+let eachFlag = "--each"
+
+let columnsFlag = "--columns"
+
+union Refusal implements Error
+	usage
+	// invalid is an option given wrongly: what it takes, or a column it names, is not there.
+	invalid(message String)
+	// unmet is a selection or a value that no matrix can be made of.
+	unmet(message String)
+	table(error TableError)
+
+	function status() returns ExitCode
+		return match self 'refusal'
+			usage or
+			invalid gives exitUsage
+			unmet or
+			table gives exitFailed
+		end 'refusal'
+	end 'status'
+
+	function text() returns String
+		return match self 'refusal'
+			usage gives usageText()
+			invalid(message) gives "{targetsName}: {message}"
+			unmet(message) gives "{targetsName}: {message}"
+			table(error) gives "{targetsName}: {error.text()}"
+		end 'refusal'
+	end 'text'
+end 'Refusal'
+
+function usageText() returns String
+	var lines = StringArray.create(0)
+	lines.push("usage: ci {targetsName} {jsonMode} [{columnsFlag} A,B,...] [{withFlag} NAME=A,B ...] [{eachFlag} NAME=COLUMN,... ...] [SELECTOR ...]")
+	lines.push("{columnsFlag} A,B,... emits only these columns, in this order, before the added dimensions")
+	lines.push("{withFlag} NAME=A,B crosses every row with the listed values")
+	lines.push("{eachFlag} NAME=COLUMN,... crosses every row with the items of its comma-list cells in those columns, in turn: none for `{noValue}`")
+	lines.push("       ci {targetsName} {listMode} COLUMN [SELECTOR ...]")
+	lines.push("a SELECTOR is {nativeSelector}, {crossSelector} or COLUMN=VALUE (the cell is a comma list holding VALUE); all must hold")
+	return lines.joined(separator: "\n")
+end 'usageText'
+
+union DimensionValues
+	listed(values StringArray)
+	// cells are the items of each row's cells of the columns, in the columns' order.
+	cells(columns StringArray)
+end 'DimensionValues'
+
+// Dimension is a key that every entry of the matrix gains, one entry for each of its values, and the option that asked for it.
+type Dimension
+	var option as String
+	var name as String
+	var values as DimensionValues
+
+	static function make(consumes option String, consumes name String, consumes values DimensionValues) returns Dimension
+		return Dimension{option: option, name: name, values: values}
+	end 'make'
+end 'Dimension'
+
+typealias Dimensions = Array with Dimension
+
+type MatrixRequest
+	var dimensions as Dimensions
+	// columns are those `--columns` names, none where it is not given.
+	var columns as StringArray
+	var selectors as StringArray
+
+	static function empty() returns MatrixRequest
+		return MatrixRequest{dimensions: Dimensions.create(0), columns: StringArray.create(0), selectors: StringArray.create(0)}
+	end 'empty'
+
+	function add(mutates self, consumes dimension Dimension) throws Refusal
+		for other in dimensions 'dimensions'
+			if other.name == dimension.name then throw Refusal.invalid("{dimension.option} `{dimension.name}` is given twice")
+		end 'dimensions'
+		dimensions.push(dimension)
+	end 'add'
+end 'MatrixRequest'
+
+function operandOf(args StringArray, at Count) returns String throws Refusal
+	return (try args.get(at) otherwise throw Refusal.usage).clone()
+end 'operandOf'
+
+// dimensionAssignment is the operand of an option that adds a dimension, a name and what it is given, neither of them empty.
+function dimensionAssignment(option String, word String, takes String) returns Assignment throws Refusal
+	let message = "{option} takes NAME={takes}, not `{word}`"
+	let asked = match consumes assignmentOf(word) 'assignment'
+		some(found) gives found
+		none throws Refusal.invalid(message)
+	end 'assignment'
+	if asked.name == "" or asked.value == "" then throw Refusal.invalid(message)
+	return asked
+end 'dimensionAssignment'
+
+// requireColumn refuses a name that no column of the table has, which asked says where the command line gave it.
+function requireColumn(table TargetTable, name String, asked String) returns Count throws Refusal
+	return try table.columnAt(name) otherwise throw Refusal.invalid("{asked} `{name}` is not a column of {tablePath}")
+end 'requireColumn'
+
+function matrixRequest(table TargetTable, args StringArray) returns MatrixRequest throws Refusal
+	var request = MatrixRequest.empty()
+	var at = 0 as Count
+	while at < args.count() 'args'
+		let word = try operandOf(args, at: at)
+		let next = at + 1
+		if word != withFlag and word != eachFlag and word != columnsFlag 'selector'
+			request.selectors.push(word.clone())
+			at = next
+			continue 'args'
+		end 'selector'
+		let operand = try operandOf(args, at: next)
+		at = next + 1
+		if word == withFlag 'listed'
+			let asked = try dimensionAssignment(word, word: operand, takes: "A,B")
+			let values = asked.value.split(listSeparator)
+			if values.contains("") then throw Refusal.invalid("{word} `{operand}` holds an empty value")
+			try request.add(Dimension.make(word.clone(), name: asked.name.clone(), values: DimensionValues.listed(values)))
+		end 'listed' else if word == eachFlag 'cells'
+			let asked = try dimensionAssignment(word, word: operand, takes: "COLUMN")
+			let columns = asked.value.split(listSeparator)
+			for column in columns 'columns'
+				_ = try requireColumn(table, name: column, asked: "{word} `{operand}` names")
+			end 'columns'
+			try request.add(Dimension.make(word.clone(), name: asked.name.clone(), values: DimensionValues.cells(columns)))
+		end 'cells' else 'columnsOnly'
+			if request.columns.count() > 0 then throw Refusal.invalid("{word} is given twice")
+			let columns = operand.split(listSeparator)
+			if columns.contains("") then throw Refusal.invalid("{word} takes A,B,..., not `{operand}`")
+			request.columns = columns
+		end 'columnsOnly'
+	end 'args'
+	return request
+end 'matrixRequest'
+
+// emittedColumns are the columns of an entry: those `--columns` names, each once, or every column of the table.
+function emittedColumns(table TargetTable, request MatrixRequest) returns StringArray throws Refusal
+	if request.columns.count() == 0 then return table.columns()
+	var emitted = StringArray.create(0)
+	for name in request.columns 'columns'
+		_ = try requireColumn(table, name: name, asked: columnsFlag)
+		if emitted.contains(name) then throw Refusal.invalid("{columnsFlag} names `{name}` twice")
+		emitted.push(name.clone())
+	end 'columns'
+	return emitted
+end 'emittedColumns'
+
+// quoted is text as a JSON string, refused where it would need an escape.
+function quoted(text String) returns String throws Refusal
+	if text.contains("\"") or text.contains("\\") then throw Refusal.unmet("`{text}` holds a quote or a backslash, which this does not escape")
+	return "\"{text}\""
+end 'quoted'
+
+function member(key String, value String) returns String throws Refusal
+	return "{try quoted(key)}:{try quoted(value)}"
+end 'member'
+
+function placeOf(table TargetTable, column String) returns Count throws Refusal
+	return try table.columnAt(column) otherwise (error) 'unknown'
+		throw Refusal.table(error)
+	end 'unknown'
+end 'placeOf'
+
+function selectedRows(table TargetTable, selectors StringArray) returns TargetRows throws Refusal
+	return try table.rowsWhere(selectors) otherwise (error) 'refused'
+		throw Refusal.table(error)
+	end 'refused'
+end 'selectedRows'
+
+// cellItems are the items of the row's cells of the columns, which the dimension name crosses the row with.
+function cellItems(table TargetTable, name String, columns StringArray, row StringArray) returns StringArray throws Refusal
+	var out = StringArray.create(0)
+	for column in columns 'columns'
+		let cell = cellOf(row, column: try placeOf(table, column: column))
+		if cell == "" 'blank'
+			let target = cellOf(row, column: try placeOf(table, column: targetColumn))
+			throw Refusal.unmet("{eachFlag} {name}={column} needs a list or `{noValue}`, but {target} holds an empty cell")
+		end 'blank'
+		out.append(itemsOf(cell))
+	end 'columns'
+	return out
+end 'cellItems'
+
+// valuesOf are the values of a dimension for a row.
+function valuesOf(table TargetTable, dimension Dimension, row StringArray) returns StringArray throws Refusal
+	return match dimension.values 'values'
+		listed(values) gives values.clone()
+		cells(columns) gives try cellItems(table, name: dimension.name, columns: columns, row: row)
+	end 'values'
+end 'valuesOf'
+
+// entriesOf are the entries of a row: one for each way of taking a value of every dimension, the last dimension's changing
+// fastest.
+function entriesOf(table TargetTable, emitted StringArray, dimensions Dimensions, row StringArray) returns StringArray throws Refusal
+	var members = StringArray.create(0)
+	for name in emitted 'columns'
+		members.push(try member(name, value: cellOf(row, column: try placeOf(table, column: name))))
+	end 'columns'
+	var entries = StringArray.create(0)
+	entries.push(members.joined(separator: ","))
+	for dimension in dimensions 'dimensions'
+		let values = try valuesOf(table, dimension: dimension, row: row)
+		var crossed = StringArray.create(0)
+		for entry in entries 'entries'
+			for value in values 'values'
+				crossed.push("{entry},{try member(dimension.name, value: value)}")
+			end 'values'
+		end 'entries'
+		entries = crossed
+	end 'dimensions'
+	return entries
+end 'entriesOf'
+
+// jsonMatrix is the `include` matrix of a job, in the table's order. It refuses a selection that holds a target with no runner,
+// which no job can run on.
+function jsonMatrix(table TargetTable, args StringArray) returns String throws Refusal
+	let request = try matrixRequest(table, args: args)
+	let emitted = try emittedColumns(table, request: request)
+	for dimension in request.dimensions 'dimensions'
+		if emitted.contains(dimension.name) then throw Refusal.invalid("{dimension.option} `{dimension.name}` is already a column of the matrix")
+	end 'dimensions'
+	let rows = try selectedRows(table, selectors: request.selectors)
+	if rows.count() == 0 'none'
+		// The refusal of an empty selection has a space before the first selector here, and `list`'s has none.
+		var asked = ""
+		for selector in request.selectors 'selectors'
+			asked = "{asked} {selector}"
+		end 'selectors'
+		throw Refusal.table(TableError.noRow(everyRow.clone() if asked == "" else asked))
+	end 'none'
+	var crossSelectors = [crossSelector.clone()]
+	crossSelectors.append(request.selectors.clone())
+	let unrunnable = try selectedRows(table, selectors: crossSelectors)
+	if unrunnable.count() > 0 'unrunnable'
+		var targets = StringArray.create(0)
+		for row in unrunnable 'rows'
+			targets.push(cellOf(row, column: try placeOf(table, column: targetColumn)))
+		end 'rows'
+		throw Refusal.unmet("the selection holds targets with no runner, which a job cannot run on: {targets.joined(separator: " ")}. Select {nativeSelector} targets")
+	end 'unrunnable'
+	var entries = StringArray.create(0)
+	for row in rows 'rows'
+		for entry in try entriesOf(table, emitted: emitted, dimensions: request.dimensions, row: row) 'entries'
+			entries.push("\{{entry}\}")
+		end 'entries'
+	end 'rows'
+	return "\{\"include\":[{entries.joined(separator: ",")}]\}"
+end 'jsonMatrix'
+
+// columnList is a line for each row that the selectors hold: its cells of the columns that the first word names.
+function columnList(table TargetTable, args StringArray) returns String throws Refusal
+	let columns = try operandOf(args, at: 0)
+	let cells = try table.cells(columns, selectors: wordsFrom(args, first: 1)) otherwise (error) 'refused'
+		throw Refusal.table(error)
+	end 'refused'
+	return cells.joined(separator: "\n")
+end 'columnList'
+
+// targetsOutput is what `targets` with the words after it writes to standard output, less its last line's end.
+function targetsOutput(table TargetTable, args StringArray) returns String throws Refusal
+	let mode = try operandOf(args, at: 0)
+	if mode == jsonMode then return try jsonMatrix(table, args: wordsFrom(args, first: 1))
+	if mode == listMode then return try columnList(table, args: wordsFrom(args, first: 1))
+	throw Refusal.usage
+end 'targetsOutput'
+
+// refused says why on standard error and gives the exit code of the refusal.
+function refused(refusal Refusal) returns ExitCode
+	printError("{refusal.text()}\n")
+	return refusal.status()
+end 'refused'
+
+function targetsCommand(args StringArray) returns ExitCode
+	let table = try TargetTable.read(runRoot) otherwise (error) 'unread'
+		return refused(Refusal.table(error))
+	end 'unread'
+	let written = try targetsOutput(table, args: args) otherwise (error) 'unanswered'
+		return refused(error)
+	end 'unanswered'
+	print("{written}\n")
+	return exitOK
+end 'targetsCommand'

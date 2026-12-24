@@ -1,0 +1,179 @@
+// The table of targets, its one reader: tab-separated text, a header row that names the columns and then a row for each target,
+// with `-` in a cell that holds nothing and a comma list in one that holds several values. A column is found by its name, never
+// by its place.
+
+let tablePath = "tools/scripts/targets/targets.tsv"
+
+let targetColumn = "target"
+
+let runnerColumn = "runner"
+
+let noValue = "-"
+
+let listSeparator = ","
+
+let cellSeparator = "\t"
+
+// The selectors: nativeSelector holds the rows whose target a CI host runs, crossSelector those of the targets none does, and
+// COLUMN=VALUE those whose cell of the column is a comma list that holds the value.
+let nativeSelector = "native"
+
+let crossSelector = "cross"
+
+let assignmentMark = "="
+
+let everyRow = "every row"
+
+// Assignment is a word of the form NAME=VALUE, cut at its first mark.
+type Assignment
+	var name as String
+	var value as String
+
+	static function make(consumes name String, consumes value String) returns Assignment
+		return Assignment{name: name, value: value}
+	end 'make'
+end 'Assignment'
+
+function assignmentOf(word String) returns Option with Assignment
+	let found = try word.findFirst(assignmentMark) otherwise return Option.none
+	let after = try found.bytePos() + assignmentMark.byteLength() otherwise panic("targets: a mark lies inside its word")
+	return Option.some(Assignment.make(word.sliceBytes(0, endPos: found.bytePos()).clone(), value: word.sliceBytes(after, endPos: word.byteLength()).clone()))
+end 'assignmentOf'
+
+// itemsOf are the values of a cell that is a comma list, none where it holds nothing.
+function itemsOf(cell String) returns StringArray
+	if cell == noValue then return StringArray.create(0)
+	return cell.split(listSeparator)
+end 'itemsOf'
+
+union TableError implements Error
+	unreadable
+	empty
+	width(line Count, found Count, columns Count, row String)
+	column(name String)
+	selector(word String)
+	noRow(asked String)
+
+	function text() returns String
+		return match self 'error'
+			unreadable gives "cannot read {tablePath}, the table every target is read from"
+			empty gives "the table is empty"
+			width(line, found, columns, row) gives "row {line} has {found} fields but the header has {columns}: {row}"
+			column(name) gives "the table has no `{name}` column"
+			selector(word) gives "`{word}` is not a selector ({nativeSelector}, {crossSelector} or column=value)"
+			noRow(asked) gives "no row of {tablePath} matches: {asked}"
+		end 'error'
+	end 'text'
+end 'TableError'
+
+// Condition is what a selector asks of a row: that its target does or does not have a runner, or that a cell's list holds a value.
+union Condition
+	runs(column Count, wanted bool)
+	lists(column Count, value String)
+end 'Condition'
+
+typealias Conditions = Array with Condition
+
+typealias TargetRows = Array with StringArray
+
+typealias ColumnPlaces = Array with Count
+
+// cellOf is the row's cell of a column of the header, which every row has.
+function cellOf(row StringArray, column Count) returns String
+	return (try row.get(column) otherwise panic("targets: a row has as many cells as the header")).clone()
+end 'cellOf'
+
+type TargetTable
+	var header as StringArray
+	var rows as TargetRows
+
+	static function read(root String) returns TargetTable throws TableError
+		let path = try FilePath.from(FilePath.joinedSpelling(root, name: tablePath)) otherwise throw TableError.unreadable
+		let text = try File.readText(path) otherwise throw TableError.unreadable
+		return try TargetTable.parsed(text)
+	end 'read'
+
+	// parsed refuses a row of other than as many cells as the header, whichever rows are asked for later.
+	static function parsed(text String) returns TargetTable throws TableError
+		let lines = text.lines()
+		let first = try lines.get(0) otherwise throw TableError.empty
+		let header = first.split(cellSeparator)
+		var rows = TargetRows.create(0)
+		for (i, line) in lines.enumerated() 'lines'
+			if i == 0 or line == "" then continue 'lines'
+			let cells = line.split(cellSeparator)
+			if cells.count() != header.count() 'ragged'
+				let number = try i + 1 otherwise panic("targets: a table of more lines than a Count")
+				throw TableError.width(number, found: cells.count(), columns: header.count(), row: line.clone())
+			end 'ragged'
+			rows.push(cells)
+		end 'lines'
+		return TargetTable{header: header.clone(), rows: rows}
+	end 'parsed'
+
+	// columns are the header's names, in the table's order.
+	function columns() returns StringArray
+		return header.clone()
+	end 'columns'
+
+	function columnAt(name String) returns Count throws TableError
+		for (i, column) in header.enumerated() 'columns'
+			if column == name then return i
+		end 'columns'
+		throw TableError.column(name.clone())
+	end 'columnAt'
+
+	function conditionOf(selector String) returns Condition throws TableError
+		if selector == nativeSelector then return Condition.runs(try self.columnAt(runnerColumn), wanted: true)
+		if selector == crossSelector then return Condition.runs(try self.columnAt(runnerColumn), wanted: false)
+		match assignmentOf(selector) 'assignment'
+			some(asked) then return Condition.lists(try self.columnAt(asked.name), value: asked.value.clone())
+			none then throw TableError.selector(selector.clone())
+		end 'assignment'
+	end 'conditionOf'
+
+	// rowsWhere are the rows that every selector holds, in the table's order: none where no row does. Every selector is read
+	// before any row is, so a word that is none is refused whatever the others hold.
+	function rowsWhere(selectors StringArray) returns TargetRows throws TableError
+		var conditions = Conditions.create(0)
+		for selector in selectors 'selectors'
+			conditions.push(try self.conditionOf(selector))
+		end 'selectors'
+		var held = TargetRows.create(0)
+		for row in rows 'rows'
+			if holdsAll(conditions, row: row) then held.push(row.clone())
+		end 'rows'
+		return held
+	end 'rowsWhere'
+
+	// cells are a line for each row that every selector holds, at least one, in the table's order: the row's cells of the columns
+	// that the comma list names, a tab between two.
+	function cells(columns String, selectors StringArray) returns StringArray throws TableError
+		var places = ColumnPlaces.create(0)
+		for column in columns.split(listSeparator) 'columns'
+			places.push(try self.columnAt(column))
+		end 'columns'
+		let held = try self.rowsWhere(selectors)
+		if held.count() == 0 then throw TableError.noRow(everyRow.clone() if selectors.count() == 0 else selectors.joined(separator: " "))
+		var out = StringArray.create(0)
+		for row in held 'rows'
+			var line = StringArray.create(0)
+			for at in places 'places'
+				line.push(cellOf(row, column: at))
+			end 'places'
+			out.push(line.joined(separator: cellSeparator))
+		end 'rows'
+		return out
+	end 'cells'
+end 'TargetTable'
+
+function holdsAll(conditions Conditions, row StringArray) returns bool
+	for condition in conditions 'conditions'
+		let held = match condition 'condition'
+			runs(column, wanted) gives (cellOf(row, column: column) != noValue) == wanted
+			lists(column, value) gives cellOf(row, column: column).split(listSeparator).contains(value)
+		end 'condition'
+		if not held then return false
+	end 'conditions'
+	return true
+end 'holdsAll'
