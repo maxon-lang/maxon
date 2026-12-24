@@ -1,0 +1,82 @@
+// A cast that re-brands a value is the value itself under another name, so a statement that drops one that cannot be
+// dropped is refused once, where the value is read, and not again at the cast or at the 'try' over it.
+typealias Num = int(0 to 1000)
+
+enum Fault implements Error
+	refused
+end 'Fault'
+
+service Keeper has stopPolicy Drain
+	var n as Num
+
+	static function create(ok bool) returns Self throws Fault
+		if not ok then throw Fault.refused
+		return Self{n: 1}
+	end 'create'
+
+	export function total() returns Num
+		return n
+	end 'total'
+end 'Keeper'
+
+typealias Replied = Promise with Num
+
+function keeper(ok bool) returns Keeper.owner throws Fault
+	return try spawn Keeper.create(ok)
+end 'keeper'
+
+function ignored(ok bool)
+	try keeper(ok) as Keeper.owner otherwise ignore
+end 'ignored'
+
+function handled(ok bool)
+	try (keeper(ok) as Keeper.owner) otherwise 'failed'
+		print("failed")
+	end 'failed'
+end 'handled'
+
+function left(ok bool)
+	try keeper(ok) as Keeper.owner otherwise return
+end 'left'
+
+function replied(h Keeper.handle)
+	try h.total() as Replied otherwise return
+end 'replied'
+
+function silenced(h Keeper.handle)
+	try h.total() as Replied otherwise ignore
+end 'silenced'
+
+function tested(h Keeper.handle)
+	if let _ = try h.total() as Replied 'sent'
+		print("sent")
+	end 'sent'
+end 'tested'
+
+function passed(h Keeper.handle) throws SendError
+	try h.total() as Replied
+end 'passed'
+
+function main() returns ExitCode
+	let owner = try spawn Keeper.create(true) otherwise panic("a keeper that can be made")
+	let h = owner.handle
+	ignored(true)
+	handled(true)
+	left(true)
+	replied(h)
+	silenced(h)
+	tested(h)
+	try passed(h) otherwise ignore
+	owner.stop()
+	return 0
+end 'main'
+
+// expect-error: E3919 at 29:6 containing this value is dropped when the statement ends, because nothing takes it, but 'Keeper.owner' cannot be dropped ('Keeper.owner' is the owner of a service, the one value that ends it)
+// expect-error: E3919 at 33:7 containing this value is dropped when the statement ends, because nothing takes it, but 'Keeper.owner' cannot be dropped ('Keeper.owner' is the owner of a service, the one value that ends it)
+// expect-error: E3919 at 39:6 containing this value is dropped when the statement ends, because nothing takes it, but 'Keeper.owner' cannot be dropped ('Keeper.owner' is the owner of a service, the one value that ends it)
+// expect-error: E3213 at 43:8 containing this drops a promise that was never awaited, cancelled, stored or returned: `await` it, call `.cancel()` on it, store it or return it
+// expect-error: E3213 at 47:8 containing this drops a promise that was never awaited, cancelled, stored or returned: `await` it, call `.cancel()` on it, store it or return it
+// expect-error: E3213 at 51:19 containing this drops a promise that was never awaited, cancelled, stored or returned: `await` it, call `.cancel()` on it, store it or return it
+// expect-error: E3213 at 57:8 containing this drops a promise that was never awaited, cancelled, stored or returned: `await` it, call `.cancel()` on it, store it or return it
+
+// unsupported-targets: wasm32-wasi

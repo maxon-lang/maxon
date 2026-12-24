@@ -967,9 +967,9 @@ function verifyHoldersOf(mutates c Checker, p ast.Project, mutates ms ast.Module
 end 'verifyHoldersOf'
 
 // requireReplyHandled refuses a send whose reply is neither awaited, kept nor dropped on purpose: maxon's E3190, at each send
-// whose value the expression e of a statement may give (ast.givenCalls).
+// whose value the expression e of a statement may give, or writes into a literal that it gives (ast.givenCalls).
 function requireReplyHandled(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, mutates errs diag.ErrorList)
-	for call in ast.givenCalls(ms.tree(), e: e, fallbacks: true) 'calls'
+	for call in ast.givenCalls(ms.tree(), e: e, fallbacks: true, parts: true) 'calls'
 		// A call with no record is unresolved, which is no send.
 		var infoSlot as Count
 		if not c.typing.calls.find(call as Count, slot: infoSlot) then continue 'calls'
@@ -980,3 +980,22 @@ function requireReplyHandled(c Checker, p ast.Project, ms ast.ModuleState, e ast
 		end 'replies'
 	end 'calls'
 end 'requireReplyHandled'
+
+// requireDroppedAlike refuses, among the values of a branching expression that branches read from the part at from on, a
+// promise beside a reply that a discard drops (Checker.droppedReplies): the dropped send gives nothing, and the promise of
+// the other branch is never discarded (E3213). It is whether there was none.
+function requireDroppedAlike(mutates c Checker, p ast.Project, ms ast.ModuleState, mutates branches BranchedValues, from Count, mutates errs diag.ErrorList) returns bool
+	var message = ""
+	var promise = 0 as ast.NodeID
+	for at in from upto branches.partCount() 'parts'
+		let part = table.itemAt(branches.values.parts, at: at)
+		if part.ty != ast.noType and typeHasKind(p, ms: ms, t: part.ty, kind: ast.TypeKind.builtinPromise) then promise = part.node
+		for call in ast.givenCalls(ms.tree(), e: part.node, fallbacks: true, parts: false) 'calls'
+			if c.droppedReplies.contains(call) then message = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.typing.calls.expect(call as Count, what: "call").fn).name.clone()
+		end 'calls'
+	end 'parts'
+	if message == "" or promise == 0 then return true
+	failAt(c, p: p, ms: ms, node: promise, code: diag.errPromiseDropped, msg: diag.promiseBesideDroppedReply(message), errs: errs)
+	branches.unconverted = true
+	return false
+end 'requireDroppedAlike'

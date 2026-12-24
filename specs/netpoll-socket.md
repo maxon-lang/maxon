@@ -1468,7 +1468,9 @@ function main() returns ExitCode
 	let listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise return 1
 	let port = listener.port()
 	var refused = false
-	try TcpListener.bind("127.0.0.1", port: port) otherwise (e) 'again'
+	if let second = try TcpListener.bind("127.0.0.1", port: port) 'bound'
+		try second.close() otherwise ignore
+	end 'bound' else (e) 'again'
 		match e 'which'
 			bindFailed then refused = true
 			default panic("unreachable: a port this process is already listening on can only refuse a bind")
@@ -1507,7 +1509,9 @@ function main() returns ExitCode
 	end 'listenerEnded'
 	var fired = false
 	let start = Clock.nowMs()
-	try listener.accept() otherwise (e) 'acceptErr'
+	if let early = try listener.accept() 'early'
+		try early.close() otherwise ignore
+	end 'early' else (e) 'acceptErr'
 		match e 'check'
 			timedOut then fired = true
 			default panic("unreachable: nobody connects, so only the accept deadline can end this accept")

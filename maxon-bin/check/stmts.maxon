@@ -134,7 +134,7 @@ function checkDiscard(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 	let inArm = c.armAction == s
 	let sole = c.soleStatement
 	let value = ast.discardStmtValue(ms.tree(), id: s)
-	let outer = exchange(c.discardedSends, value: ast.givenCalls(ms.tree(), e: value, fallbacks: true))
+	let outer = exchange(c.discardedSends, value: ast.givenCalls(ms.tree(), e: value, fallbacks: true, parts: false))
 	let mark = errs.count()
 	let t = checkExpr(c, p: p, ms: ms, e: value, errs: errs)
 	c.discardedSends = outer
@@ -170,7 +170,7 @@ function noteDiscard(mutates c Checker, p ast.Project, ms ast.ModuleState, state
 	let written = calledNode(ms.tree(), value: value)
 	let bare = door == ast.DiscardDoor.explicit and ms.tree().kindOf(statement) != ast.NodeKind.ifTryStmt and ms.tree().kindOf(value) != ast.NodeKind.tryExpr
 	if bare and ms.tree().kindOf(value) != ast.NodeKind.callExpr then return
-	for call in ast.givenCalls(ms.tree(), e: value, fallbacks: false) 'calls'
+	for call in ast.givenCalls(ms.tree(), e: value, fallbacks: false, parts: false) 'calls'
 		let callee = recordedCallee(c, t: ms.tree(), call: call)
 		if callee == ast.noFunc or keepsNoResult(p, ms: ms, f: callee) then continue 'calls'
 		let at = offset if call == written else offsetOf(c, p: p, ms: ms, node: call)
@@ -417,7 +417,7 @@ end 'ifTryWordOffset'
 function failVoidTry(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, mutates errs diag.ErrorList) returns bool
 	if ms.tree().kindOf(e) != ast.NodeKind.tryExpr then return false
 	let tried = ast.tryExprE(ms.tree(), id: e)
-	let calls = ast.givenCalls(ms.tree(), e: tried, fallbacks: true)
+	let calls = ast.givenCalls(ms.tree(), e: tried, fallbacks: true, parts: false)
 	if calls.isEmpty() then return false
 	if failVoidSend(c, p: p, ms: ms, e: tried, errs: errs) then return true
 	let call = calls.first()
@@ -430,7 +430,7 @@ end 'failVoidTry'
 // and tells whether there was one.
 function failVoidSend(c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, mutates errs diag.ErrorList) returns bool
 	var refused = false
-	for call in ast.givenCalls(ms.tree(), e: e, fallbacks: true) 'calls'
+	for call in ast.givenCalls(ms.tree(), e: e, fallbacks: true, parts: false) 'calls'
 		let found = ast.memberCallee(ms.tree(), call: call)
 		if not found.isSome() then continue 'calls'
 		let callee = found.unwrap()
@@ -485,7 +485,9 @@ function checkIfTryStmt(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 	let binds = ast.ifTryStmtBinds(ms.tree(), id: s)
 	let discards = ast.ifTryStmtDiscards(ms.tree(), id: s)
 	beginCatching(c, names: ast.ifTryStmtErrName(ms.tree(), id: s) != "")
+	let outer = exchange(c.discardedSends, value: ast.givenCalls(ms.tree(), e: call, fallbacks: true, parts: false) if discards else ast.NodeIDList.create(0))
 	let t = checkExpr(c, p: p, ms: ms, e: call, errs: errs)
+	c.discardedSends = outer
 	let caught = endCatching(c, p: p, ms: ms)
 	if t == ast.noType then return
 	let hasValue = t != p.builtins.voidTy and t != p.builtins.neverTy
@@ -494,7 +496,12 @@ function checkIfTryStmt(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 		checkFail(c.modID, off: at, code: diag.errIfTryDiscardsResult, msg: diag.ifTryDiscardsResult(ifTryText(c, p: p, ms: ms, target: call, givesValue: true)), errs: errs)
 		return
 	end 'bare'
-	if (binds or discards) and not hasValue 'noValue'
+	// A '_' over sends whose replies it drops has no value left to take.
+	var drops = false
+	for given in ast.givenCalls(ms.tree(), e: call, fallbacks: true, parts: false) 'given'
+		if discards and c.droppedReplies.contains(given) then drops = true
+	end 'given'
+	if (binds or discards) and not hasValue and not drops 'noValue'
 		checkFail(c.modID, off: at, code: diag.errErrorTypeMismatch, msg: diag.callReturnsNoValue(ifTryText(c, p: p, ms: ms, target: call, givesValue: false)), errs: errs)
 		return
 	end 'noValue'
@@ -509,7 +516,10 @@ function checkIfTryStmt(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 	checkStmts(c, p: p, ms: ms, body: ast.ifTryStmtThenRef(ms.tree(), id: s), errs: errs)
 	popScope(c)
 	let failed = ast.ifTryStmtErrName(ms.tree(), id: s).clone()
-	if failed == "" then requireErrorsEnded(c, p: p, ms: ms, node: call, errors: caught.errors, errs: errs)
+	if failed == "" 'unnamed'
+		mergeUnnamed(c, p: p, ms: ms, s: call, errors: caught.errors)
+		requireErrorsEnded(c, p: p, ms: ms, node: call, errors: caught.errors, errs: errs)
+	end 'unnamed'
 	if not ast.ifTryStmtHasElse(ms.tree(), id: s) then return
 	let handler = ast.ifTryStmtElseRef(ms.tree(), id: s)
 	checkHandlerScope(c, p: p, ms: ms, s: call, declaredBy: s, binding: Option.some(failed) if failed != "" else Option.none, caught: caught, body: handler, errs: errs)
@@ -2283,22 +2293,29 @@ function failingText(t ast.Tree, source ast.NodeID) returns String
 	return exprText(t, e: source).clone()
 end 'failingText'
 
-// mergedAwaitError is the error that the handler of the try expression s binds where s covers one awaited send of a message
-// whose reply fails with an enum, and errors are the send's error, SendError or a policy's SendBusyError, and that enum: their
-// merged error, as maxon's, an enum of the await's cases and then serviceStopped, cancelled and busy where it lacks them, whose
-// cases the handler matches by their names. A send through an interface handle merges as one through the type's own handle
-// does. The cases the compiler adds to an await (busy of a shedding policy, serviceStopped of a type whose stop policy is Discard)
-// are the send's cases of those names; a handler's enum with a serviceStopped, a cancelled or a busy of its own is not merged,
-// since maxon refuses the bare name of two cases (E3085). A send the reserve refuses gives the first of its cases
-// (typing.mergedStops) and one a policy refuses gives busy (typing.mergedBusy); the await's failures keep their indexes. It is
-// noType for any other handler, which names one error.
+// mergeUnnamed holds, for a try s whose handler names no error, each send of the awaits that a conditional or a match gives
+// and its await to fail as one (mergedAwaitError), as those of the one send of an await do by themselves.
+function mergeUnnamed(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, errors ast.TypeIDList)
+	if errors.count() == 2 and coveredSends(ms, s: s).count() > 1 then _ = mergedAwaitError(c, p: p, ms: ms, s: s, errors: errors)
+end 'mergeUnnamed'
+
+// mergedAwaitError is the error that the handler of the try expression s binds where what s covers gives awaited sends
+// (coveredSends) of messages whose replies fail with one enum, and errors are the send's error, SendError or a policy's
+// SendBusyError, and that enum: their merged error, as maxon's, an enum of the await's cases and then serviceStopped,
+// cancelled and busy where it lacks them, whose cases the handler matches by their names. A send through an interface
+// handle merges as one through the type's own handle does. The cases the compiler adds to an await (busy of a shedding
+// policy, serviceStopped of a type whose stop policy is Discard) are the send's cases of those names; a handler's enum
+// with a serviceStopped, a cancelled or a busy of its own is not merged, since maxon refuses the bare name of two cases
+// (E3085). A send the reserve refuses gives the first of its cases (typing.mergedStops) and one a policy refuses gives
+// busy (typing.mergedBusy); the await's failures keep their indexes. It is noType for any other handler, which names
+// one error.
 function mergedAwaitError(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, errors ast.TypeIDList) returns ast.TypeID
-	let covered = coveredSend(ms, s: s)
-	if errors.count() != 2 or not covered.isSome() then return ast.noType
-	let send = covered.unwrap()
-	if not c.typing.calls.has(send as Count) then return ast.noType
-	let info = (try c.typing.calls.get(send as Count) otherwise panic("table: no value was recorded for the key"))
-	if info.kind != ast.CallKind.callSend then return ast.noType
+	let sends = coveredSends(ms, s: s)
+	if errors.count() != 2 or sends.isEmpty() then return ast.noType
+	for send in sends 'sends'
+		if not c.typing.calls.has(send as Count) then return ast.noType
+		if c.typing.calls.expect(send as Count, what: "call").kind != ast.CallKind.callSend then return ast.noType
+	end 'sends'
 	var sendTy = ast.noType
 	var reply = ast.noType
 	for i in 0 upto errors.count() 'sides'
@@ -2312,15 +2329,16 @@ function mergedAwaitError(mutates c Checker, p ast.Project, mutates ms ast.Modul
 	if sendTy == ast.noType or reply == ast.noType or ast.typeKind(ms.types, reads: p.types, t: reply) != ast.TypeKind.enumTy 'notEnum'
 		return ast.noType
 	end 'notEnum'
-	let thrown = ast.replyErrorOf(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.fn))
 	let sendCases = ast.sendFailureCaseNames()
-	if thrown != ast.noType and ast.typeKind(ms.types, reads: p.types, t: thrown) == ast.TypeKind.enumTy 'ownCases'
+	for send in sends 'messages'
+		let thrown = ast.replyErrorOf(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.typing.calls.expect(send as Count, what: "call").fn))
+		if thrown == ast.noType or ast.typeKind(ms.types, reads: p.types, t: thrown) != ast.TypeKind.enumTy then continue 'messages'
 		let handlerCases = ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: thrown)).cases.clone()
 		for i in 0 upto handlerCases.count() 'shared'
 			let name = handlerCases.get(i).name.clone()
 			if sendCases.contains(name) or name == ast.busyCaseName then return ast.noType
 		end 'shared'
-	end 'ownCases'
+	end 'messages'
 	let replyOrigin = ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: reply))
 	var e = ast.TypeEntry.inDeclOf(ast.TypeKind.enumTy, name: "{nameOfType(p, ms: ms, t: sendTy)} or {nameOfType(p, ms: ms, t: reply)}", owner: replyOrigin)
 	e.copyBareCases(replyOrigin)
@@ -2333,22 +2351,49 @@ function mergedAwaitError(mutates c Checker, p ast.Project, mutates ms ast.Modul
 		let want = try stopped + (i as Count) otherwise panic("check: a merged error past a word")
 		if at != want then panic("check: the cases of a send's failure are apart in a merged error")
 	end 'sendCases'
-	c.typing.mergedStops.insert(send as Count, value: stopped)
+	for send in sends 'merged'
+		c.typing.mergedStops.insert(send as Count, value: stopped)
+	end 'merged'
 	if sendTy == p.builtins.sendBusyErrorTy 'busy'
 		let busy = e.addBareCase(ast.busyCaseName)
-		c.typing.mergedBusy.insert(send as Count, value: busy)
+		for send in sends 'refused'
+			c.typing.mergedBusy.insert(send as Count, value: busy)
+		end 'refused'
 	end 'busy'
 	e.conforms.push(p.builtins.errorTy)
 	return ast.allocType(ms.types, module: c.modID, e: e)
 end 'mergedAwaitError'
 
-// coveredSend is the send that the await covered by the try expression s waits for, or none where s is no try over an await.
-function coveredSend(ms ast.ModuleState, s ast.NodeID) returns Option with ast.NodeID
-	if ms.tree().kindOf(s) != ast.NodeKind.tryExpr then return Option.none
-	let covered = ast.through(ms.tree(), e: ast.tryExprE(ms.tree(), id: s))
-	if ms.tree().kindOf(covered) != ast.NodeKind.awaitExpr then return Option.none
-	return Option.some(ast.through(ms.tree(), e: ast.awaitExprE(ms.tree(), id: covered)))
-end 'coveredSend'
+// coveredSends are the sends that the try s waits for, s being a try expression or what a conditional try tests: that of the
+// await it covers, or, where it covers a conditional or a match, as an await of either is written (distributes), those of
+// the awaits it gives, each of which must be an await of a call written there, whose send fails to this try and to no other.
+// It is empty for any other try.
+function coveredSends(ms ast.ModuleState, s ast.NodeID) returns ast.NodeIDList
+	var out = ast.NodeIDList.create(0)
+	if ms.tree().kindOf(s) == ast.NodeKind.tryStmt then return out
+	let covered = ast.through(ms.tree(), e: ast.tryExprE(ms.tree(), id: s) if ms.tree().kindOf(s) == ast.NodeKind.tryExpr else s)
+	if ms.tree().kindOf(covered) == ast.NodeKind.awaitExpr 'one'
+		out.push(ast.through(ms.tree(), e: ast.awaitExprE(ms.tree(), id: covered)))
+		return out
+	end 'one'
+	if not takesSends(ms, e: covered, sends: out) then out.clear()
+	return out
+end 'coveredSends'
+
+// takesSends adds to sends the call of each await that e, a conditional or a match, gives, however many stand in one
+// another, and is whether each value it gives is one or never comes.
+function takesSends(ms ast.ModuleState, e ast.NodeID, mutates sends ast.NodeIDList) returns bool
+	let kind = ms.tree().kindOf(e)
+	if kind == ast.NodeKind.awaitExpr 'await'
+		sends.push(ast.awaitExprE(ms.tree(), id: e))
+		return true
+	end 'await'
+	if kind != ast.NodeKind.condExpr and kind != ast.NodeKind.matchExpr then return not ast.comes(ms.tree(), e: e)
+	for value in ast.branchValues(ms.tree(), e: e) 'values'
+		if not takesSends(ms, e: value, sends: sends) then return false
+	end 'values'
+	return true
+end 'takesSends'
 
 // markMatchedBinding notes a match on the error that a handler names.
 function markMatchedBinding(mutates c Checker, p ast.Project, ms ast.ModuleState, subject ast.NodeID)

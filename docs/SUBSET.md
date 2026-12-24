@@ -4756,7 +4756,9 @@ maxon's surface, on the records of the service table, behaviours and green threa
   sender awaits as an async call's promise (`try await h.total() otherwise 0`, or `let p = try h.total()` and `await p`);
   `_ = try h.total() ...` drops the reply on the service, and a reply sent as a statement is `E3190`, at each send whose value
   the statement may give: the statement's own, a branch of a conditional, an arm of a match, or what a `try` inside covers
-  or falls back on. A reply's promise is never tied: nothing is lent to a service.
+  or falls back on, and each that a tuple or the literal of an array or a map among those writes. The `_` of `if let` drops
+  a reply as `_ =` does, and beside a branch that gives a promise either is `E3213`. A reply's promise is never tied:
+  nothing is lent to a service.
 - **Interface handles** (`maxon-bin/check/handles.maxon`, `maxon-bin/ir/handles.maxon`), maxon's (`specs/service-registry.md`):
   `I.handle`, for an interface `I`, is the handle of a service known only by an interface its type implements, so code sends
   to any service that implements `Logger`. A `T.handle` becomes an `I.handle` wherever one is expected (a binding, an

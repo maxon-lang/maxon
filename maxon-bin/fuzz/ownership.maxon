@@ -119,6 +119,7 @@ enum OwnershipDoor
 	partsOrdered
 	sortedBoxes
 	replyDropped
+	unendedDropped
 end 'OwnershipDoor'
 
 typealias OwnershipDoors = Array with OwnershipDoor
@@ -219,6 +220,7 @@ function ownershipDoorName(door OwnershipDoor) returns String
 		partsOrdered gives "parts computed as they are written"
 		sortedBoxes gives "an array of boxed records sorted"
 		replyDropped gives "a message whose reply a statement drops"
+		unendedDropped gives "a value that cannot be dropped, under a try that hands nothing on"
 	end 'door'
 end 'ownershipDoorName'
 
@@ -305,6 +307,7 @@ function ownershipDoorRule(door OwnershipDoor) returns String
 		partsOrdered gives "The parts that a call, a literal or an assignment writes are computed as they are written, and then the defaults of those left out ...: a use of a place that an earlier part moved is E3102"
 		sortedBoxes gives "An `Array with T` owns its elements."
 		replyDropped gives "`_ = try h.total() ...` drops the reply on the service, and a reply sent as a statement is `E3190`"
+		unendedDropped gives "A type that declares a destructor ... cannot be dropped: each value of it is ended by calling one of its destructors ... Ending a scope, overwriting it or discarding it without either is **E3919**"
 	end 'door'
 end 'ownershipDoorRule'
 
@@ -396,7 +399,8 @@ function ownershipDoorSeen(door OwnershipDoor) returns bool
 		nestedDefault or
 		droppedDefault or
 		partsOrdered or
-		replyDropped gives false
+		replyDropped or
+		unendedDropped gives false
 	end 'door'
 end 'ownershipDoorSeen'
 
@@ -485,7 +489,8 @@ function takesCondition(door OwnershipDoor) returns bool
 		droppedDefault or
 		partsOrdered or
 		sortedBoxes or
-		replyDropped gives false
+		replyDropped or
+		unendedDropped gives false
 	end 'door'
 end 'takesCondition'
 
@@ -1243,7 +1248,8 @@ function heldOnward(door OwnershipDoor, sliced String) returns StringList
 		droppedDefault or
 		partsOrdered or
 		sortedBoxes or
-		replyDropped gives panic("fuzz: {ownershipDoorName(door)} does not give a view onward")
+		replyDropped or
+		unendedDropped gives panic("fuzz: {ownershipDoorName(door)} does not give a view onward")
 	end 'door'
 end 'heldOnward'
 
@@ -1334,18 +1340,49 @@ function scalarBesideMutatesCase(d CaseDraw, calm bool) returns CaseText
 	return out
 end 'scalarBesideMutatesCase'
 
-// replyDroppedCase sends a message that replies as a statement of its own, under a 'try' that takes a send that failed: E3190,
-// which breaks nothing that runs, a dropped reply being silent. Calmed, '_ =' drops it.
+// replyDroppedCase sends a message that replies as a statement of its own, under a 'try' that takes a send that failed: the
+// send alone, or written into a tuple or an array that the statement drops. It is E3190, which breaks nothing that runs, a
+// dropped reply being silent. Calmed, '_ =' drops it under a panic, since an 'ignore' gives a discard no value.
 function replyDroppedCase(d CaseDraw, calm bool) returns CaseText
 	let send = "depot.reckon(pick)"
+	let written = match d.use 'written'
+		none gives send
+		destruct gives "({send}, pick)"
+		read gives "[{send}]"
+	end 'written'
 	let ignores = d.same and not calm
-	var statement = tried(send, fallback: panicking("refused"))
-	if ignores then statement = "{kwTry} {send} {kwOtherwise} {kwIgnore}"
+	var statement = tried(written, fallback: panicking("refused"))
+	if ignores then statement = "{kwTry} {written} {kwOtherwise} {kwIgnore}"
 	if calm then statement = "_ = {statement}"
-	var out = CaseText.make(["{kwLet} depot = {kwSpawn} Depot.create()", statement, "depot.stop()"], facts: "under 'ignore'" if d.same else "under a panic")
+	var out = CaseText.make(["{kwLet} depot = {kwSpawn} Depot.create()", statement, "depot.stop()"], facts: replyFacts(d))
 	out.judged(true, broken: false, code: diag.errReplyDropped, shown: project.CountList.create(0))
 	return out
 end 'replyDroppedCase'
+
+// replyFacts names what a case of the door replyDropped draws: where the send is written, and what takes a failure of it.
+function replyFacts(d CaseDraw) returns String
+	let handled = "under 'ignore'" if d.same else "under a panic"
+	return match d.use 'written'
+		none gives "alone {handled}"
+		destruct gives "in a tuple {handled}"
+		read gives "in an array {handled}"
+	end 'written'
+end 'replyFacts'
+
+// unendedDroppedCase drops a Txn that a fallible factory makes under a 'try' that hands nothing on, one with 'ignore' or
+// one whose handler block runs off its end: E3919, which breaks nothing that runs, a destructor not run being silent.
+// Calmed, the Txn is bound and ended.
+function unendedDroppedCase(d CaseDraw, calm bool) returns CaseText
+	let made = "Txn.opened(pick)"
+	var body = ["{kwTry} {made} {kwOtherwise} {kwIgnore}"]
+	if not d.same then body = ["{kwTry} {made} {kwOtherwise} 'failed'", "\t{printedText("failed")}", "{kwEnd} 'failed'"]
+	if calm then body = ["{kwLet} t = {tried(made, fallback: panicking("opened"))}", printed("t.commit()")]
+	var out = CaseText.make(body, facts: "under 'ignore'" if d.same else "under a handler that runs off its end")
+	out.judged(true, broken: false, code: diag.errNotDroppable, shown: project.CountList.create(0))
+	// An implicit drop is held as provisional, which an earlier error takes back.
+	out.stage = RefusalStage.drop
+	return out
+end 'unendedDroppedCase'
 
 // destructsCase ends a Txn with its destructor, then destructs it again or reads it: E3102, which breaks. Calmed, the
 // variable is given a new Txn first, which the case ends too.
@@ -1604,7 +1641,8 @@ function heldShapesOf(door OwnershipDoor) returns HeldShapes
 		droppedDefault or
 		partsOrdered or
 		sortedBoxes or
-		replyDropped gives panic("fuzz: {ownershipDoorName(door)} holds no place that an operand changes")
+		replyDropped or
+		unendedDropped gives panic("fuzz: {ownershipDoorName(door)} holds no place that an operand changes")
 	end 'door'
 end 'heldShapesOf'
 
@@ -1913,6 +1951,7 @@ function caseText(d CaseDraw, number Count, calm bool) returns CaseText
 		partsOrdered gives orderedCase(d, helper: helper, calm: calm)
 		sortedBoxes gives sortedCase(d, helper: helper)
 		replyDropped gives replyDroppedCase(d, calm: calm)
+		unendedDropped gives unendedDroppedCase(d, calm: calm)
 	end 'door'
 end 'caseText'
 

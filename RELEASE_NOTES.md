@@ -397,15 +397,18 @@ release's version as its heading when the release is cut.
   `o.stop()`. A service that was stopped both ways takes one end: with `Discard`, `await` a reply before the
   stop whose queued messages must run. With `Drain`, an await's error no longer has the `serviceStopped` that `StopsNow`
   added: remove that arm.
-- A send that a statement makes as a branch of a conditional, an arm of a match or a `try` inside its `try` is `E3190`, as
-  the send alone is: `try (a.save() if primary else b.save()) otherwise ignore` no longer compiles, where 0.7.0 dropped the
-  reply and its error without a word.
+- A send that a statement makes as a branch of a conditional, an arm of a match or a `try` inside its `try`, or writes into
+  a tuple, an array or a map that it drops, is `E3190`, as the send alone is:
+  `try (a.save() if primary else b.save()) otherwise ignore` and `try (a.save(), b.save()) otherwise ignore` no longer
+  compile, where 0.7.0 dropped the reply and its error without a word.
   Fix: await each send in a statement of its own, `if primary then try await a.save() otherwise ignore`, keep the reply,
   `let p = try ...`, and await it, or drop it on purpose with `_ = try (...)` under no `otherwise` or one that leaves.
-- A `try` with `otherwise ignore`, or with a handler block that runs off its end, over an expression that gives the owner of
-  a service is `E3919`, as `try spawn W.f() otherwise ignore` is: 0.7.0 dropped the owner a conditional, a match, a `try`
-  inside or a call gave, and never stopped its service.
-  Fix: bind the owner, `let worker = try ... otherwise return`, and end it with `stop()`.
+- A `try` with `otherwise ignore`, or with a handler block that runs off its end, over an expression that gives a value that
+  cannot be dropped, the owner of a service, a value with a destructor or one that holds either, is `E3919`, as `_ = ...`
+  over it is: 0.7.0 dropped it, running none of its destructors (`try stack.pop() otherwise ignore` over values with one),
+  and never stopped the service of an owner that a conditional, a match, a `try` inside or a call gave.
+  Fix: bind the value, `let listener = try ... otherwise return`, and end it with one of its destructors, or an owner with
+  `stop()`.
 - A service's method named `stop`, and a message named `requestStop`, are `E3973`, since the owner and every handle have a
   method of the name.
   Fix: rename the method, and the interface requirement it meets.
@@ -736,6 +739,9 @@ release's version as its heading when the release is cut.
 
 ### Fixed
 
+- A `try` over one awaited send takes the send's failure and the reply's as one error. `try await` of a conditional or a
+  `match` of sends, and `if let v = try await h.load() 'got' ... else (e) 'failed'`, were `E3991`: they take one error too.
+- `if let _ = try h.save() 'sent'` was `E3213`. The `_` drops the reply, as `_ =` does.
 - A branch of a conditional, or an arm of a `match`, whose value is a `panic` ends its path: what another branch moves or
   awaits is owed nothing there. `take(conn) if c else panic("no")` was `E3919`, and `await p if c else panic("no")` `E3213`.
 - `maxon lint --fix` and `maxon fix` write the missing `try` of `await async f(x)`, where `f` throws.

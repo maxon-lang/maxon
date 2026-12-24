@@ -1,0 +1,97 @@
+// A send that a tuple or the literal of an array or a map writes, in a statement that drops the literal, has a reply that
+// nobody awaits, keeps or drops on purpose, as one the statement makes itself has: E3190 at the send, in a branch, under a
+// try inside and as an element read out of the tuple too. A discard drops it on purpose, but not beside a promise that
+// another branch gives, which nothing discards (E3213).
+typealias Num = int(0 to 1000)
+
+enum Fault implements Error
+	refused
+end 'Fault'
+
+service Keeper has stopPolicy Drain
+	var n as Num
+
+	static function create() returns Self
+		return Self{n: 1}
+	end 'create'
+
+	export function total() returns Num
+		return n
+	end 'total'
+
+	export function risky() returns Num throws Fault
+		if n == 0 then throw Fault.refused
+		return n
+	end 'risky'
+end 'Keeper'
+
+typealias Replied = Promise with Num
+
+function sent(h Keeper.handle) returns Replied throws SendError
+	return try h.total()
+end 'sent'
+
+function tupled(h Keeper.handle)
+	try (h.total(), 1) otherwise ignore
+end 'tupled'
+
+function listed(h Keeper.handle)
+	try [h.risky()] otherwise return
+end 'listed'
+
+function mapped(h Keeper.handle) throws SendError
+	try [1: h.total()]
+end 'mapped'
+
+function nested(h Keeper.handle, c bool)
+	try ([(h.total(), 1)] if c else [((try h.total() otherwise return), 2)]) otherwise 'failed'
+		print("failed")
+	end 'failed'
+end 'nested'
+
+function read(h Keeper.handle)
+	try (h.total(), 1).0 otherwise return
+end 'read'
+
+function beside(h Keeper.handle)
+	try (h.total(), 1).1 otherwise return
+end 'beside'
+
+function mixed(h Keeper.handle, c bool)
+	_ = try (h.total() if c else sent(h)) otherwise return
+end 'mixed'
+
+function matched(h Keeper.handle, c bool)
+	let kept = try h.total() otherwise return
+	_ = try (match c 'which'
+		true gives kept
+		false gives h.total()
+	end 'which') otherwise return
+end 'matched'
+
+function main() returns ExitCode
+	let keeper = spawn Keeper.create()
+	let h = keeper.handle
+	tupled(h)
+	listed(h)
+	try mapped(h) otherwise ignore
+	nested(h, c: true)
+	read(h)
+	beside(h)
+	mixed(h, c: true)
+	matched(h, c: true)
+	keeper.stop()
+	return 0
+end 'main'
+
+// expect-error: E3190 at 35:9 containing the message 'total' replies, and its reply is neither awaited nor kept: await it with 'try await', keep it with 'let p = try ...', or drop it on purpose with '_ = try ...'
+// expect-error: E3190 at 39:9 containing the message 'risky' replies, and its reply is neither awaited nor kept: await it with 'try await', keep it with 'let p = try ...', or drop it on purpose with '_ = try ...'
+// expect-error: E3190 at 43:12 containing the message 'total' replies, and its reply is neither awaited nor kept: await it with 'try await', keep it with 'let p = try ...', or drop it on purpose with '_ = try ...'
+// expect-error: E3190 at 47:11 containing the message 'total' replies, and its reply is neither awaited nor kept: await it with 'try await', keep it with 'let p = try ...', or drop it on purpose with '_ = try ...'
+// expect-error: E3190 at 47:43 containing the message 'total' replies, and its reply is neither awaited nor kept: await it with 'try await', keep it with 'let p = try ...', or drop it on purpose with '_ = try ...'
+// expect-error: E3190 at 53:9 containing the message 'total' replies, and its reply is neither awaited nor kept: await it with 'try await', keep it with 'let p = try ...', or drop it on purpose with '_ = try ...'
+// expect-error: E3190 at 57:9 containing the message 'total' replies, and its reply is neither awaited nor kept: await it with 'try await', keep it with 'let p = try ...', or drop it on purpose with '_ = try ...'
+// expect-error: E3213 at 61:31 containing '_' drops the reply of the message 'total' in one branch, and this branch gives a promise, which is never discarded: `await` it, call `.cancel()` on it or store it, in a statement of its own
+// expect-error: E3213 at 67:14 containing '_' drops the reply of the message 'total' in one branch, and this branch gives a promise, which is never discarded: `await` it, call `.cancel()` on it or store it, in a statement of its own
+
+// unsupported-targets: wasm32-wasi
