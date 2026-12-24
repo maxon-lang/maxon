@@ -1578,14 +1578,26 @@ function parkSender(receiver Count, g Count) returns bool
 	__Raw.storeRelease(receiver, offset: serviceMutedOffset, value: ringAdd(newest, entry: g))
 	unlock(receiver, offset: serviceMutedLockOffset)
 	schedTraceBlock(traceGoBlockSend)
-	park(__Raw.threadContext(), reason: sendWaitReason, subject: receiver)
+	parkAtSend(receiver, g: g)
+	return keptPlace(receiver, g: g)
+end 'parkSender'
+
+// parkAtSend is park of a task on a service's ring, in which the task unmutes the rest of a list that it carries before it waits
+// for its strand: the member that holds the strand may be in a blocking call for as long as it likes. Queued for the strand, the
+// task may be handed it and readied at any moment, which leaves it the permit that waitForStrand takes (markReady), so nothing
+// up to that wait may park or yield, nor take a stop, which would queue it by the link that the strand's queue holds it by.
+function parkAtSend(receiver Count, g Count)
+	let root = __Raw.loadWord(g, offset: greenStrandOffset)
+	if root != noGreen then strandRelease(__Raw.threadContext(), root: root, g: g)
+	parkGreen(__Raw.threadContext(), g: g, reason: sendWaitReason, subject: receiver)
+	let queued = root != noGreen and not strandTaken(root, g: g)
 	let rest = __Raw.loadWord(g, offset: greenMuteOffset)
 	if rest != noSender 'rest'
 		__Raw.storeWord(g, offset: greenMuteOffset, value: noSender)
 		unmuteFrom(rest, closed: false)
 	end 'rest'
-	return keptPlace(receiver, g: g)
-end 'parkSender'
+	if queued then waitForStrand(root, g: g)
+end 'parkAtSend'
 
 // keptPlace is whether a task let go from its slowed send goes on with its place, read once whoever let it go has unlocked:
 // not where its cancel gave the place back (sendWithdrawn), whose word it clears. The place it keeps is parked no longer from

@@ -13,11 +13,37 @@ export function newHandService() returns Count
 	return newServiceRecord(handState, pending: 0, name: 0)
 end 'newHandService'
 
-// handSend queues a message on a service, which runs the code at an address.
-export function handSend(svc Count, code Count)
-	_ = serviceReserve(handleOf(svc))
-	serviceAcquire(handRecord(svc, code: code), goesOn: unset)
+// handSend queues a message on a service, which runs the code at an address, with a word for that code (handWord). It says whether the send
+// was taken: one that is slowed parks its sender, and a cancel refuses it.
+export function handSend(svc Count, code Count, word Count = 0) returns bool
+	if serviceReserve(handleOf(svc)) == sendCancelled then return false
+	serviceAcquire(handRecordOf(svc, code: code, word: word), goesOn: unset)
+	return true
 end 'handSend'
+
+// handPlace is handSend of a send that nothing slows, however many messages the service holds.
+export function handPlace(svc Count, code Count, word Count = 0)
+	_ = servicePlace(handleOf(svc), refuseBehind: false)
+	serviceAcquire(handRecordOf(svc, code: code, word: word), goesOn: unset)
+end 'handPlace'
+
+function handRecordOf(svc Count, code Count, word Count) returns Count
+	let record = handRecord(svc, code: code)
+	__Raw.storeWord(record, offset: handWordOffset(), value: word)
+	return record
+end 'handRecordOf'
+
+// handWord is the word that a message was made with.
+export function handWord(record Count) returns Count
+	return __Raw.loadWord(record, offset: handWordOffset())
+end 'handWord'
+
+// handWordOffset is past the words of a posted message.
+function handWordOffset() returns Count
+	return recordWordOffset(handPostedWords)
+end 'handWordOffset'
+
+let handPostedWords = 16 as Count
 
 // handTimer is a timer armed with a message to a service, for an hour unless it says.
 export function handTimer(svc Count, code Count, ms Count = HourMs) returns Count

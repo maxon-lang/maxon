@@ -1,0 +1,155 @@
+// A service that lets its slowed senders go wakes a turn's worth of them, and the last of those carries the rest of its list, which it
+// hands on once it runs. Here that one is a coroutine of main's strand, and main holds the strand in a blocking call, its wait for a lock of
+// a file: the sender behind the coroutine goes on all the same, and releases that lock. It is a service, which needs no strand. Main's
+// coroutines park in the order they start, which puts the carrier at its place, and Slow is behind by its turns with nothing queued, so
+// every sender waits for the same start.
+// unsupported-targets: wasm32-wasi
+//> the sender behind the carrier went on while main held the carrier's strand
+//> 65 notes
+
+typealias ArrivalReplies = Array with Reply with bool
+
+typealias Sends = Array with (Promise with bool)
+
+typealias HeldLock = Option with FileLock
+
+// A turn's worth of senders.
+let TurnSends = 64 as Count
+
+// More messages than a turn, for a service to send itself.
+let FloodSends = 200 as Count
+
+// A Gate answers who waits at it (next) once the next party has come (arrive).
+service Gate has stopPolicy Drain
+	var waiting as ArrivalReplies
+
+	static function create() returns Self
+		return Self{waiting: ArrivalReplies.create(0)}
+	end 'create'
+
+	export function next(mutates self) returns bool throws ReplyStopped
+		let pending = reply.later()
+		self.waiting.push(pending)
+		return
+	end 'next'
+
+	export function arrive(mutates self)
+		while self.waiting.count() > 0 'each'
+			let pending = self.waiting.pop()
+			pending.answer(true)
+		end 'each'
+	end 'arrive'
+end 'Gate'
+
+service Slow has stopPolicy Drain
+	var notes as Count
+	var gate as Gate.handle
+
+	static function create(consumes gate Gate.handle) returns Self
+		return Self{notes: 0, gate: gate}
+	end 'create'
+
+	// prime leaves the service behind with nothing queued but hold: a turn of its messages that ends with more queued makes it behind until
+	// its queue empties.
+	export function prime()
+		for _ in 0 upto FloodSends 'flood'
+			try self.handle.idle() otherwise panic("a live service takes the send")
+		end 'flood'
+		try self.handle.hold() otherwise panic("a live service takes the send")
+	end 'prime'
+	export function idle()
+	end 'idle'
+
+	// hold keeps the service until main gives up the lock of the file.
+	export function hold()
+		// Every turn of the flood was cut short by a preemption.
+		if not underLoad() 'again'
+			try self.handle.prime() otherwise panic("a live service takes the send")
+			return
+		end 'again'
+		try self.gate.arrive() otherwise panic("the gate is open")
+		let go = try FileLock.acquire(lockPath("go"), kind: FileLockKind.exclusive) otherwise panic("the lock is given")
+		try go.release() otherwise panic("the lock is released")
+	end 'hold'
+
+	export function note(mutates self)
+		self.notes = try self.notes + 1 otherwise panic("more notes than a count")
+	end 'note'
+
+	export function count() returns Count
+		return self.notes
+	end 'count'
+end 'Slow'
+
+// A Relay holds a lock that it gives up in a message queued behind the one that sends to Slow, which mutes it.
+service Relay implements Ends has stopPolicy Drain
+	var held as HeldLock
+
+	static function create() returns Self
+		let lock = try FileLock.acquire(lockPath("done"), kind: FileLockKind.exclusive) otherwise panic("the lock is free")
+		return Self{held: HeldLock.some(lock)}
+	end 'create'
+
+	export function forward(slow Slow.handle) returns bool
+		try slow.note() otherwise panic("a live service takes the send")
+		try self.handle.report() otherwise panic("a live service takes the send")
+		return true
+	end 'forward'
+
+	export function report(mutates self)
+		match consumes exchange(self.held, value: HeldLock.none) 'held'
+			some(lock) then try lock.release() otherwise panic("the lock is released")
+			none then panic("a Relay reports once")
+		end 'held'
+	end 'report'
+
+	function finish(consumes self)
+		match consumes self.held 'held'
+			some(lock) then try lock.release() otherwise panic("the lock is released")
+			none then return
+		end 'held'
+	end 'finish'
+end 'Relay'
+
+function lockPath(name String) returns FilePath
+	let directory = try Directory.temporary() otherwise panic("the system names no directory of temporary files")
+	return try FilePath.from("{directory.path}/maxon_carrier_{name}_{Process.id()}") otherwise panic("not a path")
+end 'lockPath'
+
+function sendsNote(consumes slow Slow.handle) returns bool
+	try slow.note() otherwise panic("a live service takes the send")
+	return true
+end 'sendsNote'
+
+function main() returns ExitCode
+	let go = try FileLock.acquire(lockPath("go"), kind: FileLockKind.exclusive) otherwise panic("the lock is free")
+	let gate = spawn Gate.create()
+	let primed = try gate.next() otherwise panic("the gate is open")
+	let slow = spawn Slow.create(gate.handle.clone())
+	let relay = spawn Relay.create()
+	try slow.prime() otherwise panic("a live service takes the send")
+	_ = try await primed otherwise panic("Slow comes to its hold")
+	var sends = Sends.create(0)
+	for _ in 0 upto TurnSends 'senders'
+		sends.push(async sendsNote(slow.handle.clone()))
+	end 'senders'
+	// Each coroutine runs until its send parks it, so the last of them is the carrier.
+	Scheduler.yield()
+	// The relay is slowed behind the carrier.
+	_ = try await relay.forward(slow.handle.clone()) otherwise panic("a live service replies")
+	try go.release() otherwise panic("the lock is released")
+	// The wait keeps the strand: no coroutine of main's runs until the relay has reported.
+	let done = try FileLock.acquire(lockPath("done"), kind: FileLockKind.exclusive) otherwise panic("the lock is given")
+	print("the sender behind the carrier went on while main held the carrier's strand\n")
+	try done.release() otherwise panic("the lock is released")
+	for i in 0 upto TurnSends 'sent'
+		_ = await try sends.pop() otherwise panic("a sender of each turn")
+	end 'sent'
+	print("{try await slow.count() otherwise panic("a live service replies")} notes\n")
+	gate.stop()
+	slow.stop()
+	relay.stop()
+	try File.delete(lockPath("go")) otherwise panic("the file is deleted")
+	try File.delete(lockPath("done")) otherwise panic("the file is deleted")
+	return 0
+end 'main'
